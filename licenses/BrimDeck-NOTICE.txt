@@ -37,3 +37,30 @@ remaining quota notifications and native Go control center cards. No upstream
 executables, .NET runtime or Antigravity adapter are distributed. This file is
 DotIsle's attribution and change notice; no upstream NOTICE file was present at
 the pinned revision.
+
+Now Playing adaptation (the same pinned revision):
+- src/BrimDeck.Core/MediaRouting.cs: SessionArtistAlbum and SameSong / SameArtists.
+- src/BrimDeck.Core/MediaSwapGuard.cs: short same-session metadata handover rule.
+- src/BrimDeck/Native/MediaSessions.cs: preserve the prior displayed track while
+  a transient media swap is held.
+Translated into Rust in Rust/crates/dotisle-music/src/brimdeck_smtc.rs and
+integrated in media.rs. The handover is scoped to browser SMTC sessions and
+uses a monotonic clock. No BrimDeck program or .NET runtime is included.
+
+QQ Music local media adaptation (the same pinned revision):
+- src/BrimDeck/Native/QqMediaConnection.cs: local media subscription, message
+  framing, playback state, progress, current lyric events and track ID extraction.
+Translated into Rust in Rust/crates/dotisle-music/src/qq_capture.rs. This port
+only subscribes to media data, bounds frame sizes, checks the server process,
+falls back to the system media session and uses validated IDs for lyric lookup.
+No player commands or .NET runtime are included by this adaptation.
+
+Additional player support (the same pinned revision):
+- src/BrimDeck.Core/MediaRouting.cs: whole-second Apple Music position interval.
+- src/BrimDeck/Native/MediaSessions.cs: validate the SMTC timeline, including
+  position within its reported start/end and track-relative conversion.
+- src/BrimDeck.Core/{AppleMusicLyrics,KugouLocalLyrics}.cs: player-owned TTML/KRC
+  cache selection. Translated and adapted in Rust/crates/dotisle-lyrics/src/player_cache.rs,
+  with bounded local reads and conservative ambiguity checks. Uses the existing
+  DotIsle parsers and codecs. No player patch, injected script, debugger setup,
+  or extra program is included by these player-cache adapters.

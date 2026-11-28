@@ -4,7 +4,7 @@
 
 ## 1. 当前歌词实现
 
-在线歌词获取顺序、匹配与搜索词变体、在线歌词解析及翻译/音译附着移植自 H0308/taskbar-lyrics-displayer（Apache-2.0，提交 3fae9287dfb0636fc19a0df2587a1a59a54cf9bb），使用 Go/Rust 实现。许可全文与修改声明见 licenses/Lyrics-Apache-2.0.txt 和 licenses/Lyrics-Upstream-NOTICE.txt。LRCLIB lyricsfile 解析使用 go.yaml.in/yaml/v3 v3.0.5，原许可见 licenses/Go/go.yaml.in-yaml-v3.txt。单时间轴模型、缓存和本地歌词检索保留点屿实现。网易云自动进度独立实现只读进程内存读取，通过客户端自身类型信息、指令解码和参数流向自动推导 x86/x64 音频对象、字段和进度缓存，不按版本号或文件哈希设白名单；本机页面通道为可选回退。替换范围、兼容差异及验证边界见 REWRITE.md 和 NETEASE-SEEKFIX.md。
+在线歌词获取顺序、匹配与搜索词变体、在线歌词解析、翻译/音译附着及 SMTC 自动会话选择与通用采样时钟移植自 H0308/taskbar-lyrics-displayer（Apache-2.0，提交 3fae9287dfb0636fc19a0df2587a1a59a54cf9bb），使用 Go/Rust 实现。许可全文与修改声明见 licenses/Lyrics-Apache-2.0.txt 和 licenses/Lyrics-Upstream-NOTICE.txt。LRCLIB lyricsfile 解析使用 go.yaml.in/yaml/v3 v3.0.5，原许可见 licenses/Go/go.yaml.in-yaml-v3.txt。单时间轴模型、缓存和本地歌词检索保留点屿实现。网易云自动进度独立实现只读进程内存读取，通过客户端自身类型信息、指令解码和参数流向自动推导 x86/x64 音频对象、字段和进度缓存，不按版本号或文件哈希设白名单；本机页面通道为可选回退。替换范围、兼容差异及验证边界见 REWRITE.md 和 NETEASE-SEEKFIX.md。
 
 ## 2. QQ 逐字歌词块解码器
 
@@ -110,9 +110,13 @@ lazy_static 1.5.1，https://github.com/rust-lang-nursery/lazy-static.rs ，MIT O
 使用 MyGo v0.9.0、purego、go-text/typesetting 与 golang.org/x 库，锁定版本见 Go/settings-center/go.mod；许可全文保存在 licenses/Go。中文字体使用 Noto Sans SC，许可见 licenses/NotoSansSC-OFL.txt。
 
 
-## BrimDeck 额度采集（Apache-2.0）
+## BrimDeck 额度采集与播放信息（Apache-2.0）
+
+另从同一提交原生移植 `MediaRouting.cs` 的 Apple Music 歌手／专辑纠正、曲目比较，以及 `MediaSwapGuard.cs` 的短时曲目防抖，应用于浏览器 SMTC，见 `Rust/crates/dotisle-music/src/brimdeck_smtc.rs`。
 
 `MoFeng2223/BrimDeck`，固定提交 `d3215210e2f337c93784e862bea9830754030819`。将 Codex / Claude 本机记录读取、额度来源目录、DeepSeek / DeepSeek Harness、ZCode、GLM、OpenRouter、New API、Sub2API、Command Code、OpenCode、Kimi、MiMo、Grok Bot、CodeAgent、Cursor、Qoder、千问办公、TRAE、WorkBuddy、千问、豆包／Dola 和火山方舟／BytePlus 的相关逻辑原生转译到 `Rust/crates/lyric-native/src/ai_quota*.rs`；受限自定义脚本兼容上游 `fetchUsage(ctx)` 协议。显式授权入口位于 `Go/settings-center/ui/quota_browser_login.go` 与 `quota_cookie_login.go`；各来源的当前范围见 `docs/AI-QUOTA-NATIVE.md`。修改包括 Windows DPAPI 凭据绑定、限制读取与 HTTPS 目的地、不转发重定向、剩余额度分类和灵动岛提醒。不分发 BrimDeck 二进制文件、.NET 运行时或 Antigravity 适配器。全文、原文件和修改声明：`licenses/BrimDeck-Apache-2.0.txt`、`licenses/BrimDeck-NOTICE.txt`。移植文件按 Apache-2.0 提供，其他点屿自有代码仍按其 MIT 许可。Rust 时间解析用 Chrono 0.4.45，完整上游许可见 `licenses/chrono-0.4.45-LICENSE.txt`。
+
+QQ 音乐的本机媒体订阅及消息解析移植自同一提交的 `src/BrimDeck/Native/QqMediaConnection.cs`，在 `Rust/crates/dotisle-music/src/qq_capture.rs` 中用 Rust 实现。只订阅歌曲信息、状态、进度和正在播放的一句歌词；加入来源核验、消息长度限制、系统媒体会话回退及有可信曲目 ID 时的歌词直查。另将同一提交的 `MediaRouting.cs` 整秒进度处理与 `AppleMusicLyrics.cs`、`KugouLocalLyrics.cs` 的本机歌词匹配转译为 Rust。Apple Music 仅匹配起播时间与时长都符合且不歧义的 TTML；酷狗仅查既有本地 KRC 目录，不修改播放器，也不启用调试端口。
 
 ## 邮箱：功能参考与实际依赖
 

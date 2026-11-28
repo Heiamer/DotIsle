@@ -2,6 +2,9 @@
   "repository": "https://github.com/H0308/taskbar-lyrics-displayer",
   "commit": "3fae9287dfb0636fc19a0df2587a1a59a54cf9bb",
   "files": {
+    "src/media/smtc/sampled_timeline.h": "6987e08410fdca171bbce96879247b938794205dcddd51ea09cb9772ed8a1bc9",
+    "src/media/smtc_monitor.cpp": "74ec8f6d3a3e7d4e0632e3bde639b8aeefe13b5df4cad2645535a1665034e607",
+    "src/media/smtc/smtc_common.cpp": "5b8a8e1ed77e5b6dd688954cdbb8a528348277e658e3e091c092d65975408ba1",
     "src/lyric/lrc_parser.cpp": "9020f45350b313889f372b786cdf4dfaf66dbe1d16b92fcefd8f8044fde5d630",
     "src/lyric/lyricsfile_parser.cpp": "c1d8a385ef2482d60a4f5254a1a908c9996828fa674735d49cbd5590e2787066",
     "src/lyric/lyric_http.cpp": "d779b957e198df071117309089cf325ddfdbc8ac745aaa6edebf96f191404d5c",
