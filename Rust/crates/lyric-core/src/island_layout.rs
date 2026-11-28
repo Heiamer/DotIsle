@@ -1,16 +1,23 @@
-//! 灵动岛基础几何与展开形变路径（支持顶部经典模式与底部任务栏向上弹出模式）。
+//! Geometry for the classic island and for both taskbar edges.
 use crate::music_layout::Rect;
 fn blend(p: f64, a: f64, b: f64) -> f64 {
     let t = ((p - a) / (b - a)).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Anchor {
+    Island,
+    TaskbarTop,
+    TaskbarBottom,
+}
+
 #[derive(Clone, Copy)]
 pub struct Layout {
     pub capsule: Rect,
     pub card: Rect,
     pub host: Rect,
-    pub anchor_bottom: bool,
-    pub taskbar_height: f64,
+    anchor: Anchor,
+    taskbar_height: f64,
 }
 impl Layout {
     /// Host 预留最大高度，切换组件时不需反复重建窗口大小。
@@ -21,18 +28,23 @@ impl Layout {
             capsule: Rect::new(24. + (host - width) / 2., 24., width, 40.),
             card: Rect::new(24. + (host - cw) / 2., 24., cw, 264.),
             host: Rect::new(0., 0., host + 48., 332.),
-            anchor_bottom: false,
+            anchor: Anchor::Island,
             taskbar_height: 48.,
         }
     }
-    /// 切换底部任务栏停靠模式：胶囊垂直居中于任务栏槽位，展开卡片位于胶囊上方 10dp。
-    pub fn configure_anchor(&mut self, anchor_bottom: bool, taskbar_height: f64) {
-        self.anchor_bottom = anchor_bottom;
+    pub fn configure_anchor(&mut self, anchor: Anchor, taskbar_height: f64) {
+        self.anchor = anchor;
         self.taskbar_height = taskbar_height.clamp(36., 76.);
         self.sync_vertical();
     }
+    pub fn is_taskbar(self) -> bool {
+        self.anchor != Anchor::Island
+    }
+    pub fn anchors_bottom(self) -> bool {
+        self.anchor == Anchor::TaskbarBottom
+    }
     pub fn sync_vertical(&mut self) {
-        if self.anchor_bottom {
+        if self.is_taskbar() {
             let tb = self.taskbar_height.clamp(36., 76.);
             // 贴合 Windows 11 原生任务栏控件尺寸（48dp 任务栏下约 38dp 高，上下保留 5dp 安全呼吸边距）
             let cap_h = (tb - 10.).clamp(32., 38.);
@@ -41,8 +53,13 @@ impl Layout {
                 self.host.h = min_host_h;
             }
             self.capsule.h = cap_h;
-            self.capsule.y = self.host.h - tb + (tb - cap_h) / 2.;
-            self.card.y = (self.host.h - tb - 10. - self.card.h).max(16.);
+            if self.anchors_bottom() {
+                self.capsule.y = self.host.h - tb + (tb - cap_h) / 2.;
+                self.card.y = (self.host.h - tb - 10. - self.card.h).max(16.);
+            } else {
+                self.capsule.y = (tb - cap_h) / 2.;
+                self.card.y = tb + 10.;
+            }
         } else {
             self.capsule.y = 24.;
             self.card.y = 24.;
@@ -67,7 +84,7 @@ impl Layout {
         let old_center = self.capsule.x + self.capsule.w / 2.;
         self.capsule.w = width;
         self.capsule.h = height;
-        if self.anchor_bottom {
+        if self.is_taskbar() {
             self.capsule.x = (old_center - width / 2.)
                 .clamp(8., (self.host.w - width - 8.).max(8.));
         } else {
@@ -86,7 +103,11 @@ impl Layout {
         let a = self.capsule;
         let b = self.card;
         let arc = (std::f64::consts::PI * p).sin();
-        let y_arc = if self.anchor_bottom { -6. * arc } else { -12. * arc };
+        let y_arc = match self.anchor {
+            Anchor::Island => -12. * arc,
+            Anchor::TaskbarTop => 6. * arc,
+            Anchor::TaskbarBottom => -6. * arc,
+        };
         let rect = Rect::new(
             a.x + (b.x - a.x) * x + 5. * arc,
             a.y + (b.y - a.y) * y + y_arc,
@@ -143,9 +164,29 @@ mod independent_radius_tests {
         }
     }
     #[test]
+    fn taskbar_top_keeps_its_dock_center_after_compact_updates() {
+        let mut l = Layout::new(340.);
+        l.reserve_compact(720.);
+        l.configure_anchor(Anchor::TaskbarTop, 48.);
+        l.align_dock(240., 312.);
+        for width in [340., 380., 260., 340.] {
+            l.set_compact(width, 40.);
+            assert!(l.is_taskbar() && !l.anchors_bottom());
+            assert_eq!(l.capsule.x + l.capsule.w / 2., 240.);
+            assert_eq!(l.capsule.y + l.capsule.h / 2., 24.);
+            assert_eq!(l.card.x + l.card.w / 2., 312.);
+        }
+        assert!(l.card.y >= 48. && l.card.y + l.card.h <= l.host.h);
+        for i in 0..=100 {
+            let (shape, _) = l.morph_shape(i as f64 / 100., 28.);
+            assert!(shape.x >= 0. && shape.y >= 0.);
+            assert!(shape.x + shape.w <= l.host.w && shape.y + shape.h <= l.host.h);
+        }
+    }
+    #[test]
     fn taskbar_anchor_bottom_grows_upward_inside_host() {
         let mut l = Layout::new(240.);
-        l.configure_anchor(true, 48.);
+        l.configure_anchor(Anchor::TaskbarBottom, 48.);
         assert!(l.card.y + l.card.h < l.capsule.y);
         assert_eq!(l.morph_shape(0., 28.).0, l.capsule);
         let (end, _) = l.morph_shape(1., 28.);

@@ -33,6 +33,8 @@ mod gesture_practice;
 use gesture_practice::Step as PracticeStep;
 mod resident_preview;
 mod verification_code;
+mod mail_otp;
+mod dpapi;
 mod volume;
 mod screen_time;
 mod reminder_plugins;
@@ -980,7 +982,7 @@ impl App {
         Rect::new(x, y, w, h)
     }
     fn capsule_corner_radius(&self, h: f64) -> f64 {
-        if self.layout.anchor_bottom {
+        if self.layout.is_taskbar() {
             8.0
         } else {
             self.settings["CapsuleCornerRadius"]
@@ -1430,7 +1432,7 @@ impl App {
         self.dirty = true;
     }
     fn shape(&self) -> (Rect, f64) {
-        let closed_r = if self.layout.anchor_bottom {
+        let closed_r = if self.layout.is_taskbar() {
             6.0
         } else {
             self.settings["CapsuleCornerRadius"]
@@ -1513,7 +1515,8 @@ impl App {
                     scale,
                 );
                 let top = taskbar::top_dock(probe.taskbar, info.rcMonitor);
-                self.layout.configure_anchor(!top, dock.taskbar_height_dp);
+                let anchor = if top { layout::Anchor::TaskbarTop } else { layout::Anchor::TaskbarBottom };
+                self.layout.configure_anchor(anchor, dock.taskbar_height_dp);
                 self.layout.align_dock(dock.capsule_center_in_host_dp, dock.card_center_in_host_dp);
                 let w_px = (self.layout.host.w * scale).ceil() as i32;
                 let h_px = (self.layout.host.h * scale).ceil() as i32;
@@ -1522,7 +1525,8 @@ impl App {
                 } else { dock.win_bottom - h_px };
                 (dock.win_x, y, w_px, h_px)
             } else {
-                self.layout.configure_anchor(true, 48.);
+                self.last_taskbar_probe = None;
+                self.layout.configure_anchor(layout::Anchor::TaskbarBottom, 48.);
                 let w_px = (self.layout.host.w * scale).ceil() as i32;
                 let h_px = (self.layout.host.h * scale).ceil() as i32;
                 let m = info.rcMonitor;
@@ -1531,7 +1535,7 @@ impl App {
             }
         } else {
             self.last_taskbar_probe = None;
-            self.layout.configure_anchor(false, 48.);
+            self.layout.configure_anchor(layout::Anchor::Island, 48.);
             let width = (self.layout.host.w * scale).ceil() as i32;
             let height = (self.layout.host.h * scale).ceil() as i32;
             let floating = self.flag("Floating", false);
@@ -1643,7 +1647,7 @@ impl App {
         }
         if !self.banner.visible() && inside && !self.cursor_inside {
             self.leave_at = None;
-            let on_tb_ctrl = self.layout.anchor_bottom && !self.expanded && [3, 4, 5].contains(&self.hover);
+            let on_tb_ctrl = self.layout.is_taskbar() && !self.expanded && [3, 4, 5].contains(&self.hover);
             if !on_tb_ctrl
                 && !self.user_hidden
                 && !self.island_morph.active()
@@ -2689,7 +2693,7 @@ impl App {
             }
             return 0;
         }
-        if self.layout.anchor_bottom
+        if self.layout.is_taskbar()
             && !self.expanded
             && self.selected == "music"
             && self.snapshot["track"].is_object()
@@ -2954,6 +2958,11 @@ impl App {
                         }
                     }
                 }
+                QUOTA_PREV | QUOTA_NEXT => {
+                    self.agent.view.move_quota_page(if id==QUOTA_PREV {-1} else {1});
+                    self.compact_key.clear();
+                    let _ = self.position();
+                }
                 PREV | NEXT => {
                     self.end_agent_edit(false,true);
                     if id==PREV {self.agent.view.page=self.agent.view.page.saturating_sub(1);}
@@ -3077,7 +3086,7 @@ impl App {
                 if self.expanded {
                     self.held = false;
                     self.retarget(false)
-                } else if self.layout.anchor_bottom || self.selected == resident::ID || self.selected == agent_island::ID || self.mini() || self.flag("ClickAnywhereExpand", false) {
+                } else if self.layout.is_taskbar() || self.selected == resident::ID || self.selected == agent_island::ID || self.mini() || self.flag("ClickAnywhereExpand", false) {
                     self.held = true;
                     self.retarget(true)
                 }
@@ -3225,10 +3234,12 @@ impl App {
             .join(format!("cover-{}.png", self.cover_version));
         json!({"lyricFrame":self.snapshot["frame"],"lyric":self.snapshot["frame"]["currentLine"],"isPureMusic":self.snapshot["frame"]["isPureMusic"],"secondary":s.secondary,"elapsed":s.elapsed,"duration":s.duration,"progress":s.progress,"highlight":s.highlight,"background":format!("#{background:06X}"),"accent":format!("#{accent:06X}"),"coverPath":if cover.is_file(){cover.to_string_lossy().into_owned()}else{String::new()},"width":s.layout.card.w})
     }
-    fn auxiliary_timer_progress(&self) -> Option<(f64, f64)> {
+    fn auxiliary_component(&self) -> Option<&str> {
         let index = self.components.iter().position(|c| c == &self.selected)?;
-        let component = self.components.get((index + 1) % self.components.len())?;
-        let id = component.strip_prefix("timer:")?;
+        (self.components.len() > 1).then(|| self.components[(index + 1) % self.components.len()].as_str())
+    }
+    fn auxiliary_timer_progress(&self) -> Option<(f64, f64)> {
+        let id = self.auxiliary_component()?.strip_prefix("timer:")?;
         let timer = self
             .timers
             .items
@@ -3237,12 +3248,7 @@ impl App {
         Some((timer.progress(), timer.elapsed_ms as f64))
     }
     fn auxiliary_state(&self) -> (bool, f64) {
-        let next = self
-            .components
-            .iter()
-            .position(|c| c == &self.selected)
-            .and_then(|i| self.components.get((i + 1) % self.components.len()));
-        match next.map(String::as_str) {
+        match self.auxiliary_component() {
             Some("update") => (self.updates.active(), 0.),
             Some("music") => (
                 self.snapshot["isPlaying"] == true,
@@ -3379,7 +3385,7 @@ impl App {
                     * (1. - self.music_controls.value.clamp(0., 1.))
             },
             play_shape: self.play_shape.value.clamp(0., 1.),
-            capsule_radius: if self.layout.anchor_bottom {
+            capsule_radius: if self.layout.is_taskbar() {
                 8.0
             } else {
                 self.settings["CapsuleCornerRadius"]
@@ -3440,23 +3446,13 @@ impl App {
             auxiliary_elapsed: self.auxiliary_state().1,
             auxiliary_update_progress: self.updates.panel().progress,
             auxiliary_update_completed: matches!(self.updates.phase(), "ready" | "completed"),
-            auxiliary_kind: self
-                .components
-                .iter()
-                .position(|c| c == &self.selected)
-                .and_then(|i| self.components.get((i + 1) % self.components.len()))
-                .map(|s| {
-                    if s == "todos" {
-                        2
-                    } else if s == "update" {
-                        3
-                    } else if s.starts_with("timer:") {
-                        1
-                    } else {
-                        0
-                    }
-                })
-                .unwrap_or(0),
+            auxiliary_kind: match self.auxiliary_component() {
+                Some(agent_island::ID) => agent_island::KIND,
+                Some("todos") => 2,
+                Some("update") => 3,
+                Some(id) if id.starts_with("timer:") => 1,
+                _ => 0,
+            },
             panel: self.panel.as_ref(),
             previous_panel: self.previous_panel.as_ref(),
             resident: &self.resident.view,
@@ -4153,9 +4149,9 @@ impl App {
         }
         self.dirty=true;
     }
-    unsafe fn tick_agents(&mut self, enabled: bool, can_interrupt: bool) -> Result<()> { unsafe {
+    unsafe fn tick_agents(&mut self, enabled: bool, can_interrupt: bool, profiles: &[ai_quota::sources::Profile]) -> Result<()> { unsafe {
         let (old_visible, old_height, old_editing)=(self.agent_visible(), self.agent.view.height(), self.agent.view.editing);
-        let (changed, appeared, question)=self.agent.poll(enabled,self.ai_quota.readings());
+        let (changed, appeared, question)=self.agent.poll(enabled,self.ai_quota.readings(),profiles);
         if old_editing && !self.agent.view.editing {self.end_agent_edit(false,true);}
         if !changed {return Ok(());}
         if appeared {self.ai_quota.refresh_periodic_soon();}
@@ -4187,8 +4183,9 @@ impl App {
         if !self.demo {
             let settings = ai_quota::Settings::from_value(&self.settings["AiQuotaMonitor"]);
             let can_show = !self.session_locked && !self.island_suppressed() && self.practice.is_none() && !self.flag("PauseNotifications", false);
-            self.tick_agents(settings.enabled && self.practice.is_none() && !self.session_locked, can_show)?;
-            for alert in self.ai_quota.poll(settings, can_show, &self.settings["AiQuotaSources"], &self.data, self.agent.activity()) {
+            let profiles = if settings.enabled { ai_quota::profiles(&self.settings["AiQuotaSources"]) } else { Vec::new() };
+            self.tick_agents(settings.enabled && self.practice.is_none() && !self.session_locked, can_show, &profiles)?;
+            for alert in self.ai_quota.poll(settings, can_show, &profiles, &self.data, self.agent.activity()) {
                 if self.wake_for_transient_notice() { self.alerts.enqueue(alert); }
             }
         }
@@ -4774,7 +4771,7 @@ impl App {
             &&!self.user_hidden&&!self.session_locked&&!self.flag("PauseNotifications",false){
             let(r,rad)=self.shape();
             if self.alerts.pending(){self.ensure_renderer()?;}
-            if self.alerts.begin_at(r,rad,self.layout.host,self.layout.capsule.y,self.start.elapsed().as_secs_f64(),self.flag("Animation",true),self.layout.anchor_bottom){
+            if self.alerts.begin_at(r,rad,self.layout.host,self.layout.capsule.y,self.start.elapsed().as_secs_f64(),self.flag("Animation",true),self.layout.anchors_bottom()){
                 self.hide_at=None;self.fade(1.);self.dirty=true;
             }
         }
@@ -5108,14 +5105,20 @@ impl App {
                 let hydration = self.reminder_plugins.hydration(&self.settings["HydrationToday"], &self.todo_now.date);
                 state["hydrationToday"] = json!({"drankMl":hydration.drank_ml});
                 state["aiQuota"] = self.ai_quota.state(ai_quota::Settings::from_value(&self.settings["AiQuotaMonitor"]), &self.settings["AiQuotaSources"]);
-                state["aiQuota"]["activeAgents"] = json!(self.agent.view.tiles.iter().map(|tile|tile.agent.name()).collect::<Vec<_>>());
+                state["aiQuota"]["activeAgents"] = json!(self.agent.view.tiles.iter().filter_map(|tile|tile.agent().map(agent_island::Agent::name)).collect::<Vec<_>>());
+                state["aiQuota"]["activeRelayTiles"] = json!(self.agent.view.tiles.iter().filter_map(|tile| {
+                    match &tile.kind {
+                        agent_island::TileKind::Relay { id, .. } => Some(json!({"id":id,"lines":tile.wallet})),
+                        _ => None,
+                    }
+                }).collect::<Vec<_>>());
                 state["aiQuota"]["replyPending"] = json!(self.agent.view.prompt.is_some());
                 state["reminderPluginVisible"] = json!(self.alerts.active.as_ref().and_then(|alert| alert.key.strip_prefix("reminder:")));
                 if std::env::var("LYRICISLAND_TEST_PIPE").is_ok_and(|p| p.starts_with("LyricIsland.Settings.test."))
                     && self.alerts.banner.open {
                     let (rect, _, _) = self.alerts.banner.presentation(self.start.elapsed().as_secs_f64());
                     state["testAlertRect"] = json!(rect);
-                    if let Some(alert) = &self.alerts.active {
+                    if let Some(alert) = self.alerts.active.as_ref().filter(|alert| alert.code.is_none()) {
                         state["testAlertKey"] = json!(alert.key);
                     }
                     if self.alerts.active.as_ref().is_some_and(|a| a.hydration.is_some()) {
@@ -5307,9 +5310,7 @@ impl App {
                     || !self.flag("VerificationCodeEnabled", true) || self.flag("PauseNotifications", false) {
                     return json!({"success":true,"shown":false});
                 }
-                let subject:String = r["value"]["subject"].as_str().unwrap_or("").chars().take(240).collect();
-                let body:String = r["value"]["body"].as_str().unwrap_or("").chars().take(1600).collect();
-                let Some(code) = verification_code::extract_from_notice("邮箱", &subject, &body) else {
+                let Some(code) = r["value"]["sealed"].as_str().and_then(mail_otp::decode_code) else {
                     return json!({"success":true,"shown":false});
                 };
                 if !self.wake_for_transient_notice() { return json!({"success":true,"shown":false}); }
@@ -5952,10 +5953,14 @@ impl App {
                         json!({"key":r["value"]["key"],"value":r["value"]["value"],"settings":old}),
                     )
                 };
-                let next = match next {
+                let mut next = match next {
                     Ok(v) => v,
                     Err(e) => return json!({"success":false,"message":e}),
                 };
+                let key = r["value"]["key"].as_str().unwrap_or("");
+                if key == "TaskbarPosition" {
+                    next["TaskbarDockAlign"] = json!("Free");
+                }
                 let size_mode_origin = if r["value"]["key"] == "IslandSizeMode"
                     && !self.taskbar_mode()
                     && !self.user_hidden
@@ -5994,11 +5999,6 @@ impl App {
                     let _ = unsafe { self.position() };
                     self.layout.host.h = self.layout.host.h.max(final_height + 72.);
                     self.dirty = true;
-                }
-                let key = r["value"]["key"].as_str().unwrap_or("");
-                if key == "TaskbarPosition" && self.settings["TaskbarDockAlign"].as_str() != Some("Free") {
-                    self.settings["TaskbarDockAlign"] = json!("Free");
-                    let _ = self.save();
                 }
                 if matches!(
                     key,
@@ -7033,18 +7033,18 @@ unsafe fn wellness_preview(a: &mut App, directory: &Path) -> std::result::Result
 }
 
 unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
-    use agent_island::{Agent, Question, Prompt, Tile};
+    use agent_island::{Agent, Question, Prompt, Tile, TileKind};
     std::fs::create_dir_all(directory)?;
     a.renderer=None;
     a.opacity=1.;
     a.selected=agent_island::ID.into();
     a.panel=Some(activities::Panel{kind:agent_island::KIND,..Default::default()});
     a.agent.view.tiles=vec![
-        Tile{agent:Agent::Codex,hour:Some(18.),week:Some(59.),wallet:vec![],token_quota:None},
-        Tile{agent:Agent::Claude,hour:Some(77.),week:None,wallet:vec![],token_quota:None},
-        Tile{agent:Agent::ZCode,hour:None,week:None,wallet:vec![],token_quota:Some(ai_quota::TokenQuota { remaining: 1_200_000, total: 2_000_000 })},
-        Tile{agent:Agent::Cursor,hour:None,week:Some(61.),wallet:vec![],token_quota:None},
-        Tile{agent:Agent::Harness,hour:None,week:None,wallet:vec!["¥32.80".into(),"$4.20".into()],token_quota:None},
+        Tile{kind:TileKind::Agent(Agent::Codex),hour:Some(18.),week:Some(59.),wallet:vec![],token_quota:None},
+        Tile{kind:TileKind::Agent(Agent::Claude),hour:Some(77.),week:None,wallet:vec![],token_quota:None},
+        Tile{kind:TileKind::Agent(Agent::ZCode),hour:None,week:None,wallet:vec![],token_quota:Some(ai_quota::TokenQuota { remaining: 1_200_000, total: 2_000_000 })},
+        Tile{kind:TileKind::Agent(Agent::Cursor),hour:None,week:Some(61.),wallet:vec![],token_quota:None},
+        Tile{kind:TileKind::Agent(Agent::Harness),hour:None,week:None,wallet:vec!["¥32.80".into(),"$4.20".into()],token_quota:None},
     ];
     a.layout=Layout::new(400.);
     a.layout.reserve_compact(a.agent.view.compact_width());
@@ -7059,7 +7059,7 @@ unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<()
         ("zcode-window-quota", false, Some(0.)),
         ("agent-reply", false, None),
     ] {
-        if let Some(tile) = a.agent.view.tiles.iter_mut().find(|tile| tile.agent == Agent::ZCode) {
+        if let Some(tile) = a.agent.view.tiles.iter_mut().find(|tile| tile.agent() == Some(Agent::ZCode)) {
             tile.hour = zcode_hour;
         }
         if name=="agent-reply" {
@@ -7069,6 +7069,25 @@ unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<()
         a.layout.card.h=a.agent.view.height();
         let mut scene=a.scene();
         scene.frame = if compact { Frame::hidden(a.options()) } else { Frame::expanded() };
+        scene.layout_scale=scale;
+        scene.opacity=1.;
+        scene.animate=false;
+        renderer.render(&scene,false)?;
+        renderer.snapshot(&directory.join(format!("{name}.png")))?;
+    }
+    a.agent.view.set_prompt(None);
+    a.agent.view.tiles = vec![Tile {
+        kind: TileKind::Relay { id:"preview".into(), name:"工作中转站".into(), trigger:Some(Agent::Cursor) },
+        hour:None, week:None, wallet:vec!["账户余额 US$4.20".into()], token_quota:None,
+    }, Tile { kind:TileKind::Agent(Agent::Cursor), hour:None, week:Some(61.), wallet:vec![], token_quota:None }];
+    a.components = vec!["music".into(), agent_island::ID.into()];
+    a.layout.set_compact(258.,40.);
+    for (name, count) in [("quota-satellite-multi", 2), ("quota-satellite-single", 1)] {
+        a.agent.view.tiles.truncate(count);
+        a.selected="music".into();
+        a.panel=None;
+        let mut scene=a.scene();
+        scene.frame=Frame::hidden(a.options());
         scene.layout_scale=scale;
         scene.opacity=1.;
         scene.animate=false;
@@ -9157,6 +9176,19 @@ mod mini_behavior_tests {
             json!({"key":"IslandSizeMode","value":true,"settings":restored})
         )
         .is_err());
+    }
+    #[test]
+    fn quota_satellite_uses_the_next_activity_instead_of_music() {
+        let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
+        a.components = vec!["music".into(), agent_island::ID.into()];
+        a.selected = "music".into();
+        assert_eq!(a.scene().auxiliary_kind, agent_island::KIND);
+        assert!(!a.scene().auxiliary_running);
+        a.selected = agent_island::ID.into();
+        assert_eq!(a.scene().auxiliary_kind, 0);
+        a.components.insert(1, "timer:sample".into());
+        a.selected = "music".into();
+        assert_eq!(a.scene().auxiliary_kind, 1);
     }
     #[test]
     fn mini_hit_region_has_no_satellite_or_invisible_cover() {

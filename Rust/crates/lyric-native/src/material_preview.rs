@@ -342,7 +342,7 @@ pub unsafe fn upgrade(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error
     // 10, 10b, 10c & 11. 高颜值任务栏歌词条（透明融入实时逐字歌词 / 悬停切换控制钮 / 常驻时钟系统状态）+ 向上弹出复用大卡片
     a.layout.card.h=crate::layout::music_height(0.0,12.5);
     a.layout.set_compact(340.,38.);
-    a.layout.configure_anchor(true,48.);
+    a.layout.configure_anchor(crate::layout::Anchor::TaskbarBottom,48.);
     a.layout.align_dock(190.,230.);
     r.resize((a.layout.host.w*a.scene().layout_scale).ceil() as u32,(a.layout.host.h*a.scene().layout_scale).ceil() as u32,r.dpi);
 
@@ -355,6 +355,22 @@ pub unsafe fn upgrade(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error
     s10.lyric="晚风轻轻掠过玻璃海面";s10.compact_secondary="Gentle breeze across the glass sea";
     s10.highlight=0.52;s10.progress=0.42;s10.activity_scales=[0.6,1.0,0.8];s10.activity_opacity=1.;
     render_settled(&mut r,&mut s10)?;r.snapshot(&dir.join("10-taskbar-widget-collapsed.png"))?;files.push("10-taskbar-widget-collapsed.png");
+
+    for (name, center, light, transparent) in [
+        ("10d-taskbar-top-transparent-left.png", 190., false, true),
+        ("10e-taskbar-top-transparent-right.png", 310., true, true),
+        ("10f-taskbar-top-pill-right.png", 310., true, false),
+    ] {
+        let mut top = s10;
+        top.layout.configure_anchor(crate::layout::Anchor::TaskbarTop, 48.);
+        top.layout.align_dock(center, 230.);
+        top.layout.set_compact(340., 38.);
+        top.taskbar_light = light;
+        top.taskbar_transparent = transparent;
+        render_settled(&mut r, &mut top)?;
+        r.snapshot(&dir.join(name))?;
+        files.push(name);
+    }
 
     let mut s10b=s10;
     s10b.taskbar_hovered=true;s10b.hover=4;
@@ -401,7 +417,7 @@ pub unsafe fn upgrade(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error
 
     // 13 & 14. 全新优化的岛周围三大光效（音乐极光呼吸、更新棱镜流光；设置中默认关闭）
     a.layout=crate::layout::Layout::new(260.);
-    a.layout.configure_anchor(false,48.);
+    a.layout.configure_anchor(crate::layout::Anchor::Island,48.);
     let g_scale=r.dpi as f64/96.;
     r.resize((a.layout.host.w*g_scale).ceil() as u32,(a.layout.host.h*g_scale).ceil() as u32,r.dpi);
     a.frame=Frame::hidden(a.options());

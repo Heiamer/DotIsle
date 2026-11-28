@@ -1,4 +1,5 @@
 """Synthetic DesktopToast snapshots and mail bridge checks against an isolated packaged island."""
+import base64
 import argparse
 import json
 from pathlib import Path
@@ -8,8 +9,34 @@ import uuid
 from verify_pomodoro import Runtime
 from verify_unified_center import stop, wait
 
+from verify_relay_balance import protect
 
-def run(runtime, output):
+
+def verify_encrypted_mail(app, state, report):
+    def encrypted(value, entropy=b'DotIsle.MailOtp.v1'):
+        return {'sealed': base64.b64encode(protect(value, entropy)).decode('ascii')}
+    ignored = app.request('mailOtp', encrypted({'subject': 'News', 'body': 'Issue 452316 is available'}))
+    assert ignored == {'success': True, 'shown': False}, ignored
+    mail = {'subject': '邮箱登录安全验证', 'body': '您的登录验证码为 452316，请勿转发。'}
+    assert not app.request('mailOtp', mail)['shown'], 'plaintext email was accepted'
+    assert not app.request('mailOtp', encrypted(mail, b'wrong context'))['shown']
+    reply = app.request('mailOtp', encrypted(mail))
+    assert reply == {'success': True, 'shown': True}, reply
+    wait(lambda: state().get('verificationAlertVisible'), 'mail OTP has a live island card')
+    snapshot = state()
+    assert snapshot['verificationCodeLength'] == 6
+    assert '452316' not in json.dumps(snapshot), 'verification code leaked into settings state'
+    for path in app.data.rglob('*'):
+        if path.is_file() and path.suffix.lower() in {'.txt', '.json', '.log'}:
+            assert mail['body'].encode('utf-8') not in path.read_bytes(), f'mail body persisted: {path.name}'
+    report['checks'].extend([
+        'Plaintext and wrong-context messages are rejected',
+        'DPAPI-protected fixture mail invokes the native verification card without touching clipboard',
+        'The code does not appear in settings state and the mail body is not written into app logs or settings',
+    ])
+
+
+def run(runtime, output, mail_only=False):
     fixture = output.resolve() / ('fixture-' + uuid.uuid4().hex)
     fixture.mkdir(parents=True)
     snapshots = fixture / 'toasts.json'
@@ -38,6 +65,10 @@ def run(runtime, output):
         emit(0, 'Feishu', 'Startup sender', 'Must not replay')
         app.launch(env={'LYRICISLAND_DESKTOP_TOAST_FIXTURE': str(snapshots), 'LOCALAPPDATA': str(fixture / 'Local')})
         state = lambda: app.request('state')
+        if mail_only:
+            verify_encrypted_mail(app, state, report)
+            report['success'] = True
+            return report
         wait(lambda: state()['notificationState'].get('desktopToast', {}).get('access') == 'listening', 'isolated notification reader')
         assert not state()['notificationHistory'], 'Startup toast replayed'
         for seq, provider in enumerate(('DingTalk', 'Feishu'), 1):
@@ -66,14 +97,7 @@ def run(runtime, output):
         time.sleep(1.3)
         assert not any(item.get('title') == 'Paused sender' for item in state()['notificationHistory'])
         report['checks'].append('WinRT startup and pause baselines do not replay retained notifications')
-        ignored = app.request('mailOtp', {'subject': 'News', 'body': 'Issue 452316 is available'})
-        assert ignored == {'success': True, 'shown': False}, ignored
-        mail = {'subject': '邮箱登录安全验证', 'body': '您的登录验证码为 452316，请勿转发。'}
-        reply = app.request('mailOtp', mail)
-        assert reply == {'success': True, 'shown': True}, reply
-        wait(lambda: state().get('verificationAlertVisible'), 'mail OTP has a live island card')
-        assert state()['verificationCodeLength'] == 6
-        report['checks'].append('synthetic new mail invokes the native verification card without touching clipboard')
+        verify_encrypted_mail(app, state, report)
         report['success'] = True
         return report
     except Exception as exc:
@@ -90,5 +114,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--mail-only', action='store_true', help='Verify encrypted mail without the unrelated Windows toast listener')
     args = parser.parse_args()
-    print(json.dumps(run(args.runtime, args.output), ensure_ascii=False))
+    print(json.dumps(run(args.runtime, args.output, args.mail_only), ensure_ascii=False))

@@ -361,6 +361,35 @@ mod tests {
     }
 
     #[test]
+    fn top_dock_slider_remains_monotonic_after_layout_refresh() {
+        use crate::layout::{Anchor, Layout};
+        let monitor = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        let probe = TaskbarProbe {
+            hwnd: 1,
+            taskbar: RECT { bottom: 72, ..monitor },
+            tray: Some(RECT { left: -240, bottom: 72, ..monitor }),
+            centered: true,
+        };
+        assert!(top_dock(probe.taskbar, monitor));
+        let scale = 1.5;
+        let mut prev = f64::NEG_INFINITY;
+        for pct in [0., 12., 50., 88., 100.] {
+            let mut l = Layout::new(340.);
+            l.reserve_compact(720.);
+            let p = compute_dock_placement(probe, "Free", pct, l.host.w, l.capsule.w, l.card.w, scale);
+            l.configure_anchor(Anchor::TaskbarTop, p.taskbar_height_dp);
+            l.align_dock(p.capsule_center_in_host_dp, p.card_center_in_host_dp);
+            for _ in 0..3 { l.set_compact(340., 38.); }
+            let left = p.win_x as f64 + l.capsule.x * scale;
+            let right = left + l.capsule.w * scale;
+            assert!(left > prev, "slider regressed at {pct}%");
+            assert!(left >= monitor.left as f64 && right <= -240.);
+            assert_eq!(l.capsule.y + l.capsule.h / 2., 24.);
+            prev = left;
+        }
+    }
+
+    #[test]
     fn free_mode_interpolates_across_safe_taskbar_span() {
         let probe = TaskbarProbe {
             hwnd: 1,

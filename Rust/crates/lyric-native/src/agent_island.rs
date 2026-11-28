@@ -1,5 +1,5 @@
 //! Native activity state and shared geometry for the AI quota island.
-use crate::{ai_quota::Reading, layout::Rect};
+use crate::{ai_quota::{sources::Profile, Reading}, layout::Rect};
 use std::{
     collections::BTreeMap,
     sync::mpsc,
@@ -13,7 +13,10 @@ pub const PREV: i32 = 1701;
 pub const NEXT: i32 = 1702;
 pub const CUSTOM: i32 = 1703;
 pub const SEND: i32 = 1704;
+pub const QUOTA_PREV: i32 = 1705;
+pub const QUOTA_NEXT: i32 = 1706;
 pub const OPTION: i32 = 1720;
+const QUOTA_PAGE_SIZE: usize = 5;
 pub const OPTIONS: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -67,16 +70,46 @@ impl Agent {
     }
 }
 #[derive(Clone, Debug, PartialEq)]
+pub enum TileKind {
+    Agent(Agent),
+    Relay { id: String, name: String, trigger: Option<Agent> },
+}
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tile {
-    pub agent: Agent,
+    pub kind: TileKind,
     pub hour: Option<f64>,
     pub week: Option<f64>,
     pub wallet: Vec<String>,
     pub token_quota: Option<crate::ai_quota::TokenQuota>,
 }
 impl Tile {
+    pub fn agent(&self) -> Option<Agent> {
+        match self.kind { TileKind::Agent(agent) => Some(agent), TileKind::Relay { .. } => None }
+    }
+    pub fn title(&self) -> &str {
+        match &self.kind { TileKind::Agent(agent) => agent.name(), TileKind::Relay { name, .. } => name }
+    }
+    pub fn is_relay(&self) -> bool { matches!(self.kind, TileKind::Relay { .. }) }
+    pub fn relay_trigger(&self) -> Option<Agent> {
+        match self.kind { TileKind::Relay { trigger, .. } => trigger, _ => None }
+    }
+    fn same_source(&self, old: &Self) -> bool {
+        match (&self.kind, &old.kind) {
+            (TileKind::Agent(a), TileKind::Agent(b)) => a == b,
+            (TileKind::Relay { id: a, trigger: at, .. }, TileKind::Relay { id: b, trigger: bt, .. }) => a == b && at == bt,
+            _ => false,
+        }
+    }
+    fn relay(row: &Profile, reading: Option<&Reading>, at: i64) -> Self {
+        Self {
+            kind: TileKind::Relay { id: row.id.clone(), name: row.display_name().into(), trigger: row.agent },
+            hour: reading.and_then(|r| r.five_hour), week: reading.and_then(|r| r.weekly),
+            wallet: reading.map(|r| r.relay_island_summary(at)).unwrap_or_else(|| vec!["等待余额检测".into()]),
+            token_quota: None,
+        }
+    }
     pub fn fallback_tokens(&self) -> Option<crate::ai_quota::TokenQuota> {
-        if self.agent == Agent::ZCode && self.hour.is_none() && self.week.is_none() {
+        if self.agent() == Some(Agent::ZCode) && self.hour.is_none() && self.week.is_none() {
             self.token_quota
         } else {
             None
@@ -85,7 +118,7 @@ impl Tile {
 
     fn new(agent: Agent, quota: Option<&Reading>) -> Self {
         Self {
-            agent,
+            kind: TileKind::Agent(agent),
             hour: quota.and_then(|q| q.five_hour),
             week: quota.and_then(|q| q.weekly),
             wallet: quota.map(Reading::harness_balances).unwrap_or_default(),
@@ -118,6 +151,7 @@ pub struct View {
     pub tiles: Vec<Tile>,
     pub prompt: Option<Prompt>,
     pub page: usize,
+    quota_page: usize,
     pub editing: bool,
     pub draft: Vec<u16>,
     pub sending: bool,
@@ -134,11 +168,29 @@ pub fn tile_rect(card: Rect, i: usize, count: usize) -> Rect {
 }
 
 impl View {
+    pub fn visible_tiles(&self) -> &[Tile] {
+        let start = (self.quota_page * QUOTA_PAGE_SIZE).min(self.tiles.len());
+        &self.tiles[start..(start + QUOTA_PAGE_SIZE).min(self.tiles.len())]
+    }
+    pub fn quota_pages(&self) -> usize { self.tiles.len().div_ceil(QUOTA_PAGE_SIZE).max(1) }
+    pub fn quota_page(&self) -> usize { self.quota_page }
+    pub fn move_quota_page(&mut self, direction: isize) {
+        self.quota_page = self.quota_page.saturating_add_signed(direction).min(self.quota_pages() - 1);
+    }
+    fn replace_tiles(&mut self, tiles: Vec<Tile>) -> (bool, bool) {
+        let new_source = tiles.iter().position(|tile| !self.tiles.iter().any(|old| tile.same_source(old)));
+        let changed = tiles != self.tiles;
+        self.tiles = tiles;
+        if let Some(i) = new_source { self.quota_page = i / QUOTA_PAGE_SIZE; }
+        self.move_quota_page(0);
+        (changed, new_source.is_some())
+    }
     pub fn compact_width(&self) -> f64 {
-        (136. * self.tiles.len().max(1) as f64 + 16.).min(MAX_COMPACT_WIDTH)
+        (136. * self.visible_tiles().len().max(1) as f64 + 16.).min(MAX_COMPACT_WIDTH)
     }
     pub fn height(&self) -> f64 {
-        let quota_height = 148. + self.tiles.len().max(1).div_ceil(2).saturating_sub(1) as f64 * 88.;
+        let quota_height = 148. + self.visible_tiles().len().max(1).div_ceil(2).saturating_sub(1) as f64 * 88.
+            + if self.quota_pages() > 1 { 38. } else { 0. };
         self.prompt.as_ref().map_or(quota_height, |p| {
             let rows = p
                 .questions
@@ -293,6 +345,9 @@ pub fn hit(v: &View, r: Rect, x: f64, y: f64) -> i32 {
         if v.can_send() && send(r).contains(x, y) {
             return SEND;
         }
+    } else if v.quota_pages() > 1 {
+        if v.quota_page() > 0 && prev(r).contains(x, y) { return QUOTA_PREV; }
+        if v.quota_page() + 1 < v.quota_pages() && next(r).contains(x, y) { return QUOTA_NEXT; }
     }
     0
 }
@@ -311,7 +366,7 @@ impl Monitor {
         self.activity_known.then_some(self.active)
     }
 
-    pub fn poll(&mut self, enabled: bool, readings: &[Reading]) -> (bool, bool, bool) {
+    pub fn poll(&mut self, enabled: bool, readings: &[Reading], profiles: &[Profile]) -> (bool, bool, bool) {
         if !enabled {
             let changed = !self.view.tiles.is_empty() || self.view.prompt.is_some();
             *self = Self::default();
@@ -349,27 +404,8 @@ impl Monitor {
             }
         }
         let (prompt, feedback) = self.bridge.poll(self.active[0]);
-        let tiles: Vec<_> = Agent::ALL
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| self.active[*i])
-            .map(|(_, a)| {
-                Tile::new(
-                    a,
-                    readings
-                        .iter()
-                        .filter(|r| r.provider == a.provider())
-                        .max_by_key(|r| {
-                            usize::from(r.five_hour.is_some()) + usize::from(r.weekly.is_some()) + r.harness_balances().len() + usize::from(r.zcode_tokens(crate::ai_quota::now()).is_some())
-                        }),
-                )
-            })
-            .collect();
-        let appeared = tiles
-            .iter()
-            .any(|tile| !self.view.tiles.iter().any(|old| old.agent == tile.agent));
-        let changed = tiles != self.view.tiles;
-        self.view.tiles = tiles;
+        let tiles = quota_tiles(self.active, profiles, readings, crate::ai_quota::now());
+        let (changed, appeared) = self.view.replace_tiles(tiles);
         let question_changed = self.view.set_prompt(prompt);
         if let Some(feedback) = feedback {
             self.view.feedback = feedback;
@@ -380,6 +416,30 @@ impl Monitor {
             question_changed && self.view.prompt.is_some(),
         )
     }
+}
+
+fn quota_tiles(active: Activity, profiles: &[Profile], readings: &[Reading], at: i64) -> Vec<Tile> {
+    // A trigger controls when to read/show that one relay; it never makes the
+    // relay a Codex/Claude quota or requires readings from either provider.
+    let relays = profiles.iter()
+        .filter(|row| row.supports_agent() && row.agent.is_some_and(|a| active[a.index()]))
+        .map(|row| Tile::relay(row, readings.iter().find(|r| r.matches_profile(row)), at));
+    let agents = Agent::ALL
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| active[*i])
+            .map(|(_, a)| {
+                Tile::new(
+                    a,
+                    readings
+                        .iter()
+                        .filter(|r| r.provider == a.provider())
+                        .max_by_key(|r| {
+                            usize::from(r.five_hour.is_some()) + usize::from(r.weekly.is_some()) + r.harness_balances().len() + usize::from(r.zcode_tokens(at).is_some())
+                        }),
+                )
+            });
+    relays.chain(agents).collect()
 }
 
 fn processes() -> Option<Activity> {
@@ -459,6 +519,48 @@ mod tests {
         assert_eq!(Agent::process("DeepSeek Harness.exe"), Some(Agent::Harness));
         assert_eq!(Agent::process("Cursor.exe"), Some(Agent::Cursor));
         assert_eq!(Agent::process("node.exe"), None);
+    }
+    fn relay(id: usize, agent: Option<Agent>) -> Profile {
+        Profile { id: format!("{id:032x}"), provider: "sub2api".into(),
+            site: "https://relay.example".into(), name: format!("Relay {id}"), agent }
+    }
+    #[test]
+    fn only_the_bound_running_agent_surfaces_a_relay_without_builtin_readings() {
+        let profiles = [relay(1, None), relay(2, Some(Agent::Cursor)), relay(3, Some(Agent::Claude))];
+        assert!(quota_tiles([false; AGENT_COUNT], &profiles, &[], 100).is_empty());
+        let mut activity = [false; AGENT_COUNT];
+        activity[Agent::Cursor.index()] = true;
+        let tiles = quota_tiles(activity, &profiles, &[], 100);
+        assert_eq!(tiles.iter().map(Tile::title).collect::<Vec<_>>(), ["Relay 2", "Cursor"]);
+        assert!(tiles[0].is_relay());
+        assert_eq!(tiles[0].relay_trigger(), Some(Agent::Cursor));
+        assert_eq!(tiles[0].wallet, ["等待余额检测"]);
+        assert_eq!(tiles[1].agent(), Some(Agent::Cursor));
+        let mut view = View::default();
+        assert_eq!(view.replace_tiles(tiles.clone()), (true, true));
+        assert_eq!(view.replace_tiles(tiles), (false, false));
+        assert_eq!(view.replace_tiles(quota_tiles([false; AGENT_COUNT], &profiles, &[], 101)), (true, false));
+        assert!(view.visible_tiles().is_empty());
+    }
+    #[test]
+    fn quota_pages_are_bounded_and_reachable_when_many_relays_share_a_trigger() {
+        let profiles = (0..12).map(|i| relay(i, Some(Agent::ZCode))).collect::<Vec<_>>();
+        let mut active = [false; AGENT_COUNT];
+        active[Agent::ZCode.index()] = true;
+        let mut view = View::default();
+        view.replace_tiles(quota_tiles(active, &profiles, &[], 100));
+        assert_eq!(view.quota_pages(), 3);
+        assert_eq!(view.visible_tiles().len(), 5);
+        let card = Rect::new(0., 0., 400., view.height());
+        let control = next(card);
+        let last = tile_rect(card, 4, 5);
+        assert!(last.y + last.h < control.y);
+        assert_eq!(hit(&view, card, control.x + 2., control.y + 2.), QUOTA_NEXT);
+        view.move_quota_page(2);
+        assert_eq!(view.visible_tiles().len(), 3);
+        assert_eq!(view.visible_tiles().last().unwrap().agent(), Some(Agent::ZCode));
+        view.replace_tiles(Vec::new());
+        assert_eq!(view.quota_page(), 0);
     }
     #[test]
     fn zcode_only_falls_back_to_tokens_without_either_window() {
