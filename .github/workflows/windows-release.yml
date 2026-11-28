@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+      - "!v5.3.1" # Built and uploaded locally; do not create a second draft.
   workflow_dispatch:
     inputs:
       version:

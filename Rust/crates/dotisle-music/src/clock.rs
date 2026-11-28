@@ -1,11 +1,12 @@
-use crate::lyrics_client::Timeline;
+use crate::{lyrics_client::Timeline,sampled_smtc::SampledTimeline};
 // Playback clock: monotonic interpolation, repeated SMTC timestamps, pause and calibration.
 use lyric_core::{models::Playback};
-#[derive(Default)]pub struct PlaybackClock{identity:String,anchor:f64,seconds:f64,playing:bool,last_raw:Option<f64>,last_update:Option<i64>,manual:bool,pub position:f64,pub local:bool,pub status:String}
+#[derive(Default)]pub struct PlaybackClock{identity:String,anchor:f64,seconds:f64,playing:bool,last_raw:Option<f64>,last_update:Option<i64>,manual:bool,sampled:Option<SampledTimeline>,sampled_duration:f64,pub position:f64,pub local:bool,pub status:String}
 impl PlaybackClock{
     fn estimate(&self,now:f64)->f64{self.seconds+if self.playing{(now-self.anchor).max(0.)}else{0.}}
     fn anchor(&mut self,seconds:f64,playing:bool,now:f64){self.seconds=if seconds.is_finite(){seconds.max(0.)}else{0.};self.anchor=now;self.playing=playing}
     pub fn observe(&mut self,p:&Playback,updated:i64,unix:i64,now:f64,native:bool)->f64{
+        if self.sampled.is_some(){*self=Self::default();}
         let Some(t)=p.track.as_ref()else{*self=Self::default();self.status="等待播放器".into();return 0.};
         let identity=Timeline::build_stable_track_identity(t);let mut raw=p.raw_position.unwrap_or_default().as_secs_f64();let duration=t.duration.as_secs_f64();
         if !raw.is_finite()||raw<0.||raw>=86400.||duration>0.&&raw>duration+5.{raw=0.}
@@ -24,8 +25,24 @@ impl PlaybackClock{
         }
         self.last_raw=Some(raw);if duration>0.{self.position=self.position.min(duration)}self.position.max(0.)
     }
-    pub fn synchronize(&mut self,seconds:f64,now:f64){if !self.identity.is_empty()&&seconds.is_finite()&&(0.0..=86400.0).contains(&seconds){self.manual=true;self.anchor(seconds,self.playing,now);self.position=seconds;self.local=true;self.status="本地计时 · 已校准".into()}}
-    pub fn position(&self,now:f64)->f64{self.estimate(now).max(0.)}
+    pub(crate) fn observe_smtc(&mut self,p:&Playback,updated:i64,unix:i64,now:f64,rate:f64)->f64{
+        let Some(t)=p.track.as_ref()else{return self.observe(p,updated,unix,now,false)};
+        let identity=Timeline::build_stable_track_identity(t);
+        if self.identity!=identity||self.sampled.is_none(){*self=Self::default();self.identity=identity;}
+        let duration=t.duration.as_secs_f64();
+        let sample=p.raw_position.map(|raw|raw.as_secs_f64())
+            .filter(|raw|*raw<86400.&&(duration<=0.||*raw<=duration+5.))
+            .map(|raw|(raw,updated));
+        let timeline=self.sampled.get_or_insert_with(Default::default);
+        timeline.observe(sample,p.is_playing,rate,unix,now);
+        self.sampled_duration=duration;
+        self.position=timeline.position(now,duration);
+        self.local=!sample.is_some_and(|(raw,ts)|ts>0&&ts<=unix.saturating_add(5000)&&(duration>0.||raw>0.));
+        self.status=if self.local{if self.manual{"本地计时 · 已校准"}else{"本地计时 · 播放器未提供有效进度"}}else{self.manual=false;"系统时间轴"}.into();
+        self.position
+    }
+    pub fn synchronize(&mut self,seconds:f64,now:f64){if !self.identity.is_empty()&&seconds.is_finite()&&(0.0..=86400.0).contains(&seconds){self.manual=true;if let Some(t)=self.sampled.as_mut(){t.synchronize(seconds,now)}else{self.anchor(seconds,self.playing,now)}self.position=seconds;self.local=true;self.status="本地计时 · 已校准".into()}}
+    pub fn position(&mut self,now:f64)->f64{if let Some(t)=self.sampled.as_mut(){t.position(now,self.sampled_duration)}else{self.estimate(now).max(0.)}}
 }
 #[cfg(test)]mod tests{use super::*;use lyric_core::models::Track;use std::time::Duration;#[test]fn repeated_paused_timestamp_does_not_count_pause_time(){let mut c=PlaybackClock::default();let mut p=Playback::playing(Track::new("t","t","a","","Netease",Duration::from_secs(180)),Duration::from_secs(5));p.raw_position=Some(Duration::from_secs(5));assert_eq!(c.observe(&p,1000,1000,0.,false),5.);p.is_playing=false;assert_eq!(c.observe(&p,1000,2000,1.,false),6.);assert_eq!(c.observe(&p,1000,10000,9.,false),6.);p.is_playing=true;assert_eq!(c.observe(&p,1000,11000,10.,false),6.);assert_eq!(c.observe(&p,1000,12000,11.,false),7.);}}
 

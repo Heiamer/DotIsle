@@ -5,6 +5,11 @@ License: Apache-2.0 (full text: Lyrics-Apache-2.0.txt)
 
 DotIsle ports the automatic online source order, source HTTP contracts, matching,
 search variants, secondary alignment, preview alignment and online parsers to Go/Rust.
-The upstream C++ sources are not required at runtime. Local files and the existing
-DotIsle media/display adapters keep their own implementations. Product User-Agent
+DotIsle also adapts automatic SMTC session selection and COM identity comparison
+from src/media/smtc_monitor.cpp and src/media/smtc/smtc_common.cpp to Rust.
+This adaptation retains DotIsle source filters and polling and does not port
+manual source preference. The sampled SMTC clock is adapted from
+src/media/smtc/sampled_timeline.h; DotIsle uses a monotonic presentation clock
+and honors the SMTC playback rate. The upstream C++ sources are not required at runtime.
+Local lyrics, player-specific timing and display retain DotIsle implementations. Product User-Agent
 identifies DotIsle. No forwarding service or Java runtime is used.

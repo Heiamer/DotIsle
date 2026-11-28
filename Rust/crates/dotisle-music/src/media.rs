@@ -1,7 +1,10 @@
 //! Native SMTC sessions. Every WinRT operation has an explicit bounded wait.
 use std::{sync::{Arc,atomic::{AtomicU64,Ordering}},time::{Duration,Instant,SystemTime,UNIX_EPOCH},sync::mpsc};
-use windows::{core::Result,Foundation::TypedEventHandler,Media::Control::*,Storage::Streams::{DataReader,InputStreamOptions}};
+use windows::{core::{Interface,IUnknown,Result},Foundation::TypedEventHandler,Media::Control::*,Storage::Streams::{DataReader,InputStreamOptions}};
 use lyric_core::models::{Track,Playback};
+use crate::brimdeck_smtc::{self,BrowserSwapGuard,TimelineReading,TimelineOwnership,WholeSecondClock,ticks_to_seconds};
+use GlobalSystemMediaTransportControlsSession as Session;
+use GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus;
 
 macro_rules! wait {
     ($operation:expr)=>{{
@@ -92,15 +95,33 @@ pub fn netease_window_metadata(filter:&SourceFilter)->Option<(String,String)>{
     }
     let mut result=None;unsafe{let _=EnumWindows(Some(visit),LPARAM(&mut result as *mut _ as isize));}*cache=(Instant::now(),result.clone());result
 }
-/// No session may be playing or current, but a paused player is still the one
-/// the island must control; only compare against a priority that exists.
-fn better(priority:Option<(bool,bool)>,candidate:(bool,bool))->bool{priority.is_none_or(|p|candidate<p)}
+// Automatic SMTC selection adapted from H0308/taskbar-lyrics-displayer
+// src/media/smtc_monitor.cpp and smtc/smtc_common.cpp, commit 3fae9287dfb0.
+// Apache-2.0; see licenses/Lyrics-Upstream-NOTICE.txt. DotIsle source filters
+// and polling are kept, and the upstream manual preference path is not ported.
+fn same_session(left:&Session,right:&Session)->bool{
+    if left.as_raw()==right.as_raw(){return true}
+    match (left.cast::<IUnknown>(),right.cast::<IUnknown>()){
+        (Ok(left),Ok(right))=>left.as_raw()==right.as_raw(),
+        _=>false,
+    }
+}
+
+fn session_priority(status:PlaybackStatus,current:bool,selected:bool)->Option<u8>{
+    match status{
+        PlaybackStatus::Playing=>Some(if current{0}else{1}),
+        PlaybackStatus::Opened|PlaybackStatus::Changing|PlaybackStatus::Paused|PlaybackStatus::Stopped=>
+            Some(if selected{2}else if current{3}else{4}),
+        _=>None,
+    }
+}
 #[derive(Clone)]pub struct MediaSample { pub playback:Playback,pub updated_ms:i64,pub raw:f64,pub status:String,pub rate:f64,pub cover_identity:String }
 pub struct Media {
     manager:GlobalSystemMediaTransportControlsSessionManager,
     pub active:Option<GlobalSystemMediaTransportControlsSession>,
     pub events:Arc<AtomicU64>,manager_tokens:(i64,i64),session_tokens:Option<(GlobalSystemMediaTransportControlsSession,i64,i64,i64)>,
-    cached_info:Option<GlobalSystemMediaTransportControlsSessionPlaybackInfo>,cached_timeline:Option<GlobalSystemMediaTransportControlsSessionTimelineProperties>,cached_properties:Option<GlobalSystemMediaTransportControlsSessionMediaProperties>,properties_at:Instant,properties_events:u64,blank_since:Option<Instant>,
+    cached_timeline:Option<GlobalSystemMediaTransportControlsSessionTimelineProperties>,cached_properties:Option<GlobalSystemMediaTransportControlsSessionMediaProperties>,properties_at:Instant,properties_events:u64,blank_since:Option<Instant>,
+    browser_swap:BrowserSwapGuard,browser_shown:Option<MediaSample>,timeline_owner:TimelineOwnership,whole_seconds:WholeSecondClock,clock_track:String,
     artwork:crate::artwork::ArtworkCache,cover_rx:Option<mpsc::Receiver<(String,Option<Vec<u8>>)>>,cover_retry:Instant,property_events:Arc<AtomicU64>,cover_events:u64,
 }
 impl Media{
@@ -109,38 +130,81 @@ impl Media{
         let manager=wait!(GlobalSystemMediaTransportControlsSessionManager::RequestAsync());let events=Arc::new(AtomicU64::new(0));
         let count=events.clone();let a=manager.SessionsChanged(&TypedEventHandler::new(move|_,_|{count.fetch_add(1,Ordering::Relaxed);Ok(())}))?;
         let count=events.clone();let b=manager.CurrentSessionChanged(&TypedEventHandler::new(move|_,_|{count.fetch_add(1,Ordering::Relaxed);Ok(())}))?;
-        Ok(Self{manager,active:None,events,manager_tokens:(a,b),session_tokens:None,cached_info:None,cached_timeline:None,cached_properties:None,properties_at:Instant::now(),properties_events:u64::MAX,blank_since:None,artwork:Default::default(),cover_rx:None,cover_retry:Instant::now(),property_events:Arc::new(AtomicU64::new(0)),cover_events:u64::MAX})
+        Ok(Self{manager,active:None,events,manager_tokens:(a,b),session_tokens:None,cached_timeline:None,cached_properties:None,properties_at:Instant::now(),properties_events:u64::MAX,blank_since:None,browser_swap:Default::default(),browser_shown:None,timeline_owner:Default::default(),whole_seconds:Default::default(),clock_track:String::new(),artwork:Default::default(),cover_rx:None,cover_retry:Instant::now(),property_events:Arc::new(AtomicU64::new(0)),cover_events:u64::MAX})
     }
     pub fn read(&mut self,filter:&SourceFilter)->Result<MediaSample>{
-        let sessions=self.manager.GetSessions()?;let current=self.manager.GetCurrentSession().ok();let mut best=None;let mut priority:Option<(bool,bool)>=None;
+        let sessions=self.manager.GetSessions()?;
+        let current=self.manager.GetCurrentSession().ok();
+        let mut best=None;
+        let mut priority=u8::MAX;
+        // Only consider listed sessions, even if Windows returns a stale CurrentSession.
         for i in 0..sessions.Size()?{
-            let Ok(s)=sessions.GetAt(i)else{continue};let Ok(id)=s.SourceAppUserModelId()else{continue};let source=id.to_string();if !filter.allows(&source){continue}
-            let playing=s.GetPlaybackInfo().ok().and_then(|p|p.PlaybackStatus().ok())==Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-            let candidate=(!playing,current.as_ref()!=Some(&s));if better(priority,candidate)||priority==Some(candidate)&&self.active.as_ref()==Some(&s){priority=Some(candidate);best=Some(s)}
+            let Ok(session)=sessions.GetAt(i)else{continue};
+            let Ok(id)=session.SourceAppUserModelId()else{continue};
+            let source_id=id.to_string();
+            if source_id.trim().is_empty()||!filter.allows(&source_id){continue}
+            let Ok(info)=session.GetPlaybackInfo()else{continue};
+            let Ok(status)=info.PlaybackStatus()else{continue};
+            let is_current=current.as_ref().is_some_and(|s|same_session(s,&session));
+            let is_selected=self.active.as_ref().is_some_and(|s|same_session(s,&session));
+            let Some(rank)=session_priority(status,is_current,is_selected)else{continue};
+            if rank<priority{
+                priority=rank;
+                best=Some((session,source_id,info,status));
+                if rank==0{break}
+            }
         }
-        let Some(session)=best else{self.set_active(None);return Ok(MediaSample{playback:Playback::idle(),updated_ms:0,raw:0.,status:"Closed".into(),rate:1.,cover_identity:String::new()})};
+        let Some((session,source_id,info,status))=best else{self.set_active(None);return Ok(MediaSample{playback:Playback::idle(),updated_ms:0,raw:0.,status:"Closed".into(),rate:1.,cover_identity:String::new()})};
         self.set_active(Some(session.clone()));
-        let source_id=session.SourceAppUserModelId()?.to_string();let source=normalize_source(&source_id);
+        let source=normalize_source(&source_id);
         let events=self.property_events.load(Ordering::Acquire);
         if self.cached_properties.is_none() || events!=self.properties_events || self.properties_at.elapsed()>=Duration::from_millis(800){
             // A transient provider error must not tear down a valid session.
-            match Self::properties(&session){Ok(p)=>{let blank=p.Title().map(|s|s.is_empty()).unwrap_or(true);let had_title=self.cached_properties.as_ref().and_then(|p|p.Title().ok()).is_some_and(|s|!s.is_empty());let now=Instant::now();if blank&&had_title{let since=*self.blank_since.get_or_insert(now);if now.duration_since(since)>=Duration::from_millis(1500){self.cached_properties=Some(p);}}else{self.blank_since=None;self.cached_properties=Some(p);}self.properties_events=events;},Err(e)if self.cached_properties.is_none()=>return Err(e),Err(_)=>{}}
+            match Self::properties(&session){Ok(p)=>{let blank=p.Title().map(|s|s.is_empty()).unwrap_or(true);let had_title=self.cached_properties.as_ref().and_then(|p|p.Title().ok()).is_some_and(|s|!s.is_empty());let now=Instant::now();if source!="Browser"&&blank&&had_title{let since=*self.blank_since.get_or_insert(now);if now.duration_since(since)>=Duration::from_millis(1500){self.cached_properties=Some(p);}}else{self.blank_since=None;self.cached_properties=Some(p);}self.properties_events=events;},Err(_)=>{}}
             self.properties_at=Instant::now();
         }
-        let props=self.cached_properties.as_ref().unwrap();
+        let Some(props)=self.cached_properties.as_ref()else{
+            // A responsive Windows session may publish metadata after playback status.
+            // Do not tear down its listeners or reuse another provider's title.
+            let mut playback=Playback::idle();
+            playback.source_app_user_model_id=source_id;
+            return Ok(MediaSample{playback,updated_ms:0,raw:0.,status:"WaitingMetadata".into(),rate:1.,cover_identity:String::new()});
+        };
         let mut title=props.Title().map(|s|s.to_string()).unwrap_or_default();let mut artist=props.Artist().map(|s|s.to_string()).unwrap_or_default();
         if artist.trim().is_empty(){artist=props.AlbumArtist().map(|s|s.to_string()).unwrap_or_default()}
         if source=="Netease"&&(title.trim().is_empty()||title.eq_ignore_ascii_case("Unknown Title")){if let Some((name,singer))=netease_window_metadata(filter){title=name;artist=singer;}}
         let mut song_id=None;if let Ok(genres)=props.Genres(){for i in 0..genres.Size().unwrap_or(0){if let Ok(genre)=genres.GetAt(i){if let Some(id)=genre_song_id(&source,&genre.to_string()){song_id=Some(id);break}}}}
 
-        let (title,artist)=normalize_metadata(&source,&title,&artist);let album=props.AlbumTitle().map(|s|s.to_string()).unwrap_or_default();let info=session.GetPlaybackInfo().ok().or_else(||self.cached_info.clone());self.cached_info=info.clone();let status=info.as_ref().and_then(|i|i.PlaybackStatus().ok()).unwrap_or(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused);
+        let (title,artist)=normalize_metadata(&source,&title,&artist);let album=props.AlbumTitle().map(|s|s.to_string()).unwrap_or_default();
+        let (artist,album)=brimdeck_smtc::artist_album(&source,artist,album);
         let playing=status==GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
         let status_name=match status{GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing=>"Playing",GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused=>"Paused",GlobalSystemMediaTransportControlsSessionPlaybackStatus::Stopped=>"Stopped",GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed=>"Closed",_=>"Changing"};
+        let cover_key=format!("{source_id}|{title}|{artist}|{album}|{}",song_id.as_deref().unwrap_or(""));
+        if self.clock_track!=cover_key{self.clock_track.clone_from(&cover_key);self.whole_seconds=Default::default();}
         let timeline=session.GetTimelineProperties().ok().or_else(||self.cached_timeline.clone());self.cached_timeline=timeline.clone();
-        let raw=timeline.as_ref().and_then(|t|t.Position().ok()).map(|t|t.Duration as f64/10000000.).unwrap_or(0.);
-        let duration=timeline.as_ref().and_then(|t|t.EndTime().ok().filter(|d|d.Duration>0).or_else(||t.MaxSeekTime().ok())).map(|d|d.Duration as f64/10000000.).unwrap_or(0.).clamp(0.,86400.);
-        let updated_ms=timeline.as_ref().and_then(|t|t.LastUpdatedTime().ok()).map(|d|d.UniversalTime/10000-11644473600000).unwrap_or(0);
-        let cover_key=format!("{source_id}|{title}|{artist}|{album}|{}",song_id.as_deref().unwrap_or(""));let now=Instant::now();
+        let now=Instant::now();let unix=unix_ms();
+        let rate=info.PlaybackRate().ok().and_then(|r|r.Value().ok()).filter(|r|r.is_finite()&&(0.0..=32.).contains(r)).unwrap_or(1.);
+        let timing=timeline.as_ref().and_then(read_timeline).filter(|t|!title.is_empty()&&self.timeline_owner.accept(&cover_key,*t));
+        let duration=timing.map_or(0.,TimelineReading::duration);
+        let position=timing.and_then(|t|t.position(unix).map(|position|(t,position)));
+        let (raw_position,updated_ms)=position.map_or((None,0),|(t,position)|{
+            let raw=if source=="AppleMusic"{self.whole_seconds.correct(t,position,playing,rate)}else{ticks_to_seconds(position)};
+            (Some(raw),t.stamp_ms)
+        });
+        let raw=raw_position.unwrap_or(0.);
+        let browser=source=="Browser";
+        if browser{
+            let unix=unix_ms();
+            let known=raw_position.filter(|raw|updated_ms>0&&updated_ms<=unix&&duration>0.&&*raw<=duration)
+                .map(|raw|(raw+(if playing{(unix-updated_ms)as f64/1000.*rate.max(0.)}else{0.})).min(duration));
+            if let Some(old)=self.browser_shown.as_ref(){
+                if let Some(track)=old.playback.track.as_ref(){
+                    if self.browser_swap.holds(old.playback.is_playing,(&track.title,&track.artist),playing,(&title,&artist),known,now){
+                        return Ok(old.clone())
+                    }
+                }
+            }
+        }
         if self.artwork.select(cover_key.clone(),now){self.cover_rx=None;self.cover_retry=now;}
         if events!=self.cover_events{self.cover_retry=now;self.cover_events=events;}
         if let Some((key,bytes))=self.cover_rx.as_ref().and_then(|r|r.try_recv().ok()){
@@ -154,7 +218,9 @@ impl Media{
         }
         let is_media=!title.trim().is_empty()&&status_name!="Closed";
         let track=if is_media{Some(Track{id:format!("{source}|{title}|{artist}"),title,artist,album,source_app:source,duration:Duration::from_secs_f64(duration.min(86400.)),song_id})}else{None};
-        Ok(MediaSample{playback:Playback{track,is_playing:playing,position:Duration::from_secs_f64(raw.clamp(0.,86400.)),raw_position:Some(Duration::from_secs_f64(raw.clamp(0.,86400.))),extrapolated_position:None,cover_image_bytes:self.artwork.bytes.clone(),is_cover_loading:self.artwork.bytes.is_none(),source_app_user_model_id:source_id,can_seek:info.as_ref().and_then(|i|i.Controls().ok()).and_then(|c|c.IsPlaybackPositionEnabled().ok()).unwrap_or(false)},updated_ms,raw,status:status_name.into(),rate:info.as_ref().and_then(|i|i.PlaybackRate().ok()).and_then(|r|r.Value().ok()).unwrap_or(1.),cover_identity:cover_key})
+        let sample=MediaSample{playback:Playback{track,is_playing:playing,position:Duration::from_secs_f64(raw.clamp(0.,86400.)),raw_position:raw_position.map(|raw|Duration::from_secs_f64(raw.clamp(0.,86400.))),extrapolated_position:None,cover_image_bytes:self.artwork.bytes.clone(),is_cover_loading:self.artwork.bytes.is_none(),source_app_user_model_id:source_id,can_seek:position.is_some()&&info.Controls().ok().and_then(|c|c.IsPlaybackPositionEnabled().ok()).unwrap_or(false)},updated_ms,raw,status:status_name.into(),rate,cover_identity:cover_key};
+        if browser{self.browser_shown=Some(sample.clone());}
+        Ok(sample)
     }
     fn properties(session:&GlobalSystemMediaTransportControlsSession)->Result<GlobalSystemMediaTransportControlsSessionMediaProperties>{Ok(wait!(session.TryGetMediaPropertiesAsync()))}
     fn cover(props:&GlobalSystemMediaTransportControlsSessionMediaProperties)->Result<Option<Vec<u8>>>{
@@ -166,9 +232,9 @@ impl Media{
         let mut bytes=vec![0u8;count as usize];reader.ReadBytes(&mut bytes)?;let _=reader.Close();Ok(Some(bytes))
     }
     fn set_active(&mut self,active:Option<GlobalSystemMediaTransportControlsSession>){
-        if self.active==active{return}
+        match (&self.active,&active){(Some(left),Some(right)) if same_session(left,right)=>return,(None,None)=>return,_=>{}}
         if let Some((s,p,m,t))=self.session_tokens.take(){let _=s.RemovePlaybackInfoChanged(p);let _=s.RemoveMediaPropertiesChanged(m);let _=s.RemoveTimelinePropertiesChanged(t);}
-        self.cached_info=None;self.cached_timeline=None;self.cached_properties=None;self.blank_since=None;self.artwork.select(String::new(),Instant::now());self.cover_rx=None;self.cover_retry=Instant::now();
+        self.cached_timeline=None;self.cached_properties=None;self.blank_since=None;self.timeline_owner=Default::default();self.whole_seconds=Default::default();self.clock_track.clear();self.browser_swap=Default::default();self.browser_shown=None;self.artwork.select(String::new(),Instant::now());self.cover_rx=None;self.cover_retry=Instant::now();
         self.active=active.clone();
         if let Some(s)=active{
             let c=self.events.clone();let p=s.PlaybackInfoChanged(&TypedEventHandler::new(move|_,_|{c.fetch_add(1,Ordering::Relaxed);Ok(())})).unwrap_or(0);
@@ -178,8 +244,13 @@ impl Media{
         }
     }
     pub fn command(session:&GlobalSystemMediaTransportControlsSession,action:&str,seconds:f64)->Result<bool>{
-        Ok(match action{"toggle"=>wait!(session.TryTogglePlayPauseAsync()),"play"=>wait!(session.TryPlayAsync()),"pause"=>wait!(session.TryPauseAsync()),"next"=>wait!(session.TrySkipNextAsync()),"previous"=>wait!(session.TrySkipPreviousAsync()),"seek"=>{if !seconds.is_finite()||seconds<0.||!session.GetPlaybackInfo()?.Controls()?.IsPlaybackPositionEnabled()?{return Ok(false)}wait!(session.TryChangePlaybackPositionAsync((seconds*10000000.) as i64))},_=>false})
+        Ok(match action{"toggle"=>wait!(session.TryTogglePlayPauseAsync()),"play"=>wait!(session.TryPlayAsync()),"pause"=>wait!(session.TryPauseAsync()),"next"=>wait!(session.TrySkipNextAsync()),"previous"=>wait!(session.TrySkipPreviousAsync()),"seek"=>{if !seconds.is_finite()||seconds<0.||!session.GetPlaybackInfo()?.Controls()?.IsPlaybackPositionEnabled()?{return Ok(false)}let Some(target)=read_timeline(&session.GetTimelineProperties()?).and_then(|t|t.seek(seconds))else{return Ok(false)};wait!(session.TryChangePlaybackPositionAsync(target))},_=>false})
     }
+}
+fn read_timeline(t:&GlobalSystemMediaTransportControlsSessionTimelineProperties)->Option<TimelineReading>{
+    Some(TimelineReading{start:t.StartTime().ok()?.Duration,end:t.EndTime().ok()?.Duration,
+        min_seek:t.MinSeekTime().ok().map(|t|t.Duration),max_seek:t.MaxSeekTime().ok().map(|t|t.Duration),
+        position:t.Position().ok()?.Duration,stamp_ms:t.LastUpdatedTime().ok()?.UniversalTime/10000-11644473600000})
 }
 impl Drop for Media{fn drop(&mut self){self.set_active(None);let _=self.manager.RemoveSessionsChanged(self.manager_tokens.0);let _=self.manager.RemoveCurrentSessionChanged(self.manager_tokens.1);}}
 #[cfg(test)]mod tests{use super::*;#[test]fn rules_preserve_whitelist_boundaries(){assert!(matches("QQMusic","QQMusic.exe"));assert!(matches("Browser","chrome.exe"));assert!(!matches("Spotify","chrome.exe"));assert!(blocked("Microsoft.Windows.ShellExperienceHost"));}
@@ -225,14 +296,24 @@ impl Drop for Media{fn drop(&mut self){self.set_active(None);let _=self.manager.
     assert!(pinned.allows("LyricIsland.Verify13"));
     assert!(!pinned.allows("QQMusic.exe"));
 }
-/// A paused player without SMTC focus is the normal resume case; it must not
-/// lose to an empty priority and leave the island without a controllable session.
-#[test]fn a_paused_non_current_session_can_still_be_controlled(){
-    assert!(better(None,(true,true)));
-    assert!(!better(Some((true,true)),(true,true)));
-    assert!(better(Some((true,true)),(true,false)));
-    assert!(better(Some((true,true)),(false,true)));
+#[test]fn automatic_session_priority_keeps_paused_player_until_another_plays(){
+    use PlaybackStatus as S;
+    let selected=session_priority(S::Paused,false,true);
+    let unrelated_current=session_priority(S::Paused,true,false);
+    assert!(selected.unwrap()<unrelated_current.unwrap());
+    assert!(session_priority(S::Playing,false,false).unwrap()<selected.unwrap());
+    assert!(session_priority(S::Playing,true,false).unwrap()<session_priority(S::Playing,false,false).unwrap());
+}
+#[test]fn automatic_session_priority_skips_ghosts_but_keeps_transition_states(){
+    use PlaybackStatus as S;
+    assert_eq!(session_priority(S::Closed,true,true),None);
+    for status in [S::Opened,S::Changing,S::Stopped]{
+        assert_eq!(session_priority(status,false,true),Some(2));
+    }
+    assert_eq!(session_priority(S::Paused,false,false),Some(4));
+    assert_eq!(session_priority(S::Paused,true,false),Some(3));
 }}
+
 
 
 
