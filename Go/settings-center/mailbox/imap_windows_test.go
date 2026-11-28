@@ -1,7 +1,9 @@
 package mailbox
 
 import (
+	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -29,27 +31,80 @@ func TestConnectionValidation(t *testing.T) {
 	}
 }
 
-func TestCredentialStorageUsesDPAPIAndRemovesOnlyItsFile(t *testing.T) {
+func TestCredentialStorageUpgradesLegacyAndRemovesOnlySelectedAccount(t *testing.T) {
 	dir := t.TempDir()
-	a := Account{Address: "test@qq.com", Server: "imap.qq.com", Secret: "fixture-app-password"}
-	if err := Save(dir, a); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(path(dir))
+	a := Account{Address: "one@qq.com", Server: "imap.qq.com", Secret: "first-fixture-app-password"}
+	b := Account{Address: "two@163.com", Server: "imap.163.com", Secret: "second-fixture-app-password"}
+	legacy, err := json.Marshal(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), a.Secret) || strings.Contains(string(raw), a.Address) {
-		t.Fatal("plaintext credentials on disk")
-	}
-	got, err := Load(dir)
-	if err != nil || got != a {
-		t.Fatalf("round trip failed: %v", err)
-	}
-	if err := Forget(dir); err != nil {
+	if err := saveProtected(dir, legacy); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(dir); !os.IsNotExist(err) {
+	check := func(want []Account) {
+		t.Helper()
+		got, err := LoadAccounts(dir)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("account round trip incorrect: %v", err)
+		}
+		raw, err := os.ReadFile(path(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range []string{a.Secret, b.Secret, a.Address, b.Address} {
+			if strings.Contains(string(raw), value) {
+				t.Fatal("plaintext credentials on disk")
+			}
+		}
+	}
+	check([]Account{a})
+	if err := SaveAccounts(dir, []Account{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	check([]Account{a, b})
+	duplicate := a
+	duplicate.Address = "ONE@QQ.COM"
+	if err := SaveAccounts(dir, []Account{a, b, duplicate}); err == nil {
+		t.Fatal("duplicate account was accepted")
+	}
+	check([]Account{a, b})
+	if err := SaveAccounts(dir, []Account{b}); err != nil {
+		t.Fatal(err)
+	}
+	check([]Account{b})
+	if err := SaveAccounts(dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadAccounts(dir); !os.IsNotExist(err) {
 		t.Fatalf("credential file remains: %v", err)
+	}
+}
+
+func TestInboxCursorsDoNotShareUIDsOrReplayOldMail(t *testing.T) {
+	var a, b InboxCursor
+	inbox := func(validity uint32, ids ...uint32) Inbox {
+		out := Inbox{Validity: validity}
+		for _, id := range ids {
+			out.Messages = append(out.Messages, Message{UID: id})
+		}
+		return out
+	}
+	if len(a.Observe(inbox(23, 10))) != 0 || len(b.Observe(inbox(23, 10))) != 0 {
+		t.Fatal("startup replay")
+	}
+	for _, cursor := range []*InboxCursor{&a, &b} {
+		if fresh := cursor.Observe(inbox(23, 11, 10)); len(fresh) != 1 || fresh[0].UID != 11 {
+			t.Fatal("same UID in independent account was ignored")
+		}
+	}
+	if len(a.Observe(inbox(24, 300))) != 0 {
+		t.Fatal("UIDVALIDITY change replayed old mail")
+	}
+	if len(a.Observe(inbox(24))) != 0 || len(a.Observe(inbox(24, 300))) != 0 {
+		t.Fatal("temporary empty inbox replayed old mail")
+	}
+	if fresh := b.Observe(inbox(23, 12, 11)); len(fresh) != 1 || fresh[0].UID != 12 {
+		t.Fatal("another account reset the baseline")
 	}
 }

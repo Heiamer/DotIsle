@@ -63,7 +63,11 @@ impl Alert{
         self
     }
     pub fn verification(id:&str,name:&str,code:String)->Self{
-        let mut a=Self::new(format!("otp:{id}:{code}"),"Code",name.into(),"点击复制验证码".into());
+        // Keep the deduplication identifier free of readable verification codes.
+        use std::{collections::hash_map::RandomState, hash::BuildHasher, sync::OnceLock};
+        static KEY: OnceLock<RandomState> = OnceLock::new();
+        let tag = KEY.get_or_init(RandomState::new).hash_one((id, &code));
+        let mut a=Self::new(format!("otp:{tag:016x}"),"Code",name.into(),"点击复制验证码".into());
         a.code=Some(code);a.hold=12.;a.width=crate::verification_code::WIDTH;a.height=crate::verification_code::HEIGHT;a
     }
     pub fn message(id:&str,name:&str,icon:Option<&[u8]>)->Self{
@@ -265,7 +269,7 @@ impl WeatherWatch{
         use crate::reminder_plugins::{Hydration, Kind};
         let mut layout = crate::layout::Layout::new(260.);
         for bottom in [false, true] {
-            layout.configure_anchor(bottom, 48.);
+            layout.configure_anchor(if bottom { crate::layout::Anchor::TaskbarBottom } else { crate::layout::Anchor::Island }, 48.);
             let base = layout.capsule;
             let mut ordinary = Alert::new("test".into(), "Sun", "测试".into(), String::new());
             ordinary.height = 180.;

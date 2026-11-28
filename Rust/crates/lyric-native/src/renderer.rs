@@ -1485,7 +1485,7 @@ impl Renderer {
     }
     fn quota_tile(&mut self, tile: &crate::agent_island::Tile, x: f64, y: f64, r: f64, ink: u32, hour: u32, week: u32, track: u32) {
         use crate::agent_island::Agent;
-        if tile.agent == Agent::Harness {
+        if tile.is_relay() || tile.agent() == Some(Agent::Harness) {
             self.ring(x,y,r,track,(r*0.12).clamp(1.6,3.));
         } else if let Some(token) = tile.fallback_tokens() {
             self.quota_arc(x,y,r,(r*0.14).clamp(1.8,4.),Some(100. * token.remaining as f64 / token.total as f64),hour,track);
@@ -1494,22 +1494,27 @@ impl Renderer {
             self.quota_arc(x,y,r*0.71,(r*0.12).clamp(1.6,3.),tile.week,week,track);
         }
         let k=r*0.35;
-        match tile.agent {
-            Agent::Codex => {
+        match tile.agent() {
+            None => {
+                let stroke = (r * 0.09).max(1.);
+                self.outline(Rect::new(x-k,y-k*0.64,k*2.,k*1.28),k*0.28,ink,stroke);
+                self.line((x+k*0.28,y),(x+k*0.65,y),ink,stroke);
+            }
+            Some(Agent::Codex) => {
                 let rect=Rect::new(x-k,y-k*0.72,k*2.,k*1.44);
                 self.outline(rect,k*0.36,ink, (r*0.075).max(1.));
                 self.line((x-k*0.51,y-k*0.25),(x-k*0.16,y),ink,1.);
                 self.line((x-k*0.16,y),(x-k*0.51,y+k*0.25),ink,1.);
                 self.line((x+k*0.08,y+k*0.25),(x+k*0.51,y+k*0.25),ink,1.);
             }
-            Agent::ZCode => {
+            Some(Agent::ZCode) => {
                 let x0=x-k*0.72;let x1=x+k*0.72;let y0=y-k*0.62;let y1=y+k*0.62;
                 let stroke=(r*0.092).max(1.);
                 self.line((x0,y0),(x1,y0),ink,stroke);
                 self.line((x1,y0),(x0,y1),ink,stroke);
                 self.line((x0,y1),(x1,y1),ink,stroke);
             }
-            Agent::Harness => {
+            Some(Agent::Harness) => {
                 let w = (r * 0.105).max(1.);
                 self.line((x-k,y+k*0.15),(x-k*0.62,y-k*0.21),ink,w);
                 self.line((x-k*0.62,y-k*0.21),(x+k*0.45,y-k*0.25),ink,w);
@@ -1518,13 +1523,13 @@ impl Renderer {
                 self.line((x+k*0.45,y-k*0.25),(x+k*0.18,y+k*0.6),ink,w);
                 self.line((x+k*0.18,y+k*0.6),(x-k*0.65,y+k*0.55),ink,w);
             }
-            Agent::Cursor => {
+            Some(Agent::Cursor) => {
                 let w = (r * 0.102).max(1.);
                 self.line((x-k*0.7,y-k*0.82),(x+k*0.84,y),ink,w);
                 self.line((x+k*0.84,y),(x-k*0.65,y+k*0.82),ink,w);
                 self.line((x-k*0.65,y+k*0.82),(x-k*0.7,y-k*0.82),ink,w);
             }
-            Agent::Claude => {
+            Some(Agent::Claude) => {
                 for i in 0..10 {
                     let a=i as f64*std::f64::consts::TAU/10.;
                     let (dy,dx)=a.sin_cos();
@@ -1537,29 +1542,32 @@ impl Renderer {
     fn quota_label(v: Option<f64>) -> String { v.map_or_else(||"—".to_owned(),|p|format!("{p:.0}%")) }
     fn agent_compact(&mut self, s: &Scene<'_>) {
         let r=s.layout.capsule;
-        let dark=!s.layout.anchor_bottom || !s.taskbar_light;
+        let dark=!s.layout.is_taskbar() || !s.taskbar_light;
         let (ink,muted,hour,week,track)=Self::quota_colors(dark);
         if s.agent.tiles.is_empty() {
             self.text_at("Codex 等待回答",r,12.,600,ink,0.5);
             return;
         }
         if r.h<25. { self.text_at("AI 额度",r,9.,600,ink,0.5); return; }
-        let n=s.agent.tiles.len() as f64; let lane=(r.w/n).min(165.); let left=r.x+(r.w-lane*n)/2.;
-        for (i,tile) in s.agent.tiles.iter().enumerate(){
+        let tiles = s.agent.visible_tiles();
+        let n=tiles.len() as f64; let lane=(r.w/n).min(186.); let left=r.x+(r.w-lane*n)/2.;
+        for (i,tile) in tiles.iter().enumerate(){
             let x=left+i as f64*lane;
             if lane<100. {self.quota_tile(tile,x+lane/2.,r.y+r.h/2.,13.,ink,hour,week,track);continue;}
             self.quota_tile(tile,x+23.,r.y+r.h/2.,13.,ink,hour,week,track);
             let text_w=(lane-39.).max(1.);
-            let harness = tile.agent == crate::agent_island::Agent::Harness;
-            let title=if harness { "Harness" } else if s.agent.prompt.is_some()&&tile.agent==crate::agent_island::Agent::Codex {"Codex · 待答"}else{tile.agent.name()};
-            self.text_line(title,Rect::new(x+44.,r.y+r.h/2.-14.,text_w,15.),11.,600,ink);
-            let value = if harness {
+            let harness = tile.agent() == Some(crate::agent_island::Agent::Harness);
+            let title=if harness { "Harness" } else if s.agent.prompt.is_some()&&tile.agent()==Some(crate::agent_island::Agent::Codex) {"Codex · 待答"}else{tile.title()};
+            let title=self.elided_line(title,text_w,11.,600);
+            self.text_line(&title,Rect::new(x+44.,r.y+r.h/2.-14.,text_w,15.),11.,600,ink);
+            let value = if harness || tile.is_relay() {
                 tile.wallet.first().cloned().unwrap_or_else(|| "余额 —".into())
             } else if let Some(token) = tile.fallback_tokens() {
                 token.compact_label()
-            } else if tile.agent == crate::agent_island::Agent::ZCode && tile.hour.is_none() && tile.week.is_none() {
+            } else if tile.agent() == Some(crate::agent_island::Agent::ZCode) && tile.hour.is_none() && tile.week.is_none() {
                 "—".into()
             } else { format!("5h {} · 周 {}",Self::quota_label(tile.hour),Self::quota_label(tile.week)) };
+            let value=self.elided_line(&value,text_w,9.,500);
             self.text_line(&value,Rect::new(x+44.,r.y+r.h/2.+1.,text_w,14.),9.,500,muted);
         }
     }
@@ -1630,15 +1638,22 @@ impl Renderer {
             return;
         }
         self.text_line("AI 额度",Rect::new(16.,12.,r.w-62.,27.),16.,650,ink);
-        for (i,tile) in v.tiles.iter().enumerate(){
-            let b = a::tile_rect(r, i, v.tiles.len());
+        let tiles = v.visible_tiles();
+        for (i,tile) in tiles.iter().enumerate(){
+            let b = a::tile_rect(r, i, tiles.len());
             self.fill(b,14.,background);
             self.quota_tile(tile,b.x+32.,b.y+40.,22.,ink,hour,week,track);
             let w = (b.w - 69.).max(0.);
-            let harness = tile.agent == a::Agent::Harness;
-            let title = self.elided_line(tile.agent.name(), w, if harness { 12. } else {13.}, 650);
+            let harness = tile.agent() == Some(a::Agent::Harness);
+            let title = self.elided_line(tile.title(), w, if harness { 12. } else {13.}, 650);
             self.text_line(&title,Rect::new(b.x+60.,b.y+9.,w,22.),if harness { 12. } else {13.},650,ink);
-            if harness {
+            if tile.is_relay() {
+                let primary = self.elided_line(tile.wallet.first().map(String::as_str).unwrap_or("余额 —"),w,11.,550);
+                self.text_line(&primary,Rect::new(b.x+60.,b.y+33.,w,16.),11.,550,hour);
+                let mode = tile.relay_trigger().map_or("定时检测", a::Agent::name);
+                let secondary = self.elided_line(tile.wallet.get(1).map(String::as_str).unwrap_or(mode),w,11.,550);
+                self.text_line(&secondary,Rect::new(b.x+60.,b.y+52.,w,16.),11.,550,muted);
+            } else if harness {
                 let line1 = format!("余额  {}", tile.wallet.first().map(String::as_str).unwrap_or("—"));
                 self.text_line(&line1,Rect::new(b.x+60.,b.y+33.,w,16.),11.,550,hour);
                 if let Some(balance) = tile.wallet.get(1) {
@@ -1652,12 +1667,22 @@ impl Renderer {
                 let line2 = format!("总量 {}", token.total);
                 let line2 = self.elided_line(&line2,w,11.,550);
                 self.text_line(&line2,Rect::new(b.x+60.,b.y+52.,w,16.),11.,550,muted);
-            } else if tile.agent == a::Agent::ZCode && tile.hour.is_none() && tile.week.is_none() {
+            } else if tile.agent() == Some(a::Agent::ZCode) && tile.hour.is_none() && tile.week.is_none() {
                 self.text_line("—",Rect::new(b.x+60.,b.y+33.,w,16.),11.,550,muted);
             } else {
                 self.text_line(&format!("5 小时  {}",Self::quota_label(tile.hour)),Rect::new(b.x+60.,b.y+33.,w,16.),11.,550,hour);
                 self.text_line(&format!("本周    {}",Self::quota_label(tile.week)),Rect::new(b.x+60.,b.y+52.,w,16.),11.,550,week);
             }
+        }
+        if v.quota_pages() > 1 {
+            for (id, button, label, enabled) in [
+                (a::QUOTA_PREV, a::prev(r), "‹", v.quota_page() > 0),
+                (a::QUOTA_NEXT, a::next(r), "›", v.quota_page()+1 < v.quota_pages()),
+            ] {
+                self.fill(button,9.,if enabled && s.hover==id {selection} else {background});
+                self.text_at(label,button,18.,650,if enabled {ink} else {muted},0.5);
+            }
+            self.text_line(&format!("{} / {}",v.quota_page()+1,v.quota_pages()),Rect::new(116.,r.h-44.,r.w-132.,31.),11.,550,muted);
         }
     }
     fn compact_view(&mut self, s: &Scene<'_>) {
@@ -1665,7 +1690,7 @@ impl Renderer {
             self.agent_compact(s);
             return;
         }
-        if s.layout.anchor_bottom {
+        if s.layout.is_taskbar() {
             self.taskbar_widget_view(s);
             return;
         }
@@ -2819,6 +2844,21 @@ impl Renderer {
         let c = 0xff000000 | tones.on_secondary_container;
         // Secondary activity state is supplied by the owner; the icon never guesses from the primary panel.
         match s.auxiliary_kind {
+            crate::agent_island::KIND => {
+                let (_, _, hour, week, track) = Self::quota_colors(true);
+                match s.agent.tiles.as_slice() {
+                    [tile] => self.quota_tile(tile, cx, cy, 10., c, hour, week, track),
+                    tiles => {
+                        // This is a source count, not a fabricated quota reading.
+                        self.ring(cx, cy, 10., c, 1.45);
+                        if tiles.len() > 1 {
+                            self.text_at(&tiles.len().to_string(), Rect::new(cx-9.,cy-8.,18.,16.),9.,650,c,0.5);
+                        } else {
+                            self.ring(cx, cy, 6.1, week, 1.3);
+                        }
+                    }
+                }
+            }
             3 => {
                 if s.auxiliary_update_completed {
                     self.icon(
@@ -3360,10 +3400,10 @@ impl Renderer {
             .then(|| expanded_card_path(shape, radius, p));
         self.clip(s.layout.host, 0., s.opacity * transient_alpha as f32);
         self.clip(s.layout.host, 0., s.background_opacity);
-        let is_taskbar_widget = s.layout.anchor_bottom && p < 0.01 && !is_popup;
+        let is_taskbar_widget = s.layout.is_taskbar() && p < 0.01 && !is_popup;
         let shadow_mul = if is_taskbar_widget {
             0.
-        } else if s.layout.anchor_bottom {
+        } else if s.layout.is_taskbar() {
             (p * 1.4).clamp(0., 1.)
         } else if morph_live {
             s.morph.shadow_mul

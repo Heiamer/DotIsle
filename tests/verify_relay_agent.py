@@ -20,6 +20,14 @@ def run(runtime, fixture, report):
     count = [0]
     app = Runtime(runtime, root / 'data')
     children = []
+    private_home = root / 'empty-home'
+    private_home.mkdir()
+    # Poll the fixture without touching credentials from installed providers.
+    environment = {k: str(private_home) for k in (
+        'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME', 'CODEX_HOME',
+        'CLAUDE_CONFIG_DIR', 'ZCODE_HOME', 'DSH_HOME', 'KIMI_CODE_HOME', 'CODEAGENT_HOME',
+    )}
+    environment.update({k: '' for k in ('CODEAGENT_API_KEY', 'CODE_AGENT_API_KEY', 'ZCODE_CREDENTIAL_SECRET', 'ZCODE_CREDENTIAL_SECRET_FILE')})
 
     class Relay(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -73,21 +81,28 @@ def run(runtime, fixture, report):
                             AiQuotaSources=[dict(id=identifier, provider='sub2api', site=site, name='Agent Relay Fixture', agent='cursor')])
             path.write_text(json.dumps(settings), encoding='utf-8')
             seal(app.data/'ai-quota'/f'{identifier}.dpapi', dict(site=site, provider='sub2api', token=canary))
-            app.start(preserve_settings=True)
+            app.launch(env=environment)
             row = lambda q: next((r for r in q['readings'] if r['id'] == identifier), {})
-            wait(lambda q: not q['pending'] and row(q).get('status') == '等待 Cursor 启动')
+            tiles = lambda q: {tile['id']: tile['lines'] for tile in q['activeRelayTiles']}
+            idle = wait(lambda q: not q['pending'] and row(q).get('status') == '等待 Cursor 启动')
+            assert identifier not in tiles(idle)
             time.sleep(2.3)
             assert count[0] == 0, 'Background collection contacted an inactive bound relay'
             wrong = launch_agent('Claude')
             time.sleep(3.0)
             assert wrong.poll() is None and count[0] == 0, 'An unrelated Agent triggered the relay'
+            assert identifier not in tiles(app.request('state')['aiQuota'])
             stop_agent(wrong)
             correct = launch_agent('Cursor')
-            wait(lambda q: count[0] == 1 and not q['pending'] and bool(row(q).get('metrics')))
+            on_island = wait(lambda q: count[0] == 1 and not q['pending'] and identifier in tiles(q)
+                             and any('4.2' in line for line in tiles(q)[identifier]))
+            state = app.request('state')
+            assert state['activeComponent'] == 'agent-quota' and 'Cursor' in on_island['activeAgents']
+            assert canary not in json.dumps(state)
             time.sleep(3.1)
             assert count[0] == 1, 'A continuously running Agent repeatedly queried a startup-only relay'
             stop_agent(correct)
-            time.sleep(2.6)
+            wait(lambda q: identifier not in tiles(q))
             correct = launch_agent('Cursor')
             wait(lambda q: count[0] == 2 and not q['pending'])
             stop_agent(correct)
@@ -102,13 +117,22 @@ def run(runtime, fixture, report):
             assert app.request('prepareUpdateExit')['success']
             app.process.wait(timeout=10)
             app.stop()
-            state = app.start(preserve_settings=True)
+            state = app.launch(env=environment)
             assert state['aiQuota']['profiles'][0]['agent'] == 'claude'
             wait(lambda q: not q['pending'] and row(q).get('status') == '等待 Claude 启动')
             assert count[0] == 3
+            assert app.request('aiQuotaSourceTrigger', {'id': identifier, 'agent': None})['success']
+            periodic = wait(lambda q: count[0] == 4 and not q['pending'] and bool(row(q).get('metrics')))
+            assert identifier not in tiles(periodic), 'Unbound relay must not permanently occupy the island'
+            assert canary not in json.dumps(periodic)
+            assert canary.encode() not in (app.data/'settings.json').read_bytes()
+            assert canary.encode() not in (app.data/'ai-quota'/f'{identifier}.dpapi').read_bytes()
             report.write_text(json.dumps(dict(success=True, relayCalls=count[0], checks=[
                 'No requests while the configured Agent is stopped, even when other Agents run',
                 'Correct Agent starts and restarts each trigger exactly one real balance request',
+                'Bound relay shows its own named balance on the island and disappears on Agent exit',
+                'Unbound relay is polled but never adds a resident island item',
+                'Test key is absent from plaintext settings and settings IPC',
                 'Existing binding can be changed without re-entering credentials',
                 'Manual refresh bypasses the trigger and binding persists through restart',
             ]), indent=2), encoding='utf-8')

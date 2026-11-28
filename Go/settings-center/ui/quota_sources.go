@@ -53,7 +53,7 @@ func quotaTriggerValue(id string) any {
 func (a *App) quotaAgentPicker(c *ui.Context, x, y, w float32) {
 	v, p := &a.quotaSources, &a.Palette
 	Label(c, "余额检测方式", x, y, 14, p.Scheme.OnSurface, true, w)
-	Label(c, "绑定后仅在该 Agent 启动时自动检测，也可手动刷新。", x, y+23, 12, p.Scheme.OnSurfaceVariant, false, w)
+	Label(c, "绑定后随 Agent 上岛；定时检测不常驻，只在余额不足时提醒。", x, y+23, 12, p.Scheme.OnSurfaceVariant, false, w)
 	const gap = 8
 	cell := (w - 2*gap) / 3
 	for i, option := range quotaAgentOptions {

@@ -1,5 +1,5 @@
 pub use lyric_core::music_layout::{Rect,MusicLayout,music_geometry,mini_music_geometry,music_height,cover_corner_radius};
-pub use lyric_core::island_layout::Layout;
+pub use lyric_core::island_layout::{Anchor, Layout};
 /// Digital timer controls share their painted bounds with pointer hit testing.
 pub fn timer_buttons(w:f64,h:f64)->[(i32,Rect);3]{let y=h-56.;[(31,Rect::new(20.,y,72.,40.)),(30,Rect::new(100.,y,w-200.,40.)),(7,Rect::new(w-92.,y,72.,40.))]}
 pub fn todo_rows(width:f64,count:usize)->impl Iterator<Item=Rect>{(0..count.min(2)).map(move|i|Rect::new(20.,54.+i as f64*50.,width-40.,42.))}

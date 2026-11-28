@@ -1,4 +1,4 @@
-"""Compile the 5.2.9 setup exe from an existing portable runtime directory."""
+"""Compile the setup exe from an existing portable runtime directory."""
 import os
 import shutil
 import subprocess

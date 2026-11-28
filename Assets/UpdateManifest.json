@@ -1,7 +1,7 @@
 {
-  "tag_name": "v5.2.9",
-  "draft": false,
+  "tag_name": "v5.3.0",
+  "draft": true,
   "prerelease": false,
-  "published": true,
-  "html_url": "https://github.com/Heiamer/DotIsle/releases/tag/v5.2.9"
+  "published": false,
+  "html_url": "https://github.com/Heiamer/DotIsle/releases/tag/v5.3.0"
 }

@@ -16,7 +16,7 @@ class Blob(c.Structure):
     _fields_ = [('size', w.DWORD), ('content', c.POINTER(c.c_ubyte))]
 
 
-def seal(path, value):
+def protect(value, entropy=None):
     raw = json.dumps(value).encode()
     clear = (c.c_ubyte * len(raw)).from_buffer_copy(raw)
     inp, out = Blob(len(clear), clear), Blob()
@@ -25,14 +25,21 @@ def seal(path, value):
     free.argtypes = [c.c_void_p]
     crypt.CryptProtectData.argtypes = [c.POINTER(Blob), w.LPCWSTR, c.c_void_p,
                                       c.c_void_p, c.c_void_p, w.DWORD, c.POINTER(Blob)]
-    if not crypt.CryptProtectData(c.byref(inp), None, None, None, None, 1, c.byref(out)):
+    context = (c.c_ubyte * len(entropy)).from_buffer_copy(entropy) if entropy else None
+    additional = Blob(len(context), context) if context is not None else None
+    if not crypt.CryptProtectData(c.byref(inp), None, c.byref(additional) if additional is not None else None,
+                                 None, None, 1, c.byref(out)):
         raise c.WinError(c.get_last_error())
     try:
-        path.parent.mkdir(parents=True)
-        path.write_bytes(c.string_at(out.content, out.size))
+        return c.string_at(out.content, out.size)
     finally:
         free(out.content)
         c.memset(clear, 0, len(clear))
+
+
+def seal(path, value):
+    path.parent.mkdir(parents=True)
+    path.write_bytes(protect(value))
 
 
 def run(runtime, report):

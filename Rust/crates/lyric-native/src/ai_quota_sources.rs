@@ -112,7 +112,7 @@ impl Profile {
     pub fn supports_agent(&self) -> bool {
         matches!(self.provider.as_str(), "newapi" | "sub2api" | "openrouter")
     }
-    pub(super) fn display_name(&self) -> &str {
+    pub(crate) fn display_name(&self) -> &str {
         if self.name.is_empty() { provider(&self.provider).map_or(&self.provider, |row| row.name) } else { &self.name }
     }
     pub fn valid(&self) -> bool {
@@ -200,67 +200,17 @@ struct Credential {
     site: String,
     token: String,
 }
-#[repr(C)]
-struct Blob {
-    size: u32,
-    content: *mut u8,
-}
-#[link(name = "crypt32")]
-extern "system" {
-    fn CryptUnprotectData(
-        input: *const Blob,
-        desc: *mut *mut u16,
-        entropy: *const Blob,
-        reserved: *mut std::ffi::c_void,
-        prompt: *mut std::ffi::c_void,
-        flags: u32,
-        output: *mut Blob,
-    ) -> i32;
-}
-#[link(name = "kernel32")]
-extern "system" {
-    fn LocalFree(memory: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
-}
 fn credential(data: &Path, row: &Profile) -> Option<String> {
-    let mut encrypted = read_limit(
+    let encrypted = read_limit(
         &data.join("ai-quota").join(format!("{}.dpapi", row.id)),
         48 * 1024,
     )?;
-    let opened = unprotect(&mut encrypted, |memory| serde_json::from_slice::<Credential>(memory).ok())?;
+    let opened = unprotect(&encrypted, |memory| serde_json::from_slice::<Credential>(memory).ok())?;
     (opened.provider == row.provider && opened.site == row.site && valid_token(&opened.token))
         .then_some(opened.token)
 }
-fn unprotect<T>(encrypted: &mut [u8], parse: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
-    if encrypted.is_empty() || encrypted.len() > 48 * 1024 { return None; }
-    let input = Blob {
-        size: encrypted.len() as u32,
-        content: encrypted.as_mut_ptr(),
-    };
-    let mut output = Blob {
-        size: 0,
-        content: std::ptr::null_mut(),
-    };
-    let ok = unsafe {
-        CryptUnprotectData(
-            &input,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            1,
-            &mut output,
-        )
-    };
-    if ok == 0 || output.content.is_null() {
-        return None;
-    }
-    unsafe {
-        let memory = std::slice::from_raw_parts_mut(output.content, output.size as usize);
-        let parsed = parse(memory);
-        memory.fill(0);
-        LocalFree(output.content.cast());
-        parsed
-    }
+fn unprotect<T>(encrypted: &[u8], parse: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
+    crate::dpapi::unprotect(encrypted, None, parse)
 }
 fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= 8192 && token.bytes().all(|b| (0x21..=0x7e).contains(&b))

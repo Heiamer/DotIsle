@@ -160,6 +160,7 @@ func readBody(c *imapclient.Client, validity, uid uint32) (string, error) {
 			if err != nil {
 				return "", errors.New("无法读取邮件正文")
 			}
+			defer clear(raw)
 			return preview(raw), nil
 		}
 	}

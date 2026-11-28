@@ -153,6 +153,25 @@ impl Reading {
             .filter(|m| m.currency == currency)
             .min_by(|a,b| a.amount.total_cmp(&b.amount).then(a.key.cmp(&b.key)))
     }
+    pub(crate) fn matches_profile(&self, row: &sources::Profile) -> bool {
+        self.id == row.id && self.provider == row.provider
+    }
+    pub(crate) fn relay_island_summary(&self, at: i64) -> Vec<String> {
+        // A launch-bound source may only be read once per session. Keep its
+        // last result visible, without treating it as fresh for alerting.
+        let mut lines = self.metrics.iter()
+            .filter(|m| matches!(m.label.as_str(), "账户余额" | "密钥余额" | "预算余额" | "密钥额度"))
+            .filter(|m| m.expires_at.is_none_or(|end| end > at) && m.reset_at.is_none_or(|end| end > at))
+            .map(|m| format!("{} {}", m.label, m.value))
+            .take(if at.saturating_sub(self.sampled_at) > 300 { 1 } else { 2 })
+            .collect::<Vec<_>>();
+        if lines.is_empty() {
+            lines.push(if self.status == "已连接" { "余额暂不可用".into() } else { self.status.clone() });
+        } else if at.saturating_sub(self.sampled_at) > 300 {
+            lines.push("上次检测结果".into());
+        }
+        lines
+    }
     pub fn harness_balances(&self) -> Vec<String> {
         if self.provider != "dsh" { return Vec::new(); }
         self.metrics.iter().filter(|m| m.label == "账户余额").take(2).map(|m| m.value.clone()).collect()
@@ -499,7 +518,7 @@ impl Monitor {
         &mut self,
         settings: Settings,
         can_show: bool,
-        registered: &Value,
+        registered: &[sources::Profile],
         data: &Path,
         activity: Option<Activity>,
     ) -> Vec<crate::capsule_alert::Alert> {
@@ -530,8 +549,9 @@ impl Monitor {
         let periodic = self.schedule.last_periodic.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
         if self.rx.is_none() && (periodic || self.schedule.manual || (activity.is_some() && self.schedule.started.contains(&true))) {
             let local = periodic || self.schedule.manual;
-            let rows = profiles(registered).into_iter()
+            let rows = registered.iter()
                 .filter(|row| self.schedule.includes(row, periodic, activity.is_some()))
+                .cloned()
                 .collect::<Vec<_>>();
             if local || !rows.is_empty() {
                 let (tx, rx) = mpsc::channel();
@@ -643,6 +663,22 @@ mod tests {
     use super::*;
     use crate::agent_island::Agent;
 
+    #[test]
+    fn relay_island_displays_actual_balances_without_confusing_usage_and_expiry() {
+        let mut reading = Reading::blank("relay", "sub2api", "Relay", 100);
+        reading.status = "已连接".into();
+        reading.metrics = vec![
+            Metric { label: "今日扣费".into(), value: "$1".into(), ..Default::default() },
+            Metric { label: "账户余额".into(), value: "0 积分".into(), ..Default::default() },
+            Metric { label: "密钥余额".into(), value: "$4.20".into(), expires_at: Some(150), ..Default::default() },
+        ];
+        assert_eq!(reading.relay_island_summary(100), ["账户余额 0 积分", "密钥余额 $4.20"]);
+        assert_eq!(reading.relay_island_summary(150), ["账户余额 0 积分"]);
+        assert_eq!(reading.relay_island_summary(401), ["账户余额 0 积分", "上次检测结果"]);
+        reading.metrics.clear();
+        reading.status = "凭据无效或访问受限".into();
+        assert_eq!(reading.relay_island_summary(100), ["凭据无效或访问受限"]);
+    }
     #[test]
     fn relay_agent_start_is_scoped_to_its_binding_and_never_on_periodic_ticks() {
         let mut schedule = RefreshSchedule::default();

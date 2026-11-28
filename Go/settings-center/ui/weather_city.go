@@ -29,10 +29,7 @@ func (a *App) BeginCenterVisit() {
 
 func (a *App) EndCenterVisit() {
 	a.centerVisible = false
-	a.mailOpen = false
-	a.mail.secret = ""
-	a.mail.selected = 0
-	a.mail.body = ""
+	a.closeMailDialog()
 	a.cancelWechatWarning()
 	a.cancelGestureTutorial()
 	a.signaturePending = false
