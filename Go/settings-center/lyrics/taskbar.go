@@ -44,7 +44,7 @@ func (c *client) tbGet(ctx context.Context, endpoint, referer string) (any, erro
 		}
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 		if lrclib {
-			req.Header.Set("User-Agent", "DotIsle/5.3.1 (https://github.com/Heiamer/DotIsle)")
+			req.Header.Set("User-Agent", "DotIsle/5.3.2 (https://github.com/Heiamer/DotIsle)")
 		}
 		if referer != "" {
 			req.Header.Set("Referer", referer)

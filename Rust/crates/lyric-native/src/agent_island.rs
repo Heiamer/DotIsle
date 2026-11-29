@@ -28,11 +28,45 @@ pub enum Agent {
     Cursor,
     #[serde(rename = "dsh")]
     Harness,
+    Antigravity,
+    #[serde(rename = "grokbot")]
+    GrokBot,
+    #[serde(rename = "kimi")]
+    Kimi,
+    #[serde(rename = "opencode")]
+    OpenCode,
+    #[serde(rename = "codeagent")]
+    CodeAgent,
+    #[serde(rename = "commandcode")]
+    CommandCode,
+    #[serde(rename = "workbuddy")]
+    WorkBuddy,
+    #[serde(rename = "workbuddy-ai")]
+    WorkBuddyAi,
+    #[serde(rename = "mimo")]
+    MiMo,
+    #[serde(rename = "qoder")]
+    Qoder,
+    #[serde(rename = "qoder-cn")]
+    QoderCn,
+    #[serde(rename = "qwenwork")]
+    QwenWork,
+    #[serde(rename = "qwenwork-cn")]
+    QwenWorkCn,
+    #[serde(rename = "trae")]
+    Trae,
+    #[serde(rename = "trae-cn")]
+    TraeCn,
+    #[serde(rename = "doubao")]
+    Doubao,
+    #[serde(rename = "dola")]
+    Dola,
 }
 const AGENT_COUNT: usize = Agent::ALL.len();
 pub type Activity = [bool; AGENT_COUNT];
 impl Agent {
-    pub const ALL: [Self; 5] = [Self::Codex, Self::Claude, Self::ZCode, Self::Cursor, Self::Harness];
+    pub const ALL: [Self; 22] = [Self::Codex, Self::Claude, Self::ZCode, Self::Cursor, Self::Harness, Self::Antigravity,
+        Self::GrokBot, Self::Kimi, Self::OpenCode, Self::CodeAgent, Self::CommandCode, Self::WorkBuddy, Self::WorkBuddyAi, Self::MiMo, Self::Qoder, Self::QoderCn, Self::QwenWork, Self::QwenWorkCn, Self::Trae, Self::TraeCn, Self::Doubao, Self::Dola];
     pub(crate) fn index(self) -> usize {
         self as usize
     }
@@ -43,6 +77,23 @@ impl Agent {
             Self::ZCode => "ZCode",
             Self::Cursor => "Cursor",
             Self::Harness => "DeepSeek Harness",
+            Self::Antigravity => "Antigravity",
+            Self::GrokBot => "Grok Bot",
+            Self::Kimi => "Kimi Code",
+            Self::OpenCode => "OpenCode",
+            Self::CodeAgent => "CodeAgent",
+            Self::CommandCode => "Command Code",
+            Self::WorkBuddy => "WorkBuddy",
+            Self::WorkBuddyAi => "WorkBuddy AI",
+            Self::MiMo => "Xiaomi MiMo",
+            Self::Qoder => "Qoder",
+            Self::QoderCn => "Qoder CN",
+            Self::QwenWork => "QwenWork",
+            Self::QwenWorkCn => "千问办公",
+            Self::Trae => "TRAE",
+            Self::TraeCn => "TRAE CN",
+            Self::Doubao => "豆包",
+            Self::Dola => "Dola",
         }
     }
     fn provider(self) -> &'static str {
@@ -52,6 +103,48 @@ impl Agent {
             Self::ZCode => "zcode",
             Self::Cursor => "cursor",
             Self::Harness => "dsh",
+            Self::Antigravity => "antigravity",
+            Self::GrokBot => "grokbot",
+            Self::Kimi => "kimi",
+            Self::OpenCode => "opencode",
+            Self::CodeAgent => "codeagent",
+            Self::CommandCode => "commandcode",
+            Self::WorkBuddy => "workbuddy",
+            Self::WorkBuddyAi => "workbuddy-ai",
+            Self::MiMo => "mimo",
+            Self::Qoder => "qoder",
+            Self::QoderCn => "qoder-cn",
+            Self::QwenWork => "qwenwork",
+            Self::QwenWorkCn => "qwenwork-cn",
+            Self::Trae => "trae",
+            Self::TraeCn => "trae-cn",
+            Self::Doubao => "doubao",
+            Self::Dola => "dola",
+        }
+    }
+    pub(crate) fn desktop_source(id: &str) -> Option<Self> {
+        match id {
+            "zcode" => Some(Self::ZCode),
+            "cursor" => Some(Self::Cursor),
+            "dsh" => Some(Self::Harness),
+            "grokbot" => Some(Self::GrokBot),
+            "kimi" => Some(Self::Kimi),
+            "opencode" => Some(Self::OpenCode),
+            "codeagent" => Some(Self::CodeAgent),
+            "commandcode" => Some(Self::CommandCode),
+            "workbuddy" => Some(Self::WorkBuddy),
+            "workbuddy-ai" => Some(Self::WorkBuddyAi),
+            "mimo" => Some(Self::MiMo),
+            "qoder" => Some(Self::Qoder),
+            "qoder-cn" => Some(Self::QoderCn),
+            "qwenwork" => Some(Self::QwenWork),
+            "qwenwork-cn" => Some(Self::QwenWorkCn),
+            "trae" => Some(Self::Trae),
+            "trae-cn" => Some(Self::TraeCn),
+            "doubao" => Some(Self::Doubao),
+            "dola" => Some(Self::Dola),
+            "mimo-linked" => Some(Self::MiMo),
+            _ => None,
         }
     }
     pub fn process(name: &str) -> Option<Self> {
@@ -64,6 +157,23 @@ impl Agent {
             "claude.exe" | "claude" | "claude-code.exe" => Some(Self::Claude),
             "zcode.exe" | "zcode" => Some(Self::ZCode),
             "cursor.exe" => Some(Self::Cursor),
+            "antigravity.exe" | "antigravity-ide.exe" | "antigravity ide.exe" => Some(Self::Antigravity),
+            "grok bot.exe" | "grokbot.exe" => Some(Self::GrokBot),
+            "kimi.exe" | "kimi-code.exe" | "kimi code.exe" => Some(Self::Kimi),
+            "opencode.exe" | "opencode-desktop.exe" => Some(Self::OpenCode),
+            "codeagent.exe" | "codeagent3.exe" | "codeagent desktop.exe" => Some(Self::CodeAgent),
+            "commandcode.exe" | "command code.exe" => Some(Self::CommandCode),
+            "workbuddy.exe" => Some(Self::WorkBuddy),
+            "workbuddy-ai.exe" | "workbuddy ai.exe" => Some(Self::WorkBuddyAi),
+            "xiaomi mimo.exe" | "mimo.exe" => Some(Self::MiMo),
+            "qoder.exe" => Some(Self::Qoder),
+            "qoder cn.exe" | "qoder-cn.exe" => Some(Self::QoderCn),
+            "qwenwork.exe" => Some(Self::QwenWork),
+            "qwenworkcn.exe" | "千问办公.exe" => Some(Self::QwenWorkCn),
+            "trae.exe" => Some(Self::Trae),
+            "trae cn.exe" | "trae-cn.exe" => Some(Self::TraeCn),
+            "doubao.exe" | "豆包.exe" => Some(Self::Doubao),
+            "dola.exe" => Some(Self::Dola),
             "deepseek harness.exe" | "deepseek-harness.exe" => Some(Self::Harness),
             _ => None,
         }
@@ -72,7 +182,7 @@ impl Agent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TileKind {
     Agent(Agent),
-    Relay { id: String, name: String, trigger: Option<Agent> },
+    Source { id: String, name: String, trigger: Option<Agent>, balance: bool },
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tile {
@@ -81,48 +191,56 @@ pub struct Tile {
     pub week: Option<f64>,
     pub wallet: Vec<String>,
     pub token_quota: Option<crate::ai_quota::TokenQuota>,
+    pub antigravity: Option<crate::ai_quota::antigravity::Windows>,
 }
 impl Tile {
     pub fn agent(&self) -> Option<Agent> {
-        match self.kind { TileKind::Agent(agent) => Some(agent), TileKind::Relay { .. } => None }
+        match self.kind { TileKind::Agent(agent) => Some(agent), TileKind::Source { .. } => None }
     }
     pub fn title(&self) -> &str {
-        match &self.kind { TileKind::Agent(agent) => agent.name(), TileKind::Relay { name, .. } => name }
+        match &self.kind { TileKind::Agent(agent) => agent.name(), TileKind::Source { name, .. } => name }
     }
-    pub fn is_relay(&self) -> bool { matches!(self.kind, TileKind::Relay { .. }) }
+    pub fn is_source(&self) -> bool { matches!(self.kind, TileKind::Source { .. }) }
+    pub fn is_relay(&self) -> bool { matches!(self.kind, TileKind::Source { balance: true, .. }) }
     pub fn relay_trigger(&self) -> Option<Agent> {
-        match self.kind { TileKind::Relay { trigger, .. } => trigger, _ => None }
+        match self.kind { TileKind::Source { trigger, .. } => trigger, _ => None }
     }
     fn same_source(&self, old: &Self) -> bool {
         match (&self.kind, &old.kind) {
             (TileKind::Agent(a), TileKind::Agent(b)) => a == b,
-            (TileKind::Relay { id: a, trigger: at, .. }, TileKind::Relay { id: b, trigger: bt, .. }) => a == b && at == bt,
+            (TileKind::Source { id: a, trigger: at, .. }, TileKind::Source { id: b, trigger: bt, .. }) => a == b && at == bt,
             _ => false,
         }
     }
-    fn relay(row: &Profile, reading: Option<&Reading>, at: i64) -> Self {
+    fn source(row: &Profile, reading: Option<&Reading>, at: i64) -> Self {
+        let balance = row.is_relay();
         Self {
-            kind: TileKind::Relay { id: row.id.clone(), name: row.display_name().into(), trigger: row.agent },
+            kind: TileKind::Source { id: row.id.clone(), name: row.display_name().into(), trigger: row.island_agent(), balance },
             hour: reading.and_then(|r| r.five_hour), week: reading.and_then(|r| r.weekly),
-            wallet: reading.map(|r| r.relay_island_summary(at)).unwrap_or_else(|| vec!["等待余额检测".into()]),
-            token_quota: None,
+            wallet: reading.map(|r| if balance { r.relay_island_summary(at) } else { r.source_island_summary(at) })
+                .unwrap_or_else(|| vec![if balance { "等待余额检测" } else { "等待额度检测" }.into()]),
+            token_quota: reading.and_then(|r| r.zcode_tokens(at)),
+            antigravity: None,
         }
     }
     pub fn fallback_tokens(&self) -> Option<crate::ai_quota::TokenQuota> {
-        if self.agent() == Some(Agent::ZCode) && self.hour.is_none() && self.week.is_none() {
+        if self.hour.is_none() && self.week.is_none() {
             self.token_quota
         } else {
             None
         }
     }
 
-    fn new(agent: Agent, quota: Option<&Reading>) -> Self {
+    fn new(agent: Agent, quota: Option<&Reading>, at: i64) -> Self {
+        let antigravity = (agent == Agent::Antigravity).then(|| quota.map(|q| q.antigravity_windows(at)).unwrap_or_default());
+        let [hour, week] = antigravity.map_or_else(|| [quota.and_then(|q| q.five_hour), quota.and_then(|q| q.weekly)], |w| w.gemini);
         Self {
             kind: TileKind::Agent(agent),
-            hour: quota.and_then(|q| q.five_hour),
-            week: quota.and_then(|q| q.weekly),
+            hour,
+            week,
             wallet: quota.map(Reading::harness_balances).unwrap_or_default(),
-            token_quota: quota.and_then(|q| q.zcode_tokens(crate::ai_quota::now())),
+            token_quota: quota.and_then(|q| q.zcode_tokens(at)),
+            antigravity,
         }
     }
 }
@@ -366,7 +484,7 @@ impl Monitor {
         self.activity_known.then_some(self.active)
     }
 
-    pub fn poll(&mut self, enabled: bool, readings: &[Reading], profiles: &[Profile]) -> (bool, bool, bool) {
+    pub fn poll(&mut self, enabled: bool, settings: crate::ai_quota::Settings, readings: &[Reading], profiles: &[Profile]) -> (bool, bool, bool) {
         if !enabled {
             let changed = !self.view.tiles.is_empty() || self.view.prompt.is_some();
             *self = Self::default();
@@ -403,8 +521,8 @@ impl Monitor {
                 self.process_rx = Some(rx);
             }
         }
-        let (prompt, feedback) = self.bridge.poll(self.active[0]);
-        let tiles = quota_tiles(self.active, profiles, readings, crate::ai_quota::now());
+        let (prompt, feedback) = self.bridge.poll(settings.codex_questions && self.active[Agent::Codex.index()]);
+        let tiles = quota_tiles(self.active, profiles, readings, crate::ai_quota::now(), settings);
         let (changed, appeared) = self.view.replace_tiles(tiles);
         let question_changed = self.view.set_prompt(prompt);
         if let Some(feedback) = feedback {
@@ -418,28 +536,18 @@ impl Monitor {
     }
 }
 
-fn quota_tiles(active: Activity, profiles: &[Profile], readings: &[Reading], at: i64) -> Vec<Tile> {
+fn quota_tiles(active: Activity, profiles: &[Profile], readings: &[Reading], at: i64, settings: crate::ai_quota::Settings) -> Vec<Tile> {
     // A trigger controls when to read/show that one relay; it never makes the
     // relay a Codex/Claude quota or requires readings from either provider.
-    let relays = profiles.iter()
-        .filter(|row| row.supports_agent() && row.agent.is_some_and(|a| active[a.index()]))
-        .map(|row| Tile::relay(row, readings.iter().find(|r| r.matches_profile(row)), at));
-    let agents = Agent::ALL
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| active[*i])
-            .map(|(_, a)| {
-                Tile::new(
-                    a,
-                    readings
-                        .iter()
-                        .filter(|r| r.provider == a.provider())
-                        .max_by_key(|r| {
-                            usize::from(r.five_hour.is_some()) + usize::from(r.weekly.is_some()) + r.harness_balances().len() + usize::from(r.zcode_tokens(at).is_some())
-                        }),
-                )
-            });
-    relays.chain(agents).collect()
+    let sources = profiles.iter()
+        .filter(|row| row.supports_agent() && row.island_agent().is_some_and(|a| active[a.index()]))
+        .map(|row| Tile::source(row, readings.iter().find(|r| r.matches_profile(row)), at));
+    let local = [(Agent::Codex, settings.codex), (Agent::Claude, settings.claude),
+                 (Agent::Antigravity, settings.antigravity)]
+        .into_iter()
+        .filter(|(agent, on)| *on && active[agent.index()])
+        .map(|(agent, _)| Tile::new(agent, readings.iter().find(|r| r.provider == agent.provider()), at));
+    sources.chain(local).collect()
 }
 
 fn processes() -> Option<Activity> {
@@ -504,14 +612,14 @@ fn processes() -> Option<Activity> {
 mod tests {
     use super::*;
     #[test]
-    fn agent_grid_fits_all_five_without_clipping_and_harness_does_not_match_web_hosts() {
-        let v = View { tiles: Agent::ALL.into_iter().map(|a| Tile::new(a, None)).collect(), ..Default::default() };
+    fn agent_grid_fits_visible_tiles_without_clipping_and_does_not_match_web_hosts() {
+        let v = View { tiles: Agent::ALL.into_iter().take(6).map(|a| Tile::new(a, None, 100)).collect(), ..Default::default() };
         let r = Rect::new(0.,0.,400.,v.height());
-        for i in 0..v.tiles.len() {
-            let a = tile_rect(r,i,v.tiles.len());
+        for i in 0..v.visible_tiles().len() {
+            let a = tile_rect(r,i,v.visible_tiles().len());
             assert!(a.x >= 16. && a.x+a.w <= r.w-16. && a.y+a.h <= r.h-20.);
             for j in 0..i {
-                let b = tile_rect(r,j,v.tiles.len());
+                let b = tile_rect(r,j,v.visible_tiles().len());
                 assert!(b.x+b.w+8. <= a.x || a.x+a.w+8. <= b.x || b.y+b.h+8. <= a.y);
             }
         }
@@ -519,6 +627,10 @@ mod tests {
         assert_eq!(Agent::process("DeepSeek Harness.exe"), Some(Agent::Harness));
         assert_eq!(Agent::process("Cursor.exe"), Some(Agent::Cursor));
         assert_eq!(Agent::process("node.exe"), None);
+        assert_eq!(Agent::process("Antigravity.exe"), Some(Agent::Antigravity));
+        assert_eq!(Agent::process("Antigravity-IDE.exe"), Some(Agent::Antigravity));
+        assert_eq!(Agent::process("agy.exe"), None);
+        assert_eq!(v.quota_pages(), 2);
     }
     fn relay(id: usize, agent: Option<Agent>) -> Profile {
         Profile { id: format!("{id:032x}"), provider: "sub2api".into(),
@@ -527,20 +639,73 @@ mod tests {
     #[test]
     fn only_the_bound_running_agent_surfaces_a_relay_without_builtin_readings() {
         let profiles = [relay(1, None), relay(2, Some(Agent::Cursor)), relay(3, Some(Agent::Claude))];
-        assert!(quota_tiles([false; AGENT_COUNT], &profiles, &[], 100).is_empty());
+        assert!(quota_tiles([false; AGENT_COUNT], &profiles, &[], 100, Default::default()).is_empty());
         let mut activity = [false; AGENT_COUNT];
         activity[Agent::Cursor.index()] = true;
-        let tiles = quota_tiles(activity, &profiles, &[], 100);
-        assert_eq!(tiles.iter().map(Tile::title).collect::<Vec<_>>(), ["Relay 2", "Cursor"]);
+        let tiles = quota_tiles(activity, &profiles, &[], 100, Default::default());
+        assert_eq!(tiles.iter().map(Tile::title).collect::<Vec<_>>(), ["Relay 2"]);
         assert!(tiles[0].is_relay());
         assert_eq!(tiles[0].relay_trigger(), Some(Agent::Cursor));
         assert_eq!(tiles[0].wallet, ["等待余额检测"]);
-        assert_eq!(tiles[1].agent(), Some(Agent::Cursor));
+        assert_eq!(tiles[0].agent(), None, "relay does not enable Cursor local quota");
         let mut view = View::default();
         assert_eq!(view.replace_tiles(tiles.clone()), (true, true));
         assert_eq!(view.replace_tiles(tiles), (false, false));
-        assert_eq!(view.replace_tiles(quota_tiles([false; AGENT_COUNT], &profiles, &[], 101)), (true, false));
+        assert_eq!(view.replace_tiles(quota_tiles([false; AGENT_COUNT], &profiles, &[], 101, Default::default())), (true, false));
         assert!(view.visible_tiles().is_empty());
+    }
+    #[test]
+    fn antigravity_tile_follows_its_own_process_without_other_agents() {
+        let mut active = Activity::default();
+        active[Agent::Antigravity.index()] = true;
+        assert!(quota_tiles(active, &[], &[], 100, Default::default()).is_empty());
+        let tiles = quota_tiles(active, &[], &[], 100, crate::ai_quota::Settings { antigravity: true, ..Default::default() });
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].agent(), Some(Agent::Antigravity));
+        assert_eq!(tiles[0].antigravity.unwrap().count(), 0);
+        let mut view = View::default();
+        assert_eq!(view.replace_tiles(tiles), (true, true));
+        assert_eq!(view.replace_tiles(quota_tiles(Activity::default(), &[], &[], 101, Default::default())), (true, false));
+    }
+    #[test]
+    fn relay_still_appears_when_its_codex_holder_is_running_with_local_quota_off() {
+        let mut active = Activity::default();
+        active[Agent::Codex.index()] = true;
+        active[Agent::Claude.index()] = true;
+        let profiles = [relay(1, Some(Agent::Codex)), relay(2, None)];
+        let defaults = crate::ai_quota::Settings::default();
+        let tiles = quota_tiles(active, &profiles, &[], 100, defaults);
+        assert_eq!(tiles.iter().map(Tile::title).collect::<Vec<_>>(), ["Relay 1"]);
+        assert_eq!(tiles[0].relay_trigger(), Some(Agent::Codex));
+        active[Agent::Codex.index()] = false;
+        assert!(quota_tiles(active, &profiles, &[], 100, defaults).is_empty());
+        let opt_in = crate::ai_quota::Settings { claude: true, ..defaults };
+        assert_eq!(quota_tiles(active, &profiles, &[], 100, opt_in)[0].agent(), Some(Agent::Claude));
+    }
+    #[test]
+    fn profile_quota_only_appears_with_its_own_desktop_or_selected_agent() {
+        let mut active = Activity::default();
+        active[Agent::OpenCode.index()] = true;
+        let source = |id, provider: &str, agent| Profile { id: format!("{id:032x}"), provider: provider.into(), site: String::new(), name: provider.into(), agent };
+        let profiles = [source(1,"opencode",None), source(2,"deepseek",None), source(3,"doubao",Some(Agent::OpenCode)), source(4,"cursor",None)];
+        let tiles = quota_tiles(active, &profiles, &[], 100, Default::default());
+        assert_eq!(tiles.iter().map(Tile::title).collect::<Vec<_>>(), ["doubao"]);
+        assert!(tiles.iter().all(|t| t.is_source() && !t.is_relay()));
+    }
+    #[test]
+    fn disabled_agents_never_open_an_empty_tile_and_cross_binding_uses_only_the_selected_process() {
+        let active = [true; AGENT_COUNT];
+        let defaults = crate::ai_quota::Settings::default();
+        assert!(quota_tiles(active, &[], &[], 100, defaults).is_empty());
+        let mut source = relay(1, None);
+        source.provider = "zcode".into();
+        assert!(quota_tiles(active, &[source.clone()], &[], 100, defaults).is_empty());
+        source.agent = Some(Agent::Harness);
+        let mut active = Activity::default();
+        active[Agent::ZCode.index()] = true;
+        assert!(quota_tiles(active, &[source.clone()], &[], 100, defaults).is_empty());
+        active[Agent::Harness.index()] = true;
+        assert_eq!(quota_tiles(active, &[source], &[], 100, defaults).len(), 1);
     }
     #[test]
     fn quota_pages_are_bounded_and_reachable_when_many_relays_share_a_trigger() {
@@ -548,7 +713,7 @@ mod tests {
         let mut active = [false; AGENT_COUNT];
         active[Agent::ZCode.index()] = true;
         let mut view = View::default();
-        view.replace_tiles(quota_tiles(active, &profiles, &[], 100));
+        view.replace_tiles(quota_tiles(active, &profiles, &[], 100, Default::default()));
         assert_eq!(view.quota_pages(), 3);
         assert_eq!(view.visible_tiles().len(), 5);
         let card = Rect::new(0., 0., 400., view.height());
@@ -557,14 +722,14 @@ mod tests {
         assert!(last.y + last.h < control.y);
         assert_eq!(hit(&view, card, control.x + 2., control.y + 2.), QUOTA_NEXT);
         view.move_quota_page(2);
-        assert_eq!(view.visible_tiles().len(), 3);
-        assert_eq!(view.visible_tiles().last().unwrap().agent(), Some(Agent::ZCode));
+        assert_eq!(view.visible_tiles().len(), 2);
+        assert_eq!(view.visible_tiles().last().unwrap().relay_trigger(), Some(Agent::ZCode));
         view.replace_tiles(Vec::new());
         assert_eq!(view.quota_page(), 0);
     }
     #[test]
     fn zcode_only_falls_back_to_tokens_without_either_window() {
-        let mut tile = Tile::new(Agent::ZCode, None);
+        let mut tile = Tile::new(Agent::ZCode, None, 100);
         assert_eq!(tile.fallback_tokens(), None);
 
         let token = crate::ai_quota::TokenQuota { remaining: 0, total: 1_000_000 };

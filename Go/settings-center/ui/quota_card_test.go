@@ -33,15 +33,46 @@ func TestSavedRelayTriggerCanChangeWithoutCredentials(t *testing.T) {
 	if _, ok := visual.Find("额度 API 密钥"); ok {
 		t.Fatal("editing a trigger must not expose credentials")
 	}
-	if err := visual.Click("余额检测：定时检测"); err != nil {
+	if err := visual.Click("上岛触发：不上岛"); err != nil {
 		t.Fatal(err)
 	}
 	visual.Frame()
-	if err := visual.Click("保存余额检测方式"); err != nil {
+	if err := visual.Click("保存上岛触发方式"); err != nil {
 		t.Fatal(err)
 	}
 	if kind != "aiQuotaSourceTrigger" || params["id"] != "relay" || params["agent"] != nil || len(params) != 2 {
 		t.Fatalf("wrong trigger command: %s %+v", kind, params)
+	}
+}
+
+func TestLocalQuotaViewAndQuickReplyAreIndependentOptIns(t *testing.T) {
+	RegisterFonts()
+	a := newTestApp(t)
+	a.Connected = true
+	settings := map[string]any{"enabled": true}
+	a.State["aiQuota"] = map[string]any{"nativeSources": true, "settings": settings}
+	var got []string
+	a.onCommand = func(command string, value any) {
+		values := value.(map[string]any)
+		if command != "aiQuotaConfigure" || values["enabled"] != true {
+			t.Fatalf("unexpected command %q: %v", command, values)
+		}
+		for _, key := range []string{"codex", "claude", "antigravity", "codexQuestions"} {
+			if value, ok := values[key].(bool); ok {
+				got = append(got, key)
+				settings[key] = value
+			}
+		}
+	}
+	visual := ui.NewTester(func(c *ui.Context) { a.quotaPluginRow(c, 20, 20, 470) }, 510, 625)
+	for _, title := range []string{"Antigravity 额度", "Codex 快捷回复", "Antigravity 额度"} {
+		if err := visual.Click(title); err != nil {
+			t.Fatal(err)
+		}
+		visual.Frame()
+	}
+	if !slices.Equal(got, []string{"antigravity", "codexQuestions", "antigravity"}) || settings["antigravity"] != false || settings["codexQuestions"] != true || settings["codex"] != nil || settings["claude"] != nil {
+		t.Fatalf("toggles were coupled: %v, %v", got, settings)
 	}
 }
 
@@ -118,7 +149,7 @@ func TestQuotaCardInOverviewAndSources(t *testing.T) {
 	if _, ok := tt.Find("额度 API 密钥"); !ok {
 		t.Fatal("missing protected credential input")
 	}
-	if err := tt.Click("余额检测：DeepSeek Harness"); err != nil {
+	if err := tt.Click("上岛触发：DeepSeek Harness"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

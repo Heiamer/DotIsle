@@ -60,7 +60,7 @@ func quotaStatus(state, settings map[string]any) string {
 }
 
 func (a *App) quotaPluginRow(c *ui.Context, x, y, w float32) float32 {
-	const height = 452
+	const height = 583
 	if y+height < a.scrollY() || y > a.scrollY()+float32(clipH) {
 		return y + height + 12
 	}
@@ -87,8 +87,12 @@ func (a *App) quotaPluginRow(c *ui.Context, x, y, w float32) float32 {
 	if unit, ok := settings["relayCurrency"].(string); ok && (unit == "CNY" || unit == "POINTS") {
 		currency = unit
 	}
-	send := func(on bool, five, week int, unit string) {
-		a.command("aiQuotaConfigure", map[string]any{"enabled": on, "fiveHour": five, "weekly": week, "relayCurrency": unit})
+	send := func(on bool, five, week int, unit string, overrides ...string) {
+		values := map[string]any{"enabled": on, "fiveHour": five, "weekly": week, "relayCurrency": unit}
+		for _, key := range overrides {
+			values[key] = settings[key] != true
+		}
+		a.command("aiQuotaConfigure", values)
 	}
 	appleWidgetSurface(c, p, overviewRect{"", x, y, w, height})
 	Label(c, "AI 额度", x+22, y+17, 20, s.OnSurface, true, w-245)
@@ -129,6 +133,22 @@ func (a *App) quotaPluginRow(c *ui.Context, x, y, w float32) float32 {
 		}
 	})
 	Label(c, "只提醒所选单位，不换算 TOKEN。", x+22, y+222, 12, s.OnSurfaceVariant, false, w-44)
+	Label(c, "开启后才随本机 Agent 上岛；中转站单独绑定。", x+22, y+244, 12, s.OnSurfaceVariant, false, w-44)
+	gap := float32(8)
+	cell := min(float32(186), (w-44-gap)/2)
+	for i, option := range []struct{ key, title string }{
+		{"codex", "Codex 本机额度"}, {"claude", "Claude 本机额度"},
+		{"antigravity", "Antigravity 额度"}, {"codexQuestions", "Codex 快捷回复"},
+	} {
+		on := settings[option.key] == true
+		left := x + 22 + float32(i%2)*(cell+gap)
+		top := y + 267 + 41*float32(i/2)
+		Button(c, p, option.title, left, top, cell, 34, option.title+pluginChoice(on, " · 开", " · 关"), "", on, available, func() {
+			send(enabled, five, week, currency, option.key)
+		})
+	}
+	const offset = 131
+	y += offset
 	row, index, count := quotaRow(state, f.row)
 	if row == nil {
 		Label(c, quotaStatus(state, settings), x+22, y+247, 15, s.OnSurface, true, w-44)
@@ -159,7 +179,7 @@ func (a *App) quotaPluginRow(c *ui.Context, x, y, w float32) float32 {
 		}
 	}
 	Button(c, p, "将 AI 额度卡添加到概览", x+22, y+406, 132, 32, "添加到概览", "add", false, true, a.addQuotaOverviewCard)
-	return y + height + 12
+	return y - offset + height + 12
 }
 
 func (a *App) addQuotaOverviewCard() {
