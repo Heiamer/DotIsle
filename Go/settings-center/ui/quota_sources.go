@@ -22,14 +22,19 @@ import (
 type quotaSourcePanel struct {
 	cancel                                                             context.CancelFunc
 	open, busy                                                         bool
-	page                                                               int
-	editingTrigger, trigger                                            string
+	page, triggerPage                                                  int
+	editingTrigger, trigger, suggestedAgent                            string
 	selected, mode, title, name, site, accessKey, secret, code, status string
 }
 
 var quotaAgentOptions = [...]struct{ id, name string }{
-	{"", "定时检测"}, {"codex", "Codex"}, {"claude", "Claude"},
+	{"", "不上岛"}, {"codex", "Codex"}, {"claude", "Claude"},
 	{"zcode", "ZCode"}, {"cursor", "Cursor"}, {"dsh", "DeepSeek Harness"},
+	{"antigravity", "Antigravity"}, {"opencode", "OpenCode"},
+	{"grokbot", "Grok Bot"}, {"kimi", "Kimi Code"}, {"codeagent", "CodeAgent"}, {"commandcode", "Command Code"},
+	{"workbuddy", "WorkBuddy"}, {"workbuddy-ai", "WorkBuddy AI"}, {"mimo", "Xiaomi MiMo"}, {"qoder", "Qoder"},
+	{"qoder-cn", "Qoder CN"}, {"qwenwork", "QwenWork"}, {"qwenwork-cn", "千问办公"}, {"trae", "TRAE"},
+	{"trae-cn", "TRAE CN"}, {"doubao", "豆包"}, {"dola", "Dola"},
 }
 
 func quotaAgentName(id string) string {
@@ -41,6 +46,15 @@ func quotaAgentName(id string) string {
 	return quotaAgentOptions[0].name
 }
 
+func quotaAgentPage(id string) int {
+	for i, option := range quotaAgentOptions {
+		if option.id == id {
+			return i / 8
+		}
+	}
+	return 0
+}
+
 func quotaRelaySource(provider, mode string) bool { return mode == "relay" || provider == "openrouter" }
 
 func quotaTriggerValue(id string) any {
@@ -50,15 +64,31 @@ func quotaTriggerValue(id string) any {
 	return id
 }
 
-func (a *App) quotaAgentPicker(c *ui.Context, x, y, w float32) {
+func (a *App) quotaAgentPicker(c *ui.Context, x, y, w float32, paged bool) {
 	v, p := &a.quotaSources, &a.Palette
-	Label(c, "余额检测方式", x, y, 14, p.Scheme.OnSurface, true, w)
-	Label(c, "绑定后随 Agent 上岛；定时检测不常驻，只在余额不足时提醒。", x, y+23, 12, p.Scheme.OnSurfaceVariant, false, w)
+	Label(c, "上岛触发方式", x, y, 14, p.Scheme.OnSurface, true, w)
+	Label(c, "绑定后随指定 Agent 启动检测并上岛；选「不上岛」只定时检测。", x, y+23, 12, p.Scheme.OnSurfaceVariant, false, w)
 	const gap = 8
-	cell := (w - 2*gap) / 3
-	for i, option := range quotaAgentOptions {
-		Button(c, p, "余额检测："+option.name, x+float32(i%3)*(cell+gap), y+48+40*float32(i/3), cell, 34,
+	const columns = 4
+	cell := (w - (columns-1)*gap) / columns
+	const perPage = columns * 2
+	options := quotaAgentOptions[:]
+	if !paged {
+		options = options[:perPage]
+	}
+	pages := (len(options) + perPage - 1) / perPage
+	page := 0
+	if paged {
+		page = min(max(v.triggerPage, 0), pages-1)
+	}
+	for i, option := range options[page*perPage : min((page+1)*perPage, len(options))] {
+		Button(c, p, "上岛触发："+option.name, x+float32(i%columns)*(cell+gap), y+48+40*float32(i/columns), cell, 34,
 			option.name, "", v.trigger != option.id, !v.busy, func() { v.trigger = option.id; a.Refresh() })
+	}
+	if pages > 1 {
+		IconButton(c, p, "上一页 Agent", x, y+132, 28, 28, "arrow_back", false, page > 0, func() { v.triggerPage--; a.Refresh() })
+		Label(c, fmt.Sprintf("%d / %d", page+1, pages), x+38, y+137, 12, p.Scheme.OnSurfaceVariant, false, 42)
+		IconButton(c, p, "下一页 Agent", x+83, y+132, 28, 28, "arrow_forward", false, page+1 < pages, func() { v.triggerPage++; a.Refresh() })
 	}
 }
 
@@ -242,9 +272,9 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 	const w float32 = 660
 	h := float32(514)
 	if v.selected != "" && (v.mode == "custom" || quotaRelaySource(v.selected, v.mode)) {
-		h = 600
+		h = 616
 	} else if v.editingTrigger != "" {
-		h = 366
+		h = 402
 	}
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, .42))
@@ -258,9 +288,16 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					v.editingTrigger, v.trigger = "", ""
 					a.Refresh()
 				})
-				Label(c, v.title, 24, 124, 17, s.OnSurface, true, w-48)
-				a.quotaAgentPicker(c, 24, 163, w-48)
-				Button(c, p, "保存余额检测方式", w-168, h-58, 144, 36, "保存检测方式", "", true, a.Connected, func() {
+				Label(c, v.title, 24, 124, 17, s.OnSurface, true, w-240)
+				if v.suggestedAgent != "" {
+					Button(c, p, "跟随本渠道客户端", w-193, 111, 169, 34, "跟随本渠道客户端", "", false, a.Connected, func() {
+						v.trigger = v.suggestedAgent
+						v.triggerPage = quotaAgentPage(v.trigger)
+						a.Refresh()
+					})
+				}
+				a.quotaAgentPicker(c, 24, 163, w-48, true)
+				Button(c, p, "保存上岛触发方式", w-168, h-58, 144, 36, "保存上岛设置", "", true, a.Connected, func() {
 					a.command("aiQuotaSourceTrigger", map[string]any{"id": v.editingTrigger, "agent": quotaTriggerValue(v.trigger)})
 					v.editingTrigger, v.trigger = "", ""
 					a.Refresh()
@@ -322,7 +359,7 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					field.Disabled(v.busy)
 				}
 				if quotaRelaySource(v.selected, v.mode) {
-					a.quotaAgentPicker(c, 24, 402, w-48)
+					a.quotaAgentPicker(c, 24, 399, w-48, true)
 				}
 				Label(c, v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-198)
 				if v.cancel != nil {
@@ -346,22 +383,22 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 				Label(c, "全部来源目录 · 选择渠道配置；只读取已启用并授权的来源。", 24, 61, 12, s.OnSurfaceVariant, false, w-48)
 			}
 			type item struct {
-				id, title, kind, agent string
-				relay                  bool
+				id, title, kind, agent, suggested string
+				configured                        bool
 			}
 			rows := make([]item, 0, len(profiles)+len(catalog))
 			names := make(map[string]string, len(catalog))
-			modes := make(map[string]string, len(catalog))
+			suggested := make(map[string]string, len(catalog))
 			for _, raw := range catalog {
 				row, _ := raw.(map[string]any)
 				id := stateString(row, "", "id")
 				names[id] = stateString(row, "", "name")
-				modes[id] = stateString(row, "", "mode")
+				suggested[id] = stateString(row, "", "suggestedAgent")
 			}
 			for _, raw := range profiles {
 				row, _ := raw.(map[string]any)
 				key := stateString(row, "", "provider")
-				rows = append(rows, item{id: stateString(row, "", "id"), title: stateString(row, names[key], "name"), kind: "saved", agent: stateString(row, "", "agent"), relay: quotaRelaySource(key, modes[key])})
+				rows = append(rows, item{id: stateString(row, "", "id"), title: stateString(row, names[key], "name"), kind: "saved", agent: stateString(row, "", "agent"), suggested: suggested[key], configured: true})
 			}
 			for _, raw := range catalog {
 				row, _ := raw.(map[string]any)
@@ -372,11 +409,11 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 			page := min(max(v.page, 0), lastPage)
 			for i, entry := range rows[min(page*perPage, len(rows)):min((page+1)*perPage, len(rows))] {
 				y := float32(102 + i*49)
-				if entry.relay {
+				if entry.configured {
 					Label(c, entry.title, 24, y-1, 14, s.OnSurface, true, w-297)
-					summary := quotaAgentName(entry.agent)
+					summary := "定时检测 · 不上岛"
 					if entry.agent != "" {
-						summary += " 启动时检测"
+						summary = quotaAgentName(entry.agent) + " · 启动时上岛"
 					}
 					Label(c, summary, 24, y+20, 12, s.OnSurfaceVariant, false, w-297)
 				} else {
@@ -384,9 +421,11 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 				}
 				switch entry.kind {
 				case "saved":
-					if entry.relay {
+					{
 						Button(c, p, "修改检测方式 "+entry.title, w-254, y, 110, 35, "检测方式", "", false, a.Connected, func() {
 							v.editingTrigger, v.trigger, v.title = entry.id, entry.agent, entry.title
+							v.suggestedAgent = entry.suggested
+							v.triggerPage = quotaAgentPage(v.trigger)
 							a.Refresh()
 						})
 					}
@@ -399,6 +438,7 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					Button(c, p, "配置 "+entry.title, w-136, y, 112, 35, "配置", "", false, a.Connected, func() {
 						v.selected = entry.id
 						v.trigger = ""
+						v.triggerPage = 0
 						v.mode = entry.kind
 						v.title = entry.title
 						v.name = ""

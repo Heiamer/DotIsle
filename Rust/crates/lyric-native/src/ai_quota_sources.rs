@@ -39,6 +39,7 @@ struct SourceType {
 const REGISTRY: &[SourceType] = &[
     ty("codex", "Codex", "local"),
     ty("claude", "Claude", "local"),
+    ty("antigravity", "Antigravity", "local"),
     ty("cursor", "Cursor", "profile"),
     ty("grokbot", "Grok Bot", "profile"),
     ty("zcode", "ZCode", "profile"),
@@ -91,7 +92,7 @@ pub fn catalog() -> Value {
     Value::Array(
         REGISTRY
             .iter()
-            .map(|row| serde_json::json!({"id":row.id,"name":row.name,"mode":row.implementation}))
+            .map(|row| serde_json::json!({"id":row.id,"name":row.name,"mode":row.implementation,"suggestedAgent":crate::agent_island::Agent::desktop_source(row.id)}))
             .collect(),
     )
 }
@@ -110,7 +111,13 @@ pub struct Profile {
 }
 impl Profile {
     pub fn supports_agent(&self) -> bool {
+        provider(&self.provider).is_some_and(|row| row.implementation != "local")
+    }
+    pub(crate) fn is_relay(&self) -> bool {
         matches!(self.provider.as_str(), "newapi" | "sub2api" | "openrouter")
+    }
+    pub(crate) fn island_agent(&self) -> Option<crate::agent_island::Agent> {
+        self.agent
     }
     pub(crate) fn display_name(&self) -> &str {
         if self.name.is_empty() { provider(&self.provider).map_or(&self.provider, |row| row.name) } else { &self.name }
@@ -188,7 +195,7 @@ fn relay_base(site: &str) -> Option<String> {
     }
     Some(base)
 }
-fn read_limit(path: &Path, limit: u64) -> Option<Vec<u8>> {
+pub(super) fn read_limit(path: &Path, limit: u64) -> Option<Vec<u8>> {
     let file = fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes).ok()?;
@@ -215,12 +222,12 @@ fn unprotect<T>(encrypted: &[u8], parse: impl FnOnce(&[u8]) -> Option<T>) -> Opt
 fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= 8192 && token.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
-fn num(v: &Value) -> Option<f64> {
+pub(super) fn num(v: &Value) -> Option<f64> {
     v.as_f64()
         .or_else(|| v.as_str()?.parse::<f64>().ok())
         .filter(|v| v.is_finite() && v.abs() <= 1e18)
 }
-fn time(v: &Value) -> Option<i64> {
+pub(super) fn time(v: &Value) -> Option<i64> {
     super::stamp(v)
         .or_else(|| v.as_str()?.parse().ok())
         .filter(|n| *n > 0)
@@ -250,7 +257,7 @@ fn money(v: f64, currency: &str) -> String {
         ),
     }
 }
-fn quota(label: &str, minutes: Option<u64>, used: f64, reset_at: Option<i64>) -> Metric {
+pub(super) fn quota(label: &str, minutes: Option<u64>, used: f64, reset_at: Option<i64>) -> Metric {
     let remaining = 100. - used.clamp(0., 100.);
     Metric {
         label: label.into(),
@@ -891,8 +898,8 @@ mod tests {
         assert_eq!(balance(deepseek, 101, Cny), expected(1.22, Cny, false));
     }
     #[test]
-    fn quota_catalog_excludes_antigravity_and_usage_only_pi() {
-        assert_eq!(REGISTRY.len(), 39);
+    fn quota_catalog_includes_antigravity_but_not_usage_only_pi() {
+        assert_eq!(REGISTRY.len(), 40);
         assert!(REGISTRY.iter().all(|row| row.implementation != "pending"));
         assert_eq!(
             REGISTRY
@@ -900,9 +907,10 @@ mod tests {
                 .map(|s| s.id)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            39
+            40
         );
-        assert!(provider("antigravity").is_none() && provider("pi").is_none());
+        assert_eq!(provider("antigravity").unwrap().implementation, "local");
+        assert!(provider("pi").is_none());
     }
     #[test]
     fn relay_pins_origin_and_never_allows_external_plain_http() {

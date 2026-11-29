@@ -30,12 +30,12 @@ impl RequestContext {
 }
 pub fn encode(s:&str)->String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {(b as char).to_string()}else{format!("%{b:02X}")}).collect() }
 pub fn request(url:&str,method:&str,body:&[u8],content_type:&str,refer:&str,ctx:&RequestContext,limit:usize)->Result<Vec<u8>,String>{
-    request_access(url,method,body,content_type,refer,ctx,limit,1,&[],false)
+    request_access(url,method,body,content_type,refer,ctx,limit,1,&[],false,false)
 }
 /// Update requests follow system/user proxy settings; music providers retain direct requests.
-pub fn request_system(url:&str,ctx:&RequestContext,limit:usize)->Result<Vec<u8>,String>{request_access(url,"GET",&[],"application/json","",ctx,limit,4,&[],false)}
+pub fn request_system(url:&str,ctx:&RequestContext,limit:usize)->Result<Vec<u8>,String>{request_access(url,"GET",&[],"application/json","",ctx,limit,4,&[],false,false)}
 pub fn get_system(url:&str,ctx:&RequestContext)->Result<serde_json::Value,String>{serde_json::from_slice(&request_system(url,ctx,8*1024*1024)?).map_err(|e|e.to_string())}
-fn request_access(url:&str,method:&str,body:&[u8],content_type:&str,refer:&str,ctx:&RequestContext,limit:usize,access:u32,extra:&[(&str,&str)],authenticated:bool)->Result<Vec<u8>,String>{
+fn request_access(url:&str,method:&str,body:&[u8],content_type:&str,refer:&str,ctx:&RequestContext,limit:usize,access:u32,extra:&[(&str,&str)],authenticated:bool,local_tls:bool)->Result<Vec<u8>,String>{
     ctx.check()?;
     let (scheme,rest)=url.split_once("://").ok_or("invalid URL")?;
     if scheme!="https" && scheme!="http"{return Err("unsupported URL".into())}
@@ -64,6 +64,18 @@ fn request_access(url:&str,method:&str,body:&[u8],content_type:&str,refer:&str,c
                 return Err("failed to disable redirects".into());
             }
         }
+        if local_tls {
+            if !authenticated || scheme != "https" || authority.split_once(':').map(|a| a.0) != Some("127.0.0.1") || access != 1 {
+                return Err("invalid local TLS scope".into());
+            }
+            // The caller checked the Windows owner of this loopback endpoint. Only allow
+            // the local service's private CA and certificate name, never on other requests.
+            const SECURITY_FLAGS:u32=31;
+            const IGNORE_UNKNOWN_CA_OR_NAME:u32=0x0100 | 0x1000;
+            if WinHttpSetOption(request.0, SECURITY_FLAGS, &IGNORE_UNKNOWN_CA_OR_NAME as *const _ as _, 4)==0 {
+                return Err("could not configure local TLS".into());
+            }
+        }
         let has_header=|key:&str|extra.iter().any(|(name,_)|name.eq_ignore_ascii_case(key));
         let mut headers=String::new();
         if !has_header("Content-Type") {headers.push_str(&format!("Content-Type: {content_type}\r\n"));}
@@ -89,12 +101,12 @@ pub fn post(url:&str,body:&str,content_type:&str,refer:&str,ctx:&RequestContext)
 #[cfg(test)] mod tests{use super::*;#[test]fn url_encoding_is_utf8_and_never_injects_query(){assert_eq!(encode("a&中 "),"a%26%E4%B8%AD%20");}#[test]fn expired_and_cancelled_never_open_network(){let c=RequestContext::new(Duration::ZERO);assert!(request("https://invalid.test","GET",&[],"","",&c,10).is_err());}}
 
 
-pub fn get_headers(url:&str,headers:&[(&str,&str)],ctx:&RequestContext)->Result<serde_json::Value,String>{serde_json::from_slice(&request_access(url,"GET",&[],"application/json","",ctx,8*1024*1024,1,headers,false)?).map_err(|e|e.to_string())}
+pub fn get_headers(url:&str,headers:&[(&str,&str)],ctx:&RequestContext)->Result<serde_json::Value,String>{serde_json::from_slice(&request_access(url,"GET",&[],"application/json","",ctx,8*1024*1024,1,headers,false,false)?).map_err(|e|e.to_string())}
 
 /// JSON for a credentialed quota source. Callers must validate the endpoint against the
 /// provider's fixed origin or the saved user-approved relay; WinHTTP must not redirect.
 pub fn quota_get(url:&str,headers:&[(&str,&str)],ctx:&RequestContext)->Result<serde_json::Value,String>{
-    serde_json::from_slice(&request_access(url,"GET",&[],"application/json","",ctx,1024*1024,1,headers,true)?).map_err(|_|"invalid JSON".into())
+    serde_json::from_slice(&request_access(url,"GET",&[],"application/json","",ctx,1024*1024,1,headers,true,false)?).map_err(|_|"invalid JSON".into())
 }
 
 #[cfg(test)]
@@ -135,5 +147,19 @@ mod quota_transport_tests {
 
 /// Read-only quota endpoints that use POST. Uses the same limits and no-redirect policy as quota_get.
 pub fn quota_post(url:&str,body:&[u8],headers:&[(&str,&str)],ctx:&RequestContext)->Result<serde_json::Value,String>{
-    serde_json::from_slice(&request_access(url,"POST",body,"application/json","",ctx,1024*1024,1,headers,true)?).map_err(|_|"invalid JSON".into())
+    serde_json::from_slice(&request_access(url,"POST",body,"application/json","",ctx,1024*1024,1,headers,true,false)?).map_err(|_|"invalid JSON".into())
+}
+
+/// Read-only Antigravity RPC for a loopback port whose live Windows process owner
+/// the caller has verified. No caller-supplied hostname, path, proxy or redirects.
+pub fn antigravity_local_quota(port:u16, https:bool, summary:bool, token:&str, ctx:&RequestContext)->Result<serde_json::Value,String>{
+    if port == 0 || token.is_empty() || token.len()>512 || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("invalid Antigravity local endpoint".into());
+    }
+    let rpc=if summary {"RetrieveUserQuotaSummary"} else {"GetUserStatus"};
+    let scheme=if https {"https"} else {"http"};
+    let url=format!("{scheme}://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{rpc}");
+    let headers=[("x-codeium-csrf-token",token),("Connect-Protocol-Version","1")];
+    serde_json::from_slice(&request_access(&url,"POST",b"{}","application/json","",ctx,1024*1024,1,&headers,true,https)?)
+        .map_err(|_|"invalid JSON".into())
 }

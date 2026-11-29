@@ -10,6 +10,11 @@ DotIsle changes in Rust/crates/lyric-native/src/:
 - ai_quota_account.rs: native account/key flows, window and balance parsing,
   and supported local auth-file readers adapted from src/BrimDeck.Core/
   {ScriptProvider,CommandCodeUsage,OpenCodeUsage,KimiUsage,MiMoUsage}.cs.
+- ai_quota_antigravity.rs, lyric-backend/src/http.rs: local daemon discovery and
+  read-only quota RPC/summary parsing adapted from src/BrimDeck.Core/
+  {AntigravityUsage,LogReader,UsageService}.cs and
+  src/BrimDeck/Native/DesktopSources.cs. The Rust adaptation restricts transport
+  to an OS-verified loopback listener and does not run the CLI or store its token.
 - ai_quota_zcode.rs: ZCode authenticated credential decoding and quota parsing
   adapted from src/BrimDeck.Core/{ZCodeUsage,UsageService}.cs.
 - ai_quota_desktop.rs: local Kimi, CodeAgent and Grok Bot adapters adapted from
@@ -34,7 +39,7 @@ DotIsle changes in Go/settings-center/ui/:
 Modified: translated to Rust; bounded input and expiration checks; added DPAPI
 configuration, strict host selection without credential-bearing redirects,
 remaining quota notifications and native Go control center cards. No upstream
-executables, .NET runtime or Antigravity adapter are distributed. This file is
+executables or .NET runtime are distributed. This file is
 DotIsle's attribution and change notice; no upstream NOTICE file was present at
 the pinned revision.
 

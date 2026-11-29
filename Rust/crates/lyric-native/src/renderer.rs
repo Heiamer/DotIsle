@@ -1485,8 +1485,13 @@ impl Renderer {
     }
     fn quota_tile(&mut self, tile: &crate::agent_island::Tile, x: f64, y: f64, r: f64, ink: u32, hour: u32, week: u32, track: u32) {
         use crate::agent_island::Agent;
-        if tile.is_relay() || tile.agent() == Some(Agent::Harness) {
+        if tile.is_relay() || tile.is_source() && tile.hour.is_none() && tile.week.is_none() && tile.fallback_tokens().is_none() || tile.agent() == Some(Agent::Harness) {
             self.ring(x,y,r,track,(r*0.12).clamp(1.6,3.));
+        } else if let Some(buckets) = tile.antigravity {
+            self.quota_arc(x,y,r,(r*0.12).clamp(1.5,3.5),tile.hour,hour,track);
+            self.quota_arc(x,y,r*0.74,(r*0.10).clamp(1.3,3.),tile.week,week,track);
+            let shared = buckets.shared.into_iter().flatten().min_by(f64::total_cmp);
+            self.quota_arc(x,y,r*0.50,(r*0.09).clamp(1.15,2.6),shared,ink,track);
         } else if let Some(token) = tile.fallback_tokens() {
             self.quota_arc(x,y,r,(r*0.14).clamp(1.8,4.),Some(100. * token.remaining as f64 / token.total as f64),hour,track);
         } else {
@@ -1494,7 +1499,7 @@ impl Renderer {
             self.quota_arc(x,y,r*0.71,(r*0.12).clamp(1.6,3.),tile.week,week,track);
         }
         let k=r*0.35;
-        match tile.agent() {
+        match tile.agent().or_else(|| tile.relay_trigger().filter(|_| !tile.is_relay())) {
             None => {
                 let stroke = (r * 0.09).max(1.);
                 self.outline(Rect::new(x-k,y-k*0.64,k*2.,k*1.28),k*0.28,ink,stroke);
@@ -1529,6 +1534,13 @@ impl Renderer {
                 self.line((x+k*0.84,y),(x-k*0.65,y+k*0.82),ink,w);
                 self.line((x-k*0.65,y+k*0.82),(x-k*0.7,y-k*0.82),ink,w);
             }
+            Some(Agent::Antigravity) => {
+                let k = r*0.22;
+                let stroke = (r*0.075).max(1.);
+                self.line((x-k,y+k*0.68),(x,y-k*0.78),ink,stroke);
+                self.line((x,y-k*0.78),(x+k,y+k*0.68),ink,stroke);
+                self.line((x-k*0.43,y+k*0.27),(x+k*0.43,y+k*0.27),ink,stroke);
+            }
             Some(Agent::Claude) => {
                 for i in 0..10 {
                     let a=i as f64*std::f64::consts::TAU/10.;
@@ -1536,6 +1548,10 @@ impl Renderer {
                     let l=k*(if i%3==0 {0.78}else{1.});
                     self.line((x+dx*k*0.18,y+dy*k*0.18),(x+dx*l,y+dy*l),ink,(r*0.075).max(1.));
                 }
+            }
+            Some(agent) => {
+                let glyph = agent.name().chars().next().unwrap_or('A').to_string();
+                self.text_at(&glyph,Rect::new(x-k,y-k,k*2.,k*2.),(r*0.45).clamp(6.,10.),650,ink,0.5);
             }
         }
     }
@@ -1562,8 +1578,12 @@ impl Renderer {
             self.text_line(&title,Rect::new(x+44.,r.y+r.h/2.-14.,text_w,15.),11.,600,ink);
             let value = if harness || tile.is_relay() {
                 tile.wallet.first().cloned().unwrap_or_else(|| "余额 —".into())
+            } else if tile.antigravity.is_some() {
+                format!("G 5h {} · 周 {}",Self::quota_label(tile.hour),Self::quota_label(tile.week))
             } else if let Some(token) = tile.fallback_tokens() {
                 token.compact_label()
+            } else if tile.is_source() && tile.hour.is_none() && tile.week.is_none() {
+                tile.wallet.first().cloned().unwrap_or_else(|| "额度 —".into())
             } else if tile.agent() == Some(crate::agent_island::Agent::ZCode) && tile.hour.is_none() && tile.week.is_none() {
                 "—".into()
             } else { format!("5h {} · 周 {}",Self::quota_label(tile.hour),Self::quota_label(tile.week)) };
@@ -1645,6 +1665,20 @@ impl Renderer {
             self.quota_tile(tile,b.x+32.,b.y+40.,22.,ink,hour,week,track);
             let w = (b.w - 69.).max(0.);
             let harness = tile.agent() == Some(a::Agent::Harness);
+            if let Some(buckets) = tile.antigravity {
+                let title = self.elided_line(tile.title(), w, 12., 650);
+                self.text_line(&title,Rect::new(b.x+60.,b.y+3.,w,19.),12.,650,ink);
+                let gemini = format!("5h {} · 周 {}",Self::quota_label(buckets.gemini[0]),Self::quota_label(buckets.gemini[1]));
+                let shared = if buckets.shared[1].is_some() {
+                    format!("5h {} · 周 {}",Self::quota_label(buckets.shared[0]),Self::quota_label(buckets.shared[1]))
+                } else { format!("5h {}",Self::quota_label(buckets.shared[0])) };
+                for (i,(text,color,weight)) in [("Gemini",muted,500),(gemini.as_str(),hour,650),
+                    ("Claude / GPT 共享",muted,500),(shared.as_str(),ink,650)].into_iter().enumerate() {
+                    let line=self.elided_line(text,w,10.,weight);
+                    self.text_line(&line,Rect::new(b.x+60.,b.y+22.+i as f64*13.,w,13.),10.,i32::from(weight),color);
+                }
+                continue;
+            }
             let title = self.elided_line(tile.title(), w, if harness { 12. } else {13.}, 650);
             self.text_line(&title,Rect::new(b.x+60.,b.y+9.,w,22.),if harness { 12. } else {13.},650,ink);
             if tile.is_relay() {
@@ -1667,6 +1701,11 @@ impl Renderer {
                 let line2 = format!("总量 {}", token.total);
                 let line2 = self.elided_line(&line2,w,11.,550);
                 self.text_line(&line2,Rect::new(b.x+60.,b.y+52.,w,16.),11.,550,muted);
+            } else if tile.is_source() && tile.hour.is_none() && tile.week.is_none() {
+                for (i,line) in tile.wallet.iter().take(2).enumerate() {
+                    let line=self.elided_line(line,w,11.,550);
+                    self.text_line(&line,Rect::new(b.x+60.,b.y+33.+i as f64*19.,w,16.),11.,550,if i==0 {hour} else {muted});
+                }
             } else if tile.agent() == Some(a::Agent::ZCode) && tile.hour.is_none() && tile.week.is_none() {
                 self.text_line("—",Rect::new(b.x+60.,b.y+33.,w,16.),11.,550,muted);
             } else {

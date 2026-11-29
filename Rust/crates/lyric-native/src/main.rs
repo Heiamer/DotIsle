@@ -4149,12 +4149,11 @@ impl App {
         }
         self.dirty=true;
     }
-    unsafe fn tick_agents(&mut self, enabled: bool, can_interrupt: bool, profiles: &[ai_quota::sources::Profile]) -> Result<()> { unsafe {
+    unsafe fn tick_agents(&mut self, enabled: bool, settings: ai_quota::Settings, can_interrupt: bool, profiles: &[ai_quota::sources::Profile]) -> Result<()> { unsafe {
         let (old_visible, old_height, old_editing)=(self.agent_visible(), self.agent.view.height(), self.agent.view.editing);
-        let (changed, appeared, question)=self.agent.poll(enabled,self.ai_quota.readings(),profiles);
+        let (changed, appeared, question)=self.agent.poll(enabled,settings,self.ai_quota.readings(),profiles);
         if old_editing && !self.agent.view.editing {self.end_agent_edit(false,true);}
         if !changed {return Ok(());}
-        if appeared {self.ai_quota.refresh_periodic_soon();}
         let surface_ended=old_visible&&!self.agent_visible();
         if surface_ended && self.selected==agent_island::ID {
             if let Some(previous)=self.agent_previous.take(){self.selected=previous;}else{self.selected="music".into();}
@@ -4178,14 +4177,20 @@ impl App {
         self.dirty=true;
         Ok(())
     }}
+    fn cancel_quota_notice(&mut self, id: &str) {
+        self.dirty |= self.alerts.cancel_prefix(&format!("quota:{id}"));
+        self.dirty |= self.alerts.cancel_prefix(&format!("quota:balance:{id}:"));
+    }
     unsafe fn tick(&mut self) -> Result<()> {
         self.poll_island_visibility(false)?;
         if !self.demo {
             let settings = ai_quota::Settings::from_value(&self.settings["AiQuotaMonitor"]);
             let can_show = !self.session_locked && !self.island_suppressed() && self.practice.is_none() && !self.flag("PauseNotifications", false);
             let profiles = if settings.enabled { ai_quota::profiles(&self.settings["AiQuotaSources"]) } else { Vec::new() };
-            self.tick_agents(settings.enabled && self.practice.is_none() && !self.session_locked, can_show, &profiles)?;
-            for alert in self.ai_quota.poll(settings, can_show, &profiles, &self.data, self.agent.activity()) {
+            self.tick_agents(settings.enabled && self.practice.is_none() && !self.session_locked, settings, can_show, &profiles)?;
+            let alerts = self.ai_quota.poll(settings, can_show, &profiles, &self.data, self.agent.activity());
+            for id in self.ai_quota.take_ended() { self.cancel_quota_notice(&id); }
+            for alert in alerts {
                 if self.wake_for_transient_notice() { self.alerts.enqueue(alert); }
             }
         }
@@ -5108,7 +5113,7 @@ impl App {
                 state["aiQuota"]["activeAgents"] = json!(self.agent.view.tiles.iter().filter_map(|tile|tile.agent().map(agent_island::Agent::name)).collect::<Vec<_>>());
                 state["aiQuota"]["activeRelayTiles"] = json!(self.agent.view.tiles.iter().filter_map(|tile| {
                     match &tile.kind {
-                        agent_island::TileKind::Relay { id, .. } => Some(json!({"id":id,"lines":tile.wallet})),
+                        agent_island::TileKind::Source { id, balance: true, .. } => Some(json!({"id":id,"lines":tile.wallet})),
                         _ => None,
                     }
                 }).collect::<Vec<_>>());
@@ -5332,10 +5337,11 @@ impl App {
                 if !row.valid() || next.len()>=16 || next.iter().any(|p|p.id==row.id) {
                     return json!({"success":false,"message":"渠道未接入、站点地址无效，或已达到 16 个配置上限"});
                 }
+                let id = row.id.clone();
                 next.push(row);
                 let old=std::mem::replace(&mut self.settings["AiQuotaSources"],json!(next));
                 if let Err(message)=self.save(){self.settings["AiQuotaSources"]=old;return json!({"success":false,"message":message});}
-                self.ai_quota.reset();
+                self.ai_quota.source_changed(&id, true);
                 json!({"success":true,"message":"额度来源已添加"})
             }
             "aiQuotaSourceTrigger" => {
@@ -5348,14 +5354,14 @@ impl App {
                 let id=r["value"]["id"].as_str().unwrap_or("");
                 let mut next=ai_quota::profiles(&self.settings["AiQuotaSources"]);
                 let Some(row)=next.iter_mut().find(|row|row.id==id && row.supports_agent()) else {
-                    return json!({"success":false,"message":"找不到可绑定 Agent 的中转站"});
+                    return json!({"success":false,"message":"找不到可绑定 Agent 的额度来源"});
                 };
                 if row.agent != agent {
                     row.agent=agent;
                     let old=std::mem::replace(&mut self.settings["AiQuotaSources"],json!(next));
                     if let Err(message)=self.save(){self.settings["AiQuotaSources"]=old;return json!({"success":false,"message":message});}
-                    self.ai_quota.reset();
-                    self.dirty |= self.alerts.cancel_prefix(&format!("quota:balance:{id}:"));
+                    self.ai_quota.source_changed(id, true);
+                    self.cancel_quota_notice(id);
                 }
                 json!({"success":true,"message":"余额检测方式已保存"})
             }
@@ -5367,9 +5373,8 @@ impl App {
                 let old=std::mem::replace(&mut self.settings["AiQuotaSources"],json!(next));
                 if let Err(message)=self.save(){self.settings["AiQuotaSources"]=old;return json!({"success":false,"message":message});}
                 let _=std::fs::remove_file(self.data.join("ai-quota").join(format!("{}.dpapi",row.id)));
-                self.ai_quota.reset();
-                self.alerts.remove_pending(&format!("quota:{}",row.id));
-                self.dirty |= self.alerts.cancel_prefix(&format!("quota:balance:{}:",row.id));
+                self.ai_quota.source_changed(&row.id, false);
+                self.cancel_quota_notice(&row.id);
                 json!({"success":true,"message":"额度来源已移除"})
             }
             "aiQuotaRefresh" => {
@@ -5384,6 +5389,10 @@ impl App {
                 if !next.valid() { return json!({"success":false,"message":"阈值应在 0–100% 之间"}); }
                 // Clients built before the currency setting must not change an existing preference.
                 if r["value"].get("relayCurrency").is_none() { next.relay_unit = previous.relay_unit; }
+                if r["value"].get("codex").is_none() { next.codex = previous.codex; }
+                if r["value"].get("claude").is_none() { next.claude = previous.claude; }
+                if r["value"].get("antigravity").is_none() { next.antigravity = previous.antigravity; }
+                if r["value"].get("codexQuestions").is_none() { next.codex_questions = previous.codex_questions; }
                 if previous == next { return json!({"success":true,"message":"额度提醒设置已保存"}); }
                 let old = std::mem::replace(&mut self.settings["AiQuotaMonitor"], json!(next));
                 if let Err(message) = self.save() {
@@ -5394,6 +5403,11 @@ impl App {
                     self.ai_quota.reset();
                     self.dirty |= self.alerts.cancel_prefix("quota:");
                 } else {
+                    self.ai_quota.local_changed(previous, next);
+                    for (id, was, on) in [("codex-local", previous.codex, next.codex), ("claude-local", previous.claude, next.claude),
+                                          ("antigravity-local", previous.antigravity, next.antigravity)] {
+                        if was && !on { self.cancel_quota_notice(id); }
+                    }
                     if (previous.five_hour, previous.weekly) != (next.five_hour, next.weekly) {
                         self.ai_quota.reset_quota_thresholds();
                         self.dirty |= self.alerts.cancel_prefix("quota:");
@@ -7040,11 +7054,11 @@ unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<()
     a.selected=agent_island::ID.into();
     a.panel=Some(activities::Panel{kind:agent_island::KIND,..Default::default()});
     a.agent.view.tiles=vec![
-        Tile{kind:TileKind::Agent(Agent::Codex),hour:Some(18.),week:Some(59.),wallet:vec![],token_quota:None},
-        Tile{kind:TileKind::Agent(Agent::Claude),hour:Some(77.),week:None,wallet:vec![],token_quota:None},
-        Tile{kind:TileKind::Agent(Agent::ZCode),hour:None,week:None,wallet:vec![],token_quota:Some(ai_quota::TokenQuota { remaining: 1_200_000, total: 2_000_000 })},
-        Tile{kind:TileKind::Agent(Agent::Cursor),hour:None,week:Some(61.),wallet:vec![],token_quota:None},
-        Tile{kind:TileKind::Agent(Agent::Harness),hour:None,week:None,wallet:vec!["¥32.80".into(),"$4.20".into()],token_quota:None},
+        Tile{kind:TileKind::Agent(Agent::Codex),hour:Some(18.),week:Some(59.),wallet:vec![],token_quota:None,antigravity:None},
+        Tile{kind:TileKind::Agent(Agent::Claude),hour:Some(77.),week:None,wallet:vec![],token_quota:None,antigravity:None},
+        Tile{kind:TileKind::Agent(Agent::ZCode),hour:None,week:None,wallet:vec![],token_quota:Some(ai_quota::TokenQuota { remaining: 1_200_000, total: 2_000_000 }),antigravity:None},
+        Tile{kind:TileKind::Agent(Agent::Cursor),hour:None,week:Some(61.),wallet:vec![],token_quota:None,antigravity:None},
+        Tile{kind:TileKind::Agent(Agent::Harness),hour:None,week:None,wallet:vec!["¥32.80".into(),"$4.20".into()],token_quota:None,antigravity:None},
     ];
     a.layout=Layout::new(400.);
     a.layout.reserve_compact(a.agent.view.compact_width());
@@ -7076,10 +7090,20 @@ unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<()
         renderer.snapshot(&directory.join(format!("{name}.png")))?;
     }
     a.agent.view.set_prompt(None);
+    a.agent.view.tiles[1] = Tile { kind:TileKind::Agent(Agent::Antigravity), hour:Some(83.), week:Some(61.),
+        wallet:vec![], token_quota:None, antigravity:Some(ai_quota::antigravity::Windows { gemini:[Some(83.),Some(61.)], shared:[Some(17.),Some(0.)] }) };
+    for (name, compact) in [("antigravity-compact", true), ("antigravity-quota", false)] {
+        a.layout.card.h=a.agent.view.height();
+        let mut scene=a.scene();
+        scene.frame=if compact { Frame::hidden(a.options()) } else { Frame::expanded() };
+        scene.layout_scale=scale; scene.opacity=1.; scene.animate=false;
+        renderer.render(&scene,false)?;
+        renderer.snapshot(&directory.join(format!("{name}.png")))?;
+    }
     a.agent.view.tiles = vec![Tile {
-        kind: TileKind::Relay { id:"preview".into(), name:"工作中转站".into(), trigger:Some(Agent::Cursor) },
-        hour:None, week:None, wallet:vec!["账户余额 US$4.20".into()], token_quota:None,
-    }, Tile { kind:TileKind::Agent(Agent::Cursor), hour:None, week:Some(61.), wallet:vec![], token_quota:None }];
+        kind: TileKind::Source { id:"preview".into(), name:"工作中转站".into(), trigger:Some(Agent::Cursor), balance:true },
+        hour:None, week:None, wallet:vec!["账户余额 US$4.20".into()], token_quota:None, antigravity:None,
+    }, Tile { kind:TileKind::Agent(Agent::Cursor), hour:None, week:Some(61.), wallet:vec![], token_quota:None, antigravity:None }];
     a.components = vec!["music".into(), agent_island::ID.into()];
     a.layout.set_compact(258.,40.);
     for (name, count) in [("quota-satellite-multi", 2), ("quota-satellite-single", 1)] {

@@ -2,10 +2,11 @@
 //! Derived from BrimDeck LogReader.cs (Codex), ClaudeUsageHistory.cs and DataLocations.cs.
 //! Apache-2.0, see licenses/BrimDeck-Apache-2.0.txt and BrimDeck-NOTICE.txt.
 //! Modified: Rust port; read-only local usage only, freshness/file bounds and threshold alerts.
-use crate::agent_island::Activity;
+use crate::agent_island::{Activity, Agent};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -17,6 +18,9 @@ use std::{
 };
 #[path = "ai_quota_sources.rs"]
 pub mod sources;
+#[path = "ai_quota_antigravity.rs"]
+pub(crate) mod antigravity;
+
 const MAX_READ: u64 = 2 * 1024 * 1024;
 const FRESH: i64 = 6 * 3600;
 
@@ -24,6 +28,10 @@ const FRESH: i64 = 6 * 3600;
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub enabled: bool,
+    pub codex: bool,
+    pub claude: bool,
+    pub antigravity: bool,
+    pub codex_questions: bool,
     pub five_hour: u8,
     pub weekly: u8,
     #[serde(rename = "relayCurrency")]
@@ -33,6 +41,10 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
+            codex: false,
+            claude: false,
+            antigravity: false,
+            codex_questions: false,
             five_hour: 20,
             weekly: 10,
             relay_unit: RelayUnit::Usd,
@@ -172,6 +184,15 @@ impl Reading {
         }
         lines
     }
+    pub(crate) fn source_island_summary(&self, at: i64) -> Vec<String> {
+        let mut lines = self.metrics.iter()
+            .filter(|m| m.expires_at.is_none_or(|end| end > at) && m.reset_at.is_none_or(|end| end > at))
+            .map(|m| format!("{} {}", m.label, m.value))
+            .take(2).collect::<Vec<_>>();
+        if lines.is_empty() { lines.push(self.status.clone()); }
+        lines
+    }
+    pub fn antigravity_windows(&self, at: i64) -> antigravity::Windows { antigravity::windows(self, at) }
     pub fn harness_balances(&self) -> Vec<String> {
         if self.provider != "dsh" { return Vec::new(); }
         self.metrics.iter().filter(|m| m.label == "账户余额").take(2).map(|m| m.value.clone()).collect()
@@ -352,10 +373,10 @@ pub(crate) fn codex_home() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".codex")))
 }
-fn samples() -> Vec<Reading> {
+fn samples(settings: Settings) -> Vec<Reading> {
     let now = now();
     let mut out = Vec::new();
-    if let Some(home) = codex_home() {
+    if let Some(home) = settings.codex.then(codex_home).flatten() {
         let mut candidates = Vec::new();
         if let Some(date) = chrono::DateTime::from_timestamp(now, 0) {
             // Include adjacent local-calendar days (session directories are local date).
@@ -389,6 +410,7 @@ fn samples() -> Vec<Reading> {
         }
     }
     let mut profiles = Vec::new();
+    if settings.claude {
     if let Some(dir) = std::env::var_os("APPDATA") {
         profiles.push(PathBuf::from(dir).join("Claude"));
     }
@@ -434,11 +456,12 @@ fn samples() -> Vec<Reading> {
     {
         out.push(r);
     }
+    }
     for record in &mut out {
         record.add_local_windows();
     }
-    for (code, name) in [("codex", "Codex"), ("claude", "Claude")] {
-        if !out.iter().any(|r| r.provider == code) {
+    for (code, name, enabled) in [("codex", "Codex", settings.codex), ("claude", "Claude", settings.claude)] {
+        if enabled && !out.iter().any(|r| r.provider == code) {
             out.push(Reading::blank(&format!("{code}-local"), code, name, now));
         }
     }
@@ -449,11 +472,18 @@ struct RefreshSchedule {
     active: Activity,
     started: Activity,
     last_periodic: Option<Instant>,
+    antigravity_attempt: Option<Instant>,
+    antigravity_tries: u8,
     manual: bool,
 }
 impl RefreshSchedule {
     fn observe(&mut self, activity: Option<Activity>) {
         if let Some(activity) = activity {
+            let i = crate::agent_island::Agent::Antigravity.index();
+            if activity[i] != self.active[i] {
+                self.antigravity_attempt = None;
+                self.antigravity_tries = 0;
+            }
             for (i, running) in activity.into_iter().enumerate() {
                 // A failed scan does not imply a stop. Discard a queued launch
                 // only when a successful scan confirms the process has exited.
@@ -462,8 +492,16 @@ impl RefreshSchedule {
             }
         }
     }
+    fn antigravity_due(&self, periodic: bool, have_windows: bool) -> bool {
+        let i = crate::agent_island::Agent::Antigravity.index();
+        let startup_retry = !have_windows && self.antigravity_tries < 3
+            && self.antigravity_attempt.is_some_and(|t| t.elapsed() >= Duration::from_secs(8));
+        self.active[i] && (periodic || self.manual || self.started[i] || startup_retry)
+    }
     fn includes(&self, row: &sources::Profile, periodic: bool, observed: bool) -> bool {
-        self.manual || row.agent.map_or(periodic, |agent| observed && self.started[agent.index()])
+        self.manual || row.island_agent().map_or(periodic, |agent| {
+            observed && self.started[agent.index()]
+        })
     }
 }
 
@@ -473,6 +511,11 @@ pub struct Monitor {
     schedule: RefreshSchedule,
     readings: Vec<Reading>,
     cancel: Option<Arc<AtomicBool>>,
+    changed_sources: HashSet<String>,
+    invalidated: HashSet<String>,
+    ended: Vec<String>,
+    local_due: bool,
+    antigravity_due: bool,
     announced: std::collections::HashMap<String, [bool; 2]>,
     relay_announced: std::collections::HashMap<String, [bool; 3]>,
 }
@@ -490,23 +533,46 @@ impl Monitor {
     pub fn refresh_soon(&mut self) {
         self.schedule.manual = true;
     }
-    pub fn refresh_periodic_soon(&mut self) {
-        self.schedule.last_periodic = None;
-    }
     pub fn reset_quota_thresholds(&mut self) {
         self.announced.clear();
     }
     pub fn reset(&mut self) {
         *self = Self::default();
     }
+    fn discard_reading(&mut self, id: &str) {
+        self.readings.retain(|r| r.id != id);
+        self.announced.remove(id);
+        self.relay_announced.remove(id);
+        if self.rx.is_some() { self.invalidated.insert(id.into()); }
+    }
+    pub fn source_changed(&mut self, id: &str, present: bool) {
+        self.discard_reading(id);
+        if present { self.changed_sources.insert(id.into()); }
+        else { self.changed_sources.remove(id); }
+    }
+    pub fn local_changed(&mut self, before: Settings, next: Settings) {
+        for (id, was, on) in [("codex-local", before.codex, next.codex), ("claude-local", before.claude, next.claude)] {
+            if was != on {
+                self.discard_reading(id);
+                self.local_due |= on;
+            }
+        }
+        if before.antigravity != next.antigravity {
+            self.discard_reading("antigravity-local");
+            self.antigravity_due = next.antigravity;
+            self.schedule.antigravity_tries = 0;
+            self.schedule.antigravity_attempt = None;
+        }
+    }
+    pub fn take_ended(&mut self) -> Vec<String> { std::mem::take(&mut self.ended) }
     pub fn state(&self, s: Settings, registered: &Value) -> Value {
         let rows = profiles(registered);
         let mut readings = self.readings.clone();
         if s.enabled {
             for row in &rows {
-                if let Some(agent) = row.agent.filter(|_| !readings.iter().any(|r| r.id == row.id)) {
+                if let Some(agent) = row.island_agent().filter(|_| !readings.iter().any(|r| r.id == row.id)) {
                     let mut reading = Reading::blank(&row.id, &row.provider, row.display_name(), now());
-                    reading.status = if self.schedule.active[agent.index()] { "等待余额检测".into() }
+                    reading.status = if self.schedule.active[agent.index()] { if row.is_relay() { "等待余额检测" } else { "等待额度检测" }.into() }
                         else { format!("等待 {} 启动", agent.name()) };
                     readings.push(reading);
                 }
@@ -525,13 +591,27 @@ impl Monitor {
         if !settings.enabled {
             return Vec::new();
         }
+        let previous = self.schedule.active;
         self.schedule.observe(activity);
+        let stopped = |agent: Agent, active: Activity| previous[agent.index()] && !active[agent.index()];
+        for row in registered {
+            if row.island_agent().is_some_and(|a| stopped(a, self.schedule.active)) {
+                self.discard_reading(&row.id);
+                self.ended.push(row.id.clone());
+            }
+        }
+        if stopped(Agent::Antigravity, self.schedule.active) {
+            self.discard_reading("antigravity-local");
+            self.ended.push("antigravity-local".into());
+        }
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
                 Ok(values) => {
                     self.rx = None;
                     self.cancel = None;
+                    let invalidated = std::mem::take(&mut self.invalidated);
                     for reading in values {
+                        if invalidated.contains(&reading.id) { continue; }
                         if let Some(slot) = self.readings.iter_mut().find(|row| row.id == reading.id) {
                             *slot = reading;
                         } else {
@@ -543,17 +623,27 @@ impl Monitor {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.rx = None;
                     self.cancel = None;
+                    self.invalidated.clear();
                 }
             }
         }
         let periodic = self.schedule.last_periodic.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
-        if self.rx.is_none() && (periodic || self.schedule.manual || (activity.is_some() && self.schedule.started.contains(&true))) {
-            let local = periodic || self.schedule.manual;
+        let at = now();
+        let antigravity = settings.antigravity && self.schedule.antigravity_due(periodic || self.antigravity_due, self.readings.iter()
+            .any(|r| r.provider == antigravity::ID && r.antigravity_windows(at).count() != 0));
+        if self.rx.is_none() && (periodic || antigravity || self.local_due || !self.changed_sources.is_empty()
+            || self.schedule.manual || (activity.is_some() && self.schedule.started.contains(&true))) {
+            let local = (settings.codex || settings.claude) && (periodic || self.schedule.manual || self.local_due || (activity.is_some() && [
+                (Agent::Codex, settings.codex), (Agent::Claude, settings.claude),
+            ].into_iter().any(|(agent, on)| on && self.schedule.started[agent.index()])));
             let rows = registered.iter()
-                .filter(|row| self.schedule.includes(row, periodic, activity.is_some()))
+                .filter(|row| self.schedule.includes(row, periodic, activity.is_some()) ||
+                    (self.changed_sources.contains(&row.id) && row.island_agent().is_none_or(|a| {
+                        activity.is_some() && self.schedule.active[a.index()]
+                    })))
                 .cloned()
                 .collect::<Vec<_>>();
-            if local || !rows.is_empty() {
+            if local || antigravity || !rows.is_empty() {
                 let (tx, rx) = mpsc::channel();
                 let data = data.to_path_buf();
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -561,8 +651,12 @@ impl Monitor {
                 if std::thread::Builder::new()
                     .name("quota-native".into())
                     .spawn(move || {
-                        let mut values = if local { samples() } else { Vec::new() };
+                        let mut values = if local { samples(settings) } else { Vec::new() };
                         std::thread::scope(|scope| {
+                            let local_antigravity = antigravity.then(|| {
+                                let cancel = cancel.clone();
+                                scope.spawn(move || antigravity::read(now(), cancel))
+                            });
                             let workers = rows
                                 .iter()
                                 .map(|row| {
@@ -572,19 +666,35 @@ impl Monitor {
                                 })
                                 .collect::<Vec<_>>();
                             values.extend(workers.into_iter().filter_map(|worker| worker.join().ok()));
+                            if let Some(reading) = local_antigravity.and_then(|w| w.join().ok()) {
+                                values.push(reading);
+                            }
                         });
                         let _ = tx.send(values);
                     })
                     .is_ok()
                 {
                     self.rx = Some(rx);
-                    if local { self.schedule.last_periodic = Some(Instant::now()); }
+                    if periodic || self.schedule.manual { self.schedule.last_periodic = Some(Instant::now()); }
+                    if antigravity {
+                        self.schedule.antigravity_attempt = Some(Instant::now());
+                        self.schedule.antigravity_tries = self.schedule.antigravity_tries.saturating_add(1);
+                    }
                     self.schedule.manual = false;
-                    if activity.is_some() { self.schedule.started.fill(false); }
+                    self.local_due = false;
+                    if antigravity { self.antigravity_due = false; }
+                    if activity.is_some() { self.schedule.started.fill(false); self.changed_sources.clear(); }
+                    else { self.changed_sources.retain(|id| registered.iter().any(|r| r.id == *id && r.island_agent().is_some())); }
                 }
-            } else if activity.is_some() {
-                // No bound source matched this launch. Do not retry every frame.
-                self.schedule.started.fill(false);
+            } else {
+                if periodic { self.schedule.last_periodic = Some(Instant::now()); }
+                self.local_due = false;
+                self.schedule.manual = false;
+                if activity.is_some() {
+                    // No bound source matched this launch. Do not retry every frame.
+                    self.schedule.started.fill(false);
+                    self.changed_sources.clear();
+                }
             }
         }
         let mut out = Vec::new();
@@ -594,6 +704,9 @@ impl Monitor {
                 reading.metrics.retain(|m| m.token_quota.is_none() || (m.reset_at.is_none_or(|reset| reset > at) && m.expires_at.is_none_or(|expires| expires > at)));
                 reading.pick_windows(at);
             }
+            // A late reply from a bound source never raises an alert after its host has closed.
+            if registered.iter().find(|row| reading.matches_profile(row)).and_then(|r| r.island_agent())
+                .is_some_and(|a| !self.schedule.active[a.index()]) { continue; }
             let warned = self
                 .announced
                 .entry(reading.id.clone())
@@ -718,7 +831,27 @@ mod tests {
     }
 
     #[test]
-    fn relay_agent_registration_is_backward_compatible_and_only_for_balance_sources() {
+    fn antigravity_refreshes_on_launch_then_retries_until_its_service_is_ready() {
+        let mut schedule = RefreshSchedule::default();
+        let mut active = Activity::default();
+        assert!(!schedule.antigravity_due(true, false));
+        active[Agent::Antigravity.index()] = true;
+        schedule.observe(Some(active));
+        assert!(schedule.antigravity_due(false, false));
+        schedule.started.fill(false);
+        schedule.antigravity_attempt = Some(Instant::now() - Duration::from_secs(9));
+        schedule.antigravity_tries = 1;
+        assert!(!schedule.antigravity_due(false, true));
+        assert!(schedule.antigravity_due(false, false));
+        schedule.antigravity_tries = 3;
+        assert!(!schedule.antigravity_due(false, false));
+        assert!(schedule.antigravity_due(true, false));
+        schedule.observe(Some(Activity::default()));
+        assert!(!schedule.antigravity_due(true, false));
+    }
+
+    #[test]
+    fn source_agent_binding_is_backward_compatible_and_excludes_builtin_sources() {
         let mut v = json!({"id":"0123456789abcdef0123456789abcdef", "provider":"sub2api", "site":"https://relay.example"});
         let row: sources::Profile = serde_json::from_value(v.clone()).unwrap();
         assert!(row.valid() && row.agent.is_none());
@@ -727,9 +860,15 @@ mod tests {
         assert!(row.valid() && row.agent == Some(Agent::Harness));
         v["provider"] = json!("deepseek");
         v["site"] = json!("");
-        assert!(!serde_json::from_value::<sources::Profile>(v.clone()).unwrap().valid());
+        assert!(serde_json::from_value::<sources::Profile>(v.clone()).unwrap().valid());
         v["agent"] = json!("antigravity");
-        assert!(serde_json::from_value::<sources::Profile>(v).is_err());
+        assert!(serde_json::from_value::<sources::Profile>(v.clone()).unwrap().valid());
+        v["provider"] = json!("codex");
+        assert!(!serde_json::from_value::<sources::Profile>(v.clone()).unwrap().valid());
+        v["provider"] = json!("sub2api");
+        v["site"] = json!("https://relay.example");
+        let row: sources::Profile = serde_json::from_value(v).unwrap();
+        assert!(row.valid() && row.agent == Some(Agent::Antigravity));
     }
     #[test]
     fn relay_unit_defaults_to_usd_and_formats_the_selected_unit() {
