@@ -7,25 +7,39 @@ use vello::{
     Scene,
 };
 
-/// 桌面小组件可选的两种透明亚克力光学挡位。
+/// 桌面小组件的四档光学材质：耀光玻璃 / 亚克力 / 纯黑曜石 / 纯白极简。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WidgetMaterial {
-    /// 柔雾：略高雾度的透明亚克力基底，适合长文本、清单与高可读性卡片。
+    /// 耀光玻璃：暖调柔雾透光基底，适合长文本、清单与高可读性卡片。
     Lumen,
-    /// 清透：高透亮度的透明亚克力玻璃基底（默认）。
+    /// 亚克力：高透亮度的透明亚克力玻璃基底（默认）。
     #[default]
     Acrylic,
+    /// 纯黑曜石：不透明的深邃黑玻璃，压住高饱和壁纸。
+    SolidDark,
+    /// 纯白极简：不透明的云白哑光表面，适合浅色桌搭。
+    SolidLight,
 }
 
 impl WidgetMaterial {
-    pub const ALL: [Self; 2] = [Self::Lumen, Self::Acrylic];
+    pub const ALL: [Self; 4] = [
+        Self::Lumen,
+        Self::Acrylic,
+        Self::SolidDark,
+        Self::SolidLight,
+    ];
 
-    /// 从配置字符串解析材质（所有历史外观统一映射为透明亚克力双挡位）。
+    /// 从配置字符串解析材质。历史键（`solid`、`polaroid` 等）保持原义以兼容已持久化组件。
     pub fn from_str_opt(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "lumen" | "lumenglass" | "lightfield" | "solid" | "soft" | "mist" | "耀光" | "柔雾" => {
-                Self::Lumen
+            "lumen" | "lumenglass" | "lightfield" | "solid" | "soft" | "mist" | "耀光" | "耀光玻璃"
+            | "柔雾" => Self::Lumen,
+            "soliddark" | "solid-dark" | "obsidian" | "black" | "纯黑曜石" | "黑曜石" => {
+                Self::SolidDark
+            }
+            "solidlight" | "solid-light" | "white" | "minimal" | "纯白极简" | "纯白" => {
+                Self::SolidLight
             }
             "acrylic" | "frosted" | "亚克力" | "清透" | "liquidglass" | "liquid" | "glass"
             | "transparent" | "clear" | "polaroid" | "液态玻璃" | "透明" | "" => Self::Acrylic,
@@ -38,14 +52,42 @@ impl WidgetMaterial {
         match self {
             Self::Lumen => "lumen",
             Self::Acrylic => "acrylic",
+            Self::SolidDark => "solidDark",
+            Self::SolidLight => "solidLight",
         }
     }
 
-    /// 界面显示中文名称。
+    /// 界面显示中文名称（与 A4 小组件库一致）。
     pub fn label(self) -> &'static str {
         match self {
-            Self::Lumen => "柔雾",
-            Self::Acrylic => "清透",
+            Self::Lumen => "耀光玻璃",
+            Self::Acrylic => "亚克力",
+            Self::SolidDark => "纯黑曜石",
+            Self::SolidLight => "纯白极简",
+        }
+    }
+
+    /// 紧凑控件使用的短名称（右键分段控制器）。
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Lumen => "耀光",
+            Self::Acrylic => "亚克力",
+            Self::SolidDark => "黑曜石",
+            Self::SolidLight => "纯白",
+        }
+    }
+
+    /// 是否为不透明纯色材质（不裁切壁纸、不启用玻璃轨道）。
+    pub fn is_solid(self) -> bool {
+        matches!(self, Self::SolidDark | Self::SolidLight)
+    }
+
+    /// 该材质下正文应使用的明暗方案：纯黑曜石永远用浅色字，纯白极简永远用深色字。
+    pub fn forced_dark(self) -> Option<bool> {
+        match self {
+            Self::SolidDark => Some(true),
+            Self::SolidLight => Some(false),
+            _ => None,
         }
     }
 
@@ -199,7 +241,7 @@ pub fn paint_micro_dot_grid(scene: &mut Scene, r: Rect, radius: f64, dark: bool)
     let shape = squircle_path(r, radius);
     scene.push_clip_layer(Affine::IDENTITY, &shape);
     let step = 11.0;
-    let col = rgba(if dark { 0xFFFFFF } else { 0x0F172A }, if dark { 0.048 } else { 0.042 });
+    let col = rgba(if dark { 0xFFFFFF } else { 0x0F172A }, if dark { 0.022 } else { 0.020 });
     let mut y = r.y0 + 10.0;
     while y < r.y1 - 8.0 {
         let mut x = r.x0 + 10.0;
@@ -255,7 +297,50 @@ pub fn paint_shell(
         &squircle_path(r, rad),
     );
 
-    // 2. 裁切容器内绘制统一透明亚克力材质层
+    // 2. 纯黑曜石 / 纯白极简：不透明哑光底，不裁切壁纸、不做背景模糊。
+    if appearance.material.is_solid() {
+        let (top_rgb, bot_rgb, rim_a, inner_top, inner_bot) =
+            if appearance.material == WidgetMaterial::SolidDark {
+                // A4-scoped: the near-black top measured 10-20 RGB lighter than the
+                // reference; Lumen/Acrylic paths and the opacity math are untouched.
+                (0x101114, 0x080A0F, 0.16f32, 0.26f32, 0.04f32)
+            } else {
+                (0xFFFFFF, 0xF2F4F8, 0.10f32, 0.95f32, 0.28f32)
+            };
+        let solid = Gradient::new_linear((r.x0, r.y0), (r.x0, r.y1)).with_stops([
+            (0.0, rgba(top_rgb, op)),
+            (1.0, rgba(bot_rgb, op)),
+        ]);
+        scene.fill(Fill::NonZero, Affine::IDENTITY, &solid, None, &shape);
+        let inner = Rect::new(
+            r.x0 + 1.0,
+            r.y0 + 1.0,
+            (r.x1 - 1.0).max(r.x0 + 2.0),
+            (r.y1 - 1.0).max(r.y0 + 2.0),
+        );
+        let edge = Gradient::new_linear((inner.x0, inner.y0), (inner.x0, inner.y1)).with_stops([
+            (0.0, rgba(0xFFFFFF, inner_top * op)),
+            (0.5, rgba(0xFFFFFF, inner_top * 0.24 * op)),
+            (1.0, rgba(0xFFFFFF, inner_bot * op)),
+        ]);
+        scene.stroke(
+            &Stroke::new(1.0),
+            Affine::IDENTITY,
+            &edge,
+            None,
+            &squircle_path(inner, (rad - 1.0).max(2.0)),
+        );
+        scene.stroke(
+            &Stroke::new(0.75),
+            Affine::IDENTITY,
+            rgba(if appearance.material == WidgetMaterial::SolidDark { 0xFFFFFF } else { 0x0F172A }, rim_a * op),
+            None,
+            &shape,
+        );
+        return;
+    }
+
+    // 3. 裁切容器内绘制统一透明亚克力材质层
     scene.push_layer(BlendMode::default(), op, Affine::IDENTITY, &shape);
 
     if let Some(bg) = wallpaper_crop {

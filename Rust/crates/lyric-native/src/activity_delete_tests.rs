@@ -44,8 +44,10 @@ fn delete_targets_work_in_classic_and_mini_without_stealing_content_or_gestures(
             for reveal in [0.8,1.] {
                 fixture.app.frame=Frame::expanded();fixture.app.frame.card_reveal=reveal;
                 let (shape,_)=fixture.app.shape();let scale=(shape.w/width).min(shape.h/220.);
-                let x=shape.x+(close.x+close.w/2.)*scale;
-                let y=shape.y+(close.y+close.h/2.+fixture.app.frame.content_offset_y)*scale;
+                let tx=shape.x+(shape.w-width*scale)/2.;
+                let ty=shape.y+(shape.h-220.*scale)/2.;
+                let x=tx+(close.x+close.w/2.)*scale;
+                let y=ty+(close.y+close.h/2.+fixture.app.frame.content_offset_y)*scale;
                 assert_eq!(fixture.app.hit(x,y),hit,"{mode} {width} {id} {reveal}");
                 assert!(!fixture.app.can_swipe(hit));
             }

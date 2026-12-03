@@ -21,6 +21,7 @@ impl Overlay{
  pub unsafe fn set_theme(&mut self,theme:MaterialTheme)->Result<()>{
   if self.theme!=theme{if let Some(renderer)=&mut self.renderer{renderer.set_material_theme(&theme)?;}self.theme=theme;self.dirty=true;}Ok(())
  }
+ fn popup_surface(&self)->crate::surface::Surface{crate::surface::Surface::expanded(self.theme.material,self.theme.cover_background).with_high_contrast(self.theme.high_contrast)}
  pub unsafe fn clear(&mut self){self.notice=None;self.opacity=0.;self.alpha_vel=0.;self.motion=0.;self.motion_vel=0.;self.target=0.;self.dirty=false;self.idle=Instant::now();if self.hwnd!=HWND::default(){let _=ShowWindow(self.hwnd,SW_HIDE);}}
  pub unsafe fn tick(&mut self)->Result<()>{
   if self.notice.is_none(){
@@ -45,10 +46,26 @@ impl Overlay{
   let settled=(next_a-self.target).abs()<0.002&&self.alpha_vel.abs()<0.02&&(next_m-self.target).abs()<0.002&&self.motion_vel.abs()<0.02;
   if (next_a-self.opacity).abs()>0.0001||(next_m-self.motion).abs()>0.0001||self.dirty{
    self.opacity=next_a;self.motion=next_m;self.dirty=false;
-   if let(Some(renderer),Some(notice))=(&mut self.renderer,&self.notice){renderer.render_bottom_osd(notice,next_a,if self.animate{12.*(1.-next_m)}else{0.},crate::surface::Surface::expanded(self.theme.material,self.theme.cover_background),true)?;}}
+   let surface=self.popup_surface();
+   if let(Some(renderer),Some(notice))=(&mut self.renderer,&self.notice){renderer.render_bottom_osd(notice,next_a,if self.animate{12.*(1.-next_m)}else{0.},surface,true)?;}}
   if settled{self.opacity=self.target;self.motion=self.target;if self.target==0.{self.clear();}}
   Ok(())
  }
 }
 impl Drop for Overlay{fn drop(&mut self){self.renderer=None;if self.hwnd!=HWND::default(){unsafe{let _=DestroyWindow(self.hwnd);}}}}
 unsafe extern "system" fn proc(hwnd:HWND,message:u32,w:WPARAM,l:LPARAM)->LRESULT{match message{WM_NCHITTEST=>LRESULT(HTTRANSPARENT as isize),WM_MOUSEACTIVATE=>LRESULT(MA_NOACTIVATE as isize),WM_ERASEBKGND=>LRESULT(1),_=>DefWindowProcW(hwnd,message,w,l)}}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bottom_osd_host_surface_carries_the_high_contrast_setting() {
+        let mut overlay = Overlay::new();
+        assert!(!overlay.popup_surface().high_contrast);
+        let mut theme = MaterialTheme::new(Material::Acrylic, true);
+        theme.high_contrast = true;
+        unsafe { overlay.set_theme(theme).unwrap() };
+        assert!(overlay.popup_surface().high_contrast);
+        assert!(!overlay.popup_surface().popup_shell());
+    }
+}

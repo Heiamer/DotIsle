@@ -151,6 +151,8 @@ impl Kind {
 pub const WIDGET_CELL: f64 = 176.0;
 /// Apple 标准区块网格间距（2×1 与 2×2 组件自动补足中间间隙以严格对齐）。
 pub const WIDGET_GAP: f64 = 16.0;
+/// A4 统一外圆角半径（DIP）。
+pub const WIDGET_RADIUS: f64 = 24.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -230,7 +232,7 @@ pub struct Placement {
     pub hidden: bool,
     #[serde(default = "initial_revision")]
     pub revision: u64,
-    /// 光学材质标识（solid / lumenGlass / acrylic / transparent / polaroid）。
+    /// 光学材质标识（lumen / acrylic / solidDark / solidLight；liquidGlass 仅为兼容别名）。
     #[serde(default)]
     pub material: String,
     /// 组件整体背景不透明度（0.05..=1.0）。
@@ -410,4 +412,59 @@ pub fn host_key(data: &std::path::Path) -> String {
         .unwrap_or_else(|_| "LyricIsland.Native.Settings.v1".into())
         .hash(&mut h);
     format!("Local\\DotIsle.DesktopHost.{:016x}", h.finish())
+}
+
+#[cfg(test)]
+mod a4_geometry_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sizes_match_apple_bento_grid_with_16_gap_and_24_radius() {
+        assert_eq!(WIDGET_CELL, 176.);
+        assert_eq!(WIDGET_GAP, 16.);
+        assert_eq!(WIDGET_RADIUS, 24.);
+        assert_eq!(Size::Small.dimensions(), (176., 176.));
+        assert_eq!(Size::Medium.dimensions(), (368., 176.));
+        assert_eq!(Size::Large.dimensions(), (368., 368.));
+    }
+
+    #[test]
+    fn placement_persists_four_material_keys_and_smart_stack_order() {
+        let placement: Placement = serde_json::from_value(json!({
+            "id": "w-stack-1",
+            "kind": "systemPro",
+            "size": "medium",
+            "style": "original",
+            "x": 120,
+            "y": 80,
+            "material": "solidDark",
+            "opacity": 0.88,
+            "stackId": "stack-42",
+            "stackOrder": 1
+        }))
+        .unwrap();
+        assert_eq!(placement.material, "solidDark");
+        assert!((placement.opacity - 0.88).abs() < 1e-6);
+        let value = serde_json::to_value(&placement).unwrap();
+        assert_eq!(value["stackId"], "stack-42");
+        assert_eq!(value["stackOrder"], 1);
+        assert_eq!(value["material"], "solidDark");
+        assert!(valid(&placement));
+    }
+
+    #[test]
+    fn legacy_placements_without_material_or_stack_fields_still_load() {
+        let placement: Placement = serde_json::from_value(json!({
+            "id": "legacy-1",
+            "kind": "clock",
+            "x": 10,
+            "y": 20
+        }))
+        .unwrap();
+        assert_eq!(placement.material, "");
+        assert_eq!(placement.opacity, 1.0);
+        assert_eq!(placement.stack_id, "");
+        assert!(valid(&placement));
+    }
 }

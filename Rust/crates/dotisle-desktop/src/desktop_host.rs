@@ -66,13 +66,145 @@ struct MonitorCanvas {
 }
 
 #[derive(Clone, Debug)]
-struct HitEntry {
-    rect: Rect,
-    action: Action,
+pub(crate) struct HitEntry {
+    pub(crate) rect: Rect,
+    pub(crate) action: Action,
     #[allow(dead_code)]
-    label: String,
-    enabled: bool,
-    widget_id: String,
+    pub(crate) label: String,
+    pub(crate) enabled: bool,
+    pub(crate) widget_id: String,
+}
+
+/// Translate card-local renderer hits into canvas coordinates exactly as the
+/// production canvas does. Shared with the private-HWND fixture so the test uses
+/// real layout/paint-generated hit rectangles, never injected fake hits.
+pub(crate) fn translated_hits(
+    view: &crate::views::View,
+    draw_r: Rect2D,
+    widget_id: &str,
+) -> Vec<HitEntry> {
+    view.hits
+        .iter()
+        .map(|hit| HitEntry {
+            rect: rect(
+                hit.rect.x0 + draw_r.x,
+                hit.rect.y0 + draw_r.y,
+                hit.rect.width(),
+                hit.rect.height(),
+            ),
+            action: hit.action.clone(),
+            label: hit.label.clone(),
+            enabled: hit.enabled,
+            widget_id: widget_id.to_string(),
+        })
+        .collect()
+}
+
+/// Reverse-order enabled hit lookup, shared by the production mouse handler and
+/// the fixture.
+pub(crate) fn hit_entry_at(hits: &[HitEntry], pt: (f64, f64)) -> Option<(String, Action)> {
+    hits.iter()
+        .rev()
+        .find(|h| h.enabled && h.rect.contains(pt))
+        .map(|h| (h.widget_id.clone(), h.action.clone()))
+}
+
+/// Apply the local stack page actions used by `Host::execute_local_or_forward`.
+pub(crate) fn apply_stack_action(action: &Action, stacks: &mut StackManager, now_sec: f64) -> bool {
+    match action {
+        Action::StackNext(id) => stacks.step_by_member(id, 1, now_sec),
+        Action::StackPrev(id) => stacks.step_by_member(id, -1, now_sec),
+        _ => false,
+    }
+}
+
+/// Result of routing a wheel delta at a canvas point. Mirrors `Host::handle_wheel`
+/// before it mutates scroll/stack state.
+pub(crate) enum WheelRoute {
+    StackStep { widget_id: String, step: i32 },
+    TodoScroll { widget_id: String, max: f64, dy: f64 },
+    Ignore,
+}
+
+pub(crate) fn wheel_route(
+    slots: &[CanvasSlot],
+    placements: &[dotisle_domain::desktop_widgets::Placement],
+    todo_count: usize,
+    pt: (f64, f64),
+    dy: f64,
+) -> WheelRoute {
+    let Some(si) = hit_test(slots, pt) else {
+        return WheelRoute::Ignore;
+    };
+    let slot = &slots[si];
+    let Some(p) = placements.get(slot.placement_index) else {
+        return WheelRoute::Ignore;
+    };
+    let in_header = pt.1 - slot.rect.y <= 34.0;
+    let stacked = slot.stack_info.is_some_and(|(_, tot)| tot >= 2);
+    if stacked && (p.kind != Kind::Todos || in_header) {
+        return WheelRoute::StackStep {
+            widget_id: p.id.clone(),
+            step: if dy < 0.0 { 1 } else { -1 },
+        };
+    }
+    if p.kind == Kind::Todos {
+        let (_, max) = desktop_cards::todo_metrics(slot.rect.w, slot.rect.h, p.size, todo_count);
+        return WheelRoute::TodoScroll {
+            widget_id: p.id.clone(),
+            max,
+            dy,
+        };
+    }
+    WheelRoute::Ignore
+}
+
+/// Emit the merge record set used by the drag-release path, factored so the
+/// private fixture can inspect the exact records the host would write.
+pub(crate) fn merge_stack_into(
+    model: &mut Model,
+    stacks: &mut StackManager,
+    base: &dotisle_domain::desktop_widgets::Placement,
+    dragged_id: &str,
+) {
+    let (_sid, updates) = stacks.merge_pair(&base.id, dragged_id, &base.stack_id);
+    for (mid, stack_id, order) in updates {
+        model.native_command(
+            "widgetUpdate",
+            json!({
+                "id": mid,
+                "x": base.x,
+                "y": base.y,
+                "width": base.width,
+                "height": base.height,
+                "size": base.size,
+                "stackId": stack_id,
+                "stackOrder": order,
+            }),
+        );
+    }
+}
+
+/// Emit the unpack record set used by `Action::StackUnpack`, factored so the
+/// private fixture can inspect the exact records the host would write.
+pub(crate) fn unpack_stack_member(model: &mut Model, stacks: &mut StackManager, id: &str) {
+    let base = model.desktop_widgets.items.iter().find(|p| p.id == id);
+    let offset_x = base.map(|p| p.x + 36).unwrap_or(100);
+    let offset_y = base.map(|p| p.y + 36).unwrap_or(100);
+    let updates = stacks.unpack_member(id);
+    for (mid, sid, ord) in updates {
+        if mid == id {
+            model.native_command(
+                "widgetUpdate",
+                json!({"id": mid, "x": offset_x, "y": offset_y, "stackId": sid, "stackOrder": ord}),
+            );
+        } else {
+            model.native_command(
+                "widgetUpdate",
+                json!({"id": mid, "stackId": sid, "stackOrder": ord}),
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -548,20 +680,7 @@ impl Host {
             };
             let view = desktop_cards::render_allegro_card(model, text, &ctx);
             scene.append(&view.scene, Some(Affine::translate((draw_r.x, draw_r.y))));
-            for hit in view.hits {
-                next_hits.push(HitEntry {
-                    rect: rect(
-                        hit.rect.x0 + draw_r.x,
-                        hit.rect.y0 + draw_r.y,
-                        hit.rect.width(),
-                        hit.rect.height(),
-                    ),
-                    action: hit.action,
-                    label: hit.label,
-                    enabled: hit.enabled,
-                    widget_id: placement.id.clone(),
-                });
-            }
+            next_hits.extend(translated_hits(&view, draw_r, &placement.id));
 
             // 编辑模式下绘制卡片聚焦外框及 Apple 红色「−」删除角标
             if self.edit_mode && !placement.hidden {
@@ -940,12 +1059,7 @@ impl Host {
             platform::capture_pointer(&self.canvases[idx].window, true);
 
             // 1. 优先命中逆序交互元素（按钮 / 复选框 / 输入框 / 叠放页码箭头）。
-            let hit_action = self.canvases[idx]
-                .hits
-                .iter()
-                .rev()
-                .find(|h| h.enabled && h.rect.contains(pt))
-                .map(|h| (h.widget_id.clone(), h.action.clone()));
+            let hit_action = hit_entry_at(&self.canvases[idx].hits, pt);
 
             // 2. 检测卡片边缘调整尺寸（如果不在明确的子按钮上）。
             if let Some(si) = self.canvases[idx]
@@ -1034,26 +1148,7 @@ impl Host {
                         .find(|p| p.id == target_id)
                         .cloned()
                     {
-                        let (_sid, updates) = self.stacks.merge_pair(
-                            &base.id,
-                            &d.widget_id,
-                            &base.stack_id,
-                        );
-                        for (mid, stack_id, order) in updates {
-                            model.native_command(
-                                "widgetUpdate",
-                                json!({
-                                    "id": mid,
-                                    "x": base.x,
-                                    "y": base.y,
-                                    "width": base.width,
-                                    "height": base.height,
-                                    "size": base.size,
-                                    "stackId": stack_id,
-                                    "stackOrder": order,
-                                }),
-                            );
-                        }
+                        merge_stack_into(model, &mut self.stacks, &base, &d.widget_id);
                     }
                 } else {
                     let scale = self.canvases[idx].desc.scale.max(0.5);
@@ -1127,37 +1222,15 @@ impl Host {
     ) -> Option<Action> {
         let win = self.canvases[idx].window.clone();
         match action {
-            Action::StackNext(id) => {
-                self.stacks.step_by_member(&id, 1, self.now_sec);
-                self.canvases[idx].dirty = true;
-                win.request_redraw();
-                None
-            }
-            Action::StackPrev(id) => {
-                self.stacks.step_by_member(&id, -1, self.now_sec);
+            Action::StackNext(_) | Action::StackPrev(_) => {
+                apply_stack_action(&action, &mut self.stacks, self.now_sec);
                 self.canvases[idx].dirty = true;
                 win.request_redraw();
                 None
             }
             Action::StackUnpack(id) => {
                 self.menu_for = None;
-                let base = model.desktop_widgets.items.iter().find(|p| p.id == id);
-                let offset_x = base.map(|p| p.x + 36).unwrap_or(100);
-                let offset_y = base.map(|p| p.y + 36).unwrap_or(100);
-                let updates = self.stacks.unpack_member(&id);
-                for (mid, sid, ord) in updates {
-                    if mid == id {
-                        model.native_command(
-                            "widgetUpdate",
-                            json!({"id": mid, "x": offset_x, "y": offset_y, "stackId": sid, "stackOrder": ord}),
-                        );
-                    } else {
-                        model.native_command(
-                            "widgetUpdate",
-                            json!({"id": mid, "stackId": sid, "stackOrder": ord}),
-                        );
-                    }
-                }
+                unpack_stack_member(model, &mut self.stacks, &id);
                 None
             }
             Action::NoteInlineEdit(id) => {
@@ -1449,34 +1522,24 @@ impl Host {
             return;
         }
         let pt = self.canvases[idx].pointer;
-        let Some(si) = hit_test(&self.canvases[idx].slots, pt) else {
-            return;
-        };
-        let slot = self.canvases[idx].slots[si].clone();
-        let Some(p) = model.desktop_widgets.items.get(slot.placement_index) else {
-            return;
-        };
-
-        let in_header = pt.1 - slot.rect.y <= 34.0;
-        let stacked = slot.stack_info.is_some_and(|(_, tot)| tot >= 2);
-        if stacked && (p.kind != Kind::Todos || in_header) {
-            let step = if dy < 0.0 { 1 } else { -1 };
-            self.stacks.step_by_member(&p.id, step, self.now_sec);
-            self.canvases[idx].dirty = true;
-            self.canvases[idx].window.request_redraw();
-            return;
-        }
-
-        if p.kind == Kind::Todos {
-            let (_, max) = crate::desktop_cards::todo_metrics(
-                slot.rect.w,
-                slot.rect.h,
-                p.size,
-                model.todos.items.len(),
-            );
-            let cur = self.scroll_for.entry(p.id.clone()).or_insert(0.0);
-            *cur = (*cur - dy).clamp(0.0, max);
-            self.canvases[idx].window.request_redraw();
+        match wheel_route(
+            &self.canvases[idx].slots,
+            &model.desktop_widgets.items,
+            model.todos.items.len(),
+            pt,
+            dy,
+        ) {
+            WheelRoute::StackStep { widget_id, step } => {
+                self.stacks.step_by_member(&widget_id, step, self.now_sec);
+                self.canvases[idx].dirty = true;
+                self.canvases[idx].window.request_redraw();
+            }
+            WheelRoute::TodoScroll { widget_id, max, dy } => {
+                let cur = self.scroll_for.entry(widget_id).or_insert(0.0);
+                *cur = (*cur - dy).clamp(0.0, max);
+                self.canvases[idx].window.request_redraw();
+            }
+            WheelRoute::Ignore => {}
         }
     }
 

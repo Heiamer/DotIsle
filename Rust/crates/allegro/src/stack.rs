@@ -87,8 +87,14 @@ impl StackManager {
         let stack_id = if !existing_base_stack.is_empty() && self.stacks.contains_key(existing_base_stack) {
             existing_base_stack.to_string()
         } else {
-            self.serial = self.serial.wrapping_add(1);
-            format!("stack-{}", self.serial)
+            // 重启后 serial 从 0 开始，必须避开已持久化的 stack-N，防止把新组件并入旧叠放。
+            loop {
+                self.serial = self.serial.wrapping_add(1);
+                let candidate = format!("stack-{}", self.serial);
+                if !self.stacks.contains_key(&candidate) {
+                    break candidate;
+                }
+            }
         };
 
         let stack = self.stacks.entry(stack_id.clone()).or_insert_with(|| SmartStack {
@@ -253,6 +259,17 @@ pub fn paint_stack_depth_layers(
         return;
     }
     let layers = (total - 1).min(2);
+    // The active card may be translucent (A4 material opacity). Clip the depth
+    // paint to the reveal below its bottom edge so layers never show through the
+    // card body as nested top/side frames; opaque shells keep the same visible
+    // thickness below the card.
+    let reveal = Rect::new(
+        card_rect.x,
+        card_rect.bottom(),
+        card_rect.right(),
+        card_rect.bottom() + 9.0,
+    );
+    scene.push_clip_layer(Affine::IDENTITY, &reveal);
     // 先绘最底层、再绘次底层，形成从前向后逐步收进且略微暗化的玻璃叠层轮廓
     for depth in (1..=layers).rev() {
         let inset = depth as f64 * 10.0;
@@ -284,6 +301,7 @@ pub fn paint_stack_depth_layers(
             &shape,
         );
     }
+    scene.pop_layer();
 }
 
 /// 在叠放卡片右侧边缘绘制 Smart Stack 半透明胶囊分页指示器。
@@ -297,7 +315,10 @@ pub fn paint_stack_dots(
     if total < 2 {
         return;
     }
-    let gap = 7.5;
+    // A4 reference page-dot pitch is ~10.75 DIP. The painter stays centered in the
+    // caller's bounds; the todo caller drops its old 3 DIP lift so the active first
+    // dot remains on the measured reference baseline as the pitch grows.
+    let gap = 10.75;
     let total_h = (total - 1) as f64 * gap;
     let x = card_rect.right() - 8.5;
     let cy = card_rect.cy();
@@ -321,11 +342,13 @@ pub fn paint_stack_dots(
 
     for i in 0..total {
         let is_cur = i == active_index;
-        let r = if is_cur { 2.6 } else { 1.8 };
+        // Inactive dot diameter/alpha are measured from the same 04b todo sheet
+        // as the pitch (8 px and ~0.38 alpha at 2x); the active dot is unchanged.
+        let r = if is_cur { 2.6 } else { 2.0 };
         let col = if is_cur {
             rgba(accent, 0.96)
         } else {
-            rgba(0x64748B, 0.52)
+            rgba(0x64748B, 0.38)
         };
         scene.fill(
             Fill::NonZero,

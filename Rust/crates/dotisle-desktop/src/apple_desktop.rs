@@ -3,7 +3,7 @@ use crate::{
     draw::{self, rect, Icon},
     model::{Action, Model, Page},
     themes::mix,
-    views::{self, ViewState},
+    views::ViewState,
     widget_extras::text_lines,
     widgets::Ui,
 };
@@ -56,11 +56,12 @@ fn is_dark_scheme(s: &dotisle_domain::monet::Scheme) -> bool {
     (r * 299 + g * 587 + b * 114) < 128_000
 }
 
-fn kind_accent(kind: Kind, blue: u32) -> u32 {
+fn kind_accent(kind: Kind, blue: u32, dark: bool) -> u32 {
+    let tokens = dotisle_render::tokens::ThemeTokens::for_theme(dark);
     match kind {
-        Kind::Focus | Kind::FocusStats => 0xFF7B61,
+        Kind::Focus | Kind::FocusStats => tokens.sem_focus & 0x00FF_FFFF,
         Kind::ScreenTime => blue,
-        Kind::Todos | Kind::Today => 0x2FB894,
+        Kind::Todos | Kind::Today => tokens.sem_health & 0x00FF_FFFF,
         Kind::Calendar => 0xEA5858,
         Kind::Weather => 0x389BFF,
         Kind::Note => 0xE2AF38,
@@ -311,6 +312,81 @@ fn paint_apple_meter(
     );
 }
 
+/// 参考音乐卡深色材质使用暖色渐层进度条（左暖右近白）和中性深灰底轨。
+fn paint_music_meter(ui: &mut Ui, r: Rect, progress: f64, dark: bool) {
+    let rad = r.height() / 2.;
+    let track = if dark {
+        draw::color(0x2E3033)
+    } else {
+        glass_track_color(ui, 0x1D1D1F, dark)
+    };
+    fill_alpha_rounded(ui, r, rad, track);
+    let ratio = progress.clamp(0., 1.);
+    if ratio <= 0.005 {
+        return;
+    }
+    let fill_w = (r.width() * ratio).max(r.height());
+    let fill_r = rect(r.x0, r.y0, fill_w.min(r.width()), r.height());
+    let (start, end) = if dark { (0xFFE2B2, 0xFFFFFF) } else { (0x1D1D1F, 0x1D1D1F) };
+    let grad = Gradient::new_linear((fill_r.x0, fill_r.y0), (fill_r.x1, fill_r.y0)).with_stops([
+        (0.0, draw::color(start)),
+        (1.0, draw::color(end)),
+    ]);
+    ui.scene.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        &grad,
+        None,
+        &RoundedRect::from_rect(fill_r, rad),
+    );
+}
+
+/// A4 music transport: plain previous/next glyphs around a circular outline play/pause
+/// button, matching the reference's generous transport group instead of square icon tiles.
+fn paint_music_transport(
+    ui: &mut Ui,
+    m: &Model,
+    center: (f64, f64),
+    diameter: f64,
+    icon_size: f64,
+    gap: f64,
+    fg: u32,
+) {
+    let total = icon_size * 2. + diameter + gap * 2.;
+    let cy = center.1;
+    // Measured against the reference, the outer glyphs sit left of the symmetric
+    // group around the fixed pause center. Paint and hit rects share these centers.
+    let prev_cx = center.0 - total * 0.5 + icon_size * 0.5 - 3.0;
+    let next_cx = center.0 + total * 0.5 - icon_size * 0.5 - 2.75;
+
+    // 参考卡使用双三角快退/快进徽标（无竖条），与 Material 的 skip_previous 不同。
+    draw::apple_transport(ui.scene, Icon::Prev, prev_cx - icon_size * 0.5, cy - icon_size * 0.5, icon_size, fg);
+    ui.hit(
+        rect(prev_cx - diameter * 0.5, cy - diameter * 0.5, diameter, diameter),
+        "上一首",
+        Action::Media("previous"),
+        true,
+    );
+
+    let pause = vello::kurbo::Circle::new(center, diameter * 0.5);
+    let pause_r = rect(center.0 - diameter * 0.5, cy - diameter * 0.5, diameter, diameter);
+    // Reference pause control is a subtly filled tonal circle, not a square tile or a white ring.
+    let fill_a = if pause_r.contains(ui.pointer) { 0.20 } else { 0.12 };
+    ui.scene.fill(Fill::NonZero, Affine::IDENTITY, draw::alpha(fg, fill_a), None, &pause);
+    let glyph = diameter * 0.62;
+    let icon = if m.playing() { Icon::Pause } else { Icon::Play };
+    ui.icon(icon, center.0 - glyph * 0.5, cy - glyph * 0.5, glyph, fg);
+    ui.hit(pause_r, "播放或暂停", Action::Media("toggle"), true);
+
+    draw::apple_transport(ui.scene, Icon::Next, next_cx - icon_size * 0.5, cy - icon_size * 0.5, icon_size, fg);
+    ui.hit(
+        rect(next_cx - diameter * 0.5, cy - diameter * 0.5, diameter, diameter),
+        "下一首",
+        Action::Media("next"),
+        true,
+    );
+}
+
 fn bar_chart_bars(
     ui: &mut Ui,
     x: f64,
@@ -417,9 +493,9 @@ pub fn render_with_extras(
             .appearance
             .accent
             .map(|c| c & 0x00FF_FFFF)
-            .unwrap_or_else(|| kind_accent(kind, blue))
+            .unwrap_or_else(|| kind_accent(kind, blue, dark))
     } else {
-        kind_accent(kind, blue)
+        kind_accent(kind, blue, dark)
     };
 
     if let Some((_, total)) = extras.stack_info.filter(|(_, tot)| *tot >= 2) {
@@ -445,7 +521,8 @@ pub fn render_with_extras(
         paint_shell(ui, r, accent, dark);
     }
 
-    let (x, y, w) = (r.x0 + 16., r.y0 + 15., r.width() - 32.);
+    // §5.3 A4 桌面组件统一内边距 16 DIP，标题统一 13/600 并与正文左边缘对齐
+    let (x, y, w) = (r.x0 + 16., r.y0 + 16., r.width() - 32.);
     let small = size == Size::Small;
     let large = size == Size::Large;
     let placement = m.desktop_widgets.items.iter().find(|p| p.id == id);
@@ -474,34 +551,17 @@ pub fn render_with_extras(
             | Kind::Clock
             | Kind::Focus
             | Kind::Music
+            | Kind::Todos
+            | Kind::SystemPro
     );
 
     if !frameless {
-        draw::circle(ui.scene, x + 3.5, y + 8.5, 2.5, accent);
         let title_max = if extras.stack_info.is_some_and(|(_, tot)| tot >= 2) {
-            (w - 64.).max(36.)
+            (w - 68.).max(36.)
         } else {
-            w - 14.
+            w
         };
-        ui.label(title, x + 11.5, y, 11.5, muted, true, title_max);
-    }
-
-    if let Some((active, total)) = extras.stack_info.filter(|(_, tot)| *tot >= 2) {
-        paint_stack_dots(
-            ui.scene,
-            allegro::snap::Rect2D::new(r.x0, r.y0, r.width(), r.height()),
-            active,
-            total,
-            accent,
-        );
-        let pill_w = 40.;
-        let px = r.x1 - 14. - pill_w;
-        let py = y - 2.;
-        subtle_tile(ui, rect(px, py, pill_w, 20.), 10., accent, dark);
-        ui.center("<", rect(px, py, pill_w / 2., 20.), 10., muted, true);
-        ui.center(">", rect(px + pill_w / 2., py, pill_w / 2., 20.), 10., muted, true);
-        ui.hit(rect(px, py, pill_w / 2., 20.), "叠放上一页", Action::StackPrev(id.into()), true);
-        ui.hit(rect(px + pill_w / 2., py, pill_w / 2., 20.), "叠放下一页", Action::StackNext(id.into()), true);
+        ui.label(title, x, y, 13., muted, true, title_max);
     }
 
     let metrics: Metrics =
@@ -512,16 +572,16 @@ pub fn render_with_extras(
         Kind::Clock => {
             let d = crate::desktop_cards::date();
             // Deskset 极净居中数字时钟：轻量星期日期 + 超粗居中时间 + 发光日出日落点阵轨
-            let date_top = if large { y + 10. } else { y + 6. };
+            let date_top = if large { y + 10. } else { y + 4. };
             ui.center(
                 &format!("{}月{}日 · {}", d.month, d.day, d.weekday_label()),
                 rect(x, date_top, w, 18.),
-                if small { 10.5 } else { 11.5 },
+                12.,
                 muted,
                 false,
             );
             let time_size = if large { 62. } else if small { 42. } else { 54. };
-            let time_y = if large { date_top + 26. } else if small { date_top + 28. } else { date_top + 22. };
+            let time_y = if large { date_top + 26. } else if small { date_top + 26. } else { date_top + 22. };
             ui.center(
                 &format!("{:02}:{:02}", d.hour, d.minute),
                 rect(x, time_y, w, time_size + 12.),
@@ -530,9 +590,9 @@ pub fn render_with_extras(
                 true,
             );
 
-            // 点阵日照轨迹 + 暖橙发光太阳节点 + 日出日落时间
-            let track_y = if large { time_y + 78. } else { r.y1 - 36. };
-            let track_pad = if small { 8. } else { 22. };
+            // 点阵日照轨迹 + 暖橙太阳节点 + 日出日落时间（字号 >= 12）
+            let track_y = if large { time_y + 78. } else { r.y1 - 40. };
+            let track_pad = if small { 6. } else { 20. };
             let tx0 = x + track_pad;
             let tx1 = x + w - track_pad;
             let tw = (tx1 - tx0).max(40.);
@@ -571,8 +631,8 @@ pub fn render_with_extras(
             draw::circle(ui.scene, sun_x, track_y, 1.8, 0xFFF7E0);
 
             let label_y = track_y + 8.;
-            ui.label("日出 06:42", tx0, label_y, 9.5, muted, false, tw * 0.5);
-            ui.label("日落 17:18", tx1 - if small { 46. } else { 52. }, label_y, 9.5, muted, false, 56.);
+            ui.label("日出 06:42", tx0, label_y, 12., muted, false, (tw * 0.52).max(58.));
+            ui.label("日落 17:18", tx1 - if small { 58. } else { 62. }, label_y, 12., muted, false, 64.);
 
             if large {
                 week(ui, x, track_y + 42., w, d, fg, blue, dark);
@@ -582,40 +642,40 @@ pub fn render_with_extras(
             let d = crate::desktop_cards::date();
             let wk = (d.month * 4 + d.day / 7).clamp(1, 52);
             if small {
-                // Deskset 极简红标日历：珊瑚红星期 + 右上轻量月份 + 62px 超大日号 + 周数底标
-                ui.label(d.weekday_label(), x, y + 3., 13.5, accent, true, w - 42.);
-                ui.label(&format!("{}月", d.month), r.x1 - 48., y + 4., 11.5, muted, true, 32.);
-                ui.label(&d.day.to_string(), x - 2., y + 26., 62., fg, true, w);
-                let foot = rect(x, r.y1 - 35., w, 21.);
-                subtle_tile(ui, foot, 10.5, accent, dark);
-                draw::circle(ui.scene, x + 10., r.y1 - 24.5, 2.4, accent);
+                // Deskset 极简红标日历：珊瑚红星期 + 右上月份 + 62px 超大日号 + 周数底标
+                ui.label(d.weekday_label(), x, y, 13., accent, true, w - 42.);
+                ui.label(&format!("{}月", d.month), r.x1 - 52., y + 1., 12., muted, true, 36.);
+                ui.label(&d.day.to_string(), x - 2., y + 25., 60., fg, true, w);
+                let foot = rect(x, r.y1 - 40., w, 24.);
+                subtle_tile(ui, foot, 12., accent, dark);
+                draw::circle(ui.scene, x + 9., r.y1 - 28., 2.4, accent);
                 ui.label(
                     &format!("{}年 · 第{wk}周", d.year),
-                    x + 18.,
-                    r.y1 - 31.5,
-                    10.,
+                    x + 17.,
+                    r.y1 - 36.5,
+                    12.,
                     muted,
                     true,
-                    w - 24.,
+                    w - 22.,
                 );
             } else {
-                ui.label(d.weekday_label(), x, y + 4., 13., accent, true, 78.);
-                ui.label(&d.day.to_string(), x - 2., y + 28., 54., fg, true, 82.);
-                ui.label(&format!("第 {wk} 周"), x, y + 92., 11., muted, false, 78.);
+                ui.label(d.weekday_label(), x, y, 13., accent, true, 78.);
+                ui.label(&d.day.to_string(), x - 2., y + 26., 54., fg, true, 82.);
+                ui.label(&format!("第 {wk} 周"), x, y + 90., 12., muted, false, 78.);
                 if large {
-                    let pill = rect(x, y + 114., 72., 22.);
-                    fill_alpha_rounded(ui, pill, 11., draw::alpha(accent, if dark { 0.22 } else { 0.14 }));
-                    ui.center(&format!("{}年", d.year), pill, 10.5, accent, true);
+                    let pill = rect(x, y + 114., 76., 24.);
+                    fill_alpha_rounded(ui, pill, 12., draw::alpha(accent, if dark { 0.22 } else { 0.14 }));
+                    ui.center(&format!("{}年", d.year), pill, 12., accent, true);
                 }
                 let gx = if large { x } else { x + 94. };
-                let gy = if large { y + 144. } else { y + 20. };
+                let gy = if large { y + 144. } else { y + 18. };
                 let gw = if large { w } else { w - 94. };
-                ui.label(&format!("{} 年 {} 月", d.year, d.month), gx, gy - 17., 10.5, accent, true, gw);
+                ui.label(&format!("{} 年 {} 月", d.year, d.month), gx, gy - 18., 12., accent, true, gw);
                 let cell = gw / 7.;
                 let step = if large { 24. } else { 18. };
                 for (i, name) in ["一", "二", "三", "四", "五", "六", "日"].iter().enumerate() {
                     let hc = if i >= 5 { mix(muted, accent, 0.45) } else { muted };
-                    ui.center(name, rect(gx + i as f64 * cell, gy, cell, 14.), 8.5, hc, i >= 5);
+                    ui.center(name, rect(gx + i as f64 * cell, gy, cell, 15.), 12., hc, i >= 5);
                 }
                 for day in 1..=d.days() {
                     let n = day as usize - 1 + d.first_weekday();
@@ -642,7 +702,7 @@ pub fn render_with_extras(
                     } else {
                         fg
                     };
-                    ui.center(&day.to_string(), rect(xx, yy, cell, step), 9.5, dfg, today);
+                    ui.center(&day.to_string(), rect(xx, yy, cell, step), 12., dfg, today);
                 }
             }
         }
@@ -657,123 +717,117 @@ pub fn render_with_extras(
             items.sort_by_key(|t| (&t.date, &t.time));
             if let Some(editor) = state.editor.as_ref() {
                 todo_editor(ui, r, x, y, w, editor, accent, dark, fg, muted, state.time);
-            } else if items.is_empty() {
-                subtle_tile(
-                    ui,
-                    rect(x, y + 32., w, if small { 78. } else { 92. }),
-                    16.,
-                    accent,
-                    dark,
-                );
-                {
-                    use vello::kurbo::Circle;
-                    let c = (x + 25., y + 66.);
-                    ui.scene.fill(
-                        Fill::NonZero,
-                        Affine::IDENTITY,
-                        draw::alpha(accent, if dark { 0.24 } else { 0.16 }),
-                        None,
-                        &Circle::new(c, 13.0),
-                    );
-                }
-                ui.icon(Icon::Check, x + 16., y + 57., 18., accent);
-                ui.label("暂无待办任务", x + 48., y + 51., 13., fg, true, w - 58.);
-                ui.label("一切安排就绪", x + 48., y + 72., 10.5, muted, false, w - 58.);
-                if large {
-                    ui.button(
-                        rect(x, r.y1 - 48., w, 34.),
-                        "新建待办",
-                        Some(Icon::Plus),
-                        Action::TodoInlineEdit(None),
-                        true,
-                        true,
-                    );
-                }
             } else {
-                let row_h = crate::desktop_cards::TODO_ROW;
-                let top = y + 27.;
-                let bottom = if large { r.y1 - 50. } else { r.y1 - 6. };
-                let (visible, max_scroll) = crate::desktop_cards::todo_metrics(
-                    r.width() + 16.,
-                    r.height() + 16.,
-                    size,
-                    items.len(),
+                let heading = if config.title.trim().is_empty() { "今日待办" } else { config.title.trim() };
+                ui.label(
+                    &format!("{heading} · {} 项", items.len()),
+                    x,
+                    y,
+                    if large { 18. } else { 13. },
+                    fg,
+                    true,
+                    w,
                 );
-                let scroll = state.scroll.clamp(0., max_scroll);
-                let vp = rect(x - 4., top - 4., w + 8., (bottom - top).max(24.));
-                // 列表滚动时裁掉越过卡片内容区的行，滚动条固定在右侧。
-                ui.scene
-                    .push_clip_layer(Affine::IDENTITY, &RoundedRect::from_rect(vp, 14.));
-                let first = (scroll / row_h).floor() as usize;
-                for (i, todo) in items.iter().enumerate().skip(first).take(visible + 1) {
-                    let yy = top + i as f64 * row_h - scroll;
-                    if yy > bottom {
-                        break;
-                    }
-                    let row = rect(x - 4., yy, w + 8., 49.);
-                    let row_accent = [0x0A84FF, 0xAF52DE, 0xFF375F, 0x30D158][i % 4];
-                    subtle_tile(ui, row, 15., row_accent, dark);
-                    draw::circle(ui.scene, x + 8., yy + 24.5, 3.8, row_accent);
-                    ui.label(&todo.title, x + 19., yy + 7., 12., fg, true, w - 52.);
-                    ui.label(
-                        &format!("{} {}", todo.date, todo.time),
-                        x + 19.,
-                        yy + 27.,
-                        10.,
-                        muted,
-                        false,
-                        w - 52.,
-                    );
+                if items.is_empty() {
+                    // §5.4 待办空状态：去掉内嵌灰框，居中对勾（sem.health）+ "今天没有待办" + 文字按钮 "+ 新建"
+                    let check_color = if dark { 0x30D158 } else { 0x34C759 };
+                    let cy = y + (r.y1 - 16. - y - 54.) * 0.5;
+                    ui.icon(Icon::Check, r.center().x - 12., cy, 24., check_color);
+                    ui.center("今天没有待办", rect(x, cy + 30., w, 20.), 13., fg, false);
+                    let add_r = rect(r.center().x - 44., cy + 54., 88., 28.);
+                    ui.center("+ 新建", add_r, 13., blue, true);
                     let edit_action = if large {
-                        Action::TodoInlineEdit(Some(todo.id.clone()))
+                        Action::TodoInlineEdit(None)
                     } else {
-                        Action::EditTodo(Some(todo.id.clone()))
+                        Action::EditTodo(None)
                     };
-                    ui.hit(
-                        rect(x + 12., yy, w - 50., 49.).intersect(vp),
-                        "编辑待办",
-                        edit_action,
-                        true,
+                    ui.hit(add_r, "新建待办", edit_action, true);
+                } else {
+                    let row_h = crate::desktop_cards::todo_row_height(size);
+                    let top = y + if small { 24. } else { 39. };
+                    let bottom = if large { r.y1 - 50. } else { r.y1 - 6. };
+                    let (visible, max_scroll) = crate::desktop_cards::todo_metrics(
+                        r.width() + 16.,
+                        r.height() + 16.,
+                        size,
+                        items.len(),
                     );
-                    let check = rect(r.x1 - 44., yy + 9., 30., 30.);
-                    if check.y1 <= bottom + 4. {
-                        ui.icon_button(
-                            check,
-                            Icon::Check,
-                            "完成待办",
-                            Action::ToggleTodo(todo.id.clone()),
-                            false,
+                    let scroll = state.scroll.clamp(0., max_scroll);
+                    let vp = rect(x - 4., top - 4., w + 8., (bottom - top).max(24.));
+                    ui.scene
+                        .push_clip_layer(Affine::IDENTITY, &RoundedRect::from_rect(vp, 14.));
+                    let first = (scroll / row_h).floor() as usize;
+                    for (i, todo) in items.iter().enumerate().skip(first).take(visible + 1) {
+                        let yy = top + i as f64 * row_h - scroll;
+                        if yy > bottom {
+                            break;
+                        }
+                        // A4 清单只保留左侧任务圆环与单行标题：日期与完成按钮留在编辑页，
+                        // 首个待办用蓝色圆环强调，右侧留白交给智能叠放页码。
+                        let ring = if i == 0 { 0x0A84FF } else { muted };
+                        let ring_alpha = if i == 0 { 0.95 } else { 0.55 };
+                        // 参考图的任务行与标题左边距对齐，圆环与正文构成独立清单列。
+                        let row_x = x;
+                        let circle = rect(row_x, yy + row_h * 0.5 - 8., 16., 16.);
+                        ui.scene.stroke(
+                            &Stroke::new(1.6),
+                            Affine::IDENTITY,
+                            draw::alpha(ring, ring_alpha),
+                            None,
+                            &vello::kurbo::Circle::new(circle.center(), 6.2),
+                        );
+                        ui.hit(circle, "完成待办", Action::ToggleTodo(todo.id.clone()), true);
+                        // Reference emphasizes the next actionable row and keeps the rest regular
+                        // and softer; all rows previously painted bold-on-surface.
+                        ui.label(
+                            &todo.title,
+                            row_x + 24.,
+                            yy + (row_h - 17.) * 0.5,
+                            if small { 12. } else if large { 15. } else { 12.5 },
+                            if i == 0 { fg } else { mix(fg, muted, 0.5) },
+                            i == 0,
+                            w - (row_x - x) - 32.,
+                        );
+                        let edit_action = if large {
+                            Action::TodoInlineEdit(Some(todo.id.clone()))
+                        } else {
+                            Action::EditTodo(Some(todo.id.clone()))
+                        };
+                        ui.hit(
+                            rect(row_x + 20., yy, w - (row_x - x) - 24., row_h).intersect(vp),
+                            "编辑待办",
+                            edit_action,
+                            true,
+                        );
+                    }
+                    ui.scene.pop_layer();
+                    if max_scroll > 0.5 {
+                        let bar_x = r.x1 - 5.;
+                        let track_top = top + 2.;
+                        let track_h = (bottom - top - 4.).max(20.);
+                        let ratio = ((bottom - top) / ((bottom - top) + max_scroll)).clamp(0.18, 0.9);
+                        let thumb_h = (track_h * ratio).max(18.);
+                        let thumb_y = track_top + (track_h - thumb_h) * (scroll / max_scroll);
+                        let track = if dark { draw::alpha(0xFFFFFF, 0.12) } else { draw::alpha(0x0F172A, 0.08) };
+                        let bar = if dark { draw::alpha(0xFFFFFF, 0.42) } else { draw::alpha(0x0F172A, 0.36) };
+                        fill_alpha_rounded(ui, rect(bar_x, track_top, 4., track_h), 2., track);
+                        fill_alpha_rounded(ui, rect(bar_x, thumb_y, 4., thumb_h), 2., bar);
+                    }
+                    if large {
+                        ui.button(
+                            rect(x, r.y1 - 48., w, 34.),
+                            "新建待办",
+                            Some(Icon::Plus),
+                            Action::TodoInlineEdit(None),
+                            true,
                             true,
                         );
                     }
                 }
-                ui.scene.pop_layer();
-                if max_scroll > 0.5 {
-                    let bar_x = r.x1 - 5.;
-                    let track_top = top + 2.;
-                    let track_h = (bottom - top - 4.).max(20.);
-                    let ratio = ((bottom - top) / ((bottom - top) + max_scroll)).clamp(0.18, 0.9);
-                    let thumb_h = (track_h * ratio).max(18.);
-                    let thumb_y = track_top + (track_h - thumb_h) * (scroll / max_scroll);
-                    let track = if dark { draw::alpha(0xFFFFFF, 0.12) } else { draw::alpha(0x0F172A, 0.08) };
-                    let bar = if dark { draw::alpha(0xFFFFFF, 0.42) } else { draw::alpha(0x0F172A, 0.36) };
-                    fill_alpha_rounded(ui, rect(bar_x, track_top, 4., track_h), 2., track);
-                    fill_alpha_rounded(ui, rect(bar_x, thumb_y, 4., thumb_h), 2., bar);
-                }
-                if large {
-                    ui.button(
-                        rect(x, r.y1 - 48., w, 34.),
-                        "新建待办",
-                        Some(Icon::Plus),
-                        Action::TodoInlineEdit(None),
-                        true,
-                        true,
-                    );
-                }
             }
         }
         Kind::Focus => {
-            // Deskset 极简琥珀橙圆环番茄钟 + 底部 5/15/25/45 预设胶囊条
+            // §5.3 使用 sem.focus 替换琥珀橙 + 底部 5/15/25/45 预设胶囊栏
             let timer = m.current_timer();
             let mono = m.native_state["settings"]["TimerMonoDigits"]
                 .as_bool()
@@ -784,14 +838,14 @@ pub fn render_with_extras(
             } else {
                 ("25:00".into(), "准备开始".into(), 0.25)
             };
-            let focus_orange = 0xFF8A00;
+            let focus_color = accent;
             let ring = if large { 132. } else if small { 58. } else { 68. };
             let thick = if large { 10.5 } else if small { 6.5 } else { 7.5 };
             let cx = if small || large { r.center().x } else { x + ring * 0.5 + 18. };
             let cy = if large { y + 98. } else if small { y + 40. } else { r.center().y - 8. };
 
-            ring_track(ui, (cx, cy), ring / 2., thick, focus_orange, dark);
-            draw::ring(ui.scene, (cx, cy), ring / 2., progress.max(0.06), focus_orange, thick);
+            ring_track(ui, (cx, cy), ring / 2., thick, focus_color, dark);
+            draw::ring(ui.scene, (cx, cy), ring / 2., progress.max(0.06), focus_color, thick);
 
             let action = timer
                 .map(|t| Action::Timer(t.id.clone(), t.primary_action()))
@@ -833,205 +887,215 @@ pub fn render_with_extras(
                 }
             }
 
-            // Deskset 底部 5 / 15 / 25 / 45 分钟预设胶囊栏
-            let bar_w = if small { w - 8. } else if large { (w * 0.72).max(160.) } else { (x + w - (cx + ring * 0.5 + 22.)).max(140.) };
+            // 底部 5 / 15 / 25 / 45 分钟预设胶囊栏（字号 >= 12）
+            let bar_w = if small { w - 4. } else if large { (w * 0.72).max(160.) } else { (x + w - (cx + ring * 0.5 + 22.)).max(140.) };
             let bar_x = if small || large { r.center().x - bar_w * 0.5 } else { cx + ring * 0.5 + 22. };
-            let bar_y = if large { r.y1 - 46. } else { r.y1 - 38. };
-            let bar_r = rect(bar_x, bar_y, bar_w, 24.);
-            subtle_tile(ui, bar_r, 12., focus_orange, dark);
+            let bar_y = if large { r.y1 - 46. } else { r.y1 - 42. };
+            let bar_r = rect(bar_x, bar_y, bar_w, 26.);
+            subtle_tile(ui, bar_r, 13., focus_color, dark);
             let presets = ["5", "15", "25", "45"];
             let pw = (bar_w - 6.) / presets.len() as f64;
             for (idx, lbl) in presets.iter().enumerate() {
-                let pr = rect(bar_x + 3. + idx as f64 * pw, bar_y + 2.5, pw, 19.);
+                let pr = rect(bar_x + 3. + idx as f64 * pw, bar_y + 2.5, pw, 21.);
                 if idx == 2 {
                     fill_alpha_rounded(
                         ui,
                         pr,
-                        9.5,
+                        10.5,
                         allegro_theme::rgba(0xFFFFFF, if dark { 0.22 } else { 0.90 }),
                     );
                 }
-                ui.center(lbl, pr, 10.5, if idx == 2 { fg } else { muted }, idx == 2);
+                ui.center(lbl, pr, 12., if idx == 2 { fg } else { muted }, idx == 2);
             }
         }
         Kind::Music => {
-            // Deskset 黑胶唱机 + 高饱和洋红圆角柱状频谱 + 透明亚克力播控条
-            let vinyl_sz = if large { 142. } else if small { 76. } else { (r.height() - 40.).clamp(88., 128.) };
-            let vinyl_x = if small { r.center().x - vinyl_sz * 0.5 } else { x };
-            let vinyl_y = if large { y + 10. } else if small { y + 2. } else { r.center().y - vinyl_sz * 0.5 };
-            let disk_r = vinyl_sz * 0.44;
-            let cx = vinyl_x + vinyl_sz * 0.46;
-            let cy = vinyl_y + vinyl_sz * 0.50;
-
-            // 唱片悬浮外微影 + 深邃黑胶纹理环
-            ui.scene.fill(
-                Fill::NonZero,
-                Affine::translate((0., 2.5)),
-                draw::alpha(0x050810, if dark { 0.36 } else { 0.16 }),
-                None,
-                &vello::kurbo::Circle::new((cx, cy), disk_r),
-            );
-            let vinyl_grad = Gradient::new_linear((cx, cy - disk_r), (cx, cy + disk_r)).with_stops([
-                (0.0, draw::color(0x272A33)),
-                (0.5, draw::color(0x111318)),
-                (1.0, draw::color(0x1C1F27)),
-            ]);
-            ui.scene.fill(Fill::NonZero, Affine::IDENTITY, &vinyl_grad, None, &vello::kurbo::Circle::new((cx, cy), disk_r));
-            for ring_k in [0.88, 0.74, 0.60] {
-                ui.scene.stroke(
-                    &Stroke::new(0.65),
-                    Affine::IDENTITY,
-                    draw::alpha(0xFFFFFF, 0.085),
-                    None,
-                    &vello::kurbo::Circle::new((cx, cy), disk_r * ring_k),
-                );
+            // A4 音乐组件：有数据时显示封面/进度/控键，无曲目时采用 §5.4 空状态（隐藏控键与进度条）。
+            let has_track = m.native_state["title"].as_str().is_some_and(|s| !s.is_empty());
+            if !has_track {
+                let note_ink = draw::alpha(if dark { 0xFFFFFF } else { 0x0F172A }, 0.40);
+                let note_argb = if dark { 0x66FFFFFF } else { 0x660F172A };
+                let sub_ink = if dark { 0x99FFFFFF } else { muted };
+                let _ = note_ink;
+                if small {
+                    let art_sz = 64.;
+                    let art = rect(r.center().x - art_sz * 0.5, y + 4., art_sz, art_sz);
+                    fill_alpha_rounded(
+                        ui,
+                        art,
+                        14.,
+                        allegro_theme::rgba(if dark { 0xFFFFFF } else { 0x0F172A }, if dark { 0.08 } else { 0.06 }),
+                    );
+                    ui.icon(
+                        Icon::Music,
+                        art.center().x - 12.,
+                        art.center().y - 12.,
+                        24.,
+                        note_argb,
+                    );
+                    ui.center("未在播放", rect(x, art.y1 + 10., w, 20.), 15., fg, true);
+                    ui.center("打开任意音乐应用", rect(x, art.y1 + 32., w, 18.), 12., sub_ink, false);
+                } else {
+                    let art_sz = 64.;
+                    let art_y = r.center().y - art_sz * 0.5;
+                    let art = rect(x, art_y, art_sz, art_sz);
+                    fill_alpha_rounded(
+                        ui,
+                        art,
+                        14.,
+                        allegro_theme::rgba(if dark { 0xFFFFFF } else { 0x0F172A }, if dark { 0.08 } else { 0.06 }),
+                    );
+                    ui.icon(
+                        Icon::Music,
+                        art.center().x - 12.,
+                        art.center().y - 12.,
+                        24.,
+                        note_argb,
+                    );
+                    let rx = art.x1 + 16.;
+                    let rw = (r.x1 - 16. - rx).max(80.);
+                    ui.label("未在播放", rx, art_y + 11., 15., fg, true, rw);
+                    ui.label("打开任意音乐应用", rx, art_y + 35., 12., sub_ink, false, rw);
+                }
+                return;
             }
-            // 唱片中心标签：若有专辑图则在中心圆标绘制，否则绘制 Deskset 青蓝渐变条纹标
-            let lbl_r = disk_r * 0.39;
-            let lbl_shape = vello::kurbo::Circle::new((cx, cy), lbl_r);
-            if let Some(art) = &m.artwork {
-                ui.scene.push_clip_layer(Affine::IDENTITY, &lbl_shape);
-                draw::image(ui.scene, &art.image, rect(cx - lbl_r, cy - lbl_r, lbl_r * 2., lbl_r * 2.), lbl_r);
+            let title = m.title();
+            let artist = if !m.artist().is_empty() { m.artist() } else { "未知艺术家" };
+            let art_sz = if large { 128. } else if small { 48. } else { 74. };
+            let art_x = if small { r.center().x - art_sz * 0.5 } else { x + 2. };
+            let art_y = if large { y + 8. } else if small { y + 2. } else { y + 3. };
+            let art = rect(art_x, art_y, art_sz, art_sz);
+            let art_rad = if small { 14. } else if large { 22. } else { 18. };
+            if let Some(cover) = &m.artwork {
+                ui.scene.push_clip_layer(Affine::IDENTITY, &RoundedRect::from_rect(art, art_rad));
+                draw::image(ui.scene, &cover.image, art, art_rad);
                 ui.scene.pop_layer();
             } else {
-                let lbl_grad = Gradient::new_linear((cx - lbl_r, cy), (cx + lbl_r, cy)).with_stops([
-                    (0.0, draw::color(0x0284C7)),
-                    (1.0, draw::color(0x38BDF8)),
+                let ph = Gradient::new_linear((art.x0, art.y0), (art.x1, art.y1)).with_stops([
+                    (0.0, draw::color(if dark { 0x2A2F3A } else { 0xE8ECF3 })),
+                    (1.0, draw::color(if dark { 0x151821 } else { 0xD6DCE8 })),
                 ]);
-                ui.scene.fill(Fill::NonZero, Affine::IDENTITY, &lbl_grad, None, &lbl_shape);
-                for b in 0..4 {
-                    let bw = lbl_r * (0.62 - (b as f64) * 0.08);
-                    let by = cy - lbl_r * 0.42 + b as f64 * (lbl_r * 0.28);
-                    fill_alpha_rounded(ui, rect(cx - bw * 0.5, by, bw, 2.4), 1.2, draw::alpha(0xFFFFFF, 0.90));
-                }
+                ui.scene.fill(Fill::NonZero, Affine::IDENTITY, &ph, None, &RoundedRect::from_rect(art, art_rad));
+                ui.icon(
+                    Icon::Music,
+                    art.center().x - art_sz * 0.18,
+                    art.center().y - art_sz * 0.18,
+                    art_sz * 0.36,
+                    muted,
+                );
             }
-            draw::circle(ui.scene, cx, cy, (lbl_r * 0.22).max(2.6), if dark { 0x161923 } else { 0xF8FAFC });
-
-            // 右上精工银色金属唱臂
-            let arm_piv = (vinyl_x + vinyl_sz * 0.90, vinyl_y + vinyl_sz * 0.16);
-            let arm_tip = (cx + disk_r * 0.52, cy + disk_r * 0.34);
-            draw::circle(ui.scene, arm_piv.0, arm_piv.1, (vinyl_sz * 0.065).max(3.5), 0xCBD5E1);
             ui.scene.stroke(
-                &Stroke::new(2.0).with_caps(vello::kurbo::Cap::Round),
+                &Stroke::new(0.8),
                 Affine::IDENTITY,
-                draw::alpha(if dark { 0xE2E8F0 } else { 0x64748B }, 0.92),
+                draw::alpha(if dark { 0xFFFFFF } else { 0x0F172A }, 0.12),
                 None,
-                &vello::kurbo::Line::new(arm_piv, arm_tip),
+                &RoundedRect::from_rect(art, art_rad),
             );
-            fill_alpha_rounded(ui, rect(arm_tip.0 - 3., arm_tip.1 - 2., 6., 9.), 2., draw::color(0x334155));
+
+            let duration = m.snapshot["track"]["durationSeconds"].as_f64().unwrap_or(0.);
+            let position = state.media_position.unwrap_or(0.);
+            let fraction = if duration > 0. { (position / duration).clamp(0., 1.) } else { 0. };
+            let meter_ink = if dark { 0xFFFFFF } else { 0x1D1D1F };
+            let bar_x = if small { x } else { x + 2. };
+            let bar_w = if small { w } else { w - 4. };
 
             if small {
-                let title_y = vinyl_y + vinyl_sz + 4.;
-                ui.center(m.title(), rect(x, title_y, w, 18.), 12., fg, true);
-                let bw = 28.;
-                let gap = 8.;
-                let total = bw * 3. + gap * 2.;
-                for (i, action) in ["previous", "toggle", "next"].iter().enumerate() {
-                    views::transport_control(
-                        ui,
-                        m,
-                        rect(r.center().x - total / 2. + i as f64 * (bw + gap), r.y1 - 40., bw, bw),
-                        [3, 4, 5][i],
-                        ["上一首", "播放或暂停", "下一首"][i],
-                        action,
-                    );
+                ui.center(title, rect(x, art_y + art_sz + 6., w, 18.), 12., fg, true);
+                paint_music_transport(ui, m, (r.center().x, r.y1 - 42.), 24., 16., 15., fg);
+                let bar_y = r.y1 - 14.;
+                paint_music_meter(ui, rect(bar_x, bar_y, bar_w, 3.), fraction, dark);
+                if fraction > 0.005 {
+                    let kx = (bar_x + bar_w * fraction).clamp(bar_x + 3., bar_x + bar_w - 3.);
+                    draw::circle(ui.scene, kx, bar_y + 1.5, 2.4, meter_ink);
                 }
             } else {
-                let rx = if large { x } else { vinyl_x + vinyl_sz + 14. };
-                let rw = if large { w } else { (x + w - rx).max(100.) };
-                let info_y = if large { vinyl_y + vinyl_sz + 12. } else { y + 6. };
-                ui.label(m.title(), rx, info_y, if large { 17. } else { 15. }, fg, true, rw);
-                ui.label(m.artist(), rx, info_y + 23., 11., muted, false, rw);
-
-                // Deskset 标志性高饱和洋红圆头音频频谱柱
-                let spec_y = info_y + 46.;
-                let spec_h = if large { 56. } else { 34. };
-                let bar_cnt = if large { 22 } else { 16 };
-                let bar_gap = 3.0;
-                let bar_w = ((rw - bar_gap * (bar_cnt as f64 - 1.0)) / bar_cnt as f64).clamp(3.0, 7.5);
-                let amp_scale = if m.playing() { 1.0 } else { 0.42 };
-                for bi in 0..bar_cnt {
-                    let phase = state.time * (if m.playing() { 3.8 } else { 0.8 }) + bi as f64 * 0.48;
-                    let env = 0.25 + 0.75 * (0.5 + 0.5 * (phase.sin() * 0.65 + (phase * 1.7 + 1.1).cos() * 0.35));
-                    let bh = (spec_h * env * amp_scale).clamp(4.0, spec_h);
-                    let bx = rx + bi as f64 * (bar_w + bar_gap);
-                    let br = rect(bx, spec_y + spec_h - bh, bar_w, bh);
-                    let spec_grad = Gradient::new_linear((br.x0, br.y0), (br.x0, br.y1)).with_stops([
-                        (0.0, draw::color(0xFB7185)),
-                        (1.0, draw::color(0xF43F5E)),
-                    ]);
-                    ui.scene.fill(
-                        Fill::NonZero,
-                        Affine::IDENTITY,
-                        &spec_grad,
-                        None,
-                        &RoundedRect::from_rect(br, bar_w * 0.5),
-                    );
-                }
-
+                let rx = art_x + art_sz + if large { 18. } else { 8. };
+                let rw = (r.x1 - 16. - rx).max(80.);
+                let info_y = if large { y + 10. } else { y + 4. };
+                ui.label(title, rx, info_y, if large { 24. } else { 18. }, fg, true, rw);
+                ui.label(artist, rx, info_y + if large { 34. } else { 23. }, if large { 13. } else { 12. }, muted, false, rw);
                 if large {
-                    ui.label(m.current_lyric(), rx, spec_y + spec_h + 12., 12., muted, false, rw);
-                    views::progress(ui, m, rect(rx, r.y1 - 74., rw, 16.), state);
+                    ui.label(m.current_lyric(), rx, info_y + 72., 13., muted, false, rw);
                 }
-                let bw = 30.;
-                let gap = if large { 18. } else { 12. };
-                let total = bw * 3. + gap * 2.;
-                let dock_cx = if large { r.center().x } else { rx + rw * 0.5 };
-                subtle_tile(ui, rect(dock_cx - total / 2. - 8., r.y1 - 45., total + 16., 36.), 18., 0xF43F5E, dark);
-                for (i, action) in ["previous", "toggle", "next"].iter().enumerate() {
-                    views::transport_control(
-                        ui,
-                        m,
-                        rect(dock_cx - total / 2. + i as f64 * (bw + gap), r.y1 - 42., bw, bw),
-                        [3, 4, 5][i],
-                        ["上一首", "播放或暂停", "下一首"][i],
-                        action,
-                    );
+
+                let progress_y = if large { r.y1 - 108. } else { r.y1 - 65. };
+                let progress_h = if large { 5. } else { 4. };
+                paint_music_meter(ui, rect(bar_x, progress_y, bar_w, progress_h), fraction, dark);
+                if fraction > 0.005 {
+                    let kx = (bar_x + bar_w * fraction).clamp(bar_x + 3., bar_x + bar_w - 3.);
+                    draw::circle(ui.scene, kx, progress_y + progress_h * 0.5, if large { 2.8 } else { 2.0 }, meter_ink);
                 }
+                paint_music_transport(
+                    ui,
+                    m,
+                    (r.center().x, r.y1 - if large { 38. } else { 31. }),
+                    if large { 34. } else { 28. },
+                    if large { 24. } else { 19. },
+                    if large { 24. } else { 18.5 },
+                    fg,
+                );
             }
         }
         Kind::System => {
-            for (i, (label, value)) in [("CPU", metrics.cpu_percent), ("内存", metrics.memory_percent)]
-                .iter()
-                .enumerate()
-            {
-                let xx = x + if small { 0. } else { i as f64 * (w / 2. + 4.) };
-                let yy = y + if small { 27. + i as f64 * 52. } else { 29. };
-                let cw = if small { w } else { w / 2. - 4. };
-                let ch = if small { 46. } else if large { 246. } else { 106. };
-                let tint = if i == 0 { blue } else { 0xAF52DE };
-                subtle_tile(ui, rect(xx, yy, cw, ch), 14., tint, dark);
-                draw::circle(ui.scene, xx + 12., yy + 14., 3.0, tint);
-                ui.label(label, xx + 19., yy + 7., 10.5, muted, true, cw - 28.);
-                ui.label(
-                    &value.map(|v| format!("{v:.0}%")).unwrap_or("—".into()),
-                    xx + 10.,
-                    yy + if small { 21. } else { 28. },
-                    if small { 18. } else { 30. },
-                    fg,
-                    true,
-                    cw - 20.,
+            let entries: Vec<(&str, f64, u32)> = [
+                metrics.cpu_percent.map(|v| ("CPU", v, blue)),
+                metrics.memory_percent.map(|v| ("内存", v, 0xAF52DE)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if entries.is_empty() {
+                subtle_tile(ui, rect(x, y + 28., w, (r.height() - 60.).max(72.)), 14., accent, dark);
+                ui.center(
+                    "正在读取硬件状态…",
+                    rect(x + 8., y + 28., w - 16., (r.height() - 60.).max(72.)),
+                    12.,
+                    muted,
+                    false,
                 );
-                if !large {
-                    let frac = value.unwrap_or(0.) / 100.;
-                    let bar_y = yy + ch - if small { 8. } else { 14. };
-                    let bar_x = if small { xx + cw * 0.56 } else { xx + 10. };
-                    let bar_w = if small { cw * 0.44 - 10. } else { cw - 20. };
-                    let bar_top = if small { yy + 20. } else { bar_y };
-                    paint_apple_meter(ui, rect(bar_x, bar_top, bar_w, 5.5), frac, mix(tint, 0xFFFFFF, 0.2), tint, dark);
-                } else {
-                    let cy = yy + 168.;
-                    ring_track(ui, (xx + cw / 2., cy), 45., 6.0, tint, dark);
-                    if let Some(value) = value {
-                        draw::ring(ui.scene, (xx + cw / 2., cy), 45., value / 100., tint, 6.0);
-                    }
-                    ui.center(
-                        &value.map(|v| format!("{v:.0}%")).unwrap_or("—".into()),
-                        rect(xx, cy - 12., cw, 24.),
-                        14.,
+            } else {
+                let cols = if small { 1 } else { entries.len() };
+                for (i, (label, value, tint)) in entries.iter().enumerate() {
+                    let xx = x + if small || cols == 1 { 0. } else { i as f64 * (w / cols as f64 + 4.) };
+                    let yy = y + if small { 27. + i as f64 * 52. } else { 29. };
+                    let cw = if small || cols == 1 { w } else { w / cols as f64 - 4. };
+                    let ch = if small {
+                        if entries.len() == 1 { (r.height() - 56.).max(46.) } else { 46. }
+                    } else if large {
+                        246.
+                    } else {
+                        106.
+                    };
+                    subtle_tile(ui, rect(xx, yy, cw, ch), 14., *tint, dark);
+                    draw::circle(ui.scene, xx + 12., yy + 14., 3.0, *tint);
+                    ui.label(label, xx + 19., yy + 6., 12., muted, true, cw - 28.);
+                    ui.label(
+                        &format!("{value:.0}%"),
+                        xx + 10.,
+                        yy + if small { 21. } else { 28. },
+                        if small { 18. } else { 30. },
                         fg,
                         true,
+                        cw - 20.,
                     );
+                    if !large {
+                        let frac = value / 100.;
+                        let bar_y = yy + ch - if small { 8. } else { 14. };
+                        let bar_x = if small { xx + cw * 0.56 } else { xx + 10. };
+                        let bar_w = if small { cw * 0.44 - 10. } else { cw - 20. };
+                        let bar_top = if small { yy + 20. } else { bar_y };
+                        paint_apple_meter(ui, rect(bar_x, bar_top, bar_w, 5.5), frac, mix(*tint, 0xFFFFFF, 0.2), *tint, dark);
+                    } else {
+                        let cy = yy + 168.;
+                        ring_track(ui, (xx + cw / 2., cy), 45., 6.0, *tint, dark);
+                        draw::ring(ui.scene, (xx + cw / 2., cy), 45., value / 100., *tint, 6.0);
+                        ui.center(
+                            &format!("{value:.0}%"),
+                            rect(xx, cy - 12., cw, 24.),
+                            14.,
+                            fg,
+                            true,
+                        );
+                    }
                 }
             }
         }
@@ -1090,14 +1154,13 @@ pub fn render_with_extras(
                     fg,
                     true,
                 );
-                ui.center(&device.name, rect(xx + 4., cy + radius + 27., cw - 8., 16.), 10., muted, false);
+                ui.center(&device.name, rect(xx + 4., cy + radius + 27., cw - 8., 16.), 12., muted, false);
             }
         }
         Kind::Note => {
-            // 纯净瓷白旗舰速记卡：释放内部嵌套灰框，顶部极简标题 + 琥珀进度徽章 + 透气清单行
+            // §5.3 标题 13/600 与下方清单/正文严格对齐于 x
             let head_r = rect(x, y, w, 22.);
-            draw::circle(ui.scene, x + 4.5, y + 10.5, 3.2, 0xF59E0B);
-            ui.label(title, x + 14., y + 2., 12.5, fg, true, (w - 64.).max(40.));
+            ui.label(title, x, y, 13., fg, true, (w - 64.).max(40.));
 
             let checks_all: Vec<&str> = config
                 .text
@@ -1111,9 +1174,9 @@ pub fn render_with_extras(
                 .count();
             if !checks_all.is_empty() {
                 let badge_txt = format!("{done_cnt}/{}", checks_all.len());
-                let br = rect(head_r.x1 - 40., y + 1., 40., 19.);
-                subtle_tile(ui, br, 9.5, 0xF59E0B, dark);
-                ui.center(&badge_txt, br, 10., 0xD97706, true);
+                let br = rect(head_r.x1 - 44., y, 44., 22.);
+                subtle_tile(ui, br, 11., 0xF59E0B, dark);
+                ui.center(&badge_txt, br, 12., 0xD97706, true);
             }
             // 极淡水平发丝分隔线
             fill_alpha_rounded(
@@ -1131,13 +1194,13 @@ pub fn render_with_extras(
                     format!("{}{}", edit.text, edit.preedit)
                 };
                 if composed.is_empty() {
-                    ui.label("直接键入便签内容，支持 - [ ] 任务行", x + 4., y + 38., 12., muted, false, w - 8.);
+                    ui.label("直接键入便签内容，支持 - [ ] 任务行", x, y + 38., 12., muted, false, w);
                 } else {
-                    text_lines(ui, &composed, x + 4., y + 38., w - 8., if large { 8 } else { 3 }, 12.5, fg);
+                    text_lines(ui, &composed, x, y + 38., w, if large { 8 } else { 3 }, 12.5, fg);
                 }
                 if (state.time * 2.).rem_euclid(2.) < 1. {
                     let last_line = composed.lines().last().unwrap_or("");
-                    let cursor_x = (x + 4. + ui.measure_alpha(last_line, 12.5, false)).min(box_rect.x1 - 6.);
+                    let cursor_x = (x + ui.measure_alpha(last_line, 12.5, false)).min(box_rect.x1 - 6.);
                     let line_cnt = composed.lines().count().clamp(1, if large { 8 } else { 3 });
                     let cursor_y = y + 38. + (line_cnt.saturating_sub(1)) as f64 * 18.;
                     draw::fill_rounded(ui.scene, rect(cursor_x, cursor_y, 1.6, 15.), 0.8, accent);
@@ -1164,16 +1227,16 @@ pub fn render_with_extras(
                     }
                     let trimmed = raw_line.trim_start();
                     if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
-                        draw::outline_rounded(ui.scene, rect(x + 2., ry + 5., 14.5, 14.5), 7.2, 0xF59E0B, 1.5);
-                        ui.label(rest, x + 24., ry + 2.5, 12.5, fg, false, (w - 28.).max(40.));
+                        draw::outline_rounded(ui.scene, rect(x, ry + 5., 14.5, 14.5), 7.2, 0xF59E0B, 1.5);
+                        ui.label(rest, x + 22., ry + 2.5, 12.5, fg, false, (w - 24.).max(40.));
                         ui.hit(row_r.intersect(r), "勾选便签待办", Action::NoteToggleCheck(id.into(), line_idx), true);
                     } else if let Some(rest) = trimmed.strip_prefix("- [x] ").or_else(|| trimmed.strip_prefix("- [X] ")) {
-                        draw::fill_rounded(ui.scene, rect(x + 2., ry + 5., 14.5, 14.5), 7.2, 0x30D158);
-                        ui.icon(Icon::Check, x + 4.2, ry + 7.2, 10., 0xFFFFFF);
-                        ui.label(rest, x + 24., ry + 2.5, 12.5, muted, false, (w - 28.).max(40.));
+                        draw::fill_rounded(ui.scene, rect(x, ry + 5., 14.5, 14.5), 7.2, 0x30D158);
+                        ui.icon(Icon::Check, x + 2.2, ry + 7.2, 10., 0xFFFFFF);
+                        ui.label(rest, x + 22., ry + 2.5, 12.5, muted, false, (w - 24.).max(40.));
                         ui.hit(row_r.intersect(r), "取消勾选便签待办", Action::NoteToggleCheck(id.into(), line_idx), true);
                     } else {
-                        ui.label(raw_line, x + 2., ry + 2.5, 12.5, fg, false, w - 4.);
+                        ui.label(raw_line, x, ry + 2.5, 12.5, fg, false, w);
                     }
                 }
                 if extras.use_allegro_shell && box_rect.y1 - drawn_bottom > 12. {
@@ -1188,9 +1251,9 @@ pub fn render_with_extras(
                 text_lines(
                     ui,
                     if config.text.is_empty() { "点击此处快速记录想法或 - [ ] 任务" } else { &config.text },
-                    x + 2.,
+                    x,
                     y + 36.,
-                    w - 4.,
+                    w,
                     if large { 8 } else { 3 },
                     if small { 12.5 } else { 13.5 },
                     if config.text.is_empty() { muted } else { fg },
@@ -1208,7 +1271,7 @@ pub fn render_with_extras(
                     if delta >= 0 { "天后 · 迎接这一天" } else { "天 · 已经一起走过" },
                     x,
                     y + 92.,
-                    11.,
+                    12.,
                     muted,
                     false,
                     w,
@@ -1216,74 +1279,129 @@ pub fn render_with_extras(
                 let pill_y = r.y1 - 40.;
                 subtle_tile(ui, rect(x, pill_y, w, 24.), 12., accent, dark);
                 draw::circle(ui.scene, x + 11., pill_y + 12., 2.8, accent);
-                ui.label(&config.date, x + 20., pill_y + 4.5, 11.5, accent, true, w - 28.);
+                ui.label(&config.date, x + 20., pill_y + 4., 12., accent, true, w - 28.);
             } else {
                 subtle_tile(ui, rect(x, y + 32., w, (r.height() - 64.).max(72.)), 16., accent, dark);
                 ui.center("设置重要日期", rect(x, y + 32., w, (r.height() - 64.).max(72.)), if small { 15. } else { 18. }, fg, true);
             }
         }
         Kind::Weather => {
-            // Deskset 透明亚克力天气卡（移除不透明蓝底，保留轻柔天空散射微晕 + 温度面积曲线）
+            // A4 天气卡：天空蓝渐变、白色大温度、右上晴云矢量与真实高低温 / 降水窗口。
             let sky_shape = allegro_theme::squircle_path(r, 24.0);
-            let sky_glaze = Gradient::new_radial(
-                (r.x1 - 24., r.y0 + 24.),
-                r.width().max(r.height()) as f32 * 0.90,
-            )
-            .with_stops([
-                (0.0, allegro_theme::rgba(0x389BFF, if dark { 0.14 } else { 0.12 })),
-                (0.55, allegro_theme::rgba(0xFBBF24, if dark { 0.05 } else { 0.06 })),
-                (1.0, allegro_theme::rgba(0xFFFFFF, 0.0)),
+            let sky = Gradient::new_linear((r.x0, r.y0), (r.x0, r.y1)).with_stops([
+                (0.0, allegro_theme::rgba(0x2A74D6, 0.94)),
+                (1.0, allegro_theme::rgba(0x54A5F1, 0.94)),
             ]);
-            ui.scene.fill(Fill::NonZero, Affine::IDENTITY, &sky_glaze, None, &sky_shape);
+            ui.scene.fill(Fill::NonZero, Affine::IDENTITY, &sky, None, &sky_shape);
 
             let city = data["city"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .unwrap_or(if config.city.is_empty() { "上海市" } else { &config.city });
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if config.city.trim().is_empty() {
+                        "天气".to_string()
+                    } else {
+                        config.city.trim().to_string()
+                    }
+                });
             let temp_opt = data["temperature"].as_f64();
-            let temp_val = temp_opt.unwrap_or(22.0);
-            let high_val = data["high"].as_f64().unwrap_or(temp_val + 4.0);
-            let low_val = data["low"].as_f64().unwrap_or(temp_val - 6.0);
+            let high_opt = data["high"].as_f64();
+            let low_opt = data["low"].as_f64();
+            let code = data["code"].as_u64().map(|v| v as u32);
+            let white = 0xFFFFFF_u32;
+            let soft = 0xE6F2FF_u32;
+
+            // §5.4 天气空状态：左上“天气”13/600，中部天气图标 40 + "正在获取天气…"，失败显示“天气不可用 · 点击重试”；删除大号“—”与“降水预报暂不可用”
+            if temp_opt.is_none() {
+                let failed = data["error"].is_string() || data["stale"] == true;
+                ui.label("天气", x, y, 13., white, true, w);
+                let cy = r.center().y - 16.;
+                paint_weather_sun_cloud(ui.scene, (r.center().x, cy), true);
+                let msg = if failed { "天气不可用 · 点击重试" } else { "正在获取天气…" };
+                ui.center(msg, rect(x, cy + 28., w, 20.), 13., soft, false);
+                if failed {
+                    ui.hit(r, "重试天气", Action::WidgetConfigure(id.into()), true);
+                }
+                return;
+            }
             let cond = data["condition"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .unwrap_or(if temp_opt.is_some() { "晴 · 体感舒适" } else { "晴 · 微风轻拂" });
+                .map(str::to_owned)
+                .or_else(|| code.map(weather_condition))
+                .unwrap_or_else(|| "多云".into());
 
-            draw::circle(ui.scene, x + 4.5, y + 8.5, 3.0, 0x389BFF);
-            ui.label(city, x + 13., y + 1., 12., muted, true, (w * 0.55).max(48.));
+            ui.label(&format!("{city} · {cond}"), x, y, 13., white, true, (w * 0.72).max(60.));
+            paint_weather_sun_cloud(ui.scene, (r.x1 - 38., y + 38.), true);
+            ui.label(
+                &format!("{:.0}°", temp_opt.unwrap_or(0.)),
+                x,
+                y + if small { 22. } else { 26. },
+                if small { 40. } else { 42. },
+                white,
+                true,
+                (w * 0.66).max(48.),
+            );
 
             if small {
-                paint_weather_sun_cloud(ui.scene, (r.x1 - 36., y + 26.), dark);
-                ui.label(&format!("{temp_val:.0}°"), x - 2., y + 22., 42., fg, true, w - 52.);
-                ui.label(&format!("最高{high_val:.0}° · 最低{low_val:.0}°"), x, y + 74., 10.5, muted, false, w);
-                let curve_r = rect(x, r.y1 - 44., w, 28.);
-                paint_weather_curve(ui.scene, curve_r, 0x34C759, dark);
-            } else {
-                let left_w = (w * 0.44).max(110.);
-                paint_weather_sun_cloud(ui.scene, (x + left_w - 28., y + 36.), dark);
-                ui.label(&format!("{temp_val:.0}°"), x - 2., y + 20., 46., fg, true, left_w - 46.);
-                ui.label(cond, x, y + 80., 11.5, fg, true, left_w);
-                ui.label(&format!("最高{high_val:.0}°  最低{low_val:.0}°"), x, y + 98., 10.5, muted, false, left_w);
-
-                let rx = x + left_w + 10.;
-                let rw = (x + w - rx).max(110.);
-                let col_w = rw / 4.;
-                let hours = [("现在", temp_val), ("14时", temp_val + 2.), ("16时", high_val), ("18时", temp_val - 1.)];
-                for (hi, (lbl, t)) in hours.iter().enumerate() {
-                    let cx = rx + hi as f64 * col_w;
-                    ui.center(lbl, rect(cx, y + 2., col_w, 16.), 9.5, muted, false);
-                    draw::circle(ui.scene, cx + col_w * 0.5, y + 32., 5.0, 0xFF9F0A);
-                    ui.center(&format!("{t:.0}°"), rect(cx, y + 44., col_w, 18.), 11.5, fg, true);
+                let range = match (high_opt, low_opt) {
+                    (Some(h), Some(l)) => Some(format!("最高 {h:.0}° · 最低 {l:.0}°")),
+                    (Some(h), None) => Some(format!("最高 {h:.0}°")),
+                    (None, Some(l)) => Some(format!("最低 {l:.0}°")),
+                    _ => None,
+                };
+                if let Some(range) = range {
+                    ui.label(&range, x, r.y1 - 30., 12., soft, false, w);
                 }
-                let curve_y = y + 70.;
-                let curve_h = (r.y1 - 24. - curve_y).clamp(28., 110.);
-                paint_weather_curve(ui.scene, rect(rx, curve_y, rw, curve_h), 0x34C759, dark);
+            } else {
+                let left_w = (w * 0.40).max(120.);
+                if let (Some(h), Some(l)) = (high_opt, low_opt) {
+                    ui.label(&format!("最高 {h:.0}°   最低 {l:.0}°"), x, y + 82., 12., soft, false, left_w);
+                } else if let Some(h) = high_opt {
+                    ui.label(&format!("最高 {h:.0}°"), x, y + 82., 12., soft, false, left_w);
+                } else if let Some(l) = low_opt {
+                    ui.label(&format!("最低 {l:.0}°"), x, y + 82., 12., soft, false, left_w);
+                }
+
+                // 真实降水窗口（来自天气服务），绝不用装饰性假温度序列；不可用时不渲染占位说明。
+                let windows = data["precipitation"].as_array();
+                let forecast_available = data["precipitationForecastAvailable"].as_bool().unwrap_or(false);
+                if let Some(windows) = windows.filter(|w| !w.is_empty()) {
+                    let shown: Vec<&serde_json::Value> = windows.iter().take(4).collect();
+                    let col_w = w / shown.len().max(1) as f64;
+                    for (i, window) in shown.iter().enumerate() {
+                        let cx = x + i as f64 * col_w + 8.;
+                        let label = window["startLabel"].as_str().unwrap_or("—");
+                        let kind = match window["kind"].as_str().unwrap_or("") {
+                            "rain" => "有雨",
+                            "snow" => "有雪",
+                            "mixed" => "雨夹雪",
+                            _ => "—",
+                        };
+                        let probability = window["probability"].as_f64().map(|p| format!(" {p:.0}%")).unwrap_or_default();
+                        ui.label(
+                            &format!("{label} {kind}{probability}"),
+                            cx,
+                            y + 116.5,
+                            12.5,
+                            white,
+                            true,
+                            col_w - 12.,
+                        );
+                    }
+                } else if forecast_available {
+                    ui.label("未来 24 小时暂无降水", x, y + 108., 12., soft, false, w);
+                }
             }
         }
         Kind::Today => {
+            let tokens = dotisle_render::tokens::ThemeTokens::for_theme(dark);
+            let col_todo = tokens.sem_health & 0x00FF_FFFF;
+            let col_focus = tokens.sem_focus & 0x00FF_FFFF;
             let pending = m.todos.items.iter().filter(|t| !t.done(&dotisle_domain::todos::Now::local())).count();
             let timers = m.timers.items.iter().filter(|t| t.running).count();
-            for (i, (value, label, tint)) in [(pending, "待办事项", 0x30D158), (timers, "运行中计时", 0xFF7B61)].iter().enumerate() {
+            for (i, (value, label, tint)) in [(pending, "待办事项", col_todo), (timers, "运行中计时", col_focus)].iter().enumerate() {
                 let xx = x + if small { 0. } else { i as f64 * (w / 2. + 4.) };
                 let yy = y + if small { 27. + i as f64 * 48. } else { 30. };
                 let cw = if small { w } else { w / 2. - 4. };
@@ -1292,15 +1410,15 @@ pub fn render_with_extras(
                 if small {
                     draw::circle(ui.scene, xx + 12., yy + ch / 2., 3.2, *tint);
                     ui.label(&value.to_string(), xx + 22., yy + 5., 24., *tint, true, 44.);
-                    ui.label(label, xx + 62., yy + 13., 11., muted, false, cw - 72.);
+                    ui.label(label, xx + 62., yy + 13., 12., muted, false, cw - 72.);
                 } else {
                     draw::circle(ui.scene, xx + cw - 16., yy + 18., 4.2, *tint);
                     ui.label(&value.to_string(), xx + 14., yy + 12., 40., *tint, true, cw - 28.);
-                    ui.label(label, xx + 14., yy + 68., 11.5, muted, true, cw - 28.);
+                    ui.label(label, xx + 14., yy + 68., 12., muted, true, cw - 28.);
                 }
             }
             if large {
-                ui.button(rect(x, r.y1 - 48., w, 34.), "查看待办事项", None, Action::Navigate(Page::Todos), true, true);
+                ui.button(rect(x, r.y1 - 50., w, 34.), "查看待办事项", None, Action::Navigate(Page::Todos), true, true);
             }
         }
         Kind::Battery => {
@@ -1323,7 +1441,7 @@ pub fn render_with_extras(
                 ui.center(&pct.map(|v| format!("{v}%")).unwrap_or("—".into()), rect(x, cy - 26., w, 52.), 38., fg, true);
                 subtle_tile(ui, rect(x, r.y1 - 44., w, 28.), 14., bat_col, dark);
                 draw::circle(ui.scene, x + 12., r.y1 - 30., 3.2, bat_col);
-                ui.label(status_txt, x + 22., r.y1 - 37.5, 11.5, muted, true, w - 32.);
+                ui.label(status_txt, x + 22., r.y1 - 38., 12., muted, true, w - 32.);
             } else {
                 let ring = if small { 34. } else { 64. };
                 let cx = r.x1 - 22. - ring / 2.;
@@ -1341,16 +1459,16 @@ pub fn render_with_extras(
                     true,
                     w - ring - 14.,
                 );
-                let pill_y = r.y1 - 38.;
-                subtle_tile(ui, rect(x, pill_y, (w - ring - 14.).max(92.), 22.), 11., bat_col, dark);
-                ui.label(status_txt, x + 9., pill_y + 4., 10.5, muted, false, (w - ring - 28.).max(72.));
+                let pill_y = r.y1 - 40.;
+                subtle_tile(ui, rect(x, pill_y, (w - ring - 14.).max(92.), 24.), 12., bat_col, dark);
+                ui.label(status_txt, x + 9., pill_y + 4., 12., muted, false, (w - ring - 28.).max(72.));
             }
         }
         Kind::Storage => {
             if let (Some(free), Some(total)) = (data["free"].as_f64(), data["total"].as_f64().filter(|v| *v > 0.)) {
                 let used_ratio = (1. - free / total).clamp(0., 1.);
                 ui.label(&format!("{:.0}", free / 1e9), x, y + 26., clock_size, fg, true, w);
-                ui.label(&format!("GB 可用 · 共 {:.0} GB", total / 1e9), x, y + 86., 11., muted, false, w);
+                ui.label(&format!("GB 可用 · 共 {:.0} GB", total / 1e9), x, y + 86., 12., muted, false, w);
                 paint_apple_meter(
                     ui,
                     rect(x, r.y1 - 30., w, 8.),
@@ -1376,8 +1494,8 @@ pub fn render_with_extras(
             ui.label(
                 data["city"].as_str().unwrap_or(if config.city.is_empty() { "选择城市" } else { &config.city }),
                 x + 20.,
-                y + 95.,
-                11.5,
+                y + 94.,
+                12.,
                 fg,
                 true,
                 w - 28.,
@@ -1419,7 +1537,7 @@ pub fn render_with_extras(
             if !config.target.is_empty() {
                 ui.hit(rect(r.x0, r.y0 + 32., r.width(), r.height() - 32.), "打开快捷入口", Action::WidgetLaunch(id.into()), true);
             } else {
-                ui.label("右键编辑设置目标", x, r.y1 - 29., 10.5, muted, false, w);
+                ui.label("右键编辑设置目标", x, r.y1 - 32., 12., muted, false, w);
             }
         }
         Kind::Schedule => {
@@ -1448,7 +1566,7 @@ pub fn render_with_extras(
                 }
                 ui.icon(Icon::Focus, x + 5., y + 29., 20., accent);
                 ui.label(&value, x, y + 63., if small { 22. } else { 30. }, fg, true, w);
-                ui.label(&config.deadline, x, y + 106., 11., muted, false, w);
+                ui.label(&config.deadline, x, y + 106., 12., muted, false, w);
                 if large {
                     subtle_tile(ui, rect(x, r.y1 - 44., w, 28.), 14., accent, dark);
                     ui.label(
@@ -1495,13 +1613,13 @@ pub fn render_with_extras(
                     match b.kind.as_str() {
                         "divider" => fill_alpha_rounded(ui, rect(x, yy + 5. * scale, w, 1.), 0.5, glass_track_color(ui, accent, dark)),
                         "progress" => {
-                            ui.label(&b.label, x, yy, (11. * scale).max(9.) as f32, muted, false, w);
+                            ui.label(&b.label, x, yy, (12. * scale).max(12.) as f32, muted, false, w);
                             paint_apple_meter(ui, rect(x, yy + 24. * scale, w, 5.), b.value, mix(accent, 0xFFFFFF, 0.15), accent, dark);
                         }
                         _ => {
-                            ui.label(&b.text, x, yy, (if b.kind == "metric" { 26. * scale } else { 13. * scale }).max(9.) as f32, fg, b.kind == "metric", w);
+                            ui.label(&b.text, x, yy, (if b.kind == "metric" { 26. * scale } else { 13. * scale }).max(12.) as f32, fg, b.kind == "metric", w);
                             if b.kind == "metric" {
-                                ui.label(&b.label, x, yy + 34. * scale, (11. * scale).max(9.) as f32, muted, false, w);
+                                ui.label(&b.label, x, yy + 34. * scale, (12. * scale).max(12.) as f32, muted, false, w);
                             }
                         }
                     }
@@ -1515,17 +1633,17 @@ pub fn render_with_extras(
             let stats = &m.native_state["screenTime"];
             let value = stats["todayMs"].as_f64().map(usage_duration).unwrap_or("正在连接".into());
             ui.label(&value, x, y + 28., if small { 24. } else { 32. }, fg, true, w);
-            ui.label("今日活跃用机", x, y + 70., 11., muted, false, w);
+            ui.label("今日活跃用机", x, y + 70., 12., muted, false, w);
             let yesterday = stats["yesterdayMs"].as_f64().map(|v| format!("昨日 {}", usage_duration(v))).unwrap_or("昨日暂无记录".into());
             subtle_tile(ui, rect(x, y + 96., w, 26.), 13., accent, dark);
             draw::circle(ui.scene, x + 11., y + 109., 2.6, accent);
-            ui.label(&yesterday, x + 20., y + 101.5, 11., muted, false, w - 28.);
+            ui.label(&yesterday, x + 20., y + 100.5, 12., muted, false, w - 28.);
             if large {
                 let values = stats["week"].as_array();
                 let peak = values.map(|a| a.iter().filter_map(|v| v.as_f64()).fold(60000., f64::max)).unwrap_or(60000.);
                 bar_chart_bars(ui, x, r.y1 - 44., w, 108., values, peak, accent, dark);
-                draw::circle(ui.scene, x + 4., r.y1 - 21., 2.5, accent);
-                ui.label("近7天 · 仅统计点屿运行期间", x + 11., r.y1 - 27., 9.5, muted, false, w - 12.);
+                draw::circle(ui.scene, x + 4., r.y1 - 22., 2.5, accent);
+                ui.label("近7天 · 仅统计点屿运行期间", x + 11., r.y1 - 30., 12., muted, false, w - 12.);
             }
         }
         Kind::FocusStats => {
@@ -1535,7 +1653,7 @@ pub fn render_with_extras(
             let sub_y = y + 86.;
             subtle_tile(ui, rect(x, sub_y, w, 24.), 12., accent, dark);
             draw::circle(ui.scene, x + 11., sub_y + 12., 2.6, accent);
-            ui.label("今日专注 · 分钟", x + 20., sub_y + 4.5, 11., muted, false, w - 28.);
+            ui.label("今日专注 · 分钟", x + 20., sub_y + 4., 12., muted, false, w - 28.);
             if large {
                 let values = stats["week"].as_array();
                 let maximum = values.map(|a| a.iter().filter_map(|v| v.as_f64()).fold(1., f64::max)).unwrap_or(1.);
@@ -1543,36 +1661,113 @@ pub fn render_with_extras(
             }
         }
         Kind::PhotoFrame => {
-            let bottom_pad = 26.;
-            let frame_r = rect(x, y + 2., w, (r.height() - 34. - bottom_pad).max(64.));
-            if let Some(img) = extras.photo_image {
-                draw::image(ui.scene, img, frame_r, 14.);
+            // A4 拍立得相框：参考卡的白色相纸铺满整张卡片（圆角处透出壁纸），
+            // 不是壳层上再内嵌一层相纸；照片四周留白由相纸的 12 DIP 内边距形成。
+            // 参考 1×1：照片 152×123 DIP、左右各 12 DIP、底栏 41 DIP。
+            let (inset, pad, footer) = if small { (0., 12., 41.) } else { (12., 8., 40.) };
+            let paper_r = rect(
+                r.x0 + inset,
+                r.y0 + inset,
+                (r.width() - inset * 2.).max(24.),
+                (r.height() - inset * 2.).max(24.),
+            );
+            let paper_rad = if small { 24. } else { 22. };
+            if !small {
+                ui.scene.fill(
+                    Fill::NonZero,
+                    Affine::translate((0., 2.5)),
+                    draw::alpha(0x090D16, if dark { 0.30 } else { 0.16 }),
+                    None,
+                    &allegro_theme::squircle_path(paper_r, paper_rad),
+                );
+            }
+            let paper = Gradient::new_linear((paper_r.x0, paper_r.y0), (paper_r.x0, paper_r.y1)).with_stops([
+                (0.0, draw::color(0xFFFFFF)),
+                (1.0, draw::color(0xF7F7F4)),
+            ]);
+            ui.scene.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                &paper,
+                None,
+                &allegro_theme::squircle_path(paper_r, paper_rad),
+            );
+            // A full-bleed small polaroid has no inner paper outline; the visible
+            // rim in the old render was this stroke plus the acrylic inset band.
+            if !small {
                 ui.scene.stroke(
                     &Stroke::new(0.8),
                     Affine::IDENTITY,
-                    draw::alpha(if dark { 0xFFFFFF } else { 0x0F172A }, 0.14),
+                    draw::alpha(0x0F172A, 0.10),
                     None,
-                    &RoundedRect::from_rect(frame_r, 14.),
+                    &allegro_theme::squircle_path(paper_r, paper_rad),
                 );
-                ui.hit(frame_r, "切换下一张照片", Action::PhotoNext(id.into()), true);
-                let caption = if config.caption.is_empty() { "桌面相框 · 点击切换" } else { &config.caption };
-                let (cur, tot) = extras.photo_meta;
-                ui.label(caption, x + 2., frame_r.y1 + 7., 11., fg, true, (w - 42.).max(40.));
-                if tot > 0 {
-                    ui.label(&format!("{}/{}", cur + 1, tot), r.x1 - 52., frame_r.y1 + 7., 10.5, muted, true, 38.);
-                }
+            }
+            let photo_w = (paper_r.width() - pad * 2.).max(24.);
+            let photo_h = (paper_r.height() - pad - footer).max(24.).min(photo_w * 0.82).max(24.);
+            let photo_r = rect(paper_r.x0 + pad, paper_r.y0 + pad, photo_w, photo_h);
+            // The reference paper carries one continuous soft drop shadow. The small
+            // full-bleed card uses the renderer's real Gaussian rounded-rect
+            // primitive instead of stacked offset rims; the inset medium/large
+            // variants keep their prior shadow so unrelated sizes do not change.
+            if small {
+                ui.scene.draw_blurred_rounded_rect(
+                    Affine::IDENTITY,
+                    Rect::new(
+                        photo_r.x0 - 2.,
+                        photo_r.y0 + 4.,
+                        photo_r.x1 + 2.,
+                        photo_r.y1 + 7.0,
+                    ),
+                    draw::alpha(0x0F172A, 0.44),
+                    18.,
+                    7.0,
+                );
             } else {
-                subtle_tile(ui, frame_r, 15., accent, dark);
-                ui.icon(Icon::Sun, frame_r.center().x - 14., frame_r.center().y - 22., 28., accent);
+                for (grow, alpha) in [(10., 0.020), (8., 0.025), (6., 0.040), (4., 0.060), (2., 0.100)] {
+                    fill_alpha_rounded(
+                        ui,
+                        rect(
+                            photo_r.x0 - grow,
+                            photo_r.y0 - grow + 2.,
+                            photo_w + grow * 2.,
+                            photo_h + grow * 2.,
+                        ),
+                        8. + grow * 0.55,
+                        draw::alpha(0x0F172A, alpha),
+                    );
+                }
+            }
+            if let Some(img) = extras.photo_image {
+                draw::image(ui.scene, img, photo_r, 8.);
+                ui.hit(photo_r, "切换下一张照片", Action::PhotoNext(id.into()), true);
+            } else {
+                fill_alpha_rounded(ui, photo_r, 8., draw::alpha(0x0F172A, 0.055));
+                ui.icon(Icon::Sun, photo_r.center().x - 13., photo_r.center().y - 24., 26., 0xF59E0B);
                 ui.center(
                     if config.folder.is_empty() { "拖入照片或目录" } else { "目录中暂无图片" },
-                    rect(frame_r.x0 + 8., frame_r.center().y + 10., frame_r.width() - 16., 20.),
-                    11.5,
-                    fg,
+                    rect(photo_r.x0 + 6., photo_r.center().y + 8., photo_r.width() - 12., 20.),
+                    12.,
+                    0x6B7280,
                     true,
                 );
-                let cap = if config.caption.is_empty() { "拍立得相框 · PNG / JPG" } else { &config.caption };
-                ui.label(cap, x + 2., frame_r.y1 + 7., 10.5, muted, false, w - 4.);
+            }
+            let caption = if config.caption.trim().is_empty() {
+                "双击添加照片"
+            } else {
+                config.caption.trim()
+            };
+            let (cur, tot) = extras.photo_meta;
+            let cap_w = (paper_r.width() - if tot > 0 { 72. } else { 24. }).max(40.);
+            ui.center(
+                caption,
+                rect(paper_r.x0 + 12., paper_r.y1 - footer + if small { 5.5 } else { 6. }, cap_w, 22.),
+                if small { 12. } else { 13. },
+                0x4B5563,
+                true,
+            );
+            if tot > 0 {
+                ui.label(&format!("{}/{}", cur + 1, tot), paper_r.x1 - 46., paper_r.y1 - footer + 9., 12., 0x8A9099, false, 36.);
             }
         }
         Kind::Dropzone => {
@@ -1591,21 +1786,21 @@ pub fn render_with_extras(
                 if !small {
                     ui.center(
                         "点击条目快捷打开，无需堆满桌面",
-                        rect(zone_r.x0 + 8., zone_r.center().y + 24., zone_r.width() - 16., 18.),
-                        10.,
+                        rect(zone_r.x0 + 8., zone_r.center().y + 26., zone_r.width() - 16., 18.),
+                        12.,
                         muted,
                         false,
                     );
                 }
             } else {
                 let count = if !items.is_empty() { items.len() } else { config.items.len() };
-                ui.label(&format!("已暂存 {count} 项"), x, y + 26., 10.5, muted, false, (w - 56.).max(40.));
-                ui.button(rect(r.x1 - 64., y + 23., 48., 20.), "清空", None, Action::DropzoneClear(id.into()), true, true);
+                ui.label(&format!("已暂存 {count} 项"), x, y + 26., 12., muted, false, (w - 56.).max(40.));
+                ui.button(rect(r.x1 - 64., y + 23., 48., 22.), "清空", None, Action::DropzoneClear(id.into()), true, true);
                 let max_rows = if large { 6 } else { 2 };
                 let row_h = if large { 38. } else { 36. };
                 for idx in 0..count.min(max_rows) {
                     let ry = y + 48. + idx as f64 * (row_h + 6.);
-                    if ry + row_h > r.y1 - 8. {
+                    if ry + row_h > r.y1 - 16. {
                         break;
                     }
                     let row_r = rect(x, ry, w, row_h);
@@ -1615,192 +1810,168 @@ pub fn render_with_extras(
                     } else {
                         ("FILE", config.items[idx].as_str(), "已保存")
                     };
-                    draw::fill_rounded(ui.scene, rect(x + 8., ry + 8., 34., 20.), 6., mix(s.container, accent, 0.22));
-                    ui.center(tag, rect(x + 8., ry + 8., 34., 20.), 9., accent, true);
-                    ui.label(name, x + 48., ry + 9., 12., fg, true, (w - 110.).max(40.));
-                    ui.label(size_lbl, row_r.x1 - 56., ry + 10., 10., muted, false, 48.);
+                    draw::fill_rounded(ui.scene, rect(x + 8., ry + 8., 42., 20.), 6., mix(s.container, accent, 0.22));
+                    ui.center(tag, rect(x + 8., ry + 8., 42., 20.), 12., accent, true);
+                    ui.label(name, x + 56., ry + 9., 12., fg, true, (w - 122.).max(40.));
+                    ui.label(size_lbl, row_r.x1 - 62., ry + 9., 12., muted, false, 54.);
                     ui.hit(row_r, "打开暂存文件", Action::DropzoneOpen(id.into(), idx), true);
                 }
             }
         }
         Kind::SystemPro => {
-            // Deskset 四色圆环仪表盘（CPU / MEMORY / DISK / GPU）+ Smart Stack 微点阵与脉冲波形
+            // A4 性能探针 Pro：真实 CPU / GPU / 内存读数 + 实时网络速率 + 绿色面积波形。
             paint_micro_dot_grid(ui.scene, r, 24.0, dark);
-            let cpu = metrics.cpu_percent;
-            let gpu = extras.pro.and_then(|p| p.gpu_percent).or(metrics.gpu_percent);
+            let cpu = metrics
+                .cpu_percent
+                .or_else(|| extras.pro.and_then(|p| p.cpu_history.samples.back().copied()));
+            let gpu = extras
+                .pro
+                .and_then(|p| p.gpu_percent)
+                .or(metrics.gpu_percent);
             let mem = metrics.memory_percent;
             let rx = extras.pro.and_then(|p| p.net_rx_kbps).or(metrics.net_rx_kbps);
             let tx = extras.pro.and_then(|p| p.net_tx_kbps).or(metrics.net_tx_kbps);
+            let live = rx.is_some() || tx.is_some();
+            let green = 0x3DDC84_u32;
+            let blue = 0x4DA6FF_u32;
+            let purple = 0xB48CFF_u32;
+            let orange = 0xFFB340_u32;
 
-            let net_text = format!("↓ {}  ↑ {}", format_kbps(rx), format_kbps(tx));
-            ui.label(&net_text, x + 92., y + 1., 9.5, muted, false, (w - 92.).max(48.));
+            ui.label("性能探针 Pro", x, y, 13., fg, true, (w * 0.52).max(60.));
+            let all_empty = cpu.is_none() && gpu.is_none() && mem.is_none();
+            if all_empty {
+                // §5.4 性能探针空状态：右上 "● 读取中"，指标位绘制 1.6s 呼吸骨架条，底部说明删除
+                let rate_x = if small { x } else { r.x1 - 16. - 68. };
+                let rate_y = if small { y + 24. } else { y };
+                draw::circle(ui.scene, rate_x + 3., rate_y + 8.5, 3.0, muted);
+                ui.label("读取中", rate_x + 10., rate_y, 12., muted, false, 64.);
 
-            let gauges = [
-                ("CPU", cpu.unwrap_or(27.0), 0x0A84FF_u32, 0usize),
-                ("MEMORY", mem.unwrap_or(48.0), 0x30D158_u32, 1usize),
-                ("DISK", 55.0, 0xFF9F0A_u32, 2usize),
-                ("GPU", gpu.unwrap_or(23.0), 0xAF52DE_u32, 3usize),
-            ];
-
-            if small {
-                let gx_step = w / 2.;
-                let top_y = y + 26.;
-                let row_h = (r.y1 - 14. - top_y) / 2.;
-                let ring_r = (row_h * 0.25).clamp(11., 14.);
-                for (i, (lbl, val, tint, glyph)) in gauges.iter().enumerate() {
-                    let col = i % 2;
-                    let row = i / 2;
-                    let cell_x = x + col as f64 * gx_step;
-                    let cell_y = top_y + row as f64 * row_h;
-                    let rcx = cell_x + gx_step * 0.5;
-                    let rcy = cell_y + ring_r + 2.;
-                    ring_track(ui, (rcx, rcy), ring_r, 3.8, *tint, dark);
-                    draw::ring(ui.scene, (rcx, rcy), ring_r, (*val / 100.).clamp(0.04, 1.), *tint, 3.8);
-                    paint_pro_glyph(ui.scene, (rcx, rcy), *glyph, *tint);
-                    ui.center(&format!("{val:.0}%"), rect(cell_x, rcy + ring_r + 2., gx_step, 14.), 11.5, fg, true);
-                    ui.center(lbl, rect(cell_x, rcy + ring_r + 16., gx_step, 11.), 8., muted, false);
+                let phase = (state.time / 1.6) * std::f64::consts::TAU;
+                let pulse = (0.06 + 0.06 * (0.5 + 0.5 * phase.sin())).clamp(0.04, 0.14) as f32;
+                let sk_col = allegro_theme::rgba(if dark { 0xFFFFFF } else { 0x0F172A }, pulse);
+                let count = if small { 2 } else { 3 };
+                let top = if small { y + 50. } else { y + 40. };
+                let col_w = w / count as f64;
+                for i in 0..count {
+                    let cx = x + i as f64 * col_w;
+                    let bw = 64.0_f64.min(col_w - 8.);
+                    fill_alpha_rounded(ui, rect(cx, top, bw, 14.), 4., sk_col);
                 }
-            } else {
-                let col_w = w / 4.;
-                let ring_r = if large { 27. } else { 23. };
-                let rcy = y + 28. + ring_r;
-                for (i, (lbl, val, tint, glyph)) in gauges.iter().enumerate() {
-                    let cell_x = x + i as f64 * col_w;
-                    let rcx = cell_x + col_w * 0.5;
-                    ring_track(ui, (rcx, rcy), ring_r, 5.2, *tint, dark);
-                    draw::ring(ui.scene, (rcx, rcy), ring_r, (*val / 100.).clamp(0.04, 1.), *tint, 5.2);
-                    paint_pro_glyph(ui.scene, (rcx, rcy), *glyph, *tint);
-                    ui.center(&format!("{val:.0}%"), rect(cell_x, rcy + ring_r + 10., col_w, 20.), 16.5, fg, true);
-                    ui.center(lbl, rect(cell_x, rcy + ring_r + 32., col_w, 14.), 9., muted, false);
-                }
+                return;
+            }
+
+            let rate = format_kbps(rx);
+            let rate_x = if small { x } else { r.x1 - 16. - 96. };
+            let rate_y = if small { y + 24. } else { y };
+            draw::circle(
+                ui.scene,
+                rate_x + 2.5,
+                rate_y + 8.5,
+                3.0,
+                if live { green } else { muted },
+            );
+            ui.label(
+                &format!("实时 {rate}"),
+                rate_x + 10.,
+                rate_y,
+                12.,
+                if live { green } else { muted },
+                true,
+                118.,
+            );
+
+            let entries: Vec<(&str, f64, u32)> = [
+                cpu.map(|v| ("CPU", v, blue)),
+                gpu.map(|v| ("GPU", v, purple)),
+                mem.map(|v| ("内存", v, orange)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let count = entries.len().min(if small { 2 } else { 3 }).max(1);
+            let top = if small { y + 46. } else { y + 35.5 };
+            let col_w = w / count as f64;
+            for (i, (label, value, tint)) in entries.into_iter().take(count).enumerate() {
+                let cx = x + i as f64 * col_w;
+                ui.label(
+                    &format!("{label} {value:.0}%"),
+                    cx,
+                    top,
+                    if small { 12. } else if large { 17. } else { 15.5 },
+                    tint,
+                    true,
+                    col_w - 8.,
+                );
                 if large {
-                    let wave_top = rcy + ring_r + 58.;
-                    let wave_h = (r.y1 - 18. - wave_top).max(48.);
-                    let wave_r = rect(x, wave_top, w, wave_h);
-                    subtle_tile(ui, wave_r, 15., 0x0A84FF, dark);
-                    if let Some(pro) = extras.pro {
-                        paint_area_sparkline(ui.scene, wave_r, &pro.cpu_history.samples, 100., 0x0A84FF);
-                        paint_area_sparkline(ui.scene, wave_r, &pro.gpu_history.samples, 100., 0xAF52DE);
-                    } else if let Some(v) = cpu {
-                        paint_apple_meter(ui, rect(wave_r.x0 + 12., wave_r.center().y - 3., wave_r.width() - 24., 6.), v / 100., 0x60A5FA, 0x0A84FF, dark);
-                    }
+                    ui.label("实时采样", cx, top + 26., 12., muted, false, col_w - 8.);
                 }
+            }
+
+            let (wave_top, wave_bottom_pad) = if large {
+                (y + 115., 29.)
+            } else if small {
+                (y + 88., 14.)
+            } else {
+                // 参考 2×1：波形左/右各留 20 DIP，绿色曲线自 107 DIP 起。
+                (y + 82., 15.)
+            };
+            let (wave_x, wave_w) = if small { (x, w) } else { (r.x0 + 16., r.width() - 32.) };
+            let wave_r = rect(wave_x, wave_top, wave_w, (r.y1 - wave_bottom_pad - wave_top).max(24.));
+            if let Some(pro) = extras.pro.filter(|p| p.cpu_history.samples.len() >= 2) {
+                paint_area_sparkline(ui.scene, wave_r, &pro.cpu_history.samples, 100., green);
+            } else if cpu.is_some() {
+                let mid = wave_r.center().y;
+                fill_alpha_rounded(ui, rect(wave_r.x0, mid, wave_r.width(), 1.2), 0.6, draw::alpha(green, 0.22));
+                ui.label("等待波形采样", wave_r.x0 + 4., mid - 18., 12., muted, false, wave_r.width());
             }
         }
         Kind::AnalogClock => {
             use std::f64::consts::FRAC_PI_2;
             use vello::kurbo::{Cap, Circle, Line};
             let d = crate::desktop_cards::date();
-            let rad = if large {
-                ((w.min(r.height() - 28.)) * 0.45).clamp(52., 128.)
+            let face_r = if large {
+                ((w.min(r.height() - 44.)) * 0.37).clamp(78., 124.)
             } else if small {
-                ((r.height() - 20.) * 0.48).clamp(50., 76.)
+                ((r.height() - 24.) * 0.42).clamp(56., 66.)
             } else {
-                ((r.height() - 24.) * 0.46).clamp(50., 66.)
+                ((r.height() - 24.) * 0.46).clamp(56., 68.)
             };
-            let cx = if small || large { r.center().x } else { x + rad + 6. };
-            let cy = r.center().y;
+            let cx = if small || large { r.center().x } else { x + face_r + 4. };
+            let cy = if large { y + 14. + face_r } else { r.center().y };
 
-            // Deskset 精密机械微仪表盘表盘（哑光银白 / 深炭灰表盘 + 双层金属表圈）
+            // A4 极简模拟表盘：柔和投影 + 哑光黑/白表盘 + 单圈细边，无数字、无子盘。
             ui.scene.fill(
                 Fill::NonZero,
-                Affine::translate((0., 3.5)),
-                draw::alpha(0x090D16, if dark { 0.34 } else { 0.12 }),
+                Affine::translate((0., 3.0)),
+                draw::alpha(0x000000, if dark { 0.34 } else { 0.10 }),
                 None,
-                &Circle::new((cx, cy), rad),
+                &Circle::new((cx, cy), face_r),
             );
-            let dial_grad = Gradient::new_linear((cx, cy - rad), (cx, cy + rad)).with_stops(if dark {
-                [(0.0, draw::color(0x20242E)), (1.0, draw::color(0x14171F))]
-            } else {
-                [(0.0, draw::color(0xFFFFFF)), (1.0, draw::color(0xF1F4F9))]
-            });
-            ui.scene.fill(Fill::NonZero, Affine::IDENTITY, &dial_grad, None, &Circle::new((cx, cy), rad));
+            let dial = Gradient::new_linear((cx, cy - face_r), (cx, cy + face_r)).with_stops([
+                (0.0, draw::color(if dark { 0x2D2B2D } else { 0xFFFFFF })),
+                (1.0, draw::color(if dark { 0x272527 } else { 0xF1F3F7 })),
+            ]);
+            ui.scene.fill(Fill::NonZero, Affine::IDENTITY, &dial, None, &Circle::new((cx, cy), face_r));
             ui.scene.stroke(
-                &Stroke::new(1.4),
+                &Stroke::new(0.9),
                 Affine::IDENTITY,
-                draw::alpha(if dark { 0xFFFFFF } else { 0x0F172A }, if dark { 0.18 } else { 0.08 }),
+                draw::alpha(if dark { 0xFFFFFF } else { 0x0F172A }, if dark { 0.08 } else { 0.06 }),
                 None,
-                &Circle::new((cx, cy), rad),
-            );
-            ui.scene.stroke(
-                &Stroke::new(0.85),
-                Affine::IDENTITY,
-                draw::alpha(0xFFFFFF, if dark { 0.10 } else { 0.92 }),
-                None,
-                &Circle::new((cx, cy), rad - 1.4),
+                &Circle::new((cx, cy), face_r),
             );
 
-            // 60 刻度（12 点采用标志性双竖粗刻度）
-            for i in 0..60 {
-                let ang = (i as f64) * std::f64::consts::TAU / 60.0 - FRAC_PI_2;
-                let major = i % 5 == 0;
-                let r_outer = rad - 4.0;
-                let r_inner = rad - if major { 10.5 } else { 5.8 };
-                if i == 0 {
-                    for off in [-2.0, 2.0] {
-                        let tick = Line::new((cx + off, cy - r_outer), (cx + off, cy - r_inner - 1.5));
-                        ui.scene.stroke(
-                            &Stroke::new(2.0).with_caps(Cap::Round),
-                            Affine::IDENTITY,
-                            draw::alpha(if dark { 0xF5F7FA } else { 0x1D1D1F }, 0.90),
-                            None,
-                            &tick,
-                        );
-                    }
-                } else {
-                    let tick = Line::new(
-                        (cx + ang.cos() * r_inner, cy + ang.sin() * r_inner),
-                        (cx + ang.cos() * r_outer, cy + ang.sin() * r_outer),
-                    );
-                    ui.scene.stroke(
-                        &Stroke::new(if major { 2.0 } else { 0.85 }).with_caps(Cap::Round),
-                        Affine::IDENTITY,
-                        draw::alpha(if dark { 0xF5F7FA } else { 0x1D1D1F }, if major { 0.86 } else { 0.24 }),
-                        None,
-                        &tick,
-                    );
-                }
-            }
-
-            // 12 点下方 Deskset 胶囊日期窗 + 下沉式双微子盘
-            if rad >= 48. {
-                let win_w = (rad * 0.62).clamp(36., 56.);
-                let win_h = (rad * 0.22).clamp(13., 18.);
-                let win_r = rect(cx - win_w * 0.5, cy - rad * 0.44 - win_h * 0.5, win_w, win_h);
-                fill_alpha_rounded(
-                    ui,
-                    win_r,
-                    4.5,
-                    draw::color(if dark { 0x2C3344 } else { 0x1E293B }),
+            // 12 枚圆点刻度，整点略大，呈现 A4 参考中的宁静表盘。
+            for i in 0..12 {
+                let ang = (i as f64) * std::f64::consts::TAU / 12.0 - FRAC_PI_2;
+                let major = i % 3 == 0;
+                let dist = face_r - 13.0;
+                ui.scene.fill(
+                    Fill::NonZero,
+                    Affine::IDENTITY,
+                    draw::alpha(if dark { 0xF5F7FA } else { 0x1D1D1F }, if major { 0.92 } else { 0.55 }),
+                    None,
+                    &Circle::new((cx + ang.cos() * dist, cy + ang.sin() * dist), if major { 3.0 } else { 2.0 }),
                 );
-                let wk_short = match d.weekday() {
-                    0 => "一",
-                    1 => "二",
-                    2 => "三",
-                    3 => "四",
-                    4 => "五",
-                    5 => "六",
-                    _ => "日",
-                };
-                ui.center(&format!("周{wk_short} {}", d.day), win_r, (win_h * 0.66).clamp(8., 11.) as f32, 0xFFFFFF, true);
-
-                // 左右两个下沉式微子盘（左：温度绿弧，右：活跃度绿弧）
-                let sub_r = (rad * 0.23).clamp(11., 24.);
-                let sub_y = cy + rad * 0.16;
-                let sub_fill = draw::color(if dark { 0x12151C } else { 0x1F2430 });
-                let temp_val = m.native_state["widgetData"].as_object()
-                    .and_then(|o| o.values().find_map(|v| v["temperature"].as_f64()))
-                    .unwrap_or(22.0);
-                let sub_specs = [
-                    (cx - rad * 0.36, 0x30D158_u32, 0.72, format!("{temp_val:.0}°")),
-                    (cx + rad * 0.36, 0x30D158_u32, 0.76, "76%".into()),
-                ];
-                for (scx, col, frac, txt) in sub_specs {
-                    ui.scene.fill(Fill::NonZero, Affine::IDENTITY, sub_fill, None, &Circle::new((scx, sub_y), sub_r));
-                    ring_track(ui, (scx, sub_y), sub_r - 2.2, 2.2, col, true);
-                    draw::ring(ui.scene, (scx, sub_y), sub_r - 2.2, frac, col, 2.2);
-                    ui.center(&txt, rect(scx - sub_r, sub_y - 6., sub_r * 2., 12.), (sub_r * 0.56).clamp(7.5, 11.) as f32, 0xF8FAFC, true);
-                }
             }
 
             let sec = d.second as f64;
@@ -1809,124 +1980,142 @@ pub fn render_with_extras(
             let hand_hr = hr * std::f64::consts::TAU / 12.0 - FRAC_PI_2;
             let hand_min = min * std::f64::consts::TAU / 60.0 - FRAC_PI_2;
             let hand_sec = sec * std::f64::consts::TAU / 60.0 - FRAC_PI_2;
-
             let hand_col = if dark { 0xF5F7FA } else { 0x1D1D1F };
             let round_stroke = |w: f64| Stroke::new(w).with_caps(Cap::Round);
             ui.scene.stroke(
-                &round_stroke(3.6),
-                Affine::translate((0., 1.2)),
-                draw::alpha(0x000000, 0.14),
-                None,
-                &Line::new((cx, cy), (cx + hand_hr.cos() * rad * 0.50, cy + hand_hr.sin() * rad * 0.50)),
-            );
-            ui.scene.stroke(
-                &round_stroke(3.6),
+                &round_stroke(4.4),
                 Affine::IDENTITY,
                 draw::color(hand_col),
                 None,
-                &Line::new((cx, cy), (cx + hand_hr.cos() * rad * 0.50, cy + hand_hr.sin() * rad * 0.50)),
+                &Line::new((cx, cy), (cx + hand_hr.cos() * face_r * 0.48, cy + hand_hr.sin() * face_r * 0.48)),
             );
             ui.scene.stroke(
-                &round_stroke(2.4),
-                Affine::translate((0., 1.2)),
-                draw::alpha(0x000000, 0.12),
-                None,
-                &Line::new((cx, cy), (cx + hand_min.cos() * rad * 0.76, cy + hand_min.sin() * rad * 0.76)),
-            );
-            ui.scene.stroke(
-                &round_stroke(2.4),
+                &round_stroke(3.1),
                 Affine::IDENTITY,
                 draw::color(hand_col),
                 None,
-                &Line::new((cx, cy), (cx + hand_min.cos() * rad * 0.76, cy + hand_min.sin() * rad * 0.76)),
+                &Line::new((cx, cy), (cx + hand_min.cos() * face_r * 0.72, cy + hand_min.sin() * face_r * 0.72)),
             );
             ui.scene.stroke(
-                &round_stroke(1.4),
+                &round_stroke(1.5),
                 Affine::IDENTITY,
                 draw::color(0xFF9F0A),
                 None,
                 &Line::new(
-                    (cx - hand_sec.cos() * rad * 0.20, cy - hand_sec.sin() * rad * 0.20),
-                    (cx + hand_sec.cos() * rad * 0.86, cy + hand_sec.sin() * rad * 0.86),
+                    (cx - hand_sec.cos() * face_r * 0.14, cy - hand_sec.sin() * face_r * 0.14),
+                    (cx + hand_sec.cos() * face_r * 0.74, cy + hand_sec.sin() * face_r * 0.74),
                 ),
             );
-            draw::circle(ui.scene, cx, cy, 3.8, 0xFF9F0A);
-            draw::circle(ui.scene, cx, cy, 1.4, if dark { 0x1E222D } else { 0xFFFFFF });
+            draw::circle(ui.scene, cx, cy, 3.4, 0xFF9F0A);
+            draw::circle(ui.scene, cx, cy, 1.2, if dark { 0x14161B } else { 0xFFFFFF });
 
             if !small && !large {
-                let rx = cx + rad + 22.;
+                let rx = cx + face_r + 22.;
                 let rw = (r.x1 - 16. - rx).max(60.);
                 ui.label(d.weekday_label(), rx, y + 18., 14., 0xFF9F0A, true, rw);
                 ui.label(&format!("{}月{}日", d.month, d.day), rx, y + 44., 26., fg, true, rw);
                 ui.label(&format!("{:02}:{:02}:{:02}", d.hour, d.minute, d.second), rx, y + 86., 14., muted, true, rw);
+            } else if large {
+                ui.center(&d.weekday_label(), rect(x, cy + face_r + 18., w, 18.), 12., 0xFF9F0A, true);
+                ui.center(
+                    &format!("{}月{}日 · {:02}:{:02}", d.month, d.day, d.hour, d.minute),
+                    rect(x, cy + face_r + 38., w, 24.),
+                    16.,
+                    fg,
+                    true,
+                );
             }
         }
         Kind::ActivityRings => {
-            // Smart Stack 透明烟熏玻璃霓虹三环（保留外层透明亚克力通透，叠加微点阵与霓虹三环发光）
-            let dark_shape = allegro_theme::squircle_path(r, 24.0);
-            let obsidian_veil = Gradient::new_linear((r.x0, r.y0), (r.x1, r.y1)).with_stops([
-                (0.0, allegro_theme::rgba(0x141824, if dark { 0.44 } else { 0.56 })),
-                (1.0, allegro_theme::rgba(0x0B0E17, if dark { 0.56 } else { 0.66 })),
-            ]);
-            ui.scene.fill(Fill::NonZero, Affine::IDENTITY, &obsidian_veil, None, &dark_shape);
-            paint_micro_dot_grid(ui.scene, r, 24.0, true);
-            let inner_glow = Gradient::new_radial(
-                (r.center().x, r.center().y),
-                r.width().max(r.height()) as f32 * 0.65,
-            )
-            .with_stops([
-                (0.0, allegro_theme::rgba(0xFA114F, 0.14)),
-                (0.55, allegro_theme::rgba(0x00F0FF, 0.06)),
-                (1.0, allegro_theme::rgba(0xFFFFFF, 0.0)),
-            ]);
-            ui.scene.fill(Fill::NonZero, Affine::IDENTITY, &inner_glow, None, &dark_shape);
-
-            let today_focus = m.native_state["widgetData"]["focusStats"]["todayMs"].as_f64().unwrap_or(0.) / 60000.;
-            let p_focus = if m.timers.items.is_empty() && today_focus == 0. {
-                0.76
-            } else {
-                (today_focus / 60.0).clamp(0.08, 1.0)
-            };
+            // A4 效率三环：真实专注分钟 / 待办完成度 / 屏幕活跃时长，三环共心、连续单段弧线。
+            let today_focus = m.native_state["widgetData"]["focusStats"]["todayMs"]
+                .as_f64()
+                .map(|ms| (ms / 60_000.).max(0.))
+                .filter(|v| *v > 0.);
             let tot_todo = m.todos.items.len();
-            let done_todo = m.todos.items.iter().filter(|t| t.done(&dotisle_domain::todos::Now::local())).count();
-            let p_todo = if tot_todo == 0 { 0.64 } else { (done_todo as f64 / tot_todo as f64).clamp(0.08, 1.0) };
-            let screen_ms = m.native_state["screenTime"]["todayMs"].as_f64().unwrap_or(0.);
-            let p_active = if screen_ms == 0. { 0.86 } else { (screen_ms / (4. * 3_600_000.)).clamp(0.08, 1.0) };
+            let done_todo = m
+                .todos
+                .items
+                .iter()
+                .filter(|t| t.done(&dotisle_domain::todos::Now::local()))
+                .count();
+            let screen_ms = m.native_state["screenTime"]["todayMs"]
+                .as_f64()
+                .filter(|v| *v > 0.);
+            let p_focus = today_focus.map(|v| (v / 60.).clamp(0., 1.)).unwrap_or(0.);
+            let p_todo = if tot_todo > 0 {
+                (done_todo as f64 / tot_todo as f64).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let p_active = screen_ms
+                .map(|ms| (ms / (4. * 3_600_000.)).clamp(0., 1.))
+                .unwrap_or(0.);
 
-            let outer_r = if large { 74. } else if small { 61. } else { 46. };
-            let thick = if large { 13. } else if small { 11.5 } else { 9. };
-            let gap = thick + 3.2;
-            let cx = if small || large { r.center().x } else { x + outer_r + 12. };
-            let cy = if large { y + 106. } else if small { r.center().y } else { y + 28. + outer_r };
+            let outer_r = if large { 82. } else if small { 43. } else { 44. };
+            let thick = if large { 14. } else if small { 12.5 } else { 10. };
+            // 参考小卡的圆环几乎相切：环心间距≈环宽，仅留发丝级暗缝。
+            let gap = if small { thick - 0.2 } else { thick + 3. };
+            let cx = if small || large { r.center().x } else { x + outer_r + 10. };
+            let cy = if large {
+                y + 96.
+            } else if small {
+                y + 57.
+            } else {
+                r.center().y - 4.
+            };
 
             let rings = [
-                (outer_r, p_focus, 0xFA114F_u32, "专注", format!("{today_focus:.0}/60m")),
-                (outer_r - gap, p_todo, 0xA6FF00_u32, "待办", if tot_todo == 0 { "3/5".into() } else { format!("{done_todo}/{tot_todo}") }),
-                (outer_r - gap * 2., p_active, 0x00F0FF_u32, "活跃", if screen_ms == 0. { "3.4h".into() } else { usage_duration(screen_ms) }),
+                (outer_r, p_focus, 0xFA114F_u32, "专注", today_focus.map(|v| format!("{v:.0}m")).unwrap_or("—".into())),
+                (outer_r - gap, p_todo, 0x30D158_u32, "待办", if tot_todo == 0 { "—".into() } else { format!("{done_todo}/{tot_todo}") }),
+                (outer_r - gap * 2., p_active, 0x0A84FF_u32, "活跃", screen_ms.map(usage_duration).unwrap_or("—".into())),
             ];
             for (rad_i, prog, col, _, _) in &rings {
-                ring_track(ui, (cx, cy), *rad_i, thick, *col, true);
-                draw::ring(ui.scene, (cx, cy), *rad_i, *prog, *col, thick);
+                ring_track(ui, (cx, cy), *rad_i, thick, *col, dark);
+                if *prog > 0. {
+                    draw::ring(ui.scene, (cx, cy), *rad_i, *prog, *col, thick);
+                }
             }
 
-            if !small {
-                draw::circle(ui.scene, x + 3.5, y + 8.5, 2.5, 0xFA114F);
-                ui.label(title, x + 11.5, y, 11.5, 0xA8B0C2, true, (w - 16.).max(40.));
-                let lx = if large { x } else { cx + outer_r + 22. };
+            if small {
+                let focus_txt = today_focus.map(|v| format!("专注 {v:.0}m")).unwrap_or_else(|| "专注 —".into());
+                let todo_txt = if tot_todo == 0 {
+                    "待办 —".into()
+                } else {
+                    format!("待办 {done_todo}/{tot_todo}")
+                };
+                ui.center(
+                    &format!("{focus_txt} · {todo_txt}"),
+                    rect(x, r.y1 - 38., w, 18.),
+                    12.,
+                    fg,
+                    true,
+                );
+            } else {
+                let lx = if large { x } else { cx + outer_r + 20. };
                 let lw = if large { w } else { (r.x1 - 16. - lx).max(64.) };
-                let base_y = if large { cy + outer_r + 24. } else { y + 32. };
+                let base_y = if large { cy + outer_r + 22. } else { y + 26. };
                 for (i, (_, prog, col, name, detail)) in rings.iter().enumerate() {
-                    let ry = base_y + i as f64 * 32.;
+                    let ry = base_y + i as f64 * if large { 34. } else { 36. };
                     draw::circle(ui.scene, lx + 5., ry + 9., 4.0, *col);
-                    ui.label(name, lx + 15., ry + 1., 11., 0x9CA3AF, true, 46.);
-                    ui.label(detail, lx + 54., ry + 1., 11.5, 0xF5F7FA, true, (lw - 84.).max(32.));
-                    ui.label(&format!("{:.0}%", prog * 100.), lx + lw - 34., ry + 1., 11., *col, true, 34.);
+                    ui.label(name, lx + 14., ry, 12., muted, true, 40.);
+                    ui.label(detail, lx + 54., ry, 12., fg, true, (lw - 94.).max(32.));
+                    ui.label(
+                        &if *prog > 0. { format!("{:.0}%", prog * 100.) } else { "—".into() },
+                        lx + lw - 40.,
+                        ry,
+                        12.,
+                        *col,
+                        true,
+                        40.,
+                    );
                 }
             }
         }
         Kind::QuickDock => {
+            let focus_tint = dotisle_render::tokens::ThemeTokens::for_theme(dark).sem_focus & 0x00FF_FFFF;
             let tiles = [
-                ("快速专注", Icon::Focus, 0xFF7B61_u32, Action::QuickFocus),
+                ("快速专注", Icon::Focus, focus_tint, Action::QuickFocus),
                 (if m.playing() { "暂停音乐" } else { "播放音乐" }, if m.playing() { Icon::Pause } else { Icon::Play }, 0x0A84FF_u32, Action::Media("playPause")),
                 ("下一曲", Icon::Next, 0x5E5CE6_u32, Action::Media("next")),
                 ("待办清单", Icon::Check, 0x30D158_u32, Action::Navigate(Page::Todos)),
@@ -1999,20 +2188,69 @@ pub fn render_with_extras(
                 if small { 13.5 } else { 15.5 },
                 fg,
             );
-            ui.label(author, x + 12., r.y1 - 28., 10.5, muted, true, w - 16.);
+            ui.label(author, x + 12., r.y1 - 30., 12., muted, true, w - 16.);
             ui.hit(box_r, "切换日签语录", Action::QuoteNext(id.into()), true);
         }
         Kind::AppFolder => {
             let entries = app_folder_entries(&config);
-            let is_nine = config.caption.trim() == "9";
+            // A4 拍立得式小文件夹默认 3×3 九宫格；中/大尺寸仍沿用 4/9 宫格切换习惯。
+            let is_nine = if small {
+                config.caption.trim() != "4"
+            } else {
+                config.caption.trim() == "9"
+            };
             if is_nine {
                 if small {
-                    // iOS 3×3 九宫格文件夹（无顶栏铺满）
-                    let pad = 15.;
-                    let gap = 9.;
-                    let icon_s = ((r.width() - pad * 2. - gap * 2.) / 3.).clamp(30., 46.);
+                    // A4 文件夹：Lumen/Acrylic 下叠加局部柔光玻璃层，保留壁纸透出感，
+                    // 避免深色壁纸区域把文件夹压成不透明黑板；SolidDark 的选择仍保持深色。
+                    if matches!(
+                        extras.appearance.material,
+                        allegro_theme::WidgetMaterial::Lumen | allegro_theme::WidgetMaterial::Acrylic
+                    ) {
+                        let shape = allegro_theme::squircle_path(r, 24.0);
+                        // 重新铺一层壁纸纹理，抵消 Lumen/Acrylic 底壳的强染色，让文件夹读作通透玻璃。
+                        if let Some(bg) = extras.wallpaper_crop {
+                            ui.scene.push_layer(
+                                vello::peniko::BlendMode::default(),
+                                0.78,
+                                Affine::IDENTITY,
+                                &shape,
+                            );
+                            let sx = r.width() / (bg.width as f64).max(1.);
+                            let sy = r.height() / (bg.height as f64).max(1.);
+                            ui.scene.draw_image(
+                                &vello::peniko::ImageBrush::from(bg.clone()),
+                                Affine::translate((r.x0, r.y0)) * Affine::scale_non_uniform(sx, sy),
+                            );
+                            ui.scene.pop_layer();
+                        }
+                        let (top_a, bot_a) = if extras.wallpaper_crop.is_some() {
+                            (0.10, 0.06)
+                        } else {
+                            (0.50, 0.38)
+                        };
+                        let wash = Gradient::new_linear((r.x0, r.y0), (r.x0, r.y1)).with_stops([
+                            (0.0, draw::alpha(0xFFFFFF, top_a)),
+                            (1.0, draw::alpha(0xF4F6FA, bot_a)),
+                        ]);
+                        ui.scene.fill(Fill::NonZero, Affine::IDENTITY, &wash, None, &shape);
+                        ui.scene.stroke(
+                            &Stroke::new(1.0),
+                            Affine::IDENTITY,
+                            draw::alpha(0xFFFFFF, 0.58),
+                            None,
+                            &allegro_theme::squircle_path(
+                                rect(r.x0 + 1., r.y0 + 1., r.width() - 2., r.height() - 2.),
+                                23.0,
+                            ),
+                        );
+                    }
+                    // A4 3×3 九宫格文件夹：36 DIP 图标、8 DIP 间距、26 DIP 四周留白。
+                    let pad = 26.;
+                    let gap = 8.;
+                    let icon_s = ((r.width() - pad * 2. - gap * 2.) / 3.).clamp(30., 40.);
                     let ox = r.x0 + (r.width() - (icon_s * 3. + gap * 2.)) / 2.;
-                    let oy = r.y0 + (r.height() - (icon_s * 3. + gap * 2.)) / 2.;
+                    let oy = r.y0 + (r.height() - (icon_s * 3. + gap * 2.)) / 2. - if small { 3. } else { 0. };
                     for (idx, ent) in entries.iter().take(9).enumerate() {
                         let col = idx % 3;
                         let row = idx / 3;
@@ -2023,10 +2261,10 @@ pub fn render_with_extras(
                     }
                 } else if large {
                     // 3×3 大号带清晰应用名与右上切换胶囊
-                    ui.label(if config.title.is_empty() { "应用文件夹" } else { &config.title }, x, y + 2., 14., fg, true, w - 92.);
-                    let sw_r = rect(r.x1 - 86., y, 70., 22.);
-                    subtle_tile(ui, sw_r, 11., accent, dark);
-                    ui.center("9格 ⇄ 4格", sw_r, 10., accent, true);
+                    ui.label(if config.title.is_empty() { "应用文件夹" } else { &config.title }, x, y, 14., fg, true, w - 92.);
+                    let sw_r = rect(r.x1 - 92., y, 76., 24.);
+                    subtle_tile(ui, sw_r, 12., accent, dark);
+                    ui.center("9格 ⇄ 4格", sw_r, 12., accent, true);
                     ui.hit(sw_r, "切换为 4 宫格", Action::AppFolderToggleGrid(id.into()), true);
 
                     let top = y + 32.;
@@ -2044,7 +2282,7 @@ pub fn render_with_extras(
                         let ir = rect(ix, cell_y, icon_s, icon_s);
                         let hovered = ir.contains(ui.pointer);
                         paint_app_squircle(ui, ir, 15., ent, hovered);
-                        ui.center(&ent.name, rect(cell_x, cell_y + icon_s + 4., cw, 16.), 10.5, fg, true);
+                        ui.center(&ent.name, rect(cell_x, cell_y + icon_s + 4., cw, 16.), 12., fg, true);
                         ui.hit(rect(cell_x, cell_y, cw, rh), &format!("打开 {}", ent.name), Action::AppFolderLaunch(id.into(), idx), true);
                     }
                 } else {
@@ -2068,7 +2306,7 @@ pub fn render_with_extras(
                         } else {
                             subtle_tile(ui, ir, 13., accent, dark);
                             ui.center("2×2", rect(ir.x0, ir.y0 + 10., ir.width(), 18.), 12., accent, true);
-                            ui.center("切回4格", rect(ir.x0, ir.y0 + 30., ir.width(), 14.), 8.5, muted, false);
+                            ui.center("4格", rect(ir.x0, ir.y0 + 30., ir.width(), 16.), 12., muted, false);
                             ui.hit(ir, "切换为 4 宫格", Action::AppFolderToggleGrid(id.into()), true);
                         }
                     }
@@ -2090,10 +2328,10 @@ pub fn render_with_extras(
                 }
             } else if large {
                 // Large 2×2 豪华四格应用卡
-                ui.label(if config.title.is_empty() { "应用文件夹" } else { &config.title }, x, y + 2., 14., fg, true, w - 92.);
-                let sw_r = rect(r.x1 - 86., y, 70., 22.);
-                subtle_tile(ui, sw_r, 11., accent, dark);
-                ui.center("4格 ⇄ 9格", sw_r, 10., accent, true);
+                ui.label(if config.title.is_empty() { "应用文件夹" } else { &config.title }, x, y, 14., fg, true, w - 92.);
+                let sw_r = rect(r.x1 - 92., y, 76., 24.);
+                subtle_tile(ui, sw_r, 12., accent, dark);
+                ui.center("4格 ⇄ 9格", sw_r, 12., accent, true);
                 ui.hit(sw_r, "切换为 9 宫格", Action::AppFolderToggleGrid(id.into()), true);
 
                 let top = y + 34.;
@@ -2124,15 +2362,56 @@ pub fn render_with_extras(
                     let ir = rect(ix, top + 4., icon_s, icon_s);
                     let hovered = ir.contains(ui.pointer);
                     paint_app_squircle(ui, ir, 15., ent, hovered);
-                    ui.center(&ent.name, rect(cx, ir.y1 + 8., cw, 16.), 11., fg, true);
+                    ui.center(&ent.name, rect(cx, ir.y1 + 8., cw, 16.), 12., fg, true);
                     ui.hit(rect(cx, top, cw, icon_s + 28.), &format!("打开 {}", ent.name), Action::AppFolderLaunch(id.into(), idx), true);
                 }
-                let foot_r = rect(r.x1 - 92., r.y1 - 32., 76., 18.);
-                subtle_tile(ui, foot_r, 9., accent, dark);
-                ui.center("切换 9 宫格", foot_r, 9.5, accent, true);
+                let foot_r = rect(r.x1 - 92., r.y1 - 36., 76., 22.);
+                subtle_tile(ui, foot_r, 11., accent, dark);
+                ui.center("9 宫格", foot_r, 12., accent, true);
                 ui.hit(foot_r, "切换为 9 宫格", Action::AppFolderToggleGrid(id.into()), true);
             }
         }
+    }
+
+    // Smart Stack chrome stays above the widget body: Weather/Gallery cards paint their own
+    // full-bleed surfaces, so the capsule and page dots must be applied after the body pass.
+    if let Some((active, total)) = extras.stack_info.filter(|(_, tot)| *tot >= 2) {
+        // The reference todo sheet places its page dots 6.5 DIP left of the
+        // generic stack capsule. The shared paint's 10.75 DIP pitch then puts
+        // the active first dot on the measured reference baseline.
+        let dot_rect = if kind == Kind::Todos {
+            allegro::snap::Rect2D::new(
+                r.x0,
+                r.y0,
+                (r.width() - 6.5).max(24.),
+                r.height(),
+            )
+        } else {
+            allegro::snap::Rect2D::new(r.x0, r.y0, r.width(), r.height())
+        };
+        paint_stack_dots(ui.scene, dot_rect, active, total, blue);
+        let pill_w = if w >= 280. { 134. } else { 58. };
+        let px = r.x1 - 33. - pill_w;
+        let py = y;
+        if kind == Kind::Weather {
+            fill_alpha_rounded(
+                ui,
+                rect(px, py, pill_w, 22.),
+                11.,
+                draw::alpha(0x0F172A, if dark { 0.44 } else { 0.58 }),
+            );
+        } else {
+            subtle_tile(ui, rect(px, py, pill_w, 22.), 11., blue, dark);
+        }
+        ui.center(
+            if pill_w > 80. { "智能叠放 · 滚轮切换" } else { "叠放" },
+            rect(px, py, pill_w, 22.),
+            12.,
+            if kind == Kind::Weather { 0xFFFFFF } else { blue },
+            true,
+        );
+        ui.hit(rect(px, py, pill_w / 2., 22.), "叠放上一页", Action::StackPrev(id.into()), true);
+        ui.hit(rect(px + pill_w / 2., py, pill_w / 2., 22.), "叠放下一页", Action::StackNext(id.into()), true);
     }
 
     if extras.use_allegro_shell {
@@ -2185,31 +2464,77 @@ fn paint_area_sparkline(
     let inner_w = (r.width() - pad * 2.).max(8.);
     let inner_h = (r.height() - 12.).max(8.);
     let base_y = r.y1 - 6.;
-    let max_val = peak.max(1.);
+    // 百分比波形按当前真实采样区间自适应缩放，避免 20–40% 的 CPU 曲线被 100% 轴压成直线。
+    let finite = || samples.iter().copied().filter(|v| v.is_finite());
+    let data_max = finite().fold(0., f64::max);
+    let data_min = finite().fold(f64::INFINITY, f64::min).max(0.);
+    let data_min = if data_min.is_finite() { data_min } else { 0. };
+    let span = (data_max - data_min).max(1.);
+    let lo = (data_min - span * 0.35).max(0.);
+    let hi = (data_max + span * 0.15).min(peak.max(8.).max(data_max));
+    let max_val = (hi - lo).max(1.);
     let n = (samples.len() - 1) as f64;
+    let pts: Vec<(f64, f64)> = samples
+        .iter()
+        .enumerate()
+        .map(|(i, val)| {
+            let px = r.x0 + pad + (i as f64 / n) * inner_w;
+            let py = base_y - ((val - lo) / max_val).clamp(0., 1.) * inner_h;
+            (px, py)
+        })
+        .collect();
     let mut line_path = BezPath::new();
     let mut area_path = BezPath::new();
-    for (i, val) in samples.iter().enumerate() {
-        let px = r.x0 + pad + (i as f64 / n) * inner_w;
-        let py = base_y - (val / max_val).clamp(0., 1.) * inner_h;
-        if i == 0 {
-            line_path.move_to((px, py));
-            area_path.move_to((px, base_y));
-            area_path.line_to((px, py));
-        } else {
-            line_path.line_to((px, py));
-            area_path.line_to((px, py));
-        }
+    let first = pts[0];
+    line_path.move_to(first);
+    area_path.move_to((first.0, base_y));
+    area_path.line_to(first);
+    // Catmull-Rom 三次样条：参考图中的性能波形是平滑曲线，而非折线。
+    for i in 0..pts.len() - 1 {
+        let p0 = if i == 0 { pts[0] } else { pts[i - 1] };
+        let p1 = pts[i];
+        let p2 = pts[i + 1];
+        let p3 = if i + 2 < pts.len() { pts[i + 2] } else { p2 };
+        let c1 = (
+            p1.0 + (p2.0 - p0.0) / 6.,
+            (p1.1 + (p2.1 - p0.1) / 6.).clamp(r.y0 + 2., base_y),
+        );
+        let c2 = (
+            p2.0 - (p3.0 - p1.0) / 6.,
+            (p2.1 - (p3.1 - p1.1) / 6.).clamp(r.y0 + 2., base_y),
+        );
+        line_path.curve_to(c1, c2, p2);
+        area_path.curve_to(c1, c2, p2);
     }
-    area_path.line_to((r.x0 + pad + inner_w, base_y));
+    let last = pts[pts.len() - 1];
+    area_path.line_to((last.0, base_y));
     area_path.close_path();
 
     let area_grad = Gradient::new_linear((r.x0, r.y0 + 4.), (r.x0, base_y)).with_stops([
-        (0.0, draw::alpha(color, 0.28)),
-        (1.0, draw::alpha(color, 0.02)),
+        (0.0, draw::alpha(color, 0.42)),
+        (1.0, draw::alpha(color, 0.03)),
     ]);
     scene.fill(Fill::NonZero, Affine::IDENTITY, &area_grad, None, &area_path);
     scene.stroke(&Stroke::new(1.8), Affine::IDENTITY, draw::alpha(color, 0.92), None, &line_path);
+}
+
+/// 将 WMO 天气代码转为简洁中文实况（仅用于真实数据，缺码时不编造）。
+fn weather_condition(code: u32) -> String {
+    match code {
+        0 => "晴",
+        1 => "大部晴朗",
+        2 => "晴间多云",
+        3 => "阴",
+        45 | 48 => "有雾",
+        51..=57 => "毛毛雨",
+        61..=67 => "有雨",
+        71..=77 => "有雪",
+        80..=82 => "阵雨",
+        85 | 86 => "阵雪",
+        95..=99 => "雷雨",
+        _ => "天气更新中",
+    }
+    .to_string()
 }
 
 /// Deskset 天气温度平滑折线与柔和渐变面积图。
@@ -2528,7 +2853,7 @@ fn todo_editor(
         );
     }
     if let Some(error) = &editor.error {
-        ui.label(error, x + 12., r.y1 - 66., 10., 0xD93025, false, w - 24.);
+        ui.label(error, x + 12., r.y1 - 66., 12., 0xD93025, false, w - 24.);
     }
     let bw = (fw - 8.) / 2.;
     ui.button(
@@ -2690,7 +3015,7 @@ fn week(ui: &mut Ui, x: f64, y: f64, w: f64, date: dotisle_domain::desktop_widge
         } else {
             fg
         };
-        ui.center(["一", "二", "三", "四", "五", "六", "日"][i], rect(xx, y + 7., cw, 18.), 10., wd_col, today);
+        ui.center(["一", "二", "三", "四", "五", "六", "日"][i], rect(xx, y + 7., cw, 18.), 12., wd_col, today);
         ui.center(&day.to_string(), rect(xx, y + 32., cw, 26.), 17., if today { 0xFFFFFF } else { fg }, true);
     }
 }

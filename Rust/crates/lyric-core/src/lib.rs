@@ -9,6 +9,7 @@ pub mod cache;
 
 pub mod hotkey;
 pub mod music_layout;
+pub mod dock_layout;
 pub mod custom_layout;
 pub mod motion_curve;
 pub mod shared_motion;

@@ -13,11 +13,11 @@ pub struct QuotaAlert {
 #[derive(Clone,Debug)]
 pub struct Alert{
     pub key:String,pub icon:String,pub title:String,pub detail:String,pub trailing:String,
-    pub image:Option<vello::peniko::ImageData>,pub code:Option<String>,pub quota:Option<QuotaAlert>,pub balance:Option<crate::ai_quota::RelayBalance>,pub hydration:Option<crate::reminder_plugins::Hydration>,pub expires:Instant,pub hold:f64,pub width:f64,pub height:f64,
+    pub image:Option<vello::peniko::ImageData>,pub code:Option<String>,pub quota:Option<QuotaAlert>,pub balance:Option<crate::ai_quota::RelayBalance>,pub hydration:Option<crate::reminder_plugins::Hydration>,pub low:bool,pub expires:Instant,pub hold:f64,pub width:f64,pub height:f64,
 }
 impl Alert{
     pub fn new(key:String,icon:&str,title:String,detail:String)->Self{
-        Self{key,icon:icon.into(),title,detail,trailing:String::new(),image:None,code:None,quota:None,balance:None,hydration:None,
+        Self{key,icon:icon.into(),title,detail,trailing:String::new(),image:None,code:None,quota:None,balance:None,hydration:None,low:false,
             expires:Instant::now()+Duration::from_secs(90),hold:5.,width:400.,height:48.}
     }
     pub fn island_only(&self) -> bool {
@@ -29,17 +29,17 @@ impl Alert{
             remaining,
             low: std::array::from_fn(|i| remaining[i].is_some_and(|n| n < f64::from(thresholds[i]))),
         });
-        alert.width = 356.;
-        alert.height = 122.;
+        alert.width = dotisle_render::tokens::A2_WIDTH;
+        alert.height = dotisle_render::tokens::A2_HEIGHT_EXPANDED;
         alert.hold = 9.;
         alert.expires = Instant::now() + Duration::from_secs(15);
         alert
     }
     pub fn relay_balance(id: &str, name: &str, balance: crate::ai_quota::RelayBalance) -> Self {
-        let mut alert = Self::new(format!("quota:balance:{id}:{}", balance.currency.code()), "QuotaReminder", format!("{name} · 余额偏低"), String::new());
+        let mut alert = Self::new(format!("quota:balance:{id}:{}", balance.currency.code()), "QuotaReminder", format!("{name} 余额偏低"), String::new());
         alert.balance = Some(balance);
-        alert.width = 356.;
-        alert.height = 112.;
+        alert.width = dotisle_render::tokens::A2_WIDTH;
+        alert.height = dotisle_render::tokens::A2_HEIGHT_EXPANDED;
         alert.hold = 9.;
         alert.expires = Instant::now() + Duration::from_secs(15);
         alert
@@ -47,16 +47,19 @@ impl Alert{
     pub fn wellness(kind: crate::reminder_plugins::Kind) -> Self {
         use crate::reminder_plugins::Kind;
         let (icon, title, detail) = match kind {
-            Kind::Stand => ("StandReminder", "起来活动一下", "离开座位走几步，放松肩颈。"),
-            Kind::Water => ("WaterReminder", "喝口水，休息一下", "补一杯水，再继续手头的事。"),
+            Kind::Stand => ("StandReminder", "起来活动一下", "已连续坐了 60 分钟"),
+            Kind::Water => ("WaterReminder", "喝口水", "补充水分，保持状态"),
         };
+        // A2 统一标准档位 440 × 80 DIP。
         let mut alert = Self::new(kind.alert_key().into(), icon, title.into(), detail.into());
-        alert.width = 356.; alert.height = 104.; alert.hold = 9.;
+        alert.width = dotisle_render::tokens::A2_WIDTH;
+        alert.height = dotisle_render::tokens::A2_HEIGHT_STANDARD;
+        alert.hold = 9.;
         alert.expires = Instant::now() + Duration::from_secs(15);
         alert
     }
     pub fn with_hydration(mut self, progress: crate::reminder_plugins::Hydration) -> Self {
-        self.height = 148.;
+        self.height = dotisle_render::tokens::A2_HEIGHT_STANDARD;
         self.hold = 15.;
         self.expires = Instant::now() + Duration::from_secs(20);
         self.hydration = Some(progress);
@@ -72,18 +75,23 @@ impl Alert{
     }
     pub fn message(id:&str,name:&str,icon:Option<&[u8]>)->Self{
         let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
-        let mut a=Self::new(format!("message:{id}:{epoch}"),&format!("Message:{id}"),format!("{name}有新消息"),String::new());
+        let mut a=Self::new(format!("message:{id}:{epoch}"),&format!("Message:{id}"),format!("{name}有新消息"),"隐私模式已隐藏发件人与正文".into());
         a.image=icon.and_then(|raw|crate::renderer::Renderer::decode_notification_icon(raw).ok());
-        a.width=320.;a.hold=5.;a.expires=Instant::now()+Duration::from_secs(15);a
+        // A2 design: 440 x 70 DIP privacy card. No sender, preview, unread count or chat text
+        // ever reaches this surface; the hint ABI only carries app identity.
+        a.width=440.;a.height=70.;a.hold=5.;a.expires=Instant::now()+Duration::from_secs(15);a
     }
     pub fn device(id:&str,icon:&str,name:&str,connected:bool,level:Option<u8>,low:bool)->Self{
+        // A2 紧凑档 440 × 64 DIP 外设连接/低电量卡片；低电量状态使用语义红。
         let mut a=Self::new(format!("device:{id}:{connected}:{low}"),icon,
-            format!("{}{}",name,if low{"电量偏低"}else if connected{"已连接"}else{"已断开"}),String::new());
+            format!("{}{}",name,if low{" 电量偏低"}else if connected{" 已连接"}else{" 已断开"}),String::new());
         a.trailing=if connected{level.map(|v|format!("{v}%")).unwrap_or_default()}else{String::new()};
+        a.low=low&&connected;
+        a.width=dotisle_render::tokens::A2_WIDTH;a.height=dotisle_render::tokens::A2_HEIGHT_COMPACT;
         a
     }
 }
-/// A single layout shared by painting and hit testing during the island morph.
+/// 绘制与点击共享的 A2 喝水弹窗单主按钮几何（440 × 80 DIP 标准档：右侧 32 DIP 主按钮，无全宽进度条与“稍后”）。
 pub struct WaterLayout {
     pub track: Rect,
     pub later: Rect,
@@ -91,14 +99,24 @@ pub struct WaterLayout {
 }
 impl WaterLayout {
     pub fn in_card(r: Rect) -> Option<Self> {
-        // At first the compact capsule is narrower and shorter than the controls.
-        // Wait for both axes so neither buttons nor hit regions overlap mid-morph.
-        if r.w < 306. || r.h < 134. { return None; }
+        if r.w < 300. || r.h < 72. { return None; }
+        let btn_w = 88.;
         Some(Self {
-            track: Rect::new(r.x + 56., r.y + 72., r.w - 76., 5.),
-            later: Rect::new(r.x + 56., r.y + r.h - 45., 78., 32.),
-            record: Rect::new(r.x + r.w - 164., r.y + r.h - 45., 146., 32.),
+            track: Rect::new(0., 0., 0., 0.),
+            later: Rect::new(0., 0., 0., 0.),
+            record: Rect::new(r.x + r.w - 16. - btn_w, r.y + (r.h - 32.) / 2., btn_w, 32.),
         })
+    }
+}
+/// 久坐提醒右对齐次按钮“好”的共享绘制/点击矩形（440 × 80 DIP，右边距 16 DIP）。
+pub struct WellnessLayout {
+    pub dismiss: Rect,
+}
+impl WellnessLayout {
+    pub fn in_card(r: Rect) -> Option<Self> {
+        if r.w < 280. || r.h < 72. { return None; }
+        let btn_w = 56.;
+        Some(Self { dismiss: Rect::new(r.x + r.w - 16. - btn_w, r.y + (r.h - 32.) / 2., btn_w, 32.) })
     }
 }
 
@@ -194,6 +212,17 @@ impl Hub{
     pub fn next_island_only(&self) -> bool {
         self.queue.iter().find(|a| a.expires > Instant::now()).is_some_and(Alert::island_only)
     }
+    /// Taskbar mode hosts wellness reminders in the independent top card (the
+    /// hydration card owns its record/later buttons there); quota cards stay
+    /// attached to the island.
+    pub fn pop_next_taskbar(&mut self)->Option<Alert>{
+        self.queue.retain(|a| a.expires > Instant::now());
+        if self.next_taskbar_island_only() { return None; }
+        self.queue.pop_front()
+    }
+    pub fn next_taskbar_island_only(&self) -> bool {
+        self.queue.iter().find(|a| a.expires > Instant::now()).is_some_and(|a| a.key.starts_with("quota:"))
+    }
     pub fn tick(&mut self,base:Rect,radius:f64,now:f64,animate:bool){
         // Always return to the current base, including Mini. Visibility is retired by the host.
         self.banner.tick(base,radius,now,false,animate,true);
@@ -256,7 +285,9 @@ impl WeatherWatch{
             let resolution=w["resolutionMinutes"].as_u64().or_else(||weather["forecastResolutionMinutes"].as_u64()).unwrap_or(60);
             let precision=if resolution>=180{"约三小时预报"}else{"小时预报"};
             let mut a=Alert::new(key,if kind=="snow"{"Snow"}else{"Rain"},title,format!("{begin} · {finish} · {precision}"));
-            a.width=452.;a.height=72.;a.hold=8.;alerts.push(a);break
+            // A2 design: 440 x 104 DIP weather card with a right-aligned temperature pill.
+            a.trailing=weather["temperature"].as_f64().filter(|t|(-100. ..=100.).contains(t)).map_or_else(String::new,|t|format!("{t:.0}°C"));
+            a.width=440.;a.height=104.;a.hold=8.;alerts.push(a);break
         }
         alerts
     }
@@ -274,8 +305,8 @@ impl WeatherWatch{
             let mut ordinary = Alert::new("test".into(), "Sun", "测试".into(), String::new());
             ordinary.height = 180.;
             for (alert, height) in [
-                (Alert::wellness(Kind::Water).with_hydration(Hydration {goal_ml:2000, serving_ml:250, drank_ml:750}), 148.),
-                (Alert::quota("codex", "Codex", [Some(18.), Some(8.)], [20,10]), 122.),
+                (Alert::wellness(Kind::Water).with_hydration(Hydration {goal_ml:2000, serving_ml:250, drank_ml:750}), 80.),
+                (Alert::quota("codex", "Codex", [Some(18.), Some(8.)], [20,10]), 124.),
                 (ordinary, 112.),
             ] {
                 let water = alert.hydration.is_some();
@@ -288,9 +319,8 @@ impl WeatherWatch{
                     if bottom { assert!((r.y + r.h - base.y - base.h).abs() < 0.001); }
                     if water {
                         if let Some(g) = WaterLayout::in_card(r) {
-                            assert!(g.track.y + g.track.h + 12. <= g.record.y);
-                            assert!(g.later.x + g.later.w + 8. <= g.record.x);
-                            assert!(g.record.y + g.record.h + 12. <= r.y + r.h);
+                            assert!(g.record.x + g.record.w <= r.x + r.w - 16.);
+                            assert!(g.record.y >= r.y + 16. && g.record.y + g.record.h + 16. <= r.y + r.h);
                         }
                     }
                 }
@@ -305,8 +335,9 @@ impl WeatherWatch{
             let mut h=Hub::default();let a=Alert::message("WXWork","企业微信",None);
             let wechat=Alert::message("WeChat","微信",None);
             assert_eq!(wechat.title,"微信有新消息");
-            assert!(wechat.detail.is_empty()&&wechat.trailing.is_empty()&&wechat.code.is_none());
-            assert_eq!(a.title,"企业微信有新消息");assert!(a.detail.is_empty()&&a.trailing.is_empty()&&a.code.is_none());
+            assert_eq!(wechat.detail,"隐私模式已隐藏发件人与正文");
+            assert!(wechat.trailing.is_empty()&&wechat.code.is_none());
+            assert_eq!(a.title,"企业微信有新消息");assert_eq!(a.detail,"隐私模式已隐藏发件人与正文");assert!(a.trailing.is_empty()&&a.code.is_none());
             h.enqueue(a);assert!(h.begin(base,base.h/2.,Rect::new(0.,0.,600.,332.),24.,0.,true));
             assert_eq!(h.banner.presentation(0.).0,base);
             h.tick(base,base.h/2.,0.5,true);let expanded=h.banner.presentation(0.5).0;
@@ -361,9 +392,45 @@ impl WeatherWatch{
         assert!((h.banner.presentation(2.).0.h-18.).abs()<0.01);
     }
     #[test]fn precipitation_reminders_are_deduplicated_and_stale_is_silent(){
-        let mut h=WeatherWatch::default();let mut v=serde_json::json!({"city":"上海","time":1000,"precipitation":[{"startsAt":3600,"endsAt":7200,"kind":"snow","startLabel":"今天09:00","endLabel":"今天10:00"}]});
+        let mut h=WeatherWatch::default();let mut v=serde_json::json!({"city":"上海","temperature":16,"time":1000,"precipitation":[{"startsAt":3600,"endsAt":7200,"kind":"snow","startLabel":"今天09:00","endLabel":"今天10:00"}]});
         let a=h.poll(&v,1000);assert_eq!(a.len(),1);assert!(a[0].detail.contains("10:00"));
+        assert_eq!(a[0].trailing,"16°C");assert_eq!((a[0].width,a[0].height),(440.,104.));
         assert!(h.poll(&v,1100).is_empty());v["stale"]=true.into();assert!(h.poll(&v,3700).is_empty());
+    }
+    #[test]fn a2_design_surfaces_keep_explicit_privacy_and_low_battery_state(){
+        let message=Alert::message("WeChat","微信",None);
+        assert_eq!((message.width,message.height),(440.,70.));
+        assert_eq!(message.detail,"隐私模式已隐藏发件人与正文");
+        let low=Alert::device("mouse","Mouse","MX Master 3S",true,Some(12),true);
+        assert!(low.low);assert_eq!((low.width,low.height),(440.,64.));
+        assert_eq!(low.trailing,"12%");assert!(low.title.contains("电量偏低"));
+        let healthy=Alert::device("buds","Headphones","AirPods Pro",true,Some(92),false);
+        assert!(!healthy.low);assert_eq!((healthy.width,healthy.height),(440.,64.));
+    }
+    #[test]fn water_and_dismiss_targets_fit_and_do_not_overlap(){
+        for width in [424.,440.,488.,592.]{
+            let r=Rect::new(24.,24.,width,80.);
+            let g=WaterLayout::in_card(r).expect("water layout");
+            assert_eq!((g.later.w, g.later.h), (0., 0.));
+            assert_eq!(g.record.x+g.record.w, r.x+r.w-16.);
+            assert!(g.record.y>=r.y+16.&&g.record.y+g.record.h<=r.y+r.h-16.);
+            let stand=Rect::new(24.,24.,width,80.);
+            let d=WellnessLayout::in_card(stand).expect("dismiss layout").dismiss;
+            assert_eq!(d.x+d.w, stand.x+stand.w-16.);
+            assert!(d.y>=stand.y+16.&&d.y+d.h<=stand.y+stand.h-16.);
+        }
+    }
+    #[test]fn taskbar_popup_routes_wellness_but_keeps_quota_on_the_island(){
+        let mut h=Hub::default();
+        h.enqueue(Alert::wellness(crate::reminder_plugins::Kind::Water)
+            .with_hydration(crate::reminder_plugins::Hydration{goal_ml:2000,serving_ml:250,drank_ml:750}));
+        assert!(h.next_island_only());
+        assert!(!h.next_taskbar_island_only());
+        assert_eq!(h.pop_next_taskbar().map(|a|a.key),Some("reminder:hydration".into()));
+        h.enqueue(Alert::quota("q","Command Code",[Some(5.),None],[20,10]));
+        assert!(h.next_taskbar_island_only());
+        assert!(h.pop_next_taskbar().is_none());
+        assert!(h.pop_next().is_none(),"quota stays on the island");
     }
     #[test]fn verification_preempts_active_alert_immediately_and_dedups_within_30s(){
         let mut h=Hub::default();let base=Rect::new(114.,24.,260.,40.);

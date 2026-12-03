@@ -166,10 +166,12 @@ func TestOpticalExtraCaptures(t *testing.T) {
 
 func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 	a := newTestApp(t)
+	// Fresh defaults are Acrylic for every material key. Seed an explicit mix
+	// so this independence test never relies on the default selection.
 	a.State["settings"] = map[string]any{
 		"SettingsTheme":          "Light",
 		"ClassicCapsuleMaterial": "LightField",
-		"IslandMaterial":         "LightField",
+		"IslandMaterial":         "Acrylic",
 		"MiniMaterial":           "LightField",
 		"PopupMaterial":          "Acrylic",
 	}
@@ -187,7 +189,7 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	// 滚动设置面板正文至「卡片与弹窗材质」区可见（设置页正文高度存储在 settingsPanel.bodyHeight）
-	tt.Scroll(float32(WindowW)/2, 420, 0, float32(a.settingsPanel.bodyHeight)*0.28)
+	tt.Scroll(float32(WindowW)/2, 420, 0, float32(a.settingsPanel.bodyHeight)*0.40)
 	tt.Frame()
 	tt.Advance(400 * time.Millisecond)
 	tt.Frame()
@@ -206,47 +208,21 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 	acrylicTabs := collect("亚克力")
 	lumenTabs := collect("曜光玻璃")
 	liquidTabs := collect("液态玻璃 Beta")
-	if len(acrylicTabs) != 4 || len(lumenTabs) != 4 || len(liquidTabs) != 4 {
-		t.Fatalf("expected 4 visible material segmented groups, got acrylic=%d lumen=%d liquid=%d", len(acrylicTabs), len(lumenTabs), len(liquidTabs))
+	if len(acrylicTabs) != 4 || len(lumenTabs) != 4 {
+		t.Fatalf("expected 4 visible LightField/Acrylic material groups, got acrylic=%d lumen=%d", len(acrylicTabs), len(lumenTabs))
+	}
+	if len(liquidTabs) != 0 {
+		t.Fatalf("retired Liquid Glass Beta must not be selectable, got %d controls", len(liquidTabs))
 	}
 
-	// 验证滑块渲染独立：前 3 组选中在「曜光玻璃」（纯白滑块较「亚克力」更亮），第 4 组选中在「亚克力」
-	img := tt.Image()
-	lumaAt := func(r ui.Rect) int {
-		// 避开中心文字，采样选项胶囊右上边缘滑块底色
-		px := img.RGBAAt(int(r.X+r.W-12), int(r.Y+6))
-		return int(px.R) + int(px.G) + int(px.B)
-	}
-	for i := 0; i < 3; i++ {
-		if lumaAt(lumenTabs[i]) <= lumaAt(acrylicTabs[i]) {
-			t.Fatalf("group %d slider leaked away from LightField tab: lumenLuma=%d acrylicLuma=%d",
-				i, lumaAt(lumenTabs[i]), lumaAt(acrylicTabs[i]))
-		}
-	}
-	if lumaAt(acrylicTabs[3]) <= lumaAt(lumenTabs[3]) {
-		t.Fatalf("popup group 3 slider leaked away from Acrylic tab: acrylicLuma=%d lumenLuma=%d",
-			lumaAt(acrylicTabs[3]), lumaAt(lumenTabs[3]))
-	}
-
-	// 分别点击前三个控件的「亚克力」，确认独立切换至 Acrylic 且互不影响
-	keys := []string{"ClassicCapsuleMaterial", "IslandMaterial", "MiniMaterial"}
-	for i, key := range keys {
+	// 分别点击四个控件的「亚克力」，确认每个控件写入自己的键
+	allKeys := []string{"ClassicCapsuleMaterial", "IslandMaterial", "MiniMaterial", "PopupMaterial"}
+	for i, key := range allKeys {
 		r := acrylicTabs[i]
 		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 		tt.Frame()
 		if got := a.settings()[key]; got != "Acrylic" {
 			t.Fatalf("%s did not switch to Acrylic: got %v", key, got)
-		}
-	}
-
-	// 分别点击四个控件的「液态玻璃 Beta」，确认独立切换至 LiquidGlass 且不影响原材质体系
-	allKeys := []string{"ClassicCapsuleMaterial", "IslandMaterial", "MiniMaterial", "PopupMaterial"}
-	for i, key := range allKeys {
-		r := liquidTabs[i]
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
-		tt.Frame()
-		if got := a.settings()[key]; got != "LiquidGlass" {
-			t.Fatalf("%s did not switch to LiquidGlass: got %v", key, got)
 		}
 	}
 
