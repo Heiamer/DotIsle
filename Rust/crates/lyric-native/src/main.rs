@@ -3,7 +3,6 @@
 // budget is not enough for it once the 1.3 keys are included.
 #![recursion_limit = "256"]
 mod activation;
-mod backdrop_capture;
 mod bottom_osd;
 mod top_popup;
 mod cover_color;
@@ -43,6 +42,8 @@ mod agent_island;
 mod agent_desktop;
 mod compact;
 mod config;
+#[cfg(test)]
+mod settings_pipe_fixture;
 mod devices;
 mod diagnostics;
 mod foreground;
@@ -60,6 +61,7 @@ mod motion;
 mod morph_transition;
 mod notifications;
 mod osd;
+mod popup_acrylic;
 mod progress;
 mod quick_reminder;
 mod renderer;
@@ -106,6 +108,26 @@ use windows::{
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SETTINGS: u32 = WM_APP + 2;
 const WM_APPLY_WINDOW_LEVEL: u32 = WM_APP + 4;
+// Real module hit ids for the A1 dock. These are navigation identities, not
+// resident-card button identities: DOCK_FOCUS must never create a timer just
+// because resident::FOCUS does, and DOCK_TODO must never open the todo editor.
+const DOCK_MUSIC: i32 = 70;
+const DOCK_RESIDENT: i32 = 71;
+const DOCK_GAP: i32 = 72;
+const DOCK_TODO: i32 = 73;
+const DOCK_FOCUS: i32 = 74;
+const DOCK_CONTROL: i32 = 75;
+fn dock_action_id(action: lyric_core::dock_layout::DockAction) -> i32 {
+    use lyric_core::dock_layout::DockAction;
+    match action {
+        DockAction::Music => DOCK_MUSIC,
+        DockAction::Focus => DOCK_FOCUS,
+        DockAction::Todo => DOCK_TODO,
+        DockAction::Resident => DOCK_RESIDENT,
+        DockAction::ControlCenter => DOCK_CONTROL,
+        DockAction::Gap => DOCK_GAP,
+    }
+}
 static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
 fn taskbar_created_msg() -> u32 {
     *TASKBAR_CREATED_MSG.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
@@ -165,6 +187,16 @@ fn awake_ms() -> u64 {
 }
 static REQUESTS: OnceLock<Mutex<Vec<Pending>>> = OnceLock::new();
 static WINDOW: OnceLock<isize> = OnceLock::new();
+/// Floating placement must keep the whole host (card + shadows + dock) inside the
+/// work area on short or edge-pinned displays. The old formula could place the dock
+/// below the work area on a short monitor.
+fn floating_host_y(work_top: i32, work_bottom: i32, top_fraction: f64, host_h: i32, scale: f64) -> i32 {
+    let available = (work_bottom - work_top).max(1) as f64;
+    let desired = work_top as f64 + (available - 40. * scale) * top_fraction - 24. * scale;
+    let min = work_top as f64;
+    let max = (work_bottom as f64 - host_h as f64).max(min);
+    desired.round().clamp(min, max) as i32
+}
 fn inside_round_rect(r: Rect, radius: f64, x: f64, y: f64) -> bool {
     if ![r.x, r.y, r.w, r.h, radius, x, y]
         .iter()
@@ -244,7 +276,7 @@ struct App {
     notification_state: Value,
     hwnd: HWND,
     visual_hwnd: HWND,
-    input_region: Option<[i32; 10]>,
+    input_region: Option<[i32; 18]>,
     dragging: Option<(POINT, RECT)>,
     float_drag_arm: Option<(POINT, POINT, RECT)>,
     edge_hover_since: Option<Instant>,
@@ -275,6 +307,8 @@ struct App {
     pending_cover: Option<Option<renderer::PreparedCover>>,
     cover_version: u64,
     demo: bool,
+    #[cfg(test)]
+    persist_demo_settings: bool,
     layout: Layout,
     frame: Frame,
     transition: Option<Transition>,
@@ -294,6 +328,7 @@ struct App {
     hover: i32,
     pressed: i32,
     seeking: bool,
+    volume_dragging: bool,
     seek_fraction: f64,
     seek_track: String,
     seek_confirm: bool,
@@ -337,6 +372,10 @@ struct App {
     slide_direction: f64,
     swipe: Option<activities::Swipe>,
     press_origin: Option<(f64, f64)>,
+    /// The module that owned the pointer-down surface. A release can only
+    /// activate the same module: a control that appears under the pointer after
+    /// a module switch must never inherit a click that began on the old card.
+    press_module: String,
     last_timer: Instant,
     last_tick: Instant,
     timer_fraction: u128,
@@ -410,7 +449,6 @@ struct App {
     /// When the collapsed lyric last changed. Width retargets wait for it to settle.
     compact_stability: compact::Stability,
     acrylic_preview: Value,
-    backdrop_capturer: backdrop_capture::BackdropCapturer,
 }
 impl App {
     fn new(base: PathBuf, data: PathBuf, demo: bool) -> Self {
@@ -574,6 +612,8 @@ impl App {
             pending_cover: None,
             cover_version: 0,
             demo,
+            #[cfg(test)]
+            persist_demo_settings: false,
             frame: Frame::hidden(options),
             transition: None,
             transition_start: now,
@@ -592,6 +632,7 @@ impl App {
             hover: -1,
             pressed: 0,
             seeking: false,
+            volume_dragging: false,
             seek_fraction: 0.,
             seek_track: String::new(),
             seek_confirm: false,
@@ -631,6 +672,7 @@ impl App {
             slide_direction: 1.,
             swipe: None,
             press_origin: None,
+            press_module: String::new(),
             last_timer: now,
             last_tick: now,
             timer_fraction: 0,
@@ -696,7 +738,6 @@ impl App {
             last_notice: None,
             acrylic_preview: json!({}),
             compact_stability: compact::Stability::default(),
-            backdrop_capturer: backdrop_capture::BackdropCapturer::default(),
             quick: vec![],
             quick_commits: vec![],
             pending_action: None,
@@ -793,7 +834,7 @@ impl App {
             }
             return;
         }
-        let leaving_resident = self.selected == resident::ID;
+        let leaving_resident = self.selected == resident::ID && !self.expanded;
         if leaving_resident { self.resident.suspend(); }
         let mut components = vec![];
         if self.updates.selectable() && !self.update_card_deleted {
@@ -815,6 +856,15 @@ impl App {
         if components.is_empty() {
             components.push("music".into());
         }
+        // The A1 dock can open the resident module even when the compact rotation
+        // does not list it; keep that real selection across data refreshes without
+        // duplicating it when resident is already part of the rotation.
+        if self.selected == resident::ID
+            && self.expanded
+            && !components.iter().any(|component| component == resident::ID)
+        {
+            components.push(resident::ID.into());
+        }
         if !components.contains(&self.selected) {
             let running = self.timers.items.iter().find(|t| t.running && !t.finished);
             self.selected = if leaving_resident && components[0] != "update" && self.snapshot["isPlaying"] != true {
@@ -824,7 +874,11 @@ impl App {
             };
         }
         self.components = components;
-        self.panel = self.component_panel(&self.selected);
+        self.panel = if self.selected == resident::ID {
+            Some(activities::Panel { kind: resident::KIND, ..Default::default() })
+        } else {
+            self.component_panel(&self.selected)
+        };
     }
     fn update_resident(&mut self) {
         let expanded = self.expanded || self.frame.card_reveal > 0.01;
@@ -872,6 +926,8 @@ impl App {
                             .unwrap_or(0xf3d79b),
                 })
                 .collect();
+            let total_items = self.todos.items.len();
+            let completed = self.todos.items.iter().filter(|t| t.done(&self.todo_now)).count();
             Some(activities::Panel {
                 kind: 2,
                 title: "待办清单".into(),
@@ -886,12 +942,22 @@ impl App {
                 subtitle: "记住重要的小事".into(),
                 accent: 0xfff3d79b,
                 tasks,
+                completed,
+                total_items,
                 ..Default::default()
             })
         } else if let Some(id) = id.strip_prefix("plugin:") {
             let p=self.plugins.get(id)?;let blocks:Vec<dotisle_domain::plugins::ResolvedBlock>=serde_json::from_value(p["views"]["island"].clone()).ok()?;
             let value=blocks.iter().find(|b|b.kind=="metric"||b.kind=="text").map(|b|b.text.clone()).unwrap_or_default();
-            Some(activities::Panel{kind:4,title:p["name"].as_str().unwrap_or(id).into(),value,blocks,..Default::default()})
+            Some(activities::Panel{
+                kind:4,
+                title:p["name"].as_str().unwrap_or(id).into(),
+                value,
+                subtitle:p["description"].as_str().unwrap_or("").into(),
+                badge:"API v1".into(),
+                blocks,
+                ..Default::default()
+            })
         } else if let Some(id) = id.strip_prefix("timer:") {
             self.timers
                 .items
@@ -970,13 +1036,15 @@ impl App {
     fn hidden_edge_rect(&self) -> Rect {
         let c = self.layout.capsule;
         let width = 56.0_f64.min(c.w.max(1.));
-        Rect::new(c.x + (c.w - width) / 2., c.y, width, 5.)
+        // 蓝条紧贴屏幕最顶缘（work.top + 1 DIP），由 HARDWARE_TOP_INSET=3 的宿主坐标映射反推局部 y
+        let top_y = (c.y - lyric_core::island_layout::HARDWARE_TOP_INSET + 1.0).max(0.);
+        Rect::new(c.x + (c.w - width) / 2., top_y, width, 5.)
     }
-    /// 蓝条视觉保持 56×5，点击热区垂直方向扩展至 14dp、水平各扩 6dp，避免过细难触发。
+    /// 蓝条视觉保持 56×5，点击热区贴顶扩展至 14dp 高、水平各扩 6dp，避免过细难触发。
     fn hidden_edge_hit_rect(&self) -> Rect {
         let bar = self.hidden_edge_rect();
         let x = (bar.x - 6.).max(0.);
-        let y = (bar.y - 3.).max(0.);
+        let y = (bar.y - 2.).max(0.);
         let w = (bar.w + 12.).min((self.layout.host.w - x).max(1.));
         let h = 14.0_f64.min((self.layout.host.h - y).max(1.));
         Rect::new(x, y, w, h)
@@ -1401,12 +1469,215 @@ impl App {
             target
         }
     }
+    /// The A1 obsidian composition. Hit testing gates A1-only targets with the
+    /// same material/layout rule its painter uses, so hidden controls never win a
+    /// click merely because classic materials still need their old targets.
+    fn a1_music(&self) -> bool {
+        !self.music_custom.enabled
+            && self.music_mix <= 2.35
+            && matches!(
+                self.settings["IslandMaterial"].as_str().unwrap_or("LightField"),
+                "LightField" | "Acrylic"
+            )
+            && !self.flag("DynamicColorHighContrast", false)
+    }
+    fn card_to_music_x(&self, screen_x: f64) -> Option<f64> {
+        if !self.expanded {
+            return None;
+        }
+        let (shape, _) = self.shape();
+        let scale = (shape.w / self.layout.card.w).min(shape.h / self.layout.card.h);
+        if !(scale > 0.) {
+            return None;
+        }
+        let tx = shape.x + (shape.w - self.layout.card.w * scale) * 0.5;
+        Some((screen_x - tx) / scale)
+    }
+    fn volume_fraction_at(&self, screen_x: f64) -> Option<f64> {
+        let lx = self.card_to_music_x(screen_x)?;
+        let rail = self.music_geometry().volume_rail;
+        Some(((lx - rail.x) / rail.w.max(1.)).clamp(0., 1.))
+    }
+    fn set_volume_fraction(&mut self, fraction: f64) {
+        let fraction = fraction.clamp(0., 1.);
+        if self.demo {
+            // Safe QA fixture: never touch the system endpoint. Production still
+            // writes the real default device and only reports its real level.
+            self.volume.level = Some((fraction * 100.).round() as u8);
+            self.volume.muted = false;
+        } else if let Err(error) = self.volume.set_fraction(fraction) {
+            self.error = Some(error.to_string());
+        }
+        self.dirty = true;
+    }
+    /// Start a bounded rail drag at a screen-local DIP x. Returns false when the
+    /// A1 rail is not present, so a click can fall through to normal activation.
+    fn begin_volume_drag(&mut self, screen_x: f64) -> bool {
+        if !self.a1_music() || self.volume.level.is_none() {
+            return false;
+        }
+        self.volume_dragging = true;
+        if let Some(fraction) = self.volume_fraction_at(screen_x) {
+            self.set_volume_fraction(fraction);
+        }
+        true
+    }
+    fn update_volume_drag(&mut self, screen_x: f64) {
+        if self.volume_dragging {
+            if let Some(fraction) = self.volume_fraction_at(screen_x) {
+                self.set_volume_fraction(fraction);
+            }
+        }
+    }
+    fn finish_volume_drag(&mut self) -> bool {
+        std::mem::take(&mut self.volume_dragging)
+    }
+    /// A1 Acrylic uses the reference 442 x 213 tool-card shell for focus/timer,
+    /// todos, OTA/update and local plugins, plus the resident dashboard. High
+    /// contrast and LightField keep their original paint/hit geometry unchanged.
+    fn a1_panel_shell(&self) -> bool {
+        if self.taskbar_mode() || self.practice.is_some() { return false; }
+        if !self.settings["IslandMaterial"].as_str().unwrap_or("Acrylic").eq("Acrylic") { return false; }
+        if self.flag("DynamicColorHighContrast", false) { return false; }
+        self.selected == resident::ID
+            || self.panel.as_ref().is_some_and(|p| (1..=4).contains(&p.kind))
+    }
+    fn card_width(&self) -> f64 {
+        if self.a1_panel_shell() { return layout::A1_PANEL_WIDTH; }
+        lyric_core::island_layout::CARD_WIDTH
+    }
     fn card_height(&self) -> f64 {
         if self.practice.is_some() { return 164.; }
+        if self.a1_panel_shell() { return layout::A1_PANEL_HEIGHT; }
         if self.selected == resident::ID { return self.resident.view.height(); }
         if self.selected == agent_island::ID { return self.agent.view.height(); }
         if let Some(p)=self.panel.as_ref().filter(|p|p.kind==4){return 70.+p.blocks.iter().map(|b|match b.kind.as_str(){"metric"=>56.,"progress"=>40.,"divider"=>12.,_=>28.}).sum::<f64>()}
         self.music_geometry().height
+    }
+    fn dock_visible(&self) -> bool {
+        self.expanded
+            && self.frame.card_reveal >= 0.999
+            && self.transition.is_none()
+            && !self.island_morph.active()
+            && !self.mini()
+            && !self.taskbar_mode()
+            && !self.island_suppressed()
+            && !self.hidden_edge()
+            && !self.hidden_mini_mode()
+            && self.practice.is_none()
+            && self.opacity >= 0.01
+            && !self.banner.visible()
+            && !self.alerts.visible()
+            && !self.osd_banner.visible()
+    }
+    fn dock_geometry(&self) -> Option<lyric_core::dock_layout::DockGeometry> {
+        // One state rule feeds hit testing and the Win32 input region. During any
+        // card transition there is no clickable dock in either place.
+        self.dock_visible()
+            .then(|| lyric_core::dock_layout::DockGeometry::new(self.layout.card))
+    }
+    /// Paint-only dock geometry. The dock follows the animated card shape and
+    /// fades in near the end of the reveal, while `dock_geometry()` keeps all
+    /// actionable regions gated until the card has fully settled. This avoids
+    /// the old pop at `card_reveal >= .999` without exposing a moving target.
+    fn dock_paint(&self) -> Option<(lyric_core::dock_layout::DockGeometry, f64)> {
+        let visible = (self.expanded || self.frame.card_reveal > 0.001)
+            && !self.island_morph.active()
+            && !self.mini()
+            && !self.taskbar_mode()
+            && !self.island_suppressed()
+            && !self.hidden_edge()
+            && !self.hidden_mini_mode()
+            && self.practice.is_none()
+            && self.opacity >= 0.01
+            && !self.banner.visible()
+            && !self.alerts.visible()
+            && !self.osd_banner.visible();
+        if !visible {
+            return None;
+        }
+        let alpha = crate::motion::blend(self.frame.card_reveal, 0.62, 0.96)
+            * self.frame.card_opacity.clamp(0., 1.);
+        if alpha <= 0.001 {
+            return None;
+        }
+        let (shape, _) = self.shape();
+        Some((lyric_core::dock_layout::DockGeometry::new(shape), alpha))
+    }
+    fn dock_selection(&self) -> Option<lyric_core::dock_layout::DockAction> {
+        use lyric_core::dock_layout::DockAction;
+        if !self.expanded && self.frame.card_reveal <= 0.001 {
+            return None;
+        }
+        if self.selected == "music" {
+            Some(DockAction::Music)
+        } else if self.selected == "todos" {
+            Some(DockAction::Todo)
+        } else if self.selected == resident::ID {
+            Some(DockAction::Resident)
+        } else if self.selected.starts_with("timer:") {
+            Some(DockAction::Focus)
+        } else {
+            None
+        }
+    }
+    /// Dock navigation uses the same settled card transition as component cycling,
+    /// but can reveal a module the compact rotation would not currently list.
+    fn select_dock_component(&mut self, id: &str) {
+        if self.selected == id {
+            return;
+        }
+        self.hide_at = None;
+        self.manual_until = Some(Instant::now() + Duration::from_secs(6));
+        self.slide_outgoing = true;
+        self.previous_panel = self.panel.clone();
+        self.selected = id.into();
+        if !self.components.iter().any(|component| component == id) {
+            self.components.push(id.into());
+        }
+        self.panel = if id == resident::ID {
+            Some(activities::Panel { kind: resident::KIND, ..Default::default() })
+        } else {
+            self.component_panel(id)
+        };
+        self.compact_key.clear();
+        self.slide_direction = 1.;
+        self.switching = self.flag("Animation", true);
+        self.slide.set(if self.switching { self.layout.card.w } else { 0. });
+        self.dirty = true;
+    }
+    /// Focus navigation from the dock selects a real timer card when one exists.
+    /// With no card it opens the real focus/timer settings page; it never creates
+    /// a timer or mutates focus state as a side effect of navigation.
+    fn activate_dock_focus(&mut self) {
+        let running = self
+            .timers
+            .items
+            .iter()
+            .find(|timer| timer.running && !timer.finished)
+            .map(|timer| format!("timer:{}", timer.id));
+        let target = running
+            .filter(|id| self.components.iter().any(|component| component == id))
+            .or_else(|| {
+                self.components
+                    .iter()
+                    .find(|component| component.starts_with("timer:"))
+                    .cloned()
+            });
+        if let Some(id) = target {
+            self.select_dock_component(&id);
+        } else {
+            self.show_settings_page("timers");
+        }
+    }
+    fn activate_dock_todo(&mut self) {
+        if self.components.iter().any(|component| component == "todos") {
+            self.select_dock_component("todos");
+        } else {
+            // The todo page is the real non-destructive fallback; opening the
+            // editor would mutate the todo draft just by tapping the dock.
+            self.show_settings_page("todos");
+        }
     }
     fn music_target(&self) -> f64 {
         layout::MusicLayout::from_setting(
@@ -1453,6 +1724,8 @@ impl App {
         let tb_w = self.taskbar_width();
         let base = if taskbar_mode { tb_w } else { self.compact_base() };
         self.layout = Layout::new(base);
+        let card_w = self.card_width();
+        self.layout.card.w = card_w;
         self.layout.card.h = self.card_height();
         self.layout.host.h = self.layout.host.h.max(self.layout.card.h + 72.);
         if taskbar_mode {
@@ -1472,6 +1745,7 @@ impl App {
                     .max(base),
             ).max(agent_island::MAX_COMPACT_WIDTH) + 64.,
         );
+        self.layout.card.x = (self.layout.host.w - card_w) / 2.;
         self.compact_key = String::new();
     }
     fn target_monitor(&self) -> HMONITOR {
@@ -1548,13 +1822,15 @@ impl App {
                 .round() as i32;
             let x = x.clamp(work.left, (work.right - width).max(work.left));
             let y = if floating {
-                (work.top as f64
-                    + ((work.bottom - work.top) as f64 - 40. * scale)
-                        * self.settings["TopFraction"].as_f64().unwrap_or(0.08)
-                    - 24. * scale)
-                    .round() as i32
+                floating_host_y(
+                    work.top,
+                    work.bottom,
+                    self.settings["TopFraction"].as_f64().unwrap_or(0.015),
+                    height,
+                    scale,
+                )
             } else {
-                work.top - (24. * scale).round() as i32
+                work.top + ((lyric_core::island_layout::HARDWARE_TOP_INSET - self.layout.card.y) * scale).round() as i32
             };
             (x, y, width, height)
         };
@@ -2099,6 +2375,10 @@ impl App {
         }
     }
     fn save(&mut self) -> std::result::Result<(), String> {
+        #[cfg(test)]
+        if self.demo && self.persist_demo_settings {
+            return io::save_settings(&self.data.join("settings.json"), &self.settings);
+        }
         if self.demo {
             return Ok(());
         }
@@ -2139,7 +2419,11 @@ impl App {
         } else {
             font
         };
-        let double = self.selected == "music" && !self.compact_secondary.is_empty();
+        let a1_compact = self.selected == "music"
+            && !self.mini()
+            && self.settings["ClassicCapsuleMaterial"].as_str() == Some("Acrylic")
+            && !self.flag("DynamicColorHighContrast", false);
+        let double = self.selected == "music" && !self.compact_secondary.is_empty() && !a1_compact;
         let scale = GetDpiForWindow(self.hwnd).max(96) as f64 / 96.;
         let height = if self.mini() {
             14.
@@ -2150,7 +2434,24 @@ impl App {
                 .unwrap_or(40.)
         };
         let auto = self.flag("AutoCompactWidth", false);
-        let target = if self.selected == resident::ID {
+        let a1_panel_compact = !self.mini()
+            && self.settings["ClassicCapsuleMaterial"].as_str().unwrap_or("Acrylic") == "Acrylic"
+            && !self.flag("DynamicColorHighContrast", false)
+            && (self.selected == resident::ID
+                || self.panel.as_ref().is_some_and(|p| (1..=4).contains(&p.kind)));
+        let target = if a1_panel_compact {
+            if self.selected == resident::ID {
+                if self.resident.view.page == resident::Page::Time { 136. } else { 238. }
+            } else {
+                match self.panel.as_ref().map(|p| p.kind) {
+                    Some(1) => 300.,
+                    Some(2) => 330.,
+                    Some(3) => 339.,
+                    Some(4) => 350.,
+                    _ => 260.,
+                }
+            }
+        } else if self.selected == resident::ID {
             base.max(if self.mini() { 160. } else { 190. })
         } else if self.selected != "music" {
             260.
@@ -2163,15 +2464,26 @@ impl App {
                         .as_str()
                         .unwrap_or("Noto Sans SC"),
                 );
-                // The compact lyric paints at weight 500; measuring its default
-                // 400 face under-sized the capsule and left an ellipsis.
-                widest = r.measure_line_weighted(&self.lyric, font, if font >= 20. { 600 } else { 500 })?;
-                if double {
-                    widest = widest.max(r.measure_line(&self.compact_secondary, secondary_size)?);
+                if a1_compact {
+                    let track = &self.snapshot["track"];
+                    let title = track["title"].as_str().unwrap_or("");
+                    let artist = track["artist"].as_str().unwrap_or("");
+                    widest = r.measure_line_weighted(title, font, 600)?;
+                    if !artist.is_empty() {
+                        widest += 8. + r.measure_line(&artist, (font * 0.9).clamp(10., 13.))?;
+                    }
+                } else {
+                    // The compact lyric paints at weight 500; measuring its default
+                    // 400 face under-sized the capsule and left an ellipsis.
+                    widest = r.measure_line_weighted(&self.lyric, font, if font >= 20. { 600 } else { 500 })?;
+                    if double {
+                        widest = widest.max(r.measure_line(&self.compact_secondary, secondary_size)?);
+                    }
                 }
             }
-            // 预留 80 布局单位给左侧封面、右侧声波与安全间隙，避免任何字宽误差吞掉胶囊末尾歌词
-            (widest + if self.mini() { 52. } else { 80. }).clamp(
+            // 预留左侧封面、右侧声波与安全间隙，避免任何字宽误差吞掉行尾。
+            // A1 的行更靠左、右侧五柱波形更窄，因此预留量不同于双行歌词布局。
+            (widest + if self.mini() { 52. } else if a1_compact { 104. } else { 80. }).clamp(
                 140.,
                 self.settings["AutoCompactMaxWidth"]
                     .as_f64()
@@ -2585,7 +2897,9 @@ impl App {
         let id=telemetry.map(|d|d.id.as_str()).unwrap_or(&event.key);
         let name=telemetry.map(|d|d.name.as_str()).unwrap_or(&event.label);
         let level=telemetry.and_then(|d|d.battery_percent);
-        self.alerts.enqueue(capsule_alert::Alert::device(id,event.kind.key(),name,event.connected,level,false));
+        // A connected peripheral already below the warning threshold keeps its red A2 state.
+        let low=event.connected&&level.is_some_and(|v|v<20);
+        self.alerts.enqueue(capsule_alert::Alert::device(id,event.kind.key(),name,event.connected,level,low));
     }
     fn music_controls_visible(&self) -> bool {
         let ml = layout::MusicLayout::from_setting(
@@ -2597,6 +2911,37 @@ impl App {
             || lyric_core::music_layout::immersion_amount(ml, self.music_mix, self.music_custom.enabled) < 0.999
             || ((self.cursor_inside || self.seeking || self.pressed > 0)
                 && self.music_controls.value > 0.08)
+    }
+    /// Card actions become real only after the shared card transform has finished
+    /// moving and the content has fully arrived. Until then the card still owns the
+    /// pointer (so it cannot click the desktop through a visible surface), but it
+    /// exposes no action that may have just slid in from elsewhere.
+    fn card_actions_ready(&self) -> bool {
+        self.expanded
+            && motion::content_weights(self.frame).0 >= 0.999
+            && self.transition.is_none()
+            && !self.island_morph.active()
+            && !self.switching
+            && !self.swipe.is_some_and(|s| s.active)
+    }
+    /// Convert a window point to the same local card coordinates the renderer uses:
+    /// centered fit, live switch/swipe translation and content lift. This is shared
+    /// by every card painter and hit test so a control can never be hit at its
+    /// settled position while it is painted somewhere else.
+    fn card_content_point(&self, x: f64, y: f64, shape: Rect) -> Option<(f64, f64)> {
+        let card = self.layout.card;
+        if card.w <= 0. || card.h <= 0. {
+            return None;
+        }
+        let scale = (shape.w / card.w).min(shape.h / card.h);
+        if !scale.is_finite() || scale <= 0.0001 {
+            return None;
+        }
+        let tx = shape.x + (shape.w - card.w * scale) / 2.;
+        let ty = shape.y + (shape.h - card.h * scale) / 2.;
+        let lx = (x - tx) / scale - self.slide.value - self.swipe_offset();
+        let ly = (y - ty) / scale - self.frame.content_offset_y;
+        Rect::new(0., 0., card.w, card.h).contains(lx, ly).then_some((lx, ly))
     }
     fn hit(&self, x: f64, y: f64) -> i32 {
         if self.island_suppressed() || self.opacity < 0.01 {
@@ -2614,6 +2959,12 @@ impl App {
                 }
                 return -1;
             }
+            if self.alerts.active.as_ref().is_some_and(|a| matches!(a.icon.as_str(),"WaterReminder"|"StandReminder")) {
+                // Explicit "知道了" only: the reminder body is not a hidden dismiss target.
+                return if self.alerts.banner.open
+                    && capsule_alert::WellnessLayout::in_card(r).is_some_and(|g| g.dismiss.contains(x,y))
+                {60} else {-1};
+            }
             return 60;
         }
         if self.banner.visible() {
@@ -2626,6 +2977,13 @@ impl App {
             } else {
                 12
             };
+        }
+        if let Some(dock) = self.dock_geometry() {
+            if let Some(action) = dock.hit(x, y) {
+                return dock_action_id(action);
+            }
+            // The transparent gap is intentionally not an input target. Pointer travel
+            // relies on the existing 1200 ms leave grace; clicks reach the desktop.
         }
         if !self.mini()
             && !self.expanded
@@ -2642,10 +3000,10 @@ impl App {
             return 0;
         }
         if self.selected != "music" {
-            if self.expanded && self.frame.card_reveal > 0.7 {
-                let scale = (shape.w / self.layout.card.w).min(shape.h / self.layout.card.h);
-                let x = (x - shape.x) / scale;
-                let y = (y - shape.y) / scale - self.frame.content_offset_y;
+            if self.card_actions_ready() {
+                let Some((x, y)) = self.card_content_point(x, y, shape) else {
+                    return 0;
+                };
                 let w = self.layout.card.w;
                 if self.practice.is_some() {
                     return if self.practice_step() == Some(PracticeStep::Move)
@@ -2653,6 +3011,48 @@ impl App {
                 }
                 if self.selected == agent_island::ID {
                     return agent_island::hit(&self.agent.view,self.layout.card,x,y);
+                }
+                if self.a1_panel_shell() {
+                    if self.selected == resident::ID {
+                        if layout::a1_close(w).contains(x, y) { return resident::COLLAPSE; }
+                        return layout::a1_resident_buttons(w).into_iter()
+                            .find(|(_, rect, _)| rect.contains(x, y))
+                            .map_or(0, |(id, _, _)| id);
+                    }
+                    if self.selected == "update" {
+                        if layout::a1_close(w).contains(x, y) { return 51; }
+                        if let Some((id, rect, _)) = layout::a1_update_secondary(w, self.layout.card.h, self.updates.phase()) {
+                            if rect.contains(x, y) { return id; }
+                        }
+                        if self.panel.as_ref().is_some_and(|p| !p.tasks.is_empty())
+                            && layout::a1_update_primary(w, self.layout.card.h).contains(x, y)
+                        {
+                            return 50;
+                        }
+                        return 0;
+                    }
+                    if self.selected == "todos" {
+                        if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
+                        if layout::a1_todo_new(w).contains(x, y) { return 80; }
+                        let count = self.panel.as_ref().map(|p| p.tasks.len()).unwrap_or(0);
+                        if let Some(i) = layout::a1_todo_hit(w, self.layout.card.h, count, self.todo_scroll, x, y) {
+                            return 1000 + i as i32;
+                        }
+                        if layout::a1_todo_footer(w, self.layout.card.h).contains(x, y) {
+                            return 7;
+                        }
+                        return 0;
+                    }
+                    if self.selected.starts_with("plugin:") {
+                        if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
+                        if layout::a1_plugin_refresh(w, self.layout.card.h).contains(x, y) { return 81; }
+                        return 0;
+                    }
+                    if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
+                    for (id, rect) in layout::a1_timer_buttons(w, self.layout.card.h) {
+                        if rect.contains(x, y) { return id; }
+                    }
+                    return 0;
                 }
                 if self.selected == resident::ID {
                     if layout::activity_close(w).contains(x, y) { return resident::COLLAPSE; }
@@ -2716,12 +3116,10 @@ impl App {
         {
             return 1;
         }
-        if self.expanded && motion::content_weights(self.frame).0 > 0.01 {
-            let scale = (shape.w / self.layout.card.w).min(shape.h / self.layout.card.h);
-            let tx = shape.x + (shape.w - self.layout.card.w * scale) / 2.;
-            let ty = shape.y + (shape.h - self.layout.card.h * scale) / 2.;
-            let x = (x - tx) / scale;
-            let y = (y - ty) / scale - self.frame.content_offset_y;
+        if self.card_actions_ready() {
+            let Some((x, y)) = self.card_content_point(x, y, shape) else {
+                return 0;
+            };
             let g = self.music_geometry();
             if self.flag("MusicClickOpenApp", false)
                 && if self.music_custom.enabled {
@@ -2733,6 +3131,11 @@ impl App {
                 return 13;
             }
             if self.music_controls_visible() {
+                // A1's rail is the same shared rect the painter uses. Route it before
+                // the old settings target it overlaps, but only for the A1 material.
+                if self.a1_music() && g.volume_hit.contains(x, y) {
+                    return volume::RAIL;
+                }
                 // A blocked progress bar still answers: tapping it opens the enable flow instead
                 // of pretending to drag, and the chip names the action in words.
                 if g.progress_hit.w > 0. && self.seek_offer() {
@@ -2754,6 +3157,9 @@ impl App {
                 }
                 for (id, r) in g.buttons {
                     if id == 6 && !self.flag("TranslationButton", true) {
+                        continue;
+                    }
+                    if self.a1_music() && matches!(id, 2 | 7) {
                         continue;
                     }
                     if r.contains(x, y) {
@@ -2799,8 +3205,12 @@ impl App {
         } else {
             Rect::default()
         };
+        // The dock shares dock_geometry() with paint and hit testing. The magnetic
+        // gap is a transparent desktop corridor: no bridge rectangle enters the
+        // input region, so clicks there are never swallowed.
+        let dock = self.dock_geometry().map(|d| d.rect).unwrap_or_default();
         let key = if !hidden && self.opacity < 0.01 {
-            [0; 10]
+            [0; 18]
         } else {
             [
                 (r.x * scale).floor() as i32,
@@ -2813,6 +3223,14 @@ impl App {
                 (satellite.y * scale) as i32,
                 ((satellite.x + satellite.w) * scale) as i32,
                 ((satellite.y + satellite.h) * scale) as i32,
+                (dock.x * scale).floor() as i32,
+                (dock.y * scale).floor() as i32,
+                ((dock.x + dock.w) * scale).ceil() as i32,
+                ((dock.y + dock.h) * scale).ceil() as i32,
+                0,
+                0,
+                0,
+                0,
             ]
         };
         if self.input_region == Some(key) {
@@ -2831,6 +3249,18 @@ impl App {
                 key[9],
                 (satellite.w * scale) as i32,
                 (satellite.h * scale) as i32,
+            );
+            let _ = CombineRgn(Some(region), Some(region), Some(other), RGN_OR);
+            let _ = DeleteObject(other.into());
+        }
+        if key[12] > key[10] {
+            let other = CreateRoundRectRgn(
+                key[10],
+                key[11],
+                key[12],
+                key[13],
+                (lyric_core::dock_layout::DOCK_HEIGHT * scale).round() as i32,
+                (lyric_core::dock_layout::DOCK_HEIGHT * scale).round() as i32,
             );
             let _ = CombineRgn(Some(region), Some(region), Some(other), RGN_OR);
             let _ = DeleteObject(other.into());
@@ -2996,7 +3426,7 @@ impl App {
             let code=self.alerts.active.as_ref().and_then(|a|a.code.clone());
             if let Some(code)=code{
                 let result=verification_code::copy(&code,self.hwnd);
-                if let Some(a)=self.alerts.active.as_mut(){a.detail=match result{Ok(())=>"已复制验证码".into(),Err(e)=>e};}
+                if let Some(a)=self.alerts.active.as_mut(){a.detail=match result{Ok(())=>"验证码已写入剪贴板".into(),Err(e)=>e};}
                 self.alerts.banner.hold_until(self.start.elapsed().as_secs_f64()+1.8);
             }else{
                 let(r,rad)=self.shape();self.alerts.dismiss(r,rad,self.start.elapsed().as_secs_f64(),self.flag("Animation",true));
@@ -3005,6 +3435,7 @@ impl App {
         }
         match id {
             volume::BUTTON => {self.volume.refresh(true);self.tooltip_visible=true;self.dirty=true;},
+            volume::RAIL => {},
             50 => match self.updates.phase() {
                 "available" => {
                     self.show_settings_page("update");
@@ -3033,6 +3464,30 @@ impl App {
                     self.close_update();
                 }
             }
+            80 => {
+                self.show_settings_page("todos");
+                self.pending_center_action = json!({"action":"todoEdit","id":""});
+            }
+            81 => {
+                if self.plugins.refresh(true) {
+                    self.refresh_components();
+                    self.dirty = true;
+                }
+            }
+            82 => {
+                if self.updates.cancel().is_ok() {
+                    self.dirty = true;
+                }
+            }
+            DOCK_MUSIC => self.select_dock_component("music"),
+            DOCK_RESIDENT => {
+                self.select_dock_component(resident::ID);
+                self.update_resident();
+            }
+            DOCK_TODO => self.activate_dock_todo(),
+            DOCK_FOCUS => self.activate_dock_focus(),
+            DOCK_CONTROL => self.show_settings(),
+            DOCK_GAP => {}
             resident::FOCUS => {
                 let result = self.request(json!({"version":1,"command":"timerCreate",
                     "value":{"mode":"pomodoro","focus":1500,"rest":300,"rounds":4}}));
@@ -3355,6 +3810,10 @@ impl App {
             .osd_banner
             .presentation(self.start.elapsed().as_secs_f64());
         let (alert_rect,alert_radius,alert_mix)=self.alerts.banner.presentation(self.start.elapsed().as_secs_f64());
+        let (dock, dock_opacity) = self
+            .dock_paint()
+            .map(|(dock, alpha)| (Some(dock), alpha))
+            .unwrap_or((None, 0.));
         Scene {
             agent: &self.agent.view,
             background_opacity: self.opacity_fraction(),
@@ -3386,7 +3845,8 @@ impl App {
             },
             play_shape: self.play_shape.value.clamp(0., 1.),
             capsule_radius: if self.layout.is_taskbar() {
-                8.0
+                // A3 Pill design radius is 10 DIP (Transparent has no shell).
+                10.0
             } else {
                 self.settings["CapsuleCornerRadius"]
                     .as_f64()
@@ -3432,6 +3892,13 @@ impl App {
             translation_tooltip: self.tooltip_visible,
             volume_level: self.volume.level,
             volume_muted: self.volume.muted,
+            dock,
+            dock_opacity,
+            dock_selected: self.dock_selection(),
+            audio_device: self.volume.device_name.as_deref(),
+            source_badge: track["sourceApp"]
+                .as_str()
+                .is_some_and(|source| source.eq_ignore_ascii_case("Netease")),
             tool_theme: theme_accent::resolve(&self.settings),
             material: crate::renderer::Material::expanded(&self.settings, self.mini()),
             popup_material: crate::renderer::Material::from_setting(
@@ -3481,22 +3948,6 @@ impl App {
                 .as_f64()
                 .or_else(|| self.settings["AcrylicCapsuleOpacity"].as_f64())
                 .unwrap_or(0.),
-            liquid_glass_refraction: self.acrylic_preview["LiquidGlassRefraction"]
-                .as_f64()
-                .or_else(|| self.settings["LiquidGlassRefraction"].as_f64())
-                .unwrap_or(68.),
-            liquid_glass_dispersion: self.acrylic_preview["LiquidGlassDispersion"]
-                .as_f64()
-                .or_else(|| self.settings["LiquidGlassDispersion"].as_f64())
-                .unwrap_or(38.),
-            liquid_glass_blur: self.acrylic_preview["LiquidGlassBlur"]
-                .as_f64()
-                .or_else(|| self.settings["LiquidGlassBlur"].as_f64())
-                .unwrap_or(32.),
-            liquid_glass_tint: self.acrylic_preview["LiquidGlassTint"]
-                .as_f64()
-                .or_else(|| self.settings["LiquidGlassTint"].as_f64())
-                .unwrap_or(42.),
             demo: self.demo,
             animate: self.flag("Animation", true),
             notification: self.banner.notice.as_ref(),
@@ -3530,9 +3981,9 @@ impl App {
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .or_else(|| f["nextLine"].as_str())
-                    .unwrap_or("等待歌词")
+                    .unwrap_or("")
             } else {
-                f["nextLine"].as_str().unwrap_or("等待歌词")
+                f["nextLine"].as_str().unwrap_or("")
             },
             title: track["title"].as_str().unwrap_or("暂无播放"),
             artist: track["artist"]
@@ -3542,7 +3993,11 @@ impl App {
             seek_offer: self.seek_offer(),
             seek_confirm: self.seek_confirm,
             highlight: if self.flag("WordHighlight", true) {
-                f["wordScanProgress"].as_f64().unwrap_or(0.).clamp(0., 1.)
+                f["wordScanProgress"]
+                    .as_f64()
+                    .or_else(|| f["lineProgress"].as_f64())
+                    .unwrap_or(0.)
+                    .clamp(0., 1.)
             } else {
                 0.
             },
@@ -3579,7 +4034,7 @@ impl App {
             progress_glow: self.flag("ProgressBarGlow", true),
             lyric_glow: self.flag("MusicLyricGlow", true),
             transport_theme: dotisle_render::transport::TransportTheme::from_setting(
-                self.settings["TransportTheme"].as_str().unwrap_or("Reef"),
+                self.settings["TransportTheme"].as_str().unwrap_or("Layered"),
             ),
             hover: self.hover,
             pressed: self.pressed,
@@ -3664,24 +4119,6 @@ impl App {
         self.renderer = Some(renderer);
         result
     }
-    fn uses_liquid_glass_material(&self) -> bool {
-        [
-            "IslandMaterial",
-            "ClassicCapsuleMaterial",
-            "MiniMaterial",
-            "MiniExpandedMaterial",
-            "PopupMaterial",
-        ]
-        .iter()
-        .any(|k| self.settings[k].as_str() == Some("LiquidGlass"))
-    }
-    fn liquid_glass_source(&self) -> backdrop_capture::BackdropSource {
-        backdrop_capture::BackdropSource::from_setting(
-            self.settings["LiquidGlassSource"]
-                .as_str()
-                .unwrap_or("Live"),
-        )
-    }
     unsafe fn draw(&mut self) -> Result<()> {
         if self.hidden_edge() || self.hidden_mini_mode() || self.island_morph.active() {
             self.opacity = 1.;
@@ -3697,10 +4134,6 @@ impl App {
         // frame (a pale ghost of the capsule). Hide the visual window instead of
         // trusting the compositor to discard it.
         if !showing {
-            self.backdrop_capturer.deactivate(self.visual_hwnd);
-            if let Some(r) = &mut self.renderer {
-                r.release_liquid_glass();
-            }
             if IsWindowVisible(self.visual_hwnd).as_bool() {
                 let _ = ShowWindow(self.visual_hwnd, SW_HIDE);
             }
@@ -3708,24 +4141,6 @@ impl App {
             return Ok(());
         }
         self.ensure_renderer()?;
-        let active_lg = self.uses_liquid_glass_material() && !(self.hidden_edge() && !self.island_morph.active());
-        if active_lg {
-            let animating = self.island_morph.active() || self.frame.card_reveal > 0.01 && self.frame.card_reveal < 0.99;
-            if let Some(cap) = self.backdrop_capturer.capture_if_due(
-                self.visual_hwnd,
-                self.liquid_glass_source(),
-                animating,
-            ) {
-                if let Some(r) = &mut self.renderer {
-                    r.update_liquid_glass_backdrop(&cap.rgba, cap.width, cap.height);
-                }
-            }
-        } else {
-            self.backdrop_capturer.deactivate(self.visual_hwnd);
-            if let Some(r) = &mut self.renderer {
-                r.release_liquid_glass();
-            }
-        }
         if let Some(mut r) = self.renderer.take() {
             let result = r.render(&self.scene(), true);
             self.renderer = Some(r);
@@ -3892,10 +4307,15 @@ impl App {
             self.settings["PopupMaterial"].as_str().unwrap_or("Acrylic"),
         );
         let cover = self.flag("ExpandedMonetEnabled", true);
-        self.renderer
+        let mut theme = self
+            .renderer
             .as_ref()
             .map(|r| r.material_theme(material, cover))
-            .unwrap_or_else(|| renderer::MaterialTheme::new(material, cover))
+            .unwrap_or_else(|| renderer::MaterialTheme::new(material, cover));
+        // Popup hosts must paint the real accessibility state; the island scene
+        // gets the same value through Scene::dynamic_high_contrast.
+        theme.high_contrast = self.flag("DynamicColorHighContrast", false);
+        theme
     }
     fn sync_bottom_material(&mut self) {
         if self.bottom_osd.visible() {
@@ -4097,7 +4517,6 @@ impl App {
     unsafe fn hide_island_windows(&mut self) {
         let _ = ShowWindow(self.hwnd, SW_HIDE);
         let _ = ShowWindow(self.visual_hwnd, SW_HIDE);
-        self.backdrop_capturer.deactivate(self.visual_hwnd);
     }
     unsafe fn poll_island_visibility(&mut self, force: bool) -> Result<()> {
         let docked = self.taskbar_mode() && !self.demo;
@@ -4227,6 +4646,15 @@ impl App {
                 let res = verification_code::copy(&code, self.hwnd);
                 self.top_popup
                     .set_copy_feedback(res.is_ok(), res.err().unwrap_or_default());
+            }
+            Some(top_popup::Event::RecordHydration) => {
+                match self.record_hydration() {
+                    Ok(_) => {
+                        self.top_popup.dismiss();
+                        self.dirty = true;
+                    }
+                    Err(message) => self.error = Some(message),
+                }
             }
             None => {}
         }
@@ -4547,6 +4975,20 @@ impl App {
             }
             self.dirty = true;
         }
+        let target_width = self.card_width();
+        if (self.layout.card.w - target_width).abs() > 0.01 {
+            let weight = if self.flag("Animation", true) {
+                1. - (-dt.as_secs_f64() * 26.).exp()
+            } else {
+                1.
+            };
+            self.layout.card.w += (target_width - self.layout.card.w) * weight;
+            if (self.layout.card.w - target_width).abs() < 0.1 {
+                self.layout.card.w = target_width;
+            }
+            self.layout.card.x = (self.layout.host.w - self.layout.card.w) / 2.;
+            self.dirty = true;
+        }
         if !self.banner.visible() && self.hide_at.is_some_and(|t| Instant::now() >= t) {
             self.hide_at = None;
             if !self.base_needed() { self.fade(0.); }
@@ -4665,8 +5107,8 @@ impl App {
             self.hover_since = Instant::now();
             self.dirty = true;
         }
-        if hit == volume::BUTTON {let old=(self.volume.level,self.volume.muted);self.volume.refresh(false);if old!=(self.volume.level,self.volume.muted){self.dirty=true}} else {self.volume.leave();}
-        let tooltip = (hit == 6 || hit == volume::BUTTON || hit == 51 || hit == layout::ACTIVITY_CLOSE) && self.hover_since.elapsed() >= Duration::from_millis(450);
+        if matches!(hit, volume::BUTTON | volume::RAIL) {let old=(self.volume.level,self.volume.muted);self.volume.refresh(false);if old!=(self.volume.level,self.volume.muted){self.dirty=true}} else {self.volume.leave();}
+        let tooltip = (hit == 6 || hit == volume::BUTTON || hit == volume::RAIL || hit == 51 || hit == layout::ACTIVITY_CLOSE) && self.hover_since.elapsed() >= Duration::from_millis(450);
         if self.tooltip_visible != tooltip {
             self.tooltip_visible = tooltip;
             self.dirty = true;
@@ -4753,13 +5195,13 @@ impl App {
         if self.taskbar_mode()
             && !self.island_suppressed()
             && !self.alerts.visible()
-            && !self.alerts.next_island_only()
+            && !self.alerts.next_taskbar_island_only()
             && !self.top_popup.visible()
             && !self.user_hidden
             && !self.session_locked
             && !self.flag("PauseNotifications", false)
         {
-            if let Some(alert) = self.alerts.pop_next() {
+            if let Some(alert) = self.alerts.pop_next_taskbar() {
                 let font = self.base.join("Assets/Fonts/NotoSansSC.ttf");
                 let animate = self.flag("Animation", true);
                 let theme = self.hint_theme();
@@ -4945,12 +5387,12 @@ impl App {
             }
         }
         self.sync_input_region()?;
-        // 仅当选用液态玻璃 Beta + 实时画面源且灵动岛可见非蓝条时，保持 30fps 轻量捕获刷新
-        if !self.dirty
-            && self.opacity > 0.001
-            && self.uses_liquid_glass_material()
-            && self.liquid_glass_source() == backdrop_capture::BackdropSource::Live
-            && !(self.hidden_edge() && !self.island_morph.active())
+        // 音乐播放或活跃计时期间持续驱动重绘，确保收起态/展开态 5 柱音浪与歌词涂色顺畅跳动。
+        if self.opacity > 0.001
+            && self.flag("Animation", true)
+            && !self.fullscreen_suppressed
+            && !self.user_hidden
+            && (self.snapshot["isPlaying"] == true || self.auxiliary_state().0)
         {
             self.dirty = true;
         }
@@ -5043,6 +5485,59 @@ impl App {
                 let up = PostMessageW(Some(self.hwnd), WM_LBUTTONUP, WPARAM(0), pos);
                 json!({"success":down.is_ok()&&up.is_ok()})
             }
+            "testVolumeSeed"
+                if self.demo
+                    && std::env::var("LYRICISLAND_TEST_PIPE")
+                        .is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) =>
+            {
+                let level = r["value"]["level"].as_u64().unwrap_or(60).min(100) as u8;
+                self.volume.level = Some(level);
+                self.volume.muted = false;
+                json!({"success":true,"level":level})
+            }
+            "testTodoSeed"
+                if self.demo
+                    && std::env::var("LYRICISLAND_TEST_PIPE")
+                        .is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) =>
+            {
+                // Demo uses an empty Store path so it can never touch the user's
+                // real todo file. Seed the in-memory list used by the live window
+                // fixture instead, then rebuild the component list exactly like a
+                // real save would.
+                self.todo_now = todos::Now::local();
+                let value = &r["value"];
+                let id = format!("test-seed-{}", self.todos.items.len() + 1);
+                self.todos.items.push(todos::Todo {
+                    id: id.clone(),
+                    title: value["title"].as_str().unwrap_or("switch rail fixture").into(),
+                    content: String::new(),
+                    date: value["date"].as_str().unwrap_or(&self.todo_now.date).into(),
+                    time: value["time"].as_str().unwrap_or("23:59").into(),
+                    daily: false,
+                    color: todos::default_color(),
+                    completed: false,
+                    completed_date: None,
+                    last_reminded_date: None,
+                    snooze_until: None,
+                });
+                self.refresh_components();
+                let count = self.todos.items.iter().filter(|t| !t.done(&self.todo_now)).count();
+                json!({"success":true,"id":id,"todoCount":count})
+            }
+            "testSetHeld"
+                if std::env::var("LYRICISLAND_TEST_PIPE")
+                    .is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) =>
+            {
+                self.held = r["value"]["held"].as_bool().unwrap_or(false);
+                self.dirty = true;
+                json!({"success":true,"held":self.held})
+            }
+            "testSystemVolume"
+                if std::env::var("LYRICISLAND_TEST_PIPE")
+                    .is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) =>
+            {
+                json!({"success":true,"level":volume::probe_level()})
+            }
             "testPointerClick"
                 if std::env::var("LYRICISLAND_TEST_PIPE")
                     .is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) =>
@@ -5057,6 +5552,42 @@ impl App {
                 let down = PostMessageW(Some(self.hwnd), WM_LBUTTONDOWN, WPARAM(1), pos);
                 let up = PostMessageW(Some(self.hwnd), WM_LBUTTONUP, WPARAM(0), pos);
                 json!({"success":down.is_ok()&&up.is_ok()})
+            }
+            "testAlertClick"
+                if std::env::var("LYRICISLAND_TEST_PIPE")
+                    .is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) =>
+            {
+                let (rect, _, _) = self
+                    .alerts
+                    .banner
+                    .presentation(self.start.elapsed().as_secs_f64());
+                let x_fraction = r["value"]["x"].as_f64().unwrap_or(0.5).clamp(0., 1.);
+                let y_fraction = r["value"]["y"].as_f64().unwrap_or(0.5).clamp(0., 1.);
+                let scale = GetDpiForWindow(self.hwnd).max(96) as f64 / 96.;
+                let x = ((rect.x + rect.w * x_fraction) * scale).round() as u16;
+                let y = ((rect.y + rect.h * y_fraction) * scale).round() as u16;
+                let pos = LPARAM(((y as u32) << 16 | x as u32) as isize);
+                let down = PostMessageW(Some(self.hwnd), WM_LBUTTONDOWN, WPARAM(1), pos);
+                let up = PostMessageW(Some(self.hwnd), WM_LBUTTONUP, WPARAM(0), pos);
+                json!({"success":down.is_ok()&&up.is_ok(),"rect":rect,"x":x,"y":y})
+            }
+            "testDismissAlert"
+                if std::env::var("LYRICISLAND_TEST_PIPE")
+                    .is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) =>
+            {
+                let (r, rad) = self.shape();
+                self.alerts.dismiss(r, rad, self.start.elapsed().as_secs_f64(), self.flag("Animation", true));
+                self.dirty = true;
+                json!({"success":true})
+            }
+            "testClearAlerts"
+                if std::env::var("LYRICISLAND_TEST_PIPE")
+                    .is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) =>
+            {
+                self.alerts = Default::default();
+                unsafe { self.top_popup.clear(); }
+                self.dirty = true;
+                json!({"success":true})
             }
             "testCompactFrame"
                 if self.demo
@@ -5089,9 +5620,84 @@ impl App {
                 state["notificationContent"]=self.banner.notice.as_ref().map(|n|json!({"appId":n.app_id,"titleCharacters":n.title.chars().count(),"bodyCharacters":n.body.chars().count(),"iconBytes":n.icon.as_ref().map_or(0,Vec::len)})).unwrap_or(Value::Null);
                 if std::env::var("LYRICISLAND_TEST_PIPE").is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) {
                     state["testMessageAlert"]=json!(self.alerts.active.as_ref().filter(|a|a.key.starts_with("message:")).map(|a|json!({"title":a.title,"detail":a.detail,"trailing":a.trailing})));
+                    let (shape, radius) = self.shape();
+                    state["testShapeRect"] = json!({"rect":shape,"radius":radius});
+                    state["testTaskbarMode"] = json!(self.taskbar_mode());
+                    state["testTaskbarTransparent"] = json!(self.settings["TaskbarStyle"].as_str().unwrap_or("Transparent") != "Pill");
+                    if let Some(p) = self.last_taskbar_probe {
+                        state["testTaskbarProbe"] = json!({
+                            "hwnd": p.hwnd,
+                            "left": p.taskbar.left,
+                            "top": p.taskbar.top,
+                            "right": p.taskbar.right,
+                            "bottom": p.taskbar.bottom,
+                            "centered": p.centered
+                        });
+                    }
+                    let g = self.music_geometry();
+                    let abs = |r: Rect| {
+                        let c = self.layout.card;
+                        Rect::new(c.x + r.x, c.y + r.y, r.w, r.h)
+                    };
+                    let dock = self.dock_geometry();
+                    let card = self.layout.card;
+                    let centre = |r: Rect| (card.x + r.x + r.w / 2., card.y + r.y + r.h / 2.);
+                    let (progress_x, progress_y) = centre(g.progress_hit);
+                    let (volume_x, volume_y) = centre(g.volume_hit);
+                    let a1_panel = self.a1_panel_shell();
+                    let footer = if a1_panel && self.panel.as_ref().is_some_and(|p| p.kind == 2) {
+                        layout::a1_todo_footer(card.w, card.h)
+                    } else {
+                        layout::todo_footer(card.w, card.h)
+                    };
+                    let (footer_x, footer_y) = centre(footer);
+                    let close = if a1_panel { layout::a1_close(card.w) } else { layout::activity_close(card.w) };
+                    let (close_x, close_y) = centre(close);
+                    let (dock_x, dock_y) = dock.map(|d| (d.music.x + d.music.w / 2., d.music.y + d.music.h / 2.)).unwrap_or((-1., -1.));
+                    state["testInteraction"] = json!({
+                        "hwnd": self.hwnd.0 as i64,
+                        "visualHwnd": self.visual_hwnd.0 as i64,
+                        "dpi": unsafe { GetDpiForWindow(self.hwnd) }.max(96),
+                        "shape": shape,
+                        "card": self.layout.card,
+                        "volumeRail": abs(g.volume_rail),
+                        "volumeHit": abs(g.volume_hit),
+                        "progressHit": abs(g.progress_hit),
+                        "pause": g.buttons.iter().find(|(id, _)| *id == 4).map(|(_, r)| abs(*r)),
+                        "dock": dock.map(|d| json!({
+                            "rect": d.rect, "music": d.music, "focus": d.focus, "todo": d.todo,
+                            "resident": d.resident, "divider": d.divider, "control": d.control
+                        })),
+                        "hover": self.hover,
+                        "pressed": self.pressed,
+                        "expanded": self.expanded,
+                        "switching": self.switching,
+                        "slideOffset": self.slide.value,
+                        "cardActionsReady": self.card_actions_ready(),
+                        "hitProbes": {
+                            "musicProgress": self.hit(progress_x, progress_y),
+                            "musicVolume": self.hit(volume_x, volume_y),
+                            "todoFooter": self.hit(footer_x, footer_y),
+                            "activityClose": self.hit(close_x, close_y),
+                            "dockMusic": if dock_x >= 0. { self.hit(dock_x, dock_y) } else { -1 },
+                        },
+                        "selected": self.selected,
+                        "dockSelected": self.dock_selection().map(|action| format!("{action:?}")),
+                        "held": self.held,
+                        "cursorInside": self.cursor_inside,
+                        "leaveGrace": self.leave_at.is_some(),
+                        "volume": self.volume.level,
+                        "volumeMuted": self.volume.muted,
+                        "volumeDragging": self.volume_dragging,
+                        "seeking": self.seeking,
+                        "timerCount": self.timers.items.len(),
+                        "todoCount": self.todos.items.len(),
+                        "pendingPage": self.pending_page,
+                        "pendingCenterAction": self.pending_center_action
+                    });
                 }
                 state["islandWindowPresent"] = json!(self.opacity > 0.001);
-                state["idleClickThrough"] = json!(self.input_region == Some([0; 10]));
+                state["idleClickThrough"] = json!(self.input_region == Some([0; 18]));
                 state["verificationAlertVisible"] = json!(self.alerts.visible() && self.alerts.active.as_ref().is_some_and(|a|a.code.is_some()));
                 state["verificationCodeLength"] = json!(self.alerts.active.as_ref().and_then(|a|a.code.as_ref()).map(String::len));
                 state["residentIdle"] = json!(self.resident_idle());
@@ -5123,14 +5729,45 @@ impl App {
                     && self.alerts.banner.open {
                     let (rect, _, _) = self.alerts.banner.presentation(self.start.elapsed().as_secs_f64());
                     state["testAlertRect"] = json!(rect);
-                    if let Some(alert) = self.alerts.active.as_ref().filter(|alert| alert.code.is_none()) {
+                    if let Some(alert) = self.alerts.active.as_ref() {
                         state["testAlertKey"] = json!(alert.key);
+                        state["testAlertHasCode"] = json!(alert.code.is_some());
+                        state["testAlertDetail"] = json!(alert.detail);
+                        state["testAlertCopied"] = json!(alert.code.is_some() && alert.detail == "验证码已写入剪贴板");
                     }
                     if self.alerts.active.as_ref().is_some_and(|a| a.hydration.is_some()) {
                         if let Some(g) = capsule_alert::WaterLayout::in_card(rect) {
                             state["testWaterLayout"] = json!({"track":g.track,"record":g.record,"later":g.later});
                         }
                     }
+                    if self.alerts.active.as_ref().is_some_and(|a| matches!(a.icon.as_str(), "WaterReminder" | "StandReminder")) {
+                        if let Some(g) = capsule_alert::WellnessLayout::in_card(rect) {
+                            state["testWellnessLayout"] = json!({"dismiss":g.dismiss});
+                        }
+                    }
+                    if self.alerts.active.as_ref().is_some_and(|a| a.code.is_some()) {
+                        let g = crate::verification_code::layout(rect, self.layout.host.w);
+                        state["testVerificationLayout"] = json!({"body":g.body,"action":g.action});
+                    }
+                }
+                if std::env::var("LYRICISLAND_TEST_PIPE").is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) {
+                    if let Some(popup) = self.top_popup.test_snapshot() {
+                        state["testTopPopup"] = json!({
+                            "visible": self.top_popup.visible(),
+                            "hwnd": popup.hwnd,
+                            "card": popup.card,
+                            "radius": popup.radius,
+                            "dpi": popup.dpi,
+                            "opacity": popup.opacity,
+                            "highContrast": popup.high_contrast,
+                            "notice": popup.notice,
+                            "alertKey": popup.alert_key,
+                            "water": popup.water.as_ref().map(|g|json!({"track":g.track,"record":g.record,"later":g.later})),
+                            "wellness": popup.wellness.as_ref().map(|g|json!({"dismiss":g.dismiss})),
+                            "wmDown": popup.wm_down,
+                        });
+                    }
+                    state["testTopPopupInput"] = json!({"wmDown": top_popup::down_count()});
                 }
                 state["rendererLoaded"] = json!(self.renderer.is_some());
                 state["pluginError"] = json!(self.plugins.error);
@@ -5308,6 +5945,38 @@ impl App {
                 };
                 let on = r["value"]["on"].as_bool().unwrap_or(true);
                 self.show_osd(osd::Hint { kind, on }, true);
+                json!({"success":true})
+            }
+            "testAlertPreview"
+                if std::env::var("LYRICISLAND_TEST_PIPE")
+                    .is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) =>
+            {
+                use capsule_alert::Alert;
+                let kind = r["value"]["kind"].as_str().unwrap_or("hydration");
+                let alert = match kind {
+                    "hydration" => Alert::wellness(reminder_plugins::Kind::Water).with_hydration(
+                        reminder_plugins::Hydration { goal_ml: 2000, serving_ml: 250, drank_ml: 750 },
+                    ),
+                    "stand" => Alert::wellness(reminder_plugins::Kind::Stand),
+                    "weather" => {
+                        let mut a = Alert::new("weather:preview".into(), "Rain", "上海 · 即将降雨".into(),
+                            "预计 15:40 开始 · 预计 16:20 结束 · 小时预报".into());
+                        a.trailing = "16°C".into(); a.width = 440.; a.height = 104.; a
+                    }
+                    "device" => Alert::device("preview-buds", "Headphones", "AirPods Pro", true, Some(92), false),
+                    "device-low" => Alert::device("preview-mouse", "Mouse", "MX Master 3S", true, Some(12), true),
+                    "otp" => Alert::verification("preview-mail", "阿里云 邮箱验证码", "849206".into()),
+                    "otp-copied" => {
+                        let mut a = Alert::verification("preview-mail-copied", "阿里云 邮箱验证码", "849206".into());
+                        a.detail = "验证码已写入剪贴板".into(); a
+                    }
+                    "message" => Alert::message("WeChat", "微信", None),
+                    "quota" => Alert::quota("preview", "Command Code", [Some(12.), None], [20, 10]),
+                    "relay" => Alert::relay_balance("preview", "New API 中转站",
+                        ai_quota::RelayBalance { amount: 0.72, currency: ai_quota::RelayUnit::Usd, key: true }),
+                    _ => return json!({"success":false,"message":"unknown test alert kind"}),
+                };
+                self.alerts.enqueue(alert);
                 json!({"success":true})
             }
             "mailOtp" => {
@@ -6006,7 +6675,11 @@ impl App {
                     .unwrap_or_default();
                     self.custom_from = None;
                     let final_height = self.card_height();
-                    if self.flag("Animation", true) && self.expanded {
+                    // 仅自定义布局变更使用 custom_from 插值；预设三套布局由 start_music_shift() 驱动 music_mix，避免 custom_geometry 阻断 A1 黑曜石布局。
+                    if r["value"]["key"] == "MusicCustomLayout"
+                        && self.flag("Animation", true)
+                        && self.expanded
+                    {
                         self.custom_from = Some(previous_geometry);
                         self.custom_start = Instant::now();
                     }
@@ -6424,6 +7097,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let y = ((lparam.0 >> 16) as u16 as i16) as f64 / s;
                     a.pressed = a.hit(x, y);
                     a.press_origin = (a.pressed >= 0).then_some((x, y));
+                    a.press_module = a.selected.clone();
                     a.agent_pressed_token=a.agent.view.prompt.as_ref().map(|p|p.token);
                     // 用户主动交互时若正处于边缘临时浮现状态，转为常态显示
                     if a.edge_revealed && a.pressed >= 0 {
@@ -6466,6 +7140,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             a.seek_track =
                                 a.snapshot["track"]["id"].as_str().unwrap_or("").to_string();
                             a.update_seek(x);
+                        } else if a.pressed == volume::RAIL {
+                            a.begin_volume_drag(x);
                         }
                     }
                     return LRESULT(0);
@@ -6538,14 +7214,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let s = GetDpiForWindow(hwnd).max(96) as f64 / 96.;
                         a.update_seek((lparam.0 as u16 as i16) as f64 / s);
                     }
+                    if a.volume_dragging {
+                        a.update_volume_drag(x);
+                    }
                     return LRESULT(0);
                 }
                 WM_LBUTTONUP => {
                     a.float_drag_arm = None;
                     let dragged = a.dragging.take();
                     let press_origin = a.press_origin.take();
+                    let press_module = std::mem::take(&mut a.press_module);
                     let swipe = a.swipe.take();
                     let seeking = std::mem::take(&mut a.seeking);
+                    let volume_dragging = a.finish_volume_drag();
                     let pressed = std::mem::replace(&mut a.pressed, 0);
                     let same_agent_prompt=a.agent_pressed_token.take()==a.agent.view.prompt.as_ref().map(|p|p.token);
                     let seek_track = std::mem::take(&mut a.seek_track);
@@ -6585,8 +7266,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                         .unwrap_or(0.),
                             );
                         }
-                    } else if hit == pressed && hit >= 0 && within_click_slop(press_origin, x, y)
-                        && (hit < agent_island::COLLAPSE || same_agent_prompt) {
+                    } else if !volume_dragging
+                        && hit == pressed
+                        && hit >= 0
+                        && press_module == a.selected
+                        && within_click_slop(press_origin, x, y)
+                        && (hit < agent_island::COLLAPSE || same_agent_prompt)
+                    {
                         a.activate(hit)
                     }
                     a.pressed = 0;
@@ -6606,6 +7292,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     a.drag_target.clear();
                     a.drag_panel = None;
                     a.seeking = false;
+                    a.volume_dragging = false;
                     a.pressed = 0;
                     a.dirty = true;
                     return LRESULT(0);
@@ -6789,6 +7476,7 @@ fn font_base() -> PathBuf {
 unsafe fn create(a: &mut App, owner: *const RefCell<App>, hidden: bool) -> Result<()> {
     shell::ensure_per_monitor_dpi_awareness();
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+    a.volume.refresh(true);
     a.transparent = windows::UI::ViewManagement::UISettings::new()
         .and_then(|s| s.AdvancedEffectsEnabled())
         .unwrap_or(false);
@@ -7019,30 +7707,142 @@ unsafe fn wellness_preview(a: &mut App, directory: &Path) -> std::result::Result
     a.layout = Layout::new(304.);
     a.layout.set_compact(304., 40.);
     a.layout.host.h = 220.;
-    let dpi = 144.;
-    let scale = dpi / 96.;
     let mut renderer = a.renderer.take().ok_or("missing preview renderer")?;
-    renderer.resize((a.layout.host.w * scale) as u32, (a.layout.host.h * scale) as u32, dpi as f32);
     use capsule_alert::Alert;
+    let mut weather = Alert::new(
+        "weather:preview:rain".into(),
+        "Rain",
+        "上海 · 即将降雨".into(),
+        "预计 15:40 开始 · 预计 16:20 结束 · 小时预报".into(),
+    );
+    weather.trailing = "16°C".into();
+    weather.width = 440.;
+    weather.height = 104.;
+    let device_ok = Alert::device("preview-buds", "Headphones", "AirPods Pro", true, Some(92), false);
+    let device_low = Alert::device("preview-mouse", "Mouse", "MX Master 3S", true, Some(12), true);
+    let otp = Alert::verification("preview-mail", "阿里云 邮箱验证码", "849206".into());
+    let mut otp_copied = Alert::verification("preview-mail-copied", "阿里云 邮箱验证码", "849206".into());
+    otp_copied.detail = "验证码已写入剪贴板".into();
+    let message = Alert::message("WeChat", "微信", None);
     let previews = [
         (Alert::wellness(Water).with_hydration(reminder_plugins::Hydration{goal_ml:2000,serving_ml:250,drank_ml:750}), "hydration"),
         (Alert::wellness(Stand), "sedentary"),
+        (weather, "weather-rain"),
+        (device_ok, "device-connected"),
+        (device_low, "device-low-battery"),
+        (otp, "otp-input"),
+        (otp_copied, "otp-copied"),
+        (message, "message-privacy"),
         (Alert::quota("preview", "Command Code", [Some(12.), None], [20, 10]), "quota-low"),
         (Alert::relay_balance("relay-preview", "New API 中转站", ai_quota::RelayBalance {amount:0.72,currency:ai_quota::RelayUnit::Usd,key:true}), "relay-balance"),
         (Alert::relay_balance("relay-preview-cny", "Sub2API 中转站", ai_quota::RelayBalance {amount:0.68,currency:ai_quota::RelayUnit::Cny,key:false}), "relay-balance-cny"),
     ];
-    for (alert, name) in previews {
-        a.alerts = capsule_alert::Hub::default();
-        a.alerts.enqueue(alert);
-        let (base, radius) = a.shape();
-        let now = a.start.elapsed().as_secs_f64();
-        let _ = a.alerts.begin_at(base, radius, a.layout.host, base.y, now - 0.75, false, false);
-        let mut scene = a.scene();
-        scene.layout_scale = scale;
-        scene.animate = false;
-        renderer.render(&scene, false)?;
-        renderer.snapshot(&directory.join(format!("{name}.png")))?;
+    let osd_previews = [
+        (crate::notifications::Notice { app_id: "LyricIsland.System.Caps".into(), app_name: String::new(), title: "大写锁定".into(), body: "已开启".into(), icon: None }, "osd-caps"),
+        (crate::notifications::Notice { app_id: "LyricIsland.System.Mic".into(), app_name: String::new(), title: "麦克风".into(), body: "已静音".into(), icon: None }, "osd-mic-muted"),
+    ];
+    // The handoff is a 2x reference; render both the standard 96 DPI and the
+    // 192 DPI evidence so layout and optical details can be compared directly.
+    for (dpi, suffix) in [(96., ""), (192., "@192")] {
+        let scale = dpi / 96.;
+        renderer.resize((a.layout.host.w * scale) as u32, (a.layout.host.h * scale) as u32, dpi as f32);
+        a.banner = crate::banner::Banner::default();
+        a.osd_banner = crate::banner::Banner::default();
+        for (alert, name) in &previews {
+            a.alerts = capsule_alert::Hub::default();
+            a.alerts.enqueue(alert.clone());
+            let (base, radius) = a.shape();
+            let now = a.start.elapsed().as_secs_f64();
+            let _ = a.alerts.begin_at(base, radius, a.layout.host, base.y, now - 0.75, false, false);
+            let mut scene = a.scene();
+            scene.layout_scale = scale;
+            scene.animate = false;
+            renderer.render(&scene, false)?;
+            renderer.snapshot(&directory.join(format!("{name}{suffix}.png")))?;
+        }
+        for (notice, name) in &osd_previews {
+            a.alerts = capsule_alert::Hub::default();
+            a.osd_banner = crate::banner::Banner::default();
+            let (base, radius) = a.shape();
+            a.osd_banner.show_compact(notice.clone(), base, radius, a.layout.host.w, a.start.elapsed().as_secs_f64() - 0.75, false);
+            let mut scene = a.scene();
+            scene.layout_scale = scale;
+            scene.animate = false;
+            renderer.render(&scene, false)?;
+            renderer.snapshot(&directory.join(format!("{name}{suffix}.png")))?;
+        }
     }
+    // Keep an explicit fixture proving the original LightField popup shading
+    // remains a separate material instead of being folded into the Acrylic shell.
+    a.settings["PopupMaterial"] = serde_json::json!("LightField");
+    a.banner = crate::banner::Banner::default();
+    a.osd_banner = crate::banner::Banner::default();
+    renderer.resize((a.layout.host.w * 2.) as u32, (a.layout.host.h * 2.) as u32, 192.);
+    a.alerts = capsule_alert::Hub::default();
+    a.alerts.enqueue(previews[0].0.clone());
+    let (base, radius) = a.shape();
+    let _ = a.alerts.begin_at(base, radius, a.layout.host, base.y, a.start.elapsed().as_secs_f64() - 0.75, false, false);
+    let mut scene = a.scene();
+    scene.layout_scale = 2.;
+    scene.animate = false;
+    renderer.render(&scene, false)?;
+    renderer.snapshot(&directory.join("hydration-lightfield@192.png"))?;
+    a.settings["PopupMaterial"] = serde_json::json!("Acrylic");
+    Ok(())
+}
+
+/// Deterministic capture through the real taskbar-mode `render_top_popup`
+/// entry point, with the dynamic host (card + entry travel + double shadow).
+unsafe fn top_popup_preview(a: &mut App, directory: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use capsule_alert::Alert;
+    use reminder_plugins::Kind;
+    std::fs::create_dir_all(directory)?;
+    a.opacity = 1.;
+    let mut renderer = a.renderer.take().ok_or("missing preview renderer")?;
+    renderer.set_material_theme(&renderer::MaterialTheme::new(renderer::Material::Acrylic, false))?;
+    let previews = [
+        (Alert::wellness(Kind::Water).with_hydration(reminder_plugins::Hydration{goal_ml:2000,serving_ml:250,drank_ml:750}), "hydration", 80.),
+        (Alert::wellness(Kind::Stand), "sedentary", 80.),
+        (Alert::quota("preview", "Command Code", [Some(12.), None], [20, 10]), "quota-low", 124.),
+        (Alert::relay_balance("relay-preview", "New API", ai_quota::RelayBalance {amount:0.72,currency:ai_quota::RelayUnit::Usd,key:true}), "relay-balance", 124.),
+        (Alert::verification("preview-mail", "阿里云 · 邮箱验证码", "849206".into()), "otp-input", 80.),
+        (Alert::device("preview-buds", "Headphones", "AirPods Pro", true, Some(92), false), "device-connected", 64.),
+    ];
+    let work_w = 696.;
+    for (dpi, suffix) in [(96., ""), (192., "@192")] {
+        let scale = dpi / 96.;
+        for (alert, name, height) in &previews {
+            assert!((alert.height - height).abs() < 0.01, "{name} fixture height drifted");
+            let plan = top_popup::plan_card(work_w, alert.width, alert.height);
+            renderer.resize((plan.host_w * scale) as u32, (plan.host_h * scale) as u32, dpi as f32);
+            renderer.render_top_popup(
+                None,
+                Some(alert),
+                None,
+                plan.card,
+                plan.radius,
+                1.,
+                crate::surface::Surface::expanded(renderer::Material::Acrylic, false),
+                false,
+            )?;
+            renderer.snapshot(&directory.join(format!("top-popup-{name}{suffix}.png")))?;
+        }
+    }
+    // Visibly exercise the same entry point with Windows high contrast on.
+    let plan = top_popup::plan_card(work_w, previews[0].0.width, previews[0].0.height);
+    renderer.resize((plan.host_w * 2.) as u32, (plan.host_h * 2.) as u32, 192.);
+    renderer.render_top_popup(
+        None,
+        Some(&previews[0].0),
+        None,
+        plan.card,
+        plan.radius,
+        1.,
+        crate::surface::Surface::expanded(renderer::Material::Acrylic, false).with_high_contrast(true),
+        false,
+    )?;
+    renderer.snapshot(&directory.join("top-popup-hydration-high-contrast@192.png"))?;
+    a.renderer = Some(renderer);
     Ok(())
 }
 
@@ -7336,6 +8136,96 @@ unsafe fn icon_preview(
     Ok(())
 }
 mod consent;
+/// Render one deterministic A1 transition frame through the production
+/// renderer and record both the paint-only dock and the still-gated input dock.
+fn a1_shot<'a>(
+    app: &'a App,
+    renderer: &mut Renderer,
+    directory: &Path,
+    name: &str,
+    phase: &str,
+    sample_ms: f64,
+    dpi: f64,
+    title: &'a str,
+    artist: &'a str,
+    device: Option<&'a str>,
+    manifest: &mut Vec<serde_json::Value>,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let mut scene = app.scene();
+    scene.music_layout = layout::MusicLayout::SideBySide;
+    scene.music_mix = 0.;
+    scene.layout_scale = dpi / 96.;
+    scene.title = title;
+    scene.artist = artist;
+    scene.lyric = "为你弹奏萧邦的夜曲";
+    scene.previous_context = "一群嗜血的蚂蚁被腐肉所吸引";
+    scene.secondary = "纪念我死去的爱情";
+    scene.next_context = "";
+    scene.playing = true;
+    scene.play_shape = 1.;
+    scene.animate = false;
+    scene.highlight = 0.42;
+    scene.has_track = true;
+    scene.progress = 102. / 226.;
+    scene.elapsed = 102.;
+    scene.duration = 226.;
+    scene.audio_device = device;
+    scene.source_badge = true;
+    scene.volume_level = Some(78);
+    scene.volume_muted = false;
+    scene.lyric_age_ms = 1000.;
+    scene.cover_age_ms = 1000.;
+    scene.component_count = 1;
+    unsafe {
+        renderer.render(&scene, false)?;
+        renderer.snapshot(&directory.join(name))?;
+    }
+    let input_dock = app.dock_geometry();
+    let paint_dock = app.dock_paint();
+    let (expanded_w, compact_w) = crate::motion::transition_content_weights(app.frame);
+    let mut hit_probe = serde_json::Map::new();
+    let centre = |r: Rect| (app.layout.card.x + r.x + r.w / 2., app.layout.card.y + r.y + r.h / 2.);
+    if app.selected == "music" {
+        let g = app.music_geometry();
+        let (x, y) = centre(g.progress_hit);
+        hit_probe.insert("progress".into(), json!(app.hit(x, y)));
+        let (x, y) = centre(g.volume_hit);
+        hit_probe.insert("volume".into(), json!(app.hit(x, y)));
+        let (x, y) = centre(g.cover);
+        hit_probe.insert("cover".into(), json!(app.hit(x, y)));
+    } else if app.selected == "todos" {
+        let footer = layout::todo_footer(app.layout.card.w, app.layout.card.h);
+        let (x, y) = centre(footer);
+        hit_probe.insert("todo_footer".into(), json!(app.hit(x, y)));
+        let close = layout::activity_close(app.layout.card.w);
+        let (x, y) = centre(close);
+        hit_probe.insert("close".into(), json!(app.hit(x, y)));
+    }
+    if let Some(d) = app.dock_geometry() {
+        let (x, y) = (d.music.x + d.music.w / 2., d.music.y + d.music.h / 2.);
+        hit_probe.insert("dock_music".into(), json!(app.hit(x, y)));
+    }
+    manifest.push(json!({
+        "file": name,
+        "phase": phase,
+        "dpi": dpi,
+        "sample_ms": sample_ms,
+        "slide_offset": app.slide.value,
+        "card_reveal": app.frame.card_reveal,
+        "card_opacity": app.frame.card_opacity,
+        "content_opacity": app.frame.content_opacity,
+        "content_weights": [expanded_w, compact_w],
+        "card_actions_ready": app.card_actions_ready(),
+        "hit_probe": hit_probe,
+        "dock_paint": paint_dock.map(|(d, a)| json!({"alpha": a, "rect": [d.rect.x, d.rect.y, d.rect.w, d.rect.h]})),
+        "dock_input": input_dock.map(|d| json!([d.rect.x, d.rect.y, d.rect.w, d.rect.h])),
+        "title": title,
+        "artist": artist,
+        "device": device,
+    }));
+    Ok(())
+}
+
 fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     unsafe {
         let args = std::env::args().collect::<Vec<_>>();
@@ -7464,12 +8354,16 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--expanded-material-preview"
                 || s == "--lightfield-preview"
                 || s == "--acrylic-cover-preview"
-                || s == "--liquid-glass-preview"
                 || s == "--upgrade-preview"
+                || s == "--a3-review03-preview"
                 || s == "--mini-preview"
+                || s == "--a1-preview"
+                || s == "--a1-states-preview"
+                || s == "--a1-transition-preview"
                 || s == "--integration-preview"
                 || s == "--agent-preview"
                 || s == "--wellness-preview"
+                || s == "--top-popup-preview"
         }) || tool_mode
             || cover_mode
             || icon_mode
@@ -7565,6 +8459,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
+        if args.get(1).is_some_and(|s| s == "--top-popup-preview") {
+            top_popup_preview(&mut app, Path::new(args.get(2).ok_or("missing top popup capture directory")?))?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
         if args.get(1).is_some_and(|s| s == "--agent-preview") {
             agent_preview(&mut app,Path::new(args.get(2).ok_or("missing agent capture directory")?))?;
             let _=DestroyWindow(app.hwnd);
@@ -7626,18 +8525,18 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
-        if args.get(1).is_some_and(|s| s == "--liquid-glass-preview") {
-            material_preview::liquid_glass_beta(
-                &mut app,
-                Path::new(args.get(2).ok_or("missing liquid glass preview directory")?),
-            )?;
-            let _ = DestroyWindow(app.hwnd);
-            return Ok(());
-        }
         if args.get(1).is_some_and(|s| s == "--upgrade-preview") {
             material_preview::upgrade(
                 &mut app,
                 Path::new(args.get(2).ok_or("missing upgrade preview directory")?),
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--a3-review03-preview") {
+            material_preview::a3_review03(
+                &mut app,
+                Path::new(args.get(2).ok_or("missing A3 review03 preview directory")?),
             )?;
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
@@ -7661,23 +8560,20 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.lyric = "晚风轻轻，音乐刚好".into();
             let mut r = app.renderer.take().unwrap();
             r.set_cover(Some(&std::fs::read(app.base.join("Assets/DemoCover.png"))?))?;
+            // Mini and Classic share one expanded card geometry: the legacy
+            // MiniExpandedMaterial key is compatibility-only and must not invent a
+            // shorter card. Use the real A1 card width and the runtime height so the
+            // capture cannot hide a layout that production never paints.
+            app.music_mix = 0.;
+            app.layout.card.w = lyric_core::island_layout::CARD_WIDTH;
+            app.layout.card.x = (app.layout.host.w - app.layout.card.w) / 2.;
+            app.layout.card.h = app.card_height();
             for mini in [false, true] {
                 app.settings["IslandSizeMode"] = json!(if mini { "Mini" } else { "Classic" });
-                app.layout.card.w = if mini { 420. } else { 400. };
-                app.layout.card.x = (app.layout.host.w - app.layout.card.w) / 2.;
                 for material in ["LightField", "Acrylic"] {
                     for tool in [false, true] {
                         app.settings["IslandMaterial"] = json!(material);
                         app.settings["MiniExpandedMaterial"] = json!(material);
-                        app.layout.card.h = if mini {
-                            if tool {
-                                110.
-                            } else {
-                                120.
-                            }
-                        } else {
-                            220.
-                        };
                         let mut store = timers::Store::new(PathBuf::new());
                         let id = store
                             .create(&json!({"mode":"countdown","duration":300}))
@@ -7938,6 +8834,696 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             device_data_preview::run(&mut app,Path::new(args.get(2).ok_or("missing preview directory")?))?;
             let _=DestroyWindow(app.hwnd);return Ok(());
         }
+        if args.get(1).is_some_and(|s| s == "--a1-preview") {
+            let directory = Path::new(args.get(2).ok_or("missing preview directory")?);
+            std::fs::create_dir_all(directory)?;
+            app.opacity = 1.;
+            app.expanded = true;
+            app.frame = Frame::expanded();
+            app.transition = None;
+            app.music_mix = 0.;
+            app.settings["IslandMaterial"] = json!("Acrylic");
+            app.settings["ClassicCapsuleMaterial"] = json!("Acrylic");
+            app.settings["MiniMaterial"] = json!("Acrylic");
+            app.settings["MiniExpandedMaterial"] = json!("Acrylic");
+            app.layout.card.h = layout::music_height(0., 12.5);
+            let max_music_h = layout::music_height(0., 12.5)
+                .max(layout::music_height(1., 12.5))
+                .max(layout::music_height(2., 12.5));
+            app.layout.host.h = app.layout.host.h.max(max_music_h + 72.);
+            app.lyric = "为你弹奏萧邦的夜曲".into();
+            app.previous_lyric = "一群嗜血的蚂蚁被腐肉所吸引".into();
+            app.compact_secondary = "纪念我死去的爱情".into();
+            app.snapshot["track"] = json!({
+                "title":"夜曲",
+                "artist":"周杰伦",
+                "durationSeconds":226.,
+                "sourceApp":"Netease",
+                "sourceId":"preview"
+            });
+            app.snapshot["isPlaying"] = json!(true);
+            app.snapshot["canSeek"] = json!(true);
+            let base = app.base.clone();
+            app.renderer = None;
+            app.layout.set_compact(260., 36.);
+            for (dpi, name) in [(96., "a1-music-dock-96.png"), (192., "a1-music-dock-192.png")] {
+                let scale = dpi / 96.;
+                let mut renderer = Renderer::new(
+                    app.visual_hwnd,
+                    (app.layout.host.w * scale) as u32,
+                    (app.layout.host.h * scale) as u32,
+                    dpi as f32,
+                    &base.join("Assets/Fonts/NotoSansSC.ttf"),
+                )?;
+                renderer.set_cover(Some(&std::fs::read(base.join("Assets/DemoCover.png"))?))?;
+                let mut scene = app.scene();
+                scene.music_layout = layout::MusicLayout::SideBySide;
+                scene.music_mix = 0.;
+                scene.layout_scale = scale;
+                scene.title = "夜曲";
+                scene.artist = "周杰伦";
+                scene.lyric = "为你弹奏萧邦的夜曲";
+                scene.previous_context = "一群嗜血的蚂蚁被腐肉所吸引";
+                scene.secondary = "纪念我死去的爱情";
+                scene.next_context = "";
+                scene.playing = true;
+                scene.play_shape = 1.;
+                scene.animate = false;
+                // Seed a real mid-line playback state so production clipping shows the
+                // white sung prefix and the subdued unsung suffix.
+                scene.highlight = 0.42;
+                scene.has_track = true;
+                scene.progress = 102. / 226.;
+                scene.elapsed = 102.;
+                scene.duration = 226.;
+                // Preview fixtures may use localized synthetic device/source labels; the
+                // production scene only fills these from Core Audio and the real player.
+                scene.audio_device = Some("AirPods Pro");
+                scene.source_badge = true;
+                scene.volume_level = Some(78);
+                scene.volume_muted = false;
+                scene.dock_selected = Some(lyric_core::dock_layout::DockAction::Music);
+                scene.lyric_age_ms = 1000.;
+                scene.cover_age_ms = 1000.;
+                scene.component_count = 1;
+                scene.activity_scales = [0.82, 1., 0.74];
+                scene.activity_opacity = 1.;
+                renderer.render(&scene, false)?;
+                renderer.snapshot(&directory.join(name))?;
+                scene.frame = Frame::hidden(app.options());
+                scene.music_mix = 0.;
+                scene.controls_opacity = 0.;
+                renderer.render(&scene, false)?;
+                renderer.snapshot(&directory.join(format!(
+                    "a1-music-compact-{}.png",
+                    dpi as u32
+                )))?;
+                if (dpi as u32) == 192 {
+                    // 验证收起态 5 柱音浪随时间与频谱参数真实跳动
+                    scene.animate = true;
+                    scene.time_ms = 900.;
+                    scene.activity_scales = [0.45, 0.95, 0.62];
+                    renderer.render(&scene, false)?;
+                    renderer.snapshot(&directory.join("a1-music-compact-wave-192.png"))?;
+
+                    // 布局 2：宽幅歌词（Separated），同步更新 app 高度与 dock 位置
+                    app.frame = Frame::expanded();
+                    app.settings["MusicExpandedLayout"] = json!("Separated");
+                    app.music_mix = 1.;
+                    app.layout.card.h = layout::music_height(1., 12.5);
+                    {
+                        let mut s2 = app.scene();
+                        s2.music_layout = layout::MusicLayout::Separated;
+                        s2.music_mix = 1.;
+                        s2.layout_scale = scale;
+                        s2.controls_opacity = 1.;
+                        s2.title = "夜曲";
+                        s2.artist = "周杰伦";
+                        s2.lyric = "为你弹奏萧邦的夜曲";
+                        s2.previous_context = "一群嗜血的蚂蚁被腐肉所吸引";
+                        s2.secondary = "纪念我死去的爱情";
+                        s2.next_context = "";
+                        s2.playing = true;
+                        s2.play_shape = 1.;
+                        s2.animate = true;
+                        s2.time_ms = 1240.;
+                        s2.highlight = 0.55;
+                        s2.has_track = true;
+                        s2.progress = 102. / 226.;
+                        s2.elapsed = 102.;
+                        s2.duration = 226.;
+                        s2.audio_device = Some("扬声器 (Realtek)");
+                        s2.source_badge = true;
+                        s2.volume_level = Some(78);
+                        s2.volume_muted = false;
+                        s2.dock_selected = Some(lyric_core::dock_layout::DockAction::Music);
+                        s2.lyric_age_ms = 1000.;
+                        s2.cover_age_ms = 1000.;
+                        s2.component_count = 1;
+                        s2.activity_scales = [0.82, 1., 0.74];
+                        s2.activity_opacity = 1.;
+                        renderer.render(&s2, false)?;
+                        renderer.snapshot(&directory.join("a1-music-separated-192.png"))?;
+                    }
+
+                    // 布局 3：居中沉浸（LyricFocus），验证顶部对称头组与居中三行大歌词
+                    app.settings["MusicExpandedLayout"] = json!("LyricFocus");
+                    app.music_mix = 2.;
+                    app.layout.card.h = layout::music_height(2., 12.5);
+                    {
+                        let mut s3 = app.scene();
+                        s3.music_layout = layout::MusicLayout::LyricFocus;
+                        s3.music_mix = 2.;
+                        s3.layout_scale = scale;
+                        s3.controls_opacity = 1.;
+                        s3.title = "夜曲";
+                        s3.artist = "周杰伦";
+                        s3.lyric = "为你弹奏萧邦的夜曲";
+                        s3.previous_context = "一群嗜血的蚂蚁被腐肉所吸引";
+                        s3.secondary = "纪念我死去的爱情";
+                        s3.next_context = "";
+                        s3.playing = true;
+                        s3.play_shape = 1.;
+                        s3.animate = true;
+                        s3.time_ms = 2480.;
+                        s3.highlight = 0.55;
+                        s3.has_track = true;
+                        s3.progress = 102. / 226.;
+                        s3.elapsed = 102.;
+                        s3.duration = 226.;
+                        s3.audio_device = Some("AirPods Pro");
+                        s3.source_badge = true;
+                        s3.volume_level = Some(78);
+                        s3.volume_muted = false;
+                        s3.dock_selected = Some(lyric_core::dock_layout::DockAction::Music);
+                        s3.lyric_age_ms = 1000.;
+                        s3.cover_age_ms = 1000.;
+                        s3.component_count = 1;
+                        s3.activity_scales = [0.82, 1., 0.74];
+                        s3.activity_opacity = 1.;
+                        renderer.render(&s3, false)?;
+                        renderer.snapshot(&directory.join("a1-music-focus-192.png"))?;
+                    }
+
+                    // 验证无逐字涂色（highlight = 0）时，布局 1 仍以明亮暖色凸显当前主句且零 DestOut 白块
+                    app.settings["MusicExpandedLayout"] = json!("SideBySide");
+                    app.music_mix = 0.;
+                    app.layout.card.h = layout::music_height(0., 12.5);
+                    {
+                        let mut s4 = app.scene();
+                        s4.music_layout = layout::MusicLayout::SideBySide;
+                        s4.music_mix = 0.;
+                        s4.layout_scale = scale;
+                        s4.controls_opacity = 1.;
+                        s4.title = "夜曲";
+                        s4.artist = "周杰伦";
+                        s4.lyric = "共に歩んできたこの道を";
+                        s4.previous_context = "今日に 心に 刻んでいこう";
+                        s4.secondary = "那些我们一起走过的岁月";
+                        s4.next_context = "";
+                        s4.playing = true;
+                        s4.play_shape = 1.;
+                        s4.animate = true;
+                        s4.time_ms = 3600.;
+                        s4.highlight = 0.;
+                        s4.has_track = true;
+                        s4.progress = 102. / 226.;
+                        s4.elapsed = 102.;
+                        s4.duration = 226.;
+                        s4.audio_device = Some("扬声器");
+                        s4.source_badge = true;
+                        s4.volume_level = Some(78);
+                        s4.volume_muted = false;
+                        s4.dock_selected = Some(lyric_core::dock_layout::DockAction::Music);
+                        s4.lyric_age_ms = 1000.;
+                        s4.cover_age_ms = 1000.;
+                        s4.component_count = 1;
+                        s4.activity_scales = [0.82, 1., 0.74];
+                        s4.activity_opacity = 1.;
+                        renderer.render(&s4, false)?;
+                        renderer.snapshot(&directory.join("a1-music-no-highlight-192.png"))?;
+                    }
+                }
+            }
+            std::fs::write(
+                directory.join("a1-preview.json"),
+                json!({
+                    "mode": "offline-production-renderer",
+                    "dpi": [96, 192],
+                    "timing": {"elapsed": 102., "duration": 226., "highlight": 0.42},
+                    "fixture": {"title":"夜曲","artist":"周杰伦","device":"AirPods Pro","source":"Netease"}
+                })
+                .to_string(),
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--a1-states-preview") {
+            let directory = Path::new(args.get(2).ok_or("missing preview directory")?);
+            std::fs::create_dir_all(directory)?;
+            app.opacity = 1.;
+            app.expanded = true;
+            app.frame = Frame::expanded();
+            app.transition = None;
+            app.settings["IslandMaterial"] = json!("Acrylic");
+            app.settings["ClassicCapsuleMaterial"] = json!("Acrylic");
+            app.settings["MiniMaterial"] = json!("Acrylic");
+            app.settings["MiniExpandedMaterial"] = json!("Acrylic");
+            app.settings["DynamicColorHighContrast"] = json!(false);
+            app.snapshot["track"] = json!({"title":"夜曲","artist":"周杰伦","durationSeconds":226.,"sourceApp":"Netease","sourceId":"preview"});
+            app.snapshot["isPlaying"] = json!(true);
+            let base = app.base.clone();
+            app.renderer = None;
+
+            let timer_panel = activities::Panel {
+                kind: 1,
+                title: "番茄专注".into(),
+                value: "18:42".into(),
+                subtitle: "重构点屿控制中心布局".into(),
+                progress: 0.58,
+                running: true,
+                timer: Some(activities::TimerPresentation {
+                    label: "专注".into(),
+                    elapsed: "10:58".into(),
+                    footnote: "重构点屿控制中心布局".into(),
+                    primary: "暂停".into(),
+                    expanded_value: "18:42".into(),
+                    indefinite: false,
+                    elapsed_ms: 658_000,
+                }),
+                ..Default::default()
+            };
+            let todo_panel = activities::Panel {
+                kind: 2,
+                title: "今日待办".into(),
+                value: "4 项待办".into(),
+                subtitle: "记住重要的小事".into(),
+                accent: 0xff4db8ff,
+                completed: 2,
+                total_items: 4,
+                tasks: vec![
+                    activities::Task { id: "1".into(), title: "重构点屿控制中心布局".into(), detail: "18:42".into(), color: 0xff4db8ff },
+                    activities::Task { id: "2".into(), title: "补全设备低电提醒文案".into(), detail: "16:00".into(), color: 0xffffb35c },
+                    activities::Task { id: "3".into(), title: "整理蓝牙外设与耳机连接图标包".into(), detail: "明日".into(), color: 0xffb77cff },
+                    activities::Task { id: "4".into(), title: "整理本周设计复盘纪要".into(), detail: "周四".into(), color: 0xff63d891 },
+                ],
+                ..Default::default()
+            };
+            let update_panel = activities::Panel {
+                kind: 3,
+                title: "正在下载更新 v5.3.3".into(),
+                value: "68%".into(),
+                subtitle: "已下载 28.4 MB / 41.8 MB · 14.2 MB/s".into(),
+                progress: 0.68,
+                running: true,
+                accent: 0xff008af3,
+                source: "gitcode".into(),
+                note: "新增 Nook 液态暗玻璃与底部悬浮切换坞".into(),
+                received: "28.4 MB".into(),
+                total: "41.8 MB".into(),
+                speed: "14.2 MB/s".into(),
+                tasks: vec![activities::Task { title: "取消下载".into(), ..Default::default() }],
+                ..Default::default()
+            };
+            let plugin_panel = activities::Panel {
+                kind: 4,
+                title: "服务器监控".into(),
+                value: "99.98%".into(),
+                subtitle: "每 30 秒自动同步".into(),
+                badge: "API v1".into(),
+                blocks: vec![
+                    dotisle_domain::plugins::ResolvedBlock { kind: "metric".into(), text: "99.98%".into(), label: "服务在线率".into(), value: 0. },
+                    dotisle_domain::plugins::ResolvedBlock { kind: "metric".into(), text: "23 ms".into(), label: "东京节点延迟".into(), value: 0. },
+                    dotisle_domain::plugins::ResolvedBlock { kind: "progress".into(), text: "412 / 1000 GB".into(), label: "月度流量配额".into(), value: 0.412 },
+                    dotisle_domain::plugins::ResolvedBlock { kind: "text".into(), text: "状态文件 state.json 运行正常".into(), label: String::new(), value: 0. },
+                ],
+                ..Default::default()
+            };
+            app.resident.view = resident::View {
+                page: resident::Page::Time,
+                label: "14:15".into(),
+                clock: "14:15".into(),
+                cpu: "24%".into(),
+                memory: "58%".into(),
+                devices: vec![
+                    resident::DeviceRow { name: "AirPods Pro".into(), battery: "92%".into() },
+                    resident::DeviceRow { name: "MX Master 3S".into(), battery: "64%".into() },
+                ],
+                ..Default::default()
+            };
+            let resident_panel = activities::Panel { kind: resident::KIND, ..Default::default() };
+
+            let mut manifest = Vec::new();
+            for dpi in [96., 192.] {
+                let scale = dpi / 96.;
+                let mut renderer = Renderer::new(
+                    app.visual_hwnd,
+                    (app.layout.host.w * scale) as u32,
+                    (app.layout.host.h * scale) as u32,
+                    dpi as f32,
+                    &base.join("Assets/Fonts/NotoSansSC.ttf"),
+                )?;
+                renderer.set_cover(None)?;
+
+                let panels: [(&str, &activities::Panel, f64, &str); 4] = [
+                    ("timer", &timer_panel, 300., "timer:preview"),
+                    ("todo", &todo_panel, 330., "todos"),
+                    ("update", &update_panel, 339., "update"),
+                    ("plugin", &plugin_panel, 350., "plugin:preview"),
+                ];
+                for (name, panel, compact_w, selected) in panels {
+                    // The dock active capsule follows the real App selection rule,
+                    // not a hard-coded Music state, so each tool capture shows the
+                    // same module highlight the production window paints.
+                    app.selected = selected.into();
+                    app.layout.card.w = layout::A1_PANEL_WIDTH;
+                    app.layout.card.h = layout::A1_PANEL_HEIGHT;
+                    app.layout.card.x = (app.layout.host.w - layout::A1_PANEL_WIDTH) / 2.;
+                    app.layout.host.h = app.layout.host.h.max(layout::A1_PANEL_HEIGHT + 72.);
+                    let mut scene = app.scene();
+                    scene.frame = Frame::expanded();
+                    scene.material = renderer::Material::Acrylic;
+                    scene.classic_capsule = renderer::Material::Acrylic;
+                    scene.mini_capsule = renderer::Material::Acrylic;
+                    scene.panel = Some(panel);
+                    scene.layout.card.w = layout::A1_PANEL_WIDTH;
+                    scene.layout.card.h = layout::A1_PANEL_HEIGHT;
+                    scene.layout.card.x = (scene.layout.host.w - layout::A1_PANEL_WIDTH) / 2.;
+                    scene.layout_scale = scale;
+                    scene.animate = false;
+                    scene.component_count = 1;
+                    scene.expanded_cover_background = false;
+                    scene.cover_overlay = false;
+                    if name == "update" {
+                        scene.update_phase = "downloading";
+                    }
+                    renderer.render(&scene, false)?;
+                    let expanded_file = format!("a1-{name}-expanded-{dpi:.0}.png");
+                    renderer.snapshot(&directory.join(&expanded_file))?;
+                    manifest.push(json!({"file": expanded_file, "state": name, "expanded": true, "dpi": dpi,
+                        "cardDip": [scene.layout.card.x, scene.layout.card.y, layout::A1_PANEL_WIDTH, layout::A1_PANEL_HEIGHT]}));
+
+                    let mut compact = app.scene();
+                    compact.frame = Frame::hidden(app.options());
+                    compact.material = renderer::Material::Acrylic;
+                    compact.classic_capsule = renderer::Material::Acrylic;
+                    compact.mini_capsule = renderer::Material::Acrylic;
+                    compact.panel = Some(panel);
+                    compact.mini = false;
+                    compact.layout.set_compact(compact_w, 40.);
+                    compact.layout_scale = scale;
+                    compact.animate = false;
+                    compact.component_count = 1;
+                    if name == "update" {
+                        compact.update_phase = "downloading";
+                    }
+                    renderer.render(&compact, false)?;
+                    let compact_file = format!("a1-{name}-compact-{dpi:.0}.png");
+                    renderer.snapshot(&directory.join(&compact_file))?;
+                    manifest.push(json!({"file": compact_file, "state": name, "expanded": false, "dpi": dpi,
+                        "cardDip": [compact.layout.capsule.x, compact.layout.capsule.y, compact.layout.capsule.w, compact.layout.capsule.h]}));
+                }
+
+                app.selected = resident::ID.into();
+                app.layout.card.w = layout::A1_PANEL_WIDTH;
+                app.layout.card.h = layout::A1_PANEL_HEIGHT;
+                app.layout.card.x = (app.layout.host.w - layout::A1_PANEL_WIDTH) / 2.;
+                let mut resident_scene = app.scene();
+                resident_scene.frame = Frame::expanded();
+                resident_scene.material = renderer::Material::Acrylic;
+                resident_scene.classic_capsule = renderer::Material::Acrylic;
+                resident_scene.mini_capsule = renderer::Material::Acrylic;
+                resident_scene.panel = Some(&resident_panel);
+                resident_scene.layout.card.w = layout::A1_PANEL_WIDTH;
+                resident_scene.layout.card.h = layout::A1_PANEL_HEIGHT;
+                resident_scene.layout.card.x = (resident_scene.layout.host.w - layout::A1_PANEL_WIDTH) / 2.;
+                resident_scene.layout_scale = scale;
+                resident_scene.animate = false;
+                resident_scene.component_count = 1;
+                renderer.render(&resident_scene, false)?;
+                renderer.snapshot(&directory.join(format!("a1-resident-expanded-{dpi:.0}.png")))?;
+                manifest.push(json!({"file": format!("a1-resident-expanded-{dpi:.0}.png"), "state": "resident", "expanded": true, "dpi": dpi,
+                    "cardDip": [resident_scene.layout.card.x, resident_scene.layout.card.y, layout::A1_PANEL_WIDTH, layout::A1_PANEL_HEIGHT]}));
+
+                for (name, page, width) in [("resident-time", resident::Page::Time, 136.), ("resident-system", resident::Page::System, 238.)] {
+                    app.resident.view.page = page;
+                    let mut compact = app.scene();
+                    compact.frame = Frame::hidden(app.options());
+                    compact.material = renderer::Material::Acrylic;
+                    compact.classic_capsule = renderer::Material::Acrylic;
+                    compact.mini_capsule = renderer::Material::Acrylic;
+                    compact.panel = Some(&resident_panel);
+                    compact.mini = false;
+                    compact.layout.set_compact(width, 40.);
+                    compact.layout_scale = scale;
+                    compact.animate = false;
+                    compact.component_count = 1;
+                    renderer.render(&compact, false)?;
+                    renderer.snapshot(&directory.join(format!("a1-{name}-compact-{dpi:.0}.png")))?;
+                    manifest.push(json!({"file": format!("a1-{name}-compact-{dpi:.0}.png"), "state": name, "expanded": false, "dpi": dpi,
+                        "cardDip": [compact.layout.capsule.x, compact.layout.capsule.y, compact.layout.capsule.w, compact.layout.capsule.h]}));
+                }
+
+                // Real compact music capsules for the states shown in 01/01b:
+                // dual activity (title + artist), single lyric, long CJK and
+                // empty. These run through the production renderer and use the
+                // real default compact width (260 DIP); no synthetic pill paint.
+                app.selected = "music".into();
+                app.panel = None;
+                renderer.set_cover(Some(&std::fs::read(base.join("Assets/DemoCover.png"))?))?;
+                let music_states = [
+                    ("dual", "夜曲", "周杰伦", "为你弹奏萧邦的夜曲", ""),
+                    ("single-lyric", "", "", "为你弹奏萧邦的夜曲", ""),
+                    ("long-cjk", "夜曲——为一段很长很长的中文标题而作", "周杰伦与维也纳交响乐团", "为你弹奏萧邦的夜曲", ""),
+                    ("empty", "", "", "", ""),
+                ];
+                for (name, title, artist, lyric, secondary) in music_states {
+                    app.snapshot["track"] = json!({
+                        "title": title,
+                        "artist": artist,
+                        "durationSeconds": 226.,
+                        "sourceApp": "Netease",
+                        "sourceId": "preview"
+                    });
+                    app.snapshot["isPlaying"] = json!(name != "empty");
+                    app.lyric = lyric.into();
+                    app.compact_secondary = secondary.into();
+                    let mut compact = app.scene();
+                    compact.frame = Frame::hidden(app.options());
+                    compact.material = renderer::Material::Acrylic;
+                    compact.classic_capsule = renderer::Material::Acrylic;
+                    compact.mini_capsule = renderer::Material::Acrylic;
+                    compact.panel = None;
+                    compact.mini = false;
+                    compact.layout.set_compact(260., 40.);
+                    compact.layout_scale = scale;
+                    compact.animate = false;
+                    compact.text_color = 0xffffffff;
+                    compact.cover_opacity = if name == "empty" { 0. } else { 1. };
+                    compact.controls_opacity = 0.;
+                    compact.component_count = 1;
+                    compact.dock = None;
+                    compact.dock_opacity = 0.;
+                    renderer.render(&compact, false)?;
+                    let file = format!("a1-music-compact-{name}-{dpi:.0}.png");
+                    renderer.snapshot(&directory.join(&file))?;
+                    manifest.push(json!({"file": file, "state": format!("music-compact-{name}"), "expanded": false, "dpi": dpi,
+                        "cardDip": [compact.layout.capsule.x, compact.layout.capsule.y, compact.layout.capsule.w, compact.layout.capsule.h],
+                        "fixture": {"title": title, "artist": artist, "lyric": lyric}}));
+                }
+            }
+            std::fs::write(
+                directory.join("a1-states-manifest.json"),
+                serde_json::to_string_pretty(&json!({
+                    "mode": "offline-production-renderer-real-app-state",
+                    "dpi": [96, 192],
+                    "referenceToolCardDip": [442, 213],
+                    "musicCardDip": [476, 192],
+                    "states": manifest,
+                }))?,
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--a1-transition-preview") {
+            let directory = Path::new(args.get(2).ok_or("missing preview directory")?);
+            std::fs::create_dir_all(directory)?;
+            app.opacity = 1.;
+            app.expanded = true;
+            app.frame = Frame::expanded();
+            app.transition = None;
+            app.music_mix = 0.;
+            app.settings["Animation"] = json!(true);
+            app.settings["IslandMaterial"] = json!("Acrylic");
+            app.settings["ClassicCapsuleMaterial"] = json!("Acrylic");
+            app.settings["MiniMaterial"] = json!("Acrylic");
+            app.settings["MiniExpandedMaterial"] = json!("Acrylic");
+            app.layout.card.h = layout::music_height(0., 12.5);
+            let max_music_h = layout::music_height(0., 12.5)
+                .max(layout::music_height(1., 12.5))
+                .max(layout::music_height(2., 12.5));
+            app.layout.host.h = app.layout.host.h.max(max_music_h + 72.);
+            app.snapshot["track"] = json!({
+                "title":"夜曲",
+                "artist":"周杰伦",
+                "durationSeconds":226.,
+                "sourceApp":"Netease",
+                "sourceId":"preview"
+            });
+            app.snapshot["isPlaying"] = json!(true);
+            app.snapshot["canSeek"] = json!(true);
+            app.lyric = "为你弹奏萧邦的夜曲".into();
+            app.previous_lyric = "一群嗜血的蚂蚁被腐肉所吸引".into();
+            app.compact_secondary = "纪念我死去的爱情".into();
+            let base = app.base.clone();
+            app.renderer = None;
+            let cover = std::fs::read(base.join("Assets/DemoCover.png"))?;
+            let mut manifest: Vec<serde_json::Value> = Vec::new();
+            let o = app.options();
+            let opening = Transition::new(true, Frame::hidden(o), o, Frame::default(), false);
+            let opening_points = [
+                ("opening-000", 0.),
+                ("opening-120", 120.),
+                ("opening-220", 220.),
+                ("opening-mid", opening.duration_ms * 0.36),
+                ("opening-360", 360_f64.min(opening.duration_ms * 0.82)),
+                ("opening-settled", opening.duration_ms),
+            ];
+            let reversal_from = opening.sample(opening.duration_ms * 0.45);
+            let reversal_speed = opening.velocity(opening.duration_ms * 0.45);
+            let closing = Transition::new(false, reversal_from, o, reversal_speed, false);
+            let reversal_points = [
+                ("reversal-000", 0.),
+                ("reversal-050", 50.),
+                ("reversal-100", 100.),
+                ("reversal-160", 160.),
+                ("reversal-220", 220.),
+                ("reversal-340", 340_f64.min(closing.duration_ms)),
+            ];
+            let mut switch_offsets: Vec<(String, f64, f64)> = Vec::new();
+            for dpi in [96., 192.] {
+                let scale = dpi / 96.;
+                let mut renderer = Renderer::new(
+                    app.visual_hwnd,
+                    (app.layout.host.w * scale) as u32,
+                    (app.layout.host.h * scale) as u32,
+                    dpi as f32,
+                    &base.join("Assets/Fonts/NotoSansSC.ttf"),
+                )?;
+                renderer.set_cover(Some(&cover))?;
+                app.selected = "music".into();
+                app.panel = None;
+                app.previous_panel = None;
+                app.switching = false;
+                app.slide.set(0.);
+                app.expanded = true;
+                app.transition = Some(opening);
+                for (name, ms) in opening_points {
+                    app.frame = opening.sample(ms);
+                    a1_shot(
+                        &app, &mut renderer, directory,
+                        &format!("a1-transition-{dpi:.0}-{name}.png"),
+                        "opening", ms, dpi, "夜曲", "周杰伦", Some("AirPods Pro"), &mut manifest,
+                    )?;
+                }
+                app.transition = None;
+                app.frame = Frame::expanded();
+                a1_shot(
+                    &app, &mut renderer, directory,
+                    &format!("a1-transition-{dpi:.0}-settled-music.png"),
+                    "settled", opening.duration_ms, dpi, "夜曲", "周杰伦", Some("AirPods Pro"), &mut manifest,
+                )?;
+                // Reversal from a sampled opening position with its real velocity.
+                app.expanded = false;
+                app.transition = Some(closing);
+                for (name, ms) in reversal_points {
+                    app.frame = closing.sample(ms);
+                    a1_shot(
+                        &app, &mut renderer, directory,
+                        &format!("a1-transition-{dpi:.0}-{name}.png"),
+                        "reversal", ms, dpi, "夜曲", "周杰伦", Some("AirPods Pro"), &mut manifest,
+                    )?;
+                }
+                // A real dock-driven module switch: music card slides out,
+                // todos card slides in, and the active dock slot follows.
+                app.expanded = true;
+                app.frame = Frame::expanded();
+                app.transition = None;
+                app.selected = "music".into();
+                app.panel = None;
+                app.previous_panel = None;
+                app.components = vec!["music".into()];
+                app.select_dock_component("todos");
+                switch_offsets.clear();
+                switch_offsets.push(("switch-000".into(), 0., app.slide.value));
+                for step in 1..=4 {
+                    app.slide.tick(0.05);
+                    switch_offsets.push((format!("switch-{step:03}"), step as f64 * 50., app.slide.value));
+                }
+                for (name, elapsed_ms, offset) in &switch_offsets {
+                    let saved = app.slide.value;
+                    app.slide.set(*offset);
+                    a1_shot(
+                        &app, &mut renderer, directory,
+                        &format!("a1-transition-{dpi:.0}-{name}.png"),
+                        "module-switch", *elapsed_ms, dpi, "夜曲", "周杰伦", Some("AirPods Pro"), &mut manifest,
+                    )?;
+                    app.slide.set(saved);
+                }
+                app.slide.set(0.);
+                app.switching = false;
+                a1_shot(
+                    &app, &mut renderer, directory,
+                    &format!("a1-transition-{dpi:.0}-settled-todo.png"),
+                    "settled", 0., dpi, "夜曲", "周杰伦", Some("AirPods Pro"), &mut manifest,
+                )?;
+                app.selected = "music".into();
+                app.panel = None;
+                app.switching = false;
+                // Long CJK text still elides inside the measured title/device rails.
+                a1_shot(
+                    &app, &mut renderer, directory,
+                    &format!("a1-transition-{dpi:.0}-settled-long-cjk.png"),
+                    "settled-long", 0., dpi,
+                    "夜曲——为你弹奏萧邦的夜曲（现场版）", "周杰伦",
+                    Some("AirPods Pro（周杰伦的 AirPods Pro）"), &mut manifest,
+                )?;
+                // Missing artwork and missing device: no invented fallback text.
+                renderer.set_cover(None)?;
+                a1_shot(
+                    &app, &mut renderer, directory,
+                    &format!("a1-transition-{dpi:.0}-settled-no-cover-device.png"),
+                    "settled-missing", 0., dpi, "夜曲", "周杰伦", None, &mut manifest,
+                )?;
+                renderer.set_cover(Some(&cover))?;
+                // Narrow floating host with the card flush to each screen edge margin.
+                let saved_host = app.layout.host;
+                let saved_card = app.layout.card;
+                app.layout.host.w = 560.;
+                app.layout.host.h = 332.;
+                app.layout.card.x = 12.;
+                app.layout.card.h = layout::music_height(0., 12.5);
+                app.expanded = true;
+                app.frame = Frame::expanded();
+                app.transition = None;
+                app.selected = "music".into();
+                app.panel = None;
+                drop(renderer);
+                let mut edge_renderer = Renderer::new(
+                    app.visual_hwnd,
+                    (app.layout.host.w * scale) as u32,
+                    (app.layout.host.h * scale) as u32,
+                    dpi as f32,
+                    &base.join("Assets/Fonts/NotoSansSC.ttf"),
+                )?;
+                edge_renderer.set_cover(Some(&cover))?;
+                a1_shot(
+                    &app, &mut edge_renderer, directory,
+                    &format!("a1-transition-{dpi:.0}-narrow-left.png"),
+                    "narrow-left", 0., dpi, "夜曲", "周杰伦", Some("AirPods Pro"), &mut manifest,
+                )?;
+                app.layout.card.x = app.layout.host.w - app.layout.card.w - 12.;
+                a1_shot(
+                    &app, &mut edge_renderer, directory,
+                    &format!("a1-transition-{dpi:.0}-narrow-right.png"),
+                    "narrow-right", 0., dpi, "夜曲", "周杰伦", Some("AirPods Pro"), &mut manifest,
+                )?;
+                app.layout.host = saved_host;
+                app.layout.card = saved_card;
+            }
+            std::fs::write(
+                directory.join("a1-transition-frames.json"),
+                serde_json::to_string_pretty(&json!({
+                    "mode": "offline-production-renderer-real-app-state",
+                    "dpi": [96, 192],
+                    "opening_duration_ms": opening.duration_ms,
+                    "reversal_duration_ms": closing.duration_ms,
+                    "frames": manifest,
+                }))?,
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
         if args.get(1).is_some_and(|s| s == "--integration-preview") {
             let directory = Path::new(args.get(2).ok_or("missing directory")?);
             std::fs::create_dir_all(directory)?;
@@ -8174,6 +9760,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     && (app.snapshot["isPlaying"] == true || app.auxiliary_state().0)
                     && app.flag("Animation", true)
                 || app.transition.is_some()
+                || (app.music_mix - app.music_target()).abs() > 0.0001
+                || app.custom_from.is_some()
                 || (app.opacity - app.fade_to).abs() > 0.00001
                 || app.lyric_start.elapsed() < Duration::from_millis(250);
             // Pace before drawing: Present(1) already waits for the compositor, so
@@ -8185,6 +9773,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.liquid_timer_visible()
                 || app.feedback_moving
                 || app.transition.is_some()
+                || (app.music_mix - app.music_target()).abs() > 0.0001
+                || app.custom_from.is_some()
                 || app.island_morph.active()
                 || app.compact_size.moving()
                 || app.swipe.is_some_and(|s| s.active)
@@ -8306,6 +9896,359 @@ mod interaction_tests {
     }
     fn app() -> App {
         App::new(PathBuf::new(), PathBuf::new(), true)
+    }
+    #[test]
+    fn dock_actions_map_to_real_production_module_ids() {
+        use lyric_core::dock_layout::{DockAction, DockGeometry};
+        let dock = DockGeometry::new(Rect::new(24., 24., 476., 192.));
+        let centre = |r: Rect| (r.x + r.w / 2., r.y + r.h / 2.);
+        for (rect, action, id) in [
+            (dock.music, DockAction::Music, DOCK_MUSIC),
+            (dock.focus, DockAction::Focus, DOCK_FOCUS),
+            (dock.todo, DockAction::Todo, DOCK_TODO),
+            (dock.resident, DockAction::Resident, DOCK_RESIDENT),
+            (dock.control, DockAction::ControlCenter, DOCK_CONTROL),
+        ] {
+            let (x, y) = centre(rect);
+            assert_eq!(dock_action_id(dock.hit(x, y).unwrap()), id);
+            assert_eq!(dock.hit(x, y), Some(action));
+        }
+        assert_eq!(dock_action_id(DockAction::Gap), DOCK_GAP);
+    }
+    #[test]
+    fn dock_is_only_live_for_an_expanded_free_island() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        a.expanded = false;
+        assert!(a.dock_geometry().is_none());
+        a.expanded = true;
+        assert!(a.dock_geometry().is_some());
+        a.transition = Some(Transition::new(
+            true,
+            Frame::hidden(a.options()),
+            a.options(),
+            Default::default(),
+            false,
+        ));
+        assert!(a.dock_geometry().is_none());
+        a.transition = None;
+        a.taskbar_suppressed = true;
+        assert!(a.dock_geometry().is_none());
+        a.taskbar_suppressed = false;
+        a.fullscreen_suppressed = true;
+        assert!(a.dock_geometry().is_none());
+        a.fullscreen_suppressed = false;
+        a.settings["IslandSizeMode"] = json!("Mini");
+        assert!(a.dock_geometry().is_none());
+        a.settings["IslandSizeMode"] = json!("Full");
+        a.hidden_mini = true;
+        a.user_hidden = true;
+        a.edge_revealed = false;
+        assert!(a.dock_geometry().is_none());
+        a.hidden_mini = false;
+        a.user_hidden = false;
+        a.opacity = 0.;
+        assert!(a.dock_geometry().is_none());
+        a.opacity = 1.;
+        assert!(a.dock_geometry().is_some());
+    }
+    #[test]
+    fn dock_paint_follows_reveal_while_the_input_region_stays_gated() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        let settled = a.dock_paint().unwrap().0;
+        assert_eq!(settled.rect, a.dock_geometry().unwrap().rect);
+
+        a.frame.card_reveal = 0.8;
+        a.frame.card_opacity = 1.;
+        assert!(a.dock_geometry().is_none(), "moving dock must not be clickable");
+        let (paint, alpha) = a.dock_paint().expect("dock paints before it is interactive");
+        assert!(alpha > 0.001 && alpha < 1., "dock alpha should fade, got {alpha}");
+        assert!(paint.rect.y < settled.rect.y, "dock should ride the opening card edge");
+
+        a.frame.card_reveal = 0.5;
+        assert!(a.dock_paint().is_none(), "dock stays hidden until the card has room");
+        a.frame.card_reveal = 0.8;
+        a.transition = Some(Transition::new(
+            true,
+            Frame::hidden(a.options()),
+            a.options(),
+            Default::default(),
+            false,
+        ));
+        assert_eq!(
+            a.dock_selection(),
+            Some(lyric_core::dock_layout::DockAction::Music),
+            "active dock paint follows the visible module during transition"
+        );
+        assert!(a.dock_geometry().is_none());
+    }
+    #[test]
+    fn dock_hit_testing_matches_paint_edges_and_consumes_the_gap() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        let dock = a.dock_geometry().unwrap();
+        let centre = |r: Rect| (r.x + r.w / 2., r.y + r.h / 2.);
+        for (rect, id) in [
+            (dock.music, DOCK_MUSIC),
+            (dock.focus, DOCK_FOCUS),
+            (dock.todo, DOCK_TODO),
+            (dock.resident, DOCK_RESIDENT),
+            (dock.control, DOCK_CONTROL),
+        ] {
+            let (x, y) = centre(rect);
+            assert_eq!(a.hit(x, y), id);
+        }
+        assert_eq!(a.hit(dock.divider.x, dock.divider.y + 2.), DOCK_GAP);
+        let bridge = lyric_core::dock_layout::DockGeometry::bridge(a.layout.card);
+        // The magnetic gap is transparent: neither the dock nor the host window
+        // owns a click there, so it falls through to the desktop.
+        assert_eq!(a.hit(bridge.x + bridge.w / 2., bridge.y + bridge.h / 2.), -1);
+        assert_eq!(a.hit(dock.rect.x + 1., dock.rect.y + 1.), -1);
+        assert_eq!(a.hit(dock.rect.x - 2., dock.rect.y + dock.rect.h / 2.), -1);
+    }
+    #[test]
+    fn dock_focus_and_todo_navigation_are_non_destructive() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        let timer = a.timers.create(&json!({"mode":"stopwatch"})).unwrap();
+        a.refresh_components();
+        let count = a.timers.items.len();
+        unsafe { a.activate(DOCK_FOCUS) };
+        assert_eq!(a.selected, format!("timer:{timer}"));
+        assert_eq!(a.timers.items.len(), count);
+        assert!(a.pending_center_action.is_null());
+
+        a.selected = "music".into();
+        a.components = vec!["music".into(), "todos".into()];
+        unsafe { a.activate(DOCK_TODO) };
+        assert_eq!(a.selected, "todos");
+        assert!(a.pending_center_action.is_null());
+        assert_eq!(
+            a.dock_selection(),
+            Some(lyric_core::dock_layout::DockAction::Todo)
+        );
+    }
+    #[test]
+    fn module_switch_never_hits_settled_targets_before_the_slide_finishes() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        a.components = vec!["music".into(), "todos".into()];
+        a.selected = "todos".into();
+        a.panel = Some(activities::Panel { kind: 2, ..Default::default() });
+        a.switching = true;
+        a.slide.set(a.layout.card.w);
+        let card = a.layout.card;
+        let footer = if a.a1_panel_shell() {
+            layout::a1_todo_footer(card.w, card.h)
+        } else {
+            layout::todo_footer(card.w, card.h)
+        };
+        let footer_point = (
+            card.x + footer.x + footer.w * 0.5,
+            card.y + footer.y + footer.h * 0.5,
+        );
+        let close = if a.a1_panel_shell() {
+            layout::a1_close(card.w)
+        } else {
+            layout::activity_close(card.w)
+        };
+        let close_point = (
+            card.x + close.x + close.w * 0.5,
+            card.y + close.y + close.h * 0.5,
+        );
+        // At the start of the slide, at the reviewer's ~100 ms / 151 DIP sample,
+        // and one DIP before settle, the card owns the pointer but exposes no
+        // action at its settled coordinates.
+        for slide in [card.w, 151., 1.] {
+            a.slide.set(slide);
+            assert_eq!(a.hit(footer_point.0, footer_point.1), 0, "footer at {slide}");
+            assert_eq!(a.hit(close_point.0, close_point.1), 0, "close at {slide}");
+        }
+        a.slide.set(0.);
+        a.switching = false;
+        assert_eq!(a.hit(footer_point.0, footer_point.1), 7);
+        assert_eq!(a.hit(close_point.0, close_point.1), layout::ACTIVITY_CLOSE);
+    }
+
+    #[test]
+    fn reverse_and_different_height_switches_keep_the_same_gate() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        a.components = vec!["music".into(), "todos".into()];
+        a.selected = "music".into();
+        a.cursor_inside = true;
+        a.music_controls.snap(1.);
+        // Reverse direction, and a shorter card than the outgoing todo card.
+        a.layout.card.h = lyric_core::music_layout::music_height(0., 12.5) - 24.;
+        a.switching = true;
+        a.slide.set(-a.layout.card.w);
+        let g = a.music_geometry();
+        let progress = (
+            a.layout.card.x + g.progress_hit.x + g.progress_hit.w * 0.5,
+            a.layout.card.y + g.progress_hit.y + g.progress_hit.h * 0.5,
+        );
+        for slide in [-a.layout.card.w, -151., -1.] {
+            a.slide.set(slide);
+            assert_eq!(a.hit(progress.0, progress.1), 0, "progress at {slide}");
+        }
+        a.layout.card.h = lyric_core::music_layout::music_height(0., 12.5);
+        a.slide.set(0.);
+        a.switching = false;
+        let g = a.music_geometry();
+        let progress = (
+            a.layout.card.x + g.progress_hit.x + g.progress_hit.w * 0.5,
+            a.layout.card.y + g.progress_hit.y + g.progress_hit.h * 0.5,
+        );
+        assert_eq!(a.hit(progress.0, progress.1), 10);
+    }
+
+    #[test]
+    fn reveal_gates_seek_and_volume_but_the_settled_card_routes_both() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        a.cursor_inside = true;
+        a.music_controls.snap(1.);
+        a.volume.level = Some(50);
+        let g = a.music_geometry();
+        let at = |r: Rect| {
+            (
+                a.layout.card.x + r.x + r.w * 0.5,
+                a.layout.card.y + r.y + r.h * 0.5,
+            )
+        };
+        let progress = at(g.progress_hit);
+        let volume = at(g.volume_hit);
+        assert_eq!(a.hit(progress.0, progress.1), 10);
+        assert_eq!(a.hit(volume.0, volume.1), volume::RAIL);
+        a.frame.card_reveal = 0.995;
+        a.frame.content_opacity = 0.8;
+        assert_eq!(a.hit(progress.0, progress.1), 0, "seek before content arrives");
+        assert_eq!(a.hit(volume.0, volume.1), 0, "volume before content arrives");
+        a.frame = Frame::expanded();
+        // A real press-capture-release cycle only starts from the settled hit.
+        let pressed = a.hit(volume.0, volume.1);
+        assert_eq!(pressed, volume::RAIL);
+        a.pressed = pressed;
+        assert!(a.begin_volume_drag(volume.0));
+        a.update_volume_drag(volume.0);
+        assert!(a.finish_volume_drag());
+        assert_eq!(a.pressed, volume::RAIL);
+    }
+
+    #[test]
+    fn captured_swipe_keeps_card_actions_gated_until_release() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        a.cursor_inside = true;
+        a.music_controls.snap(1.);
+        let g = a.music_geometry();
+        let progress = (
+            a.layout.card.x + g.progress_hit.x + g.progress_hit.w * 0.5,
+            a.layout.card.y + g.progress_hit.y + g.progress_hit.h * 0.5,
+        );
+        let volume = (
+            a.layout.card.x + g.volume_hit.x + g.volume_hit.w * 0.5,
+            a.layout.card.y + g.volume_hit.y + g.volume_hit.h * 0.5,
+        );
+        assert_eq!(a.hit(progress.0, progress.1), 10);
+        assert_eq!(a.hit(volume.0, volume.1), volume::RAIL);
+        let mut swipe = activities::Swipe::new(180., 80.);
+        swipe.update(80., 80.);
+        assert!(swipe.active);
+        a.swipe = Some(swipe);
+        assert_eq!(a.hit(progress.0, progress.1), 0, "seek during captured swipe");
+        assert_eq!(a.hit(volume.0, volume.1), 0, "volume during captured swipe");
+        a.swipe = None;
+        assert_eq!(a.hit(progress.0, progress.1), 10);
+        assert_eq!(a.hit(volume.0, volume.1), volume::RAIL);
+    }
+
+    #[test]
+    fn dock_navigation_remains_live_during_a_card_module_switch() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        a.components = vec!["music".into(), "todos".into()];
+        a.selected = "todos".into();
+        a.panel = Some(activities::Panel { kind: 2, ..Default::default() });
+        a.switching = true;
+        a.slide.set(151.);
+        let dock = a.dock_geometry().expect("settled dock stays interactive");
+        let centre = |r: Rect| (r.x + r.w / 2., r.y + r.h / 2.);
+        let music = centre(dock.music);
+        assert_eq!(a.hit(music.0, music.1), DOCK_MUSIC);
+    }
+
+    #[test]
+    fn volume_rail_is_a_bounded_demo_drag_and_never_touches_system_audio() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        a.layout.card.h = lyric_core::music_layout::music_height(0., 12.5);
+        a.volume.level = Some(78);
+        let rail = a.music_geometry().volume_rail;
+        let shape = a.shape().0;
+        let at = |f: f64| shape.x + rail.x + rail.w * f;
+        assert_eq!(a.hit(at(0.5), shape.y + rail.y + 1.), volume::RAIL);
+        assert!(a.begin_volume_drag(at(0.25)));
+        assert_eq!(a.volume.level, Some(25));
+        a.update_volume_drag(at(0.80));
+        assert_eq!(a.volume.level, Some(80));
+        assert!(a.finish_volume_drag());
+        assert!(!a.volume_dragging);
+        // No endpoint means no invented preview level and no drag: the rail simply
+        // does nothing until the default device becomes readable again.
+        a.volume.level = None;
+        assert!(!a.begin_volume_drag(at(0.60)));
+        assert!(!a.volume_dragging);
+        assert_eq!(a.volume.level, None);
+    }
+    #[test]
+    fn pointer_crosses_the_magnetic_gap_within_leave_grace() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        a.cursor_inside = true;
+        a.track_pointer_presence(false);
+        assert!(a.leave_at.is_some(), "leaving the card starts the grace timer");
+        a.track_pointer_presence(true);
+        assert!(a.leave_at.is_none(), "entering the dock cancels the grace timer");
+    }
+    #[test]
+    fn floating_host_is_clamped_above_short_work_areas() {
+        assert_eq!(floating_host_y(0, 300, 0.95, 264, 1.0), 36);
+        assert_eq!(floating_host_y(100, 500, 0.0, 264, 1.0), 100);
+        assert_eq!(floating_host_y(0, 400, 0.5, 264, 1.0), 136);
     }
     #[test]
     fn swipes_work_on_both_views_but_leave_controls_alone() {
@@ -9045,6 +10988,26 @@ mod hide_gesture_tests {
     }
 
     #[test]
+    fn hint_theme_carries_the_high_contrast_setting_into_every_popup_host() {
+        let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
+        app.settings["PopupMaterial"] = json!("Acrylic");
+        app.settings["DynamicColorHighContrast"] = json!(false);
+        let normal = app.hint_theme();
+        assert_eq!(normal.material, renderer::Material::Acrylic);
+        assert!(!normal.high_contrast);
+        let surface = crate::surface::Surface::expanded(normal.material, normal.cover_background)
+            .with_high_contrast(normal.high_contrast);
+        assert!(surface.popup_shell(), "normal Acrylic keeps the A2 shell");
+
+        app.settings["DynamicColorHighContrast"] = json!(true);
+        let accessible = app.hint_theme();
+        assert!(accessible.high_contrast, "hint_theme must carry the live setting");
+        let surface = crate::surface::Surface::expanded(accessible.material, accessible.cover_background)
+            .with_high_contrast(accessible.high_contrast);
+        assert!(!surface.popup_shell(), "high contrast keeps the accessibility fallback");
+    }
+
+    #[test]
     fn size_mode_toggle_starts_from_previous_geometry_instead_of_target() {
         let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
         a.opacity = 1.;
@@ -9179,7 +11142,16 @@ mod hide_gesture_tests {
         assert!(!a.user_hidden && a.expanded && a.held);
         assert!(a.island_morph.active());
         assert_eq!(a.island_morph.mode(), morph_transition::IslandMode::Card);
-        let p_mid = a.island_morph.presentation(0.25, a.layout.host);
+        // `IslandMorph` stores the transition start as an absolute
+        // `App::start.elapsed()` timestamp taken after `poll()` and
+        // `position()` inside `reveal_hidden_edge_to_card`. Sampling the
+        // absolute 0.25 s can therefore land *before* the transition start
+        // when the host is loaded, which reads as the resting capsule and made
+        // this fixture flaky. Sample 0.25 s ahead of the current clock instead:
+        // that is always at least 0.25 s after the stored start, so the
+        // assertion still exercises a genuine in-flight card morph.
+        let now = a.start.elapsed().as_secs_f64();
+        let p_mid = a.island_morph.presentation(now + 0.25, a.layout.host);
         assert!(p_mid.rect.h > 40. && p_mid.card_mix > 0.1);
     }
 }
@@ -9264,6 +11236,16 @@ mod mini_behavior_tests {
                     for (id, r) in g.buttons {
                         let x = a.layout.card.x + r.x + r.w / 2.;
                         let y = a.layout.card.y + r.y + r.h / 2.;
+                        // A1 does not paint shuffle/settings; its settings lane is the
+                        // real volume rail and shuffle has no invisible click target.
+                        if a.a1_music() && id == 2 {
+                            assert_eq!(a.hit(x, y), 0, "{name}/{mode}/{id}");
+                            continue;
+                        }
+                        if a.a1_music() && id == 7 {
+                            assert_ne!(a.hit(x, y), 7, "{name}/{mode}/{id}");
+                            continue;
+                        }
                         assert_eq!(a.hit(x, y), id, "{name}/{mode}/{id}");
                     }
                     let r = g.progress_hit;
@@ -9294,6 +11276,28 @@ mod mini_behavior_tests {
                 assert_eq!(a.card_height(), expected, "{mode}/{selected}");
             }
         }
+    }
+    #[test]
+    fn acrylic_tool_and_resident_cards_use_the_442_by_213_reference_geometry() {
+        let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
+        a.settings["IslandMaterial"] = json!("Acrylic");
+        for (selected, kind) in [("timer:test", 1), ("todos", 2), ("update", 3), ("plugin:test", 4), (resident::ID, resident::KIND)] {
+            a.selected = selected.into();
+            a.panel = Some(activities::Panel { kind, ..Default::default() });
+            assert!(a.a1_panel_shell(), "{selected}");
+            assert_eq!((a.card_width(), a.card_height()), (layout::A1_PANEL_WIDTH, layout::A1_PANEL_HEIGHT), "{selected}");
+        }
+        a.selected = "todos".into();
+        a.panel = Some(activities::Panel { kind: 2, ..Default::default() });
+        a.settings["IslandMaterial"] = json!("LightField");
+        assert!(!a.a1_panel_shell());
+        assert_eq!(a.card_width(), lyric_core::island_layout::CARD_WIDTH);
+        a.settings["IslandMaterial"] = json!("Acrylic");
+        a.settings["DynamicColorHighContrast"] = json!(true);
+        assert!(!a.a1_panel_shell());
+        a.settings["DynamicColorHighContrast"] = json!(false);
+        a.settings["IslandSizeMode"] = json!("Mini");
+        assert!(a.a1_panel_shell(), "expanded Mini shares the A1 card geometry");
     }
 }
 
@@ -9981,5 +11985,36 @@ mod resident_tests {
         a.poll();
         assert!(a.display_wanted);
         assert_eq!(a.fade_to, 0.);
+    }
+}
+
+#[cfg(test)]
+mod integrated_taskbar_tests {
+    use super::*;
+
+    #[test]
+    fn default_taskbar_music_flyout_is_a1_sized_at_either_edge_without_dock() {
+        let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
+        app.settings["TaskbarModeEnabled"] = json!(true);
+        app.expanded = true;
+        app.opacity = 1.;
+        app.frame = Frame::expanded();
+        for strip_width in [220., 340., 640.] {
+            app.settings["TaskbarWidth"] = json!(strip_width);
+            for anchor in [layout::Anchor::TaskbarTop, layout::Anchor::TaskbarBottom] {
+                app.rebuild_layout();
+                app.layout.configure_anchor(anchor, 48.);
+                let card = app.layout.card;
+                assert_eq!((card.w, card.h), (476., 192.));
+                let gap = if app.layout.anchors_bottom() {
+                    app.layout.host.h - 48. - card.y - card.h
+                } else {
+                    card.y - 48.
+                };
+                assert_eq!(gap, 12.);
+                assert!(app.dock_geometry().is_none());
+                assert!(app.dock_paint().is_none());
+            }
+        }
     }
 }

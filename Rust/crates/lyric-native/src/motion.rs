@@ -105,6 +105,15 @@ pub fn content_softness(reveal:f64,animate:bool)->(f64,f64){
 }
 /// Complementary weights keep one presentation readable throughout a reversible morph.
 pub fn content_weights(frame:Frame)->(f64,f64){let expanded=frame.content_opacity.clamp(0.,1.);(expanded,1.-expanded)}
+/// Hand-off weights for the compact/card cross-fade. A single smoothstep
+/// remaps the raw content channel so the compact track empties before the card
+/// track becomes readable: at most one of the two is above half opacity, and
+/// their sum stays one so there is no dim or blank frame between them.
+pub fn transition_content_weights(frame:Frame)->(f64,f64){
+    let c=frame.content_opacity.clamp(0.,1.);
+    let expand=step(c,0.35,0.60).0;
+    (expand,1.-expand)
+}
 pub fn blend(p:f64,start:f64,end:f64)->f64 {let t=((p-start)/(end-start)).clamp(0.,1.);t*t*(3.-2.*t)}
 pub fn sine(t:f64)->f64{(1.-(std::f64::consts::PI*t.clamp(0.,1.)).cos())/2.}
 pub fn cubic_out(t:f64)->f64{1.-(1.-t.clamp(0.,1.)).powi(3)}
@@ -221,5 +230,22 @@ impl Activity {
   for transition in [open,Transition::new(false,Frame::expanded(),o,Frame::default(),false),Transition::new(false,open.sample(140.),o,open.velocity(140.),false)]{
    for i in 0..=1000{let f=transition.sample(transition.duration_ms*i as f64/1000.);let(a,b)=content_weights(f);assert!((a+b-1.).abs()<1e-9);assert!(a.max(b)>=0.5);}
   }
+ }
+ #[test]fn compact_and_card_tracks_never_paint_two_readable_copies(){
+  let o=Options::default();let open=Transition::new(true,Frame::hidden(o),o,Frame::default(),false);
+  let reversal=Transition::new(false,open.sample(120.),o,open.velocity(120.),false);
+  for transition in [open,Transition::new(false,Frame::expanded(),o,Frame::default(),false),reversal]{
+   for i in 0..=1200{let f=transition.sample(transition.duration_ms*i as f64/1200.);let(expanded,compact)=transition_content_weights(f);
+    assert!(expanded.max(compact)>0.5,"blank frame at {i}/1200");
+    assert!(!(expanded>0.5&&compact>0.5),"double-readable frame at {i}/1200: {expanded}/{compact}");
+    assert!(expanded+compact<=1.0001);
+   }
+  }
+  // The exact reviewer samples: opening 120 ms and its 50 ms reversal must
+  // both paint exactly one readable track.
+  let at120=open.sample(120.);let(expanded,compact)=transition_content_weights(at120);
+  assert!(!(expanded>0.5&&compact>0.5),"{expanded}/{compact}");
+  let reverse50=reversal.sample(50.);let(expanded,compact)=transition_content_weights(reverse50);
+  assert!(!(expanded>0.5&&compact>0.5),"{expanded}/{compact}");
  }
 }

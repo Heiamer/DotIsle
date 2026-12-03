@@ -202,7 +202,12 @@ pub fn source_order(preferred:&str)->Result<Vec<&'static str>,String>{
  let mut order=vec!["gitcode","gitee","github"];
  order.sort_by_key(|source|*source!=preferred);Ok(order)
 }
+// The 1.0 design preview must not consider every 5.x release an upgrade.
+// Re-enable OTA only after choosing the 1.0 release channel and migration policy.
+pub const DESIGN_PREVIEW_OTA_PAUSED: bool = true;
+pub const DESIGN_PREVIEW_OTA_MESSAGE: &str = "1.0 设计预览暂未连接更新渠道。";
 pub fn check_preferred(channel:&str,preferred:&str)->Result<Value,String>{
+ if DESIGN_PREVIEW_OTA_PAUSED {return Err(DESIGN_PREVIEW_OTA_MESSAGE.into());}
  if !valid_channel(channel){return Err("更新渠道无效".into())}
  let config=sources();let order=source_order(preferred)?;
  check_ordered(channel,&installed_version(),preferred,order.into_iter().map(|source|{

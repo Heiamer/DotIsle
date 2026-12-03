@@ -80,7 +80,7 @@ func main() {
 		p = prefs.Default()
 	}
 
-	app := &ui.App{Prefs: p, Data: data, SettingsTab: ui.TabRoot, EnableCityPrompt: true}
+	app := &ui.App{Prefs: p, Data: data, Shell60: true, Page: ui.PageOverview60, SettingsTab: ui.TabRoot, EnableCityPrompt: true}
 	app.LoadStartupSettings()
 	defer app.StopMail()
 

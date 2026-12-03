@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	UIFont                = "Google Sans Flex, Segoe UI Variable Text, Microsoft YaHei UI, sans-serif"
+	UIFont                = "Segoe UI Variable, Segoe UI Variable Text, Segoe UI, Noto Sans SC, Microsoft YaHei UI, sans-serif"
 	CardRadius    float32 = 24
 	FieldRadius   float32 = 12
 	ButtonRadius  float32 = 24

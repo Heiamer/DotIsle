@@ -6,18 +6,27 @@ pub const HIDDEN_BAR: f64 = 12.;
 pub const TODO_ROW: f64 = 55.;
 
 /// Visible rows and maximum scroll offset for the current window and preset.
+pub fn todo_row_height(size: Size) -> f64 {
+    match size {
+        Size::Small => 44.,
+        Size::Medium => 32.,
+        Size::Large => TODO_ROW,
+    }
+}
+
 pub fn todo_metrics(_width: f64, height: f64, size: Size, count: usize) -> (usize, f64) {
     let card_h = (height - 16.).max(1.);
     let large = size == Size::Large;
     let small = size == Size::Small;
     let top = 15. + 27.;
     let bottom = if large { card_h - 50. } else { card_h - 6. };
+    let row = todo_row_height(size);
     let visible = if small {
         1
     } else {
-        (((bottom - top) / TODO_ROW).floor().max(1.)) as usize
+        (((bottom - top) / row).floor().max(1.)) as usize
     };
-    let max = (count as f64 * TODO_ROW - (bottom - top) - 2.).max(0.);
+    let max = (count as f64 * row - (bottom - top) - 2.).max(0.);
     (visible, max)
 }
 
@@ -201,10 +210,10 @@ pub fn render_allegro_card(
     let mut scene = vello::Scene::new();
 
     let mat = allegro::theme::WidgetMaterial::from_str_opt(&p.material);
-    let adaptive_dark = match ctx.wallpaper_luma {
+    let adaptive_dark = mat.forced_dark().unwrap_or_else(|| match ctx.wallpaper_luma {
         Some(luma) => luma < 0.56,
         None => m.prefs.dark,
-    };
+    });
 
     let accent_override = allegro::theme::parse_hex_rgb(&p.config.accent);
     let tokens = allegro::theme::resolve_theme(Style::Original, adaptive_dark, accent_override);
@@ -361,7 +370,7 @@ pub fn paint_apple_context_menu(
         ui.hit(r, choice.label(), Action::WidgetResize(p.id.clone(), *choice), true);
     }
 
-    // 4. 分段控制器 2：柔雾 / 清透 透明亚克力挡位
+    // 4. 分段控制器 2：耀光玻璃 / 亚克力 / 纯黑曜石 / 纯白极简 四档光学材质
     let seg2_y = seg1_y + 28.0;
     let cur_mat = WidgetMaterial::from_str_opt(&p.material);
     ui.scene.fill(
@@ -371,13 +380,9 @@ pub fn paint_apple_context_menu(
         None,
         &squircle_path(rect(panel.x0 + pad, seg2_y, inner_w, 24.0), 8.0),
     );
-    let mat_items = [
-        (WidgetMaterial::Lumen, "柔雾"),
-        (WidgetMaterial::Acrylic, "清透"),
-    ];
-    let mw = inner_w / mat_items.len() as f64;
-    for (i, (m_kind, lbl)) in mat_items.iter().enumerate() {
-        let r = rect(panel.x0 + pad + i as f64 * mw + 2.0, seg2_y + 2.0, mw - 4.0, 20.0);
+    let mw = inner_w / WidgetMaterial::ALL.len() as f64;
+    for (i, m_kind) in WidgetMaterial::ALL.iter().enumerate() {
+        let r = rect(panel.x0 + pad + i as f64 * mw + 1.5, seg2_y + 2.0, mw - 3.0, 20.0);
         let active = cur_mat == *m_kind;
         let hovered = r.contains(ui.pointer);
         if active {
@@ -391,8 +396,13 @@ pub fn paint_apple_context_menu(
                 &squircle_path(r, 6.0),
             );
         }
-        ui.center(lbl, r, 10.5, if active { fg } else { muted }, active);
-        ui.hit(r, lbl, Action::WidgetMaterial(p.id.clone(), m_kind.as_str().into()), true);
+        ui.center(m_kind.short_label(), r, 9.5, if active { fg } else { muted }, active);
+        ui.hit(
+            r,
+            m_kind.label(),
+            Action::WidgetMaterial(p.id.clone(), m_kind.as_str().into()),
+            true,
+        );
     }
 
     // 5. 细分隔线

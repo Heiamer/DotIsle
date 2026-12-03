@@ -94,7 +94,11 @@ pub fn plan_monitor_slots(
             Rect2D::new(local_x, local_y, dims.0, dims.1)
         };
 
-        let radius = if p.hidden { 6.0 } else { 24.0 };
+        let radius = if p.hidden {
+            6.0
+        } else {
+            dotisle_domain::desktop_widgets::WIDGET_RADIUS
+        };
         slots.push(CanvasSlot {
             placement_index: idx,
             id: p.id.clone(),

@@ -98,6 +98,46 @@ impl Model {
             demo_queue: Mutex::new(Vec::new()),
         }
     }
+
+    /// Test-only model with demo-local command capture and no named-pipe thread.
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        let (commands, _recv) = mpsc::channel::<(String, Value)>();
+        Self {
+            desktop_widgets: desktop_widgets::Store::new(PathBuf::new()),
+            todos: todos::Store::new(PathBuf::new()),
+            timers: timers::Store::new(PathBuf::new()),
+            native_state: Value::Null,
+            snapshot: Value::Null,
+            prefs: Preferences::default(),
+            artwork: None,
+            demo: true,
+            commands,
+            demo_queue: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Test-only drain without applying, for inspecting exactly which persistence
+    /// records the host would emit.
+    #[cfg(test)]
+    pub(crate) fn take_demo_commands(&self) -> Vec<(String, Value)> {
+        match self.demo_queue.lock() {
+            Ok(mut q) => q.drain(..).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Test-only private replay: apply captured records to this model exactly like
+    /// the demo queue, then let a fresh StackManager rebuild from the placements.
+    #[cfg(test)]
+    pub(crate) fn replay_demo_commands(&mut self, commands: Vec<(String, Value)>) -> bool {
+        self.demo = true;
+        if let Ok(mut q) = self.demo_queue.lock() {
+            q.extend(commands);
+        }
+        self.flush_demo_commands()
+    }
+
     pub fn apply(&mut self, state: Value) {
         if let Ok(items) = serde_json::from_value(state["desktopWidgets"].clone()) { self.desktop_widgets.items=items; }
         if let Ok(items) = serde_json::from_value(state["todos"].clone()) { self.todos.items=items; }
@@ -116,7 +156,7 @@ impl Model {
         self.snapshot=json!({"track":{"id":state["title"],"title":state["title"],"artist":state["artist"],"durationSeconds":state["duration"]},"positionSeconds":state["position"],"isPlaying":state["isPlaying"],"mediaCommand":state["mediaCommand"]});
         self.native_state=state;
     }
-    pub fn title(&self)->&str {self.native_state["title"].as_str().filter(|v|!v.is_empty()).unwrap_or("还没有播放音乐")}
+    pub fn title(&self)->&str {self.native_state["title"].as_str().filter(|v|!v.is_empty()).unwrap_or("未在播放")}
     pub fn artist(&self)->&str {self.native_state["artist"].as_str().unwrap_or("")}
     pub fn current_lyric(&self)->&str {
         let preview=&self.native_state["musicPreview"];
@@ -145,6 +185,10 @@ impl Model {
             Ok(mut q) if !q.is_empty() => q.drain(..).collect(),
             _ => return false,
         };
+        self.apply_demo_commands(drained)
+    }
+
+    fn apply_demo_commands(&mut self, drained: Vec<(String, Value)>) -> bool {
         let mut modified = false;
         for (cmd, val) in drained {
             match cmd.as_str() {

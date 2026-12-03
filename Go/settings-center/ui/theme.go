@@ -19,6 +19,11 @@ const (
 	NavHeight   = 72
 	WindowW     = 1200
 	WindowH     = 800
+
+	// The 6.0 handoff client is 2433x1516 at 2x, i.e. 1216x758 DIP. Keep the
+	// legacy 5.x shell at 1200x800 so its regression captures stay comparable.
+	WindowW60 = 1216
+	WindowH60 = 758
 )
 
 // Settings tabs (settings_hub.rs routing).

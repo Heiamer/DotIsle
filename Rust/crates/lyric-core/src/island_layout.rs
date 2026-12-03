@@ -1,5 +1,9 @@
 //! Geometry for the classic island and for both taskbar edges.
 use crate::music_layout::Rect;
+pub const CARD_WIDTH: f64 = 476.;
+/// 灵动岛在非任务栏模式下紧贴屏幕顶缘的呼吸间距（3 DIP）。
+pub const HARDWARE_TOP_INSET: f64 = 3.;
+
 fn blend(p: f64, a: f64, b: f64) -> f64 {
     let t = ((p - a) / (b - a)).clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -22,7 +26,7 @@ pub struct Layout {
 impl Layout {
     /// Host 预留最大高度，切换组件时不需反复重建窗口大小。
     pub fn new(width: f64) -> Self {
-        let cw = (width + 112.).max(400.);
+        let cw = (width + 112.).max(CARD_WIDTH);
         let host = cw.max(440.);
         Self {
             capsule: Rect::new(24. + (host - width) / 2., 24., width, 40.),
@@ -53,12 +57,14 @@ impl Layout {
                 self.host.h = min_host_h;
             }
             self.capsule.h = cap_h;
+            // A3 design: the complete card opens 12 DIP above the taskbar micro-strip
+            // (TaskbarBottom) or 12 DIP below it for a top-docked taskbar.
             if self.anchors_bottom() {
                 self.capsule.y = self.host.h - tb + (tb - cap_h) / 2.;
-                self.card.y = (self.host.h - tb - 10. - self.card.h).max(16.);
+                self.card.y = (self.host.h - tb - 12. - self.card.h).max(16.);
             } else {
                 self.capsule.y = (tb - cap_h) / 2.;
-                self.card.y = tb + 10.;
+                self.card.y = tb + 12.;
             }
         } else {
             self.capsule.y = 24.;
@@ -138,6 +144,17 @@ impl Layout {
             24.,
         )
     }
+    /// A1 compact optical-glass row: a 30 DIP rounded-square cover with a
+    /// 10 DIP inset, replacing the legacy 24 DIP circular thumb.
+    pub fn compact_cover_a1(self, scale: f64) -> Rect {
+        let round = |v: f64| (v * scale).round_ties_even() / scale;
+        Rect::new(
+            self.capsule.x + round(10.),
+            self.capsule.y + round((self.capsule.h - 30.) / 2.),
+            30.,
+            30.,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -184,10 +201,38 @@ mod independent_radius_tests {
         }
     }
     #[test]
+    fn taskbar_anchor_clears_top_and_bottom_edges_by_twelve_dips() {
+        // Representative Windows taskbar heights (36..76 DIP, 48 DIP at 144
+        // DPI). A2/A3 lane does not change the real system taskbar position;
+        // these are deterministic bounds checks for both dock directions.
+        for tb in [36., 40., 48., 60., 76.] {
+            let mut top = Layout::new(260.);
+            top.reserve_compact(1920.);
+            top.configure_anchor(Anchor::TaskbarTop, tb);
+            assert!((top.card.y - (tb + 12.)).abs() < 1e-8, "top bar {tb}");
+            assert!(top.card.y + top.card.h <= top.host.h, "top card fits {tb}");
+            assert!((top.capsule.y + top.capsule.h / 2. - tb / 2.).abs() < 1e-8);
+
+            let mut bottom = Layout::new(260.);
+            bottom.reserve_compact(1920.);
+            bottom.configure_anchor(Anchor::TaskbarBottom, tb);
+            assert!(
+                (bottom.host.h - tb - (bottom.card.y + bottom.card.h) - 12.).abs() < 1e-8,
+                "bottom bar {tb}"
+            );
+            assert!(bottom.card.y >= 0., "bottom card fits {tb}");
+            assert!(
+                (bottom.capsule.y + bottom.capsule.h / 2. - (bottom.host.h - tb / 2.)).abs() < 1e-8
+            );
+        }
+    }
+    #[test]
     fn taskbar_anchor_bottom_grows_upward_inside_host() {
         let mut l = Layout::new(240.);
         l.configure_anchor(Anchor::TaskbarBottom, 48.);
         assert!(l.card.y + l.card.h < l.capsule.y);
+        // A3 design: the flyout clears the taskbar work area by exactly 12 DIP.
+        assert!((l.host.h - 48. - (l.card.y + l.card.h) - 12.).abs() < 1e-8);
         assert_eq!(l.morph_shape(0., 28.).0, l.capsule);
         let (end, _) = l.morph_shape(1., 28.);
         assert!((end.x - l.card.x).abs() < 1e-8);

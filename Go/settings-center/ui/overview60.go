@@ -1,0 +1,1198 @@
+// B — DotIsle 1.0 overview: layered music card, live screen-time chart,
+// today's todos, focus timer and the dynamic seven-column calendar.
+package ui
+
+import (
+	"fmt"
+	"math"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"dotisle/settings/island"
+	"dotisle/settings/prefs"
+	"github.com/egoist/mygo/ui"
+)
+
+// usageTracker60 accumulates real per-hour deltas from the island snapshots.
+// ScreenTime itself only publishes aggregate day totals, so the control center
+// derives hourly buckets from successive snapshots while it is resident. No
+// synthetic distribution is invented for hours before the first snapshot.
+type usageTracker60 struct {
+	day       string
+	seeded    bool
+	lastToday float64
+	lastFocus float64
+	active    [24]float64
+	focus     [24]float64
+}
+
+func (u *usageTracker60) observe(state map[string]any, now time.Time) {
+	day := now.Format("2006-01-02")
+	if u.day != day {
+		u.day = day
+		u.seeded = false
+		u.active = [24]float64{}
+		u.focus = [24]float64{}
+	}
+	screen, _ := state["screenTime"].(map[string]any)
+	today, _ := stateFloat(screen, "todayMs")
+	focusTotal := float64(0)
+	if raw, ok := state["timers"].([]any); ok {
+		for _, entry := range raw {
+			if timer, ok := entry.(map[string]any); ok {
+				if elapsed, ok := stateFloat(timer, "elapsedMs"); ok && elapsed > 0 {
+					focusTotal += elapsed
+				}
+			}
+		}
+	}
+	if !u.seeded {
+		u.lastToday, u.lastFocus, u.seeded = today, focusTotal, true
+		return
+	}
+	if delta := today - u.lastToday; delta > 0 && delta <= 10*60*1000 {
+		u.active[now.Hour()] += delta
+	}
+	if delta := focusTotal - u.lastFocus; delta > 0 && delta <= 10*60*1000 {
+		u.focus[now.Hour()] += delta
+	}
+	u.lastToday, u.lastFocus = today, focusTotal
+}
+
+func (a *App) overviewHeader60(c *ui.Context, t *tokens60, right float32) {
+	// §6.1 删除文字分段，改为 64×32 图标分段控件 + 右侧文字按钮“编辑布局”，右边缘对齐 right (<=1068)
+	btnW := float32(76)
+	segW := float32(64)
+	segX := right - btnW - 12 - segW
+	ui.Box(c).Absolute().Left(segX).Top(16).Width(segW).Height(32).Radius(10).Background(Col(t.control)).IgnoreInput(true)
+	slotW := (segW - 4) / 2
+	for i, view := range []struct {
+		label string
+		grid  bool
+	}{{"卡片视图", true}, {"滚动视图", false}} {
+		left := segX + 2 + float32(i)*slotW
+		btn := ui.ButtonBase(c).Absolute().Left(left).Top(18).Width(slotW).Height(28).Radius(8).Label(view.label).Cursor(ui.CursorPointer)
+		selected := a.homeView60 == i
+		if selected {
+			btn.Background(Col(t.controlSelected))
+			if t.spec.HasSelectedShadow {
+				btn.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
+			}
+		} else if btn.Hovered() {
+			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+		}
+		if btn.Clicked() {
+			a.homeView60 = i
+			a.layout.OverviewView = "cards"
+			if i == 1 {
+				a.layout.OverviewView = "scroll"
+			}
+			a.saveCenterLayout60()
+		}
+		ink := t.secondary
+		if selected {
+			ink = t.text
+		}
+		btn.Children(func() {
+			if view.grid {
+				icon60(c, "overview", (slotW-16)/2, 6, 16, ink)
+			} else {
+				ui.Box(c).Absolute().Left((slotW - 16) / 2).Top(6).Width(16).Height(16).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+					for k := 0; k < 3; k++ {
+						ly := r.Y + 3 + float32(k)*4.5
+						pc.Fill(ui.Rect{X: r.X + 2, Y: ly, W: 12, H: 1.6}, Col(ink), 0.8)
+					}
+				})
+			}
+		})
+	}
+	Button60(c, t, "编辑布局", right-btnW, 16, btnW, 32, "编辑布局", "", 2, true, func() {
+		a.layoutEdit60 = true
+		a.layoutDraft60 = a.visibleCards60()
+	})
+}
+
+func (a *App) visibleCards60() []string {
+	defaultCards := []string{"music", "usage", "todos", "focus", "calendar"}
+	if len(a.layout.OverviewCards) == 0 {
+		return append([]string(nil), defaultCards...)
+	}
+	allowed := map[string]bool{"music": true, "usage": true, "todos": true, "focus": true, "calendar": true}
+	out := []string{}
+	for _, key := range a.layout.OverviewCards {
+		if allowed[key] {
+			out = append(out, key)
+		}
+	}
+	if len(out) == 0 {
+		return append([]string(nil), defaultCards...)
+	}
+	if !containsString(out, "music") {
+		out = append([]string{"music"}, out...)
+	}
+	return out
+}
+
+func containsString(items []string, value string) bool {
+	for _, item := range items {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) cardVisible60(key string) bool { return containsString(a.visibleCards60(), key) }
+
+func (a *App) saveCenterLayout60() {
+	if a.Data == "" {
+		return
+	}
+	if err := prefs.SaveCenterLayout(filepath.Join(a.Data, "center-layout.json"), a.layout); err != nil {
+		a.pushToast("布局保存失败：" + err.Error())
+	}
+}
+
+func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
+	a.usage60.observe(a.State, a.now60())
+	t := theme60(&a.Palette)
+	gap := float32(16)
+	row1H, row2H := float32(236), float32(406)
+	calH, statusH := float32(236), float32(154)
+	scroll := a.homeView60 == 1
+	if !scroll {
+		leftW := (w - gap) / 2
+		if a.cardVisible60("music") {
+			a.musicCard60(c, &t, x, y, leftW, row1H)
+		}
+		if a.cardVisible60("usage") {
+			a.usageCard60(c, &t, x+leftW+gap, y, leftW, row1H)
+		}
+		row2 := y + row1H + gap
+		c0 := float32(math.Floor(float64(w-2*gap) / 3))
+		c1 := c0 + 1
+		c2 := w - 2*gap - c0 - c1
+		widths := []float32{c0, c1, c2}
+		offsets := []float32{0, c0 + gap, c0 + c1 + 2*gap}
+		column := 0
+		for _, key := range []string{"todos", "focus", "calendar"} {
+			if !a.cardVisible60(key) {
+				continue
+			}
+			cx := x + offsets[column]
+			cw := widths[column]
+			switch key {
+			case "todos":
+				a.todosCard60(c, &t, cx, row2, cw, row2H)
+			case "focus":
+				a.focusCard60(c, &t, cx, row2, cw, row2H)
+			case "calendar":
+				a.calendarCard60(c, &t, cx, row2, cw, calH)
+				a.statusCard60(c, &t, cx, row2+calH+gap, cw, statusH)
+			}
+			column++
+		}
+		return row2 + row2H
+	}
+	// Scroll presentation: one full-width column of the same live cards.
+	cursor := y
+	for _, key := range a.visibleCards60() {
+		switch key {
+		case "music":
+			a.musicCard60(c, &t, x, cursor, w, row1H)
+			cursor += row1H + gap
+		case "usage":
+			a.usageCard60(c, &t, x, cursor, w, row1H)
+			cursor += row1H + gap
+		case "todos":
+			a.todosCard60(c, &t, x, cursor, w, row2H)
+			cursor += row2H + gap
+		case "focus":
+			a.focusCard60(c, &t, x, cursor, w, row2H)
+			cursor += row2H + gap
+		case "calendar":
+			a.calendarCard60(c, &t, x, cursor, w, calH)
+			cursor += calH + gap
+			a.statusCard60(c, &t, x, cursor, w, statusH)
+			cursor += statusH + gap
+		}
+	}
+	return cursor - gap
+}
+
+// ---------------------------------------------------------------------------
+// Music
+
+func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	card60(c, t, x, y, w, h, 16)
+	cover := float32(152)
+	if bmp := a.coverBitmap(); bmp != nil {
+		ui.Image(c, bmp).Absolute().Left(x + 20).Top(y + (h-cover)/2).Width(cover).Height(cover).Fit(ui.Cover).Radius(16)
+	} else {
+		// P0-4：无封面时采用内嵌槽底色与居中 28px 音符图标（text.tertiary）
+		box := ui.Box(c).Absolute().Left(x + 20).Top(y + (h-cover)/2).Width(cover).Height(cover).Radius(16).
+			Background(Col(t.inset))
+		box.Children(func() {
+			icon60(c, "music_note", cover/2-14, cover/2-14, 28, t.muted)
+		})
+	}
+	rightX := x + 190
+	rightW := w - 210
+
+	hasTrack := a.hasTrack()
+	playing := hasTrack && a.playing()
+	status, pillText := a.musicStatus60()
+	statusInk := t.secondary
+	if !hasTrack {
+		statusInk = t.muted
+	}
+	dot := t.muted
+	if playing && hasTrack {
+		dot = t.green
+	}
+	// §6.1 删除右上黑色胶囊，改用纯文字（sem.health 圆点 + 12 secondary “● 岛上播放中”）
+	label60(c, status, rightX, y+20, 12, statusInk, 400, 100)
+	pillTw := textWidth60(pillText, 12) + 4
+	dotX := rightX + rightW - pillTw - 12
+	ui.Box(c).Absolute().Left(dotX).Top(y + 26).Width(6).Height(6).Radius(3).Background(Col(dot)).IgnoreInput(true)
+	rightLabel60(c, pillText, rightX+rightW-pillTw, y+20, pillTw, 12, t.secondary, false)
+
+	heading60(c, a.trackTitle(), rightX, y+44, 20, t.text, rightW)
+	artist := a.trackArtist()
+	if player := stateString(a.State, "", "player"); player != "" && a.hasTrack() {
+		artist += " · " + player
+	}
+	label60(c, artist, rightX, y+74, 13, t.secondary, 400, rightW)
+
+	line := stateString(a.lyricFrame(), "歌词会在歌曲播放后自动匹配", "currentLine")
+	translation := stateString(a.lyricFrame(), "", "currentTranslation")
+	label60(c, line, rightX, y+100, 13, t.text, 500, rightW)
+	if translation != "" {
+		label60(c, translation, rightX, y+121, 13, t.secondary, 400, rightW)
+	}
+
+	position, duration := a.interpolatedPosition(), float64(0)
+	if v, ok := stateFloat(a.State, "duration"); ok {
+		duration = v
+	}
+	fraction := 0.0
+	if duration > 0 {
+		fraction = clamp01(position / duration)
+	}
+	canSeek := a.Connected && hasTrack && duration > 0 && stateBool(a.State, "canSeek")
+	label60(c, clock60(position), rightX, y+148, 12, t.secondary, 400, 42)
+	rightLabel60(c, clock60(duration), rightX+rightW-42, y+148, 42, 12, t.secondary, false)
+	a.overviewSeekbar60(c, t, rightX+38, y+147, rightW-80, 20, fraction, canSeek, func(f float64) {
+		a.seekTo(f, duration)
+	})
+
+	transportEnabled := a.Connected && hasTrack
+	toggleLabel := "继续播放"
+	if playing {
+		toggleLabel = "暂停播放"
+	}
+	controls := []struct {
+		slot    int
+		label   string
+		enabled bool
+		action  func()
+	}{
+		{1, "上一首", transportEnabled, func() { a.mediaCommand("previous") }},
+		{2, toggleLabel, transportEnabled, func() { a.mediaCommand("toggle") }},
+		{3, "下一首", transportEnabled, func() { a.mediaCommand("next") }},
+	}
+	// §6.1 三控键（24px）居中右侧内容区
+	groupW := float32(len(controls)*36 + (len(controls)-1)*18)
+	startX := rightX + (rightW-groupW)/2
+	for i, control := range controls {
+		bx := startX + float32(i)*54
+		ink := t.text
+		if !control.enabled {
+			ink = t.muted
+		}
+		if control.enabled {
+			btn := ui.ButtonBase(c).Absolute().Left(bx).Top(y + 178).Width(36).Height(36).Radius(18).Label(control.label).Cursor(ui.CursorPointer)
+			if btn.Hovered() {
+				btn.Background(Col(t.hover))
+			}
+			if btn.Clicked() && control.action != nil {
+				control.action()
+			}
+			btn.Children(func() { drawMusicControl60(c, control.slot, ink, playing) })
+		} else {
+			box := ui.Box(c).Absolute().Left(bx).Top(y + 178).Width(36).Height(36).Label(control.label).IgnoreInput(true)
+			box.Children(func() { drawMusicControl60(c, control.slot, ink, playing) })
+		}
+	}
+	// 右下角改为可点击“展开到岛”图标按钮（带 tooltip）
+	expandBtn := ui.ButtonBase(c).Absolute().Left(rightX + rightW - 32).Top(y + 180).Width(32).Height(32).Radius(8).
+		Label("展开到岛").Cursor(ui.CursorPointer)
+	expandInk := t.secondary
+	if expandBtn.Hovered() {
+		expandBtn.Background(Col(t.hover))
+		expandInk = t.text
+	}
+	if expandBtn.Clicked() {
+		a.command("toggleVisibility", nil)
+	}
+	expandBtn.Children(func() {
+		ui.Box(c).Absolute().Left(6).Top(6).Width(20).Height(20).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+			var p ui.Path
+			// 右上外展方框 + 对角展开箭头
+			p.MoveTo(r.X+11, r.Y+4)
+			p.LineTo(r.X+16, r.Y+4)
+			p.LineTo(r.X+16, r.Y+9)
+			p.MoveTo(r.X+16, r.Y+4)
+			p.LineTo(r.X+10.5, r.Y+9.5)
+			p.MoveTo(r.X+9, r.Y+16)
+			p.LineTo(r.X+4, r.Y+16)
+			p.LineTo(r.X+4, r.Y+11)
+			p.MoveTo(r.X+4, r.Y+16)
+			p.LineTo(r.X+9.5, r.Y+10.5)
+			pc.StrokePath(&p, 1.5, Col(expandInk))
+		})
+	})
+	if expandBtn.Hovered() {
+		tipW := float32(72)
+		ui.Box(c).Absolute().Left(rightX + rightW - tipW).Top(y + 148).Width(tipW).Height(24).Radius(6).
+			Background(Col(t.control)).IgnoreInput(true)
+		centered60(c, "展开到岛", rightX+rightW-tipW, y+148, tipW, 24, 12, t.text, 500).IgnoreInput(true)
+	}
+}
+
+func (a *App) musicStatus60() (string, string) {
+	if !a.hasTrack() {
+		return "等待播放器", "岛上无歌曲"
+	}
+	if a.playing() {
+		return "正在播放", "岛上播放中"
+	}
+	return "已暂停", "岛上已暂停"
+}
+
+// overviewSeekbar60 uses the shared slider gesture (click, drag preview and one
+// release commit) while preserving the B card's 4 DIP rail geometry. Disabled
+// bars fall back to a plain box with no input and no pointer affordance.
+func (a *App) overviewSeekbar60(c *ui.Context, t *tokens60, x, y, w, h float32, fraction float64, enabled bool, onCommit func(float64)) {
+	control := sliderControl(c, &a.Palette, "概览播放进度", x, y, w, h, fraction, enabled, onCommit,
+		func(c *ui.Context, _ *Palette, w, h float32, frac float64, enabled, _ bool) {
+			railX, railW := float32(4), w-8
+			railY := (h - 4) / 2
+			var track, fill ui.Color
+			if enabled {
+				track, fill = Col(t.inset), Col(t.blue)
+			} else {
+				track, fill = AlphaCol(t.muted, .22), AlphaCol(t.muted, .40)
+			}
+			ui.Box(c).Absolute().Left(railX).Top(railY).Width(railW).Height(4).Radius(2).Background(track).IgnoreInput(true)
+			if frac > 0 {
+				ui.Box(c).Absolute().Left(railX).Top(railY).Width(railW * float32(clamp01(frac))).Height(4).Radius(2).Background(fill).IgnoreInput(true)
+			}
+			if enabled {
+				knob := ui.Box(c).Absolute().Left(railX + float32(clamp01(frac))*(railW-10)).Top((h - 10) / 2).
+					Width(10).Height(10).Radius(5).Background(Col(0xFFFFFF)).IgnoreInput(true)
+				knob.Border(1, AlphaCol(0x0F172A, .16))
+				if !t.dark {
+					knob.Shadow(0, 1, 3, 0, AlphaCol(0x0F172A, .18))
+				}
+			}
+		})
+	if enabled {
+		control.Cursor(ui.CursorPointer)
+	} else {
+		// Disabled seek: no pointer affordance and no hit-test interception.
+		control.IgnoreInput(true)
+		control.Cursor(ui.CursorDefault)
+	}
+}
+
+// drawMusicControl60 paints the four fixed 34 DIP control slots. Previous and
+// next use the reference's double-triangle geometry; the heart is an outline
+// because the native pipe exposes no favorite command.
+func drawMusicControl60(c *ui.Context, index int, ink uint32, playing bool) {
+	ui.Box(c).Absolute().Left(0).Top(0).Width(36).Height(36).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		switch index {
+		case 0:
+			var heart ui.Path
+			heart.MoveTo(cx, cy+8)
+			heart.CubeTo(cx-10, cy+1, cx-10, cy-8, cx-4, cy-8)
+			heart.CubeTo(cx-1.5, cy-8, cx, cy-6, cx, cy-4.5)
+			heart.CubeTo(cx, cy-6, cx+1.5, cy-8, cx+4, cy-8)
+			heart.CubeTo(cx+10, cy-8, cx+10, cy+1, cx, cy+8)
+			heart.Close()
+			pc.StrokePath(&heart, 1.5, Col(ink))
+		case 1:
+			var first, second ui.Path
+			first.MoveTo(cx-10, cy)
+			first.LineTo(cx-2, cy-8)
+			first.LineTo(cx-2, cy+8)
+			first.Close()
+			second.MoveTo(cx-0.5, cy)
+			second.LineTo(cx+8, cy-8)
+			second.LineTo(cx+8, cy+8)
+			second.Close()
+			pc.FillPath(&first, Col(ink))
+			pc.FillPath(&second, Col(ink))
+		case 2:
+			if playing {
+				pc.Fill(ui.Rect{X: cx - 7.5, Y: cy - 8.5, W: 5, H: 17}, Col(ink), 2.5)
+				pc.Fill(ui.Rect{X: cx + 2.5, Y: cy - 8.5, W: 5, H: 17}, Col(ink), 2.5)
+			} else {
+				var tri ui.Path
+				tri.MoveTo(cx-6.5, cy-9)
+				tri.LineTo(cx+8.5, cy)
+				tri.LineTo(cx-6.5, cy+9)
+				tri.Close()
+				pc.FillPath(&tri, Col(ink))
+			}
+		case 3:
+			var first, second ui.Path
+			first.MoveTo(cx+10, cy)
+			first.LineTo(cx+2, cy-8)
+			first.LineTo(cx+2, cy+8)
+			first.Close()
+			second.MoveTo(cx+0.5, cy)
+			second.LineTo(cx-8, cy-8)
+			second.LineTo(cx-8, cy+8)
+			second.Close()
+			pc.FillPath(&first, Col(ink))
+			pc.FillPath(&second, Col(ink))
+		}
+	})
+}
+
+func clock60(seconds float64) string {
+	if seconds < 0 || math.IsNaN(seconds) {
+		return "0:00"
+	}
+	total := int(seconds)
+	if total >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", total/3600, (total/60)%60, total%60)
+	}
+	return fmt.Sprintf("%d:%02d", total/60, total%60)
+}
+
+// ---------------------------------------------------------------------------
+// Usage
+
+func (a *App) usageCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	card60(c, t, x, y, w, h, 16)
+	screen, _ := a.State["screenTime"].(map[string]any)
+	today, known := stateFloat(screen, "todayMs")
+	todayText := "正在连接"
+	if known {
+		todayText = compactDuration60(today)
+	}
+	heading60(c, "今日用机时长", x+20, y+14, 15, t.text, 160)
+	rightLabel60(c, todayText, x+w-156, y+4, 136, 32, t.text, true)
+	label60(c, "00:00 至 23:00 活跃与专注分布", x+20, y+46, 12, t.secondary, 400, 220)
+	// 图例置于标题大数字下方右侧：留出清晰垂直间距避免与大数字底边重叠
+	legendY := y + 48
+	ui.Box(c).Absolute().Left(x + w - 122).Top(legendY + 5).Width(6).Height(6).Radius(3).
+		Background(AlphaCol(t.muted, .45)).IgnoreInput(true)
+	label60(c, "活跃", x+w-112, legendY, 12, t.secondary, 400, 36)
+	ui.Box(c).Absolute().Left(x + w - 70).Top(legendY + 5).Width(6).Height(6).Radius(3).
+		Background(Col(t.focus)).IgnoreInput(true)
+	label60(c, "专注", x+w-60, legendY, 12, t.secondary, 400, 40)
+
+	if !known {
+		label60(c, "等待用机数据", x+20, y+88, 13, t.muted, 400, w-40)
+	} else {
+		a.usageChart60(c, t, x+20, y+68, w-40, 96)
+	}
+
+	tileY := y + h - 58
+	tileW := (w - 52) / 2
+	for i := 0; i < 2; i++ {
+		ui.Box(c).Absolute().Left(x + 20 + float32(i)*(tileW+12)).Top(tileY).Width(tileW).Height(42).Radius(10).
+			Background(Col(t.inset)).IgnoreInput(true)
+	}
+	label60(c, "深度专注", x+32, tileY+13, 12, t.secondary, 400, 72)
+	focusMs := a.focusToday60()
+	rightLabel60(c, compactDuration60(focusMs), x+20+tileW-94, tileY+11, 82, 15, t.text, true)
+	label60(c, "较昨日", x+32+tileW+12, tileY+13, 12, t.secondary, 400, 60)
+	compare := "暂无对比"
+	color := t.muted
+	if yesterday, ok := stateFloat(screen, "yesterdayMs"); ok && yesterday > 0 {
+		change := (today - yesterday) / yesterday * 100
+		if change >= 0 {
+			compare = fmt.Sprintf("+%.0f%%", change)
+			color = t.green
+		} else {
+			compare = fmt.Sprintf("%.0f%%", change)
+			color = t.red
+		}
+	}
+	rightLabel60(c, compare, x+32+2*tileW-94, tileY+11, 82, 15, color, true)
+}
+
+func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	active, focus := a.hourlyUsage60()
+	maxMs := float64(60 * 60 * 1000)
+	for i := 0; i < 24; i++ {
+		if v := active[i] + focus[i]; v > maxMs {
+			maxMs = v
+		}
+	}
+	plotX, plotY, plotW, plotH := x+42, y+6, w-46, h-24
+	for _, frac := range []float32{.33, .66, 1} {
+		gridY := plotY + plotH*(1-frac)
+		grid := ui.Box(c).Absolute().Left(plotX).Top(gridY).Width(plotW).Height(1).IgnoreInput(true)
+		grid.Draw(func(pc *ui.Painter, r ui.Rect) {
+			var line ui.Path
+			line.MoveTo(r.X, r.Y+.5)
+			line.LineTo(r.X+r.W, r.Y+.5)
+			line.Dash(0, 3, 4)
+			pc.StrokePath(&line, 1, AlphaCol(t.text, .08))
+		})
+	}
+	topLabel := fmt.Sprintf("%.0fm", maxMs/60000)
+	midLabel := fmt.Sprintf("%.0fm", maxMs/120000)
+	for _, label := range []struct {
+		text string
+		frac float32
+	}{{topLabel, 1}, {midLabel, .5}, {"0m", 0}} {
+		label60(c, label.text, x, plotY+plotH*(1-label.frac)-8, 12, t.muted, 400, 38)
+	}
+	// §6.1 柱宽 8，顶端圆角 r=3；活跃柱 text.tertiary @ 35%，专注柱 sem.focus
+	barW := float32(8)
+	barGap := (plotW - barW*24) / 23
+	if barGap < 2 {
+		barW = max(float32(3), (plotW-46)/24)
+		barGap = (plotW - barW*24) / 23
+	}
+	for i := 0; i < 24; i++ {
+		bx := plotX + float32(i)*(barW+barGap)
+		total := active[i] + focus[i]
+		if total <= 0 {
+			continue
+		}
+		barH := float32(total/maxMs) * plotH
+		if barH < 3 {
+			barH = 3
+		}
+		if barH > plotH {
+			barH = plotH
+		}
+		ui.Box(c).Absolute().Left(bx).Top(plotY + plotH - barH).Width(barW).Height(barH).Radius(3).
+			Background(AlphaCol(t.muted, .35)).IgnoreInput(true)
+		if focus[i] > 0 {
+			focusH := float32(focus[i]/maxMs) * plotH
+			if focusH < 3 {
+				focusH = 3
+			}
+			if focusH > barH {
+				focusH = barH
+			}
+			ui.Box(c).Absolute().Left(bx).Top(plotY + plotH - focusH).Width(barW).Height(focusH).Radius(3).
+				Background(Col(t.focus)).IgnoreInput(true)
+		}
+	}
+	labels := []struct {
+		hour int
+		text string
+	}{{0, "00:00"}, {6, "06:00"}, {12, "12:00"}, {18, "18:00"}, {23, "23:00"}}
+	now := a.now60()
+	nearest := labels[0]
+	best := 24
+	for _, mark := range labels {
+		dist := mark.hour - now.Hour()
+		if dist < 0 {
+			dist = -dist
+		}
+		if dist < best {
+			best, nearest = dist, mark
+		}
+	}
+	for _, mark := range labels {
+		lx := plotX + float32(mark.hour)*(barW+barGap) - 10
+		if mark.hour == 23 {
+			lx = plotX + plotW - 38
+		} else if mark.hour == 0 {
+			lx = plotX - 2
+		}
+		ink, weight := t.muted, 400
+		if mark.hour == nearest.hour {
+			ink, weight = t.blue, 500
+		}
+		label60(c, mark.text, lx, plotY+plotH+4, 12, ink, weight, 46)
+	}
+}
+
+func (a *App) hourlyUsage60() ([24]float64, [24]float64) {
+	active, focus := a.usage60.active, a.usage60.focus
+	screen, _ := a.State["screenTime"].(map[string]any)
+	read := func(key string, dst *[24]float64) bool {
+		raw, ok := screen[key].([]any)
+		if !ok {
+			return false
+		}
+		for i := 0; i < 24 && i < len(raw); i++ {
+			if v, ok := raw[i].(float64); ok {
+				dst[i] = v
+			}
+		}
+		return true
+	}
+	read("hourlyActive", &active)
+	read("hourlyFocus", &focus)
+	return active, focus
+}
+
+func (a *App) focusToday60() float64 {
+	root, _ := a.State["widgetData"].(map[string]any)
+	stats, _ := root["focusStats"].(map[string]any)
+	if ms, ok := stateFloat(stats, "todayMs"); ok {
+		return ms
+	}
+	sum := float64(0)
+	for _, v := range a.usage60.focus {
+		sum += v
+	}
+	return sum
+}
+
+func compactDuration60(ms float64) string {
+	if ms <= 0 {
+		return "0m"
+	}
+	minutes := int(math.Round(ms / 60000))
+	if minutes < 1 {
+		return "<1m"
+	}
+	if minutes >= 60 {
+		if minutes%60 == 0 {
+			return fmt.Sprintf("%dh", minutes/60)
+		}
+		return fmt.Sprintf("%dh %02dm", minutes/60, minutes%60)
+	}
+	return fmt.Sprintf("%dm", minutes)
+}
+
+// ---------------------------------------------------------------------------
+// Todos
+
+func (a *App) todayTodos60() []goTodo {
+	date, _ := a.todoNow()
+	items := []goTodo{}
+	for _, todo := range a.todoItems() {
+		if todo.Daily || todo.Date == date {
+			items = append(items, todo)
+		}
+	}
+	// The native store order is the user's manual order; keep it so completed
+	// items do not jump rows when their state changes.
+	return items
+}
+
+func (a *App) focusTask60() (goTodo, bool) {
+	date, _ := a.todoNow()
+	items := a.todayTodos60()
+	if timer, ok := a.currentGoTimer60(); ok && timer.TodoID != "" {
+		if linked, ok := a.todoByID60(timer.TodoID); ok {
+			return linked, true
+		}
+	}
+	if a.focusTaskID60 != "" {
+		for _, todo := range items {
+			if todo.ID == a.focusTaskID60 {
+				return todo, true
+			}
+		}
+	}
+	for _, todo := range items {
+		if !todoDone(todo, date) {
+			return todo, true
+		}
+	}
+	return goTodo{}, false
+}
+
+func (a *App) todosCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	card60(c, t, x, y, w, h, 16)
+	date, _ := a.todoNow()
+	items := a.todayTodos60()
+	total, done := len(items), 0
+	for _, todo := range items {
+		if todoDone(todo, date) {
+			done++
+		}
+	}
+	heading60(c, "今日待办", x+20, y+16, 15, t.text, 140)
+	Button60(c, t, "全部", x+w-72, y+12, 56, 28, "全部 ›", "", 2, true, func() {
+		a.todoFilter60 = 0
+		a.navigate(PageFocus60)
+	})
+	label60(c, fmt.Sprintf("%d / %d", done, total), x+20, y+44, 13, t.secondary, 400, 120)
+	frac := 0.0
+	if total > 0 {
+		frac = float64(done) / float64(total)
+	}
+	progressBar60(c, t, x+20, y+68, w-40, 4, frac, t.blue, t.inset)
+
+	listY := y + 84
+	rowH := float32(44)
+	inputY := y + h - 56
+	maxRows := int((inputY - listY - 8) / rowH)
+	if maxRows < 1 {
+		maxRows = 1
+	}
+	if total == 0 {
+		label60(c, "今天还没有待办", x+20, listY+16, 13, t.text, 600, w-40)
+		label60(c, "在下方写下一件要做的事。", x+20, listY+40, 12, t.secondary, 400, w-40)
+	} else {
+		for i, todo := range items {
+			if i >= maxRows {
+				break
+			}
+			a.todoRow60(c, t, todo, x+12, listY+float32(i)*rowH, w-24, rowH, date)
+		}
+	}
+	field := ui.Box(c).Absolute().Left(x + 16).Top(inputY).Width(w - 32).Height(40).Radius(10).Background(Col(t.inset))
+	field.Children(func() {
+		icon60(c, "plus", 12, 12, 16, t.blue)
+		input := ui.TextInputBase(c, &a.overviewTodoDraft).Absolute().Left(34).Top(11).Width(w-76).Height(18).FixedLineHeight(18).
+			Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).
+			Placeholder("添加待办，回车同步到岛").Label("添加今日待办")
+		if input.Submitted() {
+			a.sendQuickTodo60()
+		}
+	})
+}
+
+func (a *App) todoRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h float32, date string) {
+	done := todoDone(todo, date)
+	selected := a.focusTaskID60 == todo.ID
+	if !selected && a.focusTaskID60 == "" {
+		if focus, ok := a.focusTask60(); ok && focus.ID == todo.ID {
+			selected = true
+		}
+	}
+	row := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(10).Label("选择待办：" + todo.Title).Cursor(ui.CursorPointer)
+	if selected {
+		row.Background(AlphaCol(t.spec.BgRowActive.RGB, t.spec.BgRowActive.Alpha))
+	} else if row.Hovered() {
+		row.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+	}
+	if row.Clicked() {
+		a.focusTaskID60 = todo.ID
+	}
+	row.Children(func() {
+		check := ui.ButtonBase(c).Absolute().Left(10).Top((h - 16) / 2).Width(16).Height(16).Radius(8).
+			Label("完成：" + todo.Title).Cursor(ui.CursorPointer)
+		if check.Clicked() {
+			a.command("todoComplete", map[string]any{"id": todo.ID, "completed": !done})
+		}
+		check.Children(func() {
+			switch {
+			case done:
+				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Background(Col(t.blue)).IgnoreInput(true)
+				icon60(c, "check", 2, 2, 12, 0xFFFFFF)
+			case selected:
+				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Border(1.8, Col(t.focus)).IgnoreInput(true)
+				ui.Box(c).Absolute().Left(5).Top(5).Width(6).Height(6).Radius(3).Background(Col(t.focus)).IgnoreInput(true)
+			default:
+				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Border(1.5, AlphaCol(t.muted, .55)).IgnoreInput(true)
+			}
+		})
+		title := todo.Title
+		if done {
+			title = strikeTitle(title)
+		}
+		titleColor := t.text
+		weight := 400
+		if done {
+			titleColor = t.muted
+		} else if selected {
+			weight = 500
+		}
+		label60(c, title, 34, (h-18)/2, 13, titleColor, weight, w-96)
+		right := todo.Time
+		if right == "" {
+			right = "今日"
+		}
+		ink := t.muted
+		bold := false
+		if selected && !done {
+			right = "计时中"
+			if timer, ok := a.currentGoTimer60(); ok && timer.TodoID == todo.ID {
+				if !timer.Running {
+					right = "已暂停"
+				}
+			}
+			ink, bold = t.focus, true
+		}
+		rightLabel60(c, right, w-58, (h-16)/2, 48, 12, ink, bold)
+	})
+}
+
+func strikeTitle(text string) string {
+	// MyGo text has no strike-through style; the muted ink and check mark carry
+	// the completed state without inventing characters around the title.
+	return text
+}
+
+func (a *App) sendQuickTodo60() {
+	title := strings.TrimSpace(a.overviewTodoDraft)
+	if title == "" {
+		return
+	}
+	date, _ := a.todoNow()
+	payload := map[string]any{"id": "", "title": title, "date": date, "time": "", "content": "", "daily": false, "color": "#0088FF"}
+	a.overviewTodoDraft = ""
+	a.startAsync(func() {
+		reply, err := island.Request("todoSave", payload)
+		a.applyAsync(func() {
+			a.applyCommandReply("todoSave", reply, err)
+			a.Refresh()
+		})
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Focus timer
+
+func (a *App) focusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	card60(c, t, x, y, w, h, 16)
+	heading60(c, "专注计时", x+20, y+16, 15, t.text, 120)
+	task, hasTask := a.focusTask60()
+	timer, hasTimer := a.currentGoTimer60()
+	if hasTimer {
+		if linked, ok := a.todoByID60(timer.TodoID); ok {
+			task, hasTask = linked, true
+		} else if timer.Name != "" {
+			task.Title, hasTask = timer.Name, true
+		}
+	}
+	taskTitle := "选择一件待办，开始专注"
+	if hasTask {
+		taskTitle = task.Title
+	}
+	label60(c, taskTitle, x+20, y+38, 12, t.secondary, 400, w-40)
+
+	remaining, total := fmt.Sprintf("%02d:00", deckMinutes), fmt.Sprintf("番茄钟 · %d 分钟", deckMinutes)
+	fraction := 0.0
+	if hasTimer {
+		remaining = timer.clock()
+		fraction = timer.progress()
+		mins := max(1, int(math.Round(float64(timer.Duration)/60)))
+		switch timer.Mode {
+		case "pomodoro":
+			total = fmt.Sprintf("番茄钟 · %d 分钟", mins)
+		case "workflow":
+			total = "流程专注"
+		case "stopwatch":
+			total = "正向计时"
+		default:
+			total = fmt.Sprintf("倒计时 · %d 分钟", mins)
+		}
+	}
+	dialSize := float32(168)
+	dialX := x + (w-dialSize)/2
+	dialY := y + 66
+	a.dial60(c, t, dialX, dialY, dialSize, fraction, remaining, total)
+
+	presetY := y + 250
+	segmented60(c, t, []string{"15 分", "25 分", "45 分"}, x+18, presetY, w-36, 32, map[int]int{15: 0, 25: 1, 45: 2}[deckMinutes], func(i int) {
+		deckMinutes = []int{15, 25, 45}[i]
+	})
+	dropY := y + 294
+	hydrateOn := true
+	if plugins, ok := a.State["reminderPlugins"].(map[string]any); ok {
+		if hPlan, ok := plugins["hydration"].(map[string]any); ok {
+			if enabled, exists := hPlan["enabled"].(bool); exists {
+				hydrateOn = enabled
+			}
+		}
+	}
+	switchRow60(c, t, "结束后提醒喝水", x+20, dropY+6, w-40, hydrateOn, func() {
+		if !a.Connected {
+			if plugins, ok := a.State["reminderPlugins"].(map[string]any); ok {
+				if hPlan, ok := plugins["hydration"].(map[string]any); ok {
+					hPlan["enabled"] = !hydrateOn
+				}
+			}
+			return
+		}
+		a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "enabled": !hydrateOn})
+	})
+
+	actionY := y + h - 56
+	label, action := "开始专注", "start"
+	if hasTimer {
+		action = timer.primaryAction()
+		switch action {
+		case "pause":
+			label = "暂停专注"
+		case "resume":
+			label = "继续专注"
+		case "next":
+			label = "下一阶段"
+		case "restart":
+			label = "重新开始"
+		}
+	}
+	Button60(c, t, label, x+18, actionY, w-36, 40, label, "", 0, true, func() {
+		if !hasTimer {
+			payload := map[string]any{"mode": "pomodoro", "duration": deckMinutes * 60, "focus": deckMinutes * 60, "rest": 300, "rounds": 1}
+			if hasTask {
+				payload["name"] = task.Title
+				payload["todoId"] = task.ID
+			}
+			a.sendTimerCreate(payload)
+			return
+		}
+		if action == "start" {
+			return
+		}
+		a.timerAction(timer.ID, action)
+	})
+}
+
+func (a *App) todoByID60(id string) (goTodo, bool) {
+	if id == "" {
+		return goTodo{}, false
+	}
+	for _, todo := range a.todoItems() {
+		if todo.ID == id {
+			return todo, true
+		}
+	}
+	return goTodo{}, false
+}
+
+func (a *App) dial60(c *ui.Context, t *tokens60, x, y, size float32, fraction float64, value, subtitle string) {
+	// §6.1 使用无刻度连续单段圆弧（线宽 8，轨道 bg.inset，弧线 sem.focus）
+	ring60(c, x, y, size, 8, fraction, t.focus, t.inset)
+	centeredWeight60(c, value, x, y+size/2-26, size, 42, 34, t.text, 600)
+	centered60(c, subtitle, x, y+size/2+18, size, 20, 12, t.secondary, 400)
+}
+
+// ---------------------------------------------------------------------------
+// Calendar and live status
+
+func (a *App) calendarCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	card60(c, t, x, y, w, h, 16)
+	now := a.now60()
+	viewMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, a.calendarMonthOffset60, 0)
+	monthLabel := fmt.Sprintf("%d 月", int(viewMonth.Month()))
+	heading60(c, monthLabel, x+20, y+16, 15, t.text, 64)
+	label60(c, fmt.Sprintf("%d", viewMonth.Year()), x+24+textWidth60(monthLabel, 15)+6, y+18, 12, t.secondary, 400, 60)
+	if a.calendarMonthOffset60 != 0 {
+		Button60(c, t, "回到今天", x+w-84, y+12, 68, 28, "回到今天", "", 2, true, func() {
+			a.calendarMonthOffset60 = 0
+		})
+	}
+
+	names := [...]string{"日", "一", "二", "三", "四", "五", "六"}
+	cellW := (w - 32) / 7
+	for i, name := range names {
+		centered60(c, name, x+16+float32(i)*cellW, y+44, cellW, 18, 12, t.muted, 400)
+	}
+	first := viewMonth
+	offset := int(first.Weekday())
+	days := time.Date(viewMonth.Year(), viewMonth.Month()+1, 0, 0, 0, 0, 0, viewMonth.Location()).Day()
+	weeks := (offset + days + 6) / 7
+	rowH := float32(28)
+	if weeks >= 6 {
+		rowH = 25
+	}
+	gridY := y + 66
+	for day := 1; day <= days; day++ {
+		index := offset + day - 1
+		row, col := index/7, index%7
+		cx := x + 16 + float32(col)*cellW
+		cy := gridY + float32(row)*rowH
+		today := a.calendarMonthOffset60 == 0 && day == now.Day()
+		if today {
+			ui.Box(c).Absolute().Left(cx + cellW/2 - 12).Top(cy + (rowH-24)/2).Width(24).Height(24).Radius(12).Background(Col(t.blue)).IgnoreInput(true)
+		}
+		ink, weight := t.text, 400
+		if today {
+			ink, weight = 0xFFFFFF, 600
+		}
+		centered60(c, fmt.Sprintf("%d", day), cx, cy, cellW, rowH, 13, ink, weight)
+	}
+}
+
+func (a *App) statusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	card60(c, t, x, y, w, h, 16)
+	padY := (h - 3*44) / 2
+	if padY < 6 {
+		padY = 6
+	}
+	rowH := (h - padY*2) / 3
+	rule60(c, t, x+44, y+padY+rowH, w-60)
+	rule60(c, t, x+44, y+padY+rowH*2, w-60)
+	for i, kind := range []string{"weather", "device", "water"} {
+		a.statusRow60(c, t, x, y+padY+float32(i)*rowH, w, rowH, kind)
+	}
+}
+
+func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind string) {
+	textTop := y + (h-18)/2
+	iconTop := y + (h-16)/2
+	switch kind {
+	case "weather":
+		weather, _ := a.State["weather"].(map[string]any)
+		city := stateString(weather, "", "city")
+		temp, tok := stateFloat(weather, "temperature")
+		icon60(c, "light_mode", x+16, iconTop, 16, t.orange)
+		if city == "" || !tok {
+			label60(c, "等待天气数据", x+44, textTop, 13, t.secondary, 400, w-140)
+			rightLabel60(c, "设置城市", x+w-100, textTop, 84, 12, t.muted, false)
+			return
+		}
+		label60(c, fmt.Sprintf("%s %d° %s", city, int(math.Round(temp)), weatherLabel60(weather)), x+44, textTop, 13, t.text, 400, w-132)
+		high, hok := stateFloat(weather, "high")
+		low, lok := stateFloat(weather, "low")
+		right := "实时"
+		if hok && lok {
+			right = fmt.Sprintf("%d° / %d°", int(math.Round(high)), int(math.Round(low)))
+		}
+		rightLabel60(c, right, x+w-92, textTop+1, 76, 12, t.secondary, false)
+	case "device":
+		devices := a.wirelessBatteries()
+		icon := "headphones"
+		name := "未连接无线设备"
+		pct := float64(0)
+		known := false
+		ink := t.muted
+		if len(devices) > 0 {
+			device := devices[0]
+			name = device.name
+			if device.kind == "mouse" {
+				icon = "mouse"
+			}
+			if device.known {
+				known = true
+				pct = device.percent
+				ink = t.green
+				if device.percent < 20 {
+					ink = t.orange
+				}
+			}
+		}
+		icon60(c, icon, x+16, iconTop, 16, t.text)
+		label60(c, name, x+44, textTop, 13, t.text, 400, w-128)
+		if known {
+			ring60(c, x+w-34, y+(h-18)/2, 18, 2.2, pct/100, ink, t.inset)
+			rightLabel60(c, fmt.Sprintf("%.0f%%", pct), x+w-88, textTop, 46, 13, ink, true)
+		} else {
+			rightLabel60(c, "—", x+w-66, textTop, 50, 13, t.muted, false)
+		}
+	case "water":
+		hydration, _ := a.State["hydrationToday"].(map[string]any)
+		drank, _ := stateFloat(hydration, "drankMl")
+		goal := float64(2000)
+		serving := float64(250)
+		if plugins, ok := a.State["reminderPlugins"].(map[string]any); ok {
+			if hydrationPlan, ok := plugins["hydration"].(map[string]any); ok {
+				if v, ok := stateFloat(hydrationPlan, "goalMl"); ok && v > 0 {
+					goal = v
+				}
+				if s, ok := stateFloat(hydrationPlan, "servingMl"); ok && s > 0 {
+					serving = s
+				}
+			}
+		}
+		icon60(c, "eco", x+16, iconTop, 16, t.water)
+		label60(c, fmt.Sprintf("%.0f / %.0f mL", drank, goal), x+44, textTop, 13, t.text, 400, w-146)
+		action := fmt.Sprintf("+%.0f mL", serving)
+		btn := ui.ButtonBase(c).Absolute().Left(x + w - 92).Top(y + (h-28)/2).Width(76).Height(28).Radius(8).
+			Background(Col(t.control)).Label("记录喝水").Cursor(ui.CursorPointer)
+		if btn.Hovered() {
+			btn.Background(Col(mix(t.control, t.text, .06)))
+		}
+		if btn.Clicked() {
+			a.command("hydrationRecord", nil)
+		}
+		btn.Children(func() {
+			centered60(c, action, 0, 0, 76, 28, 12, t.text, 500)
+		})
+	}
+}
+
+func weatherLabel60(weather map[string]any) string {
+	code, _ := stateFloat(weather, "code")
+	switch {
+	case code == 0:
+		return "晴朗"
+	case code >= 1 && code <= 3:
+		return "多云"
+	case code == 45 || code == 48:
+		return "有雾"
+	case code >= 51 && code <= 67:
+		return "有雨"
+	case code >= 71 && code <= 77:
+		return "有雪"
+	case code >= 80 && code <= 86:
+		return "阵雨"
+	case code >= 95 && code <= 99:
+		return "雷雨"
+	}
+	return "天气更新中"
+}
+
+// layoutEditor60 is the working "自定义布局" sheet. The saved list is read by
+// both overview presentations; music stays pinned as the first card.
+func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
+	open := a.layoutEdit60
+	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
+		backdrop.Background(AlphaCol(0, .35))
+		panel.Width(480).Height(420)
+		panel.Background(Col(t.surface)).Radius(22)
+		panel.Children(func() {
+			heading60(c, "自定义概览布局", 26, 22, 20, t.text, 300)
+			Label(c, "选择要显示的卡片；音乐卡片始终保留。", 26, 54, 12, t.secondary, false, 400)
+			options := []struct{ key, label string }{{"music", "音乐与歌词"}, {"usage", "用机时长"}, {"todos", "今日待办"}, {"focus", "专注计时"}, {"calendar", "日历与状态"}}
+			for i, option := range options {
+				rowY := 92 + float32(i)*48
+				Label(c, option.label, 30, rowY+4, 13, t.text, false, 250)
+				on := containsString(a.layoutDraft60, option.key)
+				if option.key == "music" {
+					on = true
+				}
+				toggle60(c, t, 412, rowY, on, func() {
+					if option.key == "music" {
+						return
+					}
+					if containsString(a.layoutDraft60, option.key) {
+						a.layoutDraft60 = removeString(a.layoutDraft60, option.key)
+					} else {
+						a.layoutDraft60 = append(a.layoutDraft60, option.key)
+					}
+				})
+			}
+			Button60(c, t, "恢复默认", 26, 348, 100, 38, "恢复默认", "", 1, true, func() {
+				a.layoutDraft60 = []string{"music", "usage", "todos", "focus", "calendar"}
+			})
+			Button60(c, t, "取消", 260, 348, 88, 38, "取消", "", 1, true, func() { a.layoutEdit60 = false })
+			Button60(c, t, "保存", 358, 348, 96, 38, "保存", "", 0, true, func() {
+				order := []string{"music", "usage", "todos", "focus", "calendar"}
+				saved := []string{}
+				for _, key := range order {
+					if key == "music" || containsString(a.layoutDraft60, key) {
+						saved = append(saved, key)
+					}
+				}
+				a.layout.OverviewCards = saved
+				a.saveCenterLayout60()
+				a.layoutEdit60 = false
+			})
+		})
+	})
+	a.layoutEdit60 = open
+}
+
+func removeString(items []string, value string) []string {
+	out := []string{}
+	for _, item := range items {
+		if item != value {
+			out = append(out, item)
+		}
+	}
+	return out
+}

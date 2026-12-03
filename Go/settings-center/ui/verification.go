@@ -69,6 +69,13 @@ func Verify(output string) (err error) {
 	}
 	routes = append(routes, route{"overview-scroll", PageHome, TabRoot, true})
 	routes = append(routes, route{"gesture-tutorial", PageSettings, 130, false}, route{"gesture-recovery", PageSettings, 130, false}, route{"motion-curve-editor", PageSettings, 131, false})
+	// DotIsle 1.0 B-E production routes behind App.Shell60.
+	routes = append(routes,
+		route{"overview-60", PageOverview60, TabRoot, false},
+		route{"island-60", PageIsland60, TabRoot, false},
+		route{"focus-60", PageFocus60, TabRoot, false},
+		route{"quota-60", PageQuota60, TabRoot, false},
+	)
 	coverage := []map[string]any{}
 	for _, dark := range []bool{false, true} {
 		for i, route := range routes {
@@ -76,6 +83,9 @@ func Verify(output string) (err error) {
 				State: map[string]any{"pendingPage": "", "title": "此刻，正在聆听", "artist": "验收示例", "position": float64(66), "duration": float64(240),
 					"settings":     map[string]any{"SettingsTheme": map[bool]string{false: "Light", true: "Dark"}[dark]},
 					"musicPreview": map[string]any{"coverPath": coverPath, "lyricFrame": map[string]any{"currentLine": "把这一刻留给自己"}}}}
+			if route.page >= PageOverview60 && route.page <= PageSedentary60 {
+				a.Shell60 = true
+			}
 			a.Prefs.Dark = dark
 			if route.tab >= TabIslandFirst && route.tab <= TabIslandLast {
 				a.IslandTab = route.tab - TabIslandFirst
@@ -100,7 +110,11 @@ func Verify(output string) (err error) {
 					a.motionCurveEditor(c, &a.Palette, 32, 32, WindowW-64)
 				}
 			}
-			tt := ui.NewTester(view, WindowW, WindowH)
+			tw, th := WindowW, WindowH
+			if route.page >= PageOverview60 && route.page <= PageSedentary60 {
+				tw, th = WindowW60, WindowH60
+			}
+			tt := ui.NewTester(view, tw, th)
 			tt.Frame()
 			tt.Frame()
 			if len(tt.Texts()) < 5 {
