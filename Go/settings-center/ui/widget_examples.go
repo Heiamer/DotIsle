@@ -1,6 +1,9 @@
 package ui
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // Gallery examples have their own snapshot and never enter the live app state
 // or the widgetAdd command. Cache them by day instead of allocating every frame.
@@ -10,6 +13,8 @@ func (a *App) widgetGalleryExamples(now time.Time) *App {
 		a.widgetExamples = &App{State: widgetExampleState(now)}
 	}
 	a.widgetExamples.Palette = a.Palette
+	a.widgetExamples.setWidgetLibraryValue("_material", a.widgetLibraryMaterial())
+	a.widgetExamples.setWidgetLibraryValue("_opacity", fmt.Sprintf("%.2f", a.widgetLibraryOpacity()))
 	return a.widgetExamples
 }
 

@@ -14,7 +14,14 @@ import (
 )
 
 // Pages in Page::ALL order (model.rs), routed by the sidebar.
+// The first seven entries are the 5.x routes kept for the legacy view path;
+// the DotIsle 1.0 routes are appended so both shells can coexist while the
+// production control center migrates in vertical slices.
 var Pages = []string{"概览", "组件", "计时", "待办", "通知", "设置", "插件"}
+
+// Pages60 are the DotIsle 1.0 routes shown by the persistent sidebar. The page
+// constants after PagePlugins index this list through the modern shell only.
+var Pages60 = []string{"概览", "灵动岛", "专注与待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒"}
 
 const (
 	PageHome = iota
@@ -24,6 +31,13 @@ const (
 	PageNotifications
 	PageSettings
 	PagePlugins
+	PageOverview60
+	PageIsland60
+	PageFocus60
+	PageQuota60
+	PageMail60
+	PageHydration60
+	PageSedentary60
 )
 
 // App is the whole control center state; the view reads it, click handlers and
@@ -44,8 +58,8 @@ type App struct {
 	SettingsTab    uint8
 	settingsPanel  settingsPanelState
 	IslandTab      uint8
-	Scroll         [7]ui.ScrollState
-	contentH       [7]float32 // measured page content height, drives the scroll bounds
+	Scroll         [16]ui.ScrollState
+	contentH       [16]float32 // measured page content height, drives the scroll bounds
 	Palette        Palette
 	Win            *mygo.Window
 	ShowCenter     func() // Restores the resident window or recreates it after idle release.
@@ -54,6 +68,25 @@ type App struct {
 	layout         prefs.CenterLayout
 	layoutLoaded   bool
 	navigationOpen bool
+
+	// DotIsle 1.0 control-center shell (B/C/D/E). Shell60 switches the visible
+	// navigation, overview, focus/todos, island and quota pages to the new
+	// production views; the legacy page path remains for 5.x regression tests.
+	Shell60               bool
+	homeView60            int
+	focusView60           int
+	todoFilter60          int
+	focusTaskID60         string
+	overviewTodoDraft     string
+	todoDraft60           string
+	quotaSearch60         string
+	quotaTab60            int
+	islandPreview60       int
+	islandDraft           islandDraft60
+	usage60               usageTracker60
+	layoutEdit60          bool
+	layoutDraft60         []string
+	calendarMonthOffset60 int
 
 	todoDialog  bool
 	editTodoID  string
@@ -78,7 +111,8 @@ type App struct {
 	picker         *pickerState
 	toast          string
 	toastAt        time.Time
-	onCommand      func(name string, value any) // 仅用于无窗口单元测试拦截设置变更指令
+	onCommand      func(name string, value any)                         // 仅用于无窗口单元测试拦截设置变更指令
+	onRequest      func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
 	frameNow       time.Time
 	contentMounted bool
 
@@ -187,21 +221,60 @@ func (a *App) applyPendingPage() {
 	a.cancelOverviewGesture()
 	switch page {
 	case "timers":
-		a.navigate(PageFocus)
+		if a.Shell60 {
+			a.navigate(PageFocus60)
+		} else {
+			a.navigate(PageFocus)
+		}
 	case "todos":
-		a.navigate(PageTodos)
+		if a.Shell60 {
+			a.todoFilter60 = 0
+			a.navigate(PageFocus60)
+		} else {
+			a.navigate(PageTodos)
+		}
 	case "overview":
-		a.navigate(PageHome)
+		if a.Shell60 {
+			a.navigate(PageOverview60)
+		} else {
+			a.navigate(PageHome)
+		}
 	case "gestureTutorial":
 		a.forceGestureTutorial()
 	case "plugins":
 		a.navigate(PagePlugins)
+	case "mail":
+		if a.Shell60 {
+			a.navigate(PageMail60)
+		} else {
+			a.navigate(PagePlugins)
+		}
+	case "hydration", "water":
+		if a.Shell60 {
+			a.navigate(PageHydration60)
+		} else {
+			a.navigate(PagePlugins)
+		}
+	case "sedentary", "stand", "reminders":
+		if a.Shell60 {
+			a.navigate(PageSedentary60)
+		} else {
+			a.navigate(PagePlugins)
+		}
 	case "widgets":
-		a.navigate(PageWidgets)
+		if a.Shell60 {
+			a.navigate(PageWidgets)
+		} else {
+			a.navigate(PageWidgets)
+		}
 	case "notifications":
 		a.navigate(PageNotifications)
 	case "island":
-		a.openSettings(TabIslandFirst)
+		if a.Shell60 {
+			a.navigate(PageIsland60)
+		} else {
+			a.openSettings(TabIslandFirst)
+		}
 	case "layout":
 		a.openSettings(TabLayoutEditor)
 	case "music", "lyrics":
@@ -209,7 +282,11 @@ func (a *App) applyPendingPage() {
 	case "about", "updates", "update":
 		a.openSettings(3)
 	default:
-		a.openSettings(TabRoot)
+		if a.Shell60 {
+			a.navigate(PageOverview60)
+		} else {
+			a.openSettings(TabRoot)
+		}
 	}
 	if a.ShowCenter != nil {
 		a.ShowCenter()
@@ -236,6 +313,12 @@ func (a *App) applyPendingPage() {
 func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) {
 	if state != nil {
 		a.State = state
+		a.usage60.observe(state, time.Now())
+		// Keep native-backed E draft fields on the live snapshot unless the user
+		// edited them; this covers external settings edits and reconnects.
+		if a.islandDraft.loaded {
+			a.syncIslandNative60(&a.islandDraft)
+		}
 		// native_sync.rs routes pendingPage on every snapshot; without this call the
 		// island's "open this page" request (main.rs:1152, published as pendingPage and
 		// cleared after the reply) never navigates, so the tray/CLI wake-up was a no-op.
@@ -383,6 +466,10 @@ func boolInt(b bool) int {
 // View builds one frame of the whole window. A build panic is logged instead of
 // tearing the frame down, so integration issues surface in the log file.
 func (a *App) View(c *ui.Context) {
+	if a.Shell60 {
+		a.view60(c)
+		return
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			logPanic(r)

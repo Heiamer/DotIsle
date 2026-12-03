@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use vello::{
-    kurbo::{Affine, BezPath, Cap, Circle, Line, RoundedRect, Stroke},
+    kurbo::{Affine, BezPath, Cap, Circle, Join, Line, RoundedRect, Stroke},
     peniko::{Blob, Color, Fill, Gradient, ImageAlphaType, ImageData, ImageFormat, Mix},
     Scene as VScene,
 };
@@ -41,6 +41,35 @@ fn mix_rgb(a: u32, b: u32, t: f64) -> u32 {
         (av + (bv - av) * t).round().clamp(0., 255.) as u32
     };
     (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+/// Material route that owns each independent-popup render entry point. Keeping
+/// the route explicit lets regression tests cover the island scene, bottom OSD
+/// and taskbar top popup separately instead of only the boolean gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PopupRoute {
+    Island,
+    BottomOsd,
+    TopPopup,
+}
+fn popup_shell_route(route: PopupRoute, surface: crate::surface::Surface, content: bool) -> bool {
+    match route {
+        PopupRoute::Island | PopupRoute::TopPopup => content && surface.popup_shell(),
+        PopupRoute::BottomOsd => surface.popup_shell(),
+    }
+}
+
+/// Leave the taskbar microstrip alone but share the regular island shell once
+/// the taskbar flyout opens. Popups own a separate material route.
+fn a1_shell_route(
+    is_popup: bool,
+    is_taskbar_widget: bool,
+    high_contrast: bool,
+    reveal: f64,
+    compact: Material,
+    expanded: Material,
+) -> bool {
+    !is_popup && !is_taskbar_widget && !high_contrast
+        && if reveal < 0.001 { compact == Material::Acrylic } else { expanded == Material::Acrylic }
 }
 
 pub struct PreparedCover {
@@ -84,21 +113,14 @@ pub struct Renderer {
     pub width: u32,
     pub height: u32,
     pub dpi: f32,
-    liquid_glass_shapes: Vec<dotisle_render::liquid_glass::GlassShape>,
-    liquid_glass_backdrop_luma: Option<f32>,
-    active_lg_refraction: f32,
-    active_lg_dispersion: f32,
-    active_lg_blur: f32,
-    active_lg_tint: f32,
-    active_lg_opacity: f32,
-    active_lg_scale: f32,
 }
 impl Renderer {
     pub unsafe fn new(hwnd: HWND, width: u32, height: u32, dpi: f32, font: &Path) -> Result<Self> {
         let gpu = crate::vello_surface::Surface::new_island(hwnd, width, height).map_err(err)?;
         let mut text = Text::empty();
+        text.register_windows_ui_fonts();
         text.register(font).map_err(err)?;
-        // Google Sans Flex covers Latin and digits; every weight is bundled.
+        // 保留 Google Sans Flex 作为非 Windows 默认系统字体缺失时的安全回退。
         for name in dotisle_render::draw::LATIN_FONTS {
             let _ = text.register(&font.with_file_name(name));
         }
@@ -131,62 +153,7 @@ impl Renderer {
             width,
             height,
             dpi,
-            liquid_glass_shapes: Vec::new(),
-            liquid_glass_backdrop_luma: None,
-            active_lg_refraction: 0.76,
-            active_lg_dispersion: 0.46,
-            active_lg_blur: 0.08,
-            active_lg_tint: 0.06,
-            active_lg_opacity: 1.0,
-            active_lg_scale: dpi / 96.,
         })
-    }
-    /// 当前液态玻璃背后是否为浅色/亮色背景（需切换深墨前景色以确保清晰可读）。
-    fn is_liquid_glass_light(&self) -> bool {
-        self.liquid_glass_backdrop_luma.unwrap_or(0.0) > 0.58
-    }
-    fn light_glass_ink(&self, ink: u32) -> u32 {
-        // Preserve the requested hue/alpha, but avoid near-white ink on a bright pane.
-        let channels = [(ink >> 16) & 255, (ink >> 8) & 255, ink & 255];
-        let peak = channels[0].max(channels[1]).max(channels[2]);
-        if peak <= 60 { return ink; }
-        (ink & 0xff000000) | ((channels[0] * 60 / peak) << 16)
-            | ((channels[1] * 60 / peak) << 8) | (channels[2] * 60 / peak)
-    }
-    /// 向液态玻璃 Beta 管线更新裁剪后的桌面/实时画面背景纹理，并轻量采样平均亮度供前景对比度自适应。
-    pub fn update_liquid_glass_backdrop(&mut self, rgba: &[u8], w: u32, h: u32) {
-        if w > 0 && h > 0 && rgba.len() >= (w as usize) * (h as usize) * 4 {
-            let mut sum = 0.0f32;
-            let mut count = 0.0f32;
-            let gx = 8u32;
-            let gy = 8u32;
-            for iy in 0..gy {
-                let y = ((iy * 2 + 1) * h / (gy * 2)).min(h - 1);
-                for ix in 0..gx {
-                    let x = ((ix * 2 + 1) * w / (gx * 2)).min(w - 1);
-                    let idx = ((y * w + x) * 4) as usize;
-                    let r = rgba[idx] as f32 / 255.0;
-                    let g = rgba[idx + 1] as f32 / 255.0;
-                    let b = rgba[idx + 2] as f32 / 255.0;
-                    sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                    count += 1.0;
-                }
-            }
-            if count > 0.0 {
-                let luma = sum / count;
-                self.liquid_glass_backdrop_luma = Some(match self.liquid_glass_backdrop_luma {
-                    Some(prev) => prev * 0.65 + luma * 0.35,
-                    None => luma,
-                });
-            }
-        }
-        self.gpu.update_liquid_glass_backdrop(rgba, w, h);
-    }
-    /// 切回其他材质时主动释放液态玻璃离屏纹理与着色器管线。
-    pub fn release_liquid_glass(&mut self) {
-        self.liquid_glass_shapes.clear();
-        self.liquid_glass_backdrop_luma = None;
-        self.gpu.release_liquid_glass();
     }
     fn fill(&mut self, r: Rect, radius: f64, c: u32) {
         if r.w > 0. && r.h > 0. {
@@ -315,6 +282,20 @@ impl Renderer {
     }
     fn text_line(&mut self, text: &str, r: Rect, size: f64, weight: i32, c: u32) {
         self.text_at(text, r, size, weight, c, 0.);
+    }
+    /// 超长文本在右端安全省略，避免使用会击穿黑曜石外壳露白的 DestOut 混合模式。
+    fn text_line_fade(&mut self, text: &str, r: Rect, size: f64, weight: i32, c: u32, align: f64) {
+        if text.is_empty() || r.w <= 0. || r.h <= 0. {
+            return;
+        }
+        let clamped_w = weight.clamp(0, 600) as u16;
+        let measured = self.text.measure_weighted(text, size as f32, clamped_w);
+        if measured <= r.w {
+            self.text_at(text, r, size, clamped_w as i32, c, align);
+            return;
+        }
+        let clipped = self.elided_line(text, r.w, size as f32, clamped_w);
+        self.text_at(&clipped, r, size, clamped_w as i32, c, align);
     }
     fn image(&mut self, image: &ImageData, r: Rect, radius: f64, opacity: f32) {
         self.clip(r, radius, opacity);
@@ -465,6 +446,7 @@ impl Renderer {
             cover_background,
             palette: self.paint_palette,
             cover: if cover_background { self.cover.clone() } else { None },
+            high_contrast: false,
         }
     }
     pub unsafe fn set_material_theme(&mut self, theme: &MaterialTheme) -> Result<()> {
@@ -585,6 +567,7 @@ impl Renderer {
             } else {
                 s.acrylic_capsule_opacity
             },
+            high_contrast: s.dynamic_high_contrast,
         }
     }
     fn music_surface_spec(s: &Scene<'_>) -> crate::surface::Surface {
@@ -598,7 +581,6 @@ impl Renderer {
             && s.notification.is_none()
             && s.osd.is_none() && s.alert.is_none()
             && immersion > 0.
-            && surface.material != Material::LiquidGlass
             && !s.dynamic_high_contrast
         {
             surface.material = Material::Acrylic;
@@ -621,37 +603,10 @@ impl Renderer {
         let clipped_rect = curve.is_none();
         let shape_radius = 0.;
         let p = s.paint(self.paint_palette);
-        if p.liquid_glass > 0.01
-            && self.liquid_glass_shapes.len() < dotisle_render::liquid_glass::MAX_GLASS_SHAPES
-        {
-            let scale = self.active_lg_scale;
-            let mut shape = dotisle_render::liquid_glass::GlassShape::new(
-                (r.x as f32) * scale,
-                (r.y as f32) * scale,
-                (r.w as f32) * scale,
-                (r.h as f32) * scale,
-                (radius as f32) * scale,
-                self.active_lg_opacity,
-                self.active_lg_refraction,
-                self.active_lg_dispersion,
-                self.active_lg_blur,
-                self.active_lg_tint,
-                p.liquid_glass as f32,
-            );
-            if let Some(resolved) = self.dynamic_resolved {
-                let dye_mix = s.liquid_glass_dye_mix(p.amount);
-                if dye_mix > 0. && self.active_lg_tint > 0. {
-                    shape = shape.with_body_dye(resolved.seed, self.active_lg_tint, dye_mix);
-                }
-            }
-            self.liquid_glass_shapes.push(shape);
-        }
         let argb = |alpha: f64, rgb: u32| -> Color {
             color((((alpha.clamp(0., 1.) * 255.).round() as u32) << 24) | (rgb & 0xffffff))
         };
-        if p.liquid_glass > 0.99 {
-            // 纯液态玻璃底面完全交给 WGSL 光学折射/色散/高光管线渲染，Vello 仅保留克制专辑叠层（如开启）与前景内容
-        } else if p.light_field > 0.99 {
+        if p.light_field > 0.99 {
             // 曜光视效（Lumen Glass, LightField）基底：上墨黑丝绒 -> 下通透冰雾玻璃（垂直纵深渐透）
             let gradient = if r.h > 64. {
                 Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
@@ -773,7 +728,7 @@ impl Renderer {
                     .unwrap_or(image);
                 self.image(&image, r, shape_radius, p.cover_alpha as f32);
                 // 按封面叠层强度比例缩放的柔和可读性护罩，避免低叠层压黑或完全遮盖封面细节；液态玻璃大幅减弱暗灰护罩保持通透
-                let scrim_w = p.cover_alpha.powf(0.65) * (1. - 0.14 * p.light_field) * (1. - 0.78 * p.liquid_glass);
+                let scrim_w = p.cover_alpha.powf(0.65) * (1. - 0.14 * p.light_field);
                 let strip_add = 0.10 * (1. - p.amount);
                 let stop_a = |base: f64, cap: f64| -> u32 {
                     (((base + strip_add) * scrim_w).clamp(0., cap) * 255.).round() as u32
@@ -890,9 +845,6 @@ impl Renderer {
         if curve.is_some() || clipped_rect {
             self.canvas.pop_layer();
         }
-        if p.liquid_glass > 0.99 {
-            return;
-        }
         if p.light_field > 0.001 {
             let lf = p.light_field;
             let boost = (1.0 + 0.32 * pulse) * lf;
@@ -950,43 +902,150 @@ impl Renderer {
             0.7,
         );
     }
+    /// 统一绘制 5 柱动态音乐音浪：播放时结合频谱与多相位波形大振幅跳动，暂停时静息收落。
+    fn paint_wave_bars(
+        &mut self,
+        origin_x: f64,
+        center_y: f64,
+        col: u32,
+        bar_w: f64,
+        step: f64,
+        heights: [f64; 5],
+        s: &Scene<'_>,
+    ) {
+        let freqs = [175., 142., 128., 156., 188.];
+        let phases = [0.0, 1.15, 2.35, 3.6, 4.8];
+        let band_idx = [0usize, 0, 1, 2, 2];
+        for (i, base_h) in heights.into_iter().enumerate() {
+            let scale = if s.playing && s.has_track {
+                let act = s.activity_scales[band_idx[i]].clamp(0.25, 1.0);
+                let wave = if s.animate {
+                    0.30 + 0.70 * (0.5 + 0.5 * (s.time_ms / freqs[i] + phases[i]).sin())
+                } else {
+                    0.85
+                };
+                (0.35 * act + 0.65 * wave).clamp(0.28, 1.0)
+            } else {
+                0.34
+            };
+            let bh = (base_h * scale).max(bar_w + 1.0);
+            self.fill(
+                Rect::new(origin_x + i as f64 * step, center_y - bh * 0.5, bar_w, bh),
+                bar_w * 0.5,
+                col,
+            );
+        }
+    }
+
     fn music_lyric(&mut self, text: &str, r: Rect, size: f64, align: f64, ink: u32, s: &Scene<'_>) {
         if text.trim().is_empty() || r.w <= 0. || r.h <= 0. {
             return;
         }
-        // Use the registered Medium face for the card and SemiBold for large immersive lyrics.
-        let weight = if size >= 20. { 600 } else { 500 };
-        let width = self
-            .text
-            .measure_weighted(text, size as f32, weight)
-            .min(r.w);
-        let x = r.x + (r.w - width) * align;
+        let obsidian = Self::obsidian_music(s);
+        let weight = if obsidian || size >= 19. { 600 } else { 500 };
+        let is_lf = matches!(s.material, Material::LightField);
+        let raw_w = self.text.measure_weighted(text, size as f32, weight);
+        // 超长句先尝试温和缩字以尽量完整显示整行，不靠盲目来回滚动裁掉开头或结尾。
+        let fit_size = if raw_w > r.w {
+            (size * (r.w / raw_w).clamp(0.84, 1.0)).max(12.0)
+        } else {
+            size
+        };
+        let full_w = self.text.measure_weighted(text, fit_size as f32, weight);
+        let hl = s.highlight.clamp(0., 1.);
+        let scrolling = obsidian && full_w > r.w && hl > 0.02 && s.playing;
+        let display = if !scrolling && full_w > r.w {
+            std::borrow::Cow::Owned(self.elided_line(text, r.w, fit_size as f32, weight))
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        };
+        let draw_w = if scrolling {
+            full_w
+        } else {
+            self.text
+                .measure_weighted(display.as_ref(), fit_size as f32, weight)
+                .min(r.w)
+        };
+        let scroll = if scrolling {
+            let overflow = (full_w - r.w).max(0.);
+            let progress = ((hl - 0.22) / 0.62).clamp(0., 1.);
+            overflow * progress
+        } else {
+            0.
+        };
+        let x = if scrolling {
+            r.x - scroll
+        } else {
+            r.x + (r.w - draw_w) * align
+        };
         let raw_phase = if s.animate {
             (s.lyric_age_ms / 240.).clamp(0., 1.)
         } else {
             1.
         };
         let phase = 1. - (1. - raw_phase).powi(4);
-        let y = r.y + 5. * (1. - phase);
-        let glyph_box = vr(Rect::new(x, y, width, r.h));
-        let boundary = x + width * s.highlight.clamp(0., 1.);
-        if s.lyric_glow && s.has_track && width > 0. && phase > 0.001 {
+        let y = r.y + 4. * (1. - phase);
+        let glyph_box = vr(Rect::new(x, y, if scrolling { full_w + 8. } else { draw_w + 2. }, r.h));
+
+        let prog_rgb = s.progress_color & 0xffffff;
+        let lit_color = if obsidian {
+            if prog_rgb != 0xffffff && prog_rgb != 0xddf6ff {
+                0xff000000 | crate::cover_color::mix(prog_rgb, 0xFFE0A8, 0.45)
+            } else {
+                dotisle_render::tokens::ThemeTokens::DARK.sem_music
+            }
+        } else {
+            s.progress_color
+        };
+        // 即使关闭涂色或起唱前（highlight <= 0.005），正在唱的主句仍带有温和可辨的高亮色调，与上下句灰调拉开差距。
+        let active_tint = 0xff000000 | crate::cover_color::mix(ink & 0xffffff, lit_color & 0xffffff, 0.42);
+        if s.lyric_glow && !obsidian && s.has_track && draw_w > 0. && phase > 0.001 {
             self.lyric_halo.draw(
-                &mut self.canvas, &mut self.text, text, glyph_box,
-                size as f32, weight, phase as f32,
+                &mut self.canvas,
+                &mut self.text,
+                display.as_ref(),
+                glyph_box,
+                fit_size as f32,
+                weight,
+                phase as f32,
             );
         }
-        let is_lf = matches!(s.material, Material::LightField);
-        // 未演唱部分只在逐字涂色确实进行中时才压暗；未开启涂色或本行尚未开始涂色时保持正常墨色，避免整行发灰。
-        let unplayed_ink = if is_lf && s.has_track && s.highlight > 0.01 {
-            0x78000000 | (ink & 0xffffff)
+        if !s.has_track || hl <= 0.005 {
+            let steady_color = if s.has_track {
+                active_tint
+            } else {
+                0xA6000000 | (ink & 0xffffff)
+            };
+            self.clip(Rect::new(r.x, r.y, r.w, r.h + 5.), 0., phase as f32);
+            self.text.line_fixed(
+                &mut self.canvas,
+                display.as_ref(),
+                glyph_box,
+                fit_size as f32,
+                steady_color,
+                weight,
+                0.,
+            );
+            self.canvas.pop_layer();
+            return;
+        }
+
+        let boundary = x + draw_w * hl;
+        let unplayed_ink = if obsidian {
+            0xC0000000 | (ink & 0xffffff)
+        } else if is_lf {
+            0x9E000000 | (ink & 0xffffff)
         } else {
-            ink
+            0xB2000000 | (ink & 0xffffff)
         };
-        if is_lf && s.has_track && s.highlight > 0.01 && s.highlight < 0.99 && width > 4. {
+        if is_lf && s.has_track && hl > 0.01 && hl < 0.99 && draw_w > 4. {
             let cy = y + r.h * 0.52;
             let glow_rgb = s.progress_color & 0xffffff;
-            let tint = crate::cover_color::mix(0xC8EEFF, glow_rgb, if glow_rgb != 0xFFFFFF && glow_rgb != 0xDDF6FF { 0.72 } else { 0. });
+            let tint = crate::cover_color::mix(
+                0xC8EEFF,
+                glow_rgb,
+                if glow_rgb != 0xFFFFFF && glow_rgb != 0xDDF6FF { 0.72 } else { 0. },
+            );
             let glow = Gradient::new_radial((boundary, cy), 14.0).with_stops([
                 (0.0, color(0x34FFFFFF)),
                 (0.55, color(0x18000000 | tint)),
@@ -1000,13 +1059,14 @@ impl Renderer {
                 &Circle::new((boundary, cy), 14.0),
             );
         }
+        let split_x = boundary.clamp(r.x, r.x + r.w);
         for (clip, c) in [
             (
-                Rect::new(r.x, r.y, (boundary - r.x).max(0.), r.h + 5.),
-                s.progress_color,
+                Rect::new(r.x, r.y, (split_x - r.x).max(0.), r.h + 5.),
+                lit_color,
             ),
             (
-                Rect::new(boundary, r.y, (r.x + r.w - boundary).max(0.), r.h + 5.),
+                Rect::new(split_x, r.y, (r.x + r.w - split_x).max(0.), r.h + 5.),
                 unplayed_ink,
             ),
         ] {
@@ -1014,9 +1074,9 @@ impl Renderer {
                 self.clip(clip, 0., phase as f32);
                 self.text.line_fixed(
                     &mut self.canvas,
-                    text,
+                    display.as_ref(),
                     glyph_box,
-                    size as f32,
+                    fit_size as f32,
                     c,
                     weight,
                     0.,
@@ -1028,69 +1088,139 @@ impl Renderer {
     fn compact_music(&mut self, s: &Scene<'_>) {
         let tones = self.m3(s);
         let c = s.layout.capsule;
-        let cover = s.layout.compact_cover(s.layout_scale);
-        self.cover(cover, 6., s.cover_opacity as f32);
+        let a1 = s.classic_capsule == Material::Acrylic && !s.dynamic_high_contrast;
+        let cover = if a1 {
+            s.layout.compact_cover_a1(s.layout_scale)
+        } else {
+            s.layout.compact_cover(s.layout_scale)
+        };
+        self.cover(cover, if a1 { 15. } else { 6. }, s.cover_opacity as f32);
         let is_lf = matches!(s.classic_capsule, Material::LightField);
-        if is_lf {
-            self.outline(cover, 6., 0x38FFFFFF, 0.85);
+        if is_lf || a1 {
+            self.outline(cover, if a1 { 15. } else { 6. }, 0x38FFFFFF, 0.85);
         }
-        let double = !s.compact_secondary.is_empty();
+        // A1 compact keeps a single readable row; the legacy material still uses
+        // its independent translation second line when one is available.
+        let double = !a1 && !s.compact_secondary.is_empty();
         let (h, line, second) = self.compact_metrics(s.font_size, double, s.layout_scale);
         let y = c.y + (c.h - h) / 2.;
-        let right_reserve = 70.;
-        let viewport = Rect::new(c.x + 40., y, (c.w - right_reserve).max(20.), line);
+        let right_reserve = if a1 { 42. } else { 70. };
+        let left = if a1 { 48. } else { 40. };
+        let viewport = Rect::new(c.x + left, y, (c.w - left - right_reserve).max(20.), line);
         let raw_phase = if s.animate {
             (s.lyric_age_ms / 240.).clamp(0., 1.)
         } else {
             1.
         };
         let phase = 1. - (1. - raw_phase).powi(4);
-        let lg_light = matches!(s.classic_capsule, Material::LiquidGlass) && self.is_liquid_glass_light();
-        let primary_ink = if lg_light {
-            self.light_glass_ink(s.text_color)
+        let primary_ink = if a1 {
+            0xff000000 | (s.text_color & 0xffffff)
         } else {
             0xff000000 | tones.on_surface
         };
-        let secondary_ink = if lg_light {
-            0xCB000000 | (primary_ink & 0xffffff)
+        let secondary_ink = if a1 {
+            0xb3000000 | (s.text_color & 0xffffff)
         } else {
             0xff000000 | tones.on_surface_variant
         };
-        if phase < 1. && !s.previous_lyric.is_empty() {
-            self.clip(
-                Rect::new(viewport.x, c.y, viewport.w, c.h),
-                0.,
-                (1. - phase) as f32,
-            );
-            self.text_at(
-                s.previous_lyric,
-                Rect::new(viewport.x, y - 5.5 * phase, viewport.w, line),
+        if a1 {
+            let has_live_lyric = s.has_track && !s.lyric.trim().is_empty();
+            if has_live_lyric {
+                let mut compact_scene = *s;
+                compact_scene.material = s.classic_capsule;
+                compact_scene.music_mix = 0.;
+                compact_scene.custom_geometry = None;
+                let lyric_sz = s.font_size.clamp(12., 14.5);
+                let lyric_h = (line + 2.).max(lyric_sz + 4.);
+                let lyric_box = Rect::new(
+                    viewport.x,
+                    c.y + (c.h - lyric_h) * 0.5,
+                    viewport.w,
+                    lyric_h,
+                );
+                self.music_lyric(s.lyric, lyric_box, lyric_sz, 0., primary_ink, &compact_scene);
+            } else if !s.title.trim().is_empty() {
+                let title_width = self
+                    .text
+                    .measure_weighted(s.title, s.font_size as f32, 600)
+                    .min(viewport.w);
+                self.text_at(
+                    s.title,
+                    Rect::new(viewport.x, y, title_width, line),
+                    s.font_size,
+                    600,
+                    primary_ink,
+                    0.,
+                );
+                let remaining = (viewport.w - title_width - 8.).max(0.);
+                if remaining > 8. && !s.artist.trim().is_empty() {
+                    self.text_at(
+                        s.artist,
+                        Rect::new(viewport.x + title_width + 8., y, remaining, line),
+                        (s.font_size * 0.9).clamp(10., 13.),
+                        400,
+                        secondary_ink,
+                        0.,
+                    );
+                }
+            } else {
+                self.music_lyric(s.lyric, viewport, s.font_size, 0., primary_ink, s);
+            }
+        } else {
+            if phase < 1. && !s.previous_lyric.is_empty() {
+                self.clip(
+                    Rect::new(viewport.x, c.y, viewport.w, c.h),
+                    0.,
+                    (1. - phase) as f32,
+                );
+                self.text_at(
+                    s.previous_lyric,
+                    Rect::new(viewport.x, y - 5.5 * phase, viewport.w, line),
+                    s.font_size,
+                    500,
+                    primary_ink,
+                    if double { 0.5 } else { 0. },
+                );
+                self.canvas.pop_layer();
+            }
+            self.music_lyric(
+                s.lyric,
+                viewport,
                 s.font_size,
-                500,
-                primary_ink,
                 if double { 0.5 } else { 0. },
+                primary_ink,
+                s,
             );
-            self.canvas.pop_layer();
+            if double {
+                self.text_at(
+                    s.compact_secondary,
+                    Rect::new(viewport.x, y + line + 1., viewport.w, second),
+                    (s.font_size * 0.78).clamp(9., 11.5),
+                    400,
+                    secondary_ink,
+                    0.5,
+                );
+            }
         }
-        self.music_lyric(
-            s.lyric,
-            viewport,
-            s.font_size,
-            if double { 0.5 } else { 0. },
-            primary_ink,
-            s,
-        );
-        if double {
-            self.text_at(
-                s.compact_secondary,
-                Rect::new(viewport.x, y + line + 1., viewport.w, second),
-                (s.font_size * 0.78).clamp(9., 11.5),
-                400,
-                secondary_ink,
-                0.5,
+        if a1 {
+            // A1 收起态 5 柱音浪：真实多频大振幅跃动，暂停态温和收敛。
+            let wave_rgb = s.progress_color & 0xffffff;
+            let wave_tint = if wave_rgb == 0xFFFFFF || wave_rgb == 0xDDF6FF {
+                0xF2C75C
+            } else {
+                wave_rgb
+            };
+            let a = ((255. * s.activity_opacity.max(0.88)) as u32) << 24;
+            self.paint_wave_bars(
+                c.x + c.w - 28.,
+                c.y + c.h * 0.5,
+                a | wave_tint,
+                2.2,
+                3.6,
+                [8., 15., 20., 13., 7.],
+                s,
             );
-        }
-        if is_lf {
+        } else if is_lf {
             // 曜光视效胶囊态 4 柱律动声波（开启专辑动态取色时柔和承接专辑亮色，否则保持冰白）
             let scales = [
                 s.activity_scales[0],
@@ -1140,10 +1270,7 @@ impl Renderer {
         let c = s.layout.capsule;
         let v = s.resident;
         let tones = self.m3(s);
-        let material = if s.mini { s.mini_capsule } else { s.classic_capsule };
-        let ink = if material == Material::LiquidGlass && self.is_liquid_glass_light() {
-            self.light_glass_ink(s.text_color)
-        } else if s.mini && s.mini_light_field {
+        let ink = if s.mini && s.mini_light_field {
             s.mini_ink
         } else {
             0xff000000 | tones.on_surface
@@ -1163,12 +1290,72 @@ impl Renderer {
             self.text_at(&v.label, Rect::new(c.x + gutter, c.y, c.w - 2. * gutter, c.h), font, 600, ink, 0.5);
         }
     }
-    /// 任务栏模式底面：支持完全原生融入 Windows 任务栏的「透明融入」及「轻透胶囊」两种风格
+    /// 绘制紧凑时钟线性图标，替代 A3 常驻微条的胶囊符号与呼吸点。
+    fn paint_clock_icon(&mut self, cx: f64, cy: f64, radius: f64, col: u32) {
+        self.ring(cx, cy, radius, col, 1.5);
+        self.line((cx, cy), (cx, cy - radius * 0.55), col, 1.5);
+        self.line((cx, cy), (cx + radius * 0.45, cy + radius * 0.15), col, 1.5);
+    }
+
+    /// 绘制右箭头 `›` 指示符（用于 A3 待办微条，替代冗余文字徽章）。
+    fn paint_chevron_right(&mut self, r: Rect, col: u32) {
+        let cx = r.x + r.w * 0.5;
+        let cy = r.y + r.h * 0.5;
+        let dx = r.w * 0.16;
+        let dy = r.h * 0.28;
+        let mut p = BezPath::new();
+        p.move_to((cx - dx * 0.5, cy - dy));
+        p.line_to((cx + dx, cy));
+        p.line_to((cx - dx * 0.5, cy + dy));
+        let stroke = Stroke::new(1.7).with_caps(Cap::Round).with_join(vello::kurbo::Join::Round);
+        self.canvas.stroke(&stroke, Affine::IDENTITY, color(col), None, &p);
+    }
+
+    /// A3 常驻时间/性能微条（§5.2）：左中性时钟图标，主行 `HH:MM · M月D日 周X`，副行 `CPU · 内存`，无橙点。
+    fn paint_taskbar_resident_strip(
+        &mut self,
+        c: Rect,
+        s: &Scene<'_>,
+        ink: u32,
+        muted: u32,
+        badge_bg: u32,
+        badge_rim: u32,
+    ) {
+        let badge_sz = (c.h - 10.).clamp(24., 28.);
+        let badge_r = Rect::new(c.x + 6., c.y + (c.h - badge_sz) / 2., badge_sz, badge_sz);
+        self.fill(badge_r, 8., badge_bg);
+        self.outline(badge_r, 8., badge_rim, 0.75);
+        self.paint_clock_icon(badge_r.x + badge_sz * 0.5, badge_r.y + badge_sz * 0.5, 7.0, ink);
+
+        let text_x = badge_r.x + badge_r.w + 9.;
+        let tw = (c.x + c.w - text_x - 12.).max(48.);
+        let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        let week = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][(st.wDayOfWeek as usize).min(6)];
+        let top_raw = if matches!(s.resident.page, crate::resident::Page::Device(_)) && !s.resident.label.is_empty() {
+            s.resident.label.clone()
+        } else if !s.resident.clock.is_empty() {
+            format!("{} · {}月{}日 {}", s.resident.clock, st.wMonth, st.wDay, week)
+        } else {
+            format!("{:02}:{:02} · {}月{}日 {}", st.wHour, st.wMinute, st.wMonth, st.wDay, week)
+        };
+        let sub_raw = if matches!(s.resident.page, crate::resident::Page::Device(_)) && !s.resident.battery.is_empty() {
+            format!("电量 {}", s.resident.battery)
+        } else if !s.resident.cpu.is_empty() && !s.resident.memory.is_empty() {
+            format!("CPU {} · 内存 {}", s.resident.cpu, s.resident.memory)
+        } else {
+            "点屿常驻 · 点击展开面板".into()
+        };
+        let top_line = self.elided_line(&top_raw, tw, 13.5, 600);
+        let bot_line = self.elided_line(&sub_raw, tw, 12.0, 400);
+        self.text_at(&top_line, Rect::new(text_x, c.y + 2.5, tw, 18.0), 13.5, 600, ink, 0.);
+        self.text_at(&bot_line, Rect::new(text_x, c.y + 19.5, tw, 15.0), 12.0, 400, muted, 0.);
+    }
+
+    /// 任务栏模式底面：支持完全原生融入 Windows 任务栏的「透明融入」及「轻透胶囊」两种风格（§5.2）。
     fn taskbar_widget_surface(&mut self, r: Rect, radius: f64, s: &Scene<'_>) {
         let hovered = s.taskbar_hovered;
         let pressed = s.pressed > 0;
         if s.taskbar_transparent {
-            // 透明融入：常态完全零底框融于系统任务栏，仅悬停/按下时浮现 Fluent 微玻璃触控高光
             if hovered || pressed {
                 if s.taskbar_light {
                     self.fill(r, radius, if pressed { 0x82ffffff } else { 0x62ffffff });
@@ -1180,29 +1367,27 @@ impl Renderer {
             }
             return;
         }
-        let accent = s.component_color & 0xffffff;
+        // §5.2 浅色微条向 #F2F6FA @ 92% 靠拢，描边 rgba(15,23,42,0.08)。
         if s.taskbar_light {
-            let top_a: u32 = if pressed { 0xf0 } else if hovered { 0xe6 } else { 0xd8 };
-            let bot_a: u32 = if pressed { 0xf6 } else if hovered { 0xec } else { 0xe0 };
-            let top_rgb = crate::cover_color::mix(0xffffff, accent, 0.05);
-            let bot_rgb = crate::cover_color::mix(0xf1f5f9, accent, 0.08);
-            let grad = Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
-                (0.0, color((top_a << 24) | top_rgb)),
-                (1.0, color((bot_a << 24) | bot_rgb)),
-            ]);
-            self.canvas.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                &grad,
-                None,
-                &RoundedRect::from_rect(vr(r), radius),
+            let fill_col = if pressed {
+                0xFA_F6_F9_FC
+            } else if hovered {
+                0xF2_F5_F8_FB
+            } else {
+                dotisle_render::tokens::A3_LIGHT_PILL_BG
+            };
+            self.fill(r, radius, fill_col);
+            self.outline(
+                r,
+                radius,
+                if hovered { 0x20_0F_17_2A } else { dotisle_render::tokens::A3_LIGHT_PILL_BORDER },
+                1.,
             );
-            self.outline(r, radius, if hovered { 0x280f172a } else { 0x180f172a }, 0.75);
         } else {
-            let top_a: u32 = if pressed { 0xe6 } else if hovered { 0xdc } else { 0xc8 };
-            let bot_a: u32 = if pressed { 0xee } else if hovered { 0xe4 } else { 0xd4 };
-            let top_rgb = crate::cover_color::mix(if hovered { 0x1f2633 } else { 0x151a24 }, accent, 0.10);
-            let bot_rgb = crate::cover_color::mix(if hovered { 0x171c26 } else { 0x0e121a }, accent, 0.14);
+            let top_a: u32 = if pressed { 0xf2 } else if hovered { 0xec } else { 0xe3 };
+            let bot_a: u32 = if pressed { 0xf6 } else if hovered { 0xf2 } else { 0xeb };
+            let top_rgb = if pressed { 0x1b212e } else if hovered { 0x161b26 } else { 0x11151e };
+            let bot_rgb = if pressed { 0x151a25 } else if hovered { 0x111620 } else { 0x0d1119 };
             let grad = Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
                 (0.0, color((top_a << 24) | top_rgb)),
                 (1.0, color((bot_a << 24) | bot_rgb)),
@@ -1214,144 +1399,96 @@ impl Renderer {
                 None,
                 &RoundedRect::from_rect(vr(r), radius),
             );
-            self.outline(r, radius, if hovered { 0x32ffffff } else { 0x1fffffff }, 0.75);
+            self.outline(r, radius, if hovered { 0x34ffffff } else { 0x22ffffff }, 1.);
         }
     }
-    /// 任务栏模式高颜值微条内容：播放时直显实时逐字歌词与副行译文/歌曲名，未播时可常驻显示时间与系统状态
+    /// 任务栏模式高颜值微条内容：播放时直显实时逐字歌词与副行，专注/待办/常驻遵循 §5.2 统一语义与布局。
     fn taskbar_widget_view(&mut self, s: &Scene<'_>) {
         let c = s.layout.capsule;
         let light_ui = s.taskbar_light;
-        let ink: u32 = if light_ui { 0xff0f172a } else { 0xfff8fbff };
-        let muted: u32 = if light_ui { 0xb8334155 } else { 0xc4dce8f8 };
-        let soft_accent = s.progress_color & 0xffffff;
-        let has_custom_tint = soft_accent != 0xffffff && soft_accent != 0xddf6ff;
-        let accent_rgb = if light_ui {
-            if has_custom_tint {
-                crate::cover_color::mix(soft_accent, 0x0b57d0, 0.45)
-            } else {
-                0x0b6bcb
-            }
-        } else if has_custom_tint {
-            crate::cover_color::mix(soft_accent, 0xffffff, 0.30)
+        let tk = dotisle_render::tokens::ThemeTokens::for_theme(!light_ui);
+        let ink = tk.text_primary;
+        let muted = tk.text_secondary;
+        let accent_col = if light_ui {
+            dotisle_render::tokens::A3_LIGHT_MUSIC_TEXT
         } else {
-            0x8ad8ff
+            tk.sem_music
         };
-        let accent_col = 0xff000000 | accent_rgb;
-        let icon_badge_bg = if light_ui { 0x120f172a } else { 0x16ffffff };
-        let icon_badge_rim = if light_ui { 0x1c0f172a } else { 0x22ffffff };
+        let accent_rgb = accent_col & 0x00ff_ffff;
+        let icon_badge_bg = if light_ui { 0x120f172a } else { 0x14ffffff };
+        let icon_badge_rim = if light_ui { 0x140f172a } else { 0x18ffffff };
+        // §5.2 进度丝：y 从微条底边往上 5..3 (高 2 DIP，底边距底边 3 DIP)，文字区与进度丝严格分离不重叠
+        let rail_end_x = c.x + c.w - (c.h * 0.5).max(16.);
+        let rail_y = c.y + c.h - 5.0;
 
-        // 1. 活动/常驻状态面板（番茄钟/待办/更新/常驻时钟状态）
+        // 1. 活动/常驻状态面板
         if let Some(p) = s.panel {
-            if p.kind == crate::resident::KIND || !s.has_track && p.kind != 1 && p.kind != 2 && p.kind != 3 {
-                let badge_sz = (c.h - 12.).clamp(24., 26.);
-                let badge_r = Rect::new(c.x + 6., c.y + (c.h - badge_sz) / 2., badge_sz, badge_sz);
-                self.fill(badge_r, 6., icon_badge_bg);
-                self.outline(badge_r, 6., icon_badge_rim, 0.75);
-                self.icon(
-                    Icon::Island,
-                    Rect::new(badge_r.x + (badge_sz - 16.) / 2., badge_r.y + (badge_sz - 16.) / 2., 16., 16.),
-                    accent_col,
-                );
-                let text_x = badge_r.x + badge_r.w + 8.;
-                let tw = (c.x + c.w - text_x - 22.).max(48.);
-                let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-                let week = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][(st.wDayOfWeek as usize).min(6)];
-                let live_clock = format!("{:02}:{:02} · {}月{}日 {}", st.wHour, st.wMinute, st.wMonth, st.wDay, week);
-                let top_raw = if !s.resident.clock.is_empty() && s.resident.page == crate::resident::Page::Time {
-                    format!("{} · {}月{}日 {}", s.resident.clock, st.wMonth, st.wDay, week)
-                } else if matches!(s.resident.page, crate::resident::Page::Device(_)) && !s.resident.label.is_empty() {
-                    s.resident.label.clone()
-                } else {
-                    live_clock
-                };
-                let sub_raw = if matches!(s.resident.page, crate::resident::Page::Device(_)) && !s.resident.battery.is_empty() {
-                    format!("电量 {}", s.resident.battery)
-                } else if !s.resident.cpu.is_empty() && !s.resident.memory.is_empty() {
-                    format!("CPU {} · 内存 {}", s.resident.cpu, s.resident.memory)
-                } else {
-                    "点屿常驻 · 点击展开面板".into()
-                };
-                let top_line = self.elided_line(&top_raw, tw, 12.0, 600);
-                let bot_line = self.elided_line(&sub_raw, tw, 10.0, 400);
-                self.text_at(&top_line, Rect::new(text_x, c.y + 4.0, tw, 16.5), 12.0, 600, ink, 0.);
-                self.text_at(&bot_line, Rect::new(text_x, c.y + 20.5, tw, 13.5), 10.0, 400, muted, 0.);
-
-                // 右侧呼吸在线小圆点
-                let pulse = if s.animate { (0.65 + 0.35 * (s.time_ms * 0.0025).sin()).clamp(0.3, 1.0) } else { 1.0 };
-                let pa = ((pulse * 220.) as u32) << 24;
-                self.fill(
-                    Rect::new(c.x + c.w - 13., c.y + (c.h - 5.) / 2., 5., 5.),
-                    2.5,
-                    pa | accent_rgb,
-                );
+            if p.kind == crate::resident::KIND || (!s.has_track && p.kind != 1 && p.kind != 2 && p.kind != 3) {
+                self.paint_taskbar_resident_strip(c, s, ink, muted, icon_badge_bg, icon_badge_rim);
                 return;
             }
-            let (glyph, tint) = if p.kind == 1 {
-                (Icon::Focus, 0xffff9e8e)
+            let (glyph, tint, badge_bg) = if p.kind == 1 {
+                (Icon::Focus, tk.sem_focus, tk.sem_icon_bg(tk.sem_focus))
             } else if p.kind == 2 {
-                (Icon::Check, 0xff7bdcb5)
+                (Icon::Check, tk.sem_health, tk.sem_icon_bg(tk.sem_health))
             } else {
-                (Icon::Import, accent_col)
+                (Icon::Import, accent_col, icon_badge_bg)
             };
-            let badge_sz = (c.h - 12.).clamp(24., 26.);
+            let badge_sz = (c.h - 10.).clamp(24., 28.);
             let badge_r = Rect::new(c.x + 6., c.y + (c.h - badge_sz) / 2., badge_sz, badge_sz);
-            self.fill(badge_r, 6., icon_badge_bg);
-            self.outline(badge_r, 6., icon_badge_rim, 0.75);
+            self.fill(badge_r, 8., badge_bg);
             self.icon(
                 glyph,
                 Rect::new(badge_r.x + (badge_sz - 16.) / 2., badge_r.y + (badge_sz - 16.) / 2., 16., 16.),
                 tint,
             );
-            let tw = (c.w - 46.).max(40.);
-            let top_txt = self.elided_line(&p.value, tw, 12.0, 600);
-            let sub_txt = self.elided_line(&p.title, tw, 10.0, 400);
-            if p.kind == 1 && s.timer_mono {
-                self.text_mono(
-                    &p.value,
-                    Rect::new(badge_r.x + badge_r.w + 8., c.y + 4.0, tw, 16.5),
-                    12.0,
-                    600,
-                    ink,
-                    0.,
+            let show_chevron = p.kind == 2 && c.w >= 160.;
+            let trailing_reserve = if show_chevron { 24. } else { 12. };
+            let text_x = badge_r.x + badge_r.w + 9.;
+            let tw = (c.x + c.w - text_x - trailing_reserve).max(40.);
+            let top_size = if p.kind == 1 { 15.0_f32 } else { 14.0_f32 };
+            let top_txt = self.elided_line(&p.value, tw, top_size, 600);
+            let sub_txt = self.elided_line(&p.title, tw, 12.0, 400);
+            let top_y = if p.kind == 1 { c.y + 0.5 } else { c.y + 1.5 };
+            let sub_y = if p.kind == 1 { c.y + 15.0 } else { c.y + 18.5 };
+            self.text_at(&top_txt, Rect::new(text_x, top_y, tw, 18.0), top_size as f64, 600, ink, 0.);
+            self.text_at(&sub_txt, Rect::new(text_x, sub_y, tw, 14.0), 12.0, 400, muted, 0.);
+            if show_chevron {
+                self.paint_chevron_right(
+                    Rect::new(c.x + c.w - 26., c.y + (c.h - 16.) * 0.5, 16., 16.),
+                    tk.text_tertiary,
                 );
-            } else {
-                self.text_at(&top_txt, Rect::new(badge_r.x + badge_r.w + 8., c.y + 4.0, tw, 16.5), 12.0, 600, ink, 0.);
             }
-            self.text_at(&sub_txt, Rect::new(badge_r.x + badge_r.w + 8., c.y + 20.5, tw, 13.5), 10.0, 400, muted, 0.);
+            if p.kind == 1 && p.progress > 0.005 {
+                let rail_w = (rail_end_x - text_x).max(20.);
+                let rail = Rect::new(text_x, rail_y, rail_w, 2.0);
+                self.fill(rail, 1.0, if light_ui { 0x140f172a } else { 0x18ffffff });
+                let pw = (rail.w * p.progress.clamp(0., 1.)).max(2.);
+                self.fill(Rect::new(rail.x, rail.y, pw, rail.h), 1.0, tk.sem_focus);
+            }
             return;
         }
 
-        // 2. 无曲目未开常驻时的兜底展示（保证在任意瞬间都不为空白）
+        // 2. 无曲目、无面板时的常驻兜底
         if !s.has_track {
-            let badge_sz = (c.h - 12.).clamp(24., 26.);
-            let badge_r = Rect::new(c.x + 6., c.y + (c.h - badge_sz) / 2., badge_sz, badge_sz);
-            self.fill(badge_r, 6., icon_badge_bg);
-            self.icon(
-                Icon::Music,
-                Rect::new(badge_r.x + (badge_sz - 15.) / 2., badge_r.y + (badge_sz - 15.) / 2., 15., 15.),
-                accent_col,
-            );
-            let text_x = badge_r.x + badge_r.w + 8.;
-            let tw = (c.x + c.w - text_x - 10.).max(48.);
-            self.text_at("等待音乐播放", Rect::new(text_x, c.y + 4.0, tw, 16.5), 12.0, 600, ink, 0.);
-            self.text_at("点击展开控制面板", Rect::new(text_x, c.y + 20.5, tw, 13.5), 10.0, 400, muted, 0.);
+            self.paint_taskbar_resident_strip(c, s, ink, muted, icon_badge_bg, icon_badge_rim);
             return;
         }
 
-        // 3. 播放态高颜值「任务栏逐字歌词条」：左侧圆角小封面 + 中间宽幅逐字扫光主歌词与译文/曲目 + 右侧声波（悬停切控制钮）
+        // 3. 播放态任务栏逐字歌词条
         let cover_sz = (c.h - 10.).clamp(24., 28.);
         let cover_rect = Rect::new(c.x + 6., c.y + (c.h - cover_sz) / 2., cover_sz, cover_sz);
         if self.cover.is_some() && s.cover_opacity > 0.01 {
-            self.cover(cover_rect, 5.5, s.cover_opacity as f32);
+            self.cover(cover_rect, 6., s.cover_opacity as f32);
         } else {
-            self.fill(cover_rect, 5.5, icon_badge_bg);
+            self.fill(cover_rect, 6., icon_badge_bg);
             self.icon(
                 Icon::Music,
                 Rect::new(cover_rect.x + 6., cover_rect.y + 6., cover_sz - 12., cover_sz - 12.),
                 accent_col,
             );
         }
-        self.outline(cover_rect, 5.5, if light_ui { 0x1e0f172a } else { 0x26ffffff }, 0.75);
+        self.outline(cover_rect, 6., if light_ui { 0x140f172a } else { 0x18ffffff }, 0.75);
 
         let show_controls = s.taskbar_hovered;
         let btns = crate::layout::taskbar_widget_buttons(c);
@@ -1359,15 +1496,27 @@ impl Renderer {
             for (id, r) in btns {
                 let hovered = s.hover == id;
                 let pressed = s.pressed == id;
-                if hovered || pressed {
+                if id == 4 {
+                    // §5.2 暂停钮 32px 正圆底 rgba(255,255,255,0.12)（浅色 8% 墨黑）
+                    let bg = if light_ui {
+                        if pressed { 0x260f172a } else if hovered { 0x1c0f172a } else { 0x140f172a }
+                    } else if pressed {
+                        0x33ffffff
+                    } else if hovered {
+                        0x28ffffff
+                    } else {
+                        0x1fffffff
+                    };
+                    self.fill(r, r.w / 2., bg);
+                } else if hovered || pressed {
                     let bg = if light_ui {
                         if pressed { 0x220f172a } else { 0x120f172a }
                     } else if pressed {
                         0x30ffffff
                     } else {
-                        0x1effffff
+                        0x1cffffff
                     };
-                    self.fill(r, 5., bg);
+                    self.fill(r, r.w / 2., bg);
                 }
                 let glyph = match id {
                     3 => dotisle_render::transport_icons::Glyph::Prev,
@@ -1375,14 +1524,25 @@ impl Renderer {
                     _ if s.playing => dotisle_render::transport_icons::Glyph::Pause,
                     _ => dotisle_render::transport_icons::Glyph::Play,
                 };
-                let g_sz = if id == 4 { 14. } else { 13. };
+                let g_sz = if id == 4 { 16. } else { 15. };
                 let g_rect = Rect::new(r.x + (r.w - g_sz) / 2., r.y + (r.h - g_sz) / 2., g_sz, g_sz);
-                let icon_col = if hovered { ink } else { muted };
-                dotisle_render::transport_icons::paint_icon(&mut self.canvas, glyph, s.transport_theme, vr(g_rect), icon_col);
+                let icon_col = if id == 4 || hovered {
+                    ink
+                } else if light_ui {
+                    0xff334155
+                } else {
+                    0xd0ffffff
+                };
+                dotisle_render::transport_icons::paint_icon(
+                    &mut self.canvas,
+                    glyph,
+                    s.transport_theme,
+                    vr(g_rect),
+                    icon_col,
+                );
             }
-            btns[0].1.x - 6.
+            btns[0].1.x - 8.
         } else {
-            // 常态右缘绘 4 柱纤细律动声波，把全部宽度留给歌词
             let scales = [
                 s.activity_scales[0],
                 s.activity_scales[0] * 0.4 + s.activity_scales[1] * 0.6,
@@ -1402,7 +1562,6 @@ impl Renderer {
             c.x + c.w - 29.
         };
 
-        // 中间宽幅逐字歌词舞台
         let text_x = cover_rect.x + cover_rect.w + 9.;
         let text_w = (right_bound - text_x).max(48.);
         let has_real_lyric = !s.lyric.trim().is_empty() && s.lyric != "打开播放器，开始一首音乐";
@@ -1429,39 +1588,40 @@ impl Renderer {
             "点击展开大卡片"
         };
 
-        let main_elided = self.elided_line(main_raw, text_w, 12.5, 600);
-        let sub_elided = self.elided_line(sub_raw, text_w, 10.0, 400);
+        let main_elided = self.elided_line(main_raw, text_w, 13.5, 600);
+        let sub_elided = self.elided_line(sub_raw, text_w, 12.0, 400);
         let raw_phase = if s.animate {
             (s.lyric_age_ms / 240.).clamp(0., 1.)
         } else {
             1.
         };
         let phase = 1. - (1. - raw_phase).powi(4);
-        let main_y = c.y + 3.5 + 3.0 * (1. - phase);
-        let main_box = Rect::new(text_x, main_y, text_w, 16.5);
+        let main_y = c.y + 0.5 + 3.0 * (1. - phase);
+        let main_box = Rect::new(text_x, main_y, text_w, 16.0);
 
         if has_real_lyric && s.highlight > 0.005 {
-            let line_w = self.text.measure_weighted(&main_elided, 12.5, 600).min(text_w);
+            let line_w = self.text.measure_weighted(&main_elided, 13.5, 600).min(text_w);
             let boundary = text_x + line_w * s.highlight.clamp(0., 1.);
-            let unplayed = if light_ui { 0x90334155 } else { 0x86dce8f8 };
+            let unplayed = if light_ui { 0x9064748b } else { 0x7affffff };
             for (clip, col) in [
                 (Rect::new(text_x, c.y, (boundary - text_x).max(0.), c.h), accent_col),
                 (Rect::new(boundary, c.y, (text_x + text_w - boundary).max(0.), c.h), unplayed),
             ] {
                 if clip.w > 0. {
                     self.clip(clip, 0., phase as f32);
-                    self.text.line_fixed(&mut self.canvas, &main_elided, vr(main_box), 12.5, col, 600, 0.);
+                    self.text.line_fixed(&mut self.canvas, &main_elided, vr(main_box), 13.5, col, 600, 0.);
                     self.canvas.pop_layer();
                 }
             }
         } else {
-            self.text_at(&main_elided, main_box, 12.5, 600, ink, 0.);
+            self.text_at(&main_elided, main_box, 13.5, 600, ink, 0.);
         }
-        self.text_at(&sub_elided, Rect::new(text_x, c.y + 20.5, text_w, 13.5), 10.0, 400, muted, 0.);
+        self.text_at(&sub_elided, Rect::new(text_x, c.y + 15.5, text_w, 13.5), 12.0, 400, muted, 0.);
 
-        // 沿着文本下方的 1.5px 极细进度微光线
-        let rail = Rect::new(text_x, c.y + c.h - 2.6, (c.x + c.w - 8. - text_x).max(20.), 1.4);
-        self.fill(rail, 0.7, if light_ui { 0x160f172a } else { 0x18ffffff });
+        // §5.2 底部 2 DIP 进度丝：y = 底边往上 4 DIP，右止于圆角内避免裁切
+        let rail_h = 2.0;
+        let rail = Rect::new(text_x, rail_y, (rail_end_x - text_x).max(20.), rail_h);
+        self.fill(rail, 1.0, if light_ui { 0x140f172a } else { 0x18ffffff });
         let pw = (rail.w * s.progress.clamp(0., 1.)).max(2.);
         let prog = Rect::new(rail.x, rail.y, pw, rail.h);
         let pgrad = Gradient::new_linear((prog.x, prog.y), (prog.x + prog.w, prog.y)).with_stops([
@@ -1473,7 +1633,7 @@ impl Renderer {
             Affine::IDENTITY,
             &pgrad,
             None,
-            &RoundedRect::from_rect(vr(prog), 0.7),
+            &RoundedRect::from_rect(vr(prog), 1.0),
         );
     }
     fn quota_arc(&mut self, x: f64, y: f64, radius: f64, width: f64, value: Option<f64>, tone: u32, track: u32) {
@@ -1736,9 +1896,22 @@ impl Renderer {
         let mut compact = *s;
         compact.expressive_dark = true;
         let s = &compact;
+        let a1_compact_panel = !s.mini
+            && s.classic_capsule == Material::Acrylic
+            && !s.dynamic_high_contrast;
         if s.panel.is_some_and(|p| p.kind == crate::resident::KIND) {
-            self.resident_compact(s);
+            if a1_compact_panel {
+                self.a1_resident_compact(s);
+            } else {
+                self.resident_compact(s);
+            }
             return;
+        }
+        if a1_compact_panel {
+            if let Some(panel) = s.panel.filter(|p| (1..=4).contains(&p.kind)) {
+                self.a1_panel_compact(s, panel);
+                return;
+            }
         }
         if let Some(panel) = s.panel.filter(|p| p.kind == 1) {
             if let Some(timer) = panel.timer.as_ref().filter(|timer| !timer.indefinite) {
@@ -1779,9 +1952,7 @@ impl Renderer {
                 .map(|p| format!("{}  {}", p.title, p.value))
                 .unwrap_or_else(|| s.lyric.to_string());
             let mini_font = crate::compact::mini_font_size(s.font_size);
-            let mini_ink = if s.mini_capsule == Material::LiquidGlass && self.is_liquid_glass_light() {
-                self.light_glass_ink(s.text_color)
-            } else if s.mini_light_field {
+            let mini_ink = if s.mini_light_field {
                 s.mini_ink
             } else {
                 0xff000000 | tones.on_surface
@@ -1993,9 +2164,6 @@ impl Renderer {
     }
     fn music_control_ink(&mut self, s: &Scene<'_>) -> u32 {
         let preferred = s.component_color & 0xffffff;
-        if matches!(s.material, Material::LiquidGlass) && self.is_liquid_glass_light() {
-            return preferred;
-        }
         let samples = self.music_surface_samples(s);
         if let Some((old, bg, ink)) = &self.transport_ink {
             if *old == preferred && *bg == samples {
@@ -2014,17 +2182,23 @@ impl Renderer {
             || (id == 2 && !s.floating)
             || (id == 9 && !s.favorite_enabled)
             || (id == 6 && !s.translation_button);
-        let mut c = s.component_color;
+        let obsidian = Self::obsidian_music(s);
+        let mut c = if obsidian { 0xFFF4F1EC } else { s.component_color };
         if disabled {
             c = 0x4d000000 | (c & 0xffffff);
         }
         let feedback = s.feedback.get(id as usize).copied().unwrap_or(0.);
         let press = if s.pressed == id { 0.96 } else { 1. };
-        let control = if [3, 4, 5].contains(&id) || id == 6 {
+        let mut control = if obsidian {
+            0xFFFFFFFF
+        } else if [3, 4, 5].contains(&id) || id == 6 {
             0xff000000 | self.music_control_ink(s)
         } else {
             c
         };
+        if disabled {
+            control = 0x4d000000 | (control & 0xffffff);
+        }
         let on_accent = if crate::cover_color::contrast(c, 0x17201d)
             > crate::cover_color::contrast(c, 0xffffff)
         {
@@ -2032,11 +2206,7 @@ impl Renderer {
         } else {
             0xffffffff
         };
-        let tonal = if matches!(s.material, Material::LiquidGlass) && self.is_liquid_glass_light() {
-            0x18141820
-        } else {
-            0xff000000 | self.m3(s).secondary_container
-        };
+        let tonal = 0xff000000 | self.m3(s).secondary_container;
         let mix = if s.animate {
             s.play_shape.clamp(0., 1.)
         } else {
@@ -2054,7 +2224,7 @@ impl Renderer {
         let bg = Rect::new(r.x + inset, r.y + inset, r.w - inset * 2., r.h - inset * 2.);
         let ink_fill = 0xff000000 | self.m3(s).on_surface;
         let light_field_btn = matches!(s.material, Material::LightField | Material::Acrylic);
-        if id == 4 && light_field_btn && s.transport_theme == dotisle_render::transport::TransportTheme::Reef {
+        if id == 4 && light_field_btn && !Self::obsidian_music(s) && s.transport_theme == dotisle_render::transport::TransportTheme::Reef {
             // 曜光视效主控球：极通透液态光学聚光圆镜（中心透底、底缘聚光微染专辑或冰蓝、上下受光玻璃细环）
             let center = vr(r).center();
             let rad = r.w.min(r.h) * 0.5;
@@ -2125,7 +2295,26 @@ impl Renderer {
             }
             return;
         }
-        let play_ink = dotisle_render::transport::background(
+        let play_ink = if obsidian && id == 4 {
+            // §4.1 暂停主按钮：40×40 正圆 rgba(255,255,255,0.12) 底 + 1px rgba(255,255,255,0.10) 描边
+            let disk_sz = r.w.min(r.h);
+            let disk = Rect::new(
+                r.x + (r.w - disk_sz) * 0.5,
+                r.y + (r.h - disk_sz) * 0.5,
+                disk_sz,
+                disk_sz,
+            );
+            let active = if s.hover == id || s.pressed == id { 0x2EFFFFFF } else { 0x1FFFFFFF };
+            self.fill(disk, disk.h * 0.5, active);
+            self.outline(disk, disk.h * 0.5, 0x1AFFFFFF, 1.0);
+            0xFFFFFFFF
+        } else if obsidian && matches!(id, 3 | 5 | 16) {
+            // 上一首 / 下一首 / 音量在默认态不铺圆底，仅响应 hover/pressed 轻态
+            if s.hover == id || s.pressed == id {
+                self.fill(r, r.h * 0.5, 0x14FFFFFF);
+            }
+            0xFFFFFFFF
+        } else { dotisle_render::transport::background(
             &mut self.canvas,
             id,
             vr(bg),
@@ -2138,7 +2327,7 @@ impl Renderer {
                 ink_fill,
             },
             mix,
-        );
+        ) };
         if feedback > 0.001 && !disabled && light_field_btn {
             // ColorOS 17 按键纯白凝光聚点反馈
             let rad = (r.w * 0.72).max(15.) as f32;
@@ -2162,24 +2351,35 @@ impl Renderer {
             }
         }
         let size = if id == 4 {
-            24.
+            if obsidian { 20. } else { 24. }
         } else {
             if [3, 5].contains(&id) {
-                22.
+                if obsidian { 20. } else { 22. }
+            } else if obsidian && id == 16 {
+                18.
             } else {
                 20.
             }
         } * press;
         let icon = Rect::new(r.x + (r.w - size) / 2., r.y + (r.h - size) / 2., size, size);
+        if obsidian && id == 16 {
+            self.speaker_filled(icon, control, s.volume_level, s.volume_muted);
+            return;
+        }
         use dotisle_render::transport_icons::{paint_icon, Glyph};
         if id == 4 {
             let ink = play_ink;
+            let theme = if obsidian {
+                dotisle_render::transport::TransportTheme::Layered
+            } else {
+                s.transport_theme
+            };
             if mix < 0.999 {
                 self.clip(icon, 0., (1. - mix) as f32);
                 paint_icon(
                     &mut self.canvas,
                     Glyph::Play,
-                    s.transport_theme,
+                    theme,
                     vr(icon),
                     (((1. - mix) * 255.) as u32) << 24 | (ink & 0xffffff),
                 );
@@ -2190,7 +2390,7 @@ impl Renderer {
                 paint_icon(
                     &mut self.canvas,
                     Glyph::Pause,
-                    s.transport_theme,
+                    theme,
                     vr(icon),
                     ((mix * 255.) as u32) << 24 | (ink & 0xffffff),
                 );
@@ -2198,6 +2398,11 @@ impl Renderer {
             }
             return;
         }
+        let icon_theme = if obsidian && matches!(id, 3 | 5) {
+            dotisle_render::transport::TransportTheme::Layered
+        } else {
+            s.transport_theme
+        };
         let (glyph, ink) = match id {
             3 => (Glyph::Prev, control),
             5 => (Glyph::Next, control),
@@ -2211,8 +2416,186 @@ impl Renderer {
         if id == 6 && disabled {
             return;
         }
-        paint_icon(&mut self.canvas, glyph, s.transport_theme, vr(icon), ink);
+        let ink = if obsidian && id == 9 && s.favorite_enabled { 0xFFFF375F } else { ink };
+        paint_icon(&mut self.canvas, glyph, icon_theme, vr(icon), ink);
     }
+    fn obsidian_layout(s: &Scene<'_>) -> bool {
+        s.custom_geometry.is_none() && s.music_mix < 0.35
+    }
+
+    fn obsidian_music(s: &Scene<'_>) -> bool {
+        s.custom_geometry.is_none()
+            && s.music_mix <= 2.35
+            && s.material == Material::Acrylic
+            && !s.dynamic_high_contrast
+    }
+
+    fn a1_state_accent(&mut self, s: &Scene<'_>) -> u32 {
+        if s.panel.is_some() {
+            0xff000000 | self.m3(s).primary
+        } else {
+            let rgb = s.progress_color & 0xffffff;
+            if rgb == 0xffffff || rgb == 0xddf6ff {
+                0xfff2a85c
+            } else {
+                0xff000000 | rgb
+            }
+        }
+    }
+    /// The A1 optical-glass shell shared by collapsed rows and expanded cards.
+    /// It is deliberately a renderer material, not a tint: near-black 93% body,
+    /// a 1 DIP inside vertical edge (18%/5%/10%), a restrained state accent and
+    /// a single specular top rim. `state_accent` is supplied by the caller so
+    /// focus, todos, resident, update and plugin keep their own restrained hue.
+    fn a1_shell(
+        &mut self,
+        shape: Rect,
+        radius: f64,
+        path: Option<&BezPath>,
+        alpha: f32,
+        state_accent: u32,
+    ) {
+        if let Some(path) = path {
+            self.canvas.push_layer(Mix::Normal, alpha, Affine::IDENTITY, path);
+        } else {
+            self.clip(shape, radius, alpha);
+        }
+        let body = Gradient::new_linear((shape.x, shape.y), (shape.x, shape.y + shape.h))
+            .with_stops([(0., color(0xed060709)), (1., color(0xef08090c))]);
+        if let Some(path) = path {
+            self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &body, None, path);
+        } else {
+            self.canvas.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                &body,
+                None,
+                &RoundedRect::from_rect(vr(shape), radius),
+            );
+        }
+        // 音乐卡片仅在左上角封面背后叠放柔化局部光晕，收紧扩散半径避免向右漂染
+        let accent_rgb = state_accent & 0xffffff;
+        let halo_center = (
+            shape.x + (shape.w * 0.13).min(62.),
+            shape.y + (shape.h * 0.32).min(62.),
+        );
+        let halo = Gradient::new_radial(halo_center, (shape.h * 0.54).max(28.) as f32)
+            .with_stops([
+                (0., color(0x1e << 24 | accent_rgb)),
+                (0.55, color(0x09 << 24 | accent_rgb)),
+                (1., color(0x00000000 | accent_rgb)),
+            ]);
+        if let Some(path) = path {
+            self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &halo, None, path);
+        } else {
+            self.canvas.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                &halo,
+                None,
+                &RoundedRect::from_rect(vr(shape), radius),
+            );
+        }
+        // 1 DIP inside vertical edge stops: 18% top, 5% middle, 10% bottom.
+        let edge = Gradient::new_linear((shape.x, shape.y), (shape.x, shape.y + shape.h))
+            .with_stops([
+                (0., color(0x2effffff)),
+                (0.5, color(0x0dffffff)),
+                (1., color(0x1affffff)),
+            ]);
+        if let Some(path) = path {
+            self.canvas.stroke(&Stroke::new(1.), Affine::IDENTITY, &edge, None, path);
+        } else {
+            self.canvas.stroke(
+                &Stroke::new(1.),
+                Affine::IDENTITY,
+                &edge,
+                None,
+                &RoundedRect::from_rect(vr(shape), radius),
+            );
+        }
+        // A restrained inner-bottom depth wash keeps the shell from reading flat.
+        let depth = Gradient::new_linear((shape.x, shape.y + shape.h * 0.45), (shape.x, shape.y + shape.h))
+            .with_stops([(0., color(0x00000000)), (1., color(0x18000000))]);
+        if let Some(path) = path {
+            self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &depth, None, path);
+        } else {
+            self.canvas.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                &depth,
+                None,
+                &RoundedRect::from_rect(vr(shape), radius),
+            );
+        }
+        let x = shape.x + shape.w * 0.25;
+        let y = shape.y + 1.;
+        let light = Gradient::new_linear((x, y), (x + shape.w * 0.5, y))
+            .with_stops([color(0x00ffffff), color(0x1affffff), color(0x00ffffff)]);
+        let rim = Rect::new(x, y, shape.w * 0.5, 1.);
+        self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &light, None, &vr(rim));
+        self.canvas.pop_layer();
+    }
+
+    fn obsidian_lyrics(&mut self, g: &lyric_core::music_layout::MusicGeometry, s: &Scene<'_>) {
+        let context_width = g.lyric.w.min((g.status_dot.x - g.lyric.x - 8.).max(0.));
+        let ink = s.text_color & 0xffffff;
+        let obsidian = Self::obsidian_music(s);
+        let ctx_alpha = if obsidian { 0x66000000 } else { 0x68000000 };
+        let previous = Rect::new(g.lyric.x, g.lyric.y - 22., context_width, 18.);
+        self.text_line_fade(
+            s.previous_context,
+            previous,
+            if obsidian { 13.0 } else { 12.0 },
+            400,
+            ctx_alpha | ink,
+            0.,
+        );
+        let mut lyric = *s;
+        if obsidian {
+            // §4.1 逐字卡拉 OK 已唱部分使用 sem.music（#FFE0A8），未唱部分在 music_lyric 内按 48% 白绘制
+            lyric.progress_color = dotisle_render::tokens::ThemeTokens::DARK.sem_music;
+        }
+        let lyric_size = if obsidian {
+            17.0_f64.max(s.font_size + 3.)
+        } else {
+            s.font_size + 2.
+        };
+        self.clip(g.lyric, 0., 1.);
+        self.music_lyric(s.lyric, g.lyric, lyric_size, 0., s.text_color, &lyric);
+        self.canvas.pop_layer();
+        let next = if s.secondary.is_empty() { s.next_context } else { s.secondary };
+        self.text_line_fade(
+            next,
+            Rect::new(g.secondary.x, g.secondary.y, context_width, g.secondary.h),
+            if obsidian { 13.0 } else { 12.0 },
+            400,
+            ctx_alpha | ink,
+            0.,
+        );
+        let wave_rgb = s.progress_color & 0xffffff;
+        let meter_color = if obsidian {
+            if wave_rgb != 0xffffff && wave_rgb != 0xddf6ff {
+                0xff000000 | crate::cover_color::mix(wave_rgb, 0xFFE0A8, 0.45)
+            } else {
+                dotisle_render::tokens::ThemeTokens::DARK.sem_music
+            }
+        } else {
+            s.progress_color
+        };
+        if s.has_track {
+            self.paint_wave_bars(
+                g.status_dot.x,
+                g.status_dot.y + g.status_dot.h * 0.5,
+                meter_color,
+                2.1,
+                3.5,
+                [6., 11., 16., 11., 6.],
+                s,
+            );
+        }
+    }
+
     fn music_expanded(&mut self, s: &Scene<'_>) {
         let w = s.layout.card.w;
         let g = s.custom_geometry.unwrap_or_else(|| {
@@ -2224,20 +2607,28 @@ impl Renderer {
                 s.font_size,
             )
         });
-        let secondary = 0xb8000000 | (s.text_color & 0xffffff);
+        // The A1 reference uses a quieter secondary family than the classic card:
+        // artist ≈ #A5, device ≈ #84, next line ≈ #5D on the obsidian field.
+        let secondary = if Self::obsidian_music(s) { 0x9E000000 } else { 0xb8000000 }
+            | (s.text_color & 0xffffff);
         let immersion = lyric_core::music_layout::immersion_amount(
             s.music_layout,
             s.music_mix,
             s.custom_geometry.is_some(),
         );
-        let fluid_layout = s.custom_geometry.is_none() && s.music_mix < 0.35;
+        let fluid_layout = Self::obsidian_layout(s);
+        let obsidian = Self::obsidian_music(s);
         let side_layout = false;
         let separated_layout = s.custom_geometry.is_none() && (s.music_mix - 1.0).abs() < 0.35;
         let focus_layout = s.custom_geometry.is_none() && (s.music_mix - 2.0).abs() < 0.35;
         let light_field_mode = matches!(s.material, Material::LightField);
         if g.cover.w > 0. && immersion < 0.999 {
-            let cr = crate::layout::cover_corner_radius(s.radius, g.cover.w, g.cover.h);
-            if fluid_layout || light_field_mode {
+            let cr = if obsidian {
+                14.
+            } else {
+                crate::layout::cover_corner_radius(s.radius, g.cover.w, g.cover.h)
+            };
+            if !obsidian && (fluid_layout || light_field_mode) {
                 self.canvas.draw_blurred_rounded_rect(
                     Affine::translate((0., 4.)),
                     vr(g.cover),
@@ -2247,7 +2638,7 @@ impl Renderer {
                 );
             }
             // 切歌封面切换曜光/液态玻璃/亚克力通用外发光脉冲
-            let cover_pulse = if matches!(s.material, Material::LightField | Material::Acrylic) && s.animate && s.cover_age_ms >= 0. && s.cover_age_ms < 680. {
+            let cover_pulse = if !obsidian && matches!(s.material, Material::LightField | Material::Acrylic) && s.animate && s.cover_age_ms >= 0. && s.cover_age_ms < 680. {
                 let t = (s.cover_age_ms / 680.).clamp(0., 1.);
                 (std::f64::consts::PI * t).sin().powf(0.8)
             } else {
@@ -2287,11 +2678,51 @@ impl Renderer {
                 );
             }
             self.canvas.pop_layer();
-            if fluid_layout || light_field_mode {
+            if s.source_badge {
+                // Only a verified source earns this badge; no fabricated quality tag.
+                let b = 18.;
+                let (bx, by) = (2., 2.);
+                let badge = Rect::new(
+                    g.cover.x + g.cover.w - b + bx,
+                    g.cover.y + g.cover.h - b + by,
+                    b,
+                    b,
+                );
+                if obsidian {
+                    // 1px 深黑隔离外圈 + 红宝石渐变底盘 + 顶部柔亮微边 + 居中双连音符
+                    self.fill(
+                        Rect::new(badge.x - 1.2, badge.y - 1.2, b + 2.4, b + 2.4),
+                        (b + 2.4) * 0.5,
+                        0xFF07080B,
+                    );
+                    let disc_center = (badge.x + b * 0.5, badge.y + b * 0.35);
+                    let disc_grad = Gradient::new_radial(disc_center, (b * 0.65) as f32).with_stops([
+                        (0.0, color(0xFFEF4444)),
+                        (1.0, color(0xFFC81E24)),
+                    ]);
+                    self.canvas.fill(
+                        Fill::NonZero,
+                        Affine::IDENTITY,
+                        &disc_grad,
+                        None,
+                        &Circle::new((badge.x + b * 0.5, badge.y + b * 0.5), b * 0.5),
+                    );
+                    self.outline(badge, b * 0.5, 0x2EFFFFFF, 0.75);
+                    self.a1_music_note(
+                        Rect::new(badge.x + 4.2, badge.y + 4.2, 9.6, 9.6),
+                        0xFFFFFFFF,
+                    );
+                } else {
+                    self.fill(badge, b * 0.5, 0xFFE33B30);
+                    self.outline(badge, b * 0.5, 0x2EFFFFFF, 0.7);
+                    self.icon(Icon::Music, Rect::new(badge.x + 4., badge.y + 4., 10., 10.), 0xFFFFFFFF);
+                }
+            }
+            if !obsidian && (fluid_layout || light_field_mode) {
                 let edge_a = ((0.24 + 0.55 * cover_pulse).clamp(0., 0.9) * 255.).round() as u32;
                 self.outline(g.cover, cr, (edge_a << 24) | 0xFFFFFF, if cover_pulse > 0.05 { 1.25 } else { 0.85 });
             }
-            if fluid_layout || side_layout {
+            if !obsidian && (fluid_layout || side_layout) {
                 let gloss = Rect::new(g.cover.x + 10., g.cover.y + g.cover.h + 2.5, (g.cover.w - 20.).max(20.), 1.3);
                 let shimmer = Gradient::new_linear((gloss.x, gloss.y), (gloss.x + gloss.w, gloss.y))
                     .with_stops([
@@ -2310,13 +2741,13 @@ impl Renderer {
         }
         let head_align = if focus_layout { 0. } else { g.align };
         let title_sz = if fluid_layout || side_layout {
-            18.
+            if obsidian { 17. } else { 18. }
         } else if focus_layout {
             14.5
         } else {
             16. - 2. * immersion
         };
-        self.text_at(
+        self.text_line_fade(
             s.title,
             g.title,
             title_sz,
@@ -2325,98 +2756,97 @@ impl Renderer {
             head_align,
         );
         if !s.mini {
-            self.text_at(
-                s.artist,
-                g.artist,
-                if fluid_layout || side_layout { 11.5 } else if focus_layout { 10.5 } else { 11. },
-                400,
-                secondary,
-                head_align,
-            );
+            let artist_col = if obsidian { 0x9E000000 | (s.text_color & 0xffffff) } else { secondary };
+            let artist_sz = if fluid_layout || side_layout {
+                if obsidian { 13.0 } else { 12.0 }
+            } else {
+                12.0
+            };
+            if separated_layout && g.artist.w > 0. {
+                // 布局 2「宽幅歌词」：歌手与音频输出设备在同一行并排呈现，避免向下撞到细分隔线或被狭小宽度截断。
+                let dev_name = s.audio_device.filter(|name| !name.trim().is_empty()).map(clean_audio_device_name);
+                let artist_max = if dev_name.is_some() {
+                    (g.artist.w * 0.54).max(60.)
+                } else {
+                    g.artist.w
+                };
+                let artist_drawn = self.elided_line(s.artist, artist_max, artist_sz as f32, 400);
+                let aw = self.text.measure_weighted(&artist_drawn, artist_sz as f32, 400);
+                self.text_at(
+                    &artist_drawn,
+                    Rect::new(g.artist.x, g.artist.y, aw + 4., g.artist.h),
+                    artist_sz,
+                    400,
+                    artist_col,
+                    0.,
+                );
+                if let Some(cleaned) = dev_name {
+                    let dev_x = g.artist.x + aw + 10.;
+                    let dev_w = (g.artist.x + g.artist.w - dev_x).max(0.);
+                    if dev_w > 28. {
+                        let dev_col = if obsidian { 0x7AFFFFFF } else { 0xA8FFFFFF };
+                        self.headphones(
+                            Rect::new(dev_x, g.artist.y + (g.artist.h - 11.) * 0.5, 11., 11.),
+                            dev_col,
+                        );
+                        self.text_line_fade(
+                            cleaned,
+                            Rect::new(dev_x + 15., g.artist.y, dev_w - 15., g.artist.h),
+                            11.5,
+                            400,
+                            dev_col,
+                            0.,
+                        );
+                    }
+                }
+            } else {
+                self.text_line_fade(
+                    s.artist,
+                    g.artist,
+                    artist_sz,
+                    400,
+                    artist_col,
+                    head_align,
+                );
+                if !focus_layout {
+                    if let Some(device) = s.audio_device.filter(|name| !name.trim().is_empty()) {
+                        let row_gap = if obsidian { 4. } else { 5. };
+                        let row_right = if fluid_layout && g.lyric.x > g.artist.x {
+                            g.lyric.x - 16.
+                        } else {
+                            g.artist.x + g.artist.w
+                        };
+                        let row = Rect::new(
+                            g.artist.x,
+                            g.artist.y + g.artist.h + row_gap,
+                            (row_right - g.artist.x).max(40.),
+                            18.,
+                        );
+                        let dev_col = if obsidian { 0x76FFFFFF } else { 0xA8FFFFFF };
+                        self.headphones(
+                            Rect::new(row.x, row.y + (row.h - 11.5) * 0.5, 11.5, 11.5),
+                            dev_col,
+                        );
+                        let cleaned = clean_audio_device_name(device);
+                        let text_box = Rect::new(row.x + 16., row.y, (row.w - 16.).max(20.), row.h);
+                        self.text_line_fade(cleaned, text_box, 12.0, 400, dev_col, 0.);
+                    }
+                }
+            }
         }
-        if fluid_layout && g.lyric.w > 0. {
-            // 曜光动态引导竖线：播放态随音乐节奏呼吸伸缩 + 游走流光焦点 + 切句弹入闪烁；暂停时温柔收敛
-            let t = s.time_ms / 1000.;
-            let enter = if s.animate {
-                let p = (s.lyric_age_ms / 320.).clamp(0., 1.);
-                1. - (1. - p).powi(3)
-            } else {
-                1.
-            };
-            let flash = if s.animate && s.lyric_age_ms < 420. {
-                (1. - s.lyric_age_ms / 420.).clamp(0., 1.)
-            } else {
-                0.
-            };
-            let pulse = if s.playing && s.animate {
-                0.5 + 0.5 * (t * 3.1).sin()
-            } else {
-                0.
-            };
-            let beat = if s.playing {
-                (s.activity_scales[1] * 0.65 + pulse * 0.35).clamp(0.25, 1.15)
-            } else {
-                0.
-            };
-            let spine_h = if s.playing {
-                (26. + 8.5 * beat) * (0.45 + 0.55 * enter)
-            } else {
-                20.
-            };
-            let spine_y = g.lyric.y + 3. + (34. - spine_h) * 0.5;
-            let spine = Rect::new(135.5, spine_y, 1.8, spine_h.max(8.));
-            let glow_rgb = s.progress_color & 0xffffff;
-            let accent_col = if glow_rgb != 0xFFFFFF && glow_rgb != 0xDDF6FF {
-                crate::cover_color::mix(0xDDF4FF, glow_rgb, 0.55)
-            } else {
-                0xDDF4FF
-            };
-            let halo_a = if s.playing {
-                ((0.22 + 0.20 * beat + 0.24 * flash).clamp(0., 0.65) * 255.) as u32
-            } else {
-                0x14
-            };
-            self.canvas.draw_blurred_rounded_rect(
-                Affine::IDENTITY,
-                vr(spine),
-                color((halo_a << 24) | accent_col),
-                0.9,
-                3.8 + 1.5 * flash,
-            );
-            let focus = if s.playing && s.animate {
-                (0.5 + 0.35 * (t * 2.1).sin()).clamp(0.16, 0.84)
-            } else {
-                0.28
-            };
-            let fade_mul = if s.playing { 1.0 } else { 0.55 };
-            let core_a = (((0.94 * fade_mul) * 255.) as u32) << 24;
-            let edge_a = (((0.62 * fade_mul) * 255.) as u32) << 24;
-            let beam = Gradient::new_linear((spine.x, spine.y), (spine.x, spine.y + spine.h))
-                .with_stops([
-                    (0.0, color(0x00000000 | accent_col)),
-                    ((focus - 0.14).max(0.05) as f32, color(edge_a | accent_col)),
-                    (focus as f32, color(core_a | 0xFFFFFF)),
-                    ((focus + 0.16).min(0.95) as f32, color(edge_a | accent_col)),
-                    (1.0, color(0x00000000 | accent_col)),
-                ]);
-            self.canvas.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                &beam,
-                None,
-                &RoundedRect::from_rect(vr(spine), 0.9),
-            );
-        } else if separated_layout && g.lyric.w > 0. {
-            // 「流光分栏」电影顶眉与全宽歌词剧场之间的极细居中渐隐玻璃分隔线
-            let div = Rect::new(22., 79., (w - 44.).max(40.), 1.0);
+        if separated_layout && g.lyric.w > 0. {
+            // 「宽幅歌词」顶部信息带与全宽歌词剧场之间的极细居中渐隐分隔线
+            let div = Rect::new(20., 73., (w - 40.).max(40.), 1.0);
             let sep_line = Gradient::new_linear((div.x, div.y), (div.x + div.w, div.y)).with_stops([
                 (0.0, color(0x00FFFFFF)),
-                (0.5, color(0x22FFFFFF)),
+                (0.5, color(0x24FFFFFF)),
                 (1.0, color(0x00FFFFFF)),
             ]);
             self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &sep_line, None, &RoundedRect::from_rect(vr(div), 0.5));
         }
-        if immersion > 0.5 {
+        if fluid_layout {
+            self.obsidian_lyrics(&g, s);
+        } else if immersion > 0.5 {
             let size = (s.font_size + 2.) + (s.font_size + 6.).clamp(20., 23.) * immersion
                 - (s.font_size + 2.) * immersion;
             let chars = s.lyric.chars().collect::<Vec<_>>();
@@ -2519,17 +2949,48 @@ impl Renderer {
             );
         } else if g.lyric.w > 0. {
             let lyric_sz = if focus_layout {
-                s.font_size + 4.5
+                19.0_f64.max(s.font_size + 5.0)
+            } else if separated_layout {
+                18.0_f64.max(s.font_size + 4.0)
             } else {
                 s.font_size + 2.
             };
+            if focus_layout && obsidian && !s.previous_context.is_empty() && !s.mini {
+                let prev_y = (g.lyric.y - 20.).max(67.);
+                self.text_line_fade(
+                    s.previous_context,
+                    Rect::new(24., prev_y, (w - 48.).max(40.), 18.),
+                    12.0,
+                    400,
+                    0x62000000 | (s.text_color & 0xffffff),
+                    0.5,
+                );
+            }
             self.music_lyric(s.lyric, g.lyric, lyric_sz, g.align, s.text_color, s);
         }
         if !s.mini {
-            if immersion <= 0.5 && g.secondary.w > 0. {
-                self.text_at(s.secondary, g.secondary, 10.5, 400, secondary, g.align);
+            if !fluid_layout && immersion <= 0.5 && g.secondary.w > 0. {
+                let sec_col = if obsidian {
+                    0x88000000 | (s.text_color & 0xffffff)
+                } else {
+                    secondary
+                };
+                self.text_line_fade(s.secondary, g.secondary, 12.5, 400, sec_col, g.align);
             }
-            if g.status_text.w > 0. {
+            if obsidian && !fluid_layout && s.has_track {
+                let wave_rgb = s.progress_color & 0xffffff;
+                let meter_color = if wave_rgb != 0xffffff && wave_rgb != 0xddf6ff {
+                    0xff000000 | crate::cover_color::mix(wave_rgb, 0xFFE0A8, 0.45)
+                } else {
+                    dotisle_render::tokens::ThemeTokens::DARK.sem_music
+                };
+                let (wx, wy) = if g.status_dot.w > 0. {
+                    (g.status_dot.x, g.status_dot.y + g.status_dot.h * 0.5)
+                } else {
+                    (w - 40., 36.)
+                };
+                self.paint_wave_bars(wx, wy, meter_color, 2.1, 3.5, [6., 11., 16., 11., 6.], s);
+            } else if !obsidian && g.status_text.w > 0. {
                 let status = if !s.has_track {
                     "等待播放"
                 } else if s.playing {
@@ -2537,26 +2998,15 @@ impl Renderer {
                 } else {
                     "已暂停"
                 };
-                if fluid_layout || ((side_layout || separated_layout) && light_field_mode) {
-                    let lg_light = matches!(s.material, Material::LiquidGlass) && self.is_liquid_glass_light();
+                if (side_layout || separated_layout) && light_field_mode {
                     let wave_rgb = s.progress_color & 0xffffff;
-                    let active_wave = if lg_light {
-                        0xEB000000 | wave_rgb
-                    } else if wave_rgb != 0xFFFFFF && wave_rgb != 0xDDF6FF {
+                    let active_wave = if wave_rgb != 0xFFFFFF && wave_rgb != 0xDDF6FF {
                         0xEB000000 | crate::cover_color::mix(wave_rgb, 0xFFFFFF, 0.35)
                     } else {
                         0xEBF2FAFF
                     };
-                    let paused_wave = if lg_light {
-                        0x70000000 | (s.text_color & 0xffffff)
-                    } else {
-                        0x70FFFFFF
-                    };
-                    let status_ink = if lg_light {
-                        0xCC000000 | (s.text_color & 0xffffff)
-                    } else {
-                        0xCCFFFFFF
-                    };
+                    let paused_wave = 0x70FFFFFF;
+                    let status_ink = 0xCCFFFFFF;
                     for (i, bh) in [5.5, 9., 6.].iter().enumerate() {
                         let fallback_pulse = if s.animate {
                             0.42 + 0.56 * ((s.time_ms / 240. + i as f64 * 1.35).sin().abs())
@@ -2654,10 +3104,27 @@ impl Renderer {
         let light_field_bar = matches!(s.material, Material::LightField | Material::Acrylic);
         let progress_active = s.hover == 10 || s.pressed == 10;
         if g.track.w > 0. {
-            paint_playback_progress(&mut self.canvas, g.track, s.progress, phase, thumb, wave, spin,
-                look, s.progress_bar, s.progress_thumb, s.progress_glow && !s.seek_offer,
-                light_field_bar, progress_active, s.pressed == 10);
-            self.text_line(&time(s.elapsed), g.elapsed, 9., 400, secondary);
+            if obsidian {
+                self.fill(
+                    g.track,
+                    g.track.h * 0.5,
+                    if progress_active && !s.seek_offer { 0x30ffffff } else { 0x1fffffff },
+                );
+                let progress_width = g.track.w * s.progress.clamp(0., 1.);
+                if !s.seek_offer && progress_width > 0. {
+                    let fill = Rect::new(g.track.x, g.track.y, progress_width, g.track.h);
+                    let light = Gradient::new_linear((fill.x, fill.y), (fill.x + fill.w, fill.y))
+                        .with_stops([color(0xFFFFE0A8), color(0xFFFFFFFF)]);
+                    self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &light, None,
+                        &RoundedRect::from_rect(vr(fill), (fill.h * 0.5).min(fill.w * 0.5)));
+                }
+            } else {
+                paint_playback_progress(&mut self.canvas, g.track, s.progress, phase, thumb, wave, spin,
+                    look, s.progress_bar, s.progress_thumb, s.progress_glow && !s.seek_offer,
+                    light_field_bar, progress_active, s.pressed == 10);
+            }
+            let time_ink = if obsidian { 0x8CFFFFFF } else { secondary };
+            self.text_line(&time(s.elapsed), g.elapsed, 12., 400, time_ink);
             self.text_at(
                 &if s.duration > 0. {
                     format!("−{}", time((s.duration - s.elapsed).max(0.)))
@@ -2665,9 +3132,9 @@ impl Renderer {
                     "--:--".into()
                 },
                 g.total,
-                9.,
+                12.,
                 400,
-                secondary,
+                time_ink,
                 1.,
             );
             if s.seek_offer && g.progress_hit.w > 0. {
@@ -2693,7 +3160,7 @@ impl Renderer {
                     self.text_at(
                         "取消",
                         cancel,
-                        10.5,
+                        12.,
                         600,
                         0xff000000 | tones.on_secondary_container,
                         0.5,
@@ -2709,7 +3176,7 @@ impl Renderer {
                     self.text_at(
                         "查看说明",
                         confirm,
-                        10.5,
+                        12.,
                         600,
                         0xff000000 | tones.on_primary,
                         0.5,
@@ -2727,7 +3194,7 @@ impl Renderer {
                     self.text_at(
                         "连接说明",
                         Rect::new(r.x, r.y, r.w, r.h),
-                        11.,
+                        12.,
                         600,
                         0xff000000 | tones.on_secondary_container,
                         0.5,
@@ -2735,24 +3202,68 @@ impl Renderer {
                 }
             }
         }
-        if fluid_layout {
-            // 保持底部操控区通透无多余灰框，仅在右上两枚轻量辅助钮留极细折射暗玻璃圈
-            for (id, r) in g.buttons {
-                if (id == 6 || id == 7) && r.w > 0. {
-                    self.fill(r, r.w / 2., 0x0CFFFFFF);
-                    self.outline(r, r.w / 2., 0x22FFFFFF, 0.7);
-                }
-            }
-        }
         for (id, r) in g.buttons {
-            if r.w > 0. {
-                self.button(id, r, s);
+            // A1 paints the three transport keys plus heart/translate/volume; the old
+            // shuffle and settings targets stay addressable for classic materials only.
+            if r.w <= 0. || (obsidian && matches!(id, 2 | 7)) {
+                continue;
+            }
+            if obsidian && id == 9 {
+                if !s.favorite_enabled {
+                    continue;
+                }
+                let hot = s.hover == id || s.pressed == id;
+                if hot {
+                    self.fill(r, r.h * 0.5, 0x14FFFFFF);
+                }
+                let icon = Rect::new(r.x + (r.w - 20.) * 0.5, r.y + (r.h - 20.) * 0.5, 20., 20.);
+                self.heart_filled(icon, 0xFFFF375F);
+                continue;
+            }
+            if obsidian && id == 6 {
+                if !s.translation_button {
+                    continue;
+                }
+                let hot = s.hover == id || s.pressed == id;
+                if s.translation_enabled || hot {
+                    self.fill(r, r.h * 0.5, if hot { 0x2EFFFFFF } else { 0x1FFFFFFF });
+                }
+                let icon = Rect::new(r.x + (r.w - 18.) * 0.5, r.y + (r.h - 18.) * 0.5, 18., 18.);
+                self.lyric_bubble_icon(
+                    icon,
+                    if s.translation_enabled { 0xFFFFFFFF } else { 0x99FFFFFF },
+                );
+                continue;
+            }
+            self.button(id, r, s);
+        }
+        if obsidian {
+            let rail = g.volume_rail;
+            self.fill(rail, rail.h * 0.5, 0x28FFFFFF);
+            // No invented fallback: an unavailable endpoint paints an empty rail and
+            // only the real endpoint level (or the explicit preview fixture) fills it.
+            let level = if s.volume_muted {
+                Some(0.)
+            } else {
+                s.volume_level.map(|v| v as f64 / 100.)
+            };
+            if let Some(level) = level.filter(|level| *level > 0.001) {
+                self.fill(
+                    Rect::new(rail.x, rail.y, rail.w * level, rail.h),
+                    rail.h * 0.5,
+                    0xFFFFFFFF,
+                );
             }
         }
-        if s.translation_tooltip && (s.hover == 16 || (s.hover == 6 && s.translation_button)) {
-            if let Some((_, r)) = g.buttons.iter().find(|(id, _)| *id == s.hover) {
-                let label=if s.hover==16 {match s.volume_level {Some(level)=>format!("滚轮调节音量 · {level}%{}",if s.volume_muted{" · 静音"}else{""}),None=>"暂无可用的音频设备".into()}}else if s.translation_enabled{"隐藏翻译 · 已开启".into()}else{"显示翻译 · 已关闭".into()};
-                let tw=if s.hover==16{if s.volume_muted{204.}else{174.}}else{128.};
+        if s.translation_tooltip
+            && (s.hover == 16
+                || s.hover == 17
+                || (s.hover == 6 && s.translation_button))
+        {
+            let anchor = if s.hover == 17 { 16 } else { s.hover };
+            if let Some((_, r)) = g.buttons.iter().find(|(id, _)| *id == anchor) {
+                let label=if s.hover==16||s.hover==17 {match s.volume_level {Some(level)=>format!("拖动或滚轮调节音量 · {level}%{}",if s.volume_muted{" · 静音"}else{""}),None=>"暂无可用的音频设备".into()}}else if s.translation_enabled{"隐藏翻译 · 已开启".into()}else{"显示翻译 · 已关闭".into()};
+                let tw=if s.hover==16||s.hover==17{if s.volume_muted{224.}else{196.}}else{128.};
                 let x=(r.x+r.w/2.-tw/2.).clamp(12.,w-tw-12.);
                 let tip=Rect::new(x,r.y-38.,tw,30.);
                 self.fill(tip,10.,0xffe9edef);
@@ -2761,6 +3272,395 @@ impl Renderer {
         }
         self.canvas.pop_layer();
     }
+    /// A1 magnetic dock: one dark 236×38 pill, an active music capsule and real
+    /// module glyphs. It is painted outside the card clip and shares production hit ids.
+    fn music_dock(&mut self, d: &lyric_core::dock_layout::DockGeometry, s: &Scene<'_>) {
+        self.canvas.draw_blurred_rounded_rect(
+            Affine::translate((0., 8.)),
+            vr(d.rect),
+            color(0x66000000),
+            d.rect.h * 0.5,
+            10.,
+        );
+        self.fill(d.rect, d.rect.h * 0.5, 0xE6181615);
+        let edge = Gradient::new_linear((d.rect.x, d.rect.y), (d.rect.x, d.rect.y + d.rect.h))
+            .with_stops([(0., color(0x28FFFFFF)), (0.55, color(0x0AFFFFFF)), (1., color(0x12FFFFFF))]);
+        self.canvas.stroke(&Stroke::new(1.), Affine::IDENTITY, &edge, None,
+            &RoundedRect::from_rect(vr(d.rect), d.rect.h * 0.5));
+        let rim = Rect::new(d.rect.x + 26., d.rect.y + 1., d.rect.w - 52., 1.);
+        let rim_light = Gradient::new_linear((rim.x, rim.y), (rim.x + rim.w, rim.y))
+            .with_stops([(0., color(0x00FFFFFF)), (0.5, color(0x38FFFFFF)), (1., color(0x00FFFFFF))]);
+        self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &rim_light, None, &vr(rim));
+
+        use lyric_core::dock_layout::DockAction;
+        let hover = |id: i32| s.hover == id || s.pressed == id;
+        let active = s.dock_selected;
+        let highlight = |this: &mut Self, rect: Rect| {
+            this.fill(rect, rect.h * 0.5, 0x2AFFFFFF);
+            this.outline(rect, rect.h * 0.5, 0x3DFFFFFF, 1.0);
+        };
+        let music_active = active == Some(DockAction::Music);
+        if music_active {
+            highlight(self, d.music);
+        } else if hover(crate::DOCK_MUSIC) {
+            self.fill(d.music, d.music.h * 0.5, 0x16FFFFFF);
+        }
+        let music_ink = if music_active { 0xffffffff } else { 0xB8ECEEF2 };
+        let music_label = "音乐";
+        let music_tw = self.text.measure_weighted(music_label, 11.5, 600);
+        let note_sz = 13.0;
+        let gap = 5.0;
+        let group_w = note_sz + gap + music_tw;
+        let group_x = d.music.x + (d.music.w - group_w) * 0.5;
+        self.a1_music_note(
+            Rect::new(group_x, d.music.y + (d.music.h - note_sz) * 0.5, note_sz, note_sz),
+            music_ink,
+        );
+        self.text_at(
+            music_label,
+            Rect::new(group_x + note_sz + gap, d.music.y, music_tw + 2., d.music.h),
+            11.5,
+            600,
+            music_ink,
+            0.,
+        );
+
+        let ink = 0xB8ECEEF2;
+        if active == Some(DockAction::Focus) {
+            highlight(self, d.focus);
+        } else if hover(crate::DOCK_FOCUS) {
+            self.fill(d.focus, d.focus.h * 0.5, 0x16FFFFFF);
+        }
+        self.dock_timer_icon(
+            Rect::new(
+                d.focus.x + (d.focus.w - 13.) * 0.5,
+                d.focus.y + (d.focus.h - 13.5) * 0.5,
+                13.,
+                13.5,
+            ),
+            ink,
+        );
+
+        if active == Some(DockAction::Todo) {
+            highlight(self, d.todo);
+        } else if hover(crate::DOCK_TODO) {
+            self.fill(d.todo, d.todo.h * 0.5, 0x16FFFFFF);
+        }
+        self.dock_check_tile(
+            Rect::new(
+                d.todo.x + (d.todo.w - 13.) * 0.5,
+                d.todo.y + (d.todo.h - 13.) * 0.5,
+                13.,
+                13.,
+            ),
+            ink,
+        );
+
+        if active == Some(DockAction::Resident) {
+            highlight(self, d.resident);
+        } else if hover(crate::DOCK_RESIDENT) {
+            self.fill(d.resident, d.resident.h * 0.5, 0x16FFFFFF);
+        }
+        let sq = 5.4;
+        let gap = 2.4;
+        let gx = d.resident.x + (d.resident.w - (sq * 2. + gap)) * 0.5;
+        let gy = d.resident.y + (d.resident.h - (sq * 2. + gap)) * 0.5;
+        for row in 0..2 {
+            for col in 0..2 {
+                self.fill(
+                    Rect::new(gx + col as f64 * (sq + gap), gy + row as f64 * (sq + gap), sq, sq),
+                    1.6,
+                    ink,
+                );
+            }
+        }
+        self.fill(d.divider, 0.5, 0x26FFFFFF);
+        if active == Some(DockAction::ControlCenter) {
+            highlight(self, d.control);
+        } else if hover(crate::DOCK_CONTROL) {
+            self.fill(d.control, d.control.h * 0.5, 0x16FFFFFF);
+        }
+        self.dock_toggle_icon(
+            Rect::new(
+                d.control.x + (d.control.w - 13.5) * 0.5,
+                d.control.y + (d.control.h - 12.5) * 0.5,
+                13.5,
+                12.5,
+            ),
+            ink,
+        );
+    }
+
+    #[allow(dead_code)]
+    fn a1_transport_triangle(&mut self, r: Rect, prev: bool, ink: u32) {
+        let cx = r.x + r.w * 0.5;
+        let cy = r.y + r.h * 0.5;
+        let total_w = 14.;
+        let h = 9.;
+        let gap = 1.6;
+        let tw = (total_w - gap) * 0.5;
+        for i in 0..2 {
+            let start = cx - total_w * 0.5 + i as f64 * (tw + gap);
+            let mut p = BezPath::new();
+            let top = -h * 0.5;
+            let bottom = h * 0.5;
+            let shoulder = 0.8;
+            p.move_to((0., top + shoulder));
+            p.curve_to((tw * 0.55, top + 0.1), (tw - 0.8, -0.8), (tw, 0.));
+            p.curve_to((tw - 0.8, 0.8), (tw * 0.55, bottom - 0.1), (0., bottom - shoulder));
+            p.close_path();
+            let transform = if prev {
+                Affine::translate((start + tw, cy)) * Affine::scale_non_uniform(-1., 1.)
+            } else {
+                Affine::translate((start, cy))
+            };
+            self.canvas.fill(Fill::NonZero, transform, color(ink), None, &p);
+        }
+    }
+
+    fn speaker_filled(&mut self, r: Rect, ink: u32, level: Option<u8>, muted: bool) {
+        let cx = r.x + r.w * 0.5;
+        let cy = r.y + r.h * 0.5;
+        let unit = r.w / 24.;
+        let mut body = BezPath::new();
+        body.move_to((cx - 9. * unit, cy - 3.5 * unit));
+        body.line_to((cx - 4. * unit, cy - 3.5 * unit));
+        body.line_to((cx + 2. * unit, cy - 8. * unit));
+        body.line_to((cx + 2. * unit, cy + 8. * unit));
+        body.line_to((cx - 4. * unit, cy + 3.5 * unit));
+        body.line_to((cx - 9. * unit, cy + 3.5 * unit));
+        body.close_path();
+        self.canvas.fill(Fill::NonZero, Affine::IDENTITY, color(ink), None, &body);
+        if muted || level == Some(0) {
+            let mut slash = BezPath::new();
+            slash.move_to((cx - 2. * unit, cy - 6. * unit));
+            slash.line_to((cx + 10. * unit, cy + 6. * unit));
+            self.canvas.stroke(&Stroke::new(1.35 * unit), Affine::IDENTITY, color(ink), None, &slash);
+            return;
+        }
+        // A filled body with one arc at low/normal level and a second arc once
+        // the real endpoint is loud enough; the glyph never invents a level.
+        let mut wave = BezPath::new();
+        wave.move_to((cx + 5. * unit, cy - 4. * unit));
+        wave.curve_to(
+            (cx + 10. * unit, cy - 1. * unit),
+            (cx + 10. * unit, cy + 1. * unit),
+            (cx + 5. * unit, cy + 4. * unit),
+        );
+        self.canvas.stroke(&Stroke::new(1.3 * unit), Affine::IDENTITY, color(ink), None, &wave);
+        if level.is_some_and(|v| v >= 45) {
+            let mut outer = BezPath::new();
+            outer.move_to((cx + 7. * unit, cy - 6.5 * unit));
+            outer.curve_to(
+                (cx + 14. * unit, cy - 2. * unit),
+                (cx + 14. * unit, cy + 2. * unit),
+                (cx + 7. * unit, cy + 6.5 * unit),
+            );
+            self.canvas.stroke(&Stroke::new(1.15 * unit), Affine::IDENTITY, color(ink), None, &outer);
+        }
+    }
+
+    fn a1_music_note(&mut self, r: Rect, ink: u32) {
+        // 精致斜梁双连八分音符：自然椭圆符头 + 圆角细音柱 + 倾斜横梁，小尺寸下依旧通透锐利。
+        let u = r.w.min(r.h) / 14.;
+        let ox = r.x + (r.w - 14. * u) * 0.5;
+        let oy = r.y + (r.h - 14. * u) * 0.5;
+        let head = |cx: f64, cy: f64| {
+            let rx = 2.15 * u;
+            let ry = 1.65 * u;
+            Affine::translate((ox + cx * u, oy + cy * u))
+                * Affine::rotate(-0.32)
+                * Affine::scale_non_uniform(rx, ry)
+        };
+        let unit_circle = Circle::new((0., 0.), 1.0);
+        self.canvas.fill(Fill::NonZero, head(3.5, 11.1), color(ink), None, &unit_circle);
+        self.canvas.fill(Fill::NonZero, head(10.6, 9.7), color(ink), None, &unit_circle);
+
+        let mut stems = BezPath::new();
+        stems.move_to((ox + 5.0 * u, oy + 10.6 * u));
+        stems.line_to((ox + 5.0 * u, oy + 3.4 * u));
+        stems.line_to((ox + 12.1 * u, oy + 2.0 * u));
+        stems.line_to((ox + 12.1 * u, oy + 9.2 * u));
+        self.canvas.stroke(
+            &Stroke::new((1.3 * u).max(1.0)).with_caps(Cap::Round).with_join(Join::Round),
+            Affine::IDENTITY,
+            color(ink),
+            None,
+            &stems,
+        );
+        let mut beam = BezPath::new();
+        beam.move_to((ox + 4.4 * u, oy + 3.2 * u));
+        beam.line_to((ox + 12.7 * u, oy + 1.6 * u));
+        beam.line_to((ox + 12.7 * u, oy + 3.7 * u));
+        beam.line_to((ox + 4.4 * u, oy + 5.3 * u));
+        beam.close_path();
+        self.canvas.fill(Fill::NonZero, Affine::IDENTITY, color(ink), None, &beam);
+    }
+
+    fn dock_timer_icon(&mut self, r: Rect, ink: u32) {
+        // 精致秒表图标：顶冠小圆钮 + 清晰描边圆表盘 + 居中圆帽时针。
+        let cx = r.x + r.w * 0.5;
+        let dial_r = (r.w.min(r.h - 2.6) * 0.5).max(4.0);
+        let cy = r.y + r.h - dial_r - 0.6;
+        let cap_w = (dial_r * 0.86).max(4.0);
+        self.fill(Rect::new(cx - cap_w * 0.5, r.y + 0.2, cap_w, 1.5), 0.75, ink);
+        self.canvas.stroke(
+            &Stroke::new(1.45),
+            Affine::IDENTITY,
+            color(ink),
+            None,
+            &Circle::new((cx, cy), dial_r - 0.7),
+        );
+        let mut hands = BezPath::new();
+        hands.move_to((cx, cy - dial_r * 0.56));
+        hands.line_to((cx, cy));
+        hands.line_to((cx + dial_r * 0.44, cy + dial_r * 0.28));
+        self.canvas.stroke(
+            &Stroke::new(1.4).with_caps(Cap::Round).with_join(Join::Round),
+            Affine::IDENTITY,
+            color(ink),
+            None,
+            &hands,
+        );
+    }
+
+    fn dock_check_tile(&mut self, r: Rect, ink: u32) {
+        let side = r.w.min(r.h);
+        let tile = Rect::new(r.x + (r.w - side) * 0.5, r.y + (r.h - side) * 0.5, side, side);
+        self.canvas.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            color(ink),
+            None,
+            &RoundedRect::from_rect(vr(tile), 3.4),
+        );
+        let mut check = BezPath::new();
+        check.move_to((tile.x + tile.w * 0.26, tile.y + tile.h * 0.52));
+        check.line_to((tile.x + tile.w * 0.43, tile.y + tile.h * 0.69));
+        check.line_to((tile.x + tile.w * 0.75, tile.y + tile.h * 0.33));
+        self.canvas.stroke(
+            &Stroke::new(1.85).with_caps(Cap::Round).with_join(Join::Round),
+            Affine::IDENTITY,
+            color(0xFF141517),
+            None,
+            &check,
+        );
+    }
+
+    fn dock_toggle_icon(&mut self, r: Rect, ink: u32) {
+        // 极简双开关图标：上开（实心轨道 + 右侧镂空拨钮），下关（细描边空心轨道 + 左侧拨钮），严格居中对齐。
+        let h = 5.2;
+        let gap = 2.4;
+        let total_h = h * 2. + gap;
+        let oy = r.y + (r.h - total_h) * 0.5;
+        let top = Rect::new(r.x, oy, r.w, h);
+        let bottom = Rect::new(r.x, oy + h + gap, r.w, h);
+        self.fill(top, h * 0.5, ink);
+        let knob = h - 2.2;
+        self.fill(
+            Rect::new(top.x + top.w - knob - 1.1, top.y + 1.1, knob, knob),
+            knob * 0.5,
+            0xFF141517,
+        );
+        self.outline(bottom, h * 0.5, ink, 1.25);
+        self.fill(
+            Rect::new(bottom.x + 1.4, bottom.y + (h - knob) * 0.5, knob, knob),
+            knob * 0.5,
+            ink,
+        );
+    }
+
+    fn headphones(&mut self, r: Rect, ink: u32) {
+        // 居中对称现代头戴耳机图标：圆弧头梁 + 双侧圆润胶囊耳罩。
+        let side = r.w.min(r.h);
+        let ox = r.x + (r.w - side) * 0.5;
+        let oy = r.y + (r.h - side) * 0.5;
+        let cx = ox + side * 0.5;
+        let cy = oy + side * 0.56;
+        let radius = side * 0.39;
+        let mut band = BezPath::new();
+        for step in 0..=18 {
+            let a = std::f64::consts::PI * (1.0 - step as f64 / 18.0);
+            let px = cx + a.cos() * radius;
+            let py = cy - a.sin() * radius;
+            if step == 0 {
+                band.move_to((px, py + side * 0.08));
+                band.line_to((px, py));
+            } else {
+                band.line_to((px, py));
+            }
+        }
+        band.line_to((cx + radius, cy + side * 0.08));
+        self.canvas.stroke(
+            &Stroke::new((side * 0.135).max(1.3)).with_caps(Cap::Round).with_join(Join::Round),
+            Affine::IDENTITY,
+            color(ink),
+            None,
+            &band,
+        );
+        let cup_w = (side * 0.23).max(2.3);
+        let cup_h = (side * 0.38).max(4.0);
+        let cup_y = cy - side * 0.03;
+        self.fill(Rect::new(cx - radius - cup_w * 0.32, cup_y, cup_w, cup_h), cup_w * 0.5, ink);
+        self.fill(Rect::new(cx + radius - cup_w * 0.68, cup_y, cup_w, cup_h), cup_w * 0.5, ink);
+    }
+
+    fn heart_filled(&mut self, r: Rect, ink: u32) {
+        let cx = r.x + r.w * 0.5;
+        let cy = r.y + r.h * 0.5;
+        let mut p = BezPath::new();
+        p.move_to((cx, cy + 7.5));
+        p.curve_to((cx - 10., cy - 1.), (cx - 7., cy - 8.), (cx, cy - 3.));
+        p.curve_to((cx + 7., cy - 8.), (cx + 10., cy - 1.), (cx, cy + 7.5));
+        p.close_path();
+        self.canvas.fill(Fill::NonZero, Affine::IDENTITY, color(ink), None, &p);
+    }
+
+    /// 歌词翻译气泡图标：一体化平滑闭合对话气泡 + 居中圆端双横线，消除折角毛刺并居中对齐。
+    fn lyric_bubble_icon(&mut self, r: Rect, ink: u32) {
+        let side = r.w.min(r.h);
+        let x0 = r.x + (r.w - side) * 0.5 + 1.8;
+        let x1 = r.x + (r.w + side) * 0.5 - 1.8;
+        let y0 = r.y + (r.h - side) * 0.5 + 2.3;
+        let y1 = r.y + (r.h + side) * 0.5 - 3.6;
+        let cr = 3.6;
+        let mut p = BezPath::new();
+        p.move_to((x0 + cr, y0));
+        p.line_to((x1 - cr, y0));
+        p.quad_to((x1, y0), (x1, y0 + cr));
+        p.line_to((x1, y1 - cr));
+        p.quad_to((x1, y1), (x1 - cr, y1));
+        p.line_to((x0 + 6.4, y1));
+        p.line_to((x0 + 2.8, y1 + 2.6));
+        p.line_to((x0 + 3.2, y1));
+        p.quad_to((x0, y1), (x0, y1 - cr));
+        p.line_to((x0, y0 + cr));
+        p.quad_to((x0, y0), (x0 + cr, y0));
+        p.close_path();
+        self.canvas.stroke(
+            &Stroke::new(1.45).with_caps(Cap::Round).with_join(Join::Round),
+            Affine::IDENTITY,
+            color(ink),
+            None,
+            &p,
+        );
+        let bw = x1 - x0;
+        let bh = y1 - y0;
+        for (dy, frac) in [(0.36, 0.56), (0.65, 0.38)] {
+            let ly = y0 + bh * dy;
+            let mut dash = BezPath::new();
+            dash.move_to((x0 + 3.1, ly));
+            dash.line_to((x0 + 3.1 + bw * frac, ly));
+            self.canvas.stroke(
+                &Stroke::new(1.35).with_caps(Cap::Round),
+                Affine::IDENTITY,
+                color(ink),
+                None,
+                &dash,
+            );
+        }
+    }
+
     fn tool_button(&mut self, id: i32, r: Rect, label: &str, s: &Scene<'_>) {
         self.m3_button(id, r, label, s, id == 30)
     }
@@ -2805,6 +3705,20 @@ impl Renderer {
             self.text_at("请按控制中心提示操作", Rect::new(20., 68., w - 40., 24.), 13., 400, 0xff000000 | c.on_surface_variant, 0.);
             if s.practice_move { self.m3_button(2, crate::gesture_practice::move_button(s.layout.card.h), "拖动移动", s, true); }
             return;
+        }
+        // Keep the taskbar tool-card painter on the same legacy geometry as App hit testing.
+        let a1_panel = !s.layout.is_taskbar()
+            && s.material == Material::Acrylic
+            && !s.dynamic_high_contrast;
+        if a1_panel {
+            match p.kind {
+                1 => { self.a1_timer_expanded(s, p); return; }
+                2 => { self.a1_todo_expanded(s, p); return; }
+                3 => { self.a1_update_expanded(s, p); return; }
+                4 => { self.a1_plugin_expanded(s, p); return; }
+                crate::resident::KIND => { self.a1_resident_expanded(s); return; }
+                _ => {}
+            }
         }
         if p.kind == crate::resident::KIND {
             self.resident_expanded(s);
@@ -2965,146 +3879,360 @@ impl Renderer {
         self.line((x,y),(x,y+r.h*0.62),ink,1.5);
         self.outline(Rect::new(r.x+r.w*0.35,r.y+r.h*0.3,r.w*0.52,r.h*0.58),1.5,ink,1.5);
     }
-    fn verification_content(&mut self,a:&crate::capsule_alert::Alert,g:crate::verification_code::Layout){
-        let Some(code)=a.code.as_deref()else{return};
-        let copied=a.detail=="已复制验证码";let failed=!copied&&a.detail!="点击复制验证码";
-        let ink=0xfff5f5f7;let blue=0xff75b4ff;
-        let label=if copied{"已复制"}else if failed{"重试复制"}else{"点击复制"};
-        let source=if failed{a.detail.as_str()}else if a.title.trim().is_empty(){"验证码"}else{a.title.as_str()};
-        let source=self.elided_line(source,g.source.w,12.,500);
-        self.fill(g.icon,10.,0xff172536);
-        if copied{self.icon(Icon::Check,Rect::new(g.icon.x+6.,g.icon.y+6.,18.,18.),blue)}else{self.copy_glyph(Rect::new(g.icon.x+6.,g.icon.y+6.,18.,18.),blue)}
-        self.text_line(&source,g.source,12.,500,0xffaeb4c0);
-        // Fit the complete code to its own lane; never ellipsize or clip a digit.
-        let measured=self.text.measure_weighted(code,28.,600).max(1.);
-        let size=28.*(g.digits.w/measured).min(1.);
-        self.text_line(code,g.digits,size,600,ink);
-        self.fill(g.action,14.,if copied{0xff19354d}else{0xff24272d});
-        if g.compact_action{
-            if copied{self.icon(Icon::Check,Rect::new(g.action.x+6.,g.action.y+6.,16.,16.),blue)}else{self.copy_glyph(Rect::new(g.action.x+6.,g.action.y+6.,16.,16.),blue)}
-        }else{self.text_at(label,g.action,11.,500,if copied{blue}else{ink},0.5);}
+    /// 绘制 A2 验证码未复制态的安全盾牌+居中对勾徽标。
+    fn shield_check_glyph(&mut self, r: Rect, ink: u32) {
+        let cx = r.x + r.w * 0.5;
+        let top = r.y + r.h * 0.14;
+        let w = r.w * 0.64;
+        let h = r.h * 0.72;
+        let mut shield = BezPath::new();
+        shield.move_to((cx, top));
+        shield.line_to((cx + w * 0.5, top + h * 0.18));
+        shield.line_to((cx + w * 0.5, top + h * 0.48));
+        shield.curve_to(
+            (cx + w * 0.48, top + h * 0.76),
+            (cx + w * 0.22, top + h * 0.92),
+            (cx, top + h),
+        );
+        shield.curve_to(
+            (cx - w * 0.22, top + h * 0.92),
+            (cx - w * 0.48, top + h * 0.76),
+            (cx - w * 0.5, top + h * 0.48),
+        );
+        shield.line_to((cx - w * 0.5, top + h * 0.18));
+        shield.close_path();
+        let stroke = Stroke::new(1.6).with_caps(Cap::Round).with_join(vello::kurbo::Join::Round);
+        self.canvas.stroke(&stroke, Affine::IDENTITY, color(ink), None, &shield);
+        let mut check = BezPath::new();
+        let cy = top + h * 0.50;
+        check.move_to((cx - w * 0.20, cy - h * 0.01));
+        check.line_to((cx - w * 0.04, cy + h * 0.13));
+        check.line_to((cx + w * 0.22, cy - h * 0.14));
+        self.canvas.stroke(&stroke, Affine::IDENTITY, color(ink), None, &check);
     }
-    fn quota_alert_content(&mut self, title: &str, state: crate::capsule_alert::QuotaAlert, r: Rect) {
-        let ink = 0xfff5f5f7;
-        let muted = 0xffbec6d5;
-        let low = 0xffffbd81;
-        let track = 0x30b6c5dc;
-        let x = r.x + 16.;
-        let y = r.y + 14.;
-        let title_width = (r.w - 58.).max(0.);
-        let title = self.elided_line(title, title_width, 14., 650);
-        self.quota_arc(x + 11., y + 11., 8.5, 2., Some(65.), low, track);
-        self.text_line(&title, Rect::new(x + 28., y, title_width, 22.), 14., 650, ink);
-        if r.h < 116. || r.w < 260. { return; }
-        let lane = (r.w - 40.) * 0.5;
-        for (i, label) in ["5 小时剩余", "本周剩余"].into_iter().enumerate() {
-            let cell = Rect::new(x + i as f64 * (lane + 8.), y + 32., lane, 62.);
-            self.fill(cell, 12., 0x16c4d1e8);
-            let value = state.remaining[i];
-            let tone = if state.low[i] { low } else if i == 0 { 0xff83c5ff } else { 0xffbfb5ff };
-            self.quota_arc(cell.x + 26., cell.y + 31., 13., 2.6, value, tone, track);
-            let tx = cell.x + 49.;
-            let tw = lane - 57.;
-            self.text_line(label, Rect::new(tx, cell.y + 10., tw, 17.), 10., 450, muted);
-            let value_text = Self::quota_label(value);
-            self.text_line(&value_text, Rect::new(tx, cell.y + 28., tw, 25.), 17., 650, if value.is_some() { tone } else { muted });
+    /// 按字符追加指定字距绘制单行文本（用于 A2 验证码 +4% 字距与 3+3 分组清晰间隙）。
+    fn draw_tracked_text(&mut self, text: &str, r: Rect, size: f32, weight: u16, argb: u32, tracking: f64) {
+        let mut x = r.x;
+        let mut buf = [0u8; 4];
+        for ch in text.chars() {
+            if ch == ' ' {
+                x += (size as f64 * 0.28).max(5.5);
+                continue;
+            }
+            let s = ch.encode_utf8(&mut buf);
+            let adv = self.text.measure_weighted(s, size, weight);
+            if x < r.x + r.w {
+                self.text_line(s, Rect::new(x, r.y, (r.x + r.w - x).max(1.), r.h), size as f64, weight as i32, argb);
+            }
+            x += adv + tracking;
         }
     }
-    fn capsule_alert_content(&mut self,a:&crate::capsule_alert::Alert,r:Rect){
+
+    /// 统一绘制 A2 弹窗左缘 `40×40 r=12` 语义色 20% 透明底容器（§5.1 无描边无光晕）。
+    fn paint_a2_icon_tile(&mut self, r: Rect, sem_color: u32, icon_y: f64) -> Rect {
+        let tk = dotisle_render::tokens::ThemeTokens::DARK;
+        let tile = Rect::new(
+            r.x + dotisle_render::tokens::A2_PAD,
+            icon_y,
+            dotisle_render::tokens::A2_ICON_SIZE,
+            dotisle_render::tokens::A2_ICON_SIZE,
+        );
+        self.fill(tile, dotisle_render::tokens::A2_ICON_RADIUS, tk.sem_icon_bg(sem_color));
+        tile
+    }
+
+    fn verification_content(&mut self, a: &crate::capsule_alert::Alert, g: crate::verification_code::Layout) {
+        let Some(code) = a.code.as_deref() else { return };
+        let tk = dotisle_render::tokens::ThemeTokens::DARK;
+        let copied = a.detail == "验证码已写入剪贴板";
+        let failed = !copied && a.detail != "点击复制验证码";
+        let label = if copied { "已复制" } else if failed { "重试" } else { "复制" };
+        let source = if copied {
+            "验证码已写入剪贴板"
+        } else if failed {
+            a.detail.as_str()
+        } else if a.title.trim().is_empty() {
+            "验证码"
+        } else {
+            a.title.as_str()
+        };
+        let source = self.elided_line(source, g.source.w, 12.0, 400);
+        // §5.1：40×40 r=12 accent 20% 底，无描边无光晕；20px 盾牌对勾 icon。
+        self.fill(g.icon, dotisle_render::tokens::A2_ICON_RADIUS, tk.sem_icon_bg(tk.accent));
+        let glyph = Rect::new(g.icon.x + (g.icon.w - 20.) / 2., g.icon.y + (g.icon.h - 20.) / 2., 20., 20.);
+        if copied {
+            self.icon(Icon::Check, glyph, tk.accent);
+        } else {
+            self.shield_check_glyph(glyph, tk.accent);
+        }
+        self.text_line(&source, g.source, 12.0, 400, 0x99ffffff);
+        let shown = if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) {
+            format!("{} {}", &code[..3], &code[3..])
+        } else {
+            code.to_owned()
+        };
+        let base_size = 24.0_f32;
+        let est_tracking = base_size as f64 * 0.04;
+        let char_count = shown.chars().count().saturating_sub(1) as f64;
+        let raw_w = self.text.measure_weighted(&shown, base_size, 600) + est_tracking * char_count;
+        let scale = (g.digits.w / raw_w.max(1.)).min(1.);
+        let size = (base_size as f64 * scale) as f32;
+        self.draw_tracked_text(&shown, g.digits, size, 600, tk.text_primary, size as f64 * 0.04);
+
+        // §5.1.4 次按钮 "复制" h=32 r=16 rgba(255,255,255,0.12) 底白字；点击后 1.5s 显示 "已复制" 加对勾
+        if copied {
+            self.fill(g.action, g.action.h / 2., tk.sem_icon_bg(tk.accent));
+        } else {
+            self.fill(g.action, g.action.h / 2., 0x1fffffff);
+        }
+        if g.compact_action {
+            let glyph = Rect::new(g.action.x + (g.action.w - 16.) / 2., g.action.y + (g.action.h - 16.) / 2., 16., 16.);
+            if copied { self.icon(Icon::Check, glyph, tk.accent); } else { self.copy_glyph(glyph, tk.text_primary); }
+        } else if copied {
+            self.icon(Icon::Check, Rect::new(g.action.x + 10., g.action.y + 9., 14., 14.), tk.accent);
+            self.text_at(label, Rect::new(g.action.x + 24., g.action.y, g.action.w - 30., g.action.h), 13.0, 500, tk.accent, 0.5);
+        } else {
+            self.text_at(label, g.action, 13.0, 500, tk.text_primary, 0.5);
+        }
+    }
+    fn quota_alert_content(&mut self, title: &str, state: crate::capsule_alert::QuotaAlert, r: Rect) {
+        let tk = dotisle_render::tokens::ThemeTokens::DARK;
+        let pad = dotisle_render::tokens::A2_PAD;
+        let title_x = r.x + dotisle_render::tokens::A2_TITLE_OFFSET_X;
+        let title_w = (r.x + r.w - pad - title_x).max(0.);
+        let tile = self.paint_a2_icon_tile(r, tk.sem_warning, r.y + pad);
+        self.quota_arc(tile.x + 20., tile.y + 20., 8.5, 2.0, Some(65.), tk.sem_warning, 0x30b6c5dc);
+        let title = self.elided_line(title, title_w, 15.0, 600);
+        self.text_line(&title, Rect::new(title_x, r.y + 24., title_w, 22.), 15.0, 600, tk.text_primary);
+        if r.h < 110. || r.w < 260. { return; }
+        let items: Vec<(usize, &str, f64)> = ["5 小时剩余", "本周剩余"]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, label)| state.remaining[i].map(|v| (i, label, v)))
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let gap = 8.;
+        let lane = if items.len() == 1 {
+            title_w
+        } else {
+            (title_w - gap * (items.len() as f64 - 1.)) / items.len() as f64
+        };
+        let card_y = r.y + r.h - pad - 56.;
+        for (pos, (i, label, val)) in items.into_iter().enumerate() {
+            let cell = Rect::new(title_x + pos as f64 * (lane + gap), card_y, lane, 56.);
+            self.fill(cell, 12., 0x0fffffff);
+            let tone = if state.low[i] { tk.sem_warning } else { tk.accent };
+            let tx = cell.x + 14.;
+            let tw = (cell.w - 28.).max(20.);
+            self.text_line(label, Rect::new(tx, cell.y + 7., tw, 17.), 12.0, 400, 0x99ffffff);
+            let value_text = Self::quota_label(Some(val));
+            self.text_line(&value_text, Rect::new(tx, cell.y + 25., tw, 24.), 20.0, 600, tone);
+            self.quota_arc(cell.x + cell.w - 24., cell.y + 28., 11., 2.4, Some(val), tone, 0x26ffffff);
+        }
+    }
+    fn capsule_alert_content(&mut self, a: &crate::capsule_alert::Alert, r: Rect) {
+        let tk = dotisle_render::tokens::ThemeTokens::DARK;
+        let pad = dotisle_render::tokens::A2_PAD;
+        let text_x = r.x + dotisle_render::tokens::A2_TITLE_OFFSET_X;
+        let right_edge = r.x + r.w - pad;
+        let w = (right_edge - text_x).max(0.);
+
         if let Some(balance) = a.balance {
-            let amber = 0xffffbd81;
-            let x = r.x + 18.;
-            let w = (r.w - 64.).max(0.);
-            self.quota_arc(x + 10., r.y + 25., 8., 2., Some(65.), amber, 0x30b6c5dc);
-            let title = self.elided_line(&a.title, w, 15., 650);
-            self.text_line(&title, Rect::new(x + 27.,r.y + 14.,w,22.),15.,650,0xfff5f5f7);
-            if r.h < 103. || r.w < 298. { return; }
-            let amount = balance.amount_label();
-            let label = if balance.key { "密钥可用余额" } else { "账户可用余额" };
-            self.text_line(label,Rect::new(x,r.y+48.,144.,17.),11.,500,0xffbec6d5);
-            let amount = self.elided_line(&amount, (r.w-165.).max(0.), 23., 650);
-            self.text_line(&amount,Rect::new(x,r.y+69.,r.w-165.,27.),23.,650,amber);
-            let pill=Rect::new(r.x+r.w-132.,r.y+66.,114.,30.);
-            self.fill(pill,11.,0x24ffbd81);
-            let threshold = if balance.currency == crate::ai_quota::RelayUnit::Points { "低于 1 积分".to_owned() }
-                else { format!("低于 {}{}", balance.currency.symbol(), crate::ai_quota::RELAY_WARNING) };
-            self.text_at(&threshold,pill,11.,600,amber,0.5);
+            let tile = self.paint_a2_icon_tile(r, tk.sem_warning, r.y + pad);
+            self.quota_arc(tile.x + 20., tile.y + 20., 8.5, 2.0, Some(65.), tk.sem_warning, 0x30b6c5dc);
+            let title = self.elided_line(&a.title, w, 15.0, 600);
+            self.text_line(&title, Rect::new(text_x, r.y + 24., w, 22.), 15.0, 600, tk.text_primary);
+            if r.h < 108. || r.w < 298. { return; }
+            let amount = self.elided_line(&balance.amount_label(), (w - 148.).max(60.), 28.0, 600);
+            let ext_y = r.y + r.h - pad - 42.;
+            self.text_line(&amount, Rect::new(text_x, ext_y, (w - 148.).max(60.), 36.), 28.0, 600, tk.sem_warning);
+            let threshold = if balance.currency == crate::ai_quota::RelayUnit::Points {
+                "低于提醒阈值 1 积分".to_owned()
+            } else {
+                format!("低于提醒阈值 {}{}", balance.currency.symbol(), crate::ai_quota::RELAY_WARNING)
+            };
+            self.text_at(&threshold, Rect::new(right_edge - 144., ext_y + 14., 144., 20.), 12.0, 400, 0x99ffffff, 1.);
             return;
         }
         if let Some(quota) = a.quota {
             self.quota_alert_content(&a.title, quota, r);
             return;
         }
-        let ink=0xfff5f5f7;let muted=0xffaeb4c0;let blue=0xff75b4ff;
+        let ink = tk.text_primary;
+        let muted = 0x99ffffff_u32;
         let wellness = matches!(a.icon.as_str(), "WaterReminder" | "StandReminder");
-        let glyph=Rect::new(r.x+17.,if wellness {r.y+16.} else {r.y+(r.h-26.)/2.},26.,26.);
-        if let Some(image)=a.image.clone(){self.image(&image,glyph,8.,1.);self.outline(glyph,8.,0x2AFFFFFF,0.75);}else{match a.icon.as_str(){
-            kind if kind.starts_with("Message:")=>{
-                // App identity only: no sender, preview, unread count or chat text.
-                let label=match kind.trim_start_matches("Message:"){"WeChat"=>"微","Feishu"=>"飞","DingTalk"=>"钉","WXWork"=>"企",_=>"信"};
-                self.fill(glyph,8.,0xff2688ed);
-                self.outline(glyph,8.,0x2AFFFFFF,0.75);
-                self.text_at(label,Rect::new(glyph.x,glyph.y+1.,glyph.w,glyph.h),14.,600,ink,0.5);
-            },
-            "Sun"=>self.icon(Icon::Sun,glyph,blue),
-            "Rain"|"Snow"=>{
-                self.fill(Rect::new(glyph.x,glyph.y+6.,25.,11.),5.5,blue);
-                self.fill(Rect::new(glyph.x+5.,glyph.y,15.,18.),7.5,blue);
-                for i in 0..3{let x=glyph.x+5.+i as f64*7.;
-                    if a.icon=="Snow"{self.line((x-2.,glyph.y+23.),(x+2.,glyph.y+23.),ink,1.4);self.line((x,glyph.y+21.),(x,glyph.y+25.),ink,1.4);}
-                    else{self.line((x,glyph.y+20.),(x-2.,glyph.y+25.),blue,1.8);}
+        let device = matches!(a.icon.as_str(), "Headphones" | "Speaker" | "Mouse" | "Keyboard" | "Gamepad" | "Usb");
+        let weather = matches!(a.icon.as_str(), "Rain" | "Snow" | "Sun");
+        let icon_y = r.y + (r.h - dotisle_render::tokens::A2_ICON_SIZE) / 2.;
+        let glyph = if a.hydration.is_some() {
+            let tile = hydration_icon_tile(r);
+            // 喝水卡片外围带 44px 圆环，内部图标容器采用同心圆微透明底（r=19），防止方角超出圆弧
+            self.canvas.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                color(tk.sem_icon_bg(tk.sem_water)),
+                None,
+                &vello::kurbo::Circle::new((tile.x + tile.w / 2., tile.y + tile.h / 2.), 19.0),
+            );
+            tile
+        } else {
+            let sem_bg = match a.icon.as_str() {
+                "WaterReminder" => tk.sem_water,
+                "StandReminder" => tk.sem_health,
+                _ if device && a.low => tk.sem_critical,
+                _ if device => tk.sem_health,
+                _ => tk.accent,
+            };
+            self.paint_a2_icon_tile(r, sem_bg, icon_y)
+        };
+        let art = Rect::new(glyph.x + 10., glyph.y + 10., 20., 20.);
+        if let Some(image) = a.image.clone() {
+            self.image(&image, glyph, 10., 1.);
+        } else {
+            match a.icon.as_str() {
+                kind if kind.starts_with("Message:") => {
+                    let app = kind.trim_start_matches("Message:");
+                    let (label, bg) = match app {
+                        "WeChat" => ("微", 0xff07c160),
+                        "Feishu" => ("飞", 0xff3370ff),
+                        "DingTalk" => ("钉", 0xff007fff),
+                        "WXWork" => ("企", 0xff2e7cf6),
+                        _ => ("信", 0xff2688ed),
+                    };
+                    self.fill(glyph, dotisle_render::tokens::A2_ICON_RADIUS, bg);
+                    self.text_at(label, Rect::new(glyph.x, glyph.y + 1., glyph.w, glyph.h), 18., 600, ink, 0.5);
                 }
-            },
-            "Code"=>self.copy_glyph(glyph,blue),
-
-            "WaterReminder"=>{
-                let x=glyph.x;let y=glyph.y;
-                for (a,b) in [( (12.,2.),(5.,12.)),((5.,12.),(4.,17.)),((4.,17.),(7.,21.)),
-                    ((7.,21.),(12.,23.)),((12.,23.),(17.,21.)),((17.,21.),(20.,17.)),
-                    ((20.,17.),(19.,12.)),((19.,12.),(12.,2.))]{
-                    self.line((x+a.0,y+a.1),(x+b.0,y+b.1),blue,1.7);
+                "Sun" => self.icon(Icon::Sun, art, tk.sem_warning),
+                "Rain" | "Snow" => {
+                    self.fill(Rect::new(art.x, art.y + 5., 20., 8.5), 4., tk.sem_water);
+                    self.fill(Rect::new(art.x + 4., art.y, 12., 14.), 6., tk.sem_water);
                 }
-            },
-            "StandReminder"=>{
-                let x=glyph.x;let y=glyph.y;
-                self.fill(Rect::new(x+10.,y+1.,5.,5.),2.5,blue);
-                for (a,b) in [((12.5,9.),(12.5,16.)),((12.5,9.),(5.,12.)),((12.5,9.),(20.,12.)),
-                    ((12.5,16.),(7.,23.)),((12.5,16.),(18.,23.))]{
-                    self.line((x+a.0,y+a.1),(x+b.0,y+b.1),blue,1.7);
+                "Code" => self.shield_check_glyph(art, tk.accent),
+                "WaterReminder" => {
+                    let cx = art.x + 10.;
+                    let top = art.y + 2.;
+                    let mut drop = BezPath::new();
+                    drop.move_to((cx, top));
+                    drop.curve_to((cx + 3.8, top + 4.5), (cx + 5.6, top + 7.5), (cx + 5.6, top + 10.4));
+                    drop.curve_to((cx + 5.6, top + 13.8), (cx + 3.2, top + 16.), (cx, top + 16.));
+                    drop.curve_to((cx - 3.2, top + 16.), (cx - 5.6, top + 13.8), (cx - 5.6, top + 10.4));
+                    drop.curve_to((cx - 5.6, top + 7.5), (cx - 3.8, top + 4.5), (cx, top));
+                    drop.close_path();
+                    self.canvas.fill(Fill::NonZero, Affine::IDENTITY, color(tk.sem_water), None, &drop);
                 }
-            },
-            kind=>self.device_glyph(glyph,kind,blue),
-        }}
-        let x=r.x+56.;let w=(r.w-76.).max(0.);
+                "StandReminder" => {
+                    let x = art.x;
+                    let y = art.y;
+                    self.fill(Rect::new(x + 8., y + 1., 4., 4.), 2., tk.sem_health);
+                    for (p0, p1) in [
+                        ((10., 7.), (10., 13.)),
+                        ((10., 7.), (4., 9.5)),
+                        ((10., 7.), (16., 9.5)),
+                        ((10., 13.), (5.5, 19.)),
+                        ((10., 13.), (14.5, 19.)),
+                    ] {
+                        self.line((x + p0.0, y + p0.1), (x + p1.0, y + p1.1), tk.sem_health, 1.6);
+                    }
+                }
+                kind => {
+                    let tint = if device && a.low {
+                        tk.sem_critical
+                    } else if device {
+                        tk.sem_health
+                    } else {
+                        ink
+                    };
+                    self.device_glyph(art, kind, tint);
+                }
+            }
+        }
         if wellness {
-            let accent = if a.icon == "WaterReminder" { 0xff85c7ff } else { 0xffffc27b };
-            self.text_line(&a.title,Rect::new(x,r.y+14.,w,25.),17.,650,ink);
             if let Some(water) = a.hydration {
-                let amount = format!("今日已喝 {} / {} mL", water.drank_ml, water.goal_ml);
-                self.text_line(&amount, Rect::new(x, r.y+44., w, 20.), 13., 500, muted);
-                let Some(crate::capsule_alert::WaterLayout {track,later,record}) =
+                // §5.1.4 喝水：图标外围 44 直径线宽 3 圆环 + 主标题 + 今日 M / G mL + 右侧单主按钮 +250 mL
+                let cx = glyph.x + glyph.w / 2.;
+                let cy = glyph.y + glyph.h / 2.;
+                let frac = (water.drank_ml as f64 / water.goal_ml.max(1) as f64).clamp(0., 1.) * 100.;
+                self.quota_arc(cx, cy, 20.5, 3.0, Some(frac), tk.sem_water, tk.sem_icon_bg(tk.sem_water));
+                let Some(crate::capsule_alert::WaterLayout { record, .. }) =
                     crate::capsule_alert::WaterLayout::in_card(r) else { return; };
-                self.fill(track, 2.5, 0x36ffffff);
-                let fraction = (water.drank_ml as f64 / water.goal_ml as f64).min(1.);
-                self.fill(Rect::new(track.x, track.y, track.w*fraction, track.h), 2.5, accent);
-                self.fill(later, 11., 0x22ffffff);
-                self.fill(record, 11., accent);
-                self.text_at("稍后", later, 12., 550, ink, 0.5);
-                self.text_at(&format!("已喝 {} mL",water.serving_ml), record, 12., 650, 0xff112033, 0.5);
+                let title_w = (record.x - text_x - 12.).max(40.);
+                let title_y = r.y + (r.h - 42.) / 2.;
+                let title = self.elided_line(&a.title, title_w, 15.0, 600);
+                self.text_line(&title, Rect::new(text_x, title_y, title_w, 22.), 15.0, 600, ink);
+                let amount = format!("今日 {} / {} mL", water.drank_ml, water.goal_ml);
+                self.text_line(&amount, Rect::new(text_x, title_y + 22., title_w, 20.), 13.0, 400, muted);
+                self.fill(record, record.h / 2., tk.sem_water);
+                self.text_at(&format!("+{} mL", water.serving_ml), record, 13.0, 600, 0xff0e0f11, 0.5);
                 return;
             }
-            self.text_line(&a.detail,Rect::new(x,r.y+43.,w,20.),12.,450,muted);
-            let button = Rect::new(r.x + r.w - 102., r.y + 69., 84., 25.);
-            self.fill(button, 12.5, 0x26ffffff);
-            self.text_at("知道了",button,11.,550,accent,0.5);
+            // §5.1.4 久坐：标准 80，语义色 sem.health，次按钮 "好"
+            let Some(button) = crate::capsule_alert::WellnessLayout::in_card(r).map(|g| g.dismiss) else { return; };
+            let title_w = (button.x - text_x - 12.).max(40.);
+            let title = self.elided_line(&a.title, title_w, 15.0, 600);
+            let title_y = r.y + (r.h - 42.) / 2.;
+            self.text_line(&title, Rect::new(text_x, title_y, title_w, 22.), 15.0, 600, ink);
+            self.text_line(&a.detail, Rect::new(text_x, title_y + 22., title_w, 20.), 13.0, 400, muted);
+            self.fill(button, button.h / 2., 0x1fffffff);
+            self.text_at("好", button, 13.0, 500, ink, 0.5);
             return;
         }
-        if a.detail.is_empty(){
-            self.text_line(&a.title,Rect::new(x,r.y+(r.h-20.)/2.,if a.trailing.is_empty(){w}else{w-65.},22.),13.,500,ink);
-            if !a.trailing.is_empty(){self.text_at(&a.trailing,Rect::new(r.x+r.w-74.,r.y+(r.h-22.)/2.,54.,24.),15.,600,ink,1.);}
-        }else{
-            self.text_line(&a.title,Rect::new(x,r.y+13.,w,24.),17.,600,ink);
-            for(i,line)in a.detail.lines().take(2).enumerate(){self.text_line(line,Rect::new(x,r.y+43.+i as f64*23.,w,20.),11.5,400,muted);}
+        if a.detail.is_empty() {
+            if device && !a.trailing.is_empty() && !a.low {
+                // §5.1.4 外设紧凑 64：标题 "AirPods Pro" + 行内 "已连接"(13, 60% 白)；右 92% 13/600 + 24 圆环
+                let d = 24.;
+                let rt = Rect::new(right_edge - d, r.y + (r.h - d) / 2., d, d);
+                let pct = a.trailing.trim_end_matches('%').parse::<f64>().ok();
+                self.quota_arc(rt.x + d / 2., rt.y + d / 2., d / 2. - 1.2, 2.4, pct, tk.sem_health, tk.sem_icon_bg(tk.sem_health));
+                let pct_rect = Rect::new(rt.x - 56., r.y + (r.h - 20.) / 2., 48., 20.);
+                self.text_at(&a.trailing, pct_rect, 13.0, 600, tk.sem_health, 1.);
+
+                let (main_name, suffix) = if let Some(s) = a.title.strip_suffix(" 已连接") {
+                    (s, "已连接")
+                } else if let Some(s) = a.title.strip_suffix(" 已断开") {
+                    (s, "已断开")
+                } else {
+                    (a.title.as_str(), "")
+                };
+                let max_name_w = (pct_rect.x - text_x - 8.).max(40.);
+                let shown_name = self.elided_line(main_name, max_name_w, 15.0, 600);
+                let name_w = self.text.measure_weighted(&shown_name, 15.0, 600).min(max_name_w);
+                self.text_line(&shown_name, Rect::new(text_x, r.y + (r.h - 22.) / 2., name_w, 22.), 15.0, 600, ink);
+                if !suffix.is_empty() && text_x + name_w + 8. < pct_rect.x - 16. {
+                    let sx = text_x + name_w + 8.;
+                    self.text_line(suffix, Rect::new(sx, r.y + (r.h - 20.) / 2. + 1., pct_rect.x - sx - 4., 20.), 13.0, 400, muted);
+                }
+            } else if a.low {
+                let title_w = (w - 92.).max(40.);
+                self.text_line(&a.title, Rect::new(text_x, r.y + (r.h - 22.) / 2., title_w, 22.), 15.0, 600, ink);
+                let pill = Rect::new(right_edge - 64., r.y + (r.h - 32.) / 2., 64., 32.);
+                self.fill(pill, 16., tk.sem_icon_bg(tk.sem_critical));
+                self.text_at(&a.trailing, pill, 13.0, 600, tk.sem_critical, 0.5);
+            } else {
+                let title_w = if a.trailing.is_empty() { w } else { (w - 64.).max(40.) };
+                self.text_line(&a.title, Rect::new(text_x, r.y + (r.h - 22.) / 2., title_w, 22.), 15.0, 600, ink);
+                if !a.trailing.is_empty() {
+                    self.text_at(&a.trailing, Rect::new(right_edge - 56., r.y + (r.h - 22.) / 2., 56., 22.), 14.0, 600, ink, 1.);
+                }
+            }
+        } else {
+            let trailing_pill = weather && !a.trailing.is_empty();
+            let title_w = if trailing_pill { (w - 84.).max(40.) } else { w };
+            let title = self.elided_line(&a.title, title_w, 15.0, 600);
+            self.text_line(&title, Rect::new(text_x, r.y + 15., title_w, 22.), 15.0, 600, ink);
+            for (i, line) in a.detail.lines().take(2).enumerate() {
+                let line = self.elided_line(line, title_w, 12.0, 400);
+                self.text_line(&line, Rect::new(text_x, r.y + 41. + i as f64 * 20., title_w, 18.), 12.0, 400, muted);
+            }
+            if trailing_pill {
+                let pill = Rect::new(right_edge - 72., r.y + (r.h - 32.) / 2., 72., 32.);
+                self.fill(pill, 16., tk.sem_icon_bg(tk.accent));
+                self.text_at(&a.trailing, pill, 13.0, 600, tk.accent, 0.5);
+            }
+            if a.icon.starts_with("Message:") {
+                self.fill(Rect::new(right_edge - 6., r.y + r.h / 2. - 3., 6., 6.), 3., tk.sem_health);
+            }
         }
     }
     fn notification_content(&mut self, n: &crate::notifications::Notice, r: Rect, dark: bool) {
@@ -3310,12 +4438,7 @@ impl Renderer {
             crate::frame_stat::tick();
         }
         self.gpu
-            .draw_with_liquid_glass(
-                &self.canvas,
-                self.dpi as f64 / 96.,
-                present,
-                &self.liquid_glass_shapes,
-            )
+            .draw(&self.canvas, self.dpi as f64 / 96., present)
             .map_err(err)
     }
     pub fn capture_layout_frame(&mut self, scene: &Scene<'_>) -> Result<Vec<u8>> {
@@ -3345,13 +4468,6 @@ impl Renderer {
         self.gpu.capture_frame(&canvas, 1.5, (f64::from(width)*1.5).ceil() as u32, 42).map_err(err)
     }
     fn paint_scene(&mut self, s: &Scene<'_>) {
-        self.liquid_glass_shapes.clear();
-        self.active_lg_refraction = (s.liquid_glass_refraction as f32 / 100.).clamp(0., 1.);
-        self.active_lg_dispersion = (s.liquid_glass_dispersion as f32 / 100.).clamp(0., 1.);
-        self.active_lg_blur = (s.liquid_glass_blur as f32 / 100.).clamp(0., 1.);
-        self.active_lg_tint = (s.liquid_glass_tint as f32 / 100.).clamp(0., 1.);
-        self.active_lg_opacity = (s.opacity * s.background_opacity).clamp(0., 1.);
-        self.active_lg_scale = self.dpi / 96.;
         if s.hidden_edge && !s.morph.active {
             self.canvas = VScene::new();
             let c = s.layout.capsule;
@@ -3370,10 +4486,6 @@ impl Renderer {
                     themed.text_color = 0xff000000 | resolved.roles.on_surface;
                 }
             }
-        }
-        if s.material == Material::LiquidGlass && self.is_liquid_glass_light() {
-            themed.text_color = self.light_glass_ink(themed.text_color);
-            themed.component_color = self.light_glass_ink(themed.component_color);
         }
         let s = &themed;
         if s.cover_age_ms >= 280. && self.cover_changed.elapsed() >= Duration::from_millis(280) {
@@ -3463,8 +4575,31 @@ impl Renderer {
             surface.material = s.popup_material;
             surface.compact = s.popup_material;
         }
-        let using_pure_lg = surface.paint(self.paint_palette).liquid_glass > 0.99;
-        if shadow_mul > 0.01 && !using_pure_lg {
+        // A2 material seam: independent popups use the dedicated Acrylic shell.
+        // LightField keeps its original popup shading, and high-contrast mode
+        // keeps the platform fallback rather than forcing the optical shell.
+        let use_a2_popup_shell = popup_shell_route(PopupRoute::Island, surface, is_popup);
+        let compact_material = if s.mini { s.mini_capsule } else { s.classic_capsule };
+        let a1_shell_active = a1_shell_route(
+            is_popup, is_taskbar_widget, s.dynamic_high_contrast, p, compact_material, s.material,
+        );
+        let state_accent = if a1_shell_active {
+            self.a1_state_accent(s)
+        } else {
+            0xfff2a85c
+        };
+        if shadow_mul > 0.01 && !use_a2_popup_shell {
+            // A1 keeps two shadow layers: a wide low ambient cast and the tight
+            // contact shadow. Both stay inside the 24 DIP host margin.
+            if a1_shell_active {
+                self.canvas.draw_blurred_rounded_rect(
+                    Affine::translate((0., 14.)),
+                    vr(shape),
+                    color(((0x76 as f64 * shadow_mul).round() as u32) << 24),
+                    radius,
+                    12.,
+                );
+            }
             // 将外投影晕散半径收束至 24dp 宿主安全边距以内，彻底消除左右与底部矩形裁切黑线并降低离屏开销
             self.canvas.draw_blurred_rounded_rect(
                 Affine::translate((0., 3.5)),
@@ -3497,6 +4632,10 @@ impl Renderer {
         }
         if is_taskbar_widget {
             self.taskbar_widget_surface(shape, radius, s);
+        } else if use_a2_popup_shell {
+            crate::popup_acrylic::paint_shell(&mut self.canvas, shape, radius);
+        } else if a1_shell_active {
+            self.a1_shell(shape, radius, curve.as_ref(), 1., state_accent);
         } else if morph_live && s.morph.strip_mix > 0.002 {
             // 灵动岛与蓝条之间的液态材质交叉融合：避免出现硬切闪烁，同时按当前 mini_mix 匹配外壳材质
             let island_alpha = (1. - s.morph.strip_mix).clamp(0., 1.) as f32;
@@ -3598,12 +4737,13 @@ impl Renderer {
         }
         self.paint_palette = saved_palette;
         self.canvas.pop_layer();
-        let alpha = if morph_live {
-            s.morph.card_alpha as f64 * music_alpha
+        let (expanded_weight, compact_weight) = if morph_live {
+            (s.morph.card_alpha as f64, 1.)
         } else {
-            crate::motion::content_weights(s.frame).0 * music_alpha
+            crate::motion::transition_content_weights(s.frame)
         };
-        if alpha > 0.001 {
+        let expanded_alpha = expanded_weight * music_alpha;
+        if expanded_alpha > 0.001 {
             let part = self.collect(|a| {
                 let w = s.layout.card.w;
                 if s.drag_active {
@@ -3643,9 +4783,9 @@ impl Renderer {
             let tx = base.x + (base.w - s.layout.card.w * scale) / 2.;
             let ty = base.y + (base.h - s.layout.card.h * scale) / 2.;
             if let Some(path) = &curve {
-                self.canvas.push_layer(Mix::Normal, alpha as f32, Affine::IDENTITY, path);
+                self.canvas.push_layer(Mix::Normal, expanded_alpha as f32, Affine::IDENTITY, path);
             } else {
-                self.clip(shape, radius, alpha as f32);
+                self.clip(shape, radius, expanded_alpha as f32);
             }
             if card_softness > 0. {
                 self.canvas.push_gaussian_layer(
@@ -3666,7 +4806,7 @@ impl Renderer {
         let alpha = if morph_live {
             music_alpha
         } else {
-            crate::motion::content_weights(s.frame).1 * music_alpha
+            compact_weight * music_alpha
         };
         if alpha > 0.001 {
             if morph_live {
@@ -3811,6 +4951,14 @@ impl Renderer {
             self.osd_content(n, shape, s.expressive_dark);
             self.canvas.pop_layer();
         }
+        if let Some(dock) = s.dock {
+            let dock_alpha = expanded_alpha * s.dock_opacity.clamp(0., 1.);
+            if dock_alpha > 0.001 {
+                self.clip(s.layout.host, 0., dock_alpha as f32);
+                self.music_dock(&dock, s);
+                self.canvas.pop_layer();
+            }
+        }
         self.canvas.pop_layer();
         self.lyric_halo.end_frame();
     }
@@ -3825,7 +4973,11 @@ impl Renderer {
         self.canvas = VScene::new();
         let r = Rect::new(16., 12. + offset, 240., 44.);
         self.clip(Rect::new(0., 0., 272., 80.), 0., opacity as f32);
-        self.material_surface(r, 22., surface);
+        if popup_shell_route(PopupRoute::BottomOsd, surface, true) {
+            crate::popup_acrylic::paint_shell(&mut self.canvas, r, 22.);
+        } else {
+            self.material_surface(r, 22., surface);
+        }
         self.osd_content(n, r, true);
         self.canvas.pop_layer();
         let result = self
@@ -3848,15 +5000,26 @@ impl Renderer {
         present: bool,
     ) -> Result<()> {
         self.canvas = VScene::new();
-        self.clip(Rect::new(0., 0., 488., 146.), 0., opacity as f32);
-        self.canvas.draw_blurred_rounded_rect(
-            Affine::translate((0., 5.)),
-            vr(rect),
-            color(0x38000000),
-            radius,
-            22. / 3.,
-        );
-        self.material_surface(rect, radius, surface);
+        // Host bounds are derived from the real card plus shadow/entry padding;
+        // clipping against the renderer surface (not a fixed 488 x 146 canvas)
+        // keeps tall hydration/quota cards and their shadow intact.
+        let scale = (self.dpi as f64 / 96.).max(0.01);
+        let host = Rect::new(0., 0., self.width as f64 / scale, self.height as f64 / scale);
+        self.clip(host, 0., opacity as f32);
+        let content = notice.is_some() || alert.is_some() || osd.is_some();
+        let use_a2_popup_shell = popup_shell_route(PopupRoute::TopPopup, surface, content);
+        if use_a2_popup_shell {
+            crate::popup_acrylic::paint_shell(&mut self.canvas, rect, radius);
+        } else {
+            self.canvas.draw_blurred_rounded_rect(
+                Affine::translate((0., 5.)),
+                vr(rect),
+                color(0x38000000),
+                radius,
+                22. / 3.,
+            );
+            self.material_surface(rect, radius, surface);
+        }
         if let Some(n) = notice {
             self.clip(rect, radius, 1.);
             self.notification_content(n, rect, true);
@@ -3864,7 +5027,7 @@ impl Renderer {
         } else if let Some(a) = alert {
             self.clip(rect, radius, 1.);
             if a.code.is_some() {
-                self.verification_content(a, crate::verification_code::layout(rect, 488.));
+                self.verification_content(a, crate::verification_code::layout(rect, host.w));
             } else {
                 self.capsule_alert_content(a, rect);
             }
@@ -3884,10 +5047,6 @@ impl Renderer {
         self.width = width;
         self.height = height;
         self.dpi = dpi;
-        self.active_lg_scale = dpi / 96.;
-    }
-    pub(crate) fn preview_glass_rect(&self) -> Option<[f32; 4]> {
-        self.liquid_glass_shapes.first().map(|s| s.rect)
     }
     pub fn wait_idle(&self) {
         self.gpu.wait_idle();
@@ -3931,7 +5090,6 @@ impl Renderer {
             && s.notification.is_none()
             && s.osd.is_none() && s.alert.is_none()
             && immersion > 0.
-            && surface.material != Material::LiquidGlass
             && !s.dynamic_high_contrast
         {
             surface.material = Material::Acrylic;
@@ -3984,7 +5142,7 @@ impl Renderer {
 }
 fn time(s: f64) -> String {
     let s = s.max(0.) as u64;
-    format!("{:02}:{:02}", s / 60, s % 60)
+    format!("{}:{:02}", s / 60, s % 60)
 }
 #[derive(Clone, Copy)]
 struct LightFieldCtx {
@@ -4002,16 +5160,14 @@ impl Default for LightFieldCtx {
 pub enum Material {
     Acrylic,
     LightField,
-    LiquidGlass,
 }
 impl Material {
     /// Both capsule modes open the same card and use the same material preference.
     pub fn expanded(settings: &serde_json::Value, _mini: bool) -> Self {
-        Self::from_setting(settings["IslandMaterial"].as_str().unwrap_or("LightField"))
+        Self::from_setting(settings["IslandMaterial"].as_str().unwrap_or("Acrylic"))
     }
     pub fn from_setting(value: &str) -> Self {
         match value {
-            "LiquidGlass" => Self::LiquidGlass,
             "Glass" | "LightField" => Self::LightField,
             _ => Self::Acrylic,
         }
@@ -4024,6 +5180,10 @@ pub struct MaterialTheme {
     pub cover_background: bool,
     pub palette: crate::cover_color::CoverPalette,
     pub cover: Option<ImageData>,
+    /// Actual Windows high-contrast setting at the time this hint/popup theme
+    /// was handed to a host. Hosts copy it into their Surface so the island,
+    /// bottom OSD and top popup entry points cannot disagree.
+    pub high_contrast: bool,
 }
 impl MaterialTheme {
     pub fn new(material: Material, cover_background: bool) -> Self {
@@ -4033,6 +5193,7 @@ impl MaterialTheme {
             cover_background,
             palette: Default::default(),
             cover: None,
+            high_contrast: false,
         }
     }
 }
@@ -4070,6 +5231,18 @@ pub struct Scene<'a> {
     pub translation_tooltip: bool,
     pub volume_level: Option<u8>,
     pub volume_muted: bool,
+    /// Independent A1 magnetic dock under the expanded card. `None` means invisible
+    /// and click-through; hit routing never guesses a dock where none is painted.
+    pub dock: Option<lyric_core::dock_layout::DockGeometry>,
+    /// Dock paint alpha. This follows the card reveal while the dock is still
+    /// input-gated, so the dock cannot pop into place at settled geometry.
+    pub dock_opacity: f64,
+    /// The module actually selected in the card, so dock paint and hit agree.
+    pub dock_selected: Option<lyric_core::dock_layout::DockAction>,
+    /// Real default playback endpoint name, when Core Audio can supply one.
+    pub audio_device: Option<&'a str>,
+    /// True only when the playing track comes from a verified player whose badge is real.
+    pub source_badge: bool,
     pub tool_theme: crate::theme_accent::Accent,
     pub drag_panel: Option<&'a crate::activities::Panel>,
     pub drag_active: bool,
@@ -4101,10 +5274,6 @@ pub struct Scene<'a> {
     pub acrylic_card_opacity: f64,
     pub acrylic_capsule_frost: f64,
     pub acrylic_capsule_opacity: f64,
-    pub liquid_glass_refraction: f64,
-    pub liquid_glass_dispersion: f64,
-    pub liquid_glass_blur: f64,
-    pub liquid_glass_tint: f64,
     pub notification: Option<&'a crate::notifications::Notice>,
     pub notification_rect: Rect,
     pub notification_radius: f64,
@@ -4198,6 +5367,8 @@ pub(crate) fn cover_scenes<'a>(
 }
 
 include!("expressive.rs");
+
+include!("a1_panels.rs");
 
 include!("dynamic_painter.rs");
 
@@ -4394,6 +5565,35 @@ fn tone_acrylic_cover_channel(lum: f32, v: f32) -> u8 {
     (tone.clamp(0., 1.) * 255.).round() as u8
 }
 
+/// 清洗音频设备名称：去除括号里的驱动后缀（如 `扬声器 (Realtek(R) Audio)` -> `扬声器`）。
+fn clean_audio_device_name(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(idx) = trimmed.find(['(', '（']) {
+        let prefix = trimmed[..idx].trim();
+        if !prefix.is_empty() {
+            return prefix;
+        }
+    }
+    trimmed
+}
+
+/// 返回 A2 弹窗统一标准左侧 `40×40 DIP` 图标容器矩形（§5.1 三线对齐：x+16）。
+#[inline]
+fn hydration_icon_tile(r: Rect) -> Rect {
+    Rect::new(
+        r.x + dotisle_render::tokens::A2_PAD,
+        r.y + (r.h - dotisle_render::tokens::A2_ICON_SIZE) / 2.,
+        dotisle_render::tokens::A2_ICON_SIZE,
+        dotisle_render::tokens::A2_ICON_SIZE,
+    )
+}
+
+/// 返回 A2 弹窗标题与内容统一左起线（§5.1 三线对齐：x+68）。
+#[inline]
+fn hydration_text_x(r: Rect) -> f64 {
+    r.x + dotisle_render::tokens::A2_TITLE_OFFSET_X
+}
+
 #[cfg(test)]
 mod acrylic_cover_tests {
     use super::*;
@@ -4427,5 +5627,98 @@ mod acrylic_cover_tests {
         assert!((90..=112).contains(&mid), "midtone unexpectedly crushed/blown: {mid}");
         assert!(white <= 180, "pure white exceeds contrast cap: {white}");
         assert!(white > mid);
+    }
+}
+
+#[cfg(test)]
+mod a2_popup_material_tests {
+    use super::*;
+    use crate::surface::Surface;
+
+    #[test]
+    fn a1_acrylic_route_excludes_resting_taskbar_and_independent_popups() {
+        let a = Material::Acrylic;
+        let l = Material::LightField;
+        assert!(!a1_shell_route(false, true, false, 0., a, a));
+        assert!(a1_shell_route(false, false, false, 1., l, a));
+        assert!(!a1_shell_route(false, false, false, 1., a, l));
+        assert!(!a1_shell_route(false, false, true, 1., a, a));
+        assert!(!a1_shell_route(true, false, false, 1., a, a));
+    }
+
+    #[test]
+    fn every_popup_route_uses_the_surface_high_contrast_state() {
+        for route in [PopupRoute::Island, PopupRoute::BottomOsd, PopupRoute::TopPopup] {
+            for material in [Material::Acrylic, Material::LightField] {
+                let normal = Surface::expanded(material, false);
+                let accessible = normal.with_high_contrast(true);
+                let expected = material == Material::Acrylic;
+                assert_eq!(
+                    popup_shell_route(route, normal, true),
+                    expected,
+                    "{route:?} normal {material:?}"
+                );
+                assert!(
+                    !popup_shell_route(route, accessible, true),
+                    "{route:?} must keep the accessibility fallback in high contrast ({material:?})"
+                );
+            }
+            let empty = Surface::expanded(Material::Acrylic, false);
+            if matches!(route, PopupRoute::Island | PopupRoute::TopPopup) {
+                assert!(!popup_shell_route(route, empty, false), "{route:?} without content");
+            } else {
+                // The bottom OSD entry point always paints a hint when invoked.
+                assert!(popup_shell_route(route, empty, false));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod review_fix_tests {
+    use super::*;
+
+    #[test]
+    fn hydration_tile_and_text_origin_use_unified_a2_alignment() {
+        let card = Rect::new(24., 18., 440., 80.);
+        let tile = hydration_icon_tile(card);
+        assert_eq!((tile.x, tile.y, tile.w, tile.h), (40., 38., 40., 40.));
+        assert_eq!(hydration_text_x(card), tile.x + tile.w + 12.);
+    }
+
+    #[test]
+    fn hydration_shared_water_layout_stays_intact() {
+        let layout = crate::capsule_alert::WaterLayout::in_card(Rect::new(0., 0., 440., 80.))
+            .expect("440x80 hydration card must produce WaterLayout");
+        assert_eq!((layout.later.w, layout.later.h), (0., 0.));
+        assert_eq!((layout.record.x, layout.record.y, layout.record.w, layout.record.h), (336., 24., 88., 32.));
+    }
+
+    #[test]
+    fn taskbar_widget_buttons_keep_three_non_overlapping_hit_targets() {
+        let btns = crate::layout::taskbar_widget_buttons(Rect::new(40., 289., 340., 38.));
+        assert_eq!(btns.len(), 3);
+        assert_eq!([btns[0].0, btns[1].0, btns[2].0], [3, 4, 5]);
+        for i in 0..btns.len() {
+            let r = btns[i].1;
+            assert!(r.w > 0. && r.h > 0., "button {} empty rect", btns[i].0);
+            if i + 1 < btns.len() {
+                assert!(r.x + r.w <= btns[i + 1].1.x, "buttons {} and {} overlap", btns[i].0, btns[i + 1].0);
+            }
+        }
+    }
+
+    #[test]
+    fn audio_device_name_strips_driver_parentheses() {
+        assert_eq!(clean_audio_device_name("扬声器 (Realtek(R) Audio)"), "扬声器");
+        assert_eq!(clean_audio_device_name("耳机（Bluetooth Hands-Free）"), "耳机");
+        assert_eq!(clean_audio_device_name("AirPods Pro"), "AirPods Pro");
+        assert_eq!(clean_audio_device_name("(Realtek)"), "(Realtek)");
+    }
+
+    #[test]
+    fn a1_obsidian_music_covers_all_three_primary_layouts() {
+        assert_eq!(lyric_core::island_layout::HARDWARE_TOP_INSET, 3.);
+        assert_eq!(crate::config::defaults()["TopFraction"], 0.015);
     }
 }

@@ -72,7 +72,7 @@ unsafe fn verification_preview(a:&mut App,dir:&Path)->Result<(),Box<dyn std::err
    ("four","短信","0042","点击复制验证码"),
    ("six","点屿验证测试","002468","点击复制验证码"),
    ("eight-long-source","这是一条很长的验证通知来源 · DotIsle Synthetic Notification Source","00135790","点击复制验证码"),
-   ("copied","DotIsle Verification Preview","00135790","已复制验证码"),
+   ("copied","DotIsle Verification Preview","00135790","验证码已写入剪贴板"),
    ("clipboard-busy","验证测试","00135790","剪贴板正忙，请再点一次")]{
    let mut alert=crate::capsule_alert::Alert::verification("synthetic-preview",source,code.into());alert.detail=detail.into();
    let mut hub=crate::capsule_alert::Hub::default();hub.enqueue(alert);hub.begin(a.layout.capsule,a.layout.capsule.h/2.,a.layout.host,24.,0.,true);

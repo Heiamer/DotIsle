@@ -50,6 +50,7 @@ type goTimer struct {
 	Revision  int64       `json:"revision"`
 	Laps      []int64     `json:"laps"`
 	CountUp   bool        `json:"countUp"`
+	TodoID    string      `json:"todoId"`
 }
 
 func (a *App) timerItems() []goTimer {

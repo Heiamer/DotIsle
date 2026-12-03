@@ -123,13 +123,15 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 	p := a.Palette
 	s := &p.Scheme
 	if !c.Preferences().HighContrast {
-		// 瑞士建筑级分层白灰磨砂玻璃：外层略带温润浅灰（深色纯正炭黑），托出内部纯白卡片切片。
+		// 6.0 建筑分层画布：浅冷灰背景托出纯白圆角卡片与点屿蓝强调色（深色纯炭黑）。
 		if p.Dark {
-			s.Surface, s.Container, s.High, s.SecondaryContainer = 0x121418, 0x1B1D23, 0x252830, 0x1F2229
+			s.Surface, s.Container, s.High, s.SecondaryContainer = 0x101216, 0x1A1C23, 0x242832, 0x1F222A
 			s.OnSurface, s.OnSurfaceVariant = 0xF3F4F6, 0x9CA3AF
+			s.Primary, s.PrimaryContainer = 0x6EA8FF, 0x1C3559
 		} else {
-			s.Surface, s.Container, s.High, s.SecondaryContainer = 0xF3F4F6, 0xFFFFFF, 0xE9EBEE, 0xECEEF1
-			s.OnSurface, s.OnSurfaceVariant = 0x14161A, 0x6B7280
+			s.Surface, s.Container, s.High, s.SecondaryContainer = 0xF4F6FA, 0xFFFFFF, 0xEAEFF5, 0xECEFF4
+			s.OnSurface, s.OnSurfaceVariant = 0x14171F, 0x64748B
+			s.Primary, s.PrimaryContainer = 0x2563EB, 0xDBEAFE
 		}
 	}
 	state := &a.settingsPanel
@@ -222,7 +224,7 @@ func (a *App) settingsSidebar(c *ui.Context, p *Palette, w, h float32, active in
 	}
 	Icon(c, "search", 25, 32, 17, s.OnSurfaceVariant).IgnoreInput(true)
 	old := state.query
-	ui.TextInput(c, &state.query).Absolute().Left(47).Top(22).Width(w-63).Height(37).
+	ui.TextInputBase(c, &state.query).Absolute().Left(47).Top(31).Width(w-63).Height(19).FixedLineHeight(19).
 		Placeholder("搜索设置").Font(UIFont).FontSize(13).TextColor(Col(s.OnSurface)).Background(ui.Transparent).
 		Border(0, ui.Transparent).Label("搜索设置").OnTextKey(func(k ui.TextKey) bool {
 		if k.Mods != 0 || k.Key != ui.KeyEnter {
@@ -317,14 +319,20 @@ func (a *App) settingsNavItem(c *ui.Context, p *Palette, label, name, icon strin
 		action()
 	}
 	e.Children(func() {
-		tileBox := ui.Box(c).Absolute().Left(8).Top(7).Width(25).Height(25).Radius(7).IgnoreInput(true)
 		if selected && !p.HighContrast {
+			// 左侧点屿蓝竖向选中指示条
+			ui.Box(c).Absolute().Left(0).Top(9).Width(3).Height(21).Radius(1.5).Background(Col(s.Primary)).IgnoreInput(true)
+		}
+		tileBox := ui.Box(c).Absolute().Left(9).Top(7).Width(25).Height(25).Radius(7).IgnoreInput(true)
+		textInk := s.OnSurface
+		if selected && !p.HighContrast {
+			textInk = s.Primary
 			if p.Dark {
-				tileBox.Background(Col(0xF3F4F6))
-				ink = 0x111316
+				tileBox.Background(AlphaCol(s.Primary, 0.20))
+				ink = s.Primary
 			} else {
-				tileBox.Background(Col(0x16181D))
-				ink = 0xFFFFFF
+				tileBox.Background(AlphaCol(s.Primary, 0.12))
+				ink = s.Primary
 			}
 		} else if !p.HighContrast {
 			if p.Dark {
@@ -334,9 +342,10 @@ func (a *App) settingsNavItem(c *ui.Context, p *Palette, label, name, icon strin
 			}
 		} else {
 			tileBox.Background(Col(tile))
+			textInk = s.OnSurface
 		}
-		Icon(c, icon, 13, 12, 15, ink).IgnoreInput(true)
-		Label(c, name, 42, 10, 14, s.OnSurface, selected, w-50).IgnoreInput(true)
+		Icon(c, icon, 14, 12, 15, ink).IgnoreInput(true)
+		Label(c, name, 43, 10, 14, textInk, selected, w-51).IgnoreInput(true)
 	})
 }
 
@@ -355,11 +364,11 @@ func (a *App) settingsSubcategories(c *ui.Context, p *Palette, sections []settin
 		if !p.HighContrast {
 			if section.tab == active {
 				if p.Dark {
-					base, ink = AlphaCol(0xFFFFFF, 0.14), s.OnSurface
-					e.Border(1, AlphaCol(0xFFFFFF, 0.14))
+					base, ink = AlphaCol(s.Primary, 0.18), s.Primary
+					e.Border(1, AlphaCol(s.Primary, 0.36))
 				} else {
-					base, ink = Col(0xFFFFFF), s.OnSurface
-					e.Border(1, AlphaCol(0x111827, 0.06)).Shadow(0, 2, 6, -2, AlphaCol(0x111827, 0.06))
+					base, ink = Col(0xFFFFFF), s.Primary
+					e.Border(1, AlphaCol(s.Primary, 0.30)).Shadow(0, 2, 6, -2, AlphaCol(s.Primary, 0.14))
 				}
 			} else {
 				if p.Dark {

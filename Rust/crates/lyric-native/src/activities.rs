@@ -29,6 +29,26 @@ pub struct Panel {
     #[serde(default)]
     pub blocks: Vec<dotisle_domain::plugins::ResolvedBlock>,
     pub timer: Option<TimerPresentation>,
+    /// Completed / total count for the A1 todo card. Zero means the host did not
+    /// supply a ratio and the painter falls back to the visible pending list.
+    #[serde(default)]
+    pub completed: usize,
+    #[serde(default)]
+    pub total_items: usize,
+    /// Update metadata used by the A1 Acrylic card. Empty strings are omitted from paint.
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub received: String,
+    #[serde(default)]
+    pub total: String,
+    #[serde(default)]
+    pub speed: String,
+    /// Short factual badge shown at the top-right of an A1 plugin card, e.g. `API v1`.
+    #[serde(default)]
+    pub badge: String,
 }
 impl Panel {
     pub fn delete_hint(&self) -> &'static str {

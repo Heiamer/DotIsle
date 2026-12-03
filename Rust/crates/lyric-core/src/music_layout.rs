@@ -9,17 +9,20 @@ pub fn cover_corner_radius(card_radius:f64,width:f64,height:f64)->f64{
     (radius*0.5).min(width.max(0.).min(height.max(0.))/2.)
 }
 fn buttons_at(width:f64,scale:f64,center_y:f64)->[(i32,Rect);8]{
-    let snap=|v:f64|(v*scale).round_ties_even()/scale;let center=snap(width/2.);let y=snap(center_y);
-    [(2,Rect::new(18.,y-14.,28.,28.)),(9,Rect::new(52.,y-14.,28.,28.)),(3,Rect::new(center-58.,y-16.,32.,32.)),(4,Rect::new(center-20.,y-20.,40.,40.)),(5,Rect::new(center+26.,y-16.,32.,32.)),(6,Rect::new(width-80.,y-14.,28.,28.)),(7,Rect::new(width-46.,y-14.,28.,28.)),(16,Rect::new(86.,y-14.,28.,28.))]
+    // One horizontal rail across every expanded layout: heart/translation/mode on the
+    // left, centred transport, then volume/settings on the right. Vertical travel is
+    // the only motion between layouts, so no click target ever sweeps through another.
+    let snap=|v:f64|(v*scale).round_ties_even()/scale;let center=snap(width)*0.5;let y=snap(center_y);
+    [(2,Rect::new(74.,y-13.,24.,26.)),(9,Rect::new(18.,y-13.,24.,26.)),(3,Rect::new(center-72.,y-16.,34.,32.)),(4,Rect::new(center-20.,y-20.,40.,40.)),(5,Rect::new(center+38.,y-16.,34.,32.)),(6,Rect::new(46.,y-13.,24.,26.)),(7,Rect::new(width-46.,y-13.,24.,26.)),(16,Rect::new(width-94.,y-13.,24.,26.))]
 }
-// 三套全新重制桌面展开布局平滑高度曲线：
-// 0=光屿画廊(SideBySide, 244), 1=流光分栏(Separated, 240), 2=星幕歌词(LyricFocus, 244), 3/4=右图/沉浸兼容(236)
-pub fn music_height(mix:f64,font:f64)->f64{
-    let extra=(font+8.-24.).max(0.);
-    if mix<=1.{244.-4.*mix.clamp(0.,1.)+extra}
-    else if mix<=2.{240.+4.*(mix-1.)+extra}
-    else if mix<=3.{244.-8.*(mix-2.)+extra}
-    else{236.+extra}
+pub const OBSIDIAN_HEIGHT: f64 = 192.;
+
+pub fn music_height(mix: f64, font: f64) -> f64 {
+    let extra = (font + 8. - 24.).max(0.);
+    if mix <= 1. { OBSIDIAN_HEIGHT + (240. - OBSIDIAN_HEIGHT) * mix.clamp(0., 1.) + extra }
+    else if mix <= 2. { 240. + 4. * (mix - 1.) + extra }
+    else if mix <= 3. { 244. - 8. * (mix - 2.) + extra }
+    else { 236. + extra }
 }
 /// The v2.1.6 native layout transition: 230 ms, with zero speed at both ends.
 /// Both the island and the settings preview use this exact timing.
@@ -57,7 +60,12 @@ pub struct MusicGeometry {
     pub buttons:[(i32,Rect);8],pub height:f64,pub progress_hit:Rect,pub text_hit:Rect,pub split:f64,pub align:f64,
     /// Small centred action shown when the player cannot seek; offers the enable flow.
     pub seek_chip:Rect,
+    /// The A1 volume rail is a real input target, not paint-only decoration. The
+    /// glyph remains button 16; this rail belongs to `volume::RAIL`.
+    pub volume_rail:Rect,pub volume_hit:Rect,
 }
+fn volume_rail_at(width:f64,center_y:f64)->Rect{Rect::new(width-67.,center_y-1.5,45.,3.)}
+fn volume_hit_at(width:f64,center_y:f64)->Rect{Rect::new(width-70.,center_y-11.,50.,22.)}
 fn lerp_rect(a:Rect,b:Rect,t:f64)->Rect{Rect::new(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.w+(b.w-a.w)*t,a.h+(b.h-a.h)*t)}
 impl MusicGeometry {
     /// Blend two layouts. Geometry is the only thing that interpolates, so drawing and
@@ -65,82 +73,99 @@ impl MusicGeometry {
     pub fn between(a:&Self,b:&Self,t:f64)->Self{
         let mut buttons=a.buttons;
         for (slot,other) in buttons.iter_mut().zip(b.buttons){slot.1=lerp_rect(slot.1,other.1,t);}
-        Self{seek_chip:lerp_rect(a.seek_chip,b.seek_chip,t),cover:lerp_rect(a.cover,b.cover,t),title:lerp_rect(a.title,b.title,t),artist:lerp_rect(a.artist,b.artist,t),lyric:lerp_rect(a.lyric,b.lyric,t),secondary:lerp_rect(a.secondary,b.secondary,t),status_dot:lerp_rect(a.status_dot,b.status_dot,t),status_text:lerp_rect(a.status_text,b.status_text,t),track:lerp_rect(a.track,b.track,t),elapsed:lerp_rect(a.elapsed,b.elapsed,t),total:lerp_rect(a.total,b.total,t),buttons,height:a.height+(b.height-a.height)*t,progress_hit:lerp_rect(a.progress_hit,b.progress_hit,t),text_hit:lerp_rect(a.text_hit,b.text_hit,t),split:a.split+(b.split-a.split)*t,align:a.align+(b.align-a.align)*t}
+        Self{seek_chip:lerp_rect(a.seek_chip,b.seek_chip,t),cover:lerp_rect(a.cover,b.cover,t),title:lerp_rect(a.title,b.title,t),artist:lerp_rect(a.artist,b.artist,t),lyric:lerp_rect(a.lyric,b.lyric,t),secondary:lerp_rect(a.secondary,b.secondary,t),status_dot:lerp_rect(a.status_dot,b.status_dot,t),status_text:lerp_rect(a.status_text,b.status_text,t),track:lerp_rect(a.track,b.track,t),elapsed:lerp_rect(a.elapsed,b.elapsed,t),total:lerp_rect(a.total,b.total,t),buttons,height:a.height+(b.height-a.height)*t,progress_hit:lerp_rect(a.progress_hit,b.progress_hit,t),text_hit:lerp_rect(a.text_hit,b.text_hit,t),split:a.split+(b.split-a.split)*t,align:a.align+(b.align-a.align)*t,volume_rail:lerp_rect(a.volume_rail,b.volume_rail,t),volume_hit:lerp_rect(a.volume_hit,b.volume_hit,t)}
     }
 }
 /// `mix` is the live position: 0 side by side, 1 separated, 2 lyric focus, 3 lyric right.
 pub fn music_geometry(width:f64,_layout:MusicLayout,mix:f64,scale:f64,font:f64)->MusicGeometry{
     let extra=(font+8.-24.).max(0.);let line=24.+extra;
-    // 布局 1（重制默认）：「光屿画廊 · SideBySide」—— 非对称左翼 104x104 大唱片 + 中缝冰晶线 + 右上微圈双钮
-    let center=(width/2.*scale).round_ties_even()/scale;
-    let cy=((212.+extra)*scale).round_ties_even()/scale;
-    let side=MusicGeometry{
-        cover:Rect::new(22.,22.,104.,104.),
-        title:Rect::new(144.,22.,(width-230.).max(80.),26.),
-        artist:Rect::new(144.,50.,(width-166.).max(80.),18.),
-        lyric:Rect::new(144.,80.,(width-166.).max(80.),line),
-        secondary:Rect::new(144.,108.+extra,(width-166.).max(80.),18.),
-        status_dot:Rect::new(22.,137.,10.,10.),
-        status_text:Rect::new(37.,133.,89.,18.),
-        track:Rect::new(22.,162.+extra,width-44.,4.),
-        elapsed:Rect::new(22.,171.+extra,70.,14.),
-        total:Rect::new(width-92.,171.+extra,70.,14.),
-        buttons:[
-            (2,Rect::new(22.,cy-13.,26.,26.)),
-            (9,Rect::new(54.,cy-13.,26.,26.)),
-            (3,Rect::new(center-62.,cy-16.,32.,32.)),
-            (4,Rect::new(center-19.,cy-19.,38.,38.)),
-            (5,Rect::new(center+30.,cy-16.,32.,32.)),
-            (6,Rect::new(width-78.,20.,26.,26.)),
-            (7,Rect::new(width-48.,20.,26.,26.)),
-            (16,Rect::new(88.,cy-13.,26.,26.)),
+    // 布局 1（A1 默认）：「光屿画廊 · SideBySide」—— 476×192 黑 Acrylic 展开卡，§4.1 精确三线坐标
+    let snap = |v: f64| (v * scale).round_ties_even() / scale;
+    let center = snap(width) * 0.5;
+    let cy = snap(162. + extra);
+    let text_x = 108.;
+    let lyric_x = (width * 0.5294).round().max(210.);
+    let text_w = (lyric_x - text_x - 16.).max(40.);
+    let lyric_w = (width - lyric_x - 44.).max(60.);
+    // 进度条占满左右时间标签之间（476w 下 x=64..412，高 4，无旋钮）
+    let track = Rect::new(64., 122. + extra, (width - 128.).max(40.), 4.);
+    let side = MusicGeometry {
+        cover: Rect::new(20., 20., 76., 76.),
+        title: Rect::new(text_x, 22., text_w, 24.),
+        artist: Rect::new(text_x, 48., text_w, 18.),
+        lyric: Rect::new(lyric_x, 46., lyric_w, line),
+        secondary: Rect::new(lyric_x, 74. + extra, lyric_w, 18.),
+        status_dot: Rect::new(width - 36., 22., 16., 14.),
+        status_text: Rect::default(),
+        track,
+        elapsed: Rect::new(20., 116. + extra, 36., 16.),
+        total: Rect::new(width - 60., 116. + extra, 40., 16.),
+        // 保持 8 个交互槽位顺序不变与彼此互不重叠；A1 优先路由 volume_hit 并隐藏 2/7，classic 材质照常显示。
+        buttons: [
+            (2, Rect::new(92., cy - 13., 20., 26.)),
+            (9, Rect::new(20., cy - 16., 32., 32.)),
+            (3, Rect::new(center - 66., cy - 16., 32., 32.)),
+            (4, Rect::new(center - 20., cy - 20., 40., 40.)),
+            (5, Rect::new(center + 34., cy - 16., 32., 32.)),
+            (6, Rect::new(56., cy - 16., 32., 32.)),
+            (7, Rect::new(width - 46., cy - 13., 24., 26.)),
+            (16, Rect::new(width - 116., cy - 12., 24., 24.)),
         ],
-        height:music_height(0.,font),
-        progress_hit:Rect::new(18.,155.+extra,width-36.,18.),
-        text_hit:Rect::new(144.,22.,(width-230.).max(80.),50.),
-        split:0.,align:0.,
-        seek_chip:Rect::new(width/2.-65.,167.+extra,130.,24.),
+        height: music_height(0., font),
+        progress_hit: Rect::new(track.x - 4., track.y - 7., track.w + 8., 18.),
+        text_hit: Rect::new(text_x, 22., text_w, 66.),
+        split: 0.,
+        align: 0.,
+        seek_chip: Rect::new(center - 65., 96. + extra, 130., 20.),
+        volume_rail: Rect::new(width - 88., cy - 2., 68., 4.),
+        volume_hit: Rect::new(width - 90., cy - 11., 72., 22.),
     };
-    // 布局 2（重制）：「流光分栏 · Separated」—— 电影顶眉信息带 + 全宽宽幕歌词剧场
-    let sep_head_w=(width-196.).max(80.);
-    let separated=MusicGeometry{
-        cover:Rect::new(22.,18.,54.,54.),
-        title:Rect::new(90.,21.,sep_head_w,24.),
-        artist:Rect::new(90.,47.,sep_head_w,18.),
-        lyric:Rect::new(22.,88.,width-44.,line),
-        secondary:Rect::new(22.,116.+extra,width-44.,18.),
-        status_dot:Rect::new(width-98.,38.,10.,10.),
-        status_text:Rect::new(width-83.,34.,61.,18.),
-        track:Rect::new(22.,156.+extra,width-44.,4.),
-        elapsed:Rect::new(22.,165.+extra,70.,14.),
-        total:Rect::new(width-92.,165.+extra,70.,14.),
-        buttons:buttons_at(width,scale,206.+extra),
-        height:music_height(1.,font),
-        progress_hit:Rect::new(18.,150.+extra,width-36.,18.),
-        text_hit:Rect::new(90.,21.,sep_head_w,44.),
-        split:1.,align:0.,
-        seek_chip:Rect::new(width/2.-65.,161.+extra,130.,24.),
+    // 布局 2（重制）：「宽幅歌词 · Separated」—— 顶部精简信息带 + 全宽清晰歌词剧场 + 5 柱动态音浪
+    let sep_head_w = (width - 134.).max(80.);
+    let separated = MusicGeometry {
+        cover: Rect::new(20., 16., 48., 48.),
+        title: Rect::new(80., 18., sep_head_w, 22.),
+        artist: Rect::new(80., 42., sep_head_w, 18.),
+        lyric: Rect::new(20., 84., width - 40., line + 4.),
+        secondary: Rect::new(20., 116. + extra, width - 40., 18.),
+        status_dot: Rect::new(width - 40., 30., 16., 14.),
+        status_text: Rect::default(),
+        track: Rect::new(20., 152. + extra, width - 40., 4.),
+        elapsed: Rect::new(20., 162. + extra, 70., 14.),
+        total: Rect::new(width - 90., 162. + extra, 70., 14.),
+        buttons: buttons_at(width, scale, 206. + extra),
+        height: music_height(1., font),
+        progress_hit: Rect::new(16., 146. + extra, width - 32., 18.),
+        text_hit: Rect::new(80., 18., sep_head_w, 44.),
+        split: 1.,
+        align: 0.,
+        seek_chip: Rect::new(width / 2. - 65., 157. + extra, 130., 24.),
+        volume_rail: volume_rail_at(width, 206. + extra),
+        volume_hit: volume_hit_at(width, 206. + extra),
     };
-    // 布局 3（重制）：「星幕歌词 · LyricFocus」—— 极简居中微封面头组 + 中轴超大居中歌词剧场
-    let head_x=(width/2.-122.).max(22.);
-    let head_w=(width-head_x-166.).min(180.).max(80.);
-    let focus=MusicGeometry{
-        cover:Rect::new(head_x,18.,46.,46.),
-        title:Rect::new(head_x+58.,20.,head_w,22.),
-        artist:Rect::new(head_x+58.,44.,head_w,16.),
-        lyric:Rect::new(22.,82.,width-44.,line+6.),
-        secondary:Rect::new(22.,118.+extra,width-44.,18.),
-        status_dot:Rect::new(width-98.,38.,0.,0.),
-        status_text:Rect::new(width-83.,34.,0.,0.),
-        track:Rect::new(22.,160.+extra,width-44.,4.),
-        elapsed:Rect::new(22.,169.+extra,70.,14.),
-        total:Rect::new(width-92.,169.+extra,70.,14.),
-        buttons:buttons_at(width,scale,211.+extra),
-        height:music_height(2.,font),
-        progress_hit:Rect::new(18.,154.+extra,width-36.,18.),
-        text_hit:Rect::new(head_x+58.,20.,head_w,40.),
-        split:2.,align:0.5,
-        seek_chip:Rect::new(width/2.-65.,165.+extra,130.,24.),
+    // 布局 3（重制）：「居中沉浸 · LyricFocus」—— 顶部对称微缩头组 + 居中三行宽幕大歌词舞台
+    let head_x = ((width - 216.) * 0.5).max(20.);
+    let head_w = (width - head_x * 2. - 56.).max(90.);
+    let focus = MusicGeometry {
+        cover: Rect::new(head_x, 14., 46., 46.),
+        title: Rect::new(head_x + 56., 16., head_w, 22.),
+        artist: Rect::new(head_x + 56., 40., head_w, 16.),
+        lyric: Rect::new(20., 86., width - 40., line + 6.),
+        secondary: Rect::new(20., 122. + extra, width - 40., 18.),
+        status_dot: Rect::new(width - 40., 29., 16., 14.),
+        status_text: Rect::default(),
+        track: Rect::new(20., 158. + extra, width - 40., 4.),
+        elapsed: Rect::new(20., 168. + extra, 70., 14.),
+        total: Rect::new(width - 90., 168. + extra, 70., 14.),
+        buttons: buttons_at(width, scale, 211. + extra),
+        height: music_height(2., font),
+        progress_hit: Rect::new(16., 152. + extra, width - 32., 18.),
+        text_hit: Rect::new(head_x + 56., 16., head_w, 40.),
+        split: 2.,
+        align: 0.5,
+        seek_chip: Rect::new(width / 2. - 65., 163. + extra, 130., 24.),
+        volume_rail: volume_rail_at(width, 211. + extra),
+        volume_hit: volume_hit_at(width, 211. + extra),
     };
     // 兼容右置封面旧位（供内部过渡与历史兼容）
     let right=MusicGeometry{
@@ -160,6 +185,7 @@ pub fn music_geometry(width:f64,_layout:MusicLayout,mix:f64,scale:f64,font:f64)-
         text_hit:Rect::new(20.,18.,width-128.,46.),
         split:3.,align:0.5,
         seek_chip:Rect::new(width/2.-65.,155.+extra,130.,24.),
+        volume_rail:volume_rail_at(width,201.+extra),volume_hit:volume_hit_at(width,201.+extra),
     };
     let immersive=MusicGeometry{
         cover:Rect::new(24.,20.,0.,0.),title:Rect::new(24.,18.,width-48.,24.),artist:Rect::new(24.,44.,width-142.,17.),
@@ -168,12 +194,16 @@ pub fn music_geometry(width:f64,_layout:MusicLayout,mix:f64,scale:f64,font:f64)-
         track:Rect::new(24.,164.+extra,width-48.,4.),elapsed:Rect::new(24.,174.+extra,70.,12.),total:Rect::new(width-94.,174.+extra,70.,12.),
         buttons:buttons_at(width,scale,207.+extra),height:music_height(4.,font),
         progress_hit:Rect::new(20.,158.+extra,width-40.,16.),text_hit:Rect::new(24.,18.,width-48.,43.),split:4.,align:0.,seek_chip:Rect::new(width/2.-65.,169.+extra,130.,24.),
+        volume_rail:volume_rail_at(width,207.+extra),volume_hit:volume_hit_at(width,207.+extra),
     };
     if mix<=1.{
-        // 光屿画廊(左大封面) -> 流光分栏(左上小封面+全宽歌词)：先缩小封面避让后再横向展开全宽歌词
-        let mut stacked=separated;
-        stacked.lyric.x=side.lyric.x;stacked.lyric.w=side.lyric.w;
-        stacked.secondary.x=side.secondary.x;stacked.secondary.w=side.secondary.w;
+        // 光屿画廊(左大封面) -> 流光分栏(左上小封面+全宽歌词)。First shrink the A1
+        // artwork against the still-compact text stack, then grow the card and let the
+        // header, lyric theatre, timeline and transport travel together. Keeping the
+        // low rows pinned in the first half is what keeps every target inside the
+        // 192→240 DIP shell and clear of the elapsed stamp on intermediate frames.
+        let mut stacked=side;
+        stacked.cover=separated.cover;
         let t=mix.clamp(0.,1.);
         let mut g=if t<=0.5{MusicGeometry::between(&side,&stacked,t*2.)}
         else{MusicGeometry::between(&stacked,&separated,(t-0.5)*2.)};
@@ -233,9 +263,15 @@ mod tests{
                 assert_eq!(g.cover.w,g.cover.h);
                 assert!(g.cover.w>=46.&&g.cover.w<=104.);
                 for text in [g.title,g.artist,g.lyric,g.secondary]{assert!(!overlaps(g.cover,text),"cover overlaps text in {layout:?}");}
+                // The left header column and the lyric column are separate stacks. Their
+                // members must not cross even though SideBySide deliberately interleaves
+                // their vertical baselines.
                 assert!(g.title.y+g.title.h<=g.artist.y);
-                assert!(g.artist.y+g.artist.h<=g.lyric.y);
                 assert!(g.lyric.y+g.lyric.h<=g.secondary.y);
+                assert!(!overlaps(g.title,g.lyric),"title overlaps lyric in {layout:?}");
+                assert!(!overlaps(g.title,g.secondary),"title overlaps translation in {layout:?}");
+                assert!(!overlaps(g.artist,g.lyric),"artist overlaps lyric in {layout:?}");
+                assert!(!overlaps(g.artist,g.secondary),"artist overlaps translation in {layout:?}");
                 assert!(g.track.y>=g.secondary.y+g.secondary.h+12.);
                 assert!(g.lyric.x>=20.&&g.lyric.x+g.lyric.w<=width-20.);
                 assert!(g.buttons[3].1.y+g.buttons[3].1.h<=g.height-8.);
@@ -277,10 +313,42 @@ mod tests{
    let g=music_geometry(width,MusicLayout::SideBySide,mix,scale,20.);
    let volume=g.buttons.iter().find(|(id,_)|*id==16).unwrap().1;
    let heart=g.buttons.iter().find(|(id,_)|*id==9).unwrap().1;
-   assert!((volume.x-heart.x-34.).abs()<0.01);
+   // §4.1 A1 (mix=0) 音量图标左缘位于 width-116、心形位于 x=20；classic 布局 (mix>=1) 位于 width-94 与 18，过渡单调插值。
+   let (vx_min, vx_max) = (width - 116. - 0.01, width - 94. + 0.01);
+   if mix == 0. {
+    assert!((volume.x - (width - 116.)).abs() < 0.01);
+    assert!((heart.x - 20.).abs() < 0.01);
+   } else if mix >= 1. {
+    assert!((volume.x - (width - 94.)).abs() < 0.01);
+    assert!((heart.x - 18.).abs() < 0.01);
+   } else {
+    assert!(volume.x >= vx_min && volume.x <= vx_max);
+    assert!(heart.x >= 17.99 && heart.x <= 20.01);
+   }
    assert!((heart.y+heart.h/2.-(volume.y+volume.h/2.)).abs()<0.001);
    for(id,r)in g.buttons{if id!=16{assert!(!overlaps(r,volume),"btn {id} overlaps volume at mix={mix}");}}
   }}}
+ }
+ #[test]fn the_a1_rail_and_hit_target_are_bounded_and_clear_the_speaker(){
+  let overlaps=|a:Rect,b:Rect|a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
+  for width in [400.,440.,476.,592.]{for scale in [1.,1.25,1.5,2.]{
+   let g=music_geometry(width,MusicLayout::SideBySide,0.,scale,20.);
+   let speaker=g.buttons.iter().find(|(id,_)|*id==16).unwrap().1;
+   // §4.1 音量轨道右端对齐 x = width - 20（476w 下 x=388..456，宽 68 高 4）。
+   assert!((g.volume_rail.x+g.volume_rail.w-(width-20.)).abs()<1e-9);
+   assert_eq!((g.volume_rail.w,g.volume_rail.h),(68.,4.));
+   assert!(g.volume_hit.contains(g.volume_rail.x,g.volume_rail.y));
+   assert!(g.volume_hit.contains(g.volume_rail.x+g.volume_rail.w-0.001,g.volume_rail.y+g.volume_rail.h-0.001));
+   assert!(!overlaps(g.volume_hit,speaker),"rail hit must not steal the speaker target");
+   assert!(g.volume_hit.x>=speaker.x+speaker.w);
+   assert!(g.volume_hit.x+g.volume_hit.w<=width-16.);
+   assert!(g.volume_hit.y>=g.progress_hit.y+g.progress_hit.h);
+  }}
+  let a=music_geometry(476.,MusicLayout::SideBySide,0.,1.,20.);
+  let b=music_geometry(476.,MusicLayout::SideBySide,1.,1.,20.);
+  let mid=MusicGeometry::between(&a,&b,0.5);
+  assert!((mid.volume_rail.y-(a.volume_rail.y+b.volume_rail.y)*0.5).abs()<1e-9);
+  assert!((mid.volume_hit.y-(a.volume_hit.y+b.volume_hit.y)*0.5).abs()<1e-9);
  }
 }
 
@@ -295,23 +363,54 @@ mod tests{
    let g=music_geometry(width,MusicLayout::SideBySide,0.,scale,font);
    let extra=(font+8.-24.).max(0.);
    assert_eq!(g.height,music_height(0.,font));
-   assert_eq!((g.cover.x,g.cover.y,g.cover.w,g.cover.h),(22.,22.,104.,104.));
-   assert_eq!((g.status_dot.y,g.status_text.y),(137.,133.));
-   assert_eq!(g.title.x,144.);
-   assert_eq!(g.lyric.x,144.);
-   for text in [g.title,g.artist,g.lyric,g.secondary,g.status_text]{assert!(!overlaps(g.cover,text));}
+   // §4.1 几何坐标校验：76×76 封面 @(20,20)，左文字 x108，右歌词 x252 (w=180 on 476)，右上音浪 16×14 @(440,22)
+   assert_eq!((g.cover.x,g.cover.y,g.cover.w,g.cover.h),(20.,20.,76.,76.));
+   assert_eq!((g.status_dot.y,g.status_dot.w,g.status_dot.h),(22.,16.,14.));
+   assert_eq!((g.status_text.x,g.status_text.y,g.status_text.w,g.status_text.h),(0.,0.,0.,0.));
+   assert_eq!(g.title.x,108.);
+   assert_eq!(g.lyric.x,(width*0.5294).round().max(210.));
+   for text in [g.title,g.artist,g.lyric,g.secondary]{assert!(!overlaps(g.cover,text));}
    assert!(!overlaps(g.lyric,g.secondary));
-   assert!(g.status_text.y>=g.cover.y+g.cover.h+6.);
-   assert!(g.track.y>=162.+extra-0.01);
+   assert!(g.status_dot.x+g.status_dot.w<=width-20.);
+   assert!(g.track.y>=122.+extra-0.01);
    let find_btn=|target:i32|g.buttons.iter().find(|(id,_)|*id==target).unwrap().1;
    let (b2,b3,b4,b5,b6,b7,b9,b16)=(find_btn(2),find_btn(3),find_btn(4),find_btn(5),find_btn(6),find_btn(7),find_btn(9),find_btn(16));
-   assert_eq!(b4.w,38.);assert_eq!(b4.h,38.);
+   assert_eq!(b4.w,40.);assert_eq!(b4.h,40.);
    assert!((b3.y+b3.h/2.-(b4.y+b4.h/2.)).abs()<0.01&&(b5.y+b5.h/2.-(b4.y+b4.h/2.)).abs()<0.01);
    assert!(!overlaps(g.title,b6)&&!overlaps(g.title,b7));
-   assert!(b2.y>g.progress_hit.y+g.progress_hit.h&&b9.x>b2.x+b2.w&&b16.x>b9.x+b9.w);
-   assert!(b3.x>b16.x+b16.w);
+   assert!(b2.y>g.progress_hit.y+g.progress_hit.h&&b6.x>b9.x+b9.w&&b2.x>b6.x+b6.w);
+   assert!(b3.x<b16.x&&b16.x+b16.w<=width-20.);
    for i in 0..g.buttons.len(){for j in i+1..g.buttons.len(){assert!(!overlaps(g.buttons[i].1,g.buttons[j].1));}}
-   for(_,r)in g.buttons{assert!(r.x>=20.&&r.x+r.w<=width-20.);assert!(r.y+r.h<=g.height-12.);}
+   for(_,r)in g.buttons{assert!(r.x>=16.&&r.x+r.w<=width-16.);assert!(r.y+r.h<=g.height-10.+0.5/scale);}
   }}}
  }
+}
+
+#[cfg(test)]
+mod obsidian_geometry_tests {
+    use super::*;
+
+    #[test]
+    fn default_expansion_keeps_art_lyrics_timeline_and_transport_separate() {
+        let dimensions = crate::island_layout::Layout::new(260.).card;
+        assert_eq!(dimensions.w, 476.);
+        assert_eq!(music_height(0., 14.), 192.);
+        for scale in [1., 1.25, 1.5, 2.] {
+            for font in [12.5, 14., 20.] {
+                let g = music_geometry(dimensions.w, MusicLayout::SideBySide, 0., scale, font);
+                assert!(g.cover.x + g.cover.w < g.title.x);
+                assert!(g.title.x + g.title.w < g.lyric.x);
+                assert!(g.secondary.y + g.secondary.h < g.track.y);
+                assert!(g.progress_hit.y + g.progress_hit.h < g.buttons[3].1.y);
+                let c = |r: Rect| r.x + r.w * 0.5;
+                assert!((c(g.buttons[3].1) - dimensions.w * 0.5).abs() <= 0.5 / scale);
+                assert!(((c(g.buttons[2].1) + c(g.buttons[4].1)) / 2. - c(g.buttons[3].1)).abs() < 0.001);
+                for (i, (_, left)) in g.buttons.iter().enumerate() {
+                    for (_, right) in &g.buttons[i + 1..] {
+                        assert!(left.x + left.w <= right.x || right.x + right.w <= left.x);
+                    }
+                }
+            }
+        }
+    }
 }

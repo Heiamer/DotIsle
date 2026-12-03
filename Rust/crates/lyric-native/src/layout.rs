@@ -5,13 +5,18 @@ pub fn timer_buttons(w:f64,h:f64)->[(i32,Rect);3]{let y=h-56.;[(31,Rect::new(20.
 pub fn todo_rows(width:f64,count:usize)->impl Iterator<Item=Rect>{(0..count.min(2)).map(move|i|Rect::new(20.,54.+i as f64*50.,width-40.,42.))}
 /// 全量待办视口区域，位于顶栏与底部按钮之间，留足呼吸边距避免底行裁剪。
 pub fn todo_viewport(w:f64,h:f64)->Rect{Rect::new(16.,48.,(w-32.).max(40.),(h-100.).max(44.))}
-/// 任务栏微组件右侧 3 枚 Fluent 2 原生感媒体控制钮（上一首 3、播放暂停 4、下一首 5）。
+/// 任务栏微组件右侧 3 枚媒体控制钮（上一首 3、播放暂停 4、下一首 5）：§5.2 暂停钮 32px 正圆、三钮间距 12 DIP。
 pub fn taskbar_widget_buttons(capsule:Rect)->[(i32,Rect);3]{
-    let size=24.;let gap=2.;let y=capsule.y+(capsule.h-size)/2.;let right=capsule.x+capsule.w-6.;
+    let pause=32.;
+    let side=22.;
+    let gap=12.;
+    let right=capsule.x+capsule.w-10.;
+    let py=capsule.y+(capsule.h-pause)/2.;
+    let sy=capsule.y+(capsule.h-side)/2.;
     [
-        (3,Rect::new(right-size*3.-gap*2.,y,size,size)),
-        (4,Rect::new(right-size*2.-gap,y,size,size)),
-        (5,Rect::new(right-size,y,size,size)),
+        (3,Rect::new(right-side-gap-pause-gap-side,sy,side,side)),
+        (4,Rect::new(right-side-gap-pause,py,pause,pause)),
+        (5,Rect::new(right-side,sy,side,side)),
     ]
 }
 /// 指定待办条目在当前滚动偏移 `scroll` 下的虚拟卡片坐标。
@@ -75,10 +80,12 @@ pub fn mini_hit(w:f64,h:f64,panel:Option<&crate::activities::Panel>,x:f64,y:f64)
   let center=g.buttons[3].1.y+g.buttons[3].1.h/2.;
   for(id,r)in g.buttons{
    if mix>0.35||![6,7].contains(&id){assert!((r.y+r.h/2.-center).abs()<0.01,"btn {id} off baseline at mix={mix}");}
-   assert!(r.y+r.h<=g.height-12.);assert!(!r.contains(g.track.x+1.,g.track.y));
+   assert!(r.y+r.h<=g.height-10.+0.5/scale);assert!(!r.contains(g.track.x+1.,g.track.y));
   }
   assert_eq!(g.height,music_height(mix,font));
-  if mix==0.{assert!(g.lyric.x>=g.cover.x+g.cover.w+16.);assert_eq!(g.title.x,g.lyric.x);}
+  // A1 uses two columns: title/artist beside the 76 DIP artwork and the lyric
+  // theatre from x200. Both must clear their left neighbours without sharing a column.
+  if mix==0.{assert!(g.title.x>=g.cover.x+g.cover.w+12.);assert!(g.lyric.x>=g.title.x+g.title.w+12.);}
   if mix==1.{assert!(g.lyric.y>=g.cover.y+g.cover.h+10.);assert_eq!(g.artist.y-g.title.y-g.title.h,2.);assert!(g.title.x+g.title.w+8.<=g.status_dot.x);}
  }}}}
 }
@@ -103,12 +110,70 @@ pub fn mini_hit(w:f64,h:f64,panel:Option<&crate::activities::Panel>,x:f64,y:f64)
     }
 }
 
+// ---- A1 Acrylic tool/resident cards -------------------------------------------------
+// The reference tool cards are 442 x 213 DIP. These helpers are the single shared
+// source for both paint and pointer geometry; the old LightField path keeps the
+// original timer/todo/update helpers above.
+pub const A1_PANEL_WIDTH:f64=442.;
+pub const A1_PANEL_HEIGHT:f64=213.;
+pub fn a1_close(w:f64)->Rect{Rect::new(w-39.,13.,25.,25.)}
+pub fn a1_stage(w:f64,h:f64)->Rect{Rect::new(18.,50.,(w-36.).max(80.),(h-106.).max(64.))}
+pub fn a1_timer_segments(w:f64)->[Rect;2]{let x=w-145.;[Rect::new(x,13.,50.,25.),Rect::new(x+50.,13.,50.,25.)]}
+pub fn a1_timer_buttons(w:f64,h:f64)->[(i32,Rect);3]{[
+    (31,Rect::new(w-112.,h-37.,44.,20.)),
+    (30,Rect::new(w/2.-51.,h-42.,70.,26.)),
+    (7,Rect::new(w-62.,h-37.,44.,20.)),
+]}
+pub fn a1_todo_new(w:f64)->Rect{Rect::new(w-99.,15.,48.,20.)}
+pub fn a1_todo_viewport(w:f64,h:f64)->Rect{Rect::new(18.,49.,(w-36.).max(80.),(h-101.).max(64.))}
+pub fn a1_todo_row_rect(w:f64,index:usize,scroll:f64)->Rect{Rect::new(18.,60.5+index as f64*29.5-scroll,(w-36.).max(80.),29.)}
+pub fn a1_todo_hit(w:f64,h:f64,count:usize,scroll:f64,x:f64,y:f64)->Option<usize>{
+    let vp=a1_todo_viewport(w,h);
+    if !vp.contains(x,y){return None;}
+    (0..count).find(|&i|{let r=a1_todo_row_rect(w,i,scroll);r.contains(x,y)&&r.y>=vp.y-1.&&r.y+r.h<=vp.y+vp.h+1.})
+}
+pub fn a1_todo_footer(w:f64,h:f64)->Rect{Rect::new(w-103.,h-39.,83.,25.)}
+pub fn a1_update_primary(w:f64,h:f64)->Rect{Rect::new(w-141.,h-42.,72.,26.)}
+pub fn a1_update_secondary(w:f64,h:f64,phase:&str)->Option<(i32,Rect,&'static str)>{
+    match phase {
+        "available" => Some((52,Rect::new(w-86.,h-37.,66.,20.),"不再提醒")),
+        "ready" => Some((82,Rect::new(w-64.,h-37.,40.,20.),"取消")),
+        "failed" | "completed" | "cancelled" => Some((51,Rect::new(w-64.,h-37.,40.,20.),"关闭")),
+        _ => None,
+    }
+}
+pub fn a1_plugin_refresh(w:f64,h:f64)->Rect{Rect::new(w-84.,h-40.,66.,20.)}
+pub fn a1_resident_buttons(w:f64)->[(i32,Rect,&'static str);3]{
+    let width=(w-60.)/3.;
+    [
+        (crate::resident::FOCUS,Rect::new(20.,102.,width,30.),"开始专注"),
+        (crate::resident::TODO,Rect::new(30.+width,102.,width,30.),"快速记待办"),
+        (crate::resident::CENTER,Rect::new(40.+2.*width,102.,width,30.),"控制中心"),
+    ]
+}
 pub fn update_close(w:f64)->Rect{let r=dotisle_render::update_card::close(w);Rect::new(r.x0,r.y0,r.width(),r.height())}
 pub fn update_skip(w:f64)->Rect{let r=dotisle_render::update_card::skip(w);Rect::new(r.x0,r.y0,r.width(),r.height())}
 pub const ACTIVITY_CLOSE:i32=53;
 pub fn activity_close(w:f64)->Rect{Rect::new(w-48.,14.,28.,28.)}
 pub fn update_primary(w:f64,h:f64)->Rect{let r=dotisle_render::update_card::primary(w,h);Rect::new(r.x0,r.y0,r.width(),r.height())}
 
+#[cfg(test)]mod a1_layout_tests{use super::*;
+ #[test]fn a1_tool_controls_stay_inside_the_reference_card(){
+  for w in [442.,476.]{let h=A1_PANEL_HEIGHT;
+   let close=a1_close(w);assert!(close.x+close.w<=w-10.&&close.y>=12.);
+   let new=a1_todo_new(w);assert!(new.x>=w-110.&&new.x+new.w<close.x);
+   let manage=a1_todo_footer(w,h);assert!(manage.x+manage.w<=w-20.&&manage.y+manage.h<=h-13.);
+   let primary=a1_update_primary(w,h);assert!(primary.x+primary.w<=w-60.&&primary.y+primary.h<=h-10.);
+   if let Some((id,secondary,_))=a1_update_secondary(w,h,"ready"){assert!([82,52,51].contains(&id));assert!(primary.x+primary.w<=secondary.x);}
+   let refresh=a1_plugin_refresh(w,h);assert!(refresh.x+refresh.w<=w-10.&&refresh.y+refresh.h<=h-10.);
+   let buttons=a1_resident_buttons(w);for(i,(_,r,_))in buttons.iter().enumerate(){assert!(r.x>=20.&&r.x+r.w<=w-20.);for(_,b,_)in &buttons[i+1..]{assert!(r.x+r.w<=b.x);}}
+  }
+ }
+ #[test]fn a1_timer_and_todo_targets_are_disjoint_from_footer(){
+  let(w,h)=(442.,A1_PANEL_HEIGHT);let buttons=a1_timer_buttons(w,h);for(i,(_,a))in buttons.iter().enumerate(){assert!(a.y>150.&&a.y+a.h<=h-10.);for(_,b)in &buttons[i+1..]{assert!(a.x+a.w<=b.x||b.x+b.w<=a.x);}}
+  let vp=a1_todo_viewport(w,h);let footer=a1_todo_footer(w,h);assert!(vp.y+vp.h<=footer.y+1.);assert_eq!(a1_todo_hit(w,h,4,0.,vp.x+20.,vp.y+20.),Some(0));assert_eq!(a1_todo_hit(w,h,4,0.,footer.x+20.,footer.y+8.),None);
+ }
+}
 #[cfg(test)]mod expressive_tests{use super::*;
  #[test]fn tool_targets_remain_disjoint_inside_the_card(){for w in [340.,400.,592.]{for mini in [false,true]{let h=if mini{132.}else{220.};let buttons=if mini{mini_timer_buttons(w,h)}else{timer_buttons(w,h)};for(i,(_,a))in buttons.iter().enumerate(){assert!(a.x>=16.&&a.x+a.w<=w-16.&&a.y+a.h<=h-4.);for(_,b)in &buttons[i+1..]{assert!(a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y);}}}}
  }

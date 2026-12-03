@@ -10,8 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var materialOptions = [3][2]string{{"曜光玻璃", "LightField"}, {"亚克力", "Acrylic"}, {"液态玻璃 Beta", "LiquidGlass"}}
-
 // islandSetting reads one island setting with its default. Motion/Spring keys are
 // flat wire names but live nested in the state map (settings.json stores a Motion
 // object); model.rs setting() does the same prefix demux for the Rust UI.
@@ -99,6 +97,26 @@ func (a *App) islandChoices(c *ui.Context, p *Palette, x, y, w float32, title, k
 		}
 	}
 	SegmentedKeyed(c, p, key, x+24, y+52, w-48, labels, index, func(i int) { a.pushNative(key, options[i][1]) })
+	return y + 124
+}
+
+// islandMaterialChoices is islandChoices with read-only legacy migration: a
+// stored LiquidGlass value displays as Acrylic and can only be changed back to
+// LightField or Acrylic. It never rewrites the saved value until the user acts.
+func (a *App) islandMaterialChoices(c *ui.Context, p *Palette, settings map[string]any, x, y, w float32, title, key, def string) float32 {
+	s := &p.Scheme
+	settingCard(c, x, y, w, 108, s.Container)
+	Label(c, title, x+24, y+15, 15, s.OnSurface, true, w-48)
+	selected := materialSelectedValue60(settings, key, def)
+	labels := make([]string, len(materialOptions))
+	index := -1
+	for i, opt := range materialOptions {
+		labels[i] = opt[0]
+		if selected == opt[1] {
+			index = i
+		}
+	}
+	SegmentedKeyed(c, p, key, x+24, y+52, w-48, labels, index, func(i int) { a.pushNative(key, materialOptions[i][1]) })
 	return y + 124
 }
 
@@ -222,13 +240,13 @@ func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 
 	return y
 }
 
-// musicLayoutChoices draws the three redesigned layout preview cards.
+// musicLayoutChoices 绘制三套全新音乐展开排版卡（1:1 映射桌面端黑曜石展开结构），全部子元素屏蔽输入以免吞掉选卡点击。
 func (a *App) musicLayoutChoices(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	options := [][3]string{
-		{"光屿画廊", "SideBySide", "左翼大唱片与中缝曜光"},
-		{"流光分栏", "Separated", "电影顶眉与宽幕歌词"},
-		{"星幕歌词", "LyricFocus", "极简中轴居中大歌词"},
+		{"双栏均衡", "SideBySide", "左翼封面信息 · 右侧三行歌词"},
+		{"宽幅歌词", "Separated", "顶部精简信息带 · 全宽主副歌词"},
+		{"居中沉浸", "LyricFocus", "顶部微缩头组 · 居中三行大歌词"},
 	}
 	selected := a.islandString("MusicExpandedLayout", "SideBySide")
 	if selected == "FluidCloud" {
@@ -236,45 +254,107 @@ func (a *App) musicLayoutChoices(c *ui.Context, p *Palette, x, y, w float32) flo
 	}
 	cw := (w - 24) / 3
 	for i, opt := range options {
+		opt := opt
 		cardX := x + float32(i)*(cw+12)
 		on := selected == opt[1]
-		card := ui.ButtonBase(c).Absolute().Left(cardX).Top(y).Width(cw).Height(156).
-			Radius(16).Label("选择" + opt[0])
+		card := ui.ButtonBase(c).Absolute().Left(cardX).Top(y).Width(cw).Height(180).
+			Radius(16).Label("选择" + opt[0]).Cursor(ui.CursorPointer)
 		if on {
-			card.Background(Col(s.PrimaryContainer)).Border(2, Col(s.Primary))
+			card.Background(AlphaCol(s.Primary, 0.08)).Border(2, Col(s.Primary))
 		} else {
 			card.Background(Col(s.Container)).Border(1, Col(s.OutlineVariant))
 		}
 		if card.Clicked() {
 			a.pushNative("MusicExpandedLayout", opt[1])
 		}
-		// 呼应三套重制桌面端布局的结构示意图
+		// 1:1 呼应桌面实机黑曜石展开岛的缩略预览盒
 		card.Children(func() {
-			ink := s.OnSurface
-			switch opt[1] {
-			case "SideBySide":
-				ui.Box(c).Absolute().Left(12).Top(14).Width(42).Height(42).Radius(9).Background(Col(s.High))
-				ui.Box(c).Absolute().Left(12).Top(60).Width(30).Height(4).Radius(2).Background(Col(s.Primary))
-				ui.Box(c).Absolute().Left(62).Top(16).Width(cw - 86).Height(7).Radius(3.5).Background(Col(ink))
-				ui.Box(c).Absolute().Left(60).Top(34).Width(2).Height(18).Radius(1).Background(Col(s.Primary))
-				ui.Box(c).Absolute().Left(66).Top(36).Width(cw - 80).Height(7).Radius(3.5).Background(Col(ink))
-			case "Separated":
-				ui.Box(c).Absolute().Left(14).Top(14).Width(24).Height(24).Radius(5).Background(Col(s.High))
-				ui.Box(c).Absolute().Left(45).Top(17).Width(cw - 76).Height(6).Radius(3).Background(Col(ink))
-				ui.Box(c).Absolute().Left(45).Top(28).Width(cw - 96).Height(5).Radius(2.5).Background(Col(s.OutlineVariant))
-				ui.Box(c).Absolute().Left(14).Top(50).Width(cw - 28).Height(8).Radius(4).Background(Col(ink))
-				ui.Box(c).Absolute().Left(14).Top(66).Width(cw - 64).Height(6).Radius(3).Background(Col(s.OutlineVariant))
-			default:
-				ui.Box(c).Absolute().Left(cw/2 - 38).Top(14).Width(22).Height(22).Radius(5).Background(Col(s.High))
-				ui.Box(c).Absolute().Left(cw/2 - 10).Top(22).Width(48).Height(6).Radius(3).Background(Col(s.OutlineVariant))
-				ui.Box(c).Absolute().Left(18).Top(50).Width(cw - 36).Height(9).Radius(4.5).Background(Col(ink))
-				ui.Box(c).Absolute().Left(32).Top(68).Width(cw - 64).Height(6).Radius(3).Background(Col(s.OutlineVariant))
+			shellW := cw - 24
+			shell := ui.Box(c).Absolute().Left(12).Top(12).Width(shellW).Height(104).Radius(14).
+				Background(Col(0x101216)).Border(1, AlphaCol(0xFFFFFF, 0.14)).IgnoreInput(true)
+			shell.Children(func() {
+				// 共用底部细进度条与控制圆点
+				ui.Box(c).Absolute().Left(14).Top(78).Width(shellW - 28).Height(2.5).Radius(1.25).
+					Background(AlphaCol(0xFFFFFF, 0.18)).IgnoreInput(true)
+				ui.Box(c).Absolute().Left(14).Top(78).Width((shellW - 28) * 0.44).Height(2.5).Radius(1.25).
+					Background(Col(0xFFE0A8)).IgnoreInput(true)
+				ui.Box(c).Absolute().Left(shellW/2 - 7).Top(86).Width(14).Height(14).Radius(7).
+					Background(AlphaCol(0xFFFFFF, 0.22)).IgnoreInput(true)
+				ui.Box(c).Absolute().Left(shellW/2 - 22).Top(89).Width(8).Height(8).Radius(4).
+					Background(AlphaCol(0xFFFFFF, 0.14)).IgnoreInput(true)
+				ui.Box(c).Absolute().Left(shellW/2 + 14).Top(89).Width(8).Height(8).Radius(4).
+					Background(AlphaCol(0xFFFFFF, 0.14)).IgnoreInput(true)
+
+				// 右上 4 柱微缩暖金音浪
+				for k, bh := range []float32{5, 9, 7, 4} {
+					ui.Box(c).Absolute().Left(shellW - 24 + float32(k)*3.2).Top(14 + (9-bh)/2).Width(2).Height(bh).Radius(1).
+						Background(Col(0xFFE0A8)).IgnoreInput(true)
+				}
+
+				switch opt[1] {
+				case "SideBySide":
+					// 左：76×76 等比封面 + 歌名/歌手/耳机微行；右：三行歌词（中行暖金）
+					ui.Box(c).Absolute().Left(12).Top(14).Width(32).Height(32).Radius(7).
+						Background(Col(0x3B82F6)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(50).Top(15).Width(36).Height(5.5).Radius(2.75).
+						Background(Col(0xFFFFFF)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(50).Top(25).Width(24).Height(4).Radius(2).
+						Background(AlphaCol(0xFFFFFF, 0.55)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(50).Top(34).Width(28).Height(3.5).Radius(1.75).
+						Background(AlphaCol(0xFFFFFF, 0.35)).IgnoreInput(true)
+
+					lx := shellW * 0.52
+					lw := max(float32(36), shellW-lx-14)
+					ui.Box(c).Absolute().Left(lx).Top(26).Width(lw * 0.72).Height(4).Radius(2).
+						Background(AlphaCol(0xFFFFFF, 0.38)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(lx).Top(35).Width(lw * 0.94).Height(6).Radius(3).
+						Background(Col(0xFFE0A8)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(lx).Top(46).Width(lw * 0.80).Height(4).Radius(2).
+						Background(AlphaCol(0xFFFFFF, 0.45)).IgnoreInput(true)
+				case "Separated":
+					// 顶部紧凑小封面+歌名歌手+细渐隐分隔线+全宽双行大歌词
+					ui.Box(c).Absolute().Left(12).Top(11).Width(20).Height(20).Radius(5).
+						Background(Col(0xEC4899)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(38).Top(13).Width(56).Height(5).Radius(2.5).
+						Background(Col(0xFFFFFF)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(38).Top(22).Width(44).Height(4).Radius(2).
+						Background(AlphaCol(0xFFFFFF, 0.52)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(14).Top(37).Width(shellW - 28).Height(1).
+						Background(AlphaCol(0xFFFFFF, 0.16)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(14).Top(46).Width(shellW - 36).Height(7).Radius(3.5).
+						Background(Col(0xFFE0A8)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(14).Top(59).Width(shellW - 64).Height(5).Radius(2.5).
+						Background(AlphaCol(0xFFFFFF, 0.52)).IgnoreInput(true)
+				default:
+					// 顶部对称微缩头组 + 居中三行宽幕歌词舞台
+					headW := float32(76)
+					hx := (shellW - headW) / 2
+					ui.Box(c).Absolute().Left(hx).Top(10).Width(18).Height(18).Radius(4.5).
+						Background(Col(0x8B5CF6)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(hx + 24).Top(12).Width(52).Height(5).Radius(2.5).
+						Background(Col(0xFFFFFF)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(hx + 24).Top(20).Width(34).Height(3.5).Radius(1.75).
+						Background(AlphaCol(0xFFFFFF, 0.52)).IgnoreInput(true)
+
+					ui.Box(c).Absolute().Left((shellW - 84) / 2).Top(36).Width(84).Height(4).Radius(2).
+						Background(AlphaCol(0xFFFFFF, 0.36)).IgnoreInput(true)
+					wMain := max(float32(60), shellW-48)
+					ui.Box(c).Absolute().Left((shellW - wMain) / 2).Top(45).Width(wMain).Height(7.5).Radius(3.75).
+						Background(Col(0xFFE0A8)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left((shellW - 96) / 2).Top(58).Width(96).Height(4.5).Radius(2.25).
+						Background(AlphaCol(0xFFFFFF, 0.50)).IgnoreInput(true)
+				}
+			})
+			if on {
+				ui.Box(c).Absolute().Left(cw - 32).Top(18).Width(18).Height(18).Radius(9).
+					Background(Col(s.Primary)).IgnoreInput(true)
+				CenteredText(c, "✓", cw-32, 18, 18, 18, 11, 0xFFFFFF, true).IgnoreInput(true)
 			}
-			Label(c, opt[0], 16, 102, 13, s.OnSurface, true, cw-32)
-			Label(c, opt[2], 16, 126, 11, s.OnSurfaceVariant, false, cw-32)
+			Label(c, opt[0], 14, 126, 14, s.OnSurface, true, cw-28).IgnoreInput(true)
+			Label(c, opt[2], 14, 150, 11, s.OnSurfaceVariant, false, cw-28).IgnoreInput(true)
 		})
 	}
-	return y + 172
+	return y + 194
 }
 
 // islandTabMaterial is tab 129: 材质与取色.
@@ -289,8 +369,8 @@ func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) floa
 	a.anchorPicker(entry, "IslandDynamicSeedColor")
 	y += 64
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
-		{"胶囊与迷你细条动态色彩", "让收起时的液态玻璃本体随选定色源变色，不影响展开卡片。", "CoverBackground", false},
-		{"展开卡片动态色彩", "让展开卡片的液态玻璃本体随选定色源变色，也生成主题强调色。", "ExpandedMonetEnabled", true},
+		{"胶囊与迷你细条动态色彩", "让收起时的胶囊本体随选定色源变色，不影响展开卡片。", "CoverBackground", false},
+		{"展开卡片动态色彩", "让展开卡片的玻璃本体随选定色源变色，也生成主题强调色。", "ExpandedMonetEnabled", true},
 		{"歌词进度涂色", "跟随演唱进度填充原文歌词。", "WordHighlight", true},
 		{"歌词填色动态色彩", "使用同一来源的强调色，与展开卡片背景独立；关闭后使用下方自定填色。", "LyricColorFromCover", true},
 		{"封面磨砂叠层", "在亚克力与曜光玻璃展开卡片中叠加高级氛围色场封面。", "ExpandedCoverOverlay", false},
@@ -300,13 +380,14 @@ func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) floa
 	y = a.islandColorRow(c, p, x, y, w, "展开卡片组件", "ExpandedComponentColor", "#FFFFFF")
 	y = a.islandColorRow(c, p, x, y, w, "歌词进度高亮", "LyricProgressColor", "#DDF6FF")
 	y = a.islandHeading(c, p, "卡片与弹窗材质", x, y, w)
+	materialSettings := migrateIslandMaterialSettings60(a.settings())
 	for _, row := range []struct{ title, key, def string }{
-		{"经典胶囊", "ClassicCapsuleMaterial", "LightField"},
-		{"展开卡片 · 两种模式共用", "IslandMaterial", "LightField"},
-		{"迷你细条", "MiniMaterial", "LightField"},
-		{"弹窗与提醒（通知 / 系统提示 / 验证码）", "PopupMaterial", "Acrylic"},
+		{"经典胶囊", "ClassicCapsuleMaterial", islandMaterialDefaults60["ClassicCapsuleMaterial"]},
+		{"展开卡片 · 两种模式共用", "IslandMaterial", islandMaterialDefaults60["IslandMaterial"]},
+		{"迷你细条", "MiniMaterial", islandMaterialDefaults60["MiniMaterial"]},
+		{"弹窗与提醒（通知 / 系统提示 / 验证码）", "PopupMaterial", islandMaterialDefaults60["PopupMaterial"]},
 	} {
-		y = a.islandChoices(c, p, x, y, w, row.title, row.key, row.def, materialOptions[:])
+		y = a.islandMaterialChoices(c, p, materialSettings, x, y, w, row.title, row.key, row.def)
 	}
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{})
 	y = a.islandHeading(c, p, "灵动岛透明度", x, y, w)
@@ -316,13 +397,6 @@ func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) floa
 	y = a.islandRange(c, p, x, y, w, "展开卡片叠层强度", "AcrylicCardOpacity", 60, 0, 100, "%")
 	y = a.islandRange(c, p, x, y, w, "胶囊磨砂", "AcrylicCapsuleFrost", 40, 0, 100, "%")
 	y = a.islandRange(c, p, x, y, w, "胶囊叠层强度", "AcrylicCapsuleOpacity", 0, 0, 100, "%")
-	y = a.islandHeading(c, p, "液态玻璃（Beta · 独立光学折射材质）", x, y, w)
-	y = a.islandChoices(c, p, x, y, w, "背景采样来源（实时画面下第三方截图默认不可见，切换仅壁纸可恢复）", "LiquidGlassSource", "Live",
-		[][2]string{{"实时画面", "Live"}, {"仅桌面壁纸", "Wallpaper"}})
-	y = a.islandRange(c, p, x, y, w, "边缘折射强度", "LiquidGlassRefraction", 76, 0, 100, "%")
-	y = a.islandRange(c, p, x, y, w, "边缘色散", "LiquidGlassDispersion", 46, 0, 100, "%")
-	y = a.islandRange(c, p, x, y, w, "背景模糊", "LiquidGlassBlur", 8, 0, 100, "%")
-	y = a.islandRange(c, p, x, y, w, "玻璃本体着色深度（0% 不染色）", "LiquidGlassTint", 6, 0, 100, "%")
 	return y
 }
 

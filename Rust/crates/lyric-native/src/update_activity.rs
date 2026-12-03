@@ -51,12 +51,17 @@ impl Hub{
  /// A prepared (`ready`) or finished (`completed`) update stays selectable for the user, but it
  /// never counts as running work, otherwise the island could never retract again.
  pub fn selectable(&self)->bool{self.active()||matches!(self.phase(),"available"|"ready"|"failed"|"completed")}
- pub fn check(&mut self,manual:bool){if self.rx.is_some()||self.active()||matches!(self.phase(),"ready"){return}self.manual=manual;self.last=Instant::now();self.last_progress=Instant::now();self.meta["lastAttempt"]=json!(epoch());let _=lyric_backend::io::save_settings(&self.path,&self.meta);if manual{self.state=json!({"phase":"checking","message":"正在检查所选更新源，连接失败时自动切换…"});}let(tx,rx)=mpsc::channel();self.rx=Some(rx);let channel=self.channel().to_owned();let source=self.source().to_owned();std::thread::spawn(move||{let _=tx.send(lyric_backend::updates::check_preferred(&channel,&source));});}
+ pub fn check(&mut self,manual:bool){
+  if lyric_backend::updates::DESIGN_PREVIEW_OTA_PAUSED {
+   if manual { self.state = json!({"phase":"idle","message":lyric_backend::updates::DESIGN_PREVIEW_OTA_MESSAGE}); }
+   return;
+  }
+  if self.rx.is_some()||self.active()||matches!(self.phase(),"ready"){return}self.manual=manual;self.last=Instant::now();self.last_progress=Instant::now();self.meta["lastAttempt"]=json!(epoch());let _=lyric_backend::io::save_settings(&self.path,&self.meta);if manual{self.state=json!({"phase":"checking","message":"正在检查所选更新源，连接失败时自动切换…"});}let(tx,rx)=mpsc::channel();self.rx=Some(rx);let channel=self.channel().to_owned();let source=self.source().to_owned();std::thread::spawn(move||{let _=tx.send(lyric_backend::updates::check_preferred(&channel,&source));});}
  pub fn tick(&mut self,enabled:bool,demo:bool)->bool{
   let result=self.rx.as_ref().and_then(|rx|rx.try_recv().ok());let mut changed=false;
   if let Some(result)=result{self.rx=None;changed=true;match result{Ok(release)=>{self.release=release.clone();let newer=release["newer"]==true;let version=release["version"].as_str().unwrap_or("").to_owned();let skipped=newer&&self.meta["skippedVersion"].as_str()==Some(version.as_str());let deliver=newer&&!skipped;self.state=json!({"phase":if deliver{"available"}else if skipped{"skipped"}else{"idle"},"version":release["version"],"message":if skipped{json!("已跳过这个版本；发布下一个版本后会再次提醒。")}else{release["message"].clone()}});self.state["source"]=release["source"].clone();self.state["sourceWarnings"]=release["sourceWarnings"].clone();if deliver{if self.manual||(self.meta["lastNotifiedVersion"].as_str()!=Some(version.as_str())||epoch().saturating_sub(self.meta["lastNotifiedAt"].as_u64().unwrap_or(0))>=86400){self.reminder=true;self.meta["lastNotifiedVersion"]=json!(version);self.meta["lastNotifiedAt"]=json!(epoch());}}self.meta["lastSuccess"]=json!(epoch());let _=lyric_backend::io::save_settings(&self.path,&self.meta);},Err(e)=>{self.error=Some(e.clone());lyric_backend::io::log(&self.path.parent().unwrap().join("Logs"),"UPDATE_ERROR",&e);if self.manual{self.state=json!({"phase":"failed","message":e});self.reminder=true;}}}}
   // A background check stays silent: only a prepared task or a manual check may run while idle.
-  if enabled&&!demo&&self.rx.is_none()&&!self.active()&&self.phase()!="ready"&&self.last.elapsed()>Duration::from_secs(30)&&epoch().saturating_sub(self.meta["lastAttempt"].as_u64().unwrap_or(0))>=43200{self.check(false);}
+  if enabled&&!lyric_backend::updates::DESIGN_PREVIEW_OTA_PAUSED&&!demo&&self.rx.is_none()&&!self.active()&&self.phase()!="ready"&&self.last.elapsed()>Duration::from_secs(30)&&epoch().saturating_sub(self.meta["lastAttempt"].as_u64().unwrap_or(0))>=43200{self.check(false);}
   // Installing cannot be cancelled and the helper owns the surface after exit, so it must not
   // be reported as stalled while it is deliberately waiting for or replacing the app.
   if self.active()&&!matches!(self.phase(),"applying"|"restarting")&&self.last_progress.elapsed()>Duration::from_secs(150){self.state=json!({"phase":"failed","message":"更新助手长时间未响应，原程序保持不变。"});self.action.clear();changed=true;}
@@ -135,7 +140,17 @@ impl Hub{
    _=>self.state["message"].as_str().unwrap_or("").to_owned(),
   };
   let title=if version.is_empty(){label.to_owned()}else{format!("{label} {version}")};
-  crate::activities::Panel{kind:3,title,value,subtitle,progress,running:self.active(),accent:0xff008af3,tasks:if action.is_empty(){vec![]}else{vec![crate::activities::Task{title:action.into(),..Default::default()}]},..Default::default()}
+  let note=self.release["releaseNotes"].as_str().or_else(||self.state["message"].as_str()).unwrap_or("").lines().next().unwrap_or("").trim().chars().take(160).collect::<String>();
+  crate::activities::Panel{
+   kind:3,title,value,subtitle,progress,running:self.active(),accent:0xff008af3,
+   tasks:if action.is_empty(){vec![]}else{vec![crate::activities::Task{title:action.into(),..Default::default()}]},
+   source:self.source().into(),
+   note,
+   received:if received>0{amount(received)}else{String::new()},
+   total:total.map(amount).unwrap_or_default(),
+   speed:if speed>=1048576{format!("{:.1} MB/s",speed as f64/1048576.)}else if speed>0{format!("{:.0} KB/s",speed as f64/1024.)}else{String::new()},
+   ..Default::default()
+  }
  }
 }
 #[cfg(test)]mod tests{use super::*;

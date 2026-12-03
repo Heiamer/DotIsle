@@ -72,7 +72,7 @@ impl Layout {
   let preset_frame=self.uses_preset_frame();
   g.height=crate::music_layout::music_height(mix,font);
   if !preset_frame{
-   let zero=Rect::default();g.cover=zero;g.title=zero;g.artist=zero;g.lyric=zero;g.secondary=zero;g.status_dot=zero;g.status_text=zero;g.track=zero;g.elapsed=zero;g.total=zero;g.progress_hit=zero;g.seek_chip=zero;g.text_hit=zero;for(_,r)in &mut g.buttons{*r=zero;}
+   let zero=Rect::default();g.cover=zero;g.title=zero;g.artist=zero;g.lyric=zero;g.secondary=zero;g.status_dot=zero;g.status_text=zero;g.track=zero;g.elapsed=zero;g.total=zero;g.progress_hit=zero;g.seek_chip=zero;g.text_hit=zero;g.volume_rail=zero;g.volume_hit=zero;for(_,r)in &mut g.buttons{*r=zero;}
    let mut y=18.;let align=self.alignment as f64/2.;g.align=align;g.split=0.;
    for slot in self.modules.iter().filter(|s|s.visible){match slot.kind{
     Module::Header=>{let size=if self.show_cover{self.cover_size}else{0.};let tx=if size>0.{size+36.}else{20.};let tw=(width-tx-20.).max(1.);if size>0.{g.cover=Rect::new(20.,y,size,size);}let h=size.max(48.);g.title=Rect::new(tx,y+(h-46.)/2.,tw,24.);g.artist=Rect::new(tx,g.title.y+28.,tw,18.);g.text_hit=Rect::new(tx,y,tw,h);y+=h;},
@@ -106,7 +106,7 @@ impl Layout {
   for mix in [0.,1.,2.,3.,4.]{for font in [11.,14.,20.]{
    let a=Layout::default().geometry(400.,1.,font,mix);
    let b=music_geometry(400.,MusicLayout::SideBySide,mix,1.,font);
-   assert_eq!(a.height,b.height);assert!(eq(a.cover,b.cover));assert!(eq(a.title,b.title));assert!(eq(a.artist,b.artist));assert!(eq(a.lyric,b.lyric));assert!(eq(a.secondary,b.secondary));assert!(eq(a.status_text,b.status_text));assert!(eq(a.progress_hit,b.progress_hit));assert!(eq(a.text_hit,b.text_hit));assert!(eq(a.seek_chip,b.seek_chip));for i in 0..8{assert!(eq(a.buttons[i].1,b.buttons[i].1));}
+   assert_eq!(a.height,b.height);assert!(eq(a.cover,b.cover));assert!(eq(a.title,b.title));assert!(eq(a.artist,b.artist));assert!(eq(a.lyric,b.lyric));assert!(eq(a.secondary,b.secondary));assert!(eq(a.status_text,b.status_text));assert!(eq(a.progress_hit,b.progress_hit));assert!(eq(a.text_hit,b.text_hit));assert!(eq(a.seek_chip,b.seek_chip));assert!(eq(a.volume_rail,b.volume_rail));assert!(eq(a.volume_hit,b.volume_hit));for i in 0..8{assert!(eq(a.buttons[i].1,b.buttons[i].1));}
   }}
  }
  #[test]fn legacy_layouts_open_without_positions_and_reject_invalid_placements(){let l=Layout::default();let v=serde_json::to_value(&l).unwrap();assert!(v.get("elements").is_none());assert!(Layout::from_value(&v).is_ok());let mut l=l;l.elements.push(Placement{element:255,x:20.,y:20.,width:None});assert!(l.validate().is_err());l.elements[0].element=0;l.elements[0].x=f64::NAN;assert!(l.validate().is_err());}

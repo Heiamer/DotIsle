@@ -66,7 +66,7 @@ func CenteredText(c *ui.Context, text string, x, y, w, h, size float32, rgb uint
 	e := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center)
 	e.Children(func() {
-		line := ui.Text(c, text).Font(textFamily(text)).FontSize(size).FixedLineHeight(LineHeight(size)).TextColor(Col(rgb))
+		line := ui.Text(c, text).Font(textFamily(text)).FontSize(size).FixedLineHeight(size * 1.18).TextColor(Col(rgb)).SingleLine()
 		if bold {
 			line.FontWeight(500)
 		}
@@ -332,18 +332,18 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 	var borderCol ui.Color
 	hasBorder := false
 	if !p.HighContrast && on {
-		onBg := uint32(0x181A1F)
-		borderCol = AlphaCol(0x111827, 0.10)
+		onBg := uint32(0x2563EB)
+		borderCol = AlphaCol(0x1D4ED8, 0.35)
 		if p.Dark {
-			onBg = 0xF3F4F6
-			thumbCol = 0x111316
-			borderCol = AlphaCol(0xFFFFFF, 0.18)
+			onBg = 0x3B82F6
+			thumbCol = 0xFFFFFF
+			borderCol = AlphaCol(0x93C5FD, 0.32)
 		}
 		if e.Hovered() {
 			if p.Dark {
-				onBg = 0xFFFFFF
+				onBg = 0x60A5FA
 			} else {
-				onBg = 0x262932
+				onBg = 0x1D4ED8
 			}
 		}
 		e.Background(Col(onBg)).InsetShadow(0, 1, 0, 0, AlphaCol(0xFFFFFF, 0.25))
@@ -472,7 +472,7 @@ func sliderControl(c *ui.Context, p *Palette, label string, x, y, w, h float32, 
 		st.hadPrev = true
 		e = knob
 	} else {
-		box := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h)
+		box := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Label(label)
 		box.Children(func() { visual(c, p, w, h, committed, false, false) })
 		e = box
 	}

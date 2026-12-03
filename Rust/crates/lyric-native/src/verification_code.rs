@@ -1,18 +1,20 @@
 //! Conservative local OTP extraction. Codes are never logged or persisted.
 use crate::layout::Rect;
-pub const WIDTH:f64=384.;
-pub const HEIGHT:f64=84.;
+pub const WIDTH:f64=dotisle_render::tokens::A2_WIDTH;
+pub const HEIGHT:f64=dotisle_render::tokens::A2_HEIGHT_STANDARD;
 #[derive(Clone,Copy,Debug)]
 pub struct Layout{pub body:Rect,pub icon:Rect,pub source:Rect,pub digits:Rect,pub action:Rect,pub compact_action:bool}
-/// Content keeps its final geometry while the live shell reveals and clips it.
+/// 绘制与点击共享几何（A2 标准档 440 × 80 DIP：左图标 x+16 40×40、标题/数字左缘 x+68、右按钮贴合 x+w-16 高 32）。
 pub fn layout(shell:Rect,host_width:f64)->Layout{
     let width=WIDTH.min((host_width-48.).max(140.));
     let body=Rect::new((host_width-width)/2.,shell.y,width,HEIGHT);
-    let compact_action=width<336.;let action_width=if compact_action{28.}else{84.};
-    let x=body.x+60.;let action=Rect::new(body.x+width-20.-action_width,body.y+38.,action_width,28.);
-    Layout{body,icon:Rect::new(body.x+18.,body.y+27.,30.,30.),
-        source:Rect::new(x,body.y+13.,width-80.,18.),
-        digits:Rect::new(x,body.y+34.,(action.x-x-14.).max(1.),36.),action,compact_action}
+    let compact_action=width<336.;
+    let action_width=if compact_action{32.}else{76.};
+    let x=body.x+68.;
+    let action=Rect::new(body.x+width-16.-action_width,body.y+(HEIGHT-32.)/2.,action_width,32.);
+    Layout{body,icon:Rect::new(body.x+16.,body.y+(HEIGHT-40.)/2.,40.,40.),
+        source:Rect::new(x,body.y+15.,(action.x-x-12.).max(1.),17.),
+        digits:Rect::new(x,body.y+35.,(action.x-x-12.).max(1.),30.),action,compact_action}
 }
 pub fn content_alpha(shell_height:f64,mix:f64)->f32{
     (mix.clamp(0.,1.)*((shell_height-(HEIGHT-8.))/8.).clamp(0.,1.)) as f32
@@ -845,7 +847,7 @@ pub fn copy(code:&str,hwnd:windows::Win32::Foundation::HWND)->Result<(),String>{
             for r in [g.icon,g.source,g.digits,g.action]{assert!(r.w>0.&&r.h>0.);assert!(r.x>=g.body.x+16.&&r.x+r.w<=g.body.x+g.body.w-16.);assert!(r.y>=g.body.y+12.&&r.y+r.h<=g.body.y+g.body.h-12.);}
             assert!(g.icon.x+g.icon.w+12.<=g.source.x);
             assert!(g.source.y+g.source.h+3.<=g.digits.y);
-            assert!(g.digits.x+g.digits.w+14.<=g.action.x);
+            assert!(g.digits.x+g.digits.w+12.<=g.action.x);
         }
     }
     #[test]fn mini_and_classic_reveal_fixed_content_without_squeezing_text(){

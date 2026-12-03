@@ -6,12 +6,16 @@ import (
 )
 
 // CenterLayout belongs only to the Go control center, outside schema 3.
+// OverviewView/OverviewCards are the DotIsle 1.0 overview preferences: the
+// card/scroll presentation and the ordered set of visible cards.
 type CenterLayout struct {
-	Sidebar string `json:"sidebar"`
+	Sidebar       string   `json:"sidebar"`
+	OverviewView  string   `json:"overviewView,omitempty"`
+	OverviewCards []string `json:"overviewCards,omitempty"`
 }
 
 func LoadCenterLayout(path string) (CenterLayout, error) {
-	p := CenterLayout{Sidebar: "auto"}
+	p := CenterLayout{Sidebar: "auto", OverviewView: "cards"}
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return p, nil
@@ -27,6 +31,9 @@ func LoadCenterLayout(path string) (CenterLayout, error) {
 	}
 	if p.Sidebar != "expanded" && p.Sidebar != "collapsed" {
 		p.Sidebar = "auto"
+	}
+	if p.OverviewView != "scroll" {
+		p.OverviewView = "cards"
 	}
 	return p, nil
 }

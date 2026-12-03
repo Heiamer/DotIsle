@@ -2,65 +2,162 @@ package ui
 
 import (
 	"fmt"
-	"github.com/egoist/mygo/ui"
+	"math"
 	"sort"
 	"strings"
 	"time"
+
+	"dotisle/settings/themes"
+	"github.com/egoist/mygo/ui"
 )
 
 func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
-	Label(c, "桌面组件", x, y, 18, s.OnSurface, true, w)
-	Label(c, "以下为示例预览。挑选尺寸，添加到桌面后可编辑内容。", x, y+34, 12, s.OnSurfaceVariant, false, w)
+	Label(c, "桌面组件库", x, y, 18, s.OnSurface, true, w)
+	Label(c, "Apple 16px 区块网格 · 176×176 / 368×176 / 368×368 DIP · 16 间隙 · r24 · 4 档光学材质", x, y+34, 12, s.OnSurfaceVariant, false, w)
 	examples := a.widgetGalleryExamples(time.Now())
-	y += 82
+	y += 76
+	y = a.widgetLibraryPanel(c, p, x, y, w) + 22
+	y = a.widgetMaterialShowcase(c, p, x, y, w) + 30
+
+	entries := a.widgetLibraryEntries()
+	selectedKind, hasSelection := a.widgetLibrarySelectedKind(entries)
+	title := "选择组件 · " + itoa(len(entries))
+	if hasSelection {
+		title += " · 已选 " + widgetKindLabel(selectedKind)
+	}
+	Label(c, title, x, y, 16, s.OnSurface, true, w)
 	cw := (w - 20) / 2
 	cardH := float32(306)
-	for i, entry := range widgetKindLabels {
-		xx, yy := x+float32(i%2)*(cw+20), y+float32(i/2)*(cardH+20)
-		if yy+cardH < a.scrollY() || yy > a.scrollY()+float32(clipH) {
-			continue
+	if len(entries) == 0 {
+		// Empty search/category state: no card and no add target, never a hidden kind.
+		Panel(c, p, x, y+30, w, 92, s.Container)
+		Label(c, "没有匹配的组件", x+24, y+50, 14, s.OnSurface, true, w-48)
+		hint := "清空搜索或切换分类以继续选择；不会自动添加任何组件。"
+		if q := strings.TrimSpace(a.widgetLibraryState().query); q != "" {
+			if len(q) > 48 {
+				q = q[:48] + "…"
+			}
+			hint = fmt.Sprintf("没有中文名称或 kind 键匹配「%s」；清空搜索或切换分类后重试，不会自动添加组件。", q)
 		}
-		appleWidgetSurface(c, p, overviewRect{"", xx, yy, cw, cardH})
-		// The gallery stage is quiet; the preview itself keeps native proportions.
-		stage := ui.Box(c).Absolute().Left(xx + 12).Top(yy + 12).Width(cw - 24).Height(184).Radius(17).Background(Col(s.High)).IgnoreInput(true)
-		size := a.widgetSizeOf(entry.kind)
-		dims := widgetDims(size)
-		scale := float32(1)
-		if v := (cw - 48) / float32(dims[0]); v < scale {
-			scale = v
+		Label(c, hint, x+24, y+75, 11, s.OnSurfaceVariant, false, w-48)
+		y += 134
+	} else {
+		Label(c, "以下为示例预览。点击预览选择组件；添加到桌面后展示真实数据，可在桌面右键切换尺寸与材质。", x, y+26, 11, s.OnSurfaceVariant, false, w)
+		y += 58
+		for i, entry := range entries {
+			xx, yy := x+float32(i%2)*(cw+20), y+float32(i/2)*(cardH+20)
+			if yy+cardH < a.scrollY() || yy > a.scrollY()+float32(clipH) {
+				continue
+			}
+			selected := hasSelection && entry.kind == selectedKind
+			appleWidgetSurface(c, p, overviewRect{"", xx, yy, cw, cardH})
+			// The preview stage is the explicit selection target; it keeps native proportions.
+			size := a.widgetSizeOf(entry.kind)
+			dims := widgetDims(size)
+			scale := float32(1)
+			if v := (cw - 48) / float32(dims[0]); v < scale {
+				scale = v
+			}
+			if v := float32(168) / float32(dims[1]); v < scale {
+				scale = v
+			}
+			stage := ui.ButtonBase(c).Key("select-" + entry.kind).Absolute().Left(xx + 12).Top(yy + 12).
+				Width(cw - 24).Height(184).Radius(17).Cursor(ui.CursorPointer)
+			if selected {
+				stage.Border(2, Col(s.Primary))
+			} else {
+				stage.Border(1, AlphaCol(s.OnSurface, 0.08))
+			}
+			if stage.Clicked() {
+				a.setWidgetLibrarySelection(entry.kind)
+			}
+			stage.Children(func() {
+				ui.Box(c).Absolute().Fill().IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+					paintWidgetWallpaperStage(pc, r)
+				})
+				examples.widgetPreview(c, p, entry.kind, size, 0, (cw-24-float32(dims[0])*scale)/2, (184-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale)
+				if selected {
+					ui.Box(c).Absolute().Left(cw - 24 - 28).Top(8).Width(20).Height(20).Radius(10).
+						Background(Col(s.Primary)).IgnoreInput(true)
+					CenteredText(c, "✓", cw-24-28, 8, 20, 20, 12, 0xFFFFFF, true).IgnoreInput(true)
+				}
+			})
+			Label(c, entry.label, xx+20, yy+208, 15, s.OnSurface, true, cw-40)
+			chipW := float32(42)
+			for j, sz := range widgetSizes {
+				sz := sz
+				Chip(c, p, "size-"+entry.kind+sz.key, xx+18+float32(j)*(chipW+5), yy+252, chipW, 32, sz.label, size == sz.key, func() { a.setWidgetSize(entry.kind, sz.key) })
+			}
+			Button(c, p, "add-"+entry.kind+"Original", xx+cw-126, yy+250, 108, 36, "添加到桌面", "add", false, a.widgetLibraryCanAdd(true), func() {
+				a.setWidgetLibrarySelection(entry.kind)
+				a.command("widgetAdd", map[string]any{
+					"kind": entry.kind, "size": size, "style": "original",
+					"material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
+				})
+			})
 		}
-		if v := float32(168) / float32(dims[1]); v < scale {
-			scale = v
-		}
-		stage.Children(func() {
-			examples.widgetPreview(c, p, entry.kind, size, 0, (cw-24-float32(dims[0])*scale)/2, (184-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale)
-		})
-		Label(c, entry.label, xx+20, yy+208, 15, s.OnSurface, true, cw-40)
-		chipW := float32(42)
-		for j, sz := range widgetSizes {
-			Chip(c, p, "size-"+entry.kind+sz.key, xx+18+float32(j)*(chipW+5), yy+252, chipW, 32, sz.label, size == sz.key, func() { a.setWidgetSize(entry.kind, sz.key) })
-		}
-		Button(c, p, "add-"+entry.kind+"Original", xx+cw-126, yy+250, 108, 36, "添加到桌面", "add", false, a.Connected && a.widgetCount() < 16, func() { a.command("widgetAdd", map[string]any{"kind": entry.kind, "size": size, "style": "original"}) })
+		y += float32((len(entries)+1)/2)*(cardH+20) + 12
 	}
-	y += float32((len(widgetKindLabels)+1)/2)*(cardH+20) + 12
 	if msg := stateString(a.State, "", "desktopWidgetError"); msg != "" {
 		Label(c, msg, x, y, 12, s.Error, false, w)
 		y += 36
 	}
-	Label(c, "桌面上的组件 · "+itoa(a.widgetCount()), x, y, 18, s.OnSurface, true, w)
+	Label(c, "已摆放组件 · "+itoa(a.widgetCount()), x, y, 18, s.OnSurface, true, w)
 	y += 48
 	return a.widgetRows(c, p, x, y, w)
+}
+
+// widgetPreviewMaterialPalette 返回组件库当前选定光学材质在炫彩壁纸舞台上的表面、边框与高可读文本配色。
+func (a *App) widgetPreviewMaterialPalette(base *Palette) (ui.Color, ui.Color, themes.Scheme) {
+	mat := a.widgetLibraryMaterial()
+	opacity := a.widgetLibraryOpacity()
+	scheme := base.Scheme
+	switch mat {
+	case "lumen":
+		scheme.OnSurface = 0xFFFFFF
+		scheme.OnSurfaceVariant = 0xDCE8FF
+		scheme.High = 0x3A4B78
+		scheme.Primary = 0x60A5FA
+		return AlphaCol(0xFFFFFF, clampF64(0.22*opacity+0.04, 0.08, 0.42)), AlphaCol(0xFFFFFF, 0.72), scheme
+	case "acrylic":
+		scheme.OnSurface = 0xF8FAFC
+		scheme.OnSurfaceVariant = 0xCBD5E1
+		scheme.High = 0x2C3144
+		scheme.Primary = 0x60A5FA
+		return AlphaCol(0x161822, clampF64(0.76*opacity, 0.35, 0.90)), AlphaCol(0xFFFFFF, 0.24), scheme
+	case "solidDark":
+		scheme.OnSurface = 0xFFFFFF
+		scheme.OnSurfaceVariant = 0x94A3B8
+		scheme.High = 0x1E222D
+		scheme.Primary = 0x60A5FA
+		return Col(0x0D0F14), AlphaCol(0xFFFFFF, 0.14), scheme
+	default: // solidLight
+		scheme.OnSurface = 0x111827
+		scheme.OnSurfaceVariant = 0x64748B
+		scheme.High = 0xF1F5F9
+		scheme.Primary = 0x2563EB
+		return Col(0xFFFFFF), AlphaCol(0x0F172A, 0.10), scheme
+	}
 }
 
 func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, x, y, w, h float32) {
 	dims := widgetDims(size)
 	pw, ph := float32(dims[0]), float32(dims[1])
 	scale := w / pw
-	ui.Box(c).Absolute().Left(x).Top(y).Width(pw).Height(ph).TransformOrigin(0, 0).Scale(scale, scale).Children(func() {
+	bgCol, rimCol, matScheme := a.widgetPreviewMaterialPalette(p)
+	savedPalette := a.Palette
+	matPalette := *p
+	matPalette.Scheme = matScheme
+	matPalette.Dark = a.widgetLibraryMaterial() != "solidLight"
+	a.Palette = matPalette
+	defer func() { a.Palette = savedPalette }()
+
+	ui.Box(c).Absolute().Left(x).Top(y).Width(pw).Height(ph).TransformOrigin(0, 0).Scale(scale, scale).IgnoreInput(true).Children(func() {
 		r := overviewRect{"", 8, 8, pw - 16, ph - 16}
-		appleWidgetSurface(c, p, r)
-		s := &p.Scheme
+		ui.Box(c).Absolute().Left(r.x).Top(r.y).Width(r.w).Height(r.h).Radius(24).
+			Background(bgCol).Border(1.2, rimCol).IgnoreInput(true)
+		s := &matPalette.Scheme
 		xx, yy, ww := float32(24), float32(24), pw-48
 		small, large := size == "small", size == "large"
 		if kind != "calendar" || small {
@@ -431,39 +528,152 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			wMeter(c, xx, ph-56, ww, 6, float32(m.cpu/100), 0x10B981, s.High)
 			Label(c, "↓ 512 KB/s   ↑ 48 KB/s", xx+2, ph-40, 10, s.OnSurfaceVariant, true, ww)
 		case "appFolder":
-			colors := []uint32{0x007AFF, 0x2C2C2E, 0x0EA5E9, 0x636366, 0xF59E0B, 0x374151, 0x9333EA, 0x059669, 0x4F46E5}
+			type appTile struct {
+				top, bot uint32
+				glyph    string
+			}
+			tiles := []appTile{
+				{0x38BDF8, 0x0284C7, "compass"},
+				{0x374151, 0x111827, "terminal"},
+				{0x34D399, 0x059669, "mail"},
+				{0x64748B, 0x334155, "gear"},
+				{0xFBBF24, 0xD97706, "note"},
+				{0xF472B6, 0xDB2777, "music"},
+				{0xA78BFA, 0x6D28D9, "wave"},
+				{0x60A5FA, 0x2563EB, "clock"},
+				{0x818CF8, 0x4F46E5, "calc"},
+			}
 			if large {
-				gap := float32(10)
-				cell := float32(72)
-				ox, oy := xx+(ww-cell*3-gap*2)/2, yy+26
+				gap := float32(12)
+				cell := float32(74)
+				ox, oy := xx+(ww-cell*3-gap*2)/2, yy+34
 				for i := 0; i < 9; i++ {
 					cx := ox + float32(i%3)*(cell+gap)
 					cy := oy + float32(i/3)*(cell+gap)
-					ui.Box(c).Absolute().Left(cx).Top(cy).Width(cell).Height(cell).Radius(16).Background(Col(colors[i]))
+					paintAppFolderTile(c, cx, cy, cell, 17, tiles[i].top, tiles[i].bot, tiles[i].glyph)
+				}
+			} else if small {
+				// 小尺寸确保从 yy+26 起铺设 2×2 网格，与顶部“应用文件夹”标题保持充分间距绝不重叠。
+				gap := float32(8)
+				iconS := float32(46)
+				ox := xx + (ww-iconS*2-gap)/2
+				oy := yy + 26
+				for i := 0; i < 4; i++ {
+					cx := ox + float32(i%2)*(iconS+gap)
+					cy := oy + float32(i/2)*(iconS+gap)
+					paintAppFolderTile(c, cx, cy, iconS, 12, tiles[i].top, tiles[i].bot, tiles[i].glyph)
 				}
 			} else {
-				cols := 4
-				if small {
-					cols = 2
-				}
 				gap := float32(10)
-				iconS := float32(58)
-				if small {
-					iconS = 54
-				}
-				ox := xx + (ww-float32(cols)*iconS-float32(cols-1)*gap)/2
-				oy := yy + (ph-yy*2-iconS)/2
-				if small {
-					oy = yy + 6
-				}
+				iconS := float32(60)
+				ox := xx + (ww-iconS*4-gap*3)/2
+				cy := yy + 38
 				for i := 0; i < 4; i++ {
-					cx, cy := ox+float32(i%cols)*(iconS+gap), oy
-					if small {
-						cy = oy + float32(i/2)*(iconS+gap)
-					}
-					ui.Box(c).Absolute().Left(cx).Top(cy).Width(iconS).Height(iconS).Radius(14).Background(Col(colors[i]))
+					cx := ox + float32(i)*(iconS+gap)
+					paintAppFolderTile(c, cx, cy, iconS, 15, tiles[i].top, tiles[i].bot, tiles[i].glyph)
 				}
 			}
 		}
 	})
+}
+
+// paintAppFolderTile 绘制 macOS/iOS 级立体渐变圆角磁贴与居中纯白矢量微图标。
+func paintAppFolderTile(c *ui.Context, x, y, size, radius float32, topCol, botCol uint32, glyph string) {
+	ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).Radius(radius).IgnoreInput(true).
+		Draw(func(pc *ui.Painter, r ui.Rect) {
+			pc.Clip(r, radius, func() {
+				pc.FillGradient(r, ui.LinearGradient{From: Col(topCol), To: Col(botCol), Angle: 180}, 0)
+				topHalf := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H * 0.45}
+				pc.FillGradient(topHalf, ui.LinearGradient{From: AlphaCol(0xFFFFFF, 0.28), To: AlphaCol(0xFFFFFF, 0), Angle: 180}, 0)
+			})
+			pc.Stroke(r, AlphaCol(0xFFFFFF, 0.35), radius, 0.8)
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			s := r.W * 0.46
+			white := AlphaCol(0xFFFFFF, 0.96)
+			sw := max(1.5, s*0.11)
+			fillCircle := func(x, y, rad float32, c ui.Color) {
+				var cp ui.Path
+				cp.Circle(x, y, rad)
+				pc.FillPath(&cp, c)
+			}
+			strokeCircle := func(x, y, rad, width float32, c ui.Color) {
+				var cp ui.Path
+				cp.Circle(x, y, rad)
+				pc.StrokePath(&cp, width, c)
+			}
+			switch glyph {
+			case "compass":
+				strokeCircle(cx, cy, s*0.44, sw, white)
+				var needle ui.Path
+				needle.MoveTo(cx+s*0.24, cy-s*0.24)
+				needle.LineTo(cx+s*0.07, cy+s*0.07)
+				needle.LineTo(cx-s*0.24, cy+s*0.24)
+				needle.LineTo(cx-s*0.07, cy-s*0.07)
+				needle.Close()
+				pc.FillPath(&needle, white)
+			case "terminal":
+				var p ui.Path
+				p.MoveTo(cx-s*0.36, cy-s*0.24)
+				p.LineTo(cx-s*0.06, cy)
+				p.LineTo(cx-s*0.36, cy+s*0.24)
+				p.MoveTo(cx+s*0.04, cy+s*0.24)
+				p.LineTo(cx+s*0.38, cy+s*0.24)
+				pc.StrokePath(&p, sw, white)
+			case "mail":
+				bw, bh := s*0.86, s*0.64
+				pc.Stroke(ui.Rect{X: cx - bw/2, Y: cy - bh/2, W: bw, H: bh}, white, s*0.1, sw)
+				var p ui.Path
+				p.MoveTo(cx-bw/2+1, cy-bh/2+1)
+				p.LineTo(cx, cy+bh*0.12)
+				p.LineTo(cx+bw/2-1, cy-bh/2+1)
+				pc.StrokePath(&p, sw, white)
+			case "gear":
+				strokeCircle(cx, cy, s*0.26, sw, white)
+				for k := 0; k < 6; k++ {
+					ang := float64(k) * math.Pi / 3
+					pc.Line(cx+float32(math.Cos(ang))*s*0.30, cy+float32(math.Sin(ang))*s*0.30,
+						cx+float32(math.Cos(ang))*s*0.44, cy+float32(math.Sin(ang))*s*0.44, sw, white)
+				}
+			case "note":
+				pc.Fill(ui.Rect{X: cx - s*0.36, Y: cy - s*0.42, W: s * 0.72, H: s * 0.84}, white, s*0.1)
+				lineC := AlphaCol(botCol, 0.75)
+				for _, dy := range []float32{-0.16, 0.04, 0.24} {
+					pc.Line(cx-s*0.18, cy+s*dy, cx+s*0.18, cy+s*dy, 1.4, lineC)
+				}
+			case "music":
+				fillCircle(cx-s*0.20, cy+s*0.24, s*0.15, white)
+				fillCircle(cx+s*0.20, cy+s*0.16, s*0.15, white)
+				var st ui.Path
+				st.MoveTo(cx-s*0.09, cy+s*0.22)
+				st.LineTo(cx-s*0.09, cy-s*0.28)
+				st.LineTo(cx+s*0.31, cy-s*0.36)
+				st.LineTo(cx+s*0.31, cy+s*0.14)
+				pc.StrokePath(&st, sw, white)
+			case "wave":
+				var wv ui.Path
+				wv.MoveTo(cx-s*0.42, cy+s*0.05)
+				wv.LineTo(cx-s*0.16, cy+s*0.05)
+				wv.LineTo(cx-s*0.03, cy-s*0.28)
+				wv.LineTo(cx+s*0.12, cy+s*0.26)
+				wv.LineTo(cx+s*0.24, cy)
+				wv.LineTo(cx+s*0.42, cy)
+				pc.StrokePath(&wv, sw, white)
+			case "clock":
+				strokeCircle(cx, cy, s*0.42, sw, white)
+				pc.Line(cx, cy, cx, cy-s*0.24, sw, white)
+				pc.Line(cx, cy, cx+s*0.20, cy+s*0.10, sw, Col(0xFFE082))
+			default:
+				for row := 0; row < 2; row++ {
+					for col := 0; col < 2; col++ {
+						kx := cx - s*0.18 + float32(col)*s*0.36
+						ky := cy - s*0.18 + float32(row)*s*0.36
+						colDot := white
+						if row == 1 && col == 1 {
+							colDot = Col(0xFF9F0A)
+						}
+						fillCircle(kx, ky, s*0.12, colDot)
+					}
+				}
+			}
+		})
 }

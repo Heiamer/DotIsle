@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 pub fn defaults() -> Value {
-    let mut defaults = json!({"AutoCheckUpdatesEnabled":true,"LyricColorFromCover":true,"DeviceRemindersEnabled":true,"DeviceSoundEnabled":true,"DeviceSound":"Connect","DeviceSoundPath":"","DeviceVolume":55.,"HeadphoneConnectionRemindersEnabled":true,"SpeakerConnectionRemindersEnabled":true,"GamepadConnectionRemindersEnabled":true,"MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,"DeviceDisconnectRemindersEnabled":true,"SystemStateHintsEnabled":true,"SystemStateHintPlacement":"Island","CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,"SwipeActivities":true,"AutoCompactMaxWidth":420.,"TodoDefaultColor":"#F3D79B","TodoRemindersEnabled":true,"TodoIslandEnabled":true,"AutoCompactWidth":true,"CompactTranslation":true,"ChineseTwoLine":true,"NotificationSoundEnabled":true,"TodoSoundEnabled":true,"NotificationSound":"Soft","TodoSound":"Bell","NotificationSoundPath":"","TodoSoundPath":"","QuickReminderHotkey":"","FocusCountUp":false,"FocusPauseOnLock":false,"AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,"NotificationVolume":35.,"TodoVolume":45.,"CompactWidth":260.,"FontSize":14.,"Floating":false,"Translation":true,"TranslationButton":true,"Animation":true,"HoverExpand":false,"ClickAnywhereExpand":true,"NotificationsEnabled":true,"PauseNotifications":false,"NotificationClickOpenApp":true,"MusicClickOpenApp":false,"MusicExpandedLayout":"SideBySide","NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,"NotificationBlockedApps":[],"NotificationAllowedApps":["QQNT","QQ"],"NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"WordHighlight":true,"AlwaysOnTop":true,"AutoStart":true,"OnlineSongInfo":true,"CoverBackground":false,"IslandMonetPreferenceVersion":1,"HideWhenPaused":true,"IgnoredSources":["Browser"],"PlayerFilterVersion":2,"DefaultsOnboardingVersion":0,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#FFFFFF","LyricProgressColor":"#DDF6FF","SettingsTheme":"System","ControlCenterStartPage":"overview","WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},{"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},{"id":"builtin-move","name":"活动一下","minutes":3,"kind":4},{"id":"builtin-custom","name":"自定义","minutes":10,"kind":5}],"CenterX":0.5,"TopFraction":0.08,"Display":"","OffsetMilliseconds":0,"NeteaseCdpPort":"9223","LocalFolders":[],"Motion":crate::motion::Options::default()});
+    let mut defaults = json!({"AutoCheckUpdatesEnabled":false,"LyricColorFromCover":true,"DeviceRemindersEnabled":true,"DeviceSoundEnabled":true,"DeviceSound":"Connect","DeviceSoundPath":"","DeviceVolume":55.,"HeadphoneConnectionRemindersEnabled":true,"SpeakerConnectionRemindersEnabled":true,"GamepadConnectionRemindersEnabled":true,"MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,"DeviceDisconnectRemindersEnabled":true,"SystemStateHintsEnabled":true,"SystemStateHintPlacement":"Island","CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,"SwipeActivities":true,"AutoCompactMaxWidth":420.,"TodoDefaultColor":"#F3D79B","TodoRemindersEnabled":true,"TodoIslandEnabled":true,"AutoCompactWidth":true,"CompactTranslation":true,"ChineseTwoLine":true,"NotificationSoundEnabled":true,"TodoSoundEnabled":true,"NotificationSound":"Soft","TodoSound":"Bell","NotificationSoundPath":"","TodoSoundPath":"","QuickReminderHotkey":"","FocusCountUp":false,"FocusPauseOnLock":false,"AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,"NotificationVolume":35.,"TodoVolume":45.,"CompactWidth":260.,"FontSize":14.,"Floating":false,"Translation":true,"TranslationButton":true,"Animation":true,"HoverExpand":false,"ClickAnywhereExpand":true,"NotificationsEnabled":true,"PauseNotifications":false,"NotificationClickOpenApp":true,"MusicClickOpenApp":false,"MusicExpandedLayout":"SideBySide","NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,"NotificationBlockedApps":[],"NotificationAllowedApps":["QQNT","QQ"],"NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"WordHighlight":true,"AlwaysOnTop":true,"AutoStart":true,"OnlineSongInfo":true,"CoverBackground":false,"IslandMonetPreferenceVersion":1,"HideWhenPaused":true,"IgnoredSources":["Browser"],"PlayerFilterVersion":2,"DefaultsOnboardingVersion":0,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#FFFFFF","LyricProgressColor":"#DDF6FF","SettingsTheme":"System","ControlCenterStartPage":"overview","WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},{"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},{"id":"builtin-move","name":"活动一下","minutes":3,"kind":4},{"id":"builtin-custom","name":"自定义","minutes":10,"kind":5}],"CenterX":0.5,"TopFraction":0.015,"Display":"","OffsetMilliseconds":0,"NeteaseCdpPort":"9223","LocalFolders":[],"Motion":crate::motion::Options::default()});
     defaults["TimerMonoDigits"] = json!(false);
     defaults["HiddenEdgeStripEnabled"] = json!(true);
     defaults["HiddenDisplay"] = json!("Strip");
@@ -33,7 +33,7 @@ pub fn defaults() -> Value {
     defaults["ProgressBarThumb"] = json!("Pill");
     defaults["ProgressBarThumbEnabled"] = json!(false);
     defaults["ProgressBarThumbSpin"] = json!(false);
-    defaults["TransportTheme"] = json!("Reef");
+    defaults["TransportTheme"] = json!("Layered");
     defaults["MusicCustomLayout"] =
         serde_json::to_value(lyric_core::custom_layout::Layout::default()).unwrap();
     defaults["PlayerResponseMode"] = json!("All");
@@ -42,22 +42,17 @@ pub fn defaults() -> Value {
     defaults["IslandFontFamily"] = json!("Noto Sans SC");
     defaults["SettingsLightAccentColor"] = json!("#2563EB");
     defaults["SettingsDarkAccentColor"] = json!("#6EA8FF");
-    defaults["IslandMaterial"] = json!("LightField");
+    defaults["IslandMaterial"] = json!("Acrylic");
     defaults["IslandSizeMode"] = json!("Classic");
-    defaults["ClassicCapsuleMaterial"] = json!("LightField");
-    defaults["MiniMaterial"] = json!("LightField");
-    defaults["MiniExpandedMaterial"] = json!("LightField");
+    defaults["ClassicCapsuleMaterial"] = json!("Acrylic");
+    defaults["MiniMaterial"] = json!("Acrylic");
+    defaults["MiniExpandedMaterial"] = json!("Acrylic");
     defaults["PopupMaterial"] = json!("Acrylic");
     // 亚克力叠层参数各表面独立；凝光保持洁净底面，仅在开启动态色彩时用专辑色点缀强调与歌词高亮。
     defaults["AcrylicCardFrost"] = json!(40.);
     defaults["AcrylicCardOpacity"] = json!(60.);
     defaults["AcrylicCapsuleFrost"] = json!(40.);
     defaults["AcrylicCapsuleOpacity"] = json!(0.);
-    defaults["LiquidGlassRefraction"] = json!(76.);
-    defaults["LiquidGlassDispersion"] = json!(46.);
-    defaults["LiquidGlassBlur"] = json!(8.);
-    defaults["LiquidGlassTint"] = json!(6.);
-    defaults["LiquidGlassSource"] = json!("Live");
     defaults["ExpandedMonetEnabled"] = json!(true);
     defaults["ExpandedCoverOverlay"] = json!(false);
     defaults["AcrylicAdjustTarget"] = json!("Card");
@@ -135,6 +130,11 @@ pub fn load(path: &std::path::Path) -> Value {
         fields.remove("MusicControlTheme");
         fields.remove("AlcoveThemeUnlocked");
         fields.remove("IslandResidentEnabled");
+        fields.remove("LiquidGlassRefraction");
+        fields.remove("LiquidGlassDispersion");
+        fields.remove("LiquidGlassBlur");
+        fields.remove("LiquidGlassTint");
+        fields.remove("LiquidGlassSource");
     }
     // 2.0.x stored a boolean for the one optional frosted material. Carry that choice into the
     // material setting once; a file that already has IslandMaterial wins over the legacy key.
@@ -238,7 +238,7 @@ pub fn load(path: &std::path::Path) -> Value {
         s["ExpandedCoverOverlay"] = json!(false);
     }
     migrate_materials(&stored, &mut s);
-    if !["LightField", "Acrylic", "LiquidGlass"].contains(&s["PopupMaterial"].as_str().unwrap_or("")) {
+    if !["LightField", "Acrylic"].contains(&s["PopupMaterial"].as_str().unwrap_or("")) {
         s["PopupMaterial"] = json!("Acrylic");
     }
     if !s["TranslationButton"].is_boolean() {
@@ -249,19 +249,12 @@ pub fn load(path: &std::path::Path) -> Value {
         ("AcrylicCardOpacity", 60.),
         ("AcrylicCapsuleFrost", 40.),
         ("AcrylicCapsuleOpacity", 0.),
-        ("LiquidGlassRefraction", 76.),
-        ("LiquidGlassDispersion", 46.),
-        ("LiquidGlassBlur", 8.),
-        ("LiquidGlassTint", 6.),
     ] {
         s[key] = json!(s[key]
             .as_f64()
             .filter(|v| v.is_finite())
             .unwrap_or(fallback)
             .clamp(0., 100.));
-    }
-    if !["Live", "Wallpaper"].contains(&s["LiquidGlassSource"].as_str().unwrap_or("")) {
-        s["LiquidGlassSource"] = json!("Live");
     }
     s["IslandOpacity"] = json!(s["IslandOpacity"]
         .as_f64()
@@ -304,20 +297,20 @@ pub fn load(path: &std::path::Path) -> Value {
     if stored["SoundLibraryVersion"].as_u64().unwrap_or(0) < 2 {
         s = crate::sound::reset_builtin(&s);
     }
-    if !["LightField", "Acrylic", "LiquidGlass"].contains(&s["ClassicCapsuleMaterial"].as_str().unwrap_or("")) {
-        s["ClassicCapsuleMaterial"] = json!("LightField");
+    if !["LightField", "Acrylic"].contains(&s["ClassicCapsuleMaterial"].as_str().unwrap_or("")) {
+        s["ClassicCapsuleMaterial"] = json!("Acrylic");
     }
-    if !["LightField", "Acrylic", "LiquidGlass"].contains(&s["MiniMaterial"].as_str().unwrap_or("")) {
-        s["MiniMaterial"] = json!("LightField");
+    if !["LightField", "Acrylic"].contains(&s["MiniMaterial"].as_str().unwrap_or("")) {
+        s["MiniMaterial"] = json!("Acrylic");
     }
-    if !["LightField", "Acrylic", "LiquidGlass"].contains(&s["MiniExpandedMaterial"].as_str().unwrap_or("")) {
-        s["MiniExpandedMaterial"] = json!("LightField");
+    if !["LightField", "Acrylic"].contains(&s["MiniExpandedMaterial"].as_str().unwrap_or("")) {
+        s["MiniExpandedMaterial"] = json!("Acrylic");
     }
     if !["Classic", "Mini"].contains(&s["IslandSizeMode"].as_str().unwrap_or("")) {
         s["IslandSizeMode"] = json!("Classic");
     }
-    if !["LightField", "Acrylic", "LiquidGlass"].contains(&s["IslandMaterial"].as_str().unwrap_or("")) {
-        s["IslandMaterial"] = json!("LightField");
+    if !["LightField", "Acrylic"].contains(&s["IslandMaterial"].as_str().unwrap_or("")) {
+        s["IslandMaterial"] = json!("Acrylic");
     }
     for (key, fallback) in [
         ("SettingsLightAccentColor", "#2563EB"),
@@ -338,7 +331,7 @@ pub fn load(path: &std::path::Path) -> Value {
         ("TaskbarPosition", 0., 100., 18.),
         ("FontSize", 11., 20., 14.),
         ("CenterX", 0., 1., 0.5),
-        ("TopFraction", 0., 1., 0.08),
+        ("TopFraction", 0., 1., 0.015),
     ] {
         s[k] = json!(s[k]
             .as_f64()
@@ -398,7 +391,7 @@ pub fn load(path: &std::path::Path) -> Value {
         .iter()
         .any(|t| t.key() == s["TransportTheme"].as_str().unwrap_or(""))
     {
-        s["TransportTheme"] = json!("Reef");
+        s["TransportTheme"] = json!("Layered");
     }
     if !["All", "Selected"].contains(&s["PlayerResponseMode"].as_str().unwrap_or("")) {
         s["PlayerResponseMode"] = json!("All");
@@ -429,9 +422,15 @@ fn migrate_materials(stored: &Value, s: &mut Value) {
         "ClassicCapsuleMaterial",
         "PopupMaterial",
     ] {
-        // 仅迁移已废弃的初代 Glass，保留独立回归的液态玻璃 Beta（LiquidGlass）
-        if matches!(s[key].as_str(), Some("Glass")) {
-            s[key] = json!("LightField");
+        // 初代 Glass 回到 LightField；已移除的液态玻璃 Beta（含 A4 camel/lower 别名）
+        // 统一迁移到 Acrylic。合法的 LightField / Acrylic 保持原值。
+        let alias = s[key]
+            .as_str()
+            .map(|value| value.trim().to_ascii_lowercase().replace(['_', ' ', '-'], ""));
+        match alias.as_deref() {
+            Some("glass") => s[key] = json!("LightField"),
+            Some("liquidglass") => s[key] = json!("Acrylic"),
+            _ => {}
         }
     }
 }
@@ -486,11 +485,6 @@ pub fn is_acrylic_value(key: &str) -> bool {
 pub fn is_paint_setting(key: &str) -> bool {
     is_acrylic_value(key)
         || [
-            "LiquidGlassRefraction",
-            "LiquidGlassDispersion",
-            "LiquidGlassBlur",
-            "LiquidGlassTint",
-            "LiquidGlassSource",
             "CoverBackground",
             "ExpandedMonetEnabled",
             "ExpandedCoverOverlay",
@@ -530,11 +524,7 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
         "AcrylicCardFrost"
         | "AcrylicCardOpacity"
         | "AcrylicCapsuleFrost"
-        | "AcrylicCapsuleOpacity"
-        | "LiquidGlassRefraction"
-        | "LiquidGlassDispersion"
-        | "LiquidGlassBlur"
-        | "LiquidGlassTint" => Some((0., 100.)),
+        | "AcrylicCapsuleOpacity" => Some((0., 100.)),
         _ => None,
     };
     let value = if key == "IslandDynamicSeedColor" || key == "ControlCenterCustomColor" {
@@ -600,26 +590,20 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
         json!(s)
     } else if key == "MiniMaterial" {
         let s = value.as_str().ok_or("invalid mini material")?;
-        if !["LightField", "Acrylic", "LiquidGlass"].contains(&s) {
+        if !["LightField", "Acrylic"].contains(&s) {
             return Err("invalid mini material".into());
         }
         json!(s)
     } else if key == "ClassicCapsuleMaterial" {
         let s = value.as_str().ok_or("invalid capsule material")?;
-        if !["LightField", "Acrylic", "LiquidGlass"].contains(&s) {
+        if !["LightField", "Acrylic"].contains(&s) {
             return Err("invalid capsule material".into());
         }
         json!(s)
     } else if key == "IslandMaterial" || key == "MiniExpandedMaterial" || key == "PopupMaterial" {
         let s = value.as_str().ok_or("invalid material")?;
-        if !["LightField", "Acrylic", "LiquidGlass"].contains(&s) {
+        if !["LightField", "Acrylic"].contains(&s) {
             return Err("invalid material".into());
-        }
-        json!(s)
-    } else if key == "LiquidGlassSource" {
-        let s = value.as_str().ok_or("invalid liquid glass source")?;
-        if !["Live", "Wallpaper"].contains(&s) {
-            return Err("invalid liquid glass source".into());
         }
         json!(s)
     }
@@ -1030,16 +1014,16 @@ mod unified_osd_tests {
         assert!(validate_setting(json!({"key":key,"value":"true","settings":settings})).is_err());
     }
     #[test]
-    fn mini_material_has_an_independent_clear_default_and_three_choices() {
+    fn mini_material_has_an_independent_clear_default_and_two_choices() {
         let d = defaults();
         assert_eq!(d["IslandSizeMode"], "Classic");
-        assert_eq!(d["IslandMaterial"], "LightField");
-        assert_eq!(d["MiniMaterial"], "LightField");
-        for value in ["LightField", "Acrylic", "LiquidGlass"] {
+        assert_eq!(d["IslandMaterial"], "Acrylic");
+        assert_eq!(d["MiniMaterial"], "Acrylic");
+        for value in ["LightField", "Acrylic"] {
             let s =
                 validate_setting(json!({"key":"MiniMaterial","value":value,"settings":d})).unwrap();
             assert_eq!(s["MiniMaterial"], value);
-            assert_eq!(s["IslandMaterial"], "LightField");
+            assert_eq!(s["IslandMaterial"], "Acrylic");
         }
         for value in [json!(true), json!("glass"), json!("Glass")] {
             assert!(
@@ -1206,11 +1190,11 @@ mod player_filter_tests {
 mod material_tests {
     use super::*;
     #[test]
-    fn material_defaults_to_lightfield_and_accepts_three_values() {
+    fn material_defaults_to_acrylic_and_accepts_two_values() {
         let s = defaults();
         assert_eq!(s["AutoStart"], true);
-        assert_eq!(s["IslandMaterial"], "LightField");
-        for value in ["LightField", "Acrylic", "LiquidGlass"] {
+        assert_eq!(s["IslandMaterial"], "Acrylic");
+        for value in ["LightField", "Acrylic"] {
             let updated = validate_setting(
                 json!({"key":"IslandMaterial","value":value,"settings":s.clone()}),
             )
@@ -1245,6 +1229,51 @@ mod material_tests {
         assert_eq!(s["IslandMaterial"], "LightField");
         let _ = std::fs::remove_file(p);
     }
+    #[test]
+    fn retired_material_aliases_and_tuning_keys_are_cleaned_on_isolated_load_roundtrip() {
+        let p = std::env::temp_dir().join(format!(
+            "dotisle-retired-material-alias-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &p,
+            serde_json::to_vec(&json!({
+                "ClassicCapsuleMaterial":"liquidGlass",
+                "IslandMaterial":"liquidglass",
+                "MiniMaterial":"Liquid_Glass",
+                "MiniExpandedMaterial":"Acrylic",
+                "PopupMaterial":"LightField",
+                "LiquidGlassRefraction":76.,
+                "LiquidGlassDispersion":46.,
+                "LiquidGlassBlur":8.,
+                "LiquidGlassTint":6.,
+                "LiquidGlassSource":"Live"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let first = load(&p);
+        for key in ["ClassicCapsuleMaterial", "IslandMaterial", "MiniMaterial"] {
+            assert_eq!(first[key], "Acrylic", "{key} must map to Acrylic");
+        }
+        assert_eq!(first["MiniExpandedMaterial"], "Acrylic");
+        assert_eq!(first["PopupMaterial"], "LightField");
+        for key in [
+            "LiquidGlassRefraction",
+            "LiquidGlassDispersion",
+            "LiquidGlassBlur",
+            "LiquidGlassTint",
+            "LiquidGlassSource",
+        ] {
+            assert!(
+                first.get(key).is_none(),
+                "{key} must be removed from the loaded settings"
+            );
+        }
+        std::fs::write(&p, serde_json::to_vec(&first).unwrap()).unwrap();
+        assert_eq!(load(&p), first);
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 #[cfg(test)]
@@ -1253,15 +1282,15 @@ mod classic_capsule_tests {
     #[test]
     fn capsule_material_is_independent_and_validated() {
         let d = defaults();
-        assert_eq!(d["ClassicCapsuleMaterial"], "LightField");
-        for material in ["LightField", "Acrylic", "LiquidGlass"] {
+        assert_eq!(d["ClassicCapsuleMaterial"], "Acrylic");
+        for material in ["LightField", "Acrylic"] {
             let s = validate_setting(
                 json!({"key":"ClassicCapsuleMaterial","value":material,"settings":d}),
             )
             .unwrap();
             assert_eq!(s["ClassicCapsuleMaterial"], material);
-            assert_eq!(s["MiniMaterial"], "LightField");
-            assert_eq!(s["IslandMaterial"], "LightField");
+            assert_eq!(s["MiniMaterial"], "Acrylic");
+            assert_eq!(s["IslandMaterial"], "Acrylic");
         }
         for value in [
             json!(true),
@@ -1307,9 +1336,9 @@ mod expanded_material_tests {
         let path =
             std::env::temp_dir().join(format!("dotisle-mini-card-{}.json", std::process::id()));
         let mut settings = defaults();
-        assert_eq!(settings["MiniExpandedMaterial"], "LightField");
-        for classic in ["LightField", "Acrylic", "LiquidGlass"] {
-            for mini in ["LightField", "Acrylic", "LiquidGlass"] {
+        assert_eq!(settings["MiniExpandedMaterial"], "Acrylic");
+        for classic in ["LightField", "Acrylic"] {
+            for mini in ["LightField", "Acrylic"] {
                 settings = validate_setting(
                     json!({"key":"IslandMaterial","value":classic,"settings":settings}),
                 )
@@ -1322,8 +1351,8 @@ mod expanded_material_tests {
                 settings = load(&path);
                 assert_eq!(settings["IslandMaterial"], mini);
                 assert_eq!(settings["MiniExpandedMaterial"], mini);
-                assert_eq!(settings["MiniMaterial"], "LightField");
-                assert_eq!(settings["ClassicCapsuleMaterial"], "LightField");
+                assert_eq!(settings["MiniMaterial"], "Acrylic");
+                assert_eq!(settings["ClassicCapsuleMaterial"], "Acrylic");
                 assert_eq!(
                     Material::expanded(&settings, false),
                     Material::from_setting(mini)
@@ -1351,18 +1380,18 @@ mod expanded_material_tests {
         for (stored, mini) in [
             (
                 json!({"IslandMaterial":"LiquidGlass","MiniMaterial":"LiquidGlass","ClassicCapsuleMaterial":"LiquidGlass","PopupMaterial":"Glass","GlassRefractionEnabled":true,"MiniAutoContrast":true}),
-                "LiquidGlass",
+                "Acrylic",
             ),
-            (json!({"MiniMaterial":"Classic"}), "LightField"),
+            (json!({"MiniMaterial":"Classic"}), "Acrylic"),
             (
                 json!({"MiniMaterial":"LiquidGlass","MiniExpandedMaterial":"Acrylic"}),
                 "Acrylic",
             ),
             (
                 json!({"MiniMaterial":"Glass","MiniExpandedMaterial":"invalid"}),
-                "LightField",
+                "Acrylic",
             ),
-            (json!({}), "LightField"),
+            (json!({}), "Acrylic"),
         ] {
             std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
             let updated = load(&path);
@@ -1372,7 +1401,7 @@ mod expanded_material_tests {
             for key in ["IslandMaterial", "MiniMaterial", "ClassicCapsuleMaterial", "PopupMaterial"] {
                 match stored[key].as_str() {
                     Some("Glass") => assert_eq!(updated[key], "LightField"),
-                    Some("LiquidGlass") => assert_eq!(updated[key], "LiquidGlass"),
+                    Some("LiquidGlass") => assert_eq!(updated[key], "Acrylic"),
                     _ => {}
                 }
             }
@@ -1382,31 +1411,23 @@ mod expanded_material_tests {
         let _ = std::fs::remove_file(path);
     }
     #[test]
-    fn both_capsules_accept_three_materials_and_liquid_glass_tuning() {
+    fn both_capsules_accept_two_materials_and_reject_retired_values() {
         let mut settings = defaults();
-        assert_eq!(settings["ClassicCapsuleMaterial"], "LightField");
-        assert_eq!(settings["MiniMaterial"], "LightField");
+        assert_eq!(settings["ClassicCapsuleMaterial"], "Acrylic");
+        assert_eq!(settings["MiniMaterial"], "Acrylic");
         for key in ["ClassicCapsuleMaterial", "MiniMaterial", "IslandMaterial"] {
-            for value in ["LightField", "Acrylic", "LiquidGlass"] {
+            for value in ["LightField", "Acrylic"] {
                 settings =
                     validate_setting(json!({"key":key,"value":value,"settings":settings})).unwrap();
                 assert_eq!(settings[key], value);
             }
-            for invalid in [json!(true), json!("glass"), json!("Glass"), json!("")] {
+            for invalid in [json!(true), json!("glass"), json!("Glass"), json!("LiquidGlass"), json!("")] {
                 assert!(
                     validate_setting(json!({"key":key,"value":invalid,"settings":settings}))
                         .is_err()
                 );
             }
         }
-        for k in ["LiquidGlassRefraction", "LiquidGlassDispersion", "LiquidGlassBlur", "LiquidGlassTint"] {
-            let ok = validate_setting(json!({"key":k,"value":55.,"settings":settings})).unwrap();
-            assert_eq!(ok[k], 55.);
-            assert!(validate_setting(json!({"key":k,"value":105.,"settings":settings})).is_err());
-        }
-        let src = validate_setting(json!({"key":"LiquidGlassSource","value":"Wallpaper","settings":settings})).unwrap();
-        assert_eq!(src["LiquidGlassSource"], "Wallpaper");
-        assert!(validate_setting(json!({"key":"LiquidGlassSource","value":"Invalid","settings":settings})).is_err());
     }
 }
 
@@ -1414,7 +1435,7 @@ mod expanded_material_tests {
 mod monet_preference_tests {
     use super::*;
     #[test]
-    fn all_material_defaults_are_lightfield_without_monet() {
+    fn all_material_defaults_are_acrylic_without_monet() {
         let s = defaults();
         for key in [
             "IslandMaterial",
@@ -1422,7 +1443,7 @@ mod monet_preference_tests {
             "ClassicCapsuleMaterial",
             "MiniMaterial",
         ] {
-            assert_eq!(s[key], "LightField");
+            assert_eq!(s[key], "Acrylic");
         }
         assert_eq!(s["PopupMaterial"], "Acrylic");
         assert_eq!(s["CoverBackground"], false);
@@ -1445,7 +1466,7 @@ mod monet_preference_tests {
         let migrated = load(&path);
         assert_eq!(migrated["CoverBackground"], false);
         assert_eq!(migrated["IslandMaterial"], "LightField");
-        assert_eq!(migrated["MiniMaterial"], "LightField");
+        assert_eq!(migrated["MiniMaterial"], "Acrylic");
         assert!(migrated.get("IslandFluidMotion").is_none());
         let enabled =
             validate_setting(json!({"key":"CoverBackground","value":true,"settings":migrated}))

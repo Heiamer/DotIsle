@@ -158,13 +158,30 @@ pub struct Text {
     japanese: Option<std::path::PathBuf>,
 }
 impl Text {
+    /// 注册 Windows 自带 `SegUIVar.ttf`（回退 `segoeui.ttf` / `seguisb.ttf`）以提供标准西文与数字字形，
+    /// 仅单文件注册而不启用全量系统字体目录扫描，保障冷启动速度与字库隔离测试契约。
+    pub fn register_windows_ui_fonts(&mut self) {
+        #[cfg(windows)]
+        {
+            let windir = std::env::var_os("WINDIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+            let fonts_dir = windir.join("Fonts");
+            for file in ["SegUIVar.ttf", "segoeui.ttf", "seguisb.ttf"] {
+                let path = fonts_dir.join(file);
+                if path.is_file() && self.register(&path).is_ok() && file == "SegUIVar.ttf" {
+                    break;
+                }
+            }
+        }
+    }
     /// No bundled fonts: callers that must not depend on the executable's folder register their own.
     pub fn empty() -> Self {
         Self {
             deferred_faces: vec![],
             system_fonts: false,
             registered: vec![],
-            family: "Google Sans Flex".into(),
+            family: crate::tokens::DEFAULT_LATIN_FAMILY.into(),
             fonts: FontContext {
                 collection: fontique::Collection::new(fontique::CollectionOptions {
                     system_fonts: false,
@@ -188,6 +205,7 @@ impl Text {
     /// Register the primary fonts now; layout registers Japanese on first use.
     pub fn new_lazy_japanese() -> Self {
         let mut text = Self::empty();
+        text.register_windows_ui_fonts();
         let dir = Self::font_dir().join("Assets/Fonts");
         for name in LATIN_FONTS.iter().chain(["NotoSansSC.ttf"].iter()) {
             let _ = text.register(&dir.join(name));
@@ -421,19 +439,22 @@ impl Text {
             self.ink_cache.clear();
         }
     }
-    /// `Noto Sans SC` and empty both mean the bundled Google Sans Flex + Noto fallback.
+    /// `Noto Sans SC`、空值或旧默认 `Google Sans Flex` 统一映射到 Segoe UI Variable + Noto 兜底。
     pub fn set_family(&mut self, family: &str) {
-        let family =
-            if family.trim().is_empty() || family == "Noto Sans SC" || family == "Google Sans Flex"
-            {
-                "Google Sans Flex"
-            } else {
-                family
-            };
+        let trimmed = family.trim();
+        let family = if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("Noto Sans SC")
+            || trimmed.eq_ignore_ascii_case("Google Sans Flex")
+            || trimmed.eq_ignore_ascii_case(crate::tokens::DEFAULT_LATIN_FAMILY)
+        {
+            crate::tokens::DEFAULT_LATIN_FAMILY
+        } else {
+            trimmed
+        };
         if self.family != family {
             self.ensure_face(family);
             self.family = family.into();
-            if family != "Google Sans Flex"
+            if family != crate::tokens::DEFAULT_LATIN_FAMILY
                 && !family.eq_ignore_ascii_case("Noto Sans SC")
                 && !THEME_FONTS.iter()
                     .any(|(name, _)| name.eq_ignore_ascii_case(family))
@@ -778,16 +799,22 @@ impl Text {
                 self.cache.clear();
                 self.ink_cache.clear();
             }
+            let safe = self.family.replace('\'', " ");
             let mut builder = self.context.ranged_builder(&mut self.fonts, text, 1., true);
             builder.push_default(StyleProperty::FontSize(size));
             builder.push_default(StyleProperty::FontStack(FontStack::Source(
                 format!(
-                    "'{}', 'Noto Sans SC', 'Noto Sans JP', sans-serif",
-                    self.family
+                    "'{safe}', 'Segoe UI Variable Text', 'Segoe UI Variable Display', 'Segoe UI', 'Google Sans Flex', 'Noto Sans SC', 'Noto Sans JP', sans-serif"
                 )
                 .into(),
             )));
-            builder.push_default(StyleProperty::FontWeight(FontWeight::new(weight as f32)));
+            builder.push_default(StyleProperty::FontWeight(FontWeight::new(
+                crate::tokens::clamp_ui_weight(weight) as f32,
+            )));
+            // swash CSS 语法解析要求 OpenType tag 带引号，未加引号的 "tnum" 会被静默忽略。
+            builder.push_default(StyleProperty::FontFeatures(
+                parley::style::FontSettings::from("\"tnum\" 1"),
+            ));
             let mut layout = builder.build(text);
             layout.break_all_lines(None);
             layout.align(None, Alignment::Start, AlignmentOptions::default());
@@ -1477,5 +1504,26 @@ mod deferred_font_tests {
         let min = widths.iter().cloned().fold(f64::INFINITY, f64::min);
         assert!(min > 0.);
         assert!(max - min < 0.01, "digit advances differ: {widths:?}");
+    }
+    #[test]
+    fn segoe_ui_variable_and_tnum_digits_work() {
+        let mut text = Text::new_lazy_japanese();
+        assert!(!text.system_fonts);
+        assert_eq!(text.family, crate::tokens::DEFAULT_LATIN_FAMILY);
+        let widths = ('0'..='9')
+            .map(|ch| text.measure_weighted(&ch.to_string(), 24., 600))
+            .collect::<Vec<_>>();
+        let max = widths.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let min = widths.iter().cloned().fold(f64::INFINITY, f64::min);
+        assert!(min > 0.);
+        assert!(
+            (widths[1] - widths[0]).abs() < 0.01,
+            "tnum failed to equalize '1' and '0': {widths:?}"
+        );
+        assert!(
+            max - min < 0.5,
+            "tnum digit advances differ excessively: {widths:?}"
+        );
+        assert!(text.measure_weighted("点屿 12月2日 18:42", 16., 600) > 0.);
     }
 }

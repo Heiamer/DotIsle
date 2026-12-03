@@ -36,21 +36,28 @@ mod tests {
     }
 
     #[test]
-    fn theme_and_material_cycle_cover_two_variants_with_legacy_fallback() {
+    fn theme_and_material_cycle_cover_four_variants_with_legacy_fallback() {
         let mut mat = theme::WidgetMaterial::Lumen;
         let mut seen = Vec::new();
-        for _ in 0..2 {
+        for _ in 0..4 {
             seen.push(mat);
             mat = mat.next();
         }
         assert_eq!(mat, theme::WidgetMaterial::Lumen);
-        assert_eq!(seen.len(), 2);
+        assert_eq!(seen.len(), 4);
         assert_eq!(theme::WidgetMaterial::default(), theme::WidgetMaterial::Acrylic);
         assert_eq!(theme::WidgetMaterial::from_str_opt(""), theme::WidgetMaterial::Acrylic);
         assert_eq!(theme::WidgetMaterial::from_str_opt("acrylic"), theme::WidgetMaterial::Acrylic);
         assert_eq!(theme::WidgetMaterial::from_str_opt("liquidGlass"), theme::WidgetMaterial::Acrylic);
         assert_eq!(theme::WidgetMaterial::from_str_opt("transparent"), theme::WidgetMaterial::Acrylic);
         assert_eq!(theme::WidgetMaterial::from_str_opt("lumen"), theme::WidgetMaterial::Lumen);
+        assert_eq!(theme::WidgetMaterial::from_str_opt("solidDark"), theme::WidgetMaterial::SolidDark);
+        assert_eq!(theme::WidgetMaterial::from_str_opt("solidLight"), theme::WidgetMaterial::SolidLight);
+        assert_eq!(theme::WidgetMaterial::from_str_opt("纯黑曜石"), theme::WidgetMaterial::SolidDark);
+        assert_eq!(theme::WidgetMaterial::from_str_opt("纯白极简"), theme::WidgetMaterial::SolidLight);
+        assert_eq!(theme::WidgetMaterial::SolidLight.forced_dark(), Some(false));
+        assert_eq!(theme::WidgetMaterial::SolidDark.forced_dark(), Some(true));
+        assert_eq!(theme::WidgetMaterial::Acrylic.forced_dark(), None);
         assert_eq!(theme::parse_hex_rgb("#389bff"), Some(0x389BFF));
         assert_eq!(theme::parse_hex_rgb("bad"), None);
 
@@ -203,6 +210,48 @@ mod tests {
         let unpacked = mgr.unpack_member("w-focus");
         assert_eq!(unpacked.len(), 2);
         assert!(mgr.stacks.is_empty());
+    }
+
+    #[test]
+    fn stack_ids_avoid_persisted_groups_after_restart() {
+        let mut mgr = stack::StackManager::new();
+        let mut p1 = sample_placement("old-a", Kind::Clock, 0, 0);
+        let mut p2 = sample_placement("old-b", Kind::Weather, 0, 0);
+        p1.stack_id = "stack-1".into();
+        p2.stack_id = "stack-1".into();
+        p2.stack_order = 1;
+        mgr.sync_from_placements(&[p1, p2]);
+        assert_eq!(mgr.stacks.len(), 1);
+
+        let (new_id, updates) = mgr.merge_pair("new-a", "new-b", "");
+        assert_ne!(new_id, "stack-1", "a restarted manager must not reuse a persisted stack id");
+        assert_eq!(updates.len(), 2);
+        assert_eq!(mgr.stacks.len(), 2);
+    }
+
+    #[test]
+    fn stack_persisted_records_survive_restart_while_page_index_resets() {
+        // Persisted records (stack id + stack order) rebuild the group after a
+        // fresh manager starts; the active page is transient and returns to page 0.
+        let mut p1 = sample_placement("restart-a", Kind::Weather, 0, 0);
+        let mut p2 = sample_placement("restart-b", Kind::Clock, 0, 0);
+        p1.stack_id = "stack-7".into();
+        p1.stack_order = 1;
+        p2.stack_id = "stack-7".into();
+        p2.stack_order = 0;
+        let records = vec![p1, p2];
+
+        let mut first = stack::StackManager::new();
+        first.sync_from_placements(&records);
+        assert_eq!(first.status_of("restart-b"), Some((0, 2, true)));
+        assert_eq!(first.status_of("restart-a"), Some((0, 2, false)));
+        assert!(first.step_by_member("restart-b", 1, 0.0));
+        assert_eq!(first.status_of("restart-a"), Some((1, 2, true)));
+
+        let mut restarted = stack::StackManager::new();
+        restarted.sync_from_placements(&records);
+        assert_eq!(restarted.status_of("restart-b"), Some((0, 2, true)));
+        assert_eq!(restarted.status_of("restart-a"), Some((0, 2, false)));
     }
 
     #[test]

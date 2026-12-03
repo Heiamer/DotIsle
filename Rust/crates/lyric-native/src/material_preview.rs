@@ -348,7 +348,7 @@ pub unsafe fn upgrade(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error
 
     a.frame=Frame::hidden(a.options());
     let mut s10=a.scene();
-    s10.capsule_radius=8.0;
+    s10.capsule_radius=10.0;
     s10.taskbar_transparent=true;s10.taskbar_light=false;s10.taskbar_hovered=false;
     s10.hover=-1;s10.pressed=0;
     s10.has_track=true;s10.playing=true;s10.title="光屿漫步 · Prism";s10.artist="DotIsle Acoustic Lab";
@@ -386,7 +386,7 @@ pub unsafe fn upgrade(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error
     };
     let idle_panel=crate::activities::Panel{kind:crate::resident::KIND,..Default::default()};
     let mut s10c=a.scene();
-    s10c.capsule_radius=8.0;
+    s10c.capsule_radius=10.0;
     s10c.taskbar_transparent=false;s10c.taskbar_light=false;s10c.taskbar_hovered=false;
     s10c.hover=-1;s10c.pressed=0;
     s10c.has_track=false;s10c.panel=Some(&idle_panel);s10c.resident=&idle_res;
@@ -394,7 +394,7 @@ pub unsafe fn upgrade(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error
 
     a.frame=Frame::expanded();
     let mut s11=a.scene();
-    s11.capsule_radius=8.0;
+    s11.capsule_radius=10.0;
     s11.has_track=true;s11.playing=true;s11.favorite_enabled=true;s11.title="光屿漫步 · Prism";s11.artist="DotIsle Acoustic Lab";
     s11.lyric="晚风轻轻掠过玻璃海面";s11.secondary="自任务栏歌词条向上弹出并复用完整大卡片";
     s11.highlight=0.48;s11.progress=0.42;s11.controls_opacity=1.;s11.activity_scales=[0.6,1.0,0.8];s11.activity_opacity=1.;
@@ -434,6 +434,189 @@ pub unsafe fn upgrade(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error
 
     a.renderer=Some(r);
     std::fs::write(dir.join("upgrade.json"),serde_json::to_vec_pretty(&json!({"images":files}))?)?;
+    Ok(())
+}
+
+/// Render one A3 review-03 microstrip/flyout state at 192 DPI (2 px/DIP),
+/// matching the native 2x design boards for direct comparison.
+unsafe fn a3_r03_shot(r:&mut Renderer,s:&mut crate::renderer::Scene<'_>,dir:&Path,name:&str)->Result<(),Box<dyn std::error::Error>>{
+    s.layout_scale=2.;
+    s.animate=false;
+    r.render(s,false)?;
+    r.snapshot(&dir.join(name))?;
+    Ok(())
+}
+fn a3_r03_layout(a:&mut App,width:f64,anchor:crate::layout::Anchor,right:bool){
+    a.settings["TaskbarWidth"] = json!(width);
+    a.rebuild_layout();
+    a.layout.configure_anchor(anchor, 48.);
+    let center = if right { a.layout.host.w - 40. - width / 2. } else { 40. + width / 2. };
+    a.layout.align_dock(center, center);
+}
+fn a3_r03_row(a:&App,name:&str,surface:&str,theme:&str,hovered:bool,anchor:&str,kind:&str)->Value{
+    let l=a.layout;
+    let gap=if l.anchors_bottom(){
+        ((l.host.y+l.host.h-48.-(l.card.y+l.card.h))*1000.).round()/1000.
+    }else{
+        ((l.card.y-(l.host.y+48.))*1000.).round()/1000.
+    };
+    json!({
+        "file":name,"kind":kind,"anchor":anchor,"surface":surface,"theme":theme,"hovered":hovered,
+        "capsule_dip":l.capsule,"card_dip":l.card,"host_dip":l.host,
+        "card_to_taskbar_top_dip":gap
+    })
+}
+unsafe fn a3_r03_bank(r:&mut Renderer,name:&str,s:&mut crate::renderer::Scene<'_>,dir:&Path,surface:&str,theme:&str,hovered:bool,anchor:&str,a:&App,rows:&mut Vec<Value>)->Result<(),Box<dyn std::error::Error>>{
+    a3_r03_shot(r,s,dir,name)?;
+    rows.push(a3_r03_row(a,name,surface,theme,hovered,anchor,"microstrip"));
+    Ok(())
+}
+/// A3 review 03: independent microstrip states at the same 2 px/DIP scale as
+/// the `03/03b` boards, with the integrated A1 expanded flyout geometry.
+pub unsafe fn a3_review03(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error>>{
+    use crate::layout::Anchor;
+    std::fs::create_dir_all(dir)?;
+    a.opacity=1.;
+    a.settings["Animation"]=json!(false);
+    a.settings["TaskbarModeEnabled"]=json!(true);
+    a.settings["TaskbarAlwaysShow"]=json!(true);
+    a.settings["TaskbarStyle"]=json!("Transparent");
+    a.settings["IslandMaterial"]=json!("Acrylic");
+    a.settings["MusicExpandedLayout"]=json!("SideBySide");
+    a.settings["ExpandedMonetEnabled"]=json!(true);
+    a.settings["IslandColorSource"]=json!("Content");
+    a.settings["IslandOpacity"]=json!(100.);
+    a.music_mix=0.;
+    a.snapshot=json!({"isPlaying":true,"track":{"title":"夜曲","artist":"周杰伦","durationSeconds":248.0,"sourceApp":"Spotify"}});
+    a.lyric="为你弹奏萧邦的夜曲".into();
+    let mut r=a.renderer.take().unwrap();
+    r.set_cover(Some(&std::fs::read(a.base.join("Assets/DemoCover.png"))?))?;
+    let mut rows:Vec<Value>=vec![];
+    let light_panel=crate::activities::Panel{kind:2,title:"下一项：18:00 健身".into(),value:"2 / 5 今日待办".into(),..Default::default()};
+    let focus_panel=crate::activities::Panel{kind:1,title:"整理季度复盘 PPT · 番茄专注".into(),value:"18:42".into(),progress:378.0/1500.0,running:true,..Default::default()};
+    let time_panel=crate::activities::Panel{kind:crate::resident::KIND,..Default::default()};
+    let time_view=crate::resident::View{page:crate::resident::Page::Time,label:"14:15".into(),clock:"14:15".into(),cpu:"24%".into(),memory:"58%".into(),..Default::default()};
+    let device_view=crate::resident::View{page:crate::resident::Page::Device(0),label:"AirPods Pro".into(),battery:"92%".into(),..Default::default()};
+
+    fn music<'a>(a:&'a App,transparent:bool,light:bool,hovered:bool)->crate::renderer::Scene<'a>{
+        let mut s=a.scene();
+        s.layout_scale=2.;s.animate=false;
+        s.taskbar_transparent=transparent;s.taskbar_light=light;s.taskbar_hovered=hovered;
+        s.hover=if hovered{4}else{-1};s.pressed=0;
+        s.has_track=true;s.playing=true;
+        s.previous_context="一群嗜血的蚂蚁 被腐肉所吸引";
+        s.lyric="为你弹奏萧邦的夜曲";
+        s.secondary="纪念我死去的爱情";
+        s.compact_secondary="夜曲 · 周杰伦";
+        s.highlight=0.52;
+        // P0-5：时间与进度使用同一数据源（0:42 / 4:08）
+        s.elapsed=42.0;
+        s.duration=248.0;
+        s.progress=42.0/248.0;
+        s.audio_device=Some("扬声器 (Realtek(R) Audio)");
+        s.volume_level=Some(68);
+        s.cover_opacity=1.;s.activity_scales=[0.6,1.0,0.8];s.activity_opacity=1.;
+        s
+    }
+    for (surface,transparent,light,hovered,tag) in [
+        ("transparent",true,false,false,"transparent-dark-rest"),
+        ("transparent",true,false,true,"transparent-dark-hover"),
+        ("pill",false,false,false,"pill-dark-rest"),
+        ("pill",false,false,true,"pill-dark-hover"),
+        ("transparent",true,true,false,"transparent-light-rest"),
+        ("transparent",true,true,true,"transparent-light-hover"),
+        ("pill",false,true,false,"pill-light-rest"),
+        ("pill",false,true,true,"pill-light-hover"),
+    ]{
+        a3_r03_layout(a,340.,Anchor::TaskbarBottom,false);
+        r.resize((a.layout.host.w*2.).ceil() as u32,(a.layout.host.h*2.).ceil() as u32,192.);
+        let name=format!("a3-r03-01-music-bottom-left-{tag}.png");
+        let mut s=music(a,transparent,light,hovered);
+        a3_r03_bank(&mut r,&name,&mut s,dir,surface,tag.split('-').nth(1).unwrap_or("dark"),hovered,"bottom",a,&mut rows)?;
+    }
+    for (surface,transparent,light,hovered,tag) in [
+        ("transparent",true,false,false,"transparent-dark-rest"),
+        ("pill",false,true,true,"pill-light-hover"),
+    ]{
+        a3_r03_layout(a,340.,Anchor::TaskbarBottom,true);
+        r.resize((a.layout.host.w*2.).ceil() as u32,(a.layout.host.h*2.).ceil() as u32,192.);
+        let name=format!("a3-r03-02-music-bottom-right-{tag}.png");
+        let mut s=music(a,transparent,light,hovered);
+        a3_r03_bank(&mut r,&name,&mut s,dir,surface,if light{"light"}else{"dark"},hovered,"bottom",a,&mut rows)?;
+    }
+    for (surface,transparent,light,hovered,tag) in [
+        ("transparent",true,false,false,"transparent-dark-rest"),
+        ("pill",false,false,true,"pill-dark-hover"),
+        ("transparent",true,true,false,"transparent-light-rest"),
+        ("pill",false,true,true,"pill-light-hover"),
+    ]{
+        a3_r03_layout(a,340.,Anchor::TaskbarTop,false);
+        r.resize((a.layout.host.w*2.).ceil() as u32,(a.layout.host.h*2.).ceil() as u32,192.);
+        let name=format!("a3-r03-03-music-top-left-{tag}.png");
+        let mut s=music(a,transparent,light,hovered);
+        a3_r03_bank(&mut r,&name,&mut s,dir,surface,if light{"light"}else{"dark"},hovered,"top",a,&mut rows)?;
+    }
+    for (panel_kind,_label,panel) in [("focus","focus",&focus_panel),("todo","todo",&light_panel)]{
+        for (surface,transparent,light,tag) in [
+            ("transparent",true,false,"transparent-dark"),
+            ("pill",false,false,"pill-dark"),
+            ("transparent",true,true,"transparent-light"),
+            ("pill",false,true,"pill-light"),
+        ]{
+            a3_r03_layout(a,400.,Anchor::TaskbarBottom,false);
+            r.resize((a.layout.host.w*2.).ceil() as u32,(a.layout.host.h*2.).ceil() as u32,192.);
+            let name=format!("a3-r03-04-{panel_kind}-{tag}.png");
+            let mut s=a.scene();
+            s.layout_scale=2.;s.animate=false;
+            s.taskbar_transparent=transparent;s.taskbar_light=light;s.taskbar_hovered=false;s.hover=-1;s.pressed=0;
+            s.has_track=false;s.playing=false;s.panel=Some(panel);
+            a3_r03_bank(&mut r,&name,&mut s,dir,surface,if light{"light"}else{"dark"},false,"bottom",a,&mut rows)?;
+        }
+    }
+    for (view_tag,panel,view) in [("time",&time_panel,&time_view),("device",&time_panel,&device_view)]{
+        for (surface,transparent,light,tag) in [
+            ("transparent",true,false,"transparent-dark"),
+            ("pill",false,false,"pill-dark"),
+            ("transparent",true,true,"transparent-light"),
+            ("pill",false,true,"pill-light"),
+        ]{
+            a3_r03_layout(a,400.,Anchor::TaskbarBottom,false);
+            r.resize((a.layout.host.w*2.).ceil() as u32,(a.layout.host.h*2.).ceil() as u32,192.);
+            let name=format!("a3-r03-05-resident-{view_tag}-{tag}.png");
+            let mut s=a.scene();
+            s.layout_scale=2.;s.animate=false;
+            s.taskbar_transparent=transparent;s.taskbar_light=light;s.taskbar_hovered=false;s.hover=-1;s.pressed=0;
+            s.has_track=false;s.playing=false;s.panel=Some(panel);s.resident=view;
+            a3_r03_bank(&mut r,&name,&mut s,dir,surface,if light{"light"}else{"dark"},false,"bottom",a,&mut rows)?;
+        }
+    }
+
+    for (anchor,label) in [(Anchor::TaskbarBottom,"bottom"),(Anchor::TaskbarTop,"top")]{
+        a3_r03_layout(a,340.,anchor,false);
+        r.resize((a.layout.host.w*2.).ceil() as u32,(a.layout.host.h*2.).ceil() as u32,192.);
+        a.frame=Frame::expanded();
+        let name=format!("a3-integrated-flyout-{label}.png");
+        let mut s=a.scene();
+        s.layout_scale=2.;s.animate=false;
+        s.taskbar_transparent=false;s.taskbar_light=false;s.taskbar_hovered=false;s.hover=-1;s.pressed=0;
+        s.has_track=true;s.playing=true;s.favorite_enabled=true;
+        s.previous_context="一群嗜血的蚂蚁 被腐肉所吸引";
+        s.lyric="为你弹奏萧邦的夜曲";
+        s.secondary="纪念我死去的爱情";
+        s.compact_secondary="夜曲 · 周杰伦";
+        s.highlight=0.52;
+        s.elapsed=42.0;
+        s.duration=248.0;
+        s.progress=42.0/248.0;
+        s.audio_device=Some("扬声器 (Realtek(R) Audio)");
+        s.volume_level=Some(68);
+        s.controls_opacity=1.;
+        s.activity_scales=[0.6,1.0,0.8];s.activity_opacity=1.;s.cover_opacity=1.;
+        a3_r03_shot(&mut r,&mut s,dir,&name)?;
+        rows.push(a3_r03_row(a,&name,"pill","dark",false,label,"flyout"));
+    }
+    std::fs::write(dir.join("a3-review03-geometry.json"),serde_json::to_vec_pretty(&json!({"dpi":192,"images":rows}))?)?;
+    a.renderer=Some(r);
     Ok(())
 }
 
@@ -523,220 +706,5 @@ pub unsafe fn acrylic_cover(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error:
 
     a.renderer=Some(r);
     std::fs::write(dir.join("acrylic-cover.json"),serde_json::to_vec_pretty(&json!({"images":files}))?)?;
-    Ok(())
-}
-
-/// 生成模拟 WinWidget 同款发光点阵背景下的灵动岛「液态玻璃 Beta」GPU 渲染验收图（胶囊态 + 展开音乐大卡片态）。
-pub unsafe fn liquid_glass_beta(a: &mut App, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(dir)?;
-    a.opacity = 1.;
-    a.lyric = "晚风穿过玻璃边缘，折射出细腻霓虹".into();
-    a.settings["IslandSizeMode"] = json!("Classic");
-    a.settings["MusicExpandedLayout"] = json!("SideBySide");
-    a.settings["ClassicCapsuleMaterial"] = json!("LiquidGlass");
-    a.settings["IslandMaterial"] = json!("LiquidGlass");
-    a.settings["LiquidGlassRefraction"] = json!(76.);
-    a.settings["LiquidGlassDispersion"] = json!(46.);
-    a.settings["LiquidGlassBlur"] = json!(8.);
-    a.settings["LiquidGlassTint"] = json!(6.);
-    a.settings["ExpandedMonetEnabled"] = json!(false);
-    a.settings["ExpandedCoverOverlay"] = json!(false);
-    a.settings["CoverBackground"] = json!(false);
-    a.settings["LyricColorFromCover"] = json!(false);
-    a.settings["ExpandedTextColor"] = json!("#FFFFFF");
-    a.settings["ExpandedComponentColor"] = json!("#FFFFFF");
-    a.settings["LyricProgressColor"] = json!("#DDF6FF");
-    a.music_mix = 0.0;
-    a.music_controls.snap(1.);
-    a.snapshot = json!({
-        "isPlaying": true,
-        "track": {
-            "title": "DIA VERAO · Liquid Glass Beta",
-            "artist": "DotIsle Optical Lab",
-            "durationSeconds": 248.0,
-            "sourceApp": "Netease"
-        }
-    });
-
-    let mut r = a.renderer.take().unwrap();
-    let cover = std::fs::read(a.base.join("Assets/DemoCover.png"))?;
-    r.set_cover(Some(&cover))?;
-
-    // 优先读取真实 Windows 桌面壁纸并保留局部色彩线条，若未找到则生成高彩渐变极光桌面底图
-    let bw = r.width.max(1);
-    let bh = r.height.max(1);
-    let mut bg = vec![0u8; (bw as usize) * (bh as usize) * 4];
-    let loaded_wp = std::env::var_os("APPDATA")
-        .map(|a| {
-            std::path::PathBuf::from(a)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Themes")
-                .join("TranscodedWallpaper")
-        })
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|bytes| image::load_from_memory(&bytes).ok())
-        .map(|img| {
-            let sw = unsafe { windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN).max(bw as i32) as u32 };
-            let sh = unsafe { windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN).max(bh as i32) as u32 };
-            let resized = img.resize_to_fill(sw, sh, image::imageops::FilterType::Triangle).to_rgba8();
-            let x0 = ((sw - bw) / 2).min(sw.saturating_sub(bw));
-            let y0 = 0u32;
-            image::imageops::crop_imm(&resized, x0, y0, bw, bh).to_image().into_raw()
-        });
-    if let Some(wp) = loaded_wp {
-        bg = wp;
-    } else {
-        for y in 0..bh {
-            for x in 0..bw {
-                let u = x as f32 / bw as f32;
-                let v = y as f32 / bh as f32;
-                let wave = ((u * 9.0 + v * 5.0).sin() * 0.5 + 0.5) * 0.45;
-                let idx = ((y * bw + x) * 4) as usize;
-                bg[idx] = (40.0 + 185.0 * u * (1.0 - 0.3 * v) + 40.0 * wave).clamp(0.0, 255.0) as u8;
-                bg[idx + 1] = (65.0 + 110.0 * (1.0 - u) + 85.0 * wave).clamp(0.0, 255.0) as u8;
-                bg[idx + 2] = (120.0 + 125.0 * v + 30.0 * (1.0 - wave)).clamp(0.0, 255.0) as u8;
-                bg[idx + 3] = 255;
-            }
-        }
-    }
-    r.update_liquid_glass_backdrop(&bg, bw, bh);
-
-    // 辅助函数：把前景透明窗口直接与真实桌面背景叠加，输出完整同框对比图
-    let save_desktop_composite = |fg_path: &Path, dst_path: &Path| -> Result<(), Box<dyn std::error::Error>> {
-        let fg_img = image::open(fg_path)?.to_rgba8();
-        let mut comp = image::RgbaImage::from_raw(bw, bh, bg.clone()).unwrap();
-        for (x, y, px) in comp.enumerate_pixels_mut() {
-            if x < fg_img.width() && y < fg_img.height() {
-                let f = fg_img.get_pixel(x, y);
-                let a = f[3] as f32 / 255.0;
-                if a > 0.002 {
-                    px[0] = (f[0] as f32 + px[0] as f32 * (1.0 - a)).clamp(0.0, 255.0) as u8;
-                    px[1] = (f[1] as f32 + px[1] as f32 * (1.0 - a)).clamp(0.0, 255.0) as u8;
-                    px[2] = (f[2] as f32 + px[2] as f32 * (1.0 - a)).clamp(0.0, 255.0) as u8;
-                    px[3] = 255;
-                }
-            }
-        }
-        comp.save(dst_path)?;
-        Ok(())
-    };
-
-    // 1. 经典收起态液态玻璃胶囊
-    a.frame = Frame::hidden(a.options());
-    let mut cap = a.scene();
-    cap.has_track = true;
-    cap.playing = true;
-    cap.lyric = "Liquid Glass Beta · 曲面折射";
-    cap.animate = true;
-    cap.lyric_age_ms = 1000.;
-    cap.cover_age_ms = 1000.;
-    cap.activity_scales = [0.65, 1.0, 0.78];
-    cap.activity_opacity = 1.0;
-    r.render(&cap, false)?;
-    let cap_path = dir.join("liquid-glass-capsule.png");
-    r.snapshot(&cap_path)?;
-    save_desktop_composite(&cap_path, &dir.join("liquid-glass-capsule-desktop.png"))?;
-
-    // 2. 展开态液态玻璃音乐大卡片
-    a.layout.card.w = 420.;
-    a.layout.card.x = (a.layout.host.w - a.layout.card.w) / 2.;
-    a.layout.card.h = crate::layout::music_height(0.0, 12.5);
-    a.frame = Frame::expanded();
-    let mut card = a.scene();
-    card.has_track = true;
-    card.playing = true;
-    card.favorite_enabled = true;
-    card.title = "DIA VERAO · Liquid Glass Beta";
-    card.artist = "DotIsle Optical Lab";
-    card.lyric = "晚风穿过玻璃边缘，折射出细腻霓虹";
-    card.secondary = "Refraction · Dispersion · Fresnel Specular Rim";
-    card.highlight = 0.56;
-    card.progress = 0.44;
-    card.elapsed = 109.;
-    card.duration = 248.;
-    card.time_ms = 1200.;
-    card.cover_age_ms = 1000.;
-    card.lyric_age_ms = 1000.;
-    card.animate = true;
-    card.controls_opacity = 1.;
-    card.activity_scales = [0.65, 1.0, 0.78];
-    card.activity_opacity = 1.;
-    r.render(&card, false)?;
-    let card_path = dir.join("liquid-glass-card.png");
-    r.snapshot(&card_path)?;
-    save_desktop_composite(&card_path, &dir.join("liquid-glass-card-desktop.png"))?;
-    liquid_glass_body_cases(a, &mut r, dir)?;
-
-    a.renderer = Some(r);
-    Ok(())
-}
-
-
-/// Capture production shader output with the backdrop held constant while only the seed changes.
-unsafe fn liquid_glass_body_cases(a: &mut App, r: &mut Renderer, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let dir = dir.join("body-cases");
-    std::fs::create_dir_all(&dir)?;
-    let (w, h) = (r.width, r.height);
-    let mut rows = Vec::new();
-    for (background, base) in [("light", 232i32), ("dark", 30i32)] {
-        let bg = image::RgbaImage::from_fn(w, h, |x, y| {
-            let wave = (f64::from(x) / 38. + f64::from(y) / 27.).sin() * 8.;
-            let line = if (x + y * 2) % 88 < 3 { -12 } else { 0 };
-            let v = (base + wave.round() as i32 + line) as u8;
-            image::Rgba([v, v, v, 255])
-        });
-        bg.save(dir.join(format!("{background}-background.png")))?;
-        // Reset the preceding sample's luma smoothing; each backdrop starts with its own brightness sample.
-        r.release_liquid_glass();
-        r.update_liquid_glass_backdrop(bg.as_raw(), w, h);
-        let card = a.layout.card;
-        for form in ["classic", "mini", "expanded", "immersive"] {
-            let expanded = matches!(form, "expanded" | "immersive");
-            a.settings["IslandSizeMode"] = json!(if form == "mini" { "Mini" } else { "Classic" });
-            a.settings["MiniMaterial"] = json!("LiquidGlass");
-            let immersive = form == "immersive";
-            a.settings["MusicExpandedLayout"] = json!(if immersive { "Immersive" } else { "SideBySide" });
-            a.music_mix = if immersive { 4. } else { 0. };
-            a.layout.card = card;
-            a.layout.set_compact(if form == "mini" { 250. } else { 236. }, if form == "mini" { 22. } else { 42. });
-            a.frame = if expanded { Frame::expanded() } else { Frame::hidden(a.options()) };
-            a.expanded = expanded;
-            for (name, source, custom, enabled, tint) in [
-                ("off", "Custom", 0xff7147, false, 6.),
-                ("warm", "Custom", 0xff7147, true, 6.),
-                ("cool", "Custom", 0x497dff, true, 6.),
-                ("system", "System", 0xff7147, true, 6.),
-                ("cover", "Content", 0xff7147, true, 6.),
-                ("zero-warm", "Custom", 0xff7147, true, 0.),
-                ("zero-cool", "Custom", 0x497dff, true, 0.),
-            ] {
-                if immersive && name != "warm" { continue; }
-                let mut scene = a.scene();
-                scene.has_track = true;
-                scene.playing = true;
-                scene.title = "DIA VERAO";
-                scene.artist = "DotIsle";
-                scene.lyric = "同一背景 · 液态玻璃";
-                scene.animate = false;
-                scene.cover_age_ms = 1000.;
-                scene.lyric_age_ms = 1000.;
-                scene.dynamic_source = source;
-                scene.dynamic_system_seed = Some(0x32c9a6);
-                scene.dynamic_custom_seed = custom;
-                scene.expanded_cover_background = if expanded { enabled } else { !enabled };
-                scene.cover_background = if expanded { !enabled } else { enabled };
-                scene.cover_overlay = false;
-                scene.acrylic_capsule_opacity = 0.;
-                scene.liquid_glass_tint = tint;
-                r.render(&scene, false)?;
-                let bounds = r.preview_glass_rect().ok_or("expected the selected LiquidGlass material")?;
-                let png = format!("{background}-{form}-{name}.png");
-                r.snapshot(&dir.join(&png))?;
-                rows.push(json!({"file":png,"background":background,"form":form,"case":name,"bounds":bounds}));
-            }
-        }
-    }
-    std::fs::write(dir.join("cases.json"), serde_json::to_vec_pretty(&rows)?)?;
     Ok(())
 }

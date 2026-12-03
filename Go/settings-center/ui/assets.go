@@ -82,12 +82,32 @@ var sharedFonts = []struct {
 var fontsRegistered bool
 
 // RegisterFonts loads the shared Google Sans Flex and Noto Sans SC faces
-// directly from Assets/Fonts without duplicating fonts inside the center binary.
+// directly from Assets/Fonts without duplicating fonts inside the center binary,
+// and registers Windows system Segoe UI Variable when available.
 func RegisterFonts() {
 	if fontsRegistered {
 		return
 	}
 	fontsRegistered = true
+	winDir := os.Getenv("WINDIR")
+	if winDir == "" {
+		winDir = `C:\Windows`
+	}
+	for _, sysFont := range []struct {
+		file   string
+		family string
+	}{
+		{"SegUIVar.ttf", "Segoe UI Variable"},
+		{"segoeui.ttf", "Segoe UI"},
+		{"seguisb.ttf", "Segoe UI"},
+	} {
+		p := filepath.Join(winDir, "Fonts", sysFont.file)
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			if err := registerFontFile(p, sysFont.family); err != nil {
+				log.Printf("register %s: %v", sysFont.file, err)
+			}
+		}
+	}
 	root := assetsRoot()
 	if root == "" {
 		return
