@@ -74,12 +74,14 @@ impl Preference {
 #[derive(Default)]
 pub struct Scheduler {
     preferences: [Preference; 2],
-    progress: [u64; 2],
+    progress: [Option<Box<u64>>; 2],
 }
 
 impl Scheduler {
     pub fn new(value: &Value) -> Self {
-        Self { preferences: Kind::ALL.map(|k| Preference::read(&value[k.id()])), ..Self::default() }
+        let preferences = Kind::ALL.map(|k| Preference::read(&value[k.id()]));
+        let progress = preferences.map(|p| p.enabled.then(|| Box::new(0)));
+        Self { preferences, progress }
     }
 
     pub fn state(&self) -> Value {
@@ -94,7 +96,18 @@ impl Scheduler {
         Hydration { goal_ml: p.goal_ml, serving_ml: p.serving_ml, drank_ml }
     }
 
-    pub fn enabled(&self) -> bool { self.preferences.iter().any(|p| p.enabled) }
+    pub fn enabled(&self) -> bool { self.progress.iter().any(Option::is_some) }
+
+    pub fn proposed_enable(&self, kind: Kind, enabled: bool) -> Value {
+        let mut preference = self.preferences[kind as usize];
+        if enabled && preference.minutes.is_none() {
+            preference.minutes = Some(match kind { Kind::Stand => 45, Kind::Water => 60 });
+        }
+        preference.enabled = enabled;
+        let mut next = self.state();
+        next[kind.id()] = preference.value(kind);
+        next
+    }
 
     /// Return the new persisted snapshot without changing the live schedule.
     pub fn proposed(&self, request: &Value) -> Result<(Kind, Value), &'static str> {
@@ -130,12 +143,16 @@ impl Scheduler {
         if self.preferences[i] == preference { return false; }
         let previous = std::mem::replace(&mut self.preferences[i], preference);
         if previous.minutes != preference.minutes || previous.enabled != preference.enabled {
-            self.progress[i] = 0;
+            self.progress[i] = preference.enabled.then(|| Box::new(0));
         }
         true
     }
 
-    pub fn break_session(&mut self) { self.progress[Kind::Stand as usize] = 0; }
+    pub fn break_session(&mut self) {
+        if let Some(progress) = self.progress[Kind::Stand as usize].as_deref_mut() {
+            *progress = 0;
+        }
+    }
 
     /// Count awake, active PC time only. Being away resets the continuous-use
     /// estimate; the water reminder resumes from its accumulated active time.
@@ -144,13 +161,13 @@ impl Scheduler {
         let mut due = [false; 2];
         for kind in Kind::ALL {
             let i = kind as usize;
-            let p = self.preferences[i];
-            let Some(interval) = p.minutes.filter(|_| p.enabled).map(|m| m * 60_000) else { continue };
+            let Some(progress) = self.progress[i].as_deref_mut() else { continue };
+            let interval = self.preferences[i].minutes.unwrap() * 60_000;
             if active_ms == 0 || (kind == Kind::Stand && !continuous) { continue; }
-            self.progress[i] = self.progress[i].saturating_add(active_ms);
-            if self.progress[i] >= interval {
+            *progress = progress.saturating_add(active_ms);
+            if *progress >= interval {
                 // Do not replay missed reminders after notifications resume.
-                self.progress[i] = 0;
+                *progress = 0;
                 due[i] = can_show;
             }
         }
@@ -161,6 +178,26 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_reminders_have_no_progress_and_reenable_from_zero() {
+        let mut scheduler = Scheduler::new(&json!({}));
+        assert!(scheduler.progress.iter().all(Option::is_none));
+        for kind in Kind::ALL {
+            let next = scheduler.proposed_enable(kind, true);
+            assert!(scheduler.apply(kind, &next));
+        }
+        scheduler.sample(60_000, true, true);
+        let kind = Kind::Water;
+        let off = scheduler.proposed_enable(kind, false);
+        assert!(scheduler.apply(kind, &off));
+        assert!(scheduler.progress[kind as usize].is_none());
+        assert_eq!(scheduler.progress[Kind::Stand as usize].as_deref(), Some(&60_000));
+        let on = scheduler.proposed_enable(kind, true);
+        assert!(scheduler.apply(kind, &on));
+        assert_eq!(on[kind.id()]["minutes"], 60);
+        assert_eq!(scheduler.progress[kind as usize].as_deref(), Some(&0));
+    }
 
     #[test]
     fn hydration_targets_validate_and_logging_is_local_day_scoped() {

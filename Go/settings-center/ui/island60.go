@@ -8,10 +8,9 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"time"
 
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
@@ -29,24 +28,27 @@ type islandNativeUpdate60 struct {
 // snapshot does not carry the key; the draft then keeps a legacy local fallback
 // without treating that fallback as native state.
 type islandNativeState60 struct {
-	sizeMode          string // "classic" or "mini"
-	hideFullscreen    bool
-	cornerRadius      float64
-	devices           bool
-	verification      bool
-	quotaEnabled      bool
-	sizeKnown         bool
-	hideKnown         bool
-	radiusKnown       bool
-	devicesKnown      bool
-	verificationKnown bool
-	quotaKnown        bool
+	sizeMode            string // "classic" or "mini"
+	hideFullscreen      bool
+	cornerRadius        float64
+	devices             bool
+	verification        bool
+	quotaEnabled        bool
+	sizeKnown           bool
+	hideKnown           bool
+	radiusKnown         bool
+	topGap              float64
+	dualSatellite       bool
+	gapKnown, dualKnown bool
+	devicesKnown        bool
+	verificationKnown   bool
+	quotaKnown          bool
 }
 
 type islandDraft60 struct {
 	loaded         bool
 	dirty          bool
-	sizeMode       string // "classic" = iPhone floating island, "mini" = mini capsule
+	sizeMode       string // "classic" = floating island, "mini" = mini capsule
 	topGap         float64
 	cornerRadius   float64
 	dualSatellite  bool
@@ -98,6 +100,12 @@ func clampRadius60(value float64) float64 {
 func (a *App) readIslandNative60() islandNativeState60 {
 	var native islandNativeState60
 	settings := a.settings()
+	if gap, ok := numeric60(settings["IslandTopGap"]); ok {
+		native.topGap, native.gapKnown = gap, true
+	}
+	if dual, ok := settings["IslandDualSatellite"].(bool); ok {
+		native.dualSatellite, native.dualKnown = dual, true
+	}
 	if size, ok := settings["IslandSizeMode"].(string); ok {
 		switch size {
 		case "Mini":
@@ -143,7 +151,7 @@ func (a *App) ensureIslandDraft60() {
 		topGap:         12,
 		cornerRadius:   38,
 		dualSatellite:  true,
-		hideFullscreen: false,
+		hideFullscreen: true,
 		modules:        map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false},
 		order:          []string{"music", "devices", "verification", "focus", "quota"},
 	}
@@ -201,6 +209,16 @@ func (a *App) ensureIslandDraft60() {
 			}
 		}
 	}
+	if native.gapKnown {
+		d.topGap = native.topGap
+	} else {
+		native.topGap = d.topGap
+	}
+	if native.dualKnown {
+		d.dualSatellite = native.dualSatellite
+	} else {
+		native.dualSatellite = d.dualSatellite
+	}
 	d.native = native
 	// The baseline must equal the rendered draft even when a key was absent so
 	// that the next snapshot can distinguish an untouched field from a user edit.
@@ -222,10 +240,16 @@ func (a *App) ensureIslandDraft60() {
 	if !native.quotaKnown {
 		d.native.quotaEnabled = d.modules["quota"]
 	}
-	a.islandDraft = d
-	if a.islandPreview60 == 0 {
-		a.islandPreview60 = 1
+	if raw, ok := a.pref("IslandModuleOrder").([]any); ok {
+		order := make([]string, 0, len(raw))
+		for _, slot := range raw {
+			if id, ok := slot.(string); ok {
+				order = append(order, id)
+			}
+		}
+		d.order = sanitizeModuleOrder60(order)
 	}
+	a.islandDraft = d
 }
 
 func sanitizeModuleOrder60(order []string) []string {
@@ -252,6 +276,18 @@ func sanitizeModuleOrder60(order []string) []string {
 // way so a later snapshot is compared with the current native state.
 func (a *App) syncIslandNative60(d *islandDraft60) {
 	native := a.readIslandNative60()
+	if native.gapKnown {
+		if d.topGap == d.native.topGap {
+			d.topGap = native.topGap
+		}
+		d.native.topGap, d.native.gapKnown = native.topGap, true
+	}
+	if native.dualKnown {
+		if d.dualSatellite == d.native.dualSatellite {
+			d.dualSatellite = native.dualSatellite
+		}
+		d.native.dualSatellite, d.native.dualKnown = native.dualSatellite, true
+	}
 	if native.sizeKnown {
 		if d.sizeMode == d.native.sizeMode {
 			d.sizeMode = native.sizeMode
@@ -294,7 +330,7 @@ func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
 	Button60(c, t, "重置默认", right-210, 16, 96, 32, "重置默认", "", 1, true, func() {
 		d := a.islandDraft
 		d.sizeMode = "classic"
-		d.topGap = 12
+		d.topGap = 3
 		d.cornerRadius = 38
 		d.dualSatellite = true
 		d.hideFullscreen = true
@@ -309,12 +345,12 @@ func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
 func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
 	a.ensureIslandDraft60()
 	t := theme60(&a.Palette)
-	previewH := float32(200)
+	previewH := float32(208)
 	verticalGap := float32(16)
 	columnGap := float32(16)
 	lowerY := y + previewH + verticalGap
-	lowerH := float32(404)
-	leftW := (w - columnGap) * 572 / 948
+	lowerH := float32(450)
+	leftW := (w - columnGap) * 570 / 950
 	rightW := w - columnGap - leftW
 	a.islandPreviewCard60(c, &t, x, y, w, previewH)
 	a.islandAppearance60(c, &t, x, lowerY, leftW, lowerH)
@@ -325,194 +361,87 @@ func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
 // ---------------------------------------------------------------------------
 // Live preview
 
-var islandBackdropBmp60 = sync.OnceValue(func() *ui.Bitmap {
-	root := assetsRoot()
-	if root == "" {
-		return nil
-	}
-	f, err := os.Open(filepath.Join(root, "DemoCover.png"))
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	src, _, err := image.Decode(f)
-	if err != nil {
-		return nil
-	}
-	w, h := fitWithin(src.Bounds().Dx(), src.Bounds().Dy(), 512, 512)
-	pixels := scaledImage(src, w, h)
-	// §6.4：DemoCover 海边暮色照片，高斯模糊 40
-	return ui.NewBitmap(frosted(pixels, 40, 1))
-})
-
 func (a *App) islandPreviewCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	preview := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusCard60).Clip()
-	preview.Children(func() {
-		if bmp := islandBackdropBmp60(); bmp != nil {
-			ui.Image(c, bmp).Absolute().Left(0).Top(0).Width(w).Height(h).Fit(ui.Cover).IgnoreInput(true)
-		} else {
-			ui.Box(c).Absolute().Left(0).Top(0).Width(w).Height(h).Background(Col(t.inset)).IgnoreInput(true)
-		}
-		// §6.4：叠一层主题遮罩（浅色 rgba(245,246,248,0.35)，暗色 rgba(14,15,17,0.55)）
-		veil := AlphaCol(0xF5F6F8, .35)
-		if t.dark {
-			veil = AlphaCol(0x0E0F11, .55)
-		}
-		ui.Box(c).Absolute().Left(0).Top(0).Width(w).Height(h).Background(veil).IgnoreInput(true)
-
-		// 屏幕上沿参考线：预览顶部向下 24px 处 1px rgba(255,255,255,0.35)
-		ui.Box(c).Absolute().Left(0).Top(24).Width(w).Height(1).Background(AlphaCol(0xFFFFFF, .35)).IgnoreInput(true)
-
-		a.islandPreviewCapsule60(c, t, 0, 0, w)
-
-		// 左下标签：预览（12/500，rgba(255,255,255,0.85)，rgba(0,0,0,0.25) 胶囊底）
-		ui.Box(c).Absolute().Left(20).Top(h - 40).Width(52).Height(24).Radius(12).
-			Background(AlphaCol(0x000000, .25)).IgnoreInput(true)
-		centered60(c, "预览", 20, h-40, 52, 24, 12, 0xFFFFFF, 500).Opacity(.85).IgnoreInput(true)
-
-		labels := []string{"收起", "双活", "展开"}
-		segW := float32(176)
-		sx := w - segW - 20
-		sy := h - 42
-		trackBg := AlphaCol(0x000000, .25)
-		selBg := AlphaCol(0xFFFFFF, .92)
-		if t.dark {
-			trackBg = AlphaCol(0x000000, .42)
-			selBg = AlphaCol(0x3A3B42, .94)
-		}
-		ui.Box(c).Absolute().Left(sx).Top(sy).Width(segW).Height(28).Radius(9).Background(trackBg).IgnoreInput(true)
-		each := (segW - 4) / 3
-		for i, label := range labels {
-			btn := ui.ButtonBase(c).Absolute().Left(sx + 2 + float32(i)*each).Top(sy + 2).Width(each).Height(24).Radius(7).Label("预览" + label).Cursor(ui.CursorPointer)
-			if i == a.islandPreview60 {
-				btn.Background(selBg)
-			}
-			if btn.Clicked() {
-				a.islandPreview60 = i
-			}
-			btn.Children(func() {
-				ink := uint32(0xFFFFFF)
-				if i == a.islandPreview60 && !t.dark {
-					ink = 0x14171F
-				}
-				weight := 400
-				if i == a.islandPreview60 {
-					weight = 600
-				}
-				centered60(c, label, 0, 0, each, 24, 12, ink, weight)
-			})
-		}
+	card60(c, t, x, y, w, h, 14)
+	heading60(c, "灵动岛实时预览", x+22, y+16, 15, t.text, w-260)
+	segmented60(c, t, []string{"收起", "双活", "展开"}, x+w-194, y+12, 172, 30, a.islandPreview60, func(i int) {
+		a.islandPreview60 = i
 	})
-}
-
-func (a *App) islandPreviewCapsule60(c *ui.Context, t *tokens60, x, y, w float32) {
-	d := a.islandDraft
-	// 屏幕上沿参考线底部位于 y+25；岛严格置于参考线下方 topGap 像素，随滑块实时上下移动
-	top := y + 25 + float32(d.topGap)
-	if a.islandPreview60 == 2 {
-		cardW := min(float32(500), w-120)
-		cardH := float32(100)
-		cx := x + (w-cardW)/2
-		cy := top
-		ui.Box(c).Absolute().Left(cx).Top(cy).Width(cardW).Height(cardH).Radius(float32(d.cornerRadius)).
-			Background(Col(0x090A0C)).Border(1, AlphaCol(0xFFFFFF, .12)).IgnoreInput(true)
-		cover := float32(64)
-		if bmp := a.coverBitmap(); bmp != nil {
-			ui.Image(c, bmp).Absolute().Left(cx + 16).Top(cy + 18).Width(cover).Height(cover).Fit(ui.Cover).Radius(14)
-		} else {
-			ui.Box(c).Absolute().Left(cx + 16).Top(cy + 18).Width(cover).Height(cover).Radius(14).
-				Background(Col(0x2A2B2F)).IgnoreInput(true)
-		}
-		textX := cx + 94
-		textW := cardW - 120
-		heading60(c, a.trackTitle(), textX, cy+16, 16, 0xFFFFFF, textW)
-		label60(c, a.trackArtist(), textX, cy+38, 12, 0xA6A6A6, 400, textW)
-		line := stateString(a.lyricFrame(), "把这一刻留给自己。", "currentLine")
-		label60(c, line, textX, cy+58, 12, 0xE6E6E6, 400, textW)
-		fraction, _ := a.mediaFraction()
-		barW := cardW - 124
-		ui.Box(c).Absolute().Left(textX).Top(cy + 82).Width(barW).Height(4).Radius(2).
-			Background(AlphaCol(0xFFFFFF, .18)).IgnoreInput(true)
-		ui.Box(c).Absolute().Left(textX).Top(cy + 82).Width(barW * float32(fraction)).Height(4).Radius(2).
-			Background(Col(t.blue)).IgnoreInput(true)
-		if d.modules["focus"] {
-			a.satellite60(c, t, cx+cardW+10, cy+cardH/2-20, 40, timerSatelliteMinutes60(a))
-		}
-		return
-	}
-	if a.islandPreview60 == 0 {
-		capsuleW, capsuleH := float32(250), float32(38)
-		if d.sizeMode == "mini" {
-			capsuleW, capsuleH = 184, 32
-		}
-		a.islandCapsuleBody60(c, t, x+(w-capsuleW)/2, top, capsuleW, capsuleH)
-		return
-	}
-	capsuleW, capsuleH := float32(250), float32(38)
-	if d.sizeMode == "mini" {
-		capsuleW, capsuleH = 184, 32
-	}
-	satSize := float32(39)
-	satGap := float32(10)
-	cx := x + (w-capsuleW)/2
-	if d.dualSatellite && d.modules["focus"] {
-		groupW := capsuleW + satGap + satSize
-		cx = x + (w-groupW)/2
-	}
-	a.islandCapsuleBody60(c, t, cx, top, capsuleW, capsuleH)
-	if d.dualSatellite && d.modules["focus"] {
-		a.satellite60(c, t, cx+capsuleW+satGap, top+capsuleH/2-satSize/2, satSize, timerSatelliteMinutes60(a))
-	}
-}
-
-func (a *App) islandCapsuleBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	radius := float32(19)
-	if w < 200 {
-		radius = 16
-	}
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).Background(Col(0x090A0C)).
-		Border(1, AlphaCol(0xFFFFFF, .14)).Shadow(0, 6, 16, 0, AlphaCol(0x000000, .28)).IgnoreInput(true)
-	showMusic := a.islandDraft.modules["music"]
-	cover := h - 8
-	if showMusic {
-		if bmp := a.coverBitmap(); bmp != nil {
-			ui.Image(c, bmp).Absolute().Left(x + 4).Top(y + 4).Width(cover).Height(cover).Fit(ui.Cover).Radius(cover / 2)
-		} else {
-			ui.Box(c).Absolute().Left(x + 4).Top(y + 4).Width(cover).Height(cover).Radius(cover / 2).
-				Background(Col(0x28292D)).IgnoreInput(true)
-		}
-		title := a.trackTitle()
-		if artist := a.trackArtist(); artist != "" {
-			title += " " + artist
-		}
-		heading60(c, title, x+12+cover, y+h/2-8, 12, 0xFFFFFF, w-cover-64)
-		bars := []float32{.35, .8, .55, .95, .45}
-		for i, amount := range bars {
-			bh := float32(6) + amount*8
-			ui.Box(c).Absolute().Left(x + w - 36 + float32(i)*4).Top(y + h/2 - bh/2).Width(2.4).Height(bh).Radius(1.2).
-				Background(Col(0xFFCA78)).IgnoreInput(true)
-		}
+	state := &a.nativeIslandPreview60
+	if !a.Connected {
+		state.frame = nil
 	} else {
-		heading60(c, "点屿", x+14, y+h/2-9, 12, 0xFFFFFF, w-40)
+		a.requestIslandPreview60(c)
 	}
-}
-
-func (a *App) satellite60(c *ui.Context, t *tokens60, x, y, size float32, minutes int) {
-	ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).Radius(size/2).Background(Col(0x090A0C)).
-		Border(1, AlphaCol(0xFFFFFF, .14)).Shadow(0, 6, 16, 0, AlphaCol(0x000000, .28)).IgnoreInput(true)
-	// §6.4：卫星环统一采用 sem.focus 连续单段圆弧（不再使用橙色分段点画）
-	ring60(c, x+4, y+4, size-8, 3.2, .72, t.focus, 0x292929)
-	centered60(c, fmt.Sprintf("%dm", minutes), x, y, size, size, 12, 0xFFFFFF, 600).IgnoreInput(true)
-}
-
-func timerSatelliteMinutes60(a *App) int {
-	if timer, ok := a.currentGoTimer60(); ok {
-		value := int(math.Ceil(float64(timer.remainingMs()) / 60000))
-		if value > 0 {
-			return value
+	areaH := h - 52
+	if a.Connected && state.frame != nil && state.mode == a.islandPreview60 {
+		ui.Image(c, state.frame.Bitmap).Absolute().Left(x + 12).Top(y + 46).Width(w - 24).Height(areaH).Fit(ui.Contain).IgnoreInput(true)
+		return
+	}
+	message := "正在连接灵动岛…"
+	if a.Connected {
+		message = "正在读取原生预览…"
+		if state.mode == a.islandPreview60 && state.err != "" {
+			message = state.err
 		}
 	}
-	return deckMinutes
+	centered60(c, message, x+14, y+46, w-28, areaH, 13, t.secondary, 400).IgnoreInput(true)
+}
+
+type nativeIslandPreview60 struct {
+	mode    int
+	key     string
+	pending bool
+	at      time.Time
+	frame   *layoutPreviewFrame
+	err     string
+}
+
+func (a *App) requestIslandPreview60(c *ui.Context) {
+	if a.Win == nil || !a.centerVisible {
+		return
+	}
+	state := &a.nativeIslandPreview60
+	if state.pending {
+		return
+	}
+	draft := a.islandDraft
+	mode := a.islandPreview60
+	options := map[string]any{"mode": mode, "mini": draft.sizeMode == "mini", "radius": draft.cornerRadius, "gap": draft.topGap, "dual": draft.dualSatellite}
+	key := layoutJSON([]any{options, a.State["activeComponent"], a.State["title"], a.State["isPlaying"], a.State["fullscreenSuppressed"], a.lyricFrame()["currentLine"], a.pref("MusicExpandedLayout"), a.pref("IslandMaterial")})
+	if state.key == key && state.frame != nil && a.State["isPlaying"] != true && a.State["activeComponent"] == "music" {
+		return
+	}
+	interval := 350 * time.Millisecond
+	if state.key == key {
+		interval = 2 * time.Second
+	}
+	if remaining := interval - time.Since(state.at); remaining > 0 {
+		c.After(remaining)
+		return
+	}
+	state.pending, state.at = true, time.Now()
+	a.startAsync(func() {
+		reply, err := a.requestIsland60("islandPreview", options)
+		var frame *layoutPreviewFrame
+		var img image.Image
+		if err == nil {
+			frame, img, err = decodeLayoutPreview(reply)
+		}
+		a.applyAsync(func() {
+			state.pending = false
+			if a.Page != PageIsland60 || !a.Connected {
+				return
+			}
+			state.mode, state.key = mode, key
+			if err != nil {
+				state.frame, state.err = nil, err.Error()
+				return
+			}
+			frame.Bitmap = ui.NewBitmap(img)
+			state.frame, state.err = frame, ""
+		})
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -528,7 +457,7 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	// 行 1：岛屿形态（高 56）
 	label60(c, "岛屿形态", x+22, curY+8, 13, t.text, 500, 140)
 	label60(c, "独立悬空在屏幕顶部下方", x+22, curY+28, 12, t.secondary, 400, 240)
-	modes := []string{"iPhone 悬浮岛", "迷你胶囊"}
+	modes := []string{"悬浮岛", "迷你胶囊"}
 	selected := 0
 	if d.sizeMode == "mini" {
 		selected = 1
@@ -590,6 +519,10 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 		d.dirty = true
 		a.islandDraft = d
 	})
+	curY += 56
+	rule60(c, t, x+22, curY, w-44)
+	label60(c, "显示器", x+22, curY+19, 13, t.text, 500, 80)
+	a.islandDisplayPicker(c, x+w-22-210, curY+12, 210, 32)
 }
 
 // slider60 按 §2.5 规格渲染滑块：bg.inset 轨道 + accent 填充 + 18px 白色带投影圆钮。
@@ -648,52 +581,78 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	card60(c, t, x, y, w, h, themes.RadiusCard60)
 	heading60(c, "上岛模块", x+22, y+18, 15, t.text, 180)
-	rowH := float32(60)
-	cursor := y + 52
-	d := a.islandDraft
-	for i, key := range d.order {
+	const rowH float32 = 60
+	drag := &a.islandModuleDrag60
+	for i, key := range a.islandDraft.order {
 		label := islandModuleLabels60[key]
-		if i > 0 {
+		cursor := y + 52 + float32(i)*rowH
+		handle := ui.ButtonBase(c.Key("island-module-handle-" + key)).Absolute().Left(x + 16).Top(cursor + 12).Width(24).Height(36).Radius(6).Label("拖动调整" + label[0] + "顺序").Cursor(ui.CursorGrab)
+		handle.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputPointerUp && ev.Canceled && drag.key == key {
+				*drag = islandModuleDrag60{}
+			}
+			return false
+		})
+		if _, dy, held := handle.Dragged(); held {
+			if drag.key != key {
+				*drag = islandModuleDrag60{key: key, target: i}
+			}
+			drag.dy += dy
+			drag.target = min(len(a.islandDraft.order)-1, max(0, i+int(math.Round(float64(drag.dy/rowH)))))
+			handle.Cursor(ui.CursorGrabbing)
+		} else if drag.key == key {
+			a.moveIslandModule60(i, drag.target)
+			*drag = islandModuleDrag60{}
+			c.AnimationFrame()
+		}
+		if drag.key != "" && drag.target == i {
+			ui.Box(c).Absolute().Left(x + 44).Top(cursor + 2).Width(w - 66).Height(rowH - 4).Radius(8).Background(Col(t.rowActive)).IgnoreInput(true)
+		} else if i > 0 {
 			rule60(c, t, x+22, cursor, w-44)
 		}
-		toggleY := cursor + 18
-		handle := ui.ButtonBase(c).Absolute().Left(x + 16).Top(cursor + 12).Width(24).Height(36).Radius(6).Label("调整" + label[0] + "顺序").Cursor(ui.CursorPointer)
 		dotColor := t.muted
-		if handle.Hovered() {
-			handle.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
-			dotColor = t.secondary
+		if drag.key == key || handle.Hovered() {
+			handle.Background(Col(t.rowActive))
+			dotColor = t.blue
 		}
 		handle.Children(func() {
 			for col := 0; col < 2; col++ {
 				for row := 0; row < 3; row++ {
-					ui.Box(c).Absolute().Left(8 + float32(col)*5).Top(10 + float32(row)*6.5).Width(2.5).Height(2.5).Radius(1.25).
-						Background(Col(dotColor)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(8 + float32(col)*5).Top(10 + float32(row)*6.5).Width(2.5).Height(2.5).Radius(1.25).Background(Col(dotColor)).IgnoreInput(true)
 				}
 			}
 		})
-		if _, dy, held := handle.Dragged(); held && math.Abs(float64(dy)) > float64(rowH)*.45 {
-			target := i + 1
-			if dy < 0 {
-				target = i - 1
-			}
-			if target >= 0 && target < len(d.order) {
-				d.order[i], d.order[target] = d.order[target], d.order[i]
-				d.dirty = true
-				a.islandDraft = d
-				c.AnimationFrame()
-			}
-		}
 		label60(c, label[0], x+46, cursor+10, 13, t.text, 500, w-118)
 		label60(c, label[1], x+46, cursor+31, 12, t.secondary, 400, w-118)
-		on := d.modules[key]
-		toggle60(c, t, x+w-22-40, toggleY, on, func() {
-			d := a.islandDraft
-			d.modules[key] = !d.modules[key]
-			d.dirty = true
-			a.islandDraft = d
-		})
-		cursor += rowH
+		on := a.islandDraft.modules[key]
+		toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+18, on, func() {
+			a.islandDraft.modules[key] = !on
+			a.islandDraft.dirty = true
+		}).Label(label[0])
 	}
+}
+
+type islandModuleDrag60 struct {
+	key    string
+	dy     float32
+	target int
+}
+
+func (a *App) moveIslandModule60(from, to int) {
+	order := a.islandDraft.order
+	if from == to || from < 0 || to < 0 || from >= len(order) || to >= len(order) {
+		return
+	}
+	key := order[from]
+	order = append([]string{}, order...)
+	if from < to {
+		copy(order[from:to], order[from+1:to+1])
+	} else {
+		copy(order[to+1:from+1], order[to:from])
+	}
+	order[to] = key
+	a.islandDraft.order = order
+	a.islandDraft.dirty = true
 }
 
 // ---------------------------------------------------------------------------
@@ -716,11 +675,10 @@ func (a *App) applyIsland60() {
 		{"DeviceRemindersEnabled", "设备提醒", d.modules["devices"]},
 		{"VerificationCodeEnabled", "验证码", d.modules["verification"]},
 		{"MotionRadius", "展开圆角", d.cornerRadius},
+		{"IslandModuleOrder", "上岛模块排序", d.order},
+		{"IslandTopGap", "顶部悬空距", d.topGap},
+		{"IslandDualSatellite", "双活分离卫星岛", d.dualSatellite},
 	}
-	// MotionGap only lifts the morph animation; the native hardware anchor uses
-	// HARDWARE_TOP_INSET, so the top-gap control remains a local preview until a
-	// real top-inset setting exists. TodoIslandEnabled is the todo-island
-	// eligibility switch, not this page's focus/hydration row, so neither is sent.
 	quotaSettings, sendQuota, quotaFailure := a.quotaApply60(d)
 	preFailures := []string{}
 	if quotaFailure != "" {
@@ -755,9 +713,9 @@ func (a *App) applyIsland60() {
 		if sendQuota {
 			a.onCommand("aiQuotaConfigure", quotaSettings)
 		}
-		toast := "设置请求已发送；顶部悬空距、音乐/专注可见性、模块排序与卫星岛仅保存在控制中心预览"
+		toast := "设置请求已发送；音乐和专注可见性保存在控制中心"
 		if quotaFailure != "" {
-			toast = "设置请求已发送；" + quotaFailure + "；顶部悬空距、音乐/专注可见性、模块排序与卫星岛仅保存在控制中心预览"
+			toast = "设置请求已发送；" + quotaFailure + "；音乐和专注可见性保存在控制中心"
 		}
 		a.pushToast(toast)
 		return
@@ -844,6 +802,12 @@ func (a *App) confirmIslandNative60(applied map[string]bool, sent islandDraft60)
 		return
 	}
 	d := a.islandDraft
+	if applied["IslandTopGap"] {
+		d.native.topGap, d.native.gapKnown = sent.topGap, true
+	}
+	if applied["IslandDualSatellite"] {
+		d.native.dualSatellite, d.native.dualKnown = sent.dualSatellite, true
+	}
 	if applied["IslandSizeMode"] {
 		d.native.sizeMode, d.native.sizeKnown = sent.sizeMode, true
 	}
@@ -867,7 +831,7 @@ func (a *App) confirmIslandNative60(applied map[string]bool, sent islandDraft60)
 
 func (a *App) finishIslandApply60(failures []string, applied map[string]bool, sent islandDraft60, localErr error) {
 	a.confirmIslandNative60(applied, sent)
-	const previewOnly = "顶部悬空距、音乐/专注可见性、模块排序与卫星岛仅保存在控制中心预览"
+	const previewOnly = "音乐和专注可见性保存在控制中心"
 	switch {
 	case len(failures) == 0 && localErr == nil:
 		a.pushToast("原生设置已应用；" + previewOnly)

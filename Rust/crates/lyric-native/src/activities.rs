@@ -5,6 +5,8 @@ pub struct Task {
     pub title: String,
     pub detail: String,
     pub color: u32,
+    #[serde(default)]
+    pub snooze: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TimerPresentation {

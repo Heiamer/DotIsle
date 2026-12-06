@@ -205,6 +205,11 @@ impl Model {
                     if let Some(y) = val.get("y").and_then(|v| v.as_i64()) {
                         p.y = y as i32;
                     }
+                    if let Some(position) = val.get("displayPosition") {
+                        p.display_position = serde_json::from_value(position.clone()).unwrap_or_default();
+                    } else if val.get("x").is_some() || val.get("y").is_some() {
+                        p.display_position = None;
+                    }
                     if let Some(size) = val.get("size").and_then(|v| serde_json::from_value(v.clone()).ok()) {
                         p.size = size;
                         if val.get("width").is_none() {
@@ -240,6 +245,16 @@ impl Model {
                     }
                     if let Some(cfg) = val.get("config").and_then(|v| serde_json::from_value(v.clone()).ok()) {
                         p.config = cfg;
+                    }
+                    if val["moveStack"] == true && !p.stack_id.is_empty() {
+                        let (stack, x, y, position) = (p.stack_id.clone(), p.x, p.y, p.display_position.clone());
+                        for member in &mut self.desktop_widgets.items {
+                            if member.id != id && member.stack_id == stack {
+                                member.x = x;
+                                member.y = y;
+                                member.display_position = position.clone();
+                            }
+                        }
                     }
                     modified = true;
                 }

@@ -276,6 +276,7 @@ fn allegro_new_kinds_photo_dropzone_and_system_pro_render_and_stay_inside() {
             dropzone_items: dz,
             photo_image: None,
             photo_meta: (0, 0),
+            app_folder_icons: None,
             pro: Some(&pro),
             stack_info: None,
             quote_index: 0,
@@ -291,10 +292,10 @@ fn allegro_new_kinds_photo_dropzone_and_system_pro_render_and_stay_inside() {
 }
 
 #[test]
-fn allegro_four_materials_and_extended_menu() {
+fn allegro_two_offered_materials_and_extended_menu() {
     let m = model();
     let mut text = Text::new_lazy_japanese();
-    for mat in allegro::theme::WidgetMaterial::ALL {
+    for mat in desktop_cards::OFFERED_MATERIALS {
         let p = dotisle_domain::desktop_widgets::Placement {
             id: "w-menu".into(),
             kind: Kind::Clock,
@@ -311,6 +312,7 @@ fn allegro_four_materials_and_extended_menu() {
             opacity: 0.9,
             stack_id: "stack-1".into(),
             stack_order: 0,
+            display_position: None,
         };
         let (w, h) = p.dimensions();
         let ctx = desktop_cards::AllegroCardContext {
@@ -329,6 +331,7 @@ fn allegro_four_materials_and_extended_menu() {
             dropzone_items: &[],
             photo_image: None,
             photo_meta: (0, 0),
+            app_folder_icons: None,
             pro: None,
             stack_info: Some((0, 2)),
             quote_index: 0,
@@ -375,6 +378,7 @@ fn allegro_note_checkboxes_and_inline_edit_hits() {
         dropzone_items: &[],
         photo_image: None,
         photo_meta: (0, 0),
+        app_folder_icons: None,
         pro: None,
         stack_info: None,
         quote_index: 0,
@@ -397,7 +401,7 @@ fn allegro_note_checkboxes_and_inline_edit_hits() {
 }
 
 #[test]
-fn allegro_all_26_kinds_render_cleanly_in_all_four_materials() {
+fn allegro_all_26_kinds_render_cleanly_in_both_offered_materials() {
     let mut m = model();
     m.native_state = json!({
         "systemMetrics": {
@@ -421,7 +425,7 @@ fn allegro_all_26_kinds_render_cleanly_in_all_four_materials() {
     let mut text = Text::new_lazy_japanese();
     for kind in Kind::ALL {
         for size in Size::ALL {
-            for mat in allegro::theme::WidgetMaterial::ALL {
+            for mat in desktop_cards::OFFERED_MATERIALS {
                 let captions: &[&str] = if kind == Kind::AppFolder { &["4", "9"] } else { &["2026 Studio"] };
                 for cap in captions {
                     let id = match kind {
@@ -455,6 +459,7 @@ fn allegro_all_26_kinds_render_cleanly_in_all_four_materials() {
                         opacity: 0.92,
                         stack_id: "".into(),
                         stack_order: 0,
+                        display_position: None,
                     };
                     m.desktop_widgets.items = vec![p.clone()];
                     let (w, h) = p.dimensions();
@@ -474,6 +479,7 @@ fn allegro_all_26_kinds_render_cleanly_in_all_four_materials() {
                         dropzone_items: &[],
                         photo_image: None,
                         photo_meta: (0, 0),
+                        app_folder_icons: None,
                         pro: None,
                         stack_info: None,
                         quote_index: 2,
@@ -520,6 +526,7 @@ fn apple_context_menu_exposes_sizes_materials_and_actions() {
         opacity: 0.9,
         stack_id: "".into(),
         stack_order: 0,
+        display_position: None,
     };
     let panel = desktop_cards::paint_apple_context_menu(&mut ui, &p, (20., 30.), false);
     assert!((panel.width() - desktop_cards::CONTEXT_MENU_W).abs() < 0.01);
@@ -527,8 +534,12 @@ fn apple_context_menu_exposes_sizes_materials_and_actions() {
     for sz in Size::ALL {
         assert!(ui.hits.iter().any(|h| matches!(h.action, Action::WidgetResize(ref id, s2) if id == "ctx-1" && s2 == sz)));
     }
-    for mat in allegro::theme::WidgetMaterial::ALL {
+    for mat in desktop_cards::OFFERED_MATERIALS {
         assert!(ui.hits.iter().any(|h| matches!(h.action, Action::WidgetMaterial(ref id, ref m2) if id == "ctx-1" && m2 == mat.as_str())));
+    }
+    // 被砍掉的耀光玻璃 / 亚克力不得再出现在菜单里。
+    for cut in [allegro::theme::WidgetMaterial::Lumen, allegro::theme::WidgetMaterial::Acrylic] {
+        assert!(!ui.hits.iter().any(|h| matches!(h.action, Action::WidgetMaterial(ref id, ref m2) if id == "ctx-1" && m2 == cut.as_str())));
     }
     assert!(ui.hits.iter().any(|h| matches!(h.action, Action::WidgetConfigure(ref id) if id == "ctx-1")));
     assert!(ui.hits.iter().any(|h| matches!(h.action, Action::EditModeToggle)));
@@ -598,6 +609,7 @@ fn gpu_captures_a4_reference_variants() {
             dropzone_items: &[],
             photo_image: None,
             photo_meta: (0, 0),
+            app_folder_icons: None,
             pro,
             stack_info: stack,
             quote_index: 1,
@@ -647,6 +659,7 @@ fn gpu_captures_a4_reference_variants() {
             dropzone_items: &[],
             photo_image: None,
             photo_meta: (0, 0),
+            app_folder_icons: None,
             pro: None,
             stack_info: Some((active, total)),
             quote_index: 1,
@@ -793,6 +806,7 @@ fn gpu_captures_a4_reference_variants() {
             dropzone_items: &[],
             photo_image,
             photo_meta: (0, 0),
+            app_folder_icons: None,
             pro,
             stack_info: stack,
             quote_index: 1,
@@ -855,6 +869,7 @@ fn gpu_captures_a4_reference_variants() {
             dropzone_items: &[],
             photo_image: None,
             photo_meta: (0, 0),
+            app_folder_icons: None,
             pro: None,
             stack_info: None,
             quote_index: 1,
@@ -956,6 +971,54 @@ fn gpu_captures_a4_reference_variants() {
     pro.net_tx_kbps = Some(48.0);
 
     let mut manifest: Vec<Value> = Vec::new();
+    if std::env::var_os("DOTISLE_MACOS27_EVIDENCE").is_some() {
+        let date = crate::desktop_cards::date();
+        let key = format!("{:04}-{:02}-{:02}", date.year, date.month, date.day);
+        for todo in &mut m.todos.items {
+            todo.date = key.clone();
+        }
+        m.native_state["title"] = json!("City Lights");
+        m.native_state["widgetData"]["weather-a4"]["hourlyTemperature"] = json!([
+            {"hour":"12","value":12.}, {"hour":"13","value":13.}, {"hour":"14","value":13.5},
+            {"hour":"15","value":15.}, {"hour":"16","value":16.}, {"hour":"17","value":16.5}, {"hour":"18","value":18.}
+        ]);
+        m.native_state["widgetData"]["storage"] = json!({"free":212e9,"total":512e9});
+        m.native_state["widgetData"]["worldClock"] = json!({"clocks":[
+            {"city":"北京","clock":"09:41"},{"city":"纽约","clock":"20:41"},{"city":"伦敦","clock":"01:41"}
+        ]});
+        m.native_state["screenTime"]["week"] = json!([1500e3, 4800e3, 3600e3, 3800e3, 4600e3, 1800e3, 2200e3]);
+        m.native_state["systemMetrics"]["wirelessDevices"] = json!([
+            {"id":"headphones","name":"AirPods Pro","kind":"headphones","connected":true,"batteryPercent":82},
+            {"id":"mouse","name":"Magic Mouse","kind":"mouse","connected":true,"batteryPercent":35},
+            {"id":"keyboard","name":"妙控键盘","kind":"keyboard","connected":true,"batteryPercent":91}
+        ]);
+        for kind in WKind::ALL {
+            let key = serde_json::to_value(kind).unwrap();
+            let key = key.as_str().unwrap();
+            let sizes = if kind == WKind::Clock { vec![WSize::Small, WSize::Medium] } else { vec![kind.default_size()] };
+            for size in sizes {
+                let size = if size == WSize::Small { "small" } else { "medium" };
+                for material in ["solidDark", "solidLight"] {
+                    let id = if kind == WKind::Weather { "weather-a4" } else { key };
+                    let config = match kind {
+                        WKind::Note => json!({"text":"周四前把小组件规范定稿，并同步给设计与开发。下午三点前发到群里。 #小组件 #规范 #待办"}),
+                        WKind::Schedule => json!({"title":"设计评审","deadline":format!("{} 19:30", crate::desktop_cards::date().year.to_string()+"-12-06"),"caption":"会前提醒 15 分钟"}),
+                        WKind::Anniversary => json!({"date":format!("{}-12-29", crate::desktop_cards::date().year),"caption":"在一起"}),
+                        WKind::Quote => json!({"text":"把复杂留给自己，把简单交给时间。"}),
+                        WKind::Weather => json!({"city":"上海"}),
+                        _ => json!({}),
+                    };
+                    let mut card = placement(id, key, size, material, config);
+                    card.opacity = 1.0;
+                    manifest.push(capture_one(&mut m, &mut text, &mut gpu, &out, &format!("macos27-{key}-{size}-{material}.png"), &card, None, 0., Some(&pro)));
+                }
+            }
+        }
+        std::fs::write(out.join("macos27-manifest.json"), serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+        m.native_state = base_state.clone();
+        m.todos.items = saved_todos.clone();
+        manifest.clear();
+    }
     let clock = placement("clock-a4", "analogClock", "medium", "solidDark", json!({}));
     manifest.push(capture_one(&mut m, &mut text, &mut gpu, &out, "reference-analogClock-medium-solidDark.png", &clock, None, 0., None));
     let clock_small = placement("clock-small", "analogClock", "small", "solidDark", json!({}));
@@ -1097,6 +1160,7 @@ fn gpu_captures_a4_reference_variants() {
             dropzone_items: &[],
             photo_image: photo_asset.as_ref(),
             photo_meta: (0, 0),
+            app_folder_icons: None,
             pro: Some(&pro),
             stack_info,
             quote_index: 1,

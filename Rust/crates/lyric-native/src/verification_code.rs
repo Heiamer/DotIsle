@@ -7,7 +7,11 @@ pub struct Layout{pub body:Rect,pub icon:Rect,pub source:Rect,pub digits:Rect,pu
 /// 绘制与点击共享几何（A2 标准档 440 × 80 DIP：左图标 x+16 40×40、标题/数字左缘 x+68、右按钮贴合 x+w-16 高 32）。
 pub fn layout(shell:Rect,host_width:f64)->Layout{
     let width=WIDTH.min((host_width-48.).max(140.));
-    let body=Rect::new((host_width-width)/2.,shell.y,width,HEIGHT);
+    in_card(Rect::new((host_width-width)/2.,shell.y,width,HEIGHT))
+}
+
+pub fn in_card(body: Rect) -> Layout {
+    let width = body.w;
     let compact_action=width<336.;
     let action_width=if compact_action{32.}else{76.};
     let x=body.x+68.;
@@ -842,6 +846,16 @@ pub fn copy(code:&str,hwnd:windows::Win32::Foundation::HWND)->Result<(),String>{
 
 #[cfg(test)]mod layout_tests{
     use super::*;
+    #[test]
+    fn narrow_top_popup_keeps_source_code_and_copy_action_inside_the_card() {
+        let plan = crate::top_popup::plan_card(336., WIDTH, HEIGHT);
+        let g = in_card(plan.card);
+        assert_eq!(g.body, plan.card);
+        assert!(g.compact_action);
+        assert!(g.icon.x >= g.body.x && g.icon.x + g.icon.w < g.digits.x);
+        assert!(g.digits.x + g.digits.w < g.action.x);
+        assert_eq!(g.action.x + g.action.w, g.body.x + g.body.w - 16.);
+    }
     #[test]fn source_digits_and_copy_action_have_separate_safe_lanes(){
         for host in [352.,400.,448.,488.,640.]{let g=layout(Rect::new(host/2.-130.,24.,260.,40.),host);
             for r in [g.icon,g.source,g.digits,g.action]{assert!(r.w>0.&&r.h>0.);assert!(r.x>=g.body.x+16.&&r.x+r.w<=g.body.x+g.body.w-16.);assert!(r.y>=g.body.y+12.&&r.y+r.h<=g.body.y+g.body.h-12.);}

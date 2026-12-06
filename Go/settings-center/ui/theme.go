@@ -20,10 +20,9 @@ const (
 	WindowW     = 1200
 	WindowH     = 800
 
-	// The 6.0 handoff client is 2433x1516 at 2x, i.e. 1216x758 DIP. Keep the
-	// legacy 5.x shell at 1200x800 so its regression captures stay comparable.
-	WindowW60 = 1216
-	WindowH60 = 758
+	// Figma 08, B–E window bounds in DIP.
+	WindowW60 = 1220
+	WindowH60 = 760
 )
 
 // Settings tabs (settings_hub.rs routing).
@@ -37,6 +36,7 @@ const (
 )
 
 type Palette struct {
+	DynamicColor        bool
 	Scheme              themes.Scheme
 	Dark                bool
 	HighContrast        bool
@@ -107,13 +107,13 @@ func resolveSettingsDark(p *prefs.Preferences, settings map[string]any, settings
 	}
 }
 
-// BuildPalette keeps the control center neutral regardless of legacy Monet seeds.
-// The island and desktop widgets continue to use their own native color settings.
+// BuildPalette resolves the control center's own appearance and accent source.
 func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[string]any) Palette {
 	dark := resolveSettingsDark(p, settings, state["settingsDark"])
 	high, _ := settings["DynamicColorHighContrast"].(bool)
 	s := fallbackScheme(dark)
-	if enabled, _ := settings["ControlCenterDynamicColorEnabled"].(bool); enabled {
+	dynamic, _ := settings["ControlCenterDynamicColorEnabled"].(bool)
+	if dynamic {
 		s = pastelScheme(centerColorSeed(settings, state, dark), dark)
 	}
 	if high {
@@ -124,7 +124,7 @@ func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[strin
 	if enabled, ok := settings["Animation"].(bool); ok {
 		reduced = !enabled
 	}
-	return Palette{Scheme: s, Dark: dark, HighContrast: high, ReducedMotion: reduced, BackgroundProminent: s}
+	return Palette{Scheme: s, Dark: dark, HighContrast: high, DynamicColor: dynamic, ReducedMotion: reduced, BackgroundProminent: s}
 }
 
 // Effective neutral palette with user-requested gray and blue screenshot overrides.

@@ -1,33 +1,3 @@
-// Tool panel and a redirectable spring used when selecting island activities.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Task {
-    pub id: String,
-    pub title: String,
-    pub detail: String,
-    pub color: u32,
-}
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct TimerPresentation {
-    pub label: String,
-    pub elapsed: String,
-    pub footnote: String,
-    pub primary: String,
-    pub expanded_value: String,
-    pub indefinite: bool,
-    pub elapsed_ms: u64,
-}
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Panel {
-    pub kind: u8,
-    pub title: String,
-    pub value: String,
-    pub subtitle: String,
-    pub progress: f64,
-    pub running: bool,
-    pub accent: u32,
-    pub tasks: Vec<Task>,
-    pub timer: Option<TimerPresentation>,
-}
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Spring {
     pub value: f64,

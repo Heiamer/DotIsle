@@ -1,7 +1,7 @@
 use dotisle_module_storage as lyric_backend;
 // Local reminder scheduling. Persist the delivery marker before presenting a banner.
 use serde::{Serialize,Deserialize};use serde_json::{Value,json};use std::path::PathBuf;
-#[derive(Clone,Debug,Serialize,Deserialize)]#[serde(rename_all="camelCase")]
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]#[serde(rename_all="camelCase")]
 pub struct Todo{pub id:String,pub title:String,pub content:String,pub date:String,pub time:String,pub daily:bool,#[serde(default="default_color")]pub color:String,#[serde(default)]pub completed:bool,#[serde(default)]pub completed_date:Option<String>,#[serde(default)]pub last_reminded_date:Option<String>,#[serde(default)]pub snooze_until:Option<String>}
 pub fn default_color()->String{"#F3D79B".into()}
 #[derive(Clone,Debug,Serialize,Deserialize)]pub struct Now{pub date:String,pub time:String}
@@ -19,6 +19,12 @@ pub fn add_minutes(date:&str,time:&str,minutes:u32)->String{
 }
 impl Todo{pub fn done(&self,now:&Now)->bool{self.completed&&(!self.daily||self.completed_date.as_deref()==Some(&now.date))}fn due(&self,n:&Now)->bool{if self.done(n){return false}if let Some(until)=&self.snooze_until{return until.as_str()<=format!("{} {}",n.date,n.time).as_str()}if self.date>n.date{return false}if self.daily{self.time<=n.time&&self.last_reminded_date.as_ref()!=Some(&n.date)}else{self.last_reminded_date.is_none()&&(self.date<n.date||self.time<=n.time)}}}
 pub struct Store{path:PathBuf,pub items:Vec<Todo>,pub error:Option<String>}
+fn civil_days(y:i64,m:u32,d:u32)->i64{let y=y-(m<=2)as i64;let era=y.div_euclid(400);let yoe=y-era*400;let mp=m as i64+if m>2{-3}else{9};let doy=(153*mp+2)/5+d as i64-1;let doe=yoe*365+yoe/4-yoe/100+doy;era*146097+doe-719468}
+fn minute_delta(from:&str,to:&str)->Result<u32,String>{
+ let minutes=|value:&str|->Option<i64>{if value.len()!=16{return None}Some(civil_days(value[..4].parse().ok()?,value[5..7].parse().ok()?,value[8..10].parse().ok()?)*1440+value[11..13].parse::<i64>().ok()?*60+value[14..16].parse::<i64>().ok()?)};
+ let delta=minutes(to).zip(minutes(from)).map(|(to,from)|to-from).ok_or("本地时间无效")?;
+ if delta<=0||delta>10080{return Err("稍后提醒必须在一周内且是将来的时间".into())}Ok(delta as u32)
+}
 impl Store{
  pub fn new(path:PathBuf)->Self{let (items,error)=if path.is_file(){match std::fs::read_to_string(&path).map_err(|e|e.to_string()).and_then(|s|serde_json::from_str::<Vec<Todo>>(&s).map_err(|e|e.to_string())){Ok(items)=>(items,None),Err(e)=>(vec![],Some(format!("待办文件读取失败，原文件保留：{e}")))}}else{(vec![],None)};Self{path,items,error}}
  fn persist(&mut self,old:Vec<Todo>)->Result<(),String>{if let Some(e)=&self.error{self.items=old;return Err(e.clone())}if let Err(e)=lyric_backend::io::save_settings(&self.path,&json!(self.items)){self.items=old;return Err(e)}Ok(())}
@@ -36,15 +42,49 @@ impl Store{
  /// Postpone the next reminder. Uses the later of the scheduled moment and now, so cancelling a
  /// banner always waits the full delay while a future reminder is only nudged past its own time.
  /// The delivery marker is set here; the original rule stays untouched for daily repeats.
+ /// Postpone the next reminder by a supported discrete delay. The original
+ /// schedule and repeat rule remain untouched, and the reminder marker is real.
  pub fn snooze(&mut self,id:&str,minutes:u32,n:&Now)->Result<(),String>{
   if !matches!(minutes,10|60){return Err("稍后提醒仅支持 10 分钟或 1 小时".into())}
-  let old=self.items.clone();let t=self.items.iter_mut().find(|t|t.id==id).ok_or("待办不存在")?;
-  if t.done(n){return Err("已完成的待办无需再次提醒".into())}
-  let (date,time)=if format!("{} {}",t.date,t.time)<=format!("{} {}",n.date,n.time){(n.date.as_str(),n.time.as_str())}else{(t.date.as_str(),t.time.as_str())};
-  t.snooze_until=Some(add_minutes(date,time,minutes));t.last_reminded_date=Some(n.date.clone());self.persist(old)
+  let Some(todo)=self.items.iter().find(|t|t.id==id).cloned()else{return Err("待办不存在".into())};
+  if todo.done(n){return Err("已完成的待办无需再次提醒".into())}
+  let current=format!("{} {}",n.date,n.time);
+  let scheduled=format!("{} {}",todo.date,todo.time);
+  let base=scheduled.max(current.clone());
+  let delta=if base==current{0}else{minute_delta(&current,&base)?};
+  self.snooze_at(id,delta.saturating_add(minutes),n)
  }
  pub fn restore(&mut self,value:&Value)->Result<(),String>{
   let todo:Todo=serde_json::from_value(value.clone()).map_err(|e|e.to_string())?;if self.items.iter().any(|t|t.id==todo.id){return Err("待办已存在".into())}if self.items.len()>=256||!valid_date(&todo.date)||!valid_time(&todo.time)||todo.title.trim().is_empty()||todo.title.chars().count()>120||todo.id.len()>80||!todo.id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("待办内容无效".into())}let old=self.items.clone();self.items.push(todo);self.persist(old)
+ }
+ /// Restore the exact object produced by a just-completed/snoozed mutation.
+ /// `expected` prevents an external edit from being silently overwritten; `before`
+ /// retains every reminder/completion field and the original list position.
+ pub fn restore_snapshot(&mut self,before:&Todo,expected:&Todo,original_index:usize)->Result<(),String>{
+  if before.id!=expected.id{return Err("撤销标识不一致，请打开管理页核对".into())}
+  if self.items.get(original_index)!=Some(expected){return Err("待办内容或顺序已变化，请在管理页核对".into())}
+  self.validate_snapshot(before)?;let old=self.items.clone();self.items[original_index]=before.clone();self.persist(old)
+ }
+ fn validate_snapshot(&self,todo:&Todo)->Result<(),String>{
+  if todo.title.trim().is_empty()||todo.title.chars().count()>120||todo.id.len()>80||todo.id.is_empty()||!todo.id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')||!valid_date(&todo.date)||!valid_time(&todo.time)||todo.content.chars().count()>2048{return Err("原待办快照无效，请在管理页核对".into())}
+  if let Some(date)=&todo.completed_date{if !valid_date(date){return Err("原完成日期无效".into())}}
+  if let Some(date)=&todo.last_reminded_date{if !valid_date(date){return Err("原提醒日期无效".into())}}
+  if let Some(until)=&todo.snooze_until{if until.len()!=16||!valid_date(&until[..10])||!valid_time(&until[11..]){return Err("原稍后提醒时间无效".into())}}
+  Ok(())
+ }
+ /// A discrete next-day 09:00 snooze uses a checked local-calendar minute delta.
+ /// The daily task flag is never changed by this operation.
+ pub fn snooze_until(&mut self,id:&str,date:&str,time:&str,n:&Now)->Result<(),String>{
+  if !valid_date(date)||!valid_time(time){return Err("稍后提醒时间无效".into())}
+  let minutes=minute_delta(&format!("{} {}",n.date,n.time),&format!("{date} {time}"))?;
+  self.snooze_at(id,minutes,n)
+ }
+ fn snooze_at(&mut self,id:&str,minutes:u32,n:&Now)->Result<(),String>{
+  if minutes==0{return Err("稍后提醒必须是将来的时间".into())}
+  let old=self.items.clone();let t=self.items.iter_mut().find(|t|t.id==id).ok_or("待办不存在")?;
+  if t.done(n){return Err("已完成的待办无需再次提醒".into())}
+  let stamp=add_minutes(&n.date,&n.time,minutes);
+  t.snooze_until=Some(stamp);t.last_reminded_date=Some(n.date.clone());self.persist(old)
  }
  pub fn delete(&mut self,id:&str)->Result<(),String>{let old=self.items.clone();if !self.items.iter().any(|t|t.id==id){return Err("待办不存在".into())}self.items.retain(|t|t.id!=id);self.persist(old)}
  pub fn poll(&mut self,n:&Now)->Result<Vec<Todo>,String>{let old=self.items.clone();let mut due=vec![];for t in &mut self.items{if t.due(n){if t.snooze_until.is_some(){t.snooze_until=None;}else{t.last_reminded_date=Some(n.date.clone());}due.push(t.clone());}}if !due.is_empty(){self.persist(old)?;}Ok(due)}
@@ -60,4 +100,8 @@ impl Store{
  #[test]fn snooze_rejects_unknown_delays_and_completed_items(){let (mut s,p)=fixture();let id=s.save(&json!({"title":"x","date":"2026-10-16","time":"09:00"})).unwrap();assert!(s.snooze(&id,30,&now("2026-10-16","09:00")).is_err());assert!(s.snooze("missing",10,&now("2026-10-16","09:00")).is_err());s.complete(&id,true,&now("2026-10-16","09:00")).unwrap();assert!(s.snooze(&id,10,&now("2026-10-16","09:00")).is_err());let _=std::fs::remove_file(p);}
  #[test]fn editing_the_schedule_cancels_a_pending_snooze(){let (mut s,p)=fixture();let id=s.save(&json!({"title":"x","date":"2026-10-16","time":"09:00"})).unwrap();s.snooze(&id,10,&now("2026-10-16","09:00")).unwrap();s.save(&json!({"id":id,"title":"x","date":"2026-10-16","time":"12:00"})).unwrap();assert!(s.items[0].snooze_until.is_none());assert_eq!(s.poll(&now("2026-10-16","12:00")).unwrap().len(),1);let _=std::fs::remove_file(p);}
  #[test]fn add_minutes_carries_days_months_and_leap_years(){assert_eq!(add_minutes("2026-10-16","23:55",10),"2026-10-17 00:05");assert_eq!(add_minutes("2026-10-31","23:55",60),"2026-11-01 00:55");assert_eq!(add_minutes("2026-12-31","23:30",60),"2027-01-01 00:30");assert_eq!(add_minutes("2028-02-28","23:55",10),"2028-02-29 00:05");assert_eq!(add_minutes("2027-02-28","23:55",10),"2027-03-01 00:05");}
+ #[test]fn undo_restores_daily_completion_marker_reminder_and_original_position(){let(mut s,p)=fixture();let a=s.save(&json!({"title":"甲","date":"2026-10-16","time":"09:00"})).unwrap();let id=s.save(&json!({"title":"每日","date":"2026-10-16","time":"09:00","daily":true})).unwrap();s.poll(&now("2026-10-16","09:00")).unwrap();s.snooze(&id,10,&now("2026-10-16","09:00")).unwrap();let before=s.items.iter().find(|t|t.id==id).unwrap().clone();s.complete(&id,true,&now("2026-10-16","10:00")).unwrap();let expected=s.items.iter().find(|t|t.id==id).unwrap().clone();s.items.swap(0,1);assert!(s.restore_snapshot(&before,&expected,1).is_err());s.items.swap(0,1);s.restore_snapshot(&before,&expected,1).unwrap();assert_eq!(s.items[1],before);assert_eq!(s.items[0].id,a);assert_eq!(s.poll(&now("2026-10-16","10:05")).unwrap().len(),1);let _=std::fs::remove_file(p);}
+ #[test]fn undo_does_not_overwrite_external_edits_or_restore_a_deleted_item(){let(mut s,p)=fixture();let id=s.save(&json!({"title":"原件","date":"2026-10-16","time":"09:00"})).unwrap();let before=s.items[0].clone();s.complete(&id,true,&now("2026-10-16","10:00")).unwrap();let expected=s.items[0].clone();s.save(&json!({"id":id,"title":"外部修改","date":"2026-10-16","time":"09:00"})).unwrap();assert!(s.restore_snapshot(&before,&expected,0).is_err());assert_eq!(s.items[0].title,"外部修改");s.delete(&id).unwrap();assert!(s.restore_snapshot(&before,&expected,0).is_err());let _=std::fs::remove_file(p);}
+ #[test]fn undo_restores_the_original_item_when_a_completed_item_precedes_it(){let(mut s,p)=fixture();let a=s.save(&json!({"title":"甲","date":"2026-10-16","time":"09:00"})).unwrap();let id=s.save(&json!({"title":"乙","date":"2026-10-16","time":"09:00"})).unwrap();s.complete(&a,true,&now("2026-10-16","10:00")).unwrap();let before=s.items.iter().find(|t|t.id==id).unwrap().clone();s.snooze(&id,10,&now("2026-10-16","10:00")).unwrap();let expected=s.items.iter().find(|t|t.id==id).unwrap().clone();let n=now("2026-10-16","10:00");let visible=s.items.iter().filter(|t|!t.done(&n)).position(|t|t.id==id).unwrap();let items=s.items.iter().position(|t|t.id==id).unwrap();assert_eq!(visible,0);assert_eq!(items,1);assert_ne!(visible,items);assert!(s.restore_snapshot(&before,&expected,visible).is_err());s.restore_snapshot(&before,&expected,items).unwrap();assert_eq!(s.items[items],before);assert_eq!(s.items[0].id,a);assert!(s.items[items].snooze_until.is_none());let _=std::fs::remove_file(p);}
+ #[test]fn next_day_snooze_preserves_repeat_rule_and_rejects_past_targets(){let(mut s,p)=fixture();let id=s.save(&json!({"title":"每日","date":"2026-12-31","time":"09:00","daily":true})).unwrap();s.snooze_until(&id,"2027-01-01","09:00",&now("2026-12-31","23:30")).unwrap();assert_eq!(s.items[0].snooze_until.as_deref(),Some("2027-01-01 09:00"));assert!(s.items[0].daily);assert!(s.snooze_until(&id,"2026-12-31","09:00",&now("2026-12-31","23:30")).is_err());let _=std::fs::remove_file(p);}
 }

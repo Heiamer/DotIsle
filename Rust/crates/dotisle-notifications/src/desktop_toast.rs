@@ -170,7 +170,6 @@ pub struct Watcher {
     next: Instant,
     config: Option<Policy>,
     fixture: Option<std::path::PathBuf>,
-    icons: HashMap<App, Option<Vec<u8>>>,
 }
 impl Watcher {
     pub fn new() -> Self {
@@ -185,7 +184,6 @@ impl Watcher {
                 .filter(|pipe| pipe.starts_with("LyricIsland.Settings.test."))
                 .and_then(|_| std::env::var_os("LYRICISLAND_DESKTOP_TOAST_FIXTURE"))
                 .map(std::path::PathBuf::from),
-            icons: HashMap::new(),
         }
     }
 
@@ -249,14 +247,7 @@ impl Watcher {
                 self.history
                     .fresh(rows, now)
                     .into_iter()
-                    .map(|toast| {
-                        let icon = self
-                            .icons
-                            .entry(toast.app)
-                            .or_insert_with(|| crate::app_icon::shell_icon(&toast.aumid))
-                            .clone();
-                        to_event(toast, icon)
-                    })
+                    .map(to_event)
                     .collect()
             }
             Err(status) => {
@@ -298,7 +289,7 @@ fn snapshot(policy: &Policy, stopping: &AtomicBool) -> Result<Vec<Toast>, Status
         .collect())
 }
 
-fn to_event(toast: Toast, icon: Option<Vec<u8>>) -> Event {
+fn to_event(toast: Toast) -> Event {
     let app = toast.app;
     let first = toast.texts.first().cloned().unwrap_or_default();
     let body = toast.texts.get(1..).unwrap_or_default().join("\n");
@@ -319,7 +310,7 @@ fn to_event(toast: Toast, icon: Option<Vec<u8>>) -> Event {
         || placeholder.contains(&body.trim_end_matches(['。', '！', '!']))
     {
         let mut hint: Hint = app.into();
-        hint.icon = icon;
+        hint.source_id = Some(toast.aumid);
         return Event::MessageHint(hint);
     }
     Event::Notice(Notice {
@@ -327,7 +318,8 @@ fn to_event(toast: Toast, icon: Option<Vec<u8>>) -> Event {
         app_name: app.name().into(),
         title: first,
         body,
-        icon,
+        icon: None,
+        source_id: Some(toast.aumid),
     })
 }
 
@@ -384,7 +376,8 @@ mod tests {
         assert!(!can_read(&policy, "Feishu", "飞书"));
         let mut notice = toast(App::Feishu, 1, "正文");
         notice.texts.push("第二行".into());
-        let Event::Notice(notice) = to_event(notice, None) else {
+        notice.aumid = "com.bytedance.Feishu".into();
+        let Event::Notice(notice) = to_event(notice) else {
             panic!("content missing")
         };
         assert_eq!(
@@ -395,11 +388,13 @@ mod tests {
             ),
             ("Feishu", "发件人", "正文\n第二行")
         );
+        assert_eq!(notice.source_id.as_deref(), Some("com.bytedance.Feishu"));
         let Event::MessageHint(hint) =
-            to_event(toast(App::DingTalk, 2, "您收到了一条新消息。"), None)
+            to_event(toast(App::DingTalk, 2, "您收到了一条新消息。"))
         else {
             panic!("fabricated body")
         };
         assert_eq!(hint.app_id, "DingTalk");
+        assert_eq!(hint.source_id.as_deref(), Some("DingTalk"));
     }
 }

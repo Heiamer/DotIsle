@@ -1,6 +1,7 @@
 //! Geometry for the classic island and for both taskbar edges.
 use crate::music_layout::Rect;
-pub const CARD_WIDTH: f64 = 476.;
+pub const CARD_WIDTH: f64 = 442.;
+pub const CARD_HEIGHT: f64 = 213.;
 /// 灵动岛在非任务栏模式下紧贴屏幕顶缘的呼吸间距（3 DIP）。
 pub const HARDWARE_TOP_INSET: f64 = 3.;
 
@@ -26,12 +27,11 @@ pub struct Layout {
 impl Layout {
     /// Host 预留最大高度，切换组件时不需反复重建窗口大小。
     pub fn new(width: f64) -> Self {
-        let cw = (width + 112.).max(CARD_WIDTH);
-        let host = cw.max(440.);
+        let host = CARD_WIDTH.max(width + 112.);
         Self {
             capsule: Rect::new(24. + (host - width) / 2., 24., width, 40.),
-            card: Rect::new(24. + (host - cw) / 2., 24., cw, 264.),
-            host: Rect::new(0., 0., host + 48., 332.),
+            card: Rect::new(24. + (host - CARD_WIDTH) / 2., 24., CARD_WIDTH, CARD_HEIGHT),
+            host: Rect::new(0., 0., host + 48., CARD_HEIGHT + 72.),
             anchor: Anchor::Island,
             taskbar_height: 48.,
         }
@@ -80,11 +80,13 @@ impl Layout {
         self.card.x = card_x;
     }
     pub fn reserve_compact(&mut self, max: f64) {
-        let width = (max + 48.).max(self.host.w);
+        self.center_host((max + 48.).max(self.host.w));
+        self.sync_vertical();
+    }
+    pub fn center_host(&mut self, width: f64) {
         self.host.w = width;
         self.capsule.x = (width - self.capsule.w) / 2.;
         self.card.x = (width - self.card.w) / 2.;
-        self.sync_vertical();
     }
     pub fn set_compact(&mut self, width: f64, height: f64) {
         let old_center = self.capsule.x + self.capsule.w / 2.;
@@ -110,12 +112,14 @@ impl Layout {
         let b = self.card;
         let arc = (std::f64::consts::PI * p).sin();
         let y_arc = match self.anchor {
-            Anchor::Island => -12. * arc,
+            // Both endpoints sit against the same top inset. Lifting above that
+            // inset crops the opening contour at the monitor edge.
+            Anchor::Island => 0.,
             Anchor::TaskbarTop => 6. * arc,
             Anchor::TaskbarBottom => -6. * arc,
         };
         let rect = Rect::new(
-            a.x + (b.x - a.x) * x + 5. * arc,
+            a.x + (b.x - a.x) * x,
             a.y + (b.y - a.y) * y + y_arc,
             a.w + (b.w - a.w) * x,
             a.h + (b.h - a.h) * y,

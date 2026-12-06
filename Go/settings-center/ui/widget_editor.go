@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strings"
+
 	"dotisle/settings/island"
 	"github.com/egoist/mygo/ui"
 )
@@ -10,9 +12,13 @@ type widgetEditorState struct {
 	config                                    map[string]any
 	limit                                     int
 	saving                                    bool
+	appFolder                                 appFolderEditor
 }
 
 func (a *App) openWidgetEditor(id string) {
+	if !a.extensionEnabled(PageWidgets) {
+		return
+	}
 	items, _ := a.State["desktopWidgets"].([]any)
 	for _, raw := range items {
 		item, ok := raw.(map[string]any)
@@ -47,6 +53,7 @@ func (a *App) openWidgetEditor(id string) {
 			e.field, e.label, e.limit = "text", "自定义日签语录（留空使用内置语录）", 200
 		case "appFolder":
 			e.field, e.label, e.limit = "caption", "网格模式 · 输入 4（2×2）或 9（3×3）", 2
+			e.appFolder.items = strings.Join(appFolderConfigItems(e.config), "\n")
 		}
 		e.value = stateString(e.config, "", e.field)
 		a.widgetEditor = e
@@ -59,6 +66,15 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 	if a.Win == nil || e.saving {
 		return
 	}
+	var appItems []string
+	if e.kind == "appFolder" {
+		var err string
+		appItems, err = parseAppFolderEditorItems(e.appFolder.items)
+		if err != "" {
+			e.err = err
+			return
+		}
+	}
 	e.saving = true
 	config := map[string]any{}
 	for key, value := range e.config {
@@ -67,6 +83,9 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 	config["title"] = e.title
 	if e.field != "" {
 		config[e.field] = e.value
+	}
+	if e.kind == "appFolder" {
+		config["items"] = appItems
 	}
 	a.startAsync(func() {
 		reply, err := island.Request("widgetUpdate", map[string]any{"id": e.id, "config": config})
@@ -90,10 +109,19 @@ func (a *App) widgetEditorView(c *ui.Context) {
 	e, p := a.widgetEditor, &a.Palette
 	s := &p.Scheme
 	open := true
+	const configTop float32 = 158
+	height, errorTop := float32(416), float32(298)
+	if e.kind == "appFolder" {
+		height, errorTop = 540, 440
+	}
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, .4))
-		panel.Width(560).Height(416)
-		overlayStyle(&panel, p)
+		panel.Width(560).Height(height)
+		if e.kind == "appFolder" {
+			setupDialogStyle(&panel, p)
+		} else {
+			overlayStyle(&panel, p)
+		}
 		panel.Children(func() {
 			Label(c, "编辑"+kindLabel(e.kind), 28, 24, 20, s.OnSurface, true, 480)
 			a.dialogField(c, p, 28, 78, 504, "标题", &e.title, 60)
@@ -103,13 +131,16 @@ func (a *App) widgetEditorView(c *ui.Context) {
 				Label(c, e.label, 42, 166, 12, s.OnSurfaceVariant, true, 476)
 				ui.TextAreaBase(c, &e.value).Absolute().Left(42).Top(190).Width(476).Height(78).Font(UIFont).FontSize(14).TextColor(Col(s.OnSurface)).MaxLength(e.limit)
 			} else if e.field != "" {
-				a.dialogField(c, p, 28, 158, 504, e.label, &e.value, e.limit)
+				a.dialogField(c, p, 28, configTop, 504, e.label, &e.value, e.limit)
+			}
+			if e.kind == "appFolder" {
+				a.appFolderEditorFields(c, p, e, configTop+dialogFieldHeight+14)
 			}
 			if e.err != "" {
-				Label(c, e.err, 28, 298, 12, s.Error, false, 504)
+				Label(c, e.err, 28, errorTop, 12, s.Error, false, 504)
 			}
-			Button(c, p, "取消编辑组件", 316, 348, 96, 40, "取消", "", true, !e.saving, func() { open = false })
-			Button(c, p, "保存桌面组件", 424, 348, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) })
+			Button(c, p, "取消编辑组件", 316, height-68, 96, 40, "取消", "", true, !e.saving, func() { open = false })
+			Button(c, p, "保存桌面组件", 424, height-68, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) })
 		})
 	})
 	if !open && !e.saving {

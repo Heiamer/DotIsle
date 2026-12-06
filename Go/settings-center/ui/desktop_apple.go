@@ -14,20 +14,29 @@ import (
 func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
 	Label(c, "桌面组件库", x, y, 18, s.OnSurface, true, w)
-	Label(c, "Apple 16px 区块网格 · 176×176 / 368×176 / 368×368 DIP · 16 间隙 · r24 · 4 档光学材质", x, y+34, 12, s.OnSurfaceVariant, false, w)
-	examples := a.widgetGalleryExamples(time.Now())
+	Label(c, "macOS 27 · 176×176 / 368×176 / 368×368 DIP · 两档实底材质", x, y+34, 12, s.OnSurfaceVariant, false, w)
 	y += 76
 	y = a.widgetLibraryPanel(c, p, x, y, w) + 22
 	y = a.widgetMaterialShowcase(c, p, x, y, w) + 30
 
 	entries := a.widgetLibraryEntries()
 	selectedKind, hasSelection := a.widgetLibrarySelectedKind(entries)
-	title := "选择组件 · " + itoa(len(entries))
+	cardCount := len(entries)
+	for _, entry := range entries {
+		if entry.kind == "clock" {
+			cardCount++
+		}
+	}
+	title := "选择组件 · " + itoa(cardCount)
 	if hasSelection {
 		title += " · 已选 " + widgetKindLabel(selectedKind)
 	}
 	Label(c, title, x, y, 16, s.OnSurface, true, w)
-	cw := (w - 20) / 2
+	columns := 2
+	if w < 852 {
+		columns = 1
+	}
+	cw := (w - float32(columns-1)*20) / float32(columns)
 	cardH := float32(306)
 	if len(entries) == 0 {
 		// Empty search/category state: no card and no add target, never a hidden kind.
@@ -43,26 +52,37 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 		Label(c, hint, x+24, y+75, 11, s.OnSurfaceVariant, false, w-48)
 		y += 134
 	} else {
-		Label(c, "以下为示例预览。点击预览选择组件；添加到桌面后展示真实数据，可在桌面右键切换尺寸与材质。", x, y+26, 11, s.OnSurfaceVariant, false, w)
+		Label(c, "点击预览选择组件，可在桌面右键调整尺寸和材质。", x, y+26, 11, s.OnSurfaceVariant, false, w)
 		y += 58
-		for i, entry := range entries {
-			xx, yy := x+float32(i%2)*(cw+20), y+float32(i/2)*(cardH+20)
+		type galleryCard struct {
+			widgetLibraryEntry
+			size string
+		}
+		cards := make([]galleryCard, 0, cardCount)
+		for _, entry := range entries {
+			cards = append(cards, galleryCard{entry, widgetKindDefaultSize(entry.kind)})
+		}
+		if cardCount > len(entries) {
+			cards = append(cards, galleryCard{widgetLibraryEntry{"clock", "时钟"}, "medium"})
+		}
+		for i, entry := range cards {
+			xx, yy := x+float32(i%columns)*(cw+20), y+float32(i/columns)*(cardH+20)
 			if yy+cardH < a.scrollY() || yy > a.scrollY()+float32(clipH) {
 				continue
 			}
-			selected := hasSelection && entry.kind == selectedKind
+			selected := hasSelection && entry.kind == selectedKind && a.widgetSizeOf(entry.kind) == entry.size
 			appleWidgetSurface(c, p, overviewRect{"", xx, yy, cw, cardH})
 			// The preview stage is the explicit selection target; it keeps native proportions.
-			size := a.widgetSizeOf(entry.kind)
+			size := entry.size
 			dims := widgetDims(size)
 			scale := float32(1)
 			if v := (cw - 48) / float32(dims[0]); v < scale {
 				scale = v
 			}
-			if v := float32(168) / float32(dims[1]); v < scale {
+			if v := float32(176) / float32(dims[1]); v < scale {
 				scale = v
 			}
-			stage := ui.ButtonBase(c).Key("select-" + entry.kind).Absolute().Left(xx + 12).Top(yy + 12).
+			stage := ui.ButtonBase(c).Key("select-" + entry.kind + ":" + size).Absolute().Left(xx + 12).Top(yy + 12).
 				Width(cw - 24).Height(184).Radius(17).Cursor(ui.CursorPointer)
 			if selected {
 				stage.Border(2, Col(s.Primary))
@@ -71,12 +91,14 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 			}
 			if stage.Clicked() {
 				a.setWidgetLibrarySelection(entry.kind)
+				a.setWidgetSize(entry.kind, size)
+				a.setWidgetLibraryValue("_defaultSize", size)
 			}
 			stage.Children(func() {
 				ui.Box(c).Absolute().Fill().IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
 					paintWidgetWallpaperStage(pc, r)
 				})
-				examples.widgetPreview(c, p, entry.kind, size, 0, (cw-24-float32(dims[0])*scale)/2, (184-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale)
+				a.nativeWidgetPreview(c, entry.kind, size, (cw-24-float32(dims[0])*scale)/2, (184-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale)
 				if selected {
 					ui.Box(c).Absolute().Left(cw - 24 - 28).Top(8).Width(20).Height(20).Radius(10).
 						Background(Col(s.Primary)).IgnoreInput(true)
@@ -84,20 +106,17 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 				}
 			})
 			Label(c, entry.label, xx+20, yy+208, 15, s.OnSurface, true, cw-40)
-			chipW := float32(42)
-			for j, sz := range widgetSizes {
-				sz := sz
-				Chip(c, p, "size-"+entry.kind+sz.key, xx+18+float32(j)*(chipW+5), yy+252, chipW, 32, sz.label, size == sz.key, func() { a.setWidgetSize(entry.kind, sz.key) })
-			}
-			Button(c, p, "add-"+entry.kind+"Original", xx+cw-126, yy+250, 108, 36, "添加到桌面", "add", false, a.widgetLibraryCanAdd(true), func() {
+			Label(c, fmt.Sprintf("%d × %d DIP", int(dims[0]), int(dims[1])), xx+20, yy+260, 11, s.OnSurfaceVariant, false, cw-140)
+			Button(c, p, "add-"+entry.kind+size+"Original", xx+cw-126, yy+250, 108, 36, "添加到桌面", "add", false, a.widgetLibraryCanAdd(true), func() {
 				a.setWidgetLibrarySelection(entry.kind)
+				a.setWidgetSize(entry.kind, size)
 				a.command("widgetAdd", map[string]any{
 					"kind": entry.kind, "size": size, "style": "original",
 					"material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
 				})
 			})
 		}
-		y += float32((len(entries)+1)/2)*(cardH+20) + 12
+		y += float32((len(cards)+columns-1)/columns)*(cardH+20) + 12
 	}
 	if msg := stateString(a.State, "", "desktopWidgetError"); msg != "" {
 		Label(c, msg, x, y, 12, s.Error, false, w)
@@ -108,36 +127,24 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 	return a.widgetRows(c, p, x, y, w)
 }
 
-// widgetPreviewMaterialPalette 返回组件库当前选定光学材质在炫彩壁纸舞台上的表面、边框与高可读文本配色。
+// widgetPreviewMaterialPalette 返回组件库当前选定材质在炫彩壁纸舞台上的表面、边框与高可读文本配色。
+// 对外只提供纯黑曜石 / 纯白极简两档不透明材质。
 func (a *App) widgetPreviewMaterialPalette(base *Palette) (ui.Color, ui.Color, themes.Scheme) {
 	mat := a.widgetLibraryMaterial()
-	opacity := a.widgetLibraryOpacity()
 	scheme := base.Scheme
 	switch mat {
-	case "lumen":
-		scheme.OnSurface = 0xFFFFFF
-		scheme.OnSurfaceVariant = 0xDCE8FF
-		scheme.High = 0x3A4B78
-		scheme.Primary = 0x60A5FA
-		return AlphaCol(0xFFFFFF, clampF64(0.22*opacity+0.04, 0.08, 0.42)), AlphaCol(0xFFFFFF, 0.72), scheme
-	case "acrylic":
-		scheme.OnSurface = 0xF8FAFC
-		scheme.OnSurfaceVariant = 0xCBD5E1
-		scheme.High = 0x2C3144
-		scheme.Primary = 0x60A5FA
-		return AlphaCol(0x161822, clampF64(0.76*opacity, 0.35, 0.90)), AlphaCol(0xFFFFFF, 0.24), scheme
 	case "solidDark":
-		scheme.OnSurface = 0xFFFFFF
-		scheme.OnSurfaceVariant = 0x94A3B8
-		scheme.High = 0x1E222D
-		scheme.Primary = 0x60A5FA
-		return Col(0x0D0F14), AlphaCol(0xFFFFFF, 0.14), scheme
+		scheme.OnSurface = 0xDDDDDE
+		scheme.OnSurfaceVariant = 0x9A9A9B
+		scheme.High = 0x353637
+		scheme.Primary = 0x0091FF
+		return Col(0x1E1F20), AlphaCol(0xFFFFFF, 0.08), scheme
 	default: // solidLight
-		scheme.OnSurface = 0x111827
-		scheme.OnSurfaceVariant = 0x64748B
-		scheme.High = 0xF1F5F9
-		scheme.Primary = 0x2563EB
-		return Col(0xFFFFFF), AlphaCol(0x0F172A, 0.10), scheme
+		scheme.OnSurface = 0x262626
+		scheme.OnSurfaceVariant = 0x7F7F7F
+		scheme.High = 0xE5E5E5
+		scheme.Primary = 0x0091FF
+		return Col(0xFFFFFF), AlphaCol(0x000000, 0.10), scheme
 	}
 }
 

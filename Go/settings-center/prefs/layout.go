@@ -11,7 +11,7 @@ import (
 type CenterLayout struct {
 	Sidebar       string   `json:"sidebar"`
 	OverviewView  string   `json:"overviewView,omitempty"`
-	OverviewCards []string `json:"overviewCards,omitempty"`
+	OverviewCards []string `json:"overviewCards"`
 }
 
 func LoadCenterLayout(path string) (CenterLayout, error) {

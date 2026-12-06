@@ -74,8 +74,8 @@ fn choose_release(releases:&Value,channel:&str,current:&str)->Result<Value,Strin
 }
 fn sources()->Value{let path=std::env::current_exe().ok().and_then(|p|p.parent().map(|p|p.join("Assets/UpdateSources.json")));path.and_then(|p|std::fs::read(p).ok()).and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_else(||serde_json::from_str(include_str!("../../../../Assets/UpdateSources.json")).unwrap_or_else(|_|json!({})))}
 fn repository(input:&str,host:&str)->Result<String,String>{let prefix=format!("https://{host}/");let slug=input.trim().strip_prefix(&prefix).ok_or("更新源必须使用官方 HTTPS 仓库地址")?.trim_end_matches('/').trim_end_matches(".git");let parts=slug.split('/').collect::<Vec<_>>();if parts.len()!=2||parts.iter().any(|p|p.is_empty()||!p.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.".contains(&b))||*p=="."||*p==".."){return Err("更新仓库地址无效".into())}Ok(slug.to_owned())}
+#[cfg(test)]
 fn mirror_asset_url(host:&str,slug:&str,release_id:u64,assets:&Value,name:&str)->Result<String,String>{let item=assets.as_array().and_then(|a|a.iter().find(|a|a["name"].as_str().or_else(||a["file_name"].as_str())==Some(name))).ok_or_else(||format!("国内发行版缺少 {name}"))?;let id=item["id"].as_u64().filter(|n|*n>0).ok_or("国内附件标识无效")?;Ok(format!("https://{host}/api/v5/repos/{slug}/releases/{release_id}/attach_files/{id}/download"))}
-fn gitee_asset_url(slug:&str,release_id:u64,assets:&Value,name:&str)->Result<String,String>{mirror_asset_url("gitee.com",slug,release_id,assets,name)}
 
 fn check_mirror(host:&str,repo:&str,label:&str,channel:&str)->Result<Value,String>{
  let slug=repository(repo,host)?;let api=format!("https://{host}/api/v5/repos/{slug}");
@@ -122,7 +122,6 @@ fn check_mirror(host:&str,repo:&str,label:&str,channel:&str)->Result<Value,Strin
  }
  Ok(result)
 }
-fn check_gitee(repo:&str,channel:&str)->Result<Value,String>{check_mirror("gitee.com",repo,"Gitee 国内源",channel)}
 fn manifest_release(value:Value)->Result<Value,String>{
     if value["published"]!=true{return Err("备用清单对应版本尚未发布".into())}
     describe(&value,&installed_version())?;Ok(value)
@@ -343,7 +342,7 @@ pub fn install()->Result<Value,String>{
         assert!(describe(&json!({"tag_name":"v5.2.0","draft":true,"body":body}), "5.1.2").is_err());
     }
     #[test]fn repositories_require_expected_hosts_and_two_safe_segments(){assert_eq!(repository("https://gitee.com/team/dotisle.git","gitee.com").unwrap(),"team/dotisle");for url in ["http://gitee.com/a/b","https://evil.test/a/b","https://gitee.com/a/b/extra","https://gitee.com/a/..","https://gitee.com/a/b?q=x"]{assert!(repository(url,"gitee.com").is_err());}}
-    #[test]fn domestic_urls_are_constructed_from_validated_attachment_ids(){let assets=json!([{"name":"LyricIsland-1.3.1-Portable.zip","id":42,"browser_download_url":"https://evil.test"}]);assert_eq!(gitee_asset_url("team/dotisle",7,&assets,"LyricIsland-1.3.1-Portable.zip").unwrap(),"https://gitee.com/api/v5/repos/team/dotisle/releases/7/attach_files/42/download");assert_eq!(mirror_asset_url("gitcode.com","Heiamer/Dotisle",9,&assets,"LyricIsland-1.3.1-Portable.zip").unwrap(),"https://gitcode.com/api/v5/repos/Heiamer/Dotisle/releases/9/attach_files/42/download");assert!(gitee_asset_url("team/dotisle",7,&assets,"missing").is_err());}
+    #[test]fn domestic_urls_are_constructed_from_validated_attachment_ids(){let assets=json!([{"name":"LyricIsland-1.3.1-Portable.zip","id":42,"browser_download_url":"https://evil.test"}]);assert_eq!(mirror_asset_url("gitee.com","team/dotisle",7,&assets,"LyricIsland-1.3.1-Portable.zip").unwrap(),"https://gitee.com/api/v5/repos/team/dotisle/releases/7/attach_files/42/download");assert_eq!(mirror_asset_url("gitcode.com","Heiamer/Dotisle",9,&assets,"LyricIsland-1.3.1-Portable.zip").unwrap(),"https://gitcode.com/api/v5/repos/Heiamer/Dotisle/releases/9/attach_files/42/download");assert!(mirror_asset_url("gitee.com","team/dotisle",7,&assets,"missing").is_err());}
     #[test]fn compares_numeric_versions_and_never_downgrades(){
         assert_eq!(describe(&json!({"tag_name":"v1.10"}),"1.2.0").unwrap()["newer"],true);
         assert_eq!(describe(&json!({"tag_name":"v1.1"}),"1.2.0").unwrap()["newer"],false);

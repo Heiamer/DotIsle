@@ -37,10 +37,9 @@ pub fn primary(snapshot:&Value)->&str{
 }
 pub fn mini_font_size(font:f64)->f64{(font*0.80).clamp(9.,11.)}
 
-pub fn secondary<'a>(snapshot:&'a Value,translation:bool,chinese_next:bool)->&'a str{
- let f=&snapshot["frame"];let original=f["currentLine"].as_str().unwrap_or("");
- if translation{if let Some(t)=f["currentTranslation"].as_str().filter(|t|!t.trim().is_empty()&&t.trim()!=original.trim()){return t}}
- if chinese_next&&original.chars().any(|c|matches!(c as u32,0x3400..=0x9fff|0x20000..=0x2fa1f)){return f["nextLine"].as_str().unwrap_or("")} ""
+/// The second row appears below a live original lyric.
+pub fn second_line(music:bool,secondary:&str,live_lyric:bool,a1:bool)->bool{
+ music&&!secondary.trim().is_empty()&&(!a1||live_lyric)
 }
 /// One interruptible spring per axis. Width alone was not enough: when the second
 /// line arrived the capsule snapped taller in one frame while the width glided,
@@ -58,7 +57,7 @@ impl Resize{
  /// Whether either axis still has somewhere to go. At rest both values are
  /// snapped exactly onto their targets, so the redraw loop can stop asking for
  /// the motion settings on every idle frame.
- pub fn target_mini(&mut self,width:f64,height:f64,animate:bool){self.target(width,32.,animate);self.height_target=height.clamp(14.,24.);if !animate{self.height=self.height_target;}}
+ pub fn target_mini(&mut self,width:f64,height:f64,animate:bool){self.target(width,32.,animate);self.height_target=height.clamp(14.,30.);if !animate{self.height=self.height_target;}}
  pub fn moving(&self)->bool{self.width!=self.width_target||self.height!=self.height_target}
  /// Advance both axes and report whether anything visible changed.
  pub fn tick(&mut self,dt:f64,expand_ms:f64)->bool{let dt=dt.clamp(0.,0.1);let omega=resize_omega(expand_ms);
@@ -103,8 +102,29 @@ pub fn group_metrics(font_size:f64,line_spacing:f64,scale:f64,double:bool)->(f64
 }
 /// Capsule height: the group plus symmetric padding, never below the 1.2 height.
 pub fn capsule_height(font_size:f64,line_spacing:f64,scale:f64,double:bool)->f64{(group_metrics(font_size,line_spacing,scale,double).0+6.).max(40.)}
+pub const MINI_HEIGHT: f64 = 14.;
+pub const CLASSIC_HEIGHT: f64 = 40.;
+
+pub fn collapsed_height(mini: bool) -> f64 {
+    if mini { MINI_HEIGHT } else { CLASSIC_HEIGHT }
+}
+
+pub fn text_insets(a1: bool) -> (f64, f64) {
+    if a1 { (48., 48.) } else { (70., 70.) }
+}
+
+pub fn classic_lyric_size(font: f64, a1: bool, bilingual: bool) -> f64 {
+    let size = if a1 { font.clamp(12., 14.5) } else { font };
+    if bilingual { size.min(15.) } else { size }
+}
 #[cfg(test)]mod tests{use super::*;use serde_json::json;
- #[test]fn translation_wins_and_empty_translation_can_fall_back_to_next(){let s=json!({"frame":{"currentLine":"You","currentTranslation":"你","nextLine":"Next"}});assert_eq!(secondary(&s,true,true),"你");assert_eq!(secondary(&s,false,true),"");let s=json!({"frame":{"currentLine":"晚风轻轻","currentTranslation":"","nextLine":"音乐刚好"}});assert_eq!(secondary(&s,true,false),"");assert_eq!(secondary(&s,true,true),"音乐刚好");}
+ #[test]fn a1_capsule_grows_a_second_row_only_with_a_live_lyric(){
+  assert!(second_line(true,"你",true,true));
+  assert!(!second_line(true,"你",false,true));
+  assert!(second_line(true,"你",false,false));
+  assert!(!second_line(true," ",true,false));
+  assert!(!second_line(false,"你",true,false));
+ }
  #[test]fn resize_animates_both_axes_and_reverses_without_a_jump(){let mut r=Resize::new(260.,40.);r.target(480.,51.,true);for _ in 0..8{r.tick(1./60.,360.);}let(w,h)=(r.width,r.height);assert!(w>260.&&w<480.);assert!(h>40.&&h<51.);r.target(140.,40.,true);assert_eq!((r.width,r.height),(w,h));for _ in 0..240{r.tick(1./60.,360.);}assert!((r.width-140.).abs()<0.05);assert!((r.height-40.).abs()<0.05);}
  #[test]fn resize_targets_are_clamped_and_animation_off_snaps(){let mut r=Resize::new(260.,40.);r.target(1000.,300.,false);assert_eq!((r.width,r.height),(480.,240.));r.target(10.,10.,false);assert_eq!((r.width,r.height),(140.,32.));r.target(300.,44.,true);assert_eq!((r.width,r.height),(140.,32.));assert!(r.tick(1./60.,360.));}
  #[test]fn resize_height_leads_the_width(){assert!(resize_omega(250.)>resize_omega(1200.));let mut r=Resize::new(260.,40.);r.target(480.,60.,true);for _ in 0..12{r.tick(1./60.,360.);}let width=(r.width-260.)/220.;let height=(r.height-40.)/20.;assert!(height>width,"height {height} should lead width {width}");}

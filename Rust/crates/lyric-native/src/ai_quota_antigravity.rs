@@ -4,8 +4,11 @@ use super::{sources, Metric, Reading};
 use lyric_backend::http::{antigravity_local_quota, RequestContext};
 use serde_json::Value;
 use std::{
-    path::Path,
-    sync::{atomic::AtomicBool, Arc},
+    io::Read,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc},
     time::{Duration, Instant},
 };
 use windows::{
@@ -25,16 +28,15 @@ use windows::{
 pub(super) const ID: &str = "antigravity";
 pub(super) const GEMINI: &str = "Gemini";
 pub(super) const SHARED: &str = "Claude / GPT 共享";
+pub(super) const UNSUPPORTED: &str = "该来源暂不支持额度读取";
+
+fn field<'a>(value: &'a Value, local: &str, cli: &str) -> &'a Value {
+    value.get(local).unwrap_or(&value[cli])
+}
 
 fn label(bucket: &Value, display: &str) -> (String, Option<u64>) {
-    let id = bucket["bucketId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let window = bucket["window"]
-        .as_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let id = field(bucket, "bucketId", "id").as_str().unwrap_or_default().to_ascii_lowercase();
+    let window = bucket["window"].as_str().unwrap_or_default().to_ascii_lowercase();
     let window = match window.as_str() {
         "" if id.ends_with("-5h") => "5h",
         "" if id.ends_with("-weekly") => "weekly",
@@ -46,7 +48,7 @@ fn label(bucket: &Value, display: &str) -> (String, Option<u64>) {
         "weekly" | "7d" => ("每周", Some(10080)),
         "daily" | "1d" => ("每日", Some(1440)),
         _ => (
-            bucket["displayName"]
+            field(bucket, "displayName", "name")
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&id),
@@ -66,10 +68,15 @@ fn label(bucket: &Value, display: &str) -> (String, Option<u64>) {
 }
 
 fn parse(root: &Value) -> Vec<Metric> {
+    parse_at(root, None)
+}
+
+fn parse_at(root: &Value, cli_snapshot: Option<i64>) -> Vec<Metric> {
     let mut result = Vec::new();
     if let Some(groups) = root["response"]["groups"]
         .as_array()
         .or_else(|| root["groups"].as_array())
+        .or_else(|| root["command"]["data"]["groups"].as_array())
     {
         for group in groups.iter().take(24) {
             let Some(buckets) = group["buckets"].as_array() else {
@@ -80,17 +87,21 @@ fn parse(root: &Value) -> Vec<Metric> {
                     continue;
                 }
                 let Some(fraction) =
-                    sources::num(&bucket["remainingFraction"]).filter(|n| (0. ..=1.).contains(n))
+                    sources::num(field(bucket, "remainingFraction", "remaining_fraction"))
+                        .filter(|n| (0. ..=1.).contains(n))
                 else {
                     continue;
                 };
                 let (name, window) =
-                    label(bucket, group["displayName"].as_str().unwrap_or_default());
+                    label(bucket, field(group, "displayName", "name").as_str().unwrap_or_default());
+                let reset = sources::time(field(bucket, "resetTime", "reset_time"))
+                    // The CLI reports full buckets with an epoch or elapsed reset.
+                    .filter(|&reset| fraction < 1. || cli_snapshot.is_none_or(|now| reset > now));
                 result.push(sources::quota(
                     &name.chars().take(96).collect::<String>(),
                     window,
                     (1. - fraction) * 100.,
-                    sources::time(&bucket["resetTime"]),
+                    reset,
                 ));
             }
         }
@@ -309,9 +320,85 @@ fn listener(port: u16) -> Option<u32> {
     None
 }
 
+fn cli_path() -> Option<PathBuf> {
+    let installed = std::env::var_os("LOCALAPPDATA")
+        .map(|dir| PathBuf::from(dir).join("agy/bin/agy.exe"));
+    installed.filter(|path| path.is_absolute() && path.is_file()).or_else(|| {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path).filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("agy.exe")).find(|candidate| candidate.is_file())
+    })
+}
+
+fn cli_usage(path: &Path, cancel: &AtomicBool) -> Option<Value> {
+    if cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    let mut child = Command::new(path).args(["usage", "--json"])
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().ok()?;
+    let result = (|| {
+        let stdout = child.stdout.take()?;
+        let (send, receive) = mpsc::channel();
+        std::thread::Builder::new().name("antigravity-quota-output".into()).spawn(move || {
+            const MAX: u64 = 512 * 1024;
+            let mut bytes = Vec::new();
+            if stdout.take(MAX + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= MAX {
+                let _ = send.send(bytes);
+            }
+        }).ok()?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut output = None;
+        while Instant::now() < deadline && !cancel.load(Ordering::Acquire) {
+            if output.is_none() {
+                match receive.recv_timeout(Duration::from_millis(80)) {
+                    Ok(bytes) => output = Some(bytes),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                }
+            }
+            if let Some(status) = child.try_wait().ok()? {
+                return status.success().then(|| serde_json::from_slice(&output?).ok()).flatten();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
 pub(super) fn read(now: i64, cancelled: Arc<AtomicBool>) -> Reading {
+    // The IDE endpoint predates the CLI command. Keep it available for older installations.
+    let mut reading = read_daemon(now, cancelled.clone());
+    if reading.antigravity_windows(now).count() != 0 {
+        return reading;
+    }
+    if let Some(path) = cli_path() {
+        if let Some(value) = cli_usage(&path, &cancelled)
+            .filter(|value| value["status"] == "SUCCESS" && value["command"]["name"] == "usage")
+        {
+            let read_at = super::now();
+            let metrics = parse_at(&value, Some(read_at));
+            if !metrics.is_empty() {
+                reading.metrics = metrics;
+                reading.status = "Antigravity CLI · agy usage".into();
+                reading.pick_windows(read_at);
+                return reading;
+            }
+        }
+        if reading.metrics.is_empty() {
+            reading.status = "Antigravity 当前无法读取额度".into();
+        }
+    }
+    reading
+}
+
+fn read_daemon(now: i64, cancelled: Arc<AtomicBool>) -> Reading {
     let mut reading = Reading::blank("antigravity-local", ID, "Antigravity", now);
-    reading.status = "等待 Antigravity 本地额度服务".into();
+    reading.status = UNSUPPORTED.into();
     let Some(home) = std::env::var_os("USERPROFILE") else {
         return reading;
     };
@@ -382,6 +469,24 @@ pub(super) fn read(now: i64, cancelled: Arc<AtomicBool>) -> Reading {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_cli_usage_and_keeps_full_windows_with_an_epoch_reset() {
+        let mut reading = Reading::blank("local", ID, "Antigravity", 100);
+        reading.metrics = parse_at(&json!({"command":{"data":{"groups":[
+            {"name":"Gemini Models", "buckets":[
+                {"id":"gemini-weekly", "remaining_fraction":0.65},
+                {"id":"gemini-5h", "remaining_fraction":1., "reset_time":"1970-01-01T00:00:00Z"}]},
+            {"name":"Claude and GPT models", "buckets":[
+                {"id":"3p-weekly", "remaining_fraction":0.25},
+                {"id":"3p-5h", "remaining_fraction":0.0},
+                {"id":"3p-invalid", "remaining_fraction":1.1}]}
+        ]}}}), Some(100));
+        let windows = windows(&reading, 100);
+        assert_eq!(reading.metrics.len(), 4);
+        assert_eq!(windows.gemini, [Some(100.), Some(65.)]);
+        assert_eq!(windows.shared, [Some(0.), Some(25.)]);
+    }
 
     #[test]
     fn keeps_gemini_windows_separate_from_shared_claude_gpt_and_argon() {

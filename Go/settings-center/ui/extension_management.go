@@ -1,0 +1,115 @@
+package ui
+
+import (
+	"dotisle/settings/island"
+	"github.com/egoist/mygo/ui"
+)
+
+type extension60 struct {
+	id, name, icon, detail string
+	page                   int
+}
+
+var extensions60 = [...]extension60{
+	{"quota", "AI 额度", "bolt", "检查已接入的 AI 服务额度与余额。", PageQuota60},
+	{"mail", "邮箱验证", "mail", "只读检查已连接邮箱中的新邮件。", PageMail60},
+	{"hydration", "喝水提醒", "water", "按活跃用机时间提醒喝水，并记录饮水量。", PageHydration60},
+	{"sedentary", "久坐提醒", "stand", "达到连续用机时长后提醒起身。", PageSedentary60},
+	{"widgets", "小组件系统", "folder", "管理桌面和概览小组件。关闭后停止组件宿主。", PageWidgets},
+}
+
+func (a *App) extensionEnabled(page int) bool {
+	switch page {
+	case PageQuota60:
+		_, settings := a.quotaState60()
+		return settings["enabled"] == true
+	case PageMail60:
+		return a.settings()["MailExtensionEnabled"] != false
+	case PageWidgets:
+		if enabled, ok := a.settings()["WidgetSystemEnabled"].(bool); ok {
+			return enabled
+		}
+		return !a.startupWidgetsOff
+	case PageHydration60, PageSedentary60:
+		id := "hydration"
+		if page == PageSedentary60 {
+			id = "sedentary"
+		}
+		settings, _ := a.reminderPluginMap60(id)
+		return settings["enabled"] == true
+	default:
+		return true
+	}
+}
+
+func (a *App) syncExtensionPages() {
+	if !a.extensionEnabled(a.Page) {
+		a.navigate(a.overviewLandingPage())
+	}
+	if a.Page == PageSettings && !a.extensionEnabled(a.settingsPanel.returnPage) {
+		a.settingsPanel.returnPage = a.overviewLandingPage()
+	}
+	if !a.extensionEnabled(PageQuota60) {
+		a.quotaSources = quotaSourcePanel{}
+		a.quotaSearch60 = ""
+	}
+	if !a.extensionEnabled(PageWidgets) {
+		a.widgetEditor, a.overviewEditor = nil, nil
+		a.widgetExamples, a.widgetLibrary = nil, nil
+		a.widgetSizes = nil
+		a.Scroll[PageWidgets] = ui.ScrollState{}
+		a.contentH[PageWidgets] = 0
+		if !a.overview.widgetsDisabled {
+			a.overview = overviewState{}
+		}
+	}
+}
+
+func (a *App) toggleExtension(id string, enabled bool) {
+	payload := map[string]any{"id": id, "enabled": enabled}
+	if a.onCommand != nil {
+		a.onCommand("extensionSetEnabled", payload)
+		return
+	}
+	if !a.Connected || a.extensionPending[id] {
+		return
+	}
+	if a.extensionPending == nil {
+		a.extensionPending = make(map[string]bool)
+	}
+	a.extensionPending[id] = true
+	a.startAsync(func() {
+		reply, err := island.Request("extensionSetEnabled", payload)
+		a.applyAsync(func() {
+			delete(a.extensionPending, id)
+			a.applyCommandReply("extensionSetEnabled", reply, err)
+		})
+	})
+}
+
+func (a *App) extensionSettings(c *ui.Context, p *Palette, x, y, w float32) float32 {
+	t := theme60(p)
+	const rowH = float32(68)
+	card60(c, &t, x, y, w, rowH*float32(len(extensions60)), 16)
+	for i, extension := range extensions60 {
+		rowY := y + rowH*float32(i)
+		if i > 0 {
+			rule60(c, &t, x+48, rowY, w-64)
+		}
+		icon60(c, extension.icon, x+17, rowY+23, 20, t.blue)
+		label60(c, extension.name, x+48, rowY+12, 14, t.text, 600, w-120)
+		label60(c, extension.detail, x+48, rowY+34, 12, t.secondary, 400, w-120)
+		enabled := a.extensionEnabled(extension.page)
+		available := (a.Connected || a.onCommand != nil) && !a.extensionPending[extension.id]
+		status := "已关闭"
+		if enabled {
+			status = "已启用"
+		}
+		toggle60(c, &t, x+w-56, rowY+22, enabled, func() {
+			if available {
+				a.toggleExtension(extension.id, !enabled)
+			}
+		}).Label(extension.name + " · " + status).Disabled(!available)
+	}
+	return y + rowH*float32(len(extensions60))
+}

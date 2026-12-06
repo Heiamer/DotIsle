@@ -9,7 +9,7 @@ from pathlib import Path
 
 from benchmark_center import center_window
 from verify_pomodoro import Runtime
-from verify_unified_center import children, stop, user, wait, widget_windows
+from verify_unified_center import children, host, stop, user, wait, widget_windows
 
 
 def verify(runtime, report):
@@ -69,12 +69,13 @@ def verify(runtime, report):
         widget = app.request('widgetAdd', {'kind': 'note', 'size': 'medium', 'style': 'original'})
         assert widget['success'], widget
         pid = wait(center_pid, 'warm widget host', seconds=10)
-        wait(lambda: widget_windows(pid), 'real widget window', seconds=10)
+        renderer = wait(lambda: host(app), 'desktop renderer process', seconds=10)
+        wait(lambda: widget_windows(renderer), 'real widget window', seconds=10)
         assert not center_window(pid)
         new_pid, window = open_center(page='overview')
         assert new_pid == pid
         close_center(pid, window)
-        assert center_pid() == pid and len(widget_windows(pid)) == 1
+        assert center_pid() == pid and len(widget_windows(renderer)) == 1
         assert app.request('widgetRemove', {'id': widget['id']})['success']
         wait(lambda: not center_pid(), 'removing last widget releases unused background host', seconds=10)
         assert open_center(page='plugins')[0] != pid
@@ -86,7 +87,8 @@ def verify(runtime, report):
         widget = app.request('widgetAdd', {'kind': 'note', 'size': 'medium', 'style': 'original'})
         assert widget['success'], widget
         pid = wait(center_pid, 'widget-only host', seconds=10)
-        wait(lambda: widget_windows(pid), 'widget-only window', seconds=10)
+        renderer = wait(lambda: host(app), 'widget-only renderer process', seconds=10)
+        wait(lambda: widget_windows(renderer), 'widget-only window', seconds=10)
         assert not center_window(pid)
         assert app.request('widgetRemove', {'id': widget['id']})['success']
         wait(lambda: not center_pid(), 'widget-only host exits without a center visit', seconds=10)

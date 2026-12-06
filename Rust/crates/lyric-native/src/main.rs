@@ -16,6 +16,8 @@ mod motion_preview;
 mod startup_preview;
 mod surface;
 mod update_activity;
+#[cfg(test)]
+mod update_exit_tests;
 mod window_level;
 use std::os::windows::process::CommandExt;
 pub const DISPLAY_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -54,6 +56,7 @@ mod island_glow;
 mod module_canvas;
 mod module_updates;
 mod layout;
+mod lyric_presentation;
 mod liquid_preview;
 mod liquid_timer;
 mod m3e_preview;
@@ -64,6 +67,7 @@ mod osd;
 mod popup_acrylic;
 mod progress;
 mod quick_reminder;
+mod island_work;
 mod renderer;
 mod sound;
 mod theme_accent;
@@ -74,6 +78,7 @@ mod vello_surface;
 mod overview_widgets;
 mod widget_data;
 mod widget_metrics;
+mod widget_system;
 use base64::Engine;
 use layout::{Layout, Rect};
 use lyric_backend::{io, ipc::Server, runtime::Backend, shell};
@@ -108,26 +113,7 @@ use windows::{
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SETTINGS: u32 = WM_APP + 2;
 const WM_APPLY_WINDOW_LEVEL: u32 = WM_APP + 4;
-// Real module hit ids for the A1 dock. These are navigation identities, not
-// resident-card button identities: DOCK_FOCUS must never create a timer just
-// because resident::FOCUS does, and DOCK_TODO must never open the todo editor.
-const DOCK_MUSIC: i32 = 70;
-const DOCK_RESIDENT: i32 = 71;
-const DOCK_GAP: i32 = 72;
-const DOCK_TODO: i32 = 73;
-const DOCK_FOCUS: i32 = 74;
-const DOCK_CONTROL: i32 = 75;
-fn dock_action_id(action: lyric_core::dock_layout::DockAction) -> i32 {
-    use lyric_core::dock_layout::DockAction;
-    match action {
-        DockAction::Music => DOCK_MUSIC,
-        DockAction::Focus => DOCK_FOCUS,
-        DockAction::Todo => DOCK_TODO,
-        DockAction::Resident => DOCK_RESIDENT,
-        DockAction::ControlCenter => DOCK_CONTROL,
-        DockAction::Gap => DOCK_GAP,
-    }
-}
+const WM_REPOSITION_DISPLAY: u32 = WM_APP + 5;
 static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
 fn taskbar_created_msg() -> u32 {
     *TASKBAR_CREATED_MSG.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
@@ -260,8 +246,8 @@ struct App {
     weather_watch: capsule_alert::WeatherWatch,
     screen_time: screen_time::Tracker,
     reminder_plugins: reminder_plugins::Scheduler,
-    ai_quota: ai_quota::Monitor,
-    agent: agent_island::Monitor,
+    ai_quota: Option<Box<ai_quota::Monitor>>,
+    agent: Option<Box<agent_island::Monitor>>,
     agent_previous: Option<String>,
     agent_focus_return: HWND,
     agent_auto_open: bool,
@@ -274,9 +260,10 @@ struct App {
     banner_todo: Option<String>,
     notification_listener: Option<notifications::Listener>,
     notification_state: Value,
+    notification_icons: app_icon::Cache,
     hwnd: HWND,
     visual_hwnd: HWND,
-    input_region: Option<[i32; 18]>,
+    input_region: Option<[i32; 10]>,
     dragging: Option<(POINT, RECT)>,
     float_drag_arm: Option<(POINT, POINT, RECT)>,
     edge_hover_since: Option<Instant>,
@@ -287,9 +274,16 @@ struct App {
     last_wellness_guard_check: Instant,
     taskbar_suppressed: bool,
     fullscreen_suppressed: bool,
+    foreground_fullscreen: bool,
     taskbar_light: bool,
     todo_scroll: f64,
     todo_scroll_target: f64,
+    todo_work: island_work::TodoSurfaceState,
+    music_queue: Option<island_work::MusicQueue>,
+    music_console_lyrics: bool,
+    music_queue_default: island_work::MusicQueue,
+    music_queue_at: Instant,
+    press_binding: island_work::PressBinding,
     renderer: Option<Renderer>,
     base: PathBuf,
     data: PathBuf,
@@ -339,8 +333,10 @@ struct App {
     lyric: String,
     previous_lyric: String,
     compact_secondary: String,
-    previous_compact_secondary: String,
+    compact_translation_motion: lyric_presentation::TranslationMotion,
+    card_translation_motion: lyric_presentation::TranslationMotion,
     lyric_start: Instant,
+    lyric_fill: lyric_presentation::Fill,
     compact_size: compact::Resize,
     compact_key: String,
     last_compact: Instant,
@@ -402,9 +398,9 @@ struct App {
     continuous_last: Instant,
     glow: island_glow::State,
     module_updates:module_updates::Manager,
-    widget_data: widget_data::Hub,
-    desktop_widgets: dotisle_domain::desktop_widgets::Store,
-    overview_widgets: overview_widgets::Store,
+    shared_widget_data: widget_data::Hub,
+    widgets: Option<Box<widget_system::Runtime>>,
+    legacy_weather_city: Option<String>,
     widget_metrics: widget_metrics::Hub,
     resident: resident::Rotation,
     last_widget_host: Instant,
@@ -438,8 +434,7 @@ struct App {
     bottom_osd: bottom_osd::Overlay,
     top_popup: top_popup::Overlay,
     music_mix: f64,
-    music_from: f64,
-    music_start: Instant,
+    music_start: Option<Instant>,
     music_custom: lyric_core::custom_layout::Layout,
     custom_from: Option<lyric_core::music_layout::MusicGeometry>,
     custom_start: Instant,
@@ -498,21 +493,18 @@ impl App {
         } else {
             data.join("timers.json")
         });
-        let widget_data = widget_data::Hub::new(if demo {
+        let shared_widget_data = widget_data::Hub::new(if demo {
             PathBuf::new()
         } else {
             data.join("focus-stats.json")
         });
-        let desktop_widgets = dotisle_domain::desktop_widgets::Store::new(if demo {
-            PathBuf::new()
+        let widgets = (settings["WidgetSystemEnabled"] != false)
+            .then(|| Box::new(widget_system::Runtime::new(&data, demo)));
+        let legacy_weather_city = if widgets.is_none() && !demo {
+            widget_system::saved_weather_city(&data)
         } else {
-            data.join("desktop-widgets.json")
-        });
-        let overview_widgets = overview_widgets::Store::new(if demo {
-            PathBuf::new()
-        } else {
-            data.join("overview-widgets.json")
-        });
+            None
+        };
         let templates = timers::Templates::new(if demo {
             PathBuf::new()
         } else {
@@ -564,9 +556,7 @@ impl App {
             settings["MusicExpandedLayout"].as_str().unwrap_or(""),
         )
         .position();
-        let mut layout = Layout::new(settings["CompactWidth"].as_f64().unwrap_or(260.));
-        layout.card.h =
-            layout::music_height(music_mix, settings["FontSize"].as_f64().unwrap_or(12.5));
+        let layout = Layout::new(settings["CompactWidth"].as_f64().unwrap_or(260.));
         let updates = update_activity::Hub::new(&data);
         Self {
             bottom_osd: bottom_osd::Overlay::new(),
@@ -583,6 +573,7 @@ impl App {
             banner_todo: None,
             notification_listener,
             notification_state: json!({"access":"disabled","message":"通知提醒已关闭","apps":[]}),
+            notification_icons: Default::default(),
             hwnd: HWND::default(),
             visual_hwnd: HWND::default(),
             input_region: None,
@@ -596,9 +587,16 @@ impl App {
             last_wellness_guard_check: now - Duration::from_secs(1),
             taskbar_suppressed: false,
             fullscreen_suppressed: false,
+            foreground_fullscreen: false,
             taskbar_light: taskbar::is_system_light_taskbar(),
             todo_scroll: 0.,
             todo_scroll_target: 0.,
+            todo_work: Default::default(),
+            music_queue: None,
+            music_console_lyrics: false,
+            music_queue_default: Default::default(),
+            music_queue_at: now,
+            press_binding: Default::default(),
             renderer: None,
             base,
             data,
@@ -643,8 +641,10 @@ impl App {
             lyric: "打开播放器，开始一首音乐".into(),
             previous_lyric: String::new(),
             compact_secondary: String::new(),
-            previous_compact_secondary: String::new(),
+            compact_translation_motion: Default::default(),
+            card_translation_motion: Default::default(),
             lyric_start: now - Duration::from_secs(2),
+            lyric_fill: Default::default(),
             compact_size,
             compact_key: String::new(),
             last_compact: now,
@@ -696,9 +696,9 @@ impl App {
             continuous_last: now - Duration::from_secs(1),
             glow: Default::default(),
             module_updates,
-            widget_data,
-            desktop_widgets,
-            overview_widgets,
+            shared_widget_data,
+            widgets,
+            legacy_weather_city,
             widget_metrics: Default::default(),
             resident: Default::default(),
             last_widget_host: now - Duration::from_secs(6),
@@ -708,8 +708,8 @@ impl App {
             weather_watch: Default::default(),
             screen_time,
             reminder_plugins,
-            ai_quota: ai_quota::Monitor::default(),
-            agent: Default::default(),
+            ai_quota: None,
+            agent: None,
             agent_previous: None,
             agent_focus_return: HWND::default(),
             agent_auto_open: false,
@@ -730,8 +730,7 @@ impl App {
             outgoing_opacity: 1.,
             outgoing_y: 0.,
             music_mix,
-            music_from: music_mix,
-            music_start: now,
+            music_start: None,
             music_custom,
             custom_from: None,
             custom_start: now,
@@ -835,6 +834,8 @@ impl App {
             return;
         }
         let leaving_resident = self.selected == resident::ID && !self.expanded;
+        if self.selected != "music" { self.music_queue = None; }
+        if self.selected != "todos" { self.todo_work.clear_transient(); }
         if leaving_resident { self.resident.suspend(); }
         let mut components = vec![];
         if self.updates.selectable() && !self.update_card_deleted {
@@ -852,13 +853,22 @@ impl App {
             components.push(format!("timer:{}", t.id));
         }
         if self.agent_visible() { components.push(agent_island::ID.into()); }
+        if let Some(order) = self.settings["IslandModuleOrder"].as_array() {
+            // Critical updates keep their reserved priority. The navigation order
+            // of active modules follows the control center preferences.
+            components.sort_by_key(|id| {
+                let module = if id == "music" { "music" }
+                    else if id.starts_with("timer:") { "focus" }
+                    else if id == agent_island::ID { "quota" }
+                    else { return if id == "update" { 0 } else { order.len() + 1 }; };
+                order.iter().position(|value| value == module).map_or(order.len() + 1, |i| i + 1)
+            });
+        }
         components.extend(self.plugins.island_ids());
         if components.is_empty() {
             components.push("music".into());
         }
-        // The A1 dock can open the resident module even when the compact rotation
-        // does not list it; keep that real selection across data refreshes without
-        // duplicating it when resident is already part of the rotation.
+        // Keep the expanded resident panel selected across snapshot refreshes.
         if self.selected == resident::ID
             && self.expanded
             && !components.iter().any(|component| component == resident::ID)
@@ -897,7 +907,14 @@ impl App {
             self.dirty = true;
         }
     }
-    fn agent_visible(&self) -> bool { !self.agent.view.tiles.is_empty() || self.agent.view.prompt.is_some() }
+    fn agent_view(&self) -> &agent_island::View {
+        static EMPTY: std::sync::LazyLock<agent_island::View> = std::sync::LazyLock::new(agent_island::View::default);
+        self.agent.as_ref().map_or(&*EMPTY, |agent| &agent.view)
+    }
+    fn agent_view_mut(&mut self) -> &mut agent_island::View {
+        &mut self.agent.as_mut().expect("agent card is active").view
+    }
+    fn agent_visible(&self) -> bool { !self.agent_view().tiles.is_empty() || self.agent_view().prompt.is_some() }
     fn component_panel(&self, id: &str) -> Option<activities::Panel> {
         if id == agent_island::ID {
             return Some(activities::Panel { kind: agent_island::KIND, ..Default::default() });
@@ -924,6 +941,7 @@ impl App {
                     color: 0xff000000
                         | u32::from_str_radix(t.color.trim_start_matches('#'), 16)
                             .unwrap_or(0xf3d79b),
+                    snooze: island_work::todo_can_snooze(t, &self.todo_now),
                 })
                 .collect();
             let total_items = self.todos.items.len();
@@ -974,7 +992,7 @@ impl App {
         }
         if self.selected==agent_island::ID {
             self.agent_auto_open=false;
-            if self.agent.view.editing {unsafe{self.end_agent_edit(false,true);}}
+            if self.agent_view().editing {unsafe{self.end_agent_edit(false,true);}}
         }
         self.hide_at = None;
         self.manual_until = Some(Instant::now() + Duration::from_secs(6));
@@ -1037,7 +1055,7 @@ impl App {
         let c = self.layout.capsule;
         let width = 56.0_f64.min(c.w.max(1.));
         // 蓝条紧贴屏幕最顶缘（work.top + 1 DIP），由 HARDWARE_TOP_INSET=3 的宿主坐标映射反推局部 y
-        let top_y = (c.y - lyric_core::island_layout::HARDWARE_TOP_INSET + 1.0).max(0.);
+        let top_y = (c.y - self.island_top_gap() + 1.0).max(0.);
         Rect::new(c.x + (c.w - width) / 2., top_y, width, 5.)
     }
     /// 蓝条视觉保持 56×5，点击热区贴顶扩展至 14dp 高、水平各扩 6dp，避免过细难触发。
@@ -1201,7 +1219,7 @@ impl App {
         self.poll();
         if was_strip {
             self.previous_lyric.clear();
-            self.previous_compact_secondary.clear();
+            self.compact_translation_motion = Default::default();
             self.lyric_start = Instant::now() - Duration::from_millis(300);
         }
 
@@ -1210,7 +1228,7 @@ impl App {
             let now = self.start.elapsed().as_secs_f64();
             let _ = window_level::apply(self.visual_hwnd, self.hwnd, self.effective_topmost(), false);
             if was_morphable {
-                let default_h = if self.mini() { 14. } else { 40. };
+                let default_h = compact::collapsed_height(self.mini());
                 let (tw, th) = self
                     .measure_compact_layout()
                     .unwrap_or((self.compact_base(), default_h));
@@ -1347,8 +1365,8 @@ impl App {
             && (self.practice.is_none() || self.practice_step() == Some(PracticeStep::Swipe))
             && !self.banner.visible()
             && !self.alerts.visible()
-            && self.components.len() > 1
-            && (matches!(hit, 0 | 1 | 13 | 40..=42) || hit >= 1000)
+            && self.separated_satellite()
+            && (matches!(hit, 0 | 1 | 13 | 40..=42) || (hit >= 1000 && hit < 1100))
     }
     fn finish_swipe(&mut self, swipe: activities::Swipe) -> bool {
         if !swipe.active {
@@ -1417,6 +1435,21 @@ impl App {
         self.refresh_components();
         self.dirty = true;
     }
+    unsafe fn show_timer_mode(&mut self, stopwatch: bool) {
+        let found = self.timers.items.iter().rev()
+            .find(|timer| (timer.mode == "stopwatch") == stopwatch && self.selected == format!("timer:{}", timer.id))
+            .or_else(|| self.timers.items.iter().rev().find(|timer| (timer.mode == "stopwatch") == stopwatch));
+        if let Some(timer) = found {
+            let id = format!("timer:{}", timer.id);
+            self.select_component(&id, 1);
+        } else {
+            let mode = if stopwatch { "stopwatch" } else { "countdown" };
+            let reply = self.request(json!({"version":1,"command":"timerCreate","value":{"mode":mode,"duration":1500,"startPaused":true}}));
+            if reply["success"] != true {
+                self.error = reply["message"].as_str().map(str::to_owned);
+            }
+        }
+    }
     fn flag(&self, k: &str, default: bool) -> bool {
         self.settings[k].as_bool().unwrap_or(default)
     }
@@ -1443,8 +1476,12 @@ impl App {
             None,
         )
     }
+    fn island_top_gap(&self) -> f64 {
+        self.settings["IslandTopGap"].as_f64().unwrap_or(lyric_core::island_layout::HARDWARE_TOP_INSET).clamp(0., 24.)
+    }
+    fn separated_satellite(&self) -> bool { self.flag("IslandDualSatellite", true) && self.components.len() > 1 }
     fn mini(&self) -> bool {
-        self.hidden_mini || (self.selected != agent_island::ID && self.settings["IslandSizeMode"].as_str() == Some("Mini"))
+        self.hidden_mini || self.settings["IslandSizeMode"].as_str() == Some("Mini")
     }
     fn music_geometry(&self) -> lyric_core::music_layout::MusicGeometry {
         let w = self.layout.card.w;
@@ -1456,7 +1493,7 @@ impl App {
         let target = if self.music_custom.enabled {
             self.music_custom.geometry(w, scale, font, self.music_mix)
         } else {
-            layout::music_geometry(w, layout, self.music_mix, scale, font)
+            lyric_core::music_layout::expanded_music_geometry(w, layout, self.music_mix, scale, font, self.music_console_lyrics)
         };
         if let Some(from) = self.custom_from {
             let t = lyric_core::music_layout::music_layout_mix(
@@ -1532,9 +1569,210 @@ impl App {
     fn finish_volume_drag(&mut self) -> bool {
         std::mem::take(&mut self.volume_dragging)
     }
-    /// A1 Acrylic uses the reference 442 x 213 tool-card shell for focus/timer,
-    /// todos, OTA/update and local plugins, plus the resident dashboard. High
-    /// contrast and LightField keep their original paint/hit geometry unchanged.
+    /// Open the queue layer over the music card. The card itself is untouched: this
+    /// only swaps which surface the shell paints, and the music card keeps
+    /// every one of its own geometry values.
+    fn music_queue_open(&mut self) {
+        self.music_queue_at = Instant::now();
+        self.music_queue = Some(island_work::MusicQueue {
+            status: island_work::MusicQueueStatus::Unavailable,
+            source_id: self.snapshot["sourceId"].as_str().unwrap_or("").into(),
+            track_id: self.snapshot["track"]["id"].as_str().unwrap_or("").into(),
+            ..Default::default()
+        });
+        self.pressed = 0;
+        self.press_binding = Default::default();
+        self.seeking = false;
+        self.volume_dragging = false;
+        self.swipe = None;
+        self.dirty = true;
+    }
+    fn music_queue_back(&mut self) {
+        if self.music_queue.is_some() {
+            self.music_queue = None;
+            self.music_queue_at = Instant::now();
+            self.pressed = 0;
+            self.press_binding = Default::default();
+            self.press_origin = None;
+            self.press_module.clear();
+            self.dirty = true;
+        }
+    }
+    fn todo_work_hit(&self, x: f64, y: f64) -> i32 {
+        let (w, h) = (self.layout.card.w, self.layout.card.h);
+        if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
+        match &self.todo_work.surface {
+            island_work::TodoSurface::Create => {
+                if layout::a1_todo_paste(w, h).contains(x, y) { return island_work::TODO_PASTE; }
+                if layout::a1_todo_edit(w, h).contains(x, y) { return island_work::TODO_EDIT; }
+                if layout::a1_todo_back(w, h).contains(x, y) { return island_work::TODO_BACK; }
+                if layout::a1_todo_create(w, h).contains(x, y) && self.todo_work.preview.as_ref().is_some_and(|p| p.draft.is_some() && !p.busy) { return island_work::TODO_CREATE; }
+                return 0;
+            }
+            island_work::TodoSurface::Snooze { id, original_index } => {
+                if layout::a1_todo_back(w, h).contains(x, y) { return island_work::TODO_BACK; }
+                for (action, rect) in layout::a1_todo_snooze_options(w, h) {
+                    if rect.contains(x, y) && self.todos.items.iter().any(|todo| todo.id == *id && island_work::todo_can_snooze(todo, &self.todo_now)) { return action; }
+                }
+                let _ = original_index;
+                return 0;
+            }
+            island_work::TodoSurface::List => {}
+        }
+        if layout::a1_todo_new(w).contains(x, y) { return 80; }
+        if layout::a1_todo_footer(w, h).contains(x, y) { return 7; }
+        if self.todo_work.mutation.as_ref().is_some_and(|m| m.error.is_some()) && layout::a1_todo_retry(w, h).contains(x, y) { return island_work::TODO_RETRY; }
+        if self.todo_work.mutation.as_ref().is_some_and(|m| m.may_undo(&self.todos.items, Instant::now())) && layout::a1_todo_undo(w, h).contains(x, y) { return island_work::TODO_UNDO; }
+        let count = self.panel.as_ref().map(|p| p.tasks.len()).unwrap_or(0);
+        if let Some(i) = layout::a1_todo_hit(w, h, count, self.todo_scroll, x, y) {
+            if let Some(task) = self.panel.as_ref().and_then(|p| p.tasks.get(i)) {
+                if let Some(todo) = self.todos.items.iter().find(|todo| todo.id == task.id) {
+                    if island_work::todo_can_snooze(todo, &self.todo_now)
+                        && layout::a1_todo_time_hit(w, i, self.todo_scroll).contains(x, y)
+                    { return island_work::TODO_SNOOZE_BASE + i as i32; }
+                }
+                if layout::a1_todo_complete_hit(w, i, self.todo_scroll, task.snooze).contains(x, y)
+                    && self.todo_work.mutation.as_ref().is_none_or(|m| m.id != task.id || m.error.is_some())
+                { return 1000 + i as i32; }
+            }
+        }
+        0
+    }
+    fn todo_open_create(&mut self) {
+        self.todo_work.clear_transient();
+        self.todo_work.surface = island_work::TodoSurface::Create;
+        self.dirty = true;
+    }
+    fn todo_paste_preview(&mut self) {
+        if self.todo_work.preview.as_ref().is_some_and(|p| p.busy) { return; }
+        let result = island_work::read_clipboard(self.hwnd).and_then(|raw| {
+            self.todo_now = todos::Now::local();
+            quick_reminder::parse(&raw, &self.todo_now)
+                .map(|draft| (raw, Some(draft)))
+                .map_err(|error| error.message)
+        });
+        let (request, token) = self.todo_work.next_identity();
+        self.todo_work.preview = Some(match result {
+            Ok((raw, draft)) => island_work::TodoPreview { raw, draft, message: None, busy: false, request: Some(request), token: Some(token) },
+            Err(message) => island_work::TodoPreview { raw: String::new(), draft: None, message: Some(message), busy: false, request: None, token: None },
+        });
+        self.dirty = true;
+    }
+    fn todo_create_preview(&mut self) {
+        let Some(preview) = self.todo_work.preview.as_ref() else { return; };
+        if preview.busy { return; }
+        let Some(draft) = preview.draft.clone() else { return; };
+        let raw = preview.raw.clone();
+        let Some(request) = preview.request.clone() else { return; };
+        let Some(token) = preview.token.clone() else { return; };
+        self.todo_now = todos::Now::local();
+        if format!("{} {}", draft.date, draft.time) <= format!("{} {}", self.todo_now.date, self.todo_now.time) {
+            self.todo_work.preview.as_mut().unwrap().message = Some("提醒时间已到，请重新预览".into()); return;
+        }
+        let parsed = self.quick_preview_inner(&raw, Some(&token));
+        if parsed["success"] != true {
+            if let Some(preview) = self.todo_work.preview.as_mut() { preview.message = parsed["message"].as_str().map(str::to_owned); }
+            return;
+        }
+        if let Some(preview) = self.todo_work.preview.as_mut() { preview.busy = true; }
+        let result = self.quick_commit(&token, &request);
+        if result["success"] == true {
+            let id = result["id"].as_str().unwrap_or("").to_owned();
+            self.todo_work.clear_transient();
+            self.todo_work.feedback = Some(("已创建提醒".into(), Instant::now() + island_work::UNDO_LIFETIME));
+            if let Some(index) = self.todos.items.iter().filter(|todo| !todo.done(&self.todo_now)).position(|todo| todo.id == id) {
+                self.todo_scroll_target = (index as f64 * layout::A1_TODO_ROW_STEP - 10.).max(0.);
+            }
+            self.refresh_components();
+        } else if let Some(preview) = self.todo_work.preview.as_mut() {
+            preview.busy = false;
+            preview.message = Some(result["message"].as_str().unwrap_or("保存失败，请重试").into());
+        }
+        self.dirty = true;
+    }
+    fn todo_complete(&mut self, id: &str) {
+        let Some(before) = self.todos.items.iter().find(|todo| todo.id == id && !todo.done(&self.todo_now)).cloned() else {
+            self.todo_work.feedback = Some(("待办已更新，请重新选择".into(), Instant::now() + island_work::UNDO_LIFETIME)); return;
+        };
+        self.todo_now = todos::Now::local();
+        match self.todos.complete(id, true, &self.todo_now) {
+            Ok(()) => {
+                let Some(expected) = self.todos.items.iter().find(|todo| todo.id == id).cloned() else { self.todo_work.feedback = Some(("完成结果已变化，请在管理页核对".into(), Instant::now() + island_work::UNDO_LIFETIME)); return; };
+                self.cancel_todo(id);
+                self.todo_work.mutation = Some(island_work::TodoMutation { id: id.into(), before: before.clone(), expected, original_index: self.todos.items.iter().position(|todo| todo.id == id).unwrap_or(usize::MAX), action: island_work::TodoAction::Complete, undo: Some(Instant::now() + island_work::UNDO_LIFETIME), error: None });
+                self.todo_work.feedback = Some((format!("已勾掉「{}」", before.title), Instant::now() + island_work::UNDO_LIFETIME));
+                self.refresh_components();
+            }
+            Err(error) => self.todo_work.feedback = Some((format!("完成失败：{error}"), Instant::now() + Duration::from_secs(8))),
+        }
+        self.dirty = true;
+    }
+    fn todo_snooze(&mut self, choice: i32) {
+        let island_work::TodoSurface::Snooze { id, original_index } = self.todo_work.surface.clone() else { return; };
+        let Some(before) = self.todos.items.iter().find(|todo| todo.id == id && !todo.done(&self.todo_now)).cloned() else {
+            self.todo_work.feedback = Some(("待办已更新，请重新选择".into(), Instant::now() + island_work::UNDO_LIFETIME)); return;
+        };
+        if !island_work::todo_can_snooze(&before, &self.todo_now) {
+            self.todo_work.feedback = Some(("无未来提醒或重复任务请使用管理页".into(), Instant::now() + island_work::UNDO_LIFETIME)); return;
+        }
+        self.todo_now = todos::Now::local();
+        let result = match choice {
+            1110 => self.todos.snooze(&id, 10, &self.todo_now),
+            1111 => self.todos.snooze(&id, 60, &self.todo_now),
+            1112 => { let date = todos::add_minutes(&self.todo_now.date, "00:00", 1440); self.todos.snooze_until(&id, &date[..10], "09:00", &self.todo_now) }
+            _ => return,
+        };
+        match result {
+            Ok(()) => if let Some(expected) = self.todos.items.iter().find(|todo| todo.id == id).cloned() {
+                self.todo_work.mutation = Some(island_work::TodoMutation { id: id.clone(), before, expected, original_index, action: island_work::TodoAction::Snooze, undo: Some(Instant::now() + island_work::UNDO_LIFETIME), error: None });
+                self.todo_work.feedback = Some(("已延后".into(), Instant::now() + island_work::UNDO_LIFETIME));
+                self.todo_work.surface = island_work::TodoSurface::List;
+                // `original_index` is a full-list index; scrolling needs the visible row instead.
+                if let Some(index) = self.todos.items.iter().filter(|todo| !todo.done(&self.todo_now)).position(|todo| todo.id == id) {
+                    self.todo_scroll_target = (index as f64 * layout::A1_TODO_ROW_STEP - 10.).max(0.);
+                }
+                self.refresh_components();
+            },
+            Err(error) => self.todo_work.feedback = Some((format!("延后失败：{error}"), Instant::now() + Duration::from_secs(8))),
+        }
+        self.dirty = true;
+    }
+    fn todo_undo(&mut self) {
+        let Some(mutation) = self.todo_work.mutation.clone() else { return; };
+        if !mutation.may_undo(&self.todos.items, Instant::now()) {
+            self.todo_work.feedback = Some(("撤销已过期或任务已变化，请在管理页核对".into(), Instant::now() + Duration::from_secs(8)));
+            return;
+        }
+        match self.todos.restore_snapshot(&mutation.before, &mutation.expected, mutation.original_index) {
+            Ok(()) => {
+                self.cancel_todo(&mutation.id);
+                self.todo_work.mutation = None;
+                self.todo_work.feedback = Some(("已恢复原待办与提醒".into(), Instant::now() + Duration::from_secs(3)));
+                if let Some(index) = self.todos.items.iter().filter(|todo| !todo.done(&self.todo_now)).position(|todo| todo.id == mutation.id) { self.todo_scroll_target = (index as f64 * layout::A1_TODO_ROW_STEP - 10.).max(0.); }
+                self.refresh_components();
+            }
+            Err(error) => {
+                if let Some(mutation) = self.todo_work.mutation.as_mut() { mutation.undo = None; mutation.error = Some(error); }
+            }
+        }
+        self.dirty = true;
+    }
+    fn music_queue_hit(&self, x: f64, y: f64) -> i32 {
+        if !self.card_actions_ready()
+            || self.music_queue_at.elapsed() < Duration::from_millis(220)
+            || self.hidden_edge() || self.island_suppressed()
+            || self.banner.visible() || self.osd_banner.visible() || self.alerts.visible()
+        { return 0; }
+        let g = island_work::music_queue_geometry();
+        if g.back.contains(x, y) { return island_work::MUSIC_QUEUE_BACK; }
+        // The primary action needs a source to open; without one it stays a dead slot.
+        if g.open.contains(x, y) && self.music_queue.as_ref().is_some_and(|q| !q.source_id.is_empty()) {
+            return island_work::MUSIC_QUEUE_OPEN;
+        }
+        0
+    }
+    /// A1 Acrylic paints its tool controls inside the common expanded card.
+    /// High contrast and LightField use their own paint and pointer geometry.
     fn a1_panel_shell(&self) -> bool {
         if self.taskbar_mode() || self.practice.is_some() { return false; }
         if !self.settings["IslandMaterial"].as_str().unwrap_or("Acrylic").eq("Acrylic") { return false; }
@@ -1542,142 +1780,10 @@ impl App {
         self.selected == resident::ID
             || self.panel.as_ref().is_some_and(|p| (1..=4).contains(&p.kind))
     }
-    fn card_width(&self) -> f64 {
-        if self.a1_panel_shell() { return layout::A1_PANEL_WIDTH; }
-        lyric_core::island_layout::CARD_WIDTH
-    }
+    fn card_width(&self) -> f64 { lyric_core::island_layout::CARD_WIDTH }
     fn card_height(&self) -> f64 {
         if self.practice.is_some() { return 164.; }
-        if self.a1_panel_shell() { return layout::A1_PANEL_HEIGHT; }
-        if self.selected == resident::ID { return self.resident.view.height(); }
-        if self.selected == agent_island::ID { return self.agent.view.height(); }
-        if let Some(p)=self.panel.as_ref().filter(|p|p.kind==4){return 70.+p.blocks.iter().map(|b|match b.kind.as_str(){"metric"=>56.,"progress"=>40.,"divider"=>12.,_=>28.}).sum::<f64>()}
-        self.music_geometry().height
-    }
-    fn dock_visible(&self) -> bool {
-        self.expanded
-            && self.frame.card_reveal >= 0.999
-            && self.transition.is_none()
-            && !self.island_morph.active()
-            && !self.mini()
-            && !self.taskbar_mode()
-            && !self.island_suppressed()
-            && !self.hidden_edge()
-            && !self.hidden_mini_mode()
-            && self.practice.is_none()
-            && self.opacity >= 0.01
-            && !self.banner.visible()
-            && !self.alerts.visible()
-            && !self.osd_banner.visible()
-    }
-    fn dock_geometry(&self) -> Option<lyric_core::dock_layout::DockGeometry> {
-        // One state rule feeds hit testing and the Win32 input region. During any
-        // card transition there is no clickable dock in either place.
-        self.dock_visible()
-            .then(|| lyric_core::dock_layout::DockGeometry::new(self.layout.card))
-    }
-    /// Paint-only dock geometry. The dock follows the animated card shape and
-    /// fades in near the end of the reveal, while `dock_geometry()` keeps all
-    /// actionable regions gated until the card has fully settled. This avoids
-    /// the old pop at `card_reveal >= .999` without exposing a moving target.
-    fn dock_paint(&self) -> Option<(lyric_core::dock_layout::DockGeometry, f64)> {
-        let visible = (self.expanded || self.frame.card_reveal > 0.001)
-            && !self.island_morph.active()
-            && !self.mini()
-            && !self.taskbar_mode()
-            && !self.island_suppressed()
-            && !self.hidden_edge()
-            && !self.hidden_mini_mode()
-            && self.practice.is_none()
-            && self.opacity >= 0.01
-            && !self.banner.visible()
-            && !self.alerts.visible()
-            && !self.osd_banner.visible();
-        if !visible {
-            return None;
-        }
-        let alpha = crate::motion::blend(self.frame.card_reveal, 0.62, 0.96)
-            * self.frame.card_opacity.clamp(0., 1.);
-        if alpha <= 0.001 {
-            return None;
-        }
-        let (shape, _) = self.shape();
-        Some((lyric_core::dock_layout::DockGeometry::new(shape), alpha))
-    }
-    fn dock_selection(&self) -> Option<lyric_core::dock_layout::DockAction> {
-        use lyric_core::dock_layout::DockAction;
-        if !self.expanded && self.frame.card_reveal <= 0.001 {
-            return None;
-        }
-        if self.selected == "music" {
-            Some(DockAction::Music)
-        } else if self.selected == "todos" {
-            Some(DockAction::Todo)
-        } else if self.selected == resident::ID {
-            Some(DockAction::Resident)
-        } else if self.selected.starts_with("timer:") {
-            Some(DockAction::Focus)
-        } else {
-            None
-        }
-    }
-    /// Dock navigation uses the same settled card transition as component cycling,
-    /// but can reveal a module the compact rotation would not currently list.
-    fn select_dock_component(&mut self, id: &str) {
-        if self.selected == id {
-            return;
-        }
-        self.hide_at = None;
-        self.manual_until = Some(Instant::now() + Duration::from_secs(6));
-        self.slide_outgoing = true;
-        self.previous_panel = self.panel.clone();
-        self.selected = id.into();
-        if !self.components.iter().any(|component| component == id) {
-            self.components.push(id.into());
-        }
-        self.panel = if id == resident::ID {
-            Some(activities::Panel { kind: resident::KIND, ..Default::default() })
-        } else {
-            self.component_panel(id)
-        };
-        self.compact_key.clear();
-        self.slide_direction = 1.;
-        self.switching = self.flag("Animation", true);
-        self.slide.set(if self.switching { self.layout.card.w } else { 0. });
-        self.dirty = true;
-    }
-    /// Focus navigation from the dock selects a real timer card when one exists.
-    /// With no card it opens the real focus/timer settings page; it never creates
-    /// a timer or mutates focus state as a side effect of navigation.
-    fn activate_dock_focus(&mut self) {
-        let running = self
-            .timers
-            .items
-            .iter()
-            .find(|timer| timer.running && !timer.finished)
-            .map(|timer| format!("timer:{}", timer.id));
-        let target = running
-            .filter(|id| self.components.iter().any(|component| component == id))
-            .or_else(|| {
-                self.components
-                    .iter()
-                    .find(|component| component.starts_with("timer:"))
-                    .cloned()
-            });
-        if let Some(id) = target {
-            self.select_dock_component(&id);
-        } else {
-            self.show_settings_page("timers");
-        }
-    }
-    fn activate_dock_todo(&mut self) {
-        if self.components.iter().any(|component| component == "todos") {
-            self.select_dock_component("todos");
-        } else {
-            // The todo page is the real non-destructive fallback; opening the
-            // editor would mutate the todo draft just by tapping the dock.
-            self.show_settings_page("todos");
-        }
+        lyric_core::island_layout::CARD_HEIGHT
     }
     fn music_target(&self) -> f64 {
         layout::MusicLayout::from_setting(
@@ -1685,20 +1791,11 @@ impl App {
         )
         .position()
     }
-    /// Height is part of the shared geometry, so the window keeps the taller host
-    /// and only the card itself grows while the two layouts cross-fade.
     fn start_music_shift(&mut self) {
         let target = self.music_target();
-        if (target - self.music_mix).abs() < 0.001 {
+        if (self.music_mix - target).abs() >= 0.001 {
             self.music_mix = target;
-            return;
-        }
-        if self.expanded && self.flag("Animation", true) {
-            self.music_from = self.music_mix;
-            self.music_start = Instant::now();
-        } else {
-            self.music_mix = target;
-            self.music_from = target;
+            self.music_start = (self.expanded && self.flag("Animation", true)).then(Instant::now);
         }
         self.dirty = true;
     }
@@ -1733,10 +1830,13 @@ impl App {
                 self.compact_size = compact::Resize::new(tb_w, 38.);
             }
         } else if (self.compact_size.height_target < 30.) != self.mini() || (self.compact_size.height_target - 38.).abs() < 0.5 && !self.mini() {
-            self.compact_size = compact::Resize::new(base, if self.mini() { 14. } else { 40. });
+            self.compact_size = compact::Resize::new(base, compact::collapsed_height(self.mini()));
         }
         self.layout
             .set_compact(self.compact_size.width, self.compact_size.height);
+        // Keep both HWNDs and the swapchain large enough for the complete opening,
+        // the satellite, and the fixed-width notification. The contour animates
+        // within this common coordinate space.
         self.layout.reserve_compact(
             tb_w.max(
                 self.settings["AutoCompactMaxWidth"]
@@ -1749,13 +1849,16 @@ impl App {
         self.compact_key = String::new();
     }
     fn target_monitor(&self) -> HMONITOR {
-        displays::resolve_monitor(
-            self.settings["Display"].as_str().unwrap_or(""),
-            self.hwnd,
-        )
+        displays::resolve_monitor(self.settings["Display"].as_str().unwrap_or(""))
     }
     unsafe fn position(&mut self) -> Result<()> {
         self.position_on(self.target_monitor())
+    }
+    unsafe fn position_hosts(&self, x: i32, y: i32, width: i32, height: i32, flags: SET_WINDOW_POS_FLAGS) -> Result<()> {
+        let batch = BeginDeferWindowPos(2)?;
+        let batch = DeferWindowPos(batch, self.visual_hwnd, None, x, y, width, height, flags)?;
+        let batch = DeferWindowPos(batch, self.hwnd, None, x, y, width, height, flags)?;
+        EndDeferWindowPos(batch)
     }
     unsafe fn position_on(&mut self, monitor: HMONITOR) -> Result<()> {
         self.rebuild_layout();
@@ -1768,8 +1871,10 @@ impl App {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let _ = GetMonitorInfoW(monitor, &mut info);
-        let dpi = GetDpiForWindow(self.hwnd).max(96) as f64;
+        GetMonitorInfoW(monitor, &mut info).ok()?;
+        // Compute geometry at the destination DPI even before the HWND moves.
+        let dpi = lyric_backend::displays::monitor_dpi(monitor)
+            .unwrap_or_else(|| GetDpiForWindow(self.hwnd).max(96)) as f64;
         let scale = dpi / 96.;
         let work = info.rcWork;
         let taskbar_mode = self.taskbar_mode();
@@ -1830,28 +1935,11 @@ impl App {
                     scale,
                 )
             } else {
-                work.top + ((lyric_core::island_layout::HARDWARE_TOP_INSET - self.layout.card.y) * scale).round() as i32
+                work.top + ((self.island_top_gap() - self.layout.card.y) * scale).round() as i32
             };
             (x, y, width, height)
         };
-        SetWindowPos(
-            self.hwnd,
-            None,
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_NOZORDER,
-        )?;
-        SetWindowPos(
-            self.visual_hwnd,
-            None,
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_NOZORDER,
-        )?;
+        self.position_hosts(x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER)?;
         let rebuild = !self.renderer.as_ref().is_some_and(|r| {
             r.width == width as u32
                 && r.height == height as u32
@@ -1948,7 +2036,7 @@ impl App {
     fn retarget(&mut self, expanded: bool) {
         if !expanded {
             self.agent_auto_open=false;
-            if self.agent.view.editing { unsafe { self.end_agent_edit(false, true); } }
+            if self.agent_view().editing { unsafe { self.end_agent_edit(false, true); } }
         }
         if self.expanded && !expanded {
             self.manual_until = None;
@@ -2039,6 +2127,7 @@ impl App {
                         title: "播放操作未完成".into(),
                         body: error,
                         icon: None,
+                        source_id: None,
                     },
                     true,
                     None,
@@ -2062,16 +2151,18 @@ impl App {
     fn show_settings_page(&mut self, page: &str) {
         self.pending_request=self.pending_request.wrapping_add(1);
         self.pending_center_action=Value::Null;
-        self.pending_page = Some(if page.is_empty() {
-            self.settings["ControlCenterStartPage"]
-                .as_str()
-                .unwrap_or("overview")
-                .to_owned()
+        let page = if page.is_empty() {
+            self.settings["ControlCenterStartPage"].as_str().unwrap_or("overview")
         } else {
-            page.to_owned()
-        });
+            page
+        };
+        self.pending_page = Some(if page == "widgets" && self.widgets.is_none() {
+            "overview"
+        } else {
+            page
+        }.to_owned());
         // A running MyGo center picks up pendingPage from its next state refresh,
-        // so waking it is enough. Its embedded DLL owns the desktop widgets.
+        // so waking it is enough. The center feeds the desktop widget host.
         if self
             .center_process
             .as_mut()
@@ -2131,12 +2222,30 @@ impl App {
     fn ensure_widget_host(&mut self) {
         if self.demo { return; }
 
-        let mail = self.data.join("mail-account.dpapi").is_file();
-        if !mail && (self.desktop_widgets.items.is_empty() || widget_metrics::host_running(&self.data)) { return; }
+        let mail = self.flag("MailExtensionEnabled", true) && self.data.join("mail-account.dpapi").is_file();
+        let desktop = self.widgets.as_ref().is_some_and(|widgets| !widgets.desktop.items.is_empty());
+        if !mail && (!desktop || widget_metrics::host_running(&self.data)) { return; }
         if self.center_process.as_mut().is_some_and(|p|p.try_wait().ok().flatten().is_none()) { return; }
         if self.last_widget_host.elapsed() < Duration::from_secs(5) { return; }
         self.last_widget_host = Instant::now();
         self.launch_center(true);
+    }
+
+    fn sync_widget_runtime(&mut self) {
+        if !self.flag("WidgetSystemEnabled", true) {
+            if let Some(widgets) = self.widgets.take() {
+                self.legacy_weather_city = widgets.weather_city().map(str::to_owned);
+            }
+            if self.pending_page.as_deref() == Some("widgets") {
+                self.pending_page = Some("overview".into());
+                self.pending_center_action = Value::Null;
+            }
+        } else if self.widgets.is_none() {
+            self.widgets = Some(Box::new(widget_system::Runtime::new(&self.data, self.demo)));
+            self.legacy_weather_city = None;
+            self.last_widget_host = Instant::now() - Duration::from_secs(5);
+            self.ensure_widget_host();
+        }
     }
     /// Register the configured quick-reminder hotkey. The previous binding is
     /// removed first; a conflict is reported so the caller can roll the setting back.
@@ -2150,8 +2259,11 @@ impl App {
             .map_err(|e| format!("快捷键注册失败，可能已被其他程序占用：{e}"))
     }
     fn quick_preview(&mut self, text: &str) -> Value {
+        self.quick_preview_inner(text, None)
+    }
+    fn quick_preview_inner(&mut self, text: &str, fixed_token: Option<&str>) -> Value {
         if self.demo {
-            return json!({"success":true,"previewToken":"demo","date":self.todo_now.date,"time":self.todo_now.time,"title":"演示","expiresAt":0,"minutePrecision":true});
+            return json!({"success":true,"previewToken":fixed_token.unwrap_or("demo"),"date":self.todo_now.date,"time":self.todo_now.time,"title":"演示","expiresAt":0,"minutePrecision":true});
         }
         let now = todos::Now::local();
         match quick_reminder::parse(text, &now) {
@@ -2164,11 +2276,11 @@ impl App {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs();
-                let token = format!(
+                let token = fixed_token.map(str::to_owned).unwrap_or_else(|| format!(
                     "qr-{}-{}",
                     std::process::id(),
                     epoch * 1000 + self.quick.len() as u64
-                );
+                ));
                 self.quick.push(QuickPreview {
                     token: token.clone(),
                     title: draft.title.clone(),
@@ -2276,6 +2388,7 @@ impl App {
             title: format!("继续刚才的 {} 项专注？", resume.ids.len()),
             body: "点击打开计时页，可逐项继续或暂不。".into(),
             icon: None,
+            source_id: None,
         };
         self.enqueue(Queued {
             notice,
@@ -2303,6 +2416,7 @@ impl App {
             title,
             body: body.clone(),
             icon: None,
+            source_id: None,
         };
         self.enqueue(Queued {
             notice: notice.clone(),
@@ -2318,6 +2432,7 @@ impl App {
                     name,
                     message,
                     Some(id.clone()),
+                    None,
                 );
             }
         }
@@ -2384,17 +2499,21 @@ impl App {
         }
         io::save_settings(&self.data.join("settings.json"), &self.settings)
     }
-    /// The collapsed second line: the translation when one exists, otherwise the
-    /// next line for Chinese lyrics. Never invents an empty second row.
     fn compact_secondary_for(&self) -> String {
         if self.mini() {
             return String::new();
         }
-        compact::normalize_line(compact::secondary(
+        compact::normalize_line(lyric_presentation::translation(
             &self.snapshot,
             self.flag("CompactTranslation", true),
-            self.flag("ChineseTwoLine", false),
         ))
+    }
+    fn refresh_lyric_translation(&mut self) {
+        let now = Instant::now();
+        self.compact_secondary = self.compact_secondary_for();
+        self.dirty |= self.compact_translation_motion.update(&self.compact_secondary, now);
+        let text = lyric_presentation::translation(&self.snapshot, self.flag("Translation", true));
+        self.dirty |= self.card_translation_motion.update(text, now);
     }
     fn compact_base(&self) -> f64 {
         self.settings["CompactWidth"]
@@ -2402,13 +2521,8 @@ impl App {
             .unwrap_or(260.)
             .clamp(140., 480.)
     }
-    /// Size the collapsed capsule for the current lyric. The host surface stays
-    /// reserved at the widest allowed width, so the window and the expanded card
-    /// never move when the lyric changes; only the capsule inside it resizes.
+    /// Size the collapsed capsule from the glyph advances and the painted insets.
     unsafe fn measure_compact_layout(&mut self) -> Result<(f64, f64)> {
-        if self.selected == agent_island::ID && !self.taskbar_mode() {
-            return Ok((self.agent.view.compact_width(), 40.));
-        }
         if self.taskbar_mode() {
             return Ok((self.taskbar_width(), 38.));
         }
@@ -2423,39 +2537,18 @@ impl App {
             && !self.mini()
             && self.settings["ClassicCapsuleMaterial"].as_str() == Some("Acrylic")
             && !self.flag("DynamicColorHighContrast", false);
-        let double = self.selected == "music" && !self.compact_secondary.is_empty() && !a1_compact;
+        let has_live_lyric = self.snapshot["frame"]["currentLine"].as_str().is_some_and(|line| !line.trim().is_empty());
+        let double = !self.mini() && compact::second_line(
+            self.selected == "music",
+            &self.compact_secondary,
+            has_live_lyric,
+            a1_compact,
+        );
         let scale = GetDpiForWindow(self.hwnd).max(96) as f64 / 96.;
-        let height = if self.mini() {
-            14.
-        } else {
-            self.renderer
-                .as_ref()
-                .map(|r| r.compact_height(font, double, scale))
-                .unwrap_or(40.)
-        };
-        let auto = self.flag("AutoCompactWidth", false);
-        let a1_panel_compact = !self.mini()
-            && self.settings["ClassicCapsuleMaterial"].as_str().unwrap_or("Acrylic") == "Acrylic"
-            && !self.flag("DynamicColorHighContrast", false)
-            && (self.selected == resident::ID
-                || self.panel.as_ref().is_some_and(|p| (1..=4).contains(&p.kind)));
-        let target = if a1_panel_compact {
-            if self.selected == resident::ID {
-                if self.resident.view.page == resident::Page::Time { 136. } else { 238. }
-            } else {
-                match self.panel.as_ref().map(|p| p.kind) {
-                    Some(1) => 300.,
-                    Some(2) => 330.,
-                    Some(3) => 339.,
-                    Some(4) => 350.,
-                    _ => 260.,
-                }
-            }
-        } else if self.selected == resident::ID {
-            base.max(if self.mini() { 160. } else { 190. })
-        } else if self.selected != "music" {
-            260.
-        } else if auto {
+        let height = compact::collapsed_height(self.mini());
+        let auto = self.selected == "music" && self.flag("AutoCompactWidth", false);
+        let target = if auto {
+            let mini = self.mini();
             let secondary_size = (font * 0.78).clamp(9., 11.5);
             let mut widest = 0.;
             if let Some(r) = self.renderer.as_mut() {
@@ -2464,7 +2557,7 @@ impl App {
                         .as_str()
                         .unwrap_or("Noto Sans SC"),
                 );
-                if a1_compact {
+                if a1_compact && !has_live_lyric {
                     let track = &self.snapshot["track"];
                     let title = track["title"].as_str().unwrap_or("");
                     let artist = track["artist"].as_str().unwrap_or("");
@@ -2474,16 +2567,18 @@ impl App {
                     }
                 } else {
                     // The compact lyric paints at weight 500; measuring its default
-                    // 400 face under-sized the capsule and left an ellipsis.
-                    widest = r.measure_line_weighted(&self.lyric, font, if font >= 20. { 600 } else { 500 })?;
+                    // 400 face under-sized the capsule and left an ellipsis. A1 clamps
+                    // its lyric to 12..=14.5, so measure that actual face.
+                    let lyric_font = if mini { font } else { compact::classic_lyric_size(font, a1_compact, double) };
+                    let weight = if a1_compact || lyric_font >= 19. { 600 } else { 500 };
+                    widest = r.measure_line_weighted(&self.lyric, lyric_font, weight)?;
                     if double {
                         widest = widest.max(r.measure_line(&self.compact_secondary, secondary_size)?);
                     }
                 }
             }
-            // 预留左侧封面、右侧声波与安全间隙，避免任何字宽误差吞掉行尾。
-            // A1 的行更靠左、右侧五柱波形更窄，因此预留量不同于双行歌词布局。
-            (widest + if self.mini() { 52. } else if a1_compact { 104. } else { 80. }).clamp(
+            let (left, right) = compact::text_insets(a1_compact);
+            (widest + if self.mini() { 48. } else { left + right + 4. }).clamp(
                 140.,
                 self.settings["AutoCompactMaxWidth"]
                     .as_f64()
@@ -2581,6 +2676,7 @@ impl App {
                 title: t.title.clone(),
                 body: body.clone(),
                 icon: None,
+                source_id: None,
             },
             todo: Some(t.id.clone()),
             chime: true,
@@ -2593,6 +2689,7 @@ impl App {
                 &t.title,
                 &body,
                 Some(t.id.clone()),
+                None,
             );
         }
     }
@@ -2613,6 +2710,7 @@ impl App {
                 &notice.title,
                 &notice.body,
                 todo_id,
+                notice.source_id.as_deref().filter(|id| id.len() > 300 || *id != notice.app_id),
             );
         }
     }
@@ -2635,10 +2733,13 @@ impl App {
     fn poll(&mut self) {
         if self.plugins.refresh(false){self.refresh_components();self.dirty=true;if let Some(wake)=&self.settings_wake{wake.signal();}}
         let previous = self.snapshot.clone();
-        self.last_poll = Instant::now();
+        let sampled = Instant::now();
+        let interval = sampled.saturating_duration_since(self.last_poll);
+        self.last_poll = sampled;
         if let Some(b) = &self.backend {
             self.snapshot = b.snapshot(self.cover_version);
         }
+        self.lyric_fill.observe(&previous, &self.snapshot, sampled, interval);
         if self.seeking
             && (previous["track"]["id"] != self.snapshot["track"]["id"]
                 || previous["track"]["sourceApp"] != self.snapshot["track"]["sourceApp"])
@@ -2656,6 +2757,7 @@ impl App {
                         title: "播放操作未完成".into(),
                         body: error.to_string(),
                         icon: None,
+                        source_id: None,
                     },
                     true,
                     None,
@@ -2666,6 +2768,22 @@ impl App {
         if previous["track"]["id"] != self.snapshot["track"]["id"]
             || previous["sourceId"] != self.snapshot["sourceId"]
         {
+            if let Some(queue) = self.music_queue.as_mut() {
+                // The open action targets one concrete source. If the track or the
+                // source changed under the card, that target is stale: drop the
+                // binding and any rows the old source produced.
+                if queue.track_id != self.snapshot["track"]["id"].as_str().unwrap_or("") || queue.source_id != self.snapshot["sourceId"].as_str().unwrap_or("") {
+                    queue.source_id = self.snapshot["sourceId"].as_str().unwrap_or("").into();
+                    queue.track_id = self.snapshot["track"]["id"].as_str().unwrap_or("").into();
+                    queue.items.clear();
+                    queue.scroll = 0.;
+                    queue.scroll_target = 0.;
+                    queue.message = None;
+                    self.music_queue_at = Instant::now();
+                    self.pressed = 0;
+                    self.press_binding = Default::default();
+                }
+            }
             self.cover_rx = None;
             self.pending_cover = None;
             if let Some(r) = &mut self.renderer {
@@ -2723,14 +2841,7 @@ impl App {
             self.previous_lyric = std::mem::replace(&mut self.lyric, lyric);
             self.lyric_start = Instant::now();
         }
-        // A translation can arrive a beat after its line, so the second row is
-        // tracked independently of the first.
-        let compact_secondary = self.compact_secondary_for();
-        if compact_secondary != self.compact_secondary {
-            self.previous_compact_secondary =
-                std::mem::replace(&mut self.compact_secondary, compact_secondary);
-            self.dirty = true;
-        }
+        self.refresh_lyric_translation();
         let playing = self.snapshot["isPlaying"] == true;
         if playing != self.activity.playing {
             self.activity.retarget(
@@ -2870,11 +2981,13 @@ impl App {
             self.dirty = true;
         }
     }
-    fn weather_city(&self)->String {
-        let city=self.settings["WeatherCity"].as_str().unwrap_or("").trim();
-        if !city.is_empty(){city.into()}else{self.overview_widgets.items.iter().chain(self.desktop_widgets.items.iter())
-            .find(|p|p.kind==dotisle_domain::desktop_widgets::Kind::Weather&&!p.config.city.trim().is_empty())
-            .map(|p|p.config.city.trim().to_owned()).unwrap_or_default()}
+    fn weather_city(&self) -> &str {
+        let city = self.settings["WeatherCity"].as_str().unwrap_or("").trim();
+        if !city.is_empty() {
+            return city;
+        }
+        self.widgets.as_ref().and_then(|widgets| widgets.weather_city())
+            .or(self.legacy_weather_city.as_deref()).unwrap_or_default()
     }
     fn show_greeting(&mut self) {
         if self.user_hidden||self.flag("PauseNotifications",false){return}
@@ -2882,7 +2995,7 @@ impl App {
         let title=match local.wHour{5..=10=>"早上好",11..=13=>"中午好",14..=17=>"下午好",18..=22=>"晚上好",_=>"夜深了"};
         let usage=self.screen_time.snapshot();
         let yesterday=usage["yesterdayMs"].as_u64().map(|v|format!("昨日用机 {}",screen_time::duration(v))).unwrap_or("昨日暂无用机记录".into());
-        let weather=&self.widget_data.value["island-weather"];
+        let weather=&self.shared_widget_data.value["island-weather"];
         let detail=if let Some(t)=weather["temperature"].as_f64().filter(|_|weather["stale"]!=true){
             let city=weather["city"].as_str().unwrap_or("");let condition=weather_description(weather["code"].as_u64().unwrap_or(255));
             let range=match(weather["high"].as_f64(),weather["low"].as_f64()){(Some(h),Some(l))=>format!(" · {l:.0}°–{h:.0}°"),_=>String::new()};
@@ -2922,6 +3035,7 @@ impl App {
             && self.transition.is_none()
             && !self.island_morph.active()
             && !self.switching
+            && self.music_start.is_none()
             && !self.swipe.is_some_and(|s| s.active)
     }
     /// Convert a window point to the same local card coordinates the renderer uses:
@@ -2978,16 +3092,9 @@ impl App {
                 12
             };
         }
-        if let Some(dock) = self.dock_geometry() {
-            if let Some(action) = dock.hit(x, y) {
-                return dock_action_id(action);
-            }
-            // The transparent gap is intentionally not an input target. Pointer travel
-            // relies on the existing 1200 ms leave grace; clicks reach the desktop.
-        }
         if !self.mini()
             && !self.expanded
-            && self.components.len() > 1
+            && self.separated_satellite()
             && self.layout.satellite().contains(x, y)
         {
             return 20;
@@ -3010,7 +3117,7 @@ impl App {
                         && gesture_practice::move_button(self.layout.card.h).contains(x, y) { 2 } else { 0 };
                 }
                 if self.selected == agent_island::ID {
-                    return agent_island::hit(&self.agent.view,self.layout.card,x,y);
+                    return agent_island::hit(self.agent_view(),self.layout.card,x,y);
                 }
                 if self.a1_panel_shell() {
                     if self.selected == resident::ID {
@@ -3032,16 +3139,7 @@ impl App {
                         return 0;
                     }
                     if self.selected == "todos" {
-                        if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
-                        if layout::a1_todo_new(w).contains(x, y) { return 80; }
-                        let count = self.panel.as_ref().map(|p| p.tasks.len()).unwrap_or(0);
-                        if let Some(i) = layout::a1_todo_hit(w, self.layout.card.h, count, self.todo_scroll, x, y) {
-                            return 1000 + i as i32;
-                        }
-                        if layout::a1_todo_footer(w, self.layout.card.h).contains(x, y) {
-                            return 7;
-                        }
-                        return 0;
+                        return self.todo_work_hit(x, y);
                     }
                     if self.selected.starts_with("plugin:") {
                         if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
@@ -3049,6 +3147,10 @@ impl App {
                         return 0;
                     }
                     if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
+                    for (id, rect) in [layout::TIMER_COUNTDOWN_TAB, layout::TIMER_STOPWATCH_TAB]
+                        .into_iter().zip(layout::a1_timer_segments(w)) {
+                        if rect.contains(x, y) { return id; }
+                    }
                     for (id, rect) in layout::a1_timer_buttons(w, self.layout.card.h) {
                         if rect.contains(x, y) { return id; }
                     }
@@ -3120,6 +3222,15 @@ impl App {
             let Some((x, y)) = self.card_content_point(x, y, shape) else {
                 return 0;
             };
+            if self.music_queue.is_some() { return self.music_queue_hit(x, y); }
+            if !self.music_custom.enabled && self.custom_from.is_none()
+                && lyric_core::music_layout::shows_music_console(self.music_mix) {
+                let [console, lyrics] = lyric_core::music_layout::music_console_tabs(self.layout.card.w);
+                if console.contains(x, y) { return lyric_core::music_layout::MUSIC_CONSOLE_TAB; }
+                if lyrics.contains(x, y) { return lyric_core::music_layout::MUSIC_LYRICS_TAB; }
+                if self.flag("MusicClickOpenApp", false) && self.snapshot["track"]["sourceApp"].is_string()
+                    && Rect::new(17., 13., 104., 24.).contains(x, y) { return 13; }
+            }
             let g = self.music_geometry();
             if self.flag("MusicClickOpenApp", false)
                 && if self.music_custom.enabled {
@@ -3174,10 +3285,12 @@ impl App {
         0
     }
     unsafe fn sync_input_region(&mut self) -> Result<()> {
+        self.sync_input_region_at(self.start.elapsed().as_secs_f64())
+    }
+    unsafe fn sync_input_region_at(&mut self, now: f64) -> Result<()> {
         // The click-through visual HWND retains the complete GPU surface, including
         // shadows. This separate, undrawn HWND receives input only inside the
         // animated contour. No alpha readback or cursor polling is required.
-        let now = self.start.elapsed().as_secs_f64();
         let morph = self.island_morph.presentation(now, self.layout.host);
         let hidden = self.hidden_edge() && !morph.active;
         let (r, radius) = if morph.active && !self.alerts.visible() && !self.banner.visible() {
@@ -3189,6 +3302,9 @@ impl App {
         } else if self.banner.visible() {
             let (r, radius, _) = self.banner.presentation(now);
             (r, radius)
+        } else if self.osd_banner.visible() {
+            let (r, radius, _) = self.osd_banner.presentation(now);
+            (r, radius)
         } else {
             self.shape()
         };
@@ -3199,18 +3315,14 @@ impl App {
             && !self.expanded
             && !self.banner.visible()
             && !self.alerts.visible()
-            && self.components.len() > 1
+            && self.separated_satellite()
         {
             self.layout.satellite()
         } else {
             Rect::default()
         };
-        // The dock shares dock_geometry() with paint and hit testing. The magnetic
-        // gap is a transparent desktop corridor: no bridge rectangle enters the
-        // input region, so clicks there are never swallowed.
-        let dock = self.dock_geometry().map(|d| d.rect).unwrap_or_default();
         let key = if !hidden && self.opacity < 0.01 {
-            [0; 18]
+            [0; 10]
         } else {
             [
                 (r.x * scale).floor() as i32,
@@ -3223,14 +3335,6 @@ impl App {
                 (satellite.y * scale) as i32,
                 ((satellite.x + satellite.w) * scale) as i32,
                 ((satellite.y + satellite.h) * scale) as i32,
-                (dock.x * scale).floor() as i32,
-                (dock.y * scale).floor() as i32,
-                ((dock.x + dock.w) * scale).ceil() as i32,
-                ((dock.y + dock.h) * scale).ceil() as i32,
-                0,
-                0,
-                0,
-                0,
             ]
         };
         if self.input_region == Some(key) {
@@ -3249,18 +3353,6 @@ impl App {
                 key[9],
                 (satellite.w * scale) as i32,
                 (satellite.h * scale) as i32,
-            );
-            let _ = CombineRgn(Some(region), Some(region), Some(other), RGN_OR);
-            let _ = DeleteObject(other.into());
-        }
-        if key[12] > key[10] {
-            let other = CreateRoundRectRgn(
-                key[10],
-                key[11],
-                key[12],
-                key[13],
-                (lyric_core::dock_layout::DOCK_HEIGHT * scale).round() as i32,
-                (lyric_core::dock_layout::DOCK_HEIGHT * scale).round() as i32,
             );
             let _ = CombineRgn(Some(region), Some(region), Some(other), RGN_OR);
             let _ = DeleteObject(other.into());
@@ -3292,11 +3384,11 @@ impl App {
             / ((w.bottom - w.top) as f64 - 40. * scale).max(1.);
         self.settings["CenterX"] = json!(cx.clamp(0.05, 0.95));
         self.settings["TopFraction"] = json!(tf.clamp(0.0, 0.95));
-        let mon_id = displays::monitor_id(monitor);
-        if !mon_id.is_empty() {
+        if let Some(mon_id) = displays::monitor_id(monitor) {
             self.settings["Display"] = json!(mon_id);
         }
         let _ = self.save();
+        let _ = self.position();
     }
     fn step_edge_reveal(&mut self, in_zone: bool, inside: bool, now: Instant) {
         if self.hidden_edge() || self.hidden_mini_mode() {
@@ -3372,38 +3464,38 @@ impl App {
             }
             return;
         }
-        if self.selected == agent_island::ID && (agent_island::COLLAPSE..agent_island::OPTION+agent_island::OPTIONS as i32).contains(&id) {
+        if self.agent.is_some() && self.selected == agent_island::ID && (agent_island::COLLAPSE..agent_island::OPTION+agent_island::OPTIONS as i32).contains(&id) {
             use agent_island::*;
             match id {
                 COLLAPSE => { self.held=false; self.retarget(false); }
                 CUSTOM => {
-                    if self.agent.view.editing { self.end_agent_edit(true,true); }
-                    else if self.agent.view.start_edit() {
+                    if self.agent_view().editing { self.end_agent_edit(true,true); }
+                    else if self.agent_view_mut().start_edit() {
                         self.agent_focus_return=GetForegroundWindow();
                         let _=SetForegroundWindow(self.hwnd);
                         let _=SetFocus(Some(self.hwnd));
                         if GetFocus()!=self.hwnd || GetForegroundWindow()!=self.hwnd {
                             self.end_agent_edit(false,false);
-                            self.agent.view.feedback="无法取得输入焦点，请在 Codex 中回答";
+                            self.agent_view_mut().feedback="无法取得输入焦点，请在 Codex 中回答";
                         }
                     }
                 }
                 QUOTA_PREV | QUOTA_NEXT => {
-                    self.agent.view.move_quota_page(if id==QUOTA_PREV {-1} else {1});
+                    self.agent_view_mut().move_quota_page(if id==QUOTA_PREV {-1} else {1});
                     self.compact_key.clear();
                     let _ = self.position();
                 }
                 PREV | NEXT => {
                     self.end_agent_edit(false,true);
-                    if id==PREV {self.agent.view.page=self.agent.view.page.saturating_sub(1);}
-                    else if self.agent.view.prompt.as_ref().is_some_and(|p|self.agent.view.page+1<p.questions.len()) {self.agent.view.page+=1;}
+                    if id==PREV {self.agent_view_mut().page=self.agent_view().page.saturating_sub(1);}
+                    else if self.agent_view().prompt.as_ref().is_some_and(|p|self.agent_view().page+1<p.questions.len()) {self.agent_view_mut().page+=1;}
                 }
                 SEND => {
-                    if let Some(request)=(!self.session_locked&&!self.island_suppressed()).then(||self.agent.view.submission()).flatten() {
-                        if !self.agent.bridge.send(request) { self.agent.view.feedback="连接已断开，请在 Codex 中回答"; }
+                    if let Some(request)=(!self.session_locked&&!self.island_suppressed()).then(||self.agent_view_mut().submission()).flatten() {
+                        if !self.agent.as_ref().is_some_and(|agent| agent.bridge.send(request)) { self.agent_view_mut().feedback="连接已断开，请在 Codex 中回答"; }
                     }
                 }
-                i if i >= OPTION => { self.end_agent_edit(false,true); self.agent.view.choose((i-OPTION) as usize); }
+                i if i >= OPTION => { self.end_agent_edit(false,true); self.agent_view_mut().choose((i-OPTION) as usize); }
                 _=>{}
             }
             self.dirty=true;
@@ -3454,9 +3546,10 @@ impl App {
                 _ => {}
             },
             51 | layout::ACTIVITY_CLOSE => {
+                if self.selected == "todos" { self.todo_work.clear_transient(); }
                 if let Err(error) = self.delete_activity() {
                     self.error = Some(error.clone());
-                    self.show_notice(notifications::Notice{app_id:"LyricIsland.System.Delete".into(),app_name:"点屿".into(),title:"删除失败".into(),body:error,icon:None},true,None,false);
+                    self.show_notice(notifications::Notice{app_id:"LyricIsland.System.Delete".into(),app_name:"点屿".into(),title:"删除失败".into(),body:error,icon:None,source_id:None},true,None,false);
                 }
             },
             52 => {
@@ -3465,8 +3558,34 @@ impl App {
                 }
             }
             80 => {
+                if self.selected == "todos" && self.a1_panel_shell() { self.todo_open_create(); }
+                else {
+                    self.show_settings_page("todos");
+                    self.pending_center_action = json!({"action":"todoEdit","id":""});
+                }
+            }
+            island_work::TODO_PASTE => self.todo_paste_preview(),
+            island_work::TODO_CREATE => self.todo_create_preview(),
+            island_work::TODO_EDIT => {
+                self.todo_work.clear_transient();
                 self.show_settings_page("todos");
                 self.pending_center_action = json!({"action":"todoEdit","id":""});
+            }
+            island_work::TODO_BACK => self.todo_work.clear_transient(),
+            island_work::TODO_UNDO => self.todo_undo(),
+            island_work::TODO_RETRY => {
+                self.todo_work.clear_transient();
+                self.show_settings_page("todos");
+            }
+            1110..=1112 => self.todo_snooze(id),
+            island_work::MUSIC_QUEUE_BACK => self.music_queue_back(),
+            island_work::MUSIC_QUEUE_OPEN => {
+                let source_id = self.music_queue.as_ref().map(|q| q.source_id.clone()).unwrap_or_default();
+                if source_id.is_empty() { return; }
+                if let Err(error) = activation::open(&source_id) {
+                    if let Some(queue) = self.music_queue.as_mut() { queue.message = Some(error); }
+                    self.dirty = true;
+                }
             }
             81 => {
                 if self.plugins.refresh(true) {
@@ -3479,15 +3598,10 @@ impl App {
                     self.dirty = true;
                 }
             }
-            DOCK_MUSIC => self.select_dock_component("music"),
-            DOCK_RESIDENT => {
-                self.select_dock_component(resident::ID);
-                self.update_resident();
+            lyric_core::music_layout::MUSIC_CONSOLE_TAB | lyric_core::music_layout::MUSIC_LYRICS_TAB => {
+                self.music_console_lyrics = id == lyric_core::music_layout::MUSIC_LYRICS_TAB;
+                self.dirty = true;
             }
-            DOCK_TODO => self.activate_dock_todo(),
-            DOCK_FOCUS => self.activate_dock_focus(),
-            DOCK_CONTROL => self.show_settings(),
-            DOCK_GAP => {}
             resident::FOCUS => {
                 let result = self.request(json!({"version":1,"command":"timerCreate",
                     "value":{"mode":"pomodoro","focus":1500,"rest":300,"rounds":4}}));
@@ -3508,17 +3622,46 @@ impl App {
             21 => self.cycle_component(-1),
             30 => self.active_timer_action("toggle"),
             31 => self.active_timer_action("reset"),
-            id if (40..=42).contains(&id) || id >= 1000 => {
-                let idx = if id >= 1000 { (id - 1000) as usize } else { (id - 40) as usize };
-                let task = self
-                    .panel
-                    .as_ref()
-                    .and_then(|p| p.tasks.get(idx))
-                    .cloned();
-                if let Some(task) = task {
-                    let _ = self.todos.complete(&task.id, true, &self.todo_now);
-                    self.cancel_todo(&task.id);
-                    self.refresh_components();
+            layout::TIMER_COUNTDOWN_TAB | layout::TIMER_STOPWATCH_TAB => self.show_timer_mode(id == layout::TIMER_STOPWATCH_TAB),
+            id if (40..=42).contains(&id) || (1000..1100).contains(&id) || (island_work::TODO_SNOOZE_BASE..1200).contains(&id) => {
+                let is_a1 = self.a1_panel_shell();
+                let surface = if is_a1 { self.todo_work.surface.clone() } else { island_work::TodoSurface::List };
+                let Some(task_id) = self.press_binding.release_todo(id, &surface).filter(|id| !id.is_empty()) else {
+                    self.todo_work.feedback = Some(("列表已更新，未执行操作".into(), Instant::now() + Duration::from_secs(3)));
+                    return;
+                };
+                if id >= island_work::TODO_SNOOZE_BASE {
+                    // `index` addresses the visible rows in `panel.tasks`; that list drops done
+                    // items, so it is only a hit check. Undo compares `todos.items[original_index]`,
+                    // so the surface must carry the full-list index instead.
+                    let index = (id - island_work::TODO_SNOOZE_BASE) as usize;
+                    let hit = self.panel.as_ref().and_then(|p| p.tasks.get(index)).is_some_and(|task| task.id == task_id && task.snooze);
+                    let original_index = self.todos.items.iter().position(|task| task.id == task_id);
+                    if hit {
+                        match original_index {
+                            Some(original_index) => {
+                                self.todo_work.surface = island_work::TodoSurface::Snooze { id: task_id, original_index };
+                                self.todo_work.preview = None;
+                            }
+                            None => {
+                                self.todo_work.feedback = Some(("列表已更新，未执行操作".into(), Instant::now() + Duration::from_secs(3)));
+                            }
+                        }
+                    }
+                } else if is_a1 {
+                    let current = self.panel.as_ref().and_then(|p| p.tasks.iter().find(|task| task.id == task_id));
+                    if current.is_some() { self.todo_complete(&task_id); }
+                } else {
+                    let Some(task) = self.todos.items.iter().find(|todo| todo.id == task_id && !todo.done(&self.todo_now)).cloned() else {
+                        self.todo_work.feedback = Some(("待办已更新，请重新选择".into(), Instant::now() + Duration::from_secs(4)));
+                        self.error = Some("待办已更新，请重新选择".into());
+                        return;
+                    };
+                    self.todo_now = todos::Now::local();
+                    match self.todos.complete(&task.id, true, &self.todo_now) {
+                        Ok(()) => { self.cancel_todo(&task.id); self.refresh_components(); }
+                        Err(error) => { self.error = Some(error.clone()); self.todo_work.feedback = Some((format!("完成失败：{error}"), Instant::now() + Duration::from_secs(8))); }
+                    }
                 }
             }
             11 | 12 => {
@@ -3593,11 +3736,7 @@ impl App {
                     let translated = !self.flag("Translation", true);
                     self.settings["Translation"] = json!(translated);
                     self.settings["CompactTranslation"] = json!(translated);
-                    let next = self.compact_secondary_for();
-                    if next != self.compact_secondary {
-                        self.previous_compact_secondary =
-                            std::mem::replace(&mut self.compact_secondary, next);
-                    }
+                    self.refresh_lyric_translation();
                     let _ = self.save();
                 }
             }
@@ -3791,6 +3930,10 @@ impl App {
             .unwrap_or(0.);
         let track = &self.snapshot["track"];
         let f = &self.snapshot["frame"];
+        let secondary = lyric_presentation::translation(&self.snapshot, self.flag("Translation", true));
+        let animate = self.flag("Animation", true);
+        let now = Instant::now();
+        let frame_time = now.duration_since(self.start).as_secs_f64();
         // Sampled once: two calls per frame meant the bars and their opacity were read at
         // two different instants, so the analyser could disagree with itself mid-fade.
         let activity = self.activity.sample(
@@ -3810,12 +3953,8 @@ impl App {
             .osd_banner
             .presentation(self.start.elapsed().as_secs_f64());
         let (alert_rect,alert_radius,alert_mix)=self.alerts.banner.presentation(self.start.elapsed().as_secs_f64());
-        let (dock, dock_opacity) = self
-            .dock_paint()
-            .map(|(dock, alpha)| (Some(dock), alpha))
-            .unwrap_or((None, 0.));
         Scene {
-            agent: &self.agent.view,
+            agent: self.agent_view(),
             background_opacity: self.opacity_fraction(),
             alert: self.alerts.active.as_ref().filter(|_|self.alerts.visible()),
             alert_rect, alert_radius, alert_mix,
@@ -3873,7 +4012,7 @@ impl App {
             hidden_edge: self.hidden_edge(),
             morph: self
                 .island_morph
-                .presentation(self.start.elapsed().as_secs_f64(), self.layout.host),
+                .presentation(frame_time, self.layout.host),
             expressive_dark: true,
             mini: self.mini(),
             mini_light_field: self.settings["MiniMaterial"] == "LightField",
@@ -3892,10 +4031,9 @@ impl App {
             translation_tooltip: self.tooltip_visible,
             volume_level: self.volume.level,
             volume_muted: self.volume.muted,
-            dock,
-            dock_opacity,
-            dock_selected: self.dock_selection(),
             audio_device: self.volume.device_name.as_deref(),
+            music_source: track["sourceApp"].as_str().unwrap_or(""),
+            music_console_lyrics: self.music_console_lyrics,
             source_badge: track["sourceApp"]
                 .as_str()
                 .is_some_and(|source| source.eq_ignore_ascii_case("Netease")),
@@ -3923,11 +4061,17 @@ impl App {
             panel: self.panel.as_ref(),
             previous_panel: self.previous_panel.as_ref(),
             resident: &self.resident.view,
-            component_count: self.components.len(),
+            component_count: if self.separated_satellite() { self.components.len() } else { 1 },
             switching: self.switching,
             switch_offset: self.slide.value,
+            preset_enter: self.music_start.map_or(1., |start|
+                lyric_core::music_layout::music_layout_mix(0., 1., start.elapsed().as_secs_f64())),
             swipe_offset: self.swipe_offset(),
             todo_scroll: self.todo_scroll,
+            todo_work: &self.todo_work,
+            todos: &self.todos.items,
+            music_queue: self.music_queue.as_ref().unwrap_or(&self.music_queue_default),
+            music_queue_open: self.music_queue.is_some(),
             lyric_cover_color: self.flag("LyricColorFromCover", true),
             cover_background: self.flag("CoverBackground", false),
             expanded_cover_background: self.flag("ExpandedMonetEnabled", true),
@@ -3966,25 +4110,19 @@ impl App {
             frame: self.frame,
             radius: self.options().radius,
             resizing: self.transition.is_some(),
-            time_ms: self.start.elapsed().as_secs_f64() * 1000.,
+            time_ms: frame_time * 1000.,
             lyric: &self.lyric,
             previous_lyric: &self.previous_lyric,
             compact_secondary: &self.compact_secondary,
-            previous_compact_secondary: &self.previous_compact_secondary,
+            compact_translation: self.compact_translation_motion.sample(&self.compact_secondary, now, animate),
+            card_translation: self.card_translation_motion.sample(secondary, now, animate),
+            has_lyric: f["currentLine"].as_str().is_some_and(|line| !line.trim().is_empty()),
             lyric_age_ms: if self.flag("Animation", true) {
                 self.lyric_start.elapsed().as_secs_f64() * 1000.
             } else {
                 1000.
             },
-            secondary: if self.flag("Translation", true) {
-                f["currentTranslation"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| f["nextLine"].as_str())
-                    .unwrap_or("")
-            } else {
-                f["nextLine"].as_str().unwrap_or("")
-            },
+            secondary,
             title: track["title"].as_str().unwrap_or("暂无播放"),
             artist: track["artist"]
                 .as_str()
@@ -3993,11 +4131,11 @@ impl App {
             seek_offer: self.seek_offer(),
             seek_confirm: self.seek_confirm,
             highlight: if self.flag("WordHighlight", true) {
-                f["wordScanProgress"]
-                    .as_f64()
-                    .or_else(|| f["lineProgress"].as_f64())
-                    .unwrap_or(0.)
-                    .clamp(0., 1.)
+                if self.flag("Animation", true) {
+                    self.lyric_fill.sample(&self.snapshot, Instant::now())
+                } else {
+                    lyric_presentation::progress(&self.snapshot)
+                }
             } else {
                 0.
             },
@@ -4055,6 +4193,56 @@ impl App {
             outgoing_y: self.outgoing_y,
         }
     }
+    unsafe fn island_preview(&mut self, value: &Value) -> std::result::Result<Value, String> {
+        let mode = value["mode"].as_u64().unwrap_or(0).min(2);
+        if self.fullscreen_suppressed { return Err("全屏应用正在隐藏灵动岛".into()); }
+        if !self.snapshot["track"].is_object() && self.panel.is_none() {
+            return Err("当前没有可预览的灵动岛内容".into());
+        }
+        self.ensure_renderer().map_err(|error| error.to_string())?;
+        let mut renderer = self.renderer.take().ok_or("原生预览渲染器不可用")?;
+        let result = (|| -> std::result::Result<Value, String> {
+            let mut scene = self.scene();
+            if !scene.layout.is_taskbar() {
+                let mini = value["mini"].as_bool().unwrap_or(scene.mini);
+                if mini != scene.mini {
+                    scene.layout.set_compact(self.compact_base(), compact::collapsed_height(mini));
+                    scene.mini = mini;
+                    scene.material = crate::renderer::Material::expanded(&self.settings, mini);
+                }
+                let gap = value["gap"].as_f64().unwrap_or(0.).clamp(0., 24.);
+                scene.layout.card.y += gap;
+                scene.layout.capsule.y += gap;
+                if mode != 2 { scene.layout.host.h = scene.layout.capsule.y + scene.layout.capsule.h + 34.; }
+            }
+            if mode == 1 && (scene.mini || self.components.len() < 2 || !value["dual"].as_bool().unwrap_or(self.separated_satellite())) {
+                return Err("当前没有同时活动的卫星岛".into());
+            }
+            scene.component_count = if mode == 1 { self.components.len() } else { 1 };
+            scene.frame = if mode == 2 { Frame::expanded() } else { Frame::hidden(self.options()) };
+            scene.radius = value["radius"].as_f64().unwrap_or(scene.radius).clamp(8., 48.);
+            scene.opacity = 1.;
+            scene.controls_opacity = 1.;
+            scene.notification = None;
+            scene.osd = None;
+            scene.alert = None;
+            scene.hidden_edge = false;
+            scene.morph = Default::default();
+            scene.transient_only = false;
+            scene.switching = false;
+            scene.drag_active = false;
+            scene.switch_offset = 0.;
+            scene.swipe_offset = 0.;
+            scene.hover = 0;
+            scene.pressed = 0;
+            scene.lyric_age_ms = 1000.;
+            let png = renderer.capture_layout_frame(&scene).map_err(|error| error.to_string())?;
+            Ok(json!({"success":true,"width":scene.layout.host.w,"height":scene.layout.host.h,"padding":0,
+                "png":base64::engine::general_purpose::STANDARD.encode(png)}))
+        })();
+        self.renderer = Some(renderer);
+        result
+    }
     unsafe fn music_layout_preview(&mut self, value: &Value) -> std::result::Result<Value, String> {
         use lyric_core::custom_layout::{element_label, elements, resizable, Layout};
 
@@ -4079,11 +4267,11 @@ impl App {
                 geometry
             } else {
                 s.custom_geometry = None;
-                layout::music_geometry(width, s.music_layout, s.music_mix, s.layout_scale, s.font_size)
+                lyric_core::music_layout::expanded_music_geometry(width, s.music_layout, s.music_mix, s.layout_scale, s.font_size, s.music_console_lyrics)
             };
             // Render the settled expanded music scene, without presenting a second island.
             let pad = 20.;
-            let height = geometry.height;
+            let height = lyric_core::island_layout::CARD_HEIGHT;
             s.layout.card = Rect::new(pad, pad, width, height);
             s.layout.host = Rect::new(0., 0., width + 2. * pad, height + 2. * pad);
             s.frame = Frame::expanded();
@@ -4137,14 +4325,29 @@ impl App {
             if IsWindowVisible(self.visual_hwnd).as_bool() {
                 let _ = ShowWindow(self.visual_hwnd, SW_HIDE);
             }
+            self.sync_input_region()?;
             self.dirty = false;
+            return Ok(());
+        }
+        // A moving topmost overlay competes with video for GPU and compositor
+        // time. Preserve the opt-in visible island with a bounded present rate.
+        if self.foreground_fullscreen
+            && self.continuous_last.elapsed() < Duration::from_millis(125)
+            && IsWindowVisible(self.visual_hwnd).as_bool()
+        {
             return Ok(());
         }
         self.ensure_renderer()?;
         if let Some(mut r) = self.renderer.take() {
-            let result = r.render(&self.scene(), true);
+            let scene = self.scene();
+            let frame_time = scene.time_ms / 1000.;
+            let result = r.render(&scene, true);
             self.renderer = Some(r);
-            result?;
+            if !result? {
+                self.dirty = true;
+                return Ok(());
+            }
+            self.sync_input_region_at(frame_time)?;
             self.render_frames += 1;
             if self.render_frames == 1 {
                 if let Some(dir) = std::env::var_os("DOTISLE_PROFILE_DIR") {
@@ -4268,9 +4471,9 @@ impl App {
         }
         let (base, radius) = self.shape();
         if let Some(r) = &mut self.renderer {
-            let _ = unsafe { r.set_notification_icon(notice.icon.as_deref()) };
+            r.set_notice_images(&notice);
         }
-        let width = 440_f64.min(self.layout.host.w - 48.);
+        let width = banner::NOTICE_WIDTH.min(self.layout.host.w - 48.);
         let height = self
             .renderer
             .as_mut()
@@ -4448,7 +4651,7 @@ impl App {
         if elapsed_ms == 0 { return; }
         if self.timers.items.iter().any(|t| t.running && !t.finished &&
             (t.mode == "workflow" || (t.mode == "pomodoro" && t.phase == "focus"))) {
-            self.widget_data.advance_focus(&self.timers.items, elapsed_ms);
+            self.shared_widget_data.advance_focus(&self.timers.items, elapsed_ms);
         }
         let events = self.timers.advance(elapsed_ms);
         if !events.is_empty() {
@@ -4463,6 +4666,7 @@ impl App {
                         t.subtitle()
                     },
                     icon: None,
+                    source_id: None,
                 };
                 self.enqueue(Queued {
                     notice: notice.clone(),
@@ -4494,6 +4698,30 @@ impl App {
         }
         Ok(progress)
     }
+    fn cancel_extension_alerts(&mut self, prefix: &str) {
+        self.dirty |= self.alerts.cancel_prefix(prefix);
+        self.top_popup.cancel_alert_prefix(prefix);
+    }
+    fn save_reminder_plugin(&mut self, kind: reminder_plugins::Kind, next: Value) -> Value {
+        let old = std::mem::replace(&mut self.settings["ReminderPlugins"], next.clone());
+        if let Err(message) = self.save() {
+            self.settings["ReminderPlugins"] = old;
+            return json!({"success":false,"message":message});
+        }
+        if self.reminder_plugins.apply(kind, &next) {
+            if next[kind.id()]["enabled"] == false {
+                self.cancel_extension_alerts(kind.alert_key());
+                return json!({"success":true,"reminderPlugins":next,"message":"已保存"});
+            }
+            self.alerts.remove_pending(kind.alert_key());
+            if self.alerts.active.as_ref().is_some_and(|a| a.key == kind.alert_key()) {
+                let (r,rad) = self.shape();
+                self.alerts.dismiss(r,rad,self.start.elapsed().as_secs_f64(),self.flag("Animation",true));
+                self.dirty = true;
+            }
+        }
+        json!({"success":true,"reminderPlugins":next,"message":"已保存"})
+    }
     fn tick_reminder_plugins(&mut self, sample: screen_time::Sample, foreground_protected: bool) {
         if !self.reminder_plugins.enabled() { return; }
         let can_show = !foreground_protected && !self.session_locked && self.practice.is_none() && !self.island_suppressed() && !self.flag("PauseNotifications", false);
@@ -4520,15 +4748,20 @@ impl App {
     }
     unsafe fn poll_island_visibility(&mut self, force: bool) -> Result<()> {
         let docked = self.taskbar_mode() && !self.demo;
-        let hide_in_fullscreen = !self.demo && self.flag("HideIslandWhenFullscreen", false);
+        let hide_in_fullscreen = !self.demo && self.flag("HideIslandWhenFullscreen", true);
         let was_suppressed = self.island_suppressed();
-        if !docked && !hide_in_fullscreen && !was_suppressed { return Ok(()); }
+        if self.demo && !was_suppressed { return Ok(()); }
         if !force && self.last_island_visibility_check.elapsed() < Duration::from_millis(200) { return Ok(()); }
         self.last_island_visibility_check = Instant::now();
         let monitor = self.target_monitor();
         let probe = if docked { taskbar::probe_for_monitor(monitor) } else { None };
         let was_fullscreen = self.fullscreen_suppressed;
-        self.fullscreen_suppressed = hide_in_fullscreen && taskbar::foreground_fullscreen_on(monitor);
+        let was_foreground_fullscreen = self.foreground_fullscreen;
+        self.foreground_fullscreen = !self.demo && taskbar::foreground_fullscreen_on(monitor);
+        self.fullscreen_suppressed = hide_in_fullscreen && self.foreground_fullscreen;
+        if was_foreground_fullscreen && !self.foreground_fullscreen {
+            self.dirty = true;
+        }
         self.taskbar_suppressed = docked && taskbar::should_suppress(monitor, probe, self.hwnd, self.visual_hwnd);
         if self.island_suppressed() {
             if !was_suppressed {
@@ -4559,7 +4792,7 @@ impl App {
         Ok(())
     }
     unsafe fn end_agent_edit(&mut self, save: bool, restore: bool) {
-        self.agent.view.finish_edit(save);
+        if let Some(agent) = &mut self.agent { agent.view.finish_edit(save); }
         let prev=std::mem::take(&mut self.agent_focus_return);
         unsafe {
             if restore && !prev.0.is_null() && prev!=self.hwnd && GetForegroundWindow()==self.hwnd && IsWindow(Some(prev)).as_bool() {
@@ -4569,9 +4802,16 @@ impl App {
         self.dirty=true;
     }
     unsafe fn tick_agents(&mut self, enabled: bool, settings: ai_quota::Settings, can_interrupt: bool, profiles: &[ai_quota::sources::Profile]) -> Result<()> { unsafe {
-        let (old_visible, old_height, old_editing)=(self.agent_visible(), self.agent.view.height(), self.agent.view.editing);
-        let (changed, appeared, question)=self.agent.poll(enabled,settings,self.ai_quota.readings(),profiles);
-        if old_editing && !self.agent.view.editing {self.end_agent_edit(false,true);}
+        let (old_visible, old_editing) = (self.agent_visible(), self.agent_view().editing);
+        let (changed, appeared, question) = if enabled {
+            let agent = self.agent.get_or_insert_with(Box::default);
+            let readings = self.ai_quota.as_deref().map_or(&[][..], ai_quota::Monitor::readings);
+            agent.poll(settings, readings, profiles)
+        } else {
+            self.agent = None;
+            (old_visible, false, false)
+        };
+        if old_editing && !self.agent_view().editing {self.end_agent_edit(false,true);}
         if !changed {return Ok(());}
         let surface_ended=old_visible&&!self.agent_visible();
         if surface_ended && self.selected==agent_island::ID {
@@ -4586,11 +4826,12 @@ impl App {
             }
             if question && !self.expanded { self.agent_auto_open=true; self.held=true; self.retarget(true); }
         }
-        if self.agent_auto_open && self.agent.view.prompt.is_none() {
+        if self.agent_auto_open && self.agent_view().prompt.is_none() {
+            self.agent_auto_open=false;
             self.held=false;
             self.retarget(false);
         }
-        if surface_ended || (self.selected==agent_island::ID && (appeared||old_height!=self.agent.view.height())) {
+        if surface_ended {
             self.position()?;
         }
         self.dirty=true;
@@ -4599,18 +4840,28 @@ impl App {
     fn cancel_quota_notice(&mut self, id: &str) {
         self.dirty |= self.alerts.cancel_prefix(&format!("quota:{id}"));
         self.dirty |= self.alerts.cancel_prefix(&format!("quota:balance:{id}:"));
+        self.top_popup.cancel_alert_prefix(&format!("quota:{id}"));
+        self.top_popup.cancel_alert_prefix(&format!("quota:balance:{id}:"));
     }
     unsafe fn tick(&mut self) -> Result<()> {
         self.poll_island_visibility(false)?;
         if !self.demo {
             let settings = ai_quota::Settings::from_value(&self.settings["AiQuotaMonitor"]);
-            let can_show = !self.session_locked && !self.island_suppressed() && self.practice.is_none() && !self.flag("PauseNotifications", false);
-            let profiles = if settings.enabled { ai_quota::profiles(&self.settings["AiQuotaSources"]) } else { Vec::new() };
-            self.tick_agents(settings.enabled && self.practice.is_none() && !self.session_locked, settings, can_show, &profiles)?;
-            let alerts = self.ai_quota.poll(settings, can_show, &profiles, &self.data, self.agent.activity());
-            for id in self.ai_quota.take_ended() { self.cancel_quota_notice(&id); }
-            for alert in alerts {
-                if self.wake_for_transient_notice() { self.alerts.enqueue(alert); }
+            if settings.enabled {
+                let can_show = !self.session_locked && !self.island_suppressed() && self.practice.is_none() && !self.flag("PauseNotifications", false);
+                let profiles = ai_quota::profiles(&self.settings["AiQuotaSources"]);
+                self.tick_agents(self.practice.is_none() && !self.session_locked, settings, can_show, &profiles)?;
+                let monitor = self.ai_quota.get_or_insert_with(Box::default);
+                let activity = self.agent.as_deref().and_then(agent_island::Monitor::activity);
+                let alerts = monitor.poll(settings, can_show, &profiles, &self.data, activity);
+                for id in monitor.take_ended() { self.cancel_quota_notice(&id); }
+                for alert in alerts {
+                    if self.wake_for_transient_notice() { self.alerts.enqueue(alert); }
+                }
+            } else if self.agent.is_some() || self.ai_quota.is_some() {
+                self.tick_agents(false, settings, false, &[])?;
+                self.ai_quota = None;
+                self.cancel_quota_notice("");
             }
         }
         self.practice_expiry();
@@ -4636,6 +4887,7 @@ impl App {
             self.renderer_generation += 1;
         }
         self.bottom_osd.tick()?;
+        self.top_popup.refresh_source_icon(&mut self.notification_icons);
         match self.top_popup.tick()? {
             Some(top_popup::Event::ClickNotice(notice, todo)) => {
                 if !self.notification_preview {
@@ -4722,18 +4974,21 @@ impl App {
             self.last_context_poll=Instant::now();
             if !self.demo {
                 let sample = self.screen_time.poll(self.last_context_poll,awake_ms(),self.session_locked);
-                let protected = self.reminder_plugins.enabled() && taskbar::blocks_wellness_interrupt();
-                self.tick_reminder_plugins(sample, protected);
+                if self.reminder_plugins.enabled() {
+                    self.tick_reminder_plugins(sample, taskbar::blocks_wellness_interrupt());
+                }
             }
             self.widget_metrics.poll();
-            let mut placements=self.desktop_widgets.items.clone();
-            placements.extend(self.overview_widgets.items.iter().cloned());
+            if let Some(widgets) = &mut self.widgets {
+                widgets.poll();
+            }
+            let mut placements = Vec::new(); // The synthetic placement serves only island weather.
             let city=self.weather_city();
             if !city.is_empty(){
                 placements.push(dotisle_domain::desktop_widgets::Placement{id:"island-weather".into(),kind:dotisle_domain::desktop_widgets::Kind::Weather,
-                    size:Default::default(),style:Default::default(),config:dotisle_domain::widget_config::Config{city,..Default::default()},x:0,y:0,width:0.,height:0.,hidden:false,revision:1,material:String::new(),opacity:1.0,stack_id:String::new(),stack_order:0});
+                    size:Default::default(),style:Default::default(),config:dotisle_domain::widget_config::Config{city:city.to_owned(),..Default::default()},x:0,y:0,width:0.,height:0.,hidden:false,revision:1,material:String::new(),opacity:1.0,stack_id:String::new(),stack_order:0,display_position:None});
             }
-            self.widget_data.poll(&placements);
+            self.shared_widget_data.poll(&placements, true);
             let m=&self.widget_metrics.value;
             let device_alerts=self.device_watch.update(&m.wireless_devices,m.wireless_updated_at,m.wireless_status=="ready");
             if self.alerts.refresh_devices(&self.device_watch){self.dirty=true;}
@@ -4745,11 +5000,11 @@ impl App {
             }
             let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
             if self.flag("WeatherAlertsEnabled",true)&&!self.flag("PauseNotifications",false){
-                for alert in self.weather_watch.poll(&self.widget_data.value["island-weather"],epoch){if self.wake_for_transient_notice(){self.alerts.enqueue(alert);}}
+                for alert in self.weather_watch.poll(&self.shared_widget_data.value["island-weather"],epoch){if self.wake_for_transient_notice(){self.alerts.enqueue(alert);}}
             }
         }
         if self.greeting_pending{
-            let waiting=!self.weather_city().is_empty()&&self.widget_data.value["island-weather"]["temperature"].is_null()
+            let waiting=!self.weather_city().is_empty()&&self.shared_widget_data.value["island-weather"]["temperature"].is_null()
                 &&self.start.elapsed()<Duration::from_secs(8);
             if !waiting{self.greeting_pending=false;self.show_greeting();}
         }
@@ -4795,10 +5050,27 @@ impl App {
         if self.panel != old_panel {
             self.dirty = true;
         }
+        if self.todo_work.undo_expired(Instant::now()) { self.dirty = true; }
+        if self.todo_work.feedback.as_ref().is_some_and(|(_, until)| *until <= Instant::now()) { self.todo_work.feedback = None; self.dirty = true; }
+        if let Some(queue) = self.music_queue.as_mut() {
+            // A real list scrolls with the same damping as the todo stage. With no
+            // provider there is nothing to scroll, so this stays inert.
+            let max = island_work::music_queue_max_scroll(queue.items.len());
+            queue.scroll_target = queue.scroll_target.clamp(0., max);
+            if (queue.scroll_target - queue.scroll).abs() > 0.15 {
+                let alpha = 1. - (-18. * dt.as_secs_f64().clamp(0., 0.1)).exp();
+                queue.scroll += (queue.scroll_target - queue.scroll) * alpha;
+                self.dirty = true;
+            } else if queue.scroll != queue.scroll_target {
+                queue.scroll = queue.scroll_target;
+                self.dirty = true;
+            }
+        }
+        if (self.music_queue.is_some() || self.music_queue_at.elapsed() < Duration::from_millis(220)) && self.music_queue_at.elapsed() < Duration::from_secs(1) { self.dirty = true; }
         // 待办滚轮平滑阻尼追随与边界约束
         if self.selected == "todos" {
             let count = self.panel.as_ref().map(|p| p.tasks.len()).unwrap_or(0);
-            let max = layout::todo_max_scroll(self.layout.card.h, count);
+            let max = if self.a1_panel_shell() { layout::a1_todo_max_scroll(self.layout.card.h, count) } else { layout::todo_max_scroll(self.layout.card.h, count) };
             self.todo_scroll_target = self.todo_scroll_target.clamp(0., max);
             if (self.todo_scroll_target - self.todo_scroll).abs() > 0.15 {
                 let alpha = 1. - (-18. * dt.as_secs_f64().clamp(0., 0.1)).exp();
@@ -4835,7 +5107,9 @@ impl App {
                     let policy=notifications::Policy::from_settings(&self.settings);
                     // 消息提示独立于通知总开关，仅在用户暂停提醒时静音。
                     if !policy.paused&&policy.permits(&hint.app_id,&hint.app_name)&&!self.session_locked&&self.wake_for_transient_notice(){
-                        self.alerts.enqueue(capsule_alert::Alert::message(&hint.app_id,&hint.app_name,hint.icon.as_deref()));
+                        let mut alert = capsule_alert::Alert::message(&hint.app_id, &hint.app_name, hint.icon.as_deref());
+                        alert.source_id = hint.source_id.or(Some(hint.app_id));
+                        self.alerts.enqueue(alert);
                     }
                 }
                 notifications::Event::State(state) => {
@@ -4859,7 +5133,8 @@ impl App {
                         };
                         if let Some(code)=code{
                             if !self.session_locked{
-                                let alert=capsule_alert::Alert::verification(&notice.app_id,&notice.app_name,code);
+                                let mut alert=capsule_alert::Alert::verification(&notice.app_id,&notice.app_name,code);
+                                alert.source_id=Some(notice.icon_source().to_owned());
                                 if !self.taskbar_mode()&&self.alerts.visible(){
                                     let (base,rad)=self.shape();
                                     let now=self.start.elapsed().as_secs_f64();
@@ -4921,8 +5196,10 @@ impl App {
         // Snapshot cadence follows activity: a playing track needs the 90 ms refresh
         // for smooth lyric hand-offs; a paused one only waits for control changes, and
         // an idle player only waits for a track to appear at all.
-        let poll_interval = if self.snapshot["isPlaying"] == true {
-            Duration::from_millis(90)
+        let seek_pending = self.snapshot["mediaCommand"]["action"] == "seek"
+            && matches!(self.snapshot["mediaCommand"]["state"].as_str(), Some("queued" | "pending"));
+        let poll_interval = if self.snapshot["isPlaying"] == true || seek_pending {
+            Duration::from_millis(32)
         } else if self.snapshot["track"].is_object() {
             Duration::from_millis(250)
         } else {
@@ -4946,18 +5223,11 @@ impl App {
                 self.custom_from = None;
             }
         }
-        let target = self.music_target();
-        if (self.music_mix - target).abs() > 0.0001 {
-            self.music_mix = if self.flag("Animation", true) {
-                lyric_core::music_layout::music_layout_mix(
-                    self.music_from,
-                    target,
-                    self.music_start.elapsed().as_secs_f64(),
-                )
-            } else {
-                target
-            };
+        if let Some(start) = self.music_start {
             self.dirty = true;
+            if start.elapsed() >= Duration::from_millis(230) {
+                self.music_start = None;
+            }
         }
         let target_height = self.card_height();
         if target_height+72.>self.layout.host.h {self.layout.host.h=target_height+72.;unsafe{let _=self.position();}}
@@ -4973,20 +5243,6 @@ impl App {
             if (self.layout.card.h - target_height).abs() < 0.1 {
                 self.layout.card.h = target_height;
             }
-            self.dirty = true;
-        }
-        let target_width = self.card_width();
-        if (self.layout.card.w - target_width).abs() > 0.01 {
-            let weight = if self.flag("Animation", true) {
-                1. - (-dt.as_secs_f64() * 26.).exp()
-            } else {
-                1.
-            };
-            self.layout.card.w += (target_width - self.layout.card.w) * weight;
-            if (self.layout.card.w - target_width).abs() < 0.1 {
-                self.layout.card.w = target_width;
-            }
-            self.layout.card.x = (self.layout.host.w - self.layout.card.w) / 2.;
             self.dirty = true;
         }
         if !self.banner.visible() && self.hide_at.is_some_and(|t| Instant::now() >= t) {
@@ -5126,9 +5382,9 @@ impl App {
             || (self.expanded
                 && self.flag("Animation", true)
                 && self.cover_start.elapsed() < Duration::from_millis(300));
-        if self.opacity > 0.001 && arriving {
+        if !self.island_suppressed() && self.opacity > 0.001 && arriving {
             self.dirty = true;
-        } else if self.opacity > 0.001
+        } else if !self.island_suppressed() && self.opacity > 0.001
             && (self.snapshot["isPlaying"] == true
                 || self.auxiliary_state().0
                 || self.panel.as_ref().is_some_and(|p| p.running)
@@ -5141,7 +5397,6 @@ impl App {
             && self.continuous_last.elapsed() >= frame_pacing::continuous_interval()
         {
             self.dirty = true;
-            self.continuous_last = Instant::now();
         }
         // A message waiting in the queue takes over the surface it already has. Closing
         // first would morph the card back to the capsule and out again, which reads as the
@@ -5216,8 +5471,8 @@ impl App {
             && (!self.taskbar_mode() || self.alerts.next_island_only())
             && !self.banner.visible()&&!self.osd_banner.visible()&&!self.alerts.visible()
             &&!self.user_hidden&&!self.session_locked&&!self.flag("PauseNotifications",false){
+            if self.alerts.pending() { self.ensure_renderer()?; }
             let(r,rad)=self.shape();
-            if self.alerts.pending(){self.ensure_renderer()?;}
             if self.alerts.begin_at(r,rad,self.layout.host,self.layout.capsule.y,self.start.elapsed().as_secs_f64(),self.flag("Animation",true),self.layout.anchors_bottom()){
                 self.hide_at=None;self.fade(1.);self.dirty=true;
             }
@@ -5240,7 +5495,7 @@ impl App {
         // Collapsed capsule: retarget only when an input actually changed, then
         // advance the spring. Measurement is cached inside the renderer.
         let compact_key = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.selected,
             format!("{}|{}", self.lyric, self.settings["IslandFontFamilyRender"]),
             self.compact_secondary,
@@ -5250,7 +5505,9 @@ impl App {
             self.settings["AutoCompactMaxWidth"],
             self.flag("Animation", true),
             self.mini(),
-            self.renderer.as_ref().map(|r| r.dpi).unwrap_or(96.)
+            self.renderer.as_ref().map(|r| r.dpi).unwrap_or(96.),
+            self.settings["ClassicCapsuleMaterial"],
+            self.flag("DynamicColorHighContrast", false)
         );
         let auto = self.flag("AutoCompactWidth", false);
         let has_lyric = self.snapshot["track"].is_object()
@@ -5259,7 +5516,7 @@ impl App {
                 .is_some_and(|s| !s.trim().is_empty());
         // Keep the last measured geometry through a transient empty player/lyric frame.
         // Content itself is still updated immediately by poll().
-        if compact_key == self.compact_key || auto && self.selected == "music" && !has_lyric {
+        if compact_key == self.compact_key || auto && self.selected == "music" && !has_lyric && self.compact_secondary.is_empty() && !self.compact_key.is_empty() && self.compact_size.height_target <= 40. {
             self.compact_stability.cancel();
         } else {
             match self.measure_compact_layout() {
@@ -5360,17 +5617,8 @@ impl App {
             if left {
                 let dx = pt.x - start.x;
                 let dy = pt.y - start.y;
-                for hwnd in [self.visual_hwnd, self.hwnd] {
-                    SetWindowPos(
-                        hwnd,
-                        None,
-                        bounds.left + dx,
-                        bounds.top + dy,
-                        0,
-                        0,
-                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
-                    )?;
-                }
+                self.position_hosts(bounds.left + dx, bounds.top + dy, 0, 0,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE)?;
             } else {
                 self.dragging = None;
                 let _ = ReleaseCapture();
@@ -5386,7 +5634,15 @@ impl App {
                 }
             }
         }
-        self.sync_input_region()?;
+        if let (Some(notice), Some(renderer)) = (&self.banner.notice, &mut self.renderer) {
+            self.dirty |= renderer.refresh_notification_icon(notice, &mut self.notification_icons);
+        }
+        if let Some(alert) = &mut self.alerts.active {
+            self.dirty |= alert.refresh_source_icon(&mut self.notification_icons, GetDpiForWindow(self.hwnd).max(96));
+        }
+        if self.flag("Animation", true) && (self.compact_translation_motion.moving() || self.card_translation_motion.moving()) {
+            self.dirty = true;
+        }
         // 音乐播放或活跃计时期间持续驱动重绘，确保收起态/展开态 5 柱音浪与歌词涂色顺畅跳动。
         if self.opacity > 0.001
             && self.flag("Animation", true)
@@ -5403,6 +5659,9 @@ impl App {
                     self.fade_from = 0.;
                 }
             } else {
+                if !self.island_suppressed() {
+                    self.sync_input_region()?;
+                }
                 self.dirty = false;
             }
         }
@@ -5415,7 +5674,7 @@ impl App {
         let command = r["command"].as_str().unwrap_or("");
         if matches!(
             command,
-            "state" | "timerCreate" | "timerAction" | "focusResume"
+            "state" | "timerCreate" | "timerAction" | "timerWorkflowEdit" | "focusResume"
         ) {
             self.advance_timers(Instant::now());
         }
@@ -5616,7 +5875,21 @@ impl App {
                 self.todo_now = todos::Now::local();
                 let t = &self.snapshot["track"];
                 let mut module_versions=dotisle_module_api::versions();module_versions["core"]=json!(DISPLAY_VERSION);
-                let mut state = json!({"success":true,"version":DISPLAY_VERSION,"bundleVersion":lyric_backend::updates::installed_version(),"settings":self.settings,"moduleManagement":self.module_updates.state,"moduleVersions":module_versions,"moduleErrors":dotisle_module_api::initialization_errors(),"moduleReady":dotisle_module_api::initialization_errors().as_object().is_some_and(|m|m.is_empty()),"softwareUpdate":self.updates.state,"updateChannel":self.updates.channel(),"updateSource":self.updates.source(),"settingsDark":match self.settings["SettingsTheme"].as_str().unwrap_or("System"){"Dark"=>true,"Light"=>false,_=>theme_accent::system_dark()},"dataDirectory":self.data.to_string_lossy(),"musicPreview":self.music_preview(),"activeSource":self.snapshot["activeSource"],"nativeStatus":self.snapshot["nativeStatus"],"title":t["title"],"artist":t["artist"],"songId":t["songId"],"player":t["sourceApp"],"position":self.snapshot["positionSeconds"],"duration":t["durationSeconds"],"timeline":self.snapshot["clockStatus"],"lyricSource":self.snapshot["lyricSource"],"isPlaying":self.snapshot["isPlaying"],"canSeek":self.snapshot["canSeek"],"seekStatus":self.snapshot["seekStatus"],"neteaseAttention":lyric_backend::netease_control::attention_diagnostics(),"mediaCommand":self.snapshot["mediaCommand"],"expanded":self.expanded,"islandEnabled":!self.user_hidden,"islandVisible":self.opacity>0.001&&!self.island_suppressed(),"processId":std::process::id(),"windowLevel":unsafe{window_level::snapshot(self.visual_hwnd,self.hwnd)},"rendererGeneration":self.renderer_generation,"renderFrames":self.render_frames,"renderer":"Vello Hybrid 0.2 / wgpu 29","lastError":self.error,"notificationState":self.notification_state,"notificationVisible":self.banner.visible()||self.top_popup.notice_visible(),"notificationGeometry":self.notification_geometry(),"osdVisible":self.osd_banner.visible()||self.bottom_osd.visible()||self.top_popup.osd_visible(),"bottomOsdVisible":self.bottom_osd.visible(),"systemState":self.osd.status(),"todos":self.todos.list(&self.todo_now),"todoError":self.todos.error,"today":self.todo_now.date,"now":self.todo_now.time,"pendingPage":self.pending_page,"pendingRequestId":self.pending_request,"pendingCenterAction":self.pending_center_action,"centerFrontend":if self.base.join("LyricIsland.Center.exe").is_file(){"go"}else{"missing"},"islandGeometry":{"mini":self.mini(),"capsule":self.layout.capsule,"card":self.layout.card,"satellite":!self.mini()&&self.components.len()>1,"horizontalGestures":self.flag("SwipeActivities",true)},"compactTargetWidth":self.compact_size.width_target,"compactWidth":self.compact_size.width,"compactHeight":self.compact_size.height,"compactSecondary":self.compact_secondary,"timers":self.timers.list(),"timerError":self.timers.error,"screenTime":self.screen_time.snapshot(),"weather":self.widget_data.value["island-weather"],"capsuleAlertVisible":self.alerts.visible()||self.top_popup.alert_visible(),"widgetData":self.widget_data.value,"desktopWidgets":self.desktop_widgets.list(),"overviewWidgets":self.overview_widgets.list(),"desktopWidgetError":self.desktop_widgets.error,"systemMetrics":self.widget_metrics.value,"activeComponent":self.selected,"components":self.components,"notificationHistory":self.history.list(),"historyError":self.history.error,"quickHotkey":self.settings["QuickReminderHotkey"],"pendingAction":self.pending_action,"sessionLocked":self.session_locked,"focusResume":self.focus_resume.as_ref().map(|r|json!({"generation":r.generation,"ids":r.ids,"prompted":r.prompted})),"templates":self.templates.list(),"workflowTemplateError":self.templates.error,"appRules":self.rules.list(&self.todo_now.date),"appRuleError":self.rules.error,"foreground":{"path":self.foreground.path,"name":self.foreground.name,"unreadable":self.foreground.unreadable},"lockWatch":true});
+                let mut state = json!({"success":true,"version":DISPLAY_VERSION,"bundleVersion":lyric_backend::updates::installed_version(),"settings":self.settings,"moduleManagement":self.module_updates.state,"moduleVersions":module_versions,"moduleErrors":dotisle_module_api::initialization_errors(),"moduleReady":dotisle_module_api::initialization_errors().as_object().is_some_and(|m|m.is_empty()),"softwareUpdate":self.updates.state,"updateChannel":self.updates.channel(),"updateSource":self.updates.source(),"settingsDark":match self.settings["SettingsTheme"].as_str().unwrap_or("System"){"Dark"=>true,"Light"=>false,_=>theme_accent::system_dark()},"dataDirectory":self.data.to_string_lossy(),"musicPreview":self.music_preview(),"activeSource":self.snapshot["activeSource"],"nativeStatus":self.snapshot["nativeStatus"],"title":t["title"],"artist":t["artist"],"songId":t["songId"],"player":t["sourceApp"],"position":self.snapshot["positionSeconds"],"duration":t["durationSeconds"],"timeline":self.snapshot["clockStatus"],"lyricSource":self.snapshot["lyricSource"],"isPlaying":self.snapshot["isPlaying"],"canSeek":self.snapshot["canSeek"],"seekStatus":self.snapshot["seekStatus"],"neteaseAttention":lyric_backend::netease_control::attention_diagnostics(),"mediaCommand":self.snapshot["mediaCommand"],"expanded":self.expanded,"islandEnabled":!self.user_hidden,"islandVisible":self.opacity>0.001&&!self.island_suppressed(),"processId":std::process::id(),"windowLevel":unsafe{window_level::snapshot(self.visual_hwnd,self.hwnd)},"rendererGeneration":self.renderer_generation,"renderFrames":self.render_frames,"renderer":"Vello Hybrid 0.2 / wgpu 29","lastError":self.error,"notificationState":self.notification_state,"notificationVisible":self.banner.visible()||self.top_popup.notice_visible(),"notificationGeometry":self.notification_geometry(),"osdVisible":self.osd_banner.visible()||self.bottom_osd.visible()||self.top_popup.osd_visible(),"bottomOsdVisible":self.bottom_osd.visible(),"systemState":self.osd.status(),"todos":self.todos.list(&self.todo_now),"todoError":self.todos.error,"today":self.todo_now.date,"now":self.todo_now.time,"pendingPage":self.pending_page,"pendingRequestId":self.pending_request,"pendingCenterAction":self.pending_center_action,"centerFrontend":if self.base.join("LyricIsland.Center.exe").is_file(){"go"}else{"missing"},"islandGeometry":{"mini":self.mini(),"capsule":self.layout.capsule,"card":self.layout.card,"satellite":!self.mini()&&self.separated_satellite(),"horizontalGestures":self.flag("SwipeActivities",true)},"compactTargetWidth":self.compact_size.width_target,"compactWidth":self.compact_size.width,"compactHeight":self.compact_size.height,"compactSecondary":self.compact_secondary,"timers":self.timers.list(),"timerError":self.timers.error,"screenTime":self.screen_time.snapshot(),"weather":self.shared_widget_data.value["island-weather"],"weatherCity":self.weather_city(),"focusStats":self.shared_widget_data.value["focusStats"],"capsuleAlertVisible":self.alerts.visible()||self.top_popup.alert_visible(),"systemMetrics":self.widget_metrics.value,"activeComponent":self.selected,"components":self.components,"notificationHistory":self.history.list(),"historyError":self.history.error,"quickHotkey":self.settings["QuickReminderHotkey"],"pendingAction":self.pending_action,"sessionLocked":self.session_locked,"focusResume":self.focus_resume.as_ref().map(|r|json!({"generation":r.generation,"ids":r.ids,"prompted":r.prompted})),"templates":self.templates.list(),"workflowTemplateError":self.templates.error,"appRules":self.rules.list(&self.todo_now.date),"appRuleError":self.rules.error,"foreground":{"path":self.foreground.path,"name":self.foreground.name,"unreadable":self.foreground.unreadable},"lockWatch":true});
+                let mut widget_data = json!({});
+                state["desktopWidgets"] = json!([]);
+                state["overviewWidgets"] = json!([]);
+                state["desktopWidgetError"] = Value::Null;
+                if let Some(widgets) = &self.widgets {
+                    state["desktopWidgets"] = widgets.desktop.list();
+                    state["overviewWidgets"] = widgets.overview.list();
+                    state["desktopWidgetError"] = json!(widgets.desktop.error);
+                    widget_data = widgets.data.value.as_object().cloned().map(Value::Object).unwrap_or_else(|| json!({}));
+                    if let Some(shared) = self.shared_widget_data.value.as_object() {
+                        widget_data.as_object_mut().unwrap().extend(shared.clone());
+                    }
+                }
+                state["widgetData"] = widget_data;
                 state["notificationContent"]=self.banner.notice.as_ref().map(|n|json!({"appId":n.app_id,"titleCharacters":n.title.chars().count(),"bodyCharacters":n.body.chars().count(),"iconBytes":n.icon.as_ref().map_or(0,Vec::len)})).unwrap_or(Value::Null);
                 if std::env::var("LYRICISLAND_TEST_PIPE").is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) {
                     state["testMessageAlert"]=json!(self.alerts.active.as_ref().filter(|a|a.key.starts_with("message:")).map(|a|json!({"title":a.title,"detail":a.detail,"trailing":a.trailing})));
@@ -5639,7 +5912,6 @@ impl App {
                         let c = self.layout.card;
                         Rect::new(c.x + r.x, c.y + r.y, r.w, r.h)
                     };
-                    let dock = self.dock_geometry();
                     let card = self.layout.card;
                     let centre = |r: Rect| (card.x + r.x + r.w / 2., card.y + r.y + r.h / 2.);
                     let (progress_x, progress_y) = centre(g.progress_hit);
@@ -5653,7 +5925,6 @@ impl App {
                     let (footer_x, footer_y) = centre(footer);
                     let close = if a1_panel { layout::a1_close(card.w) } else { layout::activity_close(card.w) };
                     let (close_x, close_y) = centre(close);
-                    let (dock_x, dock_y) = dock.map(|d| (d.music.x + d.music.w / 2., d.music.y + d.music.h / 2.)).unwrap_or((-1., -1.));
                     state["testInteraction"] = json!({
                         "hwnd": self.hwnd.0 as i64,
                         "visualHwnd": self.visual_hwnd.0 as i64,
@@ -5664,10 +5935,6 @@ impl App {
                         "volumeHit": abs(g.volume_hit),
                         "progressHit": abs(g.progress_hit),
                         "pause": g.buttons.iter().find(|(id, _)| *id == 4).map(|(_, r)| abs(*r)),
-                        "dock": dock.map(|d| json!({
-                            "rect": d.rect, "music": d.music, "focus": d.focus, "todo": d.todo,
-                            "resident": d.resident, "divider": d.divider, "control": d.control
-                        })),
                         "hover": self.hover,
                         "pressed": self.pressed,
                         "expanded": self.expanded,
@@ -5679,10 +5946,8 @@ impl App {
                             "musicVolume": self.hit(volume_x, volume_y),
                             "todoFooter": self.hit(footer_x, footer_y),
                             "activityClose": self.hit(close_x, close_y),
-                            "dockMusic": if dock_x >= 0. { self.hit(dock_x, dock_y) } else { -1 },
                         },
                         "selected": self.selected,
-                        "dockSelected": self.dock_selection().map(|action| format!("{action:?}")),
                         "held": self.held,
                         "cursorInside": self.cursor_inside,
                         "leaveGrace": self.leave_at.is_some(),
@@ -5697,7 +5962,7 @@ impl App {
                     });
                 }
                 state["islandWindowPresent"] = json!(self.opacity > 0.001);
-                state["idleClickThrough"] = json!(self.input_region == Some([0; 18]));
+                state["idleClickThrough"] = json!(self.input_region == Some([0; 10]));
                 state["verificationAlertVisible"] = json!(self.alerts.visible() && self.alerts.active.as_ref().is_some_and(|a|a.code.is_some()));
                 state["verificationCodeLength"] = json!(self.alerts.active.as_ref().and_then(|a|a.code.as_ref()).map(String::len));
                 state["residentIdle"] = json!(self.resident_idle());
@@ -5712,18 +5977,19 @@ impl App {
                 state["plugins"] = self.plugins.state.clone();
                 state["taskbarSuppressed"] = json!(self.taskbar_suppressed);
                 state["fullscreenSuppressed"] = json!(self.fullscreen_suppressed);
+                state["foregroundFullscreen"] = json!(self.foreground_fullscreen);
                 state["reminderPlugins"] = self.reminder_plugins.state();
                 let hydration = self.reminder_plugins.hydration(&self.settings["HydrationToday"], &self.todo_now.date);
                 state["hydrationToday"] = json!({"drankMl":hydration.drank_ml});
-                state["aiQuota"] = self.ai_quota.state(ai_quota::Settings::from_value(&self.settings["AiQuotaMonitor"]), &self.settings["AiQuotaSources"]);
-                state["aiQuota"]["activeAgents"] = json!(self.agent.view.tiles.iter().filter_map(|tile|tile.agent().map(agent_island::Agent::name)).collect::<Vec<_>>());
-                state["aiQuota"]["activeRelayTiles"] = json!(self.agent.view.tiles.iter().filter_map(|tile| {
+                state["aiQuota"] = ai_quota::Monitor::state(self.ai_quota.as_deref(), ai_quota::Settings::from_value(&self.settings["AiQuotaMonitor"]), &self.settings["AiQuotaSources"]);
+                state["aiQuota"]["activeAgents"] = json!(self.agent_view().tiles.iter().filter_map(|tile|tile.agent().map(agent_island::Agent::name)).collect::<Vec<_>>());
+                state["aiQuota"]["activeRelayTiles"] = json!(self.agent_view().tiles.iter().filter_map(|tile| {
                     match &tile.kind {
                         agent_island::TileKind::Source { id, balance: true, .. } => Some(json!({"id":id,"lines":tile.wallet})),
                         _ => None,
                     }
                 }).collect::<Vec<_>>());
-                state["aiQuota"]["replyPending"] = json!(self.agent.view.prompt.is_some());
+                state["aiQuota"]["replyPending"] = json!(self.agent_view().prompt.is_some());
                 state["reminderPluginVisible"] = json!(self.alerts.active.as_ref().and_then(|alert| alert.key.strip_prefix("reminder:")));
                 if std::env::var("LYRICISLAND_TEST_PIPE").is_ok_and(|p| p.starts_with("LyricIsland.Settings.test."))
                     && self.alerts.banner.open {
@@ -5772,6 +6038,7 @@ impl App {
                 state["rendererLoaded"] = json!(self.renderer.is_some());
                 state["pluginError"] = json!(self.plugins.error);
                 state["systemAccent"] = json!(theme_accent::system_accent());
+                state["artworkSeed"] = json!(self.renderer.as_ref().and_then(Renderer::artwork_seed));
                 state
             }
             "updateTestPrepare"
@@ -5842,6 +6109,10 @@ impl App {
                     Ok(png) => json!({"success":true,"png":base64::engine::general_purpose::STANDARD.encode(png)}),
                     Err(error) => json!({"success":false,"message":error.to_string()}),
                 }
+            },
+            "islandPreview" => match self.island_preview(&r["value"]) {
+                Ok(preview) => preview,
+                Err(message) => json!({"success":false,"message":message}),
             },
             "musicLayoutPreview" => match self.music_layout_preview(&r["value"]) {
                 Ok(preview) => preview,
@@ -5981,7 +6252,8 @@ impl App {
             }
             "mailOtp" => {
                 if self.demo || self.session_locked || self.practice.is_some() || self.island_suppressed()
-                    || !self.flag("VerificationCodeEnabled", true) || self.flag("PauseNotifications", false) {
+                    || !self.flag("MailExtensionEnabled", true) || !self.flag("VerificationCodeEnabled", true)
+                    || self.flag("PauseNotifications", false) {
                     return json!({"success":true,"shown":false});
                 }
                 let Some(code) = r["value"]["sealed"].as_str().and_then(mail_otp::decode_code) else {
@@ -6010,7 +6282,7 @@ impl App {
                 next.push(row);
                 let old=std::mem::replace(&mut self.settings["AiQuotaSources"],json!(next));
                 if let Err(message)=self.save(){self.settings["AiQuotaSources"]=old;return json!({"success":false,"message":message});}
-                self.ai_quota.source_changed(&id, true);
+                if let Some(monitor) = &mut self.ai_quota { monitor.source_changed(&id, true); }
                 json!({"success":true,"message":"额度来源已添加"})
             }
             "aiQuotaSourceTrigger" => {
@@ -6029,7 +6301,7 @@ impl App {
                     row.agent=agent;
                     let old=std::mem::replace(&mut self.settings["AiQuotaSources"],json!(next));
                     if let Err(message)=self.save(){self.settings["AiQuotaSources"]=old;return json!({"success":false,"message":message});}
-                    self.ai_quota.source_changed(id, true);
+                    if let Some(monitor) = &mut self.ai_quota { monitor.source_changed(id, true); }
                     self.cancel_quota_notice(id);
                 }
                 json!({"success":true,"message":"余额检测方式已保存"})
@@ -6042,12 +6314,14 @@ impl App {
                 let old=std::mem::replace(&mut self.settings["AiQuotaSources"],json!(next));
                 if let Err(message)=self.save(){self.settings["AiQuotaSources"]=old;return json!({"success":false,"message":message});}
                 let _=std::fs::remove_file(self.data.join("ai-quota").join(format!("{}.dpapi",row.id)));
-                self.ai_quota.source_changed(&row.id, false);
+                if let Some(monitor) = &mut self.ai_quota { monitor.source_changed(&row.id, false); }
                 self.cancel_quota_notice(&row.id);
                 json!({"success":true,"message":"额度来源已移除"})
             }
             "aiQuotaRefresh" => {
-                self.ai_quota.refresh_soon();
+                if ai_quota::Settings::from_value(&self.settings["AiQuotaMonitor"]).enabled {
+                    self.ai_quota.get_or_insert_with(Box::default).refresh_soon();
+                }
                 json!({"success":true})
             }
             "aiQuotaConfigure" => {
@@ -6068,21 +6342,26 @@ impl App {
                     self.settings["AiQuotaMonitor"] = old;
                     return json!({"success":false,"message":message});
                 }
-                if previous.enabled != next.enabled {
-                    self.ai_quota.reset();
-                    self.dirty |= self.alerts.cancel_prefix("quota:");
-                } else {
-                    self.ai_quota.local_changed(previous, next);
+                if previous.enabled && !next.enabled {
+                    self.ai_quota = None;
+                    self.cancel_extension_alerts("quota:");
+                    if let Err(error) = self.tick_agents(false, next, false, &[]) {
+                        self.error = Some(error.to_string());
+                    }
+                } else if let Some(monitor) = &mut self.ai_quota {
+                    monitor.local_changed(previous, next);
+                    if (previous.five_hour, previous.weekly) != (next.five_hour, next.weekly) {
+                        monitor.reset_quota_thresholds();
+                    }
                     for (id, was, on) in [("codex-local", previous.codex, next.codex), ("claude-local", previous.claude, next.claude),
                                           ("antigravity-local", previous.antigravity, next.antigravity)] {
                         if was && !on { self.cancel_quota_notice(id); }
                     }
                     if (previous.five_hour, previous.weekly) != (next.five_hour, next.weekly) {
-                        self.ai_quota.reset_quota_thresholds();
-                        self.dirty |= self.alerts.cancel_prefix("quota:");
+                        self.cancel_extension_alerts("quota:");
                     }
                     if previous.relay_unit != next.relay_unit {
-                        self.dirty |= self.alerts.cancel_prefix("quota:balance:");
+                        self.cancel_extension_alerts("quota:balance:");
                     }
                 }
                 json!({"success":true,"message":"额度提醒设置已保存"})
@@ -6091,25 +6370,33 @@ impl App {
                 Ok(p) => json!({"success":true,"hydrationToday":{"drankMl":p.drank_ml},"message":format!("已记录 {} mL",p.serving_ml)}),
                 Err(message) => json!({"success":false,"message":message}),
             },
+            "extensionSetEnabled" => {
+                let Some(enabled) = r["value"]["enabled"].as_bool() else {
+                    return json!({"success":false,"message":"启用状态无效"});
+                };
+                match r["value"]["id"].as_str().unwrap_or_default() {
+                    "quota" => {
+                        let mut settings = ai_quota::Settings::from_value(&self.settings["AiQuotaMonitor"]);
+                        settings.enabled = enabled;
+                        self.request(json!({"version":1,"command":"aiQuotaConfigure","value":settings}))
+                    }
+                    "mail" => self.request(json!({"version":1,"command":"update","value":{"key":"MailExtensionEnabled","value":enabled}})),
+                    "widgets" => self.request(json!({"version":1,"command":"update","value":{"key":"WidgetSystemEnabled","value":enabled}})),
+                    id => {
+                        let Some(kind) = reminder_plugins::Kind::ALL.into_iter().find(|kind| kind.id() == id) else {
+                            return json!({"success":false,"message":"扩展不存在"});
+                        };
+                        let next = self.reminder_plugins.proposed_enable(kind, enabled);
+                        self.save_reminder_plugin(kind, next)
+                    }
+                }
+            }
             "reminderPluginConfigure" => {
                 let (kind, next) = match self.reminder_plugins.proposed(&r["value"]) {
                     Ok(v) => v,
                     Err(message) => return json!({"success":false,"message":message}),
                 };
-                let old = std::mem::replace(&mut self.settings["ReminderPlugins"], next.clone());
-                if let Err(message) = self.save() {
-                    self.settings["ReminderPlugins"] = old;
-                    return json!({"success":false,"message":message});
-                }
-                if self.reminder_plugins.apply(kind, &next) {
-                    self.alerts.remove_pending(kind.alert_key());
-                    if self.alerts.active.as_ref().is_some_and(|a| a.key == kind.alert_key()) {
-                        let (r,rad) = self.shape();
-                        self.alerts.dismiss(r,rad,self.start.elapsed().as_secs_f64(),self.flag("Animation",true));
-                        self.dirty = true;
-                    }
-                }
-                json!({"success":true,"reminderPlugins":next,"message":"已保存"})
+                self.save_reminder_plugin(kind, next)
             }
             "pluginInstall" | "pluginEnable" | "pluginRemove" => {
                 let result=match r["command"].as_str().unwrap_or(""){
@@ -6118,47 +6405,15 @@ impl App {
                     _=>self.plugins.change(r["value"]["id"].as_str().unwrap_or(""),None),
                 };self.refresh_components();self.dirty=true;match result{Ok(())=>json!({"success":true,"plugins":self.plugins.state}),Err(e)=>json!({"success":false,"message":e})}
             }
-            "widgetLaunch" => {
-                let id = r["value"]["id"].as_str().unwrap_or("");
-                let placements = if id.starts_with("overview-") {
-                    &self.overview_widgets.items
-                } else {
-                    &self.desktop_widgets.items
+            "widgetLaunch" | "widgetAdd" | "widgetUpdate" | "widgetRemove" | "overviewWidgetSet" | "overviewWidgetRemove" => {
+                let Some(widgets) = &mut self.widgets else {
+                    return json!({"success":false,"message":"小组件系统已关闭"});
                 };
-                widget_data::launch(placements, id)
-            }
-            "widgetAdd" => match self.desktop_widgets.add(&r["value"]) {
-                Ok(id) => {
+                let reply = widgets.request(command, &r["value"]);
+                if command == "widgetAdd" && reply["success"] == true {
                     self.ensure_widget_host();
-                    json!({"success":true,"id":id,"desktopWidgets":self.desktop_widgets.list()})
                 }
-                Err(e) => json!({"success":false,"message":e}),
-            },
-            "widgetUpdate" => match self.desktop_widgets.update(&r["value"]) {
-                Ok(()) => json!({"success":true,"desktopWidgets":self.desktop_widgets.list()}),
-                Err(e) => json!({"success":false,"message":e}),
-            },
-            "overviewWidgetSet" => match self.overview_widgets.set(&r["value"]) {
-                Ok(()) => json!({"success":true,"overviewWidgets":self.overview_widgets.list()}),
-                Err(e) => json!({"success":false,"message":e}),
-            },
-            "overviewWidgetRemove" => {
-                match serde_json::from_value::<dotisle_domain::desktop_widgets::Kind>(r["value"]["kind"].clone()) {
-                    Ok(kind) => match self.overview_widgets.remove(kind) {
-                        Ok(()) => json!({"success":true,"overviewWidgets":self.overview_widgets.list()}),
-                        Err(e) => json!({"success":false,"message":e}),
-                    },
-                    Err(_) => json!({"success":false,"message":"组件类型无效"}),
-                }
-            }
-            "widgetRemove" => {
-                match self
-                    .desktop_widgets
-                    .remove(r["value"]["id"].as_str().unwrap_or(""))
-                {
-                    Ok(()) => json!({"success":true,"desktopWidgets":self.desktop_widgets.list()}),
-                    Err(e) => json!({"success":false,"message":e}),
-                }
+                reply
             }
             "timerCreate" => {
                 let mut value = r["value"].clone();
@@ -6189,6 +6444,15 @@ impl App {
                     Err(e) => json!({"success":false,"message":e}),
                 }
             }
+            "timerWorkflowEdit" => match self.timers.edit_workflow(&r["value"]) {
+                Ok(()) => {
+                    self.refresh_components();
+                    self.compact_key.clear();
+                    self.dirty = true;
+                    json!({"success":true,"timers":self.timers.list()})
+                }
+                Err(message) => json!({"success":false,"message":message}),
+            },
             "timerAction" => {
                 let id = r["value"]["id"].as_str().unwrap_or("");
                 let action = r["value"]["action"].as_str().unwrap_or("");
@@ -6383,6 +6647,20 @@ impl App {
                     Err(e) => json!({"success":false,"message":e}),
                 }
             }
+            "notificationSourceIcon" => {
+                let value = &r["value"];
+                let id = value["id"].as_str().unwrap_or_default();
+                let Some(event) = self.history.items.iter().find(|e| e.id == id && e.kind == "notice") else {
+                    return json!({"success":true,"pending":false});
+                };
+                let size = app_icon::pixels(value["pixels"].as_f64().unwrap_or(64.));
+                let source = event.source_id.as_deref().unwrap_or(&event.app_id);
+                match self.notification_icons.get(source, size) {
+                    app_icon::Lookup::Ready(icon) => json!({"success":true,"png":icon.png.as_ref()}),
+                    app_icon::Lookup::Pending => json!({"success":true,"pending":true}),
+                    app_icon::Lookup::Missing(_) => json!({"success":true,"pending":false}),
+                }
+            }
             "historyClear" => {
                 let kind = r["value"]["kind"].as_str().filter(|k| !k.is_empty());
                 if let Some(kind) = kind {
@@ -6442,7 +6720,23 @@ impl App {
             {
                 if let (Some(renderer), Some(path)) = (&self.renderer, r["value"].as_str()) {
                     match renderer.snapshot(Path::new(path)) {
-                        Ok(()) => json!({"success":true}),
+                        Ok(()) => {
+                            let mut visual = RECT::default();
+                            let mut input = RECT::default();
+                            let _ = GetWindowRect(self.visual_hwnd, &mut visual);
+                            let _ = GetWindowRect(self.hwnd, &mut input);
+                            let scene = self.scene();
+                            let geometry = self.music_geometry();
+                            json!({"success":true,"shape":self.shape().0,"card":self.layout.card,
+                                "capsule":self.layout.capsule,"cardTarget":self.card_width(),
+                                "compactTarget":self.compact_size.width_target,"visualPx":[visual.left,visual.top,visual.right,visual.bottom],
+                                "inputPx":[input.left,input.top,input.right,input.bottom],"inputRegionPx":self.input_region,
+                                "dpi":renderer.dpi,"frame":self.render_frames,"expanded":self.expanded,
+                                "line":scene.lyric,"translation":if self.expanded { scene.secondary } else { scene.compact_secondary },
+                                "translationPresence":if self.expanded { scene.card_translation.presence }
+                                    else if scene.mini { 0. } else { scene.compact_translation.presence },
+                                "progressHit":geometry.progress_hit,"buttons":geometry.buttons})
+                        }
                         Err(e) => json!({"success":false,"message":e.to_string()}),
                     }
                 } else {
@@ -6489,7 +6783,9 @@ impl App {
                 self.request(json!({"version":1,"command":"update","value":{"key":"PauseNotifications","value":paused}}))
             }
             "prepareUpdateExit" => {
-                if let Err(e) = self.save().and_then(|_| self.timers.persist()) {
+                if let Err(e) = self.save().and_then(|_| {
+                    self.timers.persist_for_update(&self.data.join("Logs"))
+                }) {
                     return json!({"success":false,"message":e});
                 }
 
@@ -6528,9 +6824,12 @@ impl App {
             "settings" => {
                 let action=r["value"]["action"].as_str().unwrap_or("");
                 let id=r["value"]["id"].as_str().unwrap_or("");
+                if self.widgets.is_none() && (action == "widgetConfigure" || r["value"]["page"] == "widgets") {
+                    return json!({"success":false,"message":"小组件系统已关闭"});
+                }
                 let page=match action{
                     "todoEdit" if id.is_empty()||self.todos.items.iter().any(|t|t.id==id)=>"todos",
-                    "widgetConfigure" if self.desktop_widgets.items.iter().any(|p|p.id==id)=>"widgets",
+                    "widgetConfigure" if self.widgets.as_ref().is_some_and(|widgets| widgets.desktop.items.iter().any(|p|p.id==id))=>"widgets",
                     ""=>r["value"]["page"].as_str().unwrap_or(""),
                     _=>return json!({"success":false,"message":"目标已移除或请求无效"}),
                 };
@@ -6666,6 +6965,16 @@ impl App {
                     self.settings = old;
                     return json!({"success":false,"message":e});
                 }
+                if key == "MailExtensionEnabled" {
+                    if !self.flag("MailExtensionEnabled", true) {
+                        self.cancel_extension_alerts("otp:imap:");
+                    }
+                    return json!({"success":true});
+                }
+                if key == "WidgetSystemEnabled" {
+                    self.sync_widget_runtime();
+                    return json!({"success":true});
+                }
                 if r["value"]["key"] == "MusicCustomLayout"
                     || r["value"]["key"] == "MusicExpandedLayout"
                 {
@@ -6675,7 +6984,7 @@ impl App {
                     .unwrap_or_default();
                     self.custom_from = None;
                     let final_height = self.card_height();
-                    // 仅自定义布局变更使用 custom_from 插值；预设三套布局由 start_music_shift() 驱动 music_mix，避免 custom_geometry 阻断 A1 黑曜石布局。
+                    // Preset cards retain their own complete geometry and use a short entrance transform.
                     if r["value"]["key"] == "MusicCustomLayout"
                         && self.flag("Animation", true)
                         && self.expanded
@@ -6683,7 +6992,6 @@ impl App {
                         self.custom_from = Some(previous_geometry);
                         self.custom_start = Instant::now();
                     }
-                    let _ = unsafe { self.position() };
                     self.layout.host.h = self.layout.host.h.max(final_height + 72.);
                     self.dirty = true;
                 }
@@ -6728,6 +7036,7 @@ impl App {
                     self.poll();
                     self.dirty = true;
                 }
+                if key == "IslandModuleOrder" { self.refresh_components(); self.dirty = true; }
                 if matches!(key, "HideIslandWhenFullscreen" | "Display" | "TaskbarModeEnabled") {
                     if let Err(error) = unsafe { self.poll_island_visibility(true) } {
                         self.error = Some(error.to_string());
@@ -6809,7 +7118,7 @@ impl App {
                 }
                 if let Some((now, from_rect, from_rad, from_strip, from_mini)) = size_mode_origin {
                     self.poll();
-                    let default_h = if self.mini() { 14. } else { 40. };
+                    let default_h = compact::collapsed_height(self.mini());
                     let (tw, th) = unsafe { self.measure_compact_layout() }
                         .unwrap_or((self.compact_base(), default_h));
                     self.compact_size = compact::Resize::new(tw, th);
@@ -6850,6 +7159,7 @@ impl App {
                         .dismiss(r, rad, now, false, self.base_needed());
                 }
                 if r["value"]["key"] == "MusicExpandedLayout" {
+                    self.music_console_lyrics = false;
                     self.start_music_shift();
                 }
                 if matches!(
@@ -6869,8 +7179,7 @@ impl App {
                     self.seeking = false;
                     self.hover = 0;
                     self.pressed = 0;
-                    self.compact_secondary = self.compact_secondary_for();
-                    self.previous_compact_secondary.clear();
+                    self.refresh_lyric_translation();
                     self.input_region = None;
                 }
                 if [
@@ -6954,6 +7263,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
+    if msg == WM_DPICHANGED || msg == WM_DISPLAYCHANGE || (msg == WM_SETTINGCHANGE && wparam.0 == SPI_SETWORKAREA.0 as usize) {
+        // SetWindowPos can deliver WM_DPICHANGED synchronously. Reflow after
+        // the original App borrow is released and both HWNDs have moved.
+        lyric_backend::displays::invalidate();
+        let _ = PostMessageW(Some(hwnd), WM_REPOSITION_DISPLAY, WPARAM(0), LPARAM(0));
+        return LRESULT(0);
+    }
     if msg == taskbar_created_msg() {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<App>;
         if !ptr.is_null() {
@@ -7026,15 +7342,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return LRESULT(0);
                     }
                 }
-                WM_KILLFOCUS if a.agent.view.editing => { a.end_agent_edit(false,false); }
-                WM_CHAR if a.agent.view.editing => {
+                WM_KILLFOCUS if a.agent_view().editing => { a.end_agent_edit(false,false); }
+                WM_CHAR if a.agent_view().editing => {
                     match wparam.0 as u16 {
                         8 => {
-                            if a.agent.view.draft.pop().is_some_and(|c|(0xdc00..=0xdfff).contains(&c)) && a.agent.view.draft.last().is_some_and(|c|(0xd800..=0xdbff).contains(c)) {a.agent.view.draft.pop();}
+                            if a.agent_view_mut().draft.pop().is_some_and(|c|(0xdc00..=0xdfff).contains(&c)) && a.agent_view().draft.last().is_some_and(|c|(0xd800..=0xdbff).contains(c)) {a.agent_view_mut().draft.pop();}
                         }
                         13 => a.end_agent_edit(true,true),
                         27 => a.end_agent_edit(false,true),
-                        c if c >= 32 && c != 127 && a.agent.view.draft.len() < 240 => a.agent.view.draft.push(c),
+                        c if c >= 32 && c != 127 && a.agent_view().draft.len() < 240 => a.agent_view_mut().draft.push(c),
                         _ => {}
                     }
                     a.dirty=true;
@@ -7054,12 +7370,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let _=ScreenToClient(hwnd,&mut point);
                     let scale=GetDpiForWindow(hwnd).max(96) as f64/96.;
                     let (px, py) = (point.x as f64 / scale, point.y as f64 / scale);
+                    if a.expanded && a.music_queue.is_some() {
+                        // Only a real list scrolls; the empty state has nothing to move.
+                        if let Some(queue) = a.music_queue.as_mut() {
+                            let max = island_work::music_queue_max_scroll(queue.items.len());
+                            if max > 0. {
+                                let delta = ((wparam.0 >> 16) as u16 as i16) as f64;
+                                queue.scroll_target = (queue.scroll_target - (delta / 120.) * island_work::QUEUE_ROW_STEP).clamp(0., max);
+                                a.dirty = true;
+                                return LRESULT(0);
+                            }
+                        }
+                    }
                     if a.expanded && a.selected == "todos" {
                         let count = a.panel.as_ref().map(|p| p.tasks.len()).unwrap_or(0);
-                        let max = layout::todo_max_scroll(a.layout.card.h, count);
+                        let a1 = a.a1_panel_shell();
+                        let max = if a1 { layout::a1_todo_max_scroll(a.layout.card.h, count) } else { layout::todo_max_scroll(a.layout.card.h, count) };
                         if max > 0. {
                             let delta = ((wparam.0 >> 16) as u16 as i16) as f64;
-                            a.todo_scroll_target = (a.todo_scroll_target - (delta / 120.) * 46.).clamp(0., max);
+                            let step = if a1 { layout::A1_TODO_ROW_STEP } else { 46. };
+                            a.todo_scroll_target = (a.todo_scroll_target - (delta / 120.) * step).clamp(0., max);
                             a.dirty = true;
                             return LRESULT(0);
                         }
@@ -7098,7 +7428,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     a.pressed = a.hit(x, y);
                     a.press_origin = (a.pressed >= 0).then_some((x, y));
                     a.press_module = a.selected.clone();
-                    a.agent_pressed_token=a.agent.view.prompt.as_ref().map(|p|p.token);
+                    a.press_binding = Default::default();
+                    if a.selected == "todos" && a.pressed >= 0 {
+                        let surface = if a.a1_panel_shell() { a.todo_work.surface.clone() } else { island_work::TodoSurface::List };
+                        let task_id = if (1000..1200).contains(&a.pressed) {
+                            let index = (a.pressed % 100) as usize;
+                            a.panel.as_ref().and_then(|p| p.tasks.get(index)).map(|task| task.id.clone())
+                        } else { None };
+                        a.press_binding.todo(surface, a.pressed, task_id, 0.);
+                    }
+                    a.agent_pressed_token=a.agent_view().prompt.as_ref().map(|p|p.token);
                     // 用户主动交互时若正处于边缘临时浮现状态，转为常态显示
                     if a.edge_revealed && a.pressed >= 0 {
                         a.user_hidden = false;
@@ -7228,7 +7567,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let seeking = std::mem::take(&mut a.seeking);
                     let volume_dragging = a.finish_volume_drag();
                     let pressed = std::mem::replace(&mut a.pressed, 0);
-                    let same_agent_prompt=a.agent_pressed_token.take()==a.agent.view.prompt.as_ref().map(|p|p.token);
+                    let same_agent_prompt=a.agent_pressed_token.take()==a.agent_view().prompt.as_ref().map(|p|p.token);
                     let seek_track = std::mem::take(&mut a.seek_track);
                     let _ = ReleaseCapture();
                     if let Some((_, bounds)) = dragged {
@@ -7308,8 +7647,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     return LRESULT(0);
                 }
-                WM_DPICHANGED | WM_DISPLAYCHANGE => {
-                    if let Err(e) = a.position() {
+                WM_REPOSITION_DISPLAY => {
+                    if a.dragging.is_some() {
+                        return LRESULT(0);
+                    }
+                    if let Err(e) = a.position().and_then(|()| a.poll_island_visibility(true)) {
                         a.error = Some(e.to_string());
                     }
                     return LRESULT(0);
@@ -7433,7 +7775,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return LRESULT(0);
                 }
                 WM_CLOSE => {
-                    a.widget_data.flush();
+                    a.shared_widget_data.flush();
 
                     App::terminate_child(&mut a.center_process);
                     a.bottom_osd.clear();
@@ -7738,8 +8080,8 @@ unsafe fn wellness_preview(a: &mut App, directory: &Path) -> std::result::Result
         (Alert::relay_balance("relay-preview-cny", "Sub2API 中转站", ai_quota::RelayBalance {amount:0.68,currency:ai_quota::RelayUnit::Cny,key:false}), "relay-balance-cny"),
     ];
     let osd_previews = [
-        (crate::notifications::Notice { app_id: "LyricIsland.System.Caps".into(), app_name: String::new(), title: "大写锁定".into(), body: "已开启".into(), icon: None }, "osd-caps"),
-        (crate::notifications::Notice { app_id: "LyricIsland.System.Mic".into(), app_name: String::new(), title: "麦克风".into(), body: "已静音".into(), icon: None }, "osd-mic-muted"),
+        (crate::notifications::Notice { app_id: "LyricIsland.System.Caps".into(), app_name: String::new(), title: "大写锁定".into(), body: "已开启".into(), icon: None, source_id: None }, "osd-caps"),
+        (crate::notifications::Notice { app_id: "LyricIsland.System.Mic".into(), app_name: String::new(), title: "麦克风".into(), body: "已静音".into(), icon: None, source_id: None }, "osd-mic-muted"),
     ];
     // The handoff is a 2x reference; render both the standard 96 DPI and the
     // 192 DPI evidence so layout and optical details can be compared directly.
@@ -7806,6 +8148,7 @@ unsafe fn top_popup_preview(a: &mut App, directory: &Path) -> std::result::Resul
         (Alert::quota("preview", "Command Code", [Some(12.), None], [20, 10]), "quota-low", 124.),
         (Alert::relay_balance("relay-preview", "New API", ai_quota::RelayBalance {amount:0.72,currency:ai_quota::RelayUnit::Usd,key:true}), "relay-balance", 124.),
         (Alert::verification("preview-mail", "阿里云 · 邮箱验证码", "849206".into()), "otp-input", 80.),
+        (Alert::message("Feishu", "飞书", None), "private-message", 70.),
         (Alert::device("preview-buds", "Headphones", "AirPods Pro", true, Some(92), false), "device-connected", 64.),
     ];
     let work_w = 696.;
@@ -7842,6 +8185,14 @@ unsafe fn top_popup_preview(a: &mut App, directory: &Path) -> std::result::Resul
         false,
     )?;
     renderer.snapshot(&directory.join("top-popup-hydration-high-contrast@192.png"))?;
+    let narrow = top_popup::plan_card(336., crate::verification_code::WIDTH, crate::verification_code::HEIGHT);
+    let otp = Alert::verification("preview-narrow", "登录验证 · 需要保留前导零的验证码", "004278".into());
+    for (material, name) in [(renderer::Material::Acrylic, "acrylic"), (renderer::Material::LightField, "lightfield")] {
+        renderer.set_material_theme(&renderer::MaterialTheme::new(material, false))?;
+        renderer.resize((narrow.host_w * 2.) as u32, (narrow.host_h * 2.) as u32, 192.);
+        renderer.render_top_popup(None, Some(&otp), None, narrow.card, narrow.radius, 1., crate::surface::Surface::expanded(material, false), false)?;
+        renderer.snapshot(&directory.join(format!("top-popup-otp-narrow-{name}@192.png")))?;
+    }
     a.renderer = Some(renderer);
     Ok(())
 }
@@ -7851,9 +8202,10 @@ unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<()
     std::fs::create_dir_all(directory)?;
     a.renderer=None;
     a.opacity=1.;
+    a.agent = Some(Box::default());
     a.selected=agent_island::ID.into();
     a.panel=Some(activities::Panel{kind:agent_island::KIND,..Default::default()});
-    a.agent.view.tiles=vec![
+    a.agent_view_mut().tiles=vec![
         Tile{kind:TileKind::Agent(Agent::Codex),hour:Some(18.),week:Some(59.),wallet:vec![],token_quota:None,antigravity:None},
         Tile{kind:TileKind::Agent(Agent::Claude),hour:Some(77.),week:None,wallet:vec![],token_quota:None,antigravity:None},
         Tile{kind:TileKind::Agent(Agent::ZCode),hour:None,week:None,wallet:vec![],token_quota:Some(ai_quota::TokenQuota { remaining: 1_200_000, total: 2_000_000 }),antigravity:None},
@@ -7861,8 +8213,8 @@ unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<()
         Tile{kind:TileKind::Agent(Agent::Harness),hour:None,week:None,wallet:vec!["¥32.80".into(),"$4.20".into()],token_quota:None,antigravity:None},
     ];
     a.layout=Layout::new(400.);
-    a.layout.reserve_compact(a.agent.view.compact_width());
-    a.layout.set_compact(a.agent.view.compact_width(),40.);
+    a.layout.reserve_compact(a.agent_view().compact_width());
+    a.layout.set_compact(a.agent_view().compact_width(),40.);
     a.layout.host.h=400.;
     let dpi=144.; let scale=dpi/96.;
     let mut renderer=Renderer::new(a.visual_hwnd,(a.layout.host.w*scale) as u32,(a.layout.host.h*scale) as u32,dpi as f32,&a.base.join("Assets/Fonts/NotoSansSC.ttf"))?;
@@ -7873,14 +8225,14 @@ unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<()
         ("zcode-window-quota", false, Some(0.)),
         ("agent-reply", false, None),
     ] {
-        if let Some(tile) = a.agent.view.tiles.iter_mut().find(|tile| tile.agent() == Some(Agent::ZCode)) {
+        if let Some(tile) = a.agent_view_mut().tiles.iter_mut().find(|tile| tile.agent() == Some(Agent::ZCode)) {
             tile.hour = zcode_hour;
         }
         if name=="agent-reply" {
-            a.agent.view.set_prompt(Some(Prompt{token:0,questions:vec![Question{id:"qa".into(),text:"你希望先检查额度数据，还是先验证灵动岛布局？".into(),labels:vec!["先检查额度数据".into(),"先验证灵动岛布局".into()],custom:true,multi:false}]}));
-            a.agent.view.choose(1);
+            a.agent_view_mut().set_prompt(Some(Prompt{token:0,questions:vec![Question{id:"qa".into(),text:"你希望先检查额度数据，还是先验证灵动岛布局？".into(),labels:vec!["先检查额度数据".into(),"先验证灵动岛布局".into()],custom:true,multi:false}]}));
+            a.agent_view_mut().choose(1);
         }
-        a.layout.card.h=a.agent.view.height();
+        a.layout.card.h=a.card_height();
         let mut scene=a.scene();
         scene.frame = if compact { Frame::hidden(a.options()) } else { Frame::expanded() };
         scene.layout_scale=scale;
@@ -7889,25 +8241,25 @@ unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<()
         renderer.render(&scene,false)?;
         renderer.snapshot(&directory.join(format!("{name}.png")))?;
     }
-    a.agent.view.set_prompt(None);
-    a.agent.view.tiles[1] = Tile { kind:TileKind::Agent(Agent::Antigravity), hour:Some(83.), week:Some(61.),
+    a.agent_view_mut().set_prompt(None);
+    a.agent_view_mut().tiles[1] = Tile { kind:TileKind::Agent(Agent::Antigravity), hour:Some(83.), week:Some(61.),
         wallet:vec![], token_quota:None, antigravity:Some(ai_quota::antigravity::Windows { gemini:[Some(83.),Some(61.)], shared:[Some(17.),Some(0.)] }) };
     for (name, compact) in [("antigravity-compact", true), ("antigravity-quota", false)] {
-        a.layout.card.h=a.agent.view.height();
+        a.layout.card.h=a.card_height();
         let mut scene=a.scene();
         scene.frame=if compact { Frame::hidden(a.options()) } else { Frame::expanded() };
         scene.layout_scale=scale; scene.opacity=1.; scene.animate=false;
         renderer.render(&scene,false)?;
         renderer.snapshot(&directory.join(format!("{name}.png")))?;
     }
-    a.agent.view.tiles = vec![Tile {
+    a.agent_view_mut().tiles = vec![Tile {
         kind: TileKind::Source { id:"preview".into(), name:"工作中转站".into(), trigger:Some(Agent::Cursor), balance:true },
         hour:None, week:None, wallet:vec!["账户余额 US$4.20".into()], token_quota:None, antigravity:None,
     }, Tile { kind:TileKind::Agent(Agent::Cursor), hour:None, week:Some(61.), wallet:vec![], token_quota:None, antigravity:None }];
     a.components = vec!["music".into(), agent_island::ID.into()];
     a.layout.set_compact(258.,40.);
     for (name, count) in [("quota-satellite-multi", 2), ("quota-satellite-single", 1)] {
-        a.agent.view.tiles.truncate(count);
+        a.agent_view_mut().tiles.truncate(count);
         a.selected="music".into();
         a.panel=None;
         let mut scene=a.scene();
@@ -8136,6 +8488,140 @@ unsafe fn icon_preview(
     Ok(())
 }
 mod consent;
+/// Explicit, offline visual fixtures for the island work surfaces. These frames
+/// use the production painter but do not claim live media/store integration.
+fn island_work_preview(app: &mut App, directory: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    unsafe { island_work_preview_inner(app, directory) }
+}
+unsafe fn island_work_preview_inner(app: &mut App, directory: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(directory)?;
+    app.opacity = 1.;
+    app.expanded = true;
+    app.frame = Frame::expanded();
+    app.transition = None;
+    app.music_mix = 0.;
+    app.settings["IslandMaterial"] = json!("Acrylic");
+    app.settings["MusicExpandedLayout"] = json!("SideBySide");
+    app.settings["DynamicColorHighContrast"] = json!(false);
+    app.settings["Animation"] = json!(false);
+    app.settings["IslandSizeMode"] = json!("Classic");
+    app.layout.card.w = lyric_core::island_layout::CARD_WIDTH;
+    app.layout.card.h = app.card_height();
+    app.layout.card.x = (app.layout.host.w - app.layout.card.w) / 2.;
+    app.layout.host.h = app.layout.host.h.max(384.);
+    app.snapshot = json!({"track":{"id":"preview","title":"夜曲","artist":"周杰伦","durationSeconds":226.,"sourceApp":"Netease","sourceId":"preview"},"sourceId":"preview","isPlaying":true,"canSeek":true});
+    app.lyric = "为你弹奏萧邦的夜曲".into();
+    app.compact_secondary = "纪念我死去的爱情".into();
+    app.selected = "music".into();
+    app.components = vec!["music".into(), "todos".into()];
+    let base = app.base.clone();
+    app.renderer = None;
+    let mut renderer = Renderer::new(app.visual_hwnd, app.layout.host.w as u32, app.layout.host.h as u32, 96., &base.join("Assets/Fonts/NotoSansSC.ttf"))?;
+    renderer.set_cover(Some(&std::fs::read(base.join("Assets/DemoCover.png"))?))?;
+    for name in ["music-reverted.png"] {
+        let mut scene = app.scene();
+        scene.title = "夜曲";
+        scene.artist = "周杰伦";
+        scene.lyric = "为你弹奏萧邦的夜曲";
+        scene.secondary = "纪念我死去的爱情";
+        scene.playing = true;
+        scene.play_shape = 1.;
+        scene.animate = false;
+        scene.highlight = 0.42;
+        scene.has_track = true;
+        scene.progress = 102. / 226.;
+        scene.elapsed = 102.;
+        scene.duration = 226.;
+        scene.audio_device = Some("AirPods Pro");
+        scene.source_badge = true;
+        scene.volume_level = Some(78);
+        scene.lyric_age_ms = 1000.;
+        scene.cover_age_ms = 1000.;
+        // The card must still use the common expanded shell, with no queue
+        // entry painted on it. Assert the geometry rather than trusting the fixture.
+        if (app.layout.card.w - lyric_core::island_layout::CARD_WIDTH).abs() > 0.001
+            || (app.layout.card.h - lyric_core::island_layout::CARD_HEIGHT).abs() > 0.001
+        {
+            return Err("reverted music card is not the shared expanded size".into());
+        }
+        renderer.render(&scene, false)?;
+        renderer.snapshot(&directory.join(name))?;
+    }
+    app.settings["MusicExpandedLayout"] = json!("Console");
+    app.music_mix = layout::MusicLayout::Console.position();
+    app.layout.card.h = app.music_geometry().height;
+    for (lyrics, name) in [(false, "music-console.png"), (true, "music-console-lyrics.png")] {
+        app.music_console_lyrics = lyrics;
+        let mut scene = app.scene();
+        scene.title = "夜曲";
+        scene.artist = "周杰伦 — 十一月的萧邦";
+        scene.lyric = "为你弹奏萧邦的夜曲";
+        scene.secondary = "纪念我死去的爱情";
+        scene.previous_context = "一群嗜血的蚂蚁被腐肉所吸引";
+        scene.audio_device = Some("AirPods Pro");
+        scene.volume_level = Some(68);
+        scene.has_track = true;
+        scene.playing = true;
+        scene.play_shape = 1.;
+        scene.progress = 102. / 226.;
+        scene.elapsed = 102.;
+        scene.duration = 226.;
+        scene.lyric_age_ms = 1000.;
+        scene.cover_age_ms = 1000.;
+        renderer.render(&scene, false)?;
+        renderer.snapshot(&directory.join(name))?;
+    }
+    app.settings["MusicExpandedLayout"] = json!("SideBySide");
+    app.music_mix = 0.;
+    app.music_console_lyrics = false;
+    app.music_queue_open();
+    // No provider fills `items`, so this is the honest empty state. The fixture does
+    // not manufacture rows: a real list is only ever painted from a provider's data.
+    if app.music_queue.is_none() { return Err("offline queue fixture failed its explicit geometry gate".into()); }
+    app.layout.card.w = app.card_width();
+    app.layout.card.h = app.card_height();
+    app.layout.card.x = (app.layout.host.w - app.layout.card.w) / 2.;
+    let mut scene = app.scene();
+    scene.title = "夜曲";
+    scene.artist = "周杰伦";
+    scene.lyric_age_ms = 1000.;
+    renderer.render(&scene, false)?;
+    renderer.snapshot(&directory.join("music-queue-layer-v2.png"))?;
+    app.music_queue_back();
+    let now = todos::Now { date: "2026-12-03".into(), time: "23:00".into() };
+    let future = todos::add_minutes(&now.date, &now.time, 60);
+    let before = todos::Todo { id: "preview-todo".into(), title: "整理本周设计复盘纪要".into(), content: "归档评审结论".into(), date: future[..10].into(), time: future[11..].into(), daily: false, color: "#F3D79B".into(), completed: false, completed_date: None, last_reminded_date: Some(now.date.clone()), snooze_until: None };
+    let mut expected = before.clone();
+    expected.completed = true;
+    expected.completed_date = Some(now.date.clone());
+    let other = todos::Todo { id: "preview-other".into(), title: "准备明日评审材料".into(), content: String::new(), date: future[..10].into(), time: future[11..].into(), daily: false, color: "#55BAFF".into(), completed: false, completed_date: None, last_reminded_date: None, snooze_until: None };
+    app.todos.items = vec![expected.clone(), other];
+    app.todo_now = now;
+    app.todo_work.mutation = Some(island_work::TodoMutation { id: before.id.clone(), before: before.clone(), expected, original_index: 0, action: island_work::TodoAction::Complete, undo: Some(Instant::now() + island_work::UNDO_LIFETIME), error: None });
+    app.todo_work.feedback = Some((format!("已勾掉「{}」", before.title), Instant::now() + island_work::UNDO_LIFETIME));
+    app.refresh_components();
+    // The fixture must paint the todo surface, not fall back to the music card.
+    app.selected = "todos".into();
+    app.panel = app.component_panel("todos");
+    if app.panel.as_ref().map(|p| p.kind) != Some(2) || app.selected != "todos" {
+        return Err("offline todo fixture did not select the todo panel".into());
+    }
+    app.layout.card.w = app.card_width();
+    app.layout.card.h = app.card_height();
+    if (app.layout.card.w - lyric_core::island_layout::CARD_WIDTH).abs() > 0.001 || (app.layout.card.h - lyric_core::island_layout::CARD_HEIGHT).abs() > 0.001 {
+        return Err("offline todo fixture did not get the A1 tool-card size".into());
+    }
+    app.layout.card.x = (app.layout.host.w - app.layout.card.w) / 2.;
+    let scene = app.scene();
+    if scene.panel.as_ref().map(|p| p.kind) != Some(2) {
+        return Err("offline todo fixture scene lost its panel".into());
+    }
+    renderer.render(&scene, false)?;
+    renderer.snapshot(&directory.join("todo-undo.png"))?;
+    std::fs::write(directory.join("report.json"), serde_json::to_vec_pretty(&json!({"success":true,"mode":"offline-production-renderer","dpi":96,"files":["music-console.png","music-console-lyrics.png","music-reverted.png","music-queue-layer-v2.png","todo-undo.png"],"liveMediaProbe":false,"liveTodoMutation":false,"queueItems":0}))?)?;
+    app.renderer = Some(renderer);
+    Ok(())
+}
 /// Render one deterministic A1 transition frame through the production
 /// renderer and record both the paint-only dock and the still-gated input dock.
 fn a1_shot<'a>(
@@ -8180,8 +8666,6 @@ fn a1_shot<'a>(
         renderer.render(&scene, false)?;
         renderer.snapshot(&directory.join(name))?;
     }
-    let input_dock = app.dock_geometry();
-    let paint_dock = app.dock_paint();
     let (expanded_w, compact_w) = crate::motion::transition_content_weights(app.frame);
     let mut hit_probe = serde_json::Map::new();
     let centre = |r: Rect| (app.layout.card.x + r.x + r.w / 2., app.layout.card.y + r.y + r.h / 2.);
@@ -8201,10 +8685,6 @@ fn a1_shot<'a>(
         let (x, y) = centre(close);
         hit_probe.insert("close".into(), json!(app.hit(x, y)));
     }
-    if let Some(d) = app.dock_geometry() {
-        let (x, y) = (d.music.x + d.music.w / 2., d.music.y + d.music.h / 2.);
-        hit_probe.insert("dock_music".into(), json!(app.hit(x, y)));
-    }
     manifest.push(json!({
         "file": name,
         "phase": phase,
@@ -8217,8 +8697,6 @@ fn a1_shot<'a>(
         "content_weights": [expanded_w, compact_w],
         "card_actions_ready": app.card_actions_ready(),
         "hit_probe": hit_probe,
-        "dock_paint": paint_dock.map(|(d, a)| json!({"alpha": a, "rect": [d.rect.x, d.rect.y, d.rect.w, d.rect.h]})),
-        "dock_input": input_dock.map(|d| json!([d.rect.x, d.rect.y, d.rect.w, d.rect.h])),
         "title": title,
         "artist": artist,
         "device": device,
@@ -8260,15 +8738,16 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if args.get(1).is_some_and(|s| s == "--app-icon") {
             let id = args.get(2).ok_or("missing app id")?;
             let path = args.get(3).ok_or("missing output path")?;
+            let args_pixels = args.get(4).and_then(|value| value.parse::<u32>().ok()).unwrap_or(64);
             std::thread::spawn({
                 let id = id.clone();
                 let path = path.clone();
                 move || -> std::result::Result<(), String> {
-                    let _ = windows::Win32::System::WinRT::RoInitialize(
-                        windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
-                    );
-                    let bytes =
-                        app_icon::shell_icon(&id).ok_or("Windows application icon unavailable")?;
+                    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+                    CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().map_err(|e| e.to_string())?;
+                    let icon = app_icon::shell_icon(&id, args_pixels);
+                    CoUninitialize();
+                    let bytes = icon.ok_or("Windows application icon unavailable")?;
                     std::fs::write(path, bytes).map_err(|e| e.to_string())
                 }
             })
@@ -8364,6 +8843,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--agent-preview"
                 || s == "--wellness-preview"
                 || s == "--top-popup-preview"
+                || s == "--island-work-preview"
         }) || tool_mode
             || cover_mode
             || icon_mode
@@ -8834,7 +9314,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             device_data_preview::run(&mut app,Path::new(args.get(2).ok_or("missing preview directory")?))?;
             let _=DestroyWindow(app.hwnd);return Ok(());
         }
-        if args.get(1).is_some_and(|s| s == "--a1-preview") {
+        if args.get(1).is_some_and(|s| s == "--a1-preview") || args.get(1).is_some_and(|s| s == "--island-work-preview") {
             let directory = Path::new(args.get(2).ok_or("missing preview directory")?);
             std::fs::create_dir_all(directory)?;
             app.opacity = 1.;
@@ -8846,11 +9326,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.settings["ClassicCapsuleMaterial"] = json!("Acrylic");
             app.settings["MiniMaterial"] = json!("Acrylic");
             app.settings["MiniExpandedMaterial"] = json!("Acrylic");
-            app.layout.card.h = layout::music_height(0., 12.5);
-            let max_music_h = layout::music_height(0., 12.5)
-                .max(layout::music_height(1., 12.5))
-                .max(layout::music_height(2., 12.5));
-            app.layout.host.h = app.layout.host.h.max(max_music_h + 72.);
+            app.layout.card.h = app.card_height();
+            app.layout.host.h = app.layout.host.h.max(app.layout.card.h + 72.);
             app.lyric = "为你弹奏萧邦的夜曲".into();
             app.previous_lyric = "一群嗜血的蚂蚁被腐肉所吸引".into();
             app.compact_secondary = "纪念我死去的爱情".into();
@@ -8865,8 +9342,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.snapshot["canSeek"] = json!(true);
             let base = app.base.clone();
             app.renderer = None;
-            app.layout.set_compact(260., 36.);
-            for (dpi, name) in [(96., "a1-music-dock-96.png"), (192., "a1-music-dock-192.png")] {
+            app.layout.set_compact(260., compact::collapsed_height(false));
+            for (dpi, name) in [(96., "a1-music-96.png"), (192., "a1-music-dock-192.png")] {
                 let scale = dpi / 96.;
                 let mut renderer = Renderer::new(
                     app.visual_hwnd,
@@ -8902,7 +9379,6 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 scene.source_badge = true;
                 scene.volume_level = Some(78);
                 scene.volume_muted = false;
-                scene.dock_selected = Some(lyric_core::dock_layout::DockAction::Music);
                 scene.lyric_age_ms = 1000.;
                 scene.cover_age_ms = 1000.;
                 scene.component_count = 1;
@@ -8930,7 +9406,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     app.frame = Frame::expanded();
                     app.settings["MusicExpandedLayout"] = json!("Separated");
                     app.music_mix = 1.;
-                    app.layout.card.h = layout::music_height(1., 12.5);
+                    app.layout.card.h = app.card_height();
                     {
                         let mut s2 = app.scene();
                         s2.music_layout = layout::MusicLayout::Separated;
@@ -8956,7 +9432,6 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         s2.source_badge = true;
                         s2.volume_level = Some(78);
                         s2.volume_muted = false;
-                        s2.dock_selected = Some(lyric_core::dock_layout::DockAction::Music);
                         s2.lyric_age_ms = 1000.;
                         s2.cover_age_ms = 1000.;
                         s2.component_count = 1;
@@ -8969,7 +9444,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     // 布局 3：居中沉浸（LyricFocus），验证顶部对称头组与居中三行大歌词
                     app.settings["MusicExpandedLayout"] = json!("LyricFocus");
                     app.music_mix = 2.;
-                    app.layout.card.h = layout::music_height(2., 12.5);
+                    app.layout.card.h = app.card_height();
                     {
                         let mut s3 = app.scene();
                         s3.music_layout = layout::MusicLayout::LyricFocus;
@@ -8995,7 +9470,6 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         s3.source_badge = true;
                         s3.volume_level = Some(78);
                         s3.volume_muted = false;
-                        s3.dock_selected = Some(lyric_core::dock_layout::DockAction::Music);
                         s3.lyric_age_ms = 1000.;
                         s3.cover_age_ms = 1000.;
                         s3.component_count = 1;
@@ -9008,7 +9482,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     // 验证无逐字涂色（highlight = 0）时，布局 1 仍以明亮暖色凸显当前主句且零 DestOut 白块
                     app.settings["MusicExpandedLayout"] = json!("SideBySide");
                     app.music_mix = 0.;
-                    app.layout.card.h = layout::music_height(0., 12.5);
+                    app.layout.card.h = app.card_height();
                     {
                         let mut s4 = app.scene();
                         s4.music_layout = layout::MusicLayout::SideBySide;
@@ -9034,7 +9508,6 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         s4.source_badge = true;
                         s4.volume_level = Some(78);
                         s4.volume_muted = false;
-                        s4.dock_selected = Some(lyric_core::dock_layout::DockAction::Music);
                         s4.lyric_age_ms = 1000.;
                         s4.cover_age_ms = 1000.;
                         s4.component_count = 1;
@@ -9055,6 +9528,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 })
                 .to_string(),
             )?;
+            if args.get(1).is_some_and(|s| s == "--island-work-preview") {
+                app.music_queue = None;
+                app.todo_work = Default::default();
+                island_work_preview(&mut app, directory)?;
+            }
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
@@ -9102,10 +9580,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 completed: 2,
                 total_items: 4,
                 tasks: vec![
-                    activities::Task { id: "1".into(), title: "重构点屿控制中心布局".into(), detail: "18:42".into(), color: 0xff4db8ff },
-                    activities::Task { id: "2".into(), title: "补全设备低电提醒文案".into(), detail: "16:00".into(), color: 0xffffb35c },
-                    activities::Task { id: "3".into(), title: "整理蓝牙外设与耳机连接图标包".into(), detail: "明日".into(), color: 0xffb77cff },
-                    activities::Task { id: "4".into(), title: "整理本周设计复盘纪要".into(), detail: "周四".into(), color: 0xff63d891 },
+                    activities::Task { id: "1".into(), title: "重构点屿控制中心布局".into(), detail: "18:42".into(), color: 0xff4db8ff, snooze: false },
+                    activities::Task { id: "2".into(), title: "补全设备低电提醒文案".into(), detail: "16:00".into(), color: 0xffffb35c, snooze: false },
+                    activities::Task { id: "3".into(), title: "整理蓝牙外设与耳机连接图标包".into(), detail: "明日".into(), color: 0xffb77cff, snooze: false },
+                    activities::Task { id: "4".into(), title: "整理本周设计复盘纪要".into(), detail: "周四".into(), color: 0xff63d891, snooze: false },
                 ],
                 ..Default::default()
             };
@@ -9274,6 +9752,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 let music_states = [
                     ("dual", "夜曲", "周杰伦", "为你弹奏萧邦的夜曲", ""),
                     ("single-lyric", "", "", "为你弹奏萧邦的夜曲", ""),
+                    ("bilingual", "夜曲", "", "为你弹奏萧邦的夜曲", "纪念我死去的爱情"),
                     ("long-cjk", "夜曲——为一段很长很长的中文标题而作", "周杰伦与维也纳交响乐团", "为你弹奏萧邦的夜曲", ""),
                     ("empty", "", "", "", ""),
                 ];
@@ -9295,21 +9774,20 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     compact.mini_capsule = renderer::Material::Acrylic;
                     compact.panel = None;
                     compact.mini = false;
-                    compact.layout.set_compact(260., 40.);
+                    let compact_h = if secondary.is_empty() { 40. } else { 46. };
+                    compact.layout.set_compact(260., compact_h);
                     compact.layout_scale = scale;
                     compact.animate = false;
                     compact.text_color = 0xffffffff;
                     compact.cover_opacity = if name == "empty" { 0. } else { 1. };
                     compact.controls_opacity = 0.;
                     compact.component_count = 1;
-                    compact.dock = None;
-                    compact.dock_opacity = 0.;
                     renderer.render(&compact, false)?;
                     let file = format!("a1-music-compact-{name}-{dpi:.0}.png");
                     renderer.snapshot(&directory.join(&file))?;
                     manifest.push(json!({"file": file, "state": format!("music-compact-{name}"), "expanded": false, "dpi": dpi,
                         "cardDip": [compact.layout.capsule.x, compact.layout.capsule.y, compact.layout.capsule.w, compact.layout.capsule.h],
-                        "fixture": {"title": title, "artist": artist, "lyric": lyric}}));
+                        "fixture": {"title": title, "artist": artist, "lyric": lyric, "secondary": secondary}}));
                 }
             }
             std::fs::write(
@@ -9318,7 +9796,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     "mode": "offline-production-renderer-real-app-state",
                     "dpi": [96, 192],
                     "referenceToolCardDip": [442, 213],
-                    "musicCardDip": [476, 192],
+                    "musicCardDip": [lyric_core::island_layout::CARD_WIDTH, lyric_core::island_layout::CARD_HEIGHT],
                     "states": manifest,
                 }))?,
             )?;
@@ -9338,11 +9816,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.settings["ClassicCapsuleMaterial"] = json!("Acrylic");
             app.settings["MiniMaterial"] = json!("Acrylic");
             app.settings["MiniExpandedMaterial"] = json!("Acrylic");
-            app.layout.card.h = layout::music_height(0., 12.5);
-            let max_music_h = layout::music_height(0., 12.5)
-                .max(layout::music_height(1., 12.5))
-                .max(layout::music_height(2., 12.5));
-            app.layout.host.h = app.layout.host.h.max(max_music_h + 72.);
+            app.layout.card.h = app.card_height();
+            app.layout.host.h = app.layout.host.h.max(app.layout.card.h + 72.);
             app.snapshot["track"] = json!({
                 "title":"夜曲",
                 "artist":"周杰伦",
@@ -9425,15 +9900,15 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     )?;
                 }
                 // A real dock-driven module switch: music card slides out,
-                // todos card slides in, and the active dock slot follows.
+                // todos card slides in, as the previous card exits.
                 app.expanded = true;
                 app.frame = Frame::expanded();
                 app.transition = None;
                 app.selected = "music".into();
                 app.panel = None;
                 app.previous_panel = None;
-                app.components = vec!["music".into()];
-                app.select_dock_component("todos");
+                app.components = vec!["music".into(), "todos".into()];
+                app.select_component("todos", 1);
                 switch_offsets.clear();
                 switch_offsets.push(("switch-000".into(), 0., app.slide.value));
                 for step in 1..=4 {
@@ -9482,7 +9957,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 app.layout.host.w = 560.;
                 app.layout.host.h = 332.;
                 app.layout.card.x = 12.;
-                app.layout.card.h = layout::music_height(0., 12.5);
+                app.layout.card.h = app.card_height();
                 app.expanded = true;
                 app.frame = Frame::expanded();
                 app.transition = None;
@@ -9544,7 +10019,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 renderer.set_cover(Some(&std::fs::read(base.join("Assets/DemoCover.png"))?))?;
                 for (name, mix) in [("side", 0.), ("separated", 1.), ("focus", 2.)] {
                     app.music_mix = mix;
-                    app.layout.card.h = layout::music_height(mix, 12.5);
+                    app.layout.card.h = app.card_height();
                     let mut scene = app.scene();
                     scene.music_layout = if mix > 1.5 {
                         layout::MusicLayout::LyricFocus
@@ -9567,7 +10042,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     base.join("Assets/DeviceIcons/headphones-128.png"),
                 )?))?;
                 app.music_mix = 1.;
-                app.layout.card.h = layout::music_height(1., 12.5);
+                app.layout.card.h = app.card_height();
                 for ms in [0., 60., 120., 140., 180., 240., 280.] {
                     let mut scene = app.scene();
                     scene.cover_age_ms = ms;
@@ -9756,11 +10231,12 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.bottom_osd.visible()
                 || app.island_morph.active()
                 || app.compact_size.moving()
+                || app.flag("Animation", true) && (app.compact_translation_motion.moving() || app.card_translation_motion.moving())
                 || app.opacity > 0.001
                     && (app.snapshot["isPlaying"] == true || app.auxiliary_state().0)
                     && app.flag("Animation", true)
                 || app.transition.is_some()
-                || (app.music_mix - app.music_target()).abs() > 0.0001
+                || app.music_start.is_some()
                 || app.custom_from.is_some()
                 || (app.opacity - app.fade_to).abs() > 0.00001
                 || app.lyric_start.elapsed() < Duration::from_millis(250);
@@ -9773,10 +10249,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.liquid_timer_visible()
                 || app.feedback_moving
                 || app.transition.is_some()
-                || (app.music_mix - app.music_target()).abs() > 0.0001
+                || app.music_start.is_some()
                 || app.custom_from.is_some()
                 || app.island_morph.active()
                 || app.compact_size.moving()
+                || app.flag("Animation", true) && (app.compact_translation_motion.moving() || app.card_translation_motion.moving())
                 || app.swipe.is_some_and(|s| s.active)
                 || app.dragging.is_some()
                 || (app.opacity - app.fade_to).abs() > 0.00001
@@ -9787,6 +10264,13 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.bottom_osd.visible()
                 || app.switching
                 || app.lyric_start.elapsed() < Duration::from_millis(250);
+            // A hidden HWND cannot present. Its playback and timers still update
+            // on the heartbeat, without a high-resolution compositor wait.
+            let animating = if app.island_suppressed() || app.foreground_fullscreen {
+                app.bottom_osd.visible() || app.top_popup.visible()
+            } else {
+                animating
+            };
             if animating {
                 if interactive {
                     pacer.wait();
@@ -9818,7 +10302,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     && !app.timers.items.iter().any(|t| t.running);
                 let _ = MsgWaitForMultipleObjectsEx(
                     None,
-                    if idle { 125 } else { 16 },
+                    if idle || app.island_suppressed() { 125 } else if app.foreground_fullscreen { 32 } else { 16 },
                     QS_ALLINPUT,
                     MWMO_INPUTAVAILABLE,
                 );
@@ -9897,149 +10381,63 @@ mod interaction_tests {
     fn app() -> App {
         App::new(PathBuf::new(), PathBuf::new(), true)
     }
-    #[test]
-    fn dock_actions_map_to_real_production_module_ids() {
-        use lyric_core::dock_layout::{DockAction, DockGeometry};
-        let dock = DockGeometry::new(Rect::new(24., 24., 476., 192.));
-        let centre = |r: Rect| (r.x + r.w / 2., r.y + r.h / 2.);
-        for (rect, action, id) in [
-            (dock.music, DockAction::Music, DOCK_MUSIC),
-            (dock.focus, DockAction::Focus, DOCK_FOCUS),
-            (dock.todo, DockAction::Todo, DOCK_TODO),
-            (dock.resident, DockAction::Resident, DOCK_RESIDENT),
-            (dock.control, DockAction::ControlCenter, DOCK_CONTROL),
-        ] {
-            let (x, y) = centre(rect);
-            assert_eq!(dock_action_id(dock.hit(x, y).unwrap()), id);
-            assert_eq!(dock.hit(x, y), Some(action));
-        }
-        assert_eq!(dock_action_id(DockAction::Gap), DOCK_GAP);
-    }
-    #[test]
-    fn dock_is_only_live_for_an_expanded_free_island() {
-        let mut a = app();
-        a.opacity = 1.;
-        a.frame = Frame::expanded();
-        a.transition = None;
-        a.expanded = false;
-        assert!(a.dock_geometry().is_none());
-        a.expanded = true;
-        assert!(a.dock_geometry().is_some());
-        a.transition = Some(Transition::new(
-            true,
-            Frame::hidden(a.options()),
-            a.options(),
-            Default::default(),
-            false,
-        ));
-        assert!(a.dock_geometry().is_none());
-        a.transition = None;
-        a.taskbar_suppressed = true;
-        assert!(a.dock_geometry().is_none());
-        a.taskbar_suppressed = false;
-        a.fullscreen_suppressed = true;
-        assert!(a.dock_geometry().is_none());
-        a.fullscreen_suppressed = false;
-        a.settings["IslandSizeMode"] = json!("Mini");
-        assert!(a.dock_geometry().is_none());
-        a.settings["IslandSizeMode"] = json!("Full");
-        a.hidden_mini = true;
-        a.user_hidden = true;
-        a.edge_revealed = false;
-        assert!(a.dock_geometry().is_none());
-        a.hidden_mini = false;
-        a.user_hidden = false;
-        a.opacity = 0.;
-        assert!(a.dock_geometry().is_none());
-        a.opacity = 1.;
-        assert!(a.dock_geometry().is_some());
-    }
-    #[test]
-    fn dock_paint_follows_reveal_while_the_input_region_stays_gated() {
-        let mut a = app();
-        a.opacity = 1.;
-        a.expanded = true;
-        a.frame = Frame::expanded();
-        a.transition = None;
-        let settled = a.dock_paint().unwrap().0;
-        assert_eq!(settled.rect, a.dock_geometry().unwrap().rect);
 
-        a.frame.card_reveal = 0.8;
-        a.frame.card_opacity = 1.;
-        assert!(a.dock_geometry().is_none(), "moving dock must not be clickable");
-        let (paint, alpha) = a.dock_paint().expect("dock paints before it is interactive");
-        assert!(alpha > 0.001 && alpha < 1., "dock alpha should fade, got {alpha}");
-        assert!(paint.rect.y < settled.rect.y, "dock should ride the opening card edge");
-
-        a.frame.card_reveal = 0.5;
-        assert!(a.dock_paint().is_none(), "dock stays hidden until the card has room");
-        a.frame.card_reveal = 0.8;
-        a.transition = Some(Transition::new(
-            true,
-            Frame::hidden(a.options()),
-            a.options(),
-            Default::default(),
-            false,
-        ));
-        assert_eq!(
-            a.dock_selection(),
-            Some(lyric_core::dock_layout::DockAction::Music),
-            "active dock paint follows the visible module during transition"
-        );
-        assert!(a.dock_geometry().is_none());
-    }
     #[test]
-    fn dock_hit_testing_matches_paint_edges_and_consumes_the_gap() {
+    fn plain_music_card_cover_does_not_open_queue() {
         let mut a = app();
         a.opacity = 1.;
-        a.expanded = true;
         a.frame = Frame::expanded();
         a.transition = None;
-        let dock = a.dock_geometry().unwrap();
-        let centre = |r: Rect| (r.x + r.w / 2., r.y + r.h / 2.);
-        for (rect, id) in [
-            (dock.music, DOCK_MUSIC),
-            (dock.focus, DOCK_FOCUS),
-            (dock.todo, DOCK_TODO),
-            (dock.resident, DOCK_RESIDENT),
-            (dock.control, DOCK_CONTROL),
-        ] {
-            let (x, y) = centre(rect);
-            assert_eq!(a.hit(x, y), id);
-        }
-        assert_eq!(a.hit(dock.divider.x, dock.divider.y + 2.), DOCK_GAP);
-        let bridge = lyric_core::dock_layout::DockGeometry::bridge(a.layout.card);
-        // The magnetic gap is transparent: neither the dock nor the host window
-        // owns a click there, so it falls through to the desktop.
-        assert_eq!(a.hit(bridge.x + bridge.w / 2., bridge.y + bridge.h / 2.), -1);
-        assert_eq!(a.hit(dock.rect.x + 1., dock.rect.y + 1.), -1);
-        assert_eq!(a.hit(dock.rect.x - 2., dock.rect.y + dock.rect.h / 2.), -1);
-    }
-    #[test]
-    fn dock_focus_and_todo_navigation_are_non_destructive() {
-        let mut a = app();
-        a.opacity = 1.;
         a.expanded = true;
-        a.frame = Frame::expanded();
-        a.transition = None;
-        let timer = a.timers.create(&json!({"mode":"stopwatch"})).unwrap();
-        a.refresh_components();
-        let count = a.timers.items.len();
-        unsafe { a.activate(DOCK_FOCUS) };
-        assert_eq!(a.selected, format!("timer:{timer}"));
-        assert_eq!(a.timers.items.len(), count);
-        assert!(a.pending_center_action.is_null());
-
         a.selected = "music".into();
-        a.components = vec!["music".into(), "todos".into()];
-        unsafe { a.activate(DOCK_TODO) };
-        assert_eq!(a.selected, "todos");
-        assert!(a.pending_center_action.is_null());
-        assert_eq!(
-            a.dock_selection(),
-            Some(lyric_core::dock_layout::DockAction::Todo)
-        );
+        a.settings["IslandMaterial"] = json!("Acrylic");
+        a.settings["MusicExpandedLayout"] = json!("SideBySide");
+        a.settings["IslandSizeMode"] = json!("Classic");
+        a.music_mix = 0.;
+        let g = a.music_geometry();
+        for (id, r) in g.buttons {
+            assert!(!r.contains(g.cover.x, g.cover.y) || id == 1);
+        }
+        assert_eq!(a.music_queue_hit(g.cover.x + 4., g.cover.y + 4.), 0);
     }
+    #[test]
+    fn queue_uses_the_same_shell_and_never_paints_placeholder_rows() {
+        let mut a = app();
+        a.opacity = 1.;
+        a.frame = Frame::expanded();
+        a.transition = None;
+        a.expanded = true;
+        a.selected = "music".into();
+        a.settings["IslandMaterial"] = json!("Acrylic");
+        a.settings["MusicExpandedLayout"] = json!("SideBySide");
+        a.settings["IslandSizeMode"] = json!("Classic");
+        a.music_mix = 0.;
+        let card_before = (a.card_width(), a.card_height());
+        a.music_queue_open();
+        let g = island_work::music_queue_geometry();
+        // Opening the queue replaces the content inside the same shell.
+        assert_eq!((a.card_width(), a.card_height()), (g.width, g.height));
+        assert_eq!((a.card_width(), a.card_height()), card_before);
+        let queue = a.music_queue.as_ref().unwrap();
+        assert!(queue.items.is_empty(), "no provider, so no rows");
+        assert_eq!(queue.status, island_work::MusicQueueStatus::Unavailable);
+        // Hit testing is gated for 220 ms after the card opens, so the surface cannot
+        // be clicked while it is still arriving.
+        assert_eq!(a.music_queue_hit(g.back.x + 4., g.back.y + 4.), 0);
+        a.music_queue_at = Instant::now() - Duration::from_millis(400);
+        // The primary action is dead without a source; back always works.
+        assert_eq!(a.music_queue_hit(g.open.x + 4., g.open.y + 4.), 0);
+        assert_eq!(a.music_queue_hit(g.back.x + 4., g.back.y + 4.), island_work::MUSIC_QUEUE_BACK);
+        a.music_queue.as_mut().unwrap().source_id = "preview".into();
+        assert_eq!(a.music_queue_hit(g.open.x + 4., g.open.y + 4.), island_work::MUSIC_QUEUE_OPEN);
+        a.music_queue_back();
+        assert!(a.music_queue.is_none());
+        assert_eq!((a.card_width(), a.card_height()), card_before);
+    }
+
+
+
+
     #[test]
     fn module_switch_never_hits_settled_targets_before_the_slide_finishes() {
         let mut a = app();
@@ -10187,23 +10585,6 @@ mod interaction_tests {
         assert_eq!(a.hit(volume.0, volume.1), volume::RAIL);
     }
 
-    #[test]
-    fn dock_navigation_remains_live_during_a_card_module_switch() {
-        let mut a = app();
-        a.opacity = 1.;
-        a.expanded = true;
-        a.frame = Frame::expanded();
-        a.transition = None;
-        a.components = vec!["music".into(), "todos".into()];
-        a.selected = "todos".into();
-        a.panel = Some(activities::Panel { kind: 2, ..Default::default() });
-        a.switching = true;
-        a.slide.set(151.);
-        let dock = a.dock_geometry().expect("settled dock stays interactive");
-        let centre = |r: Rect| (r.x + r.w / 2., r.y + r.h / 2.);
-        let music = centre(dock.music);
-        assert_eq!(a.hit(music.0, music.1), DOCK_MUSIC);
-    }
 
     #[test]
     fn volume_rail_is_a_bounded_demo_drag_and_never_touches_system_audio() {
@@ -10212,7 +10593,7 @@ mod interaction_tests {
         a.expanded = true;
         a.frame = Frame::expanded();
         a.transition = None;
-        a.layout.card.h = lyric_core::music_layout::music_height(0., 12.5);
+        a.rebuild_layout();
         a.volume.level = Some(78);
         let rail = a.music_geometry().volume_rail;
         let shape = a.shape().0;
@@ -10535,10 +10916,14 @@ mod music_jump_tests {
             a.frame = Frame::expanded();
             a.transition = None;
             let c = a.layout.card;
-            assert_eq!(a.hit(c.x + 150., c.y + 40.), 0);
+            let g = a.music_geometry();
+            let inside = |r: Rect| (c.x + r.x + r.w * 0.5, c.y + r.y + r.h * 0.5);
+            let (tx, ty) = inside(g.title);
+            let (cx, cy) = inside(g.cover);
+            assert_eq!(a.hit(tx, ty), 0);
             a.settings["MusicClickOpenApp"] = json!(true);
-            assert_eq!(a.hit(c.x + 150., c.y + 40.), 13);
-            assert_eq!(a.hit(c.x + 30., c.y + 30.), 1);
+            assert_eq!(a.hit(tx, ty), 13);
+            assert_eq!(a.hit(cx, cy), 1);
             let expanded = a.expanded;
             a.activate(13);
             assert_eq!(a.expanded, expanded);
@@ -10547,6 +10932,27 @@ mod music_jump_tests {
             a.activate(4);
             assert_ne!(a.snapshot["isPlaying"], before);
         }
+    }
+
+    #[test]
+    fn console_tabs_change_the_card_without_controlling_playback() {
+        use lyric_core::music_layout::{music_console_tabs, MUSIC_CONSOLE_TAB, MUSIC_LYRICS_TAB};
+        let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
+        assert_eq!(app.settings["MusicExpandedLayout"], "Console");
+        app.opacity = 1.;
+        app.expanded = true;
+        app.frame = Frame::expanded();
+        let card = app.layout.card;
+        let [console, lyrics] = music_console_tabs(card.w);
+        let probe = |app: &App, r: Rect| app.hit(card.x + r.x + r.w / 2., card.y + r.y + r.h / 2.);
+        let before = app.snapshot.clone();
+        assert_eq!(probe(&app, lyrics), MUSIC_LYRICS_TAB);
+        unsafe { app.activate(MUSIC_LYRICS_TAB); }
+        assert_eq!(app.music_geometry().cover.w, 0.);
+        assert_eq!(probe(&app, console), MUSIC_CONSOLE_TAB);
+        unsafe { app.activate(MUSIC_CONSOLE_TAB); }
+        assert!(app.music_geometry().cover.w > 0.);
+        assert_eq!(app.snapshot, before);
     }
 }
 
@@ -10699,21 +11105,25 @@ mod v13_tests {
         assert_eq!(a.scene().popup_material, renderer::Material::Acrylic);
     }
     #[test]
-    fn compact_second_line_follows_both_switches() {
+    fn compact_second_line_requires_a_translation_and_ignores_next_line() {
         let mut a = app();
         a.snapshot["frame"] = json!({"currentLine":"You are my sunshine","currentTranslation":"你是我的阳光","nextLine":"下一句"});
         a.settings["CompactTranslation"] = json!(true);
         a.settings["ChineseTwoLine"] = json!(false);
         assert_eq!(a.compact_secondary_for(), "你是我的阳光");
+        a.settings["IslandSizeMode"] = json!("Mini");
+        assert_eq!(a.compact_secondary_for(), "");
+        assert_eq!(lyric_presentation::translation(&a.snapshot, true), "你是我的阳光");
+        a.settings["IslandSizeMode"] = json!("Classic");
         a.settings["CompactTranslation"] = json!(false);
         assert_eq!(a.compact_secondary_for(), "");
         a.settings["ChineseTwoLine"] = json!(true);
         assert_eq!(a.compact_secondary_for(), "");
         a.snapshot["frame"] =
             json!({"currentLine":"晚风轻轻","currentTranslation":"","nextLine":"音乐刚好"});
-        assert_eq!(a.compact_secondary_for(), "音乐刚好");
+        assert_eq!(a.compact_secondary_for(), "");
         a.settings["CompactTranslation"] = json!(true);
-        assert_eq!(a.compact_secondary_for(), "音乐刚好");
+        assert_eq!(a.compact_secondary_for(), "");
     }
     /// A burst of notifications must not overwrite each other, and a pending
     /// reminder must never be evicted to make room for one.
@@ -11040,6 +11450,58 @@ mod hide_gesture_tests {
     }
 
     #[test]
+    fn widget_extension_releases_owned_state_and_preserves_shared_sampling() {
+        let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
+        assert_eq!(app.settings["WidgetSystemEnabled"], true);
+        app.widgets.as_mut().unwrap().data.value = json!({"fixture":{"free":1}});
+        app.shared_widget_data.value = json!({"island-weather":{"temperature":21},"focusStats":{"todayMs":900}});
+        app.pending_page = Some("widgets".into());
+        app.pending_center_action = json!({"action":"widgetConfigure","id":"fixture"});
+        let call = |app: &mut App, command, value: Value| unsafe {
+            app.request(json!({"version":1,"command":command,"value":value}))
+        };
+        assert_eq!(call(&mut app, "extensionSetEnabled", json!({"id":"widgets","enabled":false}))["success"], true);
+        assert!(app.widgets.is_none());
+        assert_eq!(app.pending_page.as_deref(), Some("overview"));
+        assert_eq!(app.pending_center_action, Value::Null);
+        for command in ["widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "overviewWidgetSet", "overviewWidgetRemove"] {
+            assert_eq!(call(&mut app, command, json!({}))["message"], "小组件系统已关闭");
+        }
+        assert_eq!(call(&mut app, "settings", json!({"page":"widgets"}))["success"], false);
+        assert_eq!(app.shared_widget_data.value["island-weather"]["temperature"], 21);
+        assert_eq!(app.shared_widget_data.value["focusStats"]["todayMs"], 900);
+        assert_eq!(call(&mut app, "extensionSetEnabled", json!({"id":"widgets","enabled":true}))["success"], true);
+        assert!(app.widgets.as_ref().unwrap().data.value["fixture"].is_null());
+    }
+
+    #[test]
+    fn extension_switches_reuse_configuration_and_drop_live_state() {
+        let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
+        let switch = |app: &mut App, id: &str, enabled| unsafe {
+            app.request(json!({"version":1,"command":"extensionSetEnabled","value":{"id":id,"enabled":enabled}}))
+        };
+        assert!(app.ai_quota.is_none() && app.agent.is_none());
+        assert_eq!(switch(&mut app, "quota", true)["success"], true);
+        app.ai_quota = Some(Box::default());
+        app.agent = Some(Box::default());
+        app.alerts.enqueue(capsule_alert::Alert::verification("imap", "Mail", "123456".into()));
+        app.alerts.enqueue(capsule_alert::Alert::verification("other", "Other", "234567".into()));
+        app.alerts.enqueue(capsule_alert::Alert::quota("fixture", "Fixture", [Some(10.), None], [20, 10]));
+        assert_eq!(switch(&mut app, "quota", false)["success"], true);
+        assert!(app.ai_quota.is_none() && app.agent.is_none());
+        assert_eq!(app.settings["AiQuotaMonitor"]["enabled"], false);
+        assert_eq!(switch(&mut app, "mail", false)["success"], true);
+        assert_eq!(app.settings["MailExtensionEnabled"], false);
+        assert_eq!(app.settings["VerificationCodeEnabled"], true);
+        let remaining = app.alerts.pop_next().unwrap();
+        assert_eq!(remaining.code.as_deref(), Some("234567"));
+        assert!(!app.alerts.pending());
+        assert_eq!(switch(&mut app, "hydration", true)["reminderPlugins"]["hydration"]["minutes"], 60);
+        assert_eq!(switch(&mut app, "sedentary", true)["reminderPlugins"]["sedentary"]["minutes"], 45);
+        assert_eq!(switch(&mut app, "hydration", false)["reminderPlugins"]["sedentary"]["enabled"], true);
+    }
+
+    #[test]
     fn wellness_settings_and_suppression_gate_real_island_alerts() {
         use reminder_plugins::Kind::{Stand, Water};
         let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
@@ -11201,7 +11663,22 @@ mod mini_behavior_tests {
         let sat = a.layout.satellite();
         assert_eq!(a.hit(sat.x + sat.w / 2., sat.y + sat.h / 2.), -1);
         assert!(a.can_swipe(0));
-        assert_eq!(a.compact_secondary_for(), "");
+    }
+    #[test]
+    fn collapsed_modules_share_the_fixed_size_with_or_without_translation() {
+        let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
+        a.settings["AutoCompactWidth"] = json!(false);
+        for (mode, height) in [("Mini", compact::MINI_HEIGHT), ("Classic", compact::CLASSIC_HEIGHT)] {
+            a.settings["IslandSizeMode"] = json!(mode);
+            for translation in ["景色转瞬即逝", ""] {
+                a.snapshot["frame"]["currentTranslation"] = json!(translation);
+                a.refresh_lyric_translation();
+                for module in ["music", "timer:test", "todos", "update", "plugin:test", resident::ID, agent_island::ID] {
+                    a.selected = module.into();
+                    assert_eq!(unsafe { a.measure_compact_layout() }.unwrap(), (260., height), "{mode}/{module}");
+                }
+            }
+        }
     }
     #[test]
     fn classic_and_mini_share_the_expanded_frame_and_music_targets() {
@@ -11265,7 +11742,7 @@ mod mini_behavior_tests {
         let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
         for mode in ["Classic", "Mini"] {
             a.settings["IslandSizeMode"] = json!(mode);
-            let expected = a.music_geometry().height;
+            let expected = lyric_core::island_layout::CARD_HEIGHT;
             for selected in ["music", "update", "timer:test", "todos"] {
                 a.selected = selected.into();
                 a.panel = if selected == "music" {
@@ -11278,14 +11755,14 @@ mod mini_behavior_tests {
         }
     }
     #[test]
-    fn acrylic_tool_and_resident_cards_use_the_442_by_213_reference_geometry() {
+    fn acrylic_tool_and_resident_cards_use_the_shared_expanded_geometry() {
         let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
         a.settings["IslandMaterial"] = json!("Acrylic");
         for (selected, kind) in [("timer:test", 1), ("todos", 2), ("update", 3), ("plugin:test", 4), (resident::ID, resident::KIND)] {
             a.selected = selected.into();
             a.panel = Some(activities::Panel { kind, ..Default::default() });
             assert!(a.a1_panel_shell(), "{selected}");
-            assert_eq!((a.card_width(), a.card_height()), (layout::A1_PANEL_WIDTH, layout::A1_PANEL_HEIGHT), "{selected}");
+            assert_eq!((a.card_width(), a.card_height()), (lyric_core::island_layout::CARD_WIDTH, lyric_core::island_layout::CARD_HEIGHT), "{selected}");
         }
         a.selected = "todos".into();
         a.panel = Some(activities::Panel { kind: 2, ..Default::default() });
@@ -11993,27 +12470,30 @@ mod integrated_taskbar_tests {
     use super::*;
 
     #[test]
-    fn default_taskbar_music_flyout_is_a1_sized_at_either_edge_without_dock() {
+    fn taskbar_music_flyout_has_one_size_at_either_edge() {
         let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
         app.settings["TaskbarModeEnabled"] = json!(true);
         app.expanded = true;
         app.opacity = 1.;
         app.frame = Frame::expanded();
-        for strip_width in [220., 340., 640.] {
-            app.settings["TaskbarWidth"] = json!(strip_width);
-            for anchor in [layout::Anchor::TaskbarTop, layout::Anchor::TaskbarBottom] {
-                app.rebuild_layout();
-                app.layout.configure_anchor(anchor, 48.);
-                let card = app.layout.card;
-                assert_eq!((card.w, card.h), (476., 192.));
-                let gap = if app.layout.anchors_bottom() {
-                    app.layout.host.h - 48. - card.y - card.h
-                } else {
-                    card.y - 48.
-                };
-                assert_eq!(gap, 12.);
-                assert!(app.dock_geometry().is_none());
-                assert!(app.dock_paint().is_none());
+        assert_eq!(app.settings["MusicExpandedLayout"], "Console");
+        for preset in ["Console", "SideBySide", "Separated", "LyricFocus"] {
+            app.settings["MusicExpandedLayout"] = json!(preset);
+            app.music_mix = layout::MusicLayout::from_setting(preset).position();
+            for strip_width in [220., 340., 640.] {
+                app.settings["TaskbarWidth"] = json!(strip_width);
+                for anchor in [layout::Anchor::TaskbarTop, layout::Anchor::TaskbarBottom] {
+                    app.rebuild_layout();
+                    app.layout.configure_anchor(anchor, 48.);
+                    let card = app.layout.card;
+                    assert_eq!((card.w, card.h), (442., 213.));
+                    let gap = if app.layout.anchors_bottom() {
+                        app.layout.host.h - 48. - card.y - card.h
+                    } else {
+                        card.y - 48.
+                    };
+                    assert_eq!(gap, 12.);
+                }
             }
         }
     }

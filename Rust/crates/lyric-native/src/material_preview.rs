@@ -253,7 +253,7 @@ pub unsafe fn upgrade(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error
 
     // 3. 亚克力系统状态 OSD 垂直居中
     a.settings["PopupMaterial"]=json!("Acrylic");
-    let osd_notice=crate::notifications::Notice{app_id:"LyricIsland.System.Caps".into(),app_name:"系统".into(),title:"大写锁定".into(),body:"已开启".into(),icon:None};
+    let osd_notice=crate::notifications::Notice{app_id:"LyricIsland.System.Caps".into(),app_name:"系统".into(),title:"大写锁定".into(),body:"已开启".into(),icon:None,source_id:None};
     let mut s3=a.scene();
     s3.osd=Some(&osd_notice);s3.osd_rect=Rect::new((a.layout.host.w-220.)/2.,24.,220.,44.);s3.osd_radius=22.;s3.osd_mix=1.;
     r.render(&s3,false)?;r.snapshot(&dir.join("03-osd-acrylic-centered.png"))?;files.push("03-osd-acrylic-centered.png");
@@ -330,7 +330,7 @@ pub unsafe fn upgrade(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error
         kind:2,title:"待办清单".into(),value:"6 项待办".into(),subtitle:"支持滚轮滚动查看全部".into(),
         tasks:(0..6).map(|i|crate::activities::Task{
             id:format!("t-{i}"),title:format!("任务 {} · 打磨点屿 5.2.0 光学界面",i+1),detail:"今天 18:30 · 每天".into(),
-            color:[0xFF57BFFF,0xFF9A8BEB,0xFFFF9EAD,0xFFEAB36A,0xFF6DD5B0,0xFFA7B8FF][i],
+            color:[0xFF57BFFF,0xFF9A8BEB,0xFFFF9EAD,0xFFEAB36A,0xFF6DD5B0,0xFFA7B8FF][i],snooze:false,
         }).collect(),
         ..Default::default()
     };

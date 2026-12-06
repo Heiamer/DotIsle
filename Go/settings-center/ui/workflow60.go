@@ -1,0 +1,132 @@
+package ui
+
+import (
+	"fmt"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type workflowEdit60 struct {
+	timer   *goTimer
+	prior   []wfStageDraft
+	message string
+	pending bool
+}
+
+func (a *App) openWorkflow60(timer *goTimer) {
+	a.workflowEdit60 = workflowEdit60{}
+	if timer != nil && timer.Workflow != nil {
+		a.workflowEdit60.timer = timer
+		a.workflowEdit60.prior = workflowUI.stages
+		workflowUI.stages = make([]wfStageDraft, 0, len(timer.Workflow.Stages))
+		for _, s := range timer.Workflow.Stages {
+			workflowUI.stages = append(workflowUI.stages, wfStageDraft{s.Name, int((s.Seconds + 59) / 60)})
+		}
+	}
+	focusDialog.kind = fdWorkflow60
+}
+
+func (a *App) closeWorkflow60() {
+	if a.workflowEdit60.timer != nil {
+		workflowUI.stages = a.workflowEdit60.prior
+	}
+	a.workflowEdit60 = workflowEdit60{}
+	fdClose()
+}
+
+func (a *App) saveWorkflow60() {
+	edit := &a.workflowEdit60
+	stages, err := wfStagePayload(workflowUI.stages)
+	if err != nil {
+		edit.message = err.Error()
+		return
+	}
+	if edit.timer == nil && workflowUI.templateID == "" {
+		a.closeWorkflow60()
+		return
+	}
+	cmd := "workflowTemplateSave"
+	update := map[string]any{"name": workflowUI.templateName, "id": workflowUI.templateID, "stages": stages}
+	if timer := edit.timer; timer != nil {
+		cmd = "timerWorkflowEdit"
+		for index, old := range timer.Workflow.Stages {
+			if index < len(stages) && old.Name == workflowUI.stages[index].Name && int((old.Seconds+59)/60) == workflowUI.stages[index].Minutes {
+				stages[index]["seconds"] = old.Seconds
+			}
+		}
+		update = map[string]any{"id": timer.ID, "revision": timer.Revision, "stages": stages}
+	}
+	edit.pending = true
+	finish := func(err error, reply map[string]any) {
+		edit.pending = false
+		if err != nil {
+			edit.message = err.Error()
+			return
+		}
+		if reply["success"] != true {
+			edit.message = stateString(reply, "无法保存流程", "message")
+			return
+		}
+		a.closeWorkflow60()
+	}
+	if a.onRequest != nil {
+		reply, err := a.requestIsland60(cmd, update)
+		finish(err, reply)
+		return
+	}
+	a.startAsync(func() {
+		reply, err := a.requestIsland60(cmd, update)
+		a.applyAsync(func() { finish(err, reply) })
+	})
+}
+
+func (a *App) workflowDialog60(c *ui.Context) {
+	w, h := c.Size()
+	width, height := min(w-24, 620), min(h-32, 580)
+	edit := &a.workflowEdit60
+	open := true
+	a.dialogCard(c, &open, width, height, func(_ *Palette) {
+		t := theme60(&a.Palette)
+		title := "编辑流程"
+		first := 0
+		if edit.timer != nil {
+			title = edit.timer.Name
+			if !edit.timer.Finished {
+				first = edit.timer.Workflow.StageIndex
+				if edit.timer.Workflow.Waiting {
+					first++
+				}
+			}
+		} else if workflowUI.templateName != "" {
+			title = workflowUI.templateName
+		}
+		heading60(c, title, 24, 22, 20, t.text, width-250)
+		frozen := edit.pending
+		stages := workflowUI.stages
+		ui.Scroll(c).Key("workflow-stage-list").Absolute().Left(24).Top(65).Width(width - 48).Height(height - 184).Children(func() {
+			ui.Box(c).FillWidth().Height(float32(len(stages)) * 54).Children(func() {
+				for i, stage := range stages {
+					y := float32(i) * 54
+					active := !frozen && i >= first
+					Button60(c, &t, "编辑阶段 "+stage.Name, 0, y+3, width-262, 42, stage.Name, "", 3, active, func() { a.openStageDialog(i) }).Label("编辑阶段 " + stage.Name)
+					centered60(c, fmt.Sprintf("%d 分钟", stage.Minutes), width-253, y+3, 70, 42, 12, t.secondary, 400)
+					Button60(c, &t, "上移", width-181, y+8, 32, 32, "↑", "", 2, active && i > first, func() { _ = wfMoveStage(i, -1) }).Label("上移 " + stage.Name)
+					Button60(c, &t, "下移", width-144, y+8, 32, 32, "↓", "", 2, active && i+1 < len(stages), func() { _ = wfMoveStage(i, 1) }).Label("下移 " + stage.Name)
+					Button60(c, &t, "删除阶段", width-104, y+8, 50, 32, "删除", "", 2, active && len(stages) > max(wfStageMin, first+1), func() { _ = wfDeleteStage(i) }).Label("删除阶段 " + stage.Name)
+				}
+			})
+		})
+		y := height - 104
+		Button60(c, &t, "添加阶段", 24, y, 104, 32, "添加阶段", "add", 1, !frozen && len(stages) < wfStageMax, func() { a.openStageDialog(-1) })
+		Button60(c, &t, "流程模块库", 138, y, 106, 32, "模块库", "", 1, !frozen, func() { focusDialog.workflowReturn = fdWorkflow60; focusDialog.kind = fdModules })
+		label60(c, edit.message, 24, height-53, 12, t.red, 400, width-235)
+		if edit.timer == nil && workflowUI.templateID == "" {
+			Button60(c, &t, "另存为模板", 255, y, 104, 32, "保存模板", "", 2, !frozen, a.openTemplateDialog)
+		}
+		Button60(c, &t, "取消", width-190, height-60, 75, 36, "取消", "", 1, !frozen, func() { open = false })
+		Button60(c, &t, "保存流程", width-105, height-60, 81, 36, "保存", "", 0, !frozen, a.saveWorkflow60).Label("保存流程")
+	})
+	if !open && !edit.pending {
+		a.closeWorkflow60()
+	}
+}

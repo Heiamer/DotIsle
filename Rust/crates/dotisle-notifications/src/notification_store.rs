@@ -1,6 +1,6 @@
 // Optional current-user compatibility reader. Never writes to the Windows store or reads
 // deleted records. Notification content is transient and is never logged or uploaded.
-use std::{collections::{HashSet,HashMap},ffi::{c_char,c_void,CStr,CString},path::{Path,PathBuf},time::{SystemTime,UNIX_EPOCH,Instant,Duration}};
+use std::{collections::HashSet,ffi::{c_char,c_void,CStr,CString},path::{Path,PathBuf},time::{SystemTime,UNIX_EPOCH,Instant,Duration}};
 use windows::{core::{PCSTR,PCWSTR},Win32::{Foundation::{FreeLibrary,HMODULE},System::LibraryLoader::{LoadLibraryW,GetProcAddress}}};
 use crate::notifications::{Notice,Policy};
 type Ptr=*mut c_void;
@@ -31,9 +31,9 @@ fn stamp(path:&Path)->Stamp{
     let raw=path.to_string_lossy();
     (info(path),info(&PathBuf::from(format!("{raw}-wal"))),info(&PathBuf::from(format!("{raw}-shm"))))
 }
-pub struct Store{icons:HashMap<String,Option<Vec<u8>>>,last_read:Instant,stamp:Option<Stamp>,since:i64,seen:HashSet<(i64,i64,i64)>,api:Option<Api>}
+pub struct Store{last_read:Instant,stamp:Option<Stamp>,since:i64,seen:HashSet<(i64,i64,i64)>,api:Option<Api>}
 impl Store{
-    pub fn new()->Self{Self{icons:HashMap::new(),last_read:Instant::now()-Duration::from_secs(2),stamp:None,since:filetime(),seen:HashSet::new(),api:None}}
+    pub fn new()->Self{Self{last_read:Instant::now()-Duration::from_secs(2),stamp:None,since:filetime(),seen:HashSet::new(),api:None}}
     pub fn reset(&mut self){self.since=filetime();self.seen.clear();self.stamp=None;}
     pub fn poll(&mut self,policy:&Policy)->Result<Vec<Notice>,String>{unsafe{
         if self.api.is_none(){self.api=Some(Api::load()?);}
@@ -49,10 +49,15 @@ impl Store{
             let name=app_name(&id);
             let message_app=crate::message_hints::identify(&id,&name);
             if message_app.is_some_and(|app|!accepts_legacy_toast(app))||!policy.permits(&id,&name){continue}
-            if notices.len()<8{if let Some(app)=message_app{let mut notice=app.notice();notice.icon=crate::app_icon::shell_icon(&id);notices.push(notice);continue}if let Some(mut notice)=parse(&payload,&id){
-                if notice.icon.is_none(){if !self.icons.contains_key(&id){if self.icons.len()>=64{self.icons.clear();}let icon=crate::app_icon::shell_icon(&id);self.icons.insert(id.clone(),icon);}notice.icon=self.icons.get(&id).cloned().flatten();}
-                notices.push(notice);
-            }}
+            if notices.len() < 8 {
+                if let Some(app) = message_app {
+                    let mut notice = app.notice();
+                    notice.source_id = Some(id);
+                    notices.push(notice);
+                } else if let Some(notice) = parse(&payload, &id) {
+                    notices.push(notice);
+                }
+            }
         }
         self.since=latest;
         // 保留近 10 秒的已处理主键，配合 2 秒回看窗防止晚落盘记录漏检且零重复
@@ -73,9 +78,6 @@ unsafe fn read_with_retry(api:&Api,path:&Path,since:i64,policy:&Policy)->Result<
         }
     }
     unreachable!()
-}
-unsafe fn read(api:&Api,path:&Path,since:i64,policy:&Policy)->Result<Vec<Row>,String>{
-    read_with_retry(api,path,since,policy)
 }
 unsafe fn read_inner(api:&Api,path:&Path,since:i64,policy:&Policy)->Result<Vec<Row>,ReadErr>{
     let file=CString::new(path.to_string_lossy().as_bytes()).map_err(|_|ReadErr::Fatal("通知数据库路径无效".into()))?;let mut raw=std::ptr::null_mut();
@@ -145,10 +147,13 @@ fn parse(bytes:&[u8],id:&str)->Option<Notice>{
             text[0]=format!("{header_title} · {}",text[0]);
         }
     }
-    let title=text.first()?.clone();let body=text.into_iter().skip(1).collect::<Vec<_>>().join("\n");
-    // Feishu and DingTalk are handled exclusively by the WinRT listener.
+    let mut text = text.into_iter();
+    let title = text.next()?;
+    let body = text.as_slice().join("\n");
+    // Keep the old avatar field readable by earlier hosts. Current hosts
+    // use the handler identity for the source icon.
     let icon = crate::toast_avatar::from_binding(id, binding);
-    Some(Notice{app_id:id.into(),app_name:name,title,body,icon})
+    Some(Notice{app_id:id.into(),app_name:name,title,body,icon,source_id:Some(id.into())})
 }
 #[cfg(test)]mod tests{use super::*;
     #[test]fn messaging_metadata_works_even_when_payload_column_does_not_exist(){unsafe{
@@ -163,7 +168,7 @@ fn parse(bytes:&[u8],id:&str)->Option<Notice>{
         // Deliberately omit Payload: selecting any chat content must fail.
         let schema=CString::new("CREATE TABLE NotificationHandler(RecordId INTEGER,PrimaryId TEXT);CREATE TABLE Notification(Id INTEGER,HandlerId INTEGER,ArrivalTime INTEGER,Type TEXT,[Order] INTEGER);INSERT INTO NotificationHandler VALUES(1,'Tencent.WXWork'),(2,'com.bytedance.Feishu'),(3,'DingTalk'),(4,'Tencent.WXWork'),(5,'Tencent.WeChat'),(6,'Tencent.Weixin');INSERT INTO Notification VALUES(1,1,100,'toast',1),(2,2,101,'toast',2),(3,3,102,'toast',3),(4,4,103,'toast',4),(5,5,104,'toast',5),(6,6,105,'toast',6);").unwrap();
         assert_eq!(exec(db.1,schema.as_ptr(),None,std::ptr::null_mut(),std::ptr::null_mut()),0);drop(db);
-        let rows=read(&api,&path,0,&Policy::from_settings(&serde_json::json!({"FeishuMessageHintsEnabled":false,"DingTalkMessageHintsEnabled":false}))).unwrap();
+        let rows=read_with_retry(&api,&path,0,&Policy::from_settings(&serde_json::json!({"FeishuMessageHintsEnabled":false,"DingTalkMessageHintsEnabled":false}))).unwrap();
         assert_eq!(rows.len(),6);assert!(rows.iter().all(|row|row.2.is_empty()));
         std::fs::remove_file(path).unwrap();
     }}

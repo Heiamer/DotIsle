@@ -28,11 +28,13 @@ pub struct Panel {
     pub tasks: Vec<Task>,
     pub timer: Option<TimerPresentation>,
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Spring {
     pub value: f64,
     velocity: f64,
 }
+#[cfg(test)]
 impl Spring {
     pub fn set(&mut self, v: f64) {
         self.value = v;
@@ -58,6 +60,7 @@ impl Spring {
         true
     }
 }
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub struct Swipe {
     pub start: (f64, f64),
@@ -66,6 +69,7 @@ pub struct Swipe {
     pub velocity: f64,
     last: std::time::Instant,
 }
+#[cfg(test)]
 impl Swipe {
     pub fn new(x: f64, y: f64) -> Self {
         Self {

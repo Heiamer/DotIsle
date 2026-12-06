@@ -10,7 +10,7 @@ use crate::{
     views::{TodoEdit, TodoField},
 };
 use allegro::{
-    canvas::{hit_test, plan_monitor_slots, union_input_rects, CanvasSlot, MonitorDesc},
+    canvas::{drag_monitor, dragged_rect, hit_test, plan_monitor_slots, union_input_rects, CanvasSlot, MonitorDesc},
     efficiency::{
         resolve_dropped_launcher, toggle_note_checkbox, DropzoneStore, NoteEdit,
         PhotoFrameState,
@@ -24,8 +24,8 @@ use allegro::{
     theme::{self as allegro_theme, WidgetMaterial},
     wallpaper::AsyncWallpaperCache,
 };
-use dotisle_domain::desktop_widgets::Kind;
-use serde_json::json;
+use dotisle_domain::desktop_widgets::{DisplayPosition, Kind, Size};
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -149,7 +149,13 @@ pub(crate) fn wheel_route(
         };
     }
     if p.kind == Kind::Todos {
-        let (_, max) = desktop_cards::todo_metrics(slot.rect.w, slot.rect.h, p.size, todo_count);
+        let (max, dy) = if p.size == Size::Medium
+            && crate::macos27::standard_bounds(p.size, slot.rect.w, slot.rect.h)
+        {
+            (todo_count.saturating_sub(3) as f64 * 18., dy * (18. / 32.))
+        } else {
+            (desktop_cards::todo_metrics(slot.rect.w, slot.rect.h, p.size, todo_count).1, dy)
+        };
         return WheelRoute::TodoScroll {
             widget_id: p.id.clone(),
             max,
@@ -162,7 +168,7 @@ pub(crate) fn wheel_route(
 /// Emit the merge record set used by the drag-release path, factored so the
 /// private fixture can inspect the exact records the host would write.
 pub(crate) fn merge_stack_into(
-    model: &mut Model,
+    model: &Model,
     stacks: &mut StackManager,
     base: &dotisle_domain::desktop_widgets::Placement,
     dragged_id: &str,
@@ -178,6 +184,7 @@ pub(crate) fn merge_stack_into(
                 "width": base.width,
                 "height": base.height,
                 "size": base.size,
+                "displayPosition": base.display_position,
                 "stackId": stack_id,
                 "stackOrder": order,
             }),
@@ -189,14 +196,20 @@ pub(crate) fn merge_stack_into(
 /// private fixture can inspect the exact records the host would write.
 pub(crate) fn unpack_stack_member(model: &mut Model, stacks: &mut StackManager, id: &str) {
     let base = model.desktop_widgets.items.iter().find(|p| p.id == id);
-    let offset_x = base.map(|p| p.x + 36).unwrap_or(100);
-    let offset_y = base.map(|p| p.y + 36).unwrap_or(100);
+    let offset_x = base.map(|p| p.x.saturating_add(36)).unwrap_or(100);
+    let offset_y = base.map(|p| p.y.saturating_add(36)).unwrap_or(100);
+    let display_position = base.and_then(|p| p.display_position.clone()).map(|mut p| {
+        p.x = p.x.saturating_add(36);
+        p.y = p.y.saturating_add(36);
+        p
+    });
     let updates = stacks.unpack_member(id);
     for (mid, sid, ord) in updates {
         if mid == id {
             model.native_command(
                 "widgetUpdate",
-                json!({"id": mid, "x": offset_x, "y": offset_y, "stackId": sid, "stackOrder": ord}),
+                json!({"id": mid, "x": offset_x, "y": offset_y, "displayPosition":display_position,
+                    "stackId": sid, "stackOrder": ord}),
             );
         } else {
             model.native_command(
@@ -238,9 +251,12 @@ impl Edges {
 #[derive(Clone)]
 struct DragState {
     widget_id: String,
-    canvas_id: WindowId,
+    source: WindowId,
+    target: String,
     orig_rect: Rect2D,
-    start_cursor: (f64, f64),
+    start_px: (f64, f64),
+    last_px: (f64, f64),
+    grip: (f64, f64),
     preview_rect: Rect2D,
     guides: Vec<SnapGuide>,
     stack_target: Option<String>,
@@ -258,14 +274,23 @@ struct ResizeState {
     guides: Vec<SnapGuide>,
 }
 
+fn placement_update(id: &str, monitor: &MonitorDesc, rect: Rect2D) -> Value {
+    let (x, y) = (rect.x.round() as i32, rect.y.round() as i32);
+    let (px, py) = monitor.physical((x as f64, y as f64));
+    json!({"id":id,"x":px.round() as i32,"y":py.round() as i32,
+        "displayPosition":DisplayPosition {display:monitor.key.clone(),x,y}})
+}
+
 /// 桌面小组件全屏合批宿主的全局状态机。
 pub struct Host {
+    monitors: Vec<MonitorDesc>,
     canvases: Vec<MonitorCanvas>,
     wallpaper: AsyncWallpaperCache,
     hotkeys: platform::HotkeyListener,
     stacks: StackManager,
     dropzone: DropzoneStore,
     photos: PhotoFrameState,
+    app_folder_icons: crate::app_folder_icons::AppFolderIcons,
     telemetry: ProTelemetry,
     edit_mode: bool,
     menu_for: Option<(String, (f64, f64))>,
@@ -290,12 +315,14 @@ impl Default for Host {
 impl Host {
     pub fn new() -> Self {
         Self {
+            monitors: Vec::new(),
             canvases: Vec::new(),
             wallpaper: AsyncWallpaperCache::new(crate::wake),
             hotkeys: platform::HotkeyListener::start(),
             stacks: StackManager::new(),
             dropzone: DropzoneStore::default(),
             photos: PhotoFrameState::with_wake(crate::wake),
+            app_folder_icons: crate::app_folder_icons::AppFolderIcons::new(crate::wake),
             telemetry: ProTelemetry::with_wake(crate::wake),
             edit_mode: false,
             menu_for: None,
@@ -337,6 +364,7 @@ impl Host {
         self.stacks.sync_from_placements(placements);
         self.dropzone.sync_from_placements(placements);
         let photos_changed = self.photos.poll();
+        let app_icons_changed = self.app_folder_icons.poll();
         if changed || photos_changed {
             self.photos.retain(|id| placements.iter().any(|p| p.id == id && p.kind == Kind::PhotoFrame));
         }
@@ -359,7 +387,8 @@ impl Host {
             upcoming_schedule_mins: None,
             dropzone_count: self.dropzone.total_count(),
         };
-        let stack_auto_changed = self.stacks.auto_rotate(now_sec, signals, placements);
+        let stack_auto_changed = self.drag.is_none() && self.resize.is_none()
+            && self.stacks.auto_rotate(now_sec, signals, placements);
 
         let has_fast_clock = placements.iter().any(|p| {
             !p.hidden
@@ -377,23 +406,44 @@ impl Host {
             self.last_second = Instant::now();
         }
 
-        let descs = collect_monitors(event);
+        self.monitors = if placements.is_empty() { Vec::new() } else { collect_monitors() };
 
-        // 无任何桌面小组件时释放桌面全屏画布，做到零占用
-        if placements.is_empty() {
-            self.canvases.clear();
+        if self.drag.as_ref().is_some_and(|d| {
+            !self.monitors.iter().any(|m| m.key == d.target)
+                || !self.canvases.iter().any(|c| c.window.id() == d.source
+                    && self.monitors.iter().any(|m| m.key == c.desc.key))
+                || !placements.iter().any(|p| p.id == d.widget_id && !p.hidden)
+        }) {
+            self.cancel_drag();
+        }
+
+        // A background Win32 HWND can lose capture at its monitor boundary.
+        // Poll the physical cursor only during this press so empty screens
+        // need neither a permanent surface nor a full-screen input region.
+        if let Some(drag) = &self.drag {
+            if let Some(px) = cursor_px() {
+                use windows::Win32::UI::{
+                    Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+                    WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON},
+                };
+                let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } == 0 { VK_LBUTTON } else { VK_RBUTTON };
+                let down = unsafe { GetAsyncKeyState(i32::from(button.0)) } < 0;
+                if px != drag.last_px { self.move_drag(px); }
+                if !down {
+                    self.finish_drag(model);
+                    self.pressed = None;
+                }
+            } else {
+                self.cancel_drag();
+            }
         }
 
         // 移除已不存在或已无任何可见/隐藏槽位的桌面画布
-        let mut planned: Vec<(MonitorDesc, Vec<CanvasSlot>)> = Vec::new();
-        for desc in descs {
-            planned.push((desc, Vec::new()));
-        }
-        let all_descs: Vec<MonitorDesc> = planned.iter().map(|(d, _)| d.clone()).collect();
-        for (desc, slots) in &mut planned {
-            *slots = plan_monitor_slots(desc, &all_descs, placements, &self.stacks);
-        }
-        planned.retain(|(_, slots)| !slots.is_empty());
+        let planned: Vec<_> = self.monitors.iter().filter_map(|desc| {
+            let slots = plan_monitor_slots(desc, &self.monitors, placements, &self.stacks);
+            let dragging_here = self.drag.as_ref().is_some_and(|d| d.target == desc.key);
+            (!slots.is_empty() || dragging_here).then(|| (desc.clone(), slots))
+        }).collect();
 
         self.canvases
             .retain(|c| planned.iter().any(|(d, _)| d.key == c.desc.key));
@@ -401,12 +451,11 @@ impl Host {
         for (desc, slots) in planned {
             if let Some(c) = self.canvases.iter_mut().find(|c| c.desc.key == desc.key) {
                 if c.desc != desc {
+                    let _ = c.window.set_outer_position(PhysicalPosition::new(desc.phys_x, desc.phys_y));
                     c.desc = desc.clone();
                     let _ = c
                         .window
                         .request_inner_size(PhysicalSize::new(desc.phys_w, desc.phys_h));
-                    c.window
-                        .set_outer_position(PhysicalPosition::new(desc.phys_x, desc.phys_y));
                     c.surface.resize(desc.phys_w.max(1), desc.phys_h.max(1));
                     c.dirty = true;
                 }
@@ -435,7 +484,7 @@ impl Host {
             && self.resize.is_none()
             && self.telemetry.sleeping();
         let force_redraw = changed || stack_auto_changed || second_tick || moving || editing
-            || wallpaper_changed || photos_changed || (has_fast_clock && telemetry_changed) || edit_presses % 2 != 0;
+            || wallpaper_changed || photos_changed || app_icons_changed || (has_fast_clock && telemetry_changed) || edit_presses % 2 != 0;
 
         for c in &mut self.canvases {
             if c.dirty || (!sleeping && force_redraw) {
@@ -444,7 +493,7 @@ impl Host {
             }
         }
 
-        moving && !sleeping
+        self.drag.is_some() || (moving && !sleeping)
     }
 
     /// 计算 Apple 玻璃右键浮层在画布内的防越界逻辑矩形。
@@ -457,12 +506,46 @@ impl Host {
     }
 
     /// 同步所有桌面画布上的精确 Win32 `SetWindowRgn` 穿透选区。
+    fn visible_slots(&self, idx: usize) -> Vec<CanvasSlot> {
+        let canvas = &self.canvases[idx];
+        let mut slots = canvas.slots.clone();
+        if let Some(drag) = self.drag.as_ref().filter(|d| d.moved) {
+            slots.retain(|s| s.id != drag.widget_id);
+            if canvas.desc.key == drag.target {
+                if let Some(mut ghost) = self.canvases.iter().find(|c| c.window.id() == drag.source)
+                    .and_then(|c| c.slots.iter().find(|s| s.id == drag.widget_id)).cloned()
+                {
+                    ghost.rect = drag.preview_rect;
+                    slots.push(ghost);
+                }
+            }
+        } else if let Some(resize) = self.resize.as_ref().filter(|r| r.canvas_id == canvas.window.id()) {
+            if let Some(slot) = slots.iter_mut().find(|s| s.id == resize.widget_id) {
+                slot.rect = resize.preview_rect;
+            }
+        }
+        slots
+    }
+
+    fn cancel_drag(&mut self) {
+        if let Some(drag) = self.drag.take() {
+            if let Some(source) = self.canvases.iter().find(|c| c.window.id() == drag.source) {
+                platform::capture_pointer(&source.window, false);
+            }
+            self.pressed = None;
+            self.refresh_input_regions();
+            for c in &self.canvases { c.window.request_redraw(); }
+        }
+    }
+
     fn refresh_input_regions(&mut self) {
-        let allow_full = self.edit_mode || self.drag.is_some() || self.resize.is_some();
-        for c in &mut self.canvases {
+        let allow_full = self.edit_mode;
+        for idx in 0..self.canvases.len() {
+            let slots = self.visible_slots(idx);
+            let c = &mut self.canvases[idx];
             let scale = c.desc.scale.max(0.5);
             let mut rects = union_input_rects(
-                &c.slots,
+                &slots,
                 false,
                 c.desc.phys_w,
                 c.desc.phys_h,
@@ -561,20 +644,6 @@ impl Host {
         }
     }
 
-    fn slot_draw_rect(&self, canvas_id: WindowId, slot: &CanvasSlot) -> Rect2D {
-        if let Some(d) = &self.drag {
-            if d.canvas_id == canvas_id && d.widget_id == slot.id {
-                return d.preview_rect;
-            }
-        }
-        if let Some(r) = &self.resize {
-            if r.canvas_id == canvas_id && r.widget_id == slot.id {
-                return r.preview_rect;
-            }
-        }
-        slot.rect
-    }
-
     fn redraw_canvas(
         &mut self,
         idx: usize,
@@ -592,7 +661,7 @@ impl Host {
             self.canvases[idx].desc.phys_h as f64 / scale,
         );
         let pointer = self.canvases[idx].pointer;
-        let slots = self.canvases[idx].slots.clone();
+        let slots = self.visible_slots(idx);
 
         let mut scene = Scene::new();
         let mut next_hits = Vec::new();
@@ -610,7 +679,7 @@ impl Host {
             );
             let grid = compute_grid(screen_log.0, screen_log.1);
             let hl = self.drag.as_ref().and_then(|d| {
-                (d.canvas_id == canvas_id && d.stack_target.is_none()).then_some(d.preview_rect)
+                (d.target == mon_key && d.moved && d.stack_target.is_none()).then_some(d.preview_rect)
             });
             paint_edit_grid(&mut scene, &grid, hl, model.prefs.dark);
         }
@@ -630,7 +699,7 @@ impl Host {
             let Some(placement) = model.desktop_widgets.items.get(slot.placement_index) else {
                 continue;
             };
-            let draw_r = self.slot_draw_rect(canvas_id, slot);
+            let draw_r = slot.rect;
             let _mat = WidgetMaterial::from_str_opt(&placement.material);
             let is_moving_card = Some(placement.id.as_str()) == active_id;
             // 桌面全卡片统一采样透明亚克力模糊壁纸切片
@@ -674,6 +743,7 @@ impl Host {
                 dropzone_items: drop_items,
                 photo_image: photo_img,
                 photo_meta,
+                app_folder_icons: Some((&self.app_folder_icons, scale)),
                 pro: Some(&self.telemetry),
                 stack_info: slot.stack_info,
                 quote_index: quote_idx,
@@ -826,7 +896,7 @@ impl Host {
 
         // 在全屏场景最顶层绘制跨组件磁吸辅助线和智能叠放融合边框。
         if let Some(drag) = &self.drag {
-            if drag.canvas_id == canvas_id {
+            if drag.target == mon_key && drag.moved {
                 let target_rect = drag.stack_target.as_ref().and_then(|tid| {
                     slots.iter().find(|s| &s.id == tid).map(|s| s.rect)
                 });
@@ -891,48 +961,11 @@ impl Host {
 
     fn handle_cursor_move(&mut self, idx: usize, pt: (f64, f64), _model: &Model) {
         let canvas_id = self.canvases[idx].window.id();
-        let scale = self.canvases[idx].desc.scale.max(0.5);
-        let work_area = Rect2D::new(
-            0.0,
-            0.0,
-            self.canvases[idx].desc.phys_w as f64 / scale,
-            self.canvases[idx].desc.phys_h as f64 / scale,
-        );
-        let peers = Self::collect_peers(&self.canvases[idx].slots);
 
-        if let Some(drag) = &mut self.drag {
-            if drag.canvas_id == canvas_id {
-                let dx = pt.0 - drag.start_cursor.0;
-                let dy = pt.1 - drag.start_cursor.1;
-                if dx.abs() > 3.0 || dy.abs() > 3.0 {
-                    drag.moved = true;
-                }
-                let raw = Rect2D::new(
-                    drag.orig_rect.x + dx,
-                    drag.orig_rect.y + dy,
-                    drag.orig_rect.w,
-                    drag.orig_rect.h,
-                );
-                if self.edit_mode {
-                    let grid = compute_grid(work_area.w, work_area.h);
-                    drag.preview_rect = snap_rect_to_grid(raw, &grid);
-                    drag.guides.clear();
-                    drag.stack_target = None;
-                } else {
-                    let snapped = snap_drag(
-                        &drag.widget_id,
-                        raw,
-                        work_area,
-                        &peers,
-                        SnapConfig::default(),
-                    );
-                    drag.preview_rect = snapped.rect;
-                    drag.guides = snapped.guides;
-                    drag.stack_target = snapped.stack_target;
-                }
-                self.canvases[idx].window.request_redraw();
-                return;
-            }
+        if self.drag.as_ref().is_some_and(|d| d.source == canvas_id) {
+            let px = self.canvases[idx].desc.physical(pt);
+            self.move_drag(px);
+            return;
         }
 
         if let Some(rs) = &mut self.resize {
@@ -958,6 +991,7 @@ impl Host {
                     h = nh;
                 }
                 let raw = Rect2D::new(x, y, w, h);
+                let peers = Self::collect_peers(&self.canvases[idx].slots);
                 let (snapped_rect, guides) = snap_resize(
                     &rs.widget_id,
                     rs.edges.left,
@@ -968,8 +1002,9 @@ impl Host {
                     &peers,
                     SnapConfig::default(),
                 );
-                rs.preview_rect = snapped_rect;
+                rs.preview_rect = self.canvases[idx].desc.clamp_to_work(snapped_rect);
                 rs.guides = guides;
+                self.refresh_input_regions();
                 self.canvases[idx].window.request_redraw();
                 return;
             }
@@ -1003,6 +1038,72 @@ impl Host {
         {
             c.window.request_redraw();
         }
+    }
+
+    fn move_drag(&mut self, px: (f64, f64)) {
+        let Some(drag) = &mut self.drag else { return };
+        drag.last_px = px;
+        let Some(target) = drag_monitor(&self.monitors, px, &drag.target) else { return };
+        let source_canvas = self.canvases.iter().find(|c| c.window.id() == drag.source);
+        let slop = source_canvas.map_or(3., |c| 3. * c.desc.scale);
+        let crossed = source_canvas.is_some_and(|c| c.desc.key != target.key);
+        if !drag.moved && !crossed && (px.0 - drag.start_px.0).abs().max((px.1 - drag.start_px.1).abs()) <= slop {
+            return;
+        }
+        drag.moved = true;
+        let previous = std::mem::replace(&mut drag.target, target.key.clone());
+        let raw = dragged_rect(target, px, drag.grip, drag.orig_rect);
+        let work = target.work_rect();
+        if self.edit_mode {
+            drag.preview_rect = target.clamp_to_work(snap_rect_to_grid(raw, &compute_grid(work.w, work.h)));
+            drag.guides.clear();
+            drag.stack_target = None;
+        } else {
+            let peers = self.canvases.iter().find(|c| c.desc.key == target.key)
+                .map_or_else(Vec::new, |c| Self::collect_peers(&c.slots));
+            let snapped = snap_drag(&drag.widget_id, raw, work, &peers, SnapConfig::default());
+            drag.preview_rect = target.clamp_to_work(snapped.rect);
+            drag.guides = snapped.guides;
+            drag.stack_target = snapped.stack_target;
+        }
+        for c in &self.canvases {
+            if c.desc.key == previous || c.desc.key == target.key { c.window.request_redraw(); }
+        }
+        self.refresh_input_regions();
+    }
+
+    fn finish_drag(&mut self, model: &Model) -> bool {
+        let Some(drag) = self.drag.take() else { return false };
+        if let Some(source) = self.canvases.iter().find(|c| c.window.id() == drag.source) {
+            platform::capture_pointer(&source.window, false);
+        }
+        if drag.moved {
+            let base = drag.stack_target.as_ref().and_then(|id| {
+                model.desktop_widgets.items.iter().find(|p| &p.id == id).cloned()
+            });
+            if let Some(base) = base {
+                merge_stack_into(model, &mut self.stacks, &base, &drag.widget_id);
+            } else if let Some(monitor) = self.monitors.iter().find(|m| m.key == drag.target) {
+                let mut value = placement_update(&drag.widget_id, monitor, drag.preview_rect);
+                let in_stack = model.desktop_widgets.items.iter()
+                    .any(|p| p.id == drag.widget_id && !p.stack_id.is_empty());
+                if in_stack {
+                    value["moveStack"] = json!(true);
+                } else if self.edit_mode {
+                    value["width"] = json!(drag.preview_rect.w.round());
+                    value["height"] = json!(drag.preview_rect.h.round());
+                }
+                model.native_command("widgetUpdate", value);
+            }
+            self.refresh_input_regions();
+            for c in &self.canvases {
+                if c.window.id() == drag.source || c.desc.key == drag.target { c.window.request_redraw(); }
+            }
+            self.pressed = None;
+            return true;
+        }
+
+        false
     }
 
     fn handle_mouse(
@@ -1090,9 +1191,12 @@ impl Host {
                 // 3. 记录可能转为拖拽或触发点击。
                 self.drag = Some(DragState {
                     widget_id: slot.id.clone(),
-                    canvas_id,
+                    source: canvas_id,
+                    target: self.canvases[idx].desc.key.clone(),
                     orig_rect: slot.rect,
-                    start_cursor: pt,
+                    start_px: self.canvases[idx].desc.physical(pt),
+                    last_px: self.canvases[idx].desc.physical(pt),
+                    grip: (pt.0 - slot.rect.x, pt.1 - slot.rect.y),
                     preview_rect: slot.rect,
                     guides: Vec::new(),
                     stack_target: None,
@@ -1111,97 +1215,25 @@ impl Host {
             return None;
         }
 
-        // Left mouse button Released
+        if self.drag.as_ref().is_some_and(|d| d.source == canvas_id) {
+            if let Some(px) = cursor_px() { self.move_drag(px); }
+            if self.finish_drag(model) { return None; }
+        }
         platform::capture_pointer(&self.canvases[idx].window, false);
         let pressed = self.pressed.take();
-        let drag = self.drag.take();
         let resize = self.resize.take();
 
         if let Some(rs) = resize {
-            let scale = self.canvases[idx].desc.scale.max(0.5);
-            let mon_x = self.canvases[idx].desc.phys_x;
-            let mon_y = self.canvases[idx].desc.phys_y;
-            let nx = mon_x + (rs.preview_rect.x * scale).round() as i32;
-            let ny = mon_y + (rs.preview_rect.y * scale).round() as i32;
-            model.native_command(
-                "widgetUpdate",
-                json!({
-                    "id": rs.widget_id,
-                    "x": nx,
-                    "y": ny,
-                    "width": rs.preview_rect.w.round(),
-                    "height": rs.preview_rect.h.round(),
-                }),
-            );
+            let monitor = &self.canvases[idx].desc;
+            let mut value = placement_update(&rs.widget_id, monitor, rs.preview_rect);
+            value["width"] = json!(rs.preview_rect.w.round());
+            value["height"] = json!(rs.preview_rect.h.round());
+            model.native_command("widgetUpdate", value);
             self.refresh_input_regions();
             self.canvases[idx].window.request_redraw();
             return None;
         }
 
-        if let Some(d) = drag {
-            if d.moved {
-                if let Some(target_id) = d.stack_target {
-                    if let Some(base) = model
-                        .desktop_widgets
-                        .items
-                        .iter()
-                        .find(|p| p.id == target_id)
-                        .cloned()
-                    {
-                        merge_stack_into(model, &mut self.stacks, &base, &d.widget_id);
-                    }
-                } else {
-                    let scale = self.canvases[idx].desc.scale.max(0.5);
-                    let nx = self.canvases[idx].desc.phys_x
-                        + (d.preview_rect.x * scale).round() as i32;
-                    let ny = self.canvases[idx].desc.phys_y
-                        + (d.preview_rect.y * scale).round() as i32;
-                    let stack_group = model
-                        .desktop_widgets
-                        .items
-                        .iter()
-                        .find(|p| p.id == d.widget_id)
-                        .map(|p| p.stack_id.clone())
-                        .unwrap_or_default();
-                    if stack_group.is_empty() {
-                        if self.edit_mode {
-                            model.native_command(
-                                "widgetUpdate",
-                                json!({
-                                    "id": d.widget_id,
-                                    "x": nx,
-                                    "y": ny,
-                                    "width": d.preview_rect.w.round(),
-                                    "height": d.preview_rect.h.round(),
-                                }),
-                            );
-                        } else {
-                            model.native_command(
-                                "widgetUpdate",
-                                json!({"id": d.widget_id, "x": nx, "y": ny}),
-                            );
-                        }
-                    } else {
-                        let members: Vec<String> = model
-                            .desktop_widgets
-                            .items
-                            .iter()
-                            .filter(|p| p.stack_id == stack_group)
-                            .map(|p| p.id.clone())
-                            .collect();
-                        for mid in members {
-                            model.native_command(
-                                "widgetUpdate",
-                                json!({"id": mid, "x": nx, "y": ny}),
-                            );
-                        }
-                    }
-                }
-                self.refresh_input_regions();
-                self.canvases[idx].window.request_redraw();
-                return None;
-            }
-        }
 
         self.refresh_input_regions();
 
@@ -1356,32 +1388,17 @@ impl Host {
                 None
             }
             Action::EditModeAutoAlign => {
-                let scale = self.canvases[idx].desc.scale.max(0.5);
-                let mon_x = self.canvases[idx].desc.phys_x;
-                let mon_y = self.canvases[idx].desc.phys_y;
-                let grid = compute_grid(
-                    self.canvases[idx].desc.phys_w as f64 / scale,
-                    self.canvases[idx].desc.phys_h as f64 / scale,
-                );
-                let items: Vec<(String, Rect2D)> = self.canvases[idx]
-                    .slots
-                    .iter()
-                    .filter(|s| !s.hidden)
-                    .map(|s| (s.id.clone(), s.rect))
-                    .collect();
-                for (wid, aligned) in auto_pack_grid(&items, &grid) {
-                    let nx = mon_x + (aligned.x * scale).round() as i32;
-                    let ny = mon_y + (aligned.y * scale).round() as i32;
-                    model.native_command(
-                        "widgetUpdate",
-                        json!({
-                            "id": wid,
-                            "x": nx,
-                            "y": ny,
-                            "width": aligned.w.round(),
-                            "height": aligned.h.round(),
-                        }),
-                    );
+                let monitor = &self.canvases[idx].desc;
+                let work = monitor.work_rect();
+                let grid = compute_grid(work.w, work.h);
+                let items: Vec<_> = self.canvases[idx].slots.iter().filter(|s| !s.hidden)
+                    .map(|s| (s.id.clone(), s.rect)).collect();
+                for (id, aligned) in auto_pack_grid(&items, &grid) {
+                    let mut value = placement_update(&id, monitor, monitor.clamp_to_work(aligned));
+                    value["width"] = json!(aligned.w.round());
+                    value["height"] = json!(aligned.h.round());
+                    value["moveStack"] = json!(true);
+                    model.native_command("widgetUpdate", value);
                 }
                 win.request_redraw();
                 None
@@ -1599,7 +1616,9 @@ impl Host {
                 if let Some((title, target)) = resolve_dropped_launcher(path) {
                     let mut cfg = p.config.clone();
                     let entry = format!("{title}|{target}");
-                    if !cfg.items.iter().any(|existing| existing == &entry || existing == &target) {
+                    if !cfg.items.iter().any(|existing| {
+                        existing.split('|').nth(1).unwrap_or(existing).trim().eq_ignore_ascii_case(&target)
+                    }) {
                         cfg.items.insert(0, entry);
                         cfg.items.truncate(9);
                         model.native_command("widgetUpdate", json!({"id": p.id, "config": cfg}));
@@ -1614,6 +1633,10 @@ impl Host {
 
     fn handle_key(&mut self, key: Key, model: &mut Model) -> Option<Action> {
         if key == Key::Named(NamedKey::Escape) {
+            if self.drag.is_some() {
+                self.cancel_drag();
+                return None;
+            }
             if self.note_edit.take().is_some() {
                 for c in &self.canvases {
                     c.window.set_ime_allowed(false);
@@ -1753,40 +1776,24 @@ fn detect_edges(r: Rect2D, pt: (f64, f64)) -> Edges {
     }
 }
 
-fn collect_monitors(event: &ActiveEventLoop) -> Vec<MonitorDesc> {
-    let mut out = Vec::new();
-    for m in event.available_monitors() {
-        let s = m.size();
-        if s.width == 0 || s.height == 0 {
-            continue;
-        }
-        let p = m.position();
-        out.push(MonitorDesc {
-            key: format!("{}:{}:{}x{}", p.x, p.y, s.width, s.height),
-            phys_x: p.x,
-            phys_y: p.y,
-            phys_w: s.width,
-            phys_h: s.height,
-            scale: m.scale_factor(),
-        });
-    }
-    if out.is_empty() {
-        if let Some(m) = event.primary_monitor() {
-            let s = m.size();
-            let p = m.position();
-            if s.width > 0 && s.height > 0 {
-                out.push(MonitorDesc {
-                    key: format!("{}:{}:{}x{}", p.x, p.y, s.width, s.height),
-                    phys_x: p.x,
-                    phys_y: p.y,
-                    phys_w: s.width,
-                    phys_h: s.height,
-                    scale: m.scale_factor(),
-                });
-            }
-        }
-    }
-    out
+fn cursor_px() -> Option<(f64, f64)> {
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt) }.ok()?;
+    Some((pt.x as f64, pt.y as f64))
+}
+
+fn collect_monitors() -> Vec<MonitorDesc> {
+    lyric_backend::displays::with_displays(|displays| displays.iter().map(|d| MonitorDesc {
+        key: d.id.clone(),
+        primary: d.primary,
+        screen: (d.bounds.left, d.bounds.top, d.bounds.right, d.bounds.bottom),
+        phys_x: d.work.left,
+        phys_y: d.work.top,
+        phys_w: (d.work.right - d.work.left) as u32,
+        phys_h: (d.work.bottom - d.work.top) as u32,
+        scale: d.dpi as f64 / 96.,
+    }).collect())
 }
 
 fn create_canvas(
@@ -1805,7 +1812,8 @@ fn create_canvas(
         .with_drag_and_drop(true)
         .with_resizable(false)
         .with_skip_taskbar(true)
-        .with_visible(true)
+        .with_visible(false)
+        .with_active(false)
         .with_inner_size(PhysicalSize::new(desc.phys_w, desc.phys_h))
         .with_position(PhysicalPosition::new(desc.phys_x, desc.phys_y));
     let window = match event.create_window(attrs) {
@@ -1824,9 +1832,14 @@ fn create_canvas(
             return None;
         }
     };
-    window.set_visible(true);
+    // Start with an empty region; sync installs only the current widget hits.
+    platform::apply_input_region(&window, &[], false);
     platform::show_inactive(&window);
-    platform::set_dashboard_layer(&window, dashboard_open);
+    if dashboard_open {
+        platform::raise_dashboard_canvas(&window);
+    } else {
+        platform::set_dashboard_layer(&window, false);
+    }
     Some(MonitorCanvas {
         desc,
         window,

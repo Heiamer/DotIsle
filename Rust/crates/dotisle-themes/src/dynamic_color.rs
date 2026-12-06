@@ -3,7 +3,6 @@ use std::cell::RefCell;
 use material_colors::{color::Argb,dynamic_color::{DynamicScheme,Variant}};
 use crate::monet::Scheme;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]pub enum Source{Content,System,Custom}
-impl Source{pub fn parse(v:&str)->Self{match v{"System"=>Self::System,"Custom"=>Self::Custom,_=>Self::Content}}pub fn key(self)->&'static str{match self{Self::Content=>"Content",Self::System=>"System",Self::Custom=>"Custom"}}}
 fn rgb(c:Argb)->u32{(c.red as u32)<<16|(c.green as u32)<<8|c.blue as u32}
 macro_rules! roles{($($name:ident),*$(,)?)=>{
  #[derive(Clone,Copy,Debug,PartialEq,serde::Serialize,serde::Deserialize)]pub struct Roles{$(pub $name:u32,)*}

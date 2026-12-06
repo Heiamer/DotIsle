@@ -305,6 +305,12 @@ impl Overlay {
         self.visible() && matches!(self.content, Some(Content::Alert { .. }))
     }
 
+    pub fn cancel_alert_prefix(&mut self, prefix: &str) {
+        if matches!(&self.content, Some(Content::Alert { alert, .. }) if alert.key.starts_with(prefix)) {
+            unsafe { self.clear(); }
+        }
+    }
+
     fn set_click_through(&mut self, enabled: bool) {
         if self.click_through == enabled || self.hwnd == HWND::default() {
             return;
@@ -414,11 +420,11 @@ impl Overlay {
         theme: MaterialTheme,
     ) -> Result<()> {
         let work_w = monitor_work_width(monitor);
-        let provisional = plan_card(work_w, 440., 80.);
+        let provisional = plan_card(work_w, crate::banner::NOTICE_WIDTH, 80.);
         self.ensure_window(monitor, font, true, provisional.host_w, provisional.host_h)?;
         self.set_theme(theme)?;
         if let Some(r) = &mut self.renderer {
-            let _ = r.set_notification_icon(notice.icon.as_deref());
+            r.set_notice_images(&notice);
         }
         let h = self
             .renderer
@@ -426,7 +432,7 @@ impl Overlay {
             .and_then(|r| r.notification_height(&notice, provisional.card.w).ok())
             .unwrap_or(80.)
             .clamp(64., 98.);
-        let plan = plan_card(work_w, 440., h);
+        let plan = plan_card(work_w, crate::banner::NOTICE_WIDTH, h);
         self.ensure_window(monitor, font, true, plan.host_w, plan.host_h)?;
         self.content = Some(Content::Notice {
             notice,
@@ -578,6 +584,15 @@ impl Overlay {
         if self.hwnd != HWND::default() {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
+    }
+
+    pub fn refresh_source_icon(&mut self, icons: &mut crate::app_icon::Cache) {
+        self.dirty |= match &mut self.content {
+            Some(Content::Notice { notice, .. }) => self.renderer.as_mut()
+                .is_some_and(|renderer| renderer.refresh_notification_icon(notice, icons)),
+            Some(Content::Alert { alert, .. }) => alert.refresh_source_icon(icons, self.dpi as u32),
+            _ => false,
+        };
     }
 
     pub unsafe fn tick(&mut self) -> Result<Option<Event>> {

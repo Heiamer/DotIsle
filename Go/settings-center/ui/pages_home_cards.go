@@ -247,7 +247,9 @@ func (a *App) deckNotificationsCard(c *ui.Context, p *Palette, w, h float32) {
 		y := 108 + float32(j)*64
 		ui.Box(c).Absolute().Left(22).Top(y).Width(w - 44).Height(56).
 			Radius(16).Background(AlphaCol(s.High, 0.6))
-		Icon(c, "volume_up", 36, y+17, 20, s.OnSurfaceVariant)
+		a.notificationRowIcon(c, goHistoryEvent{
+			ID: stateString(event, "", "id"), Kind: stateString(event, "", "kind"), SourceID: notificationSourceID(event),
+		}, 36, y+17, 20, s.OnSurfaceVariant)
 		Label(c, stateString(event, "通知", "title"), 74, y+5, 14, s.OnSurface, true, w-270)
 		Label(c, stateString(event, "", "body"), 74, y+31, 11, s.OnSurfaceVariant, false, w-270)
 		Label(c, stateString(event, "", "clock"), w-174, y+8, 10, s.OnSurfaceVariant, false, 132)

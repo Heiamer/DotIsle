@@ -47,7 +47,7 @@ func (a *App) overviewTileConfig(kind string) map[string]any {
 }
 
 func (a *App) openOverviewEditor(kind string) {
-	if !overviewConfigurable(kind) || a.overviewEditor != nil {
+	if !a.extensionEnabled(PageWidgets) || !overviewConfigurable(kind) || a.overviewEditor != nil {
 		return
 	}
 	e := &overviewEditorState{kind: kind, config: map[string]any{}}

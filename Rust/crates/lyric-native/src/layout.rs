@@ -1,5 +1,6 @@
 pub use lyric_core::music_layout::{Rect,MusicLayout,music_geometry,mini_music_geometry,music_height,cover_corner_radius};
 pub use lyric_core::island_layout::{Anchor, Layout};
+
 /// Digital timer controls share their painted bounds with pointer hit testing.
 pub fn timer_buttons(w:f64,h:f64)->[(i32,Rect);3]{let y=h-56.;[(31,Rect::new(20.,y,72.,40.)),(30,Rect::new(100.,y,w-200.,40.)),(7,Rect::new(w-92.,y,72.,40.))]}
 pub fn todo_rows(width:f64,count:usize)->impl Iterator<Item=Rect>{(0..count.min(2)).map(move|i|Rect::new(20.,54.+i as f64*50.,width-40.,42.))}
@@ -114,25 +115,39 @@ pub fn mini_hit(w:f64,h:f64,panel:Option<&crate::activities::Panel>,x:f64,y:f64)
 // The reference tool cards are 442 x 213 DIP. These helpers are the single shared
 // source for both paint and pointer geometry; the old LightField path keeps the
 // original timer/todo/update helpers above.
-pub const A1_PANEL_WIDTH:f64=442.;
-pub const A1_PANEL_HEIGHT:f64=213.;
+pub const A1_PANEL_WIDTH:f64=lyric_core::island_layout::CARD_WIDTH;
+pub const A1_PANEL_HEIGHT:f64=lyric_core::island_layout::CARD_HEIGHT;
 pub fn a1_close(w:f64)->Rect{Rect::new(w-39.,13.,25.,25.)}
-pub fn a1_stage(w:f64,h:f64)->Rect{Rect::new(18.,50.,(w-36.).max(80.),(h-106.).max(64.))}
+pub fn a1_stage(w:f64,h:f64)->Rect{Rect::new(16.,48.,(w-32.).max(80.),(h-101.).max(64.))}
 pub fn a1_timer_segments(w:f64)->[Rect;2]{let x=w-145.;[Rect::new(x,13.,50.,25.),Rect::new(x+50.,13.,50.,25.)]}
+pub const TIMER_COUNTDOWN_TAB: i32 = 32;
+pub const TIMER_STOPWATCH_TAB: i32 = 33;
 pub fn a1_timer_buttons(w:f64,h:f64)->[(i32,Rect);3]{[
     (31,Rect::new(w-112.,h-37.,44.,20.)),
-    (30,Rect::new(w/2.-51.,h-42.,70.,26.)),
+    (30,Rect::new((w-70.)/2.,h-40.,70.,26.)),
     (7,Rect::new(w-62.,h-37.,44.,20.)),
 ]}
 pub fn a1_todo_new(w:f64)->Rect{Rect::new(w-99.,15.,48.,20.)}
 pub fn a1_todo_viewport(w:f64,h:f64)->Rect{Rect::new(18.,49.,(w-36.).max(80.),(h-101.).max(64.))}
-pub fn a1_todo_row_rect(w:f64,index:usize,scroll:f64)->Rect{Rect::new(18.,60.5+index as f64*29.5-scroll,(w-36.).max(80.),29.)}
+pub const A1_TODO_ROW_STEP:f64=29.5;
+pub fn a1_todo_row_rect(w:f64,index:usize,scroll:f64)->Rect{Rect::new(18.,60.5+index as f64*A1_TODO_ROW_STEP-scroll,(w-36.).max(80.),29.)}
+/// A1 paint, wheel and pointer bounds all use the same 29.5 DIP step and content extent.
+pub fn a1_todo_max_scroll(h:f64,count:usize)->f64{let stage=a1_todo_viewport(442.,h);(count as f64*A1_TODO_ROW_STEP-stage.h+12.).max(0.)}
+pub fn a1_todo_time_hit(w:f64,index:usize,scroll:f64)->Rect{let row=a1_todo_row_rect(w,index,scroll);Rect::new(row.x+row.w-110.,row.y,92.,row.h)}
+pub fn a1_todo_complete_hit(w:f64,index:usize,scroll:f64,snooze:bool)->Rect{let row=a1_todo_row_rect(w,index,scroll);let end=if snooze{a1_todo_time_hit(w,index,scroll).x-4.}else{row.x+row.w};Rect::new(row.x,row.y,(end-row.x).max(0.),row.h)}
 pub fn a1_todo_hit(w:f64,h:f64,count:usize,scroll:f64,x:f64,y:f64)->Option<usize>{
     let vp=a1_todo_viewport(w,h);
     if !vp.contains(x,y){return None;}
-    (0..count).find(|&i|{let r=a1_todo_row_rect(w,i,scroll);r.contains(x,y)&&r.y>=vp.y-1.&&r.y+r.h<=vp.y+vp.h+1.})
+    (0..count).find(|&i|{let r=a1_todo_row_rect(w,i,scroll);r.contains(x,y)&&r.y>=vp.y+11.&&r.y+r.h<=vp.y+vp.h})
 }
 pub fn a1_todo_footer(w:f64,h:f64)->Rect{Rect::new(w-103.,h-39.,83.,25.)}
+pub fn a1_todo_undo(w:f64,h:f64)->Rect{Rect::new(172.,h-39.,64.,25.)}
+pub fn a1_todo_paste(w:f64,h:f64)->Rect{Rect::new(30.,h-89.,92.,25.)}
+pub fn a1_todo_edit(w:f64,h:f64)->Rect{Rect::new(w-124.,h-89.,92.,25.)}
+pub fn a1_todo_create(w:f64,h:f64)->Rect{Rect::new(w-123.,h-41.,103.,27.)}
+pub fn a1_todo_back(w:f64,h:f64)->Rect{Rect::new(18.,h-41.,68.,27.)}
+pub fn a1_todo_retry(w:f64,h:f64)->Rect{Rect::new(244.,h-39.,87.,25.)}
+pub fn a1_todo_snooze_options(w:f64,h:f64)->[(i32,Rect);3]{let y=76.;[(1110,Rect::new(32.,y,116.,34.)),(1111,Rect::new(163.,y,116.,34.)),(1112,Rect::new(w-148.,y,116.,34.))]}
 pub fn a1_update_primary(w:f64,h:f64)->Rect{Rect::new(w-141.,h-42.,72.,26.)}
 pub fn a1_update_secondary(w:f64,h:f64,phase:&str)->Option<(i32,Rect,&'static str)>{
     match phase {
@@ -145,10 +160,11 @@ pub fn a1_update_secondary(w:f64,h:f64,phase:&str)->Option<(i32,Rect,&'static st
 pub fn a1_plugin_refresh(w:f64,h:f64)->Rect{Rect::new(w-84.,h-40.,66.,20.)}
 pub fn a1_resident_buttons(w:f64)->[(i32,Rect,&'static str);3]{
     let width=(w-60.)/3.;
+    let y = A1_PANEL_HEIGHT - 39.;
     [
-        (crate::resident::FOCUS,Rect::new(20.,102.,width,30.),"开始专注"),
-        (crate::resident::TODO,Rect::new(30.+width,102.,width,30.),"快速记待办"),
-        (crate::resident::CENTER,Rect::new(40.+2.*width,102.,width,30.),"控制中心"),
+        (crate::resident::FOCUS,Rect::new(20.,y,width,28.),"开始专注"),
+        (crate::resident::TODO,Rect::new(30.+width,y,width,28.),"快速记待办"),
+        (crate::resident::CENTER,Rect::new(40.+2.*width,y,width,28.),"控制中心"),
     ]
 }
 pub fn update_close(w:f64)->Rect{let r=dotisle_render::update_card::close(w);Rect::new(r.x0,r.y0,r.width(),r.height())}

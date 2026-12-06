@@ -1,6 +1,8 @@
 //! C ABI for desktop widgets embedded in the Go control center.
 //! The caller owns all buffers; JSON is copied before returning across the ABI.
 mod apple_desktop;
+mod app_folder_icons;
+mod macos27;
 mod desktop_cards;
 mod desktop_host;
 mod draw;
@@ -13,6 +15,7 @@ mod views;
 mod widget_extras;
 mod widgets;
 mod verify;
+mod library_preview;
 #[cfg(test)]mod abi_tests;
 #[cfg(test)]mod native_fixture_tests;
 #[cfg(test)]mod render_tests;
@@ -45,6 +48,18 @@ unsafe fn input<'a>(data:*const u8,len:usize)->Result<&'a [u8],()> {if data.is_n
 #[no_mangle]pub unsafe extern "C" fn dotisle_desktop_verify(data:*const u8,len:usize)->i32{
  let Ok(bytes)=input(data,len)else{return 1};let Ok(path)=std::str::from_utf8(bytes)else{return 1};
  match std::panic::catch_unwind(||verify::capture(std::path::Path::new(path))){Ok(Ok(()))=>0,Ok(Err(e))=>{eprintln!("desktop verification: {e}");3},Err(_)=>4}
+}
+#[no_mangle]
+pub unsafe extern "C" fn dotisle_desktop_preview(data: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize {
+    let result = std::panic::catch_unwind(|| {
+        let input = input(data, len).map_err(|_| "invalid buffer".to_owned())?;
+        library_preview::capture(serde_json::from_slice(input).map_err(|error| error.to_string())?)
+    });
+    match result {
+        Ok(Ok(bytes)) => write_output(&bytes, out, capacity),
+        Ok(Err(error)) => { eprintln!("widget preview: {error}"); 0 }
+        Err(_) => 0,
+    }
 }
 // Shared geometry prevents the Go editor from drifting from the native island.
 #[no_mangle]pub unsafe extern "C" fn dotisle_desktop_layout(data:*const u8,len:usize,out:*mut u8,capacity:usize)->isize{
@@ -87,6 +102,12 @@ impl ApplicationHandler for Runtime{
 }
 fn run(data:PathBuf)->Result<(),String>{
  let Some(_guard)=platform::center_instance(&data)?else{return Ok(())};
+ // The DLL may run inside a process that already selected its DPI mode.
+ // Set per-monitor v2 on this dedicated window thread before Winit creates any HWND.
+ unsafe {
+  use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext,DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+  let _=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+ }
  let event=EventLoop::builder().with_any_thread(true).build().map_err(|e|e.to_string())?;
  PROXY.set(event.create_proxy()).map_err(|_|"desktop event loop already initialized")?;
  let mut app=Runtime{model:model::Model::new(),host:desktop_host::Host::new(),gpu:gpu::Gpu::new(),text:draw::Text::new_lazy_japanese(),timeline:Default::default(),last:Instant::now(),started:Instant::now()};

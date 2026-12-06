@@ -58,10 +58,16 @@ func (a *App) addPluginCard(id string) {
 }
 func (a *App) pluginsPage(c *ui.Context, x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
-	y = a.reminderPluginRows(c, x, y, w)
+	if !a.Shell60 {
+		y = a.reminderPluginRows(c, x, y, w)
+	}
 	y = a.overviewPluginRow(c, x, y, w)
-	y = a.quotaPluginRow(c, x, y, w)
-	y = a.mailPluginRow(c, x, y, w)
+	if !a.Shell60 || a.extensionEnabled(PageQuota60) {
+		y = a.quotaPluginRow(c, x, y, w)
+	}
+	if !a.Shell60 || a.extensionEnabled(PageMail60) {
+		y = a.mailPluginRow(c, x, y, w)
+	}
 	Label(c, "插件积木", x, y, 24, s.OnSurface, true, w-170)
 	Button(c, p, "安装插件", x+w-150, y, 150, 38, "添加本地插件", "add", true, a.Connected, func() {
 		if a.Win != nil {
@@ -112,11 +118,11 @@ func (a *App) pluginsPage(c *ui.Context, x, y, w float32) float32 {
 			Label(c, pluginChoice(enabled, "灵动岛 · 已接入", "灵动岛 · 已停用"), bx, y+136, 12, s.Primary, false, 170)
 			bx += 174
 		}
-		if len(pluginBlocks(entry, "overview")) > 0 {
+		if a.extensionEnabled(PageWidgets) && len(pluginBlocks(entry, "overview")) > 0 {
 			Button(c, p, "添加插件到概览 "+id, bx, y+124, 136, 38, "添加到概览", "add", false, enabled && err == "", func() { a.addPluginCard(id) })
 			bx += 148
 		}
-		if len(pluginBlocks(entry, "desktop")) > 0 {
+		if a.extensionEnabled(PageWidgets) && len(pluginBlocks(entry, "desktop")) > 0 {
 			Button(c, p, "添加插件到桌面 "+id, bx, y+124, 136, 38, "添加到桌面", "add", false, a.Connected && enabled && err == "" && a.widgetCount() < 16, func() {
 				a.command("widgetAdd", map[string]any{"kind": "plugin", "size": "large", "config": map[string]any{"pluginId": id, "title": name}})
 			})

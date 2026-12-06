@@ -1,4 +1,3 @@
-use dotisle_module_storage as lyric_backend;
 // Per-placement content. Empty values represent an unconfigured widget.
 use crate::desktop_widgets::{Date, Kind};
 use serde::{Deserialize, Serialize};
@@ -127,22 +126,14 @@ pub fn ordinal(date: Date) -> i64 {
     days + date.day as i64 - 1
 }
 pub fn date_ordinal(value: &str) -> Option<i64> {
-    let parts = value
-        .split('-')
-        .map(str::parse::<u32>)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    if parts.len() != 3 || !(1900..=9999).contains(&parts[0]) || !(1..=12).contains(&parts[1]) {
+    let mut parts = value.split('-');
+    let year = parts.next()?.parse::<u32>().ok()?;
+    let month = parts.next()?.parse::<u32>().ok()?;
+    let day = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() || !(1900..=9999).contains(&year) || !(1..=12).contains(&month) {
         return None;
     }
-    let date = Date {
-        year: parts[0] as i32,
-        month: parts[1],
-        day: parts[2],
-        hour: 0,
-        minute: 0,
-        second: 0,
-    };
+    let date = Date { year: year as i32, month, day };
     (date.day >= 1 && date.day <= date.days()).then(|| ordinal(date))
 }
 

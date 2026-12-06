@@ -13,6 +13,7 @@ import (
 type overviewState struct {
 	config                                                     prefs.Overview
 	loaded, edit, manage                                       bool
+	widgetsDisabled                                            bool
 	catalogScroll                                              ui.ScrollState
 	catalogHeight                                              float32
 	catalogMode                                                string
@@ -31,20 +32,56 @@ type overviewRect struct {
 }
 
 func (a *App) loadOverview() {
-	if a.overview.loaded {
+	disabled := !a.extensionEnabled(PageWidgets)
+	if a.overview.loaded && a.overview.widgetsDisabled == disabled {
 		return
 	}
 	a.overview.loaded = true
+	a.overview.widgetsDisabled = disabled
 	p, err := prefs.LoadOverview(filepath.Join(a.Data, "center-overview.json"))
+	if disabled {
+		p.Cards = overviewBuiltins(p.Cards)
+		p.ScrollPages = overviewBuiltins(p.ScrollPages)
+		if len(p.ScrollPages) == 0 {
+			p.ScrollPages = []string{"music"}
+		}
+		p.Information = nil
+		for key := range p.Sizes {
+			if overviewWidgetKey(key) {
+				delete(p.Sizes, key)
+			}
+		}
+	}
 	a.overview.config = p
 	if err != nil {
 		a.pushToast("概览配置读取失败：" + err.Error())
 	}
 }
 func (a *App) saveOverview() {
+	if !a.extensionEnabled(PageWidgets) {
+		return
+	}
 	if err := prefs.SaveOverview(filepath.Join(a.Data, "center-overview.json"), a.overview.config); err != nil {
 		a.pushToast("概览配置保存失败：" + err.Error())
 	}
+}
+
+func overviewWidgetKey(key string) bool {
+	switch key {
+	case "widgets", "information", "wireless", "agenda", "cpu", "memory", "week":
+		return true
+	}
+	return strings.HasPrefix(key, "widget:") || strings.HasPrefix(key, "plugin:")
+}
+
+func overviewBuiltins(keys []string) []string {
+	var visible []string
+	for _, key := range keys {
+		if !overviewWidgetKey(key) {
+			visible = append(visible, key)
+		}
+	}
+	return visible
 }
 func overviewName(key string) string {
 	if strings.HasPrefix(key, "plugin:") {
@@ -133,7 +170,8 @@ func (a *App) overviewPage(c *ui.Context, x, y, w float32) float32 {
 	if a.overview.config.View == "scroll" {
 		selected = 1
 	}
-	if a.overview.config.ScrollPlugin {
+	widgetsEnabled := a.extensionEnabled(PageWidgets)
+	if widgetsEnabled && a.overview.config.ScrollPlugin {
 		Segmented(c, p, x, y, 224, []string{"卡片视图", "滚动视图"}, selected, func(index int) {
 			a.setOverviewView([]string{"cards", "scroll"}[index])
 		})
@@ -141,7 +179,9 @@ func (a *App) overviewPage(c *ui.Context, x, y, w float32) float32 {
 	if selected == 1 {
 		pages := a.scrollPages()
 		Label(c, "滚轮切换 · "+itoa(len(pages))+" 页", x+242, y+12, 12, s.OnSurfaceVariant, false, w-480)
-		Button(c, p, "自定义滚动页", x+w-208, y+2, 120, 36, "自定义页面", "add", true, true, func() { a.openOverviewCatalog("scroll") })
+		if widgetsEnabled {
+			Button(c, p, "自定义滚动页", x+w-208, y+2, 120, 36, "自定义页面", "add", true, true, func() { a.openOverviewCatalog("scroll") })
+		}
 		IconButton(c, p, "上一张概览卡片", x+w-80, y+2, 36, 36, "arrow_back", false, len(pages) > 1, func() { a.StepOverview(-1) })
 		IconButton(c, p, "下一张概览卡片", x+w-36, y+2, 36, 36, "arrow_forward", false, len(pages) > 1, func() { a.StepOverview(1) })
 		ring := ui.Box(c).Absolute().Left(x).Top(y + 56).Width(w).Height(float32(clipH) - y - 56).Clip()
@@ -155,8 +195,10 @@ func (a *App) overviewPage(c *ui.Context, x, y, w float32) float32 {
 	if a.overview.edit {
 		label = "完成排列"
 	}
-	Button(c, p, "调整概览排列", x+w-224, y+2, 112, 36, label, "", true, true, func() { a.cancelOverviewGesture(); a.overview.edit = !a.overview.edit })
-	Button(c, p, "自定义概览组件", x+w-104, y+2, 104, 36, "自定义", "add", true, true, func() { a.openOverviewCatalog("cards") })
+	if widgetsEnabled {
+		Button(c, p, "调整概览排列", x+w-224, y+2, 112, 36, label, "", true, true, func() { a.cancelOverviewGesture(); a.overview.edit = !a.overview.edit })
+		Button(c, p, "自定义概览组件", x+w-104, y+2, 104, 36, "自定义", "add", true, true, func() { a.openOverviewCatalog("cards") })
+	}
 	a.overview.resizeOrigin = x
 	rects := overviewLayoutSized(a.overview.config.Cards, a.overview.config.Sizes, x, y+56, w)
 	bottom := y + 56
@@ -164,9 +206,11 @@ func (a *App) overviewPage(c *ui.Context, x, y, w float32) float32 {
 		a.renderOverviewCard(c, rect)
 		bottom = max(bottom, rect.y+rect.h)
 	}
-	for _, rect := range rects {
-		a.overviewHandle(c, rect, rects)
-		a.overviewResizeHandle(c, rect, w)
+	if widgetsEnabled {
+		for _, rect := range rects {
+			a.overviewHandle(c, rect, rects)
+			a.overviewResizeHandle(c, rect, w)
+		}
 	}
 	if a.overview.dragging != "" {
 		for _, rect := range rects {
@@ -293,6 +337,9 @@ func (a *App) overviewExtra(c *ui.Context, r overviewRect) {
 		labels := []string{"待办事项", "进行中计时", "桌面组件", "通知记录"}
 		history, _ := a.State["notificationHistory"].([]any)
 		values := []int{a.pendingTodos(), a.runningTimers(), a.widgetCount(), len(history)}
+		if !a.extensionEnabled(PageWidgets) {
+			labels, values = append(labels[:2], labels[3:]...), append(values[:2], values[3:]...)
+		}
 		tileW := (w - 52) / 2
 		for i, label := range labels {
 			xx, yy := x+20+float32(i%2)*(tileW+12), y+54+float32(i/2)*82
@@ -312,9 +359,14 @@ func (a *App) overviewExtra(c *ui.Context, r overviewRect) {
 				break
 			}
 			top := y + 54 + float32(i)*63
-			Label(c, event.Title, x+20, top, 14, s.OnSurface, true, w-104)
+			textX := x + 20
+			if event.Kind == "notice" {
+				a.notificationRowIcon(c, event, textX, top+9, 24, s.OnSurfaceVariant)
+				textX += 34
+			}
+			Label(c, event.Title, textX, top, 14, s.OnSurface, true, x+w-textX-84)
 			Label(c, event.Clock, x+w-70, top+2, 10, s.OnSurfaceVariant, false, 50)
-			Label(c, event.AppName+"  "+event.Body, x+20, top+28, 11, s.OnSurfaceVariant, false, w-40)
+			Label(c, event.AppName+"  "+event.Body, textX, top+28, 11, s.OnSurfaceVariant, false, x+w-textX-20)
 			if i == 0 {
 				ui.Box(c).Absolute().Left(x + 20).Top(top + 53).Width(w - 40).Height(1).Background(Col(s.OutlineVariant)).IgnoreInput(true)
 			}

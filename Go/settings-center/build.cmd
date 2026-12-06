@@ -7,7 +7,17 @@ for /f "tokens=2" %%V in ('findstr /b /c:"go " go.mod') do if not defined DOTISL
 if not defined GOCACHE set "GOCACHE=%TEMP%\DotIsle-go-build"
 set "FMT_REPORT=%TEMP%\dotisle-gofmt-%RANDOM%.txt"
 echo === gofmt check ===
-gofmt -l . > "%FMT_REPORT%"
+rem Only this module's own sources are formatted. The untracked text-super\,
+rem font-ab\ and text-macos-ab\ directories hold A/B comparison renders and a
+rem 50 MB vendored copy of MyGo v0.11.1; they are neither part of the module
+rem build nor ours to reformat. "gofmt -l ." walks every directory below the
+rem module root, so each package directory is named instead: cmd, consent,
+rem desktop, docs, island, lyrics, mailbox, prefs, themes and ui, plus the
+rem root's own *.go files.
+set "FMT_DIRS=cmd consent desktop docs island lyrics mailbox prefs themes ui"
+set "FMT_ROOT="
+for %%F in (*.go) do call :addfmt "%%F"
+gofmt -l %FMT_ROOT% %FMT_DIRS% > "%FMT_REPORT%"
 if errorlevel 1 exit /b 1
 for %%F in ("%FMT_REPORT%") do if %%~zF GTR 0 (
   type "%FMT_REPORT%"
@@ -33,3 +43,7 @@ go test -modfile="%CENTER_MOD%" -count=1 -timeout=30s github.com/egoist/mygo/ui 
 if errorlevel 1 exit /b 1
 echo BUILD_AND_TESTS=PASS
 exit /b 0
+
+:addfmt
+set "FMT_ROOT=%FMT_ROOT% %~1"
+goto :eof

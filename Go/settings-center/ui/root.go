@@ -69,6 +69,9 @@ type App struct {
 	layoutLoaded   bool
 	navigationOpen bool
 
+	extensionPending  map[string]bool
+	notificationIcons notificationIconCache
+
 	// DotIsle 1.0 control-center shell (B/C/D/E). Shell60 switches the visible
 	// navigation, overview, focus/todos, island and quota pages to the new
 	// production views; the legacy page path remains for 5.x regression tests.
@@ -82,8 +85,11 @@ type App struct {
 	quotaSearch60         string
 	quotaTab60            int
 	islandPreview60       int
+	nativeIslandPreview60 nativeIslandPreview60
+	islandModuleDrag60    islandModuleDrag60
 	islandDraft           islandDraft60
 	usage60               usageTracker60
+	workflowEdit60        workflowEdit60
 	layoutEdit60          bool
 	layoutDraft60         []string
 	calendarMonthOffset60 int
@@ -96,16 +102,19 @@ type App struct {
 	workflowDraftError string
 
 	// Widgets page: per-kind size choices (model.widget_sizes), default medium.
-	widgetSizes      map[string]string
-	musicEditor      *musicEditor
-	progressPreview  progressPreviewState
-	gestureTutorial  *gestureTutorial
-	tutorialRequired bool
-	curveDraft       *motionCurveDraft
-	widgetEditor     *widgetEditorState
-	overviewEditor   *overviewEditorState
-	widgetExamples   *App
-	reminderFields   [4]leafEditField
+	widgetSizes         map[string]string
+	musicEditor         *musicEditor
+	progressPreview     progressPreviewState
+	gestureTutorial     *gestureTutorial
+	tutorialRequired    bool
+	curveDraft          *motionCurveDraft
+	widgetEditor        *widgetEditorState
+	overviewEditor      *overviewEditorState
+	widgetExamples      *App
+	widgetLibrary       *widgetLibraryState
+	localFoldersPending bool
+	startupWidgetsOff   bool
+	reminderFields      [4]leafEditField
 
 	// Open color picker dialog and the toast message (fresh for a few seconds).
 	picker         *pickerState
@@ -243,6 +252,10 @@ func (a *App) applyPendingPage() {
 		a.forceGestureTutorial()
 	case "plugins":
 		a.navigate(PagePlugins)
+	case "extensions":
+		a.openSettings(tabExtensions)
+	case "quota":
+		a.navigate(PageQuota60)
 	case "mail":
 		if a.Shell60 {
 			a.navigate(PageMail60)
@@ -262,11 +275,7 @@ func (a *App) applyPendingPage() {
 			a.navigate(PagePlugins)
 		}
 	case "widgets":
-		if a.Shell60 {
-			a.navigate(PageWidgets)
-		} else {
-			a.navigate(PageWidgets)
-		}
+		a.navigate(PageWidgets)
 	case "notifications":
 		a.navigate(PageNotifications)
 	case "island":
@@ -325,11 +334,13 @@ func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) 
 		if enabled, ok := state["islandEnabled"].(bool); ok {
 			a.Prefs.Island = enabled
 		}
+		a.syncExtensionPages()
 		a.applyPendingPage()
 		a.syncGesturePractice(state)
 	}
 	a.Connected = connected
-	a.mailOtpEnabled.Store(connected && a.settings()["VerificationCodeEnabled"] != false && a.settings()["PauseNotifications"] != true && a.State["sessionLocked"] != true)
+	a.mailOtpEnabled.Store(connected && a.extensionEnabled(PageMail60) && a.settings()["VerificationCodeEnabled"] != false && a.settings()["PauseNotifications"] != true && a.State["sessionLocked"] != true)
+	a.syncMailRuntime(connected)
 	a.ConnErr = connErr
 	a.packetAt = time.Now()
 	a.Refresh()
@@ -392,19 +403,45 @@ func (a *App) settings() map[string]any {
 
 func (a *App) pref(key string) any { return a.settings()[key] }
 
+func (a *App) overviewLandingPage() int {
+	if a.Shell60 {
+		return PageOverview60
+	}
+	return PageHome
+}
+
 // navigate switches the top-level page (Action::Navigate).
 func (a *App) navigate(page int) {
+	if !a.extensionEnabled(page) {
+		page = a.overviewLandingPage()
+	}
 	if page == PageSettings {
 		a.openSettings(TabRoot)
 		return
 	}
 	traceEvent("navigate -> %d", page)
+	if page != a.Page {
+		a.dismissPageDialogs60()
+	}
 	a.navigationOpen = false
 	a.cancelOverviewGesture()
 	if a.Page == PageSettings {
 		a.settingsPanel = settingsPanelState{}
 	}
 	a.Page = page
+}
+
+func (a *App) dismissPageDialogs60() {
+	if a.cityPrompt != nil && !a.cityPrompt.saving {
+		a.cityPrompt = nil
+	}
+	a.layoutEdit60 = false
+	a.islandModuleDrag60 = islandModuleDrag60{}
+	if a.workflowEdit60.timer != nil {
+		a.closeWorkflow60()
+	}
+	focusDialog.workflowReturn = fdNone
+	fdClose()
 }
 
 // The main window owns a single settings panel. Generic open requests bring
@@ -414,6 +451,9 @@ func (a *App) openSettings(tab uint8) {
 	a.cancelOverviewGesture()
 	if a.Page == PageSettings && tab == TabRoot {
 		return
+	}
+	if a.Page != PageSettings {
+		a.dismissPageDialogs60()
 	}
 	_, section := settingLocation(settingLeaf(tab))
 	tab = section.tab

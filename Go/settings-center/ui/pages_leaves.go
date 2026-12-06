@@ -556,22 +556,23 @@ func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	}
 	y += float32(len(rows)*80+16) + 28
 	// 本地歌词 folder panel.
+	folders := a.localLyricFolders()
 	settingCard(c, x, y, w, 88, s.Container)
 	Label(c, "本地歌词", x+24, y+16, 17, s.OnSurface, true, w-220)
-	Label(c, fmt.Sprintf("%d 个文件夹 · 支持本地歌词优先匹配", len(a.Prefs.LocalFolders)),
+	Label(c, fmt.Sprintf("%d 个文件夹 · 支持本地歌词优先匹配", len(folders)),
 		x+24, y+48, 12, s.OnSurfaceVariant, false, w-220)
 	// Action::Paths: native directory picker, then append to LocalFolders.
-	Button(c, p, "管理歌词文件夹", x+w-172, y+22, 148, 44, "管理文件夹", "folder", true, true, func() {
+	Button(c, p, "管理歌词文件夹", x+w-172, y+22, 148, 44, "管理文件夹", "folder", true, a.Connected && !a.localFoldersPending, func() {
 		a.pickLocalFolder()
 	})
 	y += 116
 	Label(c, "同步偏移与播放器来源在「音乐与歌词」中统一管理。", x, y, 13, s.OnSurfaceVariant, false, w)
 	y += 30
 	// Folder list with working per-folder removal (NativeEdit LocalFolders array).
-	if len(a.Prefs.LocalFolders) > 0 {
-		h := float32(len(a.Prefs.LocalFolders))*56 + 16
+	if len(folders) > 0 {
+		h := float32(len(folders))*56 + 16
 		settingCard(c, x, y, w, h, s.Container)
-		for i, folder := range a.Prefs.LocalFolders {
+		for i, folder := range folders {
 			rowY := y + 8 + float32(i)*56
 			inner := ui.Box(c).Absolute().Left(x + 8).Top(rowY).Width(w - 16).Height(52).
 				Radius(16).Background(Col(s.Container))
@@ -579,13 +580,11 @@ func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 				Label(c, folder, 16, 15, 13, s.OnSurface, false, w-150)
 			})
 			index := i
-			IconButton(c, p, "移除歌词文件夹", x+w-64, rowY+6, 44, 44, "close", false, true, func() {
-				remaining := make([]string, 0, len(a.Prefs.LocalFolders)-1)
-				remaining = append(remaining, a.Prefs.LocalFolders[:index]...)
-				remaining = append(remaining, a.Prefs.LocalFolders[index+1:]...)
-				a.Prefs.LocalFolders = remaining
-				a.savePrefs()
-				a.pushNative("LocalFolders", remaining)
+			IconButton(c, p, "移除歌词文件夹", x+w-64, rowY+6, 44, 44, "close", false, a.Connected && !a.localFoldersPending, func() {
+				remaining := make([]string, 0, len(folders)-1)
+				remaining = append(remaining, folders[:index]...)
+				remaining = append(remaining, folders[index+1:]...)
+				a.setLocalLyricFolders(remaining)
 			})
 		}
 		y += h + 16

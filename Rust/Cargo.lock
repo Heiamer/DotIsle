@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "allegro"
-version = "1.0.0"
+version = "5.5.0"
 dependencies = [
  "base64",
  "dotisle-domain",
@@ -592,21 +592,18 @@ dependencies = [
 
 [[package]]
 name = "dotisle-desktop"
-version = "1.0.0"
+version = "5.5.0"
 dependencies = [
  "allegro",
- "base64",
  "dotisle-domain",
  "dotisle-module-api",
  "dotisle-render",
  "dotisle-scene",
+ "dotisle-shell-icon",
  "image",
  "lyric-backend",
  "lyric-core",
- "parley",
- "pollster",
  "raw-window-handle",
- "serde",
  "serde_json",
  "windows 0.62.2",
  "winit",
@@ -617,7 +614,6 @@ name = "dotisle-devices"
 version = "1.0.0"
 dependencies = [
  "dotisle-module-api",
- "dotisle-module-storage",
  "serde",
  "serde_json",
  "windows 0.62.2",
@@ -626,11 +622,10 @@ dependencies = [
 
 [[package]]
 name = "dotisle-domain"
-version = "1.0.0"
+version = "5.5.0"
 dependencies = [
  "dotisle-module-api",
  "lyric-backend",
- "lyric-core",
  "serde",
  "serde_json",
  "windows 0.62.2",
@@ -651,7 +646,6 @@ name = "dotisle-glow"
 version = "1.0.0"
 dependencies = [
  "dotisle-module-api",
- "dotisle-module-storage",
  "lyric-core",
  "serde",
  "serde_json",
@@ -705,18 +699,14 @@ dependencies = [
 name = "dotisle-music"
 version = "1.0.0"
 dependencies = [
- "aes",
  "base64",
  "dotisle-module-api",
  "iced-x86",
  "lyric-archive",
  "lyric-core",
- "md-5",
  "regex",
- "roxmltree",
  "serde",
  "serde_json",
- "sha2",
  "windows 0.62.2",
 ]
 
@@ -725,13 +715,12 @@ name = "dotisle-notifications"
 version = "1.0.0"
 dependencies = [
  "dotisle-module-api",
- "dotisle-module-storage",
+ "dotisle-shell-icon",
  "image",
  "roxmltree",
  "serde",
  "serde_json",
  "windows 0.62.2",
- "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -739,7 +728,6 @@ name = "dotisle-osd"
 version = "1.0.0"
 dependencies = [
  "dotisle-module-api",
- "dotisle-module-storage",
  "serde",
  "serde_json",
  "windows 0.62.2",
@@ -748,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "dotisle-render"
-version = "1.0.0"
+version = "5.5.0"
 dependencies = [
  "dotisle-scene",
  "fontique",
@@ -762,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "dotisle-scene"
-version = "1.0.0"
+version = "5.5.0"
 dependencies = [
  "glifo",
  "vello_common",
@@ -771,13 +759,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotisle-shell-icon"
+version = "5.5.0"
+dependencies = [
+ "image",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "dotisle-sound"
 version = "1.0.0"
 dependencies = [
  "dotisle-domain",
  "dotisle-module-api",
- "dotisle-module-storage",
- "serde",
  "serde_json",
 ]
 
@@ -786,7 +780,6 @@ name = "dotisle-themes"
 version = "1.0.0"
 dependencies = [
  "dotisle-module-api",
- "dotisle-module-storage",
  "lyric-core",
  "material-colors",
  "serde",
@@ -809,10 +802,8 @@ dependencies = [
 name = "dotisle-widgets"
 version = "1.0.0"
 dependencies = [
- "dotisle-domain",
  "dotisle-module-api",
  "dotisle-module-storage",
- "lyric-core",
  "serde",
  "serde_json",
  "windows 0.62.2",
@@ -1596,7 +1587,7 @@ dependencies = [
 
 [[package]]
 name = "lyric-archive"
-version = "1.0.0"
+version = "5.5.0"
 dependencies = [
  "flate2",
  "sha2",
@@ -1604,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "lyric-backend"
-version = "1.0.0"
+version = "5.5.0"
 dependencies = [
  "aes",
  "base64",
@@ -1623,25 +1614,23 @@ dependencies = [
 
 [[package]]
 name = "lyric-bootstrap"
-version = "1.0.0"
+version = "5.5.0"
 dependencies = [
  "dotisle-module-api",
  "dotisle-render",
  "dotisle-scene",
- "flate2",
  "image",
  "lyric-archive",
  "regex",
  "serde",
  "serde_json",
  "sevenz-rust",
- "sha2",
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "lyric-core"
-version = "1.0.0"
+version = "5.5.0"
 dependencies = [
  "regex",
  "serde",
@@ -1652,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "lyric-native"
-version = "1.0.0"
+version = "5.5.0"
 dependencies = [
  "base64",
  "chrono",

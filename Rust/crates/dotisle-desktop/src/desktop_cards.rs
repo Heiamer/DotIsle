@@ -177,11 +177,14 @@ pub struct AllegroCardContext<'a> {
     pub time: f64,
     pub media_position: Option<f64>,
     pub wallpaper_crop: Option<&'a vello::peniko::ImageData>,
-    /// 局部桌面壁纸平均亮度（0.0..=1.0），用于亚克力/真液态玻璃下自适应字体对比度。
+    /// 局部桌面壁纸平均亮度（0.0..=1.0）。
+    /// 耀光玻璃 / 亚克力砍掉后不再用于选明暗方案（材质自己决定深浅），字段保留以免动 C ABI 与调用方。
+    #[allow(dead_code)]
     pub wallpaper_luma: Option<f32>,
     pub dropzone_items: &'a [allegro::efficiency::DropItem],
     pub photo_image: Option<&'a vello::peniko::ImageData>,
     pub photo_meta: (usize, usize),
+    pub app_folder_icons: Option<(&'a crate::app_folder_icons::AppFolderIcons, f64)>,
     pub pro: Option<&'a allegro::telemetry::ProTelemetry>,
     pub stack_info: Option<(usize, usize)>,
     pub quote_index: usize,
@@ -199,7 +202,35 @@ fn scheme_from_tokens(t: allegro::theme::ThemeTokens) -> dotisle_domain::monet::
     s
 }
 
-/// 使用 Allegro 耀光/亚克力/真液态玻璃材质、智能叠放与效率扩展渲染单个小组件。
+/// 桌面小组件对外只提供两档材质：纯黑曜石（深色）/ 纯白极简（浅色）。
+///
+/// `allegro::theme::WidgetMaterial` 里 `Lumen` / `Acrylic` 两个枚举值因为 C ABI 与已持久化的
+/// 用户配置必须留着，但**不再提供、不再出图、不进菜单**：这里把任何读到的旧值按系统深浅色
+/// 回落到 `SolidDark` / `SolidLight`，不报错。
+pub const OFFERED_MATERIALS: [allegro::theme::WidgetMaterial; 2] = [
+    allegro::theme::WidgetMaterial::SolidDark,
+    allegro::theme::WidgetMaterial::SolidLight,
+];
+
+/// 把持久化的材质键解析成对外提供的两档之一。
+///
+/// 显式写了 `solidDark` / `solidLight` 就照写；`lumen` / `acrylic` 及任何未知键按系统深浅色回落。
+pub fn offered_material(raw: &str, system_dark: bool) -> allegro::theme::WidgetMaterial {
+    use allegro::theme::WidgetMaterial as M;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "soliddark" | "solid-dark" | "obsidian" | "black" | "纯黑曜石" | "黑曜石" => M::SolidDark,
+        "solidlight" | "solid-light" | "white" | "minimal" | "纯白极简" | "纯白" => M::SolidLight,
+        _ => {
+            if system_dark {
+                M::SolidDark
+            } else {
+                M::SolidLight
+            }
+        }
+    }
+}
+
+/// 使用 Allegro 纯黑曜石 / 纯白极简两档材质、智能叠放与效率扩展渲染单个小组件。
 pub fn render_allegro_card(
     m: &Model,
     text: &mut Text,
@@ -209,11 +240,9 @@ pub fn render_allegro_card(
     let (w, h) = (ctx.width.max(1.), ctx.height.max(1.));
     let mut scene = vello::Scene::new();
 
-    let mat = allegro::theme::WidgetMaterial::from_str_opt(&p.material);
-    let adaptive_dark = mat.forced_dark().unwrap_or_else(|| match ctx.wallpaper_luma {
-        Some(luma) => luma < 0.56,
-        None => m.prefs.dark,
-    });
+    // 只剩两档不透明材质：明暗方案由材质决定，不再看壁纸亮度。
+    let mat = offered_material(&p.material, m.prefs.dark);
+    let adaptive_dark = mat.forced_dark().unwrap_or(m.prefs.dark);
 
     let accent_override = allegro::theme::parse_hex_rgb(&p.config.accent);
     let tokens = allegro::theme::resolve_theme(Style::Original, adaptive_dark, accent_override);
@@ -253,21 +282,18 @@ pub fn render_allegro_card(
         dropzone_items: ctx.dropzone_items,
         photo_image: ctx.photo_image,
         photo_meta: ctx.photo_meta,
+        app_folder_icons: ctx.app_folder_icons,
         pro: ctx.pro,
         stack_info: ctx.stack_info,
         quote_index: ctx.quote_index,
         config_override: Some(&p.config),
     };
-    apple_desktop::render_with_extras(
-        &mut ui,
-        m,
-        p.kind,
-        rect(0., 0., w, h),
-        p.size,
-        &p.id,
-        &state,
-        &extras,
-    );
+    let bounds = rect(0., 0., w, h);
+    if crate::macos27::supports(p, bounds, &state, &extras) {
+        crate::macos27::render(&mut ui, m, p, bounds, &state, &extras, adaptive_dark);
+    } else {
+        apple_desktop::render_with_extras(&mut ui, m, p.kind, bounds, p.size, &p.id, &state, &extras);
+    }
 
     if ctx.menu {
         let m_x = ((w - CONTEXT_MENU_W) * 0.5).max(4.0);
@@ -292,7 +318,7 @@ pub fn paint_apple_context_menu(
     origin: (f64, f64),
     dark: bool,
 ) -> vello::kurbo::Rect {
-    use allegro::theme::{rgba, squircle_path, WidgetMaterial};
+    use allegro::theme::{rgba, squircle_path};
     use vello::kurbo::{Affine, Stroke};
     use vello::peniko::Fill;
 
@@ -370,9 +396,9 @@ pub fn paint_apple_context_menu(
         ui.hit(r, choice.label(), Action::WidgetResize(p.id.clone(), *choice), true);
     }
 
-    // 4. 分段控制器 2：耀光玻璃 / 亚克力 / 纯黑曜石 / 纯白极简 四档光学材质
+    // 4. 分段控制器 2：纯黑曜石 / 纯白极简 两档材质（耀光玻璃 / 亚克力已砍掉）
     let seg2_y = seg1_y + 28.0;
-    let cur_mat = WidgetMaterial::from_str_opt(&p.material);
+    let cur_mat = offered_material(&p.material, dark);
     ui.scene.fill(
         Fill::NonZero,
         Affine::IDENTITY,
@@ -380,8 +406,8 @@ pub fn paint_apple_context_menu(
         None,
         &squircle_path(rect(panel.x0 + pad, seg2_y, inner_w, 24.0), 8.0),
     );
-    let mw = inner_w / WidgetMaterial::ALL.len() as f64;
-    for (i, m_kind) in WidgetMaterial::ALL.iter().enumerate() {
+    let mw = inner_w / OFFERED_MATERIALS.len() as f64;
+    for (i, m_kind) in OFFERED_MATERIALS.iter().enumerate() {
         let r = rect(panel.x0 + pad + i as f64 * mw + 1.5, seg2_y + 2.0, mw - 3.0, 20.0);
         let active = cur_mat == *m_kind;
         let hovered = r.contains(ui.pointer);

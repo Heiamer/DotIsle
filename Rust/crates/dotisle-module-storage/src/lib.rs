@@ -12,4 +12,19 @@ pub mod io {
 pub fn save_settings(path:&std::path::Path,value:&serde_json::Value)->Result<(),String>{super::atomic_write(path,&serde_json::to_vec_pretty(value).map_err(|e|e.to_string())?)}
 }
 
-pub mod http{pub fn encode(s:&str)->String{s.bytes().map(|b|if b.is_ascii_alphanumeric()||b"-_.~".contains(&b){(b as char).to_string()}else{format!("%{b:02X}")}).collect()}}
+pub mod http {
+    pub fn encode(s: &str) -> String {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let mut encoded = String::with_capacity(s.len());
+        for byte in s.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+                encoded.push(char::from(byte));
+            } else {
+                encoded.push('%');
+                encoded.push(char::from(HEX[(byte >> 4) as usize]));
+                encoded.push(char::from(HEX[(byte & 0x0f) as usize]));
+            }
+        }
+        encoded
+    }
+}

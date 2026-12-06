@@ -40,7 +40,10 @@ func TestIslandApply60NativeAcknowledged(t *testing.T) {
 		t.Fatal("focus/hydration row must not write TodoIslandEnabled")
 	}
 	if _, ok := sent["MotionGap"]; ok {
-		t.Fatal("top-gap preview must not write MotionGap")
+		t.Fatal("top-gap setting must not write the morph gap")
+	}
+	if sent["IslandTopGap"] != 12.0 || sent["IslandDualSatellite"] != true || len(sent["IslandModuleOrder"].([]string)) != 5 {
+		t.Fatalf("native top gap, dual mode or order was not submitted: %#v", sent)
 	}
 	if sent["MotionRadius"] != float64(38) {
 		t.Fatalf("MotionRadius = %#v, want 38", sent["MotionRadius"])
@@ -51,7 +54,7 @@ func TestIslandApply60NativeAcknowledged(t *testing.T) {
 	if _, ok := sent["aiQuotaConfigure"]; ok {
 		t.Fatal("unchanged AI quota row must not be sent")
 	}
-	if want := "原生设置已应用；顶部悬空距、音乐/专注可见性、模块排序与卫星岛仅保存在控制中心预览"; a.toast != want {
+	if want := "原生设置已应用；音乐和专注可见性保存在控制中心"; a.toast != want {
 		t.Fatalf("toast = %q, want %q", a.toast, want)
 	}
 	raw, err := os.ReadFile(filepath.Join(a.Data, "island-editor.json"))
@@ -89,7 +92,7 @@ func TestIslandApply60PreviewOnly(t *testing.T) {
 			t.Fatalf("unchanged AI quota row wrote %s", command)
 		}
 	}
-	if !strings.Contains(a.toast, "设置请求已发送") || !strings.Contains(a.toast, "仅保存在控制中心预览") {
+	if !strings.Contains(a.toast, "设置请求已发送") || strings.Contains(a.toast, "原生设置已应用") {
 		t.Fatalf("preview-only toast must not claim application: %q", a.toast)
 	}
 }

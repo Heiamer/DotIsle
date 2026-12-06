@@ -69,7 +69,7 @@ impl<'a> Requests<'a>{
         }
         Source::OpenMeteo=>{
             let p=self.coordinates()?;
-            let raw=get(&format!("https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&current=temperature_2m,weather_code,is_day&hourly=precipitation,rain,showers,snowfall,precipitation_probability&daily=temperature_2m_max,temperature_2m_min&forecast_days=2&timezone=auto&timeformat=unixtime",p.lat,p.lon))?;
+            let raw=get(&format!("https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,precipitation,rain,showers,snowfall,precipitation_probability&daily=temperature_2m_max,temperature_2m_min&forecast_days=2&timezone=auto&timeformat=unixtime",p.lat,p.lon))?;
             super::parse(&json!({"name":p.name,"admin1":p.region}),&raw)?
         }
         Source::MetNorway=>{

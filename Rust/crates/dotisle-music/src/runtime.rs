@@ -3,26 +3,52 @@ use std::{path::PathBuf,sync::{Arc,Mutex,Condvar,atomic::{AtomicBool,AtomicU64,O
 use serde_json::{Value,json};
 use base64::{Engine,engine::general_purpose::STANDARD};
 use lyric_core::{models::*};use crate::lyrics_client::Timeline;
-use crate::{media::{Media,MediaSample,unix_ms},clock::PlaybackClock,netease::NeteaseTimeline,http::{self,RequestContext},io};
+use crate::{media::{Media,MediaSample,unix_ms},clock::{PlaybackClock,TimingSource},netease::NeteaseTimeline,http::{self,RequestContext},io};
 
-struct State{settings:Value,playback:Playback,clock:PlaybackClock,sync:Timeline,active:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>,events:u64,cover:Option<Vec<u8>>,cover_version:u64,cover_key:String,artwork_identity:String,duration_source:String,qq_lyric:Option<String>,native_status:String,native_error:Option<String>,track_key:String,pending_weak:Option<(Instant,Instant,String)>,last_strong_track:Option<Track>,netease_target:Option<crate::netease_control::Target>,netease_sample:Option<crate::netease::TimingSample>,media_command:Value,smtc_can_seek:bool,netease_ready:bool}
+// The SMTC worker polls every 160 ms. A stalled worker may retain metadata,
+// but its old feed must stop supplying a running playback clock.
+const SMTC_FEED_MAX_AGE: Duration = Duration::from_millis(500);
+
+fn lyric_position(position: Duration, offset_ms: f64) -> Duration {
+    let position_ms = position.as_millis().min(u64::MAX as u128) as u64;
+    let offset_ms = offset_ms.clamp(-5000., 5000.).round() as i64;
+    Duration::from_millis(position_ms.saturating_add_signed(offset_ms))
+}
+
+struct State{settings:Value,playback:Playback,clock:PlaybackClock,sync:Timeline,active:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>,events:u64,cover:Option<Vec<u8>>,cover_version:u64,cover_key:String,artwork_identity:String,duration_source:String,qq_lyric:Option<String>,native_status:String,native_error:Option<String>,track_key:String,pending_weak:Option<(Instant,Instant,String)>,last_strong_track:Option<Track>,netease_target:Option<crate::netease_control::Target>,netease_sample:Option<crate::netease::TimingSample>,media_command:Value,smtc_can_seek:bool,netease_ready:bool,refresh_lyrics:bool}
 #[derive(Clone)]struct MediaFeed{sample:MediaSample,active:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>,events:u64,captured:Instant}
 pub struct Backend{control_wake:(Mutex<u64>,Condvar),state:Mutex<State>,media_feed:Mutex<Option<MediaFeed>>,command_queue:Mutex<crate::media_commands::Queue>,command_running:AtomicBool,command_sequence:AtomicU64,closed:AtomicBool,generation:AtomicU64,started:Instant,data:PathBuf,local:PathBuf,logs:PathBuf,search_cancel:Mutex<Option<Arc<AtomicBool>>>}
 impl Backend{
     pub fn new(settings:Value,data:PathBuf,local:PathBuf,logs:PathBuf)->Arc<Self>{
         let backend=Arc::new(Self{control_wake:(Mutex::new(0),Condvar::new()),media_feed:Mutex::new(None),data,local,logs,
-            state:Mutex::new(State{settings,playback:Playback::idle(),clock:PlaybackClock::default(),sync:Timeline::new(),active:None,events:0,cover:None,cover_version:0,cover_key:String::new(),artwork_identity:String::new(),duration_source:"等待歌曲信息".into(),qq_lyric:None,native_status:"等待网易云".into(),native_error:None,track_key:String::new(),pending_weak:None,last_strong_track:None,netease_target:None,netease_sample:None,media_command:Value::Null,smtc_can_seek:false,netease_ready:false}),command_queue:Mutex::new(Default::default()),command_running:AtomicBool::new(false),command_sequence:AtomicU64::new(0),closed:AtomicBool::new(false),generation:AtomicU64::new(0),started:Instant::now(),search_cancel:Mutex::new(None)});
+            state:Mutex::new(State{settings,playback:Playback::idle(),clock:PlaybackClock::default(),sync:Timeline::new(),active:None,events:0,cover:None,cover_version:0,cover_key:String::new(),artwork_identity:String::new(),duration_source:"等待歌曲信息".into(),qq_lyric:None,native_status:"等待网易云".into(),native_error:None,track_key:String::new(),pending_weak:None,last_strong_track:None,netease_target:None,netease_sample:None,media_command:Value::Null,smtc_can_seek:false,netease_ready:false,refresh_lyrics:false}),command_queue:Mutex::new(Default::default()),command_running:AtomicBool::new(false),command_sequence:AtomicU64::new(0),closed:AtomicBool::new(false),generation:AtomicU64::new(0),started:Instant::now(),search_cancel:Mutex::new(None)});
         io::log(&backend.logs,"BUILD",&format!("Version={}; Backend=Rust; GUI=Vello; Shell=winit; HTTP=WinHTTP",env!("CARGO_PKG_VERSION")));
         let worker=backend.clone();std::thread::spawn(move||worker.run());let health=backend.clone();std::thread::spawn(move||health.control_health());let media=backend.clone();std::thread::spawn(move||media.media_feed());backend
     }
     pub fn close(&self){self.closed.store(true,Ordering::Release);self.wake_control();self.generation.fetch_add(1,Ordering::AcqRel);if let Ok(mut c)=self.search_cancel.lock(){if let Some(c)=c.take(){c.store(true,Ordering::Release)}}}
     fn wake_control(&self){if let Ok(mut epoch)=self.control_wake.0.lock(){*epoch=epoch.wrapping_add(1);self.control_wake.1.notify_one();}}
-    pub fn apply(&self,settings:Value){if let Ok(mut s)=self.state.lock(){if crate::netease_control::cdp_port(&s.settings)!=crate::netease_control::cdp_port(&settings){s.netease_ready=false;}s.settings=settings;}self.wake_control();}
+    pub fn apply(&self, settings: Value) {
+        if let Ok(mut state) = self.state.lock() {
+            if crate::netease_control::cdp_port(&state.settings) != crate::netease_control::cdp_port(&settings) {
+                state.netease_ready = false;
+            }
+            let folders_changed = state.settings["LocalFolders"] != settings["LocalFolders"];
+            state.settings = settings;
+            if folders_changed {
+                self.generation.fetch_add(1, Ordering::AcqRel);
+                if let Ok(mut slot) = self.search_cancel.lock() {
+                    if let Some(cancel) = slot.take() { cancel.store(true, Ordering::Release); }
+                }
+                state.refresh_lyrics = true;
+            }
+        }
+        self.wake_control();
+    }
     pub fn snapshot(&self,last_cover:u64)->Value{
         let Ok(mut s)=self.state.lock()else{return json!({"error":"backend lock failed"})};
         let mut playback=s.playback.clone();playback.can_seek=s.smtc_can_seek||s.netease_ready&&s.netease_target.is_some()&&s.netease_sample.as_ref().is_some_and(|n|(0..800).contains(&(unix_ms()-n.captured_ms)));let position=s.clock.position(self.started.elapsed().as_secs_f64());let duration=playback.track.as_ref().map(|t|t.duration.as_secs_f64()).unwrap_or(0.);
         playback.position=Duration::from_secs_f64(if duration>0.{position.min(duration)}else{position}.clamp(0.,86400.));
-        let offset=s.settings["OffsetMilliseconds"].as_f64().unwrap_or(0.)/1000.;let mut lyric_playback=playback.clone();lyric_playback.position=Duration::from_secs_f64((playback.position.as_secs_f64()+offset).max(0.));
+        let offset=s.settings["OffsetMilliseconds"].as_f64().unwrap_or(0.);let mut lyric_playback=playback.clone();lyric_playback.position=lyric_position(playback.position,offset);
         let mut frame=s.sync.get_display_frame(&lyric_playback);
         let mut lyric_source=s.sync.current_lyric_source_app();
         let native_lyric=lyric_source.is_none()&&playback.track.as_ref().is_some_and(|t|t.source_app=="QQMusic")&&s.qq_lyric.is_some();
@@ -35,7 +61,7 @@ impl Backend{
         let previous_line=s.sync.previous_line().to_owned();
         let track=playback.track.as_ref().map(|t|json!({"id":t.id,"title":t.title,"artist":t.artist,"album":t.album,"sourceApp":t.source_app,"durationSeconds":t.duration.as_secs_f64(),"songId":t.song_id}));
         let cover=if s.cover_version!=last_cover{s.cover.as_ref().map(|b|STANDARD.encode(b))}else{None};
-        json!({"version":env!("CARGO_PKG_VERSION"),"backend":"Rust","track":track,"isPlaying":playback.is_playing,"positionSeconds":playback.position.as_secs_f64(),"rawSeconds":playback.raw_position.map(|p|p.as_secs_f64()),"sourceId":playback.source_app_user_model_id,"activeSource":s.active.as_ref().and_then(|a|a.SourceAppUserModelId().ok()).map(|s|s.to_string()),"canSeek":playback.can_seek,"seekStatus":if s.netease_ready{"网易云后台进度控制已连接"}else if s.smtc_can_seek{"系统媒体进度控制"}else{"播放器尚未提供静默进度通道"},"neteaseAttention":crate::netease_attention::diagnostics(),"mediaCommand":s.media_command,"isCoverLoading":playback.is_cover_loading,"coverVersion":s.cover_version,"cover":cover,"artworkIdentity":s.artwork_identity,"durationSource":s.duration_source,"nativeStatus":s.native_status,"nativeError":s.native_error,"events":s.events,"localClock":s.clock.local,"clockStatus":s.clock.status,"lyricSource":lyric_source,"nativeLyricFallback":native_lyric,"frame":{"previousLine":previous_line,"currentLine":frame.current_line,"nextLine":frame.next_line,"title":frame.title,"lineProgress":frame.line_progress,"currentLineIndex":frame.current_line_index,"isPureMusic":frame.is_pure_music,"wordScanProgress":frame.word_scan_progress,"currentTranslation":frame.current_translation,"nextTranslation":frame.next_translation,"hasTrackTranslation":frame.has_track_translation}})
+        json!({"version":env!("CARGO_PKG_VERSION"),"backend":"Rust","track":track,"isPlaying":playback.is_playing,"positionSeconds":playback.position.as_secs_f64(),"rawSeconds":playback.raw_position.map(|p|p.as_secs_f64()),"sourceId":playback.source_app_user_model_id,"activeSource":s.active.as_ref().and_then(|a|a.SourceAppUserModelId().ok()).map(|s|s.to_string()),"canSeek":playback.can_seek,"seekStatus":if s.netease_ready{"网易云后台进度控制已连接"}else if s.smtc_can_seek{"系统媒体进度控制"}else{"播放器尚未提供静默进度通道"},"neteaseAttention":crate::netease_attention::diagnostics(),"mediaCommand":s.media_command,"isCoverLoading":playback.is_cover_loading,"coverVersion":s.cover_version,"cover":cover,"artworkIdentity":s.artwork_identity,"durationSource":s.duration_source,"nativeStatus":s.native_status,"nativeError":s.native_error,"events":s.events,"localClock":s.clock.local,"clockStatus":s.clock.status,"lyricSource":lyric_source,"nativeLyricFallback":native_lyric,"frame":{"previousLine":previous_line,"currentLine":frame.current_line,"nextLine":frame.next_line,"title":frame.title,"lineProgress":frame.line_progress,"currentLineIndex":frame.current_line_index,"isPureMusic":frame.is_pure_music,"wordScanProgress":frame.word_scan_progress,"currentTranslation":frame.current_translation,"currentRomanization":frame.current_romanization,"nextTranslation":frame.next_translation,"hasTrackTranslation":frame.has_track_translation}})
     }
 
     pub fn enqueue(self:&Arc<Self>,action:&str,seconds:f64)->Result<u64,String>{
@@ -77,6 +103,12 @@ impl Backend{
             let seconds=crate::netease_control::bounded_target(seconds,duration)?;
             for attempt in 0..2{
             let sent_ms=unix_ms();let mut sent=false;let mut route="SMTC";let mut dispatched_target=seconds;
+            if let Ok(mut state) = self.state.lock() {
+                if state.track_key != key || id.is_some_and(|id| state.media_command["id"].as_u64() != Some(id)) {
+                    return Ok(false);
+                }
+                state.clock.begin_seek(seconds, sent_ms, self.started.elapsed().as_secs_f64());
+            }
             if let Some(session)=session.as_ref(){if session.GetPlaybackInfo().and_then(|p|p.Controls()).and_then(|c|c.IsPlaybackPositionEnabled()).unwrap_or(false){sent=Media::command(session,"seek",seconds).unwrap_or(false);}}
             if let Some(target)=native.as_ref().filter(|_|!sent){
                 let valid=||!self.closed.load(Ordering::Acquire)&&self.state.lock().is_ok_and(|s|s.track_key==key&&id.is_none_or(|id|s.media_command["id"].as_u64()==Some(id))&&s.netease_target.as_ref()==Some(target)&&s.netease_sample.as_ref().is_some_and(|n|n.song_id==song_id&&(0..800).contains(&(unix_ms()-n.captured_ms))));
@@ -141,7 +173,8 @@ impl Backend{
                 Ok(sample)=>{let feed=MediaFeed{sample,active:reader.active.clone(),events:reader.events.load(Ordering::Relaxed),captured:Instant::now()};if let Ok(mut slot)=self.media_feed.lock(){*slot=Some(feed);}},
                 Err(error)=>{io::log(&self.logs,"SMTC",&error.to_string());media=None;retry=Instant::now()+Duration::from_secs(1);},
             }}
-            std::thread::sleep(Duration::from_millis(160));
+            let playing = self.media_feed.lock().ok().is_some_and(|feed| feed.as_ref().is_some_and(|feed| feed.sample.playback.is_playing));
+            std::thread::sleep(Duration::from_millis(if playing { 64 } else { 160 }));
         }
     }
     fn run(self:Arc<Self>){
@@ -151,7 +184,11 @@ impl Backend{
             netease.port=self.state.lock().map(|s|crate::netease_control::cdp_port(&s.settings)).unwrap_or(crate::netease_cdp::DEFAULT_PORT);
             if filter.allows("cloudmusic.exe"){netease.read(online)}else{netease.latest=None;}
             let feed=self.media_feed.lock().ok().and_then(|f|f.clone()).filter(|f|f.captured.elapsed()<Duration::from_secs(5)&&filter.allows(&f.sample.playback.source_app_user_model_id));
-            let (mut sample,mut active,events)=feed.map(|f|(f.sample,f.active,f.events)).unwrap_or_else(||(MediaSample{playback:Playback::idle(),updated_ms:0,raw:0.,status:"Closed".into(),rate:1.,cover_identity:String::new()},None,0));
+            let (mut sample,mut active,events)=feed.map(|mut f|{
+                if f.captured.elapsed()>=SMTC_FEED_MAX_AGE{f.sample.playback.raw_position=None;}
+                (f.sample,f.active,f.events)
+            }).unwrap_or_else(||(MediaSample{playback:Playback::idle(),updated_ms:0,status:"Closed".into(),rate:1.,cover_identity:String::new()},None,0));
+            let mut timing_source=TimingSource::Smtc;
             let mut qq_transport=false;
             if let Some(mut capture)=qq.read(filter.allows("QQMusic.exe")){
                 let system=sample.playback.track.as_ref();
@@ -171,13 +208,15 @@ impl Backend{
                             if local.album.is_empty(){local.album.clone_from(&system.album);}
                             if local.song_id.is_none(){local.song_id=system.song_id.as_deref().and_then(crate::qq_capture::system_song_id);}
                         }
-                        if capture.playback.raw_position.is_none(){
+                        if capture.playback.raw_position.is_none()&&sample.playback.raw_position.is_some(){
                             capture.playback.raw_position=sample.playback.raw_position;
                             capture.playback.position=sample.playback.position;
-                            capture.raw=sample.raw;capture.updated_ms=sample.updated_ms;capture.rate=sample.rate;
+                            capture.updated_ms=sample.updated_ms;capture.rate=sample.rate;
                             if let Some(t)=capture.playback.track.as_mut(){t.duration=system.map(|t|t.duration).unwrap_or_default();}
+                        }else{
+                            timing_source=TimingSource::Qq;
                         }
-                    }else{active=None;}
+                    }else{active=None;timing_source=TimingSource::Qq;}
                     qq_transport=true;
                     sample=capture;
                 }
@@ -191,29 +230,26 @@ impl Backend{
                     if sample.playback.track.is_none(){if let Some(n)=netease.latest.as_ref().filter(|n|unix_ms()-n.captured_ms<800){
                         let mut track=Track::new(format!("Netease|{}",n.song_id),&n.title,&n.artist,&n.album,"Netease",Duration::from_secs_f64(n.duration));track.song_id=Some(n.song_id.clone());sample.playback.track=Some(track);sample.playback.source_app_user_model_id="cloudmusic.exe".into();
                     }}
-                    let mut native=false;let mut cover_url=None;
-                    if let Some(t)=sample.playback.track.as_mut(){if let Some(n)=netease.display_matching(t).filter(|n|unix_ms()-n.captured_ms<800||sample.updated_ms<=n.captured_ms){
+                    let mut cover_url=None;
+                    if let Some(t)=sample.playback.track.as_mut(){if let Some(n)=netease.matching(t){
                         cover_url=n.cover_url.clone();if t.title.trim().is_empty()||t.title.eq_ignore_ascii_case("Unknown Title"){t.title=n.title.clone();}if t.artist.trim().is_empty(){t.artist=n.artist.clone();}if t.album.trim().is_empty(){t.album=n.album.clone();}
                         {
-                            let age=((unix_ms()-n.captured_ms) as f64/1000.).max(0.);t.song_id=Some(n.song_id);t.duration=Duration::from_secs_f64(n.duration);sample.playback.is_playing=n.playing;sample.playback.raw_position=Some(Duration::from_secs_f64(n.position));sample.playback.position=Duration::from_secs_f64((n.position+if n.playing{age}else{0.}).min(n.duration));sample.updated_ms=n.captured_ms;sample.raw=n.position;native=(unix_ms()-n.captured_ms)<800;
+                            t.song_id=Some(n.song_id);t.duration=Duration::from_secs_f64(n.duration);sample.playback.is_playing=n.playing;sample.playback.raw_position=Some(Duration::from_secs_f64(n.position));sample.updated_ms=n.captured_ms;timing_source=TimingSource::Netease;
                         }
                     }}
-                    if !native&&sample.updated_ms>0&&sample.updated_ms<=unix_ms()+5000&&sample.playback.is_playing{
-                        let age=((unix_ms()-sample.updated_ms) as f64/1000.).max(0.);let p=sample.raw+age*sample.rate.max(0.);sample.playback.position=Duration::from_secs_f64(p.clamp(0.,86400.));
-                    }
                     if !local_lyrics_only&&!(qq_transport&&sample.playback.raw_position.is_none()){durations.enrich(&mut sample.playback);}
-                    let job=self.accept(&sample,native,active,events,&netease,if qq_transport{qq.lyric()}else{None});
-                    if let Ok(mut state)=self.state.lock(){if !native{state.duration_source=if qq_transport&&sample.playback.track.as_ref().is_some_and(|t|!t.duration.is_zero()){ "QQ 音乐本机媒体传输".into() }else{durations.source.clone()};}}
+                    let job=self.accept(&sample,timing_source,active,events,&netease,if qq_transport{qq.lyric()}else{None});
+                    if let Ok(mut state)=self.state.lock(){if timing_source!=TimingSource::Netease{state.duration_source=if qq_transport&&sample.playback.track.as_ref().is_some_and(|t|!t.duration.is_zero()){ "QQ 音乐本机媒体传输".into() }else{durations.source.clone()};}}
                     if let Some(track)=job{self.start_search(track);}
                     let key=sample.playback.track.as_ref().map(|t|Timeline::build_stable_track_identity(t)).unwrap_or_default();
                     if key!=last_cover{last_cover=key.clone();cover_retry=Instant::now();}
                     if let Some(url)=cover_url{let needed=self.state.lock().is_ok_and(|s|s.cover.is_none());if needed&&Instant::now()>=cover_retry{cover_retry=Instant::now()+Duration::from_secs(15);self.start_artwork(key,url);}}
                 }
 
-            std::thread::sleep(Duration::from_millis(160));
+            std::thread::sleep(Duration::from_millis(if sample.playback.is_playing || netease.latest.is_some() { 48 } else { 160 }));
         }
     }
-    fn accept(&self,sample:&MediaSample,native:bool,active:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>,events:u64,netease:&NeteaseTimeline,qq_lyric:Option<&str>)->Option<Track>{
+    fn accept(&self,sample:&MediaSample,timing_source:TimingSource,active:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>,events:u64,netease:&NeteaseTimeline,qq_lyric:Option<&str>)->Option<Track>{
         let mut s=self.state.lock().ok()?;let mut p=sample.playback.clone();
         if let (Some(old),Some(new))=(&s.last_strong_track,&p.track){
             let same_source=old.source_app==new.source_app;let same_title=old.title.trim()==new.title.trim();let weak=same_source&&same_title&&!old.artist.trim().is_empty()&&new.artist.trim().is_empty();
@@ -231,12 +267,12 @@ impl Backend{
         else if p.cover_image_bytes.is_some()&&p.cover_image_bytes!=s.cover{s.cover=p.cover_image_bytes.clone();s.cover_version+=1;s.artwork_identity.clear();}
         p.cover_image_bytes=None;
         let now=self.started.elapsed().as_secs_f64();let unix=unix_ms();
-        let sampled=!native&&(sample.cover_identity.starts_with("qq-transport|")||p.track.as_ref().is_some_and(|t|!matches!(t.source_app.as_str(),"QQMusic"|"Netease")));
-        let position=if sampled{s.clock.observe_smtc(&p,sample.updated_ms,unix,now,sample.rate)}else{s.clock.observe(&p,sample.updated_ms,unix,now,native)};p.position=Duration::from_secs_f64(position.clamp(0.,86400.));
-        s.duration_source=if native{"网易云实时读取"}else if p.track.as_ref().is_some_and(|t|t.duration>Duration::ZERO){"播放器"}else{"正在补取歌曲时长"}.into();
+        let position=s.clock.observe(&p,sample.updated_ms,unix,now,sample.rate,timing_source);p.position=Duration::from_secs_f64(position.clamp(0.,86400.));
+        s.duration_source=if timing_source==TimingSource::Netease{"网易云实时读取"}else if p.track.as_ref().is_some_and(|t|t.duration>Duration::ZERO){"播放器"}else{"正在补取歌曲时长"}.into();
         s.smtc_can_seek=p.can_seek;let next_target=p.track.as_ref().and_then(|t|netease.control_target(t));if changed||next_target!=s.netease_target{s.netease_ready=false;self.wake_control();}s.netease_target=next_target;s.netease_sample=p.track.as_ref().and_then(|t|netease.matching(t));p.can_seek|=s.netease_ready&&s.netease_target.is_some()&&p.track.as_ref().is_some_and(|t|t.duration>Duration::ZERO);s.active=active;s.events=events;s.native_status=netease.status.clone();s.native_error=netease.error.clone();s.playback=p.clone();
         if let Some(track)=p.track{
-            if s.sync.begin_track(&track){return Some(track)}
+            let refresh = std::mem::take(&mut s.refresh_lyrics);
+            if s.sync.begin_track(&track) || refresh { return Some(track) }
         }else if changed{
             s.sync.get_display_frame(&Playback::idle());self.generation.fetch_add(1,Ordering::AcqRel);if let Ok(mut c)=self.search_cancel.lock(){if let Some(c)=c.take(){c.store(true,Ordering::Release)}}
         }
@@ -262,8 +298,11 @@ impl Backend{
                 if cancel.load(Ordering::Acquire){return}result=backend.resolve(&track,started_at,cancel.clone());
                 if result.status!=LookupStatus::TransientFailure{break}
             }
-            if backend.closed.load(Ordering::Acquire)||cancel.load(Ordering::Acquire)||backend.generation.load(Ordering::Acquire)!=generation{return}
-            if let Ok(mut s)=backend.state.lock(){s.sync.complete_search(&track,result.lyrics.as_ref());}
+            if let Ok(mut s)=backend.state.lock(){
+                if !backend.closed.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) && backend.generation.load(Ordering::Acquire)==generation {
+                    s.sync.complete_search(&track,result.lyrics.as_ref());
+                }
+            }
         });
     }
     fn resolve(&self,track:&Track,started_at:Option<i64>,cancel:Arc<AtomicBool>)->Lookup{
@@ -282,3 +321,17 @@ impl Backend{
     }
 }
 fn wait_delay(cancel:&AtomicBool,delay:Duration)->bool{let until=Instant::now()+delay;while Instant::now()<until{if cancel.load(Ordering::Acquire){return false}std::thread::sleep(Duration::from_millis(30));}true}
+
+#[cfg(test)]
+mod lyric_timing_tests {
+    use super::*;
+
+    #[test]
+    fn lyric_offset_advances_or_delays_the_cursor_in_milliseconds() {
+        let before_cue = Duration::from_millis(1999);
+        assert_eq!(lyric_position(before_cue, 1.).as_millis(), 2000);
+        assert_eq!(lyric_position(before_cue, 0.).as_millis(), 1999);
+        assert_eq!(lyric_position(Duration::from_secs(2), -1.).as_millis(), 1999);
+        assert_eq!(lyric_position(before_cue, -2500.), Duration::ZERO);
+    }
+}

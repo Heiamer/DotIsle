@@ -31,6 +31,11 @@ def copy_runtime_assets(source, target):
         relative = Path(directory).relative_to(source)
         if relative == Path('.'):
             return omitted.intersection(names)
+        if relative == Path('Fonts'):
+            # The HarmonyOS license remains bundled for attribution. Its retired
+            # font binaries are not used by the current Noto Sans-based runtime.
+            return {name for name in names if name.startswith('HarmonyOS_Sans_')
+                    and name.lower().endswith('.ttf')}
         return ()
     shutil.copytree(source, target, ignore=ignore)
 

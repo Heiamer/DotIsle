@@ -13,11 +13,12 @@ pub struct QuotaAlert {
 #[derive(Clone,Debug)]
 pub struct Alert{
     pub key:String,pub icon:String,pub title:String,pub detail:String,pub trailing:String,
+    pub source_id: Option<String>,
     pub image:Option<vello::peniko::ImageData>,pub code:Option<String>,pub quota:Option<QuotaAlert>,pub balance:Option<crate::ai_quota::RelayBalance>,pub hydration:Option<crate::reminder_plugins::Hydration>,pub low:bool,pub expires:Instant,pub hold:f64,pub width:f64,pub height:f64,
 }
 impl Alert{
     pub fn new(key:String,icon:&str,title:String,detail:String)->Self{
-        Self{key,icon:icon.into(),title,detail,trailing:String::new(),image:None,code:None,quota:None,balance:None,hydration:None,low:false,
+        Self{key,icon:icon.into(),title,detail,trailing:String::new(),source_id:None,image:None,code:None,quota:None,balance:None,hydration:None,low:false,
             expires:Instant::now()+Duration::from_secs(90),hold:5.,width:400.,height:48.}
     }
     pub fn island_only(&self) -> bool {
@@ -70,7 +71,8 @@ impl Alert{
         use std::{collections::hash_map::RandomState, hash::BuildHasher, sync::OnceLock};
         static KEY: OnceLock<RandomState> = OnceLock::new();
         let tag = KEY.get_or_init(RandomState::new).hash_one((id, &code));
-        let mut a=Self::new(format!("otp:{tag:016x}"),"Code",name.into(),"点击复制验证码".into());
+        let prefix = if id == "imap" { "otp:imap:" } else { "otp:" };
+        let mut a=Self::new(format!("{prefix}{tag:016x}"),"Code",name.into(),"点击复制验证码".into());
         a.code=Some(code);a.hold=12.;a.width=crate::verification_code::WIDTH;a.height=crate::verification_code::HEIGHT;a
     }
     pub fn message(id:&str,name:&str,icon:Option<&[u8]>)->Self{
@@ -80,6 +82,16 @@ impl Alert{
         // A2 design: 440 x 70 DIP privacy card. No sender, preview, unread count or chat text
         // ever reaches this surface; the hint ABI only carries app identity.
         a.width=440.;a.height=70.;a.hold=5.;a.expires=Instant::now()+Duration::from_secs(15);a
+    }
+    pub fn refresh_source_icon(&mut self, icons: &mut crate::app_icon::Cache, dpi: u32) -> bool {
+        let Some(source) = &self.source_id else { return false };
+        let pixels = crate::app_icon::pixels(40. * f64::from(dpi) / 96.);
+        let Some(image) = icons.get(source, pixels).image() else { return false };
+        if self.image.as_ref().is_some_and(|old| old.data.id() == image.data.id()) {
+            return false;
+        }
+        self.image = Some(image);
+        true
     }
     pub fn device(id:&str,icon:&str,name:&str,connected:bool,level:Option<u8>,low:bool)->Self{
         // A2 紧凑档 440 × 64 DIP 外设连接/低电量卡片；低电量状态使用语义红。

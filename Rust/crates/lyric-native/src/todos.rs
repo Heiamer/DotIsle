@@ -1,6 +1,6 @@
 //! Wire adapter; business logic is supplied by the corresponding internal DLL.
 use serde::{Serialize,Deserialize};use serde_json::{json,Value};use std::{path::PathBuf,collections::HashMap};
-#[derive(Clone,Debug,Serialize,Deserialize)]#[serde(rename_all="camelCase")]
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]#[serde(rename_all="camelCase")]
 pub struct Todo{pub id:String,pub title:String,pub content:String,pub date:String,pub time:String,pub daily:bool,#[serde(default="default_color")]pub color:String,#[serde(default)]pub completed:bool,#[serde(default)]pub completed_date:Option<String>,#[serde(default)]pub last_reminded_date:Option<String>,#[serde(default)]pub snooze_until:Option<String>}
 #[derive(Clone,Debug,Serialize,Deserialize)]pub struct Now{pub date:String,pub time:String}
 fn request<T:serde::de::DeserializeOwned>(method:&str,args:Value)->Result<T,String>{serde_json::from_value(dotisle_module_api::call("todos",method,args)?).map_err(|e|e.to_string())}
@@ -21,6 +21,8 @@ pub fn save(&mut self,v:&Value)->Result<String,String>{let value=self.invoke("sa
 pub fn complete(&mut self,id:&str,done:bool,n:&Now)->Result<(),String>{let value=self.invoke("complete",json!({"id":id,"done":done,"now":n}));value.and_then(|v|serde_json::from_value(v).map_err(|e|e.to_string()))}
 pub fn snooze(&mut self,id:&str,minutes:u32,n:&Now)->Result<(),String>{let value=self.invoke("snooze",json!({"id":id,"minutes":minutes,"now":n}));value.and_then(|v|serde_json::from_value(v).map_err(|e|e.to_string()))}
 pub fn restore(&mut self,value:&Value)->Result<(),String>{let value=self.invoke("restore",json!({"v":value}));value.and_then(|v|serde_json::from_value(v).map_err(|e|e.to_string()))}
+pub fn restore_snapshot(&mut self,before:&Todo,expected:&Todo,original_index:usize)->Result<(),String>{let value=self.invoke("restoreSnapshot",json!({"before":before,"expected":expected,"originalIndex":original_index}));value.and_then(|v|serde_json::from_value(v).map_err(|e|e.to_string()))}
+pub fn snooze_until(&mut self,id:&str,date:&str,time:&str,n:&Now)->Result<(),String>{let value=self.invoke("snoozeUntil",json!({"id":id,"date":date,"time":time,"now":n}));value.and_then(|v|serde_json::from_value(v).map_err(|e|e.to_string()))}
 pub fn delete(&mut self,id:&str)->Result<(),String>{let value=self.invoke("delete",json!({"id":id}));value.and_then(|v|serde_json::from_value(v).map_err(|e|e.to_string()))}
 pub fn poll(&mut self,n:&Now)->Result<Vec<Todo>,String>{let value=self.invoke("poll",json!({"now":n}));value.and_then(|v|serde_json::from_value(v).map_err(|e|e.to_string()))}
 }

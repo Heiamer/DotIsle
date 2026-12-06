@@ -11,12 +11,22 @@ func (a *App) togglePalette() {
 
 func (a *App) paletteMatches() []int {
 	var matches []int
-	for i, name := range Pages {
-		if containsFold(name, a.paletteQuery) || containsFold(pageDescription(i), a.paletteQuery) {
+	for i := range Pages {
+		if !a.extensionEnabled(i) {
+			continue
+		}
+		if containsFold(a.palettePageName(i), a.paletteQuery) || containsFold(pageDescription(i), a.paletteQuery) {
 			matches = append(matches, i)
 		}
 	}
 	return matches
+}
+
+func (a *App) palettePageName(page int) string {
+	if a.Shell60 && page == PageWidgets {
+		return "桌面组件"
+	}
+	return Pages[page]
 }
 
 func (a *App) paletteView(c *ui.Context, w, h float32) {
@@ -97,8 +107,9 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 				start := max(0, a.paletteSelected-4)
 				end := min(len(matches), start+5)
 				for index, page := range matches[start:end] {
-					row := ui.ButtonBase(c).Key("search-" + Pages[page]).Absolute().Left(8).Top(60 + float32(index)*40).
-						Width(pw - 16).Height(38).Radius(12).Label("搜索结果 " + Pages[page]).Cursor(ui.CursorPointer)
+					name := a.palettePageName(page)
+					row := ui.ButtonBase(c).Key("search-" + name).Absolute().Left(8).Top(60 + float32(index)*40).
+						Width(pw - 16).Height(38).Radius(12).Label("搜索结果 " + name).Cursor(ui.CursorPointer)
 					base := ui.Transparent
 					if index+start == a.paletteSelected {
 						if a.Palette.HighContrast {
@@ -124,7 +135,7 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 					}
 					row.Children(func() {
 						Icon(c, navIcon(page), 12, 9, 20, s.OnSurfaceVariant)
-						Label(c, Pages[page], 46, 9, 14, s.OnSurface, false, pw-80)
+						Label(c, name, 46, 9, 14, s.OnSurface, false, pw-80)
 					})
 				}
 				if len(matches) == 0 {

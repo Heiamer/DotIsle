@@ -190,11 +190,15 @@ func (a *App) islandSettingsBody(c *ui.Context, p *Palette, x, y, w float32, tab
 func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{
 		"随歌词调整灵动岛宽度", "根据当前歌词和译文自动伸缩；关闭后使用固定宽度。", "AutoCompactWidth", true}})
-	y = a.islandHeading(c, p, "显示模式", x, y, w)
-	y = a.islandChoices(c, p, x, y, w, "收起时样式 · 展开卡片共用", "IslandSizeMode", "Classic",
-		[][2]string{{"经典", "Classic"}, {"迷你", "Mini"}})
+	if a.Shell60 {
+		Button(c, p, "岛屿形态与位置", x, y, 182, 40, "岛屿形态与位置", "island", true, true, func() { a.navigate(PageIsland60) })
+		y += 52
+	} else {
+		y = a.islandHeading(c, p, "显示模式", x, y, w)
+		y = a.islandChoices(c, p, x, y, w, "收起时样式", "IslandSizeMode", "Classic", [][2]string{{"悬浮岛", "Classic"}, {"迷你胶囊", "Mini"}})
+	}
 	y = a.islandHeading(c, p, "音乐展开排版", x, y, w)
-	Label(c, "选择一种布局；经典与 Mini 共用，同一首音乐会连续切换。", x, y, 12, p.Scheme.OnSurfaceVariant, false, w-8)
+	Label(c, "选择一种布局；悬浮岛与迷你胶囊共用，同一首音乐会连续切换。", x, y, 12, p.Scheme.OnSurfaceVariant, false, w-8)
 	y += 30
 	y = a.musicLayoutChoices(c, p, x, y, w)
 	y = a.islandHeading(c, p, "胶囊尺寸", x, y, w)
@@ -232,7 +236,7 @@ func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 
 	y = a.islandHeading(c, p, "歌词显示", x, y, w)
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"逐字高亮", "跟随演唱进度点亮原文。", "WordHighlight", true},
-		{"收起胶囊显示翻译", "有译文时显示较小的第二行。", "CompactTranslation", true},
+		{"经典胶囊显示翻译", "收起时在原文下方显示译文。", "CompactTranslation", true},
 		{"中文双行", "没有翻译时显示下一句。", "ChineseTwoLine", true},
 		{"展开卡片显示翻译", "展开后优先显示可用译文。", "Translation", true},
 		{"显示译按钮", "在展开卡片的歌词旁显示语言切换按钮。", "TranslationButton", true},
@@ -240,24 +244,30 @@ func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 
 	return y
 }
 
-// musicLayoutChoices 绘制三套全新音乐展开排版卡（1:1 映射桌面端黑曜石展开结构），全部子元素屏蔽输入以免吞掉选卡点击。
+// musicLayoutChoices previews the expanded music presets without intercepting card input.
 func (a *App) musicLayoutChoices(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	options := [][3]string{
+		{"音乐控台", "Console", "默认 · 封面、歌曲信息与歌词"},
 		{"双栏均衡", "SideBySide", "左翼封面信息 · 右侧三行歌词"},
 		{"宽幅歌词", "Separated", "顶部精简信息带 · 全宽主副歌词"},
 		{"居中沉浸", "LyricFocus", "顶部微缩头组 · 居中三行大歌词"},
 	}
-	selected := a.islandString("MusicExpandedLayout", "SideBySide")
+	selected := a.islandString("MusicExpandedLayout", "Console")
 	if selected == "FluidCloud" {
 		selected = "SideBySide"
 	}
-	cw := (w - 24) / 3
+	columns := 4
+	if w < 730 {
+		columns = 2
+	}
+	cw := (w - float32(columns-1)*12) / float32(columns)
 	for i, opt := range options {
 		opt := opt
-		cardX := x + float32(i)*(cw+12)
+		cardX := x + float32(i%columns)*(cw+12)
+		cardY := y + float32(i/columns)*194
 		on := selected == opt[1]
-		card := ui.ButtonBase(c).Absolute().Left(cardX).Top(y).Width(cw).Height(180).
+		card := ui.ButtonBase(c).Absolute().Left(cardX).Top(cardY).Width(cw).Height(180).
 			Radius(16).Label("选择" + opt[0]).Cursor(ui.CursorPointer)
 		if on {
 			card.Background(AlphaCol(s.Primary, 0.08)).Border(2, Col(s.Primary))
@@ -292,6 +302,21 @@ func (a *App) musicLayoutChoices(c *ui.Context, p *Palette, x, y, w float32) flo
 				}
 
 				switch opt[1] {
+				case "Console":
+					ui.Box(c).Absolute().Left(12).Top(9).Width(30).Height(8).Radius(4).
+						Background(AlphaCol(0xFFFFFF, 0.16)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(shellW - 48).Top(9).Width(36).Height(8).Radius(4).
+						Background(AlphaCol(0xFFFFFF, 0.18)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(shellW - 46).Top(10).Width(15).Height(6).Radius(3).
+						Background(Col(0xFFFFFF)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(10).Top(23).Width(shellW - 20).Height(61).Radius(8).
+						Background(AlphaCol(0xFFFFFF, 0.08)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(18).Top(33).Width(32).Height(32).Radius(7).
+						Background(Col(0x6C8E99)).IgnoreInput(true)
+					for row, width := range []float32{30, 38, 56, 44} {
+						ui.Box(c).Absolute().Left(58).Top(34 + float32(row)*9).Width(min(width, shellW-72)).Height(4).Radius(2).
+							Background(AlphaCol(0xFFFFFF, 0.8-float64(row)*0.12)).IgnoreInput(true)
+					}
 				case "SideBySide":
 					// 左：76×76 等比封面 + 歌名/歌手/耳机微行；右：三行歌词（中行暖金）
 					ui.Box(c).Absolute().Left(12).Top(14).Width(32).Height(32).Radius(7).
@@ -354,7 +379,7 @@ func (a *App) musicLayoutChoices(c *ui.Context, p *Palette, x, y, w float32) flo
 			Label(c, opt[2], 14, 150, 11, s.OnSurfaceVariant, false, cw-28).IgnoreInput(true)
 		})
 	}
-	return y + 194
+	return y + float32((len(options)+columns-1)/columns)*194
 }
 
 // islandTabMaterial is tab 129: 材质与取色.
@@ -437,25 +462,18 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 	y = a.islandChoices(c, p, x, y, w, "隐藏后显示", "HiddenDisplay", "Strip",
 		[][2]string{{"无显示", "None"}, {"蓝条", "Strip"}, {"Mini", "Mini"}})
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
-		{"全屏时自动隐藏", "灵动岛所在屏幕有前台全屏应用时隐藏，退出全屏后自动恢复。", "HideIslandWhenFullscreen", false},
 		{"鼠标触碰边缘显示", "右键可隐藏灵动岛；设为无显示时可触碰边缘或用托盘找回。", "EdgeHoverRevealEnabled", false},
 		{"自由悬浮", "允许直接按住胶囊或卡片拖动到任意位置或屏幕，并自动保存。", "Floating", false},
 		{"点击封面或歌名打开播放器", "只影响音乐卡片的封面和标题。", "MusicClickOpenApp", false},
 	})
-	y = a.islandHeading(c, p, "多显示器位置", x, y, w)
-	displayOpts := [][2]string{{"主显示器（默认）", ""}}
-	if raw, ok := a.State["displays"].([]any); ok {
-		for _, item := range raw {
-			if m, ok := item.(map[string]any); ok {
-				id, _ := m["id"].(string)
-				label, _ := m["label"].(string)
-				if id != "" && label != "" {
-					displayOpts = append(displayOpts, [2]string{label, id})
-				}
-			}
-		}
+	if !a.Shell60 {
+		y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{"全屏时自动隐藏", "减少全屏播放时的渲染开销，退出全屏后恢复。", "HideIslandWhenFullscreen", true}})
+		y = a.islandHeading(c, p, "多显示器位置", x, y, w)
+		settingCard(c, x, y, w, 64, p.Scheme.Container)
+		Label(c, "显示器", x+24, y+22, 15, p.Scheme.OnSurface, true, 100)
+		a.islandDisplayPicker(c, x+w-234, y+14, 210, 36)
+		y += 80
 	}
-	y = a.islandChoices(c, p, x, y, w, "显示在哪个显示器", "Display", "", displayOpts)
 	y = a.islandHeading(c, p, "任务栏模式", x, y, w)
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"任务栏模式", "在 Windows 任务栏显示实时逐字歌词与微控制条，点击向上展开完整卡片，通知仍照常在屏幕上方弹出。", "TaskbarModeEnabled", false},
@@ -650,16 +668,26 @@ func (a *App) styleChipGrid(c *ui.Context, p *Palette, x, y, w float32, styles [
 	return y + float32((len(styles)+3)/4)*50 + 16
 }
 
-// islandTabTransport is tab 134: 播放按钮主题. Ten themes, each with a mini sample.
+func canonicalTransportTheme(value string) string {
+	switch value {
+	case "Ripple":
+		return "Reef"
+	case "Glaze":
+		return "Mist"
+	default:
+		return value
+	}
+}
+
 func (a *App) islandTabTransport(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	y = a.islandHeading(c, p, "播放按钮主题", x, y, w)
 	themes := [][2]string{
-		{"礁石", "Reef"}, {"涟漪", "Ripple"}, {"细砂", "Sand"}, {"晨雾", "Mist"},
-		{"琉璃", "Glaze"}, {"墨屿", "InkIsle"}, {"双潮", "Tide"}, {"留白", "Whitespace"},
+		{"礁石", "Reef"}, {"细砂", "Sand"}, {"晨雾", "Mist"},
+		{"墨屿", "InkIsle"}, {"双潮", "Tide"}, {"留白", "Whitespace"},
 		{"光环", "Halo"}, {"叠影", "Layered"},
 	}
-	selected := a.islandString("TransportTheme", "Reef")
+	selected := canonicalTransportTheme(a.islandString("TransportTheme", "Layered"))
 	cw := (w - 48 - 2*12) / 3
 	for i, theme := range themes {
 		value := theme[1]
@@ -683,17 +711,12 @@ func (a *App) islandTabTransport(c *ui.Context, p *Palette, x, y, w float32) flo
 			sideBg := ui.Transparent
 			sideRadius := float32(0)
 			switch value {
-			case "Ripple":
-				playRadius = 20
 			case "Sand":
 				playBg, playInk = ui.Transparent, Col(s.Primary)
 				playBorder, playBorderW = Col(s.Primary), 1.1
 			case "Mist":
 				playBg, playInk = AlphaCol(s.Primary, .20), Col(s.Primary)
 				playBorder, playBorderW = AlphaCol(s.Primary, .38), 1
-			case "Glaze":
-				playBg, playInk = AlphaCol(s.Primary, .30), Col(s.Primary)
-				playBorder, playBorderW = AlphaCol(s.Primary, .62), 1
 			case "InkIsle":
 				playBg, playInk = Col(s.OnSurface), Col(s.Surface)
 			case "Tide":

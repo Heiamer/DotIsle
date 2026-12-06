@@ -54,10 +54,8 @@ impl Subscription{
             }
             "status"=>{
                 let Some(value)=number(&d["value"])else{return Ok(())};
-                if let Some((raw,len,stamp))=song.progress.as_mut(){
-                    if song.status==Status::Playing{*raw=raw.saturating_add(now.saturating_sub(*stamp).max(0) as u64).min(*len);}
-                    *stamp=now;
-                }
+                // Status notifications carry no playback position. Keep the
+                // last progress notification intact across pause and resume.
                 song.status=match value{2=>Status::Stopped,3=>Status::Playing,4=>Status::Paused,_=>Status::Unknown};
                 if matches!(song.status,Status::Stopped|Status::Unknown){song.lyric=None;}
             }
@@ -85,7 +83,7 @@ impl Subscription{
         t.song_id=s.id.clone();
         let key=format!("qq-transport|{}|{}",t.id,t.song_id.as_deref().unwrap_or(""));
         let playing=s.status==Status::Playing;
-        Some(MediaSample{playback:Playback{track:Some(t),is_playing:playing,position:Duration::from_millis(raw),raw_position:s.progress.map(|_|Duration::from_millis(raw)),source_app_user_model_id:"QQMusic.exe".into(),..Default::default()},updated_ms:stamp,raw:raw as f64/1000.,status:if playing{"Playing"}else{"Paused"}.into(),rate:1.,cover_identity:key})
+        Some(MediaSample{playback:Playback{track:Some(t),is_playing:playing,position:Duration::from_millis(raw),raw_position:s.progress.map(|_|Duration::from_millis(raw)),source_app_user_model_id:"QQMusic.exe".into(),..Default::default()},updated_ms:stamp,status:if playing{"Playing"}else{"Paused"}.into(),rate:1.,cover_identity:key})
     }
 }
 
@@ -165,9 +163,13 @@ mod tests{
         wire.accept(song,1000).unwrap();
         wire.accept(br#"{"notify":"status","data":{"value":3}}"#,1000).unwrap();
         wire.accept(br#"{"notify":"progress","data":{"duration":120000,"playtime":4000}}"#,1200).unwrap();
-        let f=wire.sample().unwrap();assert_eq!(f.raw,4.);
+        let f=wire.sample().unwrap();assert_eq!(f.playback.raw_position,Some(Duration::from_secs(4)));
         let t=f.playback.track.unwrap();assert_eq!((t.title.as_str(),t.artist.as_str(),t.album.as_str(),t.song_id.as_deref()),("Song","Artist","Album",Some("qq:abc12345")));
-        wire.accept(br#"{"notify":"status","data":{"value":4}}"#,1700).unwrap();assert_eq!(wire.sample().unwrap().raw,4.5);
+        wire.accept(br#"{"notify":"status","data":{"value":4}}"#,1700).unwrap();
+        let paused=wire.sample().unwrap();
+        assert!(!paused.playback.is_playing);
+        assert_eq!(paused.playback.raw_position,Some(Duration::from_secs(4)));
+        assert_eq!(paused.updated_ms,1200);
         wire.accept(br#"{"notify":"lyric","data":{"text":"  current  line  "}}"#,1750).unwrap();
         assert_eq!(wire.song.lyric.as_deref(),Some("current line"));
         wire.accept(br#"{"notify":"song","data":{"title":"Other"}}"#,1800).unwrap();assert!(wire.song.lyric.is_none());assert!(wire.sample().unwrap().playback.raw_position.is_none());

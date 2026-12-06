@@ -1,6 +1,5 @@
 // Use the Windows Shell registration for desktop applications whose WinRT
 // logo stream is unavailable. Work stays off the rendering thread.
-use windows::{core::{PCWSTR,Result},Win32::{Foundation::SIZE,Graphics::Gdi::*,UI::Shell::*}};
 
 // A bundled recognizable fallback also covers missing Shell registrations.
 pub fn wechat_icon()->Vec<u8>{
@@ -20,25 +19,90 @@ pub fn wechat_icon()->Vec<u8>{
  }).clone()
 }
 
-pub fn shell_icon(id:&str)->Option<Vec<u8>>{unsafe{
-    let path=if std::path::Path::new(id).is_absolute(){id.to_owned()}else{format!("shell:AppsFolder\\{id}")};let path=path.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-    let factory:IShellItemImageFactory=SHCreateItemFromParsingName(PCWSTR(path.as_ptr()),None).ok()?;
-    let bitmap=factory.GetImage(SIZE{cx:64,cy:64},SIIGBF_ICONONLY|SIIGBF_BIGGERSIZEOK).ok()?;
-    let result=bitmap_png(bitmap);let _=DeleteObject(bitmap.into());result.ok()
-}}
+use std::path::{Component, Path, Prefix};
 
-unsafe fn bitmap_png(bitmap:HBITMAP)->Result<Vec<u8>>{
-    let bad=||windows::core::Error::from_hresult(windows::core::HRESULT(0x80070057u32 as i32));
-    let mut info=BITMAP::default();
-    if GetObjectW(bitmap.into(),std::mem::size_of::<BITMAP>()as i32,Some((&mut info as *mut BITMAP).cast()))==0{return Err(bad())}
-    let width=info.bmWidth;let height=info.bmHeight.abs();
-    if width<=0||height<=0||width>1024||height>1024{return Err(bad())}
-    let mut header=BITMAPINFO::default();header.bmiHeader=BITMAPINFOHEADER{biSize:std::mem::size_of::<BITMAPINFOHEADER>()as u32,biWidth:width,biHeight:-height,biPlanes:1,biBitCount:32,biCompression:BI_RGB.0,..Default::default()};
-    let mut pixels=vec![0u8;(width*height*4)as usize];let dc=GetDC(None);
-    let rows=GetDIBits(dc,bitmap,0,height as u32,Some(pixels.as_mut_ptr().cast()),&mut header,DIB_RGB_COLORS);let _=ReleaseDC(None,dc);
-    if rows!=height{return Err(bad())}
-    let alpha=pixels.chunks_exact(4).any(|p|p[3]!=0);
-    for p in pixels.chunks_exact_mut(4){p.swap(0,2);if !alpha{p[3]=255}else if p[3]>0{let a=p[3]as u32;for c in &mut p[..3]{*c=((*c as u32*255+a/2)/a).min(255)as u8;}}}
-    let image=image::RgbaImage::from_raw(width as u32,height as u32,pixels).ok_or_else(bad)?;
-    let mut output=std::io::Cursor::new(Vec::new());image::DynamicImage::ImageRgba8(image).write_to(&mut output,image::ImageFormat::Png).map_err(|_|bad())?;Ok(output.into_inner())
+#[derive(Debug, PartialEq, Eq)]
+enum Source<'a> {
+    Program(&'a Path),
+    AppId(&'a str),
+}
+
+fn source(id: &str) -> Option<Source<'_>> {
+    let id = id.trim();
+    if id.is_empty() || id.len() > 4096 || id.chars().any(char::is_control) {
+        return None;
+    }
+    let path = Path::new(id);
+    let mut parts = path.components();
+    let invalid = [':', '"', '<', '>', '|', '*', '?'];
+    if matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_))) {
+        let executable = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("lnk"));
+        return (executable && parts.next() == Some(Component::RootDir)
+            && parts.all(|part| matches!(part, Component::Normal(name) if !name.to_string_lossy().contains(invalid))))
+            .then_some(Source::Program(path));
+    }
+    // Some registered desktop IDs begin with a Known Folder GUID.
+    if let Some(id) = id.strip_prefix('{') {
+        let (guid, tail) = id.split_once("}\\")?;
+        if guid.len() != 36 || !guid.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+            || tail.is_empty() || tail.contains(invalid)
+            || !Path::new(tail).components().all(|part| matches!(part, Component::Normal(_))) {
+            return None;
+        }
+    } else if id.contains(invalid) || id.contains(['/', '\\', '{', '}']) {
+        return None;
+    }
+    Some(Source::AppId(id))
+}
+
+pub fn shell_icon(id: &str, pixels: u32) -> Option<Vec<u8>> {
+    let path = match source(id)? {
+        Source::Program(path) => {
+            if !path.is_file() { return None; }
+            path.to_string_lossy().into_owned()
+        }
+        Source::AppId(id) => format!("shell:AppsFolder\\{id}"),
+    };
+    let bitmap = dotisle_shell_icon::shell_icon(std::ffi::OsStr::new(&path), pixels)?;
+    let mut bitmap = image::DynamicImage::ImageRgba8(bitmap);
+    if bitmap.width().max(bitmap.height()) > pixels {
+        bitmap = bitmap.thumbnail(pixels, pixels);
+    }
+    let mut output = std::io::Cursor::new(Vec::new());
+    bitmap.write_to(&mut output, image::ImageFormat::Png).ok()?;
+    Some(output.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notification_source_accepts_executables_shortcuts_and_exact_app_ids() {
+        for path in [r"C:\Windows\explorer.exe", r"D:\Apps\My Editor.lnk"] {
+            assert_eq!(source(path), Some(Source::Program(Path::new(path))));
+        }
+        for id in ["Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "com.bytedance.Feishu", r"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\Some App\app.exe"] {
+            assert_eq!(source(id), Some(Source::AppId(id)));
+        }
+        for id in ["", "  ", "https://example.test/a.exe", r"\\server\share\app.exe", r"C:\app.exe:stream", r"C:\path\other.txt", r"C:\foo\..\app.exe", "bad\0id"] {
+            assert_eq!(source(id), None, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn explorer_icon_contains_real_shell_pixels_and_missing_identity_falls_back() {
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        std::thread::spawn(|| {
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap(); }
+            let path = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+            let icon = shell_icon(path.to_str().unwrap(), 128).unwrap();
+            let bitmap = image::load_from_memory(&icon).unwrap().into_rgba8();
+            assert!(bitmap.width() >= 64 && bitmap.width() <= 128);
+            assert!(bitmap.pixels().any(|p| p[3] > 0 && p[0] > 180 && p[1] > 120 && p[2] < 120));
+            assert!(shell_icon("", 64).is_none());
+            assert!(shell_icon("DotIsle.Test.MissingApp_0000000000000!App", 64).is_none());
+            unsafe { CoUninitialize(); }
+        }).join().unwrap();
+    }
 }

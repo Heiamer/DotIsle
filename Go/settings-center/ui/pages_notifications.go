@@ -12,15 +12,16 @@ var noticeFilter uint8
 
 // goHistoryEvent mirrors lyric-native history::Event (camelCase wire format).
 type goHistoryEvent struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	AppID   string `json:"appId"`
-	AppName string `json:"appName"`
-	Title   string `json:"title"`
-	Body    string `json:"body"`
-	Date    string `json:"date"`
-	Clock   string `json:"clock"`
-	TodoID  string `json:"todoId"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	AppID    string `json:"appId"`
+	SourceID string `json:"sourceId"`
+	AppName  string `json:"appName"`
+	Title    string `json:"title"`
+	Body     string `json:"body"`
+	Date     string `json:"date"`
+	Clock    string `json:"clock"`
+	TodoID   string `json:"todoId"`
 }
 
 func (a *App) historyEvents() []goHistoryEvent {
@@ -38,18 +39,26 @@ func (a *App) historyEvents() []goHistoryEvent {
 			continue
 		}
 		events = append(events, goHistoryEvent{
-			ID:      stateString(value, "", "id"),
-			Kind:    stateString(value, "", "kind"),
-			AppID:   stateString(value, "", "appId"),
-			AppName: stateString(value, "", "appName"),
-			Title:   stateString(value, "", "title"),
-			Body:    stateString(value, "", "body"),
-			Date:    stateString(value, "", "date"),
-			Clock:   stateString(value, "", "clock"),
-			TodoID:  stateString(value, "", "todoId"),
+			ID:       stateString(value, "", "id"),
+			Kind:     stateString(value, "", "kind"),
+			AppID:    stateString(value, "", "appId"),
+			SourceID: notificationSourceID(value),
+			AppName:  stateString(value, "", "appName"),
+			Title:    stateString(value, "", "title"),
+			Body:     stateString(value, "", "body"),
+			Date:     stateString(value, "", "date"),
+			Clock:    stateString(value, "", "clock"),
+			TodoID:   stateString(value, "", "todoId"),
 		})
 	}
 	return events
+}
+
+func notificationSourceID(event map[string]any) string {
+	if source, present := event["sourceId"].(string); present {
+		return source
+	}
+	return stateString(event, "", "appId")
 }
 
 // notificationsPaused reads setting("PauseNotifications").
@@ -161,15 +170,23 @@ func (a *App) historyRow(c *ui.Context, p *Palette, e goHistoryEvent, x, y, w fl
 	if title == "" {
 		title = "通知"
 	}
-	Label(c, title, x+24, y+9, 16, s.OnSurface, true, w-204)
-	Label(c, e.Body, x+24, y+38, 12, s.OnSurfaceVariant, false, w-204)
+	textX, textW := x+24, w-204
+	if e.Kind == "notice" {
+		a.notificationRowIcon(c, e, x+24, y+33, 32, s.OnSurfaceVariant)
+		textX, textW = textX+46, textW-46
+	}
+	Label(c, title, textX, y+9, 16, s.OnSurface, true, textW)
+	Label(c, e.Body, textX, y+38, 12, s.OnSurfaceVariant, false, textW)
 	app := e.AppName
 	if app == "" {
 		app = "点屿"
+		if e.Kind == "notice" {
+			app = "未知来源"
+		}
 	}
-	Label(c, app+" · "+e.Date+" "+e.Clock, x+24, y+65, 11, s.OnSurfaceVariant, false, w-204)
+	Label(c, app+" · "+e.Date+" "+e.Clock, textX, y+65, 11, s.OnSurfaceVariant, false, textW)
 	if e.Kind == "notice" {
-		Button(c, p, "打开来源", x+w-156, y+25, 132, 40, "打开来源", "arrow_forward", true, true, func() {
+		Button(c, p, "打开来源", x+w-156, y+25, 132, 40, "打开来源", "arrow_forward", true, e.AppID != "", func() {
 			// Action::NativeCommand("historyOpen", event.id).
 			a.command("historyOpen", e.ID)
 		})

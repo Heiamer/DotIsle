@@ -36,7 +36,7 @@ impl Gates{
         match kind{Kind::Headphones=>self.headphones,Kind::Speaker=>self.speaker,Kind::Gamepad=>self.gamepad,Kind::Mouse=>self.mouse,Kind::Keyboard=>self.keyboard,_=>true}
     }
 }
-#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]pub struct Event{pub key:String,pub kind:Kind,pub connected:bool,pub label:String,#[serde(skip,default="Instant::now")]at:Instant}
+#[derive(Debug,serde::Serialize,serde::Deserialize)]pub struct Event{pub key:String,pub kind:Kind,pub connected:bool,pub label:String,#[serde(skip,default="Instant::now")]at:Instant}
 impl Event{
     pub fn new(key:String,kind:Kind,connected:bool,label:String)->Self{Self{key,kind,connected,label,at:Instant::now()}}
     pub fn notice(&self)->crate::notifications::Notice{crate::notifications::Notice{
@@ -150,9 +150,10 @@ impl Hub{
             }
         }
         self.audio_pending=keep_audio;
-        let mut settled=vec![];
-        self.pending.retain(|e|{if e.at.elapsed()>=Duration::from_millis(if e.kind.legacy(){if e.kind==Kind::Usb{1500}else{250}}else{250}){settled.push(e.clone());false}else{true}});
-        ready.extend(settled);
+        ready.extend(self.pending.extract_if(.., |event| {
+            let delay_ms = if event.kind == Kind::Usb { 1500 } else { 250 };
+            event.at.elapsed() >= Duration::from_millis(delay_ms)
+        }));
         ready
     }
 }

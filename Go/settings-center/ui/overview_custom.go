@@ -13,6 +13,9 @@ func (a *App) scrollPages() []string {
 	return a.overview.config.ScrollPages
 }
 func (a *App) openOverviewCatalog(mode string) {
+	if !a.extensionEnabled(PageWidgets) {
+		return
+	}
 	a.cancelOverviewGesture()
 	a.overview.manage = true
 	a.overview.catalogMode = mode

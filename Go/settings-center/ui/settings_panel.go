@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,6 +19,8 @@ type settingCategory struct {
 	name, icon string
 	sections   []settingSection
 }
+
+const tabExtensions = 10
 
 var settingsCategories = []settingCategory{
 	{"通用与窗口", "settings", []settingSection{
@@ -47,6 +50,9 @@ var settingsCategories = []settingCategory{
 	}},
 	{"计时与待办", "timer", []settingSection{
 		{8, "计时与待办偏好", "设置锁屏暂停、到期提醒和待办默认颜色。", "专注 番茄钟 颜色"},
+	}},
+	{"扩展管理", "puzzle", []settingSection{
+		{tabExtensions, "扩展管理", "关闭后隐藏扩展入口并停止后台运行。", "插件 AI 额度 邮箱验证 喝水提醒 久坐提醒"},
 	}},
 	{"关于与更新", "download", []settingSection{
 		{3, "关于与更新", "查看版本、更新说明，管理更新源与渠道。", "检查更新 OTA 正式版 测试版 Gitee GitCode GitHub"},
@@ -96,6 +102,14 @@ func searchSettings(query string, matches []uint8) []uint8 {
 	return matches
 }
 
+func (a *App) searchSettings(query string, matches []uint8) []uint8 {
+	matches = searchSettings(query, matches)
+	if a.extensionEnabled(PageWidgets) && containsFold("小组件系统 桌面组件 概览组件 widgets", query) && !slices.Contains(matches, tabExtensions) {
+		matches = append(matches, tabExtensions)
+	}
+	return matches
+}
+
 type settingsPanelState struct {
 	returnPage        int
 	query             string
@@ -121,117 +135,70 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 		return
 	}
 	p := a.Palette
+	t := theme60(&p)
 	s := &p.Scheme
-	if !c.Preferences().HighContrast {
-		// 6.0 建筑分层画布：浅冷灰背景托出纯白圆角卡片与点屿蓝强调色（深色纯炭黑）。
-		if p.Dark {
-			s.Surface, s.Container, s.High, s.SecondaryContainer = 0x101216, 0x1A1C23, 0x242832, 0x1F222A
-			s.OnSurface, s.OnSurfaceVariant = 0xF3F4F6, 0x9CA3AF
-			s.Primary, s.PrimaryContainer = 0x6EA8FF, 0x1C3559
-		} else {
-			s.Surface, s.Container, s.High, s.SecondaryContainer = 0xF4F6FA, 0xFFFFFF, 0xEAEFF5, 0xECEFF4
-			s.OnSurface, s.OnSurfaceVariant = 0x14171F, 0x64748B
-			s.Primary, s.PrimaryContainer = 0x2563EB, 0xDBEAFE
-		}
+	if !p.HighContrast {
+		s.Surface, s.Container, s.High, s.SecondaryContainer = t.canvas, t.surface, t.inset, t.control
+		s.OnSurface, s.OnSurfaceVariant, s.OutlineVariant = t.text, t.secondary, t.border
+		s.Primary, s.OnPrimary, s.PrimaryContainer = t.blue, t.onBlue, t.rowActive
 	}
 	state := &a.settingsPanel
 	category, section := settingLocation(settingLeaf(a.SettingsTab))
 	group := settingsCategories[category]
-	margin := min(float32(24), max(float32(8), (w-760)/4))
-	pw, ph := min(w-margin*2, float32(1260)), h-32
-	side := max(float32(154), min(float32(238), pw*.225))
+	side := min(sidebarW60, max(float32(164), w*.24))
 	ui.Overlay(c, func() {
-		backdrop := AlphaCol(0xDDE3ED, 0.72)
-		if p.Dark {
-			backdrop = AlphaCol(0x06080C, 0.72)
-		}
-		if opticalReduced(c, &p) {
-			backdrop = AlphaCol(0, .38)
-		}
 		back := ui.Box(c).Key("settings-overlay").Absolute().Fill().Modal().Role(ui.RoleDialog).
-			Label("点屿设置面板").Background(backdrop)
+			Label("点屿设置面板").Background(Col(t.canvas))
 		if back.OverlayShortcut(0, ui.KeyEscape) {
 			a.closeSettings()
 			c.AnimationFrame()
 			return
 		}
 		back.Children(func() {
-			panel := ui.Box(c).Key("settings-panel").Absolute().Left((w - pw) / 2).Top(16).Width(pw).Height(ph)
-			opticalOverlayStyle(c, &panel, &p, 24, false, a.opticalFlowAngle(315))
-			panel.Children(func() {
-				if !opticalReduced(c, &p) {
-					sideFrost := AlphaCol(0xEDF0F5, 0.55)
-					if p.Dark {
-						sideFrost = AlphaCol(0x0E1015, 0.45)
+			ui.Box(c).Absolute().Left(0).Top(0).Width(side).Height(h).Background(Col(t.sidebar)).IgnoreInput(true)
+			ui.Box(c).Absolute().Left(side - 1).Top(0).Width(1).Height(h).IgnoreInput(true).
+				Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))
+			ui.Box(c).Absolute().Left(side).Top(0).Width(w - side).Height(48).DragWindow()
+			a.settingsSidebar(c, &t, side, h, category)
+			x := side + 26
+			bodyW, top := w-x-26, float32(84)
+			heading60(c, group.name, x, 23, 17, t.text, bodyW-100)
+			label60(c, section.detail, x, 53, 12, t.secondary, 400, bodyW)
+			if len(group.sections) > 1 {
+				top = a.settingsSubcategories(c, &t, group.sections, section.tab, x, top, bodyW) + 12
+			}
+			ui.Scroll(c).Key("settings-body-" + strconv.Itoa(int(section.tab))).Absolute().Left(x - 3).Top(top).
+				Width(bodyW + 14).Height(h - top - 20).Scrollbars(false).TrackScroll(&state.scroll).
+				Label("设置选项").Children(func() {
+				ui.Box(c).Width(bodyW + 9).Height(state.bodyHeight).Children(func() {
+					height := a.settingsBody(c, &p, section.tab, 3, 5, bodyW) + 12
+					if state.bodyHeight != height {
+						state.bodyHeight = height
+						c.AnimationFrame()
 					}
-					ui.Box(c).Absolute().Fill().IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-						pc.Clip(r, 24, func() {
-							pc.Fill(ui.Rect{X: r.X, Y: r.Y, W: side, H: r.H}, sideFrost, 0)
-						})
-					})
-				}
-				divider := AlphaCol(0x111827, .06)
-				if p.Dark {
-					divider = AlphaCol(0xFFFFFF, .08)
-				}
-				ui.Box(c).Absolute().Left(side).Top(22).Width(1).Height(ph - 44).IgnoreInput(true).Background(divider)
-				a.settingsSidebar(c, &p, side, ph, category)
-				x := side + 26
-				Label(c, group.name, x, 25, 29, s.OnSurface, true, pw-x-59)
-				Label(c, section.detail, x, 68, 13, s.OnSurfaceVariant, false, pw-x-34)
-				bodyW, top := pw-x-26, float32(99)
-				if len(group.sections) > 1 {
-					top = a.settingsSubcategories(c, &p, group.sections, section.tab, x, top, bodyW) + 10
-				}
-				ui.Scroll(c).Key("settings-body-" + strconv.Itoa(int(section.tab))).Absolute().Left(x - 3).Top(top).
-					Width(bodyW + 14).Height(ph - top - 16).Scrollbars(false).TrackScroll(&state.scroll).
-					Label("设置选项").Children(func() {
-					ui.Box(c).Width(bodyW + 9).Height(state.bodyHeight).Children(func() {
-						height := a.settingsBody(c, &p, section.tab, 3, 5, bodyW) + 12
-						if state.bodyHeight != height {
-							state.bodyHeight = height
-							c.AnimationFrame()
-						}
-					})
 				})
-				close := ui.ButtonBase(c).Key("settings-close").Absolute().Left(pw - 46).Top(15).Width(32).Height(32).
-					Radius(16).Label("关闭设置").Cursor(ui.CursorPointer)
-				closeBg := AlphaCol(0x111827, 0.05)
-				if p.Dark {
-					closeBg = AlphaCol(0xFFFFFF, 0.08)
-				}
-				close.Background(closeBg)
-				hoverLayer(&close, closeBg, s.OnSurface, true)
-				if close.Clicked() {
-					a.closeSettings()
-				}
-				close.Children(func() { Icon(c, "close", 8, 8, 16, s.OnSurfaceVariant).IgnoreInput(true) })
 			})
+			Button60(c, &t, "关闭设置", w-106, 17, 80, 30, "返回", "", 3, true, a.closeSettings).Label("关闭设置")
 		})
 	})
 }
 
-func (a *App) settingsSidebar(c *ui.Context, p *Palette, w, h float32, active int) {
-	state, s := &a.settingsPanel, &p.Scheme
-	searchBox := ui.Box(c).Absolute().Left(14).Top(22).Width(w - 28).Height(37).Radius(10).IgnoreInput(true)
-	if p.HighContrast {
-		searchBox.Background(Col(s.SecondaryContainer))
-	} else if p.Dark {
-		searchBox.Background(AlphaCol(0xFFFFFF, 0.06)).Border(1, AlphaCol(0xFFFFFF, 0.08))
-	} else {
-		searchBox.Background(AlphaCol(0xFFFFFF, 0.85)).Border(1, AlphaCol(0x111827, 0.07)).
-			InsetShadow(0, 1, 0, 0, AlphaCol(0xFFFFFF, 0.95))
-	}
-	Icon(c, "search", 25, 32, 17, s.OnSurfaceVariant).IgnoreInput(true)
+func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active int) {
+	state := &a.settingsPanel
+	icon60(c, "settings", 21, 22, 17, t.blue).IgnoreInput(true)
+	heading60(c, "系统设置", 48, 23, 13, t.text, w-62)
+	ui.Box(c).Absolute().Left(13).Top(54).Width(w-26).Height(32).Radius(8).
+		Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
+	icon60(c, "search", 23, 62, 16, t.secondary).IgnoreInput(true)
 	old := state.query
-	ui.TextInputBase(c, &state.query).Absolute().Left(47).Top(31).Width(w-63).Height(19).FixedLineHeight(19).
-		Placeholder("搜索设置").Font(UIFont).FontSize(13).TextColor(Col(s.OnSurface)).Background(ui.Transparent).
+	ui.TextInputBase(c, &state.query).Absolute().Left(45).Top(61).Width(w-62).Height(19).FixedLineHeight(19).
+		Placeholder("搜索设置").Font(textFamily60("搜索设置")).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).
 		Border(0, ui.Transparent).Label("搜索设置").OnTextKey(func(k ui.TextKey) bool {
 		if k.Mods != 0 || k.Key != ui.KeyEnter {
 			return false
 		}
 		query := strings.TrimSpace(k.Text())
-		if matches := searchSettings(query, nil); query != "" && len(matches) != 0 {
+		if matches := a.searchSettings(query, nil); query != "" && len(matches) != 0 {
 			a.openSettings(matches[0])
 			return true
 		}
@@ -241,35 +208,14 @@ func (a *App) settingsSidebar(c *ui.Context, p *Palette, w, h float32, active in
 		state.navScroll = ui.ScrollState{}
 	}
 	query := strings.TrimSpace(state.query)
-	if query == "" {
-		badge := ui.Box(c).Absolute().Left(17).Top(76).Width(37).Height(37).Radius(11).IgnoreInput(true)
-		badgeInk := s.OnSurface
-		if p.HighContrast {
-			badge.Background(Col(s.SecondaryContainer))
-			badgeInk = s.Primary
-		} else if p.Dark {
-			badge.Background(AlphaCol(0xFFFFFF, 0.08)).Border(1, AlphaCol(0xFFFFFF, 0.12))
-			badgeInk = 0xF3F4F6
-		} else {
-			badge.Background(Col(0xFFFFFF)).Border(1, AlphaCol(0x111827, 0.07)).
-				Shadow(0, 2, 6, -1, AlphaCol(0x111827, 0.06))
-			badgeInk = 0x16181D
-		}
-		Icon(c, "dialpad", 24, 83, 23, badgeInk).IgnoreInput(true)
-		Label(c, "点屿", 64, 73, 16, s.OnSurface, true, w-80)
-		Label(c, "设置", 64, 96, 12, s.OnSurfaceVariant, false, w-80)
-	}
-	top := float32(131)
-	if query != "" {
-		top = 74
-	}
+	const top = float32(102)
 	ui.Scroll(c).Key("settings-navigation").Absolute().Left(12).Top(top).Width(w - 24).Height(h - top - 19).
 		Scrollbars(false).TrackScroll(&state.navScroll).Label("设置分类").Children(func() {
 		if query == "" {
-			ui.Box(c).Width(w - 24).Height(float32(len(settingsCategories)) * 43).Children(func() {
+			ui.Box(c).Width(w - 24).Height(float32(len(settingsCategories)) * sidebarPitch60).Children(func() {
 				for i, category := range settingsCategories {
 					tab := category.sections[0].tab
-					a.settingsNavItem(c, p, "设置分类 "+category.name, category.name, category.icon, w-24, float32(i)*43, i == active, func() {
+					a.settingsNavItem(c, t, "设置分类 "+category.name, category.name, category.icon, w-24, float32(i)*sidebarPitch60, i == active, func() {
 						if i != active {
 							a.openSettings(tab)
 						}
@@ -279,120 +225,75 @@ func (a *App) settingsSidebar(c *ui.Context, p *Palette, w, h float32, active in
 			return
 		}
 		var buffer [24]uint8
-		matches := searchSettings(query, buffer[:0])
+		matches := a.searchSettings(query, buffer[:0])
 		if len(matches) == 0 {
-			Label(c, "没有匹配的设置", 6, 6, 13, s.OnSurfaceVariant, false, w-36)
+			label60(c, "没有匹配的设置", 6, 6, 13, t.secondary, 400, w-36)
 			return
 		}
-		ui.Box(c).Width(w - 24).Height(float32(len(matches)) * 43).Children(func() {
+		ui.Box(c).Width(w - 24).Height(float32(len(matches)) * sidebarPitch60).Children(func() {
 			for i, tab := range matches {
 				category, section := settingLocation(tab)
-				a.settingsNavItem(c, p, "设置搜索结果 "+section.name, section.name, settingsCategories[category].icon,
-					w-24, float32(i)*43, false, func() { a.openSettings(tab) })
+				a.settingsNavItem(c, t, "设置搜索结果 "+section.name, section.name, settingsCategories[category].icon,
+					w-24, float32(i)*sidebarPitch60, false, func() { a.openSettings(tab) })
 			}
 		})
 	})
 }
 
-func (a *App) settingsNavItem(c *ui.Context, p *Palette, label, name, icon string, w, y float32, selected bool, action func()) {
-	s := &p.Scheme
-	base, tile, ink := ui.Transparent, s.SecondaryContainer, s.OnSurfaceVariant
-	if selected {
-		base, tile, ink = Col(s.High), s.Primary, s.OnPrimary
-	}
-	e := ui.ButtonBase(c).Key(label).Absolute().Left(0).Top(y).Width(w).Height(39).Radius(11).Background(base).
+func (a *App) settingsNavItem(c *ui.Context, t *tokens60, label, name, icon string, w, y float32, selected bool, action func()) {
+	ink, weight := t.text, 500
+	e := ui.ButtonBase(c).Key(label).Absolute().Left(0).Top(y).Width(w).Height(sidebarItemH60).Radius(8).
 		Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
-	if !p.HighContrast && selected {
-		if p.Dark {
-			base = AlphaCol(0xFFFFFF, 0.10)
-			e.Background(base).Border(1, AlphaCol(0xFFFFFF, 0.10)).
-				InsetShadow(0, 1, 0, 0, AlphaCol(0xFFFFFF, 0.12))
+	if selected {
+		ink, weight = t.blue, 600
+		if t.dark {
+			e.Background(Col(t.control))
 		} else {
-			base = Col(0xFFFFFF)
-			e.Background(base).Border(1, AlphaCol(0x111827, 0.055)).
-				InsetShadow(0, 1, 0, 0, AlphaCol(0xFFFFFF, 1.0)).
-				Shadow(0, 2, 8, -2, AlphaCol(0x111827, 0.07))
+			e.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 		}
+	} else if e.Hovered() {
+		e.Background(Col(t.hover))
 	}
-	hoverLayer(&e, base, s.OnSurface, true)
 	if e.Clicked() {
 		action()
 	}
 	e.Children(func() {
-		if selected && !p.HighContrast {
-			// 左侧点屿蓝竖向选中指示条
-			ui.Box(c).Absolute().Left(0).Top(9).Width(3).Height(21).Radius(1.5).Background(Col(s.Primary)).IgnoreInput(true)
-		}
-		tileBox := ui.Box(c).Absolute().Left(9).Top(7).Width(25).Height(25).Radius(7).IgnoreInput(true)
-		textInk := s.OnSurface
-		if selected && !p.HighContrast {
-			textInk = s.Primary
-			if p.Dark {
-				tileBox.Background(AlphaCol(s.Primary, 0.20))
-				ink = s.Primary
-			} else {
-				tileBox.Background(AlphaCol(s.Primary, 0.12))
-				ink = s.Primary
-			}
-		} else if !p.HighContrast {
-			if p.Dark {
-				tileBox.Background(AlphaCol(0xFFFFFF, 0.07))
-			} else {
-				tileBox.Background(AlphaCol(0x111827, 0.05))
-			}
-		} else {
-			tileBox.Background(Col(tile))
-			textInk = s.OnSurface
-		}
-		Icon(c, icon, 14, 12, 15, ink).IgnoreInput(true)
-		Label(c, name, 43, 10, 14, textInk, selected, w-51).IgnoreInput(true)
+		icon60(c, icon, 12, (sidebarItemH60-15)/2, 15, ink).IgnoreInput(true)
+		label60(c, name, 34, 6, 14, ink, weight, w-42).IgnoreInput(true)
 	})
 }
 
-func (a *App) settingsSubcategories(c *ui.Context, p *Palette, sections []settingSection, active uint8, x, y, w float32) float32 {
-	s := &p.Scheme
+func (a *App) settingsSubcategories(c *ui.Context, t *tokens60, sections []settingSection, active uint8, x, y, w float32) float32 {
 	left := x
 	for _, section := range sections {
-		bw := float32(len([]rune(section.name))*13 + 22)
+		bw := textWidth60(section.name, 13) + 22
 		if left > x && left+bw > x+w {
 			left, y = x, y+36
 		}
+		selected := section.tab == active
 		e := ui.ButtonBase(c).Key("settings-section-" + strconv.Itoa(int(section.tab))).Absolute().Left(left).Top(y).
-			Width(bw).Height(31).Radius(10).Label("设置分组 " + section.name).AccessSelected(section.tab == active).
+			Width(bw).Height(30).Radius(8).Label("设置分组 " + section.name).AccessSelected(selected).
 			Cursor(ui.CursorPointer)
-		base, ink := Col(s.SecondaryContainer), s.OnSurfaceVariant
-		if !p.HighContrast {
-			if section.tab == active {
-				if p.Dark {
-					base, ink = AlphaCol(s.Primary, 0.18), s.Primary
-					e.Border(1, AlphaCol(s.Primary, 0.36))
-				} else {
-					base, ink = Col(0xFFFFFF), s.Primary
-					e.Border(1, AlphaCol(s.Primary, 0.30)).Shadow(0, 2, 6, -2, AlphaCol(s.Primary, 0.14))
-				}
-			} else {
-				if p.Dark {
-					base = AlphaCol(0xFFFFFF, 0.06)
-				} else {
-					base = AlphaCol(0x111827, 0.045)
-				}
-			}
-		} else if section.tab == active {
-			base, ink = Col(s.High), s.OnSurface
+		base, ink, weight := t.inset, t.secondary, 500
+		if selected {
+			base, ink, weight = t.rowActive, t.blue, 600
+		} else if e.Hovered() {
+			base = t.hover
 		}
-		e.Background(base)
-		hoverLayer(&e, base, s.OnSurface, true)
+		e.Background(Col(base))
 		if e.Clicked() {
 			a.openSettings(section.tab)
 		}
-		e.Children(func() { CenteredText(c, section.name, 0, 0, bw, 31, 13, ink, section.tab == active).IgnoreInput(true) })
+		e.Children(func() { centered60(c, section.name, 0, 0, bw, 30, 13, ink, weight).IgnoreInput(true) })
 		left += bw + 6
 	}
-	return y + 31
+	return y + 30
 }
 
 func (a *App) settingsBody(c *ui.Context, p *Palette, tab uint8, x, y, w float32) float32 {
 	switch {
+	case tab == tabExtensions:
+		return a.extensionSettings(c, p, x, y, w)
 	case tab == TabLayoutEditor:
 		return a.musicLayoutEditor(c, p, x, y, w)
 	case tab >= TabIslandFirst && tab <= TabIslandLast:
@@ -402,64 +303,16 @@ func (a *App) settingsBody(c *ui.Context, p *Palette, tab uint8, x, y, w float32
 	}
 }
 
-// settingCard 绘制洁净超白/黑曜连续曲率分组卡，托出建筑分层秩序。
 func settingCard(c *ui.Context, x, y, w, h float32, ink uint32) ui.Element {
-	dark := c.Theme().Dark
-	highContrast := c.Preferences().HighContrast
-	fill := AlphaCol(0xFFFFFF, 0.94)
-	border := AlphaCol(0x1E293B, 0.08)
-	topRim := AlphaCol(0xFFFFFF, 0.96)
-	if dark {
-		fill = AlphaCol(ink, 0.88)
-		border = AlphaCol(0xFFFFFF, 0.085)
-		topRim = AlphaCol(0xFFFFFF, 0.12)
+	border := AlphaCol(0, .08)
+	if c.Theme().Dark {
+		border = AlphaCol(0xFFFFFF, .08)
 	}
-	if highContrast {
-		fill = Col(ink)
-		border = ui.Transparent
-		topRim = ui.Transparent
+	if c.Preferences().HighContrast {
+		border = c.Theme().Border
 	}
-	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h)
-	px, py, over := card.PointerPosition()
-	return card.Draw(func(pc *ui.Painter, r ui.Rect) {
-		if highContrast {
-			pc.FillPath(continuousCardPath(r, 18), fill)
-			return
-		}
-		paintContinuousCard(pc, r, 18, fill, border)
-		inner := ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}
-		if inner.W > 4 && inner.H > 4 {
-			pc.Clip(inner, 16, func() {
-				sheen := AlphaCol(0xFFFFFF, 0.18)
-				if dark {
-					sheen = AlphaCol(0xFFFFFF, 0.035)
-				}
-				// 覆盖完整内区避免 44px 短高度截断线
-				pc.FillGradient(inner, ui.LinearGradient{
-					From:  sheen,
-					To:    AlphaCol(0xFFFFFF, 0),
-					Angle: 165,
-				}, 0)
-				if over && r.W > 0 && r.H > 0 {
-					spot := AlphaCol(0xFFFFFF, 0.28)
-					if dark {
-						spot = AlphaCol(0xFFFFFF, 0.06)
-					}
-					pc.FillRadialGradient(inner, ui.RadialGradient{
-						Center: ui.Point{X: clamp01F(px / r.W), Y: clamp01F(py / r.H)},
-						Radius: min(max(r.W, r.H)*0.40, 175),
-						Stops: []ui.GradientStop{
-							{Color: spot, At: 0},
-							{Color: AlphaCol(0xFFFFFF, 0), At: 1},
-						},
-					}, 0)
-				}
-			})
-			if r.W > 40 {
-				pc.Line(r.X+18, r.Y+0.6, r.X+r.W-18, r.Y+0.6, 1, topRim)
-			}
-		}
-	})
+	return ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(14).
+		Background(Col(ink)).Border(1, border)
 }
 
 func settingSeparator(c *ui.Context, p *Palette, x, y, w float32) {
@@ -475,5 +328,6 @@ func settingToggleRow(c *ui.Context, p *Palette, label, title, detail string, x,
 		Label(c, title, x, y+10, 14, p.Scheme.OnSurface, false, w-66)
 		Label(c, detail, x, y+31, 12, p.Scheme.OnSurfaceVariant, false, w-66)
 	}
-	Switch(c, p, label, x+w-51, y+(settingToggleH-26)/2, on, toggle)
+	t := theme60(p)
+	toggle60(c, &t, x+w-51, y+(settingToggleH-24)/2, on, toggle).Label(label)
 }

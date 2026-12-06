@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from benchmark_idle_reminders import sample
 from verify_pomodoro import Runtime
-from verify_unified_center import children, wait, user, widget_windows, WindowCallback
+from verify_unified_center import children, host, wait, user, widget_windows, WindowCallback
 
 
 def center_window(pid):
@@ -69,9 +69,10 @@ def benchmark(runtime, root, mode, seconds, cycles=0, recreate=False, widgets=Fa
         if widgets:
             assert app.request('widgetAdd', {'kind': 'note', 'size': 'medium', 'style': 'original'})['success']
             pid = wait(child, 'warm desktop host')
-            wait(lambda: widget_windows(pid), 'warm desktop widget')
+            renderer = wait(lambda: host(app), 'warm renderer process')
+            wait(lambda: widget_windows(renderer), 'warm desktop widget')
             assert not center_window(pid)
-            warm = k32.OpenProcess(0x410, False, pid)
+            warm = k32.OpenProcess(0x410, False, renderer)
             assert warm, c.WinError()
             try:
                 time.sleep(4)
@@ -107,7 +108,7 @@ def benchmark(runtime, root, mode, seconds, cycles=0, recreate=False, widgets=Fa
                 time.sleep(1)
                 assert center_window(pid) == (window if visible else None)
                 if widgets:
-                    assert len(widget_windows(pid)) == 1
+                    assert len(widget_windows(renderer)) == 1
                 rows.append(samples())
             return {name: dict(privateBytes=statistics.median(r[n][1] for r in rows),
                                workingSetBytes=statistics.median(r[n][2] for r in rows),

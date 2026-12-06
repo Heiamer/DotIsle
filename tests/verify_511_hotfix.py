@@ -12,7 +12,7 @@ import uuid
 from PIL import Image
 from benchmark_center import center_window
 from verify_pomodoro import Runtime
-from verify_unified_center import Process, children, host, snapshot, stop, user, wait, widget_windows
+from verify_unified_center import Process, center_children, children, host, snapshot, stop, user, wait, widget_windows
 
 
 def assert_detached(pid):
@@ -55,7 +55,8 @@ def verify(runtime, fixture, output):
         warm_pid = wait(lambda: host(app), 'desktop host after login launch')
         assert_detached(warm_pid)
         wait(lambda: widget_windows(warm_pid), 'restored desktop widget')
-        assert not center_window(warm_pid), 'login startup must not open Control Center'
+        center_pid, = (p['pid'] for p in center_children(app))
+        assert not center_window(center_pid), 'login startup must not open Control Center'
         assert app.request('settings', {'page': 'overview'})['success']
         pid = wait(lambda: next((p['pid'] for p in children(app)
                                  if p['name'] == 'LyricIsland.Center.exe'), None), 'center child')

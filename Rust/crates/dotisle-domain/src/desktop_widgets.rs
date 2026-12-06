@@ -211,6 +211,14 @@ impl Style {
         }
     }
 }
+/// Coordinates in DIPs relative to the selected display work area.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayPosition {
+    pub display: String,
+    pub x: i32,
+    pub y: i32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Placement {
@@ -244,6 +252,8 @@ pub struct Placement {
     /// 在堆叠分组中的展示顺序索引。
     #[serde(default)]
     pub stack_order: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_position: Option<DisplayPosition>,
 }
 impl Placement {
     /// Custom edge-drag size when both axes are usable, otherwise the preset tile size.
@@ -261,21 +271,13 @@ fn initial_revision() -> u64 {
 fn initial_opacity() -> f32 {
     1.0
 }
+#[cfg(test)]
 fn valid_stack_id(s: &str) -> bool {
     s.len() <= 96
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
 }
-fn coordinate(v: &Value, key: &str, default: i32) -> Result<i32, String> {
-    match v.get(key) {
-        None => Ok(default),
-        Some(v) => v
-            .as_i64()
-            .filter(|n| (-131072..=131072).contains(n))
-            .map(|n| n as i32)
-            .ok_or_else(|| "组件位置无效".into()),
-    }
-}
+#[cfg(test)]
 fn valid(p: &Placement) -> bool {
     !p.id.is_empty()
         && p.id.len() <= 96

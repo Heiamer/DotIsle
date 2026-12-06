@@ -1,7 +1,13 @@
 mod music_controls;
 use serde_json::{json,Value};mod dynamic_color;mod monet;mod cover_color;mod theme_accent;
-fn parse<T:serde::de::DeserializeOwned>(a:&Value,key:&str)->Result<T,String>{serde_json::from_value(a[key].clone()).map_err(|e|e.to_string())}
-fn dispatch(v:Value)->Result<Value,String>{let a=&v["args"];match v["method"].as_str().ok_or("method")?{
+fn parse<T: serde::de::DeserializeOwned>(args: &mut Value, key: &str) -> Result<T, String> {
+    let value = args.get_mut(key).map(Value::take).unwrap_or_default();
+    serde_json::from_value(value).map_err(|e| e.to_string())
+}
+fn dispatch(mut request: Value) -> Result<Value, String> {
+    let mut args = request.get_mut("args").map(Value::take).unwrap_or_default();
+    let a = &mut args;
+    match request["method"].as_str().ok_or("method")? {
 "roles"=>Ok(json!(dynamic_color::roles(parse(a,"seed")?,parse(a,"dark")?,parse(a,"content")?,parse(a,"high_contrast")?))),
 "resolve"=>Ok(json!(dynamic_color::resolve(parse(a,"requested")?,parse(a,"content")?,parse(a,"system")?,parse(a,"custom")?,parse(a,"dark")?,parse(a,"high")?))),
 "resolve_center"=>Ok(json!(dynamic_color::resolve_center(parse(a,"requested")?,parse(a,"content")?,parse(a,"system")?,parse(a,"custom")?,parse(a,"dark")?,parse(a,"high")?))),

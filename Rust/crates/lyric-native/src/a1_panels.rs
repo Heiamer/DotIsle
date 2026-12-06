@@ -4,21 +4,21 @@
 // expressive layouts. They share `layout::a1_*` with hit testing and only run
 // when the Acrylic shell is active.
 
-const A1_INK: u32 = 0xfff4f6f9;
-const A1_MUTED: u32 = 0xff9aa3b0;
-const A1_DIM: u32 = 0xff6f7783;
-const A1_BLUE: u32 = 0xff55baff;
+const A1_INK: u32 = 0xd9ffffff;
+const A1_MUTED: u32 = 0x8cffffff;
+const A1_DIM: u32 = 0x40ffffff;
+const A1_BLUE: u32 = 0xff0091ff;
 const A1_STATUS_BLUE: u32 = 0xff59c7fa;
 const A1_BLUE_DEEP: u32 = 0xff2e9fe8;
 const A1_GREEN: u32 = 0xff63d891;
 const A1_PURPLE: u32 = 0xffb77cff;
 const A1_ORANGE: u32 = 0xffffb35c;
-const A1_PILL: u32 = 0xd9161c25;
+const A1_PILL: u32 = 0x14ffffff;
 const A1_PILL_DARK: u32 = 0xd91a1d24;
-const A1_BUTTON: u32 = 0xe61a1d23;
-const A1_STAGE: u32 = 0xd9050609;
-const A1_STAGE_EDGE: u32 = 0x1cffffff;
-const A1_TRACK: u32 = 0xff272a31;
+const A1_BUTTON: u32 = 0x1affffff;
+const A1_STAGE: u32 = 0x14ffffff;
+const A1_STAGE_EDGE: u32 = 0x14ffffff;
+const A1_TRACK: u32 = 0x1affffff;
 
 #[derive(Clone, Copy)]
 enum A1Glyph {
@@ -101,8 +101,8 @@ impl Renderer {
     }
 
     fn a1_stage(&mut self, r: Rect) {
-        self.fill(r, 11., A1_STAGE);
-        self.outline(r, 11., A1_STAGE_EDGE, 1.);
+        self.fill(r, 16., A1_STAGE);
+        self.outline(r, 16., A1_STAGE_EDGE, 1.);
     }
 
     fn a1_progress(&mut self, track: Rect, progress: f64, time_ms: f64, animate: bool) {
@@ -172,10 +172,14 @@ impl Renderer {
             12.5,
             A1_PILL_DARK,
         );
-        let active = Rect::new(segs[0].x + 2., segs[0].y + 2., segs[0].w - 4., segs[0].h - 4.);
+        let stopwatch = p.timer.as_ref().is_some_and(|timer| timer.indefinite);
+        let tab = segs[usize::from(stopwatch)];
+        let active = Rect::new(tab.x + 2., tab.y + 2., tab.w - 4., tab.h - 4.);
         self.fill(active, active.h / 2., 0xfff5f6f8);
-        self.text_at("倒计时", segs[0], 10.5, 600, 0xff0a0c10, 0.5);
-        self.text_at("秒表", segs[1], 10.5, 500, 0xffb8c0cb, 0.5);
+        for (index, title) in ["倒计时", "秒表"].into_iter().enumerate() {
+            let (weight, color) = if index == usize::from(stopwatch) { (600, 0xff0a0c10) } else { (500, 0xffb8c0cb) };
+            self.text_at(title, segs[index], 10.5, weight, color, 0.5);
+        }
         self.a1_close_button(s, crate::layout::ACTIVITY_CLOSE, crate::layout::a1_close(w));
 
         let stage = crate::layout::a1_stage(w, h);
@@ -229,43 +233,48 @@ impl Renderer {
         let title = if p.title.trim().is_empty() { "待办清单".to_owned() } else { p.title.clone() };
         let label = if pending > 0 { format!("{title} {pending} 项") } else { title };
         self.a1_header_pill(&label, 18., 100., A1Glyph::Todo, false, 10.);
-
-        let new = crate::layout::a1_todo_new(w);
-        self.a1_white_button(s, 80, new, "+ 新建");
         self.a1_close_button(s, crate::layout::ACTIVITY_CLOSE, crate::layout::a1_close(w));
-
         let stage = crate::layout::a1_todo_viewport(w, h);
         self.a1_stage(stage);
+        match &s.todo_work.surface {
+            crate::island_work::TodoSurface::Create => { self.a1_todo_create(s); return; }
+            crate::island_work::TodoSurface::Snooze { id, .. } => { self.a1_todo_snooze(s, id); return; }
+            crate::island_work::TodoSurface::List => {}
+        }
+        let new = crate::layout::a1_todo_new(w);
+        self.a1_white_button(s, 80, new, "+ 新建");
         let total = p.tasks.len();
         if total == 0 {
             self.text_at("暂无待办事项", Rect::new(stage.x, stage.y + 30., stage.w, 24.), 14., 600, A1_INK, 0.5);
             self.text_at("点击右上角 + 新建", Rect::new(stage.x, stage.y + 54., stage.w, 18.), 11., 400, A1_MUTED, 0.5);
         } else {
-            let max_scroll = (total as f64 * 29.5 - stage.h + 12.).max(0.);
+            let max_scroll = crate::layout::a1_todo_max_scroll(h, total);
             let scroll = s.todo_scroll.clamp(0., max_scroll);
             self.clip(stage, 11., 1.);
             for (i, task) in p.tasks.iter().enumerate() {
                 let row = crate::layout::a1_todo_row_rect(w, i, scroll);
-                if row.y < stage.y - 2. || row.y + row.h > stage.y + stage.h + 0.5 {
-                    continue;
-                }
+                if row.y < stage.y + 11. || row.y + row.h > stage.y + stage.h { continue; }
+                let completing = s.todo_work.mutation.as_ref().is_some_and(|m| m.id == task.id && m.error.is_none());
+                let complete_rect = crate::layout::a1_todo_complete_hit(w, i, scroll, task.snooze);
                 let hovered = s.hover == 1000 + i as i32;
-                if hovered || s.pressed == 1000 + i as i32 {
-                    self.fill(row, 8., 0x18ffffff);
+                if hovered || s.pressed == 1000 + i as i32 { self.fill(complete_rect, 8., 0x18ffffff); }
+                if task.snooze && (s.hover == crate::island_work::TODO_SNOOZE_BASE + i as i32 || s.pressed == crate::island_work::TODO_SNOOZE_BASE + i as i32) {
+                    self.fill(crate::layout::a1_todo_time_hit(w, i, scroll), 8., 0x18ffffff);
                 }
-                if i + 1 < total {
-                    self.fill(Rect::new(row.x + 34., row.y + row.h - 0.5, row.w - 44., 0.6), 0.3, 0x18ffffff);
-                }
+                if i + 1 < total { self.fill(Rect::new(row.x + 34., row.y + row.h - 0.5, row.w - 44., 0.6), 0.3, 0x18ffffff); }
                 let ring_col = if task.color & 0xffffff != 0 { 0xff000000 | (task.color & 0xffffff) } else { A1_BLUE };
                 let cx = row.x + 19.5;
                 let cy = row.y + row.h / 2.;
                 self.ring(cx, cy, 6.0, ring_col, 1.8);
+                if hovered || completing {
+                    self.line((cx - 3., cy), (cx - 0.8, cy + 2.6), A1_GREEN, 1.4);
+                    self.line((cx - 0.8, cy + 2.6), (cx + 3.5, cy - 2.7), A1_GREEN, 1.4);
+                }
                 let text_w = (row.w - 132.).max(20.);
                 let text = self.elided_line(&task.title, text_w, 12., 500);
-                self.text_at(&text, Rect::new(row.x + 34., row.y + 6., text_w, 21.), 12., 500, A1_INK, 0.);
+                self.text_at(&text, Rect::new(row.x + 34., row.y + 6., text_w, 21.), 12., 500, if completing { A1_DIM } else { A1_INK }, 0.);
                 let detail = self.elided_line(&task.detail, 78., 10., 500);
-                let blue_ring = (task.color & 0xffffff) == 0
-                    || ((task.color & 0xff) > 0xe0 && ((task.color >> 8) & 0xff) > 0x90);
+                let blue_ring = (task.color & 0xffffff) == 0 || ((task.color & 0xff) > 0xe0 && ((task.color >> 8) & 0xff) > 0x90);
                 if blue_ring && task.detail.contains(':') {
                     let pw = (self.text.measure_weighted(&detail, 10., 600) + 16.).max(38.);
                     let pill = Rect::new(row.x + row.w - 18. - pw, row.y + 4., pw, 21.);
@@ -284,17 +293,139 @@ impl Renderer {
                 self.fill(Rect::new(stage.x + stage.w - 5., thumb_y, 2.5, thumb_h), 1.25, 0x5affffff);
             }
         }
-
-        let done = p.completed.min(p.total_items.max(p.completed));
-        let total_items = p.total_items.max(p.completed);
-        let footer_text = if total_items > 0 {
-            format!("{done} / {total_items} 已完成")
+        self.a1_todo_footer(s, p);
+    }
+    fn a1_todo_footer(&mut self, s: &Scene<'_>, p: &crate::activities::Panel) {
+        let (w, h) = (s.layout.card.w, s.layout.card.h);
+        let now = Instant::now();
+        if let Some(error) = s.todo_work.mutation.as_ref().and_then(|m| m.error.as_deref()) {
+            let error = self.elided_line(&format!("撤销失败：{error}"), 212., 10.5, 500);
+            self.text_at(&error, Rect::new(18., h - 33., 212., 20.), 10.5, 500, A1_ORANGE, 0.);
+            self.a1_dark_button(s, crate::island_work::TODO_RETRY, crate::layout::a1_todo_retry(w, h), "管理");
+        } else if let Some(mutation) = s.todo_work.mutation.as_ref().filter(|m| m.may_undo(&s.todos, now)) {
+            let prefix = match mutation.action { crate::island_work::TodoAction::Complete => "已勾掉", crate::island_work::TodoAction::Snooze => "已延后" };
+            let text = self.elided_line(&format!("{prefix}「{}」", mutation.before.title), 148., 11., 500);
+            self.text_at(&text, Rect::new(18., h - 33., 148., 20.), 11., 500, A1_GREEN, 0.);
+            self.a1_dark_button(s, crate::island_work::TODO_UNDO, crate::layout::a1_todo_undo(w, h), "撤销");
+        } else if let Some((text, _)) = s.todo_work.feedback.as_ref().filter(|(_, until)| *until > now) {
+            let text = self.elided_line(text, 310., 10.5, 500);
+            self.text_at(&text, Rect::new(18., h - 33., 310., 20.), 10.5, 500, A1_ORANGE, 0.);
         } else {
-            format!("{pending} 项待办")
-        };
-        self.text_at(&footer_text, Rect::new(18., h - 33., 150., 20.), 11., 500, A1_MUTED, 0.);
-        let manage = crate::layout::a1_todo_footer(w, h);
-        self.a1_dark_button(s, 7, manage, "管理待办清单");
+            let done = p.completed.min(p.total_items.max(p.completed));
+            let total_items = p.total_items.max(p.completed);
+            let footer_text = if total_items > 0 { format!("{done} / {total_items} 已完成") } else { format!("{} 项待办", p.tasks.len()) };
+            self.text_at(&footer_text, Rect::new(18., h - 33., 150., 20.), 11., 500, A1_MUTED, 0.);
+        }
+        self.a1_dark_button(s, 7, crate::layout::a1_todo_footer(w, h), "管理待办清单");
+    }
+    fn a1_todo_create(&mut self, s: &Scene<'_>) {
+        let (w, h) = (s.layout.card.w, s.layout.card.h);
+        let stage = crate::layout::a1_todo_viewport(w, h);
+        self.text_at("从剪贴板记下一件事", Rect::new(stage.x + 16., stage.y + 10., stage.w - 32., 22.), 13., 600, A1_INK, 0.);
+        if let Some(preview) = &s.todo_work.preview {
+            let raw = self.elided_line(&format!("「{}」", preview.raw), stage.w - 32., 10.5, 400);
+            self.text_at(&raw, Rect::new(stage.x + 16., stage.y + 36., stage.w - 32., 18.), 10.5, 400, A1_MUTED, 0.);
+            if let Some(draft) = &preview.draft {
+                let title = self.elided_line(&format!("标题：{}", draft.title), 210., 11., 500);
+                self.text_at(&title, Rect::new(stage.x + 16., stage.y + 62., 210., 20.), 11., 500, A1_INK, 0.);
+                self.text_at(&format!("提醒：{} {}", draft.date, draft.time), Rect::new(stage.x + 218., stage.y + 62., 172., 20.), 10., 500, A1_BLUE, 1.);
+            }
+            if let Some(message) = &preview.message {
+                let message = self.elided_line(message, stage.w - 32., 10.5, 500);
+                self.text_at(&message, Rect::new(stage.x + 16., stage.y + 62., stage.w - 32., 20.), 10.5, 500, A1_ORANGE, 0.);
+            }
+        } else {
+            self.text_at("不会自动读取剪贴板，也不会在岛内打开输入法", Rect::new(stage.x + 16., stage.y + 46., stage.w - 32., 20.), 11., 400, A1_MUTED, 0.);
+        }
+        self.a1_dark_button(s, crate::island_work::TODO_PASTE, crate::layout::a1_todo_paste(w, h), "粘贴并预览");
+        self.a1_dark_button(s, crate::island_work::TODO_EDIT, crate::layout::a1_todo_edit(w, h), "完整编辑");
+        self.a1_dark_button(s, crate::island_work::TODO_BACK, crate::layout::a1_todo_back(w, h), "返回");
+        self.text_at("支持：N分钟后 / 明天H:mm / 日期时间", Rect::new(96., h - 36., 205., 20.), 10., 400, A1_DIM, 0.);
+        let ready = s.todo_work.preview.as_ref().is_some_and(|p| p.draft.is_some() && !p.busy);
+        self.a1_white_button(s, crate::island_work::TODO_CREATE, crate::layout::a1_todo_create(w, h), if ready { "创建提醒" } else if s.todo_work.preview.as_ref().is_some_and(|p| p.busy) { "保存中" } else { "请先预览" });
+    }
+    fn a1_todo_snooze(&mut self, s: &Scene<'_>, id: &str) {
+        let (w, h) = (s.layout.card.w, s.layout.card.h);
+        let stage = crate::layout::a1_todo_viewport(w, h);
+        let title = s.todos.iter().find(|todo| todo.id == id).map(|todo| todo.title.as_str()).unwrap_or("此待办已更新");
+        self.text_at("稍后提醒", Rect::new(stage.x + 16., stage.y + 8., 100., 20.), 12., 600, A1_INK, 0.);
+        let title = self.elided_line(title, stage.w - 140., 11., 500);
+        self.text_at(&title, Rect::new(stage.x + 100., stage.y + 8., stage.w - 116., 20.), 11., 500, A1_MUTED, 1.);
+        for (id, rect) in crate::layout::a1_todo_snooze_options(w, h) {
+            self.a1_dark_button(s, id, rect, match id { 1110 => "10 分钟后", 1111 => "1 小时后", _ => "明天 09:00" });
+        }
+        self.a1_dark_button(s, crate::island_work::TODO_BACK, crate::layout::a1_todo_back(w, h), "返回");
+        self.text_at("仅调整本次提醒；每日 / 无提醒 / 已过期请管理", Rect::new(96., h - 36., 230., 20.), 10., 400, A1_DIM, 0.);
+    }
+    /// The queue layer. Two shapes only: a real list when a provider returned one,
+    /// otherwise a single empty state. There is no third "explaining" state — the
+    /// old card stacked a sub-heading, two centred paragraphs, a white button and a
+    /// reviewer footnote, which is why it read as clutter instead of a queue.
+    fn music_queue_expanded(&mut self, s: &Scene<'_>) {
+        let g = crate::island_work::music_queue_geometry();
+        let q = s.music_queue;
+        self.a1_header_pill("播放队列", 18., 100., A1Glyph::Plugin, false, 12.);
+        self.a1_dark_button(s, crate::island_work::MUSIC_QUEUE_BACK, g.back, "返回");
+        self.a1_stage(g.viewport);
+        if q.status == crate::island_work::MusicQueueStatus::Ready && !q.items.is_empty() {
+            self.a1_queue_rows(s, &g, q);
+        } else {
+            self.a1_queue_empty(s, &g, q);
+        }
+        // The only action on the card. Disabled, not hidden, when there is no
+        // source to open: the slot keeps its place so the layout never jumps.
+        let has_source = !q.source_id.is_empty();
+        if has_source {
+            self.a1_white_button(s, crate::island_work::MUSIC_QUEUE_OPEN, g.open, "打开播放器");
+        } else {
+            self.fill(g.open, g.open.h / 2., 0x24ffffff);
+            self.text_at("打开播放器", Rect::new(g.open.x + 7., g.open.y + 3., g.open.w - 14., g.open.h - 6.), 11.5, 600, A1_DIM, 0.5);
+        }
+    }
+    /// Empty state: one line of copy, vertically centred in the stage. Nothing else.
+    fn a1_queue_empty(&mut self, s: &Scene<'_>, g: &crate::island_work::QueueGeometry, q: &crate::island_work::MusicQueue) {
+        let mid = g.viewport.y + g.viewport.h / 2.;
+        let line = if q.message.is_some() { "打开播放器失败，请重试" } else { "此播放器不提供播放队列" };
+        self.text_at(line, Rect::new(g.viewport.x, mid - 11., g.viewport.w, 22.), 13., 600, A1_INK, 0.5);
+        if let Some(message) = q.message.as_deref() {
+            let message = self.elided_line(message, g.viewport.w - 48., 10.5, 400);
+            self.text_at(&message, Rect::new(g.viewport.x + 24., mid + 13., g.viewport.w - 48., 18.), 10.5, 400, A1_ORANGE, 0.5);
+        } else {
+            self.text_at("请在播放器里查看接下来播放", Rect::new(g.viewport.x, mid + 13., g.viewport.w, 18.), 10.5, 400, A1_MUTED, 0.5);
+        }
+        let _ = s;
+    }
+    /// Real rows only. The current track is marked with an accent bar and full ink;
+    /// every other row stays muted, so the list has one focal point.
+    fn a1_queue_rows(&mut self, s: &Scene<'_>, g: &crate::island_work::QueueGeometry, q: &crate::island_work::MusicQueue) {
+        let scroll = q.scroll.clamp(0., crate::island_work::music_queue_max_scroll(q.items.len()));
+        self.clip(g.viewport, 11., 1.);
+        for i in crate::island_work::music_queue_visible_rows(scroll) {
+            let Some(item) = q.items.get(i) else { break };
+            let row = crate::island_work::music_queue_row(i, scroll);
+            if item.current {
+                self.fill(Rect::new(row.x + 6., row.y + 6., 3., row.h - 12.), 1.5, A1_BLUE);
+            }
+            let title_x = row.x + 22.;
+            let title_w = (row.w - if item.current { 112. } else { 44. }).max(40.);
+            let title = self.elided_line(&item.title, title_w, 12.5, if item.current { 600 } else { 500 });
+            self.text_at(&title, Rect::new(title_x, row.y + 5., title_w, 18.), 12.5, if item.current { 600 } else { 500 }, if item.current { A1_INK } else { 0xffe1e5ea }, 0.);
+            let artist = self.elided_line(&item.artist, title_w, 10.5, 400);
+            self.text_at(&artist, Rect::new(title_x, row.y + 23., title_w, 16.), 10.5, 400, A1_MUTED, 0.);
+            if item.current {
+                self.text_at("正在播放", Rect::new(row.x + row.w - 88., row.y + 13., 70., 18.), 10., 600, A1_BLUE, 1.);
+            }
+        }
+        self.canvas.pop_layer();
+        let max = crate::island_work::music_queue_max_scroll(q.items.len());
+        if max > 0.5 {
+            let track_h = (g.viewport.h - 12.).max(14.);
+            let ratio = (g.viewport.h / (g.viewport.h + max)).clamp(0.18, 0.9);
+            let thumb_h = (track_h * ratio).max(18.);
+            let thumb_y = g.viewport.y + 6. + (track_h - thumb_h) * (scroll / max);
+            self.fill(Rect::new(g.viewport.x + g.viewport.w - 5., thumb_y, 2.5, thumb_h), 1.25, 0x5affffff);
+        }
+        let _ = s;
     }
 
     fn a1_update_expanded(&mut self, s: &Scene<'_>, p: &crate::activities::Panel) {
@@ -458,17 +589,22 @@ impl Renderer {
         self.text_at(&date, Rect::new(21. + clock_w + 10., 21., 150., 18.), 10.5, 500, A1_MUTED, 0.);
         self.a1_close_button(s, crate::resident::COLLAPSE, crate::layout::a1_close(w));
 
-        let gap = 10.;
-        let metric_w = (w - 50.) / 2.;
-        for (i, (label, value, tint, bg, edge)) in [
-            ("CPU", v.cpu.as_str(), A1_BLUE, 0xd90b1714u32, 0x2255c98f),
-            ("内存", v.memory.as_str(), A1_PURPLE, 0xd9111318u32, 0x20ffffff),
+        let well = crate::layout::a1_stage(w, h);
+        self.a1_stage(well);
+        let gap = 8.;
+        let metric_w = (well.w - 32. - gap) / 2.;
+        for (i, (label, value, tint)) in [
+            ("CPU", v.cpu.as_str(), A1_BLUE),
+            ("内存", v.memory.as_str(), A1_PURPLE),
         ].into_iter().enumerate() {
-            let r = Rect::new(21. + i as f64 * (metric_w + gap), 49., metric_w, 38.);
-            self.fill(r, 10., bg);
-            self.outline(r, 10., edge, 1.);
-            self.text_at(label, Rect::new(r.x + 12., r.y + 10., 60., 20.), 10.5, 500, A1_MUTED, 0.);
-            self.text_at(value, Rect::new(r.x + r.w - 92., r.y + 9., 80., 22.), 14., 600, tint, 1.);
+            let r = Rect::new(well.x + 16. + i as f64 * (metric_w + gap), well.y + 12., metric_w, 38.);
+            self.fill(r, 10., A1_STAGE);
+            self.text_at(label, Rect::new(r.x + 12., r.y + 3., 60., 22.), 12., 500, A1_MUTED, 0.);
+            self.text_at(value, Rect::new(r.x + r.w - 92., r.y + 3., 80., 22.), 13., 600, tint, 1.);
+            self.fill(Rect::new(r.x + 12., r.y + 29., r.w - 24., 4.), 2., A1_TRACK);
+            if let Ok(percent) = value.trim().trim_end_matches('%').parse::<f64>() {
+                self.fill(Rect::new(r.x + 12., r.y + 29., (r.w - 24.) * (percent / 100.).clamp(0., 1.), 4.), 2., tint);
+            }
         }
         for (id, r, label) in crate::layout::a1_resident_buttons(w) {
             if id == crate::resident::FOCUS {
@@ -477,12 +613,10 @@ impl Renderer {
                 self.a1_dark_button(s, id, r, label);
             }
         }
-        let panel = Rect::new(20., 143., w - 40., h - 147.);
+        let panel = Rect::new(well.x + 16., well.y + 56., well.w - 32., well.h - 56.);
         if panel.h > 8. {
-            self.fill(panel, 12., 0xe60b0c0e);
-            self.outline(panel, 12., 0x1affffff, 1.);
             for (i, row) in v.devices.iter().take(2).enumerate() {
-                let y = panel.y + 7. + i as f64 * 24.;
+                let y = panel.y + i as f64 * 18.;
                 let icon = Rect::new(panel.x + 12., y + 4., 16., 16.);
                 if i == 0 {
                     self.headphones(icon, 0xffd7dce4);
@@ -498,7 +632,7 @@ impl Renderer {
             if v.devices.len() > 2 {
                 self.text_at(
                     &format!("另有 {} 台已连接设备", v.devices.len() - 2 + v.more_devices),
-                    Rect::new(panel.x + 12., panel.y + 56., panel.w - 24., 14.),
+                    Rect::new(panel.x + 12., panel.y + 36., panel.w - 24., 14.),
                     9.5,
                     400,
                     A1_DIM,

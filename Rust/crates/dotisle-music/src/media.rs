@@ -115,7 +115,7 @@ fn session_priority(status:PlaybackStatus,current:bool,selected:bool)->Option<u8
         _=>None,
     }
 }
-#[derive(Clone)]pub struct MediaSample { pub playback:Playback,pub updated_ms:i64,pub raw:f64,pub status:String,pub rate:f64,pub cover_identity:String }
+#[derive(Clone)]pub struct MediaSample { pub playback:Playback,pub updated_ms:i64,pub status:String,pub rate:f64,pub cover_identity:String }
 pub struct Media {
     manager:GlobalSystemMediaTransportControlsSessionManager,
     pub active:Option<GlobalSystemMediaTransportControlsSession>,
@@ -154,7 +154,7 @@ impl Media{
                 if rank==0{break}
             }
         }
-        let Some((session,source_id,info,status))=best else{self.set_active(None);return Ok(MediaSample{playback:Playback::idle(),updated_ms:0,raw:0.,status:"Closed".into(),rate:1.,cover_identity:String::new()})};
+        let Some((session,source_id,info,status))=best else{self.set_active(None);return Ok(MediaSample{playback:Playback::idle(),updated_ms:0,status:"Closed".into(),rate:1.,cover_identity:String::new()})};
         self.set_active(Some(session.clone()));
         let source=normalize_source(&source_id);
         let events=self.property_events.load(Ordering::Acquire);
@@ -168,7 +168,7 @@ impl Media{
             // Do not tear down its listeners or reuse another provider's title.
             let mut playback=Playback::idle();
             playback.source_app_user_model_id=source_id;
-            return Ok(MediaSample{playback,updated_ms:0,raw:0.,status:"WaitingMetadata".into(),rate:1.,cover_identity:String::new()});
+            return Ok(MediaSample{playback,updated_ms:0,status:"WaitingMetadata".into(),rate:1.,cover_identity:String::new()});
         };
         let mut title=props.Title().map(|s|s.to_string()).unwrap_or_default();let mut artist=props.Artist().map(|s|s.to_string()).unwrap_or_default();
         if artist.trim().is_empty(){artist=props.AlbumArtist().map(|s|s.to_string()).unwrap_or_default()}
@@ -181,13 +181,17 @@ impl Media{
         let status_name=match status{GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing=>"Playing",GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused=>"Paused",GlobalSystemMediaTransportControlsSessionPlaybackStatus::Stopped=>"Stopped",GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed=>"Closed",_=>"Changing"};
         let cover_key=format!("{source_id}|{title}|{artist}|{album}|{}",song_id.as_deref().unwrap_or(""));
         if self.clock_track!=cover_key{self.clock_track.clone_from(&cover_key);self.whole_seconds=Default::default();}
-        let timeline=session.GetTimelineProperties().ok().or_else(||self.cached_timeline.clone());self.cached_timeline=timeline.clone();
+        let timeline=session.GetTimelineProperties().ok();
+        let timeline_available=timeline.is_some();
+        let timeline=timeline.or_else(||self.cached_timeline.clone());self.cached_timeline=timeline.clone();
         let now=Instant::now();let unix=unix_ms();
         let rate=info.PlaybackRate().ok().and_then(|r|r.Value().ok()).filter(|r|r.is_finite()&&(0.0..=32.).contains(r)).unwrap_or(1.);
         let timing=timeline.as_ref().and_then(read_timeline).filter(|t|!title.is_empty()&&self.timeline_owner.accept(&cover_key,*t));
         let duration=timing.map_or(0.,TimelineReading::duration);
         let position=timing.and_then(|t|t.position(unix).map(|position|(t,position)));
-        let (raw_position,updated_ms)=position.map_or((None,0),|(t,position)|{
+        // Cached properties can preserve the range, but are no evidence of
+        // position when the current provider read failed.
+        let (raw_position,updated_ms)=position.filter(|_|timeline_available).map_or((None,0),|(t,position)|{
             let raw=if source=="AppleMusic"{self.whole_seconds.correct(t,position,playing,rate)}else{ticks_to_seconds(position)};
             (Some(raw),t.stamp_ms)
         });
@@ -218,7 +222,7 @@ impl Media{
         }
         let is_media=!title.trim().is_empty()&&status_name!="Closed";
         let track=if is_media{Some(Track{id:format!("{source}|{title}|{artist}"),title,artist,album,source_app:source,duration:Duration::from_secs_f64(duration.min(86400.)),song_id})}else{None};
-        let sample=MediaSample{playback:Playback{track,is_playing:playing,position:Duration::from_secs_f64(raw.clamp(0.,86400.)),raw_position:raw_position.map(|raw|Duration::from_secs_f64(raw.clamp(0.,86400.))),extrapolated_position:None,cover_image_bytes:self.artwork.bytes.clone(),is_cover_loading:self.artwork.bytes.is_none(),source_app_user_model_id:source_id,can_seek:position.is_some()&&info.Controls().ok().and_then(|c|c.IsPlaybackPositionEnabled().ok()).unwrap_or(false)},updated_ms,raw,status:status_name.into(),rate,cover_identity:cover_key};
+        let sample=MediaSample{playback:Playback{track,is_playing:playing,position:Duration::from_secs_f64(raw.clamp(0.,86400.)),raw_position:raw_position.map(|raw|Duration::from_secs_f64(raw.clamp(0.,86400.))),extrapolated_position:None,cover_image_bytes:self.artwork.bytes.clone(),is_cover_loading:self.artwork.bytes.is_none(),source_app_user_model_id:source_id,can_seek:position.is_some()&&info.Controls().ok().and_then(|c|c.IsPlaybackPositionEnabled().ok()).unwrap_or(false)},updated_ms,status:status_name.into(),rate,cover_identity:cover_key};
         if browser{self.browser_shown=Some(sample.clone());}
         Ok(sample)
     }

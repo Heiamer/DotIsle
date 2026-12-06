@@ -1,48 +1,252 @@
-use crate::{lyrics_client::Timeline,sampled_smtc::SampledTimeline};
-// Playback clock: monotonic interpolation, repeated SMTC timestamps, pause and calibration.
-use lyric_core::{models::Playback};
-#[derive(Default)]pub struct PlaybackClock{identity:String,anchor:f64,seconds:f64,playing:bool,last_raw:Option<f64>,last_update:Option<i64>,manual:bool,sampled:Option<SampledTimeline>,sampled_duration:f64,pub position:f64,pub local:bool,pub status:String}
-impl PlaybackClock{
-    fn estimate(&self,now:f64)->f64{self.seconds+if self.playing{(now-self.anchor).max(0.)}else{0.}}
-    fn anchor(&mut self,seconds:f64,playing:bool,now:f64){self.seconds=if seconds.is_finite(){seconds.max(0.)}else{0.};self.anchor=now;self.playing=playing}
-    pub fn observe(&mut self,p:&Playback,updated:i64,unix:i64,now:f64,native:bool)->f64{
-        if self.sampled.is_some(){*self=Self::default();}
-        let Some(t)=p.track.as_ref()else{*self=Self::default();self.status="等待播放器".into();return 0.};
-        let identity=Timeline::build_stable_track_identity(t);let mut raw=p.raw_position.unwrap_or_default().as_secs_f64();let duration=t.duration.as_secs_f64();
-        if !raw.is_finite()||raw<0.||raw>=86400.||duration>0.&&raw>duration+5.{raw=0.}
-        let timestamp=updated>0&&updated<=unix+5000;let selected=p.position.as_secs_f64();
-        let valid=selected.is_finite()&&selected>=0.&&selected<86400.&&(duration<=0.||selected<=duration+5.);
-        let system=timestamp&&valid&&(duration>0.||raw>0.);
-        if identity!=self.identity{self.identity=identity;self.manual=false;self.last_raw=None;self.last_update=None;self.anchor(if system{selected}else{raw},p.is_playing,now)}
-        if system{
-            let repeated=self.last_update==Some(updated)&&self.last_raw.is_some_and(|r|(r-raw).abs()<0.05);
-            if !repeated||self.manual{self.anchor(selected,p.is_playing,now)}else if self.playing!=p.is_playing{self.anchor(self.estimate(now),p.is_playing,now)}
-            self.manual=false;self.position=self.estimate(now);self.local=false;self.status=if native{"网易云实时进度"}else{"系统时间轴"}.into();self.last_update=Some(updated);
-        }else{
-            let changed=raw>0.&&self.last_raw.is_none_or(|r|(r-raw).abs()>0.05);let estimate=if !self.manual&&changed{raw}else{self.estimate(now)};
-            if self.playing!=p.is_playing||!self.manual&&changed{self.anchor(estimate,p.is_playing,now)}self.position=self.estimate(now);self.local=true;
-            self.status=if self.manual{"本地计时 · 已校准"}else{"本地计时 · 播放器未提供有效进度"}.into();
-        }
-        self.last_raw=Some(raw);if duration>0.{self.position=self.position.min(duration)}self.position.max(0.)
-    }
-    pub(crate) fn observe_smtc(&mut self,p:&Playback,updated:i64,unix:i64,now:f64,rate:f64)->f64{
-        let Some(t)=p.track.as_ref()else{return self.observe(p,updated,unix,now,false)};
-        let identity=Timeline::build_stable_track_identity(t);
-        if self.identity!=identity||self.sampled.is_none(){*self=Self::default();self.identity=identity;}
-        let duration=t.duration.as_secs_f64();
-        let sample=p.raw_position.map(|raw|raw.as_secs_f64())
-            .filter(|raw|*raw<86400.&&(duration<=0.||*raw<=duration+5.))
-            .map(|raw|(raw,updated));
-        let timeline=self.sampled.get_or_insert_with(Default::default);
-        timeline.observe(sample,p.is_playing,rate,unix,now);
-        self.sampled_duration=duration;
-        self.position=timeline.position(now,duration);
-        self.local=!sample.is_some_and(|(raw,ts)|ts>0&&ts<=unix.saturating_add(5000)&&(duration>0.||raw>0.));
-        self.status=if self.local{if self.manual{"本地计时 · 已校准"}else{"本地计时 · 播放器未提供有效进度"}}else{self.manual=false;"系统时间轴"}.into();
-        self.position
-    }
-    pub fn synchronize(&mut self,seconds:f64,now:f64){if !self.identity.is_empty()&&seconds.is_finite()&&(0.0..=86400.0).contains(&seconds){self.manual=true;if let Some(t)=self.sampled.as_mut(){t.synchronize(seconds,now)}else{self.anchor(seconds,self.playing,now)}self.position=seconds;self.local=true;self.status="本地计时 · 已校准".into()}}
-    pub fn position(&mut self,now:f64)->f64{if let Some(t)=self.sampled.as_mut(){t.position(now,self.sampled_duration)}else{self.estimate(now).max(0.)}}
-}
-#[cfg(test)]mod tests{use super::*;use lyric_core::models::Track;use std::time::Duration;#[test]fn repeated_paused_timestamp_does_not_count_pause_time(){let mut c=PlaybackClock::default();let mut p=Playback::playing(Track::new("t","t","a","","Netease",Duration::from_secs(180)),Duration::from_secs(5));p.raw_position=Some(Duration::from_secs(5));assert_eq!(c.observe(&p,1000,1000,0.,false),5.);p.is_playing=false;assert_eq!(c.observe(&p,1000,2000,1.,false),6.);assert_eq!(c.observe(&p,1000,10000,9.,false),6.);p.is_playing=true;assert_eq!(c.observe(&p,1000,11000,10.,false),6.);assert_eq!(c.observe(&p,1000,12000,11.,false),7.);}}
+use crate::{lyrics_client::Timeline, sampled_smtc::SampledTimeline};
+use lyric_core::models::Playback;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TimingSource {
+    #[default]
+    Smtc,
+    Netease,
+    Qq,
+}
+
+#[derive(Default)]
+pub struct PlaybackClock {
+    identity: String,
+    session: String,
+    source: TimingSource,
+    timeline: SampledTimeline,
+    latest_timestamp: i64,
+    source_floor: i64,
+    duration: f64,
+    playing: bool,
+    manual_anchor: Option<(f64, f64)>,
+    seek: Option<SeekReadback>,
+    pub local: bool,
+    pub status: String,
+}
+
+struct SeekReadback {
+    target: f64,
+    sent_ms: i64,
+    until: f64,
+    first: Option<(f64, i64)>,
+}
+
+impl PlaybackClock {
+    pub(crate) fn begin_seek(&mut self, target: f64, sent_ms: i64, now: f64) {
+        if self.identity.is_empty() { return; }
+        self.timeline.hold(now, self.duration);
+        self.manual_anchor = None;
+        self.seek = Some(SeekReadback { target, sent_ms, until: now + 2.6, first: None });
+    }
+
+    pub(crate) fn observe(
+        &mut self, p: &Playback, updated: i64, unix: i64, now: f64, rate: f64,
+        source: TimingSource,
+    ) -> f64 {
+        let Some(track) = p.track.as_ref() else {
+            *self = Self::default();
+            self.status = "等待播放器".into();
+            return 0.;
+        };
+        let identity = Timeline::build_stable_track_identity(track);
+        if self.identity != identity || self.session != p.source_app_user_model_id {
+            *self = Self::default();
+            self.identity = identity;
+            self.session.clone_from(&p.source_app_user_model_id);
+        }
+        if self.source != source {
+            let held = self.position(now);
+            self.timeline = SampledTimeline::default();
+            self.timeline.hold_at(held, now);
+            // A provider switch can expose an anchor from before the last
+            // native sample. Do not age that older position back into use.
+            self.source_floor = self.latest_timestamp;
+            self.source = source;
+        }
+        self.duration = track.duration.as_secs_f64();
+        let raw = p.raw_position.map(|raw| raw.as_secs_f64())
+            .filter(|raw| *raw <= 86400. && (self.duration <= 0. || *raw <= self.duration + 5.));
+        let sample = raw.filter(|_| updated > 0 && updated >= self.source_floor && updated >= self.latest_timestamp
+            && updated <= unix.saturating_add(5000));
+
+        if p.is_playing != self.playing && self.manual_anchor.is_some() {
+            self.manual_anchor = Some((self.position(now), now));
+        }
+        self.playing = p.is_playing;
+        if let Some(mut seek) = self.seek.take().filter(|seek| now < seek.until) {
+            if let Some(raw) = sample.filter(|_| updated >= seek.sent_ms) {
+                if let Some((first_raw, first_ms)) = seek.first {
+                    let elapsed = (updated - first_ms) as f64 / 1000.;
+                    let step = raw - first_raw;
+                    if elapsed > 0. && step >= 0. && (!self.playing || step > 0.)
+                        && step <= elapsed * rate.clamp(0., 32.) + 0.35
+                    {
+                        // Establish the new clock at the sample itself. Do not
+                        // age a seek readback while the player finishes buffering.
+                        if source == TimingSource::Smtc {
+                            self.timeline = SampledTimeline::default();
+                            self.timeline.observe(Some((raw, updated)), self.playing, rate, updated, now);
+                        } else {
+                            self.timeline.hold_at(raw, now);
+                        }
+                        self.latest_timestamp = self.latest_timestamp.max(updated);
+                        return self.position(now);
+                    }
+                } else if crate::netease_control::acknowledged(seek.target, raw, self.playing, seek.sent_ms, updated, unix) {
+                    self.timeline.hold_at(raw, now);
+                    self.latest_timestamp = self.latest_timestamp.max(updated);
+                    seek.first = Some((raw, updated));
+                }
+            }
+            self.seek = Some(seek);
+            return self.position(now);
+        }
+        if let Some(raw) = sample {
+            self.latest_timestamp = self.latest_timestamp.max(updated);
+            self.manual_anchor = None;
+            if source == TimingSource::Smtc {
+                self.timeline.observe(Some((raw, updated)), self.playing, rate, unix, now);
+            } else {
+                // Native/transport positions are sampled cursors. A new poll
+                // time does not prove that audio advanced since the raw value.
+                self.timeline.hold_at(raw, now);
+            }
+        } else {
+            self.timeline.hold(now, self.duration);
+        }
+        self.local = sample.is_none();
+        self.status = if self.manual_anchor.is_some() {
+            "本地计时 · 已校准"
+        } else if self.local {
+            "播放器未提供有效进度"
+        } else {
+            match source {
+                TimingSource::Smtc => "系统时间轴",
+                TimingSource::Netease => "网易云实时进度",
+                TimingSource::Qq => "QQ 音乐本机进度",
+            }
+        }.into();
+        self.position(now)
+    }
+
+    pub fn synchronize(&mut self, seconds: f64, now: f64) {
+        if !self.identity.is_empty() && self.local && (0.0..=86400.).contains(&seconds) {
+            self.manual_anchor = Some((seconds, now));
+            self.status = "本地计时 · 已校准".into();
+        }
+    }
+
+    pub fn position(&mut self, now: f64) -> f64 {
+        let limit = if self.duration > 0. { self.duration } else { 86400. };
+        if let Some((seconds, anchor)) = self.manual_anchor {
+            return (seconds + if self.playing { (now - anchor).max(0.) } else { 0. }).min(limit);
+        }
+        self.timeline.position(now, limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lyric_core::models::Track;
+    use std::time::Duration;
+
+    fn playback(title: &str, seconds: f64) -> Playback {
+        let position = Duration::from_secs_f64(seconds);
+        let mut p = Playback::playing(
+            Track::new(title, title, "artist", "", "Netease", Duration::from_secs(180)),
+            position,
+        );
+        p.raw_position = Some(position);
+        p
+    }
+
+    #[test]
+    fn repeated_paused_timestamp_does_not_count_pause_time() {
+        let mut c = PlaybackClock::default();
+        let mut p = playback("song", 5.);
+        let source = TimingSource::Smtc;
+        assert_eq!(c.observe(&p, 1000, 1000, 0., 1., source), 5.);
+        p.is_playing = false;
+        assert_eq!(c.observe(&p, 1000, 2000, 1., 1., source), 6.);
+        assert_eq!(c.observe(&p, 1000, 10000, 9., 1., source), 6.);
+        p.is_playing = true;
+        assert_eq!(c.observe(&p, 1000, 11000, 10., 1., source), 6.);
+        assert_eq!(c.observe(&p, 1000, 12000, 11., 1., source), 7.);
+    }
+
+    #[test]
+    fn measured_sources_follow_stalls_seeks_pause_and_speed_without_extrapolating() {
+        for source in [TimingSource::Netease, TimingSource::Qq] {
+            let mut c = PlaybackClock::default();
+            let mut p = playback("song", 5.);
+            assert_eq!(c.observe(&p, 1000, 1400, 0.4, 0.5, source), 5.);
+            assert_eq!(c.position(10.), 5.);
+            assert_eq!(c.observe(&p, 11000, 11000, 10., 2., source), 5.);
+            p.raw_position = Some(Duration::from_secs(72));
+            assert_eq!(c.observe(&p, 12000, 12000, 11., 2., source), 72.);
+            p.is_playing = false;
+            p.raw_position = Some(Duration::ZERO);
+            assert_eq!(c.observe(&p, 13000, 13000, 12., 2., source), 0.);
+            assert_eq!(c.position(100.), 0.);
+            p.is_playing = true;
+            p.raw_position = Some(Duration::from_millis(500));
+            assert_eq!(c.observe(&p, 102000, 102200, 101.2, 0.5, source), 0.5);
+        }
+    }
+
+    #[test]
+    fn source_changes_clear_old_anchors_and_missing_time_holds() {
+        let mut c = PlaybackClock::default();
+        let mut p = playback("song", 40.);
+        assert_eq!(c.observe(&p, 1000, 1000, 0., 1., TimingSource::Smtc), 40.);
+        p.raw_position = Some(Duration::from_secs(10));
+        assert_eq!(c.observe(&p, 2000, 2000, 1., 1., TimingSource::Netease), 10.);
+        p.raw_position = None;
+        assert_eq!(c.observe(&p, 0, 3000, 2., 0.5, TimingSource::Smtc), 10.);
+        p.raw_position = Some(Duration::from_secs(40));
+        assert_eq!(c.observe(&p, 1000, 4000, 3., 0.5, TimingSource::Smtc), 10.);
+        assert_eq!(c.position(100.), 10.);
+        assert!(c.local);
+        let mut next = playback("next", 80.);
+        next.raw_position = Some(Duration::from_secs(900));
+        assert_eq!(c.observe(&next, 0, 101000, 100., 1., TimingSource::Smtc), 0.);
+        assert_eq!(c.position(200.), 0.);
+        next.raw_position = Some(Duration::from_secs(2));
+        assert_eq!(c.observe(&next, 201000, 201000, 200., 0.5, TimingSource::Smtc), 2.);
+        assert_eq!(c.position(210.), 7.);
+    }
+
+    #[test]
+    fn seek_waits_for_matching_readback_without_aging_the_new_position() {
+        for source in [TimingSource::Smtc, TimingSource::Netease] {
+            let mut clock = PlaybackClock::default();
+            let mut p = playback("song", 80.);
+            clock.observe(&p, 1000, 1000, 0., 1., source);
+            clock.begin_seek(10., 2000, 1.);
+            let held = clock.position(1.);
+            assert_eq!(clock.observe(&p, 1980, 2200, 1.2, 1., source), held);
+            p.raw_position = Some(Duration::from_secs(10));
+            assert_eq!(clock.observe(&p, 2100, 2350, 1.35, 1., source), 10.);
+            assert_eq!(clock.position(1.7), 10.);
+            p.raw_position = Some(Duration::from_secs_f64(10.2));
+            assert_eq!(clock.observe(&p, 2350, 2700, 1.7, 1., source), 10.2);
+        }
+    }
+
+    #[test]
+    fn older_native_sample_cannot_reset_the_cursor_after_seek_readback() {
+        let mut clock = PlaybackClock::default();
+        let mut sample = playback("song", 80.);
+        let source = TimingSource::Netease;
+        clock.observe(&sample, 1000, 1000, 0., 1., source);
+        clock.begin_seek(10., 2000, 1.);
+        sample.raw_position = Some(Duration::from_millis(10042));
+        assert_eq!(clock.observe(&sample, 2042, 2045, 1.045, 1., source), 10.042);
+        sample.raw_position = Some(Duration::from_millis(10090));
+        assert_eq!(clock.observe(&sample, 2090, 2110, 1.110, 1., source), 10.09);
+        sample.raw_position = Some(Duration::from_secs(80));
+        assert_eq!(clock.observe(&sample, 1990, 2120, 1.120, 1., source), 10.09);
+    }
+}
