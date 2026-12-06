@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/island"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -47,18 +48,56 @@ func (a *App) pickBackgroundImage() {
 
 // pickLocalFolder appends one folder to LocalFolders (Action::Paths).
 func (a *App) pickLocalFolder() {
+	if a.localFoldersPending {
+		return
+	}
 	folder := openFolderDialog(a.Win.NativeHandle(), "选择本地歌词文件夹")
 	if folder == "" {
 		return
 	}
-	for _, existing := range a.Prefs.LocalFolders {
+	folders := a.localLyricFolders()
+	for _, existing := range folders {
 		if strings.EqualFold(existing, folder) {
 			return
 		}
 	}
-	a.Prefs.LocalFolders = append(a.Prefs.LocalFolders, folder)
-	a.savePrefs()
-	a.pushNative("LocalFolders", a.Prefs.LocalFolders)
+	a.setLocalLyricFolders(append(append([]string{}, folders...), folder))
+}
+
+func (a *App) localLyricFolders() []string {
+	switch rows := a.settings()["LocalFolders"].(type) {
+	case []any:
+		folders := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if folder, ok := row.(string); ok {
+				folders = append(folders, folder)
+			}
+		}
+		return folders
+	case []string:
+		return rows
+	default:
+		return a.Prefs.LocalFolders
+	}
+}
+
+func (a *App) setLocalLyricFolders(folders []string) {
+	if a.localFoldersPending || a.Win == nil {
+		return
+	}
+	a.localFoldersPending = true
+	a.startAsync(func() {
+		reply, err := island.Request("update", map[string]any{"key": "LocalFolders", "value": folders})
+		a.applyAsync(func() {
+			a.localFoldersPending = false
+			a.applyCommandReply("update", reply, err)
+			if err == nil && reply["success"] == true {
+				a.settings()["LocalFolders"] = folders
+				a.Prefs.LocalFolders = folders
+				a.savePrefs()
+			}
+		})
+	})
 }
 
 // pickModuleDLL stages a replacement module DLL (platform::choose_module flow).

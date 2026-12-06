@@ -20,6 +20,8 @@ use std::{
 pub mod sources;
 #[path = "ai_quota_antigravity.rs"]
 pub(crate) mod antigravity;
+#[path = "ai_quota_codex.rs"]
+mod codex;
 
 const MAX_READ: u64 = 2 * 1024 * 1024;
 const FRESH: i64 = 6 * 3600;
@@ -373,7 +375,7 @@ pub(crate) fn codex_home() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".codex")))
 }
-fn samples(settings: Settings) -> Vec<Reading> {
+fn samples(settings: Settings, cancel: &AtomicBool) -> Vec<Reading> {
     let now = now();
     let mut out = Vec::new();
     if let Some(home) = settings.codex.then(codex_home).flatten() {
@@ -400,12 +402,20 @@ fn samples(settings: Settings) -> Vec<Reading> {
             }
         }
         candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        if let Some(reading) = candidates
+        let reading = candidates
             .iter()
             .take(24)
             .filter_map(|(_, p)| read_codex_tail(p, now))
-            .max_by_key(|r| r.sampled_at)
-        {
+            .max_by_key(|r| r.sampled_at);
+        let reading = if reading.as_ref().is_some_and(|r| !r.metrics.is_empty()) {
+            reading
+        } else {
+            codex::read_account(cancel).and_then(|limits| {
+                let at = crate::ai_quota::now();
+                codex_record(&json!({"timestamp":at,"type":"event_msg","payload":{"type":"token_count","rate_limits":limits}}), at)
+            }).or(reading)
+        };
+        if let Some(reading) = reading {
             out.push(reading);
         }
     }
@@ -500,7 +510,7 @@ impl RefreshSchedule {
     }
     fn includes(&self, row: &sources::Profile, periodic: bool, observed: bool) -> bool {
         self.manual || row.island_agent().map_or(periodic, |agent| {
-            observed && self.started[agent.index()]
+            observed && self.active[agent.index()] && (self.started[agent.index()] || periodic && !row.is_relay())
         })
     }
 }
@@ -536,9 +546,6 @@ impl Monitor {
     pub fn reset_quota_thresholds(&mut self) {
         self.announced.clear();
     }
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
     fn discard_reading(&mut self, id: &str) {
         self.readings.retain(|r| r.id != id);
         self.announced.remove(id);
@@ -565,20 +572,20 @@ impl Monitor {
         }
     }
     pub fn take_ended(&mut self) -> Vec<String> { std::mem::take(&mut self.ended) }
-    pub fn state(&self, s: Settings, registered: &Value) -> Value {
+    pub fn state(monitor: Option<&Self>, s: Settings, registered: &Value) -> Value {
         let rows = profiles(registered);
-        let mut readings = self.readings.clone();
+        let mut readings = monitor.map_or_else(Vec::new, |m| m.readings.clone());
         if s.enabled {
             for row in &rows {
                 if let Some(agent) = row.island_agent().filter(|_| !readings.iter().any(|r| r.id == row.id)) {
                     let mut reading = Reading::blank(&row.id, &row.provider, row.display_name(), now());
-                    reading.status = if self.schedule.active[agent.index()] { if row.is_relay() { "等待余额检测" } else { "等待额度检测" }.into() }
+                    reading.status = if monitor.is_some_and(|m| m.schedule.active[agent.index()]) { if row.is_relay() { "等待余额检测" } else { "等待额度检测" }.into() }
                         else { format!("等待 {} 启动", agent.name()) };
                     readings.push(reading);
                 }
             }
         }
-        json!({"settings":s,"readings":readings,"pending":self.rx.is_some(),"nativeSources":true,"catalog":sources::catalog(),"profiles":rows})
+        json!({"settings":s,"readings":readings,"pending":monitor.is_some_and(|m| m.rx.is_some()),"nativeSources":true,"catalog":sources::catalog(),"profiles":rows})
     }
     pub fn poll(
         &mut self,
@@ -651,7 +658,9 @@ impl Monitor {
                 if std::thread::Builder::new()
                     .name("quota-native".into())
                     .spawn(move || {
-                        let mut values = if local { samples(settings) } else { Vec::new() };
+                        if cancel.load(Ordering::Acquire) { return; }
+                        let mut values = if local { samples(settings, &cancel) } else { Vec::new() };
+                        if cancel.load(Ordering::Acquire) { return; }
                         std::thread::scope(|scope| {
                             let local_antigravity = antigravity.then(|| {
                                 let cancel = cancel.clone();

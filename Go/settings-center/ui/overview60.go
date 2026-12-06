@@ -61,75 +61,55 @@ func (u *usageTracker60) observe(state map[string]any, now time.Time) {
 }
 
 func (a *App) overviewHeader60(c *ui.Context, t *tokens60, right float32) {
-	// §6.1 删除文字分段，改为 64×32 图标分段控件 + 右侧文字按钮“编辑布局”，右边缘对齐 right (<=1068)
-	btnW := float32(76)
-	segW := float32(64)
-	segX := right - btnW - 12 - segW
-	ui.Box(c).Absolute().Left(segX).Top(16).Width(segW).Height(32).Radius(10).Background(Col(t.control)).IgnoreInput(true)
-	slotW := (segW - 4) / 2
-	for i, view := range []struct {
-		label string
-		grid  bool
-	}{{"卡片视图", true}, {"滚动视图", false}} {
-		left := segX + 2 + float32(i)*slotW
-		btn := ui.ButtonBase(c).Absolute().Left(left).Top(18).Width(slotW).Height(28).Radius(8).Label(view.label).Cursor(ui.CursorPointer)
-		selected := a.homeView60 == i
-		if selected {
-			btn.Background(Col(t.controlSelected))
-			if t.spec.HasSelectedShadow {
-				btn.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
-			}
-		} else if btn.Hovered() {
-			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
-		}
-		if btn.Clicked() {
-			a.homeView60 = i
-			a.layout.OverviewView = "cards"
-			if i == 1 {
-				a.layout.OverviewView = "scroll"
-			}
-			a.saveCenterLayout60()
-		}
-		ink := t.secondary
-		if selected {
-			ink = t.text
-		}
-		btn.Children(func() {
-			if view.grid {
-				icon60(c, "overview", (slotW-16)/2, 6, 16, ink)
-			} else {
-				ui.Box(c).Absolute().Left((slotW - 16) / 2).Top(6).Width(16).Height(16).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-					for k := 0; k < 3; k++ {
-						ly := r.Y + 3 + float32(k)*4.5
-						pc.Fill(ui.Rect{X: r.X + 2, Y: ly, W: 12, H: 1.6}, Col(ink), 0.8)
-					}
-				})
-			}
-		})
-	}
-	Button60(c, t, "编辑布局", right-btnW, 16, btnW, 32, "编辑布局", "", 2, true, func() {
+	const buttonW, segmentW = 86, 152
+	segmented60(c, t, []string{"卡片视图", "滚动视图"}, right-buttonW-12-segmentW, 19, segmentW, 31, a.homeView60, func(i int) {
+		a.homeView60 = i
+		a.layout.OverviewView = [...]string{"cards", "scroll"}[i]
+		a.saveCenterLayout60()
+	})
+	Button60(c, t, "编辑布局", right-buttonW, 21, buttonW, 27, "编辑布局", "", 1, true, func() {
 		a.layoutEdit60 = true
 		a.layoutDraft60 = a.visibleCards60()
-	})
+	}).Radius(13.5)
+}
+
+var defaultCards60 = []string{"music", "usage", "todos", "focus", "calendar", "quick"}
+
+func (a *App) overviewOptions60() []string {
+	options := append([]string{}, defaultCards60...)
+	for _, key := range prefs.OverviewCardIDs {
+		if key != "widget:screenTime" && key != "widget:calendar" && !containsString(options, key) {
+			options = append(options, key)
+		}
+	}
+	return append(options, a.pluginCardIDs()...)
+}
+
+func overviewLabel60(key string) string {
+	switch key {
+	case "music":
+		return "音乐与歌词"
+	case "usage":
+		return "用机时长"
+	case "todos":
+		return "今日待办"
+	case "calendar":
+		return "日历与状态"
+	}
+	return overviewName(key)
 }
 
 func (a *App) visibleCards60() []string {
-	defaultCards := []string{"music", "usage", "todos", "focus", "calendar"}
-	if len(a.layout.OverviewCards) == 0 {
-		return append([]string(nil), defaultCards...)
+	keys := a.layout.OverviewCards
+	if keys == nil {
+		keys = defaultCards60
 	}
-	allowed := map[string]bool{"music": true, "usage": true, "todos": true, "focus": true, "calendar": true}
-	out := []string{}
-	for _, key := range a.layout.OverviewCards {
-		if allowed[key] {
+	out := make([]string, 0, len(keys))
+	options := a.overviewOptions60()
+	for _, key := range keys {
+		if containsString(options, key) && !containsString(out, key) {
 			out = append(out, key)
 		}
-	}
-	if len(out) == 0 {
-		return append([]string(nil), defaultCards...)
-	}
-	if !containsString(out, "music") {
-		out = append([]string{"music"}, out...)
 	}
 	return out
 }
@@ -157,68 +137,77 @@ func (a *App) saveCenterLayout60() {
 func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
-	gap := float32(16)
-	row1H, row2H := float32(236), float32(406)
-	calH, statusH := float32(236), float32(154)
-	scroll := a.homeView60 == 1
-	if !scroll {
-		leftW := (w - gap) / 2
-		if a.cardVisible60("music") {
-			a.musicCard60(c, &t, x, y, leftW, row1H)
-		}
-		if a.cardVisible60("usage") {
-			a.usageCard60(c, &t, x+leftW+gap, y, leftW, row1H)
-		}
-		row2 := y + row1H + gap
-		c0 := float32(math.Floor(float64(w-2*gap) / 3))
-		c1 := c0 + 1
-		c2 := w - 2*gap - c0 - c1
-		widths := []float32{c0, c1, c2}
-		offsets := []float32{0, c0 + gap, c0 + c1 + 2*gap}
-		column := 0
-		for _, key := range []string{"todos", "focus", "calendar"} {
-			if !a.cardVisible60(key) {
-				continue
-			}
-			cx := x + offsets[column]
-			cw := widths[column]
-			switch key {
-			case "todos":
-				a.todosCard60(c, &t, cx, row2, cw, row2H)
-			case "focus":
-				a.focusCard60(c, &t, cx, row2, cw, row2H)
-			case "calendar":
-				a.calendarCard60(c, &t, cx, row2, cw, calH)
-				a.statusCard60(c, &t, cx, row2+calH+gap, cw, statusH)
-			}
-			column++
-		}
-		return row2 + row2H
+	const gap float32 = 16
+	visible := a.visibleCards60()
+	if len(visible) == 0 {
+		label60(c, "没有显示的概览卡片", x, y+18, 14, t.secondary, 400, w)
+		return y + 54
 	}
-	// Scroll presentation: one full-width column of the same live cards.
 	cursor := y
-	for _, key := range a.visibleCards60() {
-		switch key {
-		case "music":
-			a.musicCard60(c, &t, x, cursor, w, row1H)
-			cursor += row1H + gap
-		case "usage":
-			a.usageCard60(c, &t, x, cursor, w, row1H)
-			cursor += row1H + gap
-		case "todos":
-			a.todosCard60(c, &t, x, cursor, w, row2H)
-			cursor += row2H + gap
-		case "focus":
-			a.focusCard60(c, &t, x, cursor, w, row2H)
-			cursor += row2H + gap
-		case "calendar":
-			a.calendarCard60(c, &t, x, cursor, w, calH)
-			cursor += calH + gap
-			a.statusCard60(c, &t, x, cursor, w, statusH)
-			cursor += statusH + gap
+	if a.homeView60 == 1 {
+		for _, key := range visible {
+			height := float32(276)
+			if key == "todos" || key == "focus" || key == "calendar" {
+				height = 409
+			}
+			a.overviewItem60(c, &t, key, x, cursor, w, height)
+			cursor += height + gap
+		}
+		return cursor - gap
+	}
+	for _, group := range []struct {
+		keys    []string
+		columns int
+		height  float32
+	}{
+		{[]string{"music", "usage"}, 2, 246},
+		{[]string{"todos", "focus", "calendar"}, 3, 409},
+		{a.overviewOptions60()[5:], 3, 276},
+	} {
+		keys := make([]string, 0, len(group.keys))
+		for _, key := range group.keys {
+			if containsString(visible, key) {
+				keys = append(keys, key)
+			}
+		}
+		columns := group.columns
+		if w < 760 && columns > 2 {
+			columns = 2
+		}
+		for start := 0; start < len(keys); start += columns {
+			end := min(start+columns, len(keys))
+			count := end - start
+			width := (w - float32(count-1)*gap) / float32(count)
+			for index, key := range keys[start:end] {
+				a.overviewItem60(c, &t, key, x+float32(index)*(width+gap), cursor, width, group.height)
+			}
+			cursor += group.height + gap
 		}
 	}
 	return cursor - gap
+}
+
+func (a *App) overviewItem60(c *ui.Context, t *tokens60, key string, x, y, w, h float32) {
+	ui.Box(c).Key("overview-card-" + key).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(14).Clip().Children(func() {
+		switch key {
+		case "music":
+			a.musicCard60(c, t, 0, 0, w, h)
+		case "usage":
+			a.usageCard60(c, t, 0, 0, w, h)
+		case "todos":
+			a.todosCard60(c, t, 0, 0, w, h)
+		case "focus":
+			a.focusCard60(c, t, 0, 0, w, h)
+		case "calendar":
+			card60(c, t, 0, 0, w, h, 14)
+			a.calendarBody60(c, t, 0, 0, w, 236)
+			statusY := h - 128
+			ui.Box(c).Absolute().Left(20).Top(statusY).Width(w - 40).Height(108).Radius(10).Background(Col(t.inset)).IgnoreInput(true)
+			a.statusBody60(c, t, 20, statusY, w-40, 108)
+		default:
+			a.renderOverviewCard(c, overviewRect{key, 0, 0, w, h})
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -486,15 +475,15 @@ func (a *App) usageCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		todayText = compactDuration60(today)
 	}
 	heading60(c, "今日用机时长", x+20, y+14, 15, t.text, 160)
-	rightLabel60(c, todayText, x+w-156, y+4, 136, 32, t.text, true)
-	label60(c, "00:00 至 23:00 活跃与专注分布", x+20, y+46, 12, t.secondary, 400, 220)
+	rightLabel60(c, todayText, x+w-176, y+14, 156, 18, t.text, true)
+	label60(c, "00:00 至 23:00 活跃与专注分布", x+20, y+34, 12, t.secondary, 400, 220)
 	// 图例置于标题大数字下方右侧：留出清晰垂直间距避免与大数字底边重叠
-	legendY := y + 48
+	legendY := y + 36
 	ui.Box(c).Absolute().Left(x + w - 122).Top(legendY + 5).Width(6).Height(6).Radius(3).
-		Background(AlphaCol(t.muted, .45)).IgnoreInput(true)
+		Background(Col(t.green)).IgnoreInput(true)
 	label60(c, "活跃", x+w-112, legendY, 12, t.secondary, 400, 36)
 	ui.Box(c).Absolute().Left(x + w - 70).Top(legendY + 5).Width(6).Height(6).Radius(3).
-		Background(Col(t.focus)).IgnoreInput(true)
+		Background(Col(t.blue)).IgnoreInput(true)
 	label60(c, "专注", x+w-60, legendY, 12, t.secondary, 400, 40)
 
 	if !known {
@@ -536,7 +525,7 @@ func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			maxMs = v
 		}
 	}
-	plotX, plotY, plotW, plotH := x+42, y+6, w-46, h-24
+	plotX, plotY, plotW, plotH := x+49, y+6, w-53, h-24
 	for _, frac := range []float32{.33, .66, 1} {
 		gridY := plotY + plotH*(1-frac)
 		grid := ui.Box(c).Absolute().Left(plotX).Top(gridY).Width(plotW).Height(1).IgnoreInput(true)
@@ -548,15 +537,15 @@ func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			pc.StrokePath(&line, 1, AlphaCol(t.text, .08))
 		})
 	}
-	topLabel := fmt.Sprintf("%.0fm", maxMs/60000)
-	midLabel := fmt.Sprintf("%.0fm", maxMs/120000)
+	topLabel := fmt.Sprintf("%.0f分钟", maxMs/60000)
+	midLabel := fmt.Sprintf("%.0f分钟", maxMs/120000)
 	for _, label := range []struct {
 		text string
 		frac float32
-	}{{topLabel, 1}, {midLabel, .5}, {"0m", 0}} {
-		label60(c, label.text, x, plotY+plotH*(1-label.frac)-8, 12, t.muted, 400, 38)
+	}{{topLabel, 1}, {midLabel, .5}, {"0分钟", 0}} {
+		label60(c, label.text, x, plotY+plotH*(1-label.frac)-8, 12, t.muted, 400, 46)
 	}
-	// §6.1 柱宽 8，顶端圆角 r=3；活跃柱 text.tertiary @ 35%，专注柱 sem.focus
+	// B uses the activity and focus colors on the same measured hourly scale.
 	barW := float32(8)
 	barGap := (plotW - barW*24) / 23
 	if barGap < 2 {
@@ -577,7 +566,7 @@ func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			barH = plotH
 		}
 		ui.Box(c).Absolute().Left(bx).Top(plotY + plotH - barH).Width(barW).Height(barH).Radius(3).
-			Background(AlphaCol(t.muted, .35)).IgnoreInput(true)
+			Background(Col(t.green)).IgnoreInput(true)
 		if focus[i] > 0 {
 			focusH := float32(focus[i]/maxMs) * plotH
 			if focusH < 3 {
@@ -587,7 +576,7 @@ func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 				focusH = barH
 			}
 			ui.Box(c).Absolute().Left(bx).Top(plotY + plotH - focusH).Width(barW).Height(focusH).Radius(3).
-				Background(Col(t.focus)).IgnoreInput(true)
+				Background(Col(t.blue)).IgnoreInput(true)
 		}
 	}
 	labels := []struct {
@@ -642,8 +631,11 @@ func (a *App) hourlyUsage60() ([24]float64, [24]float64) {
 }
 
 func (a *App) focusToday60() float64 {
-	root, _ := a.State["widgetData"].(map[string]any)
-	stats, _ := root["focusStats"].(map[string]any)
+	stats, ok := a.State["focusStats"].(map[string]any)
+	if !ok {
+		root, _ := a.State["widgetData"].(map[string]any)
+		stats, _ = root["focusStats"].(map[string]any)
+	}
 	if ms, ok := stateFloat(stats, "todayMs"); ok {
 		return ms
 	}
@@ -656,19 +648,19 @@ func (a *App) focusToday60() float64 {
 
 func compactDuration60(ms float64) string {
 	if ms <= 0 {
-		return "0m"
+		return "0 分钟"
+	}
+	if ms < 60000 {
+		return "不到 1 分钟"
 	}
 	minutes := int(math.Round(ms / 60000))
-	if minutes < 1 {
-		return "<1m"
-	}
 	if minutes >= 60 {
 		if minutes%60 == 0 {
-			return fmt.Sprintf("%dh", minutes/60)
+			return fmt.Sprintf("%d 小时", minutes/60)
 		}
-		return fmt.Sprintf("%dh %02dm", minutes/60, minutes%60)
+		return fmt.Sprintf("%d 小时 %d 分", minutes/60, minutes%60)
 	}
-	return fmt.Sprintf("%dm", minutes)
+	return fmt.Sprintf("%d 分钟", minutes)
 }
 
 // ---------------------------------------------------------------------------
@@ -889,35 +881,22 @@ func (a *App) focusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			total = fmt.Sprintf("倒计时 · %d 分钟", mins)
 		}
 	}
-	dialSize := float32(168)
+	dialSize := min(float32(134), w-40)
 	dialX := x + (w-dialSize)/2
-	dialY := y + 66
+	dialY := y + 92
 	a.dial60(c, t, dialX, dialY, dialSize, fraction, remaining, total)
 
-	presetY := y + 250
+	presetY := y + 270
 	segmented60(c, t, []string{"15 分", "25 分", "45 分"}, x+18, presetY, w-36, 32, map[int]int{15: 0, 25: 1, 45: 2}[deckMinutes], func(i int) {
 		deckMinutes = []int{15, 25, 45}[i]
 	})
-	dropY := y + 294
-	hydrateOn := true
-	if plugins, ok := a.State["reminderPlugins"].(map[string]any); ok {
-		if hPlan, ok := plugins["hydration"].(map[string]any); ok {
-			if enabled, exists := hPlan["enabled"].(bool); exists {
-				hydrateOn = enabled
+	if a.extensionEnabled(PageHydration60) {
+		switchRow60(c, t, "结束后提醒喝水", x+20, y+310, w-40, true, func() {
+			if a.Connected {
+				a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "enabled": false})
 			}
-		}
+		})
 	}
-	switchRow60(c, t, "结束后提醒喝水", x+20, dropY+6, w-40, hydrateOn, func() {
-		if !a.Connected {
-			if plugins, ok := a.State["reminderPlugins"].(map[string]any); ok {
-				if hPlan, ok := plugins["hydration"].(map[string]any); ok {
-					hPlan["enabled"] = !hydrateOn
-				}
-			}
-			return
-		}
-		a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "enabled": !hydrateOn})
-	})
 
 	actionY := y + h - 56
 	label, action := "开始专注", "start"
@@ -948,7 +927,7 @@ func (a *App) focusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			return
 		}
 		a.timerAction(timer.ID, action)
-	})
+	}).Radius(20)
 }
 
 func (a *App) todoByID60(id string) (goTodo, bool) {
@@ -964,8 +943,7 @@ func (a *App) todoByID60(id string) (goTodo, bool) {
 }
 
 func (a *App) dial60(c *ui.Context, t *tokens60, x, y, size float32, fraction float64, value, subtitle string) {
-	// §6.1 使用无刻度连续单段圆弧（线宽 8，轨道 bg.inset，弧线 sem.focus）
-	ring60(c, x, y, size, 8, fraction, t.focus, t.inset)
+	a.focusRing60(c, t, x, y, size, fraction)
 	centeredWeight60(c, value, x, y+size/2-26, size, 42, 34, t.text, 600)
 	centered60(c, subtitle, x, y+size/2+18, size, 20, 12, t.secondary, 400)
 }
@@ -975,11 +953,14 @@ func (a *App) dial60(c *ui.Context, t *tokens60, x, y, size float32, fraction fl
 
 func (a *App) calendarCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	card60(c, t, x, y, w, h, 16)
+	a.calendarBody60(c, t, x, y, w, h)
+}
+
+func (a *App) calendarBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	now := a.now60()
 	viewMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, a.calendarMonthOffset60, 0)
-	monthLabel := fmt.Sprintf("%d 月", int(viewMonth.Month()))
-	heading60(c, monthLabel, x+20, y+16, 15, t.text, 64)
-	label60(c, fmt.Sprintf("%d", viewMonth.Year()), x+24+textWidth60(monthLabel, 15)+6, y+18, 12, t.secondary, 400, 60)
+	monthLabel := fmt.Sprintf("%d 年 %d 月", viewMonth.Year(), int(viewMonth.Month()))
+	heading60(c, monthLabel, x+20, y+16, 15, t.text, w-120)
 	if a.calendarMonthOffset60 != 0 {
 		Button60(c, t, "回到今天", x+w-84, y+12, 68, 28, "回到今天", "", 2, true, func() {
 			a.calendarMonthOffset60 = 0
@@ -1019,14 +1000,23 @@ func (a *App) calendarCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 
 func (a *App) statusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	card60(c, t, x, y, w, h, 16)
-	padY := (h - 3*44) / 2
+	a.statusBody60(c, t, x, y, w, h)
+}
+
+func (a *App) statusBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	kinds := []string{"weather", "device"}
+	if a.extensionEnabled(PageHydration60) {
+		kinds = append(kinds, "water")
+	}
+	padY := (h - float32(len(kinds))*44) / 2
 	if padY < 6 {
 		padY = 6
 	}
-	rowH := (h - padY*2) / 3
-	rule60(c, t, x+44, y+padY+rowH, w-60)
-	rule60(c, t, x+44, y+padY+rowH*2, w-60)
-	for i, kind := range []string{"weather", "device", "water"} {
+	rowH := (h - padY*2) / float32(len(kinds))
+	for i, kind := range kinds {
+		if i > 0 {
+			rule60(c, t, x+44, y+padY+float32(i)*rowH, w-60)
+		}
 		a.statusRow60(c, t, x, y+padY+float32(i)*rowH, w, rowH, kind)
 	}
 }
@@ -1136,45 +1126,49 @@ func weatherLabel60(weather map[string]any) string {
 	return "天气更新中"
 }
 
-// layoutEditor60 is the working "自定义布局" sheet. The saved list is read by
-// both overview presentations; music stays pinned as the first card.
 func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
-	open := a.layoutEdit60
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .35))
-		panel.Width(480).Height(420)
-		panel.Background(Col(t.surface)).Radius(22)
+	const width float32 = 480
+	height := min(float32(550), h-32)
+	listH := height - 155
+	ui.DialogBase(c, &a.layoutEdit60, func(backdrop, panel ui.Element) {
+		backdrop.Background(AlphaCol(0, .30))
+		panel.Width(width).Height(height)
+		modalSurface60(&panel, t)
 		panel.Children(func() {
 			heading60(c, "自定义概览布局", 26, 22, 20, t.text, 300)
-			Label(c, "选择要显示的卡片；音乐卡片始终保留。", 26, 54, 12, t.secondary, false, 400)
-			options := []struct{ key, label string }{{"music", "音乐与歌词"}, {"usage", "用机时长"}, {"todos", "今日待办"}, {"focus", "专注计时"}, {"calendar", "日历与状态"}}
-			for i, option := range options {
-				rowY := 92 + float32(i)*48
-				Label(c, option.label, 30, rowY+4, 13, t.text, false, 250)
-				on := containsString(a.layoutDraft60, option.key)
-				if option.key == "music" {
-					on = true
-				}
-				toggle60(c, t, 412, rowY, on, func() {
-					if option.key == "music" {
-						return
-					}
-					if containsString(a.layoutDraft60, option.key) {
-						a.layoutDraft60 = removeString(a.layoutDraft60, option.key)
-					} else {
-						a.layoutDraft60 = append(a.layoutDraft60, option.key)
+			label60(c, "选择要显示的卡片", 26, 54, 12, t.secondary, 400, 400)
+			options := a.overviewOptions60()
+			ui.Scroll(c).Key("overview-visibility-list").Absolute().Left(24).Top(80).Width(width - 48).Height(listH).Children(func() {
+				ui.Box(c).FillWidth().Height(float32(len(options)) * 42).Children(func() {
+					for i, key := range options {
+						rowY := float32(i) * 42
+						label := overviewLabel60(key)
+						label60(c, label, 6, rowY+10, 13, t.text, 400, 322)
+						on := containsString(a.layoutDraft60, key)
+						toggle60(c.Key("overview-visibility-"+key), t, width-104, rowY+6, on, func() {
+							if on {
+								a.layoutDraft60 = removeString(a.layoutDraft60, key)
+							} else {
+								a.layoutDraft60 = append(a.layoutDraft60, key)
+							}
+						}).Label("显示" + label).Role(ui.RoleCheckBox).Checked(on)
 					}
 				})
-			}
-			Button60(c, t, "恢复默认", 26, 348, 100, 38, "恢复默认", "", 1, true, func() {
-				a.layoutDraft60 = []string{"music", "usage", "todos", "focus", "calendar"}
 			})
-			Button60(c, t, "取消", 260, 348, 88, 38, "取消", "", 1, true, func() { a.layoutEdit60 = false })
-			Button60(c, t, "保存", 358, 348, 96, 38, "保存", "", 0, true, func() {
-				order := []string{"music", "usage", "todos", "focus", "calendar"}
-				saved := []string{}
-				for _, key := range order {
-					if key == "music" || containsString(a.layoutDraft60, key) {
+			footer := height - 58
+			Button60(c, t, "恢复默认", 26, footer, 100, 36, "恢复默认", "", 1, true, func() {
+				a.layoutDraft60 = append([]string{}, defaultCards60...)
+			})
+			Button60(c, t, "取消", 260, footer, 88, 36, "取消", "", 1, true, func() { a.layoutEdit60 = false })
+			Button60(c, t, "保存", 358, footer, 96, 36, "保存", "", 0, true, func() {
+				saved := make([]string, 0, len(a.layoutDraft60))
+				for _, key := range options {
+					if containsString(a.layoutDraft60, key) {
+						saved = append(saved, key)
+					}
+				}
+				for _, key := range a.layout.OverviewCards {
+					if prefs.ValidPluginKey(key) && !containsString(options, key) {
 						saved = append(saved, key)
 					}
 				}
@@ -1184,7 +1178,6 @@ func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
 			})
 		})
 	})
-	a.layoutEdit60 = open
 }
 
 func removeString(items []string, value string) []string {

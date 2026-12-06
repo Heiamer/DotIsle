@@ -3,6 +3,7 @@ package ui
 import (
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
+	"os"
 	"path/filepath"
 )
 
@@ -28,6 +29,23 @@ func (a *App) loadCenterLayout() {
 	}
 	a.layoutLoaded = true
 	layout, err := prefs.LoadCenterLayout(filepath.Join(a.Data, "center-layout.json"))
+	if a.Shell60 && err == nil && layout.OverviewCards == nil && a.Data != "" {
+		legacyPath := filepath.Join(a.Data, "center-overview.json")
+		if _, statErr := os.Stat(legacyPath); statErr == nil {
+			if previous, loadErr := prefs.LoadOverview(legacyPath); loadErr == nil {
+				layout.OverviewCards = make([]string, 0, len(previous.Cards))
+				for _, key := range previous.Cards {
+					switch key {
+					case "widget:calendar":
+						key = "calendar"
+					case "widget:screenTime":
+						key = "usage"
+					}
+					layout.OverviewCards = append(layout.OverviewCards, key)
+				}
+			}
+		}
+	}
 	a.layout = layout
 	if layout.OverviewView == "scroll" {
 		a.homeView60 = 1
@@ -73,6 +91,8 @@ func (a *App) navigation(c *ui.Context, w, h float32) {
 			panel.Translate(-24*(1-progress), 0)
 			p := a.Palette
 			s := &p.Scheme
+			t := theme60(&p)
+			t.text = s.OnSurface
 			reduced := opticalReduced(c, &p)
 			if reduced {
 				panel.Background(Col(s.Surface)).Border(1, Col(s.Outline))
@@ -108,16 +128,21 @@ func (a *App) navigation(c *ui.Context, w, h float32) {
 				ui.Scroll(c).Key("navigation-pages").Absolute().Left(10).Top(86).
 					Width(panelW - 20).Height(max(0, h-98)).Scrollbars(false).Children(func() {
 					ui.Box(c).Width(panelW - 20).Height(float32(len(navigationPages)) * 43).Children(func() {
-						for i, entry := range navigationPages {
+						row := float32(0)
+						for _, entry := range navigationPages {
 							page := entry.page
+							if !a.extensionEnabled(page) {
+								continue
+							}
 							name := Pages[page]
-							a.settingsNavItem(c, &p, "切换到"+name, name, entry.icon, panelW-20, float32(i)*43, a.Page == page, func() {
+							a.settingsNavItem(c, &t, "切换到"+name, name, entry.icon, panelW-20, row*43, a.Page == page, func() {
 								if page == PageSettings {
 									a.openSettings(TabRoot)
 								} else {
 									a.navigate(page)
 								}
 							})
+							row++
 						}
 					})
 				})

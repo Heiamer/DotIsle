@@ -39,6 +39,8 @@ pub struct CardExtras<'a> {
     pub photo_image: Option<&'a ImageData>,
     /// `PhotoFrame` 游标与总数 `(current_index, total_count)`。
     pub photo_meta: (usize, usize),
+    /// 图标缓存及当前画布的物理像素缩放比例。
+    pub app_folder_icons: Option<(&'a crate::app_folder_icons::AppFolderIcons, f64)>,
     /// 实时性能探针状态（GPU、网卡吞吐与 30 点波形）。
     pub pro: Option<&'a ProTelemetry>,
     /// 智能叠放状态 `(active_index, total_members)`。
@@ -83,6 +85,7 @@ fn kind_accent(kind: Kind, blue: u32, dark: bool) -> u32 {
 pub struct AppFolderEntry {
     pub name: String,
     pub target: String,
+    pub icon_path: Option<String>,
     pub grad_top: u32,
     pub grad_bot: u32,
     pub glyph: AppGlyph,
@@ -131,8 +134,10 @@ pub fn app_folder_entries(config: &widget_config::Config) -> Vec<AppFolderEntry>
         if trimmed.is_empty() {
             continue;
         }
-        let (name, target) = if let Some((n, t)) = trimmed.split_once('|') {
-            (n.trim().to_string(), t.trim().to_string())
+        let mut parts = trimmed.splitn(3, '|').map(str::trim);
+        let first = parts.next().unwrap_or_default();
+        let (name, target) = if let Some(target) = parts.next() {
+            (first.to_string(), target.to_string())
         } else {
             let label = std::path::Path::new(trimmed)
                 .file_stem()
@@ -147,6 +152,7 @@ pub fn app_folder_entries(config: &widget_config::Config) -> Vec<AppFolderEntry>
         out.push(AppFolderEntry {
             name,
             target,
+            icon_path: parts.next().filter(|path| !path.is_empty()).map(str::to_owned),
             grad_top: gt,
             grad_bot: gb,
             glyph: AppGlyph::Initial(ch),
@@ -161,6 +167,7 @@ pub fn app_folder_entries(config: &widget_config::Config) -> Vec<AppFolderEntry>
             out.push(AppFolderEntry {
                 name: name.into(),
                 target: target.into(),
+                icon_path: None,
                 grad_top: gt,
                 grad_bot: gb,
                 glyph,
@@ -2256,7 +2263,7 @@ pub fn render_with_extras(
                         let row = idx / 3;
                         let ir = rect(ox + col as f64 * (icon_s + gap), oy + row as f64 * (icon_s + gap), icon_s, icon_s);
                         let hovered = ir.contains(ui.pointer);
-                        paint_app_squircle(ui, ir, 11., ent, hovered);
+                        paint_app_squircle(ui, ir, 11., ent, hovered, extras.app_folder_icons);
                         ui.hit(ir, &format!("打开 {}", ent.name), Action::AppFolderLaunch(id.into(), idx), true);
                     }
                 } else if large {
@@ -2281,7 +2288,7 @@ pub fn render_with_extras(
                         let ix = cell_x + (cw - icon_s) / 2.;
                         let ir = rect(ix, cell_y, icon_s, icon_s);
                         let hovered = ir.contains(ui.pointer);
-                        paint_app_squircle(ui, ir, 15., ent, hovered);
+                        paint_app_squircle(ui, ir, 15., ent, hovered, extras.app_folder_icons);
                         ui.center(&ent.name, rect(cell_x, cell_y + icon_s + 4., cw, 16.), 12., fg, true);
                         ui.hit(rect(cell_x, cell_y, cw, rh), &format!("打开 {}", ent.name), Action::AppFolderLaunch(id.into(), idx), true);
                     }
@@ -2300,7 +2307,7 @@ pub fn render_with_extras(
                         if idx < 9 {
                             if let Some(ent) = entries.get(idx) {
                                 let hovered = ir.contains(ui.pointer);
-                                paint_app_squircle(ui, ir, 13., ent, hovered);
+                                paint_app_squircle(ui, ir, 13., ent, hovered, extras.app_folder_icons);
                                 ui.hit(ir, &format!("打开 {}", ent.name), Action::AppFolderLaunch(id.into(), idx), true);
                             }
                         } else {
@@ -2323,7 +2330,7 @@ pub fn render_with_extras(
                     let row = idx / 2;
                     let ir = rect(ox + col as f64 * (icon_s + gap), oy + row as f64 * (icon_s + gap), icon_s, icon_s);
                     let hovered = ir.contains(ui.pointer);
-                    paint_app_squircle(ui, ir, 16., ent, hovered);
+                    paint_app_squircle(ui, ir, 16., ent, hovered, extras.app_folder_icons);
                     ui.hit(ir, &format!("打开 {}", ent.name), Action::AppFolderLaunch(id.into(), idx), true);
                 }
             } else if large {
@@ -2346,7 +2353,7 @@ pub fn render_with_extras(
                     let icon_s = 68.;
                     let ir = rect(card_r.center().x - icon_s / 2., card_r.y0 + 16., icon_s, icon_s);
                     let hovered = card_r.contains(ui.pointer);
-                    paint_app_squircle(ui, ir, 16., ent, hovered);
+                    paint_app_squircle(ui, ir, 16., ent, hovered, extras.app_folder_icons);
                     ui.center(&ent.name, rect(card_r.x0 + 8., ir.y1 + 10., cw - 16., 18.), 12.5, fg, true);
                     ui.hit(card_r, &format!("打开 {}", ent.name), Action::AppFolderLaunch(id.into(), idx), true);
                 }
@@ -2361,7 +2368,7 @@ pub fn render_with_extras(
                     let ix = cx + (cw - icon_s) / 2.;
                     let ir = rect(ix, top + 4., icon_s, icon_s);
                     let hovered = ir.contains(ui.pointer);
-                    paint_app_squircle(ui, ir, 15., ent, hovered);
+                    paint_app_squircle(ui, ir, 15., ent, hovered, extras.app_folder_icons);
                     ui.center(&ent.name, rect(cx, ir.y1 + 8., cw, 16.), 12., fg, true);
                     ui.hit(rect(cx, top, cw, icon_s + 28.), &format!("打开 {}", ent.name), Action::AppFolderLaunch(id.into(), idx), true);
                 }
@@ -2625,17 +2632,33 @@ fn paint_weather_sun_cloud(scene: &mut vello::Scene, center: (f64, f64), dark: b
 }
 
 /// 绘制 macOS / iOS 风格晶莹立体超椭圆渐变应用图标与居中矢量图案。
-fn paint_app_squircle(
+pub(crate) fn paint_app_squircle(
     ui: &mut Ui,
     r: Rect,
     radius: f64,
     entry: &AppFolderEntry,
     hovered: bool,
+    icons: Option<(&crate::app_folder_icons::AppFolderIcons, f64)>,
 ) {
     use allegro_theme::{rgba, squircle_path};
     use vello::kurbo::{Cap, Circle, Line};
 
     let shape = squircle_path(r, radius);
+    if matches!(entry.glyph, AppGlyph::Initial(_)) {
+        if let Some((cache, dpi)) = icons {
+            let edge = r.width().min(r.height());
+            if let Some(image) = cache.image(&entry.target, entry.icon_path.as_deref(), edge * dpi) {
+                let scale = edge / f64::from(image.width.max(image.height));
+                let (w, h) = (f64::from(image.width) * scale, f64::from(image.height) * scale);
+                let bounds = rect(r.center().x - w / 2., r.center().y - h / 2., w, h);
+                draw::image(ui.scene, &image, bounds, radius.min(w.min(h) * 0.22));
+                if hovered {
+                    ui.scene.stroke(&Stroke::new(1.5), Affine::IDENTITY, rgba(0x007AFF, 0.78), None, &shape);
+                }
+                return;
+            }
+        }
+    }
     // 1. 同色系彩色漫射柔和投影
     ui.scene.fill(
         Fill::NonZero,
@@ -3020,7 +3043,7 @@ fn week(ui: &mut Ui, x: f64, y: f64, w: f64, date: dotisle_domain::desktop_widge
     }
 }
 
-fn device_icon(ui: &mut Ui, (x, y): (f64, f64), kind: &str, ink: u32) {
+pub(crate) fn device_icon(ui: &mut Ui, (x, y): (f64, f64), kind: &str, ink: u32) {
     use vello::{kurbo::BezPath, peniko::Fill};
     let mut path = BezPath::new();
     match kind {
@@ -3052,7 +3075,7 @@ fn device_icon(ui: &mut Ui, (x, y): (f64, f64), kind: &str, ink: u32) {
     let _ = Fill::NonZero;
 }
 
-fn usage_duration(ms: f64) -> String {
+pub(crate) fn usage_duration(ms: f64) -> String {
     let m = (ms.max(0.) / 60000.) as u64;
     if m >= 60 {
         format!("{}小时 {}分", m / 60, m % 60)

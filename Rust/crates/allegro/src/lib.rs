@@ -32,6 +32,7 @@ mod tests {
             opacity: 0.0,
             stack_id: String::new(),
             stack_order: 0,
+            display_position: None,
         }
     }
 
@@ -302,6 +303,8 @@ mod tests {
     fn single_canvas_grouping_hit_test_and_input_region_work() {
         let mon = canvas::MonitorDesc {
             key: "M0".into(),
+            primary: true,
+            screen: (0, 0, 1920, 1080),
             phys_x: 0,
             phys_y: 0,
             phys_w: 1920,
@@ -323,6 +326,49 @@ mod tests {
         assert_eq!(regions[0], (150, 150, 702, 414, 36));
         let full = canvas::union_input_rects(&slots, true, 1920, 1080, 1.5);
         assert_eq!(full, vec![(0, 0, 1920, 1080, 0)]);
+    }
+
+    #[test]
+    fn cross_screen_drag_keeps_the_grip_and_uses_the_destination_work_area() {
+        let primary = canvas::MonitorDesc {
+            key: "primary".into(), primary: true, screen: (0, 0, 1920, 1080),
+            phys_x: 0, phys_y: 0, phys_w: 1920, phys_h: 1040, scale: 1.,
+        };
+        let secondary = canvas::MonitorDesc {
+            key: "secondary".into(), primary: false, screen: (-2160, -180, 0, 1260),
+            phys_x: -2160, phys_y: -120, phys_w: 2160, phys_h: 1380, scale: 1.5,
+        };
+        let screens = vec![secondary.clone(), primary.clone()];
+        let point = (-1800., 180.);
+        let target = canvas::drag_monitor(&screens, point, "primary").unwrap();
+        assert_eq!(target, &secondary);
+        assert_eq!(canvas::drag_monitor(&screens, (0., 180.), "secondary"), Some(&primary));
+        assert_eq!(canvas::drag_monitor(&screens, (20., -90.), "secondary"), Some(&secondary));
+        let grabbed = snap::Rect2D::new(100., 100., 368., 176.);
+        let preview = canvas::dragged_rect(target, point, (40., 60.), grabbed);
+        assert_eq!(preview, snap::Rect2D::new(200., 140., 368., 176.));
+        assert_eq!(target.physical((preview.x + 40., preview.y + 60.)), point);
+        let p1 = sample_placement("legacy", Kind::Clock, 100, 100);
+        let mut p2 = sample_placement("on-secondary", Kind::Clock, -1860, 90);
+        p2.display_position = Some(dotisle_domain::desktop_widgets::DisplayPosition {
+            display: secondary.key.clone(), x: 200, y: 140,
+        });
+        let placements = [p1, p2];
+        let stacks = stack::StackManager::new();
+        let secondary_slots = canvas::plan_monitor_slots(&secondary, &screens, &placements, &stacks);
+        assert_eq!(secondary_slots.len(), 1);
+        assert_eq!(secondary_slots[0].rect, preview);
+        assert_eq!(canvas::hit_test(&secondary_slots, target.local(point)), Some(0));
+        let region = canvas::union_input_rects(&secondary_slots, false, 2160, 1380, 1.5);
+        assert_eq!(&region[..], &[(300, 210, 852, 474, 36)]);
+        let missing = canvas::plan_monitor_slots(&primary, std::slice::from_ref(&primary), &placements, &stacks);
+        assert_eq!(missing.len(), 2);
+        assert_eq!(missing[1].rect, preview);
+        let shifted = canvas::MonitorDesc { phys_x: 1920, phys_y: 0, scale: 2., ..secondary };
+        let restored = canvas::plan_monitor_slots(&shifted, &[primary, shifted.clone()], &placements, &stacks);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].rect, preview);
+        assert_eq!(shifted.physical((preview.x, preview.y)), (2320., 280.));
     }
 
     #[test]

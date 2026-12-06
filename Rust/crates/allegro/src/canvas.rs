@@ -6,6 +6,9 @@ use dotisle_domain::desktop_widgets::Placement;
 #[derive(Clone, Debug, PartialEq)]
 pub struct MonitorDesc {
     pub key: String,
+    pub primary: bool,
+    pub screen: (i32, i32, i32, i32),
+    // Work area in virtual desktop physical pixels.
     pub phys_x: i32,
     pub phys_y: i32,
     pub phys_w: u32,
@@ -14,24 +17,62 @@ pub struct MonitorDesc {
 }
 
 impl MonitorDesc {
-    pub fn logical_rect(&self) -> Rect2D {
-        let s = self.scale.max(0.5);
+    pub fn work_rect(&self) -> Rect2D {
         Rect2D::new(
-            self.phys_x as f64 / s,
-            self.phys_y as f64 / s,
-            self.phys_w as f64 / s,
-            self.phys_h as f64 / s,
+            0.,
+            0.,
+            self.phys_w as f64 / self.scale,
+            self.phys_h as f64 / self.scale,
         )
     }
 
-    pub fn phys_bounds(&self) -> (i32, i32, i32, i32) {
+    pub fn local(&self, px: (f64, f64)) -> (f64, f64) {
         (
-            self.phys_x,
-            self.phys_y,
-            self.phys_x + self.phys_w as i32,
-            self.phys_y + self.phys_h as i32,
+            (px.0 - self.phys_x as f64) / self.scale,
+            (px.1 - self.phys_y as f64) / self.scale,
         )
     }
+
+    pub fn physical(&self, dip: (f64, f64)) -> (f64, f64) {
+        (
+            self.phys_x as f64 + dip.0 * self.scale,
+            self.phys_y as f64 + dip.1 * self.scale,
+        )
+    }
+
+    pub fn clamp_to_work(&self, rect: Rect2D) -> Rect2D {
+        let work = self.work_rect();
+        Rect2D::new(
+            rect.x.clamp(0., (work.w - rect.w).max(0.)),
+            rect.y.clamp(0., (work.h - rect.h).max(0.)),
+            rect.w,
+            rect.h,
+        )
+    }
+}
+
+pub fn drag_monitor<'a>(
+    monitors: &'a [MonitorDesc],
+    px: (f64, f64),
+    previous: &str,
+) -> Option<&'a MonitorDesc> {
+    monitors
+        .iter()
+        .find(|m| {
+            let (l, t, r, b) = m.screen;
+            px.0 >= l as f64 && px.0 < r as f64 && px.1 >= t as f64 && px.1 < b as f64
+        })
+        .or_else(|| monitors.iter().find(|m| m.key == previous))
+}
+
+pub fn dragged_rect(
+    monitor: &MonitorDesc,
+    px: (f64, f64),
+    grip: (f64, f64),
+    original: Rect2D,
+) -> Rect2D {
+    let (x, y) = monitor.local(px);
+    Rect2D::new(x - grip.0, y - grip.1, original.w, original.h)
 }
 
 /// 合批画布上的单个小组件渲染与点击槽位（坐标为画布内逻辑坐标）。
@@ -45,53 +86,48 @@ pub struct CanvasSlot {
     pub stack_info: Option<(usize, usize)>,
 }
 
-/// 将所有 `Placement` 分配到各自最近的显示器画布，并过滤隐藏的智能叠放后台页。
+/// Resolve a stored display and clamp its local rectangle to the current work area.
 pub fn plan_monitor_slots(
     monitor: &MonitorDesc,
     all_monitors: &[MonitorDesc],
     placements: &[Placement],
     stacks: &StackManager,
 ) -> Vec<CanvasSlot> {
-    let mon_x = monitor.phys_x as f64 / monitor.scale.max(0.5);
-    let mon_y = monitor.phys_y as f64 / monitor.scale.max(0.5);
-    let mon_w = monitor.phys_w as f64 / monitor.scale.max(0.5);
-    let visible = stacks.visible_indices(placements);
+    let primary = all_monitors
+        .iter()
+        .find(|m| m.primary)
+        .or_else(|| all_monitors.first());
+    let mon_w = monitor.work_rect().w;
     let mut slots = Vec::new();
-
-    for (idx, stack_info) in visible {
+    for (idx, stack_info) in stacks.visible_indices(placements) {
         let p = &placements[idx];
-        // 归属距离该组件左上角最近的那台显示器（只在一台显示器绘制，避免跨屏重影）
-        let owner_key = all_monitors
-            .iter()
-            .min_by_key(|m| {
-                let lr = m.logical_rect();
-                let px = p.x as f64 / m.scale.max(0.5);
-                let py = p.y as f64 / m.scale.max(0.5);
-                let cx = px.clamp(lr.x, lr.right());
-                let cy = py.clamp(lr.y, lr.bottom());
-                ((px - cx).powi(2) + (py - cy).powi(2)).round() as i64
+        let position = p.display_position.as_ref();
+        let owner = position
+            .and_then(|p| {
+                all_monitors
+                    .iter()
+                    .find(|m| m.key.eq_ignore_ascii_case(&p.display))
             })
-            .map(|m| m.key.as_str());
-
-        if owner_key != Some(monitor.key.as_str()) {
+            .or(primary);
+        if owner.map(|m| m.key.as_str()) != Some(monitor.key.as_str()) {
             continue;
         }
-
-        let dims = p.dimensions();
+        let (x, y) = match position {
+            Some(p) => (p.x as f64, p.y as f64),
+            None => monitor.local((p.x as f64, p.y as f64)),
+        };
+        let (w, h) = p.dimensions();
         let rect = if p.hidden {
-            let bar_w = dims.0.clamp(160.0, 240.0);
-            let local_x = (p.x - monitor.phys_x) as f64 / monitor.scale.max(0.5) + (dims.0 - bar_w) / 2.0;
+            let bar_w = w.clamp(160.0, 240.0);
+            let local_x = x + (w - bar_w) / 2.0;
             Rect2D::new(
                 local_x.clamp(8.0, (mon_w - bar_w - 8.0).max(8.0)),
-                0.0,
+                0.,
                 bar_w,
-                12.0,
+                12.,
             )
         } else {
-            let local_x = (p.x as f64 - monitor.phys_x as f64) / monitor.scale.max(0.5);
-            let local_y = (p.y as f64 - monitor.phys_y as f64) / monitor.scale.max(0.5);
-            let _ = (mon_x, mon_y);
-            Rect2D::new(local_x, local_y, dims.0, dims.1)
+            monitor.clamp_to_work(Rect2D::new(x, y, w, h))
         };
 
         let radius = if p.hidden {

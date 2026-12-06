@@ -4,6 +4,7 @@ use std::{ffi::{c_void,CString},path::PathBuf,sync::{Arc,Mutex,OnceLock},collect
 pub const ABI:u32=1;
 pub const CORE_API:u32=1;
 pub const LIMIT:usize=4*1024*1024;
+const MODULE_PANICKED: &str = "module panicked";
 static INITIALIZATION_ERRORS:OnceLock<Mutex<BTreeMap<String,String>>>=OnceLock::new();
 pub fn initialization_errors()->Value{INITIALIZATION_ERRORS.get_or_init(Default::default).lock().map(|m|json!(*m)).unwrap_or_else(|_|json!({"registry":"error registry unavailable"}))}
 pub const MODULES:&[(&str,&str)]=&[("core","CORE 核心"),("desktop","桌面组件渲染"),("focus","计时与流程"),("todos","待办与快捷提醒"),("music","音乐与播放器"),("lyrics","歌词检索与同步"),("notifications","通知接收"),("history","通知历史"),("automation","应用提醒规则"),("devices","设备连接提醒"),("osd","系统状态提示"),("sound","音效"),("widgets","桌面组件"),("themes","主题与配色"),("glow","外围光效")];
@@ -18,7 +19,7 @@ impl Buffer {
 pub unsafe fn serve(ptr:*const u8,len:usize,dispatch:impl FnOnce(Value)->Result<Value,String>+std::panic::UnwindSafe)->Buffer {
  if ptr.is_null()||len>LIMIT{return Buffer::from_value(json!({"ok":false,"error":"invalid module request"}));}
  let result=std::panic::catch_unwind(||->Result<Value,String>{let value=serde_json::from_slice(std::slice::from_raw_parts(ptr,len)).map_err(|e|e.to_string())?;dispatch(value)});
- Buffer::from_value(match result{Ok(Ok(value))=>json!({"ok":true,"value":value}),Ok(Err(error))=>json!({"ok":false,"error":error}),Err(_)=>json!({"ok":false,"error":"module panicked"})})
+ Buffer::from_value(match result{Ok(Ok(value))=>json!({"ok":true,"value":value}),Ok(Err(error))=>json!({"ok":false,"error":error}),Err(_)=>json!({"ok":false,"error":MODULE_PANICKED})})
 }
 #[macro_export]
 macro_rules! export_service {($id:expr,$dispatch:path)=>{
@@ -29,6 +30,22 @@ macro_rules! export_service {($id:expr,$dispatch:path)=>{
 };}
 type Call=unsafe extern "C" fn(*const u8,usize)->Buffer;
 type Free=unsafe extern "C" fn(Buffer);
+#[derive(Debug)]
+pub enum InvocationError {
+    /// The library could not be opened, or its ABI contained a module panic.
+    ModuleUnavailable(String),
+    /// The request was rejected or the reply violated the ABI.
+    Protocol(String),
+}
+
+impl InvocationError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::ModuleUnavailable(message) | Self::Protocol(message) => message,
+        }
+    }
+}
+
 struct Library { _handle:usize,call:Call,free:Free }
 #[link(name="kernel32")]extern "system" {fn LoadLibraryExW(path:*const u16,file:*mut c_void,flags:u32)->*mut c_void;fn GetProcAddress(module:*mut c_void,name:*const u8)->*mut c_void;fn GetThreadErrorMode()->u32;fn SetThreadErrorMode(mode:u32,previous:*mut u32)->i32;}
 // A rejected DLL is a recoverable error, never a modal Windows loader dialog.
@@ -39,13 +56,39 @@ unsafe fn load_library(path:*const u16)->Result<*mut c_void,std::io::Error>{
  SetThreadErrorMode(previous,std::ptr::null_mut());result
 }
 impl Library {
- fn invoke(&self,value:&Value)->Result<Value,String> {
-  let input=serde_json::to_vec(value).map_err(|e|e.to_string())?;if input.len()>LIMIT{return Err("模块请求过大".into());}
-  unsafe {let buffer=(self.call)(input.as_ptr(),input.len());if buffer.ptr.is_null(){return Err("模块返回空缓冲区".into());}
-   let result=if buffer.len>LIMIT{Err("模块响应过大".into())}else{serde_json::from_slice::<Value>(std::slice::from_raw_parts(buffer.ptr,buffer.len)).map_err(|e|e.to_string())};(self.free)(buffer);
-   let reply=result?;if reply["ok"]==true{Ok(reply["value"].clone())}else{Err(reply["error"].as_str().unwrap_or("模块操作失败").into())}
-  }
- }
+    fn invoke(&self, value: &Value) -> Result<Value, String> {
+        self.invoke_checked(value).map_err(InvocationError::into_message)
+    }
+
+    fn invoke_checked(&self, value: &Value) -> Result<Value, InvocationError> {
+        let input = serde_json::to_vec(value).map_err(|error| InvocationError::Protocol(error.to_string()))?;
+        if input.len() > LIMIT {
+            return Err(InvocationError::Protocol("模块请求过大".into()));
+        }
+        let reply = unsafe {
+            let buffer = (self.call)(input.as_ptr(), input.len());
+            if buffer.ptr.is_null() {
+                return Err(InvocationError::Protocol("模块返回空缓冲区".into()));
+            }
+            let result = if buffer.len > LIMIT {
+                Err(InvocationError::Protocol("模块响应过大".into()))
+            } else {
+                serde_json::from_slice::<Value>(std::slice::from_raw_parts(buffer.ptr, buffer.len))
+                    .map_err(|error| InvocationError::Protocol(error.to_string()))
+            };
+            (self.free)(buffer);
+            result?
+        };
+        if reply["ok"] == true {
+            return Ok(reply["value"].clone());
+        }
+        let message = reply["error"].as_str().unwrap_or("模块操作失败");
+        if reply["ok"] == false && message == MODULE_PANICKED {
+            Err(InvocationError::ModuleUnavailable(message.into()))
+        } else {
+            Err(InvocationError::Protocol(message.into()))
+        }
+    }
  fn open(id:&str)->Result<Self,String>{
   use std::os::windows::ffi::OsStrExt;
   if !id.bytes().all(|b|b.is_ascii_lowercase()||b==b'_'){return Err("模块标识无效".into());}
@@ -68,6 +111,7 @@ impl Client {
   if let Some(l)=libraries.get(id){return Ok(Self(l.clone()));}let library=Arc::new(Library::open(id)?);libraries.insert(id.into(),library.clone());Ok(Self(library))
  }
  pub fn call(&self,method:&str,args:Value)->Result<Value,String>{self.0.invoke(&json!({"method":method,"args":args}))}
+ fn call_checked(&self,method:&str,args:Value)->Result<Value,InvocationError>{self.0.invoke_checked(&json!({"method":method,"args":args}))}
  pub fn describe(&self)->Result<Value,String>{self.0.invoke(&json!({"method":"describe"}))}
 }
 pub fn call(id:&str,method:&str,args:Value)->Result<Value,String>{Client::open(id)?.call(method,args)}
@@ -79,7 +123,15 @@ impl Session {
   let key=format!("{module}.{service}");if let Ok(mut errors)=INITIALIZATION_ERRORS.get_or_init(Default::default).lock(){match &reply{Ok(_)=>{errors.remove(&key);},Err(e)=>{errors.insert(key,e.clone());}}}
   let handle=reply.as_ref().ok().and_then(|v|v["handle"].as_u64()).unwrap_or(0);(Self{client,handle,service,owner:std::thread::current().id(),shared:matches!(module,"music"|"lyrics")},reply)
  }
- pub fn invoke(&self,method:&str,mut args:Value)->Result<Value,String>{if !self.shared&&std::thread::current().id()!=self.owner{return Err("线程绑定的模块会话不能在其他线程使用".into());}args["handle"]=json!(self.handle);self.client.as_ref().map_err(Clone::clone)?.call(&format!("{}.{method}",self.service),args)}
+ pub fn invoke(&self,method:&str,args:Value)->Result<Value,String>{self.invoke_checked(method,args).map_err(InvocationError::into_message)}
+ pub fn invoke_checked(&self, method: &str, mut args: Value) -> Result<Value, InvocationError> {
+     if !self.shared && std::thread::current().id() != self.owner {
+         return Err(InvocationError::Protocol("线程绑定的模块会话不能在其他线程使用".into()));
+     }
+     args["handle"] = json!(self.handle);
+     self.client.as_ref().map_err(|error| InvocationError::ModuleUnavailable(error.clone()))?
+         .call_checked(&format!("{}.{method}", self.service), args)
+ }
 }
 impl Drop for Session {fn drop(&mut self){if self.handle!=0{let _=self.invoke("drop",json!({}));}}}
 #[cfg(test)]mod tests {

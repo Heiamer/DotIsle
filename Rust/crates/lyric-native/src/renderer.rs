@@ -58,6 +58,15 @@ fn popup_shell_route(route: PopupRoute, surface: crate::surface::Surface, conten
     }
 }
 
+/// Fade one set of text out before the other enters the same screen space.
+fn popup_content_weights(mix: f64) -> (f64, f32) {
+    const HANDOFF: f64 = 0.4;
+    let mix = mix.clamp(0., 1.);
+    let outgoing = ((HANDOFF - mix) / HANDOFF).max(0.);
+    let incoming = ((mix - HANDOFF) / (1. - HANDOFF)).max(0.);
+    (outgoing, incoming as f32)
+}
+
 /// Leave the taskbar microstrip alone but share the regular island shell once
 /// the taskbar flyout opens. Popups own a separate material route.
 fn a1_shell_route(
@@ -99,6 +108,7 @@ pub struct Renderer {
     cover: Option<ImageData>,
     previous_cover: Option<ImageData>,
     notification_icon: Option<ImageData>,
+    notification_avatar: Option<ImageData>,
     device_images: HashMap<String, ImageData>,
     cover_palette: crate::cover_color::CoverPalette,
     paint_palette: crate::cover_color::CoverPalette,
@@ -141,6 +151,7 @@ impl Renderer {
             cover: None,
             previous_cover: None,
             notification_icon: None,
+            notification_avatar: None,
             device_images: HashMap::new(),
             cover_palette: Default::default(),
             paint_palette: Default::default(),
@@ -412,6 +423,9 @@ impl Renderer {
         }
         self.cover_changed = Instant::now();
     }
+    pub fn artwork_seed(&self) -> Option<u32> {
+        self.cover_seed
+    }
     pub fn clear_track_cover(&mut self) {
         self.cover = None;
         self.previous_cover = None;
@@ -430,14 +444,31 @@ impl Renderer {
         Ok(())
     }
     pub(crate) fn decode_notification_icon(bytes: &[u8]) -> std::result::Result<ImageData, Box<dyn std::error::Error>> {
-        Self::decode(bytes, 128)
+        Self::decode(bytes, 256)
     }
     pub unsafe fn set_notification_icon(
         &mut self,
         bytes: Option<&[u8]>,
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        self.notification_icon = None;
+        self.notification_avatar = None;
         self.notification_icon = bytes.map(Self::decode_notification_icon).transpose()?;
         Ok(())
+    }
+    pub fn set_notice_images(&mut self, notice: &crate::notifications::Notice) {
+        self.notification_icon = notice.fallback_icon().and_then(|bytes| Self::decode_notification_icon(bytes).ok());
+        // QQ's optional sender avatar remains visible as a badge on the app icon.
+        self.notification_avatar = notice.source_id.as_ref().and(notice.icon.as_deref())
+            .and_then(|bytes| Self::decode_notification_icon(bytes).ok());
+    }
+    pub fn refresh_notification_icon(&mut self, notice: &crate::notifications::Notice, icons: &mut crate::app_icon::Cache) -> bool {
+        let pixels = crate::app_icon::pixels(42. * f64::from(self.dpi) / 96.);
+        let Some(image) = icons.get(notice.icon_source(), pixels).image() else { return false };
+        if self.notification_icon.as_ref().is_some_and(|old| old.data.id() == image.data.id()) {
+            return false;
+        }
+        self.notification_icon = Some(image);
+        true
     }
     pub fn material_theme(&self, material: Material, cover_background: bool) -> MaterialTheme {
         MaterialTheme {
@@ -504,8 +535,7 @@ impl Renderer {
             );
         }
     }
-    fn flipping_cover(&mut self, r: Rect, s: &Scene<'_>) {
-        let radius = crate::layout::cover_corner_radius(s.radius, r.w, r.h);
+    fn flipping_cover(&mut self, r: Rect, radius: f64, s: &Scene<'_>) {
         let t = if s.animate {
             (self.flip_from + (1. - self.flip_from) * s.cover_age_ms / 280.).clamp(0., 1.)
         } else {
@@ -937,17 +967,55 @@ impl Renderer {
         }
     }
 
+    fn lyric_weight(obsidian: bool, size: f64) -> u16 {
+        if obsidian || size >= 19. { 600 } else { 500 }
+    }
+
+    fn expanded_lyric_sizes(s: &Scene<'_>) -> (f64, f64) {
+        let immersion = lyric_core::music_layout::immersion_amount(s.music_layout, s.music_mix, s.custom_geometry.is_some());
+        if Self::obsidian_layout(s) && Self::obsidian_music(s) {
+            (17_f64.max(s.font_size + 3.), 13.)
+        } else if immersion > 0.5 {
+            ((s.font_size + 2.) * (1. - immersion) + (s.font_size + 6.).clamp(20., 23.) * immersion, 12.5)
+        } else if s.custom_geometry.is_none() && (s.music_mix - 2.).abs() < 0.35 {
+            (19_f64.max(s.font_size + 5.), 12.5)
+        } else if s.custom_geometry.is_none() && (s.music_mix - 1.).abs() < 0.35 {
+            (18_f64.max(s.font_size + 4.), 12.5)
+        } else {
+            (s.font_size + 2., 12.5)
+        }
+    }
+
+    fn translation_row(&mut self, text: &str, motion: crate::lyric_presentation::TranslationFrame<'_>, r: Rect, size: f64, ink: u32, align: f64) {
+        for (line, alpha) in [(motion.previous, motion.outgoing), (text, motion.mix)] {
+            if !line.is_empty() && alpha > 0.001 && r.w > 0. && r.h > 0. {
+                self.clip(r, 0., alpha as f32);
+                self.text_at(line, r, size, 400, ink, align);
+                self.canvas.pop_layer();
+            }
+        }
+    }
+
+    fn lyric_stack(&mut self, mut original: Rect, mut translated: Rect, size: f64, translated_size: f64,
+        align: f64, ink: u32, muted: u32, translation: &str, motion: crate::lyric_presentation::TranslationFrame<'_>, s: &Scene<'_>) {
+        let offset = (translated.y + translated.h - original.y - original.h).max(0.) * (1. - motion.presence) / 2.;
+        original.y += offset;
+        translated.y += offset;
+        self.music_lyric(s.lyric, original, size, align, ink, s);
+        self.translation_row(translation, motion, translated, translated_size, muted, align);
+    }
+
     fn music_lyric(&mut self, text: &str, r: Rect, size: f64, align: f64, ink: u32, s: &Scene<'_>) {
         if text.trim().is_empty() || r.w <= 0. || r.h <= 0. {
             return;
         }
         let obsidian = Self::obsidian_music(s);
-        let weight = if obsidian || size >= 19. { 600 } else { 500 };
+        let weight = Self::lyric_weight(obsidian, size);
         let is_lf = matches!(s.material, Material::LightField);
         let raw_w = self.text.measure_weighted(text, size as f32, weight);
         // 超长句先尝试温和缩字以尽量完整显示整行，不靠盲目来回滚动裁掉开头或结尾。
         let fit_size = if raw_w > r.w {
-            (size * (r.w / raw_w).clamp(0.84, 1.0)).max(12.0)
+            (size * (r.w / raw_w).clamp(0.84, 1.0)).max(size.min(12.0))
         } else {
             size
         };
@@ -1030,7 +1098,7 @@ impl Renderer {
             return;
         }
 
-        let boundary = x + draw_w * hl;
+        let boundary = x + full_w * hl;
         let unplayed_ink = if obsidian {
             0xC0000000 | (ink & 0xffffff)
         } else if is_lf {
@@ -1099,108 +1167,35 @@ impl Renderer {
         if is_lf || a1 {
             self.outline(cover, if a1 { 15. } else { 6. }, 0x38FFFFFF, 0.85);
         }
-        // A1 compact keeps a single readable row; the legacy material still uses
-        // its independent translation second line when one is available.
-        let double = !a1 && !s.compact_secondary.is_empty();
-        let (h, line, second) = self.compact_metrics(s.font_size, double, s.layout_scale);
-        let y = c.y + (c.h - h) / 2.;
-        let right_reserve = if a1 { 42. } else { 70. };
-        let left = if a1 { 48. } else { 40. };
-        let viewport = Rect::new(c.x + left, y, (c.w - left - right_reserve).max(20.), line);
-        let raw_phase = if s.animate {
-            (s.lyric_age_ms / 240.).clamp(0., 1.)
+        let live_lyric = s.has_lyric || s.demo && s.has_track && !s.lyric.trim().is_empty();
+        let (left, right) = crate::compact::text_insets(a1);
+        let viewport = Rect::new(c.x + left, c.y, (c.w - left - right).max(20.), c.h);
+        let primary_ink = if a1 { 0xff000000 | (s.text_color & 0xffffff) } else { 0xff000000 | tones.on_surface };
+        let secondary_ink = if a1 { 0xb3000000 | (s.text_color & 0xffffff) } else { 0xff000000 | tones.on_surface_variant };
+        if a1 && !live_lyric && !s.title.trim().is_empty() {
+            let artist_size = (s.font_size * 0.9).clamp(10., 13.);
+            let title_width = self.text.measure_weighted(s.title, s.font_size as f32, 600).min(viewport.w);
+            self.text_at(s.title, Rect::new(viewport.x, viewport.y, title_width, viewport.h), s.font_size, 600, primary_ink, 0.);
+            let space = (viewport.w - title_width - 8.).max(0.);
+            self.text_at(s.artist, Rect::new(viewport.x + title_width + 8., viewport.y, space, viewport.h), artist_size, 400, secondary_ink, 0.);
         } else {
-            1.
-        };
-        let phase = 1. - (1. - raw_phase).powi(4);
-        let primary_ink = if a1 {
-            0xff000000 | (s.text_color & 0xffffff)
-        } else {
-            0xff000000 | tones.on_surface
-        };
-        let secondary_ink = if a1 {
-            0xb3000000 | (s.text_color & 0xffffff)
-        } else {
-            0xff000000 | tones.on_surface_variant
-        };
-        if a1 {
-            let has_live_lyric = s.has_track && !s.lyric.trim().is_empty();
-            if has_live_lyric {
-                let mut compact_scene = *s;
-                compact_scene.material = s.classic_capsule;
-                compact_scene.music_mix = 0.;
-                compact_scene.custom_geometry = None;
-                let lyric_sz = s.font_size.clamp(12., 14.5);
-                let lyric_h = (line + 2.).max(lyric_sz + 4.);
-                let lyric_box = Rect::new(
-                    viewport.x,
-                    c.y + (c.h - lyric_h) * 0.5,
-                    viewport.w,
-                    lyric_h,
-                );
-                self.music_lyric(s.lyric, lyric_box, lyric_sz, 0., primary_ink, &compact_scene);
-            } else if !s.title.trim().is_empty() {
-                let title_width = self
-                    .text
-                    .measure_weighted(s.title, s.font_size as f32, 600)
-                    .min(viewport.w);
-                self.text_at(
-                    s.title,
-                    Rect::new(viewport.x, y, title_width, line),
-                    s.font_size,
-                    600,
-                    primary_ink,
-                    0.,
-                );
-                let remaining = (viewport.w - title_width - 8.).max(0.);
-                if remaining > 8. && !s.artist.trim().is_empty() {
-                    self.text_at(
-                        s.artist,
-                        Rect::new(viewport.x + title_width + 8., y, remaining, line),
-                        (s.font_size * 0.9).clamp(10., 13.),
-                        400,
-                        secondary_ink,
-                        0.,
-                    );
-                }
-            } else {
-                self.music_lyric(s.lyric, viewport, s.font_size, 0., primary_ink, s);
-            }
-        } else {
-            if phase < 1. && !s.previous_lyric.is_empty() {
-                self.clip(
-                    Rect::new(viewport.x, c.y, viewport.w, c.h),
-                    0.,
-                    (1. - phase) as f32,
-                );
-                self.text_at(
-                    s.previous_lyric,
-                    Rect::new(viewport.x, y - 5.5 * phase, viewport.w, line),
-                    s.font_size,
-                    500,
-                    primary_ink,
-                    if double { 0.5 } else { 0. },
-                );
-                self.canvas.pop_layer();
-            }
-            self.music_lyric(
-                s.lyric,
-                viewport,
-                s.font_size,
-                if double { 0.5 } else { 0. },
-                primary_ink,
-                s,
+            let mut lyric = *s;
+            lyric.material = s.classic_capsule;
+            lyric.custom_geometry = None;
+            lyric.music_mix = 0.;
+            let bilingual_size = crate::compact::classic_lyric_size(s.font_size, a1, true);
+            let single_size = crate::compact::classic_lyric_size(s.font_size, a1, false);
+            let size = single_size + (bilingual_size - single_size) * s.compact_translation.presence;
+            let (_, line, second) = self.compact_metrics(bilingual_size, true, s.layout_scale);
+            let line = line.min(21.);
+            let second = second.min(15.);
+            let top = viewport.y + (viewport.h - line - second - 1.) / 2.;
+            self.lyric_stack(
+                Rect::new(viewport.x, top, viewport.w, line),
+                Rect::new(viewport.x, top + line + 1., viewport.w, second),
+                size, (s.font_size * 0.78).clamp(9., 11.5), 0.5, primary_ink, secondary_ink,
+                s.compact_secondary, s.compact_translation, &lyric,
             );
-            if double {
-                self.text_at(
-                    s.compact_secondary,
-                    Rect::new(viewport.x, y + line + 1., viewport.w, second),
-                    (s.font_size * 0.78).clamp(9., 11.5),
-                    400,
-                    secondary_ink,
-                    0.5,
-                );
-            }
         }
         if a1 {
             // A1 收起态 5 柱音浪：真实多频大振幅跃动，暂停态温和收敛。
@@ -1372,7 +1367,7 @@ impl Renderer {
             let fill_col = if pressed {
                 0xFA_F6_F9_FC
             } else if hovered {
-                0xF2_F5_F8_FB
+                0xF0_FF_FF_FF
             } else {
                 dotisle_render::tokens::A3_LIGHT_PILL_BG
             };
@@ -1384,10 +1379,10 @@ impl Renderer {
                 1.,
             );
         } else {
-            let top_a: u32 = if pressed { 0xf2 } else if hovered { 0xec } else { 0xe3 };
+            let top_a: u32 = if pressed { 0xf2 } else if hovered { 0xdb } else { 0xe3 };
             let bot_a: u32 = if pressed { 0xf6 } else if hovered { 0xf2 } else { 0xeb };
-            let top_rgb = if pressed { 0x1b212e } else if hovered { 0x161b26 } else { 0x11151e };
-            let bot_rgb = if pressed { 0x151a25 } else if hovered { 0x111620 } else { 0x0d1119 };
+            let top_rgb = if pressed { 0x1b212e } else if hovered { 0x1e2432 } else { 0x12151e };
+            let bot_rgb = if pressed { 0x151a25 } else if hovered { 0x1e2432 } else { 0x0d1119 };
             let grad = Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
                 (0.0, color((top_a << 24) | top_rgb)),
                 (1.0, color((bot_a << 24) | bot_rgb)),
@@ -1572,36 +1567,22 @@ impl Renderer {
         } else {
             "点屿音乐"
         };
-        let sub_owned: String;
-        let sub_raw: &str = if has_real_lyric && !s.compact_secondary.trim().is_empty() && s.compact_secondary.trim() != main_raw.trim() {
-            s.compact_secondary
-        } else if has_real_lyric && !s.title.is_empty() {
-            if !s.artist.is_empty() {
-                sub_owned = format!("{} · {}", s.title, s.artist);
-                &sub_owned
-            } else {
-                s.title
-            }
-        } else if !s.artist.is_empty() {
-            s.artist
-        } else {
-            "点击展开大卡片"
-        };
+        let sub_raw = if has_real_lyric { s.compact_secondary } else { "" };
 
         let main_elided = self.elided_line(main_raw, text_w, 13.5, 600);
-        let sub_elided = self.elided_line(sub_raw, text_w, 12.0, 400);
+        let main_w = self.text.measure_weighted(&main_elided, 13.5, 600).min(text_w);
+        let main_x = text_x + (text_w - main_w) / 2.;
         let raw_phase = if s.animate {
             (s.lyric_age_ms / 240.).clamp(0., 1.)
         } else {
             1.
         };
         let phase = 1. - (1. - raw_phase).powi(4);
-        let main_y = c.y + 0.5 + 3.0 * (1. - phase);
-        let main_box = Rect::new(text_x, main_y, text_w, 16.0);
+        let main_y = c.y + (c.h - 18.) * 0.5 - 7. * s.compact_translation.presence + 3.0 * (1. - phase);
+        let main_box = Rect::new(main_x, main_y, main_w + 2., 16.0);
 
         if has_real_lyric && s.highlight > 0.005 {
-            let line_w = self.text.measure_weighted(&main_elided, 13.5, 600).min(text_w);
-            let boundary = text_x + line_w * s.highlight.clamp(0., 1.);
+            let boundary = main_x + main_w * s.highlight.clamp(0., 1.);
             let unplayed = if light_ui { 0x9064748b } else { 0x7affffff };
             for (clip, col) in [
                 (Rect::new(text_x, c.y, (boundary - text_x).max(0.), c.h), accent_col),
@@ -1616,7 +1597,7 @@ impl Renderer {
         } else {
             self.text_at(&main_elided, main_box, 13.5, 600, ink, 0.);
         }
-        self.text_at(&sub_elided, Rect::new(text_x, c.y + 15.5, text_w, 13.5), 12.0, 400, muted, 0.);
+        self.translation_row(sub_raw, s.compact_translation, Rect::new(text_x, main_y + 15., text_w, 13.5), 12., muted, 0.5);
 
         // §5.2 底部 2 DIP 进度丝：y = 底边往上 4 DIP，右止于圆角内避免裁切
         let rail_h = 2.0;
@@ -1739,7 +1720,8 @@ impl Renderer {
             let value = if harness || tile.is_relay() {
                 tile.wallet.first().cloned().unwrap_or_else(|| "余额 —".into())
             } else if tile.antigravity.is_some() {
-                format!("G 5h {} · 周 {}",Self::quota_label(tile.hour),Self::quota_label(tile.week))
+                tile.wallet.first().cloned().unwrap_or_else(||
+                    format!("G 5h {} · 周 {}", Self::quota_label(tile.hour), Self::quota_label(tile.week)))
             } else if let Some(token) = tile.fallback_tokens() {
                 token.compact_label()
             } else if tile.is_source() && tile.hour.is_none() && tile.week.is_none() {
@@ -1785,14 +1767,15 @@ impl Renderer {
                 lines.push(line);
             }
             for (i,line) in lines.iter().take(3).enumerate() {
-                self.text_line(line,Rect::new(16.,42.+i as f64*17.,r.w-32.,17.),13.,550,ink);
+                self.text_line(line,Rect::new(16.,39.+i as f64*16.,r.w-32.,16.),13.,550,ink);
             }
             for (i,label) in q.labels.iter().enumerate(){
                 let bounds=a::option(r,i);
                 let selected=!v.editing&&v.answer().contains(label);
                 self.fill(bounds,8.,if selected||s.hover==a::OPTION+i as i32 {selection}else{background});
-                if selected{self.icon(Icon::Check,Rect::new(bounds.x+9.,bounds.y+6.,15.,15.),hour);}
-                self.text_line(label,Rect::new(bounds.x+31.,bounds.y,bounds.w-43.,bounds.h),11.5,550,ink);
+                if selected{self.icon(Icon::Check,Rect::new(bounds.x+9.,bounds.y+4.,13.,13.),hour);}
+                let label = self.elided_line(label, bounds.w - 37., 11.5, 550);
+                self.text_line(&label,Rect::new(bounds.x+28.,bounds.y,bounds.w-37.,bounds.h),11.5,550,ink);
             }
             if q.custom {
                 let bounds=a::custom(r);
@@ -1828,6 +1811,13 @@ impl Renderer {
             if let Some(buckets) = tile.antigravity {
                 let title = self.elided_line(tile.title(), w, 12., 650);
                 self.text_line(&title,Rect::new(b.x+60.,b.y+3.,w,19.),12.,650,ink);
+                if buckets.count() == 0 {
+                    for (i, line) in tile.wallet.iter().take(2).enumerate() {
+                        let line = self.elided_line(line, w, 11., 550);
+                        self.text_line(&line, Rect::new(b.x+60., b.y+27.+i as f64*17., w, 16.), 11., 550, muted);
+                    }
+                    continue;
+                }
                 let gemini = format!("5h {} · 周 {}",Self::quota_label(buckets.gemini[0]),Self::quota_label(buckets.gemini[1]));
                 let shared = if buckets.shared[1].is_some() {
                     format!("5h {} · 周 {}",Self::quota_label(buckets.shared[0]),Self::quota_label(buckets.shared[1]))
@@ -1957,7 +1947,13 @@ impl Renderer {
             } else {
                 0xff000000 | tones.on_surface
             };
-            if s.timer_mono && s.panel.is_some_and(|p| p.kind == 1) {
+            if s.panel.is_none() {
+                let text = Rect::new(c.x + 22., c.y, c.w - 44., c.h);
+                let mut lyric = *s;
+                lyric.material = s.mini_capsule;
+                lyric.music_mix = 4.;
+                self.music_lyric(s.lyric, text, mini_font, 0.5, mini_ink, &lyric);
+            } else if s.timer_mono && s.panel.is_some_and(|p| p.kind == 1) {
                 self.text_mono(
                     &label,
                     Rect::new(c.x + 22., c.y, c.w - 44., c.h),
@@ -2084,15 +2080,7 @@ impl Renderer {
         let tx = shape.x + (shape.w - s.layout.card.w * scale) / 2.;
         let ty =
             shape.y + (shape.h - s.layout.card.h * scale) / 2. + s.frame.content_offset_y * scale;
-        let g = s.custom_geometry.unwrap_or_else(|| {
-            crate::layout::music_geometry(
-                s.layout.card.w,
-                s.music_layout,
-                s.music_mix,
-                s.layout_scale,
-                s.font_size,
-            )
-        });
+        let g = Self::expanded_music_geometry(s);
         let image = if p.cover_alpha > 0.001 {
             self.blurred_cover
                 .as_ref()
@@ -2183,6 +2171,7 @@ impl Renderer {
             || (id == 9 && !s.favorite_enabled)
             || (id == 6 && !s.translation_button);
         let obsidian = Self::obsidian_music(s);
+        let hero = obsidian && Self::obsidian_layout(s);
         let mut c = if obsidian { 0xFFF4F1EC } else { s.component_color };
         if disabled {
             c = 0x4d000000 | (c & 0xffffff);
@@ -2295,8 +2284,10 @@ impl Renderer {
             }
             return;
         }
-        let play_ink = if obsidian && id == 4 {
-            // §4.1 暂停主按钮：40×40 正圆 rgba(255,255,255,0.12) 底 + 1px rgba(255,255,255,0.10) 描边
+        let play_ink = if obsidian && id == 4 && Self::music_console(s) {
+            self.fill(r, r.h * 0.5, if disabled { 0x40ffffff } else if s.pressed == id { 0xffdce2e9 } else { 0xffffffff });
+            0xff101216
+        } else if obsidian && id == 4 {
             let disk_sz = r.w.min(r.h);
             let disk = Rect::new(
                 r.x + (r.w - disk_sz) * 0.5,
@@ -2304,7 +2295,13 @@ impl Renderer {
                 disk_sz,
                 disk_sz,
             );
-            let active = if s.hover == id || s.pressed == id { 0x2EFFFFFF } else { 0x1FFFFFFF };
+            let active = if s.hover == id || s.pressed == id {
+                0x2EFFFFFF
+            } else if hero {
+                0x1AFFFFFF
+            } else {
+                0x1FFFFFFF
+            };
             self.fill(disk, disk.h * 0.5, active);
             self.outline(disk, disk.h * 0.5, 0x1AFFFFFF, 1.0);
             0xFFFFFFFF
@@ -2351,19 +2348,19 @@ impl Renderer {
             }
         }
         let size = if id == 4 {
-            if obsidian { 20. } else { 24. }
+            if hero { 14. } else if obsidian { 20. } else { 24. }
         } else {
             if [3, 5].contains(&id) {
-                if obsidian { 20. } else { 22. }
+                if hero { 18. } else if obsidian { 20. } else { 22. }
             } else if obsidian && id == 16 {
-                18.
+                if hero { 13. } else { 18. }
             } else {
                 20.
             }
         } * press;
         let icon = Rect::new(r.x + (r.w - size) / 2., r.y + (r.h - size) / 2., size, size);
         if obsidian && id == 16 {
-            self.speaker_filled(icon, control, s.volume_level, s.volume_muted);
+            self.speaker_filled(icon, if hero { 0xA6FFFFFF } else { control }, s.volume_level, s.volume_muted);
             return;
         }
         use dotisle_render::transport_icons::{paint_icon, Glyph};
@@ -2420,7 +2417,40 @@ impl Renderer {
         paint_icon(&mut self.canvas, glyph, icon_theme, vr(icon), ink);
     }
     fn obsidian_layout(s: &Scene<'_>) -> bool {
-        s.custom_geometry.is_none() && s.music_mix < 0.35
+        s.custom_geometry.is_none() && s.music_mix.abs() < 0.35
+    }
+
+    fn music_console(s: &Scene<'_>) -> bool {
+        s.custom_geometry.is_none() && lyric_core::music_layout::shows_music_console(s.music_mix)
+    }
+
+    fn music_console_header(&mut self, s: &Scene<'_>, w: f64) {
+        let source = match s.music_source {
+            "Netease" => "网易云音乐",
+            "QQMusic" => "QQ 音乐",
+            "" => "音乐",
+            label => label,
+        };
+        let source_pill = Rect::new(17., 14., 100., 22.);
+        self.fill(source_pill, 11., 0x20ffffff);
+        self.a1_music_note(Rect::new(27., 19., 12., 12.), 0xffdedee2);
+        self.text_line_fade(source, Rect::new(44., 16., 65., 18.), 11., 400, 0xffdedee2, 0.);
+        if let Some(device) = s.audio_device.filter(|name| !name.trim().is_empty()) {
+            let device = clean_audio_device_name(device);
+            let width = (w - 255.).min(self.text.measure_weighted(device, 11., 400) + 36.);
+            self.fill(Rect::new(124., 14., width, 22.), 11., 0x20ffffff);
+            self.headphones(Rect::new(134., 19., 12., 12.), 0xffdedee2);
+            self.text_line_fade(device, Rect::new(152., 16., width - 34., 18.), 11., 400, 0xffdedee2, 0.);
+        }
+        let tabs = lyric_core::music_layout::music_console_tabs(w);
+        self.fill(Rect::new(tabs[0].x, tabs[0].y, tabs[0].w * 2., tabs[0].h), 12., 0x26ffffff);
+        for (i, (tab, label)) in tabs.into_iter().zip(["控台", "歌词"]).enumerate() {
+            let selected = (i == 1) == s.music_console_lyrics;
+            if selected {
+                self.fill(Rect::new(tab.x + 2., tab.y + 2., tab.w - 4., tab.h - 4.), 10., 0xfffafafa);
+            }
+            self.text_at(label, tab, 11., if selected { 600 } else { 400 }, if selected { 0xff131419 } else { 0xffaaaab1 }, 0.5);
+        }
     }
 
     fn obsidian_music(s: &Scene<'_>) -> bool {
@@ -2496,24 +2526,6 @@ impl Renderer {
                 &RoundedRect::from_rect(vr(shape), radius),
             );
         }
-        // 1 DIP inside vertical edge stops: 18% top, 5% middle, 10% bottom.
-        let edge = Gradient::new_linear((shape.x, shape.y), (shape.x, shape.y + shape.h))
-            .with_stops([
-                (0., color(0x2effffff)),
-                (0.5, color(0x0dffffff)),
-                (1., color(0x1affffff)),
-            ]);
-        if let Some(path) = path {
-            self.canvas.stroke(&Stroke::new(1.), Affine::IDENTITY, &edge, None, path);
-        } else {
-            self.canvas.stroke(
-                &Stroke::new(1.),
-                Affine::IDENTITY,
-                &edge,
-                None,
-                &RoundedRect::from_rect(vr(shape), radius),
-            );
-        }
         // A restrained inner-bottom depth wash keeps the shell from reading flat.
         let depth = Gradient::new_linear((shape.x, shape.y + shape.h * 0.45), (shape.x, shape.y + shape.h))
             .with_stops([(0., color(0x00000000)), (1., color(0x18000000))]);
@@ -2528,53 +2540,12 @@ impl Renderer {
                 &RoundedRect::from_rect(vr(shape), radius),
             );
         }
-        let x = shape.x + shape.w * 0.25;
-        let y = shape.y + 1.;
-        let light = Gradient::new_linear((x, y), (x + shape.w * 0.5, y))
-            .with_stops([color(0x00ffffff), color(0x1affffff), color(0x00ffffff)]);
-        let rim = Rect::new(x, y, shape.w * 0.5, 1.);
-        self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &light, None, &vr(rim));
         self.canvas.pop_layer();
     }
 
-    fn obsidian_lyrics(&mut self, g: &lyric_core::music_layout::MusicGeometry, s: &Scene<'_>) {
-        let context_width = g.lyric.w.min((g.status_dot.x - g.lyric.x - 8.).max(0.));
-        let ink = s.text_color & 0xffffff;
-        let obsidian = Self::obsidian_music(s);
-        let ctx_alpha = if obsidian { 0x66000000 } else { 0x68000000 };
-        let previous = Rect::new(g.lyric.x, g.lyric.y - 22., context_width, 18.);
-        self.text_line_fade(
-            s.previous_context,
-            previous,
-            if obsidian { 13.0 } else { 12.0 },
-            400,
-            ctx_alpha | ink,
-            0.,
-        );
-        let mut lyric = *s;
-        if obsidian {
-            // §4.1 逐字卡拉 OK 已唱部分使用 sem.music（#FFE0A8），未唱部分在 music_lyric 内按 48% 白绘制
-            lyric.progress_color = dotisle_render::tokens::ThemeTokens::DARK.sem_music;
-        }
-        let lyric_size = if obsidian {
-            17.0_f64.max(s.font_size + 3.)
-        } else {
-            s.font_size + 2.
-        };
-        self.clip(g.lyric, 0., 1.);
-        self.music_lyric(s.lyric, g.lyric, lyric_size, 0., s.text_color, &lyric);
-        self.canvas.pop_layer();
-        let next = if s.secondary.is_empty() { s.next_context } else { s.secondary };
-        self.text_line_fade(
-            next,
-            Rect::new(g.secondary.x, g.secondary.y, context_width, g.secondary.h),
-            if obsidian { 13.0 } else { 12.0 },
-            400,
-            ctx_alpha | ink,
-            0.,
-        );
+    fn obsidian_lyric_wave(&mut self, g: &lyric_core::music_layout::MusicGeometry, s: &Scene<'_>) {
         let wave_rgb = s.progress_color & 0xffffff;
-        let meter_color = if obsidian {
+        let meter_color = if Self::obsidian_music(s) {
             if wave_rgb != 0xffffff && wave_rgb != 0xddf6ff {
                 0xff000000 | crate::cover_color::mix(wave_rgb, 0xFFE0A8, 0.45)
             } else {
@@ -2596,17 +2567,28 @@ impl Renderer {
         }
     }
 
-    fn music_expanded(&mut self, s: &Scene<'_>) {
-        let w = s.layout.card.w;
-        let g = s.custom_geometry.unwrap_or_else(|| {
-            crate::layout::music_geometry(
-                w,
+    fn expanded_music_geometry(s: &Scene<'_>) -> lyric_core::music_layout::MusicGeometry {
+        s.custom_geometry.unwrap_or_else(|| {
+            lyric_core::music_layout::expanded_music_geometry(
+                s.layout.card.w,
                 s.music_layout,
                 s.music_mix,
                 s.layout_scale,
                 s.font_size,
+                s.music_console_lyrics,
             )
-        });
+        })
+    }
+
+    fn music_expanded(&mut self, s: &Scene<'_>) {
+        let w = s.layout.card.w;
+        let console = Self::music_console(s);
+        let g = Self::expanded_music_geometry(s);
+        if console {
+            let stage = Rect::new(17., 49., w - 34., g.progress_hit.y - 51.);
+            self.a1_stage(stage);
+            self.music_console_header(s, w);
+        }
         // The A1 reference uses a quieter secondary family than the classic card:
         // artist ≈ #A5, device ≈ #84, next line ≈ #5D on the obsidian field.
         let secondary = if Self::obsidian_music(s) { 0x9E000000 } else { 0xb8000000 }
@@ -2618,12 +2600,15 @@ impl Renderer {
         );
         let fluid_layout = Self::obsidian_layout(s);
         let obsidian = Self::obsidian_music(s);
+        let hero = obsidian && fluid_layout;
         let side_layout = false;
         let separated_layout = s.custom_geometry.is_none() && (s.music_mix - 1.0).abs() < 0.35;
         let focus_layout = s.custom_geometry.is_none() && (s.music_mix - 2.0).abs() < 0.35;
         let light_field_mode = matches!(s.material, Material::LightField);
         if g.cover.w > 0. && immersion < 0.999 {
-            let cr = if obsidian {
+            let cr = if hero {
+                16.
+            } else if obsidian {
                 14.
             } else {
                 crate::layout::cover_corner_radius(s.radius, g.cover.w, g.cover.h)
@@ -2655,7 +2640,10 @@ impl Renderer {
                 );
             }
             self.clip(g.cover, 0., (1. - immersion) as f32);
-            self.flipping_cover(g.cover, s);
+            let cover_radius = if hero { cr } else {
+                crate::layout::cover_corner_radius(s.radius, g.cover.w, g.cover.h)
+            };
+            self.flipping_cover(g.cover, cover_radius, s);
             // 切歌瞬间在封面玻璃表层斜掠一道极清透折射高光
             if cover_pulse > 0.01 {
                 let t = (s.cover_age_ms / 680.).clamp(0., 1.);
@@ -2678,10 +2666,14 @@ impl Renderer {
                 );
             }
             self.canvas.pop_layer();
-            if s.source_badge {
+            if hero {
+                let inset = Rect::new(g.cover.x + 0.5, g.cover.y + 0.5, g.cover.w - 1., g.cover.h - 1.);
+                self.outline(inset, cr - 0.5, 0x26FFFFFF, 1.);
+            }
+            if s.source_badge && !console {
                 // Only a verified source earns this badge; no fabricated quality tag.
                 let b = 18.;
-                let (bx, by) = (2., 2.);
+                let (bx, by) = (if hero { 4. } else { 2. }, 2.);
                 let badge = Rect::new(
                     g.cover.x + g.cover.w - b + bx,
                     g.cover.y + g.cover.h - b + by,
@@ -2755,14 +2747,16 @@ impl Renderer {
             0xff000000 | (s.text_color & 0xffffff),
             head_align,
         );
-        if !s.mini {
+        if !s.mini || console {
             let artist_col = if obsidian { 0x9E000000 | (s.text_color & 0xffffff) } else { secondary };
             let artist_sz = if fluid_layout || side_layout {
-                if obsidian { 13.0 } else { 12.0 }
+                12.0
             } else {
                 12.0
             };
-            if separated_layout && g.artist.w > 0. {
+            if console {
+                self.text_line_fade(s.artist, g.artist, 11.5, 400, artist_col, 0.);
+            } else if separated_layout && g.artist.w > 0. {
                 // 布局 2「宽幅歌词」：歌手与音频输出设备在同一行并排呈现，避免向下撞到细分隔线或被狭小宽度截断。
                 let dev_name = s.audio_device.filter(|name| !name.trim().is_empty()).map(clean_audio_device_name);
                 let artist_max = if dev_name.is_some() {
@@ -2810,7 +2804,7 @@ impl Renderer {
                 );
                 if !focus_layout {
                     if let Some(device) = s.audio_device.filter(|name| !name.trim().is_empty()) {
-                        let row_gap = if obsidian { 4. } else { 5. };
+                        let row_gap = if hero { 9. } else if obsidian { 4. } else { 5. };
                         let row_right = if fluid_layout && g.lyric.x > g.artist.x {
                             g.lyric.x - 16.
                         } else {
@@ -2820,16 +2814,17 @@ impl Renderer {
                             g.artist.x,
                             g.artist.y + g.artist.h + row_gap,
                             (row_right - g.artist.x).max(40.),
-                            18.,
+                            if hero { 14. } else { 18. },
                         );
-                        let dev_col = if obsidian { 0x76FFFFFF } else { 0xA8FFFFFF };
+                        let dev_col = if hero { 0x66FFFFFF } else if obsidian { 0x76FFFFFF } else { 0xA8FFFFFF };
+                        let glyph = if hero { 10. } else { 11.5 };
                         self.headphones(
-                            Rect::new(row.x, row.y + (row.h - 11.5) * 0.5, 11.5, 11.5),
+                            Rect::new(row.x, row.y + (row.h - glyph) * 0.5, glyph, glyph),
                             dev_col,
                         );
                         let cleaned = clean_audio_device_name(device);
                         let text_box = Rect::new(row.x + 16., row.y, (row.w - 16.).max(20.), row.h);
-                        self.text_line_fade(cleaned, text_box, 12.0, 400, dev_col, 0.);
+                        self.text_line_fade(cleaned, text_box, if hero { 10. } else { 12. }, 400, dev_col, 0.);
                     }
                 }
             }
@@ -2844,139 +2839,20 @@ impl Renderer {
             ]);
             self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &sep_line, None, &RoundedRect::from_rect(vr(div), 0.5));
         }
-        if fluid_layout {
-            self.obsidian_lyrics(&g, s);
-        } else if immersion > 0.5 {
-            let size = (s.font_size + 2.) + (s.font_size + 6.).clamp(20., 23.) * immersion
-                - (s.font_size + 2.) * immersion;
-            let chars = s.lyric.chars().collect::<Vec<_>>();
-            let mut split = chars.len();
-            if self.text.measure_weighted(s.lyric, size as f32, 500) > g.lyric.w {
-                let (mut low, mut high) = (1, chars.len());
-                while low < high {
-                    let n = (low + high + 1) / 2;
-                    let part = chars[..n].iter().collect::<String>();
-                    if self.text.measure_weighted(&part, size as f32, 500) <= g.lyric.w {
-                        low = n
-                    } else {
-                        high = n - 1
-                    }
-                }
-                split = low;
-                if let Some(i) = chars[..split].iter().rposition(|c| c.is_whitespace()) {
-                    if i > split / 2 {
-                        split = i;
-                    }
-                }
-            }
-            let first = chars[..split].iter().collect::<String>();
-            let second = chars[split..].iter().collect::<String>();
-            let rows = if second.trim().is_empty() { 1 } else { 2 };
-            let line = 30.;
-            let context = (1. - s.controls_opacity) as f32;
-            let next = if s.next_context != s.secondary {
-                s.next_context
-            } else {
-                ""
-            };
-            let text = lyric_core::music_layout::immersive_text_geometry(
-                g.height,
-                rows,
-                !s.previous_context.is_empty(),
-                !s.secondary.is_empty(),
-                !next.is_empty(),
-                s.controls_opacity,
-            );
-            let mut band = g.lyric;
-            band.y = text.current_y;
-            if context > 0.001 {
-                self.clip(Rect::new(0., 0., w, g.height), 0., context);
-                self.text_line(
-                    s.previous_context,
-                    Rect::new(24., text.previous_y, w - 48., 18.),
-                    12.,
-                    400,
-                    0x60000000 | (s.text_color & 0xffffff),
-                );
-                self.text_line(
-                    next,
-                    Rect::new(24., text.next_y, w - 48., 22.),
-                    14.,
-                    400,
-                    0x78000000 | (s.text_color & 0xffffff),
-                );
-                self.canvas.pop_layer();
-            }
-            let mut lyric = *s;
-            if rows == 1 {
-                lyric.highlight = s.highlight;
-                self.music_lyric(
-                    &first,
-                    Rect::new(band.x, band.y, band.w, line),
-                    size,
-                    0.,
-                    s.text_color,
-                    &lyric,
-                );
-            } else {
-                let weight = split as f64 / chars.len().max(1) as f64;
-                lyric.highlight = (s.highlight / weight.max(0.001)).clamp(0., 1.);
-                self.music_lyric(
-                    &first,
-                    Rect::new(band.x, band.y, band.w, line),
-                    size,
-                    0.,
-                    s.text_color,
-                    &lyric,
-                );
-                lyric.highlight = ((s.highlight - weight) / (1. - weight).max(0.001)).clamp(0., 1.);
-                self.music_lyric(
-                    second.trim(),
-                    Rect::new(band.x, band.y + line + 2., band.w, line),
-                    size,
-                    0.,
-                    s.text_color,
-                    &lyric,
-                );
-            }
-            self.text_at(
-                s.secondary,
-                Rect::new(g.secondary.x, text.secondary_y, g.secondary.w, 18.),
-                10.5,
-                400,
-                secondary,
-                0.,
-            );
-        } else if g.lyric.w > 0. {
-            let lyric_sz = if focus_layout {
-                19.0_f64.max(s.font_size + 5.0)
-            } else if separated_layout {
-                18.0_f64.max(s.font_size + 4.0)
-            } else {
-                s.font_size + 2.
-            };
-            if focus_layout && obsidian && !s.previous_context.is_empty() && !s.mini {
-                let prev_y = (g.lyric.y - 20.).max(67.);
-                self.text_line_fade(
-                    s.previous_context,
-                    Rect::new(24., prev_y, (w - 48.).max(40.), 18.),
-                    12.0,
-                    400,
-                    0x62000000 | (s.text_color & 0xffffff),
-                    0.5,
-                );
-            }
-            self.music_lyric(s.lyric, g.lyric, lyric_sz, g.align, s.text_color, s);
+        let (lyric_size, translation_size) = Self::expanded_lyric_sizes(s);
+        let mut lyric = g.lyric;
+        let mut translated = g.secondary;
+        if immersion > 0.5 {
+            lyric.h = lyric_core::music_layout::IMMERSIVE_LINE_HEIGHT;
+            lyric.y = (g.lyric.y + (g.secondary.y + g.secondary.h - g.lyric.y - lyric.h - 17.) / 2.).max(g.artist.y + g.artist.h + 3.);
+            translated.y = lyric.y + lyric.h + 2.;
+            translated.h = 15.;
         }
-        if !s.mini {
-            if !fluid_layout && immersion <= 0.5 && g.secondary.w > 0. {
-                let sec_col = if obsidian {
-                    0x88000000 | (s.text_color & 0xffffff)
-                } else {
-                    secondary
-                };
-                self.text_line_fade(s.secondary, g.secondary, 12.5, 400, sec_col, g.align);
-            }
+        let translation_ink = if obsidian { 0x99000000 | (s.text_color & 0xffffff) } else { secondary };
+        self.lyric_stack(lyric, translated, lyric_size, translation_size, g.align,
+            s.text_color, translation_ink, s.secondary, s.card_translation, s);
+        if fluid_layout { self.obsidian_lyric_wave(&g, s); }
+        if !s.mini || console {
             if obsidian && !fluid_layout && s.has_track {
                 let wave_rgb = s.progress_color & 0xffffff;
                 let meter_color = if wave_rgb != 0xffffff && wave_rgb != 0xddf6ff {
@@ -3074,16 +2950,17 @@ impl Renderer {
             0.,
             s.controls_opacity as f32,
         );
+        let progress_ink = s.progress_color & 0xffffff;
         let rail = if s.seek_offer {
-            0x2e000000 | (s.component_color & 0xffffff)
+            0x2e000000 | (progress_ink)
         } else {
-            0x48000000 | (s.component_color & 0xffffff)
+            0x48000000 | (progress_ink)
         };
         // The same shared painter keeps the island and the control centre previews identical.
         let look = dotisle_render::progress::Look {
-            fg: s.component_color,
+            fg: 0xff000000 | progress_ink,
             track: rail,
-            dot: 0x8a000000 | (s.component_color & 0xffffff),
+            dot: 0x8a000000 | (progress_ink),
         };
         let wave = if s.animate {
             s.play_shape.clamp(0., 1.)
@@ -3108,23 +2985,22 @@ impl Renderer {
                 self.fill(
                     g.track,
                     g.track.h * 0.5,
-                    if progress_active && !s.seek_offer { 0x30ffffff } else { 0x1fffffff },
+                    if progress_active && !s.seek_offer { 0x30ffffff } else if hero { 0x1AFFFFFF } else { 0x1FFFFFFF },
                 );
                 let progress_width = g.track.w * s.progress.clamp(0., 1.);
                 if !s.seek_offer && progress_width > 0. {
                     let fill = Rect::new(g.track.x, g.track.y, progress_width, g.track.h);
-                    let light = Gradient::new_linear((fill.x, fill.y), (fill.x + fill.w, fill.y))
-                        .with_stops([color(0xFFFFE0A8), color(0xFFFFFFFF)]);
-                    self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &light, None,
-                        &RoundedRect::from_rect(vr(fill), (fill.h * 0.5).min(fill.w * 0.5)));
+                    let round = (fill.h * 0.5).min(fill.w * 0.5);
+                    self.fill(fill, round, look.fg);
                 }
             } else {
                 paint_playback_progress(&mut self.canvas, g.track, s.progress, phase, thumb, wave, spin,
                     look, s.progress_bar, s.progress_thumb, s.progress_glow && !s.seek_offer,
                     light_field_bar, progress_active, s.pressed == 10);
             }
-            let time_ink = if obsidian { 0x8CFFFFFF } else { secondary };
-            self.text_line(&time(s.elapsed), g.elapsed, 12., 400, time_ink);
+            let time_ink = if hero { 0x66FFFFFF } else if obsidian { 0x8CFFFFFF } else { secondary };
+            let time_size = if hero { 10. } else { 12. };
+            self.text_line(&time(s.elapsed), g.elapsed, time_size, 400, time_ink);
             self.text_at(
                 &if s.duration > 0. {
                     format!("−{}", time((s.duration - s.elapsed).max(0.)))
@@ -3132,7 +3008,7 @@ impl Renderer {
                     "--:--".into()
                 },
                 g.total,
-                12.,
+                time_size,
                 400,
                 time_ink,
                 1.,
@@ -3216,7 +3092,8 @@ impl Renderer {
                 if hot {
                     self.fill(r, r.h * 0.5, 0x14FFFFFF);
                 }
-                let icon = Rect::new(r.x + (r.w - 20.) * 0.5, r.y + (r.h - 20.) * 0.5, 20., 20.);
+                let size = if hero { 15. } else { 20. };
+                let icon = Rect::new(r.x + (r.w - size) * 0.5, r.y + (r.h - size) * 0.5, size, size);
                 self.heart_filled(icon, 0xFFFF375F);
                 continue;
             }
@@ -3225,6 +3102,12 @@ impl Renderer {
                     continue;
                 }
                 let hot = s.hover == id || s.pressed == id;
+                if hero || console {
+                    let tag = Rect::new(r.x + (r.w - 20.) * 0.5, r.y + (r.h - 18.) * 0.5, 20., 18.);
+                    self.fill(tag, 5., if hot { 0x2EFFFFFF } else { 0x14FFFFFF });
+                    self.text_at("词", tag, 10., 400, if s.translation_enabled { 0xFFFFFFFF } else { 0xA6FFFFFF }, 0.5);
+                    continue;
+                }
                 if s.translation_enabled || hot {
                     self.fill(r, r.h * 0.5, if hot { 0x2EFFFFFF } else { 0x1FFFFFFF });
                 }
@@ -3239,7 +3122,7 @@ impl Renderer {
         }
         if obsidian {
             let rail = g.volume_rail;
-            self.fill(rail, rail.h * 0.5, 0x28FFFFFF);
+            self.fill(rail, rail.h * 0.5, if hero { 0x1AFFFFFF } else { 0x28FFFFFF });
             // No invented fallback: an unavailable endpoint paints an empty rail and
             // only the real endpoint level (or the explicit preview fixture) fills it.
             let level = if s.volume_muted {
@@ -3251,7 +3134,7 @@ impl Renderer {
                 self.fill(
                     Rect::new(rail.x, rail.y, rail.w * level, rail.h),
                     rail.h * 0.5,
-                    0xFFFFFFFF,
+                    if hero { 0xD9FFFFFF } else { 0xFFFFFFFF },
                 );
             }
         }
@@ -3272,125 +3155,6 @@ impl Renderer {
         }
         self.canvas.pop_layer();
     }
-    /// A1 magnetic dock: one dark 236×38 pill, an active music capsule and real
-    /// module glyphs. It is painted outside the card clip and shares production hit ids.
-    fn music_dock(&mut self, d: &lyric_core::dock_layout::DockGeometry, s: &Scene<'_>) {
-        self.canvas.draw_blurred_rounded_rect(
-            Affine::translate((0., 8.)),
-            vr(d.rect),
-            color(0x66000000),
-            d.rect.h * 0.5,
-            10.,
-        );
-        self.fill(d.rect, d.rect.h * 0.5, 0xE6181615);
-        let edge = Gradient::new_linear((d.rect.x, d.rect.y), (d.rect.x, d.rect.y + d.rect.h))
-            .with_stops([(0., color(0x28FFFFFF)), (0.55, color(0x0AFFFFFF)), (1., color(0x12FFFFFF))]);
-        self.canvas.stroke(&Stroke::new(1.), Affine::IDENTITY, &edge, None,
-            &RoundedRect::from_rect(vr(d.rect), d.rect.h * 0.5));
-        let rim = Rect::new(d.rect.x + 26., d.rect.y + 1., d.rect.w - 52., 1.);
-        let rim_light = Gradient::new_linear((rim.x, rim.y), (rim.x + rim.w, rim.y))
-            .with_stops([(0., color(0x00FFFFFF)), (0.5, color(0x38FFFFFF)), (1., color(0x00FFFFFF))]);
-        self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &rim_light, None, &vr(rim));
-
-        use lyric_core::dock_layout::DockAction;
-        let hover = |id: i32| s.hover == id || s.pressed == id;
-        let active = s.dock_selected;
-        let highlight = |this: &mut Self, rect: Rect| {
-            this.fill(rect, rect.h * 0.5, 0x2AFFFFFF);
-            this.outline(rect, rect.h * 0.5, 0x3DFFFFFF, 1.0);
-        };
-        let music_active = active == Some(DockAction::Music);
-        if music_active {
-            highlight(self, d.music);
-        } else if hover(crate::DOCK_MUSIC) {
-            self.fill(d.music, d.music.h * 0.5, 0x16FFFFFF);
-        }
-        let music_ink = if music_active { 0xffffffff } else { 0xB8ECEEF2 };
-        let music_label = "音乐";
-        let music_tw = self.text.measure_weighted(music_label, 11.5, 600);
-        let note_sz = 13.0;
-        let gap = 5.0;
-        let group_w = note_sz + gap + music_tw;
-        let group_x = d.music.x + (d.music.w - group_w) * 0.5;
-        self.a1_music_note(
-            Rect::new(group_x, d.music.y + (d.music.h - note_sz) * 0.5, note_sz, note_sz),
-            music_ink,
-        );
-        self.text_at(
-            music_label,
-            Rect::new(group_x + note_sz + gap, d.music.y, music_tw + 2., d.music.h),
-            11.5,
-            600,
-            music_ink,
-            0.,
-        );
-
-        let ink = 0xB8ECEEF2;
-        if active == Some(DockAction::Focus) {
-            highlight(self, d.focus);
-        } else if hover(crate::DOCK_FOCUS) {
-            self.fill(d.focus, d.focus.h * 0.5, 0x16FFFFFF);
-        }
-        self.dock_timer_icon(
-            Rect::new(
-                d.focus.x + (d.focus.w - 13.) * 0.5,
-                d.focus.y + (d.focus.h - 13.5) * 0.5,
-                13.,
-                13.5,
-            ),
-            ink,
-        );
-
-        if active == Some(DockAction::Todo) {
-            highlight(self, d.todo);
-        } else if hover(crate::DOCK_TODO) {
-            self.fill(d.todo, d.todo.h * 0.5, 0x16FFFFFF);
-        }
-        self.dock_check_tile(
-            Rect::new(
-                d.todo.x + (d.todo.w - 13.) * 0.5,
-                d.todo.y + (d.todo.h - 13.) * 0.5,
-                13.,
-                13.,
-            ),
-            ink,
-        );
-
-        if active == Some(DockAction::Resident) {
-            highlight(self, d.resident);
-        } else if hover(crate::DOCK_RESIDENT) {
-            self.fill(d.resident, d.resident.h * 0.5, 0x16FFFFFF);
-        }
-        let sq = 5.4;
-        let gap = 2.4;
-        let gx = d.resident.x + (d.resident.w - (sq * 2. + gap)) * 0.5;
-        let gy = d.resident.y + (d.resident.h - (sq * 2. + gap)) * 0.5;
-        for row in 0..2 {
-            for col in 0..2 {
-                self.fill(
-                    Rect::new(gx + col as f64 * (sq + gap), gy + row as f64 * (sq + gap), sq, sq),
-                    1.6,
-                    ink,
-                );
-            }
-        }
-        self.fill(d.divider, 0.5, 0x26FFFFFF);
-        if active == Some(DockAction::ControlCenter) {
-            highlight(self, d.control);
-        } else if hover(crate::DOCK_CONTROL) {
-            self.fill(d.control, d.control.h * 0.5, 0x16FFFFFF);
-        }
-        self.dock_toggle_icon(
-            Rect::new(
-                d.control.x + (d.control.w - 13.5) * 0.5,
-                d.control.y + (d.control.h - 12.5) * 0.5,
-                13.5,
-                12.5,
-            ),
-            ink,
-        );
-    }
-
     #[allow(dead_code)]
     fn a1_transport_triangle(&mut self, r: Rect, prev: bool, ink: u32) {
         let cx = r.x + r.w * 0.5;
@@ -3495,79 +3259,6 @@ impl Renderer {
         beam.line_to((ox + 4.4 * u, oy + 5.3 * u));
         beam.close_path();
         self.canvas.fill(Fill::NonZero, Affine::IDENTITY, color(ink), None, &beam);
-    }
-
-    fn dock_timer_icon(&mut self, r: Rect, ink: u32) {
-        // 精致秒表图标：顶冠小圆钮 + 清晰描边圆表盘 + 居中圆帽时针。
-        let cx = r.x + r.w * 0.5;
-        let dial_r = (r.w.min(r.h - 2.6) * 0.5).max(4.0);
-        let cy = r.y + r.h - dial_r - 0.6;
-        let cap_w = (dial_r * 0.86).max(4.0);
-        self.fill(Rect::new(cx - cap_w * 0.5, r.y + 0.2, cap_w, 1.5), 0.75, ink);
-        self.canvas.stroke(
-            &Stroke::new(1.45),
-            Affine::IDENTITY,
-            color(ink),
-            None,
-            &Circle::new((cx, cy), dial_r - 0.7),
-        );
-        let mut hands = BezPath::new();
-        hands.move_to((cx, cy - dial_r * 0.56));
-        hands.line_to((cx, cy));
-        hands.line_to((cx + dial_r * 0.44, cy + dial_r * 0.28));
-        self.canvas.stroke(
-            &Stroke::new(1.4).with_caps(Cap::Round).with_join(Join::Round),
-            Affine::IDENTITY,
-            color(ink),
-            None,
-            &hands,
-        );
-    }
-
-    fn dock_check_tile(&mut self, r: Rect, ink: u32) {
-        let side = r.w.min(r.h);
-        let tile = Rect::new(r.x + (r.w - side) * 0.5, r.y + (r.h - side) * 0.5, side, side);
-        self.canvas.fill(
-            Fill::NonZero,
-            Affine::IDENTITY,
-            color(ink),
-            None,
-            &RoundedRect::from_rect(vr(tile), 3.4),
-        );
-        let mut check = BezPath::new();
-        check.move_to((tile.x + tile.w * 0.26, tile.y + tile.h * 0.52));
-        check.line_to((tile.x + tile.w * 0.43, tile.y + tile.h * 0.69));
-        check.line_to((tile.x + tile.w * 0.75, tile.y + tile.h * 0.33));
-        self.canvas.stroke(
-            &Stroke::new(1.85).with_caps(Cap::Round).with_join(Join::Round),
-            Affine::IDENTITY,
-            color(0xFF141517),
-            None,
-            &check,
-        );
-    }
-
-    fn dock_toggle_icon(&mut self, r: Rect, ink: u32) {
-        // 极简双开关图标：上开（实心轨道 + 右侧镂空拨钮），下关（细描边空心轨道 + 左侧拨钮），严格居中对齐。
-        let h = 5.2;
-        let gap = 2.4;
-        let total_h = h * 2. + gap;
-        let oy = r.y + (r.h - total_h) * 0.5;
-        let top = Rect::new(r.x, oy, r.w, h);
-        let bottom = Rect::new(r.x, oy + h + gap, r.w, h);
-        self.fill(top, h * 0.5, ink);
-        let knob = h - 2.2;
-        self.fill(
-            Rect::new(top.x + top.w - knob - 1.1, top.y + 1.1, knob, knob),
-            knob * 0.5,
-            0xFF141517,
-        );
-        self.outline(bottom, h * 0.5, ink, 1.25);
-        self.fill(
-            Rect::new(bottom.x + 1.4, bottom.y + (h - knob) * 0.5, knob, knob),
-            knob * 0.5,
-            ink,
-        );
     }
 
     fn headphones(&mut self, r: Rect, ink: u32) {
@@ -3751,46 +3442,23 @@ impl Renderer {
             self.agent_card(s);
         } else if let Some(p) = s.panel {
             self.tool_expanded(s, p)
+        } else if s.music_queue_open {
+            self.music_queue_expanded(s)
         } else {
             self.music_expanded(s)
         }
     }
-    fn satellite(&mut self, s: &Scene<'_>) {
-        let mut compact = *s;
-        compact.expressive_dark = true;
-        let s = &compact;
+    fn satellite(&mut self, s: &Scene<'_>, surface: crate::surface::Surface, a1_shell: bool, accent: u32, shadow: Color, shadow_mul: f64) {
         let r = s.layout.satellite();
         let reveal = (1. - s.frame.card_reveal / 0.06).clamp(0., 1.);
-        if reveal <= 0. {
-            return;
-        }
-        self.clip(
-            Rect::new(r.x - 24., r.y - 24., r.w + 48., r.h + 48.),
-            0.,
-            reveal as f32,
-        );
+        if reveal <= 0. { return; }
+        self.clip(Rect::new(r.x - 24., r.y - 24., r.w + 48., r.h + 48.), 0., reveal as f32);
         let tones = self.m3(s);
-        let mut surface = Self::surface_spec(s);
-        surface.reveal = 0.;
-        surface.overlay = 0.;
-        self.canvas.draw_blurred_rounded_rect(
-            Affine::translate((0., 5.)),
-            vr(r),
-            color(0x38000000),
-            r.h / 2.,
-            22. / 3.,
-        );
-        self.material_surface(r, r.h / 2., surface);
-        if let Some((progress, elapsed)) = s.auxiliary_timer {
-            crate::liquid_timer::paint_rising(
-                &mut self.canvas,
-                vr(r),
-                r.h / 2.,
-                progress,
-                elapsed,
-                0xff000000 | tones.primary,
-                s.animate,
-            );
+        self.island_shadow(r, r.h / 2., a1_shell, shadow_mul, shadow);
+        if a1_shell {
+            self.a1_shell(r, r.h / 2., None, 1., accent);
+        } else {
+            self.material_surface(r, r.h / 2., surface);
         }
         let cx = r.x + r.w / 2.;
         let cy = r.y + r.h / 2.;
@@ -3960,7 +3628,9 @@ impl Renderer {
         // §5.1：40×40 r=12 accent 20% 底，无描边无光晕；20px 盾牌对勾 icon。
         self.fill(g.icon, dotisle_render::tokens::A2_ICON_RADIUS, tk.sem_icon_bg(tk.accent));
         let glyph = Rect::new(g.icon.x + (g.icon.w - 20.) / 2., g.icon.y + (g.icon.h - 20.) / 2., 20., 20.);
-        if copied {
+        if let Some(image) = &a.image {
+            self.image(image, g.icon, dotisle_render::tokens::A2_ICON_RADIUS, 1.);
+        } else if copied {
             self.icon(Icon::Check, glyph, tk.accent);
         } else {
             self.shield_check_glyph(glyph, tk.accent);
@@ -4080,7 +3750,7 @@ impl Renderer {
         } else {
             let sem_bg = match a.icon.as_str() {
                 "WaterReminder" => tk.sem_water,
-                "StandReminder" => tk.sem_health,
+                "StandReminder" => 0xffffd600,
                 _ if device && a.low => tk.sem_critical,
                 _ if device => tk.sem_health,
                 _ => tk.accent,
@@ -4125,7 +3795,8 @@ impl Renderer {
                 "StandReminder" => {
                     let x = art.x;
                     let y = art.y;
-                    self.fill(Rect::new(x + 8., y + 1., 4., 4.), 2., tk.sem_health);
+                    let accent = 0xfff6c851;
+                    self.fill(Rect::new(x + 8., y + 1., 4., 4.), 2., accent);
                     for (p0, p1) in [
                         ((10., 7.), (10., 13.)),
                         ((10., 7.), (4., 9.5)),
@@ -4133,7 +3804,7 @@ impl Renderer {
                         ((10., 13.), (5.5, 19.)),
                         ((10., 13.), (14.5, 19.)),
                     ] {
-                        self.line((x + p0.0, y + p0.1), (x + p1.0, y + p1.1), tk.sem_health, 1.6);
+                        self.line((x + p0.0, y + p0.1), (x + p1.0, y + p1.1), accent, 1.6);
                     }
                 }
                 kind => {
@@ -4163,7 +3834,7 @@ impl Renderer {
                 self.text_line(&title, Rect::new(text_x, title_y, title_w, 22.), 15.0, 600, ink);
                 let amount = format!("今日 {} / {} mL", water.drank_ml, water.goal_ml);
                 self.text_line(&amount, Rect::new(text_x, title_y + 22., title_w, 20.), 13.0, 400, muted);
-                self.fill(record, record.h / 2., tk.sem_water);
+                self.fill(record, record.h / 2., 0xff63d1ff);
                 self.text_at(&format!("+{} mL", water.serving_ml), record, 13.0, 600, 0xff0e0f11, 0.5);
                 return;
             }
@@ -4174,8 +3845,8 @@ impl Renderer {
             let title_y = r.y + (r.h - 42.) / 2.;
             self.text_line(&title, Rect::new(text_x, title_y, title_w, 22.), 15.0, 600, ink);
             self.text_line(&a.detail, Rect::new(text_x, title_y + 22., title_w, 20.), 13.0, 400, muted);
-            self.fill(button, button.h / 2., 0x1fffffff);
-            self.text_at("好", button, 13.0, 500, ink, 0.5);
+            self.fill(button, button.h / 2., 0xfff5c752);
+            self.text_at("知道了", button, 13.0, 500, 0xff000000, 0.5);
             return;
         }
         if a.detail.is_empty() {
@@ -4274,15 +3945,25 @@ impl Renderer {
             );
         }
         self.outline(icon, 11., 0x2AFFFFFF, 0.75);
+        if let Some(avatar) = self.notification_avatar.clone() {
+            let badge = Rect::new(icon.x + 27., icon.y + 27., 18., 18.);
+            self.fill(Rect::new(badge.x - 1., badge.y - 1., 20., 20.), 10., 0xff242424);
+            self.image(&avatar, badge, 9., 1.);
+        }
         // 计算正文实际换行，动态按文本组总高垂直居中（修复通知内容视觉偏上）
         let text_x = r.x + 74.;
-        let text_w = (r.w - 102.).max(60.);
-        let lines = if n.body.trim().is_empty() {
+        let text_w = (r.w - 102.).max(0.);
+        let mut lines = if n.body.trim().is_empty() {
             Vec::new()
         } else {
             self.wrap(&n.body, 12.5, text_w)
         };
-        let shown_lines = lines.len().min(2);
+        let max_lines = if r.h >= 88. { 2 } else if r.h >= 68. { 1 } else { 0 };
+        if max_lines > 0 && lines.len() > max_lines {
+            let last = &mut lines[max_lines - 1];
+            *last = self.elided_line(&format!("{}…", last.trim_end()), text_w, 12.5, 400);
+        }
+        let shown_lines = lines.len().min(max_lines);
         let text_h = match shown_lines {
             0 => 38.,
             1 => 59.,
@@ -4291,7 +3972,7 @@ impl Renderer {
         let top = r.y + ((r.h - text_h) * 0.5).max(8.);
         self.text_line(
             &n.app_name,
-            Rect::new(text_x, top, (r.w - 166.).max(40.), 16.),
+            Rect::new(text_x, top, (r.w - 166.).max(0.), 16.),
             11.5,
             500,
             0xb8000000 | (tones.on_surface_variant & 0xffffff),
@@ -4317,7 +3998,7 @@ impl Renderer {
             600,
             0xff000000 | tones.on_surface,
         );
-        for (i, line) in lines.iter().take(2).enumerate() {
+        for (i, line) in lines.iter().take(shown_lines).enumerate() {
             self.text_line(
                 line,
                 Rect::new(text_x, top + 40. + i as f64 * 16.5, text_w, 18.),
@@ -4337,6 +4018,9 @@ impl Renderer {
                 && (c == '\n' || self.text.measure(&next, size as f32, false) > width)
             {
                 lines.push(std::mem::take(&mut line));
+                if lines.len() == 3 {
+                    return lines;
+                }
             }
             if c != '\n' {
                 line.push(c);
@@ -4432,14 +4116,13 @@ impl Renderer {
             tint,
         );
     }
-    pub unsafe fn render(&mut self, s: &Scene<'_>, present: bool) -> Result<()> {
+    pub unsafe fn render(&mut self, s: &Scene<'_>, present: bool) -> Result<bool> {
         self.paint_scene(s);
-        if present {
+        let presented = self.gpu.draw_frame(&self.canvas, self.dpi as f64 / 96., present).map_err(err)?;
+        if presented {
             crate::frame_stat::tick();
         }
-        self.gpu
-            .draw(&self.canvas, self.dpi as f64 / 96., present)
-            .map_err(err)
+        Ok(presented)
     }
     pub fn capture_layout_frame(&mut self, scene: &Scene<'_>) -> Result<Vec<u8>> {
         self.paint_scene(scene);
@@ -4467,6 +4150,15 @@ impl Renderer {
             if spin && animate {0.28} else {0.}, look, bar, thumb, glow, false, false, false);
         self.gpu.capture_frame(&canvas, 1.5, (f64::from(width)*1.5).ceil() as u32, 42).map_err(err)
     }
+    fn island_shadow(&mut self, shape: Rect, radius: f64, a1_shell: bool, weight: f64, ink: Color) {
+        if a1_shell {
+            self.canvas.draw_blurred_rounded_rect(Affine::translate((0., 14.)), vr(shape),
+                color(((0x76 as f64 * weight).round() as u32) << 24), radius, 12.);
+        }
+        self.canvas.draw_blurred_rounded_rect(Affine::translate((0., 3.5)), vr(shape),
+            ink, radius, 13. / 3.);
+    }
+
     fn paint_scene(&mut self, s: &Scene<'_>) {
         if s.hidden_edge && !s.morph.active {
             self.canvas = VScene::new();
@@ -4525,12 +4217,12 @@ impl Renderer {
         } else {
             (base, base_radius)
         };
+        let popup_mix = if s.alert.is_some() { s.alert_mix } else { s.notification_mix };
+        let (base_weight, popup_weight) = popup_content_weights(popup_mix);
         let music_alpha = if s.transient_only {
             0.
-        } else if s.alert.is_some(){
-            1.-s.alert_mix
-        } else if s.notification.is_some() {
-            1. - s.notification_mix
+        } else if s.alert.is_some() || s.notification.is_some() {
+            base_weight
         } else if s.osd.is_some() {
             1. - s.osd_mix
         } else {
@@ -4589,25 +4281,7 @@ impl Renderer {
             0xfff2a85c
         };
         if shadow_mul > 0.01 && !use_a2_popup_shell {
-            // A1 keeps two shadow layers: a wide low ambient cast and the tight
-            // contact shadow. Both stay inside the 24 DIP host margin.
-            if a1_shell_active {
-                self.canvas.draw_blurred_rounded_rect(
-                    Affine::translate((0., 14.)),
-                    vr(shape),
-                    color(((0x76 as f64 * shadow_mul).round() as u32) << 24),
-                    radius,
-                    12.,
-                );
-            }
-            // 将外投影晕散半径收束至 24dp 宿主安全边距以内，彻底消除左右与底部矩形裁切黑线并降低离屏开销
-            self.canvas.draw_blurred_rounded_rect(
-                Affine::translate((0., 3.5)),
-                vr(shape),
-                shadow,
-                radius,
-                13. / 3.,
-            );
+            self.island_shadow(shape, radius, a1_shell_active, shadow_mul, shadow);
         }
         let allow_glow = if morph_live {
             s.morph.strip_mix < 0.45 && s.morph.mini_mix < 0.45
@@ -4636,6 +4310,15 @@ impl Renderer {
             crate::popup_acrylic::paint_shell(&mut self.canvas, shape, radius);
         } else if a1_shell_active {
             self.a1_shell(shape, radius, curve.as_ref(), 1., state_accent);
+            if s.panel.is_none() && (Self::obsidian_layout(s) || Self::music_console(s)) {
+                if let Some(path) = &curve {
+                    // Blend to the opaque music surface as the card opens.
+                    let alpha = ((p - 0.65) / 0.35).clamp(0., 1.) as f32;
+                    self.canvas.push_layer(Mix::Normal, alpha, Affine::IDENTITY, path);
+                    self.canvas.fill(Fill::NonZero, Affine::IDENTITY, color(0xFF000000), None, path);
+                    self.canvas.pop_layer();
+                }
+            }
         } else if morph_live && s.morph.strip_mix > 0.002 {
             // 灵动岛与蓝条之间的液态材质交叉融合：避免出现硬切闪烁，同时按当前 mini_mix 匹配外壳材质
             let island_alpha = (1. - s.morph.strip_mix).clamp(0., 1.) as f32;
@@ -4735,6 +4418,7 @@ impl Renderer {
                 },
             );
         }
+        let satellite_palette = self.paint_palette;
         self.paint_palette = saved_palette;
         self.canvas.pop_layer();
         let (expanded_weight, compact_weight) = if morph_live {
@@ -4754,19 +4438,7 @@ impl Renderer {
                         &layer,
                         Some(Affine::translate((
                             s.swipe_offset - s.swipe_offset.signum() * w,
-                            s.frame.content_offset_y,
-                        ))),
-                    );
-                }
-                if s.switching && s.switch_outgoing {
-                    let mut old = *s;
-                    old.panel = s.previous_panel;
-                    let layer = a.collect(|a| a.expanded_view(&old));
-                    a.canvas.append(
-                        &layer,
-                        Some(Affine::translate((
-                            s.switch_offset - s.switch_direction * w,
-                            s.frame.content_offset_y,
+                            0.,
                         ))),
                     );
                 }
@@ -4774,12 +4446,18 @@ impl Renderer {
                 a.canvas.append(
                     &layer,
                     Some(Affine::translate((
-                        s.switch_offset + s.swipe_offset,
-                        s.frame.content_offset_y,
+                        (if s.switch_outgoing { 0. } else { s.switch_offset }) + s.swipe_offset,
+                        0.,
                     ))),
                 );
             });
-            let scale = (base.w / s.layout.card.w).min(base.h / s.layout.card.h);
+            let switch = if s.switching && s.switch_outgoing {
+                (s.switch_offset.abs() / s.layout.card.w).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let settle = switch.max(if s.panel.is_none() { 1. - s.preset_enter } else { 0. });
+            let scale = (base.w / s.layout.card.w).min(base.h / s.layout.card.h) * (1. - 0.02 * settle);
             let tx = base.x + (base.w - s.layout.card.w * scale) / 2.;
             let ty = base.y + (base.h - s.layout.card.h * scale) / 2.;
             if let Some(path) = &curve {
@@ -4818,7 +4496,7 @@ impl Renderer {
                     }
                     track_scene.mini = is_mini;
                     let target_w = s.layout.capsule.w.max(shape.w);
-                    let target_h = if is_mini { 14. } else { s.layout.capsule.h.max(40.) };
+                    let target_h = crate::compact::collapsed_height(is_mini);
                     let ref_box = Rect::new(
                         shape.x + (shape.w - target_w) / 2.,
                         shape.y + (shape.h - target_h) / 2.,
@@ -4912,28 +4590,27 @@ impl Renderer {
         };
         if sat_vis > 0.01 && s.component_count > 1 && s.notification.is_none() && s.osd.is_none() && s.alert.is_none() {
             self.clip(s.layout.host, 0., s.background_opacity * sat_vis);
-            self.satellite(&compact);
+            self.paint_palette = satellite_palette;
+            self.satellite(s, surface, a1_shell_active, state_accent, shadow, shadow_mul);
+            self.paint_palette = saved_palette;
             self.canvas.pop_layer();
         }
-        if let Some(n) = s.notification {
-            self.clip(
-                shape,
-                radius,
-                if s.transient_only {
-                    1.
-                } else {
-                    s.notification_mix as f32
-                },
-            );
+        let popup_weight = if s.transient_only { 1. } else { popup_weight };
+        if let Some(n) = s.notification.filter(|_| popup_weight > 0.001) {
+            // Leave decorations and body inside the rounded shell as it expands.
+            let target_width = crate::banner::NOTICE_WIDTH.min(s.layout.host.w - 48.);
+            let width_room = ((shape.w - target_width * 0.90) / (target_width * 0.10)).clamp(0., 1.);
+            let room = (((shape.h - 48.) / 16.).clamp(0., 1.) * width_room) as f32;
+            self.clip(shape, radius, popup_weight * room);
             self.notification_content(n, shape, s.expressive_dark);
             self.canvas.pop_layer();
         }
-        if let Some(a)=s.alert{
+        if let Some(a) = s.alert.filter(|_| popup_weight > 0.001) {
             if a.code.is_some(){
-                self.clip(shape,radius,crate::verification_code::content_alpha(shape.h,s.alert_mix));
+                self.clip(shape,radius,crate::verification_code::content_alpha(shape.h, f64::from(popup_weight)));
                 self.verification_content(a,crate::verification_code::layout(shape,s.layout.host.w));
             }else{
-                self.clip(shape,radius,if s.transient_only{1.}else{s.alert_mix as f32});
+                self.clip(shape,radius,popup_weight);
                 self.capsule_alert_content(a,shape);
             }
             self.canvas.pop_layer();
@@ -4950,14 +4627,6 @@ impl Renderer {
             );
             self.osd_content(n, shape, s.expressive_dark);
             self.canvas.pop_layer();
-        }
-        if let Some(dock) = s.dock {
-            let dock_alpha = expanded_alpha * s.dock_opacity.clamp(0., 1.);
-            if dock_alpha > 0.001 {
-                self.clip(s.layout.host, 0., dock_alpha as f32);
-                self.music_dock(&dock, s);
-                self.canvas.pop_layer();
-            }
         }
         self.canvas.pop_layer();
         self.lyric_halo.end_frame();
@@ -5027,7 +4696,7 @@ impl Renderer {
         } else if let Some(a) = alert {
             self.clip(rect, radius, 1.);
             if a.code.is_some() {
-                self.verification_content(a, crate::verification_code::layout(rect, host.w));
+                self.verification_content(a, crate::verification_code::in_card(rect));
             } else {
                 self.capsule_alert_content(a, rect);
             }
@@ -5231,16 +4900,9 @@ pub struct Scene<'a> {
     pub translation_tooltip: bool,
     pub volume_level: Option<u8>,
     pub volume_muted: bool,
-    /// Independent A1 magnetic dock under the expanded card. `None` means invisible
-    /// and click-through; hit routing never guesses a dock where none is painted.
-    pub dock: Option<lyric_core::dock_layout::DockGeometry>,
-    /// Dock paint alpha. This follows the card reveal while the dock is still
-    /// input-gated, so the dock cannot pop into place at settled geometry.
-    pub dock_opacity: f64,
-    /// The module actually selected in the card, so dock paint and hit agree.
-    pub dock_selected: Option<lyric_core::dock_layout::DockAction>,
-    /// Real default playback endpoint name, when Core Audio can supply one.
     pub audio_device: Option<&'a str>,
+    pub music_source: &'a str,
+    pub music_console_lyrics: bool,
     /// True only when the playing track comes from a verified player whose badge is real.
     pub source_badge: bool,
     pub tool_theme: crate::theme_accent::Accent,
@@ -5260,8 +4922,13 @@ pub struct Scene<'a> {
     pub auxiliary_elapsed: f64,
     pub switching: bool,
     pub switch_offset: f64,
+    pub preset_enter: f64,
     pub swipe_offset: f64,
     pub todo_scroll: f64,
+    pub todo_work: &'a crate::island_work::TodoSurfaceState,
+    pub todos: &'a [crate::todos::Todo],
+    pub music_queue: &'a crate::island_work::MusicQueue,
+    pub music_queue_open: bool,
     pub material: Material,
     pub popup_material: Material,
     pub lyric_cover_color: bool,
@@ -5293,7 +4960,9 @@ pub struct Scene<'a> {
     pub lyric: &'a str,
     pub previous_lyric: &'a str,
     pub compact_secondary: &'a str,
-    pub previous_compact_secondary: &'a str,
+    pub compact_translation: crate::lyric_presentation::TranslationFrame<'a>,
+    pub card_translation: crate::lyric_presentation::TranslationFrame<'a>,
+    pub has_lyric: bool,
     pub lyric_age_ms: f64,
     pub secondary: &'a str,
     pub title: &'a str,
@@ -5634,6 +5303,16 @@ mod acrylic_cover_tests {
 mod a2_popup_material_tests {
     use super::*;
     use crate::surface::Surface;
+
+    #[test]
+    fn notification_handoff_keeps_outgoing_and_incoming_text_apart() {
+        assert_eq!(popup_content_weights(0.), (1., 0.));
+        assert_eq!(popup_content_weights(1.), (0., 1.));
+        for step in 0..=100 {
+            let (base, popup) = popup_content_weights(f64::from(step) / 100.);
+            assert!(base == 0. || popup == 0.);
+        }
+    }
 
     #[test]
     fn a1_acrylic_route_excludes_resting_taskbar_and_independent_popups() {

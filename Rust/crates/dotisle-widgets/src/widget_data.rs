@@ -46,9 +46,6 @@ fn local_date() -> Date {
         year: t.wYear as i32,
         month: t.wMonth as u32,
         day: t.wDay as u32,
-        hour: t.wHour as u32,
-        minute: t.wMinute as u32,
-        second: t.wSecond as u32,
     }
 }
 fn date_key(d: Date) -> String {
@@ -98,7 +95,7 @@ impl Hub {
             self.dirty = false;
         }
     }
-    pub fn poll(&mut self, placements: &[Placement]) {
+    pub fn poll(&mut self, placements: &[Placement], focus_stats: bool) {
         while let Ok((id, city, result)) = self.rx.try_recv() {
             if !placements
                 .iter()
@@ -123,23 +120,12 @@ impl Hub {
             return;
         }
         self.last = Instant::now();
-        let today = local_date();
-        let ordinal = widget_config::ordinal(today);
-        self.focus
-            .retain(|date, _| widget_config::date_ordinal(date).is_some_and(|d| ordinal - d < 90));
-        let week = (0..7)
-            .map(|offset| {
-                self.focus
-                    .iter()
-                    .filter(|(date, _)| {
-                        widget_config::date_ordinal(date) == Some(ordinal - 6 + offset)
-                    })
-                    .map(|(_, ms)| *ms)
-                    .sum::<u64>()
-            })
-            .collect::<Vec<_>>();
-        self.value["focusStats"] =
-            json!({"todayMs":self.focus.get(&date_key(today)).copied().unwrap_or(0),"week":week});
+        if focus_stats {
+            self.sample_focus();
+        }
+        if let Some(values) = self.value.as_object_mut() {
+            values.retain(|id, _| id == "focusStats" || placements.iter().any(|p| &p.id == id));
+        }
         for p in placements {
             match p.kind {
                 Kind::Weather if p.config.city.trim().is_empty() => {
@@ -203,7 +189,10 @@ impl Hub {
                     } else {
                         &p.config.city
                     };
-                    self.value[&p.id] = self.world_clock(city);
+                    let mut value = self.world_clock(city);
+                    let reference_cities = ["北京", if city == "UTC" { "纽约" } else { city }, "伦敦"];
+                    value["clocks"] = Value::Array(reference_cities.into_iter().map(|city| self.world_clock(city)).collect());
+                    self.value[&p.id] = value;
                 }
                 _ => {}
             }
@@ -214,6 +203,25 @@ impl Hub {
             self.flush();
             self.checkpoint = Instant::now();
         }
+    }
+    fn sample_focus(&mut self) {
+        let today = local_date();
+        let ordinal = widget_config::ordinal(today);
+        self.focus
+            .retain(|date, _| widget_config::date_ordinal(date).is_some_and(|d| ordinal - d < 90));
+        let week = (0..7)
+            .map(|offset| {
+                self.focus
+                    .iter()
+                    .filter(|(date, _)| {
+                        widget_config::date_ordinal(date) == Some(ordinal - 6 + offset)
+                    })
+                    .map(|(_, ms)| *ms)
+                    .sum::<u64>()
+            })
+            .collect::<Vec<_>>();
+        self.value["focusStats"] =
+            json!({"todayMs":self.focus.get(&date_key(today)).copied().unwrap_or(0),"week":week});
     }
     fn world_clock(&mut self, city: &str) -> Value {
         let Some(name) = widget_config::timezone(city) else {
@@ -290,7 +298,7 @@ mod tests {
         let mut hub=Hub::new(PathBuf::new());hub.last=Instant::now();
         hub.value[&id]=json!({"loading":true,"temperature":18});
         hub.tx.send((id.clone(),"上海".into(),Err("请求失败".into()))).unwrap();
-        hub.poll(&store.items);
+        hub.poll(&store.items, true);
         assert_eq!(hub.value[&id]["loading"],false);assert_eq!(hub.value[&id]["stale"],true);
         assert_eq!(hub.value[&id]["temperature"],18);assert_eq!(hub.value[&id]["error"],"请求失败");
     }
@@ -320,7 +328,7 @@ mod tests {
             .add(&json!({"kind":"worldClock","config":{"city":"纽约"}}))
             .unwrap();
         let mut hub = Hub::new(PathBuf::new());
-        hub.poll(&store.items);
+        hub.poll(&store.items, true);
         assert!(hub.value[&disk]["total"].as_u64().is_some_and(|n| n > 0));
         assert!(hub.value[&clock]["clock"]
             .as_str()

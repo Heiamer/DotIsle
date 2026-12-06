@@ -33,8 +33,8 @@ pub fn identify(id:&str,name:&str)->Option<App> {
 }
 
 #[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
-pub struct Hint { pub app_id:String,pub app_name:String,#[serde(default)]pub icon:Option<Vec<u8>> }
-impl From<App> for Hint { fn from(app:App)->Self {Self{app_id:app.id().into(),app_name:app.name().into(),icon:None}} }
+pub struct Hint { pub app_id:String,pub app_name:String,#[serde(default)]pub icon:Option<Vec<u8>>, #[serde(default,skip_serializing_if="Option::is_none")] pub source_id:Option<String> }
+impl From<App> for Hint { fn from(app:App)->Self {Self{app_id:app.id().into(),app_name:app.name().into(),icon:None,source_id:None}} }
 
 #[derive(Default)]
 pub struct Gate { emitted:HashMap<App,Instant>,flashes:HashMap<App,Instant> }

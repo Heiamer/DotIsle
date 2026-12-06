@@ -12,7 +12,6 @@ use windows::Win32::{
     UI::{Input::KeyboardAndMouse::{GetKeyState,VK_CAPITAL,VK_NUMLOCK},WindowsAndMessaging::{CallNextHookEx,KBDLLHOOKSTRUCT,PostMessageW,SetWindowsHookExW,UnhookWindowsHookEx,WH_KEYBOARD_LL,HHOOK}},
 };
 pub const WM_OSD:u32=windows::Win32::UI::WindowsAndMessaging::WM_APP+3;
-pub const OSD_TIMER:usize=2;
 static TARGET:AtomicIsize=AtomicIsize::new(0);
 static DOWN:AtomicU32=AtomicU32::new(0);
 

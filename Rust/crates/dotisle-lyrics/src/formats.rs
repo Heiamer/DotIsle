@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 static LRC:LazyLock<Regex>=LazyLock::new(||Regex::new(r"\[(\d{1,3}):(\d{2}(?:[.:]\d{1,3})?)\]").unwrap());
 static HEAD:LazyLock<Regex>=LazyLock::new(||Regex::new(r"^\[(\d+),(\d+)\]").unwrap());
 static ANGLE:LazyLock<Regex>=LazyLock::new(||Regex::new(r"<(\d{1,3}:\d{2}(?:\.\d{1,3})?)>").unwrap());
+static RELATIVE_WORD:LazyLock<Regex>=LazyLock::new(||Regex::new(r"<(\d+),(\d+)>").unwrap());
 const LIMIT:usize=8*1024*1024;
 pub fn time(s:&str)->Option<u64>{
  let s=s.trim();let factor=if s.ends_with("ms"){1.}else if s.ends_with('s'){1000.}else if s.ends_with('m'){60000.}else if s.ends_with('h'){3600000.}else{0.};
@@ -51,7 +52,29 @@ pub fn lrc(input:&str)->Lyrics{
   let stamps=LRC.captures_iter(row).collect::<Vec<_>>();let Some(last)=stamps.last()else{continue};let body=row[last.get(0).unwrap().end()..].trim();
   for stamp in &stamps{let Some(at)=time(&format!("{}:{}",&stamp[1],stamp[2].replacen('.',".",1).replacen(':',".",1)))else{continue};let at=adjusted(at,offset);let tags=ANGLE.captures_iter(body).collect::<Vec<_>>();let mut words=Vec::new();
    for(i,tag)in tags.iter().enumerate(){let text_end=tags.get(i+1).map(|t|t.get(0).unwrap().start()).unwrap_or(body.len());let text=collapse_word_whitespace(&body[tag.get(0).unwrap().end()..text_end]);let Some(start)=time(&tag[1])else{continue};let end=tags.get(i+1).and_then(|t|time(&t[1])).unwrap_or(start+500);if !text.is_empty(){words.push(Word{at:adjusted(start,offset),until:adjusted(end,offset),text});}}
-   let text=collapse_inline_whitespace(&ANGLE.replace_all(body,""));if let Some(old)=lines.iter_mut().find(|l:&&mut Cue|l.at==at){if !text.is_empty()&&old.text!=text{old.translation=Some(text)}}else{lines.push(Cue{at,text,words,..Default::default()});}
+   let relative = RELATIVE_WORD.captures_iter(body).collect::<Vec<_>>();
+   for (i, tag) in relative.iter().enumerate() {
+       let end = relative.get(i + 1).map_or(body.len(), |next| next.get(0).unwrap().start());
+       let text = collapse_word_whitespace(&body[tag.get(0).unwrap().end()..end]);
+       if let (Some(start), Some(duration)) = (number(&tag[1]), number(&tag[2])) {
+           if !text.is_empty() {
+               words.push(Word { at: at + start, until: at + start + duration, text });
+           }
+       }
+   }
+   let plain = ANGLE.replace_all(body, "");
+   let text = collapse_inline_whitespace(&RELATIVE_WORD.replace_all(&plain, ""));
+   if let Some(old) = lines.iter_mut().find(|line: &&mut Cue| line.at == at) {
+       if !text.is_empty() && old.text != text {
+           if old.translation.is_none() {
+               old.translation = Some(text);
+           } else if old.romanization.is_none() && old.translation.as_deref() != Some(&text) {
+               old.romanization = Some(text);
+           }
+       }
+   } else {
+       lines.push(Cue { at, text, words, ..Default::default() });
+   }
   }
  }
  let mut result=Lyrics{lines,timed:true,instrumental:false};result.finalize();result

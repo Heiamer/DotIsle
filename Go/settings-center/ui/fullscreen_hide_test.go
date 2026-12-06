@@ -45,7 +45,7 @@ func TestFullscreenAutoHideSwitch(t *testing.T) {
 	if err := tt.Click(key); err != nil {
 		t.Fatal(err)
 	}
-	if len(values) != 2 || !values[0] || values[1] {
-		t.Fatalf("switch should default off and toggle independently: %v", values)
+	if len(values) != 2 || values[0] || !values[1] {
+		t.Fatalf("switch should default on and toggle independently: %v", values)
 	}
 }

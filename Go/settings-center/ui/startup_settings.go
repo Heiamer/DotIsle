@@ -31,6 +31,7 @@ func (a *App) LoadStartupSettings() {
 	if enabled, ok := settings["StartupSignatureEnabled"].(bool); ok {
 		a.startupSignatureEnabled = enabled
 	}
+	a.startupWidgetsOff = settings["WidgetSystemEnabled"] == false
 }
 
 func (a *App) signatureEnabled() bool {

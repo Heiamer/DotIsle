@@ -192,9 +192,14 @@ func (a *App) expandedNotifications(c *ui.Context, r overviewRect) {
 			break
 		}
 		y := g.top + float32(i)*88
-		overviewText(c, event.Title, x, y, w-88, overviewTitle, s.OnSurface, 1)
+		textX := x
+		if event.Kind == "notice" {
+			a.notificationRowIcon(c, event, x, y+10, 32, s.OnSurfaceVariant)
+			textX += 44
+		}
+		overviewText(c, event.Title, textX, y, x+w-textX-88, overviewTitle, s.OnSurface, 1)
 		overviewText(c, event.Clock, x+w-72, y+2, 72, overviewCaption, s.OnSurfaceVariant, 1)
-		overviewText(c, event.AppName+" · "+event.Body, x, y+32, w, overviewCaption, s.OnSurfaceVariant, 2)
+		overviewText(c, event.AppName+" · "+event.Body, textX, y+32, x+w-textX, overviewCaption, s.OnSurfaceVariant, 2)
 		if i < min(len(events), rows)-1 {
 			ui.Box(c).Absolute().Left(x).Top(y + 80).Width(w).Height(1).Background(AlphaCol(s.OnSurface, .06)).IgnoreInput(true)
 		}

@@ -1,8 +1,8 @@
 //! Native activity state and shared geometry for the AI quota island.
 use crate::{ai_quota::{sources::Profile, Reading}, layout::Rect};
 use std::{
-    collections::BTreeMap,
-    sync::mpsc,
+    collections::{BTreeMap, HashSet},
+    sync::{Arc, mpsc, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
@@ -16,7 +16,7 @@ pub const SEND: i32 = 1704;
 pub const QUOTA_PREV: i32 = 1705;
 pub const QUOTA_NEXT: i32 = 1706;
 pub const OPTION: i32 = 1720;
-const QUOTA_PAGE_SIZE: usize = 5;
+const QUOTA_PAGE_SIZE: usize = 2;
 pub const OPTIONS: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -234,11 +234,17 @@ impl Tile {
     fn new(agent: Agent, quota: Option<&Reading>, at: i64) -> Self {
         let antigravity = (agent == Agent::Antigravity).then(|| quota.map(|q| q.antigravity_windows(at)).unwrap_or_default());
         let [hour, week] = antigravity.map_or_else(|| [quota.and_then(|q| q.five_hour), quota.and_then(|q| q.weekly)], |w| w.gemini);
+        let wallet = if antigravity.is_some_and(|windows| windows.count() == 0) {
+            quota.map(|reading| reading.source_island_summary(at))
+                .unwrap_or_else(|| vec!["等待读取额度".into()])
+        } else {
+            quota.map(Reading::harness_balances).unwrap_or_default()
+        };
         Self {
             kind: TileKind::Agent(agent),
             hour,
             week,
-            wallet: quota.map(Reading::harness_balances).unwrap_or_default(),
+            wallet,
             token_quota: quota.and_then(|q| q.zcode_tokens(at)),
             antigravity,
         }
@@ -305,20 +311,6 @@ impl View {
     }
     pub fn compact_width(&self) -> f64 {
         (136. * self.visible_tiles().len().max(1) as f64 + 16.).min(MAX_COMPACT_WIDTH)
-    }
-    pub fn height(&self) -> f64 {
-        let quota_height = 148. + self.visible_tiles().len().max(1).div_ceil(2).saturating_sub(1) as f64 * 88.
-            + if self.quota_pages() > 1 { 38. } else { 0. };
-        self.prompt.as_ref().map_or(quota_height, |p| {
-            let rows = p
-                .questions
-                .iter()
-                .map(|q| q.labels.len())
-                .max()
-                .unwrap_or(0);
-            let any_custom = p.questions.iter().any(|q| q.custom);
-            150. + rows as f64 * 30. + if any_custom { 42. } else { 0. }
-        })
     }
     pub fn question(&self) -> Option<&Question> {
         self.prompt.as_ref()?.questions.get(self.page)
@@ -420,10 +412,11 @@ pub fn close(r: Rect) -> Rect {
     Rect::new(r.w - 42., 12., 30., 28.)
 }
 pub fn option(r: Rect, i: usize) -> Rect {
-    Rect::new(16., 104. + i as f64 * 30., r.w - 32., 27.)
+    let width = (r.w - 40.) / 2.;
+    Rect::new(16. + (i % 2) as f64 * (width + 8.), 92. + (i / 2) as f64 * 24., width, 21.)
 }
 pub fn custom(r: Rect) -> Rect {
-    Rect::new(16., r.h - 84., r.w - 32., 32.)
+    Rect::new(16., r.h - 72., r.w - 32., 22.)
 }
 pub fn prev(r: Rect) -> Rect {
     Rect::new(16., r.h - 44., 42., 31.)
@@ -474,32 +467,38 @@ pub fn hit(v: &View, r: Rect, x: f64, y: f64) -> i32 {
 pub struct Monitor {
     pub view: View,
     process_rx: Option<mpsc::Receiver<Option<Activity>>>,
+    process_cancel: Option<Arc<AtomicBool>>,
     last: Option<Instant>,
     active: Activity,
     activity_known: bool,
     pub bridge: crate::agent_desktop::Bridge,
+}
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.process_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+    }
 }
 impl Monitor {
     pub fn activity(&self) -> Option<Activity> {
         self.activity_known.then_some(self.active)
     }
 
-    pub fn poll(&mut self, enabled: bool, settings: crate::ai_quota::Settings, readings: &[Reading], profiles: &[Profile]) -> (bool, bool, bool) {
-        if !enabled {
-            let changed = !self.view.tiles.is_empty() || self.view.prompt.is_some();
-            *self = Self::default();
-            return (changed, false, false);
-        }
+    pub fn poll(&mut self, settings: crate::ai_quota::Settings, readings: &[Reading], profiles: &[Profile]) -> (bool, bool, bool) {
         if let Some(rx) = self.process_rx.as_ref() {
             match rx.try_recv() {
                 Ok(activity) => {
-                    if let Some(active) = activity { self.active = active; }
+                    self.active = activity.unwrap_or([false; AGENT_COUNT]);
                     self.activity_known = activity.is_some();
                     self.process_rx = None;
+                    self.process_cancel = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    self.active.fill(false);
                     self.activity_known = false;
                     self.process_rx = None;
+                    self.process_cancel = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -507,18 +506,21 @@ impl Monitor {
         if self.process_rx.is_none()
             && self
                 .last
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
         {
             self.last = Some(Instant::now());
             let (tx, rx) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker_cancel = cancel.clone();
             if std::thread::Builder::new()
                 .name("agent-processes".into())
                 .spawn(move || {
-                    let _ = tx.send(processes());
+                    let _ = tx.send(processes(&worker_cancel));
                 })
                 .is_ok()
             {
                 self.process_rx = Some(rx);
+                self.process_cancel = Some(cancel);
             }
         }
         let (prompt, feedback) = self.bridge.poll(settings.codex_questions && self.active[Agent::Codex.index()]);
@@ -550,17 +552,29 @@ fn quota_tiles(active: Activity, profiles: &[Profile], readings: &[Reading], at:
     sources.chain(local).collect()
 }
 
-fn processes() -> Option<Activity> {
+fn processes(cancel: &AtomicBool) -> Option<Activity> {
     use windows::Win32::{
-        Foundation::CloseHandle,
+        Foundation::{CloseHandle, HWND, LPARAM},
         System::{
             Diagnostics::ToolHelp::*,
             RemoteDesktop::ProcessIdToSessionId,
             Threading::{GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
         },
+        UI::WindowsAndMessaging::{EnumWindows, GetAncestor, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, GA_ROOTOWNER},
     };
+    unsafe extern "system" fn collect_windows(hwnd: HWND, param: LPARAM) -> windows::core::BOOL {
+        if unsafe { IsWindowVisible(hwnd).as_bool() && GetAncestor(hwnd, GA_ROOTOWNER) == hwnd && GetWindowTextLengthW(hwnd) > 0 } {
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)); }
+            if pid != 0 { unsafe { (&mut *(param.0 as *mut HashSet<u32>)).insert(pid); } }
+        }
+        true.into()
+    }
+    if cancel.load(Ordering::Acquire) { return None; }
     let mut result = [false; AGENT_COUNT];
     unsafe {
+        let mut windows = HashSet::<u32>::new();
+        EnumWindows(Some(collect_windows), LPARAM(&mut windows as *mut _ as isize)).ok()?;
         let mut own = 0;
         ProcessIdToSessionId(GetCurrentProcessId(), &mut own).ok()?;
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
@@ -573,7 +587,12 @@ fn processes() -> Option<Activity> {
             return None;
         }
         {
-            loop {
+            while !cancel.load(Ordering::Acquire) {
+                // Process names alone match CLI, updater and tray hosts that survive a closed desktop window.
+                if !windows.contains(&p.th32ProcessID) {
+                    if Process32NextW(snapshot, &mut p).is_err() { break; }
+                    continue;
+                }
                 let n = p
                     .szExeFile
                     .iter()
@@ -592,9 +611,7 @@ fn processes() -> Option<Activity> {
                 });
                 if let Some(agent) = agent {
                     let mut process_session = 0;
-                    if ProcessIdToSessionId(p.th32ProcessID, &mut process_session).is_ok()
-                        && process_session == own
-                    {
+                    if ProcessIdToSessionId(p.th32ProcessID, &mut process_session).is_ok() && process_session == own {
                         result[agent.index()] = true;
                     }
                 }
@@ -614,7 +631,7 @@ mod tests {
     #[test]
     fn agent_grid_fits_visible_tiles_without_clipping_and_does_not_match_web_hosts() {
         let v = View { tiles: Agent::ALL.into_iter().take(6).map(|a| Tile::new(a, None, 100)).collect(), ..Default::default() };
-        let r = Rect::new(0.,0.,400.,v.height());
+        let r = Rect::new(0., 0., crate::layout::A1_PANEL_WIDTH, crate::layout::A1_PANEL_HEIGHT);
         for i in 0..v.visible_tiles().len() {
             let a = tile_rect(r,i,v.visible_tiles().len());
             assert!(a.x >= 16. && a.x+a.w <= r.w-16. && a.y+a.h <= r.h-20.);
@@ -630,7 +647,24 @@ mod tests {
         assert_eq!(Agent::process("Antigravity.exe"), Some(Agent::Antigravity));
         assert_eq!(Agent::process("Antigravity-IDE.exe"), Some(Agent::Antigravity));
         assert_eq!(Agent::process("agy.exe"), None);
-        assert_eq!(v.quota_pages(), 2);
+        assert_eq!(v.quota_pages(), 3);
+    }
+    #[test]
+    fn all_prompt_choices_fit_above_custom_input_in_the_standard_shell() {
+        let card = Rect::new(0., 0., crate::layout::A1_PANEL_WIDTH, crate::layout::A1_PANEL_HEIGHT);
+        let mut view = View::default();
+        view.set_prompt(Some(Prompt { token: 0, questions: vec![Question {
+            id: "question".into(), text: "Choose an option".into(),
+            labels: (1..=OPTIONS).map(|i| format!("Option {i}")).collect(), custom: true, multi: true,
+        }] }));
+        let input = custom(card);
+        for i in 0..OPTIONS {
+            let bounds = option(card, i);
+            assert!(bounds.y + bounds.h < input.y);
+            assert_eq!(hit(&view, card, bounds.x + 4., bounds.y + 4.), OPTION + i as i32);
+        }
+        assert!(input.y + input.h < send(card).y);
+        assert_eq!(hit(&view, card, input.x + 4., input.y + 4.), CUSTOM);
     }
     fn relay(id: usize, agent: Option<Agent>) -> Profile {
         Profile { id: format!("{id:032x}"), provider: "sub2api".into(),
@@ -714,14 +748,14 @@ mod tests {
         active[Agent::ZCode.index()] = true;
         let mut view = View::default();
         view.replace_tiles(quota_tiles(active, &profiles, &[], 100, Default::default()));
-        assert_eq!(view.quota_pages(), 3);
-        assert_eq!(view.visible_tiles().len(), 5);
-        let card = Rect::new(0., 0., 400., view.height());
+        assert_eq!(view.quota_pages(), 6);
+        assert_eq!(view.visible_tiles().len(), 2);
+        let card = Rect::new(0., 0., crate::layout::A1_PANEL_WIDTH, crate::layout::A1_PANEL_HEIGHT);
         let control = next(card);
-        let last = tile_rect(card, 4, 5);
+        let last = tile_rect(card, 1, 2);
         assert!(last.y + last.h < control.y);
         assert_eq!(hit(&view, card, control.x + 2., control.y + 2.), QUOTA_NEXT);
-        view.move_quota_page(2);
+        for _ in 1..view.quota_pages() { view.move_quota_page(1); }
         assert_eq!(view.visible_tiles().len(), 2);
         assert_eq!(view.visible_tiles().last().unwrap().relay_trigger(), Some(Agent::ZCode));
         view.replace_tiles(Vec::new());

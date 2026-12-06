@@ -69,8 +69,8 @@ func TestWidgetLibraryCategoryFilterCoversEveryKind(t *testing.T) {
 
 func TestWidgetLibraryDefaultsAndOpacityClamp(t *testing.T) {
 	app := newTestApp(t)
-	if got := app.widgetLibraryMaterial(); got != "acrylic" {
-		t.Errorf("default material = %q, want acrylic", got)
+	if got := app.widgetLibraryMaterial(); got != "solidLight" {
+		t.Errorf("default material = %q, want solidLight", got)
 	}
 	if got := app.widgetLibrarySize(); got != "medium" {
 		t.Errorf("default library size = %q, want medium", got)
@@ -94,11 +94,29 @@ func TestWidgetLibraryDefaultsAndOpacityClamp(t *testing.T) {
 			t.Errorf("%s default size = %q, want medium", kind, got)
 		}
 	}
-	if len(widgetMaterials) != 4 {
-		t.Fatalf("widgetMaterials = %d, want 4", len(widgetMaterials))
+	if len(widgetMaterials) != 2 {
+		t.Fatalf("widgetMaterials = %d, want 2 (solidDark/solidLight)", len(widgetMaterials))
 	}
-	if widgetMaterialLabel("acrylic") != "亚克力" || widgetMaterialLabel("") != "亚克力" || widgetMaterialLabel("unknown") != "亚克力" {
-		t.Error("acrylic/empty/unknown material labels should fall back to 亚克力")
+	if widgetMaterials[0].key != "solidDark" || widgetMaterials[1].key != "solidLight" {
+		t.Errorf("widgetMaterials = %v/%v, want solidDark/solidLight", widgetMaterials[0].key, widgetMaterials[1].key)
+	}
+	if widgetMaterialLabel("") != "纯黑曜石" || widgetMaterialLabel("lumen") != "纯黑曜石" || widgetMaterialLabel("unknown") != "纯黑曜石" {
+		t.Error("empty/lumen/unknown material labels should fall back to 纯黑曜石")
+	}
+	// 旧持久化值兼容：lumen / acrylic 及未知键按系统深浅色回落到两档，不报错。
+	for _, tc := range []struct {
+		raw  string
+		dark bool
+		want string
+	}{
+		{"lumen", true, "solidDark"}, {"lumen", false, "solidLight"},
+		{"acrylic", true, "solidDark"}, {"acrylic", false, "solidLight"},
+		{"", true, "solidDark"}, {"", false, "solidLight"},
+		{"solidDark", false, "solidDark"}, {"solidLight", true, "solidLight"},
+	} {
+		if got := normalizeWidgetMaterial(tc.raw, tc.dark); got != tc.want {
+			t.Errorf("normalizeWidgetMaterial(%q, dark=%v) = %q, want %q", tc.raw, tc.dark, got, tc.want)
+		}
 	}
 }
 
@@ -119,7 +137,7 @@ func TestWidgetLibraryAddCommandCarriesSelections(t *testing.T) {
 		}
 	}
 	if app.widgetLibraryCategory() != "音乐与桌搭" || app.widgetLibrarySize() != "large" ||
-		app.widgetLibraryMaterial() != widgetMaterials[2].key {
+		app.widgetLibraryMaterial() != "solidDark" {
 		t.Fatalf("selections = category %q size %q material %q", app.widgetLibraryCategory(),
 			app.widgetLibrarySize(), app.widgetLibraryMaterial())
 	}
@@ -135,8 +153,8 @@ func TestWidgetLibraryAddCommandCarriesSelections(t *testing.T) {
 	if got["size"] != "large" {
 		t.Errorf("size = %v, want large", got["size"])
 	}
-	if got["material"] != widgetMaterials[2].key {
-		t.Errorf("material = %v, want selected %q", got["material"], widgetMaterials[2].key)
+	if got["material"] != "solidDark" {
+		t.Errorf("material = %v, want selected solidDark", got["material"])
 	}
 	if opacity, ok := got["opacity"].(float64); !ok || math.Abs(opacity-0.42) > 1e-9 {
 		t.Errorf("opacity = %v, want 0.42", got["opacity"])
@@ -283,7 +301,7 @@ func TestWidgetLibraryAddUsesExplicitSelectedKind(t *testing.T) {
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
 	app.setWidgetLibrarySelection("weather") // not the first catalog kind
 	app.setWidgetLibraryValue("_defaultSize", "small")
-	app.setWidgetLibraryValue("_material", "lumen")
+	app.setWidgetLibraryValue("_material", "lumen") // 旧持久化值：添加时按系统深浅色回落
 	app.setWidgetLibraryValue("_opacity", "0.42")
 	var got map[string]any
 	app.onCommand = func(name string, value any) {
@@ -302,8 +320,8 @@ func TestWidgetLibraryAddUsesExplicitSelectedKind(t *testing.T) {
 	if got["kind"] != "weather" {
 		t.Errorf("kind = %v, want selected weather", got["kind"])
 	}
-	if got["size"] != "small" || got["material"] != "lumen" || got["style"] != "original" {
-		t.Errorf("payload = %v, want small/lumen/original", got)
+	if got["size"] != "small" || got["material"] != "solidLight" || got["style"] != "original" {
+		t.Errorf("payload = %v, want small/solidLight(legacy lumen fallback)/original", got)
 	}
 	if opacity, ok := got["opacity"].(float64); !ok || math.Abs(opacity-0.42) > 1e-9 {
 		t.Errorf("opacity = %v, want 0.42", got["opacity"])

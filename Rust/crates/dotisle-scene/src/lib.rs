@@ -1,7 +1,8 @@
 //! Retained drawing commands replayed into Vello Hybrid at the physical viewport size.
 //! Keeping commands independent of a GPU lets UI layout and text shaping stay unchanged.
 pub use glifo::Glyph;
-use kurbo::{Affine, BezPath, Rect, Shape, Stroke};
+use glifo::FontEmbolden;
+use kurbo::{Affine, BezPath, Diagonal2, Rect, Shape, Stroke};
 use peniko::{BlendMode, Brush, BrushRef, Fill, FontData, ImageBrush, ImageBrushRef};
 use std::{collections::HashMap, sync::Arc};
 use vello_common::paint::{ImageSource, PaintType};
@@ -37,6 +38,8 @@ enum Command {
         transform: Affine,
         brush: Brush,
         fill: Fill,
+        /// Synthetic stem darkening, in font units (`upem` space). Zero disables it.
+        embolden: f32,
         glyphs: Vec<Glyph>,
     },
 }
@@ -224,6 +227,7 @@ impl Scene {
             coords: vec![],
             transform: Affine::IDENTITY,
             brush: Brush::Solid(peniko::Color::BLACK),
+            embolden: 0.,
         }
     }
 }
@@ -234,10 +238,19 @@ pub struct GlyphBuilder<'a> {
     coords: Vec<i16>,
     transform: Affine,
     brush: Brush,
+    embolden: f32,
 }
 impl GlyphBuilder<'_> {
     pub fn font_size(mut self, size: f32) -> Self {
         self.size = size;
+        self
+    }
+    /// Synthetic stem darkening in font units. The value is applied to the
+    /// `upem`-sized outline glifo caches, so callers pass
+    /// `stem_px * upem / font_size` to get a device-space stem delta of
+    /// `stem_px` on each side of a stroke.
+    pub fn embolden(mut self, font_units: f32) -> Self {
+        self.embolden = font_units;
         self
     }
     pub fn normalized_coords(mut self, coords: &[i16]) -> Self {
@@ -260,6 +273,7 @@ impl GlyphBuilder<'_> {
             transform: self.transform,
             brush: self.brush,
             fill,
+            embolden: self.embolden,
             glyphs: glyphs.into_iter().collect(),
         });
     }
@@ -489,6 +503,7 @@ fn replay(
                 transform,
                 brush,
                 fill,
+                embolden,
                 glyphs,
             } => {
                 scene.set_transform(root * *transform);
@@ -496,12 +511,22 @@ fn replay(
                 scene.set_paint(cache.resolve(brush));
                 scene.set_fill_rule(*fill);
                 // Keep unhinted outlines, including variable fonts, on the proven rendering path.
-                scene
+                let run = scene
                     .glyph_run(resources, font)
                     .font_size(*size)
                     .normalized_coords(coords)
-                    .hint(false)
-                    .fill_glyphs(glyphs.iter().copied());
+                    .hint(false);
+                // Zero keeps the builder's default (no expansion) so the baseline
+                // command stream and its outline cache are untouched.
+                let run = if *embolden > 0. {
+                    run.font_embolden(FontEmbolden::new(Diagonal2::new(
+                        *embolden as f64,
+                        *embolden as f64,
+                    )))
+                } else {
+                    run
+                };
+                run.fill_glyphs(glyphs.iter().copied());
             }
         }
     }

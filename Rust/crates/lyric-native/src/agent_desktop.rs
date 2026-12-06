@@ -12,7 +12,8 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc,
+        atomic::AtomicBool,
+        Arc, mpsc,
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -45,6 +46,14 @@ pub struct Bridge {
     rx: Option<mpsc::Receiver<Event>>,
     prompt: Option<Prompt>,
     attempt: Option<Instant>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+    }
 }
 impl Bridge {
     pub fn poll(&mut self, active: bool) -> (Option<Prompt>, Option<&'static str>) {
@@ -63,6 +72,7 @@ impl Bridge {
                         self.rx = None;
                         self.tx = None;
                         self.prompt = None;
+                        self.cancel = None;
                         break;
                     }
                 }
@@ -72,15 +82,18 @@ impl Bridge {
             self.attempt = Some(Instant::now());
             let (tx, requests) = mpsc::sync_channel(1);
             let (events, rx) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker_cancel = cancel.clone();
             if std::thread::Builder::new()
                 .name("codex-question".into())
                 .spawn(move || {
-                    let _ = run(requests, events);
+                    let _ = run(requests, events, &worker_cancel);
                 })
                 .is_ok()
             {
                 self.tx = Some(tx);
                 self.rx = Some(rx);
+                self.cancel = Some(cancel);
             }
         }
         (self.prompt.clone(), feedback)
@@ -614,15 +627,18 @@ fn follow(
 ) -> std::io::Result<()> {
     w.emit(json!({"type":"broadcast","method":"thread-stream-following-changed","version":1,"sourceClientId":client,"targetClientIds":[owner],"params":{"conversationId":id,"hostId":"local","following":following}}))
 }
-fn run(rx: mpsc::Receiver<Submission>, tx: mpsc::Sender<Event>) -> std::io::Result<()> {
-    run_with(Wire::open()?, rx, tx, recent_threads)
+fn run(rx: mpsc::Receiver<Submission>, tx: mpsc::Sender<Event>, cancel: &AtomicBool) -> std::io::Result<()> {
+    if cancel.load(Ordering::Acquire) { return Ok(()); }
+    run_with(Wire::open()?, rx, tx, recent_threads, cancel)
 }
 fn run_with(
     mut w: impl Transport,
     rx: mpsc::Receiver<Submission>,
     tx: mpsc::Sender<Event>,
     threads: impl Fn() -> Vec<String>,
+    cancel: &AtomicBool,
 ) -> std::io::Result<()> {
+    if cancel.load(Ordering::Acquire) { return Ok(()); }
     let mut seq = 0;
     let init = ask(
         &mut w,
@@ -643,6 +659,7 @@ fn run_with(
     let mut ack: Option<(String, String, Instant)> = None;
     let mut sent: Vec<Candidate> = vec![];
     loop {
+        if cancel.load(Ordering::Acquire) { return Ok(()); }
         match rx.try_recv() {
             Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
             Err(mpsc::TryRecvError::Empty) => {}
@@ -872,7 +889,7 @@ mod tests {
                 replace_on_refresh,
                 snapshots: 0,
             };
-            let worker = std::thread::spawn(move || run_with(f, rx, tx, || vec!["thread".into()]));
+            let worker = std::thread::spawn(move || run_with(f, rx, tx, || vec!["thread".into()], &AtomicBool::new(false)));
             let Event::Prompt(Some(p)) = r.recv_timeout(Duration::from_secs(3)).unwrap() else {
                 panic!("no prompt")
             };

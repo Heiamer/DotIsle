@@ -215,6 +215,10 @@ pub fn apply_input_region(
 }
 
 /// 在全屏编辑模式（置顶）与日常桌面壁纸层（置底）之间切换窗口 Z 序。
+pub fn raise_dashboard_canvas(window: &winit::window::Window) {
+    unsafe { SetWindowPos(native_handle(window), -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); }
+}
+
 pub fn set_dashboard_layer(window: &winit::window::Window, topmost: bool) {
     if topmost {
         apply_input_region(window, &[], true);

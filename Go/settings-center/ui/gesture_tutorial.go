@@ -133,7 +133,7 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 	if t == nil {
 		return
 	}
-	p, s := &a.Palette, &a.Palette.Scheme
+	colors := theme60(&a.Palette)
 	pw, ph := min(float32(560), w-32), float32(292)
 	copy := practicePrompts[t.step]
 	switch t.step {
@@ -154,7 +154,7 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 		}
 		back.Children(func() {
 			panel := ui.Box(c).Absolute().Left((w - pw) / 2).Top(max(float32(12), h-ph-40)).Width(pw).Height(ph)
-			overlayStyle(&panel, p)
+			modalSurface60(&panel, &colors)
 			panel.Children(func() {
 				heading := "灵动岛实操教程"
 				if t.mandatory && t.step == "" {
@@ -163,27 +163,28 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 				if t.step != "" && t.step != "done" {
 					heading = fmt.Sprintf("灵动岛实操教程 · %d / %d", t.index+1, t.total)
 				}
-				Label(c, heading, 24, 24, 13, s.Primary, true, pw-48)
-				Label(c, copy.title, 24, 62, 23, s.OnSurface, true, pw-48)
+				label60(c, heading, 24, 24, 13, colors.blue, 600, pw-48)
+				heading60(c, copy.title, 24, 62, 20, colors.text, pw-48)
 				ui.Box(c).Absolute().Left(24).Top(108).Width(pw - 48).Children(func() {
-					ui.Text(c, copy.detail).Font(textFamily(copy.detail)).FontSize(14).FixedLineHeight(LineHeight(14)).TextColor(Col(s.OnSurfaceVariant))
+					ui.Text(c, copy.detail).Font(textFamily60(copy.detail)).FontSize(13).FixedLineHeight(19).TextColor(Col(colors.secondary))
 				})
 				if t.total > 0 {
 					barWidth := (pw - 48 - float32(t.total-1)*6) / float32(t.total)
 					for i := 0; i < t.total; i++ {
-						ink := s.High
+						ink := colors.control
 						if i <= t.index {
-							ink = s.Primary
+							ink = colors.blue
 						}
 						ui.Box(c).Absolute().Left(24 + float32(i)*(barWidth+6)).Top(167).Width(barWidth).Height(4).Radius(2).Background(Col(ink))
 					}
 				}
 				if t.error != "" {
-					Label(c, t.error, 24, 187, 12, s.Error, false, pw-48)
+					label60(c, t.error, 24, 187, 12, colors.red, 400, pw-48)
 				} else if t.step != "" && t.step != "done" {
-					Label(c, "等待你在灵动岛上完成操作…", 24, 187, 12, s.OnSurfaceVariant, false, pw-48)
+					label60(c, "等待你在灵动岛上完成操作…", 24, 187, 12, colors.secondary, 400, pw-48)
 				}
-				Button(c, p, "跳过教程", 24, ph-62, 112, 40, "跳过教程", "", true, !t.pending, func() { a.gesturePracticeAction("skip") })
+				rule60(c, &colors, 24, ph-76, pw-48)
+				Button60(c, &colors, "跳过教程", 24, ph-62, 112, 36, "跳过教程", "", 3, !t.pending, func() { a.gesturePracticeAction("skip") })
 				if t.step == "" || t.step == "done" {
 					label, action := "开始练习", "start"
 					if t.step == "done" {
@@ -192,7 +193,7 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 					if t.pending {
 						label = "请稍候…"
 					}
-					Button(c, p, label, pw-164, ph-62, 140, 40, label, "", false, !t.pending && a.Connected, func() { a.gesturePracticeAction(action) })
+					Button60(c, &colors, label, pw-164, ph-62, 140, 36, label, "", 0, !t.pending && a.Connected, func() { a.gesturePracticeAction(action) })
 				}
 			})
 		})

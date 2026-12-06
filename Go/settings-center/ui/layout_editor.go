@@ -285,7 +285,7 @@ func (l *musicLayout) untouchedFrame() bool {
 // the inspector scrolls. No settings are appended below the preview.
 func (a *App) musicLayoutEditor(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	if a.musicEditor == nil {
-		draft, elements, height, err := decodeLayout(a.settings()["MusicCustomLayout"], a.leafString("MusicExpandedLayout", "SideBySide"), a.leafFloat("FontSize", 14))
+		draft, elements, height, err := decodeLayout(a.settings()["MusicCustomLayout"], a.leafString("MusicExpandedLayout", "Console"), a.leafFloat("FontSize", 14))
 		if err != nil {
 			Label(c, "布局编辑器加载失败："+err.Error(), x, y, 13, p.Scheme.Error, false, w)
 			return y + 60
@@ -303,7 +303,7 @@ func (a *App) musicLayoutEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 		a.musicEditor = &musicEditor{Draft: draft, Baseline: layoutJSON(draft), Geometry: elements, Height: height, Selected: selected, DragID: -1}
 	}
 	e, s := a.musicEditor, &p.Scheme
-	e.BaseLayout, e.FontSize = a.leafString("MusicExpandedLayout", "SideBySide"), a.leafFloat("FontSize", 14)
+	e.BaseLayout, e.FontSize = a.leafString("MusicExpandedLayout", "Console"), a.leafFloat("FontSize", 14)
 	e.refresh()
 	a.requestLayoutPreview(e)
 	Label(c, "自定义布局", x, y+9, 13, s.OnSurface, true, 90)
@@ -548,7 +548,7 @@ func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float3
 			options     [][2]string
 			set         func(*musicLayout, string)
 		}{
-			{"按钮风格", e.Draft.TransportTheme, [][2]string{{"礁石", "Reef"}, {"涟漪", "Ripple"}, {"沙", "Sand"}, {"雾", "Mist"}, {"釉", "Glaze"}, {"墨岛", "InkIsle"}, {"潮", "Tide"}, {"留白", "Whitespace"}, {"光环", "Halo"}, {"叠层", "Layered"}}, func(l *musicLayout, v string) { l.TransportTheme = v }},
+			{"按钮风格", canonicalTransportTheme(e.Draft.TransportTheme), [][2]string{{"礁石", "Reef"}, {"沙", "Sand"}, {"雾", "Mist"}, {"墨岛", "InkIsle"}, {"潮", "Tide"}, {"留白", "Whitespace"}, {"光环", "Halo"}, {"叠层", "Layered"}}, func(l *musicLayout, v string) { l.TransportTheme = v }},
 			{"进度条风格", e.Draft.BarStyle, [][2]string{{"标准", "Normal"}, {"波浪", "Wavy"}, {"圆角", "Rounded"}, {"细线", "Thin"}, {"粗线", "Thick"}, {"渐变", "Gradient"}, {"分段", "Segmented"}, {"圆点", "Dots"}}, func(l *musicLayout, v string) { l.BarStyle = v }},
 			{"进度游标", e.Draft.ThumbStyle, [][2]string{{"默认", "Default"}, {"圆", "Circle"}, {"方", "Square"}, {"胶囊", "Pill"}, {"菱形", "Diamond"}, {"花", "Flower"}, {"爱心", "Heart"}, {"饼干", "Cookie"}, {"蓬松", "Puffy"}, {"四叶", "Clover"}, {"八叶", "Clover8"}, {"宝石", "Gem"}, {"三角", "Triangle"}, {"五角", "Pentagon"}, {"十二叶", "Cookie12"}, {"贝壳", "Clam"}}, func(l *musicLayout, v string) { l.ThumbStyle = v }},
 		} {

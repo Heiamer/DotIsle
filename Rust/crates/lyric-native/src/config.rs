@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 pub fn defaults() -> Value {
-    let mut defaults = json!({"AutoCheckUpdatesEnabled":false,"LyricColorFromCover":true,"DeviceRemindersEnabled":true,"DeviceSoundEnabled":true,"DeviceSound":"Connect","DeviceSoundPath":"","DeviceVolume":55.,"HeadphoneConnectionRemindersEnabled":true,"SpeakerConnectionRemindersEnabled":true,"GamepadConnectionRemindersEnabled":true,"MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,"DeviceDisconnectRemindersEnabled":true,"SystemStateHintsEnabled":true,"SystemStateHintPlacement":"Island","CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,"SwipeActivities":true,"AutoCompactMaxWidth":420.,"TodoDefaultColor":"#F3D79B","TodoRemindersEnabled":true,"TodoIslandEnabled":true,"AutoCompactWidth":true,"CompactTranslation":true,"ChineseTwoLine":true,"NotificationSoundEnabled":true,"TodoSoundEnabled":true,"NotificationSound":"Soft","TodoSound":"Bell","NotificationSoundPath":"","TodoSoundPath":"","QuickReminderHotkey":"","FocusCountUp":false,"FocusPauseOnLock":false,"AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,"NotificationVolume":35.,"TodoVolume":45.,"CompactWidth":260.,"FontSize":14.,"Floating":false,"Translation":true,"TranslationButton":true,"Animation":true,"HoverExpand":false,"ClickAnywhereExpand":true,"NotificationsEnabled":true,"PauseNotifications":false,"NotificationClickOpenApp":true,"MusicClickOpenApp":false,"MusicExpandedLayout":"SideBySide","NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,"NotificationBlockedApps":[],"NotificationAllowedApps":["QQNT","QQ"],"NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"WordHighlight":true,"AlwaysOnTop":true,"AutoStart":true,"OnlineSongInfo":true,"CoverBackground":false,"IslandMonetPreferenceVersion":1,"HideWhenPaused":true,"IgnoredSources":["Browser"],"PlayerFilterVersion":2,"DefaultsOnboardingVersion":0,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#FFFFFF","LyricProgressColor":"#DDF6FF","SettingsTheme":"System","ControlCenterStartPage":"overview","WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},{"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},{"id":"builtin-move","name":"活动一下","minutes":3,"kind":4},{"id":"builtin-custom","name":"自定义","minutes":10,"kind":5}],"CenterX":0.5,"TopFraction":0.015,"Display":"","OffsetMilliseconds":0,"NeteaseCdpPort":"9223","LocalFolders":[],"Motion":crate::motion::Options::default()});
+    let mut defaults = json!({"AutoCheckUpdatesEnabled":false,"LyricColorFromCover":true,"DeviceRemindersEnabled":true,"DeviceSoundEnabled":true,"DeviceSound":"Connect","DeviceSoundPath":"","DeviceVolume":55.,"HeadphoneConnectionRemindersEnabled":true,"SpeakerConnectionRemindersEnabled":true,"GamepadConnectionRemindersEnabled":true,"MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,"DeviceDisconnectRemindersEnabled":true,"SystemStateHintsEnabled":true,"SystemStateHintPlacement":"Island","CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,"SwipeActivities":true,"AutoCompactMaxWidth":420.,"TodoDefaultColor":"#F3D79B","TodoRemindersEnabled":true,"TodoIslandEnabled":true,"AutoCompactWidth":true,"CompactTranslation":true,"ChineseTwoLine":true,"NotificationSoundEnabled":true,"TodoSoundEnabled":true,"NotificationSound":"Soft","TodoSound":"Bell","NotificationSoundPath":"","TodoSoundPath":"","QuickReminderHotkey":"","FocusCountUp":false,"FocusPauseOnLock":false,"AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,"NotificationVolume":35.,"TodoVolume":45.,"CompactWidth":260.,"FontSize":14.,"Floating":false,"Translation":true,"TranslationButton":true,"Animation":true,"HoverExpand":false,"ClickAnywhereExpand":true,"NotificationsEnabled":true,"PauseNotifications":false,"NotificationClickOpenApp":true,"MusicClickOpenApp":false,"MusicExpandedLayout":"Console","NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,"NotificationBlockedApps":[],"NotificationAllowedApps":["QQNT","QQ"],"NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"WordHighlight":true,"AlwaysOnTop":true,"AutoStart":true,"OnlineSongInfo":true,"CoverBackground":false,"IslandMonetPreferenceVersion":1,"HideWhenPaused":true,"IgnoredSources":["Browser"],"PlayerFilterVersion":2,"DefaultsOnboardingVersion":0,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#FFFFFF","LyricProgressColor":"#DDF6FF","SettingsTheme":"System","ControlCenterStartPage":"overview","WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},{"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},{"id":"builtin-move","name":"活动一下","minutes":3,"kind":4},{"id":"builtin-custom","name":"自定义","minutes":10,"kind":5}],"CenterX":0.5,"TopFraction":0.015,"Display":"","OffsetMilliseconds":0,"NeteaseCdpPort":"9223","LocalFolders":[],"Motion":crate::motion::Options::default()});
     defaults["TimerMonoDigits"] = json!(false);
     defaults["HiddenEdgeStripEnabled"] = json!(true);
     defaults["HiddenDisplay"] = json!("Strip");
@@ -15,6 +15,8 @@ pub fn defaults() -> Value {
     defaults["StartupSignatureEnabled"] = json!(true);
     defaults["StartupGreetingEnabled"] = json!(true);
     defaults["VerificationCodeEnabled"] = json!(true);
+    defaults["MailExtensionEnabled"] = json!(true);
+    defaults["WidgetSystemEnabled"] = json!(true);
     defaults["WeChatMessageHintsEnabled"]=json!(false);
     for key in ["FeishuMessageHintsEnabled","DingTalkMessageHintsEnabled","WeComMessageHintsEnabled"] { defaults[key]=json!(true); }
     defaults["WeatherAlertsEnabled"] = json!(true);
@@ -63,7 +65,10 @@ pub fn defaults() -> Value {
     defaults["CapsuleCornerRadius"] = Value::Null;
     defaults["EdgeHoverRevealEnabled"] = json!(false);
     defaults["TaskbarModeEnabled"] = json!(false);
-    defaults["HideIslandWhenFullscreen"] = json!(false);
+    defaults["HideIslandWhenFullscreen"] = json!(true);
+    defaults["IslandModuleOrder"] = Value::Null;
+    defaults["IslandTopGap"] = json!(lyric_core::island_layout::HARDWARE_TOP_INSET);
+    defaults["IslandDualSatellite"] = json!(true);
     defaults["TaskbarAlwaysShow"] = json!(true);
     defaults["TaskbarStyle"] = json!("Transparent");
     defaults["TaskbarDockAlign"] = json!("Free");
@@ -109,6 +114,15 @@ pub fn load(path: &std::path::Path) -> Value {
             } else {
                 s[k] = v.clone();
             }
+        }
+    }
+    if s["LocalFoldersConfigured"] != true && s["LocalFolders"].as_array().is_none_or(Vec::is_empty) {
+        // Older control centers saved the folder picker locally before native validation failed.
+        let prefs = lyric_backend::io::read_settings(&path.with_file_name("preferences.json"));
+        if let Some(folders) = prefs["localFolders"].as_array() {
+            s["LocalFolders"] = json!(folders.iter().filter_map(Value::as_str)
+                .filter(|folder| std::path::Path::new(folder).is_absolute() && !folder.contains('\0'))
+                .collect::<Vec<_>>());
         }
     }
     if s["WeChatTaskbarWarningAccepted"] != true {
@@ -265,7 +279,7 @@ pub fn load(path: &std::path::Path) -> Value {
         s["EdgeHoverRevealEnabled"] = json!(false);
     }
     if !s["HideIslandWhenFullscreen"].is_boolean() {
-        s["HideIslandWhenFullscreen"] = json!(false);
+        s["HideIslandWhenFullscreen"] = json!(true);
     }
     if !s["TaskbarModeEnabled"].is_boolean() {
         s["TaskbarModeEnabled"] = json!(false);
@@ -364,7 +378,7 @@ pub fn load(path: &std::path::Path) -> Value {
     if s["MusicExpandedLayout"].as_str() == Some("FluidCloud") {
         s["MusicExpandedLayout"] = json!("SideBySide");
     }
-    if !["Separated", "SideBySide", "LyricFocus"]
+    if !["Console", "Separated", "SideBySide", "LyricFocus"]
         .contains(&s["MusicExpandedLayout"].as_str().unwrap_or(""))
     {
         s["MusicExpandedLayout"] = json!("SideBySide");
@@ -387,12 +401,9 @@ pub fn load(path: &std::path::Path) -> Value {
     if !s["ProgressBarThumbSpin"].is_boolean() {
         s["ProgressBarThumbSpin"] = json!(false);
     }
-    if !dotisle_render::transport::TransportTheme::ALL
-        .iter()
-        .any(|t| t.key() == s["TransportTheme"].as_str().unwrap_or(""))
-    {
-        s["TransportTheme"] = json!("Layered");
-    }
+    s["TransportTheme"] = json!(dotisle_render::transport::TransportTheme::from_setting(
+        s["TransportTheme"].as_str().unwrap_or(""),
+    ).key());
     if !["All", "Selected"].contains(&s["PlayerResponseMode"].as_str().unwrap_or("")) {
         s["PlayerResponseMode"] = json!("All");
     }
@@ -518,6 +529,7 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
         "MotionDuration" => Some((250., 1200.)),
         "MotionCollapseDuration" => Some((150., 700.)),
         "MotionRadius" => Some((8., 48.)),
+        "IslandTopGap" => Some((0., 24.)),
         "SpringStiffness" => Some((100., 1000.)),
         "SpringDamping" => Some((10., 80.)),
         "SpringMass" => Some((0.3, 2.)),
@@ -576,6 +588,13 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
         } else {
             json!(n)
         }
+    } else if key == "IslandModuleOrder" {
+        let order = value.as_array().ok_or("模块顺序无效")?;
+        let expected = ["music", "devices", "verification", "focus", "quota"];
+        if order.len() != expected.len() || !expected.iter().all(|id| order.iter().any(|slot| slot.as_str() == Some(id))) {
+            return Err("模块顺序无效".into());
+        }
+        value.clone()
     } else if key == "IslandSizeMode" {
         let s = value.as_str().ok_or("invalid size mode")?;
         if !["Classic", "Mini"].contains(&s) {
@@ -649,6 +668,7 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
         "EdgeHoverRevealEnabled",
         "TaskbarModeEnabled",
         "HideIslandWhenFullscreen",
+        "IslandDualSatellite",
         "TaskbarAlwaysShow",
         "GestureTutorialSeen",
         "GesturePracticeSeen",
@@ -666,6 +686,8 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
         "StartupSignatureEnabled",
         "StartupGreetingEnabled",
         "VerificationCodeEnabled",
+        "MailExtensionEnabled",
+        "WidgetSystemEnabled",
         "WeChatMessageHintsEnabled",
         "FeishuMessageHintsEnabled",
         "DingTalkMessageHintsEnabled",
@@ -824,7 +846,7 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
             .map_err(|e| e.to_string())?
     } else if key == "MusicExpandedLayout" {
         let s = value.as_str().ok_or("invalid layout")?;
-        if !["Separated", "SideBySide", "LyricFocus"].contains(&s) {
+        if !["Console", "Separated", "SideBySide", "LyricFocus"].contains(&s) {
             return Err("invalid layout".into());
         }
         json!(s)
@@ -856,13 +878,9 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
         json!(v)
     } else if key == "TransportTheme" {
         let v = value.as_str().ok_or("invalid transport theme")?;
-        if !dotisle_render::transport::TransportTheme::ALL
-            .iter()
-            .any(|t| t.key() == v)
-        {
-            return Err("invalid transport theme".into());
-        }
-        json!(v)
+        let theme = dotisle_render::transport::TransportTheme::resolve(v)
+            .ok_or("invalid transport theme")?;
+        json!(theme.key())
     } else if key == "SelectedSources" {
         let a = value.as_array().ok_or("invalid player list")?;
         if a.len() > 32 {
@@ -906,6 +924,20 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
             .filter(|p| (1024..=65535).contains(p))
             .ok_or("端口需要 1024–65535 的数字")?;
         json!(port.to_string())
+    } else if key == "LocalFolders" {
+        let folders = value.as_array().ok_or("无效的本地歌词目录列表")?;
+        let mut paths = Vec::<String>::new();
+        for folder in folders {
+            let folder = folder.as_str().ok_or("无效的本地歌词目录")?;
+            if !std::path::Path::new(folder).is_absolute() || folder.contains('\0') {
+                return Err("本地歌词目录需要绝对路径".into());
+            }
+            if !paths.iter().any(|path| path.eq_ignore_ascii_case(folder)) {
+                paths.push(folder.to_owned());
+            }
+        }
+        settings["LocalFoldersConfigured"] = json!(true);
+        json!(paths)
     } else if key == "IgnoredSources"
         || key == "AllowedSources"
         || key == "NotificationAllowedApps"
@@ -985,7 +1017,13 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
             ("ProgressBarThumbEnabled", "thumbEnabled"),
             ("ProgressBarThumbSpin", "thumbSpin"),
         ] {
-            settings[dst] = value[src].clone();
+            settings[dst] = if dst == "TransportTheme" {
+                json!(dotisle_render::transport::TransportTheme::from_setting(
+                    value[src].as_str().unwrap_or(""),
+                ).key())
+            } else {
+                value[src].clone()
+            };
         }
     }
     if let Some(name) = key.strip_prefix("Motion") {
@@ -1002,9 +1040,9 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
 mod unified_osd_tests {
     use super::*;
     #[test]
-    fn fullscreen_auto_hide_is_an_opt_in_boolean_independent_of_taskbar_mode() {
+    fn fullscreen_auto_hide_defaults_on_and_can_be_disabled() {
         let key = "HideIslandWhenFullscreen";
-        assert_eq!(defaults()[key], false);
+        assert_eq!(defaults()[key], true);
         let mut settings = defaults();
         for value in [true, false] {
             settings = validate_setting(json!({"key":key,"value":value,"settings":settings})).unwrap();

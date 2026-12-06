@@ -11,7 +11,6 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"dotisle/settings/themes"
@@ -27,17 +26,15 @@ type widgetLibraryEntry struct{ kind, label string }
 type widgetLibraryState struct {
 	query    string
 	selected string
+	previews map[widgetPreviewKey]widgetPreviewResult
+	pending  bool
 }
 
-var widgetLibraryStates sync.Map // map[*App]*widgetLibraryState
-
 func (a *App) widgetLibraryState() *widgetLibraryState {
-	if state, ok := widgetLibraryStates.Load(a); ok {
-		return state.(*widgetLibraryState)
+	if a.widgetLibrary == nil {
+		a.widgetLibrary = &widgetLibraryState{}
 	}
-	created := &widgetLibraryState{}
-	actual, _ := widgetLibraryStates.LoadOrStore(a, created)
-	return actual.(*widgetLibraryState)
+	return a.widgetLibrary
 }
 
 // widgetKindLabel returns the Chinese display name for a kind key.
@@ -60,26 +57,35 @@ var widgetKindLabels = []widgetLibraryEntry{
 	{"photoFrame", "桌面相框"}, {"dropzone", "文件暂存台"}, {"systemPro", "性能探针 Pro"}, {"appFolder", "应用文件夹"},
 }
 
-// A4 四档光学材质，键名与 allegro::theme::WidgetMaterial 的 as_str 完全一致。
+// 桌面小组件只提供两档不透明材质，键名与 allegro::theme::WidgetMaterial 的 as_str 完全一致。
+// Lumen / Acrylic 枚举值与旧持久化键仍然识别，但不再出现在任何菜单/选项里。
 var widgetMaterials = []struct {
 	key, label, en string
 }{
-	{"lumen", "耀光玻璃", "Lumen"},
-	{"acrylic", "亚克力", "Acrylic"},
 	{"solidDark", "纯黑曜石", "Solid Dark"},
 	{"solidLight", "纯白极简", "Solid Light"},
 }
 
-func widgetMaterialLabel(key string) string {
-	if key == "" {
-		key = "acrylic"
+// normalizeWidgetMaterial 把持久化材质键收敛到对外提供的两档。
+// 显式 solidDark / solidLight 照写；lumen / acrylic 及任何未知键按系统深浅色回落，不报错。
+func normalizeWidgetMaterial(key string, dark bool) string {
+	switch key {
+	case "solidDark", "solidLight":
+		return key
 	}
+	if dark {
+		return "solidDark"
+	}
+	return "solidLight"
+}
+
+func widgetMaterialLabel(key string) string {
 	for _, m := range widgetMaterials {
 		if m.key == key {
 			return m.label
 		}
 	}
-	return "亚克力"
+	return "纯黑曜石"
 }
 
 // widgetLibraryValue 读取小组件库的临时选择（存放在仅由组件页使用的 widgetSizes 映射中）。
@@ -99,7 +105,9 @@ func (a *App) setWidgetLibraryValue(key, value string) {
 	a.widgetSizes[key] = value
 }
 
-func (a *App) widgetLibraryMaterial() string { return a.widgetLibraryValue("_material", "acrylic") }
+func (a *App) widgetLibraryMaterial() string {
+	return normalizeWidgetMaterial(a.widgetLibraryValue("_material", ""), a.Prefs.Dark)
+}
 
 func (a *App) widgetLibraryOpacity() float64 {
 	raw := a.widgetLibraryValue("_opacity", "0.88")
@@ -322,7 +330,7 @@ func widgetSizeGrid(size string) string {
 }
 
 // widgetLibraryPanel 复刻 A4「控制中心 · 桌面小组件库」顶部控制区：
-// 分类胶囊、Apple 16px 尺寸规格、四档光学材质与透明度滑杆、添加到桌面。
+// 分类胶囊、Apple 16px 尺寸规格、两档材质与透明度滑杆、添加到桌面。
 func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	const panelH float32 = 312
@@ -404,8 +412,8 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 	}
 
 	opacity := a.widgetLibraryOpacity()
-	Label(c, fmt.Sprintf("光学材质与透明度 (%d%%)", int(math.Round(opacity*100))), rightX, y+106, 12, s.OnSurface, true, rightW)
-	mw := (rightW - 3*8) / 4
+	Label(c, fmt.Sprintf("材质与透明度 (%d%%)", int(math.Round(opacity*100))), rightX, y+106, 12, s.OnSurface, true, rightW)
+	mw := (rightW - float32(len(widgetMaterials)-1)*8) / float32(len(widgetMaterials))
 	for i, mat := range widgetMaterials {
 		mat := mat
 		Chip(c, p, "wl-mat-"+mat.key, rightX+float32(i)*(mw+8), y+128, mw, 34, mat.label,
@@ -445,7 +453,7 @@ func boolColor(flag bool, a, b uint32) uint32 {
 	return b
 }
 
-// paintWidgetWallpaperStage 在控件后方铺设带有炫彩渐变的模拟桌面壁纸，让四档光学材质的透光/磨砂/完全遮光差距一眼立判。
+// paintWidgetWallpaperStage 在控件后方铺设带有炫彩渐变的模拟桌面壁纸，让两档不透明材质的明暗对比一眼立判。
 func paintWidgetWallpaperStage(pc *ui.Painter, r ui.Rect) {
 	pc.Clip(r, 18, func() {
 		pc.FillGradient(r, ui.LinearGradient{
@@ -477,11 +485,11 @@ func paintWidgetWallpaperStage(pc *ui.Painter, r ui.Rect) {
 	})
 }
 
-// widgetMaterialShowcase 绘制桌面壁纸舞台上的四档光学材质对比，可点击切换并直观反映透光与遮光差距。
+// widgetMaterialShowcase 绘制桌面壁纸舞台上的两档材质对比，可点击切换并直观反映明暗差异。
 func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	Label(c, "四档光学材质对比", x, y, 14, s.OnSurface, true, w)
-	Label(c, "在模拟彩色壁纸上方呈现真实透光差距 · 点击切换下方小组件预览材质", x, y+24, 11, s.OnSurfaceVariant, false, w)
+	Label(c, "两档材质对比", x, y, 14, s.OnSurface, true, w)
+	Label(c, "纯黑曜石 / 纯白极简两档不透明材质 · 点击切换下方小组件预览材质", x, y+24, 11, s.OnSurfaceVariant, false, w)
 	top := y + 44
 	stageH := float32(122)
 	// 炫彩渐变模拟壁纸底座
@@ -489,20 +497,17 @@ func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32)
 		Draw(func(pc *ui.Painter, r ui.Rect) { paintWidgetWallpaperStage(pc, r) })
 
 	pad := float32(10)
-	cardW := (w - pad*2 - 3*12) / 4
+	cardW := (w - pad*2 - 12) / 2
 	cardTop := top + 10
 	cardH := float32(102)
 	type swatch struct {
 		mat, tag string
 		bg, line ui.Color
 		ink, sub uint32
-		hasRim   bool
 	}
 	swatches := []swatch{
-		{"lumen", "高透折射 · 透出底层色彩", AlphaCol(0xFFFFFF, 0.24), AlphaCol(0xFFFFFF, 0.78), 0xFFFFFF, 0xE6F2FF, true},
-		{"acrylic", "熏黑磨砂 · 柔化透光背景", AlphaCol(0x161822, 0.64), AlphaCol(0xFFFFFF, 0.24), 0xF8FAFC, 0xCBD5E1, false},
-		{"solidDark", "纯黑曜石 · 100% 完全遮光", Col(0x0B0C10), AlphaCol(0xFFFFFF, 0.14), 0xFFFFFF, 0x94A3B8, false},
-		{"solidLight", "纯白极简 · 100% 瓷面遮光", Col(0xFFFFFF), AlphaCol(0x0F172A, 0.12), 0x111827, 0x64748B, false},
+		{"solidDark", "纯黑曜石 · 100% 完全遮光", Col(0x0B0C10), AlphaCol(0xFFFFFF, 0.14), 0xFFFFFF, 0x94A3B8},
+		{"solidLight", "纯白极简 · 100% 瓷面遮光", Col(0xFFFFFF), AlphaCol(0x0F172A, 0.12), 0x111827, 0x64748B},
 	}
 	for i, sw := range swatches {
 		sw := sw
@@ -514,9 +519,6 @@ func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32)
 			btn.Border(2.2, Col(s.Primary))
 		} else {
 			btn.Border(1, sw.line)
-		}
-		if sw.hasRim {
-			btn.InsetShadow(0, 1.5, 0, 0, AlphaCol(0xFFFFFF, 0.85))
 		}
 		if btn.Clicked() {
 			a.setWidgetLibraryValue("_material", sw.mat)
@@ -1355,6 +1357,7 @@ func wMeter(c *ui.Context, x, y, w, h, progress float32, accent, track uint32) {
 func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	raw, _ := a.State["desktopWidgets"].([]any)
+	displays := displayChoices(a.State)
 	stackCounts := map[string]int{}
 	for _, item := range raw {
 		if widget, ok := item.(map[string]any); ok {
@@ -1371,10 +1374,7 @@ func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		id, _ := widget["id"].(string)
 		kind := stateString(widget, "", "kind")
 		size := stateString(widget, "medium", "size")
-		curMat := stateString(widget, "acrylic", "material")
-		if curMat == "" {
-			curMat = "acrylic"
-		}
+		curMat := normalizeWidgetMaterial(stateString(widget, "", "material"), a.Prefs.Dark)
 		opacity := 1.0
 		if v, ok := stateFloat(widget, "opacity"); ok {
 			opacity = v
@@ -1384,7 +1384,7 @@ func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		Panel(c, p, x, y, w, 132, s.Container)
 		Label(c, fmt.Sprintf("%s %s · %s · %s", kindLabel(kind), kind, widgetSizeGrid(size), widgetMaterialLabel(curMat)),
 			x+22, y+16, 15, s.OnSurface, true, w-300)
-		Label(c, fmt.Sprintf("拖动调整位置 · 透明度 %d%% · 右键呼出 Apple 玻璃菜单", int(math.Round(opacity*100))),
+		Label(c, fmt.Sprintf("%s · 透明度 %d%% · 拖动调整位置", widgetDisplayLabel(displays, widget), int(math.Round(opacity*100))),
 			x+22, y+42, 11, s.OnSurfaceVariant, false, w-300)
 		if stackCounts[stackID] >= 2 {
 			Chip(c, p, "wr-stack-"+id, x+w-346, y+12, 92, 26, "智能叠放 ("+itoa(stackCounts[stackID])+")", false, func() {
@@ -1405,7 +1405,7 @@ func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 					a.command("widgetUpdate", map[string]any{"id": id, "size": sz.key})
 				})
 		}
-		Label(c, "光学材质", x+278, y+90, 11, s.OnSurfaceVariant, true, 64)
+		Label(c, "材质", x+278, y+90, 11, s.OnSurfaceVariant, true, 64)
 		for i, mat := range widgetMaterials {
 			mat := mat
 			Chip(c, p, "mat-"+id+mat.key, x+342+float32(i)*92, y+82, 86, 32, mat.label,

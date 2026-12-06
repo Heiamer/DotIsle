@@ -8,7 +8,7 @@
 use crate::layout::Rect;
 use vello::{
     kurbo::{Affine, BezPath, Stroke},
-    peniko::{Color, Fill, Gradient},
+    peniko::{Color, Fill},
     Scene,
 };
 
@@ -85,53 +85,39 @@ pub fn squircle_path(r: Rect, radius: f64) -> BezPath {
     p
 }
 
-/// Paint the A2 Acrylic shell: `#060709 @ 93%`, a short contact shadow plus a
-/// restrained floor layer, and the `1px INSIDE` vertical highlight rim from the
-/// handoff. No cover tint, warm halo or music-card frosted artwork is allowed
-/// to leak into this surface.
+/// Paint A2's opaque black shell, soft shadow and inside hairline rim.
 pub fn paint_shell(scene: &mut Scene, r: Rect, radius: f64) {
     if r.w <= 1. || r.h <= 1. {
         return;
     }
     let radius = shell_radius(radius, r.h);
-    // A2 board crop: a short `0 8 20 rgba(0,0,0,0.42)` contact layer plus a
-    // restrained `0 16 48 rgba(0,0,0,0.14)` floor layer. The A1 `0 24 56
-    // rgba(0,0,0,0.48)` ambient belongs to the 476x192 music card and made
-    // this popup shell visibly broader/heavier than the reference; the A2
-    // floor keeps the board's soft lower falloff at roughly a quarter weight.
+    // Figma 08 A2 has contact and ambient shadows at 6 and 20 DIP.
     scene.draw_blurred_rounded_rect(
-        Affine::translate((0., 16.)),
+        Affine::translate((0., 20.)),
         vr(r),
-        argb(0x24000000),
+        argb(0x42000000),
         radius,
-        24.,
+        18.9,
     );
     scene.draw_blurred_rounded_rect(
-        Affine::translate((0., 8.)),
+        Affine::translate((0., 6.)),
         vr(r),
-        argb(0x6b000000),
+        argb(0x38000000),
         radius,
-        10.,
+        6.9,
     );
     let shape = squircle_path(r, radius);
-    let base = Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h))
-        .with_stops([(0.0, argb(0xed060709)), (1.0, argb(0xed060709))]);
-    scene.fill(Fill::NonZero, Affine::IDENTITY, &base, None, &shape);
+    scene.fill(Fill::NonZero, Affine::IDENTITY, argb(0xff000000), None, &shape);
     let inner = Rect::new(
         r.x + 0.5,
         r.y + 0.5,
         (r.w - 1.).max(1.),
         (r.h - 1.).max(1.),
     );
-    let rim = Gradient::new_linear((inner.x, inner.y), (inner.x, inner.y + inner.h)).with_stops([
-        (0.00, argb(0x2effffff)),
-        (0.50, argb(0x0dffffff)),
-        (1.00, argb(0x1affffff)),
-    ]);
     scene.stroke(
         &Stroke::new(1.),
         Affine::IDENTITY,
-        &rim,
+        argb(0x1affffff),
         None,
         &squircle_path(inner, (radius - 0.5).max(0.)),
     );

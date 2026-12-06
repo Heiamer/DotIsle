@@ -1,4 +1,5 @@
 //! Host-side focus wire adapter. Business logic lives in dotisle_focus.dll.
+use dotisle_module_api::InvocationError;
 use serde::{Serialize,Deserialize};use serde_json::{json,Value};use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,8 +71,60 @@ pub struct Store{session:dotisle_module_api::Session,pub items:Vec<Timer>,pub er
 impl Store{pub fn new(path:PathBuf)->Self{let (session,reply)=dotisle_module_api::Session::new("focus","store",json!({"path":path}));let mut this=Self{session,items:vec![],error:None};match reply{Ok(v)=>this.sync(&v),Err(e)=>this.error=Some(e)};this}
 fn sync(&mut self,v:&Value){if let Ok(items)=serde_json::from_value(v["items"].clone()){self.items=items;}self.error=v["error"].as_str().map(str::to_owned);}
 fn invoke(&mut self,method:&str,mut args:Value)->Result<Value,String>{args["items"]=json!(self.items);let reply=self.session.invoke(method,args)?;self.sync(&reply);if let Some(e)=reply["operationError"].as_str(){return Err(e.into());}Ok(reply["result"].clone())}
-pub fn persist(&self)->Result<(),String>{let mut a=json!({});a["items"]=json!(self.items);let reply=self.session.invoke("persist",a)?;if let Some(e)=reply["operationError"].as_str(){return Err(e.into());}serde_json::from_value(reply["result"].clone()).map_err(|e|e.to_string())}
+    fn persist_request(&self) -> Result<Value, InvocationError> {
+        self.session.invoke_checked("persist", json!({"items": self.items}))
+    }
+
+    fn persist_result(reply: Value) -> Result<(), String> {
+        if let Some(error) = reply["operationError"].as_str() {
+            return Err(error.into());
+        }
+        serde_json::from_value(reply["result"].clone()).map_err(|error| error.to_string())
+    }
+
+    pub fn persist(&self) -> Result<(), String> {
+        Self::persist_result(self.persist_request().map_err(InvocationError::into_message)?)
+    }
+
+    pub fn persist_for_update(&self, log_dir: &std::path::Path) -> Result<(), String> {
+        match self.persist_request() {
+            Ok(reply) => Self::persist_result(reply),
+            Err(InvocationError::ModuleUnavailable(error)) => {
+                lyric_backend::io::log(log_dir, "UPDATE_ERROR", &format!(
+                    "prepareUpdateExit: skipping focus.store.persist: {error}"
+                ));
+                Ok(())
+            }
+            Err(InvocationError::Protocol(error)) => Err(error),
+        }
+    }
 pub fn list(&self)->Value{let mut a=json!({});a["items"]=json!(self.items);let reply=self.session.invoke("list",a);reply.ok().map(|v|v["result"].clone()).unwrap_or(Value::Null)}
+    pub fn edit_workflow(&mut self, value: &Value) -> Result<(), String> {
+        let stages = stages_from(&value["stages"])?;
+        let id = value["id"].as_str().ok_or("计时器不存在")?;
+        let revision = value["revision"].as_u64().ok_or("计时版本无效")?;
+        let index = self.items.iter().position(|timer| timer.id == id).ok_or("计时器不存在")?;
+        let timer = &mut self.items[index];
+        if timer.revision != revision { return Err("流程已进入其他阶段，请重新打开编辑".into()); }
+        let previous = timer.clone();
+        let workflow = timer.workflow.as_mut().ok_or("该计时器不是流程")?;
+        let completed = if timer.finished { 0 } else { workflow.stage_index + usize::from(workflow.waiting) };
+        if completed > workflow.stages.len() || completed > stages.len() || stages[..completed] != workflow.stages[..completed] {
+            return Err("已完成的阶段需要保留".into());
+        }
+        if !timer.finished && (workflow.stage_index >= stages.len() || (workflow.waiting && completed == stages.len())) {
+            return Err("当前阶段或等待开始的阶段需要保留".into());
+        }
+        if !timer.finished && !workflow.waiting && stages[workflow.stage_index].seconds * 1000 <= timer.elapsed_ms {
+            return Err("当前阶段的时长必须大于已经计时的时长".into());
+        }
+        timer.duration = stages.iter().map(|stage| stage.seconds).sum();
+        workflow.stages = stages;
+        if timer.finished { workflow.stage_index = workflow.stages.len()-1; }
+        timer.revision = timer.revision.saturating_add(1);
+        if let Err(message) = self.persist() { self.items[index] = previous; return Err(message); }
+        Ok(())
+    }
 pub fn create(&mut self,v:&Value)->Result<String,String>{let value=self.invoke("create",json!({"v":v}));value.and_then(|v|serde_json::from_value(v).map_err(|e|e.to_string()))}
 pub fn action(&mut self,id:&str,action:&str)->Result<(),String>{let value=self.invoke("action",json!({"id":id,"action":action}));value.and_then(|v|serde_json::from_value(v).map_err(|e|e.to_string()))}
 pub fn act(&mut self,id:&str,action:&str,revision:Option<u64>)->Result<(),String>{let value=self.invoke("act",json!({"id":id,"action":action,"revision":revision}));value.and_then(|v|serde_json::from_value(v).map_err(|e|e.to_string()))}
