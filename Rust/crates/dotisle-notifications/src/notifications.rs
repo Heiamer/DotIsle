@@ -3,9 +3,9 @@ use std::{sync::{Arc,Mutex,mpsc,atomic::{AtomicBool,Ordering}},time::Duration};
 use serde_json::{Value,json};
 use windows::Win32::System::WinRT::{RoInitialize,RoUninitialize,RO_INIT_MULTITHREADED};
 #[derive(Clone,Debug,Default,serde::Serialize,serde::Deserialize)]
-pub struct Notice {pub app_id:String,pub app_name:String,pub title:String,pub body:String,pub icon:Option<Vec<u8>>}
+pub struct Notice {pub app_id:String,pub app_name:String,pub title:String,pub body:String,pub icon:Option<Vec<u8>>,#[serde(default,skip_serializing_if="Option::is_none")]pub source_id:Option<String>}
 impl Notice {
-    pub fn example(base:&std::path::Path)->Self {Self{app_id:"LyricIsland".into(),app_name:"点屿".into(),title:"通知预览".into(),body:"这是一条通知预览。音乐继续，重要消息也不会错过。".into(),icon:std::fs::read(base.join("Assets/LyricIsland-v3.png")).ok()}}
+    pub fn example(base:&std::path::Path)->Self {Self{app_id:"LyricIsland".into(),app_name:"点屿".into(),title:"通知预览".into(),body:"这是一条通知预览。音乐继续，重要消息也不会错过。".into(),icon:std::fs::read(base.join("Assets/LyricIsland-v3.png")).ok(),source_id:None}}
 }
 #[derive(Clone,Default,PartialEq,serde::Serialize,serde::Deserialize)]
 pub struct Policy {pub enabled:bool,pub paused:bool,pub whitelist_enabled:bool,pub allowed:Vec<String>,pub blacklist_enabled:bool,#[serde(default)]pub message_apps:Vec<String>,pub blocked:Vec<String>}
@@ -35,7 +35,7 @@ impl Listener {
         let shared=policy.clone();let stopping=stop.clone();
         let thread=std::thread::spawn(move||{
             let initialized=unsafe{RoInitialize(RO_INIT_MULTITHREADED)}.is_ok();
-            let shell=crate::message_hints::Shell::new();let mut gate=crate::message_hints::Gate::default();let mut icons=std::collections::HashMap::new();
+            let shell=crate::message_hints::Shell::new();let mut gate=crate::message_hints::Gate::default();
             let mut desktop_toast=crate::desktop_toast::Watcher::new();
             let mut last_state=Value::Null;let mut last_enabled=false;let mut last_paused=false;let mut apps_cache=json!([]);let mut store=crate::notification_store::Store::new();
             while !stopping.load(Ordering::Acquire) {
@@ -48,7 +48,7 @@ impl Listener {
                     match store.poll(&p){
                         Ok(notices)=>{if p.enabled{state["access"]=json!("compatible");state["message"]=json!(if p.paused{"通知已暂停，恢复后只接收新消息"}else if p.blacklist_enabled{"通知接收已连接，屏蔽黑名单中的应用"}else if p.whitelist_enabled{"通知接收已连接，按白名单提醒新通知"}else{"通知接收已连接，提醒各应用的新通知"});}
                             for notice in notices{if !apps_cache.as_array().is_some_and(|a|a.iter().any(|a|a["id"]==notice.app_id)){if apps_cache.as_array().is_none_or(|a|a.len()>=32){apps_cache=json!([]);}apps_cache.as_array_mut().unwrap().push(json!({"id":notice.app_id,"name":notice.app_name}));}if let Some(app)=crate::message_hints::identify(&notice.app_id,&notice.app_name){
-                                if !p.paused&&p.permits(app.id(),app.name())&&gate.accept(app,std::time::Instant::now(),false,crate::message_hints::foreground()==Some(app)){let mut hint:crate::message_hints::Hint=app.into();hint.icon=notice.icon;let _=tx.try_send(Event::MessageHint(hint));}
+                                if !p.paused&&p.permits(app.id(),app.name())&&gate.accept(app,std::time::Instant::now(),false,crate::message_hints::foreground()==Some(app)){let mut hint:crate::message_hints::Hint=app.into();hint.source_id=notice.source_id;let _=tx.try_send(Event::MessageHint(hint));}
                             }else if p.enabled{let _=tx.try_send(Event::Notice(notice));}}
                             state["apps"]=apps_cache.clone();
                         },Err(error)=>{if p.enabled{state["access"]=json!("unavailable");state["message"]=json!(error);}}
@@ -79,7 +79,7 @@ impl Listener {
                     if let Some(shell)=&shell{for signal in shell.drain(){let app=signal.app;
                         let current=shared.lock().map(|p|p.clone()).unwrap_or_default();
                         let fresh=gate.accept(app,std::time::Instant::now(),true,crate::message_hints::foreground()==Some(app));
-                        if !current.paused&&current.permits(app.id(),app.name())&&fresh{let icon=icons.entry(app).or_insert_with(||crate::app_icon::shell_icon(&signal.executable).or_else(||(app==crate::message_hints::App::WeChat).then(crate::app_icon::wechat_icon))).clone();let mut hint:crate::message_hints::Hint=app.into();hint.icon=icon;let _=tx.try_send(Event::MessageHint(hint));}
+                        if !current.paused&&current.permits(app.id(),app.name())&&fresh{let mut hint:crate::message_hints::Hint=app.into();hint.source_id=Some(signal.executable);hint.icon=(app==crate::message_hints::App::WeChat).then(crate::app_icon::wechat_icon);let _=tx.try_send(Event::MessageHint(hint));}
                     }}
                     std::thread::sleep(Duration::from_millis(50));}
             }

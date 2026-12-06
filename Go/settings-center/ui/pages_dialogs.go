@@ -258,7 +258,7 @@ func (a *App) ruleDialog(c *ui.Context, w, h float32, editID string) {
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, 0.5))
 		panel.Width(dw).Height(dh)
-		overlayStyle(&panel, p)
+		setupDialogStyle(&panel, p)
 		panel.Children(func() {
 			title := "新建应用提醒"
 			if editID != "" {

@@ -235,27 +235,29 @@ const (
 	fdTemplates
 	fdModules
 	fdModuleEdit
+	fdWorkflow60
 )
 
 var focusDialog struct {
-	kind       int
-	pLabel0    string
-	pSecs      string
-	pRest      string
-	pRounds    string
-	pUp        bool
-	pErr       string
-	sIndex     int // <0 appends a new stage
-	sName      string
-	sMins      string
-	sErr       string
-	tName      string
-	tOverwrite bool
-	tErr       string
-	mIndex     int // <0 creates a module
-	mName      string
-	mMins      string
-	mErr       string
+	kind           int
+	workflowReturn int
+	pLabel0        string
+	pSecs          string
+	pRest          string
+	pRounds        string
+	pUp            bool
+	pErr           string
+	sIndex         int // <0 appends a new stage
+	sName          string
+	sMins          string
+	sErr           string
+	tName          string
+	tOverwrite     bool
+	tErr           string
+	mIndex         int // <0 creates a module
+	mName          string
+	mMins          string
+	mErr           string
 }
 
 // fdClose closes whichever focus dialog is open (Action::CancelModal).
@@ -1250,6 +1252,9 @@ func (a *App) wfDraftReset() {
 
 // openStageDialog is Model::workflow_open_stage; index < 0 appends.
 func (a *App) openStageDialog(index int) {
+	if focusDialog.kind == fdWorkflow60 {
+		focusDialog.workflowReturn = fdWorkflow60
+	}
 	focusDialog.kind = fdStage
 	focusDialog.sErr = ""
 	focusDialog.sIndex = index
@@ -1268,7 +1273,12 @@ func (a *App) submitStageDialog() {
 		focusDialog.sErr = err.Error()
 		return
 	}
-	fdClose()
+	closeStageDialog60()
+}
+
+func closeStageDialog60() {
+	focusDialog.kind = focusDialog.workflowReturn
+	focusDialog.workflowReturn = fdNone
 }
 
 // openTemplateDialog is Model::workflow_open_save.
@@ -1379,8 +1389,10 @@ func (a *App) focusDialogs(c *ui.Context) {
 			Button(c, p, "保存阶段", 560-140, 360-70, 112, 44, "保存阶段", "", false, true, a.submitStageDialog)
 		})
 		if !open {
-			fdClose()
+			closeStageDialog60()
 		}
+	case fdWorkflow60:
+		a.workflowDialog60(c)
 	case fdTemplate:
 		open := true
 		a.dialogCard(c, &open, 560, 360, func(p *Palette) {
@@ -1422,7 +1434,13 @@ func (a *App) dialogCard(c *ui.Context, open *bool, dw, dh float32, build func(p
 	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, 0.5))
 		panel.Width(dw).Height(dh)
-		overlayStyle(&panel, p)
+		if a.Shell60 {
+			t := theme60(p)
+			modalSurface60(&panel, &t)
+			modalMotion60(c, &t, &backdrop, &panel)
+		} else {
+			overlayStyle(&panel, p)
+		}
 		panel.Children(func() { build(p) })
 	})
 }
@@ -1499,6 +1517,9 @@ func (a *App) templatesDialog(c *ui.Context) {
 			Label(c, wfSummaryOf(t.Stages), cx+14, cy+28, 11, s.OnSurfaceVariant, false, cw-160)
 			Button(c, p, "加载", cx+cw-136, cy+7, 76, 36, "加载", "", true, true, func() {
 				a.loadTemplate(t.ID)
+				if a.Shell60 {
+					a.openWorkflow60(nil)
+				}
 			})
 			IconButton(c, p, "删除模板", cx+cw-52, cy+7, 40, 36, "delete", false, true, func() {
 				a.command("workflowTemplateDelete", t.ID)
@@ -1524,7 +1545,9 @@ func wfSummaryOf(stages []goStage) string {
 func (a *App) modulesDialog(c *ui.Context) {
 	p := &a.Palette
 	s := &p.Scheme
-	const dw, dh = float32(640), float32(480)
+	width, height := c.Size()
+	dw, dh := min(float32(640), width-24), min(float32(420), height-24)
+	t := theme60(p)
 	library := a.modules()
 	pages := (len(library) + 7) / 8
 	if pages < 1 {
@@ -1536,12 +1559,12 @@ func (a *App) modulesDialog(c *ui.Context) {
 	page := focusUI.modulePage
 	open := true
 	a.dialogCard(c, &open, dw, dh, func(p *Palette) {
-		Label(c, "流程模块库", 28, 24, 26, s.OnSurface, true, 280)
-		Button(c, p, "新建模块", dw-248, 24, 152, 40, "新建模块", "add", false, len(library) < 24, func() {
+		Label(c, "流程模块库", 28, 24, 20, s.OnSurface, true, 280)
+		Button60(c, &t, "新建模块", dw-182, 18, 112, 32, "新建模块", "add", 0, len(library) < 24, func() {
 			a.openModuleDialog(-1)
 		})
 		IconButton(c, p, "关闭模块库", dw-72, 20, 44, 44, "close", false, true, func() { open = false })
-		Label(c, "编辑或删除不会改动已经创建的流程。", 28, 74, 13, s.OnSurfaceVariant, false, dw-56)
+		Label(c, "供编排流程时快速添加的阶段", 28, 74, 13, s.OnSurfaceVariant, false, dw-56)
 		cw := (dw - 64) / 2
 		for index, module := range library {
 			if index < page*8 || index >= page*8+8 {
@@ -1549,12 +1572,12 @@ func (a *App) modulesDialog(c *ui.Context) {
 			}
 			cell := index - page*8
 			cx := 28 + float32(cell%2)*(cw+8)
-			cy := 112 + float32(cell/2)*64
-			ui.Box(c).Absolute().Left(cx).Top(cy).Width(cw).Height(56).
-				Radius(16).Background(Col(s.High))
+			cy := 97 + float32(cell/2)*57
+			ui.Box(c).Absolute().Left(cx).Top(cy).Width(cw).Height(49).
+				Radius(10).Background(Col(t.inset))
 			Label(c, module.Name, cx+14, cy+7, 15, s.OnSurface, true, cw-106)
-			Label(c, fmt.Sprintf("%d 分钟", module.Minutes), cx+14, cy+31, 11, s.OnSurfaceVariant, false, cw-106)
-			IconButton(c, p, "编辑模块", cx+cw-86, cy+8, 36, 40, "settings", false, true, func() {
+			Label(c, fmt.Sprintf("%d 分钟", module.Minutes), cx+14, cy+27, 11, s.OnSurfaceVariant, false, cw-106)
+			IconButton(c, p, "编辑模块", cx+cw-86, cy+6, 36, 36, "settings", false, true, func() {
 				a.openModuleDialog(index)
 			})
 			IconButton(c, p, "删除模块", cx+cw-46, cy+8, 36, 40, "delete", false, true, func() {
@@ -1571,10 +1594,10 @@ func (a *App) modulesDialog(c *ui.Context) {
 		Button(c, p, "下一页", 240, dh-68, 100, 40, "下一页", "", true, page+1 < pages, func() {
 			focusUI.modulePage = page + 1
 		})
-		Button(c, p, "完成模块库", dw-140, dh-68, 112, 40, "完成", "", true, true, func() { open = false })
+		Button60(c, &t, "完成模块库", dw-124, dh-57, 96, 36, "完成", "", 0, true, func() { open = false })
 	})
 	if !open {
-		fdClose()
+		closeStageDialog60()
 	}
 }
 
@@ -1625,7 +1648,7 @@ func (a *App) saveModule() {
 			"id": fmt.Sprintf("user-%d", nanoStamp()), "name": name, "minutes": mins, "kind": 5})
 	}
 	a.pushNative("WorkflowModules", list)
-	fdClose()
+	focusDialog.kind = fdModules
 }
 
 // removeModule is tool_preferences.rs remove_module.
@@ -1660,6 +1683,6 @@ func (a *App) moduleEditDialog(c *ui.Context) {
 		Button(c, p, "保存模块", 560-140, 340-70, 112, 44, "保存", "", false, true, a.saveModule)
 	})
 	if !open {
-		fdClose()
+		focusDialog.kind = fdModules
 	}
 }

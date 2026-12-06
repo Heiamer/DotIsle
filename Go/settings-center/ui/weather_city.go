@@ -45,6 +45,9 @@ func (a *App) configuredWeatherCity() string {
 	if city := strings.TrimSpace(stateString(a.settings(), "", "WeatherCity")); city != "" {
 		return city
 	}
+	if city := stateString(a.State, "", "weatherCity"); city != "" {
+		return city
+	}
 	for _, key := range []string{"overviewWidgets", "desktopWidgets"} {
 		items, _ := a.State[key].([]any)
 		for _, item := range items {
@@ -62,6 +65,9 @@ func (a *App) configuredWeatherCity() string {
 }
 
 func (a *App) maybePromptCity() {
+	if a.Shell60 && (a.Page != PageHome && a.Page != PageOverview60 || a.layoutEdit60) {
+		return
+	}
 	if !a.EnableCityPrompt || !a.centerVisible || !a.Connected || a.cityPromptAsked || a.cityPrompt != nil || a.mailOpen {
 		return
 	}
@@ -133,43 +139,72 @@ func (a *App) saveCityPrompt() {
 }
 
 func (a *App) cityPromptView(c *ui.Context) {
-	draft, p := a.cityPrompt, &a.Palette
-	s := &p.Scheme
+	draft := a.cityPrompt
+	t := theme60(&a.Palette)
 	open := true
-	dw, dh := float32(560), float32(387)
+	w, _ := c.Size()
+	dw, dh := min(float32(460), w-32), float32(334)
+	if draft.location != "" {
+		dh += 20
+	}
+	if draft.error != "" {
+		dh += 20
+	}
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .42))
+		backdrop.Background(AlphaCol(0, .32))
 		panel.Width(dw).Height(dh)
-		setupDialogStyle(&panel, p)
+		modalSurface60(&panel, &t)
 		panel.Children(func() {
-			Label(c, "设置所在城市", 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(c, p, "稍后填写城市", dw-68, 17, 44, 44, "close", false, !draft.saving, func() { open = false })
-			Label(c, "填写城市后，查看当地天气和降水提醒。", 28, 69, 13, s.OnSurfaceVariant, false, dw-56)
-			const inputTop, locationGap float32 = 104, 18
-			const locationTop = inputTop + dialogFieldHeight + locationGap
-			if draft.saving {
-				Label(c, draft.sent, 42, 126, 16, s.OnSurface, true, dw-84)
-			} else {
-				a.dialogField(c, p, 28, inputTop, dw-56, "城市 · 例如 上海 / Beijing", &draft.text, 64)
+			heading60(c, "设置所在城市", 24, 23, 17, t.text, dw-96)
+			label60(c, "填写城市后，查看当地天气和降水提醒。", 24, 49, 13, t.secondary, 400, dw-48)
+			close := ui.ButtonBase(c).Key("city-dismiss").Absolute().Left(dw - 52).Top(16).Width(28).Height(28).
+				Radius(8).Background(Col(t.inset)).Label("稍后填写城市").Disabled(draft.saving)
+			if close.Hovered() && !draft.saving {
+				close.Background(Col(t.control))
 			}
+			if close.Clicked() && !draft.saving {
+				open = false
+			}
+			close.Children(func() { icon60(c, "close", 7, 7, 14, t.secondary).IgnoreInput(true) })
+
+			label60(c, "城市", 24, 83, 12, t.text, 500, dw-48)
+			const inputTop, inputH, locationTop = 104, 40, 172
+			ui.Box(c).Absolute().Left(24).Top(inputTop).Width(dw-48).Height(inputH).Radius(8).
+				Background(Col(t.inset)).Border(1, Col(t.border)).IgnoreInput(true)
+			input := ui.TextInputBase(c, &draft.text).Absolute().Left(35).Top(inputTop+9).
+				Width(dw-70).Height(22).FixedLineHeight(22).Font(textFamily60("城市")).FontSize(14).
+				Placeholder("例如 上海 / Beijing").TextColor(Col(t.text)).Background(ui.Transparent).
+				Border(0, ui.Transparent).MaxLength(64).Label("城市 · 例如 上海 / Beijing").Disabled(draft.saving)
+			FieldOutline(c, 24, inputTop, dw-48, inputH, 8, input.Focused() && !draft.saving, t.blue)
+
 			locationLabel := "定位当前城市"
 			if draft.locating {
 				locationLabel = "正在定位…"
 			}
-			Button(c, p, "定位当前城市", 28, locationTop, 150, 38, locationLabel, "", true, !draft.locating && !draft.saving, func() { a.requestWeatherLocation(draft) })
-			Label(c, "按网络 IP 估算（wttr.in），不上传 GPS。", 192, locationTop+10, 12, s.OnSurfaceVariant, false, dw-220)
+			Button60(c, &t, locationLabel, 24, locationTop, 112, 30, locationLabel, "", 3, !draft.locating && !draft.saving, func() {
+				a.requestWeatherLocation(draft)
+			}).Label("定位当前城市")
+			label60(c, "按网络 IP 估算（wttr.in），不上传 GPS。", 148, locationTop+7, 12, t.secondary, 400, dw-172)
+			statusY := float32(213)
 			if draft.location != "" {
-				Label(c, "定位结果："+draft.location+" · 请确认或直接修改", 28, locationTop+50, 12, s.OnSurfaceVariant, false, dw-56)
+				label60(c, "定位结果："+draft.location+" · 请确认或直接修改", 24, statusY, 12, t.secondary, 400, dw-48)
+				statusY += 20
 			}
 			if draft.error != "" {
-				Label(c, draft.error, 28, locationTop+77, 12, s.Error, false, dw-56)
+				label60(c, draft.error, 24, statusY, 12, t.red, 400, dw-48)
 			}
-			Button(c, p, "稍后填写", 28, dh-65, 122, 40, "稍后填写", "", true, !draft.saving, func() { open = false })
+			rule60(c, &t, 24, dh-61, dw-48)
+			Button60(c, &t, "稍后填写", dw-210, dh-47, 84, 32, "稍后填写", "", 3, !draft.saving, func() { open = false })
 			label := "保存城市"
+			kind := 0
 			if draft.saving {
 				label = "正在保存…"
 			}
-			Button(c, p, "保存城市", dw-160, dh-65, 132, 40, label, "", false, !draft.saving && a.Connected, a.saveCityPrompt)
+			if draft.saving || !a.Connected {
+				kind = 1
+			}
+			Button60(c, &t, "保存城市", dw-118, dh-47, 94, 32, label, "", kind, !draft.saving && a.Connected, a.saveCityPrompt).
+				Label("保存城市")
 		})
 	})
 	if !open && !draft.saving {

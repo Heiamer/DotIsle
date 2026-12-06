@@ -119,6 +119,7 @@ impl Store {
                 opacity: 1.0,
                 stack_id: String::new(),
                 stack_order: 0,
+                display_position: None,
             });
         }
         if let Err(error) = self.persist() {

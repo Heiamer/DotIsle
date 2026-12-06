@@ -44,6 +44,7 @@ pub enum Kind {
     Plugin,
 }
 impl Kind {
+    #[cfg(test)]
     pub const ALL: [Self; 26] = [
         Self::Clock,
         Self::Calendar,
@@ -72,71 +73,6 @@ impl Kind {
         Self::Quote,
         Self::AppFolder,
     ];
-    pub fn index(self) -> usize {
-        Self::ALL.iter().position(|k| *k == self).unwrap_or(26)
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Clock => "时钟",
-            Self::Calendar => "日历",
-            Self::Todos => "待办",
-            Self::Focus => "专注计时",
-            Self::Music => "音乐",
-            Self::System => "系统状态",
-            Self::Note => "便签",
-            Self::Anniversary => "纪念日倒数",
-            Self::Weather => "天气",
-            Self::Today => "今日概览",
-            Self::Battery => "电量",
-            Self::Storage => "存储空间",
-            Self::WorldClock => "世界时钟",
-            Self::Launcher => "快捷启动",
-            Self::FocusStats => "专注统计",
-            Self::Wireless => "无线设备电量",
-            Self::Schedule => "日程倒计时",
-            Self::ScreenTime => "用机时长",
-            Self::PhotoFrame => "拍立得相框",
-            Self::Dropzone => "文件暂存台",
-            Self::SystemPro => "性能探针 Pro",
-            Self::AnalogClock => "模拟表盘",
-            Self::ActivityRings => "效率三环",
-            Self::QuickDock => "快捷控制",
-            Self::Quote => "杂志日签",
-            Self::AppFolder => "应用文件夹",
-            Self::Plugin => "插件",
-        }
-    }
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::Clock => "让时间，慢慢走",
-            Self::Calendar => "今天，也值得期待",
-            Self::Todos => "给重要的小事一个位置",
-            Self::Focus => "留一段时间给自己",
-            Self::Music => "让喜欢的歌近一点",
-            Self::System => "电脑的状态，一眼知晓",
-            Self::Note => "随手记下，不必打开另一个窗口",
-            Self::Anniversary => "让重要的日子一直在眼前",
-            Self::Weather => "抬眼看看城市的天气",
-            Self::Today => "今天的安排与正在进行的事",
-            Self::Battery => "电量与供电状态，清楚可见",
-            Self::Storage => "为文件留出一点余地",
-            Self::WorldClock => "把远方的时间放在身边",
-            Self::Launcher => "常用程序、文件夹和网页，一点即达",
-            Self::FocusStats => "把投入的时间，慢慢积累起来",
-            Self::Wireless => "已连接的耳机、鼠标和键盘电量",
-            Self::Schedule => "距离下一件重要的事，还有多久",
-            Self::ScreenTime => "看看今天与过去一周的用机时间",
-            Self::PhotoFrame => "把喜欢的桌搭图或回忆摆在桌面",
-            Self::Dropzone => "拖放文件集中暂存，随手取用整理",
-            Self::SystemPro => "实时 CPU、GPU、内存与网卡吞吐波形",
-            Self::AnalogClock => "精工表盘刻度与经典橙色秒针",
-            Self::ActivityRings => "专注、待办与活跃度同心进度三环",
-            Self::QuickDock => "控制中心风格的专注、播控与待办快捷磁贴",
-            Self::Quote => "极简杂志大留白排版，点击切换灵感语录",
-            Self::AppFolder => "四宫格或九宫格收纳常用应用，一点即开",
-            Self::Plugin => "自定义插件积木",
-        }
-    }
     pub fn default_size(self) -> Size {
         if matches!(
             self,
@@ -148,8 +84,10 @@ impl Kind {
         }
     }
 }
-pub const WIDGET_CELL: f64 = 176.0;
-pub const WIDGET_GAP: f64 = 16.0;
+#[cfg(test)]
+const WIDGET_CELL: f64 = 176.0;
+#[cfg(test)]
+const WIDGET_GAP: f64 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -159,15 +97,8 @@ pub enum Size {
     Medium,
     Large,
 }
+#[cfg(test)]
 impl Size {
-    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Small => "小",
-            Self::Medium => "大",
-            Self::Large => "特大",
-        }
-    }
     pub fn grid_span(self) -> (usize, usize) {
         match self {
             Self::Small => (1, 1),
@@ -194,18 +125,18 @@ pub enum Style {
     Pixel,
     Gallery,
 }
+#[cfg(test)]
 impl Style {
-    pub const ALL: [Self; 1] = [Self::Original];
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Original => "默认",
-            Self::Miuix => "MIUIX",
-            Self::Terminal => "终端",
-            Self::Pixel => "像素",
-            Self::Gallery => "留白",
-        }
-    }
+    const ALL: [Self; 1] = [Self::Original];
 }
+/// Coordinates in DIPs relative to the selected display work area.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayPosition {
+    pub display: String,
+    pub x: i32,
+    pub y: i32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Placement {
@@ -239,7 +170,10 @@ pub struct Placement {
     /// 在堆叠分组中的展示顺序索引。
     #[serde(default)]
     pub stack_order: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_position: Option<DisplayPosition>,
 }
+#[cfg(test)]
 impl Placement {
     /// Custom edge-drag size when both axes are usable, otherwise the preset tile size.
     pub fn dimensions(&self) -> (f64, f64) {
@@ -250,6 +184,25 @@ impl Placement {
         }
     }
 }
+fn parse_display_position(value: &Value, old: Option<&DisplayPosition>) -> Result<Option<DisplayPosition>, String> {
+    match value.get("displayPosition") {
+        Some(Value::Null) => Ok(None),
+        Some(position) => {
+            let p: DisplayPosition = serde_json::from_value(position.clone())
+                .map_err(|_| "显示器位置无效")?;
+            if p.display.trim().is_empty() || p.display.len() > 512 || p.display.chars().any(char::is_control)
+                || !(0..=100_000).contains(&p.x) || !(0..=100_000).contains(&p.y)
+            {
+                return Err("显示器位置无效".into());
+            }
+            Ok(Some(p))
+        }
+        // An older client can still move a widget using global pixel coordinates.
+        None if value.get("x").is_some() || value.get("y").is_some() => Ok(None),
+        None => Ok(old.cloned()),
+    }
+}
+
 fn initial_revision() -> u64 {
     1
 }
@@ -375,7 +328,15 @@ impl Store {
                             .enumerate()
                             .all(|(i, p)| !items[..i].iter().any(|a| a.id == p.id)) =>
                 {
-                    s.items = items
+                    s.items = items.into_iter().map(|mut item| {
+                        if item.kind != Kind::Plugin {
+                            item.style = Style::Original;
+                            if !matches!(item.material.as_str(), "solidDark" | "solidLight") {
+                                item.material.clear(); // adaptive solid follows the desktop theme
+                            }
+                        }
+                        item
+                    }).collect()
                 }
                 _ => s.error = Some("桌面组件数据无效，原文件已保留".into()),
             }
@@ -426,6 +387,7 @@ impl Store {
         let stack_order = parse_stack_order(value, "stackOrder", 0)?;
         let x = coordinate(value, "x", 64 + self.items.len() as i32 * 24)?;
         let y = coordinate(value, "y", 80 + self.items.len() as i32 * 24)?;
+        let display_position = parse_display_position(value, None)?;
         self.serial = self.serial.wrapping_add(1);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -448,6 +410,7 @@ impl Store {
             opacity,
             stack_id,
             stack_order,
+            display_position,
         });
         if let Err(e) = self.persist() {
             self.items.pop();
@@ -465,6 +428,7 @@ impl Store {
         let old = self.items[index].clone();
         let x = coordinate(value, "x", old.x)?;
         let y = coordinate(value, "y", old.y)?;
+        let display_position = parse_display_position(value, old.display_position.as_ref())?;
         let size = match value.get("size") {
             None => old.size,
             Some(v) => serde_json::from_value(v.clone()).map_err(|_| "组件尺寸无效")?,
@@ -513,9 +477,12 @@ impl Store {
             && (old.opacity - opacity).abs() < f32::EPSILON
             && old.stack_id == stack_id
             && old.stack_order == stack_order
+            && old.display_position == display_position
+            && value["moveStack"] != true
         {
             return Ok(());
         }
+        let mut previous = vec![(index, old.clone())];
         let p = &mut self.items[index];
         p.x = x;
         p.y = y;
@@ -529,9 +496,23 @@ impl Store {
         p.opacity = opacity;
         p.stack_id = stack_id;
         p.stack_order = stack_order;
+        p.display_position = display_position.clone();
         p.revision = p.revision.saturating_add(1);
+        if value["moveStack"] == true && !old.stack_id.is_empty() {
+            for (i, member) in self.items.iter_mut().enumerate() {
+                if i != index && member.stack_id == old.stack_id {
+                    previous.push((i, member.clone()));
+                    member.x = x;
+                    member.y = y;
+                    member.display_position = display_position.clone();
+                    member.revision = member.revision.saturating_add(1);
+                }
+            }
+        }
         if let Err(e) = self.persist() {
-            self.items[index] = old;
+            for (i, item) in previous {
+                self.items[i] = item;
+            }
             return Err(e);
         }
         Ok(())
@@ -654,9 +635,6 @@ pub struct Date {
     pub year: i32,
     pub month: u32,
     pub day: u32,
-    pub hour: u32,
-    pub minute: u32,
-    pub second: u32,
 }
 impl Date {
     pub fn days(self) -> u32 {
@@ -672,7 +650,8 @@ impl Date {
             _ => 31,
         }
     }
-    pub fn first_weekday(self) -> usize {
+    #[cfg(test)]
+    fn first_weekday(self) -> usize {
         // Gregorian calendar, Monday first. 0001-01-01 was a Monday.
         let y = self.year as i64 - 1;
         let mut days = 365 * y + y / 4 - y / 100 + y / 400;
@@ -681,10 +660,12 @@ impl Date {
         }
         days.rem_euclid(7) as usize
     }
-    pub fn weekday(self) -> usize {
+    #[cfg(test)]
+    fn weekday(self) -> usize {
         (self.first_weekday() + self.day.saturating_sub(1) as usize) % 7
     }
-    pub fn weekday_label(self) -> &'static str {
+    #[cfg(test)]
+    fn weekday_label(self) -> &'static str {
         [
             "星期一",
             "星期二",
@@ -730,6 +711,30 @@ mod tests {
         assert!(restored.error.is_none());
         let _ = std::fs::remove_file(path);
     }
+    #[test]
+    fn display_position_roundtrips_and_moves_an_entire_stack() {
+        let path = temporary("display-position");
+        let mut store = Store::new(path.clone());
+        let a = store.add(&json!({"kind":"clock","stackId":"stack-1"})).unwrap();
+        let b = store.add(&json!({"kind":"calendar","stackId":"stack-1"})).unwrap();
+        assert!(store.items.iter().all(|p| p.display_position.is_none()));
+        let pos = json!({"display":"screen-path","x":214,"y":160});
+        store.update(&json!({"id":a,"x":-1260,"y":80,"displayPosition":pos,"moveStack":true})).unwrap();
+        assert!(store.items.iter().all(|p| (p.x, p.y) == (-1260, 80)));
+        assert!(store.list().as_array().unwrap().iter().all(|p| p["displayPosition"] == pos));
+        let mut restarted = Store::new(path.clone());
+        assert_eq!(restarted.items, store.items);
+        restarted.update(&json!({"id":b,"hidden":true})).unwrap();
+        assert_eq!(restarted.list()[1]["displayPosition"], pos);
+        assert!(restarted.update(&json!({"id":b,"displayPosition":{"display":"bad","x":-3,"y":0}})).is_err());
+        assert_eq!(restarted.list()[1]["displayPosition"], pos);
+        restarted.path = path.join("unwritable-parent");
+        let previous = restarted.items.clone();
+        assert!(restarted.update(&json!({"id":a,"x":420,"y":210,"moveStack":true})).is_err());
+        assert_eq!(restarted.items, previous);
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test]
     fn malformed_updates_never_mutate_a_placement() {
         let mut s = Store::new(PathBuf::new());
@@ -792,9 +797,6 @@ mod tests {
             year: 2026,
             month: 11,
             day: 10,
-            hour: 0,
-            minute: 0,
-            second: 0,
         };
         assert_eq!(d.first_weekday(), 6);
         assert_eq!(d.weekday_label(), "星期二");

@@ -14,6 +14,8 @@ import (
 const mailPageSize = 5
 
 type mailState struct {
+	ctx                                               context.Context
+	cancel                                            context.CancelFunc
 	accounts                                          []*mailAccountState
 	activeID                                          string
 	accountPage                                       int
@@ -88,7 +90,20 @@ func (a *App) closeMailDialog() {
 	m.status = ""
 }
 
-func (a *App) StartMail() {
+func (a *App) syncMailRuntime(connected bool) {
+	if !a.extensionEnabled(PageMail60) {
+		if a.mail.ctx != nil || a.mailOpen {
+			a.StopMail()
+		}
+		return
+	}
+	if connected && a.mail.ctx == nil {
+		a.startMail()
+	}
+}
+
+func (a *App) startMail() {
+	a.mail.ctx, a.mail.cancel = context.WithCancel(context.Background())
 	accounts, err := mailbox.LoadAccounts(a.Data)
 	if err != nil {
 		a.mail.unreadable = !os.IsNotExist(err)
@@ -103,14 +118,17 @@ func (a *App) StartMail() {
 }
 
 func (a *App) StopMail() {
+	a.mailOtpEnabled.Store(false)
 	a.mail.closeRead()
-	for _, entry := range a.mail.accounts {
-		entry.cancel()
+	if a.mail.cancel != nil {
+		a.mail.cancel()
 	}
+	a.mailOpen = false
+	a.mail = mailState{}
 }
 
 func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(a.mail.ctx)
 	entry := &mailAccountState{account: account, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1), status: "正在检查收件箱…"}
 	if initial != nil {
 		entry.messages, entry.validity, entry.loaded = initial.Messages, initial.Validity, true
@@ -125,6 +143,9 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 			request, stop := context.WithTimeout(ctx, 14*time.Second)
 			inbox, err := mailbox.Recent(request, account)
 			stop()
+			if ctx.Err() != nil {
+				return
+			}
 			status, interval := "已连接 · 只读收件箱", 45*time.Second
 			if err != nil {
 				status, interval = err.Error(), 90*time.Second
@@ -162,6 +183,9 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 					}
 				}
 			}
+			if ctx.Err() != nil {
+				return
+			}
 			timer := time.NewTimer(interval)
 			select {
 			case <-ctx.Done():
@@ -185,7 +209,7 @@ func (m *mailState) credentials(exclude *mailAccountState) []mailbox.Account {
 
 func (a *App) connectMail() {
 	m := &a.mail
-	if m.working || m.unreadable || len(m.accounts) >= mailbox.MaxAccounts {
+	if m.ctx == nil || m.working || m.unreadable || len(m.accounts) >= mailbox.MaxAccounts {
 		return
 	}
 	account, err := mailbox.Validate(mailbox.Account{Address: m.address, Server: m.server, Secret: m.secret})
@@ -201,17 +225,22 @@ func (a *App) connectMail() {
 	}
 	accounts := append(m.credentials(nil), account)
 	m.working, m.status = true, "正在测试连接…"
+	ctx, cancel := context.WithTimeout(m.ctx, 14*time.Second)
+	mailSession := m.ctx
 	a.startAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
 		defer cancel()
 		inbox, err := mailbox.Recent(ctx, account)
-		if err == nil && mailbox.SaveAccounts(a.Data, accounts) != nil {
-			err = mailStoreError{}
-		}
 		a.applyAsync(func() {
+			if a.mail.ctx != mailSession {
+				return
+			}
 			m.working = false
 			if err != nil {
 				m.status = err.Error()
+				return
+			}
+			if err := mailbox.SaveAccounts(a.Data, accounts); err != nil {
+				m.status = "无法在当前 Windows 用户下保存加密凭据"
 				return
 			}
 			m.clearForm()
@@ -220,10 +249,6 @@ func (a *App) connectMail() {
 		})
 	})
 }
-
-type mailStoreError struct{}
-
-func (mailStoreError) Error() string { return "无法在当前 Windows 用户下保存加密凭据" }
 
 func (a *App) removeMail(entry *mailAccountState) {
 	m := &a.mail

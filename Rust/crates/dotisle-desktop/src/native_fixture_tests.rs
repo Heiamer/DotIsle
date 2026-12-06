@@ -161,6 +161,7 @@ fn fill_slots_and_hits(state: &mut FixtureState) {
         dropzone_items: &[],
         photo_image: None,
         photo_meta: (0, 0),
+        app_folder_icons: None,
         pro: None,
         stack_info: slot.stack_info,
         quote_index: 0,
@@ -453,6 +454,8 @@ fn native_stack_private_hwnd_routes_real_hits_and_wheel() {
     );
     let desc = MonitorDesc {
         key: "native-stack-fixture".into(),
+        primary: true,
+        screen: (0, 0, rect.right, rect.bottom),
         phys_x: 0,
         phys_y: 0,
         phys_w: rect.right as u32,

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from benchmark_center import center_window
 from benchmark_idle_reminders import sample
 from verify_pomodoro import Runtime
-from verify_unified_center import children, stop, wait, widget_windows
+from verify_unified_center import host, stop, wait, widget_windows
 
 
 kernel = c.WinDLL('kernel32', use_last_error=True)
@@ -36,7 +36,7 @@ def run(runtime, scratch, profile, seconds, music_source=None, require_idle_exit
         if profile:
             env['DOTISLE_TEST_WIDGET_GPU'] = profile
         app.launch(env=env)
-        pid = lambda: next((p['pid'] for p in children(app) if p['name'] == 'LyricIsland.Center.exe'), None)
+        pid = lambda: host(app)
 
         def add(kind, count, x):
             reply = app.request('widgetAdd', {'kind': kind, 'size': 'medium', 'style': 'original', 'x': x, 'y': 160})

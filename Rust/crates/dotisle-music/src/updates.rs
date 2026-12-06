@@ -8,11 +8,23 @@ pub fn installed_version()->String {
 }
 pub const RELEASES:&str="https://github.com/Heiamer/DotIsle/releases/latest";
 const RELEASE_MANIFEST:&str="https://raw.githubusercontent.com/Heiamer/DotIsle/main/Assets/UpdateManifest.json";
-fn version(input:&str)->Option<[u32;4]>{
-    let input=input.strip_prefix('v').unwrap_or(input);let mini=input.ends_with("mini");let input=if mini{input.strip_suffix("mini").unwrap().trim_end_matches('-')}else{input};
-    let parts=input.split('.').collect::<Vec<_>>();
-    if !(2..=3).contains(&parts.len()){return None}
-    let mut out=[0;4];out[3]=if mini{1}else{0};for (i,p) in parts.iter().enumerate(){if p.is_empty()||!p.bytes().all(|c|c.is_ascii_digit()){return None}out[i]=p.parse().ok()?;}Some(out)
+fn version(input: &str) -> Option<[u32; 4]> {
+    let input = input.strip_prefix('v').unwrap_or(input);
+    let (input, mini) = match input.strip_suffix("mini") {
+        Some(base) => (base.trim_end_matches('-'), 1),
+        None => (input, 0),
+    };
+    let parse = |part: &str| -> Option<u32> {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    let mut parts = input.split('.');
+    let major = parse(parts.next()?)?;
+    let minor = parse(parts.next()?)?;
+    let patch = parse(parts.next().unwrap_or("0"))?;
+    parts.next().is_none().then_some([major, minor, patch, mini])
 }
 pub fn describe(release:&Value,current:&str)->Result<Value,String>{
     if release["draft"]==true||release["prerelease"]==true{return Err("未找到正式更新".into())}
@@ -26,11 +38,24 @@ pub fn describe(release:&Value,current:&str)->Result<Value,String>{
     Ok(json!({"success":true,"message":if newer{format!("发现新版本 {tag}，点击“下载并更新”自动安装，保留现有设置。")}else{format!("当前已是最新版本（{current}）")},"newer":newer,"version":tag,"url":RELEASES}))
 }
 fn sources()->Value{let path=std::env::current_exe().ok().and_then(|p|p.parent().map(|p|p.join("Assets/UpdateSources.json")));path.and_then(|p|std::fs::read(p).ok()).and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_else(||serde_json::from_str(include_str!("../../../../Assets/UpdateSources.json")).unwrap_or_else(|_|json!({})))}
-fn repository(input:&str,host:&str)->Result<String,String>{let prefix=format!("https://{host}/");let slug=input.trim().strip_prefix(&prefix).ok_or("更新源必须使用官方 HTTPS 仓库地址")?.trim_end_matches('/').trim_end_matches(".git");let parts=slug.split('/').collect::<Vec<_>>();if parts.len()!=2||parts.iter().any(|p|p.is_empty()||!p.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.".contains(&b))||*p=="."||*p==".."){return Err("更新仓库地址无效".into())}Ok(slug.to_owned())}
+fn repository(input: &str, host: &str) -> Result<String, String> {
+    let prefix = format!("https://{host}/");
+    let slug = input.trim().strip_prefix(&prefix)
+        .ok_or("更新源必须使用官方 HTTPS 仓库地址")?
+        .trim_end_matches('/')
+        .trim_end_matches(".git");
+    let valid_segment = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    if !slug.split_once('/').is_some_and(|(owner, repo)| valid_segment(owner) && valid_segment(repo)) {
+        return Err("更新仓库地址无效".into());
+    }
+    Ok(slug.to_owned())
+}
+#[cfg(test)]
 fn mirror_asset_url(host:&str,slug:&str,release_id:u64,assets:&Value,name:&str)->Result<String,String>{let item=assets.as_array().and_then(|a|a.iter().find(|a|a["name"].as_str().or_else(||a["file_name"].as_str())==Some(name))).ok_or_else(||format!("国内发行版缺少 {name}"))?;let id=item["id"].as_u64().filter(|n|*n>0).ok_or("国内附件标识无效")?;Ok(format!("https://{host}/api/v5/repos/{slug}/releases/{release_id}/attach_files/{id}/download"))}
-fn gitee_asset_url(slug:&str,release_id:u64,assets:&Value,name:&str)->Result<String,String>{mirror_asset_url("gitee.com",slug,release_id,assets,name)}
 fn check_mirror(host:&str,repo:&str,label:&str)->Result<Value,String>{let slug=repository(repo,host)?;let api=format!("https://{host}/api/v5/repos/{slug}");let ctx=crate::http::RequestContext::new(Duration::from_secs(10));let release=match crate::http::get_system(&format!("{api}/releases/latest"),&ctx){Ok(value)=>value,Err(_)=>{let list=crate::http::get_system(&format!("{api}/releases?per_page=100"),&ctx)?;list.as_array().into_iter().flatten().filter(|r|describe(r,&installed_version()).is_ok()).max_by_key(|r|version(r["tag_name"].as_str().unwrap_or(""))).cloned().ok_or("所选渠道还没有有效的已发布版本")?}};let mut result=describe(&release,&installed_version())?;let tag=release["tag_name"].as_str().ok_or("国内版本号缺失")?;result["source"]=json!(label);result["url"]=json!(format!("https://{host}/{slug}/releases/tag/{tag}"));if result["newer"]==true{let v=tag.trim_start_matches('v');let pairs=[(format!("DotIsle-{v}-SHA256.txt"),format!("DotIsle-{v}-Portable.7z")),(format!("LyricIsland-{v}-SHA256.txt"),format!("LyricIsland-{v}-Portable.zip"))];let direct=|name:&str|release["assets"].as_array().and_then(|items|items.iter().find(|item|item["name"].as_str()==Some(name))).and_then(|item|item["browser_download_url"].as_str()).map(str::to_owned);let mut found=false;for (manifest_name,package_name) in &pairs{if let (Some(manifest),Some(package))=(direct(manifest_name),direct(package_name)){result["manifestUrl"]=json!(manifest);result["zipUrl"]=json!(package);found=true;break;}}if !found{let id=release["id"].as_u64().filter(|n|*n>0).ok_or("国内发行版标识无效")?;let attachments=crate::http::get_system(&format!("{api}/releases/{id}/attach_files?per_page=100"),&ctx)?;let mut listed:Vec<(String,String)>=Vec::new();for item in attachments.as_array().into_iter().flatten(){let Some(file_id)=item["id"].as_u64().filter(|n|*n>0) else{continue};let name=item["name"].as_str().or_else(||item["file_name"].as_str()).unwrap_or("");listed.push((name.to_owned(),format!("{api}/releases/{id}/attach_files/{file_id}/download")));}for (manifest_name,package_name) in &pairs{let manifest=listed.iter().find(|(name,_)|name==manifest_name).map(|(_,url)|url.clone());let package=listed.iter().find(|(name,_)|name==package_name).map(|(_,url)|url.clone());if let (Some(manifest),Some(package))=(manifest,package){result["manifestUrl"]=json!(manifest);result["zipUrl"]=json!(package);found=true;break;}}}if !found{return Err("国内发行版缺少更新附件".into())}}Ok(result)}
-fn check_gitee(repo:&str)->Result<Value,String>{check_mirror("gitee.com",repo,"Gitee 国内源")}
 fn manifest_release(value:Value)->Result<Value,String>{
     if value["published"]!=true{return Err("备用清单对应版本尚未发布".into())}
     describe(&value,&installed_version())?;Ok(value)
@@ -94,7 +119,7 @@ pub fn install()->Result<Value,String>{
 }
 #[cfg(test)]mod tests{use super::*;
     #[test]fn repositories_require_expected_hosts_and_two_safe_segments(){assert_eq!(repository("https://gitee.com/team/dotisle.git","gitee.com").unwrap(),"team/dotisle");for url in ["http://gitee.com/a/b","https://evil.test/a/b","https://gitee.com/a/b/extra","https://gitee.com/a/..","https://gitee.com/a/b?q=x"]{assert!(repository(url,"gitee.com").is_err());}}
-    #[test]fn domestic_urls_are_constructed_from_validated_attachment_ids(){let assets=json!([{"name":"LyricIsland-1.3.1-Portable.zip","id":42,"browser_download_url":"https://evil.test"}]);assert_eq!(gitee_asset_url("team/dotisle",7,&assets,"LyricIsland-1.3.1-Portable.zip").unwrap(),"https://gitee.com/api/v5/repos/team/dotisle/releases/7/attach_files/42/download");assert_eq!(mirror_asset_url("gitcode.com","Heiamer/Dotisle",9,&assets,"LyricIsland-1.3.1-Portable.zip").unwrap(),"https://gitcode.com/api/v5/repos/Heiamer/Dotisle/releases/9/attach_files/42/download");assert!(gitee_asset_url("team/dotisle",7,&assets,"missing").is_err());}
+    #[test]fn domestic_urls_are_constructed_from_validated_attachment_ids(){let assets=json!([{"name":"LyricIsland-1.3.1-Portable.zip","id":42,"browser_download_url":"https://evil.test"}]);assert_eq!(mirror_asset_url("gitee.com","team/dotisle",7,&assets,"LyricIsland-1.3.1-Portable.zip").unwrap(),"https://gitee.com/api/v5/repos/team/dotisle/releases/7/attach_files/42/download");assert_eq!(mirror_asset_url("gitcode.com","Heiamer/Dotisle",9,&assets,"LyricIsland-1.3.1-Portable.zip").unwrap(),"https://gitcode.com/api/v5/repos/Heiamer/Dotisle/releases/9/attach_files/42/download");assert!(mirror_asset_url("gitee.com","team/dotisle",7,&assets,"missing").is_err());}
     #[test]fn compares_numeric_versions_and_never_downgrades(){
         assert_eq!(describe(&json!({"tag_name":"v1.10"}),"1.2.0").unwrap()["newer"],true);
         assert_eq!(describe(&json!({"tag_name":"v1.1"}),"1.2.0").unwrap()["newer"],false);

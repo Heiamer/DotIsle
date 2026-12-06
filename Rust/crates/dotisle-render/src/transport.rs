@@ -5,10 +5,17 @@ use vello::{Scene,kurbo::{Affine,Circle,Rect,RoundedRect,Stroke},peniko::Fill};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TransportTheme{Reef,Ripple,Sand,Mist,Glaze,InkIsle,Tide,Whitespace,Halo,Layered}
 impl TransportTheme{
-    pub const ALL:[Self;10]=[Self::Reef,Self::Ripple,Self::Sand,Self::Mist,Self::Glaze,Self::InkIsle,Self::Tide,Self::Whitespace,Self::Halo,Self::Layered];
+    pub const ALL:[Self;8]=[Self::Reef,Self::Sand,Self::Mist,Self::InkIsle,Self::Tide,Self::Whitespace,Self::Halo,Self::Layered];
     pub fn key(self)->&'static str{match self{Self::Reef=>"Reef",Self::Ripple=>"Ripple",Self::Sand=>"Sand",Self::Mist=>"Mist",Self::Glaze=>"Glaze",Self::InkIsle=>"InkIsle",Self::Tide=>"Tide",Self::Whitespace=>"Whitespace",Self::Halo=>"Halo",Self::Layered=>"Layered"}}
     pub fn label(self)->&'static str{match self{Self::Reef=>"礁石",Self::Ripple=>"涟漪",Self::Sand=>"细砂",Self::Mist=>"晨雾",Self::Glaze=>"琉璃",Self::InkIsle=>"墨屿",Self::Tide=>"双潮",Self::Whitespace=>"留白",Self::Halo=>"光环",Self::Layered=>"叠影"}}
-    pub fn from_setting(s:&str)->Self{Self::ALL.into_iter().find(|t|t.key()==s).unwrap_or(Self::Layered)}
+    pub fn resolve(s: &str) -> Option<Self> {
+        match s {
+            "Ripple" => Some(Self::Reef),
+            "Glaze" => Some(Self::Mist),
+            _ => Self::ALL.into_iter().find(|theme| theme.key() == s),
+        }
+    }
+    pub fn from_setting(s:&str)->Self{Self::resolve(s).unwrap_or(Self::Layered)}
 }
 /// All colors are ARGB. `accent` is the component color, `on_accent` a readable ink for it,
 /// `control` the card-level icon color, and `tonal` the secondary container.

@@ -1,4 +1,5 @@
 //! All visible pixels, including text, artwork, icons and focus rings, are Vello scenes.
+use crate::text_quality::TextQuality;
 use parley::{
     Alignment, AlignmentOptions, FontContext, FontStack, FontWeight, Layout, LayoutContext,
     PositionedLayoutItem, StyleProperty,
@@ -153,6 +154,14 @@ pub struct Text {
     /// pinned default metrics in `cache` are never disturbed by a face swap.
     face_cache: HashMap<(String, String, u32, u16), Layout<()>>,
     resources: HashMap<(u64, u32), FontData>,
+    /// `units_per_em` per (blob id, face index). Needed to convert a device-space
+    /// stem delta into the font-unit expansion glifo caches at `upem` size.
+    /// Interior mutability keeps the glyph loop from borrowing `self` mutably
+    /// while a layout is borrowed immutably.
+    upem: std::cell::RefCell<HashMap<(u64, u32), f32>>,
+    /// Captured text-quality policy. It is a field rather than a global read so
+    /// that switching it can invalidate exactly the shaping caches it affects.
+    quality: TextQuality,
     ink_cache: HashMap<(String, u32, u16, bool), (f64, f64)>,
     /// Japanese fallback is registered only when text contains Japanese kana.
     japanese: Option<std::path::PathBuf>,
@@ -193,6 +202,8 @@ impl Text {
             cache: HashMap::new(),
             face_cache: HashMap::new(),
             resources: HashMap::new(),
+            upem: Default::default(),
+            quality: TextQuality::active(),
             ink_cache: HashMap::new(),
             japanese: None,
         }
@@ -352,13 +363,16 @@ impl Text {
                     let font = self
                         .resources
                         .entry(id)
-                        .or_insert_with(|| FontData::new(font.data.clone(), font.index));
+                        .or_insert_with(|| FontData::new(font.data.clone(), font.index))
+                        .clone();
+                    let embolden = self.embolden_units(id, run.font_size());
                     let mut gx = g.offset();
                     let gy = g.baseline();
                     scene
-                        .draw_glyphs(font)
+                        .draw_glyphs(&font)
                         .font_size(run.font_size())
                         .normalized_coords(run.normalized_coords())
+                        .embolden(embolden)
                         .transform(Affine::translate((x, y)))
                         .brush(alpha(argb, (argb >> 24) as f32 / 255.))
                         .draw(
@@ -596,6 +610,10 @@ impl Text {
                 format!("'{safe}', 'Noto Sans SC', 'Noto Sans JP', sans-serif").into(),
             )));
             builder.push_default(StyleProperty::FontWeight(FontWeight::new(weight as f32)));
+            let tracking = self.quality.tracking_px(size);
+            if tracking != 0. {
+                builder.push_default(StyleProperty::LetterSpacing(tracking));
+            }
             let mut layout = builder.build(text);
             layout.break_all_lines(None);
             layout.align(None, Alignment::Start, AlignmentOptions::default());
@@ -707,6 +725,10 @@ impl Text {
         builder.push_default(StyleProperty::FontSize(size));
         builder.push_default(StyleProperty::FontStack(FontStack::Source(stack.into())));
         builder.push_default(StyleProperty::FontWeight(FontWeight::new(weight as f32)));
+        let tracking = self.quality.tracking_px(size);
+        if tracking != 0. {
+            builder.push_default(StyleProperty::LetterSpacing(tracking));
+        }
         let mut layout = builder.build(text);
         layout.break_all_lines(None);
         layout.align(None, Alignment::Start, AlignmentOptions::default());
@@ -746,13 +768,16 @@ impl Text {
                     let font = self
                         .resources
                         .entry(id)
-                        .or_insert_with(|| FontData::new(font.data.clone(), font.index));
+                        .or_insert_with(|| FontData::new(font.data.clone(), font.index))
+                        .clone();
+                    let embolden = self.embolden_units(id, run.font_size());
                     let mut gx = g.offset();
                     let gy = g.baseline();
                     scene
-                        .draw_glyphs(font)
+                        .draw_glyphs(&font)
                         .font_size(run.font_size())
                         .normalized_coords(run.normalized_coords())
+                        .embolden(embolden)
                         .transform(Affine::translate((x, y)))
                         .brush(alpha(argb, (argb >> 24) as f32 / 255.))
                         .draw(
@@ -783,7 +808,45 @@ impl Text {
         self.registered.push(blob);
         self.cache.clear();
         self.ink_cache.clear();
+        self.upem.borrow_mut().clear();
         Ok(())
+    }
+    /// 切换文字质量策略。tracking 参与排版宽度，所以换策略必须重建排版缓存；
+    /// 膨胀量只影响轮廓，glifo 的轮廓缓存自带 embolden 分量，无需清理。
+    pub fn set_quality(&mut self, quality: TextQuality) {
+        if self.quality == quality {
+            return;
+        }
+        self.quality = quality;
+        self.cache.clear();
+        self.face_cache.clear();
+        self.ink_cache.clear();
+    }
+    pub fn quality(&self) -> TextQuality {
+        self.quality
+    }
+    /// 该字形的 stem darkening 量（字体单位）。查不到 `head` 表时返回 0，
+    /// 即退化为不加粗，而不是让整段文字消失。
+    fn embolden_units(&self, id: (u64, u32), size: f32) -> f32 {
+        if !self.quality.stem_darkening {
+            return 0.;
+        }
+        let mut cache = self.upem.borrow_mut();
+        let upem = if let Some(value) = cache.get(&id) {
+            *value
+        } else {
+            let Some(font) = self.resources.get(&id) else {
+                return 0.;
+            };
+            use skrifa::raw::TableProvider as _;
+            let value = skrifa::FontRef::from_index(font.data.data(), font.index)
+                .ok()
+                .and_then(|f| f.head().ok())
+                .map_or(0., |head| head.units_per_em() as f32);
+            cache.insert(id, value);
+            value
+        };
+        self.quality.embolden_font_units(size, upem)
     }
     fn layout_key(
         &mut self,
@@ -815,6 +878,12 @@ impl Text {
             builder.push_default(StyleProperty::FontFeatures(
                 parley::style::FontSettings::from("\"tnum\" 1"),
             ));
+            // 小字号加宽、大字收紧。parley 的 LetterSpacing 直接作用在 advance 上，
+            // 因此宽度、省略号拟合与裁剪矩形会一起变化，不需要额外补偿。
+            let tracking = self.quality.tracking_px(size);
+            if tracking != 0. {
+                builder.push_default(StyleProperty::LetterSpacing(tracking));
+            }
             let mut layout = builder.build(text);
             layout.break_all_lines(None);
             layout.align(None, Alignment::Start, AlignmentOptions::default());

@@ -359,9 +359,10 @@ impl Surface {
         *self.target_texture.get_mut() = None;
     }
     pub fn draw(&mut self, scene: &Scene, scale: f64, present: bool) -> Result<(), String> {
-        self.draw_inner(scene, scale, present)
+        self.draw_frame(scene, scale, present).map(|_| ())
     }
-    fn draw_inner(&mut self, scene: &Scene, scale: f64, present: bool) -> Result<(), String> {
+    /// A skipped swapchain acquisition keeps the current content and asks the caller to retry.
+    pub fn draw_frame(&mut self, scene: &Scene, scale: f64, present: bool) -> Result<bool, String> {
         let draw_at = std::time::Instant::now();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.renderer.borrow_mut().prepare(
@@ -381,14 +382,14 @@ impl Surface {
                 wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                     // Preserve atlas uploads without rasterizing an unpresentable frame.
                     self.queue.submit([encoder.finish()]);
-                    return Ok(());
+                    return Ok(false);
                 }
                 wgpu::CurrentSurfaceTexture::Outdated => {
                     // Preparation may have uploaded new atlas images. Keep those
                     // uploads valid even when this swapchain frame is skipped.
                     self.queue.submit([encoder.finish()]);
                     self.surface.configure(&self.device, &self.config);
-                    return Ok(());
+                    return Ok(false);
                 }
                 wgpu::CurrentSurfaceTexture::Lost => {
                     self.queue.submit([encoder.finish()]);
@@ -399,7 +400,7 @@ impl Surface {
                     }
                     .map_err(|e| e.to_string())?;
                     self.surface.configure(&self.device, &self.config);
-                    return Ok(());
+                    return Ok(false);
                 }
                 wgpu::CurrentSurfaceTexture::Validation => {
                     self.queue.submit([encoder.finish()]);
@@ -487,7 +488,7 @@ impl Surface {
                 );
             }
         }
-        Ok(())
+        Ok(present)
     }
     pub fn snapshot(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let mut target = self.target_texture.borrow_mut();
@@ -560,6 +561,20 @@ impl Offscreen {
         height: u32,
         path: &Path,
     ) -> Result<(), String> {
+        self.render_capture(scene, width, height)
+            .and_then(|texture| save_texture(&self.device, &self.queue, &texture, path, false))
+    }
+
+    pub fn capture_png(&mut self, scene: &Scene, width: u32, height: u32) -> Result<Vec<u8>, String> {
+        let texture = self.render_capture(scene, width, height)?;
+        let pixels = read_texture(&self.device, &self.queue, &texture, true)?;
+        let mut png = Vec::new();
+        image::ImageEncoder::write_image(image::codecs::png::PngEncoder::new(&mut png),
+            &pixels, width, height, image::ExtendedColorType::Rgba8).map_err(|error| error.to_string())?;
+        Ok(png)
+    }
+
+    fn render_capture(&mut self, scene: &Scene, width: u32, height: u32) -> Result<wgpu::Texture, String> {
         let texture = texture(&self.device, width, height, wgpu::TextureFormat::Rgba8Unorm);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.renderer.render(
@@ -573,7 +588,7 @@ impl Offscreen {
             &texture.create_view(&Default::default()),
         )?;
         self.queue.submit([encoder.finish()]);
-        save_texture(&self.device, &self.queue, &texture, path, false)
+        Ok(texture)
     }
 }
 

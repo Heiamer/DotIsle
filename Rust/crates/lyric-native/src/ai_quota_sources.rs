@@ -667,7 +667,7 @@ pub fn read(row: &Profile, data: &Path, now: i64, cancel: Arc<AtomicBool>) -> Re
         },
         now,
     );
-    if !row.valid() {
+    if cancel.load(std::sync::atomic::Ordering::Acquire) || !row.valid() {
         return result;
     }
     let mut context = RequestContext::new(Duration::from_secs(12));

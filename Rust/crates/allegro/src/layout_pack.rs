@@ -182,6 +182,7 @@ pub fn import_dotlayout(
             opacity: op,
             stack_id: item.stack_id.clone(),
             stack_order: item.stack_order,
+            display_position: None,
         });
     }
 

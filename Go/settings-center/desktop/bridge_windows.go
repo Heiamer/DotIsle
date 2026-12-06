@@ -1,14 +1,17 @@
 //go:build windows
 
-// Package desktop embeds the desktop renderer through a small, versioned C ABI.
-// Go owns the state pump; Rust owns only widget windows on its pinned UI thread.
+// Package desktop bridges snapshots to the desktop renderer's versioned C ABI.
 package desktop
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"golang.org/x/sys/windows"
+	"image"
+	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -64,67 +67,182 @@ func load() error {
 	return nil
 }
 
-type Host struct {
-	data     string
-	started  bool
-	done     chan error
-	finished bool
+// Preview draws a single library entry through the desktop card renderer.
+func Preview(value any) (image.Image, error) {
+	if err := load(); err != nil {
+		return nil, err
+	}
+	preview, err := library.dll.FindProc("dotisle_desktop_preview")
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 1024*1024)
+	n, _, _ := preview.Call(uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)))
+	runtime.KeepAlive(raw)
+	if int(n) <= 0 || n > uintptr(len(out)) {
+		return nil, fmt.Errorf("桌面组件预览不可用")
+	}
+	return png.Decode(bytes.NewReader(out[:n]))
 }
 
+type Host struct {
+	data    string
+	worker  *hostProcess
+	retryAt time.Time
+}
+
+type hostProcess struct {
+	process *os.Process
+	input   *os.File
+	updates chan []byte
+	done    chan error
+}
+
+const HostFlag = "desktop-widget-host"
+
 func New(data string) *Host { return &Host{data: data} }
+
+// Its winit event loop can only be created once per process. A dedicated owner
+// lets the center discard every widget window and rendering resource on disable,
+// while music layout editing in the center remains usable.
 func (h *Host) Apply(state map[string]any) error {
-	if h.finished {
+	settings, _ := state["settings"].(map[string]any)
+	items, _ := state["desktopWidgets"].([]any)
+	if settings["WidgetSystemEnabled"] == false || len(items) == 0 {
+		h.Stop()
 		return nil
 	}
-	if h.started {
+	if h.worker != nil {
 		select {
-		case err := <-h.done:
-			h.finished = true
-			return err
+		case err := <-h.worker.done:
+			h.closeWorker()
+			h.retryAt = time.Now().Add(5 * time.Second)
+			return fmt.Errorf("桌面组件宿主已退出：%v", err)
 		default:
 		}
-	}
-	if !h.started {
-		items, _ := state["desktopWidgets"].([]any)
-		if len(items) == 0 {
+	} else {
+		if time.Now().Before(h.retryAt) {
 			return nil
 		}
+		if err := h.start(); err != nil {
+			h.retryAt = time.Now().Add(5 * time.Second)
+			return err
+		}
 	}
-	if err := load(); err != nil {
-		return err
-	}
+	// A slow renderer must not block the center or queue obsolete snapshots.
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
+	raw = append(raw, '\n')
+	updates := h.worker.updates
+	select {
+	case updates <- raw:
+	default:
+		select {
+		case <-updates:
+		default:
+		}
+		updates <- raw
+	}
+	return nil
+}
+
+func (h *Host) start() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer read.Close()
+	cmd := exec.Command(exe, "--"+HostFlag, "--data-dir", h.data)
+	cmd.Stdin = read
+	if err := cmd.Start(); err != nil {
+		write.Close()
+		return fmt.Errorf("无法启动桌面组件宿主：%w", err)
+	}
+	worker := &hostProcess{process: cmd.Process, input: write, updates: make(chan []byte, 1), done: make(chan error, 1)}
+	h.worker = worker
+	go func() { worker.done <- cmd.Wait() }()
+	go func() {
+		defer write.Close()
+		for raw := range worker.updates {
+			if _, err := write.Write(raw); err != nil {
+				return
+			}
+		}
+	}()
+	return nil
+}
+
+func (h *Host) closeWorker() {
+	close(h.worker.updates)
+	h.worker.input.Close()
+	h.worker = nil
+}
+
+func (h *Host) Stop() {
+	if worker := h.worker; worker != nil {
+		// Termination and join release the dedicated renderer even if a frame
+		// is in progress. Placement writes are owned by the native main process.
+		_ = worker.process.Kill()
+		h.closeWorker()
+		<-worker.done
+	}
+	h.retryAt = time.Time{}
+}
+
+// RunHost runs in the dedicated child. EOF also stops it if its center exits
+// without running deferred cleanup (for example during an update).
+func RunHost(data string) error {
+	dec := json.NewDecoder(os.Stdin)
+	var first json.RawMessage
+	if err := dec.Decode(&first); err != nil {
+		return err
+	}
+	if err := load(); err != nil {
+		return err
+	}
+	if err := pushSnapshot(first); err != nil {
+		return err
+	}
+	go func() {
+		defer library.stop.Call()
+		for {
+			var raw json.RawMessage
+			if dec.Decode(&raw) != nil || pushSnapshot(raw) != nil {
+				return
+			}
+		}
+	}()
+	path := []byte(data)
+	if len(path) == 0 {
+		return fmt.Errorf("桌面组件数据目录为空")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	code, _, _ := library.run.Call(uintptr(unsafe.Pointer(&path[0])), uintptr(len(path)))
+	runtime.KeepAlive(path)
+	if code != 0 {
+		return fmt.Errorf("桌面组件运行已结束（代码 %d）", code)
+	}
+	return nil
+}
+
+func pushSnapshot(raw []byte) error {
 	code, _, _ := library.snapshot.Call(uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)))
 	runtime.KeepAlive(raw)
 	if code != 0 {
 		return fmt.Errorf("桌面组件状态同步失败：%d", code)
 	}
-	if !h.started {
-		h.started = true
-		h.done = make(chan error, 1)
-		path := []byte(h.data)
-		go func() {
-			runtime.LockOSThread()
-			defer runtime.UnlockOSThread()
-			code, _, _ := library.run.Call(uintptr(unsafe.Pointer(&path[0])), uintptr(len(path)))
-			h.done <- fmt.Errorf("桌面组件运行已结束（代码 %d），请重新启动控制中心", code)
-			runtime.KeepAlive(path)
-		}()
-	}
 	return nil
-}
-func (h *Host) Stop() {
-	if h.started && !h.finished {
-		library.stop.Call()
-		select {
-		case <-h.done:
-			h.finished = true
-		case <-time.After(5 * time.Second):
-		}
-	}
 }
 
 // Layout uses the same validation and geometry as the native music island.

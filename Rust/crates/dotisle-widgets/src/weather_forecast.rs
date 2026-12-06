@@ -67,11 +67,20 @@ pub fn parse(place: &Value, response: &Value) -> Result<Value, String> {
         probability:number(&h["precipitation_probability"][i]).filter(|v|(0. ..=100.).contains(v)),
     })).collect::<Vec<_>>();
     let (windows,through)=providers::windows(&slots,now,offset,false);
+    let hourly_temperature = times.iter().enumerate().filter_map(|(i, time)| {
+        let time = time.as_i64()?;
+        if time < now { return None; }
+        let stamp = time.checked_add(offset)?;
+        let value = number(h["temperature_2m"].get(i)?)?;
+        let hour = stamp.rem_euclid(86400) / 3600;
+        Some(json!({"hour": format!("{hour:02}"), "value": value}))
+    }).take(7).collect::<Vec<_>>();
     Ok(json!({"city":place["name"],"region":place["admin1"],"temperature":temperature,
         "code":c["weather_code"],"day":c["is_day"],"time":now,"utcOffsetSeconds":offset,
         "high":response["daily"]["temperature_2m_max"][0],"low":response["daily"]["temperature_2m_min"][0],
         "precipitation":windows,"precipitationForecastAvailable":through>=now+10800,
-        "forecastThrough":through,"forecastResolutionMinutes":60,"source":"Open-Meteo","stale":false}))
+        "forecastThrough":through,"forecastResolutionMinutes":60,"source":"Open-Meteo","stale":false,
+        "hourlyTemperature":hourly_temperature}))
 }
 
 #[cfg(test)] mod tests {

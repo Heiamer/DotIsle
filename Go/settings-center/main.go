@@ -35,14 +35,22 @@ func main() {
 		}
 		return
 	}
-	startupMark("main")
 	tuneGC()
 	dataFlag := flag.String("data-dir", "", "island data directory")
 	warm := flag.Bool("warm", false, "start desktop widgets without showing the center")
+	widgetHost := flag.Bool(desktop.HostFlag, false, "run the desktop widget renderer")
 	verify := flag.String("verify", "", "capture the packaged control center and desktop renderer")
 	health := flag.String("module-health", "", "check embedded renderer and theme interfaces")
 	checkRenderer := flag.Bool("check-renderer-build", false, "require the production MyGo hardware renderer patch")
 	flag.Parse()
+	if *widgetHost {
+		if err := desktop.RunHost(island.DataDir(*dataFlag)); err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
+	startupMark("main")
 	if *checkRenderer {
 		if !ui.HasHardwareRenderer() {
 			log.Print("missing production MyGo renderer patch")
@@ -95,8 +103,7 @@ func main() {
 	mygo.App.WhenReady(func() {
 		startupMark("ready")
 		app.ShowCenter = center.show
-		app.StartMail()
-		// Closing the last MyGo window must not stop the embedded desktop host.
+		// Closing the last MyGo window must not stop active background work.
 		mygo.App.OnWindowAllClosed(func() {})
 		if !*warm {
 			app.StartSignature()

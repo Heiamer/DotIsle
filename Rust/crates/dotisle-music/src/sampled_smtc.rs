@@ -8,18 +8,20 @@ pub(crate) struct SampledTimeline {
     anchor: f64,
     seconds: f64,
     playing: bool,
+    moving: bool,
     rate: f64,
     presented: Option<f64>,
 }
 
 impl SampledTimeline {
     fn estimate(&self, now: f64) -> f64 {
-        self.seconds + if self.playing { (now - self.anchor).max(0.) * self.rate } else { 0. }
+        self.seconds + if self.playing && self.moving { (now - self.anchor).max(0.) * self.rate } else { 0. }
     }
 
     pub(crate) fn observe(&mut self, sample: Option<(f64, i64)>, playing: bool, rate: f64, unix: i64, now: f64) {
-        let rate = if rate.is_finite() && rate > 0. && rate <= 16. { rate } else { 1. };
-        if playing != self.playing || rate != self.rate {
+        let rate = if (0.0..=32.).contains(&rate) { rate } else { 1. };
+        let state_changed = playing != self.playing || rate != self.rate;
+        if state_changed {
             self.seconds = self.estimate(now);
             self.anchor = now;
             self.playing = playing;
@@ -35,13 +37,17 @@ impl SampledTimeline {
         self.last = Some((raw, timestamp));
         // When paused, a new timestamp alone must not drag the line backwards.
         if !playing && !position_changed { return }
-        let age = if playing && timestamp > 0 { (unix - timestamp).max(0) as f64 / 1000. } else { 0. };
+        // A new timestamp with the same position during steady playback can
+        // be a buffering update. Wait for motion instead of extending it.
+        let stalled = playing && !position_changed && !state_changed;
+        let age = if playing && !stalled && timestamp > 0 { unix.saturating_sub(timestamp).max(0) as f64 / 1000. } else { 0. };
         let incoming = raw + age * rate;
-        if first || !playing || moved_back || (incoming - self.estimate(now)).abs() > 0.25 {
+        if first || !playing || stalled || moved_back || (incoming - self.estimate(now)).abs() > 0.25 {
             self.presented = None;
         }
         self.seconds = incoming;
         self.anchor = now;
+        self.moving = !stalled && timestamp > 0;
     }
 
     pub(crate) fn position(&mut self, now: f64, duration: f64) -> f64 {
@@ -51,9 +57,15 @@ impl SampledTimeline {
         value
     }
 
-    pub(crate) fn synchronize(&mut self, seconds: f64, now: f64) {
+    pub(crate) fn hold(&mut self, now: f64, duration: f64) {
+        let seconds = self.position(now, duration);
+        self.hold_at(seconds, now);
+    }
+
+    pub(crate) fn hold_at(&mut self, seconds: f64, now: f64) {
         self.seconds = seconds;
         self.anchor = now;
+        self.moving = false;
         self.presented = None;
     }
 }
@@ -93,5 +105,29 @@ mod tests {
         assert_eq!(t.position(1., 100.), 12.);
         t.observe(Some((2., 3000)), true, 2., 3000, 2.);
         assert_eq!(t.position(3., 100.), 4.);
+    }
+
+    #[test]
+    fn changed_rate_does_not_reage_an_existing_sample() {
+        let mut t = SampledTimeline::default();
+        t.observe(Some((10., 1000)), true, 1., 1000, 0.);
+        t.observe(Some((10., 1000)), true, 0.5, 11000, 10.);
+        assert_eq!(t.position(10., 100.), 20.);
+        assert_eq!(t.position(12., 100.), 21.);
+        t.observe(Some((10., 1000)), true, 0., 13000, 12.);
+        assert_eq!(t.position(30., 100.), 21.);
+    }
+
+    #[test]
+    fn a_stalled_sample_holds_until_player_reports_new_progress() {
+        let mut t = SampledTimeline::default();
+        t.observe(Some((10., 1000)), true, 1., 1000, 0.);
+        assert_eq!(t.position(1., 100.), 11.);
+        t.observe(Some((10., 2000)), true, 1., 2100, 1.1);
+        assert_eq!(t.position(8., 100.), 10.);
+        t.observe(Some((55., 9000)), true, 1., 9000, 8.);
+        assert_eq!(t.position(8., 100.), 55.);
+        t.observe(Some((5., 10000)), true, 1., 10000, 9.);
+        assert_eq!(t.position(9., 100.), 5.);
     }
 }

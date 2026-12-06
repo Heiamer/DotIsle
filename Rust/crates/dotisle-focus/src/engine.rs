@@ -366,7 +366,7 @@ impl Store {
         lyric_backend::io::save_settings(&self.path, &json!(self.items))
     }
     pub fn list(&self) -> Value {
-        json!(self
+        Value::Array(self
             .items
             .iter()
             .map(|t| {
@@ -376,7 +376,7 @@ impl Store {
                 v["progress"] = json!(t.progress());
                 v
             })
-            .collect::<Vec<_>>())
+            .collect())
     }
     pub fn create(&mut self, v: &Value) -> Result<String, String> {
         if self.items.len() >= 8 {
@@ -468,7 +468,7 @@ impl Store {
             round: 1,
             phase: "focus".into(),
             elapsed_ms: 0,
-            running: true,
+            running: v["startPaused"] != true,
             finished: false,
             todo_id,
             workflow,

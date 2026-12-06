@@ -1,4 +1,4 @@
-"""Real packaged runtime: Go owns the center and embeds desktop widgets in-process."""
+"""Real packaged runtime: Go owns the center and drives a desktop renderer."""
 import argparse
 import ctypes
 from ctypes import wintypes as w
@@ -131,8 +131,14 @@ def host(app):
     centers=center_children(app)
     if len(centers)!=1: return None
     pid=centers[0]['pid']
-    names={m['name'].lower() for m in snapshot(0x18,pid,Module,'Module32')}
-    return pid if 'dotisle_desktop.dll' in names else None
+    workers=[p['pid'] for p in snapshot(2,0,Process,'Process32')
+             if p['parent']==pid and p['name']=='LyricIsland.Center.exe']
+    # Earlier packages loaded the renderer directly in the center.
+    for owner in workers or [pid]:
+        names={m['name'].lower() for m in snapshot(0x18,owner,Module,'Module32')}
+        if 'dotisle_desktop.dll' in names:
+            return owner
+    return None
 
 def stop(app):
     if app.process is not None and app.process.poll() is None:
@@ -173,19 +179,21 @@ def run(args):
             reply=app.request('widgetAdd',{'kind':kind,'size':'medium','style':'original'})
             assert reply['success'],reply;ids.append(reply['id'])
             assert app.request('widgetUpdate',{'id':reply['id'],'x':x,'y':y})['success']
-        center=wait(lambda:host(app),'embedded desktop DLL in one Go center')
-        wait(lambda:widget_coverage(center,points)==[True,True,True],
+        renderer=wait(lambda:host(app),'desktop renderer launched by the Go center')
+        center, = (p['pid'] for p in center_children(app))
+        assert renderer != center
+        wait(lambda:widget_coverage(renderer,points)==[True,True,True],
              'three widgets have input regions on the real desktop canvas')
         assert all(p['name']!='LyricIsland.Settings.exe' for p in children(app))
-        report['checks'].append('one Go center loads desktop DLL; no legacy settings process')
+        report['checks'].append('one Go center launches a dedicated desktop DLL host; no legacy settings process')
         for size in ('small','large','medium'):
             assert app.request('widgetUpdate',{'id':ids[0],'size':size,'x':placements[0][0],'y':placements[0][1]})['success']
             assert next(v for v in app.request('state')['desktopWidgets'] if v['id']==ids[0])['size']==size
         assert app.request('widgetRemove',{'id':ids[-1]})['success']
         assert not any(v['id']==ids[-1] for v in app.request('state')['desktopWidgets'])
-        wait(lambda:widget_coverage(center,points)==[True,True,False],'removed widget slot is removed from the canvas')
+        wait(lambda:widget_coverage(renderer,points)==[True,True,False],'removed widget slot is removed from the canvas')
         assert app.request('settings',{'page':'overview'})['success']
-        assert wait(lambda:host(app),'center reopen')==center
+        assert wait(lambda:host(app),'center reopen keeps its widget renderer')==renderer
         def center_ready():
             try:
                 return 'first-frame' in json.loads(trace.read_text(encoding='utf-8')) and real_center_window(center)
@@ -202,25 +210,27 @@ def run(args):
         layout['elements']=[{'element':1,'x':100,'y':28,'width':240}]
         assert app.request('update',{'key':'MusicCustomLayout','value':layout})['success']
         stop(app)
-        assert not any(p['pid']==center for p in snapshot(2,0,Process,'Process32'))
+        wait(lambda:not any(p['pid'] in (center, renderer) for p in snapshot(2,0,Process,'Process32')),
+             'normal exit releases both center and renderer', seconds=15)
         state=app.start(preserve_settings=True)
         assert state['settings']['MusicCustomLayout']==layout
         assert {p['id'] for p in state['desktopWidgets']}==set(ids[:2])
         assert {item['kind'] for item in state['overviewWidgets']}=={'weather','storage','worldClock','note'}
-        center=wait(lambda:host(app),'persisted desktop host after restart')
-        wait(lambda:widget_coverage(center,points)==[True,True,False],'persisted widget slots after restart')
+        renderer=wait(lambda:host(app),'persisted desktop host after restart')
+        center, = (p['pid'] for p in center_children(app))
+        wait(lambda:widget_coverage(renderer,points)==[True,True,False],'persisted widget slots after restart')
         report['checks'].append('layout and widgets persist; normal exit releases center; restart restores host')
         # A crashed native process used to leave unresponsive widgets forever.
         app.process.terminate()
         app.process.wait(timeout=15)
         app.stop()
-        wait(lambda:not any(p['pid']==center for p in snapshot(2,0,Process,'Process32')),
-             'center exits after its native process terminates',seconds=15)
-        assert not widget_windows(center)
+        wait(lambda:not any(p['pid'] in (center, renderer) for p in snapshot(2,0,Process,'Process32')),
+             'center and renderer exit after their native process terminates',seconds=15)
+        assert not widget_windows(renderer)
         state=app.start(preserve_settings=True)
         assert {p['id'] for p in state['desktopWidgets']}==set(ids[:2])
-        center=wait(lambda:host(app),'fresh host after unexpected native exit')
-        wait(lambda:widget_coverage(center,points)==[True,True,False],'widgets restored from saved placements after crash')
+        renderer=wait(lambda:host(app),'fresh host after unexpected native exit')
+        wait(lambda:widget_coverage(renderer,points)==[True,True,False],'widgets restored from saved placements after crash')
         report['checks'].append('unexpected native exit releases widget windows and center; restart restores saved widgets')
         # A center from another portable runtime shares the default pipe; it must
         # stop instead of following this instance and opening a second window.
