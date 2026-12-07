@@ -336,7 +336,11 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 				} else if v.mode == "browser" {
 					Label(c, "在官网授权后读取额度。凭据由当前 Windows 用户加密保存。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				} else if v.mode == "cloud-ak" {
-					Label(c, "填写有权查询套餐与余额的云访问密钥，不是模型 API Key。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
+					hint := "填写有权查询套餐与余额的云访问密钥，不是模型 API Key。"
+					if v.selected == "aliyun-bss" {
+						hint = "填写只读云访问密钥，不是模型 API Key；RAM 用户需授予 AliyunBSSReadOnlyAccess。"
+					}
+					Label(c, hint, 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				} else {
 					Label(c, "密钥由 Windows 用户级加密保存，不通过设置管道传输。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				}

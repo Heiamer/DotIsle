@@ -25,7 +25,7 @@ const INTL: Edition = Edition {
     currency: "USD",
 };
 
-fn hmac(key: &[u8], bytes: &[u8]) -> [u8; 32] {
+pub(super) fn hmac(key: &[u8], bytes: &[u8]) -> [u8; 32] {
     let mut block = [0; 64];
     if key.len() > 64 {
         block[..32].copy_from_slice(&Sha256::digest(key));
@@ -45,7 +45,7 @@ fn hmac(key: &[u8], bytes: &[u8]) -> [u8; 32] {
     inner.fill(0);
     outer
 }
-fn credentials(value: &str) -> Option<(&str, &str)> {
+pub(super) fn credentials(value: &str) -> Option<(&str, &str)> {
     let (ak, sk) = value.split_once(':')?;
     if ak.len() > 256
         || ak.is_empty()

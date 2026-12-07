@@ -234,7 +234,7 @@ func quotaFixture60() map[string]any {
 		map[string]any{"id": "deepseek", "provider": "deepseek", "name": "DeepSeek", "status": "已连接", "plan": "官方开放平台 V3 与 R1", "fiveHour": float64(12), "metrics": []any{map[string]any{"label": "余额", "value": "余额 ¥6.00 / ¥50.00"}}},
 		map[string]any{"id": "cursor", "provider": "cursor", "name": "Cursor", "status": "登录凭证失效，需重新授权", "plan": "需要重新授权"},
 	}
-	names := []string{"Antigravity", "Codex", "Claude", "Cursor", "Grok Bot", "ZCode", "DeepSeek Harness", "Kimi Code", "OpenCode", "CodeAgent", "Command Code", "WorkBuddy", "WorkBuddy AI", "Xiaomi MiMo 桌面订阅", "Xiaomi MiMo 已关联套餐", "Qoder", "Qoder CN", "千问办公", "QwenWork", "TRAE", "TRAE CN", "千问", "QwenCloud", "豆包", "Dola", "智谱 GLM", "Z.ai GLM", "Xiaomi MiMo API", "Xiaomi MiMo Token Plan", "DeepSeek", "Kimi Code API", "Kimi 开放平台", "OpenCode Go", "Command Code API", "OpenRouter", "New API 中转站", "Sub2API 中转站", "火山方舟", "BytePlus ModelArk"}
+	names := []string{"Antigravity", "Codex", "Claude", "Cursor", "Grok Bot", "ZCode", "DeepSeek Harness", "Kimi Code", "OpenCode", "CodeAgent", "Command Code", "WorkBuddy", "WorkBuddy AI", "Xiaomi MiMo 桌面订阅", "Xiaomi MiMo 已关联套餐", "Qoder", "Qoder CN", "千问办公", "QwenWork", "TRAE", "TRAE CN", "千问", "QwenCloud", "豆包", "Dola", "智谱 GLM", "Z.ai GLM", "Xiaomi MiMo API", "Xiaomi MiMo Token Plan", "DeepSeek", "Kimi Code API", "Kimi 开放平台", "OpenCode Go", "Command Code API", "OpenRouter", "New API 中转站", "Sub2API 中转站", "火山方舟", "BytePlus ModelArk", "阿里云账户余额"}
 	catalog := []any{}
 	for i, name := range names {
 		mode := "profile"
