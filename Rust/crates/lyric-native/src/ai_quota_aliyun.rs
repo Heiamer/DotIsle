@@ -148,17 +148,11 @@ mod tests {
         assert_eq!(payload, BODY_HASH);
         assert_eq!(
             canonical_request(DATE, NONCE, &payload),
-            concat!(
-                "POST\n/\n\n",
-                "content-type:application/json\n",
-                "host:business.aliyuncs.com\n",
-                "x-acs-action:QueryAccountBalance\n",
-                "x-acs-content-sha256:", BODY_HASH, "\n",
-                "x-acs-date:", DATE, "\n",
-                "x-acs-signature-nonce:", NONCE, "\n",
-                "x-acs-version:2017-12-14\n\n",
-                "content-type;host;x-acs-action;x-acs-content-sha256;x-acs-date;x-acs-signature-nonce;x-acs-version\n",
-                BODY_HASH
+            format!(
+                "POST\n/\n\ncontent-type:application/json\nhost:business.aliyuncs.com\n\
+                 x-acs-action:QueryAccountBalance\nx-acs-content-sha256:{BODY_HASH}\n\
+                 x-acs-date:{DATE}\nx-acs-signature-nonce:{NONCE}\nx-acs-version:2017-12-14\n\n\
+                 {SIGNED}\n{BODY_HASH}"
             )
         );
         assert_eq!(auth, EXPECTED_AUTH);
@@ -176,7 +170,7 @@ mod tests {
             assert_eq!(header("x-acs-content-sha256"), Some(BODY_HASH));
             assert_eq!(header("x-acs-date"), Some("2024-01-02T03:04:05Z"));
             let auth = header("Authorization").unwrap();
-            assert!(auth.starts_with("ACS3-HMAC-SHA256 Credential=AK_01/"));
+            assert!(auth.starts_with("ACS3-HMAC-SHA256 Credential=AK_01,"));
             assert!(!auth.contains("testsecret"));
             assert!(headers.iter().all(|(_, v)| !v.contains("testsecret")));
             Ok(serde_json::json!({
