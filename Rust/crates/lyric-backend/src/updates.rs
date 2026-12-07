@@ -201,12 +201,7 @@ pub fn source_order(preferred:&str)->Result<Vec<&'static str>,String>{
  let mut order=vec!["gitcode","gitee","github"];
  order.sort_by_key(|source|*source!=preferred);Ok(order)
 }
-// The 1.0 design preview must not consider every 5.x release an upgrade.
-// Re-enable OTA only after choosing the 1.0 release channel and migration policy.
-pub const DESIGN_PREVIEW_OTA_PAUSED: bool = true;
-pub const DESIGN_PREVIEW_OTA_MESSAGE: &str = "1.0 设计预览暂未连接更新渠道。";
 pub fn check_preferred(channel:&str,preferred:&str)->Result<Value,String>{
- if DESIGN_PREVIEW_OTA_PAUSED {return Err(DESIGN_PREVIEW_OTA_MESSAGE.into());}
  if !valid_channel(channel){return Err("更新渠道无效".into())}
  let config=sources();let order=source_order(preferred)?;
  check_ordered(channel,&installed_version(),preferred,order.into_iter().map(|source|{
@@ -468,5 +463,9 @@ fn release_page_respects_preview_badge_on_numeric_tags() {
   assert_eq!(source_order("github").unwrap(),vec!["github","gitcode","gitee"]);assert!(source_order("bad").is_err());
   let v=check_ordered("stable","5.2.7","gitee",vec![("gitee",Box::new(||Ok(json!({"version":"v5.2.8","source":"Gitee"})))),("github",Box::new(||panic!("do not query fallback after success")))]).unwrap();assert_eq!(v["preferredSource"],"gitee");assert_eq!(v["source"],"Gitee");
   let v=check_ordered("stable","5.2.7","gitcode",vec![("gitcode",Box::new(||Err("offline".into()))),("gitee",Box::new(||Ok(json!({"version":"v5.2.5"})))),("github",Box::new(||Ok(json!({"version":"v5.2.8","source":"GitHub"}))))]).unwrap();assert_eq!(v["source"],"GitHub");assert_eq!(v["sourceWarnings"].as_array().unwrap().len(),2);
+ }
+ #[test]fn stable_ota_is_not_paused(){
+  // The 1.0 design-preview pause gate must not return before channel validation.
+  assert_eq!(check_preferred("nightly","github").unwrap_err(),"更新渠道无效");
  }
 }
