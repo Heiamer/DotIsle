@@ -9,6 +9,11 @@ from tempfile import TemporaryDirectory
 
 def tar_command():
     # Linux GNU tar cannot read 7z; Windows includes libarchive's tar.exe.
+    # Prefer the OS copy explicitly: Git Bash prepends its own GNU tar.exe.
+    if os.name == 'nt':
+        system_tar = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'tar.exe'
+        if system_tar.is_file():
+            return str(system_tar)
     binary = shutil.which('tar.exe' if os.name == 'nt' else 'bsdtar')
     if not binary:
         raise RuntimeError('libarchive bsdtar is required to package or verify 7z')
