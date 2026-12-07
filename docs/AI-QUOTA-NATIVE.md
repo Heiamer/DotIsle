@@ -45,6 +45,7 @@
 | Dola | 在隔离的浏览器窗口登录 Dola 官网 | 可识别的国际订阅／额度包；不是豆包账号 |
 | 火山方舟 | 用户提供有只读查询权限的火山云 AK/SK（不是模型 API Key） | 个人 Agent／Coding Plan 与云余额；不含设备登录或专属企业席位 |
 | BytePlus ModelArk | 用户提供有只读查询权限的 BytePlus 云 AK/SK | 同上，区域独立 |
+| 阿里云账户余额 | 用户提供只读 RAM AK/SK（RAM 用户授予 `AliyunBSSReadOnlyAccess`） | 阿里云 BSS `QueryAccountBalance` 的账户可用余额与信用额度；不是模型 API Key |
 | 自定义 JavaScript | 用户显式保存脚本；宿主可提供单个 HTTPS JSON 地址的 GET 结果 | 受限兼容 `fetchUsage(ctx)`，不可访问密钥、任意网络、文件或 shell；并非所有上游脚本可原样运行 |
 
 已转译也只表示源码存在可用的读取路径，不代表与上游的所有兜底、统计与图表行为完全一致，或在每一家真实账户完成验证。新增的中转站类型可以配置多个实例。需要授权的来源仅在插件启用、来源配置完成时采集。手动密钥只存在 Windows 当前用户 DPAPI 文件；同一密钥文件绑定原来源和站点，网络请求不跟随重定向。控制中心的设置管道和状态不传 API 密钥。
