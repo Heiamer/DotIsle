@@ -25,6 +25,9 @@ mod desktop;
 #[path = "ai_quota_ark.rs"]
 mod ark;
 
+#[path = "ai_quota_aliyun.rs"]
+mod aliyun;
+
 #[path = "ai_quota_browser.rs"]
 mod browser;
 
@@ -76,6 +79,7 @@ const REGISTRY: &[SourceType] = &[
     ty("sub2api", "Sub2API 中转站", "relay"),
     ty("volcengine-ark", "火山方舟", "cloud-ak"),
     ty("byteplus-ark", "BytePlus ModelArk", "cloud-ak"),
+    ty("aliyun-bss", "阿里云账户余额", "cloud-ak"),
     ty("custom", "自定义 JavaScript", "custom"),
 ];
 const fn ty(id: &'static str, name: &'static str, implementation: &'static str) -> SourceType {
@@ -87,6 +91,18 @@ const fn ty(id: &'static str, name: &'static str, implementation: &'static str) 
 }
 fn provider(id: &str) -> Option<&'static SourceType> {
     REGISTRY.iter().find(|row| row.id == id)
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CloudAk {
+    Ark,
+    Aliyun,
+}
+fn cloud_ak(id: &str) -> Option<CloudAk> {
+    match id {
+        "volcengine-ark" | "byteplus-ark" => Some(CloudAk::Ark),
+        "aliyun-bss" => Some(CloudAk::Aliyun),
+        _ => None,
+    }
 }
 pub fn catalog() -> Value {
     Value::Array(
@@ -722,8 +738,11 @@ pub fn read(row: &Profile, data: &Path, now: i64, cancel: Arc<AtomicBool>) -> Re
         if row.provider == "custom" {
             return custom::read(&row.site, &token, &get);
         }
-        if matches!(row.provider.as_str(), "volcengine-ark" | "byteplus-ark") {
-            return ark::read(&row.provider, &token, now, &post);
+        if let Some(kind) = cloud_ak(&row.provider) {
+            return match kind {
+                CloudAk::Ark => ark::read(&row.provider, &token, now, &post),
+                CloudAk::Aliyun => aliyun::read(&token, now, &post),
+            };
         }
         if matches!(row.provider.as_str(), "workbuddy" | "workbuddy-ai" | "qianwen" | "qwencloud" | "mimo" | "doubao" | "dola") {
             return browser::read(&row.provider, &token, now, &get, &post);
@@ -822,6 +841,9 @@ pub fn read(row: &Profile, data: &Path, now: i64, cancel: Arc<AtomicBool>) -> Re
                 "自定义脚本无效、超时或系统脚本引擎不可用" => "自定义脚本无效、超时或系统脚本引擎不可用",
                 "方舟 AK/SK 格式错误" => "方舟 AK/SK 格式错误",
                 "方舟接口拒绝请求" => "方舟接口拒绝请求，请检查云账号权限",
+                "阿里云 AK/SK 格式错误" => "阿里云 AK/SK 格式错误",
+                "阿里云凭据无效" => "凭据无效或访问受限",
+                "阿里云接口拒绝请求" => "阿里云接口拒绝请求，请检查 RAM 只读权限 AliyunBSSReadOnlyAccess",
                 _ => "读取失败",
             }
             .into()
@@ -899,7 +921,7 @@ mod tests {
     }
     #[test]
     fn quota_catalog_includes_antigravity_but_not_usage_only_pi() {
-        assert_eq!(REGISTRY.len(), 40);
+        assert_eq!(REGISTRY.len(), 41);
         assert!(REGISTRY.iter().all(|row| row.implementation != "pending"));
         assert_eq!(
             REGISTRY
@@ -907,10 +929,29 @@ mod tests {
                 .map(|s| s.id)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            40
+            41
         );
         assert_eq!(provider("antigravity").unwrap().implementation, "local");
+        assert_eq!(provider("aliyun-bss").unwrap().implementation, "cloud-ak");
+        assert_eq!(provider("aliyun-bss").unwrap().name, "阿里云账户余额");
         assert!(provider("pi").is_none());
+    }
+    #[test]
+    fn cloud_ak_sources_dispatch_without_a_user_site() {
+        assert_eq!(cloud_ak("volcengine-ark"), Some(CloudAk::Ark));
+        assert_eq!(cloud_ak("byteplus-ark"), Some(CloudAk::Ark));
+        assert_eq!(cloud_ak("aliyun-bss"), Some(CloudAk::Aliyun));
+        assert_eq!(cloud_ak("deepseek"), None);
+        let row = |provider: &str, site: &str| Profile {
+            id: "0123456789abcdef0123456789abcdef".into(),
+            provider: provider.into(),
+            site: site.into(),
+            name: String::new(),
+            agent: None,
+        };
+        assert!(row("aliyun-bss", "").valid());
+        assert!(!row("aliyun-bss", "https://evil.test").valid());
+        assert!(row("volcengine-ark", "").valid());
     }
     #[test]
     fn relay_pins_origin_and_never_allows_external_plain_http() {
