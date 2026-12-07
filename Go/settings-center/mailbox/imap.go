@@ -74,10 +74,21 @@ func connect(ctx context.Context, account Account) (*imapclient.Client, func(), 
 	client := imapclient.New(conn, &imapclient.Options{WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader}})
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	close := func() { stop(); _ = client.Close() }
+	// QQ (and other XMail/Coremail providers) stall the first command until the
+	// server greeting has been read, so LOGIN sent immediately after New can
+	// hang until the context expires. Always consume the greeting first.
+	if err := client.WaitGreeting(); err != nil {
+		close()
+		return nil, nil, errors.New("未连接到邮箱服务器，请核对 IMAP 服务器和网络")
+	}
 	if err := client.Login(account.Address, account.Secret).Wait(); err != nil {
 		close()
 		return nil, nil, errors.New("邮箱登录失败，请检查 IMAP 是否启用以及授权码是否正确")
 	}
+	// 163/126 reject SELECT with "Unsafe Login" unless the client identifies
+	// itself with ID (RFC 2971). Best-effort: servers without ID answer BAD and
+	// the connection stays usable.
+	_, _ = client.ID(&imap.IDData{Name: "DotIsle", Vendor: "DotIsle"}).Wait()
 	return client, close, nil
 }
 
