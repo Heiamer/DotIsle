@@ -37,7 +37,7 @@ func appVersion() string {
 			}
 		}
 	}
-	return "5.5.1"
+	return "5.5.2"
 }
 
 type record struct {
