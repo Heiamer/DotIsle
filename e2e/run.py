@@ -66,7 +66,7 @@ def report(output, release, results, elapsed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', type=Path, default=ROOT / 'publish/local-20261206')
-    parser.add_argument('--version', default='5.5.0')
+    parser.add_argument('--version', default='5.5.1')
     parser.add_argument('--filter', action='append', default=[], help='Case or module substring, repeatable')
     parser.add_argument('--list', action='store_true')
     args = parser.parse_args()
