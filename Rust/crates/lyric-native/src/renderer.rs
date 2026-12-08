@@ -3617,7 +3617,10 @@ impl Renderer {
         } else {
             0xfff2a85c
         };
-        if shadow_mul > 0.01 && !use_a2_popup_shell {
+        // 展开态纵向堆叠：不画整体外壳/阴影（否则空隙会被一块底板填满），
+        // 每张卡片在下方内容层里各自绘制圆角外壳与阴影。
+        let stack_active = s.stack_active && !s.stack.is_empty() && !is_popup;
+        if shadow_mul > 0.01 && !use_a2_popup_shell && !stack_active {
             self.island_shadow(shape, radius, a1_shell_active, shadow_mul, shadow);
         }
         let allow_glow = if morph_live {
@@ -3625,7 +3628,7 @@ impl Renderer {
         } else {
             !s.mini
         };
-        if allow_glow && !is_taskbar_widget && !is_popup {
+        if allow_glow && !is_taskbar_widget && !is_popup && !stack_active {
             let accent = self.m3(s).primary;
             crate::island_glow::paint(&mut self.canvas, vr(shape), radius, accent, s.glow);
         }
@@ -3650,7 +3653,9 @@ impl Renderer {
             oled_rim: s.expressive_dark,
             white_safe: !s.expressive_dark,
         };
-        if is_taskbar_widget {
+        if stack_active {
+            // Each stacked card paints its own shell below.
+        } else if is_taskbar_widget {
             self.taskbar_widget_surface(shape, radius, s);
         } else if use_a2_popup_shell {
             crate::popup_acrylic::paint_shell(&mut self.canvas, shape, radius);
@@ -3750,27 +3755,58 @@ impl Renderer {
         let expanded_alpha = expanded_weight * music_alpha;
         if expanded_alpha > 0.001 {
             let part = self.collect(|a| {
-                let w = s.layout.card.w;
-                if s.drag_active {
-                    let mut neighbor = *s;
-                    neighbor.panel = s.drag_panel;
-                    let layer = a.collect(|a| a.expanded_view(&neighbor));
+                if stack_active {
+                    // 每张卡独立圆角/外壳/阴影，按堆叠局部坐标依次落位；整块内容稍后
+                    // 统一套用一次 morph 缩放与小拖尾，不做每卡独立展开动画。
+                    for card in s.stack {
+                        let rect = card.rect;
+                        let radius = s
+                            .radius
+                            .min(rect.w / 2.)
+                            .min(rect.h / 2.)
+                            .max(0.);
+                        a.island_shadow(rect, radius, a1_shell_active, shadow_mul, shadow);
+                        if a1_shell_active {
+                            a.a1_shell(rect, radius, None, 1., state_accent, shell_ctx);
+                        } else {
+                            a.material_surface(rect, radius, surface);
+                        }
+                        let mut card_scene = *s;
+                        card_scene.panel = card.panel.as_ref();
+                        card_scene.previous_panel = None;
+                        card_scene.stack = &[];
+                        card_scene.stack_active = false;
+                        card_scene.layout.card = Rect::new(0., 0., rect.w, rect.h);
+                        card_scene.drag_active = false;
+                        card_scene.switching = false;
+                        card_scene.switch_offset = 0.;
+                        card_scene.swipe_offset = 0.;
+                        let layer = a.collect(|a| a.expanded_view(&card_scene));
+                        a.canvas.append(&layer, Some(Affine::translate((rect.x, rect.y))));
+                    }
+                } else {
+                    let w = s.layout.card.w;
+                    if s.drag_active {
+                        let mut neighbor = *s;
+                        neighbor.panel = s.drag_panel;
+                        let layer = a.collect(|a| a.expanded_view(&neighbor));
+                        a.canvas.append(
+                            &layer,
+                            Some(Affine::translate((
+                                s.swipe_offset - s.swipe_offset.signum() * w,
+                                0.,
+                            ))),
+                        );
+                    }
+                    let layer = a.collect(|a| a.expanded_view(s));
                     a.canvas.append(
                         &layer,
                         Some(Affine::translate((
-                            s.swipe_offset - s.swipe_offset.signum() * w,
+                            (if s.switch_outgoing { 0. } else { s.switch_offset }) + s.swipe_offset,
                             0.,
                         ))),
                     );
                 }
-                let layer = a.collect(|a| a.expanded_view(s));
-                a.canvas.append(
-                    &layer,
-                    Some(Affine::translate((
-                        (if s.switch_outgoing { 0. } else { s.switch_offset }) + s.swipe_offset,
-                        0.,
-                    ))),
-                );
             });
             let switch = if s.switching && s.switch_outgoing {
                 (s.switch_offset.abs() / s.layout.card.w).clamp(0., 1.)
@@ -3950,12 +3986,14 @@ impl Renderer {
             self.canvas.pop_layer();
         }
         self.canvas.pop_layer();
-        // ColorOS 17 拖拽拉伸：窗口始终跟手，这里只把画面按缩放与短拖尾包一层仿射，
-        // 命中测试仍沿用原布局矩形。拖尾按 24px host 边距与缩放增量反算上限，
-        // 不足 2px 时直接归零，宁可没有拖尾也不裁剪卡片。
+        // ColorOS 17 原地液体拖拽：窗口矩形与原点完全不动，只把整块画面按弹性位移
+        // 与各向异性缩放包一层仿射；命中测试仍沿用原布局矩形。位移按 host 实际
+        // 透明边距（横向 ~146 / 下方 112 DIP）与缩放增量反算上限，避免裁切。
         let c = s.layout.card;
-        let max_lag_x = (24. - c.w * (s.drag_scale_x - 1.).abs() * 0.5).max(0.);
-        let max_lag_y = (24. - c.h * (s.drag_scale_y - 1.).abs() * 0.5).max(0.);
+        let margin_x = ((s.layout.host.w - c.w) * 0.5).max(0.);
+        let margin_y = (s.layout.host.h - (c.y + c.h)).max(0.);
+        let max_lag_x = (margin_x - c.w * (s.drag_scale_x - 1.).abs() * 0.5).max(0.);
+        let max_lag_y = (margin_y - c.h * (s.drag_scale_y - 1.).abs() * 0.5).max(0.);
         let lag_x = if max_lag_x < 2. { 0. } else { s.drag_render_x.clamp(-max_lag_x, max_lag_x) };
         let lag_y = if max_lag_y < 2. { 0. } else { s.drag_render_y.clamp(-max_lag_y, max_lag_y) };
         if s.drag_scale_x != 1.0 || s.drag_scale_y != 1.0 || lag_x != 0. || lag_y != 0. {
@@ -4277,6 +4315,10 @@ pub struct Scene<'a> {
     pub switch_direction: f64,
     pub panel: Option<&'a crate::activities::Panel>,
     pub previous_panel: Option<&'a crate::activities::Panel>,
+    /// 展开态纵向堆叠的多张全宽卡片（计时/秒表/音乐…）。非空时渲染器逐卡绘制，
+    /// `layout.card` 代表整个堆叠总矩形。
+    pub stack: &'a [crate::activities::StackCard],
+    pub stack_active: bool,
     pub resident: &'a crate::resident::View,
     pub component_count: usize,
     pub auxiliary_update_progress: f64,

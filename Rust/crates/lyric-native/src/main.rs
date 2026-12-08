@@ -183,14 +183,11 @@ fn floating_host_y(work_top: i32, work_bottom: i32, top_fraction: f64, host_h: i
     let max = (work_bottom as f64 - host_h as f64).max(min);
     desired.round().clamp(min, max) as i32
 }
-/// 拖拽窗口原点：窗口始终等于按下时矩形 + 原始光标位移（DIP）× DPI 缩放。
-/// 弹簧滞后只允许出现在画面缩放/拖尾上，绝不能进入窗口几何。
-fn drag_window_origin(bounds: RECT, dx: f64, dy: f64, scale: f64) -> (i32, i32) {
-    let scale = if scale.is_finite() { scale.max(0.1) } else { 1. };
-    (
-        bounds.left + (dx * scale).round() as i32,
-        bounds.top + (dy * scale).round() as i32,
-    )
+/// 展开态纵向堆叠卡片之间的呼吸间距（DIP）。
+const STACK_GAP: f64 = 10.;
+/// 堆叠排序：计时类 0，音乐 2，其它活动模块 1（稳定排序保留原相对顺序）。
+fn stack_order_key(id: &str) -> u8 {
+    if id.starts_with("timer:") { 0 } else if id == "music" { 2 } else { 1 }
 }
 fn inside_round_rect(r: Rect, radius: f64, x: f64, y: f64) -> bool {
     if ![r.x, r.y, r.w, r.h, radius, x, y]
@@ -274,18 +271,21 @@ struct App {
     visual_hwnd: HWND,
     input_region: Option<[i32; 10]>,
     dragging: Option<(POINT, RECT)>,
+    /// 按下后等待越过 6px 阈值；窗口本身始终不动。
     float_drag_arm: Option<(POINT, POINT, RECT)>,
-    /// ColorOS 17 拖拽弹簧：窗口位置严格跟随原始光标位移；弹簧只负责画面
-    /// 的各向异性缩放与受 24px host 边距约束的短拖尾。
+    /// 已越过阈值，进入原地液体拖拽（画面按 elastic_drag 形变，窗口矩形不变）。
+    liquid_dragging: bool,
+    /// ColorOS 17 原地液体拖拽：偏移与各向异性缩放只作用于画面，绝不移动窗口。
     drag_offset_x: lyric_core::shared_motion::Spring,
     drag_offset_y: lyric_core::shared_motion::Spring,
     drag_scale_x: lyric_core::shared_motion::Spring,
     drag_scale_y: lyric_core::shared_motion::Spring,
-    /// 原始光标位移（DIP）。窗口位置 = 按下时窗口矩形 + 此位移 × DPI 缩放。
-    drag_cursor_dx: f64,
-    drag_cursor_dy: f64,
     /// 拖拽弹簧仍在运动时为 true，让主循环保持 60fps 连续动画。
     drag_moving: bool,
+    /// 当前显示器可用工作区高度（DIP），用于把堆叠窗口钳制在屏幕内。
+    work_height: f64,
+    /// 展开态纵向堆叠卡片（局部坐标），由 refresh_components 重建。
+    stack_cards: Vec<activities::StackCard>,
     edge_hover_since: Option<Instant>,
     edge_revealed: bool,
     edge_leave_since: Option<Instant>,
@@ -608,9 +608,10 @@ impl App {
             drag_offset_y: lyric_core::shared_motion::Spring::new(0.),
             drag_scale_x: lyric_core::shared_motion::Spring::new(1.),
             drag_scale_y: lyric_core::shared_motion::Spring::new(1.),
-            drag_cursor_dx: 0.,
-            drag_cursor_dy: 0.,
+            liquid_dragging: false,
             drag_moving: false,
+            work_height: 900.,
+            stack_cards: Vec::new(),
             edge_hover_since: None,
             edge_revealed: false,
             edge_leave_since: None,
@@ -866,6 +867,9 @@ impl App {
             } else {
                 self.resident.suspend();
             }
+            if self.expanded {
+                self.refresh_stack();
+            }
             return;
         }
         let leaving_resident = self.selected == resident::ID && !self.expanded;
@@ -903,6 +907,11 @@ impl App {
         if components.is_empty() {
             components.push("music".into());
         }
+        // 堆叠顺序在“展开者排首位”的胶囊排序之前确定：从上到下依次是计时类、
+        // 其它活动模块，音乐固定在最下方（与参考图一致）。
+        if self.expanded {
+            self.refresh_stack_with(&components);
+        }
         // Keep the expanded resident panel selected across snapshot refreshes.
         if self.selected == resident::ID
             && self.expanded
@@ -933,6 +942,70 @@ impl App {
         } else {
             self.component_panel(&self.selected)
         };
+    }
+    /// 依据当前活动模块重建纵向堆叠几何（局部坐标，x=0，y 依次累加）。
+    fn refresh_stack(&mut self) {
+        let ids = self.components.clone();
+        self.refresh_stack_with(&ids);
+    }
+    fn refresh_stack_with(&mut self, ids: &[String]) {
+        let w = self.card_width();
+        let mut cards: Vec<activities::StackCard> = Vec::new();
+        for id in ids {
+            let panel = if id == "music" {
+                if !(self.demo || self.snapshot["track"].is_object() || self.selected == id.as_str()) {
+                    continue;
+                }
+                None
+            } else if id == resident::ID {
+                Some(activities::Panel { kind: resident::KIND, ..Default::default() })
+            } else {
+                let Some(panel) = self.component_panel(id) else { continue };
+                // 待办卡只在其清单确实有未完成条目时占位。
+                if id == "todos" && panel.tasks.is_empty() {
+                    continue;
+                }
+                Some(panel)
+            };
+            let h = match &panel {
+                Some(p) if p.kind == 1 && layout::is_compact_timer_card(p) => {
+                    lyric_core::island_layout::CARD_HEIGHT_ACTIVITY
+                }
+                _ => lyric_core::island_layout::CARD_HEIGHT,
+            };
+            cards.push(activities::StackCard { id: id.clone(), panel, rect: Rect::new(0., 0., w, h) });
+        }
+        // 活动模块瞬时清空时至少保留当前选中模块，避免展开态闪成空白。
+        if cards.is_empty() {
+            let id = if self.selected.is_empty() { "music".to_string() } else { self.selected.clone() };
+            let panel = if id == "music" { None } else { self.component_panel(&id) };
+            cards.push(activities::StackCard {
+                id,
+                panel,
+                rect: Rect::new(0., 0., w, lyric_core::island_layout::CARD_HEIGHT),
+            });
+        }
+        // 计时/秒表在上，音乐固定压底，其余模块保持组件原有相对顺序。
+        cards.sort_by_key(|card| stack_order_key(&card.id));
+        let mut y = 0.;
+        for card in &mut cards {
+            card.rect = Rect::new(0., y, w, card.rect.h);
+            y += card.rect.h + STACK_GAP;
+        }
+        let old_height = self.stack_height();
+        self.stack_cards = cards;
+        // 活动模块增减导致堆叠高度变化时，窗口 host 立即重算，避免内容被旧高度裁切。
+        if self.expanded && (self.stack_height() - old_height).abs() > 0.5 {
+            unsafe {
+                let _ = self.position();
+            }
+        }
+    }
+    fn stack_height(&self) -> f64 {
+        self.stack_cards.last().map_or(0., |card| card.rect.y + card.rect.h)
+    }
+    fn stack_active(&self) -> bool {
+        !self.stack_cards.is_empty() && (self.expanded || self.frame.card_reveal > 0.01)
     }
     fn update_resident(&mut self) {
         let expanded = self.expanded || self.frame.card_reveal > 0.01;
@@ -1646,7 +1719,16 @@ impl App {
         }
     }
     fn todo_work_hit(&self, x: f64, y: f64) -> i32 {
-        let (w, h) = (self.layout.card.w, self.layout.card.h);
+        self.todo_work_hit_in(self.layout.card.w, self.layout.card.h, self.panel.as_ref(), x, y)
+    }
+    fn todo_work_hit_in(
+        &self,
+        w: f64,
+        h: f64,
+        panel: Option<&activities::Panel>,
+        x: f64,
+        y: f64,
+    ) -> i32 {
         if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
         match &self.todo_work.surface {
             island_work::TodoSurface::Create => {
@@ -1670,9 +1752,9 @@ impl App {
         if layout::a1_todo_footer(w, h).contains(x, y) { return 7; }
         if self.todo_work.mutation.as_ref().is_some_and(|m| m.error.is_some()) && layout::a1_todo_retry(w, h).contains(x, y) { return island_work::TODO_RETRY; }
         if self.todo_work.mutation.as_ref().is_some_and(|m| m.may_undo(&self.todos.items, Instant::now())) && layout::a1_todo_undo(w, h).contains(x, y) { return island_work::TODO_UNDO; }
-        let count = self.panel.as_ref().map(|p| p.tasks.len()).unwrap_or(0);
+        let count = panel.map(|p| p.tasks.len()).unwrap_or(0);
         if let Some(i) = layout::a1_todo_hit(w, h, count, self.todo_scroll, x, y) {
-            if let Some(task) = self.panel.as_ref().and_then(|p| p.tasks.get(i)) {
+            if let Some(task) = panel.and_then(|p| p.tasks.get(i)) {
                 if let Some(todo) = self.todos.items.iter().find(|todo| todo.id == task.id) {
                     if island_work::todo_can_snooze(todo, &self.todo_now)
                         && layout::a1_todo_time_hit(w, i, self.todo_scroll).contains(x, y)
@@ -1831,6 +1913,11 @@ impl App {
     /// - 音乐、番茄专注、待办清单、常驻、更新、插件、AI 额度：Tier L `168 DIP`
     fn card_height(&self) -> f64 {
         if self.practice.is_some() { return lyric_core::island_layout::CARD_HEIGHT; }
+        // 展开/收起过渡期间沿用堆叠总高度，避免窗口在动画中途跳回单卡高度。
+        if self.stack_active() {
+            let h = self.stack_height();
+            if h > 0. { return h; }
+        }
         if self.selected != "music" && self.panel.as_ref().is_some_and(layout::is_compact_timer_card) {
             return lyric_core::island_layout::CARD_HEIGHT_ACTIVITY;
         }
@@ -1874,8 +1961,31 @@ impl App {
         self.layout = Layout::new(base);
         let card_w = self.card_width();
         self.layout.card.w = card_w;
+        // 工作区放不下时截断堆叠尾部（至少保留一张），保证窗口不会超出屏幕。
+        if self.stack_active() {
+            let max_card_h = (self.work_height
+                - self.layout.card.y
+                - lyric_core::island_layout::DRAG_BOTTOM_MARGIN)
+                .max(lyric_core::island_layout::CARD_HEIGHT_ACTIVITY);
+            if self.stack_height() > max_card_h {
+                let mut keep = 1;
+                for (i, card) in self.stack_cards.iter().enumerate() {
+                    if card.rect.y + card.rect.h <= max_card_h {
+                        keep = i + 1;
+                    } else {
+                        break;
+                    }
+                }
+                self.stack_cards.truncate(keep);
+            }
+        }
         self.layout.card.h = self.card_height();
-        self.layout.host.h = self.layout.host.h.max(self.layout.card.h + 72.);
+        // 下方预留 112 DIP 透明画布，容纳原地液体拖拽的拉伸与尾部光雾。
+        self.layout.host.h = self.layout.host.h.max(
+            self.layout.card.y
+                + self.layout.card.h
+                + lyric_core::island_layout::DRAG_BOTTOM_MARGIN,
+        );
         if taskbar_mode {
             if (self.compact_size.width_target - tb_w).abs() > 1. || (self.compact_size.height_target - 38.).abs() > 1. {
                 self.compact_size = compact::Resize::new(tb_w, 38.);
@@ -1912,10 +2022,11 @@ impl App {
         EndDeferWindowPos(batch)
     }
     unsafe fn position_on(&mut self, monitor: HMONITOR) -> Result<()> {
-        self.rebuild_layout();
         // Headless demo fixtures exercise the same layout/request path without a Win32 host.
         #[cfg(test)]
         if self.demo && self.hwnd == HWND::default() && self.visual_hwnd == HWND::default() {
+            self.work_height = 900.;
+            self.rebuild_layout();
             return Ok(());
         }
         let mut info = MONITORINFO {
@@ -1928,6 +2039,9 @@ impl App {
             .unwrap_or_else(|| GetDpiForWindow(self.hwnd).max(96)) as f64;
         let scale = dpi / 96.;
         let work = info.rcWork;
+        // 堆叠高度按目标显示器工作区收缩后再重建 host/layout。
+        self.work_height = ((work.bottom - work.top) as f64 / scale).max(120.);
+        self.rebuild_layout();
         let taskbar_mode = self.taskbar_mode();
         self.taskbar_light = taskbar::is_system_light_taskbar();
         let (x, y, width, height) = if taskbar_mode {
@@ -2114,6 +2228,13 @@ impl App {
             .map(|t| t.velocity(self.sampled_ms))
             .unwrap_or_default();
         self.expanded = expanded;
+        if expanded {
+            // 展开瞬间把当前活动模块铺成纵向堆叠，并按总高度扩张窗口 host。
+            self.refresh_stack();
+            unsafe {
+                let _ = self.position();
+            }
+        }
         let o = self.options();
         if self.flag("Animation", true) {
             self.transition = Some(Transition::new(expanded, self.frame, o, velocity, false));
@@ -3143,6 +3264,31 @@ impl App {
                 12
             };
         }
+        // 展开态纵向堆叠：按 y 找到对应卡片，把局部坐标映射到该卡内复用模块命中。
+        if self.expanded && !self.stack_cards.is_empty() {
+            let (shape, radius) = self.shape();
+            if !inside_round_rect(shape, radius, x, y) {
+                return -1;
+            }
+            if !self.card_actions_ready() {
+                return 0;
+            }
+            let Some((lx, ly)) = self.card_content_point(x, y, shape) else { return 0; };
+            for card in &self.stack_cards {
+                if card.rect.contains(lx, ly) {
+                    return self.hit_stack_card(
+                        &card.id,
+                        card.panel.as_ref(),
+                        card.rect.w,
+                        card.rect.h,
+                        lx - card.rect.x,
+                        ly - card.rect.y,
+                    );
+                }
+            }
+            // 卡片之间的空隙 / 堆叠背景：交给拖拽与空白收起。
+            return 0;
+        }
         if !self.mini()
             && !self.expanded
             && self.separated_satellite()
@@ -3342,6 +3488,154 @@ impl App {
         }
         0
     }
+    /// 堆叠中单张卡片的命中：坐标已换算为该卡的局部坐标，按钮 id 只属于这一张卡。
+    fn hit_stack_card(
+        &self,
+        id: &str,
+        panel: Option<&activities::Panel>,
+        w: f64,
+        h: f64,
+        x: f64,
+        y: f64,
+    ) -> i32 {
+        if id == "music" {
+            if self.music_queue.is_some() { return self.music_queue_hit(x, y); }
+            if !self.music_custom.enabled && self.custom_from.is_none()
+                && lyric_core::music_layout::shows_music_console(self.music_mix)
+            {
+                let [console, lyrics] = lyric_core::music_layout::music_console_tabs(w);
+                if console.contains(x, y) { return lyric_core::music_layout::MUSIC_CONSOLE_TAB; }
+                if lyrics.contains(x, y) { return lyric_core::music_layout::MUSIC_LYRICS_TAB; }
+            }
+            let g = self.music_geometry();
+            if self.flag("MusicClickOpenApp", false)
+                && if self.music_custom.enabled {
+                    g.title.contains(x, y) || g.artist.contains(x, y)
+                } else {
+                    g.text_hit.contains(x, y)
+                }
+            {
+                return 13;
+            }
+            if self.music_controls_visible() {
+                if self.a1_music() && g.volume_hit.contains(x, y) {
+                    return volume::RAIL;
+                }
+                if g.progress_hit.w > 0. && self.seek_offer() {
+                    if self.seek_confirm {
+                        let (cancel, confirm) =
+                            lyric_core::music_layout::seek_confirm_pair(g.seek_chip);
+                        if cancel.contains(x, y) { return 14; }
+                        if confirm.contains(x, y) { return 15; }
+                    } else if g.seek_chip.contains(x, y) || g.progress_hit.contains(x, y) {
+                        return 14;
+                    }
+                }
+                if g.progress_hit.contains(x, y) { return 10; }
+                for (button, rect) in g.buttons {
+                    if button == 6 && !self.flag("TranslationButton", true) { continue; }
+                    if self.a1_music() && matches!(button, 2 | 7) { continue; }
+                    if rect.contains(x, y) { return button; }
+                }
+            }
+            if g.cover.contains(x, y) { return 1; }
+            return 0;
+        }
+        if id == agent_island::ID {
+            return agent_island::hit(self.agent_view(), Rect::new(0., 0., w, h), x, y);
+        }
+        let a1 = !self.flag("DynamicColorHighContrast", false)
+            && (id == resident::ID || panel.is_some_and(|p| (1..=4).contains(&p.kind)));
+        if a1 {
+            if id == resident::ID {
+                if layout::a1_close(w).contains(x, y) { return resident::COLLAPSE; }
+                return layout::a1_resident_buttons(w).into_iter()
+                    .find(|(_, rect, _)| rect.contains(x, y))
+                    .map_or(0, |(button, _, _)| button);
+            }
+            if id == "update" {
+                if layout::a1_close(w).contains(x, y) { return 51; }
+                if let Some((button, rect, _)) =
+                    layout::a1_update_secondary(w, h, self.updates.phase())
+                {
+                    if rect.contains(x, y) { return button; }
+                }
+                if panel.is_some_and(|p| !p.tasks.is_empty())
+                    && layout::a1_update_primary(w, h).contains(x, y)
+                {
+                    return 50;
+                }
+                return 0;
+            }
+            if id == "todos" {
+                return self.todo_work_hit_in(w, h, panel, x, y);
+            }
+            if id.starts_with("plugin:") {
+                if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
+                if layout::a1_plugin_refresh(w, h).contains(x, y) { return 81; }
+                return 0;
+            }
+            if panel.is_some_and(layout::is_compact_timer_card) {
+                let (primary, secondary) = layout::a1_compact_timer_circles(w, h);
+                if primary.contains(x, y) { return 30; }
+                if secondary.contains(x, y) {
+                    let stopwatch_running = panel.is_some_and(|p| {
+                        p.running && p.timer.as_ref().is_some_and(|t| t.indefinite)
+                    });
+                    return if stopwatch_running { 31 } else { layout::ACTIVITY_CLOSE };
+                }
+                return 0;
+            }
+            if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
+            for (button, rect) in layout::a1_timer_buttons(w, h) {
+                if rect.contains(x, y) { return button; }
+            }
+            return 0;
+        }
+        if id == resident::ID {
+            if layout::activity_close(w).contains(x, y) { return resident::COLLAPSE; }
+            return resident::buttons(w).into_iter()
+                .find(|(_, rect, _)| rect.contains(x, y))
+                .map_or(0, |(button, _, _)| button);
+        }
+        if id != "update" && layout::activity_close(w).contains(x, y) {
+            return layout::ACTIVITY_CLOSE;
+        }
+        if id == "update" {
+            if self.updates.phase() == "available" && layout::update_skip(w).contains(x, y) {
+                return 52;
+            }
+            if panel.is_some_and(|p| !p.tasks.is_empty())
+                && layout::update_primary(w, h).contains(x, y)
+            {
+                return 50;
+            }
+            if layout::update_close(w).contains(x, y) { return 51; }
+        } else if id == "todos" {
+            let count = panel.map(|p| p.tasks.len()).unwrap_or(0);
+            if let Some(i) = layout::todo_hit(w, h, count, self.todo_scroll, x, y) {
+                return 1000 + i as i32;
+            }
+            if layout::todo_footer(w, h).contains(x, y) { return 7; }
+        } else if !id.starts_with("plugin:") {
+            for (button, rect) in layout::timer_buttons(w, h) {
+                if rect.contains(x, y) { return button; }
+            }
+        }
+        0
+    }
+    /// 鼠标位置对应的堆叠卡片 id；空隙/背景返回当前选中模块。
+    fn stack_card_under(&self, x: f64, y: f64) -> Option<String> {
+        if !self.expanded || self.stack_cards.is_empty() { return None; }
+        let (shape, _) = self.shape();
+        let (lx, ly) = self.card_content_point(x, y, shape)?;
+        for card in &self.stack_cards {
+            if card.rect.contains(lx, ly) {
+                return Some(card.id.clone());
+            }
+        }
+        Some(self.selected.clone())
+    }
     unsafe fn sync_input_region(&mut self) -> Result<()> {
         self.sync_input_region_at(self.start.elapsed().as_secs_f64())
     }
@@ -3449,10 +3743,8 @@ impl App {
         let _ = self.position();
     }
     /// 指针按下并建立 `float_drag_arm`：偏移弹簧归零，缩放目标 0.985（按压回弹），
-    /// 切到拖拽跟随弹簧 k=600 / c=38。
+    /// 切到拖拽跟随弹簧 k=600 / c≈0.776。全程不移动窗口。
     fn begin_float_drag(&mut self) {
-        self.drag_cursor_dx = 0.;
-        self.drag_cursor_dy = 0.;
         use lyric_core::shared_motion::{DRAG_FOLLOW_DAMPING, DRAG_FOLLOW_STIFFNESS, DRAG_PRESS_SCALE};
         for s in [&mut self.drag_offset_x, &mut self.drag_offset_y] {
             s.snap(0.);
@@ -3466,8 +3758,24 @@ impl App {
         }
         self.dirty = true;
     }
-    /// 松手 / 捕获丢失：偏移弹簧归零（窗口停在当前处，不跳回原处），缩放目标
-    /// 设回 1.0，切换到释放回弹弹簧 k=320 / c=24。
+    /// 原地液体拖拽：光标位移直接喂给 `elastic_drag`，只改画面弹簧目标；
+    /// 窗口矩形、bounds 与位置记忆都不参与。向上位移按岛距屏幕顶的余量略作
+    /// 收敛，避免整张卡被物理屏幕顶缘裁掉。
+    fn update_float_drag(&mut self, dx: f64, dy: f64) {
+        let (ox, oy, sx, sy) = lyric_core::shared_motion::elastic_drag(dx, dy);
+        let oy = if oy < 0. {
+            oy.max(-(self.island_top_gap() + 24.))
+        } else {
+            oy
+        };
+        self.drag_offset_x.target = ox;
+        self.drag_offset_y.target = oy;
+        self.drag_scale_x.target = sx;
+        self.drag_scale_y.target = sy;
+        self.dirty = true;
+    }
+    /// 松手 / 捕获丢失：偏移弹簧归零（画面回到原位），缩放目标设回 1.0，
+    /// 切换到释放回弹弹簧 k=320 / c≈0.671；窗口从不移动。
     fn finish_float_drag(&mut self) {
         use lyric_core::shared_motion::{DRAG_RELEASE_DAMPING, DRAG_RELEASE_STIFFNESS, DRAG_REST_SCALE};
         for s in [&mut self.drag_offset_x, &mut self.drag_offset_y] {
@@ -3795,14 +4103,13 @@ impl App {
                 }
             }
             2 => {
-                if self.flag("Floating", false) {
-                    let mut cursor = POINT::default();
-                    let mut bounds = RECT::default();
-                    let _ = GetCursorPos(&mut cursor);
-                    let _ = GetWindowRect(self.hwnd, &mut bounds);
-                    self.dragging = Some((cursor, bounds));
-                    SetCapture(self.hwnd);
-                }
+                // 手势练习的拖动步骤同样使用原地液体拖拽，不移动窗口。
+                let mut cursor = POINT::default();
+                let _ = GetCursorPos(&mut cursor);
+                self.float_drag_arm = Some((cursor, cursor, RECT::default()));
+                self.liquid_dragging = false;
+                self.begin_float_drag();
+                SetCapture(self.hwnd);
             }
             3 => self.command("previous", 0.),
             4 => {
@@ -4159,6 +4466,8 @@ impl App {
             },
             panel: self.panel.as_ref(),
             previous_panel: self.previous_panel.as_ref(),
+            stack: if self.stack_active() { &self.stack_cards } else { &[] },
+            stack_active: self.stack_active(),
             resident: &self.resident.view,
             component_count: if self.separated_satellite() { self.components.len() } else { 1 },
             switching: self.switching,
@@ -5503,26 +5812,7 @@ impl App {
         if self.drag_moving {
             self.dirty = true;
         }
-        // 拖拽中的窗口位置严格等于按下时矩形 + 原始光标位移；弹簧值只参与画面
-        // 缩放/拖尾，不会让窗口落后于指针。两个 HWND 同步移动。
-        if let Some((_, bounds)) = self.dragging {
-            let scale = unsafe { GetDpiForWindow(self.hwnd).max(96) as f64 / 96. };
-            let (x, y) = drag_window_origin(bounds, self.drag_cursor_dx, self.drag_cursor_dy, scale);
-            for h in [self.visual_hwnd, self.hwnd] {
-                let _ = unsafe {
-                    SetWindowPos(
-                        h,
-                        None,
-                        x,
-                        y,
-                        0,
-                        0,
-                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
-                    )
-                };
-            }
-            self.dirty = true;
-        }
+        // 原地液体拖拽只改画面弹簧，窗口矩形在拖拽期间与释放后都保持不动。
         if self.settings["IslandColorSource"] == "System" {
             let accent = theme_accent::system_accent();
             if self.last_dynamic_system != accent {
@@ -5782,27 +6072,6 @@ impl App {
             if !self.queue.is_empty() && (self.flag("TaskbarModeEnabled", false) || self.wake_for_transient_notice()) {
                 if let Some(q) = self.queue.pop_front() {
                     self.show_notice(q.notice, false, q.todo, q.chime);
-                }
-            }
-        }
-        if let Some((start, bounds)) = self.dragging {
-            if left {
-                let dx = pt.x - start.x;
-                let dy = pt.y - start.y;
-                self.position_hosts(bounds.left + dx, bounds.top + dy, 0, 0,
-                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE)?;
-            } else {
-                self.dragging = None;
-                let _ = ReleaseCapture();
-                if self.practice.is_some() {
-                    let mut end = RECT::default();
-                    if GetWindowRect(self.hwnd, &mut end).is_ok()
-                        && (end.left.abs_diff(bounds.left) >= 12 || end.top.abs_diff(bounds.top) >= 12) {
-                        if self.practice_step() == Some(PracticeStep::Move) && !inside { self.leave_at = Some(Instant::now()); }
-                        self.practice_event(PracticeStep::Move);
-                    }
-                } else {
-                    self.remember_position();
                 }
             }
         }
@@ -7599,13 +7868,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let y = ((lparam.0 >> 16) as u16 as i16) as f64 / s;
                     a.pressed = a.hit(x, y);
                     a.press_origin = (a.pressed >= 0).then_some((x, y));
-                    a.press_module = a.selected.clone();
+                    // 堆叠里按下哪张卡，就记哪张卡的模块，抬起时用它路由按钮。
+                    a.press_module = a
+                        .stack_card_under(x, y)
+                        .unwrap_or_else(|| a.selected.clone());
                     a.press_binding = Default::default();
-                    if a.selected == "todos" && a.pressed >= 0 {
+                    if a.press_module == "todos" && a.pressed >= 0 {
                         let surface = if a.a1_panel_shell() { a.todo_work.surface.clone() } else { island_work::TodoSurface::List };
+                        let panel = a.stack_cards.iter().find(|c| c.id == a.press_module).and_then(|c| c.panel.as_ref());
                         let task_id = if (1000..1200).contains(&a.pressed) {
                             let index = (a.pressed % 100) as usize;
-                            a.panel.as_ref().and_then(|p| p.tasks.get(index)).map(|task| task.id.clone())
+                            panel.and_then(|p| p.tasks.get(index)).map(|task| task.id.clone())
                         } else { None };
                         a.press_binding.todo(surface, a.pressed, task_id, 0.);
                     }
@@ -7619,9 +7892,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         a.manual_until = Some(Instant::now() + Duration::from_secs(6));
                     }
                     a.float_drag_arm = None;
-                    if a.flag("Floating", false)
-                        && !a.flag("TaskbarModeEnabled", false)
+                    a.liquid_dragging = false;
+                    // 自由悬浮开关只影响摆放位置，不再决定拖拽能力：岛的非控件区域
+                    // 一律可开始原地液体拖拽。Mini/展开卡都适用，任务栏模式除外。
+                    if !a.taskbar_mode()
                         && !a.banner.visible()
+                        && !a.alerts.visible()
                         && matches!(a.pressed, 0 | 1 | 13)
                     {
                         let mut cursor = POINT::default();
@@ -7661,46 +7937,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 WM_MOUSEMOVE => {
 
                     let scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.;
-                    if let Some((down_pt, start_cursor, bounds)) = a.float_drag_arm {
-                        let cx = (lparam.0 as u16 as i16) as i32;
-                        let cy = ((lparam.0 >> 16) as u16 as i16) as i32;
-                        let dist_sq = (cx - down_pt.x).pow(2) + (cy - down_pt.y).pow(2);
-                        if dist_sq >= (6. * scale).round().powi(2) as i32 {
-                            a.float_drag_arm = None;
-                            a.dragging = Some((start_cursor, bounds));
-                            a.swipe = None;
-                            a.pressed = -1;
-                            SetCapture(hwnd);
+                    if let Some((down_pt, start_cursor, _)) = a.float_drag_arm {
+                        if !a.liquid_dragging {
+                            let cx = (lparam.0 as u16 as i16) as i32;
+                            let cy = ((lparam.0 >> 16) as u16 as i16) as i32;
+                            let dist_sq = (cx - down_pt.x).pow(2) + (cy - down_pt.y).pow(2);
+                            if dist_sq >= (6. * scale).round().powi(2) as i32 {
+                                a.liquid_dragging = true;
+                                a.swipe = None;
+                                a.pressed = -1;
+                                SetCapture(hwnd);
+                            }
                         }
-                    }
-                    if let Some((start, bounds)) = a.dragging {
-                        // 原始光标位移直接驱动窗口几何，保证岛始终在指针下方；
-                        // elastic_drag 只提供画面缩放与受 24px host 边距约束的短拖尾。
-                        let mut cur = POINT::default();
-                        let _ = GetCursorPos(&mut cur);
-                        let dx = (cur.x - start.x) as f64 / scale;
-                        let dy = (cur.y - start.y) as f64 / scale;
-                        a.drag_cursor_dx = dx;
-                        a.drag_cursor_dy = dy;
-                        let (ox, oy, sx, sy) = lyric_core::shared_motion::elastic_drag(dx, dy);
-                        a.drag_offset_x.target = ox - dx;
-                        a.drag_offset_y.target = oy - dy;
-                        a.drag_scale_x.target = sx;
-                        a.drag_scale_y.target = sy;
-                        let (x, y) = drag_window_origin(bounds, dx, dy, scale);
-                        for h in [a.visual_hwnd, a.hwnd] {
-                            let _ = SetWindowPos(
-                                h,
-                                None,
-                                x,
-                                y,
-                                0,
-                                0,
-                                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
-                            );
+                        if a.liquid_dragging {
+                            // 窗口原点/矩形完全不动：弹性位移与缩放只作用于画面。
+                            let mut cur = POINT::default();
+                            let _ = GetCursorPos(&mut cur);
+                            let dx = (cur.x - start_cursor.x) as f64 / scale;
+                            let dy = (cur.y - start_cursor.y) as f64 / scale;
+                            a.update_float_drag(dx, dy);
+                            return LRESULT(0);
                         }
-                        a.dirty = true;
-                        return LRESULT(0);
                     }
                     let x = (lparam.0 as u16 as i16) as f64 / scale;
                     let y = ((lparam.0 >> 16) as u16 as i16) as f64 / scale;
@@ -7746,8 +8003,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 WM_LBUTTONUP => {
                     let float_press = a.float_drag_arm.is_some();
+                    let liquid = std::mem::replace(&mut a.liquid_dragging, false);
                     a.float_drag_arm = None;
-                    let dragged = a.dragging.take();
+                    a.dragging = None;
                     let press_origin = a.press_origin.take();
                     let press_module = std::mem::take(&mut a.press_module);
                     let swipe = a.swipe.take();
@@ -7757,19 +8015,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let same_agent_prompt=a.agent_pressed_token.take()==a.agent_view().prompt.as_ref().map(|p|p.token);
                     let seek_track = std::mem::take(&mut a.seek_track);
                     let _ = ReleaseCapture();
-                    if dragged.is_some() || float_press {
+                    if liquid || float_press {
                         a.finish_float_drag();
                     }
-                    if let Some((_, bounds)) = dragged {
+                    if liquid {
+                        // 液体拖拽结束：画面弹回原位，窗口从未移动，也不写位置记忆。
                         if a.practice.is_some() {
-                            let mut end = RECT::default();
-                            if GetWindowRect(a.hwnd, &mut end).is_ok()
-                                && (end.left.abs_diff(bounds.left) >= 12 || end.top.abs_diff(bounds.top) >= 12)
-                            {
-                                a.practice_event(PracticeStep::Move);
-                            }
-                        } else {
-                            a.remember_position();
+                            a.practice_event(PracticeStep::Move);
                         }
                         a.dirty = true;
                         return LRESULT(0);
@@ -7778,6 +8030,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let x = (lparam.0 as u16 as i16) as f64 / s;
                     let y = ((lparam.0 >> 16) as u16 as i16) as f64 / s;
                     let hit = a.hit(x, y);
+                    let module = a.stack_card_under(x, y).unwrap_or_else(|| a.selected.clone());
                     if let Some(swipe) = swipe {
                         if a.finish_swipe(swipe) {
                             return LRESULT(0);
@@ -7798,10 +8051,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     } else if !volume_dragging
                         && hit == pressed
                         && hit >= 0
-                        && press_module == a.selected
+                        && module == press_module
                         && within_click_slop(press_origin, x, y)
                         && (hit < agent_island::COLLAPSE || same_agent_prompt)
                     {
+                        // 按钮属于哪张卡，就把 selected/panel 切到那张卡再执行动作，
+                        // 避免音乐卡上的按钮被当成计时器按钮。
+                        if module != a.selected && a.expanded {
+                            a.selected = module;
+                            a.refresh_components();
+                        }
                         a.activate(hit)
                     }
                     a.pressed = 0;
@@ -7809,8 +8068,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return LRESULT(0);
                 }
                 WM_CAPTURECHANGED | WM_CANCELMODE => {
-                    let float_active = a.float_drag_arm.is_some() || a.dragging.is_some();
+                    let float_active = a.float_drag_arm.is_some() || a.liquid_dragging;
                     a.float_drag_arm = None;
+                    a.liquid_dragging = false;
                     a.dragging = None;
                     a.press_origin = None;
                     if let Some(swipe) = a.swipe.take() {
@@ -7825,9 +8085,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     a.seeking = false;
                     a.volume_dragging = false;
                     if float_active {
+                        // 捕获丢失同样只是画面弹回，窗口保持原矩形、不写位置记忆。
                         a.finish_float_drag();
-                        // 捕获丢失时窗口已停在当前落点，持久化该位置，避免下次从起点重开。
-                        a.remember_position();
                     }
                     a.pressed = 0;
                     a.dirty = true;
@@ -9029,6 +9288,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--material-surfaces-preview"
                 || s == "--expanded-material-preview"
                 || s == "--drag-preview"
+                || s == "--stack-preview"
                 || s == "--lightfield-preview"
                 || s == "--acrylic-cover-preview"
                 || s == "--upgrade-preview"
@@ -9278,6 +9538,122 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
+        if args.get(1).is_some_and(|s| s == "--stack-preview") {
+            // 离线证据：计时 14:57 / 秒表 00:05 / 音乐三张全宽卡片纵向堆叠，
+            // 输出 PNG 与几何 JSON，便于和 reference-stack.jpg 同尺寸对比。
+            let dir = Path::new(args.get(2).ok_or("missing stack preview directory")?);
+            std::fs::create_dir_all(dir)?;
+            app.opacity = 1.;
+            app.expanded = true;
+            app.held = true;
+            app.frame = Frame::expanded();
+            app.transition = None;
+            app.settings["IslandSizeMode"] = json!("Classic");
+            app.settings["IslandMaterial"] = json!("LightField");
+            app.settings["MusicExpandedLayout"] = json!("SideBySide");
+            app.lyric = "晚风轻轻，音乐刚好".into();
+            app.demo = true;
+            app.snapshot["track"] = json!({
+                "title": "光屿漫步", "artist": "DotIsle · 晚风电台",
+                "durationSeconds": 236., "sourceApp": "cloudmusic.exe",
+                "sourceId": "cloudmusic.exe",
+                "id": "stack-preview"
+            });
+            app.snapshot["isPlaying"] = json!(true);
+            app.snapshot["sourceId"] = json!("cloudmusic.exe");
+            // 角标图标走生产路径的异步缓存；离线渲染前先等到 Ready/Missing。
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                match app.notification_icons.get("cloudmusic.exe", 64) {
+                    crate::app_icon::Lookup::Ready(icon) => {
+                        app.music_source_icon = Some(icon.image);
+                        break;
+                    }
+                    crate::app_icon::Lookup::Missing(_) => break,
+                    crate::app_icon::Lookup::Pending => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+            }
+            let timer = activities::Panel {
+                kind: 1,
+                title: "计时".into(),
+                value: "14:57".into(),
+                subtitle: "倒计时".into(),
+                progress: 0.62,
+                running: true,
+                accent: 0xff6fa8dc,
+                timer: Some(activities::TimerPresentation {
+                    label: "计时".into(),
+                    elapsed: "09:03".into(),
+                    footnote: "剩余".into(),
+                    primary: "暂停".into(),
+                    expanded_value: "14:57".into(),
+                    indefinite: false,
+                    elapsed_ms: 543_000,
+                }),
+                ..Default::default()
+            };
+            let stopwatch = activities::Panel {
+                kind: 1,
+                title: "秒表".into(),
+                value: "00:05".into(),
+                subtitle: "秒表".into(),
+                running: true,
+                accent: 0xffe7a185,
+                timer: Some(activities::TimerPresentation {
+                    label: "秒表".into(),
+                    elapsed: "00:05".into(),
+                    footnote: "计时".into(),
+                    primary: "停止".into(),
+                    expanded_value: "00:05".into(),
+                    indefinite: true,
+                    elapsed_ms: 5_000,
+                }),
+                ..Default::default()
+            };
+            let w = app.card_width();
+            let gap = STACK_GAP;
+            let h = lyric_core::island_layout::CARD_HEIGHT_ACTIVITY;
+            let tall = lyric_core::island_layout::CARD_HEIGHT;
+            app.stack_cards = vec![
+                activities::StackCard { id: "timer:preview-count".into(), panel: Some(timer), rect: Rect::new(0., 0., w, h) },
+                activities::StackCard { id: "timer:preview-watch".into(), panel: Some(stopwatch), rect: Rect::new(0., h + gap, w, h) },
+                activities::StackCard { id: "music".into(), panel: None, rect: Rect::new(0., (h + gap) * 2., w, tall) },
+            ];
+            app.layout.card.w = w;
+            app.layout.card.h = app.stack_height();
+            app.layout.card.x = (app.layout.host.w - w) / 2.;
+            app.layout.host.h = app.layout.host.h.max(
+                app.layout.card.y + app.layout.card.h + lyric_core::island_layout::DRAG_BOTTOM_MARGIN,
+            );
+            let scale = 1.5_f64;
+            let mut r = app.renderer.take().ok_or("renderer unavailable")?;
+            r.resize(
+                (app.layout.host.w * scale).ceil() as u32,
+                (app.layout.host.h * scale).ceil() as u32,
+                (96. * scale) as f32,
+            );
+            r.set_cover(Some(&std::fs::read(app.base.join("Assets/DemoCover.png"))?))?;
+            let mut scene = app.scene();
+            scene.layout_scale = scale;
+            scene.opacity = 1.;
+            scene.animate = false;
+            scene.time_ms = 900.;
+            r.render(&scene, false)?;
+            r.snapshot(&dir.join("stack-preview.png"))?;
+            std::fs::write(
+                dir.join("stack-preview.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "card": app.layout.card,
+                    "host": app.layout.host,
+                    "gap": gap,
+                    "cards": app.stack_cards.iter().map(|card| json!({"id": card.id, "rect": card.rect})).collect::<Vec<_>>(),
+                }))?,
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
         if args.get(1).is_some_and(|s| s == "--drag-preview") {
             // Offline evidence for the elastic drag: render the same expanded music
             // card at rest (1.0), mid-drag stretch (1.085 / 0.965) and press (0.985).
@@ -9292,6 +9668,25 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.layout.card.h = app.card_height();
             app.settings["IslandSizeMode"] = json!("Classic");
             app.settings["IslandMaterial"] = json!("LightField");
+            app.snapshot["sourceId"] = json!("cloudmusic.exe");
+            app.snapshot["track"] = json!({
+                "title": "光屿漫步", "artist": "DotIsle · 晚风电台",
+                "durationSeconds": 236., "sourceApp": "cloudmusic.exe",
+                "sourceId": "cloudmusic.exe", "id": "drag-preview"
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                match app.notification_icons.get("cloudmusic.exe", 64) {
+                    crate::app_icon::Lookup::Ready(icon) => {
+                        app.music_source_icon = Some(icon.image);
+                        break;
+                    }
+                    crate::app_icon::Lookup::Missing(_) => break,
+                    crate::app_icon::Lookup::Pending => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+            }
             let mut r = app.renderer.take().ok_or("renderer unavailable")?;
             r.set_cover(Some(&std::fs::read(app.base.join("Assets/DemoCover.png"))?))?;
             for (name, sx, sy) in [
@@ -9309,7 +9704,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 scene.secondary = "星光落在海面上";
                 scene.playing = true;
                 scene.source_badge = true;
-                scene.music_source = "Netease";
+                scene.music_source = "cloudmusic.exe";
                 scene.elapsed = 83.;
                 scene.duration = 236.;
                 scene.progress = 0.35;
@@ -9317,44 +9712,49 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 r.render(&scene, false)?;
                 r.snapshot(&dir.join(format!("drag-{name}.png")))?;
             }
-            // dx=300 时窗口必须等于按下矩形 + 300×DPI，画面只保留被 24px 边距
-            // 钳制后的短拖尾；同时落一份数值，方便核对窗口与光标的位移相等。
-            let (ox, oy, sx, sy) = lyric_core::shared_motion::elastic_drag(300., 0.);
-            let mut scene = app.scene();
-            scene.drag_scale_x = sx;
-            scene.drag_scale_y = sy;
-            scene.drag_render_x = ox - 300.;
-            scene.drag_render_y = oy;
-            scene.title = "光屿漫步";
-            scene.artist = "DotIsle · 晚风电台";
-            scene.lyric = "晚风轻轻，音乐刚好";
-            scene.has_lyric = true;
-            scene.secondary = "星光落在海面上";
-            scene.playing = true;
-            scene.source_badge = true;
-            scene.music_source = "Netease";
-            scene.elapsed = 83.;
-            scene.duration = 236.;
-            scene.progress = 0.35;
-            scene.lyric_age_ms = 1000.;
-            r.render(&scene, false)?;
-            r.snapshot(&dir.join("drag-follow.png"))?;
-            let bounds = RECT { left: 100, top: 200, right: 504, bottom: 368 };
-            let origin_scale = 1.5;
-            let (wx, wy) = drag_window_origin(bounds, 300., 0., origin_scale);
-            let max_lag_x = (24. - app.layout.card.w * (sx - 1.).abs() * 0.5).max(0.);
-            let lag_x = if max_lag_x < 2. { 0. } else { (ox - 300.).clamp(-max_lag_x, max_lag_x) };
-            std::fs::write(
-                dir.join("drag-follow.json"),
-                serde_json::to_vec_pretty(&json!({
-                    "cursor": { "dx": 300., "dy": 0. },
-                    "scale": origin_scale,
-                    "bounds": { "x": bounds.left, "y": bounds.top },
-                    "window": { "x": wx, "y": wy },
-                    "window_delta": { "x": wx - bounds.left, "y": wy - bounds.top },
-                    "expected_delta": { "x": (300. * origin_scale).round() as i32, "y": 0 },
-                    "visual_lag": { "raw": ox - 300., "clamped": lag_x },
+            // 原地液体拖拽证据：dx=±240 的画面拉伸对比。窗口矩形恒定不变，
+            // 卡片中心只在画面内平移 elastic_drag 给出的 ox，JSON 的 window_delta 恒为 0。
+            let mut samples = Vec::new();
+            for (name, dx, dy) in [
+                ("drag-right", 240., 0.),
+                ("drag-left", -240., 0.),
+                ("drag-down", 0., 180.),
+            ] {
+                let (ox, oy, sx, sy) = lyric_core::shared_motion::elastic_drag(dx, dy);
+                let mut scene = app.scene();
+                scene.drag_scale_x = sx;
+                scene.drag_scale_y = sy;
+                // 窗口不动：画面偏移就是 elastic_drag 的 ox/oy 本身。
+                scene.drag_render_x = ox;
+                scene.drag_render_y = oy;
+                scene.title = "光屿漫步";
+                scene.artist = "DotIsle · 晚风电台";
+                scene.lyric = "晚风轻轻，音乐刚好";
+                scene.has_lyric = true;
+                scene.secondary = "星光落在海面上";
+                scene.playing = true;
+                scene.source_badge = true;
+                scene.music_source = "cloudmusic.exe";
+                scene.elapsed = 83.;
+                scene.duration = 236.;
+                scene.progress = 0.35;
+                scene.lyric_age_ms = 1000.;
+                r.render(&scene, false)?;
+                r.snapshot(&dir.join(format!("{name}.png")))?;
+                samples.push(json!({
+                    "name": name,
+                    "cursor": { "dx": dx, "dy": dy },
+                    "card_center_shift": { "x": ox, "y": oy },
                     "scale_visual": { "sx": sx, "sy": sy },
+                    // 窗口从不 SetWindowPos / 不 remember_position。
+                    "window_delta": { "x": 0, "y": 0 },
+                }));
+            }
+            std::fs::write(
+                dir.join("drag-window.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "mode": "in-place-liquid",
+                    "samples": samples,
                 }))?,
             )?;
             let _ = DestroyWindow(app.hwnd);
@@ -10915,15 +11315,25 @@ mod interaction_tests {
         assert_eq!(floating_host_y(0, 400, 0.5, 264, 1.0), 136);
     }
     #[test]
-    fn drag_window_origin_follows_the_pointer_without_spring_lag() {
-        let bounds = RECT { left: 100, top: 200, right: 504, bottom: 368 };
-        for scale in [1., 1.25, 1.5, 2.] {
-            let (x, y) = drag_window_origin(bounds, 300., -120., scale);
-            assert_eq!(x - bounds.left, (300. * scale).round() as i32);
-            assert_eq!(y - bounds.top, (-120. * scale).round() as i32);
-        }
-        // 无效缩放回退 1.0，而不是让窗口位置跳成 NaN/越界。
-        assert_eq!(drag_window_origin(bounds, 0., 0., f64::NAN), (100, 200));
+    fn liquid_drag_targets_elastic_offsets_without_moving_the_window() {
+        let mut a = app();
+        a.settings["Floating"] = json!(false);
+        a.begin_float_drag();
+        assert_eq!(a.drag_scale_x.target, lyric_core::shared_motion::DRAG_PRESS_SCALE);
+        a.update_float_drag(240., 80.);
+        let (ox, oy, sx, sy) = lyric_core::shared_motion::elastic_drag(240., 80.);
+        assert_eq!(a.drag_offset_x.target, ox);
+        assert_eq!(a.drag_offset_y.target, oy);
+        assert_eq!(a.drag_scale_x.target, sx);
+        assert_eq!(a.drag_scale_y.target, sy);
+        // 拖拽从不移动窗口、也从不需要 Floating 开关。
+        assert!(a.dragging.is_none());
+        assert_eq!(a.settings["Floating"], json!(false));
+        a.finish_float_drag();
+        assert_eq!(a.drag_offset_x.target, 0.);
+        assert_eq!(a.drag_offset_y.target, 0.);
+        assert_eq!(a.drag_scale_x.target, 1.);
+        assert!(a.dragging.is_none());
     }
     #[test]
     fn swipes_work_on_both_views_but_leave_controls_alone() {
