@@ -1,6 +1,6 @@
 //! 解析式二阶阻尼弹簧驱动的灵动岛通知/提醒表面，兼具 Apple 弹出果冻回吸与任意时刻打断连续性。
 use crate::{layout::Rect,notifications::Notice};
-pub(crate) const NOTICE_WIDTH: f64 = 440.;
+pub(crate) const NOTICE_WIDTH: f64 = lyric_core::island_layout::CARD_WIDTH;
 #[derive(Clone,Copy,Debug)]
 struct Spring{from:f64,to:f64,velocity:f64,time:f64,omega:f64,zeta:f64}
 impl Default for Spring{
@@ -50,7 +50,7 @@ impl Banner {
     pub fn show_fitted_capsule(&mut self,notice:Notice,base:Rect,radius:f64,target:Rect,now:f64,animate:bool){
         if self.notice.is_none(){for(s,v)in self.motion.iter_mut().zip([base.x,base.y,base.w,base.h,radius,0.]){s.snap(v,now);}}
         self.notice=Some(notice);self.open=true;self.retiring=false;self.changed=now;self.deadline=now+5.;self.compact=true;
-        for(i,(s,v))in self.motion.iter_mut().zip([target.x,target.y,target.w,target.h,(target.h/2.).min(28.),1.]).enumerate(){
+        for(i,(s,v))in self.motion.iter_mut().zip([target.x,target.y,target.w,target.h,(target.h/2.).min(lyric_core::island_layout::CARD_RADIUS),1.]).enumerate(){
             if animate||i==5{let(w,z)=Self::OPEN_SPRING[i];s.retarget_with(v,now,w,z)}else{s.snap(v,now)}
         }
     }
@@ -68,8 +68,8 @@ impl Banner {
         if self.notice.is_none(){for (s,v) in self.motion.iter_mut().zip([base.x,base.y,base.w,base.h,radius,0.]){s.snap(v,now);}}
         self.notice=Some(notice);self.open=true;self.retiring=false;self.changed=now;self.deadline=now+7.;self.compact=false;
         let width=NOTICE_WIDTH.min(host_width-48.);
-        let h=height.clamp(64.,98.);
-        let target=[(host_width-width)/2.,base.y,width,h,24.,1.];
+        let h=height.clamp(lyric_core::island_layout::CARD_HEIGHT_ACTIVITY,lyric_core::island_layout::CARD_HEIGHT_ACTIVITY);
+        let target=[(host_width-width)/2.,base.y,width,h,lyric_core::island_layout::CARD_RADIUS,1.];
         for (i,(s,v)) in self.motion.iter_mut().zip(target).enumerate(){if animate{let(w,z)=Self::OPEN_SPRING[i];s.retarget_with(v,now,w,z)}else{s.snap(v,now)}}
     }
     /// A compact, non-interactive hint: same spring and interruption rules, shorter hold.
@@ -115,9 +115,9 @@ impl Banner {
 #[cfg(test)]mod retirement_tests{
  use super::*;
  #[test]fn idle_notification_retires_without_visiting_a_blank_capsule(){
-  let base=Rect::new(114.,24.,260.,40.);let mut b=Banner::default();b.show(Notice::default(),base,20.,488.,80.,0.,false);b.dismiss(base,20.,0.,true,false);
-  for i in 0..=45{let now=i as f64/100.;b.tick(base,20.,now,false,true,false);let(r,_,_)=b.presentation(now);assert!(r.w>=431.);assert_eq!(r.h,80.);}
-  b.tick(base,20.,0.8,false,true,false);assert!(!b.visible());
+  let base=Rect::new(114.,24.,250.,42.);let mut b=Banner::default();b.show(Notice::default(),base,21.,488.,92.,0.,false);b.dismiss(base,21.,0.,true,false);
+  for i in 0..=45{let now=i as f64/100.;b.tick(base,21.,now,false,true,false);let(r,_,_)=b.presentation(now);assert!(r.w>=395.);assert_eq!(r.h,92.);}
+  b.tick(base,21.,0.8,false,true,false);assert!(!b.visible());
  }
  #[test]fn playback_arriving_mid_exit_preserves_the_live_surface(){
   let base=Rect::new(114.,24.,260.,40.);let mut b=Banner::default();b.show(Notice::default(),base,20.,488.,80.,0.,false);b.dismiss(base,20.,0.,true,false);let before=b.presentation(0.08);b.tick(base,20.,0.08,false,true,true);assert_eq!(before,b.presentation(0.08));b.tick(base,20.,1.,false,true,true);assert!(!b.visible());assert!((b.presentation(1.).0.w-base.w).abs()<0.01);

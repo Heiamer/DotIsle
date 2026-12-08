@@ -377,6 +377,7 @@ struct App {
     timer_fraction: u128,
     last_checkpoint: Instant,
     cursor_inside: bool,
+    cursor_pos: Option<(f64, f64)>,
     leave_at: Option<Instant>,
     last_left: bool,
     user_hidden: bool,
@@ -678,6 +679,7 @@ impl App {
             timer_fraction: 0,
             last_checkpoint: now,
             cursor_inside: false,
+            cursor_pos: None,
             leave_at: None,
             last_left: false,
             user_hidden: false,
@@ -1771,18 +1773,22 @@ impl App {
         }
         0
     }
-    /// A1 Acrylic paints its tool controls inside the common expanded card.
-    /// High contrast and LightField use their own paint and pointer geometry.
+    /// 所有标准展开卡（含 Acrylic 与 LightField 烟熏水晶模式）共享 ColorOS 17 Tier M / Tier L 统一几何。
     fn a1_panel_shell(&self) -> bool {
-        if self.taskbar_mode() || self.practice.is_some() { return false; }
-        if !self.settings["IslandMaterial"].as_str().unwrap_or("Acrylic").eq("Acrylic") { return false; }
+        if self.practice.is_some() { return false; }
         if self.flag("DynamicColorHighContrast", false) { return false; }
         self.selected == resident::ID
             || self.panel.as_ref().is_some_and(|p| (1..=4).contains(&p.kind))
     }
     fn card_width(&self) -> f64 { lyric_core::island_layout::CARD_WIDTH }
+    /// 按 ColorOS 17 三档尺寸铁律自动返回当前展开卡高度：
+    /// - 倒计时 / 秒表活动卡：Tier M `92 DIP`
+    /// - 音乐、番茄专注、待办清单、常驻、更新、插件、AI 额度：Tier L `168 DIP`
     fn card_height(&self) -> f64 {
-        if self.practice.is_some() { return 164.; }
+        if self.practice.is_some() { return lyric_core::island_layout::CARD_HEIGHT; }
+        if self.selected != "music" && self.panel.as_ref().is_some_and(layout::is_compact_timer_card) {
+            return lyric_core::island_layout::CARD_HEIGHT_ACTIVITY;
+        }
         lyric_core::island_layout::CARD_HEIGHT
     }
     fn music_target(&self) -> f64 {
@@ -3146,11 +3152,18 @@ impl App {
                         if layout::a1_plugin_refresh(w, self.layout.card.h).contains(x, y) { return 81; }
                         return 0;
                     }
-                    if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
-                    for (id, rect) in [layout::TIMER_COUNTDOWN_TAB, layout::TIMER_STOPWATCH_TAB]
-                        .into_iter().zip(layout::a1_timer_segments(w)) {
-                        if rect.contains(x, y) { return id; }
+                    if self.panel.as_ref().is_some_and(layout::is_compact_timer_card) {
+                        let (primary_btn, secondary_btn) = layout::a1_compact_timer_circles(w, self.layout.card.h);
+                        if primary_btn.contains(x, y) { return 30; }
+                        if secondary_btn.contains(x, y) {
+                            let stopwatch_running = self.panel.as_ref().is_some_and(|p| {
+                                p.running && p.timer.as_ref().is_some_and(|t| t.indefinite)
+                            });
+                            return if stopwatch_running { 31 } else { layout::ACTIVITY_CLOSE };
+                        }
+                        return 0;
                     }
+                    if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
                     for (id, rect) in layout::a1_timer_buttons(w, self.layout.card.h) {
                         if rect.contains(x, y) { return id; }
                     }
@@ -3994,6 +4007,7 @@ impl App {
             taskbar_transparent: self.settings["TaskbarStyle"].as_str().unwrap_or("Transparent") != "Pill",
             taskbar_light: self.taskbar_light,
             taskbar_hovered: self.cursor_inside || self.pressed > 0,
+            cursor_pos: self.cursor_pos,
             update_phase: self.updates.phase(),
             feedback: self.feedback.map(|v| v.value.clamp(0., 0.16) as f32),
             dynamic_source: self.settings["IslandColorSource"]
@@ -5274,13 +5288,27 @@ impl App {
         if interactive_surface || self.dragging.is_some() || edge_watch {
             let _ = GetCursorPos(&mut pt);
         }
-        let hit = if interactive_surface {
+        let (hit, next_cursor) = if interactive_surface {
             let mut local = pt;
             let _ = ScreenToClient(self.hwnd, &mut local);
             let scale = GetDpiForWindow(self.hwnd).max(96) as f64 / 96.;
-            self.hit(local.x as f64 / scale,local.y as f64 / scale)
-        } else { -1 };
+            let lx = local.x as f64 / scale;
+            let ly = local.y as f64 / scale;
+            let h = self.hit(lx, ly);
+            (h, (h >= 0).then_some((lx, ly)))
+        } else { (-1, None) };
         let inside = hit >= 0;
+        let cursor_moved = match (self.cursor_pos, next_cursor) {
+            (Some((ax, ay)), Some((bx, by))) => (ax - bx).abs() >= 1.5 || (ay - by).abs() >= 1.5,
+            (None, None) => false,
+            _ => true,
+        };
+        if cursor_moved {
+            self.cursor_pos = next_cursor;
+            if self.expanded || self.banner.visible() || self.alerts.visible() {
+                self.dirty = true;
+            }
+        }
         if edge_watch && !self.demo && self.practice.is_none() {
             let monitor = self.target_monitor();
             let mut info = MONITORINFO {
@@ -11767,7 +11795,7 @@ mod mini_behavior_tests {
         a.selected = "todos".into();
         a.panel = Some(activities::Panel { kind: 2, ..Default::default() });
         a.settings["IslandMaterial"] = json!("LightField");
-        assert!(!a.a1_panel_shell());
+        assert!(a.a1_panel_shell(), "LightField 与 Acrylic 均统一采用 ColorOS 17 烟熏水晶面板壳体");
         assert_eq!(a.card_width(), lyric_core::island_layout::CARD_WIDTH);
         a.settings["IslandMaterial"] = json!("Acrylic");
         a.settings["DynamicColorHighContrast"] = json!(true);
@@ -12486,7 +12514,7 @@ mod integrated_taskbar_tests {
                     app.rebuild_layout();
                     app.layout.configure_anchor(anchor, 48.);
                     let card = app.layout.card;
-                    assert_eq!((card.w, card.h), (442., 213.));
+                    assert_eq!((card.w, card.h), (lyric_core::island_layout::CARD_WIDTH, lyric_core::island_layout::CARD_HEIGHT));
                     let gap = if app.layout.anchors_bottom() {
                         app.layout.host.h - 48. - card.y - card.h
                     } else {

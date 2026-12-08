@@ -610,6 +610,10 @@ impl Text {
                 format!("'{safe}', 'Noto Sans SC', 'Noto Sans JP', sans-serif").into(),
             )));
             builder.push_default(StyleProperty::FontWeight(FontWeight::new(weight as f32)));
+            // 所有显式字体同样开启 OpenType 等宽数字（tabular-nums），消除倒计时/秒表跳动。
+            builder.push_default(StyleProperty::FontFeatures(
+                parley::style::FontSettings::from("\"tnum\" 1"),
+            ));
             let tracking = self.quality.tracking_px(size);
             if tracking != 0. {
                 builder.push_default(StyleProperty::LetterSpacing(tracking));
