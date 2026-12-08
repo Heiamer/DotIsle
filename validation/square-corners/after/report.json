@@ -1,0 +1,391 @@
+{
+  "captures": [
+    {
+      "capsuleRadius": 20.0,
+      "case": "collapsed-auto",
+      "cornerAlpha": 3,
+      "cornerInset": 14.0,
+      "edgeAlpha": 239,
+      "expandedRadius": 24.0,
+      "file": "collapsed-auto-acrylic.png",
+      "frameReveal": 0.0,
+      "material": "Acrylic",
+      "note": "automatic pill: null CapsuleCornerRadius must paint the h/2 shell",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 20.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "collapsed-legacy-zero-raw",
+      "cornerAlpha": 3,
+      "cornerInset": 14.0,
+      "edgeAlpha": 239,
+      "expandedRadius": 24.0,
+      "file": "collapsed-legacy-zero-raw-acrylic.png",
+      "frameReveal": 0.0,
+      "material": "Acrylic",
+      "note": "before-state: the raw legacy 0 handed straight to the painter",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 0.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "collapsed-legacy-zero-repaired",
+      "cornerAlpha": 3,
+      "cornerInset": 14.0,
+      "edgeAlpha": 239,
+      "expandedRadius": 24.0,
+      "file": "collapsed-legacy-zero-repaired-acrylic.png",
+      "frameReveal": 0.0,
+      "material": "Acrylic",
+      "note": "after-state: a stored 0 is repaired to the automatic pill by the shared radius",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 20.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 8.0,
+      "case": "collapsed-explicit-8",
+      "cornerAlpha": 126,
+      "cornerInset": 4.0,
+      "edgeAlpha": 239,
+      "expandedRadius": 24.0,
+      "file": "collapsed-explicit-8-acrylic.png",
+      "frameReveal": 0.0,
+      "material": "Acrylic",
+      "note": "explicit 8 DIP override stays 8 DIP",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 8.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "collapsed-auto",
+      "cornerAlpha": 0,
+      "cornerInset": 14.0,
+      "edgeAlpha": 238,
+      "expandedRadius": 24.0,
+      "file": "collapsed-auto-lightfield.png",
+      "frameReveal": 0.0,
+      "material": "LightField",
+      "note": "automatic pill: null CapsuleCornerRadius must paint the h/2 shell",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 20.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "collapsed-legacy-zero-raw",
+      "cornerAlpha": 0,
+      "cornerInset": 14.0,
+      "edgeAlpha": 238,
+      "expandedRadius": 24.0,
+      "file": "collapsed-legacy-zero-raw-lightfield.png",
+      "frameReveal": 0.0,
+      "material": "LightField",
+      "note": "before-state: the raw legacy 0 handed straight to the painter",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 0.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "collapsed-legacy-zero-repaired",
+      "cornerAlpha": 0,
+      "cornerInset": 14.0,
+      "edgeAlpha": 238,
+      "expandedRadius": 24.0,
+      "file": "collapsed-legacy-zero-repaired-lightfield.png",
+      "frameReveal": 0.0,
+      "material": "LightField",
+      "note": "after-state: a stored 0 is repaired to the automatic pill by the shared radius",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 20.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 8.0,
+      "case": "collapsed-explicit-8",
+      "cornerAlpha": 182,
+      "cornerInset": 4.0,
+      "edgeAlpha": 238,
+      "expandedRadius": 24.0,
+      "file": "collapsed-explicit-8-lightfield.png",
+      "frameReveal": 0.0,
+      "material": "LightField",
+      "note": "explicit 8 DIP override stays 8 DIP",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 8.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 7.0,
+      "case": "mini-auto",
+      "cornerAlpha": 234,
+      "cornerInset": 4.0,
+      "edgeAlpha": 238,
+      "expandedRadius": 24.0,
+      "file": "mini-auto-acrylic.png",
+      "frameReveal": 0.0,
+      "material": "Acrylic",
+      "note": "mini automatic pill (7 DIP radius on a 14 DIP shell)",
+      "scale": 1.0,
+      "shape": {
+        "h": 14.0,
+        "w": 276.0,
+        "x": 112.0,
+        "y": 30.0
+      },
+      "shapeRadius": 7.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 7.0,
+      "case": "mini-legacy-zero-repaired",
+      "cornerAlpha": 234,
+      "cornerInset": 4.0,
+      "edgeAlpha": 238,
+      "expandedRadius": 24.0,
+      "file": "mini-legacy-zero-repaired-acrylic.png",
+      "frameReveal": 0.0,
+      "material": "Acrylic",
+      "note": "a stored 0 must not square the mini shell either",
+      "scale": 1.0,
+      "shape": {
+        "h": 14.0,
+        "w": 276.0,
+        "x": 112.0,
+        "y": 30.0
+      },
+      "shapeRadius": 7.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "collapsed-legacy-zero-raw-2x",
+      "cornerAlpha": 3,
+      "cornerInset": 15.5,
+      "edgeAlpha": 239,
+      "expandedRadius": 24.0,
+      "file": "collapsed-legacy-zero-raw-2x.png",
+      "frameReveal": 0.0,
+      "material": "Acrylic",
+      "note": "legacy 0 at 200% DPI; the DIP radius scales with the frame",
+      "scale": 2.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 0.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "collapsed-auto-2x",
+      "cornerAlpha": 3,
+      "cornerInset": 15.5,
+      "edgeAlpha": 239,
+      "expandedRadius": 24.0,
+      "file": "collapsed-auto-2x.png",
+      "frameReveal": 0.0,
+      "material": "Acrylic",
+      "note": "automatic pill at 200% DPI",
+      "scale": 2.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 20.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "expanded-radius24",
+      "cornerAlpha": 2,
+      "cornerInset": 14.0,
+      "edgeAlpha": 255,
+      "expandedRadius": 24.0,
+      "file": "expanded-radius24-acrylic.png",
+      "frameReveal": 1.0,
+      "material": "Acrylic",
+      "note": "expanded card uses Motion.Radius 24, independent from the capsule",
+      "scale": 1.0,
+      "shape": {
+        "h": 192.0,
+        "w": 442.0,
+        "x": 29.0,
+        "y": 30.0
+      },
+      "shapeRadius": 24.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "expanded-radius24",
+      "cornerAlpha": 0,
+      "cornerInset": 14.0,
+      "edgeAlpha": 244,
+      "expandedRadius": 24.0,
+      "file": "expanded-radius24-lightfield.png",
+      "frameReveal": 1.0,
+      "material": "LightField",
+      "note": "expanded card uses Motion.Radius 24, independent from the capsule",
+      "scale": 1.0,
+      "shape": {
+        "h": 192.0,
+        "w": 442.0,
+        "x": 29.0,
+        "y": 30.0
+      },
+      "shapeRadius": 24.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "transition-near-collapsed",
+      "cornerAlpha": 3,
+      "cornerInset": 14.0,
+      "edgeAlpha": 239,
+      "expandedRadius": 24.0,
+      "file": "transition-near-collapsed-acrylic.png",
+      "frameReveal": 0.02,
+      "material": "Acrylic",
+      "note": "morph frame between the capsule and the card inherits the repaired closed radius",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 442.0,
+        "x": 29.0,
+        "y": 30.0
+      },
+      "shapeRadius": 20.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "transition-mid",
+      "cornerAlpha": 2,
+      "cornerInset": 15.0,
+      "edgeAlpha": 239,
+      "expandedRadius": 24.0,
+      "file": "transition-mid-acrylic.png",
+      "frameReveal": 0.5,
+      "material": "Acrylic",
+      "note": "morph frame between the capsule and the card inherits the repaired closed radius",
+      "scale": 1.0,
+      "shape": {
+        "h": 84.6987980242418,
+        "w": 442.0,
+        "x": 29.0,
+        "y": 30.0
+      },
+      "shapeRadius": 21.176284158532678,
+      "square": false
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "notification",
+      "cornerAlpha": 3,
+      "cornerInset": 17.0,
+      "edgeAlpha": 255,
+      "expandedRadius": 24.0,
+      "file": "notification-acrylic.png",
+      "frameReveal": 0.0,
+      "material": "Acrylic",
+      "note": "popups keep their own h/2-derived radius",
+      "scale": 1.0,
+      "shape": {
+        "h": 90.0,
+        "w": 440.0,
+        "x": 30.0,
+        "y": 42.0
+      },
+      "shapeRadius": 24.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "dual-satellite",
+      "cornerAlpha": 3,
+      "cornerInset": 14.0,
+      "edgeAlpha": 239,
+      "expandedRadius": 24.0,
+      "file": "dual-satellite-acrylic.png",
+      "frameReveal": 0.0,
+      "material": "Acrylic",
+      "note": "the separated satellite stays a round h/2 island next to the repaired capsule",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 20.0,
+      "square": false
+    }
+  ],
+  "cornerSampleInsetDip": 2.0,
+  "dpi": [
+    96,
+    192
+  ],
+  "scope": "Production GPU captures of the island shell at 96/192 DPI. The legacy-zero raw case bypasses the shared radius on purpose to keep the before-state; every repaired case goes through App::scene like the live island and the settings-centre preview.",
+  "squareRule": "first painted top-edge pixel inset < 0.75 DIP while edgeAlpha >= 128",
+  "squareRuleNote": "a square shell paints its top-left corner (inset 0); every rounded shell here has radius >= 7 DIP and an inset >= 3.4 DIP",
+  "success": true
+}
