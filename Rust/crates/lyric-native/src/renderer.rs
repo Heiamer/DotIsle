@@ -118,6 +118,9 @@ pub struct Renderer {
     m3_cache: Option<(u32, bool, dotisle_domain::monet::Scheme)>,
     cover_changed: Instant,
     flip_from: f64,
+    /// True while the last painted collapsed capsule had an overflowing live
+    /// lyric line scrolling; the owner reads it to keep the frame loop awake.
+    pub(crate) lyric_marquee: bool,
     pub body_line_spacing: f64,
     pub body_baseline: f64,
     pub width: u32,
@@ -159,6 +162,7 @@ impl Renderer {
             dynamic_resolved: None,
             cover_changed: Instant::now() - Duration::from_secs(1),
             flip_from: 0.,
+            lyric_marquee: false,
             body_line_spacing: 1.448,
             body_baseline: 1.16,
             width,
@@ -971,6 +975,30 @@ impl Renderer {
         if obsidian || size >= 19. { 600 } else { 500 }
     }
 
+    /// Collapsed-capsule lyric marquee: hold at the start, scroll at a readable
+    /// constant speed, hold at the end, then restart from the start.
+    pub(crate) const LYRIC_MARQUEE_DWELL_S: f64 = 1.2;
+    pub(crate) const LYRIC_MARQUEE_SPEED_DIP_S: f64 = 42.;
+
+    /// Horizontal draw offset for the current lyric line at `elapsed_ms` since
+    /// the line arrived. A line that fits never moves. The last glyph is shown
+    /// for the full end dwell; the next cycle starts at the origin again.
+    pub(crate) fn lyric_marquee_offset(overflow: f64, elapsed_ms: f64) -> f64 {
+        if !(overflow > 0.) || !overflow.is_finite() {
+            return 0.;
+        }
+        let travel = overflow / Self::LYRIC_MARQUEE_SPEED_DIP_S;
+        let cycle = Self::LYRIC_MARQUEE_DWELL_S * 2. + travel;
+        let phase = (elapsed_ms.max(0.) / 1000.) % cycle;
+        if phase <= Self::LYRIC_MARQUEE_DWELL_S {
+            0.
+        } else if phase < Self::LYRIC_MARQUEE_DWELL_S + travel {
+            (phase - Self::LYRIC_MARQUEE_DWELL_S) * Self::LYRIC_MARQUEE_SPEED_DIP_S
+        } else {
+            overflow
+        }
+    }
+
     fn expanded_lyric_sizes(s: &Scene<'_>) -> (f64, f64) {
         let immersion = lyric_core::music_layout::immersion_amount(s.music_layout, s.music_mix, s.custom_geometry.is_some());
         if Self::obsidian_layout(s) && Self::obsidian_music(s) {
@@ -997,15 +1025,15 @@ impl Renderer {
     }
 
     fn lyric_stack(&mut self, mut original: Rect, mut translated: Rect, size: f64, translated_size: f64,
-        align: f64, ink: u32, muted: u32, translation: &str, motion: crate::lyric_presentation::TranslationFrame<'_>, s: &Scene<'_>) {
+        align: f64, ink: u32, muted: u32, translation: &str, motion: crate::lyric_presentation::TranslationFrame<'_>, s: &Scene<'_>, marquee: bool) {
         let offset = (translated.y + translated.h - original.y - original.h).max(0.) * (1. - motion.presence) / 2.;
         original.y += offset;
         translated.y += offset;
-        self.music_lyric(s.lyric, original, size, align, ink, s);
+        self.music_lyric(s.lyric, original, size, align, ink, s, marquee);
         self.translation_row(translation, motion, translated, translated_size, muted, align);
     }
 
-    fn music_lyric(&mut self, text: &str, r: Rect, size: f64, align: f64, ink: u32, s: &Scene<'_>) {
+    fn music_lyric(&mut self, text: &str, r: Rect, size: f64, align: f64, ink: u32, s: &Scene<'_>, marquee: bool) {
         if text.trim().is_empty() || r.w <= 0. || r.h <= 0. {
             return;
         }
@@ -1021,7 +1049,20 @@ impl Renderer {
         };
         let full_w = self.text.measure_weighted(text, fit_size as f32, weight);
         let hl = s.highlight.clamp(0., 1.);
-        let scrolling = obsidian && full_w > r.w && hl > 0.02 && s.playing;
+        // The collapsed capsule's live line marquees on its own clock as soon as
+        // it overflows, even while playback is paused. The expanded card keeps
+        // its original highlight-driven reveal. With animation off both fall
+        // back to the ellipsis.
+        let overflow = (full_w - r.w).max(0.);
+        let scrolling = if marquee {
+            s.animate && overflow > 0.
+        } else {
+            obsidian && full_w > r.w && hl > 0.02 && s.playing
+        };
+        let capsule_marquee = marquee && scrolling;
+        if capsule_marquee {
+            self.lyric_marquee = true;
+        }
         let display = if !scrolling && full_w > r.w {
             std::borrow::Cow::Owned(self.elided_line(text, r.w, fit_size as f32, weight))
         } else {
@@ -1034,8 +1075,9 @@ impl Renderer {
                 .measure_weighted(display.as_ref(), fit_size as f32, weight)
                 .min(r.w)
         };
-        let scroll = if scrolling {
-            let overflow = (full_w - r.w).max(0.);
+        let scroll = if capsule_marquee {
+            Self::lyric_marquee_offset(overflow, s.lyric_age_ms)
+        } else if scrolling {
             let progress = ((hl - 0.22) / 0.62).clamp(0., 1.);
             overflow * progress
         } else {
@@ -1068,6 +1110,12 @@ impl Renderer {
         // 即使关闭涂色或起唱前（highlight <= 0.005），正在唱的主句仍带有温和可辨的高亮色调，与上下句灰调拉开差距。
         let active_tint = 0xff000000 | crate::cover_color::mix(ink & 0xffffff, lit_color & 0xffffff, 0.42);
         if s.lyric_glow && !obsidian && s.has_track && draw_w > 0. && phase > 0.001 {
+            // The capsule's scrolling line is wider than the lane; crop the
+            // halo into the lyric lane and keep the vertical glow. The expanded
+            // card path is untouched.
+            if capsule_marquee {
+                self.clip(Rect::new(r.x, r.y - 24., r.w, r.h + 48.), 0., 1.);
+            }
             self.lyric_halo.draw(
                 &mut self.canvas,
                 &mut self.text,
@@ -1077,6 +1125,9 @@ impl Renderer {
                 weight,
                 phase as f32,
             );
+            if capsule_marquee {
+                self.canvas.pop_layer();
+            }
         }
         if !s.has_track || hl <= 0.005 {
             let steady_color = if s.has_track {
@@ -1098,6 +1149,9 @@ impl Renderer {
             return;
         }
 
+        // The karaoke split rides the same offset as the line. For the capsule
+        // marquee the visible glyph run equals `full_w`, so the boundary stays
+        // locked to the lit glyphs.
         let boundary = x + full_w * hl;
         let unplayed_ink = if obsidian {
             0xC0000000 | (ink & 0xffffff)
@@ -1106,7 +1160,11 @@ impl Renderer {
         } else {
             0xB2000000 | (ink & 0xffffff)
         };
-        if is_lf && s.has_track && hl > 0.01 && hl < 0.99 && draw_w > 4. {
+        // A capsule marquee can push the split outside the lane; keep its
+        // radial glow inside the lyric rectangle. The expanded-card glow stays
+        // exactly as it was.
+        let glow_inside = !capsule_marquee || (boundary >= r.x && boundary <= r.x + r.w);
+        if is_lf && s.has_track && hl > 0.01 && hl < 0.99 && draw_w > 4. && glow_inside {
             let cy = y + r.h * 0.52;
             let glow_rgb = s.progress_color & 0xffffff;
             let tint = crate::cover_color::mix(
@@ -1119,6 +1177,9 @@ impl Renderer {
                 (0.55, color(0x18000000 | tint)),
                 (1.0, color(0x00000000 | tint)),
             ]);
+            if capsule_marquee {
+                self.clip(Rect::new(r.x, r.y - 16., r.w, r.h + 32.), 0., 1.);
+            }
             self.canvas.fill(
                 Fill::NonZero,
                 Affine::IDENTITY,
@@ -1126,6 +1187,9 @@ impl Renderer {
                 None,
                 &Circle::new((boundary, cy), 14.0),
             );
+            if capsule_marquee {
+                self.canvas.pop_layer();
+            }
         }
         let split_x = boundary.clamp(r.x, r.x + r.w);
         for (clip, c) in [
@@ -1194,7 +1258,7 @@ impl Renderer {
                 Rect::new(viewport.x, top, viewport.w, line),
                 Rect::new(viewport.x, top + line + 1., viewport.w, second),
                 size, (s.font_size * 0.78).clamp(9., 11.5), 0.5, primary_ink, secondary_ink,
-                s.compact_secondary, s.compact_translation, &lyric,
+                s.compact_secondary, s.compact_translation, &lyric, true,
             );
         }
         if a1 {
@@ -1952,7 +2016,7 @@ impl Renderer {
                 let mut lyric = *s;
                 lyric.material = s.mini_capsule;
                 lyric.music_mix = 4.;
-                self.music_lyric(s.lyric, text, mini_font, 0.5, mini_ink, &lyric);
+                self.music_lyric(s.lyric, text, mini_font, 0.5, mini_ink, &lyric, false);
             } else if s.timer_mono && s.panel.is_some_and(|p| p.kind == 1) {
                 self.text_mono(
                     &label,
@@ -2850,7 +2914,7 @@ impl Renderer {
         }
         let translation_ink = if obsidian { 0x99000000 | (s.text_color & 0xffffff) } else { secondary };
         self.lyric_stack(lyric, translated, lyric_size, translation_size, g.align,
-            s.text_color, translation_ink, s.secondary, s.card_translation, s);
+            s.text_color, translation_ink, s.secondary, s.card_translation, s, false);
         if fluid_layout { self.obsidian_lyric_wave(&g, s); }
         if !s.mini || console {
             if obsidian && !fluid_layout && s.has_track {
@@ -4160,6 +4224,9 @@ impl Renderer {
     }
 
     fn paint_scene(&mut self, s: &Scene<'_>) {
+        // Recomputed below only when this frame paints an overflowing capsule
+        // lyric; the owner polls it to keep the marquee's frame clock running.
+        self.lyric_marquee = false;
         if s.hidden_edge && !s.morph.active {
             self.canvas = VScene::new();
             let c = s.layout.capsule;
@@ -5399,5 +5466,87 @@ mod review_fix_tests {
     fn a1_obsidian_music_covers_all_three_primary_layouts() {
         assert_eq!(lyric_core::island_layout::HARDWARE_TOP_INSET, 3.);
         assert_eq!(crate::config::defaults()["TopFraction"], 0.015);
+    }
+}
+
+#[cfg(test)]
+mod lyric_marquee_tests {
+    use super::*;
+
+    const OVERFLOW: f64 = 120.;
+
+    fn offset_at(elapsed_ms: f64) -> f64 {
+        Renderer::lyric_marquee_offset(OVERFLOW, elapsed_ms)
+    }
+
+    #[test]
+    fn short_lines_never_move() {
+        for elapsed in [0., 240., 1200., 5000., 123_456.] {
+            assert_eq!(Renderer::lyric_marquee_offset(0., elapsed), 0.);
+            assert_eq!(Renderer::lyric_marquee_offset(-4., elapsed), 0.);
+            assert_eq!(Renderer::lyric_marquee_offset(f64::NAN, elapsed), 0.);
+        }
+    }
+
+    #[test]
+    fn first_dwell_holds_the_origin_for_1_2_seconds() {
+        for elapsed in [0., 120., 600., 1199., 1200.] {
+            assert_eq!(offset_at(elapsed), 0., "elapsed={elapsed}");
+        }
+    }
+
+    #[test]
+    fn scrolling_is_linear_at_the_configured_speed() {
+        let speed = Renderer::LYRIC_MARQUEE_SPEED_DIP_S;
+        assert!(
+            (36. ..=48.).contains(&speed),
+            "marquee speed {speed} DIP/s is outside the readable range"
+        );
+        let early = offset_at(1200. + 500.);
+        let later = offset_at(1200. + 1000.);
+        assert!((early - 21.).abs() < 1e-9, "early={early}");
+        assert!(
+            ((later - early) - speed * 0.5).abs() < 1e-9,
+            "the middle of the scroll must be at constant speed"
+        );
+    }
+
+    #[test]
+    fn end_dwell_shows_the_last_glyph_for_1_2_seconds() {
+        let travel_ms = OVERFLOW / Renderer::LYRIC_MARQUEE_SPEED_DIP_S * 1000.;
+        let scroll_end = 1200. + travel_ms;
+        let cycle = scroll_end + 1200.;
+        for elapsed in [scroll_end + 1., scroll_end + 600., cycle - 1.] {
+            assert!(
+                (offset_at(elapsed) - OVERFLOW).abs() < 1e-9,
+                "elapsed={elapsed} offset={}",
+                offset_at(elapsed)
+            );
+        }
+    }
+
+    #[test]
+    fn cycle_restarts_at_the_origin_after_the_end_dwell() {
+        let travel_ms = OVERFLOW / Renderer::LYRIC_MARQUEE_SPEED_DIP_S * 1000.;
+        let cycle = 2400. + travel_ms;
+        assert!((offset_at(cycle - 0.001) - OVERFLOW).abs() < 1e-6);
+        // Instant return, no reverse sweep: the next cycle starts at the origin
+        // and holds there for its own start dwell.
+        assert_eq!(offset_at(cycle), 0.);
+        assert_eq!(offset_at(cycle + 1199.), 0.);
+        assert!((offset_at(cycle + 2200.) - 42.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn offset_stays_inside_the_overflow_for_a_full_minute() {
+        let mut elapsed = 0.;
+        while elapsed <= 60_000. {
+            let offset = offset_at(elapsed);
+            assert!(
+                offset >= 0. && offset <= OVERFLOW + 1e-9,
+                "elapsed={elapsed} offset={offset}"
+            );
+            elapsed += 10.;
+        }
     }
 }
