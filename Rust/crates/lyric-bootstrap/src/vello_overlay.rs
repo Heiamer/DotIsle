@@ -1,13 +1,13 @@
 //! Vello takeover surface for the update helper that keeps drawing after the main app exits.
 use crate::error::{Error, Result};
 use crate::updater::OverlayState;
-use dotisle_render::{draw::{self, Icon, Text}, surface::Surface, update_card::{self, Presentation, Style}};
+use dotisle_render::{draw::{self, Text}, surface::Surface, update_card::{self, Presentation, Style}};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use vello::{Scene, kurbo::{Affine, RoundedRect}, peniko::{Blob, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix}};
+use vello::{Scene, kurbo::{Affine, Stroke}, peniko::{Blob, Gradient, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix}};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, MonitorFromRect, MONITOR_DEFAULTTONULL, PAINTSTRUCT};
@@ -63,7 +63,7 @@ fn hex_role(value: &Value, fallback: u32) -> u32 {
 }
 
 fn fallback_style() -> Style {
-    Style { primary: 0x9bd5ae, on_primary: 0x00391f, on_surface: 0xe1e3df, muted: 0xc0c9c0, outline: 0x8a938b }
+    Style { primary: 0xf2f3f5, on_primary: 0x101014, on_surface: 0xffffff, muted: 0xa8aab0, outline: 0x5a5c63 }
 }
 
 fn work_area() -> RECT {
@@ -260,10 +260,6 @@ fn compose(scene: &mut Scene, text: &mut Text, look: &Look, state: &OverlayState
         skip_feedback: 0.,
     };
     update_card::paint(&mut content, text, card_w, card_h, look.style, &presentation);
-    if phase == "completed" {
-        let (centre, radius) = if card_h < 180. { update_card::ring_center(card_h) } else { ((card_w / 2., 72.), 24.) };
-        draw::icon(&mut content, Icon::Check, centre.0 - radius * 0.42, centre.1 - radius * 0.42, radius * 0.84, 0x9bd5ae);
-    }
     let shape = draw::continuous_rect(vello::kurbo::Rect::new(card_x, card_y, card_x + card_w, card_y + card_h), look.radius);
     scene.push_layer(Mix::Normal, 1., Affine::IDENTITY, &shape);
     scene.append(&content, Some(Affine::translate((card_x, card_y))));
@@ -280,13 +276,19 @@ fn paint_background(scene: &mut Scene, look: &Look) {
     let (card_x, card_y, card_w, card_h) = look.card;
     let card = vello::kurbo::Rect::new(card_x, card_y, card_x + card_w, card_y + card_h);
     scene.draw_blurred_rounded_rect(Affine::translate((0., 5.)), card, draw::color(0x38000000), look.radius, 22. / 3.);
-    let gradient = Gradient::new_linear((card_x, card_y), (card_x, card_y + card_h)).with_stops([draw::color(0xff1b1f25), draw::color(0xff0c0f14)]);
+    // 深色烟熏水晶四段渐变：顶部的微亮被中段吸收，底部回到纯黑，模拟凝光。
+    let gradient = Gradient::new_linear((card_x, card_y), (card_x, card_y + card_h)).with_stops([
+        draw::color(0xff17181c),
+        draw::color(0xff101114),
+        draw::color(0xff0a0b0d),
+        draw::color(0xff070708),
+    ]);
     scene.fill(vello::peniko::Fill::NonZero, Affine::IDENTITY, &gradient, None, &draw::continuous_rect(card, look.radius));
-    let frost = Gradient::new_linear((card_x, card_y), (card_x, card_y + card_h)).with_stops([draw::alpha(0xffffff, 15. / 255.), draw::alpha(0xffffff, 0.)]);
+    let frost = Gradient::new_linear((card_x, card_y), (card_x, card_y + card_h)).with_stops([draw::alpha(0xffffff, 18. / 255.), draw::alpha(0xffffff, 0.)]);
     scene.fill(vello::peniko::Fill::NonZero, Affine::IDENTITY, &frost, None, &draw::continuous_rect(card, look.radius));
+    // 1px 中性细玻璃边：只在高光附近点亮，不构成高对比描边。
     let edge = vello::kurbo::Rect::new(card_x + 0.5, card_y + 0.5, card_x + card_w - 1., card_y + card_h - 1.);
-    // The acrylic island has no bright perimeter; the exported plane supplies glass edges.
-    let _ = edge;
+    scene.stroke(&Stroke::new(1.), Affine::IDENTITY, draw::alpha(0xffffff, 0.10), None, &draw::continuous_rect(edge, (look.radius - 0.5).max(0.)));
     let _ = logical_w;
     let _ = logical_h;
 }

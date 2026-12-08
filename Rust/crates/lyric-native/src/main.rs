@@ -266,6 +266,14 @@ struct App {
     input_region: Option<[i32; 10]>,
     dragging: Option<(POINT, RECT)>,
     float_drag_arm: Option<(POINT, POINT, RECT)>,
+    /// ColorOS 17 拖拽拉伸弹簧：窗口位移与各向异性缩放分别用独立二阶弹簧，
+    /// 指针只更新目标值，窗口位置与画面缩放由每帧弹簧当前值决定。
+    drag_offset_x: lyric_core::shared_motion::Spring,
+    drag_offset_y: lyric_core::shared_motion::Spring,
+    drag_scale_x: lyric_core::shared_motion::Spring,
+    drag_scale_y: lyric_core::shared_motion::Spring,
+    /// 拖拽弹簧仍在运动时为 true，让主循环保持 60fps 连续动画。
+    drag_moving: bool,
     edge_hover_since: Option<Instant>,
     edge_revealed: bool,
     edge_leave_since: Option<Instant>,
@@ -281,6 +289,10 @@ struct App {
     todo_work: island_work::TodoSurfaceState,
     music_queue: Option<island_work::MusicQueue>,
     music_console_lyrics: bool,
+    /// 当前占用播放器的应用图标（由媒体会话 `sourceId`/AUMID 异步解析），
+    /// 展开卡右上角音源角标优先显示它，取不到时回退到红底音符。
+    music_source_icon: Option<vello::peniko::ImageData>,
+    music_source_icon_for: String,
     music_queue_default: island_work::MusicQueue,
     music_queue_at: Instant,
     press_binding: island_work::PressBinding,
@@ -580,6 +592,11 @@ impl App {
             input_region: None,
             dragging: None,
             float_drag_arm: None,
+            drag_offset_x: lyric_core::shared_motion::Spring::new(0.),
+            drag_offset_y: lyric_core::shared_motion::Spring::new(0.),
+            drag_scale_x: lyric_core::shared_motion::Spring::new(1.),
+            drag_scale_y: lyric_core::shared_motion::Spring::new(1.),
+            drag_moving: false,
             edge_hover_since: None,
             edge_revealed: false,
             edge_leave_since: None,
@@ -595,6 +612,8 @@ impl App {
             todo_work: Default::default(),
             music_queue: None,
             music_console_lyrics: false,
+            music_source_icon: None,
+            music_source_icon_for: String::new(),
             music_queue_default: Default::default(),
             music_queue_at: now,
             press_binding: Default::default(),
@@ -884,6 +903,15 @@ impl App {
             } else {
                 components[0].clone()
             };
+        }
+        // 展开卡片后，它所属的胶囊排到第一位，避免主胶囊显示成别的模块。
+        if self.expanded {
+            if let Some(index) = components.iter().position(|id| id == &self.selected) {
+                if index > 0 {
+                    let expanded = components.remove(index);
+                    components.insert(0, expanded);
+                }
+            }
         }
         self.components = components;
         self.panel = if self.selected == resident::ID {
@@ -1377,7 +1405,10 @@ impl App {
         // A flick is a decision even when the finger only travelled twenty pixels. Without
         // this a quick throw springs back to where it started, which is the first gesture
         // everyone tries and the one that reads as broken.
-        let direction = {
+        // 展开卡片已取消左右切换：滑动只回弹，不改变选中模块。
+        let direction = if self.expanded {
+            0
+        } else {
             let flick = swipe.flick();
             if flick != 0 {
                 flick
@@ -3403,6 +3434,37 @@ impl App {
         let _ = self.save();
         let _ = self.position();
     }
+    /// 指针按下并建立 `float_drag_arm`：偏移弹簧归零，缩放目标 0.985（按压回弹），
+    /// 切到拖拽跟随弹簧 k=600 / c=38。
+    fn begin_float_drag(&mut self) {
+        use lyric_core::shared_motion::{DRAG_FOLLOW_DAMPING, DRAG_FOLLOW_STIFFNESS, DRAG_PRESS_SCALE};
+        for s in [&mut self.drag_offset_x, &mut self.drag_offset_y] {
+            s.snap(0.);
+            s.stiffness = DRAG_FOLLOW_STIFFNESS;
+            s.damping = DRAG_FOLLOW_DAMPING;
+        }
+        for s in [&mut self.drag_scale_x, &mut self.drag_scale_y] {
+            s.stiffness = DRAG_FOLLOW_STIFFNESS;
+            s.damping = DRAG_FOLLOW_DAMPING;
+            s.target = DRAG_PRESS_SCALE;
+        }
+        self.dirty = true;
+    }
+    /// 松手 / 捕获丢失：偏移弹簧归零（窗口停在当前处，不跳回原处），缩放目标
+    /// 设回 1.0，切换到释放回弹弹簧 k=320 / c=24。
+    fn finish_float_drag(&mut self) {
+        use lyric_core::shared_motion::{DRAG_RELEASE_DAMPING, DRAG_RELEASE_STIFFNESS, DRAG_REST_SCALE};
+        for s in [&mut self.drag_offset_x, &mut self.drag_offset_y] {
+            s.snap(0.);
+        }
+        for s in [&mut self.drag_scale_x, &mut self.drag_scale_y] {
+            s.stiffness = DRAG_RELEASE_STIFFNESS;
+            s.damping = DRAG_RELEASE_DAMPING;
+            s.target = DRAG_REST_SCALE;
+        }
+        self.drag_moving = true;
+        self.dirty = true;
+    }
     fn step_edge_reveal(&mut self, in_zone: bool, inside: bool, now: Instant) {
         if self.hidden_edge() || self.hidden_mini_mode() {
             return;
@@ -4051,6 +4113,7 @@ impl App {
             source_badge: track["sourceApp"]
                 .as_str()
                 .is_some_and(|source| source.eq_ignore_ascii_case("Netease")),
+            music_source_icon: self.music_source_icon.as_ref(),
             tool_theme: theme_accent::resolve(&self.settings),
             material: crate::renderer::Material::expanded(&self.settings, self.mini()),
             popup_material: crate::renderer::Material::from_setting(
@@ -4058,6 +4121,8 @@ impl App {
             ),
             drag_panel: self.drag_panel.as_ref(),
             drag_active: self.swipe.is_some_and(|s| s.active),
+            drag_scale_x: self.drag_scale_x.value,
+            drag_scale_y: self.drag_scale_y.value,
             switch_outgoing: self.slide_outgoing,
             switch_direction: self.slide_direction,
             auxiliary_timer: self.auxiliary_timer_progress(),
@@ -5377,6 +5442,66 @@ impl App {
         };
         self.feedback_moving |= self.play_shape.tick(dt.as_secs_f64(), reduce);
         if self.feedback_moving {
+            self.dirty = true;
+        }
+        // 展开卡右上角显示当前占用播放器的应用图标：媒体会话 `sourceId`（Win32
+        // 播放器通常是 exe 路径，UWP 是 AUMID）交给通知图标缓存异步解析；没有
+        // 可用会话时回退到默认的红底音符角标。
+        let icon_source = self.snapshot["sourceId"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.snapshot["activeSource"].as_str())
+            .or_else(|| self.snapshot["track"]["sourceApp"].as_str())
+            .unwrap_or("");
+        if icon_source != self.music_source_icon_for {
+            let pixels = crate::app_icon::pixels(
+                30. * unsafe { GetDpiForWindow(self.hwnd).max(96) as f64 } / 96.,
+            );
+            match self.notification_icons.get(icon_source, pixels) {
+                crate::app_icon::Lookup::Ready(icon) => {
+                    self.music_source_icon = Some(icon.image);
+                    self.music_source_icon_for = icon_source.into();
+                    self.dirty = true;
+                }
+                crate::app_icon::Lookup::Missing(_) => {
+                    self.music_source_icon = None;
+                    self.music_source_icon_for = icon_source.into();
+                    self.dirty = true;
+                }
+                crate::app_icon::Lookup::Pending => {}
+            }
+        }
+        // ColorOS 17 拖拽拉伸 / 按压回弹 / 松手回弹：每帧步进弹簧。dt 封顶 0.032s，
+        // 避免长时间空闲后第一帧跳变；未 settle 时保持主循环连续唤醒。
+        let drag_dt = dt.as_secs_f64().min(0.032);
+        let mut drag_moving = false;
+        drag_moving |= self.drag_offset_x.tick(drag_dt, reduce);
+        drag_moving |= self.drag_offset_y.tick(drag_dt, reduce);
+        drag_moving |= self.drag_scale_x.tick(drag_dt, reduce);
+        drag_moving |= self.drag_scale_y.tick(drag_dt, reduce);
+        self.drag_moving = drag_moving;
+        if self.drag_moving {
+            self.dirty = true;
+        }
+        // 拖拽中的窗口位置由弹簧当前值决定；窗口滞后于指针，但 capture 保证
+        // 指针移出窗口后依旧能收到消息。两个 HWND 同步移动。
+        if let Some((_, bounds)) = self.dragging {
+            let scale = unsafe { GetDpiForWindow(self.hwnd).max(96) as f64 / 96. };
+            let x = bounds.left + (self.drag_offset_x.value * scale).round() as i32;
+            let y = bounds.top + (self.drag_offset_y.value * scale).round() as i32;
+            for h in [self.visual_hwnd, self.hwnd] {
+                let _ = unsafe {
+                    SetWindowPos(
+                        h,
+                        None,
+                        x,
+                        y,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+                    )
+                };
+            }
             self.dirty = true;
         }
         if self.settings["IslandColorSource"] == "System" {
@@ -7492,6 +7617,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             cursor,
                             bounds,
                         ));
+                        a.begin_float_drag();
                     }
                     if a.can_swipe(a.pressed) {
                         a.swipe = Some(activities::Swipe::new(x, y));
@@ -7529,21 +7655,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         }
                     }
                     if let Some((start, bounds)) = a.dragging {
+                        // 绝对光标差（物理像素）转 DIP 后交给对数阻尼拉伸；窗口位置改由
+                        // 每帧弹簧当前值决定，因此这里只更新目标，绝不直接移动窗口。
                         let mut cur = POINT::default();
                         let _ = GetCursorPos(&mut cur);
-                        let dx = cur.x - start.x;
-                        let dy = cur.y - start.y;
-                        for h in [a.visual_hwnd, a.hwnd] {
-                            let _ = SetWindowPos(
-                                h,
-                                None,
-                                bounds.left + dx,
-                                bounds.top + dy,
-                                0,
-                                0,
-                                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
-                            );
-                        }
+                        let dx = (cur.x - start.x) as f64 / scale;
+                        let dy = (cur.y - start.y) as f64 / scale;
+                        let (ox, oy, sx, sy) = lyric_core::shared_motion::elastic_drag(dx, dy);
+                        a.drag_offset_x.target = ox;
+                        a.drag_offset_y.target = oy;
+                        a.drag_scale_x.target = sx;
+                        a.drag_scale_y.target = sy;
+                        // 窗口会滞后于指针，保持 capture 才能继续收到移出窗口后的消息。
+                        let _ = &bounds;
                         a.dirty = true;
                         return LRESULT(0);
                     }
@@ -7559,21 +7683,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             a.dirty = true;
                         }
                     }
-                    if let Some(swipe) = a.swipe.filter(|s| s.active) {
-                        let direction = if swipe.dx < 0. { 1 } else { -1 };
-                        let n = a.components.len();
-                        if n > 1 {
-                            let i = a
-                                .components
-                                .iter()
-                                .position(|c| c == &a.selected)
-                                .unwrap_or(0);
-                            let target = a.components
-                                [(i as i32 + direction).rem_euclid(n as i32) as usize]
-                                .clone();
-                            if target != a.drag_target {
-                                a.drag_panel = a.component_panel(&target);
-                                a.drag_target = target;
+                    // 展开卡片不再参与左右切换；收起胶囊仍可左右切换模块。
+                    if !a.expanded {
+                        if let Some(swipe) = a.swipe.filter(|s| s.active) {
+                            let direction = if swipe.dx < 0. { 1 } else { -1 };
+                            let n = a.components.len();
+                            if n > 1 {
+                                let i = a
+                                    .components
+                                    .iter()
+                                    .position(|c| c == &a.selected)
+                                    .unwrap_or(0);
+                                let target = a.components
+                                    [(i as i32 + direction).rem_euclid(n as i32) as usize]
+                                    .clone();
+                                if target != a.drag_target {
+                                    a.drag_panel = a.component_panel(&target);
+                                    a.drag_target = target;
+                                }
                             }
                         }
                     }
@@ -7587,6 +7714,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return LRESULT(0);
                 }
                 WM_LBUTTONUP => {
+                    let float_press = a.float_drag_arm.is_some();
                     a.float_drag_arm = None;
                     let dragged = a.dragging.take();
                     let press_origin = a.press_origin.take();
@@ -7598,6 +7726,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let same_agent_prompt=a.agent_pressed_token.take()==a.agent_view().prompt.as_ref().map(|p|p.token);
                     let seek_track = std::mem::take(&mut a.seek_track);
                     let _ = ReleaseCapture();
+                    if dragged.is_some() || float_press {
+                        a.finish_float_drag();
+                    }
                     if let Some((_, bounds)) = dragged {
                         if a.practice.is_some() {
                             let mut end = RECT::default();
@@ -7647,7 +7778,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return LRESULT(0);
                 }
                 WM_CAPTURECHANGED | WM_CANCELMODE => {
+                    let float_active = a.float_drag_arm.is_some() || a.dragging.is_some();
                     a.float_drag_arm = None;
+                    a.dragging = None;
                     a.press_origin = None;
                     if let Some(swipe) = a.swipe.take() {
                         if swipe.active {
@@ -7660,6 +7793,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     a.drag_panel = None;
                     a.seeking = false;
                     a.volume_dragging = false;
+                    if float_active {
+                        a.finish_float_drag();
+                    }
                     a.pressed = 0;
                     a.dirty = true;
                     return LRESULT(0);
@@ -8859,6 +8995,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--cover-radius-preview"
                 || s == "--material-surfaces-preview"
                 || s == "--expanded-material-preview"
+                || s == "--drag-preview"
                 || s == "--lightfield-preview"
                 || s == "--acrylic-cover-preview"
                 || s == "--upgrade-preview"
@@ -9104,6 +9241,48 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         )))?;
                     }
                 }
+            }
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--drag-preview") {
+            // Offline evidence for the elastic drag: render the same expanded music
+            // card at rest (1.0), mid-drag stretch (1.085 / 0.965) and press (0.985).
+            let dir = Path::new(args.get(2).ok_or("missing preview directory")?);
+            std::fs::create_dir_all(dir)?;
+            app.opacity = 1.;
+            app.frame = Frame::expanded();
+            app.lyric = "晚风轻轻，音乐刚好".into();
+            app.music_mix = 0.;
+            app.layout.card.w = lyric_core::island_layout::CARD_WIDTH;
+            app.layout.card.x = (app.layout.host.w - app.layout.card.w) / 2.;
+            app.layout.card.h = app.card_height();
+            app.settings["IslandSizeMode"] = json!("Classic");
+            app.settings["IslandMaterial"] = json!("LightField");
+            let mut r = app.renderer.take().ok_or("renderer unavailable")?;
+            r.set_cover(Some(&std::fs::read(app.base.join("Assets/DemoCover.png"))?))?;
+            for (name, sx, sy) in [
+                ("rest", 1.0, 1.0),
+                ("stretch", 1.085, 0.965),
+                ("press", 0.985, 0.985),
+            ] {
+                let mut scene = app.scene();
+                scene.drag_scale_x = sx;
+                scene.drag_scale_y = sy;
+                scene.title = "光屿漫步";
+                scene.artist = "DotIsle · 晚风电台";
+                scene.lyric = "晚风轻轻，音乐刚好";
+                scene.has_lyric = true;
+                scene.secondary = "星光落在海面上";
+                scene.playing = true;
+                scene.source_badge = true;
+                scene.music_source = "Netease";
+                scene.elapsed = 83.;
+                scene.duration = 236.;
+                scene.progress = 0.35;
+                scene.lyric_age_ms = 1000.;
+                r.render(&scene, false)?;
+                r.snapshot(&dir.join(format!("drag-{name}.png")))?;
             }
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
@@ -10245,6 +10424,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }
             let animating = (app.glow.active() && app.flag("Animation", true))
                 || app.feedback_moving
+                || app.drag_moving
                 || app
                     .renderer
                     .as_ref()
@@ -10276,6 +10456,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let interactive = (app.glow.active() && app.flag("Animation", true))
                 || app.liquid_timer_visible()
                 || app.feedback_moving
+                || app.drag_moving
                 || app.transition.is_some()
                 || app.music_start.is_some()
                 || app.custom_from.is_some()
@@ -10321,6 +10502,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 // heartbeat instead of waking the loop sixty times a second forever.
                 let idle = (app.opacity <= 0.001 || (app.resident_idle() && !app.cursor_inside && app.pressed == 0))
                     && !app.expanded && !app.held && app.dragging.is_none()
+                    && !app.drag_moving
                     && !app.banner.visible()
                     && !app.osd_banner.visible()
                     && !app.alerts.visible()
@@ -10693,9 +10875,16 @@ mod interaction_tests {
             swipe.update(30., 80.);
             let offset = swipe.dx;
             assert!(a.finish_swipe(swipe));
-            assert_eq!(a.selected, format!("timer:{id}"));
-            assert!((a.slide.value - width - offset).abs() < 0.001);
-            assert!(a.slide_outgoing);
+            if expanded {
+                // 展开卡片已取消左右切换：滑动只回弹，不轮换模块。
+                assert_eq!(a.selected, "music");
+                assert!((a.slide.value - offset).abs() < 0.001);
+                assert!(!a.slide_outgoing);
+            } else {
+                assert_eq!(a.selected, format!("timer:{id}"));
+                assert!((a.slide.value - width - offset).abs() < 0.001);
+                assert!(a.slide_outgoing);
+            }
         }
     }
     #[test]
@@ -10970,6 +11159,9 @@ mod music_jump_tests {
         app.opacity = 1.;
         app.expanded = true;
         app.frame = Frame::expanded();
+        // 5.5.5 起设置只暴露光屿画廊（SideBySide，position 0），Console 物理不可达；
+        // 保留旧的控台/歌词切换实现作为历史几何分支，这里直接驱动其 mix 以继续覆盖。
+        app.music_mix = -1.;
         let card = app.layout.card;
         let [console, lyrics] = music_console_tabs(card.w);
         let probe = |app: &App, r: Rect| app.hit(card.x + r.x + r.w / 2., card.y + r.y + r.h / 2.);

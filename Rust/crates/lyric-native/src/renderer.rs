@@ -2376,12 +2376,19 @@ impl Renderer {
             }
         } else if g.status_dot.w >= 24. {
             let badge = g.status_dot;
-            let badge_bg = if s.has_track { cos17::MUSIC_BADGE_RED } else { cos17::BTN_NEUTRAL_BG };
-            self.fill(badge, 8., badge_bg);
-            self.a1_music_note(
-                Rect::new(badge.x + 7., badge.y + 7., badge.w - 14., badge.h - 14.),
-                cos17::TEXT_PRIMARY,
-            );
+            // 有当前播放器的应用图标时直接显示它；取不到才回退到红底音符角标。
+            if s.has_track && s.music_source_icon.is_some() {
+                if let Some(icon) = s.music_source_icon {
+                    self.image(icon, badge, 8., 1.);
+                }
+            } else {
+                let badge_bg = if s.has_track { cos17::MUSIC_BADGE_RED } else { cos17::BTN_NEUTRAL_BG };
+                self.fill(badge, 8., badge_bg);
+                self.a1_music_note(
+                    Rect::new(badge.x + 7., badge.y + 7., badge.w - 14., badge.h - 14.),
+                    cos17::TEXT_PRIMARY,
+                );
+            }
         }
 
         if s.controls_opacity <= 0.001 {
@@ -3943,6 +3950,24 @@ impl Renderer {
             self.canvas.pop_layer();
         }
         self.canvas.pop_layer();
+        // ColorOS 17 拖拽拉伸：以卡片中心为中心仿射包一层整个 canvas，视觉拉伸即可，
+        // 命中测试仍沿用原布局矩形。1.085 上限在既有 24px host 边距内不会裁剪。
+        if s.drag_scale_x != 1.0 || s.drag_scale_y != 1.0 {
+            let c = s.layout.card;
+            let cx = c.x + c.w * 0.5;
+            let cy = c.y + c.h * 0.5;
+            let old = std::mem::take(&mut self.canvas);
+            let mut outer = VScene::new();
+            outer.append(
+                &old,
+                Some(
+                    Affine::translate((cx, cy))
+                        * Affine::scale_non_uniform(s.drag_scale_x, s.drag_scale_y)
+                        * Affine::translate((-cx, -cy)),
+                ),
+            );
+            self.canvas = outer;
+        }
         self.lyric_halo.end_frame();
     }
     pub unsafe fn render_bottom_osd(
@@ -4230,9 +4255,14 @@ pub struct Scene<'a> {
     pub music_console_lyrics: bool,
     /// True only when the playing track comes from a verified player whose badge is real.
     pub source_badge: bool,
+    /// 当前占用播放器的应用图标；有值时右上角角标直接显示它。
+    pub music_source_icon: Option<&'a ImageData>,
     pub tool_theme: crate::theme_accent::Accent,
     pub drag_panel: Option<&'a crate::activities::Panel>,
     pub drag_active: bool,
+    /// ColorOS 17 拖拽拉伸缩放（默认 1.0；按中心仿射包一层 canvas）。
+    pub drag_scale_x: f64,
+    pub drag_scale_y: f64,
     pub switch_outgoing: bool,
     pub switch_direction: f64,
     pub panel: Option<&'a crate::activities::Panel>,
