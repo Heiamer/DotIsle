@@ -1,0 +1,77 @@
+{
+  "capsuleLaneWidth": 504.0,
+  "capsuleLyricSize": 12.5,
+  "capsuleLyricWeight": 600,
+  "capsuleOverflow": 271.56512451171875,
+  "capsuleWidth": 600.0,
+  "captures": [
+    "capsule-long-acrylic-start.png",
+    "capsule-long-acrylic-middle.png",
+    "capsule-long-acrylic-end.png",
+    "capsule-short-acrylic.png",
+    "capsule-long-acrylic-animation-off.png"
+  ],
+  "cases": [
+    {
+      "capture": "capsule-long-acrylic-start.png",
+      "elapsedMs": 1200.0,
+      "highlight": 0.3,
+      "material": "acrylic",
+      "offset": 0.0,
+      "playing": false,
+      "stage": "start",
+      "surface": "capsule"
+    },
+    {
+      "capture": "capsule-long-acrylic-middle.png",
+      "elapsedMs": 4432.918148949033,
+      "highlight": 0.55,
+      "material": "acrylic",
+      "offset": 135.78256225585938,
+      "playing": false,
+      "stage": "middle",
+      "surface": "capsule"
+    },
+    {
+      "capture": "capsule-long-acrylic-end.png",
+      "elapsedMs": 7665.836297898066,
+      "highlight": 0.9,
+      "material": "acrylic",
+      "offset": 271.56512451171875,
+      "playing": false,
+      "stage": "end",
+      "surface": "capsule"
+    },
+    {
+      "capture": "capsule-short-acrylic.png",
+      "elapsedMs": 1200.0,
+      "highlight": 0.4,
+      "material": "acrylic",
+      "offset": 0.0,
+      "playing": false,
+      "stage": "short-control",
+      "surface": "capsule"
+    },
+    {
+      "capture": "capsule-long-acrylic-animation-off.png",
+      "elapsedMs": 1200.0,
+      "highlight": 0.3,
+      "material": "acrylic",
+      "offset": 0.0,
+      "playing": false,
+      "stage": "animation-off-fallback",
+      "surface": "capsule"
+    }
+  ],
+  "dwellMs": 1200.0,
+  "fonts": [
+    "NotoSansSC.ttf",
+    "SegUIVar.ttf"
+  ],
+  "hostWidth": 648.0,
+  "material": "acrylic",
+  "return": "instant",
+  "scope": "Synthetic production GPU captures of the collapsed capsule at 96 DPI; paused playback proves the marquee is driven by its own clock, not the transport. The expanded card's lyric path is untouched.",
+  "speedDipPerSecond": 42.0,
+  "success": true
+}
