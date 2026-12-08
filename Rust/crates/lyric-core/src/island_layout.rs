@@ -1,7 +1,18 @@
 //! Geometry for the classic island and for both taskbar edges.
 use crate::music_layout::Rect;
-pub const CARD_WIDTH: f64 = 442.;
-pub const CARD_HEIGHT: f64 = 213.;
+/// Tier S 收起胶囊标准尺寸（ColorOS 17 流体设计三档铁律）。
+pub const PILL_WIDTH: f64 = 250.;
+pub const PILL_SPLIT_WIDTH: f64 = 288.;
+pub const PILL_HEIGHT: f64 = 42.;
+pub const PILL_RADIUS: f64 = 21.;
+/// Tier M / Tier L 展开卡片统一基准宽与圆角。
+pub const CARD_WIDTH: f64 = 404.;
+/// Tier M 标准活动卡高度（计时、秒表、单条待办、设备电量、天气、通知）。
+pub const CARD_HEIGHT_ACTIVITY: f64 = 92.;
+/// Tier L 标准展开卡高度（音乐实时歌词、番茄专注、多条待办清单、常驻与功能展开卡）。
+pub const CARD_HEIGHT: f64 = 168.;
+/// Tier M / Tier L 统一展开圆角半径。
+pub const CARD_RADIUS: f64 = 30.;
 /// 灵动岛在非任务栏模式下紧贴屏幕顶缘的呼吸间距（3 DIP）。
 pub const HARDWARE_TOP_INSET: f64 = 3.;
 

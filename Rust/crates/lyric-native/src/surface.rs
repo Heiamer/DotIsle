@@ -53,20 +53,20 @@ impl Surface{
             Material::Acrylic=>255.,
         };
         let alpha=((compact_alpha+(expanded_alpha-compact_alpha)*amount).round()as u32)<<24;
-        // 曜光玻璃接入动态取色系统，Acrylic 保持独立权重。
+        // 烟熏水晶（ColorOS 17 Dark Smoked Crystal）：严格零蓝紫底色染色，仅使用纯黑到中性深炭灰。
         let light_field=((if self.compact==Material::LightField{1.-amount}else{0.})+(if self.material==Material::LightField{amount}else{0.})).clamp(0.,1.);
         let raw_tint=(if self.cover_background{amount}else{0.})+(if self.compact_cover_background{1.-amount}else{0.});
         let tint=raw_tint;
-        let lf_top=cover_color::mix(0x06080c,palette.background,raw_tint*0.48);
-        let lf_bottom=cover_color::mix(0x161d30,palette.background,raw_tint*0.82);
-        let top=cover_color::mix(cover_color::mix(0x1b1f25,palette.background,tint),lf_top,light_field);
-        let bottom=cover_color::mix(cover_color::mix(0x0c0f14,palette.background,tint*0.65),lf_bottom,light_field);
+        let lf_top=cover_color::mix(0x000000,palette.background,raw_tint*0.18);
+        let lf_bottom=cover_color::mix(0x101012,palette.background,raw_tint*0.26);
+        let top=cover_color::mix(cover_color::mix(0x040406,palette.background,tint*0.22),lf_top,light_field);
+        let bottom=cover_color::mix(cover_color::mix(0x101012,palette.background,tint*0.28),lf_bottom,light_field);
         let has_glass=|m:Material|m==Material::LightField;
         let reflection=(if has_glass(self.compact){1.-amount}else{0.})+(if has_glass(self.material){amount}else{0.});
-        // 亚克力柔化铺满表面，曜光玻璃搭配克制凝霜。
+        // 烟熏水晶保持高对比纯净微霜，不发灰发白。
         let frost=match self.material{Material::Acrylic=>amount,Material::LightField=>amount*0.36}
             +(if self.compact==Material::Acrylic{1.-amount}else if self.compact==Material::LightField{(1.-amount)*0.22}else{0.});
-        // 封面磨砂叠层同时开放给亚克力与曜光玻璃
+        // 封面磨砂叠层同时开放给亚克力与凝光水晶
         let card=match self.material{Material::Acrylic=>amount,Material::LightField=>amount*0.78};
         let strip=match self.compact{Material::Acrylic=>1.-amount,Material::LightField=>(1.-amount)*0.72};
         let weight=(card+strip).max(1e-6);
@@ -74,8 +74,8 @@ impl Surface{
         let cover_alpha=((if self.cover_overlay{card*self.card_opacity}else{0.})
             +(if self.compact_cover_background{strip*self.capsule_opacity}else{0.}))/100.;
         let strength=((card*self.card_frost+strip*self.capsule_frost)/weight/100.).clamp(0.,1.);
-        // Keep useful detail across the whole slider instead of saturating a 192px image early.
-        let cover_blur=30.*strength.powf(1.4);
+        // 遵循 ColorOS 17 铁律：模糊半径上限锁定 20px（严禁 > 28px 糊成死灰）。
+        let cover_blur=20.*strength.powf(1.25);
         Paint{top:alpha|top,bottom:alpha|bottom,reflection,frost,amount,cover_alpha:cover_alpha.clamp(0.,1.),cover_blur,tint,light_field}
     }
 }
@@ -127,7 +127,7 @@ impl Surface{
         let palette=CoverPalette{background:0x662233,accent:0xffaabb};
         for mini in [false,true]{for cover_background in [false,true]{for cover_overlay in [false,true]{
             let paint=Surface{mini,reveal:0.,cover_background,cover_overlay,compact_cover_background:false,..surface()}.paint(palette);
-            assert_eq!(paint.tint,0.);assert_eq!(paint.cover_alpha,0.);assert_eq!(paint.top&0xffffff,0x1b1f25);
+            assert_eq!(paint.tint,0.);assert_eq!(paint.cover_alpha,0.);assert_eq!(paint.top&0xffffff,0x040406);
         }}}
     }
     #[test]fn capsule_preferences_cannot_change_expanded_music(){

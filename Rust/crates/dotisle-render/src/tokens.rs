@@ -25,19 +25,63 @@ pub const RADIUS_CARD: f64 = 16.0;
 pub const RADIUS_CONTROL: f64 = 10.0;
 pub const RADIUS_TAG: f64 = 6.0;
 
-/// A2 统一弹窗卡片尺寸与三线对齐令牌（§5.1）。
-pub const A2_WIDTH: f64 = 440.0;
-pub const A2_HEIGHT_COMPACT: f64 = 64.0;
-pub const A2_HEIGHT_STANDARD: f64 = 80.0;
-pub const A2_HEIGHT_EXPANDED: f64 = 124.0;
-pub const A2_RADIUS_MAX: f64 = 24.0;
-pub const A2_PAD: f64 = 16.0;
-pub const A2_ICON_SIZE: f64 = 40.0;
-pub const A2_ICON_RADIUS: f64 = 12.0;
-pub const A2_ICON_GLYPH_SIZE: f64 = 20.0;
-pub const A2_TITLE_OFFSET_X: f64 = 68.0; // x+16 图标起点 + 40 图标宽 + 12 间距
-pub const A2_BUTTON_HEIGHT: f64 = 32.0;
+/// A2 / ColorOS 17 统一入岛弹窗卡片尺寸令牌（Tier M: 404 × 92, r = 30；Tier L: 404 × 168）。
+pub const A2_WIDTH: f64 = 404.0;
+pub const A2_HEIGHT_COMPACT: f64 = 92.0;
+pub const A2_HEIGHT_STANDARD: f64 = 92.0;
+pub const A2_HEIGHT_EXPANDED: f64 = 168.0;
+pub const A2_RADIUS_MAX: f64 = 30.0;
+pub const A2_PAD: f64 = 18.0;
+pub const A2_ICON_SIZE: f64 = 46.0;
+pub const A2_ICON_RADIUS: f64 = 14.0;
+pub const A2_ICON_GLYPH_SIZE: f64 = 22.0;
+pub const A2_TITLE_OFFSET_X: f64 = 78.0; // x+18 图标起点 + 46 图标宽 + 14 间距
+pub const A2_BUTTON_HEIGHT: f64 = 34.0;
 pub const A2_BUTTON_PAD_X: f64 = 14.0;
+
+/// ColorOS 17 流体设计与深色烟熏水晶核心设计令牌（严禁人工蓝紫底色染色）。
+pub mod cos17 {
+    /// 光学参数：暗色烟熏水晶（saturate 2.35, brightness 0.58, blur <= 20px）。
+    pub const BACKDROP_BLUR_PX: f32 = 20.0;
+    pub const BACKDROP_SATURATE: f32 = 2.35;
+    pub const BACKDROP_BRIGHTNESS: f32 = 0.58;
+
+    /// 四段垂直中性烟熏水晶渐变遮罩（0% -> 30% -> 60% -> 100%）。
+    pub const GLASS_STOP_0: u32 = 0xF5_00_00_00; // rgba(0, 0, 0, 0.96)
+    pub const GLASS_STOP_30: u32 = 0xD1_04_04_06; // rgba(4, 4, 6, 0.82)
+    pub const GLASS_STOP_60: u32 = 0x85_0C_0C_0E; // rgba(12, 12, 14, 0.52)
+    pub const GLASS_STOP_100: u32 = 0x57_10_10_12; // rgba(16, 16, 18, 0.34)
+    /// 纯白窗口高对比自适应底部遮罩。
+    pub const GLASS_STOP_100_WHITE: u32 = 0x6B_10_10_12; // rgba(16, 16, 18, 0.42)
+    /// 纯黑 OLED 底部微抬升遮罩与 1px 中性细玻璃边。
+    pub const GLASS_STOP_100_OLED: u32 = 0x9E_2A_2A_2E; // rgba(42, 42, 46, 0.62)
+    pub const OLED_INNER_RIM: u32 = 0x24_FF_FF_FF; // rgba(255, 255, 255, 0.14)
+
+    /// 文本五级明度阶梯。
+    pub const TEXT_PRIMARY: u32 = 0xFF_FF_FF_FF; // #FFFFFF
+    pub const TEXT_BODY: u32 = 0xB8_FF_FF_FF; // rgba(255, 255, 255, 0.72)
+    pub const TEXT_SECONDARY: u32 = 0x8F_FF_FF_FF; // rgba(255, 255, 255, 0.56)
+    pub const TEXT_TIMESTAMP: u32 = 0x94_FF_FF_FF; // rgba(255, 255, 255, 0.58)
+    pub const TEXT_EYEBROW: u32 = 0x7A_FF_FF_FF; // rgba(255, 255, 255, 0.48)
+
+    /// 控件与按钮层级色彩（铁律 3：音乐主控中性磨砂圆；计时/秒表主控 OPPO 蓝）。
+    pub const BTN_NEUTRAL_BG: u32 = 0x29_FF_FF_FF; // rgba(255, 255, 255, 0.16)
+    pub const BTN_NEUTRAL_HOVER: u32 = 0x3D_FF_FF_FF; // rgba(255, 255, 255, 0.24)
+    pub const BTN_NEUTRAL_PRESSED: u32 = 0x4D_FF_FF_FF; // rgba(255, 255, 255, 0.30)
+    pub const BTN_SUBTLE_BG: u32 = 0x1A_FF_FF_FF; // rgba(255, 255, 255, 0.10)
+    pub const TAG_PILL_BG: u32 = 0x1F_FF_FF_FF; // rgba(255, 255, 255, 0.12)
+    pub const OPPO_BLUE: u32 = 0xFF_1F_6B_FF; // #1F6BFF
+    pub const OPPO_BLUE_HOVER: u32 = 0xFF_35_7B_FF;
+    pub const OPPO_BLUE_PRESSED: u32 = 0xFF_18_58_D6;
+    pub const MUSIC_BADGE_RED: u32 = 0xFF_E6_00_26; // #E60026
+    pub const LIKE_ACTIVE_RED: u32 = 0xFF_FF_3B_5C; // #FF3B5C
+    pub const PROGRESS_TRACK: u32 = 0x29_FF_FF_FF; // rgba(255, 255, 255, 0.16)
+    pub const CHECKBOX_STROKE: u32 = 0x8C_FF_FF_FF; // rgba(255, 255, 255, 0.55)
+    pub const DIVIDER_SUBTLE: u32 = 0x14_FF_FF_FF; // rgba(255, 255, 255, 0.08)
+
+    /// 按钮按压缩放比例（铁律 5）。
+    pub const BUTTON_PRESS_SCALE: f64 = 0.89;
+}
 
 /// A3 任务栏微条材质与尺寸令牌（§5.2）。
 pub const A3_LIGHT_PILL_BG: u32 = 0xEB_F2_F6_FA; // #F2F6FA @ 92%
