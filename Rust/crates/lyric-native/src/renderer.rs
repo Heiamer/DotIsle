@@ -3950,10 +3950,15 @@ impl Renderer {
             self.canvas.pop_layer();
         }
         self.canvas.pop_layer();
-        // ColorOS 17 拖拽拉伸：以卡片中心为中心仿射包一层整个 canvas，视觉拉伸即可，
-        // 命中测试仍沿用原布局矩形。1.085 上限在既有 24px host 边距内不会裁剪。
-        if s.drag_scale_x != 1.0 || s.drag_scale_y != 1.0 {
-            let c = s.layout.card;
+        // ColorOS 17 拖拽拉伸：窗口始终跟手，这里只把画面按缩放与短拖尾包一层仿射，
+        // 命中测试仍沿用原布局矩形。拖尾按 24px host 边距与缩放增量反算上限，
+        // 不足 2px 时直接归零，宁可没有拖尾也不裁剪卡片。
+        let c = s.layout.card;
+        let max_lag_x = (24. - c.w * (s.drag_scale_x - 1.).abs() * 0.5).max(0.);
+        let max_lag_y = (24. - c.h * (s.drag_scale_y - 1.).abs() * 0.5).max(0.);
+        let lag_x = if max_lag_x < 2. { 0. } else { s.drag_render_x.clamp(-max_lag_x, max_lag_x) };
+        let lag_y = if max_lag_y < 2. { 0. } else { s.drag_render_y.clamp(-max_lag_y, max_lag_y) };
+        if s.drag_scale_x != 1.0 || s.drag_scale_y != 1.0 || lag_x != 0. || lag_y != 0. {
             let cx = c.x + c.w * 0.5;
             let cy = c.y + c.h * 0.5;
             let old = std::mem::take(&mut self.canvas);
@@ -3961,7 +3966,8 @@ impl Renderer {
             outer.append(
                 &old,
                 Some(
-                    Affine::translate((cx, cy))
+                    Affine::translate((lag_x, lag_y))
+                        * Affine::translate((cx, cy))
                         * Affine::scale_non_uniform(s.drag_scale_x, s.drag_scale_y)
                         * Affine::translate((-cx, -cy)),
                 ),
@@ -4263,6 +4269,10 @@ pub struct Scene<'a> {
     /// ColorOS 17 拖拽拉伸缩放（默认 1.0；按中心仿射包一层 canvas）。
     pub drag_scale_x: f64,
     pub drag_scale_y: f64,
+    /// 拖拽视觉拖尾（DIP）。窗口本身严格跟手，此偏移只进入画面仿射并在
+    /// `paint_scene` 内按 24px host 边距二次钳制。
+    pub drag_render_x: f64,
+    pub drag_render_y: f64,
     pub switch_outgoing: bool,
     pub switch_direction: f64,
     pub panel: Option<&'a crate::activities::Panel>,
