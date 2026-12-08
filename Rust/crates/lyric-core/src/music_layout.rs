@@ -56,7 +56,10 @@ pub fn music_layout_mix(from:f64,target:f64,elapsed_seconds:f64)->f64{
 pub enum MusicLayout { Console, Separated, SideBySide, LyricFocus, LyricRight, Immersive, FluidCloud }
 impl MusicLayout {
     pub fn position(self)->f64{match self{Self::Console=>-1.,Self::SideBySide|Self::FluidCloud=>0.,Self::Separated=>1.,Self::LyricFocus=>2.,Self::LyricRight=>3.,Self::Immersive=>4.}}
-    pub fn from_setting(value:&str)->Self{match value{"Separated"=>Self::Separated,"LyricFocus"=>Self::LyricFocus,"Immersive"=>Self::Immersive,"FluidCloud"|"SideBySide"|"LyricRight"=>Self::SideBySide,_=>Self::Console}}
+    /// 5.5.5 起只保留「光屿画廊」一种展开布局。任何设置值、旧配置值或自定义布局
+    /// 的 BaseLayout 都统一归一到 `SideBySide`（position 0），使灵动岛、设置预览与
+    /// 桌面组件渲染同一张卡片；其它变体仍保留用于历史几何测试，但无法再被选中。
+    pub fn from_setting(_value:&str)->Self{Self::SideBySide}
 }
 
 pub const MUSIC_CONSOLE_TAB: i32 = 18;
@@ -399,6 +402,10 @@ mod tests{
  #[test]fn fluid_cloud_keeps_disjoint_artwork_wide_lyric_stage_and_safe_controls(){
   let overlaps=|a:Rect,b:Rect|a.w>0.&&a.h>0.&&b.w>0.&&b.h>0.&&a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
   assert_eq!(MusicLayout::from_setting("FluidCloud"),MusicLayout::SideBySide);
+  for value in ["Console","SideBySide","Separated","LyricFocus","LyricRight","Immersive","FluidCloud","","unknown","custom"] {
+   assert_eq!(MusicLayout::from_setting(value),MusicLayout::SideBySide,"{value}");
+   assert_eq!(MusicLayout::from_setting(value).position(),0.);
+  }
   assert_eq!(MusicLayout::SideBySide.position(),0.);
   assert!(is_fluid_cloud(MusicLayout::SideBySide,0.));
   assert_eq!(immersion_amount(MusicLayout::SideBySide,0.,false),0.);
