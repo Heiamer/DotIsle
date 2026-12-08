@@ -58,6 +58,7 @@ mod module_updates;
 mod layout;
 mod lyric_marquee_preview;
 mod lyric_presentation;
+mod square_corners_preview;
 mod liquid_preview;
 mod liquid_timer;
 mod m3e_preview;
@@ -1072,10 +1073,12 @@ impl App {
         if self.layout.is_taskbar() {
             8.0
         } else {
-            self.settings["CapsuleCornerRadius"]
-                .as_f64()
-                .unwrap_or(h / 2.)
-                .clamp(0., h / 2.)
+            // One rule for the collapsed shell everywhere: automatic (null),
+            // a legacy stored 0/NaN or an explicit value capped to h/2.
+            lyric_core::island_layout::capsule_shell_radius(
+                self.settings["CapsuleCornerRadius"].as_f64(),
+                h,
+            )
         }
     }
     /// 捕获当前壳体实时视觉几何与混合权重，用于无缝启动或中途打断四向形变。
@@ -1804,9 +1807,10 @@ impl App {
         let closed_r = if self.layout.is_taskbar() {
             6.0
         } else {
-            self.settings["CapsuleCornerRadius"]
-                .as_f64()
-                .unwrap_or(self.layout.capsule.h / 2.)
+            lyric_core::island_layout::capsule_shell_radius(
+                self.settings["CapsuleCornerRadius"].as_f64(),
+                self.layout.capsule.h,
+            )
         };
         self.layout.morph_shape_with_radii(
             self.frame.card_reveal,
@@ -1815,7 +1819,12 @@ impl App {
         )
     }
     fn options(&self) -> Options {
-        serde_json::from_value(self.settings["Motion"].clone()).unwrap_or_default()
+        let mut options: Options =
+            serde_json::from_value(self.settings["Motion"].clone()).unwrap_or_default();
+        // The expanded card's Motion.Radius shares the defect: a stored 0/NaN
+        // from the legacy slider squared the card and every morph frame.
+        options.radius = crate::motion::sanitize_radius(options.radius);
+        options
     }
     fn rebuild_layout(&mut self) {
         let taskbar_mode = self.taskbar_mode();
@@ -3997,9 +4006,10 @@ impl App {
                 // A3 Pill design radius is 10 DIP (Transparent has no shell).
                 10.0
             } else {
-                self.settings["CapsuleCornerRadius"]
-                    .as_f64()
-                    .unwrap_or(self.layout.capsule.h / 2.)
+                lyric_core::island_layout::capsule_shell_radius(
+                    self.settings["CapsuleCornerRadius"].as_f64(),
+                    self.layout.capsule.h,
+                )
             },
             taskbar_transparent: self.settings["TaskbarStyle"].as_str().unwrap_or("Transparent") != "Pill",
             taskbar_light: self.taskbar_light,
@@ -8858,6 +8868,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--top-popup-preview"
                 || s == "--island-work-preview"
                 || s == "--lyric-marquee-preview"
+                || s == "--square-corners-preview"
         }) || tool_mode
             || cover_mode
             || icon_mode
@@ -8983,6 +8994,14 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             lyric_marquee_preview::run(
                 &mut app,
                 Path::new(args.get(2).ok_or("missing lyric marquee preview directory")?),
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--square-corners-preview") {
+            square_corners_preview::run(
+                &mut app,
+                Path::new(args.get(2).ok_or("missing square corners preview directory")?),
             )?;
             let _ = DestroyWindow(app.hwnd);
             return Ok(());

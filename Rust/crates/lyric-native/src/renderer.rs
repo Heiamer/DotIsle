@@ -4284,6 +4284,16 @@ impl Renderer {
         } else {
             (base, base_radius)
         };
+        // Defense in depth: every radius still has to end up on the GPU. If a
+        // caller hands the painter a zero/NaN radius (legacy stored value, a
+        // hand-built Scene, an interrupted morph origin), fall back to the
+        // shell's own half height instead of painting a square. The hidden
+        // edge strip returned above with its intended 2.5 DIP radius.
+        let radius = if radius.is_finite() && radius >= 0.5 {
+            radius
+        } else {
+            shape.w.min(shape.h).max(0.) / 2.
+        };
         let popup_mix = if s.alert.is_some() { s.alert_mix } else { s.notification_mix };
         let (base_weight, popup_weight) = popup_content_weights(popup_mix);
         let music_alpha = if s.transient_only {

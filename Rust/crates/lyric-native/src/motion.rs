@@ -9,6 +9,11 @@ impl Default for Spring { fn default() -> Self { Self { stiffness:420., damping:
 #[serde(default, rename_all = "PascalCase")]
 pub struct Options { pub gap:f64, pub duration:f64, pub collapse_duration:f64, pub radius:f64, pub spring:Spring,pub curve:Option<[f64;4]> }
 impl Default for Options { fn default()->Self { Self { gap:8.,duration:480.,collapse_duration:440.,radius:30.,spring:Spring::default(),curve:None } } }
+/// Motion.Radius is the expanded card's corner radius and the UI only offers
+/// 8..48. A stored 0 (legacy slider commit) or NaN used to square the card;
+/// every reader goes through this one sanitizer so the card and the morph
+/// frames agree on the painted radius.
+pub fn sanitize_radius(radius:f64)->f64{ if radius.is_finite(){radius.clamp(8.,48.)}else{30.} }
 #[derive(Clone, Copy, Default, Debug, Deserialize, Serialize)]
 pub struct Frame {
     pub capsule_scale_y:f64, pub card_reveal:f64, pub card_offset_y:f64,
@@ -142,6 +147,16 @@ impl Activity {
 
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn stored_expanded_radius_can_never_square_the_card() {
+        assert_eq!(sanitize_radius(0.), 8.);
+        assert_eq!(sanitize_radius(-24.), 8.);
+        assert_eq!(sanitize_radius(f64::NAN), 30.);
+        assert_eq!(sanitize_radius(f64::INFINITY), 30.);
+        assert_eq!(sanitize_radius(24.), 24.);
+        assert_eq!(sanitize_radius(4.), 8.);
+        assert_eq!(sanitize_radius(80.), 48.);
+        assert_eq!(sanitize_radius(Options::default().radius), 30.);
+    }
     #[test] fn reversal_preserves_sampled_position_and_velocity() {
         let o=Options::default();let a=Transition::new(true,Frame::hidden(o),o,Frame::default(),false);
         for t in [20.,90.,180.,320.] { let p=a.sample(t);let v=a.velocity(t);let b=Transition::new(false,p,o,v,false);
