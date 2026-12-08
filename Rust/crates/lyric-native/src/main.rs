@@ -100,6 +100,7 @@ use windows::{
         System::{
             Com::*,
             LibraryLoader::GetModuleHandleW,
+            Diagnostics::ToolHelp::*,
             RemoteDesktop::{
                 ProcessIdToSessionId, WTSRegisterSessionNotification,
                 WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
@@ -431,8 +432,9 @@ struct App {
     last_widget_host: Instant,
     greeting_pending: bool,
     center_process: Option<std::process::Child>,
+    /// 请求显示控制中心后的兜底检查：(截止时间, 是否已经杀进程重启过一次)。
+    center_verify: Option<(Instant, bool)>,
 
-    center_started: bool,
     settings_wake: Option<io::SettingsWake>,
     renderer_generation: u64,
     render_frames: u64,
@@ -753,8 +755,8 @@ impl App {
             plugins,
             last_context_poll: now-Duration::from_secs(2),
             center_process: None,
+            center_verify: None,
 
-            center_started: false,
             settings_wake: io::SettingsWake::new(),
             renderer_generation: 0,
             render_frames: 0,
@@ -1298,6 +1300,7 @@ impl App {
             }
             let _ = self.sync_input_region();
         }
+        self.diag("enter-hidden");
     }
     fn reveal_hidden_edge(&mut self) {
         let now0 = self.start.elapsed().as_secs_f64();
@@ -1404,6 +1407,10 @@ impl App {
         }
 
         self.poll();
+        // The hidden-strip gesture morphs straight into a full card; the stack is
+        // not built by retarget(true) on this path, so rebuild it here or the
+        // opened surface would show one card while several modules are active.
+        self.refresh_stack();
         unsafe {
             let _ = self.position();
             let now = self.start.elapsed().as_secs_f64();
@@ -1427,6 +1434,7 @@ impl App {
             }
             let _ = self.sync_input_region();
         }
+        self.diag("reveal-edge-card");
     }
     fn hide_by_gesture(&mut self) {
         self.practice_event(PracticeStep::Hide);
@@ -2199,6 +2207,7 @@ impl App {
         self.cursor_inside = inside;
     }
     fn retarget(&mut self, expanded: bool) {
+        self.diag(if expanded { "retarget-open-before" } else { "retarget-close-before" });
         if !expanded {
             self.agent_auto_open=false;
             if self.agent_view().editing { unsafe { self.end_agent_edit(false, true); } }
@@ -2228,6 +2237,17 @@ impl App {
             .map(|t| t.velocity(self.sampled_ms))
             .unwrap_or_default();
         self.expanded = expanded;
+        if !expanded
+            && self.island_morph.active()
+            && self.island_morph.mode() == morph_transition::IslandMode::Card
+        {
+            // The card morph belongs to an opening gesture; collapsing supersedes
+            // it. Cancel before the close transition starts so paint, shape() and
+            // the input region follow the frame instead of a stale morph.
+            self.island_morph.cancel();
+            self.input_region = None;
+            self.diag("morph-cancel-on-collapse");
+        }
         if expanded {
             // 展开瞬间把当前活动模块铺成纵向堆叠，并按总高度扩张窗口 host。
             self.refresh_stack();
@@ -2248,6 +2268,7 @@ impl App {
                 Frame::hidden(o)
             };
         }
+        self.diag(if expanded { "retarget-open-after" } else { "retarget-close-after" });
         self.dirty = true;
     }
     /// Drag resistance stays continuous beyond the surface width.
@@ -2343,9 +2364,60 @@ impl App {
             if let Some(wake) = io::SettingsWake::new() {
                 wake.signal();
             }
+            // A wake can be swallowed by a center that is already shutting down or
+            // whose window is parked off-screen. Verify the window really appears;
+            // otherwise verify_center_visibility() kills and relaunches it once.
+            self.arm_center_verify(false);
             return;
         }
-        self.launch_center(self.center_started);
+        // The user explicitly asked for the settings window, and no live child
+        // was there to wake. Start a visible center; launching a warm one would
+        // leave nothing on screen until the visibility fallback replaced it.
+        self.launch_center(false);
+        self.arm_center_verify(false);
+    }
+    fn arm_center_verify(&mut self, retried: bool) {
+        self.center_verify = self
+            .center_process
+            .as_ref()
+            .map(|_| (Instant::now() + Duration::from_millis(2000), retried));
+    }
+    /// The native side owns the last word on whether the settings request worked:
+    /// a live child process is not enough, its window must be visible on a real
+    /// monitor. A hidden center left by an earlier instance used to answer the
+    /// wake event and keep the new instance from ever showing anything.
+    fn verify_center_visibility(&mut self) {
+        let Some((deadline, retried)) = self.center_verify else {
+            return;
+        };
+        if Instant::now() < deadline {
+            return;
+        }
+        let Some(pid) = self.center_process.as_mut().and_then(|p| {
+            // A child that already exited is not a live center; drop the handle
+            // and let the retry path decide whether to relaunch.
+            match p.try_wait() {
+                Ok(Some(_)) => None,
+                _ => Some(p.id()),
+            }
+        }) else {
+            self.center_verify = None;
+            return;
+        };
+        if center_window_visible(pid) {
+            self.center_verify = None;
+            return;
+        }
+        if retried {
+            self.center_verify = None;
+            if self.error.is_none() {
+                self.error = Some("控制中心未能显示，请重试".into());
+            }
+            return;
+        }
+        Self::terminate_child(&mut self.center_process);
+        self.launch_center(false);
+        self.arm_center_verify(true);
     }
     fn launch_center(&mut self, warm: bool) {
         let exe = self.base.join("LyricIsland.Center.exe");
@@ -2368,7 +2440,6 @@ impl App {
             .env("DOTISLE_CENTER_IDLE_EXIT", "1")
             .current_dir(&self.base).spawn()
             .map_err(|e| { self.error = Some(format!("无法启动控制中心：{e}")); e }).ok();
-        self.center_started |= self.center_process.is_some();
     }
     fn reap_center(&mut self) {
 
@@ -2382,7 +2453,10 @@ impl App {
         };
         self.center_process = None;
         if status.code() == Some(IDLE_EXIT) {
-            self.launch_center(true);
+            // The idle exit raced an open request, so the replay must show the
+            // window immediately instead of starting another warm hidden copy.
+            self.launch_center(false);
+            self.arm_center_verify(false);
         }
     }
     fn terminate_child(slot: &mut Option<std::process::Child>) {
@@ -5251,6 +5325,56 @@ impl App {
         self.top_popup.cancel_alert_prefix(&format!("quota:{id}"));
         self.top_popup.cancel_alert_prefix(&format!("quota:balance:{id}:"));
     }
+    /// Temporary expansion/collapse diagnostics, gated by an environment variable.
+    /// Writes one JSON line per sampled frame to `LYRICISLAND_DIAG_LOG` so the
+    /// morph channels can be compared without a debugger attached.
+    fn diag(&self, tag: &str) {
+        let Some(path) = std::env::var_os("LYRICISLAND_DIAG_LOG") else { return; };
+        use std::io::Write as _;
+        let (shape, shape_radius) = self.shape();
+        let line = json!({
+            "t": self.start.elapsed().as_secs_f64() * 1000.,
+            "tag": tag,
+            "expanded": self.expanded,
+            "held": self.held,
+            "pressed": self.pressed,
+            "hover": self.hover,
+            "userHidden": self.user_hidden,
+            "mini": self.mini(),
+            "opacity": self.opacity,
+            "reveal": self.frame.card_reveal,
+            "content": self.frame.content_opacity,
+            "trans": self.transition.as_ref().map(|t| json!({
+                "ms": self.sampled_ms,
+                "dur": t.duration_ms,
+                "endReveal": t.end.card_reveal,
+                "endContent": t.end.content_opacity,
+            })),
+            "morph": {
+                "active": self.island_morph.active(),
+                "mode": format!("{:?}", self.island_morph.mode()),
+                "presentation": {
+                    "x": self.island_morph.presentation(self.start.elapsed().as_secs_f64(), self.layout.host).rect.x,
+                    "y": self.island_morph.presentation(self.start.elapsed().as_secs_f64(), self.layout.host).rect.y,
+                    "w": self.island_morph.presentation(self.start.elapsed().as_secs_f64(), self.layout.host).rect.w,
+                    "h": self.island_morph.presentation(self.start.elapsed().as_secs_f64(), self.layout.host).rect.h,
+                    "card_mix": self.island_morph.presentation(self.start.elapsed().as_secs_f64(), self.layout.host).card_mix,
+                },
+            },
+            "card": {"x": self.layout.card.x, "y": self.layout.card.y, "w": self.layout.card.w, "h": self.layout.card.h},
+            "host": {"w": self.layout.host.w, "h": self.layout.host.h},
+            "shape": {"x": shape.x, "y": shape.y, "w": shape.w, "h": shape.h, "radius": shape_radius},
+            "stack_active": self.stack_active(),
+            "stack_height": self.stack_height(),
+            "stack_count": self.stack_cards.len(),
+            "input": self.input_region,
+            "dirty": self.dirty,
+            "frames": self.render_frames,
+        });
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::path::PathBuf::from(path)) {
+            let _ = writeln!(f, "{}", line);
+        }
+    }
     unsafe fn tick(&mut self) -> Result<()> {
         self.poll_island_visibility(false)?;
         if !self.demo {
@@ -5275,6 +5399,7 @@ impl App {
         self.practice_expiry();
         if self.module_updates.tick(){self.dirty=true;}
         self.reap_center();
+        self.verify_center_visibility();
         self.ensure_widget_host();
         if self.opacity > 0.001 {
             self.last_visible = Instant::now();
@@ -5623,6 +5748,22 @@ impl App {
             if self.sampled_ms >= t.duration_ms {
                 self.transition = None;
                 self.frame = t.end;
+            }
+        }
+        // A completed or cleared transition must leave a terminal frame. If any
+        // path drops the transition while the surface is mid-morph, the stacked
+        // card would otherwise keep painting between the capsule and the card
+        // (expanded=false while a half-size music card stays on screen).
+        if self.transition.is_none() {
+            let settled = if self.expanded {
+                Frame::expanded()
+            } else {
+                Frame::hidden(self.options())
+            };
+            if self.frame.values() != settled.values() {
+                self.frame = settled;
+                self.diag("terminal-frame");
+                self.dirty = true;
             }
         }
         if self.custom_from.is_some() {
@@ -6025,6 +6166,19 @@ impl App {
                 .set_compact(self.compact_size.width, self.compact_size.height);
             self.dirty = true;
         }
+        if self.island_morph.active()
+            && self.island_morph.mode() == morph_transition::IslandMode::Card
+            && !self.expanded
+            && self.transition.is_none()
+        {
+            // The card morph belongs to an opening gesture. Once the collapse has
+            // settled, leaving it active would keep painting card content over the
+            // capsule; cancel it so shape() and the input region return to 40 DIP.
+            self.island_morph.cancel();
+            self.input_region = None;
+            self.diag("morph-cancel-card");
+            self.dirty = true;
+        }
         if self.island_morph.active() {
             let now = self.start.elapsed().as_secs_f64();
             match self.island_morph.mode() {
@@ -6093,6 +6247,7 @@ impl App {
         {
             self.dirty = true;
         }
+        self.diag("tick");
         if self.dirty {
             if self.opacity > 0.001 || self.fade_from > 0.001 {
                 self.draw()?;
@@ -6288,6 +6443,19 @@ impl App {
                 unsafe { self.top_popup.clear(); }
                 self.dirty = true;
                 json!({"success":true})
+            }
+            "testHit"
+                if std::env::var("LYRICISLAND_TEST_PIPE")
+                    .is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) =>
+            {
+                let x = r["value"]["x"].as_f64().unwrap_or(-1.);
+                let y = r["value"]["y"].as_f64().unwrap_or(-1.);
+                let (shape, radius) = self.shape();
+                json!({"success":true,"hit":self.hit(x,y),"shape":shape,"radius":radius,
+                    "expanded":self.expanded,"suppressed":self.island_suppressed(),
+                    "opacity":self.opacity,"card":self.layout.card,
+                    "hover":self.hover,"cursorInside":self.cursor_inside,
+                    "morph":format!("{:?}",self.island_morph.mode()),"morphActive":self.island_morph.active()})
             }
             "testCompactFrame"
                 if self.demo
@@ -7660,6 +7828,86 @@ impl App {
         }
     }
 }
+/// True when `pid` owns a visible, on-screen top-level window. The Go center
+/// parks a hidden window at -21333,-21333, which must not count as success.
+fn center_window_visible(pid: u32) -> bool {
+    struct Probe {
+        pid: u32,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            let probe = &mut *(lparam.0 as *mut Probe);
+            let mut owner = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            if owner == probe.pid && IsWindowVisible(hwnd).as_bool() {
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok()
+                    && rect.right - rect.left >= 200
+                    && rect.bottom - rect.top >= 200
+                    && rect.left > -10000
+                    && rect.top > -10000
+                {
+                    probe.found = true;
+                }
+            }
+            true.into()
+        }
+    }
+    let mut probe = Probe { pid, found: false };
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut probe as *mut _ as isize));
+    }
+    probe.found
+}
+/// A center belongs to the native instance that spawned it. At startup this
+/// process is the only live island for its data path, so every center whose
+/// parent is dead (or is this just-started pid) is a leftover from an earlier
+/// run: it holds the single-instance mutex and the wake event, which is why
+/// clicking settings used to do nothing. Centers owned by another live native
+/// instance (multi-instance test pipes) are left alone.
+fn reap_foreign_centers() {
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return;
+        };
+        let mut natives = std::collections::HashSet::new();
+        let mut centers = Vec::new();
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|c| *c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if name.eq_ignore_ascii_case("LyricIsland.exe") {
+                    natives.insert(entry.th32ProcessID);
+                } else if name.eq_ignore_ascii_case("LyricIsland.Center.exe") {
+                    centers.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+        let own = std::process::id();
+        for (pid, parent) in centers {
+            if parent != own && parent != 0 && natives.contains(&parent) {
+                continue;
+            }
+            if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                let _ = TerminateProcess(handle, 0);
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+}
 unsafe extern "system" fn visual_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -7867,6 +8115,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let x = (lparam.0 as u16 as i16) as f64 / s;
                     let y = ((lparam.0 >> 16) as u16 as i16) as f64 / s;
                     a.pressed = a.hit(x, y);
+                    a.diag(&format!("lbutton-down-{x:.1}-{y:.1}-{}", a.pressed));
                     a.press_origin = (a.pressed >= 0).then_some((x, y));
                     // 堆叠里按下哪张卡，就记哪张卡的模块，抬起时用它路由按钮。
                     a.press_module = a
@@ -9346,6 +9595,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 );
             }
             return Ok(());
+        }
+        // A previous island run may have left its center holding the single-instance
+        // mutex and the wake event. Clear those leftovers before spawning our own.
+        if !preview_mode {
+            reap_foreign_centers();
         }
         let base = font_base();
         let data = if let Some(i) = args.iter().position(|s| s == "--data-dir") {
