@@ -56,6 +56,7 @@ mod island_glow;
 mod module_canvas;
 mod module_updates;
 mod layout;
+mod lyric_marquee_preview;
 mod lyric_presentation;
 mod liquid_preview;
 mod liquid_timer;
@@ -4397,6 +4398,15 @@ impl App {
             .clamp(25., 100.)
             / 100.) as f32
     }
+    /// True while the collapsed capsule's overflowed live lyric is marqueing.
+    /// The renderer records this during paint, so the loop keeps a frame clock
+    /// for the animation even when playback is paused.
+    fn lyric_marquee_active(&self) -> bool {
+        self.flag("Animation", true)
+            && self.opacity > 0.001
+            && !self.island_suppressed()
+            && self.renderer.as_ref().is_some_and(|r| r.lyric_marquee)
+    }
     fn scene(&self) -> Scene<'_> {
         let elapsed = self.progress.seconds(self.start.elapsed().as_secs_f64());
         let duration = self.snapshot["track"]["durationSeconds"]
@@ -6238,12 +6248,15 @@ impl App {
         if self.flag("Animation", true) && (self.compact_translation_motion.moving() || self.card_translation_motion.moving()) {
             self.dirty = true;
         }
-        // 音乐播放或活跃计时期间持续驱动重绘，确保收起态/展开态 5 柱音浪与歌词涂色顺畅跳动。
+        // 音乐播放、活跃计时或超长歌词横向滚动期间持续驱动重绘，确保收起态/展开态
+        // 5 柱音浪与歌词涂色顺畅跳动；暂停播放时滚动仍按自己的时钟前进。
         if self.opacity > 0.001
             && self.flag("Animation", true)
             && !self.fullscreen_suppressed
             && !self.user_hidden
-            && (self.snapshot["isPlaying"] == true || self.auxiliary_state().0)
+            && (self.snapshot["isPlaying"] == true
+                || self.auxiliary_state().0
+                || self.lyric_marquee_active())
         {
             self.dirty = true;
         }
@@ -9551,6 +9564,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--wellness-preview"
                 || s == "--top-popup-preview"
                 || s == "--island-work-preview"
+                || s == "--lyric-marquee-preview"
         }) || tool_mode
             || cover_mode
             || icon_mode
@@ -10236,6 +10250,14 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             m3e_preview::run(
                 &mut app,
                 Path::new(args.get(2).ok_or("missing preview directory")?),
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--lyric-marquee-preview") {
+            lyric_marquee_preview::run(
+                &mut app,
+                Path::new(args.get(2).ok_or("missing lyric marquee preview directory")?),
             )?;
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
@@ -11174,7 +11196,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.music_start.is_some()
                 || app.custom_from.is_some()
                 || (app.opacity - app.fade_to).abs() > 0.00001
-                || app.lyric_start.elapsed() < Duration::from_millis(250);
+                || app.lyric_start.elapsed() < Duration::from_millis(250)
+                || app.lyric_marquee_active();
             // Pace before drawing: Present(1) already waits for the compositor, so
             // this only spends what is left of the frame budget.
             // Only an interaction, a transition, a fade or an arriving lyric needs the panel
@@ -11199,7 +11222,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.top_popup.visible()
                 || app.bottom_osd.visible()
                 || app.switching
-                || app.lyric_start.elapsed() < Duration::from_millis(250);
+                || app.lyric_start.elapsed() < Duration::from_millis(250)
+                || app.lyric_marquee_active();
             // A hidden HWND cannot present. Its playback and timers still update
             // on the heartbeat, without a high-resolution compositor wait.
             let animating = if app.island_suppressed() || app.foreground_fullscreen {
