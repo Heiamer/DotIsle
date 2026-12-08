@@ -183,6 +183,15 @@ fn floating_host_y(work_top: i32, work_bottom: i32, top_fraction: f64, host_h: i
     let max = (work_bottom as f64 - host_h as f64).max(min);
     desired.round().clamp(min, max) as i32
 }
+/// 拖拽窗口原点：窗口始终等于按下时矩形 + 原始光标位移（DIP）× DPI 缩放。
+/// 弹簧滞后只允许出现在画面缩放/拖尾上，绝不能进入窗口几何。
+fn drag_window_origin(bounds: RECT, dx: f64, dy: f64, scale: f64) -> (i32, i32) {
+    let scale = if scale.is_finite() { scale.max(0.1) } else { 1. };
+    (
+        bounds.left + (dx * scale).round() as i32,
+        bounds.top + (dy * scale).round() as i32,
+    )
+}
 fn inside_round_rect(r: Rect, radius: f64, x: f64, y: f64) -> bool {
     if ![r.x, r.y, r.w, r.h, radius, x, y]
         .iter()
@@ -266,12 +275,15 @@ struct App {
     input_region: Option<[i32; 10]>,
     dragging: Option<(POINT, RECT)>,
     float_drag_arm: Option<(POINT, POINT, RECT)>,
-    /// ColorOS 17 拖拽拉伸弹簧：窗口位移与各向异性缩放分别用独立二阶弹簧，
-    /// 指针只更新目标值，窗口位置与画面缩放由每帧弹簧当前值决定。
+    /// ColorOS 17 拖拽弹簧：窗口位置严格跟随原始光标位移；弹簧只负责画面
+    /// 的各向异性缩放与受 24px host 边距约束的短拖尾。
     drag_offset_x: lyric_core::shared_motion::Spring,
     drag_offset_y: lyric_core::shared_motion::Spring,
     drag_scale_x: lyric_core::shared_motion::Spring,
     drag_scale_y: lyric_core::shared_motion::Spring,
+    /// 原始光标位移（DIP）。窗口位置 = 按下时窗口矩形 + 此位移 × DPI 缩放。
+    drag_cursor_dx: f64,
+    drag_cursor_dy: f64,
     /// 拖拽弹簧仍在运动时为 true，让主循环保持 60fps 连续动画。
     drag_moving: bool,
     edge_hover_since: Option<Instant>,
@@ -596,6 +608,8 @@ impl App {
             drag_offset_y: lyric_core::shared_motion::Spring::new(0.),
             drag_scale_x: lyric_core::shared_motion::Spring::new(1.),
             drag_scale_y: lyric_core::shared_motion::Spring::new(1.),
+            drag_cursor_dx: 0.,
+            drag_cursor_dy: 0.,
             drag_moving: false,
             edge_hover_since: None,
             edge_revealed: false,
@@ -3437,6 +3451,8 @@ impl App {
     /// 指针按下并建立 `float_drag_arm`：偏移弹簧归零，缩放目标 0.985（按压回弹），
     /// 切到拖拽跟随弹簧 k=600 / c=38。
     fn begin_float_drag(&mut self) {
+        self.drag_cursor_dx = 0.;
+        self.drag_cursor_dy = 0.;
         use lyric_core::shared_motion::{DRAG_FOLLOW_DAMPING, DRAG_FOLLOW_STIFFNESS, DRAG_PRESS_SCALE};
         for s in [&mut self.drag_offset_x, &mut self.drag_offset_y] {
             s.snap(0.);
@@ -3455,7 +3471,9 @@ impl App {
     fn finish_float_drag(&mut self) {
         use lyric_core::shared_motion::{DRAG_RELEASE_DAMPING, DRAG_RELEASE_STIFFNESS, DRAG_REST_SCALE};
         for s in [&mut self.drag_offset_x, &mut self.drag_offset_y] {
-            s.snap(0.);
+            s.stiffness = DRAG_RELEASE_STIFFNESS;
+            s.damping = DRAG_RELEASE_DAMPING;
+            s.target = 0.;
         }
         for s in [&mut self.drag_scale_x, &mut self.drag_scale_y] {
             s.stiffness = DRAG_RELEASE_STIFFNESS;
@@ -4123,6 +4141,8 @@ impl App {
             drag_active: self.swipe.is_some_and(|s| s.active),
             drag_scale_x: self.drag_scale_x.value,
             drag_scale_y: self.drag_scale_y.value,
+            drag_render_x: self.drag_offset_x.value,
+            drag_render_y: self.drag_offset_y.value,
             switch_outgoing: self.slide_outgoing,
             switch_direction: self.slide_direction,
             auxiliary_timer: self.auxiliary_timer_progress(),
@@ -5483,12 +5503,11 @@ impl App {
         if self.drag_moving {
             self.dirty = true;
         }
-        // 拖拽中的窗口位置由弹簧当前值决定；窗口滞后于指针，但 capture 保证
-        // 指针移出窗口后依旧能收到消息。两个 HWND 同步移动。
+        // 拖拽中的窗口位置严格等于按下时矩形 + 原始光标位移；弹簧值只参与画面
+        // 缩放/拖尾，不会让窗口落后于指针。两个 HWND 同步移动。
         if let Some((_, bounds)) = self.dragging {
             let scale = unsafe { GetDpiForWindow(self.hwnd).max(96) as f64 / 96. };
-            let x = bounds.left + (self.drag_offset_x.value * scale).round() as i32;
-            let y = bounds.top + (self.drag_offset_y.value * scale).round() as i32;
+            let (x, y) = drag_window_origin(bounds, self.drag_cursor_dx, self.drag_cursor_dy, scale);
             for h in [self.visual_hwnd, self.hwnd] {
                 let _ = unsafe {
                     SetWindowPos(
@@ -7655,19 +7674,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         }
                     }
                     if let Some((start, bounds)) = a.dragging {
-                        // 绝对光标差（物理像素）转 DIP 后交给对数阻尼拉伸；窗口位置改由
-                        // 每帧弹簧当前值决定，因此这里只更新目标，绝不直接移动窗口。
+                        // 原始光标位移直接驱动窗口几何，保证岛始终在指针下方；
+                        // elastic_drag 只提供画面缩放与受 24px host 边距约束的短拖尾。
                         let mut cur = POINT::default();
                         let _ = GetCursorPos(&mut cur);
                         let dx = (cur.x - start.x) as f64 / scale;
                         let dy = (cur.y - start.y) as f64 / scale;
+                        a.drag_cursor_dx = dx;
+                        a.drag_cursor_dy = dy;
                         let (ox, oy, sx, sy) = lyric_core::shared_motion::elastic_drag(dx, dy);
-                        a.drag_offset_x.target = ox;
-                        a.drag_offset_y.target = oy;
+                        a.drag_offset_x.target = ox - dx;
+                        a.drag_offset_y.target = oy - dy;
                         a.drag_scale_x.target = sx;
                         a.drag_scale_y.target = sy;
-                        // 窗口会滞后于指针，保持 capture 才能继续收到移出窗口后的消息。
-                        let _ = &bounds;
+                        let (x, y) = drag_window_origin(bounds, dx, dy, scale);
+                        for h in [a.visual_hwnd, a.hwnd] {
+                            let _ = SetWindowPos(
+                                h,
+                                None,
+                                x,
+                                y,
+                                0,
+                                0,
+                                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+                            );
+                        }
                         a.dirty = true;
                         return LRESULT(0);
                     }
@@ -7795,6 +7826,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     a.volume_dragging = false;
                     if float_active {
                         a.finish_float_drag();
+                        // 捕获丢失时窗口已停在当前落点，持久化该位置，避免下次从起点重开。
+                        a.remember_position();
                     }
                     a.pressed = 0;
                     a.dirty = true;
@@ -9284,6 +9317,46 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 r.render(&scene, false)?;
                 r.snapshot(&dir.join(format!("drag-{name}.png")))?;
             }
+            // dx=300 时窗口必须等于按下矩形 + 300×DPI，画面只保留被 24px 边距
+            // 钳制后的短拖尾；同时落一份数值，方便核对窗口与光标的位移相等。
+            let (ox, oy, sx, sy) = lyric_core::shared_motion::elastic_drag(300., 0.);
+            let mut scene = app.scene();
+            scene.drag_scale_x = sx;
+            scene.drag_scale_y = sy;
+            scene.drag_render_x = ox - 300.;
+            scene.drag_render_y = oy;
+            scene.title = "光屿漫步";
+            scene.artist = "DotIsle · 晚风电台";
+            scene.lyric = "晚风轻轻，音乐刚好";
+            scene.has_lyric = true;
+            scene.secondary = "星光落在海面上";
+            scene.playing = true;
+            scene.source_badge = true;
+            scene.music_source = "Netease";
+            scene.elapsed = 83.;
+            scene.duration = 236.;
+            scene.progress = 0.35;
+            scene.lyric_age_ms = 1000.;
+            r.render(&scene, false)?;
+            r.snapshot(&dir.join("drag-follow.png"))?;
+            let bounds = RECT { left: 100, top: 200, right: 504, bottom: 368 };
+            let origin_scale = 1.5;
+            let (wx, wy) = drag_window_origin(bounds, 300., 0., origin_scale);
+            let max_lag_x = (24. - app.layout.card.w * (sx - 1.).abs() * 0.5).max(0.);
+            let lag_x = if max_lag_x < 2. { 0. } else { (ox - 300.).clamp(-max_lag_x, max_lag_x) };
+            std::fs::write(
+                dir.join("drag-follow.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "cursor": { "dx": 300., "dy": 0. },
+                    "scale": origin_scale,
+                    "bounds": { "x": bounds.left, "y": bounds.top },
+                    "window": { "x": wx, "y": wy },
+                    "window_delta": { "x": wx - bounds.left, "y": wy - bounds.top },
+                    "expected_delta": { "x": (300. * origin_scale).round() as i32, "y": 0 },
+                    "visual_lag": { "raw": ox - 300., "clamped": lag_x },
+                    "scale_visual": { "sx": sx, "sy": sy },
+                }))?,
+            )?;
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
@@ -10840,6 +10913,17 @@ mod interaction_tests {
         assert_eq!(floating_host_y(0, 300, 0.95, 264, 1.0), 36);
         assert_eq!(floating_host_y(100, 500, 0.0, 264, 1.0), 100);
         assert_eq!(floating_host_y(0, 400, 0.5, 264, 1.0), 136);
+    }
+    #[test]
+    fn drag_window_origin_follows_the_pointer_without_spring_lag() {
+        let bounds = RECT { left: 100, top: 200, right: 504, bottom: 368 };
+        for scale in [1., 1.25, 1.5, 2.] {
+            let (x, y) = drag_window_origin(bounds, 300., -120., scale);
+            assert_eq!(x - bounds.left, (300. * scale).round() as i32);
+            assert_eq!(y - bounds.top, (-120. * scale).round() as i32);
+        }
+        // 无效缩放回退 1.0，而不是让窗口位置跳成 NaN/越界。
+        assert_eq!(drag_window_origin(bounds, 0., 0., f64::NAN), (100, 200));
     }
     #[test]
     fn swipes_work_on_both_views_but_leave_controls_alone() {
