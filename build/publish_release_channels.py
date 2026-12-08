@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,6 +26,11 @@ import uuid
 CHANNELS = ('gitee', 'gitcode')
 TOKEN_ENVIRON = {'gitee': 'GITEE_TOKEN', 'gitcode': 'GITCODE_TOKEN'}
 RELEASE_NAME = '点屿 DotIsle {version}'
+DEFAULT_TIMEOUT_SECONDS = 600
+UPLOAD_ATTEMPTS = 3
+UPLOAD_BACKOFF_SECONDS = (5, 20, 60)
+TAG_SYNC_TIMEOUT_SECONDS = 20 * 60
+TAG_SYNC_POLL_SECONDS = 30
 
 
 def parse_repo_url(url):
@@ -115,12 +121,25 @@ def build_release_payload(version, notes_text):
     }
 
 
+def request_timeout():
+    raw = os.environ.get('DOTISLE_PUBLISH_TIMEOUT', '').strip()
+    if not raw:
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError('Invalid DOTISLE_PUBLISH_TIMEOUT: %s' % raw)
+    if value <= 0:
+        raise ValueError('DOTISLE_PUBLISH_TIMEOUT must be positive: %s' % raw)
+    return value
+
+
 def http_request(url, method='GET', data=None, headers=None):
     request = urllib.request.Request(url, data=data, method=method)
     for key, value in (headers or {}).items():
         request.add_header(key, value)
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with urllib.request.urlopen(request, timeout=request_timeout()) as response:
             return response.status, response.read().decode('utf-8', 'replace')
     except urllib.error.HTTPError as error:
         return error.code, error.read().decode('utf-8', 'replace')
@@ -141,19 +160,44 @@ def encode_multipart(fields, files):
     return body, 'multipart/form-data; boundary=%s' % boundary
 
 
-def ensure_tag(source, tag, token, repo_root):
+def remote_tag_sha(source, tag, token, repo_root):
     url = git_push_url(source, token)
     print('  git ls-remote %s refs/tags/%s' % (mask_url(url), tag))
     remote = subprocess.run(['git', 'ls-remote', '--tags', url, 'refs/tags/%s' % tag],
                             cwd=str(repo_root), capture_output=True, text=True)
     if remote.returncode != 0:
+        return None, False
+    return (remote.stdout.split()[0] if remote.stdout.strip() else ''), True
+
+
+def wait_for_tag_sync(source, tag, token, repo_root):
+    deadline = time.monotonic() + TAG_SYNC_TIMEOUT_SECONDS
+    print('  waiting up to %d minutes for %s to mirror tag %s'
+          % (TAG_SYNC_TIMEOUT_SECONDS // 60, source['host'], tag))
+    while True:
+        remote_sha, reachable = remote_tag_sha(source, tag, token, repo_root)
+        if reachable and remote_sha:
+            return remote_sha
+        if time.monotonic() >= deadline:
+            raise ValueError('Tag %s did not appear on %s after %d minutes; the mirror '
+                             'repository may still be syncing. Re-run this workflow once '
+                             'the mirror catches up.'
+                             % (tag, source['host'], TAG_SYNC_TIMEOUT_SECONDS // 60))
+        print('  tag %s is not mirrored yet; checking again in %d seconds'
+              % (tag, TAG_SYNC_POLL_SECONDS))
+        time.sleep(TAG_SYNC_POLL_SECONDS)
+
+
+def ensure_tag(channel, source, tag, token, repo_root):
+    url = git_push_url(source, token)
+    remote_sha, reachable = remote_tag_sha(source, tag, token, repo_root)
+    if not reachable:
         print('  warning: cannot reach %s (read-only?); continuing' % source['host'])
         return
     local = subprocess.run(['git', 'rev-parse', tag],
                            cwd=str(repo_root), capture_output=True, text=True)
     local_sha = local.stdout.strip() if local.returncode == 0 else ''
-    if remote.stdout.strip():
-        remote_sha = remote.stdout.split()[0]
+    if remote_sha:
         if local_sha and local_sha != remote_sha:
             raise ValueError('Remote tag %s points to %s but local tag is %s'
                              % (tag, remote_sha, local_sha))
@@ -161,9 +205,18 @@ def ensure_tag(source, tag, token, repo_root):
         return
     push = subprocess.run(['git', 'push', url, 'refs/tags/%s' % tag],
                           cwd=str(repo_root), capture_output=True, text=True)
-    if push.returncode != 0:
-        print('  warning: tag push failed (read-only?); relying on release API')
-        print('  %s' % push.stderr.strip()[:500])
+    if push.returncode == 0:
+        print('  pushed tag %s' % tag)
+        return
+    print('  warning: tag push was rejected: %s' % push.stderr.strip()[:500])
+    if channel != 'gitcode':
+        print('  warning: relying on the release API')
+        return
+    remote_sha = wait_for_tag_sync(source, tag, token, repo_root)
+    if local_sha and local_sha != remote_sha:
+        raise ValueError('Remote tag %s points to %s but local tag is %s'
+                         % (tag, remote_sha, local_sha))
+    print('  mirrored tag %s is now visible' % tag)
 
 
 def find_release(source, version, token):
@@ -213,21 +266,38 @@ def list_attachment_names(source, release_id, token):
     return [item.get('name', '') for item in data]
 
 
-def upload_asset(source, release_id, asset, token):
+def upload_asset(channel, source, release_id, asset, token):
     body, content_type = encode_multipart({'access_token': token},
                                           [('file', asset.name, asset.read_bytes())])
     url = '%s/releases/%s/attach_files' % (api_base_url(source), release_id)
-    status, response = http_request(url, method='POST', data=body,
-                                    headers={'Content-Type': content_type})
-    if status not in (200, 201):
-        raise ValueError('Asset upload failed: HTTP %d: %s' % (status, response[:500]))
-    print('  uploaded %s' % asset.name)
+    headers = {'Content-Type': content_type}
+    failure = ''
+    for attempt in range(1, UPLOAD_ATTEMPTS + 1):
+        print('  第 %d 次上传 %s 到 %s' % (attempt, asset.name, channel))
+        try:
+            status, response = http_request(url, method='POST', data=body, headers=headers)
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            failure = 'network error: %s' % error
+        else:
+            if status in (200, 201):
+                print('  uploaded %s' % asset.name)
+                return
+            failure = 'HTTP %d: %s' % (status, response[:500])
+            if status < 500:
+                raise ValueError('Asset upload failed: %s' % failure)
+        if attempt < UPLOAD_ATTEMPTS:
+            delay = UPLOAD_BACKOFF_SECONDS[attempt - 1]
+            print('  upload of %s failed (%s); retrying in %d seconds'
+                  % (asset.name, failure, delay))
+            time.sleep(delay)
+    raise ValueError('Asset upload failed after %d attempts (%s): %s'
+                     % (UPLOAD_ATTEMPTS, asset.name, failure))
 
 
 def run_channel(channel, source, token, version, notes_text, assets, repo_root):
     tag = 'v%s' % version
     print('[%s] publishing %s to %s/%s' % (channel, tag, source['host'], source['owner']))
-    ensure_tag(source, tag, token, repo_root)
+    ensure_tag(channel, source, tag, token, repo_root)
     release = find_release(source, version, token)
     if release is None:
         release = create_release(source, version, notes_text, token)
@@ -243,7 +313,7 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root):
         if asset.name in names:
             print('  asset already attached: %s' % asset.name)
             continue
-        upload_asset(source, release_id, asset, token)
+        upload_asset(channel, source, release_id, asset, token)
     names = list_attachment_names(source, release_id, token)
     missing = [asset.name for asset in assets if asset.name not in names]
     if missing:
@@ -288,6 +358,7 @@ def publish(version, assets_dir, notes_file, sources_path, repo_root):
 def dry_run(version, assets_dir, notes_file, sources_path):
     verify_version(version)
     print('Dry-run: publish release channels for %s' % version)
+    print('  http timeout: %ds (DOTISLE_PUBLISH_TIMEOUT)' % request_timeout())
     archive, checksum, digest = verify_checksum(assets_dir, version)
     print('  archive: %s (%d bytes)' % (archive.name, archive.stat().st_size))
     print('  checksum: %s' % checksum.name)

@@ -1,0 +1,68 @@
+name: Publish release to Gitee and GitCode mirrors
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without the leading v
+        required: true
+        default: "5.5.3"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-release-mirrors-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  mirrors:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve release version
+        run: |
+          $version='${{ inputs.version }}'
+          if($version -notmatch '^\d+\.\d+\.\d+(-rc[1-9]\d*)?$'){throw "Invalid version $version"}
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Download the mirror asset pair from the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force assets | Out-Null
+          gh release download "v$env:VERSION" --repo $env:GITHUB_REPOSITORY --dir assets --clobber --pattern "LyricIsland-$env:VERSION-Portable.zip" --pattern "LyricIsland-$env:VERSION-SHA256.txt" --pattern "DotIsle-$env:VERSION-Notes.md"
+          if($LASTEXITCODE -ne 0){throw 'Draft release asset download failed'}
+
+      - name: Publish to Gitee and GitCode mirrors
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+        run: |
+          python build/publish_release_channels.py --version $env:VERSION --assets-dir assets --notes-file "assets/DotIsle-$env:VERSION-Notes.md"
+          if($LASTEXITCODE -ne 0){throw 'Mirror publish failed'}
+
+      - name: Publish the GitHub release when it is still a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag="v$env:VERSION"
+          $json=gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft
+          if($LASTEXITCODE -ne 0){throw "Release $tag is missing"}
+          $state=$json | ConvertFrom-Json
+          if($state.isDraft){
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false --prerelease=false --latest
+            if($LASTEXITCODE -ne 0){throw 'Release publish failed'}
+            Write-Host "Published $tag"
+          }else{
+            Write-Host "Release $tag is already published; skipping"
+          }
