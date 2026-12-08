@@ -40,6 +40,7 @@ func (c *centerWindow) show() {
 			win.Restore()
 		}
 		win.Show()
+		c.ackShown()
 		return
 	}
 	ui.RegisterFonts()
@@ -84,6 +85,9 @@ func (c *centerWindow) show() {
 		if err := win.SetIcon(ui.AppIcon); err != nil {
 			log.Printf("window icon: %v", err)
 		}
+		// The first frame is about to be presented. Only acknowledge once the
+		// window is really on screen; a hidden warm process never gets here.
+		c.ackShown()
 	})
 	win.OnClose(func(e *mygo.CloseEvent) {
 		e.PreventDefault()
@@ -92,6 +96,7 @@ func (c *centerWindow) show() {
 	win.OnShow(func() {
 		c.cancelRelease()
 		c.app.BeginCenterVisit()
+		c.ackShown()
 	})
 	win.OnHide(func() {
 		c.position, c.hasPosition = win.Bounds(), true
@@ -143,6 +148,20 @@ func (c *centerWindow) tryIdleExit() bool {
 		mygo.App.Quit()
 	}
 	return c.idleExit
+}
+
+// ackShown answers the requester's wake event only when the window is visible
+// somewhere a user can actually see it. The old hidden instance parked its
+// window at -21333,-21333; that must never be reported as a success.
+func (c *centerWindow) ackShown() {
+	win := c.app.Win
+	if win == nil || !win.IsVisible() {
+		return
+	}
+	r := win.Bounds()
+	if r.X > -10000 && r.Y > -10000 && r.Width >= 200 && r.Height >= 200 {
+		signalCenterShowAck(c.app.Data)
+	}
 }
 
 func (c *centerWindow) cancelRelease() {
