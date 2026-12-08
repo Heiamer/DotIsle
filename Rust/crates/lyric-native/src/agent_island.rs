@@ -285,10 +285,14 @@ pub struct View {
 pub const MAX_COMPACT_WIDTH: f64 = 584.;
 pub fn tile_rect(card: Rect, i: usize, count: usize) -> Rect {
     let columns = if count == 1 { 1 } else { 2 };
-    let gap = 8.;
-    let width = (card.w - 32. - (columns - 1) as f64 * gap) / columns as f64;
-    Rect::new(card.x + 16. + (i % columns) as f64 * (width + gap),
-        card.y + 48. + (i / columns) as f64 * (80. + gap), width, 80.)
+    let gap = 10.;
+    let width = (card.w - 36. - (columns - 1) as f64 * gap) / columns as f64;
+    Rect::new(
+        card.x + 18. + (i % columns) as f64 * (width + gap),
+        card.y + 40. + (i / columns) as f64 * (78. + gap),
+        width,
+        78.,
+    )
 }
 
 impl View {
@@ -409,23 +413,23 @@ impl View {
     }
 }
 pub fn close(r: Rect) -> Rect {
-    Rect::new(r.w - 42., 12., 30., 28.)
+    Rect::new(r.w - 40., 12., 22., 22.)
 }
 pub fn option(r: Rect, i: usize) -> Rect {
-    let width = (r.w - 40.) / 2.;
-    Rect::new(16. + (i % 2) as f64 * (width + 8.), 92. + (i / 2) as f64 * 24., width, 21.)
+    let width = (r.w - 44.) / 2.;
+    Rect::new(18. + (i % 2) as f64 * (width + 8.), 66. + (i / 2) as f64 * 22., width, 20.)
 }
 pub fn custom(r: Rect) -> Rect {
-    Rect::new(16., r.h - 72., r.w - 32., 22.)
+    Rect::new(18., r.h - 58., r.w - 36., 22.)
 }
 pub fn prev(r: Rect) -> Rect {
-    Rect::new(16., r.h - 44., 42., 31.)
+    Rect::new(18., r.h - 32., 38., 22.)
 }
 pub fn next(r: Rect) -> Rect {
-    Rect::new(64., r.h - 44., 42., 31.)
+    Rect::new(62., r.h - 32., 38., 22.)
 }
 pub fn send(r: Rect) -> Rect {
-    Rect::new(r.w - 116., r.h - 44., 100., 31.)
+    Rect::new(r.w - 110., r.h - 32., 92., 22.)
 }
 pub fn hit(v: &View, r: Rect, x: f64, y: f64) -> i32 {
     if close(r).contains(x, y) {

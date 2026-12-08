@@ -815,12 +815,12 @@ mod tests {
             serving_ml: 250,
             drank_ml: 750,
         });
-        assert_eq!(alert.height, 80.);
+        assert_eq!(alert.height, 92.);
         let plan = plan_card(696., alert.width, alert.height);
         let g = WaterLayout::in_card(plan.card).expect("hydration layout");
         assert_eq!((g.later.w, g.later.h), (0., 0.));
-        assert_eq!(g.record.x + g.record.w, plan.card.x + plan.card.w - 16.);
-        assert!(g.record.y >= plan.card.y + 16. && g.record.y + g.record.h + 16. <= plan.card.y + plan.card.h);
+        assert_eq!(g.record.x + g.record.w, plan.card.x + plan.card.w - 18.);
+        assert!(g.record.y >= plan.card.y + 18. && g.record.y + g.record.h + 18. <= plan.card.y + plan.card.h);
     }
 
     #[test]
@@ -840,7 +840,7 @@ mod tests {
         assert_eq!(alert_action(&water, water_card, water_card.x + 4., water_card.y + 4.), None);
 
         let stand = Alert::wellness(Kind::Stand);
-        assert_eq!(stand.height, 80.);
+        assert_eq!(stand.height, 92.);
         let stand_card = plan_card(696., stand.width, stand.height).card;
         let w = WellnessLayout::in_card(stand_card).unwrap();
         assert_eq!(
