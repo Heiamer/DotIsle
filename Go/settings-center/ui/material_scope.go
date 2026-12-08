@@ -1,17 +1,21 @@
-// Material scope: DotIsle 1.0 retires Liquid Glass Beta as a selectable
-// material. LightField (曜光玻璃) and Acrylic remain independent choices. Fresh
-// native settings default all five material keys to Acrylic, so a missing or
-// empty snapshot key also falls back to Acrylic. The Go center may receive an
-// unnormalized legacy snapshot before the native side has migrated it, so reads
-// map retired Glass to LightField and retired LiquidGlass aliases to Acrylic
-// without writing back or rewriting valid choices.
+// Material scope: DotIsle 5.5.5 restores 耀光玻璃 (LightField) and 亚克力
+// (AcrylicClassic) while naming the current dark smoked-crystal look 玄墨水晶
+// (SmokedCrystal), which is the new default for all five island material keys.
+//
+// 5.5.5 snapshots stored "Acrylic" for that dark look, so reads map it to
+// SmokedCrystal without writing back. The restored choice uses its own
+// AcrylicClassic key, which must never be normalized back to the default.
+// Retired Glass maps to LightField and every LiquidGlass alias maps to
+// AcrylicClassic; Liquid Glass is never offered again. Empty and unknown
+// values fall back to the new default.
 package ui
 
 import "strings"
 
-var materialOptions = [2][2]string{
-	{"曜光玻璃", "LightField"},
-	{"亚克力", "Acrylic"},
+var materialOptions = [3][2]string{
+	{"玄墨水晶", "SmokedCrystal"},
+	{"耀光玻璃", "LightField"},
+	{"亚克力", "AcrylicClassic"},
 }
 
 // All five island material keys covered by the compatibility contract.
@@ -26,26 +30,29 @@ var islandMaterialKeys60 = [...]string{
 // islandMaterialDefaults60 mirrors the native fresh-install defaults. It is
 // read-only: migration never injects these values into a saved snapshot.
 var islandMaterialDefaults60 = map[string]string{
-	"ClassicCapsuleMaterial": "Acrylic",
-	"IslandMaterial":         "Acrylic",
-	"MiniMaterial":           "Acrylic",
-	"MiniExpandedMaterial":   "Acrylic",
-	"PopupMaterial":          "Acrylic",
+	"ClassicCapsuleMaterial": "SmokedCrystal",
+	"IslandMaterial":         "SmokedCrystal",
+	"MiniMaterial":           "SmokedCrystal",
+	"MiniExpandedMaterial":   "SmokedCrystal",
+	"PopupMaterial":          "SmokedCrystal",
 }
 
-// normalizeIslandMaterialValue60 maps legacy Glass identifiers to LightField
-// and retired Liquid Glass identifiers to Acrylic. It leaves LightField,
-// Acrylic and every unrelated value untouched.
+// normalizeIslandMaterialValue60 maps legacy identifiers to the three current
+// keys. The 5.5.5 value "Acrylic" means its smoked-crystal appearance, while
+// the restored classic acrylic lives under "AcrylicClassic" and is preserved.
 func normalizeIslandMaterialValue60(value string) string {
 	canonical := strings.ToLower(strings.TrimSpace(value))
 	canonical = strings.NewReplacer("-", "", "_", "", " ", "").Replace(canonical)
 	switch canonical {
-	case "liquidglass":
-		return "Acrylic"
-	case "glass":
+	case "lightfield", "glass":
 		return "LightField"
+	case "acrylicclassic", "liquidglass":
+		return "AcrylicClassic"
+	default:
+		// Includes the legacy "acrylic", the new "smokedcrystal", empty and
+		// unknown values.
+		return "SmokedCrystal"
 	}
-	return value
 }
 
 // migrateIslandMaterialSettings60 returns a shallow copy with the five material

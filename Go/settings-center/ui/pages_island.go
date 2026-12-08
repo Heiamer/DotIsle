@@ -259,7 +259,7 @@ func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) floa
 		{"展开卡片动态色彩", "让展开卡片的玻璃本体随选定色源变色，也生成主题强调色。", "ExpandedMonetEnabled", true},
 		{"歌词进度涂色", "跟随演唱进度填充原文歌词。", "WordHighlight", true},
 		{"歌词填色动态色彩", "使用同一来源的强调色，与展开卡片背景独立；关闭后使用下方自定填色。", "LyricColorFromCover", true},
-		{"封面磨砂叠层", "在亚克力与曜光玻璃展开卡片中叠加高级氛围色场封面。", "ExpandedCoverOverlay", false},
+		{"封面磨砂叠层", "在玄墨水晶 / 亚克力 / 耀光玻璃展开卡片中叠加高级氛围色场封面。", "ExpandedCoverOverlay", false},
 	})
 	y = a.islandHeading(c, p, "固定颜色", x, y, w)
 	y = a.islandColorRow(c, p, x, y, w, "展开卡片文字", "ExpandedTextColor", "#FFFFFF")

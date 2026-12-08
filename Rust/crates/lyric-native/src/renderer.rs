@@ -78,7 +78,19 @@ fn a1_shell_route(
     expanded: Material,
 ) -> bool {
     !is_popup && !is_taskbar_widget && !high_contrast
-        && if reveal < 0.001 { compact == Material::Acrylic } else { expanded == Material::Acrylic }
+        && if reveal < 0.001 { compact == Material::SmokedCrystal } else { expanded == Material::SmokedCrystal }
+}
+
+/// Which base shell pipeline owns this paint. The collapsed strip and the
+/// expanded card may carry different material choices, so blend their weights
+/// by expansion amount. A pure choice (and any same-material morph) therefore
+/// stays on one pipeline for the whole transition instead of flashing the
+/// smoked crystal shell when the user picked an older material.
+fn surface_uses_smoked_crystal(s: &crate::surface::Surface) -> bool {
+    let amount = crate::motion::blend(s.reveal, 0.05, 0.92).max(s.overlay.clamp(0., 1.));
+    let smoked = (if s.compact == Material::SmokedCrystal { 1. - amount } else { 0. })
+        + (if s.material == Material::SmokedCrystal { amount } else { 0. });
+    smoked > 0.5
 }
 
 pub struct PreparedCover {
@@ -617,7 +629,9 @@ impl Renderer {
             && immersion > 0.
             && !s.dynamic_high_contrast
         {
-            surface.material = Material::Acrylic;
+            // 音乐展开卡尊重用户的材质选择：玄墨水晶继续保持自身烟熏水晶外壳，
+            // 曜光玻璃 / 亚克力走恢复后的旧材质管线，不再被强制改成其他材质。
+            // 封面叠层与磨砂增强仍统一施加，让三种材质下的音乐卡都保留封面氛围。
             surface.cover_background = s.expanded_cover_background;
             surface.cover_overlay = s.cover_overlay;
             surface.card_frost = surface.card_frost + (64. - surface.card_frost) * immersion;
@@ -628,13 +642,335 @@ impl Renderer {
     fn material_surface(&mut self, r: Rect, radius: f64, s: crate::surface::Surface) {
         self.material_surface_impl(r, radius, s, None, LightFieldCtx::default());
     }
+    /// 材质分派：玄墨水晶（SmokedCrystal）走 5.5.5 烟熏水晶管线；
+    /// 耀光玻璃（LightField）与亚克力（AcrylicClassic）走 5.5.2 旧材质管线。
+    /// 收起态与展开态可能配置了不同材质，因此用展开量混合两端权重；纯材质选择
+    /// 和同材质 morph 全程只会命中同一条管线，不会在过渡中闪回另一种外壳。
+    fn material_surface_impl(&mut self, r: Rect, radius: f64, s: crate::surface::Surface, curve: Option<&BezPath>, ctx: LightFieldCtx) {
+        if surface_uses_smoked_crystal(&s) {
+            self.smoked_crystal_surface_impl(r, radius, s, curve, ctx);
+        } else {
+            self.classic_material_surface_impl(r, radius, s, curve, ctx);
+        }
+    }
+    /// 5.5.2 旧材质管线：曜光玻璃的垂直纵深冰雾渐变，或亚克力的底色渐变 +
+    /// 左上柔和天光散射 + 克制主色氛围辉光。这条管线不叠加 5.5.5 的烟熏水晶层，
+    /// 恢复后的外观与旧版本保持一致。
+    fn classic_material_surface_impl(&mut self, r: Rect, radius: f64, s: crate::surface::Surface, curve: Option<&BezPath>, ctx: LightFieldCtx) {
+        if let Some(path) = curve {
+            self.canvas.push_clip_layer(Affine::IDENTITY, path);
+        } else {
+            self.clip(r, radius, 1.);
+        }
+        let clipped_rect = curve.is_none();
+        let shape_radius = 0.;
+        let p = s.paint(self.paint_palette);
+        let argb = |alpha: f64, rgb: u32| -> Color {
+            color((((alpha.clamp(0., 1.) * 255.).round() as u32) << 24) | (rgb & 0xffffff))
+        };
+        if p.light_field > 0.99 {
+            // 曜光视效（Lumen Glass, LightField）基底：上墨黑丝绒 -> 下通透冰雾玻璃（垂直纵深渐透）
+            let gradient = if r.h > 64. {
+                Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
+                    (0.00, color(0xF3050609)),
+                    (0.42, color(0xE607090F)),
+                    (0.74, color(0xB812182B)),
+                    (1.00, color(0x941E2844)),
+                ])
+            } else {
+                Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
+                    (0.00, color(0xED050609)),
+                    (0.55, color(0xD60A0D16)),
+                    (1.00, color(0xB8182138)),
+                ])
+            };
+            self.canvas.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                &gradient,
+                None,
+                &RoundedRect::from_rect(vr(r), shape_radius),
+            );
+        } else {
+            let gradient = Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h))
+                .with_stops([color(p.top), color(p.bottom)]);
+            self.canvas.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                &gradient,
+                None,
+                &RoundedRect::from_rect(vr(r), shape_radius),
+            );
+            // 升级版亚克力物理环境光层：左上柔和天光散射 + 极克制主色氛围辉光
+            if matches!(s.material, Material::AcrylicClassic) || matches!(s.compact, Material::AcrylicClassic) {
+                let sky_sheen = Gradient::new_linear((r.x, r.y), (r.x + r.w * 0.45, r.y + r.h))
+                    .with_stops([
+                        (0.00, color(0x16FFFFFF)),
+                        (0.38, color(0x06FFFFFF)),
+                        (1.00, color(0x00FFFFFF)),
+                    ]);
+                self.canvas.fill(
+                    Fill::NonZero,
+                    Affine::IDENTITY,
+                    &sky_sheen,
+                    None,
+                    &RoundedRect::from_rect(vr(r), shape_radius),
+                );
+                if p.tint > 0.01 {
+                    let aura = Gradient::new_radial(
+                        (r.x + r.w * 0.18, r.y + r.h * 0.24),
+                        (r.w * 0.65).max(110.) as f32,
+                    )
+                    .with_stops([
+                        (0.0, color((((0.14 * p.tint).clamp(0., 0.24) * 255.) as u32) << 24 | (self.paint_palette.accent & 0xffffff))),
+                        (1.0, color(0x00000000)),
+                    ]);
+                    self.canvas.fill(
+                        Fill::NonZero,
+                        Affine::IDENTITY,
+                        &aura,
+                        None,
+                        &RoundedRect::from_rect(vr(r), shape_radius),
+                    );
+                }
+            }
+        }
+        if p.cover_alpha > 0.001 {
+            if let Some(image) = self.cover.clone() {
+                // 根据当前展开态选择对应滑块磨砂度（收起态读 capsule_frost，展开态读 card_frost）
+                let target_frost = active_cover_frost(p.amount, s.card_frost, s.capsule_frost);
+                let blur_key = target_frost.round() as u32;
+                if self
+                    .blurred_cover
+                    .as_ref()
+                    .is_none_or(|(key, _)| *key != blur_key)
+                {
+                    if let Some(rgba) = image::RgbaImage::from_raw(
+                        image.width,
+                        image.height,
+                        image.data.data().to_vec(),
+                    ) {
+                        let small = if rgba.width().max(rgba.height()) > 192 {
+                            image::imageops::thumbnail(&rgba, 192, 192)
+                        } else {
+                            rgba
+                        };
+                        let sigma = acrylic_cover_sigma(target_frost, small.width().max(small.height()));
+                        let blurred = if sigma > 0.0 {
+                            image::imageops::blur(&small, sigma)
+                        } else {
+                            small
+                        };
+                        let (w, h) = blurred.dimensions();
+                        let mut pixels = blurred.into_raw();
+                        for c in pixels.chunks_exact_mut(4) {
+                            let r_f = c[0] as f32 / 255.;
+                            let g_f = c[1] as f32 / 255.;
+                            let b_f = c[2] as f32 / 255.;
+                            let lum = 0.2126 * r_f + 0.7152 * g_f + 0.0722 * b_f;
+                            c[0] = tone_acrylic_cover_channel(lum, r_f);
+                            c[1] = tone_acrylic_cover_channel(lum, g_f);
+                            c[2] = tone_acrylic_cover_channel(lum, b_f);
+                        }
+                        self.blurred_cover = Some((
+                            blur_key,
+                            ImageData {
+                                data: Blob::new(Arc::new(pixels)),
+                                width: w,
+                                height: h,
+                                ..image.clone()
+                            },
+                        ));
+                    }
+                }
+                let image = self
+                    .blurred_cover
+                    .as_ref()
+                    .map(|(_, i)| i.clone())
+                    .unwrap_or(image);
+                self.image(&image, r, shape_radius, p.cover_alpha as f32);
+                // 按封面叠层强度比例缩放的柔和可读性护罩，避免低叠层压黑或完全遮盖封面细节
+                let scrim_w = p.cover_alpha.powf(0.65) * (1. - 0.14 * p.light_field);
+                let strip_add = 0.10 * (1. - p.amount);
+                let stop_a = |base: f64, cap: f64| -> u32 {
+                    (((base + strip_add) * scrim_w).clamp(0., cap) * 255.).round() as u32
+                };
+                let base_rgb = crate::cover_color::mix(0x0B0F16, self.paint_palette.background, (0.34 * p.tint).clamp(0., 0.45));
+                let deep_rgb = crate::cover_color::mix(0x06080D, self.paint_palette.background, (0.20 * p.tint).clamp(0., 0.30));
+                let scrim = Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
+                    (0.00, color((stop_a(0.14, 0.62) << 24) | base_rgb)),
+                    (0.52, color((stop_a(0.24, 0.70) << 24) | base_rgb)),
+                    (1.00, color((stop_a(0.38, 0.78) << 24) | deep_rgb)),
+                ]);
+                self.canvas.fill(
+                    Fill::NonZero,
+                    Affine::IDENTITY,
+                    &scrim,
+                    None,
+                    &RoundedRect::from_rect(vr(r), shape_radius),
+                );
+            }
+        }
+        // 曜光玻璃与亚克力统一享切歌「曜光环」扩散波纹 + 展开呼吸光效
+        let morph_env = if ctx.reveal > 0.02 && ctx.reveal < 0.98 {
+            (std::f64::consts::PI * ctx.reveal).sin().powf(0.85)
+        } else {
+            0.
+        };
+        let switch_t = if ctx.animate && ctx.cover_age_ms >= 0. && ctx.cover_age_ms < 780. {
+            (ctx.cover_age_ms / 780.).clamp(0., 1.)
+        } else {
+            1.
+        };
+        let switch_env = if switch_t < 1. {
+            (std::f64::consts::PI * switch_t).sin().powf(0.80)
+        } else {
+            0.
+        };
+        let pulse = morph_env.max(switch_env);
+        let box_shape = RoundedRect::from_rect(vr(r), shape_radius);
+        let color_mix = (p.tint.max(p.cover_alpha)).clamp(0., 1.);
+        let album_glow_hi = mix_rgb(0xB9D4FF, self.paint_palette.accent, 0.78 * color_mix);
+        let album_glow_mid = mix_rgb(0x8BAEFF, self.paint_palette.accent, 0.82 * color_mix);
+        if p.light_field > 0.001 {
+            let lf = p.light_field;
+            // 1. 曜光玻璃底部透镜内部全反射集光（开启封面取色/叠层时平滑融入专辑主题辉光）
+            let bottom_glow = Gradient::new_radial(
+                (r.x + r.w * 0.5, r.y + r.h * 1.06),
+                (r.w * 0.58).max(90.) as f32,
+            )
+            .with_stops([
+                (0.00, argb(0.18 * lf, album_glow_hi)),
+                (0.48, argb(0.075 * lf, album_glow_mid)),
+                (1.00, argb(0.0, album_glow_mid)),
+            ]);
+            self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &bottom_glow, None, &box_shape);
+        }
+        let ripple_eff = p
+            .light_field
+            .max(if matches!(s.material, Material::AcrylicClassic) || matches!(s.compact, Material::AcrylicClassic) { 0.80 } else { 0. });
+        if ripple_eff > 0.001 {
+            let ripple_tint = if p.light_field > 0.5 {
+                mix_rgb(0xCFEFFF, self.paint_palette.accent, 0.70 * color_mix)
+            } else {
+                mix_rgb(0xFFFFFF, self.paint_palette.accent, 0.50)
+            };
+            // 2. 切歌/封面切换「曜光环 (Ring Ripple)」：向全卡柔光扩散波纹
+            if switch_t < 1. && r.h > 64. {
+                let eased = 1. - (1. - switch_t).powi(3);
+                let origin = (r.x + (r.w * 0.20).min(78.), r.y + (r.h * 0.34).min(74.));
+                let ring_r = 34. + eased * (r.w * 0.66).max(160.);
+                let ring = Circle::new(origin, ring_r);
+                for (w_px, alpha, rgb) in [
+                    (22.0, 0.055, ripple_tint),
+                    (11.0, 0.11, ripple_tint),
+                    (4.0, 0.18, 0xFFFFFF),
+                    (1.3, 0.36, 0xFFFFFF),
+                ] {
+                    self.canvas.stroke(
+                        &Stroke::new(w_px),
+                        Affine::IDENTITY,
+                        argb(alpha * switch_env * ripple_eff, rgb),
+                        None,
+                        &ring,
+                    );
+                }
+            } else if morph_env > 0.02 {
+                let breath = Gradient::new_radial(
+                    (r.x + r.w * 0.5, r.y + r.h * 0.5),
+                    (r.w * 0.55).max(80.) as f32,
+                )
+                .with_stops([
+                    (0.0, argb(0.10 * morph_env * ripple_eff, ripple_tint)),
+                    (1.0, argb(0.0, ripple_tint)),
+                ]);
+                self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &breath, None, &box_shape);
+            }
+        }
+        if p.frost > 0.001 {
+            let f_top = (p.frost * 0.075).clamp(0., 0.09);
+            let f_mid = f_top * 0.32;
+            let frost = Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
+                (0.00, argb(f_top, 0xFFFFFF)),
+                (0.38, argb(f_mid, 0xFFFFFF)),
+                (1.00, color(0x00ffffff)),
+            ]);
+            self.canvas.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                &frost,
+                None,
+                &RoundedRect::from_rect(vr(r), shape_radius),
+            );
+        }
+        let edge = Rect::new(r.x + 0.5, r.y + 0.5, (r.w - 1.).max(1.), (r.h - 1.).max(1.));
+        if curve.is_some() || clipped_rect {
+            self.canvas.pop_layer();
+        }
+        if p.light_field > 0.001 {
+            let lf = p.light_field;
+            let boost = (1.0 + 0.32 * pulse) * lf;
+            let rim_col = |base_a: f64, rgb: u32| -> Color {
+                color((((base_a * boost).clamp(0., 0.85) * 255.).round() as u32) << 24 | (rgb & 0xffffff))
+            };
+            // 纯净克制的曲面透镜双棱折射边：顶缘微亮冰白、中腰隐入暗透、底缘凝聚清冷折射边
+            let rim_grad = Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
+                (0.00, rim_col(0.22, 0xFFFFFF)),
+                (0.35, rim_col(0.06, 0xFFFFFF)),
+                (0.75, rim_col(0.18, 0xCFE3FF)),
+                (1.00, rim_col(0.46, 0xDCEEFF)),
+            ]);
+            let inner_rim = color((((0.06 * lf).clamp(0., 1.) * 255.).round() as u32) << 24 | 0xFFFFFF);
+            if let Some(path) = curve {
+                self.canvas.stroke(&Stroke::new(1.05), Affine::IDENTITY, &rim_grad, None, path);
+                self.canvas.stroke(&Stroke::new(0.6), Affine::IDENTITY, inner_rim, None, path);
+            } else {
+                let outer_rr = RoundedRect::from_rect(vr(edge), (radius - 0.5).max(0.));
+                let inner_rr = RoundedRect::from_rect(
+                    vr(Rect::new(r.x + 1.1, r.y + 1.1, (r.w - 2.2).max(1.), (r.h - 2.2).max(1.))),
+                    (radius - 1.1).max(0.),
+                );
+                self.canvas.stroke(&Stroke::new(1.05), Affine::IDENTITY, &rim_grad, None, &outer_rr);
+                self.canvas.stroke(&Stroke::new(0.6), Affine::IDENTITY, inner_rim, None, &inner_rr);
+            }
+            return;
+        }
+        if let Some(path) = curve {
+            let top_rim = Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
+                (0.00, color(((46. + 22. * p.reflection) as u32) << 24 | 0xFFFFFF)),
+                (0.35, color(((16. + 10. * p.reflection) as u32) << 24 | 0xFFFFFF)),
+                (1.00, color(((22. + 18. * p.reflection) as u32) << 24 | 0xDCE8FF)),
+            ]);
+            self.canvas.stroke(&Stroke::new(0.95), Affine::IDENTITY, &top_rim, None, path);
+            return;
+        }
+        // 精细双层物理内倒角高光棱边（提升亚克力与弹窗玻璃质感）
+        let acrylic_rim = Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
+            (0.00, color(((44. + 26. * p.reflection) as u32) << 24 | 0xFFFFFF)),
+            (0.45, color(((14. + 12. * p.reflection) as u32) << 24 | 0xFFFFFF)),
+            (1.00, color(((22. + 22. * p.reflection) as u32) << 24 | 0xDCE8FF)),
+        ]);
+        self.canvas.stroke(
+            &Stroke::new(0.95),
+            Affine::IDENTITY,
+            &acrylic_rim,
+            None,
+            &RoundedRect::from_rect(vr(edge), (radius - 0.5).max(0.)),
+        );
+        self.outline(
+            Rect::new(r.x + 1.3, r.y + 1.3, (r.w - 2.6).max(1.), (r.h - 2.6).max(1.)),
+            (radius - 1.3).max(0.),
+            0x14000000,
+            0.7,
+        );
+    }
     /// ColorOS 17 深色烟熏水晶（Dark Smoked Crystal）Z 轴统一材质渲染管线：
     /// Z0 封面折射采样（saturate 2.35 × brightness 0.58，模糊半径 <= 20px）
     /// Z1 四段垂直中性烟熏水晶渐变遮罩（0% 0.96 -> 30% 0.82 -> 60% 0.52 -> 100% 0.34/0.42，严禁人工蓝紫底色染色）
     /// Z2 随指弥散光层（150px 径向纯白 9%）
     /// Z5 状态涟漪层（420ms ease-out 单圈纯白薄光环）
     /// Z6 光学边框层（亮底无硬白边仅近场 120px 1px 柔亮边；OLED/高对比态 1px rgba(255,255,255,0.14)）
-    fn material_surface_impl(&mut self, r: Rect, radius: f64, s: crate::surface::Surface, curve: Option<&BezPath>, ctx: LightFieldCtx) {
+    fn smoked_crystal_surface_impl(&mut self, r: Rect, radius: f64, s: crate::surface::Surface, curve: Option<&BezPath>, ctx: LightFieldCtx) {
         use dotisle_render::tokens::cos17;
         if let Some(path) = curve {
             self.canvas.push_clip_layer(Affine::IDENTITY, path);
@@ -1036,7 +1372,7 @@ impl Renderer {
     fn compact_music(&mut self, s: &Scene<'_>) {
         let tones = self.m3(s);
         let c = s.layout.capsule;
-        let a1 = s.classic_capsule == Material::Acrylic && !s.dynamic_high_contrast;
+        let a1 = s.classic_capsule != Material::LightField && !s.dynamic_high_contrast;
         let cover = if a1 {
             s.layout.compact_cover_a1(s.layout_scale)
         } else {
@@ -1766,7 +2102,7 @@ impl Renderer {
         compact.expressive_dark = true;
         let s = &compact;
         let a1_compact_panel = !s.mini
-            && s.classic_capsule == Material::Acrylic
+            && s.classic_capsule != Material::LightField
             && !s.dynamic_high_contrast;
         if s.panel.is_some_and(|p| p.kind == crate::resident::KIND) {
             if a1_compact_panel {
@@ -2202,7 +2538,7 @@ impl Renderer {
     fn obsidian_music(s: &Scene<'_>) -> bool {
         s.custom_geometry.is_none()
             && s.music_mix <= 2.35
-            && s.material == Material::Acrylic
+            && s.material != Material::LightField
             && !s.dynamic_high_contrast
     }
 
@@ -4208,7 +4544,7 @@ impl Renderer {
             && immersion > 0.
             && !s.dynamic_high_contrast
         {
-            surface.material = Material::Acrylic;
+            surface.material = Material::SmokedCrystal;
             surface.cover_background = s.expanded_cover_background;
             surface.cover_overlay = s.cover_overlay;
             surface.card_frost = surface.card_frost + (64. - surface.card_frost) * immersion;
@@ -4285,18 +4621,32 @@ impl Default for LightFieldCtx {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Material {
-    Acrylic,
+    /// 玄墨水晶：5.5.5 的深色烟熏水晶外观，新默认材质。
+    SmokedCrystal,
+    /// 耀光玻璃：5.5.2 恢复的垂直纵深冰雾玻璃外观。
     LightField,
+    /// 亚克力：5.5.2 恢复的天光散射 + 氛围辉光外观（独立键，避免与旧 Acrylic 混淆）。
+    AcrylicClassic,
 }
 impl Material {
     /// Both capsule modes open the same card and use the same material preference.
     pub fn expanded(settings: &serde_json::Value, _mini: bool) -> Self {
-        Self::from_setting(settings["IslandMaterial"].as_str().unwrap_or("Acrylic"))
+        Self::from_setting(settings["IslandMaterial"].as_str().unwrap_or("SmokedCrystal"))
     }
+    /// Accepts the three persisted keys plus the retired identifiers:
+    /// `Acrylic` was the 5.5.5 default and still means the smoked crystal look;
+    /// `Glass` is the first-generation name for LightField; every LiquidGlass
+    /// alias maps to the restored classic acrylic, never to a Liquid Glass
+    /// renderer. Empty and unknown values fall back to the new default.
     pub fn from_setting(value: &str) -> Self {
-        match value {
-            "Glass" | "LightField" => Self::LightField,
-            _ => Self::Acrylic,
+        let canonical = value
+            .trim()
+            .to_ascii_lowercase()
+            .replace(['_', ' ', '-'], "");
+        match canonical.as_str() {
+            "lightfield" | "glass" => Self::LightField,
+            "acrylicclassic" | "liquidglass" => Self::AcrylicClassic,
+            _ => Self::SmokedCrystal,
         }
     }
 }
@@ -4768,23 +5118,56 @@ mod a2_popup_material_tests {
     }
 
     #[test]
-    fn a1_acrylic_route_excludes_resting_taskbar_and_independent_popups() {
-        let a = Material::Acrylic;
+    fn a1_shell_route_is_smoked_crystal_only_and_excludes_taskbar_and_popups() {
+        let a = Material::AcrylicClassic;
+        let s = Material::SmokedCrystal;
         let l = Material::LightField;
-        assert!(!a1_shell_route(false, true, false, 0., a, a));
-        assert!(a1_shell_route(false, false, false, 1., l, a));
-        assert!(!a1_shell_route(false, false, false, 1., a, l));
-        assert!(!a1_shell_route(false, false, true, 1., a, a));
-        assert!(!a1_shell_route(true, false, false, 1., a, a));
+        assert!(!a1_shell_route(false, true, false, 0., s, s));
+        assert!(a1_shell_route(false, false, false, 0., s, a));
+        assert!(a1_shell_route(false, false, false, 1., l, s));
+        assert!(!a1_shell_route(false, false, false, 0., a, s));
+        assert!(!a1_shell_route(false, false, false, 1., s, l));
+        assert!(a1_shell_route(false, false, false, 0., s, a));
+        assert!(!a1_shell_route(false, false, false, 1., a, a));
+        assert!(!a1_shell_route(false, false, true, 1., s, s));
+        assert!(!a1_shell_route(true, false, false, 1., s, s));
+    }
+
+    #[test]
+    fn from_setting_accepts_the_three_material_keys_and_migrates_retired_names() {
+        assert_eq!(Material::from_setting("SmokedCrystal"), Material::SmokedCrystal);
+        assert_eq!(Material::from_setting("LightField"), Material::LightField);
+        assert_eq!(Material::from_setting("AcrylicClassic"), Material::AcrylicClassic);
+        // 5.5.5 的旧 Acrylic 值 = 当前烟熏水晶外观，升级后必须保持原样。
+        assert_eq!(Material::from_setting("Acrylic"), Material::SmokedCrystal);
+        assert_eq!(Material::from_setting("Glass"), Material::LightField);
+        assert_eq!(Material::from_setting("LiquidGlass"), Material::AcrylicClassic);
+        assert_eq!(Material::from_setting("liquid_glass"), Material::AcrylicClassic);
+        assert_eq!(Material::from_setting(""), Material::SmokedCrystal);
+        assert_eq!(Material::from_setting("unknown"), Material::SmokedCrystal);
+    }
+
+    #[test]
+    fn pure_material_selections_stay_on_their_own_shell_pipeline_through_morph() {
+        // The blended weight only decides between the two base pipelines; a single
+        // material choice must never flip to the other one mid-transition.
+        for reveal in [0., 0.25, 0.5, 0.75, 1.] {
+            let smoked = Surface { material: Material::SmokedCrystal, compact: Material::SmokedCrystal, reveal, ..Surface::expanded(Material::SmokedCrystal, true) };
+            let acrylic = Surface { material: Material::AcrylicClassic, compact: Material::AcrylicClassic, reveal, ..Surface::expanded(Material::AcrylicClassic, true) };
+            let glass = Surface { material: Material::LightField, compact: Material::LightField, reveal, ..Surface::expanded(Material::LightField, true) };
+            assert!(surface_uses_smoked_crystal(&smoked), "smoked flipped at reveal {reveal}");
+            assert!(!surface_uses_smoked_crystal(&acrylic), "acrylic flipped at reveal {reveal}");
+            assert!(!surface_uses_smoked_crystal(&glass), "glass flipped at reveal {reveal}");
+        }
     }
 
     #[test]
     fn every_popup_route_uses_the_surface_high_contrast_state() {
         for route in [PopupRoute::Island, PopupRoute::BottomOsd, PopupRoute::TopPopup] {
-            for material in [Material::Acrylic, Material::LightField] {
+            for material in [Material::SmokedCrystal, Material::LightField, Material::AcrylicClassic] {
                 let normal = Surface::expanded(material, false);
                 let accessible = normal.with_high_contrast(true);
-                let expected = material == Material::Acrylic;
+                let expected = material == Material::SmokedCrystal;
                 assert_eq!(
                     popup_shell_route(route, normal, true),
                     expected,
@@ -4795,7 +5178,7 @@ mod a2_popup_material_tests {
                     "{route:?} must keep the accessibility fallback in high contrast ({material:?})"
                 );
             }
-            let empty = Surface::expanded(Material::Acrylic, false);
+            let empty = Surface::expanded(Material::SmokedCrystal, false);
             if matches!(route, PopupRoute::Island | PopupRoute::TopPopup) {
                 assert!(!popup_shell_route(route, empty, false), "{route:?} without content");
             } else {

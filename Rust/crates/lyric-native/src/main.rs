@@ -1642,8 +1642,8 @@ impl App {
         !self.music_custom.enabled
             && self.music_mix <= 2.35
             && matches!(
-                self.settings["IslandMaterial"].as_str().unwrap_or("LightField"),
-                "LightField" | "Acrylic"
+                self.settings["IslandMaterial"].as_str().unwrap_or("SmokedCrystal"),
+                "SmokedCrystal" | "LightField" | "AcrylicClassic"
             )
             && !self.flag("DynamicColorHighContrast", false)
     }
@@ -2782,7 +2782,7 @@ impl App {
         };
         let a1_compact = self.selected == "music"
             && !self.mini()
-            && self.settings["ClassicCapsuleMaterial"].as_str() == Some("Acrylic")
+            && self.settings["ClassicCapsuleMaterial"].as_str() != Some("LightField")
             && !self.flag("DynamicColorHighContrast", false);
         let has_live_lyric = self.snapshot["frame"]["currentLine"].as_str().is_some_and(|line| !line.trim().is_empty());
         let double = !self.mini() && compact::second_line(
@@ -4504,10 +4504,10 @@ impl App {
             classic_capsule: crate::renderer::Material::from_setting(
                 self.settings["ClassicCapsuleMaterial"]
                     .as_str()
-                    .unwrap_or("LightField"),
+                    .unwrap_or("SmokedCrystal"),
             ),
             mini_capsule: crate::renderer::Material::from_setting(
-                self.settings["MiniMaterial"].as_str().unwrap_or("LightField"),
+                self.settings["MiniMaterial"].as_str().unwrap_or("SmokedCrystal"),
             ),
             mini_ink: 0xfff4f6f8,
             mini_outline: 0xe0000000,
@@ -4526,7 +4526,7 @@ impl App {
             tool_theme: theme_accent::resolve(&self.settings),
             material: crate::renderer::Material::expanded(&self.settings, self.mini()),
             popup_material: crate::renderer::Material::from_setting(
-                self.settings["PopupMaterial"].as_str().unwrap_or("Acrylic"),
+                self.settings["PopupMaterial"].as_str().unwrap_or("SmokedCrystal"),
             ),
             drag_panel: self.drag_panel.as_ref(),
             drag_active: self.swipe.is_some_and(|s| s.active),
@@ -4999,7 +4999,7 @@ impl App {
     /// ephemeral, so a newer state replaces the previous one instead of stacking.
     fn hint_theme(&self) -> renderer::MaterialTheme {
         let material = renderer::Material::from_setting(
-            self.settings["PopupMaterial"].as_str().unwrap_or("Acrylic"),
+            self.settings["PopupMaterial"].as_str().unwrap_or("SmokedCrystal"),
         );
         let cover = self.flag("ExpandedMonetEnabled", true);
         let mut theme = self
@@ -8847,7 +8847,7 @@ unsafe fn wellness_preview(a: &mut App, directory: &Path) -> std::result::Result
     scene.animate = false;
     renderer.render(&scene, false)?;
     renderer.snapshot(&directory.join("hydration-lightfield@192.png"))?;
-    a.settings["PopupMaterial"] = serde_json::json!("Acrylic");
+    a.settings["PopupMaterial"] = serde_json::json!("SmokedCrystal");
     Ok(())
 }
 
@@ -8859,7 +8859,7 @@ unsafe fn top_popup_preview(a: &mut App, directory: &Path) -> std::result::Resul
     std::fs::create_dir_all(directory)?;
     a.opacity = 1.;
     let mut renderer = a.renderer.take().ok_or("missing preview renderer")?;
-    renderer.set_material_theme(&renderer::MaterialTheme::new(renderer::Material::Acrylic, false))?;
+    renderer.set_material_theme(&renderer::MaterialTheme::new(renderer::Material::SmokedCrystal, false))?;
     let previews = [
         (Alert::wellness(Kind::Water).with_hydration(reminder_plugins::Hydration{goal_ml:2000,serving_ml:250,drank_ml:750}), "hydration", 80.),
         (Alert::wellness(Kind::Stand), "sedentary", 80.),
@@ -8883,7 +8883,7 @@ unsafe fn top_popup_preview(a: &mut App, directory: &Path) -> std::result::Resul
                 plan.card,
                 plan.radius,
                 1.,
-                crate::surface::Surface::expanded(renderer::Material::Acrylic, false),
+                crate::surface::Surface::expanded(renderer::Material::SmokedCrystal, false),
                 false,
             )?;
             renderer.snapshot(&directory.join(format!("top-popup-{name}{suffix}.png")))?;
@@ -8899,13 +8899,13 @@ unsafe fn top_popup_preview(a: &mut App, directory: &Path) -> std::result::Resul
         plan.card,
         plan.radius,
         1.,
-        crate::surface::Surface::expanded(renderer::Material::Acrylic, false).with_high_contrast(true),
+        crate::surface::Surface::expanded(renderer::Material::SmokedCrystal, false).with_high_contrast(true),
         false,
     )?;
     renderer.snapshot(&directory.join("top-popup-hydration-high-contrast@192.png"))?;
     let narrow = top_popup::plan_card(336., crate::verification_code::WIDTH, crate::verification_code::HEIGHT);
     let otp = Alert::verification("preview-narrow", "登录验证 · 需要保留前导零的验证码", "004278".into());
-    for (material, name) in [(renderer::Material::Acrylic, "acrylic"), (renderer::Material::LightField, "lightfield")] {
+    for (material, name) in [(renderer::Material::SmokedCrystal, "smoked-crystal"), (renderer::Material::LightField, "lightfield"), (renderer::Material::AcrylicClassic, "acrylic-classic")] {
         renderer.set_material_theme(&renderer::MaterialTheme::new(material, false))?;
         renderer.resize((narrow.host_w * 2.) as u32, (narrow.host_h * 2.) as u32, 192.);
         renderer.render_top_popup(None, Some(&otp), None, narrow.card, narrow.radius, 1., crate::surface::Surface::expanded(material, false), false)?;
@@ -9218,7 +9218,7 @@ unsafe fn island_work_preview_inner(app: &mut App, directory: &Path) -> std::res
     app.frame = Frame::expanded();
     app.transition = None;
     app.music_mix = 0.;
-    app.settings["IslandMaterial"] = json!("Acrylic");
+    app.settings["IslandMaterial"] = json!("SmokedCrystal");
     app.settings["MusicExpandedLayout"] = json!("SideBySide");
     app.settings["DynamicColorHighContrast"] = json!(false);
     app.settings["Animation"] = json!(false);
@@ -9548,6 +9548,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--m3e-preview"
                 || s == "--cover-radius-preview"
                 || s == "--material-surfaces-preview"
+                || s == "--island-materials-preview"
                 || s == "--expanded-material-preview"
                 || s == "--drag-preview"
                 || s == "--stack-preview"
@@ -9758,6 +9759,14 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
+        if args.get(1).is_some_and(|s| s == "--island-materials-preview") {
+            material_preview::island_materials(
+                &mut app,
+                Path::new(args.get(2).ok_or("missing island materials preview directory")?),
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
         if args.get(1).is_some_and(|s| s == "--expanded-material-preview") {
             let dir = Path::new(args.get(2).ok_or("missing preview directory")?);
             std::fs::create_dir_all(dir)?;
@@ -9776,7 +9785,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.layout.card.h = app.card_height();
             for mini in [false, true] {
                 app.settings["IslandSizeMode"] = json!(if mini { "Mini" } else { "Classic" });
-                for material in ["LightField", "Acrylic"] {
+                for material in ["SmokedCrystal", "LightField", "AcrylicClassic"] {
                     for tool in [false, true] {
                         app.settings["IslandMaterial"] = json!(material);
                         app.settings["MiniExpandedMaterial"] = json!(material);
@@ -10147,9 +10156,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 Frame::hidden(app.options())
                             };
-                            scene.material = renderer::Material::Acrylic;
-                            scene.classic_capsule = renderer::Material::Acrylic;
-                            scene.mini_capsule = renderer::Material::Acrylic;
+                            scene.material = renderer::Material::SmokedCrystal;
+                            scene.classic_capsule = renderer::Material::SmokedCrystal;
+                            scene.mini_capsule = renderer::Material::SmokedCrystal;
                             scene.cover_background = false;
                             scene.expanded_cover_background = false;
                             scene.cover_overlay = false;
@@ -10183,8 +10192,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 r.set_cover(Some(&std::fs::read(dir.join(format!("{name}.png")))?))?;
                 for enabled in [false, true] {
                     for (label, material) in [
-                        ("classic", renderer::Material::Acrylic),
-                        ("acrylic", renderer::Material::Acrylic),
+                        ("classic", renderer::Material::SmokedCrystal),
+                        ("acrylic", renderer::Material::SmokedCrystal),
                     ] {
                         let mut scene = app.scene();
                         scene.material = material;
@@ -10211,9 +10220,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                                 } else {
                                     Frame::hidden(app.options())
                                 };
-                                scene.classic_capsule = renderer::Material::Acrylic;
-                                scene.mini_capsule = renderer::Material::Acrylic;
-                                scene.material = renderer::Material::Acrylic;
+                                scene.classic_capsule = renderer::Material::SmokedCrystal;
+                                scene.mini_capsule = renderer::Material::SmokedCrystal;
+                                scene.material = renderer::Material::SmokedCrystal;
                                 scene.cover_background = island;
                                 scene.expanded_cover_background = card;
                                 scene.cover_overlay = overlay;
@@ -10278,10 +10287,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.frame = Frame::expanded();
             app.transition = None;
             app.music_mix = 0.;
-            app.settings["IslandMaterial"] = json!("Acrylic");
-            app.settings["ClassicCapsuleMaterial"] = json!("Acrylic");
-            app.settings["MiniMaterial"] = json!("Acrylic");
-            app.settings["MiniExpandedMaterial"] = json!("Acrylic");
+            app.settings["IslandMaterial"] = json!("SmokedCrystal");
+            app.settings["ClassicCapsuleMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniExpandedMaterial"] = json!("SmokedCrystal");
             app.layout.card.h = app.card_height();
             app.layout.host.h = app.layout.host.h.max(app.layout.card.h + 72.);
             app.lyric = "为你弹奏萧邦的夜曲".into();
@@ -10499,10 +10508,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.expanded = true;
             app.frame = Frame::expanded();
             app.transition = None;
-            app.settings["IslandMaterial"] = json!("Acrylic");
-            app.settings["ClassicCapsuleMaterial"] = json!("Acrylic");
-            app.settings["MiniMaterial"] = json!("Acrylic");
-            app.settings["MiniExpandedMaterial"] = json!("Acrylic");
+            app.settings["IslandMaterial"] = json!("SmokedCrystal");
+            app.settings["ClassicCapsuleMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniExpandedMaterial"] = json!("SmokedCrystal");
             app.settings["DynamicColorHighContrast"] = json!(false);
             app.snapshot["track"] = json!({"title":"夜曲","artist":"周杰伦","durationSeconds":226.,"sourceApp":"Netease","sourceId":"preview"});
             app.snapshot["isPlaying"] = json!(true);
@@ -10616,9 +10625,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     app.layout.host.h = app.layout.host.h.max(layout::A1_PANEL_HEIGHT + 72.);
                     let mut scene = app.scene();
                     scene.frame = Frame::expanded();
-                    scene.material = renderer::Material::Acrylic;
-                    scene.classic_capsule = renderer::Material::Acrylic;
-                    scene.mini_capsule = renderer::Material::Acrylic;
+                    scene.material = renderer::Material::SmokedCrystal;
+                    scene.classic_capsule = renderer::Material::SmokedCrystal;
+                    scene.mini_capsule = renderer::Material::SmokedCrystal;
                     scene.panel = Some(panel);
                     scene.layout.card.w = layout::A1_PANEL_WIDTH;
                     scene.layout.card.h = layout::A1_PANEL_HEIGHT;
@@ -10639,9 +10648,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
                     let mut compact = app.scene();
                     compact.frame = Frame::hidden(app.options());
-                    compact.material = renderer::Material::Acrylic;
-                    compact.classic_capsule = renderer::Material::Acrylic;
-                    compact.mini_capsule = renderer::Material::Acrylic;
+                    compact.material = renderer::Material::SmokedCrystal;
+                    compact.classic_capsule = renderer::Material::SmokedCrystal;
+                    compact.mini_capsule = renderer::Material::SmokedCrystal;
                     compact.panel = Some(panel);
                     compact.mini = false;
                     compact.layout.set_compact(compact_w, 40.);
@@ -10664,9 +10673,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 app.layout.card.x = (app.layout.host.w - layout::A1_PANEL_WIDTH) / 2.;
                 let mut resident_scene = app.scene();
                 resident_scene.frame = Frame::expanded();
-                resident_scene.material = renderer::Material::Acrylic;
-                resident_scene.classic_capsule = renderer::Material::Acrylic;
-                resident_scene.mini_capsule = renderer::Material::Acrylic;
+                resident_scene.material = renderer::Material::SmokedCrystal;
+                resident_scene.classic_capsule = renderer::Material::SmokedCrystal;
+                resident_scene.mini_capsule = renderer::Material::SmokedCrystal;
                 resident_scene.panel = Some(&resident_panel);
                 resident_scene.layout.card.w = layout::A1_PANEL_WIDTH;
                 resident_scene.layout.card.h = layout::A1_PANEL_HEIGHT;
@@ -10683,9 +10692,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     app.resident.view.page = page;
                     let mut compact = app.scene();
                     compact.frame = Frame::hidden(app.options());
-                    compact.material = renderer::Material::Acrylic;
-                    compact.classic_capsule = renderer::Material::Acrylic;
-                    compact.mini_capsule = renderer::Material::Acrylic;
+                    compact.material = renderer::Material::SmokedCrystal;
+                    compact.classic_capsule = renderer::Material::SmokedCrystal;
+                    compact.mini_capsule = renderer::Material::SmokedCrystal;
                     compact.panel = Some(&resident_panel);
                     compact.mini = false;
                     compact.layout.set_compact(width, 40.);
@@ -10725,9 +10734,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     app.compact_secondary = secondary.into();
                     let mut compact = app.scene();
                     compact.frame = Frame::hidden(app.options());
-                    compact.material = renderer::Material::Acrylic;
-                    compact.classic_capsule = renderer::Material::Acrylic;
-                    compact.mini_capsule = renderer::Material::Acrylic;
+                    compact.material = renderer::Material::SmokedCrystal;
+                    compact.classic_capsule = renderer::Material::SmokedCrystal;
+                    compact.mini_capsule = renderer::Material::SmokedCrystal;
                     compact.panel = None;
                     compact.mini = false;
                     let compact_h = if secondary.is_empty() { 40. } else { 46. };
@@ -10768,10 +10777,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.transition = None;
             app.music_mix = 0.;
             app.settings["Animation"] = json!(true);
-            app.settings["IslandMaterial"] = json!("Acrylic");
-            app.settings["ClassicCapsuleMaterial"] = json!("Acrylic");
-            app.settings["MiniMaterial"] = json!("Acrylic");
-            app.settings["MiniExpandedMaterial"] = json!("Acrylic");
+            app.settings["IslandMaterial"] = json!("SmokedCrystal");
+            app.settings["ClassicCapsuleMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniExpandedMaterial"] = json!("SmokedCrystal");
             app.layout.card.h = app.card_height();
             app.layout.host.h = app.layout.host.h.max(app.layout.card.h + 72.);
             app.snapshot["track"] = json!({
@@ -11351,7 +11360,7 @@ mod interaction_tests {
         a.transition = None;
         a.expanded = true;
         a.selected = "music".into();
-        a.settings["IslandMaterial"] = json!("Acrylic");
+        a.settings["IslandMaterial"] = json!("SmokedCrystal");
         a.settings["MusicExpandedLayout"] = json!("SideBySide");
         a.settings["IslandSizeMode"] = json!("Classic");
         a.music_mix = 0.;
@@ -11369,7 +11378,7 @@ mod interaction_tests {
         a.transition = None;
         a.expanded = true;
         a.selected = "music".into();
-        a.settings["IslandMaterial"] = json!("Acrylic");
+        a.settings["IslandMaterial"] = json!("SmokedCrystal");
         a.settings["MusicExpandedLayout"] = json!("SideBySide");
         a.settings["IslandSizeMode"] = json!("Classic");
         a.music_mix = 0.;
@@ -12026,9 +12035,9 @@ mod v13_tests {
                     for lyric in [false, true] {
                         for cover in [None, Some(palette)] {
                             let mut s = a.scene();
-                            s.material = renderer::Material::Acrylic;
-                            s.classic_capsule = renderer::Material::Acrylic;
-                            s.mini_capsule = renderer::Material::Acrylic;
+                            s.material = renderer::Material::SmokedCrystal;
+                            s.classic_capsule = renderer::Material::SmokedCrystal;
+                            s.mini_capsule = renderer::Material::SmokedCrystal;
                             s.mini = mini;
                             s.cover_background = island;
                             s.expanded_cover_background = card;
@@ -12084,7 +12093,7 @@ mod v13_tests {
         let blue_seed = Renderer::prepare_cover(Some(&make_png([36, 98, 224]))).unwrap().unwrap().seed.unwrap();
         let red_roles = dotisle_domain::dynamic_color::roles(red_seed, true, true, false);
         let blue_roles = dotisle_domain::dynamic_color::roles(blue_seed, true, true, false);
-        for mat in [renderer::Material::LightField, renderer::Material::Acrylic] {
+        for mat in [renderer::Material::LightField, renderer::Material::SmokedCrystal, renderer::Material::AcrylicClassic] {
             let mut s = a.scene();
             s.material = mat;
             let (exp_r, _) = renderer::cover_scenes(&s, Some(crate::cover_color::CoverPalette { background: red_roles.surface_container_high, accent: red_roles.primary }));
@@ -12094,7 +12103,7 @@ mod v13_tests {
             assert!(((exp_r.progress_color >> 16) & 255) > (exp_r.progress_color & 255));
             assert!((exp_b.progress_color & 255) > ((exp_b.progress_color >> 16) & 255));
         }
-        assert_eq!(a.scene().popup_material, renderer::Material::Acrylic);
+        assert_eq!(a.scene().popup_material, renderer::Material::SmokedCrystal);
     }
     #[test]
     fn compact_second_line_requires_a_translation_and_ignores_next_line() {
@@ -12392,14 +12401,14 @@ mod hide_gesture_tests {
     #[test]
     fn hint_theme_carries_the_high_contrast_setting_into_every_popup_host() {
         let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
-        app.settings["PopupMaterial"] = json!("Acrylic");
+        app.settings["PopupMaterial"] = json!("SmokedCrystal");
         app.settings["DynamicColorHighContrast"] = json!(false);
         let normal = app.hint_theme();
-        assert_eq!(normal.material, renderer::Material::Acrylic);
+        assert_eq!(normal.material, renderer::Material::SmokedCrystal);
         assert!(!normal.high_contrast);
         let surface = crate::surface::Surface::expanded(normal.material, normal.cover_background)
             .with_high_contrast(normal.high_contrast);
-        assert!(surface.popup_shell(), "normal Acrylic keeps the A2 shell");
+        assert!(surface.popup_shell(), "normal SmokedCrystal keeps the A2 shell");
 
         app.settings["DynamicColorHighContrast"] = json!(true);
         let accessible = app.hint_theme();
@@ -12749,7 +12758,7 @@ mod mini_behavior_tests {
     #[test]
     fn acrylic_tool_and_resident_cards_use_the_shared_expanded_geometry() {
         let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
-        a.settings["IslandMaterial"] = json!("Acrylic");
+        a.settings["IslandMaterial"] = json!("SmokedCrystal");
         for (selected, kind) in [("timer:test", 1), ("todos", 2), ("update", 3), ("plugin:test", 4), (resident::ID, resident::KIND)] {
             a.selected = selected.into();
             a.panel = Some(activities::Panel { kind, ..Default::default() });
@@ -12759,9 +12768,9 @@ mod mini_behavior_tests {
         a.selected = "todos".into();
         a.panel = Some(activities::Panel { kind: 2, ..Default::default() });
         a.settings["IslandMaterial"] = json!("LightField");
-        assert!(a.a1_panel_shell(), "LightField 与 Acrylic 均统一采用 ColorOS 17 烟熏水晶面板壳体");
+        assert!(a.a1_panel_shell(), "展开卡面板几何与材质选择无关，统一采用 ColorOS 17 卡片壳体");
         assert_eq!(a.card_width(), lyric_core::island_layout::CARD_WIDTH);
-        a.settings["IslandMaterial"] = json!("Acrylic");
+        a.settings["IslandMaterial"] = json!("SmokedCrystal");
         a.settings["DynamicColorHighContrast"] = json!(true);
         assert!(!a.a1_panel_shell());
         a.settings["DynamicColorHighContrast"] = json!(false);

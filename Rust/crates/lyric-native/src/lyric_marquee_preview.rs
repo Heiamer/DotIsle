@@ -34,8 +34,9 @@ pub unsafe fn run(a: &mut App, out: &Path) -> Result<(), Box<dyn std::error::Err
     let short = "晚风轻轻";
 
     for (setting, material, label) in [
-        ("Acrylic", Material::Acrylic, "acrylic"),
-        ("Glass", Material::LightField, "lightfield"),
+        ("SmokedCrystal", Material::SmokedCrystal, "smoked-crystal"),
+        ("LightField", Material::LightField, "lightfield"),
+        ("AcrylicClassic", Material::AcrylicClassic, "acrylic-classic"),
     ] {
         let mut captures = Vec::new();
         let mut cases = Vec::new();
@@ -43,7 +44,7 @@ pub unsafe fn run(a: &mut App, out: &Path) -> Result<(), Box<dyn std::error::Err
         a.settings["ClassicCapsuleMaterial"] = json!(setting);
         a.settings["MiniMaterial"] = json!(setting);
         a.frame = Frame::hidden(a.options());
-        let a1 = material == Material::Acrylic;
+        let a1 = material != Material::LightField;
         let (left, right) = crate::compact::text_insets(a1);
         let size = crate::compact::classic_lyric_size(12.5, a1, false);
         // The 5.5.5 capsule lyric path paints at weight 600 for both materials.
