@@ -1,4 +1,5 @@
 //! Tool panel and a redirectable spring used when selecting island activities.
+use lyric_core::music_layout::Rect;
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Task {
     pub id: String,
@@ -62,6 +63,15 @@ impl Panel {
             _ => "删除卡片",
         }
     }
+}
+/// 展开态纵向堆叠中的一张全宽卡片。`rect` 使用堆叠局部坐标（x=0，y 依次
+/// 累加卡片高度 + 间距），渲染器与命中测试共用这一份几何。
+#[derive(Clone, Debug, Default)]
+pub struct StackCard {
+    pub id: String,
+    /// `None` 表示音乐卡（音乐走 Scene 的播放字段而不是工具 Panel）。
+    pub panel: Option<Panel>,
+    pub rect: Rect,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Spring {
