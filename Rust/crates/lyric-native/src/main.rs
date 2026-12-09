@@ -186,12 +186,6 @@ fn floating_host_y(work_top: i32, work_bottom: i32, top_fraction: f64, host_h: i
     let max = (work_bottom as f64 - host_h as f64).max(min);
     desired.round().clamp(min, max) as i32
 }
-/// 展开态纵向堆叠卡片之间的呼吸间距（DIP）。
-const STACK_GAP: f64 = 10.;
-/// 堆叠排序：计时类 0，音乐 2，其它活动模块 1（稳定排序保留原相对顺序）。
-fn stack_order_key(id: &str) -> u8 {
-    if id.starts_with("timer:") { 0 } else if id == "music" { 2 } else { 1 }
-}
 fn inside_round_rect(r: Rect, radius: f64, x: f64, y: f64) -> bool {
     if ![r.x, r.y, r.w, r.h, radius, x, y]
         .iter()
@@ -285,10 +279,6 @@ struct App {
     drag_scale_y: lyric_core::shared_motion::Spring,
     /// 拖拽弹簧仍在运动时为 true，让主循环保持 60fps 连续动画。
     drag_moving: bool,
-    /// 当前显示器可用工作区高度（DIP），用于把堆叠窗口钳制在屏幕内。
-    work_height: f64,
-    /// 展开态纵向堆叠卡片（局部坐标），由 refresh_components 重建。
-    stack_cards: Vec<activities::StackCard>,
     edge_hover_since: Option<Instant>,
     edge_revealed: bool,
     edge_leave_since: Option<Instant>,
@@ -614,8 +604,6 @@ impl App {
             drag_scale_y: lyric_core::shared_motion::Spring::new(1.),
             liquid_dragging: false,
             drag_moving: false,
-            work_height: 900.,
-            stack_cards: Vec::new(),
             edge_hover_since: None,
             edge_revealed: false,
             edge_leave_since: None,
@@ -871,9 +859,6 @@ impl App {
             } else {
                 self.resident.suspend();
             }
-            if self.expanded {
-                self.refresh_stack();
-            }
             return;
         }
         let leaving_resident = self.selected == resident::ID && !self.expanded;
@@ -911,11 +896,6 @@ impl App {
         if components.is_empty() {
             components.push("music".into());
         }
-        // 堆叠顺序在“展开者排首位”的胶囊排序之前确定：从上到下依次是计时类、
-        // 其它活动模块，音乐固定在最下方（与参考图一致）。
-        if self.expanded {
-            self.refresh_stack_with(&components);
-        }
         // Keep the expanded resident panel selected across snapshot refreshes.
         if self.selected == resident::ID
             && self.expanded
@@ -931,85 +911,14 @@ impl App {
                 components[0].clone()
             };
         }
-        // 展开卡片后，它所属的胶囊排到第一位，避免主胶囊显示成别的模块。
-        if self.expanded {
-            if let Some(index) = components.iter().position(|id| id == &self.selected) {
-                if index > 0 {
-                    let expanded = components.remove(index);
-                    components.insert(0, expanded);
-                }
-            }
-        }
+        // 原版多卡切换依赖稳定的组件顺序：滑动按列表顺序前后轮换，
+        // 选中模块不再被提前到首位，否则同一方向连续滑动会在两张卡之间往返。
         self.components = components;
         self.panel = if self.selected == resident::ID {
             Some(activities::Panel { kind: resident::KIND, ..Default::default() })
         } else {
             self.component_panel(&self.selected)
         };
-    }
-    /// 依据当前活动模块重建纵向堆叠几何（局部坐标，x=0，y 依次累加）。
-    fn refresh_stack(&mut self) {
-        let ids = self.components.clone();
-        self.refresh_stack_with(&ids);
-    }
-    fn refresh_stack_with(&mut self, ids: &[String]) {
-        let w = self.card_width();
-        let mut cards: Vec<activities::StackCard> = Vec::new();
-        for id in ids {
-            let panel = if id == "music" {
-                if !(self.demo || self.snapshot["track"].is_object() || self.selected == id.as_str()) {
-                    continue;
-                }
-                None
-            } else if id == resident::ID {
-                Some(activities::Panel { kind: resident::KIND, ..Default::default() })
-            } else {
-                let Some(panel) = self.component_panel(id) else { continue };
-                // 待办卡只在其清单确实有未完成条目时占位。
-                if id == "todos" && panel.tasks.is_empty() {
-                    continue;
-                }
-                Some(panel)
-            };
-            let h = match &panel {
-                Some(p) if p.kind == 1 && layout::is_compact_timer_card(p) => {
-                    lyric_core::island_layout::CARD_HEIGHT_ACTIVITY
-                }
-                _ => lyric_core::island_layout::CARD_HEIGHT,
-            };
-            cards.push(activities::StackCard { id: id.clone(), panel, rect: Rect::new(0., 0., w, h) });
-        }
-        // 活动模块瞬时清空时至少保留当前选中模块，避免展开态闪成空白。
-        if cards.is_empty() {
-            let id = if self.selected.is_empty() { "music".to_string() } else { self.selected.clone() };
-            let panel = if id == "music" { None } else { self.component_panel(&id) };
-            cards.push(activities::StackCard {
-                id,
-                panel,
-                rect: Rect::new(0., 0., w, lyric_core::island_layout::CARD_HEIGHT),
-            });
-        }
-        // 计时/秒表在上，音乐固定压底，其余模块保持组件原有相对顺序。
-        cards.sort_by_key(|card| stack_order_key(&card.id));
-        let mut y = 0.;
-        for card in &mut cards {
-            card.rect = Rect::new(0., y, w, card.rect.h);
-            y += card.rect.h + STACK_GAP;
-        }
-        let old_height = self.stack_height();
-        self.stack_cards = cards;
-        // 活动模块增减导致堆叠高度变化时，窗口 host 立即重算，避免内容被旧高度裁切。
-        if self.expanded && (self.stack_height() - old_height).abs() > 0.5 {
-            unsafe {
-                let _ = self.position();
-            }
-        }
-    }
-    fn stack_height(&self) -> f64 {
-        self.stack_cards.last().map_or(0., |card| card.rect.y + card.rect.h)
-    }
-    fn stack_active(&self) -> bool {
-        !self.stack_cards.is_empty() && (self.expanded || self.frame.card_reveal > 0.01)
     }
     fn update_resident(&mut self) {
         let expanded = self.expanded || self.frame.card_reveal > 0.01;
@@ -1411,10 +1320,6 @@ impl App {
         }
 
         self.poll();
-        // The hidden-strip gesture morphs straight into a full card; the stack is
-        // not built by retarget(true) on this path, so rebuild it here or the
-        // opened surface would show one card while several modules are active.
-        self.refresh_stack();
         unsafe {
             let _ = self.position();
             let now = self.start.elapsed().as_secs_f64();
@@ -1504,10 +1409,8 @@ impl App {
         // A flick is a decision even when the finger only travelled twenty pixels. Without
         // this a quick throw springs back to where it started, which is the first gesture
         // everyone tries and the one that reads as broken.
-        // 展开卡片已取消左右切换：滑动只回弹，不改变选中模块。
-        let direction = if self.expanded {
-            0
-        } else {
+        // 原版多卡切换：展开卡片恢复左右滑动/轻扫轮换模块，单卡显示 + 横向切换。
+        let direction = {
             let flick = swipe.flick();
             if flick != 0 {
                 flick
@@ -1924,15 +1827,8 @@ impl App {
     /// - 倒计时 / 秒表活动卡：Tier M `92 DIP`
     /// - 音乐、番茄专注、待办清单、常驻、更新、插件、AI 额度：Tier L `168 DIP`
     fn card_height(&self) -> f64 {
-        if self.practice.is_some() { return lyric_core::island_layout::CARD_HEIGHT; }
-        // 展开/收起过渡期间沿用堆叠总高度，避免窗口在动画中途跳回单卡高度。
-        if self.stack_active() {
-            let h = self.stack_height();
-            if h > 0. { return h; }
-        }
-        if self.selected != "music" && self.panel.as_ref().is_some_and(layout::is_compact_timer_card) {
-            return lyric_core::island_layout::CARD_HEIGHT_ACTIVITY;
-        }
+        // 所有展开卡（计时、秒表、音乐、待办、更新、常驻、插件、AI 额度）统一
+        // 使用 Tier L 标准展开卡尺寸 404 × 168，不再区分 92 高的活动卡。
         lyric_core::island_layout::CARD_HEIGHT
     }
     fn music_target(&self) -> f64 {
@@ -1979,24 +1875,6 @@ impl App {
         self.layout = Layout::new(base);
         let card_w = self.card_width();
         self.layout.card.w = card_w;
-        // 工作区放不下时截断堆叠尾部（至少保留一张），保证窗口不会超出屏幕。
-        if self.stack_active() {
-            let max_card_h = (self.work_height
-                - self.layout.card.y
-                - lyric_core::island_layout::DRAG_BOTTOM_MARGIN)
-                .max(lyric_core::island_layout::CARD_HEIGHT_ACTIVITY);
-            if self.stack_height() > max_card_h {
-                let mut keep = 1;
-                for (i, card) in self.stack_cards.iter().enumerate() {
-                    if card.rect.y + card.rect.h <= max_card_h {
-                        keep = i + 1;
-                    } else {
-                        break;
-                    }
-                }
-                self.stack_cards.truncate(keep);
-            }
-        }
         self.layout.card.h = self.card_height();
         // 下方预留 112 DIP 透明画布，容纳原地液体拖拽的拉伸与尾部光雾。
         self.layout.host.h = self.layout.host.h.max(
@@ -2040,11 +1918,10 @@ impl App {
         EndDeferWindowPos(batch)
     }
     unsafe fn position_on(&mut self, monitor: HMONITOR) -> Result<()> {
+        self.rebuild_layout();
         // Headless demo fixtures exercise the same layout/request path without a Win32 host.
         #[cfg(test)]
         if self.demo && self.hwnd == HWND::default() && self.visual_hwnd == HWND::default() {
-            self.work_height = 900.;
-            self.rebuild_layout();
             return Ok(());
         }
         let mut info = MONITORINFO {
@@ -2057,9 +1934,6 @@ impl App {
             .unwrap_or_else(|| GetDpiForWindow(self.hwnd).max(96)) as f64;
         let scale = dpi / 96.;
         let work = info.rcWork;
-        // 堆叠高度按目标显示器工作区收缩后再重建 host/layout。
-        self.work_height = ((work.bottom - work.top) as f64 / scale).max(120.);
-        self.rebuild_layout();
         let taskbar_mode = self.taskbar_mode();
         self.taskbar_light = taskbar::is_system_light_taskbar();
         let (x, y, width, height) = if taskbar_mode {
@@ -2257,13 +2131,6 @@ impl App {
             self.island_morph.cancel();
             self.input_region = None;
             self.diag("morph-cancel-on-collapse");
-        }
-        if expanded {
-            // 展开瞬间把当前活动模块铺成纵向堆叠，并按总高度扩张窗口 host。
-            self.refresh_stack();
-            unsafe {
-                let _ = self.position();
-            }
         }
         let o = self.options();
         if self.flag("Animation", true) {
@@ -3348,31 +3215,6 @@ impl App {
                 12
             };
         }
-        // 展开态纵向堆叠：按 y 找到对应卡片，把局部坐标映射到该卡内复用模块命中。
-        if self.expanded && !self.stack_cards.is_empty() {
-            let (shape, radius) = self.shape();
-            if !inside_round_rect(shape, radius, x, y) {
-                return -1;
-            }
-            if !self.card_actions_ready() {
-                return 0;
-            }
-            let Some((lx, ly)) = self.card_content_point(x, y, shape) else { return 0; };
-            for card in &self.stack_cards {
-                if card.rect.contains(lx, ly) {
-                    return self.hit_stack_card(
-                        &card.id,
-                        card.panel.as_ref(),
-                        card.rect.w,
-                        card.rect.h,
-                        lx - card.rect.x,
-                        ly - card.rect.y,
-                    );
-                }
-            }
-            // 卡片之间的空隙 / 堆叠背景：交给拖拽与空白收起。
-            return 0;
-        }
         if !self.mini()
             && !self.expanded
             && self.separated_satellite()
@@ -3425,17 +3267,6 @@ impl App {
                     if self.selected.starts_with("plugin:") {
                         if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
                         if layout::a1_plugin_refresh(w, self.layout.card.h).contains(x, y) { return 81; }
-                        return 0;
-                    }
-                    if self.panel.as_ref().is_some_and(layout::is_compact_timer_card) {
-                        let (primary_btn, secondary_btn) = layout::a1_compact_timer_circles(w, self.layout.card.h);
-                        if primary_btn.contains(x, y) { return 30; }
-                        if secondary_btn.contains(x, y) {
-                            let stopwatch_running = self.panel.as_ref().is_some_and(|p| {
-                                p.running && p.timer.as_ref().is_some_and(|t| t.indefinite)
-                            });
-                            return if stopwatch_running { 31 } else { layout::ACTIVITY_CLOSE };
-                        }
                         return 0;
                     }
                     if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
@@ -3571,154 +3402,6 @@ impl App {
             }
         }
         0
-    }
-    /// 堆叠中单张卡片的命中：坐标已换算为该卡的局部坐标，按钮 id 只属于这一张卡。
-    fn hit_stack_card(
-        &self,
-        id: &str,
-        panel: Option<&activities::Panel>,
-        w: f64,
-        h: f64,
-        x: f64,
-        y: f64,
-    ) -> i32 {
-        if id == "music" {
-            if self.music_queue.is_some() { return self.music_queue_hit(x, y); }
-            if !self.music_custom.enabled && self.custom_from.is_none()
-                && lyric_core::music_layout::shows_music_console(self.music_mix)
-            {
-                let [console, lyrics] = lyric_core::music_layout::music_console_tabs(w);
-                if console.contains(x, y) { return lyric_core::music_layout::MUSIC_CONSOLE_TAB; }
-                if lyrics.contains(x, y) { return lyric_core::music_layout::MUSIC_LYRICS_TAB; }
-            }
-            let g = self.music_geometry();
-            if self.flag("MusicClickOpenApp", false)
-                && if self.music_custom.enabled {
-                    g.title.contains(x, y) || g.artist.contains(x, y)
-                } else {
-                    g.text_hit.contains(x, y)
-                }
-            {
-                return 13;
-            }
-            if self.music_controls_visible() {
-                if self.a1_music() && g.volume_hit.contains(x, y) {
-                    return volume::RAIL;
-                }
-                if g.progress_hit.w > 0. && self.seek_offer() {
-                    if self.seek_confirm {
-                        let (cancel, confirm) =
-                            lyric_core::music_layout::seek_confirm_pair(g.seek_chip);
-                        if cancel.contains(x, y) { return 14; }
-                        if confirm.contains(x, y) { return 15; }
-                    } else if g.seek_chip.contains(x, y) || g.progress_hit.contains(x, y) {
-                        return 14;
-                    }
-                }
-                if g.progress_hit.contains(x, y) { return 10; }
-                for (button, rect) in g.buttons {
-                    if button == 6 && !self.flag("TranslationButton", true) { continue; }
-                    if self.a1_music() && matches!(button, 2 | 7) { continue; }
-                    if rect.contains(x, y) { return button; }
-                }
-            }
-            if g.cover.contains(x, y) { return 1; }
-            return 0;
-        }
-        if id == agent_island::ID {
-            return agent_island::hit(self.agent_view(), Rect::new(0., 0., w, h), x, y);
-        }
-        let a1 = !self.flag("DynamicColorHighContrast", false)
-            && (id == resident::ID || panel.is_some_and(|p| (1..=4).contains(&p.kind)));
-        if a1 {
-            if id == resident::ID {
-                if layout::a1_close(w).contains(x, y) { return resident::COLLAPSE; }
-                return layout::a1_resident_buttons(w).into_iter()
-                    .find(|(_, rect, _)| rect.contains(x, y))
-                    .map_or(0, |(button, _, _)| button);
-            }
-            if id == "update" {
-                if layout::a1_close(w).contains(x, y) { return 51; }
-                if let Some((button, rect, _)) =
-                    layout::a1_update_secondary(w, h, self.updates.phase())
-                {
-                    if rect.contains(x, y) { return button; }
-                }
-                if panel.is_some_and(|p| !p.tasks.is_empty())
-                    && layout::a1_update_primary(w, h).contains(x, y)
-                {
-                    return 50;
-                }
-                return 0;
-            }
-            if id == "todos" {
-                return self.todo_work_hit_in(w, h, panel, x, y);
-            }
-            if id.starts_with("plugin:") {
-                if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
-                if layout::a1_plugin_refresh(w, h).contains(x, y) { return 81; }
-                return 0;
-            }
-            if panel.is_some_and(layout::is_compact_timer_card) {
-                let (primary, secondary) = layout::a1_compact_timer_circles(w, h);
-                if primary.contains(x, y) { return 30; }
-                if secondary.contains(x, y) {
-                    let stopwatch_running = panel.is_some_and(|p| {
-                        p.running && p.timer.as_ref().is_some_and(|t| t.indefinite)
-                    });
-                    return if stopwatch_running { 31 } else { layout::ACTIVITY_CLOSE };
-                }
-                return 0;
-            }
-            if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
-            for (button, rect) in layout::a1_timer_buttons(w, h) {
-                if rect.contains(x, y) { return button; }
-            }
-            return 0;
-        }
-        if id == resident::ID {
-            if layout::activity_close(w).contains(x, y) { return resident::COLLAPSE; }
-            return resident::buttons(w).into_iter()
-                .find(|(_, rect, _)| rect.contains(x, y))
-                .map_or(0, |(button, _, _)| button);
-        }
-        if id != "update" && layout::activity_close(w).contains(x, y) {
-            return layout::ACTIVITY_CLOSE;
-        }
-        if id == "update" {
-            if self.updates.phase() == "available" && layout::update_skip(w).contains(x, y) {
-                return 52;
-            }
-            if panel.is_some_and(|p| !p.tasks.is_empty())
-                && layout::update_primary(w, h).contains(x, y)
-            {
-                return 50;
-            }
-            if layout::update_close(w).contains(x, y) { return 51; }
-        } else if id == "todos" {
-            let count = panel.map(|p| p.tasks.len()).unwrap_or(0);
-            if let Some(i) = layout::todo_hit(w, h, count, self.todo_scroll, x, y) {
-                return 1000 + i as i32;
-            }
-            if layout::todo_footer(w, h).contains(x, y) { return 7; }
-        } else if !id.starts_with("plugin:") {
-            for (button, rect) in layout::timer_buttons(w, h) {
-                if rect.contains(x, y) { return button; }
-            }
-        }
-        0
-    }
-    /// 鼠标位置对应的堆叠卡片 id；空隙/背景返回当前选中模块。
-    fn stack_card_under(&self, x: f64, y: f64) -> Option<String> {
-        if !self.expanded || self.stack_cards.is_empty() { return None; }
-        let (shape, _) = self.shape();
-        let (lx, ly) = self.card_content_point(x, y, shape)?;
-        for card in &self.stack_cards {
-            if card.rect.contains(lx, ly) {
-                return Some(card.id.clone());
-            }
-        }
-        Some(self.selected.clone())
     }
     unsafe fn sync_input_region(&mut self) -> Result<()> {
         self.sync_input_region_at(self.start.elapsed().as_secs_f64())
@@ -4560,8 +4243,6 @@ impl App {
             },
             panel: self.panel.as_ref(),
             previous_panel: self.previous_panel.as_ref(),
-            stack: if self.stack_active() { &self.stack_cards } else { &[] },
-            stack_active: self.stack_active(),
             resident: &self.resident.view,
             component_count: if self.separated_satellite() { self.components.len() } else { 1 },
             switching: self.switching,
@@ -5384,9 +5065,6 @@ impl App {
             "card": {"x": self.layout.card.x, "y": self.layout.card.y, "w": self.layout.card.w, "h": self.layout.card.h},
             "host": {"w": self.layout.host.w, "h": self.layout.host.h},
             "shape": {"x": shape.x, "y": shape.y, "w": shape.w, "h": shape.h, "radius": shape_radius},
-            "stack_active": self.stack_active(),
-            "stack_height": self.stack_height(),
-            "stack_count": self.stack_cards.len(),
             "input": self.input_region,
             "dirty": self.dirty,
             "frames": self.render_frames,
@@ -8140,17 +7818,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     a.pressed = a.hit(x, y);
                     a.diag(&format!("lbutton-down-{x:.1}-{y:.1}-{}", a.pressed));
                     a.press_origin = (a.pressed >= 0).then_some((x, y));
-                    // 堆叠里按下哪张卡，就记哪张卡的模块，抬起时用它路由按钮。
-                    a.press_module = a
-                        .stack_card_under(x, y)
-                        .unwrap_or_else(|| a.selected.clone());
+                    a.press_module = a.selected.clone();
                     a.press_binding = Default::default();
-                    if a.press_module == "todos" && a.pressed >= 0 {
+                    if a.selected == "todos" && a.pressed >= 0 {
                         let surface = if a.a1_panel_shell() { a.todo_work.surface.clone() } else { island_work::TodoSurface::List };
-                        let panel = a.stack_cards.iter().find(|c| c.id == a.press_module).and_then(|c| c.panel.as_ref());
                         let task_id = if (1000..1200).contains(&a.pressed) {
                             let index = (a.pressed % 100) as usize;
-                            panel.and_then(|p| p.tasks.get(index)).map(|task| task.id.clone())
+                            a.panel.as_ref().and_then(|p| p.tasks.get(index)).map(|task| task.id.clone())
                         } else { None };
                         a.press_binding.todo(surface, a.pressed, task_id, 0.);
                     }
@@ -8213,12 +7887,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         if !a.liquid_dragging {
                             let cx = (lparam.0 as u16 as i16) as i32;
                             let cy = ((lparam.0 >> 16) as u16 as i16) as i32;
-                            let dist_sq = (cx - down_pt.x).pow(2) + (cy - down_pt.y).pow(2);
+                            let dx = cx - down_pt.x;
+                            let dy = cy - down_pt.y;
+                            let dist_sq = dx * dx + dy * dy;
                             if dist_sq >= (6. * scale).round().powi(2) as i32 {
-                                a.liquid_dragging = true;
-                                a.swipe = None;
-                                a.pressed = -1;
-                                SetCapture(hwnd);
+                                // 原版多卡切换：横向滑动优先于原地液体拖拽。滑动一旦
+                                // 成立就放弃按压形变，把这次手势交回 Swipe/cycle 路径；
+                                // 纵向或斜向拖拽仍走液体形变。
+                                if a.swipe.is_some() && dx.abs() > dy.abs() {
+                                    a.float_drag_arm = None;
+                                    a.finish_float_drag();
+                                } else {
+                                    a.liquid_dragging = true;
+                                    a.swipe = None;
+                                    a.pressed = -1;
+                                    SetCapture(hwnd);
+                                }
                             }
                         }
                         if a.liquid_dragging {
@@ -8243,24 +7927,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             a.dirty = true;
                         }
                     }
-                    // 展开卡片不再参与左右切换；收起胶囊仍可左右切换模块。
-                    if !a.expanded {
-                        if let Some(swipe) = a.swipe.filter(|s| s.active) {
-                            let direction = if swipe.dx < 0. { 1 } else { -1 };
-                            let n = a.components.len();
-                            if n > 1 {
-                                let i = a
-                                    .components
-                                    .iter()
-                                    .position(|c| c == &a.selected)
-                                    .unwrap_or(0);
-                                let target = a.components
-                                    [(i as i32 + direction).rem_euclid(n as i32) as usize]
-                                    .clone();
-                                if target != a.drag_target {
-                                    a.drag_panel = a.component_panel(&target);
-                                    a.drag_target = target;
-                                }
+                    // 原版多卡切换：展开与收起态都可用横向滑动预览/切换到相邻模块。
+                    if let Some(swipe) = a.swipe.filter(|s| s.active) {
+                        let direction = if swipe.dx < 0. { 1 } else { -1 };
+                        let n = a.components.len();
+                        if n > 1 {
+                            let i = a
+                                .components
+                                .iter()
+                                .position(|c| c == &a.selected)
+                                .unwrap_or(0);
+                            let target = a.components
+                                [(i as i32 + direction).rem_euclid(n as i32) as usize]
+                                .clone();
+                            if target != a.drag_target {
+                                a.drag_panel = a.component_panel(&target);
+                                a.drag_target = target;
                             }
                         }
                     }
@@ -8302,7 +7984,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let x = (lparam.0 as u16 as i16) as f64 / s;
                     let y = ((lparam.0 >> 16) as u16 as i16) as f64 / s;
                     let hit = a.hit(x, y);
-                    let module = a.stack_card_under(x, y).unwrap_or_else(|| a.selected.clone());
                     if let Some(swipe) = swipe {
                         if a.finish_swipe(swipe) {
                             return LRESULT(0);
@@ -8323,16 +8004,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     } else if !volume_dragging
                         && hit == pressed
                         && hit >= 0
-                        && module == press_module
+                        && press_module == a.selected
                         && within_click_slop(press_origin, x, y)
                         && (hit < agent_island::COLLAPSE || same_agent_prompt)
                     {
-                        // 按钮属于哪张卡，就把 selected/panel 切到那张卡再执行动作，
-                        // 避免音乐卡上的按钮被当成计时器按钮。
-                        if module != a.selected && a.expanded {
-                            a.selected = module;
-                            a.refresh_components();
-                        }
                         a.activate(hit)
                     }
                     a.pressed = 0;
@@ -9561,7 +9236,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--island-materials-preview"
                 || s == "--expanded-material-preview"
                 || s == "--drag-preview"
-                || s == "--stack-preview"
+                || s == "--expanded-cards-preview"
                 || s == "--lightfield-preview"
                 || s == "--acrylic-cover-preview"
                 || s == "--upgrade-preview"
@@ -9826,10 +9501,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
-        if args.get(1).is_some_and(|s| s == "--stack-preview") {
-            // 离线证据：计时 14:57 / 秒表 00:05 / 音乐三张全宽卡片纵向堆叠，
-            // 输出 PNG 与几何 JSON，便于和 reference-stack.jpg 同尺寸对比。
-            let dir = Path::new(args.get(2).ok_or("missing stack preview directory")?);
+        if args.get(1).is_some_and(|s| s == "--expanded-cards-preview") {
+            // 离线证据：所有灵动岛展开卡类型统一为 404 × 168 外壳，逐类输出 PNG。
+            let dir = Path::new(args.get(2).ok_or("missing expanded cards preview directory")?);
             std::fs::create_dir_all(dir)?;
             app.opacity = 1.;
             app.expanded = true;
@@ -9839,82 +9513,114 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.settings["IslandSizeMode"] = json!("Classic");
             app.settings["IslandMaterial"] = json!("LightField");
             app.settings["MusicExpandedLayout"] = json!("SideBySide");
+            app.settings["DynamicColorHighContrast"] = json!(false);
             app.lyric = "晚风轻轻，音乐刚好".into();
             app.demo = true;
             app.snapshot["track"] = json!({
                 "title": "光屿漫步", "artist": "DotIsle · 晚风电台",
                 "durationSeconds": 236., "sourceApp": "cloudmusic.exe",
-                "sourceId": "cloudmusic.exe",
-                "id": "stack-preview"
+                "sourceId": "cloudmusic.exe", "id": "expanded-cards-preview"
             });
             app.snapshot["isPlaying"] = json!(true);
+            app.snapshot["canSeek"] = json!(true);
             app.snapshot["sourceId"] = json!("cloudmusic.exe");
-            // 角标图标走生产路径的异步缓存；离线渲染前先等到 Ready/Missing。
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while Instant::now() < deadline {
-                match app.notification_icons.get("cloudmusic.exe", 64) {
-                    crate::app_icon::Lookup::Ready(icon) => {
-                        app.music_source_icon = Some(icon.image);
-                        break;
-                    }
-                    crate::app_icon::Lookup::Missing(_) => break,
-                    crate::app_icon::Lookup::Pending => {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                }
-            }
-            let timer = activities::Panel {
-                kind: 1,
-                title: "计时".into(),
-                value: "14:57".into(),
-                subtitle: "倒计时".into(),
-                progress: 0.62,
-                running: true,
-                accent: 0xff6fa8dc,
-                timer: Some(activities::TimerPresentation {
-                    label: "计时".into(),
-                    elapsed: "09:03".into(),
-                    footnote: "剩余".into(),
-                    primary: "暂停".into(),
-                    expanded_value: "14:57".into(),
-                    indefinite: false,
-                    elapsed_ms: 543_000,
-                }),
-                ..Default::default()
-            };
-            let stopwatch = activities::Panel {
-                kind: 1,
-                title: "秒表".into(),
-                value: "00:05".into(),
-                subtitle: "秒表".into(),
-                running: true,
-                accent: 0xffe7a185,
-                timer: Some(activities::TimerPresentation {
-                    label: "秒表".into(),
-                    elapsed: "00:05".into(),
-                    footnote: "计时".into(),
-                    primary: "停止".into(),
-                    expanded_value: "00:05".into(),
-                    indefinite: true,
-                    elapsed_ms: 5_000,
-                }),
-                ..Default::default()
-            };
             let w = app.card_width();
-            let gap = STACK_GAP;
-            let h = lyric_core::island_layout::CARD_HEIGHT_ACTIVITY;
-            let tall = lyric_core::island_layout::CARD_HEIGHT;
-            app.stack_cards = vec![
-                activities::StackCard { id: "timer:preview-count".into(), panel: Some(timer), rect: Rect::new(0., 0., w, h) },
-                activities::StackCard { id: "timer:preview-watch".into(), panel: Some(stopwatch), rect: Rect::new(0., h + gap, w, h) },
-                activities::StackCard { id: "music".into(), panel: None, rect: Rect::new(0., (h + gap) * 2., w, tall) },
-            ];
+            let h = lyric_core::island_layout::CARD_HEIGHT;
             app.layout.card.w = w;
-            app.layout.card.h = app.stack_height();
+            app.layout.card.h = h;
             app.layout.card.x = (app.layout.host.w - w) / 2.;
             app.layout.host.h = app.layout.host.h.max(
                 app.layout.card.y + app.layout.card.h + lyric_core::island_layout::DRAG_BOTTOM_MARGIN,
             );
+            let timer_panel = |title: &str, value: &str, subtitle: &str, progress: f64,
+                               running: bool, indefinite: bool, primary: &str| {
+                activities::Panel {
+                    kind: 1,
+                    title: title.into(),
+                    value: value.into(),
+                    subtitle: subtitle.into(),
+                    progress,
+                    running,
+                    accent: 0xff6fa8dc,
+                    timer: Some(activities::TimerPresentation {
+                        label: title.into(),
+                        elapsed: value.into(),
+                        footnote: subtitle.into(),
+                        primary: primary.into(),
+                        expanded_value: value.into(),
+                        indefinite,
+                        elapsed_ms: 543_000,
+                    }),
+                    ..Default::default()
+                }
+            };
+            let cases: Vec<(&str, &str, Option<activities::Panel>)> = vec![
+                ("timer-countdown", "timer:preview-count",
+                    Some(timer_panel("计时", "14:57", "倒计时", 0.62, true, false, "暂停"))),
+                ("timer-stopwatch", "timer:preview-watch",
+                    Some(timer_panel("秒表", "00:05", "秒表", 0., true, true, "停止"))),
+                ("timer-focus", "timer:preview-focus",
+                    Some(timer_panel("专注", "25:00", "阅读", 0.4, true, false, "暂停"))),
+                ("music", "music", None),
+                ("todos", "todos", Some(activities::Panel {
+                    kind: 2,
+                    title: "待办提醒".into(),
+                    value: "2 项".into(),
+                    subtitle: "今天".into(),
+                    completed: 0,
+                    total_items: 2,
+                    tasks: vec![
+                        activities::Task {
+                            id: "t1".into(),
+                            title: "整理今天的会议记录".into(),
+                            detail: "18:00 前".into(),
+                            color: 0xF3D79B,
+                            snooze: false,
+                        },
+                        activities::Task {
+                            id: "t2".into(),
+                            title: "给植物浇水".into(),
+                            detail: "".into(),
+                            color: 0xB1E8D1,
+                            snooze: false,
+                        },
+                    ],
+                    ..Default::default()
+                })),
+                ("update", "update", Some(activities::Panel {
+                    kind: 3,
+                    title: "正在更新 点屿 5.5.5".into(),
+                    value: "42%".into(),
+                    subtitle: "正在下载".into(),
+                    progress: 0.42,
+                    running: true,
+                    tasks: vec![activities::Task {
+                        title: "取消下载".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })),
+                ("plugin", "plugin:preview", Some(activities::Panel {
+                    kind: 4,
+                    title: "天气".into(),
+                    value: "24°".into(),
+                    subtitle: "多云".into(),
+                    blocks: vec![dotisle_domain::plugins::ResolvedBlock {
+                        kind: "metric".into(),
+                        text: "24°".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })),
+                ("resident", resident::ID, Some(activities::Panel {
+                    kind: resident::KIND,
+                    ..Default::default()
+                })),
+                ("agent", agent_island::ID, Some(activities::Panel {
+                    kind: agent_island::KIND,
+                    ..Default::default()
+                })),
+            ];
             let scale = 1.5_f64;
             let mut r = app.renderer.take().ok_or("renderer unavailable")?;
             r.resize(
@@ -9923,20 +9629,38 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 (96. * scale) as f32,
             );
             r.set_cover(Some(&std::fs::read(app.base.join("Assets/DemoCover.png"))?))?;
+            for (name, selected, panel) in cases {
+                app.selected = selected.into();
+                app.panel = panel;
+                let mut scene = app.scene();
+                scene.layout_scale = scale;
+                scene.opacity = 1.;
+                scene.animate = false;
+                scene.time_ms = 900.;
+                r.render(&scene, false)?;
+                r.snapshot(&dir.join(format!("{name}.png")))?;
+            }
+            // 多卡切换中帧：音乐卡向左滑出，计时卡从右侧进入（原版单卡横向切换）。
+            app.selected = "music".into();
+            app.panel = None;
+            let switch_timer =
+                timer_panel("计时", "14:57", "倒计时", 0.62, true, false, "暂停");
             let mut scene = app.scene();
             scene.layout_scale = scale;
             scene.opacity = 1.;
             scene.animate = false;
             scene.time_ms = 900.;
+            scene.drag_active = true;
+            scene.drag_panel = Some(&switch_timer);
+            scene.swipe_offset = -140.;
             r.render(&scene, false)?;
-            r.snapshot(&dir.join("stack-preview.png"))?;
+            r.snapshot(&dir.join("switch-1-mid.png"))?;
             std::fs::write(
-                dir.join("stack-preview.json"),
+                dir.join("expanded-cards.json"),
                 serde_json::to_vec_pretty(&json!({
                     "card": app.layout.card,
                     "host": app.layout.host,
-                    "gap": gap,
-                    "cards": app.stack_cards.iter().map(|card| json!({"id": card.id, "rect": card.rect})).collect::<Vec<_>>(),
+                    "height": h,
                 }))?,
             )?;
             let _ = DestroyWindow(app.hwnd);
@@ -11675,16 +11399,28 @@ mod interaction_tests {
             swipe.update(30., 80.);
             let offset = swipe.dx;
             assert!(a.finish_swipe(swipe));
-            if expanded {
-                // 展开卡片已取消左右切换：滑动只回弹，不轮换模块。
-                assert_eq!(a.selected, "music");
-                assert!((a.slide.value - offset).abs() < 0.001);
-                assert!(!a.slide_outgoing);
-            } else {
-                assert_eq!(a.selected, format!("timer:{id}"));
-                assert!((a.slide.value - width - offset).abs() < 0.001);
-                assert!(a.slide_outgoing);
-            }
+            // 原版多卡切换：展开与收起态都轮换到相邻模块，并保持滑动位移连续。
+            assert_eq!(a.selected, format!("timer:{id}"));
+            assert!((a.slide.value - width - offset).abs() < 0.001);
+            assert!(a.slide_outgoing);
+        }
+    }
+    #[test]
+    fn repeated_swipes_advance_through_every_expanded_component_in_stable_order() {
+        let mut a = app();
+        a.timers.create(&json!({"mode":"stopwatch"})).unwrap();
+        a.refresh_components();
+        a.expanded = true;
+        let order = a.components.clone();
+        assert!(order.len() >= 2);
+        let start = order.iter().position(|c| c == &a.selected).unwrap();
+        // 同一方向连续滑动必须按稳定顺序逐张前进，而不是在两张卡之间往返。
+        for step in 1..=order.len() {
+            let mut swipe = activities::Swipe::new(100., 80.);
+            swipe.update(30., 80.);
+            assert!(a.finish_swipe(swipe));
+            assert_eq!(a.selected, order[(start + step) % order.len()]);
+            assert_eq!(a.components, order);
         }
     }
     #[test]
