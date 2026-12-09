@@ -6541,7 +6541,7 @@ impl App {
                     "stand" => Alert::wellness(reminder_plugins::Kind::Stand),
                     "weather" => {
                         let mut a = Alert::new("weather:preview".into(), "Rain", "上海 · 即将降雨".into(),
-                            "预计 15:40 开始 · 预计 16:20 结束 · 小时预报".into());
+                            "15:40–16:20 · 小时预报".into());
                         a.trailing = "16°C".into(); a.width = 440.; a.height = 104.; a
                     }
                     "device" => Alert::device("preview-buds", "Headphones", "AirPods Pro", true, Some(92), false),
@@ -8458,7 +8458,7 @@ unsafe fn wellness_preview(a: &mut App, directory: &Path) -> std::result::Result
         "weather:preview:rain".into(),
         "Rain",
         "上海 · 即将降雨".into(),
-        "预计 15:40 开始 · 预计 16:20 结束 · 小时预报".into(),
+        "15:40–16:20 · 小时预报".into(),
     );
     weather.trailing = "16°C".into();
     weather.width = 440.;
@@ -8660,7 +8660,7 @@ unsafe fn popup_center_preview(a: &mut App, directory: &Path) -> std::result::Re
         "weather:preview:rain".into(),
         "Rain",
         "上海 · 即将降雨".into(),
-        "预计 15:40 开始 · 预计 16:20 结束 · 小时预报".into(),
+        "15:40–16:20 · 小时预报".into(),
     );
     weather_rain.trailing = "16°C".into();
     weather_rain.width = 404.;
@@ -8669,7 +8669,7 @@ unsafe fn popup_center_preview(a: &mut App, directory: &Path) -> std::result::Re
         "weather:preview:snow".into(),
         "Snow",
         "上海 · 即将降雪".into(),
-        "预计 09:00 开始 · 预计 10:00 结束 · 小时预报".into(),
+        "09:00–10:00 · 小时预报".into(),
     );
     weather_snow.trailing = "-3°C".into();
     weather_snow.width = 404.;
@@ -8961,6 +8961,108 @@ unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<()
         renderer.render(&scene,false)?;
         renderer.snapshot(&directory.join(format!("{name}.png")))?;
     }
+    Ok(())
+}}
+/// 虚构 demo 额度瓦片：Command Code / Claude / Gemini 三组按任务给定，其余只用于凑出多页。
+/// 预览专用，绝不读取主人真实账号或密钥。
+fn demo_quota_tiles() -> Vec<agent_island::Tile> {
+    use agent_island::{Agent, Tile, TileKind};
+    let quota = |agent: Agent, hour: f64, week: f64| Tile {
+        kind: TileKind::Agent(agent),
+        hour: Some(hour),
+        week: Some(week),
+        wallet: Vec::new(),
+        token_quota: None,
+        antigravity: None,
+    };
+    vec![
+        quota(Agent::CommandCode, 12., 40.),
+        quota(Agent::Claude, 62., 80.),
+        quota(Agent::Cursor, 45., 25.),
+        quota(Agent::Kimi, 78., 52.),
+        Tile {
+            kind: TileKind::Agent(Agent::Antigravity),
+            hour: Some(88.),
+            week: Some(30.),
+            wallet: Vec::new(),
+            token_quota: None,
+            antigravity: Some(ai_quota::antigravity::Windows {
+                gemini: [Some(88.), Some(30.)],
+                shared: [Some(17.), Some(0.)],
+            }),
+        },
+    ]
+}
+/// 离线证据：AI 额度展开卡（Tier L 404 × 168）注入虚构 demo 额度数据，逐状态渲染
+/// 单瓦片、多瓦片同页与多页 ‹ › 翻页。只改预览数据，不触碰真实额度采集/查询逻辑。
+unsafe fn agent_card_preview(a: &mut App, directory: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
+    use agent_island::Tile;
+    std::fs::create_dir_all(directory)?;
+    a.opacity = 1.;
+    a.expanded = true;
+    a.held = true;
+    a.frame = Frame::expanded();
+    a.transition = None;
+    a.settings["IslandSizeMode"] = json!("Classic");
+    a.settings["IslandMaterial"] = json!("LightField");
+    a.settings["DynamicColorHighContrast"] = json!(false);
+    a.agent = Some(Box::default());
+    a.selected = agent_island::ID.into();
+    a.panel = Some(activities::Panel { kind: agent_island::KIND, ..Default::default() });
+    let w = a.card_width();
+    let h = a.card_height();
+    a.layout.card.w = w;
+    a.layout.card.h = h;
+    a.layout.card.x = (a.layout.host.w - w) / 2.;
+    a.layout.host.h = a.layout.host.h.max(
+        a.layout.card.y + h + lyric_core::island_layout::DRAG_BOTTOM_MARGIN,
+    );
+    let many = demo_quota_tiles();
+    let cases: [(&str, &[Tile], usize); 5] = [
+        ("agent-card-single", &many[..1], 0),
+        ("agent-card-multi-page1of1", &many[..2], 0),
+        ("agent-card-multi-page1of3", &many[..], 0),
+        ("agent-card-multi-page2of3", &many[..], 1),
+        ("agent-card-multi-page3of3", &many[..], 2),
+    ];
+    let dpi = 192.;
+    let scale = dpi / 96.;
+    let mut renderer = a.renderer.take().ok_or("renderer unavailable")?;
+    renderer.resize(
+        (a.layout.host.w * scale).ceil() as u32,
+        (a.layout.host.h * scale).ceil() as u32,
+        dpi as f32,
+    );
+    for (name, tiles, page) in cases {
+        a.agent_view_mut().tiles = tiles.to_vec();
+        let current = a.agent_view().quota_page();
+        a.agent_view_mut().move_quota_page(-(current as isize));
+        a.agent_view_mut().move_quota_page(page as isize);
+        let mut scene = a.scene();
+        scene.layout_scale = scale;
+        scene.opacity = 1.;
+        scene.animate = false;
+        scene.time_ms = 900.;
+        renderer.render(&scene, false)?;
+        renderer.snapshot(&directory.join(format!("{name}@192.png")))?;
+    }
+    std::fs::write(
+        directory.join("agent-card.json"),
+        serde_json::to_vec_pretty(&json!({
+            "tier": "L",
+            "card": { "w": w, "h": h },
+            "dpi": dpi,
+            "scale": scale,
+            "demo_quota": true,
+            "states": cases.iter().map(|(name, tiles, page)| json!({
+                "name": name,
+                "tiles": tiles.len(),
+                "page": page + 1,
+                "pages": tiles.len().div_ceil(2).max(1),
+            })).collect::<Vec<_>>(),
+        }))?,
+    )?;
+    a.renderer = Some(renderer);
     Ok(())
 }}
 unsafe fn tools_preview(
@@ -9535,6 +9637,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--a1-transition-preview"
                 || s == "--integration-preview"
                 || s == "--agent-preview"
+                || s == "--agent-card-preview"
                 || s == "--wellness-preview"
                 || s == "--top-popup-preview"
                 || s == "--popup-center-preview"
@@ -9654,6 +9757,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if args.get(1).is_some_and(|s| s == "--agent-preview") {
             agent_preview(&mut app,Path::new(args.get(2).ok_or("missing agent capture directory")?))?;
             let _=DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--agent-card-preview") {
+            agent_card_preview(&mut app, Path::new(args.get(2).ok_or("missing agent card capture directory")?))?;
+            let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
         if args.get(1).is_some_and(|s| s == "--startup-ui-preview") {
@@ -9926,6 +10034,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             for (name, selected, panel) in cases {
                 app.selected = selected.into();
                 app.panel = panel;
+                if name == "agent" {
+                    // 展开卡预览注入虚构额度瓦片：没有注入时 AI 额度卡只剩标题与关闭键。
+                    app.agent = Some(Box::default());
+                    app.agent_view_mut().tiles = demo_quota_tiles().into_iter().take(3).collect();
+                }
                 let mut scene = app.scene();
                 scene.layout_scale = scale;
                 scene.opacity = 1.;
