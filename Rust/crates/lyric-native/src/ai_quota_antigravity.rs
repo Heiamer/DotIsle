@@ -199,6 +199,11 @@ impl Drop for OwnedProcess {
     }
 }
 
+fn daemon_binary(file: &str) -> bool {
+    file == "agy.exe"
+        || file == "language_server.exe"
+        || (file.starts_with("language_server_") && file.ends_with(".exe"))
+}
 fn owned_daemon(pid: u32) -> Option<OwnedProcess> {
     unsafe {
         let (mut current, mut target) = (0, 0);
@@ -233,10 +238,7 @@ fn owned_daemon(pid: u32) -> Option<OwnedProcess> {
                     | "antigravity-cli"
             )
         });
-        (in_antigravity
-            && (file == "agy.exe"
-                || file.starts_with("language_server_") && file.ends_with(".exe")))
-        .then_some(process)
+        (in_antigravity && daemon_binary(file)).then_some(process)
     }
 }
 
@@ -470,6 +472,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn accepts_current_and_versioned_language_server_binaries() {
+        for name in ["agy.exe", "language_server.exe", "language_server_windows_x64.exe"] {
+            assert!(daemon_binary(name), "{name}");
+        }
+        for name in ["language_server.dll", "language_server", "not_language_server.exe"] {
+            assert!(!daemon_binary(name), "{name}");
+        }
+    }
     #[test]
     fn reads_cli_usage_and_keeps_full_windows_with_an_epoch_reset() {
         let mut reading = Reading::blank("local", ID, "Antigravity", 100);

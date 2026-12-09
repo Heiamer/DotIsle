@@ -191,6 +191,13 @@ fn decrypt_field(value: &str, path: &Path, legacy: &[u8; 32]) -> Option<String> 
     key.fill(0);
     String::from_utf8(plain?).ok()
 }
+fn linked_access(record: &str) -> Option<String> {
+    let doc: Value = serde_json::from_str(record).ok()?;
+    doc["accessToken"]
+        .as_str()
+        .map(str::to_owned)
+        .filter(|s| valid_token(s))
+}
 fn token_count(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok()).or_else(|| {
         // Preserve integers exactly; only accept a floating representation within the safe integer range.
@@ -336,21 +343,34 @@ pub fn read(
             })
         };
         let family = field("oauth:active_provider")?;
+        // ZCode 4.x reports the mainland sign-in as "zai_cn". It still talks to
+        // BigModel, so only an explicit "zai" session is the global endpoint.
+        let known = matches!(family.as_str(), "zai" | "bigmodel" | "zai_cn");
         let global = family == "zai"
-            || (family != "bigmodel"
+            || (!known
                 && key_name("bigmodel").is_none()
                 && key_name("zai").is_some());
-        let family = if global { "zai" } else { "bigmodel" };
-        let api = key_name(family)
+        let region = if global { "zai" } else { "bigmodel" };
+        let api = key_name(region)
             .map(|name| field(name))
             .transpose()?
             .unwrap_or_default();
-        Ok::<_, String>((
-            global,
-            api,
-            field("zcodejwttoken")?,
-            field(&format!("oauth:{family}:access_token"))?,
-        ))
+        // Newer ZCode builds keep the BigModel sign-in as a JSON record and its
+        // token under oauth:zai_cn:access_token; the Coding Plan quota endpoint
+        // accepts the linked BigModel token. Prefer it for a zai_cn session.
+        let linked = field("oauth:linked_bigmodel")
+            .ok()
+            .and_then(|record| linked_access(&record));
+        let access = if family == "zai_cn" {
+            linked.clone()
+        } else {
+            None
+        }
+        .or_else(|| field(&format!("oauth:{family}:access_token")).ok().filter(|s| valid_token(s)))
+        .or_else(|| field(&format!("oauth:{region}:access_token")).ok().filter(|s| valid_token(s)))
+        .or(linked)
+        .unwrap_or_default();
+        Ok::<_, String>((global, api, field("zcodejwttoken")?, access))
     })();
     legacy.fill(0);
     let (global, api, jwt, access) = keys?;
@@ -466,6 +486,13 @@ fn order_metrics(rows: &mut [Metric], now: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn linked_bigmodel_record_supplies_the_sign_in_token() {
+        let record = "{\"userId\":\"1\",\"customerId\":\"1\",\"accessToken\":\"eyJhbGciOiJIUzUxMiJ9.payload.sig\"}";
+        assert_eq!(linked_access(record).as_deref(), Some("eyJhbGciOiJIUzUxMiJ9.payload.sig"));
+        assert!(linked_access("{}").is_none());
+        assert!(linked_access("not json").is_none());
+    }
     #[test]
     fn start_plan_displays_remaining_token_not_used_or_credential() {
         use serde_json::json;
