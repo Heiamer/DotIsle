@@ -33,7 +33,10 @@ func (a *App) islandSetting(key string, def any) any {
 		}
 		return def
 	}
-	if v, ok := s[key]; ok {
+	// A JSON null means "automatic". Returning it would make islandFloat
+	// report 0 for CapsuleCornerRadius and the legacy slider would paint the
+	// island square; fall back to def exactly like Motion/Spring above.
+	if v, ok := s[key]; ok && v != nil {
 		return v
 	}
 	return def
@@ -378,14 +381,16 @@ func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float3
 	// def/min/max mirror island_settings.rs motion rows; the ranges must stay
 	// inside config.rs validate_setting or the island silently rejects the commit
 	// and the knob snaps back (MotionDuration 250–1200, Collapse 150–700, Gap 0–24,
-	// Spring* 100–1000/10–80/0.3–2, CapsuleCornerRadius 0–48).
+	// Spring* 100–1000/10–80/0.3–2, CapsuleCornerRadius 8–48; 0 used to square
+	// the collapsed capsule and is now rejected natively, so the knob must not
+	// offer it).
 	y = a.islandRange(c, p, x, y, w, "动效时长", "MotionDuration", 480, 250, 1200, "ms")
 	y = a.islandRange(c, p, x, y, w, "收起时长", "MotionCollapseDuration", 440, 150, 700, "ms")
 	y = a.islandRange(c, p, x, y, w, "卡片间距", "MotionGap", 8, 0, 24, "px")
 	y = a.islandRange(c, p, x, y, w, "弹簧质量", "SpringMass", 0.8, 0.3, 2, "")
 	y = a.islandRange(c, p, x, y, w, "弹簧刚度", "SpringStiffness", 420, 100, 1000, "")
 	y = a.islandRange(c, p, x, y, w, "弹簧阻尼", "SpringDamping", 30, 10, 80, "")
-	y = a.islandRange(c, p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 20, 0, 48, "px")
+	y = a.islandRange(c, p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 20, 8, 48, "px")
 	return y
 }
 

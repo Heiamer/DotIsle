@@ -93,6 +93,19 @@ fn surface_uses_smoked_crystal(s: &crate::surface::Surface) -> bool {
     smoked > 0.5
 }
 
+/// Defense in depth for every radius that still reaches the GPU. If a caller
+/// hands the painter a zero/NaN radius (legacy stored value, a hand-built
+/// Scene, an interrupted morph origin), fall back to the shell's own half
+/// height instead of painting a square. A degenerate zero-size shape has no
+/// arc to paint and stays at 0.
+fn paint_safe_radius(radius: f64, shape: Rect) -> f64 {
+    if radius.is_finite() && radius >= 0.5 {
+        radius
+    } else {
+        shape.w.min(shape.h).max(0.) / 2.
+    }
+}
+
 pub struct PreparedCover {
     image: ImageData,
     pub seed: Option<u32>,
@@ -3954,6 +3967,12 @@ impl Renderer {
         } else {
             (base, base_radius)
         };
+        // Defense in depth: every radius still has to end up on the GPU. If a
+        // caller hands the painter a zero/NaN radius (legacy stored value, a
+        // hand-built Scene, an interrupted morph origin), fall back to the
+        // shell's own half height instead of painting a square. The hidden
+        // edge strip returned earlier with its intended 2.5 DIP radius.
+        let radius = paint_safe_radius(radius, shape);
         let popup_mix = if s.alert.is_some() { s.alert_mix } else { s.notification_mix };
         let (base_weight, popup_weight) = popup_content_weights(popup_mix);
         let music_alpha = if s.transient_only {
@@ -4160,8 +4179,10 @@ impl Renderer {
                     // 统一套用一次 morph 缩放与小拖尾，不做每卡独立展开动画。
                     for card in s.stack {
                         let rect = card.rect;
-                        let radius = s
-                            .radius
+                        // Motion.Radius is shared by every stacked card; a
+                        // stored 0 must become the 8 DIP minimum, never a
+                        // square corner on any card in the stack.
+                        let radius = crate::motion::sanitize_radius(s.radius)
                             .min(rect.w / 2.)
                             .min(rect.h / 2.)
                             .max(0.);
@@ -5192,6 +5213,19 @@ mod a2_popup_material_tests {
 #[cfg(test)]
 mod review_fix_tests {
     use super::*;
+
+    #[test]
+    fn paint_safe_radius_never_paints_a_square_shell() {
+        let pill = Rect::new(0., 0., 300., 40.);
+        assert_eq!(paint_safe_radius(0., pill), 20.);
+        assert_eq!(paint_safe_radius(-1., pill), 20.);
+        assert_eq!(paint_safe_radius(f64::NAN, pill), 20.);
+        assert_eq!(paint_safe_radius(0.49, pill), 20.);
+        // Real radii pass through untouched; a degenerate shape has no arc.
+        assert_eq!(paint_safe_radius(8., pill), 8.);
+        assert_eq!(paint_safe_radius(24., Rect::new(0., 0., 404., 168.)), 24.);
+        assert_eq!(paint_safe_radius(0., Rect::new(0., 0., 0., 0.)), 0.);
+    }
 
     #[test]
     fn hydration_tile_and_text_origin_use_unified_a2_alignment() {
