@@ -358,7 +358,14 @@ impl Renderer {
         let radius = 50.0;
         // 108×108 凝光进度环（外环 4.6px + 纯白/OPPO 蓝弧 + 柔光）
         self.ring(cx, cy, radius, COS17_TRACK, 4.6);
-        let frac = if stopwatch { 0.32 } else { p.progress.clamp(0., 1.) };
+        // 秒表没有总进度：用「当前分钟内的秒数」驱动环，环每分钟走一圈；
+        // 倒计时沿用剩余进度，番茄专注沿用专注进度。
+        let frac = if stopwatch {
+            let ms = detail.map(|d| d.elapsed_ms).unwrap_or(0) as f64;
+            (ms % 60_000.) / 60_000.
+        } else {
+            p.progress.clamp(0., 1.)
+        };
         if frac > 0.002 {
             let start = -std::f64::consts::FRAC_PI_2;
             let mut arc = BezPath::new();
@@ -402,7 +409,26 @@ impl Renderer {
         } else {
             self.text_at(clock, inner_rect, inner_sz, 600, COS17_INK, 0.5);
         }
-        let state_word = if p.running {
+        // 计时/秒表统一到 Tier L 外壳后沿用原活动卡语义：倒计时显示「计时」，
+        // 秒表显示「秒表」，只有番茄专注卡才使用「专注」措辞。
+        let compact_timer = crate::layout::is_compact_timer_card(p);
+        let state_word = if stopwatch {
+            if p.running {
+                "计时中"
+            } else if p.progress >= 0.999 {
+                "计时完成"
+            } else {
+                "已暂停"
+            }
+        } else if compact_timer {
+            if p.running {
+                "计时中"
+            } else if p.progress >= 0.999 {
+                "计时完成"
+            } else {
+                "已暂停"
+            }
+        } else if p.running {
             "专注中"
         } else if p.progress >= 0.999 {
             "已完成"
@@ -416,7 +442,17 @@ impl Renderer {
         let rw = (w - 20. - rx).max(120.);
         // 顶部微标签：11px 药丸（rgba(255,255,255,0.12) 底 + 82% 白字）+ 右上关闭钮
         let tag_label = if stopwatch {
-            "秒表 · 计时中".to_owned()
+            if p.running { "秒表 · 计时中" } else { "秒表 · 已暂停" }.to_owned()
+        } else if compact_timer {
+            if !p.subtitle.trim().is_empty() {
+                format!("计时 · {}", p.subtitle.trim())
+            } else if p.running {
+                "计时 · 倒计时".to_owned()
+            } else if p.progress >= 0.999 {
+                "计时 · 完成".to_owned()
+            } else {
+                "计时 · 已暂停".to_owned()
+            }
         } else if !p.subtitle.trim().is_empty() {
             format!("番茄钟 · {}", p.subtitle.trim())
         } else {

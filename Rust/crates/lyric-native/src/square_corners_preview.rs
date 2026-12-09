@@ -6,7 +6,7 @@
 //! and committed the knob on a plain click). In 5.5.5 the same value flows
 //! through the collapsed classic/split/mini capsule, every morph frame and the
 //! settings centre's native live preview; `Motion.Radius = 0` squares the
-//! expanded card, the music card and every card in the expanded stack. This
+//! expanded card and the music card. This
 //! harness renders every one of those painting paths through the production
 //! `App::scene` / `Renderer::paint_scene` pipeline.
 //!
@@ -67,8 +67,6 @@ fn scene<'a>(
     s.mini_capsule = material;
     s.layout = l;
     s.frame = frame;
-    s.stack = &[];
-    s.stack_active = false;
     s.panel = None;
     s.previous_panel = None;
     s.component_count = 1;
@@ -417,7 +415,7 @@ unsafe fn expanded_section(
         total_items: 2,
         ..Default::default()
     };
-    let expanded = expanded_layout(lyric_core::island_layout::CARD_HEIGHT_ACTIVITY);
+    let expanded = expanded_layout(lyric_core::island_layout::CARD_HEIGHT);
     a.layout = expanded;
     a.settings["IslandSizeMode"] = json!("Classic");
     a.settings["IslandMaterial"] = json!("AcrylicClassic");
@@ -574,100 +572,6 @@ unsafe fn music_section(
 }
 
 #[inline(never)]
-unsafe fn stack_section(
-    a: &mut App,
-    out: &Path,
-    rows: &mut Vec<Value>,
-    font: &Path,
-    cover: &[u8],
-    lyric: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let stack_top_h = lyric_core::island_layout::CARD_HEIGHT_ACTIVITY;
-    let stack_bottom_h = lyric_core::island_layout::CARD_HEIGHT;
-    let stack = expanded_layout(stack_top_h + 10. + stack_bottom_h);
-    a.layout = stack;
-    let stack_cards = vec![
-        activities::StackCard {
-            id: "timer:preview".into(),
-            panel: Some(activities::Panel {
-                kind: 1,
-                title: "专注计时".into(),
-                value: "25:00".into(),
-                subtitle: "正在专注".into(),
-                progress: 0.4,
-                running: true,
-                accent: 0xB1E8D1,
-                ..Default::default()
-            }),
-            rect: layout::Rect::new(0., 0., lyric_core::island_layout::CARD_WIDTH, stack_top_h),
-        },
-        activities::StackCard {
-            id: "music".into(),
-            panel: None,
-            rect: layout::Rect::new(
-                0.,
-                stack_top_h + 10.,
-                lyric_core::island_layout::CARD_WIDTH,
-                stack_bottom_h,
-            ),
-        },
-    ];
-    let mut r = Renderer::new(
-        a.visual_hwnd,
-        stack.host.w as u32,
-        stack.host.h as u32,
-        96.,
-        font,
-    )?;
-    r.set_cover(Some(cover))?;
-    for (case, motion_radius, note) in [
-        (
-            "stack-expanded-auto",
-            json!(24.0),
-            "each stacked card paints the sanitized Motion.Radius",
-        ),
-        (
-            "stack-expanded-legacy-zero",
-            json!(0.0),
-            "a stored Motion.Radius 0 must not square every stacked card",
-        ),
-    ] {
-        a.settings["Motion"]["Radius"] = motion_radius;
-        let mut s = scene(
-            a,
-            lyric,
-            preview_material("AcrylicClassic"),
-            stack,
-            Frame::expanded(),
-        );
-        s.stack = &stack_cards;
-        s.stack_active = true;
-        s.music_mix = 0.;
-        s.music_layout = layout::MusicLayout::SideBySide;
-        let top = layout::Rect::new(
-            stack.card.x,
-            stack.card.y,
-            stack_cards[0].rect.w,
-            stack_cards[0].rect.h,
-        );
-        let top_radius = s.radius.min(top.w / 2.).min(top.h / 2.).max(0.);
-        capture(
-            &mut r,
-            out,
-            rows,
-            &format!("{case}.png"),
-            case,
-            "AcrylicClassic",
-            1.,
-            &s,
-            Some((top, top_radius)),
-            note,
-        )?;
-    }
-    Ok(())
-}
-
-#[inline(never)]
 unsafe fn settings_preview_section(
     a: &mut App,
     out: &Path,
@@ -742,7 +646,6 @@ pub unsafe fn run(a: &mut App, out: &Path) -> Result<(), Box<dyn std::error::Err
     mini_section(a, out, &mut rows, &font, &cover, lyric)?;
     expanded_section(a, out, &mut rows, &font, &cover, lyric)?;
     music_section(a, out, &mut rows, &font, &cover, lyric)?;
-    stack_section(a, out, &mut rows, &font, &cover, lyric)?;
     settings_preview_section(a, out, &mut rows, lyric)?;
 
     let square_count = rows
@@ -761,7 +664,7 @@ pub unsafe fn run(a: &mut App, out: &Path) -> Result<(), Box<dyn std::error::Err
             "captures": rows,
             "captureCount": rows.len(),
             "squareCount": square_count,
-            "scope": "Production GPU captures of the 5.5.5 island shell at 96 DPI: collapsed classic capsule (two materials), mini capsule, expanded tool card, music card, morph transition frames, two-card expanded stack and the settings-centre native live preview. before/ and after/ are produced by running this same script against the pre-fix and fixed builds.",
+            "scope": "Production GPU captures of the 5.5.5 island shell at 96 DPI: collapsed classic capsule (two materials), mini capsule, expanded tool card, music card, morph transition frames and the settings-centre native live preview. before/ and after/ are produced by running this same script against the pre-fix and fixed builds.",
         }))?,
     )?;
     Ok(())
