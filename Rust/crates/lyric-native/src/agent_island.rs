@@ -562,18 +562,36 @@ fn processes(cancel: &AtomicBool) -> Option<Activity> {
         },
         UI::WindowsAndMessaging::{EnumWindows, GetAncestor, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, GA_ROOTOWNER},
     };
+    struct WindowPids {
+        visible: HashSet<u32>,
+        titled: HashSet<u32>,
+    }
     unsafe extern "system" fn collect_windows(hwnd: HWND, param: LPARAM) -> windows::core::BOOL {
-        if unsafe { IsWindowVisible(hwnd).as_bool() && GetAncestor(hwnd, GA_ROOTOWNER) == hwnd && GetWindowTextLengthW(hwnd) > 0 } {
+        if unsafe { GetAncestor(hwnd, GA_ROOTOWNER) == hwnd && GetWindowTextLengthW(hwnd) > 0 } {
             let mut pid = 0;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)); }
-            if pid != 0 { unsafe { (&mut *(param.0 as *mut HashSet<u32>)).insert(pid); } }
+            if pid != 0 {
+                unsafe {
+                    let windows = &mut *(param.0 as *mut WindowPids);
+                    windows.titled.insert(pid);
+                    if IsWindowVisible(hwnd).as_bool() { windows.visible.insert(pid); }
+                }
+            }
         }
         true.into()
+    }
+    unsafe fn codex_desktop(pid: u32) -> bool {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let verified = crate::agent_desktop::verified_package(process);
+        let _ = CloseHandle(process);
+        verified
     }
     if cancel.load(Ordering::Acquire) { return None; }
     let mut result = [false; AGENT_COUNT];
     unsafe {
-        let mut windows = HashSet::<u32>::new();
+        let mut windows = WindowPids { visible: HashSet::new(), titled: HashSet::new() };
         EnumWindows(Some(collect_windows), LPARAM(&mut windows as *mut _ as isize)).ok()?;
         let mut own = 0;
         ProcessIdToSessionId(GetCurrentProcessId(), &mut own).ok()?;
@@ -588,8 +606,10 @@ fn processes(cancel: &AtomicBool) -> Option<Activity> {
         }
         {
             while !cancel.load(Ordering::Acquire) {
-                // Process names alone match CLI, updater and tray hosts that survive a closed desktop window.
-                if !windows.contains(&p.th32ProcessID) {
+                // Process names alone match CLI, updater and tray hosts that survive a closed
+                // desktop window. Hidden windows count only for the verified Codex desktop
+                // package, which keeps its main window hidden while running in the tray.
+                if !windows.titled.contains(&p.th32ProcessID) {
                     if Process32NextW(snapshot, &mut p).is_err() { break; }
                     continue;
                 }
@@ -599,16 +619,15 @@ fn processes(cancel: &AtomicBool) -> Option<Activity> {
                     .position(|c| *c == 0)
                     .unwrap_or(p.szExeFile.len());
                 let name = String::from_utf16_lossy(&p.szExeFile[..n]);
-                let agent = Agent::process(&name).or_else(|| {
-                    if !name.eq_ignore_ascii_case("ChatGPT.exe") {
-                        return None;
-                    }
-                    let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.th32ProcessID)
-                        .ok()?;
-                    let is_codex = crate::agent_desktop::verified_package(p);
-                    let _ = CloseHandle(p);
-                    is_codex.then_some(Agent::Codex)
-                });
+                let visible = windows.visible.contains(&p.th32ProcessID);
+                let agent = if let Some(agent) = Agent::process(&name) {
+                    (visible || (agent == Agent::Codex && codex_desktop(p.th32ProcessID)))
+                        .then_some(agent)
+                } else if name.eq_ignore_ascii_case("ChatGPT.exe") && codex_desktop(p.th32ProcessID) {
+                    Some(Agent::Codex)
+                } else {
+                    None
+                };
                 if let Some(agent) = agent {
                     let mut process_session = 0;
                     if ProcessIdToSessionId(p.th32ProcessID, &mut process_session).is_ok() && process_session == own {
