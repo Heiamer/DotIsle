@@ -1,0 +1,1809 @@
+   Compiling dotisle-music v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-music)
+   Compiling dotisle-osd v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-osd)
+   Compiling dotisle-glow v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-glow)
+   Compiling dotisle-devices v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-devices)
+   Compiling lyric-core v5.5.5 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\lyric-core)
+   Compiling wgpu-hal v29.0.4 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\vendor\wgpu-hal-29.0.4)
+   Compiling lyric-backend v5.5.5 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\lyric-backend)
+   Compiling dotisle-notifications v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-notifications)
+   Compiling dotisle-widgets v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-widgets)
+   Compiling dotisle-automation v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-automation)
+   Compiling dotisle-todos v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-todos)
+   Compiling dotisle-history v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-history)
+   Compiling dotisle-focus v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-focus)
+   Compiling dotisle-lyrics v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-lyrics)
+   Compiling dotisle-themes v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-themes)
+warning: method `release` is never used
+  --> crates\dotisle-focus\src\activities.rs:43:12
+   |
+38 | impl Spring {
+   | ----------- method in this implementation
+...
+43 |     pub fn release(&mut self, value: f64, velocity: f64) {
+   |            ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `flick` is never used
+   --> crates\dotisle-focus\src\activities.rs:115:12
+    |
+ 73 | impl Swipe {
+    | ---------- method in this implementation
+...
+115 |     pub fn flick(&self) -> i32 {
+    |            ^^^^^
+
+warning: unused import: `dotisle_module_storage as lyric_backend`
+  --> crates\dotisle-widgets\src\lib.rs:14:5
+   |
+14 | use dotisle_module_storage as lyric_backend;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `mirror_repositories` is never used
+   --> crates\lyric-backend\src\updates.rs:237:4
+    |
+237 | fn mirror_repositories(config:&Value)->Vec<(&'static str,&'static str,String)>{
+    |    ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary qualification
+   --> vendor\wgpu-hal-29.0.4\src\dx12\shader_compilation.rs:225:87
+    |
+225 | fn bytecode_cache_path(source: &str, raw_ep: &str, stage: &str, flags: u32) -> Option<std::path::PathBuf> {
+    |                                                                                       ^^^^^^^^^^^^^^^^^^
+    |
+note: the lint level is defined here
+   --> vendor\wgpu-hal-29.0.4\src\lib.rs:240:5
+    |
+240 |     unused_qualifications
+    |     ^^^^^^^^^^^^^^^^^^^^^
+help: remove the unnecessary path segments
+    |
+225 - fn bytecode_cache_path(source: &str, raw_ep: &str, stage: &str, flags: u32) -> Option<std::path::PathBuf> {
+225 + fn bytecode_cache_path(source: &str, raw_ep: &str, stage: &str, flags: u32) -> Option<PathBuf> {
+    |
+
+warning: unnecessary qualification
+   --> vendor\wgpu-hal-29.0.4\src\dx12\shader_compilation.rs:227:65
+    |
+227 |     let base = std::env::var_os("DOTISLE_SHADER_CACHE_DIR").map(std::path::PathBuf::from)
+    |                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+227 -     let base = std::env::var_os("DOTISLE_SHADER_CACHE_DIR").map(std::path::PathBuf::from)
+227 +     let base = std::env::var_os("DOTISLE_SHADER_CACHE_DIR").map(PathBuf::from)
+    |
+
+warning: function `ipv4_listener_pid` is never used
+  --> crates\dotisle-music\src\netease_cdp.rs:51:8
+   |
+51 | pub fn ipv4_listener_pid(port:u16)->Option<u32>{
+   |        ^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `page_ready` is never used
+   --> crates\dotisle-music\src\netease_cdp.rs:108:8
+    |
+108 | pub fn page_ready(pid:u32,port:u16)->bool{
+    |        ^^^^^^^^^^
+
+warning: method `release` is never used
+  --> crates\dotisle-widgets\src\activities.rs:11:12
+   |
+ 6 | impl Spring {
+   | ----------- method in this implementation
+...
+11 |     pub fn release(&mut self, value: f64, velocity: f64) {
+   |            ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `flick` is never used
+  --> crates\dotisle-widgets\src\activities.rs:81:12
+   |
+39 | impl Swipe {
+   | ---------- method in this implementation
+...
+81 |     pub fn flick(&self) -> i32 {
+   |            ^^^^^
+
+   Compiling dotisle-domain v5.5.5 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-domain)
+   Compiling wgpu-core-deps-windows-linux-android v29.0.4
+warning: unused import: `collections::HashMap`
+ --> crates\dotisle-domain\src\todos.rs:2:89
+  |
+2 | use serde::{Serialize,Deserialize};use serde_json::{json,Value};use std::{path::PathBuf,collections::HashMap};
+  |                                                                                         ^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `sy`
+  --> crates\lyric-core\src\shared_motion.rs:39:291
+   |
+39 | ...1.085&&ny>=0.965);}let(_,_,sx,sy)=elastic_drag(240.,0.);assert!((sx-1.085).abs()<1e-9);let(_,_,sx,sy)=elastic_drag(0.,220.);asser...
+   |                                  ^^ help: if this is intentional, prefix it with an underscore: `_sy`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `sx`
+  --> crates\lyric-core\src\shared_motion.rs:39:356
+   |
+39 | ...sx-1.085).abs()<1e-9);let(_,_,sx,sy)=elastic_drag(0.,220.);assert!((sy-1.085).abs()<1e-9);}
+   |                                  ^^ help: if this is intentional, prefix it with an underscore: `_sx`
+
+warning: `dotisle-focus` (lib test) generated 2 warnings
+   Compiling wgpu-core v29.0.4
+warning: `lyric-backend` (lib test) generated 1 warning
+warning: `wgpu-hal` (lib) generated 2 warnings (run `cargo fix --lib -p wgpu-hal` to apply 2 suggestions)
+warning: `dotisle-domain` (lib) generated 1 warning (run `cargo fix --lib -p dotisle-domain` to apply 1 suggestion)
+   Compiling dotisle-sound v1.0.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-sound)
+warning: `dotisle-widgets` (lib test) generated 3 warnings (run `cargo fix --lib -p dotisle-widgets --tests` to apply 1 suggestion)
+warning: `dotisle-music` (lib) generated 2 warnings
+warning: `dotisle-music` (lib test) generated 2 warnings (2 duplicates)
+warning: `lyric-core` (lib test) generated 2 warnings (run `cargo fix --lib -p lyric-core --tests` to apply 2 suggestions)
+warning: `dotisle-domain` (lib test) generated 1 warning (1 duplicate)
+   Compiling wgpu v29.0.3
+   Compiling vello_hybrid v0.2.0 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\vendor\vello_hybrid-0.2.0)
+warning: unused variable: `max_texture_dimension_2d`
+   --> vendor\vello_hybrid-0.2.0\src\render\wgpu\mod.rs:191:13
+    |
+191 |         let max_texture_dimension_2d = device_limits.max_texture_dimension_2d;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_texture_dimension_2d`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling dotisle-scene v5.5.5 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-scene)
+   Compiling dotisle-render v5.5.5 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-render)
+   Compiling allegro v5.5.5 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\allegro)
+warning: `vello_hybrid` (lib) generated 1 warning (run `cargo fix --lib -p vello_hybrid` to apply 1 suggestion)
+warning: unused import: `self`
+ --> crates\dotisle-render\src\transport_icons.rs:5:20
+  |
+5 | use crate::{draw::{self,Icon},transport::TransportTheme};
+  |                    ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling lyric-bootstrap v5.5.5 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\lyric-bootstrap)
+warning: unused import: `PathBuf`
+ --> crates\lyric-bootstrap\src\update_cleanup.rs:4:45
+  |
+4 | use std::{collections::BTreeMap,path::{Path,PathBuf}};
+  |                                             ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dotisle-render` (lib) generated 1 warning (run `cargo fix --lib -p dotisle-render` to apply 1 suggestion)
+   Compiling dotisle-desktop v5.5.5 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\dotisle-desktop)
+   Compiling lyric-native v5.5.5 (C:\Users\miku\orca\workspaces\source\dotisle-5-5-5-release\Rust\crates\lyric-native)
+warning: unused variable: `dt`
+   --> crates\dotisle-desktop\src\desktop_host.rs:349:9
+    |
+349 |         dt: f64,
+    |         ^^ help: if this is intentional, prefix it with an underscore: `_dt`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `paint_weather_curve` is never used
+    --> crates\dotisle-desktop\src\apple_desktop.rs:2548:4
+     |
+2548 | fn paint_weather_curve(scene: &mut vello::Scene, r: Rect, color: u32, dark: bool) {
+     |    ^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `paint_pro_glyph` is never used
+    --> crates\dotisle-desktop\src\apple_desktop.rs:2580:4
+     |
+2580 | fn paint_pro_glyph(scene: &mut vello::Scene, c: (f64, f64), glyph: usize, tint: u32) {
+     |    ^^^^^^^^^^^^^^^
+
+warning: constant `HIDDEN_BAR` is never used
+ --> crates\dotisle-desktop\src\desktop_cards.rs:5:11
+  |
+5 | pub const HIDDEN_BAR: f64 = 12.;
+  |           ^^^^^^^^^^
+
+warning: function `editor_field_rect` is never used
+  --> crates\dotisle-desktop\src\desktop_cards.rs:65:8
+   |
+65 | pub fn editor_field_rect(width: f64, field: TodoField) -> vello::kurbo::Rect {
+   |        ^^^^^^^^^^^^^^^^^
+
+warning: variants `Home`, `Focus`, `Widgets`, `Notifications`, and `Settings` are never constructed
+  --> crates\dotisle-desktop\src\model.rs:10:17
+   |
+10 | pub enum Page { Home, Todos, Focus, Widgets, Notifications, Settings }
+   |          ----   ^^^^         ^^^^^  ^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^
+   |          |
+   |          variants in this enum
+   |
+   = note: `Page` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: variants `WidgetFocus` and `WidgetStyle` are never constructed
+  --> crates\dotisle-desktop\src\model.rs:15:5
+   |
+12 | pub enum Action {
+   |          ------ variants in this enum
+...
+15 |     WidgetFocus, WidgetConfigure(String), WidgetRemove(String), WidgetHide(String),
+   |     ^^^^^^^^^^^
+...
+18 |     WidgetStyle(String, desktop_widgets::Style),
+   |     ^^^^^^^^^^^
+   |
+   = note: `Action` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: method `message` is never used
+   --> crates\dotisle-desktop\src\model.rs:167:12
+    |
+ 68 | impl Model {
+    | ---------- method in this implementation
+...
+167 |     pub fn message(&mut self, message:String){eprintln!("desktop: {message}");}
+    |            ^^^^^^^
+
+warning: method `seek` is never used
+ --> crates\dotisle-desktop\src\timeline.rs:5:9
+  |
+4 | impl Timeline{
+  | ------------- method in this implementation
+5 |  pub fn seek(&mut self,position:f64){if position.is_finite(){self.position=position.max(0.);self.pending=Some((self.position,0.));sel...
+  |         ^^^^
+
+warning: function `transport_control` is never used
+  --> crates\dotisle-desktop\src\views.rs:15:8
+   |
+15 | pub fn transport_control(ui:&mut Ui,m:&Model,r:Rect,id:i32,label:&str,action:&'static str){let icon=match id{3=>Icon::Prev,5=>Icon::...
+   |        ^^^^^^^^^^^^^^^^^
+
+warning: function `progress` is never used
+  --> crates\dotisle-desktop\src\views.rs:16:8
+   |
+16 | pub fn progress(ui:&mut Ui,m:&Model,r:Rect,state:&ViewState){let duration=m.snapshot["track"]["durationSeconds"].as_f64().unwrap_or(...
+   |        ^^^^^^^^
+
+warning: method `icon_button` is never used
+  --> crates\dotisle-desktop\src\widgets.rs:21:9
+   |
+ 7 | impl<'a> Ui<'a>{
+   | --------------- method in this implementation
+...
+21 |  pub fn icon_button(&mut self,r:Rect,icon:Icon,label:&str,action:Action,filled:bool,enabled:bool){self.hit(r,label,action,enabled);i...
+   |         ^^^^^^^^^^^
+
+warning: variable does not need to be mutable
+   --> crates\dotisle-desktop\src\render_tests.rs:706:36
+    |
+706 |                 let (mut r, mut g, mut b) = if t < 0.42 {
+    |                                    ----^
+    |                                    |
+    |                                    help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dotisle-render` (lib test) generated 1 warning (1 duplicate)
+warning: unused import: `renderer::Renderer`
+ --> crates\lyric-native\src\startup_preview.rs:2:54
+  |
+2 | use crate::{App,banner::Banner,notifications::Notice,renderer::Renderer,motion::Frame};
+  |                                                      ^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde_json::json`
+   --> crates\lyric-native\src\compact.rs:120:40
+    |
+120 | #[cfg(test)]mod tests{use super::*;use serde_json::json;
+    |                                        ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Value`
+ --> crates\lyric-native\src\devices.rs:1:23
+  |
+1 | use serde_json::{json,Value};
+  |                       ^^^^^
+
+warning: unused import: `collections::HashMap`
+ --> crates\lyric-native\src\history.rs:2:89
+  |
+2 | use serde::{Serialize,Deserialize};use serde_json::{json,Value};use std::{path::PathBuf,collections::HashMap};
+  |                                                                                         ^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `Value`
+ --> crates\lyric-native\src\island_glow.rs:1:23
+  |
+1 | use serde_json::{json,Value};
+  |                       ^^^^^
+
+warning: unused import: `mini_music_geometry`
+ --> crates\lyric-native\src\layout.rs:1:68
+  |
+1 | pub use lyric_core::music_layout::{Rect,MusicLayout,music_geometry,mini_music_geometry,music_height,cover_corner_radius};
+  |                                                                    ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `collections::HashMap`
+ --> crates\lyric-native\src\todos.rs:2:89
+  |
+2 | use serde::{Serialize,Deserialize};use serde_json::{json,Value};use std::{path::PathBuf,collections::HashMap};
+  |                                                                                         ^^^^^^^^^^^^^^^^^^^^
+
+warning: `lyric-bootstrap` (lib) generated 1 warning (run `cargo fix --lib -p lyric-bootstrap` to apply 1 suggestion)
+warning: `dotisle-desktop` (lib test) generated 11 warnings (10 duplicates) (run `cargo fix --lib -p dotisle-desktop --tests` to apply 1 suggestion)
+warning: `dotisle-desktop` (lib) generated 12 warnings (run `cargo fix --lib -p dotisle-desktop` to apply 1 suggestion)
+warning: unused variable: `muted`
+    --> crates\lyric-native\src\renderer.rs:3512:13
+     |
+3512 |         let muted = 0x99ffffff_u32;
+     |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_muted`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+     --> crates\lyric-native\src\main.rs:12869:9
+      |
+12869 |         unsafe {
+      |         ^^^^^^ unnecessary `unsafe` block
+      |
+      = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `command_busy` is never read
+   --> crates\lyric-native\src\main.rs:356:5
+    |
+250 | struct App {
+    |        --- field in this struct
+...
+356 |     command_busy: Arc<std::sync::atomic::AtomicBool>,
+    |     ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `remember_position` is never used
+    --> crates\lyric-native\src\main.rs:3806:15
+     |
+ 477 | impl App {
+     | -------- method in this implementation
+...
+3806 |     unsafe fn remember_position(&mut self) {
+     |               ^^^^^^^^^^^^^^^^^
+
+warning: constant `NEUTRAL_BACKGROUND` is never used
+ --> crates\lyric-native\src\cover_color.rs:5:11
+  |
+5 | pub const NEUTRAL_BACKGROUND:u32=0x1b1f25;
+  |           ^^^^^^^^^^^^^^^^^^
+
+warning: function `palette` is never used
+ --> crates\lyric-native\src\cover_color.rs:7:8
+  |
+7 | pub fn palette(bgra:&[u8])->CoverPalette{request("cover.palette",json!({"bgra":bgra}))}
+  |        ^^^^^^^
+
+warning: function `luminance` is never used
+ --> crates\lyric-native\src\cover_color.rs:9:8
+  |
+9 | pub fn luminance(c:u32)->f64{request("cover.luminance",json!({"c":c}))}
+  |        ^^^^^^^^^
+
+warning: function `valid_path` is never used
+  --> crates\lyric-native\src\app_rules.rs:15:8
+   |
+15 | pub fn valid_path(path:&str)->bool{dotisle_module_api::call("automation","valid_path",json!({"path":path})).ok().and_then(|v|v.as_bo...
+   |        ^^^^^^^^^^
+
+warning: method `legacy` is never used
+ --> crates\lyric-native\src\devices.rs:9:12
+  |
+5 | impl Kind{
+  | --------- method in this implementation
+...
+9 |     pub fn legacy(self)->bool{matches!(self,Self::Usb|Self::Volume|Self::Phone)}
+  |            ^^^^^^
+
+warning: field `at` is never read
+  --> crates\lyric-native\src\devices.rs:12:178
+   |
+12 | ...b struct Event{pub key:String,pub kind:Kind,pub connected:bool,pub label:String,#[serde(skip,default="Instant::now")]at:Instant}
+   |             ----- field in this struct                                                                                  ^^
+   |
+   = note: `Event` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: method `record` is never used
+  --> crates\lyric-native\src\devices.rs:21:8
+   |
+17 | impl Hub{
+   | -------- method in this implementation
+...
+21 | pub fn record(&mut self,event:Event)->(){self.session.invoke("record",json!({"event":event})).ok().and_then(|v|serde_json::from_valu...
+   |        ^^^^^^
+
+warning: constant `LIMIT` is never used
+ --> crates\lyric-native\src\history.rs:5:11
+  |
+5 | pub const LIMIT:usize=200;
+  |           ^^^^^
+
+warning: function `a1_stage` is never used
+   --> crates\lyric-native\src\layout.rs:151:8
+    |
+151 | pub fn a1_stage(w:f64,h:f64)->Rect{Rect::new(18.,40.,(w-36.).max(80.),(h-82.).max(54.))}
+    |        ^^^^^^^^
+
+warning: function `a1_timer_segments` is never used
+   --> crates\lyric-native\src\layout.rs:152:8
+    |
+152 | pub fn a1_timer_segments(w:f64)->[Rect;2]{let x=w-136.;[Rect::new(x,12.,44.,22.),Rect::new(x+44.,12.,44.,22.)]}
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: function `paint_rising` is never used
+  --> crates\lyric-native\src\liquid_timer.rs:89:8
+   |
+89 | pub fn paint_rising(
+   |        ^^^^^^^^^^^^
+
+warning: methods `label`, `state`, and `bit` are never used
+ --> crates\lyric-native\src\osd.rs:7:12
+  |
+5 | impl Kind{
+  | --------- methods in this implementation
+6 |     pub fn key(self)->&'static str{match self{Self::Caps=>"Caps",Self::Num=>"Num",Self::Mic=>"Mic",Self::Touchpad=>"Touchpad"}}
+7 |     pub fn label(self)->&'static str{match self{Self::Caps=>"大写锁定",Self::Num=>"小键盘锁定",Self::Mic=>"麦克风",Self::Touchpad=>"...
+  |            ^^^^^
+8 |     pub fn state(self,on:bool)->&'static str{match self{Self::Mic=>if on{"已静音"}else{"已取消静音"},_=>if on{"已开启"}else{"已关闭"}}}
+  |            ^^^^^
+9 |     pub fn bit(self)->u32{match self{Self::Caps=>1,Self::Num=>2,Self::Mic=>4,Self::Touchpad=>8}}
+  |            ^^^
+
+warning: method `message` is never used
+  --> crates\lyric-native\src\island_work.rs:87:12
+   |
+75 | impl TodoSurfaceState {
+   | --------------------- method in this implementation
+...
+87 |     pub fn message(&self, now: Instant) -> Option<&str> {
+   |            ^^^^^^^
+
+warning: fields `window` and `device_images` are never read
+   --> crates\lyric-native\src\renderer.rs:127:5
+    |
+125 | pub struct Renderer {
+    |            -------- fields in this struct
+126 |     transport_ink: Option<(u32, Vec<u32>, u32)>,
+127 |     window: HWND,
+    |     ^^^^^^
+...
+137 |     device_images: HashMap<String, ImageData>,
+    |     ^^^^^^^^^^^^^
+
+warning: multiple associated items are never used
+    --> crates\lyric-native\src\renderer.rs:383:12
+     |
+ 155 | impl Renderer {
+     | ------------- associated items in this implementation
+...
+ 383 |     pub fn compact_height(&self, font: f64, double: bool, scale: f64) -> f64 {
+     |            ^^^^^^^^^^^^^^
+...
+ 535 |     pub fn preview_art(&self, path: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
+     |            ^^^^^^^^^^^
+...
+1201 |     fn lyric_weight(obsidian: bool, size: f64) -> u16 {
+     |        ^^^^^^^^^^^^
+...
+1229 |     fn expanded_lyric_sizes(s: &Scene<'_>) -> (f64, f64) {
+     |        ^^^^^^^^^^^^^^^^^^^^
+...
+2300 |     fn music_surface_samples(&self, s: &Scene<'_>) -> Vec<u32> {
+     |        ^^^^^^^^^^^^^^^^^^^^^
+...
+2381 |     fn music_control_ink(&mut self, s: &Scene<'_>) -> u32 {
+     |        ^^^^^^^^^^^^^^^^^
+...
+2514 |     fn obsidian_layout(s: &Scene<'_>) -> bool {
+     |        ^^^^^^^^^^^^^^^
+...
+2522 |     fn music_console_header(&mut self, s: &Scene<'_>, w: f64) {
+     |        ^^^^^^^^^^^^^^^^^^^^
+...
+2551 |     fn obsidian_music(s: &Scene<'_>) -> bool {
+     |        ^^^^^^^^^^^^^^
+...
+2671 |     fn obsidian_lyric_wave(&mut self, g: &lyric_core::music_layout::MusicGeometry, s: &Scene<'_>) {
+     |        ^^^^^^^^^^^^^^^^^^^
+...
+3076 |     fn lyric_bubble_icon(&mut self, r: Rect, ink: u32) {
+     |        ^^^^^^^^^^^^^^^^^
+...
+3120 |     fn tool_button(&mut self, id: i32, r: Rect, label: &str, s: &Scene<'_>) {
+     |        ^^^^^^^^^^^
+
+warning: field `time_ms` is never read
+    --> crates\lyric-native\src\renderer.rs:4622:5
+     |
+4621 | struct LightFieldCtx {
+     |        ------------- field in this struct
+4622 |     time_ms: f64,
+     |     ^^^^^^^
+     |
+     = note: `LightFieldCtx` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: fields `mini_outline`, `previous_lyric`, `outgoing_opacity`, and `outgoing_y` are never read
+    --> crates\lyric-native\src\renderer.rs:4725:9
+     |
+4699 | pub struct Scene<'a> {
+     |            ----- fields in this struct
+...
+4725 |     pub mini_outline: u32,
+     |         ^^^^^^^^^^^^
+...
+4803 |     pub previous_lyric: &'a str,
+     |         ^^^^^^^^^^^^^^
+...
+4847 |     pub outgoing_opacity: f64,
+     |         ^^^^^^^^^^^^^^^^
+4848 |     pub outgoing_y: f64,
+     |         ^^^^^^^^^^
+     |
+     = note: `Scene` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: variants `Todo` and `Update` are never constructed
+  --> crates\lyric-native\src\a1_panels.rs:30:5
+   |
+28 | enum A1Glyph {
+   |      ------- variants in this enum
+29 |     Timer,
+30 |     Todo,
+   |     ^^^^
+31 |     Update,
+   |     ^^^^^^
+   |
+   = note: `A1Glyph` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: function `chime` is never used
+ --> crates\lyric-native\src\sound.rs:2:8
+  |
+2 | pub fn chime(kind:&str,volume:f64)->Vec<u8>{dotisle_module_api::call("sound","chime",json!({"kind":kind,"volume":volume})).ok().and_t...
+  |        ^^^^^
+
+warning: function `custom` is never used
+ --> crates\lyric-native\src\sound.rs:3:8
+  |
+3 | pub fn custom(bytes:&[u8],volume:f64)->Result<Vec<u8>,String>{serde_json::from_value(dotisle_module_api::call("sound","custom",json!(...
+  |        ^^^^^^
+
+warning: method `remaining_ms` is never used
+  --> crates\lyric-native\src\timers.rs:62:8
+   |
+58 | impl Timer {
+   | ---------- method in this implementation
+...
+62 | pub fn remaining_ms(&self)->u64{request("timer.remaining_ms",json!({"timer":self})).unwrap_or_else(|_|0)}
+   |        ^^^^^^^^^^^^
+
+warning: function `format_time` is never used
+  --> crates\lyric-native\src\timers.rs:67:8
+   |
+67 | pub fn format_time(s:u64)->String{request("format_time",json!({"s":s})).unwrap_or_default()}
+   |        ^^^^^^^^^^^
+
+warning: function `stages_ok` is never used
+  --> crates\lyric-native\src\timers.rs:69:8
+   |
+69 | pub fn stages_ok(stages:&[Stage])->bool{request("stages_ok",json!(stages)).unwrap_or_default()}
+   |        ^^^^^^^^^
+
+warning: method `persist` is never used
+   --> crates\lyric-native\src\timers.rs:141:8
+    |
+138 | impl Templates{pub fn new(path:PathBuf)->Self{let (session,reply)=dotisle_module_api::Session::new("focus","templates",json!({"path...
+    | -------------- method in this implementation
+...
+141 | pub fn persist(&self)->Result<(),String>{let mut a=json!({});a["items"]=json!(self.items);let reply=self.session.invoke("persist",a...
+    |        ^^^^^^^
+
+warning: unused `BOOL` that must be used
+   --> crates\lyric-native\src\top_popup.rs:330:18
+    |
+330 |         unsafe { EnableWindow(self.hwnd, !enabled) };
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+    |
+330 |         unsafe { let _ = EnableWindow(self.hwnd, !enabled); };
+    |                  +++++++                                  +
+
+warning: `lyric-native` (lib test) generated 36 warnings (run `cargo fix --lib -p lyric-native --tests` to apply 8 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 54.82s
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\allegro-04c56c17b74b59df.exe)
+
+running 14 tests
+test tests::snap_resize_snaps_right_and_bottom_to_peer ... ok
+test tests::snap_drag_aligns_to_peer_edge_gap_and_detects_stack_target ... ok
+test tests::single_canvas_grouping_hit_test_and_input_region_work ... ok
+test tests::edit_grid_snap_and_auto_pack_produce_non_overlapping_slots ... ok
+test tests::cross_screen_drag_keeps_the_grip_and_uses_the_destination_work_area ... ok
+test tests::stack_ids_avoid_persisted_groups_after_restart ... ok
+test tests::stack_persisted_records_survive_restart_while_page_index_resets ... ok
+test tests::stack_manager_merge_step_unpack_and_context_cooldown_work ... ok
+test tests::efficiency_note_checkbox_dropzone_and_dashboard_work ... ok
+test wallpaper::async_tests::missing_wallpaper_does_not_resubmit_same_slice_every_frame ... ok
+test tests::theme_and_material_cycle_cover_four_variants_with_legacy_fallback ... ok
+test tests::dotlayout_roundtrip_scales_across_resolutions_and_rejects_bad_input ... ok
+test tests::paint_shell_and_acrylic_wallpaper_work ... ok
+test wallpaper::async_tests::first_frame_falls_back_and_reprobe_keeps_last_slice_until_new_pixels_arrive ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_automation-91da6c53a71a0a23.exe)
+
+running 7 tests
+test engine::tests::paths_are_matched_case_insensitively_and_by_full_path ... ok
+test engine::tests::usage_rolls_over_and_restores_todays_checkpoint ... ok
+test engine::tests::paused_enters_are_consumed_not_replayed ... ok
+test engine::tests::creating_a_rule_while_the_app_is_foreground_only_sets_a_baseline ... ok
+test engine::tests::daily_usage_fires_once_then_snooze_requires_ten_more_minutes ... ok
+test engine::tests::enter_fires_once_per_segment_and_respects_cooldown ... ok
+test engine::tests::rules_validate_and_share_the_thirty_two_entry_cap ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_desktop-204cafb2bbb59e12.exe)
+
+running 27 tests
+test app_folder_icons::tests::app_folder_gpu_captures_real_icons_in_both_layouts ... ignored, requires a hardware GPU and DOTISLE_APPFOLDER_EVIDENCE
+test native_fixture_tests::native_stack_merge_unpack_records_replay_and_restart ... ignored, private model-local records; no named pipe and no Host
+test native_fixture_tests::native_stack_private_hwnd_routes_real_hits_and_wheel ... ignored, private hidden HWND; target-HWND messages only, no hardware input
+test render_tests::gpu_captures_a4_reference_variants ... ignored, requires a working D3D11 adapter; writes A4 reference captures to DOTISLE_A4_EVIDENCE
+test render_tests::gpu_captures_empty_large_todo_actions ... ignored, requires a working D3D11 adapter
+test render_tests::gpu_captures_mono_focus_clock ... ignored, requires a working D3D11 adapter
+test render_tests::gpu_captures_the_editor_and_the_hidden_bar ... ignored, requires a working D3D11 adapter
+test abi_tests::snapshot_is_owned_and_coalesces ... ok
+test app_folder_icons::tests::app_folder_parses_old_and_new_formats ... ok
+test platform::hotkey_tests::held_fallback_key_does_not_repeat ... ok
+test abi_tests::layout_abi_rejects_bad_buffers_and_reports_capacity ... ok
+test render_tests::editor_field_rectangles_stay_inside_a_large_card ... ok
+test render_tests::todo_metrics_scales_with_card_height ... ok
+test platform::hotkey_tests::counters_keep_repeated_and_concurrent_presses ... ok
+test platform::hotkey_tests::native_listener_delivers_thread_message_and_joins ... ok
+test render_tests::apple_context_menu_exposes_sizes_materials_and_actions ... ok
+test render_tests::hidden_card_is_a_full_width_restore_target ... ok
+test render_tests::large_todo_editor_exposes_fields_and_buttons_inside_the_card ... ok
+test render_tests::allegro_note_checkboxes_and_inline_edit_hits ... ok
+test render_tests::music_transport_hits_are_centered_on_the_painted_controls ... ok
+test render_tests::scrolled_todo_rows_never_draw_hits_outside_the_window ... ok
+test render_tests::allegro_new_kinds_photo_dropzone_and_system_pro_render_and_stay_inside ... ok
+test render_tests::allegro_two_offered_materials_and_extended_menu ... ok
+test app_folder_icons::tests::app_folder_reuses_cached_image_and_invalidates_mtime_and_size ... ok
+test render_tests::allegro_all_26_kinds_render_cleanly_in_both_offered_materials ... ok
+test app_folder_icons::tests::app_folder_unreadable_overrides_and_targets_keep_fallback ... ok
+test app_folder_icons::tests::app_folder_reads_real_executable_and_shortcut_icons ... ok
+
+test result: ok. 20 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_devices-baa8151f2a33980c.exe)
+
+running 4 tests
+test engine::tests::audio_banners_are_limited_to_the_two_families_the_settings_offer ... ok
+test engine::tests::duplicate_interface_events_and_generic_usb_are_coalesced ... ok
+test engine::tests::distinct_mice_keep_distinct_identities ... ok
+test engine::tests::raw_collections_merge_and_disconnect_needs_opt_in ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_domain-0599d56aff907051.exe)
+
+running 47 tests
+test desktop_widgets::a4_geometry_tests::sizes_match_apple_bento_grid_with_16_gap_and_24_radius ... ok
+test card_ring::tests::phase_is_continuous_at_the_loop_and_rebase_preserves_motion ... ok
+test card_ring::tests::selecting_a_neighbour_crosses_the_seam_in_one_step ... ok
+test card_ring::tests::both_directions_keep_the_order_across_many_laps ... ok
+test desktop_widgets::a4_geometry_tests::legacy_placements_without_material_or_stack_fields_still_load ... ok
+test desktop_widgets::a4_geometry_tests::placement_persists_four_material_keys_and_smart_stack_order ... ok
+test plugins::tests::rejects_unknown_api_bad_ids_and_expensive_trees ... ok
+test plugins::tests::validates_and_resolves_every_host ... ok
+test todos::tests::add_minutes_carries_days_months_and_leap_years ... ok
+test preferences::removed_theme_tests::nothing_preferences_fall_back_without_moving_other_backgrounds ... ok
+test timers::island_presentation_tests::stopwatch_preserves_fractional_elapsed_time ... ok
+test todos::tests::calendar_validation_including_leap_year ... ok
+test timers::phase_regression_tests::rest_pause_and_display_direction_preserve_the_phase ... ok
+test timers::phase_regression_tests::delayed_rest_cannot_consume_the_next_focus ... ok
+test preferences::tests::corrupt_preferences_are_not_replaced ... ok
+test timers::phase_regression_tests::duplicate_skip_cannot_skip_the_new_rest_stage ... ok
+test timers::tests::pomodoro_sleep_gap_starts_a_full_rest_instead_of_skipping_it ... ok
+test widget_config::tests::calendar_validation_respects_leap_days ... ok
+test widget_config::tests::unsafe_launch_strings_and_partial_drives_are_rejected ... ok
+test timers::tests::stale_revision_prevents_a_double_next ... ok
+test timers::direction_tests::reversing_display_keeps_phase_and_completion_deadline ... ok
+test timers::lap_tests::stopwatch_laps_are_authoritative_independent_and_resettable ... ok
+test timers::tests::pause_resume_and_countdown_complete_exactly_once ... ok
+test timers::island_presentation_tests::island_actions_match_finished_and_waiting_states ... ok
+test timers::tests::workflow_waits_after_each_stage_even_across_a_sleep_gap ... ok
+test timers::phase_regression_tests::late_tick_does_not_shorten_rest_or_other_clocks ... ok
+test timers::tests::concurrent_clocks_keep_independent_state_and_validate_input ... ok
+test timers::tests::lock_pauses_only_running_focus_and_resume_needs_the_generation ... ok
+test preferences::tests::import_refuses_to_overwrite_existing_v3_data ... ok
+test preferences::wallpaper_migration_tests::older_theme_wallpapers_survive_adding_themes ... ok
+test timers::phase_regression_tests::all_rounds_keep_their_full_phases_and_finish_once ... ok
+test timers::tests::old_three_mode_files_still_load ... ok
+test todos::tests::corrupt_store_is_never_overwritten ... ok
+test preferences::wallpaper_migration_tests::swiss_rename_keeps_its_wallpaper ... ok
+test preferences::removed_theme_tests::removed_theme_falls_back_without_shifting_existing_wallpapers ... ok
+test timers::tests::todo_link_persists_and_invalid_ids_are_rejected ... ok
+test timers::tests::skip_last_stage_ends_and_extend_is_capped ... ok
+test timers::tests::workflow_restarts_paused_at_the_same_stage_and_templates_are_copied ... ok
+test plugins::tests::install_toggle_remove_and_broken_state_are_isolated ... ok
+test timers::direction_tests::count_up_workflow_still_waits_and_direction_survives_restart ... ok
+test todos::tests::snooze_rejects_unknown_delays_and_completed_items ... ok
+test todos::tests::snooze_of_a_future_reminder_only_delays_its_own_moment ... ok
+test todos::tests::editing_the_schedule_cancels_a_pending_snooze ... ok
+test todos::tests::one_time_overdue_delivered_once_and_completed_never_alerts ... ok
+test todos::tests::markers_survive_restart_and_daily_completion_resets_next_day ... ok
+test todos::tests::snooze_delivers_once_then_never_again_and_completion_cancels ... ok
+test todos::tests::cross_midnight_snooze_survives_restart_and_keeps_the_daily_cycle ... ok
+
+test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_focus-45df73977ca0e057.exe)
+
+running 22 tests
+test activities::tests::spring_retargets_from_its_current_position ... ok
+test activities::tests::vertical_motion_and_short_drags_do_not_switch ... ok
+test engine::phase_regression_tests::delayed_rest_cannot_consume_the_next_focus ... ok
+test engine::phase_regression_tests::late_tick_does_not_shorten_rest_or_other_clocks ... ok
+test engine::tests::stale_revision_prevents_a_double_next ... ok
+test engine::phase_regression_tests::duplicate_skip_cannot_skip_the_new_rest_stage ... ok
+test engine::direction_tests::reversing_display_keeps_phase_and_completion_deadline ... ok
+test engine::lap_tests::stopwatch_laps_are_authoritative_independent_and_resettable ... ok
+test engine::phase_regression_tests::rest_pause_and_display_direction_preserve_the_phase ... ok
+test engine::island_presentation_tests::island_actions_match_finished_and_waiting_states ... ok
+test engine::island_presentation_tests::stopwatch_expansion_shares_a_single_fractional_readout ... ok
+test engine::tests::concurrent_clocks_keep_independent_state_and_validate_input ... ok
+test engine::tests::pause_resume_and_countdown_complete_exactly_once ... ok
+test engine::tests::pomodoro_sleep_gap_starts_a_full_rest_instead_of_skipping_it ... ok
+test engine::phase_regression_tests::all_rounds_keep_their_full_phases_and_finish_once ... ok
+test engine::tests::workflow_waits_after_each_stage_even_across_a_sleep_gap ... ok
+test engine::tests::skip_last_stage_ends_and_extend_is_capped ... ok
+test engine::tests::lock_pauses_only_running_focus_and_resume_needs_the_generation ... ok
+test engine::tests::old_three_mode_files_still_load ... ok
+test engine::tests::todo_link_persists_and_invalid_ids_are_rejected ... ok
+test engine::direction_tests::count_up_workflow_still_waits_and_direction_survives_restart ... ok
+test engine::tests::workflow_restarts_paused_at_the_same_stage_and_templates_are_copied ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_glow-79533e072bb5d5a1.exe)
+
+running 1 test
+test engine::tests::off_does_not_bind_audio_and_shutdown_settles ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_history-7ed532fd1f84055d.exe)
+
+running 4 tests
+test engine::tests::corrupt_file_restarts_and_content_is_capped ... ok
+test engine::tests::survives_restart_and_prunes_by_age ... ok
+test engine::tests::clear_targets_one_kind_or_everything ... ok
+test engine::tests::newest_first_and_bounded ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_lyrics-05c3acd5ed1c9a54.exe)
+
+running 32 tests
+test local::tests::vorbis_respects_declared_comment_length ... ok
+test crypto::tests::bad_ciphertext_returns_errors ... ok
+test sync::tests::collapses_excessive_spaces_and_weights_word_scan_by_non_whitespace_chars ... ok
+test formats::tests::xml_entities_namespaces_and_translated_spans ... ok
+test taskbar::tests::all_fallback_sources_keep_upstream_order ... ok
+test crypto::tests::independent_unicode_payload_survives_both_codecs ... ok
+test taskbar_formats::tests::online_lrc_preserves_duplicates_and_ignores_offset_metadata ... ok
+test taskbar_formats::tests::secondary_uses_upstream_monotonic_nearest_and_empty_only ... ok
+test taskbar::tests::sequential_fallback_reuses_qq_search_and_rejects_bad_qrc ... ok
+test taskbar::tests::trusted_namespaced_qq_mid_looks_up_the_exact_track ... ok
+test formats::tests::yrc_excessive_inline_spaces_are_collapsed ... ok
+test player_cache::tests::apple_matches_local_ttml_length_and_preserves_real_word_timing ... ok
+test taskbar_formats::tests::krc_falls_back_to_character_times ... ok
+test formats::tests::qrc_literal_newlines_survive_xml_attribute_rules ... ok
+test formats::tests::qrc_xml_envelope_is_decoded ... ok
+test taskbar::tests::netease_player_uses_known_id_first_and_no_metadata_retry ... ok
+test taskbar_formats::tests::yrc_keeps_mixed_lrc_and_absolute_word_times ... ok
+test taskbar_formats::tests::malformed_qrc_does_not_count_as_a_hit ... ok
+test io::log_tests::redacts_secrets_and_limits_each_event ... ok
+test formats::tests::malformed_or_oversized_times_do_not_panic ... ok
+test formats::tests::formats_keep_real_word_timing ... ok
+test formats::tests::enhanced_lrc_preserves_absolute_boundaries ... ok
+test sync::tests::late_results_cannot_cross_tracks_or_idle ... ok
+test sync::tests::empty_timestamps_and_oversized_playback_positions_are_safe ... ok
+test formats::tests::repeated_timestamps_offsets_and_translation ... ok
+test local::tests::local_sidecar_matches_artist_filename_and_utf16 ... ok
+test sync::tests::seeks_and_pause_follow_snapshot_without_drift ... ok
+test sync::tests::samples_map_monotonically_at_line_and_word_boundaries ... ok
+test local::tests::metadata_matches_a_sidecar_with_an_unrelated_filename_and_three_rows ... ok
+test io::log_tests::bounds_owned_logs_and_keeps_other_files ... ok
+test player_cache::tests::kugou_accepts_valid_hash_and_rejects_ambiguous_metadata_matches ... ok
+test local::tests::large_audio_keeps_bounded_header_lyrics ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_module_api-61066c7b742e9c0d.exe)
+
+running 3 tests
+test tests::response_ownership_and_panic_are_contained ... ok
+test inspection::tests::compatibility_checks_core_range_and_required_dependencies ... ok
+test inspection::tests::corrupt_image_returns_without_dialog_and_restores_error_mode ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_module_storage-b9344233fd1dcfca.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_music-93bf412b4926d0a4.exe)
+
+running 87 tests
+test artwork::tests::adjacent_tracks_on_the_same_album_can_share_a_thumbnail ... ok
+test media::domestic_tests::player_aliases_and_combined_titles_are_normalized ... ok
+test brimdeck_smtc::timeline_tests::apple_rounding_smooths_distinct_samples_but_does_not_guess_paused_position ... ok
+test brimdeck_smtc::timeline_tests::normalizes_nonzero_origin_and_keeps_seek_in_absolute_window ... ok
+test media::tests::only_named_players_are_excluded ... ok
+test brimdeck_smtc::timeline_tests::previous_track_progress_cannot_be_reused_by_new_metadata ... ok
+test clock::tests::seek_waits_for_matching_readback_without_aging_the_new_position ... ok
+test clock::tests::older_native_sample_cannot_reset_the_cursor_after_seek_readback ... ok
+test clock::tests::repeated_paused_timestamp_does_not_count_pause_time ... ok
+test clock::tests::measured_sources_follow_stalls_seeks_pause_and_speed_without_extrapolating ... ok
+test http::tests::expired_and_cancelled_never_open_network ... ok
+test media::domestic_tests::hash_namespaces_do_not_confuse_numeric_song_ids ... ok
+test media::tests::automatic_session_priority_keeps_paused_player_until_another_plays ... ok
+test brimdeck_smtc::tests::browser_ignores_transient_tab_but_accepts_persistent_change_or_fresh_song ... ok
+test media::tests::automatic_session_priority_skips_ghosts_but_keeps_transition_states ... ok
+test media::tests::exclusion_follows_aliases_and_the_diagnostic_pin ... ok
+test media::tests::rules_preserve_whitelist_boundaries ... ok
+test media_commands::tests::rapid_drag_keeps_latest_target_without_losing_pause ... ok
+test media_commands::tests::different_tracks_do_not_coalesce_and_queue_is_bounded ... ok
+test brimdeck_smtc::tests::only_missing_apple_album_is_recovered_from_artist_field ... ok
+test media::tests::missing_browser_toggle_keeps_legacy_lists_and_diagnostic_pins ... ok
+test netease::tests::reader_rejects_delays_future_and_impossible_samples ... ok
+test http::tests::url_encoding_is_utf8_and_never_injects_query ... ok
+test media::tests::browser_toggle_overrides_the_legacy_exclusion_on_each_read ... ok
+test clock::tests::source_changes_clear_old_anchors_and_missing_time_holds ... ok
+test artwork::tests::delayed_old_cover_and_old_jobs_cannot_replace_the_current_track ... ok
+test netease_attention::tests::attention_lease_rejects_other_windows_processes_and_expired_requests ... ok
+test netease_cdp::tests::ambiguous_and_foreign_pages_cannot_be_controlled ... ok
+test netease_cdp::tests::matches_only_the_expected_process_and_loopback_listener ... ok
+test netease_cdp::tests::dispatch_ack_requires_same_song_and_playback_instance ... ok
+test netease_cdp::tests::refuses_an_additional_ipv6_listener_on_the_control_port ... ok
+test netease_cdp::tests::only_numeric_song_ids_and_finite_seconds_form_expressions ... ok
+test netease_cdp::tests::rejects_nonlocal_or_injected_websocket_endpoints ... ok
+test netease_control::tests::configured_port_accepts_number_or_string_and_rejects_privileged_or_out_of_range ... ok
+test netease_control::tests::edge_rounding_does_not_reject_a_readback_within_the_requested_tolerance ... ok
+test netease_control::tests::malformed_targets_never_produce_commands ... ok
+test netease_control::tests::playback_acknowledgement_needs_a_fresh_post_command_change ... ok
+test netease_control::tests::launch_guard_receives_one_registered_switch ... ok
+test netease_control::tests::protocol_uses_absolute_seconds_and_numeric_json ... ok
+test netease_control::tests::stale_or_unconfirmed_positions_cannot_acknowledge_seek ... ok
+test netease_native::image::tests::image_parser_rejects_truncation_unsupported_architectures_and_overlapping_sections ... ok
+test netease_native::tests::play_identity_handles_both_msvc_pointer_widths ... ok
+test netease_native::tests::pointers_and_ambiguous_objects_are_checked ... ok
+test netease_native::tests::private_state_numbers_and_invalid_positions_are_rejected ... ok
+test netease_window::accessibility::tests::only_a_wide_timeline_in_the_play_controls_footer_is_accepted ... ok
+test netease_window::tests::hidden_provider_border_rounding_is_clipped_inside_the_renderer ... ok
+test netease_window::tests::malformed_rows_and_mini_player_geometry_never_produce_input ... ok
+test netease_window::resources::tests::comments_unknown_resources_and_incomplete_geometry_never_select_a_layout ... ok
+test runtime::lyric_timing_tests::lyric_offset_advances_or_delays_the_cursor_in_milliseconds ... ok
+test sampled_smtc::tests::a_stalled_sample_holds_until_player_reports_new_progress ... ok
+test sampled_smtc::tests::attach_uses_existing_timestamp_and_pause_ignores_timestamp_only_updates ... ok
+test netease_window::resources::tests::legacy_track_follows_resource_dimensions_and_media_query ... ok
+test qq_capture::tests::captures_full_track_and_resets_progress_on_song_change ... ok
+test sampled_smtc::tests::changed_rate_does_not_reage_an_existing_sample ... ok
+test sampled_smtc::tests::out_of_order_samples_do_not_move_lyrics_and_paused_seek_to_zero_works ... ok
+test shell::tests::only_scoped_startup_commands_are_accepted ... ok
+test shell::tests::tray_menu_process_becomes_per_monitor_dpi_aware ... ok
+test storage::tests::managed_time_and_enums_roundtrip ... ok
+test netease::tests::restored_readonly_samples_do_not_advertise_control ... ok
+test netease::tests::primary_artist_matches_collaboration_but_other_performers_never_do ... ok
+test netease::tests::short_page_gaps_hold_display_but_never_control ... ok
+test netease_window::tests::physical_coordinates_use_the_actual_timeline_width_and_dpi ... ok
+test netease_native::image::tests::read_only_code_and_unproven_stores_cannot_become_clocks ... ok
+test netease_native::image::tests::x86_absolute_operands_use_the_same_argument_proof ... ok
+test netease_native::image::tests::progress_and_duration_follow_arguments_even_when_addresses_are_reversed ... ok
+test netease_native::image::tests::member_locations_follow_this_through_stack_and_register_aliases ... ok
+test netease_native::image::tests::total_duration_is_an_object_member_not_the_buffer_callback_argument ... ok
+test sampled_smtc::tests::small_correction_is_continuous_but_real_seek_and_rate_are_respected ... ok
+test netease_window::tests::edge_drags_begin_inside_the_resolved_bar_at_each_scale ... ok
+test updates::mini_version_tests::mini_version_orders_between_base_and_next_patch ... ok
+test updates::tests::compares_numeric_versions_and_never_downgrades ... ok
+test updates::tests::domestic_urls_are_constructed_from_validated_attachment_ids ... ok
+test updates::tests::installed_rc_can_upgrade_to_stable_without_downgrading ... ok
+test updates::tests::numeric_stable_release_is_newer_than_installed_and_mini_versions ... ok
+test updates::tests::rejects_untrusted_tags_and_preview_releases ... ok
+test updates::tests::raw_manifest_requires_a_published_stable_release ... ok
+test updates::tests::installed_preview_can_upgrade_to_its_stable_release_without_downgrading ... ok
+test updates::tests::repositories_require_expected_hosts_and_two_safe_segments ... ok
+test io::log_tests::redacts_secrets_and_limits_each_event ... ok
+test netease_window::focus_guard_tests::native_root_guard_preserves_visibility_and_unrelated_style_bits ... ok
+test netease_window::focus_guard_tests::focus_guard_is_child_only_and_restores_only_its_added_bit ... ok
+test updates::tests::fallback_reads_only_canonical_repository_metadata ... ok
+test updates::tests::html_fallback_accepts_attribute_order_quotes_and_spacing ... ok
+test io::log_tests::bounds_owned_logs_and_keeps_other_files ... ok
+test shell::tests::startup_registration_commits_and_rolls_back ... ok
+test netease_cdp::tests::native_deadline_closes_a_stalled_handle_and_can_be_cancelled ... ok
+test netease_cdp::tests::a_stalled_local_http_peer_cannot_hold_the_control_worker ... ok
+
+test result: ok. 87 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_notifications-e2b7b116fd81fdaf.exe)
+
+running 30 tests
+test app_icon::tests::bare_process_names_take_the_process_path_branch_before_appsfolder ... ok
+test message_hints::tests::wechat_is_a_metadata_only_hint_with_toast_fallback ... ok
+test app_icon::tests::notification_source_accepts_executables_shortcuts_and_exact_app_ids ... ok
+test notification_store::tests::messaging_metadata_works_even_when_payload_column_does_not_exist ... ok
+test message_hints::tests::flashing_and_toast_share_cooldown_without_replaying_foreground ... ok
+test message_hints::tests::exact_processes_and_product_ids_only ... ok
+test notifications::tests::custom_apps_use_exact_identifiers ... ok
+test desktop_toast::tests::baseline_id_updates_cross_id_dedup_and_both_apps ... ok
+test notifications::tests::qq_rules_do_not_admit_qq_music_or_lookalikes ... ok
+test toast_avatar::tests::refuses_remote_relative_and_unsafe_paths ... ok
+test desktop_toast::tests::respects_pause_and_app_filters_and_preserves_real_lines ... ok
+test notifications::blacklist_tests::blocked_custom_ids_do_not_match_lookalikes ... ok
+test notifications::tests::disabling_qqnt_does_not_leave_it_allowed_by_legacy_rule ... ok
+test notifications::tests::message_hints_ignore_master_switch_but_not_pause ... ok
+test notification_store::tests::message_sources_do_not_cross_route_via_legacy_database ... ok
+test notifications::tests::messaging_toggles_and_alias_filters_do_not_fall_back_to_content ... ok
+test notifications::whitelist_option_tests::defaults_off_and_filters_only_when_enabled ... ok
+test notification_store::tests::new_store_starts_at_current_time_without_replaying_history ... ok
+test notifications::blacklist_tests::deny_takes_precedence_and_disabled_list_preserves_rules ... ok
+test notifications::tests::pause_defaults_off_and_is_independent_of_removed_dnd_option ... ok
+test toast_avatar::tests::only_qq_replacement_logos_are_candidates ... ok
+test notifications::tests::wechat_toast_shares_cooldown_with_taskbar_flash ... ok
+test app_icon::tests::explorer_process_image_path_resolves_to_a_real_file_when_running ... ok
+test notification_store::tests::decodes_utf8_bom_utf16be_and_header_title_entities ... ok
+test notification_store::tests::desktop_toast_apps_do_not_use_legacy_database_payloads ... ok
+test notification_store::tests::rejects_malformed_oversize_and_non_toast_payloads ... ok
+test toast_avatar::tests::normalizes_real_png_and_jpeg_to_small_icons ... ok
+test notification_store::tests::parses_escaped_xml_and_multiple_text_lines ... ok
+test notification_store::tests::wechat_toasts_never_parse ... ok
+test app_icon::tests::explorer_icon_contains_real_shell_pixels_and_missing_identity_falls_back ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_osd-4a213d09df96df11.exe)
+
+running 4 tests
+test engine::tests::disabled_children_reset_their_baseline ... ok
+test engine::tests::first_read_and_device_switch_are_silent ... ok
+test engine::tests::key_mask_only_reads_changed_keys ... ok
+test engine::tests::hint_copy_matches_the_state_and_never_claims_recording ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_render-bb1a135c9c976638.exe)
+
+running 24 tests
+test surface::startup_tests::deferred_filter_matches_eager_pixels_on_first_use_and_reuse ... ignored, requires a real Windows DX12 device
+test draw::continuous_tests::corners_have_straight_tangents_and_match_curvature_at_midpoint ... ok
+test draw::continuous_tests::radius_clamps_to_small_edges_and_invalid_input_is_square ... ok
+test brand_signature::tests::rossela_wordmark_has_seven_valid_glyphs ... ok
+test progress::tests::unknown_settings_fall_back_to_the_shipped_wavy_pill ... ok
+test text_quality::tests::font_units_cancel_the_draw_scale ... ok
+test text_quality::tests::baseline_is_a_no_op ... ok
+test text_quality::tests::gamma_is_honestly_reported_as_missing ... ok
+test text_quality::tests::tracking_shrinks_as_size_grows ... ok
+test progress::tests::every_thumb_stays_inside_its_box_and_is_not_empty ... ok
+test update_card::comet_tests::travel_starts_and_ends_at_rest_and_mirrors ... ok
+test progress::tests::drawing_every_style_produces_geometry ... ok
+test brand_signature::tests::reduced_motion_has_a_short_exit ... ok
+test text_quality::tests::quantization_stays_within_one_step ... ok
+test update_card::comet_tests::travel_stays_inside_the_track_for_long_phases ... ok
+test text_quality::tests::darkening_is_monotonic_and_bounded ... ok
+test material_symbols::tests::every_bundled_material_symbol_has_valid_visible_paths ... ok
+test update_card::comet_tests::wrap_keeps_explicit_breaks_and_never_exceeds_two_lines ... ok
+test transport_icons::tests::every_theme_has_every_glyph ... ok
+test draw::deferred_font_tests::bundled_mono_families_exist_and_space_mono_digits_share_one_advance ... ok
+test draw::deferred_font_tests::explicit_faces_register_the_japanese_fallback_when_needed ... ok
+test draw::deferred_font_tests::bundled_noto_does_not_enable_the_system_font_catalog ... ok
+test draw::deferred_font_tests::segoe_ui_variable_and_tnum_digits_work ... ok
+test draw::deferred_font_tests::a_theme_loads_only_its_requested_face_once ... ok
+
+test result: ok. 23 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\text_ab.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\text_ab-80ca932432b217f7.exe)
+
+running 3 tests
+test ab_text_quality_matrix ... ignored, requires a real Windows DX12 device
+test baseline_and_macos_style_differ_on_small_text ... ignored, requires a real Windows DX12 device
+test dense_cjk_keeps_its_counters ... ignored, requires a real Windows DX12 device
+
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\text_perf.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\text_perf-3f921ddcb916efdc.exe)
+
+running 1 test
+test policy_frame_cost ... ignored, requires a real Windows DX12 device
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_scene-64691cb4daff0071.exe)
+
+running 3 tests
+test scene_storage_tests::reset_reuses_the_buffer_when_no_snapshot_owns_it ... ok
+test scene_storage_tests::reset_detaches_while_the_presented_frame_remains_valid ... ok
+test scene_storage_tests::uniform_backdrop_requires_opaque_complete_coverage ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_shell_icon-c3f61d6e549d5ad4.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_sound-32944051b8771379.exe)
+
+running 5 tests
+test engine::catalogue_tests::reset_recommends_defaults_without_erasing_custom_or_volume ... ok
+test engine::catalogue_tests::selecting_builtin_keeps_custom_file_and_volume ... ok
+test engine::tests::malformed_chunk_lengths_are_rejected ... ok
+test engine::tests::chimes_are_valid_bounded_and_volume_zero_is_silent ... ok
+test engine::m3e_asset_tests::bundled_chimes_are_short_soft_44k_mono_blips ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_themes-da18c3daa90d1719.exe)
+
+running 27 tests
+test cover_color::tests::neutral_accent_stays_nearly_gray ... ok
+test cover_color::tests::disabled_and_collapsed_keep_original ... ok
+test theme_accent::tests::independent_theme_colours_and_readable_button_states ... ok
+test dynamic_color::tests::colour_motion_is_interruptible_and_reduced_motion_is_immediate ... ok
+test music_controls::tests::screenshot_regressions_and_custom_colours_stay_readable ... ok
+test dynamic_color::role_motion_tests::theme_change_cannot_crossfade_foreground_through_the_background ... ok
+test dynamic_color::tests::all_sources_resolve_with_explicit_stable_fallbacks ... ok
+test music_controls::tests::olive_screenshot_keeps_tinted_controls_instead_of_black ... ok
+test cover_color::tests::every_hue_yields_readable_accent ... ok
+test dynamic_color::role_motion_tests::retargets_the_live_roles_without_rebuilding_a_scheme ... ok
+test dynamic_color::tests::complete_roles_are_cached_consistently ... ok
+test cover_color::tests::colorful_noise_does_not_tint_monochrome_art ... ok
+test cover_color::tests::muted_cover_is_not_forced_to_chroma_thirty_six ... ok
+test cover_color::tests::bright_colour_is_darkened_and_preserves_hue ... ok
+test cover_color::tests::blue_and_green_subjects_keep_their_hue ... ok
+test monet::tests::transparent_and_neutral_covers_fall_back ... ok
+test cover_color::tests::every_pixel_can_contribute_instead_of_fixed_columns ... ok
+test cover_color::tests::small_color_subject_is_left_to_material_score ... ok
+test cover_color::tests::white_missing_and_transparent_art_use_neutral_fallback ... ok
+test dynamic_color::centre_tests::explicit_colours_and_island_fidelity_remain_independent ... ok
+test monet::tests::artwork_hue_drives_both_themes_with_readable_pairs ... ok
+test cover_color::tests::orange_subject_beats_a_large_flat_gray_background ... ok
+test music_controls::tests::extreme_covers_and_missing_artwork_keep_legible_hued_controls ... ok
+test dynamic_color::centre_tests::artwork_panels_use_restrained_roles_and_readable_pairs ... ok
+test music_controls::tests::material_and_cover_colours_keep_legible_skip_targets ... ok
+test dynamic_color::tests::dynamic_role_pairs_keep_readable_contrast ... ok
+test cover_color::tests::full_cover_quantizes_quickly ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.92s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_todos-46a2ee2fde45ba86.exe)
+
+running 18 tests
+test engine::tests::calendar_validation_including_leap_year ... ok
+test engine::tests::add_minutes_carries_days_months_and_leap_years ... ok
+test quick_reminder::tests::designed_error_vectors ... ok
+test quick_reminder::tests::relative_minutes_cross_month_and_year ... ok
+test quick_reminder::tests::titles_are_trimmed_and_limited ... ok
+test quick_reminder::tests::tomorrow_and_today_use_the_local_calendar ... ok
+test engine::tests::corrupt_store_is_never_overwritten ... ok
+test engine::tests::snooze_rejects_unknown_delays_and_completed_items ... ok
+test engine::tests::next_day_snooze_preserves_repeat_rule_and_rejects_past_targets ... ok
+test engine::tests::snooze_of_a_future_reminder_only_delays_its_own_moment ... ok
+test engine::tests::one_time_overdue_delivered_once_and_completed_never_alerts ... ok
+test engine::tests::markers_survive_restart_and_daily_completion_resets_next_day ... ok
+test engine::tests::editing_the_schedule_cancels_a_pending_snooze ... ok
+test engine::tests::undo_does_not_overwrite_external_edits_or_restore_a_deleted_item ... ok
+test engine::tests::undo_restores_the_original_item_when_a_completed_item_precedes_it ... ok
+test engine::tests::cross_midnight_snooze_survives_restart_and_keeps_the_daily_cycle ... ok
+test engine::tests::snooze_delivers_once_then_never_again_and_completion_cancels ... ok
+test engine::tests::undo_restores_daily_completion_marker_reminder_and_original_position ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_widgets-49e490ef227ca3a8.exe)
+
+running 51 tests
+test activities::tests::spring_retargets_from_its_current_position ... ok
+test weather_forecast::providers::tests::live_all_sources ... ignored, requires all public weather services using production WinInet transport
+test weather_forecast::providers::tests::live_domestic_sources_without_proxy ... ignored, requires live domestic services using production WinInet transport
+test desktop_widgets::style_tests::existing_placements_get_a_fixed_default ... ok
+test desktop_widgets::content_tests::old_placements_load_without_requiring_new_content ... ok
+test desktop_widgets::tests::calendar_handles_leap_years_and_sunday_boundaries ... ok
+test desktop_widgets::tests::cpu_uses_deltas_and_never_invents_samples ... ok
+test activities::tests::vertical_motion_and_short_drags_do_not_switch ... ok
+test desktop_widgets::tests::malformed_updates_never_mutate_a_placement ... ok
+test weather_forecast::pool::tests::hourly_beats_fast_three_hour_data_and_latency_orders_peers ... ok
+test weather_forecast::pool::tests::failures_cool_down_and_total_outage_keeps_partial_temperature ... ok
+test weather_forecast::pool::tests::missing_forecast_continues_and_dry_complete_forecast_stops ... ok
+test weather_forecast::pool::tests::outage_can_use_last_reading_but_not_as_a_fresh_forecast ... ok
+test weather_forecast::pool::tests::every_provider_can_take_over_and_repeated_success_does_not_probe_other_sources ... ok
+test weather_forecast::tests::live_wttr_transport_and_normalization ... ignored, requires the public wttr.in service
+test weather_forecast::providers::tests::missing_samples_are_not_a_dry_end ... ok
+test weather_forecast::providers::tests::brightsky_preceding_hour_and_station_distance_are_checked ... ok
+test weather_forecast::providers::tests::utc_request_dates_and_offset_timestamps_agree ... ok
+test weather_forecast::providers::tests::three_hour_forecast_is_not_minute_nowcasting ... ok
+test weather_forecast::providers::tests::met_next_hour_starts_at_its_timestamp_and_unknown_probability_stays_unknown ... ok
+test weather_forecast::providers::tests::date_parsing_and_offsets_cross_midnight ... ok
+test weather_forecast::providers::failed_shared_requests_are_tried_once_per_refresh ... ok
+test weather_forecast::providers::tests::toutiao_cross_midnight_sequence_missing_hours_and_city_mismatch ... ok
+test weather_forecast::providers::tests::midnight_bad_observation_uses_timed_forecast_without_changing_its_date ... ok
+test weather_forecast::tests::local_labels_cross_midnight_and_temperature_is_required ... ok
+test weather_forecast::providers::tests::seven_timer_timepoint_is_a_valid_time_and_unknown_types_break_coverage ... ok
+test weather_forecast::tests::fallback_preserves_temperature_and_never_claims_missing_rain_forecasts ... ok
+test weather_forecast::tests::missing_data_is_not_an_end_or_dry_weather ... ok
+test weather_http::live_weather_http ... ignored, requires the public Open-Meteo service
+test weather_forecast::tests::separates_rain_and_snow_and_reports_both_ends ... ok
+test widget_config::tests::calendar_validation_respects_leap_days ... ok
+test widget_config::tests::unsafe_launch_strings_and_partial_drives_are_rejected ... ok
+test widget_data::tests::live_weather_returns_real_city_temperature_and_timestamp ... ignored, requires the public Open-Meteo service
+test widget_data::tests::failed_weather_stops_loading_and_preserves_cached_readings ... ok
+test desktop_widgets::tests::damaged_data_is_retained_and_cannot_be_overwritten ... ok
+test wireless_battery::live_wireless_snapshot ... ignored, requires local Bluetooth hardware
+test wireless_battery::bounded_wait_tests::completed_operation_returns_its_real_value ... ok
+test wireless_battery::bounded_wait_tests::stalled_operation_cancels_at_deadline_without_joining ... ok
+test wireless_battery::tests::class_metadata_identifies_unbranded_audio_and_overrides_product_names ... ok
+test wireless_battery::tests::battery_on_later_profile_and_hid_sibling_is_not_lost ... ok
+test wireless_battery::tests::connection_refresh_does_not_spawn_overlapping_scans ... ok
+test wireless_battery::tests::device_categories_cover_common_names ... ok
+test desktop_widgets::tests::capacity_and_duplicate_ids_are_checked ... ok
+test widget_data::tests::statistics_count_only_running_focus_and_bound_the_last_tick ... ok
+test desktop_widgets::tests::failed_writes_roll_back_add_move_resize_and_remove ... ok
+test desktop_widgets::style_tests::independent_styles_roundtrip_and_invalid_style_is_atomic ... ok
+test desktop_widgets::tests::custom_size_and_hidden_roundtrip_and_preset_clears_them ... ok
+test desktop_widgets::content_tests::separate_notes_and_invalid_date_updates_survive_restart ... ok
+test desktop_widgets::tests::display_position_roundtrips_and_moves_an_entire_stack ... ok
+test widget_data::tests::world_clock_and_disk_widgets_receive_actual_system_data ... ok
+test desktop_widgets::tests::all_widget_kinds_and_sizes_roundtrip_at_negative_monitor_positions ... ok
+
+test result: ok. 45 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\lyric_archive-97de812842195da1.exe)
+
+running 4 tests
+test tests::hashes_files_and_bytes ... ok
+test tests::rejects_corrupt_data_and_unsafe_archives_are_left_to_the_caller ... ok
+test tests::embedded_archives_rebase_both_directory_and_local_entries ... ok
+test tests::round_trips_stored_and_deflated_entries ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\lyric_backend-58482eb8bd5e0b3e.exe)
+
+running 33 tests
+test http::tests::url_encoding_is_utf8_and_never_injects_query ... ok
+test updates::mini_version_tests::mini_version_orders_between_base_and_next_patch ... ok
+test shell::tests::only_scoped_startup_commands_are_accepted ... ok
+test http::tests::expired_and_cancelled_never_open_network ... ok
+test updates::tests::compares_numeric_versions_and_never_downgrades ... ok
+test updates::channel_tests::github_primary_never_queries_or_gets_overridden_by_the_mirror ... ok
+test updates::source_selection_tests::preferred_order_and_failover_are_real ... ok
+test updates::channel_tests::outdated_domestic_fallback_cannot_claim_no_updates ... ok
+test updates::channel_tests::stable_filters_beta_and_promotes_same_version_final ... ok
+test shell::tests::tray_menu_process_becomes_per_monitor_dpi_aware ... ok
+test updates::source_selection_tests::stable_ota_is_not_paused ... ok
+test storage::tests::managed_time_and_enums_roundtrip ... ok
+test updates::tests::domestic_urls_are_constructed_from_validated_attachment_ids ... ok
+test updates::tests::installed_rc_can_upgrade_to_stable_without_downgrading ... ok
+test updates::tests::invalid_stable_api_response_can_fall_back_to_published_manifest ... ok
+test updates::tests::installed_preview_can_upgrade_to_its_stable_release_without_downgrading ... ok
+test updates::tests::raw_manifest_requires_a_published_stable_release ... ok
+test updates::tests::rejects_untrusted_tags_and_preview_releases ... ok
+test updates::tests::release_body_is_legacy_compatible_and_empty_metadata_uses_matching_attachment ... ok
+test updates::tests::numeric_stable_release_is_newer_than_installed_and_mini_versions ... ok
+test updates::tests::repositories_require_expected_hosts_and_two_safe_segments ... ok
+test updates::channel_tests::release_selection_is_numeric_and_draft_safe ... ok
+test updates::tests::rate_limited_stable_api_checks_release_page_before_stale_manifest ... ok
+test io::log_tests::redacts_secrets_and_limits_each_event ... ok
+test updates::tests::fallback_reads_only_canonical_repository_metadata ... ok
+test updates::release_page_respects_preview_badge_on_numeric_tags ... ok
+test updates::channel_tests::public_release_list_fallback_reads_beta_titles_and_rejects_foreign_links ... ok
+test updates::tests::html_fallback_accepts_attribute_order_quotes_and_spacing ... ok
+test io::log_tests::bounds_owned_logs_and_keeps_other_files ... ok
+test http::quota_transport_tests::quota_credentials_do_not_follow_a_redirect ... ok
+test shell::tests::startup_registration_commits_and_rolls_back ... ok
+test ipc::ipc_tests::a_reply_larger_than_the_pipe_buffer_is_delivered_in_full ... ok
+test ipc::ipc_tests::concurrent_state_requests_never_hit_a_doomed_instance ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.72s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\lyric_bootstrap-f43a278043d147e4.exe)
+
+running 25 tests
+test payload::tests::portable_7z_extracts_and_validates_inventory ... ignored, set DOTISLE_7Z_TEST to a real portable .7z fixture
+test installer::tests::uninstall_dialog_defaults_to_keeping_data ... ok
+test updater::source_priority_tests::gitcode_mirror_prefers_the_7z_pair ... ignored
+test paths::tests::containment_rejects_traversal_and_mutable_folders ... ok
+test updater::source_priority_tests::official_hosts_include_gitcode_and_reject_lookalikes ... ok
+test paths::tests::path_comparisons_ignore_case_and_separators ... ok
+test launcher::startup_tests::launcher_preserves_login_mode_and_argument_boundaries ... ok
+test update_cleanup::tests::cleanup_never_traverses_mutable_or_parent_paths ... ok
+test updater::source_priority_tests::selected_download_source_and_exact_pair_are_preserved ... ok
+test updater::source_priority_tests::opaque_mirror_url_uses_the_exact_selected_package ... ok
+test payload::tests::extraction_rejects_traversal_and_folder_escapes ... ok
+test payload::tests::extraction_requires_declared_runtime_files ... ok
+test update_cleanup::tests::absent_success_receipt_and_partial_updates_keep_backups ... ok
+test updater::update_file_tests::unchanged_locked_assets_are_preserved_while_changed_files_are_updated ... ok
+test module_update::tests::rejects_wrong_schema_version_and_mutable_or_ambiguous_paths ... ok
+test installer::tests::keep_data_uninstall_leaves_user_files_and_removes_owned_files ... ok
+test installer::tests::registration_keeps_the_directory_quoted_and_the_entry_removable ... ok
+test installer::tests::unsafe_manifest_is_rejected_before_any_file_is_deleted ... ok
+test installer::tests::full_cleanup_preserves_unmanaged_files_and_foreign_data_is_protected ... ok
+test update_cleanup::tests::confirmed_update_cleans_backups_and_only_unmodified_owned_obsolete_files ... ok
+test module_update::tests::damaged_font_downloads_only_its_pack_and_portable_mode_stays_portable ... ok
+test module_update::tests::cancellation_and_corrupt_components_never_mutate_the_running_installation ... ok
+test module_update::tests::cross_version_without_intermediate_metadata_skips_unchanged_fonts_and_keeps_installed_mode ... ok
+test updater::update_file_tests::transient_sharing_lock_is_retried ... ok
+test updater::update_file_tests::locked_destination_does_not_get_rewritten_during_rollback ... ok
+
+test result: ok. 23 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 3.06s
+
+     Running unittests src\bin\launcher.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\lyric_launcher-d505b985f080960d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\setup.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\lyric_setup-5780035f86b7a05f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\uninstall.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\lyric_uninstall-b64175878f1e771c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\updater.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\lyric_updater-1db652e8864558ed.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\lyric_core-3e5aa2f7a2c9ce49.exe)
+
+running 46 tests
+test custom_layout::tests::rejects_duplicated_modules_unknown_controls_and_unsupported_versions ... ok
+test island_layout::independent_radius_tests::taskbar_anchor_clears_top_and_bottom_edges_by_twelve_dips ... ok
+test hotkey::tests::shapes_register_hot_key_cannot_take_are_refused ... ok
+test custom_layout::canvas_tests::an_untouched_custom_layout_keeps_the_active_preset_frame ... ok
+test hotkey::tests::digits_and_function_keys_are_accepted ... ok
+test custom_layout::canvas_tests::hidden_positioned_modules_never_reappear ... ok
+test hotkey::tests::spelling_is_case_insensitive_and_order_is_canonical ... ok
+test music_layout::copy_tests::the_header_and_lyric_lines_keep_their_classic_sources ... ok
+test hotkey::tests::the_virtual_key_codes_match_windows ... ok
+test identity::tests::identity_changes_with_song_and_artist ... ok
+test custom_layout::canvas_tests::moved_elements_and_seek_targets_share_native_geometry ... ok
+test custom_layout::canvas_tests::legacy_layouts_open_without_positions_and_reject_invalid_placements ... ok
+test custom_layout::tests::hidden_modules_have_no_target_and_json_roundtrips ... ok
+test island_layout::independent_radius_tests::capsule_shell_radius_never_squares_the_pill ... ok
+test island_layout::independent_radius_tests::taskbar_anchor_bottom_grows_upward_inside_host ... ok
+test island_layout::independent_radius_tests::taskbar_top_keeps_its_dock_center_after_compact_updates ... ok
+test motion_curve::tests::invalid_control_points_are_rejected ... ok
+test island_layout::independent_radius_tests::radii_follow_the_same_geometry_and_remain_independent ... ok
+test hotkey::tests::the_shipped_presets_survive_a_round_trip ... ok
+test music_layout::immersive_text_tests::context_has_compact_gaps_for_one_or_two_lines ... ok
+test music_layout::compact_shell_tests::compact_presets_keep_the_same_footer_within_the_small_shell ... ok
+test music_layout::cover_corner_tests::artwork_uses_cos17_12px_radius_for_50px_cover_and_half_radius_otherwise ... ok
+test music_layout::immersive_geometry_tests::immersive_has_the_shared_height_without_a_header_artwork_target ... ok
+test music_layout::immersive_text_tests::control_reveal_can_reverse_without_crossing_the_timeline ... ok
+test music_layout::fluid_cloud_layout_tests::fluid_cloud_keeps_disjoint_artwork_wide_lyric_stage_and_safe_controls ... ok
+test music_layout::obsidian_geometry_tests::default_expansion_keeps_art_lyrics_timeline_and_transport_separate ... ok
+test music_layout::tests::cos17_music_card_locks_tier_l_404x168_anchors ... ok
+test music_layout::tests::the_right_layout_mirrors_the_side_artwork ... ok
+test shared_motion::tests::drag_spring_constants_match_coloros17_physics ... ok
+test music_layout::immersive_geometry_tests::immersive_transition_does_not_grow_the_card_or_snap_in_reverse ... ok
+test shared_motion::tests::elastic_drag_clamps_scale_against_huge_offsets ... ok
+test shared_motion::tests::elastic_drag_follows_direction_and_mirrors_sign ... ok
+test music_layout::tests::every_layout_and_transition_keeps_uniform_artwork_and_text_clear ... ok
+test shared_motion::tests::elastic_drag_is_identity_at_rest ... ok
+test custom_layout::tests::every_module_order_keeps_visible_content_and_targets_apart ... ok
+test shared_motion::tests::reduced_motion_is_immediate ... ok
+test shared_motion::tests::release_spring_settles_within_one_second ... ok
+test shared_motion::tests::retargets_with_velocity_and_settles ... ok
+test music_layout::volume_geometry_tests::volume_targets_share_the_baseline_and_clear_every_other_button ... ok
+test identity::tests::dj_album_or_wrong_duration_never_pollutes_clean_track ... ok
+test identity::tests::punctuation_diacritics_and_collaborations ... ok
+test identity::tests::identity_rejects_variants_and_performers ... ok
+test motion_curve::tests::linear_and_emphasized_curves_have_correct_endpoints_and_are_monotonic ... ok
+test cache::tests::disk_cache_survives_replace_and_ignores_invalid_json ... ok
+test identity::tests::decorations_and_partial_collaboration_match_without_crossing_versions ... ok
+test identity::tests::title_feat_and_remaster_ost_and_bilingual_aliases_match_accurately ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\main.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\dotisle_core-e7ee2e8474f01751.exe)
+
+running 384 tests
+test activities::tests::spring_retargets_from_its_current_position ... ok
+test activities::tests::vertical_motion_and_short_drags_do_not_switch ... ok
+test activation::tests::source_identity_is_not_a_command ... ok
+test agent_island::tests::zcode_only_falls_back_to_tokens_without_either_window ... ok
+test agent_desktop::tests::patches_cannot_skip_missing_state ... ok
+test agent_island::tests::disabled_agents_never_open_an_empty_tile_and_cross_binding_uses_only_the_selected_process ... ok
+test agent_island::tests::all_prompt_choices_fit_above_custom_input_in_the_standard_shell ... ok
+test agent_island::tests::quota_pages_are_bounded_and_reachable_when_many_relays_share_a_trigger ... ok
+test agent_island::tests::antigravity_tile_follows_its_own_process_without_other_agents ... ok
+test agent_island::tests::relay_still_appears_when_its_codex_holder_is_running_with_local_quota_off ... ok
+test agent_island::tests::profile_quota_only_appears_with_its_own_desktop_or_selected_agent ... ok
+test ai_quota::antigravity::tests::owner_checks_exact_address_and_rejects_conflicts_or_truncated_data ... ok
+test ai_quota::codex::tests::rates_remain_unknown_when_the_account_has_no_limits ... ok
+test agent_island::tests::only_the_bound_running_agent_surfaces_a_relay_without_builtin_readings ... ok
+test agent_island::tests::agent_grid_fits_visible_tiles_without_clipping_and_does_not_match_web_hosts ... ok
+test ai_quota::sources::account::tests::quota_account_platform_fallback_only_on_rejected_key ... ok
+test ai_quota::sources::account::tests::quota_account_kimi_handles_both_shapes_without_guessing_missing_values ... ok
+test ai_quota::antigravity::tests::never_infers_a_window_from_an_older_model_record ... ok
+test ai_quota::sources::account::tests::quota_account_opencode_known_zero_and_missing_week_are_distinct ... ok
+test ai_quota::sources::account::tests::quota_account_command_code_uses_org_query_without_reclassifying_month ... ok
+test ai_quota::antigravity::tests::reads_cli_usage_and_keeps_full_windows_with_an_epoch_reset ... ok
+test ai_quota::antigravity::tests::keeps_gemini_windows_separate_from_shared_claude_gpt_and_argon ... ok
+test agent_island::tests::requires_each_answer_and_sends_only_once ... ok
+test ai_quota::sources::account::tests::quota_account_mimo_api_sums_only_response_currency ... ok
+test agent_desktop::tests::only_offered_options_and_current_questions_can_be_sent ... ok
+test ai_quota::sources::account::tests::quota_account_mimo_linked_never_probes_wrong_cluster_or_untrusted_host ... ok
+test ai_quota::sources::account::tests::quota_account_mimo_pins_token_plan_to_issuer_and_reports_credits_not_windows ... ok
+test ai_quota::sources::ark::tests::hmac_reference_vector ... ok
+test ai_quota::sources::browser::cookie_tests::doubao_real_windows_and_unknown_are_distinct ... ok
+test ai_quota::sources::aliyun::tests::reads_cny_balance_and_optional_credit_without_windows ... ok
+test ai_quota::sources::aliyun::tests::acs3_signature_matches_reference_vector ... ok
+test ai_quota::sources::aliyun::tests::malformed_and_missing_fields_are_not_zero_balance ... ok
+test ai_quota::sources::aliyun::tests::falls_back_to_cash_and_defaults_missing_currency_to_cny ... ok
+test ai_quota::sources::browser::tests::workbuddy_uses_personal_account_and_does_not_echo_credential ... ok
+test ai_quota::sources::aliyun::tests::api_errors_are_classified_without_leaking_the_secret ... ok
+test ai_quota::sources::browser::cookie_tests::dola_uses_overview_and_passes_only_its_cookie_and_csrf ... ok
+test ai_quota::sources::browser::tests::qwen_plan_reads_active_capacity_and_pins_edition ... ok
+test ai_quota::sources::ark::tests::queries_use_edition_domains_and_real_windows ... ok
+test ai_quota::sources::desktop::tests::quota_desktop_codeagent_credits_use_cst_and_never_weekly_or_5h ... ok
+test ai_quota::sources::tests::cloud_ak_sources_dispatch_without_a_user_site ... ok
+test ai_quota::sources::desktop::tests::cursor_keeps_billing_cycles_distinct_from_weekly_and_never_invents_5h ... ok
+test ai_quota::sources::desktop::tests::quota_desktop_grok_is_weekly_only_and_pooled_is_not_zero ... ok
+test ai_quota::sources::desktop::tests::quota_desktop_kimi_configuration_pins_issuer_and_path ... ok
+test ai_quota::sources::tests::relay_pins_origin_and_never_allows_external_plain_http ... ok
+test ai_quota::sources::tests::native_parsers_keep_units_and_windows ... ok
+test ai_quota::sources::zcode::tests::display_order_prefers_active_windows_including_zero_then_tokens ... ok
+test ai_quota::sources::tests::quota_catalog_includes_antigravity_but_not_usage_only_pi ... ok
+test ai_quota::sources::tests::dsh_grant_is_restricted_to_its_real_issuer ... ok
+test ai_quota::sources::tests::relay_balance_preserves_raw_units_and_only_uses_confirmed_money ... ok
+test ai_quota::sources::zcode::tests::start_plan_displays_remaining_token_not_used_or_credential ... ok
+test ai_quota::tests::antigravity_refreshes_on_launch_then_retries_until_its_service_is_ready ... ok
+test ai_quota::tests::relay_agent_start_is_scoped_to_its_binding_and_never_on_periodic_ticks ... ok
+test ai_quota::tests::relay_island_displays_actual_balances_without_confusing_usage_and_expiry ... ok
+test ai_quota::tests::strictly_below_and_only_one_per_crossing ... ok
+test ai_quota::tests::relay_unit_defaults_to_usd_and_formats_the_selected_unit ... ok
+test banner::retirement_tests::playback_arriving_mid_exit_preserves_the_live_surface ... ok
+test ai_quota::tests::source_agent_binding_is_backward_compatible_and_excludes_builtin_sources ... ok
+test ai_quota::tests::window_duration_controls_classification_and_expired_is_not_zero ... ok
+test banner::retirement_tests::idle_notification_retires_without_visiting_a_blank_capsule ... ok
+test capsule_alert::tests::a2_design_surfaces_keep_explicit_privacy_and_low_battery_state ... ok
+test ai_quota::tests::relay_warning_edges_ignore_missing_and_rearm_after_recharge ... ok
+test ai_quota::antigravity::tests::socket_owner_matches_actual_windows_listener ... ok
+test banner::tests::close_returns_to_original_surface ... ok
+test capsule_alert::tests::precipitation_reminders_are_deduplicated_and_stale_is_silent ... ok
+test capsule_alert::tests::message_capsule_restores_classic_and_mini_without_content ... ok
+test capsule_alert::tests::queue_is_bounded_and_one_message_uses_one_surface ... ok
+test capsule_alert::tests::delayed_battery_refreshes_existing_connection_without_second_popup ... ok
+test capsule_alert::tests::dedicated_card_geometry_fits_host_and_bottom_anchor ... ok
+test capsule_alert::tests::reconnect_is_not_suppressed_for_two_minutes ... ok
+test compact::stability_tests::alternating_short_and_long_snapshots_never_repeatedly_contract ... ok
+test capsule_alert::tests::unknown_and_exact_twenty_do_not_trigger ... ok
+test capsule_alert::tests::taskbar_popup_routes_wellness_but_keeps_quota_on_the_island ... ok
+test bottom_osd::tests::bottom_osd_host_surface_carries_the_high_contrast_setting ... ok
+test banner::tests::retarget_preserves_position_and_velocity ... ok
+test capsule_alert::tests::water_and_dismiss_targets_fit_and_do_not_overlap ... ok
+test capsule_alert::tests::verification_preempts_active_alert_immediately_and_dedups_within_30s ... ok
+test compact::mini_resize_tests::mini_resize_can_settle_at_half_height_without_changing_classic_minimum ... ok
+test compact::primary_content_tests::normalize_line_collapses_dirty_spaces ... ok
+test compact::responsive_tests::contraction_is_smooth_monotonic_and_nearly_settled_in_300ms ... ok
+test compact::responsive_tests::stable_short_lyrics_confirm_promptly_but_single_bad_samples_do_not ... ok
+test capsule_alert::tests::silent_connections_baseline_and_low_battery_hysteresis ... ok
+test compact::stability_tests::manual_changes_and_initial_layout_do_not_wait_for_lyrics ... ok
+test compact::stability_tests::growth_is_prompt_and_contraction_waits_for_a_settled_line ... ok
+test compact::primary_content_tests::blank_lyrics_keep_a_readable_song_or_idle_label ... ok
+test ai_quota::sources::zcode::tests::windows_cng_authenticates_before_returning_plaintext ... ok
+test compact::stability_tests::reversing_a_resize_never_moves_away_from_the_new_target ... ok
+test compact::tests::a1_capsule_grows_a_second_row_only_with_a_live_lyric ... ok
+test compact::tests::capsule_grows_only_when_two_lines_need_the_room ... ok
+test compact::tests::resize_height_leads_the_width ... ok
+test compact::tests::resize_animates_both_axes_and_reverses_without_a_jump ... ok
+test compact::tests::resize_settles_inside_the_longest_lyric_pause ... ok
+test compact::tests::resize_targets_are_clamped_and_animation_off_snaps ... ok
+test config::acrylic_slider_tests::the_card_starts_frosted_and_the_strip_starts_untouched ... ok
+test config::custom_layout_settings_tests::malformed_layout_cannot_replace_settings_and_builtin_selection_can_disable_it ... ok
+test config::expressive_preferences::centre_monet_and_lyric_colour_are_independent_and_persist_false ... ok
+test config::classic_capsule_tests::capsule_material_is_independent_and_validated ... ok
+test config::player_filter_tests::running_the_conversion_twice_changes_nothing ... ok
+test config::player_filter_tests::a_fresh_install_only_silences_the_browser ... ok
+test config::player_filter_tests::a_pinned_verification_install_silences_every_built_in_player ... ok
+test config::player_filter_tests::an_upgraded_install_keeps_what_it_had_switched_off ... ok
+test config::monet_preference_tests::all_material_defaults_are_smoked_crystal_without_monet ... ok
+test config::material_tests::material_defaults_to_smoked_crystal_and_accepts_three_values ... ok
+test config::player_filter_ui_tests::the_mode_browser_and_selection_are_closed_sets ... ok
+test config::acrylic_slider_tests::both_sliders_are_clamped_to_a_percentage_and_the_target_is_a_closed_set ... ok
+test config::expanded_material_tests::both_capsules_accept_two_materials_and_reject_retired_values ... ok
+test config::player_filter_ui_tests::the_response_profile_defaults_to_every_player_with_browser_off ... ok
+test ai_quota::sources::custom::tests::custom_fetch_usage_can_read_only_its_statically_approved_input ... ok
+test config::taskbar_layout_setting_tests::free_dock_sliders_are_accepted ... ok
+test config::unified_osd_tests::fullscreen_auto_hide_defaults_on_and_can_be_disabled ... ok
+test config::unified_osd_tests::one_osd_switch_controls_all_legacy_aliases ... ok
+test config::workflow_module_tests::an_empty_library_is_valid_because_every_module_can_be_deleted ... ok
+test config::unified_osd_tests::mini_material_has_an_independent_clear_default_and_three_choices ... ok
+test config::workflow_module_tests::duplicate_ids_are_rejected_even_when_names_differ ... ok
+test config::workflow_module_tests::modules_are_normalized_to_id_name_minutes_and_kind ... ok
+test config::expanded_material_tests::fresh_install_starts_in_classic_and_hides_paused_music ... ok
+test config::classic_capsule_tests::legacy_zero_capsule_radius_is_rejected_and_healed_to_automatic ... ok
+test config::workflow_module_tests::the_library_ships_the_six_built_in_modules ... ok
+test config::workflow_module_tests::the_capacity_limit_is_twenty_four ... ok
+test activity_delete_tests::deleting_update_cards_keeps_the_download_and_install_action_and_can_be_reopened_explicitly ... ok
+test custom_composition_tests::custom_retarget_starts_at_the_presented_geometry_and_reduced_motion_is_immediate ... ok
+test custom_composition_tests::enabling_custom_layout_keeps_the_music_card_frame ... ok
+test displays::tests::enumerate_finds_primary_display_and_resolves_default ... ok
+test config::progress_style_tests::legacy_upward_hide_preferences_are_removed_on_load ... ok
+test config::retired_theme_tests::the_hidden_theme_keys_are_dropped_and_the_classic_layout_survives ... ok
+test config::expressive_preferences::the_default_font_survives_and_unknown_system_families_are_rejected ... ok
+test frame_pacing::tests::high_refresh_displays_keep_their_rate ... ok
+test frame_pacing::tests::intervals_match_the_selected_rate ... ok
+test foreground::tests::display_names_and_path_identity ... ok
+test frame_pacing::tests::slower_displays_keep_their_rate ... ok
+test frame_pacing::tests::unknown_or_invalid_rates_fall_back_to_sixty ... ok
+test config::workflow_module_tests::names_minutes_and_kinds_are_bounded ... ok
+test gesture_practice::tests::input_modes_determine_the_exact_lesson_sequence ... ok
+test hide_gesture_tests::an_upward_drag_is_neither_a_click_nor_a_horizontal_swipe ... ok
+test gesture_practice::tests::stale_or_wrong_gestures_never_finish_a_lesson ... ok
+test custom_composition_tests::reordered_native_targets_follow_paint_in_both_size_modes ... ok
+test hide_gesture_tests::fullscreen_retracts_only_wellness_even_if_it_was_already_queued_or_visible ... ok
+test hide_gesture_tests::hide_is_available_with_one_component_and_preserves_timers ... ok
+test hide_gesture_tests::four_way_island_strip_and_mini_morphs_start_smoothly_and_interrupt_cleanly ... ok
+test hide_gesture_tests::hidden_display_switches_between_none_strip_and_mini ... ok
+test hide_gesture_tests::extension_switches_reuse_configuration_and_drop_live_state ... ok
+test config::material_tests::legacy_glass_flag_migrates_once ... ok
+test consent::tests::acceptance_survives_updates_but_requires_explicit_decision ... ok
+test activity_delete_tests::delete_targets_work_in_classic_and_mini_without_stealing_content_or_gestures ... ok
+test hide_gesture_tests::hint_theme_carries_the_high_contrast_setting_into_every_popup_host ... ok
+test hide_gesture_tests::practice_skips_swipe_when_only_one_component_exists ... ok
+test custom_composition_tests::hidden_controls_and_progress_leave_no_stale_hotspots ... ok
+test hide_gesture_tests::left_click_strip_morphs_directly_into_card ... ok
+test appearance_update_tests::dragging_previews_without_saving_or_mutating_other_preferences ... ok
+test activity_delete_tests::deletion_cannot_hover_open_the_next_card_during_the_closing_morph ... ok
+test config::progress_style_tests::both_seek_bar_choices_default_to_the_shipped_look_and_reject_unknown_values ... ok
+test hide_gesture_tests::practice_recover_step_shows_the_strip_and_finishes_on_click ... ok
+test hide_gesture_tests::wellness_settings_and_suppression_gate_real_island_alerts ... ok
+test hide_gesture_tests::right_click_collapse_always_animates_to_strip_even_if_fading ... ok
+test hide_gesture_tests::size_mode_toggle_starts_from_previous_geometry_instead_of_target ... ok
+test app_icon::tests::notification_icon_cache_is_async_shared_by_size_and_caches_misses ... ok
+test hide_gesture_tests::reveal_from_strip_or_mini_relays_live_lyric_immediately_without_blank_frame ... ok
+test activity_delete_tests::deleting_the_todo_card_preserves_tasks_and_failed_plugin_deletion_preserves_the_card ... ok
+test interaction_tests::floating_host_is_clamped_above_short_work_areas ... ok
+test interaction_tests::body_click_option_is_boolean_and_preserves_other_settings ... ok
+test hide_gesture_tests::widget_extension_releases_owned_state_and_preserves_shared_sampling ... ok
+test immersive_hover_tests::timeline_drag_keeps_controls_until_release_and_reduced_motion_settles ... ok
+test integrated_taskbar_tests::taskbar_music_flyout_has_one_size_at_either_edge ... ok
+test interaction_tests::captured_swipe_keeps_card_actions_gated_until_release ... ok
+test immersive_hover_tests::hidden_music_controls_have_no_progress_or_button_hotspots ... ok
+test interaction_tests::plain_music_card_cover_does_not_open_queue ... ok
+test interaction_tests::module_switch_never_hits_settled_targets_before_the_slide_finishes ... ok
+test interaction_tests::liquid_drag_targets_elastic_offsets_without_moving_the_window ... ok
+test interaction_tests::disabled_body_click_does_not_expand_but_cover_does ... ok
+test interaction_tests::pointer_crosses_the_magnetic_gap_within_leave_grace ... ok
+test interaction_tests::queue_uses_the_same_shell_and_never_paints_placeholder_rows ... ok
+test immersive_hover_tests::header_artwork_is_removed_but_title_open_and_lyric_context_remain ... ok
+test interaction_tests::enabled_body_click_expands_without_changing_playback ... ok
+test interaction_tests::reverse_and_different_height_switches_keep_the_same_gate ... ok
+test interaction_tests::reveal_gates_seek_and_volume_but_the_settled_card_routes_both ... ok
+test island_work::tests::snooze_undo_indexes_the_full_list_not_the_visible_rows ... ok
+test island_work::tests::preview_identity_is_bounded_unique_and_not_clipboard_text ... ok
+test island_work::tests::queue_card_never_invents_rows ... ok
+test island_work::tests::queue_layer_fits_two_complete_rows_and_can_scroll_to_the_end ... ok
+test island_work::tests::press_identity_is_not_a_list_index ... ok
+test island_work::tests::snooze_undo_is_refused_after_an_external_reorder_or_delete ... ok
+test island_work::tests::whole_row_remains_complete_when_there_is_no_future_reminder ... ok
+test interaction_tests::releasing_a_swipe_keeps_the_rendered_position_continuous ... ok
+test layout::a1_layout_tests::a1_timer_and_todo_targets_are_disjoint_from_footer ... ok
+test layout::a1_layout_tests::a1_tool_controls_stay_inside_the_reference_card ... ok
+test layout::expressive_tests::taskbar_widget_buttons_stay_disjoint_inside_capsule ... ok
+test layout::expressive_tests::tool_targets_remain_disjoint_inside_the_card ... ok
+test layout::expressive_tests::update_close_is_separate_from_body_and_primary ... ok
+test layout::focus_layout_tests::all_three_layouts_keep_lyrics_and_controls_separate ... ok
+test layout::mini_tests::mini_timer_hits_match_painted_buttons ... ok
+test interaction_tests::short_swipe_returns_without_changing_the_component ... ok
+test layout::mini_tests::mini_music_targets_stay_clear_of_timeline ... ok
+test layout::mini_tests::mini_update_close_and_primary_targets_match_the_painted_card ... ok
+test layout::tests::todo_content_has_safe_insets_and_nonoverlapping_targets ... ok
+test layout::music_spacing_tests::switching_layouts_uses_the_same_live_geometry_in_both_directions ... ok
+test layout::tests::todo_scroll_viewport_reveals_all_items_and_translates_hit_targets ... ok
+test liquid_timer::tests::invalid_and_endpoint_progress_is_bounded ... ok
+test layout::music_spacing_tests::compact_layouts_keep_text_controls_and_pointer_targets_disjoint ... ok
+test login_tests::practice_is_required_once_in_normal_launches ... ok
+test liquid_timer::tests::liquid_geometry_stays_inside_its_capsule_height ... ok
+test lyric_presentation::tests::translation_can_reverse_halfway_and_finishes_with_no_reserved_row ... ok
+test lyric_presentation::tests::fill_interpolates_measured_samples_and_never_predicts_through_pause_or_seek ... ok
+test lyric_presentation::tests::translation_rows_use_only_the_current_translation ... ok
+test interaction_tests::volume_rail_is_a_bounded_demo_drag_and_never_touches_system_audio ... ok
+test mail_otp::tests::rejects_plaintext_malformed_or_oversized_mail ... ok
+test interaction_tests::swipes_work_on_both_views_but_leave_controls_alone ... ok
+test layout::throw_geometry_tests::toss_stays_in_host_and_retraces_the_same_path ... ok
+test morph_transition::tests::card_to_strip_morph ... ok
+test morph_transition::tests::mid_flight_interruption_preserves_position_and_velocity_continuity ... ok
+test morph_transition::tests::normal_mini_morph_never_has_blank_black_frame ... ok
+test morph_transition::tests::reduced_motion_snaps_immediately ... ok
+test morph_transition::tests::all_four_transitions_land_on_exact_endpoints_and_settle_within_budget ... ok
+test morph_transition::tests::restore_transitions_exhibit_subtle_apple_overshoot_without_jagged_oscillation ... ok
+test mini_behavior_tests::acrylic_tool_and_resident_cards_use_the_shared_expanded_geometry ... ok
+test mini_behavior_tests::every_activity_uses_the_music_frame_in_both_size_modes ... ok
+test morph_transition::tests::strip_restore_reveals_content_alongside_dark_shell ... ok
+test mini_behavior_tests::mini_defaults_and_validation_survive_serialization ... ok
+test morph_transition::tests::strip_to_card_single_continuous_morph ... ok
+test motion::curve_tests::custom_curve_drives_the_real_master_channel_and_preserves_reversal ... ok
+test mini_behavior_tests::mini_hit_region_has_no_satellite_or_invisible_cover ... ok
+test mini_behavior_tests::collapsed_modules_share_the_fixed_size_with_or_without_translation ... ok
+test motion::softness_tests::interrupted_shape_uses_the_same_softness_in_both_directions ... ok
+test motion::softness_tests::motion_softness_is_bounded_symmetric_and_crisp_at_rest ... ok
+test motion::tests::fluid_contents_trail_the_outline ... ok
+test motion::tests::fluid_reversal_preserves_the_first_real_frame_and_all_channel_velocities ... ok
+test motion::tests::fluid_lands_on_the_same_endpoints ... ok
+test motion::tests::fluid_reverses_without_a_jump ... ok
+test activity_delete_tests::clicking_x_deletes_only_the_selected_timer_and_plugin_registration_stays_deleted ... ok
+test manual_retirement_tests::closing_playing_music_preserves_the_capsule ... ok
+test motion::tests::fluid_is_monotonic_and_never_opens_from_zero ... ok
+test motion::tests::fluid_settles_within_the_drawer_budget ... ok
+test motion::tests::reversal_preserves_sampled_position_and_velocity ... ok
+test motion::tests::rubber_band_resists_instead_of_stopping ... ok
+test motion::content_handoff_tests::every_forward_reverse_and_interrupted_frame_has_visible_content ... ok
+test motion::tests::stored_expanded_radius_can_never_square_the_card ... ok
+test motion::tests::damping_branches_settle_without_nan ... ok
+test popup_acrylic::tests::shell_radius_caps_popup_contours_at_thirty_dips ... ok
+test motion::content_handoff_tests::compact_and_card_tracks_never_paint_two_readable_copies ... ok
+test popup_acrylic::tests::squircle_stays_inside_the_card_for_every_a2_height ... ok
+test progress::tests::advances_on_every_frame_between_source_updates ... ok
+test progress::tests::does_not_run_indefinitely_when_source_stops_reporting ... ok
+test progress::tests::pause_seek_and_track_change_land_on_confirmed_position ... ok
+test progress::tests::unknown_duration_keeps_elapsed_time_without_inventing_percentage ... ok
+test reminder_plugins::tests::away_resets_stand_but_pauses_water_and_changes_are_independent ... ok
+test manual_retirement_tests::closing_a_tray_expansion_keeps_its_content_and_starts_retirement_immediately ... ok
+test reminder_plugins::tests::disabled_reminders_have_no_progress_and_reenable_from_zero ... ok
+test reminder_plugins::tests::manual_integer_is_required_and_bad_persisted_values_are_inert ... ok
+test reminder_plugins::tests::hydration_targets_validate_and_logging_is_local_day_scoped ... ok
+test module_updates::tests::consumed_journal_cannot_replace_newer_module_state ... ok
+test renderer::a2_popup_material_tests::every_popup_route_uses_the_surface_high_contrast_state ... ok
+test renderer::a2_popup_material_tests::from_setting_accepts_the_three_material_keys_and_migrates_retired_names ... ok
+test renderer::a2_popup_material_tests::a1_shell_route_is_smoked_crystal_only_and_excludes_taskbar_and_popups ... ok
+test reminder_plugins::tests::suppressed_deadlines_do_not_replay_and_edit_starts_new_interval ... ok
+test renderer::a2_popup_material_tests::notification_handoff_keeps_outgoing_and_incoming_text_apart ... ok
+test renderer::a2_popup_material_tests::pure_material_selections_stay_on_their_own_shell_pipeline_through_morph ... ok
+test renderer::acrylic_cover_tests::acrylic_cover_frost_is_zero_at_zero_and_independent_of_source_resolution ... ok
+test renderer::acrylic_cover_tests::acrylic_cover_tone_preserves_midtones_and_caps_pure_white_for_contrast ... ok
+test renderer::lyric_marquee_tests::cycle_restarts_at_the_origin_after_the_end_dwell ... ok
+test renderer::lyric_marquee_tests::end_dwell_shows_the_last_glyph_for_1_2_seconds ... ok
+test renderer::acrylic_cover_tests::acrylic_cover_uses_capsule_frost_when_collapsed_and_card_frost_when_expanded ... ok
+test renderer::lyric_marquee_tests::first_dwell_holds_the_origin_for_1_2_seconds ... ok
+test renderer::lyric_marquee_tests::scrolling_is_linear_at_the_configured_speed ... ok
+test music_jump_tests::console_tabs_change_the_card_without_controlling_playback ... ok
+test renderer::lyric_marquee_tests::short_lines_never_move ... ok
+test renderer::lyric_marquee_tests::offset_stays_inside_the_overflow_for_a_full_minute ... ok
+test renderer::review_fix_tests::audio_device_name_strips_driver_parentheses ... ok
+test music_jump_tests::music_title_and_cover_follow_independent_switch ... ok
+test renderer::review_fix_tests::hydration_shared_water_layout_stays_intact ... ok
+test mini_behavior_tests::quota_satellite_uses_the_next_activity_instead_of_music ... ok
+test renderer::review_fix_tests::hydration_tile_and_text_origin_use_unified_a2_alignment ... ok
+test renderer::review_fix_tests::paint_safe_radius_never_paints_a_square_shell ... ok
+test renderer::review_fix_tests::taskbar_widget_buttons_keep_three_non_overlapping_hit_targets ... ok
+test renderer::review_fix_tests::a1_obsidian_music_covers_all_three_primary_layouts ... ok
+test netease_seek_request_tests::ipc_seek_requires_numeric_seconds_and_accepts_valid_demo_position ... ok
+test resident::tests::disconnect_skips_device_pages_and_removes_dashboard_rows ... ok
+test resident::tests::holds_the_same_page_while_obscured_and_refreshes_only_visible_changes ... ok
+test resident::tests::loops_through_selected_pages_and_connected_devices ... ok
+test progress_rail_tests::every_layout_and_both_card_sizes_share_the_four_pixel_rail ... ok
+test settings_pipe_fixture::private_settings_pipe ... ignored, driven by the isolated control-center HWND integration runner
+test settings_pipe_fixture::private_settings_reload ... ignored, loads the completed private run in a fresh process
+test screen_time::tests::inactive_sample_does_not_increase_active_time ... ok
+test screen_time::tests::splits_midnight_and_never_invents_yesterday ... ok
+test mini_behavior_tests::classic_and_mini_share_the_expanded_frame_and_music_targets ... ok
+test surface::independent_appearance_tests::capsule_preferences_cannot_change_expanded_music ... ok
+test surface::independent_appearance_tests::card_preferences_cannot_recolour_or_overlay_a_disabled_capsule ... ok
+test surface::independent_appearance_tests::light_field_glass_supports_cover_background_and_overlay ... ok
+test surface::independent_appearance_tests::overlay_and_monet_can_be_toggled_in_every_combination ... ok
+test surface::independent_appearance_tests::only_smoked_crystal_owns_the_popup_shell_and_all_three_materials_stay_distinct ... ok
+test resident_tests::residency_does_not_override_explicit_hide ... ok
+test taskbar::foreground_guard_tests::confinement_to_either_display_is_not_the_full_virtual_desktop ... ok
+test surface::independent_appearance_tests::acrylic_controls_have_distinct_endpoints_and_a_monotonic_range ... ok
+test taskbar::foreground_guard_tests::recognizes_borderless_fullscreen_on_an_extended_monitor_without_treating_maximized_apps_as_games ... ok
+test taskbar::tests::free_mode_interpolates_across_safe_taskbar_span ... ok
+test surface::tests::acrylic_artwork_layer_respects_its_independent_switches ... ok
+test resident_tests::residency_keeps_idle_surface_after_transients_and_cancels_pending_hide ... ok
+test taskbar::tests::left_aligned_or_right_mode_docks_beside_system_tray ... ok
+test taskbar::tests::top_dock_slider_remains_monotonic_after_layout_refresh ... ok
+test taskbar::tests::win11_centered_auto_docks_left_without_clipping_card ... ok
+test stable_layout_tests::disabling_animation_applies_the_new_bounds_in_the_same_frame ... ok
+test taskbar::visibility_tests::top_and_bottom_reveal_strips_are_not_visible_taskbars ... ok
+test surface::tests::an_acrylic_strip_reads_like_the_acrylic_card ... ok
+test top_popup::tests::host_plan_keeps_every_tall_alert_and_its_shadow_padding ... ok
+test resident_tests::verification_restores_manual_hide_even_when_residency_is_enabled ... ok
+test top_popup::tests::hydration_and_wellness_click_targets_are_explicit ... ok
+test surface::tests::hints_use_the_same_material_as_the_expanded_card_even_when_music_is_collapsed ... ok
+test top_popup::tests::hydration_layout_fits_single_primary_button_in_standard_card ... ok
+test stable_layout_tests::rebuilding_for_a_setting_preserves_the_live_capsule_width ... ok
+test interaction_tests::mouse_and_keyboard_reminders_default_off ... ok
+test top_popup::tests::top_popup_host_surface_carries_the_high_contrast_setting ... ok
+test resident_tests::idle_island_is_opaque_and_interactive_without_music ... ok
+test surface::tests::switching_expanded_material_does_not_change_the_collapsed_strip ... ok
+test transient_exit_tests::paused_track_follows_visibility_preference_and_running_timer_wins ... ok
+test timer_boundary_tests::next_does_not_inherit_time_spent_waiting ... ok
+test timer_boundary_tests::new_timer_does_not_inherit_the_previous_idle_gap ... ok
+test timer_boundary_tests::native_duplicate_skip_is_rejected ... ok
+test timer_boundary_tests::primary_button_cannot_turn_a_stale_pause_into_next ... ok
+test timer_boundary_tests::resume_settles_paused_time_without_resetting_other_clocks ... ok
+test overview_widgets::tests::overview_tiles_persist_without_desktop_placements ... ok
+test diagnostics::tests::bundle_summarises_errors_and_keeps_the_log_tail ... ok
+test interaction_tests::rounded_hit_testing_survives_degenerate_morph_endpoints ... ok
+test overview_widgets::tests::updates_are_atomic_and_invalid_content_is_rejected ... ok
+test update_activity::tests::a_prepared_update_leaves_the_island_when_the_main_window_closes ... ok
+test update_activity::tests::closing_a_finished_reminder_leaves_the_activity_cycle ... ok
+test update_activity::tests::cancel_is_rejected_while_installing_and_accepted_while_downloading ... ok
+test update_activity::tests::only_active_work_is_busy_and_ready_never_holds_the_island ... ok
+test transient_exit_tests::queued_notice_and_active_hint_prevent_early_surface_retirement ... ok
+test update_activity::tests::rejects_forged_and_stale_progress ... ok
+test update_activity::tests::percent_comes_only_from_byte_counts_and_unknown_lengths_stay_indeterminate ... ok
+test transient_exit_tests::playback_arriving_during_exit_restores_the_live_capsule ... ok
+test transient_exit_tests::edge_hover_reveal_defaults_off_and_respects_dwell_and_auto_hide ... ok
+test interaction_tests::swipe_notifications_and_devices_default_on ... ok
+test transient_exit_tests::notice_wakes_hidden_island_and_restores_hidden_after_dismiss ... ok
+test v121_tests::independent_click_defaults_and_retired_options ... ok
+test translation_button_tests::hiding_the_translation_button_removes_paint_and_hit_target ... ok
+test update_activity::tests::failed_channel_save_keeps_current_candidate ... ok
+test v121_tests::preview_and_close_do_not_launch_app ... ok
+test v13_tests::auto_width_off_keeps_the_stored_capsule_width ... ok
+test v13_tests::island_presence_follows_need_not_switches ... ok
+test v13_tests::collapsed_capsule_resizes_without_moving_host_or_card ... ok
+test v13_tests::compact_second_line_requires_a_translation_and_ignores_next_line ... ok
+test v13_tests::completing_or_deleting_a_todo_cancels_its_pending_banner ... ok
+test v13_tests::demo_mode_leaves_the_todo_store_untouched ... ok
+test v13_tests::delivered_reminders_land_in_history_and_the_switch_silences_it ... ok
+test verification_code::layout_tests::mini_and_classic_reveal_fixed_content_without_squeezing_text ... ok
+test v13_tests::history_clear_rejects_unknown_kinds_and_can_target_one ... ok
+test verification_code::layout_tests::narrow_top_popup_keeps_source_code_and_copy_action_inside_the_card ... ok
+test verification_code::layout_tests::source_digits_and_copy_action_have_separate_safe_lanes ... ok
+test verification_code::layout_tests::supported_code_lengths_keep_leading_zeroes_and_use_one_payload ... ok
+test verification_code::tests::recognizes_nearby_codes_and_full_width_digits ... ok
+test v13_tests::notifications_queue_and_reminders_are_never_evicted ... ok
+test verification_code::tests::mail_codes_preserve_case_and_copy_validation_accepts_the_same_payload ... ok
+test verification_code::tests::recognizes_grouped_prefixed_fullwidth_alpha_and_long_context ... ok
+test verification_code::tests::improves_accuracy_across_zero_width_spacing_prefixes_and_noisy_distractors ... ok
+test update_activity::tests::channel_defaults_persists_and_rejects_switch_during_work ... ok
+test update_exit_tests::update_exit_rejects_bad_protocol_and_settings_write_failure ... ok
+test update_activity::tests::source_defaults_persists_and_locks_during_work ... ok
+test update_activity::tests::a_restart_confirms_or_rejects_the_install_marker ... ok
+test update_exit_tests::update_exit_reports_focus_session_write_failure ... ok
+test v13_tests::uncompleting_a_reminder_does_not_replay_it ... ok
+test update_exit_tests::healthy_focus_dll_persists_the_current_session_for_update_exit ... ok
+test config::custom_layout_settings_tests::custom_layout_styles_are_one_transaction_and_survive_reload ... ok
+test config::expressive_preferences::right_layout_and_shared_expanded_material_are_persisted ... ok
+test config::expressive_preferences::pastel_beta_is_explicit_and_message_preferences_round_trip ... ok
+test config::expanded_appearance_tests::new_defaults_and_old_preferences_round_trip_independently ... ok
+test config::material_tests::retired_material_aliases_and_tuning_keys_are_cleaned_on_isolated_load_roundtrip ... ok
+test config::resident_setting_tests::resident_is_opt_in_validated_and_persisted ... ok
+test config::expanded_material_tests::five_material_defaults_and_migration_are_idempotent ... ok
+test displays::tests::legacy_and_explicit_monitor_settings_roundtrip ... ok
+test config::monet_preference_tests::legacy_implicit_tint_is_disabled_once_and_explicit_opt_in_persists ... ok
+test config::expanded_material_tests::expanded_material_aliases_share_one_choice_and_survive_reload ... ok
+test volume::tests::endpoints_are_bounded ... ok
+test volume::tests::precision_wheel_accumulates_and_reverses ... ok
+test ai_quota::sources::custom::tests::non_terminating_script_has_a_wall_clock_budget ... ok
+test config::translation_button_tests::the_translation_button_switch_defaults_on_and_round_trips ... ok
+test config::progress_style_tests::an_unknown_stored_style_falls_back_once_and_a_known_one_survives_reload ... ok
+test verification_code::tests::rejects_order_phone_expiry_and_unrelated_numbers ... ok
+test window_level::tests::startup_reapply_restores_both_windows_after_a_layer_change ... ok
+test window_level::tests::saved_level_applies_before_and_after_the_first_show ... ok
+test agent_desktop::tests::refreshes_the_exact_request_before_sending ... ok
+test v13_tests::state_exposes_todos_version_and_pending_page ... ok
+test transient_exit_tests::idle_notice_never_hands_over_to_an_empty_music_capsule ... ok
+test v13_tests::album_color_source_produces_distinct_cover_accents_across_materials ... ok
+test v13_tests::lyric_cover_color_is_independent_of_both_surface_switches ... ok
+test config::expanded_material_tests::retired_material_migrates_and_does_not_override_new_card_preference ... ok
+test update_exit_tests::invalid_focus_dll_allows_update_exit_and_preserves_session_file ... ok
+
+test result: ok. 382 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 7.35s
+
+     Running unittests src\launcher.rs (C:/Users/miku/orca/workspaces/source/dotisle-5-5-5-release/target\debug\deps\LyricIsland-d4278447d82b399f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests allegro
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dotisle_desktop
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dotisle_domain
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dotisle_lyrics
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dotisle_module_api
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dotisle_module_storage
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dotisle_music
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dotisle_render
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dotisle_scene
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dotisle_shell_icon
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests lyric_archive
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests lyric_backend
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests lyric_bootstrap
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests lyric_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

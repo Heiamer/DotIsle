@@ -116,6 +116,17 @@ pub fn load(path: &std::path::Path) -> Value {
             }
         }
     }
+    // A legacy "胶囊圆角" commit could persist a numeric 0 because the retired
+    // slider displayed the automatic null as 0 and committed the knob on a
+    // plain click. Zero is not a valid capsule radius: it paints a square.
+    // Heal the stored value back to automatic on load so the settings UI shows
+    // the automatic pill and no later save keeps the 0.
+    if stored
+        .get("CapsuleCornerRadius")
+        .is_some_and(|v| v.as_f64().is_some_and(|r| !r.is_finite() || r <= 0.))
+    {
+        s["CapsuleCornerRadius"] = Value::Null;
+    }
     if s["LocalFoldersConfigured"] != true && s["LocalFolders"].as_array().is_none_or(Vec::is_empty) {
         // Older control centers saved the folder picker locally before native validation failed.
         let prefs = lyric_backend::io::read_settings(&path.with_file_name("preferences.json"));
@@ -529,7 +540,9 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
         return Err("invalid settings".into());
     }
     let range = match key {
-        "CapsuleCornerRadius" => Some((0., 48.)),
+        // 0 is not a valid pill: it paints a square capsule. Legacy stored 0 is
+        // healed back to automatic on load; new commits must stay in 8..48.
+        "CapsuleCornerRadius" => Some((8., 48.)),
         "DeviceVolume" | "NotificationVolume" | "TodoVolume" => Some((0., 100.)),
         "AutoCompactMaxWidth" | "CompactWidth" => Some((140., 480.)),
         "TaskbarPosition" => Some((0., 100.)),
@@ -1333,6 +1346,40 @@ mod material_tests {
 #[cfg(test)]
 mod classic_capsule_tests {
     use super::*;
+    #[test]
+    fn legacy_zero_capsule_radius_is_rejected_and_healed_to_automatic() {
+        let d = defaults();
+        // The retired slider could persist 0 when showing the automatic null.
+        // A zero-radius capsule paints a square, so new commits must not take
+        // it and an already stored 0 is healed back to automatic on load.
+        assert_eq!(
+            validate_setting(json!({"key":"CapsuleCornerRadius","value":0.0,"settings":d}))
+                .unwrap_err(),
+            "number outside range"
+        );
+        assert_eq!(
+            validate_setting(json!({"key":"CapsuleCornerRadius","value":8.0,"settings":d}))
+                .unwrap()["CapsuleCornerRadius"],
+            8.0
+        );
+        let p = std::env::temp_dir().join(format!(
+            "dotisle-capsule-radius-heal-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &p,
+            r#"{"CapsuleCornerRadius":0,"IslandMaterial":"SmokedCrystal"}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&p)["CapsuleCornerRadius"], Value::Null);
+        std::fs::write(
+            &p,
+            r#"{"CapsuleCornerRadius":8,"IslandMaterial":"SmokedCrystal"}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&p)["CapsuleCornerRadius"], 8.0);
+        let _ = std::fs::remove_file(p);
+    }
     #[test]
     fn capsule_material_is_independent_and_validated() {
         let d = defaults();

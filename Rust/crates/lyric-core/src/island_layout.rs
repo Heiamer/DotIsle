@@ -175,9 +175,43 @@ impl Layout {
     }
 }
 
+/// The single radius rule every collapsed shell (live island, settings-centre
+/// preview, satellite host, transition start) must use.
+///
+/// `None` is the automatic value and means half the shell height. A stored
+/// `<= 0`, NaN or infinity is legacy garbage (the retired "胶囊圆角" slider
+/// displayed `null` as 0 and committed the knob on a plain click), not a
+/// design intent: a zero-radius capsule paints a square, which is the defect
+/// this helper exists to prevent. Explicit positive values are capped to the
+/// half height so the arc can never exceed the shell.
+pub fn capsule_shell_radius(configured: Option<f64>, height: f64) -> f64 {
+    let auto = height.max(0.) / 2.;
+    match configured {
+        Some(value) if value.is_finite() && value > 0. => value.min(auto),
+        _ => auto,
+    }
+}
+
 #[cfg(test)]
 mod independent_radius_tests {
     use super::*;
+    #[test]
+    fn capsule_shell_radius_never_squares_the_pill() {
+        // automatic, legacy zero, negative, NaN and infinity all fall back to
+        // the pill; no stored value can round the shell to a rectangle.
+        assert_eq!(capsule_shell_radius(None, 40.), 20.);
+        assert_eq!(capsule_shell_radius(Some(0.), 40.), 20.);
+        assert_eq!(capsule_shell_radius(Some(-4.), 40.), 20.);
+        assert_eq!(capsule_shell_radius(Some(f64::NAN), 40.), 20.);
+        assert_eq!(capsule_shell_radius(Some(f64::INFINITY), 40.), 20.);
+        // explicit overrides are honoured but capped by the shell height.
+        assert_eq!(capsule_shell_radius(Some(8.), 40.), 8.);
+        assert_eq!(capsule_shell_radius(Some(8.), 14.), 7.);
+        assert_eq!(capsule_shell_radius(Some(48.), 40.), 20.);
+        assert_eq!(capsule_shell_radius(Some(20.), 14.), 7.);
+        // a degenerate zero-height shell has no arc to paint.
+        assert_eq!(capsule_shell_radius(Some(8.), 0.), 0.);
+    }
     #[test]
     fn radii_follow_the_same_geometry_and_remain_independent() {
         let l = Layout::new(260.);
