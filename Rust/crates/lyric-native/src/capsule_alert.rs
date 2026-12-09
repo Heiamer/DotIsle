@@ -291,11 +291,24 @@ impl WeatherWatch{
             self.announced.insert(key.clone(),Instant::now());
             let name=match kind{"snow"=>"降雪","mixed"=>"雨夹雪",_=>"降雨"};
             let title=if ongoing{format!("{city} · {name}时段")}else{format!("{city} · 即将{name}")};
-            let begin=if ongoing{"预计处于降水时段".to_owned()}else{format!("预计 {} 开始",w["startLabel"].as_str().unwrap_or("稍后"))};
-            let finish=w["endLabel"].as_str().map(|v|format!("预计 {v} 结束")).unwrap_or("结束时间暂不确定".into());
+            // 紧凑时间范围：日期前缀相同只保留一次，把「预计 … 开始 · … 结束」合并成
+            // 「15:40–16:20」，整段天气词随后完整保留，不再让单行末尾把词切成「小…」。
+            let split_day=|label:&str|->(Option<&'static str>,String){
+                for day in ["今天","明天","后天"]{
+                    if let Some(rest)=label.strip_prefix(day){return(Some(day),rest.to_owned())}
+                }
+                (None,label.to_owned())
+            };
+            let (start_day,start_time)=split_day(w["startLabel"].as_str().unwrap_or("稍后"));
+            let range=match w["endLabel"].as_str().map(split_day){
+                Some((Some(end_day),end_time)) if start_day.is_some_and(|d|d==end_day)=>format!("{start_time}–{end_time}"),
+                Some((Some(end_day),end_time))=>format!("{start_time}–{end_day}{end_time}"),
+                Some((None,end_time))=>format!("{start_time}–{end_time}"),
+                None=>format!("{start_time} 起"),
+            };
             let resolution=w["resolutionMinutes"].as_u64().or_else(||weather["forecastResolutionMinutes"].as_u64()).unwrap_or(60);
             let precision=if resolution>=180{"约三小时预报"}else{"小时预报"};
-            let mut a=Alert::new(key,if kind=="snow"{"Snow"}else{"Rain"},title,format!("{begin} · {finish} · {precision}"));
+            let mut a=Alert::new(key,if kind=="snow"{"Snow"}else{"Rain"},title,format!("{range} · {precision}"));
             // ColorOS 17 Tier M：404 × 92 DIP 天气降水预报卡。
             a.trailing=weather["temperature"].as_f64().filter(|t|(-100. ..=100.).contains(t)).map_or_else(String::new,|t|format!("{t:.0}°C"));
             a.width=dotisle_render::tokens::A2_WIDTH;a.height=dotisle_render::tokens::A2_HEIGHT_STANDARD;a.hold=8.;alerts.push(a);break
@@ -405,6 +418,7 @@ impl WeatherWatch{
     #[test]fn precipitation_reminders_are_deduplicated_and_stale_is_silent(){
         let mut h=WeatherWatch::default();let mut v=serde_json::json!({"city":"上海","temperature":16,"time":1000,"precipitation":[{"startsAt":3600,"endsAt":7200,"kind":"snow","startLabel":"今天09:00","endLabel":"今天10:00"}]});
         let a=h.poll(&v,1000);assert_eq!(a.len(),1);assert!(a[0].detail.contains("10:00"));
+        assert_eq!(a[0].detail,"09:00–10:00 · 小时预报");
         assert_eq!(a[0].trailing,"16°C");assert_eq!((a[0].width,a[0].height),(404.,92.));
         assert!(h.poll(&v,1100).is_empty());v["stale"]=true.into();assert!(h.poll(&v,3700).is_empty());
     }

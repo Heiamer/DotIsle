@@ -1,0 +1,42 @@
+{
+  "card": {
+    "h": 168.0,
+    "w": 404.0
+  },
+  "demo_quota": true,
+  "dpi": 192.0,
+  "scale": 2.0,
+  "states": [
+    {
+      "name": "agent-card-single",
+      "page": 1,
+      "pages": 1,
+      "tiles": 1
+    },
+    {
+      "name": "agent-card-multi-page1of1",
+      "page": 1,
+      "pages": 1,
+      "tiles": 2
+    },
+    {
+      "name": "agent-card-multi-page1of3",
+      "page": 1,
+      "pages": 3,
+      "tiles": 5
+    },
+    {
+      "name": "agent-card-multi-page2of3",
+      "page": 2,
+      "pages": 3,
+      "tiles": 5
+    },
+    {
+      "name": "agent-card-multi-page3of3",
+      "page": 3,
+      "pages": 3,
+      "tiles": 5
+    }
+  ],
+  "tier": "L"
+}

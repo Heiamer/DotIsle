@@ -3392,6 +3392,16 @@ impl Renderer {
     }
     fn elided_line(&mut self,text:&str,width:f64,size:f32,weight:u16)->String{
         if self.text.measure_weighted(text,size,weight)<=width{return text.into()}
+        // 「 · 」分隔的文案按整段取舍：宽度不够时先省掉末尾整段（如「小时预报」），
+        // 绝不再把一段词从中间切成「小…」。
+        if text.contains(" · "){
+            let mut kept=String::new();
+            for segment in text.split(" · "){
+                let candidate=if kept.is_empty(){segment.to_owned()}else{format!("{kept} · {segment}")};
+                if self.text.measure_weighted(&candidate,size,weight)<=width{kept=candidate}else{break}
+            }
+            if !kept.is_empty(){return kept}
+        }
         let ends=text.char_indices().map(|(i,_)|i).chain(Some(text.len())).collect::<Vec<_>>();
         let available=(width-self.text.measure_weighted("…",size,weight)).max(0.);
         let(mut lo,mut hi)=(0,ends.len()-1);
