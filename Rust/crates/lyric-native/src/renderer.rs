@@ -122,12 +122,41 @@ impl PreparedCover {
         .map_err(|e| e.to_string())
     }
 }
+/// One text draw recorded by the popup-centering QA probe: the layout rect the
+/// painter handed to the text engine plus the measured advance, so a preview
+/// can report the painted box of every line without guessing from pixels.
+#[derive(Clone, Debug)]
+pub struct TextProbe {
+    pub text: String,
+    pub rect: Rect,
+    pub size: f64,
+    pub weight: u16,
+    pub align: f64,
+    pub width: f64,
+    /// Draw origin `line_fixed` used for this line; the glyph baseline is
+    /// `rect` centre + 0.34 × size (the same optical anchor the painter uses).
+    pub baseline: f64,
+}
+
+/// One solid/image/vector draw recorded by the QA probe so popup previews can
+/// report the painted icon containers, not just text.
+#[derive(Clone, Debug)]
+pub struct DrawProbe {
+    pub kind: &'static str,
+    pub rect: Rect,
+    pub color: u32,
+}
+
 pub struct Renderer {
     transport_ink: Option<(u32, Vec<u32>, u32)>,
     window: HWND,
     gpu: crate::vello_surface::Surface,
     canvas: VScene,
     text: Text,
+    /// QA-only: populated while a popup preview asks for text geometry; every
+    /// production entry point leaves it `None` so the hot path costs nothing.
+    text_probe: Option<Vec<TextProbe>>,
+    draw_probe: Option<Vec<DrawProbe>>,
     lyric_halo: LyricHalo,
     blurred_cover: Option<(u32, ImageData)>,
     cover: Option<ImageData>,
@@ -172,6 +201,8 @@ impl Renderer {
             gpu,
             canvas: VScene::new(),
             text,
+            text_probe: None,
+            draw_probe: None,
             lyric_halo: LyricHalo::default(),
             color_motion: Default::default(),
             m3_cache: None,
@@ -196,6 +227,11 @@ impl Renderer {
         })
     }
     fn fill(&mut self, r: Rect, radius: f64, c: u32) {
+        if self.draw_probe.is_some() && r.w > 0. && r.h > 0. {
+            if let Some(probe) = &mut self.draw_probe {
+                probe.push(DrawProbe { kind: "fill", rect: r, color: c });
+            }
+        }
         if r.w > 0. && r.h > 0. {
             self.canvas.fill(
                 Fill::NonZero,
@@ -294,6 +330,23 @@ impl Renderer {
         if r.w <= 0. || r.h <= 0. {
             return;
         }
+        if self.text_probe.is_some() {
+            let weight = weight.clamp(0, 1000) as u16;
+            let width = self.text.measure_weighted(text, size as f32, weight).min(r.w);
+            let baseline = r.y + r.h / 2. + size * 0.34
+                - self.text.fixed_baseline(text, size as f32, weight);
+            if let Some(probe) = &mut self.text_probe {
+                probe.push(TextProbe {
+                    text: text.to_owned(),
+                    rect: r,
+                    size,
+                    weight,
+                    align,
+                    width,
+                    baseline,
+                });
+            }
+        }
         // Baseline anchoring keeps every installed family at the same optical centre.
         self.text.line_fixed(
             &mut self.canvas,
@@ -338,11 +391,17 @@ impl Renderer {
         self.text_at(&clipped, r, size, clamped_w as i32, c, align);
     }
     fn image(&mut self, image: &ImageData, r: Rect, radius: f64, opacity: f32) {
+        if let Some(probe) = &mut self.draw_probe {
+            probe.push(DrawProbe { kind: "image", rect: r, color: 0 });
+        }
         self.clip(r, radius, opacity);
         dotisle_render::draw::image(&mut self.canvas, image, vr(r), radius);
         self.canvas.pop_layer();
     }
     fn icon(&mut self, kind: Icon, r: Rect, c: u32) {
+        if let Some(probe) = &mut self.draw_probe {
+            probe.push(DrawProbe { kind: "icon", rect: r, color: c });
+        }
         self.clip(r, 0., (c >> 24) as f32 / 255.);
         if matches!(kind, Icon::Focus) {
             dotisle_render::control_icons::icon(
@@ -365,6 +424,26 @@ impl Renderer {
     }
     pub fn set_font_family(&mut self, family: &str) {
         self.text.set_family(family);
+    }
+    /// Enable/disable QA text recording. Popup previews enable it and read the
+    /// boxes after each render; production never touches it.
+    pub fn set_text_probe(&mut self, on: bool) {
+        self.text_probe = on.then(Vec::new);
+        self.draw_probe = on.then(Vec::new);
+    }
+    pub fn clear_text_probe(&mut self) {
+        if let Some(probe) = &mut self.text_probe {
+            probe.clear();
+        }
+        if let Some(probe) = &mut self.draw_probe {
+            probe.clear();
+        }
+    }
+    pub fn take_text_probe(&mut self) -> Vec<TextProbe> {
+        self.text_probe.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+    pub fn take_draw_probe(&mut self) -> Vec<DrawProbe> {
+        self.draw_probe.as_mut().map(std::mem::take).unwrap_or_default()
     }
     pub unsafe fn measure_line(&mut self, text: &str, size: f64) -> Result<f64> {
         Ok(self.text.measure(text, size as f32, false))
@@ -3374,17 +3453,25 @@ impl Renderer {
         }
     }
 
-    /// 统一绘制 A2 弹窗左缘 `40×40 r=12` 语义色 20% 透明底容器（§5.1 无描边无光晕）。
+    /// 统一绘制 A2 弹窗左缘 `46×46 r=14` 语义色 20% 透明底容器（§5.1 无描边无光晕）。
     fn paint_a2_icon_tile(&mut self, r: Rect, sem_color: u32, icon_y: f64) -> Rect {
+        self.paint_a2_icon_tile_at(r.x + dotisle_render::tokens::A2_PAD, icon_y, sem_color)
+    }
+    /// Icon tile at an explicit x so icon + copy can be centered as one group.
+    fn paint_a2_icon_tile_at(&mut self, x: f64, icon_y: f64, sem_color: u32) -> Rect {
         let tk = dotisle_render::tokens::ThemeTokens::DARK;
         let tile = Rect::new(
-            r.x + dotisle_render::tokens::A2_PAD,
+            x,
             icon_y,
             dotisle_render::tokens::A2_ICON_SIZE,
             dotisle_render::tokens::A2_ICON_SIZE,
         );
         self.fill(tile, dotisle_render::tokens::A2_ICON_RADIUS, tk.sem_icon_bg(sem_color));
         tile
+    }
+    /// Advance width of one line, without drawing.
+    fn copy_width(&mut self, text: &str, size: f64, weight: u16) -> f64 {
+        self.text.measure_weighted(text, size as f32, weight)
     }
 
     fn verification_content(&mut self, a: &crate::capsule_alert::Alert, g: crate::verification_code::Layout) {
@@ -3403,17 +3490,7 @@ impl Renderer {
             a.title.as_str()
         };
         let source = self.elided_line(source, g.source.w, 12.0, 400);
-        // §5.1：40×40 r=12 accent 20% 底，无描边无光晕；20px 盾牌对勾 icon。
-        self.fill(g.icon, dotisle_render::tokens::A2_ICON_RADIUS, tk.sem_icon_bg(tk.accent));
-        let glyph = Rect::new(g.icon.x + (g.icon.w - 20.) / 2., g.icon.y + (g.icon.h - 20.) / 2., 20., 20.);
-        if let Some(image) = &a.image {
-            self.image(image, g.icon, dotisle_render::tokens::A2_ICON_RADIUS, 1.);
-        } else if copied {
-            self.icon(Icon::Check, glyph, tk.accent);
-        } else {
-            self.shield_check_glyph(glyph, tk.accent);
-        }
-        self.text_line(&source, g.source, 12.0, 400, 0x99ffffff);
+        let source_w = self.copy_width(&source, 12.0, 400).min(g.source.w);
         let shown = if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) {
             format!("{} {}", &code[..3], &code[3..])
         } else {
@@ -3425,7 +3502,27 @@ impl Renderer {
         let raw_w = self.text.measure_weighted(&shown, base_size, 600) + est_tracking * char_count;
         let scale = (g.digits.w / raw_w.max(1.)).min(1.);
         let size = (base_size as f64 * scale) as f32;
-        self.draw_tracked_text(&shown, g.digits, size, 600, tk.text_primary, size as f64 * 0.04);
+        let digits_w = raw_w.min(g.digits.w);
+        // 图标 + 文案作为整体在 [左内边距, 复制按钮) 内容区水平居中，纵向由布局层居中。
+        let area_x = g.body.x + 16.;
+        let area_right = g.action.x - 12.;
+        let copy_w = source_w.max(digits_w);
+        let group_w = g.icon.w + 12. + copy_w;
+        let icon_x = area_x + ((area_right - area_x - group_w) * 0.5).max(0.);
+        let copy_x = icon_x + g.icon.w + 12.;
+        let icon = Rect::new(icon_x, g.icon.y, g.icon.w, g.icon.h);
+        // §5.1：40×40 r=12 accent 20% 底，无描边无光晕；20px 盾牌对勾 icon。
+        self.fill(icon, dotisle_render::tokens::A2_ICON_RADIUS, tk.sem_icon_bg(tk.accent));
+        let glyph = Rect::new(icon.x + (icon.w - 20.) / 2., icon.y + (icon.h - 20.) / 2., 20., 20.);
+        if let Some(image) = &a.image {
+            self.image(image, icon, dotisle_render::tokens::A2_ICON_RADIUS, 1.);
+        } else if copied {
+            self.icon(Icon::Check, glyph, tk.accent);
+        } else {
+            self.shield_check_glyph(glyph, tk.accent);
+        }
+        self.text_line(&source, Rect::new(copy_x, g.source.y, source_w.max(1.), g.source.h), 12.0, 400, 0x99ffffff);
+        self.draw_tracked_text(&shown, Rect::new(copy_x, g.digits.y, digits_w.max(1.), g.digits.h), size, 600, tk.text_primary, size as f64 * 0.04);
 
         // §5.1.4 次按钮 "复制" h=32 r=16 rgba(255,255,255,0.12) 底白字；点击后 1.5s 显示 "已复制" 加对勾
         if copied {
@@ -3451,7 +3548,9 @@ impl Renderer {
         let tile = self.paint_a2_icon_tile(r, tk.sem_warning, r.y + pad);
         self.quota_arc(tile.x + 20., tile.y + 20., 8.5, 2.0, Some(65.), tk.sem_warning, 0x30b6c5dc);
         let title = self.elided_line(title, title_w, 15.0, 600);
-        self.text_line(&title, Rect::new(title_x, r.y + 24., title_w, 22.), 15.0, 600, tk.text_primary);
+        // 标题与 46px 图标容器同心中线对齐（原固定 y+24 比图标中心高 6 DIP）。
+        let title_y = tile.y + (tile.h - 22.) / 2.;
+        self.text_line(&title, Rect::new(title_x, title_y, title_w, 22.), 15.0, 600, tk.text_primary);
         if r.h < 110. || r.w < 260. { return; }
         let items: Vec<(usize, &str, f64)> = ["5 小时剩余", "本周剩余"]
             .into_iter()
@@ -3474,9 +3573,11 @@ impl Renderer {
             let tone = if state.low[i] { tk.sem_warning } else { tk.accent };
             let tx = cell.x + 14.;
             let tw = (cell.w - 28.).max(20.);
-            self.text_line(label, Rect::new(tx, cell.y + 7., tw, 17.), 12.0, 400, 0x99ffffff);
+            // 12px 标签 + 20px 数值的墨迹重心比行盒高 2 DIP：整体下移 2 DIP，
+            // 与右侧 56px 圆环同心，且标签上留白与数值下留白均为 11 DIP。
+            self.text_line(label, Rect::new(tx, cell.y + 9., tw, 17.), 12.0, 400, 0x99ffffff);
             let value_text = Self::quota_label(Some(val));
-            self.text_line(&value_text, Rect::new(tx, cell.y + 25., tw, 24.), 20.0, 600, tone);
+            self.text_line(&value_text, Rect::new(tx, cell.y + 27., tw, 24.), 20.0, 600, tone);
             self.quota_arc(cell.x + cell.w - 24., cell.y + 28., 11., 2.4, Some(val), tone, 0x26ffffff);
         }
     }
@@ -3491,7 +3592,8 @@ impl Renderer {
             let tile = self.paint_a2_icon_tile(r, tk.sem_warning, r.y + pad);
             self.quota_arc(tile.x + 20., tile.y + 20., 8.5, 2.0, Some(65.), tk.sem_warning, 0x30b6c5dc);
             let title = self.elided_line(&a.title, w, 15.0, 600);
-            self.text_line(&title, Rect::new(text_x, r.y + 24., w, 22.), 15.0, 600, tk.text_primary);
+            let title_y = tile.y + (tile.h - 22.) / 2.;
+            self.text_line(&title, Rect::new(text_x, title_y, w, 22.), 15.0, 600, tk.text_primary);
             if r.h < 108. || r.w < 298. { return; }
             let amount = self.elided_line(&balance.amount_label(), (w - 148.).max(60.), 28.0, 600);
             let ext_y = r.y + r.h - pad - 42.;
@@ -3508,14 +3610,104 @@ impl Renderer {
             self.quota_alert_content(&a.title, quota, r);
             return;
         }
+        use dotisle_render::tokens::cos17;
         let ink = tk.text_primary;
-        let muted = 0x99ffffff_u32;
         let wellness = matches!(a.icon.as_str(), "WaterReminder" | "StandReminder");
         let device = matches!(a.icon.as_str(), "Headphones" | "Speaker" | "Mouse" | "Keyboard" | "Gamepad" | "Usb");
         let weather = matches!(a.icon.as_str(), "Rain" | "Snow" | "Sun");
-        let icon_y = r.y + (r.h - dotisle_render::tokens::A2_ICON_SIZE) / 2.;
+        let icon_size = dotisle_render::tokens::A2_ICON_SIZE;
+        let gap = 14.;
+        let area_x = r.x + pad;
+        let icon_y = r.y + (r.h - icon_size) / 2.;
+
+        // 先把每一行文案与可用宽度定下来（右侧控件先占位），再量宽把图标+文案整体居中。
+        struct CopyLine {
+            text: String,
+            size: f64,
+            weight: u16,
+            color: u32,
+            h: f64,
+        }
+        let mut lines: Vec<CopyLine> = Vec::new();
+        let mut right_bound = right_edge;
+        if wellness {
+            right_bound = if a.hydration.is_some() {
+                crate::capsule_alert::WaterLayout::in_card(r).map_or(right_edge, |g| g.record.x - 12.)
+            } else {
+                crate::capsule_alert::WellnessLayout::in_card(r).map_or(right_edge, |g| g.dismiss.x - 12.)
+            };
+            let avail = (right_bound - area_x - icon_size - gap).max(40.);
+            let title = self.elided_line(&a.title, avail, 16.0, 600);
+            lines.push(CopyLine { text: title, size: 16.0, weight: 600, color: cos17::TEXT_PRIMARY, h: 22. });
+            let detail = if let Some(water) = a.hydration {
+                format!("今日 {} / {} mL", water.drank_ml, water.goal_ml)
+            } else {
+                a.detail.to_string()
+            };
+            lines.push(CopyLine { text: detail, size: 12.5, weight: 400, color: cos17::TEXT_SECONDARY, h: 18. });
+        } else if a.detail.is_empty() {
+            if device && !a.trailing.is_empty() && !a.low {
+                // 右侧 68px 电量药丸先占位，剩余内容区整体居中。
+                right_bound = right_edge - 80.;
+                let avail = (right_bound - area_x - icon_size - gap).max(40.);
+                let (main_name, suffix) = if let Some(s) = a.title.strip_suffix(" 已连接") {
+                    (s, "已连接")
+                } else if let Some(s) = a.title.strip_suffix(" 已断开") {
+                    (s, "已断开")
+                } else {
+                    (a.title.as_str(), "已连接")
+                };
+                let shown = self.elided_line(main_name, avail, 16.0, 600);
+                lines.push(CopyLine { text: shown, size: 16.0, weight: 600, color: cos17::TEXT_PRIMARY, h: 22. });
+                lines.push(CopyLine {
+                    text: format!("电量 {} · {}", a.trailing, suffix),
+                    size: 12.5,
+                    weight: 400,
+                    color: cos17::TEXT_TIMESTAMP,
+                    h: 18.,
+                });
+            } else if a.low {
+                right_bound = right_edge - 80.;
+                let avail = (right_bound - area_x - icon_size - gap).max(40.);
+                let title = self.elided_line(&a.title, avail, 16.0, 600);
+                lines.push(CopyLine { text: title, size: 16.0, weight: 600, color: cos17::TEXT_PRIMARY, h: 22. });
+            } else {
+                if !a.trailing.is_empty() {
+                    right_bound = right_edge - 68.;
+                }
+                let avail = (right_bound - area_x - icon_size - gap).max(40.);
+                let title = self.elided_line(&a.title, avail, 16.0, 600);
+                lines.push(CopyLine { text: title, size: 16.0, weight: 600, color: cos17::TEXT_PRIMARY, h: 22. });
+            }
+        } else {
+            if weather && !a.trailing.is_empty() {
+                right_bound = right_edge - 86.;
+            }
+            let avail = (right_bound - area_x - icon_size - gap).max(40.);
+            let title = self.elided_line(&a.title, avail, 15.0, 600);
+            lines.push(CopyLine { text: title, size: 15.0, weight: 600, color: cos17::TEXT_PRIMARY, h: 22. });
+            for line in a.detail.lines().take(2) {
+                let line = self.elided_line(line, avail, 12.5, 400);
+                lines.push(CopyLine { text: line, size: 12.5, weight: 400, color: cos17::TEXT_SECONDARY, h: 18. });
+            }
+        }
+
+        // 图标与文字作为一个整体在内容区水平居中；文字块在卡片垂直方向整块居中。
+        let avail_w = (right_bound - area_x - icon_size - gap).max(40.);
+        let block_h: f64 = lines.iter().map(|l| l.h).sum();
+        let block_w = lines
+            .iter()
+            .map(|l| self.copy_width(&l.text, l.size, l.weight))
+            .fold(0.0_f64, f64::max)
+            .min(avail_w);
+        let group_w = icon_size + gap + block_w;
+        let area_w = (right_bound - area_x).max(1.);
+        let icon_x = area_x + ((area_w - group_w) * 0.5).max(0.);
+        let copy_x = icon_x + icon_size + gap;
+        let top = r.y + ((r.h - block_h) * 0.5).max(0.);
+
         let glyph = if a.hydration.is_some() {
-            let tile = hydration_icon_tile(r);
+            let tile = Rect::new(icon_x, icon_y, icon_size, icon_size);
             // 喝水卡片外围带 44px 圆环，内部图标容器采用同心圆微透明底（r=19），防止方角超出圆弧
             self.canvas.fill(
                 Fill::NonZero,
@@ -3533,7 +3725,7 @@ impl Renderer {
                 _ if device => tk.sem_health,
                 _ => tk.accent,
             };
-            self.paint_a2_icon_tile(r, sem_bg, icon_y)
+            self.paint_a2_icon_tile_at(icon_x, icon_y, sem_bg)
         };
         let art = Rect::new(glyph.x + 10., glyph.y + 10., 20., 20.);
         if let Some(image) = a.image.clone() {
@@ -3597,82 +3789,48 @@ impl Renderer {
                 }
             }
         }
+        if let Some(water) = a.hydration {
+            // ColorOS 17 Tier M 喝水提醒：46px 进度环 + 16px 主标题 + 12.5px tabular-nums 今日饮水 + 右侧 #1F6BFF 34px 主药丸
+            let cx = glyph.x + glyph.w / 2.;
+            let cy = glyph.y + glyph.h / 2.;
+            let frac = (water.drank_ml as f64 / water.goal_ml.max(1) as f64).clamp(0., 1.) * 100.;
+            self.quota_arc(cx, cy, 21.5, 3.0, Some(frac), cos17::OPPO_BLUE, cos17::PROGRESS_TRACK);
+        }
+
+        let mut y = top;
+        for line in &lines {
+            let line_w = (right_bound - copy_x).max(40.);
+            self.text_line(&line.text, Rect::new(copy_x, y, line_w, line.h), line.size, line.weight as i32, line.color);
+            y += line.h;
+        }
+
         if wellness {
-            use dotisle_render::tokens::cos17;
             if let Some(water) = a.hydration {
-                // ColorOS 17 Tier M 喝水提醒：46px 进度环 + 16px 主标题 + 12.5px tabular-nums 今日饮水 + 右侧 #1F6BFF 34px 主药丸
-                let cx = glyph.x + glyph.w / 2.;
-                let cy = glyph.y + glyph.h / 2.;
-                let frac = (water.drank_ml as f64 / water.goal_ml.max(1) as f64).clamp(0., 1.) * 100.;
-                self.quota_arc(cx, cy, 21.5, 3.0, Some(frac), cos17::OPPO_BLUE, cos17::PROGRESS_TRACK);
-                let Some(crate::capsule_alert::WaterLayout { record, .. }) =
-                    crate::capsule_alert::WaterLayout::in_card(r) else { return; };
-                let title_w = (record.x - text_x - 12.).max(40.);
-                let title_y = r.y + (r.h - 42.) / 2.;
-                let title = self.elided_line(&a.title, title_w, 16.0, 600);
-                self.text_line(&title, Rect::new(text_x, title_y, title_w, 22.), 16.0, 600, cos17::TEXT_PRIMARY);
-                let amount = format!("今日 {} / {} mL", water.drank_ml, water.goal_ml);
-                self.text_line(&amount, Rect::new(text_x, title_y + 23., title_w, 18.), 12.5, 400, cos17::TEXT_SECONDARY);
-                self.fill(record, record.h / 2., cos17::OPPO_BLUE);
-                self.text_at(&format!("+{} mL", water.serving_ml), record, 12.5, 600, cos17::TEXT_PRIMARY, 0.5);
-                return;
+                if let Some(record) = crate::capsule_alert::WaterLayout::in_card(r).map(|g| g.record) {
+                    self.fill(record, record.h / 2., cos17::OPPO_BLUE);
+                    self.text_at(&format!("+{} mL", water.serving_ml), record, 12.5, 600, cos17::TEXT_PRIMARY, 0.5);
+                }
+            } else if let Some(button) = crate::capsule_alert::WellnessLayout::in_card(r).map(|g| g.dismiss) {
+                self.fill(button, button.h / 2., cos17::BTN_NEUTRAL_BG);
+                self.text_at("知道了", button, 12.5, 500, cos17::TEXT_PRIMARY, 0.5);
             }
-            let Some(button) = crate::capsule_alert::WellnessLayout::in_card(r).map(|g| g.dismiss) else { return; };
-            let title_w = (button.x - text_x - 12.).max(40.);
-            let title = self.elided_line(&a.title, title_w, 16.0, 600);
-            let title_y = r.y + (r.h - 42.) / 2.;
-            self.text_line(&title, Rect::new(text_x, title_y, title_w, 22.), 16.0, 600, cos17::TEXT_PRIMARY);
-            self.text_line(&a.detail, Rect::new(text_x, title_y + 23., title_w, 18.), 12.5, 400, cos17::TEXT_SECONDARY);
-            self.fill(button, button.h / 2., cos17::BTN_NEUTRAL_BG);
-            self.text_at("知道了", button, 12.5, 500, cos17::TEXT_PRIMARY, 0.5);
             return;
         }
         if a.detail.is_empty() {
-            use dotisle_render::tokens::cos17;
             if device && !a.trailing.is_empty() && !a.low {
                 // ColorOS 17 蓝图 6 设备连接与电量卡（404 × 92px）：16px 设备名 + 12.5px tabular-nums 电量与状态 + 右侧 34px 药丸
-                let pill_w = 68.;
-                let pill = Rect::new(right_edge - pill_w, r.y + (r.h - 34.) / 2., pill_w, 34.);
+                let pill = Rect::new(right_edge - 68., r.y + (r.h - 34.) / 2., 68., 34.);
                 self.fill(pill, 17., cos17::BTN_NEUTRAL_BG);
                 self.text_at(&a.trailing, pill, 13.0, 600, cos17::TEXT_PRIMARY, 0.5);
-
-                let (main_name, suffix) = if let Some(s) = a.title.strip_suffix(" 已连接") {
-                    (s, "已连接")
-                } else if let Some(s) = a.title.strip_suffix(" 已断开") {
-                    (s, "已断开")
-                } else {
-                    (a.title.as_str(), "已连接")
-                };
-                let max_name_w = (pill.x - text_x - 12.).max(40.);
-                let shown_name = self.elided_line(main_name, max_name_w, 16.0, 600);
-                let ty = r.y + (r.h - 40.) * 0.5;
-                self.text_line(&shown_name, Rect::new(text_x, ty, max_name_w, 22.), 16.0, 600, cos17::TEXT_PRIMARY);
-                let sub = format!("电量 {} · {}", a.trailing, suffix);
-                self.text_line(&sub, Rect::new(text_x, ty + 22., max_name_w, 18.), 12.5, 400, cos17::TEXT_TIMESTAMP);
             } else if a.low {
                 let pill = Rect::new(right_edge - 68., r.y + (r.h - 34.) / 2., 68., 34.);
-                let title_w = (pill.x - text_x - 12.).max(40.);
-                self.text_line(&a.title, Rect::new(text_x, r.y + (r.h - 22.) / 2., title_w, 22.), 16.0, 600, cos17::TEXT_PRIMARY);
                 self.fill(pill, 17., tk.sem_icon_bg(tk.sem_critical));
                 self.text_at(&a.trailing, pill, 13.0, 600, tk.sem_critical, 0.5);
-            } else {
-                let title_w = if a.trailing.is_empty() { w } else { (w - 64.).max(40.) };
-                self.text_line(&a.title, Rect::new(text_x, r.y + (r.h - 22.) / 2., title_w, 22.), 16.0, 600, cos17::TEXT_PRIMARY);
-                if !a.trailing.is_empty() {
-                    self.text_at(&a.trailing, Rect::new(right_edge - 56., r.y + (r.h - 22.) / 2., 56., 22.), 14.0, 600, cos17::TEXT_PRIMARY, 1.);
-                }
+            } else if !a.trailing.is_empty() {
+                self.text_at(&a.trailing, Rect::new(right_edge - 56., r.y + (r.h - 22.) / 2., 56., 22.), 14.0, 600, cos17::TEXT_PRIMARY, 1.);
             }
         } else {
-            use dotisle_render::tokens::cos17;
-            let trailing_pill = weather && !a.trailing.is_empty();
-            let title_w = if trailing_pill { (w - 86.).max(40.) } else { w };
-            let title = self.elided_line(&a.title, title_w, 15.0, 600);
-            self.text_line(&title, Rect::new(text_x, r.y + 18., title_w, 22.), 15.0, 600, cos17::TEXT_PRIMARY);
-            for (i, line) in a.detail.lines().take(2).enumerate() {
-                let line = self.elided_line(line, title_w, 12.5, 400);
-                self.text_line(&line, Rect::new(text_x, r.y + 42. + i as f64 * 18., title_w, 18.), 12.5, 400, cos17::TEXT_SECONDARY);
-            }
-            if trailing_pill {
+            if weather && !a.trailing.is_empty() {
                 let pill = Rect::new(right_edge - 74., r.y + (r.h - 30.) / 2., 74., 30.);
                 self.fill(pill, 15., cos17::BTN_NEUTRAL_BG);
                 self.text_at(&a.trailing, pill, 12.0, 500, cos17::TEXT_PRIMARY, 0.5);
@@ -3738,18 +3896,16 @@ impl Renderer {
             *last = self.elided_line(&format!("{}…", last.trim_end()), text_w, 13.0, 400);
         }
         let shown_lines = lines.len().min(max_lines);
-        let text_h = match shown_lines {
-            0 => 22.,
-            1 => 42.,
-            _ => 60.,
-        };
+        // 文案块实际高度：发送者 20 + 间距 2 + 每行正文 18，按真实包围盒垂直居中。
+        let text_h = if shown_lines == 0 { 20. } else { 22. + 18. * shown_lines as f64 };
         let top = r.y + ((r.h - text_h) * 0.5).max(12.);
         let sender = if !n.title.trim().is_empty() { n.title.as_str() } else { n.app_name.as_str() };
         let time_w = 34.;
         let sender_w = (text_w - time_w - 8.).max(40.);
         let sender_shown = self.elided_line(sender, sender_w, 14.5, 600);
         self.text_line(&sender_shown, Rect::new(text_x, top, sender_w, 20.), 14.5, 600, cos17::TEXT_PRIMARY);
-        self.text_at("刚刚", Rect::new(text_x + text_w - time_w, top + 2., time_w, 16.), 11.5, 400, cos17::TEXT_EYEBROW, 1.);
+        // 11.5px 时间与 14.5px 发送者基线对齐（0.34×字号差 ≈ 1 DIP）。
+        self.text_at("刚刚", Rect::new(text_x + text_w - time_w, top + 3., time_w, 16.), 11.5, 400, cos17::TEXT_EYEBROW, 1.);
         for (i, line) in lines.iter().take(shown_lines).enumerate() {
             self.text_line(
                 line,
@@ -3792,13 +3948,39 @@ impl Renderer {
         Ok(lyric_core::island_layout::CARD_HEIGHT_ACTIVITY)
     }
     fn osd_content(&mut self, n: &crate::notifications::Notice, r: Rect, dark: bool) {
-        if n.app_id == "LyricIsland.Greeting" {
+        let greeting = n.app_id == "LyricIsland.Greeting";
+        let (icon_w, title_size) = if greeting { (26., 13.0) } else { (30., 12.5) };
+        let gap = 8.;
+        let area = Rect::new(r.x + 12., r.y, (r.w - 24.).max(1.), r.h);
+        // 先按实际字宽排版：图标 + 标题 + 正文 作为一个整体在卡片内水平居中，
+        // 不再使用固定 x=46/122 偏移（那会把短文案推得偏左/偏右）。
+        let title_max = (area.w - icon_w - gap * 2. - 40.).max(20.);
+        let title = self.elided_line(&n.title, title_max, title_size as f32, 600);
+        let title_w = self.copy_width(&title, title_size, 600).min(title_max);
+        let body_weight = if greeting { 400 } else { 500 };
+        let body_avail = (area.w - icon_w - gap * 2. - title_w).max(20.);
+        let body = self.elided_line(&n.body, body_avail, 10.5, body_weight);
+        let body_w = self.copy_width(&body, 10.5, body_weight).min(body_avail);
+        let has_title = title_w > 0.;
+        let has_body = body_w > 0.;
+        let group_w = icon_w
+            + if has_title || has_body { gap } else { 0. }
+            + title_w
+            + if has_title && has_body { gap } else { 0. }
+            + body_w;
+        let icon_x = area.x + ((area.w - group_w) * 0.5).max(0.);
+        let title_x = icon_x + icon_w + gap;
+        let body_x = title_x + title_w + if has_title { gap } else { 0. };
+        // 同行标题与正文共用一条基线：小字号下移 0.34×字号差，视觉中线仍在卡片中心。
+        let body_dy = 0.34 * (title_size - 10.5);
+
+        if greeting {
             let tones = self
                 .m3_cache
                 .map(|(_, _, c)| c)
                 .unwrap_or_else(|| dotisle_domain::monet::scheme(0x496b55, dark));
             let accent = 0xff000000 | tones.primary;
-            let badge = Rect::new(r.x + 12., r.y + (r.h - 26.) / 2., 26., 26.);
+            let badge = Rect::new(icon_x, r.y + (r.h - 26.) / 2., 26., 26.);
             self.fill(badge, 8., 0x18FFFFFF);
             self.outline(badge, 8., 0x28FFFFFF, 0.7);
             self.icon(
@@ -3807,15 +3989,15 @@ impl Renderer {
                 accent,
             );
             self.text_line(
-                &n.title,
-                Rect::new(r.x + 46., r.y + (r.h - 19.) / 2. - 0.5, 76., 20.),
+                &title,
+                Rect::new(title_x, r.y + (r.h - 20.) / 2., title_w.max(1.), 20.),
                 13.,
                 600,
                 0xff000000 | tones.on_surface,
             );
             self.text_line(
-                &n.body,
-                Rect::new(r.x + 122., r.y + (r.h - 16.) / 2., (r.w - 134.).max(40.), 16.),
+                &body,
+                Rect::new(body_x, r.y + (r.h - 16.) / 2. + body_dy, body_w.max(1.), 16.),
                 10.5,
                 400,
                 0xff000000 | tones.on_surface_variant,
@@ -3826,7 +4008,7 @@ impl Renderer {
             .dynamic_resolved
             .map(|v| v.roles)
             .unwrap_or_else(|| dotisle_domain::dynamic_color::roles(0x496b55, true, false, false));
-        let icon = Rect::new(r.x + 12., r.y + (r.h - 30.) / 2., 30., 30.);
+        let icon = Rect::new(icon_x, r.y + (r.h - 30.) / 2., 30., 30.);
         self.fill(icon, 10., 0x1cffffff);
         self.outline(icon, 10., 0x26ffffff, 0.7);
         let kind = n.app_id.strip_prefix("LyricIsland.System.").unwrap_or("");
@@ -3849,15 +4031,15 @@ impl Renderer {
             tint,
         );
         self.text_line(
-            &n.title,
-            Rect::new(r.x + 50., r.y + (r.h - 18.) / 2., 70., 18.),
+            &title,
+            Rect::new(title_x, r.y + (r.h - 18.) / 2., title_w.max(1.), 18.),
             12.5,
             600,
             0xff000000 | roles.on_surface,
         );
         self.text_line(
-            &n.body,
-            Rect::new(r.x + 122., r.y + (r.h - 15.) / 2., (r.w - 134.).max(40.), 15.),
+            &body,
+            Rect::new(body_x, r.y + (r.h - 15.) / 2. + body_dy, body_w.max(1.), 15.),
             10.5,
             500,
             tint,
@@ -4336,6 +4518,9 @@ impl Renderer {
             self.canvas.pop_layer();
         }
         let popup_weight = if s.transient_only { 1. } else { popup_weight };
+        // QA probe boundary: only popup copy below, never the island base text
+        // that happens to sit under the same host.
+        self.clear_text_probe();
         if let Some(n) = s.notification.filter(|_| popup_weight > 0.001) {
             // Leave decorations and body inside the rounded shell as it expands.
             let target_width = crate::banner::NOTICE_WIDTH.min(s.layout.host.w - 48.);
@@ -4406,6 +4591,7 @@ impl Renderer {
         present: bool,
     ) -> Result<()> {
         self.canvas = VScene::new();
+        self.clear_text_probe();
         let r = Rect::new(16., 12. + offset, 240., 44.);
         self.clip(Rect::new(0., 0., 272., 80.), 0., opacity as f32);
         if popup_shell_route(PopupRoute::BottomOsd, surface, true) {
@@ -4435,6 +4621,7 @@ impl Renderer {
         present: bool,
     ) -> Result<()> {
         self.canvas = VScene::new();
+        self.clear_text_probe();
         // Host bounds are derived from the real card plus shadow/entry padding;
         // clipping against the renderer surface (not a fixed 488 x 146 canvas)
         // keeps tall hydration/quota cards and their shadow intact.

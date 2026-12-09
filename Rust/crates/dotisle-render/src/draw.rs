@@ -531,12 +531,7 @@ impl Text {
             return;
         }
         let width = self.measure_weighted(text, size, weight).min(r.width());
-        let key = self.layout_key(text, size, weight, false);
-        let baseline = self.cache[&key]
-            .lines()
-            .next()
-            .map(|l| l.metrics().baseline as f64)
-            .unwrap_or(size as f64 * 0.8);
+        let baseline = self.fixed_baseline(text, size, weight);
         let y = r.center().y + size as f64 * 0.34 - baseline;
         scene.push_clip_layer(Affine::IDENTITY, &r);
         self.draw_style(
@@ -551,6 +546,16 @@ impl Text {
             false,
         );
         scene.pop_layer();
+    }
+    /// The font baseline `line_fixed` will anchor for this text/size/weight.
+    /// Popup layouts use it to place mixed-size copy on one shared baseline.
+    pub fn fixed_baseline(&mut self, text: &str, size: f32, weight: u16) -> f64 {
+        let key = self.layout_key(text, size, weight, false);
+        self.cache[&key]
+            .lines()
+            .next()
+            .map(|l| l.metrics().baseline as f64)
+            .unwrap_or(size as f64 * 0.8)
     }
     /// Fixed-baseline line painted with an explicit family, keeping the UI cache untouched.
     pub fn line_face(

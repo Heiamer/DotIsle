@@ -8600,6 +8600,294 @@ unsafe fn top_popup_preview(a: &mut App, directory: &Path) -> std::result::Resul
     Ok(())
 }
 
+/// One-by-one capture of every island popup copy layout through the real
+/// painters. Each frame also records the exact box every text draw used, so the
+/// centering audit can compare the painted text block with the visible shell
+/// instead of re-deriving the layout by hand. Writes `report.json` next to the
+/// PNGs; no production code path enables the text probe.
+unsafe fn popup_center_preview(a: &mut App, directory: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use capsule_alert::Alert;
+    use notifications::Notice;
+    use reminder_plugins::{Hydration, Kind};
+    std::fs::create_dir_all(directory)?;
+    a.opacity = 1.;
+    a.held = false;
+    a.snapshot = serde_json::json!({"track":null,"isPlaying":false});
+    a.layout = Layout::new(260.);
+    // 生产实例 host 宽 484：404/432 卡片都按真实尺寸入岛，432 问候卡不再被夹到 420。
+    a.layout.reserve_compact(436.);
+    a.layout.host.h = 304.;
+    a.frame = Frame::hidden(a.options());
+    a.settings["PopupMaterial"] = serde_json::json!("SmokedCrystal");
+    let mut renderer = a.renderer.take().ok_or("missing preview renderer")?;
+    renderer.set_material_theme(&renderer::MaterialTheme::new(renderer::Material::SmokedCrystal, false))?;
+    renderer.set_text_probe(true);
+    let surface = || crate::surface::Surface::expanded(renderer::Material::SmokedCrystal, false);
+    let probe = |texts: Vec<renderer::TextProbe>| -> serde_json::Value {
+        serde_json::Value::Array(
+            texts
+                .into_iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "text": t.text,
+                        "rect": [t.rect.x, t.rect.y, t.rect.w, t.rect.h],
+                        "size": t.size,
+                        "weight": t.weight,
+                        "align": t.align,
+                        "width": t.width,
+                        "baseline": t.baseline,
+                    })
+                })
+                .collect(),
+        )
+    };
+    let draws = |items: Vec<renderer::DrawProbe>| -> serde_json::Value {
+        serde_json::Value::Array(
+            items
+                .into_iter()
+                .map(|d| {
+                    serde_json::json!({
+                        "kind": d.kind,
+                        "rect": [d.rect.x, d.rect.y, d.rect.w, d.rect.h],
+                        "color": d.color,
+                    })
+                })
+                .collect(),
+        )
+    };
+
+    let mut weather_rain = Alert::new(
+        "weather:preview:rain".into(),
+        "Rain",
+        "上海 · 即将降雨".into(),
+        "预计 15:40 开始 · 预计 16:20 结束 · 小时预报".into(),
+    );
+    weather_rain.trailing = "16°C".into();
+    weather_rain.width = 404.;
+    weather_rain.height = 92.;
+    let mut weather_snow = Alert::new(
+        "weather:preview:snow".into(),
+        "Snow",
+        "上海 · 即将降雪".into(),
+        "预计 09:00 开始 · 预计 10:00 结束 · 小时预报".into(),
+    );
+    weather_snow.trailing = "-3°C".into();
+    weather_snow.width = 404.;
+    weather_snow.height = 92.;
+    let mut greeting = Alert::new(
+        "greeting:preview".into(),
+        "Sun",
+        "下午好".into(),
+        "昨日用机 3 小时 12 分\n上海 · 多云 18° · 12°–21°".into(),
+    );
+    greeting.width = 432.;
+    greeting.height = 104.;
+    let mut plain_detail = Alert::new(
+        "plain-detail:preview".into(),
+        "Sun",
+        "专注已开始".into(),
+        "25 分钟后提醒你休息".into(),
+    );
+    plain_detail.width = 404.;
+    plain_detail.height = 92.;
+    let mut plain_title = Alert::new(
+        "plain-title:preview".into(),
+        "Sun",
+        "设备已连接".into(),
+        String::new(),
+    );
+    plain_title.width = 404.;
+    plain_title.height = 92.;
+    let alerts: Vec<(Alert, &str)> = vec![
+        (weather_rain, "weather-rain"),
+        (weather_snow, "weather-snow"),
+        (greeting, "greeting"),
+        (Alert::message("WeChat", "微信", None), "message-privacy"),
+        (Alert::device("preview-buds", "Headphones", "AirPods Pro", true, Some(92), false), "device-connected"),
+        (Alert::device("preview-mouse", "Mouse", "MX Master 3S", true, Some(12), true), "device-low-battery"),
+        (Alert::wellness(Kind::Stand), "wellness-stand"),
+        (
+            Alert::wellness(Kind::Water).with_hydration(Hydration { goal_ml: 2000, serving_ml: 250, drank_ml: 750 }),
+            "wellness-hydration",
+        ),
+        (Alert::quota("preview", "Command Code", [Some(12.), None], [20, 10]), "quota-low"),
+        (
+            Alert::relay_balance("relay-preview", "New API", ai_quota::RelayBalance { amount: 0.72, currency: ai_quota::RelayUnit::Usd, key: true }),
+            "relay-balance",
+        ),
+        (Alert::verification("preview-mail", "阿里云 · 邮箱验证码", "849206".into()), "verification"),
+        (plain_detail, "plain-detail"),
+        (plain_title, "plain-title"),
+    ];
+    let notices: Vec<(Notice, &str)> = vec![
+        (
+            Notice {
+                app_id: "WeChat".into(),
+                app_name: "微信".into(),
+                title: "小陈".into(),
+                body: "晚点一起吃饭吗？我订了江边那家店，七点见。".into(),
+                ..Default::default()
+            },
+            "notice-chat",
+        ),
+        (
+            Notice {
+                app_id: "LyricIsland.System.Download".into(),
+                app_name: "下载".into(),
+                title: "下载完成".into(),
+                body: "DotIsle-5.5.5.zip 已保存到下载文件夹".into(),
+                ..Default::default()
+            },
+            "notice-short",
+        ),
+        (
+            Notice {
+                app_id: "LyricIsland.System.Info".into(),
+                app_name: "系统".into(),
+                title: "已切换到省电模式".into(),
+                body: String::new(),
+                ..Default::default()
+            },
+            "notice-title-only",
+        ),
+    ];
+    let osds: Vec<(Notice, &str)> = vec![
+        (
+            Notice {
+                app_id: "LyricIsland.System.Caps".into(),
+                title: "大写锁定".into(),
+                body: "已开启".into(),
+                ..Default::default()
+            },
+            "osd-caps",
+        ),
+        (
+            Notice {
+                app_id: "LyricIsland.System.Mic".into(),
+                title: "麦克风".into(),
+                body: "已静音".into(),
+                ..Default::default()
+            },
+            "osd-mic-muted",
+        ),
+        (
+            Notice {
+                app_id: "LyricIsland.Greeting".into(),
+                title: "下午好".into(),
+                body: "点屿已就绪".into(),
+                ..Default::default()
+            },
+            "osd-greeting",
+        ),
+    ];
+
+    let mut entries: Vec<serde_json::Value> = Vec::new();
+    let mut record = |name: String,
+                      surface_name: &str,
+                      dpi: f64,
+                      scale: f64,
+                      card: Rect,
+                      texts: Vec<renderer::TextProbe>,
+                      shapes: Vec<renderer::DrawProbe>| {
+        entries.push(serde_json::json!({
+            "name": name,
+            "surface": surface_name,
+            "dpi": dpi,
+            "scale": scale,
+            "card": [card.x, card.y, card.w, card.h],
+            "texts": probe(texts),
+            "draws": draws(shapes),
+        }));
+    };
+
+    for (dpi, suffix) in [(96., ""), (192., "@192")] {
+        let scale = dpi / 96.;
+        // Island banner (normal, non-taskbar island mode).
+        for (alert, name) in &alerts {
+            a.banner = banner::Banner::default();
+            a.osd_banner = banner::Banner::default();
+            a.alerts = capsule_alert::Hub::default();
+            a.alerts.enqueue(alert.clone());
+            let (base, radius) = a.shape();
+            let _ = a.alerts.begin_at(base, radius, a.layout.host, base.y, 0., false, false);
+            let mut scene = a.scene();
+            scene.animate = false;
+            scene.layout_scale = scale;
+            let card = scene.alert_rect;
+            renderer.resize((a.layout.host.w * scale) as u32, (a.layout.host.h * scale) as u32, dpi as f32);
+            renderer.render(&scene, false)?;
+            renderer.snapshot(&directory.join(format!("island-alert-{name}{suffix}.png")))?;
+            record(format!("island-alert-{name}{suffix}"), "island", dpi, scale, card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        for (notice, name) in &notices {
+            a.banner = banner::Banner::default();
+            a.osd_banner = banner::Banner::default();
+            a.alerts = capsule_alert::Hub::default();
+            let (base, radius) = a.shape();
+            a.banner.show(notice.clone(), base, radius, a.layout.host.w, 92., 0., false);
+            let mut scene = a.scene();
+            scene.animate = false;
+            scene.layout_scale = scale;
+            let card = scene.notification_rect;
+            renderer.resize((a.layout.host.w * scale) as u32, (a.layout.host.h * scale) as u32, dpi as f32);
+            renderer.render(&scene, false)?;
+            renderer.snapshot(&directory.join(format!("island-{name}{suffix}.png")))?;
+            record(format!("island-{name}{suffix}"), "island", dpi, scale, card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        for (notice, name) in &osds {
+            a.banner = banner::Banner::default();
+            a.osd_banner = banner::Banner::default();
+            a.alerts = capsule_alert::Hub::default();
+            let (base, radius) = a.shape();
+            a.osd_banner.show_compact(notice.clone(), base, radius, a.layout.host.w, 0., false);
+            let mut scene = a.scene();
+            scene.animate = false;
+            scene.layout_scale = scale;
+            let card = scene.osd_rect;
+            renderer.resize((a.layout.host.w * scale) as u32, (a.layout.host.h * scale) as u32, dpi as f32);
+            renderer.render(&scene, false)?;
+            renderer.snapshot(&directory.join(format!("island-{name}{suffix}.png")))?;
+            record(format!("island-{name}{suffix}"), "island", dpi, scale, card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        // Taskbar-mode independent top popup: same painters, host-sized shell.
+        for (alert, name) in &alerts {
+            let plan = top_popup::plan_card(696., alert.width, alert.height);
+            renderer.resize((plan.host_w * scale) as u32, (plan.host_h * scale) as u32, dpi as f32);
+            renderer.render_top_popup(None, Some(alert), None, plan.card, plan.radius, 1., surface(), false)?;
+            renderer.snapshot(&directory.join(format!("top-{name}{suffix}.png")))?;
+            record(format!("top-{name}{suffix}"), "top-popup", dpi, scale, plan.card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        for (notice, name) in &notices {
+            let plan = top_popup::plan_card(696., banner::NOTICE_WIDTH, 92.);
+            renderer.resize((plan.host_w * scale) as u32, (plan.host_h * scale) as u32, dpi as f32);
+            renderer.render_top_popup(Some(notice), None, None, plan.card, plan.radius, 1., surface(), false)?;
+            renderer.snapshot(&directory.join(format!("top-{name}{suffix}.png")))?;
+            record(format!("top-{name}{suffix}"), "top-popup", dpi, scale, plan.card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        for (notice, name) in &osds {
+            let plan = top_popup::plan_card(696., 220., 44.);
+            renderer.resize((plan.host_w * scale) as u32, (plan.host_h * scale) as u32, dpi as f32);
+            renderer.render_top_popup(None, None, Some(notice), plan.card, plan.radius, 1., surface(), false)?;
+            renderer.snapshot(&directory.join(format!("top-{name}{suffix}.png")))?;
+            record(format!("top-{name}{suffix}"), "top-popup", dpi, scale, plan.card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        // Bottom OSD overlay (fixed 272 x 80 host, 240 x 44 card).
+        for (notice, name) in &osds {
+            renderer.resize((272. * scale) as u32, (80. * scale) as u32, dpi as f32);
+            renderer.render_bottom_osd(notice, 1., 0., surface(), false)?;
+            renderer.snapshot(&directory.join(format!("bottom-{name}{suffix}.png")))?;
+            record(format!("bottom-{name}{suffix}"), "bottom-osd", dpi, scale, Rect::new(16., 12., 240., 44.), renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+    }
+    renderer.set_text_probe(false);
+    std::fs::write(
+        directory.join("report.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({"entries": entries}))?,
+    )?;
+    a.renderer = Some(renderer);
+    Ok(())
+}
+
 unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
     use agent_island::{Agent, Question, Prompt, Tile, TileKind};
     std::fs::create_dir_all(directory)?;
@@ -9249,6 +9537,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--agent-preview"
                 || s == "--wellness-preview"
                 || s == "--top-popup-preview"
+                || s == "--popup-center-preview"
                 || s == "--island-work-preview"
                 || s == "--lyric-marquee-preview"
                 || s == "--square-corners-preview"
@@ -9354,6 +9643,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         if args.get(1).is_some_and(|s| s == "--top-popup-preview") {
             top_popup_preview(&mut app, Path::new(args.get(2).ok_or("missing top popup capture directory")?))?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--popup-center-preview") {
+            popup_center_preview(&mut app, Path::new(args.get(2).ok_or("missing popup center capture directory")?))?;
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
