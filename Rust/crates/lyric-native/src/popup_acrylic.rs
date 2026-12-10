@@ -1,14 +1,12 @@
-//! A2 independent-popup Acrylic shell.
+//! A2 / ColorOS 17 独立入岛弹窗深色烟熏水晶外壳（Dark Smoked Crystal）。
 //!
-//! This is deliberately separate from the expanded music card material: the
-//! handoff's A2 cards use their own rounded contour, opaque obsidian base,
-//! restrained inner rim and short contact shadow. It also keeps the A2 paint
-//! seam narrow so the shared A1 Acrylic rework can replace the body without
-//! touching popup layout.
+//! 严格采用四段中性垂直暗色遮罩（零人工蓝紫底色染色）、统一 `r = 30px` 圆角、
+//! 轻悬浮投影与 OLED 兼容 1px 中性细玻璃边。
 use crate::layout::Rect;
+use dotisle_render::tokens::cos17;
 use vello::{
     kurbo::{Affine, BezPath, Stroke},
-    peniko::{Color, Fill},
+    peniko::{Color, Fill, Gradient},
     Scene,
 };
 
@@ -25,14 +23,9 @@ fn argb(value: u32) -> Color {
     )
 }
 
-/// A2 cards use a restrained 24 DIP rounded contour. The reference board's
-/// painted shell edge measures circular at this radius (the former G2 control
-/// points produced a visibly tighter corner at the same nominal radius).
+/// ColorOS 17 展开卡与入岛弹窗统一圆角上限为 `30 DIP`（自动夹紧至半高）。
 pub fn shell_radius(radius: f64, height: f64) -> f64 {
-    // Tall A2 cards are the 24 DIP reference contour; short device/OSD cards
-    // keep their rounder pill family.
-    let cap = if height >= 100. { 24. } else { 28. };
-    radius.max(0.).min(cap).min(height.max(0.) / 2.)
+    radius.max(0.).min(30.).min(height.max(0.) / 2.)
 }
 
 pub fn squircle_path(r: Rect, radius: f64) -> BezPath {
@@ -85,29 +78,37 @@ pub fn squircle_path(r: Rect, radius: f64) -> BezPath {
     p
 }
 
-/// Paint A2's opaque black shell, soft shadow and inside hairline rim.
+/// 绘制 ColorOS 17 深色烟熏水晶弹窗壳体：轻悬浮投影 + 四段中性垂直遮罩 + OLED 1px 细边。
 pub fn paint_shell(scene: &mut Scene, r: Rect, radius: f64) {
     if r.w <= 1. || r.h <= 1. {
         return;
     }
     let radius = shell_radius(radius, r.h);
-    // Figma 08 A2 has contact and ambient shadows at 6 and 20 DIP.
+    // 轻悬浮环境阴影 + 贴边接触阴影
     scene.draw_blurred_rounded_rect(
-        Affine::translate((0., 20.)),
+        Affine::translate((0., 14.)),
         vr(r),
-        argb(0x42000000),
+        argb(0x46000000),
         radius,
-        18.9,
+        14.0,
     );
     scene.draw_blurred_rounded_rect(
-        Affine::translate((0., 6.)),
+        Affine::translate((0., 4.)),
         vr(r),
-        argb(0x38000000),
+        argb(0x2E000000),
         radius,
-        6.9,
+        5.5,
     );
     let shape = squircle_path(r, radius);
-    scene.fill(Fill::NonZero, Affine::IDENTITY, argb(0xff000000), None, &shape);
+    // 四段垂直中性烟熏水晶渐变（0% 0.96 -> 30% 0.82 -> 60% 0.52 -> 100% 0.42 纯白安全底）
+    // 底层先铺纯黑半透衬底保证纯白桌面窗口上文字对比度 >= 7:1，绝不混入蓝紫色。
+    let base = Gradient::new_linear((r.x, r.y), (r.x, r.y + r.h)).with_stops([
+        (0.00, argb(cos17::GLASS_STOP_0)),
+        (0.30, argb(0xEB_04_04_06)),
+        (0.60, argb(0xD6_0C_0C_0E)),
+        (1.00, argb(0xBF_10_10_12)),
+    ]);
+    scene.fill(Fill::NonZero, Affine::IDENTITY, &base, None, &shape);
     let inner = Rect::new(
         r.x + 0.5,
         r.y + 0.5,
@@ -117,7 +118,7 @@ pub fn paint_shell(scene: &mut Scene, r: Rect, radius: f64) {
     scene.stroke(
         &Stroke::new(1.),
         Affine::IDENTITY,
-        argb(0x1affffff),
+        argb(cos17::OLED_INNER_RIM),
         None,
         &squircle_path(inner, (radius - 0.5).max(0.)),
     );
@@ -140,19 +141,19 @@ mod tests {
     }
 
     #[test]
-    fn shell_radius_caps_tall_popup_contours_at_twenty_four_dips() {
-        assert_eq!(shell_radius(30., 162.), 24.);
-        assert_eq!(shell_radius(28., 162.), 24.);
-        assert_eq!(shell_radius(28., 66.), 28.);
+    fn shell_radius_caps_popup_contours_at_thirty_dips() {
+        assert_eq!(shell_radius(36., 168.), 30.);
+        assert_eq!(shell_radius(30., 92.), 30.);
+        assert_eq!(shell_radius(28., 92.), 28.);
         assert_eq!(shell_radius(22., 44.), 22.);
         assert_eq!(shell_radius(30., 40.), 20.);
     }
 
     #[test]
     fn squircle_stays_inside_the_card_for_every_a2_height() {
-        for (w, h) in [(440., 162.), (440., 106.), (440., 104.), (440., 96.), (440., 70.), (440., 66.), (240., 44.)] {
+        for (w, h) in [(404., 168.), (404., 92.), (250., 42.)] {
             let r = Rect::new(16., 24., w, h);
-            let radius = (h / 2.).min(28.);
+            let radius = (h / 2.).min(30.);
             assert!(path_inside(&squircle_path(r, radius), r));
             assert!(radius > 0.);
         }

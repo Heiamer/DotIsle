@@ -8,6 +8,161 @@ unsafe fn save(r:&Renderer,dir:&Path,name:String,shape:Rect,rows:&mut Vec<Value>
     let scale=r.dpi as f64/96.;
     rows.push(json!({"file":name,"sample":[((shape.x+10.)*scale).round()as u32,((shape.y+shape.h/2.)*scale).round()as u32],"bounds":shape}));Ok(())
 }
+fn pixel_hash(path:&Path)->Result<u64,Box<dyn std::error::Error>>{
+    let rgba=image::open(path)?.to_rgba8();
+    let mut hash=0xcbf29ce484222325u64;
+    for byte in rgba.as_raw(){hash^=u64::from(*byte);hash=hash.wrapping_mul(0x100000001b3);}
+    Ok(hash)
+}
+
+fn pixel_diff_ratio(a:&Path,b:&Path)->Result<f64,Box<dyn std::error::Error>>{
+    let a=image::open(a)?.to_rgba8();let b=image::open(b)?.to_rgba8();
+    if a.dimensions()!=b.dimensions(){return Ok(1.)}
+    let total=(a.width()*a.height()).max(1) as f64;
+    let mut changed=0u32;
+    for (pa,pb) in a.pixels().zip(b.pixels()){
+        if pa.0[..3]!=pb.0[..3]{changed+=1;}
+    }
+    Ok(f64::from(changed)/total)
+}
+
+/// 三种灵动岛/卡片材质的像素级对比证据。每个材质分别渲染收起胶囊、
+/// 展开音乐卡和弹窗；输出 PNG + 像素哈希 + 两两差异比例。任意两种材质
+/// 在同一表面上的哈希相同即视为失败，避免只靠肉眼判断“看起来不同”。
+pub unsafe fn island_materials(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error>>{
+    std::fs::create_dir_all(dir)?;
+    a.opacity=1.;
+    a.frame=Frame::expanded();
+    a.expanded=true;
+    a.selected="music".into();
+    a.panel=None;
+    a.lyric="晚风轻轻掠过玻璃海面".into();
+    a.settings["IslandSizeMode"]=json!("Classic");
+    a.settings["MusicExpandedLayout"]=json!("SideBySide");
+    a.settings["CoverBackground"]=json!(false);
+    a.settings["ExpandedCoverOverlay"]=json!(false);
+    a.settings["ExpandedMonetEnabled"]=json!(false);
+    a.settings["LyricColorFromCover"]=json!(false);
+    a.music_mix=0.0;
+    a.music_controls.snap(1.0);
+    a.snapshot=json!({
+        "isPlaying":true,
+        "track":{"title":"光屿漫步 · Prism","artist":"DotIsle Acoustic Lab","durationSeconds":248.0,"sourceApp":"Netease"}
+    });
+    let mut r=a.renderer.take().ok_or("missing material preview renderer")?;
+    r.set_cover(Some(&std::fs::read(a.base.join("Assets/DemoCover.png"))?))?;
+    let notice=crate::notifications::Notice::example(&a.base);
+    r.set_notification_icon(notice.icon.as_deref())?;
+    a.layout.card.w=lyric_core::island_layout::CARD_WIDTH;
+    a.layout.card.x=(a.layout.host.w-a.layout.card.w)/2.;
+    a.layout.card.h=a.card_height();
+    let materials=[
+        ("SmokedCrystal",Material::SmokedCrystal),
+        ("LightField",Material::LightField),
+        ("AcrylicClassic",Material::AcrylicClassic),
+    ];
+    let mut files:Vec<(String,String)> = vec![];
+    for (label,material) in materials {
+        let key=label;
+        for setting in ["ClassicCapsuleMaterial","IslandMaterial","MiniMaterial","MiniExpandedMaterial","PopupMaterial"]{
+            a.settings[setting]=json!(key);
+        }
+        // 1. 收起态经典胶囊
+        a.frame=Frame::hidden(a.options());
+        a.layout.set_compact(260.,crate::compact::collapsed_height(false));
+        let mut capsule=a.scene();
+        capsule.classic_capsule=material;
+        capsule.mini_capsule=material;
+        capsule.material=material;
+        capsule.cover_age_ms=1000.;
+        capsule.lyric_age_ms=1000.;
+        capsule.animate=false;
+        r.render(&capsule,false)?;
+        let capsule_file=format!("capsule-{key}.png");
+        r.snapshot(&dir.join(&capsule_file))?;
+        files.push((format!("capsule:{key}"),capsule_file));
+
+        // 2. 展开音乐卡（Classic / Mini 共用同一材质键）
+        a.frame=Frame::expanded();
+        a.layout.card.w=lyric_core::island_layout::CARD_WIDTH;
+        a.layout.card.x=(a.layout.host.w-a.layout.card.w)/2.;
+        a.layout.card.h=a.card_height();
+        let mut card=a.scene();
+        card.material=material;
+        card.classic_capsule=material;
+        card.mini_capsule=material;
+        card.cover_age_ms=1000.;
+        card.lyric_age_ms=1000.;
+        card.animate=false;
+        r.render(&card,false)?;
+        let card_file=format!("card-music-{key}.png");
+        r.snapshot(&dir.join(&card_file))?;
+        files.push((format!("card:{key}"),card_file));
+
+        // 3. 弹窗与提醒（使用独立的 PopupMaterial 键）
+        a.frame=Frame::hidden(a.options());
+        let popup=Rect::new((a.layout.host.w-440.)/2.,42.,440.,90.);
+        let mut scene=a.scene();
+        scene.notification=Some(&notice);
+        scene.notification_rect=popup;
+        scene.notification_radius=24.;
+        scene.notification_mix=1.;
+        scene.popup_material=material;
+        scene.classic_capsule=material;
+        scene.mini_capsule=material;
+        scene.material=material;
+        scene.cover_age_ms=1000.;
+        scene.animate=false;
+        r.render(&scene,false)?;
+        let popup_file=format!("popup-{key}.png");
+        r.snapshot(&dir.join(&popup_file))?;
+        files.push((format!("popup:{key}"),popup_file));
+    }
+    a.renderer=Some(r);
+
+    let analysis:Result<(),Box<dyn std::error::Error>>=(||{
+        let _=std::fs::write(dir.join("island-materials-step.txt"),"hash");
+        let mut hashes=std::collections::BTreeMap::new();
+        for (surface,file) in &files{
+            let path=dir.join(file);
+            hashes.insert(format!("{surface}:{file}"),pixel_hash(&path).map_err(|e|format!("hash {}: {e}",path.display()))?);
+        }
+        let _=std::fs::write(dir.join("island-materials-step.txt"),"compare");
+        let mut comparisons=Vec::new();
+        let mut failed=Vec::new();
+        for surface in ["capsule","card","popup"]{
+            let file_name=|key:&str|if surface=="card"{format!("card-music-{key}.png")}else{format!("{surface}-{key}.png")};
+            for (i,(left_key,_)) in materials.iter().enumerate(){
+                for (right_key,_) in materials.iter().skip(i+1){
+                    let left=dir.join(file_name(left_key));
+                    let right=dir.join(file_name(right_key));
+                    let left_hash=pixel_hash(&left).map_err(|e|format!("hash {}: {e}",left.display()))?;
+                    let right_hash=pixel_hash(&right).map_err(|e|format!("hash {}: {e}",right.display()))?;
+                    let diff=pixel_diff_ratio(&left,&right).map_err(|e|format!("diff {} vs {}: {e}",left.display(),right.display()))?;
+                    if left_hash==right_hash{failed.push(format!("{surface}/{left_key}=={right_key}"));}
+                    comparisons.push(json!({
+                        "surface":surface,"left":left_key,"right":right_key,
+                        "leftHash":format!("{left_hash:016x}"),"rightHash":format!("{right_hash:016x}"),
+                        "diffRatio":(diff*10000.).round()/10000.
+                    }));
+                }
+            }
+        }
+        let report=json!({
+            "images":files.iter().map(|(_,file)|file).collect::<Vec<_>>(),
+            "hashes":hashes,
+            "comparisons":comparisons,
+            "materials":[{"key":"SmokedCrystal","name":"玄墨水晶"},{"key":"LightField","name":"耀光玻璃"},{"key":"AcrylicClassic","name":"亚克力"}]
+        });
+        let _=std::fs::write(dir.join("island-materials-step.txt"),"report");
+        std::fs::write(dir.join("island-materials.json"),serde_json::to_vec_pretty(&report)?)?;
+        if !failed.is_empty(){return Err(format!("material renders are pixel-identical: {}",failed.join(", ")).into());}
+        Ok(())
+    })();
+    if let Err(e)=&analysis{let _=std::fs::write(dir.join("island-materials-error.txt"),e.to_string());}
+    analysis
+}
+
 pub unsafe fn surfaces(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error>>{
     std::fs::create_dir_all(dir)?;a.opacity=1.;a.lyric="晚风轻轻，音乐刚好".into();
     let mut r=a.renderer.take().unwrap();r.set_cover(Some(&std::fs::read(a.base.join("Assets/DemoCover.png"))?))?;
@@ -16,7 +171,7 @@ pub unsafe fn surfaces(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Erro
         a.settings["IslandSizeMode"]=json!(if mini{"Mini"}else{"Classic"});
         a.settings["MiniMaterial"]=json!("Acrylic");a.settings["ClassicCapsuleMaterial"]=json!("Acrylic");
         a.layout.card.w=if mini{420.}else{400.};a.layout.card.h=if mini{120.}else{220.};a.layout.card.x=(a.layout.host.w-a.layout.card.w)/2.;
-        for (label,material) in [("Acrylic",Material::Acrylic),("LightField",Material::LightField)]{
+        for (label,material) in [("SmokedCrystal",Material::SmokedCrystal),("LightField",Material::LightField),("AcrylicClassic",Material::AcrylicClassic)]{
             a.settings["IslandMaterial"]=json!(label);a.settings["MiniExpandedMaterial"]=json!(label);a.frame=Frame::expanded();
             let prefix=format!("{}-{label}",if mini{"mini"}else{"classic"});
             let mut scene=a.scene();scene.lyric_age_ms=1000.;r.render(&scene,false)?;save(&r,dir,format!("{prefix}-card.png"),a.layout.card,&mut rows)?;
@@ -410,7 +565,7 @@ pub unsafe fn upgrade(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Error
         Rect::new(24.,24.,440.,84.),
         24.,
         1.,
-        crate::surface::Surface::expanded(crate::renderer::Material::Acrylic,false),
+        crate::surface::Surface::expanded(crate::renderer::Material::SmokedCrystal,false),
         false,
     )?;
     r.snapshot(&dir.join("12-taskbar-mode-top-notice.png"))?;files.push("12-taskbar-mode-top-notice.png");
@@ -627,8 +782,8 @@ pub unsafe fn acrylic_cover(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error:
     a.lyric="晚风轻轻掠过亚克力封面".into();
     a.settings["IslandSizeMode"]=json!("Classic");
     a.settings["MusicExpandedLayout"]=json!("SideBySide");
-    a.settings["ClassicCapsuleMaterial"]=json!("Acrylic");
-    a.settings["IslandMaterial"]=json!("Acrylic");
+    a.settings["ClassicCapsuleMaterial"]=json!("AcrylicClassic");
+    a.settings["IslandMaterial"]=json!("AcrylicClassic");
     a.settings["ExpandedCoverOverlay"]=json!(true);
     a.settings["ExpandedMonetEnabled"]=json!(true);
     a.settings["CoverBackground"]=json!(false);
