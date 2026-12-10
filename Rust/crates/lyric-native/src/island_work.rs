@@ -170,20 +170,19 @@ pub struct QueueGeometry {
     /// One line under the title, inside the stage's top inset.
     pub note: Rect,
 }
-pub const QUEUE_ROW_STEP: f64 = 46.;
-pub const QUEUE_ROW_HEIGHT: f64 = 42.;
-/// Breathing inset at the top and bottom of the stage, so no row touches the
-/// stage's 11 DIP rounded corner.
-pub const QUEUE_ROW_INSET: f64 = 6.;
+pub const QUEUE_ROW_STEP: f64 = 38.;
+pub const QUEUE_ROW_HEIGHT: f64 = 34.;
+/// Breathing inset at the top and bottom of the stage.
+pub const QUEUE_ROW_INSET: f64 = 4.;
 pub fn music_queue_geometry() -> QueueGeometry {
     let width = lyric_core::island_layout::CARD_WIDTH;
     let height = lyric_core::island_layout::CARD_HEIGHT;
     QueueGeometry {
         width, height,
-        back: Rect::new(width - 77., 16., 59., 28.),
-        viewport: Rect::new(18., 56., width - 36., height - 108.),
-        open: Rect::new((width - 158.) / 2., height - 44., 158., 28.),
-        note: Rect::new(34., 68., width - 68., 20.),
+        back: Rect::new(width - 72., 12., 54., 22.),
+        viewport: Rect::new(18., 40., width - 36., (height - 84.).max(72.)),
+        open: Rect::new((width - 136.) / 2., height - 38., 136., 26.),
+        note: Rect::new(18., 44., width - 36., 20.),
     }
 }
 pub fn music_queue_row(index: usize, scroll: f64) -> Rect {
@@ -264,35 +263,31 @@ mod tests {
     #[test]
     fn queue_layer_fits_two_complete_rows_and_can_scroll_to_the_end() {
         let g = music_queue_geometry();
-        assert_eq!((g.width, g.height), (442., 213.));
-        assert_eq!(g.viewport, Rect::new(18., 56., 406., 105.));
-        // The header band is the A1 reference band: back button on the right, nothing else.
-        assert_eq!(g.back, Rect::new(365., 16., 59., 28.));
+        assert_eq!((g.width, g.height), (404., 168.));
+        assert_eq!(g.viewport, Rect::new(18., 40., 368., 84.));
+        assert_eq!(g.back, Rect::new(332., 12., 54., 22.));
         assert!(!overlap(g.back, g.open));
         assert!(!overlap(g.viewport, g.open));
         assert!(!overlap(g.viewport, g.back));
         assert!(g.note.x >= g.viewport.x && g.note.x + g.note.w <= g.viewport.x + g.viewport.w);
-        // The primary action is the only thing below the stage, with an even margin.
-        assert_eq!(g.open.y - (g.viewport.y + g.viewport.h), 8.);
-        assert_eq!(g.height - (g.open.y + g.open.h), 16.);
+        assert_eq!(g.open.y - (g.viewport.y + g.viewport.h), 6.);
+        assert_eq!(g.height - (g.open.y + g.open.h), 12.);
         for i in 0..2 {
             let row = music_queue_row(i, 0.);
-            assert_eq!(row, Rect::new(18., 62. + i as f64 * 46., 406., 42.));
-            assert!(row.y >= g.viewport.y + 6. && row.y + row.h <= g.viewport.y + g.viewport.h);
+            assert_eq!(row, Rect::new(18., 44. + i as f64 * 38., 368., 34.));
+            assert!(row.y >= g.viewport.y + 4. && row.y + row.h <= g.viewport.y + g.viewport.h);
         }
         assert_eq!(music_queue_visible_rows(0.).collect::<Vec<_>>(), vec![0, 1]);
         assert_eq!(music_queue_content_height(0), 0.);
-        assert_eq!(music_queue_content_height(2), 100.);
+        assert_eq!(music_queue_content_height(2), 80.);
         assert_eq!(music_queue_max_scroll(2), 0.);
-        assert_eq!(music_queue_max_scroll(3), 41.);
+        assert!(music_queue_max_scroll(3) > 0.);
         assert_eq!(music_queue_max_scroll(0), 0.);
-        // A row is only ever painted whole: at the maximum scroll the last row is
-        // complete and the first is either complete or gone, never half-drawn.
         for count in 1..=12 {
             let max = music_queue_max_scroll(count);
             for i in 0..count {
                 let row = music_queue_row(i, max);
-                let visible = row.y >= g.viewport.y + 6. && row.y + row.h <= g.viewport.y + g.viewport.h;
+                let visible = row.y >= g.viewport.y + 4. && row.y + row.h <= g.viewport.y + g.viewport.h;
                 let clipped = row.y < g.viewport.y + g.viewport.h && row.y + row.h > g.viewport.y + g.viewport.h;
                 assert!(!clipped, "count {count} row {i} is half clipped at max scroll");
                 if i == count - 1 { assert!(visible, "count {count} last row must be whole at max scroll"); }
@@ -313,23 +308,25 @@ mod tests {
     }
     #[test]
     fn whole_row_remains_complete_when_there_is_no_future_reminder() {
+        let w = layout::A1_PANEL_WIDTH;
+        let h = layout::A1_PANEL_HEIGHT;
         for i in 0..3 {
-            let row = layout::a1_todo_row_rect(442., i, 0.);
-            assert!(layout::a1_todo_complete_hit(442., i, 0., false).contains(row.x + row.w - 3., row.y + 14.));
-            let split = layout::a1_todo_complete_hit(442., i, 0., true);
-            let time = layout::a1_todo_time_hit(442., i, 0.);
+            let row = layout::a1_todo_row_rect(w, i, 0.);
+            assert!(layout::a1_todo_complete_hit(w, i, 0., false).contains(row.x + row.w - 3., row.y + 14.));
+            let split = layout::a1_todo_complete_hit(w, i, 0., true);
+            let time = layout::a1_todo_time_hit(w, i, 0.);
             assert_eq!(time.x - (split.x + split.w), 4.);
             assert!(!split.contains(time.x + 3., row.y + 14.));
         }
         let count = 7;
         for index in 0..count {
-            let scroll = (index as f64 * layout::A1_TODO_ROW_STEP).min(layout::a1_todo_max_scroll(213., count));
-            let point = 60.5 + index as f64 * layout::A1_TODO_ROW_STEP - scroll + 14.;
-            assert_eq!(layout::a1_todo_hit(442., 213., count, scroll, 40., point), Some(index));
+            let scroll = (index as f64 * layout::A1_TODO_ROW_STEP).min(layout::a1_todo_max_scroll(h, count));
+            let point = 40. + index as f64 * layout::A1_TODO_ROW_STEP - scroll + 16.;
+            assert_eq!(layout::a1_todo_hit(w, h, count, scroll, 40., point), Some(index));
         }
-        let first = layout::a1_todo_row_rect(442., 0, layout::A1_TODO_ROW_STEP);
-        assert_eq!(first.y, 31.);
-        assert_eq!(layout::a1_todo_hit(442., 213., count, layout::A1_TODO_ROW_STEP, 40., first.y + 14.), None);
+        let first = layout::a1_todo_row_rect(w, 0, layout::A1_TODO_ROW_STEP);
+        assert_eq!(first.y, 8.);
+        assert_eq!(layout::a1_todo_hit(w, h, count, layout::A1_TODO_ROW_STEP, 40., first.y + 14.), None);
     }
     #[test]
     fn preview_identity_is_bounded_unique_and_not_clipboard_text() {

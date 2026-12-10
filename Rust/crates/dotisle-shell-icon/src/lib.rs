@@ -1,8 +1,22 @@
 //! Windows Shell image extraction shared by desktop widgets and notifications.
-use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
+use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::PathBuf};
 use windows::{
-    core::PCWSTR,
-    Win32::{Foundation::SIZE, Graphics::Gdi::*, UI::Shell::*},
+    core::{PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{CloseHandle, SIZE},
+        Graphics::Gdi::*,
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                TH32CS_SNAPPROCESS,
+            },
+            Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        },
+        UI::Shell::*,
+    },
 };
 
 /// The caller must have initialized COM on the current thread. The parsing name
@@ -29,6 +43,64 @@ pub fn shell_icon(parsing_name: &OsStr, pixels: u32) -> Option<image::RgbaImage>
         let result = bitmap_rgba(bitmap);
         let _ = DeleteObject(bitmap.into());
         result
+    }
+}
+
+/// Resolve a bare process image name (e.g. `cloudmusic.exe`) to its full path by
+/// walking the live process list. Media sessions often expose only the exe name,
+/// which the Shell cannot parse as a program path or an AppsFolder AUMID.
+pub fn process_image_path(exe_name: &OsStr) -> Option<PathBuf> {
+    let name = exe_name.to_string_lossy();
+    let lowered = name.to_ascii_lowercase();
+    if !lowered.ends_with(".exe")
+        || name.contains(['\\', '/'])
+        || name.len() > 260
+        || name.is_empty()
+    {
+        return None;
+    }
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut pid = None;
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let candidate = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if candidate.eq_ignore_ascii_case(&name) {
+                    pid = Some(entry.th32ProcessID);
+                    break;
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+        let pid = pid?;
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buffer = vec![0u16; 32_768];
+        let mut size = buffer.len() as u32;
+        let resolved = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        );
+        let _ = CloseHandle(process);
+        resolved.ok()?;
+        if size == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buffer[..size as usize]);
+        (!path.is_empty()).then(|| PathBuf::from(path))
     }
 }
 

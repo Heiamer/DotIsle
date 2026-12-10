@@ -1,24 +1,30 @@
-//! Offscreen production-renderer captures for the island shell corners.
+//! Offscreen production-renderer regression captures for the 5.5.5 island
+//! shell corners.
 //!
 //! The retired "胶囊圆角" slider stores `CapsuleCornerRadius = 0` when the
-//! settings file carries the automatic value `null` (the old UI showed null as
-//! 0 and committed the knob on a plain click). The collapsed capsule then
-//! painted with radius 0 in both the live window and the settings centre's
-//! native preview. This harness renders that legacy raw value next to the
-//! repaired states, plus every other shell that shares the radius pipeline:
-//! mini capsule, expanded card, mid-transition frame, music immersion,
-//! notification and the dual satellite.
+//! settings file carries the automatic value `null` (it displayed null as 0
+//! and committed the knob on a plain click). In 5.5.5 the same value flows
+//! through the collapsed classic/split/mini capsule, every morph frame and the
+//! settings centre's native live preview; `Motion.Radius = 0` squares the
+//! expanded card and the music card. This
+//! harness renders every one of those painting paths through the production
+//! `App::scene` / `Renderer::paint_scene` pipeline.
+//!
+//! The same script runs against a pre-fix build to produce `before/` (square)
+//! and against the fixed build to produce `after/` (round); nothing in the
+//! script knows which build it is running on.
 //!
 //! A capture is called square when the alpha at the shape's top-left inner
 //! corner is >= 128 while the top-centre edge is painted: this is the exact
 //! failure the owner reported, and it is measured from the production
 //! renderer's own GPU snapshot rather than from a mock painter.
 use crate::{
-    layout,
+    activities, layout,
     motion::Frame,
     renderer::{Material, Renderer, Scene},
     App,
 };
+use base64::Engine as _;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -33,31 +39,41 @@ fn capsule_layout(width: f64, height: f64) -> layout::Layout {
     l
 }
 
-fn expanded_layout() -> layout::Layout {
+fn expanded_layout(height: f64) -> layout::Layout {
     let mut l = layout::Layout::new(lyric_core::island_layout::CARD_WIDTH);
-    l.host.w = 500.;
-    l.host.h = 320.;
+    l.host.w = 560.;
+    l.host.h = height + 180.;
     l.card.x = (l.host.w - l.card.w) / 2.;
     l.card.y = 30.;
+    l.card.h = height;
     l.capsule.x = (l.host.w - l.capsule.w) / 2.;
     l.capsule.y = 30.;
     l
 }
 
-/// A representative music frame for a compact capsule or an expanded card.
+/// One representative music frame for a compact capsule or an expanded card.
 fn scene<'a>(
     a: &'a App,
     lyric: &'a str,
     material: Material,
     l: layout::Layout,
+    frame: Frame,
 ) -> Scene<'a> {
     let mut s = a.scene();
-    s.mini = a.mini();
+    s.mini = false;
     s.material = material;
     s.popup_material = material;
     s.classic_capsule = material;
     s.mini_capsule = material;
     s.layout = l;
+    s.frame = frame;
+    s.panel = None;
+    s.previous_panel = None;
+    s.component_count = 1;
+    s.drag_active = false;
+    s.switching = false;
+    s.switch_offset = 0.;
+    s.swipe_offset = 0.;
     s.title = "海边来信 · Letters from the sea";
     s.artist = "点屿 · 音乐与歌词";
     s.lyric = lyric;
@@ -77,11 +93,11 @@ fn scene<'a>(
     s.cover_age_ms = 1000.;
     s.lyric_age_ms = 1000.;
     s.time_ms = 1000.;
-    s.highlight = 0.4;
+    s.highlight = 0.46;
     s
 }
 
-fn shape_of(s: &Scene<'_>) -> (crate::layout::Rect, f64) {
+fn shape_of(s: &Scene<'_>) -> (layout::Rect, f64) {
     if s.alert.is_some() {
         (s.alert_rect, s.alert_radius)
     } else if s.notification.is_some() {
@@ -94,7 +110,7 @@ fn shape_of(s: &Scene<'_>) -> (crate::layout::Rect, f64) {
     }
 }
 
-fn sample(path: &Path, shape: crate::layout::Rect, scale: f64) -> (u8, u8, f64) {
+fn sample(path: &Path, shape: layout::Rect, scale: f64) -> (u8, u8, f64) {
     let image = image::open(path)
         .map(|image| image.to_rgba8())
         .unwrap_or_else(|_| image::RgbaImage::new(1, 1));
@@ -141,22 +157,19 @@ fn sample(path: &Path, shape: crate::layout::Rect, scale: f64) -> (u8, u8, f64) 
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe fn capture(
-    r: &mut Renderer,
-    out: &Path,
+fn record(
     rows: &mut Vec<Value>,
+    path: &Path,
     file: &str,
     case: &str,
     material: &str,
     scale: f64,
     s: &Scene<'_>,
+    shape: layout::Rect,
+    radius: f64,
     note: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (shape, radius) = shape_of(s);
-    r.render(s, false)?;
-    let path = out.join(file);
-    r.snapshot(&path)?;
-    let (corner_alpha, edge_alpha, corner_inset) = sample(&path, shape, scale);
+) {
+    let (corner_alpha, edge_alpha, corner_inset) = sample(path, shape, scale);
     rows.push(json!({
         "file": file,
         "case": case,
@@ -176,11 +189,34 @@ unsafe fn capture(
         "square": corner_inset < 0.75 && edge_alpha >= 128,
         "note": note,
     }));
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn capture(
+    r: &mut Renderer,
+    out: &Path,
+    rows: &mut Vec<Value>,
+    file: &str,
+    case: &str,
+    material: &str,
+    scale: f64,
+    s: &Scene<'_>,
+    shape_override: Option<(layout::Rect, f64)>,
+    note: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (shape, radius) = shape_override.unwrap_or_else(|| shape_of(s));
+    r.render(s, false)?;
+    let path = out.join(file);
+    r.snapshot(&path)?;
+    record(rows, &path, file, case, material, scale, s, shape, radius, note);
     Ok(())
 }
 
-pub unsafe fn run(a: &mut App, out: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(out)?;
+fn preview_material(name: &str) -> Material {
+    Material::from_setting(name)
+}
+
+fn prepare(a: &mut App) -> Result<(std::path::PathBuf, Vec<u8>), Box<dyn std::error::Error>> {
     a.renderer = None;
     a.opacity = 1.;
     a.settings["Animation"] = json!(true);
@@ -193,6 +229,9 @@ pub unsafe fn run(a: &mut App, out: &Path) -> Result<(), Box<dyn std::error::Err
     a.settings["LyricColorFromCover"] = json!(false);
     a.settings["IslandTopGap"] = json!(16.0);
     a.settings["IslandDualSatellite"] = json!(true);
+    a.settings["IslandMaterial"] = json!("AcrylicClassic");
+    a.settings["ClassicCapsuleMaterial"] = json!("AcrylicClassic");
+    a.settings["MiniMaterial"] = json!("AcrylicClassic");
     a.snapshot = json!({
         "isPlaying": false,
         "track": {
@@ -200,300 +239,432 @@ pub unsafe fn run(a: &mut App, out: &Path) -> Result<(), Box<dyn std::error::Err
             "artist": "点屿 · 音乐与歌词",
             "durationSeconds": 236.0,
             "sourceApp": "Netease"
+        },
+        "frame": {
+            "currentLine": "晚风轻轻，音乐刚好",
+            "currentTranslation": "The evening breeze carries the song",
+            "nextLine": "把故事留给海风"
         }
     });
+    a.lyric = "晚风轻轻，音乐刚好".into();
+    a.previous_lyric.clear();
     a.layout = capsule_layout(300., 40.);
     a.frame = Frame::hidden(a.options());
-
     let font = a.base.join("Assets/Fonts/NotoSansSC.ttf");
     let cover = std::fs::read(a.base.join("Assets/DemoCover.png"))?;
-    let lyric = "晚风轻轻，音乐刚好";
-    let mut rows = Vec::new();
+    Ok((font, cover))
+}
 
-    // ---- collapsed capsule: automatic vs legacy zero, both materials -------
+#[inline(never)]
+unsafe fn collapsed_section(
+    a: &mut App,
+    out: &Path,
+    rows: &mut Vec<Value>,
+    font: &Path,
+    cover: &[u8],
+    lyric: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let collapsed = capsule_layout(300., 40.);
+    a.layout = collapsed;
     a.settings["IslandSizeMode"] = json!("Classic");
-    a.settings["CapsuleCornerRadius"] = Value::Null;
     let mut r = Renderer::new(
         a.visual_hwnd,
-        (collapsed.host.w * 1.) as u32,
+        collapsed.host.w as u32,
         collapsed.host.h as u32,
         96.,
-        &font,
+        font,
     )?;
-    r.set_cover(Some(&cover))?;
-    for (setting, material) in [("Acrylic", Material::Acrylic), ("LightField", Material::LightField)] {
+    r.set_cover(Some(cover))?;
+    for (setting, material) in [
+        ("AcrylicClassic", Material::AcrylicClassic),
+        ("LightField", Material::LightField),
+    ] {
         a.settings["IslandMaterial"] = json!(setting);
         a.settings["ClassicCapsuleMaterial"] = json!(setting);
-        a.settings["CapsuleCornerRadius"] = Value::Null;
-        let s = scene(a, lyric, material, collapsed);
-        capture(
-            &mut r,
-            out,
-            &mut rows,
-            &format!("collapsed-auto-{}.png", setting.to_lowercase()),
-            "collapsed-auto",
-            setting,
-            1.,
-            &s,
-            "automatic pill: null CapsuleCornerRadius must paint the h/2 shell",
-        )?;
-
-        // The raw value the retired slider could persist. Bypass the scene
-        // sanitizer so this image stays as the documented before-state.
-        a.settings["CapsuleCornerRadius"] = json!(0.0);
-        let mut s = scene(a, lyric, material, collapsed);
-        s.capsule_radius = 0.;
-        capture(
-            &mut r,
-            out,
-            &mut rows,
-            &format!("collapsed-legacy-zero-raw-{}.png", setting.to_lowercase()),
-            "collapsed-legacy-zero-raw",
-            setting,
-            1.,
-            &s,
-            "before-state: the raw legacy 0 handed straight to the painter",
-        )?;
-        let s = scene(a, lyric, material, collapsed);
-        capture(
-            &mut r,
-            out,
-            &mut rows,
-            &format!("collapsed-legacy-zero-repaired-{}.png", setting.to_lowercase()),
-            "collapsed-legacy-zero-repaired",
-            setting,
-            1.,
-            &s,
-            "after-state: a stored 0 is repaired to the automatic pill by the shared radius",
-        )?;
-        // An explicit, in-range override still wins (no blanket pill forcing).
-        a.settings["CapsuleCornerRadius"] = json!(8.0);
-        let s = scene(a, lyric, material, collapsed);
-        capture(
-            &mut r,
-            out,
-            &mut rows,
-            &format!("collapsed-explicit-8-{}.png", setting.to_lowercase()),
-            "collapsed-explicit-8",
-            setting,
-            1.,
-            &s,
-            "explicit 8 DIP override stays 8 DIP",
-        )?;
+        let label = if setting == "AcrylicClassic" {
+            "acrylic-classic"
+        } else {
+            "lightfield"
+        };
+        for (case, value, note) in [
+            (
+                "capsule-auto",
+                Value::Null,
+                "automatic pill: null CapsuleCornerRadius must paint the h/2 shell",
+            ),
+            (
+                "capsule-legacy-zero",
+                json!(0.0),
+                "before-state: the retired slider's stored 0 must not square the capsule",
+            ),
+            (
+                "capsule-explicit-8",
+                json!(8.0),
+                "explicit 8 DIP override stays 8 DIP",
+            ),
+        ] {
+            a.settings["CapsuleCornerRadius"] = value;
+            let s = scene(a, lyric, material, collapsed, Frame::hidden(a.options()));
+            capture(
+                &mut r,
+                out,
+                rows,
+                &format!("{case}-{label}.png"),
+                case,
+                setting,
+                1.,
+                &s,
+                None,
+                note,
+            )?;
+        }
     }
+    Ok(())
+}
 
-    // ---- mini capsule ------------------------------------------------------
+#[inline(never)]
+unsafe fn mini_section(
+    a: &mut App,
+    out: &Path,
+    rows: &mut Vec<Value>,
+    font: &Path,
+    cover: &[u8],
+    lyric: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     a.settings["IslandSizeMode"] = json!("Mini");
-    a.settings["IslandMaterial"] = json!("Acrylic");
-    a.settings["MiniMaterial"] = json!("Acrylic");
+    a.settings["IslandMaterial"] = json!("AcrylicClassic");
+    a.settings["MiniMaterial"] = json!("AcrylicClassic");
     let mini = capsule_layout(276., 14.);
     a.layout = mini;
     a.frame = Frame::hidden(a.options());
-    a.settings["CapsuleCornerRadius"] = Value::Null;
-    let s = scene(a, lyric, Material::Acrylic, mini);
-    capture(
-        &mut r,
-        out,
-        &mut rows,
-        "mini-auto-acrylic.png",
-        "mini-auto",
-        "Acrylic",
-        1.,
-        &s,
-        "mini automatic pill (7 DIP radius on a 14 DIP shell)",
-    )?;
-    a.settings["CapsuleCornerRadius"] = json!(0.0);
-    let s = scene(a, lyric, Material::Acrylic, mini);
-    capture(
-        &mut r,
-        out,
-        &mut rows,
-        "mini-legacy-zero-repaired-acrylic.png",
-        "mini-legacy-zero-repaired",
-        "Acrylic",
-        1.,
-        &s,
-        "a stored 0 must not square the mini shell either",
-    )?;
-
-    // ---- 2x DPI collapsed capsule -----------------------------------------
-    // Each Renderer owns the visual's composition target; drop the previous
-    // one before sizing the same window for the next capture size.
-    drop(r);
-    let collapsed2 = capsule_layout(300., 40.);
-    a.layout = collapsed2;
-    a.settings["IslandSizeMode"] = json!("Classic");
-    a.settings["CapsuleCornerRadius"] = json!(0.0);
-    let mut r2 = Renderer::new(
+    let mut r = Renderer::new(
         a.visual_hwnd,
-        (collapsed2.host.w * 2.) as u32,
-        (collapsed2.host.h * 2.) as u32,
-        192.,
-        &font,
+        mini.host.w as u32,
+        mini.host.h as u32,
+        96.,
+        font,
     )?;
-    r2.set_cover(Some(&cover))?;
-    let mut s = scene(a, lyric, Material::Acrylic, collapsed2);
-    s.layout_scale = 2.;
-    s.capsule_radius = 0.;
-    capture(
-        &mut r2,
-        out,
-        &mut rows,
-        "collapsed-legacy-zero-raw-2x.png",
-        "collapsed-legacy-zero-raw-2x",
-        "Acrylic",
-        2.,
-        &s,
-        "legacy 0 at 200% DPI; the DIP radius scales with the frame",
-    )?;
-    a.settings["CapsuleCornerRadius"] = Value::Null;
-    let mut s = scene(a, lyric, Material::Acrylic, collapsed2);
-    s.layout_scale = 2.;
-    capture(
-        &mut r2,
-        out,
-        &mut rows,
-        "collapsed-auto-2x.png",
-        "collapsed-auto-2x",
-        "Acrylic",
-        2.,
-        &s,
-        "automatic pill at 200% DPI",
-    )?;
+    r.set_cover(Some(cover))?;
+    for (case, value, note) in [
+        (
+            "mini-auto",
+            Value::Null,
+            "mini automatic pill (7 DIP radius on a 14 DIP shell)",
+        ),
+        (
+            "mini-legacy-zero",
+            json!(0.0),
+            "a stored 0 must not square the mini shell either",
+        ),
+    ] {
+        a.settings["CapsuleCornerRadius"] = value;
+        let s = scene(
+            a,
+            lyric,
+            preview_material("AcrylicClassic"),
+            mini,
+            Frame::hidden(a.options()),
+        );
+        capture(
+            &mut r,
+            out,
+            rows,
+            &format!("{case}.png"),
+            case,
+            "AcrylicClassic",
+            1.,
+            &s,
+            None,
+            note,
+        )?;
+    }
+    Ok(())
+}
 
-    // ---- expanded card -----------------------------------------------------
-    drop(r2);
-    let expanded = expanded_layout();
+#[inline(never)]
+unsafe fn expanded_section(
+    a: &mut App,
+    out: &Path,
+    rows: &mut Vec<Value>,
+    font: &Path,
+    cover: &[u8],
+    lyric: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let todo_panel = activities::Panel {
+        kind: 2,
+        title: "待办提醒".into(),
+        value: "2 项".into(),
+        subtitle: "今天".into(),
+        tasks: vec![
+            activities::Task {
+                id: "t1".into(),
+                title: "整理今天的会议记录".into(),
+                detail: "18:00 前".into(),
+                color: 0xF3D79B,
+                snooze: false,
+            },
+            activities::Task {
+                id: "t2".into(),
+                title: "给植物浇水".into(),
+                detail: "".into(),
+                color: 0xB1E8D1,
+                snooze: false,
+            },
+        ],
+        completed: 0,
+        total_items: 2,
+        ..Default::default()
+    };
+    let expanded = expanded_layout(lyric_core::island_layout::CARD_HEIGHT);
     a.layout = expanded;
-    a.frame = Frame::expanded();
-    a.settings["CapsuleCornerRadius"] = json!(0.0);
-    a.settings["IslandMaterial"] = json!("Acrylic");
-    let mut r3 = Renderer::new(
+    a.settings["IslandSizeMode"] = json!("Classic");
+    a.settings["IslandMaterial"] = json!("AcrylicClassic");
+    let mut r = Renderer::new(
         a.visual_hwnd,
         expanded.host.w as u32,
         expanded.host.h as u32,
         96.,
-        &font,
+        font,
     )?;
-    r3.set_cover(Some(&cover))?;
-    for (setting, material) in [("Acrylic", Material::Acrylic), ("LightField", Material::LightField)] {
-        a.settings["IslandMaterial"] = json!(setting);
-        let mut s = scene(a, lyric, material, expanded);
-        s.music_mix = 0.;
-        s.music_layout = layout::MusicLayout::SideBySide;
-        s.layout.card.h = layout::music_height(0., 12.5);
-        s.layout.card.y = 30.;
-        s.playing = true;
-        s.favorite_enabled = false;
-        s.highlight = 0.46;
-        s.lyric_age_ms = 1000.;
-        s.cover_age_ms = 1000.;
+    r.set_cover(Some(cover))?;
+    for (case, motion_radius, note) in [
+        (
+            "expanded-card-auto",
+            json!(24.0),
+            "expanded card uses Motion.Radius 24, independent from the capsule",
+        ),
+        (
+            "expanded-card-legacy-zero",
+            json!(0.0),
+            "a stored Motion.Radius 0 must not square the expanded card",
+        ),
+        (
+            "expanded-card-radius-24",
+            json!(24.0),
+            "explicit 24 DIP expanded radius",
+        ),
+    ] {
+        a.settings["Motion"]["Radius"] = motion_radius;
+        let mut s = scene(
+            a,
+            lyric,
+            preview_material("AcrylicClassic"),
+            expanded,
+            Frame::expanded(),
+        );
+        s.panel = Some(&todo_panel);
         capture(
-            &mut r3,
+            &mut r,
             out,
-            &mut rows,
-            &format!("expanded-radius24-{}.png", setting.to_lowercase()),
-            "expanded-radius24",
-            setting,
+            rows,
+            &format!("{case}.png"),
+            case,
+            "AcrylicClassic",
             1.,
             &s,
-            "expanded card uses Motion.Radius 24, independent from the capsule",
+            None,
+            note,
+        )?;
+    }
+    Ok(())
+}
+
+#[inline(never)]
+unsafe fn music_section(
+    a: &mut App,
+    out: &Path,
+    rows: &mut Vec<Value>,
+    font: &Path,
+    cover: &[u8],
+    lyric: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let music = expanded_layout(lyric_core::island_layout::CARD_HEIGHT);
+    a.layout = music;
+    let mut r = Renderer::new(
+        a.visual_hwnd,
+        music.host.w as u32,
+        music.host.h as u32,
+        96.,
+        font,
+    )?;
+    r.set_cover(Some(cover))?;
+    for (case, motion_radius, note) in [
+        (
+            "music-card-auto",
+            json!(24.0),
+            "music card uses the sanitized Motion.Radius",
+        ),
+        (
+            "music-card-legacy-zero",
+            json!(0.0),
+            "a stored Motion.Radius 0 must not square the music card",
+        ),
+    ] {
+        a.settings["Motion"]["Radius"] = motion_radius;
+        let mut s = scene(
+            a,
+            lyric,
+            preview_material("AcrylicClassic"),
+            music,
+            Frame::expanded(),
+        );
+        s.music_mix = 0.;
+        s.music_layout = layout::MusicLayout::SideBySide;
+        s.playing = true;
+        s.favorite_enabled = false;
+        capture(
+            &mut r,
+            out,
+            rows,
+            &format!("{case}.png"),
+            case,
+            "AcrylicClassic",
+            1.,
+            &s,
+            None,
+            note,
         )?;
     }
 
-    // ---- mid-transition frame ---------------------------------------------
+    // ---- mid-transition frames ----------------------------------------
     for (p, label) in [(0.02, "near-collapsed"), (0.5, "mid")] {
-        a.settings["CapsuleCornerRadius"] = json!(0.0);
-        let s = {
-            let mut s = scene(a, lyric, Material::Acrylic, expanded);
-            s.frame = Frame::hidden(a.options());
+        for (variant, capsule_radius, motion_radius, note) in [
+            (
+                "auto",
+                Value::Null,
+                json!(24.0),
+                "morph frame between the capsule and the card inherits the repaired closed radius",
+            ),
+            (
+                "legacy-zero",
+                json!(0.0),
+                json!(0.0),
+                "before-state: legacy closed radius 0 squares the morph start",
+            ),
+        ] {
+            a.settings["CapsuleCornerRadius"] = capsule_radius;
+            a.settings["Motion"]["Radius"] = motion_radius;
+            let mut s = scene(
+                a,
+                lyric,
+                preview_material("AcrylicClassic"),
+                music,
+                Frame::hidden(a.options()),
+            );
             s.frame.card_reveal = p;
             s.music_mix = 0.;
             s.music_layout = layout::MusicLayout::SideBySide;
-            s.layout.card.h = layout::music_height(0., 12.5);
-            s
-        };
-        capture(
-            &mut r3,
-            out,
-            &mut rows,
-            &format!("transition-{label}-acrylic.png"),
-            if p < 0.1 { "transition-near-collapsed" } else { "transition-mid" },
-            "Acrylic",
-            1.,
-            &s,
-            "morph frame between the capsule and the card inherits the repaired closed radius",
-        )?;
+            capture(
+                &mut r,
+                out,
+                rows,
+                &format!("transition-{label}-{variant}.png"),
+                &format!("transition-{label}-{variant}"),
+                "AcrylicClassic",
+                1.,
+                &s,
+                None,
+                note,
+            )?;
+        }
     }
+    Ok(())
+}
 
-    // ---- notification over the island ------------------------------------
-    let notice = crate::notifications::Notice::example(&a.base);
-    r3.set_notification_icon(notice.icon.as_deref())?;
-    a.settings["CapsuleCornerRadius"] = json!(0.0);
-    a.frame = Frame::hidden(a.options());
-    {
-        let mut s = scene(a, lyric, Material::Acrylic, expanded);
-        s.notification = Some(&notice);
-        s.notification_rect = crate::layout::Rect::new(30., 42., 440., 90.);
-        s.notification_radius = 24.;
-        s.notification_mix = 1.;
-        capture(
-            &mut r3,
-            out,
-            &mut rows,
-            "notification-acrylic.png",
-            "notification",
-            "Acrylic",
-            1.,
-            &s,
-            "popups keep their own h/2-derived radius",
-        )?;
-    }
-
-    // ---- dual satellite ----------------------------------------------------
-    drop(r3);
-    let dual = capsule_layout(300., 40.);
-    a.layout = dual;
+#[inline(never)]
+unsafe fn settings_preview_section(
+    a: &mut App,
+    out: &Path,
+    rows: &mut Vec<Value>,
+    lyric: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // The Go E page calls the native `islandPreview` pipe command, which uses
+    // `App::scene()` exactly like the live island. `mode 0` is the collapsed
+    // preview; a stored 0 must not square it.
+    a.renderer = None;
+    a.layout = capsule_layout(300., 40.);
     a.settings["IslandSizeMode"] = json!("Classic");
-    a.settings["CapsuleCornerRadius"] = json!(0.0);
-    let mut r4 = Renderer::new(
-        a.visual_hwnd,
-        dual.host.w as u32,
-        dual.host.h as u32,
-        96.,
-        &font,
-    )?;
-    r4.set_cover(Some(&cover))?;
-    {
-        let mut s = scene(a, lyric, Material::Acrylic, dual);
-        s.component_count = 2;
-        s.auxiliary_kind = 1;
-        s.auxiliary_running = true;
-        s.auxiliary_elapsed = 369000.;
-        capture(
-            &mut r4,
-            out,
-            &mut rows,
-            "dual-satellite-acrylic.png",
-            "dual-satellite",
-            "Acrylic",
-            1.,
+    a.settings["IslandMaterial"] = json!("AcrylicClassic");
+    a.settings["ClassicCapsuleMaterial"] = json!("AcrylicClassic");
+    for (case, value, note) in [
+        (
+            "settings-preview-auto",
+            Value::Null,
+            "settings-centre live preview: automatic pill",
+        ),
+        (
+            "settings-preview-legacy-zero",
+            json!(0.0),
+            "settings-centre live preview: stored 0 must be repaired by App::scene",
+        ),
+    ] {
+        a.settings["CapsuleCornerRadius"] = value;
+        let reply = a
+            .island_preview(&json!({"mode": 0, "radius": 24.0, "gap": 16.0, "dual": true}))
+            .map_err(|error| Box::<dyn std::error::Error>::from(error))?;
+        let file = format!("{case}.png");
+        let path = out.join(&file);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(reply["png"].as_str().unwrap_or(""))
+            .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
+        std::fs::write(&path, &bytes)?;
+        let img = image::open(&path)?.to_rgba8();
+        let host_w = reply["width"].as_f64().unwrap_or(1.);
+        let scale = img.width() as f64 / host_w.max(1.);
+        let l = capsule_layout(300., 40.);
+        let shape = layout::Rect::new(l.capsule.x, l.capsule.y + 16., l.capsule.w, l.capsule.h);
+        let s = scene(
+            a,
+            lyric,
+            preview_material("AcrylicClassic"),
+            l,
+            Frame::hidden(a.options()),
+        );
+        let shape_radius = s.capsule_radius;
+        record(
+            rows,
+            &path,
+            &file,
+            case,
+            "AcrylicClassic",
+            scale,
             &s,
-            "the separated satellite stays a round h/2 island next to the repaired capsule",
-        )?;
+            shape,
+            shape_radius,
+            note,
+        );
     }
+    Ok(())
+}
 
+pub unsafe fn run(a: &mut App, out: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(out)?;
+    let (font, cover) = prepare(a)?;
+    let lyric = "晚风轻轻，音乐刚好";
+    let mut rows = Vec::new();
+    collapsed_section(a, out, &mut rows, &font, &cover, lyric)?;
+    mini_section(a, out, &mut rows, &font, &cover, lyric)?;
+    expanded_section(a, out, &mut rows, &font, &cover, lyric)?;
+    music_section(a, out, &mut rows, &font, &cover, lyric)?;
+    settings_preview_section(a, out, &mut rows, lyric)?;
+
+    let square_count = rows
+        .iter()
+        .filter(|row| row["square"].as_bool() == Some(true))
+        .count();
     std::fs::write(
         out.join("report.json"),
         serde_json::to_vec_pretty(&json!({
             "success": true,
-            "dpi": [96, 192],
+            "phase": std::env::var("DOTISLE_SQUARE_CORNERS_PHASE").unwrap_or_else(|_| "fixed".into()),
+            "dpi": [96],
             "cornerSampleInsetDip": CORNER_INSET,
             "squareRule": "first painted top-edge pixel inset < 0.75 DIP while edgeAlpha >= 128",
             "squareRuleNote": "a square shell paints its top-left corner (inset 0); every rounded shell here has radius >= 7 DIP and an inset >= 3.4 DIP",
             "captures": rows,
-            "scope": "Production GPU captures of the island shell at 96/192 DPI. The legacy-zero raw case bypasses the shared radius on purpose to keep the before-state; every repaired case goes through App::scene like the live island and the settings-centre preview.",
+            "captureCount": rows.len(),
+            "squareCount": square_count,
+            "scope": "Production GPU captures of the 5.5.5 island shell at 96 DPI: collapsed classic capsule (two materials), mini capsule, expanded tool card, music card, morph transition frames and the settings-centre native live preview. before/ and after/ are produced by running this same script against the pre-fix and fixed builds.",
         }))?,
     )?;
     Ok(())

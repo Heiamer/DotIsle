@@ -1,0 +1,456 @@
+{
+  "captureCount": 21,
+  "captures": [
+    {
+      "capsuleRadius": 20.0,
+      "case": "capsule-auto",
+      "cornerAlpha": 0,
+      "cornerInset": 13.0,
+      "edgeAlpha": 247,
+      "expandedRadius": 24.0,
+      "file": "capsule-auto-acrylic-classic.png",
+      "frameReveal": 0.0,
+      "material": "AcrylicClassic",
+      "note": "automatic pill: null CapsuleCornerRadius must paint the h/2 shell",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 20.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "capsule-legacy-zero",
+      "cornerAlpha": 248,
+      "cornerInset": 0.0,
+      "edgeAlpha": 247,
+      "expandedRadius": 24.0,
+      "file": "capsule-legacy-zero-acrylic-classic.png",
+      "frameReveal": 0.0,
+      "material": "AcrylicClassic",
+      "note": "before-state: the retired slider's stored 0 must not square the capsule",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 0.0,
+      "square": true
+    },
+    {
+      "capsuleRadius": 8.0,
+      "case": "capsule-explicit-8",
+      "cornerAlpha": 192,
+      "cornerInset": 4.0,
+      "edgeAlpha": 247,
+      "expandedRadius": 24.0,
+      "file": "capsule-explicit-8-acrylic-classic.png",
+      "frameReveal": 0.0,
+      "material": "AcrylicClassic",
+      "note": "explicit 8 DIP override stays 8 DIP",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 8.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "capsule-auto",
+      "cornerAlpha": 0,
+      "cornerInset": 14.0,
+      "edgeAlpha": 238,
+      "expandedRadius": 24.0,
+      "file": "capsule-auto-lightfield.png",
+      "frameReveal": 0.0,
+      "material": "LightField",
+      "note": "automatic pill: null CapsuleCornerRadius must paint the h/2 shell",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 20.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "capsule-legacy-zero",
+      "cornerAlpha": 235,
+      "cornerInset": 0.0,
+      "edgeAlpha": 238,
+      "expandedRadius": 24.0,
+      "file": "capsule-legacy-zero-lightfield.png",
+      "frameReveal": 0.0,
+      "material": "LightField",
+      "note": "before-state: the retired slider's stored 0 must not square the capsule",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 0.0,
+      "square": true
+    },
+    {
+      "capsuleRadius": 8.0,
+      "case": "capsule-explicit-8",
+      "cornerAlpha": 182,
+      "cornerInset": 4.0,
+      "edgeAlpha": 238,
+      "expandedRadius": 24.0,
+      "file": "capsule-explicit-8-lightfield.png",
+      "frameReveal": 0.0,
+      "material": "LightField",
+      "note": "explicit 8 DIP override stays 8 DIP",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 30.0
+      },
+      "shapeRadius": 8.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 7.0,
+      "case": "mini-auto",
+      "cornerAlpha": 247,
+      "cornerInset": 3.0,
+      "edgeAlpha": 246,
+      "expandedRadius": 24.0,
+      "file": "mini-auto.png",
+      "frameReveal": 0.0,
+      "material": "AcrylicClassic",
+      "note": "mini automatic pill (7 DIP radius on a 14 DIP shell)",
+      "scale": 1.0,
+      "shape": {
+        "h": 14.0,
+        "w": 276.0,
+        "x": 112.0,
+        "y": 30.0
+      },
+      "shapeRadius": 7.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "mini-legacy-zero",
+      "cornerAlpha": 247,
+      "cornerInset": 0.0,
+      "edgeAlpha": 246,
+      "expandedRadius": 24.0,
+      "file": "mini-legacy-zero.png",
+      "frameReveal": 0.0,
+      "material": "AcrylicClassic",
+      "note": "a stored 0 must not square the mini shell either",
+      "scale": 1.0,
+      "shape": {
+        "h": 14.0,
+        "w": 276.0,
+        "x": 112.0,
+        "y": 30.0
+      },
+      "shapeRadius": 0.0,
+      "square": true
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "expanded-card-auto",
+      "cornerAlpha": 0,
+      "cornerInset": 14.0,
+      "edgeAlpha": 248,
+      "expandedRadius": 24.0,
+      "file": "expanded-card-auto.png",
+      "frameReveal": 1.0,
+      "material": "AcrylicClassic",
+      "note": "expanded card uses Motion.Radius 24, independent from the capsule",
+      "scale": 1.0,
+      "shape": {
+        "h": 92.0,
+        "w": 404.0,
+        "x": 78.0,
+        "y": 30.0
+      },
+      "shapeRadius": 24.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "expanded-card-legacy-zero",
+      "cornerAlpha": 248,
+      "cornerInset": 0.0,
+      "edgeAlpha": 248,
+      "expandedRadius": 0.0,
+      "file": "expanded-card-legacy-zero.png",
+      "frameReveal": 1.0,
+      "material": "AcrylicClassic",
+      "note": "a stored Motion.Radius 0 must not square the expanded card",
+      "scale": 1.0,
+      "shape": {
+        "h": 92.0,
+        "w": 404.0,
+        "x": 78.0,
+        "y": 30.0
+      },
+      "shapeRadius": 0.0,
+      "square": true
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "expanded-card-radius-24",
+      "cornerAlpha": 0,
+      "cornerInset": 14.0,
+      "edgeAlpha": 248,
+      "expandedRadius": 24.0,
+      "file": "expanded-card-radius-24.png",
+      "frameReveal": 1.0,
+      "material": "AcrylicClassic",
+      "note": "explicit 24 DIP expanded radius",
+      "scale": 1.0,
+      "shape": {
+        "h": 92.0,
+        "w": 404.0,
+        "x": 78.0,
+        "y": 30.0
+      },
+      "shapeRadius": 24.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "music-card-auto",
+      "cornerAlpha": 0,
+      "cornerInset": 14.0,
+      "edgeAlpha": 247,
+      "expandedRadius": 24.0,
+      "file": "music-card-auto.png",
+      "frameReveal": 1.0,
+      "material": "AcrylicClassic",
+      "note": "music card uses the sanitized Motion.Radius",
+      "scale": 1.0,
+      "shape": {
+        "h": 168.0,
+        "w": 404.0,
+        "x": 78.0,
+        "y": 30.0
+      },
+      "shapeRadius": 24.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "music-card-legacy-zero",
+      "cornerAlpha": 248,
+      "cornerInset": 0.0,
+      "edgeAlpha": 247,
+      "expandedRadius": 0.0,
+      "file": "music-card-legacy-zero.png",
+      "frameReveal": 1.0,
+      "material": "AcrylicClassic",
+      "note": "a stored Motion.Radius 0 must not square the music card",
+      "scale": 1.0,
+      "shape": {
+        "h": 168.0,
+        "w": 404.0,
+        "x": 78.0,
+        "y": 30.0
+      },
+      "shapeRadius": 0.0,
+      "square": true
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "transition-near-collapsed-auto",
+      "cornerAlpha": 0,
+      "cornerInset": 13.0,
+      "edgeAlpha": 247,
+      "expandedRadius": 24.0,
+      "file": "transition-near-collapsed-auto.png",
+      "frameReveal": 0.02,
+      "material": "AcrylicClassic",
+      "note": "morph frame between the capsule and the card inherits the repaired closed radius",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 404.0,
+        "x": 78.0,
+        "y": 30.0
+      },
+      "shapeRadius": 20.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "transition-near-collapsed-legacy-zero",
+      "cornerAlpha": 248,
+      "cornerInset": 0.0,
+      "edgeAlpha": 247,
+      "expandedRadius": 0.0,
+      "file": "transition-near-collapsed-legacy-zero.png",
+      "frameReveal": 0.02,
+      "material": "AcrylicClassic",
+      "note": "before-state: legacy closed radius 0 squares the morph start",
+      "scale": 1.0,
+      "shape": {
+        "h": 40.0,
+        "w": 404.0,
+        "x": 78.0,
+        "y": 30.0
+      },
+      "shapeRadius": 0.0,
+      "square": true
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "transition-mid-auto",
+      "cornerAlpha": 0,
+      "cornerInset": 14.0,
+      "edgeAlpha": 248,
+      "expandedRadius": 24.0,
+      "file": "transition-mid-auto.png",
+      "frameReveal": 0.5,
+      "material": "AcrylicClassic",
+      "note": "morph frame between the capsule and the card inherits the repaired closed radius",
+      "scale": 1.0,
+      "shape": {
+        "h": 77.64109307304574,
+        "w": 404.0,
+        "x": 78.0,
+        "y": 30.0
+      },
+      "shapeRadius": 21.176284158532678,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "transition-mid-legacy-zero",
+      "cornerAlpha": 248,
+      "cornerInset": 0.0,
+      "edgeAlpha": 248,
+      "expandedRadius": 0.0,
+      "file": "transition-mid-legacy-zero.png",
+      "frameReveal": 0.5,
+      "material": "AcrylicClassic",
+      "note": "before-state: legacy closed radius 0 squares the morph start",
+      "scale": 1.0,
+      "shape": {
+        "h": 77.64109307304574,
+        "w": 404.0,
+        "x": 78.0,
+        "y": 30.0
+      },
+      "shapeRadius": 0.0,
+      "square": true
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "stack-expanded-auto",
+      "cornerAlpha": 0,
+      "cornerInset": 17.0,
+      "edgeAlpha": 247,
+      "expandedRadius": 24.0,
+      "file": "stack-expanded-auto.png",
+      "frameReveal": 1.0,
+      "material": "AcrylicClassic",
+      "note": "each stacked card paints the sanitized Motion.Radius",
+      "scale": 1.0,
+      "shape": {
+        "h": 92.0,
+        "w": 404.0,
+        "x": 78.0,
+        "y": 30.0
+      },
+      "shapeRadius": 24.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "stack-expanded-legacy-zero",
+      "cornerAlpha": 248,
+      "cornerInset": 0.0,
+      "edgeAlpha": 247,
+      "expandedRadius": 0.0,
+      "file": "stack-expanded-legacy-zero.png",
+      "frameReveal": 1.0,
+      "material": "AcrylicClassic",
+      "note": "a stored Motion.Radius 0 must not square every stacked card",
+      "scale": 1.0,
+      "shape": {
+        "h": 92.0,
+        "w": 404.0,
+        "x": 78.0,
+        "y": 30.0
+      },
+      "shapeRadius": 0.0,
+      "square": true
+    },
+    {
+      "capsuleRadius": 20.0,
+      "case": "settings-preview-auto",
+      "cornerAlpha": 0,
+      "cornerInset": 14.66666666666677,
+      "edgeAlpha": 247,
+      "expandedRadius": 0.0,
+      "file": "settings-preview-auto.png",
+      "frameReveal": 0.0,
+      "material": "AcrylicClassic",
+      "note": "settings-centre live preview: automatic pill",
+      "scale": 1.5,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 46.0
+      },
+      "shapeRadius": 20.0,
+      "square": false
+    },
+    {
+      "capsuleRadius": 0.0,
+      "case": "settings-preview-legacy-zero",
+      "cornerAlpha": 248,
+      "cornerInset": 0.0,
+      "edgeAlpha": 247,
+      "expandedRadius": 0.0,
+      "file": "settings-preview-legacy-zero.png",
+      "frameReveal": 0.0,
+      "material": "AcrylicClassic",
+      "note": "settings-centre live preview: stored 0 must be repaired by App::scene",
+      "scale": 1.5,
+      "shape": {
+        "h": 40.0,
+        "w": 300.0,
+        "x": 100.0,
+        "y": 46.0
+      },
+      "shapeRadius": 0.0,
+      "square": true
+    }
+  ],
+  "cornerSampleInsetDip": 2.0,
+  "dpi": [
+    96
+  ],
+  "phase": "before",
+  "scope": "Production GPU captures of the 5.5.5 island shell at 96 DPI: collapsed classic capsule (two materials), mini capsule, expanded tool card, music card, morph transition frames, two-card expanded stack and the settings-centre native live preview. before/ and after/ are produced by running this same script against the pre-fix and fixed builds.",
+  "squareCount": 9,
+  "squareRule": "first painted top-edge pixel inset < 0.75 DIP while edgeAlpha >= 128",
+  "squareRuleNote": "a square shell paints its top-left corner (inset 0); every rounded shell here has radius >= 7 DIP and an inset >= 3.4 DIP",
+  "success": true
+}

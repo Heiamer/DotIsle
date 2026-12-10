@@ -62,7 +62,7 @@ mod tests {
     fn bottom_osd_host_surface_carries_the_high_contrast_setting() {
         let mut overlay = Overlay::new();
         assert!(!overlay.popup_surface().high_contrast);
-        let mut theme = MaterialTheme::new(Material::Acrylic, true);
+        let mut theme = MaterialTheme::new(Material::SmokedCrystal, true);
         theme.high_contrast = true;
         unsafe { overlay.set_theme(theme).unwrap() };
         assert!(overlay.popup_surface().high_contrast);
