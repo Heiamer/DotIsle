@@ -2092,6 +2092,15 @@ impl App {
     }
     fn retarget(&mut self, expanded: bool) {
         self.diag(if expanded { "retarget-open-before" } else { "retarget-close-before" });
+        if expanded {
+            // An explicit expansion supersedes any pending retract. If a fade-out
+            // is still in flight, leaving fade_to at 0 would keep driving the whole
+            // window transparent while the card is already opening.
+            self.display_wanted = true;
+            self.hide_at = None;
+            self.missing_since = None;
+            self.fade(1.);
+        }
         if !expanded {
             self.agent_auto_open=false;
             if self.agent_view().editing { unsafe { self.end_agent_edit(false, true); } }
@@ -2109,8 +2118,23 @@ impl App {
             && self.queue.is_empty()
         {
             self.display_wanted = false;
-            self.hide_at = None;
-            self.fade(0.);
+            // Never start the whole-window fade while the card is still collapsing.
+            // The fade (170 ms) is much shorter than the collapse transition
+            // (440 ms), so opacity would hit 0 around the middle of the morph and
+            // draw() would hide the visual window while the card is still visible
+            // in the frame state — the "island suddenly turns transparent" blink.
+            // Defer it until the collapse has settled; tick() fires hide_at later.
+            if self.expanded {
+                let settle = if self.flag("Animation", true) {
+                    self.options().collapse_duration as u64 + 40
+                } else {
+                    0
+                };
+                self.hide_at = Some(Instant::now() + Duration::from_millis(settle));
+            } else if self.transition.is_none() && !self.island_morph.active() {
+                self.hide_at = None;
+                self.fade(0.);
+            }
         }
         if self.expanded == expanded {
             return;
@@ -2161,6 +2185,13 @@ impl App {
         motion::rubber(swipe.dx, width)
     }
     fn fade(&mut self, target: f64) {
+        // A whole-window fade-out must never race an expand/collapse transition:
+        // opacity reaching 0 mid-morph makes draw() hide the visual window and the
+        // island blinks fully transparent. Expansion paths also call fade(1) so a
+        // fade-in can always cancel an in-flight fade-out.
+        if target <= 0.001 && (self.transition.is_some() || self.island_morph.active()) {
+            return;
+        }
         if self.fade_to != target {
             if target > self.fade_to {
                 if let Err(e) = unsafe {
@@ -3097,6 +3128,10 @@ impl App {
             if self.restore_hidden {
                 self.restore_hidden = false;
                 self.enter_hidden_edge();
+            } else if self.transition.is_some() || self.island_morph.active() {
+                // Do not zero the window while a card morph is still on screen;
+                // retry the fade from hide_at once the transition has settled.
+                self.hide_at = Some(Instant::now() + Duration::from_millis(600));
             } else {
                 self.fade(0.);
                 self.opacity = 0.;
@@ -5492,7 +5527,11 @@ impl App {
             }
             self.dirty = true;
         }
-        if !self.banner.visible() && self.hide_at.is_some_and(|t| Instant::now() >= t) {
+        if !self.banner.visible()
+            && self.hide_at.is_some_and(|t| Instant::now() >= t)
+            && self.transition.is_none()
+            && !self.island_morph.active()
+        {
             self.hide_at = None;
             if !self.base_needed() { self.fade(0.); }
         }
@@ -13507,7 +13546,7 @@ mod transient_exit_tests {
 mod manual_retirement_tests {
     use super::*;
     #[test]
-    fn closing_a_tray_expansion_keeps_its_content_and_starts_retirement_immediately() {
+    fn closing_a_tray_expansion_keeps_its_content_and_defers_retirement_until_settled() {
         let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
         a.snapshot = json!({"track":null,"isPlaying":false});
         a.held = true;
@@ -13519,11 +13558,57 @@ mod manual_retirement_tests {
         assert!(!a.scene().transient_only);
         a.held = false;
         a.retarget(false);
-        assert_eq!(a.fade_to, 0.);
+        // The collapse transition owns the surface first: the window must stay
+        // fully opaque so the morph is visible instead of blinking transparent.
+        assert_eq!(a.fade_to, 1.);
+        assert_eq!(a.opacity, 1.);
         assert!(!a.display_wanted);
-        assert!(a.hide_at.is_none());
+        assert!(a.hide_at.is_some_and(|t| t > Instant::now()));
+        assert!(a.transition.is_some());
         assert!(!a.scene().transient_only);
         assert!(!a.scene().lyric.trim().is_empty());
+    }
+    #[test]
+    fn fade_out_is_ignored_while_a_transition_owns_the_surface() {
+        let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
+        a.snapshot = json!({"track":null,"isPlaying":false});
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.opacity = 1.;
+        a.fade_to = 1.;
+        a.transition = Some(Transition::new(false, Frame::expanded(), a.options(), Default::default(), false));
+        a.fade(0.);
+        assert_eq!(a.fade_to, 1.);
+    }
+    #[test]
+    fn expanding_during_a_fade_out_restores_the_opacity_target() {
+        let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
+        a.snapshot = json!({"track":null,"isPlaying":false});
+        a.expanded = false;
+        a.frame = Frame::hidden(a.options());
+        a.opacity = 0.4;
+        a.fade_from = 1.;
+        a.fade_to = 0.;
+        a.fade_start = Instant::now();
+        a.display_wanted = false;
+        a.retarget(true);
+        assert_eq!(a.fade_to, 1.);
+        assert!(a.display_wanted);
+        assert!(a.hide_at.is_none());
+        assert!(a.transition.is_some());
+    }
+    #[test]
+    fn transient_finish_does_not_zero_opacity_mid_transition() {
+        let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
+        a.snapshot = json!({"track":null,"isPlaying":false});
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.opacity = 1.;
+        a.fade_to = 1.;
+        a.transition = Some(Transition::new(false, Frame::expanded(), a.options(), Default::default(), false));
+        a.finish_transient();
+        assert_eq!(a.opacity, 1.);
+        assert!(a.hide_at.is_some());
     }
     #[test]
     fn closing_playing_music_preserves_the_capsule() {
