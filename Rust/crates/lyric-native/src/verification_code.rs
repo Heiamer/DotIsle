@@ -4,7 +4,8 @@ pub const WIDTH:f64=dotisle_render::tokens::A2_WIDTH;
 pub const HEIGHT:f64=dotisle_render::tokens::A2_HEIGHT_STANDARD;
 #[derive(Clone,Copy,Debug)]
 pub struct Layout{pub body:Rect,pub icon:Rect,pub source:Rect,pub digits:Rect,pub action:Rect,pub compact_action:bool}
-/// 绘制与点击共享几何（A2 标准档 440 × 80 DIP：左图标 x+16 40×40、标题/数字左缘 x+68、右按钮贴合 x+w-16 高 32）。
+/// 绘制与点击共享几何（A2 标准档 404 × 92 DIP：左图标 x+16 40×40、标题/数字左缘 x+68、右按钮贴合 x+w-16 高 32）。
+/// 来源行 17 + 间距 3 + 数字行 30 = 50 DIP 文案块在卡片内垂直居中（上缘 y+21），与 40px 图标同心。
 pub fn layout(shell:Rect,host_width:f64)->Layout{
     let width=WIDTH.min((host_width-48.).max(140.));
     in_card(Rect::new((host_width-width)/2.,shell.y,width,HEIGHT))
@@ -17,8 +18,8 @@ pub fn in_card(body: Rect) -> Layout {
     let x=body.x+68.;
     let action=Rect::new(body.x+width-16.-action_width,body.y+(HEIGHT-32.)/2.,action_width,32.);
     Layout{body,icon:Rect::new(body.x+16.,body.y+(HEIGHT-40.)/2.,40.,40.),
-        source:Rect::new(x,body.y+15.,(action.x-x-12.).max(1.),17.),
-        digits:Rect::new(x,body.y+35.,(action.x-x-12.).max(1.),30.),action,compact_action}
+        source:Rect::new(x,body.y+(HEIGHT-50.)/2.,(action.x-x-12.).max(1.),17.),
+        digits:Rect::new(x,body.y+(HEIGHT-50.)/2.+20.,(action.x-x-12.).max(1.),30.),action,compact_action}
 }
 pub fn content_alpha(shell_height:f64,mix:f64)->f32{
     (mix.clamp(0.,1.)*((shell_height-(HEIGHT-8.))/8.).clamp(0.,1.)) as f32
