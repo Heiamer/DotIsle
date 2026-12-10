@@ -1,4 +1,4 @@
-$CargoArgs=@($args)
+﻿$CargoArgs=@($args)
 if($CargoArgs.Count -eq 0){throw 'Cargo arguments are required.'}
 $ErrorActionPreference='Stop'
 $ProjectRoot = Split-Path $PSScriptRoot -Parent
@@ -23,8 +23,15 @@ if(-not $ArchiveTool -or -not (Test-Path -LiteralPath $ArchiveTool)){throw 'Inst
 $env:AR=$ArchiveTool
 $LinkerPath=Join-Path $ToolchainRoot 'lib/rustlib/x86_64-pc-windows-gnu/bin/rust-lld.exe'
 $BuildSupport=$env:DOTISLE_BUILD_SUPPORT
-if(-not $BuildSupport){$BuildSupport=$ProjectRoot}
-$Encoded=@('-C','target-feature=+crt-static','-C',"dlltool=$DllTool",'-C',"linker=$LinkerPath",'-C','linker-flavor=ld.lld','-L',"native=$BuildSupport/build/shlwapi",'-L',"native=$BuildSupport/build/ktmw32")
+# 默认使用相对于 Rust/ 目录的相对路径，避免不同 worktree/克隆目录绝对路径变化触发 Cargo 全量重编
+if ($BuildSupport) {
+  $ShlwapiLib = "$BuildSupport/build/shlwapi"
+  $Ktmw32Lib = "$BuildSupport/build/ktmw32"
+} else {
+  $ShlwapiLib = '../build/shlwapi'
+  $Ktmw32Lib = '../build/ktmw32'
+}
+$Encoded=@('-C','target-feature=+crt-static','-C',"dlltool=$DllTool",'-C',"linker=$LinkerPath",'-C','linker-flavor=ld.lld','-L',"native=$ShlwapiLib",'-L',"native=$Ktmw32Lib")
 $env:CARGO_ENCODED_RUSTFLAGS=$Encoded -join [char]31
 Push-Location (Join-Path $ProjectRoot 'Rust')
 try { & (Join-Path $ToolchainRoot 'bin/cargo.exe') @CargoArgs; exit $LASTEXITCODE } finally { Pop-Location }
