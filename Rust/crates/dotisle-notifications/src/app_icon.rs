@@ -55,13 +55,35 @@ fn source(id: &str) -> Option<Source<'_>> {
     Some(Source::AppId(id))
 }
 
+/// Bare executable name: no directory component and no AUMID punctuation.
+fn bare_process_name(id: &str) -> bool {
+    let lowered = id.to_ascii_lowercase();
+    lowered.ends_with(".exe")
+        && !id.contains(['\\', '/', ':', '!', '{', '}'])
+        && id.len() > 4
+}
+
 pub fn shell_icon(id: &str, pixels: u32) -> Option<Vec<u8>> {
     let path = match source(id)? {
         Source::Program(path) => {
             if !path.is_file() { return None; }
             path.to_string_lossy().into_owned()
         }
-        Source::AppId(id) => format!("shell:AppsFolder\\{id}"),
+        Source::AppId(id) => {
+            // 媒体会话通常只给裸 exe 名（网易云为 `cloudmusic.exe`）。Shell 无法把
+            // 它当 AppsFolder AUMID 解析，先按进程名找到完整镜像路径再取图标。
+            if bare_process_name(id) {
+                if let Some(path) =
+                    dotisle_shell_icon::process_image_path(std::ffi::OsStr::new(id))
+                {
+                    path.to_string_lossy().into_owned()
+                } else {
+                    format!("shell:AppsFolder\\{id}")
+                }
+            } else {
+                format!("shell:AppsFolder\\{id}")
+            }
+        }
     };
     let bitmap = dotisle_shell_icon::shell_icon(std::ffi::OsStr::new(&path), pixels)?;
     let mut bitmap = image::DynamicImage::ImageRgba8(bitmap);
@@ -88,6 +110,37 @@ mod tests {
         for id in ["", "  ", "https://example.test/a.exe", r"\\server\share\app.exe", r"C:\app.exe:stream", r"C:\path\other.txt", r"C:\foo\..\app.exe", "bad\0id"] {
             assert_eq!(source(id), None, "{id:?}");
         }
+    }
+
+    #[test]
+    fn bare_process_names_take_the_process_path_branch_before_appsfolder() {
+        for name in ["cloudmusic.exe", "CloudMusic.EXE", "explorer.exe"] {
+            assert!(bare_process_name(name), "{name}");
+        }
+        for other in [
+            "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+            r"C:\Apps\cloudmusic.exe",
+            "com.bytedance.Feishu",
+            "cloudmusic",
+        ] {
+            assert!(!bare_process_name(other), "{other}");
+        }
+        // 分类保持不变，解析只发生在 shell_icon 的 AppId 分支里。
+        assert_eq!(source("cloudmusic.exe"), Some(Source::AppId("cloudmusic.exe")));
+    }
+
+    #[test]
+    fn explorer_process_image_path_resolves_to_a_real_file_when_running() {
+        // 进程列表是活的；Explorer 在正常桌面会话里应当能找到，找不到也不失败。
+        if let Some(path) = dotisle_shell_icon::process_image_path(std::ffi::OsStr::new("explorer.exe")) {
+            assert!(path.is_file(), "{path:?}");
+            assert_eq!(
+                path.file_name().and_then(|name| name.to_str()).map(|name| name.eq_ignore_ascii_case("explorer.exe")),
+                Some(true)
+            );
+        }
+        assert!(dotisle_shell_icon::process_image_path(std::ffi::OsStr::new(r"C:\x.exe")).is_none());
+        assert!(dotisle_shell_icon::process_image_path(std::ffi::OsStr::new("")).is_none());
     }
 
     #[test]

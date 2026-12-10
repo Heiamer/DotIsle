@@ -1,0 +1,86 @@
+{
+  "autoCompactMaxWidth": 420.0,
+  "autoCompactWidth": true,
+  "capsuleLaneWidth": 280.0,
+  "capsuleLyricSize": 12.5,
+  "capsuleLyricWeight": 600,
+  "capsuleOverflow": 527.4882202148438,
+  "capsuleWidth": 420.0,
+  "captures": [
+    "capsule-long-lightfield-start.png",
+    "capsule-long-lightfield-middle.png",
+    "capsule-long-lightfield-end.png",
+    "capsule-long-lightfield-animation-off.png",
+    "capsule-short-lightfield.png"
+  ],
+  "cases": [
+    {
+      "capsuleWidth": 420.0,
+      "capture": "capsule-long-lightfield-start.png",
+      "elapsedMs": 1200.0,
+      "highlight": 0.3,
+      "material": "lightfield",
+      "offset": 0.0,
+      "playing": false,
+      "stage": "start",
+      "surface": "capsule"
+    },
+    {
+      "capsuleWidth": 420.0,
+      "capture": "capsule-long-lightfield-middle.png",
+      "elapsedMs": 7479.621669224331,
+      "highlight": 0.55,
+      "material": "lightfield",
+      "offset": 263.7441101074219,
+      "playing": false,
+      "stage": "middle",
+      "surface": "capsule"
+    },
+    {
+      "capsuleWidth": 420.0,
+      "capture": "capsule-long-lightfield-end.png",
+      "elapsedMs": 13759.243338448661,
+      "highlight": 0.9,
+      "material": "lightfield",
+      "offset": 527.4882202148438,
+      "playing": false,
+      "stage": "end",
+      "surface": "capsule"
+    },
+    {
+      "capsuleWidth": 420.0,
+      "capture": "capsule-long-lightfield-animation-off.png",
+      "elapsedMs": 1200.0,
+      "highlight": 0.3,
+      "material": "lightfield",
+      "offset": 0.0,
+      "playing": false,
+      "stage": "animation-off-fallback",
+      "surface": "capsule"
+    },
+    {
+      "capsuleWidth": 194.46799850463867,
+      "capture": "capsule-short-lightfield.png",
+      "elapsedMs": 3600.0,
+      "highlight": 0.4,
+      "material": "lightfield",
+      "offset": 0.0,
+      "playing": false,
+      "stage": "short-control",
+      "surface": "capsule"
+    }
+  ],
+  "dwellMs": 1200.0,
+  "fonts": [
+    "NotoSansSC.ttf",
+    "SegUIVar.ttf"
+  ],
+  "hostWidth": 468.0,
+  "material": "lightfield",
+  "return": "instant",
+  "scope": "Synthetic production GPU captures of the collapsed capsule at 96 DPI with the owner's AutoCompactWidth rule; the short control is a short pill, and paused playback proves the marquee is driven by its own clock, not the transport. The expanded card's lyric path is untouched.",
+  "shortCapsuleLaneWidth": 54.46799850463867,
+  "shortCapsuleWidth": 194.46799850463867,
+  "speedDipPerSecond": 42.0,
+  "success": true
+}

@@ -166,14 +166,14 @@ func TestOpticalExtraCaptures(t *testing.T) {
 
 func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 	a := newTestApp(t)
-	// Fresh defaults are Acrylic for every material key. Seed an explicit mix
-	// so this independence test never relies on the default selection.
+	// Fresh defaults are SmokedCrystal for every material key. Seed an explicit
+	// mix so this independence test never relies on the default selection.
 	a.State["settings"] = map[string]any{
 		"SettingsTheme":          "Light",
 		"ClassicCapsuleMaterial": "LightField",
-		"IslandMaterial":         "Acrylic",
+		"IslandMaterial":         "SmokedCrystal",
 		"MiniMaterial":           "LightField",
-		"PopupMaterial":          "Acrylic",
+		"PopupMaterial":          "AcrylicClassic",
 	}
 	a.onCommand = func(name string, value any) {
 		if name == "update" {
@@ -205,34 +205,45 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 		return out
 	}
 
+	smokedTabs := collect("玄墨水晶")
 	acrylicTabs := collect("亚克力")
-	lumenTabs := collect("曜光玻璃")
+	lumenTabs := collect("耀光玻璃")
 	liquidTabs := collect("液态玻璃 Beta")
-	if len(acrylicTabs) != 4 || len(lumenTabs) != 4 {
-		t.Fatalf("expected 4 visible LightField/Acrylic material groups, got acrylic=%d lumen=%d", len(acrylicTabs), len(lumenTabs))
+	if len(smokedTabs) != 4 || len(acrylicTabs) != 4 || len(lumenTabs) != 4 {
+		t.Fatalf("expected 4 visible three-material groups, got smoked=%d acrylic=%d lumen=%d", len(smokedTabs), len(acrylicTabs), len(lumenTabs))
 	}
 	if len(liquidTabs) != 0 {
 		t.Fatalf("retired Liquid Glass Beta must not be selectable, got %d controls", len(liquidTabs))
 	}
 
-	// 分别点击四个控件的「亚克力」，确认每个控件写入自己的键
+	// 分别点击四个控件的「亚克力」，确认每个控件写入独立键 AcrylicClassic
 	allKeys := []string{"ClassicCapsuleMaterial", "IslandMaterial", "MiniMaterial", "PopupMaterial"}
 	for i, key := range allKeys {
 		r := acrylicTabs[i]
 		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 		tt.Frame()
-		if got := a.settings()[key]; got != "Acrylic" {
-			t.Fatalf("%s did not switch to Acrylic: got %v", key, got)
+		if got := a.settings()[key]; got != "AcrylicClassic" {
+			t.Fatalf("%s did not switch to AcrylicClassic: got %v", key, got)
 		}
 	}
 
-	// 分别点击四个控件的「曜光玻璃」，确认配置写入恢复材质
+	// 分别点击四个控件的「耀光玻璃」，确认配置写入恢复材质
 	for i, key := range allKeys {
 		r := lumenTabs[i]
 		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 		tt.Frame()
 		if got := a.settings()[key]; got != "LightField" {
 			t.Fatalf("%s did not switch to LightField: got %v", key, got)
+		}
+	}
+
+	// 分别点击四个控件的「玄墨水晶」，确认写回新默认键
+	for i, key := range allKeys {
+		r := smokedTabs[i]
+		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.Frame()
+		if got := a.settings()[key]; got != "SmokedCrystal" {
+			t.Fatalf("%s did not switch to SmokedCrystal: got %v", key, got)
 		}
 	}
 }

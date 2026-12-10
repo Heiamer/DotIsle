@@ -44,12 +44,12 @@ pub fn defaults() -> Value {
     defaults["IslandFontFamily"] = json!("Noto Sans SC");
     defaults["SettingsLightAccentColor"] = json!("#2563EB");
     defaults["SettingsDarkAccentColor"] = json!("#6EA8FF");
-    defaults["IslandMaterial"] = json!("Acrylic");
+    defaults["IslandMaterial"] = json!("SmokedCrystal");
     defaults["IslandSizeMode"] = json!("Classic");
-    defaults["ClassicCapsuleMaterial"] = json!("Acrylic");
-    defaults["MiniMaterial"] = json!("Acrylic");
-    defaults["MiniExpandedMaterial"] = json!("Acrylic");
-    defaults["PopupMaterial"] = json!("Acrylic");
+    defaults["ClassicCapsuleMaterial"] = json!("SmokedCrystal");
+    defaults["MiniMaterial"] = json!("SmokedCrystal");
+    defaults["MiniExpandedMaterial"] = json!("SmokedCrystal");
+    defaults["PopupMaterial"] = json!("SmokedCrystal");
     // 亚克力叠层参数各表面独立；凝光保持洁净底面，仅在开启动态色彩时用专辑色点缀强调与歌词高亮。
     defaults["AcrylicCardFrost"] = json!(40.);
     defaults["AcrylicCardOpacity"] = json!(60.);
@@ -165,7 +165,7 @@ pub fn load(path: &std::path::Path) -> Value {
     // material setting once; a file that already has IslandMaterial wins over the legacy key.
     if !has_material {
         if let Some(glass) = legacy_material {
-            s["IslandMaterial"] = json!(if glass { "Acrylic" } else { "LightField" });
+            s["IslandMaterial"] = json!(if glass { "SmokedCrystal" } else { "LightField" });
         }
     }
     // 1.5 ships three previously opt-in features as defaults. An upgrade persists every key, so a
@@ -263,8 +263,10 @@ pub fn load(path: &std::path::Path) -> Value {
         s["ExpandedCoverOverlay"] = json!(false);
     }
     migrate_materials(&stored, &mut s);
-    if !["LightField", "Acrylic"].contains(&s["PopupMaterial"].as_str().unwrap_or("")) {
-        s["PopupMaterial"] = json!("Acrylic");
+    if !["LightField", "SmokedCrystal", "AcrylicClassic"]
+        .contains(&s["PopupMaterial"].as_str().unwrap_or(""))
+    {
+        s["PopupMaterial"] = json!("SmokedCrystal");
     }
     if !s["TranslationButton"].is_boolean() {
         s["TranslationButton"] = json!(true);
@@ -322,20 +324,28 @@ pub fn load(path: &std::path::Path) -> Value {
     if stored["SoundLibraryVersion"].as_u64().unwrap_or(0) < 2 {
         s = crate::sound::reset_builtin(&s);
     }
-    if !["LightField", "Acrylic"].contains(&s["ClassicCapsuleMaterial"].as_str().unwrap_or("")) {
-        s["ClassicCapsuleMaterial"] = json!("Acrylic");
+    if !["LightField", "SmokedCrystal", "AcrylicClassic"]
+        .contains(&s["ClassicCapsuleMaterial"].as_str().unwrap_or(""))
+    {
+        s["ClassicCapsuleMaterial"] = json!("SmokedCrystal");
     }
-    if !["LightField", "Acrylic"].contains(&s["MiniMaterial"].as_str().unwrap_or("")) {
-        s["MiniMaterial"] = json!("Acrylic");
+    if !["LightField", "SmokedCrystal", "AcrylicClassic"]
+        .contains(&s["MiniMaterial"].as_str().unwrap_or(""))
+    {
+        s["MiniMaterial"] = json!("SmokedCrystal");
     }
-    if !["LightField", "Acrylic"].contains(&s["MiniExpandedMaterial"].as_str().unwrap_or("")) {
-        s["MiniExpandedMaterial"] = json!("Acrylic");
+    if !["LightField", "SmokedCrystal", "AcrylicClassic"]
+        .contains(&s["MiniExpandedMaterial"].as_str().unwrap_or(""))
+    {
+        s["MiniExpandedMaterial"] = json!("SmokedCrystal");
     }
     if !["Classic", "Mini"].contains(&s["IslandSizeMode"].as_str().unwrap_or("")) {
         s["IslandSizeMode"] = json!("Classic");
     }
-    if !["LightField", "Acrylic"].contains(&s["IslandMaterial"].as_str().unwrap_or("")) {
-        s["IslandMaterial"] = json!("Acrylic");
+    if !["LightField", "SmokedCrystal", "AcrylicClassic"]
+        .contains(&s["IslandMaterial"].as_str().unwrap_or(""))
+    {
+        s["IslandMaterial"] = json!("SmokedCrystal");
     }
     for (key, fallback) in [
         ("SettingsLightAccentColor", "#2563EB"),
@@ -444,16 +454,19 @@ fn migrate_materials(stored: &Value, s: &mut Value) {
         "ClassicCapsuleMaterial",
         "PopupMaterial",
     ] {
-        // 初代 Glass 回到 LightField；已移除的液态玻璃 Beta（含 A4 camel/lower 别名）
-        // 统一迁移到 Acrylic。合法的 LightField / Acrylic 保持原值。
+        // 5.5.5 的旧值 Acrylic 代表的正是当前的玄墨水晶（烟熏水晶）外观，
+        // 升级后必须原样保留观感；初代 Glass 回到恢复的曜光玻璃；
+        // 已下线的液态玻璃别名统一迁移到恢复的经典亚克力，绝不重新提供液态玻璃。
+        // 空值与未知值落到新默认玄墨水晶。迁移幂等：规范值再次加载保持不变。
         let alias = s[key]
             .as_str()
             .map(|value| value.trim().to_ascii_lowercase().replace(['_', ' ', '-'], ""));
-        match alias.as_deref() {
-            Some("glass") => s[key] = json!("LightField"),
-            Some("liquidglass") => s[key] = json!("Acrylic"),
-            _ => {}
-        }
+        let canonical = match alias.as_deref() {
+            Some("lightfield") | Some("glass") => "LightField",
+            Some("acrylicclassic") | Some("liquidglass") => "AcrylicClassic",
+            _ => "SmokedCrystal",
+        };
+        s[key] = json!(canonical);
     }
 }
 /// Convert a 2.0.2 allow-list into the exclusion list that replaced it.
@@ -622,19 +635,19 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
         json!(s)
     } else if key == "MiniMaterial" {
         let s = value.as_str().ok_or("invalid mini material")?;
-        if !["LightField", "Acrylic"].contains(&s) {
+        if !["LightField", "SmokedCrystal", "AcrylicClassic"].contains(&s) {
             return Err("invalid mini material".into());
         }
         json!(s)
     } else if key == "ClassicCapsuleMaterial" {
         let s = value.as_str().ok_or("invalid capsule material")?;
-        if !["LightField", "Acrylic"].contains(&s) {
+        if !["LightField", "SmokedCrystal", "AcrylicClassic"].contains(&s) {
             return Err("invalid capsule material".into());
         }
         json!(s)
     } else if key == "IslandMaterial" || key == "MiniExpandedMaterial" || key == "PopupMaterial" {
         let s = value.as_str().ok_or("invalid material")?;
-        if !["LightField", "Acrylic"].contains(&s) {
+        if !["LightField", "SmokedCrystal", "AcrylicClassic"].contains(&s) {
             return Err("invalid material".into());
         }
         json!(s)
@@ -1065,18 +1078,18 @@ mod unified_osd_tests {
         assert!(validate_setting(json!({"key":key,"value":"true","settings":settings})).is_err());
     }
     #[test]
-    fn mini_material_has_an_independent_clear_default_and_two_choices() {
+    fn mini_material_has_an_independent_clear_default_and_three_choices() {
         let d = defaults();
         assert_eq!(d["IslandSizeMode"], "Classic");
-        assert_eq!(d["IslandMaterial"], "Acrylic");
-        assert_eq!(d["MiniMaterial"], "Acrylic");
-        for value in ["LightField", "Acrylic"] {
+        assert_eq!(d["IslandMaterial"], "SmokedCrystal");
+        assert_eq!(d["MiniMaterial"], "SmokedCrystal");
+        for value in ["SmokedCrystal", "LightField", "AcrylicClassic"] {
             let s =
                 validate_setting(json!({"key":"MiniMaterial","value":value,"settings":d})).unwrap();
             assert_eq!(s["MiniMaterial"], value);
-            assert_eq!(s["IslandMaterial"], "Acrylic");
+            assert_eq!(s["IslandMaterial"], "SmokedCrystal");
         }
-        for value in [json!(true), json!("glass"), json!("Glass")] {
+        for value in [json!(true), json!("glass"), json!("Glass"), json!("Acrylic")] {
             assert!(
                 validate_setting(json!({"key":"MiniMaterial","value":value,"settings":d})).is_err()
             );
@@ -1241,21 +1254,24 @@ mod player_filter_tests {
 mod material_tests {
     use super::*;
     #[test]
-    fn material_defaults_to_acrylic_and_accepts_two_values() {
+    fn material_defaults_to_smoked_crystal_and_accepts_three_values() {
         let s = defaults();
         assert_eq!(s["AutoStart"], true);
-        assert_eq!(s["IslandMaterial"], "Acrylic");
-        for value in ["LightField", "Acrylic"] {
+        assert_eq!(s["IslandMaterial"], "SmokedCrystal");
+        for value in ["SmokedCrystal", "LightField", "AcrylicClassic"] {
             let updated = validate_setting(
                 json!({"key":"IslandMaterial","value":value,"settings":s.clone()}),
             )
             .unwrap();
             assert_eq!(updated["IslandMaterial"], value);
         }
-        assert!(
-            validate_setting(json!({"key":"IslandMaterial","value":"acrylic","settings":s}))
-                .is_err()
-        );
+        for retired in ["Acrylic", "acrylic", "Glass", "LiquidGlass"] {
+            assert!(
+                validate_setting(json!({"key":"IslandMaterial","value":retired,"settings":s.clone()}))
+                    .is_err(),
+                "{retired} must not be writable anymore"
+            );
+        }
     }
     #[test]
     fn legacy_glass_flag_migrates_once() {
@@ -1265,7 +1281,7 @@ mod material_tests {
         ));
         std::fs::write(&p,r#"{"AutoStart":false,"IslandGlassMaterial":true,"Motion":{"Duration":600,"CollapseDuration":550}}"#).unwrap();
         let s = load(&p);
-        assert_eq!(s["IslandMaterial"], "Acrylic");
+        assert_eq!(s["IslandMaterial"], "SmokedCrystal");
         assert_eq!(s["AutoStart"], false);
         assert_eq!(s["Motion"]["Duration"], 600.);
         std::fs::write(&p, r#"{"IslandGlassMaterial":false}"#).unwrap();
@@ -1305,9 +1321,9 @@ mod material_tests {
         .unwrap();
         let first = load(&p);
         for key in ["ClassicCapsuleMaterial", "IslandMaterial", "MiniMaterial"] {
-            assert_eq!(first[key], "Acrylic", "{key} must map to Acrylic");
+            assert_eq!(first[key], "AcrylicClassic", "{key} must map to AcrylicClassic");
         }
-        assert_eq!(first["MiniExpandedMaterial"], "Acrylic");
+        assert_eq!(first["MiniExpandedMaterial"], "SmokedCrystal");
         assert_eq!(first["PopupMaterial"], "LightField");
         for key in [
             "LiquidGlassRefraction",
@@ -1352,13 +1368,13 @@ mod classic_capsule_tests {
         ));
         std::fs::write(
             &p,
-            r#"{"CapsuleCornerRadius":0,"IslandMaterial":"Acrylic"}"#,
+            r#"{"CapsuleCornerRadius":0,"IslandMaterial":"SmokedCrystal"}"#,
         )
         .unwrap();
         assert_eq!(load(&p)["CapsuleCornerRadius"], Value::Null);
         std::fs::write(
             &p,
-            r#"{"CapsuleCornerRadius":8,"IslandMaterial":"Acrylic"}"#,
+            r#"{"CapsuleCornerRadius":8,"IslandMaterial":"SmokedCrystal"}"#,
         )
         .unwrap();
         assert_eq!(load(&p)["CapsuleCornerRadius"], 8.0);
@@ -1367,21 +1383,24 @@ mod classic_capsule_tests {
     #[test]
     fn capsule_material_is_independent_and_validated() {
         let d = defaults();
-        assert_eq!(d["ClassicCapsuleMaterial"], "Acrylic");
-        for material in ["LightField", "Acrylic"] {
+        assert_eq!(d["ClassicCapsuleMaterial"], "SmokedCrystal");
+        for material in ["SmokedCrystal", "LightField", "AcrylicClassic"] {
             let s = validate_setting(
                 json!({"key":"ClassicCapsuleMaterial","value":material,"settings":d}),
             )
             .unwrap();
             assert_eq!(s["ClassicCapsuleMaterial"], material);
-            assert_eq!(s["MiniMaterial"], "Acrylic");
-            assert_eq!(s["IslandMaterial"], "Acrylic");
+            assert_eq!(s["MiniMaterial"], "SmokedCrystal");
+            assert_eq!(s["IslandMaterial"], "SmokedCrystal");
         }
         for value in [
             json!(true),
             json!("Black"),
+            json!("acrylic"),
+            json!("Acrylic"),
             json!("glass"),
             json!("Glass"),
+            json!("LiquidGlass"),
         ] {
             assert!(validate_setting(
                 json!({"key":"ClassicCapsuleMaterial","value":value,"settings":d})
@@ -1421,9 +1440,9 @@ mod expanded_material_tests {
         let path =
             std::env::temp_dir().join(format!("dotisle-mini-card-{}.json", std::process::id()));
         let mut settings = defaults();
-        assert_eq!(settings["MiniExpandedMaterial"], "Acrylic");
-        for classic in ["LightField", "Acrylic"] {
-            for mini in ["LightField", "Acrylic"] {
+        assert_eq!(settings["MiniExpandedMaterial"], "SmokedCrystal");
+        for classic in ["SmokedCrystal", "LightField", "AcrylicClassic"] {
+            for mini in ["SmokedCrystal", "LightField", "AcrylicClassic"] {
                 settings = validate_setting(
                     json!({"key":"IslandMaterial","value":classic,"settings":settings}),
                 )
@@ -1436,8 +1455,8 @@ mod expanded_material_tests {
                 settings = load(&path);
                 assert_eq!(settings["IslandMaterial"], mini);
                 assert_eq!(settings["MiniExpandedMaterial"], mini);
-                assert_eq!(settings["MiniMaterial"], "Acrylic");
-                assert_eq!(settings["ClassicCapsuleMaterial"], "Acrylic");
+                assert_eq!(settings["MiniMaterial"], "SmokedCrystal");
+                assert_eq!(settings["ClassicCapsuleMaterial"], "SmokedCrystal");
                 assert_eq!(
                     Material::expanded(&settings, false),
                     Material::from_setting(mini)
@@ -1448,7 +1467,7 @@ mod expanded_material_tests {
                 );
             }
         }
-        for invalid in [json!(true), json!("glass"), json!("Glass"), json!("")] {
+        for invalid in [json!(true), json!("glass"), json!("Glass"), json!("Acrylic"), json!("")] {
             assert!(validate_setting(
                 json!({"key":"MiniExpandedMaterial","value":invalid,"settings":settings})
             )
@@ -1465,18 +1484,18 @@ mod expanded_material_tests {
         for (stored, mini) in [
             (
                 json!({"IslandMaterial":"LiquidGlass","MiniMaterial":"LiquidGlass","ClassicCapsuleMaterial":"LiquidGlass","PopupMaterial":"Glass","GlassRefractionEnabled":true,"MiniAutoContrast":true}),
-                "Acrylic",
+                "AcrylicClassic",
             ),
-            (json!({"MiniMaterial":"Classic"}), "Acrylic"),
+            (json!({"MiniMaterial":"Classic"}), "SmokedCrystal"),
             (
                 json!({"MiniMaterial":"LiquidGlass","MiniExpandedMaterial":"Acrylic"}),
-                "Acrylic",
+                "SmokedCrystal",
             ),
             (
                 json!({"MiniMaterial":"Glass","MiniExpandedMaterial":"invalid"}),
-                "Acrylic",
+                "SmokedCrystal",
             ),
-            (json!({}), "Acrylic"),
+            (json!({}), "SmokedCrystal"),
         ] {
             std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
             let updated = load(&path);
@@ -1486,7 +1505,7 @@ mod expanded_material_tests {
             for key in ["IslandMaterial", "MiniMaterial", "ClassicCapsuleMaterial", "PopupMaterial"] {
                 match stored[key].as_str() {
                     Some("Glass") => assert_eq!(updated[key], "LightField"),
-                    Some("LiquidGlass") => assert_eq!(updated[key], "Acrylic"),
+                    Some("LiquidGlass") => assert_eq!(updated[key], "AcrylicClassic"),
                     _ => {}
                 }
             }
@@ -1498,15 +1517,15 @@ mod expanded_material_tests {
     #[test]
     fn both_capsules_accept_two_materials_and_reject_retired_values() {
         let mut settings = defaults();
-        assert_eq!(settings["ClassicCapsuleMaterial"], "Acrylic");
-        assert_eq!(settings["MiniMaterial"], "Acrylic");
+        assert_eq!(settings["ClassicCapsuleMaterial"], "SmokedCrystal");
+        assert_eq!(settings["MiniMaterial"], "SmokedCrystal");
         for key in ["ClassicCapsuleMaterial", "MiniMaterial", "IslandMaterial"] {
-            for value in ["LightField", "Acrylic"] {
+            for value in ["SmokedCrystal", "LightField", "AcrylicClassic"] {
                 settings =
                     validate_setting(json!({"key":key,"value":value,"settings":settings})).unwrap();
                 assert_eq!(settings[key], value);
             }
-            for invalid in [json!(true), json!("glass"), json!("Glass"), json!("LiquidGlass"), json!("")] {
+            for invalid in [json!(true), json!("glass"), json!("Glass"), json!("Acrylic"), json!("LiquidGlass"), json!("")] {
                 assert!(
                     validate_setting(json!({"key":key,"value":invalid,"settings":settings}))
                         .is_err()
@@ -1514,13 +1533,61 @@ mod expanded_material_tests {
             }
         }
     }
+    #[test]
+    fn five_material_defaults_and_migration_are_idempotent() {
+        let d = defaults();
+        for key in [
+            "ClassicCapsuleMaterial",
+            "IslandMaterial",
+            "MiniMaterial",
+            "MiniExpandedMaterial",
+            "PopupMaterial",
+        ] {
+            assert_eq!(d[key], "SmokedCrystal", "fresh install default for {key}");
+        }
+        let path = std::env::temp_dir().join(format!(
+            "dotisle-material-migration-idempotent-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "ClassicCapsuleMaterial": "Acrylic",
+                "IslandMaterial": "AcrylicClassic",
+                "MiniMaterial": "LightField",
+                "MiniExpandedMaterial": "Glass",
+                "PopupMaterial": "LiquidGlass"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let first = load(&path);
+        assert_eq!(first["ClassicCapsuleMaterial"], "SmokedCrystal");
+        assert_eq!(first["IslandMaterial"], "AcrylicClassic");
+        assert_eq!(first["MiniMaterial"], "LightField");
+        assert_eq!(first["MiniExpandedMaterial"], "LightField");
+        assert_eq!(first["PopupMaterial"], "AcrylicClassic");
+        std::fs::write(&path, serde_json::to_vec(&first).unwrap()).unwrap();
+        let second = load(&path);
+        for key in [
+            "ClassicCapsuleMaterial",
+            "IslandMaterial",
+            "MiniMaterial",
+            "MiniExpandedMaterial",
+            "PopupMaterial",
+        ] {
+            assert_eq!(second[key], first[key], "{key} migrated a second time");
+        }
+        assert_eq!(second, first);
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
 mod monet_preference_tests {
     use super::*;
     #[test]
-    fn all_material_defaults_are_acrylic_without_monet() {
+    fn all_material_defaults_are_smoked_crystal_without_monet() {
         let s = defaults();
         for key in [
             "IslandMaterial",
@@ -1528,9 +1595,9 @@ mod monet_preference_tests {
             "ClassicCapsuleMaterial",
             "MiniMaterial",
         ] {
-            assert_eq!(s[key], "Acrylic");
+            assert_eq!(s[key], "SmokedCrystal");
         }
-        assert_eq!(s["PopupMaterial"], "Acrylic");
+        assert_eq!(s["PopupMaterial"], "SmokedCrystal");
         assert_eq!(s["CoverBackground"], false);
         assert_eq!(s["ExpandedMonetEnabled"], true);
         assert_eq!(s["LyricColorFromCover"], true);
@@ -1551,7 +1618,7 @@ mod monet_preference_tests {
         let migrated = load(&path);
         assert_eq!(migrated["CoverBackground"], false);
         assert_eq!(migrated["IslandMaterial"], "LightField");
-        assert_eq!(migrated["MiniMaterial"], "Acrylic");
+        assert_eq!(migrated["MiniMaterial"], "SmokedCrystal");
         assert!(migrated.get("IslandFluidMotion").is_none());
         let enabled =
             validate_setting(json!({"key":"CoverBackground","value":true,"settings":migrated}))
@@ -1635,7 +1702,7 @@ mod expanded_appearance_tests {
         )
         .unwrap();
         let mut s = load(&file);
-        assert_eq!(s["PopupMaterial"], "Acrylic");
+        assert_eq!(s["PopupMaterial"], "SmokedCrystal");
         assert_eq!(s["CoverBackground"], false);
         assert_eq!(s["ExpandedMonetEnabled"], true);
         assert_eq!(s["LyricColorFromCover"], true);
@@ -1789,15 +1856,15 @@ mod expressive_preferences {
         )
         .unwrap();
         let s =
-            validate_setting(json!({"key":"MiniExpandedMaterial","value":"Acrylic","settings":s}))
+            validate_setting(json!({"key":"MiniExpandedMaterial","value":"SmokedCrystal","settings":s}))
                 .unwrap();
-        assert_eq!(s["IslandMaterial"], "Acrylic");
-        assert_eq!(s["MiniExpandedMaterial"], "Acrylic");
+        assert_eq!(s["IslandMaterial"], "SmokedCrystal");
+        assert_eq!(s["MiniExpandedMaterial"], "SmokedCrystal");
         std::fs::write(&path, serde_json::to_vec(&s).unwrap()).unwrap();
         let loaded = load(&path);
         let _ = std::fs::remove_file(path);
         assert_eq!(loaded["MusicExpandedLayout"], "LyricFocus");
-        assert_eq!(loaded["IslandMaterial"], "Acrylic");
+        assert_eq!(loaded["IslandMaterial"], "SmokedCrystal");
     }
     #[test]
     fn the_default_font_survives_and_unknown_system_families_are_rejected() {

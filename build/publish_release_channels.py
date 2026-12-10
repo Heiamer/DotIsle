@@ -160,14 +160,38 @@ def encode_multipart(fields, files):
     return body, 'multipart/form-data; boundary=%s' % boundary
 
 
+def parse_remote_tag_output(output, tag):
+    """Return the commit SHA of `tag` from `git ls-remote --tags` output.
+
+    An annotated tag is listed twice: the tag object under refs/tags/<tag>
+    and its peeled commit under refs/tags/<tag>^{}. Prefer the peeled commit
+    so comparisons use commits even when one side is a lightweight tag.
+    """
+    plain = ''
+    peeled = ''
+    plain_ref = 'refs/tags/%s' % tag
+    peeled_ref = plain_ref + '^{}'
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        sha, ref = fields[0], fields[1]
+        if ref == peeled_ref:
+            peeled = sha
+        elif ref == plain_ref:
+            plain = sha
+    return peeled or plain
+
+
 def remote_tag_sha(source, tag, token, repo_root):
     url = git_push_url(source, token)
     print('  git ls-remote %s refs/tags/%s' % (mask_url(url), tag))
-    remote = subprocess.run(['git', 'ls-remote', '--tags', url, 'refs/tags/%s' % tag],
+    remote = subprocess.run(['git', 'ls-remote', '--tags', url,
+                             'refs/tags/%s' % tag, 'refs/tags/%s^{}' % tag],
                             cwd=str(repo_root), capture_output=True, text=True)
     if remote.returncode != 0:
         return None, False
-    return (remote.stdout.split()[0] if remote.stdout.strip() else ''), True
+    return parse_remote_tag_output(remote.stdout, tag), True
 
 
 def wait_for_tag_sync(source, tag, token, repo_root):
@@ -194,7 +218,7 @@ def ensure_tag(channel, source, tag, token, repo_root):
     if not reachable:
         print('  warning: cannot reach %s (read-only?); continuing' % source['host'])
         return
-    local = subprocess.run(['git', 'rev-parse', tag],
+    local = subprocess.run(['git', 'rev-parse', '%s^{}' % tag],
                            cwd=str(repo_root), capture_output=True, text=True)
     local_sha = local.stdout.strip() if local.returncode == 0 else ''
     if remote_sha:

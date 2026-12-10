@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Spring { pub stiffness: f64, pub damping: f64, pub mass: f64 }
-impl Default for Spring { fn default() -> Self { Self { stiffness:420., damping:30., mass:0.8 } } }
+/// ColorOS 17 展开/收起二阶弹簧参数（k = 380, c = 28）。
+impl Default for Spring { fn default() -> Self { Self { stiffness:380., damping:28., mass:0.8 } } }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Options { pub gap:f64, pub duration:f64, pub collapse_duration:f64, pub radius:f64, pub spring:Spring,pub curve:Option<[f64;4]> }

@@ -1,0 +1,23 @@
+=== gofmt check ===
+=== Prepare native MyGo renderer ===
+=== go vet ===
+=== go build ===
+=== go test all packages ===
+?   	dotisle/settings	[no test files]
+?   	dotisle/settings/cmd/design-preview	[no test files]
+?   	dotisle/settings/cmd/mygo-patch	[no test files]
+?   	dotisle/settings/cmd/overview-profile	[no test files]
+?   	dotisle/settings/cmd/pipeprobe	[no test files]
+?   	dotisle/settings/cmd/sigdebug	[no test files]
+?   	dotisle/settings/cmd/stateprobe	[no test files]
+ok  	dotisle/settings/consent	4.794s
+?   	dotisle/settings/desktop	[no test files]
+ok  	dotisle/settings/island	2.029s
+ok  	dotisle/settings/lyrics	2.502s
+ok  	dotisle/settings/mailbox	4.003s
+ok  	dotisle/settings/prefs	0.055s
+?   	dotisle/settings/themes	[no test files]
+ok  	dotisle/settings/ui	33.978s
+=== MyGo hardware-only regression ===
+ok  	github.com/egoist/mygo/ui	5.677s
+BUILD_AND_TESTS=PASS

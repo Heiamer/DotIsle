@@ -148,12 +148,16 @@ func main() {
 			for st := range snapshots {
 				island.PumpTrace("update enter err=%q", st.Err)
 				mygo.RunOnMain(func() {
-					if center.idleExit {
-						return
-					}
+					// The owner is gone: a resident (idle-exit) center must quit
+					// instead of staying alive with a dead pipe connection, because
+					// it keeps the single-instance mutex and swallows the next
+					// show request. This check has to come before idleExit.
 					if st.Exited {
 						host.Stop()
 						mygo.App.Quit()
+						return
+					}
+					if center.idleExit {
 						return
 					}
 					if st.Err != "" {
