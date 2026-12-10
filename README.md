@@ -11,6 +11,8 @@
 
 Windows 10 / 11 · x64 · 原生桌面应用
 
+[![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/dotisle)
+
 [下载正式版](https://github.com/Heiamer/DotIsle/releases/latest) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/Heiamer/DotIsle/issues)
 
 </div>
