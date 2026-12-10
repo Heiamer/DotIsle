@@ -30,11 +30,11 @@ impl Surface{
         self
     }
     /// A2 material gate shared by the island scene, the bottom OSD host and the
-    /// taskbar-mode top popup host. Only the reworked Acrylic shell applies;
-    /// LightField keeps its original shading and high contrast keeps the
-    /// platform accessibility fallback.
+    /// taskbar-mode top popup host. Only the smoked crystal (玄墨水晶) shell
+    /// applies; LightField and classic acrylic keep their restored 5.5.2
+    /// shading, and high contrast keeps the platform accessibility fallback.
     pub fn popup_shell(self) -> bool {
-        self.material == Material::Acrylic && !self.high_contrast
+        self.material == Material::SmokedCrystal && !self.high_contrast
     }
     pub fn paint(self,palette:CoverPalette)->Paint{
         // A transient hint can appear while the music card is collapsed. Its own reveal,
@@ -49,33 +49,33 @@ impl Surface{
         };
         let expanded_alpha=match self.material{
             Material::LightField=>228.,
-            Material::Acrylic if self.transparent=>245.,
-            Material::Acrylic=>255.,
+            _ if self.transparent=>245.,
+            _=>255.,
         };
         let alpha=((compact_alpha+(expanded_alpha-compact_alpha)*amount).round()as u32)<<24;
-        // 曜光玻璃接入动态取色系统，Acrylic 保持独立权重。
+        // 烟熏水晶（ColorOS 17 Dark Smoked Crystal）：严格零蓝紫底色染色，仅使用纯黑到中性深炭灰。
         let light_field=((if self.compact==Material::LightField{1.-amount}else{0.})+(if self.material==Material::LightField{amount}else{0.})).clamp(0.,1.);
         let raw_tint=(if self.cover_background{amount}else{0.})+(if self.compact_cover_background{1.-amount}else{0.});
         let tint=raw_tint;
-        let lf_top=cover_color::mix(0x06080c,palette.background,raw_tint*0.48);
-        let lf_bottom=cover_color::mix(0x161d30,palette.background,raw_tint*0.82);
-        let top=cover_color::mix(cover_color::mix(0x1b1f25,palette.background,tint),lf_top,light_field);
-        let bottom=cover_color::mix(cover_color::mix(0x0c0f14,palette.background,tint*0.65),lf_bottom,light_field);
+        let lf_top=cover_color::mix(0x000000,palette.background,raw_tint*0.18);
+        let lf_bottom=cover_color::mix(0x101012,palette.background,raw_tint*0.26);
+        let top=cover_color::mix(cover_color::mix(0x040406,palette.background,tint*0.22),lf_top,light_field);
+        let bottom=cover_color::mix(cover_color::mix(0x101012,palette.background,tint*0.28),lf_bottom,light_field);
         let has_glass=|m:Material|m==Material::LightField;
         let reflection=(if has_glass(self.compact){1.-amount}else{0.})+(if has_glass(self.material){amount}else{0.});
-        // 亚克力柔化铺满表面，曜光玻璃搭配克制凝霜。
-        let frost=match self.material{Material::Acrylic=>amount,Material::LightField=>amount*0.36}
-            +(if self.compact==Material::Acrylic{1.-amount}else if self.compact==Material::LightField{(1.-amount)*0.22}else{0.});
-        // 封面磨砂叠层同时开放给亚克力与曜光玻璃
-        let card=match self.material{Material::Acrylic=>amount,Material::LightField=>amount*0.78};
-        let strip=match self.compact{Material::Acrylic=>1.-amount,Material::LightField=>(1.-amount)*0.72};
+        // 玄墨水晶与经典亚克力保持高对比纯净微霜，不发灰发白；曜光玻璃轻一档。
+        let frost=match self.material{Material::LightField=>amount*0.36,_=>amount}
+            +(if self.compact==Material::LightField{(1.-amount)*0.22}else{1.-amount});
+        // 封面磨砂叠层同时开放给亚克力、曜光玻璃与玄墨水晶
+        let card=match self.material{Material::LightField=>amount*0.78,_=>amount};
+        let strip=match self.compact{Material::LightField=>(1.-amount)*0.72,_=>1.-amount};
         let weight=(card+strip).max(1e-6);
         // Artwork is independent from Monet tint. The capsule still obeys its own opt-in.
         let cover_alpha=((if self.cover_overlay{card*self.card_opacity}else{0.})
             +(if self.compact_cover_background{strip*self.capsule_opacity}else{0.}))/100.;
         let strength=((card*self.card_frost+strip*self.capsule_frost)/weight/100.).clamp(0.,1.);
-        // Keep useful detail across the whole slider instead of saturating a 192px image early.
-        let cover_blur=30.*strength.powf(1.4);
+        // 遵循 ColorOS 17 铁律：模糊半径上限锁定 20px（严禁 > 28px 糊成死灰）。
+        let cover_blur=20.*strength.powf(1.25);
         Paint{top:alpha|top,bottom:alpha|bottom,reflection,frost,amount,cover_alpha:cover_alpha.clamp(0.,1.),cover_blur,tint,light_field}
     }
 }
@@ -83,30 +83,30 @@ impl Surface{
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn hints_use_the_same_material_as_the_expanded_card_even_when_music_is_collapsed(){
-        for mini in [false,true]{for material in [Material::Acrylic,Material::LightField]{
+        for mini in [false,true]{for material in [Material::SmokedCrystal,Material::LightField,Material::AcrylicClassic]{
             let expanded=Surface::expanded(material,true).paint(CoverPalette::default());
-            let hint=Surface{mini,reveal:0.,overlay:1.,compact:Material::Acrylic,..Surface::expanded(material,true)}.paint(CoverPalette::default());
+            let hint=Surface{mini,reveal:0.,overlay:1.,compact:Material::SmokedCrystal,..Surface::expanded(material,true)}.paint(CoverPalette::default());
             assert_eq!((hint.top,hint.bottom,hint.frost,hint.reflection),(expanded.top,expanded.bottom,expanded.frost,expanded.reflection));
         }}
     }
     #[test]fn switching_expanded_material_does_not_change_the_collapsed_strip(){
-        for mini in [false,true]{for compact in [Material::Acrylic,Material::LightField]{
-            let surfaces=[Material::Acrylic,Material::LightField].map(|material|Surface{material,compact,mini,reveal:0.,..Surface::expanded(material,true)}.paint(CoverPalette::default()));
+        for mini in [false,true]{for compact in [Material::SmokedCrystal,Material::LightField,Material::AcrylicClassic]{
+            let surfaces=[Material::SmokedCrystal,Material::LightField,Material::AcrylicClassic].map(|material|Surface{material,compact,mini,reveal:0.,..Surface::expanded(material,true)}.paint(CoverPalette::default()));
             for surface in &surfaces[1..]{assert_eq!((surface.top,surface.bottom,surface.frost),(surfaces[0].top,surfaces[0].bottom,surfaces[0].frost));}
         }}
     }
     #[test]fn an_acrylic_strip_reads_like_the_acrylic_card(){
         // The collapsed strip must borrow the expanded card's acrylic treatment, not invent
         // a second look: same opaque plane, same full-strength frost, no glass reflection.
-        let strip=Surface{compact:Material::Acrylic,reveal:0.,..Surface::expanded(Material::Acrylic,false)}.paint(CoverPalette::default());
-        let card=Surface::expanded(Material::Acrylic,false).paint(CoverPalette::default());
+        let strip=Surface{compact:Material::SmokedCrystal,reveal:0.,..Surface::expanded(Material::SmokedCrystal,false)}.paint(CoverPalette::default());
+        let card=Surface::expanded(Material::SmokedCrystal,false).paint(CoverPalette::default());
         
         assert_eq!(strip.frost,card.frost);
         assert!(strip.frost>0.);
         assert_eq!((strip.top,strip.bottom,strip.reflection),(card.top,card.bottom,card.reflection));
     }
     #[test]fn acrylic_artwork_layer_respects_its_independent_switches(){
-        let card=Surface{card_frost:40.,card_opacity:60.,capsule_frost:40.,capsule_opacity:0.,..Surface::expanded(Material::Acrylic,true)};
+        let card=Surface{card_frost:40.,card_opacity:60.,capsule_frost:40.,capsule_opacity:0.,..Surface::expanded(Material::SmokedCrystal,true)};
         let full=card.paint(CoverPalette::default());
         assert!((full.cover_alpha-0.6).abs()<0.01);
         assert!(full.cover_blur>0.&&full.cover_blur<30.);
@@ -122,12 +122,12 @@ impl Surface{
 
 #[cfg(test)]mod independent_appearance_tests{
     use super::*;
-    fn surface()->Surface{Surface{card_frost:40.,card_opacity:60.,capsule_frost:40.,capsule_opacity:80.,..Surface::expanded(Material::Acrylic,true)}}
+    fn surface()->Surface{Surface{card_frost:40.,card_opacity:60.,capsule_frost:40.,capsule_opacity:80.,..Surface::expanded(Material::SmokedCrystal,true)}}
     #[test]fn card_preferences_cannot_recolour_or_overlay_a_disabled_capsule(){
         let palette=CoverPalette{background:0x662233,accent:0xffaabb};
         for mini in [false,true]{for cover_background in [false,true]{for cover_overlay in [false,true]{
             let paint=Surface{mini,reveal:0.,cover_background,cover_overlay,compact_cover_background:false,..surface()}.paint(palette);
-            assert_eq!(paint.tint,0.);assert_eq!(paint.cover_alpha,0.);assert_eq!(paint.top&0xffffff,0x1b1f25);
+            assert_eq!(paint.tint,0.);assert_eq!(paint.cover_alpha,0.);assert_eq!(paint.top&0xffffff,0x040406);
         }}}
     }
     #[test]fn capsule_preferences_cannot_change_expanded_music(){
@@ -166,5 +166,18 @@ impl Surface{
         assert!(red.reflection>0.&&red.frost>0.);
         let neutral=Surface{cover_background:false,cover_overlay:false,..lf};
         assert_eq!(neutral.paint(CoverPalette{background:0xd92626,accent:0xff9999}).top,neutral.paint(CoverPalette{background:0x1b4fd9,accent:0x99ccff}).top);
+    }
+    #[test]fn only_smoked_crystal_owns_the_popup_shell_and_all_three_materials_stay_distinct(){
+        for material in [Material::SmokedCrystal,Material::LightField,Material::AcrylicClassic]{
+            assert_eq!(Surface::expanded(material,false).popup_shell(),material==Material::SmokedCrystal);
+            assert!(!Surface::expanded(material,false).with_high_contrast(true).popup_shell());
+        }
+        let lf=Surface::expanded(Material::LightField,true).paint(CoverPalette::default());
+        let smoked=Surface::expanded(Material::SmokedCrystal,true).paint(CoverPalette::default());
+        let acrylic=Surface::expanded(Material::AcrylicClassic,true).paint(CoverPalette::default());
+        assert!(lf.light_field>0.99&&lf.reflection>0.);
+        assert_eq!((smoked.light_field,acrylic.light_field),(0.,0.));
+        // 玄墨水晶与经典亚克力共享同一块不透明底板参数，外壳差异由渲染管线决定。
+        assert_eq!((smoked.top,smoked.bottom),(acrylic.top,acrylic.bottom));
     }
 }

@@ -102,6 +102,7 @@ use windows::{
         System::{
             Com::*,
             LibraryLoader::GetModuleHandleW,
+            Diagnostics::ToolHelp::*,
             RemoteDesktop::{
                 ProcessIdToSessionId, WTSRegisterSessionNotification,
                 WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
@@ -267,7 +268,17 @@ struct App {
     visual_hwnd: HWND,
     input_region: Option<[i32; 10]>,
     dragging: Option<(POINT, RECT)>,
+    /// 按下后等待越过 6px 阈值；窗口本身始终不动。
     float_drag_arm: Option<(POINT, POINT, RECT)>,
+    /// 已越过阈值，进入原地液体拖拽（画面按 elastic_drag 形变，窗口矩形不变）。
+    liquid_dragging: bool,
+    /// ColorOS 17 原地液体拖拽：偏移与各向异性缩放只作用于画面，绝不移动窗口。
+    drag_offset_x: lyric_core::shared_motion::Spring,
+    drag_offset_y: lyric_core::shared_motion::Spring,
+    drag_scale_x: lyric_core::shared_motion::Spring,
+    drag_scale_y: lyric_core::shared_motion::Spring,
+    /// 拖拽弹簧仍在运动时为 true，让主循环保持 60fps 连续动画。
+    drag_moving: bool,
     edge_hover_since: Option<Instant>,
     edge_revealed: bool,
     edge_leave_since: Option<Instant>,
@@ -283,6 +294,10 @@ struct App {
     todo_work: island_work::TodoSurfaceState,
     music_queue: Option<island_work::MusicQueue>,
     music_console_lyrics: bool,
+    /// 当前占用播放器的应用图标（由媒体会话 `sourceId`/AUMID 异步解析），
+    /// 展开卡右上角音源角标优先显示它，取不到时回退到红底音符。
+    music_source_icon: Option<vello::peniko::ImageData>,
+    music_source_icon_for: String,
     music_queue_default: island_work::MusicQueue,
     music_queue_at: Instant,
     press_binding: island_work::PressBinding,
@@ -379,6 +394,7 @@ struct App {
     timer_fraction: u128,
     last_checkpoint: Instant,
     cursor_inside: bool,
+    cursor_pos: Option<(f64, f64)>,
     leave_at: Option<Instant>,
     last_left: bool,
     user_hidden: bool,
@@ -408,8 +424,9 @@ struct App {
     last_widget_host: Instant,
     greeting_pending: bool,
     center_process: Option<std::process::Child>,
+    /// 请求显示控制中心后的兜底检查：(截止时间, 是否已经杀进程重启过一次)。
+    center_verify: Option<(Instant, bool)>,
 
-    center_started: bool,
     settings_wake: Option<io::SettingsWake>,
     renderer_generation: u64,
     render_frames: u64,
@@ -581,6 +598,12 @@ impl App {
             input_region: None,
             dragging: None,
             float_drag_arm: None,
+            drag_offset_x: lyric_core::shared_motion::Spring::new(0.),
+            drag_offset_y: lyric_core::shared_motion::Spring::new(0.),
+            drag_scale_x: lyric_core::shared_motion::Spring::new(1.),
+            drag_scale_y: lyric_core::shared_motion::Spring::new(1.),
+            liquid_dragging: false,
+            drag_moving: false,
             edge_hover_since: None,
             edge_revealed: false,
             edge_leave_since: None,
@@ -596,6 +619,8 @@ impl App {
             todo_work: Default::default(),
             music_queue: None,
             music_console_lyrics: false,
+            music_source_icon: None,
+            music_source_icon_for: String::new(),
             music_queue_default: Default::default(),
             music_queue_at: now,
             press_binding: Default::default(),
@@ -680,6 +705,7 @@ impl App {
             timer_fraction: 0,
             last_checkpoint: now,
             cursor_inside: false,
+            cursor_pos: None,
             leave_at: None,
             last_left: false,
             user_hidden: false,
@@ -719,8 +745,8 @@ impl App {
             plugins,
             last_context_poll: now-Duration::from_secs(2),
             center_process: None,
+            center_verify: None,
 
-            center_started: false,
             settings_wake: io::SettingsWake::new(),
             renderer_generation: 0,
             render_frames: 0,
@@ -885,6 +911,8 @@ impl App {
                 components[0].clone()
             };
         }
+        // 原版多卡切换依赖稳定的组件顺序：滑动按列表顺序前后轮换，
+        // 选中模块不再被提前到首位，否则同一方向连续滑动会在两张卡之间往返。
         self.components = components;
         self.panel = if self.selected == resident::ID {
             Some(activities::Panel { kind: resident::KIND, ..Default::default() })
@@ -1185,6 +1213,7 @@ impl App {
             }
             let _ = self.sync_input_region();
         }
+        self.diag("enter-hidden");
     }
     fn reveal_hidden_edge(&mut self) {
         let now0 = self.start.elapsed().as_secs_f64();
@@ -1314,6 +1343,7 @@ impl App {
             }
             let _ = self.sync_input_region();
         }
+        self.diag("reveal-edge-card");
     }
     fn hide_by_gesture(&mut self) {
         self.practice_event(PracticeStep::Hide);
@@ -1379,6 +1409,7 @@ impl App {
         // A flick is a decision even when the finger only travelled twenty pixels. Without
         // this a quick throw springs back to where it started, which is the first gesture
         // everyone tries and the one that reads as broken.
+        // 原版多卡切换：展开卡片恢复左右滑动/轻扫轮换模块，单卡显示 + 横向切换。
         let direction = {
             let flick = swipe.flick();
             if flick != 0 {
@@ -1517,8 +1548,8 @@ impl App {
         !self.music_custom.enabled
             && self.music_mix <= 2.35
             && matches!(
-                self.settings["IslandMaterial"].as_str().unwrap_or("LightField"),
-                "LightField" | "Acrylic"
+                self.settings["IslandMaterial"].as_str().unwrap_or("SmokedCrystal"),
+                "SmokedCrystal" | "LightField" | "AcrylicClassic"
             )
             && !self.flag("DynamicColorHighContrast", false)
     }
@@ -1603,7 +1634,16 @@ impl App {
         }
     }
     fn todo_work_hit(&self, x: f64, y: f64) -> i32 {
-        let (w, h) = (self.layout.card.w, self.layout.card.h);
+        self.todo_work_hit_in(self.layout.card.w, self.layout.card.h, self.panel.as_ref(), x, y)
+    }
+    fn todo_work_hit_in(
+        &self,
+        w: f64,
+        h: f64,
+        panel: Option<&activities::Panel>,
+        x: f64,
+        y: f64,
+    ) -> i32 {
         if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
         match &self.todo_work.surface {
             island_work::TodoSurface::Create => {
@@ -1627,9 +1667,9 @@ impl App {
         if layout::a1_todo_footer(w, h).contains(x, y) { return 7; }
         if self.todo_work.mutation.as_ref().is_some_and(|m| m.error.is_some()) && layout::a1_todo_retry(w, h).contains(x, y) { return island_work::TODO_RETRY; }
         if self.todo_work.mutation.as_ref().is_some_and(|m| m.may_undo(&self.todos.items, Instant::now())) && layout::a1_todo_undo(w, h).contains(x, y) { return island_work::TODO_UNDO; }
-        let count = self.panel.as_ref().map(|p| p.tasks.len()).unwrap_or(0);
+        let count = panel.map(|p| p.tasks.len()).unwrap_or(0);
         if let Some(i) = layout::a1_todo_hit(w, h, count, self.todo_scroll, x, y) {
-            if let Some(task) = self.panel.as_ref().and_then(|p| p.tasks.get(i)) {
+            if let Some(task) = panel.and_then(|p| p.tasks.get(i)) {
                 if let Some(todo) = self.todos.items.iter().find(|todo| todo.id == task.id) {
                     if island_work::todo_can_snooze(todo, &self.todo_now)
                         && layout::a1_todo_time_hit(w, i, self.todo_scroll).contains(x, y)
@@ -1775,18 +1815,20 @@ impl App {
         }
         0
     }
-    /// A1 Acrylic paints its tool controls inside the common expanded card.
-    /// High contrast and LightField use their own paint and pointer geometry.
+    /// 所有标准展开卡（含 Acrylic 与 LightField 烟熏水晶模式）共享 ColorOS 17 Tier M / Tier L 统一几何。
     fn a1_panel_shell(&self) -> bool {
-        if self.taskbar_mode() || self.practice.is_some() { return false; }
-        if !self.settings["IslandMaterial"].as_str().unwrap_or("Acrylic").eq("Acrylic") { return false; }
+        if self.practice.is_some() { return false; }
         if self.flag("DynamicColorHighContrast", false) { return false; }
         self.selected == resident::ID
             || self.panel.as_ref().is_some_and(|p| (1..=4).contains(&p.kind))
     }
     fn card_width(&self) -> f64 { lyric_core::island_layout::CARD_WIDTH }
+    /// 按 ColorOS 17 三档尺寸铁律自动返回当前展开卡高度：
+    /// - 倒计时 / 秒表活动卡：Tier M `92 DIP`
+    /// - 音乐、番茄专注、待办清单、常驻、更新、插件、AI 额度：Tier L `168 DIP`
     fn card_height(&self) -> f64 {
-        if self.practice.is_some() { return 164.; }
+        // 所有展开卡（计时、秒表、音乐、待办、更新、常驻、插件、AI 额度）统一
+        // 使用 Tier L 标准展开卡尺寸 404 × 168，不再区分 92 高的活动卡。
         lyric_core::island_layout::CARD_HEIGHT
     }
     fn music_target(&self) -> f64 {
@@ -1834,7 +1876,12 @@ impl App {
         let card_w = self.card_width();
         self.layout.card.w = card_w;
         self.layout.card.h = self.card_height();
-        self.layout.host.h = self.layout.host.h.max(self.layout.card.h + 72.);
+        // 下方预留 112 DIP 透明画布，容纳原地液体拖拽的拉伸与尾部光雾。
+        self.layout.host.h = self.layout.host.h.max(
+            self.layout.card.y
+                + self.layout.card.h
+                + lyric_core::island_layout::DRAG_BOTTOM_MARGIN,
+        );
         if taskbar_mode {
             if (self.compact_size.width_target - tb_w).abs() > 1. || (self.compact_size.height_target - 38.).abs() > 1. {
                 self.compact_size = compact::Resize::new(tb_w, 38.);
@@ -2044,6 +2091,16 @@ impl App {
         self.cursor_inside = inside;
     }
     fn retarget(&mut self, expanded: bool) {
+        self.diag(if expanded { "retarget-open-before" } else { "retarget-close-before" });
+        if expanded {
+            // An explicit expansion supersedes any pending retract. If a fade-out
+            // is still in flight, leaving fade_to at 0 would keep driving the whole
+            // window transparent while the card is already opening.
+            self.display_wanted = true;
+            self.hide_at = None;
+            self.missing_since = None;
+            self.fade(1.);
+        }
         if !expanded {
             self.agent_auto_open=false;
             if self.agent_view().editing { unsafe { self.end_agent_edit(false, true); } }
@@ -2061,8 +2118,23 @@ impl App {
             && self.queue.is_empty()
         {
             self.display_wanted = false;
-            self.hide_at = None;
-            self.fade(0.);
+            // Never start the whole-window fade while the card is still collapsing.
+            // The fade (170 ms) is much shorter than the collapse transition
+            // (440 ms), so opacity would hit 0 around the middle of the morph and
+            // draw() would hide the visual window while the card is still visible
+            // in the frame state — the "island suddenly turns transparent" blink.
+            // Defer it until the collapse has settled; tick() fires hide_at later.
+            if self.expanded {
+                let settle = if self.flag("Animation", true) {
+                    self.options().collapse_duration as u64 + 40
+                } else {
+                    0
+                };
+                self.hide_at = Some(Instant::now() + Duration::from_millis(settle));
+            } else if self.transition.is_none() && !self.island_morph.active() {
+                self.hide_at = None;
+                self.fade(0.);
+            }
         }
         if self.expanded == expanded {
             return;
@@ -2073,6 +2145,17 @@ impl App {
             .map(|t| t.velocity(self.sampled_ms))
             .unwrap_or_default();
         self.expanded = expanded;
+        if !expanded
+            && self.island_morph.active()
+            && self.island_morph.mode() == morph_transition::IslandMode::Card
+        {
+            // The card morph belongs to an opening gesture; collapsing supersedes
+            // it. Cancel before the close transition starts so paint, shape() and
+            // the input region follow the frame instead of a stale morph.
+            self.island_morph.cancel();
+            self.input_region = None;
+            self.diag("morph-cancel-on-collapse");
+        }
         let o = self.options();
         if self.flag("Animation", true) {
             self.transition = Some(Transition::new(expanded, self.frame, o, velocity, false));
@@ -2086,6 +2169,7 @@ impl App {
                 Frame::hidden(o)
             };
         }
+        self.diag(if expanded { "retarget-open-after" } else { "retarget-close-after" });
         self.dirty = true;
     }
     /// Drag resistance stays continuous beyond the surface width.
@@ -2101,6 +2185,13 @@ impl App {
         motion::rubber(swipe.dx, width)
     }
     fn fade(&mut self, target: f64) {
+        // A whole-window fade-out must never race an expand/collapse transition:
+        // opacity reaching 0 mid-morph makes draw() hide the visual window and the
+        // island blinks fully transparent. Expansion paths also call fade(1) so a
+        // fade-in can always cancel an in-flight fade-out.
+        if target <= 0.001 && (self.transition.is_some() || self.island_morph.active()) {
+            return;
+        }
         if self.fade_to != target {
             if target > self.fade_to {
                 if let Err(e) = unsafe {
@@ -2181,9 +2272,60 @@ impl App {
             if let Some(wake) = io::SettingsWake::new() {
                 wake.signal();
             }
+            // A wake can be swallowed by a center that is already shutting down or
+            // whose window is parked off-screen. Verify the window really appears;
+            // otherwise verify_center_visibility() kills and relaunches it once.
+            self.arm_center_verify(false);
             return;
         }
-        self.launch_center(self.center_started);
+        // The user explicitly asked for the settings window, and no live child
+        // was there to wake. Start a visible center; launching a warm one would
+        // leave nothing on screen until the visibility fallback replaced it.
+        self.launch_center(false);
+        self.arm_center_verify(false);
+    }
+    fn arm_center_verify(&mut self, retried: bool) {
+        self.center_verify = self
+            .center_process
+            .as_ref()
+            .map(|_| (Instant::now() + Duration::from_millis(2000), retried));
+    }
+    /// The native side owns the last word on whether the settings request worked:
+    /// a live child process is not enough, its window must be visible on a real
+    /// monitor. A hidden center left by an earlier instance used to answer the
+    /// wake event and keep the new instance from ever showing anything.
+    fn verify_center_visibility(&mut self) {
+        let Some((deadline, retried)) = self.center_verify else {
+            return;
+        };
+        if Instant::now() < deadline {
+            return;
+        }
+        let Some(pid) = self.center_process.as_mut().and_then(|p| {
+            // A child that already exited is not a live center; drop the handle
+            // and let the retry path decide whether to relaunch.
+            match p.try_wait() {
+                Ok(Some(_)) => None,
+                _ => Some(p.id()),
+            }
+        }) else {
+            self.center_verify = None;
+            return;
+        };
+        if center_window_visible(pid) {
+            self.center_verify = None;
+            return;
+        }
+        if retried {
+            self.center_verify = None;
+            if self.error.is_none() {
+                self.error = Some("控制中心未能显示，请重试".into());
+            }
+            return;
+        }
+        Self::terminate_child(&mut self.center_process);
+        self.launch_center(false);
+        self.arm_center_verify(true);
     }
     fn launch_center(&mut self, warm: bool) {
         let exe = self.base.join("LyricIsland.Center.exe");
@@ -2206,7 +2348,6 @@ impl App {
             .env("DOTISLE_CENTER_IDLE_EXIT", "1")
             .current_dir(&self.base).spawn()
             .map_err(|e| { self.error = Some(format!("无法启动控制中心：{e}")); e }).ok();
-        self.center_started |= self.center_process.is_some();
     }
     fn reap_center(&mut self) {
 
@@ -2220,7 +2361,10 @@ impl App {
         };
         self.center_process = None;
         if status.code() == Some(IDLE_EXIT) {
-            self.launch_center(true);
+            // The idle exit raced an open request, so the replay must show the
+            // window immediately instead of starting another warm hidden copy.
+            self.launch_center(false);
+            self.arm_center_verify(false);
         }
     }
     fn terminate_child(slot: &mut Option<std::process::Child>) {
@@ -2545,7 +2689,7 @@ impl App {
         };
         let a1_compact = self.selected == "music"
             && !self.mini()
-            && self.settings["ClassicCapsuleMaterial"].as_str() == Some("Acrylic")
+            && self.settings["ClassicCapsuleMaterial"].as_str() != Some("LightField")
             && !self.flag("DynamicColorHighContrast", false);
         let has_live_lyric = self.snapshot["frame"]["currentLine"].as_str().is_some_and(|line| !line.trim().is_empty());
         let double = !self.mini() && compact::second_line(
@@ -2984,6 +3128,10 @@ impl App {
             if self.restore_hidden {
                 self.restore_hidden = false;
                 self.enter_hidden_edge();
+            } else if self.transition.is_some() || self.island_morph.active() {
+                // Do not zero the window while a card morph is still on screen;
+                // retry the fade from hide_at once the transition has settled.
+                self.hide_at = Some(Instant::now() + Duration::from_millis(600));
             } else {
                 self.fade(0.);
                 self.opacity = 0.;
@@ -3157,10 +3305,6 @@ impl App {
                         return 0;
                     }
                     if layout::a1_close(w).contains(x, y) { return layout::ACTIVITY_CLOSE; }
-                    for (id, rect) in [layout::TIMER_COUNTDOWN_TAB, layout::TIMER_STOPWATCH_TAB]
-                        .into_iter().zip(layout::a1_timer_segments(w)) {
-                        if rect.contains(x, y) { return id; }
-                    }
                     for (id, rect) in layout::a1_timer_buttons(w, self.layout.card.h) {
                         if rect.contains(x, y) { return id; }
                     }
@@ -3399,6 +3543,55 @@ impl App {
         }
         let _ = self.save();
         let _ = self.position();
+    }
+    /// 指针按下并建立 `float_drag_arm`：偏移弹簧归零，缩放目标 0.985（按压回弹），
+    /// 切到拖拽跟随弹簧 k=600 / c≈0.776。全程不移动窗口。
+    fn begin_float_drag(&mut self) {
+        use lyric_core::shared_motion::{DRAG_FOLLOW_DAMPING, DRAG_FOLLOW_STIFFNESS, DRAG_PRESS_SCALE};
+        for s in [&mut self.drag_offset_x, &mut self.drag_offset_y] {
+            s.snap(0.);
+            s.stiffness = DRAG_FOLLOW_STIFFNESS;
+            s.damping = DRAG_FOLLOW_DAMPING;
+        }
+        for s in [&mut self.drag_scale_x, &mut self.drag_scale_y] {
+            s.stiffness = DRAG_FOLLOW_STIFFNESS;
+            s.damping = DRAG_FOLLOW_DAMPING;
+            s.target = DRAG_PRESS_SCALE;
+        }
+        self.dirty = true;
+    }
+    /// 原地液体拖拽：光标位移直接喂给 `elastic_drag`，只改画面弹簧目标；
+    /// 窗口矩形、bounds 与位置记忆都不参与。向上位移按岛距屏幕顶的余量略作
+    /// 收敛，避免整张卡被物理屏幕顶缘裁掉。
+    fn update_float_drag(&mut self, dx: f64, dy: f64) {
+        let (ox, oy, sx, sy) = lyric_core::shared_motion::elastic_drag(dx, dy);
+        let oy = if oy < 0. {
+            oy.max(-(self.island_top_gap() + 24.))
+        } else {
+            oy
+        };
+        self.drag_offset_x.target = ox;
+        self.drag_offset_y.target = oy;
+        self.drag_scale_x.target = sx;
+        self.drag_scale_y.target = sy;
+        self.dirty = true;
+    }
+    /// 松手 / 捕获丢失：偏移弹簧归零（画面回到原位），缩放目标设回 1.0，
+    /// 切换到释放回弹弹簧 k=320 / c≈0.671；窗口从不移动。
+    fn finish_float_drag(&mut self) {
+        use lyric_core::shared_motion::{DRAG_RELEASE_DAMPING, DRAG_RELEASE_STIFFNESS, DRAG_REST_SCALE};
+        for s in [&mut self.drag_offset_x, &mut self.drag_offset_y] {
+            s.stiffness = DRAG_RELEASE_STIFFNESS;
+            s.damping = DRAG_RELEASE_DAMPING;
+            s.target = 0.;
+        }
+        for s in [&mut self.drag_scale_x, &mut self.drag_scale_y] {
+            s.stiffness = DRAG_RELEASE_STIFFNESS;
+            s.damping = DRAG_RELEASE_DAMPING;
+            s.target = DRAG_REST_SCALE;
+        }
+        self.drag_moving = true;
+        self.dirty = true;
     }
     fn step_edge_reveal(&mut self, in_zone: bool, inside: bool, now: Instant) {
         if self.hidden_edge() || self.hidden_mini_mode() {
@@ -3712,14 +3905,13 @@ impl App {
                 }
             }
             2 => {
-                if self.flag("Floating", false) {
-                    let mut cursor = POINT::default();
-                    let mut bounds = RECT::default();
-                    let _ = GetCursorPos(&mut cursor);
-                    let _ = GetWindowRect(self.hwnd, &mut bounds);
-                    self.dragging = Some((cursor, bounds));
-                    SetCapture(self.hwnd);
-                }
+                // 手势练习的拖动步骤同样使用原地液体拖拽，不移动窗口。
+                let mut cursor = POINT::default();
+                let _ = GetCursorPos(&mut cursor);
+                self.float_drag_arm = Some((cursor, cursor, RECT::default()));
+                self.liquid_dragging = false;
+                self.begin_float_drag();
+                SetCapture(self.hwnd);
             }
             3 => self.command("previous", 0.),
             4 => {
@@ -4014,6 +4206,7 @@ impl App {
             taskbar_transparent: self.settings["TaskbarStyle"].as_str().unwrap_or("Transparent") != "Pill",
             taskbar_light: self.taskbar_light,
             taskbar_hovered: self.cursor_inside || self.pressed > 0,
+            cursor_pos: self.cursor_pos,
             update_phase: self.updates.phase(),
             feedback: self.feedback.map(|v| v.value.clamp(0., 0.16) as f32),
             dynamic_source: self.settings["IslandColorSource"]
@@ -4039,10 +4232,10 @@ impl App {
             classic_capsule: crate::renderer::Material::from_setting(
                 self.settings["ClassicCapsuleMaterial"]
                     .as_str()
-                    .unwrap_or("LightField"),
+                    .unwrap_or("SmokedCrystal"),
             ),
             mini_capsule: crate::renderer::Material::from_setting(
-                self.settings["MiniMaterial"].as_str().unwrap_or("LightField"),
+                self.settings["MiniMaterial"].as_str().unwrap_or("SmokedCrystal"),
             ),
             mini_ink: 0xfff4f6f8,
             mini_outline: 0xe0000000,
@@ -4057,13 +4250,18 @@ impl App {
             source_badge: track["sourceApp"]
                 .as_str()
                 .is_some_and(|source| source.eq_ignore_ascii_case("Netease")),
+            music_source_icon: self.music_source_icon.as_ref(),
             tool_theme: theme_accent::resolve(&self.settings),
             material: crate::renderer::Material::expanded(&self.settings, self.mini()),
             popup_material: crate::renderer::Material::from_setting(
-                self.settings["PopupMaterial"].as_str().unwrap_or("Acrylic"),
+                self.settings["PopupMaterial"].as_str().unwrap_or("SmokedCrystal"),
             ),
             drag_panel: self.drag_panel.as_ref(),
             drag_active: self.swipe.is_some_and(|s| s.active),
+            drag_scale_x: self.drag_scale_x.value,
+            drag_scale_y: self.drag_scale_y.value,
+            drag_render_x: self.drag_offset_x.value,
+            drag_render_y: self.drag_offset_y.value,
             switch_outgoing: self.slide_outgoing,
             switch_direction: self.slide_direction,
             auxiliary_timer: self.auxiliary_timer_progress(),
@@ -4527,7 +4725,7 @@ impl App {
     /// ephemeral, so a newer state replaces the previous one instead of stacking.
     fn hint_theme(&self) -> renderer::MaterialTheme {
         let material = renderer::Material::from_setting(
-            self.settings["PopupMaterial"].as_str().unwrap_or("Acrylic"),
+            self.settings["PopupMaterial"].as_str().unwrap_or("SmokedCrystal"),
         );
         let cover = self.flag("ExpandedMonetEnabled", true);
         let mut theme = self
@@ -4863,6 +5061,53 @@ impl App {
         self.top_popup.cancel_alert_prefix(&format!("quota:{id}"));
         self.top_popup.cancel_alert_prefix(&format!("quota:balance:{id}:"));
     }
+    /// Temporary expansion/collapse diagnostics, gated by an environment variable.
+    /// Writes one JSON line per sampled frame to `LYRICISLAND_DIAG_LOG` so the
+    /// morph channels can be compared without a debugger attached.
+    fn diag(&self, tag: &str) {
+        let Some(path) = std::env::var_os("LYRICISLAND_DIAG_LOG") else { return; };
+        use std::io::Write as _;
+        let (shape, shape_radius) = self.shape();
+        let line = json!({
+            "t": self.start.elapsed().as_secs_f64() * 1000.,
+            "tag": tag,
+            "expanded": self.expanded,
+            "held": self.held,
+            "pressed": self.pressed,
+            "hover": self.hover,
+            "userHidden": self.user_hidden,
+            "mini": self.mini(),
+            "opacity": self.opacity,
+            "reveal": self.frame.card_reveal,
+            "content": self.frame.content_opacity,
+            "trans": self.transition.as_ref().map(|t| json!({
+                "ms": self.sampled_ms,
+                "dur": t.duration_ms,
+                "endReveal": t.end.card_reveal,
+                "endContent": t.end.content_opacity,
+            })),
+            "morph": {
+                "active": self.island_morph.active(),
+                "mode": format!("{:?}", self.island_morph.mode()),
+                "presentation": {
+                    "x": self.island_morph.presentation(self.start.elapsed().as_secs_f64(), self.layout.host).rect.x,
+                    "y": self.island_morph.presentation(self.start.elapsed().as_secs_f64(), self.layout.host).rect.y,
+                    "w": self.island_morph.presentation(self.start.elapsed().as_secs_f64(), self.layout.host).rect.w,
+                    "h": self.island_morph.presentation(self.start.elapsed().as_secs_f64(), self.layout.host).rect.h,
+                    "card_mix": self.island_morph.presentation(self.start.elapsed().as_secs_f64(), self.layout.host).card_mix,
+                },
+            },
+            "card": {"x": self.layout.card.x, "y": self.layout.card.y, "w": self.layout.card.w, "h": self.layout.card.h},
+            "host": {"w": self.layout.host.w, "h": self.layout.host.h},
+            "shape": {"x": shape.x, "y": shape.y, "w": shape.w, "h": shape.h, "radius": shape_radius},
+            "input": self.input_region,
+            "dirty": self.dirty,
+            "frames": self.render_frames,
+        });
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::path::PathBuf::from(path)) {
+            let _ = writeln!(f, "{}", line);
+        }
+    }
     unsafe fn tick(&mut self) -> Result<()> {
         self.poll_island_visibility(false)?;
         if !self.demo {
@@ -4887,6 +5132,7 @@ impl App {
         self.practice_expiry();
         if self.module_updates.tick(){self.dirty=true;}
         self.reap_center();
+        self.verify_center_visibility();
         self.ensure_widget_host();
         if self.opacity > 0.001 {
             self.last_visible = Instant::now();
@@ -5237,6 +5483,22 @@ impl App {
                 self.frame = t.end;
             }
         }
+        // A completed or cleared transition must leave a terminal frame. If any
+        // path drops the transition while the surface is mid-morph, the stacked
+        // card would otherwise keep painting between the capsule and the card
+        // (expanded=false while a half-size music card stays on screen).
+        if self.transition.is_none() {
+            let settled = if self.expanded {
+                Frame::expanded()
+            } else {
+                Frame::hidden(self.options())
+            };
+            if self.frame.values() != settled.values() {
+                self.frame = settled;
+                self.diag("terminal-frame");
+                self.dirty = true;
+            }
+        }
         if self.custom_from.is_some() {
             self.dirty = true;
             if self.custom_start.elapsed().as_secs_f64() >= 0.23 {
@@ -5265,7 +5527,11 @@ impl App {
             }
             self.dirty = true;
         }
-        if !self.banner.visible() && self.hide_at.is_some_and(|t| Instant::now() >= t) {
+        if !self.banner.visible()
+            && self.hide_at.is_some_and(|t| Instant::now() >= t)
+            && self.transition.is_none()
+            && !self.island_morph.active()
+        {
             self.hide_at = None;
             if !self.base_needed() { self.fade(0.); }
         }
@@ -5294,13 +5560,27 @@ impl App {
         if interactive_surface || self.dragging.is_some() || edge_watch {
             let _ = GetCursorPos(&mut pt);
         }
-        let hit = if interactive_surface {
+        let (hit, next_cursor) = if interactive_surface {
             let mut local = pt;
             let _ = ScreenToClient(self.hwnd, &mut local);
             let scale = GetDpiForWindow(self.hwnd).max(96) as f64 / 96.;
-            self.hit(local.x as f64 / scale,local.y as f64 / scale)
-        } else { -1 };
+            let lx = local.x as f64 / scale;
+            let ly = local.y as f64 / scale;
+            let h = self.hit(lx, ly);
+            (h, (h >= 0).then_some((lx, ly)))
+        } else { (-1, None) };
         let inside = hit >= 0;
+        let cursor_moved = match (self.cursor_pos, next_cursor) {
+            (Some((ax, ay)), Some((bx, by))) => (ax - bx).abs() >= 1.5 || (ay - by).abs() >= 1.5,
+            (None, None) => false,
+            _ => true,
+        };
+        if cursor_moved {
+            self.cursor_pos = next_cursor;
+            if self.expanded || self.banner.visible() || self.alerts.visible() {
+                self.dirty = true;
+            }
+        }
         if edge_watch && !self.demo && self.practice.is_none() {
             let monitor = self.target_monitor();
             let mut info = MONITORINFO {
@@ -5371,6 +5651,46 @@ impl App {
         if self.feedback_moving {
             self.dirty = true;
         }
+        // 展开卡右上角显示当前占用播放器的应用图标：媒体会话 `sourceId`（Win32
+        // 播放器通常是 exe 路径，UWP 是 AUMID）交给通知图标缓存异步解析；没有
+        // 可用会话时回退到默认的红底音符角标。
+        let icon_source = self.snapshot["sourceId"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.snapshot["activeSource"].as_str())
+            .or_else(|| self.snapshot["track"]["sourceApp"].as_str())
+            .unwrap_or("");
+        if icon_source != self.music_source_icon_for {
+            let pixels = crate::app_icon::pixels(
+                30. * unsafe { GetDpiForWindow(self.hwnd).max(96) as f64 } / 96.,
+            );
+            match self.notification_icons.get(icon_source, pixels) {
+                crate::app_icon::Lookup::Ready(icon) => {
+                    self.music_source_icon = Some(icon.image);
+                    self.music_source_icon_for = icon_source.into();
+                    self.dirty = true;
+                }
+                crate::app_icon::Lookup::Missing(_) => {
+                    self.music_source_icon = None;
+                    self.music_source_icon_for = icon_source.into();
+                    self.dirty = true;
+                }
+                crate::app_icon::Lookup::Pending => {}
+            }
+        }
+        // ColorOS 17 拖拽拉伸 / 按压回弹 / 松手回弹：每帧步进弹簧。dt 封顶 0.032s，
+        // 避免长时间空闲后第一帧跳变；未 settle 时保持主循环连续唤醒。
+        let drag_dt = dt.as_secs_f64().min(0.032);
+        let mut drag_moving = false;
+        drag_moving |= self.drag_offset_x.tick(drag_dt, reduce);
+        drag_moving |= self.drag_offset_y.tick(drag_dt, reduce);
+        drag_moving |= self.drag_scale_x.tick(drag_dt, reduce);
+        drag_moving |= self.drag_scale_y.tick(drag_dt, reduce);
+        self.drag_moving = drag_moving;
+        if self.drag_moving {
+            self.dirty = true;
+        }
+        // 原地液体拖拽只改画面弹簧，窗口矩形在拖拽期间与释放后都保持不动。
         if self.settings["IslandColorSource"] == "System" {
             let accent = theme_accent::system_accent();
             if self.last_dynamic_system != accent {
@@ -5583,6 +5903,19 @@ impl App {
                 .set_compact(self.compact_size.width, self.compact_size.height);
             self.dirty = true;
         }
+        if self.island_morph.active()
+            && self.island_morph.mode() == morph_transition::IslandMode::Card
+            && !self.expanded
+            && self.transition.is_none()
+        {
+            // The card morph belongs to an opening gesture. Once the collapse has
+            // settled, leaving it active would keep painting card content over the
+            // capsule; cancel it so shape() and the input region return to 40 DIP.
+            self.island_morph.cancel();
+            self.input_region = None;
+            self.diag("morph-cancel-card");
+            self.dirty = true;
+        }
         if self.island_morph.active() {
             let now = self.start.elapsed().as_secs_f64();
             match self.island_morph.mode() {
@@ -5633,27 +5966,6 @@ impl App {
                 }
             }
         }
-        if let Some((start, bounds)) = self.dragging {
-            if left {
-                let dx = pt.x - start.x;
-                let dy = pt.y - start.y;
-                self.position_hosts(bounds.left + dx, bounds.top + dy, 0, 0,
-                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE)?;
-            } else {
-                self.dragging = None;
-                let _ = ReleaseCapture();
-                if self.practice.is_some() {
-                    let mut end = RECT::default();
-                    if GetWindowRect(self.hwnd, &mut end).is_ok()
-                        && (end.left.abs_diff(bounds.left) >= 12 || end.top.abs_diff(bounds.top) >= 12) {
-                        if self.practice_step() == Some(PracticeStep::Move) && !inside { self.leave_at = Some(Instant::now()); }
-                        self.practice_event(PracticeStep::Move);
-                    }
-                } else {
-                    self.remember_position();
-                }
-            }
-        }
         if let (Some(notice), Some(renderer)) = (&self.banner.notice, &mut self.renderer) {
             self.dirty |= renderer.refresh_notification_icon(notice, &mut self.notification_icons);
         }
@@ -5675,6 +5987,7 @@ impl App {
         {
             self.dirty = true;
         }
+        self.diag("tick");
         if self.dirty {
             if self.opacity > 0.001 || self.fade_from > 0.001 {
                 self.draw()?;
@@ -5870,6 +6183,19 @@ impl App {
                 unsafe { self.top_popup.clear(); }
                 self.dirty = true;
                 json!({"success":true})
+            }
+            "testHit"
+                if std::env::var("LYRICISLAND_TEST_PIPE")
+                    .is_ok_and(|p| p.starts_with("LyricIsland.Settings.test.")) =>
+            {
+                let x = r["value"]["x"].as_f64().unwrap_or(-1.);
+                let y = r["value"]["y"].as_f64().unwrap_or(-1.);
+                let (shape, radius) = self.shape();
+                json!({"success":true,"hit":self.hit(x,y),"shape":shape,"radius":radius,
+                    "expanded":self.expanded,"suppressed":self.island_suppressed(),
+                    "opacity":self.opacity,"card":self.layout.card,
+                    "hover":self.hover,"cursorInside":self.cursor_inside,
+                    "morph":format!("{:?}",self.island_morph.mode()),"morphActive":self.island_morph.active()})
             }
             "testCompactFrame"
                 if self.demo
@@ -6254,7 +6580,7 @@ impl App {
                     "stand" => Alert::wellness(reminder_plugins::Kind::Stand),
                     "weather" => {
                         let mut a = Alert::new("weather:preview".into(), "Rain", "上海 · 即将降雨".into(),
-                            "预计 15:40 开始 · 预计 16:20 结束 · 小时预报".into());
+                            "15:40–16:20 · 小时预报".into());
                         a.trailing = "16°C".into(); a.width = 440.; a.height = 104.; a
                     }
                     "device" => Alert::device("preview-buds", "Headphones", "AirPods Pro", true, Some(92), false),
@@ -7242,6 +7568,86 @@ impl App {
         }
     }
 }
+/// True when `pid` owns a visible, on-screen top-level window. The Go center
+/// parks a hidden window at -21333,-21333, which must not count as success.
+fn center_window_visible(pid: u32) -> bool {
+    struct Probe {
+        pid: u32,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            let probe = &mut *(lparam.0 as *mut Probe);
+            let mut owner = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            if owner == probe.pid && IsWindowVisible(hwnd).as_bool() {
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok()
+                    && rect.right - rect.left >= 200
+                    && rect.bottom - rect.top >= 200
+                    && rect.left > -10000
+                    && rect.top > -10000
+                {
+                    probe.found = true;
+                }
+            }
+            true.into()
+        }
+    }
+    let mut probe = Probe { pid, found: false };
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut probe as *mut _ as isize));
+    }
+    probe.found
+}
+/// A center belongs to the native instance that spawned it. At startup this
+/// process is the only live island for its data path, so every center whose
+/// parent is dead (or is this just-started pid) is a leftover from an earlier
+/// run: it holds the single-instance mutex and the wake event, which is why
+/// clicking settings used to do nothing. Centers owned by another live native
+/// instance (multi-instance test pipes) are left alone.
+fn reap_foreign_centers() {
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return;
+        };
+        let mut natives = std::collections::HashSet::new();
+        let mut centers = Vec::new();
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|c| *c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if name.eq_ignore_ascii_case("LyricIsland.exe") {
+                    natives.insert(entry.th32ProcessID);
+                } else if name.eq_ignore_ascii_case("LyricIsland.Center.exe") {
+                    centers.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+        let own = std::process::id();
+        for (pid, parent) in centers {
+            if parent != own && parent != 0 && natives.contains(&parent) {
+                continue;
+            }
+            if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                let _ = TerminateProcess(handle, 0);
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+}
 unsafe extern "system" fn visual_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -7449,6 +7855,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let x = (lparam.0 as u16 as i16) as f64 / s;
                     let y = ((lparam.0 >> 16) as u16 as i16) as f64 / s;
                     a.pressed = a.hit(x, y);
+                    a.diag(&format!("lbutton-down-{x:.1}-{y:.1}-{}", a.pressed));
                     a.press_origin = (a.pressed >= 0).then_some((x, y));
                     a.press_module = a.selected.clone();
                     a.press_binding = Default::default();
@@ -7470,9 +7877,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         a.manual_until = Some(Instant::now() + Duration::from_secs(6));
                     }
                     a.float_drag_arm = None;
-                    if a.flag("Floating", false)
-                        && !a.flag("TaskbarModeEnabled", false)
+                    a.liquid_dragging = false;
+                    // 自由悬浮开关只影响摆放位置，不再决定拖拽能力：岛的非控件区域
+                    // 一律可开始原地液体拖拽。Mini/展开卡都适用，任务栏模式除外。
+                    if !a.taskbar_mode()
                         && !a.banner.visible()
+                        && !a.alerts.visible()
                         && matches!(a.pressed, 0 | 1 | 13)
                     {
                         let mut cursor = POINT::default();
@@ -7487,6 +7897,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             cursor,
                             bounds,
                         ));
+                        a.begin_float_drag();
                     }
                     if a.can_swipe(a.pressed) {
                         a.swipe = Some(activities::Swipe::new(x, y));
@@ -7511,36 +7922,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 WM_MOUSEMOVE => {
 
                     let scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.;
-                    if let Some((down_pt, start_cursor, bounds)) = a.float_drag_arm {
-                        let cx = (lparam.0 as u16 as i16) as i32;
-                        let cy = ((lparam.0 >> 16) as u16 as i16) as i32;
-                        let dist_sq = (cx - down_pt.x).pow(2) + (cy - down_pt.y).pow(2);
-                        if dist_sq >= (6. * scale).round().powi(2) as i32 {
-                            a.float_drag_arm = None;
-                            a.dragging = Some((start_cursor, bounds));
-                            a.swipe = None;
-                            a.pressed = -1;
-                            SetCapture(hwnd);
+                    if let Some((down_pt, start_cursor, _)) = a.float_drag_arm {
+                        if !a.liquid_dragging {
+                            let cx = (lparam.0 as u16 as i16) as i32;
+                            let cy = ((lparam.0 >> 16) as u16 as i16) as i32;
+                            let dx = cx - down_pt.x;
+                            let dy = cy - down_pt.y;
+                            let dist_sq = dx * dx + dy * dy;
+                            if dist_sq >= (6. * scale).round().powi(2) as i32 {
+                                // 原版多卡切换：横向滑动优先于原地液体拖拽。滑动一旦
+                                // 成立就放弃按压形变，把这次手势交回 Swipe/cycle 路径；
+                                // 纵向或斜向拖拽仍走液体形变。
+                                if a.swipe.is_some() && dx.abs() > dy.abs() {
+                                    a.float_drag_arm = None;
+                                    a.finish_float_drag();
+                                } else {
+                                    a.liquid_dragging = true;
+                                    a.swipe = None;
+                                    a.pressed = -1;
+                                    SetCapture(hwnd);
+                                }
+                            }
                         }
-                    }
-                    if let Some((start, bounds)) = a.dragging {
-                        let mut cur = POINT::default();
-                        let _ = GetCursorPos(&mut cur);
-                        let dx = cur.x - start.x;
-                        let dy = cur.y - start.y;
-                        for h in [a.visual_hwnd, a.hwnd] {
-                            let _ = SetWindowPos(
-                                h,
-                                None,
-                                bounds.left + dx,
-                                bounds.top + dy,
-                                0,
-                                0,
-                                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
-                            );
+                        if a.liquid_dragging {
+                            // 窗口原点/矩形完全不动：弹性位移与缩放只作用于画面。
+                            let mut cur = POINT::default();
+                            let _ = GetCursorPos(&mut cur);
+                            let dx = (cur.x - start_cursor.x) as f64 / scale;
+                            let dy = (cur.y - start_cursor.y) as f64 / scale;
+                            a.update_float_drag(dx, dy);
+                            return LRESULT(0);
                         }
-                        a.dirty = true;
-                        return LRESULT(0);
                     }
                     let x = (lparam.0 as u16 as i16) as f64 / scale;
                     let y = ((lparam.0 >> 16) as u16 as i16) as f64 / scale;
@@ -7554,6 +7966,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             a.dirty = true;
                         }
                     }
+                    // 原版多卡切换：展开与收起态都可用横向滑动预览/切换到相邻模块。
                     if let Some(swipe) = a.swipe.filter(|s| s.active) {
                         let direction = if swipe.dx < 0. { 1 } else { -1 };
                         let n = a.components.len();
@@ -7582,8 +7995,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return LRESULT(0);
                 }
                 WM_LBUTTONUP => {
+                    let float_press = a.float_drag_arm.is_some();
+                    let liquid = std::mem::replace(&mut a.liquid_dragging, false);
                     a.float_drag_arm = None;
-                    let dragged = a.dragging.take();
+                    a.dragging = None;
                     let press_origin = a.press_origin.take();
                     let press_module = std::mem::take(&mut a.press_module);
                     let swipe = a.swipe.take();
@@ -7593,16 +8008,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let same_agent_prompt=a.agent_pressed_token.take()==a.agent_view().prompt.as_ref().map(|p|p.token);
                     let seek_track = std::mem::take(&mut a.seek_track);
                     let _ = ReleaseCapture();
-                    if let Some((_, bounds)) = dragged {
+                    if liquid || float_press {
+                        a.finish_float_drag();
+                    }
+                    if liquid {
+                        // 液体拖拽结束：画面弹回原位，窗口从未移动，也不写位置记忆。
                         if a.practice.is_some() {
-                            let mut end = RECT::default();
-                            if GetWindowRect(a.hwnd, &mut end).is_ok()
-                                && (end.left.abs_diff(bounds.left) >= 12 || end.top.abs_diff(bounds.top) >= 12)
-                            {
-                                a.practice_event(PracticeStep::Move);
-                            }
-                        } else {
-                            a.remember_position();
+                            a.practice_event(PracticeStep::Move);
                         }
                         a.dirty = true;
                         return LRESULT(0);
@@ -7642,7 +8054,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return LRESULT(0);
                 }
                 WM_CAPTURECHANGED | WM_CANCELMODE => {
+                    let float_active = a.float_drag_arm.is_some() || a.liquid_dragging;
                     a.float_drag_arm = None;
+                    a.liquid_dragging = false;
+                    a.dragging = None;
                     a.press_origin = None;
                     if let Some(swipe) = a.swipe.take() {
                         if swipe.active {
@@ -7655,6 +8070,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     a.drag_panel = None;
                     a.seeking = false;
                     a.volume_dragging = false;
+                    if float_active {
+                        // 捕获丢失同样只是画面弹回，窗口保持原矩形、不写位置记忆。
+                        a.finish_float_drag();
+                    }
                     a.pressed = 0;
                     a.dirty = true;
                     return LRESULT(0);
@@ -8078,7 +8497,7 @@ unsafe fn wellness_preview(a: &mut App, directory: &Path) -> std::result::Result
         "weather:preview:rain".into(),
         "Rain",
         "上海 · 即将降雨".into(),
-        "预计 15:40 开始 · 预计 16:20 结束 · 小时预报".into(),
+        "15:40–16:20 · 小时预报".into(),
     );
     weather.trailing = "16°C".into();
     weather.width = 440.;
@@ -8152,7 +8571,7 @@ unsafe fn wellness_preview(a: &mut App, directory: &Path) -> std::result::Result
     scene.animate = false;
     renderer.render(&scene, false)?;
     renderer.snapshot(&directory.join("hydration-lightfield@192.png"))?;
-    a.settings["PopupMaterial"] = serde_json::json!("Acrylic");
+    a.settings["PopupMaterial"] = serde_json::json!("SmokedCrystal");
     Ok(())
 }
 
@@ -8164,7 +8583,7 @@ unsafe fn top_popup_preview(a: &mut App, directory: &Path) -> std::result::Resul
     std::fs::create_dir_all(directory)?;
     a.opacity = 1.;
     let mut renderer = a.renderer.take().ok_or("missing preview renderer")?;
-    renderer.set_material_theme(&renderer::MaterialTheme::new(renderer::Material::Acrylic, false))?;
+    renderer.set_material_theme(&renderer::MaterialTheme::new(renderer::Material::SmokedCrystal, false))?;
     let previews = [
         (Alert::wellness(Kind::Water).with_hydration(reminder_plugins::Hydration{goal_ml:2000,serving_ml:250,drank_ml:750}), "hydration", 80.),
         (Alert::wellness(Kind::Stand), "sedentary", 80.),
@@ -8188,7 +8607,7 @@ unsafe fn top_popup_preview(a: &mut App, directory: &Path) -> std::result::Resul
                 plan.card,
                 plan.radius,
                 1.,
-                crate::surface::Surface::expanded(renderer::Material::Acrylic, false),
+                crate::surface::Surface::expanded(renderer::Material::SmokedCrystal, false),
                 false,
             )?;
             renderer.snapshot(&directory.join(format!("top-popup-{name}{suffix}.png")))?;
@@ -8204,18 +8623,306 @@ unsafe fn top_popup_preview(a: &mut App, directory: &Path) -> std::result::Resul
         plan.card,
         plan.radius,
         1.,
-        crate::surface::Surface::expanded(renderer::Material::Acrylic, false).with_high_contrast(true),
+        crate::surface::Surface::expanded(renderer::Material::SmokedCrystal, false).with_high_contrast(true),
         false,
     )?;
     renderer.snapshot(&directory.join("top-popup-hydration-high-contrast@192.png"))?;
     let narrow = top_popup::plan_card(336., crate::verification_code::WIDTH, crate::verification_code::HEIGHT);
     let otp = Alert::verification("preview-narrow", "登录验证 · 需要保留前导零的验证码", "004278".into());
-    for (material, name) in [(renderer::Material::Acrylic, "acrylic"), (renderer::Material::LightField, "lightfield")] {
+    for (material, name) in [(renderer::Material::SmokedCrystal, "smoked-crystal"), (renderer::Material::LightField, "lightfield"), (renderer::Material::AcrylicClassic, "acrylic-classic")] {
         renderer.set_material_theme(&renderer::MaterialTheme::new(material, false))?;
         renderer.resize((narrow.host_w * 2.) as u32, (narrow.host_h * 2.) as u32, 192.);
         renderer.render_top_popup(None, Some(&otp), None, narrow.card, narrow.radius, 1., crate::surface::Surface::expanded(material, false), false)?;
         renderer.snapshot(&directory.join(format!("top-popup-otp-narrow-{name}@192.png")))?;
     }
+    a.renderer = Some(renderer);
+    Ok(())
+}
+
+/// One-by-one capture of every island popup copy layout through the real
+/// painters. Each frame also records the exact box every text draw used, so the
+/// centering audit can compare the painted text block with the visible shell
+/// instead of re-deriving the layout by hand. Writes `report.json` next to the
+/// PNGs; no production code path enables the text probe.
+unsafe fn popup_center_preview(a: &mut App, directory: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use capsule_alert::Alert;
+    use notifications::Notice;
+    use reminder_plugins::{Hydration, Kind};
+    std::fs::create_dir_all(directory)?;
+    a.opacity = 1.;
+    a.held = false;
+    a.snapshot = serde_json::json!({"track":null,"isPlaying":false});
+    a.layout = Layout::new(260.);
+    // 生产实例 host 宽 484：404/432 卡片都按真实尺寸入岛，432 问候卡不再被夹到 420。
+    a.layout.reserve_compact(436.);
+    a.layout.host.h = 304.;
+    a.frame = Frame::hidden(a.options());
+    a.settings["PopupMaterial"] = serde_json::json!("SmokedCrystal");
+    let mut renderer = a.renderer.take().ok_or("missing preview renderer")?;
+    renderer.set_material_theme(&renderer::MaterialTheme::new(renderer::Material::SmokedCrystal, false))?;
+    renderer.set_text_probe(true);
+    let surface = || crate::surface::Surface::expanded(renderer::Material::SmokedCrystal, false);
+    let probe = |texts: Vec<renderer::TextProbe>| -> serde_json::Value {
+        serde_json::Value::Array(
+            texts
+                .into_iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "text": t.text,
+                        "rect": [t.rect.x, t.rect.y, t.rect.w, t.rect.h],
+                        "size": t.size,
+                        "weight": t.weight,
+                        "align": t.align,
+                        "width": t.width,
+                        "baseline": t.baseline,
+                    })
+                })
+                .collect(),
+        )
+    };
+    let draws = |items: Vec<renderer::DrawProbe>| -> serde_json::Value {
+        serde_json::Value::Array(
+            items
+                .into_iter()
+                .map(|d| {
+                    serde_json::json!({
+                        "kind": d.kind,
+                        "rect": [d.rect.x, d.rect.y, d.rect.w, d.rect.h],
+                        "color": d.color,
+                    })
+                })
+                .collect(),
+        )
+    };
+
+    let mut weather_rain = Alert::new(
+        "weather:preview:rain".into(),
+        "Rain",
+        "上海 · 即将降雨".into(),
+        "15:40–16:20 · 小时预报".into(),
+    );
+    weather_rain.trailing = "16°C".into();
+    weather_rain.width = 404.;
+    weather_rain.height = 92.;
+    let mut weather_snow = Alert::new(
+        "weather:preview:snow".into(),
+        "Snow",
+        "上海 · 即将降雪".into(),
+        "09:00–10:00 · 小时预报".into(),
+    );
+    weather_snow.trailing = "-3°C".into();
+    weather_snow.width = 404.;
+    weather_snow.height = 92.;
+    let mut greeting = Alert::new(
+        "greeting:preview".into(),
+        "Sun",
+        "下午好".into(),
+        "昨日用机 3 小时 12 分\n上海 · 多云 18° · 12°–21°".into(),
+    );
+    greeting.width = 432.;
+    greeting.height = 104.;
+    let mut plain_detail = Alert::new(
+        "plain-detail:preview".into(),
+        "Sun",
+        "专注已开始".into(),
+        "25 分钟后提醒你休息".into(),
+    );
+    plain_detail.width = 404.;
+    plain_detail.height = 92.;
+    let mut plain_title = Alert::new(
+        "plain-title:preview".into(),
+        "Sun",
+        "设备已连接".into(),
+        String::new(),
+    );
+    plain_title.width = 404.;
+    plain_title.height = 92.;
+    let alerts: Vec<(Alert, &str)> = vec![
+        (weather_rain, "weather-rain"),
+        (weather_snow, "weather-snow"),
+        (greeting, "greeting"),
+        (Alert::message("WeChat", "微信", None), "message-privacy"),
+        (Alert::device("preview-buds", "Headphones", "AirPods Pro", true, Some(92), false), "device-connected"),
+        (Alert::device("preview-mouse", "Mouse", "MX Master 3S", true, Some(12), true), "device-low-battery"),
+        (Alert::wellness(Kind::Stand), "wellness-stand"),
+        (
+            Alert::wellness(Kind::Water).with_hydration(Hydration { goal_ml: 2000, serving_ml: 250, drank_ml: 750 }),
+            "wellness-hydration",
+        ),
+        (Alert::quota("preview", "Command Code", [Some(12.), None], [20, 10]), "quota-low"),
+        (
+            Alert::relay_balance("relay-preview", "New API", ai_quota::RelayBalance { amount: 0.72, currency: ai_quota::RelayUnit::Usd, key: true }),
+            "relay-balance",
+        ),
+        (Alert::verification("preview-mail", "阿里云 · 邮箱验证码", "849206".into()), "verification"),
+        (plain_detail, "plain-detail"),
+        (plain_title, "plain-title"),
+    ];
+    let notices: Vec<(Notice, &str)> = vec![
+        (
+            Notice {
+                app_id: "WeChat".into(),
+                app_name: "微信".into(),
+                title: "小陈".into(),
+                body: "晚点一起吃饭吗？我订了江边那家店，七点见。".into(),
+                ..Default::default()
+            },
+            "notice-chat",
+        ),
+        (
+            Notice {
+                app_id: "LyricIsland.System.Download".into(),
+                app_name: "下载".into(),
+                title: "下载完成".into(),
+                body: "DotIsle-5.5.5.zip 已保存到下载文件夹".into(),
+                ..Default::default()
+            },
+            "notice-short",
+        ),
+        (
+            Notice {
+                app_id: "LyricIsland.System.Info".into(),
+                app_name: "系统".into(),
+                title: "已切换到省电模式".into(),
+                body: String::new(),
+                ..Default::default()
+            },
+            "notice-title-only",
+        ),
+    ];
+    let osds: Vec<(Notice, &str)> = vec![
+        (
+            Notice {
+                app_id: "LyricIsland.System.Caps".into(),
+                title: "大写锁定".into(),
+                body: "已开启".into(),
+                ..Default::default()
+            },
+            "osd-caps",
+        ),
+        (
+            Notice {
+                app_id: "LyricIsland.System.Mic".into(),
+                title: "麦克风".into(),
+                body: "已静音".into(),
+                ..Default::default()
+            },
+            "osd-mic-muted",
+        ),
+        (
+            Notice {
+                app_id: "LyricIsland.Greeting".into(),
+                title: "下午好".into(),
+                body: "点屿已就绪".into(),
+                ..Default::default()
+            },
+            "osd-greeting",
+        ),
+    ];
+
+    let mut entries: Vec<serde_json::Value> = Vec::new();
+    let mut record = |name: String,
+                      surface_name: &str,
+                      dpi: f64,
+                      scale: f64,
+                      card: Rect,
+                      texts: Vec<renderer::TextProbe>,
+                      shapes: Vec<renderer::DrawProbe>| {
+        entries.push(serde_json::json!({
+            "name": name,
+            "surface": surface_name,
+            "dpi": dpi,
+            "scale": scale,
+            "card": [card.x, card.y, card.w, card.h],
+            "texts": probe(texts),
+            "draws": draws(shapes),
+        }));
+    };
+
+    for (dpi, suffix) in [(96., ""), (192., "@192")] {
+        let scale = dpi / 96.;
+        // Island banner (normal, non-taskbar island mode).
+        for (alert, name) in &alerts {
+            a.banner = banner::Banner::default();
+            a.osd_banner = banner::Banner::default();
+            a.alerts = capsule_alert::Hub::default();
+            a.alerts.enqueue(alert.clone());
+            let (base, radius) = a.shape();
+            let _ = a.alerts.begin_at(base, radius, a.layout.host, base.y, 0., false, false);
+            let mut scene = a.scene();
+            scene.animate = false;
+            scene.layout_scale = scale;
+            let card = scene.alert_rect;
+            renderer.resize((a.layout.host.w * scale) as u32, (a.layout.host.h * scale) as u32, dpi as f32);
+            renderer.render(&scene, false)?;
+            renderer.snapshot(&directory.join(format!("island-alert-{name}{suffix}.png")))?;
+            record(format!("island-alert-{name}{suffix}"), "island", dpi, scale, card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        for (notice, name) in &notices {
+            a.banner = banner::Banner::default();
+            a.osd_banner = banner::Banner::default();
+            a.alerts = capsule_alert::Hub::default();
+            let (base, radius) = a.shape();
+            a.banner.show(notice.clone(), base, radius, a.layout.host.w, 92., 0., false);
+            let mut scene = a.scene();
+            scene.animate = false;
+            scene.layout_scale = scale;
+            let card = scene.notification_rect;
+            renderer.resize((a.layout.host.w * scale) as u32, (a.layout.host.h * scale) as u32, dpi as f32);
+            renderer.render(&scene, false)?;
+            renderer.snapshot(&directory.join(format!("island-{name}{suffix}.png")))?;
+            record(format!("island-{name}{suffix}"), "island", dpi, scale, card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        for (notice, name) in &osds {
+            a.banner = banner::Banner::default();
+            a.osd_banner = banner::Banner::default();
+            a.alerts = capsule_alert::Hub::default();
+            let (base, radius) = a.shape();
+            a.osd_banner.show_compact(notice.clone(), base, radius, a.layout.host.w, 0., false);
+            let mut scene = a.scene();
+            scene.animate = false;
+            scene.layout_scale = scale;
+            let card = scene.osd_rect;
+            renderer.resize((a.layout.host.w * scale) as u32, (a.layout.host.h * scale) as u32, dpi as f32);
+            renderer.render(&scene, false)?;
+            renderer.snapshot(&directory.join(format!("island-{name}{suffix}.png")))?;
+            record(format!("island-{name}{suffix}"), "island", dpi, scale, card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        // Taskbar-mode independent top popup: same painters, host-sized shell.
+        for (alert, name) in &alerts {
+            let plan = top_popup::plan_card(696., alert.width, alert.height);
+            renderer.resize((plan.host_w * scale) as u32, (plan.host_h * scale) as u32, dpi as f32);
+            renderer.render_top_popup(None, Some(alert), None, plan.card, plan.radius, 1., surface(), false)?;
+            renderer.snapshot(&directory.join(format!("top-{name}{suffix}.png")))?;
+            record(format!("top-{name}{suffix}"), "top-popup", dpi, scale, plan.card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        for (notice, name) in &notices {
+            let plan = top_popup::plan_card(696., banner::NOTICE_WIDTH, 92.);
+            renderer.resize((plan.host_w * scale) as u32, (plan.host_h * scale) as u32, dpi as f32);
+            renderer.render_top_popup(Some(notice), None, None, plan.card, plan.radius, 1., surface(), false)?;
+            renderer.snapshot(&directory.join(format!("top-{name}{suffix}.png")))?;
+            record(format!("top-{name}{suffix}"), "top-popup", dpi, scale, plan.card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        for (notice, name) in &osds {
+            let plan = top_popup::plan_card(696., 220., 44.);
+            renderer.resize((plan.host_w * scale) as u32, (plan.host_h * scale) as u32, dpi as f32);
+            renderer.render_top_popup(None, None, Some(notice), plan.card, plan.radius, 1., surface(), false)?;
+            renderer.snapshot(&directory.join(format!("top-{name}{suffix}.png")))?;
+            record(format!("top-{name}{suffix}"), "top-popup", dpi, scale, plan.card, renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+        // Bottom OSD overlay (fixed 272 x 80 host, 240 x 44 card).
+        for (notice, name) in &osds {
+            renderer.resize((272. * scale) as u32, (80. * scale) as u32, dpi as f32);
+            renderer.render_bottom_osd(notice, 1., 0., surface(), false)?;
+            renderer.snapshot(&directory.join(format!("bottom-{name}{suffix}.png")))?;
+            record(format!("bottom-{name}{suffix}"), "bottom-osd", dpi, scale, Rect::new(16., 12., 240., 44.), renderer.take_text_probe(), renderer.take_draw_probe());
+        }
+    }
+    renderer.set_text_probe(false);
+    std::fs::write(
+        directory.join("report.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({"entries": entries}))?,
+    )?;
     a.renderer = Some(renderer);
     Ok(())
 }
@@ -8293,6 +9000,108 @@ unsafe fn agent_preview(a: &mut App, directory: &Path) -> std::result::Result<()
         renderer.render(&scene,false)?;
         renderer.snapshot(&directory.join(format!("{name}.png")))?;
     }
+    Ok(())
+}}
+/// 虚构 demo 额度瓦片：Command Code / Claude / Gemini 三组按任务给定，其余只用于凑出多页。
+/// 预览专用，绝不读取主人真实账号或密钥。
+fn demo_quota_tiles() -> Vec<agent_island::Tile> {
+    use agent_island::{Agent, Tile, TileKind};
+    let quota = |agent: Agent, hour: f64, week: f64| Tile {
+        kind: TileKind::Agent(agent),
+        hour: Some(hour),
+        week: Some(week),
+        wallet: Vec::new(),
+        token_quota: None,
+        antigravity: None,
+    };
+    vec![
+        quota(Agent::CommandCode, 12., 40.),
+        quota(Agent::Claude, 62., 80.),
+        quota(Agent::Cursor, 45., 25.),
+        quota(Agent::Kimi, 78., 52.),
+        Tile {
+            kind: TileKind::Agent(Agent::Antigravity),
+            hour: Some(88.),
+            week: Some(30.),
+            wallet: Vec::new(),
+            token_quota: None,
+            antigravity: Some(ai_quota::antigravity::Windows {
+                gemini: [Some(88.), Some(30.)],
+                shared: [Some(17.), Some(0.)],
+            }),
+        },
+    ]
+}
+/// 离线证据：AI 额度展开卡（Tier L 404 × 168）注入虚构 demo 额度数据，逐状态渲染
+/// 单瓦片、多瓦片同页与多页 ‹ › 翻页。只改预览数据，不触碰真实额度采集/查询逻辑。
+unsafe fn agent_card_preview(a: &mut App, directory: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> { unsafe {
+    use agent_island::Tile;
+    std::fs::create_dir_all(directory)?;
+    a.opacity = 1.;
+    a.expanded = true;
+    a.held = true;
+    a.frame = Frame::expanded();
+    a.transition = None;
+    a.settings["IslandSizeMode"] = json!("Classic");
+    a.settings["IslandMaterial"] = json!("LightField");
+    a.settings["DynamicColorHighContrast"] = json!(false);
+    a.agent = Some(Box::default());
+    a.selected = agent_island::ID.into();
+    a.panel = Some(activities::Panel { kind: agent_island::KIND, ..Default::default() });
+    let w = a.card_width();
+    let h = a.card_height();
+    a.layout.card.w = w;
+    a.layout.card.h = h;
+    a.layout.card.x = (a.layout.host.w - w) / 2.;
+    a.layout.host.h = a.layout.host.h.max(
+        a.layout.card.y + h + lyric_core::island_layout::DRAG_BOTTOM_MARGIN,
+    );
+    let many = demo_quota_tiles();
+    let cases: [(&str, &[Tile], usize); 5] = [
+        ("agent-card-single", &many[..1], 0),
+        ("agent-card-multi-page1of1", &many[..2], 0),
+        ("agent-card-multi-page1of3", &many[..], 0),
+        ("agent-card-multi-page2of3", &many[..], 1),
+        ("agent-card-multi-page3of3", &many[..], 2),
+    ];
+    let dpi = 192.;
+    let scale = dpi / 96.;
+    let mut renderer = a.renderer.take().ok_or("renderer unavailable")?;
+    renderer.resize(
+        (a.layout.host.w * scale).ceil() as u32,
+        (a.layout.host.h * scale).ceil() as u32,
+        dpi as f32,
+    );
+    for (name, tiles, page) in cases {
+        a.agent_view_mut().tiles = tiles.to_vec();
+        let current = a.agent_view().quota_page();
+        a.agent_view_mut().move_quota_page(-(current as isize));
+        a.agent_view_mut().move_quota_page(page as isize);
+        let mut scene = a.scene();
+        scene.layout_scale = scale;
+        scene.opacity = 1.;
+        scene.animate = false;
+        scene.time_ms = 900.;
+        renderer.render(&scene, false)?;
+        renderer.snapshot(&directory.join(format!("{name}@192.png")))?;
+    }
+    std::fs::write(
+        directory.join("agent-card.json"),
+        serde_json::to_vec_pretty(&json!({
+            "tier": "L",
+            "card": { "w": w, "h": h },
+            "dpi": dpi,
+            "scale": scale,
+            "demo_quota": true,
+            "states": cases.iter().map(|(name, tiles, page)| json!({
+                "name": name,
+                "tiles": tiles.len(),
+                "page": page + 1,
+                "pages": tiles.len().div_ceil(2).max(1),
+            })).collect::<Vec<_>>(),
+        }))?,
+    )?;
+    a.renderer = Some(renderer);
     Ok(())
 }}
 unsafe fn tools_preview(
@@ -8523,7 +9332,7 @@ unsafe fn island_work_preview_inner(app: &mut App, directory: &Path) -> std::res
     app.frame = Frame::expanded();
     app.transition = None;
     app.music_mix = 0.;
-    app.settings["IslandMaterial"] = json!("Acrylic");
+    app.settings["IslandMaterial"] = json!("SmokedCrystal");
     app.settings["MusicExpandedLayout"] = json!("SideBySide");
     app.settings["DynamicColorHighContrast"] = json!(false);
     app.settings["Animation"] = json!(false);
@@ -8853,7 +9662,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--m3e-preview"
                 || s == "--cover-radius-preview"
                 || s == "--material-surfaces-preview"
+                || s == "--island-materials-preview"
                 || s == "--expanded-material-preview"
+                || s == "--drag-preview"
+                || s == "--expanded-cards-preview"
                 || s == "--lightfield-preview"
                 || s == "--acrylic-cover-preview"
                 || s == "--upgrade-preview"
@@ -8864,8 +9676,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || s == "--a1-transition-preview"
                 || s == "--integration-preview"
                 || s == "--agent-preview"
+                || s == "--agent-card-preview"
                 || s == "--wellness-preview"
                 || s == "--top-popup-preview"
+                || s == "--popup-center-preview"
                 || s == "--island-work-preview"
                 || s == "--lyric-marquee-preview"
                 || s == "--square-corners-preview"
@@ -8913,6 +9727,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 );
             }
             return Ok(());
+        }
+        // A previous island run may have left its center holding the single-instance
+        // mutex and the wake event. Clear those leftovers before spawning our own.
+        if !preview_mode {
+            reap_foreign_centers();
         }
         let base = font_base();
         let data = if let Some(i) = args.iter().position(|s| s == "--data-dir") {
@@ -8969,9 +9788,19 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
+        if args.get(1).is_some_and(|s| s == "--popup-center-preview") {
+            popup_center_preview(&mut app, Path::new(args.get(2).ok_or("missing popup center capture directory")?))?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
         if args.get(1).is_some_and(|s| s == "--agent-preview") {
             agent_preview(&mut app,Path::new(args.get(2).ok_or("missing agent capture directory")?))?;
             let _=DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--agent-card-preview") {
+            agent_card_preview(&mut app, Path::new(args.get(2).ok_or("missing agent card capture directory")?))?;
+            let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
         if args.get(1).is_some_and(|s| s == "--startup-ui-preview") {
@@ -9073,6 +9902,14 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
+        if args.get(1).is_some_and(|s| s == "--island-materials-preview") {
+            material_preview::island_materials(
+                &mut app,
+                Path::new(args.get(2).ok_or("missing island materials preview directory")?),
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
         if args.get(1).is_some_and(|s| s == "--expanded-material-preview") {
             let dir = Path::new(args.get(2).ok_or("missing preview directory")?);
             std::fs::create_dir_all(dir)?;
@@ -9091,7 +9928,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.layout.card.h = app.card_height();
             for mini in [false, true] {
                 app.settings["IslandSizeMode"] = json!(if mini { "Mini" } else { "Classic" });
-                for material in ["LightField", "Acrylic"] {
+                for material in ["SmokedCrystal", "LightField", "AcrylicClassic"] {
                     for tool in [false, true] {
                         app.settings["IslandMaterial"] = json!(material);
                         app.settings["MiniExpandedMaterial"] = json!(material);
@@ -9118,6 +9955,282 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--expanded-cards-preview") {
+            // 离线证据：所有灵动岛展开卡类型统一为 404 × 168 外壳，逐类输出 PNG。
+            let dir = Path::new(args.get(2).ok_or("missing expanded cards preview directory")?);
+            std::fs::create_dir_all(dir)?;
+            app.opacity = 1.;
+            app.expanded = true;
+            app.held = true;
+            app.frame = Frame::expanded();
+            app.transition = None;
+            app.settings["IslandSizeMode"] = json!("Classic");
+            app.settings["IslandMaterial"] = json!("LightField");
+            app.settings["MusicExpandedLayout"] = json!("SideBySide");
+            app.settings["DynamicColorHighContrast"] = json!(false);
+            app.lyric = "晚风轻轻，音乐刚好".into();
+            app.demo = true;
+            app.snapshot["track"] = json!({
+                "title": "光屿漫步", "artist": "DotIsle · 晚风电台",
+                "durationSeconds": 236., "sourceApp": "cloudmusic.exe",
+                "sourceId": "cloudmusic.exe", "id": "expanded-cards-preview"
+            });
+            app.snapshot["isPlaying"] = json!(true);
+            app.snapshot["canSeek"] = json!(true);
+            app.snapshot["sourceId"] = json!("cloudmusic.exe");
+            let w = app.card_width();
+            let h = lyric_core::island_layout::CARD_HEIGHT;
+            app.layout.card.w = w;
+            app.layout.card.h = h;
+            app.layout.card.x = (app.layout.host.w - w) / 2.;
+            app.layout.host.h = app.layout.host.h.max(
+                app.layout.card.y + app.layout.card.h + lyric_core::island_layout::DRAG_BOTTOM_MARGIN,
+            );
+            let timer_panel = |title: &str, value: &str, subtitle: &str, progress: f64,
+                               running: bool, indefinite: bool, primary: &str| {
+                activities::Panel {
+                    kind: 1,
+                    title: title.into(),
+                    value: value.into(),
+                    subtitle: subtitle.into(),
+                    progress,
+                    running,
+                    accent: 0xff6fa8dc,
+                    timer: Some(activities::TimerPresentation {
+                        label: title.into(),
+                        elapsed: value.into(),
+                        footnote: subtitle.into(),
+                        primary: primary.into(),
+                        expanded_value: value.into(),
+                        indefinite,
+                        elapsed_ms: 543_000,
+                    }),
+                    ..Default::default()
+                }
+            };
+            let cases: Vec<(&str, &str, Option<activities::Panel>)> = vec![
+                ("timer-countdown", "timer:preview-count",
+                    Some(timer_panel("计时", "14:57", "倒计时", 0.62, true, false, "暂停"))),
+                ("timer-stopwatch", "timer:preview-watch",
+                    Some(timer_panel("秒表", "00:05", "秒表", 0., true, true, "停止"))),
+                ("timer-focus", "timer:preview-focus",
+                    Some(timer_panel("专注", "25:00", "阅读", 0.4, true, false, "暂停"))),
+                ("music", "music", None),
+                ("todos", "todos", Some(activities::Panel {
+                    kind: 2,
+                    title: "待办提醒".into(),
+                    value: "2 项".into(),
+                    subtitle: "今天".into(),
+                    completed: 0,
+                    total_items: 2,
+                    tasks: vec![
+                        activities::Task {
+                            id: "t1".into(),
+                            title: "整理今天的会议记录".into(),
+                            detail: "18:00 前".into(),
+                            color: 0xF3D79B,
+                            snooze: false,
+                        },
+                        activities::Task {
+                            id: "t2".into(),
+                            title: "给植物浇水".into(),
+                            detail: "".into(),
+                            color: 0xB1E8D1,
+                            snooze: false,
+                        },
+                    ],
+                    ..Default::default()
+                })),
+                ("update", "update", Some(activities::Panel {
+                    kind: 3,
+                    title: "正在更新 点屿 5.5.5".into(),
+                    value: "42%".into(),
+                    subtitle: "正在下载".into(),
+                    progress: 0.42,
+                    running: true,
+                    tasks: vec![activities::Task {
+                        title: "取消下载".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })),
+                ("plugin", "plugin:preview", Some(activities::Panel {
+                    kind: 4,
+                    title: "天气".into(),
+                    value: "24°".into(),
+                    subtitle: "多云".into(),
+                    blocks: vec![dotisle_domain::plugins::ResolvedBlock {
+                        kind: "metric".into(),
+                        text: "24°".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })),
+                ("resident", resident::ID, Some(activities::Panel {
+                    kind: resident::KIND,
+                    ..Default::default()
+                })),
+                ("agent", agent_island::ID, Some(activities::Panel {
+                    kind: agent_island::KIND,
+                    ..Default::default()
+                })),
+            ];
+            let scale = 1.5_f64;
+            let mut r = app.renderer.take().ok_or("renderer unavailable")?;
+            r.resize(
+                (app.layout.host.w * scale).ceil() as u32,
+                (app.layout.host.h * scale).ceil() as u32,
+                (96. * scale) as f32,
+            );
+            r.set_cover(Some(&std::fs::read(app.base.join("Assets/DemoCover.png"))?))?;
+            for (name, selected, panel) in cases {
+                app.selected = selected.into();
+                app.panel = panel;
+                if name == "agent" {
+                    // 展开卡预览注入虚构额度瓦片：没有注入时 AI 额度卡只剩标题与关闭键。
+                    app.agent = Some(Box::default());
+                    app.agent_view_mut().tiles = demo_quota_tiles().into_iter().take(3).collect();
+                }
+                let mut scene = app.scene();
+                scene.layout_scale = scale;
+                scene.opacity = 1.;
+                scene.animate = false;
+                scene.time_ms = 900.;
+                r.render(&scene, false)?;
+                r.snapshot(&dir.join(format!("{name}.png")))?;
+            }
+            // 多卡切换中帧：音乐卡向左滑出，计时卡从右侧进入（原版单卡横向切换）。
+            app.selected = "music".into();
+            app.panel = None;
+            let switch_timer =
+                timer_panel("计时", "14:57", "倒计时", 0.62, true, false, "暂停");
+            let mut scene = app.scene();
+            scene.layout_scale = scale;
+            scene.opacity = 1.;
+            scene.animate = false;
+            scene.time_ms = 900.;
+            scene.drag_active = true;
+            scene.drag_panel = Some(&switch_timer);
+            scene.swipe_offset = -140.;
+            r.render(&scene, false)?;
+            r.snapshot(&dir.join("switch-1-mid.png"))?;
+            std::fs::write(
+                dir.join("expanded-cards.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "card": app.layout.card,
+                    "host": app.layout.host,
+                    "height": h,
+                }))?,
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--drag-preview") {
+            // Offline evidence for the elastic drag: render the same expanded music
+            // card at rest (1.0), mid-drag stretch (1.085 / 0.965) and press (0.985).
+            let dir = Path::new(args.get(2).ok_or("missing preview directory")?);
+            std::fs::create_dir_all(dir)?;
+            app.opacity = 1.;
+            app.frame = Frame::expanded();
+            app.lyric = "晚风轻轻，音乐刚好".into();
+            app.music_mix = 0.;
+            app.layout.card.w = lyric_core::island_layout::CARD_WIDTH;
+            app.layout.card.x = (app.layout.host.w - app.layout.card.w) / 2.;
+            app.layout.card.h = app.card_height();
+            app.settings["IslandSizeMode"] = json!("Classic");
+            app.settings["IslandMaterial"] = json!("LightField");
+            app.snapshot["sourceId"] = json!("cloudmusic.exe");
+            app.snapshot["track"] = json!({
+                "title": "光屿漫步", "artist": "DotIsle · 晚风电台",
+                "durationSeconds": 236., "sourceApp": "cloudmusic.exe",
+                "sourceId": "cloudmusic.exe", "id": "drag-preview"
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                match app.notification_icons.get("cloudmusic.exe", 64) {
+                    crate::app_icon::Lookup::Ready(icon) => {
+                        app.music_source_icon = Some(icon.image);
+                        break;
+                    }
+                    crate::app_icon::Lookup::Missing(_) => break,
+                    crate::app_icon::Lookup::Pending => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+            }
+            let mut r = app.renderer.take().ok_or("renderer unavailable")?;
+            r.set_cover(Some(&std::fs::read(app.base.join("Assets/DemoCover.png"))?))?;
+            for (name, sx, sy) in [
+                ("rest", 1.0, 1.0),
+                ("stretch", 1.085, 0.965),
+                ("press", 0.985, 0.985),
+            ] {
+                let mut scene = app.scene();
+                scene.drag_scale_x = sx;
+                scene.drag_scale_y = sy;
+                scene.title = "光屿漫步";
+                scene.artist = "DotIsle · 晚风电台";
+                scene.lyric = "晚风轻轻，音乐刚好";
+                scene.has_lyric = true;
+                scene.secondary = "星光落在海面上";
+                scene.playing = true;
+                scene.source_badge = true;
+                scene.music_source = "cloudmusic.exe";
+                scene.elapsed = 83.;
+                scene.duration = 236.;
+                scene.progress = 0.35;
+                scene.lyric_age_ms = 1000.;
+                r.render(&scene, false)?;
+                r.snapshot(&dir.join(format!("drag-{name}.png")))?;
+            }
+            // 原地液体拖拽证据：dx=±240 的画面拉伸对比。窗口矩形恒定不变，
+            // 卡片中心只在画面内平移 elastic_drag 给出的 ox，JSON 的 window_delta 恒为 0。
+            let mut samples = Vec::new();
+            for (name, dx, dy) in [
+                ("drag-right", 240., 0.),
+                ("drag-left", -240., 0.),
+                ("drag-down", 0., 180.),
+            ] {
+                let (ox, oy, sx, sy) = lyric_core::shared_motion::elastic_drag(dx, dy);
+                let mut scene = app.scene();
+                scene.drag_scale_x = sx;
+                scene.drag_scale_y = sy;
+                // 窗口不动：画面偏移就是 elastic_drag 的 ox/oy 本身。
+                scene.drag_render_x = ox;
+                scene.drag_render_y = oy;
+                scene.title = "光屿漫步";
+                scene.artist = "DotIsle · 晚风电台";
+                scene.lyric = "晚风轻轻，音乐刚好";
+                scene.has_lyric = true;
+                scene.secondary = "星光落在海面上";
+                scene.playing = true;
+                scene.source_badge = true;
+                scene.music_source = "cloudmusic.exe";
+                scene.elapsed = 83.;
+                scene.duration = 236.;
+                scene.progress = 0.35;
+                scene.lyric_age_ms = 1000.;
+                r.render(&scene, false)?;
+                r.snapshot(&dir.join(format!("{name}.png")))?;
+                samples.push(json!({
+                    "name": name,
+                    "cursor": { "dx": dx, "dy": dy },
+                    "card_center_shift": { "x": ox, "y": oy },
+                    "scale_visual": { "sx": sx, "sy": sy },
+                    // 窗口从不 SetWindowPos / 不 remember_position。
+                    "window_delta": { "x": 0, "y": 0 },
+                }));
+            }
+            std::fs::write(
+                dir.join("drag-window.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "mode": "in-place-liquid",
+                    "samples": samples,
+                }))?,
+            )?;
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
@@ -9240,9 +10353,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 Frame::hidden(app.options())
                             };
-                            scene.material = renderer::Material::Acrylic;
-                            scene.classic_capsule = renderer::Material::Acrylic;
-                            scene.mini_capsule = renderer::Material::Acrylic;
+                            scene.material = renderer::Material::SmokedCrystal;
+                            scene.classic_capsule = renderer::Material::SmokedCrystal;
+                            scene.mini_capsule = renderer::Material::SmokedCrystal;
                             scene.cover_background = false;
                             scene.expanded_cover_background = false;
                             scene.cover_overlay = false;
@@ -9276,8 +10389,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 r.set_cover(Some(&std::fs::read(dir.join(format!("{name}.png")))?))?;
                 for enabled in [false, true] {
                     for (label, material) in [
-                        ("classic", renderer::Material::Acrylic),
-                        ("acrylic", renderer::Material::Acrylic),
+                        ("classic", renderer::Material::SmokedCrystal),
+                        ("acrylic", renderer::Material::SmokedCrystal),
                     ] {
                         let mut scene = app.scene();
                         scene.material = material;
@@ -9304,9 +10417,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                                 } else {
                                     Frame::hidden(app.options())
                                 };
-                                scene.classic_capsule = renderer::Material::Acrylic;
-                                scene.mini_capsule = renderer::Material::Acrylic;
-                                scene.material = renderer::Material::Acrylic;
+                                scene.classic_capsule = renderer::Material::SmokedCrystal;
+                                scene.mini_capsule = renderer::Material::SmokedCrystal;
+                                scene.material = renderer::Material::SmokedCrystal;
                                 scene.cover_background = island;
                                 scene.expanded_cover_background = card;
                                 scene.cover_overlay = overlay;
@@ -9347,6 +10460,22 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let _ = DestroyWindow(app.hwnd);
             return Ok(());
         }
+        if args.get(1).is_some_and(|s| s == "--lyric-marquee-preview") {
+            lyric_marquee_preview::run(
+                &mut app,
+                Path::new(args.get(2).ok_or("missing lyric marquee preview directory")?),
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
+        if args.get(1).is_some_and(|s| s == "--square-corners-preview") {
+            square_corners_preview::run(
+                &mut app,
+                Path::new(args.get(2).ok_or("missing square corners preview directory")?),
+            )?;
+            let _ = DestroyWindow(app.hwnd);
+            return Ok(());
+        }
         if args.get(1).is_some_and(|s|s=="--resident-preview") {
             resident_preview::run(&mut app,Path::new(args.get(2).ok_or("missing preview directory")?))?;
             let _=DestroyWindow(app.hwnd);return Ok(());
@@ -9363,10 +10492,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.frame = Frame::expanded();
             app.transition = None;
             app.music_mix = 0.;
-            app.settings["IslandMaterial"] = json!("Acrylic");
-            app.settings["ClassicCapsuleMaterial"] = json!("Acrylic");
-            app.settings["MiniMaterial"] = json!("Acrylic");
-            app.settings["MiniExpandedMaterial"] = json!("Acrylic");
+            app.settings["IslandMaterial"] = json!("SmokedCrystal");
+            app.settings["ClassicCapsuleMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniExpandedMaterial"] = json!("SmokedCrystal");
             app.layout.card.h = app.card_height();
             app.layout.host.h = app.layout.host.h.max(app.layout.card.h + 72.);
             app.lyric = "为你弹奏萧邦的夜曲".into();
@@ -9584,10 +10713,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.expanded = true;
             app.frame = Frame::expanded();
             app.transition = None;
-            app.settings["IslandMaterial"] = json!("Acrylic");
-            app.settings["ClassicCapsuleMaterial"] = json!("Acrylic");
-            app.settings["MiniMaterial"] = json!("Acrylic");
-            app.settings["MiniExpandedMaterial"] = json!("Acrylic");
+            app.settings["IslandMaterial"] = json!("SmokedCrystal");
+            app.settings["ClassicCapsuleMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniExpandedMaterial"] = json!("SmokedCrystal");
             app.settings["DynamicColorHighContrast"] = json!(false);
             app.snapshot["track"] = json!({"title":"夜曲","artist":"周杰伦","durationSeconds":226.,"sourceApp":"Netease","sourceId":"preview"});
             app.snapshot["isPlaying"] = json!(true);
@@ -9701,9 +10830,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     app.layout.host.h = app.layout.host.h.max(layout::A1_PANEL_HEIGHT + 72.);
                     let mut scene = app.scene();
                     scene.frame = Frame::expanded();
-                    scene.material = renderer::Material::Acrylic;
-                    scene.classic_capsule = renderer::Material::Acrylic;
-                    scene.mini_capsule = renderer::Material::Acrylic;
+                    scene.material = renderer::Material::SmokedCrystal;
+                    scene.classic_capsule = renderer::Material::SmokedCrystal;
+                    scene.mini_capsule = renderer::Material::SmokedCrystal;
                     scene.panel = Some(panel);
                     scene.layout.card.w = layout::A1_PANEL_WIDTH;
                     scene.layout.card.h = layout::A1_PANEL_HEIGHT;
@@ -9724,9 +10853,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
                     let mut compact = app.scene();
                     compact.frame = Frame::hidden(app.options());
-                    compact.material = renderer::Material::Acrylic;
-                    compact.classic_capsule = renderer::Material::Acrylic;
-                    compact.mini_capsule = renderer::Material::Acrylic;
+                    compact.material = renderer::Material::SmokedCrystal;
+                    compact.classic_capsule = renderer::Material::SmokedCrystal;
+                    compact.mini_capsule = renderer::Material::SmokedCrystal;
                     compact.panel = Some(panel);
                     compact.mini = false;
                     compact.layout.set_compact(compact_w, 40.);
@@ -9749,9 +10878,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 app.layout.card.x = (app.layout.host.w - layout::A1_PANEL_WIDTH) / 2.;
                 let mut resident_scene = app.scene();
                 resident_scene.frame = Frame::expanded();
-                resident_scene.material = renderer::Material::Acrylic;
-                resident_scene.classic_capsule = renderer::Material::Acrylic;
-                resident_scene.mini_capsule = renderer::Material::Acrylic;
+                resident_scene.material = renderer::Material::SmokedCrystal;
+                resident_scene.classic_capsule = renderer::Material::SmokedCrystal;
+                resident_scene.mini_capsule = renderer::Material::SmokedCrystal;
                 resident_scene.panel = Some(&resident_panel);
                 resident_scene.layout.card.w = layout::A1_PANEL_WIDTH;
                 resident_scene.layout.card.h = layout::A1_PANEL_HEIGHT;
@@ -9768,9 +10897,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     app.resident.view.page = page;
                     let mut compact = app.scene();
                     compact.frame = Frame::hidden(app.options());
-                    compact.material = renderer::Material::Acrylic;
-                    compact.classic_capsule = renderer::Material::Acrylic;
-                    compact.mini_capsule = renderer::Material::Acrylic;
+                    compact.material = renderer::Material::SmokedCrystal;
+                    compact.classic_capsule = renderer::Material::SmokedCrystal;
+                    compact.mini_capsule = renderer::Material::SmokedCrystal;
                     compact.panel = Some(&resident_panel);
                     compact.mini = false;
                     compact.layout.set_compact(width, 40.);
@@ -9810,9 +10939,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     app.compact_secondary = secondary.into();
                     let mut compact = app.scene();
                     compact.frame = Frame::hidden(app.options());
-                    compact.material = renderer::Material::Acrylic;
-                    compact.classic_capsule = renderer::Material::Acrylic;
-                    compact.mini_capsule = renderer::Material::Acrylic;
+                    compact.material = renderer::Material::SmokedCrystal;
+                    compact.classic_capsule = renderer::Material::SmokedCrystal;
+                    compact.mini_capsule = renderer::Material::SmokedCrystal;
                     compact.panel = None;
                     compact.mini = false;
                     let compact_h = if secondary.is_empty() { 40. } else { 46. };
@@ -9853,10 +10982,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             app.transition = None;
             app.music_mix = 0.;
             app.settings["Animation"] = json!(true);
-            app.settings["IslandMaterial"] = json!("Acrylic");
-            app.settings["ClassicCapsuleMaterial"] = json!("Acrylic");
-            app.settings["MiniMaterial"] = json!("Acrylic");
-            app.settings["MiniExpandedMaterial"] = json!("Acrylic");
+            app.settings["IslandMaterial"] = json!("SmokedCrystal");
+            app.settings["ClassicCapsuleMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniMaterial"] = json!("SmokedCrystal");
+            app.settings["MiniExpandedMaterial"] = json!("SmokedCrystal");
             app.layout.card.h = app.card_height();
             app.layout.host.h = app.layout.host.h.max(app.layout.card.h + 72.);
             app.snapshot["track"] = json!({
@@ -10258,6 +11387,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }
             let animating = (app.glow.active() && app.flag("Animation", true))
                 || app.feedback_moving
+                || app.drag_moving
                 || app
                     .renderer
                     .as_ref()
@@ -10290,6 +11420,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let interactive = (app.glow.active() && app.flag("Animation", true))
                 || app.liquid_timer_visible()
                 || app.feedback_moving
+                || app.drag_moving
                 || app.transition.is_some()
                 || app.music_start.is_some()
                 || app.custom_from.is_some()
@@ -10336,6 +11467,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 // heartbeat instead of waking the loop sixty times a second forever.
                 let idle = (app.opacity <= 0.001 || (app.resident_idle() && !app.cursor_inside && app.pressed == 0))
                     && !app.expanded && !app.held && app.dragging.is_none()
+                    && !app.drag_moving
                     && !app.banner.visible()
                     && !app.osd_banner.visible()
                     && !app.alerts.visible()
@@ -10433,7 +11565,7 @@ mod interaction_tests {
         a.transition = None;
         a.expanded = true;
         a.selected = "music".into();
-        a.settings["IslandMaterial"] = json!("Acrylic");
+        a.settings["IslandMaterial"] = json!("SmokedCrystal");
         a.settings["MusicExpandedLayout"] = json!("SideBySide");
         a.settings["IslandSizeMode"] = json!("Classic");
         a.music_mix = 0.;
@@ -10451,7 +11583,7 @@ mod interaction_tests {
         a.transition = None;
         a.expanded = true;
         a.selected = "music".into();
-        a.settings["IslandMaterial"] = json!("Acrylic");
+        a.settings["IslandMaterial"] = json!("SmokedCrystal");
         a.settings["MusicExpandedLayout"] = json!("SideBySide");
         a.settings["IslandSizeMode"] = json!("Classic");
         a.music_mix = 0.;
@@ -10675,6 +11807,27 @@ mod interaction_tests {
         assert_eq!(floating_host_y(0, 400, 0.5, 264, 1.0), 136);
     }
     #[test]
+    fn liquid_drag_targets_elastic_offsets_without_moving_the_window() {
+        let mut a = app();
+        a.settings["Floating"] = json!(false);
+        a.begin_float_drag();
+        assert_eq!(a.drag_scale_x.target, lyric_core::shared_motion::DRAG_PRESS_SCALE);
+        a.update_float_drag(240., 80.);
+        let (ox, oy, sx, sy) = lyric_core::shared_motion::elastic_drag(240., 80.);
+        assert_eq!(a.drag_offset_x.target, ox);
+        assert_eq!(a.drag_offset_y.target, oy);
+        assert_eq!(a.drag_scale_x.target, sx);
+        assert_eq!(a.drag_scale_y.target, sy);
+        // 拖拽从不移动窗口、也从不需要 Floating 开关。
+        assert!(a.dragging.is_none());
+        assert_eq!(a.settings["Floating"], json!(false));
+        a.finish_float_drag();
+        assert_eq!(a.drag_offset_x.target, 0.);
+        assert_eq!(a.drag_offset_y.target, 0.);
+        assert_eq!(a.drag_scale_x.target, 1.);
+        assert!(a.dragging.is_none());
+    }
+    #[test]
     fn swipes_work_on_both_views_but_leave_controls_alone() {
         let mut a = app();
         a.timers.create(&json!({"mode":"stopwatch"})).unwrap();
@@ -10708,9 +11861,28 @@ mod interaction_tests {
             swipe.update(30., 80.);
             let offset = swipe.dx;
             assert!(a.finish_swipe(swipe));
+            // 原版多卡切换：展开与收起态都轮换到相邻模块，并保持滑动位移连续。
             assert_eq!(a.selected, format!("timer:{id}"));
             assert!((a.slide.value - width - offset).abs() < 0.001);
             assert!(a.slide_outgoing);
+        }
+    }
+    #[test]
+    fn repeated_swipes_advance_through_every_expanded_component_in_stable_order() {
+        let mut a = app();
+        a.timers.create(&json!({"mode":"stopwatch"})).unwrap();
+        a.refresh_components();
+        a.expanded = true;
+        let order = a.components.clone();
+        assert!(order.len() >= 2);
+        let start = order.iter().position(|c| c == &a.selected).unwrap();
+        // 同一方向连续滑动必须按稳定顺序逐张前进，而不是在两张卡之间往返。
+        for step in 1..=order.len() {
+            let mut swipe = activities::Swipe::new(100., 80.);
+            swipe.update(30., 80.);
+            assert!(a.finish_swipe(swipe));
+            assert_eq!(a.selected, order[(start + step) % order.len()]);
+            assert_eq!(a.components, order);
         }
     }
     #[test]
@@ -10985,6 +12157,9 @@ mod music_jump_tests {
         app.opacity = 1.;
         app.expanded = true;
         app.frame = Frame::expanded();
+        // 5.5.5 起设置只暴露光屿画廊（SideBySide，position 0），Console 物理不可达；
+        // 保留旧的控台/歌词切换实现作为历史几何分支，这里直接驱动其 mix 以继续覆盖。
+        app.music_mix = -1.;
         let card = app.layout.card;
         let [console, lyrics] = music_console_tabs(card.w);
         let probe = |app: &App, r: Rect| app.hit(card.x + r.x + r.w / 2., card.y + r.y + r.h / 2.);
@@ -11077,9 +12252,9 @@ mod v13_tests {
                     for lyric in [false, true] {
                         for cover in [None, Some(palette)] {
                             let mut s = a.scene();
-                            s.material = renderer::Material::Acrylic;
-                            s.classic_capsule = renderer::Material::Acrylic;
-                            s.mini_capsule = renderer::Material::Acrylic;
+                            s.material = renderer::Material::SmokedCrystal;
+                            s.classic_capsule = renderer::Material::SmokedCrystal;
+                            s.mini_capsule = renderer::Material::SmokedCrystal;
                             s.mini = mini;
                             s.cover_background = island;
                             s.expanded_cover_background = card;
@@ -11135,7 +12310,7 @@ mod v13_tests {
         let blue_seed = Renderer::prepare_cover(Some(&make_png([36, 98, 224]))).unwrap().unwrap().seed.unwrap();
         let red_roles = dotisle_domain::dynamic_color::roles(red_seed, true, true, false);
         let blue_roles = dotisle_domain::dynamic_color::roles(blue_seed, true, true, false);
-        for mat in [renderer::Material::LightField, renderer::Material::Acrylic] {
+        for mat in [renderer::Material::LightField, renderer::Material::SmokedCrystal, renderer::Material::AcrylicClassic] {
             let mut s = a.scene();
             s.material = mat;
             let (exp_r, _) = renderer::cover_scenes(&s, Some(crate::cover_color::CoverPalette { background: red_roles.surface_container_high, accent: red_roles.primary }));
@@ -11145,7 +12320,7 @@ mod v13_tests {
             assert!(((exp_r.progress_color >> 16) & 255) > (exp_r.progress_color & 255));
             assert!((exp_b.progress_color & 255) > ((exp_b.progress_color >> 16) & 255));
         }
-        assert_eq!(a.scene().popup_material, renderer::Material::Acrylic);
+        assert_eq!(a.scene().popup_material, renderer::Material::SmokedCrystal);
     }
     #[test]
     fn compact_second_line_requires_a_translation_and_ignores_next_line() {
@@ -11443,14 +12618,14 @@ mod hide_gesture_tests {
     #[test]
     fn hint_theme_carries_the_high_contrast_setting_into_every_popup_host() {
         let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
-        app.settings["PopupMaterial"] = json!("Acrylic");
+        app.settings["PopupMaterial"] = json!("SmokedCrystal");
         app.settings["DynamicColorHighContrast"] = json!(false);
         let normal = app.hint_theme();
-        assert_eq!(normal.material, renderer::Material::Acrylic);
+        assert_eq!(normal.material, renderer::Material::SmokedCrystal);
         assert!(!normal.high_contrast);
         let surface = crate::surface::Surface::expanded(normal.material, normal.cover_background)
             .with_high_contrast(normal.high_contrast);
-        assert!(surface.popup_shell(), "normal Acrylic keeps the A2 shell");
+        assert!(surface.popup_shell(), "normal SmokedCrystal keeps the A2 shell");
 
         app.settings["DynamicColorHighContrast"] = json!(true);
         let accessible = app.hint_theme();
@@ -11800,7 +12975,7 @@ mod mini_behavior_tests {
     #[test]
     fn acrylic_tool_and_resident_cards_use_the_shared_expanded_geometry() {
         let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
-        a.settings["IslandMaterial"] = json!("Acrylic");
+        a.settings["IslandMaterial"] = json!("SmokedCrystal");
         for (selected, kind) in [("timer:test", 1), ("todos", 2), ("update", 3), ("plugin:test", 4), (resident::ID, resident::KIND)] {
             a.selected = selected.into();
             a.panel = Some(activities::Panel { kind, ..Default::default() });
@@ -11810,9 +12985,9 @@ mod mini_behavior_tests {
         a.selected = "todos".into();
         a.panel = Some(activities::Panel { kind: 2, ..Default::default() });
         a.settings["IslandMaterial"] = json!("LightField");
-        assert!(!a.a1_panel_shell());
+        assert!(a.a1_panel_shell(), "展开卡面板几何与材质选择无关，统一采用 ColorOS 17 卡片壳体");
         assert_eq!(a.card_width(), lyric_core::island_layout::CARD_WIDTH);
-        a.settings["IslandMaterial"] = json!("Acrylic");
+        a.settings["IslandMaterial"] = json!("SmokedCrystal");
         a.settings["DynamicColorHighContrast"] = json!(true);
         assert!(!a.a1_panel_shell());
         a.settings["DynamicColorHighContrast"] = json!(false);
@@ -12387,7 +13562,7 @@ mod transient_exit_tests {
 mod manual_retirement_tests {
     use super::*;
     #[test]
-    fn closing_a_tray_expansion_keeps_its_content_and_starts_retirement_immediately() {
+    fn closing_a_tray_expansion_keeps_its_content_and_defers_retirement_until_settled() {
         let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
         a.snapshot = json!({"track":null,"isPlaying":false});
         a.held = true;
@@ -12399,11 +13574,57 @@ mod manual_retirement_tests {
         assert!(!a.scene().transient_only);
         a.held = false;
         a.retarget(false);
-        assert_eq!(a.fade_to, 0.);
+        // The collapse transition owns the surface first: the window must stay
+        // fully opaque so the morph is visible instead of blinking transparent.
+        assert_eq!(a.fade_to, 1.);
+        assert_eq!(a.opacity, 1.);
         assert!(!a.display_wanted);
-        assert!(a.hide_at.is_none());
+        assert!(a.hide_at.is_some_and(|t| t > Instant::now()));
+        assert!(a.transition.is_some());
         assert!(!a.scene().transient_only);
         assert!(!a.scene().lyric.trim().is_empty());
+    }
+    #[test]
+    fn fade_out_is_ignored_while_a_transition_owns_the_surface() {
+        let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
+        a.snapshot = json!({"track":null,"isPlaying":false});
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.opacity = 1.;
+        a.fade_to = 1.;
+        a.transition = Some(Transition::new(false, Frame::expanded(), a.options(), Default::default(), false));
+        a.fade(0.);
+        assert_eq!(a.fade_to, 1.);
+    }
+    #[test]
+    fn expanding_during_a_fade_out_restores_the_opacity_target() {
+        let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
+        a.snapshot = json!({"track":null,"isPlaying":false});
+        a.expanded = false;
+        a.frame = Frame::hidden(a.options());
+        a.opacity = 0.4;
+        a.fade_from = 1.;
+        a.fade_to = 0.;
+        a.fade_start = Instant::now();
+        a.display_wanted = false;
+        a.retarget(true);
+        assert_eq!(a.fade_to, 1.);
+        assert!(a.display_wanted);
+        assert!(a.hide_at.is_none());
+        assert!(a.transition.is_some());
+    }
+    #[test]
+    fn transient_finish_does_not_zero_opacity_mid_transition() {
+        let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
+        a.snapshot = json!({"track":null,"isPlaying":false});
+        a.expanded = true;
+        a.frame = Frame::expanded();
+        a.opacity = 1.;
+        a.fade_to = 1.;
+        a.transition = Some(Transition::new(false, Frame::expanded(), a.options(), Default::default(), false));
+        a.finish_transient();
+        assert_eq!(a.opacity, 1.);
+        assert!(a.hide_at.is_some());
     }
     #[test]
     fn closing_playing_music_preserves_the_capsule() {
@@ -12529,7 +13750,7 @@ mod integrated_taskbar_tests {
                     app.rebuild_layout();
                     app.layout.configure_anchor(anchor, 48.);
                     let card = app.layout.card;
-                    assert_eq!((card.w, card.h), (442., 213.));
+                    assert_eq!((card.w, card.h), (lyric_core::island_layout::CARD_WIDTH, lyric_core::island_layout::CARD_HEIGHT));
                     let gap = if app.layout.anchors_bottom() {
                         app.layout.host.h - 48. - card.y - card.h
                     } else {
