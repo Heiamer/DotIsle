@@ -4,13 +4,14 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 )
 
-func TestRetiredLiquidGlassMaterialValuesMigrateToAcrylic(t *testing.T) {
+func TestRetiredLiquidGlassMaterialValuesMigrateToAcrylicClassic(t *testing.T) {
 	aliases := []string{"LiquidGlass", "liquidGlass", "liquid_glass", "Liquid Glass"}
 	for _, key := range islandMaterialKeys60 {
 		for _, alias := range aliases {
@@ -19,8 +20,8 @@ func TestRetiredLiquidGlassMaterialValuesMigrateToAcrylic(t *testing.T) {
 				"UnrelatedSetting60": "LiquidGlass",
 			}
 			migrated := migrateIslandMaterialSettings60(settings)
-			if got := migrated[key]; got != "Acrylic" {
-				t.Errorf("%s=%q migrated to %v, want Acrylic", key, alias, got)
+			if got := migrated[key]; got != "AcrylicClassic" {
+				t.Errorf("%s=%q migrated to %v, want AcrylicClassic", key, alias, got)
 			}
 			if got := settings[key]; got != alias {
 				t.Errorf("migration mutated live %s: got %v, want %q", key, got, alias)
@@ -32,18 +33,26 @@ func TestRetiredLiquidGlassMaterialValuesMigrateToAcrylic(t *testing.T) {
 	}
 }
 
-func TestValidLightFieldAndAcrylicMaterialValuesArePreserved(t *testing.T) {
+func TestValidMaterialValuesArePreservedAndOldAcrylicMeansSmokedCrystal(t *testing.T) {
 	settings := map[string]any{
 		"ClassicCapsuleMaterial": "LightField",
-		"IslandMaterial":         "Acrylic",
-		"MiniMaterial":           "LightField",
-		"MiniExpandedMaterial":   "Acrylic",
-		"PopupMaterial":          "Acrylic",
+		"IslandMaterial":         "AcrylicClassic",
+		"MiniMaterial":           "SmokedCrystal",
+		"MiniExpandedMaterial":   "AcrylicClassic",
+		"PopupMaterial":          "SmokedCrystal",
 	}
 	migrated := migrateIslandMaterialSettings60(settings)
 	for _, key := range islandMaterialKeys60 {
 		if migrated[key] != settings[key] {
 			t.Errorf("%s valid value rewritten: got %v, want %v", key, migrated[key], settings[key])
+		}
+	}
+	// The 5.5.5 snapshot value "Acrylic" was the smoked-crystal look and must
+	// display as the new default, not as the restored classic acrylic.
+	for _, key := range islandMaterialKeys60 {
+		legacy := migrateIslandMaterialSettings60(map[string]any{key: "Acrylic"})
+		if got := legacy[key]; got != "SmokedCrystal" {
+			t.Errorf("legacy %s=Acrylic normalized to %v, want SmokedCrystal", key, got)
 		}
 	}
 }
@@ -67,23 +76,23 @@ func TestLegacyGlassAliasesMapReadOnlyToLightField(t *testing.T) {
 	}
 }
 
-// Fresh snapshots use Acrylic for all five keys. An explicit saved LightField
-// or Acrylic must win, retired aliases normalize read-only, and migration must
-// not invent defaults for missing keys.
+// Fresh snapshots use SmokedCrystal for all five keys. An explicit saved
+// LightField or AcrylicClassic must win, retired aliases normalize read-only,
+// and migration must not invent defaults for missing keys.
 func TestMaterialDefaultsAndExplicitSavedValuesAreDistinct(t *testing.T) {
 	if len(islandMaterialDefaults60) != len(islandMaterialKeys60) {
 		t.Fatalf("material defaults cover %d keys, want %d", len(islandMaterialDefaults60), len(islandMaterialKeys60))
 	}
 	fresh := map[string]any{}
 	for _, key := range islandMaterialKeys60 {
-		if def := islandMaterialDefaults60[key]; def != "Acrylic" {
-			t.Errorf("fresh default %s = %q, want Acrylic", key, def)
+		if def := islandMaterialDefaults60[key]; def != "SmokedCrystal" {
+			t.Errorf("fresh default %s = %q, want SmokedCrystal", key, def)
 		}
-		if got := materialSelectedValue60(fresh, key, islandMaterialDefaults60[key]); got != "Acrylic" {
-			t.Errorf("fresh %s selected %q, want Acrylic", key, got)
+		if got := materialSelectedValue60(fresh, key, islandMaterialDefaults60[key]); got != "SmokedCrystal" {
+			t.Errorf("fresh %s selected %q, want SmokedCrystal", key, got)
 		}
-		if got := materialSelectedValue60(map[string]any{key: ""}, key, islandMaterialDefaults60[key]); got != "Acrylic" {
-			t.Errorf("empty %s selected %q, want Acrylic", key, got)
+		if got := materialSelectedValue60(map[string]any{key: ""}, key, islandMaterialDefaults60[key]); got != "SmokedCrystal" {
+			t.Errorf("empty %s selected %q, want SmokedCrystal", key, got)
 		}
 	}
 	if migrated := migrateIslandMaterialSettings60(fresh); len(migrated) != 0 {
@@ -92,23 +101,27 @@ func TestMaterialDefaultsAndExplicitSavedValuesAreDistinct(t *testing.T) {
 
 	explicit := map[string]any{
 		"ClassicCapsuleMaterial": "LightField",
-		"IslandMaterial":         "Acrylic",
+		"IslandMaterial":         "AcrylicClassic",
 		"MiniMaterial":           "LightField",
-		"MiniExpandedMaterial":   "Acrylic",
+		"MiniExpandedMaterial":   "AcrylicClassic",
 		"PopupMaterial":          "LightField",
 	}
 	lightFieldSeen := false
+	acrylicSeen := false
 	for _, key := range islandMaterialKeys60 {
 		saved := explicit[key]
 		if saved == "LightField" {
 			lightFieldSeen = true
 		}
+		if saved == "AcrylicClassic" {
+			acrylicSeen = true
+		}
 		if got := materialSelectedValue60(explicit, key, islandMaterialDefaults60[key]); got != saved {
 			t.Errorf("explicit %s selected %q, want saved %q", key, got, saved)
 		}
 	}
-	if !lightFieldSeen {
-		t.Fatal("explicit regression must include a saved LightField")
+	if !lightFieldSeen || !acrylicSeen {
+		t.Fatal("explicit regression must include saved LightField and AcrylicClassic")
 	}
 	migrated := migrateIslandMaterialSettings60(explicit)
 	for _, key := range islandMaterialKeys60 {
@@ -126,11 +139,11 @@ func TestMaterialDefaultsAndExplicitSavedValuesAreDistinct(t *testing.T) {
 	}
 	migrated = migrateIslandMaterialSettings60(retired)
 	want := map[string]string{
-		"ClassicCapsuleMaterial": "Acrylic",
-		"IslandMaterial":         "Acrylic",
+		"ClassicCapsuleMaterial": "AcrylicClassic",
+		"IslandMaterial":         "AcrylicClassic",
 		"MiniMaterial":           "LightField",
 		"MiniExpandedMaterial":   "LightField",
-		"PopupMaterial":          "Acrylic",
+		"PopupMaterial":          "AcrylicClassic",
 	}
 	for key, value := range want {
 		if got := migrated[key]; got != value {
@@ -142,17 +155,26 @@ func TestMaterialDefaultsAndExplicitSavedValuesAreDistinct(t *testing.T) {
 	}
 }
 
-func TestMaterialOptionsExcludeRetiredLiquidGlass(t *testing.T) {
-	if len(materialOptions) != 2 {
-		t.Fatalf("materialOptions has %d choices, want 2", len(materialOptions))
+func TestMaterialOptionsOfferTheThreeCurrentLooksAndExcludeLiquidGlass(t *testing.T) {
+	if len(materialOptions) != 3 {
+		t.Fatalf("materialOptions has %d choices, want 3", len(materialOptions))
 	}
-	want := []string{"LightField", "Acrylic"}
+	wantNames := []string{"玄墨水晶", "耀光玻璃", "亚克力"}
+	wantValues := []string{"SmokedCrystal", "LightField", "AcrylicClassic"}
 	for i, option := range materialOptions {
-		if option[1] != want[i] {
-			t.Errorf("materialOptions[%d] = %q, want %q", i, option[1], want[i])
+		if option[0] != wantNames[i] {
+			t.Errorf("materialOptions[%d] name = %q, want %q", i, option[0], wantNames[i])
+		}
+		if option[1] != wantValues[i] {
+			t.Errorf("materialOptions[%d] key = %q, want %q", i, option[1], wantValues[i])
 		}
 		if normalizeIslandMaterialValue60(option[1]) != option[1] {
 			t.Errorf("valid material option %q was normalized away", option[1])
+		}
+	}
+	for _, option := range materialOptions {
+		if strings.Contains(strings.ToLower(option[0]), "液态") {
+			t.Errorf("material option %q revives retired Liquid Glass", option[0])
 		}
 	}
 }
@@ -173,11 +195,11 @@ func TestMaterialScopeCapture(t *testing.T) {
 	a.State["pendingPage"] = ""
 	a.State["settings"] = map[string]any{
 		"SettingsTheme":          "Light",
-		"ClassicCapsuleMaterial": "LiquidGlass", // legacy snapshot: displays as Acrylic
+		"ClassicCapsuleMaterial": "Acrylic", // legacy 5.5.5 snapshot: displays as 玄墨水晶
 		"IslandMaterial":         "LightField",
-		"MiniMaterial":           "Acrylic",
+		"MiniMaterial":           "SmokedCrystal",
 		"MiniExpandedMaterial":   "LightField",
-		"PopupMaterial":          "Acrylic",
+		"PopupMaterial":          "AcrylicClassic",
 	}
 	a.openSettings(TabIslandFirst + 1)
 	tt := ui.NewTester(a.View, WindowW, WindowH)

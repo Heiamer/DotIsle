@@ -79,9 +79,8 @@ impl Alert{
         let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
         let mut a=Self::new(format!("message:{id}:{epoch}"),&format!("Message:{id}"),format!("{name}有新消息"),"隐私模式已隐藏发件人与正文".into());
         a.image=icon.and_then(|raw|crate::renderer::Renderer::decode_notification_icon(raw).ok());
-        // A2 design: 440 x 70 DIP privacy card. No sender, preview, unread count or chat text
-        // ever reaches this surface; the hint ABI only carries app identity.
-        a.width=440.;a.height=70.;a.hold=5.;a.expires=Instant::now()+Duration::from_secs(15);a
+        // ColorOS 17 Tier M：404 × 92 DIP 隐私聊天提醒卡。
+        a.width=dotisle_render::tokens::A2_WIDTH;a.height=dotisle_render::tokens::A2_HEIGHT_STANDARD;a.hold=5.;a.expires=Instant::now()+Duration::from_secs(15);a
     }
     pub fn refresh_source_icon(&mut self, icons: &mut crate::app_icon::Cache, dpi: u32) -> bool {
         let Some(source) = &self.source_id else { return false };
@@ -116,19 +115,19 @@ impl WaterLayout {
         Some(Self {
             track: Rect::new(0., 0., 0., 0.),
             later: Rect::new(0., 0., 0., 0.),
-            record: Rect::new(r.x + r.w - 16. - btn_w, r.y + (r.h - 32.) / 2., btn_w, 32.),
+            record: Rect::new(r.x + r.w - 18. - btn_w, r.y + (r.h - 34.) / 2., btn_w, 34.),
         })
     }
 }
-/// 久坐提醒右对齐次按钮“好”的共享绘制/点击矩形（440 × 80 DIP，右边距 16 DIP）。
+/// 久坐提醒右对齐次按钮的共享绘制/点击矩形（404 × 92 DIP，右边距 18 DIP，药丸高 34 DIP）。
 pub struct WellnessLayout {
     pub dismiss: Rect,
 }
 impl WellnessLayout {
     pub fn in_card(r: Rect) -> Option<Self> {
         if r.w < 280. || r.h < 72. { return None; }
-        let btn_w = 56.;
-        Some(Self { dismiss: Rect::new(r.x + r.w - 16. - btn_w, r.y + (r.h - 32.) / 2., btn_w, 32.) })
+        let btn_w = 64.;
+        Some(Self { dismiss: Rect::new(r.x + r.w - 18. - btn_w, r.y + (r.h - 34.) / 2., btn_w, 34.) })
     }
 }
 
@@ -292,14 +291,27 @@ impl WeatherWatch{
             self.announced.insert(key.clone(),Instant::now());
             let name=match kind{"snow"=>"降雪","mixed"=>"雨夹雪",_=>"降雨"};
             let title=if ongoing{format!("{city} · {name}时段")}else{format!("{city} · 即将{name}")};
-            let begin=if ongoing{"预计处于降水时段".to_owned()}else{format!("预计 {} 开始",w["startLabel"].as_str().unwrap_or("稍后"))};
-            let finish=w["endLabel"].as_str().map(|v|format!("预计 {v} 结束")).unwrap_or("结束时间暂不确定".into());
+            // 紧凑时间范围：日期前缀相同只保留一次，把「预计 … 开始 · … 结束」合并成
+            // 「15:40–16:20」，整段天气词随后完整保留，不再让单行末尾把词切成「小…」。
+            let split_day=|label:&str|->(Option<&'static str>,String){
+                for day in ["今天","明天","后天"]{
+                    if let Some(rest)=label.strip_prefix(day){return(Some(day),rest.to_owned())}
+                }
+                (None,label.to_owned())
+            };
+            let (start_day,start_time)=split_day(w["startLabel"].as_str().unwrap_or("稍后"));
+            let range=match w["endLabel"].as_str().map(split_day){
+                Some((Some(end_day),end_time)) if start_day.is_some_and(|d|d==end_day)=>format!("{start_time}–{end_time}"),
+                Some((Some(end_day),end_time))=>format!("{start_time}–{end_day}{end_time}"),
+                Some((None,end_time))=>format!("{start_time}–{end_time}"),
+                None=>format!("{start_time} 起"),
+            };
             let resolution=w["resolutionMinutes"].as_u64().or_else(||weather["forecastResolutionMinutes"].as_u64()).unwrap_or(60);
             let precision=if resolution>=180{"约三小时预报"}else{"小时预报"};
-            let mut a=Alert::new(key,if kind=="snow"{"Snow"}else{"Rain"},title,format!("{begin} · {finish} · {precision}"));
-            // A2 design: 440 x 104 DIP weather card with a right-aligned temperature pill.
+            let mut a=Alert::new(key,if kind=="snow"{"Snow"}else{"Rain"},title,format!("{range} · {precision}"));
+            // ColorOS 17 Tier M：404 × 92 DIP 天气降水预报卡。
             a.trailing=weather["temperature"].as_f64().filter(|t|(-100. ..=100.).contains(t)).map_or_else(String::new,|t|format!("{t:.0}°C"));
-            a.width=440.;a.height=104.;a.hold=8.;alerts.push(a);break
+            a.width=dotisle_render::tokens::A2_WIDTH;a.height=dotisle_render::tokens::A2_HEIGHT_STANDARD;a.hold=8.;alerts.push(a);break
         }
         alerts
     }
@@ -317,8 +329,8 @@ impl WeatherWatch{
             let mut ordinary = Alert::new("test".into(), "Sun", "测试".into(), String::new());
             ordinary.height = 180.;
             for (alert, height) in [
-                (Alert::wellness(Kind::Water).with_hydration(Hydration {goal_ml:2000, serving_ml:250, drank_ml:750}), 80.),
-                (Alert::quota("codex", "Codex", [Some(18.), Some(8.)], [20,10]), 124.),
+                (Alert::wellness(Kind::Water).with_hydration(Hydration {goal_ml:2000, serving_ml:250, drank_ml:750}), dotisle_render::tokens::A2_HEIGHT_STANDARD),
+                (Alert::quota("codex", "Codex", [Some(18.), Some(8.)], [20,10]), dotisle_render::tokens::A2_HEIGHT_EXPANDED),
                 (ordinary, 112.),
             ] {
                 let water = alert.hydration.is_some();
@@ -406,30 +418,31 @@ impl WeatherWatch{
     #[test]fn precipitation_reminders_are_deduplicated_and_stale_is_silent(){
         let mut h=WeatherWatch::default();let mut v=serde_json::json!({"city":"上海","temperature":16,"time":1000,"precipitation":[{"startsAt":3600,"endsAt":7200,"kind":"snow","startLabel":"今天09:00","endLabel":"今天10:00"}]});
         let a=h.poll(&v,1000);assert_eq!(a.len(),1);assert!(a[0].detail.contains("10:00"));
-        assert_eq!(a[0].trailing,"16°C");assert_eq!((a[0].width,a[0].height),(440.,104.));
+        assert_eq!(a[0].detail,"09:00–10:00 · 小时预报");
+        assert_eq!(a[0].trailing,"16°C");assert_eq!((a[0].width,a[0].height),(404.,92.));
         assert!(h.poll(&v,1100).is_empty());v["stale"]=true.into();assert!(h.poll(&v,3700).is_empty());
     }
     #[test]fn a2_design_surfaces_keep_explicit_privacy_and_low_battery_state(){
         let message=Alert::message("WeChat","微信",None);
-        assert_eq!((message.width,message.height),(440.,70.));
+        assert_eq!((message.width,message.height),(404.,92.));
         assert_eq!(message.detail,"隐私模式已隐藏发件人与正文");
         let low=Alert::device("mouse","Mouse","MX Master 3S",true,Some(12),true);
-        assert!(low.low);assert_eq!((low.width,low.height),(440.,64.));
+        assert!(low.low);assert_eq!((low.width,low.height),(404.,92.));
         assert_eq!(low.trailing,"12%");assert!(low.title.contains("电量偏低"));
         let healthy=Alert::device("buds","Headphones","AirPods Pro",true,Some(92),false);
-        assert!(!healthy.low);assert_eq!((healthy.width,healthy.height),(440.,64.));
+        assert!(!healthy.low);assert_eq!((healthy.width,healthy.height),(404.,92.));
     }
     #[test]fn water_and_dismiss_targets_fit_and_do_not_overlap(){
-        for width in [424.,440.,488.,592.]{
-            let r=Rect::new(24.,24.,width,80.);
+        for width in [404.,440.,488.,592.]{
+            let r=Rect::new(24.,24.,width,92.);
             let g=WaterLayout::in_card(r).expect("water layout");
             assert_eq!((g.later.w, g.later.h), (0., 0.));
-            assert_eq!(g.record.x+g.record.w, r.x+r.w-16.);
-            assert!(g.record.y>=r.y+16.&&g.record.y+g.record.h<=r.y+r.h-16.);
-            let stand=Rect::new(24.,24.,width,80.);
+            assert_eq!(g.record.x+g.record.w, r.x+r.w-18.);
+            assert!(g.record.y>=r.y+18.&&g.record.y+g.record.h<=r.y+r.h-18.);
+            let stand=Rect::new(24.,24.,width,92.);
             let d=WellnessLayout::in_card(stand).expect("dismiss layout").dismiss;
-            assert_eq!(d.x+d.w, stand.x+stand.w-16.);
-            assert!(d.y>=stand.y+16.&&d.y+d.h<=stand.y+stand.h-16.);
+            assert_eq!(d.x+d.w, stand.x+stand.w-18.);
+            assert!(d.y>=stand.y+18.&&d.y+d.h<=stand.y+stand.h-18.);
         }
     }
     #[test]fn taskbar_popup_routes_wellness_but_keeps_quota_on_the_island(){
