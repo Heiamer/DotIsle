@@ -20,10 +20,10 @@ func registerFontFile(path, family string) error {
 	if err != nil {
 		return err
 	}
-	if info.Size() <= 0 || info.Size() > 64<<20 {
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 64<<20 {
 		return fmt.Errorf("invalid font size: %d", info.Size())
 	}
-	data := make([]byte, info.Size())
+	data := make([]byte, int(info.Size()))
 	if _, err := io.ReadFull(file, data); err != nil {
 		return err
 	}

@@ -71,6 +71,17 @@ type musicEditor struct {
 
 var nativeMusicLayout = desktop.Layout
 
+var layoutThumbs = append(append([][2]string{{"无滑块", "None"}}, leafProgressThumbs...),
+	[2]string{"圆点", "Default"}, [2]string{"饼干", "Cookie"}, [2]string{"四叶", "Clover"}, [2]string{"八叶", "Clover8"},
+	[2]string{"宝石", "Gem"}, [2]string{"三角", "Triangle"}, [2]string{"五角", "Pentagon"}, [2]string{"十二叶", "Cookie12"})
+
+func (layout *musicLayout) selectThumb(value string) {
+	layout.ThumbEnabled = value != "None"
+	if layout.ThumbEnabled {
+		layout.ThumbStyle = value
+	}
+}
+
 func layoutJSON(value any) string { raw, _ := json.Marshal(value); return string(raw) }
 func decodeLayout(value any, base string, font float64) (musicLayout, []musicElement, float64, error) {
 	result, err := nativeMusicLayout(map[string]any{"draft": value, "baseLayout": base, "fontSize": font})
@@ -253,32 +264,27 @@ func (a *App) applyMusicLayout() {
 }
 
 func (a *App) seedCustomLayoutStyles(l *musicLayout) {
-	l.TransportTheme = a.leafString("TransportTheme", "Reef")
+	l.TransportTheme = a.leafString("TransportTheme", "Layered")
 	l.BarStyle = a.leafString("ProgressBarStyle", "Normal")
 	l.ThumbStyle = a.leafString("ProgressBarThumb", "Pill")
 	l.ThumbEnabled = a.leafBool("ProgressBarThumbEnabled", false)
 	l.ThumbSpin = a.leafBool("ProgressBarThumbSpin", false)
 }
 
-// untouchedFrame mirrors custom_layout::Layout::uses_preset_frame on the Go side.
-func (l *musicLayout) untouchedFrame() bool {
-	kinds := []string{"header", "lyrics", "translation", "status", "progress", "controls"}
-	controls := []int{2, 9, 16, 3, 4, 5, 6, 7}
-	if len(l.Elements) != 0 || l.Alignment != 0 || l.Gap != 8 || l.CoverSize != 56 ||
-		!l.ShowCover || len(l.Modules) != len(kinds) || len(l.Controls) != len(controls) {
-		return false
+func (e *musicEditor) resetLayout(stylesOnly bool) {
+	draft, _, _, err := decodeLayout(nil, e.BaseLayout, e.FontSize)
+	if err != nil {
+		e.Error = err.Error()
+		return
 	}
-	for i, slot := range l.Modules {
-		if slot.Kind != kinds[i] || !slot.Visible {
-			return false
+	e.edit(func(layout *musicLayout) {
+		if !stylesOnly {
+			*layout = draft
+			return
 		}
-	}
-	for i, id := range l.Controls {
-		if id != controls[i] {
-			return false
-		}
-	}
-	return true
+		layout.TransportTheme, layout.BarStyle = draft.TransportTheme, draft.BarStyle
+		layout.ThumbStyle, layout.ThumbEnabled, layout.ThumbSpin = draft.ThumbStyle, draft.ThumbEnabled, draft.ThumbSpin
+	}, stylesOnly)
 }
 
 // The editor is a bounded workbench: the preview stays on screen while only
@@ -289,6 +295,9 @@ func (a *App) musicLayoutEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 		if err != nil {
 			Label(c, "布局编辑器加载失败："+err.Error(), x, y, 13, p.Scheme.Error, false, w)
 			return y + 60
+		}
+		if !draft.Enabled {
+			a.seedCustomLayoutStyles(&draft)
 		}
 		selected := -1
 		if len(elements) > 0 {
@@ -309,9 +318,6 @@ func (a *App) musicLayoutEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 	Label(c, "自定义布局", x, y+9, 13, s.OnSurface, true, 90)
 	Switch(c, p, "启用自定义布局", x+92, y+6, e.Draft.Enabled, func() {
 		e.edit(func(l *musicLayout) {
-			if !l.Enabled && l.untouchedFrame() {
-				a.seedCustomLayoutStyles(l)
-			}
 			l.Enabled = !l.Enabled
 		}, false)
 	})
@@ -347,15 +353,8 @@ func (a *App) musicLayoutEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 		})
 	a.drawLayoutPreview(c, p, e, x, stageY, previewW, stageH)
 	Button(c, p, "布局还原已保存", x+16, y+panelH-48, (previewW-40)/2, 32, "还原已保存", "", true, !e.Pending && layoutJSON(e.Draft) != e.Baseline, e.restoreSaved)
-	Button(c, p, "布局恢复推荐", x+24+(previewW-40)/2, y+panelH-48, (previewW-40)/2, 32, "恢复推荐", "", true, !e.Pending, func() {
-		draft, _, _, err := decodeLayout(nil, e.BaseLayout, e.FontSize)
-		if err == nil {
-			draft.Enabled = true
-			if draft.untouchedFrame() {
-				a.seedCustomLayoutStyles(&draft)
-			}
-			e.edit(func(l *musicLayout) { *l = draft }, false)
-		}
+	Button(c, p, "布局恢复默认", x+24+(previewW-40)/2, y+panelH-48, (previewW-40)/2, 32, "恢复默认布局", "", true, !e.Pending, func() {
+		e.resetLayout(false)
 	})
 	Panel(c, p, rightX, y, rightW, panelH, s.Container).Label("布局调整面板")
 	Segmented(c, p, rightX+16, y+14, rightW-32, []string{"元素", "布局", "模块", "按钮", "样式"}, e.Tab, func(tab int) { e.Tab = tab; e.Scroll = ui.ScrollState{} })
@@ -438,7 +437,7 @@ func (e *musicEditor) slider(c *ui.Context, p *Palette, label string, x, y, w fl
 func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	e, s := a.musicEditor, &p.Scheme
 	names := map[string]string{"header": "封面与歌曲信息", "lyrics": "当前歌词", "translation": "翻译与下一句", "status": "播放状态", "progress": "播放进度", "controls": "播放控制"}
-	controlNames := map[int]string{2: "播放模式", 9: "喜欢", 16: "音量", 3: "上一首", 4: "播放 / 暂停", 5: "下一首", 6: "翻译", 7: "设置"}
+	controlNames := map[int]string{9: "喜欢", 16: "音量", 3: "上一首", 4: "播放 / 暂停", 5: "下一首", 6: "翻译", 7: "设置"}
 	switch e.Tab {
 	case 0:
 		selected := musicElement{ID: -1}
@@ -529,7 +528,7 @@ func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float3
 			y += 44
 		}
 		y += 16
-		for _, id := range []int{2, 9, 16, 3, 4, 5, 6, 7} {
+		for _, id := range []int{9, 16, 3, 4, 5, 6, 7} {
 			present := false
 			for _, current := range e.Draft.Controls {
 				if id == current {
@@ -543,29 +542,38 @@ func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float3
 			}
 		}
 	case 4:
+		Label(c, "播放按钮主题", x+4, y+8, 14, s.OnSurface, true, w-126)
+		Button(c, p, "恢复默认样式", x+w-116, y, 116, 32, "恢复默认样式", "", true, !e.Pending, func() { e.resetLayout(true) })
+		y = transportCards(c, p, x, y+44, w, e.Draft.TransportTheme, func(value string) {
+			e.change(func(layout *musicLayout) { layout.TransportTheme = value })
+		})
+		thumb := e.Draft.ThumbStyle
+		if !e.Draft.ThumbEnabled {
+			thumb = "None"
+		}
 		for _, row := range []struct {
 			name, value string
 			options     [][2]string
 			set         func(*musicLayout, string)
 		}{
-			{"按钮风格", canonicalTransportTheme(e.Draft.TransportTheme), [][2]string{{"礁石", "Reef"}, {"沙", "Sand"}, {"雾", "Mist"}, {"墨岛", "InkIsle"}, {"潮", "Tide"}, {"留白", "Whitespace"}, {"光环", "Halo"}, {"叠层", "Layered"}}, func(l *musicLayout, v string) { l.TransportTheme = v }},
-			{"进度条风格", e.Draft.BarStyle, [][2]string{{"标准", "Normal"}, {"波浪", "Wavy"}, {"圆角", "Rounded"}, {"细线", "Thin"}, {"粗线", "Thick"}, {"渐变", "Gradient"}, {"分段", "Segmented"}, {"圆点", "Dots"}}, func(l *musicLayout, v string) { l.BarStyle = v }},
-			{"进度游标", e.Draft.ThumbStyle, [][2]string{{"默认", "Default"}, {"圆", "Circle"}, {"方", "Square"}, {"胶囊", "Pill"}, {"菱形", "Diamond"}, {"花", "Flower"}, {"爱心", "Heart"}, {"饼干", "Cookie"}, {"蓬松", "Puffy"}, {"四叶", "Clover"}, {"八叶", "Clover8"}, {"宝石", "Gem"}, {"三角", "Triangle"}, {"五角", "Pentagon"}, {"十二叶", "Cookie12"}, {"贝壳", "Clam"}}, func(l *musicLayout, v string) { l.ThumbStyle = v }},
+			{"进度条样式", e.Draft.BarStyle, musicBarStyles, func(l *musicLayout, v string) { l.BarStyle = v }},
+			{"滑块样式", thumb, layoutThumbs, (*musicLayout).selectThumb},
 		} {
 			r := row
 			Label(c, r.name, x+4, y+4, 14, s.OnSurface, true, w-8)
 			y += 36
-			cw := (w - 16) / 3
+			columns := min(4, max(2, int((w+8)/84)))
+			cw := (w+8)/float32(columns) - 8
 			for i, opt := range r.options {
 				v := opt[1]
-				Chip(c, p, "布局样式"+r.name+v, x+float32(i%3)*(cw+8), y+float32(i/3)*38, cw, 32, opt[0], r.value == v, func() { e.change(func(l *musicLayout) { r.set(l, v) }) })
+				Chip(c, p, "布局样式"+r.name+v, x+float32(i%columns)*(cw+8), y+float32(i/columns)*46, cw, 38, opt[0], r.value == v, func() { e.change(func(l *musicLayout) { r.set(l, v) }) })
 			}
-			y += float32((len(r.options)+2)/3)*38 + 20
+			y += float32((len(r.options)+columns-1)/columns)*46 + 16
 		}
-		ToggleRow(c, p, "布局显示进度游标", x, y, w, "显示进度游标", "", e.Draft.ThumbEnabled, func() { e.change(func(l *musicLayout) { l.ThumbEnabled = !l.ThumbEnabled }) })
-		y += 76
-		ToggleRow(c, p, "布局游标缓慢旋转", x, y, w, "游标缓慢旋转", "", e.Draft.ThumbSpin, func() { e.change(func(l *musicLayout) { l.ThumbSpin = !l.ThumbSpin }) })
-		y += 76
+		if e.Draft.ThumbEnabled {
+			ToggleRow(c, p, "布局滑块自转", x, y, w, "滑块自转", "随播放缓慢旋转。", e.Draft.ThumbSpin, func() { e.change(func(l *musicLayout) { l.ThumbSpin = !l.ThumbSpin }) })
+			y += 76
+		}
 	}
 	return y
 }

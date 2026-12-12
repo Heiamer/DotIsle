@@ -20,11 +20,29 @@ fn row(r:RECT,play:RECT,client:RECT,scale:f64)->bool{
 }
 // The hidden native root may omit CEF descendants; connect to its provider first.
 pub(super)fn slider(window:HWND,renderer:HWND,dpi:u32)->Option<Slider>{CONTEXT.with(|slot|{let mut slot=slot.borrow_mut();if slot.is_none(){*slot=unsafe{Context::new()}}let c=slot.as_ref()?;unsafe{resolve(c,renderer,renderer,dpi).or_else(||resolve(c,window,renderer,dpi))}})}
-unsafe fn resolve(c:&Context,window:HWND,renderer:HWND,dpi:u32)->Option<Slider>{
+unsafe fn unique(c:&Context,window:HWND,id:&str)->Option<IUIAutomationElement>{
  let root=c.automation.ElementFromHandle(window).ok()?;
- let condition=c.automation.CreatePropertyCondition(UIA_AutomationIdPropertyId,&VARIANT::from(BSTR::from("btn_pc_minibar_play"))).ok()?;
+ let condition=c.automation.CreatePropertyCondition(UIA_AutomationIdPropertyId,&VARIANT::from(BSTR::from(id))).ok()?;
  let found=root.FindAll(TreeScope_Descendants,&condition).ok()?;if found.Length().ok()?!=1{return None}
- let mut current=found.GetElement(0).ok()?;let play=current.CurrentBoundingRectangle().ok()?;
+ found.GetElement(0).ok()
+}
+pub(super) fn skip_button(window:HWND, renderer:HWND, next:bool)->Option<Slider>{
+ CONTEXT.with(|slot|{
+  let mut slot=slot.borrow_mut();
+  if slot.is_none(){*slot=unsafe{Context::new()}}
+  let context=slot.as_ref()?;
+  let id=if next{"btn_pc_next"}else{"btn_pc_previous"};
+  unsafe {
+   let button=unique(context,renderer,id).or_else(||unique(context,window,id))?;
+   if !button.CurrentIsEnabled().ok()?.as_bool(){return None}
+   let rect=button.CurrentBoundingRectangle().ok()?;
+   let client=context.automation.ElementFromHandle(renderer).ok()?.CurrentBoundingRectangle().ok()?;
+   Some(Slider{left:rect.left-client.left,right:rect.right-client.left,top:rect.top-client.top,bottom:rect.bottom-client.top})
+  }
+ })
+}
+unsafe fn resolve(c:&Context,window:HWND,renderer:HWND,dpi:u32)->Option<Slider>{
+ let mut current=unique(c,window,"btn_pc_minibar_play")?;let play=current.CurrentBoundingRectangle().ok()?;
  if play.right<=play.left||play.bottom<=play.top{return None}
  let renderer_element=c.automation.ElementFromHandle(renderer).ok()?;let client=renderer_element.CurrentBoundingRectangle().ok()?;
  let walker=c.automation.RawViewWalker().ok()?;let scale=dpi as f64/96.;let mut rows=Vec::new();

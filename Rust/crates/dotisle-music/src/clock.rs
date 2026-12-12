@@ -74,24 +74,18 @@ impl PlaybackClock {
             self.manual_anchor = Some((self.position(now), now));
         }
         self.playing = p.is_playing;
-        if let Some(mut seek) = self.seek.take().filter(|seek| now < seek.until) {
+        if let Some(mut seek) = self.seek.take().filter(|seek| now < seek.until || seek.first.is_some()) {
             if let Some(raw) = sample.filter(|_| updated >= seek.sent_ms) {
                 if let Some((first_raw, first_ms)) = seek.first {
                     let elapsed = (updated - first_ms) as f64 / 1000.;
                     let step = raw - first_raw;
-                    if elapsed > 0. && step >= 0. && (!self.playing || step > 0.)
-                        && step <= elapsed * rate.clamp(0., 32.) + 0.35
-                    {
+                    let consecutive = step >= 0. && (!self.playing || step > 0.)
+                        && step <= elapsed * rate.clamp(0., 32.) + 0.35;
+                    if elapsed > 0. && (consecutive || (now >= seek.until && step != 0.)) {
                         // Establish the new clock at the sample itself. Do not
                         // age a seek readback while the player finishes buffering.
-                        if source == TimingSource::Smtc {
-                            self.timeline = SampledTimeline::default();
-                            self.timeline.observe(Some((raw, updated)), self.playing, rate, updated, now);
-                        } else {
-                            self.timeline.hold_at(raw, now);
-                        }
-                        self.latest_timestamp = self.latest_timestamp.max(updated);
-                        return self.position(now);
+                        self.timeline = SampledTimeline::default();
+                        return self.accept_sample(Some(raw), updated, updated, now, rate);
                     }
                 } else if crate::netease_control::acknowledged(seek.target, raw, self.playing, seek.sent_ms, updated, unix) {
                     self.timeline.hold_at(raw, now);
@@ -102,10 +96,14 @@ impl PlaybackClock {
             self.seek = Some(seek);
             return self.position(now);
         }
+        self.accept_sample(sample, updated, unix, now, rate)
+    }
+
+    fn accept_sample(&mut self, sample: Option<f64>, updated: i64, unix: i64, now: f64, rate: f64) -> f64 {
         if let Some(raw) = sample {
             self.latest_timestamp = self.latest_timestamp.max(updated);
             self.manual_anchor = None;
-            if source == TimingSource::Smtc {
+            if self.source == TimingSource::Smtc {
                 self.timeline.observe(Some((raw, updated)), self.playing, rate, unix, now);
             } else {
                 // Native/transport positions are sampled cursors. A new poll
@@ -121,7 +119,7 @@ impl PlaybackClock {
         } else if self.local {
             "播放器未提供有效进度"
         } else {
-            match source {
+            match self.source {
                 TimingSource::Smtc => "系统时间轴",
                 TimingSource::Netease => "网易云实时进度",
                 TimingSource::Qq => "QQ 音乐本机进度",
@@ -233,6 +231,35 @@ mod tests {
             p.raw_position = Some(Duration::from_secs_f64(10.2));
             assert_eq!(clock.observe(&p, 2350, 2700, 1.7, 1., source), 10.2);
         }
+    }
+
+    #[test]
+    fn seek_buffering_timeout_does_not_add_wait_time_to_lyrics() {
+        let mut clock = PlaybackClock::default();
+        let source = TimingSource::Smtc;
+        let mut song = playback("song", 80.);
+        clock.observe(&song, 1000, 1000, 0., 1., source);
+        clock.begin_seek(10., 2000, 1.);
+        song.raw_position = Some(Duration::from_secs(10));
+        assert_eq!(clock.observe(&song, 2100, 2200, 1.2, 1., source), 10.);
+        assert_eq!(clock.observe(&song, 2100, 6000, 5., 1., source), 10.);
+        assert_eq!(clock.observe(&song, 6100, 6300, 5.3, 1., source), 10.);
+        song.raw_position = Some(Duration::from_millis(10100));
+        assert_eq!(clock.observe(&song, 6200, 6600, 5.6, 1., source), 10.1);
+    }
+
+    #[test]
+    fn second_seek_replaces_the_buffering_target() {
+        let mut clock = PlaybackClock::default();
+        let source = TimingSource::Netease;
+        let mut song = playback("song", 80.);
+        clock.observe(&song, 1000, 1000, 0., 1., source);
+        clock.begin_seek(60., 2000, 1.);
+        clock.begin_seek(10., 2100, 1.1);
+        song.raw_position = Some(Duration::from_secs(60));
+        assert_eq!(clock.observe(&song, 2200, 2200, 1.2, 1., source), 80.);
+        song.raw_position = Some(Duration::from_secs(10));
+        assert_eq!(clock.observe(&song, 2300, 2300, 1.3, 1., source), 10.);
     }
 
     #[test]
