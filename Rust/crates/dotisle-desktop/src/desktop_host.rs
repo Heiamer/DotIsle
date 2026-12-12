@@ -509,24 +509,29 @@ impl Host {
         self.refresh_input_regions();
 
         let editing = self.todo_edit.is_some() || self.note_edit.is_some();
-        let sleeping = !self.canvases.is_empty()
-            && !changed
-            && !self.edit_mode
-            && !editing
-            && self.drag.is_none()
-            && self.resize.is_none()
-            && self.telemetry.sleeping();
-        let force_redraw = changed || stack_auto_changed || second_tick || moving || editing
+        let can_sleep = !self.edit_mode && !editing && self.drag.is_none() && self.resize.is_none();
+        let fullscreen = model.native_state["fullscreenDisplayId"].as_str();
+        let sleeping = can_sleep && fullscreen.is_none() && !changed && self.telemetry.sleeping();
+        let force_redraw = changed || stack_auto_changed || second_tick || editing
             || wallpaper_changed || photos_changed || app_icons_changed || (has_fast_clock && telemetry_changed) || edit_presses % 2 != 0;
 
+        let mut animating = false;
         for c in &mut self.canvases {
-            if c.dirty || (!sleeping && force_redraw) {
+            if can_sleep && fullscreen == Some(c.desc.key.as_str()) {
+                c.dirty = true;
+                continue;
+            }
+            let music_moving = moving && !sleeping && c.slots.iter().any(|slot| {
+                !slot.hidden && placements.get(slot.placement_index).is_some_and(|item| item.kind == Kind::Music)
+            });
+            animating |= music_moving;
+            if c.dirty || music_moving || (!sleeping && force_redraw) {
                 c.dirty = false;
                 c.window.request_redraw();
             }
         }
 
-        self.drag.is_some() || (moving && !sleeping)
+        self.drag.is_some() || animating
     }
 
     /// 计算 Apple 玻璃右键浮层在画布内的防越界逻辑矩形。

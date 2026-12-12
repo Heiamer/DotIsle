@@ -35,6 +35,7 @@ fn dispatch(v:Value)->Result<Value,String>{
  if method=="backend.drop"{if let Some(backend)=backends.remove(&id){backend.close();}return Ok(Value::Null);}
  let b=backends.get(&id).ok_or("music session closed")?;match method{
  "backend.close"=>{b.close();Ok(Value::Null)},"backend.apply"=>{b.apply(a["settings"].clone());Ok(Value::Null)},
+ "backend.fullscreen"=>{b.set_fullscreen(a["active"]==true);Ok(Value::Null)},
  "backend.snapshot"=>Ok(b.snapshot(a["last_cover"].as_u64().unwrap_or(0))),
  "backend.enqueue"=>Ok(json!(b.enqueue(a["action"].as_str().ok_or("action")?,a["seconds"].as_f64().ok_or("seconds")?)?)),
  "backend.command"=>Ok(json!(b.command(a["action"].as_str().ok_or("action")?,a["seconds"].as_f64().ok_or("seconds")?)?)),
