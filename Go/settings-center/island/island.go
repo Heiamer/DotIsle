@@ -437,6 +437,9 @@ func sameSnapshot(previous, next map[string]any) bool {
 }
 
 func pollInterval(state map[string]any) time.Duration {
+	if state["foregroundFullscreen"] == true {
+		return 500 * time.Millisecond
+	}
 	if playing, _ := state["isPlaying"].(bool); playing {
 		return 90 * time.Millisecond
 	}

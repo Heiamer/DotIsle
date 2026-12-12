@@ -101,7 +101,7 @@ def verify(runtime, report):
                     and (all(flags.values()) if visible else not flags['LyricIsland.Native.Visual.v1'])
                     and (not suppressed or not any(flags.values()))):
                 checks.append(label)
-                return
+                return state
             time.sleep(.04)
         raise AssertionError(f'{label}: {last}')
 
@@ -117,12 +117,33 @@ def verify(runtime, report):
         prior = user.GetForegroundWindow()
         place(True)
         state = app.start(preserve_settings=True)
-        assert state['settings'][KEY] is False
-        wait('Default off: a real fullscreen foreground window does not hide the island', True, False, True)
+        assert state['settings'][KEY] is True
+        wait('Default on: starting in fullscreen hides the island', False, True, True)
+        update(KEY, False)
+        wait('Opting out keeps the island visible in fullscreen', True, False, True)
         update(KEY, True)
-        wait('Turning on the setting hides both native windows without changing focus', False, True, True)
+        hidden = wait('Turning on the setting hides both native windows without changing focus', False, True, True)
+        assert hidden['foregroundFullscreen'] and hidden['fullscreenDisplayId']
+        timer = app.create({'mode': 'stopwatch'})
+        started = time.monotonic()
+        while time.monotonic() - started < 1.2:
+            pump()
+            state = expect('state')
+            assert state['fullscreenSuppressed'] and state['renderFrames'] == hidden['renderFrames']
+            time.sleep(.04)
+        assert app.timer(timer)['elapsedMs'] >= 1000
+        checks.append('Frequent state requests do not present hidden frames or pause the timer')
+        while state['rendererGeneration'] == hidden['rendererGeneration']:
+            assert time.monotonic() - started < 12, 'Hidden GPU renderer was not released'
+            pump()
+            time.sleep(.2)
+            state = expect('state')
+            assert state['fullscreenSuppressed'] and state['renderFrames'] == hidden['renderFrames']
+        checks.append('Long fullscreen playback releases the idle GPU renderer')
         place(False)
-        wait('Exiting fullscreen restores both windows without changing focus', True, False, True)
+        restored = wait('Exiting fullscreen restores both windows without changing focus', True, False, True)
+        assert not restored['foregroundFullscreen'] and restored['renderFrames'] > hidden['renderFrames']
+        assert app.act(timer, 'delete')['success']
         update('IslandSizeMode', 'Mini')
         place(True)
         wait('Mini is hidden too', False, True, True)

@@ -39,4 +39,12 @@ func TestAdaptivePollingKeepsPlaybackAndTimerCadence(t *testing.T) {
 	if pollInterval(state) != 90*time.Millisecond {
 		t.Fatal("playback lost original cadence")
 	}
+	state["foregroundFullscreen"] = true
+	if pollInterval(state) != 500*time.Millisecond {
+		t.Fatal("fullscreen playback still wakes the center at the lyric rate")
+	}
+	state["foregroundFullscreen"] = false
+	if pollInterval(state) != 90*time.Millisecond {
+		t.Fatal("playback did not resume after fullscreen")
+	}
 }

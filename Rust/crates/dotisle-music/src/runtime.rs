@@ -5,9 +5,17 @@ use base64::{Engine,engine::general_purpose::STANDARD};
 use lyric_core::{models::*};use crate::lyrics_client::Timeline;
 use crate::{media::{Media,MediaSample,unix_ms},clock::{PlaybackClock,TimingSource},netease::NeteaseTimeline,http::{self,RequestContext},io};
 
-// The SMTC worker polls every 160 ms. A stalled worker may retain metadata,
+// A stalled worker may retain metadata,
 // but its old feed must stop supplying a running playback clock.
 const SMTC_FEED_MAX_AGE: Duration = Duration::from_millis(500);
+
+fn sample_delay(fullscreen: bool, command_running: bool, normal_ms: u64) -> Duration {
+    if fullscreen && !command_running {
+        SMTC_FEED_MAX_AGE / 2
+    } else {
+        Duration::from_millis(normal_ms)
+    }
+}
 
 fn lyric_position(position: Duration, offset_ms: f64) -> Duration {
     let position_ms = position.as_millis().min(u64::MAX as u128) as u64;
@@ -17,10 +25,22 @@ fn lyric_position(position: Duration, offset_ms: f64) -> Duration {
 
 struct State{settings:Value,playback:Playback,clock:PlaybackClock,sync:Timeline,active:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>,events:u64,cover:Option<Vec<u8>>,cover_version:u64,cover_key:String,artwork_identity:String,duration_source:String,qq_lyric:Option<String>,native_status:String,native_error:Option<String>,track_key:String,pending_weak:Option<(Instant,Instant,String)>,last_strong_track:Option<Track>,netease_target:Option<crate::netease_control::Target>,netease_sample:Option<crate::netease::TimingSample>,media_command:Value,smtc_can_seek:bool,netease_ready:bool,refresh_lyrics:bool}
 #[derive(Clone)]struct MediaFeed{sample:MediaSample,active:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>,events:u64,captured:Instant}
-pub struct Backend{control_wake:(Mutex<u64>,Condvar),state:Mutex<State>,media_feed:Mutex<Option<MediaFeed>>,command_queue:Mutex<crate::media_commands::Queue>,command_running:AtomicBool,command_sequence:AtomicU64,closed:AtomicBool,generation:AtomicU64,started:Instant,data:PathBuf,local:PathBuf,logs:PathBuf,search_cancel:Mutex<Option<Arc<AtomicBool>>>}
+pub struct Backend{fullscreen:AtomicBool,control_wake:(Mutex<u64>,Condvar),state:Mutex<State>,media_feed:Mutex<Option<MediaFeed>>,command_queue:Mutex<crate::media_commands::Queue>,command_running:AtomicBool,command_sequence:AtomicU64,closed:AtomicBool,generation:AtomicU64,started:Instant,data:PathBuf,local:PathBuf,logs:PathBuf,search_cancel:Mutex<Option<Arc<AtomicBool>>>}
 impl Backend{
+    pub fn set_fullscreen(&self, active: bool) {
+        self.fullscreen.store(active, Ordering::Relaxed);
+    }
+
+    fn wait_for_sample(&self, normal_ms: u64) {
+        std::thread::sleep(sample_delay(
+            self.fullscreen.load(Ordering::Relaxed),
+            self.command_running.load(Ordering::Relaxed),
+            normal_ms,
+        ));
+    }
+
     pub fn new(settings:Value,data:PathBuf,local:PathBuf,logs:PathBuf)->Arc<Self>{
-        let backend=Arc::new(Self{control_wake:(Mutex::new(0),Condvar::new()),media_feed:Mutex::new(None),data,local,logs,
+        let backend=Arc::new(Self{fullscreen:AtomicBool::new(false),control_wake:(Mutex::new(0),Condvar::new()),media_feed:Mutex::new(None),data,local,logs,
             state:Mutex::new(State{settings,playback:Playback::idle(),clock:PlaybackClock::default(),sync:Timeline::new(),active:None,events:0,cover:None,cover_version:0,cover_key:String::new(),artwork_identity:String::new(),duration_source:"等待歌曲信息".into(),qq_lyric:None,native_status:"等待网易云".into(),native_error:None,track_key:String::new(),pending_weak:None,last_strong_track:None,netease_target:None,netease_sample:None,media_command:Value::Null,smtc_can_seek:false,netease_ready:false,refresh_lyrics:false}),command_queue:Mutex::new(Default::default()),command_running:AtomicBool::new(false),command_sequence:AtomicU64::new(0),closed:AtomicBool::new(false),generation:AtomicU64::new(0),started:Instant::now(),search_cancel:Mutex::new(None)});
         io::log(&backend.logs,"BUILD",&format!("Version={}; Backend=Rust; GUI=Vello; Shell=winit; HTTP=WinHTTP",env!("CARGO_PKG_VERSION")));
         let worker=backend.clone();std::thread::spawn(move||worker.run());let health=backend.clone();std::thread::spawn(move||health.control_health());let media=backend.clone();std::thread::spawn(move||media.media_feed());backend
@@ -174,7 +194,7 @@ impl Backend{
                 Err(error)=>{io::log(&self.logs,"SMTC",&error.to_string());media=None;retry=Instant::now()+Duration::from_secs(1);},
             }}
             let playing = self.media_feed.lock().ok().is_some_and(|feed| feed.as_ref().is_some_and(|feed| feed.sample.playback.is_playing));
-            std::thread::sleep(Duration::from_millis(if playing { 64 } else { 160 }));
+            self.wait_for_sample(if playing { 64 } else { 160 });
         }
     }
     fn run(self:Arc<Self>){
@@ -246,7 +266,7 @@ impl Backend{
                     if let Some(url)=cover_url{let needed=self.state.lock().is_ok_and(|s|s.cover.is_none());if needed&&Instant::now()>=cover_retry{cover_retry=Instant::now()+Duration::from_secs(15);self.start_artwork(key,url);}}
                 }
 
-            std::thread::sleep(Duration::from_millis(if sample.playback.is_playing || netease.latest.is_some() { 48 } else { 160 }));
+            self.wait_for_sample(if sample.playback.is_playing || netease.latest.is_some() { 48 } else { 160 });
         }
     }
     fn accept(&self,sample:&MediaSample,timing_source:TimingSource,active:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>,events:u64,netease:&NeteaseTimeline,qq_lyric:Option<&str>)->Option<Track>{
@@ -325,6 +345,17 @@ fn wait_delay(cancel:&AtomicBool,delay:Duration)->bool{let until=Instant::now()+
 #[cfg(test)]
 mod lyric_timing_tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_slows_both_workers_without_expiring_the_feed_or_delaying_command_checks() {
+        for normal_ms in [48, 64, 160] {
+            let normal = Duration::from_millis(normal_ms);
+            let reduced = sample_delay(true, false, normal_ms);
+            assert!(normal < reduced && reduced < SMTC_FEED_MAX_AGE);
+            assert_eq!(sample_delay(true, true, normal_ms), normal);
+            assert_eq!(sample_delay(false, false, normal_ms), normal);
+        }
+    }
 
     #[test]
     fn lyric_offset_advances_or_delays_the_cursor_in_milliseconds() {
