@@ -20,7 +20,7 @@
 
 <p>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><strong>Download Latest</strong></a> ·
-  <a href="release-notes/DotIsle-5.5.5-Notes.md">Release Notes</a> ·
+  <a href="release-notes/DotIsle-5.5.6-Notes.md">Release Notes</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="https://github.com/Heiamer/DotIsle/issues">Report an Issue</a>
 </p>
@@ -41,7 +41,7 @@
 - **Unified Native Control Center**: Music, calendar, screen time, focus sessions, and to-dos live side by side in one overview. Switch between card and scrollable page layouts, rearrange or resize widgets freely, and enjoy a frosted navigation sidebar that stays tucked away until you need it.
 - **Modular & Unobtrusive**: Every alert, lighting effect, dynamic accent theme (Beta), and extension can be toggled independently — nothing runs or clutters your screen unless you want it to.
 
-> For full details on recent updates, see the [V5.5.5 Release Notes](release-notes/DotIsle-5.5.5-Notes.md) and [CHANGELOG.md](CHANGELOG.md).
+> For full details on recent updates, see the [V5.5.6 Release Notes](release-notes/DotIsle-5.5.6-Notes.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
