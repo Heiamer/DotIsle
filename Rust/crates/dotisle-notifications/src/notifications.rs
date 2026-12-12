@@ -73,7 +73,9 @@ impl Listener {
                 state["apps"]=apps_cache.clone();
                 state["desktopToast"]=desktop_toast.state();
                 state["messageHints"]=json!({"taskbar":shell.is_some(),"apps":p.message_apps});
-                if state!=last_state {let _=tx.try_send(Event::State(state.clone()));last_state=state;}
+                if state != last_state && tx.try_send(Event::State(state.clone())).is_ok() {
+                    last_state = state;
+                }
                 // 150ms 高频短窗轮询外壳闪烁信号与通知库变化，降低验证码到达延迟
                 for _ in 0..3 {if stopping.load(Ordering::Acquire){break}
                     if let Some(shell)=&shell{for signal in shell.drain(){let app=signal.app;

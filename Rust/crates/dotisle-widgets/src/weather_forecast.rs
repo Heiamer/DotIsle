@@ -73,7 +73,8 @@ pub fn parse(place: &Value, response: &Value) -> Result<Value, String> {
         let stamp = time.checked_add(offset)?;
         let value = number(h["temperature_2m"].get(i)?)?;
         let hour = stamp.rem_euclid(86400) / 3600;
-        Some(json!({"hour": format!("{hour:02}"), "value": value}))
+        Some(json!({"hour": format!("{hour:02}"), "value": value,
+            "code": h["weather_code"].get(i), "day": h["is_day"].get(i)}))
     }).take(7).collect::<Vec<_>>();
     Ok(json!({"city":place["name"],"region":place["admin1"],"temperature":temperature,
         "code":c["weather_code"],"day":c["is_day"],"time":now,"utcOffsetSeconds":offset,
@@ -114,6 +115,15 @@ pub fn parse(place: &Value, response: &Value) -> Result<Value, String> {
     fn fixture() -> Value { json!({"current":{"temperature_2m":12,"time":1000},"utc_offset_seconds":28800,
         "hourly":{"time":[0,3600,7200,10800,14400],"precipitation":[0,1,1,1,0],
             "rain":[0,1,1,0,0],"showers":[0,0,0,0,0],"snowfall":[0,0,0,0.3,0]}}) }
+    #[test] fn hourly_icons_follow_the_same_sample_as_temperature() {
+        let mut response = fixture();
+        response["hourly"]["temperature_2m"] = json!([11,12,13]);
+        response["hourly"]["weather_code"] = json!([0,61]);
+        response["hourly"]["is_day"] = json!([1,0]);
+        let result = parse(&json!({}), &response).unwrap();
+        assert_eq!(result["hourlyTemperature"][0], json!({"hour":"09","value":12.,"code":61,"day":0}));
+        assert!(result["hourlyTemperature"][1]["code"].is_null());
+    }
     #[test] fn separates_rain_and_snow_and_reports_both_ends() {
         let v=parse(&json!({"name":"测试城市"}),&fixture()).unwrap();
         assert_eq!(v["precipitation"][0]["kind"],"rain");

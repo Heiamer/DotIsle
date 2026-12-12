@@ -453,61 +453,24 @@ func boolColor(flag bool, a, b uint32) uint32 {
 	return b
 }
 
-// paintWidgetWallpaperStage 在控件后方铺设带有炫彩渐变的模拟桌面壁纸，让两档不透明材质的明暗对比一眼立判。
-func paintWidgetWallpaperStage(pc *ui.Painter, r ui.Rect) {
-	pc.Clip(r, 18, func() {
-		pc.FillGradient(r, ui.LinearGradient{
-			From:  Col(0x16214E),
-			To:    Col(0x2F1B56),
-			Angle: 135,
-		}, 0)
-		orbs := []struct {
-			cx, cy, rad float32
-			col         uint32
-			alpha       float64
-		}{
-			{0.16, 0.25, 0.42, 0x38BDF8, 0.72},
-			{0.46, 0.76, 0.45, 0xEC4899, 0.65},
-			{0.72, 0.30, 0.38, 0x6366F1, 0.70},
-			{0.90, 0.68, 0.34, 0xF59E0B, 0.56},
-		}
-		for _, o := range orbs {
-			rad := max(r.W, r.H) * o.rad
-			pc.FillRadialGradient(r, ui.RadialGradient{
-				Center: ui.Point{X: o.cx, Y: o.cy},
-				Radius: rad,
-				Stops: []ui.GradientStop{
-					{Color: AlphaCol(o.col, o.alpha), At: 0},
-					{Color: AlphaCol(o.col, 0), At: 1},
-				},
-			}, 0)
-		}
-	})
-}
-
-// widgetMaterialShowcase 绘制桌面壁纸舞台上的两档材质对比，可点击切换并直观反映明暗差异。
 func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	Label(c, "两档材质对比", x, y, 14, s.OnSurface, true, w)
-	Label(c, "纯黑曜石 / 纯白极简两档不透明材质 · 点击切换下方小组件预览材质", x, y+24, 11, s.OnSurfaceVariant, false, w)
+	Label(c, "切换下方组件的预览外观。", x, y+24, 11, s.OnSurfaceVariant, false, w)
 	top := y + 44
 	stageH := float32(122)
-	// 炫彩渐变模拟壁纸底座
-	ui.Box(c).Absolute().Left(x).Top(top).Width(w).Height(stageH).Radius(18).IgnoreInput(true).
-		Draw(func(pc *ui.Painter, r ui.Rect) { paintWidgetWallpaperStage(pc, r) })
-
-	pad := float32(10)
+	pad := float32(0)
 	cardW := (w - pad*2 - 12) / 2
 	cardTop := top + 10
 	cardH := float32(102)
 	type swatch struct {
-		mat, tag string
+		mat      string
 		bg, line ui.Color
 		ink, sub uint32
 	}
 	swatches := []swatch{
-		{"solidDark", "纯黑曜石 · 100% 完全遮光", Col(0x0B0C10), AlphaCol(0xFFFFFF, 0.14), 0xFFFFFF, 0x94A3B8},
-		{"solidLight", "纯白极简 · 100% 瓷面遮光", Col(0xFFFFFF), AlphaCol(0x0F172A, 0.12), 0x111827, 0x64748B},
+		{"solidDark", Col(0x1E1F20), AlphaCol(0xFFFFFF, 0.10), 0xDDDDDE, 0x9A9A9B},
+		{"solidLight", Col(0xFFFFFF), AlphaCol(0, 0.10), 0x262626, 0x7F7F7F},
 	}
 	for i, sw := range swatches {
 		sw := sw
@@ -516,7 +479,7 @@ func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32)
 		btn := ui.ButtonBase(c).Key("wl-showcase-" + sw.mat).Absolute().Left(bx).Top(cardTop).Width(cardW).Height(cardH).
 			Radius(15).Background(sw.bg).Cursor(ui.CursorPointer).Label("切换材质 " + widgetMaterialLabel(sw.mat))
 		if on {
-			btn.Border(2.2, Col(s.Primary))
+			btn.Border(2, Col(0x0088FF))
 		} else {
 			btn.Border(1, sw.line)
 		}
@@ -524,13 +487,12 @@ func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32)
 			a.setWidgetLibraryValue("_material", sw.mat)
 		}
 		btn.Children(func() {
-			Label(c, "14:15", 14, 10, 22, sw.ink, true, cardW-28).IgnoreInput(true)
-			Label(c, "12月2日 周三", 14, 38, 10.5, sw.sub, false, cardW-28).IgnoreInput(true)
-			Label(c, widgetMaterialLabel(sw.mat)+" · "+widgetMaterialEnglish(sw.mat), 14, 60, 10.5, sw.ink, true, cardW-28).IgnoreInput(true)
-			Label(c, sw.tag, 14, 78, 9.5, sw.sub, false, cardW-28).IgnoreInput(true)
+			Label(c, a.now60().Format("15:04"), 16, 10, 27, sw.ink, true, cardW-44).IgnoreInput(true)
+			Label(c, widgetMaterialLabel(sw.mat), 16, 51, 13, sw.ink, true, cardW-32).IgnoreInput(true)
+			Label(c, widgetMaterialEnglish(sw.mat), 16, 73, 11, sw.sub, false, cardW-32).IgnoreInput(true)
 			if on {
 				ui.Box(c).Absolute().Left(cardW - 26).Top(10).Width(16).Height(16).Radius(8).
-					Background(Col(s.Primary)).IgnoreInput(true)
+					Background(Col(0x0088FF)).IgnoreInput(true)
 				CenteredText(c, "✓", cardW-26, 10, 16, 16, 10, 0xFFFFFF, true).IgnoreInput(true)
 			}
 		})
