@@ -86,6 +86,29 @@ pub fn metadata(target:&Target)->Option<(String,String)>{let(root,_,_,_)=windows
 
 pub fn seek(target:&Target,seconds:f64,duration:f64,valid:&dyn Fn()->bool)->Result<f64,String>{
  let seconds=crate::netease_control::bounded_target(seconds,duration)?;
+ gesture(target,valid,|root,renderer,dpi,rect|{
+  let track=geometry(target,root,renderer,dpi,rect.right,rect.bottom)?;
+  point(track,rect.right,rect.bottom,dpi,seconds/duration).ok_or_else(||"网易云进度控件尺寸不受支持".into())
+ }).map(|fraction|fraction*duration)
+}
+
+fn button_point(button:accessibility::Slider,width:i32,height:i32,dpi:u32)->Option<Point>{
+ let scale=dpi as f64/96.;
+ if !valid_size(width,height,dpi)||button.left<0||button.right>width||button.bottom>height||button.top<height-(180.*scale)as i32{return None}
+ if ![button.right-button.left,button.bottom-button.top].iter().all(|size|(8.0..=90.0).contains(&(*size as f64/scale))){return None}
+ let center=(button.left+button.right)/2;
+ Some(Point{x:center,y:(button.top+button.bottom)/2,start:center,actual:0.})
+}
+
+pub fn skip(target:&Target,next:bool,valid:&dyn Fn()->bool)->Result<(),String>{
+ gesture(target,valid,|root,renderer,dpi,rect|{
+  accessibility::skip_button(root,renderer,next)
+   .and_then(|button|button_point(button,rect.right,rect.bottom,dpi))
+   .ok_or_else(||"网易云切歌按钮不可用".into())
+ }).map(|_|())
+}
+
+fn gesture(target:&Target,valid:&dyn Fn()->bool,locate:impl FnOnce(HWND,HWND,u32,RECT)->Result<Point,String>)->Result<f64,String>{
  if !available(target){return Err("网易云后台窗口尚未就绪，请稍后重试".into())}
  let _serial=Serial::enter()?;let _dpi=Dpi::enter();
  let (root,host,widget,mut renderer)=windows(target.pid).ok_or("网易云窗口已变化，已取消进度操作")?;
@@ -113,8 +136,8 @@ pub fn seek(target:&Target,seconds:f64,duration:f64,valid:&dyn Fn()->bool)->Resu
  }
  let renderer=renderer.filter(|w|owned(*w,target.pid)&&class(*w,"Chrome_RenderWidgetHostHWND")).ok_or("网易云后台播放控件未就绪，请稍后重试")?;
  let mut rect=RECT::default();unsafe{GetClientRect(renderer,&mut rect)}.map_err(|e|e.to_string())?;
- let dpi=unsafe{GetDpiForWindow(root)}.max(96);let track=geometry(target,root,renderer,dpi,rect.right,rect.bottom)?;
- let point=point(track,rect.right,rect.bottom,dpi,seconds/duration).ok_or("网易云进度控件尺寸不受支持")?;let(x,y)=(point.x,point.y);
+ let dpi=unsafe{GetDpiForWindow(root)}.max(96);
+ let point=locate(root,renderer,dpi,rect)?;let(x,y)=(point.x,point.y);
  let pos=LPARAM(((y as u32)<<16|x as u32)as isize);
  // The rounded edge does not accept a new mouse-down. Capture inside the
  // bar, then drag to an edge target before releasing the same gesture.
@@ -133,7 +156,17 @@ pub fn seek(target:&Target,seconds:f64,duration:f64,valid:&dyn Fn()->bool)->Resu
  std::thread::sleep(Duration::from_millis(180));
  let restored_size=resize.as_ref().map(|r|(r.width,r.height));drop(resize);
  if let Some((width,height))=restored_size{let until=Instant::now()+Duration::from_millis(900);while Instant::now()<until{let mut r=RECT::default();if !owned(host,target.pid)||unsafe{GetClientRect(host,&mut r)}.is_err()||r.right==width&&r.bottom==height{break}std::thread::sleep(Duration::from_millis(20));}}
- drop(focus_after_resize);drop(focus);drop(root_focus);Ok(point.actual*duration)
+ drop(focus_after_resize);drop(focus);drop(root_focus);Ok(point.actual)
+}
+
+#[test]
+fn skip_only_clicks_a_bounded_footer_control(){
+ let button=accessibility::Slider{left:480,right:520,top:730,bottom:770};
+ let locate=|button|button_point(button,1100,800,120);
+ assert_eq!(locate(button),Some(Point{x:500,y:750,start:500,actual:0.}));
+ assert!(locate(accessibility::Slider{top:30,bottom:70,..button}).is_none());
+ assert!(locate(accessibility::Slider{right:1200,..button}).is_none());
+ assert!(locate(accessibility::Slider{right:480,..button}).is_none());
 }
 #[cfg(test)]mod tests{use super::*;
  #[test]fn edge_drags_begin_inside_the_resolved_bar_at_each_scale(){for dpi in [96,144,192]{let scale=dpi as f64/96.;let width=(1056.*scale)as i32;let height=(752.*scale)as i32;let track=(300.*scale,756.*scale,735.5*scale);let a=point(track,width,height,dpi,0.).unwrap();let b=point(track,width,height,dpi,1.).unwrap();assert_eq!(a.start,(316.*scale).ceil()as i32);assert_eq!(b.start,(740.*scale).floor()as i32);assert!(a.actual>=0.&&b.actual<=1.);}}

@@ -49,7 +49,7 @@ pub fn draw(scene:&mut Scene,r:Rect,fraction:f64,phase:f64,unit:f64,thumb_size:f
             if end>r.x0+0.5{
                 let fill=rect(r.x0,mid-h/2.,(end-r.x0).max(h*0.5),h);
                 if bar==BarStyle::Gradient{
-                    let gradient=Gradient::new_linear((r.x0,mid),(end.max(r.x0+1.),mid)).with_stops([fg,color(mix(look.fg,0x6C5CE7,0.55))]);
+                    let gradient=Gradient::new_linear((r.x0,mid),(end.max(r.x0+1.),mid)).with_stops([color(mix(look.fg,0xff000000,0.3)),fg,color(mix(look.fg,0xffffffff,0.45))]);
                     scene.fill(Fill::NonZero,Affine::IDENTITY,&gradient,None,&RoundedRect::from_rect(fill,corner));
                 }else{scene.fill(Fill::NonZero,Affine::IDENTITY,fg,None,&RoundedRect::from_rect(fill,corner));}
             }
