@@ -3410,7 +3410,7 @@ impl App {
                     if id == 6 && !self.flag("TranslationButton", true) {
                         continue;
                     }
-                    if self.a1_music() && matches!(id, 2 | 7) {
+                    if r.w <= 0. || (self.a1_music() && id == 7) {
                         continue;
                     }
                     if r.contains(x, y) {
@@ -12963,12 +12963,6 @@ mod mini_behavior_tests {
                     for (id, r) in g.buttons {
                         let x = a.layout.card.x + r.x + r.w / 2.;
                         let y = a.layout.card.y + r.y + r.h / 2.;
-                        // A1 does not paint shuffle/settings; its settings lane is the
-                        // real volume rail and shuffle has no invisible click target.
-                        if a.a1_music() && id == 2 {
-                            assert_eq!(a.hit(x, y), 0, "{name}/{mode}/{id}");
-                            continue;
-                        }
                         if a.a1_music() && id == 7 {
                             assert_ne!(a.hit(x, y), 7, "{name}/{mode}/{id}");
                             continue;

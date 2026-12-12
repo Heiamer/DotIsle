@@ -13,8 +13,7 @@ pub fn cover_corner_radius(card_radius:f64,width:f64,height:f64)->f64{
 }
 /// ColorOS 17 底部 5 键控制带（高 52px，padding: 0 8px 位于 18px 卡片内边距内即 x=26..w-26）：
 /// 严格锁定 [喜欢 38×38] — [上一首 38×38] — [暂停/播放 52×52] — [下一首 38×38] — [音频输出 38×38]，
-/// 并保留 3 个不重叠的兼容槽位（2 模式、6 翻译、7 设置）供旧布局与自定义布局访问。
-fn buttons_at(width:f64,scale:f64,center_y:f64)->[(i32,Rect);8]{
+fn buttons_at(width:f64,scale:f64,center_y:f64)->[(i32,Rect);7]{
     let snap=|v:f64|(v*scale).round_ties_even()/scale;
     let y=snap(center_y);
     let pad=26.; // 18px 卡片水平内边距 + 8px 控制栏内缩
@@ -24,15 +23,13 @@ fn buttons_at(width:f64,scale:f64,center_y:f64)->[(i32,Rect);8]{
     let cx_prev=snap((cx_like+cx_play)*0.5);
     let cx_next=snap((cx_play+cx_audio)*0.5);
     let cx_trans=snap((cx_like+cx_prev)*0.5);
-    let cx_mode=snap((cx_prev+cx_play)*0.5);
     let cx_set=snap((cx_next+cx_audio)*0.5);
     [
-        (2, Rect::new(cx_mode-12., y-12., 24., 24.)),
+        (6, Rect::new(cx_trans-12., y-12., 24., 24.)),
         (9, Rect::new(cx_like-19., y-19., 38., 38.)),
         (3, Rect::new(cx_prev-19., y-19., 38., 38.)),
         (4, Rect::new(cx_play-26., y-26., 52., 52.)),
         (5, Rect::new(cx_next-19., y-19., 38., 38.)),
-        (6, Rect::new(cx_trans-12., y-12., 24., 24.)),
         (7, Rect::new(cx_set-12., y-12., 24., 24.)),
         (16, Rect::new(cx_audio-19., y-19., 38., 38.)),
     ]
@@ -132,7 +129,7 @@ pub fn immersion_amount(layout:MusicLayout,mix:f64,custom:bool)->f64{
 pub struct MusicGeometry {
     pub cover:Rect,pub title:Rect,pub artist:Rect,pub lyric:Rect,pub secondary:Rect,
     pub status_dot:Rect,pub status_text:Rect,pub track:Rect,pub elapsed:Rect,pub total:Rect,
-    pub buttons:[(i32,Rect);8],pub height:f64,pub progress_hit:Rect,pub text_hit:Rect,pub split:f64,pub align:f64,
+    pub buttons:[(i32,Rect);7],pub height:f64,pub progress_hit:Rect,pub text_hit:Rect,pub split:f64,pub align:f64,
     /// Small centred action shown when the player cannot seek; offers the enable flow.
     pub seek_chip:Rect,
     /// The A1 volume rail is a real input target, not paint-only decoration. The

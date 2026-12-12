@@ -437,7 +437,7 @@ func (e *musicEditor) slider(c *ui.Context, p *Palette, label string, x, y, w fl
 func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	e, s := a.musicEditor, &p.Scheme
 	names := map[string]string{"header": "封面与歌曲信息", "lyrics": "当前歌词", "translation": "翻译与下一句", "status": "播放状态", "progress": "播放进度", "controls": "播放控制"}
-	controlNames := map[int]string{2: "播放模式", 9: "喜欢", 16: "音量", 3: "上一首", 4: "播放 / 暂停", 5: "下一首", 6: "翻译", 7: "设置"}
+	controlNames := map[int]string{9: "喜欢", 16: "音量", 3: "上一首", 4: "播放 / 暂停", 5: "下一首", 6: "翻译", 7: "设置"}
 	switch e.Tab {
 	case 0:
 		selected := musicElement{ID: -1}
@@ -528,7 +528,7 @@ func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float3
 			y += 44
 		}
 		y += 16
-		for _, id := range []int{2, 9, 16, 3, 4, 5, 6, 7} {
+		for _, id := range []int{9, 16, 3, 4, 5, 6, 7} {
 			present := false
 			for _, current := range e.Draft.Controls {
 				if id == current {
