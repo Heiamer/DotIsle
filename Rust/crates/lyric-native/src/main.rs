@@ -313,9 +313,11 @@ struct App {
         mpsc::Receiver<(
             u64,
             std::result::Result<Option<renderer::PreparedCover>, String>,
+            Option<PathBuf>,
         )>,
     >,
     pending_cover: Option<Option<renderer::PreparedCover>>,
+    cover_preview: Option<PathBuf>,
     cover_version: u64,
     demo: bool,
     #[cfg(test)]
@@ -635,6 +637,7 @@ impl App {
             snapshot,
             cover_rx: None,
             pending_cover: None,
+            cover_preview: None,
             cover_version: 0,
             demo,
             #[cfg(test)]
@@ -2940,6 +2943,7 @@ impl App {
             }
             self.cover_rx = None;
             self.pending_cover = None;
+            self.cover_preview = None;
             if let Some(r) = &mut self.renderer {
                 r.clear_track_cover();
             }
@@ -2949,7 +2953,7 @@ impl App {
         // Desktop widget lyrics must follow the island frame: wake the settings process so
         // its poll loop refreshes the second-hand snapshot right away instead of waiting out
         // its cadence (widget lyrics used to trail the island by hundreds of milliseconds).
-        if self.snapshot["frame"] != previous["frame"] {
+        if !self.foreground_fullscreen && self.snapshot["frame"] != previous["frame"] {
             if let Some(wake) = &self.settings_wake {
                 wake.signal();
             }
@@ -2957,6 +2961,7 @@ impl App {
         let version = self.snapshot["coverVersion"].as_u64().unwrap_or(0);
         if version != self.cover_version {
             self.cover_version = version;
+            self.cover_preview = None;
             let cover = self.snapshot["cover"].as_str().map(str::to_owned);
             let (tx, rx) = mpsc::channel();
             self.cover_rx = Some(rx);
@@ -2965,9 +2970,13 @@ impl App {
                 let bytes =
                     cover.and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
                 let result = Renderer::prepare_cover(bytes.as_deref());
+                let mut preview = None;
                 if let Ok(Some(p)) = &result {
                     let _ = std::fs::create_dir_all(&cache);
-                    let _ = p.save_preview(&cache.join(format!("cover-{version}.png")));
+                    let path = cache.join(format!("cover-{version}.png"));
+                    if p.save_preview(&path).is_ok() {
+                        preview = Some(path);
+                    }
                     if let Ok(entries) = std::fs::read_dir(&cache) {
                         for e in entries.flatten() {
                             let path = e.path();
@@ -2984,7 +2993,7 @@ impl App {
                         }
                     }
                 }
-                let _ = tx.send((version, result));
+                let _ = tx.send((version, result, preview));
             });
         }
         let lyric = compact::normalize_line(compact::primary(&self.snapshot));
@@ -3424,7 +3433,7 @@ impl App {
                     if id == 6 && !self.flag("TranslationButton", true) {
                         continue;
                     }
-                    if self.a1_music() && matches!(id, 2 | 7) {
+                    if self.a1_music() && id == 2 {
                         continue;
                     }
                     if r.contains(x, y) {
@@ -4024,11 +4033,9 @@ impl App {
             .as_ref()
             .map(|r| r.preview_palette())
             .unwrap_or((0x1b1f25, 0xa9e6cd));
-        let cover = self
-            .data
-            .join("Cache/MusicPreview")
-            .join(format!("cover-{}.png", self.cover_version));
-        json!({"lyricFrame":self.snapshot["frame"],"lyric":self.snapshot["frame"]["currentLine"],"isPureMusic":self.snapshot["frame"]["isPureMusic"],"secondary":s.secondary,"elapsed":s.elapsed,"duration":s.duration,"progress":s.progress,"highlight":s.highlight,"background":format!("#{background:06X}"),"accent":format!("#{accent:06X}"),"coverPath":if cover.is_file(){cover.to_string_lossy().into_owned()}else{String::new()},"width":s.layout.card.w})
+        let cover = self.cover_preview.as_deref().filter(|path| path.is_file())
+            .and_then(Path::to_str).unwrap_or_default();
+        json!({"lyricFrame":self.snapshot["frame"],"lyric":self.snapshot["frame"]["currentLine"],"isPureMusic":self.snapshot["frame"]["isPureMusic"],"secondary":s.secondary,"elapsed":s.elapsed,"duration":s.duration,"progress":s.progress,"highlight":s.highlight,"background":format!("#{background:06X}"),"accent":format!("#{accent:06X}"),"coverPath":cover,"width":s.layout.card.w})
     }
     fn auxiliary_component(&self) -> Option<&str> {
         let index = self.components.iter().position(|c| c == &self.selected)?;
@@ -4397,6 +4404,7 @@ impl App {
             opacity: self.opacity as f32,
             transparent: self.transparent,
             floating: !self.mini() && self.flag("Floating", false),
+            a1_music: self.a1_music(),
             practice_move: self.practice_step() == Some(PracticeStep::Move),
             favorite_enabled: track["sourceApp"]
                 .as_str()
@@ -4753,6 +4761,7 @@ impl App {
         }
     }
     fn show_osd(&mut self, hint: osd::Hint, preview: bool) {
+        if self.fullscreen_suppressed { return; }
         if !preview
             && (!self.flag("SystemStateHintsEnabled", true)
                 || self.flag("PauseNotifications", false))
@@ -4774,7 +4783,6 @@ impl App {
             }
             return;
         }
-        if self.fullscreen_suppressed { return; }
         if self.flag("TaskbarModeEnabled", false) {
             if !preview && (self.top_popup.notice_visible() || self.top_popup.alert_visible()) {
                 return;
@@ -4834,7 +4842,7 @@ impl App {
         if self.demo {
             return;
         }
-        if self.flag("SystemStateHintsEnabled", true) {
+        if self.flag("SystemStateHintsEnabled", true) && !self.fullscreen_suppressed {
             unsafe {
                 self.osd.install(self.hwnd);
             }
@@ -4972,15 +4980,31 @@ impl App {
         if !force && self.last_island_visibility_check.elapsed() < Duration::from_millis(200) { return Ok(()); }
         self.last_island_visibility_check = Instant::now();
         let monitor = self.target_monitor();
-        let probe = if docked { taskbar::probe_for_monitor(monitor) } else { None };
         let was_fullscreen = self.fullscreen_suppressed;
         let was_foreground_fullscreen = self.foreground_fullscreen;
         self.foreground_fullscreen = !self.demo && taskbar::foreground_fullscreen_on(monitor);
         self.fullscreen_suppressed = hide_in_fullscreen && self.foreground_fullscreen;
-        if was_foreground_fullscreen && !self.foreground_fullscreen {
+        if was_foreground_fullscreen != self.foreground_fullscreen {
+            if let Some(backend) = &self.backend { backend.set_fullscreen(self.foreground_fullscreen); }
+            if let Some(wake) = &self.settings_wake { wake.signal(); }
+        }
+        if was_fullscreen != self.fullscreen_suppressed {
+            self.apply_osd();
+            if self.fullscreen_suppressed {
+                self.banner = Default::default();
+                self.banner_todo = None;
+                self.osd_banner = Default::default();
+            }
+        }
+        if (was_foreground_fullscreen && !self.foreground_fullscreen)
+            || (was_fullscreen && !self.fullscreen_suppressed)
+        {
+            self.last_poll = Instant::now() - Duration::from_secs(1);
             self.dirty = true;
         }
-        self.taskbar_suppressed = docked && taskbar::should_suppress(monitor, probe, self.hwnd, self.visual_hwnd);
+        let check_taskbar = docked && !self.fullscreen_suppressed;
+        let probe = if check_taskbar { taskbar::probe_for_monitor(monitor) } else { None };
+        self.taskbar_suppressed = check_taskbar && taskbar::should_suppress(monitor, probe, self.hwnd, self.visual_hwnd);
         if self.island_suppressed() {
             if !was_suppressed {
                 self.hide_island_windows();
@@ -5110,6 +5134,9 @@ impl App {
     }
     unsafe fn tick(&mut self) -> Result<()> {
         self.poll_island_visibility(false)?;
+        if self.fullscreen_suppressed && self.last_tick.elapsed() < Duration::from_millis(125) {
+            return Ok(());
+        }
         if !self.demo {
             let settings = ai_quota::Settings::from_value(&self.settings["AiQuotaMonitor"]);
             if settings.enabled {
@@ -5134,18 +5161,18 @@ impl App {
         self.reap_center();
         self.verify_center_visibility();
         self.ensure_widget_host();
-        if self.opacity > 0.001 {
+        if !self.fullscreen_suppressed && self.opacity > 0.001 {
             self.last_visible = Instant::now();
         }
         // Keep a short reuse window for stacked notices, but release the device
         // while hidden instead of retaining surface/atlas memory for 20 seconds.
         if self.renderer.is_some()
-            && self.opacity <= 0.001 && self.fade_to <= 0.001
+            && (self.fullscreen_suppressed || (self.opacity <= 0.001 && self.fade_to <= 0.001))
             && self.last_visible.elapsed() >= Duration::from_secs(8)
             && !self.banner.visible()
             && !self.osd_banner.visible()
             && !self.bottom_osd.visible()
-            && self.queue.is_empty()
+            && (self.fullscreen_suppressed || self.queue.is_empty())
             && self.cover_rx.is_none()
             && !self.updates.busy()
         {
@@ -5225,12 +5252,11 @@ impl App {
             }
             self.record_history("device", &event.notice(), None);
         }
-        if self.flag("SystemStateHintsEnabled", true) && !self.flag("PauseNotifications", false) {
-            for hint in self.osd.poll(true, true) {
+        if !self.fullscreen_suppressed {
+            let enabled = self.flag("SystemStateHintsEnabled", true) && !self.flag("PauseNotifications", false);
+            for hint in self.osd.poll(enabled, enabled) {
                 self.show_osd(hint, false);
             }
-        } else {
-            self.osd.poll(false, false);
         }
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick);
@@ -5241,7 +5267,7 @@ impl App {
             if !self.demo {
                 let sample = self.screen_time.poll(self.last_context_poll,awake_ms(),self.session_locked);
                 if self.reminder_plugins.enabled() {
-                    self.tick_reminder_plugins(sample, taskbar::blocks_wellness_interrupt());
+                    self.tick_reminder_plugins(sample, self.foreground_fullscreen || taskbar::blocks_wellness_interrupt());
                 }
             }
             self.widget_metrics.poll();
@@ -5293,11 +5319,20 @@ impl App {
                     .as_secs() as i64,
             );
         }
-        if let Some((version, result)) = self.cover_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        let cover = self.cover_rx.as_ref().and_then(|receiver| match receiver.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some((self.cover_version, Err("封面处理线程已退出".into()), None))
+            }
+        });
+        if let Some((version, result, preview)) = cover {
             self.cover_rx = None;
             if version == self.cover_version {
                 match result {
                     Ok(prepared) => {
+                        self.cover_preview = preview;
+                        if let Some(wake) = &self.settings_wake { wake.signal(); }
                         if let Some(r) = &mut self.renderer {
                             r.apply_cover(prepared);
                         } else {
@@ -5311,6 +5346,18 @@ impl App {
                 }
             }
         }
+        if !self.fullscreen_suppressed {
+            self.tick_component_motion(dt);
+        }
+        self.poll_notifications();
+        self.poll_media(false);
+        if self.fullscreen_suppressed {
+            self.poll_reminders();
+            return Ok(());
+        }
+        self.tick_island(dt)
+    }
+    fn tick_component_motion(&mut self, dt: Duration) {
         let old_panel = self.panel.clone();
         self.refresh_components();
         if self.panel != old_panel {
@@ -5361,7 +5408,8 @@ impl App {
         if self.slide.value == 0. {
             self.switching = false;
         }
-
+    }
+    unsafe fn poll_notifications(&mut self) {
         let events = self
             .notification_listener
             .as_ref()
@@ -5459,21 +5507,29 @@ impl App {
             // unmarked, so they are re-checked once notifications resume.
             self.queue.retain(|e| e.todo.is_some());
         }
-        // Snapshot cadence follows activity: a playing track needs the 90 ms refresh
-        // for smooth lyric hand-offs; a paused one only waits for control changes, and
-        // an idle player only waits for a track to appear at all.
+    }
+    fn poll_media(&mut self, state_request: bool) {
         let seek_pending = self.snapshot["mediaCommand"]["action"] == "seek"
             && matches!(self.snapshot["mediaCommand"]["state"].as_str(), Some("queued" | "pending"));
-        let poll_interval = if self.snapshot["isPlaying"] == true || seek_pending {
+        let mut poll_interval = if state_request {
+            Duration::ZERO
+        } else if self.snapshot["isPlaying"] == true || seek_pending {
             Duration::from_millis(32)
         } else if self.snapshot["track"].is_object() {
             Duration::from_millis(250)
         } else {
             Duration::from_millis(400)
         };
+        if self.fullscreen_suppressed {
+            poll_interval = Duration::from_millis(500);
+        } else if self.foreground_fullscreen {
+            poll_interval = poll_interval.max(Duration::from_millis(125));
+        }
         if self.last_poll.elapsed() >= poll_interval {
             self.poll()
         }
+    }
+    unsafe fn tick_island(&mut self, dt: Duration) -> Result<()> {
         if let Some(t) = self.transition {
             self.sampled_ms = self.transition_start.elapsed().as_secs_f64() * 1000.;
             self.frame = t.sample(self.sampled_ms);
@@ -5936,28 +5992,7 @@ impl App {
             let _ = unsafe { self.sync_input_region() };
             self.dirty = true;
         }
-        // Reminders are checked once a second, not per rendered frame.
-        if !self.demo
-            && self.flag("TodoRemindersEnabled", true)
-            && !self.flag("PauseNotifications", false)
-            && self.last_schedule.elapsed() >= Duration::from_secs(1)
-        {
-            self.last_schedule = Instant::now();
-            self.todo_now = todos::Now::local();
-            match self.todos.poll(&self.todo_now) {
-                Ok(due) => {
-                    for t in due {
-                        self.enqueue_todo(&t);
-                    }
-                }
-                Err(e) => {
-                    self.error = Some(e);
-                }
-            }
-        }
-        if !self.demo {
-            self.poll_app_rules();
-        }
+        self.poll_reminders();
         // One banner at a time; the next one starts once the previous is gone.
         if !self.fullscreen_suppressed && self.practice.is_none() && !self.banner.visible() && !self.osd_banner.visible() && !self.alerts.visible() && !self.alerts.pending() && !self.top_popup.visible() && !self.flag("PauseNotifications", false) {
             if !self.queue.is_empty() && (self.flag("TaskbarModeEnabled", false) || self.wake_for_transient_notice()) {
@@ -6003,6 +6038,23 @@ impl App {
         }
         Ok(())
     }
+    unsafe fn poll_reminders(&mut self) {
+        if self.demo { return; }
+        if self.flag("TodoRemindersEnabled", true)
+            && !self.flag("PauseNotifications", false)
+            && self.last_schedule.elapsed() >= Duration::from_secs(1)
+        {
+            self.last_schedule = Instant::now();
+            self.todo_now = todos::Now::local();
+            match self.todos.poll(&self.todo_now) {
+                Ok(due) => {
+                    for todo in due { self.enqueue_todo(&todo); }
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        self.poll_app_rules();
+    }
     unsafe fn request(&mut self, r: Value) -> Value {
         if r["version"] != 1 {
             return json!({"success":false,"message":"请求版本无效"});
@@ -6015,7 +6067,10 @@ impl App {
             self.advance_timers(Instant::now());
         }
         match command {
-            "moduleRefresh"=>{self.module_updates.refresh();json!({"success":true})},
+            "moduleRefresh" => match self.module_updates.refresh() {
+                Ok(()) => json!({"success":true}),
+                Err(message) => json!({"success":false,"message":message}),
+            },
             "moduleStage"=>match self.module_updates.stage(r["value"]["id"].as_str().unwrap_or(""),r["value"]["path"].as_str().unwrap_or("")){Ok(())=>json!({"success":true,"message":"正在校验模块"}),Err(e)=>json!({"success":false,"message":e})},
             "moduleRollback"=>match self.module_updates.rollback(r["value"]["id"].as_str().unwrap_or("")){Ok(())=>json!({"success":true,"message":"正在校验备份"}),Err(e)=>json!({"success":false,"message":e})},
             "moduleCancel"=>match self.module_updates.cancel(){Ok(())=>json!({"success":true}),Err(e)=>json!({"success":false,"message":e})},
@@ -6217,9 +6272,7 @@ impl App {
                 json!({"success":true})
             }
             "state" => {
-                // Refresh the music snapshot so the desktop widget receives the lyric frame
-                // of this instant instead of the GUI loop's stale one (same-thread as poll).
-                self.poll();
+                self.poll_media(true);
 
                 self.todo_now = todos::Now::local();
                 let t = &self.snapshot["track"];
@@ -6327,6 +6380,9 @@ impl App {
                 state["taskbarSuppressed"] = json!(self.taskbar_suppressed);
                 state["fullscreenSuppressed"] = json!(self.fullscreen_suppressed);
                 state["foregroundFullscreen"] = json!(self.foreground_fullscreen);
+                if self.foreground_fullscreen {
+                    state["fullscreenDisplayId"] = json!(displays::monitor_id(self.target_monitor()));
+                }
                 state["reminderPlugins"] = self.reminder_plugins.state();
                 let hydration = self.reminder_plugins.hydration(&self.settings["HydrationToday"], &self.todo_now.date);
                 state["hydrationToday"] = json!({"drankMl":hydration.drank_ml});
@@ -7292,7 +7348,10 @@ impl App {
                 if key == "TaskbarPosition" {
                     next["TaskbarDockAlign"] = json!("Free");
                 }
-                let size_mode_origin = if r["value"]["key"] == "IslandSizeMode"
+                if key == "IslandSizeMode" && next[key] == old[key] {
+                    return json!({"success":true,"message":"已保存"});
+                }
+                let size_mode_origin = if key == "IslandSizeMode"
                     && !self.taskbar_mode()
                     && !self.user_hidden
                     && self.opacity > 0.01
@@ -11385,7 +11444,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 let _ = DestroyWindow(app.hwnd);
                 break;
             }
-            let animating = (app.glow.active() && app.flag("Animation", true))
+            let pace_island = !app.island_suppressed() && !app.foreground_fullscreen;
+            let popup_active = app.bottom_osd.visible() || app.top_popup.visible();
+            let glow_active = pace_island && app.flag("Animation", true) && app.glow.active();
+            let animating = popup_active || pace_island && (glow_active
                 || app.feedback_moving
                 || app.drag_moving
                 || app
@@ -11398,8 +11460,6 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.banner.visible()
                 || app.osd_banner.visible()
                 || app.alerts.visible()
-                || app.top_popup.visible()
-                || app.bottom_osd.visible()
                 || app.island_morph.active()
                 || app.compact_size.moving()
                 || app.flag("Animation", true) && (app.compact_translation_motion.moving() || app.card_translation_motion.moving())
@@ -11411,13 +11471,13 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.custom_from.is_some()
                 || (app.opacity - app.fade_to).abs() > 0.00001
                 || app.lyric_start.elapsed() < Duration::from_millis(250)
-                || app.lyric_marquee_active();
+                || app.lyric_marquee_active());
             // Pace before drawing: Present(1) already waits for the compositor, so
             // this only spends what is left of the frame budget.
             // Only an interaction, a transition, a fade or an arriving lyric needs the panel
             // rate. Steady playback waits on the capped interval, so the loop itself stops
             // waking a 144 Hz panel 144 times a second.
-            let interactive = (app.glow.active() && app.flag("Animation", true))
+            let interactive = popup_active || animating && (glow_active
                 || app.liquid_timer_visible()
                 || app.feedback_moving
                 || app.drag_moving
@@ -11433,18 +11493,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.banner.visible()
                 || app.osd_banner.visible()
                 || app.alerts.visible()
-                || app.top_popup.visible()
-                || app.bottom_osd.visible()
                 || app.switching
                 || app.lyric_start.elapsed() < Duration::from_millis(250)
-                || app.lyric_marquee_active();
-            // A hidden HWND cannot present. Its playback and timers still update
-            // on the heartbeat, without a high-resolution compositor wait.
-            let animating = if app.island_suppressed() || app.foreground_fullscreen {
-                app.bottom_osd.visible() || app.top_popup.visible()
-            } else {
-                animating
-            };
+                || app.lyric_marquee_active());
             if animating {
                 if interactive {
                     pacer.wait();
@@ -11465,7 +11516,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 // The 16 ms poll serves interaction and playback polling. A fully hidden
                 // island with nothing scheduled has neither, so it settles into a slow
                 // heartbeat instead of waking the loop sixty times a second forever.
-                let idle = (app.opacity <= 0.001 || (app.resident_idle() && !app.cursor_inside && app.pressed == 0))
+                let idle = app.island_suppressed() || (app.opacity <= 0.001 || (app.resident_idle() && !app.cursor_inside && app.pressed == 0))
                     && !app.expanded && !app.held && app.dragging.is_none()
                     && !app.drag_moving
                     && !app.banner.visible()
@@ -11477,7 +11528,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     && !app.timers.items.iter().any(|t| t.running);
                 let _ = MsgWaitForMultipleObjectsEx(
                     None,
-                    if idle || app.island_suppressed() { 125 } else if app.foreground_fullscreen { 32 } else { 16 },
+                    if idle { 125 } else if app.foreground_fullscreen { 32 } else { 16 },
                     QS_ALLINPUT,
                     MWMO_INPUTAVAILABLE,
                 );
@@ -11555,6 +11606,106 @@ mod interaction_tests {
     }
     fn app() -> App {
         App::new(PathBuf::new(), PathBuf::new(), true)
+    }
+
+    #[test]
+    fn preview_does_not_reuse_a_previous_process_cover_with_the_same_version() {
+        let mut island = app();
+        island.data = std::env::temp_dir().join(format!("dotisle-cover-review-{}", std::process::id()));
+        let cache = island.data.join("Cache/MusicPreview");
+        std::fs::create_dir_all(&cache).unwrap();
+        let file = cache.join(format!("cover-{}.png", island.cover_version));
+        std::fs::write(&file, b"old").unwrap();
+        assert_eq!(island.music_preview()["coverPath"], "");
+        island.cover_preview = Some(file.clone());
+        assert_eq!(island.music_preview()["coverPath"], json!(file));
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(island.music_preview()["coverPath"], "");
+        std::fs::remove_dir(cache).unwrap();
+        std::fs::remove_dir(island.data.join("Cache")).unwrap();
+        std::fs::remove_dir(&island.data).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a Windows GPU and bundled fonts"]
+    fn expanded_music_light_frames() {
+        let mut app = app();
+        app.opacity = 1.;
+        app.frame = Frame::expanded();
+        app.transition = None;
+        app.expanded = true;
+        app.selected = "music".into();
+        app.settings["IslandMaterial"] = json!("SmokedCrystal");
+        app.settings["MusicExpandedLayout"] = json!("SideBySide");
+        app.music_mix = 0.;
+        app.rebuild_layout();
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Assets");
+        let width = (app.layout.host.w * 1.5).ceil() as u32;
+        let height = (app.layout.host.h * 1.5).ceil() as u32;
+        let window = unsafe {
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("DotIsle light test"), WS_POPUP,
+                0, 0, width as i32, height as i32, None, None, None, None).unwrap()
+        };
+        let mut renderer = unsafe {
+            let mut renderer = Renderer::new(window, width, height, 144., &assets.join("Fonts/NotoSansSC.ttf")).unwrap();
+            renderer.set_cover(Some(&std::fs::read(assets.join("DeviceIcons/headphones-128.png")).unwrap())).unwrap();
+            renderer.set_cover(Some(&std::fs::read(assets.join("DemoCover.png")).unwrap())).unwrap();
+            renderer
+        };
+        let mut scene = app.scene();
+        scene.layout_scale = 1.5;
+        scene.controls_opacity = 1.;
+        scene.preset_enter = 1.;
+        scene.animate = true;
+        scene.playing = true;
+        scene.has_track = true;
+        scene.play_shape = 1.;
+        scene.progress = 159. / 258.;
+        scene.elapsed = 159.;
+        scene.duration = 258.;
+        scene.title = "City Lights";
+        scene.artist = "DotIsle";
+        scene.lyric = "晚风掠过海岸线";
+        scene.has_lyric = true;
+        scene.lyric_age_ms = 1000.;
+        let mut capture = |name: &str, scene: &renderer::Scene<'_>| {
+            let png = renderer.capture_layout_frame(scene).unwrap();
+            if let Some(path) = std::env::var_os("DOTISLE_LIGHT_EVIDENCE") {
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::write(Path::new(&path).join(format!("{name}.png")), &png).unwrap();
+            }
+            image::load_from_memory(&png).unwrap().into_rgba8()
+        };
+        if std::env::var_os("DOTISLE_LIGHT_EVIDENCE").is_some() {
+            for index in 0..=30 {
+                scene.cover_age_ms = f64::from(index) * 1000. / 30.;
+                capture(&format!("frame-{index:02}"), &scene);
+            }
+        }
+        let mut frames = Vec::new();
+        for age in [0., 70., 140., 240., 450., 820.] {
+            scene.cover_age_ms = age;
+            frames.push(capture(&format!("switch-{age:03}"), &scene));
+        }
+        let pixel = |frame: &image::RgbaImage, left: f64, top: f64| {
+            frame.get_pixel(((app.layout.card.x + left) * 1.5) as u32, ((app.layout.card.y + top) * 1.5) as u32)[0]
+        };
+        assert!(pixel(&frames[2], 12., 48.) > pixel(&frames[5], 12., 48.).saturating_add(20));
+        scene.animate = false;
+        scene.cover_age_ms = 140.;
+        let still = capture("animation-off", &scene);
+        assert_eq!(pixel(&still, 12., 48.), pixel(&frames[5], 12., 48.));
+        scene.animate = true;
+        scene.cover_age_ms = 820.;
+        scene.progress_glow = false;
+        let plain = capture("glow-off", &scene);
+        let track = app.music_geometry().track;
+        let tail = track.x + track.w * scene.progress - 18.;
+        assert!(pixel(&frames[5], tail, track.y - 3.) > pixel(&plain, tail, track.y - 3.));
+        scene.transport_theme = dotisle_render::transport::TransportTheme::Halo;
+        assert!(plain != capture("halo", &scene));
+        drop(renderer);
+        unsafe { DestroyWindow(window).unwrap(); }
     }
 
     #[test]
@@ -12636,6 +12787,22 @@ mod hide_gesture_tests {
     }
 
     #[test]
+    fn reapplying_current_size_mode_preserves_island_interaction() {
+        let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
+        app.opacity = 1.;
+        app.settings["Animation"] = json!(true);
+        app.settings["IslandSizeMode"] = json!("Classic");
+        app.seeking = true;
+        app.pressed = 1;
+        let result = unsafe {
+            app.request(json!({"version":1,"command":"update","value":{"key":"IslandSizeMode","value":"Classic"}}))
+        };
+        assert_eq!(result["success"], true, "{result}");
+        assert!(app.seeking && app.pressed == 1);
+        assert!(!app.island_morph.active());
+    }
+
+    #[test]
     fn size_mode_toggle_starts_from_previous_geometry_instead_of_target() {
         let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
         a.opacity = 1.;
@@ -12649,6 +12816,27 @@ mod hide_gesture_tests {
         assert_eq!(a.island_morph.mode(), morph_transition::IslandMode::Mini);
         let p0 = a.island_morph.presentation(0., a.layout.host);
         assert!(p0.rect.h >= 38. && p0.mini_mix < 0.05, "expected start from classic capsule, got {:?}", p0);
+    }
+
+    #[test]
+    fn fullscreen_state_requests_share_the_heartbeat_snapshot() {
+        let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
+        app.foreground_fullscreen = true;
+        app.fullscreen_suppressed = true;
+        let previous = Instant::now() - Duration::from_millis(200);
+        app.last_poll = previous;
+        app.poll_media(false);
+        app.poll_media(true);
+        assert_eq!(app.last_poll, previous);
+        app.fullscreen_suppressed = false;
+        app.poll_media(true);
+        assert!(app.last_poll > previous);
+        let latest = app.last_poll;
+        app.poll_media(true);
+        assert_eq!(app.last_poll, latest);
+        app.foreground_fullscreen = false;
+        app.poll_media(true);
+        assert!(app.last_poll > latest);
     }
 
     #[test]
@@ -12931,15 +13119,14 @@ mod mini_behavior_tests {
                     for (id, r) in g.buttons {
                         let x = a.layout.card.x + r.x + r.w / 2.;
                         let y = a.layout.card.y + r.y + r.h / 2.;
-                        // A1 does not paint shuffle/settings; its settings lane is the
-                        // real volume rail and shuffle has no invisible click target.
                         if a.a1_music() && id == 2 {
                             assert_eq!(a.hit(x, y), 0, "{name}/{mode}/{id}");
                             continue;
                         }
                         if a.a1_music() && id == 7 {
-                            assert_ne!(a.hit(x, y), 7, "{name}/{mode}/{id}");
-                            continue;
+                            let audio = g.buttons.iter().find(|(button, _)| *button == 16).unwrap().1;
+                            assert!(r.x + r.w <= audio.x);
+                            assert!(r.y + r.h <= g.volume_hit.y);
                         }
                         assert_eq!(a.hit(x, y), id, "{name}/{mode}/{id}");
                     }

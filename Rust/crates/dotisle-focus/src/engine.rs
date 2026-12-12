@@ -245,7 +245,6 @@ impl Timer {
             w.waiting = false;
         }
         self.elapsed_ms = self.limit_ms();
-        self.revision += 1
     }
 }
 pub fn format_time(s: u64) -> String {
@@ -489,17 +488,6 @@ impl Store {
     }
     pub fn act(&mut self, id: &str, action: &str, revision: Option<u64>) -> Result<(), String> {
         let old = self.items.clone();
-        if action == "delete" {
-            if !self.items.iter().any(|t| t.id == id) {
-                return Err("计时器不存在".into());
-            }
-            self.items.retain(|t| t.id != id);
-            if let Err(e) = self.persist() {
-                self.items = old;
-                return Err(e);
-            }
-            return Ok(());
-        }
         let t = self
             .items
             .iter_mut()
@@ -512,6 +500,10 @@ impl Store {
             if expected != t.revision {
                 return Err("计时状态已变化，请刷新后重试".into());
             }
+        }
+        if action == "delete" {
+            self.items.retain(|timer| timer.id != id);
+            return self.persist().inspect_err(|_| self.items = old);
         }
         match action {
             "toggle" => {
@@ -990,6 +982,18 @@ mod tests {
         assert_eq!(s.items[0].workflow.as_ref().unwrap().stage_index, 1);
         assert_eq!(s.items[0].clock(), "25:00");
         assert!(s.items[0].running);
+    }
+    #[test]
+    fn stale_delete_preserves_the_timer_and_finish_advances_once() {
+        let mut timers = store();
+        let id = timers.create(&json!({"mode":"workflow", "stages":stages()})).unwrap();
+        let revision = timers.items[0].revision;
+        timers.act(&id, "pause", Some(revision)).unwrap();
+        assert!(timers.act(&id, "delete", Some(revision)).is_err());
+        timers.act(&id, "end", Some(revision + 1)).unwrap();
+        assert_eq!(timers.items[0].revision, revision + 2);
+        timers.act(&id, "delete", Some(revision + 2)).unwrap();
+        assert!(timers.items.is_empty());
     }
     #[test]
     fn stale_revision_prevents_a_double_next() {

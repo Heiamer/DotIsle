@@ -2,6 +2,7 @@ package ui
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"dotisle/settings/prefs"
@@ -49,6 +50,78 @@ func recordIslandWrites60(a *App) (map[string]any, *bool) {
 		return map[string]any{"success": true}, nil
 	}
 	return sent, &quotaSent
+}
+
+func TestIslandOrderFollowsReconnectWithoutOverwritingPendingDrag(t *testing.T) {
+	app := applyTestApp60(t)
+	packet := func(first string) map[string]any {
+		order := sanitizeModuleOrder60([]string{first})
+		slots := make([]any, len(order))
+		for index, key := range order {
+			slots[index] = key
+		}
+		return map[string]any{"settings": map[string]any{"IslandModuleOrder": slots}}
+	}
+	app.ApplyPacket(packet("focus"), true, "")
+	if app.islandDraft.order[0] != "focus" {
+		t.Fatal("reconnect ignored the native order", app.islandDraft.order)
+	}
+	app.moveIslandModule60(0, 2)
+	want := slices.Clone(app.islandDraft.order)
+	app.ApplyPacket(packet("devices"), true, "")
+	sent, _ := recordIslandWrites60(app)
+	app.applyIsland60()
+	if !slices.Equal(sent["IslandModuleOrder"].([]string), want) {
+		t.Fatal("pending drag was overwritten", sent)
+	}
+	app.ApplyPacket(packet("quota"), true, "")
+	if app.islandDraft.order[0] != "quota" {
+		t.Fatal("acknowledged order stayed pinned", app.islandDraft.order)
+	}
+}
+
+func TestIslandApplyAcknowledgesOnlyTheSubmittedModuleValues(t *testing.T) {
+	app := applyTestApp60(t)
+	app.islandDraft.modules["devices"] = false
+	app.onRequest = func(name string, value any) (map[string]any, error) {
+		if name == "update" && value.(map[string]any)["key"] == "DeviceRemindersEnabled" {
+			app.islandDraft.modules["devices"] = true
+			app.islandDraft.dirty = true
+		}
+		return map[string]any{"success": true}, nil
+	}
+	app.applyIsland60()
+	app.ApplyPacket(map[string]any{"settings": map[string]any{"DeviceRemindersEnabled": false}}, true, "")
+	if app.islandDraft.native.devices || !app.islandDraft.modules["devices"] || !app.islandDraft.dirty {
+		t.Fatal("acknowledgement erased a later user edit", app.islandDraft)
+	}
+}
+
+func TestIslandPreviewPausedMusicStillRefreshesSatellite(t *testing.T) {
+	app := applyTestApp60(t)
+	app.State["activeComponent"] = "music"
+	app.State["isPlaying"] = false
+	app.State["components"] = []string{"music", "timer:1"}
+	app.islandPreview60 = 1
+	key, static := app.islandPreviewCache60(nil)
+	if static {
+		t.Fatal("paused music must not freeze a live satellite")
+	}
+	app.State["components"] = []string{"music"}
+	if next, _ := app.islandPreviewCache60(nil); next == key {
+		t.Fatal("removing a timer must invalidate the preview")
+	}
+	app.islandPreview60 = 0
+	if _, static := app.islandPreviewCache60(nil); !static {
+		t.Fatal("paused music alone should still reuse the preview")
+	}
+	for setting, value := range map[string]any{"TransportTheme": "Halo", "LyricProgressColor": "#123456", "ProgressBarStyle": "Thin"} {
+		before, _ := app.islandPreviewCache60(nil)
+		app.settings()[setting] = value
+		if after, _ := app.islandPreviewCache60(nil); before == after {
+			t.Fatalf("%s must invalidate paused preview", setting)
+		}
+	}
 }
 
 func TestIslandDraft60NativeSnapshotBeatsLocalMirror(t *testing.T) {

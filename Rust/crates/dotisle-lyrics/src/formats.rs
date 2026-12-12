@@ -1,7 +1,7 @@
 //! Parsers produce one millisecond timeline; no intermediate compatibility document.
 use lyric_core::models::*;
 use regex::Regex;
-use std::sync::LazyLock;
+use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 static LRC:LazyLock<Regex>=LazyLock::new(||Regex::new(r"\[(\d{1,3}):(\d{2}(?:[.:]\d{1,3})?)\]").unwrap());
 static HEAD:LazyLock<Regex>=LazyLock::new(||Regex::new(r"^\[(\d+),(\d+)\]").unwrap());
 static ANGLE:LazyLock<Regex>=LazyLock::new(||Regex::new(r"<(\d{1,3}:\d{2}(?:\.\d{1,3})?)>").unwrap());
@@ -31,10 +31,44 @@ fn collapse_word_whitespace(s:&str)->String{
 }
 pub fn parse(payload:&Payload)->Result<Lyrics,String>{
  if payload.instrumental{return Ok(Lyrics::instrumental())}if payload.original.len()>LIMIT{return Err("lyric exceeds size limit".into())}
- let plain=match payload.format{Format::Krc=>if payload.original.lines().any(|l|HEAD.is_match(l)){payload.original.trim_start_matches('\u{feff}').to_owned()}else{crate::crypto::krc_text(payload.original.as_bytes())?},Format::Qrc=>{if payload.original.trim().bytes().all(|b|b.is_ascii_hexdigit())&&!payload.original.trim().is_empty(){crate::crypto::qrc_text(payload.original.trim())?}else{payload.original.clone()}},_=>payload.original.clone()};
- let plain=if payload.format==Format::Qrc&&plain.contains("LyricContent="){qrc_body(&plain)?}else{plain};
- let mut lyrics=match payload.format{Format::Lrc=>lrc(&plain),Format::Qrc if !plain.lines().any(|l|HEAD.is_match(l))=>lrc(&plain),Format::Qrc|Format::Yrc|Format::Krc=>word_lines(&plain,payload.format),Format::Ttml=>ttml(&plain)?,Format::Text=>Lyrics{lines:plain.lines().map(collapse_inline_whitespace).filter(|l|!l.is_empty()).map(|text|Cue{text,..Default::default()}).collect(),timed:false,instrumental:false}};
- lyrics.finalize();if !payload.translation.trim().is_empty(){let translated=if payload.translation.contains("LyricContent="){qrc_body(&payload.translation).unwrap_or_default()}else{payload.translation.clone()};let mut translated=if translated.lines().any(|l|HEAD.is_match(l)){word_lines(&translated,Format::Qrc)}else{lrc(&translated)};translated.finalize();merge_translations(&mut lyrics,&translated)}
+ let original = payload.original.trim_start_matches('\u{feff}');
+ let plain = match payload.format {
+     Format::Krc if !original.lines().any(|line| HEAD.is_match(line)) => {
+         Cow::Owned(crate::crypto::krc_text(original.as_bytes())?)
+     }
+     Format::Qrc if !original.trim().is_empty() && original.trim().bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+         Cow::Owned(crate::crypto::qrc_text(original.trim())?)
+     }
+     _ => Cow::Borrowed(original),
+ };
+ let plain = if payload.format == Format::Qrc && plain.contains("LyricContent=") {
+     Cow::Owned(qrc_body(&plain)?)
+ } else { plain };
+ let plain = plain.trim_start_matches('\u{feff}');
+ let mut lyrics = match payload.format {
+     Format::Lrc => lrc(plain),
+     Format::Qrc if !plain.lines().any(|line| HEAD.is_match(line)) => lrc(plain),
+     Format::Qrc | Format::Yrc | Format::Krc => word_lines(plain, payload.format),
+     Format::Ttml => ttml(plain)?,
+     Format::Text => {
+         let lines = plain.lines().map(collapse_inline_whitespace)
+             .filter(|line| !line.is_empty())
+             .map(|text| Cue { text, ..Default::default() }).collect();
+         let mut lyrics = Lyrics { lines, ..Default::default() };
+         lyrics.finalize();
+         lyrics
+     }
+ };
+ if !payload.translation.trim().is_empty() {
+     let translated = if payload.translation.contains("LyricContent=") {
+         Cow::Owned(qrc_body(&payload.translation).unwrap_or_default())
+     } else { Cow::Borrowed(payload.translation.as_str()) };
+     let translated = translated.trim_start_matches('\u{feff}');
+     let translated = if translated.lines().any(|line| HEAD.is_match(line)) {
+         word_lines(translated, Format::Qrc)
+     } else { lrc(translated) };
+     merge_translations(&mut lyrics, &translated);
+ }
  if payload.format==Format::Krc{if let Some(language)=plain.lines().find_map(|l|l.strip_prefix("[language:").and_then(|s|s.strip_suffix(']'))){krc_translations(&mut lyrics,language);}}
  if lyrics.lines.len()<=2&&lyrics.lines.iter().any(|l|l.text.contains("纯音乐")||l.text.to_lowercase().contains("instrumental")){lyrics.instrumental=true;}
  Ok(lyrics)
@@ -46,13 +80,31 @@ fn qrc_body(xml:&str)->Result<String,String>{
  let doc=roxmltree::Document::parse(&escaped).map_err(|e|e.to_string())?;doc.descendants().find_map(|n|n.attribute("LyricContent")).map(str::to_owned).ok_or("QRC content missing".into())
 }
 pub fn lrc(input:&str)->Lyrics{
+ let input = input.trim_start_matches('\u{feff}');
  let offset=input.lines().find_map(|l|l.trim().strip_prefix("[offset:").and_then(|s|s.strip_suffix(']')).and_then(|s|s.parse::<i64>().ok())).unwrap_or(0).clamp(-86_400_000,86_400_000);
- let mut lines=Vec::new();
- for row in input.trim_start_matches('\u{feff}').lines().take(50_000){
+ let mut lines = BTreeMap::<u64, Cue>::new();
+ for row in input.lines().take(50_000){
   let stamps=LRC.captures_iter(row).collect::<Vec<_>>();let Some(last)=stamps.last()else{continue};let body=row[last.get(0).unwrap().end()..].trim();
-  for stamp in &stamps{let Some(at)=time(&format!("{}:{}",&stamp[1],stamp[2].replacen('.',".",1).replacen(':',".",1)))else{continue};let at=adjusted(at,offset);let tags=ANGLE.captures_iter(body).collect::<Vec<_>>();let mut words=Vec::new();
+  let plain = ANGLE.replace_all(body, "");
+  let text = collapse_inline_whitespace(&RELATIVE_WORD.replace_all(&plain, ""));
+  if text.is_empty() { continue; }
+  let tags = ANGLE.captures_iter(body).collect::<Vec<_>>();
+  let relative = RELATIVE_WORD.captures_iter(body).collect::<Vec<_>>();
+  for stamp in &stamps {
+   let Some(at) = time(&format!("{}:{}", &stamp[1], stamp[2].replacen(':', ".", 1))) else { continue };
+   let at = adjusted(at, offset);
+   if let Some(old) = lines.get_mut(&at) {
+       if old.text != text {
+           if old.translation.is_none() {
+               old.translation = Some(text.clone());
+           } else if old.romanization.is_none() && old.translation.as_deref() != Some(&text) {
+               old.romanization = Some(text.clone());
+           }
+       }
+       continue;
+   }
+   let mut words = Vec::new();
    for(i,tag)in tags.iter().enumerate(){let text_end=tags.get(i+1).map(|t|t.get(0).unwrap().start()).unwrap_or(body.len());let text=collapse_word_whitespace(&body[tag.get(0).unwrap().end()..text_end]);let Some(start)=time(&tag[1])else{continue};let end=tags.get(i+1).and_then(|t|time(&t[1])).unwrap_or(start+500);if !text.is_empty(){words.push(Word{at:adjusted(start,offset),until:adjusted(end,offset),text});}}
-   let relative = RELATIVE_WORD.captures_iter(body).collect::<Vec<_>>();
    for (i, tag) in relative.iter().enumerate() {
        let end = relative.get(i + 1).map_or(body.len(), |next| next.get(0).unwrap().start());
        let text = collapse_word_whitespace(&body[tag.get(0).unwrap().end()..end]);
@@ -62,22 +114,10 @@ pub fn lrc(input:&str)->Lyrics{
            }
        }
    }
-   let plain = ANGLE.replace_all(body, "");
-   let text = collapse_inline_whitespace(&RELATIVE_WORD.replace_all(&plain, ""));
-   if let Some(old) = lines.iter_mut().find(|line: &&mut Cue| line.at == at) {
-       if !text.is_empty() && old.text != text {
-           if old.translation.is_none() {
-               old.translation = Some(text);
-           } else if old.romanization.is_none() && old.translation.as_deref() != Some(&text) {
-               old.romanization = Some(text);
-           }
-       }
-   } else {
-       lines.push(Cue { at, text, words, ..Default::default() });
-   }
+   lines.insert(at, Cue { at, text: text.clone(), words, ..Default::default() });
   }
  }
- let mut result=Lyrics{lines,timed:true,instrumental:false};result.finalize();result
+ let mut result=Lyrics{lines:lines.into_values().collect(),timed:true,instrumental:false};result.finalize();result
 }
 fn word_lines(input:&str,format:Format)->Lyrics{
  let pattern=match format{Format::Krc=>r"<(\d+),(\d+),\d+>",Format::Yrc=>r"\((\d+),(\d+),\d+\)",_=>r"\((\d+),(\d+)\)"};let word=Regex::new(pattern).unwrap();let mut lines=Vec::new();
@@ -86,9 +126,29 @@ fn word_lines(input:&str,format:Format)->Lyrics{
   }
   let text=collapse_inline_whitespace(&word.replace_all(body,""));lines.push(Cue{at,until:at.saturating_add(length),text,words,translation:None,romanization:None});
  }
- Lyrics{lines,timed:true,instrumental:false}
+ let mut lyrics = Lyrics { lines, timed: true, instrumental: false };
+ lyrics.finalize();
+ lyrics
 }
-fn merge_translations(target:&mut Lyrics,translated:&Lyrics){for line in &mut target.lines{if let Some(t)=translated.lines.iter().min_by_key(|t|t.at.abs_diff(line.at)).filter(|t|t.at.abs_diff(line.at)<=200){let cleaned=collapse_inline_whitespace(&t.text);if !cleaned.is_empty()&&cleaned!=line.text{line.translation=Some(cleaned);}}}}
+fn merge_translations(target: &mut Lyrics, translated: &Lyrics) {
+    let mut upcoming = translated.lines.iter().peekable();
+    let mut previous: Option<&Cue> = None;
+    for line in &mut target.lines {
+        while let Some(candidate) = upcoming.next_if(|cue| cue.at <= line.at) {
+            if previous.is_none_or(|prior| prior.at != candidate.at) {
+                previous = Some(candidate);
+            }
+        }
+        let nearest = previous.into_iter().chain(upcoming.peek().copied())
+            .min_by_key(|cue| cue.at.abs_diff(line.at));
+        if let Some(cue) = nearest.filter(|cue| cue.at.abs_diff(line.at) <= 200) {
+            let cleaned = collapse_inline_whitespace(&cue.text);
+            if !cleaned.is_empty() && cleaned != line.text {
+                line.translation = Some(cleaned);
+            }
+        }
+    }
+}
 fn krc_translations(target:&mut Lyrics,encoded:&str){use base64::Engine;let Ok(bytes)=base64::engine::general_purpose::STANDARD.decode(encoded)else{return};let Ok(data)=serde_json::from_slice::<serde_json::Value>(&bytes)else{return};if let Some(rows)=data["content"].as_array(){for group in rows{if group["type"].as_i64()!=Some(1){continue}if let Some(rows)=group["lyricContent"].as_array(){for(line,row)in target.lines.iter_mut().zip(rows){let text=collapse_inline_whitespace(&row.as_array().map(|a|a.iter().filter_map(|v|v.as_str()).collect::<String>()).unwrap_or_default());if !text.is_empty(){line.translation=Some(text)}}}}}}
 fn inherited(n:roxmltree::Node,key:&str)->Option<u64>{n.ancestors().find_map(|n|n.attribute(key).and_then(time))}
 fn xml_text(n:roxmltree::Node)->String{n.descendants().filter(|d|d.is_text()).filter_map(|d|d.text()).collect::<String>()}
@@ -98,9 +158,38 @@ fn ttml(input:&str)->Result<Lyrics,String>{
   for node in p.children(){if node.is_text(){cue.text.push_str(node.text().unwrap_or(""));continue}if !node.is_element(){continue}if node.tag_name().name()=="br"{cue.text.push('\n');continue}let role=node.attributes().find(|a|a.name()=="role").map(|a|a.value()).unwrap_or("");if role.contains("translation"){let tr=collapse_inline_whitespace(&xml_text(node));if !tr.is_empty(){cue.translation=Some(tr);}continue}if role.contains("romanization"){continue}let raw=xml_text(node);cue.text.push_str(&raw);if let Some(start)=node.attribute("begin").and_then(time){let end=node.attribute("end").and_then(time).unwrap_or(until);cue.words.push(Word{at:start,until:end,text:collapse_word_whitespace(&raw)});}}
   cue.text=collapse_inline_whitespace(&cue.text);result.lines.push(cue);
  }
+ result.finalize();
  Ok(result)
 }
 #[cfg(test)]mod tests{use super::*;
+ #[test]
+ fn blank_cues_do_not_swallow_words_at_the_same_time() {
+     let lyrics = lrc("[00:03]\n[00:03]<0,200>朝<200,300>霧\n[00:03]晨雾\n[00:03]asagiri");
+     assert_eq!(lyrics.lines.len(), 1);
+     let line = &lyrics.lines[0];
+     assert_eq!(line.text, "朝霧");
+     assert_eq!(line.words.len(), 2);
+     assert_eq!(line.translation.as_deref(), Some("晨雾"));
+     assert_eq!(line.romanization.as_deref(), Some("asagiri"));
+ }
+ #[test]
+ fn leading_bom_does_not_hide_offset_or_first_word_line() {
+     let lyrics = lrc("\u{feff}[offset:-125]\n[00:01]晨雾");
+     assert_eq!(lyrics.lines[0].at, 875);
+     for (format, text) in [(Format::Yrc, "(1000,500,0)晨"), (Format::Krc, "<0,500,0>晨"), (Format::Qrc, "晨(1000,500)")] {
+         let lyrics = p(format, &format!("\u{feff}[1000,500]{text}"));
+         assert_eq!(lyrics.lines[0].text, "晨");
+     }
+ }
+ #[test]
+ fn translations_prefer_earlier_ties_and_respect_tolerance() {
+     let mut lyrics = lrc("[00:03]c\n[00:01]a\n[00:02]b");
+     let extra = lrc("[00:03.201]远\n[00:01.10]后\n[00:00.90]前\n[00:01.80]边界");
+     merge_translations(&mut lyrics, &extra);
+     assert_eq!(lyrics.lines[0].translation.as_deref(), Some("前"));
+     assert_eq!(lyrics.lines[1].translation.as_deref(), Some("边界"));
+     assert_eq!(lyrics.lines[2].translation, None);
+ }
  fn p(format:Format,s:&str)->Lyrics{parse(&Payload{format,original:s.into(),translation:String::new(),instrumental:false}).unwrap()}
  #[test]fn repeated_timestamps_offsets_and_translation(){let mut l=p(Format::Lrc,"[offset:-125]\n[00:03.750][00:09.100]星光\n[00:03.750]Starlight\n[00:14.000]终点");assert_eq!(l.lines.len(),3);assert_eq!(l.lines[0].at,3625);assert_eq!(l.lines[0].translation.as_deref(),Some("Starlight"));assert_eq!(l.lines[0].until,8975);l.finalize();}
  #[test]fn formats_keep_real_word_timing(){for(format,s)in [(Format::Yrc,"[4250,2100](4250,700,0)夜(4950,1400,0)航"),(Format::Krc,"[4250,2100]<0,700,0>夜<700,1400,0>航"),(Format::Qrc,"[4250,2100]夜(4250,700)航(4950,1400)")]{let l=p(format,s);assert_eq!(l.lines[0].text,"夜航");assert_eq!(l.lines[0].words[1].at,4950);assert_eq!(l.lines[0].words[1].until,6350);}}

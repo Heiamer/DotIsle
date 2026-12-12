@@ -211,14 +211,28 @@ impl Media{
         }
         if self.artwork.select(cover_key.clone(),now){self.cover_rx=None;self.cover_retry=now;}
         if events!=self.cover_events{self.cover_retry=now;self.cover_events=events;}
-        if let Some((key,bytes))=self.cover_rx.as_ref().and_then(|r|r.try_recv().ok()){
-            self.cover_rx=None;self.artwork.accept(&key,bytes,now);
+        if let Some(receiver) = &self.cover_rx {
+            match receiver.try_recv() {
+                Ok((key, bytes)) => {
+                    self.cover_rx = None;
+                    self.artwork.accept(&key, bytes, now);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.cover_rx = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
         }
         // Thumbnail streams are independent of song metadata/timeline polling.
         if self.cover_rx.is_none()&&now>=self.cover_retry{
             self.cover_retry=now+Duration::from_millis(if self.artwork.bytes.is_none(){350}else{1500});
             let props=props.clone();let key=cover_key.clone();let(tx,rx)=mpsc::channel();self.cover_rx=Some(rx);
-            std::thread::spawn(move||{unsafe{let _=windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);}let bytes=Self::cover(&props).ok().flatten();let _=tx.send((key,bytes));});
+            std::thread::spawn(move || {
+                use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+                let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+                let bytes = Self::cover(&props).ok().flatten();
+                drop(props);
+                if initialized { unsafe { RoUninitialize() }; }
+                let _ = tx.send((key, bytes));
+            });
         }
         let is_media=!title.trim().is_empty()&&status_name!="Closed";
         let track=if is_media{Some(Track{id:format!("{source}|{title}|{artist}"),title,artist,album,source_app:source,duration:Duration::from_secs_f64(duration.min(86400.)),song_id})}else{None};

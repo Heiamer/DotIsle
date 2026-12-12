@@ -14,7 +14,7 @@ import (
 func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
 	Label(c, "桌面组件库", x, y, 18, s.OnSurface, true, w)
-	Label(c, "macOS 27 · 176×176 / 368×176 / 368×368 DIP · 两档实底材质", x, y+34, 12, s.OnSurfaceVariant, false, w)
+	Label(c, "选择外观和组件，添加后可在桌面右键调整大小。", x, y+34, 12, s.OnSurfaceVariant, false, w)
 	y += 76
 	y = a.widgetLibraryPanel(c, p, x, y, w) + 22
 	y = a.widgetMaterialShowcase(c, p, x, y, w) + 30
@@ -37,7 +37,11 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 		columns = 1
 	}
 	cw := (w - float32(columns-1)*20) / float32(columns)
-	cardH := float32(306)
+	cardH := float32(266)
+	accent, stageColor := uint32(0x0088FF), uint32(0xF5F5F7)
+	if p.Dark {
+		accent, stageColor = 0x0091FF, 0x161618
+	}
 	if len(entries) == 0 {
 		// Empty search/category state: no card and no add target, never a hidden kind.
 		Panel(c, p, x, y+30, w, 92, s.Container)
@@ -52,7 +56,7 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 		Label(c, hint, x+24, y+75, 11, s.OnSurfaceVariant, false, w-48)
 		y += 134
 	} else {
-		Label(c, "点击预览选择组件，可在桌面右键调整尺寸和材质。", x, y+26, 11, s.OnSurfaceVariant, false, w)
+		Label(c, "标有「示例」的内容只用于预览。", x, y+26, 11, s.OnSurfaceVariant, false, w)
 		y += 58
 		type galleryCard struct {
 			widgetLibraryEntry
@@ -71,7 +75,8 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 				continue
 			}
 			selected := hasSelection && entry.kind == selectedKind && a.widgetSizeOf(entry.kind) == entry.size
-			appleWidgetSurface(c, p, overviewRect{"", xx, yy, cw, cardH})
+			ui.Box(c).Absolute().Left(xx).Top(yy).Width(cw).Height(cardH).Radius(18).
+				Background(Col(s.Container)).Border(1, AlphaCol(s.OnSurface, 0.1)).IgnoreInput(true)
 			// The preview stage is the explicit selection target; it keeps native proportions.
 			size := entry.size
 			dims := widgetDims(size)
@@ -83,38 +88,45 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 				scale = v
 			}
 			stage := ui.ButtonBase(c).Key("select-" + entry.kind + ":" + size).Absolute().Left(xx + 12).Top(yy + 12).
-				Width(cw - 24).Height(184).Radius(17).Cursor(ui.CursorPointer)
+				Width(cw - 24).Height(184).Radius(14).Background(Col(stageColor)).Cursor(ui.CursorPointer)
 			if selected {
-				stage.Border(2, Col(s.Primary))
-			} else {
-				stage.Border(1, AlphaCol(s.OnSurface, 0.08))
+				stage.Border(2, Col(accent))
 			}
 			if stage.Clicked() {
 				a.setWidgetLibrarySelection(entry.kind)
 				a.setWidgetSize(entry.kind, size)
 				a.setWidgetLibraryValue("_defaultSize", size)
 			}
+			detail := fmt.Sprintf("%d × %d DIP", int(dims[0]), int(dims[1]))
 			stage.Children(func() {
-				ui.Box(c).Absolute().Fill().IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-					paintWidgetWallpaperStage(pc, r)
-				})
-				a.nativeWidgetPreview(c, entry.kind, size, (cw-24-float32(dims[0])*scale)/2, (184-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale)
-				if selected {
-					ui.Box(c).Absolute().Left(cw - 24 - 28).Top(8).Width(20).Height(20).Radius(10).
-						Background(Col(s.Primary)).IgnoreInput(true)
-					CenteredText(c, "✓", cw-24-28, 8, 20, 20, 12, 0xFFFFFF, true).IgnoreInput(true)
+				if a.nativeWidgetPreview(c, entry.kind, size, (cw-24-float32(dims[0])*scale)/2, (184-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale) {
+					detail += " · 示例"
 				}
 			})
-			Label(c, entry.label, xx+20, yy+208, 15, s.OnSurface, true, cw-40)
-			Label(c, fmt.Sprintf("%d × %d DIP", int(dims[0]), int(dims[1])), xx+20, yy+260, 11, s.OnSurfaceVariant, false, cw-140)
-			Button(c, p, "add-"+entry.kind+size+"Original", xx+cw-126, yy+250, 108, 36, "添加到桌面", "add", false, a.widgetLibraryCanAdd(true), func() {
+			Label(c, entry.label, xx+16, yy+209, 13, s.OnSurface, true, cw-138)
+			Label(c, detail, xx+16, yy+231, 11, s.OnSurfaceVariant, false, cw-138)
+			add := ui.ButtonBase(c).Key("add-" + entry.kind + size + "Original").Label("添加到桌面").Absolute().
+				Left(xx + cw - 116).Top(yy + 215).Width(100).Height(30).Radius(15).Cursor(ui.CursorPointer)
+			if !a.widgetLibraryCanAdd(true) {
+				add.Disabled(true).Opacity(0.45)
+			}
+			color := accent
+			if add.Pressed() {
+				color = 0x0064E1
+			} else if add.Hovered() {
+				color = 0x007AFF
+			}
+			add.Background(Col(color)).Children(func() {
+				CenteredText(c, "添加到桌面", 0, 0, 100, 30, 13, 0xFFFFFF, true).IgnoreInput(true)
+			})
+			if add.Clicked() && a.widgetLibraryCanAdd(true) {
 				a.setWidgetLibrarySelection(entry.kind)
 				a.setWidgetSize(entry.kind, size)
 				a.command("widgetAdd", map[string]any{
 					"kind": entry.kind, "size": size, "style": "original",
 					"material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
 				})
-			})
+			}
 		}
 		y += float32((len(cards)+columns-1)/columns)*(cardH+20) + 12
 	}

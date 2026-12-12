@@ -403,7 +403,10 @@ fn allegro_note_checkboxes_and_inline_edit_hits() {
 #[test]
 fn allegro_all_26_kinds_render_cleanly_in_both_offered_materials() {
     let mut m = model();
+    for item in &mut m.todos.items { item.daily = true; }
+    m.snapshot = json!({"track":{"durationSeconds":180.}});
     m.native_state = json!({
+        "canSeek": true,
         "systemMetrics": {
             "cpuPercent": 36.0,
             "memoryPercent": 62.0,
@@ -411,7 +414,7 @@ fn allegro_all_26_kinds_render_cleanly_in_both_offered_materials() {
             "batteryPercent": 84,
             "externalPower": true,
             "wirelessDevices": [
-                { "kind": "headphones", "name": "AirPods Pro", "batteryPercent": 88, "connected": true }
+                { "id": "headphones", "kind": "headphones", "name": "AirPods Pro", "batteryPercent": 88, "connected": true }
             ]
         },
         "screenTime": { "todayMs": 5400000, "yesterdayMs": 4200000, "week": [1000, 2000, 3000, 4000, 5000, 6000, 5400000] },
@@ -487,6 +490,16 @@ fn allegro_all_26_kinds_render_cleanly_in_both_offered_materials() {
                     let view = desktop_cards::render_allegro_card(&m, &mut text, &ctx);
                     assert!(!view.scene.is_empty(), "{:?} {:?} {:?} empty scene", kind, size, mat);
                     assert_inside(&view, w, h);
+                    if kind == Kind::Today && size == Size::Large {
+                        assert_eq!(view.hits.iter().filter(|hit| matches!(hit.action, Action::EditTodo(Some(_)))).count(), 5);
+                    }
+                    if kind == Kind::Music {
+                        assert_eq!(view.hits.iter().filter(|hit| matches!(hit.action, Action::MediaSeek(_))).count(), 1);
+                        m.native_state["canSeek"] = json!(false);
+                        let disabled = desktop_cards::render_allegro_card(&m, &mut text, &ctx);
+                        assert!(!disabled.hits.iter().any(|hit| matches!(hit.action, Action::MediaSeek(_))));
+                        m.native_state["canSeek"] = json!(true);
+                    }
                     if kind == Kind::AppFolder {
                         let launches = view.hits.iter().filter(|h| matches!(h.action, Action::AppFolderLaunch(..))).count();
                         let expected = if *cap == "9" { 9 } else { 4 };
@@ -978,13 +991,18 @@ fn gpu_captures_a4_reference_variants() {
             todo.date = key.clone();
         }
         m.native_state["title"] = json!("City Lights");
+        m.native_state["canSeek"] = json!(true);
         m.native_state["widgetData"]["weather-a4"]["hourlyTemperature"] = json!([
             {"hour":"12","value":12.}, {"hour":"13","value":13.}, {"hour":"14","value":13.5},
             {"hour":"15","value":15.}, {"hour":"16","value":16.}, {"hour":"17","value":16.5}, {"hour":"18","value":18.}
         ]);
-        m.native_state["widgetData"]["storage"] = json!({"free":212e9,"total":512e9});
+        for (index, code) in [2, 1, 0, 1, 3, 61, 61].into_iter().enumerate() {
+            m.native_state["widgetData"]["weather-a4"]["hourlyTemperature"][index]["code"] = json!(code);
+        }
+        m.native_state["systemMetrics"]["batteryHistory"] = json!([62,58,56,52,46,42,39,35,34,43,64,80,94,98,97,96,94,91,88,84,80,77,76,84]);
+        m.native_state["widgetData"]["storage"] = json!({"free":212e9,"total":512e9,"drive":"C:"});
         m.native_state["widgetData"]["worldClock"] = json!({"clocks":[
-            {"city":"北京","clock":"09:41"},{"city":"纽约","clock":"20:41"},{"city":"伦敦","clock":"01:41"}
+            {"city":"北京","clock":"09:41"},{"city":"纽约","clock":"20:41"},{"city":"伦敦","clock":"01:41"},{"city":"东京","clock":"10:41"}
         ]});
         m.native_state["screenTime"]["week"] = json!([1500e3, 4800e3, 3600e3, 3800e3, 4600e3, 1800e3, 2200e3]);
         m.native_state["systemMetrics"]["wirelessDevices"] = json!([
@@ -992,6 +1010,13 @@ fn gpu_captures_a4_reference_variants() {
             {"id":"mouse","name":"Magic Mouse","kind":"mouse","connected":true,"batteryPercent":35},
             {"id":"keyboard","name":"妙控键盘","kind":"keyboard","connected":true,"batteryPercent":91}
         ]);
+        let mut chart = allegro::telemetry::ProTelemetry::new();
+        for sample in [22., 29., 24., 34., 51., 46., 43., 32., 35., 52., 40., 28., 34., 24.] {
+            chart.cpu_history.push(sample);
+        }
+        for sample in [12., 18., 15., 16., 22., 17., 15., 11., 15., 19., 22., 19., 23., 28.] {
+            chart.gpu_history.push(sample);
+        }
         for kind in WKind::ALL {
             let key = serde_json::to_value(kind).unwrap();
             let key = key.as_str().unwrap();
@@ -1010,7 +1035,14 @@ fn gpu_captures_a4_reference_variants() {
                     };
                     let mut card = placement(id, key, size, material, config);
                     card.opacity = 1.0;
-                    manifest.push(capture_one(&mut m, &mut text, &mut gpu, &out, &format!("macos27-{key}-{size}-{material}.png"), &card, None, 0., Some(&pro)));
+                    manifest.push(capture_one(&mut m, &mut text, &mut gpu, &out, &format!("macos27-{key}-{size}-{material}.png"), &card, None, 0., Some(&chart)));
+                    if std::env::var_os("DOTISLE_WIDGET_SIZES").is_some() && card.size == kind.default_size() {
+                        for preset in WSize::ALL {
+                            let mut sample = card.clone();
+                            sample.size = preset;
+                            capture_one(&mut m, &mut text, &mut gpu, &out, &format!("grid-{key}-{preset:?}-{material}.png"), &sample, None, 0., Some(&chart));
+                        }
+                    }
                 }
             }
         }

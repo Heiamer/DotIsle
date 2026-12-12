@@ -7,8 +7,10 @@ package ui
 import (
 	"fmt"
 	"image"
+	"maps"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,6 +45,7 @@ type islandNativeState60 struct {
 	devicesKnown        bool
 	verificationKnown   bool
 	quotaKnown          bool
+	order               []string
 }
 
 type islandDraft60 struct {
@@ -100,6 +103,18 @@ func clampRadius60(value float64) float64 {
 func (a *App) readIslandNative60() islandNativeState60 {
 	var native islandNativeState60
 	settings := a.settings()
+	switch raw := settings["IslandModuleOrder"].(type) {
+	case []any:
+		order := make([]string, 0, len(raw))
+		for _, slot := range raw {
+			if id, ok := slot.(string); ok {
+				order = append(order, id)
+			}
+		}
+		native.order = sanitizeModuleOrder60(order)
+	case []string:
+		native.order = sanitizeModuleOrder60(raw)
+	}
 	if gap, ok := numeric60(settings["IslandTopGap"]); ok {
 		native.topGap, native.gapKnown = gap, true
 	}
@@ -240,14 +255,10 @@ func (a *App) ensureIslandDraft60() {
 	if !native.quotaKnown {
 		d.native.quotaEnabled = d.modules["quota"]
 	}
-	if raw, ok := a.pref("IslandModuleOrder").([]any); ok {
-		order := make([]string, 0, len(raw))
-		for _, slot := range raw {
-			if id, ok := slot.(string); ok {
-				order = append(order, id)
-			}
-		}
-		d.order = sanitizeModuleOrder60(order)
+	if native.order != nil {
+		d.order = slices.Clone(native.order)
+	} else {
+		d.native.order = slices.Clone(d.order)
 	}
 	a.islandDraft = d
 }
@@ -276,6 +287,12 @@ func sanitizeModuleOrder60(order []string) []string {
 // way so a later snapshot is compared with the current native state.
 func (a *App) syncIslandNative60(d *islandDraft60) {
 	native := a.readIslandNative60()
+	if native.order != nil {
+		if slices.Equal(d.order, d.native.order) && !slices.Equal(d.order, native.order) {
+			d.order = slices.Clone(native.order)
+		}
+		d.native.order = native.order
+	}
 	if native.gapKnown {
 		if d.topGap == d.native.topGap {
 			d.topGap = native.topGap
@@ -397,6 +414,18 @@ type nativeIslandPreview60 struct {
 	err     string
 }
 
+func (a *App) islandPreviewCache60(options map[string]any) (string, bool) {
+	frame := a.lyricFrame()
+	key := layoutJSON([]any{
+		options, a.State["activeComponent"], a.State["components"],
+		a.State["songId"], a.State["title"], a.State["artist"], a.State["isPlaying"],
+		a.State["fullscreenSuppressed"], frame["currentLine"], frame["currentTranslation"],
+		a.musicPreviewAppearance(),
+	})
+	static := a.islandPreview60 != 1 && a.State["isPlaying"] != true && a.State["activeComponent"] == "music"
+	return key, static
+}
+
 func (a *App) requestIslandPreview60(c *ui.Context) {
 	if a.Win == nil || !a.centerVisible {
 		return
@@ -408,8 +437,8 @@ func (a *App) requestIslandPreview60(c *ui.Context) {
 	draft := a.islandDraft
 	mode := a.islandPreview60
 	options := map[string]any{"mode": mode, "mini": draft.sizeMode == "mini", "radius": draft.cornerRadius, "gap": draft.topGap, "dual": draft.dualSatellite}
-	key := layoutJSON([]any{options, a.State["activeComponent"], a.State["title"], a.State["isPlaying"], a.State["fullscreenSuppressed"], a.lyricFrame()["currentLine"], a.pref("MusicExpandedLayout"), a.pref("IslandMaterial")})
-	if state.key == key && state.frame != nil && a.State["isPlaying"] != true && a.State["activeComponent"] == "music" {
+	key, static := a.islandPreviewCache60(options)
+	if state.key == key && state.frame != nil && static {
 		return
 	}
 	interval := 350 * time.Millisecond
@@ -665,6 +694,8 @@ func (a *App) applyIsland60() {
 	// user edits in this draft still win.
 	a.syncIslandNative60(&a.islandDraft)
 	d := a.islandDraft
+	d.modules = maps.Clone(d.modules)
+	d.order = slices.Clone(d.order)
 	size := "Classic"
 	if d.sizeMode == "mini" {
 		size = "Mini"
@@ -696,8 +727,7 @@ func (a *App) applyIsland60() {
 		}
 		localErr = prefs.SaveIslandEditor(filepath.Join(a.Data, "island-editor.json"), saved)
 	}
-	d.dirty = false
-	a.islandDraft = d
+	a.islandDraft.dirty = false
 
 	if a.onRequest != nil {
 		failures, applied := a.sendIslandApply60(updates, quotaSettings, sendQuota, preFailures)
@@ -802,6 +832,9 @@ func (a *App) confirmIslandNative60(applied map[string]bool, sent islandDraft60)
 		return
 	}
 	d := a.islandDraft
+	if applied["IslandModuleOrder"] {
+		d.native.order = sent.order
+	}
 	if applied["IslandTopGap"] {
 		d.native.topGap, d.native.gapKnown = sent.topGap, true
 	}
@@ -831,6 +864,9 @@ func (a *App) confirmIslandNative60(applied map[string]bool, sent islandDraft60)
 
 func (a *App) finishIslandApply60(failures []string, applied map[string]bool, sent islandDraft60, localErr error) {
 	a.confirmIslandNative60(applied, sent)
+	if len(failures) > 0 || localErr != nil {
+		a.islandDraft.dirty = true
+	}
 	const previewOnly = "音乐和专注可见性保存在控制中心"
 	switch {
 	case len(failures) == 0 && localErr == nil:
