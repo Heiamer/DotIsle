@@ -701,6 +701,7 @@ version = "1.0.0"
 dependencies = [
  "base64",
  "dotisle-module-api",
+ "dotisle-module-storage",
  "iced-x86",
  "lyric-archive",
  "lyric-core",
@@ -1600,6 +1601,7 @@ dependencies = [
  "aes",
  "base64",
  "dotisle-module-api",
+ "dotisle-module-storage",
  "iced-x86",
  "lyric-archive",
  "lyric-core",
@@ -1617,6 +1619,7 @@ name = "lyric-bootstrap"
 version = "5.5.5"
 dependencies = [
  "dotisle-module-api",
+ "dotisle-module-storage",
  "dotisle-render",
  "dotisle-scene",
  "image",
@@ -1632,6 +1635,7 @@ dependencies = [
 name = "lyric-core"
 version = "5.5.5"
 dependencies = [
+ "dotisle-module-storage",
  "regex",
  "serde",
  "serde_json",

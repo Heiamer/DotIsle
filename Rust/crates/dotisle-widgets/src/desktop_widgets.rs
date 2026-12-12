@@ -539,6 +539,7 @@ pub struct Metrics {
     pub memory_used_gib: Option<f64>,
     pub memory_total_gib: Option<f64>,
     pub battery_percent: Option<u8>,
+    pub battery_history: Vec<Option<u8>>,
     pub external_power: Option<bool>,
     pub wireless_devices: Vec<WirelessDevice>,
     pub wireless_status: String,
