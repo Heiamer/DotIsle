@@ -2,7 +2,7 @@
 // endpoints through Core Audio callbacks, gamepads and mice/keyboards through raw-input device
 // notifications. No polling, drivers or elevated permissions.
 use std::{collections::HashMap,ffi::c_void,sync::mpsc::{self,Receiver,Sender},time::{Duration,Instant}};
-use windows::{core::{implement,GUID,HSTRING,PCWSTR},Win32::{
+use windows::{core::{implement,GUID,HSTRING,Interface,PCWSTR},Win32::{
     Devices::FunctionDiscovery::{PKEY_Device_ContainerId,PKEY_Device_FriendlyName},
     Foundation::{HANDLE,HWND},
     Media::Audio::{IMMDevice,IMMDeviceEnumerator,IMMNotificationClient,IMMNotificationClient_Impl,DEVICE_STATE,DEVICE_STATE_ACTIVE,EDataFlow,ERole,MMDeviceEnumerator,PKEY_AudioEndpoint_FormFactor,eRender},
@@ -66,9 +66,9 @@ impl Drop for AudioListener{fn drop(&mut self){unsafe{let _=self.enumerator.Unre
 pub struct Hub{
     handles:Vec<*mut c_void>,pending:Vec<Event>,seen:HashMap<String,Instant>,
     raw:HashMap<isize,RawInfo>,raw_pending:Vec<RawPending>,audio_pending:Vec<AudioPending>,
-    audio:Option<AudioListener>,endpoints:HashMap<String,AudioInfo>,
+    audio:Option<AudioListener>,endpoints:HashMap<String,AudioInfo>,audio_paused:bool,
 }
-impl Default for Hub{fn default()->Self{Self{handles:vec![],pending:vec![],seen:HashMap::new(),raw:HashMap::new(),raw_pending:vec![],audio_pending:vec![],audio:None,endpoints:HashMap::new()}}}
+impl Default for Hub{fn default()->Self{Self{handles:vec![],pending:vec![],seen:HashMap::new(),raw:HashMap::new(),raw_pending:vec![],audio_pending:vec![],audio:None,endpoints:HashMap::new(),audio_paused:false}}}
 impl Drop for Hub{fn drop(&mut self){for h in self.handles.drain(..){unsafe{UnregisterDeviceNotification(h);}}}}
 impl Hub{
     pub unsafe fn register(&mut self,hwnd:HWND){
@@ -83,10 +83,15 @@ impl Hub{
             let read=GetRawInputDeviceList(Some(items.as_mut_ptr()),&mut count,size);
             if read!=u32::MAX{for item in items.iter().take(read as usize){if let Some(info)=raw_info(item.hDevice.0 as isize){self.raw.insert(item.hDevice.0 as isize,info);}}}
         }
-        self.audio=AudioListener::listen();
+        self.start_audio();
+    }
+    fn start_audio(&mut self) {
+        self.audio_paused = false;
+        self.audio = AudioListener::listen();
+        self.endpoints.clear();
         // The baseline is the set of endpoints that already exist; their removal still counts,
         // but their presence at startup must never be announced.
-        if let Some(listener)=&self.audio{self.endpoints=listener.known.clone();}
+        if let Some(listener)=&mut self.audio{self.endpoints=std::mem::take(&mut listener.known);}
     }
     /// WM_INPUT_DEVICE_CHANGE: only the device identity is read, never key or pointer traffic.
     pub unsafe fn input_change(&mut self,action:u32,handle:isize){
@@ -109,7 +114,16 @@ impl Hub{
     }
     fn fresh(&mut self,event:&Event)->bool{let key=format!("{}:{}:{}",event.kind.key(),event.key,event.connected);if self.seen.get(&key).is_some_and(|t|t.elapsed()<Duration::from_secs(3)){return false}if self.seen.len()>128{self.seen.clear();}self.seen.insert(key,Instant::now());true}
     pub fn poll(&mut self,gates:&Gates)->Vec<Event>{
-        if !gates.master{self.pending.clear();self.raw_pending.clear();self.audio_pending.clear();return vec![]}
+        if !gates.master || (!gates.headphones && !gates.speaker) {
+            self.audio_pending.clear();
+            if self.audio.take().is_some() {
+                self.audio_paused = true;
+                self.endpoints.clear();
+            }
+        } else if self.audio_paused {
+            self.start_audio();
+        }
+        if !gates.master{self.pending.clear();self.raw_pending.clear();return vec![]}
         self.pending.retain(|e|gates.allows(e.kind,e.connected));
         self.raw_pending.retain(|e|gates.allows(e.kind,e.connected));
         let mut ready=vec![];
@@ -137,14 +151,17 @@ impl Hub{
             if item.connected{
                 let Some(enumerator)=&enumerator else{continue};
                 let Some((info,state))=(unsafe{audio_info(&item.id,enumerator)}) else{continue};
-                if state!=DEVICE_STATE_ACTIVE||self.endpoints.contains_key(&item.id)||!gates.allows(info.kind,true){continue}
+                if state!=DEVICE_STATE_ACTIVE||self.endpoints.contains_key(&item.id){continue}
+                let already_active = self.has_other_endpoint(&info);
                 self.endpoints.insert(item.id.clone(),info.clone());
+                if already_active || !gates.allows(info.kind,true) { continue; }
                 let event=Event::new(info.container.clone().unwrap_or(item.id.clone()),info.kind,true,info.name);
                 if self.fresh(&event){ready.push(event);}
             }else{
                 let Some(kind)=self.endpoints.get(&item.id).map(|i|i.kind) else{continue};
                 if !gates.allows(kind,false){self.endpoints.remove(&item.id);continue}
                 let Some(info)=self.endpoints.remove(&item.id) else{continue};
+                if self.has_other_endpoint(&info) { continue; }
                 let event=Event::new(info.container.clone().unwrap_or(item.id),info.kind,false,info.name);
                 if self.fresh(&event){ready.push(event);}
             }
@@ -155,6 +172,11 @@ impl Hub{
             event.at.elapsed() >= Duration::from_millis(delay_ms)
         }));
         ready
+    }
+    fn has_other_endpoint(&self, info: &AudioInfo) -> bool {
+        info.container.is_some() && self.endpoints.values().any(|other| {
+            other.kind == info.kind && other.container == info.container
+        })
     }
 }
 // Resolve the raw-input interface through SetupAPI; no input reports are read.
@@ -210,7 +232,16 @@ impl AudioListener{
             enumerator.RegisterEndpointNotificationCallback(&client).ok()?;
             // Silent baseline: everything already present must not be announced.
             let mut known=HashMap::new();if let Ok(list)=enumerator.EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE){let count=list.GetCount().unwrap_or(0);
-                for index in 0..count{if let Ok(device)=list.Item(index){if let Ok(id)=device.GetId(){if let Ok(id)=id.to_string(){if let Some((info,_))=info_from(&device){known.insert(id,info);}}}}}}
+                for index in 0..count {
+                    let Ok(device) = list.Item(index) else { continue };
+                    let Ok(raw_id) = device.GetId() else { continue };
+                    let id = raw_id.to_string();
+                    windows::Win32::System::Com::CoTaskMemFree(Some(raw_id.0.cast()));
+                    if let (Ok(id), Some((info, DEVICE_STATE_ACTIVE))) = (id, info_from(&device)) {
+                        known.insert(id, info);
+                    }
+                }
+            }
             Some(Self{enumerator,client,rx,known})
         }
     }
@@ -219,6 +250,8 @@ unsafe fn audio_info(id:&str,enumerator:&IMMDeviceEnumerator)->Option<(AudioInfo
     let device=enumerator.GetDevice(&HSTRING::from(id)).ok()?;let state=device.GetState().ok()?;let info=info_from(&device)?.0;Some((info,state))
 }
 unsafe fn info_from(device:&IMMDevice)->Option<(AudioInfo,DEVICE_STATE)>{
+    let endpoint = device.cast::<windows::Win32::Media::Audio::IMMEndpoint>().ok()?;
+    if endpoint.GetDataFlow().ok()? != eRender { return None; }
     let store=device.OpenPropertyStore(STGM_READ).ok()?;
     // Only the two families the settings actually offer. Everything else — HDMI displays, S/PDIF
     // passthrough, virtual cables, endpoints that report no form factor at all — used to fall back
@@ -234,6 +267,24 @@ fn read_u32(mut value:PROPVARIANT)->Option<u32>{let v=unsafe{&value.Anonymous.An
 fn read_string(mut value:PROPVARIANT)->Option<String>{let v=unsafe{&value.Anonymous.Anonymous};let result=if v.vt.0==VT_LPWSTR.0{let text=unsafe{v.Anonymous.pwszVal};if text.is_null(){None}else{unsafe{text.to_string()}.ok()}}else{None};unsafe{let _=PropVariantClear(&mut value);}result}
 fn read_guid(mut value:PROPVARIANT)->Option<String>{let v=unsafe{&value.Anonymous.Anonymous};let result=if v.vt.0==VT_CLSID.0{let ptr=unsafe{v.Anonymous.puuid};if ptr.is_null(){None}else{Some(unsafe{format!("{:?}",*ptr)})}}else{None};unsafe{let _=PropVariantClear(&mut value);}result}
 #[cfg(test)]mod tests{use super::*;
+#[test]
+fn headset_disconnect_waits_for_the_last_output_endpoint() {
+    let mut hub = Hub::default();
+    let settings = Gates { disconnect: true, ..gates() };
+    let headset = AudioInfo { kind: Kind::Headphones, name: "耳机".into(), container: Some("pair".into()) };
+    hub.endpoints.insert("stereo".into(), headset.clone());
+    hub.endpoints.insert("handsfree".into(), headset);
+    let disconnected = |id: &str| AudioPending {
+        id: id.into(), connected: false, at: Instant::now() - Duration::from_secs(1),
+    };
+    hub.audio_pending.push(disconnected("handsfree"));
+    assert!(hub.poll(&settings).is_empty());
+    hub.audio_pending.push(disconnected("stereo"));
+    let events = hub.poll(&settings);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].key, "pair");
+    assert!(!events[0].connected);
+}
 fn gates()->Gates{Gates{master:true,disconnect:false,headphones:true,speaker:false,gamepad:true,mouse:true,keyboard:true}}
 #[test]fn duplicate_interface_events_and_generic_usb_are_coalesced(){let mut h=Hub::default();h.record(Event::new("usb-x".into(),Kind::Usb,true,"USB".into()));h.record(Event::new("usb-x".into(),Kind::Usb,true,"USB".into()));assert_eq!(h.pending.len(),1);h.record(Event::new("drive-E".into(),Kind::Volume,true,"E:".into()));assert_eq!(h.pending.len(),1);assert_eq!(h.pending[0].kind,Kind::Volume);assert!(h.poll(&Gates{master:false,disconnect:false,headphones:true,speaker:false,gamepad:false,mouse:false,keyboard:false}).is_empty());assert!(h.pending.is_empty());}
 #[test]fn audio_banners_are_limited_to_the_two_families_the_settings_offer(){let g=gates();assert!(g.allows(Kind::Headphones,true));assert!(!g.allows(Kind::Speaker,true),"the speaker switch is off in this fixture");

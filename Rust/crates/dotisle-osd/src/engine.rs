@@ -138,7 +138,10 @@ unsafe fn key(vk:i32)->bool{GetKeyState(vk)&1!=0}
 unsafe fn mic_state()->Option<(String,bool)>{
     let enumerator:IMMDeviceEnumerator=CoCreateInstance(&MMDeviceEnumerator,None,CLSCTX_ALL).ok()?;
     let device=enumerator.GetDefaultAudioEndpoint(eCapture,eConsole).ok()?;
-    let id=device.GetId().ok()?.to_string().ok()?;
+    let raw_id = device.GetId().ok()?;
+    let id = raw_id.to_string();
+    windows::Win32::System::Com::CoTaskMemFree(Some(raw_id.0.cast()));
+    let id = id.ok()?;
     let volume:IAudioEndpointVolume=device.Activate(CLSCTX_ALL,None).ok()?;
     Some((id,volume.GetMute().ok()?.as_bool()))
 }

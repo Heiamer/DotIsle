@@ -13,8 +13,10 @@ pub fn inspect(path:&std::path::Path)->Result<Value,String>{
  }
 }
 pub fn validate_set(items:&[Value])->Result<(),String>{
+ let mut identities = std::collections::BTreeSet::new();
  let core=items.iter().find(|i|i["id"]=="core").ok_or("缺少 CORE")?;let api=core["coreApi"].as_u64().ok_or("CORE 接口版本缺失")?;
  for item in items {let id=item["id"].as_str().ok_or("模块标识缺失")?;
+  if !identities.insert(id) { return Err(format!("模块标识重复：{id}")); }
   if filename(id).is_none()||item["abi"]!=ABI||item["dataSchema"]!=1{return Err(format!("{id} 的模块接口或数据格式不兼容"));}
   if item["coreMin"].as_u64().is_none_or(|n|api<n)||item["coreMax"].as_u64().is_none_or(|n|api>n){return Err(format!("{id} 不兼容 CORE API {api}"));}
   for dependency in item["dependencies"].as_array().into_iter().flatten(){if !items.iter().any(|i|i["id"]==*dependency){return Err(format!("{id} 缺少依赖 {dependency}"));}}
@@ -30,5 +32,11 @@ pub fn validate_set(items:&[Value])->Result<(),String>{
   assert!(result.is_err());assert!(elapsed<std::time::Duration::from_secs(5));assert_eq!(unsafe{GetThreadErrorMode()},previous);
  }
  fn valid()->Vec<Value>{MODULES.iter().map(|(id,_)|metadata(id,"1.0.0")).collect()}
+ #[test]
+ fn duplicate_modules_do_not_form_a_valid_set() {
+     let mut modules = valid();
+     modules.push(modules[0].clone());
+     assert!(validate_set(&modules).is_err());
+ }
  #[test]fn compatibility_checks_core_range_and_required_dependencies(){let modules=valid();assert!(validate_set(&modules).is_ok());let mut wrong=modules.clone();wrong.iter_mut().find(|m|m["id"]=="focus").unwrap()["coreMin"]=json!(2);assert!(validate_set(&wrong).is_err());let mut missing=modules.clone();missing.retain(|m|m["id"]!="lyrics");assert!(validate_set(&missing).is_err());let mut abi=modules;abi[0]["abi"]=json!(2);assert!(validate_set(&abi).is_err());}
 }
