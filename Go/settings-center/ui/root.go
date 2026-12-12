@@ -515,10 +515,7 @@ func (a *App) View(c *ui.Context) {
 			logPanic(r)
 		}
 	}()
-	if a.musicEditor != nil && (!a.onLayoutEditor() || !a.Connected) {
-		a.musicEditor.Preview = nil
-		a.musicEditor.PreviewKey = layoutPreviewKey{}
-	}
+	a.releaseLayoutPreview()
 	a.loadOverview()
 	a.loadCenterLayout()
 	if a.Page != PageHome || a.overview.config.View != "cards" || a.overview.manage {

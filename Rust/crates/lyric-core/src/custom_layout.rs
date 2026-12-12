@@ -16,7 +16,7 @@ pub struct Slot {pub kind:Module,pub visible:bool}
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct Placement {pub element:u8,pub x:f64,pub y:f64,#[serde(default,skip_serializing_if="Option::is_none")]pub width:Option<f64>}
-pub fn element_label(id:u8)->&'static str{match id{0=>"专辑封面",1=>"歌曲标题",2=>"歌手",3=>"当前歌词",4=>"翻译与下一句",5=>"播放状态",6=>"播放进度条",7=>"当前时间",8=>"歌曲时长",34=>"播放模式",41=>"喜欢",35=>"上一首",36=>"播放 / 暂停",37=>"下一首",38=>"翻译按钮",39=>"设置按钮",48=>"音量",_=>"元素"}}
+pub fn element_label(id:u8)->&'static str{match id{0=>"专辑封面",1=>"歌曲标题",2=>"歌手",3=>"当前歌词",4=>"翻译与下一句",5=>"播放状态",6=>"播放进度条",7=>"当前时间",8=>"歌曲时长",41=>"喜欢",35=>"上一首",36=>"播放 / 暂停",37=>"下一首",38=>"翻译按钮",39=>"设置按钮",48=>"音量",_=>"元素"}}
 pub fn resizable(id:u8)->bool{[1,2,3,4,5,6].contains(&id)}
 pub fn elements(g:&MusicGeometry)->Vec<(u8,Rect)>{
  let mut out=vec![(0,g.cover),(1,g.title),(2,g.artist),(3,g.lyric),(4,g.secondary),(5,Rect::new(g.status_dot.x,g.status_text.y,(g.status_text.x+g.status_text.w-g.status_dot.x).max(0.),g.status_text.h)),(6,g.progress_hit),(7,g.elapsed),(8,g.total)];
@@ -42,17 +42,24 @@ pub struct Layout {
  pub controls:Vec<i32>,pub transport_theme:String,pub bar_style:String,pub thumb_style:String,pub thumb_enabled:bool,pub thumb_spin:bool,
 }
 impl Default for Layout {
- fn default()->Self{Self{elements:vec![],version:1,enabled:false,modules:Module::ALL.map(|kind|Slot{kind,visible:true}).to_vec(),alignment:0,gap:8.,cover_size:56.,show_cover:true,controls:vec![2,9,16,3,4,5,6,7],transport_theme:"Reef".into(),bar_style:"Normal".into(),thumb_style:"Pill".into(),thumb_enabled:false,thumb_spin:false}}
+ fn default()->Self{Self{elements:vec![],version:1,enabled:false,modules:Module::ALL.map(|kind|Slot{kind,visible:true}).to_vec(),alignment:0,gap:8.,cover_size:56.,show_cover:true,controls:Self::CONTROLS.to_vec(),transport_theme:"Layered".into(),bar_style:"Normal".into(),thumb_style:"Pill".into(),thumb_enabled:false,thumb_spin:false}}
 }
 impl Layout {
- pub fn from_value(value:&serde_json::Value)->Result<Self,String>{let layout:Self=serde_json::from_value(value.clone()).map_err(|_|"布局格式无效，请恢复推荐布局".to_string())?;layout.validate()?;Ok(layout)}
+ const CONTROLS:[i32;7]=[9,16,3,4,5,6,7];
+ pub fn from_value(value:&serde_json::Value)->Result<Self,String>{
+  let mut layout:Self=serde_json::from_value(value.clone()).map_err(|_|"布局格式无效，请恢复推荐布局".to_string())?;
+  layout.controls.retain(|id|*id!=2);
+  layout.elements.retain(|placement|placement.element!=34);
+  layout.validate()?;
+  Ok(layout)
+ }
  pub fn validate(&self)->Result<(),String>{
   if self.version!=1||self.alignment>2||!self.gap.is_finite()||!(4. ..=16.).contains(&self.gap)||!self.cover_size.is_finite()||!(40. ..=80.).contains(&self.cover_size){return Err("布局版本、间距或封面尺寸无效".into())}
   if self.modules.len()!=6||Module::ALL.iter().any(|kind|self.modules.iter().filter(|s|s.kind==*kind).count()!=1){return Err("每个布局模块必须且只能出现一次".into())}
   if !self.modules.iter().any(|s|s.visible&&s.kind==Module::Header)||!self.modules.iter().any(|s|s.visible&&s.kind==Module::Controls){return Err("歌曲信息与播放控制需要保留".into())}
-  if self.controls.is_empty()||self.controls.len()>8||!self.controls.contains(&4)||self.controls.iter().any(|id|![2,9,16,3,4,5,6,7].contains(id))||self.controls.iter().enumerate().any(|(i,id)|self.controls[..i].contains(id)){return Err("播放按钮排列无效，必须保留播放按钮".into())}
+  if !self.controls.contains(&4)||self.controls.iter().any(|id|!Self::CONTROLS.contains(id))||self.controls.iter().enumerate().any(|(i,id)|self.controls[..i].contains(id)){return Err("播放按钮排列无效，必须保留播放按钮".into())}
   if !["Reef","Ripple","Sand","Mist","Glaze","InkIsle","Tide","Whitespace","Halo","Layered"].contains(&self.transport_theme.as_str())||!["Normal","Wavy","Rounded","Thin","Thick","Gradient","Segmented","Dots"].contains(&self.bar_style.as_str())||!["Default","Circle","Square","Pill","Diamond","Flower","Heart","Cookie","Puffy","Clover","Clover8","Gem","Triangle","Pentagon","Cookie12","Clam"].contains(&self.thumb_style.as_str()){return Err("播放组件样式无效".into())}
-  if self.elements.len()>17||self.elements.iter().enumerate().any(|(i,p)|![0,1,2,3,4,5,6,7,8,34,35,36,37,38,39,41,48].contains(&p.element)||self.elements[..i].iter().any(|q|q.element==p.element)||!p.x.is_finite()||!p.y.is_finite()||!(12. ..=388.).contains(&p.x)||!(12. ..=600.).contains(&p.y)||p.width.is_some_and(|w|!resizable(p.element)||!w.is_finite()||!(24. ..=376.).contains(&w))){return Err("画布元素的位置或宽度无效".into())}
+  if self.elements.len()>16||self.elements.iter().enumerate().any(|(i,p)|![0,1,2,3,4,5,6,7,8,35,36,37,38,39,41,48].contains(&p.element)||self.elements[..i].iter().any(|q|q.element==p.element)||!p.x.is_finite()||!p.y.is_finite()||!(12. ..=388.).contains(&p.x)||!(12. ..=600.).contains(&p.y)||p.width.is_some_and(|w|!resizable(p.element)||!w.is_finite()||!(24. ..=376.).contains(&w))){return Err("画布元素的位置或宽度无效".into())}
   Ok(())
  }
  pub fn move_module(&mut self,from:usize,to:usize){if from<self.modules.len()&&to<self.modules.len()&&from!=to{let item=self.modules.remove(from);self.modules.insert(to,item);}}
@@ -65,7 +72,7 @@ impl Layout {
  fn uses_preset_frame(&self)->bool{
   self.alignment==0&&(self.gap-8.).abs()<1e-9&&(self.cover_size-56.).abs()<1e-9&&self.show_cover
    &&self.modules.len()==Module::ALL.len()&&self.modules.iter().zip(Module::ALL).all(|(s,k)|s.kind==k&&s.visible)
-   &&self.controls.as_slice()==[2,9,16,3,4,5,6,7]
+   &&self.controls.as_slice()==Self::CONTROLS
  }
  pub fn geometry(&self,width:f64,scale:f64,font:f64,mix:f64)->MusicGeometry{
   let mut g=expanded_music_geometry(width,MusicLayout::SideBySide,mix,scale,font,false);
@@ -89,6 +96,7 @@ impl Layout {
    for (_,r) in &mut g.buttons{fit_rect(r);}
   }
   for p in &self.elements{position(&mut g,p,width);}
+  g.place_volume_popup(width);
   if !preset_frame||!self.elements.is_empty(){g.text_hit=Rect::new(g.title.x.min(g.artist.x),g.title.y.min(g.artist.y),(g.title.x+g.title.w).max(g.artist.x+g.artist.w)-g.title.x.min(g.artist.x),(g.title.y+g.title.h).max(g.artist.y+g.artist.h)-g.title.y.min(g.artist.y));}
   g
  }
@@ -100,12 +108,25 @@ impl Layout {
 }
 
 #[cfg(test)]mod canvas_tests{use super::*;
+ #[test]fn legacy_mode_slot_is_removed_for_every_theme(){
+  for theme in ["Reef","Sand","Mist","InkIsle","Tide","Whitespace","Halo","Layered"] {
+   let mut legacy=Layout{enabled:true,transport_theme:theme.into(),..Layout::default()};
+   legacy.controls.insert(0,2);
+   legacy.set_element(34,150.,120.,None);
+   let migrated=Layout::from_value(&serde_json::to_value(legacy).unwrap()).unwrap();
+   assert_eq!(migrated.transport_theme,theme);
+   assert!(migrated.uses_preset_frame() && migrated.elements.is_empty());
+   let geometry=migrated.geometry(404.,1.,14.,0.);
+   assert!(!elements(&geometry).iter().any(|(id,_)|*id==34));
+   assert!(!geometry.buttons.iter().any(|(_,rect)|rect.contains(163.,128.)));
+  }
+ }
  #[test]fn an_untouched_custom_layout_keeps_the_active_preset_frame(){
   let eq=|a:Rect,b:Rect|a.x==b.x&&a.y==b.y&&a.w==b.w&&a.h==b.h;
   for mix in [0.,1.,2.,3.,4.]{for font in [11.,14.,20.]{
    let a=Layout::default().geometry(400.,1.,font,mix);
    let b=expanded_music_geometry(400.,MusicLayout::SideBySide,mix,1.,font,false);
-   assert_eq!(a.height,b.height);assert!(eq(a.cover,b.cover));assert!(eq(a.title,b.title));assert!(eq(a.artist,b.artist));assert!(eq(a.lyric,b.lyric));assert!(eq(a.secondary,b.secondary));assert!(eq(a.status_text,b.status_text));assert!(eq(a.progress_hit,b.progress_hit));assert!(eq(a.text_hit,b.text_hit));assert!(eq(a.seek_chip,b.seek_chip));assert!(eq(a.volume_rail,b.volume_rail));assert!(eq(a.volume_hit,b.volume_hit));for i in 0..8{assert!(eq(a.buttons[i].1,b.buttons[i].1));}
+   assert_eq!(a.height,b.height);assert!(eq(a.cover,b.cover));assert!(eq(a.title,b.title));assert!(eq(a.artist,b.artist));assert!(eq(a.lyric,b.lyric));assert!(eq(a.secondary,b.secondary));assert!(eq(a.status_text,b.status_text));assert!(eq(a.progress_hit,b.progress_hit));assert!(eq(a.text_hit,b.text_hit));assert!(eq(a.seek_chip,b.seek_chip));assert!(eq(a.volume_rail,b.volume_rail));assert!(eq(a.volume_hit,b.volume_hit));assert_eq!(a.buttons,b.buttons);
   }}
  }
  #[test]fn legacy_layouts_open_without_positions_and_reject_invalid_placements(){let l=Layout::default();let v=serde_json::to_value(&l).unwrap();assert!(v.get("elements").is_none());assert!(Layout::from_value(&v).is_ok());let mut l=l;l.elements.push(Placement{element:255,x:20.,y:20.,width:None});assert!(l.validate().is_err());l.elements[0].element=0;l.elements[0].x=f64::NAN;assert!(l.validate().is_err());}

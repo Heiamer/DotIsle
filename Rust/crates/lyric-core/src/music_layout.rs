@@ -13,8 +13,7 @@ pub fn cover_corner_radius(card_radius:f64,width:f64,height:f64)->f64{
 }
 /// ColorOS 17 底部 5 键控制带（高 52px，padding: 0 8px 位于 18px 卡片内边距内即 x=26..w-26）：
 /// 严格锁定 [喜欢 38×38] — [上一首 38×38] — [暂停/播放 52×52] — [下一首 38×38] — [音频输出 38×38]，
-/// 并保留 3 个不重叠的兼容槽位（2 模式、6 翻译、7 设置）供旧布局与自定义布局访问。
-fn buttons_at(width:f64,scale:f64,center_y:f64)->[(i32,Rect);8]{
+fn buttons_at(width:f64,scale:f64,center_y:f64)->[(i32,Rect);7]{
     let snap=|v:f64|(v*scale).round_ties_even()/scale;
     let y=snap(center_y);
     let pad=26.; // 18px 卡片水平内边距 + 8px 控制栏内缩
@@ -24,15 +23,13 @@ fn buttons_at(width:f64,scale:f64,center_y:f64)->[(i32,Rect);8]{
     let cx_prev=snap((cx_like+cx_play)*0.5);
     let cx_next=snap((cx_play+cx_audio)*0.5);
     let cx_trans=snap((cx_like+cx_prev)*0.5);
-    let cx_mode=snap((cx_prev+cx_play)*0.5);
     let cx_set=snap((cx_next+cx_audio)*0.5);
     [
-        (2, Rect::new(cx_mode-12., y-12., 24., 24.)),
+        (6, Rect::new(cx_trans-12., y-12., 24., 24.)),
         (9, Rect::new(cx_like-19., y-19., 38., 38.)),
         (3, Rect::new(cx_prev-19., y-19., 38., 38.)),
         (4, Rect::new(cx_play-26., y-26., 52., 52.)),
         (5, Rect::new(cx_next-19., y-19., 38., 38.)),
-        (6, Rect::new(cx_trans-12., y-12., 24., 24.)),
         (7, Rect::new(cx_set-12., y-12., 24., 24.)),
         (16, Rect::new(cx_audio-19., y-19., 38., 38.)),
     ]
@@ -110,8 +107,7 @@ pub fn expanded_music_geometry(
     // Band 3: 底部媒体控制带（y=102..154, cy=128，底距 14px）
     let transport_y = (128. * scale).round_ties_even() / scale;
     g.buttons = buttons_at(width, scale, transport_y);
-    g.volume_rail = volume_rail_at(width, transport_y);
-    g.volume_hit = volume_hit_at(width, transport_y);
+    g.place_volume_popup(width);
     g.height = crate::island_layout::CARD_HEIGHT;
     g
 }
@@ -133,18 +129,25 @@ pub fn immersion_amount(layout:MusicLayout,mix:f64,custom:bool)->f64{
 pub struct MusicGeometry {
     pub cover:Rect,pub title:Rect,pub artist:Rect,pub lyric:Rect,pub secondary:Rect,
     pub status_dot:Rect,pub status_text:Rect,pub track:Rect,pub elapsed:Rect,pub total:Rect,
-    pub buttons:[(i32,Rect);8],pub height:f64,pub progress_hit:Rect,pub text_hit:Rect,pub split:f64,pub align:f64,
+    pub buttons:[(i32,Rect);7],pub height:f64,pub progress_hit:Rect,pub text_hit:Rect,pub split:f64,pub align:f64,
     /// Small centred action shown when the player cannot seek; offers the enable flow.
     pub seek_chip:Rect,
     /// The A1 volume rail is a real input target, not paint-only decoration. The
     /// glyph remains button 16; this rail belongs to `volume::RAIL`.
     pub volume_rail:Rect,pub volume_hit:Rect,
 }
-/// 音频输出按钮下方底边安全带的隐形/悬浮音量微调轨（与 5 键控制带零重叠，保持 ColorOS 17 视觉纯净）。
-fn volume_rail_at(width:f64,_center_y:f64)->Rect{Rect::new(width-66.,156.,44.,3.)}
-fn volume_hit_at(width:f64,_center_y:f64)->Rect{Rect::new(width-69.,148.,50.,16.)}
 fn lerp_rect(a:Rect,b:Rect,t:f64)->Rect{Rect::new(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.w+(b.w-a.w)*t,a.h+(b.h-a.h)*t)}
 impl MusicGeometry {
+    pub(crate) fn place_volume_popup(&mut self, width: f64) {
+        self.volume_hit = Rect::default();
+        self.volume_rail = Rect::default();
+        let Some((_, button)) = self.buttons.iter().find(|(id, rect)| *id == 16 && rect.w > 0.) else { return };
+        let center = button.y + button.h * 0.5;
+        let left = (button.x + button.w * 0.5 - 95.).clamp(12., (width - 170.).max(12.));
+        let top = if center >= 64. { center - 54. } else { center + 20. };
+        self.volume_hit = Rect::new(left, top, 158., 34.);
+        self.volume_rail = Rect::new(left + 48., top + 15., 96., 4.);
+    }
     /// Blend two layouts. Geometry is the only thing that interpolates, so drawing and
     /// hit testing stay in lockstep on every frame of the transition.
     pub fn between(a:&Self,b:&Self,t:f64)->Self{
@@ -172,7 +175,7 @@ pub fn music_geometry(width:f64,_layout:MusicLayout,mix:f64,scale:f64,font:f64)-
     let mid_x = 18. + 50. + 13.; // 81
     let badge_x = width - 18. - 30.; // 356
     let mid_w = (badge_x - 12. - mid_x).max(80.); // 263
-    let cos17_card = MusicGeometry {
+    let mut cos17_card = MusicGeometry {
         cover: Rect::new(18., 16., 50., 50.),
         // 第 1 行：实时歌词（17.5px / 600 / #FFF）；第 2 行：歌名 - 歌手（13.5px / 400 / 56% 白）
         lyric: Rect::new(mid_x, 18., mid_w, 24.),
@@ -191,9 +194,10 @@ pub fn music_geometry(width:f64,_layout:MusicLayout,mix:f64,scale:f64,font:f64)-
         split: 0.,
         align: 0.,
         seek_chip,
-        volume_rail: volume_rail_at(width, cy),
-        volume_hit: volume_hit_at(width, cy),
+        volume_rail: Rect::default(),
+        volume_hit: Rect::default(),
     };
+    cos17_card.place_volume_popup(width);
     if mix < 0. {
         // Console 模式同样对齐 ColorOS 17 三带布局，右上角给 控台/歌词 切换留白
         let console_w = (width - 106. - 10. - mid_x).max(80.);

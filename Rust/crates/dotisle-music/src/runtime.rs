@@ -23,8 +23,12 @@ fn lyric_position(position: Duration, offset_ms: f64) -> Duration {
     Duration::from_millis(position_ms.saturating_add_signed(offset_ms))
 }
 
-struct State{settings:Value,playback:Playback,clock:PlaybackClock,sync:Timeline,active:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>,events:u64,cover:Option<Vec<u8>>,cover_version:u64,cover_key:String,artwork_identity:String,duration_source:String,qq_lyric:Option<String>,native_status:String,native_error:Option<String>,track_key:String,pending_weak:Option<(Instant,Instant,String)>,last_strong_track:Option<Track>,netease_target:Option<crate::netease_control::Target>,netease_sample:Option<crate::netease::TimingSample>,media_command:Value,smtc_can_seek:bool,netease_ready:bool,refresh_lyrics:bool}
-#[derive(Clone)]struct MediaFeed{sample:MediaSample,active:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>,events:u64,captured:Instant}
+struct ActiveSession {
+    source_id: String,
+    session: windows::Media::Control::GlobalSystemMediaTransportControlsSession,
+}
+struct State{settings:Value,playback:Playback,clock:PlaybackClock,sync:Timeline,active:Option<Arc<ActiveSession>>,events:u64,cover:Option<Arc<Vec<u8>>>,cover_version:u64,cover_key:String,artwork_identity:String,duration_source:String,qq_lyric:Option<String>,native_status:String,native_error:Option<String>,track_key:String,pending_weak:Option<(Instant,Instant,String)>,last_strong_track:Option<Track>,netease_target:Option<crate::netease_control::Target>,netease_sample:Option<crate::netease::TimingSample>,media_command:Value,smtc_can_seek:bool,netease_ready:bool,refresh_lyrics:bool}
+#[derive(Clone)]struct MediaFeed{sample:MediaSample,active:Option<Arc<ActiveSession>>,events:u64,captured:Instant}
 pub struct Backend{fullscreen:AtomicBool,control_wake:(Mutex<u64>,Condvar),state:Mutex<State>,media_feed:Mutex<Option<MediaFeed>>,command_queue:Mutex<crate::media_commands::Queue>,command_running:AtomicBool,command_sequence:AtomicU64,closed:AtomicBool,generation:AtomicU64,started:Instant,data:PathBuf,local:PathBuf,logs:PathBuf,search_cancel:Mutex<Option<Arc<AtomicBool>>>}
 impl Backend{
     pub fn set_fullscreen(&self, active: bool) {
@@ -80,8 +84,23 @@ impl Backend{
         }
         let previous_line=s.sync.previous_line().to_owned();
         let track=playback.track.as_ref().map(|t|json!({"id":t.id,"title":t.title,"artist":t.artist,"album":t.album,"sourceApp":t.source_app,"durationSeconds":t.duration.as_secs_f64(),"songId":t.song_id}));
-        let cover=if s.cover_version!=last_cover{s.cover.as_ref().map(|b|STANDARD.encode(b))}else{None};
-        json!({"version":env!("CARGO_PKG_VERSION"),"backend":"Rust","track":track,"isPlaying":playback.is_playing,"positionSeconds":playback.position.as_secs_f64(),"rawSeconds":playback.raw_position.map(|p|p.as_secs_f64()),"sourceId":playback.source_app_user_model_id,"activeSource":s.active.as_ref().and_then(|a|a.SourceAppUserModelId().ok()).map(|s|s.to_string()),"canSeek":playback.can_seek,"seekStatus":if s.netease_ready{"网易云后台进度控制已连接"}else if s.smtc_can_seek{"系统媒体进度控制"}else{"播放器尚未提供静默进度通道"},"neteaseAttention":crate::netease_attention::diagnostics(),"mediaCommand":s.media_command,"isCoverLoading":playback.is_cover_loading,"coverVersion":s.cover_version,"cover":cover,"artworkIdentity":s.artwork_identity,"durationSource":s.duration_source,"nativeStatus":s.native_status,"nativeError":s.native_error,"events":s.events,"localClock":s.clock.local,"clockStatus":s.clock.status,"lyricSource":lyric_source,"nativeLyricFallback":native_lyric,"frame":{"previousLine":previous_line,"currentLine":frame.current_line,"nextLine":frame.next_line,"title":frame.title,"lineProgress":frame.line_progress,"currentLineIndex":frame.current_line_index,"isPureMusic":frame.is_pure_music,"wordScanProgress":frame.word_scan_progress,"currentTranslation":frame.current_translation,"currentRomanization":frame.current_romanization,"nextTranslation":frame.next_translation,"hasTrackTranslation":frame.has_track_translation}})
+        let cover=if s.cover_version!=last_cover{s.cover.clone()}else{None};
+        let mut snapshot=json!({
+            "version":env!("CARGO_PKG_VERSION"),"backend":"Rust","track":track,
+            "isPlaying":playback.is_playing,"positionSeconds":playback.position.as_secs_f64(),
+            "rawSeconds":playback.raw_position.map(|p|p.as_secs_f64()),
+            "sourceId":playback.source_app_user_model_id,"activeSource":s.active.as_ref().map(|active|&active.source_id),
+            "canSeek":playback.can_seek,"seekStatus":if s.netease_ready{"网易云后台进度控制已连接"}else if s.smtc_can_seek{"系统媒体进度控制"}else{"播放器尚未提供静默进度通道"},
+            "neteaseAttention":crate::netease_attention::diagnostics(),"mediaCommand":s.media_command,
+            "isCoverLoading":playback.is_cover_loading,"coverVersion":s.cover_version,"cover":null,
+            "artworkIdentity":s.artwork_identity,"durationSource":s.duration_source,"nativeStatus":s.native_status,
+            "nativeError":s.native_error,"events":s.events,"localClock":s.clock.local,"clockStatus":s.clock.status,
+            "lyricSource":lyric_source,"nativeLyricFallback":native_lyric,
+            "frame":{"previousLine":previous_line,"currentLine":frame.current_line,"nextLine":frame.next_line,"title":frame.title,"lineProgress":frame.line_progress,"currentLineIndex":frame.current_line_index,"isPureMusic":frame.is_pure_music,"wordScanProgress":frame.word_scan_progress,"currentTranslation":frame.current_translation,"currentRomanization":frame.current_romanization,"nextTranslation":frame.next_translation,"hasTrackTranslation":frame.has_track_translation}
+        });
+        drop(s);
+        if let Some(bytes)=cover {snapshot["cover"]=Value::String(STANDARD.encode(bytes.as_slice()));}
+        snapshot
     }
 
     pub fn enqueue(self:&Arc<Self>,action:&str,seconds:f64)->Result<u64,String>{
@@ -117,8 +136,45 @@ impl Backend{
         let (session,before,duration,native,song_id,port)={let s=self.state.lock().map_err(|_|"backend lock")?;
             if s.track_key!=key{return Err("歌曲已切换，已取消旧歌曲的播放操作".into())}
             let source=s.playback.track.as_ref().map(|t|t.source_app.as_str()).unwrap_or("");
-            let session=s.active.clone().filter(|session|session.SourceAppUserModelId().ok().is_some_and(|id|crate::media::normalize_source(&id.to_string())==source));
+            let session=s.active.as_ref().filter(|active|crate::media::normalize_source(&active.source_id)==source).cloned();
             (session,s.playback.is_playing,s.playback.track.as_ref().map(|t|t.duration.as_secs_f64()).unwrap_or(0.),s.netease_target.clone().filter(|_|s.netease_ready&&s.netease_sample.as_ref().is_some_and(|n|(0..800).contains(&(unix_ms()-n.captured_ms)))),s.netease_sample.as_ref().map(|n|n.song_id.clone()).unwrap_or_default(),crate::netease_control::cdp_port(&s.settings)) };
+        let session=session.as_ref().map(|active|&active.session);
+        if matches!(action,"previous"|"next") {
+            let (track,target)={
+                let state=self.state.lock().map_err(|_|"backend lock")?;
+                (state.playback.track.clone(),state.netease_target.clone())
+            };
+            if let Some(track)=track.filter(|track|track.source_app=="Netease") {
+                let target=target.or_else(||{
+                    let mut players=crate::netease_control::players().into_iter().filter(|player|{
+                        crate::netease_window::metadata(player).is_some_and(|(title,artist)|{
+                            title==track.title && artist==track.artist
+                        })
+                    });
+                    let player=players.next()?;
+                    players.next().is_none().then_some(player)
+                });
+                let valid=|| !self.closed.load(Ordering::Acquire) && self.state.lock().is_ok_and(|state|{
+                    state.track_key==key && id.is_none_or(|id|state.media_command["id"].as_u64()==Some(id))
+                });
+                if let Some(target)=target {
+                    match crate::netease_window::skip(&target,action=="next",&valid) {
+                        Ok(())=>{
+                            if let Some(id)=id{self.command_state(id,"pending",Some("NeteaseBackground"),None)}
+                            let until=Instant::now()+Duration::from_millis(1800);
+                            while Instant::now()<until && !self.closed.load(Ordering::Acquire){
+                                if self.state.lock().is_ok_and(|state|state.track_key!=key && state.playback.track.as_ref().is_some_and(|current|current.source_app=="Netease")){return Ok(true)}
+                                std::thread::sleep(Duration::from_millis(40));
+                            }
+                            return Ok(false)
+                        }
+                        Err(error) if session.is_none()=>return Err(error),
+                        Err(_)=>{}
+                    }
+                }
+                if !valid(){return Ok(false)}
+            }
+        }
         if action=="seek"{
             let seconds=crate::netease_control::bounded_target(seconds,duration)?;
             for attempt in 0..2{
@@ -190,7 +246,14 @@ impl Backend{
             let filter=match self.state.lock(){Ok(s)=>{crate::media::SourceFilter::from_settings(&s.settings)},Err(_)=>return};
             if media.is_none()&&Instant::now()>=retry{match Media::new(){Ok(m)=>media=Some(m),Err(e)=>{io::log(&self.logs,"SMTC",&e.to_string());retry=Instant::now()+Duration::from_secs(5);}}}
             if let Some(reader)=media.as_mut(){match reader.read(&filter){
-                Ok(sample)=>{let feed=MediaFeed{sample,active:reader.active.clone(),events:reader.events.load(Ordering::Relaxed),captured:Instant::now()};if let Ok(mut slot)=self.media_feed.lock(){*slot=Some(feed);}},
+                Ok(sample)=>{
+                    let active=reader.active.clone().map(|session|Arc::new(ActiveSession{
+                        source_id:sample.playback.source_app_user_model_id.clone(),session,
+                    }));
+                    let feed=MediaFeed{sample,active,events:reader.events.load(Ordering::Relaxed),captured:Instant::now()};
+                    let retired=self.media_feed.lock().ok().and_then(|mut slot|slot.replace(feed));
+                    drop(retired);
+                },
                 Err(error)=>{io::log(&self.logs,"SMTC",&error.to_string());media=None;retry=Instant::now()+Duration::from_secs(1);},
             }}
             let playing = self.media_feed.lock().ok().is_some_and(|feed| feed.as_ref().is_some_and(|feed| feed.sample.playback.is_playing));
@@ -269,7 +332,8 @@ impl Backend{
             self.wait_for_sample(if sample.playback.is_playing || netease.latest.is_some() { 48 } else { 160 });
         }
     }
-    fn accept(&self,sample:&MediaSample,timing_source:TimingSource,active:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>,events:u64,netease:&NeteaseTimeline,qq_lyric:Option<&str>)->Option<Track>{
+    fn accept(&self,sample:&MediaSample,timing_source:TimingSource,active:Option<Arc<ActiveSession>>,events:u64,netease:&NeteaseTimeline,qq_lyric:Option<&str>)->Option<Track>{
+        let _retired;
         let mut s=self.state.lock().ok()?;let mut p=sample.playback.clone();
         if let (Some(old),Some(new))=(&s.last_strong_track,&p.track){
             let same_source=old.source_app==new.source_app;let same_title=old.title.trim()==new.title.trim();let weak=same_source&&same_title&&!old.artist.trim().is_empty()&&new.artist.trim().is_empty();
@@ -283,13 +347,19 @@ impl Backend{
         // Do not carry a direct QQ lyric through a track switch or another player.
         if s.qq_lyric.as_deref()!=qq_lyric{s.qq_lyric=qq_lyric.map(str::to_owned);}
         let changed=key!=s.track_key;
-        if changed{s.track_key=key.clone();s.cover_key=sample.cover_identity.clone();s.cover=p.cover_image_bytes.clone();s.cover_version+=1;s.artwork_identity.clear();}
-        else if p.cover_image_bytes.is_some()&&p.cover_image_bytes!=s.cover{s.cover=p.cover_image_bytes.clone();s.cover_version+=1;s.artwork_identity.clear();}
-        p.cover_image_bytes=None;
+        if changed{s.track_key=key.clone();s.cover_key=sample.cover_identity.clone();}
+        let cover=p.cover_image_bytes.take();
+        if changed || (cover.is_some() && cover.as_ref()!=s.cover.as_deref()) {
+            s.cover=cover.map(Arc::new);
+            s.cover_version+=1;
+            s.artwork_identity.clear();
+        }
         let now=self.started.elapsed().as_secs_f64();let unix=unix_ms();
         let position=s.clock.observe(&p,sample.updated_ms,unix,now,sample.rate,timing_source);p.position=Duration::from_secs_f64(position.clamp(0.,86400.));
         s.duration_source=if timing_source==TimingSource::Netease{"网易云实时读取"}else if p.track.as_ref().is_some_and(|t|t.duration>Duration::ZERO){"播放器"}else{"正在补取歌曲时长"}.into();
-        s.smtc_can_seek=p.can_seek;let next_target=p.track.as_ref().and_then(|t|netease.control_target(t));if changed||next_target!=s.netease_target{s.netease_ready=false;self.wake_control();}s.netease_target=next_target;s.netease_sample=p.track.as_ref().and_then(|t|netease.matching(t));p.can_seek|=s.netease_ready&&s.netease_target.is_some()&&p.track.as_ref().is_some_and(|t|t.duration>Duration::ZERO);s.active=active;s.events=events;s.native_status=netease.status.clone();s.native_error=netease.error.clone();s.playback=p.clone();
+        s.smtc_can_seek=p.can_seek;let next_target=p.track.as_ref().and_then(|t|netease.control_target(t));if changed||next_target!=s.netease_target{s.netease_ready=false;self.wake_control();}s.netease_target=next_target;s.netease_sample=p.track.as_ref().and_then(|t|netease.matching(t));p.can_seek|=s.netease_ready&&s.netease_target.is_some()&&p.track.as_ref().is_some_and(|t|t.duration>Duration::ZERO);
+        _retired=std::mem::replace(&mut s.active,active);
+        s.events=events;s.native_status=netease.status.clone();s.native_error=netease.error.clone();s.playback=p.clone();
         if let Some(track)=p.track{
             let refresh = std::mem::take(&mut s.refresh_lyrics);
             if s.sync.begin_track(&track) || refresh { return Some(track) }
@@ -337,7 +407,7 @@ impl Backend{
     fn start_artwork(self:&Arc<Self>,key:String,url:String){
         let Some(rest)=url.strip_prefix("https://").or_else(||url.strip_prefix("http://"))else{return};let host=rest.split('/').next().unwrap_or("").to_ascii_lowercase();if host!="music.126.net"&&!host.ends_with(".music.126.net"){return}
         let url=format!("https://{rest}{}",if rest.contains('?'){""}else{"?param=300y300"});let backend=self.clone();
-        std::thread::spawn(move||{let ctx=RequestContext::new(Duration::from_secs(5));match http::request(&url,"GET",&[],"","",&ctx,4*1024*1024){Ok(bytes)=>{if let Ok(mut s)=backend.state.lock(){if s.track_key==key&&s.cover.is_none()&&!backend.closed.load(Ordering::Acquire){s.cover=Some(bytes);s.cover_version+=1;s.artwork_identity=format!("Netease|{}|{}",s.playback.track.as_ref().and_then(|t|t.song_id.clone()).unwrap_or_default(),url);s.playback.is_cover_loading=false;}}},Err(e)=>io::log(&backend.logs,"ARTWORK",&e)}});
+        std::thread::spawn(move||{let ctx=RequestContext::new(Duration::from_secs(5));match http::request(&url,"GET",&[],"","",&ctx,4*1024*1024){Ok(bytes)=>{if let Ok(mut s)=backend.state.lock(){if s.track_key==key&&s.cover.is_none()&&!backend.closed.load(Ordering::Acquire){s.cover=Some(Arc::new(bytes));s.cover_version+=1;s.artwork_identity=format!("Netease|{}|{}",s.playback.track.as_ref().and_then(|t|t.song_id.clone()).unwrap_or_default(),url);s.playback.is_cover_loading=false;}}},Err(e)=>io::log(&backend.logs,"ARTWORK",&e)}});
     }
 }
 fn wait_delay(cancel:&AtomicBool,delay:Duration)->bool{let until=Instant::now()+delay;while Instant::now()<until{if cancel.load(Ordering::Acquire){return false}std::thread::sleep(Duration::from_millis(30));}true}
