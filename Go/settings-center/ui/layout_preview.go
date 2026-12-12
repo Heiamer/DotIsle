@@ -29,6 +29,21 @@ func (a *App) onLayoutEditor() bool {
 	return a.Page == PageSettings && a.SettingsTab == TabLayoutEditor
 }
 
+func (a *App) musicPreviewAppearance() []any {
+	preview, _ := a.State["musicPreview"].(map[string]any)
+	appearance := []any{preview["width"], a.State["settingsDark"]}
+	for _, key := range []string{
+		"FontSize", "IslandFontFamilyRender", "IslandMaterial", "IslandSizeMode", "MiniMaterial", "PopupMaterial",
+		"IslandColorSource", "IslandDynamicSeedColor", "DynamicColorHighContrast", "ExpandedMonetEnabled",
+		"ExpandedCoverOverlay", "ExpandedTextColor", "ExpandedComponentColor", "LyricProgressColor", "LyricColorFromCover", "TransportTheme",
+		"AcrylicCardFrost", "AcrylicCardOpacity", "IslandOpacity", "Translation", "TranslationButton", "Motion",
+		"MusicExpandedLayout", "ProgressBarGlow", "MusicLyricGlow", "ProgressBarStyle", "ProgressBarThumb", "ProgressBarThumbEnabled",
+	} {
+		appearance = append(appearance, a.pref(key))
+	}
+	return appearance
+}
+
 func (a *App) requestLayoutPreview(e *musicEditor) {
 	if a.Win == nil || !a.centerVisible || !a.Connected || e.PreviewLoad || e.Pending {
 		return
@@ -36,18 +51,8 @@ func (a *App) requestLayoutPreview(e *musicEditor) {
 	preview, _ := a.State["musicPreview"].(map[string]any)
 	frame := a.lyricFrame()
 	elapsed, _ := preview["elapsed"].(float64)
-	appearance := []any{preview["width"], a.State["settingsDark"]}
-	for _, key := range []string{
-		"FontSize", "IslandFontFamilyRender", "IslandMaterial", "IslandSizeMode", "MiniMaterial", "PopupMaterial",
-		"IslandColorSource", "IslandDynamicSeedColor", "DynamicColorHighContrast", "ExpandedMonetEnabled",
-		"ExpandedCoverOverlay", "ExpandedTextColor", "ExpandedComponentColor", "LyricProgressColor",
-		"AcrylicCardFrost", "AcrylicCardOpacity", "IslandOpacity", "Translation", "TranslationButton", "Motion",
-		"MusicExpandedLayout", "ProgressBarGlow", "MusicLyricGlow", "ProgressBarStyle", "ProgressBarThumb", "ProgressBarThumbEnabled",
-	} {
-		appearance = append(appearance, a.pref(key))
-	}
 	key := layoutPreviewKey{
-		Draft: layoutJSON(e.Draft), Appearance: layoutJSON(appearance),
+		Draft: layoutJSON(e.Draft), Appearance: layoutJSON(a.musicPreviewAppearance()),
 		Track:  layoutJSON([]any{a.State["title"], a.State["artist"], a.State["isPlaying"], preview["duration"], preview["coverPath"]}),
 		Lyrics: layoutJSON([]any{frame["currentLine"], frame["currentTranslation"], frame["nextLine"]}),
 		Second: int(elapsed),

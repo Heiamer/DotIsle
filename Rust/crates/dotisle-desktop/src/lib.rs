@@ -82,7 +82,10 @@ struct Runtime{model:model::Model,host:desktop_host::Host,gpu:gpu::Gpu,text:draw
 impl ApplicationHandler for Runtime{
  fn resumed(&mut self,_:&ActiveEventLoop){wake();}
  fn window_event(&mut self,_:&ActiveEventLoop,id:WindowId,event:WindowEvent){
-  if let Some(action)=self.host.event(id,event,&mut self.model,&mut self.gpu,&mut self.text,self.started.elapsed().as_secs_f64(),Some(self.timeline.position)){self.model.dispatch(action);}
+  if let Some(action)=self.host.event(id,event,&mut self.model,&mut self.gpu,&mut self.text,self.started.elapsed().as_secs_f64(),Some(self.timeline.position)){
+   if let model::Action::MediaSeek(seconds) = action { self.timeline.seek(seconds); }
+   self.model.dispatch(action);
+  }
  }
  fn about_to_wait(&mut self,event:&ActiveEventLoop){
   if STOP.load(Ordering::Acquire){event.exit();return}

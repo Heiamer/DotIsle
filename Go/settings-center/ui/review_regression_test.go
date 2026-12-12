@@ -9,6 +9,27 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestRuleDraftRetainsDisabledStateAndRevision(t *testing.T) {
+	previous := dialogUI
+	t.Cleanup(func() { dialogUI = previous })
+	app := newTestApp(t)
+	app.State = map[string]any{"appRules": []any{map[string]any{
+		"id": "existing", "enabled": false, "revision": float64(4),
+	}}}
+	app.ruleEditID = "existing"
+	app.prefillRuleDraft(app.ruleEditID)
+	payload := app.ruleSavePayload()
+	if payload["enabled"] != false || payload["revision"] != float64(4) {
+		t.Fatalf("editing changed state: %v", payload)
+	}
+	app.ruleEditID = ""
+	app.prefillRuleDraft("")
+	payload = app.ruleSavePayload()
+	if payload["enabled"] != true || payload["revision"] != nil {
+		t.Fatalf("new draft inherited previous rule: %v", payload)
+	}
+}
+
 func TestCommandFailuresAndModuleExitAcknowledgement(t *testing.T) {
 	a := newTestApp(t)
 	for _, tc := range []struct {

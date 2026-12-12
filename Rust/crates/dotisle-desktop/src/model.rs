@@ -48,7 +48,7 @@ pub enum Action {
     EditModeToggle,
     /// 编辑模式下自动将所有卡片齐整排布到最近网格槽位。
     EditModeAutoAlign,
-    Timer(String, &'static str), QuickFocus, Media(&'static str),
+    Timer(String, &'static str), QuickFocus, Media(&'static str), MediaSeek(f64),
 }
 #[derive(Default)]
 pub struct Preferences { pub dark: bool, pub reduced_motion: bool }
@@ -359,6 +359,7 @@ impl Model {
             Action::Timer(id,action)=>if let Some(timer)=self.timers.items.iter().find(|t|t.id==id){self.native_command("timerAction",json!({"id":id,"action":action,"revision":timer.revision}));},
             Action::QuickFocus=>self.native_command("timerCreate",json!({"mode":"pomodoro","duration":1500,"focus":1500,"rest":300,"rounds":4})),
             Action::Media(action)=>self.native_command("media",json!({"action":action})),
+            Action::MediaSeek(seconds)=>self.native_command("media",json!({"action":"seek","seconds":seconds})),
             Action::WidgetFocus=>{},
         }
     }

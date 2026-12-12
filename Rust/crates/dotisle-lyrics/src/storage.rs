@@ -17,7 +17,14 @@ impl Sqlite{
         let path=std::env::current_exe().map_err(|e|e.to_string())?.parent().unwrap().join("e_sqlite3.dll");
         let wide=path.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect::<Vec<_>>();
         let lib=LoadLibraryW(windows::core::PCWSTR(wide.as_ptr())).map_err(|e|e.to_string())?;
-        macro_rules! symbol{($name:literal)=>{{let name=windows::core::PCSTR(concat!($name,"\0").as_ptr());std::mem::transmute(GetProcAddress(lib,name).ok_or(concat!("missing ",$name))?)}}}
+        macro_rules! symbol { ($name:literal) => {{
+            let name = windows::core::PCSTR(concat!($name,"\0").as_ptr());
+            let Some(symbol) = GetProcAddress(lib, name) else {
+                let _ = windows::Win32::Foundation::FreeLibrary(lib);
+                return Err(concat!("missing ", $name).into());
+            };
+            std::mem::transmute(symbol)
+        }} }
         Ok(Self{_library:lib,open:symbol!("sqlite3_open_v2"),close:symbol!("sqlite3_close"),prepare:symbol!("sqlite3_prepare_v2"),step:symbol!("sqlite3_step"),text:symbol!("sqlite3_column_text"),int:symbol!("sqlite3_column_int"),finalize:symbol!("sqlite3_finalize")})
     }
 }

@@ -1,16 +1,11 @@
 //! Compatible .NET cache/config persistence and native SQLite mapping lookup.
-use std::{ffi::{c_char,c_void,CStr,CString},path::{Path,PathBuf},sync::Arc,time::Duration};
+use std::{ffi::{c_char,c_void,CStr,CString},path::PathBuf,sync::Arc};
 
 use serde_json::{Value,json};
 use lyric_core::{cache::Cache,models::*,identity::normalized};
 
-pub fn duration_from_text(s:&str)->Option<Duration>{
-    let parts=s.split(':').collect::<Vec<_>>();if parts.len()!=3{return None}
-    let (days,hours)=parts[0].split_once('.').map(|(d,h)|Some((d.parse::<u64>().ok()?,h.parse::<u64>().ok()?))).unwrap_or_else(||Some((0,parts[0].parse::<u64>().ok()?)))?;
-    let mins=parts[1].parse::<u64>().ok()?;let seconds=parts[2].parse::<f64>().ok()?;
-    let total=(days*86400+hours*3600+mins*60) as f64+seconds;
-    if !total.is_finite()||total<0.||total>u64::MAX as f64{return None}Some(Duration::from_secs_f64(total))
-}
+pub use dotisle_module_storage::atomic_write;
+pub use lyric_core::models::duration_from_text;
 fn duration_text(v:&Value)->Option<String>{
     let sec=v.get("secs")?.as_u64()?;let nano=v.get("nanos")?.as_u64()?;
     let day=sec/86400;Some(format!("{}{:02}:{:02}:{:02}.{:07}",if day>0{format!("{day}.")}else{String::new()},sec%86400/3600,sec%3600/60,sec%60,nano/100))
@@ -41,15 +36,6 @@ impl FinalCache{
  pub fn get(&self,key:&str)->Option<Selection>{self.0.get::<Selection>(key).filter(|r|r.content.usable())}
  pub fn put(&self,key:&str,value:&Selection){if value.content.usable(){self.0.put(key,value)}}
 }
-pub fn atomic_write(path:&Path,data:&[u8])->Result<(),String>{
-    let parent=path.parent().ok_or("missing parent")?;std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;
-    let temporary=path.with_extension(format!("{}.tmp",std::process::id()));
-    let result=(||{use std::io::Write;let mut f=std::fs::File::create(&temporary)?;f.write_all(data)?;f.sync_all()?;drop(f);
-        use windows::Win32::Storage::FileSystem::{MoveFileExW,MOVEFILE_REPLACE_EXISTING,MOVEFILE_WRITE_THROUGH};
-        use windows::core::PCWSTR;let s=temporary.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect::<Vec<_>>();let d=path.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-        unsafe{MoveFileExW(PCWSTR(s.as_ptr()),PCWSTR(d.as_ptr()),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH).map_err(|e|std::io::Error::other(e.to_string()))}
-    })();if result.is_err(){let _=std::fs::remove_file(temporary);}result.map_err(|e:std::io::Error|e.to_string())
-}
 
 // Dynamically use the already distributed SQLite library; no managed EF runtime.
 type Db=*mut c_void;
@@ -61,7 +47,14 @@ impl Sqlite{
         let path=std::env::current_exe().map_err(|e|e.to_string())?.parent().unwrap().join("e_sqlite3.dll");
         let wide=path.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect::<Vec<_>>();
         let lib=LoadLibraryW(windows::core::PCWSTR(wide.as_ptr())).map_err(|e|e.to_string())?;
-        macro_rules! symbol{($name:literal)=>{{let name=windows::core::PCSTR(concat!($name,"\0").as_ptr());std::mem::transmute(GetProcAddress(lib,name).ok_or(concat!("missing ",$name))?)}}}
+        macro_rules! symbol { ($name:literal) => {{
+            let name = windows::core::PCSTR(concat!($name,"\0").as_ptr());
+            let Some(symbol) = GetProcAddress(lib, name) else {
+                let _ = windows::Win32::Foundation::FreeLibrary(lib);
+                return Err(concat!("missing ", $name).into());
+            };
+            std::mem::transmute(symbol)
+        }} }
         Ok(Self{_library:lib,open:symbol!("sqlite3_open_v2"),close:symbol!("sqlite3_close"),prepare:symbol!("sqlite3_prepare_v2"),step:symbol!("sqlite3_step"),text:symbol!("sqlite3_column_text"),int:symbol!("sqlite3_column_int"),finalize:symbol!("sqlite3_finalize")})
     }
 }

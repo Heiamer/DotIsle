@@ -190,8 +190,13 @@ impl Hub {
                         &p.config.city
                     };
                     let mut value = self.world_clock(city);
-                    let reference_cities = ["北京", if city == "UTC" { "纽约" } else { city }, "伦敦"];
-                    value["clocks"] = Value::Array(reference_cities.into_iter().map(|city| self.world_clock(city)).collect());
+                    let mut clocks = vec![value.clone()];
+                    for other in ["北京", "纽约", "伦敦", "东京"] {
+                        if other != city && clocks.len() < 4 {
+                            clocks.push(self.world_clock(other));
+                        }
+                    }
+                    value["clocks"] = Value::Array(clocks);
                     self.value[&p.id] = value;
                 }
                 _ => {}
