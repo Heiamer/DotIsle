@@ -42,7 +42,7 @@ pub struct Layout {
  pub controls:Vec<i32>,pub transport_theme:String,pub bar_style:String,pub thumb_style:String,pub thumb_enabled:bool,pub thumb_spin:bool,
 }
 impl Default for Layout {
- fn default()->Self{Self{elements:vec![],version:1,enabled:false,modules:Module::ALL.map(|kind|Slot{kind,visible:true}).to_vec(),alignment:0,gap:8.,cover_size:56.,show_cover:true,controls:vec![2,9,16,3,4,5,6,7],transport_theme:"Reef".into(),bar_style:"Normal".into(),thumb_style:"Pill".into(),thumb_enabled:false,thumb_spin:false}}
+ fn default()->Self{Self{elements:vec![],version:1,enabled:false,modules:Module::ALL.map(|kind|Slot{kind,visible:true}).to_vec(),alignment:0,gap:8.,cover_size:56.,show_cover:true,controls:vec![2,9,16,3,4,5,6,7],transport_theme:"Layered".into(),bar_style:"Normal".into(),thumb_style:"Pill".into(),thumb_enabled:false,thumb_spin:false}}
 }
 impl Layout {
  pub fn from_value(value:&serde_json::Value)->Result<Self,String>{let layout:Self=serde_json::from_value(value.clone()).map_err(|_|"布局格式无效，请恢复推荐布局".to_string())?;layout.validate()?;Ok(layout)}
@@ -89,6 +89,7 @@ impl Layout {
    for (_,r) in &mut g.buttons{fit_rect(r);}
   }
   for p in &self.elements{position(&mut g,p,width);}
+  g.place_volume_popup(width);
   if !preset_frame||!self.elements.is_empty(){g.text_hit=Rect::new(g.title.x.min(g.artist.x),g.title.y.min(g.artist.y),(g.title.x+g.title.w).max(g.artist.x+g.artist.w)-g.title.x.min(g.artist.x),(g.title.y+g.title.h).max(g.artist.y+g.artist.h)-g.title.y.min(g.artist.y));}
   g
  }

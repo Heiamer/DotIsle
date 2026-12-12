@@ -259,6 +259,7 @@ pub unsafe fn lightfield(a:&mut App,dir:&Path)->Result<(),Box<dyn std::error::Er
         s.duration=248.0;
         s.time_ms=time_ms;
         s.cover_age_ms=cover_age;
+        s.track_age_ms=cover_age;
         s.lyric_age_ms=1000.;
         s.animate=true;
         s.music_layout=layout;

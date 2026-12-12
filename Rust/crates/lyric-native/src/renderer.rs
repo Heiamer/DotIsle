@@ -903,23 +903,12 @@ impl Renderer {
                 );
             }
         }
-        // 曜光玻璃与亚克力统一享切歌「曜光环」扩散波纹 + 展开呼吸光效
         let morph_env = if ctx.reveal > 0.02 && ctx.reveal < 0.98 {
             (std::f64::consts::PI * ctx.reveal).sin().powf(0.85)
         } else {
             0.
         };
-        let switch_t = if ctx.animate && ctx.cover_age_ms >= 0. && ctx.cover_age_ms < 780. {
-            (ctx.cover_age_ms / 780.).clamp(0., 1.)
-        } else {
-            1.
-        };
-        let switch_env = if switch_t < 1. {
-            (std::f64::consts::PI * switch_t).sin().powf(0.80)
-        } else {
-            0.
-        };
-        let pulse = morph_env.max(switch_env);
+        let pulse = morph_env;
         let box_shape = RoundedRect::from_rect(vr(r), shape_radius);
         let color_mix = (p.tint.max(p.cover_alpha)).clamp(0., 1.);
         let album_glow_hi = mix_rgb(0xB9D4FF, self.paint_palette.accent, 0.78 * color_mix);
@@ -947,27 +936,7 @@ impl Renderer {
             } else {
                 mix_rgb(0xFFFFFF, self.paint_palette.accent, 0.50)
             };
-            // 2. 切歌/封面切换「曜光环 (Ring Ripple)」：向全卡柔光扩散波纹
-            if switch_t < 1. && r.h > 64. {
-                let eased = 1. - (1. - switch_t).powi(3);
-                let origin = (r.x + (r.w * 0.20).min(78.), r.y + (r.h * 0.34).min(74.));
-                let ring_r = 34. + eased * (r.w * 0.66).max(160.);
-                let ring = Circle::new(origin, ring_r);
-                for (w_px, alpha, rgb) in [
-                    (22.0, 0.055, ripple_tint),
-                    (11.0, 0.11, ripple_tint),
-                    (4.0, 0.18, 0xFFFFFF),
-                    (1.3, 0.36, 0xFFFFFF),
-                ] {
-                    self.canvas.stroke(
-                        &Stroke::new(w_px),
-                        Affine::IDENTITY,
-                        argb(alpha * switch_env * ripple_eff, rgb),
-                        None,
-                        &ring,
-                    );
-                }
-            } else if morph_env > 0.02 {
+            if morph_env > 0.02 {
                 let breath = Gradient::new_radial(
                     (r.x + r.w * 0.5, r.y + r.h * 0.5),
                     (r.w * 0.55).max(80.) as f32,
@@ -1180,33 +1149,6 @@ impl Renderer {
             }
         }
 
-        // Z5: 状态涟漪层（420ms ease-out 单圈薄纯白光环，半径 14px -> 170px，零青蓝染色）
-        let switch_t = if ctx.animate && ctx.cover_age_ms >= 0. && ctx.cover_age_ms < 420. {
-            (ctx.cover_age_ms / 420.).clamp(0., 1.)
-        } else {
-            1.
-        };
-        if switch_t < 1. && r.h > 64. {
-            let ease = 1. - (1. - switch_t).powi(3);
-            let origin = (r.x + (r.w * 0.16).min(64.), r.y + (r.h * 0.30).min(52.));
-            let ring_r = 14. + ease * 156.;
-            let fade = (1. - switch_t).clamp(0., 1.);
-            let ring = Circle::new(origin, ring_r);
-            self.canvas.stroke(
-                &Stroke::new(3.5),
-                Affine::IDENTITY,
-                argb(0.18 * fade, 0xFFFFFF),
-                None,
-                &ring,
-            );
-            self.canvas.stroke(
-                &Stroke::new(1.2),
-                Affine::IDENTITY,
-                argb(0.42 * fade, 0xFFFFFF),
-                None,
-                &ring,
-            );
-        }
 
         let edge = Rect::new(r.x + 0.5, r.y + 0.5, (r.w - 1.).max(1.), (r.h - 1.).max(1.));
         if curve.is_some() || clipped_rect {
@@ -2490,6 +2432,15 @@ impl Renderer {
             0.
         };
         let base_ink = if disabled { 0x4DFFFFFF } else { cos17::TEXT_PRIMARY };
+        let theme = s.transport_theme;
+        let themed = !disabled && theme != dotisle_render::transport::TransportTheme::Layered;
+        let colors = dotisle_render::transport::Colors {
+            accent: cos17::TEXT_PRIMARY,
+            on_accent: 0xff151518,
+            control: base_ink,
+            tonal: 0xffffffff,
+            ink_fill: 0xff18181c,
+        };
 
         // 铁律 3：音乐暂停/播放圆钮固定 52×52px 纯中性磨砂圆 rgba(255,255,255,0.16)，
         // 严禁蓝色光晕、严禁 1px 细线外框！
@@ -2510,10 +2461,14 @@ impl Renderer {
             } else {
                 cos17::BTN_NEUTRAL_BG
             };
-            self.fill(disk, disk.h * 0.5, fill_col);
-            let size = 22. * press;
+            let base_ink = if themed {
+                dotisle_render::transport::background(&mut self.canvas, id, vr(disk), theme, colors, mix)
+            } else {
+                self.fill(disk, disk.h * 0.5, fill_col);
+                base_ink
+            };
+            let size = (disk_sz * 0.55).min(22. * press);
             let icon = Rect::new(r.x + (r.w - size) / 2., r.y + (r.h - size) / 2., size, size);
-            let theme = dotisle_render::transport::TransportTheme::Layered;
             if mix < 0.999 {
                 self.clip(icon, 0., (1. - mix) as f32);
                 paint_icon(
@@ -2540,6 +2495,9 @@ impl Renderer {
         }
 
         // 其余侧键（喜欢/上一首/下一首/音频输出等）：常态无框，悬停/按压浮现克制中性薄雾，绝无蓝青光晕
+        if themed && matches!(id, 3 | 5) {
+            dotisle_render::transport::background(&mut self.canvas, id, vr(r), theme, colors, mix);
+        }
         if !disabled && (s.hover == id || s.pressed == id || feedback > 0.005) {
             let bg_col = if s.pressed == id {
                 0x29FFFFFF
@@ -2573,10 +2531,13 @@ impl Renderer {
             } else {
                 base_ink
             };
-            self.heart_filled(icon, heart_col);
+            if themed {
+                paint_icon(&mut self.canvas, Glyph::Heart, theme, vr(icon), heart_col);
+            } else {
+                self.heart_filled(icon, heart_col);
+            }
             return;
         }
-        let theme = dotisle_render::transport::TransportTheme::Layered;
         let glyph = match id {
             3 => Glyph::Prev,
             5 => Glyph::Next,
@@ -2698,22 +2659,6 @@ impl Renderer {
             }
         }
 
-        // Z5: 状态涟漪层（420ms ease-out 单圈薄纯白光环，14px -> 170px）
-        let switch_t = if ctx.animate && ctx.cover_age_ms >= 0. && ctx.cover_age_ms < 420. {
-            (ctx.cover_age_ms / 420.).clamp(0., 1.)
-        } else {
-            1.
-        };
-        if switch_t < 1. && shape.h > 64. {
-            let ease = 1. - (1. - switch_t).powi(3);
-            let origin = (shape.x + (shape.w * 0.16).min(64.), shape.y + (shape.h * 0.30).min(52.));
-            let ring_r = 14. + ease * 156.;
-            let fade = (1. - switch_t).clamp(0., 1.);
-            let ring = Circle::new(origin, ring_r);
-            self.canvas.stroke(&Stroke::new(3.5), Affine::IDENTITY, argb(0.18 * fade, 0xFFFFFF), None, &ring);
-            self.canvas.stroke(&Stroke::new(1.2), Affine::IDENTITY, argb(0.42 * fade, 0xFFFFFF), None, &ring);
-        }
-
         self.canvas.pop_layer();
 
         // Z6: 光学边框层（OLED 1px rgba(255,255,255,0.14) + 指针 120px 近场柔亮边）
@@ -2798,6 +2743,18 @@ impl Renderer {
             s.music_mix,
             s.custom_geometry.is_some(),
         );
+
+        if s.animate && s.has_track && (0.0..RIPPLE_MS).contains(&s.track_age_ms) {
+            let cover = if immersion < 0.999 { g.cover } else { Rect::default() };
+            for (delay, strength) in [(0., 1.), (RIPPLE_DELAY_MS, 0.42)] {
+                let Some((origin, radius, opacity)) = cover_wave(w, s.layout.card.h, cover, s.track_age_ms - delay) else { continue };
+                let ring = Circle::new(origin, radius);
+                for (width, alpha) in [(10., 0.035), (4., 0.085), (1.25, 0.32)] {
+                    let intensity = (255. * alpha * strength * opacity).round() as u32;
+                    self.canvas.stroke(&Stroke::new(width), Affine::IDENTITY, color(intensity << 24 | 0xffffff), None, &ring);
+                }
+            }
+        }
 
         // Band 1 · 左槽：50×50px 专辑封面（r = 12px）
         if g.cover.w > 0. && immersion < 0.999 {
@@ -2890,12 +2847,7 @@ impl Renderer {
         );
 
         // Band 2 · 中部追光进度带（Z3 纯白光学追光条 + 等宽时间戳）
-        let progress_rgb = s.progress_color & 0xffffff;
-        let look = dotisle_render::progress::Look {
-            fg: 0xff000000 | progress_rgb,
-            track: cos17::PROGRESS_TRACK,
-            dot: 0x8aFFFFFF,
-        };
+        let look = playback_look(s.component_color);
         let wave = if s.animate { s.play_shape.clamp(0., 1.) } else { 0. };
         let phase = if s.animate { s.time_ms / 1000. } else { 0. };
         let spin = if s.progress_thumb_spin && s.animate { s.time_ms / 1000. * 0.25 } else { 0. };
@@ -2967,29 +2919,33 @@ impl Renderer {
             self.button(id, r, s);
         }
 
-        if s.translation_tooltip
-            && (s.hover == 16 || s.hover == 17 || (s.hover == 6 && s.translation_button))
-        {
-            let anchor = if s.hover == 17 { 16 } else { s.hover };
-            if let Some((_, r)) = g.buttons.iter().find(|(id, _)| *id == anchor) {
-                let label = if s.hover == 16 || s.hover == 17 {
-                    match s.volume_level {
-                        Some(level) => format!(
-                            "滚轮调节音量 · {level}%{}",
-                            if s.volume_muted { " · 静音" } else { "" }
-                        ),
-                        None => "暂无可用的音频设备".into(),
-                    }
-                } else if s.translation_enabled {
+        if crate::volume::popup_visible(s.hover, s.pressed) && g.volume_rail.w > 0. {
+            let panel = g.volume_hit;
+            self.fill(panel, 17., 0xfa1e1e22);
+            self.outline(panel, 17., 0x38ffffff, 1.);
+            if let Some(level) = s.volume_level {
+                let rail = g.volume_rail;
+                let fraction = if s.volume_muted { 0. } else { level as f64 / 100. };
+                let label = if s.volume_muted { "静音".into() } else { format!("{level}%") };
+                self.text_at(&label, Rect::new(panel.x + 5., panel.y + 7., 38., 20.), 11., 600, cos17::TEXT_PRIMARY, 0.5);
+                self.fill(rail, 2., 0x40ffffff);
+                let filled = rail.w * fraction;
+                if filled > 0. {
+                    self.fill(Rect::new(rail.x, rail.y, filled, rail.h), 2., look.fg);
+                }
+                let radius = if s.pressed == crate::volume::RAIL { 6. } else { 5. };
+                self.fill(Rect::new(rail.x + filled - radius, rail.y + 2. - radius, radius * 2., radius * 2.), radius, 0xffffffff);
+            } else {
+                self.text_at("暂无可用的音频设备", Rect::new(panel.x, panel.y + 7., panel.w, 20.), 11., 500, cos17::TEXT_PRIMARY, 0.5);
+            }
+        } else if s.translation_tooltip && s.hover == 6 && s.translation_button {
+            if let Some((_, r)) = g.buttons.iter().find(|(id, _)| *id == 6) {
+                let label: String = if s.translation_enabled {
                     "隐藏翻译 · 已开启".into()
                 } else {
                     "显示翻译 · 已关闭".into()
                 };
-                let tw = if s.hover == 16 || s.hover == 17 {
-                    if s.volume_muted { 200. } else { 172. }
-                } else {
-                    128.
-                };
+                let tw = 128.;
                 let x = (r.x + r.w / 2. - tw / 2.).clamp(12., w - tw - 12.);
                 let tip = Rect::new(x, r.y - 34., tw, 28.);
                 self.fill(tip, 10., 0xE6141416);
@@ -3307,8 +3263,6 @@ impl Renderer {
                 LightFieldCtx {
                     time_ms: s.time_ms,
                     reveal: 1.,
-                    cover_age_ms: s.cover_age_ms,
-                    animate: s.animate,
                     cursor_pos: s.cursor_pos,
                     oled_rim: s.expressive_dark,
                     white_safe: !s.expressive_dark,
@@ -4255,9 +4209,7 @@ impl Renderer {
         let shell_ctx = LightFieldCtx {
             time_ms: s.time_ms,
             reveal: s.frame.card_reveal,
-            cover_age_ms: s.cover_age_ms,
-            animate: s.animate,
-            cursor_pos: s.cursor_pos,
+            cursor_pos: s.cursor_pos.filter(|_| !s.animate || s.panel.is_some() || s.track_age_ms >= RIPPLE_MS),
             oled_rim: s.expressive_dark,
             white_safe: !s.expressive_dark,
         };
@@ -4776,12 +4728,26 @@ fn time(s: f64) -> String {
     let s = s.max(0.) as u64;
     format!("{}:{:02}", s / 60, s % 60)
 }
+const RIPPLE_MS: f64 = 820.;
+const RIPPLE_DELAY_MS: f64 = 135.;
+fn cover_wave(width: f64, height: f64, cover: Rect, age: f64) -> Option<((f64, f64), f64, f64)> {
+    let phase = age / (RIPPLE_MS - RIPPLE_DELAY_MS);
+    if !(0.0..1.0).contains(&phase) { return None; }
+    let (cx, cy, start) = if cover.w > 0. && cover.h > 0. {
+        (cover.x + cover.w * 0.5, cover.y + cover.h * 0.5, cover.w.min(cover.h) * 0.5)
+    } else {
+        (width * 0.5, height * 0.5, 12.)
+    };
+    let reach = cx.max(width - cx).hypot(cy.max(height - cy));
+    let radius = start + (reach - start) * phase * (1.4 - 0.4 * phase);
+    let opacity = (phase / 0.09).min(1.) * (1. - phase * phase);
+    Some(((cx, cy), radius, opacity))
+}
+
 #[derive(Clone, Copy)]
 struct LightFieldCtx {
     time_ms: f64,
     reveal: f64,
-    cover_age_ms: f64,
-    animate: bool,
     cursor_pos: Option<(f64, f64)>,
     oled_rim: bool,
     white_safe: bool,
@@ -4791,8 +4757,6 @@ impl Default for LightFieldCtx {
         Self {
             time_ms: 0.,
             reveal: 1.,
-            cover_age_ms: 1000.,
-            animate: false,
             cursor_pos: None,
             oled_rim: true,
             white_safe: false,
@@ -4999,6 +4963,7 @@ pub struct Scene<'a> {
     pub activity_opacity: f64,
     pub cover_opacity: f64,
     pub cover_age_ms: f64,
+    pub track_age_ms: f64,
     pub outgoing_opacity: f64,
     pub outgoing_y: f64,
     pub taskbar_transparent: bool,
@@ -5040,33 +5005,33 @@ include!("a1_panels.rs");
 
 include!("dynamic_painter.rs");
 
-/// ColorOS 17 纯白光学追光进度条（铁律 4：严禁青蓝楔形/激光）：
-/// - 4.0px 中性底轨 rgba(255,255,255,0.16)
-/// - 4.2px 纯白实心已播条（左 0.62 渐亮至头 1.0）
-/// - 椭圆拖尾光雾（默认纯白，最多混入 20% 封面主色）
-/// - 纯白椭圆光学追光核（播放态柔和呼吸 1.0 + 0.05 * sin）
+fn playback_look(component: u32) -> dotisle_render::progress::Look {
+    let brightness = (0.2126 * ((component >> 16) & 255) as f64
+        + 0.7152 * ((component >> 8) & 255) as f64
+        + 0.0722 * (component & 255) as f64) / 255.;
+    let lift = (0.58 - brightness).max(0.) / (1. - brightness).max(0.01);
+    let accent = mix_rgb(component, 0xffffff, lift);
+    dotisle_render::progress::Look {
+        fg: 0xff000000 | accent,
+        track: 0x29000000 | mix_rgb(accent, 0xffffff, 0.40),
+        dot: 0xb8000000 | accent,
+    }
+}
+
 fn paint_playback_progress(canvas: &mut VScene, track: Rect, fraction: f64, phase: f64, thumb_size: f64,
     wave: f64, spin: f64, look: dotisle_render::progress::Look, bar: dotisle_render::progress::BarStyle,
     thumb: dotisle_render::progress::ThumbStyle, glow: bool, light_field: bool, progress_active: bool, scrub_pressed: bool) {
-    use dotisle_render::tokens::cos17;
+    let accent = look.fg & 0xffffff;
     let fraction = fraction.clamp(0., 1.);
     let played = track.w * fraction;
-    let use_pure_white_comet = light_field
-        && matches!(bar, dotisle_render::progress::BarStyle::Normal | dotisle_render::progress::BarStyle::Thin)
+    let use_comet = light_field
+        && bar == dotisle_render::progress::BarStyle::Normal
         && thumb == dotisle_render::progress::ThumbStyle::None;
-    if use_pure_white_comet {
+    if use_comet {
         let ky = track.y + track.h * 0.5;
         let kx = track.x + played;
-        // 拖尾光雾默认纯白，若启用专辑色最多混入 20%（严格遵循 comet_progress.wgsl 铁律）
-        let accent_rgb = look.fg & 0xffffff;
-        let has_cover_tint = accent_rgb != 0xFFFFFF && accent_rgb != 0xDDF6FF;
-        let haze_rgb = if has_cover_tint {
-            crate::cover_color::mix(0xFFFFFF, accent_rgb, 0.20)
-        } else {
-            0xFFFFFF
-        };
+        let highlight = mix_rgb(accent, 0xffffff, 0.42);
 
-        // 1. 4.0px 中性暗透底轨 rgba(255,255,255,0.16)
         let rail_h = 4.0;
         let rail_rect = RoundedRect::from_rect(
             vr(Rect::new(track.x, ky - rail_h * 0.5, track.w, rail_h)),
@@ -5075,7 +5040,7 @@ fn paint_playback_progress(canvas: &mut VScene, track: Rect, fraction: f64, phas
         canvas.fill(
             Fill::NonZero,
             Affine::IDENTITY,
-            color(if progress_active { 0x36FFFFFF } else { cos17::PROGRESS_TRACK }),
+            color(if progress_active { 0x36000000 | (look.track & 0xffffff) } else { look.track }),
             None,
             &rail_rect,
         );
@@ -5085,20 +5050,18 @@ fn paint_playback_progress(canvas: &mut VScene, track: Rect, fraction: f64, phas
             let pulse = if scrub_pressed { 1.35 } else if progress_active { 1.18 } else { 1.0 };
             let g = breathe * pulse;
 
-            // 2. 4.2px 纯白实心已播条（左 62% 渐亮至头 100%）
             let bar_h = if progress_active || scrub_pressed { 4.8 } else { 4.2 };
             let bar_rect = RoundedRect::from_rect(
                 vr(Rect::new(track.x, ky - bar_h * 0.5, played, bar_h)),
                 bar_h * 0.5,
             );
             let bar_grad = Gradient::new_linear((track.x, ky), (kx, ky)).with_stops([
-                (0.00, color(0x9EFFFFFF)),
-                (0.70, color(0xEBFFFFFF)),
-                (1.00, color(0xFFFFFFFF)),
+                (0.00, color(0xc0000000 | accent)),
+                (0.70, color(look.fg)),
+                (1.00, color(0xff000000 | highlight)),
             ]);
             canvas.fill(Fill::NonZero, Affine::IDENTITY, &bar_grad, None, &bar_rect);
 
-            // 3. 柔和椭圆拖尾光雾（head_x - 10, 横 36*g, 纵 11*g，纯白或 <=20% 封面主色）
             if glow && played > 2.0 {
                 let mist_cx = (kx - 10.0).max(track.x + 4.0);
                 let mist_rx = 36.0 * g;
@@ -5108,21 +5071,20 @@ fn paint_playback_progress(canvas: &mut VScene, track: Rect, fraction: f64, phas
                 let mist_a = ((0.40 * g).clamp(0., 0.55) * 255.).round() as u32;
                 let mist_mid = ((0.16 * g).clamp(0., 0.28) * 255.).round() as u32;
                 let mist_grad = Gradient::new_radial((0., 0.), mist_rx as f32).with_stops([
-                    (0.00, color((mist_a << 24) | haze_rgb)),
-                    (0.45, color((mist_mid << 24) | haze_rgb)),
-                    (1.00, color(0x00000000 | haze_rgb)),
+                    (0.00, color((mist_a << 24) | accent)),
+                    (0.45, color((mist_mid << 24) | accent)),
+                    (1.00, color(accent)),
                 ]);
                 canvas.fill(Fill::NonZero, mist_xf, &mist_grad, None, &Circle::new((0., 0.), mist_rx));
 
-                // 4. 纯白椭圆光核（head_x, 横 8.5*g, 纵 3.2*g）
                 let core_rx = 8.5 * g;
                 let core_ry = 3.2 * g;
                 let core_xf = Affine::translate((kx, ky))
                     * Affine::scale_non_uniform(1.0, core_ry / core_rx);
                 let core_grad = Gradient::new_radial((0., 0.), core_rx as f32).with_stops([
-                    (0.00, color(0xEBFFFFFF)),
-                    (0.55, color(0x7AFFFFFF)),
-                    (1.00, color(0x00FFFFFF)),
+                    (0.00, color(0xeb000000 | highlight)),
+                    (0.55, color(0x7a000000 | accent)),
+                    (1.00, color(accent)),
                 ]);
                 canvas.fill(Fill::NonZero, core_xf, &core_grad, None, &Circle::new((0., 0.), core_rx));
             }
@@ -5132,22 +5094,17 @@ fn paint_playback_progress(canvas: &mut VScene, track: Rect, fraction: f64, phas
     if glow && played > 0.5 {
         let y = track.y + (track.h - 5.6) / 2.;
         canvas.draw_blurred_rounded_rect(Affine::IDENTITY, vr(Rect::new(track.x, y, played, 5.6)),
-            color(0x52FFFFFF), 2.8, 5.);
+            color(0x52000000 | accent), 2.8, 5.);
     }
-    let white_look = dotisle_render::progress::Look {
-        fg: 0xFFFFFFFF,
-        track: cos17::PROGRESS_TRACK,
-        dot: 0xB8FFFFFF,
-    };
-    dotisle_render::progress::draw(canvas, vr(track), fraction, phase, 0.7, thumb_size, wave, spin, white_look, bar, thumb);
+    dotisle_render::progress::draw(canvas, vr(track), fraction, phase, 0.7, thumb_size, wave, spin, look, bar, thumb);
     if light_field && (progress_active || scrub_pressed) {
         let ky = track.y + track.h / 2.;
         let kx = track.x + played;
         let hr = if scrub_pressed { 12. } else { 9. };
         let halo = Gradient::new_radial((kx, ky), hr as f32).with_stops([
-            (0.0, color(0x46FFFFFF)),
-            (0.6, color(0x18FFFFFF)),
-            (1.0, color(0x00FFFFFF)),
+            (0.0, color(0x46000000 | accent)),
+            (0.6, color(0x18000000 | accent)),
+            (1.0, color(accent)),
         ]);
         canvas.fill(Fill::NonZero, Affine::IDENTITY, &halo, None, &Circle::new((kx, ky), hr));
     }
@@ -5240,6 +5197,34 @@ fn hydration_text_x(r: Rect) -> f64 {
 #[cfg(test)]
 mod acrylic_cover_tests {
     use super::*;
+
+    #[test]
+    fn playback_tints_the_rail_and_thumb_and_lifts_dark_accents() {
+        let warm = playback_look(0xfff9b5a2);
+        let cool = playback_look(0xffa9e6cd);
+        assert_eq!(warm.fg, 0xfff9b5a2);
+        assert_ne!(warm.track, cool.track);
+        assert_ne!(warm.dot, cool.dot);
+        assert_eq!(warm.dot & 0xffffff, warm.fg & 0xffffff);
+        assert_eq!(playback_look(0xffffffff).fg, 0xffffffff);
+        assert!(playback_look(0xff000000).fg & 0xff >= 140);
+    }
+
+    #[test]
+    fn cover_wave_expands_from_the_custom_cover_and_fades() {
+        let wave = |age| cover_wave(404., 168., Rect::new(200., 16., 50., 50.), age);
+        assert!(wave(-1.).is_none());
+        let mut previous = 0.;
+        for age in [0., 80., 240., 420., 680.] {
+            let (center, radius, _) = wave(age).unwrap();
+            assert_eq!(center, (225., 41.));
+            assert!(radius > previous);
+            previous = radius;
+        }
+        assert!(previous > 250.);
+        assert!(wave(680.).unwrap().2 < 0.02);
+        assert!(wave(685.).is_none());
+    }
 
     #[test]
     fn acrylic_cover_frost_is_zero_at_zero_and_independent_of_source_resolution() {

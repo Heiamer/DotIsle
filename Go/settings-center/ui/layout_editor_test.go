@@ -15,7 +15,7 @@ func editorFixture(t *testing.T) *App {
 	t.Cleanup(func() { nativeMusicLayout = saved })
 	nativeMusicLayout = func(value any) (map[string]any, error) {
 		value = value.(map[string]any)["draft"]
-		layout := musicLayout{Version: 1, Modules: []musicSlot{{"header", true}, {"controls", true}}, CoverSize: 60, ShowCover: true, Controls: []int{4}}
+		layout := musicLayout{Version: 1, Modules: []musicSlot{{"header", true}, {"controls", true}}, CoverSize: 60, ShowCover: true, Controls: []int{4}, TransportTheme: "Layered", BarStyle: "Normal", ThumbStyle: "Pill"}
 		if value != nil {
 			if err := json.Unmarshal([]byte(layoutJSON(value)), &layout); err != nil {
 				return nil, err
@@ -164,6 +164,57 @@ func TestLayoutStyleEditEnablesCustomLayoutButExplicitDisableIsKept(t *testing.T
 	e.restoreSaved()
 	if layoutJSON(e.Draft) != e.Baseline {
 		t.Fatal("restore saved re-enabled the draft")
+	}
+}
+
+func TestLayoutThumbSelectionKeepsAValidNativeShape(t *testing.T) {
+	layout := musicLayout{ThumbStyle: "Pill"}
+	layout.selectThumb("Heart")
+	if !layout.ThumbEnabled || layout.ThumbStyle != "Heart" {
+		t.Fatal("choosing a shape must make it visible")
+	}
+	layout.selectThumb("None")
+	if layout.ThumbEnabled || layout.ThumbStyle != "Heart" {
+		t.Fatal("hiding the thumb must not store None as a shape")
+	}
+}
+
+func TestLayoutStyleAndFullResetAreSeparateUndoableEdits(t *testing.T) {
+	app := editorFixture(t)
+	tester := ui.NewTester(app.View, 1200, 800)
+	tester.Frame()
+	editor := app.musicEditor
+	editor.Tab = 4
+	editor.change(func(layout *musicLayout) {
+		layout.CoverSize = 72
+		layout.BarStyle, layout.ThumbStyle = "Thin", "Heart"
+		layout.ThumbEnabled, layout.ThumbSpin = true, true
+	})
+	tester.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+	}
+	click("选择细砂主题")
+	if editor.Draft.TransportTheme != "Sand" {
+		t.Fatal("theme preview did not edit the draft")
+	}
+	editor.Baseline = layoutJSON(editor.Draft)
+	click("恢复默认样式")
+	draft := editor.Draft
+	if draft.TransportTheme != "Layered" || draft.BarStyle != "Normal" || draft.ThumbStyle != "Pill" || draft.ThumbEnabled || draft.ThumbSpin || draft.CoverSize != 72 || !draft.Enabled {
+		t.Fatal("style reset changed geometry or retained overrides", draft)
+	}
+	click("布局恢复默认")
+	if editor.Draft.Enabled || editor.Draft.CoverSize != 60 {
+		t.Fatal("full reset did not return to preset", editor.Draft)
+	}
+	click("布局撤销")
+	if layoutJSON(editor.Draft) != layoutJSON(draft) {
+		t.Fatal("reset was not undoable")
 	}
 }
 
