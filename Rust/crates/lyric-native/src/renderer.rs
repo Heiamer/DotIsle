@@ -2745,13 +2745,20 @@ impl Renderer {
 
         if s.animate && s.has_track && (0.0..RIPPLE_MS).contains(&s.track_age_ms) {
             let cover = if immersion < 0.999 { g.cover } else { Rect::default() };
-            for (delay, strength) in [(0., 1.), (RIPPLE_DELAY_MS, 0.42)] {
+            for (delay, strength) in [(0., 1.), (RIPPLE_DELAY_MS, 0.36)] {
                 let Some((origin, radius, opacity)) = cover_wave(w, s.layout.card.h, cover, s.track_age_ms - delay) else { continue };
-                let ring = Circle::new(origin, radius);
-                for (width, alpha) in [(10., 0.035), (4., 0.085), (1.25, 0.32)] {
+                let spread = (radius * 0.72).min(96.);
+                let outer = radius + spread * 0.6;
+                let stop = |offset: f64, alpha: f64| {
                     let intensity = (255. * alpha * strength * opacity).round() as u32;
-                    self.canvas.stroke(&Stroke::new(width), Affine::IDENTITY, color(intensity << 24 | 0xffffff), None, &ring);
-                }
+                    (((radius + spread * offset) / outer) as f32, color(intensity << 24 | 0xffffff))
+                };
+                let glow = Gradient::new_radial(origin, outer as f32).with_stops([
+                    stop(-1.25, 0.), stop(-0.85, 0.025), stop(-0.45, 0.095),
+                    stop(-0.15, 0.175), stop(0., 0.19), stop(0.18, 0.13),
+                    stop(0.4, 0.032), stop(0.6, 0.),
+                ]);
+                self.canvas.fill(Fill::NonZero, Affine::IDENTITY, &glow, None, &Circle::new(origin, outer));
             }
         }
 
