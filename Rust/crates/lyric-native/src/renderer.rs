@@ -2542,7 +2542,6 @@ impl Renderer {
             3 => Glyph::Prev,
             5 => Glyph::Next,
             7 => Glyph::Settings,
-            2 => Glyph::Shuffle,
             6 => Glyph::Translate,
             _ => return,
         };
@@ -2896,7 +2895,7 @@ impl Renderer {
 
         // Band 3 · 底部媒体控制带：严格 5 键 [喜欢 9] — [上一首 3] — [暂停/播放 4] — [下一首 5] — [音频输出 16]
         for (id, r) in g.buttons {
-            if r.w <= 0. || matches!(id, 2 | 7) {
+            if r.w <= 0. || id == 7 {
                 continue;
             }
             if id == 6 {
