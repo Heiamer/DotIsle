@@ -54,17 +54,40 @@ impl Hub{
  pub fn check(&mut self,manual:bool){
   if self.rx.is_some()||self.active()||matches!(self.phase(),"ready"){return}self.manual=manual;self.last=Instant::now();self.last_progress=Instant::now();self.meta["lastAttempt"]=json!(epoch());let _=lyric_backend::io::save_settings(&self.path,&self.meta);if manual{self.state=json!({"phase":"checking","message":"正在检查所选更新源，连接失败时自动切换…"});}let(tx,rx)=mpsc::channel();self.rx=Some(rx);let channel=self.channel().to_owned();let source=self.source().to_owned();std::thread::spawn(move||{let _=tx.send(lyric_backend::updates::check_preferred(&channel,&source));});}
  pub fn tick(&mut self,enabled:bool,demo:bool)->bool{
-  let result=self.rx.as_ref().and_then(|rx|rx.try_recv().ok());let mut changed=false;
+  let result = self.rx.as_ref().and_then(|receiver| match receiver.try_recv() {
+      Ok(result) => Some(result),
+      Err(mpsc::TryRecvError::Disconnected) => Some(Err("更新检查线程已退出，请重新检查。".into())),
+      Err(mpsc::TryRecvError::Empty) if self.last.elapsed() > Duration::from_secs(150) => {
+          Some(Err("更新检查超时，请稍后重试。".into()))
+      }
+      Err(mpsc::TryRecvError::Empty) => None,
+  });
+  let mut changed=false;
+  if result.as_ref().is_some_and(Result::is_ok) { self.error = None; }
   if let Some(result)=result{self.rx=None;changed=true;match result{Ok(release)=>{self.release=release.clone();let newer=release["newer"]==true;let version=release["version"].as_str().unwrap_or("").to_owned();let skipped=newer&&self.meta["skippedVersion"].as_str()==Some(version.as_str());let deliver=newer&&!skipped;self.state=json!({"phase":if deliver{"available"}else if skipped{"skipped"}else{"idle"},"version":release["version"],"message":if skipped{json!("已跳过这个版本；发布下一个版本后会再次提醒。")}else{release["message"].clone()}});self.state["source"]=release["source"].clone();self.state["sourceWarnings"]=release["sourceWarnings"].clone();if deliver{if self.manual||(self.meta["lastNotifiedVersion"].as_str()!=Some(version.as_str())||epoch().saturating_sub(self.meta["lastNotifiedAt"].as_u64().unwrap_or(0))>=86400){self.reminder=true;self.meta["lastNotifiedVersion"]=json!(version);self.meta["lastNotifiedAt"]=json!(epoch());}}self.meta["lastSuccess"]=json!(epoch());let _=lyric_backend::io::save_settings(&self.path,&self.meta);},Err(e)=>{self.error=Some(e.clone());lyric_backend::io::log(&self.path.parent().unwrap().join("Logs"),"UPDATE_ERROR",&e);if self.manual{self.state=json!({"phase":"failed","message":e});self.reminder=true;}}}}
   // A background check stays silent: only a prepared task or a manual check may run while idle.
   if enabled&&!demo&&self.rx.is_none()&&!self.active()&&self.phase()!="ready"&&self.last.elapsed()>Duration::from_secs(30)&&epoch().saturating_sub(self.meta["lastAttempt"].as_u64().unwrap_or(0))>=43200{self.check(false);}
   // Installing cannot be cancelled and the helper owns the surface after exit, so it must not
   // be reported as stalled while it is deliberately waiting for or replacing the app.
-  if self.active()&&!matches!(self.phase(),"applying"|"restarting")&&self.last_progress.elapsed()>Duration::from_secs(150){self.state=json!({"phase":"failed","message":"更新助手长时间未响应，原程序保持不变。"});self.action.clear();changed=true;}
+  if self.active()&&!matches!(self.phase(),"checking"|"applying"|"restarting")&&self.last_progress.elapsed()>Duration::from_secs(150){self.fail_stalled_job("更新助手长时间未响应，原程序保持不变。");changed=true;}
   // "重启并安装" was clicked but the helper never started applying: report it instead of
   // leaving a ready card that silently does nothing forever.
-  if self.phase()=="ready"&&self.action=="apply"&&self.last_progress.elapsed()>Duration::from_secs(90){self.state=json!({"phase":"failed","message":"更新助手未响应，原程序保持不变。"});self.action.clear();changed=true;}
+  if self.phase()=="ready" && !self.action.is_empty() && self.last_progress.elapsed()>Duration::from_secs(90){self.fail_stalled_job("更新助手未响应，原程序保持不变。");changed=true;}
   changed
+ }
+ fn clear_install_request(&mut self) {
+     self.action.clear();
+     if let Some(fields) = self.meta.as_object_mut() {
+         fields.remove("applyingVersion");
+         fields.remove("applyingAt");
+     }
+ }
+ fn fail_stalled_job(&mut self, message: &str) {
+     self.state = json!({"phase":"failed","message":message});
+     self.clear_install_request();
+     self.nonce.clear();
+     self.job.clear();
+     self.persist();
  }
  pub fn review(&self)->Result<Value,String>{
   if self.phase()!="available" || self.release["newer"]!=true || self.release["channel"].as_str()!=Some(self.channel()) || self.release["version"].as_str().is_none(){return Err("当前没有可下载的更新，请重新检查。".into())}
@@ -86,6 +109,7 @@ impl Hub{
  /// A prepared (`ready`) update is user work and survives closing unless it was cancelled.
  /// Suppress reminders for exactly the version currently offered; the next tag reminds again.
  pub fn skip(&mut self)->bool{
+  if self.phase() != "available" { return false; }
   let version=self.release["version"].as_str().or_else(||self.state["version"].as_str()).map(str::to_owned);let Some(version)=version else{return false};
   self.meta["skippedVersion"]=json!(version.clone());self.persist();self.state=json!({"phase":"skipped","version":version,"message":"已跳过这个版本；发布下一个版本后会再次提醒。"});self.reminder=false;true
  }
@@ -98,7 +122,7 @@ impl Hub{
   // An apply request is already with the helper; closing the card must not cancel it.
   if self.action=="apply"{return false}
   if matches!(self.phase(),"completed"|"failed"|"cancelled"){self.state=json!({"phase":"idle"});self.error=None;self.reminder=false;self.action.clear();self.meta["lastPhase"]=json!("idle");self.persist();true}
-  else{self.action.clear();false}
+  else{false}
  }
  pub fn progress(&mut self,value:&Value)->Result<Value,String>{
   if self.nonce.is_empty()||value["nonce"].as_str()!=Some(&self.nonce)||value["jobId"].as_str()!=Some(&self.job){return Err("更新任务标识无效".into())}
@@ -111,6 +135,7 @@ impl Hub{
    if phase=="downloading"{let now=Instant::now();match self.speed_at{Some((last,at))=>{let dt=now.duration_since(at).as_secs_f64();if dt>=0.2{let sample=received.saturating_sub(last)as f64/dt;self.speed=if self.speed<=0.{sample}else{self.speed*0.6+sample*0.4};self.speed_at=Some((received,now));}else if received<last{self.speed_at=Some((received,now));}},None=>self.speed_at=Some((received,now))}self.speed=self.speed.clamp(0.,100.*1048576.);}else{self.speed=0.;self.speed_at=None;}
    let percent=total.map(|t|(received*100/t).min(100));let previous=self.phase().to_owned();
    self.state=json!({"phase":phase,"seq":seq,"version":self.release["version"],"receivedBytes":received,"totalBytes":total,"percent":percent,"speedBytesPerSecond":self.speed.round()as u64,"message":value["message"].as_str().unwrap_or("").chars().take(300).collect::<String>()});self.last_progress=Instant::now();
+   if matches!(phase, "cancelled" | "failed" | "completed") { self.clear_install_request(); }
    if previous!=phase{self.meta["lastPhase"]=json!(phase);self.meta["lastVersion"]=self.state["version"].clone();self.persist();}
   }Ok(json!({"success":true,"action":self.action}))
  }
@@ -206,6 +231,36 @@ impl Hub{
  }
  #[test]fn a_prepared_update_leaves_the_island_when_the_main_window_closes(){
   let mut h=hub();h.state=json!({"phase":"ready","version":"v1.5.1"});assert!(h.ask_apply());assert_eq!(h.action,"apply");assert_eq!(h.meta["applyingVersion"],"v1.5.1");assert!(h.cancel().is_err(),"the last ready report must not cancel a committed install");assert_eq!(h.action,"apply");
+ }
+ #[test]
+ fn hiding_the_card_keeps_cancellation_until_the_helper_replies() {
+     let mut updates = hub();
+     report(&mut updates, 1, "ready", 0, None);
+     updates.cancel().unwrap();
+     assert!(!updates.dismiss());
+     assert!(!updates.skip());
+     assert_eq!(updates.action, "cancel");
+     report(&mut updates, 2, "cancelled", 0, None);
+     assert!(updates.action.is_empty());
+     assert!(updates.dismiss());
+ }
+ #[test]
+ fn failed_and_timed_out_installs_leave_no_restart_marker() {
+     for timeout in [true, false] {
+         let mut updates = hub();
+         report(&mut updates, 1, "ready", 0, None);
+         assert!(updates.ask_apply());
+         if timeout {
+             updates.last_progress = Instant::now() - Duration::from_secs(91);
+             assert!(updates.tick(false, true));
+         } else {
+             report(&mut updates, 2, "failed", 0, None);
+         }
+         assert_eq!(updates.phase(), "failed");
+         assert!(updates.meta["applyingVersion"].is_null());
+         assert!(updates.meta["applyingAt"].is_null());
+         assert!(updates.dismiss());
+     }
  }
  #[test]fn a_restart_confirms_or_rejects_the_install_marker(){
   let dir=std::env::temp_dir().join(format!("dotisle-update-confirm-{}",std::process::id()));let _=std::fs::create_dir_all(&dir);

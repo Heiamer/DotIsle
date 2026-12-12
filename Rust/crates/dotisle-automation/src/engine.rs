@@ -45,7 +45,7 @@ impl Store{
  pub fn new(rules_path:PathBuf,usage_path:PathBuf,today:&str)->Self{
   let mut s=Self{rules_path,usage_path,items:vec![],usage:HashMap::new(),usage_date:today.into(),baseline:HashMap::new(),seen:HashMap::new(),error:None};
   if s.rules_path.is_file(){match std::fs::read(&s.rules_path).map_err(|e|e.to_string()).and_then(|b|serde_json::from_slice::<Vec<Rule>>(&b).map_err(|e|e.to_string())){Ok(items)=>if items.len()<=32&&items.iter().all(rule_ok){s.items=items}else{s.error=Some("应用提醒规则无效，原文件已保留".into())},Err(e)=>s.error=Some(e)}}
-  if s.usage_path.is_file(){if let Ok(file)=std::fs::read(&s.usage_path).map_err(|e|e.to_string()).and_then(|b|serde_json::from_slice::<UsageFile>(&b).map_err(|e|e.to_string())){s.usage_date=if file.date==today{today.into()}else{today.into()};if file.date==today{s.usage=file.rules;}}}
+  if s.usage_path.is_file(){if let Ok(file)=std::fs::read(&s.usage_path).map_err(|e|e.to_string()).and_then(|b|serde_json::from_slice::<UsageFile>(&b).map_err(|e|e.to_string())){if file.date==today{s.usage=file.rules;}}}
   s
  }
  fn persist_rules(&self)->Result<(),String>{if let Some(e)=&self.error{return Err(e.clone())}if self.rules_path.as_os_str().is_empty(){return Ok(())}lyric_backend::io::save_settings(&self.rules_path,&json!(self.items))}
@@ -64,32 +64,67 @@ impl Store{
   let cooldown=v["cooldownMinutes"].as_u64().unwrap_or(30)as u32;if !matches!(cooldown,5|15|30|60){return Err("冷却时间仅支持 5 / 15 / 30 / 60 分钟".into())}
   let threshold=v["thresholdMinutes"].as_u64().unwrap_or(60)as u32;if !(10..=240).contains(&threshold){return Err("前台累计阈值需要 10 到 240 分钟".into())}
   let enabled=v["enabled"].as_bool().unwrap_or(true);let requested=v["id"].as_str().unwrap_or("");let old=self.items.clone();
+  let mut reset_usage = false;
   let id=if requested.is_empty(){
    if self.items.len()>=32{return Err("最多保存 32 条应用提醒规则".into())}
    let id=format!("rule-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
    self.items.push(Rule{id:id.clone(),name,executable_path:path.clone(),trigger:trigger.into(),message,cooldown_minutes:cooldown,threshold_minutes:threshold,enabled,last_fired:None,disabled_date:None,revision:1});id
   }else{
    let rule=self.items.iter_mut().find(|r|r.id==requested).ok_or("应用提醒规则不存在")?;
-   if !same_path(&rule.executable_path,&path)||rule.trigger!=trigger{self.usage.remove(requested);rule.last_fired=None;rule.disabled_date=None;}
+   if v["revision"].as_u64().is_some_and(|expected| expected != rule.revision) {
+       return Err("规则已变化，请刷新后重试".into());
+   }
+   reset_usage = !same_path(&rule.executable_path,&path) || rule.trigger != trigger;
+   if reset_usage {rule.last_fired=None;rule.disabled_date=None;}
    rule.name=name;rule.executable_path=path.clone();rule.trigger=trigger.into();rule.message=message;rule.cooldown_minutes=cooldown;rule.threshold_minutes=threshold;rule.enabled=enabled;rule.revision+=1;requested.into()
   };
+  self.commit_rule_change(old, &id, reset_usage, None)?;
   if current.is_some_and(|p|same_path(p,&path)){self.baseline.insert(id.clone(),segment);}
-  if let Err(e)=self.persist_rules(){self.items=old;return Err(e)}Ok(id)
+  Ok(id)
+ }
+ fn commit_rule_change(&mut self, old: Vec<Rule>, id: &str, reset: bool, snooze: Option<Usage>) -> Result<(), String> {
+     if let Err(err) = self.persist_rules() {
+         self.items = old;
+         return Err(err);
+     }
+     if snooze.is_some() || (reset && self.usage.contains_key(id)) {
+         let previous = match snooze {
+             Some(usage) => self.usage.insert(id.into(), usage),
+             None => self.usage.remove(id),
+         };
+         if let Err(err) = self.persist_usage() {
+             if let Some(usage) = previous { self.usage.insert(id.into(), usage); }
+             else { self.usage.remove(id); }
+             self.items = old;
+             self.persist_rules().map_err(|rollback| format!("{err}；规则回滚失败：{rollback}"))?;
+             return Err(err);
+         }
+     }
+     if reset {
+         self.baseline.remove(id);
+         self.seen.remove(id);
+     }
+     Ok(())
  }
  /// Advance the stored local day, discarding yesterday's counters.
  pub fn roll_day(&mut self,today:&str){if self.usage_date!=today{self.usage_date=today.into();self.usage.clear();self.seen.clear();}}
  pub fn baseline_now(&mut self,path:Option<&str>,segment:u64){let Some(path)=path else{return};for r in &self.items{if r.trigger=="enter"&&same_path(&r.executable_path,path){self.baseline.insert(r.id.clone(),segment);}}}
  pub fn action(&mut self,id:&str,action:&str,revision:Option<u64>,today:&str)->Result<(),String>{
   let old=self.items.clone();
-  if action=="delete"{if !self.items.iter().any(|r|r.id==id){return Err("应用提醒规则不存在".into())}self.items.retain(|r|r.id!=id);self.usage.remove(id);if let Err(e)=self.persist_rules(){self.items=old;return Err(e)}let _=self.persist_usage();return Ok(())}
   let rule=self.items.iter_mut().find(|r|r.id==id).ok_or("应用提醒规则不存在")?;
   if let Some(expected)=revision{if expected!=rule.revision{return Err("规则已变化，请刷新后重试".into())}}
+  let mut snooze = None;
   match action{
+   "delete" => {
+       self.items.retain(|item| item.id != id);
+       return self.commit_rule_change(old, id, true, None);
+   }
    "enable"=>rule.enabled=true,"disable"=>rule.enabled=false,"disableToday"=>{if rule.trigger!="enter"{return Err("该操作仅适用于进入软件提醒".into())}rule.disabled_date=Some(today.into());},
-   "snoozeForeground10"=>{if rule.trigger!="foregroundDaily"{return Err("稍后提醒仅适用于前台时长提醒".into())}let usage=self.usage.entry(id.into()).or_default();usage.snooze_target_ms=usage.accumulated_ms.saturating_add(600000);usage.fired_date=None;},
+   "snoozeForeground10"=>{if rule.trigger!="foregroundDaily"{return Err("稍后提醒仅适用于前台时长提醒".into())}let mut usage=self.usage.get(id).cloned().unwrap_or_default();usage.snooze_target_ms=usage.accumulated_ms.saturating_add(600000);usage.fired_date=None;snooze=Some(usage);},
    _=>return Err("未知的规则操作".into())
   }
-  rule.revision+=1;if let Err(e)=self.persist_rules(){self.items=old;return Err(e)}let _=self.persist_usage();Ok(())
+  rule.revision+=1;
+  self.commit_rule_change(old, id, false, snooze)
  }
  pub fn accumulate(&mut self,path:&str,delta_ms:u64,today:&str){
   if delta_ms==0{return}
@@ -121,7 +156,10 @@ impl Store{
   if !hits.is_empty(){let changed=hits.len();if let Err(e)=self.persist_rules(){self.error=Some(e);}if changed>0{let _=self.persist_usage();}}
   hits
  }
- pub fn clear_usage(&mut self)->Result<(),String>{self.usage.clear();self.persist_usage()}
+ pub fn clear_usage(&mut self)->Result<(),String>{
+     let previous = std::mem::take(&mut self.usage);
+     self.persist_usage().inspect_err(|_| self.usage = previous)
+ }
 }
 #[cfg(test)]mod tests{use super::*;
  fn dir()->PathBuf{
@@ -132,6 +170,45 @@ impl Store{
  }
  fn store()->(Store,PathBuf){let d=dir();(Store::new(d.join("rules.json"),d.join("usage.json"),"2026-10-17"),d)}
  fn now()->crate::todos::Now{crate::todos::Now{date:"2026-10-17".into(),time:"09:00".into()}}
+ #[test]
+ fn stale_edits_and_deletes_cannot_overwrite_a_disabled_rule() {
+     let (mut rules, directory) = store();
+     let today = "2026-10-17";
+     let mut draft = rule("C:/Tools/Editor.exe", "enter");
+     let id = rules.save(&draft, today, None, 0).unwrap();
+     draft["id"] = json!(id);
+     draft["revision"] = json!(1);
+     rules.action(&id, "disable", Some(1), today).unwrap();
+     assert!(rules.save(&draft, today, None, 0).is_err());
+     assert!(rules.action(&id, "delete", Some(1), today).is_err());
+     assert!(!rules.items[0].enabled);
+     let _ = std::fs::remove_dir_all(directory);
+ }
+ #[test]
+ fn retargeting_a_rule_resets_its_checkpoint_only_after_success() {
+     let (mut rules, directory) = store();
+     let today = "2026-10-17";
+     let original = "C:/Tools/Editor.exe";
+     let id = rules.save(&rule(original, "foregroundDaily"), today, None, 0).unwrap();
+     rules.accumulate(original, 120000, today);
+     rules.persist_usage().unwrap();
+     let mut edit = rule("C:/Tools/Other.exe", "foregroundDaily");
+     edit["id"] = json!(id);
+     let checkpoint = rules.usage_path.clone();
+     rules.usage_path = directory.clone();
+     assert!(rules.save(&edit, today, None, 0).is_err());
+     assert!(rules.clear_usage().is_err());
+     assert!(rules.action(&id, "snoozeForeground10", Some(1), today).is_err());
+     assert_eq!(rules.usage[&id].accumulated_ms, 120000);
+     assert_eq!(rules.usage[&id].snooze_target_ms, 0);
+     let mut reopened = Store::new(rules.rules_path.clone(), checkpoint.clone(), today);
+     assert_eq!(reopened.items[0].executable_path, original);
+     assert_eq!(reopened.items[0].revision, 1);
+     reopened.save(&edit, today, None, 0).unwrap();
+     let restored = Store::new(rules.rules_path, checkpoint, today);
+     assert!(!restored.usage.contains_key(&id));
+     let _ = std::fs::remove_dir_all(directory);
+ }
  fn rule(path:&str,trigger:&str)->Value{json!({"name":"导出前检查","executablePath":path,"trigger":trigger,"message":"检查导出目录","cooldownMinutes":30,"thresholdMinutes":10,"enabled":true})}
  #[test]fn paths_are_matched_case_insensitively_and_by_full_path(){assert!(same_path("C:/Tools/Editor.exe","c:/tools/editor.EXE"));assert!(!same_path("C:/A/Editor.exe","C:/B/Editor.exe"));assert!(valid_path("C:/Tools/Editor.exe"));assert!(!valid_path("Editor.exe"));assert!(!valid_path("C:/Tools/Editor.txt"));}
  #[test]fn enter_fires_once_per_segment_and_respects_cooldown(){let(mut s,d)=store();let id=s.save(&rule("C:/Tools/Editor.exe","enter"),"2026-10-17",None,0).unwrap();assert_eq!(s.enter_hits("C:/Tools/Editor.exe",2,"2026-10-17",&now(),true).len(),1);assert!(s.enter_hits("C:/Tools/Editor.exe",2,"2026-10-17",&now(),true).is_empty());assert!(s.enter_hits("C:/Tools/Editor.exe",3,"2026-10-17",&now(),true).is_empty());s.items[0].last_fired=Some("2026-10-17 08:00".into());assert_eq!(s.enter_hits("C:/Tools/Editor.exe",4,"2026-10-17",&now(),true).len(),1);assert!(s.action(&id,"delete",None,"2026-10-17").is_ok());assert!(s.items.is_empty());let _=std::fs::remove_dir_all(d);}
