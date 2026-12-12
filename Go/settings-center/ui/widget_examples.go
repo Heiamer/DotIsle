@@ -30,9 +30,16 @@ func widgetExampleState(now time.Time) map[string]any {
 	add("note", map[string]any{"text": "把今天过得从容一点\n读几页书，散一会儿步\n记得给自己留点时间"}, nil)
 	add("anniversary", map[string]any{"title": "下一次旅行", "date": now.AddDate(0, 0, 28).Format("2006-01-02")}, nil)
 	add("schedule", map[string]any{"title": "周末出游", "deadline": now.AddDate(0, 0, 3).Format("2006-01-02") + " 10:00"}, nil)
-	add("weather", map[string]any{"city": "上海"}, map[string]any{"city": "上海 · 多云", "temperature": float64(24), "code": float64(2)})
+	hours := []any{}
+	for index, code := range []int{2, 1, 0, 1, 2, 3} {
+		hours = append(hours, map[string]any{"hour": fmt.Sprint(12 + index), "value": []int{24, 25, 26, 26, 25, 24}[index], "code": code, "day": 1})
+	}
+	add("weather", map[string]any{"city": "上海"}, map[string]any{"city": "上海", "temperature": float64(24), "code": float64(2), "high": 26, "low": 17, "hourlyTemperature": hours})
 	add("storage", map[string]any{"drive": "C:"}, map[string]any{"free": float64(256e9), "total": float64(512e9)})
-	add("worldClock", map[string]any{"city": "东京"}, map[string]any{"city": "东京 · 日本", "clock": now.In(time.FixedZone("JST", 9*60*60)).Format("15:04")})
+	add("worldClock", map[string]any{"city": "东京"}, map[string]any{"city": "东京 · 日本", "clock": now.In(time.FixedZone("JST", 9*60*60)).Format("15:04"), "clocks": []any{
+		map[string]any{"city": "东京", "clock": "10:41"}, map[string]any{"city": "北京", "clock": "09:41"},
+		map[string]any{"city": "纽约", "clock": "20:41"}, map[string]any{"city": "伦敦", "clock": "01:41"},
+	}})
 	add("launcher", map[string]any{"title": "打开工作文件夹", "target": ""}, nil)
 	data["focusStats"] = map[string]any{"todayMs": float64(95 * 60000)}
 	return map[string]any{

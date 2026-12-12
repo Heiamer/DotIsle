@@ -10,6 +10,7 @@ crate-type=["cdylib","rlib"]
 
 [dependencies]
 dotisle-module-api={path="../dotisle-module-api"}
+dotisle-module-storage = { path = "../dotisle-module-storage" }
 lyric-core = { path = "../lyric-core" }
 lyric-archive = { path = "../lyric-archive" }
 serde.workspace = true

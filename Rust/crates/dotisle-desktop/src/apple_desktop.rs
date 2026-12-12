@@ -2123,7 +2123,7 @@ pub fn render_with_extras(
             let focus_tint = dotisle_render::tokens::ThemeTokens::for_theme(dark).sem_focus & 0x00FF_FFFF;
             let tiles = [
                 ("快速专注", Icon::Focus, focus_tint, Action::QuickFocus),
-                (if m.playing() { "暂停音乐" } else { "播放音乐" }, if m.playing() { Icon::Pause } else { Icon::Play }, 0x0A84FF_u32, Action::Media("playPause")),
+                (if m.playing() { "暂停音乐" } else { "播放音乐" }, if m.playing() { Icon::Pause } else { Icon::Play }, 0x0A84FF_u32, Action::Media("toggle")),
                 ("下一曲", Icon::Next, 0x5E5CE6_u32, Action::Media("next")),
                 ("待办清单", Icon::Check, 0x30D158_u32, Action::Navigate(Page::Todos)),
             ];
@@ -2526,7 +2526,7 @@ fn paint_area_sparkline(
 }
 
 /// 将 WMO 天气代码转为简洁中文实况（仅用于真实数据，缺码时不编造）。
-fn weather_condition(code: u32) -> String {
+pub(crate) fn weather_condition(code: u32) -> String {
     match code {
         0 => "晴",
         1 => "大部晴朗",
@@ -2607,7 +2607,7 @@ fn paint_pro_glyph(scene: &mut vello::Scene, c: (f64, f64), glyph: usize, tint: 
 }
 
 /// 手绘右上角发光暖阳与纯洁蓬松立体白云矢量图标。
-fn paint_weather_sun_cloud(scene: &mut vello::Scene, center: (f64, f64), dark: bool) {
+pub(crate) fn paint_weather_sun_cloud(scene: &mut vello::Scene, center: (f64, f64), dark: bool) {
     use vello::kurbo::Circle;
     let sun_c = (center.0 + 9., center.1 - 7.);
     let halo = Gradient::new_radial(sun_c, 26.0).with_stops([

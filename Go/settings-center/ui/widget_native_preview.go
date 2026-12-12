@@ -9,8 +9,9 @@ import (
 )
 
 type widgetPreviewKey struct {
-	kind, size, material string
-	opacity              float64
+	kind, size, material, source string
+	opacity                      float64
+	revision                     float64
 }
 
 type widgetPreviewResult struct {
@@ -18,9 +19,35 @@ type widgetPreviewResult struct {
 	at     time.Time
 }
 
-func (a *App) nativeWidgetPreview(c *ui.Context, kind, size string, x, y, w, h float32) {
+func previewSource(snapshot map[string]any, kind string) map[string]any {
+	items, _ := snapshot["desktopWidgets"].([]any)
+	for _, item := range items {
+		widget, _ := item.(map[string]any)
+		if widget["kind"] == kind && stateString(widget, "", "id") != "" {
+			return widget
+		}
+	}
+	return nil
+}
+
+func (a *App) previewContent(kind string) (map[string]any, map[string]any, bool) {
+	if source := previewSource(a.State, kind); source != nil {
+		return a.State, source, false
+	}
+	switch kind {
+	case "note", "anniversary", "schedule", "weather", "storage", "worldClock":
+		examples := a.widgetGalleryExamples(time.Now()).State
+		return examples, previewSource(examples, kind), true
+	}
+	return a.State, nil, false
+}
+
+func (a *App) nativeWidgetPreview(c *ui.Context, kind, size string, x, y, w, h float32) bool {
 	state := a.widgetLibraryState()
-	key := widgetPreviewKey{kind, size, a.widgetLibraryMaterial(), a.widgetLibraryOpacity()}
+	snapshot, source, example := a.previewContent(kind)
+	id := stateString(source, "library-"+kind, "id")
+	revision, _ := source["revision"].(float64)
+	key := widgetPreviewKey{kind, size, a.widgetLibraryMaterial(), id, a.widgetLibraryOpacity(), revision}
 	result, cached := state.previews[key]
 	if result.bitmap != nil {
 		ui.Image(c, result.bitmap).Absolute().Left(x).Top(y).Width(w).Height(h).Fit(ui.Contain).IgnoreInput(true)
@@ -32,14 +59,17 @@ func (a *App) nativeWidgetPreview(c *ui.Context, kind, size string, x, y, w, h f
 		CenteredText(c, label, x, y, w, h, 12, 0xFFFFFF, false).IgnoreInput(true)
 	}
 	if a.Win == nil || state.pending || cached && time.Since(result.at) < time.Minute {
-		return
+		return example
 	}
 	state.pending = true
-	placement := map[string]any{"id": "library-" + kind, "kind": kind, "size": size, "x": 0, "y": 0, "material": key.material, "opacity": key.opacity}
-	payload, err := json.Marshal(map[string]any{"placement": placement, "snapshot": a.State})
+	placement := map[string]any{"id": id, "kind": kind, "size": size, "x": 0, "y": 0, "material": key.material, "opacity": key.opacity}
+	if config, ok := source["config"].(map[string]any); ok {
+		placement["config"] = config
+	}
+	payload, err := json.Marshal(map[string]any{"placement": placement, "snapshot": snapshot})
 	if err != nil {
 		state.pending = false
-		return
+		return example
 	}
 	a.startAsync(func() {
 		img, err := desktop.Preview(json.RawMessage(payload))
@@ -55,4 +85,5 @@ func (a *App) nativeWidgetPreview(c *ui.Context, kind, size string, x, y, w, h f
 			state.previews[key] = result
 		})
 	})
+	return example
 }

@@ -1,6 +1,6 @@
 //! Pipe transport stays native; the callback only dispatches GUI operations in WPF.
 use std::{sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Instant,Duration},ffi::{c_char,CStr}};
-use windows::{core::PCWSTR,Win32::{Foundation::{HANDLE,CloseHandle,GetLastError,ERROR_PIPE_CONNECTED},System::{Pipes::*,Com::CoTaskMemFree},Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE,PIPE_ACCESS_DUPLEX,FlushFileBuffers,ReadFile,WriteFile}}};
+use windows::{core::PCWSTR,Win32::{Foundation::{HANDLE,CloseHandle,ERROR_PIPE_LISTENING,ERROR_PIPE_CONNECTED},System::{Pipes::*,Com::CoTaskMemFree},Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE,PIPE_ACCESS_DUPLEX,FlushFileBuffers,ReadFile,WriteFile}}};
 pub type GuiCallback=unsafe extern "C" fn(*const c_char)->*mut c_char;
 pub struct Server {closed:Arc<AtomicBool>,finished:Arc<AtomicBool>}
 impl Server{
@@ -18,9 +18,14 @@ impl Server{
                 let connection=(||{
                     loop{
                         if worker_closed.load(Ordering::Acquire){return None}
-                        if ConnectNamedPipe(pipe,None).is_ok(){break}
-                        if GetLastError()==ERROR_PIPE_CONNECTED{break}
-                        std::thread::sleep(Duration::from_millis(20));
+                        match ConnectNamedPipe(pipe, None) {
+                            Ok(()) => break,
+                            Err(err) if err.code() == ERROR_PIPE_CONNECTED.to_hresult() => break,
+                            Err(err) if err.code() == ERROR_PIPE_LISTENING.to_hresult() => {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            Err(_) => return None,
+                        }
                     }
                     let deadline=Instant::now()+Duration::from_secs(8);let mut input=Vec::new();
                     loop{
