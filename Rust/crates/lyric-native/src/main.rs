@@ -8822,7 +8822,7 @@ unsafe fn popup_center_preview(a: &mut App, directory: &Path) -> std::result::Re
                 app_id: "LyricIsland.System.Download".into(),
                 app_name: "下载".into(),
                 title: "下载完成".into(),
-                body: "DotIsle-5.5.5.zip 已保存到下载文件夹".into(),
+                body: "DotIsle-5.5.6.zip 已保存到下载文件夹".into(),
                 ..Default::default()
             },
             "notice-short",
@@ -10094,7 +10094,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 })),
                 ("update", "update", Some(activities::Panel {
                     kind: 3,
-                    title: "正在更新 点屿 5.5.5".into(),
+                    title: "正在更新 点屿 5.5.6".into(),
                     value: "42%".into(),
                     subtitle: "正在下载".into(),
                     progress: 0.42,

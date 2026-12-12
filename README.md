@@ -20,7 +20,7 @@
 
 <p>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><strong>下载正式版</strong></a> ·
-  <a href="release-notes/DotIsle-5.5.5-Notes.md">发行说明</a> ·
+  <a href="release-notes/DotIsle-5.5.6-Notes.md">发行说明</a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
   <a href="https://github.com/Heiamer/DotIsle/issues">反馈问题</a>
 </p>
@@ -41,7 +41,7 @@
 - **统一原生控制中心**：音乐、日历、用机时长、专注与待办汇聚于同一概览。支持卡片视图与滚动视图，自由增删组件、调整排列与缩放尺寸；左侧毛玻璃导航栏平时自动收起，专注内容本身。
 - **按需启用、克制打扰**：各项提醒、光效、动态取色（Beta）与扩展模块均可独立开关，不需要的功能不会占据你的桌面与系统资源。
 
-> 最新发行详情与变更记录，请参阅 [V5.5.5 发行说明](release-notes/DotIsle-5.5.5-Notes.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+> 最新发行详情与变更记录，请参阅 [V5.5.6 发行说明](release-notes/DotIsle-5.5.6-Notes.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
