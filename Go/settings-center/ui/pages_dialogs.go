@@ -42,6 +42,7 @@ var dialogUI struct {
 	ruleCool     string
 	ruleThresh   string
 	ruleDaily    bool // trigger chip: foregroundDaily vs enter
+	ruleEnabled  bool
 	ruleErr      string
 	ruleRevision any // the edited rule's revision for appRuleAction
 }
@@ -79,6 +80,7 @@ func (a *App) prefillRuleDraft(id string) {
 	dialogUI.ruleCool = "30"
 	dialogUI.ruleThresh = "60"
 	dialogUI.ruleDaily = false
+	dialogUI.ruleEnabled = true
 	dialogUI.ruleRevision = nil
 	if rule == nil {
 		return
@@ -93,6 +95,7 @@ func (a *App) prefillRuleDraft(id string) {
 		dialogUI.ruleThresh = strconv.Itoa(int(v))
 	}
 	dialogUI.ruleDaily = leafStr(rule["trigger"], "") == "foregroundDaily"
+	dialogUI.ruleEnabled = rule["enabled"] != false
 	dialogUI.ruleRevision = rule["revision"]
 }
 
@@ -316,20 +319,7 @@ func (a *App) ruleDialog(c *ui.Context, w, h float32, editID string) {
 // payload with the u32 parses (unwrap_or 0) and the chip-driven trigger.
 // Success closes the dialog; failure shows the host message in the dialog.
 func (a *App) sendRuleSave() {
-	trigger := "enter"
-	if dialogUI.ruleDaily {
-		trigger = "foregroundDaily"
-	}
-	payload := map[string]any{
-		"id":               a.ruleEditID,
-		"name":             dialogUI.ruleName,
-		"executablePath":   dialogUI.rulePath,
-		"message":          dialogUI.ruleMsg,
-		"cooldownMinutes":  parseRuleMinutes(dialogUI.ruleCool),
-		"thresholdMinutes": parseRuleMinutes(dialogUI.ruleThresh),
-		"trigger":          trigger,
-		"enabled":          true,
-	}
+	payload := a.ruleSavePayload()
 	a.startAsync(func() {
 		reply, err := island.Request("appRuleSave", payload)
 		a.applyAsync(func() {
@@ -347,6 +337,24 @@ func (a *App) sendRuleSave() {
 			a.Refresh()
 		})
 	})
+}
+
+func (a *App) ruleSavePayload() map[string]any {
+	trigger := "enter"
+	if dialogUI.ruleDaily {
+		trigger = "foregroundDaily"
+	}
+	return map[string]any{
+		"id":               a.ruleEditID,
+		"name":             dialogUI.ruleName,
+		"executablePath":   dialogUI.rulePath,
+		"message":          dialogUI.ruleMsg,
+		"cooldownMinutes":  parseRuleMinutes(dialogUI.ruleCool),
+		"thresholdMinutes": parseRuleMinutes(dialogUI.ruleThresh),
+		"trigger":          trigger,
+		"enabled":          dialogUI.ruleEnabled,
+		"revision":         dialogUI.ruleRevision,
+	}
 }
 
 // sendRuleDelete is the delete entry: appRuleAction {"id", "action": "delete",

@@ -1,6 +1,25 @@
 //! DotIsle's playback contract and single lyric timeline representation.
 use serde::{Deserialize,Serialize};
 use std::{collections::BTreeMap,time::Duration};
+
+pub fn duration_from_text(text: &str) -> Option<Duration> {
+    let (hours, rest) = text.split_once(':')?;
+    let (minutes, seconds) = rest.split_once(':')?;
+    let (days, hours) = match hours.split_once('.') {
+        Some((days, hours)) => (days.parse::<u64>().ok()?, hours),
+        None => (0, hours),
+    };
+    let hours = hours.parse::<u64>().ok()?;
+    let minutes = minutes.parse::<u64>().ok()?;
+    let seconds = seconds.parse::<f64>().ok()?;
+    if minutes >= 60 || !(0.0..60.0).contains(&seconds) {
+        return None;
+    }
+    let whole = days.checked_mul(24)?.checked_add(hours)?
+        .checked_mul(60)?.checked_add(minutes)?.checked_mul(60)?;
+    Duration::from_secs(whole).checked_add(Duration::try_from_secs_f64(seconds).ok()?)
+}
+
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct Track{pub id:String,pub title:String,pub artist:String,pub album:String,pub source_app:String,pub duration:Duration,pub song_id:Option<String>}
 impl Track{

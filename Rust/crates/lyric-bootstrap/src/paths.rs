@@ -100,8 +100,7 @@ pub fn local_stamp(compact: bool) -> String {
 pub fn read_json(path: &Path) -> Result<Value> { Ok(serde_json::from_slice(&std::fs::read(path)?)?) }
 
 pub fn write_json(path: &Path, value: &Value) -> Result<()> {
-    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
-    std::fs::write(path, serde_json::to_vec(value)?)?;
+    dotisle_module_storage::persist(path, &serde_json::to_vec(value)?)?;
     Ok(())
 }
 

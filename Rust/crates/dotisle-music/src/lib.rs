@@ -42,6 +42,7 @@ fn dispatch(v:Value)->Result<Value,String>{
  drop(backends);
  match method{
  "backend.close"=>{b.close();Ok(Value::Null)},"backend.apply"=>{b.apply(a["settings"].clone());Ok(Value::Null)},
+ "backend.fullscreen"=>{b.set_fullscreen(a["active"]==true);Ok(Value::Null)},
  "backend.snapshot"=>Ok(b.snapshot(a["last_cover"].as_u64().unwrap_or(0))),
  "backend.enqueue"=>Ok(json!(b.enqueue(a["action"].as_str().ok_or("action")?,a["seconds"].as_f64().ok_or("seconds")?)?)),
  "backend.command"=>Ok(json!(b.command(a["action"].as_str().ok_or("action")?,a["seconds"].as_f64().ok_or("seconds")?)?)),
