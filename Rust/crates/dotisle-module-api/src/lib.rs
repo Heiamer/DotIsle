@@ -47,6 +47,8 @@ impl InvocationError {
 }
 
 struct Library { _handle:usize,call:Call,free:Free }
+#[link(name="kernel32")]
+extern "system" { fn FreeLibrary(module: *mut c_void) -> i32; }
 #[link(name="kernel32")]extern "system" {fn LoadLibraryExW(path:*const u16,file:*mut c_void,flags:u32)->*mut c_void;fn GetProcAddress(module:*mut c_void,name:*const u8)->*mut c_void;fn GetThreadErrorMode()->u32;fn SetThreadErrorMode(mode:u32,previous:*mut u32)->i32;}
 // A rejected DLL is a recoverable error, never a modal Windows loader dialog.
 unsafe fn load_library(path:*const u16)->Result<*mut c_void,std::io::Error>{
@@ -95,13 +97,16 @@ impl Library {
   let directory=std::env::var_os("DOTISLE_MODULE_DIR").map(PathBuf::from).or_else(||std::env::current_exe().ok().and_then(|p|p.parent().map(PathBuf::from))).ok_or("模块目录不可用")?;
   let path=directory.join(format!("dotisle_{id}.dll"));let wide=path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
   unsafe {let handle=load_library(wide.as_ptr()).map_err(|error|format!("无法加载 {}：{error}",path.display()))?;
+   Self::from_handle(id, handle).inspect_err(|_| { FreeLibrary(handle); })
+  }
+ }
+ unsafe fn from_handle(id: &str, handle: *mut c_void) -> Result<Self, String> {
    let symbol=|name:&str|GetProcAddress(handle,CString::new(name).unwrap().as_ptr().cast());let call=symbol("dotisle_service_call");let free=symbol("dotisle_service_free");
    if call.is_null()||free.is_null(){return Err("模块缺少服务接口".into());}
    let library=Self{_handle:handle as usize,call:std::mem::transmute(call),free:std::mem::transmute(free)};
    let manifest=library.invoke(&json!({"method":"describe"}))?;
    if manifest["abi"]!=ABI||manifest["id"]!=id||manifest["coreMin"].as_u64().is_none_or(|n|n>CORE_API as u64)||manifest["coreMax"].as_u64().is_none_or(|n|n<CORE_API as u64){return Err("模块与 CORE 不兼容".into());}
    Ok(library)
-  }
  }
 }
 #[derive(Clone)]pub struct Client(Arc<Library>);

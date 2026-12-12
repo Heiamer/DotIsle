@@ -19,6 +19,21 @@ func widgetLibraryTester(app *App, w, h int) *ui.Tester {
 	}, w, h)
 }
 
+func TestPreviewContentUsesPlacementReadingsAndIsolatesExamples(t *testing.T) {
+	app := &App{State: map[string]any{
+		"desktopWidgets": []any{map[string]any{"kind": "weather", "id": "real", "config": map[string]any{"city": "杭州"}}},
+		"widgetData":     map[string]any{"real": map[string]any{"temperature": 15}},
+	}}
+	snapshot, source, example := app.previewContent("weather")
+	if example || source["id"] != "real" || stateString(source, "", "config", "city") != "杭州" || snapshot["widgetData"].(map[string]any)["real"] == nil {
+		t.Fatalf("missing live widget content: %v", source)
+	}
+	snapshot, source, example = app.previewContent("worldClock")
+	if !example || source["id"] == nil || snapshot["widgetData"].(map[string]any)[source["id"].(string)] == nil || previewSource(app.State, "worldClock") != nil {
+		t.Fatalf("example not isolated: %v", source)
+	}
+}
+
 func widgetEntryKinds(entries []widgetLibraryEntry) string {
 	kinds := make([]string, len(entries))
 	for i, entry := range entries {

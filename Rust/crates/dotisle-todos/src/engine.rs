@@ -49,7 +49,8 @@ impl Store{
   let Some(todo)=self.items.iter().find(|t|t.id==id).cloned()else{return Err("待办不存在".into())};
   if todo.done(n){return Err("已完成的待办无需再次提醒".into())}
   let current=format!("{} {}",n.date,n.time);
-  let scheduled=format!("{} {}",todo.date,todo.time);
+  let date = if todo.daily && todo.date < n.date { &n.date } else { &todo.date };
+  let scheduled = todo.snooze_until.unwrap_or_else(|| format!("{date} {}", todo.time));
   let base=scheduled.max(current.clone());
   let delta=if base==current{0}else{minute_delta(&current,&base)?};
   self.snooze_at(id,delta.saturating_add(minutes),n)
@@ -87,7 +88,22 @@ impl Store{
   t.snooze_until=Some(stamp);t.last_reminded_date=Some(n.date.clone());self.persist(old)
  }
  pub fn delete(&mut self,id:&str)->Result<(),String>{let old=self.items.clone();if !self.items.iter().any(|t|t.id==id){return Err("待办不存在".into())}self.items.retain(|t|t.id!=id);self.persist(old)}
- pub fn poll(&mut self,n:&Now)->Result<Vec<Todo>,String>{let old=self.items.clone();let mut due=vec![];for t in &mut self.items{if t.due(n){if t.snooze_until.is_some(){t.snooze_until=None;}else{t.last_reminded_date=Some(n.date.clone());}due.push(t.clone());}}if !due.is_empty(){self.persist(old)?;}Ok(due)}
+ pub fn poll(&mut self, now: &Now) -> Result<Vec<Todo>, String> {
+     if !self.items.iter().any(|todo| todo.due(now)) {
+         return Ok(Vec::new());
+     }
+     let old = self.items.clone();
+     let mut due = Vec::new();
+     for todo in self.items.iter_mut().filter(|todo| todo.due(now)) {
+         let snoozed = todo.snooze_until.take().is_some();
+         if !snoozed || (todo.daily && todo.date <= now.date && todo.time <= now.time) {
+             todo.last_reminded_date = Some(now.date.clone());
+         }
+         due.push(todo.clone());
+     }
+     self.persist(old)?;
+     Ok(due)
+ }
 }
 #[cfg(test)]mod tests{use super::*;fn fixture()->(Store,PathBuf){let p=std::env::temp_dir().join(format!("LyricIsland.TodoTest.{}.{}.json",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));(Store::new(p.clone()),p)}fn now(d:&str,t:&str)->Now{Now{date:d.into(),time:t.into()}}
  #[test]fn calendar_validation_including_leap_year(){assert!(valid_date("2028-02-29"));for d in ["2026-02-29","2026-13-01","2026-04-31","２０２６-01"]{assert!(!valid_date(d));}assert!(valid_time("09:03"));assert!(!valid_time("24:00"));}
@@ -103,5 +119,31 @@ impl Store{
  #[test]fn undo_restores_daily_completion_marker_reminder_and_original_position(){let(mut s,p)=fixture();let a=s.save(&json!({"title":"甲","date":"2026-10-16","time":"09:00"})).unwrap();let id=s.save(&json!({"title":"每日","date":"2026-10-16","time":"09:00","daily":true})).unwrap();s.poll(&now("2026-10-16","09:00")).unwrap();s.snooze(&id,10,&now("2026-10-16","09:00")).unwrap();let before=s.items.iter().find(|t|t.id==id).unwrap().clone();s.complete(&id,true,&now("2026-10-16","10:00")).unwrap();let expected=s.items.iter().find(|t|t.id==id).unwrap().clone();s.items.swap(0,1);assert!(s.restore_snapshot(&before,&expected,1).is_err());s.items.swap(0,1);s.restore_snapshot(&before,&expected,1).unwrap();assert_eq!(s.items[1],before);assert_eq!(s.items[0].id,a);assert_eq!(s.poll(&now("2026-10-16","10:05")).unwrap().len(),1);let _=std::fs::remove_file(p);}
  #[test]fn undo_does_not_overwrite_external_edits_or_restore_a_deleted_item(){let(mut s,p)=fixture();let id=s.save(&json!({"title":"原件","date":"2026-10-16","time":"09:00"})).unwrap();let before=s.items[0].clone();s.complete(&id,true,&now("2026-10-16","10:00")).unwrap();let expected=s.items[0].clone();s.save(&json!({"id":id,"title":"外部修改","date":"2026-10-16","time":"09:00"})).unwrap();assert!(s.restore_snapshot(&before,&expected,0).is_err());assert_eq!(s.items[0].title,"外部修改");s.delete(&id).unwrap();assert!(s.restore_snapshot(&before,&expected,0).is_err());let _=std::fs::remove_file(p);}
  #[test]fn undo_restores_the_original_item_when_a_completed_item_precedes_it(){let(mut s,p)=fixture();let a=s.save(&json!({"title":"甲","date":"2026-10-16","time":"09:00"})).unwrap();let id=s.save(&json!({"title":"乙","date":"2026-10-16","time":"09:00"})).unwrap();s.complete(&a,true,&now("2026-10-16","10:00")).unwrap();let before=s.items.iter().find(|t|t.id==id).unwrap().clone();s.snooze(&id,10,&now("2026-10-16","10:00")).unwrap();let expected=s.items.iter().find(|t|t.id==id).unwrap().clone();let n=now("2026-10-16","10:00");let visible=s.items.iter().filter(|t|!t.done(&n)).position(|t|t.id==id).unwrap();let items=s.items.iter().position(|t|t.id==id).unwrap();assert_eq!(visible,0);assert_eq!(items,1);assert_ne!(visible,items);assert!(s.restore_snapshot(&before,&expected,visible).is_err());s.restore_snapshot(&before,&expected,items).unwrap();assert_eq!(s.items[items],before);assert_eq!(s.items[0].id,a);assert!(s.items[items].snooze_until.is_none());let _=std::fs::remove_file(p);}
- #[test]fn next_day_snooze_preserves_repeat_rule_and_rejects_past_targets(){let(mut s,p)=fixture();let id=s.save(&json!({"title":"每日","date":"2026-12-31","time":"09:00","daily":true})).unwrap();s.snooze_until(&id,"2027-01-01","09:00",&now("2026-12-31","23:30")).unwrap();assert_eq!(s.items[0].snooze_until.as_deref(),Some("2027-01-01 09:00"));assert!(s.items[0].daily);assert!(s.snooze_until(&id,"2026-12-31","09:00",&now("2026-12-31","23:30")).is_err());let _=std::fs::remove_file(p);}
+ #[test]
+ fn daily_snooze_uses_todays_schedule_and_does_not_move_a_pending_alarm_earlier() {
+     let (mut store, path) = fixture();
+     let id = store.save(&json!({"title":"每日","date":"2026-12-01","time":"09:00","daily":true})).unwrap();
+     let morning = now("2026-12-31", "07:00");
+     store.snooze(&id, 10, &morning).unwrap();
+     assert_eq!(store.items[0].snooze_until.as_deref(), Some("2026-12-31 09:10"));
+     store.snooze(&id, 10, &morning).unwrap();
+     assert_eq!(store.items[0].snooze_until.as_deref(), Some("2026-12-31 09:20"));
+     let _ = std::fs::remove_file(path);
+ }
+ #[test]
+ fn next_day_snooze_preserves_repeat_rule_and_rejects_past_targets() {
+     let (mut store, path) = fixture();
+     let id = store.save(&json!({"title":"每日","date":"2026-12-31","time":"09:00","daily":true})).unwrap();
+     let evening = now("2026-12-31", "23:30");
+     store.snooze_until(&id, "2027-01-01", "09:00", &evening).unwrap();
+     assert_eq!(store.items[0].snooze_until.as_deref(), Some("2027-01-01 09:00"));
+     assert!(store.items[0].daily);
+     assert!(store.snooze_until(&id, "2026-12-31", "09:00", &evening).is_err());
+     let morning = now("2027-01-01", "09:00");
+     assert_eq!(store.poll(&morning).unwrap().len(), 1);
+     let mut reopened = Store::new(path.clone());
+     assert!(reopened.poll(&morning).unwrap().is_empty());
+     assert_eq!(reopened.poll(&now("2027-01-02", "09:00")).unwrap().len(), 1);
+     let _ = std::fs::remove_file(path);
+ }
 }

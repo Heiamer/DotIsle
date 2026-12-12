@@ -1,6 +1,6 @@
 //! Pipe transport stays native; the callback only dispatches GUI operations in WPF.
 use std::{sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Instant,Duration},ffi::{c_char,CStr}};
-use windows::{core::PCWSTR,Win32::{Foundation::{HANDLE,CloseHandle,GetLastError,ERROR_PIPE_CONNECTED},System::{Pipes::*,Com::CoTaskMemFree},Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE,PIPE_ACCESS_DUPLEX,FlushFileBuffers,ReadFile,WriteFile}}};
+use windows::{core::PCWSTR,Win32::{Foundation::{HANDLE,CloseHandle,ERROR_PIPE_LISTENING,ERROR_PIPE_CONNECTED},System::{Pipes::*,Com::CoTaskMemFree},Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE,PIPE_ACCESS_DUPLEX,FlushFileBuffers,ReadFile,WriteFile}}};
 pub type GuiCallback=unsafe extern "C" fn(*const c_char)->*mut c_char;
 pub struct Server {closed:Arc<AtomicBool>,finished:Arc<AtomicBool>}
 impl Server{
@@ -30,9 +30,14 @@ impl Server{
                 let connection=(||{
                     loop{
                         if worker_closed.load(Ordering::Acquire){return None}
-                        if ConnectNamedPipe(pipe,None).is_ok(){break}
-                        if GetLastError()==ERROR_PIPE_CONNECTED{break}
-                        std::thread::sleep(Duration::from_millis(20));
+                        match ConnectNamedPipe(pipe, None) {
+                            Ok(()) => break,
+                            Err(err) if err.code() == ERROR_PIPE_CONNECTED.to_hresult() => break,
+                            Err(err) if err.code() == ERROR_PIPE_LISTENING.to_hresult() => {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            Err(_) => return None,
+                        }
                     }
                     let deadline=Instant::now()+Duration::from_secs(8);let mut input=Vec::new();
                     loop{
@@ -113,6 +118,24 @@ unsafe fn same_user(pipe:HANDLE)->bool{
         if buffer.is_null(){return std::ptr::null_mut()}
         std::ptr::copy_nonoverlapping(c.as_ptr() as *const u8,buffer as *mut u8,len);
         buffer as *mut c_char
+    }
+    #[test]
+    fn a_client_that_closes_before_sending_does_not_block_reconnection() {
+        let pipe = format!("LyricIsland.Native.Settings.test.ipc-abort-{}", std::process::id());
+        let server = Server::new(&pipe, echo);
+        let path = format!(r"\\.\pipe\{pipe}");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Ok(client) = std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+                drop(client);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let reply = crate::io::pipe_request(&pipe, &json!({"version":1,"command":"state"})).unwrap();
+        assert_eq!(reply["command"], "state");
+        server.close();
     }
     #[test]
     fn a_reply_larger_than_the_pipe_buffer_is_delivered_in_full() {

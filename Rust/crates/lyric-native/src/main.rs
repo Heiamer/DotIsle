@@ -313,9 +313,11 @@ struct App {
         mpsc::Receiver<(
             u64,
             std::result::Result<Option<renderer::PreparedCover>, String>,
+            Option<PathBuf>,
         )>,
     >,
     pending_cover: Option<Option<renderer::PreparedCover>>,
+    cover_preview: Option<PathBuf>,
     cover_version: u64,
     demo: bool,
     #[cfg(test)]
@@ -635,6 +637,7 @@ impl App {
             snapshot,
             cover_rx: None,
             pending_cover: None,
+            cover_preview: None,
             cover_version: 0,
             demo,
             #[cfg(test)]
@@ -2940,6 +2943,7 @@ impl App {
             }
             self.cover_rx = None;
             self.pending_cover = None;
+            self.cover_preview = None;
             if let Some(r) = &mut self.renderer {
                 r.clear_track_cover();
             }
@@ -2957,6 +2961,7 @@ impl App {
         let version = self.snapshot["coverVersion"].as_u64().unwrap_or(0);
         if version != self.cover_version {
             self.cover_version = version;
+            self.cover_preview = None;
             let cover = self.snapshot["cover"].as_str().map(str::to_owned);
             let (tx, rx) = mpsc::channel();
             self.cover_rx = Some(rx);
@@ -2965,9 +2970,13 @@ impl App {
                 let bytes =
                     cover.and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
                 let result = Renderer::prepare_cover(bytes.as_deref());
+                let mut preview = None;
                 if let Ok(Some(p)) = &result {
                     let _ = std::fs::create_dir_all(&cache);
-                    let _ = p.save_preview(&cache.join(format!("cover-{version}.png")));
+                    let path = cache.join(format!("cover-{version}.png"));
+                    if p.save_preview(&path).is_ok() {
+                        preview = Some(path);
+                    }
                     if let Ok(entries) = std::fs::read_dir(&cache) {
                         for e in entries.flatten() {
                             let path = e.path();
@@ -2984,7 +2993,7 @@ impl App {
                         }
                     }
                 }
-                let _ = tx.send((version, result));
+                let _ = tx.send((version, result, preview));
             });
         }
         let lyric = compact::normalize_line(compact::primary(&self.snapshot));
@@ -3424,7 +3433,7 @@ impl App {
                     if id == 6 && !self.flag("TranslationButton", true) {
                         continue;
                     }
-                    if self.a1_music() && matches!(id, 2 | 7) {
+                    if self.a1_music() && id == 2 {
                         continue;
                     }
                     if r.contains(x, y) {
@@ -4024,11 +4033,9 @@ impl App {
             .as_ref()
             .map(|r| r.preview_palette())
             .unwrap_or((0x1b1f25, 0xa9e6cd));
-        let cover = self
-            .data
-            .join("Cache/MusicPreview")
-            .join(format!("cover-{}.png", self.cover_version));
-        json!({"lyricFrame":self.snapshot["frame"],"lyric":self.snapshot["frame"]["currentLine"],"isPureMusic":self.snapshot["frame"]["isPureMusic"],"secondary":s.secondary,"elapsed":s.elapsed,"duration":s.duration,"progress":s.progress,"highlight":s.highlight,"background":format!("#{background:06X}"),"accent":format!("#{accent:06X}"),"coverPath":if cover.is_file(){cover.to_string_lossy().into_owned()}else{String::new()},"width":s.layout.card.w})
+        let cover = self.cover_preview.as_deref().filter(|path| path.is_file())
+            .and_then(Path::to_str).unwrap_or_default();
+        json!({"lyricFrame":self.snapshot["frame"],"lyric":self.snapshot["frame"]["currentLine"],"isPureMusic":self.snapshot["frame"]["isPureMusic"],"secondary":s.secondary,"elapsed":s.elapsed,"duration":s.duration,"progress":s.progress,"highlight":s.highlight,"background":format!("#{background:06X}"),"accent":format!("#{accent:06X}"),"coverPath":cover,"width":s.layout.card.w})
     }
     fn auxiliary_component(&self) -> Option<&str> {
         let index = self.components.iter().position(|c| c == &self.selected)?;
@@ -4397,6 +4404,7 @@ impl App {
             opacity: self.opacity as f32,
             transparent: self.transparent,
             floating: !self.mini() && self.flag("Floating", false),
+            a1_music: self.a1_music(),
             practice_move: self.practice_step() == Some(PracticeStep::Move),
             favorite_enabled: track["sourceApp"]
                 .as_str()
@@ -5293,11 +5301,20 @@ impl App {
                     .as_secs() as i64,
             );
         }
-        if let Some((version, result)) = self.cover_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        let cover = self.cover_rx.as_ref().and_then(|receiver| match receiver.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some((self.cover_version, Err("封面处理线程已退出".into()), None))
+            }
+        });
+        if let Some((version, result, preview)) = cover {
             self.cover_rx = None;
             if version == self.cover_version {
                 match result {
                     Ok(prepared) => {
+                        self.cover_preview = preview;
+                        if let Some(wake) = &self.settings_wake { wake.signal(); }
                         if let Some(r) = &mut self.renderer {
                             r.apply_cover(prepared);
                         } else {
@@ -6015,7 +6032,10 @@ impl App {
             self.advance_timers(Instant::now());
         }
         match command {
-            "moduleRefresh"=>{self.module_updates.refresh();json!({"success":true})},
+            "moduleRefresh" => match self.module_updates.refresh() {
+                Ok(()) => json!({"success":true}),
+                Err(message) => json!({"success":false,"message":message}),
+            },
             "moduleStage"=>match self.module_updates.stage(r["value"]["id"].as_str().unwrap_or(""),r["value"]["path"].as_str().unwrap_or("")){Ok(())=>json!({"success":true,"message":"正在校验模块"}),Err(e)=>json!({"success":false,"message":e})},
             "moduleRollback"=>match self.module_updates.rollback(r["value"]["id"].as_str().unwrap_or("")){Ok(())=>json!({"success":true,"message":"正在校验备份"}),Err(e)=>json!({"success":false,"message":e})},
             "moduleCancel"=>match self.module_updates.cancel(){Ok(())=>json!({"success":true}),Err(e)=>json!({"success":false,"message":e})},
@@ -7292,7 +7312,10 @@ impl App {
                 if key == "TaskbarPosition" {
                     next["TaskbarDockAlign"] = json!("Free");
                 }
-                let size_mode_origin = if r["value"]["key"] == "IslandSizeMode"
+                if key == "IslandSizeMode" && next[key] == old[key] {
+                    return json!({"success":true,"message":"已保存"});
+                }
+                let size_mode_origin = if key == "IslandSizeMode"
                     && !self.taskbar_mode()
                     && !self.user_hidden
                     && self.opacity > 0.01
@@ -11558,6 +11581,106 @@ mod interaction_tests {
     }
 
     #[test]
+    fn preview_does_not_reuse_a_previous_process_cover_with_the_same_version() {
+        let mut island = app();
+        island.data = std::env::temp_dir().join(format!("dotisle-cover-review-{}", std::process::id()));
+        let cache = island.data.join("Cache/MusicPreview");
+        std::fs::create_dir_all(&cache).unwrap();
+        let file = cache.join(format!("cover-{}.png", island.cover_version));
+        std::fs::write(&file, b"old").unwrap();
+        assert_eq!(island.music_preview()["coverPath"], "");
+        island.cover_preview = Some(file.clone());
+        assert_eq!(island.music_preview()["coverPath"], json!(file));
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(island.music_preview()["coverPath"], "");
+        std::fs::remove_dir(cache).unwrap();
+        std::fs::remove_dir(island.data.join("Cache")).unwrap();
+        std::fs::remove_dir(&island.data).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a Windows GPU and bundled fonts"]
+    fn expanded_music_light_frames() {
+        let mut app = app();
+        app.opacity = 1.;
+        app.frame = Frame::expanded();
+        app.transition = None;
+        app.expanded = true;
+        app.selected = "music".into();
+        app.settings["IslandMaterial"] = json!("SmokedCrystal");
+        app.settings["MusicExpandedLayout"] = json!("SideBySide");
+        app.music_mix = 0.;
+        app.rebuild_layout();
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Assets");
+        let width = (app.layout.host.w * 1.5).ceil() as u32;
+        let height = (app.layout.host.h * 1.5).ceil() as u32;
+        let window = unsafe {
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("DotIsle light test"), WS_POPUP,
+                0, 0, width as i32, height as i32, None, None, None, None).unwrap()
+        };
+        let mut renderer = unsafe {
+            let mut renderer = Renderer::new(window, width, height, 144., &assets.join("Fonts/NotoSansSC.ttf")).unwrap();
+            renderer.set_cover(Some(&std::fs::read(assets.join("DeviceIcons/headphones-128.png")).unwrap())).unwrap();
+            renderer.set_cover(Some(&std::fs::read(assets.join("DemoCover.png")).unwrap())).unwrap();
+            renderer
+        };
+        let mut scene = app.scene();
+        scene.layout_scale = 1.5;
+        scene.controls_opacity = 1.;
+        scene.preset_enter = 1.;
+        scene.animate = true;
+        scene.playing = true;
+        scene.has_track = true;
+        scene.play_shape = 1.;
+        scene.progress = 159. / 258.;
+        scene.elapsed = 159.;
+        scene.duration = 258.;
+        scene.title = "City Lights";
+        scene.artist = "DotIsle";
+        scene.lyric = "晚风掠过海岸线";
+        scene.has_lyric = true;
+        scene.lyric_age_ms = 1000.;
+        let mut capture = |name: &str, scene: &renderer::Scene<'_>| {
+            let png = renderer.capture_layout_frame(scene).unwrap();
+            if let Some(path) = std::env::var_os("DOTISLE_LIGHT_EVIDENCE") {
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::write(Path::new(&path).join(format!("{name}.png")), &png).unwrap();
+            }
+            image::load_from_memory(&png).unwrap().into_rgba8()
+        };
+        if std::env::var_os("DOTISLE_LIGHT_EVIDENCE").is_some() {
+            for index in 0..=30 {
+                scene.cover_age_ms = f64::from(index) * 1000. / 30.;
+                capture(&format!("frame-{index:02}"), &scene);
+            }
+        }
+        let mut frames = Vec::new();
+        for age in [0., 70., 140., 240., 450., 820.] {
+            scene.cover_age_ms = age;
+            frames.push(capture(&format!("switch-{age:03}"), &scene));
+        }
+        let pixel = |frame: &image::RgbaImage, left: f64, top: f64| {
+            frame.get_pixel(((app.layout.card.x + left) * 1.5) as u32, ((app.layout.card.y + top) * 1.5) as u32)[0]
+        };
+        assert!(pixel(&frames[2], 12., 48.) > pixel(&frames[5], 12., 48.).saturating_add(20));
+        scene.animate = false;
+        scene.cover_age_ms = 140.;
+        let still = capture("animation-off", &scene);
+        assert_eq!(pixel(&still, 12., 48.), pixel(&frames[5], 12., 48.));
+        scene.animate = true;
+        scene.cover_age_ms = 820.;
+        scene.progress_glow = false;
+        let plain = capture("glow-off", &scene);
+        let track = app.music_geometry().track;
+        let tail = track.x + track.w * scene.progress - 18.;
+        assert!(pixel(&frames[5], tail, track.y - 3.) > pixel(&plain, tail, track.y - 3.));
+        scene.transport_theme = dotisle_render::transport::TransportTheme::Halo;
+        assert!(plain != capture("halo", &scene));
+        drop(renderer);
+        unsafe { DestroyWindow(window).unwrap(); }
+    }
+
+    #[test]
     fn plain_music_card_cover_does_not_open_queue() {
         let mut a = app();
         a.opacity = 1.;
@@ -12636,6 +12759,22 @@ mod hide_gesture_tests {
     }
 
     #[test]
+    fn reapplying_current_size_mode_preserves_island_interaction() {
+        let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
+        app.opacity = 1.;
+        app.settings["Animation"] = json!(true);
+        app.settings["IslandSizeMode"] = json!("Classic");
+        app.seeking = true;
+        app.pressed = 1;
+        let result = unsafe {
+            app.request(json!({"version":1,"command":"update","value":{"key":"IslandSizeMode","value":"Classic"}}))
+        };
+        assert_eq!(result["success"], true, "{result}");
+        assert!(app.seeking && app.pressed == 1);
+        assert!(!app.island_morph.active());
+    }
+
+    #[test]
     fn size_mode_toggle_starts_from_previous_geometry_instead_of_target() {
         let mut a = App::new(PathBuf::new(), PathBuf::new(), true);
         a.opacity = 1.;
@@ -12931,15 +13070,14 @@ mod mini_behavior_tests {
                     for (id, r) in g.buttons {
                         let x = a.layout.card.x + r.x + r.w / 2.;
                         let y = a.layout.card.y + r.y + r.h / 2.;
-                        // A1 does not paint shuffle/settings; its settings lane is the
-                        // real volume rail and shuffle has no invisible click target.
                         if a.a1_music() && id == 2 {
                             assert_eq!(a.hit(x, y), 0, "{name}/{mode}/{id}");
                             continue;
                         }
                         if a.a1_music() && id == 7 {
-                            assert_ne!(a.hit(x, y), 7, "{name}/{mode}/{id}");
-                            continue;
+                            let audio = g.buttons.iter().find(|(button, _)| *button == 16).unwrap().1;
+                            assert!(r.x + r.w <= audio.x);
+                            assert!(r.y + r.h <= g.volume_hit.y);
                         }
                         assert_eq!(a.hit(x, y), id, "{name}/{mode}/{id}");
                     }

@@ -24,7 +24,7 @@ use allegro::{
     theme::{self as allegro_theme, WidgetMaterial},
     wallpaper::AsyncWallpaperCache,
 };
-use dotisle_domain::desktop_widgets::{DisplayPosition, Kind, Size};
+use dotisle_domain::desktop_widgets::{DisplayPosition, Kind};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -109,6 +109,33 @@ pub(crate) fn hit_entry_at(hits: &[HitEntry], pt: (f64, f64)) -> Option<(String,
         .map(|h| (h.widget_id.clone(), h.action.clone()))
 }
 
+struct Scrub {
+    canvas: WindowId,
+    widget: String,
+    track: [serde_json::Value; 3],
+    rail: Rect,
+    duration: f64,
+}
+
+fn seek_track(model: &Model) -> [serde_json::Value; 3] {
+    ["songId", "title", "artist"].map(|key| model.native_state[key].clone())
+}
+
+fn seek_position(rail: Rect, pointer: f64, duration: f64) -> f64 {
+    let span = (rail.width() - 20.).max(1.);
+    ((pointer - rail.x0 - 10.) / span).clamp(0., 1.) * duration
+}
+
+#[test]
+fn seek_position_matches_thumb_centers_and_clamps_outside_drag() {
+    let rail = rect(116., 90., 336., 24.);
+    assert_eq!(seek_position(rail, 0., 180.), 0.);
+    assert_eq!(seek_position(rail, 126., 180.), 0.);
+    assert_eq!(seek_position(rail, 284., 180.), 90.);
+    assert_eq!(seek_position(rail, 442., 180.), 180.);
+    assert_eq!(seek_position(rail, 600., 180.), 180.);
+}
+
 /// Apply the local stack page actions used by `Host::execute_local_or_forward`.
 pub(crate) fn apply_stack_action(action: &Action, stacks: &mut StackManager, now_sec: f64) -> bool {
     match action {
@@ -149,10 +176,9 @@ pub(crate) fn wheel_route(
         };
     }
     if p.kind == Kind::Todos {
-        let (max, dy) = if p.size == Size::Medium
-            && crate::macos27::standard_bounds(p.size, slot.rect.w, slot.rect.h)
-        {
-            (todo_count.saturating_sub(3) as f64 * 18., dy * (18. / 32.))
+        let (max, dy) = if slot.rect.w >= 120. && slot.rect.h >= 120. {
+            let visible = crate::macos27::todo_rows(slot.rect.w, slot.rect.h);
+            (todo_count.saturating_sub(visible) as f64 * crate::macos27::ROW, dy)
         } else {
             (desktop_cards::todo_metrics(slot.rect.w, slot.rect.h, p.size, todo_count).1, dy)
         };
@@ -299,6 +325,7 @@ pub struct Host {
     todo_edit: Option<(String, TodoEdit)>,
     note_edit: Option<NoteEdit>,
     pressed: Option<(WindowId, String, Action)>,
+    scrub: Option<Scrub>,
     drag: Option<DragState>,
     resize: Option<ResizeState>,
     last_second: Instant,
@@ -331,6 +358,7 @@ impl Host {
             todo_edit: None,
             note_edit: None,
             pressed: None,
+            scrub: None,
             drag: None,
             resize: None,
             last_second: Instant::now() - Duration::from_secs(2),
@@ -387,7 +415,12 @@ impl Host {
             upcoming_schedule_mins: None,
             dropzone_count: self.dropzone.total_count(),
         };
-        let stack_auto_changed = self.drag.is_none() && self.resize.is_none()
+        if self.scrub.as_ref().is_some_and(|scrub| scrub.track != seek_track(model)
+            || model.native_state["canSeek"] != true
+            || !placements.iter().any(|item| item.id == scrub.widget && !item.hidden)) {
+            self.cancel_scrub();
+        }
+        let stack_auto_changed = self.drag.is_none() && self.resize.is_none() && self.scrub.is_none()
             && self.stacks.auto_rotate(now_sec, signals, placements);
 
         let has_fast_clock = placements.iter().any(|p| {
@@ -527,6 +560,15 @@ impl Host {
         slots
     }
 
+    fn cancel_scrub(&mut self) {
+        if let Some(scrub) = self.scrub.take() {
+            if let Some(canvas) = self.canvases.iter().find(|canvas| canvas.window.id() == scrub.canvas) {
+                platform::capture_pointer(&canvas.window, false);
+                canvas.window.request_redraw();
+            }
+        }
+    }
+
     fn cancel_drag(&mut self) {
         if let Some(drag) = self.drag.take() {
             if let Some(source) = self.canvases.iter().find(|c| c.window.id() == drag.source) {
@@ -619,7 +661,15 @@ impl Host {
                 let scale = self.canvases[idx].desc.scale.max(0.5);
                 let pt = position.to_logical::<f64>(scale);
                 self.canvases[idx].pointer = (pt.x, pt.y);
+                if self.scrub.as_ref().is_some_and(|scrub| scrub.canvas == id) {
+                    self.canvases[idx].window.request_redraw();
+                    return None;
+                }
                 self.handle_cursor_move(idx, (pt.x, pt.y), model);
+                None
+            }
+            WindowEvent::Focused(false) if self.scrub.as_ref().is_some_and(|scrub| scrub.canvas == id) => {
+                self.cancel_scrub();
                 None
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -726,6 +776,9 @@ impl Host {
             let drop_items = self.dropzone.items(&placement.id);
             let scroll = self.scroll_for.get(&placement.id).copied().unwrap_or(0.0);
             let quote_idx = self.quote_indices.get(&placement.id).copied().unwrap_or(0);
+            let media_position = self.scrub.as_ref()
+                .filter(|scrub| scrub.widget == placement.id && scrub.canvas == canvas_id && scrub.track == seek_track(model))
+                .map(|scrub| seek_position(scrub.rail, pointer.0, scrub.duration)).or(media_position);
 
             let ctx = AllegroCardContext {
                 placement,
@@ -1139,6 +1192,7 @@ impl Host {
         }
 
         if state == ElementState::Pressed {
+            self.cancel_scrub();
             // 若当前有右键菜单打开，点击菜单区域外直接收起菜单并拦截透传。
             if let Some((ref m_wid, m_anchor)) = self.menu_for {
                 if self.canvases[idx].slots.iter().any(|s| &s.id == m_wid) {
@@ -1161,6 +1215,16 @@ impl Host {
 
             // 1. 优先命中逆序交互元素（按钮 / 复选框 / 输入框 / 叠放页码箭头）。
             let hit_action = hit_entry_at(&self.canvases[idx].hits, pt);
+            if let Some((widget, Action::MediaSeek(_))) = &hit_action {
+                let rail = self.canvases[idx].hits.iter().rev().find(|hit| {
+                    hit.widget_id == *widget && matches!(hit.action, Action::MediaSeek(_))
+                }).map(|hit| hit.rect);
+                if let (Some(rail), Some(duration)) = (rail, model.snapshot["track"]["durationSeconds"].as_f64()) {
+                    self.scrub = Some(Scrub { canvas: canvas_id, widget: widget.clone(), track: seek_track(model), rail, duration });
+                    self.canvases[idx].window.request_redraw();
+                    return None;
+                }
+            }
 
             // 2. 检测卡片边缘调整尺寸（如果不在明确的子按钮上）。
             if let Some(si) = self.canvases[idx]
@@ -1215,6 +1279,12 @@ impl Host {
             return None;
         }
 
+        if let Some(scrub) = self.scrub.take() {
+            platform::capture_pointer(&self.canvases[idx].window, false);
+            self.canvases[idx].window.request_redraw();
+            return (scrub.canvas == canvas_id && scrub.track == seek_track(model) && model.native_state["canSeek"] == true)
+                .then(|| Action::MediaSeek(seek_position(scrub.rail, pt.0, scrub.duration)));
+        }
         if self.drag.as_ref().is_some_and(|d| d.source == canvas_id) {
             if let Some(px) = cursor_px() { self.move_drag(px); }
             if self.finish_drag(model) { return None; }
@@ -1554,6 +1624,7 @@ impl Host {
             WheelRoute::TodoScroll { widget_id, max, dy } => {
                 let cur = self.scroll_for.entry(widget_id).or_insert(0.0);
                 *cur = (*cur - dy).clamp(0.0, max);
+                self.canvases[idx].dirty = true;
                 self.canvases[idx].window.request_redraw();
             }
             WheelRoute::Ignore => {}
@@ -1633,6 +1704,10 @@ impl Host {
 
     fn handle_key(&mut self, key: Key, model: &mut Model) -> Option<Action> {
         if key == Key::Named(NamedKey::Escape) {
+            if self.scrub.is_some() {
+                self.cancel_scrub();
+                return None;
+            }
             if self.drag.is_some() {
                 self.cancel_drag();
                 return None;
