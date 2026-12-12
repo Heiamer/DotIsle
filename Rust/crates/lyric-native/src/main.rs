@@ -2953,7 +2953,7 @@ impl App {
         // Desktop widget lyrics must follow the island frame: wake the settings process so
         // its poll loop refreshes the second-hand snapshot right away instead of waiting out
         // its cadence (widget lyrics used to trail the island by hundreds of milliseconds).
-        if self.snapshot["frame"] != previous["frame"] {
+        if !self.foreground_fullscreen && self.snapshot["frame"] != previous["frame"] {
             if let Some(wake) = &self.settings_wake {
                 wake.signal();
             }
@@ -4761,6 +4761,7 @@ impl App {
         }
     }
     fn show_osd(&mut self, hint: osd::Hint, preview: bool) {
+        if self.fullscreen_suppressed { return; }
         if !preview
             && (!self.flag("SystemStateHintsEnabled", true)
                 || self.flag("PauseNotifications", false))
@@ -4782,7 +4783,6 @@ impl App {
             }
             return;
         }
-        if self.fullscreen_suppressed { return; }
         if self.flag("TaskbarModeEnabled", false) {
             if !preview && (self.top_popup.notice_visible() || self.top_popup.alert_visible()) {
                 return;
@@ -4842,7 +4842,7 @@ impl App {
         if self.demo {
             return;
         }
-        if self.flag("SystemStateHintsEnabled", true) {
+        if self.flag("SystemStateHintsEnabled", true) && !self.fullscreen_suppressed {
             unsafe {
                 self.osd.install(self.hwnd);
             }
@@ -4980,15 +4980,31 @@ impl App {
         if !force && self.last_island_visibility_check.elapsed() < Duration::from_millis(200) { return Ok(()); }
         self.last_island_visibility_check = Instant::now();
         let monitor = self.target_monitor();
-        let probe = if docked { taskbar::probe_for_monitor(monitor) } else { None };
         let was_fullscreen = self.fullscreen_suppressed;
         let was_foreground_fullscreen = self.foreground_fullscreen;
         self.foreground_fullscreen = !self.demo && taskbar::foreground_fullscreen_on(monitor);
         self.fullscreen_suppressed = hide_in_fullscreen && self.foreground_fullscreen;
-        if was_foreground_fullscreen && !self.foreground_fullscreen {
+        if was_foreground_fullscreen != self.foreground_fullscreen {
+            if let Some(backend) = &self.backend { backend.set_fullscreen(self.foreground_fullscreen); }
+            if let Some(wake) = &self.settings_wake { wake.signal(); }
+        }
+        if was_fullscreen != self.fullscreen_suppressed {
+            self.apply_osd();
+            if self.fullscreen_suppressed {
+                self.banner = Default::default();
+                self.banner_todo = None;
+                self.osd_banner = Default::default();
+            }
+        }
+        if (was_foreground_fullscreen && !self.foreground_fullscreen)
+            || (was_fullscreen && !self.fullscreen_suppressed)
+        {
+            self.last_poll = Instant::now() - Duration::from_secs(1);
             self.dirty = true;
         }
-        self.taskbar_suppressed = docked && taskbar::should_suppress(monitor, probe, self.hwnd, self.visual_hwnd);
+        let check_taskbar = docked && !self.fullscreen_suppressed;
+        let probe = if check_taskbar { taskbar::probe_for_monitor(monitor) } else { None };
+        self.taskbar_suppressed = check_taskbar && taskbar::should_suppress(monitor, probe, self.hwnd, self.visual_hwnd);
         if self.island_suppressed() {
             if !was_suppressed {
                 self.hide_island_windows();
@@ -5118,6 +5134,9 @@ impl App {
     }
     unsafe fn tick(&mut self) -> Result<()> {
         self.poll_island_visibility(false)?;
+        if self.fullscreen_suppressed && self.last_tick.elapsed() < Duration::from_millis(125) {
+            return Ok(());
+        }
         if !self.demo {
             let settings = ai_quota::Settings::from_value(&self.settings["AiQuotaMonitor"]);
             if settings.enabled {
@@ -5142,18 +5161,18 @@ impl App {
         self.reap_center();
         self.verify_center_visibility();
         self.ensure_widget_host();
-        if self.opacity > 0.001 {
+        if !self.fullscreen_suppressed && self.opacity > 0.001 {
             self.last_visible = Instant::now();
         }
         // Keep a short reuse window for stacked notices, but release the device
         // while hidden instead of retaining surface/atlas memory for 20 seconds.
         if self.renderer.is_some()
-            && self.opacity <= 0.001 && self.fade_to <= 0.001
+            && (self.fullscreen_suppressed || (self.opacity <= 0.001 && self.fade_to <= 0.001))
             && self.last_visible.elapsed() >= Duration::from_secs(8)
             && !self.banner.visible()
             && !self.osd_banner.visible()
             && !self.bottom_osd.visible()
-            && self.queue.is_empty()
+            && (self.fullscreen_suppressed || self.queue.is_empty())
             && self.cover_rx.is_none()
             && !self.updates.busy()
         {
@@ -5233,12 +5252,11 @@ impl App {
             }
             self.record_history("device", &event.notice(), None);
         }
-        if self.flag("SystemStateHintsEnabled", true) && !self.flag("PauseNotifications", false) {
-            for hint in self.osd.poll(true, true) {
+        if !self.fullscreen_suppressed {
+            let enabled = self.flag("SystemStateHintsEnabled", true) && !self.flag("PauseNotifications", false);
+            for hint in self.osd.poll(enabled, enabled) {
                 self.show_osd(hint, false);
             }
-        } else {
-            self.osd.poll(false, false);
         }
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick);
@@ -5249,7 +5267,7 @@ impl App {
             if !self.demo {
                 let sample = self.screen_time.poll(self.last_context_poll,awake_ms(),self.session_locked);
                 if self.reminder_plugins.enabled() {
-                    self.tick_reminder_plugins(sample, taskbar::blocks_wellness_interrupt());
+                    self.tick_reminder_plugins(sample, self.foreground_fullscreen || taskbar::blocks_wellness_interrupt());
                 }
             }
             self.widget_metrics.poll();
@@ -5328,6 +5346,18 @@ impl App {
                 }
             }
         }
+        if !self.fullscreen_suppressed {
+            self.tick_component_motion(dt);
+        }
+        self.poll_notifications();
+        self.poll_media(false);
+        if self.fullscreen_suppressed {
+            self.poll_reminders();
+            return Ok(());
+        }
+        self.tick_island(dt)
+    }
+    fn tick_component_motion(&mut self, dt: Duration) {
         let old_panel = self.panel.clone();
         self.refresh_components();
         if self.panel != old_panel {
@@ -5378,7 +5408,8 @@ impl App {
         if self.slide.value == 0. {
             self.switching = false;
         }
-
+    }
+    unsafe fn poll_notifications(&mut self) {
         let events = self
             .notification_listener
             .as_ref()
@@ -5476,21 +5507,29 @@ impl App {
             // unmarked, so they are re-checked once notifications resume.
             self.queue.retain(|e| e.todo.is_some());
         }
-        // Snapshot cadence follows activity: a playing track needs the 90 ms refresh
-        // for smooth lyric hand-offs; a paused one only waits for control changes, and
-        // an idle player only waits for a track to appear at all.
+    }
+    fn poll_media(&mut self, state_request: bool) {
         let seek_pending = self.snapshot["mediaCommand"]["action"] == "seek"
             && matches!(self.snapshot["mediaCommand"]["state"].as_str(), Some("queued" | "pending"));
-        let poll_interval = if self.snapshot["isPlaying"] == true || seek_pending {
+        let mut poll_interval = if state_request {
+            Duration::ZERO
+        } else if self.snapshot["isPlaying"] == true || seek_pending {
             Duration::from_millis(32)
         } else if self.snapshot["track"].is_object() {
             Duration::from_millis(250)
         } else {
             Duration::from_millis(400)
         };
+        if self.fullscreen_suppressed {
+            poll_interval = Duration::from_millis(500);
+        } else if self.foreground_fullscreen {
+            poll_interval = poll_interval.max(Duration::from_millis(125));
+        }
         if self.last_poll.elapsed() >= poll_interval {
             self.poll()
         }
+    }
+    unsafe fn tick_island(&mut self, dt: Duration) -> Result<()> {
         if let Some(t) = self.transition {
             self.sampled_ms = self.transition_start.elapsed().as_secs_f64() * 1000.;
             self.frame = t.sample(self.sampled_ms);
@@ -5953,28 +5992,7 @@ impl App {
             let _ = unsafe { self.sync_input_region() };
             self.dirty = true;
         }
-        // Reminders are checked once a second, not per rendered frame.
-        if !self.demo
-            && self.flag("TodoRemindersEnabled", true)
-            && !self.flag("PauseNotifications", false)
-            && self.last_schedule.elapsed() >= Duration::from_secs(1)
-        {
-            self.last_schedule = Instant::now();
-            self.todo_now = todos::Now::local();
-            match self.todos.poll(&self.todo_now) {
-                Ok(due) => {
-                    for t in due {
-                        self.enqueue_todo(&t);
-                    }
-                }
-                Err(e) => {
-                    self.error = Some(e);
-                }
-            }
-        }
-        if !self.demo {
-            self.poll_app_rules();
-        }
+        self.poll_reminders();
         // One banner at a time; the next one starts once the previous is gone.
         if !self.fullscreen_suppressed && self.practice.is_none() && !self.banner.visible() && !self.osd_banner.visible() && !self.alerts.visible() && !self.alerts.pending() && !self.top_popup.visible() && !self.flag("PauseNotifications", false) {
             if !self.queue.is_empty() && (self.flag("TaskbarModeEnabled", false) || self.wake_for_transient_notice()) {
@@ -6019,6 +6037,23 @@ impl App {
             }
         }
         Ok(())
+    }
+    unsafe fn poll_reminders(&mut self) {
+        if self.demo { return; }
+        if self.flag("TodoRemindersEnabled", true)
+            && !self.flag("PauseNotifications", false)
+            && self.last_schedule.elapsed() >= Duration::from_secs(1)
+        {
+            self.last_schedule = Instant::now();
+            self.todo_now = todos::Now::local();
+            match self.todos.poll(&self.todo_now) {
+                Ok(due) => {
+                    for todo in due { self.enqueue_todo(&todo); }
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        self.poll_app_rules();
     }
     unsafe fn request(&mut self, r: Value) -> Value {
         if r["version"] != 1 {
@@ -6237,9 +6272,7 @@ impl App {
                 json!({"success":true})
             }
             "state" => {
-                // Refresh the music snapshot so the desktop widget receives the lyric frame
-                // of this instant instead of the GUI loop's stale one (same-thread as poll).
-                self.poll();
+                self.poll_media(true);
 
                 self.todo_now = todos::Now::local();
                 let t = &self.snapshot["track"];
@@ -6347,6 +6380,9 @@ impl App {
                 state["taskbarSuppressed"] = json!(self.taskbar_suppressed);
                 state["fullscreenSuppressed"] = json!(self.fullscreen_suppressed);
                 state["foregroundFullscreen"] = json!(self.foreground_fullscreen);
+                if self.foreground_fullscreen {
+                    state["fullscreenDisplayId"] = json!(displays::monitor_id(self.target_monitor()));
+                }
                 state["reminderPlugins"] = self.reminder_plugins.state();
                 let hydration = self.reminder_plugins.hydration(&self.settings["HydrationToday"], &self.todo_now.date);
                 state["hydrationToday"] = json!({"drankMl":hydration.drank_ml});
@@ -11408,7 +11444,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 let _ = DestroyWindow(app.hwnd);
                 break;
             }
-            let animating = (app.glow.active() && app.flag("Animation", true))
+            let pace_island = !app.island_suppressed() && !app.foreground_fullscreen;
+            let popup_active = app.bottom_osd.visible() || app.top_popup.visible();
+            let glow_active = pace_island && app.flag("Animation", true) && app.glow.active();
+            let animating = popup_active || pace_island && (glow_active
                 || app.feedback_moving
                 || app.drag_moving
                 || app
@@ -11421,8 +11460,6 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.banner.visible()
                 || app.osd_banner.visible()
                 || app.alerts.visible()
-                || app.top_popup.visible()
-                || app.bottom_osd.visible()
                 || app.island_morph.active()
                 || app.compact_size.moving()
                 || app.flag("Animation", true) && (app.compact_translation_motion.moving() || app.card_translation_motion.moving())
@@ -11434,13 +11471,13 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.custom_from.is_some()
                 || (app.opacity - app.fade_to).abs() > 0.00001
                 || app.lyric_start.elapsed() < Duration::from_millis(250)
-                || app.lyric_marquee_active();
+                || app.lyric_marquee_active());
             // Pace before drawing: Present(1) already waits for the compositor, so
             // this only spends what is left of the frame budget.
             // Only an interaction, a transition, a fade or an arriving lyric needs the panel
             // rate. Steady playback waits on the capped interval, so the loop itself stops
             // waking a 144 Hz panel 144 times a second.
-            let interactive = (app.glow.active() && app.flag("Animation", true))
+            let interactive = popup_active || animating && (glow_active
                 || app.liquid_timer_visible()
                 || app.feedback_moving
                 || app.drag_moving
@@ -11456,18 +11493,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 || app.banner.visible()
                 || app.osd_banner.visible()
                 || app.alerts.visible()
-                || app.top_popup.visible()
-                || app.bottom_osd.visible()
                 || app.switching
                 || app.lyric_start.elapsed() < Duration::from_millis(250)
-                || app.lyric_marquee_active();
-            // A hidden HWND cannot present. Its playback and timers still update
-            // on the heartbeat, without a high-resolution compositor wait.
-            let animating = if app.island_suppressed() || app.foreground_fullscreen {
-                app.bottom_osd.visible() || app.top_popup.visible()
-            } else {
-                animating
-            };
+                || app.lyric_marquee_active());
             if animating {
                 if interactive {
                     pacer.wait();
@@ -11488,7 +11516,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 // The 16 ms poll serves interaction and playback polling. A fully hidden
                 // island with nothing scheduled has neither, so it settles into a slow
                 // heartbeat instead of waking the loop sixty times a second forever.
-                let idle = (app.opacity <= 0.001 || (app.resident_idle() && !app.cursor_inside && app.pressed == 0))
+                let idle = app.island_suppressed() || (app.opacity <= 0.001 || (app.resident_idle() && !app.cursor_inside && app.pressed == 0))
                     && !app.expanded && !app.held && app.dragging.is_none()
                     && !app.drag_moving
                     && !app.banner.visible()
@@ -11500,7 +11528,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     && !app.timers.items.iter().any(|t| t.running);
                 let _ = MsgWaitForMultipleObjectsEx(
                     None,
-                    if idle || app.island_suppressed() { 125 } else if app.foreground_fullscreen { 32 } else { 16 },
+                    if idle { 125 } else if app.foreground_fullscreen { 32 } else { 16 },
                     QS_ALLINPUT,
                     MWMO_INPUTAVAILABLE,
                 );
@@ -12788,6 +12816,27 @@ mod hide_gesture_tests {
         assert_eq!(a.island_morph.mode(), morph_transition::IslandMode::Mini);
         let p0 = a.island_morph.presentation(0., a.layout.host);
         assert!(p0.rect.h >= 38. && p0.mini_mix < 0.05, "expected start from classic capsule, got {:?}", p0);
+    }
+
+    #[test]
+    fn fullscreen_state_requests_share_the_heartbeat_snapshot() {
+        let mut app = App::new(PathBuf::new(), PathBuf::new(), true);
+        app.foreground_fullscreen = true;
+        app.fullscreen_suppressed = true;
+        let previous = Instant::now() - Duration::from_millis(200);
+        app.last_poll = previous;
+        app.poll_media(false);
+        app.poll_media(true);
+        assert_eq!(app.last_poll, previous);
+        app.fullscreen_suppressed = false;
+        app.poll_media(true);
+        assert!(app.last_poll > previous);
+        let latest = app.last_poll;
+        app.poll_media(true);
+        assert_eq!(app.last_poll, latest);
+        app.foreground_fullscreen = false;
+        app.poll_media(true);
+        assert!(app.last_poll > latest);
     }
 
     #[test]
