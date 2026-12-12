@@ -259,7 +259,7 @@ func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) floa
 	y += 64
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"胶囊与迷你细条动态色彩", "让收起时的胶囊本体随选定色源变色，不影响展开卡片。", "CoverBackground", false},
-		{"展开卡片动态色彩", "让展开卡片的玻璃本体随选定色源变色，也生成主题强调色。", "ExpandedMonetEnabled", true},
+		{"展开卡片动态色彩", "卡片和播放进度条跟随选定色源；关闭后进度条使用展开卡片组件色。", "ExpandedMonetEnabled", true},
 		{"歌词进度涂色", "跟随演唱进度填充原文歌词。", "WordHighlight", true},
 		{"歌词填色动态色彩", "使用同一来源的强调色，与展开卡片背景独立；关闭后使用下方自定填色。", "LyricColorFromCover", true},
 		{"封面磨砂叠层", "在玄墨水晶 / 亚克力 / 耀光玻璃展开卡片中叠加高级氛围色场封面。", "ExpandedCoverOverlay", false},
@@ -494,17 +494,16 @@ var leafProgressThumbs = [][2]string{
 	{"心形", "Heart"}, {"花朵", "Flower"}, {"贝壳", "Clam"}, {"云朵", "Puffy"},
 }
 
-// islandTabProgress is tab 133: 播放进度条. The 8 bar styles and 16 thumb styles
-// select through chips; the preview draws the current style.
+var musicBarStyles = [][2]string{
+	{"标准", "Normal"}, {"波浪", "Wavy"}, {"圆角", "Rounded"}, {"纤细", "Thin"},
+	{"厚重", "Thick"}, {"渐变", "Gradient"}, {"分段", "Segmented"}, {"圆点", "Dots"},
+}
+
 func (a *App) islandTabProgress(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{"进度条柔光", "只在已播放的进度周围显示柔光。", "ProgressBarGlow", true}})
 	y = a.islandHeading(c, p, "进度条样式", x, y, w)
-	barStyles := [][2]string{
-		{"标准", "Normal"}, {"波浪", "Wavy"}, {"圆角", "Rounded"}, {"纤细", "Thin"},
-		{"厚重", "Thick"}, {"渐变", "Gradient"}, {"分段", "Segmented"}, {"圆点", "Dots"},
-	}
-	y = a.styleChipGrid(c, p, x, y, w, barStyles, "ProgressBarStyle", "Normal")
+	y = a.styleChipGrid(c, p, x, y, w, musicBarStyles, "ProgressBarStyle", "Normal")
 	thumbOn := a.islandBool("ProgressBarThumbEnabled", false)
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"显示滑块", "进度末端显示当前主题的滑块。", "ProgressBarThumbEnabled", false},
@@ -546,21 +545,28 @@ func canonicalTransportTheme(value string) string {
 }
 
 func (a *App) islandTabTransport(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
 	y = a.islandHeading(c, p, "播放按钮主题", x, y, w)
+	return transportCards(c, p, x+24, y, w-48, a.islandString("TransportTheme", "Layered"), func(value string) {
+		a.pushNative("TransportTheme", value)
+	})
+}
+
+func transportCards(c *ui.Context, p *Palette, x, y, w float32, selected string, choose func(string)) float32 {
+	s := &p.Scheme
 	themes := [][2]string{
 		{"礁石", "Reef"}, {"细砂", "Sand"}, {"晨雾", "Mist"},
 		{"墨屿", "InkIsle"}, {"双潮", "Tide"}, {"留白", "Whitespace"},
 		{"光环", "Halo"}, {"叠影", "Layered"},
 	}
-	selected := canonicalTransportTheme(a.islandString("TransportTheme", "Layered"))
-	cw := (w - 48 - 2*12) / 3
+	selected = canonicalTransportTheme(selected)
+	columns := min(3, max(1, int((w+12)/144)))
+	cw := (w+12)/float32(columns) - 12
 	for i, theme := range themes {
 		value := theme[1]
-		cardX := x + 24 + float32(i%3)*(cw+12)
-		cardY := y + float32(i/3)*120
+		cardX := x + float32(i%columns)*(cw+12)
+		cardY := y + float32(i/columns)*104
 		on := selected == value
-		card := ui.ButtonBase(c).Absolute().Left(cardX).Top(cardY).Width(cw).Height(104).
+		card := ui.ButtonBase(c).Absolute().Left(cardX).Top(cardY).Width(cw).Height(92).
 			Radius(16).Label("选择" + theme[0] + "主题")
 		if on {
 			card.Background(Col(s.PrimaryContainer)).Border(2, Col(s.Primary))
@@ -568,7 +574,7 @@ func (a *App) islandTabTransport(c *ui.Context, p *Palette, x, y, w float32) flo
 			card.Background(Col(s.Container)).Border(1, Col(s.OutlineVariant))
 		}
 		if card.Clicked() {
-			a.pushNative("TransportTheme", value)
+			choose(value)
 		}
 		card.Children(func() {
 			// Mini sample: accent play key plus two plain keys, per the theme fill.
@@ -577,6 +583,8 @@ func (a *App) islandTabTransport(c *ui.Context, p *Palette, x, y, w float32) flo
 			sideBg := ui.Transparent
 			sideRadius := float32(0)
 			switch value {
+			case "Layered":
+				playBg, playInk, playRadius = AlphaCol(s.OnSurface, .16), Col(s.OnSurface), 20
 			case "Sand":
 				playBg, playInk = ui.Transparent, Col(s.Primary)
 				playBorder, playBorderW = Col(s.Primary), 1.1
@@ -613,8 +621,8 @@ func (a *App) islandTabTransport(c *ui.Context, p *Palette, x, y, w float32) flo
 					ui.Icon(c, TransportSymbol(value, "next")).FontSize(18).TextColor(Col(s.OnSurface))
 				})
 			})
-			CenteredText(c, theme[0], 0, 66, cw, 24, 12, s.OnSurface, on)
+			CenteredText(c, theme[0], 0, 58, cw, 24, 12, s.OnSurface, on)
 		})
 	}
-	return y + float32((len(themes)+2)/3)*120 + 16
+	return y + float32((len(themes)+columns-1)/columns)*104 + 16
 }

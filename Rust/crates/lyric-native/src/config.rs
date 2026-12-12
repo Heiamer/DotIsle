@@ -1035,7 +1035,8 @@ pub fn validate_setting(v: Value) -> Result<Value, String> {
             settings["MusicCustomLayout"][src] = value.clone();
         }
     }
-    if key == "MusicCustomLayout" && value["enabled"] == true {
+    if key == "MusicCustomLayout" && (value["enabled"] == true
+        || value == serde_json::to_value(lyric_core::custom_layout::Layout::default()).unwrap()) {
         for (dst, src) in [
             ("TransportTheme", "transportTheme"),
             ("ProgressBarStyle", "barStyle"),
@@ -2048,6 +2049,22 @@ mod custom_layout_settings_tests {
             loaded["MusicCustomLayout"],
             serde_json::to_value(layout).unwrap()
         );
+    }
+    #[test]
+    fn reset_layout_restores_playback_styles_without_changing_the_preset() {
+        let mut settings = defaults();
+        settings["MusicExpandedLayout"] = json!("Separated");
+        settings["ProgressBarStyle"] = json!("Dots");
+        settings["TransportTheme"] = json!("Halo");
+        settings["ProgressBarThumb"] = json!("Heart");
+        settings["ProgressBarThumbEnabled"] = json!(true);
+        settings["ProgressBarThumbSpin"] = json!(true);
+        let initial = defaults();
+        let result = validate_setting(json!({"key":"MusicCustomLayout","value":initial["MusicCustomLayout"],"settings":settings})).unwrap();
+        for key in ["TransportTheme", "ProgressBarStyle", "ProgressBarThumb", "ProgressBarThumbEnabled", "ProgressBarThumbSpin", "MusicCustomLayout"] {
+            assert_eq!(result[key], initial[key]);
+        }
+        assert_eq!(result["MusicExpandedLayout"], "Separated");
     }
     #[test]
     fn malformed_layout_cannot_replace_settings_and_builtin_selection_can_disable_it() {

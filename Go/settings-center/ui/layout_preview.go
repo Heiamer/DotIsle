@@ -29,6 +29,18 @@ func (a *App) onLayoutEditor() bool {
 	return a.Page == PageSettings && a.SettingsTab == TabLayoutEditor
 }
 
+func (a *App) releaseLayoutPreview() {
+	editor := a.musicEditor
+	if editor == nil || (a.onLayoutEditor() && a.Connected) {
+		return
+	}
+	editor.Preview = nil
+	editor.PreviewKey = layoutPreviewKey{}
+	if !a.onLayoutEditor() && !editor.Pending && layoutJSON(editor.Draft) == editor.Baseline {
+		a.musicEditor = nil
+	}
+}
+
 func (a *App) requestLayoutPreview(e *musicEditor) {
 	if a.Win == nil || !a.centerVisible || !a.Connected || e.PreviewLoad || e.Pending {
 		return
@@ -42,7 +54,7 @@ func (a *App) requestLayoutPreview(e *musicEditor) {
 		"IslandColorSource", "IslandDynamicSeedColor", "DynamicColorHighContrast", "ExpandedMonetEnabled",
 		"ExpandedCoverOverlay", "ExpandedTextColor", "ExpandedComponentColor", "LyricProgressColor",
 		"AcrylicCardFrost", "AcrylicCardOpacity", "IslandOpacity", "Translation", "TranslationButton", "Motion",
-		"MusicExpandedLayout", "ProgressBarGlow", "MusicLyricGlow", "ProgressBarStyle", "ProgressBarThumb", "ProgressBarThumbEnabled",
+		"MusicExpandedLayout", "ProgressBarGlow", "MusicLyricGlow", "ProgressBarStyle", "ProgressBarThumb", "ProgressBarThumbEnabled", "ProgressBarThumbSpin", "TransportTheme",
 	} {
 		appearance = append(appearance, a.pref(key))
 	}
