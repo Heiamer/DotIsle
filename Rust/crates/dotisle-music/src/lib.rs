@@ -32,8 +32,15 @@ fn dispatch(v:Value)->Result<Value,String>{
  let mut backends=BACKENDS.get_or_init(Default::default).lock().map_err(|_|"music registry lock")?;
  if method=="backend.new"{let p=|key:&str|a[key].as_str().map(std::path::PathBuf::from).ok_or_else(||format!("missing {key}"));let backend=runtime::Backend::new(a["settings"].clone(),p("data")?,p("local")?,p("logs")?);let id=NEXT.fetch_add(1,Ordering::Relaxed);backends.insert(id,backend);return Ok(json!({"handle":id}));}
  let id=a["handle"].as_u64().ok_or("music session")?;
- if method=="backend.drop"{if let Some(backend)=backends.remove(&id){backend.close();}return Ok(Value::Null);}
- let b=backends.get(&id).ok_or("music session closed")?;match method{
+ if method=="backend.drop"{
+     let backend=backends.remove(&id);
+     drop(backends);
+     if let Some(backend)=backend{backend.close();}
+     return Ok(Value::Null);
+ }
+ let b=backends.get(&id).cloned().ok_or("music session closed")?;
+ drop(backends);
+ match method{
  "backend.close"=>{b.close();Ok(Value::Null)},"backend.apply"=>{b.apply(a["settings"].clone());Ok(Value::Null)},
  "backend.fullscreen"=>{b.set_fullscreen(a["active"]==true);Ok(Value::Null)},
  "backend.snapshot"=>Ok(b.snapshot(a["last_cover"].as_u64().unwrap_or(0))),

@@ -99,10 +99,7 @@ func (a *App) view60(c *ui.Context) {
 			logPanic(r)
 		}
 	}()
-	if a.musicEditor != nil && (!a.onLayoutEditor() || !a.Connected) {
-		a.musicEditor.Preview = nil
-		a.musicEditor.PreviewKey = layoutPreviewKey{}
-	}
+	a.releaseLayoutPreview()
 	if a.extensionEnabled(PageWidgets) {
 		a.loadOverview()
 	}

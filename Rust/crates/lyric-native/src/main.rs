@@ -6,6 +6,7 @@ mod activation;
 mod bottom_osd;
 mod top_popup;
 mod cover_color;
+mod cover_loader;
 mod displays;
 mod frame_pacing;
 mod taskbar;
@@ -309,13 +310,7 @@ struct App {
     backend: Option<Arc<Backend>>,
     _server: Option<Server>,
     snapshot: Value,
-    cover_rx: Option<
-        mpsc::Receiver<(
-            u64,
-            std::result::Result<Option<renderer::PreparedCover>, String>,
-            Option<PathBuf>,
-        )>,
-    >,
+    cover_loader: cover_loader::CoverLoader,
     pending_cover: Option<Option<renderer::PreparedCover>>,
     cover_preview: Option<PathBuf>,
     cover_version: u64,
@@ -436,6 +431,7 @@ struct App {
     transparent: bool,
     activity: motion::Activity,
     cover_start: Instant,
+    track_start: Instant,
     progress: progress::PlaybackProgress,
     outgoing_opacity: f64,
     outgoing_y: f64,
@@ -635,7 +631,7 @@ impl App {
             backend,
             _server: None,
             snapshot,
-            cover_rx: None,
+            cover_loader: Default::default(),
             pending_cover: None,
             cover_preview: None,
             cover_version: 0,
@@ -757,6 +753,7 @@ impl App {
             transparent: false,
             activity: motion::Activity::new(),
             cover_start: now - Duration::from_secs(1),
+            track_start: now - Duration::from_secs(1),
             progress: progress::PlaybackProgress::default(),
             outgoing_opacity: 1.,
             outgoing_y: 0.,
@@ -1571,7 +1568,7 @@ impl App {
     fn volume_fraction_at(&self, screen_x: f64) -> Option<f64> {
         let lx = self.card_to_music_x(screen_x)?;
         let rail = self.music_geometry().volume_rail;
-        Some(((lx - rail.x) / rail.w.max(1.)).clamp(0., 1.))
+        (rail.w > 0.).then(|| ((lx - rail.x) / rail.w).clamp(0., 1.))
     }
     fn set_volume_fraction(&mut self, fraction: f64) {
         let fraction = fraction.clamp(0., 1.);
@@ -1588,13 +1585,12 @@ impl App {
     /// Start a bounded rail drag at a screen-local DIP x. Returns false when the
     /// A1 rail is not present, so a click can fall through to normal activation.
     fn begin_volume_drag(&mut self, screen_x: f64) -> bool {
-        if !self.a1_music() || self.volume.level.is_none() {
+        if self.volume.level.is_none() {
             return false;
         }
+        let Some(fraction) = self.volume_fraction_at(screen_x) else { return false };
         self.volume_dragging = true;
-        if let Some(fraction) = self.volume_fraction_at(screen_x) {
-            self.set_volume_fraction(fraction);
-        }
+        self.set_volume_fraction(fraction);
         true
     }
     fn update_volume_drag(&mut self, screen_x: f64) {
@@ -2925,6 +2921,9 @@ impl App {
         if previous["track"]["id"] != self.snapshot["track"]["id"]
             || previous["sourceId"] != self.snapshot["sourceId"]
         {
+            if self.snapshot["track"].is_object() {
+                self.track_start = Instant::now();
+            }
             if let Some(queue) = self.music_queue.as_mut() {
                 // The open action targets one concrete source. If the track or the
                 // source changed under the card, that target is stale: drop the
@@ -2941,7 +2940,7 @@ impl App {
                     self.press_binding = Default::default();
                 }
             }
-            self.cover_rx = None;
+            self.cover_loader.cancel();
             self.pending_cover = None;
             self.cover_preview = None;
             if let Some(r) = &mut self.renderer {
@@ -2962,39 +2961,11 @@ impl App {
         if version != self.cover_version {
             self.cover_version = version;
             self.cover_preview = None;
-            let cover = self.snapshot["cover"].as_str().map(str::to_owned);
-            let (tx, rx) = mpsc::channel();
-            self.cover_rx = Some(rx);
-            let cache = self.data.join("Cache/MusicPreview");
-            std::thread::spawn(move || {
-                let bytes =
-                    cover.and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
-                let result = Renderer::prepare_cover(bytes.as_deref());
-                let mut preview = None;
-                if let Ok(Some(p)) = &result {
-                    let _ = std::fs::create_dir_all(&cache);
-                    let path = cache.join(format!("cover-{version}.png"));
-                    if p.save_preview(&path).is_ok() {
-                        preview = Some(path);
-                    }
-                    if let Ok(entries) = std::fs::read_dir(&cache) {
-                        for e in entries.flatten() {
-                            let path = e.path();
-                            if path
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .and_then(|s| s.strip_prefix("cover-"))
-                                .and_then(|v| v.parse::<u64>().ok())
-                                .is_some_and(|v| v.saturating_add(2) < version)
-                                && path.extension().is_some_and(|v| v == "png")
-                            {
-                                let _ = std::fs::remove_file(path);
-                            }
-                        }
-                    }
-                }
-                let _ = tx.send((version, result, preview));
-            });
+            let cover = match self.snapshot.get_mut("cover").map(Value::take) {
+                Some(Value::String(encoded)) => Some(encoded),
+                _ => None,
+            };
+            self.cover_loader.request(version, cover);
         }
         let lyric = compact::normalize_line(compact::primary(&self.snapshot));
         if lyric != self.lyric {
@@ -3395,6 +3366,21 @@ impl App {
                     && Rect::new(17., 13., 104., 24.).contains(x, y) { return 13; }
             }
             let g = self.music_geometry();
+            if self.music_controls_visible() && volume::popup_visible(self.hover, self.pressed) && g.volume_rail.w > 0. {
+                let rail = g.volume_rail;
+                if g.volume_hit.contains(x, y) {
+                    return if x >= rail.x - 6. && x <= rail.x + rail.w + 6. && self.volume.level.is_some() {
+                        volume::RAIL
+                    } else {
+                        volume::BUTTON
+                    };
+                }
+                if let Some((_, button)) = g.buttons.iter().find(|(id, _)| *id == volume::BUTTON) {
+                    let center = button.y + button.h * 0.5;
+                    let bridge = Rect::new(button.x, center.min(rail.y), button.w, (center - rail.y).abs());
+                    if bridge.contains(x, y) { return volume::BUTTON; }
+                }
+            }
             if self.flag("MusicClickOpenApp", false)
                 && if self.music_custom.enabled {
                     g.title.contains(x, y) || g.artist.contains(x, y)
@@ -3405,11 +3391,6 @@ impl App {
                 return 13;
             }
             if self.music_controls_visible() {
-                // A1's rail is the same shared rect the painter uses. Route it before
-                // the old settings target it overlaps, but only for the A1 material.
-                if self.a1_music() && g.volume_hit.contains(x, y) {
-                    return volume::RAIL;
-                }
                 // A blocked progress bar still answers: tapping it opens the enable flow instead
                 // of pretending to drag, and the chip names the action in words.
                 if g.progress_hit.w > 0. && self.seek_offer() {
@@ -3433,7 +3414,7 @@ impl App {
                     if id == 6 && !self.flag("TranslationButton", true) {
                         continue;
                     }
-                    if self.a1_music() && id == 2 {
+                    if r.w <= 0. || (self.a1_music() && id == 2) {
                         continue;
                     }
                     if r.contains(x, y) {
@@ -3738,7 +3719,7 @@ impl App {
             self.dirty=true;return
         }
         match id {
-            volume::BUTTON => {self.volume.refresh(true);self.tooltip_visible=true;self.dirty=true;},
+            volume::BUTTON => {if !self.demo {self.volume.refresh(true);} self.dirty=true;},
             volume::RAIL => {},
             50 => match self.updates.phase() {
                 "available" => {
@@ -4415,6 +4396,7 @@ impl App {
             activity_opacity: activity.1,
             cover_opacity: 1.,
             cover_age_ms: self.cover_start.elapsed().as_secs_f64() * 1000.,
+            track_age_ms: self.track_start.elapsed().as_secs_f64() * 1000.,
             outgoing_opacity: self.outgoing_opacity,
             outgoing_y: self.outgoing_y,
         }
@@ -4479,9 +4461,7 @@ impl App {
             let mut s = self.scene();
             s.music_mix = s.music_layout.position();
             let width = s.layout.card.w;
-            let geometry = if draft.enabled {
-                let geometry = draft.geometry(width, s.layout_scale, s.font_size, s.music_mix);
-                s.custom_geometry = Some(geometry);
+            if draft.enabled || draft == Layout::default() {
                 s.transport_theme = dotisle_render::transport::TransportTheme::from_setting(&draft.transport_theme);
                 s.progress_bar = dotisle_render::progress::BarStyle::from_setting(&draft.bar_style);
                 s.progress_thumb = if draft.thumb_enabled {
@@ -4490,6 +4470,10 @@ impl App {
                     dotisle_render::progress::ThumbStyle::None
                 };
                 s.progress_thumb_spin = draft.thumb_spin;
+            }
+            let geometry = if draft.enabled {
+                let geometry = draft.geometry(width, s.layout_scale, s.font_size, s.music_mix);
+                s.custom_geometry = Some(geometry);
                 geometry
             } else {
                 s.custom_geometry = None;
@@ -4521,6 +4505,7 @@ impl App {
             s.seek_offer = false;
             s.lyric_age_ms = 1000.;
             s.cover_age_ms = 1000.;
+            s.track_age_ms = 1000.;
             let png = renderer.capture_layout_frame(&s).map_err(|error| error.to_string())?;
             let hitboxes = elements(&geometry).into_iter().map(|(id, rect)| {
                 json!({"id":id,"label":element_label(id),"resizable":resizable(id),
@@ -5173,7 +5158,7 @@ impl App {
             && !self.osd_banner.visible()
             && !self.bottom_osd.visible()
             && (self.fullscreen_suppressed || self.queue.is_empty())
-            && self.cover_rx.is_none()
+            && !self.cover_loader.busy()
             && !self.updates.busy()
         {
             self.renderer = None;
@@ -5319,15 +5304,7 @@ impl App {
                     .as_secs() as i64,
             );
         }
-        let cover = self.cover_rx.as_ref().and_then(|receiver| match receiver.try_recv() {
-            Ok(result) => Some(result),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Some((self.cover_version, Err("封面处理线程已退出".into()), None))
-            }
-        });
-        if let Some((version, result, preview)) = cover {
-            self.cover_rx = None;
+        if let Some((version, result, preview)) = self.cover_loader.poll(&self.data) {
             if version == self.cover_version {
                 match result {
                     Ok(prepared) => {
@@ -5759,8 +5736,14 @@ impl App {
             self.hover_since = Instant::now();
             self.dirty = true;
         }
-        if matches!(hit, volume::BUTTON | volume::RAIL) {let old=(self.volume.level,self.volume.muted);self.volume.refresh(false);if old!=(self.volume.level,self.volume.muted){self.dirty=true}} else {self.volume.leave();}
-        let tooltip = (hit == 6 || hit == volume::BUTTON || hit == volume::RAIL || hit == 51 || hit == layout::ACTIVITY_CLOSE) && self.hover_since.elapsed() >= Duration::from_millis(450);
+        if matches!(hit, volume::BUTTON | volume::RAIL) {
+            if !self.demo && !self.volume_dragging {
+                let old = (self.volume.level, self.volume.muted);
+                self.volume.refresh(false);
+                self.dirty |= old != (self.volume.level, self.volume.muted);
+            }
+        } else { self.volume.leave(); }
+        let tooltip = (hit == 6 || hit == 51 || hit == layout::ACTIVITY_CLOSE) && self.hover_since.elapsed() >= Duration::from_millis(450);
         if self.tooltip_visible != tooltip {
             self.tooltip_visible = tooltip;
             self.dirty = true;
@@ -5777,7 +5760,8 @@ impl App {
         let arriving = self.lyric_start.elapsed() < Duration::from_millis(220)
             || (self.expanded
                 && self.flag("Animation", true)
-                && self.cover_start.elapsed() < Duration::from_millis(300));
+                && (self.cover_start.elapsed() < Duration::from_millis(300)
+                    || self.track_start.elapsed() < Duration::from_millis(850)));
         if !self.island_suppressed() && self.opacity > 0.001 && arriving {
             self.dirty = true;
         } else if !self.island_suppressed() && self.opacity > 0.001
@@ -7882,8 +7866,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             return LRESULT(0);
                         }
                     }
-                    if a.hit(px, py)==volume::BUTTON {
-                        a.volume.wheel((wparam.0>>16) as u16 as i16);a.hover=volume::BUTTON;a.hover_since=Instant::now()-Duration::from_millis(450);a.tooltip_visible=true;a.dirty=true;return LRESULT(0);
+                    let hit = a.hit(px, py);
+                    if matches!(hit, volume::BUTTON | volume::RAIL) {
+                        let demo = a.demo;
+                        a.volume.wheel((wparam.0>>16) as u16 as i16, demo);
+                        a.hover = hit;
+                        a.dirty = true;
+                        return LRESULT(0);
                     }
                 }
                 WM_RBUTTONDOWN => {
@@ -11863,6 +11852,8 @@ mod interaction_tests {
         };
         let progress = at(g.progress_hit);
         let volume = at(g.volume_hit);
+        assert_ne!(a.hit(volume.0, volume.1), volume::RAIL);
+        a.hover = volume::BUTTON;
         assert_eq!(a.hit(progress.0, progress.1), 10);
         assert_eq!(a.hit(volume.0, volume.1), volume::RAIL);
         a.frame.card_reveal = 0.995;
@@ -11883,6 +11874,8 @@ mod interaction_tests {
     #[test]
     fn captured_swipe_keeps_card_actions_gated_until_release() {
         let mut a = app();
+        a.hover = volume::BUTTON;
+        a.volume.level = Some(50);
         a.opacity = 1.;
         a.expanded = true;
         a.frame = Frame::expanded();
@@ -11913,6 +11906,32 @@ mod interaction_tests {
 
 
     #[test]
+    fn volume_popup_tracks_custom_speaker_and_releases_seek_on_leave() {
+        let mut island = app();
+        island.expanded = true;
+        island.opacity = 1.;
+        island.frame = Frame::expanded();
+        island.transition = None;
+        island.music_custom.enabled = true;
+        island.volume.level = Some(68);
+        let geometry = island.music_geometry();
+        let speaker = geometry.buttons.iter().find(|(id, _)| *id == volume::BUTTON).unwrap().1;
+        let horizontal = island.layout.card.x + speaker.x + speaker.w * 0.5;
+        let vertical = island.layout.card.y + speaker.y + speaker.h * 0.5;
+        island.hover = island.hit(horizontal, vertical);
+        assert_eq!(island.hover, volume::BUTTON);
+        for offset in 1..=37 {
+            island.hover = island.hit(horizontal, vertical - offset as f64);
+            assert!(matches!(island.hover, volume::BUTTON | volume::RAIL));
+        }
+        let track = geometry.track;
+        let target = (island.layout.card.x + track.x + track.w - 10., island.layout.card.y + track.y + 2.);
+        assert_eq!(island.hit(target.0, target.1), volume::RAIL);
+        island.hover = 0;
+        assert_eq!(island.hit(target.0, target.1), 10);
+    }
+
+    #[test]
     fn volume_rail_is_a_bounded_demo_drag_and_never_touches_system_audio() {
         let mut a = app();
         a.opacity = 1.;
@@ -11921,6 +11940,7 @@ mod interaction_tests {
         a.transition = None;
         a.rebuild_layout();
         a.volume.level = Some(78);
+        a.hover = volume::BUTTON;
         let rail = a.music_geometry().volume_rail;
         let shape = a.shape().0;
         let at = |f: f64| shape.x + rail.x + rail.w * f;
@@ -13119,14 +13139,9 @@ mod mini_behavior_tests {
                     for (id, r) in g.buttons {
                         let x = a.layout.card.x + r.x + r.w / 2.;
                         let y = a.layout.card.y + r.y + r.h / 2.;
-                        if a.a1_music() && id == 2 {
-                            assert_eq!(a.hit(x, y), 0, "{name}/{mode}/{id}");
-                            continue;
-                        }
                         if a.a1_music() && id == 7 {
                             let audio = g.buttons.iter().find(|(button, _)| *button == 16).unwrap().1;
                             assert!(r.x + r.w <= audio.x);
-                            assert!(r.y + r.h <= g.volume_hit.y);
                         }
                         assert_eq!(a.hit(x, y), id, "{name}/{mode}/{id}");
                     }
