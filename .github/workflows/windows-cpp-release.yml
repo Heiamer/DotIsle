@@ -101,7 +101,7 @@ jobs:
         run: |
           $cpp=Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core'
           $bld=Join-Path $env:RUNNER_TEMP 'cpp-build'
-          cmake -S $cpp -B $bld -G "Visual Studio 17 2022" -A x64
+          cmake -S $cpp -B $bld -A x64
           if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
           cmake --build $bld --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test
           if($LASTEXITCODE -ne 0){throw 'C++ Release build failed'}
