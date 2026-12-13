@@ -222,8 +222,33 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 		a.navItems60(c, t, ext, y+34)
 	}
 
-	// Resident island status, bottom-left.
+	// 侧边栏底部赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
 	dotY := h - 30
+	sponsorY := dotY - 50
+	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(174).Height(34).
+		Radius(10).Label("前往爱发电赞助支持点屿").Cursor(ui.CursorPointer)
+	if t.dark {
+		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(0xFFFFFF, 0.08))
+	} else {
+		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
+			Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
+	}
+	if sponsorBtn.Clicked() {
+		_ = quotaOpenLogin("https://afdian.com/a/Dotisle")
+	}
+	sponsorBtn.Children(func() {
+		ui.Box(c).Absolute().Left(14).Top(0).Width(18).Height(34).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
+			ui.Text(c, "♥").FontSize(13).FontWeight(600).TextColor(Col(0xFF4F7B)).IgnoreInput(true)
+		})
+		ui.Box(c).Absolute().Left(36).Top(0).Width(96).Height(34).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
+			ui.Text(c, "赞助支持").FontSize(13).FontWeight(500).TextColor(Col(t.text)).IgnoreInput(true)
+		})
+		ui.Box(c).Absolute().Left(146).Top(0).Width(18).Height(34).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
+			ui.Text(c, "↗").FontSize(12).FontWeight(500).TextColor(Col(t.muted)).IgnoreInput(true)
+		})
+	})
+
+	// Resident island status, bottom-left.
 	ui.Box(c).Absolute().Left(22).Top(dotY).Width(7).Height(7).Radius(3.5).Background(Col(t.green)).IgnoreInput(true)
 	label60(c, "灵动岛运行中", 36, dotY-5, 12, t.secondary, 400, 150)
 }

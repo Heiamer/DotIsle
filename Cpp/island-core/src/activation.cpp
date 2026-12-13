@@ -1,0 +1,250 @@
+#include "activation.h"
+#include <shobjidl.h>
+#include <shellapi.h>
+#include <wincodec.h>
+#include <wincrypt.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <filesystem>
+#include <vector>
+
+namespace island {
+using Microsoft::WRL::ComPtr;
+namespace fs = std::filesystem;
+
+namespace {
+struct WindowMatch {
+    std::wstring needle;
+    HWND found{};
+};
+
+std::wstring lowerCopy(std::wstring_view input) {
+    std::wstring out(input);
+    std::ranges::transform(out, out.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+    return out;
+}
+
+BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lp) {
+    auto* match = reinterpret_cast<WindowMatch*>(lp);
+    if (!IsWindowVisible(hwnd)) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return TRUE;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return TRUE;
+    wchar_t path[MAX_PATH * 2]{};
+    DWORD len = ARRAYSIZE(path);
+    bool ok = QueryFullProcessImageNameW(proc, 0, path, &len) != FALSE;
+    CloseHandle(proc);
+    if (!ok) return TRUE;
+    std::wstring stem = lowerCopy(fs::path(path).stem().wstring());
+    std::wstring file = lowerCopy(fs::path(path).filename().wstring());
+    if (stem == match->needle || file == match->needle || match->needle.find(stem) != std::wstring::npos) {
+        match->found = hwnd;
+        return FALSE;
+    }
+    return TRUE;
+}
+} // namespace
+
+bool activateApplication(std::wstring_view appId) {
+    if (appId.empty()) return false;
+    std::wstring id(appId);
+
+    // 1. 优先尝试通过 IApplicationActivationManager 激活 UWP/MSIX/AUMID
+    ComPtr<IApplicationActivationManager> manager;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&manager)))) {
+        DWORD pid = 0;
+        if (SUCCEEDED(manager->ActivateApplication(id.c_str(), nullptr, AO_NONE, &pid))) {
+            return true;
+        }
+    }
+
+    // 2. 尝试通过进程名匹配现有可见窗口并置前
+    WindowMatch match{lowerCopy(fs::path(id).stem().wstring()), nullptr};
+    if (!match.needle.empty()) {
+        EnumWindows(enumWindowsProc, reinterpret_cast<LPARAM>(&match));
+        if (match.found) {
+            if (IsIconic(match.found)) ShowWindow(match.found, SW_RESTORE);
+            SetForegroundWindow(match.found);
+            return true;
+        }
+    }
+
+    // 3. 兜底使用 shell:AppsFolder 公共协议
+    if (id.find(L'\\') == std::wstring::npos && id.find(L'/') == std::wstring::npos) {
+        std::wstring target = L"shell:AppsFolder\\" + id;
+        auto res = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+        if (res > 32) return true;
+    }
+    return false;
+}
+
+std::wstring extractAppIconPng(std::wstring_view appId, int size) {
+    if (appId.empty() || size <= 0 || size > 256) return {};
+    std::wstring parseName = L"shell:AppsFolder\\" + std::wstring(appId);
+    ComPtr<IShellItemImageFactory> factory;
+    if (FAILED(SHCreateItemFromParsingName(parseName.c_str(), nullptr, IID_PPV_ARGS(&factory)))) {
+        return {};
+    }
+    HBITMAP hbmp{};
+    SIZE sz{size, size};
+    if (FAILED(factory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbmp)) || !hbmp) {
+        return {};
+    }
+
+    std::wstring result;
+    ComPtr<IWICImagingFactory> wic;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
+        ComPtr<IWICBitmap> wicBmp;
+        if (SUCCEEDED(wic->CreateBitmapFromHBITMAP(hbmp, nullptr, WICBitmapUseAlpha, &wicBmp))) {
+            ComPtr<IStream> stream;
+            ComPtr<IWICBitmapEncoder> encoder;
+            ComPtr<IWICBitmapFrameEncode> frame;
+            if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+                SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+                SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
+                SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) &&
+                SUCCEEDED(frame->Initialize(nullptr)) &&
+                SUCCEEDED(frame->WriteSource(wicBmp.Get(), nullptr)) &&
+                SUCCEEDED(frame->Commit()) &&
+                SUCCEEDED(encoder->Commit())) {
+                STATSTG stat{};
+                if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) && stat.cbSize.QuadPart > 0 && stat.cbSize.QuadPart <= 512 * 1024) {
+                    std::vector<BYTE> bytes(static_cast<size_t>(stat.cbSize.QuadPart));
+                    LARGE_INTEGER zero{};
+                    ULONG read = 0;
+                    if (SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)) &&
+                        SUCCEEDED(stream->Read(bytes.data(), static_cast<ULONG>(bytes.size()), &read)) && read == bytes.size()) {
+                        DWORD chars = 0;
+                        constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+                        if (CryptBinaryToStringW(bytes.data(), read, flags, nullptr, &chars) && chars > 0) {
+                            result.resize(chars);
+                            if (CryptBinaryToStringW(bytes.data(), read, flags, result.data(), &chars)) {
+                                while (!result.empty() && result.back() == L'\0') result.pop_back();
+                            } else {
+                                result.clear();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    DeleteObject(hbmp);
+    return result;
+}
+
+bool readAutoStart() {
+    wchar_t buf[512]{};
+    DWORD size = sizeof(buf);
+    return RegGetValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+        L"DotIsle",
+        RRF_RT_REG_SZ,
+        nullptr,
+        buf,
+        &size) == ERROR_SUCCESS && buf[0] != 0;
+}
+
+bool writeAutoStart(bool enabled, const std::wstring& executablePath) {
+    HKEY key{};
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    LSTATUS status = ERROR_SUCCESS;
+    if (enabled) {
+        std::wstring cmd = L"\"" + executablePath + L"\"";
+        status = RegSetValueExW(key, L"DotIsle", 0, REG_SZ,
+            reinterpret_cast<const BYTE*>(cmd.c_str()),
+            static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
+    } else {
+        status = RegDeleteValueW(key, L"DotIsle");
+        if (status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;
+    }
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
+}
+
+FavoriteResult favoriteNeteaseTrack(std::wstring_view title, std::wstring_view sourceId, bool invoke) {
+    auto lowerSource = lowerCopy(sourceId);
+    bool isNetease = lowerSource.find(L"netease") != std::wstring::npos || lowerSource.find(L"cloudmusic") != std::wstring::npos;
+    if (!isNetease) {
+        return {false, L"当前播放器暂不支持喜欢操作"};
+    }
+    if (title.empty()) {
+        return {false, L"当前没有正在播放的歌曲"};
+    }
+    struct Search {
+        std::wstring needle;
+        HWND found{};
+    } search{lowerCopy(title), nullptr};
+
+    auto enumProc = [](HWND hwnd, LPARAM lp) -> BOOL {
+        auto* s = reinterpret_cast<Search*>(lp);
+        if (!IsWindowVisible(hwnd)) return TRUE;
+        wchar_t text[1024]{};
+        int n = GetWindowTextW(hwnd, text, ARRAYSIZE(text));
+        if (n <= 0) return TRUE;
+        if (lowerCopy(std::wstring_view(text, n)).find(s->needle) == std::wstring::npos) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (proc) {
+            wchar_t path[32768]{};
+            DWORD len = ARRAYSIZE(path);
+            bool ok = QueryFullProcessImageNameW(proc, 0, path, &len) != FALSE;
+            CloseHandle(proc);
+            if (ok && _wcsicmp(fs::path(std::wstring_view(path, len)).filename().c_str(), L"cloudmusic.exe") == 0) {
+                s->found = hwnd;
+                return FALSE;
+            }
+        }
+        return TRUE;
+    };
+    EnumWindows(enumProc, reinterpret_cast<LPARAM>(&search));
+    if (!search.found) {
+        return {false, L"没有找到网易云当前歌曲窗口，请打开网易云后重试"};
+    }
+    if (!invoke) {
+        return {true, L"网易云当前歌曲可通过原生 Ctrl+L 喜欢命令调用"};
+    }
+    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) || (GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000)) {
+        return {false, L"请松开 Ctrl、Alt、Shift 后重试喜欢操作"};
+    }
+    HWND previous = GetForegroundWindow();
+    bool minimized = IsIconic(search.found) != FALSE;
+    if (minimized) ShowWindow(search.found, SW_RESTORE);
+    if (!SetForegroundWindow(search.found)) {
+        if (minimized) ShowWindow(search.found, SW_MINIMIZE);
+        return {false, L"无法连接网易云窗口，请打开后重试"};
+    }
+    Sleep(90);
+    wchar_t verify[1024]{};
+    int n = GetWindowTextW(search.found, verify, ARRAYSIZE(verify));
+    bool matched = GetForegroundWindow() == search.found &&
+        lowerCopy(std::wstring_view(verify, std::max(0, n))).find(search.needle) != std::wstring::npos;
+    UINT sent = 0;
+    if (matched) {
+        auto makeKey = [](WORD vk, bool up) {
+            INPUT in{};
+            in.type = INPUT_KEYBOARD;
+            in.ki.wVk = vk;
+            in.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+            return in;
+        };
+        INPUT seq[4]{makeKey(VK_CONTROL, false), makeKey('L', false), makeKey('L', true), makeKey(VK_CONTROL, true)};
+        sent = SendInput(4, seq, sizeof(INPUT));
+        if (sent > 0 && sent < 4) {
+            INPUT release[2]{makeKey('L', true), makeKey(VK_CONTROL, true)};
+            SendInput(2, release, sizeof(INPUT));
+        }
+        if (sent == 4) Sleep(140);
+    }
+    if (minimized) ShowWindow(search.found, SW_MINIMIZE);
+    if (previous && previous != search.found) SetForegroundWindow(previous);
+    return {sent == 4, sent == 4 ? L"已向网易云提交喜欢 / 取消喜欢操作" : L"歌曲或窗口已切换，未执行喜欢操作"};
+}
+
+} // namespace island

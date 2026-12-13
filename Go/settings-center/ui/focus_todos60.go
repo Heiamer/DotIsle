@@ -68,7 +68,10 @@ func (a *App) focusSessionCard60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	running := hasTimer && timer.Running
 	statusColor := t.green
 	statusText := "已同步到岛"
-	if !running {
+	if hasTimer && !running {
+		statusColor = t.secondary
+		statusText = "已暂停"
+	} else if !hasTimer {
 		statusColor = t.muted
 		statusText = "等待开始"
 	}
@@ -212,10 +215,25 @@ func (a *App) focusSessionCard60(c *ui.Context, t *tokens60, x, y, w, h float32)
 		label60(c, "在右侧点击选择待办，关联本次专注", x+34, infoY+27, 13, t.secondary, 400, w-68)
 	}
 
+	modeOf := func(m string) int {
+		switch m {
+		case "pomodoro":
+			return 0
+		case "countdown":
+			return 1
+		case "stopwatch":
+			return 2
+		case "workflow":
+			return 3
+		default:
+			return 0
+		}
+	}
+	replacingPaused := hasTimer && !timer.Running && modeOf(timer.Mode) != focusUI.mode
 	btnY := y + h - 106
 	primary := []string{"开始专注", "开始倒计时", "开始秒表", "开始流程"}[focusUI.mode]
 	action := "start"
-	if hasTimer {
+	if hasTimer && !replacingPaused {
 		action = timer.primaryAction()
 		switch action {
 		case "pause":
@@ -230,7 +248,10 @@ func (a *App) focusSessionCard60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	}
 	mainW := w - 40 - 88 - 12
 	Button60(c, t, primary, x+20, btnY, mainW, 40, primary, "", 0, true, func() {
-		if !hasTimer {
+		if !hasTimer || replacingPaused {
+			if replacingPaused {
+				a.timerAction(timer.ID, "delete")
+			}
 			switch focusUI.mode {
 			case 0:
 				secs := focusUI.seconds
@@ -271,11 +292,7 @@ func (a *App) focusSessionCard60(c *ui.Context, t *tokens60, x, y, w, h float32)
 		if !hasTimer {
 			return
 		}
-		if timer.Mode == "workflow" {
-			a.timerAction(timer.ID, "end")
-		} else {
-			a.timerAction(timer.ID, "reset")
-		}
+		a.timerAction(timer.ID, "delete")
 	})
 	a.focusStatsCard60(c, t, x+20, y+h-56, w-40, 36)
 }

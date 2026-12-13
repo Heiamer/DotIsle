@@ -746,8 +746,11 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		family = "默认字体"
 	}
 	settingCard(c, x, y, w, 132, s.Container)
-	Label(c, "字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-48)
-	Label(c, fmt.Sprintf("当前字体：%s", family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-48)
+	Label(c, "字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-160)
+	Label(c, fmt.Sprintf("当前字体：%s", family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-160)
+	Button(c, p, "选择字体", x+w-124, y+16, 100, 34, "选择字体", "", false, a.Connected, func() {
+		a.openFontPicker()
+	})
 	scopeCw := (w - 48 - 16) / 3
 	for i, opt := range [][2]string{{"仅灵动岛", "Island"}, {"仅控制中心", "Center"}, {"两者", "Both"}} {
 		value := opt[1]
