@@ -11,6 +11,10 @@ on:
         description: Replace existing mirror attachments
         type: boolean
         default: false
+      channels:
+        description: Comma-separated channels (gitee,gitcode or gitcode)
+        required: false
+        default: "gitee,gitcode"
 
 permissions:
   contents: write
@@ -54,7 +58,7 @@ jobs:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
         run: |
-          $extra=@()
+          $extra=@('--channels', '${{ inputs.channels }}')
           if('${{ inputs.replace }}' -eq 'true'){$extra += '--replace'}
           python build/publish_release_channels.py --version $env:VERSION --assets-dir assets --notes-file "assets/DotIsle-$env:VERSION-Notes.md" @extra
           if($LASTEXITCODE -ne 0){throw 'Mirror publish failed'}

@@ -436,7 +436,7 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root, 
     print('  verified attachments: %s' % ', '.join(asset.name for asset in assets))
 
 
-def publish(version, assets_dir, notes_file, sources_path, repo_root, replace=False):
+def publish(version, assets_dir, notes_file, sources_path, repo_root, replace=False, channels=CHANNELS):
     verify_version(version)
     archive, checksum, digest = verify_checksum(assets_dir, version)
     print('Archive: %s (%d bytes)' % (archive.name, archive.stat().st_size))
@@ -445,9 +445,12 @@ def publish(version, assets_dir, notes_file, sources_path, repo_root, replace=Fa
         raise ValueError('Release notes file is missing: %s' % notes_file)
     notes_text = notes_file.read_text(encoding='utf-8')
     sources = load_sources(sources_path)
+    selected = tuple(c for c in channels if c in CHANNELS)
+    if not selected:
+        raise ValueError('No valid channels selected')
     tokens = {}
     missing = []
-    for channel in CHANNELS:
+    for channel in selected:
         value = os.environ.get(TOKEN_ENVIRON[channel], '')
         if value:
             tokens[channel] = value
@@ -457,7 +460,7 @@ def publish(version, assets_dir, notes_file, sources_path, repo_root, replace=Fa
         raise ValueError('Missing tokens: %s (set them in the repository secrets)'
                          % ', '.join(missing))
     failed = []
-    for channel in CHANNELS:
+    for channel in selected:
         try:
             run_channel(channel, sources[channel], tokens[channel], version, notes_text,
                         (archive, checksum), repo_root, replace=replace)
@@ -509,13 +512,15 @@ def main(argv=None):
     parser.add_argument('--sources', type=Path)
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--replace', action='store_true')
+    parser.add_argument('--channels', default='gitee,gitcode')
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     sources_path = args.sources or root / 'Assets/UpdateSources.json'
     try:
         if args.dry_run:
             return dry_run(args.version, args.assets_dir, args.notes_file, sources_path)
-        return publish(args.version, args.assets_dir, args.notes_file, sources_path, root, replace=args.replace)
+        ch = tuple(c.strip() for c in args.channels.split(',') if c.strip())
+        return publish(args.version, args.assets_dir, args.notes_file, sources_path, root, replace=args.replace, channels=ch)
     except Exception as error:
         print('Error: %s' % error)
         return 1
