@@ -517,6 +517,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
 
     if (worker.joinable()) worker.join();
+    dw.Reset();
+    d2d.Reset();
+    wic.Reset();
     DestroyWindow(ctx.hwnd);
     CoUninitialize();
     return 0;

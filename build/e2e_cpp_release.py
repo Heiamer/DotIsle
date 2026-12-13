@@ -238,6 +238,32 @@ def run_live_smoke(runtime: Path) -> dict[str, Any]:
     return res
 
 
+def generate_runtime_inventory(runtime: Path, version: str) -> Path:
+    """生成兼容旧版 5.5.6 更新器与新版校验的 Assets/RuntimeFiles.json。"""
+    inv_rel = "Assets/RuntimeFiles.json"
+    inv_path = runtime / inv_rel
+    inv_path.parent.mkdir(parents=True, exist_ok=True)
+    files: dict[str, str] = {}
+    for p in sorted(runtime.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(runtime).as_posix()
+        first = rel.split("/")[0].lower()
+        if rel == inv_rel or first in {"data", "logs", "cache"}:
+            continue
+        if rel.lower() in {"installed.json", "modulestate.json", "otainstall.json", "settings.json"}:
+            continue
+        files[rel] = sha256_file(p).lower()
+    payload = {
+        "schemaVersion": 1,
+        "product": "DotIsle",
+        "version": version,
+        "files": files,
+    }
+    inv_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return inv_path
+
+
 def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
     res: dict[str, Any] = {"ok": True, "errors": [], "manifests": {}}
     if not assets.is_dir():
@@ -263,7 +289,29 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
     compat_zip = assets / f"LyricIsland-{version}-Portable.zip"
     if compat_zip.is_file():
         with zipfile.ZipFile(compat_zip, "r") as zf:
-            names = {Path(n).name for n in zf.namelist() if not n.endswith("/")}
+            file_entries = [n for n in zf.namelist() if not n.endswith("/")]
+            top_dirs = {n.split("/")[0] for n in file_entries if "/" in n}
+            root_files = [n for n in file_entries if "/" not in n]
+            if root_files or len(top_dirs) != 1:
+                res["ok"] = False
+                res["errors"].append(f"{compat_zip.name} 必须包含唯一顶层目录（兼容旧版 5.5.6 OTA），实际 top_dirs={sorted(top_dirs)}, root_files={root_files[:3]}")
+            else:
+                prefix = next(iter(top_dirs)) + "/"
+                inv_entry = prefix + "Assets/RuntimeFiles.json"
+                if inv_entry not in zf.namelist():
+                    res["ok"] = False
+                    res["errors"].append(f"{compat_zip.name} 缺少 {inv_entry}（旧版 5.5.6 OTA 必检清单）")
+                else:
+                    inv = json.loads(zf.read(inv_entry).decode("utf-8"))
+                    if inv.get("schemaVersion") != 1 or inv.get("product") != "DotIsle" or inv.get("version") != version:
+                        res["ok"] = False
+                        res["errors"].append(f"{compat_zip.name} 的 RuntimeFiles.json 元数据不匹配")
+                    declared = inv.get("files", {})
+                    actual_rels = {n[len(prefix):] for n in file_entries if n.startswith(prefix) and n != inv_entry}
+                    if set(declared.keys()) != actual_rels:
+                        res["ok"] = False
+                        res["errors"].append(f"{compat_zip.name} 文件列表与 RuntimeFiles.json 不一致")
+            names = {Path(n).name for n in file_entries}
             missing = sorted(REQUIRED_BINARIES - names)
             if missing:
                 res["ok"] = False
@@ -367,9 +415,18 @@ def main() -> int:
     ap.add_argument("--runtime", help="已组装的运行时目录（含 5 个正式二进制）")
     ap.add_argument("--assets", help="发布归档输出目录（含 Portable/Setup/SHA256）")
     ap.add_argument("--live-smoke", action="store_true", help="在隔离临时目录实际冷启动 LyricIsland.exe 验证不崩溃")
+    ap.add_argument("--generate-inventory", action="store_true", help="为运行时目录生成兼容旧版 5.5.6 OTA 的 Assets/RuntimeFiles.json")
     ap.add_argument("--public", nargs="*", choices=["github", "gitcode", "gitee"], help="匿名回验已发布的公开镜像源")
     ap.add_argument("--report", help="JSON 报告输出路径")
     args = ap.parse_args()
+
+    if args.generate_inventory:
+        if not args.runtime:
+            print("--generate-inventory 需要配合 --runtime", file=sys.stderr)
+            return 2
+        inv_path = generate_runtime_inventory(Path(args.runtime).resolve(), args.version)
+        print(f"Generated {inv_path}")
+        return 0
 
     repo = Path(args.repo).resolve()
     report: dict[str, Any] = {
