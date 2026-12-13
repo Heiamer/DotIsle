@@ -45,12 +45,30 @@ static fs::path dataDirectory() {
 static std::string reply(const Settings& server, Model& model, std::string_view line, bool& exitRequested) {
     JsonObject request{nullptr};
     if (!JsonObject::TryParse(winrt::to_hstring(line),request) || request.GetNamedNumber(L"version",0) != 1)
-        return "{\"success\":false,\"error\":\"invalid v1 request\"}\n";
+        return "{\"success\":false,\"error\":\"invalid v1 request\",\"message\":\"invalid v1 request\"}\n";
     const auto command = request.GetNamedString(L"command",L"");
     if (command == L"exit" || command==L"prepareUpdateExit" || command == L"ping" || command == L"heartbeat") {
         if (command==L"prepareUpdateExit" || command==L"exit") model.flush();
         exitRequested = command == L"exit" || command==L"prepareUpdateExit";
         return "{\"success\":true}\n";
+    }
+    if (command == L"restart") {
+        model.flush();
+        if (server.name.starts_with(L"LyricIsland.Settings.test.")) {
+            return "{\"success\":true,\"restarted\":false,\"skippedForTest\":true}\n";
+        }
+        wchar_t exe[32768]{};
+        GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
+        if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            exitRequested = true;
+            return "{\"success\":true,\"restarted\":true}\n";
+        }
+        return "{\"success\":false,\"error\":\"restart failed\",\"message\":\"无法启动新实例\"}\n";
     }
     if (command==L"media") {
         const auto current = server.live.load();
@@ -71,7 +89,7 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
         model.dispatch(command,request.GetNamedValue(L"value",nil()),state);
         return winrt::to_string(state.Stringify())+"\n";
     }
-    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.5.6"));
+    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.5.7"));
     state.SetNamedValue(L"renderer",JsonValue::CreateStringValue(L"Direct2D 1.1 POC"));
     state.SetNamedValue(L"processId",JsonValue::CreateNumberValue(GetCurrentProcessId()));
     state.SetNamedValue(L"dataDirectory",JsonValue::CreateStringValue(server.data));
@@ -102,7 +120,14 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
     state.SetNamedValue(L"coverVersion",JsonValue::CreateNumberValue(live ? live->coverVersion : 0));
     state.SetNamedValue(L"duration",JsonValue::CreateNumberValue(live ? live->duration : 216));
     state.SetNamedValue(L"position",JsonValue::CreateNumberValue(live ? live->position : server.seconds.load()));
+    std::wstring existingCoverPath;
+    if (auto prev = state.TryLookup(L"musicPreview"); prev && prev.ValueType()==JsonValueType::Object) {
+        if (auto cp = prev.GetObject().TryLookup(L"coverPath"); cp && cp.ValueType()==JsonValueType::String) {
+            existingCoverPath = cp.GetString();
+        }
+    }
     auto music = Object::Parse(LR"({"width":404,"background":"#1B1F25","accent":"#A9E6CD","coverPath":""})");
+    if (!existingCoverPath.empty()) music.SetNamedValue(L"coverPath",str(existingCoverPath));
     auto lyric = Object::Parse(LR"({"currentTranslation":"","nextLine":""})");
     lyric.SetNamedValue(L"currentLine",state.Lookup(L"currentLine"));
     if (live) {

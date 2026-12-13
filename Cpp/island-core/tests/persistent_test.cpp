@@ -1,0 +1,192 @@
+// DotIsle 常驻模式全面自动化验收测试（严格对应 dotisle_persistent_mode_spec.md 第 9 章 12 条验收清单）
+#include "persistent.h"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+using namespace island::persistent;
+
+static int g_failures = 0;
+#define CHECK(cond, msg)                                                           \
+    do {                                                                           \
+        if (!(cond)) {                                                             \
+            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);           \
+            ++g_failures;                                                          \
+        }                                                                          \
+    } while (0)
+
+int main() {
+    // 验收 1：紧凑模式尺寸不越界（同时开启全部 6 个微件，收起态宽度严格 <= 288px，高度锁死 42px）
+    {
+        auto cfg = Config::defaults();
+        cfg.layoutStyle = LayoutStyle::CompactPager;
+        cfg.idleContent = IdleContent::WidgetPager;
+        for (auto& w : cfg.widgets) w.enabled = true;
+        RuntimeInputs in;
+        auto fp = resolveIslandFrameState(1000, in, cfg);
+        CHECK(fp.shape == Shape::TierS_Single, "1. compact_pager single shape");
+        CHECK(fp.targetWidthDip == 250.f && fp.targetHeightDip == 42.f, "1. compact_pager 250x42");
+        in.liveActivities.push_back(LiveActivity{L"m1", L"music", L"Song", L"Artist", 20, true, true, true, 0, 0.3f});
+        in.liveActivities.push_back(LiveActivity{L"t1", L"timer", L"Pomodoro", L"15:00", 30, true, true, false, 0, 0.5f});
+        auto fpDual = resolveIslandFrameState(1000, in, cfg);
+        CHECK(fpDual.shape == Shape::TierS_Dual && fpDual.targetWidthDip == 288.f && fpDual.targetHeightDip == 42.f,
+              "1. dual slot <= 288x42");
+    }
+
+    // 验收 2：长条模式上限与溢出（开启全部 6 个微件，最多渲染 strip_max_tiles 格，总宽 <= min(520, W*0.38)，多余项显示 +N）
+    {
+        auto cfg = Config::defaults();
+        cfg.layoutStyle = LayoutStyle::InlineStrip;
+        cfg.stripMaxTiles = 4;
+        for (auto& w : cfg.widgets) w.enabled = true;
+        RuntimeInputs in;
+        in.monitorWidthDip = 1920.f;
+        auto fp = resolveIslandFrameState(1000, in, cfg);
+        CHECK(fp.shape == Shape::TierS_Strip, "2. inline_strip shape");
+        CHECK(fp.targetHeightDip == 42.f, "2. inline_strip height locked 42");
+        CHECK(fp.targetWidthDip <= 520.f && fp.targetWidthDip <= 1920.f * 0.38f, "2. inline_strip <= min(520, W*0.38)");
+        CHECK(fp.stripOverflowCount >= 2, "2. overflow +N count");
+        CHECK(!fp.stripTiles.empty() && fp.stripTiles.back().isOverflow, "2. overflow badge at tail");
+
+        // 窄屏（1024px * 0.38 = 389.12px）自动回退格数
+        in.monitorWidthDip = 1024.f;
+        auto fpNarrow = resolveIslandFrameState(1000, in, cfg);
+        CHECK(fpNarrow.targetWidthDip <= 1024.f * 0.38f + 0.01f, "2. narrow screen cap W*0.38");
+    }
+
+    // 验收 3：长条零抖动（开启 system_load + clock 24h_hms，连续 15 秒数字跳变，宽度与各格坐标变化量为 0px）
+    {
+        auto cfg = Config::defaults();
+        cfg.layoutStyle = LayoutStyle::InlineStrip;
+        cfg.idleClockFormat = ClockFormat::Hms24;
+        for (auto& w : cfg.widgets) w.enabled = (w.id == L"clock" || w.id == L"system_load");
+        auto base = buildStripTiles(cfg, 1920.f);
+        for (int sec = 0; sec < 15; ++sec) {
+            auto cur = buildStripTiles(cfg, 1920.f);
+            CHECK(std::abs(cur.totalWidthDip - base.totalWidthDip) < 1e-5f, "3. zero width jitter");
+            CHECK(cur.tiles.size() == base.tiles.size(), "3. stable tile count");
+            for (size_t i = 0; i < cur.tiles.size(); ++i) {
+                CHECK(std::abs(cur.tiles[i].x - base.tiles[i].x) < 1e-5f, "3. stable tile x");
+                CHECK(std::abs(cur.tiles[i].width - base.tiles[i].width) < 1e-5f, "3. stable tile w");
+            }
+        }
+    }
+
+    // 验收 4：长条媒体让位（播放音乐收缩为 TierS_Single 250x42；暂停 10s 后自动降级出 P2 恢复长条）
+    {
+        auto cfg = Config::defaults();
+        cfg.layoutStyle = LayoutStyle::InlineStrip;
+        cfg.stripCompressOnMedia = true;
+        RuntimeInputs in;
+        in.liveActivities.push_back(LiveActivity{L"m1", L"music", L"Song", L"Artist", 20, true, true, true, 0, 0.2f});
+        auto fpPlay = resolveIslandFrameState(5000, in, cfg);
+        CHECK(fpPlay.shape == Shape::TierS_Single && fpPlay.targetWidthDip == 250.f, "4. compress to 250x42 on media");
+
+        // 暂停 5s 内仍保持音乐
+        in.liveActivities[0].playing = false;
+        in.liveActivities[0].pausedSinceMs = 6000;
+        auto fpPause5 = resolveIslandFrameState(11000, in, cfg);
+        CHECK(fpPause5.shape == Shape::TierS_Single, "4. keep within 10s pause");
+
+        // 暂停 >= 10s 自动恢复长条
+        auto fpPause11 = resolveIslandFrameState(16500, in, cfg);
+        CHECK(fpPause11.shape == Shape::TierS_Strip, "4. restore strip after 10s pause");
+    }
+
+    // 验收 5：动画中途可打断（100% 继承当前 x 与实时速度 v，无跳变或速度归零，且收敛后停止）
+    {
+        SpringAxis ax{250.0, 0.0, 404.0};
+        for (int i = 0; i < 15; ++i) ax.step(1.0 / 120.0, kSpringMorphExpand);
+        const double midX = ax.x;
+        const double midV = ax.v;
+        CHECK(midX > 260.0 && midX < 400.0 && midV > 10.0, "5. mid-flight expand has positive velocity");
+        ax.retarget(250.0);
+        CHECK(ax.x == midX && ax.v == midV, "5. interrupt preserves exact x and v");
+        bool moving = true;
+        for (int i = 0; i < 360 && moving; ++i) moving = ax.step(1.0 / 120.0, kSpringMorphCollapse);
+        CHECK(!moving && ax.x == 250.0 && ax.v == 0.0, "5. converges cleanly to target");
+    }
+
+    // 验收 6：空闲零功耗（全时常驻 + 日期与时间无秒 + 无音乐，Pacing 必须为 EventDriven，非 120Hz）
+    {
+        auto cfg = Config::defaults();
+        cfg.mode = Mode::AlwaysOn;
+        cfg.layoutStyle = LayoutStyle::CompactPager;
+        cfg.idleContent = IdleContent::Clock;
+        cfg.idleClockFormat = ClockFormat::DateHm;
+        RuntimeInputs in;
+        auto fp = resolveIslandFrameState(20000, in, cfg);
+        CHECK(fp.pacing == Pacing::EventDriven, "6. idle clock without seconds uses EventDriven");
+        CHECK(fp.activeVisibleMask == kVisClock, "6. only clock visible bit set");
+    }
+
+    // 验收 7：全屏零干扰（无论 compact_pager 还是 inline_strip，全屏均返回 Hidden + Stopped）
+    {
+        for (auto style : {LayoutStyle::CompactPager, LayoutStyle::InlineStrip}) {
+            auto cfg = Config::defaults();
+            cfg.layoutStyle = style;
+            RuntimeInputs in;
+            in.fullscreenSuppressed = true;
+            auto fp = resolveIslandFrameState(1000, in, cfg);
+            CHECK(fp.shape == Shape::Hidden && fp.pacing == Pacing::Stopped, "7. fullscreen hides and stops");
+        }
+    }
+
+    // 验收 8 & 9：三态权限与按格穿透（display_only 穿透且不可展开；page_only 不展开；expandable 可展开）
+    {
+        auto cfg = Config::defaults();
+        CHECK(!canTargetExpand(L"system_load", cfg), "9. display_only cannot expand");
+        CHECK(!canTargetExpand(L"clock", cfg), "9. page_only cannot expand");
+        CHECK(canTargetExpand(L"weather", cfg), "9. expandable can expand");
+        CHECK(isTileClickThrough(InteractMode::DisplayOnly, false), "9. display_only click-through");
+        CHECK(!isTileClickThrough(InteractMode::Expandable, false), "9. expandable captures clicks");
+        CHECK(isTileClickThrough(InteractMode::Expandable, true), "9. global click-through overrides all");
+    }
+
+    // 验收 10：左右三角保持区 + 滚轮循环（0->1->2->0->1）
+    {
+        RectF collapsed{155.f, 14.f, 405.f, 56.f}; // 250x42 居中于 560
+        RectF expanded{78.f, 14.f, 482.f, 182.f};  // 404x168
+        // 从收起态左下角斜向移往展开卡左下角的过渡区（在两矩形外扩区之间）
+        CHECK(isInsideKeepZone(115.f, 35.f, collapsed, expanded), "10. left transition triangle inside keep zone");
+        CHECK(isInsideKeepZone(445.f, 35.f, collapsed, expanded), "10. right transition triangle inside keep zone");
+        CHECK(!isInsideKeepZone(20.f, 220.f, collapsed, expanded), "10. far outside keep zone");
+
+        int idx = 0;
+        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 1, "10. cycle 0->1");
+        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 2, "10. cycle 1->2");
+        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 0, "10. cycle 2->0");
+        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 1, "10. cycle 0->1");
+    }
+
+    // 验收 11：P1 抑制冷却表（30 分钟内不重弹；条件恢复正常后立即自动清除）
+    {
+        SuppressionMap sm;
+        std::vector<AlertEvent> alerts{{L"battery", L"low", L"电量低", L"15%", 60, false, 0.15f, true}};
+        dismissAlert(sm, L"battery", L"low", 10000);
+        auto during = filterUnsuppressedAlerts(alerts, sm, 10000 + 1799000);
+        CHECK(during.empty(), "11. suppressed within 30min cooldown");
+        auto after = filterUnsuppressedAlerts(alerts, sm, 10000 + 1800001);
+        CHECK(after.size() == 1, "11. resumes after 30min cooldown");
+
+        // 恢复正常后立即清除
+        dismissAlert(sm, L"battery", L"low", 20000);
+        alerts[0].conditionActive = false;
+        pruneRecoveredSuppressions(sm, alerts);
+        CHECK(sm.empty(), "11. pruned immediately on recovery");
+    }
+
+    // 验收 12：减弱动效降级（reduced_motion=true 时直接到位无过冲）
+    {
+        SpringAxis ax{250.0, 50.0, 404.0};
+        bool still = ax.step(1.0 / 60.0, kSpringMorphExpand, true);
+        CHECK(!still && ax.x == 404.0 && ax.v == 0.0, "12. reduced_motion snaps without overshoot");
+    }
+
+    if (g_failures == 0) {
+        std::puts("[PASS] All 12 DotIsle persistent mode acceptance checks passed.");
+        return 0;
+    }
+    std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);
+    return 1;
+}

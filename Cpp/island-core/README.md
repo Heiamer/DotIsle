@@ -1,6 +1,6 @@
 # DotIsle C++23 原生岛 · 多活动预览版
 
-基线：`v5.5.6`（`33d8858`）。解压整个目录，双击 `LyricIsland.exe` 接入系统播放器，或双击 `island_poc.exe` 看示例动画。单击岛面切换三档，`Ctrl+Alt+F11` 退出。不要覆盖生产安装。正式版已启动时请先退出正式版或使用独立测试管道。
+基线：`v5.5.6`（`33d8858`）。解压整个目录，双击 `LyricIsland.exe` 接入系统播放器，或双击 `island_poc.exe` 看示例动画。单击岛面展开或收起，`Ctrl+Alt+F11` 退出。不要覆盖生产安装。正式版已启动时请先退出正式版或使用独立测试管道。
 
 启动器、宿主、媒体、计时、待办和绘制均为 C++。便携预览包另含原版 Go 设置中心，不依赖 Rust 程序或运行库。**不是完整的 v5.5.6，也不要对正式安装目录做覆盖升级。** 任务栏模式、全部卡片/交互、联网歌词、专用播放器、桌面组件、更新安装链与扩展服务尚未齐备。未实现的命令返回 `success:false`，不模拟成功。AI 配额、邮箱验证等网络业务不在本 DLL 内；保存设置不代表服务已接入。
 
@@ -26,7 +26,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Cpp/island-core/package-prev
 
 只执行 CMake 安装不含控制中心。`package-preview.ps1` 会从源码另编译 Go 中心，运行原有测试、核验包内二进制及哈希，在解压目录验证 v1 管道和隔离媒体会话。该脚本不是正式版发布流程。
 
-单击空白处循环 S → M → L。全局快捷键为 `Ctrl+Alt` 加以下功能键：F7 切换尺寸、F8 示例切歌、F9 手动挂起/恢复、F10 实播切换活动或示例切换双活动、F11 退出。检测到所在显示器前台全屏时默认自动挂起，此时手动恢复不会覆盖全屏保护。
+单击空白处切换收起与展开（404×168 DIP）。全局快捷键为 `Ctrl+Alt` 加以下功能键：F7 切换展开/收起、F8 示例切歌、F9 手动挂起/恢复、F10 实播切换活动或示例切换双活动、F11 退出。检测到所在显示器前台全屏时默认自动挂起，此时手动恢复不会覆盖全屏保护。
 
 经典胶囊有两个以上活动时，`IslandDualSatellite` 在主体右侧留出 8 DIP 透明间隙，再绘制直径 42 DIP 的独立圆岛。它与主体共用一张预乘画布和原版 Energy 着色器，静止时窗口区域为两块的并集。图标按活动顺序显示下一项，点击切换；Mini 与展开态无卫星。关闭 `ClickAnywhereExpand` 后仍可点封面展开。
 
@@ -54,7 +54,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Cpp/island-core/package-prev
 - `src/tasks.cpp`：待办保存、完成、删除、恢复、每日重置、跨日推迟、快捷提醒解析和幂等提交。
 - `src/quick.cpp`：托盘「一句话提醒」或 `QuickReminderHotkey` 打开非阻塞原生输入框，先解析时间再确认创建。原 Go 中心未消费 `pendingAction=quickReminder`，因此快捷键直接使用宿主输入框，不改 Go。热键要求修饰键 + 字母、数字或 F1–F24，留空注销；仅正式实播注册，测试管道和示例只校验格式。`state.quickHotkeyActive` 表示注册状态。C++ 测试临时注册组合键、验证释放，通过隐藏窗口验证预览和确认，不发送键盘输入。
 - `src/rules.cpp`、`src/tracking.cpp`：应用进入和累计前台时长规则、冷却、推迟、跨日处理、35 天用机记录与 7 日专注统计。规则默认关闭。保存至 `rules.json`、`usage.json`、`screen-time.json`、`focus-stats.json`。
-- `src/notifications.cpp`：只在实播且 Windows 已授权时监听通知来源，不主动申请权限、不读取消息正文；支持名单、暂停、历史清除和 1–30 天保留期。`history.json` 最多 200 条。历史记录以实际提交为准，不记录预览。未提供通知点击激活、历史图标或验证码提取。
+- `src/notifications.cpp`、`src/activation.cpp`：只在实播且 Windows 已授权时监听通知来源，不主动申请权限；已授权时安全读取 Toast 文本摘要并在开启 `VerificationCodeEnabled` 时提取 4–8 位验证码；支持名单、暂停、历史清除、1–30 天保留期、通知点击/历史记录公共 Shell API 激活应用（`historyOpen`）与 `IShellItemImageFactory` 32×32 PNG 图标提取（`notificationSourceIcon`）。`history.json` 最多 200 条。
+- `src/taskbar.cpp`：支持任务栏模式（`TaskbarModeEnabled`、`TaskbarAlwaysShow`、`TaskbarStyle`、`TaskbarDockAlign`、`TaskbarPosition`、`TaskbarWidth` 220–640 DIP）。启用时独立持有 720×260 DIP 画布与窗口，关闭或全屏/自动隐藏抑制时释放资源；支持顶部/底部任务栏方向自动适配（底部向上展开、顶部向下展开）、浅深主题、逐字歌词、悬停三枚微控制按钮、无歌常驻与 Z-Order 保活；顶部通知仍独立弹出。
+- `src/battery.cpp`：通过 Windows 公共 PnP 属性 `DEVPKEY_Bluetooth_Battery` 枚举无线设备真实电量（未知不伪造），同步到 `deviceBatteries` 及常驻轮播（支持时间、系统 CPU/内存占用、无线设备电量）。
 - `src/sound.cpp`：通知、待办与计时、设备三类独立开关和音量。支持 `soundSelect`、`soundPreview`、`deviceSoundPreview`、`resetBuiltinSounds`、12 种内置 WAV 与自定义音色（本地非重解析路径，≤8 MiB、≤10 秒、16 位单/双声道 PCM、8–48 kHz）。提示在首帧提交后播放，不依赖历史开关。使用系统 XAudio2，调整 PCM 不改系统音量，播放完成或暂停、挂起、全屏、锁屏时回收引擎、声部与采样。`LyricIsland.Settings.test.*` 管道只解码不打开音频设备，试听回传 `mutedForTest:true`，不代表真实扬声器已验证。
 - `src/system.cpp`、`src/host.cpp`：麦克风和精确式触控板状态采样、默认播放端点音量、Caps/Num 锁定位采样（无输入钩子，不保证捕获所有切换）。系统状态支持顶部岛内与独立底部 `Bottom` 提示，关闭或挂起时销毁底部窗口和绘制资源。
 - `src/devices.cpp`：Core Audio 端点和系统设备变更触发快照，按可用的容器标识合并，启动/恢复静默，暂停或禁用时注销监听并清空队列。支持耳机、音响、HID 手柄、鼠标、键盘、WPD 便携设备和可移动磁盘。只读取设备元数据，不读取输入内容。未覆盖通用 USB 枚举、电量、所有驱动分类和共享接收器后的独立设备；USB 图标可模拟预览。

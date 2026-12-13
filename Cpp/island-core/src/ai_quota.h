@@ -1,0 +1,90 @@
+#pragma once
+#include <winrt/Windows.Data.Json.h>
+#include <atomic>
+#include <condition_variable>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <tuple>
+#include <vector>
+
+namespace island {
+
+/// 原版 AI 额度扩展引擎（1:1 复刻 Rust/crates/lyric-native/src/ai_quota*.rs）。
+/// 支持 Codex / Claude / Antigravity / Cursor 本机实时额度读取、DPAPI 解密凭证、
+/// 以及 DeepSeek / OpenRouter / Kimi / GLM / New API / Sub2API 等外部来源查询。
+/// 采用常驻后台线程 + 条件变量唤醒，triggerRefresh 永不阻塞 Named Pipe IPC 线程。
+class AiQuotaMonitor {
+public:
+    using Object = winrt::Windows::Data::Json::JsonObject;
+    using Array = winrt::Windows::Data::Json::JsonArray;
+
+    AiQuotaMonitor() = default;
+    ~AiQuotaMonitor();
+
+    /// 返回全部 41 个原版来源目录（catalog）。
+    static Array catalog();
+
+    /// 构建发给 Go 控制中心的完整 state["aiQuota"] 对象（含 settings / readings / pending / nativeSources / catalog / profiles）。
+    Object snapshot(const Object& settingsObj, const Array& profilesArr, const std::filesystem::path& dataDir);
+
+    /// 当配置或来源变化时触发一次后台异步刷新（微秒级返回，绝对不阻塞调用线程）。
+    void triggerRefresh(const Object& settingsObj, const Array& profilesArr, const std::filesystem::path& dataDir, bool force = false);
+
+    /// 校验待添加的来源配置（对应原版 Profile::valid）。
+    static bool validateProfile(const Object& profile, std::wstring* errorOut = nullptr);
+
+    /// 删除指定来源的 DPAPI 凭证文件并清理缓存读数。
+    void removeSource(const std::wstring& id, const std::filesystem::path& dataDir);
+
+    /// 停止后台线程（仅在进程退出析构时调用）。
+    void stop();
+
+private:
+    struct Metric {
+        std::wstring label;
+        std::wstring value;
+        int64_t resetAt = 0;
+        uint64_t window = 0;
+        double remaining = -1.0;
+    };
+
+    struct Reading {
+        std::wstring id;
+        std::wstring provider;
+        std::wstring name;
+        std::wstring status;
+        std::wstring plan;
+        double fiveHour = -1.0;
+        double weekly = -1.0;
+        int64_t sampledAt = 0;
+        std::vector<Metric> metrics;
+    };
+
+    struct Job {
+        uint64_t gen = 0;
+        bool enabled = false;
+        bool codex = false;
+        bool claude = false;
+        bool antigravity = false;
+        bool cursor = false;
+        std::vector<std::tuple<std::wstring, std::wstring, std::wstring, std::wstring>> profiles;
+        std::filesystem::path dataDir;
+    };
+
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::vector<Reading> readings;
+    Job nextJob{};
+    uint64_t latestGen = 0;
+    bool stopping = false;
+    std::atomic<bool> pending{false};
+    int64_t lastPollSec = 0;
+    std::jthread worker;
+
+    static Object readingToJson(const Reading& r);
+    void workerLoop(std::stop_token stop);
+};
+
+} // namespace island

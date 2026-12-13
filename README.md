@@ -7,21 +7,22 @@
 
 # 点屿 · DotIsle
 
-**把音乐、专注与日常提醒，轻放在桌面上的一座小岛。**
+**把音乐、专注、硬件遥测与日常提醒，轻放在桌面上的一座小岛。**
 
-*Windows 10 / 11 · x64 · 原生桌面应用 · 零 WebView*
+*Windows 10 / 11 · x64 · 纯 C++23 原生内核 + Go/MyGo 硬件控制中心 · 零 WebView*
 
 <p>
   <a href="https://awesomemygo.dev/apps/dotisle"><img src="https://awesomemygo.dev/badge.svg" alt="Listed on Awesome MyGo"></a>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/github/v/release/Heiamer/DotIsle?style=flat-square&color=111827&label=Release" alt="Latest Release"></a>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0ea5e9?style=flat-square" alt="Platform"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Heiamer/DotIsle?style=flat-square&color=64748b" alt="MIT License"></a>
+  <a href="https://afdian.com/a/Dotisle"><img src="https://img.shields.io/badge/%E7%88%B1%E5%8F%91%E7%94%B5-%E8%B5%9E%E5%8A%A9%E6%94%AF%E6%8C%81-946ce6?style=flat-square&logo=githubsponsors&logoColor=white" alt="爱发电赞助支持"></a>
 </p>
 
 <p>
-  <a href="https://github.com/Heiamer/DotIsle/releases/latest"><strong>下载正式版</strong></a> ·
-  <a href="release-notes/DotIsle-5.5.6-Notes.md">发行说明</a> ·
-  <a href="CHANGELOG.md">更新日志</a> ·
+  <a href="https://github.com/Heiamer/DotIsle/releases/latest"><strong>⬇️ 下载最新正式版</strong></a> &nbsp;·&nbsp;
+  <a href="https://afdian.com/a/Dotisle"><strong>💖 爱发电赞助支持</strong></a> &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">更新日志</a> &nbsp;·&nbsp;
   <a href="https://github.com/Heiamer/DotIsle/issues">反馈问题</a>
 </p>
 
@@ -31,17 +32,21 @@
 
 </div>
 
+> [!IMPORTANT]
+> **💖 喜欢点屿？欢迎在爱发电请作者喝杯咖啡！**
+> 点屿坚持 **100% 免费开源、无广告、零弹窗**，由个人开发者在业余时间持续迭代（V5.5.7 刚刚完成了纯 C++23 原生内核重写）。如果点屿每天都陪伴着你的桌面，欢迎前往 [**爱发电 · DotIsle 主页**](https://afdian.com/a/Dotisle) 发电支持，你的每一份鼓励都是持续更新的最大动力！
+
 ---
 
-## ✨ 概览
+## ✨ V5.5.7 焕新亮点（C++23 原生重构）
 
-**点屿（DotIsle）** 是一款专为 Windows 10 / 11 打造的轻量级原生桌面伴侣。它将桌面顶部胶囊岛体、统一控制中心与可自由摆放的桌面小组件融为一体，把实时歌词、播放控制、专注计时、待办提醒与设备状态收拢在手边，不打断你的主工作流。
+**点屿（DotIsle）** 是一款专为 Windows 10 / 11 打造的超轻量原生桌面灵动岛与桌搭伴侣。从 **V5.5.7** 起，岛体渲染、动画物理、媒体歌词与桌面小组件引擎已全面完成 **纯 C++23 原生重写**，彻底摆脱旧运行时负担：
 
-- **V5.5 视觉与交互升级**：引入三档尺寸体系（收起胶囊、中号活动卡、大号展开卡）与深色烟熏水晶光学材质，配合平滑弹簧动效与等宽数字排版，保证浅色与深色背景下的清晰可读性。
-- **统一原生控制中心**：音乐、日历、用机时长、专注与待办汇聚于同一概览。支持卡片视图与滚动视图，自由增删组件、调整排列与缩放尺寸；左侧毛玻璃导航栏平时自动收起，专注内容本身。
-- **按需启用、克制打扰**：各项提醒、光效、动态取色（Beta）与扩展模块均可独立开关，不需要的功能不会占据你的桌面与系统资源。
-
-> 最新发行详情与变更记录，请参阅 [V5.5.6 发行说明](release-notes/DotIsle-5.5.6-Notes.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+- **⚡ 纯 C++23 原生内核与极致低占用**：基于 Win32 + DirectComposition + Direct2D + DirectWrite + HLSL 自定义着色器构建，零 WebView、零 Electron、零冗余依赖；内置空闲帧率自动降级（静止 `EventDriven` 零空转）与显存主动回收，常驻桌面几乎感受不到资源开销。
+- **🌊 8 轴解析式弹簧物理 & 自由曲率视觉**：全链路连续可打断的弹簧形变引擎，无论是右键收起成顶部蓝条 / 迷你胶囊、左键点击蓝条一气呵成展开大卡片，还是胶囊左右滑动切卡，均具备丝滑顺畅的物理回弹；展开卡片与弹窗统一采用 G2 连续自由曲率超椭圆（Squircle）与精调深色烟熏水晶光学材质。
+- **📊 全新常驻自由拼接长条（Strip）**：空闲待机不再单调——支持将 **时间日期、CPU（占用 + 频率）、GPU（占用 + 显存）、内存（占用 + 已用容量）、实时网速、按需磁盘读写、本机电量、在线无线外设、麦克风一键静音、多环 AI 额度、待办与置顶图钉** 自由开关与排序拼接为双行精致彩色进度环长条；支持窗口最大化自动降透明、按需采样零空转与右侧双活动卫星岛。
+- **🧩 42 款全新网格桌面小组件**：按严格半格几何网格全面重构桌面小组件系统（纯黑曜石 / 纯白极简两档哑光表面，零糊屏），内置核心文字锐化渲染补丁与控制中心预览隐私隔离，涵盖效率日程、音乐桌搭与硬件监控三大类别共 42 款实用组件。
+- **🔄 原生 Win32 更新器 & 独立控制中心**：全新 C++23 原生更新器支持 **GitHub / GitCode** 双公开渠道与 SHA-256 原子校验回滚；控制中心基于 Go/MyGo Direct3D 11 硬件渲染，侧边栏底部内置快捷赞助入口与运行状态指示。
 
 ---
 
@@ -49,111 +54,94 @@
 
 | 模块 | 能力说明 |
 | :--- | :--- |
-| **🎵 音乐与实时歌词** | 展示歌曲封面、实时原文与翻译歌词，支持超长歌词平滑滚动、逐字高亮及本地 LRC 歌词匹配。提供播放/暂停、切歌、追光进度调节、音频输出切换与音量滚轮微调。 |
-| **⏱️ 专注与计时** | 内置番茄钟（凝光进度环）、倒计时、秒表与自定义多阶段流程模板，支持暂停、恢复及多项目并发，岛体实时呈现当前计时状态。 |
-| **✅ 待办与日常提醒** | 支持新建、编辑、完成与撤销待办事项，设定日期与时间提醒，也可随时记录轻量便签；扩展中还提供喝水提醒与久坐提醒。 |
-| **🔔 设备与系统通知** | 将无线设备连接、低电量提示、验证码弹窗（支持一键复制）、天气预报及桌面消息提醒统一收纳至岛体。聊天通知遵循严格隐私边界：需隐私确认的通讯软件提醒默认关闭，阅读提示并确认后仅通过任务栏闪烁提示新消息，不读取正文；支持系统通知的客户端可直接展示通知摘要。 |
-| **🖼️ 桌面小组件** | 内置时钟、日历、待办、专注、音乐、天气、便签、无线设备电量、日程倒计时、用机时长与应用文件夹等组件，支持搜索预览与跨显示器自由摆放。 |
-| **🎛️ 控制中心与外观** | 提供明暗主题、背景材质、动效偏好与动态取色（Beta，默认关闭，开启后随封面或指定色调呈现低饱和浅彩）等细粒度设置。 |
-| **🧱 扩展与插件积木** | 在「扩展管理」中按需启停 AI 额度监测、邮箱验证、健康提醒与小组件系统；也可通过本地插件将自定义文字、数值与进度接入岛体、概览与桌面。 |
+| **🎵 音乐与实时歌词** | 展示歌曲封面、实时原文与翻译歌词、真实播放来源应用图标，支持超长歌词居中滚动、逐字高亮、封面莫奈取色、本地 LRC 与多源歌词匹配，以及追光进度条拖动、切歌与音频输出切换。 |
+| **📊 常驻自由拼接长条** | 待机常驻状态支持双行精致彩色进度环自由拼接，覆盖时钟、CPU 频率、GPU 显存、内存容量、实时网速、按需磁盘读写、本机电量（台式机自动隐藏）、真实在线蓝牙外设电量、麦克风占用检测与一键静音、AI 额度环与置顶防降透明图钉。 |
+| **⏱️ 专注与计时** | 内置番茄钟、倒计时、秒表与自定义多阶段流程模板，支持暂停、恢复及多项目并发，岛体与卫星岛实时呈现当前计时进度。 |
+| **✅ 待办与日常提醒** | 支持在岛体或控制中心快速新建、勾选完成、延后与管理待办事项，设定日期与时间提醒；扩展中提供喝水提醒与久坐提醒。 |
+| **🔔 设备与系统通知** | 统一收纳无线设备连接提示、低电量提醒、验证码弹窗（支持一键复制）、音量/麦克风/触控板系统状态胶囊及桌面消息通知；严格校验蓝牙真实在线连接状态，杜绝离线设备误报。 |
+| **🖼️ 42 款桌面小组件** | 严格统一的 `2×2 / 4×2 / 4×4` 网格规范，提供时钟、日历、世界时钟、倒计时、番茄钟、习惯打卡、喝水目标、音频/亮度纤细双滑块、AI 额度、实时网速、CPU/GPU/磁盘性能探针、无线电量、白噪音、剪贴板、快捷启动等 42 款组件，支持叠放与跨屏自由摆放。 |
+| **🎛️ 统一硬件控制中心** | 概览页聚合音乐、用机时长、今日待办、专注计时、日历与设备状态；提供外观材质、布局编辑器、常驻与待机配置、全屏自动隐藏、新手引导与更新管理。 |
 
 ---
 
 ## 🚀 快速开始
 
-前往 [**最新正式版 (Releases)**](https://github.com/Heiamer/DotIsle/releases/latest) 下载点屿。旧版本用户建议升级至 5.2.5 及以上版本；若应用内更新不可用，可直接下载完整包覆盖升级。
+前往 [**GitHub Releases 最新正式版**](https://github.com/Heiamer/DotIsle/releases/latest) 下载点屿（亦提供 GitCode 国内镜像源加速下载）。
 
 ### 发行包说明
 
 | 文件 | 用途 |
 | :--- | :--- |
-| `DotIsle-<版本>-Setup.exe` | **安装版**：提供标准安装向导、开始菜单快捷方式与卸载入口。 |
-| `DotIsle-<版本>-Portable.7z` | **便携版**：使用支持 7z 的解压工具完整解压至有写入权限的目录后，运行 `LyricIsland.exe`。 |
+| `DotIsle-<版本>-Setup.exe` | **安装版**：标准安装向导、开始菜单快捷方式、开机自启与卸载入口。 |
+| `DotIsle-<版本>-Portable.7z` | **便携版 / 主 OTA 包**：使用 7-Zip 等工具完整解压至有写入权限的目录，双击 `LyricIsland.exe` 即可运行。 |
+| `LyricIsland-<版本>-Portable.zip` | **兼容便携包**：面向 Windows 自带解压与旧版本更新器的兼容 ZIP 归档。 |
 | `DotIsle-<版本>-Source.zip` | **源码包**：对应发行版本的完整源码与资源归档。 |
 | `DotIsle-<版本>-SHA256.txt` | **校验清单**：所有发行文件的 SHA-256 哈希校验值。 |
 
 ### 上手步骤
 
-1. **安装或解压**：运行安装程序，或将便携包完整解压至可写目录（切勿在压缩包内直接双击运行 EXE）。
-2. **启动应用**：运行 `LyricIsland.exe`，通过系统托盘图标打开控制中心。
-3. **开始使用**：打开播放器播放音乐，或直接在控制中心开启专注计时、记录待办、添加桌面小组件。
-4. **个性配置**：进入 **控制中心 → 设置**，按个人习惯调整岛体形态、外观材质、提醒规则与更新通道。
+1. **安装或解压**：运行安装程序，或将便携包完整解压至可写目录（切勿在压缩包内直接双击运行）。
+2. **启动应用**：运行 `LyricIsland.exe`，首次启动阅读并同意免责声明后将自动展示新手引导，之后即可通过系统托盘图标随时打开控制中心。
+3. **自由定制**：进入 **控制中心 → 灵动岛 → 常驻与待机** 自由勾选并排序你的顶部状态长条；进入 **桌面组件** 挑选喜欢的组件添加到桌面。
 
 > [!NOTE]
-> 运行发行包**无需**安装 Rust、Go、Python 或 .NET 环境。请保留程序同级目录下的 DLL、资源、字体与更新助手，不要单独复制 `LyricIsland.exe`。关闭控制中心窗口后，桌面岛体与小组件会继续运行；完全退出点屿后将停止所有提醒。
-
-<details>
-<summary><strong>深入了解：控制中心与桌面组件是如何运行的？</strong></summary>
-
-<br>
-
-运行包采用统一的控制中心进程 `LyricIsland.Center.exe`。桌面小组件通过 C ABI 加载 `dotisle_desktop.dll`，与控制中心运行在同一进程内。当你添加桌面小组件后，关闭控制中心主窗口仅会隐藏窗口并保留桌面组件；在托盘菜单中选择完全退出点屿时，所有组件会随之安全退出。日常使用只需启动 `LyricIsland.exe` 即可。
-
-</details>
+> 运行发行包**无需**安装任何额外的 C++ / Go / Python / .NET 运行时。完整运行时仅包含 5 个核心二进制文件：`LyricIsland.exe`、`LyricIsland.Center.exe`、`DotIsle.Updater.exe`、`dotisle_core.dll`、`dotisle_desktop.dll`。请保留程序同级目录下的所有 DLL 与 `Assets/` 资源目录。
 
 ---
 
-## 🔄 更新与通道
+## 🔄 更新与多源镜像
 
-在 **控制中心 → 设置 → 关于与更新** 中可以检查新版本并自由切换更新通道：
+在 **控制中心 → 设置 → 关于与更新** 中可以一键检查更新并切换更新渠道：
 
-- **正式版（Stable）**：默认通道，推送经过完整验证的稳定发行版本。
-- **测试版（Beta）**：抢先体验包含 RC 在内的预发行版本，适合希望尝鲜并反馈问题的用户。
-
-下载与完整性校验完成后，按界面提示即可完成安装。内部模块更新内置摘要校验、原子替换与失败自动回滚机制。
+- **公开渠道**：支持 **GitHub** 与 **GitCode** 双公开渠道，国内网络也能高速拉取更新；
+- **通道选择**：支持 **正式版（Stable）** 与 **测试版（Beta）**；
+- **安全机制**：原生 `DotIsle.Updater.exe` 内置 SHA-256 摘要校验、同目录精准停进程、原子替换与失败自动回滚保护。
 
 > [!TIP]
-> **手动升级与数据迁移**：手动替换程序包前请先完全退出旧版本，并备份原目录中的 `Data` 文件夹。迁移数据时直接将旧版 `Data` 复制到新目录即可，切勿让两个版本同时读写同一份数据目录。
-
----
-
-## 🛠️ 本地插件开发
-
-点屿提供轻量、安全的**本地数据驱动插件机制**，让你用任意熟悉的语言把自定义信息送上桌面：
-
-1. 在控制中心侧栏进入 **插件**，选择包含 `manifest.json` 的本地文件夹即可挂载。
-2. `manifest.json` 决定插件呈现在**岛体**、**概览**还是**桌面组件**，`state.json` 负责提供实时数据。
-3. **API v1** 提供四种基础积木：`text`、`metric`、`progress`、`divider`，支持通过字段路径直接绑定 JSON 数据。
-
-- 📖 [插件开发文档](docs/PLUGIN-DEVELOPMENT.md) — 清单格式、字段限制、安装方式与三端渲染说明
-- 💡 [Hello 示例插件](examples/plugins/hello) — 完整清单、示例状态与 Python 数据生产者脚本
-- ⚙️ [核心模块开发说明](docs/CORE-MODULES.md) — 面向内部原生模块开发的接口规范
-
-> 插件数据生产者由用户自行独立运行，点屿定期读取状态文件并刷新视图，**不会**自动执行插件目录内的脚本或 DLL。
-
----
-
-## 📋 使用范围与边界说明
-
-| 项目 | 说明 |
-| :--- | :--- |
-| **音乐控制** | 连接与进度控制能力取决于播放器本身、版本及系统媒体接口。特定播放器的连接与进度适配说明见 [NETEASE-SEEKFIX.md](NETEASE-SEEKFIX.md)。 |
-| **消息提醒** | 若聊天客户端仅变更托盘角标而未触发任务栏闪烁或系统通知，可能无法被捕获；受限于客户端版本差异，无法保证所有版本组合均一致响应。 |
-| **设备电量** | 依赖 Windows 或外设驱动提供可读的电量接口；无法读取时不会虚构百分比。 |
-| **天气与降水** | 需填写城市并联网获取；降水起止时间属于预报信息，受数据源覆盖与刷新周期影响。 |
-| **用机时长** | 仅统计点屿运行期间的活跃使用时长，不追溯未运行时的系统历史记录。 |
-| **材质与帧率** | 模糊材质与实际渲染流畅度受 Windows 版本、显卡驱动、DPI 缩放与系统合成器影响，不承诺所有硬件均可稳定 120Hz。 |
+> **从旧版（5.5.6 及以前）手动升级**：请先从系统托盘完全退出旧版本，备份原目录中的 `Data` 文件夹，再将新版文件解压覆盖（或直接全新目录运行后拷入 `Data` 文件夹），切勿让两个版本同时读写同一份数据目录。
 
 ---
 
 ## 🏗️ 技术架构与源码构建
 
-点屿坚持**全原生渲染与零 WebView 架构**：
+点屿坚持 **100% 全原生渲染、零 WebView 架构**：
 
-- **岛体与桌面组件**：Rust · Win32 · Vello Hybrid · wgpu
-- **控制中心**：Go · MyGo · Direct3D
-- **模块化设计**：歌词、音乐、通知、计时与组件能力均以独立原生模块交付
+- **灵动岛内核、渲染与桌面小组件桥**：`C++23` · Win32 · DirectComposition · Direct2D · DirectWrite · HLSL (`Cpp/island-core`)
+- **原生 OTA 更新器**：`C++23` · Win32 · Direct2D (`DotIsle.Updater.exe`)
+- **统一控制中心**：`Go` · MyGo · Direct3D 11 硬件渲染 (`Go/settings-center`)
 
-### 构建与打包
+### 本地构建与 E2E 验收
 
-- **推荐方式（CI）**：使用仓库内置的 [Windows Release 工作流](.github/workflows/windows-release.yml)，自动完成版本与许可核验、Rust 与 Go 编译、全量回归及模块更新回滚验收，并输出安装版、便携版、OTA 与源码包。
-- **本地构建**：请通过 [tools/li-cargo.ps1](tools/li-cargo.ps1) 构建 Rust 组件，控制中心工具链与依赖版本以 [Go/settings-center/go.mod](Go/settings-center/go.mod) 为准。
-- **本地打包**：打包入口为 [build/package_release.py](build/package_release.py)，前置检查脚本见 [build/package_preflight.py](build/package_preflight.py)。
+```powershell
+# 1. 编译 C++23 核心库、桌面组件桥、更新器并运行 4/4 CTest 回归测试
+cmake -S Cpp/island-core -B Cpp/island-core/build-native -G "Visual Studio 17 2022" -A x64
+cmake --build Cpp/island-core/build-native --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test
+ctest --test-dir Cpp/island-core/build-native -C Release --output-on-failure
+
+# 2. 编译 Go/MyGo 硬件渲染控制中心（必须通过 build.cmd，严禁裸 go build）
+cmd /c "cd /d Go\settings-center && build.cmd"
+
+# 3. 组装运行时并执行 C++ 3.0 全链路 E2E 门禁验收
+cmake --install Cpp/island-core/build-native --config Release --prefix publish/DotIsle-5.5.7
+Copy-Item Go/settings-center/LyricIsland.Center.exe publish/DotIsle-5.5.7/LyricIsland.Center.exe -Force
+python build/e2e_cpp_release.py --repo . --version 5.5.7 --runtime publish/DotIsle-5.5.7 --report validation/e2e-report.json
+```
+
+- **CI 自动化发布**：仓库内置 [Windows C++ 3.0 三源镜像发布工作流](.github/workflows/windows-cpp-release.yml)，自动完成 C++23 与 Go 构建、CTest & Go 全量测试、E2E 门禁验收，并按惯例同步发布至 **GitHub + GitCode + Gitee** 三源镜像。
+
+---
+
+## 💖 支持与赞助
+
+点屿是一个完全独立维护的开源桌面项目。如果它让你的 Windows 桌面变得更好看、更高效，欢迎通过以下方式支持开发：
+
+- **☕ 爱发电赞助**：[**https://afdian.com/a/Dotisle**](https://afdian.com/a/Dotisle) — 你的支持将直接用于持续功能研发、测试环境与分发维护！
+- **⭐ 点亮 Star**：点击页面右上角 **Star**，或分享给同样喜欢桌面美化的朋友。
 
 ---
 
 ## ⚖️ 免责声明、许可与反馈
 
-- **免责声明**：首次正常启动前须阅读并同意 [免责声明与数据说明](docs/DISCLAIMER.md)（滚动至文末后解锁同意按钮）。同意状态仅保存在本机，后续升级不会重复打扰。
+- **免责声明**：首次正常启动前须阅读并同意 [免责声明与数据说明](docs/DISCLAIMER.md)。同意状态仅保存在本机，后续启动与升级不会重复打扰。
 - **开源许可**：本项目基于 [MIT License](LICENSE) 开源。第三方组件与字体授权声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)、[FONT-NOTICE.md](FONT-NOTICE.md) 及 [licenses/](licenses/) 目录。
-- **问题反馈**：欢迎在 [GitHub Issues](https://github.com/Heiamer/DotIsle/issues) 提交建议或缺陷报告。反馈时请附上**点屿版本、Windows 版本、相关播放器或设备型号、复现步骤与截图**，分享日志前请注意清除个人隐私信息。
+- **问题反馈**：欢迎在 [GitHub Issues](https://github.com/Heiamer/DotIsle/issues) 提交建议或缺陷报告。反馈时请附上**点屿版本、Windows 版本、复现步骤与截图**，分享日志前请注意清除个人隐私信息。

@@ -9,6 +9,9 @@ on:
       - "!v5.5.0" # Built and uploaded locally.
       - "!v5.5.1" # Built and uploaded locally.
       - "!v5.5.2" # Built and uploaded locally.
+      - "!v5.5.7*" # Handled by C++ 3.0 workflow (windows-cpp-release.yml).
+      - "!v5.[6-9].*" # Handled by C++ 3.0 workflow.
+      - "!v[6-9].*" # Handled by C++ 3.0 workflow.
   workflow_dispatch:
     inputs:
       version:

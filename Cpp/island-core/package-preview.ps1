@@ -34,7 +34,7 @@ go -C $center test "-modfile=$mod" -count=1 -timeout=30s github.com/egoist/mygo/
 Check 'MyGo hardware test'
 go -C $center build "-modfile=$mod" -tags=dotisle_mygo_fontfile -trimpath -ldflags '-s -w -H=windowsgui' -o "$runtime\LyricIsland.Center.exe" .
 Check 'Go center build'
-$expected = 'LyricIsland.exe','dotisle_core.dll','island_poc.exe','LyricIsland.Center.exe'
+$expected = 'LyricIsland.exe','DotIsle.Updater.exe','dotisle_core.dll','dotisle_desktop.dll','LyricIsland.Center.exe'
 $images = Get-ChildItem -LiteralPath $runtime -Recurse -File | Where-Object Extension -In '.exe','.dll'
 if (Compare-Object $expected $images.Name) { throw 'Unexpected native images' }
 tar.exe -a -cf $archive -C $stage $name

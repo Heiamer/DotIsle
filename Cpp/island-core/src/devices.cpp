@@ -57,6 +57,23 @@ static Text identifier(const GUID& guid) {
     return value;
 }
 
+static Text friendlyNameOf(const wchar_t* path) {
+    wchar_t instance[MAX_DEVICE_ID_LEN]{};
+    ULONG size = sizeof(instance);
+    DEVPROPTYPE type{};
+    DEVINST node{};
+    if (CM_Get_Device_Interface_PropertyW(path,&DEVPKEY_Device_InstanceId,&type,reinterpret_cast<PBYTE>(instance),&size,0)!=CR_SUCCESS ||
+        type!=DEVPROP_TYPE_STRING || CM_Locate_DevNodeW(&node,instance,CM_LOCATE_DEVNODE_NORMAL)!=CR_SUCCESS) return {};
+    for (const DEVPROPKEY* key : {&DEVPKEY_Device_FriendlyName,&DEVPKEY_Device_DeviceDesc}) {
+        wchar_t buf[256]{};
+        ULONG len = sizeof(buf);
+        if (CM_Get_DevNode_PropertyW(node,key,&type,reinterpret_cast<PBYTE>(buf),&len,0)==CR_SUCCESS && type==DEVPROP_TYPE_STRING && buf[0]) {
+            return buf;
+        }
+    }
+    return {};
+}
+
 static Text container(const wchar_t* path) {
     wchar_t instance[MAX_DEVICE_ID_LEN]{};
     ULONG size = sizeof(instance);
@@ -86,11 +103,12 @@ struct EndpointSignal final : RuntimeClass<RuntimeClassFlags<ClassicCom>,IMMNoti
 static constexpr GUID portable{0x6ac27878,0xa6fa,0x4155,{0xba,0x85,0xf9,0x8f,0x49,0x1d,0x4f,0x33}};
 static constexpr GUID hid{0x4d1e55b2,0xf16f,0x11cf,{0x88,0xcb,0x00,0x11,0x11,0x00,0x00,0x30}};
 static constexpr GUID render{0xe6327cad,0xdcec,0x4949,{0xae,0x8a,0x99,0x1e,0x97,0x6a,0x79,0xd2}};
+static constexpr GUID usbDevice{0xa5dcbf10,0x6530,0x11d2,{0x90,0x1f,0x00,0xc0,0x4f,0xb9,0x51,0xed}};
 
 struct DeviceWatch::Listener {
     ComPtr<IMMDeviceEnumerator> audio;
     ComPtr<EndpointSignal> callback;
-    std::array<HDEVNOTIFY,3> handles{};
+    std::array<HDEVNOTIFY,4> handles{};
     std::array<bool,9> enabled{};
     bool inputs{};
 
@@ -116,6 +134,7 @@ struct DeviceWatch::Listener {
                 }
             }
         }
+        watch(3,usbDevice);
     }
     ~Listener() {
         if (callback) {
@@ -179,7 +198,7 @@ struct DeviceWatch::Listener {
             if (GetRawInputDeviceInfoW(handle,RIDI_DEVICENAME,path,&length)==UINT_MAX || !path[0]) continue;
             auto id = container(path);
             if (id.empty()) id = path;
-            result.try_emplace((kind==gamepad ? L"pad:" : kind==mouse ? L"mouse:" : L"key:")+id,DeviceEntry{kind,{}});
+            result.try_emplace((kind==gamepad ? L"pad:" : kind==mouse ? L"mouse:" : L"key:")+id,DeviceEntry{kind,friendlyNameOf(path)});
         }
         return true;
     }
@@ -193,13 +212,36 @@ struct DeviceWatch::Listener {
         if (CM_Get_Device_Interface_ListW(&category,nullptr,paths.data(),length,CM_GET_DEVICE_INTERFACE_LIST_PRESENT)!=CR_SUCCESS) return false;
         for (auto path=paths.data(); *path; path+=wcslen(path)+1) {
             auto id = container(path);
-            result.try_emplace(L"wpd:"+(id.empty() ? Text(path) : id),DeviceEntry{phone,{}});
+            result.try_emplace(L"wpd:"+(id.empty() ? Text(path) : id),DeviceEntry{phone,friendlyNameOf(path)});
+        }
+        // 通用 USB 设备枚举（跳过已被音频/HID/便携设备归类的容器，避免重复提醒）
+        ULONG usbLen{};
+        auto usbCat = usbDevice;
+        if (CM_Get_Device_Interface_List_SizeW(&usbLen,&usbCat,nullptr,CM_GET_DEVICE_INTERFACE_LIST_PRESENT)==CR_SUCCESS && usbLen>0 && usbLen<=65536) {
+            std::vector<wchar_t> usbPaths(usbLen+1);
+            if (CM_Get_Device_Interface_ListW(&usbCat,nullptr,usbPaths.data(),usbLen,CM_GET_DEVICE_INTERFACE_LIST_PRESENT)==CR_SUCCESS) {
+                for (auto path=usbPaths.data(); *path; path+=wcslen(path)+1) {
+                    auto id = container(path);
+                    if (id.empty()) continue;
+                    if (result.contains(L"audio:"+id) || result.contains(L"pad:"+id) || result.contains(L"mouse:"+id) ||
+                        result.contains(L"key:"+id) || result.contains(L"wpd:"+id)) continue;
+                    auto name = friendlyNameOf(path);
+                    if (!name.empty()) result.try_emplace(L"usb:"+id,DeviceEntry{usb,std::move(name)});
+                }
+            }
         }
         DWORD drives = GetLogicalDrives();
         if (!drives) return false;
         for (int index=0; index<26; ++index) if (drives&(1u<<index)) {
             wchar_t root[]{static_cast<wchar_t>(L'A'+index),L':',L'\\',0};
             if (GetDriveTypeW(root)==DRIVE_REMOVABLE) result.emplace(root,DeviceEntry{volume,root});
+        }
+        return true;
+    }
+    bool matchesConfig(const Object& config) const {
+        for (auto item : kinds) {
+            bool want = item.setting.empty() || config.GetNamedBoolean(item.setting);
+            if (enabled[static_cast<unsigned>(item.kind)] != want) return false;
         }
         return true;
     }
@@ -213,13 +255,17 @@ void DeviceWatch::stop() {
     queue.alerts.clear();
     due = 0;
 }
-void DeviceWatch::dirty() { if (listener) due = GetTickCount64()+800; }
+void DeviceWatch::dirty() { if (listener) due = GetTickCount64()+600; }
 void DeviceWatch::poll(HWND window,const Object& settings,bool active,ULONGLONG now) {
     if (!active || !settings.GetNamedBoolean(L"DeviceRemindersEnabled")) {
         if (listener || due) stop();
         return;
     }
-    if (now<due || (listener && !due)) return;
+    if (listener && !listener->matchesConfig(settings)) {
+        // 设备分类开关变更时热重建监听器与基线
+        stop();
+    }
+    if (now<due) return;
     bool initial = !listener;
     if (initial) listener = std::make_unique<Listener>(window,settings);
     Devices devices;
@@ -228,7 +274,7 @@ void DeviceWatch::poll(HWND window,const Object& settings,bool active,ULONGLONG 
         due = now+30000;
         return;
     }
-    due = 0;
+    due = now + 3000;
     if (initial) queue.baseline = std::move(devices);
     else queue.reconcile(std::move(devices),settings.GetNamedBoolean(L"DeviceDisconnectRemindersEnabled"));
 }

@@ -367,9 +367,13 @@ func worker(data string, out chan<- *State) {
 		}
 		if pid != 0 {
 			if !processAlive(pid) {
-				PumpTrace("island pid %d exited; stopping its center and widgets", pid)
-				out <- &State{Err: "主程序已退出。", Exited: true}
-				return
+				PumpTrace("island pid %d exited; waiting for reconnect", pid)
+				pid = 0
+				previous = nil
+				if lastError != "主程序已断开，等待重新连接…" {
+					lastError = "主程序已断开，等待重新连接…"
+					out <- &State{Err: lastError}
+				}
 			}
 		}
 	}

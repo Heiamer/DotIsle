@@ -808,11 +808,14 @@ func (a *App) todoRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h floa
 		ink := t.muted
 		bold := false
 		if selected && !done {
-			right = "计时中"
-			if timer, ok := a.currentGoTimer60(); ok && timer.TodoID == todo.ID {
-				if !timer.Running {
+			if timer, ok := a.currentGoTimer60(); ok && (timer.TodoID == todo.ID || timer.TodoID == "") {
+				if timer.Running {
+					right = "计时中"
+				} else {
 					right = "已暂停"
 				}
+			} else {
+				right = "当前任务"
 			}
 			ink, bold = t.focus, true
 		}

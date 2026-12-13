@@ -4,8 +4,11 @@
 #include "tracking.h"
 #include "notifications.h"
 #include "devices.h"
+#include "battery.h"
 #include "sound.h"
 #include "quick.h"
+#include "ai_quota.h"
+#include "updater.h"
 
 namespace island {
 class Model {
@@ -30,6 +33,8 @@ private:
     DeviceWatch devices;
     Sounds sounds;
     QuickBinding binding;
+    AiQuotaMonitor quotaMonitor;
+    UpdaterService updater;
     struct Delivery { unsigned sequence; Text kind; Activity card; bool record; };
     std::deque<Delivery> deliveries;
     unsigned sequence = 0, presenting = 0, mutedCues = 0;
@@ -38,13 +43,43 @@ private:
     bool allowAlerts() const;
     bool testPipe() const;
     SystemState system;
+    SystemMetrics metrics;
+    std::vector<WirelessBattery> batteries;
+    ULONGLONG nextBattery = 0, residentSwitchAt = 0;
+    unsigned residentSlot = 0;
+    int hydrationDrankMl = 0;
+    Text hydrationDate;
     Tasks tasks;
     Object config, centerSettings{nullptr}, pendingAction{nullptr}, resume{nullptr};
     Array monitors;
     Text selected = L"music", preferred, error, pendingPage, noticeKind;
+    std::shared_ptr<const Artwork> lastCoverArt;
+    Path lastCoverPath;
+    unsigned coverSeq = 0;
     Activity notice;
     std::vector<Text> components;
-    bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false;
+    bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false, updateChecked = false;
+    struct GesturePractice {
+        bool active = false;
+        Text owner;
+        std::vector<Text> steps;
+        size_t index = 0;
+        ULONGLONG until = 0;
+        bool prevEnabled = true;
+        unsigned prevTier = 0;
+        Text prevSelected = L"music";
+        Object state() const {
+            Object o;
+            o.SetNamedValue(L"id", str(owner));
+            o.SetNamedValue(L"index", num(static_cast<double>(index)));
+            o.SetNamedValue(L"total", num(static_cast<double>(steps.size())));
+            o.SetNamedValue(L"step", str(index < steps.size() ? steps[index] : Text(L"done")));
+            return o;
+        }
+    };
+    GesturePractice practice;
+    void advancePractice(View step);
+    void stopPractice();
     double pendingId = 0, generation = 0;
     ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0;
     void publish(bool animate = false);

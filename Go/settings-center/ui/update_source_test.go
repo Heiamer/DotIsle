@@ -17,10 +17,13 @@ func TestUpdateSourceDispatchRequiresAcknowledgementAndUnlockedConnection(t *tes
 	a.onCommand = func(name string, value any) { commands = append(commands, name+":"+value.(string)) }
 	tt := ui.NewTester(func(c *ui.Context) { a.aboutBody(c, &a.Palette, 20, 0, 600) }, 640, 780)
 	tt.Frame()
-	for _, label := range []string{"GITCODE", "GITEE", "GITHUB"} {
+	for _, label := range []string{"GITCODE", "GITHUB"} {
 		if _, ok := tt.Access(label); !ok {
 			t.Fatal("missing update source", label)
 		}
+	}
+	if _, ok := tt.Access("GITEE"); ok {
+		t.Fatal("GITEE should be built-in only and hidden from UI")
 	}
 	if err := tt.Click("GITCODE"); err != nil {
 		t.Fatal(err)
@@ -29,19 +32,19 @@ func TestUpdateSourceDispatchRequiresAcknowledgementAndUnlockedConnection(t *tes
 	if len(commands) != 0 {
 		t.Fatal("default GitCode should not dispatch a mutation")
 	}
-	if err := tt.Click("GITEE"); err != nil {
+	if err := tt.Click("GITHUB"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if len(commands) != 1 || commands[0] != "updateSource:gitee" {
+	if len(commands) != 1 || commands[0] != "updateSource:github" {
 		t.Fatal("wrong source command", commands)
 	}
 	if _, ok := a.State["updateSource"]; ok {
 		t.Fatal("UI must wait for native acknowledgement")
 	}
-	a.State["updateSource"] = "gitee"
+	a.State["updateSource"] = "github"
 	tt.Frame()
-	if err := tt.Click("GITEE"); err != nil {
+	if err := tt.Click("GITHUB"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -51,7 +54,7 @@ func TestUpdateSourceDispatchRequiresAcknowledgementAndUnlockedConnection(t *tes
 	for _, phase := range []string{"checking", "downloading", "switching", "verifying", "ready", "applying", "restarting"} {
 		a.State["softwareUpdate"] = map[string]any{"phase": phase}
 		tt.Frame()
-		if err := tt.Click("GITHUB"); err != nil {
+		if err := tt.Click("GITCODE"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
@@ -62,7 +65,7 @@ func TestUpdateSourceDispatchRequiresAcknowledgementAndUnlockedConnection(t *tes
 	a.State["softwareUpdate"] = map[string]any{"phase": "idle"}
 	a.Connected = false
 	tt.Frame()
-	_ = tt.Click("GITHUB")
+	_ = tt.Click("GITCODE")
 	tt.Frame()
 	if len(commands) != 1 {
 		t.Fatal("disconnected source mutation")
@@ -90,8 +93,8 @@ func TestUpdateSourceProductionPageCapture(t *testing.T) {
 		tt.Scroll(780, 430, 0, 390)
 		tt.Frame()
 		tt.Frame()
-		if !tt.HasText("GITCODE") || !tt.HasText("GITEE") || !tt.HasText("GITHUB") {
-			t.Fatal("source selector missing from production page")
+		if !tt.HasText("GITCODE") || !tt.HasText("GITHUB") || tt.HasText("GITEE") {
+			t.Fatal("source selector mismatch on production page")
 		}
 		if err := os.MkdirAll(output, 0755); err != nil {
 			t.Fatal(err)
