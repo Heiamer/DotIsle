@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"dotisle/settings/island"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -199,9 +200,21 @@ func (a *App) toastView(c *ui.Context, p *Palette) {
 	})
 }
 
-// pushToast records a transient message for the next frame.
+// pushToast records a transient message for the next frame and schedules auto-clear.
 func (a *App) pushToast(msg string) {
+	now := time.Now()
 	a.toast = msg
-	a.toastAt = time.Now()
+	a.toastAt = now
 	a.Refresh()
+	if msg != "" && a.Win != nil {
+		go func(at time.Time) {
+			time.Sleep(4200 * time.Millisecond)
+			mygo.RunOnMain(func() {
+				if a.toastAt.Equal(at) {
+					a.toast = ""
+					a.Refresh()
+				}
+			})
+		}(now)
+	}
 }

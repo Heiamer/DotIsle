@@ -3,6 +3,15 @@
 #include "notifications.h"
 #include "devices.h"
 #include "displays.h"
+#include "renderer.h"
+#include "taskbar.h"
+#include "system.h"
+#include "battery.h"
+#include "qq_transport.h"
+#include "online_lyrics.h"
+#include "lyrics.h"
+#include "netease_cdp.h"
+#include "activation.h"
 #include "sound.h"
 #include "sources.h"
 #include "model.h"
@@ -119,9 +128,9 @@ static void checkDisplays() {
     }
     expect(resolveDisplay(list,L"unplugged")==&list.front(),"missing display fallback");
     auto bounds = placement({-1920,0,0,1040},144,true,0,1,0);
-    expect(bounds.left==-1920 && bounds.bottom==1040 && bounds.right==-1200,"negative monitor clamping");
+    expect(bounds.left==-1920 && bounds.bottom==1040 && bounds.right==-1920 + std::lround(canvasWidth * 1.5),"negative monitor clamping");
     bounds = placement({0,60,1280,1024},120,false,0.8,0.4,6);
-    expect(bounds.left==340 && bounds.top==50,"fixed placement should ignore saved drag");
+    expect(bounds.left==std::lround(640.0 - canvasWidth * 1.25 / 2.0) && bounds.top==50,"fixed placement should ignore saved drag");
 }
 
 static void checkDevices() {
@@ -274,10 +283,47 @@ static void checkTracking() {
 }
 
 static void checkNotifications() {
+    expect(Notifications::extractVerificationCode(L"【DotIsle】您的验证码是 482910，5分钟内有效") == L"482910", "chinese otp extraction");
+    expect(Notifications::extractVerificationCode(L"Your login code is 7391.") == L"7391", "english otp extraction");
+    expect(Notifications::extractVerificationCode(L"今天共走了 12345 步").empty(), "non-otp number ignored");
+    SystemMetrics metrics;
+    metrics.sample(GetTickCount64() + 5000);
+    expect(metrics.memPercent >= 0 && metrics.memPercent <= 100, "system memory percent");
+    for (const auto& bat : queryWirelessBatteries()) {
+        expect(bat.percent >= 0 && bat.percent <= 100 && !bat.name.empty(), "wireless battery range");
+    }
+    QqTransport qq;
+    expect(!qq.acceptMessage(R"({"reply":"login","code":1})", 1000), "qq rejected non-zero login");
+    expect(qq.acceptMessage(R"({"reply":"login","code":0})", 1000), "qq login accepted");
+    expect(qq.acceptMessage(R"({"notify":"song","data":{"title":"Song","singer":"Artist","album":"Album","mid":"abc12345"}})", 1010), "qq song");
+    expect(qq.acceptMessage(R"({"notify":"status","data":{"value":3}})", 1020), "qq playing");
+    expect(qq.acceptMessage(R"({"notify":"progress","data":{"duration":180000,"playtime":45000}})", 1030), "qq progress");
+    expect(qq.acceptMessage(R"({"notify":"lyric","data":{"text":"Hello QQ"}})", 1040), "qq lyric");
+    auto q = qq.current();
+    expect(q && q->title == L"Song" && q->artist == L"Artist" && q->songId == L"qq:abc12345" && q->playing && q->duration == 180. && q->position == 45. && q->lyric == L"Hello QQ", "qq snapshot");
+    expect(qq.acceptMessage(R"({"notify":"status","data":{"value":4}})", 1050), "qq paused");
+    auto qp = qq.current();
+    expect(qp && !qp->playing && qp->hasProgress && qp->position == 45., "qq pause keeps progress");
+    expect(qq.acceptMessage(R"({"notify":"song","data":{"title":"Next","singer":"Artist2","album":"B","id":999}})", 1060), "qq song switch");
+    auto qn = qq.current();
+    expect(qn && qn->title == L"Next" && !qn->hasProgress && qn->lyric.empty() && qn->songId == L"qqid:999", "qq switch resets progress and lyric");
+    expect(OnlineLyrics::urlEncodeUtf8(L"A B+测试") == L"A%20B%2B%E6%B5%8B%E8%AF%95", "online lyrics url encode");
+    Lyrics mergedLrc;
+    mergedLrc.parse(OnlineLyrics::mergeTranslatedLrc("[00:05.00]Hello world", "[00:05.00]你好世界"));
+    auto mergedCue = mergedLrc.at(6.0);
+    expect(mergedCue.text == L"Hello world" && mergedCue.translation == L"你好世界", "merged online translation lrc");
+    std::string wsPath;
+    expect(NeteaseCdp::validWebSocketPath("ws://127.0.0.1:9223/devtools/page/ABC-123", 9223, wsPath) && wsPath == "/devtools/page/ABC-123", "cdp valid ws path");
+    expect(!NeteaseCdp::validWebSocketPath("ws://192.168.1.2:9223/devtools/page/ABC", 9223, wsPath), "cdp rejected remote host");
+    expect(NeteaseCdp::validSongId(L"2680959706") && !NeteaseCdp::validSongId(L"abc"), "cdp song id validation");
+    expect(!favoriteNeteaseTrack(L"Afterglow", L"Spotify", false).success, "non-netease favorite rejected");
     auto policy = Object::Parse(LR"({"NotificationWhitelistEnabled":true,"NotificationBlacklistEnabled":true,"NotificationAllowedApps":["Example","Blocked"],"NotificationBlockedApps":["blocked"]})");
     expect(Notifications::allows(policy,L"example",L"Test"),"allowed source lost");
     expect(!Notifications::allows(policy,L"app",L"Blocked"),"blocked source shown");
     expect(!Notifications::allows(policy,L"example2",L"Test"),"partial source match");
+    auto imPolicy = Object::Parse(LR"({"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,"WeChatMessageHintsEnabled":false,"FeishuMessageHintsEnabled":true})");
+    expect(!Notifications::allows(imPolicy,L"Tencent.WeChat",L"微信"),"wechat toggle ignored");
+    expect(Notifications::allows(imPolicy,L"Lark.Feishu",L"飞书"),"feishu toggle blocked");
     Notifications hub;
     Tasks clock;
     clock.today = L"2028-02-29";
@@ -333,6 +379,45 @@ static void checkAbi() {
     FreeLibrary(library);
 }
 
+static void checkTaskbar() {
+    TaskbarProbe centered{nullptr, RECT{0, 1032, 1920, 1080}, RECT{1680, 1032, 1920, 1080}, true};
+    auto p1 = computeDockPlacement(centered, L"Auto", 18., 560., 340., 400., 1.0);
+    expect(p1.winBottom == 1080 && p1.taskbarHeightDp == 48., "taskbar auto centered baseline");
+    expect(p1.winX + p1.cardCenterDp - 200. >= 7.5 && p1.capsuleCenterDp < 240., "taskbar centered docks left without clipping");
+
+    TaskbarProbe leftAlign{nullptr, RECT{0, 1032, 1920, 1080}, RECT{1650, 1032, 1920, 1080}, false};
+    auto p2 = computeDockPlacement(leftAlign, L"Auto", 18., 560., 340., 400., 1.0);
+    expect(p2.winX + p2.capsuleCenterDp + 170. < 1650., "taskbar left-aligned docks beside tray");
+    expect(p2.winX + p2.cardCenterDp + 200. <= 1920., "taskbar card stays inside monitor");
+
+    auto left = computeDockPlacement(centered, L"Free", 0., 560., 340., 400., 1.0);
+    auto mid = computeDockPlacement(centered, L"Free", 50., 560., 340., 400., 1.0);
+    auto right = computeDockPlacement(centered, L"Free", 100., 560., 340., 400., 1.0);
+    expect(left.winX + left.capsuleCenterDp < mid.winX + mid.capsuleCenterDp &&
+           mid.winX + mid.capsuleCenterDp < right.winX + right.capsuleCenterDp, "taskbar free mode monotonic");
+
+    RECT monitor{-1920, 0, 0, 1080};
+    expect(revealStrip(RECT{-1920, -46, 0, 2}, monitor), "top reveal strip");
+    expect(revealStrip(RECT{-1920, 1078, 0, 1126}, monitor), "bottom reveal strip");
+    expect(!revealStrip(RECT{-1920, 0, 0, 48}, monitor), "visible top taskbar");
+    expect(topDock(RECT{-1920, 0, 0, 48}, monitor), "top dock detected");
+    expect(!topDock(RECT{-1920, 1032, 0, 1080}, monitor), "bottom dock detected");
+    expect(fullscreenFrame(RECT{-1921, 0, 0, 1080}, monitor, false), "borderless fullscreen");
+    expect(!fullscreenFrame(monitor, monitor, true), "maximized captioned window is not fullscreen");
+
+    auto gBottom = computeTaskbarGeometry(p1, false, 640.f);
+    expect(gBottom.capsule.width == 640.f && gBottom.card.top + gBottom.card.height < gBottom.capsule.top, "bottom taskbar expands upward at 640dp");
+    auto gTop = computeTaskbarGeometry(p1, true, 640.f);
+    expect(gTop.capsule.width == 640.f && gTop.card.top > gTop.capsule.top + gTop.capsule.height, "top taskbar expands downward at 640dp");
+
+    auto btns = taskbarWidgetButtons(Box{12.f, 200.f, 256.f, 38.f});
+    for (size_t i = 0; i < btns.size(); ++i) {
+        const auto& b = btns[i].second;
+        expect(b.left >= 12.f && b.left + b.width <= 268.f && b.top >= 200.f && b.top + b.height <= 238.f, "taskbar widget button bounds");
+        if (i + 1 < btns.size()) expect(b.left + b.width <= btns[i + 1].second.left, "taskbar widget buttons disjoint");
+    }
+}
+
 int main() {
     winrt::init_apartment();
     try {
@@ -343,6 +428,7 @@ int main() {
         checkLayout();
         checkDevices();
         checkDisplays();
+        checkTaskbar();
         checkTimers();
         checkTasks();
         checkTracking();
