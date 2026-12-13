@@ -63,10 +63,16 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 			size string
 		}
 		cards := make([]galleryCard, 0, cardCount)
+		overrideSize := a.widgetLibraryValue("_sizeOverride", "") == "1"
+		chosenSize := a.widgetLibrarySize()
 		for _, entry := range entries {
-			cards = append(cards, galleryCard{entry, widgetKindDefaultSize(entry.kind)})
+			sz := widgetKindDefaultSize(entry.kind)
+			if overrideSize {
+				sz = chosenSize
+			}
+			cards = append(cards, galleryCard{entry, sz})
 		}
-		if cardCount > len(entries) {
+		if cardCount > len(entries) && !overrideSize {
 			cards = append(cards, galleryCard{widgetLibraryEntry{"clock", "时钟"}, "medium"})
 		}
 		for i, entry := range cards {

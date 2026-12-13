@@ -338,6 +338,7 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 		a.islandDisplayPicker(c, x+w-234, y+14, 210, 36)
 		y += 80
 	}
+	y = a.persistentModeCard(c, p, x, y, w)
 	y = a.islandHeading(c, p, "任务栏模式", x, y, w)
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"任务栏模式", "在 Windows 任务栏显示实时逐字歌词与微控制条，点击向上展开完整卡片，通知仍照常在屏幕上方弹出。", "TaskbarModeEnabled", false},

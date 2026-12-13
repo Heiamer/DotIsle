@@ -43,8 +43,8 @@ func widgetEntryKinds(entries []widgetLibraryEntry) string {
 }
 
 func TestWidgetLibraryCategoryFilterCoversEveryKind(t *testing.T) {
-	if len(widgetKindLabels) != 26 {
-		t.Fatalf("widgetKindLabels = %d, want 26", len(widgetKindLabels))
+	if len(widgetKindLabels) != 42 {
+		t.Fatalf("widgetKindLabels = %d, want 42", len(widgetKindLabels))
 	}
 	seen := map[string]string{}
 	for _, entry := range widgetKindLabels {
@@ -57,7 +57,7 @@ func TestWidgetLibraryCategoryFilterCoversEveryKind(t *testing.T) {
 		}
 		seen[entry.kind] = category
 	}
-	want := map[string]int{"效率与日程": 11, "音乐与桌搭": 7, "硬件与性能": 8}
+	want := map[string]int{"效率与日程": 18, "音乐与桌搭": 10, "硬件与性能": 14}
 	app := newTestApp(t)
 	total := 0
 	for category, n := range want {
@@ -146,7 +146,7 @@ func TestWidgetLibraryAddCommandCarriesSelections(t *testing.T) {
 		}
 	}
 	tt := widgetLibraryTester(app, 900, 320)
-	for _, label := range []string{"音乐与桌搭", "特大 2×2", "纯黑曜石"} {
+	for _, label := range []string{"音乐与桌搭", "特大 4×4", "纯黑曜石"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("click %q: %v", label, err)
 		}
@@ -220,8 +220,8 @@ func TestWidgetLibrarySearchRetainsCategoryFilter(t *testing.T) {
 		t.Errorf("天气 under 效率与日程 = %q, want weather", got)
 	}
 	app.widgetLibraryState().query = "   "
-	if got := len(app.widgetLibraryEntries()); got != 11 {
-		t.Errorf("blank query under 效率与日程 = %d entries, want 11", got)
+	if got := len(app.widgetLibraryEntries()); got != 18 {
+		t.Errorf("blank query under 效率与日程 = %d entries, want 18", got)
 	}
 }
 
