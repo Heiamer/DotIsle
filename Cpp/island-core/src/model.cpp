@@ -1078,7 +1078,9 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
+    state.SetNamedValue(L"version",str(L"5.5.7"));
     state.SetNamedValue(L"bundleVersion",str(L"5.5.7"));
+    state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
     state.SetNamedValue(L"softwareUpdate",updater.snapshot());

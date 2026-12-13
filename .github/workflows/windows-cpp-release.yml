@@ -148,6 +148,10 @@ jobs:
           cmake --install $env:CPP_BUILD_DIR --config Release --prefix $runtime
           if($LASTEXITCODE -ne 0){throw 'cmake --install failed'}
           Copy-Item $env:CENTER_EXE (Join-Path $runtime 'LyricIsland.Center.exe') -Force
+          # 归档内不得包含 Data 目录，生成兼容旧版 5.5.6 更新器的 Assets/RuntimeFiles.json
+          if(Test-Path (Join-Path $runtime 'Data')){ Remove-Item (Join-Path $runtime 'Data') -Recurse -Force }
+          python build/e2e_cpp_release.py --repo $env:GITHUB_WORKSPACE --version $env:VERSION --runtime $runtime --generate-inventory
+          if($LASTEXITCODE -ne 0){throw 'RuntimeFiles.json generation failed'}
 
           # 复制发布说明
           $notesSrc="release-notes/DotIsle-$env:VERSION-Notes.md"
@@ -157,17 +161,21 @@ jobs:
           if(Test-Path -LiteralPath $notesSrc){
             Copy-Item $notesSrc (Join-Path $out "DotIsle-$env:VERSION-Notes.md") -Force
           }else{
-            "# 点屿 DotIsle V$env:VERSION`n`nC++23 原生重构正式版。" | Set-Content (Join-Path $out "DotIsle-$env:VERSION-Notes.md") -Encoding utf8
+            "# 点屿 DotIsle v$env:VERSION`n`nC++23 原生重构正式版。" | Set-Content (Join-Path $out "DotIsle-$env:VERSION-Notes.md") -Encoding utf8
           }
 
-          # 1. 主便携 / OTA 7z 归档
+          # 1. 主便携 / OTA 7z 归档（保留唯一顶层目录 DotIsle-<v>/ 以兼容旧版 5.5.6 更新器）
           $p7z=Join-Path $out "DotIsle-$env:VERSION-Portable.7z"
-          & $env:SEVENZIP_EXE a -t7z -mx=7 $p7z "$runtime\*" | Out-Null
+          & $env:SEVENZIP_EXE a -t7z -mx=7 $p7z $runtime | Out-Null
           if($LASTEXITCODE -ne 0){throw '7z portable archive failed'}
 
-          # 2. 兼容旧版更新器 ZIP 归档
+          # 2. 兼容旧版更新器 ZIP 归档（保留唯一顶层目录 LyricIsland-<v>/）
+          $compatStage=Join-Path $env:RUNNER_TEMP "compat-zip-stage"
+          $compatRoot=Join-Path $compatStage "LyricIsland-$env:VERSION"
+          if(Test-Path $compatStage){ Remove-Item $compatStage -Recurse -Force }
+          Copy-Item $runtime $compatRoot -Recurse -Force
           $pzip=Join-Path $out "LyricIsland-$env:VERSION-Portable.zip"
-          Compress-Archive -Path "$runtime\*" -DestinationPath $pzip -Force
+          Compress-Archive -Path $compatRoot -DestinationPath $pzip -Force
 
           # 3. 源码归档
           $srcZip=Join-Path $out "DotIsle-$env:VERSION-Source.zip"
