@@ -357,11 +357,27 @@ def upload_asset_gitcode(source, tag, asset, token):
     raise ValueError('GitCode asset upload failed after %d attempts (%s): %s' % (UPLOAD_ATTEMPTS, asset.name, failure))
 
 
-def run_channel(channel, source, token, version, notes_text, assets, repo_root):
+def delete_release(channel, source, release, tag, token):
+    if channel == 'gitcode' and release.get('id') is None:
+        url = '%s/releases/%s?access_token=%s' % (
+            api_base_url(source), urllib.parse.quote(tag, safe=''), urllib.parse.quote(token, safe=''))
+    else:
+        url = '%s/releases/%s?access_token=%s' % (
+            api_base_url(source), release.get('id'), urllib.parse.quote(token, safe=''))
+    status, body = http_request(url, method='DELETE')
+    if status not in (200, 204, 404):
+        raise ValueError('Release deletion failed: HTTP %d: %s' % (status, body[:400]))
+    print('  deleted existing release for replacement (%s)' % tag)
+
+
+def run_channel(channel, source, token, version, notes_text, assets, repo_root, replace=False):
     tag = 'v%s' % version
     print('[%s] publishing %s to %s/%s' % (channel, tag, source['host'], source['owner']))
     ensure_tag(channel, source, tag, token, repo_root)
     release = find_release(source, version, token)
+    if release is not None and replace:
+        delete_release(channel, source, release, tag, token)
+        release = None
     if release is None:
         release = create_release(source, version, notes_text, token)
         print('  created release id=%s' % release.get('id'))
@@ -398,7 +414,7 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root):
     print('  verified attachments: %s' % ', '.join(asset.name for asset in assets))
 
 
-def publish(version, assets_dir, notes_file, sources_path, repo_root):
+def publish(version, assets_dir, notes_file, sources_path, repo_root, replace=False):
     verify_version(version)
     archive, checksum, digest = verify_checksum(assets_dir, version)
     print('Archive: %s (%d bytes)' % (archive.name, archive.stat().st_size))
@@ -422,7 +438,7 @@ def publish(version, assets_dir, notes_file, sources_path, repo_root):
     for channel in CHANNELS:
         try:
             run_channel(channel, sources[channel], tokens[channel], version, notes_text,
-                        (archive, checksum), repo_root)
+                        (archive, checksum), repo_root, replace=replace)
         except Exception as error:
             print('[%s] FAILED: %s' % (channel, error))
             failed.append(channel)
@@ -470,13 +486,14 @@ def main(argv=None):
     parser.add_argument('--notes-file', type=Path)
     parser.add_argument('--sources', type=Path)
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--replace', action='store_true')
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     sources_path = args.sources or root / 'Assets/UpdateSources.json'
     try:
         if args.dry_run:
             return dry_run(args.version, args.assets_dir, args.notes_file, sources_path)
-        return publish(args.version, args.assets_dir, args.notes_file, sources_path, root)
+        return publish(args.version, args.assets_dir, args.notes_file, sources_path, root, replace=args.replace)
     except Exception as error:
         print('Error: %s' % error)
         return 1
