@@ -318,9 +318,23 @@ def upload_asset(channel, source, release_id, asset, token):
                      % (UPLOAD_ATTEMPTS, asset.name, failure))
 
 
-def gitcode_attachment_names(release):
+def gitcode_attachments(release):
     assets = release.get('assets') or []
-    return [item.get('name', '') for item in assets if item.get('type', 'attach') == 'attach']
+    return [item for item in assets if item.get('type', 'attach') == 'attach' and item.get('name')]
+
+
+def gitcode_attachment_names(release):
+    return [item.get('name', '') for item in gitcode_attachments(release)]
+
+
+def delete_gitcode_attachment(source, tag, attach_id, name, token):
+    url = '%s/releases/%s/attach_files/%s?access_token=%s' % (
+        api_base_url(source), urllib.parse.quote(tag, safe=''), attach_id, urllib.parse.quote(token, safe=''))
+    status, body = http_request(url, method='DELETE')
+    if status not in (200, 204, 404):
+        print('  warning: delete gitcode attachment %s (%s) returned HTTP %d: %s' % (name, attach_id, status, body[:200]))
+    else:
+        print('  deleted old gitcode attachment %s (id=%s)' % (name, attach_id))
 
 
 def upload_asset_gitcode(source, tag, asset, token):
@@ -385,11 +399,19 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root, 
         print('  release already exists id=%s' % release.get('id'))
         update_release_body(source, release, notes_text, token)
     if channel == 'gitcode' and release.get('id') is None:
-        names = gitcode_attachment_names(release)
+        existing_map = {item.get('name', ''): item for item in gitcode_attachments(release)}
         for asset in assets:
-            if asset.name in names and not replace:
-                print('  asset already attached: %s' % asset.name)
-                continue
+            old = existing_map.get(asset.name)
+            if old is not None:
+                local_digest = 'sha256:%s' % hashlib.sha256(asset.read_bytes()).hexdigest()
+                if old.get('digest') == local_digest:
+                    print('  asset already up-to-date: %s' % asset.name)
+                    continue
+                if not replace:
+                    print('  asset already attached: %s' % asset.name)
+                    continue
+                if old.get('id') is not None:
+                    delete_gitcode_attachment(source, tag, old['id'], asset.name, token)
             upload_asset_gitcode(source, tag, asset, token)
         refreshed = find_release(source, version, token) or {}
         names = gitcode_attachment_names(refreshed)
