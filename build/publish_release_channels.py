@@ -318,6 +318,45 @@ def upload_asset(channel, source, release_id, asset, token):
                      % (UPLOAD_ATTEMPTS, asset.name, failure))
 
 
+def gitcode_attachment_names(release):
+    assets = release.get('assets') or []
+    return [item.get('name', '') for item in assets if item.get('type', 'attach') == 'attach']
+
+
+def upload_asset_gitcode(source, tag, asset, token):
+    q = urllib.parse.urlencode({'file_name': asset.name, 'access_token': token})
+    meta_url = '%s/releases/%s/upload_url?%s' % (
+        api_base_url(source), urllib.parse.quote(tag, safe=''), q)
+    raw = asset.read_bytes()
+    failure = ''
+    for attempt in range(1, UPLOAD_ATTEMPTS + 1):
+        print('  第 %d 次上传 %s 到 gitcode' % (attempt, asset.name))
+        try:
+            status, body = http_request(meta_url)
+            if status != 200:
+                raise ValueError('upload_url failed: HTTP %d: %s' % (status, body[:400]))
+            info = json.loads(body)
+            put_url = info.get('url') or info.get('upload_url')
+            if not put_url:
+                raise ValueError('upload_url response missing url: %s' % body[:400])
+            put_headers = dict(info.get('headers') or {})
+            put_headers.setdefault('Content-Type', 'application/octet-stream')
+            put_status, put_body = http_request(put_url, method='PUT', data=raw, headers=put_headers)
+            if put_status in (200, 201, 204):
+                print('  uploaded %s' % asset.name)
+                return
+            failure = 'PUT HTTP %d: %s' % (put_status, put_body[:400])
+            if put_status < 500:
+                raise ValueError('GitCode asset PUT failed: %s' % failure)
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            failure = 'network error: %s' % error
+        if attempt < UPLOAD_ATTEMPTS:
+            delay = UPLOAD_BACKOFF_SECONDS[attempt - 1]
+            print('  upload of %s failed (%s); retrying in %d seconds' % (asset.name, failure, delay))
+            time.sleep(delay)
+    raise ValueError('GitCode asset upload failed after %d attempts (%s): %s' % (UPLOAD_ATTEMPTS, asset.name, failure))
+
+
 def run_channel(channel, source, token, version, notes_text, assets, repo_root):
     tag = 'v%s' % version
     print('[%s] publishing %s to %s/%s' % (channel, tag, source['host'], source['owner']))
@@ -329,6 +368,20 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root):
     else:
         print('  release already exists id=%s' % release.get('id'))
         update_release_body(source, release, notes_text, token)
+    if channel == 'gitcode' and release.get('id') is None:
+        names = gitcode_attachment_names(release)
+        for asset in assets:
+            if asset.name in names:
+                print('  asset already attached: %s' % asset.name)
+                continue
+            upload_asset_gitcode(source, tag, asset, token)
+        refreshed = find_release(source, version, token) or {}
+        names = gitcode_attachment_names(refreshed)
+        missing = [asset.name for asset in assets if asset.name not in names]
+        if missing:
+            raise ValueError('Attachments missing after upload: %s' % ', '.join(missing))
+        print('  verified attachments: %s' % ', '.join(asset.name for asset in assets))
+        return
     release_id = release.get('id')
     if release_id is None:
         raise ValueError('Release response has no id')
