@@ -20,6 +20,10 @@ on:
         description: Build, package and run E2E checks without creating a release
         type: boolean
         default: false
+      replace_existing:
+        description: Explicitly replace an existing release on GitHub, GitCode and Gitee
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -226,9 +230,9 @@ jobs:
           $existing=gh release view $tag --json isDraft,isPrerelease 2>$null
           if($LASTEXITCODE -eq 0 -and $existing){
             $state=$existing | ConvertFrom-Json
-            if(-not $state.isDraft){throw "Release $tag is already published; refusing to overwrite it"}
+            if(-not $state.isDraft -and '${{ inputs.replace_existing }}' -ne 'true'){throw "Release $tag is already published; refusing to overwrite it"}
             gh release edit $tag --notes-file $notes
-            if($LASTEXITCODE -ne 0){throw 'Draft release notes update failed'}
+            if($LASTEXITCODE -ne 0){throw 'Release notes update failed'}
           }else{
             $releaseArgs=@('release','create',$tag,'--target',$env:GITHUB_SHA,'--draft','--title',"点屿 DotIsle V$env:VERSION",'--notes-file',$notes)
             if($env:PRERELEASE -eq 'true'){$releaseArgs+='--prerelease'}
@@ -248,7 +252,9 @@ jobs:
           if($env:VERSION -match '-rc'){
             Write-Host "rc build $env:VERSION: mirror publish skipped"
           }else{
-            python build/publish_release_channels.py --version $env:VERSION --assets-dir publish/mirror-ota --notes-file "publish/public-release/DotIsle-$env:VERSION-Notes.md"
+            $extra=@()
+            if('${{ inputs.replace_existing }}' -eq 'true'){$extra += '--replace'}
+            python build/publish_release_channels.py --version $env:VERSION --assets-dir publish/mirror-ota --notes-file "publish/public-release/DotIsle-$env:VERSION-Notes.md" @extra
             if($LASTEXITCODE -ne 0){throw 'GitCode/Gitee mirror publish failed'}
           }
 
