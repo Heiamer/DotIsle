@@ -1,10 +1,12 @@
 #pragma once
+#include "persistent.h"
 #include <string>
 #include <array>
 #include <optional>
+#include <vector>
 
 namespace island {
-enum class Card { music, timer, todo, clock, notice };
+enum class Card { music, timer, todo, clock, notice, quota };
 enum class DeviceKind { none, headphones, speaker, gamepad, mouse, keyboard, phone, volume, usb };
 struct Motion {
     std::optional<std::array<double,4>> curve;
@@ -34,17 +36,67 @@ struct PanelGeometry {
     bool preset = false;
     bool operator==(const PanelGeometry&) const = default;
 };
+struct TodoRow {
+    std::wstring id, title, clock;
+    bool operator==(const TodoRow&) const = default;
+};
+struct QuotaRow {
+    std::wstring provider, name, status, detail;
+    float hourPct = -1.f, weekPct = -1.f, percent = -1.f;
+    bool operator==(const QuotaRow&) const = default;
+};
+struct TaskbarConfig {
+    bool enabled = false;
+    bool alwaysShow = true;
+    bool transparent = true;
+    std::wstring align = L"Free";
+    float position = 18.f;
+    float width = 340.f;
+    bool operator==(const TaskbarConfig&) const = default;
+};
 struct Activity {
     std::optional<PanelGeometry> panel;
+    TaskbarConfig taskbar;
     Motion motion;
     ProgressStyle style;
     std::wstring transport = L"Layered";
+    std::wstring musicLayout = L"Console";
+    std::wstring classicMaterial = L"SmokedCrystal";
+    std::wstring islandMaterial = L"SmokedCrystal";
+    std::wstring miniMaterial = L"SmokedCrystal";
+    std::wstring popupMaterial = L"SmokedCrystal";
+    std::wstring colorSource = L"Content";
+    float acrylicCardFrost = 40.f, acrylicCardOpacity = 60.f;
+    float acrylicCapsuleFrost = 40.f, acrylicCapsuleOpacity = 0.f;
+    unsigned seedColor = 0xa9e6cd;
+    bool coverBackground = false, expandedMonet = true, lyricColorFromCover = true, expandedCoverOverlay = false;
+    bool musicGlow = false, timerGlow = false, updateGlow = false;
+    std::wstring musicGlowMode = L"Breath";
     std::wstring display;
     bool floating = false, swipe = true;
     double topFraction = 0.015;
     Card card = Card::music;
     DeviceKind device = DeviceKind::none;
     std::wstring id, title, detail, value, secondary, primary, auxiliary;
+    std::vector<TodoRow> todoRows;
+    std::vector<QuotaRow> quotaRows;
+    unsigned todoDoneCount = 0, todoTotalCount = 0;
+    bool timerIndefinite = false;
+    unsigned residentPage = 0;
+    std::wstring residentClock, residentDate, residentDeviceName;
+    int residentCpu = -1, residentMem = -1, residentDeviceBattery = -1;
+    double residentCpuFreqGhz = -1.0, residentMemUsedGib = -1.0;
+    int residentGpu = -1;
+    double residentGpuVramGib = -1.0;
+    double residentNetRxKbps = -1.0, residentNetTxKbps = -1.0;
+    double residentDiskReadKbps = -1.0, residentDiskWriteKbps = -1.0;
+    int residentHostBattery = -1;
+    bool residentHostCharging = false;
+    bool residentMicMuted = false, residentMicInUse = false;
+    std::vector<int> residentQuotaPcts;
+    int residentWeatherTemp = -999, residentQuotaPct = -1;
+    bool residentBatteryCharging = false;
+    persistent::Config persistent = persistent::Config::defaults();
     bool satelliteEnabled = true;
     unsigned secondarySecond = 0;
     double revision = 0;
@@ -53,11 +105,17 @@ struct Activity {
     bool running = false, enabled = true, animation = true, hoverExpand = false, hideFullscreen = true;
     bool hidePaused = true, keepVisible = false, topmost = true, mini = false;
     bool translation = true, wordHighlight = true, compactTranslation = true, clickAnywhere = true;
+    bool chineseTwoLine = true, musicClickOpenApp = false, translationButton = true;
+    bool notificationClickOpenApp = true, timerMonoDigits = true, edgeHoverReveal = false;
+    bool notificationsEnabled = true, pauseNotifications = false, autoStart = false;
+    std::wstring hiddenDisplay = L"Strip";
     bool autoCompact = true;
     float compactWidth = 260, maxCompact = 420;
     unsigned lyricColor = 0xddf6ff;
+    unsigned expandedTextColor = 0xffffff;
+    unsigned expandedComponentColor = 0xa9e6cd;
     float fontSize = 14;
-    float opacity = 1, center = 0.5f, radius = 30, gap = 3;
+    float opacity = 1, center = 0.5f, radius = 30, gap = 3, capsuleRadius = 21;
     bool hasSatellite() const { return satelliteEnabled && !mini && !secondary.empty(); }
     bool operator==(const Activity&) const = default;
 };

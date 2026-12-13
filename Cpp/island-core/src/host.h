@@ -52,6 +52,7 @@ struct Settings {
     std::atomic<std::shared_ptr<const Activity>> activity;
     std::atomic<std::shared_ptr<const Activity>> bottom;
     std::atomic<bool> bottomVisible{}, manual{};
+    std::atomic<bool> taskbarVisible{}, taskbarSuppressed{}, taskbarTopDock{};
     std::atomic<int> locks{-1};
     bool send(std::wstring command, std::wstring id = {}, double revision = 0);
     std::atomic<std::shared_ptr<const Playback>> live;

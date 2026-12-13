@@ -109,26 +109,50 @@ func (a *App) quotaAgents60(c *ui.Context, t *tokens60, x, y, w float32, setting
 }
 
 func (a *App) quotaRules60(c *ui.Context, t *tokens60, x, y, w float32, settings map[string]any) {
-	card60(c, t, x, y, w, 210, 14)
+	card60(c, t, x, y, w, 248, 14)
 	heading60(c, "上岛状态", x+20, y+18, 14, t.text, w-40)
 	rules := []struct{ title, detail, key string }{
-		{"AI 额度监控", "统计已接入来源的余量", "enabled"},
+		{"AI 额度监控", "统计已接入来源的余量并允许上岛", "enabled"},
 		{"Agent 问答", "接收 Codex 的待确认请求", "codexQuestions"},
 	}
 	for i, rule := range rules {
 		rowY := y + 48 + float32(i)*55
-		label60(c, rule.title, x+20, rowY, 13, t.text, 500, w-85)
-		label60(c, rule.detail, x+20, rowY+22, 12, t.secondary, 400, w-85)
-		status, color := "关闭", t.secondary
-		if settings[rule.key] == true {
-			status, color = "开启", t.blue
-		}
-		rightLabel60(c, status, x+w-58, rowY, 38, 12, color, false)
+		label60(c, rule.title, x+20, rowY, 13, t.text, 500, w-88)
+		label60(c, rule.detail, x+20, rowY+22, 12, t.secondary, 400, w-88)
+		on := settings[rule.key] == true
+		key := rule.key
+		toggle60(c, t, x+w-60, rowY+8, on, func() {
+			if !a.Connected {
+				return
+			}
+			a.sendQuotaConfig60(settings, map[string]any{key: !on})
+		}).Disabled(!a.Connected)
 	}
-	label60(c, "低额提醒阈值", x+20, y+158, 13, t.text, 500, w-85)
-	soon, _ := stateFloat(settings, "fiveHour")
-	week, _ := stateFloat(settings, "weekly")
-	label60(c, fmt.Sprintf("5 小时 ≤ %g%% · 本周 ≤ %g%%", soon, week), x+20, y+180, 12, t.secondary, 400, w-40)
+	label60(c, "低额提醒阈值", x+20, y+158, 13, t.text, 500, w-40)
+	soon := 20
+	if v, ok := stateFloat(settings, "fiveHour"); ok {
+		soon = int(math.Round(v))
+	}
+	week := 10
+	if v, ok := stateFloat(settings, "weekly"); ok {
+		week = int(math.Round(v))
+	}
+	// 5 小时阈值调节
+	label60(c, fmt.Sprintf("5 小时 ≤ %d%%", soon), x+20, y+184, 12, t.secondary, 400, 120)
+	Button60(c, t, "5h减", x+w-88, y+179, 30, 24, "-", "", 0, a.Connected && soon > 5, func() {
+		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": max(5, soon-5)})
+	})
+	Button60(c, t, "5h加", x+w-52, y+179, 30, 24, "+", "", 0, a.Connected && soon < 95, func() {
+		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": min(95, soon+5)})
+	})
+	// 每周阈值调节
+	label60(c, fmt.Sprintf("每周 ≤ %d%%", week), x+20, y+214, 12, t.secondary, 400, 120)
+	Button60(c, t, "周减", x+w-88, y+209, 30, 24, "-", "", 0, a.Connected && week > 5, func() {
+		a.sendQuotaConfig60(settings, map[string]any{"weekly": max(5, week-5)})
+	})
+	Button60(c, t, "周加", x+w-52, y+209, 30, 24, "+", "", 0, a.Connected && week < 95, func() {
+		a.sendQuotaConfig60(settings, map[string]any{"weekly": min(95, week+5)})
+	})
 }
 
 func (a *App) sendQuotaConfig60(settings map[string]any, overrides map[string]any) {

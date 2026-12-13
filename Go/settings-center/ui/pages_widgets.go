@@ -55,6 +55,11 @@ var widgetKindLabels = []widgetLibraryEntry{
 	{"worldClock", "世界时钟"}, {"launcher", "快捷启动"}, {"focusStats", "专注统计"}, {"wireless", "无线设备电量"}, {"schedule", "日程倒计时"}, {"screenTime", "用机时长"},
 	{"analogClock", "模拟表盘"}, {"activityRings", "效率三环"}, {"quickDock", "控制矩阵"}, {"quote", "杂志日签"},
 	{"photoFrame", "桌面相框"}, {"dropzone", "文件暂存台"}, {"systemPro", "性能探针 Pro"}, {"appFolder", "应用文件夹"},
+	{"aiQuota", "AI 额度监控"}, {"netSpeed", "实时网速"}, {"yearProgress", "年度进度"},
+	{"pomodoro", "极简番茄钟"}, {"habitTracker", "每日习惯打卡"}, {"volumeSlider", "音量与亮度"},
+	{"countdown", "事件倒计时"}, {"uptime", "系统运行时长"}, {"waterGoal", "饮水打卡"}, {"shortcuts", "系统快捷"},
+	{"cpuTemp", "硬件温度"}, {"diskSpeed", "磁盘读写"}, {"clipboard", "剪贴板速览"}, {"whiteNoise", "白噪音氛围"},
+	{"daylight", "昼夜日照"}, {"miniCalendar", "极简周历"},
 }
 
 // 桌面小组件只提供两档不透明材质，键名与 allegro::theme::WidgetMaterial 的 as_str 完全一致。
@@ -165,11 +170,11 @@ func widgetLibraryOpacityValue(fraction float64) float64 {
 // widgetCategoryOf 将 26 种组件归入 A4 小组件库的四个筛选胶囊。
 func widgetCategoryOf(kind string) string {
 	switch kind {
-	case "calendar", "todos", "focus", "today", "schedule", "anniversary", "focusStats", "screenTime", "clock", "worldClock", "weather":
+	case "calendar", "todos", "focus", "today", "schedule", "anniversary", "focusStats", "screenTime", "clock", "worldClock", "weather", "yearProgress", "pomodoro", "habitTracker", "countdown", "waterGoal", "clipboard", "miniCalendar":
 		return "效率与日程"
-	case "music", "quote", "photoFrame", "analogClock", "appFolder", "launcher", "note", "plugin":
+	case "music", "quote", "photoFrame", "analogClock", "appFolder", "launcher", "note", "plugin", "volumeSlider", "whiteNoise", "daylight":
 		return "音乐与桌搭"
-	case "system", "battery", "storage", "wireless", "systemPro", "dropzone", "quickDock", "activityRings":
+	case "system", "battery", "storage", "wireless", "systemPro", "dropzone", "quickDock", "activityRings", "aiQuota", "netSpeed", "cpuTemp", "diskSpeed", "uptime", "shortcuts":
 		return "硬件与性能"
 	}
 	return "全部"
@@ -240,16 +245,16 @@ var widgetSizes = []struct {
 	label    string
 	wPx, hPx float64
 }{
-	{"small", "小", 176, 176},
-	{"medium", "大", 368, 176},
-	{"large", "特大", 368, 368},
+	{"small", "小", 164, 164},
+	{"medium", "大", 340, 164},
+	{"large", "特大", 340, 340},
 }
 
 // widgetKindDefaultSize mirrors Kind::default_size: the six square-first kinds open
 // at 1×1, everything else at 2×1.
 func widgetKindDefaultSize(kind string) string {
 	switch kind {
-	case "clock", "calendar", "photoFrame", "analogClock", "activityRings", "appFolder":
+	case "clock", "calendar", "photoFrame", "analogClock", "activityRings", "appFolder", "volumeSlider":
 		return "small"
 	}
 	return "medium"
@@ -311,22 +316,22 @@ var widgetStyleKeys = [5]string{"original", "miuix", "terminal", "pixel", "galle
 func widgetDims(size string) [2]float64 {
 	switch size {
 	case "small":
-		return [2]float64{176, 176}
+		return [2]float64{164, 164}
 	case "large":
-		return [2]float64{368, 368}
+		return [2]float64{340, 340}
 	}
-	return [2]float64{368, 176}
+	return [2]float64{340, 164}
 }
 
-// widgetSizeGrid 是尺寸规格卡上的 Apple 区块跨度标签。
+// widgetSizeGrid 是尺寸规格卡上的 apple-widget-craft 半格跨度标签（CELL=76, GAP=12, R=38）。
 func widgetSizeGrid(size string) string {
 	switch size {
 	case "small":
-		return "1×1"
-	case "large":
 		return "2×2"
+	case "large":
+		return "4×4"
 	}
-	return "2×1"
+	return "4×2"
 }
 
 // widgetLibraryPanel 复刻 A4「控制中心 · 桌面小组件库」顶部控制区：
@@ -380,7 +385,7 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 	rightX := x + 24 + leftW + colGap
 	rightW := w - 24 - (rightX - x)
 
-	Label(c, "尺寸规格（Apple 16px 网格）", x+24, y+106, 12, s.OnSurface, true, leftW)
+	Label(c, "尺寸规格（Apple 半格网格 · R38）", x+24, y+106, 12, s.OnSurface, true, leftW)
 	cardW := (leftW - 20) / 3
 	for i, sz := range widgetSizes {
 		sz := sz
@@ -396,6 +401,7 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 		}
 		if card.Clicked() {
 			a.setWidgetLibraryValue("_defaultSize", sz.key)
+			a.setWidgetLibraryValue("_sizeOverride", "1")
 		}
 		card.Children(func() {
 			pw, ph := float32(34), float32(34)

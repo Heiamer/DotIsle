@@ -6,8 +6,9 @@ import (
 )
 
 func appleWidgetSurface(c *ui.Context, p *Palette, r overviewRect) {
+	// macOS 15 Sequoia 自由曲率玻璃卡片（22px 连续圆角 + 顶部微亮高光描边）
 	card := ui.Box(c).Absolute().Left(r.x).Top(r.y).Width(r.w).Height(r.h)
-	continuousCardStyle(&card, p, p.Scheme.Container, 24)
+	continuousCardStyle(&card, p, p.Scheme.Container, 22)
 }
 
 func widgetCircle(c *ui.Context, x, y, size float32, fraction float64, ink, track uint32) {

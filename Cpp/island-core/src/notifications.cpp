@@ -1,4 +1,6 @@
 #include "notifications.h"
+#include <map>
+#include <regex>
 #include <set>
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.UI.Notifications.Management.h>
@@ -76,15 +78,67 @@ void Notifications::record(View kind,const Activity& card,const Tasks& clock) {
 }
 
 struct Notifications::Listener {
-    UserNotificationListener source = UserNotificationListener::Current();
+    UserNotificationListener source{nullptr};
     IAsyncOperation<Collections::IVectorView<UserNotification>> pending{nullptr};
+    IAsyncOperation<UserNotificationListenerAccessStatus> requesting{nullptr};
+    HWND shellWindow{};
+    UINT shellMessage{};
+    std::map<std::wstring, ULONGLONG> lastImEmit;
     ULONGLONG started{};
     std::set<std::pair<unsigned,int64_t>> seen;
-    bool seeded = false;
+    bool seeded = false, requested = false;
+
+    Listener() {
+        shellWindow = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"DotIsle.MessageSignal",
+            WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (shellWindow) {
+            shellMessage = RegisterWindowMessageW(L"SHELLHOOK");
+            if (!shellMessage || !RegisterShellHookWindow(shellWindow)) {
+                DestroyWindow(shellWindow);
+                shellWindow = nullptr;
+            }
+        }
+    }
     ~Listener() {
         if (pending) try { pending.Cancel(); } catch (...) {}
+        if (requesting) try { requesting.Cancel(); } catch (...) {}
+        if (shellWindow) {
+            DeregisterShellHookWindow(shellWindow);
+            DestroyWindow(shellWindow);
+        }
     }
 };
+
+static bool identifyImExe(HWND hwnd, std::wstring& appId, std::wstring& appName, std::wstring& settingKey) {
+    if (!hwnd) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid) return false;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return false;
+    wchar_t path[1024]{};
+    DWORD len = ARRAYSIZE(path);
+    bool ok = QueryFullProcessImageNameW(proc, 0, path, &len) != 0;
+    CloseHandle(proc);
+    if (!ok || len == 0) return false;
+    std::wstring full(path, len);
+    auto slash = full.find_last_of(L"\\/");
+    std::wstring file = slash == std::wstring::npos ? full : full.substr(slash + 1);
+    std::ranges::transform(file, file.begin(), towlower);
+    if (file == L"wechat.exe" || file == L"weixin.exe") {
+        appId = L"WeChat"; appName = L"微信"; settingKey = L"WeChatMessageHintsEnabled"; return true;
+    }
+    if (file == L"wxwork.exe") {
+        appId = L"WXWork"; appName = L"企业微信"; settingKey = L"WeComMessageHintsEnabled"; return true;
+    }
+    if (file == L"feishu.exe" || file == L"lark.exe") {
+        appId = L"Feishu"; appName = L"飞书"; settingKey = L"FeishuMessageHintsEnabled"; return true;
+    }
+    if (file == L"dingtalk.exe") {
+        appId = L"DingTalk"; appName = L"钉钉"; settingKey = L"DingTalkMessageHintsEnabled"; return true;
+    }
+    return false;
+}
 
 Notifications::Notifications() = default;
 Notifications::~Notifications() = default;
@@ -101,6 +155,28 @@ void Notifications::stop() {
 DWORD Notifications::delay() const { return listener && listener->pending ? 50 : 1000; }
 
 bool Notifications::allows(const Object& config,View id,View name) {
+    auto containsCI = [](View hay, View needle) {
+        if (hay.empty() || needle.empty() || hay.size() < needle.size()) return false;
+        std::wstring h(hay), n(needle);
+        std::ranges::transform(h, h.begin(), towlower);
+        std::ranges::transform(n, n.begin(), towlower);
+        return h.find(n) != std::wstring::npos;
+    };
+    struct ImToggle { View key; View tokenA; View tokenB; };
+    constexpr ImToggle imToggles[]{
+        {L"WeChatMessageHintsEnabled", L"wechat", L"微信"},
+        {L"WeComMessageHintsEnabled", L"wxwork", L"企业微信"},
+        {L"FeishuMessageHintsEnabled", L"feishu", L"飞书"},
+        {L"DingTalkMessageHintsEnabled", L"dingtalk", L"钉钉"},
+    };
+    for (const auto& rule : imToggles) {
+        if (config.HasKey(rule.key) && !config.GetNamedBoolean(rule.key)) {
+            if (containsCI(id, rule.tokenA) || containsCI(name, rule.tokenA) ||
+                containsCI(id, rule.tokenB) || containsCI(name, rule.tokenB)) {
+                return false;
+            }
+        }
+    }
     auto match = [&](View key) {
         for (auto item : config.GetNamedArray(key)) {
             auto token = item.GetString();
@@ -115,6 +191,19 @@ bool Notifications::allows(const Object& config,View id,View name) {
         (!config.GetNamedBoolean(L"NotificationBlacklistEnabled") || !match(L"NotificationBlockedApps"));
 }
 
+Text Notifications::extractVerificationCode(View text) {
+    if (text.empty()) return {};
+    static const std::wregex hintPattern(L"(?:验证码|校验码|动态码|确认码|code|otp|pin)", std::regex_constants::icase);
+    std::wstring input(text);
+    if (!std::regex_search(input, hintPattern)) return {};
+    static const std::wregex codePattern(L"(?:^|[^0-9])([0-9]{4,8})(?:$|[^0-9])");
+    std::wsmatch match;
+    if (std::regex_search(input, match, codePattern) && match.size() >= 2) {
+        return match[1].str();
+    }
+    return {};
+}
+
 Object Notifications::status() const {
     Object status;
     status.SetNamedValue(L"access",str(access));
@@ -124,14 +213,60 @@ Object Notifications::status() const {
 }
 
 void Notifications::poll(const Object& config,ULONGLONG now) {
+    if (!listener) {
+        try { listener = std::make_unique<Listener>(); } catch (...) {}
+    }
+    // 1. 优先消费 Windows 任务栏闪烁信号（HSHELL_FLASH = 0x8006），支持微信 / 企业微信 / 飞书 / 钉钉免 MSIX 消息提醒
+    if (listener && listener->shellWindow) {
+        MSG msg{};
+        for (int i = 0; i < 64 && PeekMessageW(&msg, listener->shellWindow, 0, 0, PM_REMOVE); ++i) {
+            if (msg.message == listener->shellMessage && msg.wParam == 0x8006) {
+                HWND target = reinterpret_cast<HWND>(msg.lParam);
+                std::wstring imId, imName, imKey;
+                if (identifyImExe(target, imId, imName, imKey)) {
+                    bool enabled = config.HasKey(imKey) && config.GetNamedBoolean(imKey);
+                    bool fg = (GetForegroundWindow() == target);
+                    auto it = listener->lastImEmit.find(imId);
+                    bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 8000);
+                    if (enabled && !fg && cooled && queue.size() < 8 && allows(config, imId, imName)) {
+                        if (listener->lastImEmit.size() > 128) {
+                            for (auto mit = listener->lastImEmit.begin(); mit != listener->lastImEmit.end();) {
+                                if (now - mit->second > 600000) mit = listener->lastImEmit.erase(mit);
+                                else ++mit;
+                            }
+                        }
+                        listener->lastImEmit[imId] = now;
+                        Activity card;
+                        card.card = Card::notice;
+                        card.id = imId;
+                        card.title = imName;
+                        card.detail = L"有新消息";
+                        queue.push_back(std::move(card));
+                    }
+                }
+            }
+            DispatchMessageW(&msg);
+        }
+    }
+
     if (now<retry) return;
     try {
         if (!listener) listener = std::make_unique<Listener>();
+        if (!listener->source) listener->source = UserNotificationListener::Current();
+        if (listener->requesting) {
+            if (listener->requesting.Status() == AsyncStatus::Started) return;
+            listener->requesting = nullptr;
+        }
         if (!listener->pending) {
-            if (listener->source.GetAccessStatus()!=UserNotificationListenerAccessStatus::Allowed) {
-                stop();
+            auto st = listener->source.GetAccessStatus();
+            if (st == UserNotificationListenerAccessStatus::Unspecified && !listener->requested) {
+                listener->requested = true;
+                listener->requesting = listener->source.RequestAccessAsync();
+                return;
+            }
+            if (st != UserNotificationListenerAccessStatus::Allowed) {
                 access = L"denied";
-                message = L"未获得 Windows 通知访问权限";
+                message = L"仅启用任务栏消息提醒（Windows 通知未授权）";
                 retry = now+30000;
                 return;
             }
@@ -163,6 +298,27 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 card.id = source;
                 card.title = label;
                 card.detail = L"收到一条新通知";
+                try {
+                    if (auto visual = item.Notification().Visual()) {
+                        if (auto binding = visual.GetBinding(KnownNotificationBindings::ToastGeneric())) {
+                            auto texts = binding.GetTextElements();
+                            Text summary;
+                            for (unsigned t = 0; t < std::min(3u, texts.Size()); ++t) {
+                                auto piece = clean(Text(texts.GetAt(t).Text()), 120);
+                                if (piece.empty()) continue;
+                                if (!summary.empty()) summary += L" · ";
+                                summary += piece;
+                            }
+                            if (!summary.empty()) {
+                                card.detail = clean(summary, 160);
+                                if (config.GetNamedBoolean(L"VerificationCodeEnabled")) {
+                                    auto code = extractVerificationCode(card.detail);
+                                    if (!code.empty()) card.value = code;
+                                }
+                            }
+                        }
+                    }
+                } catch (...) {}
                 queue.push_back(std::move(card));
             } catch (const winrt::hresult_error&) {} catch (const wchar_t*) {}
         }
@@ -172,9 +328,13 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
         message = L"已连接 Windows 通知，仅显示来源应用";
         retry = now+1000;
     } catch (...) {
-        stop();
+        if (listener) {
+            listener->pending = nullptr;
+            listener->requesting = nullptr;
+            listener->source = nullptr;
+        }
         access = L"unavailable";
-        message = L"Windows 通知接口不可用";
+        message = L"仅启用任务栏消息提醒（Windows 通知接口不可用）";
         retry = now+30000;
     }
 }

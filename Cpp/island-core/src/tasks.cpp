@@ -22,7 +22,12 @@ sys_time<CivilMinute> parseDate(View date,View clock) {
 static void validate(const Object& item) {
     require(!clean(field(item,L"title"),120,true).empty(),L"请填写待办题目");
     clean(field(item,L"content"),2048,true);
-    parseDate(field(item,L"date"),field(item,L"time"));
+    auto date = field(item,L"date");
+    auto clock = field(item,L"time");
+    if (!date.empty() || !clock.empty()) {
+        if (clock.empty()) parseDate(date,L"00:00");
+        else parseDate(date,clock);
+    }
     auto snooze = field(item,L"snoozeUntil");
     if (!snooze.empty()) {
         require(snooze.size()==16 && snooze[10]==L' ',L"稍后提醒时间无效");
@@ -129,11 +134,22 @@ Array Tasks::list() const {
 
 bool Tasks::present(Activity& card, View preferred) const {
     Object first{nullptr};
-    unsigned pending = 0;
+    unsigned pending = 0, doneCount = 0, totalCount = 0;
+    std::vector<TodoRow> rows;
     for (auto entry : todos.items) {
         auto task = entry.GetObject();
-        if (completed(task,today)) continue;
-        if (!first || field(task,L"id")==preferred) first=task;
+        ++totalCount;
+        if (completed(task,today)) { ++doneCount; continue; }
+        auto id = field(task,L"id");
+        auto title = field(task,L"title");
+        auto clock = field(task,L"time");
+        auto until = field(task,L"snoozeUntil");
+        if (!until.empty() && until.size()>=16) clock = until.substr(11);
+        if (!first || id==preferred) first=task;
+        if (rows.size()<12) {
+            if (id==preferred) rows.insert(rows.begin(),TodoRow{id,title,clock});
+            else rows.push_back(TodoRow{id,title,clock});
+        }
         ++pending;
     }
     if (!first) return false;
@@ -147,6 +163,9 @@ bool Tasks::present(Activity& card, View preferred) const {
     card.detail = (first.GetNamedBoolean(L"daily") ? L"每天" : date==today ? L"今天" : date)+L" · "+std::to_wstring(pending)+L" 项待办";
     card.primary = L"todoComplete";
     card.auxiliary = L"todoSnooze";
+    card.todoRows = std::move(rows);
+    card.todoDoneCount = doneCount;
+    card.todoTotalCount = totalCount;
     return true;
 }
 
@@ -165,6 +184,7 @@ void Tasks::operate(View command,const Object& value,const Object& response) {
         }
         auto task = next.GetObjectAt(index);
         auto date = clean(field(value,L"date"),10), clock = clean(field(value,L"time"),5);
+        if (date.empty()) date = today;
         bool daily = value.GetNamedBoolean(L"daily",false);
         if (field(task,L"date")!=date || field(task,L"time")!=clock || task.GetNamedBoolean(L"daily",false)!=daily) {
             task.SetNamedValue(L"snoozeUntil",nil());
@@ -212,6 +232,7 @@ Text Tasks::poll() {
         if (completed(task,today)) continue;
         auto date = field(task,L"date"), clock = field(task,L"time");
         auto until = field(task,L"snoozeUntil"), reminded = field(task,L"lastRemindedDate");
+        if (until.empty() && clock.empty()) continue;
         bool daily = task.GetNamedBoolean(L"daily");
         if (!until.empty() ? until>today+L" "+now : date>today || (daily ? clock>now || reminded==today : !reminded.empty() || (date==today && clock>now))) continue;
         auto next = Array::Parse(todos.items.Stringify());

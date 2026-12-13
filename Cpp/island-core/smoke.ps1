@@ -161,7 +161,7 @@ try {
         'DirectWrite measured compact width: '+$measured
         if ($first.mediaBackend -ne 'Windows GSMTC' -or $first.position -gt 8) { throw 'Unexpected backend or absolute timeline leaked into playback' }
         if ($proc.Modules.ModuleName -match '^dotisle_(music|lyrics)\.dll$') { throw 'Unexpected Rust module loaded' }
-        foreach ($id in 1,1,3,3) {
+        foreach ($id in 1,3,3) {
             if (![IslandProbe]::PostMessage($window,0x312,[IntPtr]$id,[IntPtr]::Zero)) { throw 'Hotkey dispatch failed' }
             Start-Sleep -Milliseconds 900
         }
@@ -199,26 +199,43 @@ try {
         'Native SMTC -> C++ local lyrics, progress, resume and artwork switch: OK'
     } else {
     $previousDpi = [IslandProbe]::SetThreadDpiAwarenessContext([IntPtr](-4))
-    $tier = 0
+    $scale = [IslandProbe]::GetDpiForWindow($window)/96.0
+    "Window scale: $scale"
     if ($Edges) { [IslandProbe]::CheckEdge($window,"$dir\tier0.png",0) }
     $wake = [Threading.EventWaitHandle]::OpenExisting("Local\DotIsle.SettingsWake.$env:LYRICISLAND_TEST_PIPE")
     $null = $wake.WaitOne(0)
-    foreach ($id in 4,1,1,2,3,3) {
+    if (![IslandProbe]::PostMessage($window,0x312,[IntPtr]4,[IntPtr]::Zero)) { throw 'Dual hotkey failed' }
+    if (!$wake.WaitOne(1500)) { throw 'Missing wake event' }
+    Start-Sleep -Milliseconds 900
+    if ($Edges) {
+        [IslandProbe]::CheckEdge($window,"$dir\tier1.png",1)
+        $null = Request 'notificationPreview' @{}
+        Start-Sleep -Milliseconds 900
+        [IslandProbe]::CheckEdge($window,"$dir\tier2.png",2)
+        for ($wait=0; $wait -lt 35 -and (Request 'state').notificationVisible; $wait++) { Start-Sleep -Milliseconds 150 }
+        Start-Sleep -Milliseconds 400
+    }
+    Pointer 0x201 210 21
+    Pointer 0x202 210 21
+    Start-Sleep -Milliseconds 900
+    $state = Request 'state'
+    if (!$state.expanded) { throw 'Single click did not expand directly to 404x168' }
+    if ($Edges) { [IslandProbe]::CheckEdge($window,"$dir\tier3.png",3) }
+    Pointer 0x201 210 21
+    Pointer 0x202 210 21
+    Start-Sleep -Milliseconds 900
+    if ((Request 'state').expanded) { throw 'Second click did not collapse directly' }
+    foreach ($id in 1,2,3,3) {
         if (![IslandProbe]::PostMessage($window,0x312,[IntPtr]$id,[IntPtr]::Zero)) { throw 'Hotkey dispatch failed' }
         if (!$wake.WaitOne(1500)) { throw 'Missing wake event' }
         Start-Sleep -Milliseconds 900
         $state = Request 'state'
-        if ($Edges -and $tier -lt 3) {
-            $tier++
-            [IslandProbe]::CheckEdge($window,"$dir\tier$tier.png",$tier)
-        }
         "action=$id tierL=$($state.expanded) visible=$($state.islandVisible) generation=$($state.rendererGeneration) frames=$($state.renderFrames)"
-        if ($id -eq 2 -and !$state.expanded) { throw 'Expansion failed' }
+        if ($id -eq 1 -and !$state.expanded) { throw 'Single F7 expansion failed' }
+        if ($id -eq 2 -and !$state.expanded) { throw 'Expansion lost on track switch' }
         if ($id -eq 3 -and $state.rendererGeneration -eq 1 -and $state.islandVisible) { throw 'Suspend failed' }
     }
     if (!$state.islandVisible -or $state.rendererGeneration -lt 2) { throw 'Resume failed' }
-    $scale = [IslandProbe]::GetDpiForWindow($window)/96.0
-    "Window scale: $scale"
     foreach ($center in 45,202,359,123.5,280.5) {
         Pointer 0x201 $center 128
         Pointer 0x202 $center 128
@@ -274,13 +291,13 @@ try {
     $null = Request 'update' @{key='FocusPauseOnLock';value=$true}
     $clock = Request 'timerCreate' @{mode='pomodoro';focus=30;rest=10;rounds=2}
     Start-Sleep -Milliseconds 850
-    Pointer 0x201 283 127
-    Pointer 0x202 283 127
+    Pointer 0x201 195 135
+    Pointer 0x202 195 135
     Start-Sleep -Milliseconds 200
     $pausedTimer = (Request 'state').timers[0]
     if ($pausedTimer.running -or $pausedTimer.revision -ne 2 -or $pausedTimer.id -ne $clock.id) { throw 'Pause button failed' }
-    Pointer 0x201 283 127
-    Pointer 0x202 283 127
+    Pointer 0x201 195 135
+    Pointer 0x202 195 135
     Start-Sleep -Milliseconds 200
     if (!(Request 'state').timers[0].running) { throw 'Resume button failed' }
     if (![IslandProbe]::PostMessage($window,0x2B1,[IntPtr]7,[IntPtr]::Zero)) { throw 'Lock message failed' }
@@ -310,15 +327,13 @@ try {
     Start-Sleep -Milliseconds 100
     Pointer 0x201 210 21
     Pointer 0x202 210 21
-    Start-Sleep -Milliseconds 150
+    Start-Sleep -Milliseconds 350
+    if ((Request 'state').expanded) { throw 'Disabled body click expanded the island' }
     Pointer 0x201 83 21
     Pointer 0x202 83 21
     Start-Sleep -Milliseconds 950
-    if ((Request 'state').expanded) { throw 'Disabled body click advanced a tier' }
-    if (![IslandProbe]::PostMessage($window,0x312,[IntPtr]1,[IntPtr]::Zero)) { throw 'Expand failed' }
-    Start-Sleep -Milliseconds 950
-    if (!(Request 'state').expanded) { throw 'Cover click failed' }
-    'Disabled body click and enabled cover target: OK'
+    if (!(Request 'state').expanded) { throw 'Single cover click did not expand directly' }
+    'Disabled body click and single cover click expand: OK'
     $null = Request 'update' @{key='Floating';value=$true}
     Start-Sleep -Milliseconds 200
     Pointer 0x201 210 42

@@ -22,7 +22,11 @@ struct Playback {
     bool operator==(const Playback&) const = default;
 };
 
-enum class Control { none, surface, like, previous, play, next, audio, seek, primary, auxiliary, cycle, translation, settings };
+enum class Control {
+    none, surface, like, previous, play, next, audio, seek,
+    primary, auxiliary, cycle, translation, settings,
+    close, todoNew, todoManage, residentFocus, residentTodo, residentCenter
+};
 inline constexpr std::pair<unsigned,Control> panelButtons[]{
     {35,Control::previous},{36,Control::play},{37,Control::next},{38,Control::translation},{39,Control::settings},{41,Control::like},{48,Control::audio}};
 
@@ -33,11 +37,65 @@ inline Control panelHit(const PanelGeometry& panel,float xpos,float ypos) {
 }
 
 struct ActivityLayout {
-    static constexpr float row = 127, primary = 283, auxiliary = 121, width = 146;
-    static Control hit(float xpos,float ypos,bool interactive) {
-        if (interactive && std::abs(ypos-row)<=21) {
-            if (std::abs(xpos-primary)<=width/2) return Control::primary;
-            if (std::abs(xpos-auxiliary)<=width/2) return Control::auxiliary;
+    static Box closeBox(float w) { return {w - 40.f, 12.f, 22.f, 22.f}; }
+    static Box todoNewBox(float w) { return {w - 98.f, 12.f, 52.f, 22.f}; }
+    static Box todoFooterBox(float w, float h) { return {w - 98.f, h - 28.f, 80.f, 20.f}; }
+    static Box todoViewport(float w, float h) { return {18.f, 40.f, std::max(80.f, w - 36.f), std::max(64.f, h - 72.f)}; }
+
+    static std::array<std::pair<Control, Box>, 3> timerButtons(float w, float h) {
+        float x0 = std::min(146.f, w * 0.36f);
+        float avail = std::max(160.f, w - 20.f - x0);
+        float gap = 8.f;
+        float primaryW = std::max(64.f, std::round((avail - gap * 2.f) * 0.44f));
+        float sideW = std::max(44.f, std::floor((avail - primaryW - gap * 2.f) * 0.5f));
+        float y = std::max(96.f, h - 16.f - 34.f);
+        float thirdX = x0 + primaryW + gap + sideW + gap;
+        return {{
+            {Control::primary, {x0, y, primaryW, 34.f}},
+            {Control::auxiliary, {x0 + primaryW + gap, y, sideW, 34.f}},
+            {Control::settings, {thirdX, y, std::max(44.f, w - 20.f - thirdX), 34.f}}
+        }};
+    }
+
+    static std::array<std::pair<Control, Box>, 3> residentButtons(float w, float h) {
+        float gap = 8.f;
+        float bw = std::floor((w - 36.f - gap * 2.f) / 3.f);
+        float y = h - 14.f - 34.f;
+        float thirdX = 18.f + (bw + gap) * 2.f;
+        return {{
+            {Control::residentFocus, {18.f, y, bw, 34.f}},
+            {Control::residentTodo, {18.f + bw + gap, y, bw, 34.f}},
+            {Control::residentCenter, {thirdX, y, w - 18.f - thirdX, 34.f}}
+        }};
+    }
+
+    static Control hit(Card card, float w, float h, float xpos, float ypos, bool interactive) {
+        if (closeBox(w).contains(xpos, ypos)) return Control::close;
+        if (card == Card::timer) {
+            if (interactive) {
+                for (const auto& [ctrl, box] : timerButtons(w, h)) {
+                    if (box.contains(xpos, ypos)) return ctrl;
+                }
+            }
+            return Control::surface;
+        }
+        if (card == Card::todo) {
+            if (todoNewBox(w).contains(xpos, ypos)) return Control::todoNew;
+            if (todoFooterBox(w, h).contains(xpos, ypos)) return Control::todoManage;
+            return Control::surface;
+        }
+        if (card == Card::clock) {
+            for (const auto& [ctrl, box] : residentButtons(w, h)) {
+                if (box.contains(xpos, ypos)) return ctrl;
+            }
+            return Control::surface;
+        }
+        if (card == Card::quota) {
+            if (closeBox(w).contains(xpos, ypos)) return Control::close;
+            auto btns = residentButtons(w, h);
+            if (btns[0].second.contains(xpos, ypos)) return Control::primary;
+            if (btns[2].second.contains(xpos, ypos)) return Control::auxiliary;
+            return Control::surface;
         }
         return Control::surface;
     }

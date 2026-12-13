@@ -281,6 +281,7 @@ void Focus::present(const Object& timer, Activity& card) const {
     card.running = timer.GetNamedBoolean(L"running");
     auto mode = field(timer,L"mode");
     bool watch = mode==L"stopwatch", finished = timer.GetNamedBoolean(L"finished");
+    card.timerIndefinite = watch;
     auto flow = workflowOf(timer);
     bool waiting = flow && flow.GetNamedBoolean(L"waiting",false);
     double elapsed = timer.GetNamedNumber(L"elapsedMs"), length = limit(timer);
