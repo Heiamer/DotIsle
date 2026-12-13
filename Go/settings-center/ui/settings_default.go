@@ -134,14 +134,15 @@ func (a *App) aboutBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	settingCard(c, x, y, w, 132, s.Container)
 	Label(c, "更新源", x+24, y+17, 14, s.OnSurface, true, w-48)
 	source := stateString(a.State, "gitcode", "updateSource")
-	sourceIDs := []string{"gitcode", "gitee", "github"}
+	// 仅公开展示 GitCode 与 GitHub；Gitee 保留在后端作为内置测试源，不在 UI 中显示。
+	sourceIDs := []string{"gitcode", "github"}
 	selected := 0
 	for i, id := range sourceIDs {
 		if source == id {
 			selected = i
 		}
 	}
-	SegmentedKeyed(c, p, "software-update-source", x+24, y+46, w-48, []string{"GITCODE", "GITEE", "GITHUB"}, selected, func(i int) {
+	SegmentedKeyed(c, p, "software-update-source", x+24, y+46, w-48, []string{"GITCODE", "GITHUB"}, selected, func(i int) {
 		if !locked && a.Connected && sourceIDs[i] != source {
 			a.command("updateSource", sourceIDs[i])
 		}

@@ -3,12 +3,15 @@
 package ui
 
 import (
+	"time"
+
 	"github.com/egoist/mygo/ui"
 )
 
 // noticeFilter mirrors Model::notice_filter: 0 全部, 1 应用通知, 2 待办, 3 计时, 4 设备.
 // UI-local until it can move into App centrally.
 var noticeFilter uint8
+var noticeClearArmAt time.Time
 
 // goHistoryEvent mirrors lyric-native history::Event (camelCase wire format).
 type goHistoryEvent struct {
@@ -119,9 +122,19 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 		Button(c, p, "通知设置", 144, 0, 132, 40, "通知设置", "settings", true, true, func() {
 			a.openSettings(242)
 		})
-		Button(c, p, "清理记录", w-144, 0, 144, 40, "清理记录", "delete", true, len(events) > 0, func() {
-			// Action::NativeCommand("historyClear", null).
-			a.command("historyClear", nil)
+		confirmClear := time.Since(noticeClearArmAt) < 4*time.Second
+		clearLabel := "清理记录"
+		if confirmClear {
+			clearLabel = "确认清理？"
+		}
+		Button(c, p, "清理记录", w-144, 0, 144, 40, clearLabel, "delete", !confirmClear, len(events) > 0, func() {
+			if time.Since(noticeClearArmAt) < 4*time.Second {
+				noticeClearArmAt = time.Time{}
+				a.command("historyClear", nil)
+			} else {
+				noticeClearArmAt = time.Now()
+				a.pushToast("再次点击“确认清理？”以清空全部通知记录")
+			}
 		})
 		ly = 56
 		Segmented(c, p, 0, ly, w, []string{"全部", "应用通知", "待办", "计时", "设备"}, int(noticeFilter), func(index int) { noticeFilter = uint8(index) })

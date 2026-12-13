@@ -1,0 +1,585 @@
+// 纯 C++23 软件更新服务实现（WinHTTP + BCrypt SHA-256 + 独立更新器拉起）。
+#include "updater.h"
+#include <bcrypt.h>
+#include <winhttp.h>
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <vector>
+
+namespace island {
+namespace {
+
+struct WinHttpHandle {
+    HINTERNET h = nullptr;
+    WinHttpHandle() = default;
+    explicit WinHttpHandle(HINTERNET handle) : h(handle) {}
+    ~WinHttpHandle() { if (h) WinHttpCloseHandle(h); }
+    WinHttpHandle(const WinHttpHandle&) = delete;
+    WinHttpHandle& operator=(const WinHttpHandle&) = delete;
+    operator HINTERNET() const { return h; }
+};
+
+bool parseUrl(const std::wstring& url, std::wstring& host, INTERNET_PORT& port, std::wstring& path, bool& isHttps) {
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t hostBuf[256]{};
+    wchar_t pathBuf[2048]{};
+    uc.lpszHostName = hostBuf;
+    uc.dwHostNameLength = ARRAYSIZE(hostBuf);
+    uc.lpszUrlPath = pathBuf;
+    uc.dwUrlPathLength = ARRAYSIZE(pathBuf);
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return false;
+    host = hostBuf;
+    port = uc.nPort;
+    path = pathBuf;
+    isHttps = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    return !host.empty();
+}
+
+bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, std::wstring& err,
+                  const std::atomic<bool>* cancel = nullptr,
+                  const std::function<void(uint64_t, uint64_t)>& progress = nullptr,
+                  const Path* saveToFile = nullptr) {
+    std::wstring host, path;
+    INTERNET_PORT port = 0;
+    bool isHttps = true;
+    if (!parseUrl(url, host, port, path, isHttps)) {
+        err = L"更新地址无效";
+        return false;
+    }
+    WinHttpHandle session(WinHttpOpen(L"DotIsle-Updater/5.5.7", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    if (!session) { err = L"无法初始化网络会话"; return false; }
+    WinHttpSetTimeouts(session, 10000, 10000, 15000, 30000);
+    WinHttpHandle connect(WinHttpConnect(session, host.c_str(), port, 0));
+    if (!connect) { err = L"无法连接更新服务器"; return false; }
+    DWORD flags = isHttps ? WINHTTP_FLAG_SECURE : 0;
+    WinHttpHandle req(WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                         WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+    if (!req) { err = L"无法创建网络请求"; return false; }
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+    const wchar_t* hdrs = L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.5.7\r\n";
+    if (!WinHttpSendRequest(req, hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(req, nullptr)) {
+        err = L"连接更新源超时或失败";
+        return false;
+    }
+    DWORD status = 0, statusSize = sizeof(status);
+    WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+    if (status < 200 || status >= 300) {
+        err = L"更新源返回状态码 " + std::to_wstring(status);
+        return false;
+    }
+    uint64_t total = 0;
+    wchar_t clBuf[64]{};
+    DWORD clSize = sizeof(clBuf);
+    if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, clBuf, &clSize, WINHTTP_NO_HEADER_INDEX)) {
+        total = _wcstoui64(clBuf, nullptr, 10);
+    }
+
+    std::ofstream ofs;
+    if (saveToFile) {
+        std::filesystem::create_directories(saveToFile->parent_path());
+        ofs.open(*saveToFile, std::ios::binary | std::ios::trunc);
+        if (!ofs) { err = L"无法创建本地更新缓存文件"; return false; }
+    } else {
+        body.clear();
+    }
+
+    uint64_t received = 0;
+    std::vector<char> buf(64 * 1024);
+    for (;;) {
+        if (cancel && cancel->load(std::memory_order_acquire)) {
+            err = L"更新已取消";
+            return false;
+        }
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(req, &avail)) { err = L"读取更新数据失败"; return false; }
+        if (avail == 0) break;
+        DWORD toRead = static_cast<DWORD>(std::min<size_t>(avail, buf.size()));
+        DWORD got = 0;
+        if (!WinHttpReadData(req, buf.data(), toRead, &got)) { err = L"下载数据中断"; return false; }
+        if (got == 0) break;
+        received += got;
+        if (received > maxBytes) { err = L"更新内容超出大小限制"; return false; }
+        if (saveToFile) ofs.write(buf.data(), static_cast<std::streamsize>(got));
+        else body.append(buf.data(), got);
+        if (progress) progress(received, total);
+    }
+    return true;
+}
+
+std::wstring sha256File(const Path& file) {
+    std::ifstream ifs(file, std::ios::binary);
+    if (!ifs) return {};
+    BCRYPT_ALG_HANDLE alg{};
+    BCRYPT_HASH_HANDLE hash{};
+    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) return {};
+    if (!BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0))) {
+        BCryptCloseAlgorithmProvider(alg, 0);
+        return {};
+    }
+    std::vector<unsigned char> buf(64 * 1024);
+    while (ifs) {
+        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        auto n = ifs.gcount();
+        if (n > 0) BCryptHashData(hash, buf.data(), static_cast<ULONG>(n), 0);
+    }
+    std::array<BYTE, 32> digest{};
+    bool ok = BCRYPT_SUCCESS(BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0));
+    BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    if (!ok) return {};
+    std::wstring hex;
+    for (auto b : digest) hex += std::format(L"{:02x}", b);
+    return hex;
+}
+
+std::wstring normalizeVersion(std::wstring_view tag) {
+    while (!tag.empty() && (tag.front() == L'v' || tag.front() == L'V' || tag.front() == L' ')) tag.remove_prefix(1);
+    return std::wstring(tag);
+}
+
+std::vector<int> parseSemverNums(const std::wstring& v) {
+    std::vector<int> out;
+    int cur = 0;
+    bool has = false;
+    for (wchar_t ch : v) {
+        if (ch >= L'0' && ch <= L'9') {
+            cur = cur * 10 + (ch - L'0');
+            has = true;
+        } else if (ch == L'.') {
+            out.push_back(has ? cur : 0);
+            cur = 0;
+            has = false;
+        } else {
+            break;
+        }
+    }
+    if (has) out.push_back(cur);
+    while (out.size() < 3) out.push_back(0);
+    return out;
+}
+
+bool isNewerVersion(const std::wstring& remote, const std::wstring& local) {
+    auto r = parseSemverNums(remote);
+    auto l = parseSemverNums(local);
+    for (size_t i = 0; i < std::min(r.size(), l.size()); ++i) {
+        if (r[i] != l[i]) return r[i] > l[i];
+    }
+    bool rPre = remote.find(L'-') != std::wstring::npos;
+    bool lPre = local.find(L'-') != std::wstring::npos;
+    if (lPre && !rPre) return true;
+    return false;
+}
+
+std::wstring extractShaForAsset(const std::string& manifest, const std::wstring& assetName) {
+    std::string target = winrt::to_string(assetName);
+    std::istringstream iss(manifest);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+            static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
+            line.erase(0, 3);
+        }
+        std::istringstream ls(line);
+        std::string hash, name;
+        if (ls >> hash >> name) {
+            if (!name.empty() && name[0] == '*') name.erase(0, 1);
+            if (name == target && hash.size() == 64) {
+                std::transform(hash.begin(), hash.end(), hash.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                return std::wstring(winrt::to_hstring(hash));
+            }
+        }
+    }
+    return {};
+}
+
+std::wstring repoEndpointFor(const std::wstring& source, const Path& appDir) {
+    std::wstring gitcode = L"https://gitcode.com/Heiamer/Dotisle";
+    std::wstring github = L"https://github.com/Heiamer/DotIsle";
+    std::wstring gitee = L"https://gitee.com/heiamer/abc";
+    try {
+        auto cfgPath = appDir / L"Assets" / L"UpdateSources.json";
+        if (std::filesystem::exists(cfgPath)) {
+            auto obj = Object::Parse(readJson(cfgPath));
+            if (auto v = field(obj, L"gitcodeRepository"); !v.empty()) gitcode = v;
+            if (auto v = field(obj, L"githubRepository"); !v.empty()) github = v;
+            if (auto v = field(obj, L"giteeRepository"); !v.empty()) gitee = v;
+        }
+    } catch (...) {}
+
+    auto extractOwnerRepo = [](const std::wstring& url) -> std::wstring {
+        auto pos = url.find(L"://");
+        if (pos == std::wstring::npos) return {};
+        auto slash = url.find(L'/', pos + 3);
+        if (slash == std::wstring::npos) return {};
+        auto rest = url.substr(slash + 1);
+        while (!rest.empty() && rest.back() == L'/') rest.pop_back();
+        return rest;
+    };
+    if (source == L"github") {
+        auto slug = extractOwnerRepo(github);
+        return L"https://api.github.com/repos/" + (slug.empty() ? L"Heiamer/DotIsle" : slug) + L"/releases?per_page=10";
+    }
+    if (source == L"gitee") {
+        auto slug = extractOwnerRepo(gitee);
+        return L"https://gitee.com/api/v5/repos/" + (slug.empty() ? L"heiamer/abc" : slug) + L"/releases?per_page=10";
+    }
+    auto slug = extractOwnerRepo(gitcode);
+    return L"https://gitcode.com/api/v5/repos/" + (slug.empty() ? L"Heiamer/Dotisle" : slug) + L"/releases?per_page=10";
+}
+
+Path executableDir() {
+    wchar_t buf[32768]{};
+    GetModuleFileNameW(nullptr, buf, ARRAYSIZE(buf));
+    return Path(buf).parent_path();
+}
+
+} // namespace
+
+UpdaterService::~UpdaterService() {
+    cancelFlag.store(true, std::memory_order_release);
+    if (worker.joinable()) worker.join();
+}
+
+void UpdaterService::configure(const Path& dir, std::function<void()> onStateChanged) {
+    std::scoped_lock lock(mu);
+    dataDir = dir;
+    onChanged = std::move(onStateChanged);
+}
+
+void UpdaterService::notify() {
+    std::function<void()> cb;
+    {
+        std::scoped_lock lock(mu);
+        cb = onChanged;
+    }
+    if (cb) cb();
+}
+
+Object UpdaterService::snapshot() const {
+    std::scoped_lock lock(mu);
+    Object o;
+    o.SetNamedValue(L"phase", str(st.phase));
+    o.SetNamedValue(L"version", str(st.version));
+    o.SetNamedValue(L"channel", str(st.channel));
+    o.SetNamedValue(L"source", str(st.source));
+    o.SetNamedValue(L"message", str(st.message));
+    o.SetNamedValue(L"receivedBytes", num(static_cast<double>(st.receivedBytes)));
+    o.SetNamedValue(L"totalBytes", num(static_cast<double>(st.totalBytes)));
+    return o;
+}
+
+Object UpdaterService::releaseNotesReply() const {
+    std::scoped_lock lock(mu);
+    static constexpr const wchar_t* kDefaultNotes =
+        L"点屿 DotIsle V5.5.7 正式发布：纯 C++23 原生内核全面重构\n\n"
+        L"一、纯 C++23 原生内核与极致性能\n"
+        L"• 全新纯 C++23 原生灵动岛与桌面组件内核，零 WebView、零额外运行时依赖，常驻内存与显存占用大幅降低。\n"
+        L"• 四档自适应帧率状态机与静止态 DXGI 显存自动修剪，长时间挂机零空转、稳定零增长。\n"
+        L"• 8 轴解析式弹簧物理引擎，支持右键隐匿为顶部蓝条 / 迷你胶囊、点击蓝条直连展开大卡片与胶囊滑动切卡。\n\n"
+        L"二、全新常驻自由拼接长条与精密卫星岛\n"
+        L"• 支持将时间日期、CPU 占用与频率、GPU 占用与显存、内存容量、实时网速、按需磁盘读写、本机电量、真实在线无线蓝牙电量、麦克风一键静音、多环 AI 额度、待办与置顶图钉自由开关排序拼接为双行精致彩色进度环长条。\n"
+        L"• 支持同屏窗口最大化自动降透明、全屏零干扰自动隐藏；新增常驻模式专属青蓝双环精密系统仪表盘卫星岛图标。\n\n"
+        L"三、42 款极简网格桌面小组件与字体锐化\n"
+        L"• 严格统一 2×2 / 4×2 / 4×4 网格规范与纯黑曜石 / 纯白极简双哑光表面，内置文字锐化补丁与预览隐私隔离。\n"
+        L"• 全面扩充至 42 款涵盖效率日程、音乐桌搭与硬件监控的实用桌面组件。\n\n"
+        L"四、视觉细节、歌词同步与原生更新器\n"
+        L"• 全新自由曲率超椭圆卡片、三层彗星柔光进度条、真实播放来源应用图标与歌词平滑滚动切行。\n"
+        L"• 全新 C++23 原生更新器（DotIsle.Updater.exe）支持 GitHub / GitCode 双公开渠道、SHA-256 校验与失败自动回滚。\n"
+        L"• 控制中心左侧边栏底部新增爱发电赞助入口，感谢每一位支持点屿持续进化的朋友。";
+    Object o;
+    o.SetNamedValue(L"version", str(st.version));
+    o.SetNamedValue(L"channel", str(st.channel));
+    o.SetNamedValue(L"source", str(st.source));
+    o.SetNamedValue(L"releaseNotes", str(st.releaseNotes.empty() ? kDefaultNotes : st.releaseNotes));
+    return o;
+}
+
+bool UpdaterService::querySource(const std::wstring& source, const std::wstring& channel, ReleaseInfo& out, std::wstring& err) const {
+    std::string body;
+    auto endpoint = repoEndpointFor(source, executableDir());
+    if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag)) return false;
+
+    Array arr{nullptr};
+    try {
+        arr = Array::Parse(winrt::to_hstring(body));
+    } catch (...) {
+        err = L"更新源返回格式无效";
+        return false;
+    }
+
+    const bool allowBeta = (channel == L"beta");
+    for (const auto& iv : arr) {
+        if (iv.ValueType() != JsonValueType::Object) continue;
+        auto rel = iv.GetObject();
+        if (rel.GetNamedBoolean(L"draft", false)) continue;
+        bool pre = rel.GetNamedBoolean(L"prerelease", false);
+        auto tag = normalizeVersion(field(rel, L"tag_name"));
+        if (tag.empty()) continue;
+        if (!allowBeta && (pre || tag.find(L'-') != std::wstring::npos)) continue;
+
+        ReleaseInfo info;
+        info.version = tag;
+        info.notes = field(rel, L"body");
+        info.source = source;
+
+        if (rel.HasKey(L"assets") && rel.Lookup(L"assets").ValueType() == JsonValueType::Array) {
+            for (const auto& av : rel.GetNamedArray(L"assets")) {
+                if (av.ValueType() != JsonValueType::Object) continue;
+                auto a = av.GetObject();
+                auto name = field(a, L"name");
+                auto url = field(a, L"browser_download_url");
+                if (url.empty()) continue;
+                if (name.ends_with(L"-SHA256.txt")) {
+                    info.shaUrl = url;
+                } else if (name.ends_with(L"-Portable.zip") || name.ends_with(L".zip")) {
+                    if (info.packageUrl.empty() || name.find(L"Portable") != std::wstring::npos) {
+                        info.packageUrl = url;
+                        info.packageName = name;
+                    }
+                }
+            }
+        }
+        out = std::move(info);
+        return true;
+    }
+    err = L"该更新源暂无可用发行版本";
+    return false;
+}
+
+void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
+    cancelFlag.store(true, std::memory_order_release);
+    if (worker.joinable()) worker.join();
+    cancelFlag.store(false, std::memory_order_release);
+    uint64_t gen = generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+
+    {
+        std::scoped_lock lock(mu);
+        st.phase = L"checking";
+        st.channel = channel;
+        st.source = source;
+        st.message = L"正在检查更新…";
+        st.receivedBytes = 0;
+        st.totalBytes = 0;
+    }
+    notify();
+
+    worker = std::thread([this, channel, source, gen]() {
+        // 按所选源优先，失败自动回退到另一公开源（Gitee 仅在显式配置为测试源时尝试）
+        std::vector<std::wstring> order;
+        if (source == L"gitee") {
+            order = {L"gitee", L"gitcode", L"github"};
+        } else if (source == L"github") {
+            order = {L"github", L"gitcode"};
+        } else {
+            order = {L"gitcode", L"github"};
+        }
+
+        ReleaseInfo found;
+        std::wstring lastErr = L"无法连接更新源";
+        bool ok = false;
+        for (const auto& s : order) {
+            if (cancelFlag.load(std::memory_order_acquire) || generation.load(std::memory_order_acquire) != gen) return;
+            if (querySource(s, channel, found, lastErr)) {
+                ok = true;
+                break;
+            }
+        }
+
+        {
+            std::scoped_lock lock(mu);
+            if (generation.load(std::memory_order_acquire) != gen) return;
+            if (!ok) {
+                st.phase = L"failed";
+                st.message = L"检查更新失败：" + lastErr;
+            } else if (!isNewerVersion(found.version, kCurrentVersion)) {
+                st.phase = L"upToDate";
+                st.version = kCurrentVersion;
+                st.source = found.source;
+                st.releaseNotes = found.notes;
+                st.message = L"当前已是最新版本 v" + std::wstring(kCurrentVersion);
+            } else {
+                st.phase = L"available";
+                st.version = found.version;
+                st.source = found.source;
+                st.releaseNotes = found.notes;
+                st.packageUrl = found.packageUrl;
+                st.shaUrl = found.shaUrl;
+                st.packageName = found.packageName;
+                st.message = L"发现新版本 v" + found.version + L"（来源：" + found.source + L"）";
+            }
+        }
+        notify();
+    });
+}
+
+void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
+    std::wstring pkgUrl, shaUrl, pkgName, ver;
+    Path cacheDir;
+    {
+        std::scoped_lock lock(mu);
+        pkgUrl = st.packageUrl;
+        shaUrl = st.shaUrl;
+        pkgName = st.packageName;
+        ver = st.version;
+        cacheDir = dataDir.empty() ? (executableDir() / L"Data" / L"UpdateCache") : (dataDir / L"Cache" / L"Updates");
+    }
+    if (pkgUrl.empty()) {
+        checkAsync(std::move(channel), std::move(source));
+        return;
+    }
+
+    cancelFlag.store(true, std::memory_order_release);
+    if (worker.joinable()) worker.join();
+    cancelFlag.store(false, std::memory_order_release);
+    uint64_t gen = generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+
+    {
+        std::scoped_lock lock(mu);
+        st.phase = L"downloading";
+        st.message = L"正在下载新版本 v" + ver;
+        st.receivedBytes = 0;
+        st.totalBytes = 0;
+    }
+    notify();
+
+    worker = std::thread([this, pkgUrl, shaUrl, pkgName, ver, cacheDir, gen]() {
+        std::wstring err;
+        std::wstring expectedHash;
+        if (!shaUrl.empty()) {
+            std::string manifest;
+            if (httpGetBytes(shaUrl, manifest, 256 * 1024, err, &cancelFlag)) {
+                expectedHash = extractShaForAsset(manifest, pkgName);
+            }
+        }
+
+        Path dest = cacheDir / (L"DotIsle-" + ver + L"-update.zip");
+        ULONGLONG lastNotify = 0;
+        std::string unused;
+        bool dlOk = httpGetBytes(pkgUrl, unused, 512ULL * 1024 * 1024, err, &cancelFlag,
+            [&](uint64_t rec, uint64_t tot) {
+                ULONGLONG now = GetTickCount64();
+                if (now - lastNotify >= 220 || (tot > 0 && rec >= tot)) {
+                    lastNotify = now;
+                    {
+                        std::scoped_lock lock(mu);
+                        if (generation.load(std::memory_order_acquire) != gen) return;
+                        st.receivedBytes = rec;
+                        st.totalBytes = tot;
+                    }
+                    notify();
+                }
+            }, &dest);
+
+        if (!dlOk) {
+            std::error_code ec;
+            std::filesystem::remove(dest, ec);
+            {
+                std::scoped_lock lock(mu);
+                if (generation.load(std::memory_order_acquire) != gen) return;
+                st.phase = cancelFlag.load(std::memory_order_acquire) ? L"idle" : L"failed";
+                st.message = cancelFlag.load(std::memory_order_acquire) ? L"更新已取消，原程序保持不变" : (L"下载失败：" + err);
+            }
+            notify();
+            return;
+        }
+
+        {
+            std::scoped_lock lock(mu);
+            if (generation.load(std::memory_order_acquire) != gen) return;
+            st.phase = L"verifying";
+            st.message = L"正在校验更新包完整性…";
+        }
+        notify();
+
+        auto actual = sha256File(dest);
+        if (!expectedHash.empty() && actual != expectedHash) {
+            std::error_code ec;
+            std::filesystem::remove(dest, ec);
+            {
+                std::scoped_lock lock(mu);
+                if (generation.load(std::memory_order_acquire) != gen) return;
+                st.phase = L"failed";
+                st.message = L"更新包 SHA-256 校验失败，原程序保持不变";
+            }
+            notify();
+            return;
+        }
+
+        {
+            std::scoped_lock lock(mu);
+            if (generation.load(std::memory_order_acquire) != gen) return;
+            st.phase = L"ready";
+            st.stagedFile = dest.wstring();
+            st.expectedSha256 = actual;
+            st.message = L"v" + ver + L" 已下载并校验完成，点击立即安装并重启";
+        }
+        notify();
+    });
+}
+
+void UpdaterService::cancel() {
+    cancelFlag.store(true, std::memory_order_release);
+    generation.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::scoped_lock lock(mu);
+        st.phase = L"idle";
+        st.message = L"更新已取消，原程序保持不变";
+        st.receivedBytes = 0;
+        st.totalBytes = 0;
+    }
+    notify();
+}
+
+bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage) {
+    std::wstring staged, ver, sha;
+    {
+        std::scoped_lock lock(mu);
+        if (st.phase != L"ready" || st.stagedFile.empty()) {
+            outMessage = L"尚无已就绪的更新包";
+            return false;
+        }
+        staged = st.stagedFile;
+        ver = st.version;
+        sha = st.expectedSha256;
+    }
+    Path updaterExe = appDir / L"DotIsle.Updater.exe";
+    if (!std::filesystem::exists(updaterExe)) {
+        outMessage = L"缺少更新程序 DotIsle.Updater.exe";
+        return false;
+    }
+    // 将更新器复制到临时目录运行，避免热替换自身文件被占用
+    Path tempExe = Path(staged).parent_path() / L"DotIsle.Updater.run.exe";
+    std::error_code ec;
+    std::filesystem::copy_file(updaterExe, tempExe, std::filesystem::copy_options::overwrite_existing, ec);
+    const Path& runExe = ec ? updaterExe : tempExe;
+
+    std::wstring cmd = std::format(L"\"{}\" --apply --pid {} --target \"{}\" --package \"{}\" --version \"{}\" --sha256 \"{}\"",
+                                   runExe.wstring(), GetCurrentProcessId(), appDir.wstring(), staged, ver, sha);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, appDir.c_str(), &si, &pi)) {
+        outMessage = L"无法启动点屿更新器";
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    {
+        std::scoped_lock lock(mu);
+        st.phase = L"applying";
+        st.message = L"正在交由更新器安装 v" + ver + L"…";
+    }
+    notify();
+    outMessage = L"正在退出主程序并安装更新";
+    return true;
+}
+
+} // namespace island

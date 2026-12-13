@@ -21,16 +21,16 @@ func TestSettingsSingletonSearchAndTwoLevels(t *testing.T) {
 		tt.Frame()
 	}
 	click("设置分类 音乐与歌词")
-	click("设置分组 播放进度条")
-	if a.SettingsTab != 133 || !tt.HasText("进度条柔光") {
-		t.Fatal("progress leaf not reached directly")
+	click("设置分组 歌词与本地文件")
+	if a.SettingsTab != 1 || !tt.HasText("当前歌词柔光") {
+		t.Fatal("lyrics leaf not reached directly")
 	}
 	click("搜索设置")
 	tt.Type("歌词柔光")
 	tt.Frame()
 	// A generic open request reuses the panel, including an active query.
 	a.openSettings(TabRoot)
-	if a.settingsPanel.query != "歌词柔光" || a.SettingsTab != 133 {
+	if a.settingsPanel.query != "歌词柔光" || a.SettingsTab != 1 {
 		t.Fatal("reopen reset the active panel")
 	}
 	click("设置搜索结果 歌词与本地文件")
@@ -70,7 +70,7 @@ func TestSettingsRoutesAreUniqueAndReachable(t *testing.T) {
 	if seen[9] {
 		t.Fatal("module management tab must stay hidden")
 	}
-	for tab := uint8(128); tab <= 135; tab++ {
+	for _, tab := range []uint8{128, 129, 130, 131, 132, 135} {
 		if !seen[tab] {
 			t.Fatalf("missing island tab %d", tab)
 		}

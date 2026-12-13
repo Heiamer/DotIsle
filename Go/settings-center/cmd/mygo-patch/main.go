@@ -501,28 +501,28 @@ func dotisleMacOSText() bool {
 	return true
 }
 
-// dotisleTextGamma is DOTISLE_TEXT_GAMMA, default 2.2, clamped to 1.0-2.2.
+// dotisleTextGamma is DOTISLE_TEXT_GAMMA, default 1.8 (CoreText classic blend gamma), clamped to 1.0-2.2.
 func dotisleTextGamma() float32 {
-	g := float32(2.2)
+	g := float32(1.8)
 	if v, ok := dotisleEnvFloat("DOTISLE_TEXT_GAMMA"); ok {
 		g = v
 	}
 	return min(max(g, 1), 2.2)
 }
 
-// dotisleTextContrast is DOTISLE_TEXT_CONTRAST, defaulting to gray, the
-// system's grayscale enhanced contrast, clamped to 0-1.
+// dotisleTextContrast is DOTISLE_TEXT_CONTRAST, defaulting to 0.58 for smooth macOS-grade edge density, clamped to 0-1.
 func dotisleTextContrast(gray float32) float32 {
-	c := gray
+	_ = gray
+	c := float32(0.58)
 	if v, ok := dotisleEnvFloat("DOTISLE_TEXT_CONTRAST"); ok {
 		c = v
 	}
 	return min(max(c, 0), 1)
 }
 
-// dotisleTextBoost is DOTISLE_TEXT_BOOST, default 0.25, clamped to 0-0.5.
+// dotisleTextBoost is DOTISLE_TEXT_BOOST, default 0.36 (optical stem darkening), clamped to 0-0.5.
 func dotisleTextBoost() float32 {
-	b := float32(0.25)
+	b := float32(0.36)
 	if v, ok := dotisleEnvFloat("DOTISLE_TEXT_BOOST"); ok {
 		b = v
 	}
@@ -551,11 +551,9 @@ func dotisleTextSupersample() int {
 	return 2
 }
 
-// dotisleDownsample2 averages each 2x2 block of a 2x coverage bitmap into one
-// pixel of the 1x one. The block grid aligns to the 1x pixel grid, so a glyph
-// whose 2x bounds start on an odd pixel keeps its half-pixel phase, and
-// samples outside the bitmap count as empty. left and top are the bitmap's 2x
-// position relative to the glyph origin; the returned ones are 1x pixels.
+// dotisleDownsample2 downsamples a 2x supersampled coverage bitmap into 1x
+// using a soft 4x4 tent kernel ([1,3,3,1] x [1,3,3,1] / 64) for smooth,
+// halo-free macOS-grade glyph antialiasing while preserving subpixel phase.
 func dotisleDownsample2(pix []byte, w, h, left, top int) ([]byte, int, int, int, int) {
 	l, t := dotisleFloorDiv2(left), dotisleFloorDiv2(top)
 	outW := dotisleCeilDiv2(left+w) - l
@@ -564,26 +562,28 @@ func dotisleDownsample2(pix []byte, w, h, left, top int) ([]byte, int, int, int,
 		return nil, 0, 0, 0, 0
 	}
 	out := make([]byte, outW*outH)
+	weights := [4]int{1, 3, 3, 1}
 	for j := 0; j < outH; j++ {
+		baseY := (t+j)*2 - top - 1
 		for i := 0; i < outW; i++ {
-			sum, n := 0, 0
-			for dy := 0; dy < 2; dy++ {
-				sy := (t+j)*2 + dy - top
+			baseX := (l+i)*2 - left - 1
+			sum := 0
+			for dy := 0; dy < 4; dy++ {
+				sy := baseY + dy
 				if sy < 0 || sy >= h {
 					continue
 				}
-				for dx := 0; dx < 2; dx++ {
-					sx := (l+i)*2 + dx - left
+				wy := weights[dy]
+				row := sy * w
+				for dx := 0; dx < 4; dx++ {
+					sx := baseX + dx
 					if sx < 0 || sx >= w {
 						continue
 					}
-					sum += int(pix[sy*w+sx])
-					n++
+					sum += int(pix[row+sx]) * wy * weights[dx]
 				}
 			}
-			if n > 0 {
-				out[j*outW+i] = byte((sum + n/2) / n)
-			}
+			out[j*outW+i] = byte((sum + 32) >> 6)
 		}
 	}
 	return out, outW, outH, l, t
