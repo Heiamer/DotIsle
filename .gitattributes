@@ -1,2 +1,5 @@
 # Keep Go formatting stable on Windows runners and local checkouts.
 Go/**/*.go text eol=lf
+
+# Mark legacy Rust archive as vendored so GitHub Languages reflects the C++23 + Go architecture.
+Rust/** linguist-vendored
