@@ -6,7 +6,11 @@ on:
       version:
         description: Release version without the leading v
         required: true
-        default: "5.5.3"
+        default: "5.5.7"
+      replace:
+        description: Replace existing mirror attachments
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -50,7 +54,9 @@ jobs:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
         run: |
-          python build/publish_release_channels.py --version $env:VERSION --assets-dir assets --notes-file "assets/DotIsle-$env:VERSION-Notes.md"
+          $extra=@()
+          if('${{ inputs.replace }}' -eq 'true'){$extra += '--replace'}
+          python build/publish_release_channels.py --version $env:VERSION --assets-dir assets --notes-file "assets/DotIsle-$env:VERSION-Notes.md" @extra
           if($LASTEXITCODE -ne 0){throw 'Mirror publish failed'}
 
       - name: Publish the GitHub release when it is still a draft
