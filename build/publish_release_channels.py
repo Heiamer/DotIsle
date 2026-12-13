@@ -375,7 +375,7 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root, 
     print('[%s] publishing %s to %s/%s' % (channel, tag, source['host'], source['owner']))
     ensure_tag(channel, source, tag, token, repo_root)
     release = find_release(source, version, token)
-    if release is not None and replace:
+    if release is not None and replace and channel != 'gitcode':
         delete_release(channel, source, release, tag, token)
         release = None
     if release is None:
@@ -387,7 +387,7 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root, 
     if channel == 'gitcode' and release.get('id') is None:
         names = gitcode_attachment_names(release)
         for asset in assets:
-            if asset.name in names:
+            if asset.name in names and not replace:
                 print('  asset already attached: %s' % asset.name)
                 continue
             upload_asset_gitcode(source, tag, asset, token)
