@@ -1,6 +1,7 @@
 // 纯 C++23 软件更新服务实现（WinHTTP + BCrypt SHA-256 + 独立更新器拉起）。
 #include "updater.h"
 #include <bcrypt.h>
+#include <roapi.h>
 #include <winhttp.h>
 #include <algorithm>
 #include <array>
@@ -51,7 +52,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         err = L"更新地址无效";
         return false;
     }
-    WinHttpHandle session(WinHttpOpen(L"DotIsle-Updater/5.5.9", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WinHttpHandle session(WinHttpOpen(L"DotIsle-Updater/5.6.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) { err = L"无法初始化网络会话"; return false; }
     WinHttpSetTimeouts(session, 10000, 10000, 15000, 30000);
@@ -63,7 +64,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     if (!req) { err = L"无法创建网络请求"; return false; }
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
     WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
-    const wchar_t* hdrs = L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.5.9\r\n";
+    const wchar_t* hdrs = L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.0\r\n";
     if (!WinHttpSendRequest(req, hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req, nullptr)) {
         err = L"连接更新源超时或失败";
@@ -279,21 +280,9 @@ Object UpdaterService::snapshot() const {
 Object UpdaterService::releaseNotesReply() const {
     std::scoped_lock lock(mu);
     static constexpr const wchar_t* kDefaultNotes =
-        L"点屿 DotIsle V5.5.9 正式发布：任务栏模式升级、侧边吸附极窄竖胶囊与全链路句柄治理\n\n"
-        L"一、纯 C++23 原生内核与极致性能\n"
-        L"• 全新纯 C++23 原生灵动岛与桌面组件内核，零 WebView、零额外运行时依赖，常驻内存与显存占用大幅降低。\n"
-        L"• 四档自适应帧率状态机与静止态 DXGI 显存自动修剪，长时间挂机零空转、稳定零增长。\n"
-        L"• 8 轴解析式弹簧物理引擎，支持右键隐匿为顶部蓝条 / 迷你胶囊、点击蓝条直连展开大卡片与胶囊滑动切卡。\n\n"
-        L"二、全新常驻自由拼接长条与精密卫星岛\n"
-        L"• 支持将时间日期、CPU 占用与频率、GPU 占用与显存、内存容量、实时网速、按需磁盘读写、本机电量、真实在线无线蓝牙电量、麦克风一键静音、多环 AI 额度、待办与置顶图钉自由开关排序拼接为双行精致彩色进度环长条。\n"
-        L"• 支持同屏窗口最大化自动降透明、全屏零干扰自动隐藏；新增常驻模式专属青蓝双环精密系统仪表盘卫星岛图标。\n\n"
-        L"三、42 款极简网格桌面小组件与字体锐化\n"
-        L"• 严格统一 2×2 / 4×2 / 4×4 网格规范与纯黑曜石 / 纯白极简双哑光表面，内置文字锐化补丁与预览隐私隔离。\n"
-        L"• 全面扩充至 42 款涵盖效率日程、音乐桌搭与硬件监控的实用桌面组件。\n\n"
-        L"四、视觉细节、歌词同步与原生更新器\n"
-        L"• 全新自由曲率超椭圆卡片、三层彗星柔光进度条、真实播放来源应用图标与歌词平滑滚动切行。\n"
-        L"• 全新 C++23 原生更新器（DotIsle.Updater.exe）支持 GitHub / GitCode 双公开渠道、SHA-256 校验与失败自动回滚。\n"
-        L"• 控制中心左侧边栏底部新增爱发电赞助入口，感谢每一位支持点屿持续进化的朋友。";
+        L"点屿 DotIsle 5.6.0\n"
+        L"桌面组件支持右键调整大小、缩放、外观和内容。\n"
+        L"修正系统监测、天气与计时读数，改善文字和圆角边缘，退出主程序时同步关闭小组件。";
     Object o;
     o.SetNamedValue(L"version", str(st.version));
     o.SetNamedValue(L"channel", str(st.channel));
@@ -339,14 +328,13 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
                 if (url.empty()) continue;
                 if (name.ends_with(L"-SHA256.txt")) {
                     info.shaUrl = url;
-                } else if (name.ends_with(L"-Portable.zip") || name.ends_with(L".zip")) {
-                    if (info.packageUrl.empty() || name.find(L"Portable") != std::wstring::npos) {
-                        info.packageUrl = url;
-                        info.packageName = name;
-                    }
+                } else if (name.ends_with(L"-Portable.zip")) {
+                    info.packageUrl = url;
+                    info.packageName = name;
                 }
             }
         }
+        if (info.packageUrl.empty() || info.shaUrl.empty()) continue;
         out = std::move(info);
         return true;
     }
@@ -355,6 +343,10 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
 }
 
 void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
+    {
+        std::scoped_lock lock(mu);
+        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") return;
+    }
     cancelFlag.store(true, std::memory_order_release);
     if (worker.joinable()) worker.join();
     cancelFlag.store(false, std::memory_order_release);
@@ -362,16 +354,16 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
 
     {
         std::scoped_lock lock(mu);
+        st = State{};
         st.phase = L"checking";
         st.channel = channel;
         st.source = source;
         st.message = L"正在检查更新…";
-        st.receivedBytes = 0;
-        st.totalBytes = 0;
     }
     notify();
 
     worker = std::thread([this, channel, source, gen]() {
+        const HRESULT init = RoInitialize(RO_INIT_MULTITHREADED);
         // 按所选源优先，失败自动回退到另一公开源（Gitee 仅在显式配置为测试源时尝试）
         std::vector<std::wstring> order;
         if (source == L"gitee") {
@@ -386,12 +378,18 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
         std::wstring lastErr = L"无法连接更新源";
         bool ok = false;
         for (const auto& s : order) {
-            if (cancelFlag.load(std::memory_order_acquire) || generation.load(std::memory_order_acquire) != gen) return;
-            if (querySource(s, channel, found, lastErr)) {
+            if (cancelFlag.load(std::memory_order_acquire) || generation.load(std::memory_order_acquire) != gen) break;
+            try {
+                ReleaseInfo candidate;
+                if (!querySource(s, channel, candidate, lastErr)) continue;
+                if (!ok || isNewerVersion(candidate.version, found.version)) found = std::move(candidate);
                 ok = true;
-                break;
+                if (found.version == kCurrentVersion || isNewerVersion(found.version, kCurrentVersion)) break;
+            } catch (...) {
+                lastErr = L"无法解析更新源的发行信息";
             }
         }
+        if (SUCCEEDED(init)) RoUninitialize();
 
         {
             std::scoped_lock lock(mu);
@@ -500,7 +498,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
         notify();
 
         auto actual = sha256File(dest);
-        if (!expectedHash.empty() && actual != expectedHash) {
+        if (expectedHash.empty() || actual != expectedHash) {
             std::error_code ec;
             std::filesystem::remove(dest, ec);
             {

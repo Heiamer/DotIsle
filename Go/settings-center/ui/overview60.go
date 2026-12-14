@@ -201,9 +201,9 @@ func (a *App) overviewItem60(c *ui.Context, t *tokens60, key string, x, y, w, h 
 		case "calendar":
 			card60(c, t, 0, 0, w, h, 14)
 			a.calendarBody60(c, t, 0, 0, w, 236)
-			statusY := h - 128
-			ui.Box(c).Absolute().Left(20).Top(statusY).Width(w - 40).Height(108).Radius(10).Background(Col(t.inset)).IgnoreInput(true)
-			a.statusBody60(c, t, 20, statusY, w-40, 108)
+			statusY := h - 164
+			ui.Box(c).Absolute().Left(20).Top(statusY).Width(w - 40).Height(144).Radius(10).Background(Col(t.inset)).IgnoreInput(true)
+			a.statusBody60(c, t, 20, statusY, w-40, 144)
 		default:
 			a.renderOverviewCard(c, overviewRect{key, 0, 0, w, h})
 		}
@@ -1007,7 +1007,7 @@ func (a *App) statusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 }
 
 func (a *App) statusBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	kinds := []string{"weather", "device"}
+	kinds := []string{"system", "weather", "device"}
 	if a.extensionEnabled(PageHydration60) {
 		kinds = append(kinds, "water")
 	}
@@ -1028,24 +1028,52 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 	textTop := y + (h-18)/2
 	iconTop := y + (h-16)/2
 	switch kind {
+	case "system":
+		m := a.widgetSystemMetrics()
+		cpu, ram := "—", "—"
+		if m.hasCPU {
+			cpu = fmt.Sprintf("%.0f%%", m.cpu)
+		}
+		if m.hasMemory {
+			ram = fmt.Sprintf("%.0f%%", m.memory)
+		}
+		icon60(c, "memory", x+16, iconTop, 16, t.blue)
+		label60(c, "CPU  "+cpu, x+44, textTop, 13, t.text, 500, w/2-38)
+		rightLabel60(c, "内存  "+ram, x+w/2, textTop, w/2-16, 13, t.text, false)
 	case "weather":
 		weather, _ := a.State["weather"].(map[string]any)
 		city := stateString(weather, "", "city")
 		temp, tok := stateFloat(weather, "temperature")
+		edit := ui.ButtonBase(c).Key("overview-weather-city").Absolute().Left(x).Top(y).Width(w).Height(h).
+			Label("设置天气城市").Cursor(ui.CursorPointer).Disabled(!a.Connected)
+		if edit.Clicked() {
+			a.cityPromptAsked = true
+			a.cityPrompt = &cityPromptState{text: a.configuredWeatherCity()}
+		}
 		icon60(c, "light_mode", x+16, iconTop, 16, t.orange)
 		if city == "" || !tok {
-			label60(c, "等待天气数据", x+44, textTop, 13, t.secondary, 400, w-140)
-			rightLabel60(c, "设置城市", x+w-100, textTop, 84, 12, t.muted, false)
+			label, action := "当地天气", "设置城市"
+			if configured := a.configuredWeatherCity(); configured != "" {
+				label, action = configured+" · 更新中", "更改城市"
+				if stateString(weather, "", "error") != "" {
+					label, action = "天气获取失败", "重新设置"
+				}
+			}
+			label60(c, label, x+44, textTop, 13, t.secondary, 400, w-122).IgnoreInput(true)
+			rightLabel60(c, action, x+w-100, textTop, 84, 12, t.blue, false).IgnoreInput(true)
 			return
 		}
-		label60(c, fmt.Sprintf("%s %d° %s", city, int(math.Round(temp)), weatherLabel60(weather)), x+44, textTop, 13, t.text, 400, w-132)
+		label60(c, fmt.Sprintf("%s %d° %s", city, int(math.Round(temp)), weatherLabel60(weather)), x+44, textTop, 13, t.text, 400, w-122).IgnoreInput(true)
 		high, hok := stateFloat(weather, "high")
 		low, lok := stateFloat(weather, "low")
 		right := "实时"
 		if hok && lok {
 			right = fmt.Sprintf("%d° / %d°", int(math.Round(high)), int(math.Round(low)))
 		}
-		rightLabel60(c, right, x+w-92, textTop+1, 76, 12, t.secondary, false)
+		if stateBool(weather, "stale") {
+			right = "待更新"
+		}
+		rightLabel60(c, right, x+w-92, textTop+1, 76, 12, t.secondary, false).IgnoreInput(true)
 	case "device":
 		devices := a.wirelessBatteries()
 		icon := "headphones"

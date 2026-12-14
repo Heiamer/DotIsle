@@ -9,6 +9,8 @@
 #include "quick.h"
 #include "ai_quota.h"
 #include "updater.h"
+#include "weather.h"
+#include <map>
 
 namespace island {
 class Model {
@@ -44,6 +46,13 @@ private:
     bool testPipe() const;
     SystemState system;
     SystemMetrics metrics;
+    Weather weather;
+    std::map<Text,Weather> otherCities;
+    bool desktopGpu = false, desktopDisk = false, desktopNet = false, desktopAudio = false;
+    void refreshWidgetSources();
+    Volume desktopVolume;
+    ULONGLONG nextVolume = 0;
+    Text weatherCity() const;
     idle::Engine idleEngine;
     idle::Decision lastIdleDecision;
     std::vector<WirelessBattery> batteries;
@@ -88,6 +97,7 @@ private:
     void refreshDisplays();
     void rememberPosition();
     bool configure(View command,const Object& value);
+    void startCenter(bool warm);
     void showCenter(const Object& target);
     void session(bool lock,const Object& value,const Object& response);
     void preview(View command,const Object& value);

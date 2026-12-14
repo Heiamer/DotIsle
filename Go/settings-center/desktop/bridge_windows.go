@@ -5,6 +5,7 @@ package desktop
 
 import (
 	"bytes"
+	"dotisle/settings/island"
 	"encoding/json"
 	"fmt"
 	"golang.org/x/sys/windows"
@@ -135,7 +136,15 @@ func (h *Host) Apply(state map[string]any) error {
 		}
 	}
 	// A slow renderer must not block the center or queue obsolete snapshots.
-	raw, err := json.Marshal(state)
+	// Only forward fields consumed by the native cards. The full center snapshot
+	// includes artwork, history and unrelated configuration on every music tick.
+	snapshot := map[string]any{"settings": map[string]any{"WeatherCity": settings["WeatherCity"]}}
+	for _, key := range []string{"desktopWidgets", "widgetData", "systemMetrics", "deviceBatteries", "weather", "media", "timers", "todos", "focusStats", "screenTime", "hydrationToday", "reminderPlugins", "aiQuota", "processId"} {
+		if value, ok := state[key]; ok {
+			snapshot[key] = value
+		}
+	}
+	raw, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
 	}
@@ -171,13 +180,38 @@ func (h *Host) start() error {
 		defer f.Close()
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		write.Close()
+		return err
+	}
 	if err := cmd.Start(); err != nil {
+		output.Close()
 		write.Close()
 		return fmt.Errorf("无法启动桌面组件宿主：%w", err)
 	}
 	worker := &hostProcess{process: cmd.Process, input: write, updates: make(chan []byte, 1), done: make(chan error, 1)}
 	h.worker = worker
-	go func() { worker.done <- cmd.Wait() }()
+	go func() {
+		decoder := json.NewDecoder(output)
+		for {
+			var request struct {
+				Command string
+				Value   map[string]any
+			}
+			if decoder.Decode(&request) != nil {
+				break
+			}
+			switch request.Command {
+			case "widgetUpdate", "widgetRemove", "settings", "hydrationRecord", "timerCreate", "timerAction", "weatherRefresh", "widgetVolume", "media":
+				reply, err := island.Request(request.Command, request.Value)
+				if err != nil || reply["success"] != true {
+					fmt.Fprintln(os.Stderr, "桌面组件操作失败", request.Command, err, reply["message"])
+				}
+			}
+		}
+		worker.done <- cmd.Wait()
+	}()
 	go func() {
 		defer write.Close()
 		for raw := range worker.updates {
@@ -213,6 +247,27 @@ func RunHost(data string) error {
 	var first json.RawMessage
 	if err := dec.Decode(&first); err != nil {
 		return err
+	}
+	// The menu can run a nested message loop while the center is shutting down.
+	// Monitor the original island handle independently of snapshot delivery.
+	var owner struct {
+		ProcessID uint32 `json:"processId"`
+	}
+	if err := json.Unmarshal(first, &owner); err != nil {
+		return err
+	}
+	if owner.ProcessID != 0 {
+		handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, owner.ProcessID)
+		if err != nil {
+			return err
+		}
+		go func() {
+			status, err := windows.WaitForSingleObject(handle, windows.INFINITE)
+			windows.CloseHandle(handle)
+			if err == nil && status == windows.WAIT_OBJECT_0 {
+				os.Exit(0)
+			}
+		}()
 	}
 	if err := load(); err != nil {
 		return err

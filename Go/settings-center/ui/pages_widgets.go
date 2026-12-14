@@ -115,10 +115,10 @@ func (a *App) widgetLibraryMaterial() string {
 }
 
 func (a *App) widgetLibraryOpacity() float64 {
-	raw := a.widgetLibraryValue("_opacity", "0.88")
+	raw := a.widgetLibraryValue("_opacity", "1.00")
 	var value float64
 	if _, err := fmt.Sscanf(raw, "%f", &value); err != nil {
-		value = 0.88
+		value = 1.0
 	}
 	if value < 0.05 {
 		value = 0.05
@@ -235,7 +235,7 @@ func (a *App) setWidgetLibrarySelection(kind string) {
 // widgetLibraryCanAdd gates the production add button on connection, capacity
 // (16 placed widgets), and a resolved visible selection.
 func (a *App) widgetLibraryCanAdd(hasSelection bool) bool {
-	return a.Connected && a.widgetCount() < 16 && hasSelection
+	return a.widgetEditor == nil && a.Connected && a.widgetCount() < 16 && hasSelection
 }
 
 var widgetStyleLabels = [5]string{"默认", "Miuix", "终端", "像素", "画廊"}
@@ -433,7 +433,7 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 		})
 	Label(c, fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rightX+rightW-40, y+176, 11, s.OnSurfaceVariant, true, 36)
 
-	Label(c, "拖拽两个同尺寸组件重叠即可合成智能叠放 · 滚轮随时翻页", x+24, y+panelH-36, 11, s.OnSurfaceVariant, false, w-260)
+	Label(c, "右键编辑数值与外观，拖动可调整位置", x+24, y+panelH-36, 11, s.OnSurfaceVariant, false, w-260)
 	if w >= 560 {
 		Label(c, selectedLabel, x+w-24-132-12-160, y+panelH-68, 10.5, s.OnSurfaceVariant, false, 160)
 	}
@@ -445,7 +445,7 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 			}
 			a.command("widgetAdd", map[string]any{
 				"kind": kind, "size": a.widgetLibrarySize(), "style": "original",
-				"material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
+				"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
 			})
 		})
 	return y + panelH
@@ -1346,6 +1346,9 @@ func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		opacity := 1.0
 		if v, ok := stateFloat(widget, "opacity"); ok {
 			opacity = v
+			if _, scaled := widget["scale"]; !scaled && math.Abs(v-.88) < .001 {
+				opacity = 1
+			}
 		}
 		hidden, _ := widget["hidden"].(bool)
 		stackID := stateString(widget, "", "stackId")

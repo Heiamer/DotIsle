@@ -289,6 +289,10 @@ static void checkNotifications() {
     SystemMetrics metrics;
     metrics.sample(GetTickCount64() + 5000);
     expect(metrics.memPercent >= 0 && metrics.memPercent <= 100, "system memory percent");
+    expect(metrics.memTotalGib > 0 && metrics.memUsedGib >= 0 && metrics.memUsedGib <= metrics.memTotalGib, "system memory capacity");
+    auto weather = Weather::parse(L"哈尔滨", Object::Parse(LR"({"current_condition":[{"temp_C":"-7","weatherCode":"326"}],"weather":[{"maxtempC":"0","mintempC":"-15"}]})"));
+    expect(weather.GetNamedNumber(L"temperature") == -7 && weather.GetNamedNumber(L"high") == 0 &&
+           weather.GetNamedNumber(L"low") == -15 && weather.GetNamedNumber(L"code") == 71, "weather temperature and snow");
     for (const auto& bat : queryWirelessBatteries()) {
         expect(bat.percent >= 0 && bat.percent <= 100 && !bat.name.empty(), "wireless battery range");
     }

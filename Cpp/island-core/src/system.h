@@ -17,6 +17,8 @@ struct SystemMetrics {
     double cpuFreqGhz = -1.0;
     int memPercent = -1;
     double memUsedGib = -1.0;
+    double memTotalGib = -1.0;
+    int diskPercent = -1;
     int gpuPercent = -1;
     double gpuVramUsedGib = -1.0;
     double netRxKbps = -1.0;
@@ -37,6 +39,7 @@ struct SystemMetrics {
     void* pdhQuery = nullptr;
     void* pdhGpuUtil = nullptr;
     void* pdhGpuMem = nullptr;
+    void* pdhIdle = nullptr;
     void* pdhDiskRead = nullptr;
     void* pdhDiskWrite = nullptr;
     bool pdhInitTried = false;

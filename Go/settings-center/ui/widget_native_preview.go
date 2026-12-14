@@ -58,7 +58,11 @@ func (a *App) nativeWidgetPreview(c *ui.Context, kind, size string, x, y, w, h f
 		}
 		CenteredText(c, label, x, y, w, h, 12, 0xFFFFFF, false).IgnoreInput(true)
 	}
-	if a.Win == nil || state.pending || cached && time.Since(result.at) < time.Minute {
+	refresh := time.Minute
+	if source != nil && !example {
+		refresh = 2 * time.Second
+	}
+	if a.Win == nil || state.pending || cached && time.Since(result.at) < refresh {
 		return example
 	}
 	state.pending = true
@@ -75,8 +79,24 @@ func (a *App) nativeWidgetPreview(c *ui.Context, kind, size string, x, y, w, h f
 		img, err := desktop.Preview(json.RawMessage(payload))
 		a.applyAsync(func() {
 			state.pending = false
-			if state.previews == nil || len(state.previews) >= 120 {
+			if state.previews == nil {
 				state.previews = make(map[widgetPreviewKey]widgetPreviewResult)
+			}
+			// Keep a single revision per placement and a bounded set of offscreen cards.
+			for old := range state.previews {
+				if old.source == key.source && old.size == key.size && old != key {
+					delete(state.previews, old)
+				}
+			}
+			if len(state.previews) >= 20 {
+				var oldest widgetPreviewKey
+				var at time.Time
+				for old, entry := range state.previews {
+					if at.IsZero() || entry.at.Before(at) {
+						oldest, at = old, entry.at
+					}
+				}
+				delete(state.previews, oldest)
 			}
 			result := widgetPreviewResult{at: time.Now()}
 			if err == nil {
