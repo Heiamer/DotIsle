@@ -21,6 +21,15 @@ func TestPersistentModeCardDefaultsAndMutations(t *testing.T) {
 	}, 780, 960)
 	tt.Frame()
 
+	// 0. 默认为按需显示（active_only），点击「全时常驻」后展开长条布局选项
+	if snap := app.persistentConfigSnapshot(); snap["mode"] != "active_only" {
+		t.Fatalf("default mode = %v, want active_only", snap["mode"])
+	}
+	if err := tt.Click("全时常驻"); err != nil {
+		t.Fatalf("click always_on: %v", err)
+	}
+	tt.Frame()
+
 	// 1. 切换为展开长条
 	if err := tt.Click("展开长条（全览）"); err != nil {
 		t.Fatalf("click inline_strip: %v", err)

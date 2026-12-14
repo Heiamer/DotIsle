@@ -1,4 +1,5 @@
 #include "activation.h"
+#include "handles.h"
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <wincodec.h>
@@ -30,12 +31,12 @@ BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lp) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     if (!pid || pid == GetCurrentProcessId()) return TRUE;
-    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    UniqueHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
     if (!proc) return TRUE;
     wchar_t path[MAX_PATH * 2]{};
     DWORD len = ARRAYSIZE(path);
-    bool ok = QueryFullProcessImageNameW(proc, 0, path, &len) != FALSE;
-    CloseHandle(proc);
+    bool ok = QueryFullProcessImageNameW(proc.get(), 0, path, &len) != FALSE;
+    proc.reset();
     if (!ok) return TRUE;
     std::wstring stem = lowerCopy(fs::path(path).stem().wstring());
     std::wstring file = lowerCopy(fs::path(path).filename().wstring());
@@ -149,21 +150,20 @@ bool readAutoStart() {
 }
 
 bool writeAutoStart(bool enabled, const std::wstring& executablePath) {
-    HKEY key{};
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) {
+    UniqueRegKey key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, key.put()) != ERROR_SUCCESS) {
         return false;
     }
     LSTATUS status = ERROR_SUCCESS;
     if (enabled) {
         std::wstring cmd = L"\"" + executablePath + L"\"";
-        status = RegSetValueExW(key, L"DotIsle", 0, REG_SZ,
+        status = RegSetValueExW(key.get(), L"DotIsle", 0, REG_SZ,
             reinterpret_cast<const BYTE*>(cmd.c_str()),
             static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
     } else {
-        status = RegDeleteValueW(key, L"DotIsle");
+        status = RegDeleteValueW(key.get(), L"DotIsle");
         if (status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;
     }
-    RegCloseKey(key);
     return status == ERROR_SUCCESS;
 }
 
@@ -190,12 +190,12 @@ FavoriteResult favoriteNeteaseTrack(std::wstring_view title, std::wstring_view s
         if (lowerCopy(std::wstring_view(text, n)).find(s->needle) == std::wstring::npos) return TRUE;
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
-        HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        UniqueHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
         if (proc) {
             wchar_t path[32768]{};
             DWORD len = ARRAYSIZE(path);
-            bool ok = QueryFullProcessImageNameW(proc, 0, path, &len) != FALSE;
-            CloseHandle(proc);
+            bool ok = QueryFullProcessImageNameW(proc.get(), 0, path, &len) != FALSE;
+            proc.reset();
             if (ok && _wcsicmp(fs::path(std::wstring_view(path, len)).filename().c_str(), L"cloudmusic.exe") == 0) {
                 s->found = hwnd;
                 return FALSE;

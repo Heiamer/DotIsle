@@ -3,6 +3,7 @@
 #undef GetObject
 #include <wincrypt.h>
 #include <winhttp.h>
+#include "handles.h"
 #include <roapi.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
@@ -193,61 +194,58 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
     uc.dwUrlPathLength = ARRAYSIZE(path);
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
 
-    HINTERNET hSession = WinHttpOpen(L"DotIsle/5.5.7", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.5.8", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!hSession) return std::nullopt;
-    WinHttpSetTimeouts(hSession, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+    WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
 
-    HINTERNET hConnect = WinHttpConnect(hSession, host, uc.nPort, 0);
-    if (!hConnect) { WinHttpCloseHandle(hSession); return std::nullopt; }
+    UniqueWinHttp hConnect(WinHttpConnect(hSession.get(), host, uc.nPort, 0));
+    if (!hConnect) return std::nullopt;
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hReq = WinHttpOpenRequest(hConnect, method.c_str(), path, nullptr,
-                                        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hReq) { WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession); return std::nullopt; }
+    UniqueWinHttp hReq(WinHttpOpenRequest(hConnect.get(), method.c_str(), path, nullptr,
+                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+    if (!hReq) return std::nullopt;
 
     DWORD optDisableRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect));
+    WinHttpSetOption(hReq.get(), WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect));
     if (ignoreSelfSigned && uc.nScheme == INTERNET_SCHEME_HTTPS) {
         DWORD secFlags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
                          SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
-        WinHttpSetOption(hReq, WINHTTP_OPTION_SECURITY_FLAGS, &secFlags, sizeof(secFlags));
+        WinHttpSetOption(hReq.get(), WINHTTP_OPTION_SECURITY_FLAGS, &secFlags, sizeof(secFlags));
     }
 
     for (const auto& [k, v] : headers) {
         std::wstring hdr = k + L": " + v + L"\r\n";
-        WinHttpAddRequestHeaders(hReq, hdr.c_str(), static_cast<DWORD>(hdr.size()), WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        WinHttpAddRequestHeaders(hReq.get(), hdr.c_str(), static_cast<DWORD>(hdr.size()), WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
     }
 
-    BOOL ok = WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+    BOOL ok = WinHttpSendRequest(hReq.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                  body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(body.data()),
                                  static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0);
-    if (ok) ok = WinHttpReceiveResponse(hReq, nullptr);
+    if (ok) ok = WinHttpReceiveResponse(hReq.get(), nullptr);
 
     std::optional<std::string> out;
     if (ok) {
         DWORD statusCode = 0, statusSize = sizeof(statusCode);
-        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        WinHttpQueryHeaders(hReq.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                             WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
         if (statusCode >= 200 && statusCode < 300) {
             std::string resp;
             for (;;) {
                 DWORD avail = 0;
-                if (!WinHttpQueryDataAvailable(hReq, &avail) || avail == 0) break;
+                if (!WinHttpQueryDataAvailable(hReq.get(), &avail) || avail == 0) break;
                 if (resp.size() + avail > 512 * 1024) break;
                 size_t cur = resp.size();
                 resp.resize(cur + avail);
                 DWORD got = 0;
-                if (!WinHttpReadData(hReq, resp.data() + cur, avail, &got)) break;
+                if (!WinHttpReadData(hReq.get(), resp.data() + cur, avail, &got)) break;
                 resp.resize(cur + got);
                 if (got == 0) break;
             }
             out = std::move(resp);
         }
     }
-    WinHttpCloseHandle(hReq);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
     return out;
 }
 
@@ -363,43 +361,45 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
     if (exe.empty() || stop.stop_requested()) return std::nullopt;
 
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    HANDLE inR = nullptr, inW = nullptr, outR = nullptr, outW = nullptr;
-    if (!CreatePipe(&inR, &inW, &sa, 0)) return std::nullopt;
-    if (!CreatePipe(&outR, &outW, &sa, 0)) { CloseHandle(inR); CloseHandle(inW); return std::nullopt; }
-    SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
+    UniqueHandle inR, inW, outR, outW;
+    if (!CreatePipe(inR.put(), inW.put(), &sa, 0)) return std::nullopt;
+    if (!CreatePipe(outR.put(), outW.put(), &sa, 0)) return std::nullopt;
+    SetHandleInformation(inW.get(), HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(outR.get(), HANDLE_FLAG_INHERIT, 0);
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = inR;
-    si.hStdOutput = outW;
+    si.hStdInput = inR.get();
+    si.hStdOutput = outW.get();
     PROCESS_INFORMATION pi{};
     std::wstring cmd = L"\"" + exe.wstring() + L"\" app-server --listen stdio://";
     BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(inR);
-    CloseHandle(outW);
-    if (!ok) { CloseHandle(inW); CloseHandle(outR); return std::nullopt; }
-    CloseHandle(pi.hThread);
+    inR.reset();
+    outW.reset();
+    if (!ok) return std::nullopt;
+    UniqueHandle proc(pi.hProcess);
+    UniqueHandle thread(pi.hThread);
+    thread.reset();
 
     auto writeLine = [&](std::string_view s) {
         std::string buf(s);
         buf.push_back('\n');
         DWORD w = 0;
-        return WriteFile(inW, buf.data(), static_cast<DWORD>(buf.size()), &w, nullptr) && w == buf.size();
+        return WriteFile(inW.get(), buf.data(), static_cast<DWORD>(buf.size()), &w, nullptr) && w == buf.size();
     };
 
     std::optional<LocalReading> result;
-    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":"5.5.7"}}})")) {
+    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":"5.5.8"}}})")) {
         std::string buf;
         const ULONGLONG deadline = GetTickCount64() + 7000;
         while (!stop.stop_requested() && GetTickCount64() < deadline) {
             DWORD avail = 0;
-            if (!PeekNamedPipe(outR, nullptr, 0, nullptr, &avail, nullptr)) break;
+            if (!PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr)) break;
             if (avail == 0) { Sleep(30); continue; }
             char chunk[4096];
             DWORD got = 0;
-            if (!ReadFile(outR, chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
+            if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
             buf.append(chunk, got);
             size_t nl = 0;
             while ((nl = buf.find('\n')) != std::string::npos) {
@@ -425,11 +425,10 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
         }
     }
 done_codex:
-    CloseHandle(inW);
-    CloseHandle(outR);
-    TerminateProcess(pi.hProcess, 0);
-    WaitForSingleObject(pi.hProcess, 300);
-    CloseHandle(pi.hProcess);
+    inW.reset();
+    outR.reset();
+    TerminateProcess(proc.get(), 0);
+    WaitForSingleObject(proc.get(), 300);
     return result;
 }
 
@@ -675,30 +674,32 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
     if (exe.empty()) return std::nullopt;
 
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    HANDLE outR = nullptr, outW = nullptr;
-    if (!CreatePipe(&outR, &outW, &sa, 0)) return std::nullopt;
-    SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
+    UniqueHandle outR, outW;
+    if (!CreatePipe(outR.put(), outW.put(), &sa, 0)) return std::nullopt;
+    SetHandleInformation(outR.get(), HANDLE_FLAG_INHERIT, 0);
     STARTUPINFOW si{sizeof(si)};
     si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = outW;
-    si.hStdError = outW;
+    si.hStdOutput = outW.get();
+    si.hStdError = outW.get();
     PROCESS_INFORMATION pi{};
     std::wstring cmd = L"\"" + exe.wstring() + L"\" usage --json";
     BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(outW);
-    if (!ok) { CloseHandle(outR); return std::nullopt; }
-    CloseHandle(pi.hThread);
+    outW.reset();
+    if (!ok) return std::nullopt;
+    UniqueHandle proc(pi.hProcess);
+    UniqueHandle thread(pi.hThread);
+    thread.reset();
 
     std::string out;
     const ULONGLONG deadline = GetTickCount64() + 5000;
     while (GetTickCount64() < deadline) {
         DWORD avail = 0;
-        if (!PeekNamedPipe(outR, nullptr, 0, nullptr, &avail, nullptr)) break;
+        if (!PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr)) break;
         if (avail == 0) {
-            if (WaitForSingleObject(pi.hProcess, 40) == WAIT_OBJECT_0) {
-                while (PeekNamedPipe(outR, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+            if (WaitForSingleObject(proc.get(), 40) == WAIT_OBJECT_0) {
+                while (PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
                     char chunk[4096]; DWORD got = 0;
-                    if (!ReadFile(outR, chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
+                    if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
                     out.append(chunk, got);
                 }
                 break;
@@ -706,13 +707,12 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
             continue;
         }
         char chunk[4096]; DWORD got = 0;
-        if (!ReadFile(outR, chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
+        if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
         out.append(chunk, got);
         if (out.size() > 512 * 1024) break;
     }
-    CloseHandle(outR);
-    if (WaitForSingleObject(pi.hProcess, 100) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 0);
-    CloseHandle(pi.hProcess);
+    outR.reset();
+    if (WaitForSingleObject(proc.get(), 100) != WAIT_OBJECT_0) TerminateProcess(proc.get(), 0);
 
     auto start = out.find('{');
     if (start == std::string::npos) return std::nullopt;
@@ -1065,6 +1065,50 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
         {
             std::lock_guard lock(mutex);
             if (job.gen == latestGen) {
+                const bool configured = job.enabled &&
+                    (job.codex || job.claude || job.antigravity || job.cursor || !job.profiles.empty());
+                lastConfigured = configured;
+                // 提取首个有效读数并更新连续失败计数（PRD §3.3）
+                PrimarySummary picked{};
+                picked.configured = configured;
+                int64_t nowSec = unixNowSec();
+                for (const auto& r : fresh) {
+                    double pct = r.fiveHour >= 0.0 ? r.fiveHour : r.weekly;
+                    if (pct < 0.0) {
+                        for (const auto& m : r.metrics) {
+                            if (m.remaining >= 0.0) { pct = m.remaining; break; }
+                        }
+                    }
+                    if (pct >= 0.0) {
+                        picked.available = true;
+                        picked.provider = r.provider;
+                        picked.name = r.name.empty() ? r.provider : r.name;
+                        picked.remainingPct = static_cast<int>(std::clamp(std::lround(pct), 0l, 100l));
+                        for (const auto& m : r.metrics) {
+                            if (m.resetAt > nowSec) {
+                                int64_t diff = m.resetAt - nowSec;
+                                int64_t hours = diff / 3600;
+                                int64_t mins = (diff % 3600) / 60;
+                                picked.resetLabel = hours > 0
+                                    ? (std::to_wstring(hours) + L"h " + std::to_wstring(mins) + L"m 后重置")
+                                    : (std::to_wstring(std::max<int64_t>(1, mins)) + L"m 后重置");
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+                if (!configured) {
+                    consecutiveFailures = 0;
+                    lastValidSummary = {};
+                } else if (picked.available) {
+                    consecutiveFailures = 0;
+                    picked.consecutiveFailures = 0;
+                    lastValidSummary = picked;
+                } else {
+                    consecutiveFailures = std::min(consecutiveFailures + 1, 999);
+                    lastValidSummary.consecutiveFailures = consecutiveFailures;
+                }
                 readings = std::move(fresh);
                 pending.store(false, std::memory_order_release);
             }
@@ -1108,6 +1152,17 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
     out.SetNamedValue(L"nativeSources", JsonValue::CreateBooleanValue(true));
     out.SetNamedValue(L"catalog", catalog());
     out.SetNamedValue(L"profiles", profilesArr ? profilesArr : Array{});
+    return out;
+}
+
+AiQuotaMonitor::PrimarySummary AiQuotaMonitor::primarySummary(int failureTolerance) const {
+    std::lock_guard lock(mutex);
+    PrimarySummary out = lastValidSummary;
+    out.configured = lastConfigured;
+    out.consecutiveFailures = consecutiveFailures;
+    int tol = std::clamp(failureTolerance, 1, 10);
+    // 连续失败未达容错上限时沿用最近一次有效快照；达到上限或未配置则判定不可用
+    out.available = lastConfigured && lastValidSummary.available && (consecutiveFailures < tol);
     return out;
 }
 

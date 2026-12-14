@@ -35,7 +35,21 @@ struct Frame {
     float switchOffset = 0;
     int todoScroll = 0, todoHoverRow = -1;
     bool taskbar = false, taskbarLight = false, taskbarHovered = false, taskbarExpanded = false;
+    bool taskbarShowControls = true;
     Box taskbarCapsule{}, taskbarCard{};
+    // 侧边吸附方案一（36x168 / 36x120 / 36x88 极窄竖胶囊 + 横向内展标准卡片）
+    bool sideDock = false;
+    bool sideRight = false;
+    bool sideExpanded = false;
+    bool sideStackUp = false; // 下半屏展开时自动向上堆叠，防止越过任务栏
+    bool sidePreview = false; // 拖动接近屏边 <24dp 时的半透明磁吸预览轮廓
+    bool sideHiddenStrip = false; // 侧边右键隐藏：紧贴当前侧边边缘的竖向蓝色隐藏微条（6x72dp）
+    bool topSnapPreview = false;  // 从侧边拖回屏幕顶部时在顶部显示的半透明蓝色预定位轮廓框
+    float sideExpandMix = 0.f;    // 0 = 极窄贴边竖胶囊，1 = 横向 Tier M/L 标准卡片（弹簧 Morph）
+    float sideHideMix = 0.f;      // 0 = 正常竖胶囊，1 = 侧边蓝色隐藏微条（弹簧隐藏/还原动画）
+    Box sideMorphBox{};           // 四轴独立弹簧实时插值壳体矩形
+    float sideMorphRadius = 18.f; // 弹簧实时圆角
+    Box sideCapsule{}, sideCard{};
     persistent::Shape persistentShape = persistent::Shape::TierS_Single;
     std::vector<persistent::StripTile> stripTiles;
     int stripOverflowCount = 0;

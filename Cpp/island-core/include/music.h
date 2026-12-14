@@ -18,13 +18,14 @@ struct Playback {
     double wordFraction = 0, wordDuration = 0;
     std::shared_ptr<const Artwork> artwork;
     double position = 0, duration = 0, coverVersion = 0, rate = 1;
+    unsigned sessionCount = 0, sessionIndex = 0;
     bool playing = false, canSeek = false, ready = false, failed = false;
     bool operator==(const Playback&) const = default;
 };
 
 enum class Control {
     none, surface, like, previous, play, next, audio, seek,
-    primary, auxiliary, cycle, translation, settings,
+    primary, auxiliary, cycle, translation, settings, sessionSwitch,
     close, todoNew, todoManage, residentFocus, residentTodo, residentCenter
 };
 inline constexpr std::pair<unsigned,Control> panelButtons[]{
@@ -118,7 +119,10 @@ struct MusicLayout {
             {Control::play,play,52}, {Control::next,snap((play+audio)/2),38}, {Control::audio,audio,38}};
     }
 
+    static Box sessionBox(float width) { return {width - 122.f, 20.f, 70.f, 20.f}; }
+
     Control hit(float xpos, float ypos) const {
+        if (sessionBox(railWidth + railLeft * 2.f).contains(xpos, ypos)) return Control::sessionSwitch;
         if (std::abs(ypos-railY)<14 && xpos>=railLeft-4 && xpos<railLeft+railWidth+4) return Control::seek;
         for (const auto& button : buttons) {
             if (std::abs(xpos-button.center)<button.size/2 && std::abs(ypos-row)<button.size/2) return button.control;

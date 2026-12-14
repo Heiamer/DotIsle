@@ -3,6 +3,7 @@
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include "system.h"
+#include "handles.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <powerbase.h>
@@ -48,13 +49,13 @@ ComPtr<IAudioEndpointVolume> endpoint(EDataFlow flow, std::wstring* identifier =
 }
 
 bool readCapStoreInUse(HKEY root, const wchar_t* subkey) {
-    HKEY hKey = nullptr;
-    if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) return false;
+    UniqueRegKey hKey;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_READ, hKey.put()) != ERROR_SUCCESS) return false;
     bool inUse = false;
     wchar_t name[256]{};
     for (DWORD idx = 0; !inUse; ++idx) {
         DWORD nameLen = ARRAYSIZE(name);
-        if (RegEnumKeyExW(hKey, idx, name, &nameLen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        if (RegEnumKeyExW(hKey.get(), idx, name, &nameLen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
         std::wstring child(name, nameLen);
         if (child == L"NonPackaged") {
             std::wstring sub = std::wstring(subkey) + L"\\NonPackaged";
@@ -63,18 +64,16 @@ bool readCapStoreInUse(HKEY root, const wchar_t* subkey) {
         }
         // 排除点屿自身
         if (child.find(L"LyricIsland") != std::wstring::npos || child.find(L"DotIsle") != std::wstring::npos) continue;
-        HKEY hChild = nullptr;
-        if (RegOpenKeyExW(hKey, name, 0, KEY_READ, &hChild) == ERROR_SUCCESS) {
+        UniqueRegKey hChild;
+        if (RegOpenKeyExW(hKey.get(), name, 0, KEY_READ, hChild.put()) == ERROR_SUCCESS) {
             ULONGLONG start = 0, stop = 0;
             DWORD sz = sizeof(start), type = 0;
-            bool hasStart = RegQueryValueExW(hChild, L"LastUsedTimeStart", nullptr, &type, reinterpret_cast<LPBYTE>(&start), &sz) == ERROR_SUCCESS;
+            bool hasStart = RegQueryValueExW(hChild.get(), L"LastUsedTimeStart", nullptr, &type, reinterpret_cast<LPBYTE>(&start), &sz) == ERROR_SUCCESS;
             sz = sizeof(stop);
-            bool hasStop = RegQueryValueExW(hChild, L"LastUsedTimeStop", nullptr, &type, reinterpret_cast<LPBYTE>(&stop), &sz) == ERROR_SUCCESS;
-            RegCloseKey(hChild);
+            bool hasStop = RegQueryValueExW(hChild.get(), L"LastUsedTimeStop", nullptr, &type, reinterpret_cast<LPBYTE>(&stop), &sz) == ERROR_SUCCESS;
             if (hasStart && start != 0 && (!hasStop || stop == 0)) inUse = true;
         }
     }
-    RegCloseKey(hKey);
     return inUse;
 }
 

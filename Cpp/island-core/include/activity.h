@@ -1,5 +1,6 @@
 #pragma once
 #include "persistent.h"
+#include "idle_fallback.h"
 #include <string>
 #include <array>
 #include <optional>
@@ -45,18 +46,44 @@ struct QuotaRow {
     float hourPct = -1.f, weekPct = -1.f, percent = -1.f;
     bool operator==(const QuotaRow&) const = default;
 };
+struct NoLyricDisplayConfig {
+    std::wstring searching = L"Title";     // Title / Artist / Custom / Empty
+    std::wstring instrumental = L"Title";
+    std::wstring notFound = L"Title";
+    std::wstring customText;
+    bool hideSearchingHint = false;
+    bool operator==(const NoLyricDisplayConfig&) const = default;
+};
+struct SideDockConfig {
+    std::wstring edge = L"Left";                // Left / Right
+    double yRatio = 0.45;                       // 0.0..1.0
+    std::wstring expandTrigger = L"Click";      // Click / Hover
+    std::wstring coverProgressStyle = L"Stroke";// Stroke / Wave / Off
+    bool englishRotate90 = true;
+    bool operator==(const SideDockConfig&) const = default;
+};
 struct TaskbarConfig {
     bool enabled = false;
     bool alwaysShow = true;
     bool transparent = true;
-    std::wstring align = L"Free";
-    float position = 18.f;
+    bool autoAvoidIcons = true;
+    std::wstring align = L"Auto";
+    float position = 0.f;
     float width = 340.f;
+    std::wstring expandTrigger = L"Click";      // Click / Hover
+    bool showPlayerBadge = true;
+    std::wstring coverProgressStyle = L"Stroke";// Stroke / Wave / Off
+    NoLyricDisplayConfig noLyricDisplay;
     bool operator==(const TaskbarConfig&) const = default;
 };
 struct Activity {
     std::optional<PanelGeometry> panel;
+    std::wstring dockMode = L"Top"; // Top / Side / Taskbar
+    bool dragToSideDock = true;
+    SideDockConfig sideDock;
     TaskbarConfig taskbar;
+    idle::Config idleFallback;
+    idle::Decision idleState;
     Motion motion;
     ProgressStyle style;
     std::wstring transport = L"Layered";

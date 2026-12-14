@@ -19,11 +19,9 @@ var persistentWidgetMeta = []struct {
 	{"disk", "磁盘读写（按需采样）", "display_only"},
 	{"battery", "本机电量（无电池自动隐藏）", "display_only"},
 	{"devices", "无线外设电量", "display_only"},
-	{"mic", "麦克风（状态与一键静音）", "expandable"},
 	{"ai_quota", "AI 额度环（最多 3 个来源）", "expandable"},
 	{"todo", "待办提醒", "expandable"},
 	{"weather", "天气", "expandable"},
-	{"pin", "置顶防缩图钉", "expandable"},
 	{"system_load", "精简系统负载（CPU / MEM）", "display_only"},
 }
 
@@ -58,10 +56,16 @@ func nextPersistentInteract(mode string) string {
 	}
 }
 
-// persistentConfigSnapshot 从 App.State 读取常驻配置（缺省字段自动补全规格默认值）。
+// persistentConfigSnapshot 从 App.State 读取常驻配置（默认关闭常驻，与 IslandKeepVisibleEnabled 保持一致）。
 func (a *App) persistentConfigSnapshot() map[string]any {
+	defMode := "active_only"
+	if a.State != nil {
+		if kv, ok := a.State["IslandKeepVisibleEnabled"].(bool); ok && kv {
+			defMode = "always_on"
+		}
+	}
 	out := map[string]any{
-		"mode":                    "always_on",
+		"mode":                    defMode,
 		"layout_style":            "inline_strip",
 		"strip_style":             "stacked",
 		"edge_peek_anchor":        "top",
@@ -102,7 +106,7 @@ func (a *App) persistentConfigSnapshot() map[string]any {
 							for mk, mv := range m {
 								clone[mk] = mv
 							}
-							if id, ok := clone["id"].(string); ok && id != "" {
+							if id, ok := clone["id"].(string); ok && id != "" && id != "mic" && id != "pin" {
 								seen[id] = true
 								copied = append(copied, clone)
 							}

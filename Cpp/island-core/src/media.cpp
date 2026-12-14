@@ -120,25 +120,45 @@ struct Backend {
         testMode = settings.name.starts_with(L"LyricIsland.Settings.test.");
     }
 
+    unsigned lastSessionCount = 0, lastSessionIndex = 0;
+    std::atomic<int>* lockedSlotPtr = nullptr;
+
     Session select() {
         if (!manager) manager = awaitResult(Manager::RequestAsync());
         const auto current = manager.GetCurrentSession();
+        std::vector<Session> valid;
         Session best{nullptr};
         int priority = 5;
+        unsigned bestIdx = 0;
         for (const auto& candidate : manager.GetSessions()) {
             try {
                 if (!policy->allows(candidate.SourceAppUserModelId(),pinned)) continue;
                 auto info = candidate.GetPlaybackInfo();
                 if (!info || info.PlaybackStatus()==Status::Closed) continue;
+                unsigned idx = static_cast<unsigned>(valid.size());
+                valid.push_back(candidate);
                 const int rank = info.PlaybackStatus()==Status::Playing ? (candidate==current ? 0 : 1) :
                     candidate==active ? 2 : candidate==current ? 3 : 4;
                 if (rank<priority) {
                     best = candidate;
                     priority = rank;
+                    bestIdx = idx;
                 }
-                if (!priority) break;
             } catch (const winrt::hresult_error&) {}
         }
+        lastSessionCount = static_cast<unsigned>(valid.size());
+        if (lastSessionCount <= 1) {
+            if (lockedSlotPtr) lockedSlotPtr->store(-1, std::memory_order_relaxed);
+            lastSessionIndex = 0;
+            return valid.empty() ? Session{nullptr} : valid.front();
+        }
+        int locked = lockedSlotPtr ? lockedSlotPtr->load(std::memory_order_relaxed) : -1;
+        if (locked >= 0) {
+            unsigned slot = static_cast<unsigned>(locked) % lastSessionCount;
+            lastSessionIndex = slot;
+            return valid[slot];
+        }
+        lastSessionIndex = bestIdx;
         return best;
     }
 
@@ -671,8 +691,15 @@ uint64_t Media::enqueue(Control control, const Playback& current, double seconds
     return sequence;
 }
 
+void Media::cycleSession() {
+    int cur = lockedSessionSlot.load(std::memory_order_relaxed);
+    lockedSessionSlot.store(cur < 0 ? 1 : (cur + 1), std::memory_order_relaxed);
+    signal.notify_one();
+}
+
 void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
     Backend backend(settings);
+    backend.lockedSlotPtr = &lockedSessionSlot;
     unsigned failures{};
     while (!stop.stop_requested()) {
         Command command{};
@@ -695,6 +722,8 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
         bool sent = false;
         try {
             current = backend.snapshot(command.id!=0);
+            current.sessionCount = backend.lastSessionCount;
+            current.sessionIndex = backend.lastSessionIndex;
             failures = 0;
             if (command.id && command.key==current.key && !stop.stop_requested()) {
                 try { sent = backend.send(command.control,command.seconds); }

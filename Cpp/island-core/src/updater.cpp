@@ -51,7 +51,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         err = L"更新地址无效";
         return false;
     }
-    WinHttpHandle session(WinHttpOpen(L"DotIsle-Updater/5.5.7", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WinHttpHandle session(WinHttpOpen(L"DotIsle-Updater/5.5.8", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) { err = L"无法初始化网络会话"; return false; }
     WinHttpSetTimeouts(session, 10000, 10000, 15000, 30000);
@@ -63,7 +63,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     if (!req) { err = L"无法创建网络请求"; return false; }
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
     WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
-    const wchar_t* hdrs = L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.5.7\r\n";
+    const wchar_t* hdrs = L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.5.8\r\n";
     if (!WinHttpSendRequest(req, hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req, nullptr)) {
         err = L"连接更新源超时或失败";
@@ -279,7 +279,7 @@ Object UpdaterService::snapshot() const {
 Object UpdaterService::releaseNotesReply() const {
     std::scoped_lock lock(mu);
     static constexpr const wchar_t* kDefaultNotes =
-        L"点屿 DotIsle V5.5.7 正式发布：纯 C++23 原生内核全面重构\n\n"
+        L"点屿 DotIsle V5.5.8 正式发布：任务栏模式升级、侧边吸附极窄竖胶囊与全链路句柄治理\n\n"
         L"一、纯 C++23 原生内核与极致性能\n"
         L"• 全新纯 C++23 原生灵动岛与桌面组件内核，零 WebView、零额外运行时依赖，常驻内存与显存占用大幅降低。\n"
         L"• 四档自适应帧率状态机与静止态 DXGI 显存自动修剪，长时间挂机零空转、稳定零增长。\n"

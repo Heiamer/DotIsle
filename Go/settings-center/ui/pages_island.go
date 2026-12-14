@@ -196,9 +196,6 @@ func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 
 	if a.Shell60 {
 		Button(c, p, "岛屿形态与位置", x, y, 182, 40, "岛屿形态与位置", "island", true, true, func() { a.navigate(PageIsland60) })
 		y += 52
-	} else {
-		y = a.islandHeading(c, p, "显示模式", x, y, w)
-		y = a.islandChoices(c, p, x, y, w, "收起时样式", "IslandSizeMode", "Classic", [][2]string{{"悬浮岛", "Classic"}, {"迷你胶囊", "Mini"}})
 	}
 	y = a.islandHeading(c, p, "音乐展开排版", x, y, w)
 	Label(c, "音乐布局 · 光屿画廊（固定）", x, y, 12, p.Scheme.OnSurfaceVariant, false, w-8)
@@ -258,7 +255,7 @@ func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) floa
 	a.anchorPicker(entry, "IslandDynamicSeedColor")
 	y += 64
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
-		{"胶囊与迷你细条动态色彩", "让收起时的胶囊本体随选定色源变色，不影响展开卡片。", "CoverBackground", false},
+		{"胶囊动态色彩", "让收起时的胶囊本体随选定色源变色，不影响展开卡片。", "CoverBackground", false},
 		{"展开卡片动态色彩", "卡片和播放进度条跟随选定色源；关闭后进度条使用展开卡片组件色。", "ExpandedMonetEnabled", true},
 		{"歌词进度涂色", "跟随演唱进度填充原文歌词。", "WordHighlight", true},
 		{"歌词填色动态色彩", "使用同一来源的强调色，与展开卡片背景独立；关闭后使用下方自定填色。", "LyricColorFromCover", true},
@@ -272,8 +269,7 @@ func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) floa
 	materialSettings := migrateIslandMaterialSettings60(a.settings())
 	for _, row := range []struct{ title, key, def string }{
 		{"经典胶囊", "ClassicCapsuleMaterial", islandMaterialDefaults60["ClassicCapsuleMaterial"]},
-		{"展开卡片 · 两种模式共用", "IslandMaterial", islandMaterialDefaults60["IslandMaterial"]},
-		{"迷你细条", "MiniMaterial", islandMaterialDefaults60["MiniMaterial"]},
+		{"展开卡片", "IslandMaterial", islandMaterialDefaults60["IslandMaterial"]},
 		{"弹窗与提醒（通知 / 系统提示 / 验证码）", "PopupMaterial", islandMaterialDefaults60["PopupMaterial"]},
 	} {
 		y = a.islandMaterialChoices(c, p, materialSettings, x, y, w, row.title, row.key, row.def)
@@ -320,7 +316,7 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"悬停展开", "鼠标经过胶囊时展开当前活动。", "HoverExpand", false},
 		{"点击任意区域展开", "点击胶囊主体展开当前活动。", "ClickAnywhereExpand", true},
-		{"左右滑动切换", "在胶囊或卡片空白处拖动，切换音乐、计时与待办。", "SwipeActivities", true},
+		{"鼠标滚轮切换活动", "在灵动岛胶囊或卡片上滚动鼠标滚轮，切换音乐、计时与待办；与沿屏边拖拽吸附零冲突。", "SwipeActivities", true},
 	})
 	y = a.islandHeading(c, p, "隐藏行为", x, y, w)
 	y = a.islandChoices(c, p, x, y, w, "隐藏后显示", "HiddenDisplay", "Strip",
@@ -339,17 +335,7 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 		y += 80
 	}
 	y = a.persistentModeCard(c, p, x, y, w)
-	y = a.islandHeading(c, p, "任务栏模式", x, y, w)
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
-		{"任务栏模式", "在 Windows 任务栏显示实时逐字歌词与微控制条，点击向上展开完整卡片，通知仍照常在屏幕上方弹出。", "TaskbarModeEnabled", false},
-		{"任务栏常驻显示", "未播放音乐或暂停时仍在任务栏常驻显示时间与系统状态，避免组件消失。", "TaskbarAlwaysShow", true},
-	})
-	y = a.islandChoices(c, p, x, y, w, "任务栏外观", "TaskbarStyle", "Transparent",
-		[][2]string{{"透明融入", "Transparent"}, {"轻透胶囊", "Pill"}})
-	y = a.islandChoices(c, p, x, y, w, "停靠基准", "TaskbarDockAlign", "Free",
-		[][2]string{{"自由调节", "Free"}, {"智能自动", "Auto"}, {"任务栏左侧", "Left"}, {"托盘左侧", "Right"}})
-	y = a.islandRange(c, p, x, y, w, "水平位置", "TaskbarPosition", 18, 0, 100, "%")
-	y = a.islandRange(c, p, x, y, w, "歌词条宽度", "TaskbarWidth", 340, 220, 640, "px")
+	y = a.dockAndIdleCards(c, p, x, y, w)
 	y = a.islandHeading(c, p, "系统状态提示", x, y, w)
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"系统状态提示", "大小写锁定、数字锁定、麦克风静音与触控板状态。", "SystemStateHintsEnabled", true},

@@ -483,24 +483,10 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 
 	// 严格按 §6.4 行高：形态 56、两条滑块各 72、两个开关行各 56
 	curY := y + 48
-	// 行 1：岛屿形态（高 56）
+	// 行 1：岛屿形态（高 56，已移除迷你胶囊，统一为顶部/侧边自适应悬浮灵动岛）
 	label60(c, "岛屿形态", x+22, curY+8, 13, t.text, 500, 140)
-	label60(c, "独立悬空在屏幕顶部下方", x+22, curY+28, 12, t.secondary, 400, 240)
-	modes := []string{"悬浮岛", "迷你胶囊"}
-	selected := 0
-	if d.sizeMode == "mini" {
-		selected = 1
-	}
-	segmented60(c, t, modes, x+w-22-192, curY+12, 192, 32, selected, func(i int) {
-		d := a.islandDraft
-		if i == 1 {
-			d.sizeMode = "mini"
-		} else {
-			d.sizeMode = "classic"
-		}
-		d.dirty = true
-		a.islandDraft = d
-	})
+	label60(c, "支持顶部悬浮与沿左右屏边拖拽吸附", x+22, curY+28, 12, t.secondary, 400, 260)
+	rightLabel60(c, "标准灵动岛", x+w-22-140, curY+18, 140, 12, t.secondary, true)
 	curY += 56
 	rule60(c, t, x+22, curY, w-44)
 

@@ -13,29 +13,43 @@ constexpr float taskbarCanvasWidth = 720.f;
 constexpr float taskbarCanvasHeight = 260.f;
 constexpr float taskbarStripHeight = 38.f;
 
-/// 任务栏探测结果（对应原版 taskbar::TaskbarProbe）。
+/// 任务栏空白区三级自适应策略（PRD §3.2）。
+enum class TaskbarSpaceTier {
+    Full,    // >= 260dp：封面 + 歌词/曲目 + 右侧微控制按钮
+    Compact, // 150..259dp：折叠微控制按钮，压缩宽度并滚动歌词
+    Hidden   // < 150dp：自动暂隐防止与任务栏图标重叠
+};
+
+/// 任务栏探测结果（补充探测应用图标区边界与可用空白宽度）。
 struct TaskbarProbe {
     HWND hwnd{};
     RECT taskbar{};
     std::optional<RECT> tray;
     bool centered = true;
+    std::optional<RECT> appIcons;
 };
 
-/// 任务栏停靠与展开定位结果（对应原版 taskbar::DockPlacement）。
+/// 任务栏停靠与展开定位结果。
 struct DockPlacement {
     int winX = 0;
     int winBottom = 0;
     double taskbarHeightDp = 48.;
     double capsuleCenterDp = 360.;
     double cardCenterDp = 360.;
+    double availableWidthDp = 480.;
+    TaskbarSpaceTier spaceTier = TaskbarSpaceTier::Full;
+    double effectiveCapsuleWidthDp = 340.;
 };
 
-/// 任务栏画布内的微条与展开卡共用几何（绘制、命中与输入区域共用）。
+/// 任务栏画布内的微条与展开卡共用几何（视觉 capsule 与 0px 贴边命中 capsuleHit 分离）。
 struct TaskbarGeometry {
     Box capsule{};
+    Box capsuleHit{};
     Box card{};
     bool topDock = false;
+    bool showControls = true;
     float taskbarHeightDp = 48.f;
+    TaskbarSpaceTier spaceTier = TaskbarSpaceTier::Full;
 };
 
 /// 判断任务栏是否仅剩自动隐藏的细条（<= 4px）。
@@ -50,7 +64,10 @@ bool coversMonitor(RECT window, RECT monitor);
 /// 判断窗口是否属于无边框全屏（排除带标题栏的普通最大化窗口）。
 bool fullscreenFrame(RECT bounds, RECT monitor, bool captionedMaximized);
 
-/// 计算任务栏微条与展开卡的停靠位置与画布内水平中心。
+/// 根据可用空白宽度分级（>=260 Full / 150..259 Compact / <150 Hidden）。
+TaskbarSpaceTier classifyTaskbarSpace(double availableWidthDp);
+
+/// 计算任务栏微条与展开卡的停靠位置、空间分级与画布内水平中心。
 DockPlacement computeDockPlacement(
     const TaskbarProbe& probe,
     std::wstring_view alignMode,
@@ -58,9 +75,10 @@ DockPlacement computeDockPlacement(
     double hostWidthDp,
     double capsuleWidthDp,
     double cardWidthDp,
-    double scale);
+    double scale,
+    bool autoAvoidIcons = true);
 
-/// 根据停靠参数生成画布内微条和展开卡矩形（底部任务栏向上展开，顶部任务栏向下展开）。
+/// 根据停靠参数生成画布内微条（含 0px 贴边命中盒）和展开卡矩形。
 TaskbarGeometry computeTaskbarGeometry(
     const DockPlacement& dock,
     bool isTopDock,
@@ -77,7 +95,7 @@ bool isTaskbarCentered();
 /// 读取 Windows 任务栏是否为浅色主题（SystemUsesLightTheme）。
 bool isSystemLightTaskbar();
 
-/// 探测指定显示器上的主/副屏任务栏窗口与托盘矩形。
+/// 探测指定显示器上的主/副屏任务栏窗口、托盘矩形与应用图标区矩形。
 std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor);
 
 /// 检查任务栏模式下是否应抑制显示（自动隐藏仅剩窄条或前台全屏覆盖）。

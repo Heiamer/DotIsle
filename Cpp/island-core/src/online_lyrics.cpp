@@ -1,4 +1,5 @@
 #include "online_lyrics.h"
+#include "handles.h"
 #include <windows.h>
 #include <wincrypt.h>
 #include <roapi.h>
@@ -807,34 +808,31 @@ private:
         sa.nLength = sizeof(sa);
         sa.bInheritHandle = TRUE;
 
-        HANDLE inR = nullptr, inW = nullptr, outR = nullptr, outW = nullptr;
-        if (!CreatePipe(&inR, &inW, &sa, 0)) return false;
-        if (!CreatePipe(&outR, &outW, &sa, 0)) { CloseHandle(inR); CloseHandle(inW); return false; }
-        SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0);
-        SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
+        UniqueHandle inR, inW, outR, outW;
+        if (!CreatePipe(inR.put(), inW.put(), &sa, 0)) return false;
+        if (!CreatePipe(outR.put(), outW.put(), &sa, 0)) return false;
+        SetHandleInformation(inW.get(), HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(outR.get(), HANDLE_FLAG_INHERIT, 0);
 
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = inR;
-        si.hStdOutput = outW;
+        si.hStdInput = inR.get();
+        si.hStdOutput = outW.get();
         si.hStdError = nullptr;
 
         std::wstring cmd = L"\"" + exe.wstring() + L"\" --lyrics-worker";
         PROCESS_INFORMATION pi{};
         BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
             CREATE_NO_WINDOW, nullptr, exe.parent_path().c_str(), &si, &pi);
-        CloseHandle(inR);
-        CloseHandle(outW);
-        if (!ok) {
-            CloseHandle(inW);
-            CloseHandle(outR);
-            return false;
-        }
-        CloseHandle(pi.hThread);
+        inR.reset();
+        outW.reset();
+        if (!ok) return false;
+        UniqueHandle thread(pi.hThread);
+        thread.reset();
         process = pi.hProcess;
-        stdinWrite = inW;
-        stdoutRead = outR;
+        stdinWrite = inW.release();
+        stdoutRead = outR.release();
         readBuf.clear();
         return true;
     }

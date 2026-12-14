@@ -114,8 +114,15 @@ std::wstring sha256File(const fs::path& file) {
 }
 
 void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra) {
+    if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
     HDC screenDc = GetDC(nullptr);
+    if (!screenDc) return;
+    struct ScreenDcGuard { HDC dc; ~ScreenDcGuard() { if (dc) ReleaseDC(nullptr, dc); } } screenGuard{screenDc};
+
     HDC memDc = CreateCompatibleDC(screenDc);
+    if (!memDc) return;
+    struct MemDcGuard { HDC dc; ~MemDcGuard() { if (dc) DeleteDC(dc); } } memGuard{memDc};
+
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = static_cast<LONG>(w);
@@ -125,7 +132,10 @@ void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<u
     bmi.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
     HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (dib && bits) {
+    if (!dib) return;
+    struct DibGuard { HBITMAP bmp; ~DibGuard() { if (bmp) DeleteObject(bmp); } } dibGuard{dib};
+
+    if (bits) {
         std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
         HGDIOBJ old = SelectObject(memDc, dib);
         POINT ptDst{x, y};
@@ -134,10 +144,7 @@ void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<u
         BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
         SelectObject(memDc, old);
-        DeleteObject(dib);
     }
-    DeleteDC(memDc);
-    ReleaseDC(nullptr, screenDc);
 }
 
 void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw, AppCtx& ctx, std::vector<uint8_t>& pixels) {
@@ -353,7 +360,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool applyMode = false;
     DWORD parentPid = 0;
     fs::path targetDir, packageFile;
-    std::wstring version = L"5.5.7", expectedSha;
+    std::wstring version = L"5.5.8", expectedSha;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];

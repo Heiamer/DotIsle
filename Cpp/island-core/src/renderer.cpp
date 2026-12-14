@@ -1,4 +1,6 @@
 #include "renderer.h"
+#include "handles.h"
+#include "sidedock.h"
 #include <initguid.h>
 #include "crystal.h"
 #include "progress.h"
@@ -49,6 +51,28 @@ struct Renderer::Resources {
     unsigned cometAccentKey = 0xffffffffu;
     struct SquircleSlot { float l = 0, t = 0, r = 0, b = 0, rad = -1; ComPtr<ID2D1PathGeometry> geo; };
     std::array<SquircleSlot, 2> squircleCache;
+    // 侧边吸附方案一有界 COM 缓存（零每帧分配，随 Resources 析构或设备重置自动释放）
+    ComPtr<ID2D1Layer> sideFeatherLayer;
+    ComPtr<ID2D1Layer> shellLayer;
+    ComPtr<ID2D1LinearGradientBrush> sideFeatherBrush;
+    float sideFeatherHeight = 0.f;
+    // 顶部/侧边常驻微件 DirectWrite 格式与布局热缓存（上限有界，消除每帧重复 COM 分配）
+    ComPtr<IDWriteTypography> tabularTypo;
+    std::unordered_map<uint64_t, ComPtr<IDWriteTextFormat>> uiFmtCache;
+    std::unordered_map<uint64_t, ComPtr<IDWriteTextLayout>> stripLayoutCache;
+    ComPtr<ID2D1PathGeometry> sidePillGeo;
+    float sidePillW = 0.f, sidePillH = 0.f;
+    bool sidePillRight = false;
+    ComPtr<IDWriteTextLayout> sideVertLayout;
+    std::wstring sideVertText;
+    bool sideVertLatin = false;
+    float sideVertScrollH = 0.f;
+    float sideVertLeft = 0.f, sideVertWidth = 0.f, sideVertHeight = 0.f;
+    std::chrono::steady_clock::time_point sideLyricSince = std::chrono::steady_clock::now();
+    // 侧边双栏竖排中文翻译缓存（零每帧分配）
+    ComPtr<IDWriteTextLayout> sideTransLayout;
+    std::wstring sideTransText;
+    float sideTransLeft = 0.f, sideTransWidth = 0.f, sideTransHeight = 0.f;
     ComPtr<ID2D1LinearGradientBrush> fill;
     ComPtr<IDWriteFactory5> write;
     ComPtr<IDWriteFontCollection1> collection;
@@ -68,6 +92,63 @@ struct Renderer::Resources {
     unsigned extractedAccent = 0xa9e6cd;
     float surfaceW = canvasWidth, surfaceH = canvasHeight;
     fs::path captureDir, demoCover;
+
+    // 热路径复用的 D2D Layer，避免 120Hz 动画下每帧 CreateLayer
+    ID2D1Layer* ensureShellLayer() {
+        if (!shellLayer && dc) dc->CreateLayer(nullptr, &shellLayer);
+        return shellLayer.Get();
+    }
+
+    // 热路径缓存的等宽 UI 文本绘制（顶部常驻与侧边常驻共用，静止帧 0 次 COM 创建）
+    void drawCachedUiText(std::wstring_view s, float x, float y, float w, float h, float sz,
+                          DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha,
+                          DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
+        if (!write || !dc || s.empty() || w <= 0.f || h <= 0.f) return;
+        const uint64_t fmtKey = (static_cast<uint64_t>(std::lround(sz * 10.f)) << 24)
+                              | (static_cast<uint64_t>(wt) << 8)
+                              | static_cast<uint64_t>(align);
+        IDWriteTextFormat* fmtPtr = nullptr;
+        if (auto it = uiFmtCache.find(fmtKey); it != uiFmtCache.end()) {
+            fmtPtr = it->second.Get();
+        } else {
+            if (uiFmtCache.size() >= 32) uiFmtCache.clear();
+            ComPtr<IDWriteTextFormat> fmt;
+            if (FAILED(write->CreateTextFormat(L"Microsoft YaHei UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
+                                               DWRITE_FONT_STRETCH_NORMAL, sz, L"zh-CN", &fmt))) return;
+            fmt->SetTextAlignment(align);
+            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            fmtPtr = fmt.Get();
+            uiFmtCache.emplace(fmtKey, std::move(fmt));
+        }
+        uint64_t hash = 14695981039346656037ULL ^ fmtKey;
+        auto mix = [&](uint64_t v) { hash ^= v; hash *= 1099511628211ULL; };
+        mix(static_cast<uint64_t>(std::lround(w * 2.f)));
+        mix(static_cast<uint64_t>(std::lround(h * 2.f)));
+        for (wchar_t ch : s) mix(static_cast<uint64_t>(ch));
+        IDWriteTextLayout* layoutPtr = nullptr;
+        if (auto it = stripLayoutCache.find(hash); it != stripLayoutCache.end()) {
+            layoutPtr = it->second.Get();
+        } else {
+            if (stripLayoutCache.size() >= 96) stripLayoutCache.clear();
+            ComPtr<IDWriteTextLayout> layout;
+            if (FAILED(write->CreateTextLayout(s.data(), static_cast<UINT32>(s.size()), fmtPtr, w, h, &layout))) return;
+            if (!tabularTypo && SUCCEEDED(write->CreateTypography(&tabularTypo))) {
+                DWRITE_FONT_FEATURE feat{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1};
+                tabularTypo->AddFontFeature(feat);
+            }
+            if (tabularTypo) {
+                layout->SetTypography(tabularTypo.Get(), DWRITE_TEXT_RANGE{0, static_cast<UINT32>(s.size())});
+            }
+            layoutPtr = layout.Get();
+            stripLayoutCache.emplace(hash, std::move(layout));
+        }
+        ink->SetColor(ColorF(rgb));
+        ink->SetOpacity(alpha);
+        dc->DrawTextLayout(Point2F(x, y), layoutPtr, ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+        ink->SetColor(ColorF(ColorF::White));
+        ink->SetOpacity(1.f);
+    }
 
     void setup(HWND window, UINT dpi,const Renderer* anchor = nullptr,bool layoutPreview = false,float widthDp = canvasWidth,float heightDp = canvasHeight) {
         surfaceW = widthDp;
@@ -679,26 +760,26 @@ struct Renderer::Resources {
     ComPtr<ID2D1Bitmap1> loadIconFromParsingName(const std::wstring& parseName) {
         ComPtr<IShellItemImageFactory> iconFactory;
         if (FAILED(SHCreateItemFromParsingName(parseName.c_str(), nullptr, IID_PPV_ARGS(&iconFactory)))) return {};
-        HBITMAP hbmp{};
+        HBITMAP rawBmp{};
         SIZE sz{96, 96};
-        if (FAILED(iconFactory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbmp)) || !hbmp) return {};
-        auto out = bitmapFromHBitmap(hbmp);
-        DeleteObject(hbmp);
-        return out;
+        if (FAILED(iconFactory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &rawBmp)) || !rawBmp) return {};
+        UniqueGdiObj<HBITMAP> hbmp(rawBmp);
+        return bitmapFromHBitmap(hbmp.get());
     }
 
     ComPtr<ID2D1Bitmap1> loadIconFromExePath(const std::wstring& exePath) {
         if (exePath.empty() || !fs::is_regular_file(exePath)) return {};
         if (auto bmp = loadIconFromParsingName(exePath)) return bmp;
-        HICON hIcon{};
-        if (ExtractIconExW(exePath.c_str(), 0, &hIcon, nullptr, 1) > 0 && hIcon) {
+        HICON rawIcon{};
+        if (ExtractIconExW(exePath.c_str(), 0, &rawIcon, nullptr, 1) > 0 && rawIcon) {
+            UniqueIcon hIcon(rawIcon);
             ComPtr<ID2D1Bitmap1> out;
             try {
                 ComPtr<IWICImagingFactory> wic;
                 if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
                     ComPtr<IWICBitmap> wicBmp;
                     ComPtr<IWICFormatConverter> conv;
-                    if (SUCCEEDED(wic->CreateBitmapFromHICON(hIcon, &wicBmp)) &&
+                    if (SUCCEEDED(wic->CreateBitmapFromHICON(hIcon.get(), &wicBmp)) &&
                         SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
                         SUCCEEDED(conv->Initialize(wicBmp.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) {
                         auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
@@ -706,7 +787,6 @@ struct Renderer::Resources {
                     }
                 }
             } catch (...) {}
-            DestroyIcon(hIcon);
             return out;
         }
         return {};
@@ -733,11 +813,11 @@ struct Renderer::Resources {
         if (low.find(L"kuwo") != std::wstring::npos) needles.push_back(L"kwmusic.exe");
         if (low.find(L"spotify") != std::wstring::npos) needles.push_back(L"spotify.exe");
 
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if (snap == INVALID_HANDLE_VALUE) return {};
+        UniqueHandle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+        if (!snap) return {};
         std::wstring matchedPath;
         PROCESSENTRY32W pe{sizeof(pe)};
-        if (Process32FirstW(snap, &pe)) {
+        if (Process32FirstW(snap.get(), &pe)) {
             do {
                 std::wstring procFile = toLower(pe.szExeFile);
                 std::wstring procStem = toLower(fs::path(procFile).stem().wstring());
@@ -750,18 +830,16 @@ struct Renderer::Resources {
                     }
                 }
                 if (!hit) continue;
-                HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+                UniqueHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID));
                 if (!proc) continue;
                 wchar_t buf[MAX_PATH * 2]{};
                 DWORD len = ARRAYSIZE(buf);
-                if (QueryFullProcessImageNameW(proc, 0, buf, &len) && len > 0) {
+                if (QueryFullProcessImageNameW(proc.get(), 0, buf, &len) && len > 0) {
                     matchedPath.assign(buf, len);
                 }
-                CloseHandle(proc);
                 if (!matchedPath.empty()) break;
-            } while (Process32NextW(snap, &pe));
+            } while (Process32NextW(snap.get(), &pe));
         }
-        CloseHandle(snap);
         return matchedPath;
     }
 
@@ -1588,8 +1666,8 @@ struct Renderer::Resources {
 
     void paintShell(const D2D1_RECT_F& rect, float radius, const Activity& card, bool isPopup, bool isExpanded,
                     float age = 0.f, bool playing = false, const CrystalParams* crystalParams = nullptr,
-                    bool hasCursor = false, float cursorX = 0.f, float cursorY = 0.f) {
-        (void)crystalParams;
+                    bool hasCursor = false, float cursorX = 0.f, float cursorY = 0.f,
+                    ID2D1Geometry* customGeo = nullptr) {
         const auto& activeMat = isPopup ? card.popupMaterial :
             isExpanded ? card.islandMaterial :
             (rect.bottom - rect.top) < 30.f ? card.miniMaterial : card.classicMaterial;
@@ -1600,17 +1678,20 @@ struct Renderer::Resources {
         const bool useMonet = allowContentMonet && (isExpanded ? card.expandedMonet : card.coverBackground);
         const bool useCoverOverlay = (isExpanded && card.expandedCoverOverlay) || (!isExpanded && card.coverBackground && card.acrylicCapsuleOpacity > 1.f);
         // 除收起态灵动岛胶囊外，所有卡片/弹窗统一使用自由曲率超椭圆（G2 Continuous Squircle）
-        const bool useSquircle = isExpanded || isPopup || (rect.bottom - rect.top) > 56.f;
+        const bool useSquircle = !customGeo && (isExpanded || isPopup || (rect.bottom - rect.top) > 56.f);
         auto shell = RoundedRect(rect, radius, radius);
         ComPtr<ID2D1PathGeometry> squircle = useSquircle ? createSquircleGeometry(rect, radius) : nullptr;
         auto fillShellShape = [&](ID2D1Brush* brush) {
             if (!brush) return;
-            if (squircle) dc->FillGeometry(squircle.Get(), brush);
+            if (customGeo) dc->FillGeometry(customGeo, brush);
+            else if (squircle) dc->FillGeometry(squircle.Get(), brush);
             else dc->FillRoundedRectangle(shell, brush);
         };
         auto drawShellBorder = [&](ID2D1Brush* brush, float strokeW, float inset = 0.f) {
             if (!brush) return;
-            if (squircle) {
+            if (customGeo) {
+                dc->DrawGeometry(customGeo, brush, strokeW);
+            } else if (squircle) {
                 if (inset > 0.f) {
                     auto inner = createSquircleGeometry(
                         RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset),
@@ -1627,6 +1708,10 @@ struct Renderer::Resources {
             }
         };
         auto makeClipGeometry = [&]() -> ComPtr<ID2D1Geometry> {
+            if (customGeo) {
+                ComPtr<ID2D1Geometry> g(customGeo);
+                return g;
+            }
             if (squircle) return squircle;
             ComPtr<ID2D1RoundedRectangleGeometry> rr;
             if (SUCCEEDED(factory->CreateRoundedRectangleGeometry(shell, &rr))) return rr;
@@ -1786,9 +1871,8 @@ struct Renderer::Resources {
                 ink->SetOpacity(0.92f);
                 fillShellShape(ink.Get());
                 if (auto clipGeom = makeClipGeometry()) {
-                    ComPtr<ID2D1Layer> layer;
-                    if (SUCCEEDED(dc->CreateLayer(nullptr, &layer))) {
-                        dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer.Get());
+                    if (auto* layer = ensureShellLayer()) {
+                        dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer);
                         float coverAlpha = isExpanded
                             ? std::clamp(card.acrylicCardOpacity / 100.f, 0.18f, 0.85f)
                             : std::clamp(card.acrylicCapsuleOpacity / 100.f, 0.15f, 0.75f);
@@ -1829,9 +1913,8 @@ struct Renderer::Resources {
         // 非玄墨水晶材质（曜光玻璃 / 亚克力）下的封面磨砂叠层
         if ((isLightField || isAcrylic) && useCoverOverlay && backdrop) {
             if (auto clipGeom = makeClipGeometry()) {
-                ComPtr<ID2D1Layer> layer;
-                if (SUCCEEDED(dc->CreateLayer(nullptr, &layer))) {
-                    dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer.Get());
+                if (auto* layer = ensureShellLayer()) {
+                    dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer);
                     float coverAlpha = isExpanded
                         ? std::clamp(card.acrylicCardOpacity / 100.f * 0.55f, 0.18f, 0.55f)
                         : std::clamp(card.acrylicCapsuleOpacity / 100.f * 0.45f, 0.12f, 0.45f);
@@ -1865,9 +1948,8 @@ struct Renderer::Resources {
         // 切歌液态涟漪光效（1:1 复刻原版 crystal.hlsl 0.685s 主波 + 0.135s 余波 + 封面漫射高光，严格裁切在壳体自由曲率/圆角内）
         if (crystalParams && card.card == Card::music && crystalParams->rippleAge >= 0.f && crystalParams->rippleAge < 0.820f) {
             if (auto clipGeom = makeClipGeometry()) {
-                ComPtr<ID2D1Layer> layer;
-                if (SUCCEEDED(dc->CreateLayer(nullptr, &layer))) {
-                    dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer.Get());
+                if (auto* layer = ensureShellLayer()) {
+                    dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer);
                     const float rAge = crystalParams->rippleAge;
                     const float cx = rect.left + crystalParams->coverX;
                     const float cy = rect.top + crystalParams->coverY;
@@ -2032,6 +2114,767 @@ struct Renderer::Resources {
         check(result);
     }
 
+    // WCAG 对比度自适应校验：确保封面主色在深色/浅色背景下均清晰可读
+    static unsigned adjustAccentForContrast(unsigned rgb, bool lightBg) noexcept {
+        float r = static_cast<float>((rgb >> 16) & 0xff) / 255.f;
+        float g = static_cast<float>((rgb >> 8) & 0xff) / 255.f;
+        float b = static_cast<float>(rgb & 0xff) / 255.f;
+        float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        if (lightBg && luma > 0.42f) {
+            float k = 0.40f / std::max(luma, 0.01f);
+            r *= k; g *= k; b *= k;
+        } else if (!lightBg && luma < 0.48f) {
+            float boost = (0.56f - luma) / std::max(1.f - luma, 0.01f);
+            r = r + (1.f - r) * boost;
+            g = g + (1.f - g) * boost;
+            b = b + (1.f - b) * boost;
+        }
+        auto byte = [](float v) -> unsigned {
+            return static_cast<unsigned>(std::clamp(std::lround(v * 255.f), 0l, 255l));
+        };
+        return (byte(r) << 16) | (byte(g) << 8) | byte(b);
+    }
+
+    // 无歌词态三态分离（searching / instrumental / notFound）
+    static std::wstring resolveNoLyricText(const Frame& frame, const NoLyricDisplayConfig& cfg) {
+        if (!frame.live) return {};
+        const auto& live = *frame.live;
+        if (!live.line.empty()) return live.line;
+        // 判定三态：正在检索 / 纯音乐 / 未找到歌词
+        std::wstring_view policy = cfg.notFound;
+        bool isSearching = !live.ready;
+        bool isInstrumental = live.title.find(L"纯音乐") != std::wstring::npos ||
+            live.title.find(L"Instrumental") != std::wstring::npos ||
+            live.title.find(L"伴奏") != std::wstring::npos;
+        if (isSearching) {
+            if (cfg.hideSearchingHint) return live.title;
+            policy = cfg.searching;
+        } else if (isInstrumental) {
+            policy = cfg.instrumental;
+        }
+        if (policy == L"Empty") return {};
+        if (policy == L"Artist") return live.artist.empty() ? live.title : live.artist;
+        if (policy == L"Custom" && !cfg.customText.empty()) return cfg.customText;
+        return live.title;
+    }
+
+    // 封面圆角贴合细线描边进度 & 双层错相位注水波浪进度（100% 贴合圆角无直角外溢）
+    void paintCoverProgress(const D2D1_RECT_F& r, float radius, float prog, unsigned accentRgb,
+                            std::wstring_view style, float phase, bool animateWave) {
+        if (style == L"Off") return;
+        float p = std::clamp(prog, 0.f, 1.f);
+        float w = r.right - r.left;
+        float h = r.bottom - r.top;
+        if (w <= 4.f || h <= 4.f) return;
+        float cr = std::min(radius, std::min(w, h) * 0.5f);
+
+        if (style == L"Wave") {
+            ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
+            if (SUCCEEDED(factory->CreateRoundedRectangleGeometry(RoundedRect(r, cr, cr), &clipGeo))) {
+                if (!sideFeatherLayer) dc->CreateLayer(&sideFeatherLayer);
+                dc->PushLayer(LayerParameters(r, clipGeo.Get()), sideFeatherLayer.Get());
+                float fillH = std::max(2.f, h * p);
+                float baseY = r.bottom - fillH;
+                float t = animateWave ? phase * 3.0f : 0.f;
+                constexpr int steps = 16;
+                float dx = w / static_cast<float>(steps);
+                for (int layer = 0; layer < 2; ++layer) {
+                    float amp = layer == 0 ? 1.8f : 1.3f;
+                    float shift = layer == 0 ? 0.f : 2.2f;
+                    ComPtr<ID2D1PathGeometry> waveGeo;
+                    if (SUCCEEDED(factory->CreatePathGeometry(&waveGeo))) {
+                        ComPtr<ID2D1GeometrySink> sink;
+                        if (SUCCEEDED(waveGeo->Open(&sink))) {
+                            float y0 = std::clamp(baseY + std::sin(t + shift) * amp, r.top, r.bottom);
+                            sink->BeginFigure(Point2F(r.left, y0), D2D1_FIGURE_BEGIN_FILLED);
+                            for (int i = 1; i <= steps; ++i) {
+                                float fx = static_cast<float>(i) / static_cast<float>(steps);
+                                float wy = std::clamp(baseY + std::sin(fx * 6.28318f + t + shift) * amp, r.top, r.bottom);
+                                sink->AddLine(Point2F(r.left + i * dx, wy));
+                            }
+                            sink->AddLine(Point2F(r.right, r.bottom));
+                            sink->AddLine(Point2F(r.left, r.bottom));
+                            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                            sink->Close();
+                            ink->SetColor(ColorF(accentRgb));
+                            ink->SetOpacity(layer == 0 ? 0.42f : 0.24f);
+                            dc->FillGeometry(waveGeo.Get(), ink.Get());
+                        }
+                    }
+                }
+                // 水面微高光线
+                ink->SetColor(ColorF(0xffffffu));
+                ink->SetOpacity(0.55f);
+                dc->DrawLine(Point2F(r.left, baseY), Point2F(r.right, baseY), ink.Get(), 0.75f);
+                dc->PopLayer();
+            }
+        } else {
+            // 默认 Stroke：使用圆角几何 + 精确自定义虚线，100% 沿封面圆角路径顺滑包边
+            float inset = 0.85f;
+            float strokeW = 1.7f;
+            D2D1_RECT_F ir = RectF(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset);
+            float irad = std::max(1.f, cr - inset);
+            float iw = ir.right - ir.left;
+            float ih = ir.bottom - ir.top;
+            float perim = 2.f * (iw + ih - 4.f * irad) + 2.f * 3.14159265f * irad;
+            // 暗轨底环
+            ink->SetColor(ColorF(0xffffffu));
+            ink->SetOpacity(0.14f);
+            dc->DrawRoundedRectangle(RoundedRect(ir, irad, irad), ink.Get(), strokeW);
+            if (p > 0.005f) {
+                float filled = std::max(strokeW, perim * p);
+                float gap = std::max(0.01f, perim - filled + 4.f);
+                float dashes[2]{filled / strokeW, gap / strokeW};
+                D2D1_STROKE_STYLE_PROPERTIES props = StrokeStyleProperties(
+                    D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                    D2D1_LINE_JOIN_ROUND, 10.f, D2D1_DASH_STYLE_CUSTOM, 0.f);
+                ComPtr<ID2D1StrokeStyle> dashStyle;
+                if (SUCCEEDED(factory->CreateStrokeStyle(props, dashes, 2, &dashStyle))) {
+                    ink->SetColor(ColorF(accentRgb));
+                    ink->SetOpacity(0.96f);
+                    dc->DrawRoundedRectangle(RoundedRect(ir, irad, irad), ink.Get(), strokeW, dashStyle.Get());
+                }
+            }
+        }
+    }
+
+    // 精密双环空闲图标（与顶部卫星岛 / 常驻长条完全一致的视觉质感，彻底替代简笔画）
+    void drawIdleSourceGlyph(idle::Source src, float cx, float cy, float radius, const Frame& frame, bool lightBg) {
+        const auto& card = *frame.activity;
+        if (src == idle::Source::AiQuota) {
+            QuotaRow row{L"antigravity", L"AI", L"", L"",
+                static_cast<float>(std::clamp(card.idleState.percent, 0, 100)),
+                static_cast<float>(std::clamp(card.idleState.percent, 0, 100)),
+                static_cast<float>(std::clamp(card.idleState.percent, 0, 100))};
+            if (!card.quotaRows.empty()) row = card.quotaRows.front();
+            drawQuotaTileGlyph(row, cx, cy, radius, 1.f);
+        } else if (src == idle::Source::WirelessBattery) {
+            float pct = static_cast<float>(std::clamp(card.idleState.percent, 0, 100));
+            unsigned tint = card.idleState.lowAlert ? 0xf59e0bu : 0x34d399u;
+            tint = adjustAccentForContrast(tint, lightBg);
+            // 外圈精密进度环 + 居中精雕电池液面
+            drawQuotaArc(cx, cy, radius, 1.9f, pct, tint, 0.96f);
+            float bw = radius * 0.95f, bh = radius * 0.56f;
+            float bx = cx - bw * 0.5f - 0.8f, by = cy - bh * 0.5f;
+            ink->SetColor(ColorF(lightBg ? 0x0f172au : 0xffffffu));
+            ink->SetOpacity(0.85f);
+            dc->DrawRoundedRectangle(RoundedRect(RectF(bx, by, bx + bw, by + bh), 1.6f, 1.6f), ink.Get(), 1.15f);
+            dc->FillRoundedRectangle(RoundedRect(RectF(bx + bw + 0.8f, cy - bh * 0.22f, bx + bw + 2.2f, cy + bh * 0.22f), 0.7f, 0.7f), ink.Get());
+            float fillW = std::max(1.5f, (bw - 2.6f) * (pct / 100.f));
+            ink->SetColor(ColorF(tint));
+            ink->SetOpacity(0.98f);
+            dc->FillRoundedRectangle(RoundedRect(RectF(bx + 1.3f, by + 1.3f, bx + 1.3f + fillW, by + bh - 1.3f), 0.8f, 0.8f), ink.Get());
+        } else {
+            // 系统性能：与顶部常驻卫星岛 1:1 同款青蓝双环精密仪表盘
+            float cpuPct = card.residentCpu >= 0 ? static_cast<float>(std::clamp(card.residentCpu, 4, 100))
+                : static_cast<float>(std::clamp(card.idleState.percent, 4, 100));
+            float memPct = card.residentMem >= 0 ? static_cast<float>(std::clamp(card.residentMem, 4, 100)) : 52.f;
+            drawQuotaArc(cx, cy, radius, 2.0f, cpuPct, adjustAccentForContrast(0x22b8cfu, lightBg), 0.96f);
+            drawQuotaArc(cx, cy, radius * 0.64f, 1.8f, memPct, adjustAccentForContrast(0x3b82f6u, lightBg), 0.92f);
+            ink->SetColor(ColorF(0x38bdf8u));
+            ink->SetOpacity(0.32f);
+            dc->FillEllipse(Ellipse(Point2F(cx, cy), radius * 0.28f, radius * 0.28f), ink.Get());
+            ink->SetColor(ColorF(lightBg ? 0x0284c7u : 0xe0f2feu));
+            ink->SetOpacity(0.96f);
+            dc->FillEllipse(Ellipse(Point2F(cx, cy), radius * 0.14f, radius * 0.14f), ink.Get());
+        }
+        ink->SetColor(ColorF(ColorF::White));
+        ink->SetOpacity(1.f);
+    }
+
+    // 封面右下角播放器来源微角标（10dp 任务栏 / 8dp 侧边）
+    void paintPlayerBadge(float cx, float cy, float size, std::wstring_view sourceApp) {
+        if (sourceApp.empty()) return;
+        float r = size * 0.5f;
+        ink->SetColor(ColorF(0x0b0f17u));
+        ink->SetOpacity(0.92f);
+        dc->FillEllipse(Ellipse(Point2F(cx, cy), r + 1.f, r + 1.f), ink.Get());
+        if (sourceIcon) {
+            dc->DrawBitmap(sourceIcon.Get(), RectF(cx - r, cy - r, cx + r, cy + r), 1.f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            return;
+        }
+        unsigned tint = 0x60a5fau;
+        if (sourceApp.find(L"cloudmusic") != std::wstring_view::npos || sourceApp.find(L"Netease") != std::wstring_view::npos) tint = 0xe11d48u;
+        else if (sourceApp.find(L"QQMusic") != std::wstring_view::npos || sourceApp.find(L"qqmusic") != std::wstring_view::npos) tint = 0x10b981u;
+        else if (sourceApp.find(L"Spotify") != std::wstring_view::npos || sourceApp.find(L"spotify") != std::wstring_view::npos) tint = 0x22c55eu;
+        ink->SetColor(ColorF(tint));
+        ink->SetOpacity(1.f);
+        dc->FillEllipse(Ellipse(Point2F(cx, cy), r - 0.8f, r - 0.8f), ink.Get());
+    }
+
+    // 构建/复用单侧圆角竖胶囊几何（靠屏边 r=0，朝内 r=18dp）
+    ID2D1PathGeometry* getSidePillGeometry(float w, float h, bool rightEdge) {
+        if (sidePillGeo && std::abs(sidePillW - w) < 0.25f && std::abs(sidePillH - h) < 0.25f && sidePillRight == rightEdge) {
+            return sidePillGeo.Get();
+        }
+        sidePillGeo.Reset();
+        float r = std::min(sidedock::kInnerCornerRadius, std::min(w, h * 0.5f));
+        ComPtr<ID2D1PathGeometry> geo;
+        check(factory->CreatePathGeometry(&geo));
+        ComPtr<ID2D1GeometrySink> sink;
+        check(geo->Open(&sink));
+        if (!rightEdge) {
+            // 贴左屏边：左侧直角，右侧上下各 r=18dp 圆角
+            sink->BeginFigure(Point2F(0.f, 0.f), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(Point2F(w - r, 0.f));
+            sink->AddArc(ArcSegment(Point2F(w, r), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->AddLine(Point2F(w, h - r));
+            sink->AddArc(ArcSegment(Point2F(w - r, h), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->AddLine(Point2F(0.f, h));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        } else {
+            // 贴右屏边：右侧直角，左侧上下各 r=18dp 圆角
+            sink->BeginFigure(Point2F(r, 0.f), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(Point2F(w, 0.f));
+            sink->AddLine(Point2F(w, h));
+            sink->AddLine(Point2F(r, h));
+            sink->AddArc(ArcSegment(Point2F(0.f, h - r), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->AddLine(Point2F(0.f, r));
+            sink->AddArc(ArcSegment(Point2F(r, 0.f), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        }
+        check(sink->Close());
+        sidePillGeo = geo;
+        sidePillW = w;
+        sidePillH = h;
+        sidePillRight = rightEdge;
+        return sidePillGeo.Get();
+    }
+
+    // 展开卡右上角多 SMTC 会话切换胶囊（单会话可点击唤起播放器，多会话显示 1/N 循环切换）
+    void paintSessionPill(const Frame& frame, float cardW) {
+        if (!frame.live || frame.live->key.empty() || frame.live->sessionCount <= 1) return;
+        const Box sb = MusicLayout::sessionBox(cardW);
+        const bool hot = (frame.hover == Control::sessionSwitch);
+        ink->SetColor(ColorF(0xffffffu));
+        ink->SetOpacity(hot ? 0.22f : 0.12f);
+        dc->FillRoundedRectangle(RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 10.f, 10.f), ink.Get());
+        ink->SetOpacity(hot ? 0.36f : 0.20f);
+        dc->DrawRoundedRectangle(RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 10.f, 10.f), ink.Get(), 0.75f);
+        std::wstring cap = L"会话 " + std::to_wstring(frame.live->sessionIndex + 1) + L"/" + std::to_wstring(frame.live->sessionCount);
+        if (!labels[41] || cached[41] != cap) {
+            cached[41] = cap;
+            label(41, cap, L"Noto Sans SC", 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, sb.width - 8.f);
+            labels[41]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+        ink->SetColor(ColorF(0xffffffu));
+        text(41, sb.left + 4.f, sb.top + 2.5f, 0.92f);
+    }
+
+    // 侧边吸附方案一绘制（100% 复用顶部玄墨水晶/莫奈/随指光效 + 弹簧单壳体 Morph + 精确居中竖排逐字歌词）
+    void paintSideDock(const Frame& frame) {
+        const auto& card = *frame.activity;
+        const Box c = frame.sideCapsule;
+        const Box cardBox = frame.sideCard;
+        const bool rightEdge = frame.sideRight;
+
+        // 1. 磁吸预览态（拖动接近屏边 <24dp 时的半透明玄墨发光预览轮廓）
+        if (frame.sidePreview) {
+            auto* geo = getSidePillGeometry(c.width, c.height, rightEdge);
+            dc->SetTransform(Matrix3x2F::Translation(c.left, c.top));
+            ink->SetColor(ColorF(0x0b1220u));
+            ink->SetOpacity(0.55f);
+            dc->FillGeometry(geo, ink.Get());
+            ink->SetColor(ColorF(0x7dd3fcu));
+            ink->SetOpacity(0.85f);
+            dc->DrawGeometry(geo, ink.Get(), 1.5f);
+            dc->SetTransform(Matrix3x2F::Identity());
+            return;
+        }
+
+        // 2. 四轴独立弹簧实时壳体（展开/收起 + 右键隐藏/还原均丝滑过冲形变，1:1 复刻顶部灵动岛动效）
+        const float mix = std::clamp(frame.sideExpandMix, 0.f, 1.f);
+        const float hideMix = std::clamp(frame.sideHideMix, 0.f, 1.f);
+        const bool hasMorphBox = frame.sideMorphBox.width > 1.f && frame.sideMorphBox.height > 1.f;
+        const float morphL = hasMorphBox ? frame.sideMorphBox.left : std::lerp(c.left, cardBox.left, mix);
+        const float morphT = hasMorphBox ? frame.sideMorphBox.top : std::lerp(c.top, cardBox.top, mix);
+        const float morphW = hasMorphBox ? frame.sideMorphBox.width : std::lerp(c.width, cardBox.width, mix);
+        const float morphH = hasMorphBox ? frame.sideMorphBox.height : std::lerp(c.height, cardBox.height, mix);
+        const float morphRad = hasMorphBox
+            ? std::clamp(frame.sideMorphRadius, 2.f, std::min(morphW, morphH) * 0.5f)
+            : std::lerp(sidedock::kInnerCornerRadius, std::min(morphH * 0.5f, card.radius), mix);
+        const D2D1_RECT_F morphRect = RectF(morphL, morphT, morphL + morphW, morphT + morphH);
+
+        // 右键隐藏态完全收敛为侧边蓝色竖条（6x72dp）或在过渡中平滑混色
+        if (hideMix >= 0.96f) {
+            ink->SetColor(ColorF(0x3b82f6u));
+            ink->SetOpacity(0.92f);
+            dc->FillRoundedRectangle(RoundedRect(morphRect, morphRad, morphRad), ink.Get());
+            ink->SetColor(ColorF(0x93c5fdu));
+            ink->SetOpacity(0.65f);
+            dc->DrawRoundedRectangle(RoundedRect(morphRect, morphRad, morphRad), ink.Get(), 0.75f);
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity(1.f);
+            return;
+        }
+
+        CrystalParams cp{};
+        cp.rippleAge = frame.rippleAge;
+        cp.coverX = mix < 0.5f ? (morphW * 0.5f) : 43.f;
+        cp.coverY = mix < 0.5f ? 18.f : 41.f;
+        cp.coverRadius = mix < 0.5f ? 12.f : 25.f;
+
+        if (mix < 0.08f && hideMix < 0.08f) {
+            // 纯收起态：贴边直角 + 朝内 18dp 连续圆角，完整走顶部灵动岛同款玄墨水晶 + 随指光学边
+            auto* geo = getSidePillGeometry(morphW, morphH, rightEdge);
+            ComPtr<ID2D1TransformedGeometry> placedGeo;
+            factory->CreateTransformedGeometry(geo, Matrix3x2F::Translation(morphL, morphT), &placedGeo);
+            paintShell(morphRect, sidedock::kInnerCornerRadius, card, false, false,
+                frame.age, frame.playing, &cp, frame.hasCursor, frame.cursorX, frame.cursorY,
+                placedGeo.Get());
+        } else {
+            // Morph 展开/收起 & 隐藏过渡态：自由曲率超椭圆玄墨水晶卡片 + 隐藏蓝条平滑混色
+            paintShell(morphRect, morphRad, card, false, mix > 0.5f,
+                frame.age, frame.playing, &cp, frame.hasCursor, frame.cursorX, frame.cursorY);
+            if (hideMix > 0.02f) {
+                ink->SetColor(ColorF(0x3b82f6u));
+                ink->SetOpacity(0.92f * hideMix);
+                dc->FillRoundedRectangle(RoundedRect(morphRect, morphRad, morphRad), ink.Get());
+            }
+        }
+
+        // 3. 收起态内容层（展开 mix 0..0.35 或隐藏 hideMix 0..0.45 时丝滑淡出）
+        const float pillAlpha = std::clamp(1.f - mix / 0.35f, 0.f, 1.f) * std::clamp(1.f - hideMix / 0.45f, 0.f, 1.f);
+        if (pillAlpha > 0.01f) {
+            const float w = c.width;
+            const float h = c.height;
+            const unsigned accent = adjustAccentForContrast(resolveAccent(card), false);
+            const bool isIdle = (card.card == Card::clock) ||
+                (card.card == Card::music && (!frame.stripTiles.empty() || card.idleState.phase == idle::Phase::Idle));
+
+            if (card.card != Card::music && card.card != Card::clock) {
+                // 侧边活跃非音乐任务专属竖胶囊（番茄钟 / 倒计时 / 秒表 / 待办 / AI 配额）
+                float cx = c.left + w * 0.5f;
+                unsigned taskCol = card.card == Card::timer ? 0xf59e0bu
+                    : (card.card == Card::todo ? 0x10b981u : 0x38bdf8u);
+                float ringCy = c.top + 22.f;
+                float progPct = card.card == Card::timer
+                    ? std::clamp(card.progress * 100.f, 4.f, 100.f)
+                    : (card.card == Card::todo && card.todoTotalCount > 0
+                        ? std::clamp(static_cast<float>(card.todoDoneCount) * 100.f / static_cast<float>(card.todoTotalCount), 6.f, 100.f)
+                        : 72.f);
+                drawQuotaArc(cx, ringCy, 11.f, 2.2f, progPct, taskCol, 0.96f * pillAlpha);
+                if (card.card == Card::todo) {
+                    ink->SetColor(ColorF(taskCol));
+                    ink->SetOpacity(0.96f * pillAlpha);
+                    dc->DrawLine(Point2F(cx - 4.f, ringCy), Point2F(cx - 1.f, ringCy + 3.f), ink.Get(), 1.6f);
+                    dc->DrawLine(Point2F(cx - 1.f, ringCy + 3.f), Point2F(cx + 4.5f, ringCy - 3.f), ink.Get(), 1.6f);
+                } else if (card.card == Card::timer) {
+                    ink->SetColor(ColorF(taskCol));
+                    ink->SetOpacity(0.95f * pillAlpha);
+                    dc->DrawLine(Point2F(cx, ringCy), Point2F(cx, ringCy - 4.5f), ink.Get(), 1.5f);
+                    dc->DrawLine(Point2F(cx, ringCy), Point2F(cx + 3.5f, ringCy + 1.5f), ink.Get(), 1.5f);
+                } else {
+                    ink->SetColor(ColorF(taskCol));
+                    ink->SetOpacity(0.95f * pillAlpha);
+                    dc->FillEllipse(Ellipse(Point2F(cx, ringCy), 3.f, 3.f), ink.Get());
+                }
+
+                // 中部数值/倒计时：番茄钟 "24:54" 拆成上下两行大号等宽数字，一眼清晰
+                std::wstring topVal = card.value.empty() ? card.title : card.value;
+                std::wstring botVal;
+                if (auto colon = topVal.find(L':'); colon != std::wstring::npos) {
+                    botVal = topVal.substr(colon + 1);
+                    topVal = topVal.substr(0, colon);
+                } else if (card.card == Card::todo) {
+                    topVal = std::to_wstring(card.todoDoneCount);
+                    botVal = L"/" + std::to_wstring(card.todoTotalCount);
+                }
+                if (!labels[47] || cached[47] != topVal) {
+                    cached[47] = topVal;
+                    label(47, topVal, L"Google Sans Flex", 13.f, DWRITE_FONT_WEIGHT_BOLD, w - 2.f);
+                    labels[47]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                }
+                ink->SetColor(ColorF(0xffffffu));
+                text(47, c.left + 1.f, c.top + 52.f, 0.96f * pillAlpha);
+                if (!botVal.empty()) {
+                    if (!labels[48] || cached[48] != botVal) {
+                        cached[48] = botVal;
+                        label(48, botVal, L"Google Sans Flex", 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 2.f);
+                        labels[48]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    }
+                    ink->SetColor(ColorF(taskCol));
+                    text(48, c.left + 1.f, c.top + 70.f, 0.92f * pillAlpha);
+                }
+                // 短标签
+                std::wstring tagStr = card.card == Card::timer ? L"专注" : (card.card == Card::todo ? L"待办" : L"额度");
+                if (!labels[49] || cached[49] != tagStr) {
+                    cached[49] = tagStr;
+                    label(49, tagStr, L"Noto Sans SC", 9.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 2.f);
+                    labels[49]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                }
+                ink->SetColor(ColorF(0x94a3b8u));
+                text(49, c.left + 1.f, c.top + 96.f, 0.85f * pillAlpha);
+
+                // 底部状态点 / 多任务卫星微徽章
+                float dotY = c.top + h - 10.f;
+                if (card.hasSatellite()) {
+                    unsigned satCol = card.secondary == L"music" ? 0x34d399u : 0x38bdf8u;
+                    ink->SetColor(ColorF(satCol));
+                    ink->SetOpacity(0.24f * pillAlpha);
+                    dc->FillEllipse(Ellipse(Point2F(cx, dotY), 6.5f, 6.5f), ink.Get());
+                    ink->SetOpacity(0.95f * pillAlpha);
+                    dc->DrawEllipse(Ellipse(Point2F(cx, dotY), 4.8f, 4.8f), ink.Get(), 1.3f);
+                    dc->FillEllipse(Ellipse(Point2F(cx, dotY), 1.8f, 1.8f), ink.Get());
+                } else {
+                    ink->SetColor(ColorF(card.running ? taskCol : 0x94a3b8u));
+                    ink->SetOpacity(0.95f * pillAlpha);
+                    dc->FillEllipse(Ellipse(Point2F(cx, dotY), 2.5f, 2.5f), ink.Get());
+                }
+            } else if (isIdle) {
+                // 侧边常驻完整视图（48dp 宽自适应高）：100% 复用顶部常驻用户启用的微件列表与排序（frame.stripTiles）
+                const float cx = c.left + w * 0.5f;
+                auto drawSideText = [&](std::wstring_view s, float x, float y, float tw, float th, float sz,
+                                        DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha) {
+                    drawCachedUiText(s, x, y, tw, th, sz, wt, rgb, alpha * pillAlpha, DWRITE_TEXT_ALIGNMENT_CENTER);
+                };
+                auto drawSideRing = [&](float topY, int pct, const wchar_t* tag, unsigned col) {
+                    const bool valid = pct >= 0;
+                    const float ringCy = topY + 12.f;
+                    drawQuotaArc(cx, ringCy, 10.f, 2.1f, valid ? static_cast<float>(std::clamp(pct, 4, 100)) : 0.f,
+                                 col, (valid ? 0.96f : 0.35f) * pillAlpha);
+                    std::wstring pStr = valid ? std::to_wstring(std::clamp(pct, 0, 100)) : L"—";
+                    drawSideText(pStr, cx - 12.f, ringCy - 7.f, 24.f, 14.f, 8.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, valid ? 0.96f : 0.4f);
+                    drawSideText(tag, c.left + 1.f, topY + 24.f, w - 2.f, 13.f, 8.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, col, 0.90f);
+                };
+
+                SYSTEMTIME st{};
+                GetLocalTime(&st);
+                if (frame.stripTiles.empty()) {
+                    wchar_t hmBuf[16]{};
+                    swprintf_s(hmBuf, L"%02u:%02u", st.wHour, st.wMinute);
+                    wchar_t mdBuf[16]{};
+                    swprintf_s(mdBuf, L"%02u/%02u", st.wMonth, st.wDay);
+                    drawSideText(hmBuf, c.left + 1.f, c.top + 12.f, w - 2.f, 18.f, 11.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.96f);
+                    drawSideText(mdBuf, c.left + 1.f, c.top + 30.f, w - 2.f, 14.f, 8.5f, DWRITE_FONT_WEIGHT_NORMAL, 0x94a3b8u, 0.85f);
+                }
+                for (size_t i = 0; i < frame.stripTiles.size(); ++i) {
+                    const auto& tile = frame.stripTiles[i];
+                    const float ty = c.top + tile.x;
+                    const float th = tile.width;
+                    if (i > 0) {
+                        ink->SetColor(ColorF(0xffffffu));
+                        ink->SetOpacity(0.11f * pillAlpha);
+                        dc->FillRoundedRectangle(RoundedRect(RectF(cx - 10.f, ty - 2.5f, cx + 10.f, ty - 1.5f), 0.5f, 0.5f), ink.Get());
+                    }
+
+                    if (tile.isOverflow) {
+                        std::wstring badge = L"+" + std::to_wstring(std::max(1, frame.stripOverflowCount));
+                        drawSideText(badge, c.left + 1.f, ty, w - 2.f, th, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x94a3b8u, 0.90f);
+                    } else if (tile.id == L"clock") {
+                        wchar_t hmBuf[16]{};
+                        swprintf_s(hmBuf, L"%02u:%02u", st.wHour, st.wMinute);
+                        wchar_t mdBuf[16]{};
+                        swprintf_s(mdBuf, L"%02u/%02u", st.wMonth, st.wDay);
+                        drawSideText(hmBuf, c.left + 1.f, ty, w - 2.f, 17.f, 11.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.96f);
+                        drawSideText(mdBuf, c.left + 1.f, ty + 16.f, w - 2.f, 13.f, 8.5f, DWRITE_FONT_WEIGHT_NORMAL, 0x94a3b8u, 0.85f);
+                    } else if (tile.id == L"weather") {
+                        const bool valid = card.residentWeatherTemp > -900;
+                        ink->SetColor(ColorF(valid ? 0xf59e0bu : 0xffffffu));
+                        ink->SetOpacity((valid ? 0.95f : 0.35f) * pillAlpha);
+                        dc->FillEllipse(Ellipse(Point2F(cx, ty + 9.f), 5.f, 5.f), ink.Get());
+                        std::wstring tempStr = valid ? (std::to_wstring(card.residentWeatherTemp) + L"°") : L"—";
+                        drawSideText(tempStr, c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, valid ? 0.95f : 0.4f);
+                    } else if (tile.id == L"battery") {
+                        const int pct = card.residentHostBattery;
+                        const unsigned col = pct < 0 ? 0xffffffu : (pct <= 10 ? 0xef4444u : (pct <= 20 ? 0xff9f0au : 0x30d158u));
+                        drawSideRing(ty, pct, L"BAT", col);
+                    } else if (tile.id == L"devices") {
+                        const int pct = card.residentDeviceBattery;
+                        const unsigned col = pct < 0 ? 0xffffffu : (pct <= 10 ? 0xef4444u : (pct <= 20 ? 0xf59e0bu : 0x10b981u));
+                        drawSideRing(ty, pct, L"DEV", col);
+                    } else if (tile.id == L"ai_quota") {
+                        const int pct = !card.residentQuotaPcts.empty() ? card.residentQuotaPcts[0] : card.residentQuotaPct;
+                        const unsigned col = pct < 0 ? 0xffffffu : (pct <= 5 ? 0xef4444u : (pct <= 15 ? 0xf59e0bu : 0x38bdf8u));
+                        drawSideRing(ty, pct, L"AI", col);
+                    } else if (tile.id == L"todo") {
+                        const unsigned pending = card.todoTotalCount >= card.todoDoneCount ? (card.todoTotalCount - card.todoDoneCount) : 0;
+                        ink->SetColor(ColorF(0x1677ffu));
+                        ink->SetOpacity(0.95f * pillAlpha);
+                        dc->DrawEllipse(Ellipse(Point2F(cx, ty + 9.f), 5.2f, 5.2f), ink.Get(), 1.5f);
+                        drawSideText(std::to_wstring(pending) + L"项", c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.94f);
+                    } else if (tile.id == L"system_load") {
+                        std::wstring cStr = card.residentCpu >= 0 ? (L"C " + std::to_wstring(card.residentCpu) + L"%") : L"C —";
+                        std::wstring mStr = card.residentMem >= 0 ? (L"M " + std::to_wstring(card.residentMem) + L"%") : L"M —";
+                        drawSideText(cStr, c.left + 1.f, ty + 1.f, w - 2.f, 15.f, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x22b8cfu, 0.94f);
+                        drawSideText(mStr, c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x3b82f6u, 0.92f);
+                    } else if (tile.id == L"cpu") {
+                        drawSideRing(ty, card.residentCpu, L"CPU", 0x22b8cfu);
+                    } else if (tile.id == L"gpu") {
+                        drawSideRing(ty, card.residentGpu, L"GPU", 0x6366f1u);
+                    } else if (tile.id == L"memory") {
+                        drawSideRing(ty, card.residentMem, L"RAM", 0x3b82f6u);
+                    } else if (tile.id == L"network") {
+                        std::wstring up = L"↑" + persistent::fmtBytesRate(card.residentNetTxKbps, true);
+                        std::wstring dn = L"↓" + persistent::fmtBytesRate(card.residentNetRxKbps, true);
+                        drawSideText(up, c.left + 1.f, ty + 1.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x38bdf8u, 0.94f);
+                        drawSideText(dn, c.left + 1.f, ty + 16.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x30d158u, 0.94f);
+                    } else if (tile.id == L"disk") {
+                        std::wstring r = L"R" + persistent::fmtBytesRate(card.residentDiskReadKbps, true);
+                        std::wstring wr = L"W" + persistent::fmtBytesRate(card.residentDiskWriteKbps, true);
+                        drawSideText(r, c.left + 1.f, ty + 1.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.90f);
+                        drawSideText(wr, c.left + 1.f, ty + 16.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_NORMAL, 0x94a3b8u, 0.84f);
+                    }
+                }
+
+                // 底部多任务卫星微徽章（有后台任务可一键切换）
+                if (card.hasSatellite()) {
+                    float dotY = c.top + h - 10.f;
+                    unsigned satCol = card.secondary == L"todos" ? 0xf3d79bu
+                        : (card.secondary == L"timer" ? 0xf59e0bu : 0x38bdf8u);
+                    ink->SetColor(ColorF(satCol));
+                    ink->SetOpacity(0.24f * pillAlpha);
+                    dc->FillEllipse(Ellipse(Point2F(cx, dotY), 6.5f, 6.5f), ink.Get());
+                    ink->SetOpacity(0.95f * pillAlpha);
+                    dc->DrawEllipse(Ellipse(Point2F(cx, dotY), 4.8f, 4.8f), ink.Get(), 1.3f);
+                    dc->FillEllipse(Ellipse(Point2F(cx, dotY), 1.8f, 1.8f), ink.Get());
+                }
+            } else {
+                // 播歌态（36x168dp，纯音乐退化 36x88dp）
+                float coverSize = 24.f;
+                float coverX = c.left + (w - coverSize) * 0.5f;
+                float coverY = c.top + 6.f;
+                D2D1_RECT_F coverR = RectF(coverX, coverY, coverX + coverSize, coverY + coverSize);
+                if (cover) {
+                    coverBrush->SetTransform(Matrix3x2F::Scale(coverSize / cover->GetSize().width, coverSize / cover->GetSize().height) * Matrix3x2F::Translation(coverX, coverY));
+                    coverBrush->SetOpacity(pillAlpha);
+                    dc->FillRoundedRectangle(RoundedRect(coverR, 7.f, 7.f), coverBrush.Get());
+                    coverBrush->SetOpacity(1.f);
+                } else {
+                    ink->SetColor(ColorF(0x1e293bu));
+                    ink->SetOpacity(0.9f * pillAlpha);
+                    dc->FillRoundedRectangle(RoundedRect(coverR, 7.f, 7.f), ink.Get());
+                }
+                paintCoverProgress(coverR, 7.f, frame.progress, accent, card.sideDock.coverProgressStyle,
+                    frame.age, frame.playing && !card.idleState.stopMediaAnimation);
+                if (frame.live && !frame.live->source.empty()) {
+                    paintPlayerBadge(coverR.right - 2.5f, coverR.bottom - 2.5f, 8.f, frame.live->source);
+                }
+
+                std::wstring lyric = frame.live ? frame.live->line : std::wstring(L"晚风经过海岸");
+                if (lyric.empty() && h <= sidedock::kCapsuleHeightInstrumental + 4.f) {
+                    // 纯音乐/无歌词退化：4 根精致横向微频谱条
+                    float midY = coverR.bottom + 14.f;
+                    for (int i = 0; i < 4; ++i) {
+                        float wave = (frame.playing && !card.idleState.stopMediaAnimation)
+                            ? (0.35f + 0.65f * std::abs(std::sin(frame.age * 4.5f + static_cast<float>(i) * 1.15f)))
+                            : 0.32f;
+                        float bw = 4.f + 12.f * wave;
+                        float bx = c.left + (w - bw) * 0.5f;
+                        float by = midY + i * 6.5f;
+                        ink->SetColor(ColorF(accent));
+                        ink->SetOpacity(0.92f * pillAlpha);
+                        dc->FillRoundedRectangle(RoundedRect(RectF(bx, by, bx + bw, by + 2.6f), 1.3f, 1.3f), ink.Get());
+                    }
+                } else {
+                    if (lyric.empty() && frame.live) lyric = frame.live->title;
+                    const float areaTop = coverR.bottom + 8.f;
+                    const float areaH = std::max(40.f, h - (areaTop - c.top) - 18.f);
+                    const bool latin = card.sideDock.englishRotate90 && sidedock::isLatinDominant(lyric);
+                    if (!sideVertLayout || sideVertText != lyric || sideVertLatin != latin) {
+                        sideVertText = lyric;
+                        sideVertLatin = latin;
+                        sideLyricSince = std::chrono::steady_clock::now();
+                        ComPtr<IDWriteTextFormat> fmt;
+                        check(write->CreateTextFormat(familyOf(lyric), collection.Get(), DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.f, L"zh-CN", &fmt));
+                        check(fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
+                        if (!latin) {
+                            check(fmt->SetReadingDirection(DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
+                            check(fmt->SetFlowDirection(DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT));
+                        }
+                        check(write->CreateTextLayout(lyric.data(), static_cast<UINT32>(lyric.size()), fmt.Get(),
+                            latin ? 512.f : 32.f, latin ? 26.f : 512.f, sideVertLayout.ReleaseAndGetAddressOf()));
+                        DWRITE_TEXT_METRICS tm{};
+                        if (SUCCEEDED(sideVertLayout->GetMetrics(&tm))) {
+                            sideVertLeft = tm.left;
+                            sideVertWidth = tm.width;
+                            sideVertHeight = tm.height;
+                            sideVertScrollH = latin ? tm.width : tm.height;
+                        }
+                    }
+                    if (!sideFeatherLayer) check(dc->CreateLayer(&sideFeatherLayer));
+                    if (!sideFeatherBrush || std::abs(sideFeatherHeight - areaH) > 0.5f) {
+                        sideFeatherHeight = areaH;
+                        float fStop = std::clamp(10.f / std::max(areaH, 30.f), 0.04f, 0.22f);
+                        D2D1_GRADIENT_STOP stops[]{
+                            {0.f, ColorF(ColorF::White, 0.f)},
+                            {fStop, ColorF(ColorF::White, 1.f)},
+                            {1.f - fStop, ColorF(ColorF::White, 1.f)},
+                            {1.f, ColorF(ColorF::White, 0.f)},
+                        };
+                        ComPtr<ID2D1GradientStopCollection> sc;
+                        check(dc->CreateGradientStopCollection(stops, ARRAYSIZE(stops), &sc));
+                        check(dc->CreateLinearGradientBrush(
+                            LinearGradientBrushProperties(Point2F(0.f, areaTop), Point2F(0.f, areaTop + areaH)),
+                            sc.Get(), sideFeatherBrush.ReleaseAndGetAddressOf()));
+                    } else {
+                        // 拖动到屏幕下方时 areaTop 发生变化，必须同步更新渐变起止点，否则羽化遮罩会把下方歌词擦除！
+                        sideFeatherBrush->SetStartPoint(Point2F(0.f, areaTop));
+                        sideFeatherBrush->SetEndPoint(Point2F(0.f, areaTop + areaH));
+                    }
+
+                    // 双栏中文翻译（与顶部灵动岛一致：有译文且开启 compactTranslation 时竖排并列展示）
+                    std::wstring trans = (card.compactTranslation && frame.live && !frame.live->translation.empty())
+                        ? frame.live->translation : std::wstring{};
+                    const bool hasTrans = !trans.empty() && w >= 44.f;
+                    if (hasTrans && (!sideTransLayout || sideTransText != trans)) {
+                        sideTransText = trans;
+                        ComPtr<IDWriteTextFormat> tfmt;
+                        check(write->CreateTextFormat(familyOf(trans), collection.Get(), DWRITE_FONT_WEIGHT_NORMAL,
+                            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 9.5f, L"zh-CN", &tfmt));
+                        check(tfmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
+                        check(tfmt->SetReadingDirection(DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
+                        check(tfmt->SetFlowDirection(DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT));
+                        check(write->CreateTextLayout(trans.data(), static_cast<UINT32>(trans.size()), tfmt.Get(),
+                            22.f, 512.f, sideTransLayout.ReleaseAndGetAddressOf()));
+                        DWRITE_TEXT_METRICS ttm{};
+                        if (SUCCEEDED(sideTransLayout->GetMetrics(&ttm))) {
+                            sideTransLeft = ttm.left;
+                            sideTransWidth = ttm.width;
+                            sideTransHeight = ttm.height;
+                        }
+                    }
+
+                    // 计算逐字进度与柔和单向平滑滚动（按当前歌词行停留时长计算，绝不跳帧乱滚）
+                    bool hasWordTiming = frame.live && !frame.live->line.empty() && frame.live->wordEnd > 0;
+                    float lyricFrac = 1.f;
+                    if (hasWordTiming) {
+                        float charProg = (static_cast<float>(frame.live->wordStart) +
+                            static_cast<float>(frame.live->wordEnd - frame.live->wordStart) * std::clamp(frame.wordFraction, 0.f, 1.f))
+                            / static_cast<float>(std::max<size_t>(1, frame.live->line.size()));
+                        lyricFrac = std::clamp(charProg, 0.f, 1.f);
+                    }
+                    const float lineAge = std::max(0.f, std::chrono::duration<float>(
+                        std::chrono::steady_clock::now() - sideLyricSince).count());
+                    const float innerPad = 10.f;
+                    const float usableH = std::max(24.f, areaH - innerPad * 2.f);
+                    auto calcMarqueeScroll = [&](float contentH) -> float {
+                        if (contentH <= usableH) return 0.f;
+                        float overflow = contentH - usableH;
+                        // 开头停顿 0.8s 让读者看清前几个字，然后 16dp/s 恒速单向滚到句尾并稳停，切行自动重置
+                        constexpr float startPause = 0.8f;
+                        constexpr float speed = 16.f;
+                        if (lineAge <= startPause) return 0.f;
+                        return std::min(overflow, (lineAge - startPause) * speed);
+                    };
+                    float scrollOffset = calcMarqueeScroll(sideVertScrollH);
+                    float baseTop = (sideVertScrollH <= usableH)
+                        ? (areaTop + (areaH - sideVertScrollH) * 0.5f)
+                        : (areaTop + innerPad - scrollOffset);
+                    float sungCutY = baseTop + sideVertScrollH * lyricFrac;
+
+                    // 双栏分轨：主栏（原文）偏右半轨，副栏（中文翻译）偏左半轨；单栏时严格居中
+                    const float mainLaneLeft = hasTrans ? (c.left + w * 0.48f) : c.left;
+                    const float mainLaneW = hasTrans ? (w * 0.52f) : w;
+                    const float transLaneLeft = c.left + 2.f;
+                    const float transLaneW = w * 0.46f;
+
+                    D2D1_LAYER_PARAMETERS1 lp = LayerParameters1(RectF(c.left, areaTop, c.left + w, areaTop + areaH));
+                    lp.opacityBrush = sideFeatherBrush.Get();
+                    dc->PushLayer(lp, sideFeatherLayer.Get());
+
+                    auto drawVertText = [&](unsigned rgb, float alpha) {
+                        ink->SetColor(ColorF(rgb));
+                        ink->SetOpacity(alpha * pillAlpha);
+                        if (latin) {
+                            // 顺时针 90° 后按真实行高严格居中于主栏轨道
+                            float cx = mainLaneLeft + (mainLaneW + sideVertHeight) * 0.5f;
+                            dc->SetTransform(Matrix3x2F::Rotation(90.f, Point2F(0.f, 0.f)) *
+                                Matrix3x2F::Translation(cx, baseTop));
+                            dc->DrawTextLayout(Point2F(0.f, 0.f), sideVertLayout.Get(), ink.Get());
+                            dc->SetTransform(Matrix3x2F::Identity());
+                        } else {
+                            // DirectWrite RTL-Vertical 度量精确居中于主栏轨道
+                            float drawX = mainLaneLeft + (mainLaneW - sideVertWidth) * 0.5f - sideVertLeft;
+                            dc->DrawTextLayout(Point2F(drawX, baseTop), sideVertLayout.Get(), ink.Get());
+                        }
+                    };
+
+                    // 侧边逐字彩色涂色：与顶部灵动岛 100% 保持一致（封面主色或用户自定歌词高亮色）
+                    const unsigned sungColor = adjustAccentForContrast(card.lyricColorFromCover ? accent : card.lyricColor, false);
+                    if (card.wordHighlight) {
+                        drawVertText(0xffffffu, 0.45f);
+                        if (sungCutY > areaTop) {
+                            dc->PushAxisAlignedClip(RectF(c.left, areaTop, c.left + w, std::min(areaTop + areaH, sungCutY)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                            drawVertText(sungColor, 1.0f);
+                            dc->PopAxisAlignedClip();
+                        }
+                    } else {
+                        drawVertText(sungColor, 0.96f);
+                    }
+
+                    // 副栏：中文翻译竖排展示（端正直立 + 柔和透明 + 长句平滑同步滚动）
+                    if (hasTrans && sideTransLayout) {
+                        float transScroll = calcMarqueeScroll(sideTransHeight);
+                        float transTop = (sideTransHeight <= usableH)
+                            ? (areaTop + (areaH - sideTransHeight) * 0.5f)
+                            : (areaTop + innerPad - transScroll);
+                        float transX = transLaneLeft + (transLaneW - sideTransWidth) * 0.5f - sideTransLeft;
+                        ink->SetColor(ColorF(0xe2e8f0u));
+                        ink->SetOpacity(0.68f * pillAlpha);
+                        dc->DrawTextLayout(Point2F(transX, transTop), sideTransLayout.Get(), ink.Get());
+                    }
+                    dc->PopLayer();
+                }
+
+                // 底部状态指示：若有其他运行中的灵动岛任务（hasSatellite），显示精致卫星微徽章提醒且支持点击切卡；否则显示 5x5dp 播放状态点
+                float dotY = c.top + h - 10.f;
+                float dotX = c.left + w * 0.5f;
+                if (card.hasSatellite()) {
+                    unsigned satCol = card.secondary == L"todos" ? 0xf3d79bu
+                        : (card.secondary == L"timer" ? 0xf59e0bu
+                        : (card.secondary == L"quota" ? 0x38bdf8u : 0x22b8cfu));
+                    ink->SetColor(ColorF(satCol));
+                    ink->SetOpacity(0.22f * pillAlpha);
+                    dc->FillEllipse(Ellipse(Point2F(dotX, dotY), 6.8f, 6.8f), ink.Get());
+                    ink->SetOpacity(0.95f * pillAlpha);
+                    dc->DrawEllipse(Ellipse(Point2F(dotX, dotY), 5.2f, 5.2f), ink.Get(), 1.35f);
+                    dc->FillEllipse(Ellipse(Point2F(dotX, dotY), 2.0f, 2.0f), ink.Get());
+                } else {
+                    bool activePlay = frame.playing && !card.idleState.stopMediaAnimation;
+                    if (activePlay) {
+                        ink->SetColor(ColorF(0x34d399u));
+                        ink->SetOpacity(0.28f * pillAlpha);
+                        dc->FillEllipse(Ellipse(Point2F(dotX, dotY), 4.8f, 4.8f), ink.Get());
+                    }
+                    ink->SetColor(ColorF(activePlay ? 0x34d399u : 0x94a3b8u));
+                    ink->SetOpacity(0.95f * pillAlpha);
+                    dc->FillEllipse(Ellipse(Point2F(dotX, dotY), 2.5f, 2.5f), ink.Get());
+                }
+            }
+        }
+
+        // 4. 横向向内 Morph 展开标准 Tier M/L 卡片内容层（mix: 0.35 -> 1.0 丝滑淡入）
+        const float cardAlpha = std::clamp((mix - 0.35f) / 0.65f, 0.f, 1.f);
+        if (cardAlpha > 0.01f) {
+            float side = 50.f, coverX = 18.f, coverY = 16.f, center = coverY + side / 2.f;
+            bool panel = card.card == Card::music && card.panel;
+            if (card.card == Card::music) {
+                transport.prepare(dc.Get(), demoCover, card.transport);
+                progress.prepare(dc.Get(), card.style, 0xffffff);
+            }
+            if (panel) {
+                preparePanel(frame);
+                const auto& box = card.panel->boxes[0];
+                if (box.width) { coverX = box.left; coverY = box.top; side = box.width; center = coverY + side / 2.f; }
+            }
+            auto origin = Matrix3x2F::Translation(morphL, morphT);
+            dc->SetTransform(origin);
+            dc->PushAxisAlignedClip(RectF(0, 0, morphW, morphH), D2D1_ANTIALIAS_MODE_ALIASED);
+            if (panel) paintPanel(frame, origin, cardAlpha, side, coverX, coverY, center);
+            else if (card.card == Card::music) {
+                paintMusic(frame, origin, cardAlpha, cardAlpha, side, coverX, coverY, center);
+                paintSessionPill(frame, morphW);
+            }
+            else paintActivity(frame, cardAlpha, cardAlpha);
+            dc->PopAxisAlignedClip();
+            dc->SetTransform(Matrix3x2F::Identity());
+        }
+        ink->SetColor(ColorF(ColorF::White));
+        ink->SetOpacity(1.f);
+    }
+
     void paintTaskbarStrip(const Frame& frame) {
         const auto& card = *frame.activity;
         const Box c = frame.taskbarCapsule;
@@ -2083,10 +2926,37 @@ struct Renderer::Resources {
             }
         };
 
-        const bool hasTrack = card.card == Card::music && (!frame.live || !frame.live->key.empty());
-        const float badgeSize = std::clamp(c.height - 10.f, 24.f, 28.f);
+        const bool isIdleChain = (card.idleState.phase == idle::Phase::Idle &&
+            card.idleState.activeSource != idle::Source::None);
+        const bool hasTrack = card.card == Card::music && !isIdleChain && (!frame.live || !frame.live->key.empty());
+        const float badgeSize = std::clamp(c.height - 10.f, 22.f, 28.f);
         const float badgeX = c.left + 6.f;
         const float badgeY = c.top + (c.height - badgeSize) * 0.5f;
+
+        if (isIdleChain) {
+            // 任务栏空闲态三级瀑布回退链（时间 + 精密双环 + 完整主副指标，绝不缺信息）
+            unsigned tint = card.idleState.lowAlert ? 0xf59e0bu
+                : (card.idleState.activeSource == idle::Source::AiQuota ? 0x0ea5e9u
+                : (card.idleState.activeSource == idle::Source::WirelessBattery ? 0x10b981u : 0x22b8cfu));
+            tint = adjustAccentForContrast(tint, light);
+            auto cc = Point2F(badgeX + badgeSize * 0.5f, badgeY + badgeSize * 0.5f);
+            drawIdleSourceGlyph(card.idleState.activeSource, cc.x, cc.y, badgeSize * 0.44f, frame, light);
+            SYSTEMTIME st{};
+            GetLocalTime(&st);
+            wchar_t hm[16]{};
+            swprintf_s(hm, L"%02u:%02u", st.wHour, st.wMinute);
+            std::wstring fullTitle = std::wstring(hm) + L" · " + card.idleState.title;
+            float tx = badgeX + badgeSize + 9.f;
+            float tw = std::max(60.f, c.left + c.width - tx - 10.f);
+            prepLabel(36, fullTitle, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, tw);
+            prepLabel(37, card.idleState.subtitle, 11.f, DWRITE_FONT_WEIGHT_NORMAL, tw);
+            ink->SetColor(ColorF(card.idleState.lowAlert ? tint : textMain));
+            text(36, tx, c.top + 2.f, 1.f);
+            ink->SetColor(ColorF(textMuted));
+            text(37, tx, c.top + 18.f, 0.9f);
+            ink->SetColor(ColorF(ColorF::White));
+            return;
+        }
 
         if (!hasTrack && (card.card == Card::music || card.card == Card::clock)) {
             // 常驻时间/日期条
@@ -2155,22 +3025,29 @@ struct Renderer::Resources {
             return;
         }
 
-        // 音乐逐字歌词微条
+        // 音乐逐字歌词微条（封面描边/注水波浪进度 + WCAG 主色 + 播放器角标）
+        const unsigned tbAccent = adjustAccentForContrast(card.lyricColorFromCover ? extractedAccent : card.lyricColor, light);
+        const D2D1_RECT_F badgeRect = RectF(badgeX, badgeY, badgeX + badgeSize, badgeY + badgeSize);
         if (cover) {
             coverBrush->SetTransform(Matrix3x2F::Scale(badgeSize / cover->GetSize().width, badgeSize / cover->GetSize().height) * Matrix3x2F::Translation(badgeX, badgeY));
-            dc->FillRoundedRectangle(RoundedRect(RectF(badgeX, badgeY, badgeX + badgeSize, badgeY + badgeSize), 6, 6), coverBrush.Get());
+            dc->FillRoundedRectangle(RoundedRect(badgeRect, 6, 6), coverBrush.Get());
         } else {
             ink->SetColor(ColorF(badgeBg));
             ink->SetOpacity(badgeBgAlpha);
-            dc->FillRoundedRectangle(RoundedRect(RectF(badgeX, badgeY, badgeX + badgeSize, badgeY + badgeSize), 6, 6), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(badgeRect, 6, 6), ink.Get());
+        }
+        paintCoverProgress(badgeRect, 6.f, frame.progress, tbAccent, card.taskbar.coverProgressStyle,
+            frame.age, frame.playing && !card.idleState.stopMediaAnimation);
+        if (card.taskbar.showPlayerBadge && frame.live && !frame.live->source.empty()) {
+            paintPlayerBadge(badgeRect.right - 2.f, badgeRect.bottom - 2.f, 10.f, frame.live->source);
         }
         ink->SetColor(ColorF(light ? 0x0f172au : 0xffffffu));
         ink->SetOpacity(0.10f);
-        dc->DrawRoundedRectangle(RoundedRect(RectF(badgeX, badgeY, badgeX + badgeSize, badgeY + badgeSize), 6, 6), ink.Get(), 0.75f);
+        dc->DrawRoundedRectangle(RoundedRect(badgeRect, 6, 6), ink.Get(), 0.75f);
 
         auto btns = taskbarWidgetButtons(c);
         float rightBound = c.left + c.width - 12.f;
-        if (hovered) {
+        if (hovered && frame.taskbarShowControls) {
             rightBound = btns[0].second.left - 8.f;
             for (const auto& [ctrl, box] : btns) {
                 bool hot = frame.hover == ctrl;
@@ -2209,7 +3086,10 @@ struct Renderer::Resources {
 
         float tx = badgeX + badgeSize + 9.f;
         float tw = std::max(40.f, rightBound - tx);
-        std::wstring_view mainLine = frame.live ? std::wstring_view(primary) : (frame.alternate ? L"夜の向こう" : L"晚风经过海岸");
+        std::wstring noLyricFallback = frame.live ? resolveNoLyricText(frame, card.taskbar.noLyricDisplay) : std::wstring{};
+        std::wstring_view mainLine = frame.live
+            ? (frame.live->line.empty() ? std::wstring_view(noLyricFallback) : std::wstring_view(primary))
+            : (frame.alternate ? L"夜の向こう" : L"晚风经过海岸");
         std::wstring subLine;
         if (frame.live) {
             if (card.compactTranslation && !frame.live->translation.empty()) subLine = frame.live->translation;
@@ -2234,7 +3114,7 @@ struct Renderer::Resources {
             text(36, tx, c.top + 2.f, 0.56f);
             if (cutoff > 0.f) {
                 dc->PushAxisAlignedClip(RectF(tx - 1.f, c.top, tx + cutoff, c.top + c.height), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                ink->SetColor(ColorF(light ? 0x0f62feu : card.lyricColor));
+                ink->SetColor(ColorF(tbAccent));
                 text(36, tx, c.top + 2.f, 1.f);
                 dc->PopAxisAlignedClip();
             }
@@ -2243,7 +3123,7 @@ struct Renderer::Resources {
             text(36, tx, c.top + 2.f, 1.f);
         }
         ink->SetColor(ColorF(textMuted));
-        text(37, tx, c.top + 18.5f, 0.9f);
+        text(37, tx, c.top + 17.5f, 0.9f);
         dc->PopAxisAlignedClip();
 
         // 底部细进度丝
@@ -2264,12 +3144,42 @@ struct Renderer::Resources {
 
     void render(const Frame& frame) {
         prepareActivity(frame);
-        if (!frame.bottom) updateCover(frame);
+        if (!frame.bottom) {
+            updateCover(frame);
+            if (frame.live && !frame.live->source.empty() && displayedSource != frame.live->source) {
+                displayedSource = frame.live->source;
+                sourceIcon = loadAppIcon(displayedSource);
+            }
+        }
         if (frame.live) updateText(frame);
         else if (!frame.bottom && compactFont!=frame.activity->fontSize) {
             compactFont = frame.activity->fontSize;
             label(4,L"晚风经过海岸",L"Noto Sans SC",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
             label(5,L"夜の向こう",L"Noto Sans JP",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
+        }
+        if (frame.topSnapPreview) {
+            dc->BeginDraw();
+            dc->Clear(ColorF(0, 0.f));
+            const float pw = 250.f, ph = 42.f;
+            const float pl = (canvasWidth - pw) * 0.5f;
+            const float pt = top;
+            ink->SetColor(ColorF(0x0b1220u));
+            ink->SetOpacity(0.55f);
+            dc->FillRoundedRectangle(RoundedRect(RectF(pl, pt, pl + pw, pt + ph), 21.f, 21.f), ink.Get());
+            ink->SetColor(ColorF(0x7dd3fcu));
+            ink->SetOpacity(0.88f);
+            dc->DrawRoundedRectangle(RoundedRect(RectF(pl, pt, pl + pw, pt + ph), 21.f, 21.f), ink.Get(), 1.6f);
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity(1.f);
+            check(dc->EndDraw());
+            return;
+        }
+        if (frame.sideDock) {
+            dc->BeginDraw();
+            dc->Clear(ColorF(0, 0.f));
+            paintSideDock(frame);
+            check(dc->EndDraw());
+            return;
         }
         if (frame.taskbar) {
             dc->BeginDraw();
@@ -2295,7 +3205,10 @@ struct Renderer::Resources {
                 dc->SetTransform(origin);
                 dc->PushAxisAlignedClip(RectF(0, 0, cardBox.width, cardBox.height), D2D1_ANTIALIAS_MODE_ALIASED);
                 if (panel) paintPanel(frame, origin, 1.f, side, coverX, coverY, center);
-                else if (frame.activity->card == Card::music) paintMusic(frame, origin, 1.f, 1.f, side, coverX, coverY, center);
+                else if (frame.activity->card == Card::music) {
+                    paintMusic(frame, origin, 1.f, 1.f, side, coverX, coverY, center);
+                    paintSessionPill(frame, cardBox.width);
+                }
                 else paintActivity(frame, 1.f, 1.f);
                 dc->PopAxisAlignedClip();
                 dc->SetTransform(Matrix3x2F::Identity());
@@ -2453,25 +3366,7 @@ struct Renderer::Resources {
         const float opMul = std::clamp(frame.stripOpacity, 0.2f, 1.f);
         auto drawFixedText = [&](std::wstring_view s, float x, float y, float w, float h, float sz,
                                  DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
-            ComPtr<IDWriteTextFormat> fmt;
-            if (FAILED(write->CreateTextFormat(L"Microsoft YaHei UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
-                                               DWRITE_FONT_STRETCH_NORMAL, sz, L"zh-CN", &fmt))) return;
-            fmt->SetTextAlignment(align);
-            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            ComPtr<IDWriteTextLayout> layout;
-            if (FAILED(write->CreateTextLayout(s.data(), static_cast<UINT32>(s.size()), fmt.Get(), w, h, &layout))) return;
-            ComPtr<IDWriteTypography> typo;
-            if (SUCCEEDED(write->CreateTypography(&typo))) {
-                DWRITE_FONT_FEATURE feat{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1};
-                typo->AddFontFeature(feat);
-                layout->SetTypography(typo.Get(), DWRITE_TEXT_RANGE{0, static_cast<UINT32>(s.size())});
-            }
-            ink->SetColor(ColorF(rgb));
-            ink->SetOpacity(alpha * opMul);
-            dc->DrawTextLayout(Point2F(x, y), layout.Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
-            ink->SetColor(ColorF(ColorF::White));
-            ink->SetOpacity(1.f);
+            drawCachedUiText(s, x, y, w, h, sz, wt, rgb, alpha * opMul, align);
         };
 
         auto drawMetricRingTile = [&](float tx, float tw, const wchar_t* letter, const wchar_t* inlLabel,
@@ -2563,28 +3458,6 @@ struct Renderer::Resources {
                     drawFixedText(r, tile.x, 4.f, tile.width, 16.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.88f, DWRITE_TEXT_ALIGNMENT_TRAILING);
                     drawFixedText(w, tile.x, 21.f, tile.width, 16.f, 10.f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.62f, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 }
-            } else if (tile.id == L"mic") {
-                const float mx = tile.x + tile.width * 0.5f;
-                const bool active = card.residentMicMuted || card.residentMicInUse;
-                ink->SetColor(ColorF(active ? 0xff9f0au : 0xffffffu));
-                ink->SetOpacity((active ? 0.95f : 0.55f) * opMul);
-                dc->DrawRoundedRectangle(RoundedRect(RectF(mx - 3.f, cy - 6.5f, mx + 3.f, cy + 1.5f), 3.f, 3.f), ink.Get(), 1.5f);
-                dc->DrawLine(Point2F(mx, cy + 2.f), Point2F(mx, cy + 6.5f), ink.Get(), 1.5f);
-                dc->DrawLine(Point2F(mx - 3.5f, cy + 6.5f), Point2F(mx + 3.5f, cy + 6.5f), ink.Get(), 1.5f);
-                if (card.residentMicMuted) {
-                    dc->DrawLine(Point2F(mx - 6.f, cy - 6.f), Point2F(mx + 6.f, cy + 6.f), ink.Get(), 1.6f);
-                }
-            } else if (tile.id == L"pin") {
-                const float px = tile.x + tile.width * 0.5f;
-                if (frame.stripPinned) {
-                    ink->SetColor(ColorF(0x1677ffu));
-                    ink->SetOpacity(0.22f * opMul);
-                    dc->FillEllipse(Ellipse(Point2F(px, cy), 10.f, 10.f), ink.Get());
-                }
-                ink->SetColor(ColorF(frame.stripPinned ? 0x3b82f6u : 0xffffffu));
-                ink->SetOpacity((frame.stripPinned ? 0.98f : 0.48f) * opMul);
-                dc->FillEllipse(Ellipse(Point2F(px, cy - 2.5f), 3.2f, 3.2f), ink.Get());
-                dc->DrawLine(Point2F(px, cy + 0.5f), Point2F(px, cy + 6.5f), ink.Get(), 1.6f);
             } else if (tile.id == L"weather") {
                 ink->SetColor(ColorF(card.residentWeatherTemp > -900 ? 0xf59e0bu : 0xffffffu));
                 ink->SetOpacity((card.residentWeatherTemp > -900 ? 0.95f : 0.35f) * opMul);
@@ -2677,8 +3550,22 @@ struct Renderer::Resources {
             dc->DrawLine(Point2F(stem,center-side*0.18f),Point2F(stem+side*0.18f,center-side*0.12f),ink.Get(),side*0.09f);
         }
         if (medium<1) {
-            ink->SetOpacity(0.22f*(1-medium));
-            dc->DrawRoundedRectangle(RoundedRect(RectF(coverX,coverY,coverX+side,coverY+side),rounding,rounding),ink.Get(),0.85f);
+            const float compactAlpha = 1.f - medium;
+            const auto& card = *frame.activity;
+            const D2D1_RECT_F coverRect = RectF(coverX, coverY, coverX + side, coverY + side);
+            const unsigned coverAccent = adjustAccentForContrast(resolveAccent(card), false);
+            if (card.taskbar.coverProgressStyle != L"Off") {
+                paintCoverProgress(coverRect, rounding, frame.progress, coverAccent,
+                    card.taskbar.coverProgressStyle, frame.age, frame.playing && !card.idleState.stopMediaAnimation);
+            } else {
+                ink->SetOpacity(0.22f * compactAlpha);
+                dc->DrawRoundedRectangle(RoundedRect(coverRect, rounding, rounding), ink.Get(), 0.85f);
+            }
+            if (medium < 0.35f && card.taskbar.showPlayerBadge && frame.live && !frame.live->source.empty()) {
+                paintPlayerBadge(coverRect.right - 2.5f, coverRect.bottom - 2.5f, 9.5f, frame.live->source);
+            }
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity(1.f);
         }
         dc->SetTransform(origin);
     }
@@ -2990,7 +3877,12 @@ struct Renderer::Resources {
 Renderer::Renderer() = default;
 Renderer::~Renderer() = default;
 void Renderer::TrimMemory() {
-    if (!resources || !resources->gpu) return;
+    if (!resources) return;
+    resources->stripLayoutCache.clear();
+    resources->shellLayer.Reset();
+    resources->sideFeatherLayer.Reset();
+    resources->satellite.Reset();
+    if (!resources->gpu) return;
     ComPtr<IDXGIDevice3> dxgi3;
     if (SUCCEEDED(resources->gpu.As(&dxgi3)) && dxgi3) {
         dxgi3->Trim();

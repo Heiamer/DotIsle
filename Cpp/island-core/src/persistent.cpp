@@ -19,9 +19,7 @@ uint32_t visibleBitFor(const std::wstring& id) {
     if (id == L"memory") return kVisMemory;
     if (id == L"network") return kVisNetwork;
     if (id == L"disk") return kVisDisk;
-    if (id == L"mic") return kVisMic;
     if (id == L"devices") return kVisDevices;
-    if (id == L"pin") return kVisPin;
     return kVisNone;
 }
 
@@ -33,7 +31,7 @@ bool tileNeeds1Hz(const std::wstring& id, ClockFormat fmt) {
 
 bool isExtendedStripTile(const std::wstring& id) {
     return id == L"cpu" || id == L"gpu" || id == L"memory" || id == L"network"
-        || id == L"disk" || id == L"mic" || id == L"devices" || id == L"pin";
+        || id == L"disk" || id == L"devices";
 }
 
 std::vector<LiveActivity> collectActiveLiveActivities(const std::vector<LiveActivity>& all, uint64_t nowMs) {
@@ -102,6 +100,9 @@ void Config::clamp() {
     idleOpacity = std::clamp(idleOpacity, 20, 100);
     hoverExpandDelayMs = std::clamp(hoverExpandDelayMs, 150, 600);
     collapseDelayMs = std::clamp(collapseDelayMs, 200, 1500);
+    std::erase_if(widgets, [](const WidgetEntry& w) {
+        return w.id == L"mic" || w.id == L"pin";
+    });
     if (widgets.empty()) {
         widgets = defaults().widgets;
     }
@@ -123,9 +124,7 @@ float tileFixedWidthDip(const std::wstring& id, ClockFormat clockFmt, StripStyle
     if (id == L"memory") return inl ? 76.f : 70.f;
     if (id == L"network") return inl ? 88.f : 84.f;
     if (id == L"disk") return inl ? 88.f : 86.f;
-    if (id == L"mic") return inl ? 22.f : 24.f;
     if (id == L"devices") return inl ? 48.f : 52.f;
-    if (id == L"pin") return inl ? 24.f : 26.f;
     return 58.f;
 }
 

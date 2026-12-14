@@ -209,15 +209,15 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 	acrylicTabs := collect("亚克力")
 	lumenTabs := collect("耀光玻璃")
 	liquidTabs := collect("液态玻璃 Beta")
-	if len(smokedTabs) != 4 || len(acrylicTabs) != 4 || len(lumenTabs) != 4 {
-		t.Fatalf("expected 4 visible three-material groups, got smoked=%d acrylic=%d lumen=%d", len(smokedTabs), len(acrylicTabs), len(lumenTabs))
+	if len(smokedTabs) != 3 || len(acrylicTabs) != 3 || len(lumenTabs) != 3 {
+		t.Fatalf("expected 3 visible three-material groups, got smoked=%d acrylic=%d lumen=%d", len(smokedTabs), len(acrylicTabs), len(lumenTabs))
 	}
 	if len(liquidTabs) != 0 {
 		t.Fatalf("retired Liquid Glass Beta must not be selectable, got %d controls", len(liquidTabs))
 	}
 
-	// 分别点击四个控件的「亚克力」，确认每个控件写入独立键 AcrylicClassic
-	allKeys := []string{"ClassicCapsuleMaterial", "IslandMaterial", "MiniMaterial", "PopupMaterial"}
+	// 分别点击三个控件的「亚克力」，确认每个控件写入独立键 AcrylicClassic
+	allKeys := []string{"ClassicCapsuleMaterial", "IslandMaterial", "PopupMaterial"}
 	for i, key := range allKeys {
 		r := acrylicTabs[i]
 		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)

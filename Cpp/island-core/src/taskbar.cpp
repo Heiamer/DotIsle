@@ -29,6 +29,12 @@ bool fullscreenFrame(RECT bounds, RECT monitor, bool captionedMaximized) {
     return !captionedMaximized && coversMonitor(bounds, monitor);
 }
 
+TaskbarSpaceTier classifyTaskbarSpace(double availableWidthDp) {
+    if (availableWidthDp < 150.0) return TaskbarSpaceTier::Hidden;
+    if (availableWidthDp < 260.0) return TaskbarSpaceTier::Compact;
+    return TaskbarSpaceTier::Full;
+}
+
 DockPlacement computeDockPlacement(
     const TaskbarProbe& probe,
     std::wstring_view alignMode,
@@ -36,12 +42,13 @@ DockPlacement computeDockPlacement(
     double hostWidthDp,
     double capsuleWidthDp,
     double cardWidthDp,
-    double scale) {
+    double scale,
+    bool autoAvoidIcons) {
     scale = std::max(1.0, scale);
     const auto& tb = probe.taskbar;
     double tbW = static_cast<double>(std::max<long>(320, tb.right - tb.left));
-    double tbHDp = std::clamp(static_cast<double>(tb.bottom - tb.top) / scale, 36.0, 76.0);
-    double capPx = capsuleWidthDp * scale;
+    // 适配 Win11 小任务栏（下限放宽至 32dp）
+    double tbHDp = std::clamp(static_cast<double>(tb.bottom - tb.top) / scale, 32.0, 76.0);
     double cardPx = cardWidthDp * scale;
     double hostPx = hostWidthDp * scale;
     double padPx = 12.0 * scale;
@@ -49,15 +56,81 @@ DockPlacement computeDockPlacement(
     double trayLeft = static_cast<double>(tb.right) - 180.0 * scale;
     if (probe.tray) {
         double candidate = static_cast<double>(probe.tray->left);
-        if (candidate > static_cast<double>(tb.left) + capPx * 0.5 && candidate <= static_cast<double>(tb.right)) {
+        if (candidate > static_cast<double>(tb.left) + 80.0 * scale && candidate <= static_cast<double>(tb.right)) {
             trayLeft = candidate;
         }
     }
 
+    // 计算自动避让可用空白区（[slotLeft, slotRight]）
+    double slotLeft = static_cast<double>(tb.left) + padPx;
+    double slotRight = std::max(slotLeft, trayLeft - padPx);
+    bool useRightSlot = !probe.centered;
+
+    if (autoAvoidIcons) {
+        if (probe.appIcons && probe.appIcons->right > probe.appIcons->left) {
+            double iconsLeft = std::clamp(static_cast<double>(probe.appIcons->left),
+                static_cast<double>(tb.left), trayLeft);
+            double iconsRight = std::clamp(static_cast<double>(probe.appIcons->right),
+                iconsLeft, trayLeft);
+            double leftGap = std::max(0.0, iconsLeft - (static_cast<double>(tb.left) + padPx));
+            double rightGap = std::max(0.0, (trayLeft - padPx) - iconsRight);
+            if (alignMode == L"Left") {
+                slotLeft = static_cast<double>(tb.left) + padPx;
+                slotRight = std::max(slotLeft, iconsLeft - 8.0 * scale);
+                useRightSlot = false;
+            } else if (alignMode == L"Right") {
+                slotLeft = iconsRight + 8.0 * scale;
+                slotRight = std::max(slotLeft, trayLeft - padPx);
+                useRightSlot = true;
+            } else if (alignMode != L"Free") {
+                // Auto：优先选更宽敞的一侧空白区（居中任务栏通常左侧空白干净）
+                if (probe.centered && leftGap >= 150.0 * scale) {
+                    slotLeft = static_cast<double>(tb.left) + padPx;
+                    slotRight = iconsLeft - 8.0 * scale;
+                    useRightSlot = false;
+                } else if (rightGap >= leftGap) {
+                    slotLeft = iconsRight + 8.0 * scale;
+                    slotRight = trayLeft - padPx;
+                    useRightSlot = true;
+                } else {
+                    slotLeft = static_cast<double>(tb.left) + padPx;
+                    slotRight = iconsLeft - 8.0 * scale;
+                    useRightSlot = false;
+                }
+            }
+        } else if (probe.centered && alignMode != L"Free") {
+            // Win11 XAML 居中任务栏若未暴露经典 MSTaskSwWClass，按居中图标群估算左/右侧空白
+            double centerHalf = std::min(tbW * 0.22, 240.0 * scale);
+            double tbMid = (static_cast<double>(tb.left) + static_cast<double>(tb.right)) * 0.5;
+            if (alignMode == L"Right") {
+                slotLeft = tbMid + centerHalf;
+                slotRight = std::max(slotLeft, trayLeft - padPx);
+                useRightSlot = true;
+            } else {
+                slotLeft = static_cast<double>(tb.left) + padPx;
+                slotRight = std::max(slotLeft, tbMid - centerHalf);
+                useRightSlot = false;
+            }
+        }
+    }
+
+    double availableWidthDp = std::max(0.0, (slotRight - slotLeft) / scale);
+    TaskbarSpaceTier spaceTier = autoAvoidIcons
+        ? classifyTaskbarSpace(availableWidthDp)
+        : TaskbarSpaceTier::Full;
+
+    double effCapWidthDp = capsuleWidthDp;
+    if (spaceTier == TaskbarSpaceTier::Compact) {
+        effCapWidthDp = std::clamp(availableWidthDp - 8.0, 140.0, 248.0);
+    } else if (spaceTier == TaskbarSpaceTier::Full && autoAvoidIcons && availableWidthDp > 0.0) {
+        effCapWidthDp = std::clamp(capsuleWidthDp, 180.0, std::min(640.0, availableWidthDp));
+    }
+
+    double capPx = effCapWidthDp * scale;
     double minCenter = std::min(
-        static_cast<double>(tb.left) + padPx + capPx * 0.5,
+        slotLeft + capPx * 0.5,
         static_cast<double>(tb.right) - capPx * 0.5 - 8.0 * scale);
-    double maxCenter = std::max(minCenter, trayLeft - padPx - capPx * 0.5);
+    double maxCenter = std::max(minCenter, slotRight - capPx * 0.5);
 
     double targetCapsuleCenterPx = minCenter;
     if (alignMode == L"Left") {
@@ -65,13 +138,15 @@ DockPlacement computeDockPlacement(
     } else if (alignMode == L"Right") {
         targetCapsuleCenterPx = maxCenter;
     } else if (alignMode == L"Free") {
+        double freeMin = static_cast<double>(tb.left) + padPx + capPx * 0.5;
+        double freeMax = std::max(freeMin, trayLeft - padPx - capPx * 0.5);
         double t = std::clamp(positionPct / 100.0, 0.0, 1.0);
-        targetCapsuleCenterPx = minCenter + (maxCenter - minCenter) * t;
+        targetCapsuleCenterPx = freeMin + (freeMax - freeMin) * t;
     } else {
-        targetCapsuleCenterPx = probe.centered ? minCenter : maxCenter;
+        targetCapsuleCenterPx = useRightSlot ? maxCenter : minCenter;
     }
 
-    double desiredCardLeft = (alignMode == L"Right")
+    double desiredCardLeft = (alignMode == L"Right" || useRightSlot)
         ? (trayLeft - padPx - cardPx)
         : (targetCapsuleCenterPx - cardPx * 0.5);
     double maxCardLeft = std::max(static_cast<double>(tb.left), static_cast<double>(tb.right) - cardPx - 8.0 * scale);
@@ -80,7 +155,7 @@ DockPlacement computeDockPlacement(
 
     double minHostLeft = static_cast<double>(tb.left);
     double maxHostLeft = std::max(minHostLeft, static_cast<double>(tb.left) + tbW - hostPx);
-    double desiredHostLeft = (alignMode == L"Right")
+    double desiredHostLeft = (alignMode == L"Right" || useRightSlot)
         ? (trayLeft - hostPx)
         : ((targetCapsuleCenterPx + cardCenterPx) * 0.5 - hostPx * 0.5);
     double winLeftPx = std::clamp(desiredHostLeft, minHostLeft, maxHostLeft);
@@ -91,6 +166,9 @@ DockPlacement computeDockPlacement(
         tbHDp,
         (targetCapsuleCenterPx - winLeftPx) / scale,
         (cardCenterPx - winLeftPx) / scale,
+        availableWidthDp,
+        spaceTier,
+        effCapWidthDp,
     };
 }
 
@@ -102,21 +180,31 @@ TaskbarGeometry computeTaskbarGeometry(
     float cardHeightDp) {
     TaskbarGeometry geom{};
     geom.topDock = isTopDock;
-    geom.taskbarHeightDp = static_cast<float>(std::clamp(dock.taskbarHeightDp, 36.0, 76.0));
+    geom.spaceTier = dock.spaceTier;
+    geom.showControls = (dock.spaceTier == TaskbarSpaceTier::Full);
+    geom.taskbarHeightDp = static_cast<float>(std::clamp(dock.taskbarHeightDp, 32.0, 76.0));
     constexpr float cardGap = 10.f;
-    float capW = std::clamp(capsuleWidthDp, 220.f, 640.f);
+    float capW = (dock.spaceTier == TaskbarSpaceTier::Compact && dock.effectiveCapsuleWidthDp > 0.0)
+        ? std::clamp(static_cast<float>(dock.effectiveCapsuleWidthDp), 140.f, 640.f)
+        : std::clamp(capsuleWidthDp, 140.f, 640.f);
+    // Win11 小任务栏（32dp）下自动压薄胶囊高度，防止视觉溢出
+    float capH = std::min(taskbarStripHeight, std::max(28.f, geom.taskbarHeightDp - 4.f));
     float capX = std::clamp(static_cast<float>(dock.capsuleCenterDp) - capW * 0.5f, 4.f, taskbarCanvasWidth - capW - 4.f);
     float cardX = std::clamp(static_cast<float>(dock.cardCenterDp) - cardWidthDp * 0.5f, 4.f, taskbarCanvasWidth - cardWidthDp - 4.f);
 
     if (isTopDock) {
-        float capY = (geom.taskbarHeightDp - taskbarStripHeight) * 0.5f;
+        float capY = (geom.taskbarHeightDp - capH) * 0.5f;
         float cardY = geom.taskbarHeightDp + cardGap;
-        geom.capsule = {capX, capY, capW, taskbarStripHeight};
+        geom.capsule = {capX, capY, capW, capH};
+        // 顶部任务栏：费茨定律热区向上延伸至 0px
+        geom.capsuleHit = {capX, 0.f, capW, capY + capH};
         geom.card = {cardX, cardY, cardWidthDp, cardHeightDp};
     } else {
-        float capY = taskbarCanvasHeight - geom.taskbarHeightDp + (geom.taskbarHeightDp - taskbarStripHeight) * 0.5f;
+        float capY = taskbarCanvasHeight - geom.taskbarHeightDp + (geom.taskbarHeightDp - capH) * 0.5f;
         float cardY = taskbarCanvasHeight - geom.taskbarHeightDp - cardGap - cardHeightDp;
-        geom.capsule = {capX, capY, capW, taskbarStripHeight};
+        geom.capsule = {capX, capY, capW, capH};
+        // 底部任务栏：费茨定律热区向下延伸至任务栏底边 0px
+        geom.capsuleHit = {capX, capY, capW, taskbarCanvasHeight - capY};
         geom.card = {cardX, std::max(4.f, cardY), cardWidthDp, cardHeightDp};
     }
     return geom;
@@ -189,6 +277,29 @@ BOOL CALLBACK findSecondaryCallback(HWND hwnd, LPARAM param) {
     return TRUE;
 }
 
+std::optional<RECT> probeAppIconsRect(HWND tbHwnd, const RECT& tbRect) {
+    // 优先探测 MSTaskSwWClass / MSTaskListWClass（经典任务栏与部分 Win11 布局）
+    if (HWND rebar = FindWindowExW(tbHwnd, nullptr, L"ReBarWindow32", nullptr)) {
+        HWND taskSw = FindWindowExW(rebar, nullptr, L"MSTaskSwWClass", nullptr);
+        HWND target = taskSw ? FindWindowExW(taskSw, nullptr, L"MSTaskListWClass", nullptr) : nullptr;
+        if (!target) target = taskSw ? taskSw : rebar;
+        RECT r{};
+        if (target && GetWindowRect(target, &r) && r.right > r.left && r.right - r.left < (tbRect.right - tbRect.left) * 9 / 10) {
+            return r;
+        }
+    }
+    // 副屏任务栏常见子窗口 WorkerW -> MSTaskListWClass
+    if (HWND worker = FindWindowExW(tbHwnd, nullptr, L"WorkerW", nullptr)) {
+        if (HWND list = FindWindowExW(worker, nullptr, L"MSTaskListWClass", nullptr)) {
+            RECT r{};
+            if (GetWindowRect(list, &r) && r.right > r.left && r.right - r.left < (tbRect.right - tbRect.left) * 9 / 10) {
+                return r;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<RECT> extendedFrameBounds(HWND window) {
     RECT bounds{};
     if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds)))) {
@@ -212,7 +323,8 @@ std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor) {
                         RECT trayRect{};
                         if (GetWindowRect(trayWnd, &trayRect)) tray = trayRect;
                     }
-                    return TaskbarProbe{primary, tbRect, tray, centered};
+                    auto icons = probeAppIconsRect(primary, tbRect);
+                    return TaskbarProbe{primary, tbRect, tray, centered, icons};
                 }
             }
         }
@@ -220,7 +332,8 @@ std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor) {
     SecondarySearch search{monitor};
     EnumWindows(findSecondaryCallback, reinterpret_cast<LPARAM>(&search));
     if (search.found) {
-        return TaskbarProbe{search.hwnd, search.rect, std::nullopt, centered};
+        auto icons = probeAppIconsRect(search.hwnd, search.rect);
+        return TaskbarProbe{search.hwnd, search.rect, std::nullopt, centered, icons};
     }
     return {};
 }
