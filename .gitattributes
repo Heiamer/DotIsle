@@ -1,2 +1,7 @@
 # Keep Go formatting stable on Windows runners and local checkouts.
 Go/**/*.go text eol=lf
+
+# Vendored AndroidX Motion token sources under licenses/ are reference-only
+# (not built or shipped); exclude Kotlin from GitHub language statistics.
+*.kt linguist-vendored
+*.kts linguist-vendored
