@@ -23,9 +23,6 @@
   "licenseFiles": [
     ".gitattributes",
     "AndroidX-Motion/Apache-2.0.txt",
-    "AndroidX-Motion/ExpressiveMotionTokens.kt",
-    "AndroidX-Motion/MotionScheme.kt",
-    "AndroidX-Motion/StandardMotionTokens.kt",
     "BrimDeck-Apache-2.0.txt",
     "BrimDeck-NOTICE.txt",
     "DesktopToast-MIT.txt",
