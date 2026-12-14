@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release version without the leading v (e.g. 5.5.8)
+        description: Release version without the leading v (e.g. 5.5.9)
         required: true
-        default: "5.5.8"
+        default: "5.5.9"
       publish:
         description: Publish to GitHub + GitCode + Gitee instead of leaving a draft
         type: boolean

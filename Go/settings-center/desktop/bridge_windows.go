@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"syscall"
 	"time"
 	"unsafe"
 )
@@ -164,6 +165,12 @@ func (h *Host) start() error {
 	defer read.Close()
 	cmd := exec.Command(exe, "--"+HostFlag, "--data-dir", h.data)
 	cmd.Stdin = read
+	// 落盘宿主 stderr 便于定位异常；Go 标准库在 Windows 上会自动只继承 Stdio 句柄，勿重复填入 AdditionalInheritedHandles
+	if f, err := os.OpenFile(filepath.Join(os.TempDir(), "dotisle-desktop-host.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err == nil {
+		cmd.Stderr = f
+		defer f.Close()
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Start(); err != nil {
 		write.Close()
 		return fmt.Errorf("无法启动桌面组件宿主：%w", err)

@@ -48,7 +48,37 @@ std::atomic<bool> g_stop{false};
 std::mutex g_snapMutex;
 std::string g_lastSnapshot;
 std::atomic<uint64_t> g_snapVersion{0};
+std::mutex g_wakeMutex;
 HANDLE g_wakeEvent = nullptr;
+
+#include <roapi.h>
+#pragma comment(lib, "runtimeobject.lib")
+
+// RAII 保证 RoInitialize(RO_INIT_SINGLETHREADED) 同时初始化 COM STA 与 WinRT 运行时，
+// 防止消息泵卸载 Windows.Data.Json.dll 导致 C++/WinRT factory_cache 悬空触发 0xC0000005，
+// 并在所有 COM / WinRT 对象析构之后再清理工厂缓存并 RoUninitialize()。
+struct CoScopeGuard {
+    HRESULT hr = E_FAIL;
+    bool useRo = false;
+    explicit CoScopeGuard(DWORD coinit = COINIT_APARTMENTTHREADED) noexcept {
+        hr = RoInitialize(RO_INIT_SINGLETHREADED);
+        if (SUCCEEDED(hr)) {
+            useRo = true;
+        } else {
+            hr = CoInitializeEx(nullptr, coinit);
+        }
+    }
+    ~CoScopeGuard() noexcept {
+        winrt::clear_factory_cache();
+        if (useRo) {
+            RoUninitialize();
+        } else if (SUCCEEDED(hr)) {
+            CoUninitialize();
+        }
+    }
+    CoScopeGuard(const CoScopeGuard&) = delete;
+    CoScopeGuard& operator=(const CoScopeGuard&) = delete;
+};
 
 std::string wideToUtf8(std::wstring_view ws) {
     if (ws.empty()) return {};
@@ -1440,7 +1470,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             drawText(rt, brush, fWhisperR.Get(), L"今日 19:00", D2D1::RectF(w - 120.f, 20.f, w - pad, 36.f), c.red);
             drawText(rt, brush, fHeroImpact.Get(), L"03:42:18", D2D1::RectF(pad, 42.f, w - pad, 108.f), c.textPrimary);
             drawRangeBar(rt, brush, pad, h - 34.f, w - pad * 2.f, 4.f, 0.f, 0.76f, c, c.red);
-            drawText(rt, brush, fWhisper.Get(), L"v5.5.8 正式发布", D2D1::RectF(pad, h - 24.f, w - pad, h - 10.f), c.textSecondary, c.textSecondaryAlpha);
+            drawText(rt, brush, fWhisper.Get(), L"v5.5.9 正式发布", D2D1::RectF(pad, h - 24.f, w - pad, h - 10.f), c.textSecondary, c.textSecondaryAlpha);
         }
         return;
     }
@@ -1755,34 +1785,24 @@ bool encodeWicToPng(IWICImagingFactory* wic, IWICBitmap* bmp, UINT w, UINT h, st
 }
 
 bool renderPreviewPng(UINT width, UINT height, const WidgetRenderData& data, std::vector<uint8_t>& pngBytes) {
-    HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
     ComPtr<IWICImagingFactory> wic;
     ComPtr<ID2D1Factory> d2d;
     ComPtr<IDWriteFactory> dw;
-    auto cleanup = [&]() {
-        dw.Reset();
-        d2d.Reset();
-        wic.Reset();
-        if (SUCCEEDED(co)) CoUninitialize();
-    };
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
         FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&d2d))) ||
         FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf())))) {
-        cleanup();
         return false;
     }
     constexpr float kPreviewDpi = 2.0f; // 2x Retina 级高清超采样，字形锐利无发糊
     std::vector<uint8_t> pixels;
     ComPtr<IWICBitmap> wicBmp;
     if (!renderCardToBitmap(wic.Get(), d2d.Get(), dw.Get(), width, height, data, pixels, &wicBmp, kPreviewDpi)) {
-        cleanup();
         return false;
     }
     const UINT pxW = static_cast<UINT>(std::lround(width * kPreviewDpi));
     const UINT pxH = static_cast<UINT>(std::lround(height * kPreviewDpi));
-    bool ok = encodeWicToPng(wic.Get(), wicBmp.Get(), pxW, pxH, pngBytes);
-    cleanup();
-    return ok;
+    return encodeWicToPng(wic.Get(), wicBmp.Get(), pxW, pxH, pngBytes);
 }
 
 // ---------- 原生桌面小组件窗口管理器 ----------
@@ -1888,6 +1908,7 @@ __declspec(dllexport) uint32_t dotisle_desktop_abi() {
 
 __declspec(dllexport) ptrdiff_t dotisle_desktop_layout(const uint8_t* data, size_t len, uint8_t* out, size_t capacity) {
     try {
+        CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
         std::wstring text = utf8ToWide(data, len);
         if (text.empty()) {
             std::string err = R"({"error":"布局请求为空"})";
@@ -1954,195 +1975,222 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_preview(const uint8_t* data, siz
     }
 }
 
-__declspec(dllexport) void dotisle_desktop_snapshot(const uint8_t* data, size_t len) {
-    if (!data || len == 0) return;
-    {
-        std::lock_guard lk(g_snapMutex);
-        g_lastSnapshot.assign(reinterpret_cast<const char*>(data), len);
-        g_snapVersion.fetch_add(1, std::memory_order_release);
+__declspec(dllexport) int32_t dotisle_desktop_snapshot(const uint8_t* data, size_t len) {
+    if (!data || len == 0) return -1;
+    try {
+        {
+            std::lock_guard lk(g_snapMutex);
+            g_lastSnapshot.assign(reinterpret_cast<const char*>(data), len);
+            g_snapVersion.fetch_add(1, std::memory_order_release);
+        }
+        {
+            std::lock_guard wlk(g_wakeMutex);
+            if (g_wakeEvent) SetEvent(g_wakeEvent);
+        }
+        return 0;
+    } catch (...) {
+        return -1;
     }
-    if (g_wakeEvent) SetEvent(g_wakeEvent);
 }
 
-__declspec(dllexport) void dotisle_desktop_push(const uint8_t* data, size_t len) {
-    dotisle_desktop_snapshot(data, len);
+__declspec(dllexport) int32_t dotisle_desktop_push(const uint8_t* data, size_t len) {
+    return dotisle_desktop_snapshot(data, len);
 }
 
 __declspec(dllexport) void dotisle_desktop_stop() {
     g_stop.store(true, std::memory_order_release);
+    std::lock_guard wlk(g_wakeMutex);
     if (g_wakeEvent) SetEvent(g_wakeEvent);
 }
 
 __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_t /*len*/) {
-    g_stop.store(false, std::memory_order_release);
-    HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    g_wakeEvent = CreateEventW(nullptr, FALSE, TRUE, nullptr);
-
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = widgetWndProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"DotIsle.DesktopWidget.Native";
-    RegisterClassW(&wc);
-
-    ComPtr<IWICImagingFactory> wic;
-    ComPtr<ID2D1Factory> d2d;
-    ComPtr<IDWriteFactory> dw;
-    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
-    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&d2d));
-    DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
-
-    std::map<std::wstring, std::unique_ptr<WidgetWindow>> windows;
-    uint64_t seenVersion = 0;
-    ULONGLONG lastPaintMs = 0;
-    Object parsedRoot{nullptr};
-
-    auto syncWidgets = [&](bool forceRepaint) {
-        uint64_t curVer = g_snapVersion.load(std::memory_order_acquire);
-        if (curVer != seenVersion) {
-            std::string raw;
-            {
-                std::lock_guard lk(g_snapMutex);
-                raw = g_lastSnapshot;
-                seenVersion = g_snapVersion.load(std::memory_order_acquire);
-            }
-            if (!raw.empty()) {
-                try {
-                    parsedRoot = Object::Parse(utf8ToWide(reinterpret_cast<const uint8_t*>(raw.data()), raw.size()));
-                    forceRepaint = true;
-                } catch (...) {}
-            }
+    try {
+        // CoScopeGuard 必须最先构造，确保所有 COM / WinRT 对象都在 CoUninitialize() 之前析构！
+        CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
+        HANDLE localWake = CreateEventW(nullptr, FALSE, TRUE, nullptr);
+        {
+            std::lock_guard wlk(g_wakeMutex);
+            if (g_wakeEvent) CloseHandle(g_wakeEvent);
+            g_wakeEvent = localWake;
         }
-        if (!parsedRoot) return;
+        struct WakeCleanup {
+            ~WakeCleanup() noexcept {
+                std::lock_guard wlk(g_wakeMutex);
+                if (g_wakeEvent) {
+                    CloseHandle(g_wakeEvent);
+                    g_wakeEvent = nullptr;
+                }
+                g_stop.store(false, std::memory_order_release);
+            }
+        } wakeGuard;
 
-        bool widgetSystemOn = true;
-        if (parsedRoot.HasKey(L"widgetSystemEnabled") &&
-            parsedRoot.Lookup(L"widgetSystemEnabled").ValueType() == JsonValueType::Boolean) {
-            widgetSystemOn = parsedRoot.GetNamedBoolean(L"widgetSystemEnabled", true);
-        }
-        std::map<std::wstring, bool> alive;
-        if (widgetSystemOn) {
-            auto arr = namedArr(parsedRoot, L"desktopWidgets");
-            int slotIndex = 0;
-            for (uint32_t i = 0; arr && i < arr.Size(); ++i) {
-                if (arr.GetAt(i).ValueType() != JsonValueType::Object) continue;
-                auto item = arr.GetObjectAt(i);
-                std::wstring id = safeField(item, L"id");
-                if (id.empty()) continue;
-                alive[id] = true;
-                std::wstring kind = normalizeKind(safeField(item, L"kind", L"clock"));
-                std::wstring size = safeField(item, L"size", L"small");
-                std::wstring material = safeField(item, L"material", L"solidDark");
-                float opacity = static_cast<float>(std::clamp(item.GetNamedNumber(L"opacity", 1.0), 0.35, 1.0));
-                auto [w, h] = widgetDimensions(size);
-                auto cfg = namedObj(item, L"config");
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = widgetWndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"DotIsle.DesktopWidget.Native";
+        RegisterClassW(&wc);
 
-                auto it = windows.find(id);
-                if (it == windows.end()) {
-                    auto ww = std::make_unique<WidgetWindow>();
-                    ww->id = id;
-                    ww->kind = kind;
-                    ww->size = size;
-                    ww->material = material;
-                    ww->opacity = opacity;
-                    ww->config = cfg;
-                    ww->w = w;
-                    ww->h = h;
-                    int defX = 48 + (slotIndex % 3) * (340 + 12);
-                    int defY = 84 + (slotIndex / 3) * (164 + 12);
-                    ww->x = static_cast<int>(item.GetNamedNumber(L"x", defX));
-                    ww->y = static_cast<int>(item.GetNamedNumber(L"y", defY));
-                    if (ww->x <= 0 && ww->y <= 0) { ww->x = defX; ww->y = defY; }
-                    ww->hwnd = CreateWindowExW(
-                        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                        L"DotIsle.DesktopWidget.Native", L"点屿小组件", WS_POPUP,
-                        ww->x, ww->y, static_cast<int>(ww->w), static_cast<int>(ww->h),
-                        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-                    if (ww->hwnd) {
-                        SetWindowLongPtrW(ww->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ww.get()));
-                        SetWindowPos(ww->hwnd, HWND_BOTTOM, ww->x, ww->y, static_cast<int>(ww->w), static_cast<int>(ww->h),
-                                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                    }
-                    it = windows.emplace(id, std::move(ww)).first;
-                    forceRepaint = true;
-                } else {
-                    if (it->second->kind != kind || it->second->size != size || it->second->w != w || it->second->h != h ||
-                        it->second->material != material || std::abs(it->second->opacity - opacity) > 0.01f) {
-                        it->second->kind = kind;
-                        it->second->size = size;
-                        it->second->material = material;
-                        it->second->opacity = opacity;
-                        it->second->w = w;
-                        it->second->h = h;
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<ID2D1Factory> d2d;
+        ComPtr<IDWriteFactory> dw;
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&d2d));
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
+
+        std::map<std::wstring, std::unique_ptr<WidgetWindow>> windows;
+        uint64_t seenVersion = 0;
+        ULONGLONG lastPaintMs = 0;
+        Object parsedRoot{nullptr};
+
+        auto syncWidgets = [&](bool forceRepaint) {
+            uint64_t curVer = g_snapVersion.load(std::memory_order_acquire);
+            if (curVer != seenVersion) {
+                std::string raw;
+                {
+                    std::lock_guard lk(g_snapMutex);
+                    raw = g_lastSnapshot;
+                    seenVersion = g_snapVersion.load(std::memory_order_acquire);
+                }
+                if (!raw.empty()) {
+                    try {
+                        parsedRoot = Object::Parse(utf8ToWide(reinterpret_cast<const uint8_t*>(raw.data()), raw.size()));
                         forceRepaint = true;
+                    } catch (...) {}
+                }
+            }
+            if (!parsedRoot) return;
+
+            bool widgetSystemOn = true;
+            if (parsedRoot.HasKey(L"widgetSystemEnabled") &&
+                parsedRoot.Lookup(L"widgetSystemEnabled").ValueType() == JsonValueType::Boolean) {
+                widgetSystemOn = parsedRoot.GetNamedBoolean(L"widgetSystemEnabled", true);
+            }
+            std::map<std::wstring, bool> alive;
+            if (widgetSystemOn) {
+                auto arr = namedArr(parsedRoot, L"desktopWidgets");
+                int slotIndex = 0;
+                for (uint32_t i = 0; arr && i < arr.Size(); ++i) {
+                    if (arr.GetAt(i).ValueType() != JsonValueType::Object) continue;
+                    auto item = arr.GetObjectAt(i);
+                    std::wstring id = safeField(item, L"id");
+                    if (id.empty()) continue;
+                    alive[id] = true;
+                    std::wstring kind = normalizeKind(safeField(item, L"kind", L"clock"));
+                    std::wstring size = safeField(item, L"size", L"small");
+                    std::wstring material = safeField(item, L"material", L"solidDark");
+                    float opacity = static_cast<float>(std::clamp(item.GetNamedNumber(L"opacity", 1.0), 0.35, 1.0));
+                    auto [w, h] = widgetDimensions(size);
+                    auto cfg = namedObj(item, L"config");
+
+                    auto it = windows.find(id);
+                    if (it == windows.end()) {
+                        auto ww = std::make_unique<WidgetWindow>();
+                        ww->id = id;
+                        ww->kind = kind;
+                        ww->size = size;
+                        ww->material = material;
+                        ww->opacity = opacity;
+                        ww->config = cfg;
+                        ww->w = w;
+                        ww->h = h;
+                        int defX = 48 + (slotIndex % 3) * (340 + 12);
+                        int defY = 84 + (slotIndex / 3) * (164 + 12);
+                        ww->x = static_cast<int>(item.GetNamedNumber(L"x", defX));
+                        ww->y = static_cast<int>(item.GetNamedNumber(L"y", defY));
+                        if (ww->x <= 0 && ww->y <= 0) { ww->x = defX; ww->y = defY; }
+                        ww->hwnd = CreateWindowExW(
+                            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                            L"DotIsle.DesktopWidget.Native", L"点屿小组件", WS_POPUP,
+                            ww->x, ww->y, static_cast<int>(ww->w), static_cast<int>(ww->h),
+                            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+                        if (ww->hwnd) {
+                            SetWindowLongPtrW(ww->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ww.get()));
+                            SetWindowPos(ww->hwnd, HWND_BOTTOM, ww->x, ww->y, static_cast<int>(ww->w), static_cast<int>(ww->h),
+                                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                        }
+                        it = windows.emplace(id, std::move(ww)).first;
+                        forceRepaint = true;
+                    } else {
+                        if (it->second->kind != kind || it->second->size != size || it->second->w != w || it->second->h != h ||
+                            it->second->material != material || std::abs(it->second->opacity - opacity) > 0.01f) {
+                            it->second->kind = kind;
+                            it->second->size = size;
+                            it->second->material = material;
+                            it->second->opacity = opacity;
+                            it->second->w = w;
+                            it->second->h = h;
+                            forceRepaint = true;
+                        }
+                        it->second->config = cfg;
                     }
-                    it->second->config = cfg;
+                    ++slotIndex;
                 }
-                ++slotIndex;
             }
-        }
 
-        for (auto it = windows.begin(); it != windows.end();) {
-            if (!alive.contains(it->first)) {
-                if (it->second->hwnd) DestroyWindow(it->second->hwnd);
-                it = windows.erase(it);
+            for (auto it = windows.begin(); it != windows.end();) {
+                if (!alive.contains(it->first)) {
+                    if (it->second->hwnd) DestroyWindow(it->second->hwnd);
+                    it = windows.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+
+            ULONGLONG nowMs = GetTickCount64();
+            if ((forceRepaint || nowMs - lastPaintMs >= 1000) && wic && d2d && dw) {
+                lastPaintMs = nowMs;
+                auto wdRoot = namedObj(parsedRoot, L"widgetData");
+                std::vector<uint8_t> sharedPixels;
+                for (auto& [id, ww] : windows) {
+                    if (!ww->hwnd) continue;
+                    WidgetRenderData rd;
+                    rd.id = ww->id;
+                    rd.kind = ww->kind;
+                    rd.size = ww->size;
+                    rd.material = ww->material;
+                    rd.opacity = ww->opacity;
+                    rd.snapshot = parsedRoot;
+                    rd.config = ww->config;
+                    if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
+                    GetLocalTime(&rd.now);
+                    if (renderCardToBitmap(wic.Get(), d2d.Get(), dw.Get(), ww->w, ww->h, rd, sharedPixels, nullptr, 1.f)) {
+                        presentLayered(ww->hwnd, ww->x, ww->y, ww->w, ww->h, sharedPixels);
+                    }
+                }
+            }
+        };
+
+        while (!g_stop.load(std::memory_order_acquire)) {
+            syncWidgets(false);
+            if (localWake) {
+                MsgWaitForMultipleObjectsEx(1, &localWake, 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             } else {
-                ++it;
+                Sleep(100);
             }
-        }
-
-        ULONGLONG nowMs = GetTickCount64();
-        if ((forceRepaint || nowMs - lastPaintMs >= 1000) && wic && d2d && dw) {
-            lastPaintMs = nowMs;
-            auto wdRoot = namedObj(parsedRoot, L"widgetData");
-            static std::vector<uint8_t> sharedPixels;
-            for (auto& [id, ww] : windows) {
-                if (!ww->hwnd) continue;
-                WidgetRenderData rd;
-                rd.id = ww->id;
-                rd.kind = ww->kind;
-                rd.size = ww->size;
-                rd.material = ww->material;
-                rd.opacity = ww->opacity;
-                rd.snapshot = parsedRoot;
-                rd.config = ww->config;
-                if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
-                GetLocalTime(&rd.now);
-                if (renderCardToBitmap(wic.Get(), d2d.Get(), dw.Get(), ww->w, ww->h, rd, sharedPixels, nullptr, 1.f)) {
-                    presentLayered(ww->hwnd, ww->x, ww->y, ww->w, ww->h, sharedPixels);
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) {
+                    g_stop.store(true, std::memory_order_release);
+                    break;
                 }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
         }
-    };
 
-    while (!g_stop.load(std::memory_order_acquire)) {
-        syncWidgets(false);
-        if (g_wakeEvent) {
-            MsgWaitForMultipleObjectsEx(1, &g_wakeEvent, 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        } else {
-            Sleep(100);
+        for (auto& [id, ww] : windows) {
+            if (ww->hwnd) DestroyWindow(ww->hwnd);
         }
-        MSG msg{};
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) {
-                g_stop.store(true, std::memory_order_release);
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        windows.clear();
+        parsedRoot = nullptr;
+        dw.Reset();
+        d2d.Reset();
+        wic.Reset();
+        return 0;
+    } catch (...) {
+        return -1;
     }
-
-    for (auto& [id, ww] : windows) {
-        if (ww->hwnd) DestroyWindow(ww->hwnd);
-    }
-    windows.clear();
-    if (g_wakeEvent) {
-        CloseHandle(g_wakeEvent);
-        g_wakeEvent = nullptr;
-    }
-    if (SUCCEEDED(co)) CoUninitialize();
-    return 0;
 }
 
 __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t len) {

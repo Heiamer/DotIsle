@@ -194,7 +194,7 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
     uc.dwUrlPathLength = ARRAYSIZE(path);
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
 
-    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.5.8", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.5.9", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!hSession) return std::nullopt;
     WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
@@ -390,7 +390,7 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
     };
 
     std::optional<LocalReading> result;
-    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":"5.5.8"}}})")) {
+    if (writeLine(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"dotisle","version":"5.5.9"}}})")) {
         std::string buf;
         const ULONGLONG deadline = GetTickCount64() + 7000;
         while (!stop.stop_requested() && GetTickCount64() < deadline) {
