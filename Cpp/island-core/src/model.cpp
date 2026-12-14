@@ -1204,8 +1204,8 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
-    state.SetNamedValue(L"version",str(L"5.5.8"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.5.8"));
+    state.SetNamedValue(L"version",str(L"5.5.9"));
+    state.SetNamedValue(L"bundleVersion",str(L"5.5.9"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -1499,7 +1499,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"synchronized",flag(true));
     } else if (command==L"collectLogs") {
         Object diag;
-        diag.SetNamedValue(L"version",str(L"5.5.8"));
+        diag.SetNamedValue(L"version",str(L"5.5.9"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"dataDirectory",str(server.data));
         diag.SetNamedValue(L"displays",monitors);
