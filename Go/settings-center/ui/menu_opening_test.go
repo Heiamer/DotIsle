@@ -44,6 +44,7 @@ func TestMenuFollowsThemeAndLeavesRightUnchanged(t *testing.T) {
 		tt := ui.NewTester(a.View, 1200, 800)
 		before := append([]byte{}, tt.Image().Pix...)
 		a.ToggleNavigation()
+		tt.Advance(16 * time.Millisecond)
 		tt.Frame()
 		// Text must be legible from the first open frame, including on hover.
 		label, ok := tt.Find("组件")
@@ -253,6 +254,7 @@ func TestMenuOpeningCaptures(t *testing.T) {
 		}
 		save("overview")
 		a.ToggleNavigation()
+		tt.Advance(16 * time.Millisecond)
 		tt.Frame()
 		tt.Advance(250 * time.Millisecond)
 		tt.Frame()
