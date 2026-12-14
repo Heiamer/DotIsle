@@ -3,15 +3,15 @@ name: Build, E2E and Publish Windows C++ Release (v3.0 Three-Mirror)
 on:
   push:
     tags:
-      - "v5.5.7*"
+      - "v5.5.[7-9]*"
       - "v5.[6-9].*"
       - "v[6-9].*"
   workflow_dispatch:
     inputs:
       version:
-        description: Release version without the leading v (e.g. 5.5.7)
+        description: Release version without the leading v (e.g. 5.5.8)
         required: true
-        default: "5.5.7"
+        default: "5.5.8"
       publish:
         description: Publish to GitHub + GitCode + Gitee instead of leaving a draft
         type: boolean
