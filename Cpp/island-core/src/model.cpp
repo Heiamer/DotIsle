@@ -130,7 +130,11 @@ static Object defaults() {
         "PlayerResponseMode":"All","IgnoredSources":["Browser"],"LocalFolders":[],
         "SelectedSources":["Netease","QQMusic","Kugou","Kuwo","SodaMusic","Spotify","AppleMusic","YouTubeMusic","PotPlayer","Foobar2000","MusicBee","AIMP","SaltPlayer","LXMusic","MusicFree","Cider","YesPlayMusic"],
         "Display":"","Floating":false,"SwipeActivities":true,"TopFraction":0.015,
-        "TaskbarModeEnabled":false,"TaskbarAlwaysShow":true,"TaskbarStyle":"Transparent","TaskbarDockAlign":"Free","TaskbarPosition":18,"TaskbarWidth":340,
+        "dockMode":"Top","dragToSideDock":true,
+        "sideDock":{"edge":"Left","yRatio":0.45,"expandTrigger":"Click","coverProgressStyle":"Stroke","englishRotate90":true},
+        "taskbar":{"autoAvoidIcons":true,"alignMode":"Auto","positionPct":0,"expandTrigger":"Click","showPlayerBadge":true,"coverProgressStyle":"Stroke","noLyricDisplay":{"searching":"Title","instrumental":"Title","notFound":"Title","customText":"","hideSearchingHint":false}},
+        "idleFallback":{"mode":"FallbackChain","pauseGraceSeconds":15,"sessionDebounceMs":1800,"aiFailureTolerance":2,"allowWheelSwitch":true},
+        "TaskbarModeEnabled":false,"TaskbarAlwaysShow":true,"TaskbarStyle":"Transparent","TaskbarDockAlign":"Auto","TaskbarPosition":0,"TaskbarWidth":340,
         "HiddenDisplay":"Strip","EdgeHoverRevealEnabled":false,"CapsuleCornerRadius":21,"AutoStart":false,
         "MusicClickOpenApp":false,"TranslationButton":true,"TimerMonoDigits":true,"NotificationClickOpenApp":true,
         "IslandResidentShowSystem":false,"IslandResidentShowDevices":false,
@@ -241,19 +245,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     refreshDisplays();
     metrics.sample(GetTickCount64());
     publish();
-    // 首次使用未完成新手实操教程时，自动打开控制中心并强制进入新手教程页
-    auto globalTutorialPath = []() -> Path {
-        wchar_t buf[MAX_PATH]{};
-        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
-        if (n > 0 && n < MAX_PATH) return Path(buf) / L"DotIsle" / L"tutorial-seen.json";
-        return {};
-    }();
-    bool seenGlobal = !globalTutorialPath.empty() && std::filesystem::exists(globalTutorialPath);
-    if (seenGlobal && !config.GetNamedBoolean(L"GesturePracticeSeen", false)) {
-        config.SetNamedValue(L"GesturePracticeSeen", flag(true));
-        config.SetNamedValue(L"GestureTutorialSeen", flag(true));
-        centerSettings = nullptr;
-    }
+    // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程
     if (server.media && !testPipe() && !config.GetNamedBoolean(L"GesturePracticeSeen", false)) {
         try {
             Object target;
@@ -396,8 +388,15 @@ bool Model::configure(View command,const Object& value) {
             data = str(clean(Text(data.GetString()),128));
         }
         else if (key==L"MusicCustomLayout") validateLayout(data.GetObject());
-        else if (key==L"IslandSizeMode") require(data.GetString()==L"Classic" || data.GetString()==L"Mini",L"岛屿形态无效");
-        else if (key==L"HiddenDisplay") require(data.GetString()==L"None" || data.GetString()==L"Strip" || data.GetString()==L"Mini",L"隐藏样式无效");
+        else if (key==L"IslandSizeMode") {
+            // 已移除迷你胶囊，统一收敛为标准灵动岛 Classic（兼容旧配置文件）
+            data = str(L"Classic");
+        }
+        else if (key==L"HiddenDisplay") {
+            auto hd = data.GetString();
+            if (hd==L"Mini") data = str(L"Strip");
+            else require(hd==L"None" || hd==L"Strip",L"隐藏样式无效");
+        }
         else if (key==L"CapsuleCornerRadius") {
             if (data.ValueType()==JsonValueType::Null) data = num(21.);
             else require(data.GetNumber()>=8 && data.GetNumber()<=32,L"胶囊圆角须在 8 和 32 之间");
@@ -408,6 +407,47 @@ bool Model::configure(View command,const Object& value) {
                 GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
                 require(writeAutoStart(data.GetBoolean(), exe), L"开机自启写入失败");
             }
+        }
+        else if (key==L"dockMode") {
+            auto dm = data.GetString();
+            require(dm==L"Top" || dm==L"Side" || dm==L"Taskbar",L"停靠模式无效");
+            next.SetNamedValue(L"TaskbarModeEnabled",flag(dm==L"Taskbar"));
+            if (dm==L"Side") {
+                next.SetNamedValue(L"dragToSideDock",flag(true));
+                next.SetNamedValue(L"Floating",flag(false));
+            }
+        } else if (key==L"dragToSideDock") {
+            bool on = data.GetBoolean();
+            if (on) {
+                // 沿屏边拖拽吸附与自由浮动严格互斥
+                next.SetNamedValue(L"Floating",flag(false));
+            } else if (field(next,L"dockMode",L"Top")==L"Side") {
+                next.SetNamedValue(L"dockMode",str(L"Top"));
+            }
+        } else if (key==L"Floating") {
+            bool on = data.GetBoolean();
+            if (on) {
+                // 开启自由浮动时自动关闭沿屏边拖拽吸附，并回归顶部灵动岛
+                next.SetNamedValue(L"dragToSideDock",flag(false));
+                if (field(next,L"dockMode",L"Top")==L"Side") {
+                    next.SetNamedValue(L"dockMode",str(L"Top"));
+                }
+            }
+        } else if (key==L"TaskbarModeEnabled") {
+            bool on = data.GetBoolean();
+            next.SetNamedValue(L"dockMode",str(on ? L"Taskbar" : (field(next,L"dockMode",L"Top")==L"Taskbar" ? L"Top" : field(next,L"dockMode",L"Top"))));
+        } else if (key==L"sideDock" || key==L"taskbar" || key==L"idleFallback") {
+            // 合并局部对象字段，保留未传出的缺省子字段
+            auto existing = next.GetNamedObject(key, Object{});
+            auto incoming = data.GetObject();
+            for (const auto& kv : incoming) {
+                existing.SetNamedValue(kv.Key(), kv.Value());
+            }
+            if (key==L"taskbar") {
+                if (existing.HasKey(L"alignMode")) next.SetNamedValue(L"TaskbarDockAlign", existing.Lookup(L"alignMode"));
+                if (existing.HasKey(L"positionPct")) next.SetNamedValue(L"TaskbarPosition", existing.Lookup(L"positionPct"));
+            }
+            data = existing;
         }
         else if (key==L"TaskbarStyle") require(data.GetString()==L"Transparent" || data.GetString()==L"Pill",L"任务栏外观无效");
         else if (key==L"TaskbarDockAlign") require(data.GetString()==L"Free" || data.GetString()==L"Auto" || data.GetString()==L"Left" || data.GetString()==L"Right",L"任务栏停靠方式无效");
@@ -626,12 +666,15 @@ void Model::publish(bool animate) {
         else if (curStep == L"hoverExpand") next.detail = L"移到胶囊上，展开卡片";
         else if (curStep == L"clickCollapse") next.detail = L"点击卡片空白处，收起";
         else if (curStep == L"hoverCollapse") next.detail = L"移开指针，收起卡片";
-        else if (curStep == L"swipe") next.detail = L"左右拖动，切换练习卡片";
+        else if (curStep == L"swipe") next.detail = L"滚动鼠标滚轮，切换练习卡片";
         else if (curStep == L"hide") next.detail = L"右键点击，暂时隐藏";
-        else if (curStep == L"recover") next.detail = L"点击边条或托盘恢复显示";
+        else if (curStep == L"recover") next.detail = L"点击顶部蓝色边条或托盘恢复";
         else next.detail = L"实操完成，可在控制中心点击完成教程";
         next.keepVisible = true;
         next.hidePaused = false;
+        next.dockMode = L"Top";
+        next.taskbar.enabled = false;
+        next.persistent.mode = persistent::Mode::ActiveOnly;
     } else if (selected==L"todos") next = todo;
     else if (selected==L"quota") {
         next.card = Card::quota;
@@ -738,12 +781,78 @@ void Model::publish(bool animate) {
     }
     next.topmost = config.GetNamedBoolean(L"AlwaysOnTop");
     next.display = field(config,L"Display");
-    next.taskbar.enabled = config.GetNamedBoolean(L"TaskbarModeEnabled");
+    next.floating = config.GetNamedBoolean(L"Floating");
+    next.dockMode = field(config, L"dockMode", config.GetNamedBoolean(L"TaskbarModeEnabled") ? L"Taskbar" : L"Top");
+    if (next.dockMode != L"Top" && next.dockMode != L"Side" && next.dockMode != L"Taskbar") next.dockMode = L"Top";
+    // 严格互斥不变式：自由浮动开启时禁用沿屏边吸附，并避免残留 Side 态
+    next.dragToSideDock = !next.floating && config.GetNamedBoolean(L"dragToSideDock", true);
+    if (!next.dragToSideDock && next.dockMode == L"Side") next.dockMode = L"Top";
+    {
+        auto sd = config.GetNamedObject(L"sideDock", Object{});
+        next.sideDock.edge = field(sd, L"edge", L"Left") == L"Right" ? L"Right" : L"Left";
+        next.sideDock.yRatio = std::clamp(sd.GetNamedNumber(L"yRatio", 0.45), 0.0, 1.0);
+        next.sideDock.expandTrigger = field(sd, L"expandTrigger", L"Click") == L"Hover" ? L"Hover" : L"Click";
+        auto cps = field(sd, L"coverProgressStyle", L"Stroke");
+        next.sideDock.coverProgressStyle = (cps == L"Wave" || cps == L"Off") ? cps : L"Stroke";
+        next.sideDock.englishRotate90 = sd.GetNamedBoolean(L"englishRotate90", true);
+    }
+    next.taskbar.enabled = (next.dockMode == L"Taskbar") || config.GetNamedBoolean(L"TaskbarModeEnabled");
     next.taskbar.alwaysShow = config.GetNamedBoolean(L"TaskbarAlwaysShow");
     next.taskbar.transparent = field(config,L"TaskbarStyle")!=L"Pill";
-    next.taskbar.align = field(config,L"TaskbarDockAlign");
+    next.taskbar.align = field(config,L"TaskbarDockAlign", L"Auto");
     next.taskbar.position = static_cast<float>(std::clamp(config.GetNamedNumber(L"TaskbarPosition"),0.,100.));
     next.taskbar.width = static_cast<float>(std::clamp(config.GetNamedNumber(L"TaskbarWidth"),220.,640.));
+    {
+        auto tb = config.GetNamedObject(L"taskbar", Object{});
+        next.taskbar.autoAvoidIcons = tb.GetNamedBoolean(L"autoAvoidIcons", true);
+        if (auto am = field(tb, L"alignMode"); !am.empty()) next.taskbar.align = am;
+        if (tb.HasKey(L"positionPct")) next.taskbar.position = static_cast<float>(std::clamp(tb.GetNamedNumber(L"positionPct", 0.), 0., 100.));
+        next.taskbar.expandTrigger = field(tb, L"expandTrigger", L"Click") == L"Hover" ? L"Hover" : L"Click";
+        next.taskbar.showPlayerBadge = tb.GetNamedBoolean(L"showPlayerBadge", true);
+        auto cps = field(tb, L"coverProgressStyle", L"Stroke");
+        next.taskbar.coverProgressStyle = (cps == L"Wave" || cps == L"Off") ? cps : L"Stroke";
+        auto nl = tb.GetNamedObject(L"noLyricDisplay", Object{});
+        next.taskbar.noLyricDisplay.searching = field(nl, L"searching", L"Title");
+        next.taskbar.noLyricDisplay.instrumental = field(nl, L"instrumental", L"Title");
+        next.taskbar.noLyricDisplay.notFound = field(nl, L"notFound", L"Title");
+        next.taskbar.noLyricDisplay.customText = field(nl, L"customText", L"");
+        next.taskbar.noLyricDisplay.hideSearchingHint = nl.GetNamedBoolean(L"hideSearchingHint", false);
+    }
+    {
+        auto idf = config.GetNamedObject(L"idleFallback", Object{});
+        next.idleFallback.mode = idle::modeFromString(field(idf, L"mode", L"FallbackChain"));
+        next.idleFallback.pauseGraceSeconds = static_cast<int>(std::clamp(idf.GetNamedNumber(L"pauseGraceSeconds", 15.), 0., 300.));
+        next.idleFallback.sessionDebounceMs = static_cast<int>(std::clamp(idf.GetNamedNumber(L"sessionDebounceMs", 1800.), 0., 5000.));
+        next.idleFallback.aiFailureTolerance = static_cast<int>(std::clamp(idf.GetNamedNumber(L"aiFailureTolerance", 2.), 1., 10.));
+        next.idleFallback.allowWheelSwitch = idf.GetNamedBoolean(L"allowWheelSwitch", true);
+    }
+    // 统一空闲状态机裁决（任务栏与侧边模式共享）
+    {
+        idle::Inputs in{};
+        in.nowMs = GetTickCount64();
+        auto liveSnap = server.live.load();
+        in.hasMediaSession = liveSnap && !liveSnap->key.empty();
+        in.mediaPlaying = liveSnap && liveSnap->playing && !liveSnap->key.empty();
+        auto aiSum = quotaMonitor.primarySummary(next.idleFallback.aiFailureTolerance);
+        in.aiConfigured = aiSum.configured;
+        in.aiAvailable = aiSum.available;
+        in.aiConsecutiveFailures = aiSum.consecutiveFailures;
+        in.aiName = aiSum.name;
+        in.aiRemainingPct = aiSum.remainingPct;
+        in.aiResetLabel = aiSum.resetLabel;
+        for (const auto& b : batteries) {
+            if (b.percent >= 0 && b.percent <= 100 && !b.name.empty()) {
+                in.wirelessBatteries.push_back({b.name, b.percent});
+            }
+        }
+        in.cpuPercent = metrics.cpuPercent;
+        in.memPercent = metrics.memPercent;
+        in.gpuPercent = metrics.gpuPercent;
+        in.netRxKbps = metrics.netRxKbps;
+        in.netTxKbps = metrics.netTxKbps;
+        next.idleState = idleEngine.evaluate(next.idleFallback, in);
+        lastIdleDecision = next.idleState;
+    }
     next.floating = config.GetNamedBoolean(L"Floating");
     next.swipe = config.GetNamedBoolean(L"SwipeActivities");
     next.topFraction = std::clamp(config.GetNamedNumber(L"TopFraction"),0.,1.);
@@ -762,13 +871,14 @@ void Model::publish(bool animate) {
     next.pauseNotifications = config.GetNamedBoolean(L"PauseNotifications",false);
     next.autoStart = config.GetNamedBoolean(L"AutoStart",false);
     next.hiddenDisplay = field(config,L"HiddenDisplay",L"Strip");
+    if (next.hiddenDisplay == L"Mini") next.hiddenDisplay = L"Strip";
     next.capsuleRadius = static_cast<float>(std::clamp(config.GetNamedNumber(L"CapsuleCornerRadius",21.),8.,32.));
     next.compactWidth = static_cast<float>(std::clamp(config.GetNamedNumber(L"CompactWidth"),140.,480.));
     next.maxCompact = static_cast<float>(std::clamp(config.GetNamedNumber(L"AutoCompactMaxWidth"),140.,480.));
     next.autoCompact = config.GetNamedBoolean(L"AutoCompactWidth");
     next.hidePaused = config.GetNamedBoolean(L"HideWhenPaused");
     next.keepVisible = config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
-    next.mini = field(config,L"IslandSizeMode")==L"Mini";
+    next.mini = false; // 已移除迷你胶囊形态
     next.translation = config.GetNamedBoolean(L"Translation");
     next.wordHighlight = config.GetNamedBoolean(L"WordHighlight");
     next.fontSize = static_cast<float>(std::clamp(config.GetNamedNumber(L"FontSize"),11.,20.));
@@ -807,12 +917,13 @@ void Model::publish(bool animate) {
     next.style = {field(config,L"ProgressBarStyle"),field(config,L"ProgressBarThumb"),config.GetNamedBoolean(L"ProgressBarThumbEnabled"),
         config.GetNamedBoolean(L"ProgressBarThumbSpin"),config.GetNamedBoolean(L"ProgressBarGlow")};
     next.opacity = static_cast<float>(std::clamp(config.GetNamedNumber(L"IslandOpacity"),10.,100.)/100);
-    // 常驻模式配置反序列化（缺省字段自动使用规格默认值，向后兼容旧配置）
+    // 常驻模式配置反序列化（默认跟随 IslandKeepVisibleEnabled，绝不擅自常驻）
     {
         auto pcfg = persistent::Config::defaults();
+        pcfg.mode = next.keepVisible ? persistent::Mode::AlwaysOn : persistent::Mode::ActiveOnly;
         if (config.HasKey(L"persistent") && config.Lookup(L"persistent").ValueType() == JsonValueType::Object) {
             auto po = config.GetNamedObject(L"persistent");
-            pcfg.mode = persistent::parseMode(field(po, L"mode", L"always_on"));
+            pcfg.mode = persistent::parseMode(field(po, L"mode", next.keepVisible ? L"always_on" : L"active_only"));
             pcfg.layoutStyle = persistent::parseLayoutStyle(field(po, L"layout_style", L"inline_strip"));
             pcfg.stripStyle = persistent::parseStripStyle(field(po, L"strip_style", L"stacked"));
             pcfg.edgePeekAnchor = persistent::parseEdgeAnchor(field(po, L"edge_peek_anchor", L"top"));
@@ -1026,11 +1137,26 @@ void Model::snapshot(const Object& state) {
     if (pendingAction) state.SetNamedValue(L"pendingCenterAction",pendingAction);
     state.SetNamedValue(L"centerFrontend",str(std::filesystem::is_regular_file(center) ? L"go" : L"missing"));
     state.SetNamedValue(L"bottomOsdVisible",flag(server.bottomVisible));
-    state.SetNamedValue(L"taskbarMode",flag(config.GetNamedBoolean(L"TaskbarModeEnabled")));
+    state.SetNamedValue(L"dockMode",str(activity->dockMode));
+    state.SetNamedValue(L"taskbarMode",flag(activity->taskbar.enabled));
     state.SetNamedValue(L"taskbarTransparent",flag(field(config,L"TaskbarStyle")!=L"Pill"));
     state.SetNamedValue(L"taskbarVisible",flag(server.taskbarVisible));
     state.SetNamedValue(L"taskbarSuppressed",flag(server.taskbarSuppressed));
     state.SetNamedValue(L"taskbarTopDock",flag(server.taskbarTopDock));
+    {
+        Object idleStatus;
+        idleStatus.SetNamedValue(L"aiReady", flag(activity->idleState.aiReady));
+        idleStatus.SetNamedValue(L"batteryReady", flag(activity->idleState.batteryReady));
+        idleStatus.SetNamedValue(L"systemReady", flag(activity->idleState.systemReady));
+        const wchar_t* srcStr = L"None";
+        if (activity->idleState.activeSource == idle::Source::AiQuota) srcStr = L"AiQuota";
+        else if (activity->idleState.activeSource == idle::Source::WirelessBattery) srcStr = L"WirelessBattery";
+        else if (activity->idleState.activeSource == idle::Source::SystemMetrics) srcStr = L"SystemMetrics";
+        idleStatus.SetNamedValue(L"activeSource", str(srcStr));
+        idleStatus.SetNamedValue(L"title", str(activity->idleState.title));
+        idleStatus.SetNamedValue(L"subtitle", str(activity->idleState.subtitle));
+        state.SetNamedValue(L"idleFallbackStatus", idleStatus);
+    }
     Array batteryList;
     for (const auto& bat : batteries) {
         Object item;
@@ -1078,8 +1204,8 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
-    state.SetNamedValue(L"version",str(L"5.5.7"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.5.7"));
+    state.SetNamedValue(L"version",str(L"5.5.8"));
+    state.SetNamedValue(L"bundleVersion",str(L"5.5.8"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -1327,16 +1453,6 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 if (!directory.empty()) saveJson(directory/L"settings.json", next);
                 config = next;
                 centerSettings = nullptr;
-                try {
-                    wchar_t buf[MAX_PATH]{};
-                    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
-                    if (n > 0 && n < MAX_PATH) {
-                        Path gp = Path(buf) / L"DotIsle" / L"tutorial-seen.json";
-                        std::error_code ec;
-                        std::filesystem::create_directories(gp.parent_path(), ec);
-                        saveJson(gp, Object::Parse(LR"({"seen":true,"version":"5.5.7"})"));
-                    }
-                } catch (...) {}
             }
             if (owns) stopPractice();
         } else if (act == L"cancel") {
@@ -1383,7 +1499,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"synchronized",flag(true));
     } else if (command==L"collectLogs") {
         Object diag;
-        diag.SetNamedValue(L"version",str(L"5.5.7"));
+        diag.SetNamedValue(L"version",str(L"5.5.8"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"dataDirectory",str(server.data));
         diag.SetNamedValue(L"displays",monitors);
@@ -1755,7 +1871,11 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             ? value.GetNamedObject(L"persistent")
             : value;
         auto next = Object::Parse(config.Stringify());
-        next.SetNamedValue(L"persistent", Object::Parse(po.Stringify()));
+        auto poClone = Object::Parse(po.Stringify());
+        next.SetNamedValue(L"persistent", poClone);
+        // 常驻模式与 IslandKeepVisibleEnabled 强联动，彻底杜绝顶部/侧边判定分裂
+        const bool keepOn = field(poClone, L"mode", L"active_only") != L"active_only";
+        next.SetNamedValue(L"IslandKeepVisibleEnabled", flag(keepOn));
         if (!directory.empty()) saveJson(directory/L"settings.json", next);
         config = next;
         centerSettings = nullptr;
@@ -1836,6 +1956,45 @@ void Model::input() {
             else if (event.command==L"devicesReset") devices.stop();
             else if (event.command==L"devicesChanged") devices.dirty();
             else if (event.command==L"dismissNotice") { noticeUntil = 0; noticeKind.clear(); publish(false); }
+            else if (event.command==L"idleWheelNext" || event.command==L"idleWheelPrev") {
+                idleEngine.wheelStep(event.command == L"idleWheelNext" ? 1 : -1);
+                publish(false);
+            }
+            else if (event.command==L"sideDockSnap") {
+                if (!config.GetNamedBoolean(L"Floating", false) && config.GetNamedBoolean(L"dragToSideDock", true)) {
+                    auto sd = config.GetNamedObject(L"sideDock", Object{});
+                    sd.SetNamedValue(L"edge", str(event.id == L"Right" ? L"Right" : L"Left"));
+                    if (event.revision >= 0.0 && event.revision <= 1.0) sd.SetNamedValue(L"yRatio", num(event.revision));
+                    config.SetNamedValue(L"sideDock", sd);
+                    config.SetNamedValue(L"dockMode", str(L"Side"));
+                    config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
+                    if (!directory.empty()) saveJson(directory/L"settings.json", config);
+                    publish(true);
+                }
+            }
+            else if (event.command==L"sideDockDetach" || event.command==L"sideDockToTop") {
+                config.SetNamedValue(L"dockMode", str(L"Top"));
+                config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
+                if (event.command==L"sideDockToTop" && event.revision >= 0.05 && event.revision <= 0.95) {
+                    config.SetNamedValue(L"CenterX", num(event.revision));
+                }
+                if (!directory.empty()) saveJson(directory/L"settings.json", config);
+                publish(true);
+            }
+            else if (event.command==L"topEdgeMoveX") {
+                if (event.revision >= 0.05 && event.revision <= 0.95) {
+                    config.SetNamedValue(L"CenterX", num(event.revision));
+                    if (!directory.empty()) saveJson(directory/L"settings.json", config);
+                    publish(false);
+                }
+            }
+            else if (event.command==L"sideDockMoveY") {
+                auto sd = config.GetNamedObject(L"sideDock", Object{});
+                sd.SetNamedValue(L"yRatio", num(std::clamp(event.revision, 0.0, 1.0)));
+                config.SetNamedValue(L"sideDock", sd);
+                if (!directory.empty()) saveJson(directory/L"settings.json", config);
+                publish(false);
+            }
             else if (event.command==L"activateApp") {
                 if (!testPipe() && !event.id.empty()) activateApplication(event.id);
             }
@@ -1908,7 +2067,7 @@ void Model::tick() {
     bool wantGpu = false, wantNet = false, wantDisk = false, wantMic = false, wantMetrics = config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
     if (islandVisible && config.HasKey(L"persistent") && config.Lookup(L"persistent").ValueType() == JsonValueType::Object) {
         auto po = config.GetNamedObject(L"persistent");
-        if (field(po, L"mode", L"always_on") != L"active_only") {
+        if (field(po, L"mode", L"active_only") != L"active_only") {
             wantMetrics = true;
             if (po.HasKey(L"widgets") && po.Lookup(L"widgets").ValueType() == JsonValueType::Array) {
                 auto warr = po.GetNamedArray(L"widgets");
@@ -2030,6 +2189,19 @@ void Model::tick() {
                 changed = true;
             }
         } catch (...) { error = L"待办提醒写入失败"; }
+    }
+    // 任务栏/侧边模式低频空闲轮询（1.5s 采样系统性能，10s 采样蓝牙电量，零高刷空转）
+    {
+        auto dm = field(config, L"dockMode", config.GetNamedBoolean(L"TaskbarModeEnabled") ? L"Taskbar" : L"Top");
+        if (production && (dm == L"Taskbar" || dm == L"Side") && now >= nextIdlePoll) {
+            nextIdlePoll = now + 1500;
+            metrics.sample(now, false, true, false, false);
+            if (now >= nextBattery) {
+                nextBattery = now + 10000;
+                batteries = queryWirelessBatteries();
+            }
+            changed = true;
+        }
     }
     if (changed || minute || (noticeUntil && now>=noticeUntil) || (running && now-lastPaint>=1000)) {
         lastPaint = now;

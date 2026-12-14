@@ -1,4 +1,5 @@
 #include "netease_native.h"
+#include "handles.h"
 #include <tlhelp32.h>
 #include <algorithm>
 #include <bit>
@@ -1186,12 +1187,12 @@ struct ModuleInfo {
 };
 
 std::optional<ModuleInfo> findCloudMusicDll(const NeteaseTarget& target) {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, target.pid);
-    if (snap == INVALID_HANDLE_VALUE) return std::nullopt;
+    UniqueHandle snap(CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, target.pid));
+    if (!snap) return std::nullopt;
     MODULEENTRY32W me{};
     me.dwSize = sizeof(me);
     std::vector<ModuleInfo> found;
-    if (Module32FirstW(snap, &me)) {
+    if (Module32FirstW(snap.get(), &me)) {
         do {
             if (_wcsicmp(me.szModule, L"cloudmusic.dll") == 0) {
                 std::filesystem::path p(me.szExePath);
@@ -1203,9 +1204,9 @@ std::optional<ModuleInfo> findCloudMusicDll(const NeteaseTarget& target) {
                     });
                 }
             }
-        } while (Module32NextW(snap, &me));
+        } while (Module32NextW(snap.get(), &me));
     }
-    CloseHandle(snap);
+    snap.reset();
     if (found.size() != 1) return std::nullopt;
     return found[0];
 }
@@ -1439,11 +1440,11 @@ std::optional<Reader> g_reader;
 
 std::vector<NeteaseTarget> NeteaseNative::findPlayers() {
     std::vector<NeteaseTarget> out;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return out;
+    UniqueHandle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (!snap) return out;
     PROCESSENTRY32W pe{};
     pe.dwSize = sizeof(pe);
-    if (Process32FirstW(snap, &pe)) {
+    if (Process32FirstW(snap.get(), &pe)) {
         do {
             if (_wcsicmp(pe.szExeFile, L"cloudmusic.exe") != 0) continue;
             if (!hasOrpheusWindow(pe.th32ProcessID)) continue;
@@ -1453,9 +1454,8 @@ std::vector<NeteaseTarget> NeteaseNative::findPlayers() {
             std::error_code ec;
             bool bgOk = std::filesystem::is_regular_file(exe.parent_path() / L"package" / L"orpheus.ntpk", ec);
             out.push_back(NeteaseTarget{pe.th32ProcessID, std::move(exe), bgOk});
-        } while (Process32NextW(snap, &pe));
+        } while (Process32NextW(snap.get(), &pe));
     }
-    CloseHandle(snap);
     return out;
 }
 

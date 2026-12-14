@@ -456,12 +456,6 @@ bool consent(const Path& data) {
     struct Unlock { HANDLE handle; ~Unlock() { ReleaseMutex(handle); } } guard{mutex.value};
 
     auto file = data / L"consent.json";
-    auto globalConsentPath = []() -> Path {
-        wchar_t buf[MAX_PATH]{};
-        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
-        if (n > 0 && n < MAX_PATH) return Path(buf) / L"DotIsle" / L"consent.json";
-        return {};
-    }();
     auto isAccepted = [](const Path& p) -> bool {
         if (p.empty() || !std::filesystem::exists(p)) return false;
         try {
@@ -471,13 +465,8 @@ bool consent(const Path& data) {
             return false;
         }
     };
-    const bool isolatedTest = (data.wstring().find(L"consent_test") != std::wstring::npos);
-    if (isAccepted(file) || (!isolatedTest && isAccepted(globalConsentPath))) {
-        if (!std::filesystem::exists(file) && !globalConsentPath.empty() && std::filesystem::exists(globalConsentPath)) {
-            std::error_code ec;
-            std::filesystem::create_directories(file.parent_path(), ec);
-            std::filesystem::copy_file(globalConsentPath, file, std::filesystem::copy_options::overwrite_existing, ec);
-        }
+    // 严格以本应用数据目录 Data\consent.json 为准：同一安装同意一次后不再弹出，数据丢失或重装新目录自动重弹
+    if (isAccepted(file)) {
         return true;
     }
 
@@ -497,17 +486,10 @@ bool consent(const Path& data) {
     require(decision != -1, L"无法打开使用声明");
     if (decision != IDOK) return false;
 
-    auto receipt = Object::Parse(LR"({"accepted":true,"appVersion":"5.5.7","revision":"2026-11-17.1"})");
+    auto receipt = Object::Parse(LR"({"accepted":true,"appVersion":"5.5.8","revision":"2026-11-17.1"})");
     receipt.SetNamedValue(L"sha256", str(digest(raw)));
     receipt.SetNamedValue(L"acceptedAtUnix", num(static_cast<double>(std::time(nullptr))));
     saveJson(file, receipt);
-    if (!isolatedTest && !globalConsentPath.empty()) {
-        try {
-            std::error_code ec;
-            std::filesystem::create_directories(globalConsentPath.parent_path(), ec);
-            saveJson(globalConsentPath, receipt);
-        } catch (...) {}
-    }
     return true;
 }
 

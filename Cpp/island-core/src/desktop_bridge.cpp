@@ -1440,7 +1440,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             drawText(rt, brush, fWhisperR.Get(), L"今日 19:00", D2D1::RectF(w - 120.f, 20.f, w - pad, 36.f), c.red);
             drawText(rt, brush, fHeroImpact.Get(), L"03:42:18", D2D1::RectF(pad, 42.f, w - pad, 108.f), c.textPrimary);
             drawRangeBar(rt, brush, pad, h - 34.f, w - pad * 2.f, 4.f, 0.f, 0.76f, c, c.red);
-            drawText(rt, brush, fWhisper.Get(), L"v5.5.7 正式发布", D2D1::RectF(pad, h - 24.f, w - pad, h - 10.f), c.textSecondary, c.textSecondaryAlpha);
+            drawText(rt, brush, fWhisper.Get(), L"v5.5.8 正式发布", D2D1::RectF(pad, h - 24.f, w - pad, h - 10.f), c.textSecondary, c.textSecondaryAlpha);
         }
         return;
     }
@@ -1845,8 +1845,15 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra) {
+    if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
     HDC screenDc = GetDC(nullptr);
+    if (!screenDc) return;
+    struct ScreenDcGuard { HDC dc; ~ScreenDcGuard() { if (dc) ReleaseDC(nullptr, dc); } } screenGuard{screenDc};
+
     HDC memDc = CreateCompatibleDC(screenDc);
+    if (!memDc) return;
+    struct MemDcGuard { HDC dc; ~MemDcGuard() { if (dc) DeleteDC(dc); } } memGuard{memDc};
+
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = static_cast<LONG>(w);
@@ -1856,7 +1863,10 @@ void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<u
     bmi.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
     HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (dib && bits) {
+    if (!dib) return;
+    struct DibGuard { HBITMAP bmp; ~DibGuard() { if (bmp) DeleteObject(bmp); } } dibGuard{dib};
+
+    if (bits) {
         std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
         HGDIOBJ old = SelectObject(memDc, dib);
         POINT ptDst{x, y};
@@ -1865,10 +1875,7 @@ void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<u
         BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
         SelectObject(memDc, old);
-        DeleteObject(dib);
     }
-    DeleteDC(memDc);
-    ReleaseDC(nullptr, screenDc);
 }
 
 } // namespace

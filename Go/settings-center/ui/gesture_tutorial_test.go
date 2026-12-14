@@ -29,11 +29,22 @@ func TestGestureTutorialEntryAndPractice(t *testing.T) {
 	}
 	a.syncGesturePractice(packet(guide.id, "clickExpand", 0))
 	tt.Frame()
-	if !tt.HasText("点击胶囊，展开卡片") || tt.HasText("教程演示灵动岛") {
+	if !tt.HasText("点击胶囊，展开卡片") || !tt.HasText("操作要点") || !tt.HasText("实用技巧") || tt.HasText("教程演示灵动岛") {
 		t.Fatal("tutorial is not tied to native outcomes")
 	}
 	if err := tt.Click("完成教程"); err == nil {
 		t.Fatal("unfinished tutorial offered completion")
+	}
+	a.syncGesturePractice(packet(guide.id, "swipe", 2))
+	tt.Frame()
+	if !tt.HasText("滚动鼠标滚轮，切换活动") {
+		t.Fatal("wheel switch step copy missing")
+	}
+	a.settings()["HiddenDisplay"] = "Strip"
+	a.syncGesturePractice(packet(guide.id, "recover", 4))
+	tt.Frame()
+	if !tt.HasText("点击顶部蓝色边条恢复") {
+		t.Fatal("blue strip recover copy missing")
 	}
 	a.settings()["HiddenDisplay"] = "None"
 	a.syncGesturePractice(packet(guide.id, "recover", 4))

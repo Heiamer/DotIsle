@@ -17,7 +17,10 @@ type updateNotes struct {
 	scroll                   ui.ScrollState
 }
 
-func normalVersion(version string) string { return strings.TrimPrefix(strings.TrimSpace(version), "v") }
+func normalVersion(version string) string {
+	s := strings.TrimSpace(version)
+	return strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
+}
 
 func (a *App) releaseVersion() string {
 	return normalVersion(stateString(a.State, stateString(a.State, "", "version"), "bundleVersion"))

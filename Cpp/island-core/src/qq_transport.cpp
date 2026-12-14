@@ -1,4 +1,5 @@
 #include "qq_transport.h"
+#include "handles.h"
 #include <winrt/Windows.Data.Json.h>
 #include <algorithm>
 #include <filesystem>
@@ -151,26 +152,23 @@ std::optional<QqTransport::Sample> QqTransport::current() const {
 }
 
 bool QqTransport::connect(ULONGLONG nowMs) {
-    HANDLE handle = CreateFileW(
+    UniqueHandle handle(CreateFileW(
         kPipeName,
         GENERIC_READ | GENERIC_WRITE,
         0,
         nullptr,
         OPEN_EXISTING,
         SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-        nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return false;
-    if (!verifiedQqOwner(handle)) {
-        CloseHandle(handle);
-        return false;
-    }
+        nullptr));
+    if (!handle) return false;
+    if (!verifiedQqOwner(handle.get())) return false;
     DWORD written = 0;
-    if (!WriteFile(handle, kLoginFrame, static_cast<DWORD>(sizeof(kLoginFrame) - 1), &written, nullptr) ||
+    if (!WriteFile(handle.get(), kLoginFrame, static_cast<DWORD>(sizeof(kLoginFrame) - 1), &written, nullptr) ||
         written != sizeof(kLoginFrame) - 1) {
-        CloseHandle(handle);
         return false;
     }
-    pipe = handle;
+    if (pipe && pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
+    pipe = handle.release();
     openedMs = nowMs;
     pending.clear();
     ready = false;

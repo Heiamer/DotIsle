@@ -41,6 +41,19 @@ public:
     /// 停止后台线程（仅在进程退出析构时调用）。
     void stop();
 
+    /// 任务栏/侧边空闲态轻量配额主摘要（供空闲三级回退链使用）。
+    struct PrimarySummary {
+        bool configured = false;         // 用户已启用且至少配置了一个来源
+        bool available = false;          // 当前是否满足“连续失败 < tolerance 且有可读数据”
+        std::wstring provider;           // 来源标识（codex/claude/antigravity/cursor/external）
+        std::wstring name;               // 主力模型或来源展示名称
+        int remainingPct = -1;           // 0..100，-1 表示未知
+        std::wstring resetLabel;         // 重置倒计时短文案（如 "3h 12m"）
+        int consecutiveFailures = 0;     // 最近连续失败次数
+    };
+
+    PrimarySummary primarySummary(int failureTolerance = 2) const;
+
 private:
     struct Metric {
         std::wstring label;
@@ -73,9 +86,12 @@ private:
         std::filesystem::path dataDir;
     };
 
-    std::mutex mutex;
+    mutable std::mutex mutex;
     std::condition_variable cv;
     std::vector<Reading> readings;
+    PrimarySummary lastValidSummary{};
+    bool lastConfigured = false;
+    int consecutiveFailures = 0;
     Job nextJob{};
     uint64_t latestGen = 0;
     bool stopping = false;

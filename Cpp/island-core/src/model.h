@@ -44,8 +44,10 @@ private:
     bool testPipe() const;
     SystemState system;
     SystemMetrics metrics;
+    idle::Engine idleEngine;
+    idle::Decision lastIdleDecision;
     std::vector<WirelessBattery> batteries;
-    ULONGLONG nextBattery = 0, residentSwitchAt = 0;
+    ULONGLONG nextBattery = 0, residentSwitchAt = 0, nextIdlePoll = 0;
     unsigned residentSlot = 0;
     int hydrationDrankMl = 0;
     Text hydrationDate;

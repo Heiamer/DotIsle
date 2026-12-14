@@ -183,8 +183,21 @@ int main() {
         CHECK(!still && ax.x == 404.0 && ax.v == 0.0, "12. reduced_motion snaps without overshoot");
     }
 
+    // 验收 13：已移除的 mic / pin 常驻微件在 clamp() 时自动清理，绝不渲染到顶/侧常驻条
+    {
+        auto cfg = Config::defaults();
+        cfg.widgets.push_back({L"mic", true, InteractMode::Expandable});
+        cfg.widgets.push_back({L"pin", true, InteractMode::Expandable});
+        cfg.clamp();
+        bool hasRemoved = false;
+        for (const auto& w : cfg.widgets) {
+            if (w.id == L"mic" || w.id == L"pin") hasRemoved = true;
+        }
+        CHECK(!hasRemoved, "13. mic and pin widgets stripped by clamp()");
+    }
+
     if (g_failures == 0) {
-        std::puts("[PASS] All 12 DotIsle persistent mode acceptance checks passed.");
+        std::puts("[PASS] All 13 DotIsle persistent mode acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);

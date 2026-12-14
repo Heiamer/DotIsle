@@ -11,8 +11,10 @@ public:
     std::atomic<std::shared_ptr<const Playback>> latest;
     void start(HWND window, const Settings& settings);
     void suspend(bool active);
+    void cycleSession();
     uint64_t enqueue(Control control, const Playback& current, double seconds = 0);
     std::atomic<uint64_t> receipt{};
+    std::atomic<int> lockedSessionSlot{-1};
 private:
     struct Command {
         uint64_t id;

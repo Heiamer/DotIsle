@@ -89,7 +89,7 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
         model.dispatch(command,request.GetNamedValue(L"value",nil()),state);
         return winrt::to_string(state.Stringify())+"\n";
     }
-    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.5.7"));
+    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.5.8"));
     state.SetNamedValue(L"renderer",JsonValue::CreateStringValue(L"Direct2D 1.1 POC"));
     state.SetNamedValue(L"processId",JsonValue::CreateNumberValue(GetCurrentProcessId()));
     state.SetNamedValue(L"dataDirectory",JsonValue::CreateStringValue(server.data));
