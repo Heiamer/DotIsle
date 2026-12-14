@@ -90,10 +90,10 @@ func TestWidgetLibraryDefaultsAndOpacityClamp(t *testing.T) {
 	if got := app.widgetLibrarySize(); got != "medium" {
 		t.Errorf("default library size = %q, want medium", got)
 	}
-	if got := app.widgetLibraryOpacity(); math.Abs(got-0.88) > 1e-9 {
-		t.Errorf("default opacity = %v, want 0.88", got)
+	if got := app.widgetLibraryOpacity(); math.Abs(got-1) > 1e-9 {
+		t.Errorf("default opacity = %v, want 1", got)
 	}
-	for raw, want := range map[string]float64{"0.01": 0.05, "9": 1, "junk": 0.88, "0.42": 0.42} {
+	for raw, want := range map[string]float64{"0.01": 0.05, "9": 1, "junk": 1, "0.42": 0.42} {
 		app.setWidgetLibraryValue("_opacity", raw)
 		if got := app.widgetLibraryOpacity(); math.Abs(got-want) > 1e-9 {
 			t.Errorf("opacity(%q) = %v, want %v", raw, got, want)

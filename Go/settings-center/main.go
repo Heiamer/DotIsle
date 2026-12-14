@@ -5,9 +5,11 @@ package main
 
 import (
 	"flag"
+	"golang.org/x/sys/windows"
 	"log"
 	"os"
 	"runtime/debug"
+	"time"
 
 	"dotisle/settings/consent"
 	"dotisle/settings/desktop"
@@ -98,6 +100,31 @@ func main() {
 	// Connect while the native window and fonts initialize. The buffered pump
 	// retains its first snapshot until the UI thread can apply it.
 	snapshots := island.Run(data)
+	// A missing settings pipe can take several retries. Watch the original owner
+	// independently so closing the island releases the singleton immediately.
+	watching := false
+	watchOwner := func(pid uint32) {
+		if watching || pid == 0 {
+			return
+		}
+		handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+		if err != nil {
+			return
+		}
+		watching = true
+		go func() {
+			status, err := windows.WaitForSingleObject(handle, windows.INFINITE)
+			windows.CloseHandle(handle)
+			if err == nil && status == windows.WAIT_OBJECT_0 {
+				// MyGo may keep its resident loop alive after the last window closes.
+				time.AfterFunc(1500*time.Millisecond, func() { os.Exit(0) })
+				mygo.RunOnMain(func() {
+					host.Stop()
+					mygo.App.Quit()
+				})
+			}
+		}()
+	}
 	startupMark("preferences")
 
 	mygo.App.WhenReady(func() {
@@ -123,6 +150,7 @@ func main() {
 					os.Exit(0)
 				}
 				if initial.Err == "" {
+					watchOwner(initial.ProcessID)
 					app.ApplyPacket(initial.Raw, true, "")
 					startupMark("first-state")
 				} else {
@@ -163,6 +191,7 @@ func main() {
 					if st.Err != "" {
 						app.ApplyPacket(nil, false, st.Err)
 					} else {
+						watchOwner(st.ProcessID)
 						app.ApplyPacket(st.Raw, true, "")
 						if firstState {
 							startupMark("first-state")

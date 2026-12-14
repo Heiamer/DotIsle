@@ -130,7 +130,7 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 				a.setWidgetSize(entry.kind, size)
 				a.command("widgetAdd", map[string]any{
 					"kind": entry.kind, "size": size, "style": "original",
-					"material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
+					"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
 				})
 			}
 		}

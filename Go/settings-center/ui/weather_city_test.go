@@ -50,6 +50,21 @@ func cityTestApp(t *testing.T) *App {
 	return a
 }
 
+func TestOverviewWeatherCanReopenAfterDismissal(t *testing.T) {
+	a := cityTestApp(t)
+	a.Shell60, a.Page, a.cityPromptAsked = true, PageOverview60, true
+	a.State["systemMetrics"] = map[string]any{"cpuPercent": float64(0), "memoryPercent": float64(58)}
+	tt := ui.NewTester(a.View, 1220, 760)
+	tt.Frame()
+	if err := tt.Click("设置天气城市"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.cityPrompt == nil {
+		t.Fatal("weather row did not open the city editor")
+	}
+}
+
 func TestCityPromptWaitsForVisibleConnectedSnapshotAndAvoidsOtherDialogs(t *testing.T) {
 	a := cityTestApp(t)
 	a.EndCenterVisit()

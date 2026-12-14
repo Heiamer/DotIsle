@@ -330,9 +330,9 @@ struct SideDockHost {
 
     void updateInputRegion(const Box& activeBox, bool previewOnly) {
         if (!window) return;
-        // DirectComposition 背景透明，HRGN 仅负责鼠标命中边界；留足 4px 外扩并用矩形 HRGN，
+        // DirectComposition 背景透明，HRGN 仅负责鼠标命中边界；留足 14 DIP 外扩并用矩形 HRGN，
         // 严禁 1-bit GDI CreateRoundRectRgn 切到 D2D 抗锯齿圆弧导致阶梯锯齿！
-        constexpr int guard = 4;
+        const int guard = static_cast<int>(std::ceil(14.f * dpi / 96.f));
         const float scale = dpi / 96.f;
         const Box b = previewOnly ? place.capsule : activeBox;
         WindowRegionKey key{};
@@ -444,7 +444,19 @@ struct Host {
         if (!request) return;
         std::wstring png;
         if ((renderer.active() || request->progress || request->layout) && !settings.fullscreen && !settings.locked && !manual) {
-            Frame sample = frame;
+            // Previews share playback data, never the live dock, drag or morph coordinates.
+            Frame sample;
+            sample.activity = frame.activity;
+            sample.live = frame.live;
+            sample.playing = frame.playing;
+            sample.progress = frame.progress;
+            sample.duration = frame.duration;
+            sample.age = frame.age;
+            sample.wordFraction = frame.wordFraction;
+            sample.liked = frame.liked;
+            sample.muted = frame.muted;
+            sample.volume = frame.volume;
+            sample.alternate = frame.alternate;
             if (request->layout) { sample.activity = request->layout; sample.layoutPreview = true; sample.age = 8; }
             sample.dual = request->mode==1;
             sample.width = request->mode==2 ? 404.f : sample.dual ? 288.f : 250.f;
@@ -1055,8 +1067,8 @@ struct Host {
         const auto& card = *frame.activity;
         const bool needGlowPad = !frame.hiddenStrip && !hiddenMini && frame.height >= 36.f &&
             (card.musicGlow || card.timerGlow || card.updateGlow);
-        const int guard = needGlowPad ? 14 : 2;
         const float scale = dpi/96.f;
+        const int guard = needGlowPad ? static_cast<int>(std::ceil(14.f * scale)) : 2;
         regionGlow = needGlowPad;
         if (frame.hiddenStrip && !frame.morphActive) {
             WindowRegionKey key{};

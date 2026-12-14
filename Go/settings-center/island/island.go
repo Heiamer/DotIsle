@@ -301,7 +301,7 @@ func SameDataDir(a, b string) bool {
 }
 
 // Run connects to the island, keeps a fresh state flowing and reports packets on a
-// channel across island restarts. Commands use Request separately from the state pump.
+// channel until the owning island exits. Commands use Request separately from the state pump.
 func Run(data string) <-chan *State {
 	out := make(chan *State, 1)
 	go worker(data, out)
@@ -312,12 +312,13 @@ func worker(data string, out chan<- *State) {
 	defer close(out)
 	PumpTrace("worker start data=%s", data)
 	// Connect immediately. A missing island is started once, exactly like remote.rs.
-	if _, err := request("state", nil); err != nil {
+	initial, err := request("state", nil)
+	if err != nil {
 		PumpTrace("initial state err=%v running=%v", err, islandRunning())
 		if islandRunning() {
 			deadline := time.Now().Add(5 * time.Second)
 			for time.Now().Before(deadline) {
-				if _, err := request("state", nil); err == nil {
+				if initial, err = request("state", nil); err == nil {
 					break
 				}
 				time.Sleep(150 * time.Millisecond)
@@ -330,7 +331,7 @@ func worker(data string, out chan<- *State) {
 	if wake != 0 {
 		defer windows.CloseHandle(wake)
 	}
-	var pid uint32
+	pid := decode(initial).ProcessID
 	var previous map[string]any
 	lastError := ""
 	for {
@@ -344,6 +345,10 @@ func worker(data string, out chan<- *State) {
 			lastError = err.Error()
 		} else {
 			s := decode(state)
+			if pid != 0 && s.ProcessID != pid {
+				out <- &State{Exited: true}
+				return
+			}
 			pid = s.ProcessID
 			if dir, _ := state["dataDirectory"].(string); dir != "" && !SameDataDir(dir, data) {
 				PumpTrace("island data %q does not match center %q; stopping", dir, data)
@@ -365,16 +370,10 @@ func worker(data string, out chan<- *State) {
 		} else {
 			time.Sleep(delay)
 		}
-		if pid != 0 {
-			if !processAlive(pid) {
-				PumpTrace("island pid %d exited; waiting for reconnect", pid)
-				pid = 0
-				previous = nil
-				if lastError != "主程序已断开，等待重新连接…" {
-					lastError = "主程序已断开，等待重新连接…"
-					out <- &State{Err: lastError}
-				}
-			}
+		if pid != 0 && !processAlive(pid) {
+			PumpTrace("island pid %d exited; stopping owned center and desktop host", pid)
+			out <- &State{Exited: true}
+			return
 		}
 	}
 }

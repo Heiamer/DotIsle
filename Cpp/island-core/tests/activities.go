@@ -75,6 +75,10 @@ func checkLayout() {
 		expect(err == nil, "layout base64")
 		img, err := png.Decode(bytes.NewReader(data))
 		expect(err == nil && math.Abs(float64(img.Bounds().Dx())/float64(img.Bounds().Dy())-444.0/208) < .01, "layout aspect")
+		for _, x := range []int{10, 30, 414, 434} {
+			_, _, _, alpha := img.At(img.Bounds().Dx()*x/444, img.Bounds().Dy()/2).RGBA()
+			expect((alpha > 0x8000) == (x >= 20 && x < 424), "layout padding and horizontal alignment")
+		}
 		if output := os.Getenv("DOTISLE_TEST_IMAGES"); output != "" && visible {
 			expect(os.WriteFile(filepath.Join(output, "layout.png"), data, 0600) == nil, "save layout")
 		}
@@ -89,12 +93,15 @@ func checkLayout() {
 	expect(state()["settings"].(object)[key].(object)["enabled"] == false, "draft changed settings")
 	call("update", object{"key": key, "value": draft})
 	preview(2)
+	hiddenDisplay := state()["settings"].(object)["HiddenDisplay"]
+	update("HiddenDisplay", "None") // The default Strip keeps the renderer visible.
 	call("toggleVisibility", nil)
 	wait("islandVisible", false)
 	expect(call("musicLayoutPreview", draft)["png"] != "", "hidden renderer preview")
 	expect(state()["islandVisible"] == false, "preview restored hidden renderer")
 	call("toggleVisibility", nil)
 	wait("islandVisible", true)
+	update("HiddenDisplay", hiddenDisplay)
 	modules[1].(object)["kind"] = "header"
 	reject("musicLayoutPreview", draft)
 	modules[1].(object)["kind"] = "lyrics"
@@ -487,7 +494,7 @@ func main() {
 		call("update", object{"key": "MiniMaterial", "value": "SmokedCrystal"})
 		call("update", object{"key": "PopupMaterial", "value": "SmokedCrystal"})
 		call("update", object{"key": "IslandColorSource", "value": "Content"})
-		expect(call("collectLogs", nil)["diagnostics"].(object)["version"] == "5.5.6", "collectLogs failed")
+		expect(call("collectLogs", nil)["diagnostics"].(object)["version"] == "5.6.0", "collectLogs failed")
 		expect(call("restart", nil)["skippedForTest"] == true, "restart test guard failed")
 		reject("favorite", nil)
 		// 第二至五批新增设置与管道命令校验

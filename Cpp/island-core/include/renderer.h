@@ -8,6 +8,7 @@
 
 namespace island {
 constexpr float canvasWidth = 840, canvasHeight = 260, top = 14;
+constexpr float previewWidth = 560, layoutPadding = 20;
 struct Satellite {
     static constexpr float gap = 8, radius = 21;
     static float center(float width) { return (canvasWidth+width)/2+gap+radius; }

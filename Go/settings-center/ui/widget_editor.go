@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"math"
+	"strconv"
 	"strings"
+	"time"
 
 	"dotisle/settings/island"
 	"github.com/egoist/mygo/ui"
@@ -13,6 +16,8 @@ type widgetEditorState struct {
 	limit                                     int
 	saving                                    bool
 	appFolder                                 appFolderEditor
+	opacity, scale                            string
+	minimum, maximum, initial                 int
 }
 
 func (a *App) openWidgetEditor(id string) {
@@ -31,15 +36,42 @@ func (a *App) openWidgetEditor(id string) {
 				e.config[key] = value
 			}
 		}
+		opacity, ok := stateFloat(item, "opacity")
+		if _, scaled := item["scale"]; !ok || (!scaled && math.Abs(opacity-0.88) < 0.001) {
+			opacity = 1
+		}
+		scale, ok := stateFloat(item, "scale")
+		if !ok {
+			scale = 1.25
+		}
+		e.opacity = strconv.Itoa(int(math.Round(opacity * 100)))
+		e.scale = strconv.Itoa(int(math.Round(scale * 100)))
 		e.title = stateString(e.config, "", "title")
 		switch e.kind {
 		case "note":
 			e.field, e.label, e.limit = "text", "便签内容", 500
-		case "anniversary":
+		case "anniversary", "countdown":
 			e.field, e.label, e.limit = "date", "日期 · YYYY-MM-DD", 10
 		case "schedule":
 			e.field, e.label, e.limit = "deadline", "日期与时间 · YYYY-MM-DD HH:mm", 16
-		case "weather":
+		case "pomodoro", "focus":
+			e.field, e.label, e.limit = "minutes", "专注时长（1–240 分钟）", 3
+			e.minimum, e.maximum, e.initial = 1, 240, 25
+		case "waterGoal", "hydration":
+			e.field, e.label, e.limit = "goalMl", "每日饮水目标（毫升）", 5
+			e.minimum, e.maximum, e.initial = 1, 20000, 2000
+			plugins, _ := a.State["reminderPlugins"].(map[string]any)
+			water, _ := plugins["hydration"].(map[string]any)
+			if goal, ok := stateFloat(water, "dailyGoalMl"); ok {
+				e.initial = int(goal)
+			}
+		case "habitTracker":
+			e.field, e.label, e.limit = "goal", "每日打卡次数（1–999）", 3
+			e.minimum, e.maximum, e.initial = 1, 999, 1
+		case "screenTime", "focusStats", "activityRings":
+			e.field, e.label, e.limit = "minutes", "每日目标（1–1440 分钟）", 4
+			e.minimum, e.maximum, e.initial = 1, 1440, 60
+		case "weather", "daylight":
 			e.field, e.label, e.limit = "city", "城市 · 可附省份或国家", 100
 		case "worldClock":
 			e.field, e.label, e.limit = "city", "城市 · 北京 / 东京 / 伦敦 / 纽约 / 悉尼 / UTC", 20
@@ -47,8 +79,8 @@ func (a *App) openWidgetEditor(id string) {
 			e.field, e.label, e.limit = "drive", "盘符 · 如 C: 或 D:", 3
 		case "launcher":
 			e.field, e.label, e.limit = "target", "程序、文件夹路径或 HTTPS 网页", 2048
-		case "photoFrame":
-			e.field, e.label, e.limit = "folder", "照片文件夹路径", 512
+		case "photoFrame", "dropzone":
+			e.field, e.label, e.limit = "folder", "文件夹路径", 512
 		case "quote":
 			e.field, e.label, e.limit = "text", "自定义日签语录（留空使用内置语录）", 200
 		case "appFolder":
@@ -56,6 +88,12 @@ func (a *App) openWidgetEditor(id string) {
 			e.appFolder.items = strings.Join(appFolderConfigItems(e.config), "\n")
 		}
 		e.value = stateString(e.config, "", e.field)
+		if e.maximum > 0 {
+			e.value = strconv.Itoa(e.initial)
+			if n, ok := stateFloat(e.config, e.field); ok {
+				e.value = strconv.Itoa(int(n))
+			}
+		}
 		a.widgetEditor = e
 		return
 	}
@@ -65,6 +103,41 @@ func (a *App) openWidgetEditor(id string) {
 func (a *App) saveWidgetEditor(e *widgetEditorState) {
 	if a.Win == nil || e.saving {
 		return
+	}
+	opacity, errOpacity := strconv.Atoi(strings.TrimSpace(e.opacity))
+	scale, errScale := strconv.Atoi(strings.TrimSpace(e.scale))
+	if errOpacity != nil || opacity < 5 || opacity > 100 || errScale != nil || scale < 75 || scale > 200 {
+		e.err = "不透明度请输入 5–100，缩放请输入 75–200"
+		return
+	}
+	var value any = strings.TrimSpace(e.value)
+	if e.maximum > 0 {
+		n, err := strconv.Atoi(value.(string))
+		if err != nil || n < e.minimum || n > e.maximum {
+			e.err = "请输入有效范围内的整数"
+			return
+		}
+		value = n
+	} else if value != "" {
+		text := value.(string)
+		switch e.field {
+		case "drive":
+			drive := strings.ToUpper(strings.TrimRight(text, ":/\\"))
+			if len(drive) != 1 || drive[0] < 'A' || drive[0] > 'Z' {
+				e.err = "请输入盘符，例如 D:"
+				return
+			}
+			value = drive + ":"
+		case "date", "deadline":
+			layout := "2006-01-02"
+			if e.field == "deadline" {
+				layout += " 15:04"
+			}
+			if _, err := time.ParseInLocation(layout, text, time.Local); err != nil {
+				e.err = "日期或时间无效"
+				return
+			}
+		}
 	}
 	var appItems []string
 	if e.kind == "appFolder" {
@@ -82,13 +155,13 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 	}
 	config["title"] = e.title
 	if e.field != "" {
-		config[e.field] = e.value
+		config[e.field] = value
 	}
 	if e.kind == "appFolder" {
 		config["items"] = appItems
 	}
 	a.startAsync(func() {
-		reply, err := island.Request("widgetUpdate", map[string]any{"id": e.id, "config": config})
+		reply, err := island.Request("widgetUpdate", map[string]any{"id": e.id, "config": config, "opacity": float64(opacity) / 100, "scale": float64(scale) / 100})
 		a.applyAsync(func() {
 			if a.widgetEditor != e {
 				return
@@ -114,6 +187,8 @@ func (a *App) widgetEditorView(c *ui.Context) {
 	if e.kind == "appFolder" {
 		height, errorTop = 540, 440
 	}
+	height += 78
+	errorTop += 78
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, .4))
 		panel.Width(560).Height(height)
@@ -123,7 +198,7 @@ func (a *App) widgetEditorView(c *ui.Context) {
 			overlayStyle(&panel, p)
 		}
 		panel.Children(func() {
-			Label(c, "编辑"+kindLabel(e.kind), 28, 24, 20, s.OnSurface, true, 480)
+			Label(c, "编辑"+widgetKindLabel(e.kind), 28, 24, 20, s.OnSurface, true, 480)
 			a.dialogField(c, p, 28, 78, 504, "标题", &e.title, 60)
 			if e.field == "text" {
 				field := ui.Box(c).Absolute().Left(28).Top(158).Width(504).Height(122)
@@ -136,6 +211,8 @@ func (a *App) widgetEditorView(c *ui.Context) {
 			if e.kind == "appFolder" {
 				a.appFolderEditorFields(c, p, e, configTop+dialogFieldHeight+14)
 			}
+			a.dialogField(c, p, 28, errorTop-76, 244, "不透明度（5–100%）", &e.opacity, 3)
+			a.dialogField(c, p, 288, errorTop-76, 244, "缩放（75–200%）", &e.scale, 3)
 			if e.err != "" {
 				Label(c, e.err, 28, errorTop, 12, s.Error, false, 504)
 			}

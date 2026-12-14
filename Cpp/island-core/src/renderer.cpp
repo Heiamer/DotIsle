@@ -578,14 +578,17 @@ struct Renderer::Resources {
                 dc->SetDpi(96*scale,96*scale);
             } else {
                 render(frame);
-                if (frame.previewGap>0 || frame.layoutPreview) {
+                {
                     ComPtr<ID2D1Bitmap1> shifted;
-                    if (frame.layoutPreview) size = SizeU(static_cast<UINT>(std::ceil(444*scale)),static_cast<UINT>(std::ceil(208*scale)));
+                    const float width = frame.layoutPreview ? frame.width + 2*layoutPadding : previewWidth;
+                    const float height = frame.layoutPreview ? frame.height + 2*layoutPadding : canvasHeight;
+                    const float dy = frame.layoutPreview ? layoutPadding - frame.posY : std::round(frame.previewGap*scale)/scale;
+                    size = SizeU(static_cast<UINT>(std::ceil(width*scale)),static_cast<UINT>(std::ceil(height*scale)));
                     check(dc->CreateBitmap(size,nullptr,0,props,&shifted));
                     dc->SetTarget(shifted.Get());
                     dc->BeginDraw();
                     dc->Clear(ColorF(0,0.f));
-                    dc->DrawImage(bitmap.Get(),frame.layoutPreview ? Point2F(-18,6) : Point2F(0,std::round(frame.previewGap*scale)/scale));
+                    dc->DrawImage(bitmap.Get(),Point2F((width-canvasWidth)*0.5f,dy));
                     check(dc->EndDraw());
                     bitmap = std::move(shifted);
                 }
@@ -1775,6 +1778,17 @@ struct Renderer::Resources {
         // 岛周围的光效（音乐光晕 / 计时运行光晕 / 更新彩虹流光）：仅经典岛外围绘制，Mini 不显示
         // 采用 8 层指数衰减羽化柔光（最大外扩 10px，完全落在 guard=14 区域内，零锯齿）
         const bool classicIslandShell = !isPopup && (rect.bottom - rect.top) >= 36.f;
+        // Nested strokes on the actual shell share its curvature at every radius.
+        // The shell fill covers the inner half of each stroke.
+        auto glowStroke = [&](ID2D1Brush* brush, float expand, float stroke, float opacity) {
+            if (squircle || customGeo) {
+                brush->SetOpacity(opacity * 0.55f);
+                drawShellBorder(brush, 2.f * expand + stroke);
+            } else {
+                brush->SetOpacity(opacity);
+                drawShellBorder(brush, stroke, -expand);
+            }
+        };
         const bool glowActive = classicIslandShell &&
             ((card.card == Card::music && card.musicGlow && playing) ||
              (card.card == Card::timer && card.timerGlow && card.running));
@@ -1788,11 +1802,7 @@ struct Renderer::Resources {
                 float expand = (0.6f + t * 8.4f) * (0.88f + 0.16f * pulse);
                 float strokeW = 1.4f + t * 2.6f;
                 float alpha = (0.42f * std::exp(-t * 2.5f)) * pulse;
-                ink->SetOpacity(alpha);
-                dc->DrawRoundedRectangle(
-                    RoundedRect(RectF(rect.left - expand, rect.top - expand, rect.right + expand, rect.bottom + expand),
-                        radius + expand, radius + expand),
-                    ink.Get(), strokeW);
+                glowStroke(ink.Get(), expand, strokeW, alpha);
             }
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(1.f);
@@ -1822,11 +1832,7 @@ struct Renderer::Resources {
                         float t = step / 5.f;
                         float expand = 0.8f + t * 6.5f;
                         float strokeW = 1.5f + t * 2.2f;
-                        rb->SetOpacity(0.55f * std::exp(-t * 2.4f));
-                        dc->DrawRoundedRectangle(
-                            RoundedRect(RectF(rect.left - expand, rect.top - expand, rect.right + expand, rect.bottom + expand),
-                                radius + expand, radius + expand),
-                            rb.Get(), strokeW);
+                        glowStroke(rb.Get(), expand, strokeW, 0.55f * std::exp(-t * 2.4f));
                     }
                 }
             }

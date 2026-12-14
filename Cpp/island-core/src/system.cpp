@@ -107,7 +107,7 @@ double sumWildcardPdhCounter(PDH_HCOUNTER counter) {
     double total = 0.0;
     bool any = false;
     for (DWORD i = 0; i < itemCount; ++i) {
-        if (items[i].FmtValue.CStatus == ERROR_SUCCESS && std::isfinite(items[i].FmtValue.doubleValue)) {
+        if (items[i].FmtValue.CStatus <= PDH_CSTATUS_NEW_DATA && std::isfinite(items[i].FmtValue.doubleValue)) {
             total += std::max(0.0, items[i].FmtValue.doubleValue);
             any = true;
         }
@@ -202,6 +202,7 @@ void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool
     if (GlobalMemoryStatusEx(&mem)) {
         memPercent = static_cast<int>(std::clamp<DWORD>(mem.dwMemoryLoad, 0, 100));
         if (mem.ullTotalPhys >= mem.ullAvailPhys) {
+            memTotalGib = static_cast<double>(mem.ullTotalPhys) / (1024.0 * 1024.0 * 1024.0);
             memUsedGib = static_cast<double>(mem.ullTotalPhys - mem.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0);
         }
     }
@@ -281,11 +282,18 @@ void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool
         if (pdhQuery && collectDisk && !pdhDiskAttached) {
             pdhDiskAttached = true;
             auto q = reinterpret_cast<PDH_HQUERY>(pdhQuery);
+            PDH_HCOUNTER idle = nullptr;
+            if (PdhAddEnglishCounterW(q, L"\\PhysicalDisk(_Total)\\% Idle Time", 0, &idle) == ERROR_SUCCESS) pdhIdle = idle;
             PDH_HCOUNTER cR = nullptr, cW = nullptr;
             if (PdhAddEnglishCounterW(q, L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec", 0, &cR) == ERROR_SUCCESS) pdhDiskRead = cR;
             if (PdhAddEnglishCounterW(q, L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec", 0, &cW) == ERROR_SUCCESS) pdhDiskWrite = cW;
             PdhCollectQueryData(q);
         }
+        if (collectDisk) {
+            diskPercent = -1;
+            diskReadKbps = diskWriteKbps = -1;
+        }
+        if (collectGpu) gpuPercent = -1;
         if (pdhQuery && PdhCollectQueryData(reinterpret_cast<PDH_HQUERY>(pdhQuery)) == ERROR_SUCCESS) {
             if (collectGpu) {
                 double u = sumWildcardPdhCounter(reinterpret_cast<PDH_HCOUNTER>(pdhGpuUtil));
@@ -295,10 +303,13 @@ void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool
             }
             if (collectDisk) {
                 PDH_FMT_COUNTERVALUE v{};
-                if (pdhDiskRead && PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhDiskRead), PDH_FMT_DOUBLE, nullptr, &v) == ERROR_SUCCESS && v.CStatus == ERROR_SUCCESS) {
+                if (pdhIdle && PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhIdle), PDH_FMT_DOUBLE, nullptr, &v) == ERROR_SUCCESS && v.CStatus <= PDH_CSTATUS_NEW_DATA) {
+                    diskPercent = static_cast<int>(std::clamp(std::lround(100.0 - v.doubleValue), 0L, 100L));
+                }
+                if (pdhDiskRead && PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhDiskRead), PDH_FMT_DOUBLE, nullptr, &v) == ERROR_SUCCESS && v.CStatus <= PDH_CSTATUS_NEW_DATA) {
                     diskReadKbps = std::max(0.0, v.doubleValue) / 1024.0;
                 }
-                if (pdhDiskWrite && PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhDiskWrite), PDH_FMT_DOUBLE, nullptr, &v) == ERROR_SUCCESS && v.CStatus == ERROR_SUCCESS) {
+                if (pdhDiskWrite && PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhDiskWrite), PDH_FMT_DOUBLE, nullptr, &v) == ERROR_SUCCESS && v.CStatus <= PDH_CSTATUS_NEW_DATA) {
                     diskWriteKbps = std::max(0.0, v.doubleValue) / 1024.0;
                 }
             }

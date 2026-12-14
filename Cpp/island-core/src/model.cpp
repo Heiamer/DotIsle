@@ -1,4 +1,5 @@
 #include "model.h"
+#include "renderer.h"
 #include "displays.h"
 #include "sources.h"
 #include "activation.h"
@@ -243,7 +244,13 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     notifications.load(directory,static_cast<unsigned>(std::clamp(config.GetNamedNumber(L"NotificationHistoryDays"),1.,30.)));
     nextPrune = GetTickCount64()+3600000;
     refreshDisplays();
-    metrics.sample(GetTickCount64());
+    updater.configure(directory, [wake = server.wake.value]() {
+        if (wake) SetEvent(wake);
+    });
+    refreshWidgetSources();
+    hydrationDate = field(config,L"WaterDate");
+    hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));
+    metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
     publish();
     // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程
     if (server.media && !testPipe() && !config.GetNamedBoolean(L"GesturePracticeSeen", false)) {
@@ -252,6 +259,12 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             target.SetNamedValue(L"page", str(L"gestureTutorial"));
             showCenter(target);
         } catch (...) {}
+    } else if ((server.media || (testPipe() && !environment(L"DOTISLE_TEST_WIDGETS").empty())) && config.GetNamedBoolean(L"WidgetSystemEnabled",true)) {
+        for (auto item : config.GetNamedArray(L"DesktopWidgets",Array{})) {
+            if (item.ValueType()!=JsonValueType::Object || item.GetObject().GetNamedBoolean(L"hidden",false)) continue;
+            try { startCenter(true); } catch (...) { error=L"无法启动桌面小组件"; }
+            break;
+        }
     }
 }
 
@@ -575,25 +588,34 @@ static Text centerEnvironment(const Settings& server) {
 void Model::showCenter(const Object& target) {
     auto page = field(target,L"page",field(config,L"ControlCenterStartPage"));
     auto action = field(target,L"action"), id = field(target,L"id");
-    if (!action.empty()) {
+    if (action == L"widgetConfigure") {
+        auto list = config.GetNamedArray(L"DesktopWidgets",Array{});
+        require(!id.empty() && locate(list,id)<list.Size(),L"组件已移除");
+        page = L"widgets";
+    } else if (!action.empty()) {
         require(action==L"todoEdit" && (id.empty() || locate(tasks.todos.items,id)<tasks.todos.items.Size()),L"目标不存在");
         page = L"todos";
     }
+    startCenter(false);
+    pendingPage = page;
+    pendingAction = action.empty() ? Object{nullptr} : target;
+    ++pendingId;
+}
+
+void Model::startCenter(bool warm) {
     if (!child.value || WaitForSingleObject(child.value,0)!=WAIT_TIMEOUT) {
         require(std::filesystem::is_regular_file(center),L"缺少 LyricIsland.Center.exe");
         if (child.value) { CloseHandle(child.value); child.value = nullptr; }
         STARTUPINFOW startup{sizeof(startup)};
         PROCESS_INFORMATION info{};
         auto command = L"\""+center.wstring()+L"\"";
+        if (warm) command+=L" --warm";
         auto block = centerEnvironment(server);
         require(CreateProcessW(center.c_str(),command.data(),nullptr,nullptr,FALSE,DETACHED_PROCESS|CREATE_UNICODE_ENVIRONMENT,
             block.data(),center.parent_path().c_str(),&startup,&info)!=FALSE,L"无法打开控制中心");
         CloseHandle(info.hThread);
         child.value = info.hProcess;
     }
-    pendingPage = page;
-    pendingAction = action.empty() ? Object{nullptr} : target;
-    ++pendingId;
 }
 
 bool Model::allowAlerts() const {
@@ -609,6 +631,52 @@ void Model::track(View kind,const Activity& card) {
     if (deliveries.size()>=16) deliveries.pop_front();
     presenting = ++sequence;
     deliveries.push_back({presenting,Text(kind),card,config.GetNamedBoolean(L"NotificationHistoryEnabled")});
+}
+
+static Object widgetOptions(const Object& item) {
+    auto options = item.TryLookup(L"config");
+    return options && options.ValueType()==JsonValueType::Object ? options.GetObject() : Object{};
+}
+
+void Model::refreshWidgetSources() {
+    const auto primary = weatherCity();
+    weather.select(primary);
+    desktopGpu = desktopDisk = desktopNet = desktopAudio = false;
+    std::vector<Text> cities;
+    if (config.GetNamedBoolean(L"WidgetSystemEnabled",true)) {
+        for (auto entry : config.GetNamedArray(L"DesktopWidgets",Array{})) {
+            if (entry.ValueType() != JsonValueType::Object) continue;
+            auto item = entry.GetObject();
+            if (item.GetNamedBoolean(L"hidden",false)) continue;
+            auto kind = field(item,L"kind");
+            desktopGpu |= kind == L"system" || kind == L"System" || kind == L"systemPro";
+            desktopDisk |= kind == L"diskSpeed" || kind == L"system" || kind == L"System";
+            desktopNet |= kind == L"netSpeed";
+            desktopAudio |= kind == L"volumeSlider";
+            if (kind != L"weather" && kind != L"daylight") continue;
+            auto city = field(widgetOptions(item),L"city");
+            if (!city.empty() && city != primary) {
+                cities.push_back(city);
+                otherCities[city].select(city);
+            }
+        }
+    }
+    std::erase_if(otherCities,[&](const auto& pair){ return std::ranges::find(cities,pair.first)==cities.end(); });
+}
+
+Text Model::weatherCity() const {
+    auto city = field(config,L"WeatherCity");
+    if (!city.empty()) return city;
+    for (auto key : {L"OverviewWidgets", L"DesktopWidgets"}) {
+        for (auto entry : config.GetNamedArray(key,Array{})) {
+            if (entry.ValueType() != JsonValueType::Object) continue;
+            auto item = entry.GetObject();
+            if (field(item,L"kind") != L"weather") continue;
+            city = field(widgetOptions(item),L"city");
+            if (!city.empty()) return city;
+        }
+    }
+    return {};
 }
 
 void Model::publish(bool animate) {
@@ -962,6 +1030,7 @@ void Model::publish(bool animate) {
         // 统一同步硬件遥测、麦克风、电池与 AI 额度快照供常驻拼接长条直接读取
         next.residentCpu = metrics.cpuPercent;
         next.residentCpuFreqGhz = metrics.cpuFreqGhz;
+        next.residentWeatherTemp = weather.temperature();
         next.residentMem = metrics.memPercent;
         next.residentMemUsedGib = metrics.memUsedGib;
         next.residentGpu = metrics.gpuPercent;
@@ -1077,6 +1146,39 @@ void Model::snapshot(const Object& state) {
     osd.SetNamedValue(L"micSupported",flag(system.microphone.has_value()));
     osd.SetNamedValue(L"touchSupported",flag(system.touchpad.has_value()));
     state.SetNamedValue(L"systemState",osd);
+    // State polling also drives the one-second sampler when the island is hidden.
+    metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
+    Object systemMetrics;
+    if (metrics.cpuPercent >= 0) systemMetrics.SetNamedValue(L"cpuPercent",num(metrics.cpuPercent));
+    if (metrics.memPercent >= 0) systemMetrics.SetNamedValue(L"memoryPercent",num(metrics.memPercent));
+    auto metric = [&](View key,double reading) {
+        if (reading >= 0) systemMetrics.SetNamedValue(key,num(reading));
+    };
+    metric(L"gpuPercent",metrics.gpuPercent);
+    metric(L"diskPercent",metrics.diskPercent);
+    metric(L"readKiB",metrics.diskReadKbps);
+    metric(L"writeKiB",metrics.diskWriteKbps);
+    metric(L"rxKiB",metrics.netRxKbps);
+    metric(L"txKiB",metrics.netTxKbps);
+    if (desktopAudio) {
+        if (GetTickCount64() >= nextVolume) {
+            desktopVolume.level = -1;
+            desktopVolume.apply();
+            nextVolume = GetTickCount64()+1000;
+        }
+        metric(L"volume",desktopVolume.level);
+        systemMetrics.SetNamedValue(L"muted",flag(desktopVolume.muted));
+    }
+    if (metrics.memTotalGib > 0) {
+        systemMetrics.SetNamedValue(L"memoryUsedGiB",num(metrics.memUsedGib));
+        systemMetrics.SetNamedValue(L"memoryTotalGiB",num(metrics.memTotalGib));
+        systemMetrics.SetNamedValue(L"memoryUsedGib",num(metrics.memUsedGib));
+        systemMetrics.SetNamedValue(L"memoryTotalGib",num(metrics.memTotalGib));
+    }
+    if (metrics.hostBatteryPercent >= 0) {
+        systemMetrics.SetNamedValue(L"batteryPercent",num(metrics.hostBatteryPercent));
+        systemMetrics.SetNamedValue(L"externalPower",flag(metrics.hostBatteryCharging));
+    }
     stats.snapshot(state);
     state.SetNamedValue(L"appRules",automation.list());
     state.SetNamedValue(L"appRuleError",automation.rules.error.empty() ? nil() : str(automation.rules.error));
@@ -1100,6 +1202,15 @@ void Model::snapshot(const Object& state) {
     geometry.SetNamedValue(L"horizontalGestures",flag(activity->swipe));
     state.SetNamedValue(L"islandGeometry",geometry);
     auto live = server.live.load();
+    if (live && !live->key.empty()) {
+        Object media;
+        media.SetNamedValue(L"title",str(live->title));
+        media.SetNamedValue(L"artist",str(live->artist));
+        media.SetNamedValue(L"playing",flag(live->playing));
+        media.SetNamedValue(L"position",num(live->position));
+        media.SetNamedValue(L"duration",num(live->duration));
+        state.SetNamedValue(L"media",media);
+    }
     if (!testPipe() && !directory.empty()) {
         auto art = live ? live->artwork : nullptr;
         if (art != lastCoverArt) {
@@ -1163,9 +1274,13 @@ void Model::snapshot(const Object& state) {
         item.SetNamedValue(L"id",str(bat.id));
         item.SetNamedValue(L"name",str(bat.name));
         item.SetNamedValue(L"percent",num(bat.percent));
+        item.SetNamedValue(L"batteryPercent",num(bat.percent));
+        item.SetNamedValue(L"connected",flag(true));
         batteryList.Append(item);
     }
     state.SetNamedValue(L"deviceBatteries",batteryList);
+    systemMetrics.SetNamedValue(L"wirelessDevices",batteryList);
+    state.SetNamedValue(L"systemMetrics",systemMetrics);
     state.SetNamedValue(L"reminderPlugins",config.GetNamedObject(L"ReminderPlugins",Object{}));
     Object hydrationObj;
     if (hydrationDate != tasks.today) { hydrationDate = tasks.today; hydrationDrankMl = 0; }
@@ -1175,7 +1290,48 @@ void Model::snapshot(const Object& state) {
         config.GetNamedObject(L"AiQuotaMonitor",Object{}),
         config.GetNamedArray(L"AiQuotaSources",Array{}),
         testPipe() ? Path{} : directory));
-    state.SetNamedValue(L"desktopWidgets",config.GetNamedArray(L"DesktopWidgets",Array{}));
+    auto desktop = config.GetNamedArray(L"DesktopWidgets",Array{});
+    auto overview = config.GetNamedArray(L"OverviewWidgets",Array{});
+    // Older centers look up weather by tile ID even for a global city.
+    auto city = weatherCity();
+    if (!city.empty()) {
+        auto tiles = Array{};
+        Object tile{nullptr};
+        for (auto entry : overview) {
+            if (entry.ValueType() == JsonValueType::Object && field(entry.GetObject(),L"kind") == L"weather") {
+                tile = Object::Parse(entry.Stringify());
+            } else tiles.Append(entry);
+        }
+        if (!tile) tile = Object::Parse(LR"({"kind":"weather","id":"overview-weather"})");
+        auto options = widgetOptions(tile);
+        options.SetNamedValue(L"city",str(city));
+        tile.SetNamedValue(L"config",options);
+        tiles.Append(tile);
+        overview = tiles;
+    }
+    state.SetNamedValue(L"desktopWidgets",desktop);
+    state.SetNamedValue(L"overviewWidgets",overview);
+    {
+        auto reading = weather.snapshot();
+        if (reading) state.SetNamedValue(L"weather",reading);
+        Object data;
+        for (const auto& widgets : {overview,desktop}) {
+            for (auto entry : widgets) {
+                if (entry.ValueType() != JsonValueType::Object) continue;
+                auto item = entry.GetObject();
+                auto id = field(item,L"id");
+                if (id.empty() || (field(item,L"kind") != L"weather" && field(item,L"kind") != L"daylight")) continue;
+                auto requested = field(widgetOptions(item),L"city");
+                auto sample = reading;
+                if (!requested.empty() && requested != city) {
+                    auto it = otherCities.find(requested);
+                    sample = it == otherCities.end() ? Object{nullptr} : it->second.snapshot();
+                }
+                if (sample) data.SetNamedValue(id,sample);
+            }
+        }
+        state.SetNamedValue(L"widgetData",data);
+    }
     // 下发常驻模式完整配置对象给控制中心
     {
         const auto& pc = activity->persistent;
@@ -1204,8 +1360,8 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
-    state.SetNamedValue(L"version",str(L"5.5.9"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.5.9"));
+    state.SetNamedValue(L"version",str(L"5.6.0"));
+    state.SetNamedValue(L"bundleVersion",str(L"5.6.0"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -1293,7 +1449,17 @@ void Model::preview(View command,const Object& value) {
 }
 
 void Model::dispatch(View command,const IJsonValue& payload,const Object& response) {
+    if (command == L"checkUpdate") command = L"updateCheck";
+    if (command == L"updateApply") command = L"updateInstall";
     auto value = payload && payload.ValueType()==JsonValueType::Object ? payload.GetObject() : Object{};
+    if (command == L"overviewWidgetSet" && field(value,L"kind") == L"weather") {
+        auto city = clean(field(value.GetNamedObject(L"config"),L"city"),100);
+        require(!city.empty(),L"请输入城市名称");
+        value = Object{};
+        value.SetNamedValue(L"key",str(L"WeatherCity"));
+        value.SetNamedValue(L"value",str(city));
+        command = L"update";
+    }
     if (command==L"soundPreview" || command==L"deviceSoundPreview") {
         require(allowAlerts(),L"灵动岛已暂停提示");
         auto category = command==L"deviceSoundPreview" ? L"Device" : value.GetNamedBoolean(L"todo",false) ? L"Todo" : L"Notification";
@@ -1348,9 +1514,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         require(PostMessageW(window,Settings::previewMessage,0,0) && future.wait_for(std::chrono::seconds(2))==std::future_status::ready,L"预览超时");
         auto png = future.get();
         require(!png.empty(),L"预览不可用");
-        response.SetNamedValue(L"width",num(bar ? request->progress->width : layout ? 404 : 560));
-        response.SetNamedValue(L"height",num(bar ? 28 : layout ? 168 : 260));
-        response.SetNamedValue(L"padding",num(layout ? 20 : 0));
+        response.SetNamedValue(L"width",num(bar ? request->progress->width : layout ? 404 : previewWidth));
+        response.SetNamedValue(L"height",num(bar ? 28 : layout ? 168 : canvasHeight));
+        response.SetNamedValue(L"padding",num(layout ? layoutPadding : 0));
         response.SetNamedValue(L"png",str(png));
         return;
     }
@@ -1477,7 +1643,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         enabled = true;
     } else if (command==L"update" || command==L"resetMotion" || command==L"resetAppearance" || command==L"resetSettingsColors" || command==L"toggleNotifications" || command==L"toggleAutoStart" ||
         command==L"soundSelect" || command==L"resetBuiltinSounds") {
-        if (!configure(command,value)) {
+        const bool repaint = configure(command,value);
+        refreshWidgetSources();
+        if (!repaint) {
             SetEvent(server.wake.value);
             return;
         }
@@ -1495,11 +1663,11 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         noticeKind.clear();
     } else if (command==L"synchronize") {
         refreshDisplays();
-        metrics.sample(GetTickCount64());
+        metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
         response.SetNamedValue(L"synchronized",flag(true));
     } else if (command==L"collectLogs") {
         Object diag;
-        diag.SetNamedValue(L"version",str(L"5.5.9"));
+        diag.SetNamedValue(L"version",str(L"5.6.0"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"dataDirectory",str(server.data));
         diag.SetNamedValue(L"displays",monitors);
@@ -1617,11 +1785,21 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         config = next;
         centerSettings = nullptr;
         response.SetNamedValue(L"reminderPlugins",rp);
+    } else if (command==L"widgetVolume") {
+        desktopVolume.apply(static_cast<int>(integer(value,L"step",5,0,10))-5,value.GetNamedBoolean(L"mute",false));
+        nextVolume = 0;
     } else if (command==L"hydrationRecord") {
         if (hydrationDate != tasks.today) { hydrationDate = tasks.today; hydrationDrankMl = 0; }
         int serving = 250;
         auto rp = config.GetNamedObject(L"ReminderPlugins",Object{});
         if (rp.HasKey(L"hydration")) serving = static_cast<int>(rp.GetNamedObject(L"hydration").GetNamedNumber(L"servingMl",250.));
+        auto saved = Object::Parse(config.Stringify());
+        saved.SetNamedValue(L"WaterDate",str(tasks.today));
+        saved.SetNamedValue(L"WaterMl",num(hydrationDrankMl + serving));
+        require(!invalidSettings,L"设置文件异常");
+        if (!directory.empty()) saveJson(directory/L"settings.json",saved);
+        config = saved;
+        centerSettings = nullptr;
         hydrationDrankMl += serving;
         Object hObj;
         hObj.SetNamedValue(L"drankMl",num(hydrationDrankMl));
@@ -1747,10 +1925,18 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"id",str(id));
         } else if (command==L"widgetUpdate") {
             auto id = field(value,L"id");
+            require(!id.empty() && locate(list,id)<list.Size(),L"组件已移除");
             for (unsigned i = 0; i < list.Size(); ++i) {
                 auto existing = list.GetObjectAt(i);
                 if (field(existing,L"id")==id) {
-                    for (auto pair : value) existing.SetNamedValue(pair.Key(), pair.Value());
+                    for (auto pair : value) {
+                        if (pair.Key()==L"configPatch") {
+                            auto options=widgetOptions(existing);
+                            for (auto change : pair.Value().GetObject()) options.SetNamedValue(change.Key(),change.Value());
+                            existing.SetNamedValue(L"config",options);
+                        } else existing.SetNamedValue(pair.Key(),pair.Value());
+                    }
+                    existing.SetNamedValue(L"revision",num(existing.GetNamedNumber(L"revision",0)+1));
                     list.SetAt(i, existing);
                     break;
                 }
@@ -1765,6 +1951,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         next.SetNamedValue(L"DesktopWidgets",list);
         if (!directory.empty()) saveJson(directory/L"settings.json",next);
         config = next;
+        refreshWidgetSources();
         centerSettings = nullptr;
         response.SetNamedValue(L"desktopWidgets",list);
     } else if (command==L"neteaseEnableSilent") {
@@ -1788,9 +1975,6 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                command==L"updateDownload" || command==L"updateCancel" || command==L"updateInstall" || command==L"updateReview") {
         auto curCh = field(config,L"UpdateChannel",L"stable");
         auto curSrc = field(config,L"UpdateSource",L"gitcode");
-        updater.configure(directory, [this]() {
-            if (window) PostMessageW(window, WM_APP + 2, 0, 0);
-        });
         if (command==L"updateChannel") {
             require(!invalidSettings,L"设置文件异常，原文件已保留");
             auto ch = payload && payload.ValueType()==JsonValueType::String ? Text(payload.GetString()) : field(value,L"channel",L"stable");
@@ -1864,7 +2048,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             config = next;
             centerSettings = nullptr;
         }
-        response.SetNamedValue(L"city",str(field(config,L"WeatherCity")));
+        refreshWidgetSources();
+        weather.select(weatherCity(),true);
+        weather.poll(GetTickCount64());
+        for (auto& [name,source] : otherCities) {
+            source.select(name,true);
+            source.poll(GetTickCount64());
+        }
+        response.SetNamedValue(L"city",str(weatherCity()));
     } else if (command==L"updatePersistent") {
         require(!invalidSettings, L"设置文件异常，原文件已保留");
         Object po = (value.HasKey(L"persistent") && value.Lookup(L"persistent").ValueType() == JsonValueType::Object)
@@ -2062,6 +2253,12 @@ void Model::tick() {
     awake /= 10000;
     stats.sample(tasks.today,elapsed,awake,server.locked,focused);
     bool production = server.media && !testPipe();
+    if (production && !updateChecked && config.GetNamedBoolean(L"AutoCheckUpdatesEnabled",false)) {
+        updateChecked = true;
+        updater.checkAsync(field(config,L"UpdateChannel",L"stable"),field(config,L"UpdateSource",L"gitcode"));
+    }
+    if (weather.poll(now,production)) changed = true;
+    for (auto& [city,source] : otherCities) if (source.poll(now,production)) changed = true;
     // 按需硬件遥测采样：仅在岛可见且相关模块开启时采集，磁盘 PDH 严格按需
     const bool islandVisible = enabled && !server.manual && !server.fullscreen && !server.locked;
     bool wantGpu = false, wantNet = false, wantDisk = false, wantMic = false, wantMetrics = config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
@@ -2084,11 +2281,11 @@ void Model::tick() {
             }
         }
     }
-    if (islandVisible && wantMetrics) {
+    if ((islandVisible && wantMetrics) || desktopGpu || desktopNet || desktopDisk) {
         const int prevCpu = metrics.cpuPercent, prevMem = metrics.memPercent, prevGpu = metrics.gpuPercent, prevBat = metrics.hostBatteryPercent;
         const bool prevMicM = metrics.micMuted, prevMicU = metrics.micInUse;
         const double prevNetRx = metrics.netRxKbps, prevDiskR = metrics.diskReadKbps;
-        metrics.sample(now, wantGpu, wantNet, wantDisk, wantMic);
+        metrics.sample(now, wantGpu || desktopGpu, wantNet || desktopNet, wantDisk || desktopDisk, wantMic);
         if (metrics.cpuPercent != prevCpu || metrics.memPercent != prevMem || metrics.gpuPercent != prevGpu
             || metrics.hostBatteryPercent != prevBat || metrics.micMuted != prevMicM || metrics.micInUse != prevMicU
             || std::abs(metrics.netRxKbps - prevNetRx) > 0.2 || std::abs(metrics.diskReadKbps - prevDiskR) > 0.2) {
