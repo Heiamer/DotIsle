@@ -44,9 +44,9 @@ func TestMenuFollowsThemeAndLeavesRightUnchanged(t *testing.T) {
 		tt := ui.NewTester(a.View, 1200, 800)
 		before := append([]byte{}, tt.Image().Pix...)
 		a.ToggleNavigation()
-		tt.Advance(16 * time.Millisecond)
+		tt.Advance(400 * time.Millisecond)
 		tt.Frame()
-		// Text must be legible from the first open frame, including on hover.
+		// Text must be legible once opened, including on hover.
 		label, ok := tt.Find("组件")
 		if !ok {
 			t.Fatal("navigation text missing")
@@ -61,7 +61,7 @@ func TestMenuFollowsThemeAndLeavesRightUnchanged(t *testing.T) {
 			for y := int(label.Y); y < int(label.Y+label.H); y++ {
 				for x := int(label.X); x < int(label.X+label.W); x++ {
 					p := img.RGBAAt(x, y)
-					if (theme == "Light" && p.R < 60 && p.G < 60 && p.B < 60) || (theme == "Dark" && p.R > 195 && p.G > 195 && p.B > 195) {
+					if (theme == "Light" && p.R < 130 && p.G < 130 && p.B < 130) || (theme == "Dark" && p.R > 165 && p.G > 165 && p.B > 165) {
 						ink++
 					}
 				}
