@@ -89,7 +89,7 @@ def main():
     shutil.copytree(root/'licenses',runtime/'licenses')
     # Read-only SQLite reader for the notification listener and legacy song_maps.db import.
     shutil.copy2(root/'build/e_sqlite3.dll',runtime/'e_sqlite3.dll')
-    for doc in ['README.md','GESTURE-TUTORIAL.md','NETEASE-SEEKFIX.md','CHANGELOG.md','LICENSE','FONT-NOTICE.md','THIRD-PARTY-NOTICES.md','REWRITE.md']:
+    for doc in ['README.md','GESTURE-TUTORIAL.md','NETEASE-SEEKFIX.md','CHANGELOG.md','LICENSE','FONT-NOTICE.md','THIRD-PARTY-NOTICES.md']:
         shutil.copy2(root/doc,runtime/doc)
     # Preserve relative wordmark references in the bundled README.
     shutil.copytree(root/'docs/brand',runtime/'docs/brand')

@@ -4,7 +4,7 @@
 
 ## 1. 当前歌词实现
 
-在线歌词获取顺序、匹配与搜索词变体、在线歌词解析、翻译/音译附着及 SMTC 自动会话选择与通用采样时钟移植自 H0308/taskbar-lyrics-displayer（Apache-2.0，提交 3fae9287dfb0636fc19a0df2587a1a59a54cf9bb），使用 Go/Rust 实现。许可全文与修改声明见 licenses/Lyrics-Apache-2.0.txt 和 licenses/Lyrics-Upstream-NOTICE.txt。LRCLIB lyricsfile 解析使用 go.yaml.in/yaml/v3 v3.0.5，原许可见 licenses/Go/go.yaml.in-yaml-v3.txt。单时间轴模型、缓存和本地歌词检索保留点屿实现。网易云自动进度独立实现只读进程内存读取，通过客户端自身类型信息、指令解码和参数流向自动推导 x86/x64 音频对象、字段和进度缓存，不按版本号或文件哈希设白名单；本机页面通道为可选回退。替换范围、兼容差异及验证边界见 REWRITE.md 和 NETEASE-SEEKFIX.md。
+在线歌词获取顺序、匹配与搜索词变体、在线歌词解析、翻译/音译附着及 SMTC 自动会话选择与通用采样时钟移植自 H0308/taskbar-lyrics-displayer（Apache-2.0，提交 3fae9287dfb0636fc19a0df2587a1a59a54cf9bb），使用 Go/Rust 实现。许可全文与修改声明见 licenses/Lyrics-Apache-2.0.txt 和 licenses/Lyrics-Upstream-NOTICE.txt。LRCLIB lyricsfile 解析使用 go.yaml.in/yaml/v3 v3.0.5，原许可见 licenses/Go/go.yaml.in-yaml-v3.txt。单时间轴模型、缓存和本地歌词检索保留点屿实现。网易云自动进度独立实现只读进程内存读取，通过客户端自身类型信息、指令解码和参数流向自动推导 x86/x64 音频对象、字段和进度缓存，不按版本号或文件哈希设白名单；本机页面通道为可选回退。替换范围、兼容差异及验证边界见 NETEASE-SEEKFIX.md。
 
 ## 2. QQ 逐字歌词块解码器
 

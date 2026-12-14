@@ -73,4 +73,4 @@
 
 内部管道协议版本仍为 1：`pluginInstall` 的 value 为 `{ "path": "绝对目录" }`，`pluginEnable` 为 `{ "id": "插件ID", "enabled": true }`，`pluginRemove` 为 `{ "id": "插件ID" }`。返回 `success` 和 `message`；成功返回最新 `plugins`。`state.plugins` 包含 id/name/version/description/enabled/error，以及各展示位置已解析的 blocks。生产者通常无需调用管道。
 
-这些开放插件与 `docs/CORE-MODULES.md` 中用于点屿自身升级的内部业务 DLL 是两种契约，请勿将 DLL 当成插件目录安装。
+这些开放插件与用于点屿自身升级的内部业务 DLL 是两种契约，请勿将 DLL 当成插件目录安装。

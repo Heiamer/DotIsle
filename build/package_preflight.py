@@ -37,7 +37,7 @@ MODULE_DLLS = (
     'dotisle_glow.dll',
 )
 RUNTIME_DOCS = ('README.md', 'GESTURE-TUTORIAL.md', 'NETEASE-SEEKFIX.md', 'CHANGELOG.md',
-                'LICENSE', 'FONT-NOTICE.md', 'THIRD-PARTY-NOTICES.md', 'REWRITE.md', 'docs/UNIFIED-CONTROL-CENTER.md', 'docs/DISCLAIMER.md')
+                'LICENSE', 'FONT-NOTICE.md', 'THIRD-PARTY-NOTICES.md', 'docs/UNIFIED-CONTROL-CENTER.md', 'docs/DISCLAIMER.md')
 
 HINT_BINARIES = '在仓库根跑 tools/li-cargo.ps1 build --release --workspace --bins --lib --locked 重新产出 Rust 运行时'
 HINT_CENTER = '先运行 Go/settings-center/build.cmd，再将构建出的 LyricIsland.Center.exe 放入 target/release。'
