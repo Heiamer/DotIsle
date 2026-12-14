@@ -44,7 +44,7 @@ bool parseUrl(const std::wstring& url, std::wstring& host, INTERNET_PORT& port, 
 bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, std::wstring& err,
                   const std::atomic<bool>* cancel = nullptr,
                   const std::function<void(uint64_t, uint64_t)>& progress = nullptr,
-                  const Path* saveToFile = nullptr) {
+                  const Path* saveToFile = nullptr, std::wstring* resolvedUrl = nullptr) {
     std::wstring host, path;
     INTERNET_PORT port = 0;
     bool isHttps = true;
@@ -59,7 +59,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     WinHttpHandle connect(WinHttpConnect(session, host.c_str(), port, 0));
     if (!connect) { err = L"无法连接更新服务器"; return false; }
     DWORD flags = isHttps ? WINHTTP_FLAG_SECURE : 0;
-    WinHttpHandle req(WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+    WinHttpHandle req(WinHttpOpenRequest(connect, resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                          WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!req) { err = L"无法创建网络请求"; return false; }
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
@@ -75,6 +75,13 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     if (status < 200 || status >= 300) {
         err = L"更新源返回状态码 " + std::to_wstring(status);
         return false;
+    }
+    if (resolvedUrl) {
+        wchar_t finalUrl[2048]{};
+        DWORD bytes = sizeof(finalUrl);
+        if (!WinHttpQueryOption(req, WINHTTP_OPTION_URL, finalUrl, &bytes)) return false;
+        *resolvedUrl = finalUrl;
+        return true;
     }
     uint64_t total = 0;
     wchar_t clBuf[64]{};
@@ -201,6 +208,8 @@ std::wstring extractShaForAsset(const std::string& manifest, const std::wstring&
     return {};
 }
 
+constexpr std::wstring_view githubApi = L"https://api.github.com/repos/";
+
 std::wstring repoEndpointFor(const std::wstring& source, const Path& appDir) {
     std::wstring gitcode = L"https://gitcode.com/Heiamer/Dotisle";
     std::wstring github = L"https://github.com/Heiamer/DotIsle";
@@ -226,14 +235,14 @@ std::wstring repoEndpointFor(const std::wstring& source, const Path& appDir) {
     };
     if (source == L"github") {
         auto slug = extractOwnerRepo(github);
-        return L"https://api.github.com/repos/" + (slug.empty() ? L"Heiamer/DotIsle" : slug) + L"/releases?per_page=10";
+        return std::wstring(githubApi) + (slug.empty() ? L"Heiamer/DotIsle" : slug) + L"/releases?per_page=10";
     }
     if (source == L"gitee") {
         auto slug = extractOwnerRepo(gitee);
         return L"https://gitee.com/api/v5/repos/" + (slug.empty() ? L"heiamer/abc" : slug) + L"/releases?per_page=10";
     }
     auto slug = extractOwnerRepo(gitcode);
-    return L"https://gitcode.com/api/v5/repos/" + (slug.empty() ? L"Heiamer/Dotisle" : slug) + L"/releases?per_page=10";
+    return L"https://api.gitcode.com/api/v5/repos/" + (slug.empty() ? L"Heiamer/Dotisle" : slug) + L"/releases?per_page=30";
 }
 
 Path executableDir() {
@@ -294,7 +303,24 @@ Object UpdaterService::releaseNotesReply() const {
 bool UpdaterService::querySource(const std::wstring& source, const std::wstring& channel, ReleaseInfo& out, std::wstring& err) const {
     std::string body;
     auto endpoint = repoEndpointFor(source, executableDir());
-    if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag)) return false;
+    if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag)) {
+        // GitHub's anonymous API quota is shared across a public IP. The public
+        // stable release permalink redirects to the published tag independently.
+        if (source != L"github" || channel != L"stable" || cancelFlag.load()) return false;
+        const auto repo = L"https://github.com/" + endpoint.substr(githubApi.size(), endpoint.rfind(L"/releases") - githubApi.size());
+        const auto prefix = repo + L"/releases/tag/v";
+        std::wstring resolved;
+        if (!httpGetBytes(repo + L"/releases/latest", body, 0, err, &cancelFlag, {}, nullptr, &resolved) ||
+            !resolved.starts_with(prefix)) return false;
+        auto version = resolved.substr(prefix.size());
+        if (version.empty() || version.size()>24 || version.find_first_not_of(L"0123456789.")!=std::wstring::npos ||
+            std::count(version.begin(),version.end(),L'.')!=2) return false;
+        auto base = repo + L"/releases/download/v" + version + L"/";
+        auto stem = L"LyricIsland-" + version;
+        auto package = stem + L"-Portable.zip";
+        out = {version, L"正式版更新说明\n" + resolved, source, base + package, base + stem + L"-SHA256.txt", package};
+        return true;
+    }
 
     Array arr{nullptr};
     try {
@@ -326,18 +352,18 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
                 auto name = field(a, L"name");
                 auto url = field(a, L"browser_download_url");
                 if (url.empty()) continue;
-                if (name.ends_with(L"-SHA256.txt")) {
+                if (name == L"LyricIsland-" + tag + L"-SHA256.txt") {
                     info.shaUrl = url;
-                } else if (name.ends_with(L"-Portable.zip")) {
+                } else if (name == L"LyricIsland-" + tag + L"-Portable.zip") {
                     info.packageUrl = url;
                     info.packageName = name;
                 }
             }
         }
         if (info.packageUrl.empty() || info.shaUrl.empty()) continue;
-        out = std::move(info);
-        return true;
+        if (out.version.empty() || isNewerVersion(info.version, out.version)) out = std::move(info);
     }
+    if (!out.version.empty()) return true;
     err = L"该更新源暂无可用发行版本";
     return false;
 }
@@ -364,14 +390,14 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
 
     worker = std::thread([this, channel, source, gen]() {
         const HRESULT init = RoInitialize(RO_INIT_MULTITHREADED);
-        // 按所选源优先，失败自动回退到另一公开源（Gitee 仅在显式配置为测试源时尝试）
+        // Prefer the selected mirror, then try the other public feeds.
         std::vector<std::wstring> order;
         if (source == L"gitee") {
             order = {L"gitee", L"gitcode", L"github"};
         } else if (source == L"github") {
-            order = {L"github", L"gitcode"};
+            order = {L"github", L"gitcode", L"gitee"};
         } else {
-            order = {L"gitcode", L"github"};
+            order = {L"gitcode", L"github", L"gitee"};
         }
 
         ReleaseInfo found;
@@ -384,7 +410,7 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
                 if (!querySource(s, channel, candidate, lastErr)) continue;
                 if (!ok || isNewerVersion(candidate.version, found.version)) found = std::move(candidate);
                 ok = true;
-                if (found.version == kCurrentVersion || isNewerVersion(found.version, kCurrentVersion)) break;
+                if (isNewerVersion(found.version, kCurrentVersion) || (s == L"github" && found.version == kCurrentVersion)) break;
             } catch (...) {
                 lastErr = L"无法解析更新源的发行信息";
             }
