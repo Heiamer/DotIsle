@@ -1375,6 +1375,16 @@ struct Renderer::Resources {
                             lx + 42.f, cy + 1.f, tw, 14.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0x9aa4b2u, ca, true);
                     }
                 }
+            } else if (card.card == Card::plugin) {
+                ink->SetColor(ColorF(0xa9e6cdu));
+                ink->SetOpacity(ca);
+                dc->FillEllipse(Ellipse(Point2F(20.f, cy), 4.f, 4.f), ink.Get());
+                drawCachedText(76, card.title, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 32.f, 0.f,
+                    std::max(20.f, w - 118.f), h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                auto value = !card.value.empty() ? card.value
+                    : (card.pluginBlocks.empty() ? std::wstring{} : card.pluginBlocks.front().text);
+                drawCachedText(77, value, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 92.f, 0.f, 78.f, h,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING, 0xb8c2d0u, ca, true);
             }
         }
         if (medium <= 0.01f) return;
@@ -1602,6 +1612,64 @@ struct Renderer::Resources {
                     drawPillButton(btns[2].second, false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
                         L"控制中心", 83, large, origin);
                 }
+            }
+        }
+
+        // ============ 6. 数据驱动插件活动展开卡 ============
+        if (card.card == Card::plugin && ea > 0.05f) {
+            auto heightOf = [](const std::wstring& kind) -> float {
+                if (kind == L"metric") return 56.f;
+                if (kind == L"progress") return 40.f;
+                if (kind == L"divider") return 12.f;
+                return 28.f;
+            };
+            const float pad = 18.f;
+            drawCachedText(78, card.title, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pad, 10.f,
+                std::max(20.f, w - 64.f), 22.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+            float total = 0.f;
+            unsigned count = std::min<unsigned>(static_cast<unsigned>(card.pluginBlocks.size()), 8u);
+            for (unsigned i = 0; i < count; ++i) total += heightOf(card.pluginBlocks[i].kind);
+            const float top = 38.f, bottom = 12.f;
+            const float avail = std::max(20.f, h - top - bottom);
+            const float scale = total > 0.f ? std::min(1.f, avail / total) : 1.f;
+            float y = top + std::max(0.f, (avail - total * scale) * 0.5f);
+            for (unsigned i = 0; i < count; ++i) {
+                const auto& block = card.pluginBlocks[i];
+                const float bh = heightOf(block.kind) * scale;
+                const unsigned slotA = 80u + i * 2u, slotB = slotA + 1u;
+                if (block.kind == L"divider") {
+                    ink->SetColor(ColorF(ColorF::White));
+                    ink->SetOpacity(0.20f * ea);
+                    dc->DrawLine(Point2F(pad, y + bh * 0.5f), Point2F(w - pad, y + bh * 0.5f), ink.Get(), 1.f);
+                } else if (block.kind == L"progress") {
+                    const float labelH = std::min(bh, 20.f * scale);
+                    drawCachedText(slotA, block.label, std::max(8.5f, 11.f * scale), DWRITE_FONT_WEIGHT_NORMAL,
+                        pad, y, std::max(20.f, w - pad * 2.f), labelH, DWRITE_TEXT_ALIGNMENT_LEADING, 0x9aa4b2u, ea);
+                    const float barY = y + labelH + std::max(1.f, 4.f * scale);
+                    const float barH = std::max(3.f, 5.f * scale);
+                    const float barW = std::max(1.f, w - pad * 2.f);
+                    ink->SetColor(ColorF(ColorF::White));
+                    ink->SetOpacity(0.18f * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(pad, barY, pad + barW, barY + barH), barH * 0.5f, barH * 0.5f), ink.Get());
+                    const float fill = barW * static_cast<float>(std::clamp(block.value, 0.0, 1.0));
+                    if (fill > 0.5f) {
+                        ink->SetOpacity(0.90f * ea);
+                        dc->FillRoundedRectangle(RoundedRect(RectF(pad, barY, pad + fill, barY + barH), barH * 0.5f, barH * 0.5f), ink.Get());
+                    }
+                } else if (block.kind == L"metric") {
+                    const float valueH = bh * 0.58f;
+                    drawCachedText(slotA, block.text, std::max(10.f, 22.f * scale), DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        pad, y, std::max(20.f, w - pad * 2.f), valueH, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                    drawCachedText(slotB, block.label, std::max(8.5f, 11.f * scale), DWRITE_FONT_WEIGHT_NORMAL,
+                        pad, y + valueH, std::max(20.f, w - pad * 2.f), std::max(10.f, bh - valueH),
+                        DWRITE_TEXT_ALIGNMENT_LEADING, 0x9aa4b2u, ea);
+                } else {
+                    drawCachedText(slotA, block.text, std::max(9.f, 13.f * scale), DWRITE_FONT_WEIGHT_NORMAL,
+                        pad, y, std::max(20.f, w - pad * 2.f), std::max(10.f, bh),
+                        DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                }
+                y += bh;
             }
         }
     }

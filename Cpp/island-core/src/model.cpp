@@ -3,6 +3,7 @@
 #include "displays.h"
 #include "sources.h"
 #include "activation.h"
+#include <shellapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
@@ -238,6 +239,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     }
     focus.load(directory);
     tasks.load(directory);
+    plugins.load(directory);
     stats.load(directory,tasks.today);
     automation.load(directory,tasks.today);
     if (!stats.error.empty()) error = stats.error;
@@ -707,6 +709,10 @@ void Model::publish(bool animate) {
          quotaCfg.GetNamedBoolean(L"antigravity",false) || quotaCfg.GetNamedBoolean(L"cursor",false) ||
          quotaSources.Size() > 0);
     if (showQuota) components.push_back(L"quota");
+    for (const auto& plugin : plugins.entries()) {
+        if (!plugin.enabled || !plugin.error.empty() || plugin.island.blocks.empty()) continue;
+        components.push_back(L"plugin:" + plugin.id);
+    }
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
         config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandResidentShowDevices"));
     if (showResident) components.push_back(L"resident");
@@ -743,6 +749,29 @@ void Model::publish(bool animate) {
         next.dockMode = L"Top";
         next.taskbar.enabled = false;
         next.persistent.mode = persistent::Mode::ActiveOnly;
+    } else if (selected.starts_with(L"plugin:")) {
+        auto plugin = plugins.find(selected.substr(7));
+        if (plugin && plugin->enabled && plugin->error.empty()) {
+            next.card = Card::plugin;
+            next.id = plugin->id;
+            next.title = plugin->name.empty() ? plugin->id : plugin->name;
+            next.detail = plugin->description;
+            next.pluginId = plugin->id;
+            next.pluginBlocks = plugin->island.blocks;
+            for (const auto& block : plugin->island.blocks) {
+                if (block.kind == L"metric" || block.kind == L"text") { next.value = block.text; break; }
+            }
+            if (next.value.empty()) {
+                for (const auto& block : plugin->island.blocks) {
+                    if (block.kind == L"progress") {
+                        wchar_t buffer[16]{};
+                        swprintf(buffer, 16, L"%.0f%%", std::clamp(block.value, 0.0, 1.0) * 100.0);
+                        next.value = buffer;
+                        break;
+                    }
+                }
+            }
+        }
     } else if (selected==L"todos") next = todo;
     else if (selected==L"quota") {
         next.card = Card::quota;
@@ -1290,7 +1319,7 @@ void Model::snapshot(const Object& state) {
         config.GetNamedObject(L"AiQuotaMonitor",Object{}),
         config.GetNamedArray(L"AiQuotaSources",Array{}),
         testPipe() ? Path{} : directory));
-    auto desktop = config.GetNamedArray(L"DesktopWidgets",Array{});
+    auto desktop = config.GetNamedBoolean(L"WidgetSystemEnabled",true) ? config.GetNamedArray(L"DesktopWidgets",Array{}) : Array{};
     auto overview = config.GetNamedArray(L"OverviewWidgets",Array{});
     // Older centers look up weather by tile ID even for a global city.
     auto city = weatherCity();
@@ -1360,6 +1389,8 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
+    state.SetNamedValue(L"plugins",plugins.list());
+    state.SetNamedValue(L"pluginError",str(plugins.lastError()));
     state.SetNamedValue(L"version",str(L"5.6.0"));
     state.SetNamedValue(L"bundleVersion",str(L"5.6.0"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
@@ -1564,13 +1595,19 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             server.tier = 2;
         }
     } else if (command==L"workflowTemplateSave" || command==L"workflowTemplateDelete") {
-        if (command==L"workflowTemplateDelete") value.SetNamedValue(L"id",str(payload.GetString()));
+        if (command==L"workflowTemplateDelete") {
+            auto id = field(value,L"id");
+            if (id.empty() && payload && payload.ValueType()==JsonValueType::String) id = Text(payload.GetString());
+            value.SetNamedValue(L"id",str(id));
+        }
         focus.changeTemplate(command,value,response);
     } else if (command==L"toggleVisibility") {
         enabled = !enabled;
         if (practice.active) advancePractice(enabled ? L"recover" : L"hide");
+        response.SetNamedValue(L"enabled",flag(enabled));
     }
-    else if (command==L"expand") { enabled = true; server.tier = 2; }
+    else if (command==L"expand") { enabled = true; server.tier = 2; response.SetNamedValue(L"expanded",flag(true)); }
+    else if (command==L"collapse") { server.tier = 0; response.SetNamedValue(L"expanded",flag(false)); }
     else if (command==L"practiceClickExpand") advancePractice(L"clickExpand");
     else if (command==L"practiceHoverExpand") advancePractice(L"hoverExpand");
     else if (command==L"practiceClickCollapse") advancePractice(L"clickCollapse");
@@ -1911,13 +1948,116 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             noticeUntil = GetTickCount64()+8000;
             track(L"notice",notice);
         }
+    } else if (command==L"overviewWidgetSet" || command==L"overviewWidgetRemove") {
+        require(!invalidSettings,L"设置文件异常，原文件已保留");
+        auto kind = clean(field(value,L"kind"),40);
+        require(!kind.empty(),L"缺少组件类型");
+        static constexpr View overviewKinds[]{L"weather",L"note",L"anniversary",L"schedule",L"worldClock",L"storage",L"launcher"};
+        require(std::ranges::find(overviewKinds,kind)!=std::end(overviewKinds),L"不支持的概览组件类型");
+        if (command==L"overviewWidgetSet") {
+            require(value.HasKey(L"config") && value.Lookup(L"config").ValueType()==JsonValueType::Object,L"缺少组件配置");
+            auto cfg = Object::Parse(value.GetNamedObject(L"config").Stringify());
+            auto sanitize = [&](View key, size_t limit) {
+                if (!cfg.HasKey(key)) return;
+                auto raw = cfg.Lookup(key);
+                require(raw.ValueType()==JsonValueType::String,L"组件配置字段无效");
+                cfg.SetNamedValue(key,str(clean(Text(raw.GetString()),limit)));
+            };
+            sanitize(L"title",60);
+            sanitize(L"text",500);
+            sanitize(L"date",10);
+            sanitize(L"deadline",16);
+            sanitize(L"city",100);
+            sanitize(L"drive",3);
+            sanitize(L"target",2048);
+            auto next = Object::Parse(config.Stringify());
+            auto list = Array::Parse(next.GetNamedArray(L"OverviewWidgets",Array{}).Stringify());
+            bool found = false;
+            for (unsigned i = 0; i < list.Size(); ++i) {
+                if (list.GetAt(i).ValueType()!=JsonValueType::Object) continue;
+                auto item = Object::Parse(list.GetObjectAt(i).Stringify());
+                if (field(item,L"kind")!=kind) continue;
+                item.SetNamedValue(L"config",cfg);
+                if (field(item,L"id").empty()) item.SetNamedValue(L"id",str(L"overview-"+kind));
+                list.SetAt(i,item);
+                found = true;
+                break;
+            }
+            if (!found) {
+                require(list.Size()<32,L"最多保存 32 个概览组件");
+                Object item;
+                item.SetNamedValue(L"id",str(L"overview-"+kind));
+                item.SetNamedValue(L"kind",str(kind));
+                item.SetNamedValue(L"config",cfg);
+                list.Append(item);
+            }
+            next.SetNamedValue(L"OverviewWidgets",list);
+            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            config = next;
+            refreshWidgetSources();
+            centerSettings = nullptr;
+            response.SetNamedValue(L"overviewWidgets",list);
+            response.SetNamedValue(L"message",str(L"概览组件已保存"));
+        } else {
+            auto next = Object::Parse(config.Stringify());
+            auto list = Array::Parse(next.GetNamedArray(L"OverviewWidgets",Array{}).Stringify());
+            Array kept;
+            for (unsigned i = 0; i < list.Size(); ++i) {
+                auto entry = list.GetAt(i);
+                if (entry.ValueType()==JsonValueType::Object && field(entry.GetObject(),L"kind")==kind) continue;
+                kept.Append(entry);
+            }
+            next.SetNamedValue(L"OverviewWidgets",kept);
+            if (kind==L"weather") next.SetNamedValue(L"WeatherCity",str(L""));
+            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            config = next;
+            refreshWidgetSources();
+            centerSettings = nullptr;
+            response.SetNamedValue(L"overviewWidgets",kept);
+            response.SetNamedValue(L"message",str(L"概览组件已移除"));
+        }
     } else if (command==L"widgetAdd" || command==L"widgetUpdate" || command==L"widgetRemove" ||
-               command==L"widgetLaunch" || command==L"overviewWidgetSet" || command==L"overviewWidgetRemove") {
+               command==L"widgetLaunch" || command==L"widgetVolume") {
+        if (command==L"widgetLaunch") {
+            auto id = field(value,L"id");
+            require(!id.empty(),L"缺少组件标识");
+            Text target;
+            for (auto key : {L"OverviewWidgets",L"DesktopWidgets"}) {
+                for (auto entry : config.GetNamedArray(key,Array{})) {
+                    if (entry.ValueType()!=JsonValueType::Object) continue;
+                    auto item = entry.GetObject();
+                    if (field(item,L"id")!=id) continue;
+                    target = clean(field(widgetOptions(item),L"target"),2048);
+                    break;
+                }
+                if (!target.empty()) break;
+            }
+            require(!target.empty(),L"组件没有可打开的目标");
+            bool url = target.starts_with(L"https://") || target.starts_with(L"http://");
+            require(url || Path(target).is_absolute(),L"组件目标无效");
+            if (testPipe()) {
+                response.SetNamedValue(L"launched",flag(false));
+                response.SetNamedValue(L"skippedForTest",flag(true));
+            } else {
+                auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL));
+                require(result>32,L"无法打开组件目标");
+                response.SetNamedValue(L"launched",flag(true));
+            }
+            return;
+        }
         require(!invalidSettings,L"设置文件异常，原文件已保留");
         auto next = Object::Parse(config.Stringify());
         auto list = Array::Parse(next.GetNamedArray(L"DesktopWidgets",Array{}).Stringify());
         if (command==L"widgetAdd") {
+            require(config.GetNamedBoolean(L"WidgetSystemEnabled",true),L"桌面组件扩展已停用");
+            require(list.Size()<16,L"最多添加 16 个桌面组件");
             Object item = Object::Parse(value.Stringify());
+            if (field(item,L"kind")==L"plugin") {
+                require(item.HasKey(L"config") && item.Lookup(L"config").ValueType()==JsonValueType::Object,L"插件组件缺少配置");
+                auto pluginId = field(item.GetNamedObject(L"config"),L"pluginId");
+                auto plugin = plugins.find(pluginId);
+                require(plugin && plugin->enabled && plugin->error.empty() && !plugin->desktop.blocks.empty(),L"插件不存在或未声明桌面视图");
+            }
             auto id = field(item,L"id");
             if (id.empty()) { id = uniqueId(L"w-"); item.SetNamedValue(L"id",str(id)); }
             if (!item.HasKey(L"hidden")) item.SetNamedValue(L"hidden",flag(false));
@@ -2071,7 +2211,10 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         config = next;
         centerSettings = nullptr;
         response.SetNamedValue(L"message", str(L"常驻模式配置已保存"));
-    } else if (command==L"toggleMicMute") {
+    } else if (command==L"pluginInstall") plugins.install(value,response);
+    else if (command==L"pluginEnable") plugins.enable(value,response);
+    else if (command==L"pluginRemove") plugins.remove(value,response);
+    else if (command==L"toggleMicMute") {
         metrics.toggleMicMute();
         response.SetNamedValue(L"micMuted", flag(metrics.micMuted));
     } else if (command==L"focusResume") session(false,value,response);
@@ -2248,6 +2391,7 @@ void Model::tick() {
     lastTick = now;
     bool minute = tasks.refresh();
     bool changed = phase;
+    if (plugins.poll(now)) changed = true;
     ULONGLONG awake{};
     QueryUnbiasedInterruptTime(&awake);
     awake /= 10000;
