@@ -6,7 +6,6 @@ package island
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -100,13 +100,6 @@ func openPipeOverlapped(name string) (*os.File, error) {
 
 // request performs one pipe round trip with the Rust client's retry rules.
 func request(command string, value any) (map[string]any, error) {
-	return requestContext(context.Background(), command, value)
-}
-
-func requestContext(ctx context.Context, command string, value any) (map[string]any, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	readonly := command == "state"
 	attempts := 2
 	if readonly {
@@ -114,26 +107,14 @@ func requestContext(ctx context.Context, command string, value any) (map[string]
 	}
 	var last error
 	for round := 0; round < attempts; round++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		if round > 0 {
-			timer := time.NewTimer(120 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, ctx.Err()
-			case <-timer.C:
-			}
+			time.Sleep(120 * time.Millisecond)
 		}
-		out, delivered, err := tryPipeContext(ctx, command, value)
+		out, delivered, err := tryPipe(command, value)
 		if err == nil {
 			return out, nil
 		}
 		last = err
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		// A failed write means nothing was delivered: retrying even a mutation is safe.
 		// After delivery only read-only commands may retry.
 		if delivered && !readonly {
@@ -146,33 +127,11 @@ func requestContext(ctx context.Context, command string, value any) (map[string]
 // tryPipe connects, writes one request line and reads one reply line. delivered
 // reports whether the request reached the server in full.
 func tryPipe(command string, value any) (map[string]any, bool, error) {
-	return tryPipeContext(context.Background(), command, value)
-}
-
-func tryPipeContext(ctx context.Context, command string, value any) (map[string]any, bool, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	name := `\\.\pipe\` + pipeName()
-	connectDeadline := time.Now().Add(2 * time.Second)
-	if deadline, ok := ctx.Deadline(); ok && deadline.Before(connectDeadline) {
-		connectDeadline = deadline
-	}
+	deadline := time.Now().Add(2 * time.Second)
 	var file *os.File
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-		wait := uint32(100)
-		if remaining := time.Until(connectDeadline); remaining <= 0 {
-			return nil, false, fmt.Errorf("灵动岛未连接，请先启动主程序。")
-		} else if remaining < 100*time.Millisecond {
-			wait = uint32(remaining / time.Millisecond)
-			if wait == 0 {
-				wait = 1
-			}
-		}
-		if waitNamedPipe(name, wait) {
+		if waitNamedPipe(name, 100) {
 			f, err := openPipeOverlapped(name)
 			if err == nil {
 				file = f
@@ -185,14 +144,10 @@ func tryPipeContext(ctx context.Context, command string, value any) (map[string]
 				return nil, false, err
 			}
 		}
-		if time.Now().After(connectDeadline) {
+		if time.Now().After(deadline) {
 			return nil, false, fmt.Errorf("灵动岛未连接，请先启动主程序。")
 		}
-		select {
-		case <-ctx.Done():
-			return nil, false, ctx.Err()
-		case <-time.After(15 * time.Millisecond):
-		}
+		time.Sleep(15 * time.Millisecond)
 	}
 	defer file.Close()
 	req := map[string]any{"version": 1, "command": command, "value": value}
@@ -201,17 +156,9 @@ func tryPipeContext(ctx context.Context, command string, value any) (map[string]
 		return nil, false, err
 	}
 	line = append(line, '\n')
-	deadline := time.Now().Add(pipeReadTimeout)
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
-		deadline = ctxDeadline
-	}
-	if err := file.SetDeadline(deadline); err != nil {
+	if err := file.SetDeadline(time.Now().Add(pipeReadTimeout)); err != nil {
 		return nil, false, err
 	}
-	stop := context.AfterFunc(ctx, func() {
-		_ = file.SetDeadline(time.Now())
-	})
-	defer stop()
 	n, err := file.Write(line)
 	if err != nil {
 		return nil, n > 0, err
@@ -457,30 +404,12 @@ func processAlive(pid uint32) bool {
 }
 
 // Request exposes a one-shot command for callers outside the worker loop.
-var commandLock = func() chan struct{} {
-	lock := make(chan struct{}, 1)
-	lock <- struct{}{}
-	return lock
-}()
+var commandMu sync.Mutex
 
 func Request(command string, value any) (map[string]any, error) {
-	return RequestContext(context.Background(), command, value)
-}
-
-// RequestContext is Request with cancellation/deadline support. It waits for
-// the shared pipe turn with the caller's context, and interrupts a pending
-// connect/read when that context expires.
-func RequestContext(ctx context.Context, command string, value any) (map[string]any, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-commandLock:
-	}
-	defer func() { commandLock <- struct{}{} }()
-	return requestContext(ctx, command, value)
+	commandMu.Lock()
+	defer commandMu.Unlock()
+	return request(command, value)
 }
 
 // Parsed snapshots are immutable. Only the unused render counter is excluded;

@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace island {
-enum class Card { music, timer, todo, clock, notice, quota, plugin };
+enum class Card { music, timer, todo, clock, notice, quota };
 enum class DeviceKind { none, headphones, speaker, gamepad, mouse, keyboard, phone, volume, usb };
 struct Motion {
     std::optional<std::array<double,4>> curve;
@@ -40,13 +40,6 @@ struct PanelGeometry {
 struct TodoRow {
     std::wstring id, title, clock;
     bool operator==(const TodoRow&) const = default;
-};
-struct PluginBlock {
-    std::wstring kind;
-    std::wstring text;
-    std::wstring label;
-    double value = 0;
-    bool operator==(const PluginBlock&) const = default;
 };
 struct QuotaRow {
     std::wstring provider, name, status, detail;
@@ -114,8 +107,6 @@ struct Activity {
     std::wstring id, title, detail, value, secondary, primary, auxiliary;
     std::vector<TodoRow> todoRows;
     std::vector<QuotaRow> quotaRows;
-    std::wstring pluginId;
-    std::vector<PluginBlock> pluginBlocks;
     unsigned todoDoneCount = 0, todoTotalCount = 0;
     bool timerIndefinite = false;
     unsigned residentPage = 0;
