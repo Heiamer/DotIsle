@@ -139,7 +139,7 @@ func (h *Host) Apply(state map[string]any) error {
 	// Only forward fields consumed by the native cards. The full center snapshot
 	// includes artwork, history and unrelated configuration on every music tick.
 	snapshot := map[string]any{"settings": map[string]any{"WeatherCity": settings["WeatherCity"]}}
-	for _, key := range []string{"desktopWidgets", "widgetData", "systemMetrics", "deviceBatteries", "weather", "media", "timers", "todos", "focusStats", "screenTime", "hydrationToday", "reminderPlugins", "aiQuota", "processId"} {
+	for _, key := range []string{"desktopWidgets", "plugins", "widgetData", "systemMetrics", "deviceBatteries", "weather", "media", "timers", "todos", "focusStats", "screenTime", "hydrationToday", "reminderPlugins", "aiQuota", "processId"} {
 		if value, ok := state[key]; ok {
 			snapshot[key] = value
 		}
@@ -203,7 +203,7 @@ func (h *Host) start() error {
 				break
 			}
 			switch request.Command {
-			case "widgetUpdate", "widgetRemove", "settings", "hydrationRecord", "timerCreate", "timerAction", "weatherRefresh", "widgetVolume", "media":
+			case "widgetUpdate", "widgetRemove", "pluginActionInvoke", "settings", "hydrationRecord", "timerCreate", "timerAction", "weatherRefresh", "widgetVolume", "media":
 				reply, err := island.Request(request.Command, request.Value)
 				if err != nil || reply["success"] != true {
 					fmt.Fprintln(os.Stderr, "桌面组件操作失败", request.Command, err, reply["message"])

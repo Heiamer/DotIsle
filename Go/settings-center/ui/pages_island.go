@@ -357,7 +357,7 @@ func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float3
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"音乐光晕", "随音乐呼吸或跟随播放时的输出强弱律动，默认关闭。", "MusicGlowEnabled", false},
 		{"计时运行光晕", "经典岛计时运行时柔和呼吸，暂停后收敛。", "TimerGlowEnabled", false},
-		{"更新彩虹流光", "经典岛更新时沿轮廓流动，完成后淡出。", "UpdateGlowEnabled", false},
+		{"更新彩虹流光", "仅在下载与校验期间显示，结束后停止。", "UpdateGlowEnabled", false},
 	})
 	y = a.islandChoices(c, p, x, y, w, "音乐光晕方式", "MusicGlowMode", "Breath",
 		[][2]string{{"柔和呼吸", "Breath"}, {"音乐律动", "Rhythm"}})

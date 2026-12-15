@@ -7,7 +7,17 @@
 #include <vector>
 
 namespace island {
-enum class Card { music, timer, todo, clock, notice, quota };
+enum class Card { music, timer, todo, clock, notice, quota, extension };
+struct ExtensionButton {
+    std::wstring id, label;
+    bool enabled = true;
+    bool operator==(const ExtensionButton&) const = default;
+};
+struct ExtensionBlock {
+    std::wstring kind, text, label;
+    float value = 0;
+    bool operator==(const ExtensionBlock&) const = default;
+};
 enum class DeviceKind { none, headphones, speaker, gamepad, mouse, keyboard, phone, volume, usb };
 struct Motion {
     std::optional<std::array<double,4>> curve;
@@ -106,6 +116,9 @@ struct Activity {
     DeviceKind device = DeviceKind::none;
     std::wstring id, title, detail, value, secondary, primary, auxiliary;
     std::vector<TodoRow> todoRows;
+    std::vector<ExtensionBlock> blocks;
+    std::vector<ExtensionButton> buttons;
+    std::wstring extensionFeedback;
     std::vector<QuotaRow> quotaRows;
     unsigned todoDoneCount = 0, todoTotalCount = 0;
     bool timerIndefinite = false;

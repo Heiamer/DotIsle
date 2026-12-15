@@ -1,5 +1,7 @@
 #include "model.h"
+#include <shellapi.h>
 #include "renderer.h"
+#include "media.h"
 #include "displays.h"
 #include "sources.h"
 #include "activation.h"
@@ -236,6 +238,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
         try { binding.change(Shortcut::parse(field(config,L"QuickReminderHotkey"))); }
         catch (const wchar_t* message) { error = message; }
     }
+    extensions.load(directory);
     focus.load(directory);
     tasks.load(directory);
     stats.load(directory,tasks.today);
@@ -244,9 +247,10 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     notifications.load(directory,static_cast<unsigned>(std::clamp(config.GetNamedNumber(L"NotificationHistoryDays"),1.,30.)));
     nextPrune = GetTickCount64()+3600000;
     refreshDisplays();
-    updater.configure(directory, [wake = server.wake.value]() {
-        if (wake) SetEvent(wake);
-    });
+    updater.configure(directory, [settings = &server]() {
+        settings->send(L"refresh");
+        SetEvent(settings->wake.value);
+    }, testPipe() ? environment(L"DOTISLE_TEST_UPDATE_ENDPOINT") : Text{});
     refreshWidgetSources();
     hydrationDate = field(config,L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));
@@ -259,12 +263,8 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             target.SetNamedValue(L"page", str(L"gestureTutorial"));
             showCenter(target);
         } catch (...) {}
-    } else if ((server.media || (testPipe() && !environment(L"DOTISLE_TEST_WIDGETS").empty())) && config.GetNamedBoolean(L"WidgetSystemEnabled",true)) {
-        for (auto item : config.GetNamedArray(L"DesktopWidgets",Array{})) {
-            if (item.ValueType()!=JsonValueType::Object || item.GetObject().GetNamedBoolean(L"hidden",false)) continue;
-            try { startCenter(true); } catch (...) { error=L"无法启动桌面小组件"; }
-            break;
-        }
+    } else if ((server.media && !testPipe()) || (testPipe() && !environment(L"DOTISLE_TEST_WIDGETS").empty())) {
+        try { startCenter(true); } catch (...) { error=L"无法启动本地 API 和控制中心"; }
     }
 }
 
@@ -707,6 +707,7 @@ void Model::publish(bool animate) {
          quotaCfg.GetNamedBoolean(L"antigravity",false) || quotaCfg.GetNamedBoolean(L"cursor",false) ||
          quotaSources.Size() > 0);
     if (showQuota) components.push_back(L"quota");
+    extensions.appendComponents(components);
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
         config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandResidentShowDevices"));
     if (showResident) components.push_back(L"resident");
@@ -831,6 +832,8 @@ void Model::publish(bool animate) {
             next.detail = tasks.today;
         }
     }
+    if (!practice.active && extensions.present(selected,next) && selected == L"plugin:"+extensionFeedbackId && extensionFeedbackUntil)
+        next.extensionFeedback = extensionFeedback;
     if (!enabled || server.manual || server.fullscreen || server.locked || GetTickCount64()>=noticeUntil) { noticeKind.clear(); noticeUntil=0; }
     bool bottom = noticeKind==L"osdPreview" && field(config,L"SystemStateHintPlacement")==L"Bottom";
     if (bottom) animate = false;
@@ -972,7 +975,7 @@ void Model::publish(bool animate) {
     next.expandedCoverOverlay = config.GetNamedBoolean(L"ExpandedCoverOverlay",false);
     next.musicGlow = config.GetNamedBoolean(L"MusicGlowEnabled",false);
     next.timerGlow = config.GetNamedBoolean(L"TimerGlowEnabled",false);
-    next.updateGlow = config.GetNamedBoolean(L"UpdateGlowEnabled",false);
+    next.updateGlow = config.GetNamedBoolean(L"UpdateGlowEnabled",false) && updater.transferring();
     next.musicGlowMode = field(config,L"MusicGlowMode",L"Breath");
     auto parseHex = [](View hex, unsigned fallback) -> unsigned {
         if (hex.size()==7 && hex.front()==L'#') return std::wcstoul(std::wstring(hex.substr(1)).c_str(),nullptr,16)&0xffffff;
@@ -1116,6 +1119,7 @@ void Model::publish(bool animate) {
 }
 
 void Model::snapshot(const Object& state) {
+    extensions.snapshot(state);
     if (!centerSettings) {
         Object settings;
         for (auto pair : config) settings.SetNamedValue(pair.Key(),pair.Value());
@@ -1360,12 +1364,13 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
-    state.SetNamedValue(L"version",str(L"5.6.0"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.6.0"));
+    state.SetNamedValue(L"version",str(L"5.6.1"));
+    state.SetNamedValue(L"bundleVersion",str(L"5.6.1"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
     state.SetNamedValue(L"softwareUpdate",updater.snapshot());
+    state.SetNamedValue(L"updateGlowActive",flag(activity->updateGlow));
     if (practice.active) {
         state.SetNamedValue(L"gesturePractice",practice.state());
     }
@@ -1452,6 +1457,50 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     if (command == L"checkUpdate") command = L"updateCheck";
     if (command == L"updateApply") command = L"updateInstall";
     auto value = payload && payload.ValueType()==JsonValueType::Object ? payload.GetObject() : Object{};
+    if (command == L"pluginActionInvoke") {
+        auto pluginId = field(value,L"pluginId"), surface = field(value,L"surface"), id = field(value,L"actionId");
+        auto action = extensions.action(pluginId,surface,id);
+        auto args = action.GetNamedValue(L"value");
+        if (field(action,L"type") == L"event") extensions.recordAction(pluginId,surface,id,args);
+        else dispatch(field(action,L"command"),args,response);
+        response.SetNamedValue(L"message",str(L"插件操作已提交"));
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"media") {
+        auto current = server.live.load();
+        auto action = field(value,L"action");
+        auto control = action==L"toggle" ? Control::play : action==L"previous" ? Control::previous :
+            action==L"next" ? Control::next : action==L"seek" ? Control::seek : Control::none;
+        auto seconds = value.GetNamedNumber(L"seconds",control==Control::seek ? -1. : 0.);
+        require(current && server.media && control!=Control::none && std::isfinite(seconds) && seconds>=0,L"当前没有可操作的媒体会话或参数无效");
+        auto id = server.media->enqueue(control,*current,seconds);
+        require(id!=0,L"媒体命令被拒绝");
+        response.SetNamedValue(L"pending",flag(true));
+        response.SetNamedValue(L"commandId",num(static_cast<double>(id)));
+        return;
+    }
+    if (command == L"apiDisplayStatus" || command == L"apiDisplaySet" || command == L"apiDisplayRemove") {
+        auto now = GetTickCount64();
+        bool refreshed = extensions.refresh(now);
+        extensions.display(command, value, response);
+        if (command == L"apiDisplaySet" && value.GetNamedBoolean(L"activate",true) && !practice.active) {
+            selected = L"api:" + field(value,L"id");
+        }
+        if (refreshed || command != L"apiDisplayStatus") {
+            publish(false);
+            SetEvent(server.wake.value);
+        }
+        response.SetNamedValue(L"selectedComponent",str(selected));
+        response.SetNamedValue(L"islandVisible",flag(server.visible.load()));
+        return;
+    }
+    if (command == L"pluginInstall" || command == L"pluginEnable" || command == L"pluginRemove") {
+        extensions.change(command, value, response);
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
     if (command == L"overviewWidgetSet" && field(value,L"kind") == L"weather") {
         auto city = clean(field(value.GetNamedObject(L"config"),L"city"),100);
         require(!city.empty(),L"请输入城市名称");
@@ -1564,13 +1613,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             server.tier = 2;
         }
     } else if (command==L"workflowTemplateSave" || command==L"workflowTemplateDelete") {
-        if (command==L"workflowTemplateDelete") value.SetNamedValue(L"id",str(payload.GetString()));
+        if (command==L"workflowTemplateDelete" && payload.ValueType()==JsonValueType::String) value.SetNamedValue(L"id",str(payload.GetString()));
         focus.changeTemplate(command,value,response);
     } else if (command==L"toggleVisibility") {
         enabled = !enabled;
         if (practice.active) advancePractice(enabled ? L"recover" : L"hide");
     }
     else if (command==L"expand") { enabled = true; server.tier = 2; }
+    else if (command==L"collapse") { server.tier = 1; }
     else if (command==L"practiceClickExpand") advancePractice(L"clickExpand");
     else if (command==L"practiceHoverExpand") advancePractice(L"hoverExpand");
     else if (command==L"practiceClickCollapse") advancePractice(L"clickCollapse");
@@ -1667,7 +1717,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"synchronized",flag(true));
     } else if (command==L"collectLogs") {
         Object diag;
-        diag.SetNamedValue(L"version",str(L"5.6.0"));
+        diag.SetNamedValue(L"version",str(L"5.6.1"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"dataDirectory",str(server.data));
         diag.SetNamedValue(L"displays",monitors);
@@ -1915,8 +1965,47 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                command==L"widgetLaunch" || command==L"overviewWidgetSet" || command==L"overviewWidgetRemove") {
         require(!invalidSettings,L"设置文件异常，原文件已保留");
         auto next = Object::Parse(config.Stringify());
-        auto list = Array::Parse(next.GetNamedArray(L"DesktopWidgets",Array{}).Stringify());
+        const bool overviewEdit = command == L"overviewWidgetSet" || command == L"overviewWidgetRemove";
+        auto key = overviewEdit ? L"OverviewWidgets" : L"DesktopWidgets";
+        auto list = next.GetNamedArray(key,Array{});
+        if (command == L"widgetLaunch") {
+            auto id = field(value,L"id");
+            require(!id.empty(),L"组件 ID 无效");
+            for (const auto& widgets : {list, next.GetNamedArray(L"OverviewWidgets",Array{})}) {
+                auto index = locate(widgets,id);
+                if (index == widgets.Size()) continue;
+                auto item = widgets.GetObjectAt(index);
+                require(field(item,L"kind") == L"launcher",L"该组件不支持启动");
+                auto target = field(widgetOptions(item),L"target");
+                require(target.starts_with(L"https://") || (Path(target).is_absolute() && std::filesystem::exists(Path(target))),L"快捷入口目标无效");
+                require(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL)) > 32,L"无法打开快捷入口");
+                return;
+            }
+            throw L"组件已移除";
+        }
+        if (overviewEdit) {
+            const auto id = field(value,L"id"), kind = field(value,L"kind");
+            require(!id.empty() || !kind.empty(),L"请指定组件 ID 或类型");
+            if (command == L"overviewWidgetSet") require(!kind.empty(),L"请指定组件类型");
+            Array remaining;
+            Text existingID;
+            for (auto raw : list) {
+                auto item = raw.GetObject();
+                bool match = !id.empty() ? field(item,L"id") == id : field(item,L"kind") == kind;
+                if (match) existingID = field(item,L"id");
+                else remaining.Append(item);
+            }
+            list = remaining;
+            if (command == L"overviewWidgetSet") {
+                Object item;
+                item.SetNamedValue(L"kind",str(kind));
+                item.SetNamedValue(L"id",str(!id.empty() ? id : !existingID.empty() ? existingID : uniqueId(L"overview-")));
+                item.SetNamedValue(L"config",value.GetNamedObject(L"config"));
+                list.Append(item);
+            }
+        }
         if (command==L"widgetAdd") {
+            require(list.Size()<16,L"最多添加 16 个桌面组件");
             Object item = Object::Parse(value.Stringify());
             auto id = field(item,L"id");
             if (id.empty()) { id = uniqueId(L"w-"); item.SetNamedValue(L"id",str(id)); }
@@ -1948,12 +2037,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 if (field(list.GetObjectAt(i),L"id")==id) { list.RemoveAt(i); break; }
             }
         }
-        next.SetNamedValue(L"DesktopWidgets",list);
+        next.SetNamedValue(key,list);
         if (!directory.empty()) saveJson(directory/L"settings.json",next);
         config = next;
         refreshWidgetSources();
         centerSettings = nullptr;
-        response.SetNamedValue(L"desktopWidgets",list);
+        response.SetNamedValue(overviewEdit ? L"overviewWidgets" : L"desktopWidgets",list);
     } else if (command==L"neteaseEnableSilent") {
         response.SetNamedValue(L"message",str(L"请使用 --remote-debugging-port=9223 启动网易云音乐以启用精确进度同步"));
     } else if (command==L"wechatWarningConfirm" || command==L"wechatWarningCancel" || command==L"wechatWarningOpen") {
@@ -2194,6 +2283,22 @@ void Model::input() {
                     if (auto live = server.live.load()) favoriteNeteaseTrack(live->title, live->source, true);
                 }
             }
+            else if (event.command==L"pluginCardClick") {
+                auto separator = event.id.find(L'/');
+                if (separator == Text::npos || selected != L"plugin:"+event.id.substr(0,separator)) continue;
+                value.SetNamedValue(L"pluginId",str(event.id.substr(0,separator)));
+                value.SetNamedValue(L"surface",str(L"island"));
+                value.SetNamedValue(L"actionId",str(event.id.substr(separator+1)));
+                try {
+                    dispatch(L"pluginActionInvoke",value,response);
+                    extensionFeedback = L"操作已提交";
+                } catch (const wchar_t* message) { extensionFeedback = message; }
+                  catch (...) { extensionFeedback = L"插件操作失败"; }
+                extensionFeedbackId = event.id.substr(0,separator);
+                extensionFeedbackUntil = GetTickCount64()+2600;
+                publish(false);
+                SetEvent(server.wake.value);
+            }
             else if (event.command==L"islandCycle") dispatch(event.command,num(event.revision),response);
             else if (event.command==L"closeTodoIsland") {
                 value.SetNamedValue(L"key",str(L"TodoIslandEnabled"));
@@ -2237,6 +2342,13 @@ DWORD Model::delay() const {
 }
 
 void Model::tick() {
+    auto tickTime = GetTickCount64();
+    bool feedbackExpired = extensionFeedbackUntil && tickTime >= extensionFeedbackUntil;
+    if (feedbackExpired) extensionFeedbackUntil = 0;
+    if (extensions.refresh(tickTime) || feedbackExpired) {
+        publish(false);
+        SetEvent(server.wake.value);
+    }
     bool allow = allowAlerts();
     sounds.poll(allow);
     auto now = GetTickCount64();

@@ -70,26 +70,13 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
         }
         return "{\"success\":false,\"error\":\"restart failed\",\"message\":\"无法启动新实例\"}\n";
     }
-    if (command==L"media") {
-        const auto current = server.live.load();
-        auto value = request.GetNamedObject(L"value");
-        auto action = value.GetNamedString(L"action");
-        auto control = action==L"toggle" ? Control::play : action==L"previous" ? Control::previous :
-            action==L"next" ? Control::next : action==L"seek" ? Control::seek : Control::none;
-        auto seconds = value.GetNamedNumber(L"seconds",control==Control::seek ? -1. : 0.);
-        if (!current || !server.media || control==Control::none || !std::isfinite(seconds) || seconds<0)
-            return "{\"success\":false,\"message\":\"invalid or unavailable media command\"}\n";
-        auto id = server.media->enqueue(control,*current,seconds);
-        if (!id) return "{\"success\":false,\"message\":\"media command rejected\"}\n";
-        return "{\"success\":true,\"pending\":true,\"commandId\":"+std::to_string(id)+"}\n";
-    }
     JsonObject state;
     state.SetNamedValue(L"success",JsonValue::CreateBooleanValue(true));
     if (command!=L"state") {
         model.dispatch(command,request.GetNamedValue(L"value",nil()),state);
         return winrt::to_string(state.Stringify())+"\n";
     }
-    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.6.0"));
+    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.6.1"));
     state.SetNamedValue(L"renderer",JsonValue::CreateStringValue(L"Direct2D 1.1 POC"));
     state.SetNamedValue(L"processId",JsonValue::CreateNumberValue(GetCurrentProcessId()));
     state.SetNamedValue(L"dataDirectory",JsonValue::CreateStringValue(server.data));

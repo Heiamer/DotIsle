@@ -422,10 +422,45 @@ static void checkTaskbar() {
     }
 }
 
+static void checkPluginButtons() {
+    auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-button-test-");
+    struct Cleanup { Path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); } } cleanup{root};
+    auto plugin = root/L"demo";
+    saveJson(plugin/L"manifest.json",Object::Parse(LR"({"apiVersion":1,"id":"example.buttons","name":"Buttons","version":"1","views":{"island":[
+        {"kind":"button","id":"start","label":"Start","action":{"type":"command","command":"timerCreate","value":{"duration":120}}},
+        {"kind":"button","id":"refresh","label":"Refresh","enabledBind":"ready","action":{"type":"event"}}
+    ]}})"));
+    saveJson(plugin/L"state.json",Object::Parse(LR"({"ready":true})"));
+    Extensions extensions;
+    extensions.load(root);
+    Object args, reply;
+    args.SetNamedValue(L"path",str(plugin.wstring()));
+    extensions.change(L"pluginInstall",args,reply);
+    expect(field(reply,L"pluginId")==L"example.buttons","plugin button install");
+    Activity card;
+    expect(extensions.present(L"plugin:example.buttons",card) && card.buttons.size()==2,"plugin button display");
+    auto box=extensionButtonBox(404,168,0,2);
+    auto hit=ActivityLayout::hit(card,404,168,box.left+1,box.top+1);
+    expect(hit==Control::extensionFirst && pluginActionKey(card,hit)==L"example.buttons/start","native button hit");
+    auto action=extensions.action(L"example.buttons",L"island",L"start");
+    expect(field(action,L"command")==L"timerCreate","plugin action lookup");
+    extensions.recordAction(L"example.buttons",L"island",L"refresh",nil());
+    Object snapshot;
+    extensions.snapshot(snapshot);
+    expect(snapshot.GetNamedArray(L"pluginActions").Size()==1,"plugin event delivery");
+    saveJson(plugin/L"state.json",Object::Parse(LR"({"ready":false})"));
+    expect(extensions.refresh(GetTickCount64()),"plugin button conditional refresh");
+    Activity disabled;
+    extensions.present(L"plugin:example.buttons",disabled);
+    box=extensionButtonBox(404,168,1,2);
+    expect(ActivityLayout::hit(disabled,404,168,box.left+1,box.top+1)==Control::none,"disabled button never activates");
+}
+
 int main() {
     winrt::init_apartment();
     try {
         checkAbi();
+        checkPluginButtons();
         checkSounds();
         checkSources();
         checkHotkey();

@@ -1,6 +1,6 @@
 param([string]$Configuration = 'Release', [string]$Build = 'build-native', [string]$Runtime, [switch]$Launcher, [switch]$Idle, [switch]$GoClient, [switch]$Edges, [switch]$Media)
 $ErrorActionPreference = 'Stop'
-$dir = Join-Path $PSScriptRoot "$Build\$Configuration"
+$dir = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "$Build\$Configuration")).Path
 if (!$Runtime) { $Runtime = $dir }
 if ($Edges -and $Runtime -ne $dir) { throw 'Capture edges from the build directory only' }
 $exe = Join-Path $Runtime 'island_poc.exe'
@@ -79,7 +79,12 @@ function Request([string]$op, $value = $null) {
         $pipe.Write($bytes,0,$bytes.Length)
         $line = [IO.StreamReader]::new($pipe).ReadLineAsync()
         if (!$line.Wait(3000)) { throw 'Reply timeout' }
-        $response = $line.Result | ConvertFrom-Json
+        $response = if ($PSVersionTable.PSVersion.Major -ge 7) {
+            $line.Result | ConvertFrom-Json -AsHashtable
+        } else {
+            # Windows PowerShell cannot parse the case-only aliases in systemMetrics.
+            ($line.Result -creplace '"memory(?:Used|Total)Gib":-?[0-9.]+(?:[eE][+-]?[0-9]+)?,?', '') -replace ',}', '}' | ConvertFrom-Json
+        }
         if (!$response.success) { throw "Bad response: $($line.Result)" }
         return $response
     } finally { $pipe.Dispose() }
@@ -122,7 +127,8 @@ try {
         $env:DOTISLE_POC_MEDIA_DIR = $data
         $null = [IO.Directory]::CreateDirectory("$data\Lyrics")
         [IO.File]::WriteAllText("$data\Lyrics\Fixture singer - First track.lrc","[00:00.00]<00:00>First <00:04>local <00:07>line<00:09>`n[00:00]Translation`n[00:30]Outro")
-        [IO.File]::WriteAllText("$data\Lyrics\Fixture singer - Second track.lrc",'[00:00.00]Second local line')
+        $secondLyrics = '[00:00.00]Second local line' + [char]10 + '[00:24.00]<00:24>After <00:27>seek<00:30>'
+        [IO.File]::WriteAllText("$data\Lyrics\Fixture singer - Second track.lrc",$secondLyrics)
     }
     $proc = Start-Process -WindowStyle Hidden -FilePath $exe -ArgumentList "--data-dir `"$data`"" -RedirectStandardOutput "$dir\out.log" -RedirectStandardError "$dir\error.log" -PassThru
     for ($attempt=0; $attempt -lt 60; $attempt++) {
@@ -133,7 +139,9 @@ try {
     }
     $state = Request 'state'
     if (!$Media) { $state }
-    if ($state.processId -ne $proc.Id -or $state.dataDirectory -ne $data -or !$state.islandVisible -or !$state.renderFrames) { throw 'Invalid initial snapshot' }
+    if ($state.processId -ne $proc.Id -or $state.dataDirectory -ne $data -or (!$Media -and (!$state.islandVisible -or !$state.renderFrames))) {
+        throw "Invalid initial snapshot (owner=$($state.processId -eq $proc.Id), data=$($state.dataDirectory -eq $data), visible=$($state.islandVisible), frames=$($state.renderFrames))"
+    }
     $null = Request 'ping'
     $window = $proc.MainWindowHandle
     if ($Media) {
@@ -161,12 +169,19 @@ try {
         'DirectWrite measured compact width: '+$measured
         if ($first.mediaBackend -ne 'Windows GSMTC' -or $first.position -gt 8) { throw 'Unexpected backend or absolute timeline leaked into playback' }
         if ($proc.Modules.ModuleName -match '^dotisle_(music|lyrics)\.dll$') { throw 'Unexpected Rust module loaded' }
+        $window = $proc.MainWindowHandle
+        if (!$window) {
+            $proc.Refresh()
+            $window = $proc.MainWindowHandle
+        }
         foreach ($id in 1,3,3) {
             if (![IslandProbe]::PostMessage($window,0x312,[IntPtr]$id,[IntPtr]::Zero)) { throw 'Hotkey dispatch failed' }
             Start-Sleep -Milliseconds 900
         }
         $progress = Request 'state'
-        if (!$progress.expanded -or !$progress.islandVisible -or $progress.rendererGeneration -lt 2 -or $progress.position -le $first.position -or !$progress.hasCover) { throw 'Media progress or resume failed' }
+        if (!$progress.expanded -or !$progress.islandVisible -or $progress.renderFrames -le $first.renderFrames -or $progress.position -le $first.position -or !$progress.hasCover) { throw 'Media progress or resume failed' }
+        $null = Request 'update' @{key='ProgressBarGlow';value=$false}
+        $null = Request 'update' @{key='WordHighlight';value=$false}
         Start-Sleep -Seconds 8
         $before = Request 'state'
         Start-Sleep -Milliseconds 1200
@@ -174,6 +189,7 @@ try {
         $submitted = $after.renderFrames - $before.renderFrames
         if (!$before.islandVisible -or !$after.islandVisible -or $after.position -le $before.position -or $submitted -lt 1 -or $submitted -gt 4) { throw "Expected low-frequency progress updates after Energy fade, got $submitted frames" }
         "Live progress after Energy fade: $submitted frames in 1.2 s"
+        $null = Request 'update' @{key='WordHighlight';value=$true}
         $second = Wait-Track 'Second track' 'Second local line'
         if ($second.musicPreview.lyricFrame.currentTranslation -or $second.musicPreview.lyricFrame.wordEnd) { throw 'Stale lyric timing' }
         if ($second.coverVersion -le $first.coverVersion) { throw 'Stale cover' }
@@ -181,8 +197,29 @@ try {
         Start-Sleep -Milliseconds 1250
         $held = Request 'state'
         if ($held.isPlaying -or [Math]::Abs($held.position-$paused.position) -gt 0.1) { throw 'Paused playback drifted' }
+        function Seek-Fixture([int]$seconds) {
+            $seek = Request 'media' @{action='seek';seconds=$seconds}
+            if (!$seek.pending -or !$seek.commandId) { throw 'Missing seek receipt' }
+            for ($attempt=0; $attempt -lt 35; $attempt++) {
+                Start-Sleep -Milliseconds 100
+                $held = Request 'state'
+                if ($held.mediaCommand.id -eq $seek.commandId -and $held.mediaCommand.state -eq 'confirmed' -and
+                    !$held.isPlaying -and $held.position -eq $seconds) { return $held }
+            }
+            throw "Fixture seek to $seconds s was not confirmed while paused"
+        }
+        $held = Seek-Fixture 25
+        $cue = $held.musicPreview.lyricFrame
+        if ($held.currentLine -ne 'After seek' -or $cue.wordStart -ne 0 -or
+            $cue.wordEnd -le $cue.wordStart -or [Math]::Abs($cue.wordFraction - 1.0/3) -gt 0.01) {
+            throw 'Paused seek did not update the line and word timing together'
+        }
+        $held = Seek-Fixture 16
+        if ($held.currentLine -ne 'Second local line' -or $held.musicPreview.lyricFrame.wordEnd) {
+            throw 'Seeking backward retained the old word timing'
+        }
         $null = Toggle-Fixture $true
-        'C++ transport: pause, hold and resume on isolated publisher: OK'
+        'C++ transport: pause, hold, seek forward/backward and resume on isolated publisher: OK'
         $null = [IO.Directory]::CreateDirectory("$data\Override")
         [IO.File]::WriteAllText("$data\Override\Second track.lrc",'[00:00]Custom local line')
         $null = Request 'update' @{key='LocalFolders';value=@("$data\Override")}

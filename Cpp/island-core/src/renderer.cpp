@@ -8,7 +8,6 @@
 #include "taskbar.h"
 #include <d3d11.h>
 #include <dxgi1_3.h>
-#include <dxgi1_3.h>
 #include <dcomp.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
@@ -29,6 +28,46 @@ using Microsoft::WRL::ComPtr;
 using namespace D2D1;
 namespace fs = std::filesystem;
 
+struct Renderer::Device {
+    ComPtr<ID3D11Device> gpu;
+    ComPtr<IDCompositionDevice> composition;
+    ComPtr<IDWriteFactory5> write;
+    ComPtr<IDWriteFontCollection1> collection;
+
+    Device() {
+        auto create = [&](D3D_DRIVER_TYPE driver) {
+            return D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                nullptr, 0, D3D11_SDK_VERSION, gpu.ReleaseAndGetAddressOf(), nullptr, nullptr);
+        };
+        if (FAILED(create(D3D_DRIVER_TYPE_HARDWARE))) check(create(D3D_DRIVER_TYPE_WARP));
+        ComPtr<IDXGIDevice> dxgi;
+        check(gpu.As(&dxgi));
+        check(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition)));
+    }
+
+    void trim() const noexcept {
+        ComPtr<IDXGIDevice3> dxgi;
+        if (SUCCEEDED(gpu.As(&dxgi))) dxgi->Trim();
+    }
+
+    void loadFonts(const fs::path& dir) {
+        if (collection) return;
+        check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5), reinterpret_cast<IUnknown**>(write.ReleaseAndGetAddressOf())));
+        ComPtr<IDWriteFontSetBuilder1> builder;
+        check(write->CreateFontSetBuilder(&builder));
+        for (const auto& item : fs::directory_iterator(dir)) {
+            const auto name = item.path().filename().wstring();
+            if (!(name.starts_with(L"GoogleSansFlex-") && name.ends_with(L".ttf")) && name != L"NotoSansSC.ttf" && name != L"NotoSansJP.ttf") continue;
+            ComPtr<IDWriteFontFile> font;
+            check(write->CreateFontFileReference(item.path().c_str(), nullptr, &font));
+            check(builder->AddFontFile(font.Get()));
+        }
+        ComPtr<IDWriteFontSet> fonts;
+        check(builder->CreateFontSet(&fonts));
+        check(write->CreateFontCollectionFromFontSet(fonts.Get(), &collection));
+    }
+};
+
 struct Renderer::Resources {
     ComPtr<ID3D11Device> gpu;
     ComPtr<ID2D1Factory1> factory;
@@ -41,6 +80,8 @@ struct Renderer::Resources {
     float lastOpacity = 1;
     ComPtr<ID2D1Effect> crystal;
     ComPtr<ID2D1Bitmap1> cover, backdrop, deviceIcon, noticeIcon, sourceIcon, satellite;
+    D2D1_SIZE_U backdropSize{};
+    D2D1_BITMAP_PROPERTIES1 backdropProperties{};
     DeviceKind displayedDevice = DeviceKind::none;
     std::wstring displayedNoticeId, displayedSource;
     ComPtr<ID2D1BitmapBrush1> coverBrush;
@@ -73,7 +114,7 @@ struct Renderer::Resources {
     ComPtr<IDWriteTextLayout> sideTransLayout;
     std::wstring sideTransText;
     float sideTransLeft = 0.f, sideTransWidth = 0.f, sideTransHeight = 0.f;
-    ComPtr<ID2D1LinearGradientBrush> fill;
+    ComPtr<ID2D1LinearGradientBrush> fill, updateGradient;
     ComPtr<IDWriteFactory5> write;
     ComPtr<IDWriteFontCollection1> collection;
     ProgressPainter progress;
@@ -150,18 +191,14 @@ struct Renderer::Resources {
         ink->SetOpacity(1.f);
     }
 
-    void setup(HWND window, UINT dpi,const Renderer* anchor = nullptr,bool layoutPreview = false,float widthDp = canvasWidth,float heightDp = canvasHeight) {
+    void setup(HWND window, UINT dpi,const Renderer* anchor,bool layoutPreview,float widthDp,float heightDp, Device* retained) {
         surfaceW = widthDp;
         surfaceH = heightDp;
         const float resolution = static_cast<float>(dpi);
         scale = resolution / 96;
-        auto create = [&](D3D_DRIVER_TYPE driver) {
-            return D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                nullptr, 0, D3D11_SDK_VERSION, gpu.GetAddressOf(), nullptr, nullptr);
-        };
         auto shared = anchor ? anchor->resources.get() : nullptr;
         if (shared) gpu = shared->gpu;
-        else if (FAILED(create(D3D_DRIVER_TYPE_HARDWARE))) check(create(D3D_DRIVER_TYPE_WARP));
+        else gpu = retained->gpu;
         ComPtr<IDXGIDevice1> dxgi;
         check(gpu.As(&dxgi));
         check(dxgi->SetMaximumFrameLatency(1));
@@ -194,7 +231,7 @@ struct Renderer::Resources {
         if (window) {
             check(chain->GetBuffer(0, IID_PPV_ARGS(&surface)));
             check(dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &buffer));
-            check(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition)));
+            composition = shared ? shared->composition : retained->composition;
             check(composition->CreateTargetForHwnd(window, TRUE, &target));
             check(composition->CreateVisual(&visual));
             check(composition->CreateEffectGroup(&visualEffect));
@@ -215,10 +252,17 @@ struct Renderer::Resources {
         if (shared) {
             write = shared->write;
             collection = shared->collection;
-        } else loadFonts(assets / L"Fonts");
+        } else {
+            retained->loadFonts(assets / L"Fonts");
+            write = retained->write;
+            collection = retained->collection;
+        }
+        seedLabels();
         demoCover = assets / L"DemoCover.png";
         props.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
-        check(dc->CreateBitmap(SizeU(desc.Width, desc.Height), nullptr, 0, props, &backdrop));
+        backdropSize = SizeU(desc.Width, desc.Height);
+        backdropProperties = props;
+        createBackdrop();
         dc->SetTarget(buffer.Get());
         createCrystal(factory.Get(), dc.Get(), &crystal);
         crystal->SetInput(0, backdrop.Get());
@@ -288,6 +332,10 @@ struct Renderer::Resources {
         ComPtr<ID2D1Bitmap1> bitmap;
         check(dc->CreateBitmapFromWicBitmap(converted.Get(), &props, &bitmap));
         return bitmap;
+    }
+
+    void createBackdrop() {
+        check(dc->CreateBitmap(backdropSize, nullptr, 0, backdropProperties, &backdrop));
     }
 
     void updateCover(const Frame& frame) {
@@ -379,20 +427,7 @@ struct Renderer::Resources {
         crystal->SetInput(0,backdrop.Get());
     }
 
-    void loadFonts(const fs::path& dir) {
-        check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5), reinterpret_cast<IUnknown**>(write.GetAddressOf())));
-        ComPtr<IDWriteFontSetBuilder1> builder;
-        check(write->CreateFontSetBuilder(&builder));
-        for (const auto& item : fs::directory_iterator(dir)) {
-            const auto name = item.path().filename().wstring();
-            if (!(name.starts_with(L"GoogleSansFlex-") && name.ends_with(L".ttf")) && name != L"NotoSansSC.ttf" && name != L"NotoSansJP.ttf") continue;
-            ComPtr<IDWriteFontFile> font;
-            check(write->CreateFontFileReference(item.path().c_str(), nullptr, &font));
-            check(builder->AddFontFile(font.Get()));
-        }
-        ComPtr<IDWriteFontSet> fonts;
-        check(builder->CreateFontSet(&fonts));
-        check(write->CreateFontCollectionFromFontSet(fonts.Get(), &collection));
+    void seedLabels() {
         label(0, L"晚风经过海岸", L"Noto Sans SC", 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         label(1, L"Afterglow - DotIsle", L"Google Sans Flex", 13.5f, DWRITE_FONT_WEIGHT_NORMAL);
         label(2, L"夜の向こう", L"Noto Sans JP", 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
@@ -1344,6 +1379,12 @@ struct Renderer::Resources {
                     drawCachedText(18, clk, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, sx + 14.f, 0.f, cw + 12.f, h,
                         DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca, true);
                 }
+            } else if (card.card == Card::extension) {
+                ink->SetColor(ColorF(0xa9e6cdu));
+                ink->SetOpacity(ca);
+                dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy-5.f, 24.f, cy+5.f), 2.f, 2.f), ink.Get(), 1.5f);
+                drawCachedText(18, card.title, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 32.f, 0.f, std::max(1.f,w-45.f), h,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
             } else if (card.card == Card::quota) {
                 // 1:1 复刻原版 Rust agent_compact：同心圆弧 + 品牌徽标 + 5h/周双行摘要
                 if (card.quotaRows.empty()) {
@@ -1380,6 +1421,48 @@ struct Renderer::Resources {
         if (medium <= 0.01f) return;
 
         float ea = std::max(medium, large);
+
+        if (card.card == Card::extension) {
+            const float width = std::max(1.f, w-36.f);
+            drawCachedText(18, card.title, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 8.f, std::max(1.f,w-62.f), 28.f,
+                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+            if (card.blocks.empty() && card.buttons.empty()) {
+                drawCachedText(21, card.detail, 13.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, 42.f, width, 24.f,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xb8c2d0u, ea);
+                return;
+            }
+            const float bottom = card.buttons.empty() ? h-5.f : h-49.f;
+            float y = 43.f;
+            const float feedbackSpace = card.extensionFeedback.empty() ? 0.f : 16.f;
+            float step = std::min(28.f,std::max(12.f,bottom-y-feedbackSpace)/std::max(1.f,static_cast<float>(card.blocks.size())));
+            for (unsigned i = 0; i < card.blocks.size(); ++i, y += step) {
+                const auto& block = card.blocks[i];
+                if (y+step > bottom-feedbackSpace) break;
+                if (block.kind == L"divider" || block.kind == L"progress") {
+                    ink->SetColor(ColorF(0xa9e6cdu));
+                    ink->SetOpacity(ea*0.25f);
+                    dc->FillRectangle(RectF(18.f,y+step-3.f,w-18.f,y+step-1.f),ink.Get());
+                    if (block.kind == L"divider") continue;
+                    ink->SetOpacity(ea);
+                    dc->FillRectangle(RectF(18.f,y+step-3.f,18.f+width*block.value,y+step-1.f),ink.Get());
+                }
+                auto text = block.kind == L"progress" ? block.label : block.label.empty() ? block.text : block.label+L"  "+block.text;
+                drawCachedText(54+i, text, std::min(13.f,step-2.f), DWRITE_FONT_WEIGHT_MEDIUM, 18.f, y, width, step-2.f,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+            }
+            if (!card.extensionFeedback.empty() && bottom > 57.f)
+                drawCachedText(53,card.extensionFeedback,11.f,DWRITE_FONT_WEIGHT_MEDIUM,18.f,bottom-15.f,width,15.f,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,0xb8c2d0u,ea);
+            if (frame.height >= 110.f) for (unsigned i = 0; i < card.buttons.size(); ++i) {
+                const auto& button = card.buttons[i];
+                auto ctrl = extensionButtonControl(i);
+                auto box = extensionButtonBox(w,h,i,static_cast<unsigned>(card.buttons.size()));
+                if (box.width > 0.f) drawPillButton(box,button.enabled && i==0,button.enabled && frame.hover==ctrl,
+                    button.enabled && frame.pressed==ctrl,button.label,62+i,ea*(button.enabled ? 1.f : 0.45f),origin);
+            }
+            return;
+        }
 
         // ---- 2. 计时 / 番茄专注 / 秒表展开卡（ColorOS 17 Tier L：404×168）----
         if (card.card == Card::timer) {
@@ -1606,7 +1689,7 @@ struct Renderer::Resources {
         }
     }
 
-    void paint(const Frame& frame, unsigned& captured) {
+    bool paint(const Frame& frame, unsigned& captured) {
         if (lastOpacity!=frame.activity->opacity) {
             check(visualEffect->SetOpacity(frame.activity->opacity));
             check(composition->Commit());
@@ -1614,7 +1697,12 @@ struct Renderer::Resources {
         }
         render(frame);
         if (!captureDir.empty()) capture(frame,captured);
-        check(chain->Present(1,0));
+        // Keep music and karaoke on the existing vsync cadence, including the music satellite.
+        const bool music = frame.activity->card == Card::music || (frame.dual && frame.activity->secondary == L"music");
+        const HRESULT result = chain->Present(1,music ? 0 : DXGI_PRESENT_DO_NOT_WAIT);
+        if (result == DXGI_ERROR_WAS_STILL_DRAWING) return false;
+        check(result);
+        return true;
     }
 
     unsigned resolveAccent(const Activity& card) const {
@@ -1812,28 +1900,31 @@ struct Renderer::Resources {
             float cx = (rect.left + rect.right) * 0.5f;
             float cy = (rect.top + rect.bottom) * 0.5f;
             float halfSpan = std::max(rect.right - rect.left, rect.bottom - rect.top) * 0.56f;
-            float ang = age * 2.2f;
+            // Playback, pointer and layout changes reset frame.age. Use an independent clock here.
+            constexpr double turn = 6.283185307179586;
+            const auto now = std::chrono::steady_clock::now().time_since_epoch();
+            float ang = card.animation && !card.persistent.reducedMotion
+                ? static_cast<float>(std::fmod(std::chrono::duration<double>(now).count()*2.2,turn)) : 0.f;
             float dx = std::cos(ang) * halfSpan, dy = std::sin(ang) * halfSpan;
-            ComPtr<ID2D1GradientStopCollection> rbStops;
-            D2D1_GRADIENT_STOP rbs[] = {
-                {0.00f, ColorF(0xff5f6du, 1.0f)},
-                {0.20f, ColorF(0xffc371u, 1.0f)},
-                {0.40f, ColorF(0x38ef7du, 1.0f)},
-                {0.60f, ColorF(0x36d1dcu, 1.0f)},
-                {0.80f, ColorF(0x5b86e5u, 1.0f)},
-                {1.00f, ColorF(0xc471f5u, 1.0f)},
-            };
-            if (SUCCEEDED(dc->CreateGradientStopCollection(rbs, ARRAYSIZE(rbs), &rbStops))) {
-                ComPtr<ID2D1LinearGradientBrush> rb;
-                if (SUCCEEDED(dc->CreateLinearGradientBrush(
-                        LinearGradientBrushProperties(Point2F(cx - dx, cy - dy), Point2F(cx + dx, cy + dy)),
-                        rbStops.Get(), &rb))) {
-                    for (int step = 5; step >= 0; --step) {
-                        float t = step / 5.f;
-                        float expand = 0.8f + t * 6.5f;
-                        float strokeW = 1.5f + t * 2.2f;
-                        glowStroke(rb.Get(), expand, strokeW, 0.55f * std::exp(-t * 2.4f));
-                    }
+            if (!updateGradient) {
+                ComPtr<ID2D1GradientStopCollection> rbStops;
+                const D2D1_GRADIENT_STOP rbs[] = {
+                    {0.00f, ColorF(0xff5f6du, 1.0f)},
+                    {0.20f, ColorF(0xffc371u, 1.0f)},
+                    {0.40f, ColorF(0x38ef7du, 1.0f)},
+                    {0.60f, ColorF(0x36d1dcu, 1.0f)},
+                    {0.80f, ColorF(0x5b86e5u, 1.0f)},
+                    {1.00f, ColorF(0xc471f5u, 1.0f)},
+                };
+                if (SUCCEEDED(dc->CreateGradientStopCollection(rbs,ARRAYSIZE(rbs),&rbStops)))
+                    dc->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(),Point2F(1.f,0.f)),rbStops.Get(),&updateGradient);
+            }
+            if (updateGradient) {
+                updateGradient->SetStartPoint(Point2F(cx-dx,cy-dy));
+                updateGradient->SetEndPoint(Point2F(cx+dx,cy+dy));
+                for (int step = 5; step >= 0; --step) {
+                    float t = step / 5.f;
+                    glowStroke(updateGradient.Get(),0.8f+t*6.5f,1.5f+t*2.2f,0.55f*std::exp(-t*2.4f));
                 }
             }
         }
@@ -3882,34 +3973,52 @@ struct Renderer::Resources {
 
 Renderer::Renderer() = default;
 Renderer::~Renderer() = default;
-void Renderer::TrimMemory() {
+void Renderer::SuspendRenderer() {
     if (!resources) return;
+    resources.reset();
+    paused = false;
+    if (retainedDevice) retainedDevice->trim();
+}
+void Renderer::PauseRenderer() {
+    if (!resources || paused) return;
+    paused = true;
     resources->stripLayoutCache.clear();
+    resources->uiFmtCache.clear();
     resources->shellLayer.Reset();
     resources->sideFeatherLayer.Reset();
     resources->satellite.Reset();
-    if (!resources->gpu) return;
-    ComPtr<IDXGIDevice3> dxgi3;
-    if (SUCCEEDED(resources->gpu.As(&dxgi3)) && dxgi3) {
-        dxgi3->Trim();
-    }
+    resources->crystal->SetInput(0,nullptr);
+    resources->backdrop.Reset();
+    resources->coverBrush.Reset();
+    resources->cover.Reset();
+    resources->lastArt.reset();
+    if (retainedDevice) retainedDevice->trim();
 }
-void Renderer::SuspendRenderer() {
-    TrimMemory();
+void Renderer::ResetRenderer() {
     resources.reset();
+    retainedDevice.reset();
+    paused = false;
 }
 void Renderer::ResumeRenderer(HWND window, UINT dpi,const Renderer* anchor,float surfaceWidth,float surfaceHeight) {
+    if ((!anchor || !anchor->resources) && !retainedDevice) retainedDevice = std::make_unique<Device>();
     auto next = std::make_unique<Resources>();
-    next->setup(window,dpi,anchor,false,surfaceWidth,surfaceHeight);
+    next->setup(window,dpi,anchor,false,surfaceWidth,surfaceHeight,retainedDevice.get());
     resources = std::move(next);
 }
-void Renderer::draw(const Frame& frame) { resources->paint(frame,captured); }
+bool Renderer::draw(const Frame& frame) {
+    if (paused) {
+        resources->createBackdrop();
+        paused = false;
+    }
+    return resources->paint(frame,captured);
+}
 float Renderer::compactWidth(const Frame& frame) { return resources->compactWidth(frame); }
 std::wstring Renderer::preview(const Frame& frame,const std::optional<ProgressPreview>& progress) {
-    if (resources) return resources->preview(frame,progress);
+    if (resources && !paused) return resources->preview(frame,progress);
     if (!progress && !frame.layoutPreview) return {};
+    if (!retainedDevice) retainedDevice = std::make_unique<Device>();
     Resources offscreen;
-    offscreen.setup(nullptr,144,nullptr,frame.layoutPreview);
+    offscreen.setup(nullptr,144,nullptr,frame.layoutPreview,canvasWidth,canvasHeight,retainedDevice.get());
     return offscreen.preview(frame,progress);
 }
 }

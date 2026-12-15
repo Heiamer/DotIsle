@@ -14,6 +14,11 @@
 namespace island {
 namespace {
 
+struct WorkerDone {
+    std::atomic<bool>& running;
+    ~WorkerDone() { running.store(false,std::memory_order_release); }
+};
+
 struct WinHttpHandle {
     HINTERNET h = nullptr;
     WinHttpHandle() = default;
@@ -45,6 +50,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
                   const std::atomic<bool>* cancel = nullptr,
                   const std::function<void(uint64_t, uint64_t)>& progress = nullptr,
                   const Path* saveToFile = nullptr, std::wstring* resolvedUrl = nullptr) {
+    if (cancel && cancel->load(std::memory_order_acquire)) { err = L"更新已取消"; return false; }
     std::wstring host, path;
     INTERNET_PORT port = 0;
     bool isHttps = true;
@@ -52,7 +58,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         err = L"更新地址无效";
         return false;
     }
-    WinHttpHandle session(WinHttpOpen(L"DotIsle-Updater/5.6.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WinHttpHandle session(WinHttpOpen(L"DotIsle-Updater/5.6.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) { err = L"无法初始化网络会话"; return false; }
     WinHttpSetTimeouts(session, 10000, 10000, 15000, 30000);
@@ -64,7 +70,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     if (!req) { err = L"无法创建网络请求"; return false; }
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
     WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
-    const wchar_t* hdrs = L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.0\r\n";
+    const wchar_t* hdrs = L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.1\r\n";
     if (!WinHttpSendRequest(req, hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req, nullptr)) {
         err = L"连接更新源超时或失败";
@@ -92,7 +98,9 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
 
     std::ofstream ofs;
     if (saveToFile) {
-        std::filesystem::create_directories(saveToFile->parent_path());
+        std::error_code ec;
+        std::filesystem::create_directories(saveToFile->parent_path(),ec);
+        if (ec) { err = L"无法创建本地更新缓存目录"; return false; }
         ofs.open(*saveToFile, std::ios::binary | std::ios::trunc);
         if (!ofs) { err = L"无法创建本地更新缓存文件"; return false; }
     } else {
@@ -115,9 +123,13 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         if (got == 0) break;
         received += got;
         if (received > maxBytes) { err = L"更新内容超出大小限制"; return false; }
-        if (saveToFile) ofs.write(buf.data(), static_cast<std::streamsize>(got));
-        else body.append(buf.data(), got);
+        if (saveToFile && !ofs.write(buf.data(),static_cast<std::streamsize>(got))) { err = L"无法写入更新缓存"; return false; }
+        if (!saveToFile) body.append(buf.data(), got);
         if (progress) progress(received, total);
+    }
+    if (saveToFile) {
+        ofs.close();
+        if (!ofs) { err = L"无法完成更新缓存写入"; return false; }
     }
     return true;
 }
@@ -258,9 +270,10 @@ UpdaterService::~UpdaterService() {
     if (worker.joinable()) worker.join();
 }
 
-void UpdaterService::configure(const Path& dir, std::function<void()> onStateChanged) {
+void UpdaterService::configure(const Path& dir, std::function<void()> onStateChanged, std::wstring endpoint) {
     std::scoped_lock lock(mu);
     dataDir = dir;
+    if (endpoint.starts_with(L"http://127.0.0.1:")) testEndpoint = std::move(endpoint);
     onChanged = std::move(onStateChanged);
 }
 
@@ -271,6 +284,11 @@ void UpdaterService::notify() {
         cb = onChanged;
     }
     if (cb) cb();
+}
+
+bool UpdaterService::transferring() const {
+    std::scoped_lock lock(mu);
+    return st.phase == L"downloading" || st.phase == L"verifying";
 }
 
 Object UpdaterService::snapshot() const {
@@ -289,9 +307,9 @@ Object UpdaterService::snapshot() const {
 Object UpdaterService::releaseNotesReply() const {
     std::scoped_lock lock(mu);
     static constexpr const wchar_t* kDefaultNotes =
-        L"点屿 DotIsle 5.6.0\n"
-        L"桌面组件支持右键调整大小、缩放、外观和内容。\n"
-        L"修正系统监测、天气与计时读数，改善文字和圆角边缘，退出主程序时同步关闭小组件。";
+        L"点屿 DotIsle 5.6.1\n"
+        L"改善灵动岛窗口响应，并修复下载结束后更新彩虹流光残留。\n"
+        L"新增本地 API、插件导入与卡片按钮。";
     Object o;
     o.SetNamedValue(L"version", str(st.version));
     o.SetNamedValue(L"channel", str(st.channel));
@@ -302,11 +320,11 @@ Object UpdaterService::releaseNotesReply() const {
 
 bool UpdaterService::querySource(const std::wstring& source, const std::wstring& channel, ReleaseInfo& out, std::wstring& err) const {
     std::string body;
-    auto endpoint = repoEndpointFor(source, executableDir());
+    auto endpoint = testEndpoint.empty() ? repoEndpointFor(source,executableDir()) : testEndpoint;
     if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag)) {
         // GitHub's anonymous API quota is shared across a public IP. The public
         // stable release permalink redirects to the published tag independently.
-        if (source != L"github" || channel != L"stable" || cancelFlag.load()) return false;
+        if (!testEndpoint.empty() || source != L"github" || channel != L"stable" || cancelFlag.load()) return false;
         const auto repo = L"https://github.com/" + endpoint.substr(githubApi.size(), endpoint.rfind(L"/releases") - githubApi.size());
         const auto prefix = repo + L"/releases/tag/v";
         std::wstring resolved;
@@ -369,6 +387,7 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
 }
 
 void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
+    if (workerRunning.load(std::memory_order_acquire)) return;
     {
         std::scoped_lock lock(mu);
         if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") return;
@@ -388,7 +407,9 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
     }
     notify();
 
+    workerRunning.store(true,std::memory_order_release);
     worker = std::thread([this, channel, source, gen]() {
+        WorkerDone finished{workerRunning};
         const HRESULT init = RoInitialize(RO_INIT_MULTITHREADED);
         // Prefer the selected mirror, then try the other public feeds.
         std::vector<std::wstring> order;
@@ -445,10 +466,12 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
 }
 
 void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
+    if (workerRunning.load(std::memory_order_acquire)) return;
     std::wstring pkgUrl, shaUrl, pkgName, ver;
     Path cacheDir;
     {
         std::scoped_lock lock(mu);
+        if (st.phase == L"applying") return;
         pkgUrl = st.packageUrl;
         shaUrl = st.shaUrl;
         pkgName = st.packageName;
@@ -474,7 +497,9 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     }
     notify();
 
+    workerRunning.store(true,std::memory_order_release);
     worker = std::thread([this, pkgUrl, shaUrl, pkgName, ver, cacheDir, gen]() {
+        WorkerDone finished{workerRunning};
         std::wstring err;
         std::wstring expectedHash;
         if (!shaUrl.empty()) {

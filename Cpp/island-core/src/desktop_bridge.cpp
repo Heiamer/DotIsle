@@ -26,6 +26,8 @@
 #include <mmsystem.h>
 #include <random>
 #include <cwctype>
+#include <utility>
+#include <windowsx.h>
 #pragma comment(lib,"winmm.lib")
 #pragma comment(lib,"shell32.lib")
 
@@ -754,6 +756,24 @@ bool paintPhoto(ID2D1RenderTarget* rt,const Text& folder,float w,float h) {
     return true;
 }
 
+Object desktopPlugin(const Object& snapshot, View id) {
+    if (auto list = namedArr(snapshot,L"plugins")) for (auto entry : list) {
+        auto plugin = entry.GetObject();
+        if (field(plugin,L"id") == id && plugin.GetNamedBoolean(L"enabled",false) && field(plugin,L"error").empty()) return plugin;
+    }
+    return nullptr;
+}
+
+std::vector<ExtensionButton> desktopPluginButtons(const Object& plugin) {
+    std::vector<ExtensionButton> result;
+    if (auto blocks = namedArr(namedObj(plugin,L"views"),L"desktop")) for (auto entry : blocks) {
+        auto block = entry.GetObject();
+        if (field(block,L"kind") == L"button")
+            result.push_back({field(block,L"id"),field(block,L"label"),block.GetNamedBoolean(L"enabled",false)});
+    }
+    return result;
+}
+
 void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
                         const TextKit& tk, float w, float h, const WidgetRenderData& d, const AppleTokens& c) {
     const bool isWide = (w >= 260.f);
@@ -792,6 +812,48 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         auto n = reading(sys,fieldName);
         return n<0 ? Text(L"—") : std::format(L"{:.0f}%",n);
     };
+    if (k == L"plugin") {
+        auto id = safeField(d.config,L"pluginId");
+        auto plugin = desktopPlugin(d.snapshot,id);
+        auto blocks = namedArr(namedObj(plugin,L"views"),L"desktop");
+        drawText(rt,brush,fTitle.Get(),safeField(plugin,L"name",L"插件"),D2D1::RectF(pad,12,w-pad,36),c.textPrimary);
+        if (!blocks || !blocks.Size()) {
+            drawText(rt,brush,fSub.Get(),L"插件不可用",D2D1::RectF(pad,39,w-pad,h-8),c.textSecondary);
+            return;
+        }
+        float y = 40.f;
+        const auto buttons = desktopPluginButtons(plugin);
+        const float bodyBottom = buttons.empty() ? h-9.f : h-49.f;
+        const float step = std::min(28.f,(bodyBottom-y)/std::max(1.f,static_cast<float>(blocks.Size()-buttons.size())));
+        const auto font = tk.make(std::clamp(step-2.f,7.f,13.f));
+        for (auto entry : blocks) {
+            if (step < 8.f) break;
+            auto block = entry.GetObject();
+            auto kind = field(block,L"kind");
+            if (kind == L"button") continue;
+            auto label = field(block,L"label"), value = field(block,L"text");
+            if (kind == L"divider") drawDivider(rt,brush,pad,w-pad,y+step/2.f,c);
+            else {
+                if (!label.empty()) value = value.empty() ? label : label+L"  "+value;
+                drawText(rt,brush,font.Get(),value,D2D1::RectF(pad,y,w-pad,y+step),c.textPrimary);
+                if (kind == L"progress") drawRangeBar(rt,brush,pad,y+step-2.f,w-pad*2.f,2.f,0,
+                    static_cast<float>(block.GetNamedNumber(L"value",0)),c,c.blue);
+            }
+            y += step;
+        }
+        for (unsigned index = 0; index < buttons.size(); ++index) {
+            const auto& button = buttons[index];
+            auto box = extensionButtonBox(w,h,index,static_cast<unsigned>(buttons.size()));
+            if (box.width <= 0.f) continue;
+            auto rect = D2D1::RectF(box.left,box.top,box.left+box.width,box.top+box.height);
+            brush->SetColor(D2D1::ColorF(c.blue,button.enabled ? 0.23f : 0.09f));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(rect,8.f,8.f),brush);
+            auto centered = tk.make(12.f,DWRITE_FONT_WEIGHT_MEDIUM,DWRITE_TEXT_ALIGNMENT_CENTER);
+            rect.top += 7.f;
+            drawText(rt,brush,centered.Get(),button.label,rect,button.enabled ? c.textPrimary : c.textSecondary);
+        }
+        return;
+    }
     if (k == L"clock") {
         wchar_t dateBuf[48]{};
         swprintf_s(dateBuf, L"%u月%u日 %ls", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek).c_str());
@@ -1538,6 +1600,8 @@ struct WidgetWindow {
     bool locked = false;
     Object timer{nullptr};
     bool dragging = false;
+    std::vector<ExtensionButton> pluginButtons;
+    Text pressedPluginButton, pressedPluginId;
     POINT dragStartCursor{};
     POINT dragStartWin{};
     ULONGLONG nextPaint=0;
@@ -1898,6 +1962,15 @@ void placeWidget(WidgetWindow& widget,const std::vector<RECT>& occupied) {
 }
 
 
+const ExtensionButton* widgetPluginHit(const WidgetWindow& widget, LPARAM position) {
+    const float x = GET_X_LPARAM(position)/widget.scale, y = GET_Y_LPARAM(position)/widget.scale;
+    for (unsigned index = 0; index < widget.pluginButtons.size(); ++index) {
+        if (extensionButtonBox(static_cast<float>(widget.w),static_cast<float>(widget.h),index,
+            static_cast<unsigned>(widget.pluginButtons.size())).contains(x,y)) return &widget.pluginButtons[index];
+    }
+    return nullptr;
+}
+
 LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* self = reinterpret_cast<WidgetWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
@@ -1911,9 +1984,17 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_CAPTURECHANGED:
-        if (self) self->dragging=false;
+        if (self) { self->dragging=false; self->pressedPluginButton.clear(); self->pressedPluginId.clear(); }
         return 0;
     case WM_LBUTTONDOWN:
+        if (self) if (auto button = widgetPluginHit(*self,lp)) {
+            if (button->enabled) {
+                self->pressedPluginButton = button->id;
+                self->pressedPluginId = safeField(self->config,L"pluginId");
+                SetCapture(hwnd);
+            }
+            return 0;
+        }
         if (self && !self->locked) {
             self->dragging = true;
             GetCursorPos(&self->dragStartCursor);
@@ -1933,6 +2014,22 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_LBUTTONUP:
+        if (self && !self->pressedPluginButton.empty()) {
+            auto button = widgetPluginHit(*self,lp);
+            auto id = std::exchange(self->pressedPluginButton,Text{});
+            auto plugin = std::exchange(self->pressedPluginId,Text{});
+            ReleaseCapture();
+            if (button && button->enabled && button->id == id && safeField(self->config,L"pluginId") == plugin) {
+                try {
+                    Object value;
+                    value.SetNamedValue(L"pluginId",str(plugin));
+                    value.SetNamedValue(L"surface",str(L"desktop"));
+                    value.SetNamedValue(L"actionId",str(id));
+                    sendWidgetCommand(L"pluginActionInvoke",value);
+                } catch (...) { MessageBeep(MB_ICONWARNING); }
+            }
+            return 0;
+        }
         if (self && self->dragging) {
             self->dragging = false;
             ReleaseCapture();
@@ -2278,6 +2375,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
                     GetLocalTime(&rd.now);
                     if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, ww->scale)) {
+                        ww->pluginButtons = kind == L"plugin" ? desktopPluginButtons(desktopPlugin(parsedRoot,safeField(rd.config,L"pluginId"))) : std::vector<ExtensionButton>{};
                         presentLayered(ww->hwnd, ww->x, ww->y, std::lround(ww->w*ww->scale), std::lround(ww->h*ww->scale), sharedPixels);
                     }
                 }

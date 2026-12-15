@@ -1,4 +1,5 @@
 #include "host.h"
+#include <utility>
 #include "handles.h"
 #include "media.h"
 #include "morph.h"
@@ -76,8 +77,6 @@ struct BottomHint {
             renderer.SuspendRenderer();
             DestroyWindow(window);
             window = nullptr;
-            HeapCompact(GetProcessHeap(), 0);
-            SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
         }
         displayed.reset();
         visible = false;
@@ -126,7 +125,7 @@ struct BottomHint {
         hint.width = 240;
         hint.height = 44;
         hint.radius = 22;
-        renderer.draw(hint);
+        if (!renderer.draw(hint)) return;
         SetWindowPos(window,HWND_TOPMOST,left,upper,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
         displayed = notice;
         shownAt = now;
@@ -154,17 +153,20 @@ struct TaskbarHost {
     std::optional<TaskbarProbe> probe;
     Control hover = Control::none;
     Control pressed = Control::none;
+    std::wstring pressedPluginAction;
     Host* owner{};
 
-    void clear() {
+    void clear(bool destroy = false) {
         if (window) {
-            if (GetCapture() == window) ReleaseCapture();
-            ShowWindow(window, SW_HIDE);
-            renderer.SuspendRenderer();
-            DestroyWindow(window);
-            window = nullptr;
-            HeapCompact(GetProcessHeap(), 0);
-            SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+            if (IsWindowVisible(window)) {
+                if (GetCapture() == window) ReleaseCapture();
+                ShowWindow(window, SW_HIDE);
+            }
+            if (destroy) {
+                renderer.ResetRenderer();
+                DestroyWindow(window);
+                window = nullptr;
+            } else renderer.PauseRenderer();
         }
         hovered = hoverEntering = expanded = topDocked = regionExpanded = hasCursor = false;
         regionCache = {};
@@ -173,7 +175,7 @@ struct TaskbarHost {
         lastCapsule = {};
     }
 
-    ~TaskbarHost() { clear(); }
+    ~TaskbarHost() { clear(true); }
 
     void updateInputRegion(bool isExpanded) {
         if (!window) return;
@@ -305,17 +307,20 @@ struct SideDockHost {
     std::vector<persistent::StripTile> idleTiles;
     Control hover = Control::none;
     Control pressed = Control::none;
+    std::wstring pressedPluginAction;
     Host* owner{};
 
-    void clear() {
+    void clear(bool destroy = false) {
         if (window) {
-            if (GetCapture() == window) ReleaseCapture();
-            ShowWindow(window, SW_HIDE);
-            renderer.SuspendRenderer();
-            DestroyWindow(window);
-            window = nullptr;
-            HeapCompact(GetProcessHeap(), 0);
-            SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+            if (IsWindowVisible(window)) {
+                if (GetCapture() == window) ReleaseCapture();
+                ShowWindow(window, SW_HIDE);
+            }
+            if (destroy) {
+                renderer.ResetRenderer();
+                DestroyWindow(window);
+                window = nullptr;
+            } else renderer.PauseRenderer();
         }
         hovered = hoverEntering = hoverLeaving = expanded = regionExpanded = dragging = hasCursor = springsSeeded = false;
         idleTiles.clear();
@@ -326,7 +331,7 @@ struct SideDockHost {
         hover = pressed = Control::none;
     }
 
-    ~SideDockHost() { clear(); }
+    ~SideDockHost() { clear(true); }
 
     void updateInputRegion(const Box& activeBox, bool previewOnly) {
         if (!window) return;
@@ -664,6 +669,8 @@ struct Host {
         SetEvent(settings.wake.value);
     }
 
+    std::wstring pressedPluginAction;
+
     void pointer(UINT message, LPARAM param) {
         const float scale = dpi/96.f;
         const float xpos = GET_X_LPARAM(param)/scale - (canvasWidth-frame.width)/2;
@@ -676,7 +683,7 @@ struct Host {
         if (!inMain && !inSat && frame.pressed == Control::none && !dragging && !frame.hiddenStrip) return;
         auto hit = Control::surface;
         if (settings.tier==2 && frame.height>154) {
-            if (!music) hit = ActivityLayout::hit(card.card, frame.width, frame.height, xpos, ypos, !card.primary.empty());
+            if (!music) hit = ActivityLayout::hit(card, frame.width, frame.height, xpos, ypos);
             else hit = card.panel ? panelHit(*card.panel,xpos,ypos) : layout.hit(xpos,ypos);
         }
         if (settings.tier==0 && frame.dual && frame.height>=33.f && frame.height<=44.f && Satellite::contains(frame.width,xpos,ypos)) hit = Control::cycle;
@@ -732,6 +739,7 @@ struct Host {
             grab = down = {GET_X_LPARAM(param),GET_Y_LPARAM(param)};
             ClientToScreen(window,&down);
             frame.pressed = hit;
+            pressedPluginAction = pluginActionKey(card,hit);
             dirty = true;
         }
         if (frame.hiddenStrip || hiddenMini) {
@@ -860,6 +868,7 @@ struct Host {
         }
         if (message!=WM_LBUTTONUP) return;
         auto pressed = frame.pressed;
+        auto pressedAction = std::exchange(pressedPluginAction,std::wstring{});
         frame.pressed = Control::none;
         ReleaseCapture();
         dirty = true;
@@ -889,6 +898,9 @@ struct Host {
         case Control::todoNew: case Control::residentTodo: PostMessageW(window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: settings.send(L"timerCreate", L"pomodoro"); break;
         case Control::cycle: pendingSwitchDir = 1; settings.send(L"islandCycle"); break;
+        case Control::extensionFirst: case Control::extensionSecond:
+            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) settings.send(L"pluginCardClick",pressedAction);
+            break;
         case Control::primary: case Control::auxiliary:
             settings.send(hit==Control::primary ? card.primary : card.auxiliary,card.id,card.revision);
             break;
@@ -1168,8 +1180,8 @@ struct Host {
         if (icon.hWnd) { Shell_NotifyIconW(NIM_DELETE, &icon); icon.hWnd = nullptr; }
         quick.close();
         bottom.clear();
-        taskbar.clear();
-        sideDock.clear();
+        taskbar.clear(true);
+        sideDock.clear(true);
         if (settings.worker.joinable()) {
             SetEvent(settings.stop.value);
             settings.worker.join();
@@ -1194,7 +1206,7 @@ struct Host {
         unsigned frames = 0, failures = 0;
         bool animate = true;
         bool mediaPaused = false;
-        ULONGLONG lastTrimMs = GetTickCount64();
+        Clock::time_point renderRetry{};
         while (!closing) {
             MSG message{};
             while (PeekMessageW(&message,nullptr,0,0,PM_REMOVE)) {
@@ -1207,15 +1219,6 @@ struct Host {
             if (pendingMove) {
                 pendingMove = false;
                 SetWindowPos(window,nullptr,pendingPos.x,pendingPos.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW);
-            }
-            // 低活跃静止态定期修剪 DXGI 显存与进程工作集，降低常驻物理内存
-            if (ULONGLONG nowTick = GetTickCount64(); nowTick - lastTrimMs >= 15000 &&
-                std::chrono::duration<float>(Clock::now() - activity).count() >= 10.f &&
-                settings.tier.load() == 0) {
-                lastTrimMs = nowTick;
-                renderer.TrimMemory();
-                HeapCompact(GetProcessHeap(), 0);
-                SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
             }
             auto now = Clock::now();
             const auto& pcfgNow = frame.activity->persistent;
@@ -1357,9 +1360,9 @@ struct Host {
                                 fallback->card = Card::music;
                                 tbFrame.activity = fallback;
                             }
-                            try { taskbar.renderer.draw(tbFrame); }
-                            catch (...) { taskbar.clear(); }
-                            if (card.card != Card::notice) dirty = false;
+                            try {
+                                if (taskbar.renderer.draw(tbFrame) && card.card != Card::notice) dirty = false;
+                            } catch (...) { taskbar.clear(true); }
                         } else {
                             tbSpaceHidden = true;
                         }
@@ -1587,9 +1590,10 @@ struct Host {
                             fallback->card = Card::music;
                             sdFrame.activity = fallback;
                         }
-                        try { sideDock.renderer.draw(sdFrame); sideShown = true; }
-                        catch (...) { sideDock.clear(); }
-                        if (!sidePreviewActive && card.card != Card::notice) dirty = false;
+                        try {
+                            if (sideDock.renderer.draw(sdFrame) && !sidePreviewActive && card.card != Card::notice) dirty = false;
+                            sideShown = true;
+                        } catch (...) { sideDock.clear(true); }
                     }
                 } else {
                     sideDock.clear();
@@ -1627,21 +1631,24 @@ struct Host {
                 media->suspend(suspended);
             }
             if (reset || paused) {
-                if (renderer.active()) {
+                if (renderer.active() && (reset || settings.visible)) {
                     if (paused || !dragging) {
                         if (GetCapture()==window) ReleaseCapture();
                         frame.hover = frame.pressed = Control::none;
                         ShowWindow(window,SW_HIDE);
                     }
-                    renderer.SuspendRenderer();
-                    HeapCompact(GetProcessHeap(), 0);
-                    SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+                    if (!reset) renderer.PauseRenderer();
                     settings.visible = false;
                     SetEvent(settings.wake.value);
                 }
+                if (reset) {
+                    renderer.ResetRenderer();
+                    taskbar.clear(true);
+                    sideDock.clear(true);
+                }
                 reset = false;
             }
-            if (!paused && (!renderer.active() || dirty || (animate && now>=next))) {
+            if (!paused && now>=renderRetry && (!settings.visible || !renderer.active() || dirty || (animate && now>=next))) {
                 try {
                     if (!renderer.active()) {
                         position(false);
@@ -1851,23 +1858,26 @@ struct Host {
                         std::abs(frame.posY - regionY) > 0.5f;
                     if (geomChanged || moving || moving!=morphing || frame.dual!=regionDual || frame.hiddenStrip!=regionStrip || needGlowPad!=regionGlow || !settings.visible || (!effectiveAnim && dirty)) updateInputRegion(moving);
                     auto start = Clock::now();
-                    renderer.draw(frame);
-                    cpu += elapsed(start)*1000;
-                    total += frameInterval*1000;
-                    ++frames;
-                    ++settings.frames;
-                    failures = 0;
-                    if (!settings.visible.exchange(true)) {
+                    bool presented = renderer.draw(frame);
+                    if (presented) {
+                        cpu += elapsed(start)*1000;
+                        total += frameInterval*1000;
+                        ++frames;
+                        ++settings.frames;
+                        failures = 0;
+                    }
+                    if (presented && !settings.visible.exchange(true)) {
                         ShowWindow(window,SW_SHOWNOACTIVATE);
                         SetEvent(settings.wake.value);
                     }
-                    if (card.delivery && delivered!=card.delivery && !settings.fullscreen && !settings.locked) {
+                    if (presented && card.delivery && delivered!=card.delivery && !settings.fullscreen && !settings.locked) {
                         delivered = card.delivery;
                         settings.send(L"delivered",card.id,delivered);
                     }
                     bool karaoke = frame.live && frame.playing && card.card==Card::music && card.wordHighlight && card.animation &&
                         frame.height>=42 && frame.live->wordDuration>0 && frame.wordFraction<1 && elapsed(sampled)<0.12f;
-                    bool glowAnim = card.animation && ((card.card==Card::music && card.musicGlow && frame.playing) || (card.card==Card::timer && card.timerGlow && card.running) || card.updateGlow);
+                    bool updateGlowAnim = effectiveAnim && card.updateGlow && frame.height >= 36.f && !frame.hiddenStrip;
+                    bool glowAnim = card.animation && ((card.card==Card::music && card.musicGlow && frame.playing) || (card.card==Card::timer && card.timerGlow && card.running));
                     // 只要有可见的音波律动条（收起态 5 根频谱条 / 卫星 3 根频谱条）、动态进度条或无限旋转计时环，持续推进动画帧，防止 8 秒后卡死
                     bool waveAnim = card.animation && (
                         (card.card==Card::music && frame.playing && !card.mini && (tier<2 || card.style.bar!=L"Normal" || card.style.enabled || card.style.glow)) ||
@@ -1879,25 +1889,28 @@ struct Host {
                     bool needs1Hz = (frame.persistentShape == persistent::Shape::TierS_Strip || isPureIdleStandby) &&
                         (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24 ||
                          std::ranges::any_of(frame.stripTiles, [](const auto& t) { return t.id == L"system_load"; }));
-                    const auto interval = fastAnim
-                        ? std::chrono::nanoseconds(effectiveAnim ? 8333333 : 16666667)
+                    const auto interval = fastAnim || updateGlowAnim
+                        ? std::chrono::nanoseconds(fastAnim && effectiveAnim ? 8333333 : 16666667)
                         : (needs1Hz && !glowAnim && !waveAnim ? std::chrono::seconds(1) : std::chrono::nanoseconds(33333333));
                     if (dirty || now-next>=interval) next = now;
                     next += interval;
                     dirty = false;
-                    animate = fastAnim || glowAnim || waveAnim || (needs1Hz && isPureIdleStandby) || (frame.age < 8 && !isPureIdleStandby);
+                    if (!presented) {
+                        renderRetry = now+std::chrono::milliseconds(16);
+                        next = renderRetry;
+                    }
+                    animate = !presented || updateGlowAnim || fastAnim || glowAnim || waveAnim || (needs1Hz && isPureIdleStandby) || (frame.age < 8 && !isPureIdleStandby);
                 } catch (HRESULT result) {
                     std::fprintf(stderr, "[DotIsle] render HRESULT 0x%08lX, resetting renderer (%u)\n", static_cast<unsigned long>(result), failures + 1);
                     if (++failures > 5) {
                         failures = 0;
-                        Sleep(100);
+                        renderRetry = Clock::now()+std::chrono::milliseconds(100);
                     }
                     reset = true;
-                    continue;
                 } catch (...) {
                     std::fprintf(stderr, "[DotIsle] unexpected render exception, resetting renderer\n");
+                    renderRetry = Clock::now()+std::chrono::milliseconds(100);
                     reset = true;
-                    continue;
                 }
             }
             if (elapsed(sample)>=1) {
@@ -1906,7 +1919,8 @@ struct Host {
                 total = cpu = 0;
                 sample = Clock::now();
             }
-            bool paced = (!paused || (mainHiddenForSide && sideShown) || (mainHiddenForTaskbar && tbShown)) && animate;
+            if (renderRetry > now && next < renderRetry) next = renderRetry;
+            bool paced = ((!paused || (mainHiddenForSide && sideShown) || (mainHiddenForTaskbar && tbShown)) && animate) || renderRetry > now;
             if (paced) {
                 LARGE_INTEGER due{};
                 due.QuadPart = -std::max<INT64>(1,std::chrono::duration_cast<std::chrono::nanoseconds>(next-Clock::now()).count()/100);
@@ -1981,7 +1995,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             float cx = x - self->geom.card.left;
             float cy = y - self->geom.card.top;
             MusicLayout layout(self->geom.card.width, scale);
-            if (card.card != Card::music) hit = ActivityLayout::hit(card.card, self->geom.card.width, self->geom.card.height, cx, cy, !card.primary.empty());
+            if (card.card != Card::music) hit = ActivityLayout::hit(card, self->geom.card.width, self->geom.card.height, cx, cy);
             else hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
         } else if (inCapsule) {
             hit = Control::surface;
@@ -2000,6 +2014,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         if (message == WM_LBUTTONDOWN) {
             SetCapture(hwnd);
             self->pressed = hit;
+            self->pressedPluginAction = pluginActionKey(card,hit);
             host.dirty = true;
         }
         if (self->hover != hit) {
@@ -2017,6 +2032,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         }
         if (message != WM_LBUTTONUP) return 0;
         Control down = self->pressed;
+        auto pressedAction = std::exchange(self->pressedPluginAction,std::wstring{});
         self->pressed = Control::none;
         ReleaseCapture();
         host.dirty = true;
@@ -2045,6 +2061,9 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             break;
         case Control::todoNew: case Control::residentTodo: PostMessageW(host.window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: host.settings.send(L"timerCreate", L"pomodoro"); break;
+        case Control::extensionFirst: case Control::extensionSecond:
+            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) host.settings.send(L"pluginCardClick",pressedAction);
+            break;
         case Control::primary:
         case Control::auxiliary:
             host.settings.send(hit == Control::primary ? card.primary : card.auxiliary, card.id, card.revision);
@@ -2228,7 +2247,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             float cx = x - self->place.card.left;
             float cy = y - self->place.card.top;
             MusicLayout layout(self->place.card.width, scale);
-            if (card.card != Card::music) hit = ActivityLayout::hit(card.card, self->place.card.width, self->place.card.height, cx, cy, !card.primary.empty());
+            if (card.card != Card::music) hit = ActivityLayout::hit(card, self->place.card.width, self->place.card.height, cx, cy);
             else hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
         } else if (inCapsule) {
             hit = Control::surface;
@@ -2236,6 +2255,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         if (message == WM_LBUTTONDOWN) {
             SetCapture(hwnd);
             self->pressed = hit;
+            self->pressedPluginAction = pluginActionKey(card,hit);
             host.dirty = true;
         }
         if (self->hover != hit) {
@@ -2253,6 +2273,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         }
         if (message != WM_LBUTTONUP) return 0;
         Control down = self->pressed;
+        auto pressedAction = std::exchange(self->pressedPluginAction,std::wstring{});
         self->pressed = Control::none;
         ReleaseCapture();
         host.dirty = true;
@@ -2279,6 +2300,9 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             break;
         case Control::todoNew: case Control::residentTodo: PostMessageW(host.window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: host.settings.send(L"timerCreate", L"pomodoro"); break;
+        case Control::extensionFirst: case Control::extensionSecond:
+            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) host.settings.send(L"pluginCardClick",pressedAction);
+            break;
         case Control::primary:
         case Control::auxiliary:
             host.settings.send(hit == Control::primary ? card.primary : card.auxiliary, card.id, card.revision);

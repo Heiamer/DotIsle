@@ -49,6 +49,10 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		return false
 	}
 	switch name {
+	case "pluginActionInvoke":
+		a.pushToast(stateString(reply, "插件操作已提交", "message"))
+	case "pluginInstall":
+		a.pushToast("插件已导入")
 	case "aiQuotaSourceTrigger":
 		a.pushToast(stateString(reply, "余额检测方式已保存", "message"))
 	case "updateReview":
@@ -68,7 +72,12 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		if a.State == nil {
 			a.State = map[string]any{}
 		}
-		a.State["plugins"] = plugins
+		next := make(map[string]any, len(a.State)+1)
+		for key, value := range a.State {
+			next[key] = value
+		}
+		next["plugins"] = plugins
+		a.State = next
 	}
 	if reminders, ok := reply["reminderPlugins"]; ok {
 		if a.State == nil {

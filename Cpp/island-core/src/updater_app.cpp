@@ -360,7 +360,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool applyMode = false;
     DWORD parentPid = 0;
     fs::path targetDir, packageFile;
-    std::wstring version = L"5.6.0", expectedSha;
+    std::wstring version = L"5.6.1", expectedSha;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];

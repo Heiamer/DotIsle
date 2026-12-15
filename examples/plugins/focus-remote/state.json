@@ -1,0 +1,9 @@
+{
+  "timer": {
+    "clock": "--:--",
+    "status": "请运行示例脚本后点击开始",
+    "progress": 0,
+    "canStart": false,
+    "canToggle": false
+  }
+}

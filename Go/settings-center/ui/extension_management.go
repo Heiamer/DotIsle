@@ -111,5 +111,5 @@ func (a *App) extensionSettings(c *ui.Context, p *Palette, x, y, w float32) floa
 			}
 		}).Label(extension.name + " · " + status).Disabled(!available)
 	}
-	return y + rowH*float32(len(extensions60))
+	return a.extensionPluginRows(c, &t, x, y+rowH*float32(len(extensions60)), w)
 }
