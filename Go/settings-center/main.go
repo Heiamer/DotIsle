@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"dotisle/settings/api"
 	"dotisle/settings/consent"
 	"dotisle/settings/desktop"
 	"dotisle/settings/island"
@@ -100,6 +101,9 @@ func main() {
 	// Connect while the native window and fonts initialize. The buffered pump
 	// retains its first snapshot until the UI thread can apply it.
 	snapshots := island.Run(data)
+	if _, err := api.Start(data, island.Request); err != nil {
+		log.Printf("local HTTP API unavailable: %v", err)
+	}
 	// A missing settings pipe can take several retries. Watch the original owner
 	// independently so closing the island releases the singleton immediately.
 	watching := false
