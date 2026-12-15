@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(island_core VERSION 5.6.0 LANGUAGES C CXX RC)
+project(island_core VERSION 5.6.1 LANGUAGES C CXX RC)
 if(NOT WIN32 OR NOT MSVC)
   message(FATAL_ERROR "Use MSVC or clang-cl with a Windows SDK")
 endif()
@@ -33,7 +33,7 @@ set(disclaimer "${CMAKE_CURRENT_SOURCE_DIR}/../../Go/settings-center/consent/dis
 configure_file(src/consent.rc.in consent.rc @ONLY)
 configure_file(src/version.rc.in version.rc @ONLY)
 set(resources "${CMAKE_CURRENT_BINARY_DIR}/consent.rc")
-add_library(island_host STATIC src/host.cpp src/settings.cpp src/media.cpp src/sources.cpp src/lyrics.cpp src/online_lyrics.cpp src/qq_transport.cpp src/netease_cdp.cpp src/netease_native.cpp src/netease_window.cpp src/ai_quota.cpp src/updater.cpp third_party/qq-lyric-codec/des.c src/store.cpp src/focus.cpp src/tasks.cpp src/quick.cpp src/model.cpp src/system.cpp src/consent.cpp src/tracking.cpp src/rules.cpp src/notifications.cpp src/layout.cpp src/devices.cpp src/displays.cpp src/sound.cpp src/taskbar.cpp src/activation.cpp src/battery.cpp)
+add_library(island_host STATIC src/host.cpp src/settings.cpp src/media.cpp src/sources.cpp src/lyrics.cpp src/online_lyrics.cpp src/qq_transport.cpp src/netease_cdp.cpp src/netease_native.cpp src/netease_window.cpp src/ai_quota.cpp src/updater.cpp third_party/qq-lyric-codec/des.c src/store.cpp src/focus.cpp src/tasks.cpp src/quick.cpp src/extensions.cpp src/model.cpp src/system.cpp src/consent.cpp src/tracking.cpp src/rules.cpp src/notifications.cpp src/layout.cpp src/devices.cpp src/displays.cpp src/sound.cpp src/taskbar.cpp src/activation.cpp src/battery.cpp)
 target_include_directories(island_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qq-lyric-codec")
 target_link_libraries(island_host PUBLIC island_render windowsapp psapi shell32 user32 gdi32 wtsapi32 advapi32 bcrypt cfgmgr32 bthprops powrprof pdh shcore xaudio2 dwmapi winhttp iphlpapi ws2_32 oleaut32)
 add_library(dotisle_core SHARED src/module.cpp "${resources}")
@@ -93,6 +93,10 @@ install(DIRECTORY "${assets}/Sounds" DESTINATION Assets FILES_MATCHING PATTERN "
 install(FILES ${symbols} DESTINATION Assets/MaterialSymbols)
 install(FILES "${assets}/DemoCover.png" "${assets}/DotIsle-Tray.ico" "${assets}/LyricIsland-v3.png" "${assets}/LyricIsland-v3.ico" "${assets}/UpdateSources.json" DESTINATION Assets)
 install(FILES Portable.json README.md ../../LICENSE ../../FONT-NOTICE.md ../../THIRD-PARTY-NOTICES.md DESTINATION .)
-install(FILES ../../release-notes/DotIsle-5.6.0-Notes.md DESTINATION . RENAME ReleaseNotes.md)
+install(FILES ../../release-notes/DotIsle-5.6.1-Notes.md DESTINATION . RENAME ReleaseNotes.md)
 install(DIRECTORY ../../licenses DESTINATION .)
+install(FILES ../../docs/PLUGIN-QUICKSTART.md ../../docs/PLUGIN-DEVELOPMENT.md
+  ../../docs/PLUGIN-CARD-ACTIONS.md ../../docs/LOCAL-API-DEVELOPMENT.md DESTINATION docs)
+install(DIRECTORY ../../examples/plugins/ DESTINATION Examples
+  FILES_MATCHING PATTERN "*.json" PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
 install(DIRECTORY DESTINATION Data/Lyrics)

@@ -14,7 +14,7 @@ rem build nor ours to reformat. "gofmt -l ." walks every directory below the
 rem module root, so each package directory is named instead: cmd, consent,
 rem desktop, docs, island, lyrics, mailbox, prefs, themes and ui, plus the
 rem root's own *.go files.
-set "FMT_DIRS=cmd consent desktop docs island lyrics mailbox prefs themes ui"
+set "FMT_DIRS=cmd consent desktop docs island localapi lyrics mailbox prefs themes ui"
 set "FMT_ROOT="
 for %%F in (*.go) do call :addfmt "%%F"
 gofmt -l %FMT_ROOT% %FMT_DIRS% > "%FMT_REPORT%"

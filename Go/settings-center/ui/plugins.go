@@ -41,11 +41,26 @@ func (a *App) pluginCardIDs() []string {
 	return out
 }
 func (a *App) addPluginCard(id string) {
-	a.loadOverview()
 	key := "plugin:" + id
 	if !prefs.ValidPluginKey(key) {
 		return
 	}
+	if a.Shell60 {
+		a.loadCenterLayout()
+		cards := a.layout.OverviewCards
+		if cards == nil {
+			cards = defaultCards60
+		}
+		if containsString(cards, key) {
+			a.pushToast("已经添加到概览")
+			return
+		}
+		a.layout.OverviewCards = append(append([]string{}, cards...), key)
+		a.saveCenterLayout60()
+		a.pushToast("已添加到概览")
+		return
+	}
+	a.loadOverview()
 	for _, k := range a.overview.config.Cards {
 		if k == key {
 			a.pushToast("已经添加到概览")
@@ -70,12 +85,7 @@ func (a *App) pluginsPage(c *ui.Context, x, y, w float32) float32 {
 	}
 	Label(c, "插件积木", x, y, 24, s.OnSurface, true, w-170)
 	Button(c, p, "安装插件", x+w-150, y, 150, 38, "添加本地插件", "add", true, a.Connected, func() {
-		if a.Win != nil {
-			folder := openFolderDialog(a.Win.NativeHandle(), "选择包含 manifest.json 的插件文件夹")
-			if folder != "" {
-				a.command("pluginInstall", map[string]any{"path": folder})
-			}
-		}
+		a.choosePluginFolder()
 	})
 	Label(c, "将自己的内容放到灵动岛、概览和桌面。", x, y+44, 12, s.OnSurfaceVariant, false, w)
 	Label(c, "选择插件文件夹即可连接；修改清单与数据后自动刷新。", x, y+68, 11, s.OnSurfaceVariant, false, w)
@@ -306,11 +316,12 @@ func (a *App) pluginCard(c *ui.Context, r overviewRect) {
 		Label(c, "插件未启用或已移除", r.x+20, r.y+80, 13, s.OnSurfaceVariant, false, r.w-40)
 		return
 	}
-	a.drawPluginBlocks(c, pluginBlocks(p, "overview"), r.x+20, r.y+58, r.w-40, r.h-74)
+	a.drawPluginBlocks(c, id, pluginBlocks(p, "overview"), r.x+20, r.y+58, r.w-40, r.h-74)
 }
-func (a *App) drawPluginBlocks(c *ui.Context, blocks []any, x, y, w, h float32) {
+func (a *App) drawPluginBlocks(c *ui.Context, pluginID string, blocks []any, x, y, w, h float32) {
 	s := &a.Palette.Scheme
 	total := float32(0)
+	var buttons []map[string]any
 	blockHeight := func(kind string) float32 {
 		switch kind {
 		case "metric":
@@ -324,12 +335,31 @@ func (a *App) drawPluginBlocks(c *ui.Context, blocks []any, x, y, w, h float32) 
 	}
 	for _, v := range blocks {
 		b, _ := v.(map[string]any)
+		if b["kind"] == "button" {
+			buttons = append(buttons, b)
+			continue
+		}
 		total += blockHeight(stateString(b, "", "kind"))
 	}
-	scale := min(float32(1), h/max(float32(1), total))
+	contentH := h
+	if len(buttons) > 0 && h >= 48 {
+		contentH -= 44
+		buttonW := (w - 8*float32(len(buttons)-1)) / float32(len(buttons))
+		for i, b := range buttons {
+			id, label := stateString(b, "", "id"), stateString(b, "", "label")
+			enabled := b["enabled"] == true && (a.Connected || a.onCommand != nil)
+			Button(c, &a.Palette, "插件按钮 "+pluginID+" "+id, x+float32(i)*(buttonW+8), y+contentH+8, buttonW, 36, label, "", i == 0, enabled, func() {
+				a.command("pluginActionInvoke", map[string]any{"pluginId": pluginID, "surface": "overview", "actionId": id})
+			})
+		}
+	}
+	scale := min(float32(1), contentH/max(float32(1), total))
 	for _, v := range blocks {
 		b, _ := v.(map[string]any)
 		kind := stateString(b, "", "kind")
+		if kind == "button" {
+			continue
+		}
 		hh := blockHeight(kind)
 		switch kind {
 		case "divider":

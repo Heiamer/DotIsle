@@ -165,8 +165,12 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 			if len(group.sections) > 1 {
 				top = a.settingsSubcategories(c, &t, group.sections, section.tab, x, top, bodyW) + 12
 			}
+			bodyBottom := h - 20
+			if section.tab == tabExtensions {
+				bodyBottom = h - extensionFooterHeight
+			}
 			ui.Scroll(c).Key("settings-body-" + strconv.Itoa(int(section.tab))).Absolute().Left(x - 3).Top(top).
-				Width(bodyW + 14).Height(h - top - 20).Scrollbars(false).TrackScroll(&state.scroll).
+				Width(bodyW + 14).Height(max(0, bodyBottom-top)).Scrollbars(false).TrackScroll(&state.scroll).
 				Label("设置选项").Children(func() {
 				ui.Box(c).Width(bodyW + 9).Height(state.bodyHeight).Children(func() {
 					height := a.settingsBody(c, &p, section.tab, 3, 5, bodyW) + 12
@@ -176,6 +180,9 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 					}
 				})
 			})
+			if section.tab == tabExtensions {
+				a.extensionFooter(c, &t, x, bodyBottom, bodyW)
+			}
 			Button60(c, &t, "关闭设置", w-106, 17, 80, 30, "返回", "", 3, true, a.closeSettings).Label("关闭设置")
 		})
 	})
