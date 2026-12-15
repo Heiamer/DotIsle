@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,10 +14,12 @@ import (
 type fakeBridge struct {
 	installed bool
 	commands  []string
+	lastValue any
 }
 
 func (b *fakeBridge) request(command string, value any) (map[string]any, error) {
 	b.commands = append(b.commands, command)
+	b.lastValue = value
 	switch command {
 	case "state":
 		plugins := []any{}
@@ -39,12 +42,14 @@ func newTestService(t *testing.T) (*Service, *fakeBridge) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	service.token = "test-api-token"
 	return service, bridge
 }
 
 func apiRequest(service *Service, method, path, body string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
-	request.Host = "127.0.0.1:17627"
+	request.Host = "127.0.0.1:12345"
+	request.Header.Set("Authorization", "Bearer "+"test-api-token")
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -148,8 +153,9 @@ func TestDisplayValidationAndCapacity(t *testing.T) {
 func TestAPIRejectsBrowserOriginsAndNonLocalHosts(t *testing.T) {
 	service, _ := newTestService(t)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
-	request.Host = "127.0.0.1:17627"
+	request.Host = "127.0.0.1:12345"
 	request.Header.Set("Origin", "https://example.com")
+	request.Header.Set("Authorization", "Bearer "+"test-api-token")
 	response := httptest.NewRecorder()
 	service.ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden {
@@ -157,6 +163,7 @@ func TestAPIRejectsBrowserOriginsAndNonLocalHosts(t *testing.T) {
 	}
 
 	request = httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
+	request.Header.Set("Authorization", "Bearer "+"test-api-token")
 	request.Host = "attacker.example"
 	response = httptest.NewRecorder()
 	service.ServeHTTP(response, request)
@@ -172,15 +179,118 @@ func TestCapabilitiesAndContentType(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &capabilities); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != http.StatusOK || capabilities["apiVersion"] != float64(1) {
+	commands, _ := capabilities["commands"].([]any)
+	if response.Code != http.StatusOK || capabilities["apiVersion"] != float64(1) || len(commands) < 70 {
 		t.Fatalf("capabilities = %d, %#v", response.Code, capabilities)
+	}
+	foundPluginInstall := false
+	for _, command := range commands {
+		foundPluginInstall = foundPluginInstall || command == "pluginInstall"
+	}
+	if !foundPluginInstall {
+		t.Fatal("plugin commands are missing from capabilities")
 	}
 
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/display", strings.NewReader(`{"id":"x","title":"test"}`))
-	request.Host = "127.0.0.1:17627"
+	request.Host = "127.0.0.1:12345"
+	request.Header.Set("Authorization", "Bearer "+"test-api-token")
 	response = httptest.NewRecorder()
 	service.ServeHTTP(response, request)
 	if response.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("missing content type status = %d", response.Code)
+	}
+}
+
+func TestAPICommandForwardsAllowedNativeOperations(t *testing.T) {
+	service, bridge := newTestService(t)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/commands/todoSave", strings.NewReader(`{"title":"API task","content":"from script"}`))
+	request.Host = "127.0.0.1:12345"
+	request.Header.Set("Authorization", "Bearer "+"test-api-token")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	service.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("command status = %d, body = %s", response.Code, response.Body)
+	}
+	if len(bridge.commands) != 1 || bridge.commands[0] != "todoSave" {
+		t.Fatalf("forwarded commands = %#v", bridge.commands)
+	}
+	value, ok := bridge.lastValue.(map[string]any)
+	if !ok || value["title"] != "API task" || value["content"] != "from script" {
+		t.Fatalf("forwarded value = %#v", bridge.lastValue)
+	}
+}
+
+func TestAPIRejectsUnauthenticatedAndTransportCommands(t *testing.T) {
+	service, bridge := newTestService(t)
+	for _, test := range []struct {
+		path  string
+		token string
+		want  int
+	}{
+		{path: "/api/v1/status", want: http.StatusForbidden},
+		{path: "/api/v1/commands/todoSave", token: "wrong", want: http.StatusForbidden},
+		{path: "/api/v1/commands/restart", token: "test-api-token", want: http.StatusNotFound},
+		{path: "/api/v1/commands/exit", token: "test-api-token", want: http.StatusNotFound},
+	} {
+		request := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(`{}`))
+		request.Host = "127.0.0.1:12345"
+		request.Header.Set("Content-Type", "application/json")
+		if test.token != "" {
+			request.Header.Set("Authorization", "Bearer "+test.token)
+		}
+		response := httptest.NewRecorder()
+		service.ServeHTTP(response, request)
+		if response.Code != test.want {
+			t.Errorf("%s status = %d, want %d", test.path, response.Code, test.want)
+		}
+	}
+	if len(bridge.commands) != 0 {
+		t.Fatalf("unauthorized or reserved commands reached native pipe: %#v", bridge.commands)
+	}
+}
+
+func TestStartPublishesEphemeralLoopbackEndpointAndToken(t *testing.T) {
+	dataDir := t.TempDir()
+	bridge := &fakeBridge{}
+	server, err := Start(dataDir, bridge.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = server.Close()
+		_ = os.Remove(DiscoveryPath(dataDir))
+	}()
+	host, port, err := net.SplitHostPort(server.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host != loopback || port == "0" {
+		t.Fatalf("unexpected API bind address %q", server.Addr)
+	}
+	var endpoint endpointInfo
+	raw, err := os.ReadFile(DiscoveryPath(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if endpoint.APIVersion != 1 || endpoint.Address != server.Addr || endpoint.Token == "" ||
+		endpoint.BaseURL != "http://"+server.Addr {
+		t.Fatalf("invalid endpoint discovery file: %#v", endpoint)
+	}
+	request, err := http.NewRequest(http.MethodGet, endpoint.BaseURL+"/api/v1/capabilities", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+endpoint.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("discovered endpoint status = %d", response.StatusCode)
 	}
 }
