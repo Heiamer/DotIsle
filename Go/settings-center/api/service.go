@@ -2,6 +2,9 @@ package api
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,14 +24,38 @@ import (
 )
 
 const (
-	Address        = "127.0.0.1:17627"
+	loopback       = "127.0.0.1"
+	discoveryFile  = "api-endpoint.json"
 	maxItems       = 4
 	maxBodyBytes   = 8 << 10
+	maxCommandBody = 256 << 10
 	maxIDRunes     = 64
 	maxTitleRunes  = 80
 	maxDetailRunes = 160
 	pluginID       = "dotisle.local-api-display"
 )
+
+var publicCommands = []string{
+	"aiQuotaConfigure", "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger",
+	"appRuleAction", "appRuleClearUsage", "appRuleSave", "clearError", "collectLogs", "devicePreview",
+	"deviceSoundPreview", "dismissNotice", "expand", "extensionSetEnabled", "favorite", "focusResume",
+	"focusResumeDismiss", "foregroundInfo", "gesturePractice", "historyClear", "historyOpen", "hydrationRecord",
+	"islandCycle", "islandPreview", "islandSelect", "mailOtp", "media", "musicLayoutPreview",
+	"neteaseEnableSilent", "notificationPreview", "notificationSourceIcon", "osdPreview", "pageSeen",
+	"pendingActionSeen", "playbackProgressPreview", "practiceClickCollapse", "practiceClickExpand",
+	"practiceHoverCollapse", "practiceHoverExpand", "pluginEnable", "pluginInstall", "pluginRemove",
+	"quickReminderCommit", "quickReminderPreview",
+	"reminderPluginConfigure", "resetAppearance", "resetBuiltinSounds", "resetMotion", "resetSettingsColors",
+	"settings", "settingsFocus", "soundPreview", "soundSelect", "state", "synchronize", "timerAction",
+	"timerCreate", "timerWorkflowEdit", "toggleAutoStart", "toggleMicMute", "toggleNotifications",
+	"toggleVisibility", "todoComplete", "todoDelete", "todoRestore", "todoSave", "todoSnooze",
+	"todos",
+	"update", "updateApply", "updateCancel", "updateChannel", "updateCheck", "updateDownload", "updateInstall",
+	"updatePersistent", "updateReview", "updateSource", "weatherLocate", "weatherRefresh", "weatherSetCity",
+	"wechatWarningCancel", "wechatWarningConfirm", "wechatWarningOpen", "widgetAdd", "widgetLaunch", "widgetRemove",
+	"widgetUpdate", "widgetVolume", "workflowTemplateDelete", "workflowTemplateSave", "overviewWidgetRemove",
+	"overviewWidgetSet", "checkUpdate",
+}
 
 type RequestFunc func(command string, value any) (map[string]any, error)
 
@@ -44,6 +72,14 @@ type Service struct {
 	dataDir string
 	plugin  string
 	bridge  RequestFunc
+	token   string
+}
+
+type endpointInfo struct {
+	APIVersion int    `json:"apiVersion"`
+	Address    string `json:"address"`
+	BaseURL    string `json:"baseUrl"`
+	Token      string `json:"token"`
 }
 
 func New(dataDir string, bridge RequestFunc) (*Service, error) {
@@ -91,15 +127,38 @@ func Start(dataDir string, bridge RequestFunc) (*http.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	listener, err := net.Listen("tcp4", Address)
+	if err := os.MkdirAll(service.dataDir, 0700); err != nil {
+		return nil, err
+	}
+	discoveryPath := filepath.Join(service.dataDir, discoveryFile)
+	if err := os.Remove(discoveryPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	token := make([]byte, 32)
+	if _, err := rand.Read(token); err != nil {
+		return nil, err
+	}
+	service.token = base64.RawURLEncoding.EncodeToString(token)
+	listener, err := net.Listen("tcp4", net.JoinHostPort(loopback, "0"))
 	if err != nil {
+		return nil, err
+	}
+	address := listener.Addr().String()
+	if err := writeJSONAtomic(discoveryPath, endpointInfo{
+		APIVersion: 1,
+		Address:    address,
+		BaseURL:    "http://" + address,
+		Token:      service.token,
+	}); err != nil {
+		_ = listener.Close()
 		return nil, err
 	}
 	server := &http.Server{
 		Handler:           service,
+		Addr:              address,
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      5 * time.Second,
+		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}
 	go func() { _ = server.Serve(listener) }()
@@ -110,12 +169,24 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if !loopbackHost(r.Host) || len(r.Header.Values("Origin")) != 0 {
-		writeError(w, http.StatusForbidden, "requests must come from a local client")
+	if !loopbackHost(r.Host) || len(r.Header.Values("Origin")) != 0 || !s.authorized(r) {
+		writeError(w, http.StatusForbidden, "local API authorization required")
 		return
 	}
 
 	switch {
+	case r.URL.Path == "/api/v1/state":
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, http.MethodGet)
+			return
+		}
+		s.getNativeState(w)
+	case strings.HasPrefix(r.URL.Path, "/api/v1/commands/"):
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.postCommand(w, r)
 	case r.URL.Path == "/api/v1/display":
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, http.MethodPost)
@@ -141,7 +212,15 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"apiVersion": 1,
-			"endpoints":  []string{"POST /api/v1/display", "DELETE /api/v1/display/{id}", "GET /api/v1/status", "GET /api/v1/capabilities"},
+			"endpoints": []string{
+				"GET /api/v1/state", "POST /api/v1/commands/{command}",
+				"POST /api/v1/display", "DELETE /api/v1/display/{id}",
+				"GET /api/v1/status", "GET /api/v1/capabilities",
+			},
+			"commands": publicCommands,
+			"reservedCommands": []string{
+				"exit", "prepareUpdateExit", "restart", "ping", "heartbeat",
+			},
 			"display": map[string]any{
 				"fields":   []string{"id", "title", "detail"},
 				"maxItems": maxItems,
@@ -156,6 +235,70 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusNotFound, "endpoint not found")
 	}
+}
+
+func (s *Service) authorized(r *http.Request) bool {
+	if s.token == "" || len(r.Header.Values("Authorization")) != 1 {
+		return false
+	}
+	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	return ok && scheme == "Bearer" && subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) == 1
+}
+
+func (s *Service) getNativeState(w http.ResponseWriter) {
+	if s.bridge == nil {
+		writeError(w, http.StatusServiceUnavailable, "native island is unavailable")
+		return
+	}
+	state, err := s.bridge("state", nil)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "native island is unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (s *Service) postCommand(w http.ResponseWriter, r *http.Request) {
+	command := strings.TrimPrefix(r.URL.Path, "/api/v1/commands/")
+	if strings.Contains(command, "/") || !slices.Contains(publicCommands, command) {
+		writeError(w, http.StatusNotFound, "command is not exposed")
+		return
+	}
+	if s.bridge == nil {
+		writeError(w, http.StatusServiceUnavailable, "native island is unavailable")
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxCommandBody)
+	decoder := json.NewDecoder(r.Body)
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			writeError(w, http.StatusRequestEntityTooLarge, "command value exceeds the request limit")
+		} else {
+			writeError(w, http.StatusBadRequest, "invalid JSON command value")
+		}
+		return
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "request must contain one JSON value")
+		return
+	}
+	reply, err := s.bridge(command, value)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "native command failed")
+		return
+	}
+	status := http.StatusOK
+	if reply["success"] == false {
+		status = http.StatusUnprocessableEntity
+	}
+	writeJSON(w, status, reply)
 }
 
 func (s *Service) postDisplay(w http.ResponseWriter, r *http.Request) {
@@ -217,6 +360,10 @@ func (s *Service) postDisplay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "item": display})
+}
+
+func DiscoveryPath(dataDir string) string {
+	return filepath.Join(dataDir, discoveryFile)
 }
 
 func (s *Service) deleteDisplay(w http.ResponseWriter, r *http.Request) {

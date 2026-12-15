@@ -101,8 +101,15 @@ func main() {
 	// Connect while the native window and fonts initialize. The buffered pump
 	// retains its first snapshot until the UI thread can apply it.
 	snapshots := island.Run(data)
-	if _, err := api.Start(data, island.Request); err != nil {
+	apiServer, err := api.Start(data, island.Request)
+	if err != nil {
 		log.Printf("local HTTP API unavailable: %v", err)
+	} else {
+		log.Printf("local HTTP API listening at %s", apiServer.Addr)
+		defer func() {
+			_ = apiServer.Close()
+			_ = os.Remove(api.DiscoveryPath(data))
+		}()
 	}
 	// A missing settings pipe can take several retries. Watch the original owner
 	// independently so closing the island releases the singleton immediately.
