@@ -23,7 +23,8 @@
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><strong>⬇️ Download Latest Release</strong></a> &nbsp;·&nbsp;
   <a href="https://afdian.com/a/Dotisle"><strong>💖 Sponsor on Afdian</strong></a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Heiamer/DotIsle/issues">Issues</a>
+  <a href="https://github.com/Heiamer/DotIsle/issues">Issues</a> &nbsp;·&nbsp;
+  <a href="docs/PLUGIN-DEVELOPMENT_EN.md">Plugin Development Guide</a>
 </p>
 
 <p>
