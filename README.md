@@ -23,7 +23,8 @@
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><strong>⬇️ 下载最新正式版</strong></a> &nbsp;·&nbsp;
   <a href="https://afdian.com/a/Dotisle"><strong>💖 爱发电赞助支持</strong></a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md">更新日志</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Heiamer/DotIsle/issues">反馈问题</a>
+  <a href="https://github.com/Heiamer/DotIsle/issues">反馈问题</a> &nbsp;·&nbsp;
+  <a href="docs/PLUGIN-DEVELOPMENT.md">插件开发指南</a>
 </p>
 
 <p>
