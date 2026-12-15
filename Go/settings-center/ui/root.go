@@ -69,6 +69,7 @@ type App struct {
 	layoutLoaded   bool
 	navigationOpen bool
 
+	pluginImporting   bool
 	extensionPending  map[string]bool
 	notificationIcons notificationIconCache
 

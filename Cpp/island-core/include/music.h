@@ -26,7 +26,7 @@ struct Playback {
 enum class Control {
     none, surface, like, previous, play, next, audio, seek,
     primary, auxiliary, cycle, translation, settings, sessionSwitch,
-    close, todoNew, todoManage, residentFocus, residentTodo, residentCenter
+    close, todoNew, todoManage, residentFocus, residentTodo, residentCenter, extensionFirst, extensionSecond
 };
 inline constexpr std::pair<unsigned,Control> panelButtons[]{
     {35,Control::previous},{36,Control::play},{37,Control::next},{38,Control::translation},{39,Control::settings},{41,Control::like},{48,Control::audio}};
@@ -37,7 +37,28 @@ inline Control panelHit(const PanelGeometry& panel,float xpos,float ypos) {
     return Control::surface;
 }
 
+inline Box extensionButtonBox(float w, float h, unsigned index, unsigned count) {
+    if (count == 0 || index >= count || w < 72.f || h < 76.f) return {};
+    const float width = (w-36.f-8.f*(count-1))/count;
+    return {18.f+index*(width+8.f), h-43.f, width, 32.f};
+}
+
+inline Control extensionButtonControl(unsigned index) { return index == 0 ? Control::extensionFirst : Control::extensionSecond; }
+
+inline std::wstring pluginActionKey(const Activity& card, Control control) {
+    if (!card.id.starts_with(L"plugin:") || (control != Control::extensionFirst && control != Control::extensionSecond)) return {};
+    const size_t index = control == Control::extensionFirst ? 0 : 1;
+    return index < card.buttons.size() && card.buttons[index].enabled ? card.id.substr(7)+L"/"+card.buttons[index].id : std::wstring{};
+}
+
 struct ActivityLayout {
+    static Control hit(const Activity& card, float w, float h, float x, float y) {
+        for (unsigned index = 0; index < card.buttons.size(); ++index) {
+            if (extensionButtonBox(w,h,index,static_cast<unsigned>(card.buttons.size())).contains(x,y))
+                return card.buttons[index].enabled ? extensionButtonControl(index) : Control::none;
+        }
+        return hit(card.card,w,h,x,y,!card.primary.empty());
+    }
     static Box closeBox(float w) { return {w - 40.f, 12.f, 22.f, 22.f}; }
     static Box todoNewBox(float w) { return {w - 98.f, 12.f, 52.f, 22.f}; }
     static Box todoFooterBox(float w, float h) { return {w - 98.f, h - 28.f, 80.f, 20.f}; }

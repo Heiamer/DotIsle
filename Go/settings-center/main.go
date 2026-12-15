@@ -5,8 +5,8 @@ package main
 
 import (
 	"flag"
-	"golang.org/x/sys/windows"
 	"log"
+	"maps"
 	"os"
 	"runtime/debug"
 	"time"
@@ -14,10 +14,12 @@ import (
 	"dotisle/settings/consent"
 	"dotisle/settings/desktop"
 	"dotisle/settings/island"
+	"dotisle/settings/localapi"
 	"dotisle/settings/lyrics"
 	"dotisle/settings/prefs"
 	"dotisle/settings/ui"
 	"github.com/egoist/mygo"
+	"golang.org/x/sys/windows"
 )
 
 // tuneGC keeps the resident process small: its live heap is a few megabytes, but
@@ -97,6 +99,26 @@ func main() {
 	host := desktop.New(data)
 	defer host.Stop()
 	center := &centerWindow{app: app, allowIdleExit: os.Getenv("DOTISLE_CENTER_IDLE_EXIT") == "1", released: *warm}
+	var api *localapi.Server
+	closeAPI := func() {
+		if api != nil {
+			api.Close()
+		}
+	}
+	// Start only once the native state pump has identified the owning instance.
+	publishAPI := func(state *island.State) {
+		if api == nil {
+			service, err := localapi.Start(data, island.Request)
+			if err != nil {
+				log.Printf("local API: %v", err)
+				return
+			}
+			api = service
+			center.allowIdleExit = false
+		}
+		api.Publish(maps.Clone(state.Raw))
+	}
+	defer closeAPI()
 	// Connect while the native window and fonts initialize. The buffered pump
 	// retains its first snapshot until the UI thread can apply it.
 	snapshots := island.Run(data)
@@ -151,7 +173,8 @@ func main() {
 				}
 				if initial.Err == "" {
 					watchOwner(initial.ProcessID)
-					app.ApplyPacket(initial.Raw, true, "")
+					publishAPI(initial)
+					app.ApplyPacket(maps.Clone(initial.Raw), true, "")
 					startupMark("first-state")
 				} else {
 					app.ApplyPacket(nil, false, initial.Err)
@@ -181,6 +204,7 @@ func main() {
 					// it keeps the single-instance mutex and swallows the next
 					// show request. This check has to come before idleExit.
 					if st.Exited {
+						closeAPI()
 						host.Stop()
 						mygo.App.Quit()
 						return
@@ -192,7 +216,8 @@ func main() {
 						app.ApplyPacket(nil, false, st.Err)
 					} else {
 						watchOwner(st.ProcessID)
-						app.ApplyPacket(st.Raw, true, "")
+						publishAPI(st)
+						app.ApplyPacket(maps.Clone(st.Raw), true, "")
 						if firstState {
 							startupMark("first-state")
 							firstState = false
@@ -209,7 +234,9 @@ func main() {
 		}()
 	})
 	if err := mygo.App.Run(); err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		closeAPI()
+		os.Exit(1)
 	}
 	if center.idleExit {
 		host.Stop()

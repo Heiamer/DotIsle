@@ -1,0 +1,365 @@
+#include "extensions.h"
+#include <fstream>
+
+namespace island {
+namespace {
+constexpr unsigned maxPlugins = 32, maxDisplays = 16;
+
+bool identifier(View text) {
+    return !text.empty() && text.size() <= 64 && text.front() != L'.' && text.back() != L'.' &&
+        text.find(L"..") == View::npos && text.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz0123456789.-") == View::npos;
+}
+
+Object readObject(const Path& path, size_t limit, bool optional = false) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input && optional && !std::filesystem::exists(path)) return {};
+    require(static_cast<bool>(input), L"无法读取插件文件");
+    std::string bytes(limit + 1, '\0');
+    input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    require(!input.bad() && static_cast<size_t>(input.gcount()) <= limit, L"插件文件过大或读取失败");
+    bytes.resize(static_cast<size_t>(input.gcount()));
+    if (bytes.starts_with("\xEF\xBB\xBF")) bytes.erase(0, 3);
+    return Object::Parse(winrt::to_hstring(bytes));
+}
+
+bool bindingValid(View path) {
+    return !path.empty() && path.size() <= 128 && path.front() != L'.' && path.back() != L'.' &&
+        path.find(L"..") == View::npos && path.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.") == View::npos;
+}
+
+IJsonValue boundValue(const Object& state, View path) {
+    IJsonValue value = state;
+    while (!path.empty()) {
+        if (!value || value.ValueType() != JsonValueType::Object) return nullptr;
+        auto dot = path.find(L'.');
+        auto parent = value.GetObject();
+        // WinRT requires a null-terminated string, even when the key is a path segment.
+        Text key(path.substr(0,dot));
+        value = parent.HasKey(key) ? parent.Lookup(key) : IJsonValue{nullptr};
+        if (dot == View::npos) break;
+        path.remove_prefix(dot + 1);
+    }
+    return value;
+}
+
+Text shortText(Text text, size_t maxUnits) {
+    std::erase_if(text, [](wchar_t ch) { return iswcntrl(ch) != 0; });
+    if (text.size() > maxUnits) {
+        text.resize(maxUnits);
+        if (text.back() >= 0xd800 && text.back() <= 0xdbff) text.pop_back();
+    }
+    return text;
+}
+
+Object resolveViews(const Object& manifest, const Object& state) {
+    auto surfaces = manifest.GetNamedObject(L"views");
+    Object result;
+    unsigned total = 0;
+    for (auto pair : surfaces) {
+        auto surface = pair.Key();
+        require(surface == L"island" || surface == L"overview" || surface == L"desktop", L"未知插件展示位置");
+        auto source = pair.Value().GetArray();
+        require(source.Size() <= 8, L"每个展示位置最多 8 块积木");
+        unsigned height = 0, buttons = 0;
+        std::vector<Text> buttonIDs;
+        Array blocks;
+        for (auto item : source) {
+            auto block = item.GetObject();
+            auto kind = field(block, L"kind");
+            Object resolved;
+            resolved.SetNamedValue(L"kind", str(kind));
+            if (kind == L"button") {
+                auto id = field(block,L"id"), label = clean(field(block,L"label"),24);
+                require(++buttons <= 2 && identifier(id) && !label.empty() &&
+                    std::ranges::find(buttonIDs,id) == buttonIDs.end(),L"按钮需要唯一 ID 和标签，每个视图最多两个按钮");
+                buttonIDs.push_back(id);
+                if (buttons == 1) height += 43;
+                bool enabled = block.GetNamedBoolean(L"enabled",true);
+                if (block.HasKey(L"enabledBind")) {
+                    auto binding = field(block,L"enabledBind");
+                    require(bindingValid(binding),L"按钮启用条件路径无效");
+                    auto bound = boundValue(state,binding);
+                    enabled = enabled && bound && bound.ValueType() == JsonValueType::Boolean && bound.GetBoolean();
+                }
+                auto action = block.GetNamedObject(L"action");
+                auto type = field(action,L"type"), command = field(action,L"command");
+                IJsonValue value = action.HasKey(L"value") ? action.Lookup(L"value") : IJsonValue{nullptr};
+                if (!value) value = nil();
+                require(action.Stringify().size() <= 4096,L"按钮动作参数过长");
+                require(type == L"event" || (type == L"command" &&
+                    (command == L"timerCreate" || command == L"timerAction" || command == L"todoComplete" ||
+                     command == L"todoSave" || command == L"hydrationRecord" || command == L"media" ||
+                     command == L"expand" || command == L"collapse" || command == L"islandSelect")),L"不支持此按钮动作");
+                auto stored = Object::Parse(action.Stringify());
+                if (action.HasKey(L"valueBind")) {
+                    auto binding = field(action,L"valueBind");
+                    require(type == L"command" && bindingValid(binding),L"按钮参数绑定路径无效");
+                    value = boundValue(state,binding);
+                    if (!value || value.ValueType() == JsonValueType::Null || value.Stringify().size() > 4096) {
+                        enabled = false;
+                        value = nil();
+                    }
+                }
+                stored.SetNamedValue(L"value",value);
+                resolved.SetNamedValue(L"id",str(id));
+                resolved.SetNamedValue(L"label",str(label));
+                resolved.SetNamedValue(L"enabled",flag(enabled));
+                resolved.SetNamedValue(L"action",stored);
+            } else if (kind == L"divider") {
+                height += 12;
+            } else {
+                auto binding = field(block, L"bind");
+                require(!block.HasKey(L"bind") || bindingValid(binding), L"积木绑定路径无效");
+                auto data = boundValue(state, binding);
+                auto label = clean(field(block, L"label"), 40);
+                if (kind == L"progress") {
+                    height += 40;
+                    double progress = data && data.ValueType() == JsonValueType::Number ? data.GetNumber() : block.GetNamedNumber(L"value", 0);
+                    resolved.SetNamedValue(L"value", num(std::clamp(progress, 0., 1.)));
+                } else {
+                    require(kind == L"metric" || kind == L"text", L"未知插件积木类型");
+                    height += kind == L"metric" ? 56 : 28;
+                    auto message = clean(field(block, L"text"), 160);
+                    if (!binding.empty()) {
+                        message = L"—";
+                        if (data && data.ValueType() == JsonValueType::String) message = shortText(Text(data.GetString()), 160);
+                        else if (data && (data.ValueType() == JsonValueType::Boolean || data.ValueType() == JsonValueType::Number)) message = data.Stringify();
+                    }
+                    resolved.SetNamedValue(L"text", str(message));
+                }
+                resolved.SetNamedValue(L"label", str(label));
+            }
+            blocks.Append(resolved);
+        }
+        require(height <= 260, L"插件展示高度超过 260 DIP");
+        total += blocks.Size();
+        result.SetNamedValue(surface, blocks);
+    }
+    require(total != 0, L"请至少定义一块展示积木");
+    return result;
+}
+
+Text pathInput(const Object& value) {
+    auto raw = field(value, L"path");
+    // Accept local drive paths, including long paths represented through fs::path.
+    require(raw.size() >= 3 && raw.size() < 32767 && raw[1] == L':' &&
+        (raw[2] == L'\\' || raw[2] == L'/') && raw.find(L'\0') == Text::npos, L"请选择本地插件文件夹");
+    wchar_t root[] = {raw[0], L':', L'\\', 0};
+    require(GetDriveTypeW(root) == DRIVE_FIXED || GetDriveTypeW(root) == DRIVE_REMOVABLE,L"请选择本地驱动器上的文件夹");
+    return raw;
+}
+}
+
+bool Extensions::Plugin::read() {
+    auto oldName = name, oldVersion = version, oldDescription = description, oldError = error;
+    auto oldViews = views.Stringify();
+    try {
+        auto manifest = readObject(path / L"manifest.json", 64 << 10);
+        auto newID = field(manifest, L"id");
+        require(identifier(newID) && (id.empty() || id == newID), L"插件 ID 无效或已改变");
+        require(manifest.GetNamedNumber(L"apiVersion", 0) == 1, L"不支持此插件 API 版本");
+        auto newName = clean(field(manifest, L"name"), 40);
+        auto newVersion = clean(field(manifest, L"version"), 32);
+        auto newDescription = clean(field(manifest, L"description"), 180);
+        require(!newName.empty() && !newVersion.empty(), L"清单需要名称和版本");
+        auto resolved = resolveViews(manifest, readObject(path / L"state.json", 128 << 10, true));
+        id = std::move(newID);
+        name = std::move(newName);
+        version = std::move(newVersion);
+        description = std::move(newDescription);
+        views = resolved;
+        error.clear();
+    } catch (const wchar_t* message) { error = message; }
+    catch (...) { error = L"无法读取插件清单或数据，请检查 JSON 格式"; }
+    return oldName != name || oldVersion != version || oldDescription != description || oldError != error || oldViews != views.Stringify();
+}
+
+void Extensions::load(const Path& directory) {
+    if (directory.empty()) return;
+    registry = directory / L"extensions-v1.json";
+    try {
+        auto saved = readObject(registry, 256 << 10, true).GetNamedArray(L"plugins", Array{});
+        require(saved.Size() <= maxPlugins, L"插件注册表条目过多");
+        for (auto row : saved) {
+            auto value = row.GetObject();
+            Plugin plugin;
+            plugin.id = field(value, L"id");
+            require(identifier(plugin.id) && !plugins.contains(plugin.id), L"插件注册表 ID 无效或重复");
+            plugin.path = pathInput(value);
+            plugin.enabled = value.GetNamedBoolean(L"enabled");
+            plugin.read();
+            plugins.emplace(plugin.id, std::move(plugin));
+        }
+    } catch (...) {
+        plugins.clear();
+        registryError = L"扩展注册表读取失败，原文件已保留";
+    }
+    rebuildPlugins();
+}
+
+void Extensions::rebuildPlugins() {
+    Array result;
+    for (const auto& [id, plugin] : plugins) {
+        Object row;
+        row.SetNamedValue(L"id", str(id));
+        row.SetNamedValue(L"name", str(plugin.name.empty() ? id : plugin.name));
+        row.SetNamedValue(L"version", str(plugin.version));
+        row.SetNamedValue(L"description", str(plugin.description));
+        row.SetNamedValue(L"enabled", flag(plugin.enabled));
+        row.SetNamedValue(L"error", str(plugin.error));
+        row.SetNamedValue(L"views", plugin.error.empty() ? plugin.views : Object{});
+        result.Append(row);
+    }
+    pluginSnapshot = result;
+}
+
+void Extensions::change(View command, const Object& value, const Object& response) {
+    if (!registryError.empty()) throw registryError.c_str();
+    require(!registry.empty(), L"插件数据目录不可用");
+    auto candidate = plugins;
+    if (command == L"pluginInstall") {
+        require(candidate.size() < maxPlugins, L"最多导入 32 个插件");
+        Plugin plugin;
+        plugin.path = pathInput(value);
+        plugin.read();
+        if (!plugin.error.empty()) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"message", str(plugin.error));
+            return;
+        }
+        require(!candidate.contains(plugin.id), L"已导入同 ID 的插件");
+        response.SetNamedValue(L"pluginId", str(plugin.id));
+        candidate.emplace(plugin.id, std::move(plugin));
+    } else {
+        auto found = candidate.find(field(value, L"id"));
+        require(found != candidate.end(), L"插件不存在");
+        if (command == L"pluginEnable") {
+            found->second.enabled = value.GetNamedBoolean(L"enabled");
+            if (found->second.enabled) found->second.read();
+        } else candidate.erase(found);
+    }
+    Array entries;
+    for (const auto& [id, plugin] : candidate) {
+        Object item;
+        item.SetNamedValue(L"id", str(id));
+        item.SetNamedValue(L"path", str(plugin.path.native()));
+        item.SetNamedValue(L"enabled", flag(plugin.enabled));
+        entries.Append(item);
+    }
+    Object contents;
+    contents.SetNamedValue(L"plugins", entries);
+    require(contents.Stringify().size() < 85'000, L"插件路径总长度过大");
+    saveJson(registry, contents);
+    plugins = std::move(candidate);
+    rebuildPlugins();
+    response.SetNamedValue(L"plugins", pluginSnapshot);
+}
+
+bool Extensions::refresh(ULONGLONG now) {
+    bool changed = std::erase_if(items, [now](const auto& item) { return item.second.expires <= now; }) != 0;
+    if (changed) rebuildDisplays(now);
+    if (now >= nextRead) {
+        nextRead = now + 1000;
+        bool pluginsChanged = false;
+        for (auto& [id, plugin] : plugins) if (plugin.enabled) pluginsChanged |= plugin.read();
+        if (pluginsChanged) rebuildPlugins();
+        changed |= pluginsChanged;
+    }
+    return changed;
+}
+
+void Extensions::rebuildDisplays(ULONGLONG now) {
+    Array result;
+    for (const auto& [id, item] : items) {
+        Object row;
+        row.SetNamedValue(L"id", str(id));
+        row.SetNamedValue(L"componentId", str(L"api:" + id));
+        row.SetNamedValue(L"title", str(item.title));
+        row.SetNamedValue(L"detail", str(item.detail));
+        row.SetNamedValue(L"expiresInMs", num(static_cast<double>(item.expires > now ? item.expires - now : 0)));
+        result.Append(row);
+    }
+    displaySnapshot = result;
+}
+
+void Extensions::display(View command, const Object& value, const Object& response) {
+    auto now = GetTickCount64();
+    std::erase_if(items, [now](const auto& row) { return row.second.expires <= now; });
+    if (command != L"apiDisplayStatus") {
+        auto id = field(value, L"id");
+        require(identifier(id), L"展示 ID 无效");
+        if (command == L"apiDisplaySet") {
+            auto title = clean(field(value, L"title"), 80);
+            auto detail = clean(field(value, L"detail"), 160);
+            auto ttl = integer(value, L"ttlSeconds", 15, 1, 3600);
+            require(!title.empty(), L"展示标题不能为空");
+            require(items.contains(id) || items.size() < maxDisplays, L"最多同时展示 16 条内容");
+            items.insert_or_assign(id, Display{std::move(title), std::move(detail), now + ttl * 1000ULL});
+        } else items.erase(id);
+    }
+    rebuildDisplays(now);
+    response.SetNamedValue(L"items", displaySnapshot);
+}
+
+void Extensions::snapshot(const Object& state) const {
+    state.SetNamedValue(L"plugins", pluginSnapshot);
+    state.SetNamedValue(L"apiDisplays", displaySnapshot);
+    state.SetNamedValue(L"pluginActions", actionEvents);
+    if (!registryError.empty()) state.SetNamedValue(L"pluginError", str(registryError));
+}
+
+void Extensions::appendComponents(std::vector<Text>& result) const {
+    for (const auto& [id, plugin] : plugins) {
+        if (plugin.enabled && plugin.error.empty() && plugin.views.GetNamedArray(L"island", Array{}).Size()) result.push_back(L"plugin:" + id);
+    }
+    for (const auto& [id, item] : items) result.push_back(L"api:" + id);
+}
+
+Object Extensions::action(View pluginId, View surface, View actionId) const {
+    auto found = plugins.find(Text(pluginId));
+    require(found != plugins.end() && found->second.enabled && found->second.error.empty(),L"插件当前不可用");
+    require(surface == L"island" || surface == L"overview" || surface == L"desktop",L"未知按钮位置");
+    for (auto entry : found->second.views.GetNamedArray(surface,Array{})) {
+        auto item = entry.GetObject();
+        if (field(item,L"kind") == L"button" && field(item,L"id") == actionId) {
+            require(item.GetNamedBoolean(L"enabled"),L"按钮当前不可用");
+            return item.GetNamedObject(L"action");
+        }
+    }
+    throw L"插件按钮不存在";
+}
+
+void Extensions::recordAction(View pluginId, View surface, View actionId, const IJsonValue& value) {
+    Array next;
+    for (unsigned index = actionEvents.Size() < 16 ? 0 : 1; index < actionEvents.Size(); ++index)
+        next.Append(actionEvents.GetAt(index));
+    Object event;
+    event.SetNamedValue(L"sequence",num(++actionSequence));
+    event.SetNamedValue(L"pluginId",str(pluginId));
+    event.SetNamedValue(L"surface",str(surface));
+    event.SetNamedValue(L"actionId",str(actionId));
+    event.SetNamedValue(L"value",value);
+    next.Append(event);
+    actionEvents = next;
+}
+
+bool Extensions::present(View component, Activity& card) const {
+    if (component.starts_with(L"api:")) {
+        const auto& item = items.at(Text(component.substr(4)));
+        card.title = item.title;
+        card.detail = item.detail;
+    } else if (component.starts_with(L"plugin:")) {
+        const auto& plugin = plugins.at(Text(component.substr(7)));
+        card.title = plugin.name;
+        for (auto item : plugin.views.GetNamedArray(L"island")) {
+            auto block = item.GetObject();
+            auto kind = field(block, L"kind");
+            if (kind == L"button") card.buttons.push_back({field(block,L"id"),field(block,L"label"),block.GetNamedBoolean(L"enabled")});
+            else card.blocks.push_back({kind, field(block, L"text"), field(block, L"label"), static_cast<float>(block.GetNamedNumber(L"value", 0))});
+        }
+    } else return false;
+    card.id = component;
+    card.card = Card::extension;
+    return true;
+}
+}

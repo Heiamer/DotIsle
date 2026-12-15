@@ -13,13 +13,14 @@ namespace island {
 // 便携包下载、SHA-256 校验，并拉起独立仿 Rust 悬浮卡片更新器 DotIsle.Updater.exe 完成热替换重启。
 class UpdaterService {
 public:
-    static constexpr const wchar_t* kCurrentVersion = L"5.6.0";
+    static constexpr const wchar_t* kCurrentVersion = L"5.6.1";
 
     UpdaterService() = default;
     ~UpdaterService();
 
-    void configure(const Path& dataDir, std::function<void()> onStateChanged);
+    void configure(const Path& dataDir, std::function<void()> onStateChanged, std::wstring testEndpoint = {});
     Object snapshot() const;
+    bool transferring() const;
     Object releaseNotesReply() const;
 
     void checkAsync(std::wstring channel, std::wstring source);
@@ -59,9 +60,11 @@ private:
     mutable std::mutex mu;
     State st;
     Path dataDir;
+    std::wstring testEndpoint;
     std::function<void()> onChanged;
     std::atomic<bool> cancelFlag{false};
     std::atomic<uint64_t> generation{0};
+    std::atomic<bool> workerRunning{false};
     std::thread worker;
 };
 

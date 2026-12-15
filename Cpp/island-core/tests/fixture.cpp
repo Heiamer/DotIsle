@@ -4,6 +4,7 @@
 #include <winrt/Windows.Media.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -21,6 +22,12 @@ static void publish(HWND window, const wchar_t* first, const wchar_t* second) {
     controls.IsPlayEnabled(true);
     controls.IsPauseEnabled(true);
     auto playing = std::make_shared<std::atomic<bool>>(true);
+    auto seekTo = std::make_shared<std::atomic<int>>(-1);
+    auto seekHandler = controls.PlaybackPositionChangeRequested(winrt::auto_revoke,
+        [seekTo](auto&&, const PlaybackPositionChangeRequestedEventArgs& args) {
+            const auto step = (args.RequestedPlaybackPosition()-100s)/250ms;
+            seekTo->store(static_cast<int>(std::clamp<int64_t>(step,0,127)));
+        });
     auto handler = controls.ButtonPressed(winrt::auto_revoke,[playing](auto&&, const SystemMediaTransportControlsButtonPressedEventArgs& args) {
         if (args.Button()==SystemMediaTransportControlsButton::Pause) playing->store(false);
         if (args.Button()==SystemMediaTransportControlsButton::Play) playing->store(true);
@@ -43,6 +50,7 @@ static void publish(HWND window, const wchar_t* first, const wchar_t* second) {
             track(L"Second track",second);
             switched = true;
         }
+        if (auto requested = seekTo->exchange(-1); requested >= 0) ticks = requested;
         SystemMediaTransportControlsTimelineProperties timeline;
         timeline.StartTime(100s);
         timeline.EndTime(132s);

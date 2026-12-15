@@ -69,14 +69,18 @@ public:
     ~Renderer();
     void ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor = nullptr, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
     void SuspendRenderer();
-    void TrimMemory();
-    void draw(const Frame& frame);
+    void PauseRenderer();
+    void ResetRenderer();
+    bool draw(const Frame& frame);
     float compactWidth(const Frame& frame);
     std::wstring preview(const Frame& frame,const std::optional<ProgressPreview>& progress);
     bool active() const { return resources != nullptr; }
 private:
     struct Resources;
+    struct Device;
+    std::unique_ptr<Device> retainedDevice;
     std::unique_ptr<Resources> resources;
+    bool paused = false;
     unsigned captured = 0;
 };
 

@@ -1,0 +1,135 @@
+{
+  "apiVersion": 1,
+  "id": "example.focus-remote",
+  "name": "可操作的计时卡片",
+  "version": "1.1.0",
+  "description": "卡片按钮创建或暂停／恢复原生计时器。",
+  "views": {
+    "island": [
+      {
+        "kind": "metric",
+        "bind": "timer.clock",
+        "label": "倒计时"
+      },
+      {
+        "kind": "text",
+        "bind": "timer.status"
+      },
+      {
+        "kind": "progress",
+        "bind": "timer.progress",
+        "label": "已用进度"
+      },
+      {
+        "kind": "button",
+        "id": "start",
+        "label": "开始 2 分钟",
+        "enabledBind": "timer.canStart",
+        "action": {
+          "type": "command",
+          "command": "timerCreate",
+          "value": {
+            "mode": "countdown",
+            "name": "插件示例计时",
+            "duration": 120
+          }
+        }
+      },
+      {
+        "kind": "button",
+        "id": "toggle",
+        "label": "暂停／恢复",
+        "enabledBind": "timer.canToggle",
+        "action": {
+          "type": "command",
+          "command": "timerAction",
+          "valueBind": "timer.toggleArgs"
+        }
+      }
+    ],
+    "overview": [
+      {
+        "kind": "metric",
+        "bind": "timer.clock",
+        "label": "倒计时"
+      },
+      {
+        "kind": "text",
+        "bind": "timer.status"
+      },
+      {
+        "kind": "progress",
+        "bind": "timer.progress",
+        "label": "已用进度"
+      },
+      {
+        "kind": "button",
+        "id": "start",
+        "label": "开始 2 分钟",
+        "enabledBind": "timer.canStart",
+        "action": {
+          "type": "command",
+          "command": "timerCreate",
+          "value": {
+            "mode": "countdown",
+            "name": "插件示例计时",
+            "duration": 120
+          }
+        }
+      },
+      {
+        "kind": "button",
+        "id": "toggle",
+        "label": "暂停／恢复",
+        "enabledBind": "timer.canToggle",
+        "action": {
+          "type": "command",
+          "command": "timerAction",
+          "valueBind": "timer.toggleArgs"
+        }
+      }
+    ],
+    "desktop": [
+      {
+        "kind": "metric",
+        "bind": "timer.clock",
+        "label": "倒计时"
+      },
+      {
+        "kind": "text",
+        "bind": "timer.status"
+      },
+      {
+        "kind": "progress",
+        "bind": "timer.progress",
+        "label": "已用进度"
+      },
+      {
+        "kind": "button",
+        "id": "start",
+        "label": "开始 2 分钟",
+        "enabledBind": "timer.canStart",
+        "action": {
+          "type": "command",
+          "command": "timerCreate",
+          "value": {
+            "mode": "countdown",
+            "name": "插件示例计时",
+            "duration": 120
+          }
+        }
+      },
+      {
+        "kind": "button",
+        "id": "toggle",
+        "label": "暂停／恢复",
+        "enabledBind": "timer.canToggle",
+        "action": {
+          "type": "command",
+          "command": "timerAction",
+          "valueBind": "timer.toggleArgs"
+        }
+      }
+    ]
+  }
+}

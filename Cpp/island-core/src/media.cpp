@@ -376,7 +376,7 @@ struct Backend {
         metadata(force);
         auto info = active.GetPlaybackInfo();
         if (!info) return sample;
-        const bool playing = info.PlaybackStatus()==Status::Playing;
+        bool playing = info.PlaybackStatus()==Status::Playing;
         const auto speed = info.PlaybackRate();
         double rate = speed ? speed.Value() : 1.;
         if (!std::isfinite(rate) || rate<0 || rate>32) rate = 1.;
@@ -506,10 +506,13 @@ struct Backend {
                     if (!readOk && !players.empty()) nativeTarget = players.front();
                 }
             }
+            // Both readers timestamp their result after I/O. Compare against time after the read.
+            tick = GetTickCount64();
             if (nativeDuration > 0.0 && !nativeSongId.empty() && tick >= nativeCapturedMs && tick - nativeCapturedMs < 2000) {
                 usedNeteaseTimeline = true;
                 sample.duration = nativeDuration;
-                double extra = nativePlaying ? (tick - nativeCapturedMs) / 1000.0 * rate : 0.0;
+                playing = nativePlaying;
+                double extra = playing ? (tick - nativeCapturedMs) / 1000.0 * rate : 0.0;
                 sample.position = std::clamp(nativePosition + extra, 0.0, nativeDuration);
                 sample.canSeek = true;
             }
@@ -534,6 +537,7 @@ struct Backend {
                     cdpDuration = 0.0;
                 }
             }
+            tick = GetTickCount64();
             if (!usedNeteaseTimeline && cdpDuration > 0.0 && !cdpSongId.empty() && tick >= cdpCapturedMs && tick - cdpCapturedMs < 5000) {
                 usedNeteaseTimeline = true;
                 sample.duration = cdpDuration;
@@ -609,6 +613,13 @@ struct Backend {
         return sample;
     }
 
+    void refreshNeteaseTimelineAfterSeek() {
+        // A posted gesture or accepted seek does not report the position reached by the player.
+        nativeCapturedMs = cdpCapturedMs = 0;
+        nextNativeProbe = nextCdpProbe = 0;
+        wholeSecWindow.reset();
+    }
+
     bool send(Control control, double seconds) {
         if (!active || blankSince!=Clock::time_point{}) return false;
         switch (control) {
@@ -628,20 +639,23 @@ struct Backend {
                     if (!players.empty()) nativeTarget = players.front();
                 }
                 if (nativeTarget && sample.duration > 0.0 && NeteaseWindow::seek(*nativeTarget, seconds, sample.duration)) {
-                    nativePosition = seconds;
-                    nativeCapturedMs = GetTickCount64();
-                    nextNativeProbe = nativeCapturedMs + 250;
+                    refreshNeteaseTimelineAfterSeek();
                     return true;
                 }
-                if (cdpPid && cdpCanSeek && !cdpSongId.empty()) {
-                    return NeteaseCdp::seek(cdpPid, NeteaseCdp::kDefaultPort, cdpSongId, seconds);
+                if (cdpPid && cdpCanSeek && !cdpSongId.empty() &&
+                    NeteaseCdp::seek(cdpPid, NeteaseCdp::kDefaultPort, cdpSongId, seconds)) {
+                    refreshNeteaseTimelineAfterSeek();
+                    return true;
                 }
             }
             auto ticks = std::llround(seconds*1e7);
             if (startTicks<=INT64_MAX-ticks) {
                 int64_t targetTicks = startTicks + ticks;
                 if (hasSeekBounds) targetTicks = std::clamp(targetTicks, minSeekTicks, maxSeekTicks);
-                if (awaitResult(active.TryChangePlaybackPositionAsync(targetTicks))) return true;
+                if (awaitResult(active.TryChangePlaybackPositionAsync(targetTicks))) {
+                    if (isNetease) refreshNeteaseTimelineAfterSeek();
+                    return true;
+                }
             }
             if (!testMode && pinned.empty()) {
                 synthPosition = seconds;
@@ -742,7 +756,7 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
             if ((previous>>1)<command.id) receipt.compare_exchange_strong(previous,(command.id<<1)|uint64_t(sent));
             PostMessageW(window,changed,0,0);
         }
-        auto delay = failures>=3 ? 2s : current.playing ? 90ms : 600ms;
+        auto delay = failures>=3 ? 2s : sent && command.control==Control::seek ? 0ms : current.playing ? 90ms : 600ms;
         auto last = latest.load();
         if ((!last || *last!=current) && (!failures || failures>=3)) {
             latest.store(std::make_shared<Playback>(std::move(current)));
