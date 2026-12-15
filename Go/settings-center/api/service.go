@@ -840,6 +840,9 @@ func (s *Service) saveItemsAndPlugin(items []DisplayItem) error {
 	if err := writeJSONAtomic(filepath.Join(s.dataDir, "api-display.json"), items); err != nil {
 		return err
 	}
+	if len(items) == 0 {
+		return s.removeManagedPluginFiles()
+	}
 	if err := os.MkdirAll(s.plugin, 0700); err != nil {
 		return err
 	}
@@ -855,9 +858,6 @@ func (s *Service) saveItemsAndPlugin(items []DisplayItem) error {
 			state[detailKey] = item.Detail
 		}
 	}
-	if len(blocks) == 0 {
-		blocks = append(blocks, map[string]string{"kind": "text", "text": "No API display items"})
-	}
 	manifest := map[string]any{
 		"apiVersion":  1,
 		"id":          pluginID,
@@ -870,6 +870,46 @@ func (s *Service) saveItemsAndPlugin(items []DisplayItem) error {
 		return err
 	}
 	return writeJSONAtomic(filepath.Join(s.plugin, "state.json"), state)
+}
+
+// removeManagedPluginFiles clears the API-owned plugin directory once no
+// display items remain. The directory is reserved for pluginID, but a manifest
+// belonging to another plugin is left untouched so a user's own plugin folder is
+// never deleted, and the directory itself is only removed when empty.
+func (s *Service) removeManagedPluginFiles() error {
+	entries, err := os.ReadDir(s.plugin)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	manifestPath := filepath.Join(s.plugin, "manifest.json")
+	if raw, readErr := os.ReadFile(manifestPath); readErr == nil {
+		var manifest map[string]any
+		if json.Unmarshal(raw, &manifest) == nil {
+			if id, _ := manifest["id"].(string); id != "" && id != pluginID {
+				return nil
+			}
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return readErr
+	}
+	for _, name := range []string{"manifest.json", "state.json"} {
+		if err := os.Remove(filepath.Join(s.plugin, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".api-") && strings.HasSuffix(name, ".tmp") {
+			if err := os.Remove(filepath.Join(s.plugin, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	_ = os.Remove(s.plugin)
+	return nil
 }
 
 func (s *Service) ensurePlugin(ctx context.Context) error {

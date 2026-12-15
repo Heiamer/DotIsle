@@ -183,16 +183,7 @@ func (a *App) quotaPluginRow(c *ui.Context, x, y, w float32) float32 {
 }
 
 func (a *App) addQuotaOverviewCard() {
-	a.loadOverview()
-	for _, key := range a.overview.config.Cards {
-		if key == "aiQuota" {
-			a.pushToast("AI 额度已在概览中")
-			return
-		}
-	}
-	a.overview.config.Cards = append(a.overview.config.Cards, "aiQuota")
-	a.saveOverview()
-	a.pushToast("AI 额度已添加到概览")
+	a.addOverviewCard("aiQuota", "AI 额度已添加到概览", "AI 额度已在概览中")
 }
 
 func quotaHasWindows(row map[string]any) bool {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -107,6 +108,9 @@ func TestDeleteLastDisplayRemovesPluginAndPersists(t *testing.T) {
 	if response.Code != http.StatusOK || bridge.installed {
 		t.Fatalf("DELETE status = %d, plugin installed = %t", response.Code, bridge.installed)
 	}
+	if _, err := os.Stat(service.plugin); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("DELETE left managed plugin directory behind: %v", err)
+	}
 	response = apiRequest(service, http.MethodGet, "/api/v1/status", "")
 	var status struct {
 		Items []DisplayItem `json:"items"`
@@ -123,6 +127,47 @@ func TestDeleteLastDisplayRemovesPluginAndPersists(t *testing.T) {
 	}
 	if len(reloaded.items) != 0 {
 		t.Fatalf("reloaded items = %#v", reloaded.items)
+	}
+	response = apiRequest(service, http.MethodPost, "/api/v1/display", `{"id":"task","title":"再次出现"}`)
+	if response.Code != http.StatusOK || !bridge.installed {
+		t.Fatalf("re-POST status = %d, installed = %t, body = %s", response.Code, bridge.installed, response.Body)
+	}
+	raw, err := os.ReadFile(filepath.Join(service.plugin, "state.json"))
+	if err != nil || !strings.Contains(string(raw), "再次出现") {
+		t.Fatalf("recreated plugin state = %s, %v", raw, err)
+	}
+}
+
+func TestDeleteLastDisplayKeepsUnrelatedPluginFiles(t *testing.T) {
+	service, bridge := newTestService(t)
+	userDir := filepath.Join(service.dataDir, "user-plugin")
+	if err := os.MkdirAll(userDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	userManifest := filepath.Join(userDir, "manifest.json")
+	if err := os.WriteFile(userManifest, []byte(`{"id":"com.example.user"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if response := apiRequest(service, http.MethodPost, "/api/v1/display", `{"id":"task","title":"测试"}`); response.Code != http.StatusOK {
+		t.Fatalf("POST status = %d", response.Code)
+	}
+	extra := filepath.Join(service.plugin, "user-note.txt")
+	if err := os.WriteFile(extra, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if response := apiRequest(service, http.MethodDelete, "/api/v1/display/task", ""); response.Code != http.StatusOK || bridge.installed {
+		t.Fatalf("DELETE status = %d, installed = %t", response.Code, bridge.installed)
+	}
+	for _, name := range []string{"manifest.json", "state.json"} {
+		if _, err := os.Stat(filepath.Join(service.plugin, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("managed file %s survived cleanup: %v", name, err)
+		}
+	}
+	if raw, err := os.ReadFile(userManifest); err != nil || !strings.Contains(string(raw), "com.example.user") {
+		t.Fatalf("user plugin manifest was modified: %s %v", raw, err)
+	}
+	if raw, err := os.ReadFile(extra); err != nil || string(raw) != "keep" {
+		t.Fatalf("unrelated file in managed directory was removed: %s %v", raw, err)
 	}
 }
 
