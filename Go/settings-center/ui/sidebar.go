@@ -35,7 +35,13 @@ func (a *App) loadCenterLayout() {
 			if previous, loadErr := prefs.LoadOverview(legacyPath); loadErr == nil {
 				layout.OverviewCards = make([]string, 0, len(previous.Cards))
 				for _, key := range previous.Cards {
-					layout.OverviewCards = append(layout.OverviewCards, layoutOverviewCardKey(key))
+					switch key {
+					case "widget:calendar":
+						key = "calendar"
+					case "widget:screenTime":
+						key = "usage"
+					}
+					layout.OverviewCards = append(layout.OverviewCards, key)
 				}
 			}
 		}

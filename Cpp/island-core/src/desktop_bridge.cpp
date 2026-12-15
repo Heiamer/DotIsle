@@ -1396,85 +1396,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         return;
     }
 
-    // 38. plugin —— 数据驱动插件桌面视图，按可用高度缩放积木
-    if (k == L"plugin") {
-        auto pluginId = safeField(d.config, L"pluginId");
-        auto plugins = namedArr(d.snapshot, L"plugins");
-        Object plugin{nullptr};
-        for (uint32_t i = 0; plugins && i < plugins.Size(); ++i) {
-            if (plugins.GetAt(i).ValueType() != JsonValueType::Object) continue;
-            auto candidate = plugins.GetObjectAt(i);
-            if (safeField(candidate, L"id") == pluginId) { plugin = candidate; break; }
-        }
-        auto titleText = safeField(d.config, L"title");
-        if (titleText.empty() && plugin) titleText = safeField(plugin, L"name", pluginId);
-        if (titleText.empty()) titleText = pluginId.empty() ? L"插件" : pluginId;
-        bool available = plugin && plugin.GetNamedBoolean(L"enabled", true) && safeField(plugin, L"error").empty();
-        Array blocks{nullptr};
-        if (available) blocks = namedArr(namedObj(plugin, L"views"), L"desktop");
-        if (!available || !blocks || blocks.Size() == 0) {
-            drawText(rt, brush, fTitle.Get(), titleText, D2D1::RectF(pad, 18.f, w - pad, 40.f), c.textPrimary);
-            drawText(rt, brush, fSub.Get(), available ? L"未声明桌面内容" : L"插件不可用",
-                     D2D1::RectF(pad, 54.f, w - pad, h - pad), c.textSecondary, c.textSecondaryAlpha);
-            return;
-        }
-        auto heightOf = [](View kind) -> float {
-            if (kind == L"metric") return 56.f;
-            if (kind == L"progress") return 40.f;
-            if (kind == L"divider") return 12.f;
-            return 28.f;
-        };
-        const float headerTop = 14.f, headerH = 24.f;
-        drawText(rt, brush, fTitle.Get(), titleText, D2D1::RectF(pad, headerTop, w - pad, headerTop + headerH), c.textPrimary);
-        drawDivider(rt, brush, pad, w - pad, headerTop + headerH + 4.f, c);
-        const float top = headerTop + headerH + 14.f;
-        const float avail = std::max(16.f, h - top - pad);
-        unsigned count = std::min<unsigned>(blocks.Size(), 8u);
-        float total = 0.f;
-        for (unsigned i = 0; i < count; ++i) total += heightOf(safeField(blocks.GetObjectAt(i), L"kind"));
-        const float scale = total > 0.f ? std::min(1.f, avail / total) : 1.f;
-        float y = top + std::max(0.f, (avail - total * scale) * 0.5f);
-        for (unsigned i = 0; i < count; ++i) {
-            auto block = blocks.GetObjectAt(i);
-            auto kind = safeField(block, L"kind");
-            const float bh = heightOf(kind) * scale;
-            if (kind == L"divider") {
-                drawDivider(rt, brush, pad, w - pad, y + bh * 0.5f, c);
-            } else if (kind == L"progress") {
-                auto label = safeField(block, L"label");
-                const float labelH = std::min(bh, 18.f * scale);
-                if (!label.empty()) {
-                    auto format = tk.make(std::max(8.f, 10.5f * scale), DWRITE_FONT_WEIGHT_NORMAL);
-                    drawText(rt, brush, format.Get(), label, D2D1::RectF(pad, y, w - pad, y + labelH),
-                             c.textSecondary, c.textSecondaryAlpha);
-                }
-                const float barY = y + labelH + std::max(1.f, 3.f * scale);
-                const float barH = std::max(3.f, 5.f * scale);
-                double value = reading(block, L"value", 0);
-                drawRangeBar(rt, brush, pad, barY, std::max(1.f, w - pad * 2.f), barH, 0.f,
-                             static_cast<float>(std::clamp(value, 0.0, 1.0)), c, c.blue);
-            } else if (kind == L"metric") {
-                const float valueH = bh * 0.58f;
-                auto valueFormat = tk.make(std::max(9.f, 18.f * scale), DWRITE_FONT_WEIGHT_SEMI_BOLD);
-                drawText(rt, brush, valueFormat.Get(), safeField(block, L"text"),
-                         D2D1::RectF(pad, y, w - pad, y + valueH), c.textPrimary);
-                auto label = safeField(block, L"label");
-                if (!label.empty()) {
-                    auto labelFormat = tk.make(std::max(8.f, 10.5f * scale), DWRITE_FONT_WEIGHT_NORMAL);
-                    drawText(rt, brush, labelFormat.Get(), label, D2D1::RectF(pad, y + valueH, w - pad, y + bh),
-                             c.textSecondary, c.textSecondaryAlpha);
-                }
-            } else {
-                auto textFormat = tk.make(std::max(8.5f, 12.f * scale), DWRITE_FONT_WEIGHT_NORMAL);
-                drawText(rt, brush, textFormat.Get(), safeField(block, L"text"),
-                         D2D1::RectF(pad, y, w - pad, y + bh), c.textPrimary);
-            }
-            y += bh;
-        }
-        return;
-    }
-
-    // 39. today / schedule / 兜底 —— Archetype C: Split Hero + 1px Divider + 对齐摘要行
+    // 38. today / schedule / 兜底 —— Archetype C: Split Hero + 1px Divider + 对齐摘要行
     wchar_t dateStr[32]{};
     swprintf_s(dateStr, L"%u月%u日 %ls", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek).c_str());
     drawText(rt, brush, fTitle.Get(), title(L"今日概览"), D2D1::RectF(pad, 18.f, 160.f, 38.f), c.textPrimary);
@@ -1526,7 +1448,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
     if (SUCCEEDED(rt->CreateLayer(nullptr, &clipLayer))) {
         rt->PushLayer(D2D1::LayerParameters(cardRc, shell.Get()), clipLayer.Get());
         // Center wide layouts inside a square card without distorting rings or text.
-        if (h>w*0.9f && w>=300 && d.kind!=L"photoFrame" && d.kind!=L"note" && d.kind!=L"plugin") {
+        if (h>w*0.9f && w>=300 && d.kind!=L"photoFrame" && d.kind!=L"note") {
             rt->SetTransform(D2D1::Matrix3x2F::Translation(0,(h-164.f)*.5f));
             paintWidgetContent(d2d,rt.Get(),brush.Get(),tk,w,164.f,d,c);
             rt->SetTransform(D2D1::Matrix3x2F::Identity());
