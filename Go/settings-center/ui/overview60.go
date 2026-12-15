@@ -1192,19 +1192,7 @@ func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
 			})
 			Button60(c, t, "取消", 260, footer, 88, 36, "取消", "", 1, true, func() { a.layoutEdit60 = false })
 			Button60(c, t, "保存", 358, footer, 96, 36, "保存", "", 0, true, func() {
-				saved := make([]string, 0, len(a.layoutDraft60))
-				for _, key := range options {
-					if containsString(a.layoutDraft60, key) {
-						saved = append(saved, key)
-					}
-				}
-				for _, key := range a.layout.OverviewCards {
-					if prefs.ValidPluginKey(key) && !containsString(options, key) {
-						saved = append(saved, key)
-					}
-				}
-				a.layout.OverviewCards = saved
-				a.saveCenterLayout60()
+				a.commitLayout60()
 				a.layoutEdit60 = false
 			})
 		})

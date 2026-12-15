@@ -10,6 +10,7 @@
 #include "ai_quota.h"
 #include "updater.h"
 #include "weather.h"
+#include "plugins.h"
 #include <map>
 
 namespace island {
@@ -61,6 +62,7 @@ private:
     int hydrationDrankMl = 0;
     Text hydrationDate;
     Tasks tasks;
+    Plugins plugins;
     Object config, centerSettings{nullptr}, pendingAction{nullptr}, resume{nullptr};
     Array monitors;
     Text selected = L"music", preferred, error, pendingPage, noticeKind;
