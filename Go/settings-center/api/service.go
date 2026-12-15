@@ -2,13 +2,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -33,11 +34,16 @@ const (
 	maxTitleRunes  = 80
 	maxDetailRunes = 160
 	pluginID       = "dotisle.local-api-display"
+
+	defaultBridgeTimeout = 3 * time.Second
+	pluginSyncTimeout    = 5 * time.Second
 )
+
+var bridgeTimeout = defaultBridgeTimeout
 
 var publicCommands = []string{
 	"aiQuotaConfigure", "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger",
-	"appRuleAction", "appRuleClearUsage", "appRuleSave", "clearError", "collectLogs", "devicePreview",
+	"appRuleAction", "appRuleClearUsage", "appRuleSave", "clearError", "collapse", "collectLogs", "devicePreview",
 	"deviceSoundPreview", "dismissNotice", "expand", "extensionSetEnabled", "favorite", "focusResume",
 	"focusResumeDismiss", "foregroundInfo", "gesturePractice", "historyClear", "historyOpen", "hydrationRecord",
 	"islandCycle", "islandPreview", "islandSelect", "mailOtp", "media", "musicLayoutPreview",
@@ -59,6 +65,11 @@ var publicCommands = []string{
 
 type RequestFunc func(command string, value any) (map[string]any, error)
 
+// ContextRequestFunc is a bridge that honors cancellation and deadlines. The
+// native island pipe uses this so HTTP timeouts stop waiting instead of holding
+// a request handler for the full retry budget.
+type ContextRequestFunc func(ctx context.Context, command string, value any) (map[string]any, error)
+
 type DisplayItem struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
@@ -67,12 +78,24 @@ type DisplayItem struct {
 }
 
 type Service struct {
-	mu      sync.Mutex
-	items   []DisplayItem
-	dataDir string
-	plugin  string
-	bridge  RequestFunc
-	token   string
+	opMu       sync.Mutex
+	mu         sync.RWMutex
+	items      []DisplayItem
+	dataDir    string
+	plugin     string
+	bridge     RequestFunc
+	bridgeCtx  ContextRequestFunc
+	bridgeLock chan struct{}
+	token      string
+
+	hub            *eventHub
+	ctx            context.Context
+	cancel         context.CancelFunc
+	shutdownOnce   sync.Once
+	stateMu        sync.Mutex
+	lastState      map[string]any
+	lastNormalized map[string]any
+	server         *http.Server
 }
 
 type endpointInfo struct {
@@ -82,43 +105,50 @@ type endpointInfo struct {
 	Token      string `json:"token"`
 }
 
+var (
+	serverServices     sync.Map
+	fallbackBridgeLock = func() chan struct{} {
+		lock := make(chan struct{}, 1)
+		lock <- struct{}{}
+		return lock
+	}()
+)
+
 func New(dataDir string, bridge RequestFunc) (*Service, error) {
+	service, err := newService(dataDir, nil, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	service.bridge = bridge
+	return service, nil
+}
+
+func NewContext(dataDir string, bridge ContextRequestFunc) (*Service, error) {
+	return newService(dataDir, bridge, context.Background())
+}
+
+func newService(dataDir string, bridge ContextRequestFunc, parent context.Context) (*Service, error) {
 	absolute, err := filepath.Abs(dataDir)
 	if err != nil {
 		return nil, err
 	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	lock := make(chan struct{}, 1)
+	lock <- struct{}{}
 	s := &Service{
-		dataDir: absolute,
-		plugin:  filepath.Join(absolute, "api-display-plugin"),
-		bridge:  bridge,
-		items:   []DisplayItem{},
+		dataDir:    absolute,
+		plugin:     filepath.Join(absolute, "api-display-plugin"),
+		bridgeCtx:  bridge,
+		bridgeLock: lock,
+		items:      []DisplayItem{},
+		hub:        newEventHub(),
+		ctx:        ctx,
+		cancel:     cancel,
 	}
-	raw, err := os.ReadFile(filepath.Join(s.dataDir, "api-display.json"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	if err == nil {
-		if err := json.Unmarshal(raw, &s.items); err != nil {
-			return nil, fmt.Errorf("read API display data: %w", err)
-		}
-		if len(raw) > maxBodyBytes {
-			return nil, errors.New("API display data exceeds the storage limit")
-		}
-		if len(s.items) > maxItems {
-			return nil, fmt.Errorf("API display data exceeds %d items", maxItems)
-		}
-		for i := range s.items {
-			item := &s.items[i]
-			item.ID = strings.TrimSpace(item.ID)
-			item.Title = cleanText(item.Title)
-			item.Detail = cleanText(item.Detail)
-			if !validID(item.ID) || item.Title == "" ||
-				utf8.RuneCountInString(item.Title) > maxTitleRunes ||
-				utf8.RuneCountInString(item.Detail) > maxDetailRunes {
-				return nil, errors.New("API display data contains an invalid item")
-			}
-		}
-	}
+	s.loadDisplay()
 	return s, nil
 }
 
@@ -127,6 +157,28 @@ func Start(dataDir string, bridge RequestFunc) (*http.Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	server, err := startService(service)
+	if err != nil {
+		service.cleanup()
+		return nil, err
+	}
+	return server, nil
+}
+
+func StartContext(ctx context.Context, dataDir string, bridge ContextRequestFunc) (*http.Server, *Service, error) {
+	service, err := newService(dataDir, bridge, ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	server, err := startService(service)
+	if err != nil {
+		service.cleanup()
+		return nil, nil, err
+	}
+	return server, service, nil
+}
+
+func startService(service *Service) (*http.Server, error) {
 	if err := os.MkdirAll(service.dataDir, 0700); err != nil {
 		return nil, err
 	}
@@ -161,8 +213,190 @@ func Start(dataDir string, bridge RequestFunc) (*http.Server, error) {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}
-	go func() { _ = server.Serve(listener) }()
+	service.server = server
+	serverServices.Store(server, service)
+	server.RegisterOnShutdown(service.cleanup)
+	go service.watchState()
+	go func() {
+		err := server.Serve(listener)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("local API server: %v", err)
+		}
+		serverServices.Delete(server)
+		service.cleanup()
+	}()
 	return server, nil
+}
+
+// Shutdown gracefully stops an API server created by Start/StartContext and
+// removes its discovery file. It is safe to call more than once.
+func Shutdown(ctx context.Context, server *http.Server) error {
+	if server == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var service *Service
+	if value, ok := serverServices.Load(server); ok {
+		service, _ = value.(*Service)
+	}
+	if service != nil && service.cancel != nil {
+		service.cancel()
+	}
+	err := server.Shutdown(ctx)
+	if err != nil {
+		_ = server.Close()
+	}
+	if service != nil {
+		service.cleanup()
+	}
+	return err
+}
+
+func (s *Service) Shutdown(ctx context.Context) error {
+	if s.server != nil {
+		return Shutdown(ctx, s.server)
+	}
+	s.cleanup()
+	return nil
+}
+
+func (s *Service) Close() error {
+	s.cleanup()
+	if s.server != nil {
+		return s.server.Close()
+	}
+	return nil
+}
+
+func (s *Service) cleanup() {
+	if s == nil {
+		return
+	}
+	s.shutdownOnce.Do(func() {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		if s.hub != nil {
+			s.hub.close()
+		}
+		s.removeDiscovery()
+	})
+}
+
+func (s *Service) removeDiscovery() {
+	if s.dataDir == "" || s.token == "" {
+		return
+	}
+	path := filepath.Join(s.dataDir, discoveryFile)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var info endpointInfo
+	if json.Unmarshal(raw, &info) == nil && info.Token != s.token {
+		return
+	}
+	_ = os.Remove(path)
+}
+
+func (s *Service) watchState() {
+	s.pollState()
+	ticker := time.NewTicker(statePollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			s.pollState()
+		}
+	}
+}
+
+func (s *Service) pollState() {
+	if s.ctx == nil || s.ctx.Err() != nil {
+		return
+	}
+	state, err := s.callBridge(s.ctx, "state", nil)
+	if err == nil {
+		s.observeState(state)
+	}
+}
+
+func (s *Service) loadDisplay() {
+	path := filepath.Join(s.dataDir, "api-display.json")
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		s.items = []DisplayItem{}
+		return
+	}
+	if err != nil || info.IsDir() || info.Size() > maxBodyBytes {
+		s.resetDisplay(path, "display data is unreadable or exceeds the size limit")
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		s.resetDisplay(path, "display data could not be read")
+		return
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		s.resetDisplay(path, "display data is not a JSON array")
+		return
+	}
+	var loaded []DisplayItem
+	if err := json.Unmarshal(trimmed, &loaded); err != nil {
+		s.resetDisplay(path, "display data is not valid JSON")
+		return
+	}
+	if len(loaded) > maxItems {
+		s.resetDisplay(path, "display data exceeds the item limit")
+		return
+	}
+	seen := make(map[string]bool, len(loaded))
+	normalized := make([]DisplayItem, 0, len(loaded))
+	for _, item := range loaded {
+		item.ID = strings.TrimSpace(item.ID)
+		item.Title = cleanText(item.Title)
+		item.Detail = cleanText(item.Detail)
+		if !validID(item.ID) || item.Title == "" ||
+			utf8.RuneCountInString(item.Title) > maxTitleRunes ||
+			utf8.RuneCountInString(item.Detail) > maxDetailRunes ||
+			seen[item.ID] {
+			s.resetDisplay(path, "display data contains an invalid or duplicate item")
+			return
+		}
+		seen[item.ID] = true
+		if item.UpdatedAt.IsZero() {
+			item.UpdatedAt = time.Now().UTC()
+		}
+		normalized = append(normalized, item)
+	}
+	s.items = normalized
+	canonical, err := json.Marshal(normalized)
+	if err == nil && !bytes.Equal(trimmed, canonical) {
+		if err := writeBytesAtomic(path, canonical); err != nil {
+			log.Printf("local API display data normalization failed: %v", err)
+		}
+	}
+}
+
+func (s *Service) resetDisplay(path, reason string) {
+	log.Printf("local API display data reset: %s", reason)
+	quarantine := path + ".invalid"
+	_ = os.RemoveAll(quarantine)
+	if err := os.Rename(path, quarantine); err != nil && !errors.Is(err, os.ErrNotExist) {
+		_ = os.RemoveAll(path)
+	}
+	s.items = []DisplayItem{}
+	if err := os.MkdirAll(s.dataDir, 0700); err == nil {
+		_ = writeBytesAtomic(path, []byte("[]"))
+	}
+	if info, err := os.Stat(s.plugin); err == nil && info.IsDir() {
+		_ = s.saveItemsAndPlugin([]DisplayItem{})
+	}
 }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +414,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			methodNotAllowed(w, http.MethodGet)
 			return
 		}
-		s.getNativeState(w)
+		s.getNativeState(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/v1/commands/"):
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, http.MethodPost)
@@ -210,52 +444,135 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			methodNotAllowed(w, http.MethodGet)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"apiVersion": 1,
-			"endpoints": []string{
-				"GET /api/v1/state", "POST /api/v1/commands/{command}",
-				"POST /api/v1/display", "DELETE /api/v1/display/{id}",
-				"GET /api/v1/status", "GET /api/v1/capabilities",
-			},
-			"commands": publicCommands,
-			"reservedCommands": []string{
-				"exit", "prepareUpdateExit", "restart", "ping", "heartbeat",
-			},
-			"display": map[string]any{
-				"fields":   []string{"id", "title", "detail"},
-				"maxItems": maxItems,
-				"limits": map[string]int{
-					"idCharacters":     maxIDRunes,
-					"titleCharacters":  maxTitleRunes,
-					"detailCharacters": maxDetailRunes,
-					"requestBytes":     maxBodyBytes,
-				},
-			},
-		})
+		s.getCapabilities(w)
+	case r.URL.Path == "/api/v1/ws":
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, http.MethodGet)
+			return
+		}
+		s.serveWebSocket(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "endpoint not found")
 	}
 }
 
-func (s *Service) authorized(r *http.Request) bool {
-	if s.token == "" || len(r.Header.Values("Authorization")) != 1 {
-		return false
-	}
-	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	return ok && scheme == "Bearer" && subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) == 1
+func (s *Service) getCapabilities(w http.ResponseWriter) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"apiVersion": 1,
+		"endpoints": []string{
+			"GET /api/v1/state", "POST /api/v1/commands/{command}",
+			"POST /api/v1/display", "DELETE /api/v1/display/{id}",
+			"GET /api/v1/status", "GET /api/v1/capabilities",
+			"GET /api/v1/ws",
+		},
+		"commands": publicCommands,
+		"reservedCommands": []string{
+			"exit", "prepareUpdateExit", "restart", "ping", "heartbeat",
+		},
+		"display": map[string]any{
+			"fields":         []string{"id", "title", "detail", "updatedAt"},
+			"requestFields":  []string{"id", "title", "detail"},
+			"responseFields": []string{"id", "title", "detail", "updatedAt"},
+			"maxItems":       maxItems,
+			"limits": map[string]int{
+				"idCharacters":     maxIDRunes,
+				"titleCharacters":  maxTitleRunes,
+				"detailCharacters": maxDetailRunes,
+				"requestBytes":     maxBodyBytes,
+			},
+		},
+		"websocket": map[string]any{
+			"path":   "/api/v1/ws",
+			"events": eventNames,
+			"hello":  "sent immediately after the authenticated WebSocket upgrade",
+		},
+	})
 }
 
-func (s *Service) getNativeState(w http.ResponseWriter) {
-	if s.bridge == nil {
-		writeError(w, http.StatusServiceUnavailable, "native island is unavailable")
-		return
+func (s *Service) authorized(r *http.Request) bool {
+	if s.token == "" {
+		return false
 	}
-	state, err := s.bridge("state", nil)
+	headers := r.Header.Values("Authorization")
+	if len(headers) != 1 {
+		return false
+	}
+	scheme, token, ok := strings.Cut(headers[0], " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) == 1
+}
+
+func (s *Service) callBridge(ctx context.Context, command string, value any) (map[string]any, error) {
+	if s.bridgeCtx == nil && s.bridge == nil {
+		return nil, errors.New("native island is unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	callCtx, cancel := context.WithTimeout(ctx, bridgeTimeout)
+	defer cancel()
+	lock := s.bridgeLock
+	if lock == nil {
+		lock = fallbackBridgeLock
+	}
+	select {
+	case <-callCtx.Done():
+		return nil, callCtx.Err()
+	case <-lock:
+	}
+	type result struct {
+		reply map[string]any
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() { lock <- struct{}{} }()
+		var reply map[string]any
+		var err error
+		if s.bridgeCtx != nil {
+			reply, err = s.bridgeCtx(callCtx, command, value)
+		} else {
+			reply, err = s.bridge(command, value)
+		}
+		done <- result{reply: reply, err: err}
+	}()
+	select {
+	case outcome := <-done:
+		return outcome.reply, outcome.err
+	case <-callCtx.Done():
+		return nil, callCtx.Err()
+	}
+}
+
+func (s *Service) getNativeState(w http.ResponseWriter, r *http.Request) {
+	state, err := s.callBridge(r.Context(), "state", nil)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "native island is unavailable")
 		return
 	}
+	s.observeState(state)
 	writeJSON(w, http.StatusOK, state)
+}
+
+func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, int, string) {
+	if r.ContentLength > limit {
+		return nil, http.StatusRequestEntityTooLarge, "request body exceeds the size limit"
+	}
+	body := r.Body
+	if body == nil {
+		body = http.NoBody
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, body, limit))
+	if err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			return nil, http.StatusRequestEntityTooLarge, "request body exceeds the size limit"
+		}
+		return nil, http.StatusBadRequest, "could not read request body"
+	}
+	return raw, 0, ""
 }
 
 func (s *Service) postCommand(w http.ResponseWriter, r *http.Request) {
@@ -264,38 +581,44 @@ func (s *Service) postCommand(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "command is not exposed")
 		return
 	}
-	if s.bridge == nil {
-		writeError(w, http.StatusServiceUnavailable, "native island is unavailable")
-		return
-	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
 		writeError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxCommandBody)
-	decoder := json.NewDecoder(r.Body)
+	raw, status, message := readBody(w, r, maxCommandBody)
+	if status != 0 {
+		writeError(w, status, message)
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	var value any
 	if err := decoder.Decode(&value); err != nil {
-		var maxBytesError *http.MaxBytesError
-		if errors.As(err, &maxBytesError) {
-			writeError(w, http.StatusRequestEntityTooLarge, "command value exceeds the request limit")
-		} else {
-			writeError(w, http.StatusBadRequest, "invalid JSON command value")
-		}
+		writeError(w, http.StatusBadRequest, "invalid JSON command value")
 		return
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "request must contain one JSON value")
 		return
 	}
-	reply, err := s.bridge(command, value)
+	reply, err := s.callBridge(r.Context(), command, value)
 	if err != nil {
+		s.publishEvent("command", map[string]any{
+			"command": command,
+			"success": false,
+			"error":   "native command failed",
+		}, nil)
 		writeError(w, http.StatusServiceUnavailable, "native command failed")
 		return
 	}
-	status := http.StatusOK
-	if reply["success"] == false {
+	success := reply["success"] != false
+	s.publishEvent("command", map[string]any{
+		"command": command,
+		"success": success,
+		"reply":   reply,
+	}, nil)
+	status = http.StatusOK
+	if !success {
 		status = http.StatusUnprocessableEntity
 	}
 	writeJSON(w, status, reply)
@@ -307,8 +630,12 @@ func (s *Service) postDisplay(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	decoder := json.NewDecoder(r.Body)
+	raw, status, message := readBody(w, r, maxBodyBytes)
+	if status != 0 {
+		writeError(w, status, message)
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var item struct {
 		ID     string `json:"id"`
@@ -333,32 +660,45 @@ func (s *Service) postDisplay(w http.ResponseWriter, r *http.Request) {
 	}
 	display := DisplayItem{ID: item.ID, Title: item.Title, Detail: item.Detail, UpdatedAt: time.Now().UTC()}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.mu.RLock()
+	current := append([]DisplayItem{}, s.items...)
+	s.mu.RUnlock()
 	index := -1
-	for i := range s.items {
-		if s.items[i].ID == display.ID {
+	for i := range current {
+		if current[i].ID == display.ID {
 			index = i
 			break
 		}
 	}
-	if index < 0 && len(s.items) >= maxItems {
+	if index < 0 && len(current) >= maxItems {
 		writeError(w, http.StatusConflict, "the display item limit has been reached")
 		return
 	}
+	candidate := append([]DisplayItem{}, current...)
 	if index < 0 {
-		s.items = append(s.items, display)
+		candidate = append(candidate, display)
 	} else {
-		s.items[index] = display
+		candidate[index] = display
 	}
-	if err := s.saveItemsAndPlugin(); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not save display item")
+	if mutationStatus, mutationMessage := s.persistAndSyncDisplay(r.Context(), candidate, true); mutationStatus != 0 {
+		writeError(w, mutationStatus, mutationMessage)
 		return
 	}
-	if err := s.ensurePlugin(); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "could not connect the display plugin to DotIsle")
-		return
-	}
+	s.mu.Lock()
+	s.items = candidate
+	s.mu.Unlock()
+	s.publishEvent("display", map[string]any{
+		"action": "upsert",
+		"item":   display,
+		"items":  candidate,
+	}, nil)
+	s.publishEvent("plugins", map[string]any{
+		"action":    "sync",
+		"pluginId":  pluginID,
+		"itemCount": len(candidate),
+	}, nil)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "item": display})
 }
 
@@ -372,11 +712,14 @@ func (s *Service) deleteDisplay(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid display item id")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.mu.RLock()
+	current := append([]DisplayItem{}, s.items...)
+	s.mu.RUnlock()
 	index := -1
-	for i := range s.items {
-		if s.items[i].ID == id {
+	for i := range current {
+		if current[i].ID == id {
 			index = i
 			break
 		}
@@ -385,40 +728,124 @@ func (s *Service) deleteDisplay(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "display item not found")
 		return
 	}
-	s.items = append(s.items[:index], s.items[index+1:]...)
-	if err := s.saveItemsAndPlugin(); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not remove display item")
+	candidate := append([]DisplayItem{}, current[:index]...)
+	candidate = append(candidate, current[index+1:]...)
+	if mutationStatus, mutationMessage := s.persistAndSyncDisplay(r.Context(), candidate, len(candidate) == 0); mutationStatus != 0 {
+		writeError(w, mutationStatus, mutationMessage)
 		return
 	}
-	if len(s.items) == 0 {
-		if err := s.removePlugin(); err != nil {
-			writeError(w, http.StatusServiceUnavailable, "could not remove the display plugin from DotIsle")
-			return
-		}
-	}
+	s.mu.Lock()
+	s.items = candidate
+	s.mu.Unlock()
+	s.publishEvent("display", map[string]any{
+		"action": "delete",
+		"id":     id,
+		"items":  candidate,
+	}, nil)
+	s.publishEvent("plugins", map[string]any{
+		"action":    "sync",
+		"pluginId":  pluginID,
+		"itemCount": len(candidate),
+	}, nil)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "id": id})
 }
 
 func (s *Service) getStatus(w http.ResponseWriter) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
 	items := append([]DisplayItem{}, s.items...)
+	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "count": len(items), "maxItems": maxItems})
 }
 
-func (s *Service) saveItemsAndPlugin() error {
+// persistAndSyncDisplay writes the candidate display/plugin files, then syncs
+// the native plugin. Memory is not committed here. If either persistence or the
+// native sync fails, files are restored to their previous contents so a retry
+// starts from the same observable state and leaves no partial plugin residue.
+func (s *Service) persistAndSyncDisplay(ctx context.Context, candidate []DisplayItem, syncPlugin bool) (int, string) {
+	backups, err := s.backupDisplayFiles()
+	if err != nil {
+		return http.StatusInternalServerError, "could not save display item"
+	}
+	rollback := func() { s.restoreDisplayFiles(backups) }
+	if err := s.saveItemsAndPlugin(candidate); err != nil {
+		rollback()
+		return http.StatusInternalServerError, "could not save display item"
+	}
+	if syncPlugin {
+		syncCtx, cancel := context.WithTimeout(ctx, pluginSyncTimeout)
+		defer cancel()
+		if len(candidate) == 0 {
+			err = s.removePlugin(syncCtx)
+		} else {
+			err = s.ensurePlugin(syncCtx)
+		}
+		if err != nil {
+			rollback()
+			if len(candidate) == 0 {
+				return http.StatusServiceUnavailable, "could not remove the display plugin from DotIsle"
+			}
+			return http.StatusServiceUnavailable, "could not connect the display plugin to DotIsle"
+		}
+	}
+	return 0, ""
+}
+
+type fileBackup struct {
+	path   string
+	data   []byte
+	exists bool
+}
+
+func (s *Service) backupDisplayFiles() ([]fileBackup, error) {
+	paths := []string{
+		filepath.Join(s.dataDir, "api-display.json"),
+		filepath.Join(s.plugin, "manifest.json"),
+		filepath.Join(s.plugin, "state.json"),
+	}
+	backups := make([]fileBackup, 0, len(paths))
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			backups = append(backups, fileBackup{path: path})
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		backups = append(backups, fileBackup{path: path, data: data, exists: true})
+	}
+	return backups, nil
+}
+
+func (s *Service) restoreDisplayFiles(backups []fileBackup) {
+	for _, backup := range backups {
+		if backup.exists {
+			if err := writeBytesAtomic(backup.path, backup.data); err != nil {
+				log.Printf("local API display rollback failed: %v", err)
+			}
+		} else if err := os.Remove(backup.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("local API display rollback failed: %v", err)
+		}
+	}
+	// Only removes the plugin directory when it is empty after rollback.
+	if info, err := os.Stat(s.plugin); err == nil && info.IsDir() {
+		_ = os.Remove(s.plugin)
+	}
+}
+
+func (s *Service) saveItemsAndPlugin(items []DisplayItem) error {
 	if err := os.MkdirAll(s.dataDir, 0700); err != nil {
 		return err
 	}
-	if err := writeJSONAtomic(filepath.Join(s.dataDir, "api-display.json"), s.items); err != nil {
+	if err := writeJSONAtomic(filepath.Join(s.dataDir, "api-display.json"), items); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(s.plugin, 0700); err != nil {
 		return err
 	}
-	blocks := make([]map[string]string, 0, len(s.items)*2)
-	state := make(map[string]string, len(s.items)*2)
-	for i, item := range s.items {
+	blocks := make([]map[string]string, 0, len(items)*2)
+	state := make(map[string]string, len(items)*2)
+	for i, item := range items {
 		titleKey := "item" + strconv.Itoa(i) + "Title"
 		detailKey := "item" + strconv.Itoa(i) + "Detail"
 		blocks = append(blocks, map[string]string{"kind": "text", "bind": titleKey})
@@ -445,17 +872,17 @@ func (s *Service) saveItemsAndPlugin() error {
 	return writeJSONAtomic(filepath.Join(s.plugin, "state.json"), state)
 }
 
-func (s *Service) ensurePlugin() error {
-	if s.bridge == nil {
+func (s *Service) ensurePlugin(ctx context.Context) error {
+	if s.bridgeCtx == nil && s.bridge == nil {
 		return errors.New("native bridge is unavailable")
 	}
-	state, err := s.bridge("state", nil)
+	state, err := s.callBridge(ctx, "state", nil)
 	if err != nil {
 		return err
 	}
 	if plugin := findPlugin(state, pluginID); plugin != nil {
 		if plugin["enabled"] != true {
-			reply, err := s.bridge("pluginEnable", map[string]any{"id": pluginID, "enabled": true})
+			reply, err := s.callBridge(ctx, "pluginEnable", map[string]any{"id": pluginID, "enabled": true})
 			if err != nil {
 				return err
 			}
@@ -465,7 +892,7 @@ func (s *Service) ensurePlugin() error {
 		}
 		return nil
 	}
-	reply, err := s.bridge("pluginInstall", map[string]any{"path": s.plugin})
+	reply, err := s.callBridge(ctx, "pluginInstall", map[string]any{"path": s.plugin})
 	if err != nil {
 		return err
 	}
@@ -475,18 +902,18 @@ func (s *Service) ensurePlugin() error {
 	return nil
 }
 
-func (s *Service) removePlugin() error {
-	if s.bridge == nil {
+func (s *Service) removePlugin(ctx context.Context) error {
+	if s.bridgeCtx == nil && s.bridge == nil {
 		return errors.New("native bridge is unavailable")
 	}
-	state, err := s.bridge("state", nil)
+	state, err := s.callBridge(ctx, "state", nil)
 	if err != nil {
 		return err
 	}
 	if findPlugin(state, pluginID) == nil {
 		return nil
 	}
-	reply, err := s.bridge("pluginRemove", map[string]any{"id": pluginID})
+	reply, err := s.callBridge(ctx, "pluginRemove", map[string]any{"id": pluginID})
 	if err != nil {
 		return err
 	}
@@ -507,12 +934,11 @@ func findPlugin(state map[string]any, id string) map[string]any {
 	return nil
 }
 
-func writeJSONAtomic(path string, value any) error {
-	raw, err := json.Marshal(value)
-	if err != nil {
+func writeBytesAtomic(path string, raw []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
 	file, err := os.CreateTemp(dir, ".api-*.tmp")
 	if err != nil {
 		return err
@@ -527,6 +953,14 @@ func writeJSONAtomic(path string, value any) error {
 		return err
 	}
 	return os.Rename(temp, path)
+}
+
+func writeJSONAtomic(path string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return writeBytesAtomic(path, raw)
 }
 
 func validID(id string) bool {
