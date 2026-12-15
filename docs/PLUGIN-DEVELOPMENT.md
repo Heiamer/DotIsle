@@ -69,10 +69,23 @@
 
 ## 本地 HTTP API
 
-控制中心运行时会在 `127.0.0.1:17627` 启动本地 HTTP API。它只接受本机客户端请求，不允许带 `Origin` 的浏览器跨站请求，也不会开放 CORS。API 管理的内容显示为插件页中的「Local HTTP API」插件；最多同时显示 4 条，关闭控制中心后内容仍会保留。
+控制中心运行时会在 `127.0.0.1` 上申请系统分配的空闲端口，避免占用固定端口或影响其他程序。启动后，当前连接信息写入数据目录的 `api-endpoint.json`（通常为 `%APPDATA%\DotIsle\V3\api-endpoint.json`），其中包含 `baseUrl` 和本次启动生成的访问令牌；端口与令牌每次启动都可能变化。此文件是访问凭据，应只交给可信脚本，不要公开或提交到版本库。
+
+每个 API 请求都必须携带 `api-endpoint.json` 中的访问令牌。API 只绑定 IPv4 回环地址，拒绝非本机 Host 和带 `Origin` 的请求，不开放 CORS。能力清单列出全部公开的原生功能命令；除进程级管道命令（退出、重启及心跳/探测）外，插件与本地脚本可以调用 DotIsle 的功能命令。命令接口沿用原生设置管道的命令名和值格式，因此会执行对应操作（包括更新设置或删除数据）；把访问令牌当作控制 DotIsle 的密码保管。
+
+调用示例（PowerShell）：
+
+```powershell
+$api = Get-Content "$env:APPDATA\DotIsle\V3\api-endpoint.json" -Raw | ConvertFrom-Json
+$headers = @{ Authorization = ("Bearer " + $api.token) }
+Invoke-RestMethod "$($api.baseUrl)/api/v1/commands/toggleVisibility" `
+  -Method Post -Headers $headers -ContentType "application/json" -Body "{}"
+```
+
+`GET /api/v1/capabilities` 返回当前公开端点、支持的原生命令和保留的进程控制命令。`GET /api/v1/state` 返回原生完整状态；`POST /api/v1/commands/{command}` 将 JSON 请求体作为该命令的原始 value 传给原生设置管道。命令所需字段和值约束以各功能接口为准。
 
 ```http
-POST http://127.0.0.1:17627/api/v1/display
+POST {baseUrl}/api/v1/display
 Content-Type: application/json
 
 {"id":"build","title":"构建中","detail":"正在编译 42%"}
@@ -81,12 +94,12 @@ Content-Type: application/json
 使用相同 `id` 的 POST 会更新内容。删除、查询状态和查询能力：
 
 ```http
-DELETE http://127.0.0.1:17627/api/v1/display/build
-GET    http://127.0.0.1:17627/api/v1/status
-GET    http://127.0.0.1:17627/api/v1/capabilities
+DELETE {baseUrl}/api/v1/display/build
+GET    {baseUrl}/api/v1/status
+GET    {baseUrl}/api/v1/capabilities
 ```
 
-`id` 支持 ASCII 字母、数字、点、下划线和连字符，最长 64 字符；`title` 必填且最长 80 字符，`detail` 可选且最长 160 字符。请求体最多 8 KiB。API 在循环地址监听，不需要插件脚本、额外依赖或网络访问。
+`display` 的 `id` 支持 ASCII 字母、数字、点、下划线和连字符，最长 64 字符；`title` 必填且最长 80 字符，`detail` 可选且最长 160 字符。请求体最多 8 KiB。展示内容通过插件页中的「Local HTTP API」插件显示，最多同时显示 4 条，关闭控制中心后仍会保留。
 
 ## 安装与故障处理
 
