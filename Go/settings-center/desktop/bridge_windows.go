@@ -139,7 +139,7 @@ func (h *Host) Apply(state map[string]any) error {
 	// Only forward fields consumed by the native cards. The full center snapshot
 	// includes artwork, history and unrelated configuration on every music tick.
 	snapshot := map[string]any{"settings": map[string]any{"WeatherCity": settings["WeatherCity"]}}
-	for _, key := range []string{"desktopWidgets", "widgetData", "systemMetrics", "deviceBatteries", "weather", "media", "timers", "todos", "focusStats", "screenTime", "hydrationToday", "reminderPlugins", "aiQuota", "processId"} {
+	for _, key := range []string{"desktopWidgets", "widgetData", "systemMetrics", "deviceBatteries", "weather", "media", "timers", "todos", "focusStats", "screenTime", "hydrationToday", "reminderPlugins", "aiQuota", "plugins", "processId"} {
 		if value, ok := state[key]; ok {
 			snapshot[key] = value
 		}
