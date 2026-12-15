@@ -41,20 +41,11 @@ func (a *App) pluginCardIDs() []string {
 	return out
 }
 func (a *App) addPluginCard(id string) {
-	a.loadOverview()
 	key := "plugin:" + id
 	if !prefs.ValidPluginKey(key) {
 		return
 	}
-	for _, k := range a.overview.config.Cards {
-		if k == key {
-			a.pushToast("已经添加到概览")
-			return
-		}
-	}
-	a.overview.config.Cards = append(a.overview.config.Cards, key)
-	a.saveOverview()
-	a.pushToast("已添加到概览")
+	a.addOverviewCard(key, "已添加到概览", "已经添加到概览")
 }
 func (a *App) pluginsPage(c *ui.Context, x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
@@ -263,6 +254,7 @@ func (a *App) reminderPluginRows(c *ui.Context, x, y, w float32) float32 {
 }
 func (a *App) setOverviewScrollPlugin(enabled bool) {
 	a.loadOverview()
+	a.loadCenterLayout()
 	a.overview.config.ScrollPlugin = enabled
 	if !enabled && a.overview.config.View == "scroll" {
 		a.cancelOverviewGesture()
@@ -271,12 +263,26 @@ func (a *App) setOverviewScrollPlugin(enabled bool) {
 		a.Scroll[PageHome] = ui.ScrollState{}
 	}
 	a.saveOverview()
+	if a.Shell60 {
+		if enabled {
+			a.layout.OverviewView = "scroll"
+			a.homeView60 = 1
+		} else {
+			a.layout.OverviewView = "cards"
+			a.homeView60 = 0
+		}
+		a.saveCenterLayout60()
+	}
 }
 
 func (a *App) overviewPluginRow(c *ui.Context, x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
 	a.loadOverview()
 	enabled := a.overview.config.ScrollPlugin
+	if a.Shell60 {
+		a.loadCenterLayout()
+		enabled = a.layout.OverviewView == "scroll"
+	}
 	const height = 138
 	if y+height < a.scrollY() || y > a.scrollY()+float32(clipH) {
 		return y + height + 12

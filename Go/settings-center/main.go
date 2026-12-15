@@ -4,13 +4,16 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"golang.org/x/sys/windows"
 	"log"
 	"os"
 	"runtime/debug"
+	"sync"
 	"time"
 
+	"dotisle/settings/api"
 	"dotisle/settings/consent"
 	"dotisle/settings/desktop"
 	"dotisle/settings/island"
@@ -100,6 +103,27 @@ func main() {
 	// Connect while the native window and fonts initialize. The buffered pump
 	// retains its first snapshot until the UI thread can apply it.
 	snapshots := island.Run(data)
+	shutdownAPI := func() {}
+	var apiService *api.Service
+	apiServer, startedService, err := api.StartContext(context.Background(), data, island.RequestContext)
+	if err != nil {
+		log.Printf("local HTTP API unavailable: %v", err)
+	} else {
+		apiService = startedService
+		log.Printf("local HTTP API listening at %s", apiServer.Addr)
+		var once sync.Once
+		shutdownAPI = func() {
+			once.Do(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if err := api.Shutdown(ctx, apiServer); err != nil {
+					_ = apiServer.Close()
+				}
+				_ = os.Remove(api.DiscoveryPath(data))
+			})
+		}
+		defer shutdownAPI()
+	}
 	// A missing settings pipe can take several retries. Watch the original owner
 	// independently so closing the island releases the singleton immediately.
 	watching := false
@@ -117,7 +141,10 @@ func main() {
 			windows.CloseHandle(handle)
 			if err == nil && status == windows.WAIT_OBJECT_0 {
 				// MyGo may keep its resident loop alive after the last window closes.
-				time.AfterFunc(1500*time.Millisecond, func() { os.Exit(0) })
+				time.AfterFunc(1500*time.Millisecond, func() {
+					shutdownAPI()
+					os.Exit(0)
+				})
 				mygo.RunOnMain(func() {
 					host.Stop()
 					mygo.App.Quit()
@@ -146,10 +173,13 @@ func main() {
 					// No matching native process owns this center. Quit may arrive
 					// before the native event loop starts, so end this stray host now.
 					host.Stop()
-
+					shutdownAPI()
 					os.Exit(0)
 				}
 				if initial.Err == "" {
+					if apiService != nil {
+						apiService.PublishSnapshot(initial.Raw)
+					}
 					watchOwner(initial.ProcessID)
 					app.ApplyPacket(initial.Raw, true, "")
 					startupMark("first-state")
@@ -175,6 +205,9 @@ func main() {
 			}
 			for st := range snapshots {
 				island.PumpTrace("update enter err=%q", st.Err)
+				if apiService != nil && st != nil && st.Err == "" && !st.Exited {
+					apiService.PublishSnapshot(st.Raw)
+				}
 				mygo.RunOnMain(func() {
 					// The owner is gone: a resident (idle-exit) center must quit
 					// instead of staying alive with a dead pipe connection, because
@@ -209,10 +242,13 @@ func main() {
 		}()
 	})
 	if err := mygo.App.Run(); err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		shutdownAPI()
+		os.Exit(1)
 	}
 	if center.idleExit {
 		host.Stop()
+		shutdownAPI()
 		os.Exit(35) // lyric-native replays an open request that raced this exit.
 	}
 }
