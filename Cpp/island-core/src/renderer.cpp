@@ -80,6 +80,8 @@ struct Renderer::Resources {
     float lastOpacity = 1;
     ComPtr<ID2D1Effect> crystal;
     ComPtr<ID2D1Bitmap1> cover, backdrop, deviceIcon, noticeIcon, sourceIcon, satellite;
+    ComPtr<ID2D1Bitmap1> displayIconBitmap;
+    std::wstring displayIconKey, displayIconFailed;
     D2D1_SIZE_U backdropSize{};
     D2D1_BITMAP_PROPERTIES1 backdropProperties{};
     DeviceKind displayedDevice = DeviceKind::none;
@@ -332,6 +334,105 @@ struct Renderer::Resources {
         ComPtr<ID2D1Bitmap1> bitmap;
         check(dc->CreateBitmapFromWicBitmap(converted.Get(), &props, &bitmap));
         return bitmap;
+    }
+
+    static bool isBuiltinIconName(std::wstring_view name) {
+        static constexpr std::wstring_view names[]{
+            L"check", L"success", L"info", L"warning", L"error", L"fail", L"download", L"upload", L"music", L"bell",
+            L"star", L"heart", L"folder", L"file", L"link", L"play", L"pause", L"stop", L"refresh", L"sync",
+            L"loading", L"settings", L"weather", L"battery", L"calendar", L"lock", L"mail", L"chat", L"rocket", L"code",
+            L"timer", L"home"};
+        return std::ranges::find(names, name) != std::end(names);
+    }
+
+    static std::wstring builtinIconName(const std::wstring& spec) {
+        return spec.starts_with(L"builtin:") ? spec.substr(8) : spec;
+    }
+
+    static std::wstring builtinIconGlyph(std::wstring_view name) {
+        if (name == L"check" || name == L"success") return L"✓";
+        if (name == L"warning") return L"!";
+        if (name == L"error" || name == L"fail") return L"×";
+        if (name == L"info") return L"i";
+        if (name == L"download") return L"↓";
+        if (name == L"upload") return L"↑";
+        if (name == L"music") return L"♪";
+        if (name == L"star") return L"★";
+        if (name == L"heart") return L"♥";
+        if (name == L"link") return L"↗";
+        if (name == L"play") return L"▶";
+        if (name == L"pause") return L"II";
+        if (name == L"stop") return L"■";
+        if (name == L"refresh" || name == L"sync") return L"R";
+        if (name == L"loading") return L"…";
+        if (name == L"settings") return L"S";
+        if (name == L"weather") return L"W";
+        if (name == L"battery") return L"B";
+        if (name == L"calendar") return L"C";
+        if (name == L"lock") return L"L";
+        if (name == L"mail") return L"M";
+        if (name == L"chat") return L"…";
+        if (name == L"rocket") return L"^";
+        if (name == L"code") return L"</>";
+        if (name == L"timer") return L"T";
+        if (name == L"home") return L"H";
+        if (name == L"bell") return L"N";
+        if (name == L"folder") return L">";
+        if (name == L"file") return L"F";
+        return L"●";
+    }
+
+    ComPtr<ID2D1Bitmap1> iconBitmapFromFrame(IWICImagingFactory* wic, IWICBitmapSource* source) {
+        ComPtr<IWICBitmapScaler> scaler;
+        check(wic->CreateBitmapScaler(&scaler));
+        check(scaler->Initialize(source, 96, 96, WICBitmapInterpolationModeFant));
+        ComPtr<IWICFormatConverter> converted;
+        check(wic->CreateFormatConverter(&converted));
+        check(converted->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom));
+        auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+        ComPtr<ID2D1Bitmap1> bitmap;
+        check(dc->CreateBitmapFromWicBitmap(converted.Get(), &props, &bitmap));
+        return bitmap;
+    }
+
+    // 本地 API 展示条目的图标：支持 data:image/*;base64 与本地图片路径，失败时回退到内置图标。
+    ID2D1Bitmap1* ensureDisplayIcon(const std::wstring& spec) {
+        if (spec.empty()) return nullptr;
+        if (spec == displayIconKey) return displayIconBitmap.Get();
+        if (spec == displayIconFailed) return nullptr;
+        displayIconKey = spec;
+        displayIconBitmap.Reset();
+        try {
+            ComPtr<ID2D1Bitmap1> bitmap;
+            if (spec.starts_with(L"data:image/")) {
+                auto comma = spec.find(L',');
+                if (comma == std::wstring::npos) throw E_FAIL;
+                auto payload = spec.substr(comma + 1);
+                DWORD bytes = 0;
+                if (!CryptStringToBinaryW(payload.c_str(), static_cast<DWORD>(payload.size()), CRYPT_STRING_BASE64, nullptr, &bytes, nullptr, nullptr) || bytes == 0) throw E_FAIL;
+                std::vector<unsigned char> raw(bytes);
+                if (!CryptStringToBinaryW(payload.c_str(), static_cast<DWORD>(payload.size()), CRYPT_STRING_BASE64, raw.data(), &bytes, nullptr, nullptr)) throw E_FAIL;
+                ComPtr<IWICImagingFactory> wic;
+                check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
+                ComPtr<IWICStream> stream;
+                check(wic->CreateStream(&stream));
+                check(stream->InitializeFromMemory(raw.data(), bytes));
+                ComPtr<IWICBitmapDecoder> decoder;
+                check(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder));
+                ComPtr<IWICBitmapFrameDecode> frame;
+                check(decoder->GetFrame(0, &frame));
+                bitmap = iconBitmapFromFrame(wic.Get(), frame.Get());
+            } else if (!spec.starts_with(L"builtin:") && !isBuiltinIconName(spec)) {
+                bitmap = loadBitmap(fs::path(spec), 96);
+            }
+            displayIconBitmap = std::move(bitmap);
+            displayIconFailed.clear();
+            return displayIconBitmap.Get();
+        } catch (...) {
+            displayIconBitmap.Reset();
+            displayIconFailed = spec;
+            return nullptr;
+        }
     }
 
     void createBackdrop() {
@@ -1380,10 +1481,25 @@ struct Renderer::Resources {
                         DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca, true);
                 }
             } else if (card.card == Card::extension) {
-                ink->SetColor(ColorF(0xa9e6cdu));
-                ink->SetOpacity(ca);
-                dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy-5.f, 24.f, cy+5.f), 2.f, 2.f), ink.Get(), 1.5f);
-                drawCachedText(18, card.title, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 32.f, 0.f, std::max(1.f,w-45.f), h,
+                float textX = 32.f;
+                if (!card.displayIcon.empty()) {
+                    textX = 40.f;
+                    if (auto* icon = ensureDisplayIcon(card.displayIcon)) {
+                        dc->DrawBitmap(icon, RectF(14.f, cy - 10.f, 34.f, cy + 10.f), ca, D2D1_INTERPOLATION_MODE_LINEAR);
+                    } else {
+                        const auto name = builtinIconName(card.displayIcon);
+                        ink->SetColor(ColorF(0xa9e6cdu));
+                        ink->SetOpacity(0.18f * ca);
+                        dc->FillEllipse(Ellipse(Point2F(24.f, cy), 10.f, 10.f), ink.Get());
+                        drawCachedText(61, builtinIconGlyph(name), 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.f, cy - 10.f, 20.f, 20.f,
+                            DWRITE_TEXT_ALIGNMENT_CENTER, 0xa9e6cdu, ca);
+                    }
+                } else {
+                    ink->SetColor(ColorF(0xa9e6cdu));
+                    ink->SetOpacity(ca);
+                    dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy-5.f, 24.f, cy+5.f), 2.f, 2.f), ink.Get(), 1.5f);
+                }
+                drawCachedText(18, card.title, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, textX, 0.f, std::max(1.f, w - textX - 13.f), h,
                     DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
             } else if (card.card == Card::quota) {
                 // 1:1 复刻原版 Rust agent_compact：同心圆弧 + 品牌徽标 + 5h/周双行摘要
@@ -1423,16 +1539,61 @@ struct Renderer::Resources {
         float ea = std::max(medium, large);
 
         if (card.card == Card::extension) {
-            const float width = std::max(1.f, w-36.f);
-            drawCachedText(18, card.title, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 8.f, std::max(1.f,w-62.f), 28.f,
+            const bool hasIcon = !card.displayIcon.empty();
+            const bool hasLink = !card.displayLink.empty();
+            const bool hasProgress = card.displayProgress >= 0.f || card.displayIndeterminate;
+            const float titleX = hasIcon ? 48.f : 18.f;
+            if (hasIcon) {
+                if (auto* icon = ensureDisplayIcon(card.displayIcon)) {
+                    dc->DrawBitmap(icon, RectF(18.f, 9.f, 40.f, 31.f), ea, D2D1_INTERPOLATION_MODE_LINEAR);
+                } else {
+                    const auto name = builtinIconName(card.displayIcon);
+                    ink->SetColor(ColorF(0xa9e6cdu));
+                    ink->SetOpacity(0.18f * ea);
+                    dc->FillEllipse(Ellipse(Point2F(29.f, 20.f), 11.f, 11.f), ink.Get());
+                    drawCachedText(61, builtinIconGlyph(name), 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 9.f, 22.f, 22.f,
+                        DWRITE_TEXT_ALIGNMENT_CENTER, 0xa9e6cdu, ea);
+                }
+            }
+            const float width = std::max(1.f, w - titleX - 18.f);
+            drawCachedText(18, card.title, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, titleX, 8.f, std::max(1.f, w - titleX - (hasLink ? 122.f : 44.f)), 28.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+            if (hasLink) {
+                drawCachedText(60, L"点击打开 ›", 11.f, DWRITE_FONT_WEIGHT_MEDIUM, w - 104.f, 10.f, 58.f, 22.f,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING, 0xa9e6cdu, ea);
+            }
             drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
-            if (card.blocks.empty() && card.buttons.empty()) {
+            const float buttonsTop = card.buttons.empty() ? h - 5.f : h - 49.f;
+            const float progressTop = hasProgress ? buttonsTop - 18.f : buttonsTop;
+            const float bottom = progressTop;
+            if (hasProgress) {
+                const float py = progressTop + 5.f;
+                const float barW = std::max(24.f, w - 36.f - 52.f);
+                ink->SetColor(ColorF(ColorF::White));
+                ink->SetOpacity(0.16f * ea);
+                dc->FillRoundedRectangle(RoundedRect(RectF(18.f, py, 18.f + barW, py + 4.f), 2.f, 2.f), ink.Get());
+                ink->SetColor(ColorF(0xa9e6cdu));
+                ink->SetOpacity(ea);
+                if (card.displayIndeterminate) {
+                    const float segW = barW * 0.32f;
+                    const float t = std::fmod(frame.age * 0.85f, 1.f);
+                    const float sx = 18.f + t * (barW - segW);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(sx, py, sx + segW, py + 4.f), 2.f, 2.f), ink.Get());
+                    drawCachedText(59, L"处理中", 10.5f, DWRITE_FONT_WEIGHT_MEDIUM, w - 70.f, progressTop, 52.f, 14.f,
+                        DWRITE_TEXT_ALIGNMENT_TRAILING, 0xb8c2d0u, ea);
+                } else {
+                    const float frac = std::clamp(card.displayProgress, 0.f, 1.f);
+                    if (frac > 0.f) dc->FillRoundedRectangle(RoundedRect(RectF(18.f, py, 18.f + barW * frac, py + 4.f), 2.f, 2.f), ink.Get());
+                    std::wstring pct = std::to_wstring(static_cast<int>(std::lround(frac * 100.f))) + L"%";
+                    drawCachedText(59, pct, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 70.f, progressTop, 52.f, 14.f,
+                        DWRITE_TEXT_ALIGNMENT_TRAILING, 0xffffffu, ea, true);
+                }
+            }
+            if (card.blocks.empty() && !card.detail.empty()) {
                 drawCachedText(21, card.detail, 13.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, 42.f, width, 24.f,
                     DWRITE_TEXT_ALIGNMENT_LEADING, 0xb8c2d0u, ea);
-                return;
             }
-            const float bottom = card.buttons.empty() ? h-5.f : h-49.f;
+            if (card.blocks.empty() && card.buttons.empty() && !hasProgress) return;
             float y = 43.f;
             const float feedbackSpace = card.extensionFeedback.empty() ? 0.f : 16.f;
             float step = std::min(28.f,std::max(12.f,bottom-y-feedbackSpace)/std::max(1.f,static_cast<float>(card.blocks.size())));

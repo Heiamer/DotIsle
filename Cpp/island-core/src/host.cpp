@@ -670,6 +670,8 @@ struct Host {
     }
 
     std::wstring pressedPluginAction;
+    std::wstring pressedStripTile;
+    bool pressedStripExpandable = false;
 
     void pointer(UINT message, LPARAM param) {
         const float scale = dpi/96.f;
@@ -718,10 +720,20 @@ struct Host {
                     break;
                 }
             }
-            int nextHover = (hitTile >= 0 && frame.stripTiles[static_cast<size_t>(hitTile)].interactMode == persistent::InteractMode::Expandable) ? hitTile : -1;
+            const bool stripHoverable = card.hoverExpand && card.persistent.expandTrigger == persistent::ExpandTrigger::Hover &&
+                settings.tier==0 && frame.pressed==Control::none && !card.persistent.globalClickThrough;
+            int nextHover = (hitTile >= 0 && !frame.stripTiles[static_cast<size_t>(hitTile)].isOverflow &&
+                frame.stripTiles[static_cast<size_t>(hitTile)].interactMode == persistent::InteractMode::Expandable) ? hitTile : -1;
             if (frame.stripHoverTile != nextHover) {
                 frame.stripHoverTile = nextHover;
                 dirty = true;
+                if (nextHover >= 0 && stripHoverable && message == WM_MOUSEMOVE) {
+                    hoverEntering = true;
+                    hoverEnterAt = Clock::now();
+                    hoverLeaving = false;
+                } else if (nextHover < 0) {
+                    hoverEntering = false;
+                }
             }
             if (hitTile >= 0 && card.persistent.globalClickThrough) {
                 if (GetCapture() == window) ReleaseCapture();
@@ -740,6 +752,17 @@ struct Host {
             ClientToScreen(window,&down);
             frame.pressed = hit;
             pressedPluginAction = pluginActionKey(card,hit);
+            pressedStripTile.clear();
+            pressedStripExpandable = false;
+            if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty()) {
+                for (const auto& t : frame.stripTiles) {
+                    if (xpos >= t.x - 4.f && xpos <= t.x + t.width + 4.f && ypos >= 0.f && ypos <= frame.height) {
+                        pressedStripTile = t.id;
+                        pressedStripExpandable = !t.isOverflow && t.interactMode == persistent::InteractMode::Expandable;
+                        break;
+                    }
+                }
+            }
             dirty = true;
         }
         if (frame.hiddenStrip || hiddenMini) {
@@ -785,6 +808,8 @@ struct Host {
             // 切换活动已改为鼠标滚轮手势，拖拽手势 100% 专职「自由浮动」或「沿屏边拖拽吸附」（二者互斥、零冲突）
             if ((card.floating || card.dragToSideDock) && (dragging || std::hypot(horizontal,vertical)>6)) {
                 dragging = true;
+                pressedStripTile.clear();
+                pressedStripExpandable = false;
                 if (message==WM_MOUSEMOVE) {
                     MONITORINFO mi{sizeof(mi)};
                     bool hasMi = GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mi) != FALSE;
@@ -872,6 +897,20 @@ struct Host {
         frame.pressed = Control::none;
         ReleaseCapture();
         dirty = true;
+        if (!pressedStripTile.empty()) {
+            // 常驻长条按格点击：仅“可展开”格打开对应详情卡片；“仅翻页/纯展示”格不展开。
+            std::wstring tileId = std::move(pressedStripTile);
+            pressedStripTile.clear();
+            const bool expandable = std::exchange(pressedStripExpandable, false);
+            if (expandable && !card.persistent.globalClickThrough) {
+                opening = true;
+                hovering = false;
+                activity = Clock::now();
+                settings.send(L"stripExpand", tileId);
+            }
+            return;
+        }
+        pressedStripExpandable = false;
         if (pressed==Control::seek) {
             if (media) media->enqueue(pressed,*frame.live,frame.progress*frame.duration);
             SetEvent(settings.wake.value);
@@ -898,8 +937,9 @@ struct Host {
         case Control::todoNew: case Control::residentTodo: PostMessageW(window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: settings.send(L"timerCreate", L"pomodoro"); break;
         case Control::cycle: pendingSwitchDir = 1; settings.send(L"islandCycle"); break;
-        case Control::extensionFirst: case Control::extensionSecond:
-            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) settings.send(L"pluginCardClick",pressedAction);
+        case Control::extensionFirst: case Control::extensionSecond: case Control::extensionThird: case Control::extensionFourth:
+            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit))
+                settings.send(card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick",pressedAction);
             break;
         case Control::primary: case Control::auxiliary:
             settings.send(hit==Control::primary ? card.primary : card.auxiliary,card.id,card.revision);
@@ -912,6 +952,10 @@ struct Host {
         case Control::play: action(6); break;
         case Control::audio: if (media) audio(0,true); else action(8); break;
         case Control::surface:
+            if (settings.tier==2 && card.card==Card::extension && card.id.starts_with(L"api:") && !card.displayLink.empty()) {
+                settings.send(L"apiDisplayOpen",card.id.substr(4));
+                break;
+            }
             if (todoRowHit >= 0) {
                 int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
                 int start = std::clamp(frame.todoScroll, 0, maxScroll);
@@ -1034,6 +1078,27 @@ struct Host {
                 break;
             case WM_HOTKEY: host->action(static_cast<int>(key)); return 0;
             case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+            case WM_NCHITTEST: {
+                // 常驻长条里的“仅展示”格（display_only）对鼠标真正穿透，不拦截下方窗口的点击。
+                if (host->settings.tier == 0 && !host->dragging &&
+                    host->frame.persistentShape == persistent::Shape::TierS_Strip && !host->frame.stripTiles.empty()) {
+                    POINT pt{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
+                    if (ScreenToClient(hwnd, &pt)) {
+                        const float scale = host->dpi / 96.f;
+                        const float xpos = pt.x / scale - (canvasWidth - host->frame.width) / 2.f;
+                        const float ypos = pt.y / scale - top;
+                        const auto& card = *host->frame.activity;
+                        for (const auto& tile : host->frame.stripTiles) {
+                            if (xpos >= tile.x - 4.f && xpos <= tile.x + tile.width + 4.f && ypos >= 0.f && ypos <= host->frame.height) {
+                                if (!tile.isOverflow && persistent::isTileClickThrough(tile.interactMode, card.persistent.globalClickThrough))
+                                    return HTTRANSPARENT;
+                                break;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
             case WM_MOUSEWHEEL: host->scroll(GET_WHEEL_DELTA_WPARAM(key)); return 0;
             case WM_RBUTTONUP:
                 // 原版行为：右键灵动岛直接隐藏成蓝条/迷你条或恢复显示（带弹簧动画，非弹出菜单）
@@ -1069,6 +1134,9 @@ struct Host {
                 return 0;
             case WM_CAPTURECHANGED:
                 if (host->dragging) { host->dragging = false; host->position(false); }
+                host->pressedStripTile.clear();
+                host->pressedStripExpandable = false;
+                host->pressedPluginAction.clear();
                 host->frame.pressed = Control::none; host->dirty = true; return 0;
             }
         }
@@ -1225,9 +1293,22 @@ struct Host {
             if (hoverEntering && now - hoverEnterAt >= std::chrono::milliseconds(std::clamp(pcfgNow.hoverExpandDelayMs, 150, 600))) {
                 hoverEntering = false;
                 if (frame.hover == Control::surface && settings.tier == 0) {
-                    hovering = true;
-                    settings.send(L"expand");
-                    settings.send(L"practiceHoverExpand");
+                    if (frame.persistentShape == persistent::Shape::TierS_Strip) {
+                        if (frame.stripHoverTile >= 0 && static_cast<size_t>(frame.stripHoverTile) < frame.stripTiles.size()) {
+                            const auto& tile = frame.stripTiles[static_cast<size_t>(frame.stripHoverTile)];
+                            if (tile.interactMode == persistent::InteractMode::Expandable && !frame.activity->persistent.globalClickThrough) {
+                                hovering = true;
+                                opening = true;
+                                activity = now;
+                                settings.send(L"stripExpand", tile.id);
+                                settings.send(L"practiceHoverExpand");
+                            }
+                        }
+                    } else {
+                        hovering = true;
+                        settings.send(L"expand");
+                        settings.send(L"practiceHoverExpand");
+                    }
                 }
             }
             if (hoverLeaving && now - hoverLeaveAt >= std::chrono::milliseconds(std::clamp(pcfgNow.collapseDelayMs, 200, 1500))) {
@@ -2061,8 +2142,9 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             break;
         case Control::todoNew: case Control::residentTodo: PostMessageW(host.window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: host.settings.send(L"timerCreate", L"pomodoro"); break;
-        case Control::extensionFirst: case Control::extensionSecond:
-            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) host.settings.send(L"pluginCardClick",pressedAction);
+        case Control::extensionFirst: case Control::extensionSecond: case Control::extensionThird: case Control::extensionFourth:
+            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit))
+                host.settings.send(card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick",pressedAction);
             break;
         case Control::primary:
         case Control::auxiliary:
@@ -2300,8 +2382,9 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             break;
         case Control::todoNew: case Control::residentTodo: PostMessageW(host.window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: host.settings.send(L"timerCreate", L"pomodoro"); break;
-        case Control::extensionFirst: case Control::extensionSecond:
-            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) host.settings.send(L"pluginCardClick",pressedAction);
+        case Control::extensionFirst: case Control::extensionSecond: case Control::extensionThird: case Control::extensionFourth:
+            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit))
+                host.settings.send(card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick",pressedAction);
             break;
         case Control::primary:
         case Control::auxiliary:

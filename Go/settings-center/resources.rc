@@ -14,8 +14,8 @@ BEGIN
         BEGIN
             VALUE "ProductName", "DotIsle\0"
             VALUE "FileDescription", "DotIsle Control Center\0"
-            VALUE "FileVersion", "5.6.1\0"
-            VALUE "ProductVersion", "5.6.1\0"
+            VALUE "FileVersion", "5.6.2\0"
+            VALUE "ProductVersion", "5.6.2\0"
         END
     END
     BLOCK "VarFileInfo"

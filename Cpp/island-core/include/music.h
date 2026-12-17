@@ -26,7 +26,7 @@ struct Playback {
 enum class Control {
     none, surface, like, previous, play, next, audio, seek,
     primary, auxiliary, cycle, translation, settings, sessionSwitch,
-    close, todoNew, todoManage, residentFocus, residentTodo, residentCenter, extensionFirst, extensionSecond
+    close, todoNew, todoManage, residentFocus, residentTodo, residentCenter, extensionFirst, extensionSecond, extensionThird, extensionFourth
 };
 inline constexpr std::pair<unsigned,Control> panelButtons[]{
     {35,Control::previous},{36,Control::play},{37,Control::next},{38,Control::translation},{39,Control::settings},{41,Control::like},{48,Control::audio}};
@@ -43,12 +43,31 @@ inline Box extensionButtonBox(float w, float h, unsigned index, unsigned count) 
     return {18.f+index*(width+8.f), h-43.f, width, 32.f};
 }
 
-inline Control extensionButtonControl(unsigned index) { return index == 0 ? Control::extensionFirst : Control::extensionSecond; }
+inline Control extensionButtonControl(unsigned index) {
+    switch (index) {
+    case 0: return Control::extensionFirst;
+    case 1: return Control::extensionSecond;
+    case 2: return Control::extensionThird;
+    default: return Control::extensionFourth;
+    }
+}
+
+inline int extensionButtonIndex(Control control) {
+    switch (control) {
+    case Control::extensionFirst: return 0;
+    case Control::extensionSecond: return 1;
+    case Control::extensionThird: return 2;
+    case Control::extensionFourth: return 3;
+    default: return -1;
+    }
+}
 
 inline std::wstring pluginActionKey(const Activity& card, Control control) {
-    if (!card.id.starts_with(L"plugin:") || (control != Control::extensionFirst && control != Control::extensionSecond)) return {};
-    const size_t index = control == Control::extensionFirst ? 0 : 1;
-    return index < card.buttons.size() && card.buttons[index].enabled ? card.id.substr(7)+L"/"+card.buttons[index].id : std::wstring{};
+    const int index = extensionButtonIndex(control);
+    if (index < 0 || static_cast<size_t>(index) >= card.buttons.size() || !card.buttons[static_cast<size_t>(index)].enabled) return {};
+    if (card.id.starts_with(L"plugin:")) return card.id.substr(7)+L"/"+card.buttons[static_cast<size_t>(index)].id;
+    if (card.id.starts_with(L"api:")) return card.id.substr(4)+L"/"+std::to_wstring(index);
+    return {};
 }
 
 struct ActivityLayout {

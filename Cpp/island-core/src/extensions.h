@@ -15,6 +15,8 @@ public:
     bool present(View component, Activity& card) const;
     Object action(View pluginId, View surface, View actionId) const;
     void recordAction(View pluginId, View surface, View actionId, const IJsonValue& value);
+    Text displayLink(View id) const;
+    void chooseDisplay(const Object& value, const Object& response);
 
 private:
     struct Plugin {
@@ -25,15 +27,18 @@ private:
         bool read();
     };
     struct Display {
-        Text title, detail;
-        ULONGLONG expires;
+        Text title, detail, icon, link;
+        std::vector<Text> options;
+        float progress = -1.f;
+        bool indeterminate = false;
+        ULONGLONG expires = 0;
     };
     Path registry;
     Text registryError;
     std::map<Text, Plugin> plugins;
     std::map<Text, Display> items;
-    Array pluginSnapshot, displaySnapshot, actionEvents;
-    unsigned actionSequence = 0;
+    Array pluginSnapshot, displaySnapshot, actionEvents, displayEvents;
+    unsigned actionSequence = 0, displaySequence = 0;
     ULONGLONG nextRead = 0;
     void rebuildPlugins();
     void rebuildDisplays(ULONGLONG now);

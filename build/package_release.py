@@ -97,7 +97,9 @@ def main():
     shutil.copy2(root/'docs/UNIFIED-CONTROL-CENTER.md',runtime/'docs/UNIFIED-CONTROL-CENTER.md')
     shutil.copy2(root/'docs/DISCLAIMER.md',runtime/'docs/DISCLAIMER.md')
     shutil.copy2(root/'docs/AI-QUOTA-NATIVE.md',runtime/'docs/AI-QUOTA-NATIVE.md')
+    shutil.copy2(root/'docs/LOCAL-API-DEVELOPMENT.md',runtime/'docs/LOCAL-API-DEVELOPMENT.md')
     shutil.copytree(root/'examples/plugins',runtime/'examples/plugins')
+    shutil.copytree(root/'sdk',runtime/'sdk',ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
     shutil.copy2(out/(name+'-Notes.md'),runtime/'ReleaseNotes.md')
     # Ownership and original hashes let a later successful update retire only
     # obsolete distribution files; user-added or modified files remain intact.

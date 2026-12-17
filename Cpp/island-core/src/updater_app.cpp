@@ -6,6 +6,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -14,11 +15,16 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cwctype>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <map>
 #include <mutex>
+#include <set>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -340,12 +346,525 @@ bool runCommandWait(const std::wstring& cmdLine) {
 fs::path resolvePayloadRoot(const fs::path& extractedDir) {
     if (fs::exists(extractedDir / L"LyricIsland.exe")) return extractedDir;
     std::error_code ec;
+    fs::path found;
     for (const auto& entry : fs::directory_iterator(extractedDir, ec)) {
         if (entry.is_directory() && fs::exists(entry.path() / L"LyricIsland.exe")) {
-            return entry.path();
+            if (!found.empty()) return extractedDir;
+            found = entry.path();
         }
     }
-    return extractedDir;
+    return found.empty() ? extractedDir : found;
+}
+
+std::string toUtf8(const std::wstring& text) {
+    if (text.empty()) return {};
+    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (length <= 0) return {};
+    std::string out(static_cast<size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length, nullptr, nullptr);
+    return out;
+}
+
+std::wstring fromUtf8(const std::string& text) {
+    if (text.empty()) return {};
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0) return {};
+    std::wstring out(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length);
+    return out;
+}
+
+std::wstring lowerCopy(std::wstring text) {
+    for (auto& ch : text) ch = static_cast<wchar_t>(towlower(ch));
+    return text;
+}
+
+std::wstring normalizeRelative(const std::wstring& name) {
+    std::wstring text = name;
+    std::replace(text.begin(), text.end(), L'/', L'\\');
+    return text;
+}
+
+class UpdateLog {
+public:
+    void open(const fs::path& targetDir, const std::wstring& version) {
+        std::error_code ec;
+        fs::path dir = targetDir / L"Logs" / L"Update";
+        fs::create_directories(dir, ec);
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        wchar_t name[128]{};
+        swprintf_s(name, L"updater-%s-%04u%02u%02u-%02u%02u%02u.log", version.c_str(), st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        path = dir / name;
+    }
+    void write(const std::wstring& text) {
+        std::scoped_lock lock(mu);
+        if (path.empty()) return;
+        std::ofstream ofs(path, std::ios::app | std::ios::binary);
+        if (!ofs) return;
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        wchar_t stamp[32]{};
+        swprintf_s(stamp, L"[%02u:%02u:%02u] ", st.wHour, st.wMinute, st.wSecond);
+        const std::string line = toUtf8(std::wstring(stamp) + text + L"\r\n");
+        ofs.write(line.data(), static_cast<std::streamsize>(line.size()));
+    }
+    fs::path path;
+private:
+    std::mutex mu;
+};
+
+class JsonScanner {
+public:
+    explicit JsonScanner(std::string_view text) : s(text) {}
+    void ws() {
+        while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\n' || s[pos] == '\r' || s[pos] == '\t')) ++pos;
+    }
+    bool consume(char c) {
+        ws();
+        if (pos < s.size() && s[pos] == c) { ++pos; return true; }
+        return false;
+    }
+    bool string(std::string& out) {
+        ws();
+        if (pos >= s.size() || s[pos] != '"') return false;
+        ++pos;
+        out.clear();
+        while (pos < s.size()) {
+            const char c = s[pos++];
+            if (c == '"') return true;
+            if (c != '\\') { out.push_back(c); continue; }
+            if (pos >= s.size()) return false;
+            const char esc = s[pos++];
+            switch (esc) {
+                case '"': out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/': out.push_back('/'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case 'u': {
+                    if (pos + 4 > s.size()) return false;
+                    unsigned code = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        const char h = s[pos++];
+                        code <<= 4;
+                        if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
+                        else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
+                        else return false;
+                    }
+                    if (code < 0x80) out.push_back(static_cast<char>(code));
+                    else if (code < 0x800) {
+                        out.push_back(static_cast<char>(0xC0 | (code >> 6)));
+                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+                    } else {
+                        out.push_back(static_cast<char>(0xE0 | (code >> 12)));
+                        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+                    }
+                    break;
+                }
+                default: return false;
+            }
+        }
+        return false;
+    }
+    bool number(int& out) {
+        ws();
+        if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') return false;
+        out = 0;
+        while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+            if (out < 100000000) out = out * 10 + (s[pos] - '0');
+            ++pos;
+        }
+        return true;
+    }
+    bool skipValue() {
+        ws();
+        if (pos >= s.size()) return false;
+        const char c = s[pos];
+        if (c == '"') { std::string tmp; return string(tmp); }
+        if (c == '{') {
+            ++pos;
+            if (consume('}')) return true;
+            for (;;) {
+                std::string key;
+                if (!string(key) || !consume(':') || !skipValue()) return false;
+                if (consume(',')) continue;
+                return consume('}');
+            }
+        }
+        if (c == '[') {
+            ++pos;
+            if (consume(']')) return true;
+            for (;;) {
+                if (!skipValue()) return false;
+                if (consume(',')) continue;
+                return consume(']');
+            }
+        }
+        const size_t start = pos;
+        while (pos < s.size() && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' &&
+               s[pos] != ' ' && s[pos] != '\n' && s[pos] != '\r' && s[pos] != '\t') ++pos;
+        return pos > start;
+    }
+private:
+    std::string_view s;
+    size_t pos = 0;
+};
+
+struct RuntimeInventory {
+    bool present = false;
+    int schema = 0;
+    std::wstring product;
+    std::wstring version;
+    std::vector<std::pair<std::wstring, std::wstring>> files;
+};
+
+RuntimeInventory parseInventory(std::string_view raw) {
+    RuntimeInventory inv;
+    JsonScanner js(raw);
+    if (!js.consume('{')) return inv;
+    if (js.consume('}')) { inv.present = true; return inv; }
+    for (;;) {
+        std::string key;
+        if (!js.string(key) || !js.consume(':')) return inv;
+        if (key == "schemaVersion") {
+            int value = 0;
+            if (!js.number(value)) return inv;
+            inv.schema = value;
+        } else if (key == "product") {
+            std::string value;
+            if (!js.string(value)) return inv;
+            inv.product = fromUtf8(value);
+        } else if (key == "version") {
+            std::string value;
+            if (!js.string(value)) return inv;
+            inv.version = fromUtf8(value);
+        } else if (key == "files") {
+            if (!js.consume('{')) return inv;
+            if (!js.consume('}')) {
+                for (;;) {
+                    std::string name, hash;
+                    if (!js.string(name) || !js.consume(':') || !js.string(hash)) return inv;
+                    inv.files.emplace_back(fromUtf8(name), fromUtf8(hash));
+                    if (js.consume(',')) continue;
+                    if (!js.consume('}')) return inv;
+                    break;
+                }
+            }
+        } else if (!js.skipValue()) return inv;
+        if (js.consume(',')) continue;
+        if (!js.consume('}')) return inv;
+        break;
+    }
+    inv.present = true;
+    return inv;
+}
+
+bool safeRelative(const fs::path& rel) {
+    if (rel.empty() || rel.is_absolute()) return false;
+    for (const auto& part : rel) {
+        const std::wstring text = part.wstring();
+        if (text.empty() || text == L"." || text == L".." || text.find(L':') != std::wstring::npos) return false;
+    }
+    return true;
+}
+
+bool collectFiles(const fs::path& root, std::vector<fs::path>& files, std::wstring& err) {
+    std::error_code ec;
+    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+    if (ec) { err = L"无法读取更新包目录"; return false; }
+    for (; it != end; it.increment(ec)) {
+        if (ec) { err = L"遍历更新包失败"; return false; }
+        std::error_code sec;
+        const auto status = fs::symlink_status(it->path(), sec);
+        if (sec) { err = L"读取更新包文件状态失败"; return false; }
+        if (fs::is_symlink(status)) { err = L"更新包包含链接，已拒绝"; return false; }
+        if (!fs::is_regular_file(status)) continue;
+        const fs::path rel = fs::relative(it->path(), root, sec);
+        if (sec || !safeRelative(rel)) { err = L"更新包包含无效路径"; return false; }
+        files.push_back(rel);
+    }
+    if (ec) { err = L"遍历更新包失败"; return false; }
+    return true;
+}
+
+bool validatePayload(const fs::path& root, const std::wstring& version, std::vector<fs::path>& files, std::wstring& err) {
+    std::error_code ec;
+    if (!fs::is_regular_file(root / L"LyricIsland.exe", ec)) { err = L"更新包缺少 LyricIsland.exe"; return false; }
+    if (!collectFiles(root, files, err)) return false;
+    std::ifstream ifs(root / L"Assets" / L"RuntimeFiles.json", std::ios::binary);
+    if (!ifs) { err = L"更新包缺少 Assets/RuntimeFiles.json 校验清单"; return false; }
+    const std::string raw((std::istreambuf_iterator<char>(ifs)), {});
+    const RuntimeInventory inv = parseInventory(raw);
+    if (!inv.present || inv.schema != 1 || inv.product != L"DotIsle" || inv.version != version) {
+        err = L"更新包文件清单与目标版本不符";
+        return false;
+    }
+    std::map<std::wstring, std::wstring> declared;
+    for (const auto& [name, hash] : inv.files) {
+        if (hash.size() != 64 || hash.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
+            err = L"更新包清单包含无效摘要";
+            return false;
+        }
+        const fs::path rel(name);
+        if (!safeRelative(rel)) { err = L"更新包清单包含无效路径"; return false; }
+        declared[lowerCopy(normalizeRelative(name))] = hash;
+    }
+    if (declared.find(L"lyricisland.exe") == declared.end()) { err = L"更新包清单缺少 LyricIsland.exe"; return false; }
+    if (declared.size() + 1 != files.size()) { err = L"更新包文件与清单不符"; return false; }
+    for (const auto& rel : files) {
+        const std::wstring key = lowerCopy(rel.wstring());
+        if (key == L"assets\\runtimefiles.json") continue;
+        const auto it = declared.find(key);
+        if (it == declared.end()) { err = L"更新包包含清单外文件：" + rel.wstring(); return false; }
+        const std::wstring actual = sha256File(root / rel);
+        if (actual.empty() || _wcsicmp(actual.c_str(), it->second.c_str()) != 0) {
+            err = L"更新文件摘要不符：" + rel.wstring();
+            return false;
+        }
+    }
+    return true;
+}
+
+std::wstring normalizedDirectory(const fs::path& dir) {
+    std::error_code ec;
+    fs::path abs = fs::weakly_canonical(dir, ec);
+    if (ec) abs = fs::absolute(dir, ec);
+    std::wstring text = abs.lexically_normal().wstring();
+    while (text.size() > 3 && (text.back() == L'\\' || text.back() == L'/')) text.pop_back();
+    return text;
+}
+
+bool sameDirectory(const fs::path& left, const fs::path& right) {
+    return _wcsicmp(normalizedDirectory(left).c_str(), normalizedDirectory(right).c_str()) == 0;
+}
+
+std::vector<DWORD> appProcessesInDirectory(const fs::path& targetDir) {
+    std::vector<DWORD> pids;
+    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return pids;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL ok = Process32FirstW(snap, &entry); ok; ok = Process32NextW(snap, &entry)) {
+        if (entry.th32ProcessID == 0 || entry.th32ProcessID == GetCurrentProcessId()) continue;
+        const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+        if (!process) continue;
+        wchar_t image[32768]{};
+        DWORD length = ARRAYSIZE(image);
+        if (QueryFullProcessImageNameW(process, 0, image, &length)) {
+            const fs::path exe(image);
+            const std::wstring name = exe.filename().wstring();
+            if ((_wcsicmp(name.c_str(), L"LyricIsland.exe") == 0 ||
+                 _wcsicmp(name.c_str(), L"LyricIsland.Center.exe") == 0 ||
+                 _wcsicmp(name.c_str(), L"DotIsle.Updater.exe") == 0) &&
+                sameDirectory(exe.parent_path(), targetDir)) {
+                pids.push_back(entry.th32ProcessID);
+            }
+        }
+        CloseHandle(process);
+    }
+    CloseHandle(snap);
+    return pids;
+}
+
+struct WindowCloseContext { DWORD pid; };
+
+BOOL CALLBACK closeProcessWindow(HWND window, LPARAM param) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (pid == reinterpret_cast<WindowCloseContext*>(param)->pid) PostMessageW(window, WM_CLOSE, 0, 0);
+    return TRUE;
+}
+
+bool waitNoAppProcesses(const fs::path& targetDir, int timeoutMs) {
+    const ULONGLONG deadline = GetTickCount64() + static_cast<ULONGLONG>(timeoutMs);
+    for (;;) {
+        if (appProcessesInDirectory(targetDir).empty()) return true;
+        if (GetTickCount64() >= deadline) return false;
+        Sleep(100);
+    }
+}
+
+bool stopDirectoryProcesses(const fs::path& targetDir, UpdateLog& log, std::wstring& err) {
+    const auto pids = appProcessesInDirectory(targetDir);
+    if (pids.empty()) return true;
+    log.write(L"发现同目录运行中的点屿进程，正在请求退出");
+    for (const DWORD pid : pids) {
+        WindowCloseContext context{pid};
+        EnumWindows(closeProcessWindow, reinterpret_cast<LPARAM>(&context));
+    }
+    if (waitNoAppProcesses(targetDir, 4000)) { log.write(L"同目录进程已退出"); return true; }
+    for (const DWORD pid : appProcessesInDirectory(targetDir)) {
+        const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+        if (!process) continue;
+        TerminateProcess(process, 1);
+        WaitForSingleObject(process, 2000);
+        CloseHandle(process);
+    }
+    if (waitNoAppProcesses(targetDir, 2500)) { log.write(L"已结束未退出的同目录进程"); return true; }
+    err = L"无法关闭同目录的点屿进程，请手动退出后重试";
+    return false;
+}
+
+bool copyReplace(const fs::path& src, const fs::path& dst, std::wstring& err) {
+    std::error_code ec;
+    fs::create_directories(dst.parent_path(), ec);
+    fs::path temp = dst.parent_path() / (dst.filename().wstring() + L".dotisle-new-" + std::to_wstring(GetCurrentProcessId()));
+    fs::remove(temp, ec);
+    ec.clear();
+    fs::copy_file(src, temp, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        err = L"无法写入临时文件：" + dst.filename().wstring();
+        return false;
+    }
+    for (int retry = 0; retry < 40; ++retry) {
+        if (MoveFileExW(temp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+        const DWORD code = GetLastError();
+        if (code != ERROR_ACCESS_DENIED && code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION) break;
+        Sleep(100);
+    }
+    fs::remove(temp, ec);
+    err = L"无法替换文件：" + dst.filename().wstring();
+    return false;
+}
+
+struct ChangedFile {
+    fs::path rel;
+    bool existed = false;
+};
+
+void rollbackFiles(const fs::path& targetDir, const fs::path& backupDir, const std::vector<ChangedFile>& changed, UpdateLog& log) {
+    for (auto it = changed.rbegin(); it != changed.rend(); ++it) {
+        std::error_code ec;
+        const fs::path dst = targetDir / it->rel;
+        if (it->existed) {
+            std::wstring err;
+            if (copyReplace(backupDir / it->rel, dst, err)) log.write(L"已回滚文件：" + it->rel.wstring());
+            else log.write(L"回滚文件失败：" + it->rel.wstring() + L" " + err);
+        } else {
+            ec.clear();
+            fs::remove(dst, ec);
+            if (ec) log.write(L"回滚删除失败：" + it->rel.wstring());
+            else log.write(L"已移除新文件：" + it->rel.wstring());
+        }
+    }
+}
+
+bool installFiles(const fs::path& srcRoot, const fs::path& targetDir, const fs::path& backupDir,
+                  const std::vector<fs::path>& files, UpdateLog& log,
+                  std::vector<ChangedFile>& changed, std::wstring& err) {
+    for (const auto& rel : files) {
+        if (!safeRelative(rel)) { err = L"更新包包含无效路径"; return false; }
+        if (_wcsicmp(rel.begin()->wstring().c_str(), L"Data") == 0) continue;
+        const fs::path src = srcRoot / rel;
+        const fs::path dst = targetDir / rel;
+        std::error_code ec;
+        if (fs::is_regular_file(dst, ec)) {
+            const auto srcSize = fs::file_size(src, ec);
+            if (!ec) {
+                const auto dstSize = fs::file_size(dst, ec);
+                if (!ec && srcSize == dstSize) {
+                    const std::wstring left = sha256File(src);
+                    const std::wstring right = sha256File(dst);
+                    if (!left.empty() && _wcsicmp(left.c_str(), right.c_str()) == 0) continue;
+                }
+            }
+            const fs::path backup = backupDir / rel;
+            fs::create_directories(backup.parent_path(), ec);
+            ec.clear();
+            fs::copy_file(dst, backup, fs::copy_options::overwrite_existing, ec);
+            if (ec) { err = L"无法备份文件：" + rel.wstring(); return false; }
+            if (!copyReplace(src, dst, err)) return false;
+            changed.push_back(ChangedFile{rel, true});
+        } else {
+            if (!copyReplace(src, dst, err)) return false;
+            changed.push_back(ChangedFile{rel, false});
+        }
+    }
+    log.write(L"已替换 " + std::to_wstring(changed.size()) + L" 个文件");
+    return true;
+}
+
+bool managedPath(const std::wstring& key) {
+    const std::wstring lower = lowerCopy(key);
+    if (lower.empty() || lower.find(L"..") != std::wstring::npos || lower.find(L':') != std::wstring::npos) return false;
+    const auto slash = lower.find(L'\\');
+    if (slash == std::wstring::npos) {
+        return lower.ends_with(L".exe") || lower.ends_with(L".dll") || lower == L"readme.md" || lower == L"license" ||
+               lower == L"changelog.md" || lower == L"font-notice.md" || lower == L"third-party-notices.md" ||
+               lower == L"rewrite.md" || lower == L"gesture-tutorial.md" || lower == L"netease-seekfix.md" ||
+               lower == L"releasenotes.md" || lower == L"发布说明.md";
+    }
+    const std::wstring first = lower.substr(0, slash);
+    return first == L"assets" || first == L"licenses" || first == L"docs" || first == L"examples" || first == L"sdk";
+}
+
+void cleanupObsolete(const fs::path& targetDir, const RuntimeInventory& oldInv, const std::vector<fs::path>& newFiles, UpdateLog& log) {
+    std::set<std::wstring> keep;
+    for (const auto& rel : newFiles) keep.insert(lowerCopy(rel.wstring()));
+    std::error_code ec;
+    for (const auto& [name, hash] : oldInv.files) {
+        const std::wstring key = normalizeRelative(name);
+        const std::wstring lower = lowerCopy(key);
+        if (keep.contains(lower) || !managedPath(lower)) continue;
+        const fs::path file = targetDir / key;
+        if (!fs::is_regular_file(file, ec)) continue;
+        const std::wstring actual = sha256File(file);
+        if (actual.empty() || _wcsicmp(actual.c_str(), hash.c_str()) != 0) continue;
+        ec.clear();
+        if (!fs::remove(file, ec) || ec) continue;
+        log.write(L"已清理旧版本文件：" + key);
+        fs::path parent = file.parent_path();
+        while (parent != targetDir && parent != targetDir.root_path()) {
+            ec.clear();
+            if (!fs::remove(parent, ec) || ec) break;
+            parent = parent.parent_path();
+        }
+    }
+}
+
+std::wstring systemTarPath() {
+    wchar_t dir[MAX_PATH]{};
+    const UINT length = GetSystemDirectoryW(dir, MAX_PATH);
+    if (length > 0 && length < MAX_PATH) {
+        const fs::path tar = fs::path(dir) / L"tar.exe";
+        std::error_code ec;
+        if (fs::exists(tar, ec)) return tar.wstring();
+    }
+    return L"tar.exe";
+}
+
+bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err) {
+    std::error_code ec;
+    if (!fs::is_regular_file(exe, ec)) { err = L"找不到启动程序"; return false; }
+    std::wstring command = L"\"" + exe.wstring() + L"\"";
+    std::vector<wchar_t> buffer(command.begin(), command.end());
+    buffer.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), buffer.data(), nullptr, nullptr, FALSE, 0, nullptr, cwd.c_str(), &si, &pi)) {
+        err = L"无法启动程序：" + std::to_wstring(GetLastError());
+        log.write(err);
+        return false;
+    }
+    bool ok = true;
+    if (confirm) {
+        const DWORD wait = WaitForSingleObject(pi.hProcess, 4500);
+        DWORD code = 0;
+        ok = wait == WAIT_TIMEOUT && GetExitCodeProcess(pi.hProcess, &code) && code == STILL_ACTIVE;
+        if (!ok) err = L"新版启动后未能保持运行";
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (ok) log.write(L"已启动：" + exe.wstring());
+    else log.write(err);
+    return ok;
 }
 
 } // namespace
@@ -360,7 +879,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool applyMode = false;
     DWORD parentPid = 0;
     fs::path targetDir, packageFile;
-    std::wstring version = L"5.6.1", expectedSha;
+    std::wstring version = L"5.6.2", expectedSha;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
@@ -423,82 +942,121 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             return;
         }
 
-        // 1. 等待原主进程退出释放文件锁
-        setUi(L"正在准备安装 v" + version, L"等待点屿主程序保存数据并退出…", L"", -1.f);
-        if (parentPid != 0) {
-            if (HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parentPid)) {
-                WaitForSingleObject(hp, 15000);
-                CloseHandle(hp);
-            }
-        }
-        Sleep(400);
+        UpdateLog log;
+        log.open(targetDir, version);
+        log.write(L"开始安装 v" + version + L"，目标目录：" + targetDir.wstring() + L"，安装包：" + packageFile.wstring());
+        auto fail = [&](const std::wstring& title, const std::wstring& detail, const std::wstring& logMessage, int waitMs) {
+            log.write(logMessage);
+            setUi(title, detail, L"", 0.f, true);
+            Sleep(waitMs);
+            ctx.quit.store(true, std::memory_order_release);
+        };
 
-        // 2. SHA-256 校验
-        setUi(L"正在校验更新包 v" + version, L"校验下载文件完整性，确保安全替换", L"20%", 0.20f);
-        if (!expectedSha.empty()) {
-            auto actual = sha256File(packageFile);
-            if (actual != expectedSha) {
-                setUi(L"校验失败", L"更新包摘要不匹配，原程序保持不变", L"", 0.f, true);
-                Sleep(3500);
-                ctx.quit.store(true, std::memory_order_release);
+        try {
+            // 1. 等待原主进程退出释放文件锁
+            setUi(L"正在准备安装 v" + version, L"等待点屿主程序保存数据并退出…", L"", -1.f);
+            if (parentPid != 0) {
+                if (HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parentPid)) {
+                    if (WaitForSingleObject(hp, 15000) == WAIT_TIMEOUT) log.write(L"等待原主进程退出超时，将尝试关闭同目录进程");
+                    CloseHandle(hp);
+                }
+            }
+            Sleep(300);
+
+            // 2. SHA-256 校验
+            setUi(L"正在校验更新包 v" + version, L"校验下载文件完整性，确保安全替换", L"20%", 0.20f);
+            if (expectedSha.size() != 64 || expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
+                fail(L"校验失败", L"缺少有效的更新包摘要，原程序保持不变", L"更新包摘要格式无效", 3000);
                 return;
             }
-        }
-
-        // 3. 解压更新包到临时目录
-        setUi(L"正在解压更新 v" + version, L"正在展开新版运行文件…", L"48%", 0.48f);
-        fs::path stageDir = packageFile.parent_path() / (L"stage-" + version);
-        std::error_code ec;
-        fs::remove_all(stageDir, ec);
-        fs::create_directories(stageDir, ec);
-        std::wstring extractCmd = std::format(L"tar.exe -xf \"{}\" -C \"{}\"", packageFile.wstring(), stageDir.wstring());
-        if (!runCommandWait(extractCmd)) {
-            setUi(L"解压更新包失败", L"无法展开更新归档，原程序保持不变", L"", 0.f, true);
-            Sleep(3500);
-            ctx.quit.store(true, std::memory_order_release);
-            return;
-        }
-
-        // 4. 复制替换到目标目录（保留用户 Data/ 目录）
-        setUi(L"正在安装更新 v" + version, L"正在替换程序文件，请勿断电或关闭…", L"78%", 0.78f);
-        fs::path srcRoot = resolvePayloadRoot(stageDir);
-        bool copyOk = true;
-        for (const auto& entry : fs::recursive_directory_iterator(srcRoot, ec)) {
-            auto rel = fs::relative(entry.path(), srcRoot, ec);
-            if (rel.empty()) continue;
-            auto top = rel.begin()->wstring();
-            if (_wcsicmp(top.c_str(), L"Data") == 0) continue;
-            fs::path dst = targetDir / rel;
-            if (entry.is_directory()) {
-                fs::create_directories(dst, ec);
-            } else {
-                fs::create_directories(dst.parent_path(), ec);
-                for (int retry = 0; retry < 12; ++retry) {
-                    ec.clear();
-                    fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing, ec);
-                    if (!ec) break;
-                    Sleep(250);
-                }
-                if (ec) { copyOk = false; break; }
+            const std::wstring actualSha = sha256File(packageFile);
+            if (actualSha.empty() || _wcsicmp(actualSha.c_str(), expectedSha.c_str()) != 0) {
+                fail(L"校验失败", L"更新包摘要不匹配，原程序保持不变", L"更新包 SHA-256 校验失败", 3000);
+                return;
             }
-        }
-        fs::remove_all(stageDir, ec);
+            log.write(L"更新包 SHA-256 校验通过");
 
-        if (!copyOk) {
-            setUi(L"文件替换受阻", L"部分文件仍被占用，请关闭所有点屿窗口后重试", L"", 0.f, true);
-            Sleep(4000);
+            // 3. 关闭同安装目录下的点屿进程（不影响其他目录的便携副本）
+            setUi(L"正在准备安装 v" + version, L"正在关闭同目录的点屿进程…", L"", -1.f);
+            std::wstring stopError;
+            if (!stopDirectoryProcesses(targetDir, log, stopError)) {
+                fail(L"无法关闭占用程序", L"请手动退出点屿后重试，原程序保持不变", stopError, 3500);
+                return;
+            }
+
+            // 4. 解压更新包到临时目录
+            setUi(L"正在解压更新 v" + version, L"正在展开新版运行文件…", L"48%", 0.48f);
+            const fs::path stageDir = packageFile.parent_path() / (L"stage-" + version);
+            std::error_code ec;
+            fs::remove_all(stageDir, ec);
+            fs::create_directories(stageDir, ec);
+            const std::wstring extractCmd = std::format(L"\"{}\" -xf \"{}\" -C \"{}\"", systemTarPath(), packageFile.wstring(), stageDir.wstring());
+            if (!runCommandWait(extractCmd)) {
+                fs::remove_all(stageDir, ec);
+                fail(L"解压更新包失败", L"无法展开更新归档，原程序保持不变", L"解压更新包失败", 3500);
+                return;
+            }
+            const fs::path srcRoot = resolvePayloadRoot(stageDir);
+            std::vector<fs::path> newFiles;
+            std::wstring validateError;
+            if (!validatePayload(srcRoot, version, newFiles, validateError)) {
+                fs::remove_all(stageDir, ec);
+                fail(L"更新包校验失败", L"更新包内容不完整或与版本不符，原程序保持不变", validateError, 3500);
+                return;
+            }
+            log.write(L"更新包内容校验通过，共 " + std::to_wstring(newFiles.size()) + L" 个文件");
+
+            RuntimeInventory oldInventory;
+            {
+                std::ifstream oldFile(targetDir / L"Assets" / L"RuntimeFiles.json", std::ios::binary);
+                if (oldFile) {
+                    const std::string raw((std::istreambuf_iterator<char>(oldFile)), {});
+                    oldInventory = parseInventory(raw);
+                }
+            }
+
+            // 5. 备份并替换文件（保留用户 Data/ 目录）
+            setUi(L"正在安装更新 v" + version, L"正在替换程序文件，请勿断电或关闭…", L"78%", 0.78f);
+            const fs::path backupDir = packageFile.parent_path() / (L"backup-" + version);
+            fs::remove_all(backupDir, ec);
+            fs::create_directories(backupDir, ec);
+            std::vector<ChangedFile> changed;
+            std::wstring copyError;
+            if (!installFiles(srcRoot, targetDir, backupDir, newFiles, log, changed, copyError)) {
+                log.write(L"文件替换失败：" + copyError);
+                rollbackFiles(targetDir, backupDir, changed, log);
+                fs::remove_all(stageDir, ec);
+                fail(L"文件替换失败", L"已恢复到原版本，诊断日志已保留", copyError, 3500);
+                return;
+            }
+
+            // 6. 启动并确认新版，失败则回滚
+            setUi(L"正在启动新版点屿 v" + version, L"正在启动并确认新版运行…", L"88%", 0.88f);
+            std::wstring launchError;
+            if (!launchApp(targetDir / L"LyricIsland.exe", targetDir, log, true, launchError)) {
+                rollbackFiles(targetDir, backupDir, changed, log);
+                std::wstring restartError;
+                launchApp(targetDir / L"LyricIsland.exe", targetDir, log, false, restartError);
+                fs::remove_all(stageDir, ec);
+                fail(L"新版启动失败", L"已恢复到原版本，诊断日志已保留", L"新版启动失败：" + launchError, 3500);
+                return;
+            }
+
+            // 7. 清理旧版本遗留且未修改的文件，保留用户修改过的文件
+            if (oldInventory.present) cleanupObsolete(targetDir, oldInventory, newFiles, log);
+            fs::remove_all(stageDir, ec);
+            fs::remove_all(backupDir, ec);
+
+            // 8. 完成
+            log.write(L"更新完成 v" + version);
+            setUi(L"更新已完成 v" + version, L"点屿已就绪，正在重新启动", L"100%", 1.f);
+            Sleep(1400);
             ctx.quit.store(true, std::memory_order_release);
-            return;
+        } catch (const std::exception& error) {
+            fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新异常：" + fromUtf8(error.what()), 3500);
+        } catch (...) {
+            fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新过程发生未知异常", 3500);
         }
-
-        // 5. 启动新版点屿
-        setUi(L"更新已完成 v" + version, L"正在重新启动点屿…", L"100%", 1.f);
-        fs::path launchExe = targetDir / L"LyricIsland.exe";
-        if (fs::exists(launchExe)) {
-            ShellExecuteW(nullptr, L"open", launchExe.c_str(), nullptr, targetDir.c_str(), SW_SHOWNORMAL);
-        }
-        Sleep(1600);
-        ctx.quit.store(true, std::memory_order_release);
     });
 
     ComPtr<IWICImagingFactory> wic;

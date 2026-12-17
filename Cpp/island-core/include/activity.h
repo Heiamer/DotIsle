@@ -119,6 +119,10 @@ struct Activity {
     std::vector<ExtensionBlock> blocks;
     std::vector<ExtensionButton> buttons;
     std::wstring extensionFeedback;
+    // 本地 HTTP API 展示条目（api:<id>）的扩展字段：图标、进度与可点击链接。
+    std::wstring displayIcon, displayLink;
+    float displayProgress = -1.f;
+    bool displayIndeterminate = false;
     std::vector<QuotaRow> quotaRows;
     unsigned todoDoneCount = 0, todoTotalCount = 0;
     bool timerIndefinite = false;
