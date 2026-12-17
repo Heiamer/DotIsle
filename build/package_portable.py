@@ -81,9 +81,11 @@ def main():
                 'LICENSE', 'FONT-NOTICE.md', 'THIRD-PARTY-NOTICES.md']:
         shutil.copy2(root / doc, runtime / doc)
     shutil.copytree(root / 'docs/brand', runtime / 'docs/brand')
-    for doc in ['PLUGIN-DEVELOPMENT.md', 'UNIFIED-CONTROL-CENTER.md', 'DISCLAIMER.md', 'AI-QUOTA-NATIVE.md']:
+    for doc in ['PLUGIN-DEVELOPMENT.md', 'UNIFIED-CONTROL-CENTER.md', 'DISCLAIMER.md', 'AI-QUOTA-NATIVE.md',
+                'LOCAL-API-DEVELOPMENT.md']:
         shutil.copy2(root / 'docs' / doc, runtime / 'docs' / doc)
     shutil.copytree(root / 'examples/plugins', runtime / 'examples/plugins')
+    shutil.copytree(root / 'sdk', runtime / 'sdk', ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
     shutil.copy2(args.release_notes, runtime / 'ReleaseNotes.md')
 
     (runtime / 'Portable.json').write_text(

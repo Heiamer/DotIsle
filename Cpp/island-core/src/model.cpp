@@ -832,7 +832,7 @@ void Model::publish(bool animate) {
             next.detail = tasks.today;
         }
     }
-    if (!practice.active && extensions.present(selected,next) && selected == L"plugin:"+extensionFeedbackId && extensionFeedbackUntil)
+    if (!practice.active && extensions.present(selected,next) && selected == extensionFeedbackId && extensionFeedbackUntil)
         next.extensionFeedback = extensionFeedback;
     if (!enabled || server.manual || server.fullscreen || server.locked || GetTickCount64()>=noticeUntil) { noticeKind.clear(); noticeUntil=0; }
     bool bottom = noticeKind==L"osdPreview" && field(config,L"SystemStateHintPlacement")==L"Bottom";
@@ -1027,6 +1027,16 @@ void Model::publish(bool animate) {
                 }
                 if (!parsed.empty()) pcfg.widgets = std::move(parsed);
             }
+        }
+        // 常驻小条只保留「一直显示 / 关闭」两个模式，旧的贴边隐匿（EdgePeek）统一归为一直显示。
+        if (pcfg.mode == persistent::Mode::EdgePeek) pcfg.mode = persistent::Mode::AlwaysOn;
+        // 常驻内容不再暴露交互模式：只有「待办提醒」「AI 额度」带详情卡片，固定点一下展开；
+        // 展开长条里其余内容鼠标穿透（display_only），紧凑翻页里保留翻页但不展开（page_only）。
+        const bool compactPager = pcfg.layoutStyle == persistent::LayoutStyle::CompactPager;
+        for (auto& w : pcfg.widgets) {
+            const bool detail = w.id == L"todo" || w.id == L"ai_quota";
+            w.interactMode = detail ? persistent::InteractMode::Expandable
+                                    : (compactPager ? persistent::InteractMode::PageOnly : persistent::InteractMode::DisplayOnly);
         }
         pcfg.clamp();
         next.persistent = std::move(pcfg);
@@ -1364,8 +1374,8 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
-    state.SetNamedValue(L"version",str(L"5.6.1"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.6.1"));
+    state.SetNamedValue(L"version",str(L"5.6.2"));
+    state.SetNamedValue(L"bundleVersion",str(L"5.6.2"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -1493,6 +1503,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         }
         response.SetNamedValue(L"selectedComponent",str(selected));
         response.SetNamedValue(L"islandVisible",flag(server.visible.load()));
+        return;
+    }
+    if (command == L"apiDisplayChoice") {
+        extensions.chooseDisplay(value, response);
+        response.SetNamedValue(L"message", str(L"已记录选项"));
+        SetEvent(server.wake.value);
         return;
     }
     if (command == L"pluginInstall" || command == L"pluginEnable" || command == L"pluginRemove") {
@@ -1717,7 +1733,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"synchronized",flag(true));
     } else if (command==L"collectLogs") {
         Object diag;
-        diag.SetNamedValue(L"version",str(L"5.6.1"));
+        diag.SetNamedValue(L"version",str(L"5.6.2"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"dataDirectory",str(server.data));
         diag.SetNamedValue(L"displays",monitors);
@@ -2294,12 +2310,48 @@ void Model::input() {
                     extensionFeedback = L"操作已提交";
                 } catch (const wchar_t* message) { extensionFeedback = message; }
                   catch (...) { extensionFeedback = L"插件操作失败"; }
-                extensionFeedbackId = event.id.substr(0,separator);
+                extensionFeedbackId = L"plugin:" + event.id.substr(0,separator);
                 extensionFeedbackUntil = GetTickCount64()+2600;
                 publish(false);
                 SetEvent(server.wake.value);
             }
             else if (event.command==L"islandCycle") dispatch(event.command,num(event.revision),response);
+            else if (event.command==L"stripExpand") {
+                // 常驻长条按格展开：只有带详情卡片的微件（待办提醒 / AI 额度环）会响应；
+                // 其余微件仅作展示，不展开也不劫持当前活动。
+                Text target;
+                if (event.id == L"todo") target = L"todos";
+                else if (event.id == L"ai_quota") target = L"quota";
+                if (target.empty() || std::ranges::find(components,target)==components.end()) continue;
+                selected = target;
+                enabled = true;
+                server.tier = 2;
+                publish(false);
+                SetEvent(server.wake.value);
+            }
+            else if (event.command==L"apiDisplayChoice") {
+                auto separator = event.id.rfind(L'/');
+                if (separator == Text::npos || separator == 0) continue;
+                auto suffix = View(event.id).substr(separator+1);
+                if (suffix.size() != 1 || suffix[0] < L'0' || suffix[0] > L'3') continue;
+                value.SetNamedValue(L"id",str(event.id.substr(0,separator)));
+                value.SetNamedValue(L"index",num(static_cast<double>(suffix[0]-L'0')));
+                try {
+                    dispatch(L"apiDisplayChoice",value,response);
+                    extensionFeedback = L"已选择：" + field(response,L"option");
+                } catch (const wchar_t* message) { extensionFeedback = message; }
+                  catch (...) { extensionFeedback = L"选项操作失败"; }
+                extensionFeedbackId = L"api:" + event.id.substr(0,separator);
+                extensionFeedbackUntil = GetTickCount64()+2600;
+                publish(false);
+                SetEvent(server.wake.value);
+            }
+            else if (event.command==L"apiDisplayOpen") {
+                if (!testPipe()) {
+                    auto link = extensions.displayLink(event.id);
+                    if (!link.empty()) ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+            }
             else if (event.command==L"closeTodoIsland") {
                 value.SetNamedValue(L"key",str(L"TodoIslandEnabled"));
                 value.SetNamedValue(L"value",flag(false));
