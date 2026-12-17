@@ -1,0 +1,645 @@
+"""DotIsle 本地 HTTP API 的 Python 客户端（覆盖全部公开功能）。
+
+模块版本与 DotIsle 主程序版本保持一致（5.6.2）。只使用标准库，适用于本机脚本。
+除了按功能分组的便捷方法外，``command(name, value)`` 可调用能力表列出的任意公开命令，
+``COMMANDS`` 与 ``public_commands()`` 提供完整命令目录。
+
+用法::
+
+    from dotisle import DotIsleClient, builtin_icon
+
+    client = DotIsleClient(data_dir=r"C:\\DotIsle\\Data")
+    client.push("demo.build", "构建完成", detail="8 个任务通过",
+                icon=builtin_icon("check"), progress=1.0,
+                link=r"C:\\Projects\\demo", options=["打开目录", "知道了"])
+    client.media_next()
+    client.timer_create(mode="countdown", name="构建计时", duration=300, start_paused=True)
+    client.update_setting("SettingsTheme", "Dark")
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any, Callable, Iterable
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+__version__ = "5.6.2"
+API_VERSION = 1
+
+# 与 Go/settings-center/localapi/commands.go 的 featureCommands 保持一致。
+COMMANDS: dict[str, tuple[str, ...]] = {
+    "island": ("toggleVisibility", "expand", "collapse", "islandSelect", "islandCycle", "dismissNotice",
+               "islandPreview", "updatePersistent", "gesturePractice"),
+    "media": ("media", "favorite", "neteaseEnableSilent", "playbackProgressPreview", "musicLayoutPreview"),
+    "timers": ("timerCreate", "timerAction", "timerWorkflowEdit", "workflowTemplateSave",
+               "workflowTemplateDelete", "focusResume", "focusResumeDismiss"),
+    "todos": ("todos", "todoSave", "todoRestore", "todoComplete", "todoDelete", "todoSnooze",
+              "quickReminderPreview", "quickReminderCommit"),
+    "notifications": ("toggleNotifications", "notificationPreview", "notificationSourceIcon", "historyClear",
+                      "historyOpen", "soundPreview", "deviceSoundPreview", "devicePreview", "osdPreview",
+                      "soundSelect", "resetBuiltinSounds", "appRuleSave", "appRuleAction",
+                      "appRuleClearUsage", "foregroundInfo"),
+    "system": ("toggleMicMute", "widgetVolume", "weatherSetCity", "weatherLocate", "weatherRefresh",
+               "collectLogs", "synchronize", "clearError"),
+    "settings": ("settings", "settingsFocus", "update", "resetMotion", "resetAppearance",
+                 "resetSettingsColors", "toggleAutoStart"),
+    "extensions": ("extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure",
+                   "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger",
+                   "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"),
+    "widgets": ("widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "overviewWidgetSet",
+                "overviewWidgetRemove"),
+    "updates": ("updateChannel", "updateSource", "updateCheck", "updateDownload", "updateCancel",
+                "updateReview", "updateInstall"),
+}
+
+BUILTIN_ICONS = (
+    "check", "success", "info", "warning", "error", "fail", "download", "upload",
+    "music", "bell", "star", "heart", "folder", "file", "link", "play", "pause",
+    "stop", "refresh", "sync", "loading", "settings", "weather", "battery",
+    "calendar", "lock", "mail", "chat", "rocket", "code", "timer", "home",
+)
+
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}[a-z0-9]$|^[a-z0-9]$")
+_IMAGE_MIMES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                ".bmp": "image/bmp", ".gif": "image/gif", ".ico": "image/x-icon"}
+
+
+class DotIsleError(RuntimeError):
+    """HTTP 或原生校验失败。status 为 HTTP 状态码，payload 为响应 JSON。"""
+
+    def __init__(self, message: str, status: int | None = None, payload: Any = None):
+        super().__init__(message)
+        self.status = status
+        self.payload = payload
+
+
+def _compact(fields: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in fields.items() if value is not None}
+
+
+def builtin_icon(name: str) -> str:
+    """返回内置图标标识。可选值见 BUILTIN_ICONS。"""
+    key = name[8:] if name.startswith("builtin:") else name
+    if key not in BUILTIN_ICONS:
+        raise ValueError(f"未知内置图标: {name!r}，可选: {', '.join(BUILTIN_ICONS)}")
+    return f"builtin:{key}"
+
+
+def icon_from_file(path: str | os.PathLike[str]) -> str:
+    """把本地图片编码为 data:image/*;base64 字符串（原始字节不超过 24000）。"""
+    file = Path(path)
+    mime = _IMAGE_MIMES.get(file.suffix.lower())
+    if not mime:
+        raise ValueError(f"不支持的图片扩展名: {file.suffix!r}")
+    raw = file.read_bytes()
+    if len(raw) > 24000:
+        raise ValueError("图标文件超过 24000 字节，请先压缩或缩小尺寸")
+    return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
+
+
+def find_endpoint(data_dir: str | os.PathLike[str] | None = None,
+                  endpoint_file: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+    """读取 api-endpoint.json。未指定时依次检查 DOTISLE_DATA、./Data 与 %APPDATA%\\DotIsle\\V3。"""
+    candidates: list[Path] = []
+    if endpoint_file:
+        candidates.append(Path(endpoint_file))
+    if data_dir:
+        candidates.append(Path(data_dir) / "api-endpoint.json")
+    env = os.environ.get("DOTISLE_DATA")
+    if env:
+        candidates.append(Path(env) / "api-endpoint.json")
+    candidates.append(Path.cwd() / "Data" / "api-endpoint.json")
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        candidates.append(Path(appdata) / "DotIsle" / "V3" / "api-endpoint.json")
+    for candidate in candidates:
+        if candidate.is_file():
+            discovery = json.loads(candidate.read_text(encoding="utf-8"))
+            if int(discovery.get("apiVersion", 0)) != API_VERSION:
+                raise DotIsleError(f"不支持的 API 版本: {discovery.get('apiVersion')!r}")
+            return discovery
+    raise FileNotFoundError("未找到 api-endpoint.json；请确认点屿已启动并传入数据目录")
+
+
+class DotIsleClient:
+    """点屿本地 API 客户端。token 只保存在内存中，不会被记录到日志。"""
+
+    def __init__(self, data_dir: str | os.PathLike[str] | None = None, *,
+                 endpoint: dict[str, Any] | None = None, timeout: float = 20.0):
+        self._discovery = endpoint or find_endpoint(data_dir)
+        self._timeout = timeout
+
+    @property
+    def base_url(self) -> str:
+        return str(self._discovery["baseUrl"])
+
+    @property
+    def version(self) -> str:
+        return __version__
+
+    def _request(self, method: str, path: str, body: Any = ...) -> Any:
+        url = self.base_url + path
+        headers = {"Authorization": "Bearer " + str(self._discovery["token"])}
+        data = None
+        if body is not ...:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = Request(url, data=data, headers=headers, method=method)
+        try:
+            with urlopen(request, timeout=self._timeout) as response:
+                return json.load(response)
+        except HTTPError as error:
+            try:
+                payload: Any = None
+                try:
+                    payload = json.loads(error.read().decode("utf-8"))
+                except Exception:
+                    payload = None
+                message = ""
+                if isinstance(payload, dict):
+                    message = str(payload.get("error") or payload.get("message") or "")
+                raise DotIsleError(message or f"HTTP {error.code}", error.code, payload) from None
+            finally:
+                error.close()
+        except URLError as error:
+            raise DotIsleError(f"无法连接点屿本地服务: {error.reason}") from None
+
+    # ---- 只读端点与通用调用 ----
+    def capabilities(self) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/capabilities")
+
+    def status(self) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/status")
+
+    def state(self) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/state")
+
+    def command(self, name: str, value: Any = None) -> dict[str, Any]:
+        """调用任意公开功能命令（完整列表见 COMMANDS 或 capabilities()["commands"]）。"""
+        return self._request("POST", "/api/v1/commands/" + name, value)
+
+    def public_commands(self) -> dict[str, list[str]]:
+        """从能力表读取按分组排列的公开命令；旧版原生未返回分组时回退到本地目录。"""
+        commands = self.capabilities().get("commands")
+        if isinstance(commands, dict) and commands:
+            return {str(group): [str(name) for name in names] for group, names in commands.items()}
+        return {group: list(names) for group, names in COMMANDS.items()}
+
+    def wait_state(self, predicate: Callable[[dict[str, Any]], bool] | None = None, *,
+                   timeout: float = 20.0, interval: float = 0.25) -> dict[str, Any] | None:
+        """轮询 state()，直到 predicate(state) 为真；未提供 predicate 时返回首个状态。超时返回 None。"""
+        deadline = time.monotonic() + timeout
+        while True:
+            snapshot = self.state()
+            if predicate is None or predicate(snapshot):
+                return snapshot
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(interval)
+
+    # ---- 展示条目 ----
+    def push(self, id: str, title: str, detail: str = "", *, ttl_seconds: int = 15,
+             icon: str | None = None, progress: float | None = None,
+             indeterminate: bool = False, link: str | None = None,
+             url: str | None = None, path: str | None = None,
+             options: Iterable[str] | None = None, activate: bool = True) -> dict[str, Any]:
+        """新增或更新展示条目。
+
+        icon 支持内置图标名（builtin_icon）、本地图片路径或 icon_from_file 生成的 base64。
+        progress 为 0..1；indeterminate=True 时显示流光不确定进度条。
+        link/url/path 任意一个会让展开卡片可点击打开。
+        options 为 1..4 个按钮文案，点击后从 state()["apiDisplayActions"] 返回序号与文案。
+        """
+        if not _ID_RE.match(id) or ".." in id:
+            raise ValueError("id 需为 1-64 个小写字母、数字、点或连字符，且首尾不能是点")
+        if not title or len(title) > 80:
+            raise ValueError("title 必填且不超过 80 个字符")
+        payload: dict[str, Any] = {"id": id, "title": title, "ttlSeconds": int(ttl_seconds), "activate": bool(activate)}
+        if detail:
+            payload["detail"] = detail
+        if icon:
+            payload["icon"] = icon
+        if indeterminate:
+            payload["indeterminate"] = True
+        elif progress is not None:
+            value = float(progress)
+            if not 0.0 <= value <= 1.0:
+                raise ValueError("progress 需要在 0 到 1 之间")
+            payload["progress"] = value
+        target = link or url or path
+        if target:
+            payload["link"] = target
+        if options is not None:
+            labels = [str(item).strip() for item in options]
+            if not 1 <= len(labels) <= 4 or any(not item or len(item) > 24 for item in labels):
+                raise ValueError("options 需要 1 到 4 个非空文案，每项不超过 24 个字符")
+            payload["options"] = labels
+        return self._request("POST", "/api/v1/display", payload)
+
+    def push_message(self, title: str, detail: str = "", *, id: str = "sdk.python", **kwargs: Any) -> dict[str, Any]:
+        """便捷方法：以默认 ID sdk.python 推送一条展示。"""
+        return self.push(id, title, detail, **kwargs)
+
+    def remove(self, id: str) -> dict[str, Any]:
+        return self._request("DELETE", "/api/v1/display/" + id)
+
+    def wait_action(self, display_id: str | None = None, *, after_sequence: int = 0,
+                    timeout: float = 20.0, interval: float = 0.25) -> dict[str, Any] | None:
+        """等待用户在展开卡片上点击选项。返回 {sequence,id,index,option}，超时返回 None。"""
+        deadline = time.monotonic() + timeout
+        while True:
+            actions = self.state().get("apiDisplayActions") or []
+            for event in actions:
+                if int(event.get("sequence", 0)) <= after_sequence:
+                    continue
+                if display_id is None or event.get("id") == display_id:
+                    return event
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(interval)
+
+    # ---- 灵动岛 ----
+    def expand(self) -> dict[str, Any]:
+        return self.command("expand")
+
+    def collapse(self) -> dict[str, Any]:
+        return self.command("collapse")
+
+    def toggle_visibility(self) -> dict[str, Any]:
+        return self.command("toggleVisibility")
+
+    def set_island_state(self, state: str) -> dict[str, Any]:
+        """state 为 expanded / collapsed / toggle（visible、hidden 等价于 toggle）。"""
+        actions = {"expanded": "expand", "expand": "expand", "collapsed": "collapse", "collapse": "collapse",
+                   "toggle": "toggleVisibility", "visible": "toggleVisibility", "hidden": "toggleVisibility"}
+        name = actions.get(state.lower())
+        if not name:
+            raise ValueError("state 需要 expanded、collapsed 或 toggle")
+        return self.command(name)
+
+    def select_component(self, component_id: str) -> dict[str, Any]:
+        """选中活动组件，例如 "music"、"todos"、"api:example.build"。"""
+        return self.command("islandSelect", component_id)
+
+    def cycle_component(self, step: int = 1) -> dict[str, Any]:
+        """向前（1）或向后（-1）切换活动组件。"""
+        return self.command("islandCycle", -1 if step < 0 else 1)
+
+    def dismiss_notice(self) -> dict[str, Any]:
+        return self.command("dismissNotice")
+
+    def preview_island(self, **options: Any) -> dict[str, Any]:
+        """生成灵动岛预览图（返回 png 等字段）。options 对应原生 islandPreview 参数，如 mini、gap、mode、radius、dual。"""
+        return self.command("islandPreview", _compact(options))
+
+    def update_persistent(self, config: dict[str, Any]) -> dict[str, Any]:
+        """保存常驻模式配置。config 为 persistent 对象，或已包含 persistent 键的完整请求。"""
+        payload = config if "persistent" in config else {"persistent": config}
+        return self.command("updatePersistent", payload)
+
+    def gesture_practice(self, practice_id: str, action: str) -> dict[str, Any]:
+        """手势教程会话。action 为 start / finish / skip / cancel。"""
+        return self.command("gesturePractice", {"id": practice_id, "action": action})
+
+    # ---- 媒体 ----
+    def media(self, action: str, seconds: float | None = None) -> dict[str, Any]:
+        """媒体控制。action 为 toggle / next / previous / seek；seek 需提供 seconds（>=0）。"""
+        payload: dict[str, Any] = {"action": action}
+        if seconds is not None:
+            payload["seconds"] = float(seconds)
+        return self.command("media", payload)
+
+    def media_toggle(self) -> dict[str, Any]:
+        return self.media("toggle")
+
+    def media_next(self) -> dict[str, Any]:
+        return self.media("next")
+
+    def media_previous(self) -> dict[str, Any]:
+        return self.media("previous")
+
+    def media_seek(self, seconds: float) -> dict[str, Any]:
+        return self.media("seek", seconds)
+
+    def favorite(self, invoke: bool = True) -> dict[str, Any]:
+        """收藏当前播放的网易云音乐曲目；invoke=False 时只读取信息不调用客户端。"""
+        return self.command("favorite", {"invoke": bool(invoke)})
+
+    def netease_enable_silent(self) -> dict[str, Any]:
+        return self.command("neteaseEnableSilent")
+
+    def preview_playback_progress(self, **options: Any) -> dict[str, Any]:
+        """生成播放进度条预览图。options 如 width、ink、rail、animate、bar、thumb、thumbOn、spin、glow。"""
+        return self.command("playbackProgressPreview", _compact(options))
+
+    def preview_music_layout(self, **options: Any) -> dict[str, Any]:
+        """生成音乐展开布局预览。options 为布局配置对象（enabled、transportTheme、barStyle 等）。"""
+        return self.command("musicLayoutPreview", _compact(options))
+
+    # ---- 计时器 / 专注 / 流程 ----
+    def timer_create(self, mode: str = "countdown", name: str = "", *,
+                     duration: int | None = None, focus: int | None = None, rest: int | None = None,
+                     rounds: int | None = None, start_paused: bool = False, todo_id: str | None = None,
+                     stages: list[dict[str, Any]] | None = None, template_id: str | None = None,
+                     count_up: bool | None = None) -> dict[str, Any]:
+        """创建计时器。mode 为 countdown / pomodoro / stopwatch / workflow。
+
+        workflow 需提供 stages（2–12 个 {"name":..., "seconds":...}）；pomodoro 可提供 focus/rest/rounds。
+        """
+        payload: dict[str, Any] = _compact({"mode": mode, "name": name or None, "duration": duration,
+                                            "focus": focus, "rest": rest, "rounds": rounds,
+                                            "todoId": todo_id, "stages": stages, "templateId": template_id,
+                                            "countUp": count_up})
+        if start_paused:
+            payload["startPaused"] = True
+        return self.command("timerCreate", payload)
+
+    def timer_action(self, timer_id: str, action: str, *, revision: float | None = None,
+                     count_up: bool | None = None, **fields: Any) -> dict[str, Any]:
+        """操作计时器。action 为 resume / pause / toggle / reset / restart / delete / lap / skip / end /
+        extend5 / next / direction（direction 需 count_up）。提供 revision 可防止并发修改。"""
+        payload = _compact({"id": timer_id, "action": action, "revision": revision, "countUp": count_up, **fields})
+        return self.command("timerAction", payload)
+
+    def timer_workflow_edit(self, timer_id: str, stages: list[dict[str, Any]], *,
+                            revision: float | None = None) -> dict[str, Any]:
+        return self.command("timerWorkflowEdit", _compact({"id": timer_id, "stages": stages, "revision": revision}))
+
+    def workflow_template_save(self, name: str, stages: list[dict[str, Any]], *,
+                               template_id: str | None = None) -> dict[str, Any]:
+        return self.command("workflowTemplateSave", _compact({"id": template_id, "name": name, "stages": stages}))
+
+    def workflow_template_delete(self, template_id: str) -> dict[str, Any]:
+        return self.command("workflowTemplateDelete", {"id": template_id})
+
+    def focus_resume(self, generation: int | None = None, ids: Iterable[str] | None = None) -> dict[str, Any]:
+        """恢复锁屏时暂停的专注计时。未提供参数时读取 state()["focusResume"]。"""
+        if generation is None or ids is None:
+            pending = self.state().get("focusResume")
+            if not isinstance(pending, dict):
+                raise ValueError("当前没有待恢复的专注计时")
+            generation = pending.get("generation", 0) if generation is None else generation
+            ids = pending.get("ids", []) if ids is None else ids
+        return self.command("focusResume", {"generation": generation, "ids": list(ids)})
+
+    def focus_resume_dismiss(self) -> dict[str, Any]:
+        return self.command("focusResumeDismiss")
+
+    # ---- 待办与快速提醒 ----
+    def todos(self) -> dict[str, Any]:
+        """返回 {"todos": [...], "today": "YYYY-MM-DD"}。"""
+        return self.command("todos")
+
+    def todo_save(self, title: str, *, todo_id: str | None = None, content: str | None = None,
+                  date: str | None = None, time: str | None = None, daily: bool | None = None,
+                  color: str | None = None) -> dict[str, Any]:
+        """新增或更新待办（更新时传 todo_id）。date 为 YYYY-MM-DD，time 为 HH:MM。"""
+        payload = _compact({"id": todo_id or "", "title": title, "content": content, "date": date,
+                            "time": time, "daily": daily, "color": color})
+        return self.command("todoSave", payload)
+
+    def todo_restore(self, task: dict[str, Any]) -> dict[str, Any]:
+        """恢复一条完整待办对象（需含 id、title 等字段）。"""
+        return self.command("todoRestore", task)
+
+    def todo_complete(self, todo_id: str, completed: bool = True) -> dict[str, Any]:
+        return self.command("todoComplete", {"id": todo_id, "completed": bool(completed)})
+
+    def todo_delete(self, todo_id: str) -> dict[str, Any]:
+        return self.command("todoDelete", {"id": todo_id})
+
+    def todo_snooze(self, todo_id: str, minutes: int = 10) -> dict[str, Any]:
+        """推迟提醒，minutes 只支持 10 或 60。"""
+        return self.command("todoSnooze", {"id": todo_id, "minutes": minutes})
+
+    def quick_reminder_preview(self, text: str) -> dict[str, Any]:
+        """解析快速提醒文本（如“10分钟后 喝水”、“今天18:30 开会”）。"""
+        return self.command("quickReminderPreview", {"text": text})
+
+    def quick_reminder_commit(self, preview_token: str, client_request_id: str | None = None) -> dict[str, Any]:
+        """提交快速提醒预览。client_request_id 用于幂等去重，省略时使用 preview_token。"""
+        return self.command("quickReminderCommit", {"previewToken": preview_token,
+                                                    "clientRequestId": client_request_id or preview_token})
+
+    # ---- 通知、提示与音效 ----
+    def toggle_notifications(self) -> dict[str, Any]:
+        return self.command("toggleNotifications")
+
+    def notification_preview(self) -> dict[str, Any]:
+        return self.command("notificationPreview")
+
+    def notification_source_icon(self, app_id: str) -> dict[str, Any]:
+        return self.command("notificationSourceIcon", {"appId": app_id})
+
+    def history_clear(self, kind: str = "") -> dict[str, Any]:
+        """清除通知历史；kind 为空清除全部，或传 notice/todo/device 等分类。"""
+        return self.command("historyClear", {"kind": kind})
+
+    def history_open(self, history_id: str | None = None, source_id: str | None = None) -> dict[str, Any]:
+        return self.command("historyOpen", _compact({"id": history_id, "sourceId": source_id}) or {})
+
+    def sound_preview(self, todo: bool = False) -> dict[str, Any]:
+        return self.command("soundPreview", {"todo": bool(todo)})
+
+    def device_sound_preview(self) -> dict[str, Any]:
+        return self.command("deviceSoundPreview")
+
+    def device_preview(self, kind: str = "", connected: bool = True) -> dict[str, Any]:
+        return self.command("devicePreview", {"kind": kind, "connected": bool(connected)})
+
+    def osd_preview(self, kind: str = "caps", on: bool = True) -> dict[str, Any]:
+        """系统提示预览。kind 为 caps / num / mic / touchpad。"""
+        return self.command("osdPreview", {"kind": kind, "on": bool(on)})
+
+    def sound_select(self, category: str, kind: str | None = None, source: str = "Builtin") -> dict[str, Any]:
+        """选择音效。category 为音效类别前缀，source 为 Builtin 或 Custom。"""
+        return self.command("soundSelect", _compact({"category": category, "kind": kind, "source": source}))
+
+    def reset_builtin_sounds(self) -> dict[str, Any]:
+        return self.command("resetBuiltinSounds")
+
+    def app_rule_save(self, executable_path: str, *, name: str = "", message: str = "",
+                      trigger: str = "enter", enabled: bool = True, cooldown_minutes: int = 30,
+                      threshold_minutes: int = 60, rule_id: str | None = None,
+                      revision: float | None = None) -> dict[str, Any]:
+        """新增或更新应用提醒规则。trigger 为 enter / foregroundDaily。"""
+        payload = _compact({"id": rule_id, "name": name, "message": message, "executablePath": executable_path,
+                            "trigger": trigger, "enabled": bool(enabled), "cooldownMinutes": cooldown_minutes,
+                            "thresholdMinutes": threshold_minutes, "revision": revision})
+        return self.command("appRuleSave", payload)
+
+    def app_rule_action(self, rule_id: str, action: str, *, revision: float | None = None) -> dict[str, Any]:
+        """action 为 delete / enable / disable / disableToday / snoozeForeground10。"""
+        return self.command("appRuleAction", _compact({"id": rule_id, "action": action, "revision": revision}))
+
+    def app_rule_clear_usage(self) -> dict[str, Any]:
+        return self.command("appRuleClearUsage")
+
+    def foreground_info(self) -> dict[str, Any]:
+        return self.command("foregroundInfo")
+
+    # ---- 系统 ----
+    def toggle_mic_mute(self) -> dict[str, Any]:
+        return self.command("toggleMicMute")
+
+    def widget_volume(self, step: int = 5, mute: bool = False) -> dict[str, Any]:
+        """调节系统音量。step 为 0–10（5 表示不变）。"""
+        return self.command("widgetVolume", {"step": step, "mute": bool(mute)})
+
+    def weather_set_city(self, city: str) -> dict[str, Any]:
+        return self.command("weatherSetCity", {"city": city})
+
+    def weather_locate(self, city: str | None = None) -> dict[str, Any]:
+        return self.command("weatherLocate", _compact({"city": city}) or {})
+
+    def weather_refresh(self, city: str | None = None) -> dict[str, Any]:
+        return self.command("weatherRefresh", _compact({"city": city}) or {})
+
+    def collect_logs(self) -> dict[str, Any]:
+        """收集诊断信息并返回 diagnostics 与保存路径。"""
+        return self.command("collectLogs")
+
+    def synchronize(self) -> dict[str, Any]:
+        return self.command("synchronize")
+
+    def clear_error(self) -> dict[str, Any]:
+        return self.command("clearError")
+
+    # ---- 设置 ----
+    def open_settings(self, page: str | None = None, action: str | None = None,
+                      target_id: str | None = None) -> dict[str, Any]:
+        """打开控制中心指定页面，例如 page="extensions"。action 支持 widgetConfigure、todoEdit。"""
+        return self.command("settings", _compact({"page": page, "action": action, "id": target_id}) or {})
+
+    def open_focus_settings(self) -> dict[str, Any]:
+        return self.command("settingsFocus")
+
+    def update_setting(self, key: str, value: Any) -> dict[str, Any]:
+        """修改一项设置，键名与类型见 state()["settings"] 或原生默认设置。"""
+        return self.command("update", {"key": key, "value": value})
+
+    def reset_motion(self) -> dict[str, Any]:
+        return self.command("resetMotion")
+
+    def reset_appearance(self) -> dict[str, Any]:
+        return self.command("resetAppearance")
+
+    def reset_settings_colors(self) -> dict[str, Any]:
+        return self.command("resetSettingsColors")
+
+    def toggle_autostart(self) -> dict[str, Any]:
+        return self.command("toggleAutoStart")
+
+    # ---- 扩展与插件 ----
+    def extension_set_enabled(self, extension_id: str, enabled: bool) -> dict[str, Any]:
+        """开关内置扩展。extension_id 为 mail / widgets / quota / hydration / sedentary。"""
+        return self.command("extensionSetEnabled", {"id": extension_id, "enabled": bool(enabled)})
+
+    def reminder_plugin_configure(self, extension_id: str, *, enabled: bool | None = None,
+                                  minutes: int | None = None, goal_ml: float | None = None,
+                                  daily_goal_ml: float | None = None,
+                                  serving_ml: float | None = None) -> dict[str, Any]:
+        """配置提醒扩展（hydration / sedentary）。"""
+        payload = _compact({"id": extension_id, "enabled": enabled, "minutes": minutes, "goalMl": goal_ml,
+                            "dailyGoalMl": daily_goal_ml, "servingMl": serving_ml})
+        return self.command("reminderPluginConfigure", payload)
+
+    def hydration_record(self) -> dict[str, Any]:
+        return self.command("hydrationRecord")
+
+    def ai_quota_configure(self, config: dict[str, Any]) -> dict[str, Any]:
+        """按字段合并写入 AiQuotaMonitor 配置。"""
+        return self.command("aiQuotaConfigure", config)
+
+    def ai_quota_refresh(self) -> dict[str, Any]:
+        return self.command("aiQuotaRefresh")
+
+    def ai_quota_source_add(self, profile: dict[str, Any]) -> dict[str, Any]:
+        """新增或替换 AI 额度来源。profile 需含 id、provider、site、name，可选 agent。"""
+        return self.command("aiQuotaSourceAdd", profile)
+
+    def ai_quota_source_remove(self, source_id: str) -> dict[str, Any]:
+        return self.command("aiQuotaSourceRemove", {"id": source_id})
+
+    def ai_quota_source_trigger(self, source_id: str, agent: str | None = None) -> dict[str, Any]:
+        return self.command("aiQuotaSourceTrigger", _compact({"id": source_id, "agent": agent}))
+
+    def plugin_install(self, path: str) -> dict[str, Any]:
+        return self.command("pluginInstall", {"path": path})
+
+    def plugin_enable(self, plugin_id: str, enabled: bool = True) -> dict[str, Any]:
+        return self.command("pluginEnable", {"id": plugin_id, "enabled": bool(enabled)})
+
+    def plugin_remove(self, plugin_id: str) -> dict[str, Any]:
+        return self.command("pluginRemove", {"id": plugin_id})
+
+    def plugin_action_invoke(self, plugin_id: str, action_id: str, surface: str = "island") -> dict[str, Any]:
+        """调用插件按钮声明的动作。surface 为 island / overview / desktop。"""
+        return self.command("pluginActionInvoke", {"pluginId": plugin_id, "surface": surface, "actionId": action_id})
+
+    # ---- 桌面组件与概览组件 ----
+    def widget_add(self, kind: str, *, size: str | None = None, config: dict[str, Any] | None = None,
+                   widget_id: str | None = None, **fields: Any) -> dict[str, Any]:
+        """添加桌面组件。fields 可传其他组件字段（如 pluginId、city 等）。"""
+        payload = _compact({"kind": kind, "size": size, "config": config, "id": widget_id, **fields})
+        return self.command("widgetAdd", payload)
+
+    def widget_update(self, widget_id: str, *, patch: dict[str, Any] | None = None,
+                      config_patch: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
+        """更新桌面组件。config_patch 会合并进组件现有 config。"""
+        payload: dict[str, Any] = {"id": widget_id}
+        if patch:
+            payload.update(patch)
+        payload.update(fields)
+        if config_patch is not None:
+            payload["configPatch"] = config_patch
+        return self.command("widgetUpdate", payload)
+
+    def widget_remove(self, widget_id: str) -> dict[str, Any]:
+        return self.command("widgetRemove", {"id": widget_id})
+
+    def widget_launch(self, widget_id: str) -> dict[str, Any]:
+        """启动 launcher 类型桌面组件。"""
+        return self.command("widgetLaunch", {"id": widget_id})
+
+    def overview_widget_set(self, kind: str, *, config: dict[str, Any] | None = None,
+                            widget_id: str | None = None) -> dict[str, Any]:
+        payload = _compact({"kind": kind, "config": config or {}, "id": widget_id})
+        return self.command("overviewWidgetSet", payload)
+
+    def overview_widget_remove(self, widget_id: str | None = None, kind: str | None = None) -> dict[str, Any]:
+        return self.command("overviewWidgetRemove", _compact({"id": widget_id, "kind": kind}))
+
+    # ---- 更新 ----
+    def update_channel(self, channel: str) -> dict[str, Any]:
+        """切换更新渠道：stable 或 beta。"""
+        return self.command("updateChannel", channel)
+
+    def update_source(self, source: str) -> dict[str, Any]:
+        """切换更新源：gitcode、gitee 或 github。"""
+        return self.command("updateSource", source)
+
+    def update_check(self) -> dict[str, Any]:
+        return self.command("updateCheck")
+
+    def update_download(self) -> dict[str, Any]:
+        return self.command("updateDownload")
+
+    def update_cancel(self) -> dict[str, Any]:
+        return self.command("updateCancel")
+
+    def update_review(self) -> dict[str, Any]:
+        return self.command("updateReview")
+
+    def update_install(self) -> dict[str, Any]:
+        return self.command("updateInstall")
+
+
+def connect(data_dir: str | os.PathLike[str] | None = None, **kwargs: Any) -> DotIsleClient:
+    """创建客户端的简写。"""
+    return DotIsleClient(data_dir, **kwargs)

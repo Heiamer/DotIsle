@@ -34,7 +34,8 @@ POST 请求使用 `Content-Type: application/json`，最多 48 KiB。命令请�
 ### 展示数据
 
 ```json
-{"id":"example.build","title":"构建完成","detail":"8 个任务通过","ttlSeconds":15,"activate":true}
+{"id":"example.build","title":"构建完成","detail":"8 个任务通过","ttlSeconds":15,"activate":true,
+ "icon":"builtin:check","progress":1.0,"link":"C:\\Projects\\demo","options":["打开目录","知道了"]}
 ```
 
 - `id` 为 1–64 个小写 ASCII 字母、数字、点或连字符。首尾不能是点，内部不能有连续两个点。建议使用反向域名或项目前缀，避免多个本机客户端重名。
@@ -42,6 +43,12 @@ POST 请求使用 `Content-Type: application/json`，最多 48 KiB。命令请�
 - `ttlSeconds` 为 1–3600 的整数，默认 15。每次更新重新计时，同时最多 16 条。展示条目由原生进程保存在内存，和导入插件各自管理。
 - `activate` 默认 `true`，选中新条目或被更新的条目。`false` 将条目加入切换列表。选中条目过期或移除后，点屿选择另一个可用活动。
 - `componentId` 为 `api:<id>`。可通过 `islandSelect` 选中。隐藏、全屏抑制和锁屏等逻辑仍由宿主处理。请求成功表示条目已登记，实际可见性可以随后查询。
+- `icon` 可选，显示在收起胶囊与展开卡片的图标位。支持三种写法：内置图标名 `builtin:<name>`（也可直接写名称，完整列表见 `capabilities.display.icon.builtin`）；本地图片绝对路径（`.png`、`.jpg`、`.jpeg`、`.bmp`、`.gif`、`.ico`，渲染时缩放到 96×96）；`data:image/<png|jpeg|jpg|bmp|gif|ico|x-icon>;base64,<数据>`，base64 部分最多 40000 字符。无法识别或读取失败时返回 422。
+- `progress` 可选，0–1 的小数，展开卡片底部显示进度条与百分比。`indeterminate: true` 时显示流光不确定进度条并忽略 `progress`。
+- `link` 可选（也可写 `url` 或 `path`），最多 2048 字符：`http://`、`https://`、`mailto:` 链接，或本地文件、文件夹绝对路径（盘符开头，不含控制字符）。设置后展开卡片显示“点击打开 ›”，点击卡片主体由宿主用系统默认程序打开。
+- `options` 可选（也可写 `buttons`），1–4 个非空文案，每项最多 24 个字符。展开卡片底部显示对应按钮；点击后原生记录选择并写入 `state.apiDisplayActions`（保留最近 16 条），事件形状为 `{"sequence":3,"id":"example.build","index":1,"option":"知道了"}`，`index` 从 0 开始。点击后该条目的选项按钮会清空，重新提交带 `options` 的更新即可再次显示。可用 `GET /api/v1/state` 轮询或订阅 WebSocket 快照读取，SDK 提供 `wait_action` / `DotIsle-WaitAction` 等待。
+
+`capabilities.display` 公布上述字段、图标格式与内置图标列表、进度范围、链接长度上限及选项数量上限。新增字段均为可选，旧客户端提交的请求保持兼容。
 
 ### 功能命令
 
@@ -96,3 +103,25 @@ Invoke-RestMethod "$($endpoint.baseUrl)/api/v1/display/example.build" -Method De
 ```
 
 Python 示例位于 `examples/plugins/publish.py`，使用标准库提交展示条目。包含三个展示位置的示例在 `examples/plugins/hello`，导入该目录后执行其中的生产者脚本即可观察实时数据。
+
+## SDK
+
+`sdk` 目录随发行包一同提供，版本号与 DotIsle 主程序保持一致（5.6.2），均只依赖系统自带运行时，并覆盖 `capabilities.commands` 中全部公开功能（灵动岛、媒体、计时/专注、待办/快速提醒、通知/提示/音效、系统、设置、扩展/插件、桌面与概览组件、更新）以及展示条目、状态查询和等待助手。新增公开命令时优先用通用调用 `command(name, value)` / `DotIsle-InvokeCommand`。
+
+- **Python**（`sdk/python`，标准库，Python 3.9+）：`dotisle.DotIsleClient` 为每个公开命令提供对应方法（如 `expand()`、`media_next()`、`timer_create()`、`todo_save()`、`update_setting()`、`plugin_install()`、`widget_add()`、`update_channel()`），并提供 `capabilities()`、`status()`、`state()`、`command(name, value)`、`public_commands()`、`wait_state(predicate, timeout)`、`push(...)`、`push_message(...)`、`remove(id)`、`wait_action(display_id, after_sequence, timeout)`，以及 `COMMANDS` 目录与 `builtin_icon(name)`、`icon_from_file(path)` 辅助函数。完整方法表见 `sdk/python/README.md`。省略数据目录时依次查找 `DOTISLE_DATA`、`./Data` 与 `%APPDATA%\DotIsle\V3`。
+- **PowerShell**（`sdk/powershell/DotIsle`，兼容 5.1 与 7+）：导入 `DotIsle.psd1` 后按功能使用 `DotIsle-PushMsg`、`DotIsle-WaitAction`、`DotIsle-SetIslandState`、`DotIsle-InvokeMediaAction`、`DotIsle-NewTimer`、`DotIsle-SaveTodo`、`DotIsle-UpdateSetting`、`DotIsle-EnableExtension`、`DotIsle-AddWidget`、`DotIsle-SetUpdateChannel` 等 92 个函数，另有 `DotIsle-GetCommands`、`DotIsle-InvokeCommand`、`DotIsle-WaitState`。完整函数表见 `sdk/powershell/README.md`；`DotIsle-` 前缀会触发 PowerShell 的未批准动词提示，导入时加 `-DisableNameChecking` 即可。`DotIsle-PushMsg` 的 `-Icon`、`-Progress`、`-Indeterminate`、`-Link`、`-Options` 与 HTTP 字段一一对应。
+
+```powershell
+Import-Module .\sdk\powershell\DotIsle\DotIsle.psd1 -Force
+DotIsle-PushMsg -Title '构建完成' -Id 'demo.build' -Icon check -Progress 1 -Link 'C:\Projects\demo' -Options '打开目录','知道了'
+$action = DotIsle-WaitAction -Id 'demo.build' -TimeoutSeconds 60
+```
+
+```python
+from dotisle import DotIsleClient, builtin_icon
+
+client = DotIsleClient(data_dir=r"C:\DotIsle\Data")
+client.push("demo.build", "构建完成", icon=builtin_icon("check"), progress=1.0,
+            link=r"C:\Projects\demo", options=["打开目录", "知道了"])
+print(client.wait_action("demo.build", timeout=60))
+```

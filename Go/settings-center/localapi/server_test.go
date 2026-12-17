@@ -46,6 +46,7 @@ func TestRoutingAuthenticationAndNativeResponses(t *testing.T) {
 		{"POST", "/api/v1/display", strings.Repeat(" ", maxBody+1), nil, 413, ""},
 		{"GET", "/api/v1/display", "", nil, 405, ""},
 		{"POST", "/api/v1/display", `{"id":"test","title":"Smoke"}`, nil, 200, "apiDisplaySet"},
+		{"POST", "/api/v1/display", `{"id":"test.rich","title":"Build","detail":"3/5","icon":"builtin:rocket","progress":0.6,"link":"https://example.com","options":["Open","Cancel"]}`, nil, 200, "apiDisplaySet"},
 		{"DELETE", "/api/v1/display/test", "", nil, 200, "apiDisplayRemove"},
 		{"GET", "/api/v1/status", "", nil, 200, "apiDisplayStatus"},
 		{"POST", "/api/v1/commands/todoDelete", `{"id":"unknown"}`, nil, 422, "todoDelete"},
@@ -56,6 +57,41 @@ func TestRoutingAuthenticationAndNativeResponses(t *testing.T) {
 		if r.Code != tc.status || called != tc.dispatch {
 			t.Errorf("%s %s: status=%d command=%q body=%s", tc.method, tc.path, r.Code, called, r.Body)
 		}
+	}
+}
+
+func TestCapabilitiesAdvertiseDisplayEnhancements(t *testing.T) {
+	s := &Server{address: "127.0.0.1:12345", token: "test-key", commands: make(chan struct{}, 1)}
+	r := httptest.NewRequest("GET", "http://"+s.address+"/api/v1/capabilities", nil)
+	r.Header.Set("Authorization", "Bearer "+s.token)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("capabilities status=%d body=%s", w.Code, w.Body)
+	}
+	var body struct {
+		Display struct {
+			Fields  []string       `json:"fields"`
+			Options map[string]any `json:"options"`
+			Icon    map[string]any `json:"icon"`
+		} `json:"display"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	wanted := map[string]bool{"icon": false, "progress": false, "indeterminate": false, "link": false, "options": false}
+	for _, field := range body.Display.Fields {
+		if _, ok := wanted[field]; ok {
+			wanted[field] = true
+		}
+	}
+	for field, seen := range wanted {
+		if !seen {
+			t.Errorf("capabilities display fields missing %q: %v", field, body.Display.Fields)
+		}
+	}
+	if body.Display.Options["resultField"] != "apiDisplayActions" || body.Display.Icon["formats"] == nil {
+		t.Fatalf("unexpected display capabilities: %+v", body.Display)
 	}
 }
 

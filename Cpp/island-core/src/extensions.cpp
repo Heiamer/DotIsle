@@ -1,9 +1,56 @@
 #include "extensions.h"
 #include <fstream>
+#include <cwctype>
 
 namespace island {
 namespace {
 constexpr unsigned maxPlugins = 32, maxDisplays = 16;
+
+bool builtinIcon(View name) {
+    static constexpr std::wstring_view names[]{
+        L"check", L"success", L"info", L"warning", L"error", L"fail", L"download", L"upload", L"music", L"bell",
+        L"star", L"heart", L"folder", L"file", L"link", L"play", L"pause", L"stop", L"refresh", L"sync",
+        L"loading", L"settings", L"weather", L"battery", L"calendar", L"lock", L"mail", L"chat", L"rocket", L"code",
+        L"timer", L"home"};
+    return std::ranges::find(names, name) != std::end(names);
+}
+
+bool iconSpecValid(const Text& icon) {
+    if (icon.empty()) return true;
+    if (icon.size() > 44000) return false;
+    if (icon.starts_with(L"data:image/")) {
+        auto comma = icon.find(L',');
+        if (comma == Text::npos) return false;
+        auto header = View(icon).substr(5, comma - 5);
+        if (!header.starts_with(L"image/") || !header.ends_with(L";base64") || header.size() <= 13) return false;
+        auto mime = header.substr(6, header.size() - 13);
+        if (mime != L"png" && mime != L"jpeg" && mime != L"jpg" && mime != L"bmp" && mime != L"gif" && mime != L"ico" && mime != L"x-icon") return false;
+        auto payload = View(icon).substr(comma + 1);
+        if (payload.empty() || payload.size() > 40000) return false;
+        return std::ranges::all_of(payload, [](wchar_t ch) {
+            return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9') ||
+                ch == L'+' || ch == L'/' || ch == L'=' || ch == L'\r' || ch == L'\n';
+        });
+    }
+    if (icon.starts_with(L"builtin:")) return builtinIcon(View(icon).substr(8));
+    if (builtinIcon(icon)) return true;
+    // 本地图片文件路径（绝对路径，限定常见位图扩展名且文件必须存在）
+    if (icon.size() < 3 || icon[1] != L':' || (icon[2] != L'\\' && icon[2] != L'/') || icon.find(L'\0') != Text::npos) return false;
+    auto ext = Path(icon).extension().wstring();
+    std::ranges::transform(ext, ext.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+    if (ext != L".png" && ext != L".jpg" && ext != L".jpeg" && ext != L".bmp" && ext != L".gif" && ext != L".ico") return false;
+    std::error_code ec;
+    return std::filesystem::is_regular_file(Path(icon), ec);
+}
+
+bool linkSpecValid(const Text& link) {
+    if (link.empty()) return true;
+    if (link.size() > 2048 || std::ranges::any_of(link, [](wchar_t ch) { return ch < 0x20; })) return false;
+    Text lower = link;
+    std::ranges::transform(lower, lower.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+    if (lower.starts_with(L"https://") || lower.starts_with(L"http://") || lower.starts_with(L"mailto:")) return true;
+    return link.size() >= 3 && link[1] == L':' && (link[2] == L'\\' || link[2] == L'/');
+}
 
 bool identifier(View text) {
     return !text.empty() && text.size() <= 64 && text.front() != L'.' && text.back() != L'.' &&
@@ -276,6 +323,13 @@ void Extensions::rebuildDisplays(ULONGLONG now) {
         row.SetNamedValue(L"componentId", str(L"api:" + id));
         row.SetNamedValue(L"title", str(item.title));
         row.SetNamedValue(L"detail", str(item.detail));
+        row.SetNamedValue(L"icon", str(item.icon));
+        row.SetNamedValue(L"link", str(item.link));
+        row.SetNamedValue(L"progress", item.progress >= 0.f ? num(static_cast<double>(item.progress)) : nil());
+        row.SetNamedValue(L"indeterminate", flag(item.indeterminate));
+        Array options;
+        for (const auto& option : item.options) options.Append(str(option));
+        row.SetNamedValue(L"options", options);
         row.SetNamedValue(L"expiresInMs", num(static_cast<double>(item.expires > now ? item.expires - now : 0)));
         result.Append(row);
     }
@@ -293,8 +347,34 @@ void Extensions::display(View command, const Object& value, const Object& respon
             auto detail = clean(field(value, L"detail"), 160);
             auto ttl = integer(value, L"ttlSeconds", 15, 1, 3600);
             require(!title.empty(), L"展示标题不能为空");
+            Display next;
+            next.title = std::move(title);
+            next.detail = std::move(detail);
+            next.expires = now + ttl * 1000ULL;
+            next.icon = field(value, L"icon");
+            require(iconSpecValid(next.icon), L"icon 仅支持内置图标名、本地图片路径或 data:image/*;base64 字符串");
+            next.link = field(value, L"link");
+            if (next.link.empty()) next.link = field(value, L"url");
+            if (next.link.empty()) next.link = field(value, L"path");
+            require(linkSpecValid(next.link), L"link/url/path 需要 http(s)、mailto 链接或本地绝对路径");
+            next.indeterminate = value.GetNamedBoolean(L"indeterminate", false);
+            if (!next.indeterminate && value.HasKey(L"progress") && value.Lookup(L"progress").ValueType() == JsonValueType::Number) {
+                auto p = value.GetNamedNumber(L"progress");
+                require(std::isfinite(p) && p >= 0.0 && p <= 1.0, L"progress 需要 0 到 1 之间的数字");
+                next.progress = static_cast<float>(p);
+            }
+            if (value.HasKey(L"options") || value.HasKey(L"buttons")) {
+                auto list = value.HasKey(L"options") ? value.GetNamedArray(L"options", Array{}) : value.GetNamedArray(L"buttons", Array{});
+                require(list.Size() >= 1 && list.Size() <= 4, L"options 需要 1 到 4 个选项");
+                for (auto entry : list) {
+                    require(entry.ValueType() == JsonValueType::String, L"options 每项必须是字符串");
+                    auto label = clean(Text(entry.GetString()), 24);
+                    require(!label.empty(), L"选项文案不能为空");
+                    next.options.push_back(std::move(label));
+                }
+            }
             require(items.contains(id) || items.size() < maxDisplays, L"最多同时展示 16 条内容");
-            items.insert_or_assign(id, Display{std::move(title), std::move(detail), now + ttl * 1000ULL});
+            items.insert_or_assign(id, std::move(next));
         } else items.erase(id);
     }
     rebuildDisplays(now);
@@ -304,6 +384,7 @@ void Extensions::display(View command, const Object& value, const Object& respon
 void Extensions::snapshot(const Object& state) const {
     state.SetNamedValue(L"plugins", pluginSnapshot);
     state.SetNamedValue(L"apiDisplays", displaySnapshot);
+    state.SetNamedValue(L"apiDisplayActions", displayEvents);
     state.SetNamedValue(L"pluginActions", actionEvents);
     if (!registryError.empty()) state.SetNamedValue(L"pluginError", str(registryError));
 }
@@ -348,6 +429,13 @@ bool Extensions::present(View component, Activity& card) const {
         const auto& item = items.at(Text(component.substr(4)));
         card.title = item.title;
         card.detail = item.detail;
+        card.displayIcon = item.icon;
+        card.displayLink = item.link;
+        card.displayProgress = item.progress;
+        card.displayIndeterminate = item.indeterminate;
+        card.buttons.clear();
+        for (size_t index = 0; index < item.options.size(); ++index)
+            card.buttons.push_back({std::to_wstring(index), item.options[index], true});
     } else if (component.starts_with(L"plugin:")) {
         const auto& plugin = plugins.at(Text(component.substr(7)));
         card.title = plugin.name;
@@ -361,5 +449,34 @@ bool Extensions::present(View component, Activity& card) const {
     card.id = component;
     card.card = Card::extension;
     return true;
+}
+
+Text Extensions::displayLink(View id) const {
+    auto found = items.find(Text(id));
+    return found != items.end() ? found->second.link : Text{};
+}
+
+void Extensions::chooseDisplay(const Object& value, const Object& response) {
+    auto id = field(value, L"id");
+    auto index = integer(value, L"index", 99, 0, 3);
+    auto found = items.find(id);
+    require(found != items.end(), L"展示条目不存在或已过期");
+    require(static_cast<size_t>(index) < found->second.options.size(), L"选项不存在或已选择");
+    auto label = found->second.options[static_cast<size_t>(index)];
+    Array next;
+    for (unsigned i = displayEvents.Size() < 16 ? 0 : 1; i < displayEvents.Size(); ++i)
+        next.Append(displayEvents.GetAt(i));
+    Object event;
+    event.SetNamedValue(L"sequence", num(++displaySequence));
+    event.SetNamedValue(L"id", str(id));
+    event.SetNamedValue(L"index", num(static_cast<double>(index)));
+    event.SetNamedValue(L"option", str(label));
+    next.Append(event);
+    displayEvents = next;
+    found->second.options.clear();
+    rebuildDisplays(GetTickCount64());
+    response.SetNamedValue(L"id", str(id));
+    response.SetNamedValue(L"index", num(static_cast<double>(index)));
+    response.SetNamedValue(L"option", str(label));
 }
 }

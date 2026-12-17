@@ -7,22 +7,23 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// persistentWidgetMeta 描述常驻拼接长条的全部可选微件中文名称与默认交互态。
+// persistentWidgetMeta 描述常驻小条的全部可选内容：id、简短名称、一句话说明与默认交互态。
+// 只有「待办提醒」和「AI 额度」点一下能打开详情，其余内容只显示。
 var persistentWidgetMeta = []struct {
-	id, label, defaultInteract string
+	id, label, desc, defaultInteract string
 }{
-	{"clock", "时钟与日期", "page_only"},
-	{"cpu", "CPU 监控（占用与频率）", "display_only"},
-	{"gpu", "GPU 监控（占用与显存）", "display_only"},
-	{"memory", "内存监控（占用与容量）", "display_only"},
-	{"network", "实时网速（上传 / 下载）", "display_only"},
-	{"disk", "磁盘读写（按需采样）", "display_only"},
-	{"battery", "本机电量（无电池自动隐藏）", "display_only"},
-	{"devices", "无线外设电量", "display_only"},
-	{"ai_quota", "AI 额度环（最多 3 个来源）", "expandable"},
-	{"todo", "待办提醒", "expandable"},
-	{"weather", "天气", "expandable"},
-	{"system_load", "精简系统负载（CPU / MEM）", "display_only"},
+	{"clock", "时钟", "现在几点、今天几号", "display_only"},
+	{"cpu", "CPU 占用", "CPU 用了多少、跑多快", "display_only"},
+	{"gpu", "显卡占用", "显卡用了多少", "display_only"},
+	{"memory", "内存占用", "内存用了多少", "display_only"},
+	{"network", "实时网速", "现在下载和上传有多快", "display_only"},
+	{"disk", "磁盘读写", "硬盘正在读写多少", "display_only"},
+	{"battery", "电脑电量", "这台电脑还剩多少电", "display_only"},
+	{"devices", "耳机鼠标电量", "蓝牙耳机、鼠标还剩多少电", "display_only"},
+	{"ai_quota", "AI 额度", "点一下打开 AI 额度", "expandable"},
+	{"todo", "待办提醒", "点一下打开待办清单", "expandable"},
+	{"weather", "天气", "现在天气怎么样", "display_only"},
+	{"system_load", "系统负载", "CPU 和内存用了多少（简单版）", "display_only"},
 }
 
 func persistentWidgetLabel(id string) string {
@@ -34,25 +35,47 @@ func persistentWidgetLabel(id string) string {
 	return id
 }
 
-func persistentInteractLabel(mode string) string {
-	switch mode {
-	case "expandable":
-		return "可展开"
-	case "page_only":
-		return "仅翻页"
-	default:
-		return "纯展示"
+func persistentWidgetDesc(id string) string {
+	for _, m := range persistentWidgetMeta {
+		if m.id == id {
+			return m.desc
+		}
 	}
+	return ""
 }
 
-func nextPersistentInteract(mode string) string {
-	switch mode {
-	case "expandable":
+// persistentWidgetHasDetail 判断常驻内容是否有可打开的真实详情卡片。
+// 目前只有「待办提醒」与「AI 额度」有详情卡片，点一下就会打开；其余内容只显示。
+func persistentWidgetHasDetail(id string) bool {
+	return id == "todo" || id == "ai_quota"
+}
+
+func persistentNonExpandMode(layoutStyle string) string {
+	if layoutStyle == "compact_pager" {
 		return "page_only"
-	case "page_only":
-		return "display_only"
-	default:
-		return "expandable"
+	}
+	return "display_only"
+}
+
+// persistentNormalizeWidgetModes 不再向用户暴露交互模式：
+// 有详情的内容固定为 expandable（点一下打开）；展开长条里其余内容为 display_only（鼠标穿透），
+// 紧凑翻页里其余内容为 page_only（保留滚轮翻页，不打开详情）。
+func persistentNormalizeWidgetModes(cfg map[string]any) {
+	layoutStyle := persistentStr(cfg, "layout_style", "inline_strip")
+	widgets, _ := cfg["widgets"].([]any)
+	for _, raw := range widgets {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if persistentWidgetHasDetail(persistentStr(item, "id", "")) {
+			item["interact_mode"] = "expandable"
+		} else {
+			item["interact_mode"] = persistentNonExpandMode(layoutStyle)
+		}
+	}
+	if widgets != nil {
+		cfg["widgets"] = widgets
 	}
 }
 
@@ -112,7 +135,7 @@ func (a *App) persistentConfigSnapshot() map[string]any {
 							}
 						}
 					}
-					// 自动补齐新增的可选微件（默认关闭，不破坏用户现有顺序与勾选）
+					// 自动补齐新增的可选内容（默认关闭，不破坏用户现有顺序与勾选）
 					for _, meta := range persistentWidgetMeta {
 						if !seen[meta.id] {
 							copied = append(copied, map[string]any{
@@ -131,6 +154,11 @@ func (a *App) persistentConfigSnapshot() map[string]any {
 			out[k] = v
 		}
 	}
+	// 只保留两个模式：一直显示 / 关闭。旧的贴边隐匿（edge_peek）等值统一归为一直显示。
+	if mode := persistentStr(out, "mode", "always_on"); mode != "always_on" && mode != "active_only" {
+		out["mode"] = "always_on"
+	}
+	persistentNormalizeWidgetModes(out)
 	return out
 }
 
@@ -201,13 +229,12 @@ func persistentSegBar(c *ui.Context, p *Palette, key string, x, y, w float32, it
 	}
 }
 
-// persistentModeCard 严格按 §8 规范渲染「常驻与待机」独立卡片（#FFFFFF 无边框，r=24px，内边距 20px）。
+// persistentModeCard 严格按 §8 规范渲染「常驻小条」独立卡片（#FFFFFF 无边框，r=24px，内边距 20px）。
 func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	cfg := a.persistentConfigSnapshot()
 	mode := persistentStr(cfg, "mode", "always_on")
 	layoutStyle := persistentStr(cfg, "layout_style", "inline_strip")
-	anchor := persistentStr(cfg, "edge_peek_anchor", "top")
 	idleContent := persistentStr(cfg, "idle_content", "clock")
 	expandTrigger := persistentStr(cfg, "expand_trigger", "hover")
 	hoverDelay := persistentInt(cfg, "hover_expand_delay_ms", 300)
@@ -220,28 +247,24 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 
 	// 预先计算精确高度，确保纯白卡片无边框 r=24px 完整包裹
 	innerW := w - 40
-	curH := float32(20 + 26 + 14) // 顶边距 + 标题 + 间距
-	curH += 20 + 36 + 12          // 1. 存在感模式
-	if mode == "edge_peek" {
-		curH += 20 + 36 + 12 // 停靠锚点
-	}
+	curH := float32(20 + 36) // 顶边距 + 标题
+	curH += 20 + 36 + 6 + 18 + 12
 	if mode != "active_only" {
-		curH += 20 + 36 + 14 // 2. 布局风格
-		curH += 20 + 36 + 12 // 3. 展开触发方式
+		curH += 20 + 36 + 6 + 18 + 12
+		curH += 20 + 36 + 6 + 18 + 12
 		if expandTrigger == "hover" {
-			curH += 40 // 悬停延迟滑块
+			curH += 26 + 12
 		}
-		curH += 50 // 减弱动效开关
+		curH += 50 // 减弱动画
 		if layoutStyle == "compact_pager" {
-			curH += 20 + 36 + 12 // 待机默认画面
-			curH += 44           // 滚轮切换常驻页
+			curH += 20 + 36 + 12
+			curH += 44
 		} else {
-			curH += 20 + 36 + 12 // 最多横排微件数
-			curH += 44           // 播放媒体时自动压缩长条
-			curH += 44           // 窗口最大化时自动降透明
+			curH += 20 + 36 + 12
+			curH += 44
+			curH += 44
 		}
-		// 4. 常驻微件列表（r=16px #F4F5F7 圆角槽）
-		curH += 24 + float32(len(widgets))*44 + 16
+		curH += 22 + 20 + 8 + float32(len(widgets))*52 + 8
 	}
 	curH += 20 // 底边距
 
@@ -255,103 +278,98 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 
 	ix := x + 20
 	iy := y + 20
-	Label(c, "常驻与待机", ix, iy, 16, s.OnSurface, true, innerW)
+	Label(c, "屏幕小条", ix, iy, 16, s.OnSurface, true, innerW)
 	iy += 36
 
-	// 1. 存在感模式（三段胶囊）
-	Label(c, "存在感模式", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+	// 1. 什么时候显示？
+	Label(c, "什么时候显示？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 	iy += 20
 	persistentSegBar(c, p, "pm-mode", ix, iy, innerW, [][2]string{
-		{"全时常驻", "always_on"},
-		{"仅活动显示", "active_only"},
-		{"贴边隐匿", "edge_peek"},
+		{"一直显示", "always_on"},
+		{"关闭", "active_only"},
 	}, mode, func(v string) {
 		cfg["mode"] = v
 		a.commitPersistentConfig(cfg)
 	})
-	iy += 48
-
-	if mode == "edge_peek" {
-		Label(c, "贴边停靠锚点", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
-		iy += 20
-		persistentSegBar(c, p, "pm-anchor", ix, iy, innerW, [][2]string{
-			{"顶部微光条", "top"},
-			{"屏幕左侧", "left"},
-			{"屏幕右侧", "right"},
-		}, anchor, func(v string) {
-			cfg["edge_peek_anchor"] = v
-			a.commitPersistentConfig(cfg)
-		})
-		iy += 48
-	}
+	iy += 36 + 6
+	Label(c, persistentModeDesc(mode), ix, iy, 12, s.OnSurfaceVariant, false, innerW)
+	iy += 18 + 12
 
 	if mode != "active_only" {
-		// 2. 常驻布局风格（两段胶囊）
-		Label(c, "常驻布局风格", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+		// 2. 小条怎么显示？
+		Label(c, "小条怎么显示？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 		iy += 20
 		persistentSegBar(c, p, "pm-layout", ix, iy, innerW, [][2]string{
-			{"紧凑翻页（省空间）", "compact_pager"},
-			{"展开长条（全览）", "inline_strip"},
+			{"全部放在一排", "inline_strip"},
+			{"一次只看一个", "compact_pager"},
 		}, layoutStyle, func(v string) {
 			cfg["layout_style"] = v
+			if v == "compact_pager" {
+				cfg["idle_content"] = "widget_pager"
+			}
+			persistentNormalizeWidgetModes(cfg)
 			a.commitPersistentConfig(cfg)
 		})
-		iy += 50
+		iy += 36 + 6
+		Label(c, persistentLayoutDesc(layoutStyle), ix, iy, 12, s.OnSurfaceVariant, false, innerW)
+		iy += 18 + 12
 
-		// 3. 通用条件项：展开触发方式 + 悬停延迟 + 减弱动效
-		Label(c, "展开触发方式", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+		// 3. 怎么打开待办和 AI 额度？
+		Label(c, "怎么打开待办和 AI 额度？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 		iy += 20
 		persistentSegBar(c, p, "pm-trigger", ix, iy, innerW, [][2]string{
-			{"悬停展开", "hover"},
-			{"仅点击展开", "click"},
+			{"鼠标移上去就打开", "hover"},
+			{"点一下才打开", "click"},
 		}, expandTrigger, func(v string) {
 			cfg["expand_trigger"] = v
 			a.commitPersistentConfig(cfg)
 		})
-		iy += 48
+		iy += 36 + 6
+		Label(c, persistentTriggerDesc(expandTrigger), ix, iy, 12, s.OnSurfaceVariant, false, innerW)
+		iy += 18 + 12
 
 		if expandTrigger == "hover" {
-			Label(c, fmt.Sprintf("悬停防误触延迟（%dms）", hoverDelay), ix, iy, 12, s.OnSurface, false, innerW-160)
+			Label(c, fmt.Sprintf("鼠标停留多久才打开（%.1f 秒）", float64(hoverDelay)/1000), ix, iy, 12, s.OnSurface, false, innerW-160)
 			frac := clamp01(float64(hoverDelay-150) / 450.0)
 			Slider(c, p, "pm-hover-delay", ix+160, iy-4, innerW-160, 26, frac, true, func(f float64) {
 				ms := int(math.Round(150 + clamp01(f)*450))
 				cfg["hover_expand_delay_ms"] = float64(ms)
 				a.commitPersistentConfig(cfg)
 			})
-			iy += 40
+			iy += 26 + 12
 		}
 
-		ToggleRow(c, p, "pm-reduced-motion", ix, iy, innerW, "减弱动效", "将弹簧形变降级为 150ms 纯透明度淡入淡出。", reducedMotion, func() {
+		ToggleRow(c, p, "pm-reduced-motion", ix, iy, innerW, "减弱动画", "少一些弹跳和缩放，看起来更安静。", reducedMotion, func() {
 			cfg["reduced_motion"] = !reducedMotion
 			a.commitPersistentConfig(cfg)
 		})
 		iy += 50
 
 		if layoutStyle == "compact_pager" {
-			Label(c, "待机默认画面", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+			Label(c, "平时显示什么？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 			iy += 20
 			persistentSegBar(c, p, "pm-idle", ix, iy, innerW, [][2]string{
-				{"日期与时间", "clock"},
-				{"极简留白", "blank"},
-				{"常驻微件页", "widget_pager"},
+				{"时间日期", "clock"},
+				{"什么都不显示", "blank"},
+				{"选中的内容", "widget_pager"},
 			}, idleContent, func(v string) {
 				cfg["idle_content"] = v
 				a.commitPersistentConfig(cfg)
 			})
 			iy += 48
-			ToggleRow(c, p, "pm-wheel", ix, iy, innerW, "滚轮切换常驻页", "悬停收起态胶囊时用鼠标滚轮循环翻页。", wheelPaging, func() {
+			ToggleRow(c, p, "pm-wheel", ix, iy, innerW, "滚轮切换内容", "用鼠标滚轮切换显示的内容。", wheelPaging, func() {
 				cfg["wheel_paging_enabled"] = !wheelPaging
 				a.commitPersistentConfig(cfg)
 			})
 			iy += 44
 		} else {
-			Label(c, "最多横排微件数", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+			Label(c, "一行最多显示几个？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 			iy += 20
 			persistentSegBar(c, p, "pm-max-tiles", ix, iy, innerW, [][2]string{
-				{"2 格", "2"},
-				{"4 格", "4"},
-				{"6 格", "6"},
-				{"8 格", "8"},
+				{"2 个", "2"},
+				{"4 个", "4"},
+				{"6 个", "6"},
+				{"8 个", "8"},
 			}, fmt.Sprintf("%d", stripMax), func(v string) {
 				var n int
 				_, _ = fmt.Sscanf(v, "%d", &n)
@@ -361,25 +379,33 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 				}
 			})
 			iy += 48
-			ToggleRow(c, p, "pm-compress", ix, iy, innerW, "播放媒体时自动压缩长条", "有音乐播放或计时运行时自动收缩回紧凑胶囊。", stripCompress, func() {
+			ToggleRow(c, p, "pm-compress", ix, iy, innerW, "放音乐时自动缩短", "放音乐或计时时，小条自动变短。", stripCompress, func() {
 				cfg["strip_compress_on_media"] = !stripCompress
 				a.commitPersistentConfig(cfg)
 			})
 			iy += 44
-			ToggleRow(c, p, "pm-avoid-max", ix, iy, innerW, "窗口最大化时降透明", "同屏应用最大化时自动降透减少遮挡，点图钉可保持高亮。", avoidMaximized, func() {
+			ToggleRow(c, p, "pm-avoid-max", ix, iy, innerW, "窗口最大化时变淡", "窗口最大化时自动变淡，减少遮挡。", avoidMaximized, func() {
 				cfg["avoid_maximized"] = !avoidMaximized
 				a.commitPersistentConfig(cfg)
 			})
 			iy += 44
 		}
 
-		// 4. 常驻微件列表（内嵌 #F4F5F7 圆角槽 r=16px）
-		Label(c, "常驻微件顺序与交互权限", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
+		// 4. 小条上显示什么？（内嵌 #F4F5F7 圆角槽 r=16px）
+		Label(c, "小条上显示什么？", ix, iy, 12, s.OnSurfaceVariant, true, innerW)
 		iy += 22
-		slotH := float32(len(widgets))*44 + 8
+		hint := "在屏幕上点「待办提醒」或「AI 额度」，就能打开它；其他内容只是看看，不会挡住鼠标。"
+		if layoutStyle == "compact_pager" {
+			hint = "滚动鼠标滚轮可以换内容；点「待办提醒」或「AI 额度」就能打开它，其他内容只是看看。"
+		}
+		Label(c, hint, ix+2, iy, 12, s.OnSurfaceVariant, false, innerW-4)
+		iy += 20 + 8
+		slotH := float32(len(widgets))*52 + 8
 		ui.Box(c).Absolute().Left(ix).Top(iy).Width(innerW).Height(slotH).Radius(16).Background(Col(slotBg)).IgnoreInput(true)
 
-		for idx, raw := range widgets {
+		// 遍历副本，避免同帧内点击上移/下移交换 widgets 时重复渲染同一个 key。
+		ordered := append([]any(nil), widgets...)
+		for idx, raw := range ordered {
 			idx := idx
 			item, ok := raw.(map[string]any)
 			if !ok {
@@ -387,13 +413,13 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 			}
 			wid := persistentStr(item, "id", "")
 			en := persistentBool(item, "enabled", false)
-			im := persistentStr(item, "interact_mode", "display_only")
-			ry := iy + 4 + float32(idx)*44
+			ry := iy + 4 + float32(idx)*52
 
-			Label(c, persistentWidgetLabel(wid), ix+14, ry+12, 13, s.OnSurface, true, 120)
+			Label(c, persistentWidgetLabel(wid), ix+14, ry+8, 13, s.OnSurface, true, innerW-136)
+			Label(c, persistentWidgetDesc(wid), ix+14, ry+27, 11, s.OnSurfaceVariant, false, innerW-136)
 
 			// 上移 / 下移排序按钮
-			upBtn := ui.ButtonBase(c).Key("pm-up-" + wid).Absolute().Left(ix + innerW - 220).Top(ry + 8).Width(28).Height(28).Radius(14).Label("↑").Cursor(ui.CursorPointer)
+			upBtn := ui.ButtonBase(c).Key("pm-up-" + wid).Absolute().Left(ix + innerW - 112).Top(ry + 14).Width(24).Height(24).Radius(12).Label("上移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
 			if idx == 0 {
 				upBtn.Disabled(true).Opacity(0.35)
 			}
@@ -402,9 +428,9 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 				cfg["widgets"] = widgets
 				a.commitPersistentConfig(cfg)
 			}
-			upBtn.Children(func() { CenteredText(c, "↑", 0, 0, 28, 28, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
+			upBtn.Children(func() { CenteredText(c, "↑", 0, 0, 24, 24, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
 
-			dnBtn := ui.ButtonBase(c).Key("pm-dn-" + wid).Absolute().Left(ix + innerW - 188).Top(ry + 8).Width(28).Height(28).Radius(14).Label("↓").Cursor(ui.CursorPointer)
+			dnBtn := ui.ButtonBase(c).Key("pm-dn-" + wid).Absolute().Left(ix + innerW - 86).Top(ry + 14).Width(24).Height(24).Radius(12).Label("下移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
 			if idx == len(widgets)-1 {
 				dnBtn.Disabled(true).Opacity(0.35)
 			}
@@ -413,25 +439,16 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 				cfg["widgets"] = widgets
 				a.commitPersistentConfig(cfg)
 			}
-			dnBtn.Children(func() { CenteredText(c, "↓", 0, 0, 28, 28, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
+			dnBtn.Children(func() { CenteredText(c, "↓", 0, 0, 24, 24, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
 
-			// 交互三态切换胶囊（可展开 / 仅翻页 / 纯展示）
-			modeBtn := ui.ButtonBase(c).Key("pm-im-" + wid).Absolute().Left(ix + innerW - 152).Top(ry + 8).Width(74).Height(28).
-				Radius(14).Background(Col(cardBg)).Label(persistentInteractLabel(im)).Cursor(ui.CursorPointer)
-			if modeBtn.Clicked() {
-				item["interact_mode"] = nextPersistentInteract(im)
-				cfg["widgets"] = widgets
-				a.commitPersistentConfig(cfg)
-			}
-			modeBtn.Children(func() {
-				CenteredText(c, persistentInteractLabel(im), 0, 0, 74, 28, 11.5, s.OnSurface, false).IgnoreInput(true)
-			})
-
-			// 启用开关（#1677FF 选中态）
-			enBtn := ui.ButtonBase(c).Key("pm-en-" + wid).Absolute().Left(ix + innerW - 64).Top(ry + 10).Width(46).Height(24).
-				Radius(12).Background(Col(boolColor(en, 0x1677FF, 0xD1D5DB))).Label(wid).Cursor(ui.CursorPointer)
+			// 显示开关（#1677FF 选中态）
+			enBtn := ui.ButtonBase(c).Key("pm-en-" + wid).Absolute().Left(ix + innerW - 64).Top(ry + 14).Width(46).Height(24).
+				Radius(12).Background(Col(boolColor(en, 0x1677FF, 0xD1D5DB))).Label("显示 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
 			if enBtn.Clicked() {
 				item["enabled"] = !en
+				if layoutStyle == "compact_pager" {
+					cfg["idle_content"] = "widget_pager"
+				}
 				cfg["widgets"] = widgets
 				a.commitPersistentConfig(cfg)
 			}

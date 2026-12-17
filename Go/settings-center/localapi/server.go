@@ -139,8 +139,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		send(w, 200, map[string]any{"apiVersion": 1, "commands": featureCommands,
-			"endpoints":   []string{"GET /api/v1/capabilities", "GET /api/v1/status", "GET /api/v1/state", "POST /api/v1/display", "DELETE /api/v1/display/{id}", "POST /api/v1/commands/{name}", "GET /api/v1/ws"},
-			"display":     map[string]any{"maxItems": 16, "ttlSeconds": []int{1, 3600}, "defaultTtlSeconds": 15, "fields": []string{"id", "title", "detail", "ttlSeconds", "activate"}},
+			"endpoints": []string{"GET /api/v1/capabilities", "GET /api/v1/status", "GET /api/v1/state", "POST /api/v1/display", "DELETE /api/v1/display/{id}", "POST /api/v1/commands/{name}", "GET /api/v1/ws"},
+			"display": map[string]any{
+				"maxItems": 16, "ttlSeconds": []int{1, 3600}, "defaultTtlSeconds": 15,
+				"fields":  []string{"id", "title", "detail", "ttlSeconds", "activate", "icon", "progress", "indeterminate", "link", "url", "path", "options", "buttons"},
+				"options": map[string]any{"maxOptions": 4, "maxLabelLength": 24, "resultField": "apiDisplayActions"},
+				"icon": map[string]any{"formats": []string{"builtin", "file", "data:image/*;base64"}, "maxBase64Chars": 40000,
+					"builtin": []string{"check", "success", "info", "warning", "error", "fail", "download", "upload", "music", "bell", "star", "heart", "folder", "file", "link", "play", "pause", "stop", "refresh", "sync", "loading", "settings", "weather", "battery", "calendar", "lock", "mail", "chat", "rocket", "code", "timer", "home"}},
+				"progress": map[string]any{"min": 0, "max": 1, "indeterminate": true},
+				"link":     map[string]any{"clickToOpen": true, "maxLength": 2048},
+			},
 			"events":      []string{"snapshot", "heartbeat"},
 			"pluginCards": map[string]any{"buttons": true, "maxButtonsPerView": 2, "actionTypes": []string{"command", "event"}, "actionHistoryLimit": 16}})
 	case path == "/api/v1/state":
