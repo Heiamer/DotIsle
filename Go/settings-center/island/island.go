@@ -1,3 +1,5 @@
+//go:build windows
+
 // Package island is the Go port of the Rust settings transport (lyric-backend io.rs
 // + dotisle-app remote.rs): the newline-delimited JSON named pipe, its retry rules and
 // the island lifecycle. Mutations are never replayed once delivered; only read-only
@@ -5,14 +7,12 @@
 package island
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,22 +35,6 @@ func wakeName() string {
 	return `Local\DotIsle.SettingsWake.` + pipeName()
 }
 
-// State is one snapshot of the island reply, kept raw plus the fields every page reads.
-type State struct {
-	Version   string
-	ProcessID uint32
-	Settings  map[string]any
-	Raw       map[string]any
-	Err       string
-	Exited    bool // The connected native process exited; its UI host must stop too.
-}
-
-// Packet mirrors remote.rs Packet: the latest state plus the reply to a command.
-type Packet struct {
-	State *State
-	Reply map[string]any
-}
-
 var (
 	kernel32          = windows.NewLazySystemDLL("kernel32.dll")
 	procWaitNamedPipe = kernel32.NewProc("WaitNamedPipeW")
@@ -65,9 +49,6 @@ func waitNamedPipe(name string, ms uint32) bool {
 	r, _, _ := procWaitNamedPipe.Call(uintptr(unsafe.Pointer(p)), uintptr(ms))
 	return r != 0
 }
-
-// pipeReadTimeout bounds one reply read; a stalled island must not freeze the pump.
-var pipeReadTimeout = 8 * time.Second
 
 // PumpTrace appends one pump diagnostic line when DOTISLE_TRACE_UI is set.
 func PumpTrace(format string, args ...any) {
@@ -98,82 +79,40 @@ func openPipeOverlapped(name string) (*os.File, error) {
 	return os.NewFile(uintptr(h), name), nil
 }
 
-// request performs one pipe round trip with the Rust client's retry rules.
-func request(command string, value any) (map[string]any, error) {
-	readonly := command == "state"
-	attempts := 2
-	if readonly {
-		attempts = 4
-	}
-	var last error
-	for round := 0; round < attempts; round++ {
-		if round > 0 {
-			time.Sleep(120 * time.Millisecond)
-		}
-		out, delivered, err := tryPipe(command, value)
-		if err == nil {
-			return out, nil
-		}
-		last = err
-		// A failed write means nothing was delivered: retrying even a mutation is safe.
-		// After delivery only read-only commands may retry.
-		if delivered && !readonly {
-			return nil, err
-		}
-	}
-	return nil, last
-}
-
-// tryPipe connects, writes one request line and reads one reply line. delivered
-// reports whether the request reached the server in full.
-func tryPipe(command string, value any) (map[string]any, bool, error) {
-	name := `\\.\pipe\` + pipeName()
+// dialWindowsPipe connects to the named pipe with FILE_FLAG_OVERLAPPED and transient busy retries.
+func dialWindowsPipe(name string) (pipeConn, error) {
 	deadline := time.Now().Add(2 * time.Second)
-	var file *os.File
 	for {
 		if waitNamedPipe(name, 100) {
 			f, err := openPipeOverlapped(name)
 			if err == nil {
-				file = f
-				break
+				return f, nil
 			}
 			// Errors other than the transient busy set (2/231/535) are fatal.
 			if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) &&
 				!errors.Is(err, windows.ERROR_PIPE_BUSY) &&
 				!errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
-				return nil, false, err
+				return nil, err
 			}
 		}
 		if time.Now().After(deadline) {
-			return nil, false, fmt.Errorf("灵动岛未连接，请先启动主程序。")
+			return nil, fmt.Errorf("灵动岛未连接，请先启动主程序。")
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	defer file.Close()
-	req := map[string]any{"version": 1, "command": command, "value": value}
-	line, err := json.Marshal(req)
-	if err != nil {
-		return nil, false, err
-	}
-	line = append(line, '\n')
-	if err := file.SetDeadline(time.Now().Add(pipeReadTimeout)); err != nil {
-		return nil, false, err
-	}
-	n, err := file.Write(line)
-	if err != nil {
-		return nil, n > 0, err
-	}
-	delivered := true
-	reader := bufio.NewReaderSize(file, 1<<16)
-	response, err := reader.ReadBytes('\n')
-	if err != nil {
-		return nil, delivered, err
-	}
-	var out map[string]any
-	if err := json.Unmarshal(response, &out); err != nil {
-		return nil, delivered, err
-	}
-	return out, delivered, nil
+}
+
+var defaultClient = newPipeClient(dialWindowsPipe, func() time.Duration { return pipeReadTimeout })
+
+// request performs one pipe round trip with the Rust client's retry rules.
+func request(command string, value any) (map[string]any, error) {
+	return defaultClient.request(`\\.\pipe\`+pipeName(), command, value)
+}
+
+// tryPipe connects (or reuses the persistent pipe), writes one request line and reads
+// one reply line. delivered reports whether the request reached the server in full.
+func tryPipe(command string, value any) (map[string]any, bool, error) {
+	return defaultClient.tryRoundTrip(`\\.\pipe\`+pipeName(), command, value)
 }
 
 // islandRunning mirrors io.rs island_running: probe the single-instance mutex.
@@ -332,18 +271,15 @@ func worker(data string, out chan<- *State) {
 		defer windows.CloseHandle(wake)
 	}
 	pid := decode(initial).ProcessID
-	var previous map[string]any
-	lastError := ""
+	var tracker pollTracker
 	for {
-		state, err := request("state", nil)
-		delay := 600 * time.Millisecond
+		emit, state, delay, unchanged, err := tracker.step(request)
 		if err != nil {
 			PumpTrace("state err=%v", err)
-			if lastError != err.Error() {
-				out <- &State{Err: err.Error()}
+			if emit != nil {
+				out <- emit
 			}
-			lastError = err.Error()
-		} else {
+		} else if !unchanged {
 			s := decode(state)
 			if pid != 0 && s.ProcessID != pid {
 				out <- &State{Exited: true}
@@ -357,11 +293,11 @@ func worker(data string, out chan<- *State) {
 			}
 			mm, _ := state["moduleManagement"].(map[string]any)
 			PumpTrace("state ok pid=%d phase=%v", pid, mm["phase"])
-			delay = pollInterval(state)
-			if lastError != "" || !sameSnapshot(previous, state) {
-				out <- s
+			if emit != nil {
+				out <- emit
 			}
-			previous, lastError = state, ""
+		} else if emit != nil {
+			out <- emit
 		}
 		// Lyric frames and commands wake immediately. Idle snapshots need no
 		// 90ms polling; playback keeps the original bound.
@@ -376,20 +312,6 @@ func worker(data string, out chan<- *State) {
 			return
 		}
 	}
-}
-
-func decode(raw map[string]any) *State {
-	s := &State{Raw: raw, Settings: map[string]any{}}
-	if v, ok := raw["version"].(string); ok {
-		s.Version = v
-	}
-	if v, ok := raw["processId"].(float64); ok {
-		s.ProcessID = uint32(v)
-	}
-	if v, ok := raw["settings"].(map[string]any); ok {
-		s.Settings = v
-	}
-	return s
 }
 
 func processAlive(pid uint32) bool {
@@ -410,48 +332,4 @@ func Request(command string, value any) (map[string]any, error) {
 	commandMu.Lock()
 	defer commandMu.Unlock()
 	return request(command, value)
-}
-
-// Parsed snapshots are immutable. Only the unused render counter is excluded;
-// lyrics, commands, errors, settings and pending navigation always participate.
-func sameSnapshot(previous, next map[string]any) bool {
-	if previous == nil || next == nil {
-		return false
-	}
-	visibleLen := func(m map[string]any) int {
-		if _, ok := m["renderFrames"]; ok {
-			return len(m) - 1
-		}
-		return len(m)
-	}
-	if visibleLen(previous) != visibleLen(next) {
-		return false
-	}
-	for key, value := range next {
-		if key == "renderFrames" {
-			continue
-		}
-		old, ok := previous[key]
-		if !ok || !reflect.DeepEqual(old, value) {
-			return false
-		}
-	}
-	return true
-}
-
-func pollInterval(state map[string]any) time.Duration {
-	if state["foregroundFullscreen"] == true {
-		return 500 * time.Millisecond
-	}
-	if playing, _ := state["isPlaying"].(bool); playing {
-		return 90 * time.Millisecond
-	}
-	if timers, ok := state["timers"].([]any); ok {
-		for _, raw := range timers {
-			if item, ok := raw.(map[string]any); ok && item["running"] == true {
-				return 150 * time.Millisecond
-			}
-		}
-	}
-	return 600 * time.Millisecond
 }

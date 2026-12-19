@@ -27,7 +27,7 @@ public:
     void checkAsync(std::wstring channel, std::wstring source);
     void downloadAsync(std::wstring channel, std::wstring source);
     void cancel();
-    bool launchInstall(const Path& appDir, std::wstring& outMessage);
+    bool launchInstall(const Path& appDir, std::wstring& outMessage, const std::wstring& displayId = {});
 
 private:
     struct State {

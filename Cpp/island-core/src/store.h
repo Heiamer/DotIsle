@@ -8,6 +8,7 @@
 #include <format>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace island {
 using namespace winrt::Windows::Data::Json;
@@ -95,6 +96,18 @@ struct Focus {
     void present(const Object& timer, Activity& card) const;
     void operate(View command, const Object& value, const Object& response);
     void changeTemplate(View command, const Object& value, const Object& response);
+    uint64_t revision() const { return revision_; }
+    uint64_t listRebuilds() const { return listRebuilds_; }
+    void invalidate() {
+        ++revision_;
+        cachedList_ = nullptr;
+    }
+
+private:
+    uint64_t revision_ = 0;
+    mutable Array cachedList_{nullptr};
+    mutable uint64_t cachedRevision_ = UINT64_MAX;
+    mutable uint64_t listRebuilds_ = 0;
 };
 struct Tasks {
     struct Draft {
@@ -113,5 +126,18 @@ struct Tasks {
     bool present(Activity& card, View preferred = {}) const;
     void operate(View command, const Object& value, const Object& response);
     Text poll();
+    uint64_t revision() const { return revision_; }
+    uint64_t listRebuilds() const { return listRebuilds_; }
+    void invalidate() {
+        ++revision_;
+        cachedList_ = nullptr;
+    }
+
+private:
+    uint64_t revision_ = 0;
+    mutable Array cachedList_{nullptr};
+    mutable uint64_t cachedRevision_ = UINT64_MAX;
+    mutable Text cachedToday_;
+    mutable uint64_t listRebuilds_ = 0;
 };
 } // namespace island

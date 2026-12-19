@@ -42,6 +42,15 @@ void Rules::load(const Path& directory, View today) {
         rules.error = L"usage.json 读取失败，原文件已保留";
         usageFile.clear();
     }
+    invalidate();
+}
+
+void Rules::resetDay(View today) {
+    date = today;
+    usage.Clear();
+    dirty = true;
+    stop();
+    invalidate();
 }
 
 void Rules::flush() {
@@ -54,6 +63,7 @@ void Rules::flush() {
 }
 
 Array Rules::list() const {
+    if (cachedList_ && cachedRevision_ == revision_ && cachedDate_ == date) return cachedList_;
     auto result = Array::Parse(rules.items.Stringify());
     for (auto item : result) {
         auto rule = item.GetObject();
@@ -63,7 +73,11 @@ Array Rules::list() const {
         rule.SetNamedValue(L"firedToday", flag(field(record, L"firedDate") == date));
         rule.SetNamedValue(L"disabledToday", flag(field(rule, L"disabledDate") == date));
     }
-    return result;
+    cachedList_ = result;
+    cachedRevision_ = revision_;
+    cachedDate_ = date;
+    ++listRebuilds_;
+    return cachedList_;
 }
 
 void Rules::operate(View command, const Object& value, const Object& response) {
@@ -136,16 +150,19 @@ void Rules::operate(View command, const Object& value, const Object& response) {
         }
     }
     std::erase_if(alerts, [&](auto& card) { return id.empty() || card.id == id; });
+    invalidate();
     response.SetNamedValue(L"rules", list());
 }
 
 void Rules::sample(const Tasks& clock, Text path, double elapsed, bool entry, bool daily, bool allowed) {
+    bool listChanged = false;
     if (date != clock.today) {
         usage.Clear();
         date = clock.today;
         dirty = true;
         alerts.clear();
         elapsed = 0;
+        listChanged = true;
     }
     bool entered = !samePath(path, current);
     if (entered) {
@@ -155,7 +172,10 @@ void Rules::sample(const Tasks& clock, Text path, double elapsed, bool entry, bo
     allowed &= monitoring;
     monitoring = true;
     if (!allowed) alerts.clear();
-    if (!allowed || current.empty() || !rules.error.empty()) return;
+    if (!allowed || current.empty() || !rules.error.empty()) {
+        if (listChanged) invalidate();
+        return;
+    }
     bool persist = false;
     for (auto item : rules.items) {
         auto rule = item.GetObject();
@@ -183,6 +203,7 @@ void Rules::sample(const Tasks& clock, Text path, double elapsed, bool entry, bo
             record.SetNamedValue(L"accumulatedMs", num(amount));
             if (!usage.HasKey(id)) usage.SetNamedValue(id, record);
             dirty = true;
+            listChanged = true;
             if (field(record, L"firedDate") == date ||
                 amount < std::max(rule.GetNamedNumber(L"thresholdMinutes") * 60000,
                                   record.GetNamedNumber(L"snoozeTargetMs", 0)))
@@ -197,7 +218,11 @@ void Rules::sample(const Tasks& clock, Text path, double elapsed, bool entry, bo
         card.value = clock.now;
         if (alerts.size() < 32) alerts.push_back(std::move(card));
     }
-    if (persist) rules.commit(rules.items);
+    if (persist) {
+        rules.commit(rules.items);
+        listChanged = true;
+    }
+    if (listChanged) invalidate();
     if (!alerts.empty()) flush();
 }
 

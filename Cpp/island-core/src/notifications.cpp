@@ -27,6 +27,7 @@ void Notifications::load(const Path& directory, unsigned days) {
         for (auto key : {L"appId", L"appName", L"title", L"body", L"date", L"clock"})
             event.GetNamedString(key);
     });
+    invalidate();
     prune(days);
 }
 
@@ -41,6 +42,7 @@ void Notifications::prune(unsigned days) {
     if (next.Size() == history.items.Size()) return;
     try {
         history.commit(next);
+        invalidate();
     } catch (...) {
         failure = L"历史记录清理失败";
     }
@@ -53,14 +55,19 @@ void Notifications::clear(View kind) {
         for (auto event : history.items)
             if (field(event.GetObject(), L"kind") != kind) next.Append(event);
     history.commit(next);
+    invalidate();
     failure.clear();
 }
 
 Array Notifications::list() const {
+    if (cachedList_ && cachedRevision_ == revision_) return cachedList_;
     Array events;
     for (unsigned index = history.items.Size(); index > 0; --index)
         events.Append(history.items.GetAt(index - 1));
-    return events;
+    cachedList_ = events;
+    cachedRevision_ = revision_;
+    ++listRebuilds_;
+    return cachedList_;
 }
 
 Text Notifications::record(View kind, const Activity& card, const Tasks& clock, bool unread) {
@@ -95,6 +102,7 @@ Text Notifications::record(View kind, const Activity& card, const Tasks& clock, 
     next.Append(event);
     try {
         history.commit(next);
+        invalidate();
         failure.clear();
         return recordId;
     } catch (...) {
@@ -134,6 +142,7 @@ bool Notifications::markRead(View id) {
     if (!changed) return false;
     try {
         history.commit(next);
+        invalidate();
         failure.clear();
         return true;
     } catch (...) {
@@ -157,6 +166,7 @@ bool Notifications::markAllRead() {
     if (!changed) return false;
     try {
         history.commit(next);
+        invalidate();
         failure.clear();
         return true;
     } catch (...) {
@@ -179,6 +189,7 @@ bool Notifications::dismiss(View id) {
     if (!removed) return false;
     try {
         history.commit(next);
+        invalidate();
         failure.clear();
         return true;
     } catch (...) {
