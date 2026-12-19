@@ -2,6 +2,8 @@
 
 #include "cc/d2d_renderer.h"
 #include "cc/appearance_model.h"
+#include "cc/i18n.h"
+#include "cc/text_input.h"
 #include "squircle.h"
 
 #include <algorithm>
@@ -1210,7 +1212,7 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                 drawIcon(item.icon, ib.x + 9.0f, ib.y + 9.0f, 18.0f,
                          isRecording ? theme.inkOnAccent : theme.accentSolid);
 
-                const bool hasClear = (item.valueText != "尚未设置" && !isRecording);
+                const bool hasClear = (item.valueText != "尚未设置" && item.valueText != "Not set" && !isRecording);
                 const float clearReserve = hasClear ? 44.0f : 12.0f;
                 const float statusW = 54.0f;
                 const float statusH = 22.0f;
@@ -1245,6 +1247,84 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                          13.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
                 drawText(item.subtitle, Rect{tx, r.y + 31.0f, maxTextW, 18.0f},
                          11.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+                break;
+            }
+            case LayoutItemKind::TextInput: {
+                const Color bg = theme.highContrast
+                                     ? theme.cardBg
+                                     : (focused ? theme.cardElevatedBg
+                                                : (hovered ? theme.tileOffHoverBg : theme.tileOffBg));
+                const Color border = focused
+                                         ? theme.accentSolid
+                                         : (theme.highContrast ? theme.borderStrong : theme.tileOffBorder);
+                drawSquircleFilled(r, item.radius, bg);
+                drawSquircleStroke(r, item.radius, border,
+                                   focused ? 1.8f : (theme.highContrast ? 1.5f : 1.0f));
+
+                const float textX = r.x + 32.0f;
+                const float textW = std::max(24.0f, r.right() - 12.0f - textX);
+                drawIcon(item.icon, r.x + 10.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f,
+                         focused ? theme.accentSolid : theme.inkSecondary);
+
+                const bool isEmpty = item.title.empty();
+                std::string displayText;
+                if (isEmpty) {
+                    displayText = item.placeholder;
+                } else if (item.password) {
+                    const std::size_t cpCount = utf8CodePointCount(item.title);
+                    displayText.reserve(cpCount * 3);
+                    for (std::size_t k = 0; k < cpCount; ++k) displayText += "\xE2\x80\xA2";
+                } else {
+                    displayText = item.title;
+                }
+
+                const float scaledFontSize = 12.5f * std::clamp(currentTextScale_, 1.0f, 2.0f);
+                if (focused && item.textSelected && !isEmpty) {
+                    drawSquircleFilled(Rect{textX, r.y + 6.0f, textW, std::max(12.0f, r.h - 12.0f)},
+                                       4.0f, theme.accentSoftBg);
+                }
+                const Color textColor = isEmpty ? (theme.highContrast ? theme.inkSecondary : theme.inkTertiary)
+                                                : theme.inkPrimary;
+                drawText(displayText, Rect{textX, r.y, textW, r.h}, 12.5f,
+                         DWRITE_FONT_WEIGHT_REGULAR, textColor, DWRITE_TEXT_ALIGNMENT_LEADING);
+
+                if (focused && dwrite_) {
+                    float caretOffset = 0.0f;
+                    const std::size_t prefixBytes = std::min(item.cursorByte, item.title.size());
+                    if (prefixBytes > 0) {
+                        std::string prefixDisplay;
+                        if (item.password) {
+                            const std::size_t cpCount =
+                                utf8CodePointCount(std::string_view(item.title).substr(0, prefixBytes));
+                            prefixDisplay.reserve(cpCount * 3);
+                            for (std::size_t k = 0; k < cpCount; ++k) prefixDisplay += "\xE2\x80\xA2";
+                        } else {
+                            prefixDisplay = item.title.substr(0, prefixBytes);
+                        }
+                        if (auto* fmt = cachedTextFormat(scaledFontSize, DWRITE_FONT_WEIGHT_REGULAR,
+                                                         DWRITE_TEXT_ALIGNMENT_LEADING)) {
+                            const std::wstring wPrefix = utf8ToWide(prefixDisplay);
+                            ComPtr<IDWriteTextLayout> layout;
+                            if (SUCCEEDED(dwrite_->CreateTextLayout(wPrefix.c_str(),
+                                                                    static_cast<UINT32>(wPrefix.size()),
+                                                                    fmt, 4096.0f, r.h, &layout)) &&
+                                layout) {
+                                DWRITE_TEXT_METRICS metrics{};
+                                if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+                                    caretOffset = metrics.widthIncludingTrailingWhitespace;
+                                }
+                            }
+                        }
+                    }
+                    const float caretX = std::clamp(textX + caretOffset, textX, textX + textW - 2.0f);
+                    if (auto* caretBrush = useSolidBrush(theme.accentSolid)) {
+                        dc_->FillRoundedRectangle(
+                            D2D1::RoundedRect(
+                                D2D1::RectF(caretX, r.y + 7.0f, caretX + 1.6f, r.bottom() - 7.0f),
+                                0.8f, 0.8f),
+                            caretBrush);
+                    }
+                }
                 break;
             }
         }

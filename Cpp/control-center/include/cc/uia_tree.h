@@ -19,6 +19,7 @@ enum class UiaRole {
     Tab,
     TabItem,
     Text,
+    Edit,
     Group,
     StatusBar,
 };
@@ -53,6 +54,7 @@ struct UiaControlNode {
     bool isEnabled = true;
     bool isFocusable = false;
     bool isOffscreen = false;
+    bool isPassword = false;
     bool isLiveRegion = false;
     UiaLiveSetting liveSetting = UiaLiveSetting::Off;
     std::uint32_t patterns = kUiaPatternNone;

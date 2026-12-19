@@ -190,6 +190,19 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
         node.patterns = item.interactive ? (kUiaPatternInvoke | kUiaPatternValue) : kUiaPatternValue;
         break;
 
+    case LayoutItemKind::TextInput: {
+        const std::string& rawText = !item.title.empty() ? item.title : item.valueText;
+        node.role = UiaRole::Edit;
+        node.name = !item.placeholder.empty() ? item.placeholder : item.id;
+        node.isEnabled = item.interactive;
+        node.isFocusable = item.interactive;
+        node.isPassword = item.password;
+        if (node.helpText.empty()) node.helpText = item.placeholder;
+        node.value = item.password ? (rawText.empty() ? std::string{} : std::string{"••••••••"}) : rawText;
+        node.patterns = kUiaPatternValue;
+        break;
+    }
+
     case LayoutItemKind::BentoCard:
     case LayoutItemKind::HeroPreviewCard:
     case LayoutItemKind::CompactPreviewStrip:
@@ -231,6 +244,8 @@ std::string_view uiaRoleName(UiaRole role) noexcept {
         return "TabItem";
     case UiaRole::Text:
         return "Text";
+    case UiaRole::Edit:
+        return "Edit";
     case UiaRole::Group:
         return "Group";
     case UiaRole::StatusBar:

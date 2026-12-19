@@ -579,6 +579,15 @@ IconDefinition buildIcon(IconId id) {
                 L(16.8f, 15.0f, false, 1.85f),
             };
             break;
+
+        case IconId::Search:
+            // Clean magnifying glass
+            def.commands = {
+                Circ(11.0f, 11.0f, 6.4f, false, 1.85f),
+                M(15.8f, 15.8f, false, 1.95f),
+                L(20.0f, 20.0f, false, 1.95f),
+            };
+            break;
     }
     return def;
 }
@@ -586,7 +595,7 @@ IconDefinition buildIcon(IconId id) {
 } // namespace
 
 const IconDefinition& getIcon(IconId id) {
-    static const std::array<IconDefinition, 48> kIcons = {
+    static const std::array<IconDefinition, 49> kIcons = {
         buildIcon(IconId::BrandMark),
         buildIcon(IconId::Overview),
         buildIcon(IconId::Island),
@@ -635,6 +644,7 @@ const IconDefinition& getIcon(IconId id) {
         buildIcon(IconId::RotateCcw),
         buildIcon(IconId::Info),
         buildIcon(IconId::Terminal),
+        buildIcon(IconId::Search),
     };
     return kIcons[static_cast<std::size_t>(id)];
 }

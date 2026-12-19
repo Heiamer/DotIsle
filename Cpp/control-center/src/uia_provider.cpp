@@ -58,6 +58,8 @@ CONTROLTYPEID toUiaControlType(UiaRole role) noexcept {
         return UIA_TabItemControlTypeId;
     case UiaRole::Text:
         return UIA_TextControlTypeId;
+    case UiaRole::Edit:
+        return UIA_EditControlTypeId;
     case UiaRole::Group:
         return UIA_GroupControlTypeId;
     case UiaRole::StatusBar:
@@ -84,6 +86,8 @@ const wchar_t* localizedControlType(UiaRole role) noexcept {
         return L"导航项";
     case UiaRole::Text:
         return L"文本";
+    case UiaRole::Edit:
+        return L"输入框";
     case UiaRole::Group:
         return L"分组";
     case UiaRole::StatusBar:
@@ -373,6 +377,10 @@ public:
             pRetVal->vt = VT_BOOL;
             pRetVal->boolVal = node->isOffscreen ? VARIANT_TRUE : VARIANT_FALSE;
             return S_OK;
+        case UIA_IsPasswordPropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = node->isPassword ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
         case UIA_IsControlElementPropertyId:
         case UIA_IsContentElementPropertyId:
             pRetVal->vt = VT_BOOL;
@@ -478,7 +486,7 @@ public:
         if (!state || !state->isAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
         auto node = state->findNode(nodeId_);
         if (!node) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (node->role == UiaRole::Slider) {
+        if (node->role == UiaRole::Slider || node->role == UiaRole::Edit) {
             *pRetVal = node->isEnabled ? FALSE : TRUE;
         } else {
             *pRetVal = TRUE;

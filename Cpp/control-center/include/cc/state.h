@@ -2,6 +2,7 @@
 
 #include "cc/ipc_client.h"
 #include "cc/settings_store.h"
+#include "cc/text_input.h"
 #include "cc/theme.h"
 #include "cc/widget_catalog.h"
 
@@ -58,6 +59,16 @@ struct ControlCenterState {
     // Accessibility state (Windows High Contrast & TextScaleFactor)
     bool highContrast = false;
     float textScaleFactor = 1.0f;
+
+    // Text input states (Settings Search, Custom Notification Filter, Custom AI Quota API, IMAP Mailbox)
+    TextInputState searchInput{};
+    TextInputState customNotifAppInput{};
+    TextInputState customQuotaNameInput{};
+    TextInputState customQuotaEndpointInput{};
+    TextInputState customQuotaKeyInput{};
+    TextInputState imapServerInput{};
+    TextInputState imapAddressInput{};
+    TextInputState imapPasswordInput{};
 };
 
 } // namespace dotisle::cc

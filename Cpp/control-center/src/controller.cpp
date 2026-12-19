@@ -1,8 +1,10 @@
 #include "cc/controller.h"
 #include "cc/appearance_model.h"
+#include "cc/i18n.h"
 #include "cc/system_model.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 namespace dotisle::cc {
@@ -65,6 +67,37 @@ Controller::LayoutSignature Controller::currentLayoutSignature() const {
         .unreadInboxSystemUnread = state_.live.unreadInbox.systemUnread,
         .unreadInboxMailUnread = state_.live.unreadInbox.mailUnread,
         .unreadInboxPluginUnread = state_.live.unreadInbox.pluginUnread,
+        .language = s.language,
+        .resolvedLocale = i18n::resolveLocale(s.language),
+        .searchValue = state_.searchInput.value,
+        .searchCursor = state_.searchInput.cursorByte,
+        .searchSelected = state_.searchInput.selectAll,
+        .customNotifValue = state_.customNotifAppInput.value,
+        .customNotifCursor = state_.customNotifAppInput.cursorByte,
+        .quotaNameValue = state_.customQuotaNameInput.value,
+        .quotaEndpointValue = state_.customQuotaEndpointInput.value,
+        .quotaKeyValue = state_.customQuotaKeyInput.value,
+        .imapServerValue = state_.imapServerInput.value,
+        .imapAddressValue = state_.imapAddressInput.value,
+        .imapPasswordValue = state_.imapPasswordInput.value,
+        .activeInputCursor = [this]() -> std::size_t {
+            if (const auto* inp = const_cast<Controller*>(this)->resolveTextInput(state_.focusedId)) {
+                return inp->cursorByte;
+            }
+            return 0;
+        }(),
+        .activeInputSelected = [this]() -> bool {
+            if (const auto* inp = const_cast<Controller*>(this)->resolveTextInput(state_.focusedId)) {
+                return inp->selectAll;
+            }
+            return false;
+        }(),
+        .notifAllowedCount = s.notificationAllowedApps.size(),
+        .notifBlockedCount = s.notificationBlockedApps.size(),
+        .aiQuotaSourceCount = s.aiQuotaSources.size(),
+        .imapSavedServer = s.imapAccount.server,
+        .imapSavedAddress = s.imapAccount.address,
+        .imapHasPassword = s.imapAccount.hasPassword,
         .calendarEnabled = s.calendarSync.enabled,
         .calendarShowTodos = s.calendarSync.showTodos,
         .calendarOneClickJoin = s.calendarSync.oneClickJoinEnabled,
@@ -411,6 +444,35 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     auto& s = state_.store.settings();
 
     // Navigation items
+    if (item.id == "btn_search_clear") {
+        if (state_.searchInput.clear()) {
+            return true;
+        }
+        return false;
+    }
+    if (item.id.starts_with("search_result_")) {
+        const std::string targetId = item.id.substr(14);
+        const std::string loc = i18n::resolveLocale(s.language);
+        const auto results = searchSettingsCatalog(state_.searchInput.value, loc, 12);
+        for (const auto& res : results) {
+            if (res.id == targetId) {
+                state_.activePage = res.page;
+                state_.scrollOffsetY = 0.0f;
+                state_.searchInput.clear();
+                state_.focusedId.clear();
+                return true;
+            }
+        }
+        return false;
+    }
+    if (item.kind == LayoutItemKind::TextInput) {
+        if (auto* inp = resolveTextInput(item.id)) {
+            inp->selectAll = false;
+            inp->moveEnd();
+        }
+        state_.focusedId = item.id;
+        return true;
+    }
     if (item.id == "nav_overview") { state_.activePage = PageId::Overview; state_.scrollOffsetY = 0.0f; return true; }
     if (item.id == "nav_island_core" || item.id == "jump_island_core") {
         state_.activePage = PageId::IslandCore;
@@ -961,6 +1023,27 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         emitSetting(state_.filterAppsEditingBlacklist ? "NotificationBlockedApps" : "NotificationAllowedApps",
                     JsonValue(std::move(arr)));
         return true;
+    }
+    if (item.id == "btn_notif_add_app") {
+        return submitCustomNotifApp();
+    }
+    if (item.id == "btn_quota_add_source") {
+        return submitCustomQuotaSource();
+    }
+    if (item.id.starts_with("btn_quota_remove_")) {
+        const std::string targetId = item.id.substr(17);
+        const auto oldSize = s.aiQuotaSources.size();
+        std::erase_if(s.aiQuotaSources, [&](const AiQuotaSourceItem& src) { return src.id == targetId; });
+        if (s.aiQuotaSources.size() != oldSize) {
+            JsonValue payload = JsonValue::object();
+            payload.set("id", targetId);
+            emitExtensionCommand("aiQuotaSourceRemove", payload);
+            return true;
+        }
+        return false;
+    }
+    if (item.id == "btn_imap_save") {
+        return submitImapAccount();
     }
 
     // AI Quota controls
@@ -1613,6 +1696,20 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         return true;
     }
 
+    // Language selector segmented control (Auto / 简体中文 / English)
+    if (item.id == "seg_sys_language" && !item.options.empty()) {
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = std::clamp(static_cast<int>(rel * static_cast<float>(item.options.size())), 0, 2);
+        const std::string nextLang = i18n::languageSettingByIndex(idx);
+        if (s.language != nextLang) {
+            s.language = nextLang;
+            i18n::setLanguage(s.language);
+            emitSetting("Language", s.language);
+            return true;
+        }
+        return false;
+    }
+
     // Default start page segmented control
     if (item.id == "seg_sys_start_page" && !item.options.empty()) {
         const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
@@ -1851,11 +1948,28 @@ bool Controller::onPointerDown(float x, float y) {
     const auto& tree = cachedLayout();
     const auto* hit = hitTest(tree, x, y);
     if (!hit) {
+        const bool hadFocus = !state_.focusedId.empty();
         state_.pressedId.clear();
-        return false;
+        if (isTextInputFocused()) {
+            state_.focusedId.clear();
+            layoutDirty_ = true;
+            return true;
+        }
+        return hadFocus && false;
     }
+    const bool focusChanged = (state_.focusedId != hit->id);
     state_.pressedId = hit->id;
     state_.focusedId = hit->id;
+    if (hit->kind == LayoutItemKind::TextInput) {
+        if (auto* inp = resolveTextInput(hit->id)) {
+            inp->selectAll = false;
+            inp->moveEnd();
+        }
+        if (focusChanged) {
+            layoutDirty_ = true;
+        }
+        return true;
+    }
     if (hit->kind == LayoutItemKind::ThickSlider) {
         const LayoutItem sliderCopy = *hit;
         state_.draggingSliderId = sliderCopy.id;
@@ -1958,7 +2072,246 @@ bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
     return true;
 }
 
+TextInputState* Controller::resolveTextInput(std::string_view id) noexcept {
+    if (id == "input_settings_search") return &state_.searchInput;
+    if (id == "input_notif_custom_app") return &state_.customNotifAppInput;
+    if (id == "input_quota_source_name") return &state_.customQuotaNameInput;
+    if (id == "input_quota_source_endpoint") return &state_.customQuotaEndpointInput;
+    if (id == "input_quota_source_key") return &state_.customQuotaKeyInput;
+    if (id == "input_imap_server") return &state_.imapServerInput;
+    if (id == "input_imap_address") return &state_.imapAddressInput;
+    if (id == "input_imap_password") return &state_.imapPasswordInput;
+    return nullptr;
+}
+
+bool Controller::isTextInputFocused() const noexcept {
+    return const_cast<Controller*>(this)->resolveTextInput(state_.focusedId) != nullptr;
+}
+
+bool Controller::onTextInput(std::string_view utf8) {
+    auto* inp = resolveTextInput(state_.focusedId);
+    if (!inp) return false;
+    if (!inp->insertUtf8(utf8)) return false;
+    layoutDirty_ = true;
+    return true;
+}
+
+bool Controller::submitCustomNotifApp() {
+    auto& raw = state_.customNotifAppInput.value;
+    std::size_t start = 0;
+    while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start]))) ++start;
+    std::size_t end = raw.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+    const std::string trimmed = raw.substr(start, end - start);
+    if (trimmed.empty()) return false;
+
+    auto& s = state_.store.settings();
+    auto& targetList = state_.filterAppsEditingBlacklist ? s.notificationBlockedApps : s.notificationAllowedApps;
+    if (!containsFilterApp(targetList, trimmed)) {
+        targetList.push_back(trimmed);
+    }
+    state_.customNotifAppInput.clear();
+
+    JsonArray arr;
+    arr.reserve(targetList.size());
+    for (const auto& app : targetList) {
+        arr.push_back(JsonValue(app));
+    }
+    emitSetting(state_.filterAppsEditingBlacklist ? "NotificationBlockedApps" : "NotificationAllowedApps",
+                JsonValue(std::move(arr)));
+    layoutDirty_ = true;
+    return true;
+}
+
+bool Controller::submitCustomQuotaSource() {
+    auto trim = [](std::string_view sv) {
+        std::size_t a = 0;
+        while (a < sv.size() && std::isspace(static_cast<unsigned char>(sv[a]))) ++a;
+        std::size_t b = sv.size();
+        while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1]))) --b;
+        return std::string(sv.substr(a, b - a));
+    };
+    const std::string name = trim(state_.customQuotaNameInput.value);
+    const std::string endpoint = trim(state_.customQuotaEndpointInput.value);
+    const std::string apiKey = trim(state_.customQuotaKeyInput.value);
+    const std::string loc = i18n::resolveLocale(state_.store.settings().language);
+    if (name.empty() || endpoint.empty()) {
+        state_.systemStatusBanner = i18n::trFor(loc, "cc.quota.custom_invalid", "请填写自定义来源名称和 Endpoint");
+        layoutDirty_ = true;
+        return true;
+    }
+
+    auto& s = state_.store.settings();
+    std::string slug = "custom-" + std::to_string(s.aiQuotaSources.size() + 1);
+    for (int attempt = 1; attempt <= 100; ++attempt) {
+        bool exists = false;
+        for (const auto& existing : s.aiQuotaSources) {
+            if (existing.id == slug) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) break;
+        slug = "custom-" + std::to_string(s.aiQuotaSources.size() + 1 + static_cast<std::size_t>(attempt));
+    }
+
+    AiQuotaSourceItem item{};
+    item.id = slug;
+    item.provider = "custom";
+    item.name = name;
+    item.site = endpoint;
+    item.maskedCredential = maskSecretToken(apiKey);
+    s.aiQuotaSources.push_back(item);
+
+    JsonValue payload = item.toJson();
+    if (!apiKey.empty()) {
+        payload.set("apiKey", apiKey);
+    }
+
+    state_.customQuotaNameInput.clear();
+    state_.customQuotaEndpointInput.clear();
+    state_.customQuotaKeyInput.clear();
+    state_.systemStatusBanner = i18n::trFor(loc, "cc.quota.custom_added", "已添加自定义 AI 额度 API 源");
+    emitExtensionCommand("aiQuotaSourceAdd", payload);
+    layoutDirty_ = true;
+    return true;
+}
+
+bool Controller::submitImapAccount() {
+    auto trim = [](std::string_view sv) {
+        std::size_t a = 0;
+        while (a < sv.size() && std::isspace(static_cast<unsigned char>(sv[a]))) ++a;
+        std::size_t b = sv.size();
+        while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1]))) --b;
+        return std::string(sv.substr(a, b - a));
+    };
+    const std::string server = trim(state_.imapServerInput.value);
+    const std::string address = trim(state_.imapAddressInput.value);
+    const std::string password = trim(state_.imapPasswordInput.value);
+    const std::string loc = i18n::resolveLocale(state_.store.settings().language);
+    if (server.empty() || address.empty()) {
+        state_.systemStatusBanner = i18n::trFor(loc, "cc.imap.invalid", "请填写 IMAP 服务器与邮箱账号");
+        layoutDirty_ = true;
+        return true;
+    }
+
+    auto& s = state_.store.settings();
+    s.imapAccount.server = server;
+    s.imapAccount.address = address;
+    if (!password.empty()) {
+        s.imapAccount.hasPassword = true;
+        s.imapAccount.maskedPassword = maskSecretToken(password);
+    }
+    s.imapAccount.clamp();
+
+    JsonValue payload = s.imapAccount.toJson();
+    if (!password.empty()) {
+        payload.set("secret", password);
+    }
+
+    // Never retain plaintext password in memory after submission.
+    state_.imapPasswordInput.clear();
+    state_.systemStatusBanner = i18n::trFor(loc, "cc.imap.saved", "IMAP 邮箱配置已安全保存");
+    emitExtensionCommand("mailImapConfigure", payload);
+    layoutDirty_ = true;
+    return true;
+}
+
+bool Controller::submitSearchJump() {
+    const std::string loc = i18n::resolveLocale(state_.store.settings().language);
+    const auto results = searchSettingsCatalog(state_.searchInput.value, loc, 1);
+    if (results.empty()) return false;
+    state_.activePage = results.front().page;
+    state_.scrollOffsetY = 0.0f;
+    state_.searchInput.clear();
+    state_.focusedId.clear();
+    layoutDirty_ = true;
+    return true;
+}
+
 bool Controller::onKeyDown(KeyCode key, bool reverse) {
+    if (auto* activeInput = resolveTextInput(state_.focusedId)) {
+        if (key == KeyCode::Backspace) {
+            if (activeInput->backspace()) {
+                layoutDirty_ = true;
+                return true;
+            }
+            return false;
+        }
+        if (key == KeyCode::Delete) {
+            if (activeInput->deleteForward()) {
+                layoutDirty_ = true;
+                return true;
+            }
+            return false;
+        }
+        if (key == KeyCode::Left) {
+            if (activeInput->moveLeft()) {
+                layoutDirty_ = true;
+                return true;
+            }
+            return false;
+        }
+        if (key == KeyCode::Right) {
+            if (activeInput->moveRight()) {
+                layoutDirty_ = true;
+                return true;
+            }
+            return false;
+        }
+        if (key == KeyCode::Home) {
+            if (activeInput->moveHome()) {
+                layoutDirty_ = true;
+                return true;
+            }
+            return false;
+        }
+        if (key == KeyCode::End) {
+            if (activeInput->moveEnd()) {
+                layoutDirty_ = true;
+                return true;
+            }
+            return false;
+        }
+        if (key == KeyCode::SelectAll) {
+            if (activeInput->selectAllText()) {
+                layoutDirty_ = true;
+                return true;
+            }
+            return false;
+        }
+        if (key == KeyCode::Escape) {
+            if (state_.focusedId == "input_settings_search" && !activeInput->value.empty()) {
+                activeInput->clear();
+            } else {
+                activeInput->selectAll = false;
+            }
+            state_.focusedId.clear();
+            layoutDirty_ = true;
+            return true;
+        }
+        if (key == KeyCode::Enter) {
+            if (state_.focusedId == "input_settings_search") return submitSearchJump();
+            if (state_.focusedId == "input_notif_custom_app") return submitCustomNotifApp();
+            if (state_.focusedId == "input_quota_source_name" || state_.focusedId == "input_quota_source_endpoint" ||
+                state_.focusedId == "input_quota_source_key") {
+                return submitCustomQuotaSource();
+            }
+            if (state_.focusedId == "input_imap_server" || state_.focusedId == "input_imap_address" ||
+                state_.focusedId == "input_imap_password") {
+                return submitImapAccount();
+            }
+            return false;
+        }
+        if (key == KeyCode::Space) {
+            if (activeInput->insertUtf8(" ")) {
+                layoutDirty_ = true;
+                return true;
+            }
+            return false;
+        }
+    }
+
     if (key == KeyCode::Escape && state_.confirmFactoryResetPending) {
         state_.confirmFactoryResetPending = false;
         state_.backupStatusMessage = "已取消恢复默认操作";

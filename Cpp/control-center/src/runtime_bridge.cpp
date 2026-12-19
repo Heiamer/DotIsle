@@ -1,5 +1,6 @@
 #include "cc/runtime_bridge.h"
 #include "cc/config_backup.h"
+#include "cc/i18n.h"
 #include "cc/system_model.h"
 
 #include <algorithm>
@@ -554,6 +555,17 @@ void RuntimeBridge::applyThemeFromSettings(bool notifyPlatform) {
     }
 }
 
+void RuntimeBridge::applyLanguageFromSettings(bool notifyPlatform) {
+    const std::string prevLocale = i18n::currentLocale();
+    const std::string norm = i18n::normalizeLanguageSetting(state_.store.settings().language);
+    state_.store.settings().language = norm;
+    i18n::setLanguage(norm);
+    const bool changed = (prevLocale != i18n::currentLocale());
+    if (notifyPlatform && changed && ops_.onLanguageChanged) {
+        ops_.onLanguageChanged();
+    }
+}
+
 void RuntimeBridge::refreshBackupSummary() {
     const auto dir = activeDataDir();
     if (dir.empty()) {
@@ -590,6 +602,7 @@ void RuntimeBridge::notifyCoreSettingsReloaded(std::string_view onlineMessage, s
         if (resp.payload.isObject() && resp.payload.find("settings") != nullptr) {
             applyStateSnapshot(resp.payload, state_.live, state_.store);
             applyThemeFromSettings(true);
+            applyLanguageFromSettings(true);
         }
         state_.backupStatusMessage = std::string(onlineMessage);
         state_.systemStatusBanner = state_.backupStatusMessage;
@@ -625,6 +638,7 @@ bool RuntimeBridge::applyPolledResponse(const IpcResponse& resp, bool* outChange
         bool changed = (!prevConnected || dump != lastPolledPayloadDump_);
         applyStateSnapshot(resp.payload, state_.live, state_.store);
         applyThemeFromSettings(true);
+        applyLanguageFromSettings(true);
         if (prevTheme != state_.themeMode) {
             changed = true;
         }
@@ -721,8 +735,16 @@ void RuntimeBridge::bootstrap(bool queryServerSync) {
         }
     }
 
-    // 4. Apply initial theme, backup summary, and configured start page.
+    // 4. Apply initial theme, language, backup summary, and configured start page.
+    i18n::init({}, state_.store.settings().language);
     applyThemeFromSettings(true);
+    applyLanguageFromSettings(true);
+    if (state_.imapServerInput.value.empty() && !state_.store.settings().imapAccount.server.empty()) {
+        state_.imapServerInput.setText(state_.store.settings().imapAccount.server);
+    }
+    if (state_.imapAddressInput.value.empty() && !state_.store.settings().imapAccount.address.empty()) {
+        state_.imapAddressInput.setText(state_.store.settings().imapAccount.address);
+    }
     refreshBackupSummary();
     const auto startRoute = resolvePendingPageRoute(state_.store.settings().controlCenterStartPage);
     state_.activePage = startRoute.page;
@@ -738,6 +760,8 @@ bool RuntimeBridge::pollState() {
 void RuntimeBridge::handleSettingChanged(std::string_view key, const JsonValue& value) {
     if (key == "SettingsTheme") {
         applyThemeFromSettings(true);
+    } else if (key == "Language") {
+        applyLanguageFromSettings(true);
     }
 
     JsonValue payload = JsonValue::object();
@@ -954,8 +978,9 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
 
     if (resp.offline) {
         state_.live.connected = false;
-        if (command == "aiQuotaConfigure" || command == "aiSessionConfigure" || command == "reminderPluginConfigure" ||
-            command == "extensionSetEnabled") {
+        if (command == "aiQuotaConfigure" || command == "aiQuotaSourceAdd" || command == "aiQuotaSourceRemove" ||
+            command == "aiSessionConfigure" || command == "reminderPluginConfigure" ||
+            command == "extensionSetEnabled" || command == "mailImapConfigure") {
             persistOffline("离线模式：扩展与提醒设置已写入 settings.json");
         } else if (command == "setClipboardConfig") {
             persistOffline("离线模式：剪贴板历史设置已原子保存至 settings.json");
@@ -1183,6 +1208,7 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
             return;
         }
         applyThemeFromSettings(true);
+        applyLanguageFromSettings(true);
         const std::string backupHint = res.backupPath.filename().string();
         notifyCoreSettingsReloaded("已导入配置并通知灵动岛热重载生效（回滚备份：" + backupHint + "）",
                                    "离线模式：已导入配置并原子落盘（回滚备份：" + backupHint + "）");
@@ -1198,6 +1224,7 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
             return;
         }
         applyThemeFromSettings(true);
+        applyLanguageFromSettings(true);
         const std::string backupHint = res.backupPath.filename().string();
         notifyCoreSettingsReloaded("已恢复出厂默认并通知灵动岛热重载生效（保护备份：" + backupHint + "）",
                                    "离线模式：已恢复出厂默认并原子落盘（保护备份：" + backupHint + "）");
@@ -1213,6 +1240,7 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
             return;
         }
         applyThemeFromSettings(true);
+        applyLanguageFromSettings(true);
         const std::string restoredName = res.restoredFromPath.filename().string();
         notifyCoreSettingsReloaded("已恢复最近备份 " + restoredName + " 并热重载生效",
                                    "离线模式：已恢复最近备份 " + restoredName + " 并原子落盘");

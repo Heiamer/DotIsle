@@ -92,6 +92,7 @@ struct IslandSettings {
     AiSessionMonitorSettings aiSessionMonitor{};
     ImAggregatorSettings imAggregator{};
     ReminderPluginConfig reminderPlugins{};
+    ImapAccountSettings imapAccount{};
     bool mailExtensionEnabled = true;
     bool verificationCodeEnabled = true;
     bool todoRemindersEnabled = true;
@@ -109,6 +110,7 @@ struct IslandSettings {
     bool autoCheckUpdatesEnabled = false;
     std::string updateChannel = "stable"; // "stable", "beta"
     std::string updateSource = "gitcode"; // "gitcode", "github", "gitee"
+    std::string language = "auto";        // "auto", "zh-CN", "en-US"
 
     // Step 5: Multi-monitor independent islands & lightweight plugin cards
     MultiMonitorSettings multiMonitor{};
