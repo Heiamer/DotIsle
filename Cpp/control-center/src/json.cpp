@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <sstream>
+#include <unordered_map>
 
 namespace dotisle::cc {
 
@@ -33,6 +34,7 @@ public:
 private:
     std::string_view src_;
     std::size_t pos_ = 0;
+    std::size_t depth_ = 0;
 
     void skipWs() {
         while (pos_ < src_.size()) {
@@ -191,7 +193,13 @@ private:
     }
 
     std::optional<JsonValue> parseArray() {
+        if (depth_ >= kMaxJsonDepth) return std::nullopt;
         if (!consume('[')) return std::nullopt;
+        ++depth_;
+        struct DepthGuard {
+            std::size_t& depth;
+            ~DepthGuard() { --depth; }
+        } guard{depth_};
         JsonArray arr;
         skipWs();
         if (consume(']')) return JsonValue(std::move(arr));
@@ -206,8 +214,15 @@ private:
     }
 
     std::optional<JsonValue> parseObject() {
+        if (depth_ >= kMaxJsonDepth) return std::nullopt;
         if (!consume('{')) return std::nullopt;
+        ++depth_;
+        struct DepthGuard {
+            std::size_t& depth;
+            ~DepthGuard() { --depth; }
+        } guard{depth_};
         JsonObject obj;
+        std::unordered_map<std::string, std::size_t> keyIndex;
         skipWs();
         if (consume('}')) return JsonValue(std::move(obj));
         while (true) {
@@ -218,15 +233,10 @@ private:
             if (!consume(':')) return std::nullopt;
             auto val = parseValue();
             if (!val) return std::nullopt;
-            bool replaced = false;
-            for (auto& [existingKey, existingVal] : obj) {
-                if (existingKey == *key) {
-                    existingVal = std::move(*val);
-                    replaced = true;
-                    break;
-                }
-            }
-            if (!replaced) {
+            auto [it, inserted] = keyIndex.emplace(*key, obj.size());
+            if (!inserted) {
+                obj[it->second].second = std::move(*val);
+            } else {
                 obj.emplace_back(std::move(*key), std::move(*val));
             }
             skipWs();

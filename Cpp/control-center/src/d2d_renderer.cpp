@@ -35,29 +35,39 @@ std::wstring utf8ToWide(std::string_view utf8) {
 
 } // namespace
 
-void D2DRenderer::clearCaches() {
-    solidBrush_.Reset();
-    roundStroke_.Reset();
-    textFormatCache_.clear();
-    squircleCache_.clear();
+D2DRenderer::~D2DRenderer() {
+    releaseDeviceResources();
 }
 
-void D2DRenderer::releaseDeviceResources() {
-    clearCaches();
+void D2DRenderer::discardDeviceResources() {
+    solidBrush_.Reset();
+    gradientBrushCache_.clear();
     if (dc_) {
         dc_->SetTarget(nullptr);
     }
     targetBitmap_.Reset();
     dc_.Reset();
     d2dDevice_.Reset();
-    d2dFactory_.Reset();
-    dwrite_.Reset();
     dcompVisual_.Reset();
     dcompTarget_.Reset();
     dcompDevice_.Reset();
     swapChain_.Reset();
     dxgiDevice_.Reset();
     d3dDevice_.Reset();
+}
+
+void D2DRenderer::clearFactoryCaches() {
+    roundStroke_.Reset();
+    textFormatCache_.clear();
+    squircleCache_.clear();
+    iconCache_.clear();
+}
+
+void D2DRenderer::releaseDeviceResources() {
+    discardDeviceResources();
+    clearFactoryCaches();
+    d2dFactory_.Reset();
+    dwrite_.Reset();
 }
 
 bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
@@ -142,15 +152,37 @@ ID2D1SolidColorBrush* D2DRenderer::useSolidBrush(const Color& color) {
     return solidBrush_.Get();
 }
 
+ID2D1LinearGradientBrush* D2DRenderer::cachedGradientBrush(const Gradient& grad, float width, float height) {
+    if (!dc_ || width <= 0.0f || height <= 0.0f) return nullptr;
+    const GradientBrushKey key = makeGradientBrushKey(grad, width, height);
+    if (auto* cached = gradientBrushCache_.find(key)) {
+        return cached->Get();
+    }
+    D2D1_GRADIENT_STOP stops[2] = {
+        {0.0f, toD2D(grad.start)},
+        {1.0f, toD2D(grad.end)},
+    };
+    ComPtr<ID2D1GradientStopCollection> coll;
+    ComPtr<ID2D1LinearGradientBrush> brush;
+    if (FAILED(dc_->CreateGradientStopCollection(stops, 2, &coll)) ||
+        FAILED(dc_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(width, height)), coll.Get(),
+            &brush))) {
+        return nullptr;
+    }
+    ID2D1LinearGradientBrush* ptr = brush.Get();
+    gradientBrushCache_.put(key, std::move(brush));
+    return ptr;
+}
+
 IDWriteTextFormat* D2DRenderer::cachedTextFormat(float fontSize, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align) {
     if (!dwrite_) return nullptr;
-    const uint64_t key = (static_cast<uint64_t>(std::lround(fontSize * 10.0f)) << 24) |
-                         (static_cast<uint64_t>(weight) << 8) | static_cast<uint64_t>(align);
-    if (auto it = textFormatCache_.find(key); it != textFormatCache_.end()) {
-        return it->second.Get();
-    }
-    if (textFormatCache_.size() >= 64) {
-        textFormatCache_.clear();
+    const TextFormatKey key =
+        makeTextFormatKey(fontSize, static_cast<std::uint16_t>(weight), static_cast<std::uint8_t>(align),
+                          static_cast<std::uint8_t>(DWRITE_WORD_WRAPPING_NO_WRAP),
+                          static_cast<std::uint8_t>(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), "Segoe UI Variable", "zh-CN");
+    if (auto* cached = textFormatCache_.find(key)) {
+        return cached->Get();
     }
     ComPtr<IDWriteTextFormat> fmt;
     if (FAILED(dwrite_->CreateTextFormat(
@@ -166,7 +198,7 @@ IDWriteTextFormat* D2DRenderer::cachedTextFormat(float fontSize, DWRITE_FONT_WEI
     fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     IDWriteTextFormat* ptr = fmt.Get();
-    textFormatCache_.emplace(key, std::move(fmt));
+    textFormatCache_.put(key, std::move(fmt));
     return ptr;
 }
 
@@ -204,96 +236,28 @@ bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
 
 ID2D1PathGeometry* D2DRenderer::cachedSquircle(float width, float height, float radius) {
     if (!d2dFactory_ || width <= 0.0f || height <= 0.0f) return nullptr;
-    const uint64_t wQ = static_cast<uint64_t>(std::max<long>(1L, std::lround(width * 4.0f))) & 0x3FFFFFu;
-    const uint64_t hQ = static_cast<uint64_t>(std::max<long>(1L, std::lround(height * 4.0f))) & 0x3FFFFFu;
-    const uint64_t rQ = static_cast<uint64_t>(std::max<long>(0L, std::lround(radius * 4.0f))) & 0x3FFFFu;
-    const uint64_t key = (wQ << 40) | (hQ << 18) | rQ;
-    if (auto it = squircleCache_.find(key); it != squircleCache_.end()) {
-        return it->second.Get();
-    }
-    if (squircleCache_.size() >= 256) {
-        squircleCache_.clear();
+    const SquircleKey key = makeSquircleKey(width, height, radius);
+    if (auto* cached = squircleCache_.find(key)) {
+        return cached->Get();
     }
     auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
         d2dFactory_.Get(), D2D1::RectF(0.0f, 0.0f, width, height), radius);
     if (!geo) return nullptr;
     ID2D1PathGeometry* ptr = geo.Get();
-    squircleCache_.emplace(key, std::move(geo));
+    squircleCache_.put(key, std::move(geo));
     return ptr;
 }
 
-void D2DRenderer::drawSquircleFilled(const Rect& r, float radius, const Color& color) {
-    auto* geo = cachedSquircle(r.w, r.h, radius);
-    auto* brush = geo ? useSolidBrush(color) : nullptr;
-    if (!geo || !brush) return;
-    D2D1_MATRIX_3X2_F prevTransform{};
-    dc_->GetTransform(&prevTransform);
-    dc_->SetTransform(D2D1::Matrix3x2F::Translation(r.x, r.y) * prevTransform);
-    dc_->FillGeometry(geo, brush);
-    dc_->SetTransform(prevTransform);
-}
-
-void D2DRenderer::drawSquircleGradient(const Rect& r, float radius, const Gradient& grad) {
-    auto* geo = cachedSquircle(r.w, r.h, radius);
-    if (!geo) return;
-    D2D1_GRADIENT_STOP stops[2] = {
-        {0.0f, toD2D(grad.start)},
-        {1.0f, toD2D(grad.end)},
-    };
-    ComPtr<ID2D1GradientStopCollection> coll;
-    ComPtr<ID2D1LinearGradientBrush> brush;
-    if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 2, &coll)) &&
-        SUCCEEDED(dc_->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(r.w, r.h)),
-            coll.Get(), &brush))) {
-        D2D1_MATRIX_3X2_F prevTransform{};
-        dc_->GetTransform(&prevTransform);
-        dc_->SetTransform(D2D1::Matrix3x2F::Translation(r.x, r.y) * prevTransform);
-        dc_->FillGeometry(geo, brush.Get());
-        dc_->SetTransform(prevTransform);
+const D2DRenderer::CachedIconGeometry* D2DRenderer::cachedIcon(IconId id) {
+    if (!d2dFactory_) return nullptr;
+    const IconGeometryKey key = makeIconGeometryKey(id);
+    if (auto* cached = iconCache_.find(key)) {
+        return cached;
     }
-}
 
-void D2DRenderer::drawSquircleStroke(const Rect& r, float radius, const Color& color, float width) {
-    auto* geo = cachedSquircle(r.w, r.h, radius);
-    auto* brush = geo ? useSolidBrush(color) : nullptr;
-    if (!geo || !brush) return;
-    D2D1_MATRIX_3X2_F prevTransform{};
-    dc_->GetTransform(&prevTransform);
-    dc_->SetTransform(D2D1::Matrix3x2F::Translation(r.x, r.y) * prevTransform);
-    dc_->DrawGeometry(geo, brush, width);
-    dc_->SetTransform(prevTransform);
-}
-
-void D2DRenderer::drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated) {
-    // Soft multi-pass ambient shadow
-    for (int pass = 0; pass < 3; ++pass) {
-        const float expand = static_cast<float>(pass + 1) * 3.0f;
-        const float dy = 2.0f + static_cast<float>(pass) * 3.0f;
-        const float alpha = theme.cardShadowFar.a * (0.45f - static_cast<float>(pass) * 0.12f);
-        drawSquircleFilled(
-            Rect{r.x - expand * 0.4f, r.y + dy, r.w + expand * 0.8f, r.h + expand * 0.4f},
-            radius + expand * 0.35f,
-            theme.cardShadowFar.withAlpha(std::max(0.01f, alpha)));
-    }
-    drawSquircleFilled(r, radius, elevated ? theme.cardElevatedBg : theme.cardBg);
-    drawSquircleStroke(r, radius, theme.cardBorder, 1.0f);
-    drawSquircleStroke(
-        Rect{r.x + 0.75f, r.y + 0.75f, r.w - 1.5f, r.h - 1.5f},
-        std::max(0.0f, radius - 0.75f),
-        theme.cardSpecularTop.withAlpha(theme.cardSpecularTop.a * 0.35f),
-        1.0f);
-}
-
-void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color& color) {
     const auto& def = getIcon(id);
-    const float scale = size / def.viewBox;
-    auto* brush = useSolidBrush(color);
-    if (!brush) return;
-
-    D2D1_MATRIX_3X2_F prevTransform{};
-    dc_->GetTransform(&prevTransform);
-    dc_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(x, y) * prevTransform);
+    CachedIconGeometry compiled{};
+    compiled.viewBox = def.viewBox;
 
     ComPtr<ID2D1PathGeometry> geo;
     ComPtr<ID2D1GeometrySink> sink;
@@ -311,9 +275,12 @@ void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color&
             sink->Close();
             sink.Reset();
         }
-        if (currentFilled) dc_->FillGeometry(geo.Get(), brush);
-        else dc_->DrawGeometry(geo.Get(), brush, currentSw, roundStroke_.Get());
-        geo.Reset();
+        CachedIconPrimitive prim{};
+        prim.kind = CachedIconPrimitive::Kind::Path;
+        prim.path = std::move(geo);
+        prim.filled = currentFilled;
+        prim.strokeWidth = currentSw;
+        compiled.primitives.push_back(std::move(prim));
     };
 
     for (const auto& cmd : def.commands) {
@@ -351,30 +318,114 @@ void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color&
                 }
                 flushGeo();
                 break;
-            case VectorCmdType::Circle:
+            case VectorCmdType::Circle: {
                 flushGeo();
-                if (cmd.filled) {
-                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2), brush);
-                } else {
-                    dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2),
-                                     brush, cmd.strokeWidth, roundStroke_.Get());
-                }
+                CachedIconPrimitive prim{};
+                prim.kind = CachedIconPrimitive::Kind::Ellipse;
+                prim.ellipse = D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2);
+                prim.filled = cmd.filled;
+                prim.strokeWidth = cmd.strokeWidth;
+                compiled.primitives.push_back(std::move(prim));
                 break;
-            case VectorCmdType::RoundedRect:
+            }
+            case VectorCmdType::RoundedRect: {
                 flushGeo();
-                {
-                    const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-                        D2D1::RectF(cmd.x1, cmd.y1, cmd.x1 + cmd.x2, cmd.y1 + cmd.y3), cmd.x3, cmd.x3);
-                    const D2D1_ROUNDED_RECT fixedRr = D2D1::RoundedRect(
-                        D2D1::RectF(cmd.x1, cmd.y1, cmd.x1 + cmd.x2, cmd.y1 + cmd.y2), cmd.x3, cmd.x3);
-                    (void)rr;
-                    if (cmd.filled) dc_->FillRoundedRectangle(fixedRr, brush);
-                    else dc_->DrawRoundedRectangle(fixedRr, brush, cmd.strokeWidth, roundStroke_.Get());
-                }
+                CachedIconPrimitive prim{};
+                prim.kind = CachedIconPrimitive::Kind::RoundedRect;
+                prim.roundedRect =
+                    D2D1::RoundedRect(D2D1::RectF(cmd.x1, cmd.y1, cmd.x1 + cmd.x2, cmd.y1 + cmd.y2), cmd.x3, cmd.x3);
+                prim.filled = cmd.filled;
+                prim.strokeWidth = cmd.strokeWidth;
+                compiled.primitives.push_back(std::move(prim));
                 break;
+            }
         }
     }
     flushGeo();
+    return iconCache_.put(key, std::move(compiled));
+}
+
+void D2DRenderer::drawSquircleFilled(const Rect& r, float radius, const Color& color) {
+    auto* geo = cachedSquircle(r.w, r.h, radius);
+    auto* brush = geo ? useSolidBrush(color) : nullptr;
+    if (!geo || !brush) return;
+    D2D1_MATRIX_3X2_F prevTransform{};
+    dc_->GetTransform(&prevTransform);
+    dc_->SetTransform(D2D1::Matrix3x2F::Translation(r.x, r.y) * prevTransform);
+    dc_->FillGeometry(geo, brush);
+    dc_->SetTransform(prevTransform);
+}
+
+void D2DRenderer::drawSquircleGradient(const Rect& r, float radius, const Gradient& grad) {
+    auto* geo = cachedSquircle(r.w, r.h, radius);
+    auto* brush = geo ? cachedGradientBrush(grad, r.w, r.h) : nullptr;
+    if (!geo || !brush) return;
+    D2D1_MATRIX_3X2_F prevTransform{};
+    dc_->GetTransform(&prevTransform);
+    dc_->SetTransform(D2D1::Matrix3x2F::Translation(r.x, r.y) * prevTransform);
+    dc_->FillGeometry(geo, brush);
+    dc_->SetTransform(prevTransform);
+}
+
+void D2DRenderer::drawSquircleStroke(const Rect& r, float radius, const Color& color, float width) {
+    auto* geo = cachedSquircle(r.w, r.h, radius);
+    auto* brush = geo ? useSolidBrush(color) : nullptr;
+    if (!geo || !brush) return;
+    D2D1_MATRIX_3X2_F prevTransform{};
+    dc_->GetTransform(&prevTransform);
+    dc_->SetTransform(D2D1::Matrix3x2F::Translation(r.x, r.y) * prevTransform);
+    dc_->DrawGeometry(geo, brush, width);
+    dc_->SetTransform(prevTransform);
+}
+
+void D2DRenderer::drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated) {
+    // Soft multi-pass ambient shadow
+    for (int pass = 0; pass < 3; ++pass) {
+        const float expand = static_cast<float>(pass + 1) * 3.0f;
+        const float dy = 2.0f + static_cast<float>(pass) * 3.0f;
+        const float alpha = theme.cardShadowFar.a * (0.45f - static_cast<float>(pass) * 0.12f);
+        drawSquircleFilled(Rect{r.x - expand * 0.4f, r.y + dy, r.w + expand * 0.8f, r.h + expand * 0.4f},
+                           radius + expand * 0.35f, theme.cardShadowFar.withAlpha(std::max(0.01f, alpha)));
+    }
+    drawSquircleFilled(r, radius, elevated ? theme.cardElevatedBg : theme.cardBg);
+    drawSquircleStroke(r, radius, theme.cardBorder, 1.0f);
+    drawSquircleStroke(Rect{r.x + 0.75f, r.y + 0.75f, r.w - 1.5f, r.h - 1.5f}, std::max(0.0f, radius - 0.75f),
+                       theme.cardSpecularTop.withAlpha(theme.cardSpecularTop.a * 0.35f), 1.0f);
+}
+
+void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color& color) {
+    const auto* icon = cachedIcon(id);
+    auto* brush = icon ? useSolidBrush(color) : nullptr;
+    if (!icon || !brush || icon->viewBox <= 0.0f) return;
+
+    const float scale = size / icon->viewBox;
+    D2D1_MATRIX_3X2_F prevTransform{};
+    dc_->GetTransform(&prevTransform);
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(x, y) * prevTransform);
+
+    for (const auto& prim : icon->primitives) {
+        switch (prim.kind) {
+        case CachedIconPrimitive::Kind::Path:
+            if (!prim.path) break;
+            if (prim.filled)
+                dc_->FillGeometry(prim.path.Get(), brush);
+            else
+                dc_->DrawGeometry(prim.path.Get(), brush, prim.strokeWidth, roundStroke_.Get());
+            break;
+        case CachedIconPrimitive::Kind::Ellipse:
+            if (prim.filled)
+                dc_->FillEllipse(prim.ellipse, brush);
+            else
+                dc_->DrawEllipse(prim.ellipse, brush, prim.strokeWidth, roundStroke_.Get());
+            break;
+        case CachedIconPrimitive::Kind::RoundedRect:
+            if (prim.filled)
+                dc_->FillRoundedRectangle(prim.roundedRect, brush);
+            else
+                dc_->DrawRoundedRectangle(prim.roundedRect, brush, prim.strokeWidth, roundStroke_.Get());
+            break;
+        }
+    }
     dc_->SetTransform(prevTransform);
 }
 

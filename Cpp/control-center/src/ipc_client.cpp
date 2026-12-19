@@ -1,4 +1,5 @@
 #include "cc/ipc_client.h"
+#include "cc/runtime_bridge.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -326,7 +327,9 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
         live.duration = std::max(1.0, v->asNumber());
     }
     if (const auto* v = statePayload.find("dataDirectory"); v && v->isString()) {
-        live.dataDirectory = v->asString();
+        if (isSafeLocalDataDirectoryPath(v->asString())) {
+            live.dataDirectory = v->asString();
+        }
     }
     if (const auto* settings = statePayload.find("settings"); settings && settings->isObject()) {
         store.applyFromJsonObject(*settings);

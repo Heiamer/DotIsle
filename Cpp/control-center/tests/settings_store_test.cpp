@@ -1,7 +1,9 @@
 #include "cc/settings_store.h"
 
 #include "test_check.h"
+#include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 int main() {
@@ -362,6 +364,85 @@ int main() {
     CC_CHECK(imReloaded.raw().find("FutureTopLevelIm")->asNumber() == 42.0);
     const auto* imRaw = imReloaded.raw().find("ImAggregator");
     CC_CHECK(imRaw && imRaw->find("futureImMeta") && imRaw->find("futureImMeta")->asString() == "keep-im-key");
+
+    // 11. JSON parser recursion depth limit (prevents stack overflow on deeply nested payloads)
+    {
+        auto makeNestedArrays = [](std::size_t depth) {
+            std::string s;
+            s.reserve(depth * 2 + 1);
+            s.append(depth, '[');
+            s.push_back('1');
+            s.append(depth, ']');
+            return s;
+        };
+        auto makeNestedObjects = [](std::size_t depth) {
+            std::string s;
+            s.reserve(depth * 6 + 1);
+            for (std::size_t i = 0; i < depth; ++i) {
+                s += "{\"a\":";
+            }
+            s.push_back('1');
+            s.append(depth, '}');
+            return s;
+        };
+
+        CC_CHECK(parseJson(makeNestedArrays(kMaxJsonDepth)).has_value());
+        CC_CHECK(parseJson(makeNestedObjects(kMaxJsonDepth)).has_value());
+        CC_CHECK(!parseJson(makeNestedArrays(kMaxJsonDepth + 1)).has_value());
+        CC_CHECK(!parseJson(makeNestedObjects(kMaxJsonDepth + 1)).has_value());
+        CC_CHECK(!parseJson(makeNestedArrays(1000)).has_value());
+        CC_CHECK(!parseJson(makeNestedObjects(1000)).has_value());
+    }
+
+    // 12. JSON parser duplicate-key deduplication complexity (O(N)) and order-preserving override semantics
+    {
+        std::string bigObj;
+        bigObj.reserve(300000);
+        bigObj.push_back('{');
+        constexpr int kUniqueKeys = 4000;
+        for (int i = 0; i < kUniqueKeys; ++i) {
+            if (i > 0) bigObj.push_back(',');
+            bigObj += "\"k" + std::to_string(i) + "\":" + std::to_string(i);
+        }
+        // Overwrite a large batch of existing keys repeatedly
+        for (int i = 0; i < kUniqueKeys; ++i) {
+            bigObj += ",\"k" + std::to_string(i) + "\":" + std::to_string(i + 100000);
+        }
+        bigObj.push_back('}');
+
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto parsed = parseJson(bigObj);
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        CC_CHECK(parsed.has_value() && parsed->isObject());
+        CC_CHECK(parsed->asObject().size() == static_cast<std::size_t>(kUniqueKeys));
+        CC_CHECK(parsed->asObject().front().first == "k0");
+        CC_CHECK(parsed->asObject().front().second.asNumber() == 100000.0);
+        CC_CHECK(parsed->asObject().back().first == "k3999");
+        CC_CHECK(parsed->asObject().back().second.asNumber() == 103999.0);
+        CC_CHECK(elapsedMs < 5000);
+    }
+
+    // 13. Oversized settings.json (> kMaxSettingsFileBytes) is safely rejected
+    {
+        const auto oversizedPath = std::filesystem::temp_directory_path() / "dotisle_cc_oversized_settings_test.json";
+        {
+            std::ofstream ofs(oversizedPath, std::ios::binary | std::ios::trunc);
+            ofs << "{\"IslandOpacity\":55,\"pad\":\"";
+            const std::string chunk(65536, 'A');
+            const std::size_t chunksNeeded = (kMaxSettingsFileBytes / chunk.size()) + 2;
+            for (std::size_t i = 0; i < chunksNeeded; ++i) {
+                ofs.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+            }
+            ofs << "\"}";
+            CC_CHECK(ofs.good());
+        }
+        SettingsStore oversizedStore;
+        oversizedStore.settings().islandOpacity = 77;
+        CC_CHECK(!oversizedStore.loadFromFile(oversizedPath));
+        CC_CHECK(oversizedStore.settings().islandOpacity == 77);
+        std::filesystem::remove(oversizedPath, ec);
+    }
 
     std::cout << "settings_store_test PASSED\n";
     return 0;

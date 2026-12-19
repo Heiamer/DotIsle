@@ -30,6 +30,18 @@ struct PlatformOps {
 
 using IpcSendFn = std::function<IpcResponse(std::string_view command, const JsonValue& value)>;
 
+inline constexpr std::size_t kMaxInstalledJsonFileBytes = 1u * 1024u * 1024u; // 1 MiB
+
+// Validates that `raw` is a local Windows absolute drive-letter path (e.g. `C:\...`),
+// rejecting UNC paths, device paths, relative paths, `..` traversal segments, control chars, and extra colons.
+[[nodiscard]] bool isSafeWindowsLocalDrivePath(std::string_view raw) noexcept;
+
+// Platform-aware dataDirectory validator used by resolveDataDirectory(), applyStateSnapshot(),
+// RuntimeBridge::activeDataDir(), and openDirectoryInExplorerImpl().
+// On Windows, strictly requires isSafeWindowsLocalDrivePath().
+// On non-Windows test hosts, accepts either a Windows local drive path or a safe POSIX absolute path.
+[[nodiscard]] bool isSafeLocalDataDirectoryPath(std::string_view raw) noexcept;
+
 // Resolves the DotIsle Data directory using the exact same priority order as
 // Cpp/island-core/src/settings.cpp::dataDirectory():
 //   1. cliDataDir (--data-dir)

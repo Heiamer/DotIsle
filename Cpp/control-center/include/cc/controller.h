@@ -64,11 +64,28 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
 
+    struct LayoutSignature {
+        std::int32_t viewportWidthQ = 0;
+        std::int32_t viewportHeightQ = 0;
+        std::int32_t scrollOffsetYQ = 0;
+        PageId activePage = PageId::Overview;
+        ThemeMode themeMode = ThemeMode::Light;
+        WidgetCategory widgetCategory = WidgetCategory::All;
+        InboxFilter inboxFilter = InboxFilter::All;
+        bool filterAppsEditingBlacklist = false;
+        bool confirmFactoryResetPending = false;
+        std::string selectedWidgetId{};
+        std::string recordingHotkeyKey{};
+
+        bool operator==(const LayoutSignature&) const = default;
+    };
+
     ControlCenterState& state_;
     ControllerCallbacks callbacks_;
 
     mutable ThemeTokens cachedTheme_{};
     mutable LayoutTree cachedLayout_{};
+    mutable LayoutSignature cachedSignature_{};
     mutable bool layoutDirty_ = true;
     mutable std::uint64_t layoutBuildCount_ = 0;
 
@@ -79,6 +96,7 @@ private:
     std::optional<std::pair<std::string, JsonValue>> pendingDragWidgetCmd_{};
     std::optional<std::pair<std::string, JsonValue>> pendingDragExtensionCmd_{};
 
+    [[nodiscard]] LayoutSignature currentLayoutSignature() const;
     void ensureLayout() const;
     void flushPendingDragEmissions(bool force);
     [[nodiscard]] const LayoutItem* hitTest(const LayoutTree& tree, float x, float y) const;

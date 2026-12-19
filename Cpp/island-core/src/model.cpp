@@ -3,6 +3,7 @@
 #include "center_launch.h"
 #include "i18n.h"
 #include "display_link.h"
+#include "widget_target_security.h"
 #include "utf8_util.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -3478,11 +3479,13 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
                 auto item = widgets.GetObjectAt(index);
                 require(field(item, L"kind") == L"launcher", L"该组件不支持启动");
                 auto target = field(widgetOptions(item), L"target");
-                require(target.starts_with(L"https://") ||
-                            (Path(target).is_absolute() && std::filesystem::exists(Path(target))),
-                        L"快捷入口目标无效");
-                require(reinterpret_cast<INT_PTR>(
-                            ShellExecuteW(window, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32,
+                const auto validated = island::widget_security::validateLauncherTarget(target);
+                require(validated.kind != island::widget_security::TargetActionKind::Invalid, L"快捷入口目标无效");
+                const wchar_t* verb = (validated.kind == island::widget_security::TargetActionKind::LocalDirectory)
+                                          ? L"explore"
+                                          : L"open";
+                require(reinterpret_cast<INT_PTR>(ShellExecuteW(window, verb, validated.target.c_str(), nullptr,
+                                                                nullptr, SW_SHOWNORMAL)) > 32,
                         L"无法打开快捷入口");
                 return;
             }

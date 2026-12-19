@@ -6,7 +6,6 @@
 #include <cctype>
 #include <chrono>
 #include <fstream>
-#include <sstream>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -57,6 +56,54 @@ std::string sanitizeApprovalFilename(std::string_view raw) {
 bool isHotkeySettingKey(std::string_view key) noexcept {
     return key == "QuickReminderHotkey" || key == "IslandExpandHotkey" || key == "IslandToggleVisibleHotkey" ||
            key == "IslandCycleHotkey" || key == "ClipboardHotkey";
+}
+
+constexpr bool isAsciiAlpha(char ch) noexcept {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+}
+
+bool hasControlCharsOrTooLong(std::string_view raw) noexcept {
+    if (raw.empty() || raw.size() > 4096) return true;
+    for (char ch : raw) {
+        const auto uc = static_cast<unsigned char>(ch);
+        if (uc < 0x20 || uc == 0x7f) return true;
+    }
+    return false;
+}
+
+bool hasDotDotSegment(std::string_view raw, std::size_t startPos) noexcept {
+    std::size_t pos = startPos;
+    while (pos <= raw.size()) {
+        const std::size_t sep = raw.find_first_of("\\/", pos);
+        const std::string_view seg = (sep == std::string_view::npos) ? raw.substr(pos) : raw.substr(pos, sep - pos);
+        if (seg == "..") return true;
+        if (sep == std::string_view::npos) break;
+        pos = sep + 1;
+    }
+    return false;
+}
+
+std::optional<std::string> readTextFileBounded(const std::filesystem::path& path, std::size_t maxBytes) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) return std::nullopt;
+    const auto sz = std::filesystem::file_size(path, ec);
+    if (ec || sz > maxBytes) return std::nullopt;
+
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) return std::nullopt;
+
+    std::string content;
+    content.reserve(static_cast<std::size_t>(std::min<std::uintmax_t>(sz, maxBytes)));
+    char buf[8192];
+    while (ifs) {
+        ifs.read(buf, sizeof(buf));
+        const auto got = static_cast<std::size_t>(ifs.gcount());
+        if (got == 0) break;
+        if (content.size() + got > maxBytes) return std::nullopt;
+        content.append(buf, got);
+    }
+    if (ifs.bad()) return std::nullopt;
+    return content;
 }
 
 bool saveJsonAtomically(const std::filesystem::path& path, const JsonValue& doc) {
@@ -134,15 +181,50 @@ bool writeWindowsAutoStartImpl(bool enabled, const std::filesystem::path& exeDir
     return status == ERROR_SUCCESS;
 }
 
+bool isSafeCanonicalWindowsDirectoryPath(std::wstring_view resolved) noexcept {
+    if (resolved.empty() || resolved.size() > 4096) return false;
+    for (wchar_t ch : resolved) {
+        if (ch < 0x20 || ch == 0x7f) return false;
+    }
+    auto isAlphaW = [](wchar_t ch) noexcept { return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z'); };
+    if (resolved.starts_with(L"\\\\?\\")) {
+        // Reject \\?\UNC\... remote shares; only allow \\?\X:\...
+        if (resolved.size() < 7 || !isAlphaW(resolved[4]) || resolved[5] != L':' || resolved[6] != L'\\') {
+            return false;
+        }
+        return resolved.find(L':', 6) == std::wstring_view::npos;
+    }
+    if (resolved.starts_with(L"\\\\") || resolved.starts_with(L"//")) return false;
+    if (resolved.size() < 3 || !isAlphaW(resolved[0]) || resolved[1] != L':' ||
+        (resolved[2] != L'\\' && resolved[2] != L'/')) {
+        return false;
+    }
+    return resolved.find(L':', 2) == std::wstring_view::npos;
+}
+
 bool openDirectoryInExplorerImpl(const std::filesystem::path& dir, HWND hwnd) {
+    const std::string rawUtf8 = wideToUtf8(dir.wstring());
+    if (!isSafeLocalDataDirectoryPath(rawUtf8)) return false;
+
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    const std::wstring target = dir.wstring();
-    INT_PTR res =
-        reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd, L"explore", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
-    if (res <= 32) {
-        res = reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    if (ec) return false;
+
+    if (!std::filesystem::is_directory(dir, ec) || ec) return false;
+
+    const auto canonicalDir = std::filesystem::canonical(dir, ec);
+    if (ec) return false;
+
+    if (!std::filesystem::is_directory(canonicalDir, ec) || ec) return false;
+
+    std::wstring target = canonicalDir.wstring();
+    if (!isSafeCanonicalWindowsDirectoryPath(target)) return false;
+    if (target.starts_with(L"\\\\?\\") && target.size() >= 7) {
+        target.erase(0, 4);
     }
+
+    const INT_PTR res =
+        reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd, L"explore", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
     return res > 32;
 }
 
@@ -226,6 +308,35 @@ std::optional<std::filesystem::path> pickBackupOpenPathImpl(const std::filesyste
 
 } // namespace
 
+bool isSafeWindowsLocalDrivePath(std::string_view raw) noexcept {
+    if (hasControlCharsOrTooLong(raw)) return false;
+    if (raw.starts_with("\\\\") || raw.starts_with("//") || raw.starts_with("\\?") || raw.starts_with("/?") ||
+        raw.starts_with("\\.") || raw.starts_with("/.")) {
+        return false;
+    }
+    if (raw.size() < 3 || !isAsciiAlpha(raw[0]) || raw[1] != ':' || (raw[2] != '\\' && raw[2] != '/')) {
+        return false;
+    }
+    if (raw.find(':', 2) != std::string_view::npos) return false;
+    if (hasDotDotSegment(raw, 3)) return false;
+    return true;
+}
+
+bool isSafeLocalDataDirectoryPath(std::string_view raw) noexcept {
+    if (isSafeWindowsLocalDrivePath(raw)) return true;
+#ifdef _WIN32
+    return false;
+#else
+    if (hasControlCharsOrTooLong(raw)) return false;
+    if (raw.starts_with("//") || raw.starts_with("\\\\")) return false;
+    if (raw.front() != '/') return false;
+    if (raw.find(':') != std::string_view::npos) return false;
+    if (raw.find('\\') != std::string_view::npos) return false;
+    if (hasDotDotSegment(raw, 1)) return false;
+    return true;
+#endif
+}
+
 std::filesystem::path resolveDataDirectory(const std::filesystem::path& exeDir, const std::filesystem::path& cliDataDir,
                                            const std::filesystem::path& envDataDir,
                                            const std::filesystem::path& appDataDir) {
@@ -238,15 +349,11 @@ std::filesystem::path resolveDataDirectory(const std::filesystem::path& exeDir, 
     }
     if (!exeDir.empty()) {
         const auto installedPath = exeDir / "Installed.json";
-        if (std::filesystem::is_regular_file(installedPath, ec)) {
-            std::ifstream ifs(installedPath, std::ios::binary);
-            if (ifs) {
-                std::ostringstream ss;
-                ss << ifs.rdbuf();
-                if (auto parsed = parseJson(ss.str()); parsed && parsed->isObject()) {
-                    if (const auto* d = parsed->find("dataDirectory"); d && d->isString() && !d->asString().empty()) {
-                        return std::filesystem::path(d->asString());
-                    }
+        if (auto content = readTextFileBounded(installedPath, kMaxInstalledJsonFileBytes)) {
+            if (auto parsed = parseJson(*content); parsed && parsed->isObject()) {
+                if (const auto* d = parsed->find("dataDirectory");
+                    d && d->isString() && isSafeLocalDataDirectoryPath(d->asString())) {
+                    return std::filesystem::path(d->asString());
                 }
             }
         }
@@ -373,7 +480,7 @@ RuntimeBridge::RuntimeBridge(ControlCenterState& state, IpcSendFn ipcSend, std::
     : state_(state), ipcSend_(std::move(ipcSend)), dataDir_(std::move(dataDir)), ops_(std::move(ops)) {}
 
 std::filesystem::path RuntimeBridge::activeDataDir() const {
-    if (!state_.live.dataDirectory.empty()) {
+    if (!state_.live.dataDirectory.empty() && isSafeLocalDataDirectoryPath(state_.live.dataDirectory)) {
         return std::filesystem::path(state_.live.dataDirectory);
     }
     return dataDir_;
