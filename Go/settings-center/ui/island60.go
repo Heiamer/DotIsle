@@ -766,15 +766,7 @@ func slider60Live(c *ui.Context, t *tokens60, label string, x, y, w, h float32, 
 		onDrag(minV + clamp01(st.frac)*(maxV-minV))
 	}
 	knob.Children(func() {
-		trackY := (h - 4) / 2
-		ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(4).Radius(2).Background(Col(t.inset)).IgnoreInput(true)
-		ui.Box(c).Absolute().Left(0).Top(trackY).Width(w * float32(st.frac)).Height(4).Radius(2).Background(Col(t.blue)).IgnoreInput(true)
-		kx := float32(st.frac) * (w - 18)
-		knobDot := ui.Box(c).Absolute().Left(kx).Top((h - 18) / 2).Width(18).Height(18).Radius(9).Background(Col(0xFFFFFF)).IgnoreInput(true)
-		knobDot.Border(1, AlphaCol(0x000000, .08))
-		if !t.dark {
-			knobDot.Shadow(0, 1, 4, 0, AlphaCol(0x111827, .18))
-		}
+		slider60Visual(c, t, w, h, st.frac, true)
 	})
 }
 
