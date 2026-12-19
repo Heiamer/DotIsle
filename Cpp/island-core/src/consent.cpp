@@ -333,14 +333,14 @@ bool consent(const Path& data) {
     std::ranges::replace(name, L'/', L'\\');
     CharLowerBuffW(name.data(), static_cast<DWORD>(name.size()));
     auto identity = L"Local.DotIsle.Consent." + digest(winrt::to_string(name));
-    Handle mutex(CreateMutexW(nullptr, FALSE, identity.c_str()));
-    require(mutex.value != nullptr, L"无法锁定本机协议记录");
-    auto result = WaitForSingleObject(mutex.value, INFINITE);
+    UniqueHandle mutex(CreateMutexW(nullptr, FALSE, identity.c_str()));
+    require(static_cast<bool>(mutex), L"无法锁定本机协议记录");
+    auto result = WaitForSingleObject(mutex.get(), INFINITE);
     require(result == WAIT_OBJECT_0 || result == WAIT_ABANDONED, L"无法锁定本机协议记录");
     struct Unlock {
         HANDLE handle;
         ~Unlock() { ReleaseMutex(handle); }
-    } guard{mutex.value};
+    } guard{mutex.get()};
 
     auto file = data / L"consent.json";
     auto isAccepted = [](const Path& p) -> bool {
