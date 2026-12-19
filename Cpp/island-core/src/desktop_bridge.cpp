@@ -10,6 +10,9 @@
 #include <dwrite_3.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "d2d_squircle.h"
+#include "layered_window.h"
+#include "utf8_util.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -93,24 +96,6 @@ struct CoScopeGuard {
     CoScopeGuard(const CoScopeGuard&) = delete;
     CoScopeGuard& operator=(const CoScopeGuard&) = delete;
 };
-
-std::string wideToUtf8(std::wstring_view ws) {
-    if (ws.empty()) return {};
-    int need = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
-    if (need <= 0) return {};
-    std::string out(static_cast<size_t>(need), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), need, nullptr, nullptr);
-    return out;
-}
-
-std::wstring utf8ToWide(const uint8_t* data, size_t len) {
-    if (!data || len == 0) return {};
-    int need = MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(data), static_cast<int>(len), nullptr, 0);
-    if (need <= 0) return {};
-    std::wstring out(static_cast<size_t>(need), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(data), static_cast<int>(len), out.data(), need);
-    return out;
-}
 
 ptrdiff_t writeOut(const void* src, size_t len, uint8_t* out, size_t cap) {
     if (!out || len > cap) return -static_cast<ptrdiff_t>(len);
@@ -233,31 +218,6 @@ AppleTokens tokensFor(const WidgetRenderData& d) {
         t.pink = kPinkLight;
     }
     return t;
-}
-
-ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius) {
-    const float w = std::max(1.f, rect.right - rect.left);
-    const float h = std::max(1.f, rect.bottom - rect.top);
-    const float r = std::clamp(radius, 0.f, std::min(w, h) * 0.5f);
-    const float extX = std::min(w * 0.5f, r * 1.24f);
-    const float extY = std::min(h * 0.5f, r * 1.24f);
-    const float cX = extX * 0.36f, cY = extY * 0.36f;
-    ComPtr<ID2D1PathGeometry> geo;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(d2d->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) return nullptr;
-    const float l = rect.left, t = rect.top, ri = rect.right, b = rect.bottom;
-    sink->BeginFigure(D2D1::Point2F(l + extX, t), D2D1_FIGURE_BEGIN_FILLED);
-    sink->AddLine(D2D1::Point2F(ri - extX, t));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri - cX, t), D2D1::Point2F(ri, t + cY), D2D1::Point2F(ri, t + extY)));
-    sink->AddLine(D2D1::Point2F(ri, b - extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri, b - cY), D2D1::Point2F(ri - cX, b), D2D1::Point2F(ri - extX, b)));
-    sink->AddLine(D2D1::Point2F(l + extX, b));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l + cX, b), D2D1::Point2F(l, b - cY), D2D1::Point2F(l, b - extY)));
-    sink->AddLine(D2D1::Point2F(l, t + extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l, t + cY), D2D1::Point2F(l + cX, t), D2D1::Point2F(l + extX, t)));
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    if (FAILED(sink->Close())) return nullptr;
-    return geo;
 }
 
 ComPtr<ID2D1StrokeStyle> roundStroke(ID2D1Factory* d2d) {
@@ -1781,7 +1741,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             // 右侧竖向水位胶囊舱（Archetype F 裁切填充）
             const float tx = w - pad - 64.f, ty = 20.f, tw = 64.f, th = h - 40.f, tr = innerRadius(pad);
             const D2D1_RECT_F tankRc = D2D1::RectF(tx, ty, tx + tw, ty + th);
-            auto tankGeo = makeSquircle(d2d, tankRc, tr);
+            auto tankGeo = createSquirclePath(d2d, tankRc, tr, 1.24f);
             brush->SetColor(D2D1::ColorF(c.trackBg, c.trackBgAlpha));
             if (tankGeo) rt->FillGeometry(tankGeo.Get(), brush);
             ComPtr<ID2D1Layer> tankLayer;
@@ -2163,7 +2123,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         auto drawVerticalCapsule = [&](float x, float y, float cw, float ch, float frac, const wchar_t* glyph, View valStr) {
             const D2D1_RECT_F rc = D2D1::RectF(x, y, x + cw, y + ch);
             const float r = std::min(22.f, cw * 0.38f);
-            auto geo = makeSquircle(d2d, rc, r);
+            auto geo = createSquirclePath(d2d, rc, r, 1.24f);
             brush->SetColor(D2D1::ColorF(c.sliderTrack, 1.f));
             if (geo) rt->FillGeometry(geo.Get(), brush);
             ComPtr<ID2D1Layer> layer;
@@ -2587,7 +2547,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
     const AppleTokens c = tokensFor(d);
     const D2D1_RECT_F cardRc = D2D1::RectF(1.f, 1.f, w - 1.f, h - 1.f);
     // Rule 1: 所有卡片外圆角严格锁定 R = CELL / 2 = 38 DIP
-    auto shell = makeSquircle(d2d, cardRc, kOuterRadius);
+    auto shell = createSquirclePath(d2d, cardRc, kOuterRadius, 1.24f);
     if (!shell) return false;
 
     rt->BeginDraw();
@@ -3143,40 +3103,6 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     default:
         return DefWindowProcW(hwnd, msg, wp, lp);
-    }
-}
-
-void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra) {
-    if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return;
-    struct ScreenDcGuard { HDC dc; ~ScreenDcGuard() { if (dc) ReleaseDC(nullptr, dc); } } screenGuard{screenDc};
-
-    HDC memDc = CreateCompatibleDC(screenDc);
-    if (!memDc) return;
-    struct MemDcGuard { HDC dc; ~MemDcGuard() { if (dc) DeleteDC(dc); } } memGuard{memDc};
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = static_cast<LONG>(w);
-    bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!dib) return;
-    struct DibGuard { HBITMAP bmp; ~DibGuard() { if (bmp) DeleteObject(bmp); } } dibGuard{dib};
-
-    if (bits) {
-        std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-        HGDIOBJ old = SelectObject(memDc, dib);
-        POINT ptDst{x, y};
-        SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
-        POINT ptSrc{0, 0};
-        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
-        SelectObject(memDc, old);
     }
 }
 

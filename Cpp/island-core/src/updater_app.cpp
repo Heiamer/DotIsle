@@ -9,6 +9,10 @@
 #include <tlhelp32.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "bcrypt_hash.h"
+#include "d2d_squircle.h"
+#include "layered_window.h"
+#include "utf8_util.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -29,6 +33,11 @@
 
 namespace {
 using Microsoft::WRL::ComPtr;
+using island::createSquirclePath;
+using island::presentLayered;
+using island::sha256File;
+using island::utf8ToWide;
+using island::wideToUtf8;
 namespace fs = std::filesystem;
 
 constexpr float kWinW = 448.f;
@@ -60,96 +69,11 @@ struct AppCtx {
     UINT pxW = 448, pxH = 252;
 };
 
-ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius) {
-    const float w = std::max(1.f, rect.right - rect.left);
-    const float h = std::max(1.f, rect.bottom - rect.top);
-    const float r = std::clamp(radius, 0.f, std::min(w, h) * 0.5f);
-    const float extX = std::min(w * 0.5f, r * 1.28f);
-    const float extY = std::min(h * 0.5f, r * 1.28f);
-    const float cX = extX * 0.36f, cY = extY * 0.36f;
-    ComPtr<ID2D1PathGeometry> geo;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(d2d->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) return nullptr;
-    const float l = rect.left, t = rect.top, ri = rect.right, b = rect.bottom;
-    sink->BeginFigure(D2D1::Point2F(l + extX, t), D2D1_FIGURE_BEGIN_FILLED);
-    sink->AddLine(D2D1::Point2F(ri - extX, t));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri - cX, t), D2D1::Point2F(ri, t + cY), D2D1::Point2F(ri, t + extY)));
-    sink->AddLine(D2D1::Point2F(ri, b - extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri, b - cY), D2D1::Point2F(ri - cX, b), D2D1::Point2F(ri - extX, b)));
-    sink->AddLine(D2D1::Point2F(l + extX, b));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l + cX, b), D2D1::Point2F(l, b - cY), D2D1::Point2F(l, b - extY)));
-    sink->AddLine(D2D1::Point2F(l, t + extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l, t + cY), D2D1::Point2F(l + cX, t), D2D1::Point2F(l + extX, t)));
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    if (FAILED(sink->Close())) return nullptr;
-    return geo;
-}
-
 float cometTravel(float phase) {
     float u = std::fmod(phase, 2.f);
     if (u < 0.f) u += 2.f;
     float tri = (u <= 1.f) ? u : (2.f - u);
     return 0.5f - 0.5f * std::cos(kPi * tri);
-}
-
-std::wstring sha256File(const fs::path& file) {
-    std::ifstream ifs(file, std::ios::binary);
-    if (!ifs) return {};
-    BCRYPT_ALG_HANDLE alg{};
-    BCRYPT_HASH_HANDLE hash{};
-    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) return {};
-    if (!BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0))) {
-        BCryptCloseAlgorithmProvider(alg, 0);
-        return {};
-    }
-    std::vector<unsigned char> buf(64 * 1024);
-    while (ifs) {
-        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-        auto n = ifs.gcount();
-        if (n > 0) BCryptHashData(hash, buf.data(), static_cast<ULONG>(n), 0);
-    }
-    std::array<BYTE, 32> digest{};
-    bool ok = BCRYPT_SUCCESS(BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0));
-    BCryptDestroyHash(hash);
-    BCryptCloseAlgorithmProvider(alg, 0);
-    if (!ok) return {};
-    std::wstring hex;
-    for (auto b : digest) hex += std::format(L"{:02x}", b);
-    return hex;
-}
-
-void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra) {
-    if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return;
-    struct ScreenDcGuard { HDC dc; ~ScreenDcGuard() { if (dc) ReleaseDC(nullptr, dc); } } screenGuard{screenDc};
-
-    HDC memDc = CreateCompatibleDC(screenDc);
-    if (!memDc) return;
-    struct MemDcGuard { HDC dc; ~MemDcGuard() { if (dc) DeleteDC(dc); } } memGuard{memDc};
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = static_cast<LONG>(w);
-    bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!dib) return;
-    struct DibGuard { HBITMAP bmp; ~DibGuard() { if (bmp) DeleteObject(bmp); } } dibGuard{dib};
-
-    if (bits) {
-        std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-        HGDIOBJ old = SelectObject(memDc, dib);
-        POINT ptDst{x, y};
-        SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
-        POINT ptSrc{0, 0};
-        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
-        SelectObject(memDc, old);
-    }
 }
 
 void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw, AppCtx& ctx, std::vector<uint8_t>& pixels) {
@@ -190,12 +114,12 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     rt->Clear(D2D1::ColorF(0, 0.f));
 
     const D2D1_RECT_F card{kCardX, kCardY, kCardX + kCardW, kCardY + kCardH};
-    auto squircle = makeSquircle(d2d, card, kCardR);
+    auto squircle = createSquirclePath(d2d, card, kCardR, 1.28f);
 
     // 外缘柔和投影
     for (int i = 0; i < 4; ++i) {
         float expand = 2.f + i * 3.5f;
-        if (auto sh = makeSquircle(d2d, D2D1::RectF(card.left - expand, card.top - expand * 0.4f + 4.f, card.right + expand, card.bottom + expand + 4.f), kCardR + expand * 0.5f)) {
+        if (auto sh = createSquirclePath(d2d, D2D1::RectF(card.left - expand, card.top - expand * 0.4f + 4.f, card.right + expand, card.bottom + expand + 4.f), kCardR + expand * 0.5f, 1.28f)) {
             brush->SetColor(D2D1::ColorF(0x000000u, 0.10f * (4 - i) / 4.f));
             rt->FillGeometry(sh.Get(), brush.Get());
         }
@@ -355,24 +279,6 @@ fs::path resolvePayloadRoot(const fs::path& extractedDir) {
     return found.empty() ? extractedDir : found;
 }
 
-std::string toUtf8(const std::wstring& text) {
-    if (text.empty()) return {};
-    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    if (length <= 0) return {};
-    std::string out(static_cast<size_t>(length), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length, nullptr, nullptr);
-    return out;
-}
-
-std::wstring fromUtf8(const std::string& text) {
-    if (text.empty()) return {};
-    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (length <= 0) return {};
-    std::wstring out(static_cast<size_t>(length), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length);
-    return out;
-}
-
 std::wstring lowerCopy(std::wstring text) {
     for (auto& ch : text) ch = static_cast<wchar_t>(towlower(ch));
     return text;
@@ -404,7 +310,7 @@ public:
         SYSTEMTIME st{};
         GetLocalTime(&st);
         const auto stamp = std::format(L"[{:02}:{:02}:{:02}] ", st.wHour, st.wMinute, st.wSecond);
-        const std::string line = toUtf8(stamp + text + L"\r\n");
+        const std::string line = wideToUtf8(stamp + text + L"\r\n");
         ofs.write(line.data(), static_cast<std::streamsize>(line.size()));
     }
     fs::path path;
@@ -537,18 +443,18 @@ RuntimeInventory parseInventory(std::string_view raw) {
         } else if (key == "product") {
             std::string value;
             if (!js.string(value)) return inv;
-            inv.product = fromUtf8(value);
+            inv.product = utf8ToWide(value);
         } else if (key == "version") {
             std::string value;
             if (!js.string(value)) return inv;
-            inv.version = fromUtf8(value);
+            inv.version = utf8ToWide(value);
         } else if (key == "files") {
             if (!js.consume('{')) return inv;
             if (!js.consume('}')) {
                 for (;;) {
                     std::string name, hash;
                     if (!js.string(name) || !js.consume(':') || !js.string(hash)) return inv;
-                    inv.files.emplace_back(fromUtf8(name), fromUtf8(hash));
+                    inv.files.emplace_back(utf8ToWide(name), utf8ToWide(hash));
                     if (js.consume(',')) continue;
                     if (!js.consume('}')) return inv;
                     break;
@@ -1051,7 +957,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             Sleep(1400);
             ctx.quit.store(true, std::memory_order_release);
         } catch (const std::exception& error) {
-            fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新异常：" + fromUtf8(error.what()), 3500);
+            fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新异常：" + utf8ToWide(error.what()), 3500);
         } catch (...) {
             fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新过程发生未知异常", 3500);
         }

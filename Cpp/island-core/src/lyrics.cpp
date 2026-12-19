@@ -1,4 +1,5 @@
 #include "lyrics.h"
+#include "utf8_util.h"
 #include <windows.h>
 #include <algorithm>
 #include <charconv>
@@ -36,10 +37,7 @@ std::optional<int> timestamp(std::string_view token) {
 }
 
 std::wstring text(std::string_view raw) {
-    std::wstring result(raw.size(),L'\0');
-    const auto length = static_cast<int>(raw.size());
-    result.resize(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,raw.data(),length,result.data(),length));
-    return result;
+    return utf8ToWide(raw, MB_ERR_INVALID_CHARS);
 }
 }
 
@@ -330,11 +328,7 @@ std::filesystem::path readKugouIniLyricPath(const std::filesystem::path& iniPath
         }
     } else {
         if (raw.starts_with("\xef\xbb\xbf")) raw.erase(0, 3);
-        int n = MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), nullptr, 0);
-        if (n > 0) {
-            text.resize(n);
-            MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), text.data(), n);
-        }
+        text = utf8ToWide(raw);
     }
     size_t pos = 0;
     while (pos < text.size()) {

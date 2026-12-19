@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "d2d_squircle.h"
 #include "handles.h"
 #include "sidedock.h"
 #include <initguid.h>
@@ -1961,32 +1962,8 @@ struct Renderer::Resources {
                 return slot.geo;
             }
         }
-        const float w = std::max(1.f, ri - l);
-        const float h = std::max(1.f, b - t);
-        const float r = std::clamp(radius, 0.f, std::min(w, h) * 0.5f);
-        // 连续曲率延伸系数（1.28x 延伸入直线段，三次贝塞尔平滑过渡）
-        const float extX = std::min(w * 0.5f, r * 1.28f);
-        const float extY = std::min(h * 0.5f, r * 1.28f);
-        const float cX = extX * 0.36f;
-        const float cY = extY * 0.36f;
-        ComPtr<ID2D1PathGeometry> geo;
-        ComPtr<ID2D1GeometrySink> sink;
-        if (FAILED(factory->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) return nullptr;
-        sink->BeginFigure(Point2F(l + extX, t), D2D1_FIGURE_BEGIN_FILLED);
-        // 顶边 -> 右上角
-        sink->AddLine(Point2F(ri - extX, t));
-        sink->AddBezier(BezierSegment(Point2F(ri - cX, t), Point2F(ri, t + cY), Point2F(ri, t + extY)));
-        // 右边 -> 右下角
-        sink->AddLine(Point2F(ri, b - extY));
-        sink->AddBezier(BezierSegment(Point2F(ri, b - cY), Point2F(ri - cX, b), Point2F(ri - extX, b)));
-        // 底边 -> 左下角
-        sink->AddLine(Point2F(l + extX, b));
-        sink->AddBezier(BezierSegment(Point2F(l + cX, b), Point2F(l, b - cY), Point2F(l, b - extY)));
-        // 左边 -> 左上角
-        sink->AddLine(Point2F(l, t + extY));
-        sink->AddBezier(BezierSegment(Point2F(l, t + cY), Point2F(l + cX, t), Point2F(l + extX, t)));
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-        if (FAILED(sink->Close())) return nullptr;
+        auto geo = createSquirclePath(factory.Get(), rect, radius, 1.28f);
+        if (!geo) return nullptr;
         squircleCache[1] = std::move(squircleCache[0]);
         squircleCache[0] = SquircleSlot{l, t, ri, b, radius, geo};
         return geo;
