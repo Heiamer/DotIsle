@@ -1,5 +1,7 @@
 #include "cc/preview_svg.h"
 #include "cc/appearance_model.h"
+#include "cc/i18n.h"
+#include "cc/text_input.h"
 
 #include "squircle.h"
 
@@ -929,9 +931,10 @@ std::string renderControlCenterSvg(
                 const Rect miniStage{r.x + 16.0f, r.y + 10.0f, 240.0f, r.h - 20.0f};
                 emitLiveIslandPreview(out, miniStage, state, theme, true);
                 const float textX = r.x + 258.0f;
+                const std::string locale = i18n::resolveLocale(state.store.settings().language);
                 out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + 31.0f)
                     << "\" font-size=\"13.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba()
-                    << "\">实时胶囊形态预览</text>\n";
+                    << "\">" << xmlEscape(i18n::trFor(locale, "cc.island.live_preview", "实时胶囊形态预览")) << "</text>\n";
                 out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + 50.0f)
                     << "\" font-size=\"12\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
                     << xmlEscape(item.subtitle) << "</text>\n";
@@ -1765,7 +1768,7 @@ std::string renderControlCenterSvg(
                          isRecording ? theme.inkOnAccent : theme.accentSolid);
 
                 // Right-side layout: [keycap pill] [status badge] [optional clear btn 32px]
-                const bool hasClear = (item.valueText != "尚未设置" && !isRecording);
+                const bool hasClear = (item.valueText != "尚未设置" && item.valueText != "Not set" && !isRecording);
                 const float clearReserve = hasClear ? 44.0f : 12.0f;
                 const float statusW = 54.0f;
                 const float statusH = 22.0f;
@@ -1813,6 +1816,65 @@ std::string renderControlCenterSvg(
                 out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 44.0f)
                     << "\" font-size=\"11\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
                     << xmlEscape(item.subtitle) << "</text>\n";
+                out << "</g>\n";
+                break;
+            }
+
+            case LayoutItemKind::TextInput: {
+                const bool isFocused = (!state.focusedId.empty() && state.focusedId == item.id);
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                const Color bg = theme.highContrast
+                                     ? theme.cardBg
+                                     : (isFocused ? theme.cardElevatedBg
+                                                  : (isHovered ? theme.tileOffHoverBg : theme.tileOffBg));
+                const Color border = isFocused
+                                         ? theme.accentSolid
+                                         : (theme.highContrast ? theme.borderStrong : theme.tileOffBorder);
+                out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba()
+                    << "\" stroke=\"" << border.toCssRgba() << "\" stroke-width=\""
+                    << (isFocused ? "1.8" : (theme.highContrast ? "1.5" : "1")) << "\"/>\n";
+
+                const float textX = r.x + 32.0f;
+                const float textW = std::max(24.0f, r.right() - 12.0f - textX);
+                emitIcon(out, item.icon, r.x + 10.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f,
+                         isFocused ? theme.accentSolid : theme.inkSecondary);
+
+                const bool isEmpty = item.title.empty();
+                std::string displayText;
+                if (isEmpty) {
+                    displayText = item.placeholder;
+                } else if (item.password) {
+                    const std::size_t cpCount = utf8CodePointCount(item.title);
+                    displayText.reserve(cpCount * 3);
+                    for (std::size_t k = 0; k < cpCount; ++k) displayText += "\xE2\x80\xA2";
+                } else {
+                    displayText = item.title;
+                }
+
+                const std::string clipId = "inclip_" + item.id;
+                out << "<clipPath id=\"" << clipId << "\"><rect x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + 2.0f)
+                    << "\" width=\"" << fmtF(textW) << "\" height=\"" << fmtF(r.h - 4.0f) << "\"/></clipPath>\n";
+                out << "<g clip-path=\"url(#" << clipId << ")\">\n";
+                if (isFocused && item.textSelected && !isEmpty) {
+                    out << "<rect x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + 6.0f)
+                        << "\" width=\"" << fmtF(std::min(textW, static_cast<float>(utf8CodePointCount(displayText)) * 8.0f))
+                        << "\" height=\"" << fmtF(std::max(12.0f, r.h - 12.0f))
+                        << "\" rx=\"4\" fill=\"" << theme.accentSoftBg.toCssRgba() << "\"/>\n";
+                }
+                const Color textColor = isEmpty ? (theme.highContrast ? theme.inkSecondary : theme.inkTertiary)
+                                                : theme.inkPrimary;
+                out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.5f)
+                    << "\" font-size=\"12.5\" fill=\"" << textColor.toCssRgba() << "\">"
+                    << xmlEscape(displayText) << "</text>\n";
+                if (isFocused) {
+                    const std::size_t prefixBytes = std::min(item.cursorByte, item.title.size());
+                    const std::size_t prefixCps = utf8CodePointCount(std::string_view(item.title).substr(0, prefixBytes));
+                    const float caretX = std::clamp(textX + static_cast<float>(prefixCps) * 7.5f,
+                                                    textX, textX + textW - 2.0f);
+                    out << "<rect x=\"" << fmtF(caretX) << "\" y=\"" << fmtF(r.y + 7.0f)
+                        << "\" width=\"1.6\" height=\"" << fmtF(std::max(12.0f, r.h - 14.0f))
+                        << "\" rx=\"0.8\" fill=\"" << theme.accentSolid.toCssRgba() << "\"/>\n";
+                }
                 out << "</g>\n";
                 break;
             }

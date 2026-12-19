@@ -1,7 +1,9 @@
 #include "cc/layout.h"
 #include "cc/appearance_model.h"
+#include "cc/i18n.h"
 #include "cc/integrations_model.h"
 #include "cc/system_model.h"
+#include "cc/text_input.h"
 
 #include <yoga/Yoga.h>
 
@@ -15,10 +17,14 @@ namespace dotisle::cc {
 
 namespace {
 
-std::string dockModeLabel(std::string_view mode) {
-    if (mode == "Side") return "侧边停靠";
-    if (mode == "Taskbar") return "任务栏";
-    return "顶部居中";
+std::string tr(std::string_view locale, std::string_view key, std::string_view zhFallback) {
+    return i18n::trFor(locale, key, zhFallback);
+}
+
+std::string dockModeLabel(std::string_view mode, std::string_view locale = "zh-CN") {
+    if (mode == "Side") return tr(locale, "cc.dock.side", "侧边停靠");
+    if (mode == "Taskbar") return tr(locale, "cc.dock.taskbar", "任务栏");
+    return tr(locale, "cc.dock.top", "顶部居中");
 }
 
 int dockModeIndex(std::string_view mode) {
@@ -27,10 +33,31 @@ int dockModeIndex(std::string_view mode) {
     return 0;
 }
 
-std::string materialLabel(std::string_view mat) {
-    if (mat == "LightField") return "光场玻璃";
-    if (mat == "AcrylicClassic") return "经典亚克力";
-    return "烟熏水晶";
+std::string materialLabel(std::string_view mat, std::string_view locale = "zh-CN") {
+    if (mat == "LightField") return tr(locale, "cc.material.light_field", "光场玻璃");
+    if (mat == "AcrylicClassic") return tr(locale, "cc.material.acrylic_classic", "经典亚克力");
+    return tr(locale, "cc.material.smoked_crystal", "烟熏水晶");
+}
+
+LayoutItem makeTextInputItem(std::string id,
+                             const TextInputState& input,
+                             std::string placeholder,
+                             IconId icon,
+                             bool password = false,
+                             bool scrollable = true) {
+    LayoutItem item{};
+    item.id = std::move(id);
+    item.kind = LayoutItemKind::TextInput;
+    item.scrollable = scrollable;
+    item.interactive = true;
+    item.title = input.value;
+    item.placeholder = std::move(placeholder);
+    item.icon = icon;
+    item.password = password;
+    item.cursorByte = input.cursorByte;
+    item.textSelected = input.selectAll;
+    item.radius = 12.0f;
+    return item;
 }
 
 struct NodeBinding {
@@ -150,7 +177,8 @@ void buildCompactTopNav(
     YogaBuilder& yb,
     YGNodeRef navBar,
     const ControlCenterState& state,
-    const ThemeTokens& theme) {
+    const ThemeTokens& theme,
+    std::string_view locale) {
     YGNodeStyleSetWidthPercent(navBar, 100.0f);
     YGNodeStyleSetFlexShrink(navBar, 0.0f);
     YGNodeStyleSetFlexDirection(navBar, YGFlexDirectionColumn);
@@ -168,8 +196,8 @@ void buildCompactTopNav(
         item.id = "brand_header";
         item.kind = LayoutItemKind::BrandHeader;
         item.scrollable = false;
-        item.title = "点屿 DotIsle";
-        item.subtitle = "Control Center";
+        item.title = tr(locale, "cc.brand.title", "点屿 DotIsle");
+        item.subtitle = tr(locale, "cc.brand.subtitle", "Control Center");
         item.icon = IconId::BrandMark;
         item.radius = theme.radii.iconBadge;
         YGNodeRef n = yb.addBoundChild(topRow, std::move(item));
@@ -184,12 +212,22 @@ void buildCompactTopNav(
         item.scrollable = false;
         item.interactive = true;
         item.selectedIndex = (state.themeMode == ThemeMode::Dark) ? 1 : 0;
-        item.options = {"浅色", "深色"};
+        item.options = {tr(locale, "cc.theme.light", "浅色"), tr(locale, "cc.theme.dark", "深色")};
         item.radius = 11.0f;
         YGNodeRef seg = yb.addBoundChild(topRow, std::move(item));
         YGNodeStyleSetWidth(seg, 104.0f);
         YGNodeStyleSetHeight(seg, 32.0f);
         YGNodeStyleSetFlexShrink(seg, 0.0f);
+    }
+
+    // Compact settings search input
+    {
+        LayoutItem search = makeTextInputItem(
+            "input_settings_search", state.searchInput,
+            tr(locale, "cc.search.placeholder", "搜索设置…"), IconId::Search, false, false);
+        YGNodeRef n = yb.addBoundChild(navBar, std::move(search));
+        YGNodeStyleSetWidthPercent(n, 100.0f);
+        YGNodeStyleSetHeight(n, 34.0f);
     }
 
     auto addNavToRow = [&](YGNodeRef row, std::string id, PageId page, std::string title, IconId icon) {
@@ -211,23 +249,24 @@ void buildCompactTopNav(
     YGNodeRef navRow1 = yb.addChild(navBar);
     YGNodeStyleSetFlexDirection(navRow1, YGFlexDirectionRow);
     YGNodeStyleSetGap(navRow1, YGGutterColumn, 6.0f);
-    addNavToRow(navRow1, "nav_overview", PageId::Overview, "概览", IconId::Overview);
-    addNavToRow(navRow1, "nav_island_core", PageId::IslandCore, "灵动岛", IconId::Island);
-    addNavToRow(navRow1, "nav_widgets", PageId::Widgets, "组件", IconId::Widgets);
+    addNavToRow(navRow1, "nav_overview", PageId::Overview, tr(locale, "cc.nav.overview_short", "概览"), IconId::Overview);
+    addNavToRow(navRow1, "nav_island_core", PageId::IslandCore, tr(locale, "cc.nav.island_short", "灵动岛"), IconId::Island);
+    addNavToRow(navRow1, "nav_widgets", PageId::Widgets, tr(locale, "cc.nav.widgets_short", "组件"), IconId::Widgets);
 
     YGNodeRef navRow2 = yb.addChild(navBar);
     YGNodeStyleSetFlexDirection(navRow2, YGFlexDirectionRow);
     YGNodeStyleSetGap(navRow2, YGGutterColumn, 6.0f);
-    addNavToRow(navRow2, "nav_appearance", PageId::Appearance, "外观", IconId::Palette);
-    addNavToRow(navRow2, "nav_integrations", PageId::Integrations, "集成", IconId::Integrations);
-    addNavToRow(navRow2, "nav_system", PageId::System, "系统", IconId::System);
+    addNavToRow(navRow2, "nav_appearance", PageId::Appearance, tr(locale, "cc.nav.appearance_short", "外观"), IconId::Palette);
+    addNavToRow(navRow2, "nav_integrations", PageId::Integrations, tr(locale, "cc.nav.integrations_short", "集成"), IconId::Integrations);
+    addNavToRow(navRow2, "nav_system", PageId::System, tr(locale, "cc.nav.system_short", "系统"), IconId::System);
 }
 
 void buildNavRail(
     YogaBuilder& yb,
     YGNodeRef navRail,
     const ControlCenterState& state,
-    const ThemeTokens& theme) {
+    const ThemeTokens& theme,
+    std::string_view locale) {
     YGNodeStyleSetWidth(navRail, 224.0f);
     YGNodeStyleSetFlexShrink(navRail, 0.0f);
     YGNodeStyleSetFlexDirection(navRail, YGFlexDirectionColumn);
@@ -240,12 +279,22 @@ void buildNavRail(
         item.id = "brand_header";
         item.kind = LayoutItemKind::BrandHeader;
         item.scrollable = false;
-        item.title = "点屿 DotIsle";
-        item.subtitle = "Control Center";
+        item.title = tr(locale, "cc.brand.title", "点屿 DotIsle");
+        item.subtitle = tr(locale, "cc.brand.subtitle", "Control Center");
         item.icon = IconId::BrandMark;
         item.radius = theme.radii.iconBadge;
         YGNodeRef n = yb.addBoundChild(navRail, std::move(item));
         YGNodeStyleSetHeight(n, 54.0f);
+        YGNodeStyleSetMargin(n, YGEdgeBottom, 6.0f);
+    }
+
+    // Settings search input
+    {
+        LayoutItem search = makeTextInputItem(
+            "input_settings_search", state.searchInput,
+            tr(locale, "cc.search.placeholder", "搜索设置…"), IconId::Search, false, false);
+        YGNodeRef n = yb.addBoundChild(navRail, std::move(search));
+        YGNodeStyleSetHeight(n, 36.0f);
         YGNodeStyleSetMargin(n, YGEdgeBottom, 8.0f);
     }
 
@@ -275,15 +324,15 @@ void buildNavRail(
         YGNodeStyleSetHeight(n, 42.0f);
     };
 
-    addSection("nav_sec_core", "核心控制", 0.0f);
-    addNav("nav_overview", PageId::Overview, "概览", IconId::Overview);
-    addNav("nav_island_core", PageId::IslandCore, "灵动岛", IconId::Island);
+    addSection("nav_sec_core", tr(locale, "cc.nav.section_core", "核心控制"), 0.0f);
+    addNav("nav_overview", PageId::Overview, tr(locale, "cc.nav.overview", "概览"), IconId::Overview);
+    addNav("nav_island_core", PageId::IslandCore, tr(locale, "cc.nav.island", "灵动岛"), IconId::Island);
 
-    addSection("nav_sec_ext", "扩展与系统", 12.0f);
-    addNav("nav_widgets", PageId::Widgets, "桌面组件", IconId::Widgets);
-    addNav("nav_appearance", PageId::Appearance, "外观主题", IconId::Palette);
-    addNav("nav_integrations", PageId::Integrations, "集成与邮箱", IconId::Integrations);
-    addNav("nav_system", PageId::System, "系统与更新", IconId::System);
+    addSection("nav_sec_ext", tr(locale, "cc.nav.section_ext", "扩展与系统"), 12.0f);
+    addNav("nav_widgets", PageId::Widgets, tr(locale, "cc.nav.widgets", "桌面组件"), IconId::Widgets);
+    addNav("nav_appearance", PageId::Appearance, tr(locale, "cc.nav.appearance", "外观主题"), IconId::Palette);
+    addNav("nav_integrations", PageId::Integrations, tr(locale, "cc.nav.integrations", "集成与邮箱"), IconId::Integrations);
+    addNav("nav_system", PageId::System, tr(locale, "cc.nav.system", "系统与更新"), IconId::System);
 
     // Spacer pushing footer to bottom
     YGNodeRef spacer = yb.addChild(navRail);
@@ -299,7 +348,8 @@ void buildNavRail(
         item.id = "nav_footer";
         item.kind = LayoutItemKind::FooterCard;
         item.scrollable = false;
-        item.title = state.live.connected ? "灵动岛已连接" : "离线预览模式";
+        item.title = state.live.connected ? tr(locale, "cc.nav.footer_connected", "灵动岛已连接")
+                                          : tr(locale, "cc.nav.footer_offline", "离线预览模式");
         item.subtitle = "v" + state.live.version + " · Native C++23";
         item.active = state.live.connected;
         item.radius = 18.0f;
@@ -318,7 +368,7 @@ void buildNavRail(
         item.scrollable = false;
         item.interactive = true;
         item.selectedIndex = (state.themeMode == ThemeMode::Dark) ? 1 : 0;
-        item.options = {"浅色", "深色"};
+        item.options = {tr(locale, "cc.theme.light", "浅色"), tr(locale, "cc.theme.dark", "深色")};
         item.radius = 12.0f;
         YGNodeRef seg = yb.addBoundChild(footer, std::move(item));
         YGNodeStyleSetHeight(seg, 34.0f);
@@ -327,6 +377,80 @@ void buildNavRail(
     // Reserve bottom space for version caption inside footer
     YGNodeRef verSpacer = yb.addChild(footer);
     YGNodeStyleSetHeight(verSpacer, 16.0f);
+}
+
+void buildSearchResultsCard(
+    YogaBuilder& yb,
+    YGNodeRef contentCol,
+    const ControlCenterState& state,
+    const ThemeTokens& theme,
+    std::string_view locale) {
+    if (state.searchInput.value.empty()) {
+        return;
+    }
+
+    const auto results = searchSettingsCatalog(state.searchInput.value, locale, 6);
+    const bool isEn = (locale == "en-US");
+
+    YGNodeRef cardNode = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(cardNode, YGFlexDirectionColumn);
+    setPadding(cardNode, 16.0f, 52.0f, 16.0f, 16.0f);
+    YGNodeStyleSetGap(cardNode, YGGutterRow, 10.0f);
+    {
+        LayoutItem card{};
+        card.id = "card_search_results";
+        card.kind = LayoutItemKind::BentoCard;
+        card.title = tr(locale, "cc.search.results_title", "设置搜索结果");
+        card.subtitle = isEn ? ("Query: \"" + state.searchInput.value + "\" · " + std::to_string(results.size()) + " matches")
+                             : ("关键词：「" + state.searchInput.value + "」 · 共 " + std::to_string(results.size()) + " 项匹配");
+        card.badge = std::to_string(results.size());
+        card.radius = theme.radii.bentoCard;
+        yb.bindExisting(cardNode, std::move(card));
+    }
+
+    // Clear search action button row
+    {
+        YGNodeRef bar = yb.addChild(cardNode);
+        YGNodeStyleSetFlexDirection(bar, YGFlexDirectionRow);
+        YGNodeStyleSetJustifyContent(bar, YGJustifyFlexEnd);
+        LayoutItem clr{};
+        clr.id = "btn_search_clear";
+        clr.kind = LayoutItemKind::HeroActionButton;
+        clr.interactive = true;
+        clr.title = tr(locale, "cc.search.clear", "清除搜索");
+        clr.icon = IconId::RotateCcw;
+        clr.radius = theme.radii.buttonPill;
+        YGNodeRef n = yb.addBoundChild(bar, std::move(clr));
+        YGNodeStyleSetWidth(n, 112.0f);
+        YGNodeStyleSetHeight(n, 32.0f);
+    }
+
+    if (results.empty()) {
+        LayoutItem empty{};
+        empty.id = "search_results_empty";
+        empty.kind = LayoutItemKind::JumpCard;
+        empty.interactive = false;
+        empty.title = tr(locale, "cc.search.no_results", "未找到匹配的设置项");
+        empty.subtitle = tr(locale, "cc.search.no_results_sub", "试试输入：语言、通知、额度、邮箱、快捷键、外观");
+        empty.icon = IconId::Search;
+        empty.radius = theme.radii.innerTile;
+        YGNodeRef n = yb.addBoundChild(cardNode, std::move(empty));
+        YGNodeStyleSetHeight(n, 66.0f);
+    } else {
+        for (const auto& r : results) {
+            LayoutItem item{};
+            item.id = "search_result_" + r.id;
+            item.kind = LayoutItemKind::JumpCard;
+            item.interactive = true;
+            item.title = r.title;
+            item.subtitle = r.subtitle;
+            item.badge = r.pageLabel;
+            item.icon = IconId::Search;
+            item.radius = theme.radii.innerTile;
+            YGNodeRef n = yb.addBoundChild(cardNode, std::move(item));
+            YGNodeStyleSetHeight(n, 66.0f);
+        }
+    }
 }
 
 void buildOverviewPage(
@@ -1960,7 +2084,8 @@ void buildIntegrationsPage(
     YGNodeRef contentCol,
     const ControlCenterState& state,
     const ThemeTokens& theme,
-    bool twoCol) {
+    bool twoCol,
+    std::string_view locale) {
     const auto& s = state.store.settings();
     const int unreadCount = std::max(state.live.unreadNotificationCount,
                                      countUnreadInboxItems(state.live.notificationHistory));
@@ -2232,6 +2357,61 @@ void buildIntegrationsPage(
             YGNodeRef n = yb.addBoundChild(appChips, std::move(chip));
             YGNodeStyleSetWidth(n, 84.0f);
             YGNodeStyleSetHeight(n, 30.0f);
+        }
+        // Render user-added custom filter apps not in the curated list so they can be inspected & toggled off
+        for (const auto& customApp : activeList) {
+            bool isCurated = false;
+            for (const auto cur : curatedFilterApps()) {
+                if (customApp == cur) {
+                    isCurated = true;
+                    break;
+                }
+            }
+            if (isCurated || customApp.empty()) continue;
+            LayoutItem chip{};
+            chip.id = "app_chip_" + customApp;
+            chip.kind = LayoutItemKind::FilterChip;
+            chip.interactive = true;
+            chip.widgetKind = customApp;
+            chip.active = true;
+            chip.title = customApp;
+            chip.radius = 15.0f;
+            YGNodeRef n = yb.addBoundChild(appChips, std::move(chip));
+            YGNodeStyleSetMinWidth(n, 84.0f);
+            YGNodeStyleSetPadding(n, YGEdgeHorizontal, 10.0f);
+            YGNodeStyleSetHeight(n, 30.0f);
+        }
+
+        // Custom notification filter app input + add button
+        {
+            YGNodeRef customRow = yb.addChild(notifCard);
+            YGNodeStyleSetFlexDirection(customRow, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(customRow, YGWrapWrap);
+            YGNodeStyleSetAlignItems(customRow, YGAlignCenter);
+            YGNodeStyleSetGap(customRow, YGGutterAll, 8.0f);
+
+            LayoutItem appInput = makeTextInputItem(
+                "input_notif_custom_app", state.customNotifAppInput,
+                tr(locale, "cc.integrations.notif_custom_placeholder", "输入应用或进程名（如 Slack.exe）"),
+                IconId::Bell);
+            YGNodeRef in = yb.addBoundChild(customRow, std::move(appInput));
+            YGNodeStyleSetFlexGrow(in, 1.0f);
+            YGNodeStyleSetFlexBasis(in, 0.0f);
+            YGNodeStyleSetMinWidth(in, 150.0f);
+            YGNodeStyleSetHeight(in, 36.0f);
+
+            LayoutItem addBtn{};
+            addBtn.id = "btn_notif_add_app";
+            addBtn.kind = LayoutItemKind::HeroActionButton;
+            addBtn.interactive = true;
+            addBtn.active = true;
+            addBtn.title = tr(locale, "cc.integrations.notif_add_app", "添加应用");
+            addBtn.icon = IconId::Check;
+            addBtn.radius = 12.0f;
+            YGNodeRef bn = yb.addBoundChild(customRow, std::move(addBtn));
+            YGNodeStyleSetWidth(bn, 104.0f);
+            YGNodeStyleSetHeight(bn, 36.0f);
+            YGNodeStyleSetFlexShrink(bn, 0.0f);
         }
 
         // Card 3A-2: Live AI Session Monitor (2A)
@@ -2825,6 +3005,182 @@ void buildIntegrationsPage(
         }
     }
 
+    // 4.5. Custom AI Quota API Source & IMAP Account Credentials (2-Column Bento Row)
+    {
+        YGNodeRef credRow = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(credRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+        YGNodeStyleSetGap(credRow, YGGutterAll, 16.0f);
+
+        // Left Card: Custom AI Quota API Source
+        YGNodeRef customQuotaCard = yb.addChild(credRow);
+        YGNodeStyleSetFlexDirection(customQuotaCard, YGFlexDirectionColumn);
+        setPadding(customQuotaCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(customQuotaCard, YGGutterRow, 10.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(customQuotaCard, 1.0f);
+            YGNodeStyleSetFlexBasis(customQuotaCard, 0.0f);
+        }
+        {
+            LayoutItem card{};
+            card.id = "card_quota_custom_source";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = tr(locale, "cc.integrations.quota_custom_title", "自定义 AI 额度 API 来源");
+            card.subtitle = tr(locale, "cc.integrations.quota_custom_sub", "添加第三方中转站或自定义端点 · 密钥仅脱敏保存");
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(customQuotaCard, std::move(card));
+        }
+
+        if (!s.aiQuotaSources.empty()) {
+            const std::size_t maxCustom = std::min<std::size_t>(s.aiQuotaSources.size(), 4);
+            for (std::size_t i = 0; i < maxCustom; ++i) {
+                const auto& src = s.aiQuotaSources[i];
+                YGNodeRef srcRow = yb.addChild(customQuotaCard);
+                YGNodeStyleSetFlexDirection(srcRow, YGFlexDirectionRow);
+                YGNodeStyleSetAlignItems(srcRow, YGAlignCenter);
+                YGNodeStyleSetGap(srcRow, YGGutterColumn, 8.0f);
+
+                LayoutItem row{};
+                row.id = "custom_quota_src_" + src.id;
+                row.kind = LayoutItemKind::QuotaSourceRow;
+                row.title = src.name.empty() ? src.id : src.name;
+                row.subtitle = (src.site.empty() ? src.provider : src.site) +
+                               (src.maskedCredential.empty() ? std::string{} : (" · " + src.maskedCredential));
+                row.badge = tr(locale, "cc.common.enabled", "已启用");
+                row.value = 100.0f;
+                row.active = true;
+                row.icon = IconId::Shield;
+                row.radius = 12.0f;
+                YGNodeRef rn = yb.addBoundChild(srcRow, std::move(row));
+                YGNodeStyleSetFlexGrow(rn, 1.0f);
+                YGNodeStyleSetFlexBasis(rn, 0.0f);
+                YGNodeStyleSetHeight(rn, 50.0f);
+
+                LayoutItem rmBtn{};
+                rmBtn.id = "btn_quota_remove_" + src.id;
+                rmBtn.kind = LayoutItemKind::WidgetIconButton;
+                rmBtn.interactive = true;
+                rmBtn.danger = true;
+                rmBtn.icon = IconId::Trash;
+                rmBtn.radius = 10.0f;
+                YGNodeRef dn = yb.addBoundChild(srcRow, std::move(rmBtn));
+                YGNodeStyleSetWidth(dn, 32.0f);
+                YGNodeStyleSetHeight(dn, 32.0f);
+                YGNodeStyleSetFlexShrink(dn, 0.0f);
+            }
+        }
+
+        {
+            LayoutItem nameIn = makeTextInputItem(
+                "input_quota_source_name", state.customQuotaNameInput,
+                tr(locale, "cc.integrations.quota_name_placeholder", "自定义来源名称（如 OpenAI Relay）"),
+                IconId::SparkGauge);
+            YGNodeRef n1 = yb.addBoundChild(customQuotaCard, std::move(nameIn));
+            YGNodeStyleSetHeight(n1, 36.0f);
+
+            LayoutItem endpointIn = makeTextInputItem(
+                "input_quota_source_endpoint", state.customQuotaEndpointInput,
+                tr(locale, "cc.integrations.quota_endpoint_placeholder", "API 端点（如 https://api.example.com/v1）"),
+                IconId::Terminal);
+            YGNodeRef n2 = yb.addBoundChild(customQuotaCard, std::move(endpointIn));
+            YGNodeStyleSetHeight(n2, 36.0f);
+
+            YGNodeRef keyRow = yb.addChild(customQuotaCard);
+            YGNodeStyleSetFlexDirection(keyRow, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(keyRow, YGWrapWrap);
+            YGNodeStyleSetAlignItems(keyRow, YGAlignCenter);
+            YGNodeStyleSetGap(keyRow, YGGutterAll, 8.0f);
+
+            LayoutItem keyIn = makeTextInputItem(
+                "input_quota_source_key", state.customQuotaKeyInput,
+                tr(locale, "cc.integrations.quota_key_placeholder", "API 密钥（仅加密/脱敏保存）"),
+                IconId::Shield, true);
+            YGNodeRef n3 = yb.addBoundChild(keyRow, std::move(keyIn));
+            YGNodeStyleSetFlexGrow(n3, 1.0f);
+            YGNodeStyleSetFlexBasis(n3, 0.0f);
+            YGNodeStyleSetMinWidth(n3, 150.0f);
+            YGNodeStyleSetHeight(n3, 36.0f);
+
+            LayoutItem addBtn{};
+            addBtn.id = "btn_quota_add_source";
+            addBtn.kind = LayoutItemKind::HeroActionButton;
+            addBtn.interactive = true;
+            addBtn.active = true;
+            addBtn.title = tr(locale, "cc.integrations.quota_add_source", "添加来源");
+            addBtn.icon = IconId::Check;
+            addBtn.radius = 12.0f;
+            YGNodeRef bn = yb.addBoundChild(keyRow, std::move(addBtn));
+            YGNodeStyleSetWidth(bn, 118.0f);
+            YGNodeStyleSetHeight(bn, 36.0f);
+            YGNodeStyleSetFlexShrink(bn, 0.0f);
+        }
+
+        // Right Card: IMAP Mailbox Account Credentials
+        YGNodeRef imapCard = yb.addChild(credRow);
+        YGNodeStyleSetFlexDirection(imapCard, YGFlexDirectionColumn);
+        setPadding(imapCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(imapCard, YGGutterRow, 10.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(imapCard, 1.0f);
+            YGNodeStyleSetFlexBasis(imapCard, 0.0f);
+        }
+        {
+            LayoutItem card{};
+            card.id = "card_imap_credentials";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = tr(locale, "cc.integrations.imap_title", "IMAP 邮箱账号配置");
+            card.subtitle = tr(locale, "cc.integrations.imap_sub", "只读拉取新邮件与验证码 · 密码永不以明文落盘");
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(imapCard, std::move(card));
+        }
+
+        {
+            LayoutItem srvIn = makeTextInputItem(
+                "input_imap_server", state.imapServerInput,
+                tr(locale, "cc.integrations.imap_server_placeholder", "IMAP 服务器（如 imap.gmail.com:993）"),
+                IconId::Mail);
+            YGNodeRef n1 = yb.addBoundChild(imapCard, std::move(srvIn));
+            YGNodeStyleSetHeight(n1, 36.0f);
+
+            LayoutItem addrIn = makeTextInputItem(
+                "input_imap_address", state.imapAddressInput,
+                tr(locale, "cc.integrations.imap_address_placeholder", "邮箱账号（如 name@example.com）"),
+                IconId::Inbox);
+            YGNodeRef n2 = yb.addBoundChild(imapCard, std::move(addrIn));
+            YGNodeStyleSetHeight(n2, 36.0f);
+
+            YGNodeRef pwdRow = yb.addChild(imapCard);
+            YGNodeStyleSetFlexDirection(pwdRow, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(pwdRow, YGWrapWrap);
+            YGNodeStyleSetAlignItems(pwdRow, YGAlignCenter);
+            YGNodeStyleSetGap(pwdRow, YGGutterAll, 8.0f);
+
+            const std::string pwdPlaceholder =
+                (s.imapAccount.hasPassword && state.imapPasswordInput.value.empty())
+                    ? tr(locale, "cc.integrations.imap_password_saved", "已加密保存（输入新密码可更新）")
+                    : tr(locale, "cc.integrations.imap_password_placeholder", "应用专用密码 / 授权码");
+            LayoutItem pwdIn = makeTextInputItem(
+                "input_imap_password", state.imapPasswordInput, pwdPlaceholder, IconId::Shield, true);
+            YGNodeRef n3 = yb.addBoundChild(pwdRow, std::move(pwdIn));
+            YGNodeStyleSetFlexGrow(n3, 1.0f);
+            YGNodeStyleSetFlexBasis(n3, 0.0f);
+            YGNodeStyleSetMinWidth(n3, 150.0f);
+            YGNodeStyleSetHeight(n3, 36.0f);
+
+            LayoutItem saveBtn{};
+            saveBtn.id = "btn_imap_save";
+            saveBtn.kind = LayoutItemKind::HeroActionButton;
+            saveBtn.interactive = true;
+            saveBtn.active = true;
+            saveBtn.title = tr(locale, "cc.integrations.imap_save", "保存邮箱");
+            saveBtn.icon = IconId::Check;
+            saveBtn.radius = 12.0f;
+            YGNodeRef bn = yb.addBoundChild(pwdRow, std::move(saveBtn));
+            YGNodeStyleSetWidth(bn, 104.0f);
+            YGNodeStyleSetHeight(bn, 36.0f);
+            YGNodeStyleSetFlexShrink(bn, 0.0f);
+        }
+    }
+
     // 5. Full-Width Bento Card: IM Message Aggregator (WeChat / QQ / Discord / Telegram)
     {
         YGNodeRef imCard = yb.addChild(contentCol);
@@ -3243,7 +3599,8 @@ void buildSystemPage(
     YGNodeRef contentCol,
     const ControlCenterState& state,
     const ThemeTokens& theme,
-    bool twoCol) {
+    bool twoCol,
+    std::string_view locale) {
     const auto& s = state.store.settings();
     const auto& live = state.live;
     const std::string versionStr = live.version.empty() ? std::string(DOTISLE_VERSION_STR) : live.version;
@@ -3311,7 +3668,7 @@ void buildSystemPage(
             YGNodeStyleSetHeight(bn, 36.0f);
         };
 
-        addHeroAction("btn_sys_check_update", "检查更新", IconId::Download, true, 120.0f);
+        addHeroAction("btn_sys_check_update", "检查更新", IconId::Download, true, 152.0f);
         addHeroAction("btn_sys_open_data", "打开数据目录", IconId::FolderOpen, false, 138.0f);
         addHeroAction("btn_sys_reload_island", "重载灵动岛", IconId::Refresh, false, 126.0f);
     }
@@ -3388,11 +3745,32 @@ void buildSystemPage(
 
         {
             LayoutItem seg{};
+            seg.id = "seg_sys_language";
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = tr(locale, "cc.system.language", "界面语言");
+            seg.options = {tr(locale, "cc.system.language_auto", "跟随系统"), "简体中文", "English"};
+            seg.selectedIndex = i18n::languageSettingIndex(s.language);
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef n = yb.addBoundChild(col, std::move(seg));
+            YGNodeStyleSetHeight(n, 60.0f);
+            YGNodeStyleSetMargin(n, YGEdgeTop, 4.0f);
+        }
+
+        {
+            LayoutItem seg{};
             seg.id = "seg_sys_start_page";
             seg.kind = LayoutItemKind::SegmentedControl;
             seg.interactive = true;
-            seg.title = "控制中心默认打开页面";
-            seg.options = {"概览", "灵动岛", "组件", "外观", "集成", "系统"};
+            seg.title = tr(locale, "cc.system.start_page", "控制中心默认打开页面");
+            seg.options = {
+                tr(locale, "cc.nav.overview_short", "概览"),
+                tr(locale, "cc.nav.island_short", "灵动岛"),
+                tr(locale, "cc.nav.widgets_short", "组件"),
+                tr(locale, "cc.nav.appearance_short", "外观"),
+                tr(locale, "cc.nav.integrations_short", "集成"),
+                tr(locale, "cc.nav.system_short", "系统"),
+            };
             seg.selectedIndex = startPageIndex(s.controlCenterStartPage);
             seg.radius = theme.radii.segmentedOuter;
             YGNodeRef n = yb.addBoundChild(col, std::move(seg));
@@ -3525,7 +3903,7 @@ void buildSystemPage(
                 actBtn.active = true;
                 actBtn.radius = theme.radii.buttonPill;
                 YGNodeRef bn = yb.addBoundChild(btnRow, std::move(actBtn));
-                YGNodeStyleSetWidth(bn, 132.0f);
+                YGNodeStyleSetWidth(bn, 152.0f);
                 YGNodeStyleSetHeight(bn, 34.0f);
 
                 if (live.softwareUpdate.phase == "ready") {
@@ -3889,12 +4267,178 @@ void buildGlobalStatusBanner(
     }
 }
 
+void localizeStringForEnglish(std::string& s) {
+    if (s.empty()) return;
+    // Fast path: pure ASCII needs no translation
+    bool hasNonAscii = false;
+    for (unsigned char c : s) {
+        if (c >= 0x80) {
+            hasNonAscii = true;
+            break;
+        }
+    }
+    if (!hasNonAscii) return;
+
+    // 1. Exact catalog reverse-lookup via Assets/Locales/zh-CN.json -> en-US.json
+    std::string exact = i18n::trText("en-US", s);
+    if (exact != s) {
+        s = std::move(exact);
+        return;
+    }
+
+    // 2. Segment-wise translation for compound strings joined by " · "
+    constexpr std::string_view sep = " · ";
+    if (s.find(sep) != std::string::npos) {
+        std::string rebuilt;
+        std::size_t pos = 0;
+        bool changed = false;
+        while (pos <= s.size()) {
+            const std::size_t next = s.find(sep, pos);
+            std::string part = (next == std::string::npos) ? s.substr(pos) : s.substr(pos, next - pos);
+            std::string translated = i18n::trText("en-US", part);
+            if (translated != part) {
+                changed = true;
+                part = std::move(translated);
+            }
+            if (!rebuilt.empty()) rebuilt += sep;
+            rebuilt += part;
+            if (next == std::string::npos) break;
+            pos = next + sep.size();
+        }
+        if (changed) {
+            s = std::move(rebuilt);
+        }
+    }
+
+    // 3. Common dynamic pattern replacements (units, counts, prefixes) for English locale
+    static const std::pair<std::string_view, std::string_view> kReplacements[] = {
+        {"当前桌面共 ", "Desktop has "},
+        {" 个组件（", " widgets ("},
+        {" 个显示中）· 点击卡片选中编辑参数", " visible) · Click a card to edit"},
+        {"正在编辑：", "Editing: "},
+        {"管道：", "Pipe: "},
+        {"数据目录：", "Data dir: "},
+        {"Data/（便携数据目录）", "Data/ (Portable)"},
+        {"主显示器（默认）", "Primary Display (Default)"},
+        {"显示器 ", "Display "},
+        {"宽度 ", "Width "},
+        {"圆角 ", "Radius "},
+        {"不透明度 ", "Opacity "},
+        {"监听路径：", "Watch path: "},
+        {"联动 Token 与 AI 额度", "Synced with Token & AI Quota"},
+        {"支持 ", "Supports "},
+        {" 个提供商", " providers"},
+        {"凭据由 Windows DPAPI 加密保护", "Credentials protected by Windows DPAPI"},
+        {"今日已饮 ", "Drank today: "},
+        {"冲突提示：", "Conflict: "},
+        {"待审批命令：", "Pending command: "},
+        {"清单异常：", "Manifest error: "},
+        {"全屏隐藏：开", "Hide fullscreen: On"},
+        {"全屏隐藏：关", "Hide fullscreen: Off"},
+        {"模式：独立卡片", "Mode: Independent"},
+        {"模式：镜像主屏", "Mode: Mirror"},
+        {"已启用 ", "Enabled "},
+        {"实时监听 · ", "Live · "},
+        {" 条未读消息（隐私保护）", " unread (Privacy)"},
+        {" 条未读", " unread"},
+        {" 未读", " unread"},
+        {" 条置顶", " pinned"},
+        {" 置顶", " pinned"},
+        {" 条", " items"},
+        {" 个文件", " files"},
+        {" 个插件", " plugins"},
+        {" 张活跃卡片", " active cards"},
+        {" 份可用快照", " snapshots"},
+        {" / 5 已配置", " / 5 configured"},
+        {"白名单 (", "Allowlist ("},
+        {"黑名单 (", "Blocklist ("},
+        {"白名单", "Allowlist"},
+        {"黑名单", "Blocklist"},
+        {" 应用", " apps"},
+        {"保留 ", "Keep "},
+        {" 天", " days"},
+        {" 来源", " sources"},
+        {"喝水开", "Hydration On"},
+        {"喝水关", "Hydration Off"},
+        {"久坐开", "Sedentary On"},
+        {"久坐关", "Sedentary Off"},
+        {"验证码开", "OTP On"},
+        {"验证码关", "OTP Off"},
+        {"共 ", "Total "},
+        {"全部 (", "All ("},
+        {"未读 (", "Unread ("},
+        {"IM 消息 (", "IM ("},
+        {"系统通知 (", "System ("},
+        {"邮件提醒 (", "Mail ("},
+        {"插件卡片 (", "Plugins ("},
+        {"已添 ×", "Added ×"},
+        {"已是最新版本", "Up to Date"},
+        {"通过 DotIsle.Updater.exe 检查 GitCode / GitHub 双源签名更新",
+         "Checks GitCode / GitHub signed updates via DotIsle.Updater.exe"},
+        {"系统 ", "System "},
+        {"邮件 ", "Mail "},
+        {"插件 ", "Plugins "},
+        {" 秒", " s"},
+        {"（", " ("},
+        {"）", ")"},
+        {"烟熏水晶", "Smoked Crystal"},
+        {"光场玻璃", "Light Field"},
+        {"经典亚克力", "Classic Acrylic"},
+        {"顶部居中", "Top Center"},
+        {"侧边停靠", "Side Dock"},
+        {"任务栏", "Taskbar"},
+        {"专辑封面取色", "Album Art"},
+        {"系统强调色", "System Accent"},
+        {"自选主色", "Custom Color"},
+        {"等宽", "Mono"},
+        {"分", "m"},
+        {"已读", "Read"},
+        {"未读", "Unread"},
+        {"活跃", "Active"},
+        {"主屏", "Primary"},
+        {"副屏", "Secondary"},
+        {"小 2×2", "Small 2×2"},
+        {"大 4×2", "Medium 4×2"},
+        {"特大 4×4", "Large 4×4"},
+        {"离线模式", "Offline"},
+        {"正在播放", "Playing"},
+        {"待机中", "Idle"},
+        {"点屿 DotIsle", "DotIsle"},
+    };
+    for (const auto& [zh, en] : kReplacements) {
+        std::size_t pos = 0;
+        while ((pos = s.find(zh, pos)) != std::string::npos) {
+            s.replace(pos, zh.size(), en);
+            pos += en.size();
+        }
+    }
+}
+
+void localizeTreeItems(std::vector<LayoutItem>& items, std::string_view locale) {
+    if (locale != "en-US") return;
+    for (auto& item : items) {
+        if (item.kind != LayoutItemKind::TextInput) {
+            localizeStringForEnglish(item.title);
+        }
+        localizeStringForEnglish(item.subtitle);
+        localizeStringForEnglish(item.badge);
+        localizeStringForEnglish(item.valueText);
+        localizeStringForEnglish(item.placeholder);
+        for (auto& opt : item.options) {
+            if (opt != "简体中文" && opt != "English") {
+                localizeStringForEnglish(opt);
+            }
+        }
+    }
+}
+
 } // namespace
 
 LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& theme) {
     const float vw = std::max(320.0f, state.viewportWidth);
     const float vh = std::max(320.0f, state.viewportHeight);
     const float textScale = std::clamp(state.textScaleFactor, 1.0f, 2.0f);
+    const std::string locale = i18n::resolveLocale(state.store.settings().language);
     const bool compactNav = (vw < 640.0f);
     constexpr float kNavWidth = 224.0f;
     const float padX = compactNav ? 12.0f : 28.0f;
@@ -3908,9 +4452,9 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
     // Navigation Rail (left sidebar on >= 640px, compact top navigation bar on < 640px)
     YGNodeRef navRail = yb.addChild(root);
     if (compactNav) {
-        buildCompactTopNav(yb, navRail, state, theme);
+        buildCompactTopNav(yb, navRail, state, theme, locale);
     } else {
-        buildNavRail(yb, navRail, state, theme);
+        buildNavRail(yb, navRail, state, theme, locale);
     }
 
     // Main Content Viewport
@@ -3935,6 +4479,7 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
     YGNodeStyleSetGap(contentCol, YGGutterRow, colGap);
 
     buildGlobalStatusBanner(yb, contentCol, state, theme, twoCol);
+    buildSearchResultsCard(yb, contentCol, state, theme, locale);
 
     switch (state.activePage) {
         case PageId::Overview:
@@ -3950,10 +4495,10 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
             buildAppearancePage(yb, contentCol, state, theme, twoCol);
             break;
         case PageId::Integrations:
-            buildIntegrationsPage(yb, contentCol, state, theme, twoCol);
+            buildIntegrationsPage(yb, contentCol, state, theme, twoCol, locale);
             break;
         case PageId::System:
-            buildSystemPage(yb, contentCol, state, theme, twoCol);
+            buildSystemPage(yb, contentCol, state, theme, twoCol, locale);
             break;
     }
 
@@ -3976,6 +4521,7 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
     const float maxScroll = std::max(0.0f, tree.contentTotalHeight - visibleH);
     const float clampedScroll = std::clamp(state.scrollOffsetY, 0.0f, maxScroll);
     tree.items = yb.extractItems(clampedScroll);
+    localizeTreeItems(tree.items, locale);
     return tree;
 }
 

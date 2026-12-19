@@ -2,6 +2,7 @@
 
 #include "cc/win_app.h"
 #include "cc/appearance_model.h"
+#include "cc/i18n.h"
 
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -92,6 +93,28 @@ float detectSystemTextScaleFactor() {
     return std::clamp(static_cast<float>(pct) / 100.0f, 1.0f, 2.0f);
 }
 
+std::string readClipboardUtf8(HWND hwnd) {
+    if (!OpenClipboard(hwnd)) return {};
+    std::string out;
+    if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* wText = static_cast<const wchar_t*>(GlobalLock(hData))) {
+            out = wideToUtf8Arg(wText);
+            GlobalUnlock(hData);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
+
+std::wstring utf8ToWideTitle(std::string_view utf8) {
+    if (utf8.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+    return out;
+}
+
 } // namespace
 
 WinApp::WinApp() {
@@ -108,6 +131,7 @@ WinApp::WinApp() {
     };
     ops.showWindow = [this]() { showAndActivateWindow(); };
     ops.onThemeChanged = [this]() { applyDwmBackdrop(); };
+    ops.onLanguageChanged = [this]() { updateWindowTitle(); };
 
     bridge_ = std::make_unique<RuntimeBridge>(
         state_, [this](std::string_view command, const JsonValue& value) { return ipc_.sendCommand(command, value); },
@@ -163,6 +187,9 @@ WinApp::WinApp() {
             else if (themeName == "Light")
                 state_.themeMode = ThemeMode::Light;
             applyDwmBackdrop();
+        } else if (key == "Language") {
+            i18n::setLanguage(state_.store.settings().language);
+            updateWindowTitle();
         }
         JsonValue payload = JsonValue::object();
         payload.set("key", std::string(key));
@@ -212,6 +239,16 @@ void WinApp::applyDwmBackdrop() {
     DwmSetWindowAttribute(hwnd_, kDwmwaWindowCornerPreference, &corner, sizeof(corner));
     const DWORD backdrop = kDwmsbtMainWindow;
     DwmSetWindowAttribute(hwnd_, kDwmwaSystemBackdropType, &backdrop, sizeof(backdrop));
+}
+
+void WinApp::updateWindowTitle() {
+    if (!hwnd_) return;
+    const std::string loc = i18n::resolveLocale(state_.store.settings().language);
+    const std::string title = i18n::trFor(loc, "cc.window.title", "点屿 DotIsle · 控制中心");
+    const std::wstring wTitle = utf8ToWideTitle(title);
+    if (!wTitle.empty()) {
+        SetWindowTextW(hwnd_, wTitle.c_str());
+    }
 }
 
 void WinApp::showAndActivateWindow() {
@@ -272,6 +309,7 @@ int WinApp::run(HINSTANCE instance, int showCmd) {
     syncSystemAccessibility();
 
     applyDwmBackdrop();
+    updateWindowTitle();
     if (!renderer_.initialize(hwnd_, cw, ch, dpi_)) return 2;
 
     if (!warmStart_) {
@@ -342,6 +380,18 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (controller_->onWheel(delta)) redraw();
         return 0;
     }
+    case WM_CHAR: {
+        if (!state_.recordingHotkeyKey.empty()) {
+            charDecoder_.reset();
+            return 0;
+        }
+        const auto codeUnit = static_cast<std::uint16_t>(wParam);
+        const std::string utf8 = charDecoder_.feedCodeUnit(codeUnit);
+        if (!utf8.empty() && controller_->onTextInput(utf8)) {
+            redraw();
+        }
+        return 0;
+    }
     case WM_SYSCHAR: {
         // Suppress Windows system beep when capturing Alt+<Key> hotkey combinations.
         if (!state_.recordingHotkeyKey.empty()) {
@@ -369,41 +419,67 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return DefWindowProcW(hwnd_, msg, wParam, lParam);
         }
         bool handled = false;
-        switch (wParam) {
-        case VK_TAB: {
-            const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            handled = controller_->onKeyDown(KeyCode::Tab, shiftDown);
-            break;
-        }
-        case VK_UP:
-            handled = controller_->onKeyDown(KeyCode::Up);
-            break;
-        case VK_DOWN:
-            handled = controller_->onKeyDown(KeyCode::Down);
-            break;
-        case VK_LEFT:
-            handled = controller_->onKeyDown(KeyCode::Left);
-            break;
-        case VK_RIGHT:
-            handled = controller_->onKeyDown(KeyCode::Right);
-            break;
-        case VK_RETURN:
-            handled = controller_->onKeyDown(KeyCode::Enter);
-            break;
-        case VK_SPACE:
-            handled = controller_->onKeyDown(KeyCode::Space);
-            break;
-        case VK_PRIOR:
-            handled = controller_->onKeyDown(KeyCode::PageUp);
-            break;
-        case VK_NEXT:
-            handled = controller_->onKeyDown(KeyCode::PageDown);
-            break;
-        case VK_ESCAPE:
-            handled = controller_->onKeyDown(KeyCode::Escape);
-            break;
-        default:
-            break;
+        const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        const bool textFocused = controller_->isTextInputFocused();
+        if (textFocused && ctrlDown && !altDown && wParam == 'A') {
+            handled = controller_->onKeyDown(KeyCode::SelectAll);
+        } else if (textFocused && ctrlDown && !altDown && wParam == 'V') {
+            const std::string pasted = readClipboardUtf8(hwnd_);
+            if (!pasted.empty()) {
+                handled = controller_->onTextInput(pasted);
+            }
+        } else {
+            switch (wParam) {
+            case VK_TAB: {
+                const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                handled = controller_->onKeyDown(KeyCode::Tab, shiftDown);
+                break;
+            }
+            case VK_BACK:
+                handled = controller_->onKeyDown(KeyCode::Backspace);
+                break;
+            case VK_DELETE:
+                handled = controller_->onKeyDown(KeyCode::Delete);
+                break;
+            case VK_HOME:
+                handled = controller_->onKeyDown(KeyCode::Home);
+                break;
+            case VK_END:
+                handled = controller_->onKeyDown(KeyCode::End);
+                break;
+            case VK_UP:
+                handled = controller_->onKeyDown(KeyCode::Up);
+                break;
+            case VK_DOWN:
+                handled = controller_->onKeyDown(KeyCode::Down);
+                break;
+            case VK_LEFT:
+                handled = controller_->onKeyDown(KeyCode::Left);
+                break;
+            case VK_RIGHT:
+                handled = controller_->onKeyDown(KeyCode::Right);
+                break;
+            case VK_RETURN:
+                handled = controller_->onKeyDown(KeyCode::Enter);
+                break;
+            case VK_SPACE:
+                if (!textFocused) {
+                    handled = controller_->onKeyDown(KeyCode::Space);
+                }
+                break;
+            case VK_PRIOR:
+                handled = controller_->onKeyDown(KeyCode::PageUp);
+                break;
+            case VK_NEXT:
+                handled = controller_->onKeyDown(KeyCode::PageDown);
+                break;
+            case VK_ESCAPE:
+                handled = controller_->onKeyDown(KeyCode::Escape);
+                break;
+            default:
+                break;
+            }
         }
         if (handled) redraw();
         return 0;

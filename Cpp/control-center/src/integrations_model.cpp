@@ -184,6 +184,9 @@ JsonValue AiQuotaSourceItem::toJson() const {
     if (!agent.empty()) {
         obj.set("agent", agent);
     }
+    if (!maskedCredential.empty() && maskedCredential != "已由 DPAPI 加密保护") {
+        obj.set("maskedCredential", maskedCredential);
+    }
     return obj;
 }
 
@@ -200,9 +203,58 @@ AiQuotaSourceItem AiQuotaSourceItem::fromJson(const JsonValue& obj) {
         out.maskedCredential = maskSecretToken(tok->asString());
     } else if (const auto* key = obj.find("apiKey"); key && key->isString()) {
         out.maskedCredential = maskSecretToken(key->asString());
+    } else if (const auto* mc = obj.find("maskedCredential"); mc && mc->isString() && !mc->asString().empty()) {
+        out.maskedCredential = mc->asString();
     } else {
         out.maskedCredential = "已由 DPAPI 加密保护";
     }
+    return out;
+}
+
+void ImapAccountSettings::clamp() {
+    server = trimAscii(server);
+    address = trimAscii(address);
+    if (server.size() > 256) server.resize(256);
+    if (address.size() > 256) address.resize(256);
+    if (maskedPassword.size() > 64) maskedPassword.resize(64);
+    if (maskedPassword.empty()) {
+        hasPassword = false;
+    }
+}
+
+JsonValue ImapAccountSettings::toJson() const {
+    ImapAccountSettings copy = *this;
+    copy.clamp();
+    JsonValue obj = JsonValue::object();
+    obj.set("server", copy.server);
+    obj.set("address", copy.address);
+    obj.set("hasPassword", copy.hasPassword);
+    if (!copy.maskedPassword.empty()) {
+        obj.set("maskedPassword", copy.maskedPassword);
+    }
+    return obj;
+}
+
+ImapAccountSettings ImapAccountSettings::fromJson(const JsonValue& obj, const ImapAccountSettings& fallback) {
+    ImapAccountSettings out = fallback;
+    if (!obj.isObject()) {
+        out.clamp();
+        return out;
+    }
+    out.server = readStr(obj, "server", out.server);
+    out.address = readStr(obj, "address", out.address);
+    out.hasPassword = readBool(obj, "hasPassword", out.hasPassword);
+    if (const auto* pw = obj.find("password"); pw && pw->isString() && !pw->asString().empty()) {
+        out.maskedPassword = maskSecretToken(pw->asString());
+        out.hasPassword = true;
+    } else if (const auto* sec = obj.find("secret"); sec && sec->isString() && !sec->asString().empty()) {
+        out.maskedPassword = maskSecretToken(sec->asString());
+        out.hasPassword = true;
+    } else if (const auto* mp = obj.find("maskedPassword"); mp && mp->isString()) {
+        out.maskedPassword = mp->asString();
+        if (!out.maskedPassword.empty()) out.hasPassword = true;
+    }
+    out.clamp();
     return out;
 }
 

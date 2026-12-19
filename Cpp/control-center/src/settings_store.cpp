@@ -1,5 +1,6 @@
 #include "cc/settings_store.h"
 #include "cc/appearance_model.h"
+#include "cc/i18n.h"
 
 #include <algorithm>
 #include <cmath>
@@ -129,6 +130,7 @@ void SettingsStore::clampSettings() {
     settings_.aiSessionMonitor.clamp();
     settings_.imAggregator.clamp();
     settings_.reminderPlugins.clamp();
+    settings_.imapAccount.clamp();
     auto cleanAppList = [](std::vector<std::string>& apps) {
         std::vector<std::string> out;
         out.reserve(apps.size());
@@ -146,6 +148,7 @@ void SettingsStore::clampSettings() {
     settings_.controlCenterStartPage = normalizeStartPage(settings_.controlCenterStartPage);
     settings_.updateChannel = normalizeUpdateChannel(settings_.updateChannel);
     settings_.updateSource = normalizeUpdateSource(settings_.updateSource);
+    settings_.language = i18n::normalizeLanguageSetting(settings_.language);
     auto cleanHotkey = [](std::string& value) {
         if (value.empty()) return;
         if (auto norm = normalizeHotkeyCombo(value)) {
@@ -298,6 +301,9 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     if (const auto* rem = raw_.find("ReminderPlugins"); rem && rem->isObject()) {
         settings_.reminderPlugins = ReminderPluginConfig::fromJson(*rem, settings_.reminderPlugins);
     }
+    if (const auto* imap = raw_.find("ImapAccount"); imap && imap->isObject()) {
+        settings_.imapAccount = ImapAccountSettings::fromJson(*imap, settings_.imapAccount);
+    }
     settings_.mailExtensionEnabled = readBool(raw_, "MailExtensionEnabled", settings_.mailExtensionEnabled);
     settings_.verificationCodeEnabled = readBool(raw_, "VerificationCodeEnabled", settings_.verificationCodeEnabled);
     settings_.todoRemindersEnabled = readBool(raw_, "TodoRemindersEnabled", settings_.todoRemindersEnabled);
@@ -320,6 +326,7 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     settings_.autoCheckUpdatesEnabled = readBool(raw_, "AutoCheckUpdatesEnabled", settings_.autoCheckUpdatesEnabled);
     settings_.updateChannel = readStr(raw_, "UpdateChannel", settings_.updateChannel);
     settings_.updateSource = readStr(raw_, "UpdateSource", settings_.updateSource);
+    settings_.language = readStr(raw_, "Language", settings_.language);
 
     if (const auto* mm = raw_.find("multiMonitor"); mm && mm->isObject()) {
         settings_.multiMonitor = MultiMonitorSettings::fromJson(*mm, settings_.multiMonitor);
@@ -522,6 +529,17 @@ void SettingsStore::syncToRaw() {
         raw_.set("ReminderPlugins", std::move(remObj));
     }
     raw_.set("MailExtensionEnabled", settings_.mailExtensionEnabled);
+    {
+        JsonValue imapObj = JsonValue::object();
+        if (const auto* existing = raw_.find("ImapAccount"); existing && existing->isObject()) {
+            imapObj = *existing;
+        }
+        const JsonValue fresh = settings_.imapAccount.toJson();
+        for (const auto& [k, v] : fresh.asObject()) {
+            imapObj.set(k, v);
+        }
+        raw_.set("ImapAccount", std::move(imapObj));
+    }
     raw_.set("VerificationCodeEnabled", settings_.verificationCodeEnabled);
     raw_.set("TodoRemindersEnabled", settings_.todoRemindersEnabled);
     raw_.set("WeatherAlertsEnabled", settings_.weatherAlertsEnabled);
@@ -577,6 +595,7 @@ void SettingsStore::syncToRaw() {
     raw_.set("AutoCheckUpdatesEnabled", settings_.autoCheckUpdatesEnabled);
     raw_.set("UpdateChannel", settings_.updateChannel);
     raw_.set("UpdateSource", settings_.updateSource);
+    raw_.set("Language", settings_.language);
 
     {
         JsonValue mmObj = JsonValue::object();

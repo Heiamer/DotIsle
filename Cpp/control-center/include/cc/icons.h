@@ -53,6 +53,7 @@ enum class IconId {
     RotateCcw,
     Info,
     Terminal,
+    Search,
 };
 
 enum class VectorCmdType {

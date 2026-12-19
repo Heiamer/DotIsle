@@ -25,6 +25,7 @@ struct PlatformOps {
     std::function<bool(std::string& outMessage)> launchIsland;
     std::function<void()> showWindow;
     std::function<void()> onThemeChanged;
+    std::function<void()> onLanguageChanged;
     std::function<std::optional<std::filesystem::path>(const std::filesystem::path& defaultDir,
                                                        const std::string& suggestedFilename)>
         pickBackupSavePath;
@@ -126,6 +127,7 @@ private:
     std::string lastConsumedPendingPage_;
 
     void applyThemeFromSettings(bool notifyPlatform);
+    void applyLanguageFromSettings(bool notifyPlatform);
     void refreshBackupSummary();
     void notifyCoreSettingsReloaded(std::string_view onlineMessage, std::string_view offlineMessage);
     void persistOffline(std::string_view contextNotice);

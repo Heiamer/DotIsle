@@ -190,6 +190,20 @@ struct ReminderPluginConfig {
     }
 };
 
+struct ImapAccountSettings {
+    std::string server;
+    std::string address;
+    bool hasPassword = false;
+    std::string maskedPassword; // Masked display only; never persisted as plaintext secret
+
+    void clamp();
+    [[nodiscard]] JsonValue toJson() const;
+    static ImapAccountSettings fromJson(const JsonValue& obj, const ImapAccountSettings& fallback);
+    static ImapAccountSettings fromJson(const JsonValue& obj) {
+        return fromJson(obj, ImapAccountSettings{});
+    }
+};
+
 struct NotificationHistoryItem {
     std::string id;
     std::string kind; // "notice", "todo", "timer", "device", "automation"

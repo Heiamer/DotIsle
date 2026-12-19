@@ -30,6 +30,8 @@ set(ISLAND_CORE_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../island-core/include")
 
 add_library(control_center_core STATIC
   src/json.cpp
+  src/i18n.cpp
+  src/text_input.cpp
   src/appearance_model.cpp
   src/integrations_model.cpp
   src/multi_monitor_plugin_model.cpp
@@ -109,7 +111,9 @@ if(BUILD_TESTING)
       async_bridge_test
       config_backup_test
       multi_monitor_plugin_test
-      productivity_model_test)
+      productivity_model_test
+      i18n_test
+      text_input_test)
     add_executable(${test_name} "tests/${test_name}.cpp")
     target_link_libraries(${test_name} PRIVATE control_center_core)
     target_compile_definitions(${test_name} PRIVATE DOTISLE_REPO_ROOT="${DOTISLE_REPO_ROOT}")
@@ -120,6 +124,6 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ${test_name} COMMAND ${test_name} WORKING_DIRECTORY "${DOTISLE_REPO_ROOT}")
   endforeach()
-  add_dependencies(controller_test render_cache_test async_bridge_test)
-  add_dependencies(runtime_bridge_test config_backup_test multi_monitor_plugin_test productivity_model_test)
+  add_dependencies(controller_test render_cache_test async_bridge_test text_input_test)
+  add_dependencies(runtime_bridge_test config_backup_test multi_monitor_plugin_test productivity_model_test i18n_test)
 endif()

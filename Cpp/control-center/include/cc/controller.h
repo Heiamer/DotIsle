@@ -26,6 +26,11 @@ enum class KeyCode {
     PageUp,
     PageDown,
     Escape,
+    Backspace,
+    Delete,
+    Home,
+    End,
+    SelectAll,
 };
 
 struct ControllerCallbacks {
@@ -57,6 +62,8 @@ public:
     bool onPointerUp(float x, float y);
     bool onWheel(float deltaY);
     bool onKeyDown(KeyCode key, bool reverse = false);
+    bool onTextInput(std::string_view utf8);
+    [[nodiscard]] bool isTextInputFocused() const noexcept;
     bool onHotkeyCaptured(std::string_view rawCombo);
 
     void setViewport(float width, float height);
@@ -109,6 +116,27 @@ private:
         int unreadInboxSystemUnread = 0;
         int unreadInboxMailUnread = 0;
         int unreadInboxPluginUnread = 0;
+        std::string language{};
+        std::string resolvedLocale{};
+        std::string searchValue{};
+        std::size_t searchCursor = 0;
+        bool searchSelected = false;
+        std::string customNotifValue{};
+        std::size_t customNotifCursor = 0;
+        std::string quotaNameValue{};
+        std::string quotaEndpointValue{};
+        std::string quotaKeyValue{};
+        std::string imapServerValue{};
+        std::string imapAddressValue{};
+        std::string imapPasswordValue{};
+        std::size_t activeInputCursor = 0;
+        bool activeInputSelected = false;
+        std::size_t notifAllowedCount = 0;
+        std::size_t notifBlockedCount = 0;
+        std::size_t aiQuotaSourceCount = 0;
+        std::string imapSavedServer{};
+        std::string imapSavedAddress{};
+        bool imapHasPassword = false;
 
         bool operator==(const LayoutSignature&) const = default;
     };
@@ -135,6 +163,11 @@ private:
     [[nodiscard]] const LayoutItem* hitTest(const LayoutTree& tree, float x, float y) const;
     bool updateSliderFromX(const LayoutItem& slider, float x);
     bool activateItem(const LayoutItem& item, float clickX);
+    [[nodiscard]] TextInputState* resolveTextInput(std::string_view id) noexcept;
+    bool submitCustomNotifApp();
+    bool submitCustomQuotaSource();
+    bool submitImapAccount();
+    bool submitSearchJump();
     void emitSetting(std::string_view key, const JsonValue& value);
     void emitAction(std::string_view command);
     void emitWidgetCommand(std::string_view command, const JsonValue& payload);

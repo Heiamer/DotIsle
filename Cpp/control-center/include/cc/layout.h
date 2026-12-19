@@ -56,6 +56,7 @@ enum class LayoutItemKind {
     HotkeyRow,
     UpdateStatusCard,
     AboutCard,
+    TextInput,
 };
 
 struct LayoutItem {
@@ -85,6 +86,10 @@ struct LayoutItem {
     WidgetPreviewArchetype archetype = WidgetPreviewArchetype::QuickMatrix;
     std::string colorHex;
     std::string fontFamily;
+    std::string placeholder;
+    bool password = false;
+    std::size_t cursorByte = 0;
+    bool textSelected = false;
 };
 
 struct LayoutTree {
