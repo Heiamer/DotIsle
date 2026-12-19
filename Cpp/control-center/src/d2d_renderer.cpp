@@ -916,11 +916,11 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                                theme.highContrast ? 1.5f : 1.0f);
             const float dotCx = r.x + 16.0f;
             const float dotCy = r.y + r.h * 0.5f;
-            if (brush_) {
-                brush_->SetColor(toD2D(dotCol.withAlpha(0.22f)));
-                rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), 7.0f, 7.0f), brush_.Get());
-                brush_->SetColor(toD2D(dotCol));
-                rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), 3.8f, 3.8f), brush_.Get());
+            if (auto* haloBrush = useSolidBrush(dotCol.withAlpha(0.22f))) {
+                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), 7.0f, 7.0f), haloBrush);
+            }
+            if (auto* dotBrush = useSolidBrush(dotCol)) {
+                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), 3.8f, 3.8f), dotBrush);
             }
             drawText(item.title, Rect{r.x + 28.0f, r.y + 4.0f, std::max(40.0f, r.w - 38.0f), 17.0f}, 11.5f,
                      DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
