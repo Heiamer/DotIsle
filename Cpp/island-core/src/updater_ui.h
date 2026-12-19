@@ -150,6 +150,76 @@ inline UpdaterLayout computeLayout(bool failed) {
     return layout;
 }
 
+inline UpdaterLayout computeResponsiveLayout(bool failed, float textScale, float cardW, float contentBottomRel, float footH) {
+    const float ts = std::clamp(std::isfinite(textScale) ? textScale : 1.f, 1.f, 2.f);
+    const float safeCardW = std::max(kCardW, cardW);
+    const float pad = 24.f;
+
+    UpdaterLayout layout{};
+    const float tileX = kCardX + pad;
+    const float tileY = kCardY + 22.f;
+    const float tileSize = 44.f;
+    layout.iconTile = {tileX, tileY, tileX + tileSize, tileY + tileSize};
+
+    const float closeSize = 30.f;
+    const float cardRight = kCardX + safeCardW;
+    layout.closeBtn = {
+        cardRight - 16.f - closeSize,
+        kCardY + 16.f,
+        cardRight - 16.f,
+        kCardY + 16.f + closeSize,
+    };
+
+    const float safeFootH = std::max(20.f, footH);
+    const float btnH = std::round(38.f * (1.f + (ts - 1.f) * 0.35f));
+    const float btnGap = 10.f;
+    const float availRowW = std::max(260.f, safeCardW - pad * 2.f);
+    const float scaleW = 1.f + (ts - 1.f) * 0.40f;
+    float retryW = std::round(106.f * scaleW);
+    float relaunchW = std::round(130.f * scaleW);
+    float logW = std::round(102.f * scaleW);
+    const float totalW = retryW + relaunchW + logW + btnGap * 2.f;
+    if (totalW > availRowW) {
+        const float shrink = (availRowW - btnGap * 2.f) / (retryW + relaunchW + logW);
+        retryW = std::floor(retryW * shrink);
+        relaunchW = std::floor(relaunchW * shrink);
+        logW = std::floor(logW * shrink);
+    }
+
+    const float btnLeft = kCardX + pad;
+    const float rightEdge = cardRight - pad;
+    const float btnTopRel = std::max(136.f, contentBottomRel + 14.f);
+    const float btnTop = kCardY + btnTopRel;
+
+    layout.retryBtn = {btnLeft, btnTop, btnLeft + retryW, btnTop + btnH};
+    layout.relaunchBtn = {layout.retryBtn.right + btnGap, btnTop, layout.retryBtn.right + btnGap + relaunchW, btnTop + btnH};
+    layout.viewLogBtn = {rightEdge - logW, btnTop, rightEdge, btnTop + btnH};
+
+    float cardH = kCardHProgress;
+    if (failed) {
+        const float dividerRel = btnTopRel + btnH + 18.f;
+        const float footTopRel = dividerRel + 14.f;
+        const float footBotRel = footTopRel + safeFootH;
+        cardH = std::max(kCardHError, footBotRel + 16.f);
+        layout.footerDividerY = kCardY + dividerRel;
+        layout.footerTextTop = kCardY + footTopRel;
+        layout.footerTextBottom = kCardY + footBotRel;
+    } else {
+        const float barRelY = std::max(kCardHProgress - 64.f, std::max(22.f + tileSize + 14.f, contentBottomRel + 16.f));
+        const float footTopRel = barRelY + 26.f;
+        const float footBotRel = footTopRel + safeFootH;
+        cardH = std::max(kCardHProgress, footBotRel + 14.f);
+        layout.footerDividerY = kCardY + barRelY;
+        layout.footerTextTop = kCardY + footTopRel;
+        layout.footerTextBottom = kCardY + footBotRel;
+    }
+
+    layout.card = {kCardX, kCardY, cardRight, kCardY + cardH};
+    layout.winW = safeCardW + kCardX * 2.f;
+    layout.winH = cardH + kCardY * 2.f + 4.f;
+    return layout;
+}
+
 inline float clientPxToDip(int px, float dpiScale) {
     const float safeScale = dpiScale > 0.f ? dpiScale : 1.f;
     return static_cast<float>(px) / safeScale;

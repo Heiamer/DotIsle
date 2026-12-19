@@ -176,6 +176,36 @@ void testPerMonitorDpiAndWorkAreaPlacement() {
     assert(ui::sanitizeDisplayArg(L"\\\\?\\DISPLAY#SEC\"2\\\r\n") == L"\\\\?\\DISPLAY#SEC2");
 }
 
+void testResponsiveTextScaleLayout() {
+    // At 1.0x text scale with default metrics, responsive layout matches computeLayout(true)
+    const auto base = ui::computeLayout(true);
+    const auto resp1 = ui::computeResponsiveLayout(true, 1.0f, ui::kCardW, 118.f, 22.f);
+    assert(std::fabs(resp1.card.width() - base.card.width()) < 0.01f);
+    assert(std::fabs(resp1.card.height() - base.card.height()) < 0.01f);
+    assert(std::fabs(resp1.retryBtn.top - base.retryBtn.top) < 0.01f);
+
+    // At 1.75x text scale with taller wrapped copy, controls stay inside card and non-overlapping
+    const float wideCard = ui::kCardW * (1.f + (1.75f - 1.f) * 0.45f);
+    const auto respWide = ui::computeResponsiveLayout(true, 1.75f, wideCard, 175.f, 36.f);
+    assert(respWide.card.height() > base.card.height());
+    assert(rectInside(respWide.card, {0.f, 0.f, respWide.winW, respWide.winH}));
+    assert(rectInside(respWide.closeBtn, respWide.card));
+    assert(rectInside(respWide.retryBtn, respWide.card));
+    assert(rectInside(respWide.relaunchBtn, respWide.card));
+    assert(rectInside(respWide.viewLogBtn, respWide.card));
+    assert(!rectsOverlap(respWide.retryBtn, respWide.relaunchBtn));
+    assert(!rectsOverlap(respWide.relaunchBtn, respWide.viewLogBtn));
+    assert(respWide.retryBtn.bottom < respWide.footerDividerY);
+    assert(respWide.footerDividerY < respWide.footerTextTop);
+    assert(respWide.footerTextBottom < respWide.card.bottom);
+
+    // Hit-testing works accurately against the scaled layout
+    const float rx = (respWide.retryBtn.left + respWide.retryBtn.right) * 0.5f;
+    const float ry = (respWide.retryBtn.top + respWide.retryBtn.bottom) * 0.5f;
+    assert(ui::hitTestControl(respWide, rx, ry, true, true) == ui::ControlId::retry);
+    assert(ui::hitTestControl(respWide, rx, ry, true, false) == ui::ControlId::none);
+}
+
 } // namespace
 
 int main() {
@@ -184,6 +214,7 @@ int main() {
     testKeyboardFocusAndEscape();
     testFailureRetryPolicy();
     testPerMonitorDpiAndWorkAreaPlacement();
+    testResponsiveTextScaleLayout();
     std::cout << "updater_ui_test: all assertions passed\n";
     return 0;
 }

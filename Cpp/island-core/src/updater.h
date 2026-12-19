@@ -18,7 +18,7 @@ public:
     UpdaterService() = default;
     ~UpdaterService();
 
-    void configure(const Path& dataDir, std::function<void()> onStateChanged, std::wstring testEndpoint = {});
+    void configure(const Path& dataDir, std::function<void()> onStateChanged, std::wstring testEndpoint = {}, std::wstring testPublicKeyHex = {});
     Object snapshot() const;
     bool transferring() const;
     Object releaseNotesReply() const;
@@ -38,8 +38,11 @@ private:
         std::wstring releaseNotes;
         std::wstring packageUrl;
         std::wstring shaUrl;
+        std::wstring shaSigUrl;
         std::wstring packageName;
         std::wstring stagedFile;
+        std::wstring stagedManifestFile;
+        std::wstring stagedManifestSigFile;
         std::wstring expectedSha256;
         uint64_t receivedBytes = 0;
         uint64_t totalBytes = 0;
@@ -51,6 +54,7 @@ private:
         std::wstring source;
         std::wstring packageUrl;
         std::wstring shaUrl;
+        std::wstring shaSigUrl;
         std::wstring packageName;
     };
 
@@ -61,6 +65,7 @@ private:
     State st;
     Path dataDir;
     std::wstring testEndpoint;
+    std::wstring testPublicKeyHex;
     std::function<void()> onChanged;
     std::atomic<bool> cancelFlag{false};
     std::atomic<uint64_t> generation{0};
