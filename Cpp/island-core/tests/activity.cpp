@@ -35,13 +35,51 @@ static void checkHotkey() {
     }
     QuickBinding binding;
     auto key = Shortcut::parse(L"Ctrl+Shift+Alt+F23");
+    auto expandKey = Shortcut::parse(L"Ctrl+Shift+Alt+F22");
+    auto toggleKey = Shortcut::parse(L"Ctrl+Shift+Alt+F21");
+    auto cycleKey = Shortcut::parse(L"Ctrl+Shift+Alt+F20");
     binding.change(key);
     expect(binding.active(),"hotkey not registered");
     expect(PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,80,MAKELPARAM(key.modifiers,key.key)) && binding.pressed(),"hotkey routing");
-    binding.change({});
-    expect(!binding.active() && !binding.pressed(),"hotkey teardown");
-    expect(RegisterHotKey(nullptr,89,key.modifiers,key.key)!=FALSE,"hotkey not released");
-    UnregisterHotKey(nullptr,89);
+
+    // Multi-slot registration with distinct IDs and duplicate rejection
+    binding.change(HotkeySlot::islandExpand, expandKey);
+    binding.change(HotkeySlot::islandToggleVisible, toggleKey);
+    binding.change(HotkeySlot::islandCycle, cycleKey);
+    expect(binding.active(HotkeySlot::quickReminder) && binding.active(HotkeySlot::islandExpand) &&
+        binding.active(HotkeySlot::islandToggleVisible) && binding.active(HotkeySlot::islandCycle),"multi-slot registration");
+    expect(binding.id(HotkeySlot::quickReminder)!=binding.id(HotkeySlot::islandExpand) &&
+        binding.id(HotkeySlot::islandExpand)!=binding.id(HotkeySlot::islandToggleVisible) &&
+        binding.id(HotkeySlot::islandToggleVisible)!=binding.id(HotkeySlot::islandCycle),"distinct hotkey ids");
+    try {
+        binding.change(HotkeySlot::islandCycle, expandKey);
+        throw std::runtime_error("accepted duplicate hotkey across slots");
+    } catch (const wchar_t*) {}
+    expect(binding.active(HotkeySlot::islandCycle),"duplicate rejection cleared existing slot");
+
+    // Single-pass WM_HOTKEY draining across multiple slots
+    expect(PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,binding.id(HotkeySlot::islandExpand),MAKELPARAM(expandKey.modifiers,expandKey.key)) &&
+        PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,binding.id(HotkeySlot::islandToggleVisible),MAKELPARAM(toggleKey.modifiers,toggleKey.key)) &&
+        PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,binding.id(HotkeySlot::islandCycle),MAKELPARAM(cycleKey.modifiers,cycleKey.key)),"queue multi-slot hotkeys");
+    unsigned hits = binding.poll();
+    expect((hits & QuickBinding::bit(HotkeySlot::islandExpand))!=0 &&
+        (hits & QuickBinding::bit(HotkeySlot::islandToggleVisible))!=0 &&
+        (hits & QuickBinding::bit(HotkeySlot::islandCycle))!=0 &&
+        (hits & QuickBinding::bit(HotkeySlot::quickReminder))==0,"single-pass multi-slot routing");
+    expect(binding.poll()==0,"hotkey queue not drained in single pass");
+
+    // Clean unregister of all slots
+    binding.change(HotkeySlot::quickReminder, {});
+    binding.change(HotkeySlot::islandExpand, {});
+    binding.change(HotkeySlot::islandToggleVisible, {});
+    binding.change(HotkeySlot::islandCycle, {});
+    expect(!binding.active() && !binding.active(HotkeySlot::islandExpand) &&
+        !binding.active(HotkeySlot::islandToggleVisible) && !binding.active(HotkeySlot::islandCycle) &&
+        !binding.pressed(),"hotkey teardown");
+    for (const auto& released : {key, expandKey, toggleKey, cycleKey}) {
+        expect(RegisterHotKey(nullptr,89,released.modifiers,released.key)!=FALSE,"hotkey not released");
+        UnregisterHotKey(nullptr,89);
+    }
 
     Settings server;
     server.name = L"LyricIsland.Settings.test.dialog";

@@ -47,11 +47,17 @@ func TestGestureTutorialEntryAndPractice(t *testing.T) {
 		t.Fatal("blue strip recover copy missing")
 	}
 	a.settings()["HiddenDisplay"] = "None"
+	a.settings()["IslandToggleVisibleHotkey"] = ""
 	a.syncGesturePractice(packet(guide.id, "recover", 4))
 	a.syncGesturePractice(packet(guide.id, "hide", 3))
 	tt.Frame()
-	if !tt.HasText("从任务栏托盘找回点屿") {
-		t.Fatal("tray instruction was not retained")
+	if !tt.HasText("从任务栏托盘找回点屿") || !tt.HasText("灵动岛快捷键") {
+		t.Fatal("tray instruction or shortcut settings pointer missing when hotkey is unset")
+	}
+	a.settings()["IslandToggleVisibleHotkey"] = "Ctrl+Alt+W"
+	tt.Frame()
+	if !tt.HasText("Ctrl+Alt+W") {
+		t.Fatal("configured toggle-visible hotkey was not shown in recovery copy")
 	}
 	a.syncGesturePractice(packet(guide.id, "done", 5))
 	tt.Frame()
