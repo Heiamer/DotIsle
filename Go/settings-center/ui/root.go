@@ -598,7 +598,7 @@ func (a *App) View(c *ui.Context) {
 	} else if !a.overview.edit {
 		a.finishOverviewResize(false)
 	}
-	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State, c.Preferences().HighContrast)
 	a.syncBackdropTheme()
 	s := &a.Palette.Scheme
 	w32, h32 := c.Size()
