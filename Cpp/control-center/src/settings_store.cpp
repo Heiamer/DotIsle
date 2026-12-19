@@ -53,6 +53,12 @@ void SettingsStore::clampSettings() {
         settings_.settingsTheme != "System") {
         settings_.settingsTheme = "Light";
     }
+    if (settings_.desktopWidgets.size() > kMaxDesktopWidgets) {
+        settings_.desktopWidgets.resize(kMaxDesktopWidgets);
+    }
+    for (auto& w : settings_.desktopWidgets) {
+        w.clamp();
+    }
 }
 
 void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
@@ -85,6 +91,17 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     settings_.chineseTwoLine = readBool(raw_, "ChineseTwoLine", settings_.chineseTwoLine);
     settings_.reduceMotion = readBool(raw_, "ReduceMotionEnabled", settings_.reduceMotion);
     settings_.settingsTheme = readStr(raw_, "SettingsTheme", settings_.settingsTheme);
+    settings_.widgetSystemEnabled = readBool(raw_, "WidgetSystemEnabled", settings_.widgetSystemEnabled);
+
+    if (const auto* arr = obj.find("DesktopWidgets"); arr && arr->isArray()) {
+        settings_.desktopWidgets.clear();
+        const bool darkDefault = (settings_.settingsTheme == "Dark");
+        for (const auto& entry : arr->asArray()) {
+            if (!entry.isObject()) continue;
+            if (settings_.desktopWidgets.size() >= kMaxDesktopWidgets) break;
+            settings_.desktopWidgets.push_back(DesktopWidgetItem::fromJson(entry, darkDefault));
+        }
+    }
 
     clampSettings();
 }
@@ -128,6 +145,14 @@ void SettingsStore::syncToRaw() {
     raw_.set("ChineseTwoLine", settings_.chineseTwoLine);
     raw_.set("ReduceMotionEnabled", settings_.reduceMotion);
     raw_.set("SettingsTheme", settings_.settingsTheme);
+    raw_.set("WidgetSystemEnabled", settings_.widgetSystemEnabled);
+
+    JsonArray widgetsArr;
+    widgetsArr.reserve(settings_.desktopWidgets.size());
+    for (const auto& w : settings_.desktopWidgets) {
+        widgetsArr.push_back(w.toJson());
+    }
+    raw_.set("DesktopWidgets", JsonValue(std::move(widgetsArr)));
 }
 
 std::string SettingsStore::toJsonString(bool pretty) {

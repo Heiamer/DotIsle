@@ -177,7 +177,7 @@ void buildNavRail(
     addNav("nav_island_core", PageId::IslandCore, "灵动岛", IconId::Island);
 
     addSection("nav_sec_ext", "扩展与系统", 12.0f);
-    addNav("nav_widgets", PageId::Widgets, "桌面组件", IconId::Widgets, "P2");
+    addNav("nav_widgets", PageId::Widgets, "桌面组件", IconId::Widgets);
     addNav("nav_appearance", PageId::Appearance, "外观主题", IconId::Palette, "P3");
     addNav("nav_integrations", PageId::Integrations, "集成与邮箱", IconId::Integrations, "P4");
     addNav("nav_system", PageId::System, "系统与更新", IconId::System, "P5");
@@ -694,6 +694,439 @@ void buildIslandCorePage(
     addSwitch(swCol2, "sw_reduce_motion", "减少动态效果", "降低弹性形变幅度以减轻视觉疲劳", s.reduceMotion);
 }
 
+int widgetSizeIndex(std::string_view size) {
+    if (size == "small") return 0;
+    if (size == "large") return 2;
+    return 1;
+}
+
+int widgetMaterialIndex(std::string_view mat) {
+    return (mat == "solidLight") ? 1 : 0;
+}
+
+int widgetAnchorIndex(const DesktopWidgetItem& w) {
+    const bool right = (w.x > 640);
+    const bool bottom = (w.y > 420);
+    if (!right && !bottom) return 0;
+    if (right && !bottom) return 1;
+    if (!right && bottom) return 2;
+    return 3;
+}
+
+void buildWidgetsPage(
+    YogaBuilder& yb,
+    YGNodeRef contentCol,
+    const ControlCenterState& state,
+    const ThemeTokens& theme,
+    bool twoCol) {
+    const auto& s = state.store.settings();
+    const auto& widgets = s.desktopWidgets;
+
+    // Resolve currently selected widget (fallback to first active widget)
+    const DesktopWidgetItem* selected = nullptr;
+    for (const auto& w : widgets) {
+        if (w.id == state.selectedWidgetId) {
+            selected = &w;
+            break;
+        }
+    }
+    if (!selected && !widgets.empty()) {
+        selected = &widgets.front();
+    }
+
+    int visibleCount = 0;
+    for (const auto& w : widgets) {
+        if (!w.hidden) ++visibleCount;
+    }
+    const bool anyVisible = (visibleCount > 0);
+
+    // 1. Page Header
+    {
+        LayoutItem hdr{};
+        hdr.id = "page_header";
+        hdr.kind = LayoutItemKind::PageHeader;
+        hdr.title = "桌面组件";
+        hdr.subtitle = "管理已启用组件与多屏位置参数，从 42 款原生画廊一键添加";
+        hdr.badge = s.widgetSystemEnabled
+                        ? ("已启用 " + std::to_string(widgets.size()) + " / " + std::to_string(kMaxDesktopWidgets))
+                        : "组件系统已暂停";
+        hdr.active = s.widgetSystemEnabled;
+        YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
+        YGNodeStyleSetHeight(n, 48.0f);
+    }
+
+    // 2. Top Section: Active Widgets Management Card (Bento Card)
+    {
+        YGNodeRef activeCard = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(activeCard, YGFlexDirectionColumn);
+        setPadding(activeCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(activeCard, YGGutterRow, 12.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_active_widgets";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "已启用组件";
+            card.subtitle = "当前桌面共 " + std::to_string(widgets.size()) + " 个组件（" +
+                            std::to_string(visibleCount) + " 个显示中）· 点击卡片选中编辑参数";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(activeCard, std::move(card));
+        }
+
+        // Quick action toolbar row inside Active Widgets Card
+        YGNodeRef toolbar = yb.addChild(activeCard);
+        YGNodeStyleSetFlexDirection(toolbar, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(toolbar, YGWrapWrap);
+        YGNodeStyleSetAlignItems(toolbar, YGAlignCenter);
+        YGNodeStyleSetGap(toolbar, YGGutterAll, 10.0f);
+
+        auto addActionBtn = [&](std::string id, std::string title, IconId icon, bool primary, float w) {
+            LayoutItem btn{};
+            btn.id = std::move(id);
+            btn.kind = LayoutItemKind::HeroActionButton;
+            btn.interactive = true;
+            btn.title = std::move(title);
+            btn.icon = icon;
+            btn.active = primary;
+            btn.radius = theme.radii.buttonPill;
+            YGNodeRef n = yb.addBoundChild(toolbar, std::move(btn));
+            YGNodeStyleSetWidth(n, w);
+            YGNodeStyleSetHeight(n, 34.0f);
+        };
+
+        addActionBtn("btn_widgets_system",
+                     s.widgetSystemEnabled ? "组件系统已开启" : "组件系统已暂停",
+                     IconId::Widgets, s.widgetSystemEnabled, 140.0f);
+        addActionBtn("btn_widgets_toggle_all",
+                     anyVisible ? "全部隐藏" : "全部显示",
+                     anyVisible ? IconId::EyeOff : IconId::Eye, false, 108.0f);
+        addActionBtn("btn_widgets_reload", "重载组件", IconId::Refresh, false, 108.0f);
+
+        if (widgets.empty()) {
+            LayoutItem emptyHint{};
+            emptyHint.id = "widgets_empty_hint";
+            emptyHint.kind = LayoutItemKind::JumpCard;
+            emptyHint.interactive = false;
+            emptyHint.title = "桌面暂未摆放组件";
+            emptyHint.subtitle = "从下方组件画廊中任选一款卡片，点击「添加」即可立即呈现在桌面上";
+            emptyHint.icon = IconId::Widgets;
+            emptyHint.radius = theme.radii.innerTile;
+            YGNodeRef n = yb.addBoundChild(activeCard, std::move(emptyHint));
+            YGNodeStyleSetHeight(n, 74.0f);
+        } else {
+            const std::size_t cols = twoCol ? 2 : 1;
+            for (std::size_t i = 0; i < widgets.size(); i += cols) {
+                YGNodeRef row = yb.addChild(activeCard);
+                YGNodeStyleSetFlexDirection(row, YGFlexDirectionRow);
+                YGNodeStyleSetGap(row, YGGutterColumn, 12.0f);
+
+                for (std::size_t c = 0; c < cols; ++c) {
+                    const std::size_t idx = i + c;
+                    if (idx >= widgets.size()) {
+                        YGNodeRef filler = yb.addChild(row);
+                        YGNodeStyleSetFlexGrow(filler, 1.0f);
+                        YGNodeStyleSetFlexBasis(filler, 0.0f);
+                        continue;
+                    }
+                    const auto& w = widgets[idx];
+                    const auto* entry = findWidgetCatalogEntry(w.kind);
+                    const bool isSel = (selected && selected->id == w.id);
+                    const std::string dispLabel = resolveWidgetDisplayLabel(state.live.displays, w.displayId);
+
+                    YGNodeRef cardNode = yb.addChild(row);
+                    YGNodeStyleSetFlexGrow(cardNode, 1.0f);
+                    YGNodeStyleSetFlexBasis(cardNode, 0.0f);
+                    YGNodeStyleSetHeight(cardNode, 78.0f);
+                    YGNodeStyleSetFlexDirection(cardNode, YGFlexDirectionRow);
+                    YGNodeStyleSetAlignItems(cardNode, YGAlignCenter);
+                    setPadding(cardNode, 12.0f, 10.0f, 12.0f, 10.0f);
+                    YGNodeStyleSetGap(cardNode, YGGutterColumn, 8.0f);
+
+                    LayoutItem item{};
+                    item.id = "wcard_select_" + w.id;
+                    item.kind = LayoutItemKind::ActiveWidgetCard;
+                    item.interactive = true;
+                    item.active = isSel;
+                    item.widgetId = w.id;
+                    item.widgetKind = w.kind;
+                    item.title = widgetKindDisplayName(w.kind);
+                    item.subtitle = std::string(widgetSizeGridLabel(w.size)) + " · " + dispLabel + " · " +
+                                    std::string(widgetMaterialDisplayLabel(w.material));
+                    item.badge = w.hidden ? "已隐藏" : "显示中";
+                    item.icon = entry ? entry->icon : IconId::Widgets;
+                    item.archetype = entry ? entry->archetype : WidgetPreviewArchetype::QuickMatrix;
+                    item.radius = theme.radii.innerTile;
+                    yb.bindExisting(cardNode, std::move(item));
+
+                    YGNodeRef spacer = yb.addChild(cardNode);
+                    YGNodeStyleSetFlexGrow(spacer, 1.0f);
+
+                    // Visibility toggle button
+                    {
+                        LayoutItem vis{};
+                        vis.id = "wcard_vis_" + w.id;
+                        vis.kind = LayoutItemKind::WidgetIconButton;
+                        vis.interactive = true;
+                        vis.active = !w.hidden;
+                        vis.widgetId = w.id;
+                        vis.icon = w.hidden ? IconId::EyeOff : IconId::Eye;
+                        vis.radius = 10.0f;
+                        YGNodeRef bn = yb.addBoundChild(cardNode, std::move(vis));
+                        YGNodeStyleSetWidth(bn, 32.0f);
+                        YGNodeStyleSetHeight(bn, 32.0f);
+                        YGNodeStyleSetFlexShrink(bn, 0.0f);
+                    }
+                    // Remove button
+                    {
+                        LayoutItem rm{};
+                        rm.id = "wcard_rm_" + w.id;
+                        rm.kind = LayoutItemKind::WidgetIconButton;
+                        rm.interactive = true;
+                        rm.danger = true;
+                        rm.widgetId = w.id;
+                        rm.icon = IconId::Trash;
+                        rm.radius = 10.0f;
+                        YGNodeRef bn = yb.addBoundChild(cardNode, std::move(rm));
+                        YGNodeStyleSetWidth(bn, 32.0f);
+                        YGNodeStyleSetHeight(bn, 32.0f);
+                        YGNodeStyleSetFlexShrink(bn, 0.0f);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Middle Section: Selected Widget Parameter & Multi-Monitor Layout Editor Card
+    if (selected != nullptr) {
+        const auto [bw, bh] = widgetSizeDimensions(selected->size);
+        const std::string dispLabel = resolveWidgetDisplayLabel(state.live.displays, selected->displayId);
+
+        YGNodeRef editorCard = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(editorCard, YGFlexDirectionColumn);
+        setPadding(editorCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(editorCard, YGGutterRow, 14.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_widget_editor";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "组件参数与多屏布局";
+            card.subtitle = "正在编辑：" + widgetKindDisplayName(selected->kind) + " (" + selected->id + ") · " +
+                            std::to_string(bw) + "×" + std::to_string(bh) + " px · " + dispLabel;
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(editorCard, std::move(card));
+        }
+
+        YGNodeRef colsRow = yb.addChild(editorCard);
+        YGNodeStyleSetFlexDirection(colsRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+        YGNodeStyleSetGap(colsRow, YGGutterAll, 16.0f);
+
+        // Left Column: Size, Material, Display, Corner Snap segmented selectors
+        YGNodeRef leftCol = yb.addChild(colsRow);
+        YGNodeStyleSetFlexDirection(leftCol, YGFlexDirectionColumn);
+        YGNodeStyleSetGap(leftCol, YGGutterRow, 10.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(leftCol, 1.0f);
+            YGNodeStyleSetFlexBasis(leftCol, 0.0f);
+        }
+
+        auto addLabeledSeg = [&](std::string id, std::string title, std::vector<std::string> opts, int selIdx) {
+            LayoutItem seg{};
+            seg.id = std::move(id);
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = std::move(title);
+            seg.options = std::move(opts);
+            seg.selectedIndex = selIdx;
+            seg.widgetId = selected->id;
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef n = yb.addBoundChild(leftCol, std::move(seg));
+            YGNodeStyleSetHeight(n, 58.0f);
+        };
+
+        addLabeledSeg("seg_widget_size", "尺寸规格", {"小 2×2", "大 4×2", "特大 4×4"},
+                      widgetSizeIndex(selected->size));
+        addLabeledSeg("seg_widget_material", "外观材质", {"纯黑曜石", "纯白极简"},
+                      widgetMaterialIndex(selected->material));
+
+        // Build target display options from live displays (up to 3 options)
+        std::vector<std::string> dispOpts;
+        int dispSelIdx = 0;
+        if (state.live.displays.empty()) {
+            dispOpts = {"主显示器（默认）"};
+            dispSelIdx = 0;
+        } else {
+            const std::size_t limit = std::min<std::size_t>(state.live.displays.size(), 3);
+            for (std::size_t i = 0; i < limit; ++i) {
+                const auto& d = state.live.displays[i];
+                dispOpts.push_back(d.label.empty() ? ("显示器 " + std::to_string(i + 1)) : d.label);
+                if (!selected->displayId.empty() &&
+                    (selected->displayId == d.id || selected->displayId == d.device)) {
+                    dispSelIdx = static_cast<int>(i);
+                } else if (selected->displayId.empty() && d.primary) {
+                    dispSelIdx = static_cast<int>(i);
+                }
+            }
+        }
+        addLabeledSeg("seg_widget_display", "目标显示器", std::move(dispOpts), dispSelIdx);
+        addLabeledSeg("seg_widget_anchor", "快速吸附位置", {"左上", "右上", "左下", "右下"},
+                      widgetAnchorIndex(*selected));
+
+        // Right Column: Opacity, Scale, X, Y ThickSliders + Lock Switch
+        YGNodeRef rightCol = yb.addChild(colsRow);
+        YGNodeStyleSetFlexDirection(rightCol, YGFlexDirectionColumn);
+        YGNodeStyleSetGap(rightCol, YGGutterRow, 10.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(rightCol, 1.0f);
+            YGNodeStyleSetFlexBasis(rightCol, 0.0f);
+        }
+
+        auto addSlider = [&](std::string id, std::string title, IconId icon,
+                             float val, float minV, float maxV, std::string valText) {
+            LayoutItem sl{};
+            sl.id = std::move(id);
+            sl.kind = LayoutItemKind::ThickSlider;
+            sl.interactive = true;
+            sl.title = std::move(title);
+            sl.icon = icon;
+            sl.value = val;
+            sl.minValue = minV;
+            sl.maxValue = maxV;
+            sl.valueText = std::move(valText);
+            sl.widgetId = selected->id;
+            sl.radius = theme.radii.sliderTrack;
+            YGNodeRef n = yb.addBoundChild(rightCol, std::move(sl));
+            YGNodeStyleSetHeight(n, 44.0f);
+        };
+
+        const int opPct = static_cast<int>(std::lround(selected->opacity * 100.0));
+        const int scPct = static_cast<int>(std::lround(selected->scale * 100.0));
+        addSlider("slider_widget_opacity", "不透明度", IconId::Opacity,
+                  static_cast<float>(opPct), 5.0f, 100.0f, std::to_string(opPct) + "%");
+        addSlider("slider_widget_scale", "缩放比例", IconId::Expand,
+                  static_cast<float>(scPct), 75.0f, 200.0f, std::to_string(scPct) + "%");
+        addSlider("slider_widget_x", "水平坐标 X", IconId::Width,
+                  static_cast<float>(std::clamp(selected->x, 0, 1920)), 0.0f, 1920.0f,
+                  std::to_string(selected->x) + " px");
+        addSlider("slider_widget_y", "垂直坐标 Y", IconId::Monitor,
+                  static_cast<float>(std::clamp(selected->y, 0, 1080)), 0.0f, 1080.0f,
+                  std::to_string(selected->y) + " px");
+
+        {
+            LayoutItem sw{};
+            sw.id = "sw_widget_locked";
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = "锁定桌面位置";
+            sw.subtitle = "开启后防止在桌面上误拖动偏移";
+            sw.active = selected->locked;
+            sw.widgetId = selected->id;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(rightCol, std::move(sw));
+            YGNodeStyleSetHeight(n, 39.0f);
+        }
+    }
+
+    // 4. Bottom Section: Categorized Desktop Widget Gallery (Bento Grid)
+    {
+        YGNodeRef galleryCard = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(galleryCard, YGFlexDirectionColumn);
+        setPadding(galleryCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(galleryCard, YGGutterRow, 14.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_widget_gallery";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "桌面组件画廊";
+            card.subtitle = "按分类浏览全部 42 款组件 · 同心超椭圆视觉预览 · 点击一键添加";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(galleryCard, std::move(card));
+        }
+
+        // Category Filter Capsule Pills
+        YGNodeRef chipRow = yb.addChild(galleryCard);
+        YGNodeStyleSetFlexDirection(chipRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(chipRow, YGWrapWrap);
+        YGNodeStyleSetGap(chipRow, YGGutterAll, 8.0f);
+
+        struct CatMeta {
+            const char* id;
+            WidgetCategory cat;
+            float width;
+        };
+        const CatMeta cats[] = {
+            {"cat_all", WidgetCategory::All, 96.0f},
+            {"cat_clock", WidgetCategory::ClockCalendar, 132.0f},
+            {"cat_music", WidgetCategory::MusicDesktop, 126.0f},
+            {"cat_system", WidgetCategory::SystemMonitor, 122.0f},
+            {"cat_weather", WidgetCategory::WeatherTools, 122.0f},
+        };
+        for (const auto& cm : cats) {
+            LayoutItem chip{};
+            chip.id = cm.id;
+            chip.kind = LayoutItemKind::FilterChip;
+            chip.interactive = true;
+            chip.active = (state.widgetCategory == cm.cat);
+            chip.title = std::string(widgetCategoryLabel(cm.cat)) + " (" +
+                         std::to_string(widgetCategoryCount(cm.cat)) + ")";
+            chip.radius = 17.0f;
+            YGNodeRef n = yb.addBoundChild(chipRow, std::move(chip));
+            YGNodeStyleSetWidth(n, cm.width);
+            YGNodeStyleSetHeight(n, 34.0f);
+        }
+
+        // Filtered Bento Gallery Grid
+        const auto entries = filterWidgetCatalog(state.widgetCategory);
+        const std::size_t cols = twoCol ? 3 : 1;
+        const bool atLimit = (widgets.size() >= kMaxDesktopWidgets);
+
+        for (std::size_t i = 0; i < entries.size(); i += cols) {
+            YGNodeRef row = yb.addChild(galleryCard);
+            YGNodeStyleSetFlexDirection(row, YGFlexDirectionRow);
+            YGNodeStyleSetGap(row, YGGutterColumn, 12.0f);
+
+            for (std::size_t c = 0; c < cols; ++c) {
+                const std::size_t idx = i + c;
+                if (idx >= entries.size()) {
+                    YGNodeRef filler = yb.addChild(row);
+                    YGNodeStyleSetFlexGrow(filler, 1.0f);
+                    YGNodeStyleSetFlexBasis(filler, 0.0f);
+                    continue;
+                }
+                const auto* entry = entries[idx];
+                int placedCount = 0;
+                for (const auto& w : widgets) {
+                    if (w.kind == entry->kind) ++placedCount;
+                }
+
+                LayoutItem card{};
+                card.id = "wgallery_add_" + std::string(entry->kind);
+                card.kind = LayoutItemKind::WidgetGalleryCard;
+                card.interactive = !atLimit;
+                card.active = (placedCount > 0);
+                card.widgetKind = std::string(entry->kind);
+                card.title = std::string(entry->title);
+                card.subtitle = std::string(entry->description);
+                card.options = {std::string(widgetCategoryLabel(entry->category))};
+                card.badge = std::string(widgetSizeGridLabel(entry->defaultSize));
+                if (atLimit) {
+                    card.valueText = "已达上限";
+                } else if (placedCount > 0) {
+                    card.valueText = "已添 ×" + std::to_string(placedCount);
+                } else {
+                    card.valueText = "添加";
+                }
+                card.icon = entry->icon;
+                card.archetype = entry->archetype;
+                card.radius = theme.radii.innerTile;
+
+                YGNodeRef n = yb.addBoundChild(row, std::move(card));
+                YGNodeStyleSetFlexGrow(n, 1.0f);
+                YGNodeStyleSetFlexBasis(n, 0.0f);
+                YGNodeStyleSetHeight(n, 118.0f);
+            }
+        }
+    }
+}
+
 void buildPlaceholderPage(
     YogaBuilder& yb,
     YGNodeRef contentCol,
@@ -812,6 +1245,8 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
             buildIslandCorePage(yb, contentCol, state, theme, twoCol);
             break;
         case PageId::Widgets:
+            buildWidgetsPage(yb, contentCol, state, theme, twoCol);
+            break;
         case PageId::Appearance:
         case PageId::Integrations:
         case PageId::System:

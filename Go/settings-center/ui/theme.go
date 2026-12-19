@@ -139,17 +139,21 @@ func resolveSettingsDark(p *prefs.Preferences, settings map[string]any, settings
 }
 
 // BuildPalette resolves the control center's own appearance and accent source.
-func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[string]any) Palette {
+func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[string]any, osHighContrast ...bool) Palette {
 	dark := resolveSettingsDark(p, settings, state["settingsDark"])
 	high, _ := settings["DynamicColorHighContrast"].(bool)
+	for _, hc := range osHighContrast {
+		if hc {
+			high = true
+		}
+	}
 	s := fallbackScheme(dark)
 	dynamic, _ := settings["ControlCenterDynamicColorEnabled"].(bool)
 	if dynamic {
 		s = pastelScheme(centerColorSeed(settings, state, dark), dark)
 	}
 	if high {
-		s.OnSurfaceVariant = s.OnSurface
-		s.OutlineVariant = s.Outline
+		s = highContrastScheme(dark)
 	}
 	reduced := p.ReducedMotion
 	if enabled, ok := settings["Animation"].(bool); ok {
@@ -158,27 +162,52 @@ func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[strin
 	return Palette{Scheme: s, Dark: dark, HighContrast: high, DynamicColor: dynamic, ReducedMotion: reduced, BackgroundProminent: s}
 }
 
-// Effective neutral palette with user-requested gray and blue screenshot overrides.
+// Effective neutral palette with WCAG 2.2 AA text and UI control contrast.
 func fallbackScheme(dark bool) themes.Scheme {
 	if dark {
 		return themes.Scheme{
-			Primary: 0x008af3, OnPrimary: 0xfcfcfc,
+			Primary: 0x52a8ff, OnPrimary: 0x0b0f17,
 			PrimaryContainer: 0x181818, OnPrimaryContainer: 0xfcfcfc,
 			SecondaryContainer: 0x282828, OnSecondaryContainer: 0xfcfcfc,
 			TertiaryContainer: 0x272727, OnTertiaryContainer: 0xfcfcfc,
 			Surface: 0x060606, Container: 0x181818, High: 0x232323,
-			OnSurface: 0xfcfcfc, OnSurfaceVariant: 0xa0a0a0,
-			Outline: 0x2a2a2a, OutlineVariant: 0x292929, Error: 0xff6157,
+			OnSurface: 0xfcfcfc, OnSurfaceVariant: 0xa8a8a8,
+			Outline: 0x828282, OutlineVariant: 0x7a7a7a, Error: 0xff7b73,
 		}
 	}
 	return themes.Scheme{
-		Primary: 0x008af3, OnPrimary: 0xfcfcfc,
+		Primary: 0x0060cc, OnPrimary: 0xffffff,
 		PrimaryContainer: 0xffffff, OnPrimaryContainer: 0x181818,
 		SecondaryContainer: 0xebebeb, OnSecondaryContainer: 0x181818,
 		TertiaryContainer: 0xeaeaea, OnTertiaryContainer: 0x181818,
 		Surface: 0xf5f5f5, Container: 0xffffff, High: 0xefefef,
-		OnSurface: 0x181818, OnSurfaceVariant: 0x727272,
-		Outline: 0xdedede, OutlineVariant: 0xe4e4e4, Error: 0xf04438,
+		OnSurface: 0x181818, OnSurfaceVariant: 0x595959,
+		Outline: 0x707070, OutlineVariant: 0x767676, Error: 0xc61a22,
+	}
+}
+
+// highContrastScheme provides >= 7.0:1 text and >= 4.5:1 border contrast for
+// Windows High Contrast or DynamicColorHighContrast mode.
+func highContrastScheme(dark bool) themes.Scheme {
+	if dark {
+		return themes.Scheme{
+			Primary: 0x82c8ff, OnPrimary: 0x000000,
+			PrimaryContainer: 0x00264d, OnPrimaryContainer: 0xffffff,
+			SecondaryContainer: 0x1a1a1a, OnSecondaryContainer: 0xffffff,
+			TertiaryContainer: 0x1a1a1a, OnTertiaryContainer: 0xffffff,
+			Surface: 0x000000, Container: 0x000000, High: 0x141414,
+			OnSurface: 0xffffff, OnSurfaceVariant: 0xe6e6e6,
+			Outline: 0xa6a6a6, OutlineVariant: 0xa6a6a6, Error: 0xffaba4,
+		}
+	}
+	return themes.Scheme{
+		Primary: 0x003d8f, OnPrimary: 0xffffff,
+		PrimaryContainer: 0xdcebff, OnPrimaryContainer: 0x000000,
+		SecondaryContainer: 0xe6e6e6, OnSecondaryContainer: 0x000000,
+		TertiaryContainer: 0xe6e6e6, OnTertiaryContainer: 0x000000,
+		Surface: 0xffffff, Container: 0xffffff, High: 0xf0f0f0,
+		OnSurface: 0x000000, OnSurfaceVariant: 0x1a1a1a,
+		Outline: 0x4d4d4d, OutlineVariant: 0x4d4d4d, Error: 0x7d0000,
 	}
 }
 

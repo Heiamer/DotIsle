@@ -82,5 +82,53 @@ int main(int argc, char** argv) {
         writePreview("preview-island-core-light.svg", st);
     }
 
+    // 4. Desktop Widgets (Light Theme) — Phase 2 Bento showcase
+    {
+        ControlCenterState st{};
+        st.activePage = PageId::Widgets;
+        st.themeMode = ThemeMode::Light;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 980.0f;
+        st.live.connected = true;
+        st.live.displays = {
+            {"DISPLAY1", R"(\\.\DISPLAY1)", "主显示器 · 4K", true},
+            {"DISPLAY2", R"(\\.\DISPLAY2)", "副屏 · 2K", false},
+        };
+        st.store.settings().widgetSystemEnabled = true;
+        st.store.settings().desktopWidgets = {
+            {"w-music-1", "music", "medium", "solidLight", 0.86, 1.25, 36, 40, "", false, false, "", 0, JsonValue::object()},
+            {"w-clock-1", "clock", "small", "solidDark", 1.00, 1.25, 1680, 40, "", false, true, "", 0, JsonValue::object()},
+            {"w-system-1", "system", "medium", "solidLight", 0.84, 1.15, 36, 260, "DISPLAY2", false, false, "", 0, JsonValue::object()},
+            {"w-weather-1", "weather", "medium", "solidLight", 0.88, 1.20, 1460, 260, "", true, false, "", 0, JsonValue::object()},
+        };
+        st.selectedWidgetId = "w-music-1";
+        st.widgetCategory = WidgetCategory::All;
+        writePreview("preview-widgets-light.svg", st);
+    }
+
+    // 5. Desktop Widgets (Dark Theme) — Phase 2 Bento showcase
+    {
+        ControlCenterState st{};
+        st.activePage = PageId::Widgets;
+        st.themeMode = ThemeMode::Dark;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 980.0f;
+        st.live.connected = true;
+        st.live.displays = {
+            {"DISPLAY1", R"(\\.\DISPLAY1)", "主显示器 · 4K", true},
+            {"DISPLAY2", R"(\\.\DISPLAY2)", "副屏 · 2K", false},
+        };
+        st.store.settings().widgetSystemEnabled = true;
+        st.store.settings().desktopWidgets = {
+            {"w-music-1", "music", "medium", "solidDark", 0.86, 1.25, 36, 40, "", false, false, "", 0, JsonValue::object()},
+            {"w-clock-1", "clock", "small", "solidDark", 1.00, 1.25, 1680, 40, "", false, true, "", 0, JsonValue::object()},
+            {"w-system-1", "system", "medium", "solidDark", 0.84, 1.15, 480, 260, "DISPLAY2", false, false, "", 0, JsonValue::object()},
+            {"w-weather-1", "weather", "medium", "solidLight", 0.88, 1.20, 1460, 260, "", true, false, "", 0, JsonValue::object()},
+        };
+        st.selectedWidgetId = "w-system-1";
+        st.widgetCategory = WidgetCategory::SystemMonitor;
+        writePreview("preview-widgets-dark.svg", st);
+    }
+
     return 0;
 }
