@@ -9,6 +9,7 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -74,6 +75,35 @@ WinApp::WinApp() {
         state_, [this](std::string_view command, const JsonValue& value) { return ipc_.sendCommand(command, value); },
         dataDir, std::move(ops));
 
+    AsyncBridgeConfig workerCfg{};
+    workerCfg.debounceDelay = std::chrono::milliseconds{100};
+    workerCfg.pollInterval = std::chrono::milliseconds{1500};
+    workerCfg.minOfflineBackoff = std::chrono::milliseconds{1500};
+    workerCfg.maxOfflineBackoff = std::chrono::milliseconds{12000};
+    workerCfg.autoStartPoll = false;
+
+    AsyncBridgeCallbacks workerCbs{};
+    workerCbs.onStateReady = [this]() {
+        HWND target = atomicHwnd_.load(std::memory_order_acquire);
+        if (target && IsWindow(target)) {
+            PostMessageW(target, kMsgStateReady, 0, 0);
+        }
+    };
+    workerCbs.onMutationStatus = [this]() {
+        HWND target = atomicHwnd_.load(std::memory_order_acquire);
+        if (target && IsWindow(target)) {
+            PostMessageW(target, kMsgMutationStatus, 0, 0);
+        }
+    };
+
+    IpcClient bgIpc{};
+    asyncWorker_ = std::make_unique<AsyncBridgeWorker>(
+        [bgIpc = std::move(bgIpc)](std::string_view command, const JsonValue& value) {
+            const int waitMs = (command == "state") ? 50 : 80;
+            return bgIpc.sendCommandWithOptions(command, value, 1, waitMs);
+        },
+        std::move(workerCbs), workerCfg);
+
     auto callbacks = bridge_->makeCallbacks();
     auto origSettingChanged = std::move(callbacks.onSettingChanged);
     auto origWidgetCmd = std::move(callbacks.onWidgetCommand);
@@ -81,17 +111,19 @@ WinApp::WinApp() {
 
     callbacks.onSettingChanged = [this, orig = std::move(origSettingChanged)](std::string_view key,
                                                                               const JsonValue& value) {
-        const bool needsSync = (key == "AutoStart" || key == "QuickReminderHotkey" || key == "IslandExpandHotkey" ||
-                                key == "IslandToggleVisibleHotkey" || key == "IslandCycleHotkey" ||
-                                key == "ClipboardHotkey");
+        const bool needsSync =
+            (key == "AutoStart" || key == "QuickReminderHotkey" || key == "IslandExpandHotkey" ||
+             key == "IslandToggleVisibleHotkey" || key == "IslandCycleHotkey" || key == "ClipboardHotkey");
         if (needsSync) {
             if (orig) orig(key, value);
             return;
         }
         if (key == "SettingsTheme") {
             const auto& themeName = state_.store.settings().settingsTheme;
-            if (themeName == "Dark") state_.themeMode = ThemeMode::Dark;
-            else if (themeName == "Light") state_.themeMode = ThemeMode::Light;
+            if (themeName == "Dark")
+                state_.themeMode = ThemeMode::Dark;
+            else if (themeName == "Light")
+                state_.themeMode = ThemeMode::Light;
             applyDwmBackdrop();
         }
         JsonValue payload = JsonValue::object();
@@ -119,127 +151,19 @@ WinApp::WinApp() {
     };
 
     controller_ = std::make_unique<Controller>(state_, std::move(callbacks));
-    startMutationWorker();
 }
 
 WinApp::~WinApp() {
-    stopRefreshWorker();
-    stopMutationWorker();
-}
-
-void WinApp::startMutationWorker() {
-    mutationWorker_ = std::thread([this]() {
-        IpcClient bgIpc{};
-        for (;;) {
-            std::vector<PendingMutation> batch;
-            {
-                std::unique_lock lock(mutationMu_);
-                mutationCv_.wait(lock, [this]() { return mutationStop_ || !pendingMutations_.empty(); });
-                if (pendingMutations_.empty() && mutationStop_) {
-                    break;
-                }
-                batch.swap(pendingMutations_);
-            }
-
-            bool anyOffline = false;
-            bool anyOnline = false;
-            std::optional<PendingMutation> lastOfflineSave;
-            for (auto& item : batch) {
-                const auto resp = bgIpc.sendCommand(item.command, item.payload);
-                if (resp.success) {
-                    anyOnline = true;
-                } else if (resp.offline) {
-                    anyOffline = true;
-                    lastOfflineSave = std::move(item);
-                }
-            }
-
-            if (anyOffline && lastOfflineSave && !lastOfflineSave->offlinePath.empty()) {
-                lastOfflineSave->offlineSnapshot.saveToFile(lastOfflineSave->offlinePath);
-            }
-
-            if ((anyOnline || anyOffline) && !shuttingDown_.load(std::memory_order_acquire)) {
-                {
-                    std::scoped_lock lock(pendingMu_);
-                    pendingConnected_ = anyOnline && !anyOffline;
-                    hasPendingConnected_ = true;
-                }
-                if (hwnd_ && IsWindow(hwnd_)) {
-                    PostMessageW(hwnd_, kMsgMutationStatus, 0, 0);
-                }
-            }
-        }
-    });
-}
-
-void WinApp::stopMutationWorker() {
-    {
-        std::scoped_lock lock(mutationMu_);
-        mutationStop_ = true;
-    }
-    mutationCv_.notify_all();
-    if (mutationWorker_.joinable()) {
-        mutationWorker_.join();
+    atomicHwnd_.store(nullptr, std::memory_order_release);
+    if (asyncWorker_) {
+        asyncWorker_->stop();
     }
 }
 
 void WinApp::enqueueAsyncMutation(std::string coalesceKey, std::string command, JsonValue payload) {
-    PendingMutation next{
-        std::move(coalesceKey),
-        std::move(command),
-        std::move(payload),
-        state_.store,
-        bridge_->settingsFilePath(),
-    };
-    {
-        std::scoped_lock lock(mutationMu_);
-        bool replaced = false;
-        for (auto& existing : pendingMutations_) {
-            if (existing.coalesceKey == next.coalesceKey) {
-                existing = std::move(next);
-                replaced = true;
-                break;
-            }
-        }
-        if (!replaced) {
-            pendingMutations_.push_back(std::move(next));
-        }
-    }
-    mutationCv_.notify_one();
-}
-
-void WinApp::stopRefreshWorker() {
-    shuttingDown_.store(true, std::memory_order_release);
-    if (refreshWorker_.joinable()) {
-        refreshWorker_.join();
-    }
-}
-
-void WinApp::requestAsyncRefresh() {
-    if (shuttingDown_.load(std::memory_order_acquire)) return;
-    bool expected = false;
-    if (!refreshInFlight_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-        return;
-    }
-    if (refreshWorker_.joinable()) {
-        refreshWorker_.join();
-    }
-    HWND targetHwnd = hwnd_;
-    refreshWorker_ = std::thread([this, targetHwnd]() {
-        IpcClient bgIpc{};
-        auto resp = bgIpc.sendCommand("state", JsonValue(nullptr));
-        if (!shuttingDown_.load(std::memory_order_acquire)) {
-            {
-                std::scoped_lock lock(pendingMu_);
-                pendingResponse_ = std::move(resp);
-                hasPendingState_ = true;
-            }
-            if (targetHwnd && IsWindow(targetHwnd)) {
-                PostMessageW(targetHwnd, kMsgStateReady, 0, 0);
-            }
-        }
-        refreshInFlight_.store(false, std::memory_order_release);
-    });
+    if (!asyncWorker_) return;
+    asyncWorker_->enqueueMutation(std::move(coalesceKey), std::move(command), std::move(payload), state_.store,
+                                  bridge_->settingsFilePath());
 }
 
 void WinApp::applyDwmBackdrop() {
@@ -314,7 +238,8 @@ void WinApp::redraw() {
 
 int WinApp::run(HINSTANCE instance, int showCmd) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    bridge_->bootstrap();
+    // Load local settings.json without blocking startup on synchronous Named Pipe IPC.
+    bridge_->bootstrap(false);
 
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = &WinApp::wndProc;
@@ -348,6 +273,9 @@ int WinApp::run(HINSTANCE instance, int showCmd) {
     UpdateWindow(hwnd_);
     redraw();
 
+    if (asyncWorker_) {
+        asyncWorker_->requestPoll(true);
+    }
     SetTimer(hwnd_, 1, 1500, nullptr);
 
     MSG msg{};
@@ -395,7 +323,11 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         ReleaseCapture();
         const float x = static_cast<float>(GET_X_LPARAM(lParam)) * dipScale;
         const float y = static_cast<float>(GET_Y_LPARAM(lParam)) * dipScale;
+        const bool wasDraggingSlider = !state_.draggingSliderId.empty();
         if (controller_->onPointerUp(x, y)) redraw();
+        if (wasDraggingSlider && asyncWorker_) {
+            asyncWorker_->flushAsync();
+        }
         return 0;
     }
     case WM_MOUSEWHEEL: {
@@ -468,46 +400,40 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_TIMER:
-        if (wParam == 1) {
-            requestAsyncRefresh();
+        if (wParam == 1 && asyncWorker_) {
+            asyncWorker_->requestPoll(false);
         }
         return 0;
     case kMsgStateReady: {
-        bool hasResp = false;
-        IpcResponse resp{};
-        {
-            std::scoped_lock lock(pendingMu_);
-            if (hasPendingState_) {
-                resp = std::move(pendingResponse_);
-                hasPendingState_ = false;
-                hasResp = true;
-            }
-        }
-        if (hasResp) {
-            bool changed = false;
-            bridge_->applyPolledResponse(resp, &changed);
-            if (changed) {
-                controller_->markLayoutDirty();
-                redraw();
+        if (asyncWorker_) {
+            if (auto resp = asyncWorker_->takeLatestStateResponse()) {
+                bool changed = false;
+                bridge_->applyPolledResponse(*resp, &changed);
+                if (changed) {
+                    controller_->markLayoutDirty();
+                    redraw();
+                }
             }
         }
         return 0;
     }
     case kMsgMutationStatus: {
-        bool hasStatus = false;
-        bool connected = false;
-        {
-            std::scoped_lock lock(pendingMu_);
-            if (hasPendingConnected_) {
-                connected = pendingConnected_;
-                hasPendingConnected_ = false;
-                hasStatus = true;
+        if (asyncWorker_) {
+            if (auto status = asyncWorker_->takeLatestMutationStatus()) {
+                bool dirty = false;
+                if (state_.live.connected != status->connected) {
+                    state_.live.connected = status->connected;
+                    dirty = true;
+                }
+                if (status->persistFailed) {
+                    state_.systemStatusBanner = "离线保存 settings.json 失败，请检查目录写入权限";
+                    dirty = true;
+                }
+                if (dirty) {
+                    controller_->markLayoutDirty();
+                    redraw();
+                }
             }
-        }
-        if (hasStatus && state_.live.connected != connected) {
-            state_.live.connected = connected;
-            controller_->markLayoutDirty();
-            redraw();
         }
         return 0;
     }
@@ -528,8 +454,10 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_DESTROY:
         KillTimer(hwnd_, 1);
         uiaHost_.disconnect();
-        stopRefreshWorker();
-        stopMutationWorker();
+        atomicHwnd_.store(nullptr, std::memory_order_release);
+        if (asyncWorker_) {
+            asyncWorker_->stop();
+        }
         PostQuitMessage(0);
         return 0;
     default:
@@ -544,6 +472,7 @@ LRESULT CALLBACK WinApp::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         app = static_cast<WinApp*>(cs->lpCreateParams);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
         app->hwnd_ = hwnd;
+        app->atomicHwnd_.store(hwnd, std::memory_order_release);
     }
     if (app) return app->handleMessage(msg, wParam, lParam);
     return DefWindowProcW(hwnd, msg, wParam, lParam);
