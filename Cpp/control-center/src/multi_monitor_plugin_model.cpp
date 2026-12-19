@@ -14,7 +14,7 @@ constexpr std::size_t kMaxLocalPlugins = 64;
 
 bool isValidId(std::string_view id) noexcept {
     if (id.empty() || id.size() > 64) return false;
-    if (id.front() == '.' || id.back() == '.' || id.find("..") != std::string_view::npos) return false;
+    if (id.front() == '.' || id.back() == '.' || id.contains("..")) return false;
     for (unsigned char c : id) {
         const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
         if (!ok) return false;
