@@ -53,9 +53,7 @@ public:
 
     // Configures the minimum interval (ms) between setting emissions while dragging a slider.
     // Final slider values are always flushed immediately on pointer release.
-    void setSliderDragThrottleMs(int ms) noexcept {
-        sliderDragThrottle_ = std::chrono::milliseconds(ms < 0 ? 0 : ms);
-    }
+    void setSliderDragThrottleMs(int ms) noexcept { sliderDragThrottle_ = std::chrono::milliseconds(ms < 0 ? 0 : ms); }
 
     bool onPointerMove(float x, float y);
     bool onPointerDown(float x, float y);

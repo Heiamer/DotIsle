@@ -51,13 +51,13 @@ struct DisplayInfo {
 struct DesktopWidgetItem {
     std::string id;
     std::string kind = "clock";
-    std::string size = "medium";      // "small" | "medium" | "large"
+    std::string size = "medium";        // "small" | "medium" | "large"
     std::string material = "solidDark"; // "solidDark" | "solidLight"
-    double opacity = 1.0;             // 0.05..1.0
-    double scale = 1.25;              // 0.75..2.0
+    double opacity = 1.0;               // 0.05..1.0
+    double scale = 1.25;                // 0.75..2.0
     int x = 24;
     int y = 24;
-    std::string displayId;            // displayPosition.display (empty = primary display)
+    std::string displayId; // displayPosition.display (empty = primary display)
     bool hidden = false;
     bool locked = false;
     std::string stackId;
@@ -117,16 +117,11 @@ struct DesktopWidgetItem {
 [[nodiscard]] std::string_view widgetMaterialDisplayLabel(std::string_view material) noexcept;
 
 // Resolves human-readable display label for a widget's target displayId.
-[[nodiscard]] std::string resolveWidgetDisplayLabel(
-    const std::vector<DisplayInfo>& displays,
-    std::string_view savedDisplayId);
+[[nodiscard]] std::string resolveWidgetDisplayLabel(const std::vector<DisplayInfo>& displays,
+                                                    std::string_view savedDisplayId);
 
 // Computes snapped {x, y} coordinates for 4 desktop corner presets (0=TL, 1=TR, 2=BL, 3=BR).
-[[nodiscard]] std::pair<int, int> computeSnapPosition(
-    int cornerIndex,
-    std::string_view size,
-    double scale,
-    int screenW = 1920,
-    int screenH = 1080) noexcept;
+[[nodiscard]] std::pair<int, int> computeSnapPosition(int cornerIndex, std::string_view size, double scale,
+                                                      int screenW = 1920, int screenH = 1080) noexcept;
 
 } // namespace dotisle::cc

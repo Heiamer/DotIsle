@@ -4,6 +4,7 @@ package mailbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -12,7 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/mail"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -224,7 +225,7 @@ func readRecent(c *imapclient.Client) (Inbox, error) {
 		}
 		out.Messages = append(out.Messages, Message{UID: uint32(row.UID), Subject: clean(row.Envelope.Subject, 180), From: clean(name, 180), Date: row.InternalDate})
 	}
-	sort.Slice(out.Messages, func(i, j int) bool { return out.Messages[i].UID > out.Messages[j].UID })
+	slices.SortFunc(out.Messages, func(a, b Message) int { return cmp.Compare(b.UID, a.UID) })
 	return out, nil
 }
 

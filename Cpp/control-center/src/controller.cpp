@@ -125,8 +125,7 @@ void Controller::ensureLayout() const {
     if (state_.highContrast) {
         cachedTheme_ = makeTheme(state_.themeMode, true);
     } else if (s.controlCenterMonetEnabled && s.islandColorSource == "Custom") {
-        cachedTheme_ = makeThemeWithAccent(state_.themeMode,
-                                           parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
+        cachedTheme_ = makeThemeWithAccent(state_.themeMode, parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
                                            s.dynamicColorHighContrast);
     } else {
         cachedTheme_ = makeTheme(state_.themeMode, false);
@@ -473,7 +472,11 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         state_.focusedId = item.id;
         return true;
     }
-    if (item.id == "nav_overview") { state_.activePage = PageId::Overview; state_.scrollOffsetY = 0.0f; return true; }
+    if (item.id == "nav_overview") {
+        state_.activePage = PageId::Overview;
+        state_.scrollOffsetY = 0.0f;
+        return true;
+    }
     if (item.id == "nav_island_core" || item.id == "jump_island_core") {
         state_.activePage = PageId::IslandCore;
         state_.confirmFactoryResetPending = false;
@@ -821,8 +824,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
 
     // Selected widget segmented controls (size, material, display, corner snap)
     if (item.kind == LayoutItemKind::SegmentedControl && !item.options.empty() &&
-        (item.id == "seg_widget_size" || item.id == "seg_widget_material" ||
-         item.id == "seg_widget_display" || item.id == "seg_widget_anchor")) {
+        (item.id == "seg_widget_size" || item.id == "seg_widget_material" || item.id == "seg_widget_display" ||
+         item.id == "seg_widget_anchor")) {
         auto* w = resolveSelectedWidget(state_, item.widgetId);
         if (!w) return false;
         const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
@@ -885,11 +888,16 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     // Category filter chips (Desktop Widgets gallery)
     if (item.kind == LayoutItemKind::FilterChip && item.id.starts_with("cat_")) {
         WidgetCategory nextCat = state_.widgetCategory;
-        if (item.id == "cat_all") nextCat = WidgetCategory::All;
-        else if (item.id == "cat_clock") nextCat = WidgetCategory::ClockCalendar;
-        else if (item.id == "cat_music") nextCat = WidgetCategory::MusicDesktop;
-        else if (item.id == "cat_system") nextCat = WidgetCategory::SystemMonitor;
-        else if (item.id == "cat_weather") nextCat = WidgetCategory::WeatherTools;
+        if (item.id == "cat_all")
+            nextCat = WidgetCategory::All;
+        else if (item.id == "cat_clock")
+            nextCat = WidgetCategory::ClockCalendar;
+        else if (item.id == "cat_music")
+            nextCat = WidgetCategory::MusicDesktop;
+        else if (item.id == "cat_system")
+            nextCat = WidgetCategory::SystemMonitor;
+        else if (item.id == "cat_weather")
+            nextCat = WidgetCategory::WeatherTools;
 
         if (state_.widgetCategory != nextCat) {
             state_.widgetCategory = nextCat;
@@ -1012,8 +1020,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         return false;
     }
     if (item.id.starts_with("app_chip_") && !item.widgetKind.empty()) {
-        auto& targetList = state_.filterAppsEditingBlacklist ? s.notificationBlockedApps
-                                                             : s.notificationAllowedApps;
+        auto& targetList = state_.filterAppsEditingBlacklist ? s.notificationBlockedApps : s.notificationAllowedApps;
         toggleFilterApp(targetList, item.widgetKind);
         JsonArray arr;
         arr.reserve(targetList.size());
@@ -1607,12 +1614,30 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     }
 
     // Inbox category filters & per-message actions
-    if (item.id == "inbox_cat_all") { state_.inboxFilter = InboxFilter::All; return true; }
-    if (item.id == "inbox_cat_unread") { state_.inboxFilter = InboxFilter::Unread; return true; }
-    if (item.id == "inbox_cat_notice") { state_.inboxFilter = InboxFilter::Notice; return true; }
-    if (item.id == "inbox_cat_todo") { state_.inboxFilter = InboxFilter::Todo; return true; }
-    if (item.id == "inbox_cat_timer") { state_.inboxFilter = InboxFilter::Timer; return true; }
-    if (item.id == "inbox_cat_device") { state_.inboxFilter = InboxFilter::Device; return true; }
+    if (item.id == "inbox_cat_all") {
+        state_.inboxFilter = InboxFilter::All;
+        return true;
+    }
+    if (item.id == "inbox_cat_unread") {
+        state_.inboxFilter = InboxFilter::Unread;
+        return true;
+    }
+    if (item.id == "inbox_cat_notice") {
+        state_.inboxFilter = InboxFilter::Notice;
+        return true;
+    }
+    if (item.id == "inbox_cat_todo") {
+        state_.inboxFilter = InboxFilter::Todo;
+        return true;
+    }
+    if (item.id == "inbox_cat_timer") {
+        state_.inboxFilter = InboxFilter::Timer;
+        return true;
+    }
+    if (item.id == "inbox_cat_device") {
+        state_.inboxFilter = InboxFilter::Device;
+        return true;
+    }
 
     if (item.id.starts_with("inbox_read_") && !item.widgetId.empty()) {
         for (auto& msg : state_.live.notificationHistory) {
@@ -2051,10 +2076,22 @@ bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
     }
 
     auto setHotkey = [&](std::string_view key, const std::string& val) -> bool {
-        if (key == "QuickReminderHotkey") { s.hotkeys.quickReminder = val; return true; }
-        if (key == "IslandExpandHotkey") { s.hotkeys.islandExpand = val; return true; }
-        if (key == "IslandToggleVisibleHotkey") { s.hotkeys.islandToggleVisible = val; return true; }
-        if (key == "IslandCycleHotkey") { s.hotkeys.islandCycle = val; return true; }
+        if (key == "QuickReminderHotkey") {
+            s.hotkeys.quickReminder = val;
+            return true;
+        }
+        if (key == "IslandExpandHotkey") {
+            s.hotkeys.islandExpand = val;
+            return true;
+        }
+        if (key == "IslandToggleVisibleHotkey") {
+            s.hotkeys.islandToggleVisible = val;
+            return true;
+        }
+        if (key == "IslandCycleHotkey") {
+            s.hotkeys.islandCycle = val;
+            return true;
+        }
         if (key == "ClipboardHotkey") {
             s.hotkeys.clipboard = val;
             s.clipboard.hotkey = val;
@@ -2099,9 +2136,11 @@ bool Controller::onTextInput(std::string_view utf8) {
 bool Controller::submitCustomNotifApp() {
     auto& raw = state_.customNotifAppInput.value;
     std::size_t start = 0;
-    while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start]))) ++start;
+    while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start])))
+        ++start;
     std::size_t end = raw.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1])))
+        --end;
     const std::string trimmed = raw.substr(start, end - start);
     if (trimmed.empty()) return false;
 
@@ -2126,9 +2165,11 @@ bool Controller::submitCustomNotifApp() {
 bool Controller::submitCustomQuotaSource() {
     auto trim = [](std::string_view sv) {
         std::size_t a = 0;
-        while (a < sv.size() && std::isspace(static_cast<unsigned char>(sv[a]))) ++a;
+        while (a < sv.size() && std::isspace(static_cast<unsigned char>(sv[a])))
+            ++a;
         std::size_t b = sv.size();
-        while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1]))) --b;
+        while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1])))
+            --b;
         return std::string(sv.substr(a, b - a));
     };
     const std::string name = trim(state_.customQuotaNameInput.value);
@@ -2180,9 +2221,11 @@ bool Controller::submitCustomQuotaSource() {
 bool Controller::submitImapAccount() {
     auto trim = [](std::string_view sv) {
         std::size_t a = 0;
-        while (a < sv.size() && std::isspace(static_cast<unsigned char>(sv[a]))) ++a;
+        while (a < sv.size() && std::isspace(static_cast<unsigned char>(sv[a])))
+            ++a;
         std::size_t b = sv.size();
-        while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1]))) --b;
+        while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1])))
+            --b;
         return std::string(sv.substr(a, b - a));
     };
     const std::string server = trim(state_.imapServerInput.value);
@@ -2390,9 +2433,8 @@ bool Controller::onKeyDown(KeyCode key, bool reverse) {
             return changed;
         }
         if (currentCopy.id == "theme_switcher") {
-            const bool changed =
-                activateItem(currentCopy, key == KeyCode::Right ? currentCopy.rect.right() - 2.0f
-                                                                : currentCopy.rect.x + 2.0f);
+            const bool changed = activateItem(currentCopy, key == KeyCode::Right ? currentCopy.rect.right() - 2.0f
+                                                                                 : currentCopy.rect.x + 2.0f);
             if (changed) layoutDirty_ = true;
             return changed;
         }

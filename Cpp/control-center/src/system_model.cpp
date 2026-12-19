@@ -164,9 +164,9 @@ std::optional<std::string> normalizeHotkeyCombo(std::string_view raw) {
     std::size_t pos = 0;
     while (pos <= trimmed.size()) {
         const std::size_t plus = trimmed.find('+', pos);
-        const std::string part = trimAscii(
-            plus == std::string::npos ? std::string_view(trimmed).substr(pos)
-                                      : std::string_view(trimmed).substr(pos, plus - pos));
+        const std::string part =
+            trimAscii(plus == std::string::npos ? std::string_view(trimmed).substr(pos)
+                                                : std::string_view(trimmed).substr(pos, plus - pos));
         if (part.empty()) return std::nullopt;
 
         const std::string lower = toLowerAscii(part);
@@ -205,8 +205,8 @@ std::optional<std::string> normalizeHotkeyCombo(std::string_view raw) {
     return result;
 }
 
-HotkeyConflictResult checkHotkeyConflict(
-    const HotkeyConfig& config, std::string_view targetKey, std::string_view normalizedCombo) {
+HotkeyConflictResult checkHotkeyConflict(const HotkeyConfig& config, std::string_view targetKey,
+                                         std::string_view normalizedCombo) {
     if (normalizedCombo.empty()) return {};
     const auto canonical = normalizeHotkeyCombo(normalizedCombo);
     const std::string targetCombo = canonical ? *canonical : std::string(normalizedCombo);
@@ -242,8 +242,8 @@ HotkeyConflictResult checkHotkeyConflict(
     return {};
 }
 
-std::string formatHotkeyStatusBadge(
-    std::string_view combo, bool active, bool knownActiveState, std::string_view errorText) {
+std::string formatHotkeyStatusBadge(std::string_view combo, bool active, bool knownActiveState,
+                                    std::string_view errorText) {
     if (!errorText.empty()) {
         return "冲突";
     }
@@ -288,25 +288,38 @@ std::string nextPresetHotkeyForKey(std::string_view key, std::string_view curren
 }
 
 bool isUpdateChannelLocked(std::string_view phase) noexcept {
-    return phase == "checking" || phase == "downloading" || phase == "switching" ||
-           phase == "verifying" || phase == "ready" || phase == "applying" || phase == "restarting";
+    return phase == "checking" || phase == "downloading" || phase == "switching" || phase == "verifying" ||
+           phase == "ready" || phase == "applying" || phase == "restarting";
 }
 
 std::string updateStatusTitle(std::string_view phase, std::string_view version) {
     std::string title;
-    if (phase == "checking") title = "正在检查更新…";
-    else if (phase == "available") title = "发现新版本";
-    else if (phase == "downloading") title = "正在下载更新";
-    else if (phase == "switching") title = "正在切换更新源";
-    else if (phase == "verifying") title = "正在校验更新包";
-    else if (phase == "ready") title = "更新已就绪";
-    else if (phase == "applying") title = "正在安装更新";
-    else if (phase == "restarting") title = "正在重启点屿";
-    else if (phase == "completed") title = "更新已完成";
-    else if (phase == "failed") title = "更新未完成";
-    else if (phase == "cancelled") title = "已取消更新";
-    else if (phase == "skipped") title = "已跳过此次更新";
-    else title = "已是最新版本";
+    if (phase == "checking")
+        title = "正在检查更新…";
+    else if (phase == "available")
+        title = "发现新版本";
+    else if (phase == "downloading")
+        title = "正在下载更新";
+    else if (phase == "switching")
+        title = "正在切换更新源";
+    else if (phase == "verifying")
+        title = "正在校验更新包";
+    else if (phase == "ready")
+        title = "更新已就绪";
+    else if (phase == "applying")
+        title = "正在安装更新";
+    else if (phase == "restarting")
+        title = "正在重启点屿";
+    else if (phase == "completed")
+        title = "更新已完成";
+    else if (phase == "failed")
+        title = "更新未完成";
+    else if (phase == "cancelled")
+        title = "已取消更新";
+    else if (phase == "skipped")
+        title = "已跳过此次更新";
+    else
+        title = "已是最新版本";
 
     if (!version.empty() && phase != "idle") {
         title += " · v";
@@ -352,8 +365,8 @@ float updateProgressFraction(const SoftwareUpdateState& state) noexcept {
     if (state.phase == "verifying") return 0.92f;
     if (state.phase == "downloading" && state.totalBytes > 0) {
         return std::clamp(
-            static_cast<float>(static_cast<double>(state.receivedBytes) / static_cast<double>(state.totalBytes)),
-            0.0f, 1.0f);
+            static_cast<float>(static_cast<double>(state.receivedBytes) / static_cast<double>(state.totalBytes)), 0.0f,
+            1.0f);
     }
     if (state.phase == "checking") return 0.25f;
     return 0.0f;
@@ -385,12 +398,18 @@ int startPageIndex(std::string_view page) noexcept {
 
 std::string startPageByIndex(int index) {
     switch (std::clamp(index, 0, 5)) {
-        case 1: return "island";
-        case 2: return "widgets";
-        case 3: return "appearance";
-        case 4: return "integrations";
-        case 5: return "system";
-        default: return "overview";
+    case 1:
+        return "island";
+    case 2:
+        return "widgets";
+    case 3:
+        return "appearance";
+    case 4:
+        return "integrations";
+    case 5:
+        return "system";
+    default:
+        return "overview";
     }
 }
 

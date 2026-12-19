@@ -29,8 +29,7 @@ std::string readStr(const JsonValue& obj, std::string_view key, std::string fall
 bool equalsIgnoreCase(std::string_view a, std::string_view b) noexcept {
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(a[i])) !=
-            std::tolower(static_cast<unsigned char>(b[i]))) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
             return false;
         }
     }
@@ -39,9 +38,11 @@ bool equalsIgnoreCase(std::string_view a, std::string_view b) noexcept {
 
 std::string trimAscii(std::string_view s) {
     std::size_t start = 0;
-    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start])))
+        ++start;
     std::size_t end = s.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1])))
+        --end;
     return std::string(s.substr(start, end - start));
 }
 
@@ -300,8 +301,7 @@ AiQuotaReading AiQuotaReading::fromJson(const JsonValue& obj) {
                     const auto* tot = tq->find("total");
                     if (rem && rem->isNumber() && tot && tot->isNumber() && tot->asNumber() > 0.0) {
                         out.percent = std::clamp(
-                            static_cast<int>(std::lround(rem->asNumber() / tot->asNumber() * 100.0)),
-                            0, 100);
+                            static_cast<int>(std::lround(rem->asNumber() / tot->asNumber() * 100.0)), 0, 100);
                     }
                 }
             }
@@ -492,14 +492,7 @@ NotificationHistoryItem NotificationHistoryItem::fromJson(const JsonValue& obj) 
 
 const std::array<std::string_view, kCuratedFilterAppCount>& curatedFilterApps() noexcept {
     static constexpr std::array<std::string_view, kCuratedFilterAppCount> kApps = {
-        "QQNT",
-        "QQ",
-        "WeChat",
-        "Feishu",
-        "DingTalk",
-        "Discord",
-        "Outlook",
-        "Slack",
+        "QQNT", "QQ", "WeChat", "Feishu", "DingTalk", "Discord", "Outlook", "Slack",
     };
     return kApps;
 }
@@ -535,32 +528,31 @@ bool toggleFilterApp(std::vector<std::string>& list, std::string_view appName) {
     return true;
 }
 
-std::vector<const NotificationHistoryItem*> filterInboxItems(
-    const std::vector<NotificationHistoryItem>& items,
-    InboxFilter filter) {
+std::vector<const NotificationHistoryItem*> filterInboxItems(const std::vector<NotificationHistoryItem>& items,
+                                                             InboxFilter filter) {
     std::vector<const NotificationHistoryItem*> out;
     out.reserve(items.size());
     for (const auto& item : items) {
         bool match = true;
         switch (filter) {
-            case InboxFilter::All:
-                match = true;
-                break;
-            case InboxFilter::Unread:
-                match = item.unread;
-                break;
-            case InboxFilter::Notice:
-                match = (item.kind == "notice");
-                break;
-            case InboxFilter::Todo:
-                match = (item.kind == "todo" || item.kind == "automation");
-                break;
-            case InboxFilter::Timer:
-                match = (item.kind == "timer");
-                break;
-            case InboxFilter::Device:
-                match = (item.kind == "device");
-                break;
+        case InboxFilter::All:
+            match = true;
+            break;
+        case InboxFilter::Unread:
+            match = item.unread;
+            break;
+        case InboxFilter::Notice:
+            match = (item.kind == "notice");
+            break;
+        case InboxFilter::Todo:
+            match = (item.kind == "todo" || item.kind == "automation");
+            break;
+        case InboxFilter::Timer:
+            match = (item.kind == "timer");
+            break;
+        case InboxFilter::Device:
+            match = (item.kind == "device");
+            break;
         }
         if (match) out.push_back(&item);
     }
@@ -585,14 +577,18 @@ std::string_view inboxKindLabel(std::string_view kind) noexcept {
 
 std::string_view inboxFilterKindKey(InboxFilter filter) noexcept {
     switch (filter) {
-        case InboxFilter::Notice: return "notice";
-        case InboxFilter::Todo: return "todo";
-        case InboxFilter::Timer: return "timer";
-        case InboxFilter::Device: return "device";
-        case InboxFilter::All:
-        case InboxFilter::Unread:
-        default:
-            return "";
+    case InboxFilter::Notice:
+        return "notice";
+    case InboxFilter::Todo:
+        return "todo";
+    case InboxFilter::Timer:
+        return "timer";
+    case InboxFilter::Device:
+        return "device";
+    case InboxFilter::All:
+    case InboxFilter::Unread:
+    default:
+        return "";
     }
 }
 
@@ -673,10 +669,8 @@ std::string_view quotaProviderDisplayName(std::string_view providerId) noexcept 
 }
 
 bool quotaStatusNeedsAuth(std::string_view status) noexcept {
-    return status.find("授权") != std::string_view::npos ||
-           status.find("过期") != std::string_view::npos ||
-           status.find("失效") != std::string_view::npos ||
-           status.find("失败") != std::string_view::npos ||
+    return status.find("授权") != std::string_view::npos || status.find("过期") != std::string_view::npos ||
+           status.find("失效") != std::string_view::npos || status.find("失败") != std::string_view::npos ||
            status.find("错误") != std::string_view::npos;
 }
 
@@ -689,10 +683,14 @@ int reminderMinutesIndex(int minutes) noexcept {
 
 int reminderMinutesFromIndex(int index) noexcept {
     switch (std::clamp(index, 0, 3)) {
-        case 0: return 30;
-        case 1: return 45;
-        case 2: return 60;
-        default: return 90;
+    case 0:
+        return 30;
+    case 1:
+        return 45;
+    case 2:
+        return 60;
+    default:
+        return 90;
     }
 }
 

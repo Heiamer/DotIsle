@@ -73,7 +73,8 @@ int main() {
             "dockMode": "Side",
             "IslandMaterial": "AcrylicClassic"
         }
-    })" "\n";
+    })"
+                                      "\n";
 
     const auto decoded = decodeV1Response(stateRespLine);
     CC_CHECK(decoded.success);
@@ -135,7 +136,8 @@ int main() {
             { "id": "w-clock-1", "kind": "clock", "size": "small", "material": "solidLight", "opacity": 0.95, "scale": 1.1, "x": 40, "y": 40, "hidden": false }
         ],
         "settings": { "WidgetSystemEnabled": true }
-    })" "\n";
+    })"
+                                   "\n";
     const auto wResp = decodeV1Response(widgetSnap);
     CC_CHECK(wResp.success);
     applyStateSnapshot(wResp.payload, live, store);

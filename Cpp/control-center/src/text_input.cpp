@@ -351,7 +351,7 @@ std::vector<SettingsSearchResult> searchSettingsCatalog(std::string_view query, 
         const std::string haystack = toLowerAscii(title) + " " + toLowerAscii(sub) + " " + toLowerAscii(pageLabel) +
                                      " " + toLowerAscii(entry.titleZh) + " " + toLowerAscii(entry.subZh) + " " +
                                      toLowerAscii(entry.keywords);
-        if (haystack.find(q) != std::string::npos) {
+        if (haystack.contains(q)) {
             results.push_back(SettingsSearchResult{
                 .id = entry.id,
                 .page = entry.page,

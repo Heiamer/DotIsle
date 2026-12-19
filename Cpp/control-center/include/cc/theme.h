@@ -27,9 +27,7 @@ struct Color {
         };
     }
 
-    [[nodiscard]] Color withAlpha(float alpha) const noexcept {
-        return Color{r, g, b, alpha};
-    }
+    [[nodiscard]] Color withAlpha(float alpha) const noexcept { return Color{r, g, b, alpha}; }
 
     [[nodiscard]] std::string toCssRgba() const;
     [[nodiscard]] std::string toCssHex() const;

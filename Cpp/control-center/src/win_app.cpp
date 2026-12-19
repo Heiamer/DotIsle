@@ -4,6 +4,7 @@
 #include "cc/appearance_model.h"
 #include "cc/i18n.h"
 #include "cc/uia_tree.h"
+#include "utf8_util.h"
 
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -37,13 +38,7 @@ std::filesystem::path readEnvPath(const wchar_t* name) {
 }
 
 std::string wideToUtf8Arg(std::wstring_view ws) {
-    if (ws.empty()) return {};
-    const int needed =
-        WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<std::size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), needed, nullptr, nullptr);
-    return out;
+    return island::wideToUtf8(ws);
 }
 
 ControlCenterLaunchOptions readCliLaunchOptions() {
@@ -102,12 +97,7 @@ std::string readClipboardUtf8(HWND hwnd) {
 }
 
 std::wstring utf8ToWideTitle(std::string_view utf8) {
-    if (utf8.empty()) return {};
-    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (needed <= 0) return {};
-    std::wstring out(static_cast<std::size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
-    return out;
+    return island::utf8ToWide(utf8);
 }
 
 } // namespace

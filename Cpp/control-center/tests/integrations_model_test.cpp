@@ -67,7 +67,7 @@ int main() {
         rem.hydrationGoalMl = 100;     // clamp -> 200
         rem.hydrationServingMl = 5000; // clamp -> 2000
         rem.sedentaryEnabled = true;
-        rem.sedentaryMinutes = 0;      // clamp -> 1
+        rem.sedentaryMinutes = 0; // clamp -> 1
         const JsonValue json = rem.toJson();
         CC_CHECK(json.find("hydration")->find("dailyGoalMl")->asNumber() == 200.0);
         const auto parsed = ReminderPluginConfig::fromJson(json);

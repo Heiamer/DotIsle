@@ -104,7 +104,7 @@ class PipeRequestTests(unittest.TestCase):
 
         self.assertEqual(result, {"success": True, "text": "中文"})
         self.assertTrue(stream.closed)
-        self.assertIn("中文".encode("utf-8"), bytes(stream.written))
+        self.assertIn("中文".encode(), bytes(stream.written))
         self.assertTrue(bytes(stream.written).endswith(b"\n"))
         sent = json.loads(bytes(stream.written).decode("utf-8"))
         self.assertEqual(sent, {"version": 1, "command": "update", "value": {"label": "中文"}})
@@ -121,7 +121,7 @@ class PipeRequestTests(unittest.TestCase):
         ):
             pipe_request(r"\\.\pipe\test", "ping", {"label": "中文"}, ensure_ascii=True)
 
-        self.assertNotIn("中文".encode("utf-8"), bytes(stream.written))
+        self.assertNotIn("中文".encode(), bytes(stream.written))
         self.assertIn(b"\\u4e2d\\u6587", bytes(stream.written))
 
     def test_connect_timeout_raises_default_or_custom_error(self):

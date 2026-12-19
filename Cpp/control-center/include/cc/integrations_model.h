@@ -47,9 +47,7 @@ struct AiQuotaMonitorSettings {
     void clamp();
     [[nodiscard]] JsonValue toJson() const;
     static AiQuotaMonitorSettings fromJson(const JsonValue& obj, const AiQuotaMonitorSettings& fallback);
-    static AiQuotaMonitorSettings fromJson(const JsonValue& obj) {
-        return fromJson(obj, AiQuotaMonitorSettings{});
-    }
+    static AiQuotaMonitorSettings fromJson(const JsonValue& obj) { return fromJson(obj, AiQuotaMonitorSettings{}); }
 };
 
 struct AiQuotaSourceItem {
@@ -93,9 +91,7 @@ struct AiSessionMonitorSettings {
     void clamp();
     [[nodiscard]] JsonValue toJson() const;
     static AiSessionMonitorSettings fromJson(const JsonValue& obj, const AiSessionMonitorSettings& fallback);
-    static AiSessionMonitorSettings fromJson(const JsonValue& obj) {
-        return fromJson(obj, AiSessionMonitorSettings{});
-    }
+    static AiSessionMonitorSettings fromJson(const JsonValue& obj) { return fromJson(obj, AiSessionMonitorSettings{}); }
 };
 
 struct AiSessionItem {
@@ -180,14 +176,12 @@ struct ReminderPluginConfig {
     int hydrationServingMl = 250; // 50..2000
 
     bool sedentaryEnabled = false;
-    int sedentaryMinutes = 45;    // 1..1440
+    int sedentaryMinutes = 45; // 1..1440
 
     void clamp();
     [[nodiscard]] JsonValue toJson() const;
     static ReminderPluginConfig fromJson(const JsonValue& obj, const ReminderPluginConfig& fallback);
-    static ReminderPluginConfig fromJson(const JsonValue& obj) {
-        return fromJson(obj, ReminderPluginConfig{});
-    }
+    static ReminderPluginConfig fromJson(const JsonValue& obj) { return fromJson(obj, ReminderPluginConfig{}); }
 };
 
 struct ImapAccountSettings {
@@ -199,9 +193,7 @@ struct ImapAccountSettings {
     void clamp();
     [[nodiscard]] JsonValue toJson() const;
     static ImapAccountSettings fromJson(const JsonValue& obj, const ImapAccountSettings& fallback);
-    static ImapAccountSettings fromJson(const JsonValue& obj) {
-        return fromJson(obj, ImapAccountSettings{});
-    }
+    static ImapAccountSettings fromJson(const JsonValue& obj) { return fromJson(obj, ImapAccountSettings{}); }
 };
 
 struct NotificationHistoryItem {
@@ -243,9 +235,8 @@ inline constexpr std::size_t kCuratedFilterAppCount = 8;
 bool toggleFilterApp(std::vector<std::string>& list, std::string_view appName);
 
 // Filters inbox items according to the active category/status filter.
-[[nodiscard]] std::vector<const NotificationHistoryItem*> filterInboxItems(
-    const std::vector<NotificationHistoryItem>& items,
-    InboxFilter filter);
+[[nodiscard]] std::vector<const NotificationHistoryItem*>
+filterInboxItems(const std::vector<NotificationHistoryItem>& items, InboxFilter filter);
 
 // Counts unread items in an inbox list.
 [[nodiscard]] int countUnreadInboxItems(const std::vector<NotificationHistoryItem>& items) noexcept;

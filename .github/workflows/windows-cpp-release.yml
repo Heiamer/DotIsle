@@ -63,7 +63,7 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'ruff check failed'}
           ruff format --check build e2e examples/plugins sdk/python tests tools
           if($LASTEXITCODE -ne 0){throw 'ruff format --check failed'}
-          $cppFiles=@(git ls-files 'Cpp/island-core/src' 'Cpp/island-core/include' 'Cpp/island-core/tests' | Where-Object { $_ -match '\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$' })
+          $cppFiles=@(git ls-files 'Cpp/island-core/src' 'Cpp/island-core/include' 'Cpp/island-core/tests' 'Cpp/control-center/src' 'Cpp/control-center/include' 'Cpp/control-center/tests' | Where-Object { $_ -match '\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$' })
           if($LASTEXITCODE -ne 0){throw 'git ls-files failed for C++ source files'}
           if($cppFiles.Count -eq 0){throw 'No C++ source files found for clang-format check'}
           clang-format --style=file --dry-run --Werror @cppFiles
@@ -136,7 +136,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/sccache
-          key: ${{ runner.os }}-sccache-${{ hashFiles('Cpp/island-core/CMakeLists.txt') }}
+          key: ${{ runner.os }}-sccache-${{ hashFiles('Cpp/island-core/CMakeLists.txt', 'Cpp/control-center/CMakeLists.txt') }}
           restore-keys: |
             ${{ runner.os }}-sccache-
 
@@ -189,14 +189,43 @@ jobs:
 
       - name: Build Native C++23 Control Center and run CTest
         run: |
+          $sccacheCmd=Get-Command sccache -ErrorAction SilentlyContinue
+          if(-not $sccacheCmd -and (Test-Path 'C:\ProgramData\chocolatey\bin\sccache.exe')){
+            $env:PATH="C:\ProgramData\chocolatey\bin;$env:PATH"
+            $sccacheCmd=Get-Command sccache -ErrorAction SilentlyContinue
+          }
+          if(-not $sccacheCmd){throw 'sccache is missing on runner'}
+          $env:SCCACHE_DIR=Join-Path $env:RUNNER_TEMP 'sccache'
+          New-Item -ItemType Directory -Force $env:SCCACHE_DIR | Out-Null
+
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath=& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if(-not $vsPath){throw 'Visual Studio x64 toolchain not found'}
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          if(-not (Get-Command ninja -ErrorAction SilentlyContinue)){
+            $vsNinjaDir=Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
+            if(Test-Path (Join-Path $vsNinjaDir 'ninja.exe')){$env:PATH="$vsNinjaDir;$env:PATH"}
+          }
+          if(-not (Get-Command ninja -ErrorAction SilentlyContinue)){throw 'ninja is missing on runner'}
+
           $cc=Join-Path $env:GITHUB_WORKSPACE 'Cpp/control-center'
           $ccBld=Join-Path $env:RUNNER_TEMP 'cc-build'
-          cmake -S $cc -B $ccBld -A x64
-          if($LASTEXITCODE -ne 0){throw 'Native Control Center CMake configure failed'}
-          cmake --build $ccBld --config Release
-          if($LASTEXITCODE -ne 0){throw 'Native Control Center Release build failed'}
-          ctest --test-dir $ccBld -C Release --output-on-failure
-          if($LASTEXITCODE -ne 0){throw 'Native Control Center CTest suite failed'}
+          try{
+            cmake -S $cc -B $ccBld -G "Ninja Multi-Config" `
+              -DCMAKE_CXX_COMPILER=cl `
+              -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+              -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+            if($LASTEXITCODE -ne 0){throw 'Native Control Center CMake configure failed'}
+            cmake --build $ccBld --config Release
+            if($LASTEXITCODE -ne 0){throw 'Native Control Center Release build failed'}
+            ctest --test-dir $ccBld -C Release --output-on-failure
+            if($LASTEXITCODE -ne 0){throw 'Native Control Center CTest suite failed'}
+          }finally{
+            & sccache --show-stats
+            & sccache --stop-server 2>$null | Out-Null
+            $global:LASTEXITCODE=0
+          }
           $nativeCenter=Join-Path $ccBld 'Release/DotIsle.Center.Native.exe'
           if(-not (Test-Path -LiteralPath $nativeCenter)){throw "Missing native control center binary: $nativeCenter"}
           "NATIVE_CENTER_EXE=$nativeCenter" >> $env:GITHUB_ENV

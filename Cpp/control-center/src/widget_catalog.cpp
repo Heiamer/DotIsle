@@ -239,11 +239,16 @@ std::size_t widgetCategoryCount(WidgetCategory category) noexcept {
 
 std::string_view widgetCategoryLabel(WidgetCategory category) noexcept {
     switch (category) {
-        case WidgetCategory::All: return "全部";
-        case WidgetCategory::ClockCalendar: return "时钟与日程";
-        case WidgetCategory::MusicDesktop: return "音乐与桌搭";
-        case WidgetCategory::SystemMonitor: return "系统监控";
-        case WidgetCategory::WeatherTools: return "天气与工具";
+    case WidgetCategory::All:
+        return "全部";
+    case WidgetCategory::ClockCalendar:
+        return "时钟与日程";
+    case WidgetCategory::MusicDesktop:
+        return "音乐与桌搭";
+    case WidgetCategory::SystemMonitor:
+        return "系统监控";
+    case WidgetCategory::WeatherTools:
+        return "天气与工具";
     }
     return "全部";
 }
@@ -318,9 +323,7 @@ std::string_view widgetMaterialDisplayLabel(std::string_view material) noexcept 
     return "纯黑曜石";
 }
 
-std::string resolveWidgetDisplayLabel(
-    const std::vector<DisplayInfo>& displays,
-    std::string_view savedDisplayId) {
+std::string resolveWidgetDisplayLabel(const std::vector<DisplayInfo>& displays, std::string_view savedDisplayId) {
     if (savedDisplayId.empty()) {
         for (const auto& d : displays) {
             if (d.primary && !d.label.empty()) return d.label;
@@ -335,12 +338,8 @@ std::string resolveWidgetDisplayLabel(
     return "主显示器（回退）";
 }
 
-std::pair<int, int> computeSnapPosition(
-    int cornerIndex,
-    std::string_view size,
-    double scale,
-    int screenW,
-    int screenH) noexcept {
+std::pair<int, int> computeSnapPosition(int cornerIndex, std::string_view size, double scale, int screenW,
+                                        int screenH) noexcept {
     constexpr int kMargin = 28;
     constexpr int kTaskbar = 56;
     const auto [bw, bh] = widgetSizeDimensions(size);
@@ -351,10 +350,14 @@ std::pair<int, int> computeSnapPosition(
     const int bottomY = std::max(kMargin, screenH - h - kMargin - kTaskbar);
 
     switch (cornerIndex) {
-        case 1: return {rightX, kMargin};   // Top-Right
-        case 2: return {kMargin, bottomY};  // Bottom-Left
-        case 3: return {rightX, bottomY};   // Bottom-Right
-        default: return {kMargin, kMargin}; // Top-Left
+    case 1:
+        return {rightX, kMargin}; // Top-Right
+    case 2:
+        return {kMargin, bottomY}; // Bottom-Left
+    case 3:
+        return {rightX, bottomY}; // Bottom-Right
+    default:
+        return {kMargin, kMargin}; // Top-Left
     }
 }
 
