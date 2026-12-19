@@ -8,8 +8,13 @@ int main() {
     using namespace dotisle::cc;
 
     ControlCenterState state{};
+    state.live.displays = {
+        {"DISPLAY1", R"(\\.\DISPLAY1)", "主屏", true},
+        {"DISPLAY2", R"(\\.\DISPLAY2)", "副屏", false},
+    };
     std::vector<std::string> changedKeys;
     std::vector<std::string> actions;
+    std::vector<std::string> widgetCommands;
 
     Controller ctrl(state, ControllerCallbacks{
         .onSettingChanged = [&](std::string_view key, const JsonValue&) {
@@ -17,6 +22,9 @@ int main() {
         },
         .onActionCommand = [&](std::string_view cmd) {
             actions.emplace_back(cmd);
+        },
+        .onWidgetCommand = [&](std::string_view cmd, const JsonValue&) {
+            widgetCommands.emplace_back(cmd);
         },
     });
 
@@ -78,6 +86,138 @@ int main() {
     // 7. Keyboard navigation
     CC_CHECK(ctrl.onKeyDown(KeyCode::Tab));
     CC_CHECK(!state.focusedId.empty());
+
+    // 8. Desktop Widgets page: category filter, add, edit, visibility, lock, remove, 16-cap
+    ctrl.setViewport(1200.0f, 1600.0f);
+    clickCenter("nav_widgets");
+    CC_CHECK(state.activePage == PageId::Widgets);
+    CC_CHECK(state.store.settings().desktopWidgets.empty());
+
+    // Switch category to Music & Desktop and add a music widget
+    clickCenter("cat_music");
+    CC_CHECK(state.widgetCategory == WidgetCategory::MusicDesktop);
+    clickCenter("wgallery_add_music");
+    CC_CHECK(state.store.settings().desktopWidgets.size() == 1);
+    CC_CHECK(!state.selectedWidgetId.empty());
+    CC_CHECK(!widgetCommands.empty() && widgetCommands.back() == "widgetAdd");
+    const std::string firstWidgetId = state.selectedWidgetId;
+
+    // Switch back to All and add a clock widget
+    clickCenter("cat_all");
+    CC_CHECK(state.widgetCategory == WidgetCategory::All);
+    clickCenter("wgallery_add_clock");
+    CC_CHECK(state.store.settings().desktopWidgets.size() == 2);
+    const std::string secondWidgetId = state.selectedWidgetId;
+    CC_CHECK(secondWidgetId != firstWidgetId);
+
+    // Edit selected widget parameters
+    clickCenter("seg_widget_size", 0.85f); // Large
+    CC_CHECK(state.store.settings().desktopWidgets[1].size == "large");
+    CC_CHECK(widgetCommands.back() == "widgetUpdate");
+
+    clickCenter("seg_widget_material", 0.75f); // solidLight
+    CC_CHECK(state.store.settings().desktopWidgets[1].material == "solidLight");
+
+    clickCenter("seg_widget_display", 0.75f); // DISPLAY2
+    CC_CHECK(state.store.settings().desktopWidgets[1].displayId == "DISPLAY2" ||
+             state.store.settings().desktopWidgets[1].displayId == R"(\\.\DISPLAY2)");
+
+    clickCenter("seg_widget_anchor", 0.375f); // 右上 (index 1 of 4)
+    CC_CHECK(state.store.settings().desktopWidgets[1].x > 1000);
+    CC_CHECK(state.store.settings().desktopWidgets[1].y == 28);
+
+    clickCenter("sw_widget_locked");
+    CC_CHECK(state.store.settings().desktopWidgets[1].locked);
+
+    // Drag opacity slider to 50%
+    {
+        const auto tree = ctrl.layout();
+        const auto* sl = tree.findById("slider_widget_opacity");
+        CC_CHECK(sl != nullptr);
+        const float cy = sl->rect.y + sl->rect.h * 0.5f;
+        ctrl.onPointerDown(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerMove(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerUp(sl->rect.x + sl->rect.w * 0.5f, cy);
+        CC_CHECK(state.store.settings().desktopWidgets[1].opacity > 0.45 &&
+                 state.store.settings().desktopWidgets[1].opacity < 0.60);
+    }
+
+    // Toggle individual visibility & hide/show all
+    clickCenter("wcard_vis_" + firstWidgetId);
+    CC_CHECK(state.store.settings().desktopWidgets[0].hidden);
+
+    clickCenter("btn_widgets_toggle_all");
+    CC_CHECK(state.store.settings().desktopWidgets[0].hidden);
+    CC_CHECK(state.store.settings().desktopWidgets[1].hidden);
+
+    clickCenter("btn_widgets_toggle_all");
+    CC_CHECK(!state.store.settings().desktopWidgets[0].hidden);
+    CC_CHECK(!state.store.settings().desktopWidgets[1].hidden);
+
+    // Remove second widget
+    clickCenter("wcard_rm_" + secondWidgetId);
+    CC_CHECK(state.store.settings().desktopWidgets.size() == 1);
+    CC_CHECK(widgetCommands.back() == "widgetRemove");
+    CC_CHECK(state.selectedWidgetId == firstWidgetId);
+
+    // Enforce 16-widget cap
+    for (int i = 0; i < 18; ++i) {
+        clickCenter("wgallery_add_clock");
+    }
+    CC_CHECK(state.store.settings().desktopWidgets.size() == kMaxDesktopWidgets);
+
+    // 9. Appearance & Themes page (Phase 3): theme, Monet swatches, HSL sliders, frost, fonts, reset
+    ctrl.setViewport(1200.0f, 1600.0f);
+    clickCenter("nav_appearance");
+    CC_CHECK(state.activePage == PageId::Appearance);
+
+    // Switch theme to Light via seg_settings_theme (left third)
+    clickCenter("seg_settings_theme", 0.16f);
+    CC_CHECK(state.themeMode == ThemeMode::Light);
+    CC_CHECK(state.store.settings().settingsTheme == "Light");
+
+    // Click Emerald swatch -> updates seed color, custom color, and switches color source to Custom
+    clickCenter("swatch_emerald");
+    CC_CHECK(state.store.settings().islandDynamicSeedColor == "#10B981");
+    CC_CHECK(state.store.settings().controlCenterCustomColor == "#10B981");
+    CC_CHECK(state.store.settings().islandColorSource == "Custom");
+
+    // Drag frost slider to 50% -> AcrylicCardFrost == 50
+    {
+        const auto tree = ctrl.layout();
+        const auto* sl = tree.findById("slider_card_frost");
+        CC_CHECK(sl != nullptr);
+        const float cy = sl->rect.y + sl->rect.h * 0.5f;
+        ctrl.onPointerDown(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerUp(sl->rect.x + sl->rect.w * 0.5f, cy);
+        CC_CHECK(state.store.settings().acrylicCardFrost == 50);
+    }
+
+    // Drag expanded radius slider to 50% (8..48 -> 28)
+    {
+        const auto tree = ctrl.layout();
+        const auto* sl = tree.findById("slider_expanded_radius");
+        CC_CHECK(sl != nullptr);
+        const float cy = sl->rect.y + sl->rect.h * 0.5f;
+        ctrl.onPointerDown(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerUp(sl->rect.x + sl->rect.w * 0.5f, cy);
+        CC_CHECK(state.store.settings().expandedCornerRadius == 28);
+        CC_CHECK(!changedKeys.empty() && changedKeys.back() == "MotionRadius");
+    }
+
+    // Select font preset Space Mono & toggle music glow + high contrast
+    clickCenter("font_mono");
+    CC_CHECK(state.store.settings().islandFontFamily == "Space Mono");
+    clickCenter("sw_music_glow");
+    CC_CHECK(state.store.settings().musicGlowEnabled);
+    clickCenter("sw_high_contrast");
+    CC_CHECK(state.store.settings().dynamicColorHighContrast);
+
+    // Reset colors emits resetSettingsColors and restores default seed
+    clickCenter("appearance_reset_colors");
+    CC_CHECK(state.store.settings().islandColorSource == "Content");
+    CC_CHECK(state.store.settings().islandDynamicSeedColor == "#A9E6CD");
+    CC_CHECK(!actions.empty() && actions.back() == "resetSettingsColors");
 
     std::cout << "controller_test PASSED\n";
     return 0;

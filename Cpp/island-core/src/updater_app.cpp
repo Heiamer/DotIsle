@@ -2,6 +2,7 @@
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
 #include "a11y_policy.h"
+#include "uia_focus.h"
 #include <windows.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include "text_scale.h"
@@ -76,6 +77,7 @@ struct AppCtx {
     HWND hwnd = nullptr;
     int winX = 0, winY = 0;
     UINT pxW = 448, pxH = 252;
+    island::a11y::SurfaceUiaHost uia;
 };
 
 island::a11y::ParsedSettings loadUpdaterSettings(const fs::path& targetDir) {
@@ -110,6 +112,11 @@ LRESULT CALLBACK UpdaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
     auto* ctx = reinterpret_cast<AppCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
+    case WM_GETOBJECT: {
+        LRESULT uiaRes = 0;
+        if (ctx && ctx->uia.handleGetObject(hwnd, wParam, lParam, uiaRes)) return uiaRes;
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
     case WM_DPICHANGED: {
         if (!ctx) break;
         const UINT newDpi = HIWORD(wParam);
@@ -175,6 +182,7 @@ LRESULT CALLBACK UpdaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+        if (ctx) ctx->uia.disconnect();
         PostQuitMessage(0);
         return 0;
     default:
@@ -519,14 +527,14 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     bmp->CopyPixels(&rc, ctx.pxW * 4, static_cast<UINT>(pixels.size()), pixels.data());
 }
 
-bool runCommandWait(const std::wstring& cmdLine) {
+bool runCommandWait(const std::wstring& cmdLine, const wchar_t* appPath = nullptr) {
     std::wstring mutableCmd = cmdLine;
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(appPath, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         return false;
     }
     WaitForSingleObject(pi.hProcess, 120000);
@@ -582,14 +590,18 @@ std::wstring normalizeRelative(const std::wstring& name) {
 class UpdateLog {
 public:
     void open(const fs::path& targetDir, const std::wstring& version) {
+        if (targetDir.empty() || !island::isValidVersionTag(version)) return;
         std::error_code ec;
         fs::path dir = targetDir / L"Logs" / L"Update";
-        fs::create_directories(dir, ec);
         SYSTEMTIME st{};
         GetLocalTime(&st);
         const auto name = std::format(L"updater-{}-{:04}{:02}{:02}-{:02}{:02}{:02}.log",
                                       version, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-        path = dir / name;
+        fs::path candidate = dir / name;
+        if (!island::isDirectChildPath(dir, candidate)) return;
+        fs::create_directories(dir, ec);
+        if (ec) return;
+        path = std::move(candidate);
     }
     void write(const std::wstring& text) {
         std::scoped_lock lock(mu);
@@ -1091,7 +1103,7 @@ std::string testPublicKeyFromEnv() {
 bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err) {
     std::error_code ec;
     if (!fs::is_regular_file(exe, ec)) { err = L"找不到启动程序"; return false; }
-    std::wstring command = L"\"" + exe.wstring() + L"\"";
+    std::wstring command = island::quoteWindowsArg(exe.wstring());
     std::vector<wchar_t> buffer(command.begin(), command.end());
     buffer.push_back(L'\0');
     STARTUPINFOW si{};
@@ -1145,6 +1157,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
     if (argv) LocalFree(argv);
 
+    if (!island::isValidVersionTag(version)) {
+        CoUninitialize();
+        return 1;
+    }
+
     if (!applyMode && !previewMode) previewMode = true;
 
     AppCtx ctx;
@@ -1182,6 +1199,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         return 1;
     }
     SetWindowLongPtrW(ctx.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&ctx));
+    ctx.uia.attach(ctx.hwnd);
     if (UINT wdpi = GetDpiForWindow(ctx.hwnd); wdpi >= 96) {
         ctx.dpiScale = static_cast<float>(wdpi) / 96.f;
     }
@@ -1291,12 +1309,26 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
             // 4. 解压更新包到临时目录
             setUi(L"正在解压更新 v" + version, L"正在展开新版运行文件…", L"48%", 0.48f);
-            const fs::path stageDir = packageFile.parent_path() / (L"stage-" + version);
+            const fs::path workBaseDir = packageFile.parent_path();
+            const fs::path stageDir = workBaseDir / (L"stage-" + version);
+            if (!island::isDirectChildPath(workBaseDir, stageDir)) {
+                fail(L"路径校验失败", L"临时解压目录无效，原程序保持不变", L"临时解压目录超出预期范围", 3500);
+                return;
+            }
             std::error_code ec;
             fs::remove_all(stageDir, ec);
             fs::create_directories(stageDir, ec);
-            const std::wstring extractCmd = std::format(L"\"{}\" -xf \"{}\" -C \"{}\"", systemTarPath(), packageFile.wstring(), stageDir.wstring());
-            if (!runCommandWait(extractCmd)) {
+            const std::wstring tarExe = systemTarPath();
+            const fs::path tarPath(tarExe);
+            const wchar_t* tarAppName = tarPath.is_absolute() ? tarExe.c_str() : nullptr;
+            const std::wstring packageStr = packageFile.wstring();
+            const std::wstring stageStr = stageDir.wstring();
+            const std::wstring extractCmd = island::joinWindowsArgs({
+                tarExe,
+                L"-xf", packageStr,
+                L"-C", stageStr,
+            });
+            if (!runCommandWait(extractCmd, tarAppName)) {
                 fs::remove_all(stageDir, ec);
                 fail(L"解压更新包失败", L"无法展开更新归档，原程序保持不变", L"解压更新包失败", 3500);
                 return;
@@ -1322,7 +1354,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
             // 5. 备份并替换文件（保留用户 Data/ 目录）
             setUi(L"正在安装更新 v" + version, L"正在替换程序文件，请勿断电或关闭…", L"78%", 0.78f);
-            const fs::path backupDir = packageFile.parent_path() / (L"backup-" + version);
+            const fs::path backupDir = workBaseDir / (L"backup-" + version);
+            if (!island::isDirectChildPath(workBaseDir, backupDir)) {
+                fs::remove_all(stageDir, ec);
+                fail(L"路径校验失败", L"备份目录无效，原程序保持不变", L"备份目录超出预期范围", 3500);
+                return;
+            }
             fs::remove_all(backupDir, ec);
             fs::create_directories(backupDir, ec);
             std::vector<ChangedFile> changed;
@@ -1392,6 +1429,74 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (ctx.textScaleDirty.exchange(false, std::memory_order_acq_rel)) {
             ctx.textScale = textScaleSub.current();
         }
+        {
+            UiState snapState;
+            {
+                std::scoped_lock lock(ctx.mu);
+                snapState = ctx.state;
+            }
+            island::a11y::A11yTreeSnapshot a11ySnap{};
+            a11ySnap.surface = island::a11y::SurfaceKind::UpdaterOverlay;
+            a11ySnap.rootName = L"点屿更新服务";
+            a11ySnap.rootRole = island::a11y::A11yRole::StatusBar;
+            a11ySnap.interactive = false;
+            a11ySnap.liveStatus = true;
+            a11ySnap.liveAssertive = snapState.failed;
+            a11ySnap.dpiScale = ctx.dpiScale;
+            a11ySnap.rootBounds = island::a11y::DipRect{kCardX, kCardY, ctx.cardW, ctx.cardH};
+
+            std::wstring combined = snapState.title;
+            if (!snapState.subtitle.empty()) {
+                if (!combined.empty()) combined += L"，";
+                combined += snapState.subtitle;
+            }
+            if (!snapState.value.empty()) {
+                if (!combined.empty()) combined += L"，";
+                combined += snapState.value;
+            }
+            a11ySnap.statusText = combined;
+
+            island::a11y::A11yNode statusNode{};
+            statusNode.id = L"updater_status";
+            statusNode.name = snapState.title.empty() ? L"更新状态" : snapState.title;
+            statusNode.value = combined;
+            statusNode.role = island::a11y::A11yRole::Text;
+            statusNode.patterns = island::a11y::kPatternValue;
+            statusNode.bounds = island::a11y::DipRect{
+                kCardX + 18.f,
+                kCardY + 18.f,
+                std::max(40.f, ctx.cardW - 36.f),
+                std::max(48.f, ctx.cardH - 80.f)
+            };
+            statusNode.enabled = true;
+            statusNode.focusable = false;
+            a11ySnap.nodes.push_back(std::move(statusNode));
+
+            island::a11y::A11yNode progressNode{};
+            progressNode.id = L"updater_progress";
+            progressNode.name = L"更新进度";
+            progressNode.value = snapState.value.empty() ? L"进行中" : snapState.value;
+            progressNode.role = island::a11y::A11yRole::ProgressBar;
+            progressNode.patterns = island::a11y::kPatternRangeValue | island::a11y::kPatternValue;
+            progressNode.bounds = island::a11y::DipRect{
+                kCardX + 24.f,
+                kCardY + ctx.cardH - 40.f,
+                std::max(40.f, ctx.cardW - 48.f),
+                16.f
+            };
+            progressNode.enabled = true;
+            progressNode.focusable = false;
+            progressNode.valueReadOnly = true;
+            progressNode.rangeMin = 0.0;
+            progressNode.rangeMax = 100.0;
+            progressNode.rangeValue = snapState.progress >= 0.f
+                ? std::clamp(static_cast<double>(snapState.progress) * 100.0, 0.0, 100.0)
+                : 0.0;
+            a11ySnap.nodes.push_back(std::move(progressNode));
+
+            ctx.uia.syncSnapshot(std::move(a11ySnap));
+            ctx.uia.announce(combined, snapState.failed, L"DotIsleUpdaterStatus");
+        }
         if (wic && d2d && dw) {
             renderFrame(wic.Get(), d2d.Get(), dw.Get(), ctx, pixels);
             if (!pixels.empty()) presentLayered(ctx.hwnd, ctx.winX, ctx.winY, ctx.pxW, ctx.pxH, pixels);
@@ -1401,6 +1506,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     textScaleSub.stop();
     if (worker.joinable()) worker.join();
+    ctx.uia.disconnect();
     dw.Reset();
     d2d.Reset();
     wic.Reset();

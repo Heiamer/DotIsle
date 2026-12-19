@@ -116,6 +116,7 @@ struct ThemeTokens {
 };
 
 [[nodiscard]] ThemeTokens makeTheme(ThemeMode mode) noexcept;
+[[nodiscard]] ThemeTokens makeThemeWithAccent(ThemeMode mode, uint32_t seedRgb, bool highContrast = false) noexcept;
 
 // WCAG 2.1 relative luminance & contrast ratio helpers
 [[nodiscard]] float relativeLuminance(const Color& c) noexcept;
