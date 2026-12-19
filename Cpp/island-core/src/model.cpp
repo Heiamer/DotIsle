@@ -626,11 +626,11 @@ bool Model::testPipe() const {
     return server.name.starts_with(L"LyricIsland.Settings.test.");
 }
 
-void Model::track(View kind,const Activity& card) {
+void Model::track(View kind,const Activity& card,bool unread) {
     if (!allowAlerts()) return;
     if (deliveries.size()>=16) deliveries.pop_front();
     presenting = ++sequence;
-    deliveries.push_back({presenting,Text(kind),card,config.GetNamedBoolean(L"NotificationHistoryEnabled")});
+    deliveries.push_back({presenting,Text(kind),card,config.GetNamedBoolean(L"NotificationHistoryEnabled"),unread});
 }
 
 static Object widgetOptions(const Object& item) {
@@ -687,6 +687,7 @@ void Model::publish(bool animate) {
         noticeUntil = 0;
     }
     Activity next, todo;
+    next.unreadNotificationCount = notifications.unreadCount();
     auto live = server.live.load();
     next.keepVisible = config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
     next.hidePaused = config.GetNamedBoolean(L"HideWhenPaused");
@@ -700,6 +701,23 @@ void Model::publish(bool animate) {
         running |= timer.GetNamedBoolean(L"running");
     }
     if (config.GetNamedBoolean(L"TodoIslandEnabled") && tasks.present(todo,preferred)) components.push_back(L"todos");
+    bool notificationsWidgetEnabled = false;
+    if (config.HasKey(L"persistent") && config.Lookup(L"persistent").ValueType() == JsonValueType::Object) {
+        auto po = config.GetNamedObject(L"persistent");
+        if (po.HasKey(L"widgets") && po.Lookup(L"widgets").ValueType() == JsonValueType::Array) {
+            for (auto entry : po.GetNamedArray(L"widgets")) {
+                if (entry.ValueType() != JsonValueType::Object) continue;
+                auto wi = entry.GetObject();
+                if (field(wi, L"id") == L"notifications" && wi.GetNamedBoolean(L"enabled", false)) {
+                    notificationsWidgetEnabled = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (selected == L"inbox" || next.unreadNotificationCount > 0 || notificationsWidgetEnabled) {
+        components.push_back(L"inbox");
+    }
     auto quotaCfg = config.GetNamedObject(L"AiQuotaMonitor",Object{});
     auto quotaSources = config.GetNamedArray(L"AiQuotaSources",Array{});
     bool showQuota = quotaCfg.GetNamedBoolean(L"enabled",false) &&
@@ -745,6 +763,28 @@ void Model::publish(bool animate) {
         next.taskbar.enabled = false;
         next.persistent.mode = persistent::Mode::ActiveOnly;
     } else if (selected==L"todos") next = todo;
+    else if (selected==L"inbox") {
+        next.card = Card::inbox;
+        next.id = L"inbox";
+        next.title = L"通知收件箱";
+        next.unreadNotificationCount = notifications.unreadCount();
+        next.inboxRows.clear();
+        const auto& items = notifications.history.items;
+        next.inboxRows.reserve(items.Size());
+        for (unsigned index = items.Size(); index > 0; --index) {
+            auto obj = items.GetObjectAt(index - 1);
+            InboxRow row;
+            row.id = field(obj, L"id");
+            row.appName = field(obj, L"appName");
+            row.title = field(obj, L"title");
+            row.body = field(obj, L"body");
+            row.clock = field(obj, L"clock");
+            row.sourceId = field(obj, L"sourceId");
+            if (row.sourceId.empty()) row.sourceId = field(obj, L"appId");
+            row.unread = obj.HasKey(L"unread") && obj.Lookup(L"unread").ValueType() == JsonValueType::Boolean && obj.GetNamedBoolean(L"unread");
+            next.inboxRows.push_back(std::move(row));
+        }
+    }
     else if (selected==L"quota") {
         next.card = Card::quota;
         next.id = L"quota";
@@ -1034,7 +1074,7 @@ void Model::publish(bool animate) {
         // 展开长条里其余内容鼠标穿透（display_only），紧凑翻页里保留翻页但不展开（page_only）。
         const bool compactPager = pcfg.layoutStyle == persistent::LayoutStyle::CompactPager;
         for (auto& w : pcfg.widgets) {
-            const bool detail = w.id == L"todo" || w.id == L"ai_quota";
+            const bool detail = w.id == L"todo" || w.id == L"ai_quota" || w.id == L"notifications";
             w.interactMode = detail ? persistent::InteractMode::Expandable
                                     : (compactPager ? persistent::InteractMode::PageOnly : persistent::InteractMode::DisplayOnly);
         }
@@ -1392,6 +1432,7 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"notificationVisible",flag((noticeKind==L"notificationPreview" || noticeKind==L"notice") && server.visible));
     state.SetNamedValue(L"notificationState",notifications.status());
     state.SetNamedValue(L"notificationHistory",notifications.list());
+    state.SetNamedValue(L"unreadNotificationCount",num(notifications.unreadCount()));
     auto historyError = notifications.history.error.empty() ? notifications.failure : notifications.history.error;
     state.SetNamedValue(L"historyError",historyError.empty() ? nil() : str(historyError));
     state.SetNamedValue(L"capsuleAlertVisible",flag((noticeKind==L"devicePreview" || noticeKind==L"device") && server.visible));
@@ -1596,7 +1637,39 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         notifications.clear(kind);
         for (auto& item : deliveries) if (kind.empty() || item.kind==kind) item.record = false;
         response.SetNamedValue(L"history",notifications.list());
+        response.SetNamedValue(L"unreadCount",num(notifications.unreadCount()));
         response.SetNamedValue(L"message",str(L"已清除通知历史"));
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command==L"historyMarkRead") {
+        auto id = field(value,L"id");
+        if (id.empty() && payload && payload.ValueType()==JsonValueType::String) id = Text(payload.GetString());
+        require(!id.empty(),L"缺少通知标识");
+        notifications.markRead(id);
+        response.SetNamedValue(L"history",notifications.list());
+        response.SetNamedValue(L"unreadCount",num(notifications.unreadCount()));
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command==L"historyMarkAllRead") {
+        notifications.markAllRead();
+        response.SetNamedValue(L"history",notifications.list());
+        response.SetNamedValue(L"unreadCount",num(notifications.unreadCount()));
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command==L"historyDismiss") {
+        auto id = field(value,L"id");
+        if (id.empty() && payload && payload.ValueType()==JsonValueType::String) id = Text(payload.GetString());
+        require(!id.empty(),L"缺少通知标识");
+        notifications.dismiss(id);
+        response.SetNamedValue(L"history",notifications.list());
+        response.SetNamedValue(L"unreadCount",num(notifications.unreadCount()));
+        publish(false);
         SetEvent(server.wake.value);
         return;
     }
@@ -1718,6 +1791,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     }
     else if (command==L"settings") showCenter(value);
     else if (command==L"settingsFocus") showCenter(Object::Parse(LR"({"page":"focus"})"));
+    else if (command==L"settingsNotifications") showCenter(Object::Parse(LR"({"page":"notifications"})"));
     else if (command==L"pageSeen") {
         if (value.GetNamedNumber(L"requestId",pendingId)==pendingId) { pendingPage.clear(); pendingAction = nullptr; }
     } else if (command==L"pendingActionSeen") {
@@ -1757,6 +1831,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         return;
     } else if (command==L"historyOpen") {
         auto id = field(value,L"id");
+        if (id.empty() && payload && payload.ValueType()==JsonValueType::String) id = Text(payload.GetString());
         auto source = field(value,L"sourceId");
         if (source.empty() && !id.empty()) {
             for (auto item : notifications.history.items) {
@@ -1768,7 +1843,13 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 }
             }
         }
+        if (!id.empty()) {
+            notifications.markRead(id);
+            publish(false);
+            SetEvent(server.wake.value);
+        }
         require(!source.empty(),L"未找到可打开的来源应用");
+        response.SetNamedValue(L"unreadCount",num(notifications.unreadCount()));
         if (testPipe()) {
             response.SetNamedValue(L"activated",flag(false));
             response.SetNamedValue(L"skippedForTest",flag(true));
@@ -2231,7 +2312,13 @@ void Model::input() {
                         try { if (sounds.play(config,category,testPipe()) && testPipe()) ++mutedCues; }
                         catch (...) { error = L"提示音播放失败"; }
                     }
-                    if (delivered.record) notifications.record(delivered.kind,delivered.card,tasks);
+                    if (delivered.record) {
+                        const bool isActiveNotice = (delivered.sequence == activeNoticeDeliverySeq);
+                        const bool markUnread = delivered.unread && !(isActiveNotice && activeNoticeInteracted);
+                        auto recordedId = notifications.record(delivered.kind,delivered.card,tasks,markUnread);
+                        if (isActiveNotice) activeNoticeHistoryId = std::move(recordedId);
+                        publish(false);
+                    }
                     SetEvent(server.wake.value);
                 }
             } else if (event.command==L"lock" || event.command==L"unlock") {
@@ -2251,7 +2338,23 @@ void Model::input() {
             }
             else if (event.command==L"devicesReset") devices.stop();
             else if (event.command==L"devicesChanged") devices.dirty();
-            else if (event.command==L"dismissNotice") { noticeUntil = 0; noticeKind.clear(); publish(false); }
+            else if (event.command==L"dismissNotice") {
+                if (event.id == L"interacted") {
+                    activeNoticeInteracted = true;
+                    if (!activeNoticeHistoryId.empty()) {
+                        notifications.markRead(activeNoticeHistoryId);
+                    }
+                    for (auto& pending : deliveries) {
+                        if (pending.sequence == activeNoticeDeliverySeq) pending.unread = false;
+                    }
+                }
+                noticeUntil = 0;
+                noticeKind.clear();
+                activeNoticeHistoryId.clear();
+                activeNoticeDeliverySeq = 0;
+                activeNoticeInteracted = false;
+                publish(false);
+            }
             else if (event.command==L"idleWheelNext" || event.command==L"idleWheelPrev") {
                 idleEngine.wheelStep(event.command == L"idleWheelNext" ? 1 : -1);
                 publish(false);
@@ -2317,12 +2420,14 @@ void Model::input() {
             }
             else if (event.command==L"islandCycle") dispatch(event.command,num(event.revision),response);
             else if (event.command==L"stripExpand") {
-                // 常驻长条按格展开：只有带详情卡片的微件（待办提醒 / AI 额度环）会响应；
+                // 常驻长条按格展开：只有带详情卡片的微件（待办提醒 / AI 额度环 / 通知收件箱）会响应；
                 // 其余微件仅作展示，不展开也不劫持当前活动。
                 Text target;
                 if (event.id == L"todo") target = L"todos";
                 else if (event.id == L"ai_quota") target = L"quota";
-                if (target.empty() || std::ranges::find(components,target)==components.end()) continue;
+                else if (event.id == L"notifications") target = L"inbox";
+                if (target.empty()) continue;
+                if (target != L"inbox" && std::ranges::find(components,target)==components.end()) continue;
                 selected = target;
                 enabled = true;
                 server.tier = 2;
@@ -2472,8 +2577,20 @@ void Model::tick() {
         notifications.prune(static_cast<unsigned>(std::clamp(config.GetNamedNumber(L"NotificationHistoryDays"),1.,30.)));
         nextPrune = now+3600000;
     }
-    if (allow && production && config.GetNamedBoolean(L"NotificationsEnabled")) notifications.poll(config,now);
+    const bool canPollNotifications = enabled && !server.manual && !server.locked &&
+        !config.GetNamedBoolean(L"PauseNotifications") && config.GetNamedBoolean(L"NotificationsEnabled");
+    if (canPollNotifications && production) notifications.poll(config,now);
     else notifications.stop();
+    if (server.fullscreen && !allow && !notifications.queue.empty()) {
+        const bool recordHistory = config.GetNamedBoolean(L"NotificationHistoryEnabled");
+        while (!notifications.queue.empty()) {
+            auto suppressed = std::move(notifications.queue.front());
+            notifications.queue.pop_front();
+            suppressed.value = tasks.now;
+            if (recordHistory) notifications.record(L"notice",suppressed,tasks,true);
+            changed = true;
+        }
+    }
     devices.poll(window,config,allow && production,now);
     if (allow && !noticeUntil && !transitions.empty()) {
         auto found = std::ranges::find_if(transitions,[&](const auto& item){return selected==L"timer:"+item.id;});
@@ -2514,7 +2631,10 @@ void Model::tick() {
         notice.value = tasks.now;
         noticeKind = L"notice";
         noticeUntil = now+5000;
-        track(L"notice",notice);
+        activeNoticeInteracted = false;
+        activeNoticeHistoryId.clear();
+        track(L"notice",notice,true);
+        activeNoticeDeliverySeq = presenting;
         changed = true;
     }
     auto hint = system.poll(production && enabled && !server.manual && server.osdEnabled && !server.locked && !server.fullscreen);

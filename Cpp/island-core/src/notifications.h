@@ -11,7 +11,11 @@ struct Notifications {
     void prune(unsigned days);
     void clear(View kind);
     Array list() const;
-    void record(View kind,const Activity& card,const Tasks& clock);
+    Text record(View kind,const Activity& card,const Tasks& clock,bool unread = false);
+    unsigned unreadCount() const;
+    bool markRead(View id);
+    bool markAllRead();
+    bool dismiss(View id);
     Object status() const;
     static bool allows(const Object& config,View id,View name);
     static Text extractVerificationCode(View text);

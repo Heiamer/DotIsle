@@ -196,8 +196,32 @@ int main() {
         CHECK(!hasRemoved, "13. mic and pin widgets stripped by clamp()");
     }
 
+    // 验收 14：通知收件箱微件（notifications）宽度、可见位、Tier L 展开尺寸与未读角标格式化（0 / 1..99 / 99+）
+    {
+        auto cfg = Config::defaults();
+        cfg.layoutStyle = LayoutStyle::InlineStrip;
+        for (auto& w : cfg.widgets) w.enabled = (w.id == L"clock" || w.id == L"notifications");
+        auto strip = buildStripTiles(cfg, 1920.f);
+        CHECK((strip.visibleMask & kVisNotifications) != 0, "14. notifications visible bit set");
+        CHECK(canTargetExpand(L"notifications", cfg), "14. notifications tile is expandable");
+        CHECK(tileFixedWidthDip(L"notifications", ClockFormat::DateHm, StripStyle::Stacked) == 56.f, "14. stacked notifications tile width");
+        CHECK(tileFixedWidthDip(L"notifications", ClockFormat::DateHm, StripStyle::Inline) == 52.f, "14. inline notifications tile width");
+
+        RuntimeInputs in;
+        in.isExpanded = true;
+        in.expandedTarget = L"notifications";
+        auto fp = resolveIslandFrameState(1000, in, cfg);
+        CHECK(fp.shape == Shape::TierL && fp.targetWidthDip == 404.f && fp.targetHeightDip == 168.f,
+              "14. expanding notifications targets TierL 404x168");
+
+        CHECK(formatUnreadBadge(0).empty(), "14. unread badge 0 is quiet");
+        CHECK(formatUnreadBadge(1) == L"1", "14. unread badge 1");
+        CHECK(formatUnreadBadge(99) == L"99", "14. unread badge 99");
+        CHECK(formatUnreadBadge(100) == L"99+", "14. unread badge 100 caps at 99+");
+    }
+
     if (g_failures == 0) {
-        std::puts("[PASS] All 13 DotIsle persistent mode acceptance checks passed.");
+        std::puts("[PASS] All 14 DotIsle persistent mode acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);

@@ -328,6 +328,35 @@ static void checkNotifications() {
     auto imPolicy = Object::Parse(LR"({"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,"WeChatMessageHintsEnabled":false,"FeishuMessageHintsEnabled":true})");
     expect(!Notifications::allows(imPolicy,L"Tencent.WeChat",L"微信"),"wechat toggle ignored");
     expect(Notifications::allows(imPolicy,L"Lark.Feishu",L"飞书"),"feishu toggle blocked");
+    {
+        auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-inbox-test-");
+        struct Cleanup { Path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); } } cleanup{root};
+        Notifications inbox;
+        inbox.load(root, 7);
+        Tasks clock;
+        clock.today = L"2026-12-18";
+        clock.now = L"19:30";
+        Activity a1, a2, a3;
+        a1.card = a2.card = a3.card = Card::notice;
+        a1.id = L"WeChat"; a1.title = L"微信"; a1.detail = L"第一条未读";
+        a2.id = L"Feishu"; a2.title = L"飞书"; a2.detail = L"第二条未读";
+        a3.id = L"Mail"; a3.title = L"邮件"; a3.detail = L"已读通知";
+        auto id1 = inbox.record(L"notice", a1, clock, true);
+        auto id2 = inbox.record(L"notice", a2, clock, true);
+        auto id3 = inbox.record(L"notice", a3, clock, false);
+        expect(!id1.empty() && !id2.empty() && !id3.empty() && inbox.unreadCount() == 2, "unread notification count after record");
+        Notifications reloaded;
+        reloaded.load(root, 7);
+        expect(reloaded.unreadCount() == 2, "unread count survives restart");
+        expect(reloaded.markRead(id1) && reloaded.unreadCount() == 1, "markRead decrements unread count");
+        expect(reloaded.dismiss(id2) && reloaded.unreadCount() == 0 && reloaded.list().Size() == 2, "dismiss removes entry and updates unread count");
+        auto id4 = reloaded.record(L"notice", a1, clock, true);
+        expect(!id4.empty() && reloaded.unreadCount() == 1 && reloaded.markAllRead() && reloaded.unreadCount() == 0, "markAllRead resets unread count");
+        auto markBox = ActivityLayout::inboxMarkAllBox(404.f);
+        auto footBox = ActivityLayout::inboxFooterBox(404.f, 168.f);
+        expect(ActivityLayout::hit(Card::inbox, 404.f, 168.f, markBox.left + 2.f, markBox.top + 2.f, false) == Control::inboxMarkAllRead, "inbox mark-all-read hit");
+        expect(ActivityLayout::hit(Card::inbox, 404.f, 168.f, footBox.left + 2.f, footBox.top + 2.f, false) == Control::inboxSettings, "inbox footer settings hit");
+    }
     Notifications hub;
     Tasks clock;
     clock.today = L"2028-02-29";

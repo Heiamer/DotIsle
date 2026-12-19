@@ -35,6 +35,8 @@ struct Frame {
     float cursorX = 0.f, cursorY = 0.f;
     float switchOffset = 0;
     int todoScroll = 0, todoHoverRow = -1;
+    int inboxScroll = 0, inboxHoverRow = -1;
+    bool inboxHoverDismiss = false;
     bool taskbar = false, taskbarLight = false, taskbarHovered = false, taskbarExpanded = false;
     bool taskbarShowControls = true;
     Box taskbarCapsule{}, taskbarCard{};

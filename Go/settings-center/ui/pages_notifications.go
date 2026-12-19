@@ -25,6 +25,7 @@ type goHistoryEvent struct {
 	Date     string `json:"date"`
 	Clock    string `json:"clock"`
 	TodoID   string `json:"todoId"`
+	Unread   bool   `json:"unread"`
 }
 
 func (a *App) historyEvents() []goHistoryEvent {
@@ -41,6 +42,7 @@ func (a *App) historyEvents() []goHistoryEvent {
 		if !ok {
 			continue
 		}
+		unread, _ := value["unread"].(bool)
 		events = append(events, goHistoryEvent{
 			ID:       stateString(value, "", "id"),
 			Kind:     stateString(value, "", "kind"),
@@ -52,6 +54,7 @@ func (a *App) historyEvents() []goHistoryEvent {
 			Date:     stateString(value, "", "date"),
 			Clock:    stateString(value, "", "clock"),
 			TodoID:   stateString(value, "", "todoId"),
+			Unread:   unread,
 		})
 	}
 	return events
@@ -187,6 +190,9 @@ func (a *App) historyRow(c *ui.Context, p *Palette, e goHistoryEvent, x, y, w fl
 	if e.Kind == "notice" {
 		a.notificationRowIcon(c, e, x+24, y+33, 32, s.OnSurfaceVariant)
 		textX, textW = textX+46, textW-46
+	}
+	if e.Unread {
+		ui.Box(c).Absolute().Left(x + 10).Top(y + 18).Width(7).Height(7).Radius(3.5).Background(Col(s.Primary)).IgnoreInput(true)
 	}
 	Label(c, title, textX, y+9, 16, s.OnSurface, true, textW)
 	Label(c, e.Body, textX, y+38, 12, s.OnSurfaceVariant, false, textW)
