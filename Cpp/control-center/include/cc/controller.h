@@ -25,6 +25,7 @@ enum class KeyCode {
 struct ControllerCallbacks {
     std::function<void(std::string_view key, const JsonValue& value)> onSettingChanged;
     std::function<void(std::string_view command)> onActionCommand;
+    std::function<void(std::string_view command, const JsonValue& payload)> onWidgetCommand;
 };
 
 class Controller {
@@ -50,6 +51,7 @@ private:
     bool activateItem(const LayoutItem& item, float clickX);
     void emitSetting(std::string_view key, const JsonValue& value);
     void emitAction(std::string_view command);
+    void emitWidgetCommand(std::string_view command, const JsonValue& payload);
     void clampScroll(const LayoutTree& tree);
 };
 
