@@ -1,6 +1,8 @@
 // DotIsle 常驻模式全面自动化验收测试（严格对应 dotisle_persistent_mode_spec.md 第 9 章 12 条验收清单）
 #include "persistent.h"
 #include "music.h"
+#define DOTISLE_SINGLE_POINTER_EMBEDDED_TEST
+#include "single_pointer_test.cpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -345,6 +347,8 @@ int main() {
         CHECK(edgeFs.shape == Shape::Hidden && edgeFs.hitWidthDip == 0.f && edgeFs.hitHeightDip == 0.f,
               "17. EdgePeekTop fullscreen suppression clears hit band");
     }
+
+    g_failures += runSinglePointerTests();
 
     if (g_failures == 0) {
         std::puts("[PASS] All 17 DotIsle persistent mode and 24 DIP hit-target acceptance checks passed.");

@@ -110,6 +110,7 @@ void Tasks::quick(View command,const Object& value,const Object& response) {
 void Tasks::load(const Path& path) {
     refresh();
     todos.load(path.empty() ? path : path/L"todos.json",256,validate);
+    invalidate();
 }
 
 bool Tasks::refresh() {
@@ -118,18 +119,25 @@ bool Tasks::refresh() {
     auto clock = std::format(L"{:02}:{:02}",local.wHour,local.wMinute);
     auto date = std::format(L"{:04}-{:02}-{:02}",local.wYear,local.wMonth,local.wDay);
     if (now==clock && today==date) return false;
+    bool dayChanged = today != date;
     now = clock;
     today = date;
+    if (dayChanged) invalidate();
     return true;
 }
 
 Array Tasks::list() const {
+    if (cachedList_ && cachedRevision_ == revision_ && cachedToday_ == today) return cachedList_;
     auto result = Array::Parse(todos.items.Stringify());
     for (auto item : result) {
         auto task = item.GetObject();
         task.SetNamedValue(L"completed",flag(completed(task,today)));
     }
-    return result;
+    cachedList_ = result;
+    cachedRevision_ = revision_;
+    cachedToday_ = today;
+    ++listRebuilds_;
+    return cachedList_;
 }
 
 bool Tasks::present(Activity& card, View preferred) const {
@@ -223,6 +231,7 @@ void Tasks::operate(View command,const Object& value,const Object& response) {
         }
     }
     todos.commit(next);
+    invalidate();
     response.SetNamedValue(L"todos",list());
 }
 
@@ -240,6 +249,7 @@ Text Tasks::poll() {
         due.SetNamedValue(L"snoozeUntil",nil());
         if (until.empty() || (daily && date<=today && clock<=now)) due.SetNamedValue(L"lastRemindedDate",str(today));
         todos.commit(next);
+        invalidate();
         return field(due,L"id");
     }
     return {};

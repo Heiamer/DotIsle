@@ -135,31 +135,56 @@ func (a *App) mailInbox(c *ui.Context, entry *mailAccountState) {
 		} else if !read.preview.Read(func(raw []byte) {
 			runes := []rune(string(raw))
 			defer clear(runes)
-			for i, y := 0, float32(205); i < len(runes) && y < 450; y += 22 {
-				n := min(i+42, len(runes))
-				label60(c, strings.TrimSpace(string(runes[i:n])), 24, y, 13, t.text, 400, w-48)
-				i = n
-			}
+			const previewTop, previewBottom float32 = 205, 24
+			previewW := w - 48
+			previewH := mailDialogHeight - previewTop - previewBottom
+			ui.Scroll(c).Scrollbars(false).Key("mail-preview-body").Absolute().Left(24).Top(previewTop).Width(previewW).Height(previewH).
+				TrackScroll(&read.scroll).Label("邮件正文预览").Children(func() {
+				ui.Box(c).Width(previewW - 8).Gap(4).Children(func() {
+					for i := 0; i < len(runes); {
+						end := min(i+42, len(runes))
+						next := end
+						for j := i; j < end; j++ {
+							if runes[j] == '\n' {
+								end = j
+								next = j + 1
+								break
+							}
+						}
+						line := strings.TrimSpace(string(runes[i:end]))
+						ui.Text(c, line).Width(previewW - 8).Font(textFamily(line)).FontSize(13).FixedLineHeight(22).TextColor(Col(t.text))
+						i = next
+					}
+				})
+			})
 		}) {
 			label60(c, "暂时无法解密预览，请返回收件箱后重试。", 24, 205, 13, t.secondary, 400, w-48)
 		}
 		return
 	}
 	status := entry.status
+	if entry.refreshing {
+		status = "正在刷新收件箱…"
+	}
 	if m.confirming {
 		status = "移除后将停止此账户的验证码检测，并删除本机凭据。"
 	}
 	if m.status != "" {
 		status = m.status
 	}
-	label60(c, status, 24, 60, 12, t.secondary, 400, w-48)
+	statusColor := t.secondary
+	if !m.confirming && m.status == "" && !entry.refreshing && entry.syncState == mailError {
+		statusColor = t.red
+	}
+	label60(c, status, 24, 60, 12, statusColor, 400, w-48)
 	label60(c, entry.account.Address, 24, 94, 14, t.text, 500, w-302).Tooltip(entry.account.Address)
 	Button60(c, &t, "邮箱账户", w-272, 84, 114, 36, "邮箱账户", "", 1, !m.confirming, func() { m.managing = true; a.Refresh() })
-	Button60(c, &t, "刷新收件箱", w-146, 84, 122, 36, "刷新收件箱", "", 1, !m.confirming, func() {
-		select {
-		case entry.refresh <- struct{}{}:
-		default:
-		}
+	refreshText := "刷新收件箱"
+	if entry.refreshing {
+		refreshText = "刷新中…"
+	}
+	Button60(c, &t, "刷新收件箱", w-146, 84, 122, 36, refreshText, "", 1, !m.confirming && !entry.refreshing, func() {
+		a.triggerMailRefresh(entry)
 	})
 	if len(entry.messages) == 0 && entry.loaded {
 		label60(c, "暂时没有最近邮件。", 24, 148, 14, t.secondary, 400, w-48)
