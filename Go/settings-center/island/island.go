@@ -22,7 +22,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const defaultPipe = "LyricIsland.Native.Settings.v1"
+const (
+	defaultPipe       = "LyricIsland.Native.Settings.v1"
+	errPipeTimeoutMsg = "灵动岛未连接，请先启动主程序。"
+)
 
 func pipeName() string {
 	if test := os.Getenv("LYRICISLAND_TEST_PIPE"); test != "" {
@@ -96,7 +99,7 @@ func dialWindowsPipe(name string) (pipeConn, error) {
 			}
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("灵动岛未连接，请先启动主程序。")
+			return nil, fmt.Errorf(errPipeTimeoutMsg)
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -140,30 +143,70 @@ func islandRunning() bool {
 	return false
 }
 
-func spawnIsland(data string) {
-	exe, err := os.Executable()
+var (
+	executablePath = os.Executable
+	startIslandFn  = startIsland
+)
+
+func spawnIsland(data string) error {
+	exe, err := executablePath()
 	if err == nil {
 		if dir := parentDir(exe); dir != "" {
-			if _, err := os.Stat(dir + `\LyricIsland.exe`); err == nil {
-				startIsland(dir+`\LyricIsland.exe`, data)
-				return
+			candidate := dir + `\LyricIsland.exe`
+			if _, err := os.Stat(candidate); err == nil {
+				return startIslandFn(candidate, data)
 			}
 		}
 	}
 	// Dev-tree fallback. The shipped layout keeps Center.exe beside LyricIsland.exe
 	// (checked first), but running from Go\settings-center the island lives under
 	// DOTISLE_MODULE_DIR (Rust\target\release), which the e2e tooling always sets.
-	if dir := os.Getenv("DOTISLE_MODULE_DIR"); dir != "" {
-		if _, err := os.Stat(dir + `\LyricIsland.exe`); err == nil {
-			startIsland(dir+`\LyricIsland.exe`, data)
+	if dir := strings.TrimSpace(os.Getenv("DOTISLE_MODULE_DIR")); dir != "" {
+		candidate := dir + `\LyricIsland.exe`
+		if _, err := os.Stat(candidate); err == nil {
+			return startIslandFn(candidate, data)
 		}
 	}
+	return fmt.Errorf("未找到灵动岛主程序（LyricIsland.exe），请重新安装或手动启动。")
 }
 
-func startIsland(path, data string) {
+func startIsland(path, data string) error {
 	cmd := exec.Command(path, "--from-settings", "--data-dir", data)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
-	_ = cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("无法启动灵动岛（%s）：%w", filepath.Base(path), err)
+	}
+	return nil
+}
+
+// Wake signals the shared wake event so the state pump immediately probes the
+// pipe instead of waiting for the next poll interval.
+func Wake() {
+	p, err := windows.UTF16PtrFromString(wakeName())
+	if err != nil {
+		return
+	}
+	h, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, p)
+	if err != nil {
+		h, err = windows.CreateEvent(nil, 0, 0, p)
+		if err != nil {
+			return
+		}
+	}
+	defer windows.CloseHandle(h)
+	_ = windows.SetEvent(h)
+}
+
+// Launch starts LyricIsland.exe if it is not already running and wakes the
+// state pump so the control center reconnects immediately.
+func Launch(data string) error {
+	if !islandRunning() {
+		if err := spawnIsland(data); err != nil {
+			return err
+		}
+	}
+	Wake()
+	return nil
 }
 
 func parentDir(path string) string {
@@ -251,6 +294,8 @@ func worker(data string, out chan<- *State) {
 	defer close(out)
 	PumpTrace("worker start data=%s", data)
 	// Connect immediately. A missing island is started once, exactly like remote.rs.
+	var launchErr string
+	lastError := ""
 	initial, err := request("state", nil)
 	if err != nil {
 		PumpTrace("initial state err=%v running=%v", err, islandRunning())
@@ -263,7 +308,12 @@ func worker(data string, out chan<- *State) {
 				time.Sleep(150 * time.Millisecond)
 			}
 		} else {
-			spawnIsland(data)
+			if spawnErr := spawnIsland(data); spawnErr != nil {
+				PumpTrace("spawn island err=%v", spawnErr)
+				launchErr = spawnErr.Error()
+				lastError = launchErr
+				out <- &State{Err: launchErr}
+			}
 		}
 	}
 	wake := openWake()
@@ -276,9 +326,14 @@ func worker(data string, out chan<- *State) {
 		emit, state, delay, unchanged, err := tracker.step(request)
 		if err != nil {
 			PumpTrace("state err=%v", err)
-			if emit != nil {
-				out <- emit
+			errMsg := err.Error()
+			if launchErr != "" && errMsg == errPipeTimeoutMsg {
+				errMsg = launchErr
 			}
+			if lastError != errMsg {
+				out <- &State{Err: errMsg}
+			}
+			lastError = errMsg
 		} else if !unchanged {
 			s := decode(state)
 			if pid != 0 && s.ProcessID != pid {
@@ -296,8 +351,10 @@ func worker(data string, out chan<- *State) {
 			if emit != nil {
 				out <- emit
 			}
+			lastError, launchErr = "", ""
 		} else if emit != nil {
 			out <- emit
+			lastError, launchErr = "", ""
 		}
 		// Lyric frames and commands wake immediately. Idle snapshots need no
 		// 90ms polling; playback keeps the original bound.
