@@ -268,11 +268,11 @@ std::string nextPresetHotkeyForKey(std::string_view key, std::string_view curren
     if (key == "QuickReminderHotkey") {
         presets = {"Ctrl+Alt+R", "Ctrl+Shift+R", "Alt+Shift+R"};
     } else if (key == "IslandExpandHotkey") {
-        presets = {"Ctrl+Alt+E", "Ctrl+Shift+E", "Alt+Space"};
+        presets = {"Ctrl+Alt+E", "Ctrl+Shift+E", "Alt+Shift+E"};
     } else if (key == "IslandToggleVisibleHotkey") {
         presets = {"Ctrl+Alt+W", "Ctrl+Shift+W", "Ctrl+Alt+H"};
     } else if (key == "IslandCycleHotkey") {
-        presets = {"Ctrl+Alt+N", "Ctrl+Shift+N", "Ctrl+Alt+Tab"};
+        presets = {"Ctrl+Alt+N", "Ctrl+Shift+N", "Alt+Shift+N"};
     } else if (key == "ClipboardHotkey") {
         presets = {"Ctrl+Shift+V", "Ctrl+Alt+V", "Alt+Shift+V"};
     } else {
@@ -361,26 +361,35 @@ float updateProgressFraction(const SoftwareUpdateState& state) noexcept {
 
 std::string normalizeStartPage(std::string_view raw) {
     const std::string low = toLowerAscii(trimAscii(raw));
-    if (low == "overview" || low == "island" || low == "timers" || low == "todos" || low == "settings") {
-        return low;
-    }
+    if (low == "overview") return "overview";
+    if (low == "island" || low == "island_core") return "island";
+    if (low == "widgets") return "widgets";
+    if (low == "appearance") return "appearance";
+    if (low == "integrations" || low == "notifications" || low == "mailbox") return "integrations";
+    if (low == "system") return "system";
+    // Losslessly preserve legacy Go start-page values so settings.json round-trips
+    // without losing sub-page intent (timers/todos/focus -> Integrations, settings -> System).
+    if (low == "timers" || low == "todos" || low == "focus" || low == "settings") return low;
     return "overview";
 }
 
 int startPageIndex(std::string_view page) noexcept {
-    if (page == "island") return 1;
-    if (page == "timers") return 2;
-    if (page == "todos") return 3;
-    if (page == "settings") return 4;
+    const std::string norm = normalizeStartPage(page);
+    if (norm == "island") return 1;
+    if (norm == "widgets") return 2;
+    if (norm == "appearance") return 3;
+    if (norm == "integrations" || norm == "timers" || norm == "todos" || norm == "focus") return 4;
+    if (norm == "system" || norm == "settings") return 5;
     return 0;
 }
 
 std::string startPageByIndex(int index) {
-    switch (std::clamp(index, 0, 4)) {
+    switch (std::clamp(index, 0, 5)) {
         case 1: return "island";
-        case 2: return "timers";
-        case 3: return "todos";
-        case 4: return "settings";
+        case 2: return "widgets";
+        case 3: return "appearance";
+        case 4: return "integrations";
+        case 5: return "system";
         default: return "overview";
     }
 }

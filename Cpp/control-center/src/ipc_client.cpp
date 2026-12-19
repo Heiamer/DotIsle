@@ -258,6 +258,12 @@ std::string encodeRenderRetryRequest() {
     return encodeV1Request("renderRetry", JsonValue(nullptr));
 }
 
+std::string encodePageSeenRequest(std::uint64_t requestId) {
+    JsonValue payload = JsonValue::object();
+    payload.set("requestId", static_cast<double>(requestId));
+    return encodeV1Request("pageSeen", payload);
+}
+
 std::string encodeResetAppearanceRequest() {
     return encodeV1Request("resetAppearance", JsonValue(nullptr));
 }
@@ -330,6 +336,38 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
         if (isSafeLocalDataDirectoryPath(v->asString())) {
             live.dataDirectory = v->asString();
         }
+    }
+    if (const auto* rh = statePayload.find("renderHealth"); rh && rh->isObject()) {
+        if (const auto* tripped = rh->find("tripped"); tripped && tripped->isBool()) {
+            live.renderHealth.tripped = tripped->asBool();
+        }
+        if (const auto* failures = rh->find("failures"); failures && failures->isNumber()) {
+            live.renderHealth.failures = std::max(0, static_cast<int>(failures->asNumber()));
+        }
+        if (const auto* err = rh->find("lastError"); err) {
+            if (err->isString()) {
+                live.renderHealth.lastError = err->asString();
+            } else if (err->isNull()) {
+                live.renderHealth.lastError.clear();
+            }
+        }
+        if (const auto* logPath = rh->find("logPath"); logPath) {
+            if (logPath->isString()) {
+                live.renderHealth.logPath = logPath->asString();
+            } else if (logPath->isNull()) {
+                live.renderHealth.logPath.clear();
+            }
+        }
+    }
+    if (const auto* pp = statePayload.find("pendingPage"); pp) {
+        if (pp->isString()) {
+            live.pendingPage = pp->asString();
+        } else if (pp->isNull()) {
+            live.pendingPage.clear();
+        }
+    }
+    if (const auto* pr = statePayload.find("pendingRequestId"); pr && pr->isNumber()) {
+        live.pendingRequestId = static_cast<std::uint64_t>(std::max(0.0, pr->asNumber()));
     }
     if (const auto* settings = statePayload.find("settings"); settings && settings->isObject()) {
         store.applyFromJsonObject(*settings);

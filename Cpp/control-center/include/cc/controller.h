@@ -78,6 +78,9 @@ private:
         InboxFilter inboxFilter = InboxFilter::All;
         bool filterAppsEditingBlacklist = false;
         bool confirmFactoryResetPending = false;
+        bool liveConnected = false;
+        bool renderHealthTripped = false;
+        std::string systemStatusBanner{};
         std::string selectedWidgetId{};
         std::string recordingHotkeyKey{};
         std::string focusedId{};

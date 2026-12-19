@@ -29,6 +29,7 @@ enum class LayoutItemKind {
     FooterCard,
     ThemeSegment,
     PageHeader,
+    GlobalStatusBanner,
     HeroPreviewCard,
     HeroActionButton,
     BentoCard,

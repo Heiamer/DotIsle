@@ -36,6 +36,7 @@ private:
     HWND hwnd_ = nullptr;
     std::atomic<HWND> atomicHwnd_{nullptr};
     float dpi_ = 96.0f;
+    bool warmStart_ = false;
     ControlCenterState state_{};
     IpcClient ipc_{};
     std::unique_ptr<RuntimeBridge> bridge_;
@@ -45,6 +46,7 @@ private:
 
     void enqueueAsyncMutation(std::string coalesceKey, std::string command, JsonValue payload);
     void applyDwmBackdrop();
+    void showAndActivateWindow();
     bool syncSystemAccessibility();
     void redraw();
     LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam);

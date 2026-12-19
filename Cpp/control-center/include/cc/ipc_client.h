@@ -14,25 +14,35 @@ namespace dotisle::cc {
 inline constexpr std::string_view kDefaultSettingsPipeName = "LyricIsland.Native.Settings.v1";
 inline constexpr std::size_t kMaxPipeNameLength = 128;
 
+struct RenderHealthState {
+    bool tripped = false;
+    int failures = 0;
+    std::string lastError;
+    std::string logPath;
+};
+
 struct IslandLiveSnapshot {
     bool connected = false;
     std::string version = DOTISLE_VERSION_STR;
-    bool islandVisible = true;
+    bool islandVisible = false;
     bool expanded = false;
     bool foregroundFullscreen = false;
-    bool isPlaying = true;
-    std::string title = "Afterglow";
-    std::string artist = "DotIsle Studio";
-    std::string currentLine = "晚风经过海岸 · 轻落桌面之上";
-    double position = 84.0;
-    double duration = 216.0;
+    bool isPlaying = false;
+    std::string title;
+    std::string artist;
+    std::string currentLine;
+    double position = 0.0;
+    double duration = 0.0;
     std::string dataDirectory;
     std::vector<DisplayInfo> displays{};
+    RenderHealthState renderHealth{};
+    std::string pendingPage;
+    std::uint64_t pendingRequestId = 0;
 
     // Integrations, Notifications & Mailbox live runtime snapshot (Phase 4)
-    std::string notificationAccess = "granted"; // "granted", "denied", "off"
-    bool notificationListening = true;
-    std::string notificationStatusMessage = "Windows 通知监听运行中";
+    std::string notificationAccess = "unknown"; // "granted", "denied", "off", "unknown"
+    bool notificationListening = false;
+    std::string notificationStatusMessage;
     int unreadNotificationCount = 0;
     std::vector<NotificationHistoryItem> notificationHistory{};
     int hydrationDrankMl = 0;
@@ -151,6 +161,7 @@ struct IpcResponse {
 [[nodiscard]] std::string encodeSynchronizeRequest();
 [[nodiscard]] std::string encodeReloadSettingsRequest();
 [[nodiscard]] std::string encodeRenderRetryRequest();
+[[nodiscard]] std::string encodePageSeenRequest(std::uint64_t requestId);
 [[nodiscard]] std::string encodeResetAppearanceRequest();
 [[nodiscard]] std::string encodeResetSettingsColorsRequest();
 
