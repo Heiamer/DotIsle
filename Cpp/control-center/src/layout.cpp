@@ -2416,7 +2416,7 @@ void buildIntegrationsPage(
             LayoutItem card{};
             card.id = "card_im_aggregator";
             card.kind = LayoutItemKind::BentoCard;
-            card.title = "IM 消息聚合（微信 / QQ / Discord / Telegram）";
+            card.title = "IM 消息聚合（微信 / QQ / 钉钉 / 飞书 / Discord / Telegram）";
             if (!state.live.imFeedback.empty()) {
                 card.subtitle = state.live.imFeedback;
             } else {
@@ -2448,7 +2448,7 @@ void buildIntegrationsPage(
         };
 
         addSwitch(imCard, "sw_im_agg_enabled", "启用 IM 消息聚合",
-                  "匹配微信 / QQ / Discord / Telegram 通知并自动聚合至灵动岛", s.imAggregator.enabled);
+                  "匹配微信 / QQ / 钉钉 / 飞书 / Discord / Telegram 通知并自动聚合至灵动岛", s.imAggregator.enabled);
 
         YGNodeRef imSrcRow = yb.addChild(imCard);
         YGNodeStyleSetFlexDirection(imSrcRow, YGFlexDirectionRow);
@@ -2464,6 +2464,8 @@ void buildIntegrationsPage(
         const ImSrcChip imChips[] = {
             {"im_agg_src_wechat", "微信", s.imAggregator.wechat, 78.0f},
             {"im_agg_src_qq", "QQ", s.imAggregator.qq, 72.0f},
+            {"im_agg_src_dingtalk", "钉钉", s.imAggregator.dingTalkEnabled, 78.0f},
+            {"im_agg_src_feishu", "飞书", s.imAggregator.feishuEnabled, 78.0f},
             {"im_agg_src_discord", "Discord", s.imAggregator.discord, 92.0f},
             {"im_agg_src_telegram", "Telegram", s.imAggregator.telegram, 96.0f},
         };
@@ -2482,6 +2484,9 @@ void buildIntegrationsPage(
 
         addSwitch(imCard, "sw_im_agg_privacy", "隐私模式（隐藏消息正文）",
                   "开启后灵动岛胶囊与卡片仅显示来源与未读数，隐藏具体聊天正文", s.imAggregator.privacyMode);
+
+        addSwitch(imCard, "sw_im_agg_uia_body", "UIA 轻量正文抓取（微信 / 钉钉 / 飞书）",
+                  "后台低频读取未发系统 Toast 的 IM 会话列表正文与未读数，不阻塞界面", s.imAggregator.uiaBodyCapture);
 
         {
             LayoutItem sl{};
@@ -2587,7 +2592,7 @@ void buildIntegrationsPage(
             row.id = "im_agg_row_empty";
             row.kind = LayoutItemKind::QuotaSourceRow;
             row.title = "暂无聚合的 IM 消息";
-            row.subtitle = "收到微信 / QQ / Discord / Telegram 新消息时将自动聚合展示";
+            row.subtitle = "收到微信 / QQ / 钉钉 / 飞书 / Discord / Telegram 新消息时将自动聚合展示";
             row.badge = s.imAggregator.enabled ? "监听中" : "已关闭";
             row.value = s.imAggregator.enabled ? 100.0f : 0.0f;
             row.active = s.imAggregator.enabled;

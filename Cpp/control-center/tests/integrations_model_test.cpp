@@ -239,8 +239,20 @@ int main() {
 
         CC_CHECK(imSourceDisplayName("wechat") == "微信");
         CC_CHECK(imSourceDisplayName("qq") == "QQ");
+        CC_CHECK(imSourceDisplayName("dingtalk") == "钉钉");
+        CC_CHECK(imSourceDisplayName("feishu") == "飞书");
+        CC_CHECK(imSourceDisplayName("lark") == "飞书");
         CC_CHECK(imSourceDisplayName("discord") == "Discord");
         CC_CHECK(imSourceDisplayName("telegram") == "Telegram");
+
+        ImAggregatorSettings ext{};
+        ext.dingTalkEnabled = false;
+        ext.feishuEnabled = true;
+        ext.uiaBodyCapture = false;
+        const auto extParsed = ImAggregatorSettings::fromJson(ext.toJson());
+        CC_CHECK(!extParsed.dingTalkEnabled);
+        CC_CHECK(extParsed.feishuEnabled);
+        CC_CHECK(!extParsed.uiaBodyCapture);
         CC_CHECK(formatImMergeWindow(0) == "关闭");
         CC_CHECK(formatImMergeWindow(15) == "15 秒");
         CC_CHECK(formatImMergeWindow(60) == "60 秒");

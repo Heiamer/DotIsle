@@ -432,6 +432,21 @@ int main() {
     CC_CHECK(state.store.settings().imAggregator.privacyMode != prevImPrivacy);
     CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorConfigure");
 
+    const bool prevDingTalk = state.store.settings().imAggregator.dingTalkEnabled;
+    clickCenter("im_agg_src_dingtalk");
+    CC_CHECK(state.store.settings().imAggregator.dingTalkEnabled != prevDingTalk);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorConfigure");
+
+    const bool prevFeishu = state.store.settings().imAggregator.feishuEnabled;
+    clickCenter("im_agg_src_feishu");
+    CC_CHECK(state.store.settings().imAggregator.feishuEnabled != prevFeishu);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorConfigure");
+
+    const bool prevUiaBody = state.store.settings().imAggregator.uiaBodyCapture;
+    clickCenter("sw_im_agg_uia_body");
+    CC_CHECK(state.store.settings().imAggregator.uiaBodyCapture != prevUiaBody);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorConfigure");
+
     {
         const auto tree = ctrl.layout();
         const auto* sl = tree.findById("slider_im_agg_merge_window");

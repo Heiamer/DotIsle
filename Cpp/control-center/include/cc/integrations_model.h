@@ -119,10 +119,13 @@ struct ImAggregatorSettings {
     bool enabled = true;
     bool wechat = true;
     bool qq = true;
+    bool dingTalkEnabled = true;
+    bool feishuEnabled = true;
     bool discord = true;
     bool telegram = true;
     int mergeWindowSeconds = 8; // 0..300
     bool privacyMode = false;
+    bool uiaBodyCapture = true;
 
     void clamp();
     [[nodiscard]] JsonValue toJson() const;

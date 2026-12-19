@@ -540,10 +540,13 @@ JsonValue ImAggregatorSettings::toJson() const {
     obj.set("enabled", copy.enabled);
     obj.set("wechat", copy.wechat);
     obj.set("qq", copy.qq);
+    obj.set("dingTalkEnabled", copy.dingTalkEnabled);
+    obj.set("feishuEnabled", copy.feishuEnabled);
     obj.set("discord", copy.discord);
     obj.set("telegram", copy.telegram);
     obj.set("mergeWindowSeconds", copy.mergeWindowSeconds);
     obj.set("privacyMode", copy.privacyMode);
+    obj.set("uiaBodyCapture", copy.uiaBodyCapture);
     return obj;
 }
 
@@ -556,10 +559,13 @@ ImAggregatorSettings ImAggregatorSettings::fromJson(const JsonValue& obj, const 
     out.enabled = readBool(obj, "enabled", out.enabled);
     out.wechat = readBool(obj, "wechat", out.wechat);
     out.qq = readBool(obj, "qq", out.qq);
+    out.dingTalkEnabled = readBool(obj, "dingTalkEnabled", readBool(obj, "dingtalk", out.dingTalkEnabled));
+    out.feishuEnabled = readBool(obj, "feishuEnabled", readBool(obj, "feishu", out.feishuEnabled));
     out.discord = readBool(obj, "discord", out.discord);
     out.telegram = readBool(obj, "telegram", out.telegram);
     out.mergeWindowSeconds = readInt(obj, "mergeWindowSeconds", out.mergeWindowSeconds);
     out.privacyMode = readBool(obj, "privacyMode", out.privacyMode);
+    out.uiaBodyCapture = readBool(obj, "uiaBodyCapture", out.uiaBodyCapture);
     out.clamp();
     return out;
 }
@@ -593,6 +599,8 @@ ImConversationItem ImConversationItem::fromJson(const JsonValue& obj) {
 std::string_view imSourceDisplayName(std::string_view source) noexcept {
     if (source == "wechat" || source == "WeChat") return "微信";
     if (source == "qq" || source == "QQ" || source == "QQNT") return "QQ";
+    if (source == "dingtalk" || source == "DingTalk") return "钉钉";
+    if (source == "feishu" || source == "Feishu" || source == "lark" || source == "Lark") return "飞书";
     if (source == "discord" || source == "Discord") return "Discord";
     if (source == "telegram" || source == "Telegram") return "Telegram";
     return "IM";

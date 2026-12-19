@@ -467,6 +467,12 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
             if (const auto* v = sum->find("qqUnread"); v && v->isNumber()) {
                 live.imQqUnread = std::max(0, static_cast<int>(v->asNumber()));
             }
+            if (const auto* v = sum->find("dingTalkUnread"); v && v->isNumber()) {
+                live.imDingTalkUnread = std::max(0, static_cast<int>(v->asNumber()));
+            }
+            if (const auto* v = sum->find("feishuUnread"); v && v->isNumber()) {
+                live.imFeishuUnread = std::max(0, static_cast<int>(v->asNumber()));
+            }
             if (const auto* v = sum->find("discordUnread"); v && v->isNumber()) {
                 live.imDiscordUnread = std::max(0, static_cast<int>(v->asNumber()));
             }

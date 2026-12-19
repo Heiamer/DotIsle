@@ -319,10 +319,13 @@ int main() {
             "enabled": true,
             "wechat": true,
             "qq": false,
+            "dingTalkEnabled": false,
+            "feishuEnabled": true,
             "discord": true,
             "telegram": true,
             "mergeWindowSeconds": 25,
             "privacyMode": true,
+            "uiaBodyCapture": false,
             "futureImMeta": "keep-im-key"
         },
         "FutureTopLevelIm": 42
@@ -333,18 +336,27 @@ int main() {
     CC_CHECK(imStore.settings().imAggregator.enabled);
     CC_CHECK(imStore.settings().imAggregator.wechat);
     CC_CHECK(!imStore.settings().imAggregator.qq);
+    CC_CHECK(!imStore.settings().imAggregator.dingTalkEnabled);
+    CC_CHECK(imStore.settings().imAggregator.feishuEnabled);
     CC_CHECK(imStore.settings().imAggregator.discord);
     CC_CHECK(imStore.settings().imAggregator.telegram);
     CC_CHECK(imStore.settings().imAggregator.mergeWindowSeconds == 25);
     CC_CHECK(imStore.settings().imAggregator.privacyMode);
+    CC_CHECK(!imStore.settings().imAggregator.uiaBodyCapture);
 
     imStore.settings().imAggregator.qq = true;
+    imStore.settings().imAggregator.dingTalkEnabled = true;
+    imStore.settings().imAggregator.feishuEnabled = false;
+    imStore.settings().imAggregator.uiaBodyCapture = true;
     imStore.settings().imAggregator.mergeWindowSeconds = 45;
     imStore.settings().imAggregator.privacyMode = false;
     const std::string imSaved = imStore.toJsonString(false);
     SettingsStore imReloaded;
     CC_CHECK(imReloaded.loadFromJson(imSaved));
     CC_CHECK(imReloaded.settings().imAggregator.qq);
+    CC_CHECK(imReloaded.settings().imAggregator.dingTalkEnabled);
+    CC_CHECK(!imReloaded.settings().imAggregator.feishuEnabled);
+    CC_CHECK(imReloaded.settings().imAggregator.uiaBodyCapture);
     CC_CHECK(imReloaded.settings().imAggregator.mergeWindowSeconds == 45);
     CC_CHECK(!imReloaded.settings().imAggregator.privacyMode);
     CC_CHECK(imReloaded.raw().find("FutureTopLevelIm")->asNumber() == 42.0);

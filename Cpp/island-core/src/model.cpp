@@ -237,7 +237,7 @@ static Object defaults() {
         "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
         "AiQuotaSources":[],
         "AiSessionMonitor":{"enabled":true,"watchPath":"","watchDirectoryEnabled":true,"claudeCode":true,"codex":true,"geminiCli":true,"notifyAwaitingApproval":true,"notifyCompleted":true,"notifyFailed":true,"autoHideCompletedSeconds":300},
-        "ImAggregator":{"enabled":true,"wechat":true,"qq":true,"discord":true,"telegram":true,"mergeWindowSeconds":8,"privacyMode":false},
+        "ImAggregator":{"enabled":true,"wechat":true,"qq":true,"dingTalkEnabled":true,"feishuEnabled":true,"discord":true,"telegram":true,"mergeWindowSeconds":8,"privacyMode":false,"uiaBodyCapture":true},
         "DesktopWidgets":[],
         "WeChatMessageHintsEnabled":true,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
         "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
@@ -463,6 +463,9 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     loadAiSessionConfig();
     imAggregator.setWindowFocusAdapter(ai_session::createWin32WindowFocusAdapter());
     loadImAggregatorConfig();
+    if (server.media && !testPipe()) {
+        imUiaCapturer.start(imAggregator.config());
+    }
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
     cachedCapabilities = Object::Parse(
@@ -488,6 +491,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
 }
 
 Model::~Model() {
+    imUiaCapturer.stop();
     telemetry.stop();
 }
 
@@ -4509,11 +4513,17 @@ void Model::loadImAggregatorConfig() {
     cfg.enabled = obj.GetNamedBoolean(L"enabled", true);
     cfg.wechat = obj.GetNamedBoolean(L"wechat", true);
     cfg.qq = obj.GetNamedBoolean(L"qq", true);
+    cfg.dingTalkEnabled = obj.HasKey(L"dingTalkEnabled") ? obj.GetNamedBoolean(L"dingTalkEnabled", true)
+                                                         : obj.GetNamedBoolean(L"dingtalk", true);
+    cfg.feishuEnabled = obj.HasKey(L"feishuEnabled") ? obj.GetNamedBoolean(L"feishuEnabled", true)
+                                                     : obj.GetNamedBoolean(L"feishu", true);
     cfg.discord = obj.GetNamedBoolean(L"discord", true);
     cfg.telegram = obj.GetNamedBoolean(L"telegram", true);
     cfg.mergeWindowSeconds = static_cast<int>(std::lround(obj.GetNamedNumber(L"mergeWindowSeconds", 8.0)));
     cfg.privacyMode = obj.GetNamedBoolean(L"privacyMode", false);
+    cfg.uiaBodyCapture = obj.GetNamedBoolean(L"uiaBodyCapture", true);
     imAggregator.setConfig(cfg);
+    imUiaCapturer.updateConfig(cfg);
 }
 
 Object Model::imAggregatorSnapshot() const {
@@ -4524,10 +4534,13 @@ Object Model::imAggregatorSnapshot() const {
     settingsObj.SetNamedValue(L"enabled", flag(cfg.enabled));
     settingsObj.SetNamedValue(L"wechat", flag(cfg.wechat));
     settingsObj.SetNamedValue(L"qq", flag(cfg.qq));
+    settingsObj.SetNamedValue(L"dingTalkEnabled", flag(cfg.dingTalkEnabled));
+    settingsObj.SetNamedValue(L"feishuEnabled", flag(cfg.feishuEnabled));
     settingsObj.SetNamedValue(L"discord", flag(cfg.discord));
     settingsObj.SetNamedValue(L"telegram", flag(cfg.telegram));
     settingsObj.SetNamedValue(L"mergeWindowSeconds", num(static_cast<double>(cfg.mergeWindowSeconds)));
     settingsObj.SetNamedValue(L"privacyMode", flag(cfg.privacyMode));
+    settingsObj.SetNamedValue(L"uiaBodyCapture", flag(cfg.uiaBodyCapture));
 
     Array convArr;
     for (const auto& c : snap.conversations) {
@@ -4551,6 +4564,8 @@ Object Model::imAggregatorSnapshot() const {
     summaryObj.SetNamedValue(L"unreadConversations", num(static_cast<double>(snap.unreadConversationCount)));
     summaryObj.SetNamedValue(L"wechatUnread", num(static_cast<double>(snap.wechatUnread)));
     summaryObj.SetNamedValue(L"qqUnread", num(static_cast<double>(snap.qqUnread)));
+    summaryObj.SetNamedValue(L"dingTalkUnread", num(static_cast<double>(snap.dingTalkUnread)));
+    summaryObj.SetNamedValue(L"feishuUnread", num(static_cast<double>(snap.feishuUnread)));
     summaryObj.SetNamedValue(L"discordUnread", num(static_cast<double>(snap.discordUnread)));
     summaryObj.SetNamedValue(L"telegramUnread", num(static_cast<double>(snap.telegramUnread)));
     summaryObj.SetNamedValue(L"privacyMode", flag(snap.privacyMode));
@@ -4689,6 +4704,33 @@ void Model::tick() {
         notifications.stop();
     const auto nowImUnixSec =
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    if (auto uiaMsgs = imUiaCapturer.drainMessages(); !uiaMsgs.empty() && imAggregator.config().enabled) {
+        const bool recordHistory = config.GetNamedBoolean(L"NotificationHistoryEnabled");
+        const auto uiaTiming = timingConfig();
+        for (const auto& uiaMsg : uiaMsgs) {
+            const auto imRes = imAggregator.ingest(uiaMsg);
+            if (!imRes.accepted) continue;
+            markStateChanged();
+            changed = true;
+            Activity uiaCard;
+            uiaCard.card = Card::notice;
+            uiaCard.id = utf8ToWide(imRes.conversationId);
+            uiaCard.title = utf8ToWide(uiaMsg.appName + " · " + uiaMsg.conversation);
+            uiaCard.detail = utf8ToWide(imRes.displayPreview);
+            uiaCard.value = tasks.now;
+            if (allow && !phase && !noticeTimer.active() && imRes.shouldPopup) {
+                notice = std::move(uiaCard);
+                noticeKind = L"notice";
+                noticeTimer.start(now, 5000, uiaTiming, alertPausedNow);
+                activeNoticeInteracted = false;
+                activeNoticeHistoryId.clear();
+                track(L"notice", notice, true);
+                activeNoticeDeliverySeq = presenting;
+            } else if (recordHistory) {
+                notifications.record(L"notice", uiaCard, tasks, true);
+            }
+        }
+    }
     if (server.fullscreen && !allow && !notifications.queue.empty()) {
         const bool recordHistory = config.GetNamedBoolean(L"NotificationHistoryEnabled");
         while (!notifications.queue.empty()) {

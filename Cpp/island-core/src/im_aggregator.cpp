@@ -82,6 +82,18 @@ ImSource classifySingleToken(std::string_view raw) noexcept {
         return ImSource::Telegram;
     }
 
+    // 钉钉（DingTalk / com.alibaba.dingtalk）
+    if (stem == "dingtalk" || containsCI(low, "dingtalk") || containsCI(low, "com.alibaba.dingtalk") ||
+        containsExactUtf8(raw, "钉钉")) {
+        return ImSource::DingTalk;
+    }
+
+    // 飞书（Feishu / Lark / com.bytedance.feishu）
+    if (stem == "feishu" || stem == "lark" || low == "lark" || containsCI(low, "feishu") ||
+        containsCI(low, "com.bytedance.feishu") || containsCI(low, "larksuite") || containsExactUtf8(raw, "飞书")) {
+        return ImSource::Feishu;
+    }
+
     // QQ（含 QQNT / TIM / Tencent.QQ AppUserModelId）
     if (stem == "qq" || stem == "qqnt" || stem == "tim" || low == "qq" || low == "qqnt" || low == "tim" ||
         containsCI(low, "tencent.qq") || containsCI(low, "com.tencent.qq") || containsCI(low, "qqnt") ||
@@ -514,6 +526,10 @@ bool ImAggregatorConfig::isSourceEnabled(ImSource source) const noexcept {
         return wechat;
     case ImSource::QQ:
         return qq;
+    case ImSource::DingTalk:
+        return dingTalkEnabled;
+    case ImSource::Feishu:
+        return feishuEnabled;
     case ImSource::Discord:
         return discord;
     case ImSource::Telegram:
@@ -530,6 +546,10 @@ std::string_view sourceToString(ImSource source) noexcept {
         return "wechat";
     case ImSource::QQ:
         return "qq";
+    case ImSource::DingTalk:
+        return "dingtalk";
+    case ImSource::Feishu:
+        return "feishu";
     case ImSource::Discord:
         return "discord";
     case ImSource::Telegram:
@@ -550,6 +570,10 @@ std::string_view sourceDisplayName(ImSource source) noexcept {
         return "微信";
     case ImSource::QQ:
         return "QQ";
+    case ImSource::DingTalk:
+        return "钉钉";
+    case ImSource::Feishu:
+        return "飞书";
     case ImSource::Discord:
         return "Discord";
     case ImSource::Telegram:
@@ -566,6 +590,10 @@ std::vector<std::string> sourceProcessHints(ImSource source) {
         return {"WeChat", "Weixin"};
     case ImSource::QQ:
         return {"QQ", "QQNT", "TIM"};
+    case ImSource::DingTalk:
+        return {"DingTalk"};
+    case ImSource::Feishu:
+        return {"Feishu", "Lark"};
     case ImSource::Discord:
         return {"Discord", "DiscordPTB", "DiscordCanary"};
     case ImSource::Telegram:
@@ -582,6 +610,10 @@ std::vector<std::string> sourceTitleHints(ImSource source) {
         return {"微信", "WeChat", "Weixin"};
     case ImSource::QQ:
         return {"QQ", "TIM"};
+    case ImSource::DingTalk:
+        return {"钉钉", "DingTalk"};
+    case ImSource::Feishu:
+        return {"飞书", "Feishu", "Lark"};
     case ImSource::Discord:
         return {"Discord"};
     case ImSource::Telegram:
@@ -658,9 +690,14 @@ bool loadConfigFromSettingsJson(const std::filesystem::path& settingsPath, ImAgg
     readBool("enabled", outConfig.enabled);
     readBool("wechat", outConfig.wechat);
     readBool("qq", outConfig.qq);
+    readBool("dingtalk", outConfig.dingTalkEnabled);
+    readBool("dingTalkEnabled", outConfig.dingTalkEnabled);
+    readBool("feishu", outConfig.feishuEnabled);
+    readBool("feishuEnabled", outConfig.feishuEnabled);
     readBool("discord", outConfig.discord);
     readBool("telegram", outConfig.telegram);
     readBool("privacyMode", outConfig.privacyMode);
+    readBool("uiaBodyCapture", outConfig.uiaBodyCapture);
     if (const auto* v = obj->find("mergeWindowSeconds"); v && v->kind == MiniJson::Kind::Number) {
         outConfig.mergeWindowSeconds = static_cast<int>(std::lround(v->numVal));
     }
@@ -692,10 +729,13 @@ bool saveConfigToSettingsJson(const std::filesystem::path& settingsPath, const I
     imObj.set("enabled", MiniJson::makeBool(clamped.enabled));
     imObj.set("wechat", MiniJson::makeBool(clamped.wechat));
     imObj.set("qq", MiniJson::makeBool(clamped.qq));
+    imObj.set("dingTalkEnabled", MiniJson::makeBool(clamped.dingTalkEnabled));
+    imObj.set("feishuEnabled", MiniJson::makeBool(clamped.feishuEnabled));
     imObj.set("discord", MiniJson::makeBool(clamped.discord));
     imObj.set("telegram", MiniJson::makeBool(clamped.telegram));
     imObj.set("mergeWindowSeconds", MiniJson::makeNumber(static_cast<double>(clamped.mergeWindowSeconds)));
     imObj.set("privacyMode", MiniJson::makeBool(clamped.privacyMode));
+    imObj.set("uiaBodyCapture", MiniJson::makeBool(clamped.uiaBodyCapture));
     root.set("ImAggregator", std::move(imObj));
 
     std::error_code ec;
@@ -943,6 +983,12 @@ ImSnapshot ImAggregator::buildSnapshot() const {
                 break;
             case ImSource::QQ:
                 snap.qqUnread += copy.unreadCount;
+                break;
+            case ImSource::DingTalk:
+                snap.dingTalkUnread += copy.unreadCount;
+                break;
+            case ImSource::Feishu:
+                snap.feishuUnread += copy.unreadCount;
                 break;
             case ImSource::Discord:
                 snap.discordUnread += copy.unreadCount;

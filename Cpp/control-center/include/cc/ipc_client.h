@@ -52,6 +52,8 @@ struct IslandLiveSnapshot {
     int imTotalUnread = 0;
     int imWechatUnread = 0;
     int imQqUnread = 0;
+    int imDingTalkUnread = 0;
+    int imFeishuUnread = 0;
     int imDiscordUnread = 0;
     int imTelegramUnread = 0;
     std::string imFeedback;

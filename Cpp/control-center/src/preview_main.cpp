@@ -272,15 +272,15 @@ int main(int argc, char** argv) {
         st.live.imConversations = {
             {"wechat:林清", "wechat", "微信", "林清", "晚上 8 点发版前再核对一下灵动岛 IM 卡片间距",
              "晚上 8 点发版前再核对一下灵动岛 IM 卡片间距", 3, 2, 1766064000, 0, 0},
-            {"discord:#dotisle-dev", "discord", "Discord", "#dotisle-dev", "CI windows-latest all green!",
-             "CI windows-latest all green!", 2, 0, 1766063880, 0, 0},
-            {"qq:点屿内测群", "qq", "QQ", "点屿内测群", "收到！隐私模式非常实用", "收到！隐私模式非常实用", 1, 0,
-             1766063700, 0, 0},
+            {"feishu:DotIsle 研发群", "feishu", "飞书", "DotIsle 研发群", "PR #105 UIA 轻量正文抓取单测已全部通过",
+             "PR #105 UIA 轻量正文抓取单测已全部通过", 2, 0, 1766063920, 0, 0},
+            {"dingtalk:审批通知", "dingtalk", "钉钉", "审批通知", "v5.6.3 发布单已审批通过，可准备打包",
+             "v5.6.3 发布单已审批通过，可准备打包", 1, 0, 1766063800, 0, 0},
         };
         st.live.imTotalUnread = 6;
         st.live.imWechatUnread = 3;
-        st.live.imDiscordUnread = 2;
-        st.live.imQqUnread = 1;
+        st.live.imFeishuUnread = 2;
+        st.live.imDingTalkUnread = 1;
         st.live.notificationHistory = {
             {"h-101", "notice", "Mail.OTP", "Mail.OTP", "QQ 邮箱 · 验证码",
              "登录验证码 849206", "点屿已自动提取 6 位验证码，点击灵动岛可直接复制", "2026-12-18", "21:18", "", true},
@@ -391,14 +391,14 @@ int main(int argc, char** argv) {
         st.live.aiSessionTotalTokens = 148200;
         st.live.aiSessionWatchPath = "Data/ai-sessions";
         st.live.imConversations = {
-            {"telegram:DotIsle Bot", "telegram", "Telegram", "DotIsle Bot", "Release v5.6.3 checksum verified",
-             "Release v5.6.3 checksum verified", 2, 1, 1766064100, 0, 0},
-            {"wechat:产品研发群", "wechat", "微信", "产品研发群", "已开启防刷屏 8 秒合并窗口",
-             "已开启防刷屏 8 秒合并窗口", 4, 3, 1766063950, 0, 0},
+            {"dingtalk:产品研发群", "dingtalk", "钉钉", "产品研发群", "UIA 后台抓取已识别 2 条未读正文",
+             "UIA 后台抓取已识别 2 条未读正文", 2, 1, 1766064100, 0, 0},
+            {"feishu:设计评审", "feishu", "飞书", "设计评审", "6 来源 Chip 排版清晰无裁切",
+             "6 来源 Chip 排版清晰无裁切", 4, 3, 1766063950, 0, 0},
         };
         st.live.imTotalUnread = 6;
-        st.live.imTelegramUnread = 2;
-        st.live.imWechatUnread = 4;
+        st.live.imDingTalkUnread = 2;
+        st.live.imFeishuUnread = 4;
         st.live.notificationHistory = {
             {"h-201", "notice", "Mail.OTP", "Mail.OTP", "网易 163 邮箱",
              "安全登录验证码 319540", "IMAP 只读提取 · 凭据已由当前 Windows 账户 DPAPI 加密", "2026-12-18", "21:20", "", true},

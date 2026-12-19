@@ -2403,7 +2403,7 @@ struct Renderer::Resources {
             return;
         }
 
-        // ============ 5C. IM 消息聚合展开卡（微信 / QQ / Discord / Telegram） ============
+        // ============ 5C. IM 消息聚合展开卡（微信 / QQ / 钉钉 / 飞书 / Discord / Telegram） ============
         if (card.card == Card::im) {
             if (ea > 0.05f) {
                 std::wstring hdr = L"IM 消息聚合 · " + std::to_wstring(card.imTotalUnread) + L" 未读";
@@ -2413,7 +2413,7 @@ struct Renderer::Resources {
                                DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, headerAlpha);
 
                 if (card.imRows.empty()) {
-                    drawCachedText(67, L"暂无未读 IM 消息 · 支持微信 / QQ / Discord / Telegram 自动聚合", 12.f,
+                    drawCachedText(67, L"暂无未读 IM 消息 · 支持微信 / QQ / 钉钉 / 飞书 / Discord / Telegram", 12.f,
                                    DWRITE_FONT_WEIGHT_NORMAL, 20.f, 64.f, w - 40.f, 24.f, DWRITE_TEXT_ALIGNMENT_CENTER,
                                    pal.textMuted, ea);
                 } else {
@@ -2431,6 +2431,10 @@ struct Renderer::Resources {
                         unsigned srcColor = 0x22c55eu; // WeChat green
                         if (item.sourceKey == L"qq")
                             srcColor = 0x38bdf8u;
+                        else if (item.sourceKey == L"dingtalk")
+                            srcColor = 0x3b82f6u;
+                        else if (item.sourceKey == L"feishu")
+                            srcColor = 0x14b8a6u;
                         else if (item.sourceKey == L"discord")
                             srcColor = 0x818cf8u;
                         else if (item.sourceKey == L"telegram")

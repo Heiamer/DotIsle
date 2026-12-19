@@ -13,13 +13,15 @@
 
 namespace island::im_aggregator {
 
-/// 支持的 IM 消息来源（微信 / QQ / Discord / Telegram）。
+/// 支持的 IM 消息来源（微信 / QQ / 钉钉 / 飞书 / Discord / Telegram）。
 enum class ImSource {
     Unknown = 0,
     WeChat = 1,
     QQ = 2,
     Discord = 3,
     Telegram = 4,
+    DingTalk = 5,
+    Feishu = 6,
 };
 
 /// IM 消息聚合配置（无损持久化至 Data/settings.json 的 "ImAggregator" 字段）。
@@ -27,10 +29,13 @@ struct ImAggregatorConfig {
     bool enabled = true;
     bool wechat = true;
     bool qq = true;
+    bool dingTalkEnabled = true;
+    bool feishuEnabled = true;
     bool discord = true;
     bool telegram = true;
     int mergeWindowSeconds = 8; // 0..300，同会话防刷屏合并窗口（秒），0 表示禁用合并
     bool privacyMode = false;   // 隐私模式：胶囊/卡片隐藏正文仅显示来源与未读数
+    bool uiaBodyCapture = true; // 轻量 UIA 正文抓取（覆盖微信 PC / 钉钉 / 飞书不发系统 Toast 场景）
 
     void clamp() noexcept;
     [[nodiscard]] bool isSourceEnabled(ImSource source) const noexcept;
@@ -55,8 +60,8 @@ struct ImMessageInput {
 struct ImConversation {
     std::string id; // 归一化主键：<source>:<conversation>
     ImSource source = ImSource::Unknown;
-    std::string sourceKey;      // "wechat" | "qq" | "discord" | "telegram"
-    std::string sourceLabel;    // "微信" | "QQ" | "Discord" | "Telegram"
+    std::string sourceKey;      // "wechat" | "qq" | "dingtalk" | "feishu" | "discord" | "telegram"
+    std::string sourceLabel;    // "微信" | "QQ" | "钉钉" | "飞书" | "Discord" | "Telegram"
     std::string conversation;   // 会话/发送者显示名
     std::string latestPreview;  // 原始最新消息预览
     std::string displayPreview; // 结合隐私模式计算的展示文本
@@ -89,6 +94,8 @@ struct ImSnapshot {
     uint32_t unreadConversationCount = 0;
     uint32_t wechatUnread = 0;
     uint32_t qqUnread = 0;
+    uint32_t dingTalkUnread = 0;
+    uint32_t feishuUnread = 0;
     uint32_t discordUnread = 0;
     uint32_t telegramUnread = 0;
     bool privacyMode = false;
@@ -103,7 +110,7 @@ struct ImSnapshot {
 [[nodiscard]] std::vector<std::string> sourceProcessHints(ImSource source);
 [[nodiscard]] std::vector<std::string> sourceTitleHints(ImSource source);
 
-/// 自动识别微信 / QQ / Discord / Telegram（兼容 Win32/UWP AppUserModelId、进程名、显示名）。
+/// 自动识别微信 / QQ / 钉钉 / 飞书 / Discord / Telegram（兼容 Win32/UWP AppUserModelId、进程名、显示名）。
 [[nodiscard]] ImSource identifySource(std::string_view appId, std::string_view appName = {},
                                       std::string_view processName = {}) noexcept;
 

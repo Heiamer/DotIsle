@@ -1,4 +1,5 @@
 #include "im_aggregator.h"
+#include "im_uia_reader.h"
 #include "music.h"
 
 #include <chrono>
@@ -82,10 +83,25 @@ void testSourceIdentification() {
     CHECK(identifySource("", "电报", "") == ImSource::Telegram);
     CHECK(identifySource("", "", "Telegram.exe") == ImSource::Telegram);
 
+    // 钉钉（DingTalk）
+    CHECK(identifySource("DingTalk", "", "") == ImSource::DingTalk);
+    CHECK(identifySource("com.alibaba.dingtalk", "钉钉", "") == ImSource::DingTalk);
+    CHECK(identifySource("", "钉钉", "") == ImSource::DingTalk);
+    CHECK(identifySource("", "", "C:\\Program Files\\DingDing\\DingTalk.exe") == ImSource::DingTalk);
+
+    // 飞书（Feishu / Lark）
+    CHECK(identifySource("Feishu", "", "") == ImSource::Feishu);
+    CHECK(identifySource("com.bytedance.feishu", "飞书", "") == ImSource::Feishu);
+    CHECK(identifySource("", "飞书", "") == ImSource::Feishu);
+    CHECK(identifySource("", "", "Feishu.exe") == ImSource::Feishu);
+    CHECK(identifySource("", "", "Lark.exe") == ImSource::Feishu);
+    CHECK(identifySource("com.larksuite.lark", "Lark", "") == ImSource::Feishu);
+
     // 排除非目标 IM 或误判应用
     CHECK(identifySource("WXWork", "企业微信", "WXWork.exe") == ImSource::Unknown);
     CHECK(identifySource("QQMusic", "QQ音乐", "QQMusic.exe") == ImSource::Unknown);
     CHECK(identifySource("QQBrowser", "QQ浏览器", "QQBrowser.exe") == ImSource::Unknown);
+    CHECK(identifySource("Skylark", "Skylark", "Skylark.exe") == ImSource::Unknown);
     CHECK(identifySource("Microsoft.Windows.Explorer", "资源管理器", "explorer.exe") == ImSource::Unknown);
 }
 
@@ -336,10 +352,13 @@ void testLosslessSettingsPersistence() {
     CHECK(loaded.qq == true);
 
     loaded.qq = false;
+    loaded.dingTalkEnabled = false;
+    loaded.feishuEnabled = true;
     loaded.discord = true;
     loaded.telegram = false;
     loaded.mergeWindowSeconds = 999; // 应被 clamp 至 300
     loaded.privacyMode = true;
+    loaded.uiaBodyCapture = false;
     CHECK(saveConfigToSettingsJson(settingsPath, loaded));
 
     // 重新读取并验证未知字段完整保留
@@ -347,10 +366,13 @@ void testLosslessSettingsPersistence() {
     CHECK(loadConfigFromSettingsJson(settingsPath, reloaded));
     CHECK(reloaded.wechat == false);
     CHECK(reloaded.qq == false);
+    CHECK(reloaded.dingTalkEnabled == false);
+    CHECK(reloaded.feishuEnabled == true);
     CHECK(reloaded.discord == true);
     CHECK(reloaded.telegram == false);
     CHECK(reloaded.mergeWindowSeconds == 300);
     CHECK(reloaded.privacyMode == true);
+    CHECK(reloaded.uiaBodyCapture == false);
 
     std::ifstream in(settingsPath, std::ios::binary);
     std::ostringstream ss;
@@ -383,6 +405,183 @@ void testRowGeometryHitTest() {
           island::ActivityLayout::ImRowAction::focus);
 }
 
+void testDingTalkAndFeishuAggregationAndFocus() {
+    auto probe = std::make_shared<MockWindowProbe>();
+    probe->windows = {
+        WindowCandidateInfo{0xD101, 3001, true, false, "钉钉", "DingTalk"},
+        WindowCandidateInfo{0xF202, 3002, true, false, "飞书", "Feishu"},
+    };
+    auto adapter = std::make_shared<CascadingWindowFocusAdapter>(probe);
+
+    ImAggregator agg;
+    agg.setWindowFocusAdapter(adapter);
+
+    ImMessageInput dingMsg{};
+    dingMsg.appId = "com.alibaba.dingtalk";
+    dingMsg.conversation = "研发审批群";
+    dingMsg.body = "v5.6.3 发版审批已通过";
+    dingMsg.timestampSec = 4000;
+    auto r1 = agg.ingest(dingMsg);
+    CHECK(r1.accepted);
+    CHECK(r1.source == ImSource::DingTalk);
+
+    ImMessageInput feishuMsg{};
+    feishuMsg.processName = "Lark.exe";
+    feishuMsg.conversation = "DotIsle 核心群";
+    feishuMsg.body = "PR #105 CI 已全绿";
+    feishuMsg.timestampSec = 4010;
+    auto r2 = agg.ingest(feishuMsg);
+    CHECK(r2.accepted);
+    CHECK(r2.source == ImSource::Feishu);
+
+    const auto snap = agg.buildSnapshot();
+    CHECK(snap.dingTalkUnread == 1);
+    CHECK(snap.feishuUnread == 1);
+    CHECK(snap.totalUnread == 2);
+
+    // 验证钉钉与飞书回跳窗口
+    auto f1 = agg.focusConversation(r1.conversationId);
+    CHECK(f1.success);
+    CHECK(f1.focusedHwnd == 0xD101);
+    auto f2 = agg.focusConversation(r2.conversationId);
+    CHECK(f2.success);
+    CHECK(f2.focusedHwnd == 0xF202);
+
+    // 关闭钉钉/飞书开关后不再接收
+    ImAggregatorConfig cfg = agg.config();
+    cfg.dingTalkEnabled = false;
+    cfg.feishuEnabled = false;
+    agg.setConfig(cfg);
+    CHECK(!agg.ingest(dingMsg).accepted);
+    CHECK(!agg.ingest(feishuMsg).accepted);
+}
+
+void testUiaListItemParsingAndIncrementalDedup() {
+    // 1. 进程名到 UIA 目标来源映射
+    CHECK(uiaSourceFromProcessName("C:\\Program Files\\Tencent\\WeChat\\WeChat.exe") == ImSource::WeChat);
+    CHECK(uiaSourceFromProcessName("Weixin.exe") == ImSource::WeChat);
+    CHECK(uiaSourceFromProcessName("DingTalk.exe") == ImSource::DingTalk);
+    CHECK(uiaSourceFromProcessName("Feishu.exe") == ImSource::Feishu);
+    CHECK(uiaSourceFromProcessName("Lark.exe") == ImSource::Feishu);
+    CHECK(uiaSourceFromProcessName("notepad.exe") == ImSource::Unknown);
+
+    // 2. 微信 PC 单行 Name 解析（含未读数与时间戳）
+    UiaRawListItem wxSingle{};
+    wxSingle.source = ImSource::WeChat;
+    wxSingle.name = "张三 3条新消息 晚上一起吃饭吗 14:20";
+    wxSingle.pid = 4100;
+    wxSingle.hwnd = 0x5100;
+    auto wxParsed = parseUiaListItem(wxSingle);
+    CHECK(wxParsed.has_value());
+    CHECK(wxParsed->conversation == "张三");
+    CHECK(wxParsed->unreadCount == 3);
+    CHECK(wxParsed->bodyPreview == "晚上一起吃饭吗");
+
+    // 3. 微信 PC 子节点结构（含 99+ 未读、时间戳、免打扰）
+    UiaRawListItem wxChildren{};
+    wxChildren.source = ImSource::WeChat;
+    wxChildren.childTexts = {"产品研发群", "99+", "[图片] 最新设计稿", "昨天", "消息免打扰"};
+    auto wxChildParsed = parseUiaListItem(wxChildren);
+    CHECK(wxChildParsed.has_value());
+    CHECK(wxChildParsed->conversation == "产品研发群");
+    CHECK(wxChildParsed->unreadCount == 99);
+    CHECK(wxChildParsed->bodyPreview == "[图片] 最新设计稿");
+
+    // 4. 钉钉子节点结构
+    UiaRawListItem dtItem{};
+    dtItem.source = ImSource::DingTalk;
+    dtItem.childTexts = {"研发中心群", "2条未读", "王五: 代码已合并", "10:30"};
+    auto dtParsed = parseUiaListItem(dtItem);
+    CHECK(dtParsed.has_value());
+    CHECK(dtParsed->conversation == "研发中心群");
+    CHECK(dtParsed->unreadCount == 2);
+    CHECK(dtParsed->bodyPreview == "王五: 代码已合并");
+
+    // 5. 飞书括号未读标记
+    UiaRawListItem fsItem{};
+    fsItem.source = ImSource::Feishu;
+    fsItem.name = "DotIsle 项目群 (4) CI 全部通过 15:02";
+    auto fsParsed = parseUiaListItem(fsItem);
+    CHECK(fsParsed.has_value());
+    CHECK(fsParsed->conversation == "DotIsle 项目群");
+    CHECK(fsParsed->unreadCount == 4);
+    CHECK(fsParsed->bodyPreview == "CI 全部通过");
+
+    // 6. 已读会话（无未读数）
+    UiaRawListItem readItem{};
+    readItem.source = ImSource::WeChat;
+    readItem.name = "林清 好的收到 12:00";
+    auto readParsed = parseUiaListItem(readItem);
+    CHECK(readParsed.has_value());
+    CHECK(readParsed->conversation == "林清");
+    CHECK(readParsed->unreadCount == 0);
+    CHECK(readParsed->bodyPreview == "好的收到");
+
+    // 7. 严格增量去重（Watermark / Diff）
+    UiaConversationTracker tracker;
+    // 7a. 已读会话首次观测 -> 不触发
+    auto d0 = tracker.diffAndCollect({*readParsed}, 5000);
+    CHECK(d0.empty());
+
+    // 7b. 未读会话首次观测 -> 触发 1 次
+    UiaParsedConversation conv{ImSource::WeChat, "林清", "第一条真实正文", 1, 4100, 0x5100};
+    auto d1 = tracker.diffAndCollect({conv}, 5003);
+    CHECK(d1.size() == 1);
+    CHECK(d1[0].source == ImSource::WeChat);
+    CHECK(d1[0].conversation == "林清");
+    CHECK(d1[0].body == "第一条真实正文");
+
+    // 7c. 稳态轮询（未读数和正文均未变化）-> 绝不重复触发
+    auto d2 = tracker.diffAndCollect({conv}, 5006);
+    CHECK(d2.empty());
+
+    // 7d. 未读数递增（即使正文相同，例如连续发两条相同内容）-> 触发 1 次
+    conv.unreadCount = 2;
+    auto d3 = tracker.diffAndCollect({conv}, 5009);
+    CHECK(d3.size() == 1);
+
+    // 7e. 未读数不变但正文发生变化 -> 触发 1 次
+    conv.bodyPreview = "第二条更新正文";
+    auto d4 = tracker.diffAndCollect({conv}, 5012);
+    CHECK(d4.size() == 1);
+    CHECK(d4[0].body == "第二条更新正文");
+
+    // 7f. 再次稳态轮询 -> 不触发
+    auto d5 = tracker.diffAndCollect({conv}, 5015);
+    CHECK(d5.empty());
+
+    // 7g. 清零已读后不触发，随后再次产生新未读 -> 重新触发
+    conv.unreadCount = 0;
+    CHECK(tracker.diffAndCollect({conv}, 5018).empty());
+    conv.unreadCount = 1;
+    conv.bodyPreview = "重新发来一条消息";
+    auto d6 = tracker.diffAndCollect({conv}, 5021);
+    CHECK(d6.size() == 1);
+    CHECK(d6[0].body == "重新发来一条消息");
+
+    // 8. 隐私模式联动：UIA 原始正文喂入 ImAggregator，隐私模式下显示遮罩，关闭隐私模式后还原真实正文
+    ImAggregator agg;
+    ImAggregatorConfig cfg{};
+    cfg.privacyMode = true;
+    cfg.mergeWindowSeconds = 0;
+    agg.setConfig(cfg);
+
+    auto ir = agg.ingest(d6[0]);
+    CHECK(ir.accepted);
+    CHECK(ir.displayPreview.find("重新发来一条消息") == std::string::npos);
+    CHECK(ir.displayPreview.find("隐私保护") != std::string::npos);
+
+    auto snapMasked = agg.buildSnapshot();
+    CHECK(snapMasked.conversations.size() == 1);
+    CHECK(snapMasked.conversations[0].latestPreview == "重新发来一条消息");
+    CHECK(snapMasked.conversations[0].displayPreview.find("隐私保护") != std::string::npos);
+
+    cfg.privacyMode = false;
+    agg.setConfig(cfg);
+    auto snapPlain = agg.buildSnapshot();
+    CHECK(snapPlain.conversations[0].displayPreview == "重新发来一条消息");
+}
+
 } // namespace
 
 int main() {
@@ -393,6 +592,8 @@ int main() {
     testWindowFocusMock();
     testLosslessSettingsPersistence();
     testRowGeometryHitTest();
+    testDingTalkAndFeishuAggregationAndFocus();
+    testUiaListItemParsingAndIncrementalDedup();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "im_aggregator_test FAILED with %d failure(s)\n", gFailures);

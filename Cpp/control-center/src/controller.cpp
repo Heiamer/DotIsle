@@ -1005,6 +1005,16 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
         return true;
     }
+    if (item.id == "im_agg_src_dingtalk") {
+        s.imAggregator.dingTalkEnabled = !s.imAggregator.dingTalkEnabled;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
+    if (item.id == "im_agg_src_feishu") {
+        s.imAggregator.feishuEnabled = !s.imAggregator.feishuEnabled;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
     if (item.id == "im_agg_src_discord") {
         s.imAggregator.discord = !s.imAggregator.discord;
         emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
@@ -1020,6 +1030,11 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
         return true;
     }
+    if (item.id == "sw_im_agg_uia_body") {
+        s.imAggregator.uiaBodyCapture = !s.imAggregator.uiaBodyCapture;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
     if (item.id == "btn_im_agg_mark_all_read") {
         for (auto& conv : state_.live.imConversations) {
             conv.unreadCount = 0;
@@ -1027,6 +1042,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         state_.live.imTotalUnread = 0;
         state_.live.imWechatUnread = 0;
         state_.live.imQqUnread = 0;
+        state_.live.imDingTalkUnread = 0;
+        state_.live.imFeishuUnread = 0;
         state_.live.imDiscordUnread = 0;
         state_.live.imTelegramUnread = 0;
         emitExtensionCommand("imAggregatorMarkAllRead", JsonValue::object());
