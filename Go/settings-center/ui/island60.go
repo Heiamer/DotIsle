@@ -409,7 +409,8 @@ func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
 
 func (a *App) islandPreviewCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	card60(c, t, x, y, w, h, 14)
-	heading60(c, "灵动岛实时预览", x+22, y+16, 15, t.text, w-260)
+	heading60(c, "灵动岛实时预览", x+22, y+16, 15, t.text, w-336)
+	Button60(c, t, "练习手势", x+w-302, y+12, 96, 30, "练习手势", "", 1, true, a.startGestureTutorial)
 	segmented60(c, t, []string{"收起", "双活", "展开"}, x+w-194, y+12, 172, 30, a.islandPreview60, func(i int) {
 		a.islandPreview60 = i
 	})
