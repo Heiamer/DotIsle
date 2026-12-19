@@ -9,6 +9,8 @@
 #include "activity.h"
 #include "handles.h"
 #include "music.h"
+#include "clipboard.h"
+#include "clipboard_win32.h"
 
 namespace island {
 class Media;
@@ -21,6 +23,14 @@ struct Settings {
     static constexpr UINT previewMessage = WM_APP+52;
     static constexpr UINT deviceChanged = WM_APP+54;
     static constexpr UINT quickOpen = WM_APP+55, quickReady = WM_APP+56;
+    static constexpr UINT clipboardSummon = WM_APP+57, clipboardWrite = WM_APP+58;
+    std::mutex clipboardLock;
+    std::deque<CapturedClipboard> clipboardCaptured;
+    std::atomic<std::shared_ptr<const ClipboardEntry>> clipboardPendingWrite;
+    std::atomic<bool> clipboardPendingAutoPaste{false};
+    std::atomic<DWORD> clipboardIgnoreSeq{0};
+    std::atomic<bool> clipboardCaptureEnabled{true};
+    std::atomic<bool> clipboardCapturePaused{false};
     struct QuickReply {
         unsigned request{};
         std::wstring token,message;

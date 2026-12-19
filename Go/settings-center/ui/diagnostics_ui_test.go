@@ -84,13 +84,14 @@ func TestMusicPageShowsConnErrInsteadOfWaitingForPlayer(t *testing.T) {
 	a.Connected = false
 	a.ConnErr = "named pipe closed"
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
-	tt := ui.NewTester(func(c *ui.Context) { a.musicPage(c, 0, 0, 820) }, 860, 720)
+	tok := theme60(&a.Palette)
+	tt := ui.NewTester(func(c *ui.Context) { a.musicCard60(c, &tok, 0, 0, 620, 228) }, 640, 240)
 	tt.Frame()
 	if tt.HasText("等待播放器") {
-		t.Fatal("musicPage should not mask ConnErr as waiting for player")
+		t.Fatal("musicCard60 should not mask ConnErr as waiting for player")
 	}
 	if !tt.HasText("连接异常 · named pipe closed") {
-		t.Fatal("musicPage should display ConnErr state")
+		t.Fatal("musicCard60 should display ConnErr state")
 	}
 }
 

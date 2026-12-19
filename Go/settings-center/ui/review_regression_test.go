@@ -87,7 +87,8 @@ func TestMusicUsesNativeSettingsReply(t *testing.T) {
 		t.Fatalf("progress = %v / %v, want 0.25 / 240", fraction, duration)
 	}
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
-	tt := ui.NewTester(func(c *ui.Context) { a.deckLyrics(c, &a.Palette, 0, 0, 600, 200) }, 600, 200)
+	tok := theme60(&a.Palette)
+	tt := ui.NewTester(func(c *ui.Context) { a.musicCard60(c, &tok, 0, 0, 620, 228) }, 640, 240)
 	tt.Frame()
 	if !tt.HasText("这一句歌词") || !tt.HasText("译文") {
 		t.Fatal("the music card must render the native lyricFrame")
