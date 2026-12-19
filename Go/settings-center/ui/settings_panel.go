@@ -196,7 +196,7 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 		Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
 	icon60(c, "search", 23, 62, 16, t.secondary).IgnoreInput(true)
 	old := state.query
-	ui.TextInputBase(c, &state.query).Absolute().Left(45).Top(61).Width(w-62).Height(19).FixedLineHeight(19).
+	MinHitTarget(ui.TextInputBase(c, &state.query).Absolute().Left(45).Top(54).Width(w-62).Height(32).FixedLineHeight(19).
 		Placeholder("搜索设置").Font(textFamily60("搜索设置")).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).
 		Border(0, ui.Transparent).Label("搜索设置").OnTextKey(func(k ui.TextKey) bool {
 		if k.Mods != 0 || k.Key != ui.KeyEnter {
@@ -208,7 +208,7 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 			return true
 		}
 		return false
-	})
+	}))
 	if old != state.query {
 		state.navScroll = ui.ScrollState{}
 	}

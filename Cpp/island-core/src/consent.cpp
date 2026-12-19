@@ -1,6 +1,7 @@
 // 现代化 Direct2D + DirectWrite 自绘免责声明弹窗：
 // 自适应系统深浅色、DWM 原生圆角、平滑滚动与分段排版，彻底取代传统 Win32 灰框文本框。
 #include "store.h"
+#include "music.h"
 #include <bcrypt.h>
 #include <d2d1.h>
 #include <dwmapi.h>
@@ -92,6 +93,12 @@ struct ConsentDialog {
         float ratio = std::clamp(scrollY / maxScroll, 0.f, 1.f);
         float y0 = box.top + 10.f + (trackH - thumbH) * ratio;
         return D2D1::RectF(box.right - 10.f, y0, box.right - 4.f, y0 + thumbH);
+    }
+    D2D1_RECT_F thumbHitRect() const {
+        auto tr = thumbRect();
+        if (tr.bottom <= tr.top) return tr;
+        const Box inflated = inflateHitBox(Box{tr.left, tr.top, tr.right - tr.left, tr.bottom - tr.top});
+        return D2D1::RectF(inflated.left, inflated.top, inflated.left + inflated.width, inflated.top + inflated.height);
     }
 
     static bool hit(D2D1_RECT_F r, float x, float y) {
@@ -364,8 +371,8 @@ struct ConsentDialog {
                 DestroyWindow(hwnd);
                 return 0;
             }
-            auto tr = self->thumbRect();
-            if (tr.bottom > tr.top && x >= tr.left - 6.f && x <= tr.right + 6.f && y >= tr.top && y <= tr.bottom) {
+            auto tr = self->thumbHitRect();
+            if (tr.bottom > tr.top && hit(tr, x, y)) {
                 self->draggingThumb = true;
                 self->dragStartY = y;
                 self->dragStartScroll = self->scrollY;

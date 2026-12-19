@@ -362,7 +362,8 @@ struct SideDockHost {
         // 严禁 1-bit GDI CreateRoundRectRgn 切到 D2D 抗锯齿圆弧导致阶梯锯齿！
         const int guard = static_cast<int>(std::ceil(14.f * dpi / 96.f));
         const float scale = dpi / 96.f;
-        const Box b = previewOnly ? place.capsule : activeBox;
+        const Box visual = previewOnly ? place.capsule : activeBox;
+        const Box b = inflateEdgeHitBox(visual, sidedock::kCanvasWidth, sidedock::kCanvasHeight);
         WindowRegionKey key{};
         key.valid = true;
         key.l1 = std::max(0, static_cast<int>(std::floor(b.left * scale)) - guard);
@@ -723,12 +724,17 @@ struct Host {
 
     void pointer(UINT message, LPARAM param) {
         const float scale = dpi/96.f;
-        const float xpos = GET_X_LPARAM(param)/scale - (canvasWidth-frame.width)/2;
-        const float ypos = GET_Y_LPARAM(param)/scale - top;
+        const float rawX = GET_X_LPARAM(param)/scale, rawY = GET_Y_LPARAM(param)/scale;
+        const float xpos = rawX - (canvasWidth-frame.width)/2;
+        const float ypos = rawY - top;
         MusicLayout layout(frame.width,scale);
         const auto& card = *frame.activity;
         bool music = card.card==Card::music;
-        bool inMain = xpos >= -2.f && xpos <= frame.width + 2.f && ypos >= -2.f && ypos <= frame.height + 2.f;
+        const Box mainHit = inflateEdgeHitBox(
+            Box{(canvasWidth - frame.width) * 0.5f, frame.posY, frame.width, frame.height},
+            canvasWidth, canvasHeight);
+        bool inMain = rawX >= mainHit.left - 2.f && rawX <= mainHit.left + mainHit.width + 2.f &&
+                      rawY >= mainHit.top - 2.f && rawY <= mainHit.top + mainHit.height + 2.f;
         bool inSat = settings.tier==0 && frame.dual && frame.height>=33.f && frame.height<=44.f && Satellite::contains(frame.width,xpos,ypos);
         if (!inMain && !inSat && frame.pressed == Control::none && !dragging && !frame.hiddenStrip) return;
         auto hit = Control::surface;
@@ -751,7 +757,6 @@ struct Host {
             TRACKMOUSEEVENT trackMouse{sizeof(trackMouse), TME_LEAVE, window, 0};
             TrackMouseEvent(&trackMouse);
         }
-        const float rawX = GET_X_LPARAM(param)/scale, rawY = GET_Y_LPARAM(param)/scale;
         if (!frame.hasCursor || std::abs(frame.cursorX - rawX) >= 0.5f || std::abs(frame.cursorY - rawY) >= 0.5f) {
             frame.hasCursor = true;
             frame.cursorX = rawX;
@@ -1213,19 +1218,22 @@ struct Host {
         const int guard = needGlowPad ? static_cast<int>(std::ceil(14.f * scale)) : 2;
         regionGlow = needGlowPad;
         if (frame.hiddenStrip && !frame.morphActive) {
+            const Box stripHit = inflateEdgeHitBox(
+                Box{(canvasWidth - 72.f) * 0.5f, std::max(0.f, frame.posY - 3.f), 72.f, 13.f},
+                canvasWidth, canvasHeight);
             WindowRegionKey key{};
             key.valid = true;
-            key.l1 = static_cast<int>(std::floor((canvasWidth - 72.f) * 0.5f * scale)) - guard;
-            key.r1 = static_cast<int>(std::ceil((canvasWidth + 72.f) * 0.5f * scale)) + guard;
-            key.t1 = static_cast<int>(std::floor(std::max(0.f, frame.posY - 3.f) * scale)) - guard;
-            key.b1 = static_cast<int>(std::ceil((frame.posY + 10.f) * scale)) + guard;
+            key.l1 = static_cast<int>(std::floor(stripHit.left * scale)) - guard;
+            key.r1 = static_cast<int>(std::ceil((stripHit.left + stripHit.width) * scale)) + guard;
+            key.t1 = static_cast<int>(std::floor(stripHit.top * scale)) - guard;
+            key.b1 = static_cast<int>(std::ceil((stripHit.top + stripHit.height) * scale)) + guard;
             key.d1 = 8;
             applyWindowRegion(window, key, regionCache);
             morphing = false;
             regionDual = false;
             regionStrip = true;
-            regionW = 72.f;
-            regionH = 13.f;
+            regionW = stripHit.width;
+            regionH = stripHit.height;
             regionY = frame.posY;
             return;
         }
@@ -1237,12 +1245,15 @@ struct Host {
         regionW = span;
         regionH = depth;
         regionY = yOrigin;
+        const Box hitBox = inflateEdgeHitBox(
+            Box{(canvasWidth - span) * 0.5f, yOrigin, span, depth},
+            canvasWidth, canvasHeight);
         WindowRegionKey key{};
         key.valid = true;
-        key.l1 = static_cast<int>(std::floor((canvasWidth-span)*0.5f*scale))-guard;
-        key.r1 = static_cast<int>(std::ceil((canvasWidth+span)*0.5f*scale))+guard;
-        key.t1 = static_cast<int>(std::floor(yOrigin*scale))-guard;
-        key.b1 = static_cast<int>(std::ceil((yOrigin+depth)*scale))+guard;
+        key.l1 = static_cast<int>(std::floor(hitBox.left * scale)) - guard;
+        key.r1 = static_cast<int>(std::ceil((hitBox.left + hitBox.width) * scale)) + guard;
+        key.t1 = static_cast<int>(std::floor(hitBox.top * scale)) - guard;
+        key.b1 = static_cast<int>(std::ceil((hitBox.top + hitBox.height) * scale)) + guard;
         key.d1 = std::lround(corner*2*scale)+2*guard;
         if (!frame.topSnapPreview && frame.dual && frame.height>=33.f && frame.height<=44.f) {
             const float center = Satellite::center(span);
@@ -2403,7 +2414,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             host.dirty = true;
         }
         const auto& card = *host.frame.activity;
-        bool inCapsule = self->place.capsule.contains(x, y);
+        bool inCapsule = inflateEdgeHitBox(self->place.capsule, sidedock::kCanvasWidth, sidedock::kCanvasHeight).contains(x, y);
         bool inCard = self->expanded && self->place.card.contains(x, y);
         if (!self->hovered && (inCapsule || inCard)) {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};

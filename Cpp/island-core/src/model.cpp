@@ -1360,6 +1360,7 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"compactWidth",num(measured ? server.compactWidth.load() : nominal));
     state.SetNamedValue(L"compactSecondary",str(music && live && !live->line.empty() && activity->compactTranslation && !activity->mini ? View(live->translation) : View{}));
     state.SetNamedValue(L"compactHeight",num(activity->mini ? 14 : 42));
+    state.SetNamedValue(L"compactHitHeight",num(std::max(activity->mini ? 14 : 42, 24)));
     Array list;
     for (auto& component : components) list.Append(str(component));
     state.SetNamedValue(L"components",list);

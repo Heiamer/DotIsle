@@ -179,12 +179,16 @@ struct RuntimeInputs {
     SuppressionMap suppressionMap;
 };
 
+inline constexpr float kMinHitTargetDip = 24.f;
+
 struct FramePlan {
     Shape shape = Shape::Hidden;
     Pacing pacing = Pacing::Stopped;
     float targetWidthDip = 0.f;
     float targetHeightDip = 0.f;
     float targetRadiusDip = 0.f;
+    float hitWidthDip = 0.f;
+    float hitHeightDip = 0.f;
     SlotItem primary{};
     std::optional<SlotItem> secondary;
     std::vector<StripTile> stripTiles;

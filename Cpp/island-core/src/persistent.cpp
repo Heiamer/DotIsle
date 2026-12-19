@@ -396,11 +396,15 @@ FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const
             fp.targetWidthDip = 120.f;
             fp.targetHeightDip = 6.f;
             fp.targetRadiusDip = 3.f;
+            fp.hitWidthDip = std::max(fp.targetWidthDip, kMinHitTargetDip);
+            fp.hitHeightDip = std::max(fp.targetHeightDip, kMinHitTargetDip);
         } else {
             fp.shape = Shape::EdgePeekSide;
             fp.targetWidthDip = 28.f;
             fp.targetHeightDip = 88.f;
             fp.targetRadiusDip = 14.f;
+            fp.hitWidthDip = std::max(fp.targetWidthDip, kMinHitTargetDip);
+            fp.hitHeightDip = std::max(fp.targetHeightDip, kMinHitTargetDip);
         }
         fp.pacing = paceWithAnim(Pacing::EventDriven);
         return fp;
