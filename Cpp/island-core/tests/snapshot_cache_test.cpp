@@ -314,8 +314,8 @@ int main(int argc, char** argv) {
     try {
         Settings server;
         server.name = L"LyricIsland.Settings.test.snapshot_cache";
-        server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
         auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr),
                                     nullptr);
         expect(host != nullptr, "snapshot_cache host window");

@@ -5,6 +5,7 @@
 #include <bcrypt.h>
 #include <roapi.h>
 #include <winhttp.h>
+#include "handles.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -19,18 +20,6 @@ namespace {
 struct WorkerDone {
     std::atomic<bool>& running;
     ~WorkerDone() { running.store(false, std::memory_order_release); }
-};
-
-struct WinHttpHandle {
-    HINTERNET h = nullptr;
-    WinHttpHandle() = default;
-    explicit WinHttpHandle(HINTERNET handle) : h(handle) {}
-    ~WinHttpHandle() {
-        if (h) WinHttpCloseHandle(h);
-    }
-    WinHttpHandle(const WinHttpHandle&) = delete;
-    WinHttpHandle& operator=(const WinHttpHandle&) = delete;
-    operator HINTERNET() const { return h; }
 };
 
 bool parseUrl(const std::wstring& url, std::wstring& host, INTERNET_PORT& port, std::wstring& path, bool& isHttps,
@@ -86,37 +75,37 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         err = L"更新地址不受信任或无效";
         return false;
     }
-    WinHttpHandle session(WinHttpOpen(L"DotIsle-Updater/5.6.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    UniqueWinHttp session(WinHttpOpen(L"DotIsle-Updater/5.6.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) {
         err = L"无法初始化网络会话";
         return false;
     }
-    WinHttpSetTimeouts(session, 10000, 10000, 15000, 30000);
-    WinHttpHandle connect(WinHttpConnect(session, host.c_str(), port, 0));
+    WinHttpSetTimeouts(session.get(), 10000, 10000, 15000, 30000);
+    UniqueWinHttp connect(WinHttpConnect(session.get(), host.c_str(), port, 0));
     if (!connect) {
         err = L"无法连接更新服务器";
         return false;
     }
     DWORD flags = isHttps ? WINHTTP_FLAG_SECURE : 0;
-    WinHttpHandle req(WinHttpOpenRequest(connect, resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr,
+    UniqueWinHttp req(WinHttpOpenRequest(connect.get(), resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr,
                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!req) {
         err = L"无法创建网络请求";
         return false;
     }
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+    WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
     const wchar_t* hdrs =
         L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.2\r\n";
-    if (!WinHttpSendRequest(req, hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(req, nullptr)) {
+    if (!WinHttpSendRequest(req.get(), hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(req.get(), nullptr)) {
         err = L"连接更新源超时或失败";
         return false;
     }
     wchar_t finalUrlBuf[2048]{};
     DWORD finalUrlBytes = sizeof(finalUrlBuf);
-    if (!WinHttpQueryOption(req, WINHTTP_OPTION_URL, finalUrlBuf, &finalUrlBytes)) {
+    if (!WinHttpQueryOption(req.get(), WINHTTP_OPTION_URL, finalUrlBuf, &finalUrlBytes)) {
         err = L"无法校验更新重定向地址";
         return false;
     }
@@ -127,7 +116,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         return false;
     }
     DWORD status = 0, statusSize = sizeof(status);
-    WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+    WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                         &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
     if (status < 200 || status >= 300) {
         err = L"更新源返回状态码 " + std::to_wstring(status);
@@ -140,7 +129,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     uint64_t total = 0;
     wchar_t clBuf[64]{};
     DWORD clSize = sizeof(clBuf);
-    if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, clBuf, &clSize,
+    if (WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, clBuf, &clSize,
                             WINHTTP_NO_HEADER_INDEX)) {
         total = _wcstoui64(clBuf, nullptr, 10);
     }
@@ -170,14 +159,14 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
             return false;
         }
         DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(req, &avail)) {
+        if (!WinHttpQueryDataAvailable(req.get(), &avail)) {
             err = L"读取更新数据失败";
             return false;
         }
         if (avail == 0) break;
         DWORD toRead = static_cast<DWORD>(std::min<size_t>(avail, buf.size()));
         DWORD got = 0;
-        if (!WinHttpReadData(req, buf.data(), toRead, &got)) {
+        if (!WinHttpReadData(req.get(), buf.data(), toRead, &got)) {
             err = L"下载数据中断";
             return false;
         }

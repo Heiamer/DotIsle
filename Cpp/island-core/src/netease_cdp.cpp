@@ -3,6 +3,7 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <winhttp.h>
+#include "handles.h"
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
@@ -15,16 +16,6 @@ using namespace winrt::Windows::Data::Json;
 namespace fs = std::filesystem;
 
 namespace {
-struct HttpHandle {
-    HINTERNET h{};
-    ~HttpHandle() {
-        if (h) WinHttpCloseHandle(h);
-    }
-    HttpHandle(const HttpHandle&) = delete;
-    HttpHandle& operator=(const HttpHandle&) = delete;
-    explicit HttpHandle(HINTERNET handle) : h(handle) {}
-};
-
 constexpr char kTimelineJs[] = R"JS((() => {
   if (location.href.split(/[?#]/)[0] !== 'orpheus://orpheus/pub/app.html') throw Error('page_mismatch');
   const element = document.getElementById('root');
@@ -144,28 +135,28 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
     auto activePid = NeteaseCdp::findListenerPid(port);
     if (!activePid || *activePid != pid) return {};
 
-    HttpHandle session(WinHttpOpen(L"DotIsle/5.6.2 LocalMusicControl", WINHTTP_ACCESS_TYPE_NO_PROXY,
-                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!session.h) return {};
-    WinHttpSetTimeouts(session.h, 350, 350, 500, 700);
-    HttpHandle conn(WinHttpConnect(session.h, L"127.0.0.1", port, 0));
-    if (!conn.h) return {};
+    UniqueWinHttp session(WinHttpOpen(L"DotIsle/5.6.2 LocalMusicControl", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    if (!session) return {};
+    WinHttpSetTimeouts(session.get(), 350, 350, 500, 700);
+    UniqueWinHttp conn(WinHttpConnect(session.get(), L"127.0.0.1", port, 0));
+    if (!conn) return {};
 
     // 1. GET /json/list
-    HttpHandle listReq(WinHttpOpenRequest(conn.h, L"GET", L"/json/list", nullptr, WINHTTP_NO_REFERER,
-                                          WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
-    if (!listReq.h) return {};
+    UniqueWinHttp listReq(WinHttpOpenRequest(conn.get(), L"GET", L"/json/list", nullptr, WINHTTP_NO_REFERER,
+                                             WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
+    if (!listReq) return {};
     DWORD noRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    WinHttpSetOption(listReq.h, WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
-    if (!WinHttpSendRequest(listReq.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(listReq.h, nullptr))
+    WinHttpSetOption(listReq.get(), WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
+    if (!WinHttpSendRequest(listReq.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(listReq.get(), nullptr))
         return {};
 
     std::string body;
     while (body.size() < 65536) {
         char buf[4096];
         DWORD read = 0;
-        if (!WinHttpReadData(listReq.h, buf, sizeof(buf), &read) || read == 0) break;
+        if (!WinHttpReadData(listReq.get(), buf, sizeof(buf), &read) || read == 0) break;
         body.append(buf, read);
     }
     JsonArray pages{nullptr};
@@ -189,21 +180,21 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
 
     // 2. WebSocket Upgrade + Runtime.evaluate
     std::wstring wPath(wsPath.begin(), wsPath.end());
-    HttpHandle wsReq(WinHttpOpenRequest(conn.h, L"GET", wPath.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                        WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
-    if (!wsReq.h) return {};
-    WinHttpSetOption(wsReq.h, WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
-    if (!WinHttpSetOption(wsReq.h, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0)) return {};
-    if (!WinHttpSendRequest(wsReq.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(wsReq.h, nullptr))
+    UniqueWinHttp wsReq(WinHttpOpenRequest(conn.get(), L"GET", wPath.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                           WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
+    if (!wsReq) return {};
+    WinHttpSetOption(wsReq.get(), WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
+    if (!WinHttpSetOption(wsReq.get(), WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0)) return {};
+    if (!WinHttpSendRequest(wsReq.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(wsReq.get(), nullptr))
         return {};
     DWORD status = 0, stSize = sizeof(status);
-    WinHttpQueryHeaders(wsReq.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                        &status, &stSize, WINHTTP_NO_HEADER_INDEX);
+    WinHttpQueryHeaders(wsReq.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &stSize, WINHTTP_NO_HEADER_INDEX);
     if (status != 101) return {};
 
-    HttpHandle sock(WinHttpWebSocketCompleteUpgrade(wsReq.h, 0));
-    if (!sock.h) return {};
+    UniqueWinHttp sock(WinHttpWebSocketCompleteUpgrade(wsReq.get(), 0));
+    if (!sock) return {};
 
     JsonObject params, cmd;
     params.SetNamedValue(L"expression", JsonValue::CreateStringValue(winrt::to_hstring(expr)));
@@ -215,7 +206,7 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
     cmd.SetNamedValue(L"params", params);
     std::string payload = winrt::to_string(cmd.Stringify());
 
-    if (WinHttpWebSocketSend(sock.h, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, payload.data(),
+    if (WinHttpWebSocketSend(sock.get(), WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, payload.data(),
                              static_cast<DWORD>(payload.size())) != ERROR_SUCCESS) {
         return {};
     }
@@ -225,7 +216,7 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
         char buf[8192];
         DWORD read = 0;
         WINHTTP_WEB_SOCKET_BUFFER_TYPE kind{};
-        if (WinHttpWebSocketReceive(sock.h, buf, sizeof(buf), &read, &kind) != ERROR_SUCCESS) return {};
+        if (WinHttpWebSocketReceive(sock.get(), buf, sizeof(buf), &read, &kind) != ERROR_SUCCESS) return {};
         if (kind == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) return {};
         if (msg.size() + read > 65536) return {};
         msg.append(buf, read);
