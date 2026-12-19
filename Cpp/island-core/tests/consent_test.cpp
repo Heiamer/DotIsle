@@ -166,7 +166,7 @@ void checkLongDisclaimerScrollSpaceAcceptanceAndReceipt() {
     expect(std::filesystem::exists(receiptPath), "consent.json receipt must be written");
     auto receipt = Object::Parse(readJson(receiptPath));
     expect(receipt.GetNamedBoolean(L"accepted", false), "receipt accepted flag");
-    expect(field(receipt, L"appVersion") == L"5.6.2", "receipt appVersion");
+    expect(field(receipt, L"appVersion") == L"5.6.3", "receipt appVersion");
     expect(field(receipt, L"revision") == L"2026-11-17.1", "receipt revision");
     expect(field(receipt, L"sha256").size() == 64, "receipt sha256 length");
     expect(receipt.GetNamedNumber(L"acceptedAtUnix", 0) > 0, "receipt acceptedAtUnix");

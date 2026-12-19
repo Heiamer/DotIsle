@@ -15,7 +15,10 @@
 #include "sound.h"
 #include "sources.h"
 #include "model.h"
+#include "display_link.h"
+#include "telemetry.h"
 #include "widget_grid.h"
+#include <atomic>
 #include <bit>
 #include <cstdio>
 #include <fstream>
@@ -1099,6 +1102,8 @@ int main() {
     winrt::init_apartment();
     try {
         checkAbi();
+        checkDisplayLinks();
+        checkSmartDefaultsAndUpgradePreservation();
         checkSurfaceLayout();
         checkPluginButtons();
         checkAiQuotaSourceRemove();
