@@ -51,7 +51,9 @@ func (a *App) loadCenterLayout() {
 		a.homeView60 = 1
 	}
 	if err != nil {
-		a.pushToast("布局读取失败：" + err.Error())
+		msg := "布局读取失败：" + err.Error()
+		a.recordError("布局", msg)
+		a.pushToast(msg)
 	}
 }
 

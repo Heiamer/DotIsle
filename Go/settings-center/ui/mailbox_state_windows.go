@@ -140,8 +140,19 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 			cursor.Observe(*initial)
 		}
 		for ctx.Err() == nil {
-			request, stop := context.WithTimeout(ctx, 14*time.Second)
-			inbox, err := mailbox.Recent(request, account)
+			request, stop := context.WithTimeout(ctx, 20*time.Second)
+			var fresh []mailbox.Message
+			inbox, bodies, err := mailbox.RecentWithBodies(request, account, func(inbox mailbox.Inbox) []uint32 {
+				fresh = cursor.Observe(inbox)
+				if !a.mailOtpEnabled.Load() || len(fresh) == 0 {
+					return nil
+				}
+				uids := make([]uint32, len(fresh))
+				for i, msg := range fresh {
+					uids[i] = msg.UID
+				}
+				return uids
+			})
 			stop()
 			if ctx.Err() != nil {
 				return
@@ -166,20 +177,14 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 					a.Refresh()
 				}
 			})
-			if err == nil {
-				fresh := cursor.Observe(inbox)
-				if a.mailOtpEnabled.Load() {
-					for _, msg := range fresh {
-						req, cancelBody := context.WithTimeout(ctx, 12*time.Second)
-						text, _ := mailbox.Body(req, account, inbox.Validity, msg.UID)
-						cancelBody()
-						if ctx.Err() != nil || !a.mailOtpEnabled.Load() {
-							break
-						}
-						sealed, err := mailbox.SealCodeEnvelope(msg.Subject, text)
-						if err == nil && ctx.Err() == nil {
-							_, _ = island.Request("mailOtp", map[string]any{"sealed": sealed})
-						}
+			if err == nil && a.mailOtpEnabled.Load() {
+				for _, msg := range fresh {
+					if ctx.Err() != nil || !a.mailOtpEnabled.Load() {
+						break
+					}
+					sealed, err := mailbox.SealCodeEnvelope(msg.Subject, bodies[msg.UID])
+					if err == nil && ctx.Err() == nil {
+						_, _ = island.Request("mailOtp", map[string]any{"sealed": sealed})
 					}
 				}
 			}

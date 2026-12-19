@@ -95,6 +95,9 @@ var settingsCategories = []settingCategory{
 				{4, "WeatherAlertsEnabled", "降水与降雪提醒", "天气 降雨 降雪 提醒 weather alert", "WeatherAlertsEnabled", 0},
 				{4, "ControlCenterStartPage", "控制中心打开页面", "启动页 默认页面 start page", "ControlCenterStartPage", 0},
 				{4, "QuickReminderHotkey", "全局快捷键", "快速提醒 快捷键 hotkey", "QuickReminderHotkey", 0},
+				{4, "IslandExpandHotkey", "展开 / 收起灵动岛", "灵动岛 快捷键 展开 收起 hotkey", "IslandExpandHotkey", 0},
+				{4, "IslandToggleVisibleHotkey", "显示 / 隐藏灵动岛", "灵动岛 快捷键 显示 隐藏 hotkey", "IslandToggleVisibleHotkey", 0},
+				{4, "IslandCycleHotkey", "切换岛面活动", "灵动岛 快捷键 切换 活动 hotkey", "IslandCycleHotkey", 0},
 				{4, "IslandFontFamily", "字体与作用范围", "灵动岛字体 控制中心字体 选择字体 font family", "IslandFontFamily", 0},
 			},
 		},
@@ -359,12 +362,13 @@ var settingsCategories = []settingCategory{
 		{
 			tab:    3,
 			name:   "关于与更新",
-			detail: "查看版本、更新说明，管理更新源与渠道。",
-			tags:   "检查更新 OTA 正式版 测试版 GitCode GitHub 版本",
+			detail: "查看版本、更新说明，管理更新源与渠道，导出诊断包与反馈问题。",
+			tags:   "检查更新 OTA 正式版 测试版 Gitee GitCode GitHub 版本 诊断 日志 错误 反馈 问题 文档 数据目录",
 			controls: []settingControl{
 				{3, "UpdateChannel", "更新渠道", "正式版 测试版 stable beta channel", "UpdateChannel", 0},
 				{3, "UpdateSource", "更新源", "GitCode GitHub 镜像 update source", "UpdateSource", 0},
 				{3, "AutoCheckUpdatesEnabled", "自动检查更新", "后台检查 OTA 自动更新 auto update", "AutoCheckUpdatesEnabled", 0},
+				{3, "DiagnosticsSupport", "诊断与支持", "导出诊断包 日志 数据目录 反馈问题 文档 diagnostics logs", "DiagnosticsSupport", 0},
 			},
 		},
 		{

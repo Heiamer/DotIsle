@@ -79,6 +79,12 @@
 | `DotIsle-<版本>-Source.zip` | **源码包**：对应发行版本的完整源码与资源归档。 |
 | `DotIsle-<版本>-SHA256.txt` | **校验清单**：所有发行文件的 SHA-256 哈希校验值。 |
 
+使用 GitHub CLI 验证任意发行包的 SLSA 构建溯源（Provenance）：
+
+```powershell
+gh attestation verify <file> --repo Heiamer/DotIsle
+```
+
 ### 上手步骤
 
 1. **安装或解压**：运行安装程序，或将便携包完整解压至可写目录（切勿在压缩包内直接双击运行）。

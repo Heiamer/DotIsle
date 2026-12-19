@@ -130,7 +130,9 @@ func (a *App) saveCenterLayout60() {
 		return
 	}
 	if err := prefs.SaveCenterLayout(filepath.Join(a.Data, "center-layout.json"), a.layout); err != nil {
-		a.pushToast("布局保存失败：" + err.Error())
+		msg := "布局保存失败：" + err.Error()
+		a.recordError("布局", msg)
+		a.pushToast(msg)
 	}
 }
 

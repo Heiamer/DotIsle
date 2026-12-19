@@ -25,11 +25,11 @@ concurrency:
 
 jobs:
   mirrors:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
       run:
-        shell: pwsh
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,41 +40,82 @@ jobs:
           python-version: "3.12"
 
       - name: Resolve release version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $version='${{ inputs.version }}'
-          if($version -notmatch '^\d+\.\d+\.\d+(-rc[1-9]\d*)?$'){throw "Invalid version $version"}
-          "VERSION=$version" >> $env:GITHUB_ENV
+          version="$INPUT_VERSION"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$ ]]; then
+            echo "::error::Invalid version ${version}"
+            exit 1
+          fi
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
 
       - name: Download the mirror asset pair from the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          New-Item -ItemType Directory -Force assets | Out-Null
-          gh release download "v$env:VERSION" --repo $env:GITHUB_REPOSITORY --dir assets --clobber --pattern "LyricIsland-$env:VERSION-Portable.zip" --pattern "LyricIsland-$env:VERSION-SHA256.txt" --pattern "DotIsle-$env:VERSION-Notes.md"
-          if($LASTEXITCODE -ne 0){throw 'Draft release asset download failed'}
+          mkdir -p assets
+          gh release download "v${VERSION}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir assets \
+            --clobber \
+            --pattern "LyricIsland-${VERSION}-Portable.zip" \
+            --pattern "LyricIsland-${VERSION}-SHA256.txt" \
+            --pattern "DotIsle-${VERSION}-Notes.md"
 
       - name: Publish to Gitee and GitCode mirrors
         env:
+          INPUT_CHANNELS: ${{ inputs.channels }}
+          INPUT_REPLACE: ${{ inputs.replace }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
         run: |
-          $extra=@('--channels', '${{ inputs.channels }}')
-          if('${{ inputs.replace }}' -eq 'true'){$extra += '--replace'}
-          python build/publish_release_channels.py --version $env:VERSION --assets-dir assets --notes-file "assets/DotIsle-$env:VERSION-Notes.md" @extra
-          if($LASTEXITCODE -ne 0){throw 'Mirror publish failed'}
+          if [[ -z "${INPUT_CHANNELS//[[:space:]]/}" ]]; then
+            echo "::error::Invalid channels: value cannot be empty"
+            exit 1
+          fi
+          validated_channels=()
+          while IFS= read -r -d ',' raw_channel; do
+            channel="${raw_channel#"${raw_channel%%[![:space:]]*}"}"
+            channel="${channel%"${channel##*[![:space:]]}"}"
+            case "$channel" in
+              gitee|gitcode)
+                validated_channels+=("$channel")
+                ;;
+              *)
+                echo "::error::Invalid channel: ${channel}"
+                exit 1
+                ;;
+            esac
+          done < <(printf '%s,' "$INPUT_CHANNELS")
+          if (( ${#validated_channels[@]} == 0 )); then
+            echo "::error::Invalid channels: value cannot be empty"
+            exit 1
+          fi
+          channels_arg="$(IFS=','; echo "${validated_channels[*]}")"
+          extra_args=(--channels "$channels_arg")
+          if [[ "$INPUT_REPLACE" == "true" ]]; then
+            extra_args+=(--replace)
+          fi
+          python3 build/publish_release_channels.py \
+            --version "$VERSION" \
+            --assets-dir assets \
+            --notes-file "assets/DotIsle-${VERSION}-Notes.md" \
+            "${extra_args[@]}"
 
       - name: Publish the GitHub release when it is still a draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag="v$env:VERSION"
-          $json=gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft
-          if($LASTEXITCODE -ne 0){throw "Release $tag is missing"}
-          $state=$json | ConvertFrom-Json
-          if($state.isDraft){
-            gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false --prerelease=false --latest
-            if($LASTEXITCODE -ne 0){throw 'Release publish failed'}
-            Write-Host "Published $tag"
-          }else{
-            Write-Host "Release $tag is already published; skipping"
-          }
+          tag="v${VERSION}"
+          is_draft="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
+          if [[ "$is_draft" == "true" ]]; then
+            if [[ "$VERSION" == *-rc* ]]; then
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=true --latest=false
+            else
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
+            fi
+            echo "Published ${tag}"
+          else
+            echo "Release ${tag} is already published; skipping"
+          fi

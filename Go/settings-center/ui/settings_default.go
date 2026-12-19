@@ -208,5 +208,26 @@ func (a *App) aboutBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	a.markSettingControl(c, p, "AutoCheckUpdatesEnabled", x, y, w, 88)
 	on := a.leafBool("AutoCheckUpdatesEnabled", true)
 	ToggleRow(c, p, "自动检查更新", x+24, y+8, w-48, "自动检查更新", "后台检查，下载和安装由你确认", on, func() { a.pushNative("AutoCheckUpdatesEnabled", !on) })
-	return y + 104
+	y += 104
+
+	// Diagnostics and Support card (local-only bundle export, data folder, GitHub Issues, docs).
+	settingCard(c, x, y, w, 196, s.Container).Label("诊断与支持卡片")
+	a.markSettingControl(c, p, "DiagnosticsSupport", x, y, w, 196)
+	Label(c, "诊断与支持", x+24, y+18, 14, s.OnSurface, true, w-48)
+	Label(c, "所有诊断信息仅保存在本机并自动剔除敏感凭据，导出后可附加到问题反馈中", x+24, y+44, 12, s.OnSurfaceVariant, false, w-48)
+	btnGap := float32(12)
+	btnW := (w - 48 - btnGap) / 2
+	exportLabel := "导出诊断包"
+	if a.diagnosticsExporting {
+		exportLabel = "正在导出…"
+	}
+	Button(c, p, "导出诊断包", x+24, y+82, btnW, 40, exportLabel, "", false, !a.diagnosticsExporting, a.exportDiagnosticsBundle)
+	Button(c, p, "打开数据目录", x+24+btnW+btnGap, y+82, btnW, 40, "打开数据目录", "", true, true, a.openDataFolder)
+	Button(c, p, "反馈问题", x+24, y+134, btnW, 40, "反馈问题", "", true, true, func() {
+		a.openSupportLink("反馈问题", dotisleIssuesURL)
+	})
+	Button(c, p, "文档与常见问题", x+24+btnW+btnGap, y+134, btnW, 40, "文档与常见问题", "", true, true, func() {
+		a.openSupportLink("文档与常见问题", dotisleDocsURL)
+	})
+	return y + 212
 }

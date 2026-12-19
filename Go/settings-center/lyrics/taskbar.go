@@ -180,6 +180,7 @@ func (c *client) tbSearch(ctx context.Context, r request) ([]hit, error) {
 	}
 	seen := map[string]bool{}
 	var ranked []hit
+	query := tbPrepareQuery(r)
 	for _, h := range out {
 		id := h.ID
 		if r.Source == "QQMusic" {
@@ -193,7 +194,7 @@ func (c *client) tbSearch(ctx context.Context, r request) ([]hit, error) {
 			continue
 		}
 		seen[id] = true
-		score := tbScore(r, h)
+		score := query.score(h)
 		if score >= 80 {
 			h.Extra["score"] = strconv.Itoa(score)
 			ranked = append(ranked, h)

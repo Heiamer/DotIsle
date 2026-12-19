@@ -4,9 +4,11 @@ package ui
 import (
 	"fmt"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"
@@ -125,6 +127,16 @@ type App struct {
 	onRequest      func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
 	frameNow       time.Time
 	contentMounted bool
+
+	// Persistent error history drawer, live health banner, and diagnostics export.
+	errorHistory             []diagnostics.ErrorEntry
+	errorNextID              int
+	errorDrawerOpen          bool
+	errorDrawerScroll        ui.ScrollState
+	healthBannerDismissedKey string
+	lastRecordedConnErr      string
+	lastRecordedBackendErr   string
+	diagnosticsExporting     bool
 
 	// Dialog switches owned by the page layer.
 	showQuickReminder   bool
@@ -344,6 +356,23 @@ func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) 
 	a.syncMailRuntime(connected)
 	a.ConnErr = connErr
 	a.packetAt = time.Now()
+	trimmedConnErr := strings.TrimSpace(connErr)
+	if trimmedConnErr == "" {
+		a.lastRecordedConnErr = ""
+	} else if trimmedConnErr != a.lastRecordedConnErr {
+		a.lastRecordedConnErr = trimmedConnErr
+		a.recordError("连接", trimmedConnErr)
+	}
+	trimmedBackendErr := a.backendLastError()
+	if trimmedBackendErr == "" {
+		a.lastRecordedBackendErr = ""
+	} else if trimmedBackendErr != a.lastRecordedBackendErr {
+		a.lastRecordedBackendErr = trimmedBackendErr
+		a.recordError("核心服务", trimmedBackendErr)
+	}
+	if a.healthStatus60().level == healthHealthy {
+		a.healthBannerDismissedKey = ""
+	}
 	a.Refresh()
 	if connErr != lastTracedErr {
 		lastTracedErr = connErr
@@ -505,7 +534,9 @@ func (a *App) toggleDark() {
 func (a *App) savePrefs() {
 	path, _, _ := prefs.Paths(a.Data)
 	if err := prefs.Save(path, &a.Prefs); err != nil {
-		a.pushToast("偏好保存失败：" + err.Error())
+		msg := "偏好保存失败：" + err.Error()
+		a.recordError("偏好设置", msg)
+		a.pushToast(msg)
 	}
 }
 
