@@ -9,6 +9,14 @@
 #include <wrl/client.h>
 
 namespace island {
+#ifdef DOTISLE_VERSION_STR
+#define DOTISLE_WIDEN2(x) L##x
+#define DOTISLE_WIDEN(x) DOTISLE_WIDEN2(x)
+static constexpr const wchar_t* kActiveBuildVersion = DOTISLE_WIDEN(DOTISLE_VERSION_STR);
+#else
+static constexpr const wchar_t* kActiveBuildVersion = UpdaterService::kCurrentVersion;
+#endif
+
 static bool saveCoverPreviewPng(const Artwork& art, const Path& target) {
     if (art.pixels.size() < static_cast<size_t>(Artwork::side) * Artwork::side * 4) return false;
     Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
@@ -184,7 +192,7 @@ static Object defaults() {
         "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
         "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
         "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
-        "QuickReminderHotkey":"",
+        "QuickReminderHotkey":"","IslandExpandHotkey":"","IslandToggleVisibleHotkey":"","IslandCycleHotkey":"",
         "ClipboardEnabled":true,"ClipboardHotkey":"Ctrl+Shift+V","ClipboardHistoryLimit":30,
         "ClipboardPaused":false,"ClipboardAutoPaste":false,
         "ClipboardExcludedApps":["KeePass.exe","KeePassXC.exe","1Password.exe","Bitwarden.exe"],
@@ -262,11 +270,26 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
         }
     }
     server.mediaPolicy.store(policyOf(config));
+    struct HotkeySpec {
+        HotkeySlot slot;
+        const wchar_t* settingKey;
+        const wchar_t* snapshotValueKey;
+        const wchar_t* snapshotActiveKey;
+        const wchar_t* label;
+    };
+    static constexpr HotkeySpec kHotkeySpecs[] = {
+        {HotkeySlot::quickReminder,       L"QuickReminderHotkey",       L"quickHotkey",               L"quickHotkeyActive",               L"快速提醒快捷键"},
+        {HotkeySlot::islandExpand,        L"IslandExpandHotkey",        L"islandExpandHotkey",        L"islandExpandHotkeyActive",        L"展开/收起灵动岛快捷键"},
+        {HotkeySlot::islandToggleVisible, L"IslandToggleVisibleHotkey", L"islandToggleVisibleHotkey", L"islandToggleVisibleHotkeyActive", L"显示/隐藏灵动岛快捷键"},
+        {HotkeySlot::islandCycle,         L"IslandCycleHotkey",         L"islandCycleHotkey",         L"islandCycleHotkeyActive",         L"切换岛面活动快捷键"},
+    };
     if (server.media && !testPipe()) {
-        try { binding.change(Shortcut::parse(field(config,L"QuickReminderHotkey"))); }
-        catch (const wchar_t* message) { error = message; }
+        for (const auto& spec : kHotkeySpecs) {
+            try { binding.change(spec.slot, Shortcut::parse(field(config, spec.settingKey))); }
+            catch (const wchar_t* message) { error = Text(spec.label) + L"：" + message; }
+        }
         try {
-            clipboardBinding.change(Shortcut::parse(field(config,L"ClipboardHotkey",L"Ctrl+Shift+V")));
+            binding.change(HotkeySlot::clipboard, Shortcut::parse(field(config, L"ClipboardHotkey", L"Ctrl+Shift+V")));
             clipboardHotkeyError.clear();
         } catch (const wchar_t* message) {
             clipboardHotkeyError = message;
@@ -297,7 +320,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     refreshWidgetSources();
     hydrationDate = field(config,L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));
-    metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
+    telemetry.start(window, server.stop.value, server.telemetryReady.value, buildTelemetryConfig());
     publish();
     // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程
     if (server.media && !testPipe() && !config.GetNamedBoolean(L"GesturePracticeSeen", false)) {
@@ -309,6 +332,56 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     } else if ((server.media && !testPipe()) || (testPipe() && !environment(L"DOTISLE_TEST_WIDGETS").empty())) {
         try { startCenter(true); } catch (...) { error=L"无法启动本地 API 和控制中心"; }
     }
+}
+
+Model::~Model() {
+    telemetry.stop();
+}
+
+TelemetryConfig Model::buildTelemetryConfig() const {
+    TelemetryConfig cfg;
+    const bool production = server.media && !testPipe();
+    const bool allow = allowAlerts();
+    const bool islandVisible = enabled && !server.manual && !server.fullscreen && !server.locked;
+    bool wantGpu = false, wantNet = false, wantDisk = false, wantMic = false;
+    bool wantMetrics = config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
+    if (islandVisible && config.HasKey(L"persistent") && config.Lookup(L"persistent").ValueType() == JsonValueType::Object) {
+        auto po = config.GetNamedObject(L"persistent");
+        if (field(po, L"mode", L"active_only") != L"active_only") {
+            wantMetrics = true;
+            if (po.HasKey(L"widgets") && po.Lookup(L"widgets").ValueType() == JsonValueType::Array) {
+                auto warr = po.GetNamedArray(L"widgets");
+                for (uint32_t i = 0; i < warr.Size(); ++i) {
+                    if (warr.GetAt(i).ValueType() != JsonValueType::Object) continue;
+                    auto wi = warr.GetObjectAt(i);
+                    if (!wi.GetNamedBoolean(L"enabled", false)) continue;
+                    auto wid = field(wi, L"id");
+                    if (wid == L"gpu") wantGpu = true;
+                    else if (wid == L"network") wantNet = true;
+                    else if (wid == L"disk") wantDisk = true;
+                    else if (wid == L"mic") wantMic = true;
+                }
+            }
+        }
+    }
+    auto dm = field(config, L"dockMode", config.GetNamedBoolean(L"TaskbarModeEnabled") ? L"Taskbar" : L"Top");
+    const bool taskbarOrSide = production && (dm == L"Taskbar" || dm == L"Side");
+    const bool residentDevices = config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
+
+    cfg.production = production;
+    cfg.sampleMetrics = (islandVisible && wantMetrics) || desktopGpu || desktopNet || desktopDisk;
+    cfg.collectGpu = wantGpu || desktopGpu;
+    cfg.collectNet = wantNet || desktopNet;
+    cfg.collectDisk = wantDisk || desktopDisk;
+    cfg.collectMic = wantMic;
+    cfg.collectAudio = desktopAudio;
+    cfg.taskbarOrSide = taskbarOrSide;
+    cfg.sampleBatteries = production && (residentDevices || taskbarOrSide);
+    cfg.batteryIntervalMs = taskbarOrSide ? 10000ULL : 30000ULL;
+    cfg.pollSystemState = production && enabled && !server.manual && server.osdEnabled && !server.locked && !server.fullscreen;
+    cfg.devices = DeviceConfig::fromSettings(config, allow && production);
+    cfg.plugins = extensions.enabledTargets();
+    return cfg;
 }
 
 void Model::advancePractice(View step) {
@@ -374,41 +447,61 @@ bool Model::configure(View command,const Object& value) {
     centerSettings = nullptr;
     auto base = defaults();
     auto next = Object::Parse(config.Stringify());
-    if (command==L"update" && field(value,L"key")==L"QuickReminderHotkey") {
-        auto shortcut = Shortcut::parse(value.GetNamedString(L"value"));
-        next.SetNamedValue(L"QuickReminderHotkey",str(shortcut.label));
-        bool bound = binding.active();
-        if (server.media && !testPipe()) binding.change(std::move(shortcut));
-        try { if (!directory.empty()) saveJson(directory/L"settings.json",next); }
-        catch (...) {
-            binding.change(bound ? Shortcut::parse(field(config,L"QuickReminderHotkey")) : Shortcut{});
-            throw;
+    if (command==L"update") {
+        struct HotkeyEntry { HotkeySlot slot; const wchar_t* key; };
+        static constexpr HotkeyEntry kHotkeys[] = {
+            {HotkeySlot::quickReminder,       L"QuickReminderHotkey"},
+            {HotkeySlot::islandExpand,        L"IslandExpandHotkey"},
+            {HotkeySlot::islandToggleVisible, L"IslandToggleVisibleHotkey"},
+            {HotkeySlot::islandCycle,         L"IslandCycleHotkey"},
+            {HotkeySlot::clipboard,           L"ClipboardHotkey"},
+        };
+        auto updateKey = field(value,L"key");
+        const HotkeyEntry* matched = nullptr;
+        for (const auto& entry : kHotkeys) {
+            if (updateKey == entry.key) { matched = &entry; break; }
         }
-        config = next;
-        return false;
-    }
-    if (command==L"update" && field(value,L"key")==L"ClipboardHotkey") {
-        auto shortcut = Shortcut::parse(value.GetNamedString(L"value"));
-        next.SetNamedValue(L"ClipboardHotkey",str(shortcut.label));
-        bool bound = clipboardBinding.active();
-        if (server.media && !testPipe()) {
-            try {
-                clipboardBinding.change(std::move(shortcut));
+        if (matched) {
+            auto shortcut = Shortcut::parse(value.GetNamedString(L"value"));
+            auto matchesExisting = [](View existing, View label) -> bool {
+                if (existing.empty()) return false;
+                try { return Shortcut::parse(existing).label == label; }
+                catch (...) { return false; }
+            };
+            if (!shortcut.label.empty()) {
+                for (const auto& other : kHotkeys) {
+                    if (other.slot != matched->slot) {
+                        if (matchesExisting(field(config, other.key), shortcut.label)) {
+                            if (matched->slot == HotkeySlot::clipboard) clipboardHotkeyError = L"该快捷键已被其他功能占用，请更换组合";
+                            throw L"该快捷键已被其他功能占用，请更换组合";
+                        }
+                    }
+                }
+            }
+            next.SetNamedValue(matched->key, str(shortcut.label));
+            bool bound = binding.active(matched->slot);
+            if (server.media && !testPipe()) {
+                try {
+                    binding.change(matched->slot, std::move(shortcut));
+                    if (matched->slot == HotkeySlot::clipboard) clipboardHotkeyError.clear();
+                } catch (const wchar_t* message) {
+                    if (matched->slot == HotkeySlot::clipboard) clipboardHotkeyError = message;
+                    throw;
+                }
+            } else if (matched->slot == HotkeySlot::clipboard) {
                 clipboardHotkeyError.clear();
-            } catch (const wchar_t* message) {
-                clipboardHotkeyError = message;
+            }
+            try { if (!directory.empty()) saveJson(directory/L"settings.json", next); }
+            catch (...) {
+                if (server.media && !testPipe()) {
+                    try { binding.change(matched->slot, bound ? Shortcut::parse(field(config, matched->key)) : Shortcut{}); }
+                    catch (...) {}
+                }
                 throw;
             }
+            config = next;
+            return matched->slot == HotkeySlot::clipboard;
         }
-        try { if (!directory.empty()) saveJson(directory/L"settings.json",next); }
-        catch (...) {
-            if (server.media && !testPipe()) {
-                try { clipboardBinding.change(bound ? Shortcut::parse(field(config,L"ClipboardHotkey")) : Shortcut{}); } catch (...) {}
-            }
-            throw;
-        }
-        config = next;
-        return true;
     }
     if (Sounds::change(next,command,value)) {
         if (!directory.empty()) saveJson(directory/L"settings.json",next);
@@ -630,7 +723,9 @@ bool Model::configure(View command,const Object& value) {
     }
     if (setting.ends_with(L"ConnectionRemindersEnabled") || setting==L"DeviceRemindersEnabled" || setting==L"DeviceDisconnectRemindersEnabled" ||
         next.GetNamedBoolean(L"PauseNotifications")!=config.GetNamedBoolean(L"PauseNotifications")) {
-        devices.stop();
+        deviceAlerts.clear();
+        deviceMonitoring = false;
+        telemetry.notifyDevicesReset();
         if (notice.device!=DeviceKind::none) noticeUntil = 0;
     }
     config = next;
@@ -644,8 +739,10 @@ bool Model::configure(View command,const Object& value) {
     if (!config.GetNamedBoolean(L"FocusPauseOnLock")) resume = nullptr;
     if (!config.GetNamedBoolean(L"SystemStateHintsEnabled") || config.GetNamedBoolean(L"PauseNotifications")) {
         if (noticeKind==L"osdPreview") noticeUntil = 0;
-        system.poll(false);
+        micState.reset();
+        touchpadState.reset();
     }
+    telemetry.updateConfig(buildTelemetryConfig());
     if (config.GetNamedBoolean(L"PauseNotifications") && noticeKind==L"notificationPreview") noticeUntil = 0;
     return true;
 }
@@ -1329,9 +1426,15 @@ void Model::snapshot(const Object& state) {
     }
     state.SetNamedValue(L"settings",centerSettings);
     state.SetNamedValue(L"quickHotkey",config.Lookup(L"QuickReminderHotkey"));
-    state.SetNamedValue(L"quickHotkeyActive",flag(binding.active()));
+    state.SetNamedValue(L"quickHotkeyActive",flag(binding.active(HotkeySlot::quickReminder)));
+    state.SetNamedValue(L"islandExpandHotkey",config.Lookup(L"IslandExpandHotkey"));
+    state.SetNamedValue(L"islandExpandHotkeyActive",flag(binding.active(HotkeySlot::islandExpand)));
+    state.SetNamedValue(L"islandToggleVisibleHotkey",config.Lookup(L"IslandToggleVisibleHotkey"));
+    state.SetNamedValue(L"islandToggleVisibleHotkeyActive",flag(binding.active(HotkeySlot::islandToggleVisible)));
+    state.SetNamedValue(L"islandCycleHotkey",config.Lookup(L"IslandCycleHotkey"));
+    state.SetNamedValue(L"islandCycleHotkeyActive",flag(binding.active(HotkeySlot::islandCycle)));
     state.SetNamedValue(L"clipboardHotkey",config.Lookup(L"ClipboardHotkey"));
-    state.SetNamedValue(L"clipboardHotkeyActive",flag(clipboardBinding.active()));
+    state.SetNamedValue(L"clipboardHotkeyActive",flag(binding.active(HotkeySlot::clipboard)));
     state.SetNamedValue(L"clipboardHotkeyError",clipboardHotkeyError.empty() ? nil() : str(clipboardHotkeyError));
     state.SetNamedValue(L"clipboardCount",num(static_cast<double>(clipboard.totalCount())));
     state.SetNamedValue(L"clipboardPinnedCount",num(static_cast<double>(clipboard.pinnedCount())));
@@ -1346,13 +1449,13 @@ void Model::snapshot(const Object& state) {
         osd.SetNamedValue(L"caps",flag((bits&1)!=0));
         osd.SetNamedValue(L"num",flag((bits&2)!=0));
     }
-    osd.SetNamedValue(L"mic",system.microphone ? flag(*system.microphone) : nil());
-    osd.SetNamedValue(L"touch",system.touchpad ? flag(*system.touchpad) : nil());
-    osd.SetNamedValue(L"micSupported",flag(system.microphone.has_value()));
-    osd.SetNamedValue(L"touchSupported",flag(system.touchpad.has_value()));
+    osd.SetNamedValue(L"mic",micState ? flag(*micState) : nil());
+    osd.SetNamedValue(L"touch",touchpadState ? flag(*touchpadState) : nil());
+    osd.SetNamedValue(L"micSupported",flag(micState.has_value()));
+    osd.SetNamedValue(L"touchSupported",flag(touchpadState.has_value()));
     state.SetNamedValue(L"systemState",osd);
-    // State polling also drives the one-second sampler when the island is hidden.
-    metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
+    // Keep background metrics fresh while Settings Center polls state without blocking IPC.
+    telemetry.requestMetricsRefresh();
     Object systemMetrics;
     if (metrics.cpuPercent >= 0) systemMetrics.SetNamedValue(L"cpuPercent",num(metrics.cpuPercent));
     if (metrics.memPercent >= 0) systemMetrics.SetNamedValue(L"memoryPercent",num(metrics.memPercent));
@@ -1366,13 +1469,8 @@ void Model::snapshot(const Object& state) {
     metric(L"rxKiB",metrics.netRxKbps);
     metric(L"txKiB",metrics.netTxKbps);
     if (desktopAudio) {
-        if (GetTickCount64() >= nextVolume) {
-            desktopVolume.level = -1;
-            desktopVolume.apply();
-            nextVolume = GetTickCount64()+1000;
-        }
-        metric(L"volume",desktopVolume.level);
-        systemMetrics.SetNamedValue(L"muted",flag(desktopVolume.muted));
+        metric(L"volume",metrics.volumeLevel);
+        systemMetrics.SetNamedValue(L"muted",flag(metrics.volumeMuted));
     }
     if (metrics.memTotalGib > 0) {
         systemMetrics.SetNamedValue(L"memoryUsedGiB",num(metrics.memUsedGib));
@@ -1565,8 +1663,8 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
-    state.SetNamedValue(L"version",str(L"5.6.2"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.6.2"));
+    state.SetNamedValue(L"version",str(kActiveBuildVersion));
+    state.SetNamedValue(L"bundleVersion",str(kActiveBuildVersion));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -1577,7 +1675,7 @@ void Model::snapshot(const Object& state) {
     }
     auto caps = Object::Parse(LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false})");
     state.SetNamedValue(L"capabilities",caps);
-    state.SetNamedValue(L"deviceMonitoring",flag(devices.active()));
+    state.SetNamedValue(L"deviceMonitoring",flag(deviceMonitoring));
     state.SetNamedValue(L"deviceVisible",flag(notice.device!=DeviceKind::none && !noticeKind.empty() && server.visible));
     state.SetNamedValue(L"osdVisible",flag(server.bottomVisible || (noticeKind==L"osdPreview" && !server.bottom.load() && server.visible)));
     state.SetNamedValue(L"notificationVisible",flag((noticeKind==L"notificationPreview" || noticeKind==L"notice") && server.visible));
@@ -1683,7 +1781,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     }
     if (command == L"apiDisplayStatus" || command == L"apiDisplaySet" || command == L"apiDisplayRemove") {
         auto now = GetTickCount64();
-        bool refreshed = extensions.refresh(now);
+        bool refreshed = extensions.expireDisplays(now);
         extensions.display(command, value, response);
         if (command == L"apiDisplaySet" && value.GetNamedBoolean(L"activate",true) && !practice.active) {
             selected = L"api:" + field(value,L"id");
@@ -1704,6 +1802,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     }
     if (command == L"pluginInstall" || command == L"pluginEnable" || command == L"pluginRemove") {
         extensions.change(command, value, response);
+        telemetry.updateConfig(buildTelemetryConfig());
         publish(false);
         SetEvent(server.wake.value);
         return;
@@ -1920,11 +2019,11 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         noticeKind.clear();
     } else if (command==L"synchronize") {
         refreshDisplays();
-        metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
+        telemetry.requestImmediateMetrics();
         response.SetNamedValue(L"synchronized",flag(true));
     } else if (command==L"collectLogs") {
         Object diag;
-        diag.SetNamedValue(L"version",str(L"5.6.2"));
+        diag.SetNamedValue(L"version",str(kActiveBuildVersion));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"dataDirectory",str(server.data));
         diag.SetNamedValue(L"displays",monitors);
@@ -2044,7 +2143,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"reminderPlugins",rp);
     } else if (command==L"widgetVolume") {
         desktopVolume.apply(static_cast<int>(integer(value,L"step",5,0,10))-5,value.GetNamedBoolean(L"mute",false));
-        nextVolume = 0;
+        metrics.volumeLevel = desktopVolume.level;
+        metrics.volumeMuted = desktopVolume.muted;
+        telemetry.requestImmediateMetrics();
     } else if (command==L"hydrationRecord") {
         if (hydrationDate != tasks.today) { hydrationDate = tasks.today; hydrationDrankMl = 0; }
         int serving = 250;
@@ -2368,7 +2469,9 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         centerSettings = nullptr;
         response.SetNamedValue(L"message", str(L"常驻模式配置已保存"));
     } else if (command==L"toggleMicMute") {
-        metrics.toggleMicMute();
+        SystemMetrics mic;
+        if (mic.toggleMicMute()) metrics.micMuted = mic.micMuted;
+        telemetry.requestImmediateMetrics();
         response.SetNamedValue(L"micMuted", flag(metrics.micMuted));
     } else if (command==L"clipboardClearUnpinned") {
         auto cleared = clipboard.clearUnpinned();
@@ -2420,16 +2523,31 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
 }
 
 void Model::hotkey() {
-    MSG message{};
-    bool quickHit = false, clipHit = false;
-    while (PeekMessageW(&message, HWND(-1), WM_HOTKEY, WM_HOTKEY, PM_REMOVE)) {
-        if (binding.match(message)) quickHit = true;
-        if (clipboardBinding.match(message)) clipHit = true;
+    unsigned hits = binding.poll();
+    if (!hits || server.locked || server.fullscreen) return;
+    if ((hits & QuickBinding::bit(HotkeySlot::islandToggleVisible)) != 0) {
+        bool wasEnabled = enabled;
+        if (!enabled) {
+            enabled = true;
+            if (practice.active) advancePractice(L"recover");
+            publish(true);
+            SetEvent(server.wake.value);
+        }
+        if (wasEnabled || server.manual) {
+            PostMessageW(window, WM_HOTKEY, 3, 0);
+        }
     }
-    if (quickHit && !server.locked && !server.fullscreen && !server.manual) {
+    if (server.manual) return;
+    if ((hits & QuickBinding::bit(HotkeySlot::quickReminder)) != 0) {
         PostMessageW(window, Settings::quickOpen, 0, 0);
     }
-    if (clipHit && !server.locked && !server.fullscreen && !server.manual && config.GetNamedBoolean(L"ClipboardEnabled", true)) {
+    if ((hits & QuickBinding::bit(HotkeySlot::islandExpand)) != 0) {
+        PostMessageW(window, WM_HOTKEY, 1, 0);
+    }
+    if ((hits & QuickBinding::bit(HotkeySlot::islandCycle)) != 0) {
+        PostMessageW(window, WM_HOTKEY, 4, 0);
+    }
+    if ((hits & QuickBinding::bit(HotkeySlot::clipboard)) != 0 && config.GetNamedBoolean(L"ClipboardEnabled", true)) {
         selected = L"clipboard";
         enabled = true;
         server.tier = 2;
@@ -2497,8 +2615,12 @@ void Model::input() {
                 noticeUntil = GetTickCount64()+2500;
                 publish(true);
             }
-            else if (event.command==L"devicesReset") devices.stop();
-            else if (event.command==L"devicesChanged") devices.dirty();
+            else if (event.command==L"devicesReset") {
+                deviceAlerts.clear();
+                deviceMonitoring = false;
+                telemetry.notifyDevicesReset();
+            }
+            else if (event.command==L"devicesChanged") telemetry.notifyDevicesChanged();
             else if (event.command==L"dismissNotice") { noticeUntil = 0; noticeKind.clear(); publish(false); }
             else if (event.command==L"idleWheelNext" || event.command==L"idleWheelPrev") {
                 idleEngine.wheelStep(event.command == L"idleWheelNext" ? 1 : -1);
@@ -2663,10 +2785,18 @@ void Model::tick() {
     auto tickTime = GetTickCount64();
     bool feedbackExpired = extensionFeedbackUntil && tickTime >= extensionFeedbackUntil;
     if (feedbackExpired) extensionFeedbackUntil = 0;
-    if (extensions.refresh(tickTime) || feedbackExpired) {
+
+    telemetry.updateConfig(buildTelemetryConfig());
+    auto telemetryEvents = telemetry.drainEvents();
+    bool extensionsChanged = extensions.expireDisplays(tickTime);
+    if (!telemetryEvents.pluginUpdates.empty()) {
+        extensionsChanged |= extensions.applyPollResults(telemetryEvents.pluginUpdates);
+    }
+    if (extensionsChanged || feedbackExpired) {
         publish(false);
         SetEvent(server.wake.value);
     }
+
     bool allow = allowAlerts();
     sounds.poll(allow);
     auto now = GetTickCount64();
@@ -2689,43 +2819,22 @@ void Model::tick() {
     }
     if (weather.poll(now,production)) changed = true;
     for (auto& [city,source] : otherCities) if (source.poll(now,production)) changed = true;
-    // 按需硬件遥测采样：仅在岛可见且相关模块开启时采集，磁盘 PDH 严格按需
-    const bool islandVisible = enabled && !server.manual && !server.fullscreen && !server.locked;
-    bool wantGpu = false, wantNet = false, wantDisk = false, wantMic = false, wantMetrics = config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
-    if (islandVisible && config.HasKey(L"persistent") && config.Lookup(L"persistent").ValueType() == JsonValueType::Object) {
-        auto po = config.GetNamedObject(L"persistent");
-        if (field(po, L"mode", L"active_only") != L"active_only") {
-            wantMetrics = true;
-            if (po.HasKey(L"widgets") && po.Lookup(L"widgets").ValueType() == JsonValueType::Array) {
-                auto warr = po.GetNamedArray(L"widgets");
-                for (uint32_t i = 0; i < warr.Size(); ++i) {
-                    if (warr.GetAt(i).ValueType() != JsonValueType::Object) continue;
-                    auto wi = warr.GetObjectAt(i);
-                    if (!wi.GetNamedBoolean(L"enabled", false)) continue;
-                    auto wid = field(wi, L"id");
-                    if (wid == L"gpu") wantGpu = true;
-                    else if (wid == L"network") wantNet = true;
-                    else if (wid == L"disk") wantDisk = true;
-                    else if (wid == L"mic") wantMic = true;
-                }
-            }
-        }
+
+    if (auto snap = telemetry.snapshot(); snap && snap->generation != telemetryGeneration) {
+        telemetryGeneration = snap->generation;
+        metrics = snap->metrics;
+        batteries = snap->batteries;
+        micState = snap->microphone;
+        touchpadState = snap->touchpad;
+        deviceMonitoring = snap->deviceMonitoring;
+        changed = true;
     }
-    if ((islandVisible && wantMetrics) || desktopGpu || desktopNet || desktopDisk) {
-        const int prevCpu = metrics.cpuPercent, prevMem = metrics.memPercent, prevGpu = metrics.gpuPercent, prevBat = metrics.hostBatteryPercent;
-        const bool prevMicM = metrics.micMuted, prevMicU = metrics.micInUse;
-        const double prevNetRx = metrics.netRxKbps, prevDiskR = metrics.diskReadKbps;
-        metrics.sample(now, wantGpu || desktopGpu, wantNet || desktopNet, wantDisk || desktopDisk, wantMic);
-        if (metrics.cpuPercent != prevCpu || metrics.memPercent != prevMem || metrics.gpuPercent != prevGpu
-            || metrics.hostBatteryPercent != prevBat || metrics.micMuted != prevMicM || metrics.micInUse != prevMicU
-            || std::abs(metrics.netRxKbps - prevNetRx) > 0.2 || std::abs(metrics.diskReadKbps - prevDiskR) > 0.2) {
-            changed = true;
-        }
+    for (auto& alert : telemetryEvents.deviceAlerts) {
+        if (deviceAlerts.size() >= 8) deviceAlerts.pop_front();
+        deviceAlerts.push_back(std::move(alert));
     }
-    if (production && (config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled")) && now >= nextBattery) {
-        batteries = queryWirelessBatteries();
-        nextBattery = now + 30000;
-    }
+    if (!allow) deviceAlerts.clear();
+
     if (selected == L"resident" && now >= residentSwitchAt) {
         ++residentSlot;
         residentSwitchAt = now + 5000;
@@ -2740,7 +2849,6 @@ void Model::tick() {
     }
     if (allow && production && config.GetNamedBoolean(L"NotificationsEnabled")) notifications.poll(config,now);
     else notifications.stop();
-    devices.poll(window,config,allow && production,now);
     if (allow && !noticeUntil && !transitions.empty()) {
         auto found = std::ranges::find_if(transitions,[&](const auto& item){return selected==L"timer:"+item.id;});
         const auto& card = found==transitions.end() ? transitions.front() : *found;
@@ -2766,9 +2874,9 @@ void Model::tick() {
         noticeUntil = now+6500;
         changed = true;
     }
-    if (allow && !phase && !noticeUntil && !devices.queue.alerts.empty()) {
-        notice = std::move(devices.queue.alerts.front());
-        devices.queue.alerts.pop_front();
+    if (allow && !phase && !noticeUntil && !deviceAlerts.empty()) {
+        notice = std::move(deviceAlerts.front());
+        deviceAlerts.pop_front();
         noticeKind = L"device";
         noticeUntil = now+3000;
         track(L"device",notice);
@@ -2783,17 +2891,21 @@ void Model::tick() {
         track(L"notice",notice);
         changed = true;
     }
-    auto hint = system.poll(production && enabled && !server.manual && server.osdEnabled && !server.locked && !server.fullscreen);
-    if (!hint.empty()) {
-        notice = Activity{};
-        notice.card = Card::notice;
-        notice.title = hint==L"mic" ? L"麦克风" : L"触控板";
-        notice.running = hint==L"mic" ? *system.microphone : *system.touchpad;
-        notice.value = hint==L"mic" ? (*system.microphone ? L"已静音" : L"未静音") : (*system.touchpad ? L"已开启" : L"已关闭");
-        notice.detail = L"系统状态";
-        noticeKind = L"osdPreview";
-        noticeUntil = now+2500;
-        changed = true;
+    if (!telemetryEvents.systemEvents.empty()) {
+        const auto& ev = telemetryEvents.systemEvents.back();
+        if (!ev.hint.empty()) {
+            const bool isMic = ev.hint == L"mic";
+            const bool activeState = isMic ? ev.microphone.value_or(false) : ev.touchpad.value_or(false);
+            notice = Activity{};
+            notice.card = Card::notice;
+            notice.title = isMic ? L"麦克风" : L"触控板";
+            notice.running = activeState;
+            notice.value = isMic ? (activeState ? L"已静音" : L"未静音") : (activeState ? L"已开启" : L"已关闭");
+            notice.detail = L"系统状态";
+            noticeKind = L"osdPreview";
+            noticeUntil = now+2500;
+            changed = true;
+        }
     }
     if (phase || now-checkpoint>=30000) {
         checkpoint = now;
@@ -2816,19 +2928,6 @@ void Model::tick() {
                 changed = true;
             }
         } catch (...) { error = L"待办提醒写入失败"; }
-    }
-    // 任务栏/侧边模式低频空闲轮询（1.5s 采样系统性能，10s 采样蓝牙电量，零高刷空转）
-    {
-        auto dm = field(config, L"dockMode", config.GetNamedBoolean(L"TaskbarModeEnabled") ? L"Taskbar" : L"Top");
-        if (production && (dm == L"Taskbar" || dm == L"Side") && now >= nextIdlePoll) {
-            nextIdlePoll = now + 1500;
-            metrics.sample(now, false, true, false, false);
-            if (now >= nextBattery) {
-                nextBattery = now + 10000;
-                batteries = queryWirelessBatteries();
-            }
-            changed = true;
-        }
     }
     if (changed || minute || (noticeUntil && now>=noticeUntil) || (running && now-lastPaint>=1000)) {
         lastPaint = now;
