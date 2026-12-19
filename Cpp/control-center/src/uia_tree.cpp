@@ -109,6 +109,7 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
         break;
 
     case LayoutItemKind::HeroActionButton:
+    case LayoutItemKind::SplitButton:
     case LayoutItemKind::WidgetIconButton:
     case LayoutItemKind::JumpCard:
     case LayoutItemKind::HotkeyRow:
@@ -161,6 +162,7 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
 
     case LayoutItemKind::FooterCard:
     case LayoutItemKind::StatusMiniCard:
+    case LayoutItemKind::CircularProgressRing:
         node.role = UiaRole::StatusBar;
         node.isEnabled = true;
         node.isFocusable = false;

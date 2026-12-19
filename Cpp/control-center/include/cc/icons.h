@@ -54,6 +54,7 @@ enum class IconId {
     Info,
     Terminal,
     Search,
+    ChevronDown,
 };
 
 enum class VectorCmdType {

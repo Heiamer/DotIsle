@@ -27,6 +27,48 @@ D2D1_RECT_F toD2DRect(const Rect& r) noexcept {
 
 using island::utf8ToWide;
 
+ComPtr<ID2D1PathGeometry> createAsymmetricRoundedRectGeometry(ID2D1Factory* factory, const Rect& r,
+                                                              const CornerRadii& rawCorners) {
+    ComPtr<ID2D1PathGeometry> geo;
+    if (!factory || r.w <= 0.5f || r.h <= 0.5f) return geo;
+    const CornerRadii c = rawCorners.clamped(r.w, r.h);
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(factory->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) {
+        return {};
+    }
+    const float x0 = r.x;
+    const float y0 = r.y;
+    const float x1 = r.right();
+    const float y1 = r.bottom();
+
+    sink->BeginFigure(D2D1::Point2F(x0 + c.tl, y0), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine(D2D1::Point2F(x1 - c.tr, y0));
+    if (c.tr > 0.01f) {
+        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(x1, y0 + c.tr), D2D1::SizeF(c.tr, c.tr), 0.0f,
+                                      D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    }
+    sink->AddLine(D2D1::Point2F(x1, y1 - c.br));
+    if (c.br > 0.01f) {
+        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(x1 - c.br, y1), D2D1::SizeF(c.br, c.br), 0.0f,
+                                      D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    }
+    sink->AddLine(D2D1::Point2F(x0 + c.bl, y1));
+    if (c.bl > 0.01f) {
+        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(x0, y1 - c.bl), D2D1::SizeF(c.bl, c.bl), 0.0f,
+                                      D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    }
+    sink->AddLine(D2D1::Point2F(x0, y0 + c.tl));
+    if (c.tl > 0.01f) {
+        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(x0 + c.tl, y0), D2D1::SizeF(c.tl, c.tl), 0.0f,
+                                      D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    }
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (FAILED(sink->Close())) {
+        return {};
+    }
+    return geo;
+}
+
 } // namespace
 
 D2DRenderer::~D2DRenderer() {
@@ -52,6 +94,7 @@ void D2DRenderer::discardDeviceResources() {
 
 void D2DRenderer::clearFactoryCaches() {
     roundStroke_.Reset();
+    tabularTypography_.Reset();
     textFormatCache_.clear();
     squircleCache_.clear();
     iconCache_.clear();
@@ -122,6 +165,10 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                    reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf())))) {
         return false;
+    }
+    if (SUCCEEDED(dwrite_->CreateTypography(&tabularTypography_)) && tabularTypography_) {
+        const DWRITE_FONT_FEATURE tnumFeature{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1};
+        tabularTypography_->AddFontFeature(tnumFeature);
     }
 
     const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
@@ -223,12 +270,13 @@ bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
 
 ID2D1PathGeometry* D2DRenderer::cachedSquircle(float width, float height, float radius) {
     if (!d2dFactory_ || width <= 0.0f || height <= 0.0f) return nullptr;
-    const SquircleKey key = makeSquircleKey(width, height, radius);
+    const float effRadius = std::clamp(radius, 0.0f, std::min(width, height) * 0.5f);
+    const SquircleKey key = makeSquircleKey(width, height, effRadius);
     if (auto* cached = squircleCache_.find(key)) {
         return cached->Get();
     }
     auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
-        d2dFactory_.Get(), D2D1::RectF(0.0f, 0.0f, width, height), radius);
+        d2dFactory_.Get(), D2D1::RectF(0.0f, 0.0f, width, height), effRadius);
     if (!geo) return nullptr;
     ID2D1PathGeometry* ptr = geo.Get();
     squircleCache_.put(key, std::move(geo));
@@ -363,6 +411,258 @@ void D2DRenderer::drawSquircleStroke(const Rect& r, float radius, const Color& c
     dc_->SetTransform(prevTransform);
 }
 
+void D2DRenderer::drawAsymmetricRoundedRectFilled(const Rect& r, const CornerRadii& corners, const Color& color) {
+    if (corners.isUniform()) {
+        drawSquircleFilled(r, corners.tl, color);
+        return;
+    }
+    auto geo = createAsymmetricRoundedRectGeometry(d2dFactory_.Get(), r, corners);
+    auto* brush = geo ? useSolidBrush(color) : nullptr;
+    if (!geo || !brush) return;
+    dc_->FillGeometry(geo.Get(), brush);
+}
+
+void D2DRenderer::drawAsymmetricRoundedRectStroke(const Rect& r, const CornerRadii& corners, const Color& color,
+                                                  float width) {
+    if (corners.isUniform()) {
+        drawSquircleStroke(r, corners.tl, color, width);
+        return;
+    }
+    auto geo = createAsymmetricRoundedRectGeometry(d2dFactory_.Get(), r, corners);
+    auto* brush = geo ? useSolidBrush(color) : nullptr;
+    if (!geo || !brush) return;
+    dc_->DrawGeometry(geo.Get(), brush, width);
+}
+
+void D2DRenderer::drawCheckmarkSwitch(const Rect& rowRect, bool checked, bool hovered, const ThemeTokens& theme) {
+    const CheckmarkSwitchGeometry g = computeCheckmarkSwitchGeometry(rowRect, checked, hovered);
+    if (checked) {
+        const Color trackBg = theme.highContrast ? theme.accentSolid : theme.primaryContainer;
+        drawSquircleFilled(g.track, g.trackRadius, trackBg);
+        if (theme.highContrast) {
+            drawSquircleStroke(g.track, g.trackRadius, theme.borderStrong, 1.5f);
+        }
+        if (auto* thumbBrush = useSolidBrush(theme.switchThumb)) {
+            dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(g.thumbCenterX, g.thumbCenterY), g.thumbRadius, g.thumbRadius),
+                             thumbBrush);
+        }
+        if (g.drawCheckmark) {
+            const Color chkColor = theme.highContrast ? theme.inkOnAccent : theme.primaryContainer;
+            drawIcon(IconId::Check, g.checkmarkRect.x, g.checkmarkRect.y, g.checkmarkRect.w, chkColor);
+        }
+    } else {
+        const Color trackBg = theme.highContrast ? theme.cardBg : theme.surfaceContainerHigh;
+        const Color outlineCol = theme.highContrast ? theme.borderStrong : theme.outline;
+        drawSquircleFilled(g.track, g.trackRadius, trackBg);
+        drawSquircleStroke(g.track, g.trackRadius, outlineCol, 2.0f);
+        if (auto* thumbBrush = useSolidBrush(outlineCol)) {
+            dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(g.thumbCenterX, g.thumbCenterY), g.thumbRadius, g.thumbRadius),
+                             thumbBrush);
+        }
+    }
+}
+
+void D2DRenderer::drawExpressiveSlider(const LayoutItem& item, bool hovered, bool focused, const ThemeTokens& theme) {
+    const Rect& r = item.rect;
+    const ExpressiveSliderGeometry g = computeExpressiveSliderGeometry(r, item.value, item.minValue, item.maxValue);
+    const Color activeColor = theme.highContrast ? theme.accentSolid : theme.primaryContainer;
+    const Color inactiveTrackColor = theme.highContrast ? theme.sliderTrackBg : theme.surfaceContainerHigh;
+
+    // Top row: icon + title on left, pill value badge on right (tabular numerals)
+    const float iconSize = 15.0f;
+    drawIcon(item.icon, g.headerRow.x + 2.0f, g.headerRow.y + (g.headerRow.h - iconSize) * 0.5f, iconSize,
+             (hovered || focused) ? activeColor : theme.inkSecondary);
+    drawText(item.title,
+             Rect{g.headerRow.x + 24.0f, g.headerRow.y, std::max(40.0f, g.valueBadge.x - g.headerRow.x - 30.0f),
+                  g.headerRow.h},
+             12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+
+    const Color badgeBg = (hovered || focused) ? theme.primaryFixed : theme.surfaceContainerLow;
+    const Color badgeFg = (hovered || focused) ? theme.onPrimaryFixed : theme.inkPrimary;
+    drawSquircleFilled(g.valueBadge, g.valueBadge.h * 0.5f, theme.highContrast ? theme.cardElevatedBg : badgeBg);
+    if (theme.highContrast) {
+        drawSquircleStroke(g.valueBadge, g.valueBadge.h * 0.5f, theme.borderStrong, 1.2f);
+    }
+    drawText(item.valueText, g.valueBadge, 11.5f, DWRITE_FONT_WEIGHT_BOLD, badgeFg, DWRITE_TEXT_ALIGNMENT_CENTER, true);
+
+    // Bottom row: 16px thick M3E track split around the vertical narrow pill handle
+    if (g.hasActiveFill) {
+        const CornerRadii activeCorners{8.0f, 3.0f, 3.0f, 8.0f};
+        drawAsymmetricRoundedRectFilled(g.activeFillRect, activeCorners, activeColor);
+    }
+    if (g.hasInactiveTrack) {
+        const CornerRadii inactiveCorners{3.0f, 8.0f, 8.0f, 3.0f};
+        drawAsymmetricRoundedRectFilled(g.inactiveTrackRect, inactiveCorners, inactiveTrackColor);
+        if (theme.highContrast) {
+            drawAsymmetricRoundedRectStroke(g.inactiveTrackRect, inactiveCorners, theme.borderStrong, 1.2f);
+        }
+    }
+    if (g.showStopIndicator) {
+        if (auto* stopBrush = useSolidBrush(theme.highContrast ? theme.borderStrong : theme.outline)) {
+            dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(g.stopIndicatorX, g.stopIndicatorY), g.stopIndicatorRadius,
+                                           g.stopIndicatorRadius),
+                             stopBrush);
+        }
+    }
+
+    // Vertical narrow pill handle with subtle surface-colored halo separator
+    const Rect handleHalo{g.handleRect.x - 1.5f, g.handleRect.y - 1.0f, g.handleRect.w + 3.0f, g.handleRect.h + 2.0f};
+    drawSquircleFilled(handleHalo, handleHalo.w * 0.5f, theme.cardBg);
+    drawSquircleFilled(g.handleRect, g.handleRect.w * 0.5f, theme.highContrast ? theme.focusRing : activeColor);
+}
+
+void D2DRenderer::drawConnectedButtonGroup(const LayoutItem& item, bool hovered, const ThemeTokens& theme) {
+    const Rect& r = item.rect;
+    const bool hasTopLabel = (item.kind == LayoutItemKind::SegmentedControl && r.h >= 54.0f && !item.title.empty());
+    const Rect segRect = hasTopLabel ? Rect{r.x, r.y + 20.0f, r.w, r.h - 20.0f} : r;
+    if (hasTopLabel) {
+        drawText(item.title, Rect{r.x + 2.0f, r.y, r.w - 4.0f, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                 theme.inkSecondary);
+    }
+
+    const std::size_t count = std::max<std::size_t>(1, item.options.size());
+    const float gap = theme.radii.segmentedGap;
+    const float innerCorner = theme.radii.segmentedInnerCorner;
+    const bool isThemeSeg = (item.kind == LayoutItemKind::ThemeSegment);
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const ConnectedSegmentMetrics seg = computeConnectedSegmentMetrics(segRect, i, count, gap, innerCorner);
+        const bool sel = (static_cast<int>(i) == item.selectedIndex);
+
+        Color segBg;
+        Color segFg;
+        if (sel) {
+            if (isThemeSeg) {
+                segBg = theme.primaryFixed;
+                segFg = theme.onPrimaryFixed;
+            } else {
+                segBg = theme.highContrast ? theme.accentSolid : theme.primaryContainer;
+                segFg = theme.highContrast ? theme.inkOnAccent : theme.onPrimaryContainer;
+            }
+        } else {
+            segBg = hovered ? theme.surfaceContainerHigh
+                            : (theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest : theme.surfaceContainer);
+            segFg = theme.inkSecondary;
+        }
+
+        drawAsymmetricRoundedRectFilled(seg.rect, seg.corners, segBg);
+        if (theme.highContrast) {
+            drawAsymmetricRoundedRectStroke(seg.rect, seg.corners, sel ? theme.accentBorder : theme.borderStrong,
+                                            sel ? 1.8f : 1.2f);
+        } else if (!sel) {
+            drawAsymmetricRoundedRectStroke(seg.rect, seg.corners, theme.outlineVariant.withAlpha(0.55f), 0.9f);
+        }
+
+        if (i < item.options.size()) {
+            drawText(item.options[i], seg.rect, isThemeSeg ? 11.5f : 12.0f,
+                     sel ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM, segFg,
+                     DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+    }
+}
+
+void D2DRenderer::drawSplitButton(const LayoutItem& item, bool hovered, const ThemeTokens& theme) {
+    const SplitButtonGeometry g =
+        computeSplitButtonGeometry(item.rect, theme.radii.segmentedGap, theme.radii.segmentedInnerCorner);
+    const Color primaryBg = item.danger
+                                ? theme.danger
+                                : (item.active ? (theme.highContrast ? theme.accentSolid : theme.primaryContainer)
+                                               : (hovered ? theme.surfaceContainerHigh : theme.surfaceContainerLowest));
+    const Color secondaryBg = item.danger
+                                  ? theme.danger.withAlpha(0.88f)
+                                  : (item.active ? (theme.highContrast ? theme.accentSolid : theme.primaryContainer)
+                                                 : (hovered ? theme.surfaceContainerHigh : theme.surfaceContainerLow));
+    const Color fg = (item.active || item.danger) ? theme.onPrimaryContainer : theme.inkPrimary;
+
+    drawAsymmetricRoundedRectFilled(g.primaryRect, g.primaryCorners, primaryBg);
+    drawAsymmetricRoundedRectFilled(g.secondaryRect, g.secondaryCorners, secondaryBg);
+    if (theme.highContrast || (!item.active && !item.danger)) {
+        const Color strokeCol = theme.highContrast ? theme.borderStrong : theme.outlineVariant;
+        const float sw = theme.highContrast ? 1.5f : 1.0f;
+        drawAsymmetricRoundedRectStroke(g.primaryRect, g.primaryCorners, strokeCol, sw);
+        drawAsymmetricRoundedRectStroke(g.secondaryRect, g.secondaryCorners, strokeCol, sw);
+    }
+
+    drawIcon(item.icon, g.primaryRect.x + 14.0f, g.primaryRect.y + (g.primaryRect.h - 15.0f) * 0.5f, 15.0f, fg);
+    drawText(item.title,
+             Rect{g.primaryRect.x + 34.0f, g.primaryRect.y, std::max(24.0f, g.primaryRect.w - 42.0f), g.primaryRect.h},
+             12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fg);
+    drawIcon(item.splitSecondaryIcon, g.secondaryRect.x + (g.secondaryRect.w - 15.0f) * 0.5f,
+             g.secondaryRect.y + (g.secondaryRect.h - 15.0f) * 0.5f, 15.0f, fg);
+}
+
+void D2DRenderer::drawSegmentedListTileBg(const Rect& r, SegmentPosition pos, bool active, bool hovered, bool danger,
+                                          const ThemeTokens& theme) {
+    const CornerRadii corners = segmentedTileCorners(pos, theme.radii.innerTile, theme.radii.segmentedInnerCorner);
+    Color bg;
+    if (danger) {
+        bg = theme.dangerSoftBg;
+    } else if (active) {
+        bg = theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest : theme.surfaceContainer;
+    } else if (hovered) {
+        bg = theme.surfaceContainerHigh;
+    } else {
+        bg = theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest : theme.surfaceContainer;
+    }
+    drawAsymmetricRoundedRectFilled(r, corners, bg);
+    if (theme.highContrast) {
+        drawAsymmetricRoundedRectStroke(r, corners, danger ? theme.danger : theme.borderStrong, 1.4f);
+    } else if (danger) {
+        drawAsymmetricRoundedRectStroke(r, corners, theme.danger.withAlpha(0.45f), 1.0f);
+    }
+}
+
+void D2DRenderer::drawCircularProgressRing(const Rect& bounds, float progress, std::string_view valueText,
+                                           std::string_view label, const ThemeTokens& theme, float strokeWidth) {
+    if (!dc_ || !d2dFactory_ || bounds.w <= 8.0f || bounds.h <= 8.0f) return;
+    const CircularProgressRingGeometry g = computeCircularProgressRingGeometry(bounds, progress, strokeWidth);
+
+    // Background track ring
+    const Color trackCol = theme.highContrast ? theme.sliderTrackBg : theme.surfaceContainerHigh;
+    if (auto* trackBrush = useSolidBrush(trackCol)) {
+        dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(g.cx, g.cy), g.radius, g.radius), trackBrush, g.strokeWidth);
+    }
+
+    // Active progress arc (12px thick round cap)
+    const Color arcCol = theme.highContrast ? theme.accentSolid : theme.primaryContainer;
+    if (g.isFullCircle) {
+        if (auto* arcBrush = useSolidBrush(arcCol)) {
+            dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(g.cx, g.cy), g.radius, g.radius), arcBrush, g.strokeWidth);
+        }
+    } else if (g.hasProgressArc) {
+        ComPtr<ID2D1PathGeometry> arcGeo;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&arcGeo)) && SUCCEEDED(arcGeo->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(g.startX, g.startY), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(g.endX, g.endY), D2D1::SizeF(g.radius, g.radius), 0.0f,
+                                          D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                          g.largeArc ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            if (SUCCEEDED(sink->Close())) {
+                if (auto* arcBrush = useSolidBrush(arcCol)) {
+                    dc_->DrawGeometry(arcGeo.Get(), arcBrush, g.strokeWidth, roundStroke_.Get());
+                }
+            }
+        }
+    }
+
+    // Centered tabular-numeral value + secondary label
+    const float innerW = std::max(32.0f, g.radius * 1.65f);
+    const float valueFont = std::clamp(g.radius * 0.42f, 14.0f, 32.0f);
+    const float labelFont = std::clamp(g.radius * 0.19f, 10.0f, 14.0f);
+    if (!valueText.empty()) {
+        const float valH = valueFont * 1.3f;
+        const float valY = label.empty() ? (g.cy - valH * 0.5f) : (g.cy - valH * 0.68f);
+        drawText(valueText, Rect{g.cx - innerW * 0.5f, valY, innerW, valH}, valueFont, DWRITE_FONT_WEIGHT_BOLD,
+                 theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_CENTER, true);
+    }
+    if (!label.empty()) {
+        const float lblH = labelFont * 1.4f;
+        drawText(label, Rect{g.cx - innerW * 0.5f, g.cy + valueFont * 0.35f, innerW, lblH}, labelFont,
+                 DWRITE_FONT_WEIGHT_MEDIUM, theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER, false);
+    }
+}
+
 void D2DRenderer::drawFocusRing(const Rect& r, float radius, const ThemeTokens& theme) {
     if (r.w <= 1.0f || r.h <= 1.0f) return;
     const float baseRadius = (radius > 0.0f) ? radius : 8.0f;
@@ -377,22 +677,13 @@ void D2DRenderer::drawFocusRing(const Rect& r, float radius, const ThemeTokens& 
 }
 
 void D2DRenderer::drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated) {
-    // Soft multi-pass ambient shadow (disabled in High Contrast mode for crisp edges)
-    if (!theme.highContrast) {
-        for (int pass = 0; pass < 3; ++pass) {
-            const float expand = static_cast<float>(pass + 1) * 3.0f;
-            const float dy = 2.0f + static_cast<float>(pass) * 3.0f;
-            const float alpha = theme.cardShadowFar.a * (0.45f - static_cast<float>(pass) * 0.12f);
-            drawSquircleFilled(Rect{r.x - expand * 0.4f, r.y + dy, r.w + expand * 0.8f, r.h + expand * 0.4f},
-                               radius + expand * 0.35f, theme.cardShadowFar.withAlpha(std::max(0.01f, alpha)));
-        }
-    }
-    drawSquircleFilled(r, radius, elevated ? theme.cardElevatedBg : theme.cardBg);
-    drawSquircleStroke(r, radius, theme.highContrast ? theme.borderStrong : theme.cardBorder,
-                       theme.highContrast ? 1.5f : 1.0f);
-    if (!theme.highContrast) {
-        drawSquircleStroke(Rect{r.x + 0.75f, r.y + 0.75f, r.w - 1.5f, r.h - 1.5f}, std::max(0.0f, radius - 0.75f),
-                           theme.cardSpecularTop.withAlpha(theme.cardSpecularTop.a * 0.35f), 1.0f);
+    // M3E Tonal Surface Layering: soft container hierarchy without heavy drop shadows
+    const Color fill = elevated ? theme.cardElevatedBg : theme.cardBg;
+    drawSquircleFilled(r, radius, fill);
+    if (theme.highContrast) {
+        drawSquircleStroke(r, radius, theme.borderStrong, 1.5f);
+    } else if (elevated) {
+        drawSquircleStroke(r, radius, theme.outlineVariant.withAlpha(0.42f), 0.9f);
     }
 }
 
@@ -433,13 +724,24 @@ void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color&
 }
 
 void D2DRenderer::drawText(std::string_view utf8, const Rect& r, float fontSize, DWRITE_FONT_WEIGHT weight,
-                           const Color& color, DWRITE_TEXT_ALIGNMENT align) {
+                           const Color& color, DWRITE_TEXT_ALIGNMENT align, bool tabularNumerals) {
     if (!dwrite_ || utf8.empty()) return;
     const float scaledFontSize = fontSize * std::clamp(currentTextScale_, 1.0f, 2.0f);
     auto* fmt = cachedTextFormat(scaledFontSize, weight, align);
     auto* brush = fmt ? useSolidBrush(color) : nullptr;
     if (!fmt || !brush) return;
     const std::wstring wide = utf8ToWide(utf8);
+    if (tabularNumerals && tabularTypography_) {
+        ComPtr<IDWriteTextLayout> layout;
+        if (SUCCEEDED(dwrite_->CreateTextLayout(wide.c_str(), static_cast<UINT32>(wide.size()), fmt,
+                                                std::max(1.0f, r.w), std::max(1.0f, r.h), &layout)) &&
+            layout) {
+            const DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(wide.size())};
+            layout->SetTypography(tabularTypography_.Get(), range);
+            dc_->DrawTextLayout(D2D1::Point2F(r.x, r.y), layout.Get(), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            return;
+        }
+    }
     dc_->DrawText(wide.c_str(), static_cast<UINT32>(wide.size()), fmt, toD2DRect(r), brush,
                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
@@ -568,10 +870,6 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             const bool compactPill = (r.w < 140.0f);
             if (item.active) {
                 drawSquircleFilled(r, item.radius, theme.navPillActiveBg);
-                if (!compactPill) {
-                    drawSquircleGradient(Rect{r.x + 4.0f, r.y + (r.h - 20.0f) * 0.5f, 3.2f, 20.0f}, 1.6f,
-                                         theme.accentGradient);
-                }
                 if (theme.highContrast) {
                     drawSquircleStroke(r, item.radius, theme.accentBorder, 1.5f);
                 }
@@ -580,13 +878,13 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             }
             if (compactPill) {
                 drawIcon(item.icon, r.x + 8.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f,
-                         item.active ? theme.accentSolid : theme.inkSecondary);
+                         item.active ? theme.navPillActiveText : theme.inkSecondary);
                 drawText(item.title, Rect{r.x + 26.0f, r.y, std::max(24.0f, r.w - 30.0f), r.h}, 12.0f,
                          item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
                          item.active ? theme.navPillActiveText : theme.inkPrimary);
             } else {
                 drawIcon(item.icon, r.x + 15.0f, r.y + (r.h - 18.0f) * 0.5f, 18.0f,
-                         item.active ? theme.accentSolid : theme.inkSecondary);
+                         item.active ? theme.navPillActiveText : theme.inkSecondary);
                 drawText(item.title, Rect{r.x + 42.0f, r.y, std::max(30.0f, r.w - 76.0f), r.h}, 13.5f,
                          item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
                          item.active ? theme.navPillActiveText : theme.inkPrimary);
@@ -601,20 +899,9 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                      DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary, DWRITE_TEXT_ALIGNMENT_CENTER);
             break;
         }
-        case LayoutItemKind::ThemeSegment: {
-            drawSquircleFilled(r, item.radius, theme.segmentedBg);
-            const float pad = 3.0f;
-            const float halfW = (r.w - pad * 2.0f) * 0.5f;
-            const float thumbX = r.x + pad + (item.selectedIndex == 1 ? halfW : 0.0f);
-            drawSquircleFilled(Rect{thumbX, r.y + pad, halfW, r.h - pad * 2.0f},
-                               dotisle::geometry::concentricInnerRadius(item.radius, pad), theme.segmentedThumbBg);
-            for (int i = 0; i < 2; ++i) {
-                drawText(item.options[i], Rect{r.x + pad + halfW * static_cast<float>(i), r.y, halfW, r.h}, 11.5f,
-                         item.selectedIndex == i ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
-                         item.selectedIndex == i ? theme.inkPrimary : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
-            }
+        case LayoutItemKind::ThemeSegment:
+            drawConnectedButtonGroup(item, hovered, theme);
             break;
-        }
         case LayoutItemKind::PageHeader: {
             const float titleH = std::max(28.0f, r.h * 0.58f);
             const float subH = std::max(18.0f, r.h - titleH);
@@ -710,30 +997,18 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             break;
         }
         case LayoutItemKind::StatusMiniCard: {
-            drawCardShell(r, item.radius, theme, false);
-            drawSquircleFilled(Rect{r.x + 14.0f, r.y + 13.0f, 30.0f, 30.0f}, 9.0f, theme.accentSoftBg);
-            drawIcon(item.icon, r.x + 21.0f, r.y + 20.0f, 16.0f, theme.accentSolid);
+            drawCardShell(r, item.radius, theme, true);
+            drawSquircleFilled(Rect{r.x + 14.0f, r.y + 13.0f, 30.0f, 30.0f}, 10.0f, theme.accentSoftBg);
+            drawIcon(item.icon, r.x + 21.0f, r.y + 20.0f, 16.0f, theme.navPillActiveText);
             drawText(item.title, Rect{r.x + 14.0f, r.y + 46.0f, r.w - 28.0f, 16.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR,
                      theme.inkTertiary);
             drawText(item.valueText, Rect{r.x + 14.0f, r.y + 62.0f, r.w - 28.0f, 20.0f}, 14.0f, DWRITE_FONT_WEIGHT_BOLD,
-                     theme.inkPrimary);
+                     theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_LEADING, true);
             break;
         }
-        case LayoutItemKind::ThickSlider: {
-            const float norm =
-                std::clamp((item.value - item.minValue) / std::max(1.0f, item.maxValue - item.minValue), 0.0f, 1.0f);
-            const float fillW = std::max(r.h * 0.9f, r.w * norm);
-            drawSquircleFilled(r, item.radius, theme.sliderTrackBg);
-            drawSquircleGradient(Rect{r.x, r.y, fillW, r.h}, item.radius, theme.accentGradient);
-            drawSquircleStroke(r, item.radius, theme.cardBorder, 1.0f);
-            drawIcon(item.icon, r.x + 14.0f, r.y + (r.h - 17.0f) * 0.5f, 17.0f,
-                     (fillW >= 34.0f) ? theme.inkOnAccent : theme.inkSecondary);
-            drawText(item.title, Rect{r.x + 43.0f, r.y, r.w - 114.0f, r.h}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                     (fillW >= 120.0f) ? theme.inkOnAccent : theme.inkPrimary);
-            drawText(item.valueText, Rect{r.x + 12.0f, r.y, r.w - 28.0f, r.h}, 13.0f, DWRITE_FONT_WEIGHT_BOLD,
-                     (fillW >= r.w - 14.0f) ? theme.inkOnAccent : theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        case LayoutItemKind::ThickSlider:
+            drawExpressiveSlider(item, hovered, focused, theme);
             break;
-        }
         case LayoutItemKind::JumpCard: {
             drawCardShell(r, item.radius, theme, false);
             const Rect badge{r.x + 16.0f, r.y + (r.h - 42.0f) * 0.5f, 42.0f, 42.0f};
@@ -754,50 +1029,30 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             drawText(item.subtitle, Rect{r.x + 258.0f, r.y + 42.0f, r.w - 390.0f, 20.0f}, 12.0f,
                      DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
             break;
-        case LayoutItemKind::SegmentedControl: {
-            const bool hasTopLabel = (r.h >= 54.0f && !item.title.empty());
-            const Rect segRect = hasTopLabel ? Rect{r.x, r.y + 20.0f, r.w, r.h - 20.0f} : r;
-            if (hasTopLabel) {
-                drawText(item.title, Rect{r.x + 2.0f, r.y, r.w - 4.0f, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                         theme.inkSecondary);
-            }
-            drawSquircleFilled(segRect, item.radius, theme.segmentedBg);
-            const std::size_t count = std::max<std::size_t>(1, item.options.size());
-            const float pad = 4.0f;
-            const float segW = (segRect.w - pad * 2.0f) / static_cast<float>(count);
-            const float thumbX =
-                segRect.x + pad +
-                segW * static_cast<float>(std::clamp(item.selectedIndex, 0, static_cast<int>(count) - 1));
-            drawSquircleFilled(Rect{thumbX, segRect.y + pad, segW, segRect.h - pad * 2.0f},
-                               dotisle::geometry::concentricInnerRadius(item.radius, pad), theme.segmentedThumbBg);
-            for (std::size_t i = 0; i < count; ++i) {
-                const bool sel = (static_cast<int>(i) == item.selectedIndex);
-                drawText(item.options[i],
-                         Rect{segRect.x + pad + segW * static_cast<float>(i), segRect.y, segW, segRect.h}, 12.0f,
-                         sel ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
-                         sel ? theme.navPillActiveText : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
-            }
+        case LayoutItemKind::SegmentedControl:
+            drawConnectedButtonGroup(item, hovered, theme);
             break;
-        }
         case LayoutItemKind::SwitchRow: {
-            const float titleH = std::max(20.0f, r.h * 0.52f);
-            const float subH = std::max(16.0f, r.h - titleH);
-            drawText(item.title, Rect{r.x + 2.0f, r.y, std::max(40.0f, r.w - 64.0f), titleH}, 13.5f,
-                     DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
-            drawText(item.subtitle, Rect{r.x + 2.0f, r.y + titleH, std::max(40.0f, r.w - 64.0f), subH}, 11.5f,
-                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
-            const Rect sw{r.right() - 46.0f, r.y + (r.h - 26.0f) * 0.5f, 46.0f, 26.0f};
-            if (item.active)
-                drawSquircleGradient(sw, 13.0f, theme.accentGradient);
-            else
-                drawSquircleFilled(sw, 13.0f, theme.switchTrackOff);
-            if (theme.highContrast) {
-                drawSquircleStroke(sw, 13.0f, theme.borderStrong, 1.2f);
+            drawSegmentedListTileBg(r, item.segmentPosition, item.active, hovered, item.danger, theme);
+            float textX = r.x + 14.0f;
+            if (item.icon != IconId::Overview) {
+                const float badgeSize = std::min(30.0f, std::max(22.0f, r.h - 14.0f));
+                const Rect ib{r.x + 12.0f, r.y + (r.h - badgeSize) * 0.5f, badgeSize, badgeSize};
+                drawSquircleFilled(ib, 10.0f, item.active ? theme.primaryFixed : theme.surfaceContainerLow);
+                drawIcon(item.icon, ib.x + (badgeSize - 15.0f) * 0.5f, ib.y + (badgeSize - 15.0f) * 0.5f, 15.0f,
+                         item.active ? theme.navPillActiveText : theme.inkSecondary);
+                textX = ib.right() + 10.0f;
             }
-            if (auto* thumbBrush = useSolidBrush(theme.switchThumb)) {
-                const float cx = item.active ? (sw.right() - 13.0f) : (sw.x + 13.0f);
-                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, sw.y + 13.0f), 10.0f, 10.0f), thumbBrush);
-            }
+
+            const float textW = std::max(40.0f, r.right() - 78.0f - textX);
+            const float titleH = std::max(18.0f, r.h * 0.48f);
+            const float subH = std::max(15.0f, r.h * 0.36f);
+            const float topOff = std::max(4.0f, (r.h - titleH - subH) * 0.5f);
+            drawText(item.title, Rect{textX, r.y + topOff, textW, titleH}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{textX, r.y + topOff + titleH, textW, subH}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkTertiary);
+            drawCheckmarkSwitch(r, item.active, hovered, theme);
             break;
         }
         case LayoutItemKind::MaterialCard: {
@@ -1015,9 +1270,7 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             break;
         }
         case LayoutItemKind::QuotaSourceRow: {
-            drawSquircleFilled(r, item.radius, theme.tileOffBg);
-            drawSquircleStroke(r, item.radius, item.danger ? Color::fromHex(0xEF4444u, 0.45f) : theme.tileOffBorder,
-                               1.0f);
+            drawSegmentedListTileBg(r, item.segmentPosition, item.active, hovered, item.danger, theme);
             const Rect ib{r.x + 10.0f, r.y + (r.h - 32.0f) * 0.5f, 32.0f, 32.0f};
             const Color ibBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
                                            : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
@@ -1054,11 +1307,7 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             break;
         }
         case LayoutItemKind::InboxMessageRow: {
-            const Color bg = item.active ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.07f : 0.14f)
-                                         : theme.tileOffBg;
-            drawSquircleFilled(r, item.radius, bg);
-            drawSquircleStroke(r, item.radius, item.active ? theme.accentBorder : theme.tileOffBorder,
-                               item.active ? 1.2f : 1.0f);
+            drawSegmentedListTileBg(r, item.segmentPosition, item.active, hovered, item.danger, theme);
             if (item.active) {
                 if (auto* dotBrush = useSolidBrush(theme.accentSolid)) {
                     dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(r.x + 12.0f, r.y + r.h * 0.5f), 3.5f, 3.5f), dotBrush);
@@ -1187,13 +1436,20 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
         }
         case LayoutItemKind::HotkeyRow: {
             const bool isRecording = (state.recordingHotkeyKey == item.widgetId);
-            const Color bg = isRecording ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.10f : 0.18f)
-                                         : (item.danger ? Color::fromHex(0xEF4444u, 0.08f)
-                                                        : (hovered ? theme.navPillHoverBg : theme.tileOffBg));
-            const Color stroke = isRecording ? theme.accentSolid
-                                             : (item.danger ? Color::fromHex(0xEF4444u, 0.45f) : theme.tileOffBorder);
-            drawSquircleFilled(r, item.radius, bg);
-            drawSquircleStroke(r, item.radius, stroke, isRecording ? 1.6f : 1.0f);
+            const CornerRadii corners =
+                segmentedTileCorners(item.segmentPosition, theme.radii.innerTile, theme.radii.segmentedInnerCorner);
+            const Color bg =
+                isRecording ? theme.primaryFixed
+                            : (item.danger ? theme.dangerSoftBg
+                                           : (hovered ? theme.surfaceContainerHigh
+                                                      : (theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest
+                                                                                        : theme.surfaceContainer)));
+            drawAsymmetricRoundedRectFilled(r, corners, bg);
+            if (isRecording || item.danger || theme.highContrast) {
+                const Color stroke =
+                    isRecording ? theme.primaryContainer : (item.danger ? theme.danger : theme.borderStrong);
+                drawAsymmetricRoundedRectStroke(r, corners, stroke, isRecording ? 1.6f : 1.2f);
+            }
 
             const Rect ib{r.x + 12.0f, r.y + (r.h - 36.0f) * 0.5f, 36.0f, 36.0f};
             drawSquircleFilled(ib, 10.0f, isRecording ? theme.accentSolid : theme.accentSoftBg);
@@ -1237,11 +1493,14 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             break;
         }
         case LayoutItemKind::TextInput: {
-            const Color bg = theme.highContrast ? theme.cardBg
-                                                : (focused ? theme.cardElevatedBg
-                                                           : (hovered ? theme.tileOffHoverBg : theme.tileOffBg));
+            const Color bg = theme.highContrast
+                                 ? theme.cardBg
+                                 : (focused ? theme.surfaceContainerLowest
+                                            : (hovered ? theme.surfaceContainerHigh
+                                                       : (theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest
+                                                                                         : theme.surfaceContainer)));
             const Color border =
-                focused ? theme.accentSolid : (theme.highContrast ? theme.borderStrong : theme.tileOffBorder);
+                focused ? theme.focusRing : (theme.highContrast ? theme.borderStrong : theme.outlineVariant);
             drawSquircleFilled(r, item.radius, bg);
             drawSquircleStroke(r, item.radius, border, focused ? 1.8f : (theme.highContrast ? 1.5f : 1.0f));
 
@@ -1302,13 +1561,22 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                     }
                 }
                 const float caretX = std::clamp(textX + caretOffset, textX, textX + textW - 2.0f);
-                if (auto* caretBrush = useSolidBrush(theme.accentSolid)) {
+                if (auto* caretBrush = useSolidBrush(theme.focusRing)) {
                     dc_->FillRoundedRectangle(
                         D2D1::RoundedRect(D2D1::RectF(caretX, r.y + 7.0f, caretX + 1.6f, r.bottom() - 7.0f), 0.8f,
                                           0.8f),
                         caretBrush);
                 }
             }
+            break;
+        }
+        case LayoutItemKind::SplitButton:
+            drawSplitButton(item, hovered, theme);
+            break;
+        case LayoutItemKind::CircularProgressRing: {
+            const float norm =
+                std::clamp((item.value - item.minValue) / std::max(1.0f, item.maxValue - item.minValue), 0.0f, 1.0f);
+            drawCircularProgressRing(r, norm, item.valueText, item.subtitle, theme, 12.0f);
             break;
         }
         }

@@ -44,9 +44,29 @@ int main() {
         CC_CHECK(contrastRatio(t.focusRing, t.canvasBg) >= (t.highContrast ? 7.0f : 3.0f));
         CC_CHECK(contrastRatio(t.focusRing, t.tileOffBg) >= (t.highContrast ? 7.0f : 3.0f));
 
-        // Concentric radii hierarchy
+        // M3E tonal surface & container contrast pairs
+        CC_CHECK(contrastRatio(t.onSurface, t.surface) >= 7.0f);
+        CC_CHECK(contrastRatio(t.onSurface, t.surfaceContainerLowest) >= 7.0f);
+        CC_CHECK(contrastRatio(t.onSurfaceVariant, t.surfaceContainerLowest) >= minText);
+        CC_CHECK(contrastRatio(t.onPrimaryContainer, t.primaryContainer) >= minText);
+        CC_CHECK(contrastRatio(t.onPrimaryFixed, t.primaryFixed) >= minText);
+        CC_CHECK(contrastRatio(t.onSecondaryContainer, t.secondaryContainer) >= minText);
+        CC_CHECK(contrastRatio(t.outline, t.surfaceContainerLowest) >= 3.0f);
+
+        // Concentric radii hierarchy & M3E radii tokens
+        CC_CHECK(t.radii.heroCard == 28.0f);
+        CC_CHECK(t.radii.bentoCard == 24.0f);
+        CC_CHECK(t.radii.brandCard == 20.0f);
+        CC_CHECK(t.radii.innerTile == 16.0f);
+        CC_CHECK(t.radii.segmentedInnerCorner == 6.0f);
+        CC_CHECK(t.radii.segmentedGap == 3.0f);
+        CC_CHECK(t.radii.inputField == 16.0f);
+        CC_CHECK(t.radii.sliderTrack == 8.0f);
+        CC_CHECK(t.radii.fullPill >= 999.0f);
+        CC_CHECK(t.radii.navPill >= 999.0f);
         CC_CHECK(t.radii.heroCard > t.radii.bentoCard);
-        CC_CHECK(t.radii.bentoCard > t.radii.innerTile);
+        CC_CHECK(t.radii.bentoCard > t.radii.brandCard);
+        CC_CHECK(t.radii.brandCard > t.radii.innerTile);
         CC_CHECK(t.radii.segmentedOuter > t.radii.segmentedThumb);
         CC_CHECK(t.radii.segmentedOuter - t.radii.segmentedThumb == 4.0f);
     };
@@ -59,11 +79,38 @@ int main() {
         }
     }
 
-    // Light vs Dark canvas luminance sanity
+    // Light vs Dark canvas luminance sanity & M3E Light exact hex tokens
     const auto light = makeTheme(ThemeMode::Light);
     const auto dark = makeTheme(ThemeMode::Dark);
     CC_CHECK(relativeLuminance(light.canvasBg) > 0.80f);
     CC_CHECK(relativeLuminance(dark.canvasBg) < 0.05f);
+
+    auto sameRgb = [](const Color& a, std::uint32_t hex) {
+        const Color b = Color::fromHex(hex);
+        return std::abs(a.r - b.r) < 0.002f && std::abs(a.g - b.g) < 0.002f && std::abs(a.b - b.b) < 0.002f;
+    };
+    CC_CHECK(sameRgb(light.surface, 0xF9F9FF));
+    CC_CHECK(sameRgb(light.surfaceContainerLow, 0xF1F3FC));
+    CC_CHECK(sameRgb(light.surfaceContainerHigh, 0xE3E7F5));
+    CC_CHECK(sameRgb(light.surfaceContainerLowest, 0xFFFFFF));
+    CC_CHECK(sameRgb(light.primary, 0x003FDD));
+    CC_CHECK(sameRgb(light.primaryContainer, 0x2B59FF));
+    CC_CHECK(sameRgb(light.primaryFixed, 0xDCE2FF));
+    CC_CHECK(sameRgb(light.secondaryContainer, 0xDBE1FE));
+    CC_CHECK(sameRgb(light.onSurface, 0x191C20));
+    CC_CHECK(sameRgb(light.onSurfaceVariant, 0x434656));
+    CC_CHECK(sameRgb(light.outline, 0x747688));
+    CC_CHECK(sameRgb(light.outlineVariant, 0xC4C5D9));
+
+    // Tonal surface hierarchy monotonicity (Light: Lowest brightest -> Highest darkest; Dark: inverse)
+    CC_CHECK(relativeLuminance(light.surfaceContainerLowest) > relativeLuminance(light.surface));
+    CC_CHECK(relativeLuminance(light.surface) > relativeLuminance(light.surfaceContainerLow));
+    CC_CHECK(relativeLuminance(light.surfaceContainerLow) > relativeLuminance(light.surfaceContainerHigh));
+    CC_CHECK(relativeLuminance(light.surfaceContainerHigh) > relativeLuminance(light.surfaceContainerHighest));
+    CC_CHECK(relativeLuminance(dark.surfaceContainerLowest) < relativeLuminance(dark.surface));
+    CC_CHECK(relativeLuminance(dark.surface) < relativeLuminance(dark.surfaceContainerLow));
+    CC_CHECK(relativeLuminance(dark.surfaceContainerLow) < relativeLuminance(dark.surfaceContainerHigh));
+    CC_CHECK(relativeLuminance(dark.surfaceContainerHigh) < relativeLuminance(dark.surfaceContainerHighest));
 
     // High Contrast pure black / pure white canvas sanity
     const auto hcLight = makeTheme(ThemeMode::Light, true);

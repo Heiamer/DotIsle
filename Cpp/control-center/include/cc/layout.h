@@ -22,6 +22,13 @@ struct Rect {
     }
 };
 
+enum class SegmentPosition {
+    Standalone,
+    First,
+    Middle,
+    Last,
+};
+
 enum class LayoutItemKind {
     BrandHeader,
     NavSectionLabel,
@@ -57,6 +64,8 @@ enum class LayoutItemKind {
     UpdateStatusCard,
     AboutCard,
     TextInput,
+    SplitButton,
+    CircularProgressRing,
 };
 
 struct LayoutItem {
@@ -90,6 +99,10 @@ struct LayoutItem {
     bool password = false;
     std::size_t cursorByte = 0;
     bool textSelected = false;
+    SegmentPosition segmentPosition = SegmentPosition::Standalone;
+    std::string splitSecondaryId;
+    IconId splitSecondaryIcon = IconId::ChevronDown;
+    bool tabularNumerals = false;
 };
 
 struct LayoutTree {

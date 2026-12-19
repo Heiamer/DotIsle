@@ -615,6 +615,15 @@ IconDefinition buildIcon(IconId id) {
             L(20.0f, 20.0f, false, 1.95f),
         };
         break;
+
+    case IconId::ChevronDown:
+        // Rounded M3E dropdown chevron for Split Button secondary trigger
+        def.commands = {
+            M(6.5f, 9.5f, false, 2.0f),
+            L(12.0f, 15.0f, false, 2.0f),
+            L(17.5f, 9.5f, false, 2.0f),
+        };
+        break;
     }
     return def;
 }
@@ -622,24 +631,24 @@ IconDefinition buildIcon(IconId id) {
 } // namespace
 
 const IconDefinition& getIcon(IconId id) {
-    static const std::array<IconDefinition, 49> kIcons = {
-        buildIcon(IconId::BrandMark),    buildIcon(IconId::Overview), buildIcon(IconId::Island),
-        buildIcon(IconId::Widgets),      buildIcon(IconId::Palette),  buildIcon(IconId::Integrations),
-        buildIcon(IconId::System),       buildIcon(IconId::Eye),      buildIcon(IconId::Pin),
-        buildIcon(IconId::Fullscreen),   buildIcon(IconId::Sparkles), buildIcon(IconId::Opacity),
-        buildIcon(IconId::Width),        buildIcon(IconId::Radius),   buildIcon(IconId::FontSize),
-        buildIcon(IconId::Dock),         buildIcon(IconId::Expand),   buildIcon(IconId::Sun),
-        buildIcon(IconId::Moon),         buildIcon(IconId::Music),    buildIcon(IconId::Check),
-        buildIcon(IconId::ChevronRight), buildIcon(IconId::Clock),    buildIcon(IconId::Calendar),
-        buildIcon(IconId::Cpu),          buildIcon(IconId::CloudSun), buildIcon(IconId::Plus),
-        buildIcon(IconId::Trash),        buildIcon(IconId::Refresh),  buildIcon(IconId::Monitor),
-        buildIcon(IconId::Lock),         buildIcon(IconId::EyeOff),   buildIcon(IconId::Droplet),
-        buildIcon(IconId::Layers),       buildIcon(IconId::TypeFont), buildIcon(IconId::Contrast),
-        buildIcon(IconId::Bell),         buildIcon(IconId::BellOff),  buildIcon(IconId::Mail),
-        buildIcon(IconId::Shield),       buildIcon(IconId::Inbox),    buildIcon(IconId::SparkGauge),
-        buildIcon(IconId::Keyboard),     buildIcon(IconId::Download), buildIcon(IconId::FolderOpen),
-        buildIcon(IconId::RotateCcw),    buildIcon(IconId::Info),     buildIcon(IconId::Terminal),
-        buildIcon(IconId::Search),
+    static const std::array<IconDefinition, 50> kIcons = {
+        buildIcon(IconId::BrandMark),    buildIcon(IconId::Overview),    buildIcon(IconId::Island),
+        buildIcon(IconId::Widgets),      buildIcon(IconId::Palette),     buildIcon(IconId::Integrations),
+        buildIcon(IconId::System),       buildIcon(IconId::Eye),         buildIcon(IconId::Pin),
+        buildIcon(IconId::Fullscreen),   buildIcon(IconId::Sparkles),    buildIcon(IconId::Opacity),
+        buildIcon(IconId::Width),        buildIcon(IconId::Radius),      buildIcon(IconId::FontSize),
+        buildIcon(IconId::Dock),         buildIcon(IconId::Expand),      buildIcon(IconId::Sun),
+        buildIcon(IconId::Moon),         buildIcon(IconId::Music),       buildIcon(IconId::Check),
+        buildIcon(IconId::ChevronRight), buildIcon(IconId::Clock),       buildIcon(IconId::Calendar),
+        buildIcon(IconId::Cpu),          buildIcon(IconId::CloudSun),    buildIcon(IconId::Plus),
+        buildIcon(IconId::Trash),        buildIcon(IconId::Refresh),     buildIcon(IconId::Monitor),
+        buildIcon(IconId::Lock),         buildIcon(IconId::EyeOff),      buildIcon(IconId::Droplet),
+        buildIcon(IconId::Layers),       buildIcon(IconId::TypeFont),    buildIcon(IconId::Contrast),
+        buildIcon(IconId::Bell),         buildIcon(IconId::BellOff),     buildIcon(IconId::Mail),
+        buildIcon(IconId::Shield),       buildIcon(IconId::Inbox),       buildIcon(IconId::SparkGauge),
+        buildIcon(IconId::Keyboard),     buildIcon(IconId::Download),    buildIcon(IconId::FolderOpen),
+        buildIcon(IconId::RotateCcw),    buildIcon(IconId::Info),        buildIcon(IconId::Terminal),
+        buildIcon(IconId::Search),       buildIcon(IconId::ChevronDown),
     };
     return kIcons[static_cast<std::size_t>(id)];
 }

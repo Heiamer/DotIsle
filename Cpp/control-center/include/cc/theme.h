@@ -39,23 +39,47 @@ struct Gradient {
 };
 
 struct Radii {
-    float heroCard = 26.0f;
-    float bentoCard = 22.0f;
+    float heroCard = 28.0f;
+    float bentoCard = 24.0f;
+    float brandCard = 20.0f;
     float cardPadding = 16.0f;
     float innerTile = 16.0f;
-    float sliderTrack = 14.0f;
-    float navPill = 14.0f;
-    float buttonPill = 14.0f;
-    float iconBadge = 11.0f;
-    float segmentedOuter = 14.0f;
-    float segmentedThumb = 10.0f;
-    float miniPill = 10.0f;
+    float segmentedInnerCorner = 6.0f;
+    float segmentedGap = 3.0f;
+    float inputField = 16.0f;
+    float sliderTrack = 8.0f;
+    float fullPill = 9999.0f;
+    float navPill = 9999.0f;
+    float buttonPill = 9999.0f;
+    float iconBadge = 12.0f;
+    float segmentedOuter = 18.0f;
+    float segmentedThumb = 14.0f;
+    float miniPill = 9999.0f;
 };
 
 struct ThemeTokens {
     ThemeMode mode = ThemeMode::Light;
     bool highContrast = false;
     Radii radii{};
+
+    // M3E Tonal Surface Hierarchy (Material 3 Expressive)
+    Color surface;
+    Color surfaceContainerLowest;
+    Color surfaceContainerLow;
+    Color surfaceContainer;
+    Color surfaceContainerHigh;
+    Color surfaceContainerHighest;
+    Color primary;
+    Color primaryContainer;
+    Color onPrimaryContainer;
+    Color primaryFixed;
+    Color onPrimaryFixed;
+    Color secondaryContainer;
+    Color onSecondaryContainer;
+    Color onSurface;
+    Color onSurfaceVariant;
+    Color outline;
+    Color outlineVariant;
 
     // Canvas & ambient glow
     Color canvasBg;
