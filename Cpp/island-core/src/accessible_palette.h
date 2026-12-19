@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <string_view>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -294,11 +295,62 @@ inline IslandTokens islandTokens(const HighContrastPalette& hc, bool light = fal
 // -----------------------------------------------------------------------------
 // 2. Desktop Widgets Surface Tokens (desktop_bridge.cpp)
 // -----------------------------------------------------------------------------
+enum class WidgetTheme {
+    SolidDark = 0,
+    SolidLight = 1,
+    M3eLight = 2,
+    M3eDark = 3,
+};
+
+inline constexpr bool isM3eWidgetTheme(WidgetTheme theme) noexcept {
+    return theme == WidgetTheme::M3eLight || theme == WidgetTheme::M3eDark;
+}
+
+inline constexpr WidgetTheme parseWidgetTheme(std::string_view material, bool darkDefault = true) noexcept {
+    if (material == "solidLight") return WidgetTheme::SolidLight;
+    if (material == "solidDark") return WidgetTheme::SolidDark;
+    if (material == "m3eLight") return WidgetTheme::M3eLight;
+    if (material == "m3eDark") return WidgetTheme::M3eDark;
+    return darkDefault ? WidgetTheme::SolidDark : WidgetTheme::SolidLight;
+}
+
+inline constexpr WidgetTheme parseWidgetTheme(std::wstring_view material, bool darkDefault = true) noexcept {
+    if (material == L"solidLight") return WidgetTheme::SolidLight;
+    if (material == L"solidDark") return WidgetTheme::SolidDark;
+    if (material == L"m3eLight") return WidgetTheme::M3eLight;
+    if (material == L"m3eDark") return WidgetTheme::M3eDark;
+    return darkDefault ? WidgetTheme::SolidDark : WidgetTheme::SolidLight;
+}
+
+inline constexpr std::string_view widgetThemeKey(WidgetTheme theme) noexcept {
+    switch (theme) {
+    case WidgetTheme::SolidLight:
+        return "solidLight";
+    case WidgetTheme::M3eLight:
+        return "m3eLight";
+    case WidgetTheme::M3eDark:
+        return "m3eDark";
+    case WidgetTheme::SolidDark:
+    default:
+        return "solidDark";
+    }
+}
+
 struct WidgetTokens {
     bool light = false;
     bool highContrast = false;
+    bool m3e = false;
+    float outerRadius = 24.0f;
     float cardAlpha = 1.0f;
+    uint32_t canvasBg = 0x1c1c1eu;
     uint32_t cardBg = 0x1c1c1eu;
+    uint32_t surfaceContainer = 0x2c2c2eu;
+    uint32_t primaryContainer = 0x3a3a3cu;
+    uint32_t onPrimaryContainer = 0xffffffu;
+    uint32_t accent = 0x4da3ffu;
+    uint32_t accentSolid = 0x2b59ffu;
+    uint32_t onAccent = 0xffffffu;
+    uint32_t stopIndicator = 0x4da3ffu;
     uint32_t border = 0xffffffu;
     float borderAlpha = 0.24f;
     uint32_t textPrimary = 0xffffffu;
@@ -333,7 +385,15 @@ inline WidgetTokens widgetTokens(bool light, float requestedOpacity, const HighC
         t.light = false;
         t.highContrast = true;
         t.cardAlpha = 1.0f;
+        t.canvasBg = hc.windowBg;
         t.cardBg = hc.windowBg;
+        t.surfaceContainer = hc.buttonBg;
+        t.primaryContainer = hc.highlightBg;
+        t.onPrimaryContainer = hc.highlightText;
+        t.accent = hc.highlightBg;
+        t.accentSolid = hc.highlightBg;
+        t.onAccent = hc.highlightText;
+        t.stopIndicator = hc.highlightBg;
         t.border = hc.border;
         t.borderAlpha = 1.0f;
         t.textPrimary = hc.windowText;
@@ -366,7 +426,15 @@ inline WidgetTokens widgetTokens(bool light, float requestedOpacity, const HighC
     t.light = light;
     t.cardAlpha = std::clamp(requestedOpacity, 0.05f, 1.0f);
     if (light) {
+        t.canvasBg = 0xf5f5f7u;
         t.cardBg = 0xffffffu;
+        t.surfaceContainer = 0xf2f2f7u;
+        t.primaryContainer = 0xe5f0ffu;
+        t.onPrimaryContainer = 0x004fa6u;
+        t.accent = 0x0062ccu;
+        t.accentSolid = 0x0062ccu;
+        t.onAccent = 0xffffffu;
+        t.stopIndicator = 0x0062ccu;
         t.border = 0x767680u;
         t.borderAlpha = 0.60f;
         t.textPrimary = 0x1c1c1eu;
@@ -394,6 +462,102 @@ inline WidgetTokens widgetTokens(bool light, float requestedOpacity, const HighC
         t.badgeFill = 0xc81e1eu; // 5.74:1 with #ffffff
         t.badgeText = 0xffffffu;
     }
+    return t;
+}
+
+inline WidgetTokens widgetTokens(WidgetTheme theme, float requestedOpacity, const HighContrastPalette& hc) noexcept {
+    if (theme == WidgetTheme::SolidDark) return widgetTokens(false, requestedOpacity, hc);
+    if (theme == WidgetTheme::SolidLight) return widgetTokens(true, requestedOpacity, hc);
+
+    if (hc.active) {
+        WidgetTokens t = widgetTokens(theme == WidgetTheme::M3eLight, requestedOpacity, hc);
+        t.m3e = true;
+        t.outerRadius = 28.0f;
+        return t;
+    }
+
+    WidgetTokens t{};
+    t.m3e = true;
+    t.outerRadius = 28.0f;
+    t.cardAlpha = std::clamp(requestedOpacity, 0.05f, 1.0f);
+
+    if (theme == WidgetTheme::M3eLight) {
+        t.light = true;
+        t.canvasBg = 0xf9f9ffu;
+        t.cardBg = 0xffffffu;
+        t.surfaceContainer = 0xf1f3fcu;
+        t.primaryContainer = 0xdde1ffu;
+        t.onPrimaryContainer = 0x122368u; // >= 10:1 on #DDE1FF
+        t.accent = 0x2b59ffu;             // >= 5.3:1 on #FFFFFF and >= 4.7:1 on #F1F3FC
+        t.accentSolid = 0x2b59ffu;
+        t.onAccent = 0xffffffu;
+        t.stopIndicator = 0x2b59ffu;
+        t.border = 0xd6dcf0u;
+        t.borderAlpha = 1.0f;
+        t.textPrimary = 0x191b24u;   // >= 17:1 on #FFFFFF
+        t.textSecondary = 0x444756u; // >= 9.0:1 on #FFFFFF
+        t.textSecondaryAlpha = 1.0f;
+        t.textTertiary = 0x595d70u; // >= 6.4:1 on #FFFFFF
+        t.textTertiaryAlpha = 1.0f;
+        t.divider = 0xdce0f2u;
+        t.dividerAlpha = 1.0f;
+        t.trackBg = 0x7e85a3u; // >= 3.6:1 on #FFFFFF (WCAG 1.4.11)
+        t.trackBgAlpha = 1.0f;
+        t.pillBg = 0xf1f3fcu;
+        t.pillBgAlpha = 1.0f;
+        t.sliderTrack = 0x7e85a3u;
+        t.sliderFill = 0x2b59ffu;
+        t.red = 0xc81e1eu;
+        t.blue = 0x2b59ffu;
+        t.green = 0x157f3du;
+        t.cyan = 0x0369a1u;
+        t.pink = 0xbe123cu;
+        t.amber = 0xb45309u;
+        t.orange = 0xc2410cu;
+        t.purple = 0x6d28d9u;
+        t.yellow = 0xa16207u;
+        t.badgeFill = 0x2b59ffu;
+        t.badgeText = 0xffffffu;
+        return t;
+    }
+
+    // WidgetTheme::M3eDark
+    t.light = false;
+    t.canvasBg = 0x121318u;
+    t.cardBg = 0x1b1d24u;
+    t.surfaceContainer = 0x252833u;
+    t.primaryContainer = 0x283566u;
+    t.onPrimaryContainer = 0xdde1ffu; // >= 8.5:1 on #283566
+    t.accent = 0x6e8bffu;             // >= 5.3:1 on #1B1D24 and >= 4.6:1 on #252833
+    t.accentSolid = 0x2b59ffu;        // >= 5.3:1 with #FFFFFF
+    t.onAccent = 0xffffffu;
+    t.stopIndicator = 0x6e8bffu;
+    t.border = 0x343848u;
+    t.borderAlpha = 1.0f;
+    t.textPrimary = 0xf1f3fcu;   // >= 15:1 on #1B1D24
+    t.textSecondary = 0xc5c8d8u; // >= 9.9:1 on #1B1D24
+    t.textSecondaryAlpha = 1.0f;
+    t.textTertiary = 0x9da2b8u; // >= 6.5:1 on #1B1D24
+    t.textTertiaryAlpha = 1.0f;
+    t.divider = 0x2f3342u;
+    t.dividerAlpha = 1.0f;
+    t.trackBg = 0x727890u; // >= 3.8:1 on #1B1D24 (WCAG 1.4.11)
+    t.trackBgAlpha = 1.0f;
+    t.pillBg = 0x252833u;
+    t.pillBgAlpha = 1.0f;
+    t.sliderTrack = 0x727890u;
+    t.sliderFill = 0x6e8bffu;
+    t.red = 0xff7b73u;
+    t.blue = 0x6e8bffu;
+    t.green = 0x4ade80u;
+    t.cyan = 0x64d2ffu;
+    t.pink = 0xff7aa0u;
+    t.amber = 0xffb84du;
+    t.orange = 0xffa447u;
+    t.purple = 0xc494ffu;
+    t.yellow = 0xffd93du;
+    t.badgeFill = 0x2b59ffu;
+    t.badgeText = 0xffffffu;
     return t;
 }
 

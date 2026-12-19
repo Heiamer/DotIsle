@@ -1313,10 +1313,6 @@ int widgetSizeIndex(std::string_view size) {
     return 1;
 }
 
-int widgetMaterialIndex(std::string_view mat) {
-    return (mat == "solidLight") ? 1 : 0;
-}
-
 int widgetAnchorIndex(const DesktopWidgetItem& w) {
     const bool right = (w.x > 640);
     const bool bottom = (w.y > 420);
@@ -1455,6 +1451,7 @@ void buildWidgetsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenter
                     item.active = isSel;
                     item.widgetId = w.id;
                     item.widgetKind = w.kind;
+                    item.materialId = w.material;
                     item.title = widgetKindDisplayName(w.kind);
                     item.subtitle = std::string(widgetSizeGridLabel(w.size)) + " · " + dispLabel + " · " +
                                     std::string(widgetMaterialDisplayLabel(w.material));
@@ -1556,7 +1553,7 @@ void buildWidgetsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenter
         }
         addLabeledSeg("seg_widget_size", "尺寸规格", std::move(sizeOpts),
                       std::min(widgetSizeIndex(effectiveSize), widgetSizeOptionCount(selected->kind) - 1));
-        addLabeledSeg("seg_widget_material", "外观材质", {"纯黑曜石", "纯白极简"},
+        addLabeledSeg("seg_widget_material", "外观材质", {"纯黑曜石", "纯白极简", "M3E 浅色", "M3E 深色"},
                       widgetMaterialIndex(selected->material));
 
         // Build target display options from live displays (up to 3 options)

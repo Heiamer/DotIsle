@@ -870,6 +870,8 @@
   "widgets.kind.wireless": "无线设备电量",
   "widgets.kind.worldClock": "世界时钟",
   "widgets.kind.yearProgress": "年度进度",
+  "widgets.material.m3eDark": "M3E 深色",
+  "widgets.material.m3eLight": "M3E 浅色",
   "widgets.material.solidDark": "纯黑曜石",
   "widgets.material.solidLight": "纯白极简"
 }

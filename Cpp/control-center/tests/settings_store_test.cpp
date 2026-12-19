@@ -60,16 +60,26 @@ int main() {
 
     // Mutate widget properties and verify round-trip + unknown nested keys preserved
     reloaded.settings().widgetSystemEnabled = false;
+    reloaded.settings().desktopWidgets[0].material = "m3eLight";
     reloaded.settings().desktopWidgets[0].opacity = 0.72;
     reloaded.settings().desktopWidgets[0].locked = true;
     reloaded.settings().desktopWidgets[0].displayId = "DISPLAY2";
+    DesktopWidgetItem m3eDarkWidget{};
+    m3eDarkWidget.id = "w2-m3e-dark";
+    m3eDarkWidget.kind = "music";
+    m3eDarkWidget.size = "medium";
+    m3eDarkWidget.material = "m3eDark";
+    reloaded.settings().desktopWidgets.push_back(m3eDarkWidget);
     const auto jsonOut = reloaded.toJsonString(false);
     SettingsStore round2;
     CC_CHECK(round2.loadFromJson(jsonOut));
     CC_CHECK(round2.settings().widgetSystemEnabled == false);
-    CC_CHECK(round2.settings().desktopWidgets.size() == 1);
+    CC_CHECK(round2.settings().desktopWidgets.size() == 2);
+    CC_CHECK(round2.settings().desktopWidgets[0].material == "m3eLight");
     CC_CHECK(round2.settings().desktopWidgets[0].locked == true);
     CC_CHECK(round2.settings().desktopWidgets[0].displayId == "DISPLAY2");
+    CC_CHECK(round2.settings().desktopWidgets[1].id == "w2-m3e-dark");
+    CC_CHECK(round2.settings().desktopWidgets[1].material == "m3eDark");
     CC_CHECK(round2.raw().find("WeatherCity")->asString() == "上海");
 
     // Verify out-of-range clamping

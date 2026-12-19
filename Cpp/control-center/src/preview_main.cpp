@@ -128,11 +128,11 @@ int main(int argc, char** argv) {
         };
         st.store.settings().widgetSystemEnabled = true;
         st.store.settings().desktopWidgets = {
-            {"w-music-1", "music", "medium", "solidLight", 0.86, 1.25, 36, 40, "", false, false, "", 0,
+            {"w-music-1", "music", "medium", "m3eLight", 1.00, 1.25, 36, 40, "", false, false, "", 0,
              JsonValue::object()},
             {"w-clock-1", "clock", "small", "solidDark", 1.00, 1.25, 1680, 40, "", false, true, "", 0,
              JsonValue::object()},
-            {"w-system-1", "system", "medium", "solidLight", 0.84, 1.15, 36, 260, "DISPLAY2", false, false, "", 0,
+            {"w-system-1", "system", "medium", "m3eDark", 1.00, 1.15, 36, 260, "DISPLAY2", false, false, "", 0,
              JsonValue::object()},
             {"w-weather-1", "weather", "medium", "solidLight", 0.88, 1.20, 1460, 260, "", true, false, "", 0,
              JsonValue::object()},
@@ -156,11 +156,11 @@ int main(int argc, char** argv) {
         };
         st.store.settings().widgetSystemEnabled = true;
         st.store.settings().desktopWidgets = {
-            {"w-music-1", "music", "medium", "solidDark", 0.86, 1.25, 36, 40, "", false, false, "", 0,
+            {"w-music-1", "music", "medium", "m3eLight", 1.00, 1.25, 36, 40, "", false, false, "", 0,
              JsonValue::object()},
             {"w-clock-1", "clock", "small", "solidDark", 1.00, 1.25, 1680, 40, "", false, true, "", 0,
              JsonValue::object()},
-            {"w-system-1", "system", "medium", "solidDark", 0.84, 1.15, 480, 260, "DISPLAY2", false, false, "", 0,
+            {"w-system-1", "system", "medium", "m3eDark", 1.00, 1.15, 480, 260, "DISPLAY2", false, false, "", 0,
              JsonValue::object()},
             {"w-weather-1", "weather", "medium", "solidLight", 0.88, 1.20, 1460, 260, "", true, false, "", 0,
              JsonValue::object()},

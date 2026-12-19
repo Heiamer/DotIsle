@@ -1481,7 +1481,20 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                 << "\" stroke-width=\"" << (item.active ? "1.8" : "1") << "\"/>\n";
 
             const Rect thumb{r.x + 12.0f, r.y + (r.h - 48.0f) * 0.5f, 48.0f, 48.0f};
-            emitWidgetArchetypeThumb(out, thumb, item.archetype, item.active, theme);
+            if (item.materialId == "m3eLight" || item.materialId == "m3eDark") {
+                const bool m3eL = (item.materialId == "m3eLight");
+                const std::string outerBg = m3eL ? "#FFFFFF" : "#1B1D24";
+                const std::string innerBg = m3eL ? "#DDE1FF" : "#283566";
+                const Color accentFg = Color::fromHex(m3eL ? 0x2B59FFu : 0x6E8BFFu, 1.0f);
+                out << "<path d=\"" << squircleSvgPath(thumb.x, thumb.y, thumb.w, thumb.h, 14.0f) << "\" fill=\""
+                    << outerBg << "\" stroke=\"" << innerBg << "\" stroke-width=\"1.4\"/>\n";
+                out << "<path d=\""
+                    << squircleSvgPath(thumb.x + 6.0f, thumb.y + 6.0f, thumb.w - 12.0f, thumb.h - 12.0f, 10.0f)
+                    << "\" fill=\"" << innerBg << "\"/>\n";
+                emitIcon(out, item.icon, thumb.x + 14.0f, thumb.y + 14.0f, 20.0f, accentFg);
+            } else {
+                emitWidgetArchetypeThumb(out, thumb, item.archetype, item.active, theme);
+            }
 
             const float tx = thumb.right() + 12.0f;
             out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 31.0f)

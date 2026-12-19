@@ -312,14 +312,40 @@ std::pair<int, int> widgetSizeDimensions(std::string_view size) noexcept {
 }
 
 std::string normalizeWidgetMaterial(std::string_view material, bool darkDefault) {
-    if (material == "solidDark" || material == "solidLight") {
+    if (material == "solidDark" || material == "solidLight" || material == "m3eLight" || material == "m3eDark") {
         return std::string(material);
     }
     return darkDefault ? "solidDark" : "solidLight";
 }
 
+bool isM3eWidgetMaterial(std::string_view material) noexcept {
+    return material == "m3eLight" || material == "m3eDark";
+}
+
+int widgetMaterialIndex(std::string_view material) noexcept {
+    if (material == "solidLight") return 1;
+    if (material == "m3eLight") return 2;
+    if (material == "m3eDark") return 3;
+    return 0;
+}
+
+std::string_view widgetMaterialFromIndex(int index) noexcept {
+    switch (index) {
+    case 1:
+        return "solidLight";
+    case 2:
+        return "m3eLight";
+    case 3:
+        return "m3eDark";
+    default:
+        return "solidDark";
+    }
+}
+
 std::string_view widgetMaterialDisplayLabel(std::string_view material) noexcept {
     if (material == "solidLight") return "纯白极简";
+    if (material == "m3eLight") return "M3E 浅色";
+    if (material == "m3eDark") return "M3E 深色";
     return "纯黑曜石";
 }
 

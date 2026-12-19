@@ -158,6 +158,70 @@ int main() {
     CHECK_CONTRAST("14c. Widget trackBg (light)", compositeOver(wLight.trackBg, wLight.trackBgAlpha, kWidgetLightBg),
                    kWidgetLightBg, 3.0);
 
+    // 2b. Desktop Widgets M3E themes (m3eLight / m3eDark) parsing, tonal tokens & WCAG 2.2 AA
+    CHECK(parseWidgetTheme("solidDark", false) == WidgetTheme::SolidDark, "parseWidgetTheme solidDark");
+    CHECK(parseWidgetTheme("solidLight", true) == WidgetTheme::SolidLight, "parseWidgetTheme solidLight");
+    CHECK(parseWidgetTheme("m3eLight", true) == WidgetTheme::M3eLight, "parseWidgetTheme m3eLight");
+    CHECK(parseWidgetTheme("m3eDark", false) == WidgetTheme::M3eDark, "parseWidgetTheme m3eDark");
+    CHECK(parseWidgetTheme(L"m3eLight", true) == WidgetTheme::M3eLight, "parseWidgetTheme wide m3eLight");
+    CHECK(parseWidgetTheme(L"m3eDark", false) == WidgetTheme::M3eDark, "parseWidgetTheme wide m3eDark");
+    CHECK(parseWidgetTheme("lumen", true) == WidgetTheme::SolidDark, "legacy lumen falls back to SolidDark");
+    CHECK(parseWidgetTheme("acrylic", false) == WidgetTheme::SolidLight, "legacy acrylic falls back to SolidLight");
+    CHECK(!isM3eWidgetTheme(WidgetTheme::SolidDark) && !isM3eWidgetTheme(WidgetTheme::SolidLight),
+          "legacy themes are not M3E");
+    CHECK(isM3eWidgetTheme(WidgetTheme::M3eLight) && isM3eWidgetTheme(WidgetTheme::M3eDark),
+          "M3E themes flagged as M3E");
+    CHECK(widgetThemeKey(WidgetTheme::M3eLight) == "m3eLight" && widgetThemeKey(WidgetTheme::M3eDark) == "m3eDark",
+          "widgetThemeKey round-trip");
+
+    // Non-regression: WidgetTheme::SolidDark / SolidLight match legacy widgetTokens(bool, ...) exactly
+    const auto wSolidDark = widgetTokens(WidgetTheme::SolidDark, 1.0f, normalHc);
+    const auto wSolidLight = widgetTokens(WidgetTheme::SolidLight, 1.0f, normalHc);
+    CHECK(!wSolidDark.m3e && wSolidDark.outerRadius == 24.0f && wSolidDark.cardBg == wDark.cardBg &&
+              wSolidDark.blue == wDark.blue,
+          "SolidDark preserves legacy tokens verbatim");
+    CHECK(!wSolidLight.m3e && wSolidLight.outerRadius == 24.0f && wSolidLight.cardBg == wLight.cardBg &&
+              wSolidLight.blue == wLight.blue,
+          "SolidLight preserves legacy tokens verbatim");
+
+    const auto wM3eLight = widgetTokens(WidgetTheme::M3eLight, 1.0f, normalHc);
+    const auto wM3eDark = widgetTokens(WidgetTheme::M3eDark, 1.0f, normalHc);
+    CHECK(wM3eLight.m3e && wM3eLight.light && wM3eLight.outerRadius == 28.0f, "m3eLight flags and 28px radius");
+    CHECK(wM3eLight.canvasBg == 0xf9f9ffu && wM3eLight.cardBg == 0xffffffu && wM3eLight.surfaceContainer == 0xf1f3fcu &&
+              wM3eLight.primaryContainer == 0xdde1ffu && wM3eLight.accent == 0x2b59ffu,
+          "m3eLight tonal palette matches Stitch spec");
+    CHECK(wM3eDark.m3e && !wM3eDark.light && wM3eDark.outerRadius == 28.0f, "m3eDark flags and 28px radius");
+    CHECK(wM3eDark.canvasBg == 0x121318u && wM3eDark.cardBg == 0x1b1d24u && wM3eDark.surfaceContainer == 0x252833u &&
+              wM3eDark.primaryContainer == 0x283566u && wM3eDark.accent == 0x6e8bffu &&
+              wM3eDark.accentSolid == 0x2b59ffu,
+          "m3eDark tonal palette matches Stitch spec");
+
+    const RgbF kM3eLightCard = unpackRgb(wM3eLight.cardBg);
+    const RgbF kM3eLightSub = unpackRgb(wM3eLight.surfaceContainer);
+    const RgbF kM3eLightPri = unpackRgb(wM3eLight.primaryContainer);
+    CHECK_CONTRAST("14d. M3E Light textPrimary on card", unpackRgb(wM3eLight.textPrimary), kM3eLightCard, 4.5);
+    CHECK_CONTRAST("14e. M3E Light textSecondary on card", unpackRgb(wM3eLight.textSecondary), kM3eLightCard, 4.5);
+    CHECK_CONTRAST("14f. M3E Light textTertiary on card", unpackRgb(wM3eLight.textTertiary), kM3eLightCard, 4.5);
+    CHECK_CONTRAST("14g. M3E Light accent on card", unpackRgb(wM3eLight.accent), kM3eLightCard, 4.5);
+    CHECK_CONTRAST("14h. M3E Light accent on surfaceContainer", unpackRgb(wM3eLight.accent), kM3eLightSub, 4.5);
+    CHECK_CONTRAST("14i. M3E Light onPrimaryContainer", unpackRgb(wM3eLight.onPrimaryContainer), kM3eLightPri, 4.5);
+    CHECK_CONTRAST("14j. M3E Light onAccent on accentSolid", unpackRgb(wM3eLight.onAccent),
+                   unpackRgb(wM3eLight.accentSolid), 4.5);
+    CHECK_CONTRAST("14k. M3E Light trackBg on card", unpackRgb(wM3eLight.trackBg), kM3eLightCard, 3.0);
+
+    const RgbF kM3eDarkCard = unpackRgb(wM3eDark.cardBg);
+    const RgbF kM3eDarkSub = unpackRgb(wM3eDark.surfaceContainer);
+    const RgbF kM3eDarkPri = unpackRgb(wM3eDark.primaryContainer);
+    CHECK_CONTRAST("14l. M3E Dark textPrimary on card", unpackRgb(wM3eDark.textPrimary), kM3eDarkCard, 4.5);
+    CHECK_CONTRAST("14m. M3E Dark textSecondary on card", unpackRgb(wM3eDark.textSecondary), kM3eDarkCard, 4.5);
+    CHECK_CONTRAST("14n. M3E Dark textTertiary on card", unpackRgb(wM3eDark.textTertiary), kM3eDarkCard, 4.5);
+    CHECK_CONTRAST("14o. M3E Dark accent on card", unpackRgb(wM3eDark.accent), kM3eDarkCard, 4.5);
+    CHECK_CONTRAST("14p. M3E Dark accent on surfaceContainer", unpackRgb(wM3eDark.accent), kM3eDarkSub, 4.5);
+    CHECK_CONTRAST("14q. M3E Dark onPrimaryContainer", unpackRgb(wM3eDark.onPrimaryContainer), kM3eDarkPri, 4.5);
+    CHECK_CONTRAST("14r. M3E Dark onAccent on accentSolid", unpackRgb(wM3eDark.onAccent),
+                   unpackRgb(wM3eDark.accentSolid), 4.5);
+    CHECK_CONTRAST("14s. M3E Dark trackBg on card", unpackRgb(wM3eDark.trackBg), kM3eDarkCard, 3.0);
+
     // -------------------------------------------------------------------------
     // 3. Consent Dialog surface tokens (consent.cpp)
     // -------------------------------------------------------------------------
@@ -222,6 +286,11 @@ int main() {
           "Widget maps cardBg/textPrimary to GetSysColor");
     CHECK(hcWidget.badgeFill == hcBlack.highlightBg && hcWidget.badgeText == hcBlack.highlightText,
           "Widget maps badge to highlight colors");
+    const auto hcWidgetM3e = widgetTokens(WidgetTheme::M3eLight, 0.45f, hcBlack);
+    CHECK(hcWidgetM3e.highContrast && hcWidgetM3e.m3e && hcWidgetM3e.outerRadius == 28.0f &&
+              hcWidgetM3e.cardAlpha == 1.0f && hcWidgetM3e.cardBg == hcBlack.windowBg &&
+              hcWidgetM3e.textPrimary == hcBlack.windowText,
+          "M3E Widget adopts High Contrast while retaining 28px outer radius");
 
     const auto hcConsent = consentTokens(true, hcBlack);
     CHECK(hcConsent.highContrast && hcConsent.bg == hcBlack.windowBg && hcConsent.fg == hcBlack.windowText,
