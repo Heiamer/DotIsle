@@ -3203,6 +3203,230 @@ void buildIntegrationsPage(
             YGNodeStyleSetHeight(cn, 34.0f);
         }
     }
+
+    // 9. Full-Width Bento Card: External Calendar & Todo Sync (Step 7)
+    {
+        YGNodeRef calCard = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(calCard, YGFlexDirectionColumn);
+        setPadding(calCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(calCard, YGGutterRow, 10.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_calendar_sync";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "日历与待办外部同步（ICS / CalDAV）";
+            card.subtitle = formatCalendarSyncSummary(state.live.calendarSync, s.calendarSync);
+            if (state.live.calendarSync.activeReminder.has_value()) {
+                card.badge = "会前 " + state.live.calendarSync.activeReminder->countdownText;
+            } else if (s.calendarSync.enabled) {
+                card.badge = std::to_string(s.calendarSync.sources.size()) + " 个日历源";
+            } else {
+                card.badge = "已关闭";
+            }
+            card.icon = IconId::Calendar;
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(calCard, std::move(card));
+        }
+
+        // Master switch + Show Todos switch
+        {
+            LayoutItem sw{};
+            sw.id = "sw_calendar_sync_enabled";
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = "启用外部日历与会前倒计时提醒";
+            sw.subtitle = "自动解析 ICS / CalDAV / 本地 .ics 日程，会议临近时在灵动岛弹出倒计时与一键入会";
+            sw.active = s.calendarSync.enabled;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(calCard, std::move(sw));
+            YGNodeStyleSetHeight(n, 42.0f);
+        }
+        {
+            LayoutItem swTodo{};
+            swTodo.id = "sw_calendar_show_todos";
+            swTodo.kind = LayoutItemKind::SwitchRow;
+            swTodo.interactive = true;
+            swTodo.title = "同步并展示 VTODO 待办事项";
+            swTodo.subtitle = "合并外部日历中的未完成待办任务（当前 " +
+                              std::to_string(state.live.calendarSync.pendingTodoCount) + " 项待办）";
+            swTodo.active = s.calendarSync.showTodos;
+            swTodo.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(calCard, std::move(swTodo));
+            YGNodeStyleSetHeight(n, 42.0f);
+        }
+
+        // Reminder lead time chips (5 / 10 / 15 / 30 min)
+        YGNodeRef leadRow = yb.addChild(calCard);
+        YGNodeStyleSetFlexDirection(leadRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(leadRow, YGWrapWrap);
+        YGNodeStyleSetGap(leadRow, YGGutterColumn, 8.0f);
+        YGNodeStyleSetGap(leadRow, YGGutterRow, 8.0f);
+        struct CalChip {
+            const char* id;
+            const char* label;
+            bool active;
+            float width;
+        };
+        const CalChip leadChips[] = {
+            {"cal_lead_5", "提前 5 分钟", s.calendarSync.reminderLeadMinutes == 5, 102.0f},
+            {"cal_lead_10", "提前 10 分钟", s.calendarSync.reminderLeadMinutes == 10, 108.0f},
+            {"cal_lead_15", "提前 15 分钟", s.calendarSync.reminderLeadMinutes == 15, 108.0f},
+            {"cal_lead_30", "提前 30 分钟", s.calendarSync.reminderLeadMinutes == 30, 108.0f},
+        };
+        for (const auto& lc : leadChips) {
+            LayoutItem chip{};
+            chip.id = lc.id;
+            chip.kind = LayoutItemKind::FilterChip;
+            chip.interactive = true;
+            chip.active = lc.active;
+            chip.title = lc.label;
+            chip.radius = 15.0f;
+            YGNodeRef n = yb.addBoundChild(leadRow, std::move(chip));
+            YGNodeStyleSetWidth(n, lc.width);
+            YGNodeStyleSetHeight(n, 30.0f);
+        }
+
+        // Sync interval chips (15 / 30 / 60 min)
+        YGNodeRef intervalRow = yb.addChild(calCard);
+        YGNodeStyleSetFlexDirection(intervalRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(intervalRow, YGWrapWrap);
+        YGNodeStyleSetGap(intervalRow, YGGutterColumn, 8.0f);
+        YGNodeStyleSetGap(intervalRow, YGGutterRow, 8.0f);
+        const CalChip intervalChips[] = {
+            {"cal_interval_15", "每 15 分钟同步", s.calendarSync.syncIntervalMinutes == 15, 122.0f},
+            {"cal_interval_30", "每 30 分钟同步", s.calendarSync.syncIntervalMinutes == 30, 122.0f},
+            {"cal_interval_60", "每 60 分钟同步", s.calendarSync.syncIntervalMinutes == 60, 122.0f},
+        };
+        for (const auto& ic : intervalChips) {
+            LayoutItem chip{};
+            chip.id = ic.id;
+            chip.kind = LayoutItemKind::FilterChip;
+            chip.interactive = true;
+            chip.active = ic.active;
+            chip.title = ic.label;
+            chip.radius = 15.0f;
+            YGNodeRef n = yb.addBoundChild(intervalRow, std::move(chip));
+            YGNodeStyleSetWidth(n, ic.width);
+            YGNodeStyleSetHeight(n, 30.0f);
+        }
+
+        // Active upcoming meeting reminder banner (if any)
+        if (state.live.calendarSync.activeReminder.has_value()) {
+            const auto& rem = *state.live.calendarSync.activeReminder;
+            YGNodeRef remRow = yb.addChild(calCard);
+            YGNodeStyleSetFlexDirection(remRow, YGFlexDirectionRow);
+            YGNodeStyleSetAlignItems(remRow, YGAlignCenter);
+            YGNodeStyleSetGap(remRow, YGGutterColumn, 8.0f);
+
+            LayoutItem info{};
+            info.id = "cal_active_reminder_banner";
+            info.kind = LayoutItemKind::QuotaSourceRow;
+            info.title = "即将开始 · " + rem.summary;
+            info.subtitle = rem.timeRangeText + (rem.meetingPlatform.empty() ? "" : (" · " + rem.meetingPlatform)) +
+                            " · 倒计时 " + rem.countdownText;
+            info.badge = rem.countdownText;
+            info.icon = IconId::Clock;
+            info.radius = 12.0f;
+            YGNodeRef inNode = yb.addBoundChild(remRow, std::move(info));
+            YGNodeStyleSetFlexGrow(inNode, 1.0f);
+            YGNodeStyleSetHeight(inNode, 54.0f);
+
+            if (!rem.meetingUrl.empty()) {
+                LayoutItem joinBtn{};
+                joinBtn.id = "btn_calendar_join_meeting";
+                joinBtn.kind = LayoutItemKind::HeroActionButton;
+                joinBtn.interactive = true;
+                joinBtn.active = true;
+                joinBtn.title = "立即入会";
+                joinBtn.icon = IconId::ChevronRight;
+                joinBtn.radius = 12.0f;
+                YGNodeRef jn = yb.addBoundChild(remRow, std::move(joinBtn));
+                YGNodeStyleSetWidth(jn, 108.0f);
+                YGNodeStyleSetHeight(jn, 36.0f);
+            }
+
+            LayoutItem disBtn{};
+            disBtn.id = "btn_calendar_dismiss_reminder";
+            disBtn.kind = LayoutItemKind::HeroActionButton;
+            disBtn.interactive = true;
+            disBtn.title = "知道了";
+            disBtn.icon = IconId::Check;
+            disBtn.radius = 12.0f;
+            YGNodeRef dn = yb.addBoundChild(remRow, std::move(disBtn));
+            YGNodeStyleSetWidth(dn, 90.0f);
+            YGNodeStyleSetHeight(dn, 36.0f);
+        }
+
+        // Subscription sources list (merge live runtime telemetry when available)
+        for (std::size_t i = 0; i < s.calendarSync.sources.size() && i < 6; ++i) {
+            CalendarSourceItem src = s.calendarSync.sources[i];
+            for (const auto& liveSrc : state.live.calendarSync.sources) {
+                if (liveSrc.id == src.id) {
+                    src.lastSyncTime = liveSrc.lastSyncTime;
+                    src.lastError = liveSrc.lastError;
+                    src.eventCount = liveSrc.eventCount;
+                    src.todoCount = liveSrc.todoCount;
+                    break;
+                }
+            }
+            YGNodeRef srcRow = yb.addChild(calCard);
+            YGNodeStyleSetFlexDirection(srcRow, YGFlexDirectionRow);
+            YGNodeStyleSetAlignItems(srcRow, YGAlignCenter);
+            YGNodeStyleSetGap(srcRow, YGGutterColumn, 8.0f);
+
+            LayoutItem sw{};
+            sw.id = "cal_src_toggle:" + src.id;
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = src.name + "（" + calendarSourceTypeLabel(src.type) + "）";
+            sw.subtitle = formatCalendarSourceMeta(src);
+            sw.active = src.enabled;
+            sw.radius = 12.0f;
+            YGNodeRef sn = yb.addBoundChild(srcRow, std::move(sw));
+            YGNodeStyleSetFlexGrow(sn, 1.0f);
+            YGNodeStyleSetHeight(sn, 44.0f);
+
+            LayoutItem rmBtn{};
+            rmBtn.id = "cal_src_remove:" + src.id;
+            rmBtn.kind = LayoutItemKind::HeroActionButton;
+            rmBtn.interactive = true;
+            rmBtn.title = "移除";
+            rmBtn.icon = IconId::Trash;
+            rmBtn.radius = 12.0f;
+            YGNodeRef rn = yb.addBoundChild(srcRow, std::move(rmBtn));
+            YGNodeStyleSetWidth(rn, 84.0f);
+            YGNodeStyleSetHeight(rn, 36.0f);
+        }
+
+        // Action row: Sync Now + Add Sample/Local Source
+        YGNodeRef calActRow = yb.addChild(calCard);
+        YGNodeStyleSetFlexDirection(calActRow, YGFlexDirectionRow);
+        YGNodeStyleSetGap(calActRow, YGGutterColumn, 8.0f);
+        {
+            LayoutItem syncBtn{};
+            syncBtn.id = "btn_calendar_sync_now";
+            syncBtn.kind = LayoutItemKind::HeroActionButton;
+            syncBtn.interactive = true;
+            syncBtn.active = s.calendarSync.enabled;
+            syncBtn.title = state.live.calendarSync.syncing ? "正在同步…" : "立即同步";
+            syncBtn.icon = IconId::Refresh;
+            syncBtn.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(calActRow, std::move(syncBtn));
+            YGNodeStyleSetFlexGrow(n, 1.0f);
+            YGNodeStyleSetHeight(n, 34.0f);
+
+            LayoutItem addBtn{};
+            addBtn.id = "btn_calendar_add_sample";
+            addBtn.kind = LayoutItemKind::HeroActionButton;
+            addBtn.interactive = true;
+            addBtn.title = "添加示例/本地订阅源";
+            addBtn.icon = IconId::Plus;
+            addBtn.radius = 12.0f;
+            YGNodeRef an = yb.addBoundChild(calActRow, std::move(addBtn));
+            YGNodeStyleSetFlexGrow(an, 1.0f);
+            YGNodeStyleSetHeight(an, 34.0f);
+        }
+    }
 }
 
 void buildSystemPage(

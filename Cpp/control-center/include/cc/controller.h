@@ -106,6 +106,19 @@ private:
         int unreadInboxSystemUnread = 0;
         int unreadInboxMailUnread = 0;
         int unreadInboxPluginUnread = 0;
+        bool calendarEnabled = true;
+        bool calendarShowTodos = true;
+        bool calendarOneClickJoin = true;
+        int calendarReminderLeadMinutes = 10;
+        int calendarSyncIntervalMinutes = 30;
+        std::size_t calendarSourceCount = 0;
+        int calendarEnabledSourceCount = 0;
+        int calendarUpcomingCount = 0;
+        int calendarPendingTodoCount = 0;
+        bool calendarSyncing = false;
+        bool calendarHasActiveReminder = false;
+        std::string calendarActiveReminderCountdown{};
+        std::string calendarSourcesDigest{};
 
         bool operator==(const LayoutSignature&) const = default;
     };

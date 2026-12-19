@@ -21,6 +21,7 @@
 #include "clipboard.h"
 #include "shelf.h"
 #include "unread_inbox.h"
+#include "calendar_sync.h"
 #include <map>
 #include <mutex>
 #include <thread>
@@ -101,6 +102,23 @@ private:
     unread_inbox::UnreadInbox unreadInbox;
     void loadUnreadInboxConfig();
     Object unreadInboxSnapshot(unread_inbox::InboxSource filter = unread_inbox::InboxSource::All) const;
+    calendar_sync::CalendarSyncEngine calendarSync;
+    struct CalendarSyncJobResult {
+        bool ready = false;
+        int64_t completedUtcSec = 0;
+        std::vector<calendar_sync::CalendarSyncEngine::SourceFetchPayload> payloads;
+    };
+    std::mutex calendarSyncLock;
+    CalendarSyncJobResult calendarSyncResult;
+    std::jthread calendarSyncWorker;
+    ULONGLONG nextCalendarPollTick = 0;
+    std::string lastNotifiedCalendarOccId;
+    void loadCalendarSyncConfig();
+    void saveCalendarSyncConfigToObject(Object& target) const;
+    void startCalendarSyncAsync(bool allowNetwork);
+    bool pollCalendarSync();
+    bool presentCalendarCard(View component, Activity& card) const;
+    Object calendarSyncSnapshot() const;
     bool presentPluginCard(View component, Activity& card) const;
     bool reloadSettingsFromDisk();
     UpdaterService updater;

@@ -88,6 +88,9 @@ struct IslandLiveSnapshot {
     ClipboardLiveState clipboard{};
     FileShelfLiveState fileShelf{};
     UnreadInboxLiveState unreadInbox{};
+
+    // Step 7: External Calendar & Todo Sync live snapshot
+    CalendarSyncLiveState calendarSync{};
 };
 
 struct IpcResponse {
@@ -188,6 +191,16 @@ struct IpcResponse {
 [[nodiscard]] std::string encodeInboxMarkSourceReadRequest(std::string_view source);
 [[nodiscard]] std::string encodeInboxMarkAllReadRequest();
 [[nodiscard]] std::string encodeInboxClearReadRequest();
+
+// Encodes Step 7 external calendar & todo sync IPC requests.
+[[nodiscard]] std::string encodeGetCalendarStateRequest();
+[[nodiscard]] std::string encodeSetCalendarConfigRequest(const CalendarSyncSettings& cfg);
+[[nodiscard]] std::string encodeAddCalendarSourceRequest(const CalendarSourceItem& src);
+[[nodiscard]] std::string encodeRemoveCalendarSourceRequest(std::string_view sourceId);
+[[nodiscard]] std::string encodeSetCalendarSourceEnabledRequest(std::string_view sourceId, bool enabled);
+[[nodiscard]] std::string encodeSyncCalendarNowRequest();
+[[nodiscard]] std::string encodeDismissCalendarReminderRequest(std::string_view eventId, int snoozeSeconds = 0);
+[[nodiscard]] std::string encodeJoinCalendarMeetingRequest(std::string_view eventId, std::string_view url = {});
 
 // Decodes a v1 newline-delimited JSON response line.
 [[nodiscard]] IpcResponse decodeV1Response(std::string_view line);
