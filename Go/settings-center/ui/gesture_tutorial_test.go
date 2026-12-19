@@ -82,3 +82,27 @@ func TestFirstLaunchRoutesToTutorialWelcome(t *testing.T) {
 		t.Fatal("closing the center left the lesson open")
 	}
 }
+
+func TestShell60IslandPageLaunchesGestureTutorialAndUsesUpdatedCopy(t *testing.T) {
+	a := newTestApp(t)
+	a.Shell60 = true
+	a.Page = PageIsland60
+	a.State["pendingPage"] = ""
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	if err := tt.Click("练习手势"); err != nil {
+		t.Fatalf("Shell60 灵动岛 page missing 练习手势 button: %v", err)
+	}
+	tt.Frame()
+	if a.gestureTutorial == nil || !tt.HasText("在你的灵动岛上试一试") {
+		t.Fatal("Shell60 灵动岛 replay button did not open tutorial")
+	}
+	guide := a.gestureTutorial
+	a.syncGesturePractice(map[string]any{
+		"gesturePractice": map[string]any{"id": guide.id, "step": "done", "index": float64(5), "total": float64(5)},
+	})
+	tt.Frame()
+	if !tt.HasText("系统设置 → 灵动岛 → 交互与提示 → 练习手势") {
+		t.Fatal("tutorial completion copy did not cite Shell60 replay path")
+	}
+}

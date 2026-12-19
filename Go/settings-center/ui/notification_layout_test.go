@@ -73,3 +73,41 @@ func TestNotificationDialogCaptures(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationDeniedPermissionBannerActions(t *testing.T) {
+	a := newTestApp(t)
+	a.Shell60 = true
+	a.Connected = true
+	a.Page = PageNotifications
+	a.State["pendingPage"] = ""
+	a.State["notificationState"] = map[string]any{
+		"access":  "denied",
+		"message": "仅启用任务栏消息提醒（Windows 通知未授权）",
+	}
+	var openedTarget string
+	var sentCommand string
+	a.openExternal = func(target string) error {
+		openedTarget = target
+		return nil
+	}
+	a.onCommand = func(name string, value any) {
+		sentCommand = name
+	}
+	tt := ui.NewTester(a.View, 1100, 760)
+	tt.Frame()
+	if !tt.HasText("需要开启 Windows 通知访问权限") {
+		t.Fatal("denied notification permission banner missing")
+	}
+	if err := tt.Click("打开系统通知设置"); err != nil {
+		t.Fatalf("click settings link: %v", err)
+	}
+	if openedTarget != "ms-settings:privacy-notifications" {
+		t.Fatalf("opened target = %q, want ms-settings:privacy-notifications", openedTarget)
+	}
+	if err := tt.Click("重新检查通知权限"); err != nil {
+		t.Fatalf("click recheck: %v", err)
+	}
+	if sentCommand != "notificationRecheck" {
+		t.Fatalf("command = %q, want notificationRecheck", sentCommand)
+	}
+}

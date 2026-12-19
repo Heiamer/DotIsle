@@ -15,6 +15,7 @@
 #include <wincrypt.h>
 #include <shobjidl.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <tlhelp32.h>
 #include <dwmapi.h>
 #include <wrl/client.h>
@@ -84,6 +85,11 @@ struct Renderer::Resources {
     ComPtr<ID2D1Bitmap1> cover, backdrop, deviceIcon, noticeIcon, sourceIcon, satellite;
     ComPtr<ID2D1Bitmap1> displayIconBitmap;
     std::wstring displayIconKey, displayIconFailed;
+    struct ClipThumbSlot {
+        std::wstring id;
+        ComPtr<ID2D1Bitmap1> bitmap;
+    };
+    std::array<ClipThumbSlot, 3> clipThumbs;
     D2D1_SIZE_U backdropSize{};
     D2D1_BITMAP_PROPERTIES1 backdropProperties{};
     DeviceKind displayedDevice = DeviceKind::none;
@@ -172,6 +178,8 @@ struct Renderer::Resources {
     ComPtr<IDWriteFontCollection1> collection;
     ProgressPainter progress;
     TransportPainter transport;
+    ComPtr<ID2D1DeviceContext5> svgContext;
+    std::unordered_map<std::wstring, ComPtr<ID2D1SvgDocument>> builtinSvgCache;
     std::array<ComPtr<IDWriteTextLayout>, 96> labels;
     std::array<std::wstring,96> cached;
     ComPtr<IDWriteTextLayout> prevCompactLine, prevCompactSub, prevExpandedLine;
@@ -431,37 +439,88 @@ struct Renderer::Resources {
         return spec.starts_with(L"builtin:") ? spec.substr(8) : spec;
     }
 
-    static std::wstring builtinIconGlyph(std::wstring_view name) {
-        if (name == L"check" || name == L"success") return L"✓";
-        if (name == L"warning") return L"!";
-        if (name == L"error" || name == L"fail") return L"×";
-        if (name == L"info") return L"i";
-        if (name == L"download") return L"↓";
-        if (name == L"upload") return L"↑";
-        if (name == L"music") return L"♪";
-        if (name == L"star") return L"★";
-        if (name == L"heart") return L"♥";
-        if (name == L"link") return L"↗";
-        if (name == L"play") return L"▶";
-        if (name == L"pause") return L"II";
-        if (name == L"stop") return L"■";
-        if (name == L"refresh" || name == L"sync") return L"R";
-        if (name == L"loading") return L"…";
-        if (name == L"settings") return L"S";
-        if (name == L"weather") return L"W";
-        if (name == L"battery") return L"B";
-        if (name == L"calendar") return L"C";
-        if (name == L"lock") return L"L";
-        if (name == L"mail") return L"M";
-        if (name == L"chat") return L"…";
-        if (name == L"rocket") return L"^";
-        if (name == L"code") return L"</>";
-        if (name == L"timer") return L"T";
-        if (name == L"home") return L"H";
-        if (name == L"bell") return L"N";
-        if (name == L"folder") return L">";
-        if (name == L"file") return L"F";
-        return L"●";
+    static const wchar_t* builtinIconSvgFile(std::wstring_view name) {
+        if (name == L"check" || name == L"success") return L"check.svg";
+        if (name == L"info") return L"info.svg";
+        if (name == L"warning") return L"warning.svg";
+        if (name == L"error" || name == L"fail") return L"error.svg";
+        if (name == L"download") return L"download.svg";
+        if (name == L"upload") return L"upload.svg";
+        if (name == L"music") return L"music_note.svg";
+        if (name == L"bell") return L"notifications.svg";
+        if (name == L"star") return L"star.svg";
+        if (name == L"heart") return L"favorite.svg";
+        if (name == L"folder") return L"folder.svg";
+        if (name == L"file") return L"description.svg";
+        if (name == L"link") return L"link.svg";
+        if (name == L"play") return L"play_arrow.svg";
+        if (name == L"pause") return L"pause.svg";
+        if (name == L"stop") return L"stop.svg";
+        if (name == L"refresh") return L"refresh.svg";
+        if (name == L"sync") return L"sync.svg";
+        if (name == L"loading") return L"progress_activity.svg";
+        if (name == L"settings") return L"settings.svg";
+        if (name == L"weather") return L"partly_cloudy_day.svg";
+        if (name == L"battery") return L"battery_full.svg";
+        if (name == L"calendar") return L"calendar_today.svg";
+        if (name == L"lock") return L"lock.svg";
+        if (name == L"mail") return L"mail.svg";
+        if (name == L"chat") return L"chat_bubble.svg";
+        if (name == L"rocket") return L"rocket_launch.svg";
+        if (name == L"code") return L"code.svg";
+        if (name == L"timer") return L"timer.svg";
+        if (name == L"home") return L"home.svg";
+        return nullptr;
+    }
+
+    ID2D1SvgDocument* ensureBuiltinIconSvg(std::wstring_view name) {
+        const wchar_t* file = builtinIconSvgFile(name);
+        if (!file) return nullptr;
+        std::wstring key(file);
+        if (auto it = builtinSvgCache.find(key); it != builtinSvgCache.end()) {
+            return it->second.Get();
+        }
+        if (!svgContext && (!dc || FAILED(dc->QueryInterface(IID_PPV_ARGS(&svgContext))))) {
+            return nullptr;
+        }
+        const fs::path path = demoCover.parent_path() / L"MaterialSymbols" / file;
+        ComPtr<IStream> stream;
+        ComPtr<ID2D1SvgDocument> document;
+        if (SUCCEEDED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_WRITE, 0, FALSE, nullptr, &stream)) &&
+            SUCCEEDED(svgContext->CreateSvgDocument(stream.Get(), SizeF(24.f, 24.f), &document))) {
+            ComPtr<ID2D1SvgElement> svg;
+            document->GetRoot(&svg);
+            auto attr = [&](const wchar_t* attrKey, const wchar_t* attrVal) {
+                return svg && SUCCEEDED(svg->SetAttributeValue(attrKey, D2D1_SVG_ATTRIBUTE_STRING_TYPE_SVG, attrVal));
+            };
+            if (!attr(L"width", L"24") || !attr(L"height", L"24") || !attr(L"fill", L"#A9E6CD")) {
+                document.Reset();
+            }
+        }
+        auto* raw = document.Get();
+        builtinSvgCache.emplace(std::move(key), std::move(document));
+        return raw;
+    }
+
+    void drawBuiltinIcon(std::wstring_view name, float cx, float cy, float size, float opacity) {
+        if (auto* svg = ensureBuiltinIconSvg(name)) {
+            Matrix3x2F original{};
+            svgContext->GetTransform(&original);
+            if (opacity < 1.f) {
+                svgContext->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, Matrix3x2F::Identity(), opacity), nullptr);
+            }
+            const float s = size / 24.f;
+            svgContext->SetTransform(Matrix3x2F::Translation(-12.f, -12.f) * Matrix3x2F::Scale(s, s) * Matrix3x2F::Translation(cx, cy) * original);
+            svgContext->DrawSvgDocument(svg);
+            svgContext->SetTransform(original);
+            if (opacity < 1.f) {
+                svgContext->PopLayer();
+            }
+            return;
+        }
+        ink->SetColor(ColorF(0xa9e6cdu));
+        ink->SetOpacity(opacity);
+        dc->FillEllipse(Ellipse(Point2F(cx, cy), size * 0.24f, size * 0.24f), ink.Get());
     }
 
     ComPtr<ID2D1Bitmap1> iconBitmapFromFrame(IWICImagingFactory* wic, IWICBitmapSource* source) {
@@ -1536,6 +1595,23 @@ struct Renderer::Resources {
                     ? card.todoRows.front().clock : (std::to_wstring(card.todoRows.size()) + L" 项");
                 drawCachedText(21, badge, 12.f, DWRITE_FONT_WEIGHT_MEDIUM, w - 78.f, 0.f, 65.f, h,
                     DWRITE_TEXT_ALIGNMENT_TRAILING, 0xb8c2d0u, ca, true);
+            } else if (card.card == Card::inbox) {
+                const bool hasUnread = card.unreadNotificationCount > 0;
+                ink->SetColor(ColorF(hasUnread ? 0x1f6bffu : 0xb8c2d0u));
+                ink->SetOpacity(ca);
+                dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.f, 24.f, cy + 4.f), 4.f, 4.f), ink.Get(), 1.6f);
+                dc->DrawLine(Point2F(12.5f, cy + 4.f), Point2F(25.5f, cy + 4.f), ink.Get(), 1.5f);
+                dc->FillEllipse(Ellipse(Point2F(19.f, cy + 6.5f), 1.6f, 1.6f), ink.Get());
+                std::wstring_view src = card.inboxRows.empty()
+                    ? std::wstring_view(L"通知收件箱")
+                    : std::wstring_view(card.inboxRows.front().title.empty() ? card.inboxRows.front().appName : card.inboxRows.front().title);
+                drawCachedText(18, src, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, std::max(20.f, w - 102.f), h,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                std::wstring badge = hasUnread
+                    ? (persistent::formatUnreadBadge(card.unreadNotificationCount) + L" 未读")
+                    : L"已读";
+                drawCachedText(21, badge, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 68.f, 0.f, 55.f, h,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING, hasUnread ? 0x6cb8ffu : 0x8d97a6u, ca, true);
             } else if (card.card == Card::clock) {
                 if (card.residentPage == 1) {
                     drawCachedText(18, card.detail, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 12.f, 0.f, w - 24.f, h,
@@ -1568,8 +1644,7 @@ struct Renderer::Resources {
                         ink->SetColor(ColorF(0xa9e6cdu));
                         ink->SetOpacity(0.18f * ca);
                         dc->FillEllipse(Ellipse(Point2F(24.f, cy), 10.f, 10.f), ink.Get());
-                        drawCachedText(61, builtinIconGlyph(name), 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.f, cy - 10.f, 20.f, 20.f,
-                            DWRITE_TEXT_ALIGNMENT_CENTER, 0xa9e6cdu, ca);
+                        drawBuiltinIcon(name, 24.f, cy, 13.f, ca);
                     }
                 } else {
                     ink->SetColor(ColorF(0xa9e6cdu));
@@ -1578,6 +1653,23 @@ struct Renderer::Resources {
                 }
                 drawCachedText(18, card.title, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, textX, 0.f, std::max(1.f, w - textX - 13.f), h,
                     DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+            } else if (card.card == Card::clipboard) {
+                // Clipboard glyph + latest entry preview + count/paused badge
+                const unsigned accent = card.clipboardPaused ? 0x9aa4b2u : 0x38bdf8u;
+                ink->SetColor(ColorF(accent));
+                ink->SetOpacity(ca);
+                dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.5f, 25.f, cy + 7.f), 2.f, 2.f), ink.Get(), 1.5f);
+                dc->FillRoundedRectangle(RoundedRect(RectF(17.f, cy - 8.5f, 22.f, cy - 5.2f), 1.f, 1.f), ink.Get());
+                std::wstring_view previewSrc = !card.clipboardRows.empty()
+                    ? std::wstring_view(card.clipboardRows.front().preview)
+                    : std::wstring_view(card.detail.empty() ? card.title : card.detail);
+                drawCachedText(18, previewSrc, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, std::max(20.f, w - 108.f), h,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                std::wstring badge = card.clipboardStatus.empty()
+                    ? (std::to_wstring(card.clipboardTotalCount) + L" 条")
+                    : card.clipboardStatus;
+                drawCachedText(21, badge, 12.f, DWRITE_FONT_WEIGHT_MEDIUM, w - 74.f, 0.f, 61.f, h,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING, card.clipboardPaused ? 0xf59e0bu : 0xb8c2d0u, ca, true);
             } else if (card.card == Card::quota) {
                 // 1:1 复刻原版 Rust agent_compact：同心圆弧 + 品牌徽标 + 5h/周双行摘要
                 if (card.quotaRows.empty()) {
@@ -1628,8 +1720,7 @@ struct Renderer::Resources {
                     ink->SetColor(ColorF(0xa9e6cdu));
                     ink->SetOpacity(0.18f * ea);
                     dc->FillEllipse(Ellipse(Point2F(29.f, 20.f), 11.f, 11.f), ink.Get());
-                    drawCachedText(61, builtinIconGlyph(name), 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 9.f, 22.f, 22.f,
-                        DWRITE_TEXT_ALIGNMENT_CENTER, 0xa9e6cdu, ea);
+                    drawBuiltinIcon(name, 29.f, 20.f, 14.f, ea);
                 }
             }
             const float width = std::max(1.f, w - titleX - 18.f);
@@ -1817,6 +1908,108 @@ struct Renderer::Resources {
             return;
         }
 
+        // ---- 3b. 通知收件箱展开卡（ColorOS 17 Tier L：404×168，3 行滚轮可滚动清单）----
+        if (card.card == Card::inbox) {
+            drawCachedText(49, L"通知收件箱", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, 100.f, 22.f,
+                DWRITE_TEXT_ALIGNMENT_LEADING, 0x8d97a6u, ea);
+            std::wstring unreadTxt = card.unreadNotificationCount > 0
+                ? (persistent::formatUnreadBadge(card.unreadNotificationCount) + L" 条未读")
+                : L"全部已读";
+            drawCachedText(50, unreadTxt, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, 110.f, 12.f, std::max(40.f, w - 232.f), 22.f,
+                DWRITE_TEXT_ALIGNMENT_TRAILING, card.unreadNotificationCount > 0 ? 0x6cb8ffu : 0x9aa4b2u, ea);
+            drawPillButton(ActivityLayout::inboxMarkAllBox(w), false, frame.hover == Control::inboxMarkAllRead,
+                frame.pressed == Control::inboxMarkAllRead, L"全部已读", 51,
+                ea * (card.unreadNotificationCount > 0 ? 1.f : 0.45f), origin, 11.f);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+
+            int total = static_cast<int>(card.inboxRows.size());
+            if (total == 0) {
+                drawCachedText(52, L"暂无通知记录", 13.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, 72.f, w - 36.f, 24.f,
+                    DWRITE_TEXT_ALIGNMENT_CENTER, 0x8d97a6u, ea);
+            } else {
+                int maxScroll = std::max(0, total - 3);
+                int start = std::clamp(frame.inboxScroll, 0, maxScroll);
+                int visible = std::min(3, total - start);
+                for (int row = 0; row < visible; ++row) {
+                    const auto& item = card.inboxRows[start + row];
+                    float ry = 40.f + row * 32.f;
+                    bool hot = frame.inboxHoverRow == row;
+                    if (row > 0) {
+                        ink->SetColor(ColorF(ColorF::White));
+                        ink->SetOpacity(0.08f * ea);
+                        dc->DrawLine(Point2F(34.f, ry), Point2F(w - 18.f, ry), ink.Get(), 0.7f);
+                    }
+                    if (hot) {
+                        ink->SetColor(ColorF(ColorF::White));
+                        ink->SetOpacity(0.07f * ea);
+                        dc->FillRoundedRectangle(RoundedRect(RectF(14.f, ry + 1.f, w - 14.f, ry + 31.f), 8.f, 8.f), ink.Get());
+                    }
+                    if (item.unread) {
+                        ink->SetColor(ColorF(0x1f6bffu));
+                        ink->SetOpacity(ea);
+                        dc->FillEllipse(Ellipse(Point2F(23.f, ry + 16.f), 3.4f, 3.4f), ink.Get());
+                    } else {
+                        ink->SetColor(ColorF(ColorF::White));
+                        ink->SetOpacity(0.22f * ea);
+                        dc->FillEllipse(Ellipse(Point2F(23.f, ry + 16.f), 2.4f, 2.4f), ink.Get());
+                    }
+                    std::wstring heading;
+                    if (!item.appName.empty() && !item.title.empty() && item.appName != item.title) {
+                        heading = item.appName + L" · " + item.title;
+                    } else if (!item.title.empty()) {
+                        heading = item.title;
+                    } else {
+                        heading = item.appName.empty() ? L"通知" : item.appName;
+                    }
+                    const float textW = std::max(60.f, w - 128.f);
+                    drawCachedUiText(heading, 34.f, ry + 1.f, textW, 16.f, 12.f,
+                        item.unread ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                        item.unread ? 0xffffffu : 0xd0d7e2u, ea, DWRITE_TEXT_ALIGNMENT_LEADING);
+                    if (!item.body.empty()) {
+                        drawCachedUiText(item.body, 34.f, ry + 16.f, textW, 15.f, 10.5f,
+                            DWRITE_FONT_WEIGHT_NORMAL, 0x9aa4b2u, ea * 0.92f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                    }
+                    drawCachedUiText(item.clock, w - 92.f, ry, 46.f, 32.f, 10.5f,
+                        DWRITE_FONT_WEIGHT_NORMAL, 0x8d97a6u, ea, DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+                    auto dbox = ActivityLayout::inboxRowDismissBox(w, row);
+                    const bool dismissHot = hot && frame.inboxHoverDismiss;
+                    if (dismissHot) {
+                        ink->SetColor(ColorF(ColorF::White));
+                        ink->SetOpacity(0.16f * ea);
+                        dc->FillEllipse(Ellipse(Point2F(dbox.left + dbox.width * 0.5f, dbox.top + dbox.height * 0.5f), 9.5f, 9.5f), ink.Get());
+                    }
+                    const float dcx = dbox.left + dbox.width * 0.5f;
+                    const float dcy = dbox.top + dbox.height * 0.5f;
+                    ink->SetColor(ColorF(ColorF::White));
+                    ink->SetOpacity((dismissHot ? 0.95f : (hot ? 0.65f : 0.32f)) * ea);
+                    dc->DrawLine(Point2F(dcx - 3.2f, dcy - 3.2f), Point2F(dcx + 3.2f, dcy + 3.2f), ink.Get(), 1.3f);
+                    dc->DrawLine(Point2F(dcx + 3.2f, dcy - 3.2f), Point2F(dcx - 3.2f, dcy + 3.2f), ink.Get(), 1.3f);
+                }
+                if (maxScroll > 0) {
+                    float trackH = 88.f;
+                    float thumbH = std::max(16.f, trackH * 3.f / total);
+                    float thumbY = 44.f + (trackH - thumbH) * (static_cast<float>(start) / maxScroll);
+                    ink->SetColor(ColorF(ColorF::White));
+                    ink->SetOpacity(0.32f * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f), ink.Get());
+                    std::wstring moreTxt = L"共 " + std::to_wstring(total) + L" 条 · 滚轮查看更多";
+                    drawCachedText(52, moreTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, h - 28.f, 200.f, 20.f,
+                        DWRITE_TEXT_ALIGNMENT_LEADING, 0x8d97a6u, ea);
+                }
+            }
+            auto footer = ActivityLayout::inboxFooterBox(w, h);
+            bool footHot = frame.hover == Control::inboxSettings || frame.pressed == Control::inboxSettings;
+            if (footHot) {
+                ink->SetColor(ColorF(ColorF::White));
+                ink->SetOpacity(0.12f * ea);
+                dc->FillRoundedRectangle(RoundedRect(RectF(footer.left, footer.top, footer.left + footer.width, footer.top + footer.height), 10.f, 10.f), ink.Get());
+            }
+            drawCachedText(53, L"全部通知 ›", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, footer.left, footer.top, footer.width, footer.height,
+                DWRITE_TEXT_ALIGNMENT_TRAILING, footHot ? 0xffffffu : 0xb0bac8u, ea);
+            return;
+        }
+
         // ---- 4. 常驻面板展开卡（ColorOS 17 Tier L：404×168，时钟 + CPU/内存 + 无线电量 + 三药丸）----
         if (card.card == Card::clock) {
             std::wstring_view clk = card.residentClock.empty() ? std::wstring_view(card.value) : std::wstring_view(card.residentClock);
@@ -1924,6 +2117,187 @@ struct Renderer::Resources {
                         L"控制中心", 83, large, origin);
                 }
             }
+            return;
+        }
+
+        // ============ 6. 剪贴板历史活动岛展开卡（搜索、置顶、单条删除与一键清空） ============
+        if (card.card == Card::clipboard && ea > 0.05f) {
+            // Header row
+            drawCachedText(49, L"剪贴板", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, 62.f, 22.f,
+                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+            std::wstring statusTxt = card.clipboardPaused
+                ? L"已暂停"
+                : (std::to_wstring(card.clipboardTotalCount) + L" 条" +
+                   (card.clipboardPinnedCount > 0 ? (L" · 置顶 " + std::to_wstring(card.clipboardPinnedCount)) : L""));
+            drawCachedText(50, statusTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 76.f, 12.f, std::max(40.f, w - 230.f), 22.f,
+                DWRITE_TEXT_ALIGNMENT_LEADING, card.clipboardPaused ? 0xf59e0bu : 0x9aa4b2u, ea);
+            drawPillButton(ActivityLayout::clipboardPauseBox(w), card.clipboardPaused,
+                frame.hover == Control::clipboardPause, frame.pressed == Control::clipboardPause,
+                card.clipboardPaused ? L"恢复" : L"暂停", 51, ea, origin, 10.5f);
+            drawPillButton(ActivityLayout::clipboardClearBox(w), false,
+                frame.hover == Control::clipboardClear, frame.pressed == Control::clipboardClear,
+                L"清空", 52, ea, origin, 10.5f);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+
+            // Search bar
+            auto sb = ActivityLayout::clipboardSearchBox(w);
+            const bool searchFocused = frame.clipboardSearchActive;
+            const bool searchHot = frame.hover == Control::clipboardSearch || searchFocused;
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity((searchFocused ? 0.14f : (searchHot ? 0.11f : 0.08f)) * ea);
+            dc->FillRoundedRectangle(RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 9.f, 9.f), ink.Get());
+            ink->SetColor(ColorF(searchFocused ? 0x38bdf8u : 0xffffffu));
+            ink->SetOpacity((searchFocused ? 0.85f : 0.16f) * ea);
+            dc->DrawRoundedRectangle(RoundedRect(RectF(sb.left + 0.5f, sb.top + 0.5f, sb.left + sb.width - 0.5f, sb.top + sb.height - 0.5f), 8.5f, 8.5f), ink.Get(), searchFocused ? 1.2f : 0.8f);
+            // Magnifier glyph
+            ink->SetColor(ColorF(searchFocused ? 0x38bdf8u : 0x9aa4b2u));
+            ink->SetOpacity(0.9f * ea);
+            dc->DrawEllipse(Ellipse(Point2F(sb.left + 13.f, sb.top + 12.f), 4.2f, 4.2f), ink.Get(), 1.3f);
+            dc->DrawLine(Point2F(sb.left + 16.2f, sb.top + 15.2f), Point2F(sb.left + 19.2f, sb.top + 18.2f), ink.Get(), 1.3f);
+            std::wstring searchDisplay;
+            unsigned searchColor = 0x8d97a6u;
+            if (!frame.clipboardQuery.empty()) {
+                searchDisplay = searchFocused ? (frame.clipboardQuery + L"|") : frame.clipboardQuery;
+                searchColor = 0xffffffu;
+            } else if (searchFocused) {
+                searchDisplay = L"输入关键词过滤… (Enter 复制 · Esc 退出)";
+                searchColor = 0xb0bac8u;
+            } else {
+                searchDisplay = L"搜索剪贴板…";
+                if (!card.clipboardHotkey.empty()) searchDisplay += L" (" + card.clipboardHotkey + L")";
+            }
+            drawCachedText(53, searchDisplay, 11.5f, DWRITE_FONT_WEIGHT_NORMAL,
+                sb.left + 25.f, sb.top, std::max(40.f, sb.width - 34.f), sb.height,
+                DWRITE_TEXT_ALIGNMENT_LEADING, searchColor, ea);
+
+            // Live filter entries
+            std::vector<size_t> filtered;
+            filtered.reserve(card.clipboardRows.size());
+            std::wstring_view q = frame.clipboardQuery;
+            while (!q.empty() && (q.front() == L' ' || q.front() == L'\t')) q.remove_prefix(1);
+            while (!q.empty() && (q.back() == L' ' || q.back() == L'\t')) q.remove_suffix(1);
+            for (size_t i = 0; i < card.clipboardRows.size(); ++i) {
+                const auto& r = card.clipboardRows[i];
+                if (q.empty() ||
+                    clipboardContainsInsensitive(r.preview, q) ||
+                    clipboardContainsInsensitive(r.searchText, q) ||
+                    clipboardContainsInsensitive(r.sourceApp, q) ||
+                    clipboardContainsInsensitive(r.badge, q)) {
+                    filtered.push_back(i);
+                }
+            }
+
+            const int total = static_cast<int>(filtered.size());
+            if (total == 0) {
+                std::wstring emptyMsg = card.clipboardRows.empty()
+                    ? L"暂无剪贴板记录，复制文本、图片或文件即可自动收纳"
+                    : L"没有匹配的剪贴板记录";
+                drawCachedText(54, emptyMsg, 12.f, DWRITE_FONT_WEIGHT_NORMAL,
+                    18.f, ActivityLayout::clipboardListTop + 26.f, w - 36.f, 26.f,
+                    DWRITE_TEXT_ALIGNMENT_CENTER, 0x8d97a6u, ea);
+                return;
+            }
+
+            const int maxScroll = std::max(0, total - ActivityLayout::clipboardVisibleRows);
+            const int start = std::clamp(frame.clipboardScroll, 0, maxScroll);
+            const int visible = std::min(ActivityLayout::clipboardVisibleRows, total - start);
+            for (int row = 0; row < visible; ++row) {
+                const auto& item = card.clipboardRows[filtered[static_cast<size_t>(start + row)]];
+                const float ry = ActivityLayout::clipboardListTop + row * ActivityLayout::clipboardRowHeight;
+                const bool hovered = (frame.clipboardHoverRow == row);
+                const bool selectedRow = (frame.clipboardSearchActive && frame.clipboardSelectedRow == start + row);
+                if (hovered || selectedRow) {
+                    ink->SetColor(ColorF(selectedRow ? 0x38bdf8u : 0xffffffu));
+                    ink->SetOpacity((selectedRow ? 0.16f : 0.09f) * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(16.f, ry + 1.f, w - 16.f, ry + ActivityLayout::clipboardRowHeight - 1.f), 8.f, 8.f), ink.Get());
+                } else if (row > 0) {
+                    ink->SetColor(ColorF(ColorF::White));
+                    ink->SetOpacity(0.07f * ea);
+                    dc->DrawLine(Point2F(54.f, ry), Point2F(w - 18.f, ry), ink.Get(), 0.7f);
+                }
+
+                // Left format badge or image thumbnail
+                bool drewThumb = false;
+                if (item.kind == ClipboardKind::image && item.thumbnailBgra && item.thumbnailWidth > 0 && item.thumbnailHeight > 0 &&
+                    item.thumbnailBgra->size() >= static_cast<size_t>(item.thumbnailWidth) * item.thumbnailHeight * 4) {
+                    auto& slot = clipThumbs[static_cast<size_t>(row)];
+                    if (slot.id != item.id || !slot.bitmap) {
+                        slot.bitmap.Reset();
+                        slot.id = item.id;
+                        D2D1_BITMAP_PROPERTIES1 props = BitmapProperties1(
+                            D2D1_BITMAP_OPTIONS_NONE,
+                            PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                        dc->CreateBitmap(
+                            SizeU(item.thumbnailWidth, item.thumbnailHeight),
+                            item.thumbnailBgra->data(),
+                            item.thumbnailWidth * 4,
+                            props,
+                            &slot.bitmap);
+                    }
+                    if (slot.bitmap) {
+                        dc->DrawBitmap(slot.bitmap.Get(), RectF(22.f, ry + 5.f, 44.f, ry + 25.f), ea, D2D1_INTERPOLATION_MODE_LINEAR);
+                        drewThumb = true;
+                    }
+                }
+                if (!drewThumb) {
+                    unsigned badgeCol = item.kind == ClipboardKind::image ? 0xa78bfau
+                        : (item.kind == ClipboardKind::files ? 0x34d399u : 0x38bdf8u);
+                    ink->SetColor(ColorF(badgeCol));
+                    ink->SetOpacity(0.18f * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(20.f, ry + 6.f, 50.f, ry + 24.f), 6.f, 6.f), ink.Get());
+                    drawCachedText(static_cast<unsigned>(40 + row * 3), item.badge, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        20.f, ry + 6.f, 30.f, 18.f, DWRITE_TEXT_ALIGNMENT_CENTER, badgeCol, ea);
+                }
+
+                // Preview text + timestamp
+                const float textLeft = drewThumb ? 50.f : 56.f;
+                const float timeW = 36.f;
+                const float timeX = w - 68.f - timeW;
+                drawCachedText(static_cast<unsigned>(41 + row * 3), item.preview, 12.f,
+                    item.pinned ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+                    textLeft, ry, std::max(40.f, timeX - textLeft - 4.f), ActivityLayout::clipboardRowHeight,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                if (!item.timeLabel.empty()) {
+                    drawCachedText(static_cast<unsigned>(42 + row * 3), item.timeLabel, 10.f, DWRITE_FONT_WEIGHT_NORMAL,
+                        timeX, ry, timeW, ActivityLayout::clipboardRowHeight,
+                        DWRITE_TEXT_ALIGNMENT_TRAILING, 0x8d97a6u, ea, true);
+                }
+
+                // Pin button
+                auto pinBox = ActivityLayout::clipboardPinBox(w, row);
+                const bool pinHot = hovered && frame.clipboardHoverAction == Control::clipboardPin;
+                if (pinHot || item.pinned) {
+                    ink->SetColor(ColorF(item.pinned ? 0xf59e0bu : 0xffffffu));
+                    ink->SetOpacity((item.pinned ? 0.22f : 0.14f) * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(pinBox.left, pinBox.top, pinBox.left + pinBox.width, pinBox.top + pinBox.height), 6.f, 6.f), ink.Get());
+                }
+                drawCachedText(static_cast<unsigned>(55 + row * 2), item.pinned ? L"★" : L"☆", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    pinBox.left, pinBox.top, pinBox.width, pinBox.height,
+                    DWRITE_TEXT_ALIGNMENT_CENTER, item.pinned ? 0xfbbf24u : (pinHot ? 0xffffffu : 0x8d97a6u), ea);
+
+                // Delete button
+                auto delBox = ActivityLayout::clipboardDeleteBox(w, row);
+                const bool delHot = hovered && frame.clipboardHoverAction == Control::clipboardDelete;
+                if (delHot) {
+                    ink->SetColor(ColorF(0xef4444u));
+                    ink->SetOpacity(0.24f * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(delBox.left, delBox.top, delBox.left + delBox.width, delBox.top + delBox.height), 6.f, 6.f), ink.Get());
+                }
+                drawCachedText(static_cast<unsigned>(56 + row * 2), L"×", 13.f, DWRITE_FONT_WEIGHT_MEDIUM,
+                    delBox.left, delBox.top, delBox.width, delBox.height,
+                    DWRITE_TEXT_ALIGNMENT_CENTER, delHot ? 0xfca5a5u : 0x8d97a6u, ea);
+            }
+
+            // Thin scrollbar when filtered items exceed visible rows
+            if (maxScroll > 0) {
+                float trackH = ActivityLayout::clipboardVisibleRows * ActivityLayout::clipboardRowHeight - 8.f;
+                float thumbH = std::max(16.f, trackH * static_cast<float>(ActivityLayout::clipboardVisibleRows) / static_cast<float>(total));
+                float thumbY = ActivityLayout::clipboardListTop + 4.f + (trackH - thumbH) * (static_cast<float>(start) / static_cast<float>(maxScroll));
+                ink->SetColor(ColorF(ColorF::White));
+                ink->SetOpacity(0.32f * ea);
+                dc->FillRoundedRectangle(RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f), ink.Get());
+            }
+            return;
         }
     }
 
@@ -2889,7 +3263,9 @@ struct Renderer::Resources {
                     text(48, c.left + 1.f, c.top + 70.f, 0.92f * pillAlpha);
                 }
                 // 短标签
-                std::wstring tagStr = card.card == Card::timer ? L"专注" : (card.card == Card::todo ? L"待办" : L"额度");
+                std::wstring tagStr = card.card == Card::timer ? L"专注"
+                    : (card.card == Card::todo ? L"待办"
+                        : (card.card == Card::clipboard ? L"剪贴板" : L"额度"));
                 if (!labels[49] || cached[49] != tagStr) {
                     cached[49] = tagStr;
                     label(49, tagStr, L"Noto Sans SC", 9.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 2.f);
@@ -2981,6 +3357,17 @@ struct Renderer::Resources {
                         ink->SetOpacity(0.95f * pillAlpha);
                         dc->DrawEllipse(Ellipse(Point2F(cx, ty + 9.f), 5.2f, 5.2f), ink.Get(), 1.5f);
                         drawSideText(std::to_wstring(pending) + L"项", c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.94f);
+                    } else if (tile.id == L"notifications") {
+                        const bool hasUnread = card.unreadNotificationCount > 0;
+                        ink->SetColor(ColorF(hasUnread ? 0xffffffu : 0x94a3b8u));
+                        ink->SetOpacity((hasUnread ? 0.95f : 0.48f) * pillAlpha);
+                        dc->DrawRoundedRectangle(RoundedRect(RectF(cx - 4.5f, ty + 3.f, cx + 4.5f, ty + 12.f), 3.5f, 3.5f), ink.Get(), 1.4f);
+                        dc->DrawLine(Point2F(cx - 6.f, ty + 12.f), Point2F(cx + 6.f, ty + 12.f), ink.Get(), 1.3f);
+                        if (hasUnread) {
+                            drawSideText(persistent::formatUnreadBadge(card.unreadNotificationCount), c.left + 1.f, ty + 16.f, w - 2.f, 15.f, 10.f, DWRITE_FONT_WEIGHT_BOLD, 0xef4444u, 0.96f);
+                        } else {
+                            drawSideText(L"0", c.left + 1.f, ty + 16.f, w - 2.f, 15.f, 9.5f, DWRITE_FONT_WEIGHT_NORMAL, 0x94a3b8u, 0.45f);
+                        }
                     } else if (tile.id == L"system_load") {
                         std::wstring cStr = card.residentCpu >= 0 ? (L"C " + std::to_wstring(card.residentCpu) + L"%") : L"C —";
                         std::wstring mStr = card.residentMem >= 0 ? (L"M " + std::to_wstring(card.residentMem) + L"%") : L"M —";
@@ -3906,6 +4293,26 @@ struct Renderer::Resources {
                 std::wstring tStr = std::to_wstring(pending) + L" 项";
                 drawFixedText(tStr, tile.x + 19.f, 0.f, tile.width - 19.f, stripH, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                               0xffffffu, 0.94f, DWRITE_TEXT_ALIGNMENT_LEADING);
+            } else if (tile.id == L"notifications") {
+                const bool hasUnread = card.unreadNotificationCount > 0;
+                const float bx = hasUnread ? (tile.x + 9.f) : (tile.x + tile.width * 0.5f);
+                ink->SetColor(ColorF(0xffffffu));
+                ink->SetOpacity((hasUnread ? 0.94f : 0.46f) * opMul);
+                dc->DrawRoundedRectangle(RoundedRect(RectF(bx - 4.5f, cy - 5.5f, bx + 4.5f, cy + 3.5f), 3.5f, 3.5f), ink.Get(), 1.5f);
+                dc->DrawLine(Point2F(bx - 6.f, cy + 3.5f), Point2F(bx + 6.f, cy + 3.5f), ink.Get(), 1.4f);
+                dc->FillEllipse(Ellipse(Point2F(bx, cy + 5.8f), 1.4f, 1.4f), ink.Get());
+                if (hasUnread) {
+                    const std::wstring badge = persistent::formatUnreadBadge(card.unreadNotificationCount);
+                    const float pillX = tile.x + 20.f;
+                    const float pillW = std::max(18.f, tile.width - 21.f);
+                    const float pillH = inl ? 16.f : 18.f;
+                    const float pillY = cy - pillH * 0.5f;
+                    ink->SetColor(ColorF(0xef4444u));
+                    ink->SetOpacity(0.95f * opMul);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(pillX, pillY, pillX + pillW, pillY + pillH), pillH * 0.5f, pillH * 0.5f), ink.Get());
+                    drawFixedText(badge, pillX, pillY, pillW, pillH, badge.size() >= 3 ? 9.5f : 10.5f,
+                                  DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.98f, DWRITE_TEXT_ALIGNMENT_CENTER);
+                }
             } else if (tile.id == L"system_load") {
                 std::wstring cpuStr = card.residentCpu >= 0 ? (L"CPU " + std::to_wstring(card.residentCpu) + L"%") : L"CPU —";
                 std::wstring memStr = card.residentMem >= 0 ? (L"MEM " + std::to_wstring(card.residentMem) + L"%") : L"MEM —";

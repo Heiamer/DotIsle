@@ -240,6 +240,7 @@ std::optional<DecryptedCred> readDpapiCredential(const std::filesystem::path& da
                                                  const std::wstring& id,
                                                  const std::wstring& expectedProvider,
                                                  const std::wstring& expectedSite) {
+    if (dataDir.empty() || !AiQuotaMonitor::isValidProfileId(id)) return std::nullopt;
     auto p = dataDir / L"ai-quota" / (id + L".dpapi");
     std::error_code ec;
     if (!std::filesystem::is_regular_file(p, ec)) return std::nullopt;
@@ -907,13 +908,19 @@ AiQuotaMonitor::Array AiQuotaMonitor::catalog() {
     return arr;
 }
 
+bool AiQuotaMonitor::isValidProfileId(std::wstring_view id) {
+    return id.size() == 32 && std::ranges::all_of(id, [](wchar_t c) {
+        return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f');
+    });
+}
+
 bool AiQuotaMonitor::validateProfile(const Object& profile, std::wstring* errorOut) {
     if (!profile) { if (errorOut) *errorOut = L"参数为空"; return false; }
     auto id = jsonStr(profile, L"id");
     auto prov = jsonStr(profile, L"provider");
     auto site = jsonStr(profile, L"site");
     auto name = jsonStr(profile, L"name");
-    if (id.size() != 32 || !std::ranges::all_of(id, [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'); })) {
+    if (!isValidProfileId(id)) {
         if (errorOut) *errorOut = L"来源 ID 格式无效";
         return false;
     }
@@ -960,10 +967,12 @@ AiQuotaMonitor::Object AiQuotaMonitor::readingToJson(const Reading& r) {
 }
 
 void AiQuotaMonitor::removeSource(const std::wstring& id, const std::filesystem::path& dataDir) {
+    if (!isValidProfileId(id)) return;
     {
         std::lock_guard lock(mutex);
         std::erase_if(readings, [&](const Reading& r) { return r.id == id; });
     }
+    if (dataDir.empty()) return;
     std::error_code ec;
     std::filesystem::remove(dataDir / L"ai-quota" / (id + L".dpapi"), ec);
 }
