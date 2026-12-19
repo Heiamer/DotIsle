@@ -14,7 +14,9 @@
 #include <dwrite_3.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "layered_window.h"
 #include "squircle.h"
+#include "utf8_util.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -139,24 +141,6 @@ struct CoScopeGuard {
     CoScopeGuard(const CoScopeGuard&) = delete;
     CoScopeGuard& operator=(const CoScopeGuard&) = delete;
 };
-
-std::string wideToUtf8(std::wstring_view ws) {
-    if (ws.empty()) return {};
-    int need = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
-    if (need <= 0) return {};
-    std::string out(static_cast<size_t>(need), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), need, nullptr, nullptr);
-    return out;
-}
-
-std::wstring utf8ToWide(const uint8_t* data, size_t len) {
-    if (!data || len == 0) return {};
-    int need = MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(data), static_cast<int>(len), nullptr, 0);
-    if (need <= 0) return {};
-    std::wstring out(static_cast<size_t>(need), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(data), static_cast<int>(len), out.data(), need);
-    return out;
-}
 
 ptrdiff_t writeOut(const void* src, size_t len, uint8_t* out, size_t cap) {
     if (!out || len > cap) return -static_cast<ptrdiff_t>(len);
@@ -3820,55 +3804,6 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     default:
         return DefWindowProcW(hwnd, msg, wp, lp);
-    }
-}
-
-void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra) {
-    if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return;
-    struct ScreenDcGuard {
-        HDC dc;
-        ~ScreenDcGuard() {
-            if (dc) ReleaseDC(nullptr, dc);
-        }
-    } screenGuard{screenDc};
-
-    HDC memDc = CreateCompatibleDC(screenDc);
-    if (!memDc) return;
-    struct MemDcGuard {
-        HDC dc;
-        ~MemDcGuard() {
-            if (dc) DeleteDC(dc);
-        }
-    } memGuard{memDc};
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = static_cast<LONG>(w);
-    bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!dib) return;
-    struct DibGuard {
-        HBITMAP bmp;
-        ~DibGuard() {
-            if (bmp) DeleteObject(bmp);
-        }
-    } dibGuard{dib};
-
-    if (bits) {
-        std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-        HGDIOBJ old = SelectObject(memDc, dib);
-        POINT ptDst{x, y};
-        SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
-        POINT ptSrc{0, 0};
-        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
-        SelectObject(memDc, old);
     }
 }
 

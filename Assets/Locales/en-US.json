@@ -311,6 +311,7 @@
   "updater.extracting_prefix": "Extracting update v",
   "updater.extracting_sub": "Unpacking new runtime files…",
   "updater.footer_done": "Done — ready to use",
+  "updater.footer_done_manual": "Done · Press Esc to close",
   "updater.footer_keep_running": "Keep DotIsle running",
   "updater.footer_preserved": "Original app preserved",
   "updater.found_prefix": "Update available: v",

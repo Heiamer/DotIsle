@@ -311,6 +311,7 @@
   "updater.extracting_prefix": "正在解压更新 v",
   "updater.extracting_sub": "正在展开新版运行文件…",
   "updater.footer_done": "已完成，可继续使用",
+  "updater.footer_done_manual": "已完成 · 按 Esc 关闭",
   "updater.footer_keep_running": "请保持点屿运行",
   "updater.footer_preserved": "原程序已保留",
   "updater.found_prefix": "发现新版本 v",

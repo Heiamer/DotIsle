@@ -1,6 +1,7 @@
 // 独立纯 C++23 点屿更新器（DotIsle.Updater.exe）：
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
+#include "a11y_policy.h"
 #include "uia_focus.h"
 #include <windows.h>
 #include "i18n.h"
@@ -17,7 +18,10 @@
 #include <tlhelp32.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "bcrypt_hash.h"
+#include "layered_window.h"
 #include "squircle.h"
+#include "utf8_util.h"
 #include "updater_ui.h"
 #include <algorithm>
 #include <array>
@@ -39,6 +43,10 @@
 #include <vector>
 
 namespace {
+using island::presentLayered;
+using island::sha256File;
+using island::utf8ToWide;
+using island::wideToUtf8;
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
 namespace ui = dotisle::updater_ui;
@@ -76,7 +84,11 @@ struct AppCtx {
     island::accessible::HighContrastPalette hc{};
     ui::UpdaterLayout layout = ui::computeLayout(false);
     std::atomic<bool> quit{false};
+    std::atomic<bool> interactiveDismiss{false};
     std::atomic<bool> textScaleDirty{false};
+    bool animationEnabled = true;
+    bool reduceMotionEnabled = false;
+    island::a11y::TimingConfig timing{};
     ULONGLONG startMs = 0;
     float dpiScale = 1.f;
     float textScale = 1.f;
@@ -91,6 +103,30 @@ struct AppCtx {
     bool trackingMouse = false;
     island::a11y::SurfaceUiaHost uia;
 };
+
+island::a11y::ParsedSettings loadUpdaterSettings(const fs::path& targetDir) {
+    std::vector<fs::path> candidates;
+    if (!targetDir.empty()) {
+        if (fs::exists(targetDir / L"Portable.json")) {
+            candidates.push_back(targetDir / L"Data" / L"settings.json");
+        }
+        candidates.push_back(targetDir / L"Data" / L"settings.json");
+    }
+    wchar_t appData[32768]{};
+    const DWORD appDataLen = GetEnvironmentVariableW(L"APPDATA", appData, ARRAYSIZE(appData));
+    if (appDataLen > 0 && appDataLen < ARRAYSIZE(appData)) {
+        candidates.push_back(fs::path(appData) / L"DotIsle" / L"V3" / L"settings.json");
+    }
+    for (const auto& path : candidates) {
+        std::error_code ec;
+        if (!fs::exists(path, ec)) continue;
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs) continue;
+        std::string raw((std::istreambuf_iterator<char>(ifs)), {});
+        return island::a11y::parseSettingsJson(raw);
+    }
+    return {};
+}
 
 D2D1_RECT_F toD2D(const ui::RectF& r) {
     return D2D1::RectF(r.left, r.top, r.right, r.bottom);
@@ -163,7 +199,8 @@ void syncWindowInteractivity(AppCtx& ctx) {
     bool wantInteractive = false;
     {
         std::scoped_lock lock(ctx.mu);
-        wantInteractive = ctx.state.failed && !ctx.state.relaunching;
+        wantInteractive =
+            (ctx.state.failed && !ctx.state.relaunching) || ctx.interactiveDismiss.load(std::memory_order_acquire);
     }
     if (wantInteractive == ctx.interactiveApplied) return;
     LONG_PTR exStyle = GetWindowLongPtrW(ctx.hwnd, GWL_EXSTYLE);
@@ -310,8 +347,10 @@ LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         const float dipX = ui::clientPxToDip(GET_X_LPARAM(lParam), ctx->dpiScale);
         const float dipY = ui::clientPxToDip(GET_Y_LPARAM(lParam), ctx->dpiScale);
         ui::UiCommand cmd = ui::UiCommand::none;
+        bool isFailed = false;
         {
             std::scoped_lock lock(ctx->mu);
+            isFailed = ctx->state.failed;
             const auto pressed = ctx->state.pressed;
             ctx->state.pressed = ui::ControlId::none;
             if (pressed != ui::ControlId::none && !ctx->state.relaunching) {
@@ -322,7 +361,12 @@ LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
         }
         if (GetCapture() == hwnd) ReleaseCapture();
-        if (cmd != ui::UiCommand::none) executeUiCommand(*ctx, cmd);
+        if (cmd != ui::UiCommand::none) {
+            executeUiCommand(*ctx, cmd);
+        } else if (!isFailed && ctx->interactiveDismiss.load(std::memory_order_acquire)) {
+            ctx->quit.store(true, std::memory_order_release);
+            ctx->cv.notify_all();
+        }
         return 0;
     }
     case WM_CAPTURECHANGED: {
@@ -331,6 +375,18 @@ LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
     }
     case WM_KEYDOWN: {
+        if (ctx->interactiveDismiss.load(std::memory_order_acquire) && (wParam == VK_ESCAPE || wParam == VK_RETURN)) {
+            bool isFailed = false;
+            {
+                std::scoped_lock lock(ctx->mu);
+                isFailed = ctx->state.failed;
+            }
+            if (!isFailed) {
+                ctx->quit.store(true, std::memory_order_release);
+                ctx->cv.notify_all();
+                return 0;
+            }
+        }
         ui::KeyCode key = ui::KeyCode::none;
         switch (wParam) {
         case VK_ESCAPE:
@@ -393,6 +449,8 @@ LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
     }
     case WM_SETTINGCHANGE:
+        island::a11y::refreshSystemClientAreaAnimation();
+        [[fallthrough]];
     case WM_SYSCOLORCHANGE: {
         auto nextHc = island::accessible::queryHighContrast();
         {
@@ -437,82 +495,6 @@ float cometTravel(float phase) {
     if (u < 0.f) u += 2.f;
     float tri = (u <= 1.f) ? u : (2.f - u);
     return 0.5f - 0.5f * std::cos(kPi * tri);
-}
-
-std::wstring sha256File(const fs::path& file) {
-    std::ifstream ifs(file, std::ios::binary);
-    if (!ifs) return {};
-    BCRYPT_ALG_HANDLE alg{};
-    BCRYPT_HASH_HANDLE hash{};
-    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) return {};
-    if (!BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0))) {
-        BCryptCloseAlgorithmProvider(alg, 0);
-        return {};
-    }
-    std::vector<unsigned char> buf(64 * 1024);
-    while (ifs) {
-        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-        auto n = ifs.gcount();
-        if (n > 0) BCryptHashData(hash, buf.data(), static_cast<ULONG>(n), 0);
-    }
-    std::array<BYTE, 32> digest{};
-    bool ok = BCRYPT_SUCCESS(BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0));
-    BCryptDestroyHash(hash);
-    BCryptCloseAlgorithmProvider(alg, 0);
-    if (!ok) return {};
-    std::wstring hex;
-    for (auto b : digest)
-        hex += std::format(L"{:02x}", b);
-    return hex;
-}
-
-void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra) {
-    if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return;
-    struct ScreenDcGuard {
-        HDC dc;
-        ~ScreenDcGuard() {
-            if (dc) ReleaseDC(nullptr, dc);
-        }
-    } screenGuard{screenDc};
-
-    HDC memDc = CreateCompatibleDC(screenDc);
-    if (!memDc) return;
-    struct MemDcGuard {
-        HDC dc;
-        ~MemDcGuard() {
-            if (dc) DeleteDC(dc);
-        }
-    } memGuard{memDc};
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = static_cast<LONG>(w);
-    bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!dib) return;
-    struct DibGuard {
-        HBITMAP bmp;
-        ~DibGuard() {
-            if (bmp) DeleteObject(bmp);
-        }
-    } dibGuard{dib};
-
-    if (bits) {
-        std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-        HGDIOBJ old = SelectObject(memDc, dib);
-        POINT ptDst{x, y};
-        SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
-        POINT ptSrc{0, 0};
-        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
-        SelectObject(memDc, old);
-    }
 }
 
 void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw, AppCtx& ctx,
@@ -581,7 +563,10 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
                                en ? L"Original app preserved · Press Esc to relaunch DotIsle"
                                   : L"原程序已保留 · 按 Esc 重启点屿")
             : (s.progress >= 1.f
-                   ? island::i18n::tr("updater.footer_done", en ? L"Done — ready to use" : L"已完成，可继续使用")
+                   ? (ctx.timing.autoDismiss
+                          ? island::i18n::tr("updater.footer_done", en ? L"Done — ready to use" : L"已完成，可继续使用")
+                          : island::i18n::tr("updater.footer_done_manual",
+                                             en ? L"Done · Press Esc to close" : L"已完成 · 按 Esc 关闭"))
                    : island::i18n::tr("updater.footer_keep_running", en ? L"Keep DotIsle running" : L"请保持点屿运行"));
 
     DWRITE_TEXT_METRICS mVal{}, mHdr{}, mTitle{}, mSub{}, mFootL{}, mFootR{};
@@ -922,6 +907,13 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
             }
         };
 
+        const bool motionAllowed = island::a11y::isMotionAllowed(island::a11y::MotionInputs{
+            .animationEnabled = ctx.animationEnabled,
+            .reduceMotionEnabled = ctx.reduceMotionEnabled,
+            .persistentReducedMotion = false,
+            .systemClientAreaAnimation = island::a11y::systemClientAreaAnimation(),
+        });
+
         if (s.progress >= 0.f) {
             float frac = std::clamp(s.progress, 0.f, 1.f);
             if (frac > 0.005f) {
@@ -929,16 +921,24 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
                 brush->SetColor(D2D1::ColorF(pal.trackFilled, 1.f));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + fw, barY + barH), 2.f, 2.f),
                                          brush.Get());
-                drawFlare(barX + fw - 4.f, barY + barH * 0.5f, 22.f, 8.f);
+                if (motionAllowed) drawFlare(barX + fw - 4.f, barY + barH * 0.5f, 22.f, 8.f);
             }
         } else {
             float headW = std::clamp(barW * 0.26f, 44.f, barW);
-            float ease = cometTravel(timeMs / 1400.f);
-            float hx = barX + (barW - headW) * ease;
-            drawFlare(hx + headW * 0.5f, barY + barH * 0.5f, headW * 0.72f, 10.f);
-            brush->SetColor(D2D1::ColorF(pal.trackFilled, 1.f));
-            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f),
-                                     brush.Get());
+            if (motionAllowed) {
+                float ease = cometTravel(timeMs / 1400.f);
+                float hx = barX + (barW - headW) * ease;
+                drawFlare(hx + headW * 0.5f, barY + barH * 0.5f, headW * 0.72f, 10.f);
+                brush->SetColor(D2D1::ColorF(pal.trackFilled, 1.f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f),
+                                         brush.Get());
+            } else {
+                // Reduced-motion static indeterminate indicator (WCAG 2.2 SC 2.2.2 / 2.3.3)
+                float hx = barX + (barW - headW) * 0.5f;
+                brush->SetColor(D2D1::ColorF(pal.trackFilled, pal.highContrast ? 1.f : 0.85f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f),
+                                         brush.Get());
+            }
         }
     }
 
@@ -997,25 +997,6 @@ fs::path resolvePayloadRoot(const fs::path& extractedDir) {
     return found.empty() ? extractedDir : found;
 }
 
-std::string toUtf8(const std::wstring& text) {
-    if (text.empty()) return {};
-    const int length =
-        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    if (length <= 0) return {};
-    std::string out(static_cast<size_t>(length), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length, nullptr, nullptr);
-    return out;
-}
-
-std::wstring fromUtf8(const std::string& text) {
-    if (text.empty()) return {};
-    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (length <= 0) return {};
-    std::wstring out(static_cast<size_t>(length), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length);
-    return out;
-}
-
 std::wstring lowerCopy(std::wstring text) {
     for (auto& ch : text)
         ch = static_cast<wchar_t>(towlower(ch));
@@ -1052,7 +1033,7 @@ public:
         SYSTEMTIME st{};
         GetLocalTime(&st);
         const auto stamp = std::format(L"[{:02}:{:02}:{:02}] ", st.wHour, st.wMinute, st.wSecond);
-        const std::string line = toUtf8(stamp + text + L"\r\n");
+        const std::string line = wideToUtf8(stamp + text + L"\r\n");
         ofs.write(line.data(), static_cast<std::streamsize>(line.size()));
     }
     fs::path path;
@@ -1223,18 +1204,18 @@ RuntimeInventory parseInventory(std::string_view raw) {
         } else if (key == "product") {
             std::string value;
             if (!js.string(value)) return inv;
-            inv.product = fromUtf8(value);
+            inv.product = utf8ToWide(value);
         } else if (key == "version") {
             std::string value;
             if (!js.string(value)) return inv;
-            inv.version = fromUtf8(value);
+            inv.version = utf8ToWide(value);
         } else if (key == "files") {
             if (!js.consume('{')) return inv;
             if (!js.consume('}')) {
                 for (;;) {
                     std::string name, hash;
                     if (!js.string(name) || !js.consume(':') || !js.string(hash)) return inv;
-                    inv.files.emplace_back(fromUtf8(name), fromUtf8(hash));
+                    inv.files.emplace_back(utf8ToWide(name), utf8ToWide(hash));
                     if (js.consume(',')) continue;
                     if (!js.consume('}')) return inv;
                     break;
@@ -1719,6 +1700,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ctx.state.title = trU("updater.preparing", L"Preparing update", L"正在准备更新");
     ctx.state.subtitle = trU("updater.preparing_sub", L"Please keep DotIsle running; it will restart automatically",
                              L"请保持点屿运行，完成后将自动重启");
+    island::a11y::refreshSystemClientAreaAnimation();
+    {
+        const auto parsed = loadUpdaterSettings(targetDir);
+        ctx.animationEnabled = parsed.animationEnabled;
+        ctx.reduceMotionEnabled = parsed.reduceMotionEnabled;
+        ctx.timing = parsed.timing;
+    }
     ctx.startMs = GetTickCount64();
     const ui::MonitorCandidate targetMonitor = resolveTargetMonitor(displayId);
     const ui::OverlayPlacement placement = ui::computeOverlayPlacement(targetMonitor, ui::kWinW, ui::kWinH);
@@ -1813,6 +1801,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         }
         log.write(L"开始安装 v" + version + L"，目标目录：" + targetDir.wstring() + L"，安装包：" +
                   packageFile.wstring());
+        auto sleepPolicy = [&](uint64_t baseMs) {
+            auto scaled = island::a11y::scaledDurationMs(baseMs, ctx.timing);
+            if (!scaled) {
+                ctx.interactiveDismiss.store(true, std::memory_order_release);
+                PostMessageW(ctx.hwnd, kWmSyncMode, 0, 0);
+                return false;
+            }
+            const ULONGLONG deadline = GetTickCount64() + *scaled;
+            while (!ctx.quit.load(std::memory_order_acquire) && GetTickCount64() < deadline) {
+                Sleep(50);
+            }
+            return true;
+        };
 
         auto failAndWait = [&](ui::FailureKind kind, const std::wstring& title, const std::wstring& detail,
                                const std::wstring& logMessage) -> bool {
@@ -1896,7 +1897,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 }
                 log.write(L"更新清单签名校验通过");
 
-                const std::string expectedAssetName = "LyricIsland-" + toUtf8(version) + "-Portable.zip";
+                const std::string expectedAssetName = "LyricIsland-" + wideToUtf8(version) + "-Portable.zip";
                 const std::wstring manifestSha = island::updater_sec::asciiToWide(
                     island::updater_sec::extractShaForAssetUtf8(manifestData, expectedAssetName));
                 if (manifestSha.size() != 64 || expectedSha.size() != 64 ||
@@ -2092,8 +2093,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                     trU("updater.completed_prefix", L"Update complete v", L"更新已完成 v") + version,
                     trU("updater.restarting_sub", L"DotIsle is ready and restarting now", L"点屿已就绪，正在重新启动"),
                     L"100%", 1.f);
-                Sleep(1400);
-                ctx.quit.store(true, std::memory_order_release);
+                if (sleepPolicy(1400)) {
+                    ctx.quit.store(true, std::memory_order_release);
+                }
                 return;
             } catch (const std::exception& error) {
                 if (failAndWait(ui::FailureKind::exception,
@@ -2101,7 +2103,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                                 trU("updater.err_exception_sub",
                                     L"An error occurred during update; original app preserved",
                                     L"更新过程出现异常，原程序已保留。您可以重试安装、重新启动点屿或查看日志。"),
-                                L"更新异常：" + fromUtf8(error.what()))) {
+                                L"更新异常：" + utf8ToWide(error.what()))) {
                     continue;
                 }
                 return;
