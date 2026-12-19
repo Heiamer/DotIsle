@@ -120,6 +120,54 @@ std::string encodeAiQuotaRefreshRequest() {
     return encodeV1Request("aiQuotaRefresh", JsonValue(nullptr));
 }
 
+std::string encodeUpdateChannelRequest(std::string_view channel) {
+    return encodeV1Request("updateChannel", JsonValue(normalizeUpdateChannel(channel)));
+}
+
+std::string encodeUpdateSourceRequest(std::string_view source) {
+    return encodeV1Request("updateSource", JsonValue(normalizeUpdateSource(source)));
+}
+
+std::string encodeUpdateCheckRequest() {
+    return encodeV1Request("updateCheck", JsonValue(nullptr));
+}
+
+std::string encodeUpdateDownloadRequest() {
+    return encodeV1Request("updateDownload", JsonValue(nullptr));
+}
+
+std::string encodeUpdateCancelRequest() {
+    return encodeV1Request("updateCancel", JsonValue(nullptr));
+}
+
+std::string encodeUpdateInstallRequest() {
+    return encodeV1Request("updateInstall", JsonValue(nullptr));
+}
+
+std::string encodeToggleAutoStartRequest() {
+    return encodeV1Request("toggleAutoStart", JsonValue(nullptr));
+}
+
+std::string encodeCollectLogsRequest() {
+    return encodeV1Request("collectLogs", JsonValue(nullptr));
+}
+
+std::string encodeSynchronizeRequest() {
+    return encodeV1Request("synchronize", JsonValue(nullptr));
+}
+
+std::string encodeRenderRetryRequest() {
+    return encodeV1Request("renderRetry", JsonValue(nullptr));
+}
+
+std::string encodeResetAppearanceRequest() {
+    return encodeV1Request("resetAppearance", JsonValue(nullptr));
+}
+
+std::string encodeResetSettingsColorsRequest() {
+    return encodeV1Request("resetSettingsColors", JsonValue(nullptr));
+}
+
 IpcResponse decodeV1Response(std::string_view line) {
     IpcResponse resp{};
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
@@ -269,6 +317,44 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
                 live.aiQuotaReadings.push_back(AiQuotaReading::fromJson(entry));
             }
         }
+    }
+
+    // Phase 5: System, Hotkeys & Updates live runtime snapshot
+    if (const auto* v = statePayload.find("bundleVersion"); v && v->isString() && !v->asString().empty()) {
+        live.version = v->asString();
+    }
+    if (const auto* v = statePayload.find("quickHotkeyActive"); v && v->isBool()) {
+        live.quickHotkeyActive = v->asBool();
+        live.quickHotkeyActiveKnown = true;
+    }
+    if (const auto* v = statePayload.find("islandExpandHotkeyActive"); v && v->isBool()) {
+        live.islandExpandHotkeyActive = v->asBool();
+        live.islandExpandHotkeyActiveKnown = true;
+    }
+    if (const auto* v = statePayload.find("islandToggleVisibleHotkeyActive"); v && v->isBool()) {
+        live.islandToggleVisibleHotkeyActive = v->asBool();
+        live.islandToggleVisibleHotkeyActiveKnown = true;
+    }
+    if (const auto* v = statePayload.find("islandCycleHotkeyActive"); v && v->isBool()) {
+        live.islandCycleHotkeyActive = v->asBool();
+        live.islandCycleHotkeyActiveKnown = true;
+    }
+    if (const auto* v = statePayload.find("clipboardHotkeyError"); v && v->isString()) {
+        live.clipboardHotkeyError = v->asString();
+    }
+    if (const auto* v = statePayload.find("updateChannel"); v && v->isString() && !v->asString().empty()) {
+        store.settings().updateChannel = normalizeUpdateChannel(v->asString());
+        store.syncToRaw();
+    }
+    if (const auto* v = statePayload.find("updateSource"); v && v->isString() && !v->asString().empty()) {
+        store.settings().updateSource = normalizeUpdateSource(v->asString());
+        store.syncToRaw();
+    }
+    if (const auto* su = statePayload.find("softwareUpdate"); su && su->isObject()) {
+        live.softwareUpdate = SoftwareUpdateState::fromJson(*su, live.softwareUpdate);
+    }
+    if (const auto* p = statePayload.find("path"); p && p->isString() && !p->asString().empty()) {
+        live.lastDiagnosticsPath = p->asString();
     }
 }
 

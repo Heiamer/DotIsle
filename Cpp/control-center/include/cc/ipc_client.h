@@ -36,6 +36,19 @@ struct IslandLiveSnapshot {
     std::vector<NotificationHistoryItem> notificationHistory{};
     int hydrationDrankMl = 0;
     std::vector<AiQuotaReading> aiQuotaReadings{};
+
+    // System, Hotkeys & Updates live runtime snapshot (Phase 5)
+    bool quickHotkeyActive = false;
+    bool quickHotkeyActiveKnown = false;
+    bool islandExpandHotkeyActive = false;
+    bool islandExpandHotkeyActiveKnown = false;
+    bool islandToggleVisibleHotkeyActive = false;
+    bool islandToggleVisibleHotkeyActiveKnown = false;
+    bool islandCycleHotkeyActive = false;
+    bool islandCycleHotkeyActiveKnown = false;
+    std::string clipboardHotkeyError;
+    SoftwareUpdateState softwareUpdate{};
+    std::string lastDiagnosticsPath;
 };
 
 struct IpcResponse {
@@ -71,6 +84,20 @@ struct IpcResponse {
 [[nodiscard]] std::string encodeHydrationRecordRequest();
 [[nodiscard]] std::string encodeAiQuotaConfigureRequest(const AiQuotaMonitorSettings& cfg);
 [[nodiscard]] std::string encodeAiQuotaRefreshRequest();
+
+// Encodes Phase 5 system, diagnostics, auto-start & OTA updater IPC requests.
+[[nodiscard]] std::string encodeUpdateChannelRequest(std::string_view channel);
+[[nodiscard]] std::string encodeUpdateSourceRequest(std::string_view source);
+[[nodiscard]] std::string encodeUpdateCheckRequest();
+[[nodiscard]] std::string encodeUpdateDownloadRequest();
+[[nodiscard]] std::string encodeUpdateCancelRequest();
+[[nodiscard]] std::string encodeUpdateInstallRequest();
+[[nodiscard]] std::string encodeToggleAutoStartRequest();
+[[nodiscard]] std::string encodeCollectLogsRequest();
+[[nodiscard]] std::string encodeSynchronizeRequest();
+[[nodiscard]] std::string encodeRenderRetryRequest();
+[[nodiscard]] std::string encodeResetAppearanceRequest();
+[[nodiscard]] std::string encodeResetSettingsColorsRequest();
 
 // Decodes a v1 newline-delimited JSON response line.
 [[nodiscard]] IpcResponse decodeV1Response(std::string_view line);

@@ -186,6 +186,20 @@ jobs:
           }
           "CPP_BUILD_DIR=$bld" >> $env:GITHUB_ENV
 
+      - name: Build Native C++23 Control Center and run CTest
+        run: |
+          $cc=Join-Path $env:GITHUB_WORKSPACE 'Cpp/control-center'
+          $ccBld=Join-Path $env:RUNNER_TEMP 'cc-build'
+          cmake -S $cc -B $ccBld -A x64
+          if($LASTEXITCODE -ne 0){throw 'Native Control Center CMake configure failed'}
+          cmake --build $ccBld --config Release --target DotIsle.Center.Native squircle_test theme_test layout_test settings_store_test ipc_protocol_test controller_test widget_catalog_test appearance_model_test integrations_model_test system_model_test
+          if($LASTEXITCODE -ne 0){throw 'Native Control Center Release build failed'}
+          ctest --test-dir $ccBld -C Release --output-on-failure
+          if($LASTEXITCODE -ne 0){throw 'Native Control Center CTest suite failed'}
+          $nativeCenter=Join-Path $ccBld 'Release/DotIsle.Center.Native.exe'
+          if(-not (Test-Path -LiteralPath $nativeCenter)){throw "Missing native control center binary: $nativeCenter"}
+          "NATIVE_CENTER_EXE=$nativeCenter" >> $env:GITHUB_ENV
+
       - name: Cache Go 1.27.3 toolchain
         uses: actions/cache@v4
         with:
@@ -254,6 +268,7 @@ jobs:
 
           cmake --install $env:CPP_BUILD_DIR --config Release --prefix $runtime
           if($LASTEXITCODE -ne 0){throw 'cmake --install failed'}
+          Copy-Item $env:NATIVE_CENTER_EXE (Join-Path $runtime 'DotIsle.Center.Native.exe') -Force
           Copy-Item $env:CENTER_EXE (Join-Path $runtime 'LyricIsland.Center.exe') -Force
           # 归档内不得包含 Data 目录，生成兼容旧版 5.5.6 更新器的 Assets/RuntimeFiles.json
           if(Test-Path (Join-Path $runtime 'Data')){ Remove-Item (Join-Path $runtime 'Data') -Recurse -Force }

@@ -4,6 +4,7 @@
 #include "cc/appearance_model.h"
 
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <windowsx.h>
 
 namespace dotisle::cc {
@@ -31,6 +32,21 @@ WinApp::WinApp()
                   ipc_.fetchState(state_.live, state_.store);
                   return;
               }
+              if (command == "openDataDir") {
+                  const std::string& dir = state_.live.dataDirectory;
+                  std::wstring target = L"Data";
+                  if (!dir.empty()) {
+                      const int len = MultiByteToWideChar(
+                          CP_UTF8, 0, dir.data(), static_cast<int>(dir.size()), nullptr, 0);
+                      if (len > 0) {
+                          target.assign(static_cast<std::size_t>(len), L'\0');
+                          MultiByteToWideChar(
+                              CP_UTF8, 0, dir.data(), static_cast<int>(dir.size()), target.data(), len);
+                      }
+                  }
+                  ShellExecuteW(hwnd_, L"explore", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                  return;
+              }
               const auto resp = ipc_.sendCommand(command, JsonValue(nullptr));
               if (resp.success && (command == "historyMarkAllRead" || command == "hydrationRecord" ||
                                    command == "notificationRecheck" || command == "aiQuotaRefresh")) {
@@ -46,6 +62,12 @@ WinApp::WinApp()
               }
           },
           .onExtensionCommand = [this](std::string_view command, const JsonValue& payload) {
+              const auto resp = ipc_.sendCommand(command, payload);
+              if (resp.success) {
+                  applyStateSnapshot(resp.payload, state_.live, state_.store);
+              }
+          },
+          .onSystemCommand = [this](std::string_view command, const JsonValue& payload) {
               const auto resp = ipc_.sendCommand(command, payload);
               if (resp.success) {
                   applyStateSnapshot(resp.payload, state_.live, state_.store);
@@ -178,6 +200,44 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_KEYDOWN: {
+            if (!state_.recordingHotkeyKey.empty()) {
+                if (wParam == VK_ESCAPE) {
+                    if (controller_.onKeyDown(KeyCode::Escape)) redraw();
+                    return 0;
+                }
+                if (wParam != VK_CONTROL && wParam != VK_SHIFT && wParam != VK_MENU &&
+                    wParam != VK_LWIN && wParam != VK_RWIN) {
+                    std::string combo;
+                    auto appendMod = [&](const char* mod) {
+                        if (!combo.empty()) combo += "+";
+                        combo += mod;
+                    };
+                    if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) appendMod("Ctrl");
+                    if ((GetKeyState(VK_MENU) & 0x8000) != 0) appendMod("Alt");
+                    if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) appendMod("Shift");
+                    if ((GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0) {
+                        appendMod("Win");
+                    }
+                    std::string keyName;
+                    if (wParam >= 'A' && wParam <= 'Z') {
+                        keyName.push_back(static_cast<char>(wParam));
+                    } else if (wParam >= '0' && wParam <= '9') {
+                        keyName.push_back(static_cast<char>(wParam));
+                    } else if (wParam >= VK_F1 && wParam <= VK_F24) {
+                        keyName = "F" + std::to_string(static_cast<int>(wParam - VK_F1 + 1));
+                    } else if (wParam == VK_SPACE) {
+                        keyName = "Space";
+                    } else if (wParam == VK_TAB) {
+                        keyName = "Tab";
+                    }
+                    if (!keyName.empty()) {
+                        if (!combo.empty()) combo += "+";
+                        combo += keyName;
+                        if (controller_.onHotkeyCaptured(combo)) redraw();
+                        return 0;
+                    }
+                }
+            }
             bool handled = false;
             switch (wParam) {
                 case VK_TAB: handled = controller_.onKeyDown(KeyCode::Tab); break;
@@ -189,6 +249,7 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 case VK_SPACE: handled = controller_.onKeyDown(KeyCode::Space); break;
                 case VK_PRIOR: handled = controller_.onKeyDown(KeyCode::PageUp); break;
                 case VK_NEXT: handled = controller_.onKeyDown(KeyCode::PageDown); break;
+                case VK_ESCAPE: handled = controller_.onKeyDown(KeyCode::Escape); break;
                 default: break;
             }
             if (handled) redraw();
