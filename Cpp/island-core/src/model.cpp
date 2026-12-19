@@ -130,7 +130,7 @@ static Object defaults() {
         "Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
         "ClickAnywhereExpand":true,"CompactTranslation":true,"ChineseTwoLine":true,
         "AutoCompactWidth":true,"CompactWidth":260,"AutoCompactMaxWidth":420,
-        "PlayerResponseMode":"All","IgnoredSources":["Browser"],"LocalFolders":[],
+        "PlayerResponseMode":"All","IgnoredSources":[],"LocalFolders":[],
         "SelectedSources":["Netease","QQMusic","Kugou","Kuwo","SodaMusic","Spotify","AppleMusic","YouTubeMusic","PotPlayer","Foobar2000","MusicBee","AIMP","SaltPlayer","LXMusic","MusicFree","Cider","YesPlayMusic"],
         "Display":"","Floating":false,"SwipeActivities":true,"TopFraction":0.015,
         "dockMode":"Top","dragToSideDock":true,
@@ -160,8 +160,8 @@ static Object defaults() {
         "IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
         "TransportTheme":"Layered","MusicExpandedLayout":"Console","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
         "Translation":true,"WordHighlight":true,"LyricProgressColor":"#DDF6FF","FontSize":14,
-        "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
-        "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
+        "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":true,"IslandResidentShowTime":true,
+        "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":true,"OnlineSongInfo":true,"OffsetMilliseconds":0,
         "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
         "QuickReminderHotkey":"",
         "FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
@@ -1597,6 +1597,16 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         for (auto& item : deliveries) if (kind.empty() || item.kind==kind) item.record = false;
         response.SetNamedValue(L"history",notifications.list());
         response.SetNamedValue(L"message",str(L"已清除通知历史"));
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command==L"notificationRecheck") {
+        notifications.recheck();
+        if (server.media && !testPipe() && config.GetNamedBoolean(L"NotificationsEnabled") && !config.GetNamedBoolean(L"PauseNotifications")) {
+            notifications.poll(config,GetTickCount64());
+        }
+        publish();
+        response.SetNamedValue(L"notificationState",notifications.status());
         SetEvent(server.wake.value);
         return;
     }
