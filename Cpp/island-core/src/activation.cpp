@@ -40,7 +40,7 @@ BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lp) {
     if (!ok) return TRUE;
     std::wstring stem = lowerCopy(fs::path(path).stem().wstring());
     std::wstring file = lowerCopy(fs::path(path).filename().wstring());
-    if (stem == match->needle || file == match->needle || match->needle.find(stem) != std::wstring::npos) {
+    if (stem == match->needle || file == match->needle || match->needle.contains(stem)) {
         match->found = hwnd;
         return FALSE;
     }
@@ -74,7 +74,7 @@ bool activateApplication(std::wstring_view appId) {
     }
 
     // 3. 兜底使用 shell:AppsFolder 公共协议
-    if (id.find(L'\\') == std::wstring::npos && id.find(L'/') == std::wstring::npos) {
+    if (!id.contains(L'\\') && !id.contains(L'/')) {
         std::wstring target = L"shell:AppsFolder\\" + id;
         auto res =
             reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
@@ -167,8 +167,7 @@ bool writeAutoStart(bool enabled, const std::wstring& executablePath) {
 
 FavoriteResult favoriteNeteaseTrack(std::wstring_view title, std::wstring_view sourceId, bool invoke) {
     auto lowerSource = lowerCopy(sourceId);
-    bool isNetease =
-        lowerSource.find(L"netease") != std::wstring::npos || lowerSource.find(L"cloudmusic") != std::wstring::npos;
+    bool isNetease = lowerSource.contains(L"netease") || lowerSource.contains(L"cloudmusic");
     if (!isNetease) {
         return {false, L"当前播放器暂不支持喜欢操作"};
     }
@@ -186,7 +185,7 @@ FavoriteResult favoriteNeteaseTrack(std::wstring_view title, std::wstring_view s
         wchar_t text[1024]{};
         int n = GetWindowTextW(hwnd, text, ARRAYSIZE(text));
         if (n <= 0) return TRUE;
-        if (lowerCopy(std::wstring_view(text, n)).find(s->needle) == std::wstring::npos) return TRUE;
+        if (!lowerCopy(std::wstring_view(text, n)).contains(s->needle)) return TRUE;
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
         UniqueHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
@@ -224,7 +223,7 @@ FavoriteResult favoriteNeteaseTrack(std::wstring_view title, std::wstring_view s
     wchar_t verify[1024]{};
     int n = GetWindowTextW(search.found, verify, ARRAYSIZE(verify));
     bool matched = GetForegroundWindow() == search.found &&
-                   lowerCopy(std::wstring_view(verify, std::max(0, n))).find(search.needle) != std::wstring::npos;
+                   lowerCopy(std::wstring_view(verify, std::max(0, n))).contains(search.needle);
     UINT sent = 0;
     if (matched) {
         auto makeKey = [](WORD vk, bool up) {

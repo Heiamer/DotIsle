@@ -1266,7 +1266,7 @@ bool safeRelative(const fs::path& rel) {
     if (rel.empty() || rel.is_absolute()) return false;
     for (const auto& part : rel) {
         const std::wstring text = part.wstring();
-        if (text.empty() || text == L"." || text == L".." || text.find(L':') != std::wstring::npos) return false;
+        if (text.empty() || text == L"." || text == L".." || text.contains(L':')) return false;
     }
     return true;
 }
@@ -1560,8 +1560,7 @@ bool installFiles(const fs::path& srcRoot, const fs::path& targetDir, const fs::
 
 bool managedPath(const std::wstring& key) {
     const std::wstring lower = lowerCopy(key);
-    if (lower.empty() || lower.find(L"..") != std::wstring::npos || lower.find(L':') != std::wstring::npos)
-        return false;
+    if (lower.empty() || lower.contains(L"..") || lower.contains(L':')) return false;
     const auto slash = lower.find(L'\\');
     if (slash == std::wstring::npos) {
         return lower.ends_with(L".exe") || lower.ends_with(L".dll") || lower == L"readme.md" || lower == L"license" ||

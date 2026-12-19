@@ -232,8 +232,8 @@ bool isNewerVersion(const std::wstring& remote, const std::wstring& local) {
     for (size_t i = 0; i < std::min(r.size(), l.size()); ++i) {
         if (r[i] != l[i]) return r[i] > l[i];
     }
-    bool rPre = remote.find(L'-') != std::wstring::npos;
-    bool lPre = local.find(L'-') != std::wstring::npos;
+    bool rPre = remote.contains(L'-');
+    bool lPre = local.contains(L'-');
     if (lPre && !rPre) return true;
     return false;
 }
@@ -375,7 +375,7 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
             !resolved.starts_with(prefix))
             return false;
         auto version = resolved.substr(prefix.size());
-        if (!isValidVersionTag(version) || version.find(L'-') != std::wstring::npos) return false;
+        if (!isValidVersionTag(version) || version.contains(L'-')) return false;
         auto base = repo + L"/releases/download/v" + version + L"/";
         auto stem = L"LyricIsland-" + version;
         auto package = stem + L"-Portable.zip";
@@ -407,7 +407,7 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
         bool pre = rel.GetNamedBoolean(L"prerelease", false);
         auto tag = normalizeVersion(field(rel, L"tag_name"));
         if (!isValidVersionTag(tag)) continue;
-        if (!allowBeta && (pre || tag.find(L'-') != std::wstring::npos)) continue;
+        if (!allowBeta && (pre || tag.contains(L'-'))) continue;
 
         ReleaseInfo info;
         info.version = tag;

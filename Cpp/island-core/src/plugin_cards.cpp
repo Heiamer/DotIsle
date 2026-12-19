@@ -340,7 +340,7 @@ bool isValidActionStyle(std::string_view s) noexcept {
 bool isValidPluginId(std::string_view id) noexcept {
     if (id.empty() || id.size() > 64) return false;
     if (id.front() == '.' || id.back() == '.') return false;
-    if (id.find("..") != std::string_view::npos) return false;
+    if (id.contains("..")) return false;
     for (unsigned char c : id) {
         const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
         if (!ok) return false;
@@ -350,7 +350,7 @@ bool isValidPluginId(std::string_view id) noexcept {
 
 bool isValidPermissionToken(std::string_view token) noexcept {
     if (token.empty() || token.size() > 48) return false;
-    if (token.front() == '.' || token.back() == '.' || token.find("..") != std::string_view::npos) return false;
+    if (token.front() == '.' || token.back() == '.' || token.contains("..")) return false;
     for (unsigned char c : token) {
         const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
         if (!ok) return false;

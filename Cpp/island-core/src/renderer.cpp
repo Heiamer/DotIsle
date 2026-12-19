@@ -1080,7 +1080,7 @@ struct Renderer::Resources {
         auto isNetease = [](std::wstring_view src) {
             std::wstring s(src);
             std::ranges::transform(s, s.begin(), towlower);
-            return s.find(L"netease") != std::wstring::npos || s.find(L"cloudmusic") != std::wstring::npos;
+            return s.contains(L"netease") || s.contains(L"cloudmusic");
         };
         auto draw = [&](const Button& button, float row, float ratio) {
             if (button.control == Control::translation && !frame.activity->translationButton) return;
@@ -1288,13 +1288,13 @@ struct Renderer::Resources {
         std::vector<std::wstring> needles;
         if (!file.empty()) needles.push_back(file);
         if (!stem.empty() && stem != file) needles.push_back(stem);
-        if (low.find(L"netease") != std::wstring::npos || low.find(L"cloudmusic") != std::wstring::npos) {
+        if (low.contains(L"netease") || low.contains(L"cloudmusic")) {
             needles.push_back(L"cloudmusic.exe");
         }
-        if (low.find(L"qqmusic") != std::wstring::npos) needles.push_back(L"qqmusic.exe");
-        if (low.find(L"kugou") != std::wstring::npos) needles.push_back(L"kugou.exe");
-        if (low.find(L"kuwo") != std::wstring::npos) needles.push_back(L"kwmusic.exe");
-        if (low.find(L"spotify") != std::wstring::npos) needles.push_back(L"spotify.exe");
+        if (low.contains(L"qqmusic")) needles.push_back(L"qqmusic.exe");
+        if (low.contains(L"kugou")) needles.push_back(L"kugou.exe");
+        if (low.contains(L"kuwo")) needles.push_back(L"kwmusic.exe");
+        if (low.contains(L"spotify")) needles.push_back(L"spotify.exe");
 
         UniqueHandle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
         if (!snap) return {};
@@ -1307,7 +1307,7 @@ struct Renderer::Resources {
                 bool hit = false;
                 for (const auto& n : needles) {
                     if (n.empty()) continue;
-                    if (procFile == n || procStem == n || (n.size() >= 4 && procStem.find(n) != std::wstring::npos)) {
+                    if (procFile == n || procStem == n || (n.size() >= 4 && procStem.contains(n))) {
                         hit = true;
                         break;
                     }
@@ -1339,7 +1339,7 @@ struct Renderer::Resources {
         // 1. 优先通过 shell:AppsFolder\<AUMID> 提取 UWP / MSIX / 已注册应用的高清图标
         if (auto bmp = loadIconFromParsingName(L"shell:AppsFolder\\" + appId)) return bmp;
         // 2. 若 appId 本身是本地可执行文件路径，直接提取图标
-        if (appId.find(L'\\') != std::wstring::npos || appId.find(L'/') != std::wstring::npos) {
+        if (appId.contains(L'\\') || appId.contains(L'/')) {
             if (auto bmp = loadIconFromExePath(appId)) return bmp;
         }
         // 3. 桌面版 Win32 应用（如网易云 cloudmusic.exe、QQ 音乐等）：匹配当前运行进程的可执行文件路径提取图标
@@ -1401,8 +1401,8 @@ struct Renderer::Resources {
                 dc->DrawBitmap(deviceIcon.Get(), RectF(11, cy - 14, 39, cy + 14), 1.f,
                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
             } else {
-                const bool caps = card.title.find(L"大写") != std::wstring::npos;
-                const bool num = card.title.find(L"数字") != std::wstring::npos;
+                const bool caps = card.title.contains(L"大写");
+                const bool num = card.title.contains(L"数字");
                 drawQuotaArc(22, cy, 10, 2, card.running ? 100.f : 0.f, tone, 1.f);
                 drawCachedText(44,
                                caps           ? L"A"
@@ -3659,9 +3659,8 @@ struct Renderer::Resources {
         // 判定三态：正在检索 / 纯音乐 / 未找到歌词
         std::wstring_view policy = cfg.notFound;
         bool isSearching = !live.ready;
-        bool isInstrumental = live.title.find(L"纯音乐") != std::wstring::npos ||
-                              live.title.find(L"Instrumental") != std::wstring::npos ||
-                              live.title.find(L"伴奏") != std::wstring::npos;
+        bool isInstrumental =
+            live.title.contains(L"纯音乐") || live.title.contains(L"Instrumental") || live.title.contains(L"伴奏");
         if (isSearching) {
             if (cfg.hideSearchingHint) return live.title;
             policy = cfg.searching;
@@ -3831,14 +3830,11 @@ struct Renderer::Resources {
             return;
         }
         unsigned tint = 0x60a5fau;
-        if (sourceApp.find(L"cloudmusic") != std::wstring_view::npos ||
-            sourceApp.find(L"Netease") != std::wstring_view::npos)
+        if (sourceApp.contains(L"cloudmusic") || sourceApp.contains(L"Netease"))
             tint = 0xe11d48u;
-        else if (sourceApp.find(L"QQMusic") != std::wstring_view::npos ||
-                 sourceApp.find(L"qqmusic") != std::wstring_view::npos)
+        else if (sourceApp.contains(L"QQMusic") || sourceApp.contains(L"qqmusic"))
             tint = 0x10b981u;
-        else if (sourceApp.find(L"Spotify") != std::wstring_view::npos ||
-                 sourceApp.find(L"spotify") != std::wstring_view::npos)
+        else if (sourceApp.contains(L"Spotify") || sourceApp.contains(L"spotify"))
             tint = 0x22c55eu;
         ink->SetColor(ColorF(tint));
         ink->SetOpacity(1.f);

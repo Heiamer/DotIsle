@@ -157,14 +157,15 @@ inline bool parseUpdateUrlComponents(std::wstring_view url, ParsedUpdateUrl& out
     if (authority.empty()) return false;
 
     // Reject userinfo ('@') and backslashes in authority to prevent parser differentials.
-    if (authority.find(L'@') != std::wstring_view::npos || authority.find(L'\\') != std::wstring_view::npos) {
+    if (authority.contains(L'@') || authority.contains(L'\\')) {
         return false;
     }
 
     std::wstring_view hostPart = authority;
     const size_t colonPos = authority.find(L':');
     if (colonPos != std::wstring_view::npos) {
-        if (authority.find(L':', colonPos + 1) != std::wstring_view::npos) return false;
+        if (colonPos + 1 <= authority.size() && std::wstring_view(authority).substr(colonPos + 1).contains(L':'))
+            return false;
         hostPart = authority.substr(0, colonPos);
         const std::wstring_view portPart = authority.substr(colonPos + 1);
         if (portPart.empty() || portPart.size() > 5) return false;

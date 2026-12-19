@@ -146,7 +146,7 @@ bool isTimestampToken(std::string_view raw) {
     const std::string s = cleanText(raw);
     if (s.empty()) return false;
     // HH:MM
-    if ((s.size() == 4 || s.size() == 5) && s.find(':') != std::string::npos) {
+    if ((s.size() == 4 || s.size() == 5) && s.contains(':')) {
         const auto colon = s.find(':');
         if (colon >= 1 && colon <= 2 && s.size() - colon - 1 == 2 &&
             isAllDigits(std::string_view(s).substr(0, colon)) && isAllDigits(std::string_view(s).substr(colon + 1))) {
@@ -154,7 +154,7 @@ bool isTimestampToken(std::string_view raw) {
         }
     }
     // MM/DD or YY/MM/DD or YYYY/MM/DD
-    if (s.size() >= 3 && s.size() <= 10 && s.find('/') != std::string::npos) {
+    if (s.size() >= 3 && s.size() <= 10 && s.contains('/')) {
         bool allDateChars = true;
         for (unsigned char ch : s) {
             if (!std::isdigit(ch) && ch != '/') {

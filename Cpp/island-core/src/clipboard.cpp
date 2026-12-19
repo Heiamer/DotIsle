@@ -458,8 +458,7 @@ bool clipboardLooksSensitive(std::wstring_view text) {
         text.remove_suffix(1);
     }
     if (text.empty()) return false;
-    if (text.find(L"-----BEGIN ") != std::wstring_view::npos &&
-        text.find(L"PRIVATE KEY-----") != std::wstring_view::npos) {
+    if (text.contains(L"-----BEGIN ") && text.contains(L"PRIVATE KEY-----")) {
         return true;
     }
     auto hasTokenPrefix = [&](std::wstring_view prefix, size_t minLen) {

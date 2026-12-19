@@ -427,7 +427,7 @@ std::vector<LyricLine> parseLrcLines(std::string_view input) {
 
 std::string unwrapQrcXml(std::string s) {
     s = stripBom(s);
-    if (s.find("<Lyric_1") != std::string::npos) {
+    if (s.contains("<Lyric_1")) {
         auto pos = s.find("LyricContent=\"");
         if (pos == std::string::npos) return {};
         pos += 14;
@@ -891,9 +891,9 @@ std::wstring detectOfficialPlayer(std::wstring_view source) {
     std::wstring low(source);
     for (auto& ch : low)
         ch = static_cast<wchar_t>(std::towlower(ch));
-    if (low.find(L"cloudmusic") != std::wstring::npos || low.find(L"netease") != std::wstring::npos) return L"Netease";
-    if (low.find(L"qqmusic") != std::wstring::npos) return L"QQMusic";
-    if (low.find(L"soda") != std::wstring::npos || low.find(L"qishui") != std::wstring::npos) return L"SodaMusic";
+    if (low.contains(L"cloudmusic") || low.contains(L"netease")) return L"Netease";
+    if (low.contains(L"qqmusic")) return L"QQMusic";
+    if (low.contains(L"soda") || low.contains(L"qishui")) return L"SodaMusic";
     return {};
 }
 
@@ -956,8 +956,7 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
             bool alreadyPlain = false;
             if (!trimmed.empty() && trimmed.front() == '[') {
                 auto end = trimmed.find(']');
-                if (end != std::string::npos && trimmed.substr(0, end).find(',') != std::string::npos)
-                    alreadyPlain = true;
+                if (end != std::string::npos && trimmed.substr(0, end).contains(',')) alreadyPlain = true;
             }
             if (alreadyPlain)
                 txt = std::move(trimmed);

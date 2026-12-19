@@ -968,7 +968,8 @@ bool parseIpv6Bytes(std::string_view raw, std::array<uint8_t, 16>& out) noexcept
     if (raw.empty()) return false;
 
     const size_t doubleColon = raw.find("::");
-    if (doubleColon != std::string_view::npos && raw.find("::", doubleColon + 2) != std::string_view::npos) {
+    if (doubleColon != std::string_view::npos && doubleColon + 2 <= raw.size() &&
+        std::string_view(raw).substr(doubleColon + 2).contains("::")) {
         return false; // at most one "::"
     }
 
@@ -982,7 +983,7 @@ bool parseIpv6Bytes(std::string_view raw, std::array<uint8_t, 16>& out) noexcept
             const std::string_view tok =
                 (colon == std::string_view::npos) ? side.substr(pos) : side.substr(pos, colon - pos);
             if (tok.empty()) return false;
-            if (allowTrailingIpv4 && colon == std::string_view::npos && tok.find('.') != std::string_view::npos) {
+            if (allowTrailingIpv4 && colon == std::string_view::npos && tok.contains('.')) {
                 std::array<uint8_t, 4> v4{};
                 if (!parseCanonicalIpv4(tok, v4) || count + 2 > 8) return false;
                 groups[count++] = static_cast<uint16_t>((static_cast<uint16_t>(v4[0]) << 8) | v4[1]);
@@ -1205,7 +1206,7 @@ bool isValidSourceUrl(SourceType type, std::string_view rawUrl) noexcept {
         const std::string_view rest = rawUrl.substr(prefixLen);
         const size_t authEnd = rest.find_first_of("/?#");
         const std::string_view authority = (authEnd == std::string_view::npos) ? rest : rest.substr(0, authEnd);
-        if (authority.empty() || authority.find('\\') != std::string_view::npos) return false;
+        if (authority.empty() || authority.contains('\\')) return false;
 
         // Extract host part after optional userinfo@ and before optional :port
         std::string_view hostPort = authority;
@@ -1227,11 +1228,12 @@ bool isValidSourceUrl(SourceType type, std::string_view rawUrl) noexcept {
                 if (!isValidPortDigits(hostPort.substr(closeBracket + 2))) return false;
             }
         } else {
-            if (hostPort.find('[') != std::string_view::npos || hostPort.find(']') != std::string_view::npos) {
+            if (hostPort.contains('[') || hostPort.contains(']')) {
                 return false;
             }
             if (auto colon = hostPort.find(':'); colon != std::string_view::npos) {
-                if (hostPort.find(':', colon + 1) != std::string_view::npos) return false;
+                if (colon + 1 <= hostPort.size() && std::string_view(hostPort).substr(colon + 1).contains(':'))
+                    return false;
                 if (!isValidPortDigits(hostPort.substr(colon + 1))) return false;
                 host = hostPort.substr(0, colon);
             } else {
@@ -1247,7 +1249,7 @@ bool isValidSourceUrl(SourceType type, std::string_view rawUrl) noexcept {
     if (rawUrl.size() < 5) return false;
     const std::string lowerTail = asciiLower(rawUrl.substr(rawUrl.size() - 4));
     if (lowerTail != ".ics") return false;
-    if (rawUrl.find("://") != std::string_view::npos) return false;
+    if (rawUrl.contains("://")) return false;
     if (rawUrl.starts_with("\\\\") || rawUrl.starts_with("//") || rawUrl.starts_with("\\\\?\\")) return false;
 
     // Reject illegal colon positions (only allow Windows drive letter at index 1, e.g. C:\...)
@@ -1278,8 +1280,8 @@ bool isSafeMeetingUrl(std::string_view url) noexcept {
     const std::string_view rest = url.substr(8);
     const size_t slash = rest.find('/');
     const std::string_view authority = (slash == std::string_view::npos) ? rest : rest.substr(0, slash);
-    if (authority.empty() || authority.find('@') != std::string_view::npos) return false;
-    return authority.find('.') != std::string_view::npos;
+    if (authority.empty() || authority.contains('@')) return false;
+    return authority.contains('.');
 }
 
 std::optional<MeetingLinkInfo> extractMeetingLink(std::string_view text) {

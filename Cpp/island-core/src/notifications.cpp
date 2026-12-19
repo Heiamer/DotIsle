@@ -337,7 +337,7 @@ bool Notifications::allows(const Object& config, View id, View name) {
         std::wstring h(hay), n(needle);
         std::ranges::transform(h, h.begin(), towlower);
         std::ranges::transform(n, n.begin(), towlower);
-        return h.find(n) != std::wstring::npos;
+        return h.contains(n);
     };
     struct ImToggle {
         View key;

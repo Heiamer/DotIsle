@@ -121,8 +121,8 @@ bool isSafeShelfOpenPath(std::wstring_view path) noexcept {
         ((trimmed[0] >= L'A' && trimmed[0] <= L'Z') || (trimmed[0] >= L'a' && trimmed[0] <= L'z')) &&
         trimmed[1] == L':' && (trimmed[2] == L'\\' || trimmed[2] == L'/');
     if (isWinDrive) {
-        if (trimmed.find(L':', 2) != std::wstring_view::npos) return false;
-    } else if (trimmed.find(L':') != std::wstring_view::npos) {
+        if (trimmed.size() >= 2 && std::wstring_view(trimmed).substr(2).contains(L':')) return false;
+    } else if (trimmed.contains(L':')) {
         return false;
     }
 
