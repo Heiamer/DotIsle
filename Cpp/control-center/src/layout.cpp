@@ -52,11 +52,11 @@ public:
     YogaBuilder(const YogaBuilder&) = delete;
     YogaBuilder& operator=(const YogaBuilder&) = delete;
 
-    YGNodeRef createRoot(float width, float height) {
+    YGNodeRef createRoot(float width, float height, bool compactNav = false) {
         root_ = YGNodeNewWithConfig(config_);
         YGNodeStyleSetWidth(root_, width);
         YGNodeStyleSetHeight(root_, height);
-        YGNodeStyleSetFlexDirection(root_, YGFlexDirectionRow);
+        YGNodeStyleSetFlexDirection(root_, compactNav ? YGFlexDirectionColumn : YGFlexDirectionRow);
         return root_;
     }
 
@@ -121,6 +121,106 @@ void setPadding(YGNodeRef node, float left, float top, float right, float bottom
 
 void setPaddingAll(YGNodeRef node, float value) {
     YGNodeStyleSetPadding(node, YGEdgeAll, value);
+}
+
+void applyTextScaleToNode(YGNodeRef node, float textScale) {
+    if (!node || textScale <= 1.001f) return;
+    const YGValue h = YGNodeStyleGetHeight(node);
+    const YGValue w = YGNodeStyleGetWidth(node);
+    const bool isSquareIcon =
+        (h.unit == YGUnitPoint && w.unit == YGUnitPoint && std::abs(h.value - w.value) < 0.5f && h.value <= 36.0f);
+    if (h.unit == YGUnitPoint && h.value >= 16.0f && !isSquareIcon) {
+        YGNodeStyleSetHeight(node, std::ceil(h.value * textScale));
+    }
+    const YGValue minH = YGNodeStyleGetMinHeight(node);
+    if (minH.unit == YGUnitPoint && minH.value >= 16.0f) {
+        YGNodeStyleSetMinHeight(node, std::ceil(minH.value * textScale));
+    }
+    const YGValue padTop = YGNodeStyleGetPadding(node, YGEdgeTop);
+    if (padTop.unit == YGUnitPoint && padTop.value >= 40.0f) {
+        YGNodeStyleSetPadding(node, YGEdgeTop, std::ceil(padTop.value * textScale));
+    }
+    const std::size_t childCount = YGNodeGetChildCount(node);
+    for (std::size_t i = 0; i < childCount; ++i) {
+        applyTextScaleToNode(YGNodeGetChild(node, i), textScale);
+    }
+}
+
+void buildCompactTopNav(
+    YogaBuilder& yb,
+    YGNodeRef navBar,
+    const ControlCenterState& state,
+    const ThemeTokens& theme) {
+    YGNodeStyleSetWidthPercent(navBar, 100.0f);
+    YGNodeStyleSetFlexShrink(navBar, 0.0f);
+    YGNodeStyleSetFlexDirection(navBar, YGFlexDirectionColumn);
+    setPadding(navBar, 12.0f, 10.0f, 12.0f, 10.0f);
+    YGNodeStyleSetGap(navBar, YGGutterRow, 8.0f);
+
+    // Compact top row: Brand + Theme Switcher
+    YGNodeRef topRow = yb.addChild(navBar);
+    YGNodeStyleSetFlexDirection(topRow, YGFlexDirectionRow);
+    YGNodeStyleSetAlignItems(topRow, YGAlignCenter);
+    YGNodeStyleSetJustifyContent(topRow, YGJustifySpaceBetween);
+    YGNodeStyleSetGap(topRow, YGGutterColumn, 8.0f);
+    {
+        LayoutItem item{};
+        item.id = "brand_header";
+        item.kind = LayoutItemKind::BrandHeader;
+        item.scrollable = false;
+        item.title = "点屿 DotIsle";
+        item.subtitle = "Control Center";
+        item.icon = IconId::BrandMark;
+        item.radius = theme.radii.iconBadge;
+        YGNodeRef n = yb.addBoundChild(topRow, std::move(item));
+        YGNodeStyleSetFlexGrow(n, 1.0f);
+        YGNodeStyleSetFlexBasis(n, 0.0f);
+        YGNodeStyleSetHeight(n, 38.0f);
+    }
+    {
+        LayoutItem item{};
+        item.id = "theme_switcher";
+        item.kind = LayoutItemKind::ThemeSegment;
+        item.scrollable = false;
+        item.interactive = true;
+        item.selectedIndex = (state.themeMode == ThemeMode::Dark) ? 1 : 0;
+        item.options = {"浅色", "深色"};
+        item.radius = 11.0f;
+        YGNodeRef seg = yb.addBoundChild(topRow, std::move(item));
+        YGNodeStyleSetWidth(seg, 104.0f);
+        YGNodeStyleSetHeight(seg, 32.0f);
+        YGNodeStyleSetFlexShrink(seg, 0.0f);
+    }
+
+    auto addNavToRow = [&](YGNodeRef row, std::string id, PageId page, std::string title, IconId icon) {
+        LayoutItem item{};
+        item.id = std::move(id);
+        item.kind = LayoutItemKind::NavItem;
+        item.scrollable = false;
+        item.interactive = true;
+        item.title = std::move(title);
+        item.icon = icon;
+        item.active = (state.activePage == page);
+        item.radius = theme.radii.navPill;
+        YGNodeRef n = yb.addBoundChild(row, std::move(item));
+        YGNodeStyleSetFlexGrow(n, 1.0f);
+        YGNodeStyleSetFlexBasis(n, 0.0f);
+        YGNodeStyleSetHeight(n, 34.0f);
+    };
+
+    YGNodeRef navRow1 = yb.addChild(navBar);
+    YGNodeStyleSetFlexDirection(navRow1, YGFlexDirectionRow);
+    YGNodeStyleSetGap(navRow1, YGGutterColumn, 6.0f);
+    addNavToRow(navRow1, "nav_overview", PageId::Overview, "概览", IconId::Overview);
+    addNavToRow(navRow1, "nav_island_core", PageId::IslandCore, "灵动岛", IconId::Island);
+    addNavToRow(navRow1, "nav_widgets", PageId::Widgets, "组件", IconId::Widgets);
+
+    YGNodeRef navRow2 = yb.addChild(navBar);
+    YGNodeStyleSetFlexDirection(navRow2, YGFlexDirectionRow);
+    YGNodeStyleSetGap(navRow2, YGGutterColumn, 6.0f);
+    addNavToRow(navRow2, "nav_appearance", PageId::Appearance, "外观", IconId::Palette);
+    addNavToRow(navRow2, "nav_integrations", PageId::Integrations, "集成", IconId::Integrations);
+    addNavToRow(navRow2, "nav_system", PageId::System, "系统", IconId::System);
 }
 
 void buildNavRail(
@@ -270,12 +370,16 @@ void buildOverviewPage(
     }
 
     // Bottom action row inside Hero Card
+    const bool narrowStack = (!twoCol && state.viewportWidth < 520.0f);
     YGNodeRef heroActions = yb.addChild(heroCard);
     YGNodeStyleSetFlexDirection(heroActions, YGFlexDirectionRow);
+    YGNodeStyleSetFlexWrap(heroActions, YGWrapWrap);
     YGNodeStyleSetJustifyContent(heroActions, YGJustifyFlexEnd);
     YGNodeStyleSetAlignItems(heroActions, YGAlignCenter);
-    YGNodeStyleSetGap(heroActions, YGGutterColumn, 10.0f);
-    YGNodeStyleSetHeight(heroActions, 36.0f);
+    YGNodeStyleSetGap(heroActions, YGGutterAll, 8.0f);
+    if (!narrowStack) {
+        YGNodeStyleSetHeight(heroActions, 36.0f);
+    }
     {
         LayoutItem expandBtn{};
         expandBtn.id = "hero_toggle_expand";
@@ -334,12 +438,14 @@ void buildOverviewPage(
 
     auto addTileRow = [&](const LayoutItem& a, const LayoutItem& b) {
         YGNodeRef row = yb.addChild(togglesCard);
-        YGNodeStyleSetFlexDirection(row, YGFlexDirectionRow);
-        YGNodeStyleSetGap(row, YGGutterColumn, 12.0f);
+        YGNodeStyleSetFlexDirection(row, narrowStack ? YGFlexDirectionColumn : YGFlexDirectionRow);
+        YGNodeStyleSetGap(row, YGGutterAll, 12.0f);
         for (const auto& t : {a, b}) {
             YGNodeRef n = yb.addBoundChild(row, t);
-            YGNodeStyleSetFlexGrow(n, 1.0f);
-            YGNodeStyleSetFlexBasis(n, 0.0f);
+            if (!narrowStack) {
+                YGNodeStyleSetFlexGrow(n, 1.0f);
+                YGNodeStyleSetFlexBasis(n, 0.0f);
+            }
             YGNodeStyleSetHeight(n, 84.0f);
         }
     };
@@ -389,8 +495,8 @@ void buildOverviewPage(
 
     // Compact Status & Mode Summary Row (3 mini cards)
     YGNodeRef statusRow = yb.addChild(leftCol);
-    YGNodeStyleSetFlexDirection(statusRow, YGFlexDirectionRow);
-    YGNodeStyleSetGap(statusRow, YGGutterColumn, 12.0f);
+    YGNodeStyleSetFlexDirection(statusRow, narrowStack ? YGFlexDirectionColumn : YGFlexDirectionRow);
+    YGNodeStyleSetGap(statusRow, YGGutterAll, 12.0f);
 
     auto addStatusCard = [&](std::string id, std::string title, std::string val, IconId icon) {
         LayoutItem c{};
@@ -401,8 +507,10 @@ void buildOverviewPage(
         c.icon = icon;
         c.radius = 20.0f;
         YGNodeRef n = yb.addBoundChild(statusRow, std::move(c));
-        YGNodeStyleSetFlexGrow(n, 1.0f);
-        YGNodeStyleSetFlexBasis(n, 0.0f);
+        if (!narrowStack) {
+            YGNodeStyleSetFlexGrow(n, 1.0f);
+            YGNodeStyleSetFlexBasis(n, 0.0f);
+        }
         YGNodeStyleSetHeight(n, 88.0f);
     };
     addStatusCard("status_dock", "停靠模式", dockModeLabel(s.dockMode), IconId::Dock);
@@ -649,9 +757,10 @@ void buildIslandCorePage(
     }
 
     // Visual Material Selector Cards row
+    const bool narrowMat = (!twoCol && state.viewportWidth < 520.0f);
     YGNodeRef matRow = yb.addChild(matCard);
-    YGNodeStyleSetFlexDirection(matRow, YGFlexDirectionRow);
-    YGNodeStyleSetGap(matRow, YGGutterColumn, 12.0f);
+    YGNodeStyleSetFlexDirection(matRow, narrowMat ? YGFlexDirectionColumn : YGFlexDirectionRow);
+    YGNodeStyleSetGap(matRow, YGGutterAll, 12.0f);
     auto addMaterial = [&](std::string id, std::string matId, std::string title, std::string sub) {
         LayoutItem m{};
         m.id = std::move(id);
@@ -663,8 +772,10 @@ void buildIslandCorePage(
         m.active = (s.islandMaterial == matId);
         m.radius = theme.radii.innerTile;
         YGNodeRef n = yb.addBoundChild(matRow, std::move(m));
-        YGNodeStyleSetFlexGrow(n, 1.0f);
-        YGNodeStyleSetFlexBasis(n, 0.0f);
+        if (!narrowMat) {
+            YGNodeStyleSetFlexGrow(n, 1.0f);
+            YGNodeStyleSetFlexBasis(n, 0.0f);
+        }
         YGNodeStyleSetHeight(n, 80.0f);
     };
     addMaterial("mat_smoked", "SmokedCrystal", "烟熏水晶", "深邃光学折射 · 推荐");
@@ -1270,12 +1381,16 @@ void buildAppearancePage(
             yb.bindExisting(heroCard, std::move(hero));
         }
 
+        const bool narrowApp = (!twoCol && state.viewportWidth < 520.0f);
         YGNodeRef heroActions = yb.addChild(heroCard);
         YGNodeStyleSetFlexDirection(heroActions, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(heroActions, YGWrapWrap);
         YGNodeStyleSetJustifyContent(heroActions, YGJustifyFlexEnd);
         YGNodeStyleSetAlignItems(heroActions, YGAlignCenter);
-        YGNodeStyleSetGap(heroActions, YGGutterColumn, 10.0f);
-        YGNodeStyleSetHeight(heroActions, 36.0f);
+        YGNodeStyleSetGap(heroActions, YGGutterAll, 8.0f);
+        if (!narrowApp) {
+            YGNodeStyleSetHeight(heroActions, 36.0f);
+        }
 
         {
             LayoutItem expandBtn{};
@@ -1388,14 +1503,16 @@ void buildAppearancePage(
             YGNodeStyleSetHeight(n, 58.0f);
         }
 
-        // 8 Curated ColorOS 17 Translucent Swatches (2 rows x 4 cols)
+        // 8 Curated ColorOS 17 Translucent Swatches (2x4 wide, 4x2 on narrow viewports)
         const auto& swatches = colorSwatchPresets();
-        for (std::size_t rowIdx = 0; rowIdx < 2; ++rowIdx) {
+        const std::size_t swatchCols = (!twoCol && state.viewportWidth < 460.0f) ? 2 : 4;
+        const std::size_t swatchRows = (swatches.size() + swatchCols - 1) / swatchCols;
+        for (std::size_t rowIdx = 0; rowIdx < swatchRows; ++rowIdx) {
             YGNodeRef swRow = yb.addChild(monetCard);
             YGNodeStyleSetFlexDirection(swRow, YGFlexDirectionRow);
             YGNodeStyleSetGap(swRow, YGGutterColumn, 8.0f);
-            for (std::size_t colIdx = 0; colIdx < 4; ++colIdx) {
-                const auto& preset = swatches[rowIdx * 4 + colIdx];
+            for (std::size_t colIdx = 0; colIdx < swatchCols; ++colIdx) {
+                const auto& preset = swatches[rowIdx * swatchCols + colIdx];
                 LayoutItem sw{};
                 sw.id = std::string(preset.id);
                 sw.kind = LayoutItemKind::ColorSwatch;
@@ -1453,9 +1570,10 @@ void buildAppearancePage(
         }
 
         // 3 Material Preset Cards
+        const bool narrowAppMat = (!twoCol && state.viewportWidth < 520.0f);
         YGNodeRef matRow = yb.addChild(matCard);
-        YGNodeStyleSetFlexDirection(matRow, YGFlexDirectionRow);
-        YGNodeStyleSetGap(matRow, YGGutterColumn, 10.0f);
+        YGNodeStyleSetFlexDirection(matRow, narrowAppMat ? YGFlexDirectionColumn : YGFlexDirectionRow);
+        YGNodeStyleSetGap(matRow, YGGutterAll, 10.0f);
         auto addMaterial = [&](std::string id, std::string matId, std::string title, std::string sub) {
             LayoutItem m{};
             m.id = std::move(id);
@@ -1467,8 +1585,10 @@ void buildAppearancePage(
             m.active = (s.islandMaterial == matId);
             m.radius = theme.radii.innerTile;
             YGNodeRef n = yb.addBoundChild(matRow, std::move(m));
-            YGNodeStyleSetFlexGrow(n, 1.0f);
-            YGNodeStyleSetFlexBasis(n, 0.0f);
+            if (!narrowAppMat) {
+                YGNodeStyleSetFlexGrow(n, 1.0f);
+                YGNodeStyleSetFlexBasis(n, 0.0f);
+            }
             YGNodeStyleSetHeight(n, 82.0f);
         };
         addMaterial("app_mat_smoked", "SmokedCrystal", "烟熏水晶", "深邃折射");
@@ -3326,25 +3446,37 @@ void buildSystemPage(
 } // namespace
 
 LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& theme) {
-    const float vw = std::max(640.0f, state.viewportWidth);
-    const float vh = std::max(480.0f, state.viewportHeight);
+    const float vw = std::max(320.0f, state.viewportWidth);
+    const float vh = std::max(320.0f, state.viewportHeight);
+    const float textScale = std::clamp(state.textScaleFactor, 1.0f, 2.0f);
+    const bool compactNav = (vw < 640.0f);
     constexpr float kNavWidth = 224.0f;
-    constexpr float kPadX = 28.0f;
-    const float contentInnerWidth = std::max(320.0f, vw - kNavWidth - kPadX * 2.0f);
-    const bool twoCol = contentInnerWidth >= 680.0f;
+    const float padX = compactNav ? 12.0f : 28.0f;
+    const float contentInnerWidth = compactNav ? std::max(280.0f, vw - padX * 2.0f)
+                                               : std::max(320.0f, vw - kNavWidth - padX * 2.0f);
+    const bool twoCol = !compactNav && (contentInnerWidth >= 680.0f);
 
     YogaBuilder yb;
-    YGNodeRef root = yb.createRoot(vw, vh);
+    YGNodeRef root = yb.createRoot(vw, vh, compactNav);
 
-    // Left Navigation Rail
+    // Navigation Rail (left sidebar on >= 640px, compact top navigation bar on < 640px)
     YGNodeRef navRail = yb.addChild(root);
-    buildNavRail(yb, navRail, state, theme);
+    if (compactNav) {
+        buildCompactTopNav(yb, navRail, state, theme);
+    } else {
+        buildNavRail(yb, navRail, state, theme);
+    }
 
     // Main Content Viewport
     YGNodeRef contentViewport = yb.addChild(root);
     YGNodeStyleSetFlexGrow(contentViewport, 1.0f);
     YGNodeStyleSetFlexDirection(contentViewport, YGFlexDirectionColumn);
-    YGNodeStyleSetHeight(contentViewport, vh);
+    if (compactNav) {
+        YGNodeStyleSetFlexBasis(contentViewport, 0.0f);
+        YGNodeStyleSetWidthPercent(contentViewport, 100.0f);
+    } else {
+        YGNodeStyleSetHeight(contentViewport, vh);
+    }
 
     // Inner scrollable content column
     YGNodeRef contentCol = yb.addChild(contentViewport);
@@ -3353,7 +3485,7 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
     const float padTop = (state.activePage == PageId::IslandCore) ? 18.0f : 22.0f;
     const float padBot = (state.activePage == PageId::IslandCore) ? 18.0f : 24.0f;
     const float colGap = (state.activePage == PageId::IslandCore) ? 13.0f : 16.0f;
-    setPadding(contentCol, kPadX, padTop, kPadX, padBot);
+    setPadding(contentCol, padX, padTop, padX, padBot);
     YGNodeStyleSetGap(contentCol, YGGutterRow, colGap);
 
     switch (state.activePage) {
@@ -3377,6 +3509,11 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
             break;
     }
 
+    if (textScale > 1.001f) {
+        applyTextScaleToNode(navRail, textScale);
+        applyTextScaleToNode(contentCol, textScale);
+    }
+
     yb.calculate(vw, vh);
 
     LayoutTree tree{};
@@ -3387,7 +3524,8 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
     tree.contentTotalHeight = YGNodeLayoutGetHeight(contentCol);
     tree.twoColumnBento = twoCol;
 
-    const float maxScroll = std::max(0.0f, tree.contentTotalHeight - vh);
+    const float visibleH = (tree.contentViewportRect.h > 1.0f) ? tree.contentViewportRect.h : vh;
+    const float maxScroll = std::max(0.0f, tree.contentTotalHeight - visibleH);
     const float clampedScroll = std::clamp(state.scrollOffsetY, 0.0f, maxScroll);
     tree.items = yb.extractItems(clampedScroll);
     return tree;

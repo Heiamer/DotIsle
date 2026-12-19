@@ -56,6 +56,7 @@ struct Radii {
 
 struct ThemeTokens {
     ThemeMode mode = ThemeMode::Light;
+    bool highContrast = false;
     Radii radii{};
 
     // Canvas & ambient glow
@@ -74,6 +75,7 @@ struct ThemeTokens {
     Color cardBg;
     Color cardElevatedBg;
     Color cardBorder;
+    Color borderStrong;
     Color cardSpecularTop;
     Color cardShadowNear;
     Color cardShadowFar;
@@ -104,23 +106,27 @@ struct ThemeTokens {
     Color successSoftBg;
     Color warning;
     Color warningSoftBg;
+    Color danger;
+    Color dangerSoftBg;
     Color indigo;
     Color indigoSoftBg;
 
-    // Ink hierarchy
+    // Ink hierarchy & keyboard focus ring
     Color inkPrimary;
     Color inkSecondary;
     Color inkTertiary;
     Color inkOnAccent;
     Color divider;
+    Color focusRing;
 };
 
-[[nodiscard]] ThemeTokens makeTheme(ThemeMode mode) noexcept;
+[[nodiscard]] ThemeTokens makeTheme(ThemeMode mode, bool highContrast = false) noexcept;
 [[nodiscard]] ThemeTokens makeThemeWithAccent(ThemeMode mode, uint32_t seedRgb, bool highContrast = false) noexcept;
 
-// WCAG 2.1 relative luminance & contrast ratio helpers
+// WCAG 2.2 relative luminance & contrast ratio helpers
 [[nodiscard]] float relativeLuminance(const Color& c) noexcept;
 [[nodiscard]] Color compositeOver(const Color& fg, const Color& bg) noexcept;
 [[nodiscard]] float contrastRatio(const Color& fg, const Color& bg) noexcept;
+[[nodiscard]] float contrastRatioOnSurface(const Color& fg, const Color& bg, const Color& surface) noexcept;
 
 } // namespace dotisle::cc

@@ -54,6 +54,10 @@ struct ControlCenterState {
     float maxScrollY = 0.0f;
     float viewportWidth = 1200.0f;
     float viewportHeight = 780.0f;
+
+    // Accessibility state (Windows High Contrast & TextScaleFactor)
+    bool highContrast = false;
+    float textScaleFactor = 1.0f;
 };
 
 } // namespace dotisle::cc
