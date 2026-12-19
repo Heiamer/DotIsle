@@ -44,10 +44,19 @@ func (a *App) focusTodosHeader60(c *ui.Context, t *tokens60, right float32) {
 
 func (a *App) focusTodos60Page(c *ui.Context, x, y, w float32) float32 {
 	t := theme60(&a.Palette)
+	ts := textScale(c)
 	gap := float32(16)
+	cardH := float32(670)
+	if ts > 1.01 {
+		cardH *= 1 + (ts-1)*0.35
+	}
+	if w/ts < 700 {
+		a.focusSessionCard60(c, &t, x, y, w, cardH)
+		a.todoListCard60(c, &t, x, y+cardH+gap, w, cardH)
+		return y + cardH*2 + gap
+	}
 	leftW := (w - gap) * 380 / 950
 	rightW := w - leftW - gap
-	const cardH = 670
 	a.focusSessionCard60(c, &t, x, y, leftW, cardH)
 	a.todoListCard60(c, &t, x+leftW+gap, y, rightW, cardH)
 	return y + cardH
@@ -363,9 +372,9 @@ func (a *App) todoListCard60(c *ui.Context, t *tokens60, x, y, w, maxH float32) 
 	field := ui.Box(c).Absolute().Left(x + 20).Top(inputY).Width(w - 40).Height(40).Radius(10).Background(Col(t.inset))
 	field.Children(func() {
 		icon60(c, "plus", 14, 12, 16, t.blue)
-		input := ui.TextInputBase(c, &a.todoDraft60).Absolute().Left(36).Top(11).Width(w-64).Height(18).FixedLineHeight(18).
+		input := MinHitTarget(ui.TextInputBase(c, &a.todoDraft60).Absolute().Left(36).Top(0).Width(w-64).Height(40).FixedLineHeight(18).
 			Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).
-			Placeholder("添加新待办…").Label("添加新待办")
+			Placeholder("添加新待办…").Label("添加新待办"))
 		if input.Submitted() {
 			a.sendFocusTodo60(date)
 		}
@@ -530,22 +539,25 @@ func (a *App) todoListRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h 
 	}
 	row.Children(func() {
 		checkLeft := float32(12)
-		check := ui.ButtonBase(c).Absolute().Left(checkLeft).Top((h - 16) / 2).Width(16).Height(16).Radius(8).
-			Label("完成：" + todo.Title).Cursor(ui.CursorPointer)
+		hitX, hitY, hitW, hitH, padX, padY := MinHitBounds(checkLeft, (h-16)/2, 16, 16)
+		check := MinHitTarget(ui.ButtonBase(c).Absolute().Left(hitX).Top(hitY).Width(hitW).Height(hitH).Radius(hitH / 2).
+			Label("完成：" + todo.Title).Cursor(ui.CursorPointer))
 		if check.Clicked() {
 			a.command("todoComplete", map[string]any{"id": todo.ID, "completed": !done})
 		}
 		check.Children(func() {
-			switch {
-			case done:
-				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Background(Col(t.blue)).IgnoreInput(true)
-				icon60(c, "check", 2, 2, 12, 0xFFFFFF)
-			case active:
-				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Border(1.8, Col(t.focus)).IgnoreInput(true)
-				ui.Box(c).Absolute().Left(5).Top(5).Width(6).Height(6).Radius(3).Background(Col(t.focus)).IgnoreInput(true)
-			default:
-				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Border(1.5, AlphaCol(t.muted, .55)).IgnoreInput(true)
-			}
+			ui.Box(c).Absolute().Left(padX).Top(padY).Width(16).Height(16).IgnoreInput(true).Children(func() {
+				switch {
+				case done:
+					ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Background(Col(t.blue)).IgnoreInput(true)
+					icon60(c, "check", 2, 2, 12, 0xFFFFFF)
+				case active:
+					ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Border(1.8, Col(t.focus)).IgnoreInput(true)
+					ui.Box(c).Absolute().Left(5).Top(5).Width(6).Height(6).Radius(3).Background(Col(t.focus)).IgnoreInput(true)
+				default:
+					ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Border(1.5, AlphaCol(t.muted, .55)).IgnoreInput(true)
+				}
+			})
 		})
 		ink := t.text
 		weight := 400

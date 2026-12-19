@@ -180,12 +180,16 @@ struct RuntimeInputs {
     SuppressionMap suppressionMap;
 };
 
+inline constexpr float kMinHitTargetDip = 24.f;
+
 struct FramePlan {
     Shape shape = Shape::Hidden;
     Pacing pacing = Pacing::Stopped;
     float targetWidthDip = 0.f;
     float targetHeightDip = 0.f;
     float targetRadiusDip = 0.f;
+    float hitWidthDip = 0.f;
+    float hitHeightDip = 0.f;
     SlotItem primary{};
     std::optional<SlotItem> secondary;
     std::vector<StripTile> stripTiles;
@@ -193,8 +197,8 @@ struct FramePlan {
     uint32_t activeVisibleMask = kVisNone;
 };
 
-// 固定原子宽度查询（支持 stacked 双行精致风 / inline 单行极简风）
-float tileFixedWidthDip(const std::wstring& id, ClockFormat clockFmt, StripStyle style = StripStyle::Stacked);
+// 固定原子宽度查询（支持 stacked 双行精致风 / inline 单行极简风，并按系统文字缩放比例扩展）
+float tileFixedWidthDip(const std::wstring& id, ClockFormat clockFmt, StripStyle style = StripStyle::Stacked, float textScale = 1.f);
 
 // 硬件遥测格式化纯函数（速率 / 频率 / 容量）
 std::wstring fmtBytesRate(double kbps, bool compact = false);
@@ -204,8 +208,8 @@ std::wstring formatUnreadBadge(unsigned count);
 StripStyle parseStripStyle(std::wstring_view s);
 std::wstring stripStyleToString(StripStyle s);
 
-// 构建展开长条布局（§2.2 唯一确定宽度公式 + 溢出 +N 折叠）
-StripLayout buildStripTiles(const Config& cfg, float monitorWidthDip);
+// 构建展开长条布局（§2.2 唯一确定宽度公式 + 溢出 +N 折叠，支持系统文字缩放）
+StripLayout buildStripTiles(const Config& cfg, float monitorWidthDip, float textScale = 1.f);
 
 // 抑制冷却表操作（§4.2）
 std::wstring suppressionKey(const std::wstring& kind, const std::wstring& sourceId);

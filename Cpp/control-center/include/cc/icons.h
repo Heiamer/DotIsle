@@ -27,6 +27,16 @@ enum class IconId {
     Music,
     Check,
     ChevronRight,
+    Clock,
+    Calendar,
+    Cpu,
+    CloudSun,
+    Plus,
+    Trash,
+    Refresh,
+    Monitor,
+    Lock,
+    EyeOff,
 };
 
 enum class VectorCmdType {

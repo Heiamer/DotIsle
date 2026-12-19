@@ -60,12 +60,8 @@ func (c *centerWindow) show() {
 		Title:             "点屿 · 控制中心",
 		Width:             width,
 		Height:            height,
-		MinWidth:          width,
-		MinHeight:         height,
-		MaxWidth:          width,
-		MaxHeight:         height,
-		DisableResize:     true,
-		DisableMaximize:   true,
+		MinWidth:          ui.WindowMinW,
+		MinHeight:         ui.WindowMinH,
 		DisableFullScreen: true,
 		Frameless:         true,
 		Vibrancy:          mygo.VibrancyMica,
@@ -74,6 +70,9 @@ func (c *centerWindow) show() {
 	}
 	if c.hasPosition {
 		options.X, options.Y = c.position.X, c.position.Y
+		if c.position.Width >= ui.WindowMinW && c.position.Height >= ui.WindowMinH {
+			options.Width, options.Height = c.position.Width, c.position.Height
+		}
 	}
 	win := mygo.NewWindow(options)
 	c.app.Win = win

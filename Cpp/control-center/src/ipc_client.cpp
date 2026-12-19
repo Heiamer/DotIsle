@@ -57,6 +57,20 @@ std::string encodeUpdateSettingRequest(std::string_view key, const JsonValue& va
     return encodeV1Request("update", payload);
 }
 
+std::string encodeWidgetAddRequest(const DesktopWidgetItem& widget) {
+    return encodeV1Request("widgetAdd", widget.toJson());
+}
+
+std::string encodeWidgetUpdateRequest(const DesktopWidgetItem& widget) {
+    return encodeV1Request("widgetUpdate", widget.toJson());
+}
+
+std::string encodeWidgetRemoveRequest(std::string_view widgetId) {
+    JsonValue payload = JsonValue::object();
+    payload.set("id", std::string(widgetId));
+    return encodeV1Request("widgetRemove", payload);
+}
+
 IpcResponse decodeV1Response(std::string_view line) {
     IpcResponse resp{};
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
@@ -122,6 +136,31 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
     }
     if (const auto* settings = statePayload.find("settings"); settings && settings->isObject()) {
         store.applyFromJsonObject(*settings);
+    }
+    if (const auto* displays = statePayload.find("displays"); displays && displays->isArray()) {
+        live.displays.clear();
+        for (const auto& entry : displays->asArray()) {
+            if (!entry.isObject()) continue;
+            DisplayInfo d{};
+            if (const auto* id = entry.find("id"); id && id->isString()) d.id = id->asString();
+            if (const auto* dev = entry.find("device"); dev && dev->isString()) d.device = dev->asString();
+            if (const auto* lbl = entry.find("label"); lbl && lbl->isString()) d.label = lbl->asString();
+            if (const auto* pri = entry.find("primary"); pri && pri->isBool()) d.primary = pri->asBool();
+            if (!d.id.empty() || !d.label.empty()) {
+                live.displays.push_back(std::move(d));
+            }
+        }
+    }
+    if (const auto* widgets = statePayload.find("desktopWidgets"); widgets && widgets->isArray()) {
+        auto& list = store.settings().desktopWidgets;
+        list.clear();
+        const bool darkDefault = (store.settings().settingsTheme == "Dark");
+        for (const auto& entry : widgets->asArray()) {
+            if (!entry.isObject()) continue;
+            if (list.size() >= kMaxDesktopWidgets) break;
+            list.push_back(DesktopWidgetItem::fromJson(entry, darkDefault));
+        }
+        store.syncToRaw();
     }
 }
 
@@ -243,6 +282,20 @@ IpcResponse IpcClient::updateSetting(std::string_view key, const JsonValue& valu
     payload.set("key", std::string(key));
     payload.set("value", value);
     return sendCommand("update", payload);
+}
+
+IpcResponse IpcClient::addWidget(const DesktopWidgetItem& widget) const {
+    return sendCommand("widgetAdd", widget.toJson());
+}
+
+IpcResponse IpcClient::updateWidget(const DesktopWidgetItem& widget) const {
+    return sendCommand("widgetUpdate", widget.toJson());
+}
+
+IpcResponse IpcClient::removeWidget(std::string_view widgetId) const {
+    JsonValue payload = JsonValue::object();
+    payload.set("id", std::string(widgetId));
+    return sendCommand("widgetRemove", payload);
 }
 
 } // namespace dotisle::cc

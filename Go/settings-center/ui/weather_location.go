@@ -79,7 +79,7 @@ func (a *App) requestWeatherLocation(draft *cityPromptState) {
 		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		city, label, err := locateWeatherCity(ctx, client, "https://wttr.in/?format=j1")
 		a.applyAsync(func() {
-			if a.cityPrompt != draft {
+			if a.cityPrompt != draft && &a.inlineWeather != draft {
 				return
 			}
 			draft.locating = false

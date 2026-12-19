@@ -12,6 +12,7 @@
 #include "sidedock.h"
 #include "loop_cache.h"
 #include "render_recovery.h"
+#include "uia_focus.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -26,6 +27,8 @@
 #include <cstdio>
 #include <format>
 #include <winrt/base.h>
+#include <winrt/Windows.UI.ViewManagement.h>
+#include "text_scale.h"
 
 namespace island {
 using Clock = std::chrono::steady_clock;
@@ -74,11 +77,27 @@ struct BottomHint {
     UINT resolution = 0;
     Clock::time_point shownAt{}, hiddenAt{};
     bool visible = false;
+    a11y::SurfaceUiaHost uia;
+
+    static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+        auto* self = reinterpret_cast<BottomHint*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self) {
+            if (message == WM_GETOBJECT) {
+                LRESULT uiaRes = 0;
+                if (self->uia.handleGetObject(hwnd, wp, lp, uiaRes)) return uiaRes;
+            } else if (message == WM_DESTROY) {
+                self->uia.disconnect();
+            }
+        }
+        return DefWindowProcW(hwnd, message, wp, lp);
+    }
 
     void clear() {
+        uia.disconnect();
         if (window) {
             ShowWindow(window,SW_HIDE);
             renderer.SuspendRenderer();
+            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
             DestroyWindow(window);
             window = nullptr;
         }
@@ -92,6 +111,7 @@ struct BottomHint {
         auto now = Clock::now();
         if (!notice) {
             if (visible && window) {
+                uia.disconnect();
                 ShowWindow(window, SW_HIDE);
                 visible = false;
                 hiddenAt = now;
@@ -103,6 +123,7 @@ struct BottomHint {
         if (resolution!=dpi) clear();
         if (displayed==notice) {
             if (visible && now - shownAt >= std::chrono::milliseconds(1600)) {
+                uia.disconnect();
                 ShowWindow(window, SW_HIDE);
                 visible = false;
                 hiddenAt = now;
@@ -116,9 +137,15 @@ struct BottomHint {
         int left = area.left+(area.right-area.left-width)/2;
         int upper = area.bottom-height-MulDiv(40,dpi,96);
         if (!window) {
+            WNDCLASSW wc{};
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpfnWndProc = procedure;
+            wc.lpszClassName = L"DotIsle.Core.BottomOsd";
+            RegisterClassW(&wc);
             window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TRANSPARENT,
-                L"STATIC",L"点屿 · 系统状态",WS_POPUP,left,upper,width,height,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+                wc.lpszClassName,L"点屿 · 系统状态",WS_POPUP,left,upper,width,height,nullptr,nullptr,wc.hInstance,nullptr);
             if (!window) return;
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             resolution = dpi;
             renderer.ResumeRenderer(window,dpi,&mainRenderer);
         }
@@ -131,6 +158,38 @@ struct BottomHint {
         hint.radius = 22;
         if (!renderer.draw(hint)) return;
         SetWindowPos(window,HWND_TOPMOST,left,upper,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        uia.attach(window);
+        a11y::A11yTreeSnapshot snap{};
+        snap.surface = a11y::SurfaceKind::BottomOsd;
+        snap.rootName = L"点屿 · 系统状态";
+        snap.rootRole = a11y::A11yRole::StatusBar;
+        snap.interactive = false;
+        snap.liveStatus = true;
+        snap.liveAssertive = false;
+        snap.dpiScale = static_cast<float>(dpi) / 96.f;
+        snap.rootBounds = a11y::DipRect{16.f, 18.f, 240.f, 44.f};
+        std::wstring statusText = notice->title;
+        if (!notice->detail.empty()) {
+            if (!statusText.empty()) statusText += L"，";
+            statusText += notice->detail;
+        }
+        if (!notice->value.empty()) {
+            if (!statusText.empty()) statusText += L"，";
+            statusText += notice->value;
+        }
+        snap.statusText = statusText;
+        a11y::A11yNode statusNode{};
+        statusNode.id = L"osd_status";
+        statusNode.name = notice->title.empty() ? L"系统状态提示" : notice->title;
+        statusNode.value = statusText;
+        statusNode.role = a11y::A11yRole::Text;
+        statusNode.patterns = a11y::kPatternValue;
+        statusNode.bounds = snap.rootBounds;
+        statusNode.enabled = true;
+        statusNode.focusable = false;
+        snap.nodes.push_back(std::move(statusNode));
+        uia.syncSnapshot(std::move(snap));
+        uia.announce(statusText, false, L"DotIsleBottomOsd");
         displayed = notice;
         shownAt = now;
         visible = true;
@@ -159,9 +218,13 @@ struct TaskbarHost {
     Control hover = Control::none;
     Control pressed = Control::none;
     std::wstring pressedPluginAction;
+    a11y::SurfaceUiaHost uia;
+    bool keyboardFocused = false;
     Host* owner{};
 
     void clear(bool destroy = false) {
+        uia.disconnect();
+        keyboardFocused = false;
         if (window) {
             if (IsWindowVisible(window)) {
                 if (GetCapture() == window) ReleaseCapture();
@@ -169,6 +232,7 @@ struct TaskbarHost {
             }
             if (destroy) {
                 renderer.ResetRenderer();
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
                 DestroyWindow(window);
                 window = nullptr;
             } else renderer.PauseRenderer();
@@ -327,9 +391,13 @@ struct SideDockHost {
     Control hover = Control::none;
     Control pressed = Control::none;
     std::wstring pressedPluginAction;
+    a11y::SurfaceUiaHost uia;
+    bool keyboardFocused = false;
     Host* owner{};
 
     void clear(bool destroy = false) {
+        uia.disconnect();
+        keyboardFocused = false;
         if (window) {
             if (IsWindowVisible(window)) {
                 if (GetCapture() == window) ReleaseCapture();
@@ -337,6 +405,7 @@ struct SideDockHost {
             }
             if (destroy) {
                 renderer.ResetRenderer();
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
                 DestroyWindow(window);
                 window = nullptr;
             } else renderer.PauseRenderer();
@@ -364,7 +433,8 @@ struct SideDockHost {
         // 严禁 1-bit GDI CreateRoundRectRgn 切到 D2D 抗锯齿圆弧导致阶梯锯齿！
         const int guard = static_cast<int>(std::ceil(14.f * dpi / 96.f));
         const float scale = dpi / 96.f;
-        const Box b = previewOnly ? place.capsule : activeBox;
+        const Box visual = previewOnly ? place.capsule : activeBox;
+        const Box b = inflateEdgeHitBox(visual, sidedock::kCanvasWidth, sidedock::kCanvasHeight);
         WindowRegionKey key{};
         key.valid = true;
         key.l1 = std::max(0, static_cast<int>(std::floor(b.left * scale)) - guard);
@@ -432,6 +502,7 @@ struct SideDockHost {
 
 struct Host {
     static constexpr UINT trayMessage = WM_APP+50;
+    static constexpr UINT textScaleChanged = WM_APP+51;
     NOTIFYICONDATAW icon{};
     UINT trayCreated = RegisterWindowMessageW(L"TaskbarCreated");
     bool demoDual = false, hovering = false;
@@ -470,6 +541,8 @@ struct Host {
     bool morphing = false, regionDual = false, hiddenMini = false, regionGlow = false, swiping = false;
     float regionW = 0.f, regionH = 0.f, regionY = -1.f;
     UINT dpi = 96;
+    float textScale = 1.f;
+    TextScaleSubscription textScaleSub;
     Clock::time_point activity = Clock::now(), track = activity-std::chrono::seconds(2);
     Clock::time_point sampled = activity;
     Clock::time_point missing = activity;
@@ -693,6 +766,619 @@ struct Host {
         }
     }
 
+    a11y::SurfaceUiaHost uia;
+    a11y::FocusHandoffCoordinator focusCoordinator;
+    UINT focusWidgetMsg = RegisterWindowMessageW(a11y::kFocusWidgetMessageName);
+    bool keyboardFocused = false;
+    bool focusHotkeyRegistered = false;
+
+    static a11y::DipRect offsetBox(const Box& b, float dx, float dy) noexcept {
+        return a11y::DipRect{b.left + dx, b.top + dy, b.width, b.height};
+    }
+
+    static std::wstring controlA11yId(Control c) {
+        switch (c) {
+        case Control::surface: return L"surface";
+        case Control::like: return L"like";
+        case Control::previous: return L"previous";
+        case Control::play: return L"play";
+        case Control::next: return L"next";
+        case Control::audio: return L"audio";
+        case Control::seek: return L"seek";
+        case Control::primary: return L"primary";
+        case Control::auxiliary: return L"auxiliary";
+        case Control::cycle: return L"cycle";
+        case Control::translation: return L"translation";
+        case Control::settings: return L"settings";
+        case Control::sessionSwitch: return L"sessionSwitch";
+        case Control::close: return L"close";
+        case Control::todoNew: return L"todoNew";
+        case Control::todoManage: return L"todoManage";
+        case Control::residentFocus: return L"residentFocus";
+        case Control::residentTodo: return L"residentTodo";
+        case Control::residentCenter: return L"residentCenter";
+        case Control::extensionFirst: return L"extension0";
+        case Control::extensionSecond: return L"extension1";
+        case Control::extensionThird: return L"extension2";
+        case Control::extensionFourth: return L"extension3";
+        default: return L"surface";
+        }
+    }
+
+    std::wstring controlA11yName(const Activity& card, Control c) const {
+        switch (c) {
+        case Control::surface:
+            return settings.tier == 0 ? L"展开灵动岛卡片" : L"收起灵动岛卡片";
+        case Control::like: return frame.liked ? L"取消收藏" : L"收藏歌曲";
+        case Control::previous: return L"上一首";
+        case Control::play: return frame.playing ? L"暂停播放" : L"开始播放";
+        case Control::next: return L"下一首";
+        case Control::audio: return frame.muted ? L"取消静音" : L"静音或调节音量";
+        case Control::seek: return L"播放进度";
+        case Control::primary: return card.card == Card::timer ? (card.running ? L"暂停计时" : L"继续计时") : L"主要操作";
+        case Control::auxiliary: return card.card == Card::timer ? L"重置计时" : L"次要操作";
+        case Control::cycle: return L"切换活动卡片";
+        case Control::translation: return card.translation ? L"关闭歌词翻译" : L"开启歌词翻译";
+        case Control::settings: return L"打开设置";
+        case Control::sessionSwitch: return L"切换音频会话";
+        case Control::close: return L"关闭";
+        case Control::todoNew: return L"新建待办";
+        case Control::todoManage: return L"管理待办";
+        case Control::residentFocus: return L"启动番茄钟";
+        case Control::residentTodo: return L"快速添加待办";
+        case Control::residentCenter: return L"打开控制中心";
+        case Control::extensionFirst:
+        case Control::extensionSecond:
+        case Control::extensionThird:
+        case Control::extensionFourth: {
+            int idx = extensionButtonIndex(c);
+            if (idx >= 0 && static_cast<size_t>(idx) < card.buttons.size() && !card.buttons[static_cast<size_t>(idx)].label.empty()) {
+                return card.buttons[static_cast<size_t>(idx)].label;
+            }
+            return L"插件操作";
+        }
+        default: return L"灵动岛操作";
+        }
+    }
+
+    void appendCardControls(
+        std::vector<a11y::A11yNode>& out,
+        const Activity& card,
+        float originX,
+        float originY,
+        float cardW,
+        float cardH,
+        float scale) const {
+        auto addCtrl = [&](Control ctrl, const Box& localBox, float radius = 10.f, bool enabled = true) {
+            if (localBox.width <= 0.f || localBox.height <= 0.f) return;
+            a11y::A11yNode node{};
+            node.id = controlA11yId(ctrl);
+            node.name = controlA11yName(card, ctrl);
+            node.bounds = offsetBox(localBox, originX, originY);
+            node.cornerRadius = radius;
+            node.enabled = enabled;
+            node.focusable = true;
+            if (ctrl == Control::play || ctrl == Control::like || ctrl == Control::translation || ctrl == Control::audio) {
+                node.role = a11y::A11yRole::ToggleButton;
+                node.patterns = a11y::kPatternToggle | a11y::kPatternInvoke;
+                if (ctrl == Control::play) node.toggleState = frame.playing ? a11y::ToggleValue::On : a11y::ToggleValue::Off;
+                else if (ctrl == Control::like) node.toggleState = frame.liked ? a11y::ToggleValue::On : a11y::ToggleValue::Off;
+                else if (ctrl == Control::translation) node.toggleState = card.translation ? a11y::ToggleValue::On : a11y::ToggleValue::Off;
+                else if (ctrl == Control::audio) {
+                    node.toggleState = frame.muted ? a11y::ToggleValue::On : a11y::ToggleValue::Off;
+                    node.patterns |= a11y::kPatternRangeValue;
+                    node.valueReadOnly = false;
+                    node.rangeMin = 0.0;
+                    node.rangeMax = 100.0;
+                    node.rangeStep = 5.0;
+                    node.rangeValue = frame.volume >= 0 ? static_cast<double>(frame.volume) : 50.0;
+                }
+            } else if (ctrl == Control::seek) {
+                node.role = a11y::A11yRole::Slider;
+                node.patterns = a11y::kPatternRangeValue;
+                node.valueReadOnly = false;
+                node.rangeMin = 0.0;
+                node.rangeMax = 100.0;
+                node.rangeStep = 5.0;
+                node.rangeValue = std::clamp(static_cast<double>(frame.progress) * 100.0, 0.0, 100.0);
+            } else {
+                node.role = a11y::A11yRole::Button;
+                node.patterns = a11y::kPatternInvoke;
+            }
+            out.push_back(std::move(node));
+        };
+
+        if (card.card == Card::music) {
+            if (card.panel) {
+                for (auto [idx, ctrl] : panelButtons) {
+                    if (ctrl == Control::translation && !card.translationButton) continue;
+                    addCtrl(ctrl, card.panel->boxes[idx], 12.f);
+                }
+                addCtrl(Control::seek, card.panel->boxes[6], 6.f);
+            } else {
+                MusicLayout layout(cardW, scale);
+                addCtrl(Control::sessionSwitch, MusicLayout::sessionBox(cardW), 10.f);
+                addCtrl(Control::seek, Box{MusicLayout::railLeft - 4.f, MusicLayout::railY - 12.f, layout.railWidth + 8.f, 24.f}, 6.f);
+                for (const auto& btn : layout.buttons) {
+                    addCtrl(btn.control, Box{btn.center - btn.size * 0.5f, MusicLayout::row - btn.size * 0.5f, btn.size, btn.size}, btn.size * 0.5f);
+                }
+            }
+            return;
+        }
+
+        addCtrl(Control::close, ActivityLayout::closeBox(cardW), 11.f);
+        if (card.card == Card::timer && !card.primary.empty()) {
+            for (const auto& [ctrl, box] : ActivityLayout::timerButtons(cardW, cardH)) {
+                addCtrl(ctrl, box, 12.f);
+            }
+        } else if (card.card == Card::todo) {
+            addCtrl(Control::todoNew, ActivityLayout::todoNewBox(cardW), 10.f);
+            int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
+            int start = std::clamp(frame.todoScroll, 0, maxScroll);
+            for (int r = 0; r < 3 && start + r < static_cast<int>(card.todoRows.size()); ++r) {
+                const auto& row = card.todoRows[static_cast<size_t>(start + r)];
+                a11y::A11yNode rowNode{};
+                rowNode.id = L"todo:" + row.id;
+                rowNode.name = L"完成待办：" + row.title;
+                rowNode.role = a11y::A11yRole::Button;
+                rowNode.patterns = a11y::kPatternInvoke;
+                rowNode.bounds = offsetBox(Box{18.f, 40.f + r * 32.f, std::max(40.f, cardW - 36.f), 30.f}, originX, originY);
+                rowNode.cornerRadius = 8.f;
+                rowNode.enabled = true;
+                rowNode.focusable = true;
+                out.push_back(std::move(rowNode));
+            }
+            addCtrl(Control::todoManage, ActivityLayout::todoFooterBox(cardW, cardH), 8.f);
+        } else if (card.card == Card::clock) {
+            for (const auto& [ctrl, box] : ActivityLayout::residentButtons(cardW, cardH)) {
+                addCtrl(ctrl, box, 12.f);
+            }
+        } else if (card.card == Card::quota) {
+            auto btns = ActivityLayout::residentButtons(cardW, cardH);
+            addCtrl(Control::primary, btns[0].second, 12.f);
+            addCtrl(Control::auxiliary, btns[2].second, 12.f);
+        } else if (card.card == Card::extension) {
+            for (unsigned i = 0; i < card.buttons.size(); ++i) {
+                addCtrl(
+                    extensionButtonControl(i),
+                    extensionButtonBox(cardW, cardH, i, static_cast<unsigned>(card.buttons.size())),
+                    10.f,
+                    card.buttons[i].enabled);
+            }
+            if (card.id.starts_with(L"api:") && !card.displayLink.empty()) {
+                addCtrl(Control::surface, Box{14.f, 14.f, std::max(40.f, cardW - 60.f), std::max(28.f, cardH - 64.f)}, 14.f);
+            }
+        } else if (card.card == Card::notice) {
+            addCtrl(Control::surface, Box{6.f, 6.f, std::max(40.f, cardW - 12.f), std::max(28.f, cardH - 12.f)}, 18.f);
+        }
+    }
+
+    bool invokeA11yNode(const std::wstring& id) {
+        if (!frame.activity) return false;
+        const auto& card = *frame.activity;
+        if (id.starts_with(L"strip:")) {
+            opening = true;
+            hovering = false;
+            activity = Clock::now();
+            settings.send(L"stripExpand", id.substr(6));
+            dirty = true;
+            return true;
+        }
+        if (id.starts_with(L"todo:")) {
+            settings.send(L"todoComplete", id.substr(5));
+            dirty = true;
+            return true;
+        }
+        if (id == L"surface") {
+            if (frame.hiddenStrip) {
+                opening = true;
+                activity = Clock::now();
+                settings.send(L"expand");
+            } else if (card.card == Card::notice) {
+                if (card.notificationClickOpenApp && !card.id.empty()) settings.send(L"activateApp", card.id);
+                settings.send(L"dismissNotice");
+            } else if (settings.tier == 2 && card.card == Card::extension && card.id.starts_with(L"api:") && !card.displayLink.empty()) {
+                settings.send(L"apiDisplayOpen", card.id.substr(4));
+            } else {
+                action(1);
+            }
+            dirty = true;
+            return true;
+        }
+        if (id == L"cycle") { pendingSwitchDir = 1; settings.send(L"islandCycle"); dirty = true; return true; }
+        if (id == L"previous") {
+            if (media && frame.live) { media->enqueue(Control::previous, *frame.live); activity = Clock::now(); }
+            else action(2);
+            return true;
+        }
+        if (id == L"next") {
+            if (media && frame.live) { media->enqueue(Control::next, *frame.live); activity = Clock::now(); }
+            else action(2);
+            return true;
+        }
+        if (id == L"play") {
+            if (media && frame.live) { media->enqueue(Control::play, *frame.live); activity = Clock::now(); }
+            else action(6);
+            return true;
+        }
+        if (id == L"like") {
+            if (media) settings.send(L"favoriteTrack");
+            else action(7);
+            return true;
+        }
+        if (id == L"audio") {
+            if (media) audio(0, true);
+            else action(8);
+            return true;
+        }
+        if (id == L"translation") { settings.send(L"translation"); return true; }
+        if (id == L"settings") { settings.send(card.card == Card::timer ? L"settingsFocus" : L"settings"); return true; }
+        if (id == L"todoManage") { settings.send(L"settingsFocus"); return true; }
+        if (id == L"residentCenter") { settings.send(L"settings"); return true; }
+        if (id == L"close") {
+            if (card.card == Card::timer) settings.send(L"delete", card.id, card.revision);
+            else if (card.card == Card::todo) settings.send(L"closeTodoIsland");
+            else action(1);
+            return true;
+        }
+        if (id == L"todoNew" || id == L"residentTodo") { PostMessageW(window, Settings::quickOpen, 0, 0); return true; }
+        if (id == L"residentFocus") { settings.send(L"timerCreate", L"pomodoro"); return true; }
+        if (id == L"primary") { settings.send(card.primary, card.id, card.revision); return true; }
+        if (id == L"auxiliary") { settings.send(card.auxiliary, card.id, card.revision); return true; }
+        if (id == L"sessionSwitch") {
+            if (media && frame.live) {
+                if (frame.live->sessionCount > 1) media->cycleSession();
+                else if (!frame.live->source.empty()) settings.send(L"activateApp", frame.live->source);
+                return true;
+            }
+            return false;
+        }
+        if (id.starts_with(L"extension") && id.size() == 10) {
+            unsigned idx = static_cast<unsigned>(id[9] - L'0');
+            auto key = pluginActionKey(card, extensionButtonControl(idx));
+            if (!key.empty()) {
+                settings.send(card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick", key);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool setA11yRangeValue(const std::wstring& id, double pct) {
+        const double clamped = std::clamp(pct, 0.0, 100.0);
+        if (id == L"seek") {
+            frame.progress = static_cast<float>(clamped / 100.0);
+            if (media && frame.live) {
+                media->enqueue(Control::seek, *frame.live, frame.progress * frame.duration);
+            } else {
+                settings.seconds = static_cast<int>(std::round(frame.progress * frame.duration));
+            }
+            dirty = true;
+            SetEvent(settings.wake.value);
+            return true;
+        }
+        if (id == L"audio") {
+            const int cur = frame.volume >= 0 ? frame.volume : 50;
+            const int delta = static_cast<int>(std::lround(clamped)) - cur;
+            if (media) audio(delta, false);
+            else { frame.volume = static_cast<int>(std::lround(clamped)); dirty = true; }
+            return true;
+        }
+        return false;
+    }
+
+    void bindA11yCallbacks(a11y::SurfaceUiaHost& hostUia, HWND targetHwnd, bool& focusFlag) {
+        hostUia.setCallbacks({
+            .onInvoke = [this](const std::wstring& id) { return invokeA11yNode(id); },
+            .onToggle = [this](const std::wstring& id) { return invokeA11yNode(id); },
+            .onSetRangeValue = [this](const std::wstring& id, double val) { return setA11yRangeValue(id, val); },
+            .onSetFocus = [this, &hostUia, targetHwnd, &focusFlag](const std::wstring&) {
+                if (targetHwnd && IsWindow(targetHwnd)) {
+                    focusFlag = true;
+                    a11y::activateForKeyboardFocus(targetHwnd);
+                    hostUia.notifyFocusChanged();
+                    dirty = true;
+                }
+                return true;
+            }
+        });
+    }
+
+    void syncMainA11y() {
+        if (!window || !frame.activity) return;
+        const auto& card = *frame.activity;
+        const float scale = dpi / 96.f;
+        const float originX = (canvasWidth - frame.width) * 0.5f;
+        const float originY = frame.posY;
+        uia.attach(window);
+        bindA11yCallbacks(uia, window, keyboardFocused);
+
+        a11y::A11yTreeSnapshot snap{};
+        snap.surface = a11y::SurfaceKind::MainIsland;
+        snap.rootName = card.title.empty() ? L"点屿 · 灵动岛" : (L"点屿 · " + card.title);
+        snap.rootRole = a11y::A11yRole::Pane;
+        snap.interactive = true;
+        snap.liveStatus = (card.card == Card::notice);
+        snap.dpiScale = scale;
+        snap.rootBounds = a11y::DipRect{originX, originY, frame.width, frame.height};
+
+        if (card.card == Card::notice) {
+            std::wstring msg = card.title;
+            if (!card.detail.empty()) { if (!msg.empty()) msg += L"，"; msg += card.detail; }
+            if (!card.value.empty()) { if (!msg.empty()) msg += L"，"; msg += card.value; }
+            snap.statusText = msg;
+        }
+
+        if (settings.tier == 2 && frame.height > 154.f) {
+            appendCardControls(snap.nodes, card, originX, originY, frame.width, frame.height, scale);
+        } else if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty()) {
+            for (const auto& tile : frame.stripTiles) {
+                if (tile.isOverflow || tile.interactMode != persistent::InteractMode::Expandable) continue;
+                a11y::A11yNode node{};
+                node.id = L"strip:" + tile.id;
+                node.name = L"展开常驻卡片 · " + tile.id;
+                node.role = a11y::A11yRole::Button;
+                node.patterns = a11y::kPatternInvoke;
+                node.bounds = a11y::DipRect{originX + tile.x, originY, tile.width, frame.height};
+                node.cornerRadius = frame.radius;
+                node.enabled = !card.persistent.globalClickThrough;
+                node.focusable = true;
+                snap.nodes.push_back(std::move(node));
+            }
+        } else {
+            a11y::A11yNode capsule{};
+            capsule.id = L"surface";
+            capsule.name = frame.hiddenStrip ? L"展开隐藏灵动岛" : (card.title.empty() ? L"展开灵动岛" : (L"展开 " + card.title));
+            capsule.role = a11y::A11yRole::Button;
+            capsule.patterns = a11y::kPatternInvoke;
+            capsule.bounds = a11y::DipRect{originX, originY, frame.width, frame.height};
+            capsule.cornerRadius = frame.radius;
+            capsule.enabled = true;
+            capsule.focusable = true;
+            snap.nodes.push_back(std::move(capsule));
+            if (frame.dual && frame.height >= 33.f && frame.height <= 44.f) {
+                const float satCx = Satellite::center(frame.width);
+                a11y::A11yNode sat{};
+                sat.id = L"cycle";
+                sat.name = L"切换卫星活动";
+                sat.role = a11y::A11yRole::Button;
+                sat.patterns = a11y::kPatternInvoke;
+                sat.bounds = a11y::DipRect{satCx - Satellite::radius, top, Satellite::radius * 2.f, Satellite::radius * 2.f};
+                sat.cornerRadius = Satellite::radius;
+                sat.enabled = true;
+                sat.focusable = true;
+                snap.nodes.push_back(std::move(sat));
+            }
+        }
+
+        const std::wstring liveNotice = snap.liveStatus ? snap.statusText : std::wstring{};
+        uia.syncSnapshot(std::move(snap));
+        if (!liveNotice.empty()) {
+            uia.announce(liveNotice, false, L"DotIsleMainNotice");
+        }
+        if (keyboardFocused) {
+            if (auto focused = uia.state().focusedNode()) {
+                frame.focusVisible = true;
+                frame.focusRect = Box{focused->bounds.left, focused->bounds.top, focused->bounds.width, focused->bounds.height};
+                frame.focusRadius = focused->cornerRadius;
+            } else {
+                frame.focusVisible = false;
+            }
+        } else {
+            frame.focusVisible = false;
+        }
+    }
+
+    void syncTaskbarA11y(Frame& tbFrame) {
+        if (!taskbar.window || !tbFrame.activity) return;
+        const auto& card = *tbFrame.activity;
+        const float scale = taskbar.dpi / 96.f;
+        taskbar.uia.attach(taskbar.window);
+        bindA11yCallbacks(taskbar.uia, taskbar.window, taskbar.keyboardFocused);
+
+        a11y::A11yTreeSnapshot snap{};
+        snap.surface = a11y::SurfaceKind::TaskbarStrip;
+        snap.rootName = L"点屿 · 任务栏";
+        snap.rootRole = a11y::A11yRole::Pane;
+        snap.interactive = true;
+        snap.dpiScale = scale;
+        snap.rootBounds = offsetBox(taskbar.expanded ? taskbar.geom.card : taskbar.geom.capsule, 0.f, 0.f);
+
+        a11y::A11yNode cap{};
+        cap.id = L"surface";
+        cap.name = taskbar.expanded ? L"收起任务栏灵动岛" : L"展开任务栏灵动岛";
+        cap.role = a11y::A11yRole::Button;
+        cap.patterns = a11y::kPatternInvoke;
+        cap.bounds = offsetBox(taskbar.geom.capsule, 0.f, 0.f);
+        cap.cornerRadius = 12.f;
+        cap.enabled = true;
+        cap.focusable = true;
+        snap.nodes.push_back(std::move(cap));
+
+        if (taskbar.geom.showControls && card.card == Card::music) {
+            for (const auto& [ctrl, box] : taskbarWidgetButtons(taskbar.geom.capsule)) {
+                a11y::A11yNode btn{};
+                btn.id = controlA11yId(ctrl);
+                btn.name = controlA11yName(card, ctrl);
+                btn.role = (ctrl == Control::play) ? a11y::A11yRole::ToggleButton : a11y::A11yRole::Button;
+                btn.patterns = (ctrl == Control::play) ? (a11y::kPatternToggle | a11y::kPatternInvoke) : a11y::kPatternInvoke;
+                btn.toggleState = frame.playing ? a11y::ToggleValue::On : a11y::ToggleValue::Off;
+                btn.bounds = offsetBox(box, 0.f, 0.f);
+                btn.cornerRadius = 8.f;
+                btn.enabled = true;
+                btn.focusable = true;
+                snap.nodes.push_back(std::move(btn));
+            }
+        }
+        if (taskbar.expanded) {
+            appendCardControls(snap.nodes, card, taskbar.geom.card.left, taskbar.geom.card.top, taskbar.geom.card.width, taskbar.geom.card.height, scale);
+        }
+
+        taskbar.uia.syncSnapshot(std::move(snap));
+        if (taskbar.keyboardFocused) {
+            if (auto focused = taskbar.uia.state().focusedNode()) {
+                tbFrame.focusVisible = true;
+                tbFrame.focusRect = Box{focused->bounds.left, focused->bounds.top, focused->bounds.width, focused->bounds.height};
+                tbFrame.focusRadius = focused->cornerRadius;
+            } else {
+                tbFrame.focusVisible = false;
+            }
+        } else {
+            tbFrame.focusVisible = false;
+        }
+    }
+
+    void syncSideDockA11y(Frame& sdFrame) {
+        if (!sideDock.window || !sdFrame.activity) return;
+        const auto& card = *sdFrame.activity;
+        const float scale = sideDock.dpi / 96.f;
+        sideDock.uia.attach(sideDock.window);
+        bindA11yCallbacks(sideDock.uia, sideDock.window, sideDock.keyboardFocused);
+
+        a11y::A11yTreeSnapshot snap{};
+        snap.surface = a11y::SurfaceKind::SideDock;
+        snap.rootName = L"点屿 · 侧边吸附";
+        snap.rootRole = a11y::A11yRole::Pane;
+        snap.interactive = true;
+        snap.dpiScale = scale;
+        snap.rootBounds = offsetBox(sideDock.expanded ? sideDock.place.card : sideDock.place.capsule, 0.f, 0.f);
+
+        a11y::A11yNode cap{};
+        cap.id = L"surface";
+        cap.name = sideDock.expanded ? L"收起侧边灵动岛" : L"展开侧边灵动岛";
+        cap.role = a11y::A11yRole::Button;
+        cap.patterns = a11y::kPatternInvoke;
+        cap.bounds = offsetBox(sideDock.place.capsule, 0.f, 0.f);
+        cap.cornerRadius = 18.f;
+        cap.enabled = true;
+        cap.focusable = true;
+        snap.nodes.push_back(std::move(cap));
+
+        if (!sideDock.expanded && card.hasSatellite()) {
+            a11y::A11yNode sat{};
+            sat.id = L"cycle";
+            sat.name = L"切换侧边卫星活动";
+            sat.role = a11y::A11yRole::Button;
+            sat.patterns = a11y::kPatternInvoke;
+            sat.bounds = a11y::DipRect{
+                sideDock.place.capsule.left,
+                sideDock.place.capsule.top + sideDock.place.capsule.height - 22.f,
+                sideDock.place.capsule.width,
+                22.f};
+            sat.cornerRadius = 10.f;
+            sat.enabled = true;
+            sat.focusable = true;
+            snap.nodes.push_back(std::move(sat));
+        }
+        if (sideDock.expanded) {
+            appendCardControls(snap.nodes, card, sideDock.place.card.left, sideDock.place.card.top, sideDock.place.card.width, sideDock.place.card.height, scale);
+        }
+
+        sideDock.uia.syncSnapshot(std::move(snap));
+        if (sideDock.keyboardFocused) {
+            if (auto focused = sideDock.uia.state().focusedNode()) {
+                sdFrame.focusVisible = true;
+                sdFrame.focusRect = Box{focused->bounds.left, focused->bounds.top, focused->bounds.width, focused->bounds.height};
+                sdFrame.focusRadius = focused->cornerRadius;
+            } else {
+                sdFrame.focusVisible = false;
+            }
+        } else {
+            sdFrame.focusVisible = false;
+        }
+    }
+
+    void cycleKeyboardFocusSurface() {
+        std::vector<a11y::FocusHandoffCoordinator::CandidateSurface> candidates;
+        if (window && IsWindowVisible(window)) {
+            candidates.push_back({a11y::SurfaceKind::MainIsland, reinterpret_cast<uintptr_t>(window), true});
+        }
+        if (taskbar.window && IsWindowVisible(taskbar.window)) {
+            candidates.push_back({a11y::SurfaceKind::TaskbarStrip, reinterpret_cast<uintptr_t>(taskbar.window), true});
+        }
+        if (sideDock.window && IsWindowVisible(sideDock.window)) {
+            candidates.push_back({a11y::SurfaceKind::SideDock, reinterpret_cast<uintptr_t>(sideDock.window), true});
+        }
+        for (HWND w = FindWindowExW(nullptr, nullptr, L"DotIsle.DesktopWidget.Native", nullptr);
+             w != nullptr;
+             w = FindWindowExW(nullptr, w, L"DotIsle.DesktopWidget.Native", nullptr)) {
+            if (IsWindowVisible(w)) {
+                candidates.push_back({a11y::SurfaceKind::DesktopWidget, reinterpret_cast<uintptr_t>(w), true});
+            }
+        }
+
+        const auto decision = focusCoordinator.cycleNext(
+            candidates,
+            reinterpret_cast<uintptr_t>(GetForegroundWindow()));
+        if (!decision.shouldActivate || decision.targetWindow == 0) return;
+
+        HWND target = reinterpret_cast<HWND>(decision.targetWindow);
+        if (decision.targetKind == a11y::SurfaceKind::DesktopWidget) {
+            if (focusWidgetMsg != 0) {
+                PostMessageW(target, focusWidgetMsg, static_cast<WPARAM>(focusCoordinator.previousForegroundWindow()), 0);
+            }
+            return;
+        }
+        if (target == window) {
+            keyboardFocused = true;
+            syncMainA11y();
+            a11y::activateForKeyboardFocus(window);
+            uia.state().enterFocusMode();
+            uia.notifyFocusChanged();
+        } else if (target == taskbar.window) {
+            taskbar.keyboardFocused = true;
+            a11y::activateForKeyboardFocus(taskbar.window);
+            taskbar.uia.state().enterFocusMode();
+            taskbar.uia.notifyFocusChanged();
+        } else if (target == sideDock.window) {
+            sideDock.keyboardFocused = true;
+            a11y::activateForKeyboardFocus(sideDock.window);
+            sideDock.uia.state().enterFocusMode();
+            sideDock.uia.notifyFocusChanged();
+        }
+        dirty = true;
+    }
+
+    bool handleSurfaceKeyDown(a11y::SurfaceUiaHost& surfaceUia, HWND hwnd, bool& focusFlag, WPARAM vk) {
+        const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        auto focused = surfaceUia.state().focusedNode();
+        const bool isSlider = focused && (focused->patterns & a11y::kPatternRangeValue) != 0;
+        const auto act = a11y::translateWin32Key(vk, shiftDown, isSlider);
+        const auto res = surfaceUia.state().handleKey(act);
+        if (res.exitedFocusMode) {
+            focusFlag = false;
+            const uintptr_t prev = focusCoordinator.exitFocusMode(true);
+            a11y::restorePassiveNoActivate(hwnd, reinterpret_cast<HWND>(prev));
+            dirty = true;
+            return true;
+        }
+        if (res.focusChanged) {
+            surfaceUia.notifyFocusChanged();
+            dirty = true;
+        }
+        if (!res.activatedId.empty()) {
+            invokeA11yNode(res.activatedId);
+            dirty = true;
+        }
+        if (!res.rangeAdjustedId.empty()) {
+            setA11yRangeValue(res.rangeAdjustedId, res.newRangeValue);
+            dirty = true;
+        }
+        return res.handled;
+    }
+
+    void handleSurfaceKillFocus(a11y::SurfaceUiaHost& surfaceUia, HWND hwnd, bool& focusFlag, HWND nextFocused) {
+        focusFlag = false;
+        surfaceUia.state().exitFocusMode();
+        a11y::restorePassiveNoActivate(hwnd, nullptr);
+        std::vector<uintptr_t> own;
+        if (window) own.push_back(reinterpret_cast<uintptr_t>(window));
+        if (taskbar.window) own.push_back(reinterpret_cast<uintptr_t>(taskbar.window));
+        if (sideDock.window) own.push_back(reinterpret_cast<uintptr_t>(sideDock.window));
+        focusCoordinator.onExternalFocusLost(reinterpret_cast<uintptr_t>(nextFocused), own);
+        dirty = true;
+    }
+
     const std::vector<Display>& cachedDisplays() {
         return displayCache.get(displays);
     }
@@ -733,6 +1419,7 @@ struct Host {
             sample.previewGap = request->gap;
             sample.hover = sample.pressed = Control::none;
             sample.rippleAge = 2;
+            sample.textScale = textScale;
             try {
                 if (request->mode!=2 && !request->progress) sample.width = renderer.compactWidth(sample);
                 png = renderer.preview(sample,request->progress);
@@ -924,6 +1611,10 @@ struct Host {
     }
 
     void action(int id) {
+        if (id == a11y::kFocusCycleHotkeyId) {
+            cycleKeyboardFocusSurface();
+            return;
+        }
         if (media && id>5) return;
         switch (id) {
         case 1:
@@ -963,12 +1654,17 @@ struct Host {
 
     void pointer(UINT message, LPARAM param) {
         const float scale = dpi/96.f;
-        const float xpos = GET_X_LPARAM(param)/scale - (canvasWidth-frame.width)/2;
-        const float ypos = GET_Y_LPARAM(param)/scale - top;
+        const float rawX = GET_X_LPARAM(param)/scale, rawY = GET_Y_LPARAM(param)/scale;
+        const float xpos = rawX - (canvasWidth-frame.width)/2;
+        const float ypos = rawY - top;
         MusicLayout layout(frame.width,scale);
         const auto& card = *frame.activity;
         bool music = card.card==Card::music;
-        bool inMain = xpos >= -2.f && xpos <= frame.width + 2.f && ypos >= -2.f && ypos <= frame.height + 2.f;
+        const Box mainHit = inflateEdgeHitBox(
+            Box{(canvasWidth - frame.width) * 0.5f, frame.posY, frame.width, frame.height},
+            canvasWidth, canvasHeight);
+        bool inMain = rawX >= mainHit.left - 2.f && rawX <= mainHit.left + mainHit.width + 2.f &&
+                      rawY >= mainHit.top - 2.f && rawY <= mainHit.top + mainHit.height + 2.f;
         bool inSat = settings.tier==0 && frame.dual && frame.height>=33.f && frame.height<=44.f && Satellite::contains(frame.width,xpos,ypos);
         if (!inMain && !inSat && frame.pressed == Control::none && !dragging && !frame.hiddenStrip) return;
         auto hit = Control::surface;
@@ -991,7 +1687,6 @@ struct Host {
             TRACKMOUSEEVENT trackMouse{sizeof(trackMouse), TME_LEAVE, window, 0};
             TrackMouseEvent(&trackMouse);
         }
-        const float rawX = GET_X_LPARAM(param)/scale, rawY = GET_Y_LPARAM(param)/scale;
         if (!frame.hasCursor || std::abs(frame.cursorX - rawX) >= 0.5f || std::abs(frame.cursorY - rawY) >= 0.5f) {
             frame.hasCursor = true;
             frame.cursorX = rawX;
@@ -1455,9 +2150,11 @@ struct Host {
                     host->handleClipboardKeyDown(key);
                     return 0;
                 }
+                if (host->handleSurfaceKeyDown(host->uia, hwnd, host->keyboardFocused, key)) return 0;
                 break;
             case WM_KILLFOCUS:
                 if (host->frame.clipboardSearchActive) host->exitClipboardSearch(false, false);
+                host->handleSurfaceKillFocus(host->uia, hwnd, host->keyboardFocused, reinterpret_cast<HWND>(key));
                 return 0;
             case WM_ACTIVATE:
                 if (LOWORD(key) == WA_INACTIVE && host->frame.clipboardSearchActive) {
@@ -1514,8 +2211,15 @@ struct Host {
                 host->position();
                 host->settings.send(L"displays");
                 break;
+            case textScaleChanged:
+                host->textScale = host->textScaleSub.current();
+                host->frame.textScale = host->textScale;
+                host->dirty = true;
+                return 0;
             case WM_SETTINGCHANGE:
                 host->invalidateTaskbarCache();
+                host->textScale = host->textScaleSub.current();
+                host->frame.textScale = host->textScale;
                 if (key==SPI_SETWORKAREA) {
                     host->invalidateDisplays();
                     host->position();
@@ -1526,8 +2230,25 @@ struct Host {
             case WM_SYSCOLORCHANGE:
                 host->refreshHighContrast();
                 break;
+            case WM_GETOBJECT: {
+                LRESULT uiaRes = 0;
+                if (host->uia.handleGetObject(hwnd, key, param, uiaRes)) return uiaRes;
+                break;
+            }
             case WM_HOTKEY: host->action(static_cast<int>(key)); return 0;
-            case WM_MOUSEACTIVATE: return host->frame.clipboardSearchActive ? MA_ACTIVATE : MA_NOACTIVATE;
+            case WM_MOUSEACTIVATE: return (host->keyboardFocused || host->frame.clipboardSearchActive) ? MA_ACTIVATE : MA_NOACTIVATE;
+            case WM_SETFOCUS:
+                if (!host->frame.clipboardSearchActive) {
+                    host->keyboardFocused = true;
+                    host->syncMainA11y();
+                    host->uia.state().enterFocusMode();
+                    host->uia.notifyFocusChanged();
+                    host->dirty = true;
+                }
+                return 0;
+            case WM_DESTROY:
+                host->uia.disconnect();
+                return 0;
             case WM_NCHITTEST: {
                 // 常驻长条里的“仅展示”格（display_only）对鼠标真正穿透，不拦截下方窗口的点击。
                 if (host->settings.tier == 0 && !host->dragging &&
@@ -1605,19 +2326,22 @@ struct Host {
         const int guard = needGlowPad ? static_cast<int>(std::ceil(14.f * scale)) : 2;
         regionGlow = needGlowPad;
         if (frame.hiddenStrip && !frame.morphActive) {
+            const Box stripHit = inflateEdgeHitBox(
+                Box{(canvasWidth - 72.f) * 0.5f, std::max(0.f, frame.posY - 3.f), 72.f, 13.f},
+                canvasWidth, canvasHeight);
             WindowRegionKey key{};
             key.valid = true;
-            key.l1 = static_cast<int>(std::floor((canvasWidth - 72.f) * 0.5f * scale)) - guard;
-            key.r1 = static_cast<int>(std::ceil((canvasWidth + 72.f) * 0.5f * scale)) + guard;
-            key.t1 = static_cast<int>(std::floor(std::max(0.f, frame.posY - 3.f) * scale)) - guard;
-            key.b1 = static_cast<int>(std::ceil((frame.posY + 10.f) * scale)) + guard;
+            key.l1 = static_cast<int>(std::floor(stripHit.left * scale)) - guard;
+            key.r1 = static_cast<int>(std::ceil((stripHit.left + stripHit.width) * scale)) + guard;
+            key.t1 = static_cast<int>(std::floor(stripHit.top * scale)) - guard;
+            key.b1 = static_cast<int>(std::ceil((stripHit.top + stripHit.height) * scale)) + guard;
             key.d1 = 8;
             applyWindowRegion(window, key, regionCache);
             morphing = false;
             regionDual = false;
             regionStrip = true;
-            regionW = 72.f;
-            regionH = 13.f;
+            regionW = stripHit.width;
+            regionH = stripHit.height;
             regionY = frame.posY;
             return;
         }
@@ -1629,12 +2353,15 @@ struct Host {
         regionW = span;
         regionH = depth;
         regionY = yOrigin;
+        const Box hitBox = inflateEdgeHitBox(
+            Box{(canvasWidth - span) * 0.5f, yOrigin, span, depth},
+            canvasWidth, canvasHeight);
         WindowRegionKey key{};
         key.valid = true;
-        key.l1 = static_cast<int>(std::floor((canvasWidth-span)*0.5f*scale))-guard;
-        key.r1 = static_cast<int>(std::ceil((canvasWidth+span)*0.5f*scale))+guard;
-        key.t1 = static_cast<int>(std::floor(yOrigin*scale))-guard;
-        key.b1 = static_cast<int>(std::ceil((yOrigin+depth)*scale))+guard;
+        key.l1 = static_cast<int>(std::floor(hitBox.left * scale)) - guard;
+        key.r1 = static_cast<int>(std::ceil((hitBox.left + hitBox.width) * scale)) + guard;
+        key.t1 = static_cast<int>(std::floor(hitBox.top * scale)) - guard;
+        key.b1 = static_cast<int>(std::ceil((hitBox.top + hitBox.height) * scale)) + guard;
         key.d1 = std::lround(corner*2*scale)+2*guard;
         if (!frame.topSnapPreview && frame.dual && frame.height>=33.f && frame.height<=44.f) {
             const float center = Satellite::center(span);
@@ -1665,6 +2392,8 @@ struct Host {
             wc.lpszClassName,L"点屿 · DotIsle",WS_POPUP,0,0,static_cast<int>(canvasWidth),static_cast<int>(canvasHeight),nullptr,nullptr,wc.hInstance,nullptr);
         if (!window) throw HRESULT_FROM_WIN32(GetLastError());
         SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));
+        textScale = textScaleSub.start(window, textScaleChanged);
+        frame.textScale = textScale;
         position();
         if (!settings.start(window,standalone)) { closing = true; return; }
         refreshActivity(false);
@@ -1692,11 +2421,26 @@ struct Host {
             frame.progress = frame.duration = 0;
             media->start(window,settings);
         }
+        if (!settings.name.starts_with(L"LyricIsland.Settings.test.")) {
+            focusHotkeyRegistered = RegisterHotKey(
+                window,
+                a11y::kFocusCycleHotkeyId,
+                MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+                'I') != FALSE;
+        }
+        uia.attach(window);
+        bindA11yCallbacks(uia, window, keyboardFocused);
         std::printf("pipe=%ls %s\n",settings.name.c_str(),media ? "live media" : "demo");
         std::fflush(stdout);
     }
 
     ~Host() {
+        uia.disconnect();
+        if (window && focusHotkeyRegistered) {
+            UnregisterHotKey(window, a11y::kFocusCycleHotkeyId);
+            focusHotkeyRegistered = false;
+        }
+        textScaleSub.stop();
         if (window) ShowWindow(window, SW_HIDE);
         if (icon.hWnd) { Shell_NotifyIconW(NIM_DELETE, &icon); icon.hWnd = nullptr; }
         quick.close();
@@ -1931,6 +2675,7 @@ struct Host {
                                 try {
                                     auto start = Clock::now();
                                     const float tbInterval = std::chrono::duration<float>(now - tbLast).count();
+                                    syncTaskbarA11y(tbFrame);
                                     if (taskbar.renderer.draw(tbFrame)) {
                                         tbRendered = true;
                                         tbLast = now;
@@ -2220,6 +2965,7 @@ struct Host {
                             try {
                                 auto start = Clock::now();
                                 const float sdInterval = std::chrono::duration<float>(now - sdLast).count();
+                                syncSideDockA11y(sdFrame);
                                 if (sideDock.renderer.draw(sdFrame)) {
                                     sdRendered = true;
                                     sdLast = now;
@@ -2288,6 +3034,10 @@ struct Host {
                     if (renderPaused || !dragging) {
                         if (GetCapture()==window) ReleaseCapture();
                         frame.hover = frame.pressed = Control::none;
+                        frame.focusVisible = false;
+                        keyboardFocused = false;
+                        uia.disconnect();
+                        a11y::restorePassiveNoActivate(window, nullptr);
                         ShowWindow(window,SW_HIDE);
                     }
                     if (!reset) renderer.PauseRenderer();
@@ -2356,7 +3106,8 @@ struct Host {
                         auto effectiveCfg = buildEffectivePersistent(card);
                         const float satReserve = frame.dual ? 64.f : 0.f;
                         effectiveCfg.stripMaxWidth = std::min(effectiveCfg.stripMaxWidth, static_cast<int>(canvasWidth - 28.f - satReserve));
-                        auto strip = persistent::buildStripTiles(effectiveCfg, monW);
+                        frame.textScale = textScale;
+                        auto strip = persistent::buildStripTiles(effectiveCfg, monW, textScale);
                         if (!strip.tiles.empty()) {
                             frame.persistentShape = persistent::Shape::TierS_Strip;
                             frame.stripTiles = std::move(strip.tiles);
@@ -2513,6 +3264,7 @@ struct Host {
                         std::abs(frame.posY - regionY) > 0.5f;
                     if (geomChanged || moving || moving!=morphing || frame.dual!=regionDual || frame.hiddenStrip!=regionStrip || needGlowPad!=regionGlow || !settings.visible || (!effectiveAnim && dirty)) updateInputRegion(moving);
                     auto start = Clock::now();
+                    syncMainA11y();
                     bool presented = renderer.draw(frame);
                     if (presented) {
                         cpu += elapsed(start)*1000;
@@ -2659,11 +3411,31 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
     Host& host = *self->owner;
     const float scale = self->dpi / 96.f;
     switch (message) {
+    case WM_GETOBJECT: {
+        LRESULT uiaRes = 0;
+        if (self->uia.handleGetObject(hwnd, wp, lp, uiaRes)) return uiaRes;
+        return DefWindowProcW(hwnd, message, wp, lp);
+    }
     case WM_MOUSEACTIVATE:
-        return MA_NOACTIVATE;
+        return self->keyboardFocused ? MA_ACTIVATE : MA_NOACTIVATE;
+    case WM_SETFOCUS:
+        self->keyboardFocused = true;
+        self->uia.state().enterFocusMode();
+        self->uia.notifyFocusChanged();
+        host.dirty = true;
+        return 0;
+    case WM_KILLFOCUS:
+        host.handleSurfaceKillFocus(self->uia, hwnd, self->keyboardFocused, reinterpret_cast<HWND>(wp));
+        return 0;
+    case WM_KEYDOWN:
+        if (host.handleSurfaceKeyDown(self->uia, hwnd, self->keyboardFocused, wp)) return 0;
+        return DefWindowProcW(hwnd, message, wp, lp);
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE:
         host.refreshHighContrast();
+        return 0;
+    case WM_DESTROY:
+        self->uia.disconnect();
         return 0;
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
@@ -2823,11 +3595,31 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     Host& host = *self->owner;
     const float scale = self->dpi / 96.f;
     switch (message) {
+    case WM_GETOBJECT: {
+        LRESULT uiaRes = 0;
+        if (self->uia.handleGetObject(hwnd, wp, lp, uiaRes)) return uiaRes;
+        return DefWindowProcW(hwnd, message, wp, lp);
+    }
     case WM_MOUSEACTIVATE:
-        return MA_NOACTIVATE;
+        return self->keyboardFocused ? MA_ACTIVATE : MA_NOACTIVATE;
+    case WM_SETFOCUS:
+        self->keyboardFocused = true;
+        self->uia.state().enterFocusMode();
+        self->uia.notifyFocusChanged();
+        host.dirty = true;
+        return 0;
+    case WM_KILLFOCUS:
+        host.handleSurfaceKillFocus(self->uia, hwnd, self->keyboardFocused, reinterpret_cast<HWND>(wp));
+        return 0;
+    case WM_KEYDOWN:
+        if (host.handleSurfaceKeyDown(self->uia, hwnd, self->keyboardFocused, wp)) return 0;
+        return DefWindowProcW(hwnd, message, wp, lp);
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE:
         host.refreshHighContrast();
+        return 0;
+    case WM_DESTROY:
+        self->uia.disconnect();
         return 0;
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
@@ -2874,7 +3666,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             host.dirty = true;
         }
         const auto& card = *host.frame.activity;
-        bool inCapsule = self->place.capsule.contains(x, y);
+        bool inCapsule = inflateEdgeHitBox(self->place.capsule, sidedock::kCanvasWidth, sidedock::kCanvasHeight).contains(x, y);
         bool inCard = self->expanded && self->place.card.contains(x, y);
         if (!self->hovered && (inCapsule || inCard)) {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};

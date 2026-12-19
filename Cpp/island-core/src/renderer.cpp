@@ -1,7 +1,9 @@
 #include "renderer.h"
+#include "uia_focus.h"
 #include "accessible_palette.h"
 #include "handles.h"
 #include "sidedock.h"
+#include "text_scale.h"
 #include <initguid.h>
 #include "crystal.h"
 #include "progress.h"
@@ -170,9 +172,14 @@ struct Renderer::Resources {
     ComPtr<ID2D1LinearGradientBrush> sideFeatherBrush;
     float sideFeatherHeight = 0.f;
     // 顶部/侧边常驻微件 DirectWrite 格式与布局热缓存（上限有界，消除每帧重复 COM 分配）
+    struct CachedStripLayout {
+        ComPtr<IDWriteTextLayout> layout;
+        float textWidth = 0.f;
+        float textHeight = 0.f;
+    };
     ComPtr<IDWriteTypography> tabularTypo;
     std::unordered_map<uint64_t, ComPtr<IDWriteTextFormat>> uiFmtCache;
-    std::unordered_map<uint64_t, ComPtr<IDWriteTextLayout>> stripLayoutCache;
+    std::unordered_map<uint64_t, CachedStripLayout> stripLayoutCache;
     ComPtr<ID2D1PathGeometry> sidePillGeo;
     float sidePillW = 0.f, sidePillH = 0.f;
     bool sidePillRight = false;
@@ -204,6 +211,7 @@ struct Renderer::Resources {
     float compactFont = 14, secondFont = 0, measuredLine = 0, miniFont = 0, measuredMini = 0;
     bool hasLyrics = false, liveLabels = false;
     float scale;
+    float activeTextScale = 1.f;
     unsigned extractedAccent = 0xa9e6cd;
     float surfaceW = canvasWidth, surfaceH = canvasHeight;
     fs::path captureDir, demoCover;
@@ -250,7 +258,11 @@ struct Renderer::Resources {
                           DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha,
                           DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
         if (!write || !dc || s.empty() || w <= 0.f || h <= 0.f) return;
-        const uint64_t fmtKey = (static_cast<uint64_t>(std::lround(sz * 10.f)) << 24)
+        const float ts = clampTextScale(activeTextScale);
+        const float scaledSz = sz * ts;
+        const uint64_t scaleKey = static_cast<uint64_t>(std::lround(ts * 100.f));
+        const uint64_t fmtKey = (scaleKey << 40)
+                              | (static_cast<uint64_t>(std::lround(scaledSz * 10.f)) << 20)
                               | (static_cast<uint64_t>(wt) << 8)
                               | static_cast<uint64_t>(align);
         IDWriteTextFormat* fmtPtr = nullptr;
@@ -260,7 +272,7 @@ struct Renderer::Resources {
             if (uiFmtCache.size() >= 32) uiFmtCache.clear();
             ComPtr<IDWriteTextFormat> fmt;
             if (FAILED(write->CreateTextFormat(L"Microsoft YaHei UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
-                                               DWRITE_FONT_STRETCH_NORMAL, sz, L"zh-CN", &fmt))) return;
+                                               DWRITE_FONT_STRETCH_NORMAL, scaledSz, L"zh-CN", &fmt))) return;
             fmt->SetTextAlignment(align);
             fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -272,9 +284,9 @@ struct Renderer::Resources {
         mix(static_cast<uint64_t>(std::lround(w * 2.f)));
         mix(static_cast<uint64_t>(std::lround(h * 2.f)));
         for (wchar_t ch : s) mix(static_cast<uint64_t>(ch));
-        IDWriteTextLayout* layoutPtr = nullptr;
+        CachedStripLayout* cachedLayout = nullptr;
         if (auto it = stripLayoutCache.find(hash); it != stripLayoutCache.end()) {
-            layoutPtr = it->second.Get();
+            cachedLayout = &it->second;
         } else {
             if (stripLayoutCache.size() >= 96) stripLayoutCache.clear();
             ComPtr<IDWriteTextLayout> layout;
@@ -286,12 +298,26 @@ struct Renderer::Resources {
             if (tabularTypo) {
                 layout->SetTypography(tabularTypo.Get(), DWRITE_TEXT_RANGE{0, static_cast<UINT32>(s.size())});
             }
-            layoutPtr = layout.Get();
-            stripLayoutCache.emplace(hash, std::move(layout));
+            DWRITE_TEXT_METRICS tm{};
+            float measuredW = w;
+            float measuredH = h;
+            if (SUCCEEDED(layout->GetMetrics(&tm))) {
+                measuredW = tm.widthIncludingTrailingWhitespace;
+                measuredH = tm.height;
+                if (measuredH > h) {
+                    layout->SetMaxHeight(measuredH);
+                }
+            }
+            auto [inserted, _] = stripLayoutCache.emplace(hash, CachedStripLayout{std::move(layout), measuredW, measuredH});
+            cachedLayout = &inserted->second;
+        }
+        float drawY = y;
+        if (cachedLayout->textHeight > h) {
+            drawY = y - (cachedLayout->textHeight - h) * 0.5f;
         }
         ink->SetColor(ColorF(rgb));
         ink->SetOpacity(alpha);
-        dc->DrawTextLayout(Point2F(x, y), layoutPtr, ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+        dc->DrawTextLayout(Point2F(x, drawY), cachedLayout->layout.Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
         ink->SetColor(ColorF(ColorF::White));
         ink->SetOpacity(1.f);
     }
@@ -3958,6 +3984,7 @@ struct Renderer::Resources {
     }
 
     void render(const Frame& frame) {
+        activeTextScale = clampTextScale(frame.textScale);
         syncHighContrast(frame);
         prepareActivity(frame);
         if (!frame.bottom) {
@@ -3994,6 +4021,16 @@ struct Renderer::Resources {
             dc->BeginDraw();
             dc->Clear(ColorF(0, 0.f));
             paintSideDock(frame);
+            if (frame.focusVisible && frame.focusRect.width > 0.f && frame.focusRect.height > 0.f) {
+                a11y::drawFocusRing(
+                    dc.Get(),
+                    ink.Get(),
+                    a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width, frame.focusRect.height},
+                    frame.focusRadius,
+                    a11y::querySystemFocusRingStyle());
+                ink->SetColor(ColorF(ColorF::White));
+                ink->SetOpacity(1.f);
+            }
             check(dc->EndDraw());
             return;
         }
@@ -4028,6 +4065,16 @@ struct Renderer::Resources {
                 else paintActivity(frame, 1.f, 1.f);
                 dc->PopAxisAlignedClip();
                 dc->SetTransform(Matrix3x2F::Identity());
+            }
+            if (frame.focusVisible && frame.focusRect.width > 0.f && frame.focusRect.height > 0.f) {
+                a11y::drawFocusRing(
+                    dc.Get(),
+                    ink.Get(),
+                    a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width, frame.focusRect.height},
+                    frame.focusRadius,
+                    a11y::querySystemFocusRingStyle());
+                ink->SetColor(ColorF(ColorF::White));
+                ink->SetOpacity(1.f);
             }
             check(dc->EndDraw());
             return;
@@ -4170,6 +4217,16 @@ struct Renderer::Resources {
         }
         dc->PopAxisAlignedClip();
         dc->SetTransform(Matrix3x2F::Identity());
+        if (frame.focusVisible && frame.focusRect.width > 0.f && frame.focusRect.height > 0.f) {
+            a11y::drawFocusRing(
+                dc.Get(),
+                ink.Get(),
+                a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width, frame.focusRect.height},
+                frame.focusRadius,
+                a11y::querySystemFocusRingStyle());
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity(1.f);
+        }
         check(dc->EndDraw());
     }
 
@@ -4177,6 +4234,7 @@ struct Renderer::Resources {
     void paintInlineStrip(const Frame& frame) {
         const auto& card = *frame.activity;
         const bool inl = (card.persistent.stripStyle == persistent::StripStyle::Inline);
+        const float ts = clampTextScale(activeTextScale);
         const float stripH = inl ? 34.f : 42.f;
         const float cy = stripH * 0.5f;
         const float opMul = pal.highContrast ? 1.f : std::clamp(frame.stripOpacity, accessible::kMinIdleOpacity, 1.f);
@@ -4208,7 +4266,7 @@ struct Renderer::Resources {
         for (size_t i = 0; i < frame.stripTiles.size(); ++i) {
             const auto& tile = frame.stripTiles[i];
             if (i > 0) {
-                const float sepX = tile.x - (inl ? 6.5f : 8.5f);
+                const float sepX = tile.x - (inl ? 6.5f : 8.5f) * ts;
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(0.14f * opMul);
                 dc->FillRectangle(RectF(sepX, cy - 7.f, sepX + 1.f, cy + 7.f), ink.Get());
@@ -4785,6 +4843,7 @@ bool Renderer::draw(const Frame& frame) {
         resources->createBackdrop();
         paused = false;
     }
+    resources->activeTextScale = clampTextScale(frame.textScale);
     return resources->paint(frame,captured);
 }
 float Renderer::compactWidth(const Frame& frame) { return resources->compactWidth(frame); }

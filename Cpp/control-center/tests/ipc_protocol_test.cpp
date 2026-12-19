@@ -66,6 +66,56 @@ int main() {
     CC_CHECK(!errResp.success);
     CC_CHECK(errResp.error == "invalid v1 request");
 
+    // 5. Desktop Widget IPC encoding & state snapshot parsing (Phase 2)
+    DesktopWidgetItem w{};
+    w.id = "w-music-9";
+    w.kind = "music";
+    w.size = "medium";
+    w.material = "solidDark";
+    w.opacity = 0.90;
+    w.scale = 1.25;
+    w.x = 64;
+    w.y = 96;
+    w.displayId = "DISPLAY2";
+    w.locked = true;
+
+    const auto addLine = encodeWidgetAddRequest(w);
+    auto addParsed = parseJson(addLine);
+    CC_CHECK(addParsed && addParsed->find("command")->asString() == "widgetAdd");
+    CC_CHECK(addParsed->find("value")->find("kind")->asString() == "music");
+    CC_CHECK(addParsed->find("value")->find("displayPosition")->find("display")->asString() == "DISPLAY2");
+
+    const auto updLine = encodeWidgetUpdateRequest(w);
+    auto updParsed = parseJson(updLine);
+    CC_CHECK(updParsed && updParsed->find("command")->asString() == "widgetUpdate");
+    CC_CHECK(updParsed->find("value")->find("id")->asString() == "w-music-9");
+    CC_CHECK(updParsed->find("value")->find("locked")->asBool() == true);
+
+    const auto rmLine = encodeWidgetRemoveRequest("w-music-9");
+    auto rmParsed = parseJson(rmLine);
+    CC_CHECK(rmParsed && rmParsed->find("command")->asString() == "widgetRemove");
+    CC_CHECK(rmParsed->find("value")->find("id")->asString() == "w-music-9");
+
+    const std::string widgetSnap = R"({
+        "success": true,
+        "displays": [
+            { "id": "DISPLAY1", "device": "\\\\.\\DISPLAY1", "label": "主显示器", "primary": true },
+            { "id": "DISPLAY2", "device": "\\\\.\\DISPLAY2", "label": "扩展屏", "primary": false }
+        ],
+        "desktopWidgets": [
+            { "id": "w-clock-1", "kind": "clock", "size": "small", "material": "solidLight", "opacity": 0.95, "scale": 1.1, "x": 40, "y": 40, "hidden": false }
+        ],
+        "settings": { "WidgetSystemEnabled": true }
+    })" "\n";
+    const auto wResp = decodeV1Response(widgetSnap);
+    CC_CHECK(wResp.success);
+    applyStateSnapshot(wResp.payload, live, store);
+    CC_CHECK(live.displays.size() == 2);
+    CC_CHECK(live.displays[1].label == "扩展屏");
+    CC_CHECK(store.settings().desktopWidgets.size() == 1);
+    CC_CHECK(store.settings().desktopWidgets[0].id == "w-clock-1");
+    CC_CHECK(store.settings().desktopWidgets[0].material == "solidLight");
+
     std::cout << "ipc_protocol_test PASSED\n";
     return 0;
 }
