@@ -3,12 +3,14 @@
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
 #include <windows.h>
 #include <bcrypt.h>
+#include "updater_security.h"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "squircle.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -61,28 +63,7 @@ struct AppCtx {
 };
 
 ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius) {
-    const float w = std::max(1.f, rect.right - rect.left);
-    const float h = std::max(1.f, rect.bottom - rect.top);
-    const float r = std::clamp(radius, 0.f, std::min(w, h) * 0.5f);
-    const float extX = std::min(w * 0.5f, r * 1.28f);
-    const float extY = std::min(h * 0.5f, r * 1.28f);
-    const float cX = extX * 0.36f, cY = extY * 0.36f;
-    ComPtr<ID2D1PathGeometry> geo;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(d2d->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) return nullptr;
-    const float l = rect.left, t = rect.top, ri = rect.right, b = rect.bottom;
-    sink->BeginFigure(D2D1::Point2F(l + extX, t), D2D1_FIGURE_BEGIN_FILLED);
-    sink->AddLine(D2D1::Point2F(ri - extX, t));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri - cX, t), D2D1::Point2F(ri, t + cY), D2D1::Point2F(ri, t + extY)));
-    sink->AddLine(D2D1::Point2F(ri, b - extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri, b - cY), D2D1::Point2F(ri - cX, b), D2D1::Point2F(ri - extX, b)));
-    sink->AddLine(D2D1::Point2F(l + extX, b));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l + cX, b), D2D1::Point2F(l, b - cY), D2D1::Point2F(l, b - extY)));
-    sink->AddLine(D2D1::Point2F(l, t + extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l, t + cY), D2D1::Point2F(l + cX, t), D2D1::Point2F(l + extX, t)));
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    if (FAILED(sink->Close())) return nullptr;
-    return geo;
+    return dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(d2d, rect, radius);
 }
 
 float cometTravel(float phase) {
@@ -867,6 +848,32 @@ std::wstring systemTarPath() {
     return L"tar.exe";
 }
 
+bool readSmallFile(const fs::path& file, size_t maxBytes, std::string& out) {
+    out.clear();
+    if (file.empty()) return false;
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec)) return false;
+    const auto sz = fs::file_size(file, ec);
+    if (ec || sz == 0 || sz > maxBytes) return false;
+    std::ifstream ifs(file, std::ios::binary);
+    if (!ifs) return false;
+    out.resize(static_cast<size_t>(sz));
+    ifs.read(out.data(), static_cast<std::streamsize>(out.size()));
+    return static_cast<size_t>(ifs.gcount()) == out.size();
+}
+
+std::string testPublicKeyFromEnv() {
+    wchar_t pipeBuf[256]{};
+    const DWORD pipeLen = GetEnvironmentVariableW(L"LYRICISLAND_TEST_PIPE", pipeBuf, ARRAYSIZE(pipeBuf));
+    if (pipeLen == 0 || pipeLen >= ARRAYSIZE(pipeBuf)) return {};
+    const std::wstring_view pipeName(pipeBuf, pipeLen);
+    if (!pipeName.starts_with(L"LyricIsland.Settings.test.")) return {};
+    wchar_t keyBuf[256]{};
+    const DWORD keyLen = GetEnvironmentVariableW(L"DOTISLE_TEST_UPDATE_PUBKEY", keyBuf, ARRAYSIZE(keyBuf));
+    if (keyLen == 0 || keyLen >= ARRAYSIZE(keyBuf)) return {};
+    return island::updater_sec::wideToAscii(std::wstring_view(keyBuf, keyLen));
+}
+
 bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err) {
     std::error_code ec;
     if (!fs::is_regular_file(exe, ec)) { err = L"找不到启动程序"; return false; }
@@ -907,7 +914,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool previewMode = false;
     bool applyMode = false;
     DWORD parentPid = 0;
-    fs::path targetDir, packageFile;
+    fs::path targetDir, packageFile, manifestFile, manifestSigFile;
     std::wstring version = L"5.6.2", expectedSha;
 
     for (int i = 1; i < argc; ++i) {
@@ -919,6 +926,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         else if (a == L"--package" && i + 1 < argc) packageFile = argv[++i];
         else if (a == L"--version" && i + 1 < argc) version = argv[++i];
         else if (a == L"--sha256" && i + 1 < argc) expectedSha = argv[++i];
+        else if (a == L"--manifest" && i + 1 < argc) manifestFile = argv[++i];
+        else if (a == L"--manifest-sig" && i + 1 < argc) manifestSigFile = argv[++i];
     }
     if (argv) LocalFree(argv);
 
@@ -992,14 +1001,33 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             }
             Sleep(300);
 
-            // 2. SHA-256 校验
-            setUi(L"正在校验更新包 v" + version, L"校验下载文件完整性，确保安全替换", L"20%", 0.20f);
-            if (expectedSha.size() != 64 || expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
-                fail(L"校验失败", L"缺少有效的更新包摘要，原程序保持不变", L"更新包摘要格式无效", 3000);
+            // 2. 校验已签名清单与更新包 SHA-256
+            setUi(L"正在校验更新包 v" + version, L"校验签名清单与下载文件完整性，确保安全替换", L"20%", 0.20f);
+            std::string manifestData;
+            std::string manifestSigData;
+            if (!readSmallFile(manifestFile, 256 * 1024, manifestData) ||
+                !readSmallFile(manifestSigFile, 4 * 1024, manifestSigData)) {
+                fail(L"校验失败", L"缺少已签名的更新清单文件，原程序保持不变", L"更新清单或签名文件缺失", 3000);
+                return;
+            }
+            if (!island::updater_sec::verifyManifestSignature(manifestData, manifestSigData, testPublicKeyFromEnv())) {
+                fail(L"校验失败", L"更新清单签名校验失败，原程序保持不变", L"更新清单签名校验失败", 3000);
+                return;
+            }
+            log.write(L"更新清单签名校验通过");
+
+            const std::string expectedAssetName = "LyricIsland-" + toUtf8(version) + "-Portable.zip";
+            const std::wstring manifestSha = island::updater_sec::asciiToWide(
+                island::updater_sec::extractShaForAssetUtf8(manifestData, expectedAssetName));
+            if (manifestSha.size() != 64 ||
+                expectedSha.size() != 64 ||
+                expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos ||
+                _wcsicmp(manifestSha.c_str(), expectedSha.c_str()) != 0) {
+                fail(L"校验失败", L"更新包摘要与已签名清单不符，原程序保持不变", L"更新包摘要与签名清单不符", 3000);
                 return;
             }
             const std::wstring actualSha = sha256File(packageFile);
-            if (actualSha.empty() || _wcsicmp(actualSha.c_str(), expectedSha.c_str()) != 0) {
+            if (actualSha.empty() || _wcsicmp(actualSha.c_str(), manifestSha.c_str()) != 0) {
                 fail(L"校验失败", L"更新包摘要不匹配，原程序保持不变", L"更新包 SHA-256 校验失败", 3000);
                 return;
             }

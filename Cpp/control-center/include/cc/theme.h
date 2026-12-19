@@ -1,0 +1,125 @@
+#pragma once
+
+#include "squircle.h"
+
+#include <cstdint>
+#include <string>
+
+namespace dotisle::cc {
+
+enum class ThemeMode {
+    Light,
+    Dark,
+};
+
+struct Color {
+    float r = 0.0f;
+    float g = 0.0f;
+    float b = 0.0f;
+    float a = 1.0f;
+
+    static constexpr Color fromHex(uint32_t rgb, float alpha = 1.0f) noexcept {
+        return Color{
+            static_cast<float>((rgb >> 16) & 0xFFu) / 255.0f,
+            static_cast<float>((rgb >> 8) & 0xFFu) / 255.0f,
+            static_cast<float>(rgb & 0xFFu) / 255.0f,
+            alpha,
+        };
+    }
+
+    [[nodiscard]] Color withAlpha(float alpha) const noexcept {
+        return Color{r, g, b, alpha};
+    }
+
+    [[nodiscard]] std::string toCssRgba() const;
+    [[nodiscard]] std::string toCssHex() const;
+};
+
+struct Gradient {
+    Color start;
+    Color end;
+};
+
+struct Radii {
+    float heroCard = 26.0f;
+    float bentoCard = 22.0f;
+    float cardPadding = 16.0f;
+    float innerTile = 16.0f;
+    float sliderTrack = 14.0f;
+    float navPill = 14.0f;
+    float buttonPill = 14.0f;
+    float iconBadge = 11.0f;
+    float segmentedOuter = 14.0f;
+    float segmentedThumb = 10.0f;
+    float miniPill = 10.0f;
+};
+
+struct ThemeTokens {
+    ThemeMode mode = ThemeMode::Light;
+    Radii radii{};
+
+    // Canvas & ambient glow
+    Color canvasBg;
+    Color ambientGlowTopLeft;
+    Color ambientGlowBottomRight;
+
+    // Navigation rail
+    Color navRailBg;
+    Color navRailBorder;
+    Color navPillActiveBg;
+    Color navPillHoverBg;
+    Color navPillActiveText;
+
+    // Elevated Bento cards & sub-surfaces
+    Color cardBg;
+    Color cardElevatedBg;
+    Color cardBorder;
+    Color cardSpecularTop;
+    Color cardShadowNear;
+    Color cardShadowFar;
+
+    // Hero Island stage
+    Color heroStageTop;
+    Color heroStageBottom;
+    Color heroStageGlow;
+    Color heroStageBorder;
+
+    // Tactile tiles & controls
+    Color tileOffBg;
+    Color tileOffHoverBg;
+    Color tileOffBorder;
+    Color tileIconBadgeOffBg;
+    Color sliderTrackBg;
+    Color switchTrackOff;
+    Color switchThumb;
+    Color segmentedBg;
+    Color segmentedThumbBg;
+
+    // ColorOS 17 luminous accents
+    Gradient accentGradient;
+    Color accentSolid;
+    Color accentSoftBg;
+    Color accentBorder;
+    Color success;
+    Color successSoftBg;
+    Color warning;
+    Color warningSoftBg;
+    Color indigo;
+    Color indigoSoftBg;
+
+    // Ink hierarchy
+    Color inkPrimary;
+    Color inkSecondary;
+    Color inkTertiary;
+    Color inkOnAccent;
+    Color divider;
+};
+
+[[nodiscard]] ThemeTokens makeTheme(ThemeMode mode) noexcept;
+
+// WCAG 2.1 relative luminance & contrast ratio helpers
+[[nodiscard]] float relativeLuminance(const Color& c) noexcept;
+[[nodiscard]] Color compositeOver(const Color& fg, const Color& bg) noexcept;
+[[nodiscard]] float contrastRatio(const Color& fg, const Color& bg) noexcept;
+
+} // namespace dotisle::cc
