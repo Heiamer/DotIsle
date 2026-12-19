@@ -12,10 +12,11 @@ public:
     static constexpr uint16_t kDefaultPort = 9223;
 
     struct Timeline {
-        std::wstring songId, title, artist, album;
+        std::wstring songId, title, artist, album, coverUrl;
         double position = 0.0;
         double duration = 0.0;
         bool playing = false;
+        bool hasTimeline = false;
         bool controlReady = false;
         ULONGLONG capturedMs = 0;
     };
@@ -28,6 +29,9 @@ public:
 
     /// 通过本机静默通道跳转网易云播放进度（对照原版 netease_seek.js）。
     static bool seek(DWORD pid, uint16_t port, std::wstring_view songId, double seconds);
+
+    /// 通过本机静默通道触发网易云播放控制（play / previous / next）。
+    static bool control(DWORD pid, uint16_t port, std::string_view action);
 
     /// 纯校验函数（供单测验证）：校验 websocket 路径与歌曲 ID 格式。
     static bool validWebSocketPath(std::string_view url, uint16_t port, std::string& outPath);

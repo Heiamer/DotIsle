@@ -2,6 +2,7 @@
 #include "netease_native.h"
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace island {
@@ -16,6 +17,9 @@ public:
     /// 后台无焦点拖动网易云播放进度条至 seconds（总时长 duration）。
     /// 自动处理 WS_EX_NOACTIVATE 焦点保护、最小化 0x0 宿主临时恢复、以及 HSHELL_FLASH 任务栏闪烁抑制。
     static bool seek(const NeteaseTarget& target, double seconds, double duration, std::string* errorOut = nullptr);
+
+    /// 通过 UI Automation InvokePattern 触发网易云底栏播放控制（play / previous / next）。
+    static bool invokeControl(const NeteaseTarget& target, std::wstring_view action);
 };
 
 } // namespace island

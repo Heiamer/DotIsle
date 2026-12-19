@@ -10,6 +10,7 @@
 #include <shlobj.h>
 #include "renderer.h"
 #include "media.h"
+#include "media_fallback.h"
 #include "displays.h"
 #include "sources.h"
 #include "activation.h"
@@ -200,6 +201,7 @@ static std::shared_ptr<const MediaPolicy> policyOf(const Object& config) {
     policy->browser = config.GetNamedBoolean(L"BrowserMediaEnabled");
     policy->selectedOnly = field(config, L"PlayerResponseMode") == L"Selected";
     policy->onlineLyrics = config.GetNamedBoolean(L"OnlineSongInfo", true);
+    policy->neteaseCdpPort = parseNeteaseCdpPort(field(config, L"NeteaseCdpPort", L"9223"));
     for (auto entry : config.GetNamedArray(L"SelectedSources"))
         policy->selected.emplace_back(entry.GetString());
     for (auto entry : config.GetNamedArray(L"IgnoredSources"))
@@ -484,7 +486,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
     cachedCapabilities = Object::Parse(
-        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true,"aiSessions":true,"imAggregator":true,"calendarSync":true})");
+        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":true,"fileShelf":true,"aiSessions":true,"imAggregator":true,"calendarSync":true})");
     lastTasksRev = tasks.revision();
     lastRulesRev = automation.revision();
     lastFocusRev = focus.revision();
@@ -2109,7 +2111,11 @@ uint64_t Model::computeStateFingerprint() const {
     mix(server.playing.load() ? 1 : 0);
     mix(server.alternate.load() ? 1 : 0);
     mix(static_cast<uint64_t>(server.seconds.load()));
-    if (server.media) mix(server.media->receipt.load());
+    if (server.media) {
+        mix(server.media->receipt.load());
+        mix(server.media->gsmtcAvailable.load() ? 1 : 0);
+        mix(server.media->exclusiveAdaptersAvailable.load() ? 1 : 0);
+    }
 
     auto act = server.activity.load();
     mix(reinterpret_cast<uintptr_t>(act.get()));
@@ -2117,6 +2123,7 @@ uint64_t Model::computeStateFingerprint() const {
     mix(live ? 1 : 0);
     if (live) {
         mixStr(live->source);
+        mixStr(live->backend);
         mix(live->failed ? 1 : 0);
         mix(live->ready ? 1 : 0);
         mix(live->playing ? 1 : 0);
@@ -2529,8 +2536,14 @@ void Model::snapshot(const Object& state) {
     }
     if (!cachedCapabilities) {
         cachedCapabilities = Object::Parse(
-            LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true})");
+            LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":true,"fileShelf":true,"aiSessions":true,"imAggregator":true,"calendarSync":true})");
     }
+    const bool gsmtcOk = server.media ? server.media->gsmtcAvailable.load(std::memory_order_relaxed) : true;
+    const bool exclusiveOk = server.media ? server.media->exclusiveAdaptersAvailable.load(std::memory_order_relaxed)
+                                          : hasSupportedDesktopFallbackSource(server.mediaPolicy.load().get());
+    const auto mediaCaps = computeMediaCapabilities(gsmtcOk, exclusiveOk);
+    cachedCapabilities.SetNamedValue(L"gsmtc", flag(mediaCaps.gsmtc));
+    cachedCapabilities.SetNamedValue(L"exclusiveAdapters", flag(mediaCaps.exclusiveAdapters));
     state.SetNamedValue(L"capabilities", cachedCapabilities);
     state.SetNamedValue(L"shelf", shelfSnapshot());
     state.SetNamedValue(L"deviceMonitoring", flag(deviceMonitoring));
@@ -3775,8 +3788,12 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         markWidgetsChanged();
         response.SetNamedValue(overviewEdit ? L"overviewWidgets" : L"desktopWidgets", list);
     } else if (command == L"neteaseEnableSilent") {
-        response.SetNamedValue(L"message",
-                               str(L"请使用 --remote-debugging-port=9223 启动网易云音乐以启用精确进度同步"));
+        const auto port = parseNeteaseCdpPort(field(config, L"NeteaseCdpPort", L"9223"));
+        response.SetNamedValue(
+            L"message",
+            str(std::format(L"请使用 --remote-debugging-port={} 启动网易云音乐以启用精确进度同步与 CDP 元数据/封面/控制"
+                            L"通道；未带参数启动时也会自动回退到窗口标题与原生/UIA 采集",
+                            port)));
     } else if (command == L"wechatWarningConfirm" || command == L"wechatWarningCancel" ||
                command == L"wechatWarningOpen") {
         if (command == L"wechatWarningConfirm") {

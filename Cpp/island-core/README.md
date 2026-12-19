@@ -36,7 +36,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Cpp/island-core/package-prev
 
 ## 实播模式
 
-`LyricIsland.exe` 默认实播，`--demo` 切换示例；也可用 `DOTISLE_POC_MEDIA=1` 或 `0` 选择实播或示例。`src/media.cpp` 在工作线程通过 Windows GSMTC 枚举会话、读取媒体属性和时间轴，优先使用正在播放的当前会话，默认排除浏览器。`DOTISLE_POC_SOURCE` 可限定媒体来源。与原 Rust 系统媒体分支使用同一套 Windows 接口，不依赖原版 DLL。只支持发布系统媒体会话的播放器，未实现 QQ 音乐、网易云等专用通道。
+`LyricIsland.exe` 默认实播，`--demo` 切换示例；也可用 `DOTISLE_POC_MEDIA=1` 或 `0` 选择实播或示例。`src/media.cpp` 在工作线程优先通过 Windows GSMTC 枚举系统媒体会话、读取媒体属性和时间轴，优先使用正在播放的当前会话，默认排除浏览器；`DOTISLE_POC_SOURCE` 可限定媒体来源。
+
+当系统缺失 `Windows.Media.Control.dll`（如部分精简版 Windows 镜像中 `GlobalSystemMediaTransportControlsSessionManager.RequestAsync()` 返回 `REGDB_E_CLASSNOTREG` / `0x80040154`）或 GSMTC 不可用时，内核不再锁死在 `mediaMode = "unavailable"`，而是自动切换到**桌面播放器降级采集通道**（对应 `capabilities.exclusiveAdapters = true`，不以 GSMTC 可用为前置条件），并在 `/api/v1/state` 的 `mediaBackend` 中标明当前后端（如 `Windows GSMTC`、`Desktop Fallback (Netease CDP)`、`Desktop Fallback (Netease Native)`、`Desktop Fallback (QQ Transport)`、`Desktop Fallback (Window/UIA)`）：
+
+- **网易云音乐（`cloudmusic.exe`）**：
+  - **免参数默认路径**：未带调试参数启动时，自动组合 `cloudmusic.dll` 只读原生时间轴（`NeteaseNative`）与窗口标题/UI Automation（`NeteaseWindow`）采集曲目、歌手、播放状态、精确进度与无焦点拖动/控制，并无缝接入本地/在线歌词管线及喜欢（`Ctrl+L`）操作；
+  - **可选 CDP 静默路径（`--remote-debugging-port=9223`，端口由 `NeteaseCdpPort` 配置）**：不仅提供精确进度同步与跳转，在 SMTC 缺失的降级模式下还可直接读取 `songId`、曲目名、歌手、专辑、封面 URL、播放状态，并支持通过 CDP 触发播放/暂停/切歌控制；当 9223 端口未监听时自动无感回退至窗口标题 + 原生/UIA，无需用户强制配置。
+- **QQ 音乐（`QQMusic.exe`）**：通过只读本地传输管道（`QQMusicTransportServer`）采集曲目、歌手、专辑、精确进度与实时歌词，管道未连接时回退到窗口标题解析。
+- **常见桌面播放器**：兼容酷狗（`KuGou.exe`）、酷我（`kwmusic.exe`）、Spotify（`Spotify.exe`）、foobar2000（`foobar2000.exe`）、汽水音乐、MusicBee、AIMP、YesPlayMusic、LX Music、PotPlayer 等常见 `曲目 - 歌手` / `歌手 - 曲目` 窗口标题格式，接入本地/在线歌词与媒体键（`VK_MEDIA_*`）控制回退。
+- 仅当 GSMTC 不可用且无任何可用降级通道（例如来源过滤排除了全部受支持桌面播放器或处于隔离测试模式）时，才回退为 `mediaMode = "unavailable"`。
 
 `src/sources.cpp` 支持全部/指定播放器、独立浏览器开关、排除列表与旧版 `AllowedSources` 迁移。`SelectedSources` 按基线以数组写入文件，管道 `update` 接收数组，`state.settings` 适配 Go 的分号文本读取方式。切换来源规则后重新选择会话。`LocalFolders` 按设置顺序在本地目录内直接匹配 LRC，最后回退至 `Data/Lyrics`。增删目录不必切歌；不递归扫描、不索引曲库。
 
@@ -44,7 +53,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Cpp/island-core/package-prev
 
 `src/lyrics.cpp` 读取便携包 `Data/Lyrics/歌手 - 歌名.lrc` 或 `Data/Lyrics/歌名.lrc`，支持 UTF-8、多个时间标签、毫秒 offset、同戳翻译和增强 LRC 逐字时间标签。切歌时加载，`WordHighlight` 结合 DirectWrite 命中位置做高亮，支持 `Translation`、`LyricProgressColor` 和 `FontSize`。可通过 `--data-dir` 指定数据目录；`DOTISLE_POC_MEDIA_DIR` 只覆盖歌词根目录。WIC 在后台解码 192² 预乘封面。渲染器与管道使用同一份快照。歌词和进度更新不重置 Energy；流光结束后，M/L 档仍按秒更新播放时间，有逐字歌词时按需更新高亮。
 
-实播右击打开菜单。展开卡的播放、上/下一首、可寻址进度条和管道 `media` 指令会控制实际会话。音频按钮点击切换默认播放设备静音，悬停滚轮每格调整 2%；测试管道禁止写入系统音量。实播收藏暂不可用。`state.mediaMode` 区分 `demo`、`starting`、`live` 和 `unavailable`。
+实播右击打开菜单。展开卡的播放、上/下一首、可寻址进度条和管道 `media` 指令会控制实际会话（降级模式下自动复用网易云 CDP / UIA 或系统媒体键 `VK_MEDIA_*` 回退）。音频按钮点击切换默认播放设备静音，悬停滚轮每格调整 2%；测试管道禁止写入系统音量。网易云实播支持通过喜欢按钮或 `favorite` 命令触发 `Ctrl+L` 收藏。`state.mediaMode` 区分 `demo`、`starting`、`live` 和 `unavailable`。
 
 ## 数据与接口
 

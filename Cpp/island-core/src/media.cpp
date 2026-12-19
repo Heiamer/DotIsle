@@ -1,4 +1,6 @@
 #include "media.h"
+#include "media_fallback.h"
+#include "handles.h"
 #include "lyrics.h"
 #include "online_lyrics.h"
 #include "qq_transport.h"
@@ -6,6 +8,7 @@
 #include "netease_native.h"
 #include "netease_window.h"
 #include "sources.h"
+#include <winhttp.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -33,14 +36,8 @@ template <class Operation> auto awaitResult(const Operation& operation) {
     return operation.GetResults();
 }
 
-std::shared_ptr<Artwork> decode(const IRandomAccessStreamReference& thumbnail) {
-    if (!thumbnail) return {};
-    auto stream = awaitResult(thumbnail.OpenReadAsync());
-    const auto length = stream.Size();
-    if (!length || length > 4 * 1024 * 1024) return {};
-    const auto count = static_cast<uint32_t>(length);
-    auto bytes = awaitResult(stream.ReadAsync(Buffer(count), count, InputStreamOptions::None));
-    if (bytes.Length() != count) return {};
+std::shared_ptr<Artwork> decodeBytes(const uint8_t* data, uint32_t count) {
+    if (!data || !count || count > 4 * 1024 * 1024) return {};
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICStream> source;
     ComPtr<IWICBitmapDecoder> decoder;
@@ -50,7 +47,7 @@ std::shared_ptr<Artwork> decode(const IRandomAccessStreamReference& thumbnail) {
     constexpr UINT side = Artwork::side;
     UINT width{}, height{};
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
-        FAILED(wic->CreateStream(&source)) || FAILED(source->InitializeFromMemory(bytes.data(), count)) ||
+        FAILED(wic->CreateStream(&source)) || FAILED(source->InitializeFromMemory(const_cast<BYTE*>(data), count)) ||
         FAILED(wic->CreateDecoderFromStream(source.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
         FAILED(decoder->GetFrame(0, &image)) || FAILED(image->GetSize(&width, &height)) || !width || !height ||
         UINT64(width) * height > 16777216 || FAILED(wic->CreateBitmapScaler(&scaler)) ||
@@ -62,6 +59,127 @@ std::shared_ptr<Artwork> decode(const IRandomAccessStreamReference& thumbnail) {
     auto art = std::make_shared<Artwork>();
     if (FAILED(converter->CopyPixels(nullptr, side * 4, side * side * 4, art->pixels.data()))) return {};
     return art;
+}
+
+std::shared_ptr<Artwork> decode(const IRandomAccessStreamReference& thumbnail) {
+    if (!thumbnail) return {};
+    auto stream = awaitResult(thumbnail.OpenReadAsync());
+    const auto length = stream.Size();
+    if (!length || length > 4 * 1024 * 1024) return {};
+    const auto count = static_cast<uint32_t>(length);
+    auto bytes = awaitResult(stream.ReadAsync(Buffer(count), count, InputStreamOptions::None));
+    if (bytes.Length() != count) return {};
+    return decodeBytes(bytes.data(), count);
+}
+
+std::shared_ptr<Artwork> fetchCoverFromUrl(const std::wstring& url) {
+    if (!isTrustedNeteaseCoverUrl(url)) return {};
+    URL_COMPONENTSW parts{};
+    parts.dwStructSize = sizeof(parts);
+    wchar_t host[256]{};
+    wchar_t path[2048]{};
+    parts.lpszHostName = host;
+    parts.dwHostNameLength = ARRAYSIZE(host);
+    parts.lpszUrlPath = path;
+    parts.dwUrlPathLength = ARRAYSIZE(path);
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &parts)) return {};
+    const bool https = (parts.nScheme == INTERNET_SCHEME_HTTPS);
+    if (!https && parts.nScheme != INTERNET_SCHEME_HTTP) return {};
+
+    UniqueWinHttp session(WinHttpOpen(L"DotIsle/5.6.3 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
+                                      WINHTTP_NO_PROXY_BYPASS, 0));
+    if (!session) return {};
+    WinHttpSetTimeouts(session.get(), 600, 600, 800, 1200);
+    UniqueWinHttp conn(WinHttpConnect(session.get(), host, parts.nPort, 0));
+    if (!conn) return {};
+    UniqueWinHttp req(WinHttpOpenRequest(conn.get(), L"GET", path[0] ? path : L"/", nullptr, WINHTTP_NO_REFERER,
+                                         WINHTTP_DEFAULT_ACCEPT_TYPES, https ? WINHTTP_FLAG_SECURE : 0));
+    if (!req) return {};
+    if (!WinHttpSendRequest(req.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(req.get(), nullptr))
+        return {};
+
+    DWORD status = 0, stSize = sizeof(status);
+    WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                        &status, &stSize, WINHTTP_NO_HEADER_INDEX);
+    if (status != 200) return {};
+
+    std::vector<uint8_t> bytes;
+    constexpr size_t kMaxCoverBytes = 4 * 1024 * 1024;
+    while (bytes.size() < kMaxCoverBytes) {
+        uint8_t chunk[8192];
+        DWORD read = 0;
+        if (!WinHttpReadData(req.get(), chunk, sizeof(chunk), &read) || read == 0) break;
+        if (bytes.size() + read > kMaxCoverBytes) return {};
+        bytes.insert(bytes.end(), chunk, chunk + read);
+    }
+    if (bytes.empty()) return {};
+    return decodeBytes(bytes.data(), static_cast<uint32_t>(bytes.size()));
+}
+
+bool sendMediaKey(WORD vk) {
+    INPUT inputs[2]{};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = vk;
+    inputs[0].ki.dwFlags = KEYEVENTF_EXTENDEDKEY;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = vk;
+    inputs[1].ki.dwFlags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP;
+    return SendInput(2, inputs, sizeof(INPUT)) == 2;
+}
+
+std::optional<ParsedDesktopTrack> scanDesktopPlayerWindows(const MediaPolicy* policy, std::wstring_view pinned) {
+    struct Ctx {
+        const MediaPolicy* policy;
+        std::wstring_view pinned;
+        std::optional<ParsedDesktopTrack> best;
+        size_t bestPriority = SIZE_MAX;
+    } ctx{policy, pinned, std::nullopt, SIZE_MAX};
+
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<Ctx*>(lp);
+            if (!IsWindowVisible(hwnd)) return TRUE;
+            const int len = GetWindowTextLengthW(hwnd);
+            if (len <= 0 || len > 512) return TRUE;
+            std::wstring title(static_cast<size_t>(len) + 1, L'\0');
+            const int copied = GetWindowTextW(hwnd, title.data(), static_cast<int>(title.size()));
+            if (copied <= 0) return TRUE;
+            title.resize(static_cast<size_t>(copied));
+
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (!pid) return TRUE;
+            UniqueHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+            if (!proc) return TRUE;
+            wchar_t path[1024]{};
+            DWORD pathLen = ARRAYSIZE(path);
+            if (!QueryFullProcessImageNameW(proc.get(), 0, path, &pathLen) || pathLen == 0) return TRUE;
+
+            const std::wstring_view exeView(path, pathLen);
+            auto rule = matchDesktopPlayerExe(exeView);
+            if (!rule) return TRUE;
+            if (c->policy && !c->policy->allows(rule->canonicalSource, c->pinned)) return TRUE;
+
+            size_t priority = kSupportedDesktopPlayers.size();
+            for (size_t i = 0; i < kSupportedDesktopPlayers.size(); ++i) {
+                if (kSupportedDesktopPlayers[i].exeLower == rule->exeLower) {
+                    priority = i;
+                    break;
+                }
+            }
+            if (priority >= c->bestPriority) return TRUE;
+
+            if (auto parsed = parseDesktopWindowTitle(exeView, title)) {
+                c->best = std::move(parsed);
+                c->bestPriority = priority;
+                if (priority == 0) return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+
+    return ctx.best;
 }
 
 struct Backend {
@@ -105,10 +223,17 @@ struct Backend {
     ULONGLONG nativeCapturedMs = 0, nextNativeProbe = 0;
     std::wstring qqSongId;
     DWORD cdpPid = 0;
-    std::wstring cdpSongId;
+    std::wstring cdpSongId, cdpTitle, cdpArtist, cdpAlbum, cdpCoverUrl;
     bool cdpCanSeek = false;
+    bool cdpHasTimeline = false;
+    bool cdpPlaying = false;
     double cdpPosition = 0.0, cdpDuration = 0.0;
     ULONGLONG cdpCapturedMs = 0, nextCdpProbe = 0;
+    std::wstring lastCoverUrl;
+    GsmtcFallbackTracker fallbackTracker;
+    std::atomic<bool>* gsmtcAvailablePtr = nullptr;
+    std::atomic<bool>* exclusiveAdaptersPtr = nullptr;
+    bool fallbackActiveSession = false;
     Playback sample;
     std::shared_ptr<std::atomic<bool>> changed = std::make_shared<std::atomic<bool>>(true);
     Session::MediaPropertiesChanged_revoker listener;
@@ -328,12 +453,342 @@ struct Backend {
         }
     }
 
+    uint16_t cdpPort() const { return policy ? policy->neteaseCdpPort : NeteaseCdp::kDefaultPort; }
+
+    Playback snapshotDesktopFallback(bool force, bool reload) {
+        const bool fallbackAllowed = !testMode && hasSupportedDesktopFallbackSource(policy.get(), pinned);
+        if (exclusiveAdaptersPtr) exclusiveAdaptersPtr->store(fallbackAllowed, std::memory_order_relaxed);
+        if (!fallbackAllowed) {
+            sample = {};
+            sample.failed = true;
+            sample.backend = std::wstring(mediaBackendLabel(MediaBackendKind::unavailable));
+            lastSessionCount = 0;
+            lastSessionIndex = 0;
+            fallbackActiveSession = false;
+            return sample;
+        }
+
+        struct FallbackTrack {
+            MediaBackendKind kind = MediaBackendKind::desktopWindow;
+            std::wstring source;
+            std::wstring title;
+            std::wstring artist;
+            std::wstring album;
+            std::wstring songId;
+            std::wstring coverUrl;
+            std::wstring inlineLyric;
+            bool playing = false;
+            bool hasTimeline = false;
+            bool canSeek = false;
+            double position = 0.0;
+            double duration = 0.0;
+            ULONGLONG capturedMs = 0;
+        };
+
+        std::optional<FallbackTrack> found;
+        ULONGLONG tick = GetTickCount64();
+
+        // 1. 优先尝试网易云音乐（CDP -> 原生只读内存 + 窗口标题）
+        if (policy && policy->allows(L"cloudmusic.exe", pinned)) {
+            const uint16_t port = cdpPort();
+            if (force || tick >= nextCdpProbe) {
+                nextCdpProbe = tick + (cdpPid ? 350 : 1000);
+                if (auto pid = NeteaseCdp::findListenerPid(port)) {
+                    if (auto tl = NeteaseCdp::readTimeline(*pid, port)) {
+                        cdpPid = *pid;
+                        cdpSongId = tl->songId;
+                        cdpTitle = tl->title;
+                        cdpArtist = tl->artist;
+                        cdpAlbum = tl->album;
+                        cdpCoverUrl = tl->coverUrl;
+                        cdpPosition = tl->position;
+                        cdpDuration = tl->duration;
+                        cdpPlaying = tl->playing;
+                        cdpHasTimeline = tl->hasTimeline;
+                        cdpCanSeek = tl->controlReady;
+                        cdpCapturedMs = tl->capturedMs;
+                    } else {
+                        cdpCanSeek = false;
+                        cdpHasTimeline = false;
+                        cdpDuration = 0.0;
+                    }
+                } else {
+                    cdpPid = 0;
+                    cdpSongId.clear();
+                    cdpTitle.clear();
+                    cdpArtist.clear();
+                    cdpAlbum.clear();
+                    cdpCoverUrl.clear();
+                    cdpCanSeek = false;
+                    cdpHasTimeline = false;
+                    cdpDuration = 0.0;
+                }
+            }
+            tick = GetTickCount64();
+            if (cdpPid && !cdpSongId.empty() && !cdpTitle.empty() && tick >= cdpCapturedMs &&
+                tick - cdpCapturedMs < 5000) {
+                FallbackTrack t;
+                t.kind = MediaBackendKind::neteaseCdp;
+                t.source = L"cloudmusic.exe";
+                t.title = cdpTitle;
+                t.artist = cdpArtist;
+                t.album = cdpAlbum;
+                t.songId = cdpSongId;
+                t.coverUrl = cdpCoverUrl;
+                t.playing = cdpPlaying;
+                t.hasTimeline = cdpHasTimeline && cdpDuration > 0.0;
+                t.position = cdpPosition;
+                t.duration = cdpDuration;
+                t.canSeek = cdpCanSeek || cdpDuration > 0.0;
+                t.capturedMs = cdpCapturedMs;
+                found = std::move(t);
+            }
+
+            if (!found) {
+                if (force || tick >= nextNativeProbe) {
+                    nextNativeProbe = tick + 150;
+                    auto acceptNative = [&](const NeteaseNativeSample& ns) -> bool {
+                        if (!prevTrackSongId.empty() && ns.songId == prevTrackSongId) return false;
+                        nativeSongId = ns.songId;
+                        nativePosition = ns.position;
+                        nativeDuration = ns.duration;
+                        nativePlaying = ns.playing;
+                        nativeCapturedMs = ns.capturedMs;
+                        return true;
+                    };
+                    bool readOk = false;
+                    if (nativeTarget) {
+                        if (auto ns = NeteaseNative::read(*nativeTarget)) {
+                            readOk = acceptNative(*ns);
+                        }
+                    }
+                    if (!readOk) {
+                        auto players = NeteaseNative::findPlayers();
+                        for (const auto& target : players) {
+                            if (auto ns = NeteaseNative::read(target)) {
+                                nativeTarget = target;
+                                if (acceptNative(*ns)) {
+                                    readOk = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!readOk && !players.empty()) nativeTarget = players.front();
+                        if (players.empty()) nativeTarget.reset();
+                    }
+                }
+                if (nativeTarget) {
+                    if (auto meta = NeteaseWindow::metadata(*nativeTarget)) {
+                        tick = GetTickCount64();
+                        const bool nativeFresh = nativeDuration > 0.0 && !nativeSongId.empty() &&
+                                                 tick >= nativeCapturedMs && tick - nativeCapturedMs < 2000;
+                        FallbackTrack t;
+                        t.kind = nativeFresh ? MediaBackendKind::neteaseNative : MediaBackendKind::desktopWindow;
+                        t.source = L"cloudmusic.exe";
+                        t.title = meta->first;
+                        t.artist = meta->second;
+                        if (nativeFresh) {
+                            t.songId = nativeSongId;
+                            t.playing = nativePlaying;
+                            t.hasTimeline = true;
+                            t.position = nativePosition;
+                            t.duration = nativeDuration;
+                            t.capturedMs = nativeCapturedMs;
+                            t.canSeek = true;
+                        } else {
+                            t.playing = true;
+                            t.hasTimeline = false;
+                            t.canSeek = true;
+                        }
+                        found = std::move(t);
+                    }
+                }
+            }
+        }
+
+        // 2. 尝试 QQ 音乐本地只读管道
+        if (!found && policy && policy->allows(L"QQMusic.exe", pinned)) {
+            if (auto q = qq.poll(true, GetTickCount64())) {
+                FallbackTrack t;
+                t.kind = MediaBackendKind::qqTransport;
+                t.source = L"QQMusic.exe";
+                t.title = q->title;
+                t.artist = q->artist;
+                t.album = q->album;
+                t.songId = q->songId;
+                t.inlineLyric = q->lyric;
+                t.playing = q->playing;
+                t.hasTimeline = q->hasProgress && q->duration > 0.0;
+                t.position = q->position;
+                t.duration = q->duration;
+                t.capturedMs = q->updatedMs;
+                t.canSeek = q->duration > 0.0;
+                found = std::move(t);
+            }
+        }
+
+        // 3. 通用桌面播放器窗口标题回退（QQ 音乐 / 酷狗 / 酷我 / Spotify / foobar2000 等）
+        if (!found) {
+            if (auto parsed = scanDesktopPlayerWindows(policy.get(), pinned)) {
+                FallbackTrack t;
+                t.kind = MediaBackendKind::desktopWindow;
+                t.source = std::move(parsed->source);
+                t.title = std::move(parsed->title);
+                t.artist = std::move(parsed->artist);
+                t.playing = true;
+                t.hasTimeline = false;
+                found = std::move(t);
+            }
+        }
+
+        if (!found) {
+            sample = {};
+            sample.ready = true;
+            sample.failed = false;
+            sample.backend = std::wstring(mediaBackendLabel(MediaBackendKind::desktopWindow));
+            lastSessionCount = 0;
+            lastSessionIndex = 0;
+            fallbackActiveSession = false;
+            return sample;
+        }
+
+        normalizeMetadata(found->source, found->title, found->artist);
+        const std::wstring key = found->source + L"\n" + found->title + L"\n" + found->artist + L"\n" + found->album;
+        const bool switched = sample.key != key;
+        if (switched) {
+            sample = {};
+            sample.ready = true;
+            sample.failed = false;
+            sample.key = key;
+            sample.source = found->source;
+            sample.title = found->title;
+            sample.artist = found->artist;
+            sampleAlbum = found->album;
+            lastCoverUrl.clear();
+            trackStartedUnixMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count();
+            loadLyrics();
+            sample.coverVersion = ++coverVersion;
+            timed = false;
+        } else if (reload) {
+            loadLyrics();
+        }
+
+        sample.ready = true;
+        sample.failed = false;
+        sample.backend = std::wstring(mediaBackendLabel(found->kind));
+        sample.playing = found->playing;
+        sample.rate = 1.0;
+
+        if (!found->coverUrl.empty() && found->coverUrl != lastCoverUrl) {
+            lastCoverUrl = found->coverUrl;
+            if (auto art = fetchCoverFromUrl(found->coverUrl)) {
+                sample.artwork = std::move(art);
+                sample.coverVersion = ++coverVersion;
+            }
+        }
+
+        const auto now = Clock::now();
+        if (!sample.title.empty() && policy && policy->onlineLyrics) {
+            const bool songIdArrived = !found->songId.empty() && found->songId != onlineRequestedSongId;
+            if ((!onlineAttempted && (lyrics.empty() || enrichedDuration <= 0.0)) || songIdArrived) {
+                onlineAttempted = true;
+                onlineRequestedSongId = found->songId;
+                ++trackGen;
+                onlineAppliedRevision = 0;
+                lyrics = {};
+                online.request(trackGen, sample.key, sample.source, sample.artist, sample.title, sampleAlbum,
+                               found->songId, found->duration > 0.0 ? found->duration : sample.duration, folder);
+            } else if (auto res = online.poll(trackGen)) {
+                if (res->key == sample.key) {
+                    if (res->revision > onlineAppliedRevision && !res->lrc.empty()) {
+                        lyrics.parse(res->lrc);
+                        onlineAppliedRevision = res->revision;
+                    }
+                    if (res->durationSeconds > 0.0) enrichedDuration = res->durationSeconds;
+                }
+            }
+        }
+
+        if (found->hasTimeline && found->duration > 0.0) {
+            sample.duration = found->duration;
+            const ULONGLONG nowTick = GetTickCount64();
+            const double extra =
+                (found->playing && nowTick >= found->capturedMs) ? (nowTick - found->capturedMs) / 1000.0 : 0.0;
+            sample.position = std::clamp(found->position + extra, 0.0, found->duration);
+            synthPosition = sample.position;
+            synthAnchor = now;
+            synthActive = true;
+        } else {
+            const double fallbackDur = found->duration > 0.0    ? found->duration
+                                       : enrichedDuration > 0.0 ? enrichedDuration
+                                                                : lyrics.estimatedDuration();
+            sample.duration = fallbackDur;
+            if (!synthActive) {
+                synthActive = true;
+                synthAnchor = now;
+            } else {
+                if (sample.playing) {
+                    synthPosition += std::chrono::duration<double>(now - synthAnchor).count();
+                }
+                synthAnchor = now;
+            }
+            if (fallbackDur > 0.0) synthPosition = std::clamp(synthPosition, 0.0, fallbackDur);
+            sample.position = synthPosition;
+        }
+        sample.canSeek = found->canSeek || sample.duration > 0.0;
+
+        auto cue = lyrics.at(sample.position + settings.offset.load() / 1000.);
+        sample.line = !cue.text.empty() ? std::wstring(cue.text) : found->inlineLyric;
+        sample.translation = cue.translation;
+        sample.nextLine = cue.next;
+        sample.wordStart = cue.start;
+        sample.wordEnd = cue.end;
+        sample.wordFraction = cue.fraction;
+        sample.wordDuration = cue.duration;
+
+        lastSessionCount = 1;
+        lastSessionIndex = 0;
+        fallbackActiveSession = true;
+        return sample;
+    }
+
     Playback snapshot(bool force) {
         auto next = settings.mediaPolicy.load();
         bool reload = policy && policy != next && policy->folders != next->folders;
         force |= policy != next;
         policy = std::move(next);
-        auto selected = select();
+        if (exclusiveAdaptersPtr) {
+            exclusiveAdaptersPtr->store(!testMode && hasSupportedDesktopFallbackSource(policy.get(), pinned),
+                                        std::memory_order_relaxed);
+        }
+
+        const auto probeNow = Clock::now();
+        if (!fallbackTracker.shouldProbeGsmtc(probeNow)) {
+            return snapshotDesktopFallback(force, reload);
+        }
+
+        Session selected{nullptr};
+        try {
+            selected = select();
+            fallbackTracker.recordGsmtcSuccess();
+            if (gsmtcAvailablePtr) gsmtcAvailablePtr->store(true, std::memory_order_relaxed);
+            fallbackActiveSession = false;
+        } catch (const winrt::hresult_error& error) {
+            fallbackTracker.recordGsmtcFailure(static_cast<uint32_t>(error.code()), Clock::now());
+            switchSession(nullptr);
+            manager = nullptr;
+            if (fallbackTracker.enteredFallbackJustNow()) {
+                std::fprintf(stderr, "GSMTC unavailable (0x%08lX); switching to desktop player fallback\n",
+                             static_cast<unsigned long>(error.code()));
+            }
+            if (fallbackTracker.inFallbackMode()) {
+                if (gsmtcAvailablePtr) gsmtcAvailablePtr->store(false, std::memory_order_relaxed);
+                return snapshotDesktopFallback(force, reload);
+            }
+            throw;
+        }
         if (!selected && active && !force) {
             if (missingSince == Clock::time_point{}) missingSince = Clock::now();
             if (Clock::now() - missingSince < 900ms) return sample;
@@ -344,6 +799,8 @@ struct Backend {
         else if (active && reload)
             loadLyrics();
         sample.ready = true;
+        sample.failed = false;
+        sample.backend = std::wstring(mediaBackendLabel(MediaBackendKind::gsmtc));
         if (!active) {
             bool allowQq = !testMode && pinned.empty() && policy && policy->allows(L"QQMusic.exe", pinned);
             if (auto q = qq.poll(allowQq, GetTickCount64())) {
@@ -353,6 +810,7 @@ struct Backend {
                     sample = {};
                     sample.ready = true;
                     sample.source = L"QQMusic.exe";
+                    sample.backend = std::wstring(mediaBackendLabel(MediaBackendKind::qqTransport));
                     sample.title = q->title;
                     sample.artist = q->artist;
                     sample.key = qKey;
@@ -360,6 +818,7 @@ struct Backend {
                     qqSongId = q->songId;
                     loadLyrics();
                 }
+                sample.backend = std::wstring(mediaBackendLabel(MediaBackendKind::qqTransport));
                 sample.playing = q->playing;
                 sample.rate = 1.0;
                 sample.duration = q->duration;
@@ -546,22 +1005,26 @@ struct Backend {
             }
             if (!usedNeteaseTimeline && tick >= nextCdpProbe) {
                 nextCdpProbe = tick + 1000;
-                if (auto pid = NeteaseCdp::findListenerPid()) {
-                    if (auto tl = NeteaseCdp::readTimeline(*pid)) {
+                const uint16_t port = cdpPort();
+                if (auto pid = NeteaseCdp::findListenerPid(port)) {
+                    if (auto tl = NeteaseCdp::readTimeline(*pid, port); tl && tl->hasTimeline) {
                         cdpPid = *pid;
                         cdpSongId = tl->songId;
                         cdpPosition = tl->position;
                         cdpDuration = tl->duration;
                         cdpCanSeek = tl->controlReady;
+                        cdpHasTimeline = tl->hasTimeline;
                         cdpCapturedMs = tl->capturedMs;
                     } else {
                         cdpCanSeek = false;
+                        cdpHasTimeline = false;
                         cdpDuration = 0.0;
                     }
                 } else {
                     cdpPid = 0;
                     cdpSongId.clear();
                     cdpCanSeek = false;
+                    cdpHasTimeline = false;
                     cdpDuration = 0.0;
                 }
             }
@@ -652,7 +1115,73 @@ struct Backend {
     }
 
     bool send(Control control, double seconds) {
-        if (!active || blankSince != Clock::time_point{}) return false;
+        if (blankSince != Clock::time_point{}) return false;
+        const bool isNetease = !sample.source.empty() && (sample.source.find(L"cloudmusic") != std::wstring::npos ||
+                                                          sample.source.find(L"CloudMusic") != std::wstring::npos ||
+                                                          sample.source.find(L"Netease") != std::wstring::npos ||
+                                                          sample.source.find(L"netease") != std::wstring::npos);
+        if (!active) {
+            if (sample.key.empty() || testMode) return false;
+            switch (control) {
+            case Control::play:
+            case Control::previous:
+            case Control::next: {
+                const char* actionAscii =
+                    control == Control::play ? "play" : (control == Control::previous ? "previous" : "next");
+                const wchar_t* actionWide =
+                    control == Control::play ? L"play" : (control == Control::previous ? L"previous" : L"next");
+                const WORD vk = control == Control::play       ? VK_MEDIA_PLAY_PAUSE
+                                : control == Control::previous ? VK_MEDIA_PREV_TRACK
+                                                               : VK_MEDIA_NEXT_TRACK;
+                if (isNetease && pinned.empty()) {
+                    if (cdpPid && NeteaseCdp::control(cdpPid, cdpPort(), actionAscii)) {
+                        refreshNeteaseTimelineAfterSeek();
+                        return true;
+                    }
+                    if (!nativeTarget) {
+                        auto players = NeteaseNative::findPlayers();
+                        if (!players.empty()) nativeTarget = players.front();
+                    }
+                    if (nativeTarget && NeteaseWindow::invokeControl(*nativeTarget, actionWide)) {
+                        refreshNeteaseTimelineAfterSeek();
+                        return true;
+                    }
+                }
+                if (sendMediaKey(vk)) {
+                    if (isNetease) refreshNeteaseTimelineAfterSeek();
+                    return true;
+                }
+                return false;
+            }
+            case Control::seek: {
+                if (seconds < 0 || (sample.duration > 0 && seconds > sample.duration)) return false;
+                if (isNetease && pinned.empty()) {
+                    if (!nativeTarget) {
+                        auto players = NeteaseNative::findPlayers();
+                        if (!players.empty()) nativeTarget = players.front();
+                    }
+                    if (nativeTarget && sample.duration > 0.0 &&
+                        NeteaseWindow::seek(*nativeTarget, seconds, sample.duration)) {
+                        refreshNeteaseTimelineAfterSeek();
+                        return true;
+                    }
+                    if (cdpPid && cdpCanSeek && !cdpSongId.empty() &&
+                        NeteaseCdp::seek(cdpPid, cdpPort(), cdpSongId, seconds)) {
+                        refreshNeteaseTimelineAfterSeek();
+                        return true;
+                    }
+                }
+                if (pinned.empty() && sample.duration > 0.0) {
+                    synthPosition = seconds;
+                    synthAnchor = Clock::now();
+                    return true;
+                }
+                return false;
+            }
+            default:
+                return false;
+            }
+        }
         switch (control) {
         case Control::play:
             return awaitResult(active.TryTogglePlayPauseAsync());
@@ -662,10 +1191,6 @@ struct Backend {
             return awaitResult(active.TrySkipNextAsync());
         case Control::seek: {
             if (seconds < 0 || (sample.duration > 0 && seconds > sample.duration)) return false;
-            bool isNetease = !sample.source.empty() && (sample.source.find(L"cloudmusic") != std::wstring::npos ||
-                                                        sample.source.find(L"CloudMusic") != std::wstring::npos ||
-                                                        sample.source.find(L"Netease") != std::wstring::npos ||
-                                                        sample.source.find(L"netease") != std::wstring::npos);
             if (isNetease && !testMode && pinned.empty()) {
                 if (!nativeTarget) {
                     auto players = NeteaseNative::findPlayers();
@@ -677,7 +1202,7 @@ struct Backend {
                     return true;
                 }
                 if (cdpPid && cdpCanSeek && !cdpSongId.empty() &&
-                    NeteaseCdp::seek(cdpPid, NeteaseCdp::kDefaultPort, cdpSongId, seconds)) {
+                    NeteaseCdp::seek(cdpPid, cdpPort(), cdpSongId, seconds)) {
                     refreshNeteaseTimelineAfterSeek();
                     return true;
                 }
@@ -751,6 +1276,8 @@ void Media::cycleSession() {
 void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
     Backend backend(settings);
     backend.lockedSlotPtr = &lockedSessionSlot;
+    backend.gsmtcAvailablePtr = &gsmtcAvailable;
+    backend.exclusiveAdaptersPtr = &exclusiveAdaptersAvailable;
     unsigned failures{};
     while (!stop.stop_requested()) {
         Command command{};
@@ -789,6 +1316,7 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
                 backend.manager = nullptr;
             }
             current.failed = true;
+            current.backend = std::wstring(mediaBackendLabel(MediaBackendKind::unavailable));
         }
         if (command.id) {
             auto previous = receipt.load();
@@ -796,7 +1324,7 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
                 receipt.compare_exchange_strong(previous, (command.id << 1) | uint64_t(sent));
             PostMessageW(window, changed, 0, 0);
         }
-        auto delay = failures >= 3                              ? 2s
+        auto delay = (failures >= 3 || current.failed)          ? 2s
                      : sent && command.control == Control::seek ? 0ms
                      : current.playing                          ? 90ms
                                                                 : 600ms;
