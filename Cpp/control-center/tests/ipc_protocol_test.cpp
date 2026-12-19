@@ -601,6 +601,54 @@ int main() {
         CC_CHECK(secLive.dataDirectory == R"(D:\DotIsle\ValidatedData)");
     }
 
+    // 11. Honest offline defaults, encodePageSeenRequest, renderHealth & pendingPage snapshot parsing
+    {
+        IslandLiveSnapshot fresh{};
+        CC_CHECK(!fresh.connected);
+        CC_CHECK(!fresh.islandVisible);
+        CC_CHECK(fresh.title.empty());
+        CC_CHECK(fresh.artist.empty());
+        CC_CHECK(fresh.currentLine.empty());
+        CC_CHECK(!fresh.notificationListening);
+        CC_CHECK(fresh.notificationAccess != "granted");
+        CC_CHECK(!fresh.renderHealth.tripped);
+        CC_CHECK(fresh.pendingPage.empty());
+        CC_CHECK(fresh.pendingRequestId == 0);
+
+        const auto seenReq = encodePageSeenRequest(42);
+        CC_CHECK(!seenReq.empty() && seenReq.back() == '\n');
+        auto seenParsed = parseJson(seenReq);
+        CC_CHECK(seenParsed && seenParsed->find("command")->asString() == "pageSeen");
+        CC_CHECK(seenParsed->find("value")->find("requestId")->asNumber() == 42.0);
+
+        const auto retryReq = encodeRenderRetryRequest();
+        auto retryParsed = parseJson(retryReq);
+        CC_CHECK(retryParsed && retryParsed->find("command")->asString() == "renderRetry");
+
+        const std::string healthSnap = R"json({
+            "success": true,
+            "pendingPage": "todos",
+            "pendingRequestId": 99,
+            "renderHealth": {
+                "tripped": true,
+                "failures": 4,
+                "lastError": "DXGI_ERROR_DEVICE_REMOVED",
+                "logPath": "C:\\Users\\DotIsle\\render.log"
+            }
+        })json";
+        auto healthVal = parseJson(healthSnap);
+        CC_CHECK(healthVal.has_value());
+        SettingsStore healthStore{};
+        applyStateSnapshot(*healthVal, fresh, healthStore);
+        CC_CHECK(fresh.connected);
+        CC_CHECK(fresh.pendingPage == "todos");
+        CC_CHECK(fresh.pendingRequestId == 99);
+        CC_CHECK(fresh.renderHealth.tripped);
+        CC_CHECK(fresh.renderHealth.failures == 4);
+        CC_CHECK(fresh.renderHealth.lastError == "DXGI_ERROR_DEVICE_REMOVED");
+        CC_CHECK(fresh.renderHealth.logPath == R"(C:\Users\DotIsle\render.log)");
+    }
+
     std::cout << "ipc_protocol_test PASSED\n";
     return 0;
 }

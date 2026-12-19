@@ -457,6 +457,122 @@ int main() {
         CC_CHECK(state.live.imFeedback == "已置顶微信窗口");
     }
 
+    // 7. --warm CLI flag parsing, pendingPage routing + pageSeen ack + dedup, launchIsland & renderRetry
+    {
+        // 7a. parseControlCenterArgs
+        {
+            const auto opts = parseControlCenterArgs({"DotIsle.Center.Native.exe", "--warm", "--data-dir", "/tmp/d"});
+            CC_CHECK(opts.warm);
+            CC_CHECK(opts.dataDir == "/tmp/d");
+            const auto optsEq = parseControlCenterArgs({"app", "--data-dir=/tmp/e"});
+            CC_CHECK(!optsEq.warm);
+            CC_CHECK(optsEq.dataDir == "/tmp/e");
+        }
+
+        // 7b. resolvePendingPageRoute covers canonical and legacy deep-link routes
+        {
+            const auto rTodos = resolvePendingPageRoute("todos");
+            CC_CHECK(rTodos.page == PageId::Integrations && rTodos.inboxFilter == InboxFilter::Todo);
+            const auto rNotif = resolvePendingPageRoute("notifications");
+            CC_CHECK(rNotif.page == PageId::Integrations && rNotif.inboxFilter == InboxFilter::Notice);
+            const auto rFocus = resolvePendingPageRoute("focus");
+            CC_CHECK(rFocus.page == PageId::Integrations && rFocus.inboxFilter == InboxFilter::Timer);
+            const auto rTimers = resolvePendingPageRoute("timers");
+            CC_CHECK(rTimers.page == PageId::Integrations && rTimers.inboxFilter == InboxFilter::Timer);
+            const auto rSettings = resolvePendingPageRoute("settings");
+            CC_CHECK(rSettings.page == PageId::System && !rSettings.inboxFilter.has_value());
+            const auto rIsland = resolvePendingPageRoute("island");
+            CC_CHECK(rIsland.page == PageId::IslandCore);
+            const auto rWidgets = resolvePendingPageRoute("widgets");
+            CC_CHECK(rWidgets.page == PageId::Widgets);
+            const auto rAppear = resolvePendingPageRoute("appearance");
+            CC_CHECK(rAppear.page == PageId::Appearance);
+            const auto rEmpty = resolvePendingPageRoute("");
+            CC_CHECK(rEmpty.page == PageId::Overview && !rEmpty.inboxFilter.has_value());
+        }
+
+        // 7c. pendingPage consumption -> routes page, invokes showWindow, sends pageSeen, deduplicates requestId
+        ControlCenterState state{};
+        std::vector<std::uint64_t> seenAckIds;
+        int renderRetryCalls = 0;
+        int showWindowCalls = 0;
+        int launchIslandCalls = 0;
+
+        auto ipcSend = [&](std::string_view cmd, const JsonValue& value) -> IpcResponse {
+            if (cmd == "pageSeen") {
+                if (const auto* rid = value.find("requestId"); rid && rid->isNumber()) {
+                    seenAckIds.push_back(static_cast<std::uint64_t>(rid->asNumber()));
+                }
+                return IpcResponse{true, {}, JsonValue::object(), false};
+            }
+            if (cmd == "renderRetry") {
+                ++renderRetryCalls;
+                JsonValue p = JsonValue::object();
+                p.set("success", true);
+                p.set("message", "已重新初始化渲染管线");
+                return IpcResponse{true, {}, std::move(p), false};
+            }
+            return IpcResponse{true, {}, JsonValue::object(), false};
+        };
+
+        PlatformOps ops{};
+        ops.showWindow = [&]() { ++showWindowCalls; };
+        ops.launchIsland = [&](std::string&) {
+            ++launchIslandCalls;
+            return true;
+        };
+
+        RuntimeBridge bridge(state, ipcSend, root / "contract_data", ops);
+        const auto deepLinkPayload = parseJson(R"({
+            "success": true,
+            "pendingPage": "todos",
+            "pendingRequestId": 1001,
+            "renderHealth": {
+                "tripped": true,
+                "failures": 3,
+                "lastError": "D2DERR_RECREATE_TARGET"
+            }
+        })");
+        CC_CHECK(deepLinkPayload.has_value());
+        bool changed = false;
+        CC_CHECK(bridge.applyPolledResponse(IpcResponse{true, {}, *deepLinkPayload, false}, &changed));
+        CC_CHECK(changed);
+        CC_CHECK(state.activePage == PageId::Integrations);
+        CC_CHECK(state.inboxFilter == InboxFilter::Todo);
+        CC_CHECK(showWindowCalls == 1);
+        CC_CHECK(seenAckIds.size() == 1 && seenAckIds[0] == 1001);
+        CC_CHECK(state.live.renderHealth.tripped);
+        CC_CHECK(state.live.renderHealth.failures == 3);
+
+        // Re-receiving the exact same pendingRequestId does NOT re-trigger navigation or pageSeen
+        CC_CHECK(bridge.applyPolledResponse(IpcResponse{true, {}, *deepLinkPayload, false}, &changed));
+        CC_CHECK(showWindowCalls == 1);
+        CC_CHECK(seenAckIds.size() == 1);
+
+        // renderRetry command calls island-core renderRetry and clears tripped state
+        auto callbacks = bridge.makeCallbacks();
+        callbacks.onSystemCommand("renderRetry", JsonValue(nullptr));
+        CC_CHECK(renderRetryCalls == 1);
+        CC_CHECK(!state.live.renderHealth.tripped);
+        CC_CHECK(state.live.renderHealth.failures == 0);
+        CC_CHECK(!state.systemStatusBanner.empty());
+
+        // launchIsland command invokes PlatformOps::launchIsland
+        callbacks.onSystemCommand("launchIsland", JsonValue(nullptr));
+        CC_CHECK(launchIslandCalls == 1);
+        CC_CHECK(!state.systemStatusBanner.empty());
+
+        // Offline poll resets stale live connected/renderHealth fields instead of keeping fake data
+        state.live.title = "Track";
+        state.live.isPlaying = true;
+        state.live.renderHealth.tripped = true;
+        CC_CHECK(!bridge.applyPolledResponse(IpcResponse{false, "offline", JsonValue::object(), true}));
+        CC_CHECK(!state.live.connected);
+        CC_CHECK(state.live.title.empty());
+        CC_CHECK(!state.live.isPlaying);
+        CC_CHECK(!state.live.renderHealth.tripped);
+    }
+
     fs::remove_all(root, ec);
     std::cout << "runtime_bridge_test PASSED\n";
     return 0;

@@ -402,6 +402,80 @@ int main() {
         }
     }
 
+    // 10. Global status banner across all 6 pages (offline, renderHealth.tripped, systemStatusBanner)
+    //     + honest offline Overview badge + supportsLarge gating for "特大 4×4"
+    {
+        for (PageId page : {PageId::Overview, PageId::IslandCore, PageId::Widgets,
+                            PageId::Appearance, PageId::Integrations, PageId::System}) {
+            // 10a. Offline state surfaces global banner + launch action on every page
+            ControlCenterState st{};
+            st.viewportWidth = 1200.0f;
+            st.viewportHeight = 820.0f;
+            st.activePage = page;
+            st.live.connected = false;
+
+            const auto offlineTree = computeLayout(st, theme);
+            const auto* banner = offlineTree.findById("global_status_banner");
+            const auto* launchBtn = offlineTree.findById("btn_global_launch_island");
+            const auto* header = offlineTree.findById("page_header");
+            CC_CHECK(banner != nullptr && banner->kind == LayoutItemKind::GlobalStatusBanner);
+            CC_CHECK(launchBtn != nullptr && launchBtn->interactive);
+            CC_CHECK(header != nullptr && !rectsOverlap(banner->rect, header->rect));
+
+            if (page == PageId::Overview) {
+                CC_CHECK(header->badge != "ColorOS 17 · Native");
+                CC_CHECK(offlineTree.findById("btn_hero_launch_island") != nullptr);
+            }
+
+            // 10b. Online + renderHealth.tripped surfaces global banner + renderRetry button on every page
+            st.live.connected = true;
+            st.live.renderHealth.tripped = true;
+            st.live.renderHealth.failures = 3;
+            st.live.renderHealth.lastError = "DXGI_ERROR_DEVICE_REMOVED";
+            const auto healthTree = computeLayout(st, theme);
+            const auto* hBanner = healthTree.findById("global_status_banner");
+            const auto* retryBtn = healthTree.findById("btn_global_render_retry");
+            CC_CHECK(hBanner != nullptr && hBanner->kind == LayoutItemKind::GlobalStatusBanner);
+            CC_CHECK(retryBtn != nullptr && retryBtn->interactive);
+
+            // 10c. Online + healthy + no banner message -> no global banner shown
+            st.live.renderHealth.tripped = false;
+            st.systemStatusBanner.clear();
+            const auto cleanTree = computeLayout(st, theme);
+            CC_CHECK(cleanTree.findById("global_status_banner") == nullptr);
+        }
+
+        // 10d. Verify "特大 4×4" only appears when widget kind supportsLarge
+        {
+            ControlCenterState st{};
+            st.viewportWidth = 1200.0f;
+            st.viewportHeight = 820.0f;
+            st.activePage = PageId::Widgets;
+            DesktopWidgetItem wClock{};
+            wClock.id = "w-clock";
+            wClock.kind = "clock";
+            wClock.size = "medium";
+            DesktopWidgetItem wBattery{};
+            wBattery.id = "w-battery";
+            wBattery.kind = "battery";
+            wBattery.size = "small";
+            st.store.settings().desktopWidgets = {wClock, wBattery};
+
+            st.selectedWidgetId = "w-clock";
+            const auto clockTree = computeLayout(st, theme);
+            const auto* clockSizeSeg = clockTree.findById("seg_widget_size");
+            CC_CHECK(clockSizeSeg != nullptr);
+            CC_CHECK(clockSizeSeg->options.size() == 3);
+            CC_CHECK(clockSizeSeg->options[2] == "特大 4×4");
+
+            st.selectedWidgetId = "w-battery";
+            const auto batTree = computeLayout(st, theme);
+            const auto* batSizeSeg = batTree.findById("seg_widget_size");
+            CC_CHECK(batSizeSeg != nullptr);
+            CC_CHECK(batSizeSeg->options.size() == 2);
+        }
+    }
+
     std::cout << "layout_test PASSED\n";
     return 0;
 }

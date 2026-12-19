@@ -343,9 +343,11 @@ void buildOverviewPage(
         hdr.id = "page_header";
         hdr.kind = LayoutItemKind::PageHeader;
         hdr.title = "控制中心概览";
-        hdr.subtitle = "实时预览灵动岛状态，一键调节高频参数";
-        hdr.badge = state.live.connected ? "实时同步中" : "ColorOS 17 · Native";
+        hdr.subtitle = state.live.connected ? "实时预览灵动岛状态，一键调节高频参数"
+                                            : "灵动岛未运行 · 当前处于离线配置模式，修改将原子保存至 settings.json";
+        hdr.badge = state.live.connected ? "实时同步中" : "灵动岛未运行";
         hdr.active = state.live.connected;
+        hdr.danger = !state.live.connected;
         YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
         YGNodeStyleSetHeight(n, 48.0f);
     }
@@ -361,10 +363,24 @@ void buildOverviewPage(
         hero.id = "hero_preview";
         hero.kind = LayoutItemKind::HeroPreviewCard;
         hero.radius = theme.radii.heroCard;
-        hero.title = state.live.title;
-        hero.subtitle = state.live.artist + " · " + state.live.currentLine;
-        hero.badge = std::string(state.live.isPlaying ? "正在播放" : "已暂停") + " · " +
-                     dockModeLabel(s.dockMode) + " · " + materialLabel(s.islandMaterial);
+        if (state.live.connected) {
+            hero.title = state.live.title.empty() ? "灵动岛待机中" : state.live.title;
+            if (!state.live.artist.empty() && !state.live.currentLine.empty()) {
+                hero.subtitle = state.live.artist + " · " + state.live.currentLine;
+            } else if (!state.live.currentLine.empty()) {
+                hero.subtitle = state.live.currentLine;
+            } else if (!state.live.artist.empty()) {
+                hero.subtitle = state.live.artist;
+            } else {
+                hero.subtitle = "暂无媒体播放";
+            }
+            hero.badge = std::string(state.live.isPlaying ? "正在播放" : "待机中") + " · " +
+                         dockModeLabel(s.dockMode) + " · " + materialLabel(s.islandMaterial);
+        } else {
+            hero.title = "灵动岛未运行";
+            hero.subtitle = "未检测到 LyricIsland.exe 进程，点击「启动灵动岛」恢复实时联动";
+            hero.badge = "离线模式 · " + dockModeLabel(s.dockMode) + " · " + materialLabel(s.islandMaterial);
+        }
         hero.active = state.live.expanded;
         yb.bindExisting(heroCard, std::move(hero));
     }
@@ -380,6 +396,19 @@ void buildOverviewPage(
     if (!narrowStack) {
         YGNodeStyleSetHeight(heroActions, 36.0f);
     }
+    if (!state.live.connected) {
+        LayoutItem launchBtn{};
+        launchBtn.id = "btn_hero_launch_island";
+        launchBtn.kind = LayoutItemKind::HeroActionButton;
+        launchBtn.interactive = true;
+        launchBtn.title = "启动灵动岛";
+        launchBtn.icon = IconId::Island;
+        launchBtn.active = true;
+        launchBtn.radius = theme.radii.buttonPill;
+        YGNodeRef n = yb.addBoundChild(heroActions, std::move(launchBtn));
+        YGNodeStyleSetWidth(n, 124.0f);
+        YGNodeStyleSetHeight(n, 36.0f);
+    }
     {
         LayoutItem expandBtn{};
         expandBtn.id = "hero_toggle_expand";
@@ -387,7 +416,7 @@ void buildOverviewPage(
         expandBtn.interactive = true;
         expandBtn.title = state.live.expanded ? "收起胶囊" : "展开大卡";
         expandBtn.icon = IconId::Expand;
-        expandBtn.active = true;
+        expandBtn.active = state.live.connected;
         expandBtn.radius = theme.radii.buttonPill;
         YGNodeRef n = yb.addBoundChild(heroActions, std::move(expandBtn));
         YGNodeStyleSetWidth(n, 114.0f);
@@ -1973,9 +2002,11 @@ void buildIntegrationsPage(
             card.id = "card_int_overview";
             card.kind = LayoutItemKind::BentoCard;
             card.title = "实时运行状态与快捷控制";
-            card.subtitle = state.live.notificationStatusMessage.empty()
-                                ? "与 LyricIsland.Native.Settings.v1 管道双向同步"
-                                : state.live.notificationStatusMessage;
+            card.subtitle = !state.live.connected
+                                ? "灵动岛未运行 · 当前处于离线配置模式，启动灵动岛后恢复实时监听"
+                                : (state.live.notificationStatusMessage.empty()
+                                       ? "与 LyricIsland.Native.Settings.v1 管道双向同步"
+                                       : state.live.notificationStatusMessage);
             card.radius = theme.radii.bentoCard;
             yb.bindExisting(overviewCard, std::move(card));
         }
@@ -1998,9 +2029,11 @@ void buildIntegrationsPage(
             YGNodeStyleSetHeight(n, 88.0f);
         };
 
-        const std::string notifVal = s.pauseNotifications
-                                         ? "免打扰"
-                                         : (s.notificationsEnabled ? "监听中" : "已关闭");
+        const std::string notifVal = !state.live.connected
+                                         ? "离线未知"
+                                         : (s.pauseNotifications
+                                                ? "免打扰"
+                                                : (s.notificationsEnabled ? "监听中" : "已关闭"));
         const std::string notifSub = s.notificationWhitelistEnabled
                                          ? ("白名单 · " + std::to_string(s.notificationAllowedApps.size()) + " 应用")
                                          : (s.notificationBlacklistEnabled
@@ -3359,7 +3392,7 @@ void buildSystemPage(
             seg.kind = LayoutItemKind::SegmentedControl;
             seg.interactive = true;
             seg.title = "控制中心默认打开页面";
-            seg.options = {"概览", "灵动岛", "计时", "待办", "设置"};
+            seg.options = {"概览", "灵动岛", "组件", "外观", "集成", "系统"};
             seg.selectedIndex = startPageIndex(s.controlCenterStartPage);
             seg.radius = theme.radii.segmentedOuter;
             YGNodeRef n = yb.addBoundChild(col, std::move(seg));
@@ -3739,6 +3772,123 @@ void buildSystemPage(
     }
 }
 
+bool isErrorStatusBannerText(std::string_view msg) noexcept {
+    return msg.find("失败") != std::string_view::npos || msg.find("错误") != std::string_view::npos ||
+           msg.find("冲突") != std::string_view::npos || msg.find("无法") != std::string_view::npos ||
+           msg.find("异常") != std::string_view::npos || msg.find("未找到") != std::string_view::npos ||
+           msg.find("熔断") != std::string_view::npos || msg.find("拒绝") != std::string_view::npos;
+}
+
+void buildGlobalStatusBanner(
+    YogaBuilder& yb,
+    YGNodeRef contentCol,
+    const ControlCenterState& state,
+    const ThemeTokens& theme,
+    bool twoCol) {
+    const bool renderTripped = state.live.connected && state.live.renderHealth.tripped;
+    const bool offline = !state.live.connected;
+    const bool hasStatusMsg = !state.systemStatusBanner.empty();
+    if (!renderTripped && !offline && !hasStatusMsg) {
+        return;
+    }
+
+    const bool isRow = twoCol || state.viewportWidth >= 720.0f;
+    YGNodeRef bannerNode = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(bannerNode, isRow ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetAlignItems(bannerNode, isRow ? YGAlignCenter : YGAlignStretch);
+    YGNodeStyleSetJustifyContent(bannerNode, YGJustifySpaceBetween);
+    setPadding(bannerNode, 18.0f, 12.0f, 16.0f, 12.0f);
+    YGNodeStyleSetGap(bannerNode, YGGutterAll, 10.0f);
+    YGNodeStyleSetMinHeight(bannerNode, 58.0f);
+
+    LayoutItem banner{};
+    banner.id = "global_status_banner";
+    banner.kind = LayoutItemKind::GlobalStatusBanner;
+    banner.radius = theme.radii.innerTile;
+
+    std::string actionId;
+    std::string actionTitle;
+    IconId actionIcon = IconId::Refresh;
+    bool actionPrimary = true;
+    bool actionDanger = false;
+    float actionWidth = 124.0f;
+
+    if (renderTripped) {
+        banner.danger = true;
+        banner.active = false;
+        banner.icon = IconId::Bell;
+        banner.title = "灵动岛渲染异常已熔断" +
+                       (state.live.renderHealth.failures > 0
+                            ? ("（连续失败 " + std::to_string(state.live.renderHealth.failures) + " 次）")
+                            : std::string{});
+        banner.subtitle = !state.live.renderHealth.lastError.empty()
+                              ? state.live.renderHealth.lastError
+                              : (!state.systemStatusBanner.empty() ? state.systemStatusBanner
+                                                                   : "GPU / DirectComposition 渲染暂停，点击「重试渲染」触发恢复");
+        banner.badge = "渲染熔断";
+        actionId = "btn_global_render_retry";
+        actionTitle = "重试渲染";
+        actionIcon = IconId::Refresh;
+        actionPrimary = true;
+        actionDanger = true;
+        actionWidth = 116.0f;
+    } else if (offline) {
+        banner.danger = hasStatusMsg && isErrorStatusBannerText(state.systemStatusBanner);
+        banner.active = false;
+        banner.icon = IconId::Island;
+        banner.title = "灵动岛未运行 · 离线模式";
+        banner.subtitle = hasStatusMsg
+                              ? state.systemStatusBanner
+                              : "当前未连接 LyricIsland.exe，配置修改将原子保存至 settings.json";
+        banner.badge = "离线";
+        actionId = "btn_global_launch_island";
+        actionTitle = "启动灵动岛";
+        actionIcon = IconId::Island;
+        actionPrimary = true;
+        actionDanger = false;
+        actionWidth = 124.0f;
+    } else {
+        banner.danger = isErrorStatusBannerText(state.systemStatusBanner);
+        banner.active = !banner.danger;
+        banner.icon = banner.danger ? IconId::Bell : IconId::Check;
+        banner.title = banner.danger ? "操作提示" : "状态提示";
+        banner.subtitle = state.systemStatusBanner;
+        banner.badge = banner.danger ? "异常" : "已同步";
+        actionId = "btn_global_dismiss_banner";
+        actionTitle = "知道了";
+        actionIcon = IconId::Check;
+        actionPrimary = false;
+        actionDanger = false;
+        actionWidth = 96.0f;
+    }
+
+    yb.bindExisting(bannerNode, std::move(banner));
+
+    // Reserve left/top area for banner text so Yoga never overlaps text with action button.
+    YGNodeRef textArea = yb.addChild(bannerNode);
+    if (isRow) {
+        YGNodeStyleSetFlexGrow(textArea, 1.0f);
+        YGNodeStyleSetFlexBasis(textArea, 0.0f);
+    }
+    YGNodeStyleSetMinHeight(textArea, 34.0f);
+
+    if (!actionId.empty()) {
+        LayoutItem btn{};
+        btn.id = std::move(actionId);
+        btn.kind = LayoutItemKind::HeroActionButton;
+        btn.interactive = true;
+        btn.title = std::move(actionTitle);
+        btn.icon = actionIcon;
+        btn.active = actionPrimary;
+        btn.danger = actionDanger;
+        btn.radius = theme.radii.buttonPill;
+        YGNodeRef bn = yb.addBoundChild(bannerNode, std::move(btn));
+        YGNodeStyleSetWidth(bn, actionWidth);
+        YGNodeStyleSetHeight(bn, 34.0f);
+        YGNodeStyleSetFlexShrink(bn, 0.0f);
+    }
+}
+
 } // namespace
 
 LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& theme) {
@@ -3783,6 +3933,8 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
     const float colGap = (state.activePage == PageId::IslandCore) ? 13.0f : 16.0f;
     setPadding(contentCol, padX, padTop, padX, padBot);
     YGNodeStyleSetGap(contentCol, YGGutterRow, colGap);
+
+    buildGlobalStatusBanner(yb, contentCol, state, theme, twoCol);
 
     switch (state.activePage) {
         case PageId::Overview:
