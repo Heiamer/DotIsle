@@ -3213,7 +3213,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
 
             const auto res = aiSessions.submitApprovalDecisionDetailed(wideToUtf8(sid), wideToUtf8(apprId), approved,
                                                                        wideToUtf8(reason), nowUnixMs);
-            require(res.success, utf8ToWide(res.error.empty() ? "审批决策提交失败" : res.error));
+            require(res.success, utf8ToWide(res.error.empty() ? "审批决策提交失败" : res.error).c_str());
             replyMsg = approved ? L"已批准该 AI 会话审批请求" : L"已拒绝该 AI 会话审批请求";
             aiSessionFeedback = replyMsg;
             aiSessionFeedbackUntil = GetTickCount64() + 4500;

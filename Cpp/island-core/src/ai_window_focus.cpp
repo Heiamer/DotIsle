@@ -42,7 +42,6 @@ std::string readProcessStemUtf8(DWORD pid) {
     const BOOL ok = QueryFullProcessImageNameW(hProc, 0, path, &len);
     CloseHandle(hProc);
     if (!ok || len == 0) return {};
-    std::error_code ec;
     const auto stem = std::filesystem::path(std::wstring_view(path, len)).stem().wstring();
     return wideToUtf8Local(stem);
 }
