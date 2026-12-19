@@ -35,6 +35,8 @@ struct Frame {
     float cursorX = 0.f, cursorY = 0.f;
     float switchOffset = 0;
     int todoScroll = 0, todoHoverRow = -1;
+    int inboxScroll = 0, inboxHoverRow = -1;
+    bool inboxHoverDismiss = false;
     int clipboardScroll = 0, clipboardHoverRow = -1, clipboardSelectedRow = -1;
     bool clipboardSearchActive = false;
     std::wstring clipboardQuery;
@@ -67,6 +69,8 @@ struct Frame {
     bool focusVisible = false;
     Box focusRect{};
     float focusRadius = 10.f;
+    bool highContrast = false;
+    uint32_t highContrastEpoch = 0;
     Control hover = Control::none, pressed = Control::none;
 };
 
