@@ -97,11 +97,13 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 			popoverMotion(c, &a.Palette, &panel)
 			_ = panel.Clicked()
 			panel.Children(func() {
+				searchShell := ui.Box(c).Key("search-input-shell").Absolute().Left(10).Top(8).
+					Width(pw - 20).Height(40).Radius(12).IgnoreInput(true)
 				Icon(c, "search", 18, 17, 20, s.OnSurfaceVariant)
 				previous := a.paletteQuery
-				ui.TextInput(c, &a.paletteQuery).Absolute().Left(48).Top(10).
+				searchInput := ui.TextInput(c, &a.paletteQuery).Absolute().Left(48).Top(10).
 					Width(pw-64).Height(36).Font(UIFont).FontSize(14).TextColor(Col(s.OnSurface)).
-					Placeholder("搜索页面、分组或具体设置").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).AutoFocus().Label("搜索内容").
+					Placeholder("搜索页面、分组或具体设置").Background(ui.Transparent).Border(0, ui.Transparent).AutoFocus().Label("搜索内容").
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Mods != 0 {
 							return false
@@ -123,6 +125,7 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 						}
 						return true
 					})
+				applyRecessedInputFocusRing(&searchShell, &searchInput, paletteFocusRingColor(&a.Palette), false)
 				if previous != a.paletteQuery {
 					a.paletteSelected = 0
 					matches = a.paletteMatches()

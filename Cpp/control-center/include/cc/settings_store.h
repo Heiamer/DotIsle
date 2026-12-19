@@ -1,0 +1,74 @@
+#pragma once
+
+#include "cc/json.h"
+#include "cc/widget_catalog.h"
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace dotisle::cc {
+
+struct IslandSettings {
+    // Core Island visibility & interaction
+    bool alwaysOnTop = true;
+    bool hideWhenFullscreen = true;
+    bool animation = true;
+    bool hoverExpand = false;
+    bool clickAnywhereExpand = true;
+    bool hideWhenPaused = true;
+
+    // Docking & dimensions
+    std::string dockMode = "Top";              // "Top", "Side", "Taskbar"
+    int islandOpacity = 100;                   // 30..100
+    int compactWidth = 260;                    // 180..420
+    int capsuleCornerRadius = 21;              // 8..32
+    int fontSize = 14;                         // 12..22
+
+    // Lyrics & material
+    std::string islandMaterial = "SmokedCrystal"; // "SmokedCrystal", "LightField", "AcrylicClassic"
+    bool translation = true;
+    bool wordHighlight = true;
+    bool chineseTwoLine = true;
+    bool reduceMotion = false;
+
+    // Control Center appearance
+    std::string settingsTheme = "Light";       // "Light", "Dark", "System"
+
+    // Desktop Widgets (Phase 2)
+    bool widgetSystemEnabled = true;
+    std::vector<DesktopWidgetItem> desktopWidgets{};
+};
+
+class SettingsStore {
+public:
+    SettingsStore();
+
+    // Loads Data/settings.json preserving all unknown keys. Returns false on I/O or parse failure.
+    bool loadFromFile(const std::filesystem::path& path);
+
+    // Parses JSON string directly (preserving all unknown keys).
+    bool loadFromJson(std::string_view jsonText);
+
+    // Synchronizes typed settings back into the underlying JsonValue without dropping unknown keys.
+    void syncToRaw();
+
+    // Atomically saves settings.json preserving all unknown keys.
+    bool saveToFile(const std::filesystem::path& path);
+
+    [[nodiscard]] std::string toJsonString(bool pretty = true);
+
+    [[nodiscard]] IslandSettings& settings() noexcept { return settings_; }
+    [[nodiscard]] const IslandSettings& settings() const noexcept { return settings_; }
+    [[nodiscard]] const JsonValue& raw() const noexcept { return raw_; }
+
+    void applyFromJsonObject(const JsonValue& obj);
+
+private:
+    IslandSettings settings_{};
+    JsonValue raw_;
+
+    void clampSettings();
+};
+
+} // namespace dotisle::cc

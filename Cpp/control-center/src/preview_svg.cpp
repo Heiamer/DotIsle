@@ -1,0 +1,1165 @@
+#include "cc/preview_svg.h"
+
+#include "squircle.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <iomanip>
+#include <sstream>
+
+namespace dotisle::cc {
+
+namespace {
+
+std::string xmlEscape(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + 8);
+    for (char c : text) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+std::string fmtF(float v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.2f", v);
+    return std::string(buf);
+}
+
+std::string squircleSvgPath(float x, float y, float w, float h, float radius) {
+    const auto p = dotisle::geometry::buildSquirclePath(x, y, x + w, y + h, radius);
+    std::ostringstream d;
+    d << "M " << fmtF(p.start.x) << " " << fmtF(p.start.y);
+    for (std::size_t i = 0; i < 4; ++i) {
+        d << " L " << fmtF(p.lineEnds[i].x) << " " << fmtF(p.lineEnds[i].y);
+        const auto& c = p.corners[i];
+        d << " C " << fmtF(c.c1.x) << " " << fmtF(c.c1.y) << " "
+          << fmtF(c.c2.x) << " " << fmtF(c.c2.y) << " "
+          << fmtF(c.end.x) << " " << fmtF(c.end.y);
+    }
+    d << " Z";
+    return d.str();
+}
+
+void emitIcon(std::ostringstream& out, IconId id, float x, float y, float size, const Color& color) {
+    const auto& def = getIcon(id);
+    const float scale = size / def.viewBox;
+    const std::string strokeCol = color.toCssRgba();
+
+    out << "<g transform=\"translate(" << fmtF(x) << "," << fmtF(y) << ") scale(" << fmtF(scale) << ")\">";
+    std::ostringstream pathD;
+    float currentSw = 1.85f;
+    bool currentFilled = false;
+    bool hasPath = false;
+
+    auto flushPath = [&]() {
+        if (!hasPath) return;
+        if (currentFilled) {
+            out << "<path d=\"" << pathD.str() << "\" fill=\"" << strokeCol << "\" stroke=\"none\"/>";
+        } else {
+            out << "<path d=\"" << pathD.str() << "\" fill=\"none\" stroke=\"" << strokeCol
+                << "\" stroke-width=\"" << fmtF(currentSw)
+                << "\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>";
+        }
+        pathD.str("");
+        pathD.clear();
+        hasPath = false;
+    };
+
+    for (const auto& cmd : def.commands) {
+        switch (cmd.type) {
+            case VectorCmdType::MoveTo:
+                if (hasPath && (std::abs(cmd.strokeWidth - currentSw) > 0.05f || cmd.filled != currentFilled)) {
+                    flushPath();
+                }
+                currentSw = cmd.strokeWidth;
+                currentFilled = cmd.filled;
+                pathD << "M " << fmtF(cmd.x1) << " " << fmtF(cmd.y1) << " ";
+                hasPath = true;
+                break;
+            case VectorCmdType::LineTo:
+                pathD << "L " << fmtF(cmd.x1) << " " << fmtF(cmd.y1) << " ";
+                hasPath = true;
+                break;
+            case VectorCmdType::CubicTo:
+                pathD << "C " << fmtF(cmd.x1) << " " << fmtF(cmd.y1) << " "
+                      << fmtF(cmd.x2) << " " << fmtF(cmd.y2) << " "
+                      << fmtF(cmd.x3) << " " << fmtF(cmd.y3) << " ";
+                hasPath = true;
+                break;
+            case VectorCmdType::Close:
+                pathD << "Z ";
+                flushPath();
+                break;
+            case VectorCmdType::Circle:
+                flushPath();
+                if (cmd.filled) {
+                    out << "<circle cx=\"" << fmtF(cmd.x1) << "\" cy=\"" << fmtF(cmd.y1)
+                        << "\" r=\"" << fmtF(cmd.x2) << "\" fill=\"" << strokeCol << "\"/>";
+                } else {
+                    out << "<circle cx=\"" << fmtF(cmd.x1) << "\" cy=\"" << fmtF(cmd.y1)
+                        << "\" r=\"" << fmtF(cmd.x2) << "\" fill=\"none\" stroke=\"" << strokeCol
+                        << "\" stroke-width=\"" << fmtF(cmd.strokeWidth) << "\"/>";
+                }
+                break;
+            case VectorCmdType::RoundedRect:
+                flushPath();
+                if (cmd.filled) {
+                    out << "<rect x=\"" << fmtF(cmd.x1) << "\" y=\"" << fmtF(cmd.y1)
+                        << "\" width=\"" << fmtF(cmd.x2) << "\" height=\"" << fmtF(cmd.y2)
+                        << "\" rx=\"" << fmtF(cmd.x3) << "\" fill=\"" << strokeCol << "\"/>";
+                } else {
+                    out << "<rect x=\"" << fmtF(cmd.x1) << "\" y=\"" << fmtF(cmd.y1)
+                        << "\" width=\"" << fmtF(cmd.x2) << "\" height=\"" << fmtF(cmd.y2)
+                        << "\" rx=\"" << fmtF(cmd.x3) << "\" fill=\"none\" stroke=\"" << strokeCol
+                        << "\" stroke-width=\"" << fmtF(cmd.strokeWidth) << "\"/>";
+                }
+                break;
+        }
+    }
+    flushPath();
+    out << "</g>\n";
+}
+
+void emitCardShell(
+    std::ostringstream& out,
+    const Rect& r,
+    float radius,
+    const ThemeTokens& theme,
+    bool elevated = false) {
+    const std::string path = squircleSvgPath(r.x, r.y, r.w, r.h, radius);
+    const std::string innerPath = squircleSvgPath(r.x + 0.75f, r.y + 0.75f, r.w - 1.5f, r.h - 1.5f,
+                                                  std::max(0.0f, radius - 0.75f));
+    const Color fill = elevated ? theme.cardElevatedBg : theme.cardBg;
+
+    // Multi-pass diffused shadow + card body
+    out << "<path d=\"" << path << "\" fill=\"" << fill.toCssRgba()
+        << "\" filter=\"url(#cardShadow)\"/>\n";
+    // Hairline outer border
+    out << "<path d=\"" << path << "\" fill=\"none\" stroke=\"" << theme.cardBorder.toCssRgba()
+        << "\" stroke-width=\"1\"/>\n";
+    // 1px inner top specular highlight
+    out << "<path d=\"" << innerPath << "\" fill=\"none\" stroke=\"url(#specularStroke)\" stroke-width=\"1\"/>\n";
+}
+
+void emitLiveIslandPreview(
+    std::ostringstream& out,
+    const Rect& stage,
+    const ControlCenterState& state,
+    const ThemeTokens& theme,
+    bool compactStrip) {
+    const auto& s = state.store.settings();
+    const float alpha = state.live.islandVisible
+                            ? std::clamp(static_cast<float>(s.islandOpacity) / 100.0f, 0.30f, 1.0f)
+                            : 0.28f;
+
+    const bool isLightMat = (s.islandMaterial == "LightField");
+    const bool isAcrylic = (s.islandMaterial == "AcrylicClassic");
+    const std::string fillGrad = isLightMat ? "url(#islandLightField)"
+                                : isAcrylic ? "url(#islandAcrylic)"
+                                            : "url(#islandSmoked)";
+    const std::string islandTextPrimary = isLightMat ? "#111827" : "#F8FAFC";
+    const std::string islandTextSecondary = isLightMat ? "#4B5563" : "#A6B5CB";
+    const std::string islandBorder = isLightMat ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.16)";
+
+    if (compactStrip) {
+        // Miniature live capsule on left side of compact header strip
+        const float w = std::clamp(static_cast<float>(s.compactWidth) * 0.78f, 172.0f, 252.0f);
+        const float h = 44.0f;
+        const float ix = stage.x;
+        const float iy = stage.y + (stage.h - h) * 0.5f;
+        const float rad = std::clamp(static_cast<float>(s.capsuleCornerRadius), 10.0f, h * 0.5f);
+        const std::string p = squircleSvgPath(ix, iy, w, h, rad);
+
+        out << "<g opacity=\"" << fmtF(alpha) << "\">";
+        out << "<path d=\"" << p << "\" fill=\"" << fillGrad << "\" filter=\"url(#islandShadow)\"/>";
+        out << "<path d=\"" << p << "\" fill=\"none\" stroke=\"" << islandBorder << "\" stroke-width=\"1\"/>";
+        // Mini album art squircle
+        const std::string artP = squircleSvgPath(ix + 8.0f, iy + 8.0f, 28.0f, 28.0f, 8.0f);
+        out << "<path d=\"" << artP << "\" fill=\"url(#albumGrad)\"/>";
+        out << "<circle cx=\"" << fmtF(ix + 22.0f) << "\" cy=\"" << fmtF(iy + 22.0f)
+            << "\" r=\"4.5\" fill=\"rgba(255,255,255,0.85)\"/>";
+        // Mini title + lyric
+        out << "<text x=\"" << fmtF(ix + 44.0f) << "\" y=\"" << fmtF(iy + 19.5f)
+            << "\" font-size=\"11.5\" font-weight=\"600\" fill=\"" << islandTextPrimary << "\">"
+            << xmlEscape(state.live.title) << "</text>";
+        out << "<text x=\"" << fmtF(ix + 44.0f) << "\" y=\"" << fmtF(iy + 33.5f)
+            << "\" font-size=\"10\" fill=\"" << islandTextSecondary << "\">"
+            << xmlEscape(state.live.artist) << "</text>";
+        // Equalizer bars on right
+        const float eqX = ix + w - 26.0f;
+        const float eqHeights[3] = {8.0f, 14.0f, 10.0f};
+        for (int i = 0; i < 3; ++i) {
+            const float bh = eqHeights[i];
+            out << "<rect x=\"" << fmtF(eqX + static_cast<float>(i) * 5.0f)
+                << "\" y=\"" << fmtF(iy + (h - bh) * 0.5f)
+                << "\" width=\"2.6\" height=\"" << fmtF(bh)
+                << "\" rx=\"1.3\" fill=\"#60A5FA\"/>";
+        }
+        out << "</g>\n";
+        return;
+    }
+
+    // Full Hero Ambient Stage
+    const std::string stagePath = squircleSvgPath(stage.x, stage.y, stage.w, stage.h,
+                                                  dotisle::geometry::concentricInnerRadius(theme.radii.heroCard, 8.0f));
+    out << "<path d=\"" << stagePath << "\" fill=\"url(#heroStageBg)\"/>\n";
+    out << "<path d=\"" << stagePath << "\" fill=\"url(#heroStageGlow)\"/>\n";
+    out << "<path d=\"" << stagePath << "\" fill=\"none\" stroke=\"" << theme.heroStageBorder.toCssRgba()
+        << "\" stroke-width=\"1\"/>\n";
+
+    // Subtle simulated desktop top bezel line (or side indicator when Side docked)
+    if (s.dockMode == "Side") {
+        out << "<rect x=\"" << fmtF(stage.x + 12.0f) << "\" y=\"" << fmtF(stage.y + 24.0f)
+            << "\" width=\"3\" height=\"" << fmtF(stage.h - 48.0f)
+            << "\" rx=\"1.5\" fill=\"" << theme.accentSolid.withAlpha(0.32f).toCssRgba() << "\"/>\n";
+    } else if (s.dockMode == "Taskbar") {
+        out << "<rect x=\"" << fmtF(stage.x + 32.0f) << "\" y=\"" << fmtF(stage.bottom() - 10.0f)
+            << "\" width=\"" << fmtF(stage.w - 64.0f) << "\" height=\"3\" rx=\"1.5\" fill=\""
+            << theme.inkTertiary.withAlpha(0.25f).toCssRgba() << "\"/>\n";
+    } else {
+        out << "<rect x=\"" << fmtF(stage.x + stage.w * 0.5f - 64.0f) << "\" y=\"" << fmtF(stage.y + 8.0f)
+            << "\" width=\"128\" height=\"3\" rx=\"1.5\" fill=\""
+            << theme.inkTertiary.withAlpha(0.22f).toCssRgba() << "\"/>\n";
+    }
+
+    out << "<g opacity=\"" << fmtF(alpha) << "\">\n";
+    if (state.live.expanded) {
+        // Expanded Dynamic Island Music & Lyric Card
+        const float iw = std::min(stage.w - 64.0f, 432.0f);
+        const float ih = 122.0f;
+        const float ix = stage.x + (stage.w - iw) * 0.5f;
+        const float iy = stage.y + (stage.h - ih) * 0.5f + 2.0f;
+        const float rad = std::clamp(static_cast<float>(s.capsuleCornerRadius) + 8.0f, 18.0f, 34.0f);
+        const std::string p = squircleSvgPath(ix, iy, iw, ih, rad);
+
+        out << "<path d=\"" << p << "\" fill=\"" << fillGrad << "\" filter=\"url(#islandShadow)\"/>\n";
+        out << "<path d=\"" << p << "\" fill=\"none\" stroke=\"" << islandBorder << "\" stroke-width=\"1.1\"/>\n";
+
+        // Album Art Cover (62x62 squircle)
+        const std::string artP = squircleSvgPath(ix + 16.0f, iy + 16.0f, 62.0f, 62.0f, 15.0f);
+        out << "<path d=\"" << artP << "\" fill=\"url(#albumGrad)\"/>\n";
+        out << "<circle cx=\"" << fmtF(ix + 47.0f) << "\" cy=\"" << fmtF(iy + 47.0f)
+            << "\" r=\"13\" fill=\"rgba(255,255,255,0.18)\"/>\n";
+        out << "<circle cx=\"" << fmtF(ix + 47.0f) << "\" cy=\"" << fmtF(iy + 47.0f)
+            << "\" r=\"5\" fill=\"rgba(255,255,255,0.92)\"/>\n";
+
+        // Track title, artist, lyric
+        out << "<text x=\"" << fmtF(ix + 92.0f) << "\" y=\"" << fmtF(iy + 35.0f)
+            << "\" font-size=\"15.5\" font-weight=\"600\" fill=\"" << islandTextPrimary << "\">"
+            << xmlEscape(state.live.title) << "</text>\n";
+        out << "<text x=\"" << fmtF(ix + 92.0f) << "\" y=\"" << fmtF(iy + 53.0f)
+            << "\" font-size=\"12\" fill=\"" << islandTextSecondary << "\">"
+            << xmlEscape(state.live.artist) << "</text>\n";
+        out << "<text x=\"" << fmtF(ix + 92.0f) << "\" y=\"" << fmtF(iy + 73.0f)
+            << "\" font-size=\"12.5\" font-weight=\"500\" fill=\"#7CC2FF\">"
+            << xmlEscape(state.live.currentLine) << "</text>\n";
+
+        // Waveform on top-right
+        const float eqX = ix + iw - 42.0f;
+        const float eqH[4] = {10.0f, 18.0f, 13.0f, 8.0f};
+        for (int i = 0; i < 4; ++i) {
+            out << "<rect x=\"" << fmtF(eqX + static_cast<float>(i) * 5.5f)
+                << "\" y=\"" << fmtF(iy + 34.0f - eqH[i] * 0.5f)
+                << "\" width=\"3\" height=\"" << fmtF(eqH[i])
+                << "\" rx=\"1.5\" fill=\"url(#accentGrad)\"/>\n";
+        }
+
+        // Progress bar at bottom
+        const float pbX = ix + 16.0f;
+        const float pbY = iy + ih - 22.0f;
+        const float pbW = iw - 32.0f;
+        const float prog = std::clamp(static_cast<float>(state.live.position / std::max(1.0, state.live.duration)),
+                                      0.08f, 0.95f);
+        out << "<rect x=\"" << fmtF(pbX) << "\" y=\"" << fmtF(pbY)
+            << "\" width=\"" << fmtF(pbW) << "\" height=\"5\" rx=\"2.5\" fill=\""
+            << (isLightMat ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.14)") << "\"/>\n";
+        out << "<rect x=\"" << fmtF(pbX) << "\" y=\"" << fmtF(pbY)
+            << "\" width=\"" << fmtF(pbW * prog) << "\" height=\"5\" rx=\"2.5\" fill=\"url(#accentGrad)\"/>\n";
+    } else {
+        // Sleek Dynamic Island Capsule Preview (reacting to CompactWidth & CapsuleCornerRadius)
+        const float iw = std::clamp(static_cast<float>(s.compactWidth) * 1.18f, 240.0f, std::min(stage.w - 64.0f, 440.0f));
+        const float ih = 56.0f;
+        const float ix = stage.x + (stage.w - iw) * 0.5f;
+        const float iy = stage.y + (stage.h - ih) * 0.5f + 2.0f;
+        const float rad = std::clamp(static_cast<float>(s.capsuleCornerRadius), 8.0f, ih * 0.5f);
+        const std::string p = squircleSvgPath(ix, iy, iw, ih, rad);
+
+        // Ambient glow halo beneath capsule
+        out << "<ellipse cx=\"" << fmtF(ix + iw * 0.5f) << "\" cy=\"" << fmtF(iy + ih * 0.5f + 10.0f)
+            << "\" rx=\"" << fmtF(iw * 0.42f) << "\" ry=\"22\" fill=\"rgba(37,123,255,0.16)\" filter=\"url(#softBlur)\"/>\n";
+
+        out << "<path d=\"" << p << "\" fill=\"" << fillGrad << "\" filter=\"url(#islandShadow)\"/>\n";
+        out << "<path d=\"" << p << "\" fill=\"none\" stroke=\"" << islandBorder << "\" stroke-width=\"1.1\"/>\n";
+
+        // Album art squircle
+        const std::string artP = squircleSvgPath(ix + 10.0f, iy + 10.0f, 36.0f, 36.0f, std::min(11.0f, rad * 0.55f));
+        out << "<path d=\"" << artP << "\" fill=\"url(#albumGrad)\"/>\n";
+        out << "<circle cx=\"" << fmtF(ix + 28.0f) << "\" cy=\"" << fmtF(iy + 28.0f)
+            << "\" r=\"5.5\" fill=\"rgba(255,255,255,0.88)\"/>\n";
+
+        // Track title + live lyric
+        out << "<text x=\"" << fmtF(ix + 56.0f) << "\" y=\"" << fmtF(iy + 25.5f)
+            << "\" font-size=\"13.5\" font-weight=\"600\" fill=\"" << islandTextPrimary << "\">"
+            << xmlEscape(state.live.title) << "</text>\n";
+        out << "<text x=\"" << fmtF(ix + 56.0f) << "\" y=\"" << fmtF(iy + 42.0f)
+            << "\" font-size=\"11\" fill=\"" << islandTextSecondary << "\">"
+            << xmlEscape(state.live.currentLine) << "</text>\n";
+
+        // Luminous acoustic bars
+        const float eqX = ix + iw - 34.0f;
+        const float eqH[4] = {9.0f, 17.0f, 12.0f, 7.0f};
+        for (int i = 0; i < 4; ++i) {
+            out << "<rect x=\"" << fmtF(eqX + static_cast<float>(i) * 5.0f)
+                << "\" y=\"" << fmtF(iy + (ih - eqH[i]) * 0.5f)
+                << "\" width=\"2.8\" height=\"" << fmtF(eqH[i])
+                << "\" rx=\"1.4\" fill=\"url(#accentGrad)\"/>\n";
+        }
+    }
+    out << "</g>\n";
+
+    // Subtle overlay pill if island is hidden
+    if (!state.live.islandVisible) {
+        const float bw = 126.0f, bh = 26.0f;
+        const float bx = stage.x + (stage.w - bw) * 0.5f;
+        const float by = stage.bottom() - 34.0f;
+        out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 13.0f)
+            << "\" fill=\"" << theme.cardBg.withAlpha(0.88f).toCssRgba()
+            << "\" stroke=\"" << theme.cardBorder.toCssRgba() << "\"/>";
+        out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 17.0f)
+            << "\" text-anchor=\"middle\" font-size=\"11\" font-weight=\"500\" fill=\""
+            << theme.inkSecondary.toCssRgba() << "\">岛体当前已隐藏</text>\n";
+    }
+}
+
+void emitWidgetArchetypeThumb(
+    std::ostringstream& out,
+    const Rect& box,
+    WidgetPreviewArchetype archetype,
+    bool active,
+    const ThemeTokens& theme) {
+    const float rad = std::min(13.0f, box.w * 0.28f);
+    const std::string bg = active
+                               ? "url(#accentGrad)"
+                               : (theme.mode == ThemeMode::Light ? "rgba(236,243,254,0.92)" : "rgba(32,43,66,0.92)");
+    const Color fg = active ? theme.inkOnAccent : theme.accentSolid;
+    const Color fgSoft = active ? Color::fromHex(0xFFFFFF, 0.42f) : theme.accentSolid.withAlpha(0.28f);
+
+    out << "<path d=\"" << squircleSvgPath(box.x, box.y, box.w, box.h, rad) << "\" fill=\"" << bg << "\"/>\n";
+    if (!active) {
+        out << "<path d=\"" << squircleSvgPath(box.x, box.y, box.w, box.h, rad)
+            << "\" fill=\"none\" stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"0.9\"/>\n";
+    }
+
+    const float cx = box.x + box.w * 0.5f;
+    const float cy = box.y + box.h * 0.5f;
+    const float u = std::min(box.w, box.h);
+
+    switch (archetype) {
+        case WidgetPreviewArchetype::ClockDial:
+            out << "<circle cx=\"" << fmtF(cx) << "\" cy=\"" << fmtF(cy) << "\" r=\"" << fmtF(u * 0.32f)
+                << "\" fill=\"none\" stroke=\"" << fgSoft.toCssRgba() << "\" stroke-width=\"2.2\"/>\n";
+            out << "<path d=\"M " << fmtF(cx) << " " << fmtF(cy - u * 0.19f)
+                << " L " << fmtF(cx) << " " << fmtF(cy)
+                << " L " << fmtF(cx + u * 0.14f) << " " << fmtF(cy + u * 0.08f)
+                << "\" fill=\"none\" stroke=\"" << fg.toCssRgba()
+                << "\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n";
+            out << "<circle cx=\"" << fmtF(cx) << "\" cy=\"" << fmtF(cy) << "\" r=\"2.1\" fill=\""
+                << fg.toCssRgba() << "\"/>\n";
+            break;
+
+        case WidgetPreviewArchetype::CalendarGrid: {
+            const float rx = box.x + u * 0.20f, ry = box.y + u * 0.21f;
+            const float rw = u * 0.60f, rh = u * 0.58f;
+            out << "<rect x=\"" << fmtF(rx) << "\" y=\"" << fmtF(ry) << "\" width=\"" << fmtF(rw)
+                << "\" height=\"" << fmtF(rh) << "\" rx=\"5\" fill=\"none\" stroke=\""
+                << fg.toCssRgba() << "\" stroke-width=\"1.8\"/>\n";
+            out << "<rect x=\"" << fmtF(rx) << "\" y=\"" << fmtF(ry) << "\" width=\"" << fmtF(rw)
+                << "\" height=\"" << fmtF(rh * 0.30f) << "\" rx=\"3\" fill=\"" << fgSoft.toCssRgba() << "\"/>\n";
+            for (int r = 0; r < 2; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    out << "<circle cx=\"" << fmtF(rx + rw * (0.25f + c * 0.25f))
+                        << "\" cy=\"" << fmtF(ry + rh * (0.56f + r * 0.24f))
+                        << "\" r=\"1.8\" fill=\"" << fg.toCssRgba() << "\"/>\n";
+                }
+            }
+            break;
+        }
+
+        case WidgetPreviewArchetype::MusicWave: {
+            const float heights[4] = {0.26f, 0.50f, 0.38f, 0.22f};
+            const float barW = 3.6f;
+            const float gap = 4.2f;
+            const float totalW = barW * 4.0f + gap * 3.0f;
+            const float startX = cx - totalW * 0.5f;
+            for (int i = 0; i < 4; ++i) {
+                const float bh = u * heights[i];
+                out << "<rect x=\"" << fmtF(startX + i * (barW + gap))
+                    << "\" y=\"" << fmtF(cy - bh * 0.5f) << "\" width=\"" << fmtF(barW)
+                    << "\" height=\"" << fmtF(bh) << "\" rx=\"1.8\" fill=\""
+                    << (i % 2 == 0 ? fg.toCssRgba() : fgSoft.toCssRgba()) << "\"/>\n";
+            }
+            break;
+        }
+
+        case WidgetPreviewArchetype::SystemRings:
+            out << "<circle cx=\"" << fmtF(cx) << "\" cy=\"" << fmtF(cy) << "\" r=\"" << fmtF(u * 0.31f)
+                << "\" fill=\"none\" stroke=\"" << fgSoft.toCssRgba() << "\" stroke-width=\"3.2\"/>\n";
+            out << "<path d=\"M " << fmtF(cx) << " " << fmtF(cy - u * 0.31f)
+                << " A " << fmtF(u * 0.31f) << " " << fmtF(u * 0.31f) << " 0 1 1 "
+                << fmtF(cx - u * 0.24f) << " " << fmtF(cy + u * 0.19f)
+                << "\" fill=\"none\" stroke=\"" << fg.toCssRgba()
+                << "\" stroke-width=\"3.2\" stroke-linecap=\"round\"/>\n";
+            out << "<circle cx=\"" << fmtF(cx) << "\" cy=\"" << fmtF(cy) << "\" r=\"" << fmtF(u * 0.15f)
+                << "\" fill=\"none\" stroke=\"" << fg.toCssRgba() << "\" stroke-width=\"2.2\" opacity=\"0.78\"/>\n";
+            break;
+
+        case WidgetPreviewArchetype::WeatherSun:
+            out << "<circle cx=\"" << fmtF(cx + u * 0.10f) << "\" cy=\"" << fmtF(cy - u * 0.10f)
+                << "\" r=\"" << fmtF(u * 0.14f) << "\" fill=\""
+                << (active ? "#FDE047" : "#F59E0B") << "\"/>\n";
+            out << "<rect x=\"" << fmtF(cx - u * 0.28f) << "\" y=\"" << fmtF(cy - u * 0.01f)
+                << "\" width=\"" << fmtF(u * 0.52f) << "\" height=\"" << fmtF(u * 0.24f)
+                << "\" rx=\"" << fmtF(u * 0.12f) << "\" fill=\"" << fg.toCssRgba() << "\"/>\n";
+            out << "<circle cx=\"" << fmtF(cx - u * 0.08f) << "\" cy=\"" << fmtF(cy - u * 0.02f)
+                << "\" r=\"" << fmtF(u * 0.14f) << "\" fill=\"" << fg.toCssRgba() << "\"/>\n";
+            break;
+
+        case WidgetPreviewArchetype::QuickMatrix: {
+            const float cell = u * 0.24f;
+            const float g = u * 0.08f;
+            const float ox = cx - cell - g * 0.5f;
+            const float oy = cy - cell - g * 0.5f;
+            for (int r = 0; r < 2; ++r) {
+                for (int c = 0; c < 2; ++c) {
+                    const bool accentCell = (r == 0 && c == 0) || (r == 1 && c == 1);
+                    out << "<rect x=\"" << fmtF(ox + c * (cell + g))
+                        << "\" y=\"" << fmtF(oy + r * (cell + g))
+                        << "\" width=\"" << fmtF(cell) << "\" height=\"" << fmtF(cell)
+                        << "\" rx=\"3.5\" fill=\""
+                        << (accentCell ? fg.toCssRgba() : fgSoft.toCssRgba()) << "\"/>\n";
+                }
+            }
+            break;
+        }
+    }
+}
+
+} // namespace
+
+std::string renderControlCenterSvg(
+    const ControlCenterState& state,
+    const LayoutTree& tree,
+    const ThemeTokens& theme,
+    const std::string& fontDirUri) {
+    std::ostringstream out;
+    const float w = tree.viewportWidth;
+    const float h = tree.viewportHeight;
+
+    out << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" << fmtF(w)
+        << "\" height=\"" << fmtF(h) << "\" viewBox=\"0 0 " << fmtF(w) << " " << fmtF(h) << "\">\n";
+
+    // Definitions: fonts, gradients, shadows, clips
+    out << "<defs>\n";
+    if (!fontDirUri.empty()) {
+        out << "<style>\n"
+            << "@font-face { font-family: 'DotIsleSans'; src: url('" << fontDirUri << "/GoogleSansFlex-Regular.ttf'); font-weight: 400; }\n"
+            << "@font-face { font-family: 'DotIsleSans'; src: url('" << fontDirUri << "/GoogleSansFlex-Medium.ttf'); font-weight: 500; }\n"
+            << "@font-face { font-family: 'DotIsleSans'; src: url('" << fontDirUri << "/GoogleSansFlex-SemiBold.ttf'); font-weight: 600; }\n"
+            << "@font-face { font-family: 'DotIsleSans'; src: url('" << fontDirUri << "/GoogleSansFlex-Bold.ttf'); font-weight: 700; }\n"
+            << "@font-face { font-family: 'DotIsleCJK'; src: url('" << fontDirUri << "/NotoSansSC.ttf'); font-weight: 100 900; }\n"
+            << "text { font-family: 'DotIsleSans', 'DotIsleCJK', 'Segoe UI Variable', 'Microsoft YaHei UI', sans-serif; }\n"
+            << "</style>\n";
+    } else {
+        out << "<style>text { font-family: 'Segoe UI Variable', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif; }</style>\n";
+    }
+
+    // Ambient canvas radial glows
+    out << "<radialGradient id=\"ambientTL\" cx=\"0.08\" cy=\"0.05\" r=\"0.62\">\n"
+        << "  <stop offset=\"0%\" stop-color=\"" << theme.ambientGlowTopLeft.toCssHex()
+        << "\" stop-opacity=\"" << fmtF(theme.ambientGlowTopLeft.a) << "\"/>\n"
+        << "  <stop offset=\"100%\" stop-color=\"" << theme.canvasBg.toCssHex() << "\" stop-opacity=\"0\"/>\n"
+        << "</radialGradient>\n";
+    out << "<radialGradient id=\"ambientBR\" cx=\"0.92\" cy=\"0.94\" r=\"0.55\">\n"
+        << "  <stop offset=\"0%\" stop-color=\"" << theme.ambientGlowBottomRight.toCssHex()
+        << "\" stop-opacity=\"" << fmtF(theme.ambientGlowBottomRight.a) << "\"/>\n"
+        << "  <stop offset=\"100%\" stop-color=\"" << theme.canvasBg.toCssHex() << "\" stop-opacity=\"0\"/>\n"
+        << "</radialGradient>\n";
+
+    // ColorOS 17 Luminous Blue Accent Gradient
+    out << "<linearGradient id=\"accentGrad\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\n"
+        << "  <stop offset=\"0%\" stop-color=\"" << theme.accentGradient.start.toCssHex() << "\"/>\n"
+        << "  <stop offset=\"100%\" stop-color=\"" << theme.accentGradient.end.toCssHex() << "\"/>\n"
+        << "</linearGradient>\n";
+
+    // Top specular rim gradient
+    out << "<linearGradient id=\"specularStroke\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">\n"
+        << "  <stop offset=\"0%\" stop-color=\"" << theme.cardSpecularTop.toCssHex()
+        << "\" stop-opacity=\"" << fmtF(theme.cardSpecularTop.a) << "\"/>\n"
+        << "  <stop offset=\"28%\" stop-color=\"" << theme.cardSpecularTop.toCssHex() << "\" stop-opacity=\"0\"/>\n"
+        << "</linearGradient>\n";
+
+    // Hero stage background & glow
+    out << "<linearGradient id=\"heroStageBg\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">\n"
+        << "  <stop offset=\"0%\" stop-color=\"" << theme.heroStageTop.toCssHex() << "\"/>\n"
+        << "  <stop offset=\"100%\" stop-color=\"" << theme.heroStageBottom.toCssHex() << "\"/>\n"
+        << "</linearGradient>\n";
+    out << "<radialGradient id=\"heroStageGlow\" cx=\"0.5\" cy=\"0.42\" r=\"0.55\">\n"
+        << "  <stop offset=\"0%\" stop-color=\"" << theme.heroStageGlow.toCssHex()
+        << "\" stop-opacity=\"" << fmtF(theme.heroStageGlow.a) << "\"/>\n"
+        << "  <stop offset=\"100%\" stop-color=\"" << theme.heroStageBottom.toCssHex() << "\" stop-opacity=\"0\"/>\n"
+        << "</radialGradient>\n";
+
+    // Dynamic Island material gradients
+    out << "<linearGradient id=\"islandSmoked\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\n"
+        << "  <stop offset=\"0%\" stop-color=\"#151923\"/>\n"
+        << "  <stop offset=\"55%\" stop-color=\"#0E121A\"/>\n"
+        << "  <stop offset=\"100%\" stop-color=\"#171E2C\"/>\n"
+        << "</linearGradient>\n";
+    out << "<linearGradient id=\"islandLightField\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\n"
+        << "  <stop offset=\"0%\" stop-color=\"#FFFFFF\"/>\n"
+        << "  <stop offset=\"100%\" stop-color=\"#EAF1FC\"/>\n"
+        << "</linearGradient>\n";
+    out << "<linearGradient id=\"islandAcrylic\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\n"
+        << "  <stop offset=\"0%\" stop-color=\"#2B3548\"/>\n"
+        << "  <stop offset=\"100%\" stop-color=\"#1E2636\"/>\n"
+        << "</linearGradient>\n";
+
+    // Album cover gradient
+    out << "<linearGradient id=\"albumGrad\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\n"
+        << "  <stop offset=\"0%\" stop-color=\"#38BDF8\"/>\n"
+        << "  <stop offset=\"50%\" stop-color=\"#3B82F6\"/>\n"
+        << "  <stop offset=\"100%\" stop-color=\"#8B5CF6\"/>\n"
+        << "</linearGradient>\n";
+
+    // Multi-pass diffused card shadow filter
+    out << "<filter id=\"cardShadow\" x=\"-8%\" y=\"-8%\" width=\"116%\" height=\"124%\">\n"
+        << "  <feDropShadow dx=\"0\" dy=\"2\" stdDeviation=\"2.5\" flood-color=\"" << theme.cardShadowNear.toCssHex()
+        << "\" flood-opacity=\"" << fmtF(theme.cardShadowNear.a) << "\"/>\n"
+        << "  <feDropShadow dx=\"0\" dy=\"10\" stdDeviation=\"12\" flood-color=\"" << theme.cardShadowFar.toCssHex()
+        << "\" flood-opacity=\"" << fmtF(theme.cardShadowFar.a) << "\"/>\n"
+        << "</filter>\n";
+
+    out << "<filter id=\"accentShadow\" x=\"-10%\" y=\"-12%\" width=\"120%\" height=\"135%\">\n"
+        << "  <feDropShadow dx=\"0\" dy=\"6\" stdDeviation=\"8\" flood-color=\"#1A73FF\" flood-opacity=\""
+        << (theme.mode == ThemeMode::Light ? "0.26" : "0.34") << "\"/>\n"
+        << "</filter>\n";
+
+    out << "<filter id=\"islandShadow\" x=\"-12%\" y=\"-18%\" width=\"124%\" height=\"150%\">\n"
+        << "  <feDropShadow dx=\"0\" dy=\"12\" stdDeviation=\"14\" flood-color=\"#050914\" flood-opacity=\""
+        << (theme.mode == ThemeMode::Light ? "0.22" : "0.52") << "\"/>\n"
+        << "</filter>\n";
+
+    out << "<filter id=\"softBlur\" x=\"-30%\" y=\"-30%\" width=\"160%\" height=\"160%\">\n"
+        << "  <feGaussianBlur stdDeviation=\"12\"/>\n"
+        << "</filter>\n";
+
+    // Content viewport clip
+    out << "<clipPath id=\"contentClip\"><rect x=\"" << fmtF(tree.contentViewportRect.x)
+        << "\" y=\"" << fmtF(tree.contentViewportRect.y)
+        << "\" width=\"" << fmtF(tree.contentViewportRect.w)
+        << "\" height=\"" << fmtF(tree.contentViewportRect.h) << "\"/></clipPath>\n";
+
+    out << "</defs>\n";
+
+    // 1. Canvas & ambient glow layers
+    out << "<rect width=\"" << fmtF(w) << "\" height=\"" << fmtF(h) << "\" fill=\""
+        << theme.canvasBg.toCssHex() << "\"/>\n";
+    out << "<rect width=\"" << fmtF(w) << "\" height=\"" << fmtF(h) << "\" fill=\"url(#ambientTL)\"/>\n";
+    out << "<rect width=\"" << fmtF(w) << "\" height=\"" << fmtF(h) << "\" fill=\"url(#ambientBR)\"/>\n";
+
+    // 2. Left Frosted Navigation Rail
+    const Rect& nav = tree.navRailRect;
+    out << "<rect x=\"" << fmtF(nav.x) << "\" y=\"" << fmtF(nav.y)
+        << "\" width=\"" << fmtF(nav.w) << "\" height=\"" << fmtF(nav.h)
+        << "\" fill=\"" << theme.navRailBg.toCssRgba() << "\"/>\n";
+    out << "<line x1=\"" << fmtF(nav.right()) << "\" y1=\"0\" x2=\"" << fmtF(nav.right())
+        << "\" y2=\"" << fmtF(nav.h) << "\" stroke=\"" << theme.navRailBorder.toCssRgba()
+        << "\" stroke-width=\"1\"/>\n";
+
+    // Render helper for non-scrollable (nav rail) and scrollable (content) items
+    auto renderItem = [&](const LayoutItem& item) {
+        const Rect& r = item.rect;
+        const bool isHovered = (state.hoveredId == item.id);
+
+        switch (item.kind) {
+            case LayoutItemKind::BrandHeader: {
+                const float badgeSize = 38.0f;
+                const float bx = r.x + 2.0f;
+                const float by = r.y + (r.h - badgeSize) * 0.5f;
+                out << "<path d=\"" << squircleSvgPath(bx, by, badgeSize, badgeSize, 12.0f)
+                    << "\" fill=\"url(#accentGrad)\" filter=\"url(#accentShadow)\"/>\n";
+                emitIcon(out, item.icon, bx + 8.0f, by + 8.0f, 22.0f, theme.inkOnAccent);
+                out << "<text x=\"" << fmtF(bx + badgeSize + 12.0f) << "\" y=\"" << fmtF(by + 16.5f)
+                    << "\" font-size=\"15.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(bx + badgeSize + 12.0f) << "\" y=\"" << fmtF(by + 32.5f)
+                    << "\" font-size=\"11\" font-weight=\"500\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::NavSectionLabel:
+                out << "<text x=\"" << fmtF(r.x + 10.0f) << "\" y=\"" << fmtF(r.y + 15.0f)
+                    << "\" font-size=\"11\" font-weight=\"600\" letter-spacing=\"0.6\" fill=\""
+                    << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.title) << "</text>\n";
+                break;
+
+            case LayoutItemKind::NavItem: {
+                if (item.active) {
+                    out << "<path d=\"" << squircleSvgPath(r.x, r.y, r.w, r.h, item.radius)
+                        << "\" fill=\"" << theme.navPillActiveBg.toCssRgba() << "\"/>\n";
+                    // Left luminous accent bar
+                    out << "<rect x=\"" << fmtF(r.x + 4.0f) << "\" y=\"" << fmtF(r.y + 11.0f)
+                        << "\" width=\"3.2\" height=\"20\" rx=\"1.6\" fill=\"url(#accentGrad)\"/>\n";
+                } else if (isHovered) {
+                    out << "<path d=\"" << squircleSvgPath(r.x, r.y, r.w, r.h, item.radius)
+                        << "\" fill=\"" << theme.navPillHoverBg.toCssRgba() << "\"/>\n";
+                }
+                const float iconSize = 18.0f;
+                const Color iconCol = item.active ? theme.accentSolid : theme.inkSecondary;
+                const Color textCol = item.active ? theme.navPillActiveText : theme.inkPrimary;
+                emitIcon(out, item.icon, r.x + 15.0f, r.y + (r.h - iconSize) * 0.5f, iconSize, iconCol);
+                out << "<text x=\"" << fmtF(r.x + 42.0f) << "\" y=\"" << fmtF(r.y + 25.5f)
+                    << "\" font-size=\"13.5\" font-weight=\"" << (item.active ? "600" : "500")
+                    << "\" fill=\"" << textCol.toCssRgba() << "\">" << xmlEscape(item.title) << "</text>\n";
+                if (!item.badge.empty()) {
+                    const float bw = 28.0f, bh = 18.0f;
+                    const float bx = r.right() - bw - 10.0f;
+                    const float by = r.y + (r.h - bh) * 0.5f;
+                    out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 6.0f)
+                        << "\" fill=\"" << theme.cardElevatedBg.toCssRgba()
+                        << "\" stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"0.8\"/>\n";
+                    out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 12.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"9.5\" font-weight=\"600\" fill=\""
+                        << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+                }
+                break;
+            }
+
+            case LayoutItemKind::FooterCard: {
+                emitCardShell(out, r, item.radius, theme, true);
+                // Connection status dot + label
+                const Color dotCol = item.active ? theme.success : theme.warning;
+                out << "<circle cx=\"" << fmtF(r.x + 18.0f) << "\" cy=\"" << fmtF(r.y + 22.0f)
+                    << "\" r=\"4\" fill=\"" << dotCol.toCssRgba() << "\"/>\n";
+                out << "<circle cx=\"" << fmtF(r.x + 18.0f) << "\" cy=\"" << fmtF(r.y + 22.0f)
+                    << "\" r=\"7.5\" fill=\"" << dotCol.withAlpha(0.20f).toCssRgba() << "\"/>\n";
+                out << "<text x=\"" << fmtF(r.x + 30.0f) << "\" y=\"" << fmtF(r.y + 26.0f)
+                    << "\" font-size=\"12\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                // Version caption at bottom
+                out << "<text x=\"" << fmtF(r.x + r.w * 0.5f) << "\" y=\"" << fmtF(r.bottom() - 12.0f)
+                    << "\" text-anchor=\"middle\" font-size=\"10.5\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::ThemeSegment: {
+                out << "<path d=\"" << squircleSvgPath(r.x, r.y, r.w, r.h, item.radius)
+                    << "\" fill=\"" << theme.segmentedBg.toCssRgba() << "\"/>\n";
+                const float pad = 3.0f;
+                const float halfW = (r.w - pad * 2.0f) * 0.5f;
+                const float thumbX = r.x + pad + (item.selectedIndex == 1 ? halfW : 0.0f);
+                const float thumbR = dotisle::geometry::concentricInnerRadius(item.radius, pad);
+                out << "<path d=\"" << squircleSvgPath(thumbX, r.y + pad, halfW, r.h - pad * 2.0f, thumbR)
+                    << "\" fill=\"" << theme.segmentedThumbBg.toCssRgba() << "\" filter=\"url(#cardShadow)\"/>\n";
+
+                const IconId icons[2] = {IconId::Sun, IconId::Moon};
+                for (int i = 0; i < 2; ++i) {
+                    const bool sel = (item.selectedIndex == i);
+                    const float cx = r.x + pad + halfW * (static_cast<float>(i) + 0.5f);
+                    const Color col = sel ? theme.inkPrimary : theme.inkSecondary;
+                    emitIcon(out, icons[i], cx - 23.0f, r.y + (r.h - 14.0f) * 0.5f, 14.0f, col);
+                    out << "<text x=\"" << fmtF(cx - 4.0f) << "\" y=\"" << fmtF(r.y + 21.5f)
+                        << "\" font-size=\"11.5\" font-weight=\"" << (sel ? "600" : "500")
+                        << "\" fill=\"" << col.toCssRgba() << "\">" << xmlEscape(item.options[i]) << "</text>\n";
+                }
+                break;
+            }
+
+            case LayoutItemKind::PageHeader: {
+                out << "<text x=\"" << fmtF(r.x) << "\" y=\"" << fmtF(r.y + 24.0f)
+                    << "\" font-size=\"23\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(r.x) << "\" y=\"" << fmtF(r.y + 44.0f)
+                    << "\" font-size=\"12.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                if (!item.badge.empty()) {
+                    const float bw = 136.0f, bh = 28.0f;
+                    const float bx = r.right() - bw;
+                    const float by = r.y + 8.0f;
+                    const Color bg = item.active ? theme.accentSoftBg : theme.cardBg;
+                    const Color fg = item.active ? theme.accentSolid : theme.inkSecondary;
+                    out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 14.0f)
+                        << "\" fill=\"" << bg.toCssRgba()
+                        << "\" stroke=\"" << (item.active ? theme.accentBorder.toCssRgba() : theme.cardBorder.toCssRgba())
+                        << "\" stroke-width=\"1\"/>\n";
+                    out << "<circle cx=\"" << fmtF(bx + 15.0f) << "\" cy=\"" << fmtF(by + bh * 0.5f)
+                        << "\" r=\"3.2\" fill=\"" << (item.active ? theme.accentSolid.toCssRgba() : theme.success.toCssRgba())
+                        << "\"/>\n";
+                    out << "<text x=\"" << fmtF(bx + 25.0f) << "\" y=\"" << fmtF(by + 18.0f)
+                        << "\" font-size=\"11.5\" font-weight=\"600\" fill=\"" << fg.toCssRgba() << "\">"
+                        << xmlEscape(item.badge) << "</text>\n";
+                }
+                break;
+            }
+
+            case LayoutItemKind::HeroPreviewCard: {
+                emitCardShell(out, r, item.radius, theme, false);
+                // Ambient stage above the bottom bar
+                const Rect stage{r.x + 14.0f, r.y + 14.0f, r.w - 28.0f, r.h - 74.0f};
+                emitLiveIslandPreview(out, stage, state, theme, false);
+
+                // Bottom-left status pill inside Hero Card
+                const float barY = r.bottom() - 48.0f;
+                out << "<circle cx=\"" << fmtF(r.x + 24.0f) << "\" cy=\"" << fmtF(barY + 18.0f)
+                    << "\" r=\"4\" fill=\"" << theme.accentSolid.toCssRgba() << "\"/>\n";
+                out << "<text x=\"" << fmtF(r.x + 36.0f) << "\" y=\"" << fmtF(barY + 22.5f)
+                    << "\" font-size=\"12.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.badge) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::HeroActionButton: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                if (item.active) {
+                    out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\" filter=\"url(#accentShadow)\"/>\n";
+                } else {
+                    out << "<path d=\"" << p << "\" fill=\""
+                        << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba())
+                        << "\" stroke=\"" << theme.tileOffBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+                }
+                const Color fg = item.active ? theme.inkOnAccent : theme.inkPrimary;
+                emitIcon(out, item.icon, r.x + 14.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f, fg);
+                out << "<text x=\"" << fmtF(r.x + 35.0f) << "\" y=\"" << fmtF(r.y + 22.5f)
+                    << "\" font-size=\"12.5\" font-weight=\"600\" fill=\"" << fg.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::BentoCard: {
+                emitCardShell(out, r, item.radius, theme, false);
+                out << "<text x=\"" << fmtF(r.x + 18.0f) << "\" y=\"" << fmtF(r.y + 27.0f)
+                    << "\" font-size=\"15\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                if (!item.subtitle.empty()) {
+                    out << "<text x=\"" << fmtF(r.x + 18.0f) << "\" y=\"" << fmtF(r.y + 43.0f)
+                        << "\" font-size=\"11.5\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                        << xmlEscape(item.subtitle) << "</text>\n";
+                }
+                break;
+            }
+
+            case LayoutItemKind::QuickToggleTile: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                if (item.active) {
+                    out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\" filter=\"url(#accentShadow)\"/>\n";
+                    const std::string inner = squircleSvgPath(r.x + 0.8f, r.y + 0.8f, r.w - 1.6f, r.h - 1.6f,
+                                                              std::max(0.0f, item.radius - 0.8f));
+                    out << "<path d=\"" << inner << "\" fill=\"none\" stroke=\"rgba(255,255,255,0.28)\" stroke-width=\"1\"/>\n";
+                } else {
+                    out << "<path d=\"" << p << "\" fill=\""
+                        << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba())
+                        << "\" stroke=\"" << theme.tileOffBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+                }
+                // Icon badge inside tile
+                const float badgeSize = 36.0f;
+                const float bx = r.x + 14.0f;
+                const float by = r.y + (r.h - badgeSize) * 0.5f;
+                const std::string badgeBg = item.active ? "rgba(255,255,255,0.20)" : theme.tileIconBadgeOffBg.toCssRgba();
+                out << "<path d=\"" << squircleSvgPath(bx, by, badgeSize, badgeSize, 11.0f)
+                    << "\" fill=\"" << badgeBg << "\"/>\n";
+                emitIcon(out, item.icon, bx + 9.0f, by + 9.0f, 18.0f,
+                         item.active ? theme.inkOnAccent : theme.accentSolid);
+
+                const Color titleCol = item.active ? theme.inkOnAccent : theme.inkPrimary;
+                const Color subCol = item.active ? Color::fromHex(0xFFFFFF, 0.82f) : theme.inkSecondary;
+                out << "<text x=\"" << fmtF(bx + badgeSize + 12.0f) << "\" y=\"" << fmtF(r.y + 37.0f)
+                    << "\" font-size=\"13.5\" font-weight=\"600\" fill=\"" << titleCol.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(bx + badgeSize + 12.0f) << "\" y=\"" << fmtF(r.y + 55.0f)
+                    << "\" font-size=\"11.5\" fill=\"" << subCol.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::StatusMiniCard: {
+                emitCardShell(out, r, item.radius, theme, false);
+                const float badgeSize = 30.0f;
+                out << "<path d=\"" << squircleSvgPath(r.x + 14.0f, r.y + 13.0f, badgeSize, badgeSize, 9.0f)
+                    << "\" fill=\"" << theme.accentSoftBg.toCssRgba() << "\"/>\n";
+                emitIcon(out, item.icon, r.x + 21.0f, r.y + 20.0f, 16.0f, theme.accentSolid);
+                out << "<text x=\"" << fmtF(r.x + 14.0f) << "\" y=\"" << fmtF(r.y + 59.0f)
+                    << "\" font-size=\"11\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(r.x + 14.0f) << "\" y=\"" << fmtF(r.y + 77.0f)
+                    << "\" font-size=\"14\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.valueText) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::ThickSlider: {
+                const float norm = std::clamp(
+                    (item.value - item.minValue) / std::max(1.0f, item.maxValue - item.minValue),
+                    0.0f, 1.0f);
+                const float fillW = std::max(r.h * 0.9f, r.w * norm);
+                const std::string trackPath = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                const std::string fillPath = squircleSvgPath(r.x, r.y, fillW, r.h, item.radius);
+                const std::string clipId = "clip_" + item.id;
+                const std::string fillClipId = "fillclip_" + item.id;
+                const float textY = r.y + r.h * 0.5f + 4.5f;
+
+                out << "<clipPath id=\"" << clipId << "\"><path d=\"" << trackPath << "\"/></clipPath>\n";
+                out << "<clipPath id=\"" << fillClipId << "\"><path d=\"" << fillPath << "\"/></clipPath>\n";
+
+                // Base track
+                out << "<path d=\"" << trackPath << "\" fill=\"" << theme.sliderTrackBg.toCssRgba() << "\"/>\n";
+
+                // Layer 1: Dark/Primary icon, label & value on unfilled track
+                emitIcon(out, item.icon, r.x + 14.0f, r.y + (r.h - 17.0f) * 0.5f, 17.0f, theme.inkSecondary);
+                out << "<text x=\"" << fmtF(r.x + 43.0f) << "\" y=\"" << fmtF(textY)
+                    << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(r.right() - 16.0f) << "\" y=\"" << fmtF(textY)
+                    << "\" text-anchor=\"end\" font-size=\"13\" font-weight=\"700\" fill=\""
+                    << theme.inkPrimary.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
+
+                // Layer 2: Clipped luminous blue fill + crisp white icon, label & value
+                out << "<g clip-path=\"url(#" << clipId << ")\">\n";
+                out << "<path d=\"" << fillPath << "\" fill=\"url(#accentGrad)\"/>\n";
+                if (fillW > 142.0f && fillW < r.w - 66.0f) {
+                    out << "<rect x=\"" << fmtF(r.x + fillW - 10.0f) << "\" y=\"" << fmtF(r.y + 13.0f)
+                        << "\" width=\"3\" height=\"" << fmtF(r.h - 26.0f)
+                        << "\" rx=\"1.5\" fill=\"rgba(255,255,255,0.55)\"/>\n";
+                }
+                out << "<g clip-path=\"url(#" << fillClipId << ")\">\n";
+                emitIcon(out, item.icon, r.x + 14.0f, r.y + (r.h - 17.0f) * 0.5f, 17.0f, theme.inkOnAccent);
+                out << "<text x=\"" << fmtF(r.x + 43.0f) << "\" y=\"" << fmtF(textY)
+                    << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkOnAccent.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(r.right() - 16.0f) << "\" y=\"" << fmtF(textY)
+                    << "\" text-anchor=\"end\" font-size=\"13\" font-weight=\"700\" fill=\""
+                    << theme.inkOnAccent.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
+                out << "</g>\n";
+                out << "</g>\n";
+
+                out << "<path d=\"" << trackPath << "\" fill=\"none\" stroke=\""
+                    << theme.cardBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+                break;
+            }
+
+            case LayoutItemKind::JumpCard: {
+                emitCardShell(out, r, item.radius, theme, false);
+                const float badgeSize = 42.0f;
+                const float bx = r.x + 16.0f;
+                const float by = r.y + (r.h - badgeSize) * 0.5f;
+                out << "<path d=\"" << squircleSvgPath(bx, by, badgeSize, badgeSize, 13.0f)
+                    << "\" fill=\"" << theme.accentSoftBg.toCssRgba() << "\"/>\n";
+                emitIcon(out, item.icon, bx + 11.0f, by + 11.0f, 20.0f, theme.accentSolid);
+                out << "<text x=\"" << fmtF(bx + badgeSize + 14.0f) << "\" y=\"" << fmtF(r.y + 39.0f)
+                    << "\" font-size=\"14.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(bx + badgeSize + 14.0f) << "\" y=\"" << fmtF(r.y + 58.0f)
+                    << "\" font-size=\"12\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                emitIcon(out, IconId::ChevronRight, r.right() - 34.0f, r.y + (r.h - 18.0f) * 0.5f,
+                         18.0f, theme.inkTertiary);
+                break;
+            }
+
+            case LayoutItemKind::CompactPreviewStrip: {
+                emitCardShell(out, r, item.radius, theme, false);
+                const Rect miniStage{r.x + 16.0f, r.y + 10.0f, 240.0f, r.h - 20.0f};
+                emitLiveIslandPreview(out, miniStage, state, theme, true);
+                const float textX = r.x + 258.0f;
+                out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + 31.0f)
+                    << "\" font-size=\"13.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba()
+                    << "\">实时胶囊形态预览</text>\n";
+                out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + 50.0f)
+                    << "\" font-size=\"12\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::SegmentedControl: {
+                const bool hasTopLabel = (r.h >= 54.0f && !item.title.empty());
+                const Rect segRect = hasTopLabel ? Rect{r.x, r.y + 20.0f, r.w, r.h - 20.0f} : r;
+                if (hasTopLabel) {
+                    out << "<text x=\"" << fmtF(r.x + 2.0f) << "\" y=\"" << fmtF(r.y + 13.0f)
+                        << "\" font-size=\"11.5\" font-weight=\"600\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                        << xmlEscape(item.title) << "</text>\n";
+                }
+                out << "<path d=\"" << squircleSvgPath(segRect.x, segRect.y, segRect.w, segRect.h, item.radius)
+                    << "\" fill=\"" << theme.segmentedBg.toCssRgba() << "\"/>\n";
+                const std::size_t count = std::max<std::size_t>(1, item.options.size());
+                const float pad = 4.0f;
+                const float segW = (segRect.w - pad * 2.0f) / static_cast<float>(count);
+                const float thumbX = segRect.x + pad + segW * static_cast<float>(std::clamp(item.selectedIndex, 0, static_cast<int>(count) - 1));
+                const float thumbR = dotisle::geometry::concentricInnerRadius(item.radius, pad);
+                out << "<path d=\"" << squircleSvgPath(thumbX, segRect.y + pad, segW, segRect.h - pad * 2.0f, thumbR)
+                    << "\" fill=\"" << theme.segmentedThumbBg.toCssRgba() << "\" filter=\"url(#cardShadow)\"/>\n";
+                for (std::size_t i = 0; i < count; ++i) {
+                    const bool sel = (static_cast<int>(i) == item.selectedIndex);
+                    const float cx = segRect.x + pad + segW * (static_cast<float>(i) + 0.5f);
+                    out << "<text x=\"" << fmtF(cx) << "\" y=\"" << fmtF(segRect.y + segRect.h * 0.5f + 4.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"12\" font-weight=\""
+                        << (sel ? "600" : "500") << "\" fill=\""
+                        << (sel ? theme.accentSolid.toCssRgba() : theme.inkSecondary.toCssRgba()) << "\">"
+                        << xmlEscape(item.options[i]) << "</text>\n";
+                }
+                break;
+            }
+
+            case LayoutItemKind::SwitchRow: {
+                if (isHovered) {
+                    out << "<path d=\"" << squircleSvgPath(r.x - 6.0f, r.y, r.w + 12.0f, r.h, item.radius)
+                        << "\" fill=\"" << theme.navPillHoverBg.toCssRgba() << "\"/>\n";
+                }
+                out << "<text x=\"" << fmtF(r.x + 2.0f) << "\" y=\"" << fmtF(r.y + 18.5f)
+                    << "\" font-size=\"13.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(r.x + 2.0f) << "\" y=\"" << fmtF(r.y + 35.5f)
+                    << "\" font-size=\"11.5\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+
+                // Plush ColorOS capsule toggle switch
+                const float swW = 46.0f, swH = 26.0f;
+                const float sx = r.right() - swW;
+                const float sy = r.y + (r.h - swH) * 0.5f;
+                out << "<rect x=\"" << fmtF(sx) << "\" y=\"" << fmtF(sy)
+                    << "\" width=\"" << fmtF(swW) << "\" height=\"" << fmtF(swH)
+                    << "\" rx=\"13\" fill=\""
+                    << (item.active ? "url(#accentGrad)" : theme.switchTrackOff.toCssRgba()) << "\"/>\n";
+                const float thumbX = item.active ? (sx + swW - 13.0f) : (sx + 13.0f);
+                out << "<circle cx=\"" << fmtF(thumbX) << "\" cy=\"" << fmtF(sy + 13.0f)
+                    << "\" r=\"10\" fill=\"" << theme.switchThumb.toCssRgba() << "\" filter=\"url(#cardShadow)\"/>\n";
+                break;
+            }
+
+            case LayoutItemKind::MaterialCard: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                out << "<path d=\"" << p << "\" fill=\""
+                    << (item.active ? theme.accentSoftBg.toCssRgba() : theme.tileOffBg.toCssRgba()) << "\"/>\n";
+                out << "<path d=\"" << p << "\" fill=\"none\" stroke=\""
+                    << (item.active ? theme.accentSolid.toCssRgba() : theme.tileOffBorder.toCssRgba())
+                    << "\" stroke-width=\"" << (item.active ? "1.8" : "1") << "\"/>\n";
+
+                // Optical material swatch preview
+                const std::string swatchGrad = (item.materialId == "LightField") ? "url(#islandLightField)"
+                                             : (item.materialId == "AcrylicClassic") ? "url(#islandAcrylic)"
+                                                                                     : "url(#islandSmoked)";
+                const float swX = r.x + 14.0f, swY = r.y + 14.0f, swW = 54.0f, swH = 30.0f;
+                out << "<path d=\"" << squircleSvgPath(swX, swY, swW, swH, 10.0f)
+                    << "\" fill=\"" << swatchGrad << "\" stroke=\""
+                    << (item.materialId == "LightField" ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.16)")
+                    << "\" stroke-width=\"1\"/>\n";
+                out << "<circle cx=\"" << fmtF(swX + 14.0f) << "\" cy=\"" << fmtF(swY + 15.0f)
+                    << "\" r=\"5\" fill=\"url(#albumGrad)\"/>\n";
+                out << "<rect x=\"" << fmtF(swX + 24.0f) << "\" y=\"" << fmtF(swY + 13.0f)
+                    << "\" width=\"20\" height=\"4\" rx=\"2\" fill=\""
+                    << (item.materialId == "LightField" ? "#334155" : "#E2E8F0") << "\" opacity=\"0.75\"/>\n";
+
+                if (item.active) {
+                    const float cx = r.right() - 22.0f;
+                    const float cy = r.y + 22.0f;
+                    out << "<circle cx=\"" << fmtF(cx) << "\" cy=\"" << fmtF(cy)
+                        << "\" r=\"10\" fill=\"url(#accentGrad)\"/>\n";
+                    emitIcon(out, IconId::Check, cx - 6.5f, cy - 6.5f, 13.0f, theme.inkOnAccent);
+                }
+
+                out << "<text x=\"" << fmtF(r.x + 14.0f) << "\" y=\"" << fmtF(r.y + 58.0f)
+                    << "\" font-size=\"13.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(r.x + 14.0f) << "\" y=\"" << fmtF(r.y + 73.0f)
+                    << "\" font-size=\"11\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::RoadmapCard: {
+                emitCardShell(out, r, item.radius, theme, false);
+                const float badgeSize = 44.0f;
+                out << "<path d=\"" << squircleSvgPath(r.x + 20.0f, r.y + 20.0f, badgeSize, badgeSize, 13.0f)
+                    << "\" fill=\"" << theme.accentSoftBg.toCssRgba() << "\"/>\n";
+                emitIcon(out, item.icon, r.x + 31.0f, r.y + 31.0f, 22.0f, theme.accentSolid);
+                if (!item.badge.empty()) {
+                    const float bw = 96.0f, bh = 24.0f;
+                    out << "<path d=\"" << squircleSvgPath(r.right() - bw - 20.0f, r.y + 22.0f, bw, bh, 12.0f)
+                        << "\" fill=\"" << theme.cardElevatedBg.toCssRgba()
+                        << "\" stroke=\"" << theme.cardBorder.toCssRgba() << "\"/>\n";
+                    out << "<text x=\"" << fmtF(r.right() - bw * 0.5f - 20.0f) << "\" y=\"" << fmtF(r.y + 38.0f)
+                        << "\" text-anchor=\"middle\" font-size=\"11\" font-weight=\"600\" fill=\""
+                        << theme.accentSolid.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+                }
+                out << "<text x=\"" << fmtF(r.x + 20.0f) << "\" y=\"" << fmtF(r.y + 96.0f)
+                    << "\" font-size=\"16\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(r.x + 20.0f) << "\" y=\"" << fmtF(r.y + 122.0f)
+                    << "\" font-size=\"12.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::ActiveWidgetCard: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                out << "<path d=\"" << p << "\" fill=\""
+                    << (item.active ? theme.accentSoftBg.toCssRgba()
+                                    : (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()))
+                    << "\"/>\n";
+                out << "<path d=\"" << p << "\" fill=\"none\" stroke=\""
+                    << (item.active ? theme.accentSolid.toCssRgba() : theme.tileOffBorder.toCssRgba())
+                    << "\" stroke-width=\"" << (item.active ? "1.8" : "1") << "\"/>\n";
+
+                const Rect thumb{r.x + 12.0f, r.y + (r.h - 48.0f) * 0.5f, 48.0f, 48.0f};
+                emitWidgetArchetypeThumb(out, thumb, item.archetype, item.active, theme);
+
+                const float tx = thumb.right() + 12.0f;
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 31.0f)
+                    << "\" font-size=\"14\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 52.0f)
+                    << "\" font-size=\"11.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+
+                // Status badge pill (left of icon buttons)
+                if (!item.badge.empty()) {
+                    const bool hidden = (item.badge == "已隐藏");
+                    const float bw = 50.0f, bh = 22.0f;
+                    const float bx = r.right() - 88.0f - bw - 8.0f;
+                    const float by = r.y + 14.0f;
+                    const Color bg = hidden ? theme.warningSoftBg : theme.successSoftBg;
+                    const Color fg = hidden ? theme.warning : theme.success;
+                    out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 11.0f)
+                        << "\" fill=\"" << bg.toCssRgba() << "\"/>\n";
+                    out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 14.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                        << fg.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+                }
+                break;
+            }
+
+            case LayoutItemKind::WidgetIconButton: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                const Color bg = item.danger
+                                     ? (isHovered ? Color::fromHex(0xEF4444, 0.18f) : Color::fromHex(0xEF4444, 0.10f))
+                                     : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+                const Color fg = item.danger ? Color::fromHex(0xDC2626, 1.0f)
+                                             : (item.active ? theme.accentSolid : theme.inkSecondary);
+                out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba() << "\"/>\n";
+                emitIcon(out, item.icon, r.x + (r.w - 16.0f) * 0.5f, r.y + (r.h - 16.0f) * 0.5f, 16.0f, fg);
+                break;
+            }
+
+            case LayoutItemKind::FilterChip: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                if (item.active) {
+                    out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\" filter=\"url(#accentShadow)\"/>\n";
+                } else {
+                    out << "<path d=\"" << p << "\" fill=\""
+                        << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba())
+                        << "\" stroke=\"" << theme.tileOffBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+                }
+                out << "<text x=\"" << fmtF(r.x + r.w * 0.5f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.5f)
+                    << "\" text-anchor=\"middle\" font-size=\"12\" font-weight=\""
+                    << (item.active ? "600" : "500") << "\" fill=\""
+                    << (item.active ? theme.inkOnAccent.toCssRgba() : theme.inkPrimary.toCssRgba()) << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::WidgetGalleryCard: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                out << "<path d=\"" << p << "\" fill=\""
+                    << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()) << "\"/>\n";
+                out << "<path d=\"" << p << "\" fill=\"none\" stroke=\""
+                    << (item.active ? theme.accentBorder.toCssRgba() : theme.tileOffBorder.toCssRgba())
+                    << "\" stroke-width=\"" << (item.active ? "1.3" : "1") << "\"/>\n";
+
+                const Rect thumb{r.x + 12.0f, r.y + 14.0f, 44.0f, 44.0f};
+                emitWidgetArchetypeThumb(out, thumb, item.archetype, item.active, theme);
+
+                // Size span badge on top-right
+                if (!item.badge.empty()) {
+                    const float bw = 38.0f, bh = 20.0f;
+                    const float bx = r.right() - bw - 12.0f;
+                    const float by = r.y + 14.0f;
+                    out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 8.0f)
+                        << "\" fill=\"" << theme.cardElevatedBg.toCssRgba()
+                        << "\" stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"0.8\"/>\n";
+                    out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 13.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"10\" font-weight=\"600\" fill=\""
+                        << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+                }
+
+                // Title next to thumbnail
+                out << "<text x=\"" << fmtF(thumb.right() + 10.0f) << "\" y=\"" << fmtF(r.y + 32.0f)
+                    << "\" font-size=\"13.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                const std::string& catLabel = item.options.empty() ? std::string("桌面组件") : item.options[0];
+                out << "<text x=\"" << fmtF(thumb.right() + 10.0f) << "\" y=\"" << fmtF(r.y + 49.0f)
+                    << "\" font-size=\"10.5\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                    << xmlEscape(catLabel) << "</text>\n";
+
+                // 1-sentence description clipped inside card width
+                const std::string descClip = "gdesc_" + item.id;
+                out << "<clipPath id=\"" << descClip << "\"><rect x=\"" << fmtF(r.x + 12.0f)
+                    << "\" y=\"" << fmtF(r.y + 62.0f) << "\" width=\"" << fmtF(r.w - 24.0f)
+                    << "\" height=\"20\"/></clipPath>\n";
+                out << "<text clip-path=\"url(#" << descClip << ")\" x=\"" << fmtF(r.x + 12.0f)
+                    << "\" y=\"" << fmtF(r.y + 76.0f) << "\" font-size=\"11\" fill=\""
+                    << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
+
+                // Bottom-right Add action pill
+                const float pw = item.active ? 76.0f : 64.0f;
+                const float ph = 24.0f;
+                const float px = r.right() - pw - 12.0f;
+                const float py = r.bottom() - ph - 10.0f;
+                const std::string pillP = squircleSvgPath(px, py, pw, ph, 12.0f);
+                if (!item.interactive) {
+                    out << "<path d=\"" << pillP << "\" fill=\"" << theme.segmentedBg.toCssRgba() << "\"/>\n";
+                    out << "<text x=\"" << fmtF(px + pw * 0.5f) << "\" y=\"" << fmtF(py + 15.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                        << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
+                } else if (item.active) {
+                    out << "<path d=\"" << pillP << "\" fill=\"" << theme.accentSoftBg.toCssRgba()
+                        << "\" stroke=\"" << theme.accentBorder.toCssRgba() << "\" stroke-width=\"0.9\"/>\n";
+                    out << "<text x=\"" << fmtF(px + pw * 0.5f) << "\" y=\"" << fmtF(py + 15.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                        << theme.accentSolid.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
+                } else {
+                    out << "<path d=\"" << pillP << "\" fill=\"url(#accentGrad)\"/>\n";
+                    emitIcon(out, IconId::Plus, px + 10.0f, py + 6.0f, 12.0f, theme.inkOnAccent);
+                    out << "<text x=\"" << fmtF(px + 26.0f) << "\" y=\"" << fmtF(py + 15.5f)
+                        << "\" font-size=\"11\" font-weight=\"600\" fill=\""
+                        << theme.inkOnAccent.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
+                }
+                break;
+            }
+        }
+    };
+
+    // Draw fixed nav rail items
+    for (const auto& item : tree.items) {
+        if (!item.scrollable) renderItem(item);
+    }
+
+    // Draw scrollable content items inside clipPath
+    out << "<g clip-path=\"url(#contentClip)\">\n";
+    for (const auto& item : tree.items) {
+        if (item.scrollable) renderItem(item);
+    }
+    out << "</g>\n";
+
+    out << "</svg>\n";
+    return out.str();
+}
+
+} // namespace dotisle::cc

@@ -1,0 +1,171 @@
+#include "cc/layout.h"
+
+#include "test_check.h"
+#include <cmath>
+#include <iostream>
+
+namespace {
+
+bool rectsOverlap(const dotisle::cc::Rect& a, const dotisle::cc::Rect& b) {
+    constexpr float eps = 0.5f;
+    return (a.x + eps < b.right()) && (a.right() - eps > b.x) &&
+           (a.y + eps < b.bottom()) && (a.bottom() - eps > b.y);
+}
+
+} // namespace
+
+int main() {
+    using namespace dotisle::cc;
+
+    const auto theme = makeTheme(ThemeMode::Light);
+
+    // 1. Desktop wide viewport (1200x780) Overview: 2-column Bento grid, 224px nav rail
+    {
+        ControlCenterState st{};
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 780.0f;
+        st.activePage = PageId::Overview;
+
+        const auto tree = computeLayout(st, theme);
+        CC_CHECK(tree.twoColumnBento);
+        CC_CHECK(std::abs(tree.navRailRect.w - 224.0f) < 0.5f);
+        CC_CHECK(std::abs(tree.contentViewportRect.x - 224.0f) < 0.5f);
+
+        const auto* hero = tree.findById("hero_preview");
+        const auto* toggles = tree.findById("card_quick_toggles");
+        const auto* params = tree.findById("card_quick_params");
+        CC_CHECK(hero && toggles && params);
+
+        // Hero spans full content inner width and sits above the 2-column Bento cards
+        CC_CHECK(hero->rect.w > 900.0f);
+        CC_CHECK(toggles->rect.y >= hero->rect.bottom() + 14.0f);
+        // 2-column Bento: toggles on left, params on right, zero overlap!
+        CC_CHECK(params->rect.x >= toggles->rect.right() + 14.0f);
+        CC_CHECK(!rectsOverlap(toggles->rect, params->rect));
+
+        // 2x2 quick toggle tiles inside toggles card: zero overlap
+        const auto* t1 = tree.findById("tile_island_visible");
+        const auto* t2 = tree.findById("tile_always_on_top");
+        const auto* t3 = tree.findById("tile_hide_fullscreen");
+        const auto* t4 = tree.findById("tile_animation");
+        CC_CHECK(t1 && t2 && t3 && t4);
+        CC_CHECK(!rectsOverlap(t1->rect, t2->rect));
+        CC_CHECK(!rectsOverlap(t1->rect, t3->rect));
+        CC_CHECK(!rectsOverlap(t2->rect, t4->rect));
+        CC_CHECK(!rectsOverlap(t3->rect, t4->rect));
+        CC_CHECK(t1->rect.x >= toggles->rect.x && t2->rect.right() <= toggles->rect.right());
+    }
+
+    // 2. Narrow viewport (820x640) collapses gracefully to 1 column with zero overlap
+    {
+        ControlCenterState st{};
+        st.viewportWidth = 820.0f;
+        st.viewportHeight = 640.0f;
+        st.activePage = PageId::Overview;
+
+        const auto tree = computeLayout(st, theme);
+        CC_CHECK(!tree.twoColumnBento);
+        const auto* toggles = tree.findById("card_quick_toggles");
+        const auto* params = tree.findById("card_quick_params");
+        CC_CHECK(toggles && params);
+        CC_CHECK(params->rect.y >= toggles->rect.bottom() + 10.0f);
+        CC_CHECK(!rectsOverlap(toggles->rect, params->rect));
+    }
+
+    // 3. Core Island Settings page: 2-column Bento + compact preview strip + material cards
+    {
+        ControlCenterState st{};
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 780.0f;
+        st.activePage = PageId::IslandCore;
+
+        const auto tree = computeLayout(st, theme);
+        const auto* strip = tree.findById("compact_preview_strip");
+        const auto* dockCard = tree.findById("card_dock_interaction");
+        const auto* dimCard = tree.findById("card_dimensions");
+        const auto* matCard = tree.findById("card_lyrics_material");
+        const auto* m1 = tree.findById("mat_smoked");
+        const auto* m2 = tree.findById("mat_light");
+        const auto* m3 = tree.findById("mat_acrylic");
+        CC_CHECK(strip && dockCard && dimCard && matCard && m1 && m2 && m3);
+        CC_CHECK(!rectsOverlap(dockCard->rect, dimCard->rect));
+        CC_CHECK(matCard->rect.y >= std::max(dockCard->rect.bottom(), dimCard->rect.bottom()) + 12.0f);
+        CC_CHECK(!rectsOverlap(m1->rect, m2->rect));
+        CC_CHECK(!rectsOverlap(m2->rect, m3->rect));
+    }
+
+    // 4. Desktop Widgets page (Phase 2): wide & narrow viewports, zero overlap, zero out-of-bounds
+    {
+        ControlCenterState st{};
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 860.0f;
+        st.activePage = PageId::Widgets;
+        st.live.displays = {
+            {"DISPLAY1", R"(\\.\DISPLAY1)", "主屏", true},
+            {"DISPLAY2", R"(\\.\DISPLAY2)", "副屏", false},
+        };
+        st.store.settings().desktopWidgets = {
+            {"w-music-1", "music", "medium", "solidDark", 0.95, 1.25, 32, 32, "", false, false, "", 0, JsonValue::object()},
+            {"w-clock-1", "clock", "small", "solidLight", 1.0, 1.25, 420, 32, "DISPLAY2", false, true, "", 0, JsonValue::object()},
+        };
+        st.selectedWidgetId = "w-music-1";
+
+        const auto wideTree = computeLayout(st, theme);
+        CC_CHECK(wideTree.twoColumnBento);
+        const auto* activeCard = wideTree.findById("card_active_widgets");
+        const auto* editorCard = wideTree.findById("card_widget_editor");
+        const auto* galleryCard = wideTree.findById("card_widget_gallery");
+        const auto* w1 = wideTree.findById("wcard_select_w-music-1");
+        const auto* w2 = wideTree.findById("wcard_select_w-clock-1");
+        const auto* segSize = wideTree.findById("seg_widget_size");
+        const auto* slOp = wideTree.findById("slider_widget_opacity");
+        const auto* g1 = wideTree.findById("wgallery_add_clock");
+        const auto* g2 = wideTree.findById("wgallery_add_analogClock");
+        const auto* g3 = wideTree.findById("wgallery_add_worldClock");
+        CC_CHECK(activeCard && editorCard && galleryCard);
+        CC_CHECK(w1 && w2 && segSize && slOp && g1 && g2 && g3);
+
+        // Top-to-bottom Bento section ordering with zero overlap
+        CC_CHECK(editorCard->rect.y >= activeCard->rect.bottom() + 12.0f);
+        CC_CHECK(galleryCard->rect.y >= editorCard->rect.bottom() + 12.0f);
+        CC_CHECK(!rectsOverlap(w1->rect, w2->rect));
+        CC_CHECK(!rectsOverlap(segSize->rect, slOp->rect));
+        CC_CHECK(!rectsOverlap(g1->rect, g2->rect));
+        CC_CHECK(!rectsOverlap(g2->rect, g3->rect));
+        // Wide gallery has 3 cards on the same row within galleryCard bounds
+        CC_CHECK(std::abs(g1->rect.y - g3->rect.y) < 1.0f);
+        CC_CHECK(g1->rect.x >= galleryCard->rect.x && g3->rect.right() <= galleryCard->rect.right() + 0.5f);
+
+        // Narrow viewport (760x640) collapses gracefully to single column with zero overlap
+        st.viewportWidth = 760.0f;
+        st.viewportHeight = 640.0f;
+        const auto narrowTree = computeLayout(st, theme);
+        CC_CHECK(!narrowTree.twoColumnBento);
+        const auto* nw1 = narrowTree.findById("wcard_select_w-music-1");
+        const auto* nw2 = narrowTree.findById("wcard_select_w-clock-1");
+        const auto* nSegSize = narrowTree.findById("seg_widget_size");
+        const auto* nSlOp = narrowTree.findById("slider_widget_opacity");
+        const auto* ng1 = narrowTree.findById("wgallery_add_clock");
+        const auto* ng2 = narrowTree.findById("wgallery_add_analogClock");
+        CC_CHECK(nw1 && nw2 && nSegSize && nSlOp && ng1 && ng2);
+        CC_CHECK(!rectsOverlap(nw1->rect, nw2->rect));
+        CC_CHECK(nw2->rect.y >= nw1->rect.bottom() + 8.0f);
+        CC_CHECK(!rectsOverlap(nSegSize->rect, nSlOp->rect));
+        CC_CHECK(!rectsOverlap(ng1->rect, ng2->rect));
+        CC_CHECK(ng2->rect.y >= ng1->rect.bottom() + 8.0f);
+    }
+
+    // 5. Phase 3-5 placeholder pages render structured roadmap cards
+    for (PageId page : {PageId::Appearance, PageId::Integrations, PageId::System}) {
+        ControlCenterState st{};
+        st.activePage = page;
+        const auto tree = computeLayout(st, theme);
+        const auto* r1 = tree.findById("roadmap_primary");
+        const auto* r2 = tree.findById("roadmap_compat");
+        CC_CHECK(r1 && r2);
+        CC_CHECK(!rectsOverlap(r1->rect, r2->rect));
+    }
+
+    std::cout << "layout_test PASSED\n";
+    return 0;
+}

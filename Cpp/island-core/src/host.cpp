@@ -1,4 +1,5 @@
 #include "host.h"
+#include "accessible_palette.h"
 #include <utility>
 #include "handles.h"
 #include "media.h"
@@ -24,6 +25,8 @@
 #include <cstdio>
 #include <format>
 #include <winrt/base.h>
+#include <winrt/Windows.UI.ViewManagement.h>
+#include "text_scale.h"
 
 namespace island {
 using Clock = std::chrono::steady_clock;
@@ -430,6 +433,7 @@ struct SideDockHost {
 
 struct Host {
     static constexpr UINT trayMessage = WM_APP+50;
+    static constexpr UINT textScaleChanged = WM_APP+51;
     NOTIFYICONDATAW icon{};
     UINT trayCreated = RegisterWindowMessageW(L"TaskbarCreated");
     bool demoDual = false, hovering = false;
@@ -468,6 +472,8 @@ struct Host {
     bool morphing = false, regionDual = false, hiddenMini = false, regionGlow = false, swiping = false;
     float regionW = 0.f, regionH = 0.f, regionY = -1.f;
     UINT dpi = 96;
+    float textScale = 1.f;
+    TextScaleSubscription textScaleSub;
     Clock::time_point activity = Clock::now(), track = activity-std::chrono::seconds(2);
     Clock::time_point sampled = activity;
     Clock::time_point missing = activity;
@@ -707,6 +713,7 @@ struct Host {
             sample.previewGap = request->gap;
             sample.hover = sample.pressed = Control::none;
             sample.rippleAge = 2;
+            sample.textScale = textScale;
             try {
                 if (request->mode!=2 && !request->progress) sample.width = renderer.compactWidth(sample);
                 png = renderer.preview(sample,request->progress);
@@ -1367,6 +1374,13 @@ struct Host {
         dpi = resolution;
     }
 
+    void refreshHighContrast() {
+        const auto hc = accessible::queryHighContrast();
+        frame.highContrast = hc.active;
+        ++frame.highContrastEpoch;
+        dirty = true;
+    }
+
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM key, LPARAM param) {
         auto host = reinterpret_cast<Host*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
         if (host) {
@@ -1467,14 +1481,24 @@ struct Host {
                 host->position();
                 host->settings.send(L"displays");
                 break;
+            case textScaleChanged:
+                host->textScale = host->textScaleSub.current();
+                host->frame.textScale = host->textScale;
+                host->dirty = true;
+                return 0;
             case WM_SETTINGCHANGE:
                 host->invalidateTaskbarCache();
+                host->textScale = host->textScaleSub.current();
+                host->frame.textScale = host->textScale;
                 if (key==SPI_SETWORKAREA) {
                     host->invalidateDisplays();
                     host->position();
                     host->settings.send(L"displays");
                 }
-                host->dirty = true;
+                host->refreshHighContrast();
+                break;
+            case WM_SYSCOLORCHANGE:
+                host->refreshHighContrast();
                 break;
             case WM_HOTKEY: host->action(static_cast<int>(key)); return 0;
             case WM_MOUSEACTIVATE: return host->frame.clipboardSearchActive ? MA_ACTIVATE : MA_NOACTIVATE;
@@ -1604,6 +1628,7 @@ struct Host {
     void open(bool standalone) {
         taskbar.owner = this;
         sideDock.owner = this;
+        refreshHighContrast();
         WNDCLASSW wc{};
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.lpfnWndProc = procedure;
@@ -1614,6 +1639,8 @@ struct Host {
             wc.lpszClassName,L"点屿 · DotIsle",WS_POPUP,0,0,static_cast<int>(canvasWidth),static_cast<int>(canvasHeight),nullptr,nullptr,wc.hInstance,nullptr);
         if (!window) throw HRESULT_FROM_WIN32(GetLastError());
         SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));
+        textScale = textScaleSub.start(window, textScaleChanged);
+        frame.textScale = textScale;
         position();
         if (!settings.start(window,standalone)) { closing = true; return; }
         refreshActivity(false);
@@ -1646,6 +1673,7 @@ struct Host {
     }
 
     ~Host() {
+        textScaleSub.stop();
         if (window) ShowWindow(window, SW_HIDE);
         if (icon.hWnd) { Shell_NotifyIconW(NIM_DELETE, &icon); icon.hWnd = nullptr; }
         quick.close();
@@ -2302,7 +2330,8 @@ struct Host {
                         auto effectiveCfg = buildEffectivePersistent(card);
                         const float satReserve = frame.dual ? 64.f : 0.f;
                         effectiveCfg.stripMaxWidth = std::min(effectiveCfg.stripMaxWidth, static_cast<int>(canvasWidth - 28.f - satReserve));
-                        auto strip = persistent::buildStripTiles(effectiveCfg, monW);
+                        frame.textScale = textScale;
+                        auto strip = persistent::buildStripTiles(effectiveCfg, monW, textScale);
                         if (!strip.tiles.empty()) {
                             frame.persistentShape = persistent::Shape::TierS_Strip;
                             frame.stripTiles = std::move(strip.tiles);
@@ -2325,7 +2354,9 @@ struct Host {
                                     fgMax = (MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST));
                                 }
                             }
-                            frame.stripOpacity = fgMax ? (std::clamp(card.persistent.idleOpacity, 20, 100) / 100.f) : 1.f;
+                            frame.stripOpacity = (fgMax && !frame.highContrast)
+                                ? (std::clamp(card.persistent.idleOpacity, accessible::kMinIdleOpacityPct, 100) / 100.f)
+                                : 1.f;
                         } else {
                             frame.stripOpacity = 1.f;
                         }
@@ -2548,6 +2579,10 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
     switch (message) {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE:
+        host.refreshHighContrast();
+        return 0;
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         if (delta != 0) host.scroll(delta);
@@ -2708,6 +2743,10 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     switch (message) {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE:
+        host.refreshHighContrast();
+        return 0;
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         if (delta != 0) host.scroll(delta);
