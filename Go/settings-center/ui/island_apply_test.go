@@ -123,6 +123,7 @@ func TestIslandResetDefaultsCanBeUndone(t *testing.T) {
 	a := applyTestApp60(t)
 	a.settings()["IslandTopGap"] = 18.0
 	a.settings()["HideIslandWhenFullscreen"] = false
+	a.settings()["ClipboardEnabled"] = false
 	sent := map[string]any{}
 	a.onCommand = func(name string, value any) {
 		if name == "update" {
@@ -131,11 +132,11 @@ func TestIslandResetDefaultsCanBeUndone(t *testing.T) {
 		}
 	}
 	a.resetIslandDefaults60()
-	if sent["IslandTopGap"] != 3.0 || sent["HideIslandWhenFullscreen"] != true || sent["MotionRadius"] != 38.0 {
+	if sent["IslandTopGap"] != 3.0 || sent["HideIslandWhenFullscreen"] != true || sent["MotionRadius"] != 38.0 || sent["ClipboardEnabled"] != true {
 		t.Fatalf("reset defaults did not commit expected values: %#v", sent)
 	}
 	a.undoIsland60()
-	if sent["IslandTopGap"] != 18.0 || sent["HideIslandWhenFullscreen"] != false {
+	if sent["IslandTopGap"] != 18.0 || sent["HideIslandWhenFullscreen"] != false || sent["ClipboardEnabled"] != false {
 		t.Fatalf("undo after reset did not restore previous values: %#v", sent)
 	}
 }
@@ -161,7 +162,7 @@ func TestIslandHeaderHasUndoAndResetWithoutApply(t *testing.T) {
 	if _, found := tt.Find("专注与计时"); found {
 		t.Fatal("focus must not render a preview-only toggle switch")
 	}
-	for _, nativeMod := range []string{"设备连接与电量", "验证码与消息", "AI 额度监控"} {
+	for _, nativeMod := range []string{"设备连接与电量", "验证码与消息", "AI 额度监控", "剪贴板历史"} {
 		if _, found := tt.Find(nativeMod); !found {
 			t.Fatalf("native module toggle %q missing", nativeMod)
 		}
@@ -205,7 +206,7 @@ func TestIslandMoveModuleCommitsImmediately(t *testing.T) {
 		}
 	}
 	a.moveIslandModule60(0, 2)
-	want := []string{"devices", "verification", "music", "focus", "quota"}
+	want := []string{"devices", "verification", "music", "focus", "quota", "clipboard"}
 	if !slices.Equal(committed, want) {
 		t.Fatalf("IslandModuleOrder = %v, want %v", committed, want)
 	}

@@ -46,18 +46,19 @@ type islandUndoEntry60 struct {
 
 // islandNativeState60 holds the live native values read from App.State.
 type islandNativeState60 struct {
-	hideFullscreen bool
-	cornerRadius   float64
-	topGap         float64
-	dualSatellite  bool
-	devices        bool
-	verification   bool
-	quotaEnabled   bool
-	quotaKnown     bool
-	order          []string
+	hideFullscreen   bool
+	cornerRadius     float64
+	topGap           float64
+	dualSatellite    bool
+	devices          bool
+	verification     bool
+	clipboardEnabled bool
+	quotaEnabled     bool
+	quotaKnown       bool
+	order            []string
 }
 
-var defaultIslandModuleOrder60 = []string{"music", "devices", "verification", "focus", "quota"}
+var defaultIslandModuleOrder60 = []string{"music", "devices", "verification", "focus", "quota", "clipboard"}
 
 var islandModuleLabels60 = map[string][2]string{
 	"music":        {"音乐与歌词", "同步系统媒体播放状态与实时滚动歌词"},
@@ -65,6 +66,7 @@ var islandModuleLabels60 = map[string][2]string{
 	"verification": {"验证码与消息", "自动识别短信验证码并支持一键复制"},
 	"focus":        {"专注与计时", "番茄钟与倒计时卫星岛实时同步"},
 	"quota":        {"AI 额度监控", "实时追踪 API 用量与剩余配额状态"},
+	"clipboard":    {"剪贴板历史", "记录文本、图片与文件，支持搜索与置顶"},
 }
 
 func numeric60(value any) (float64, bool) {
@@ -112,14 +114,15 @@ func sanitizeModuleOrder60(order []string) []string {
 // falling back to native defaults when a key is absent.
 func (a *App) readIslandNative60() islandNativeState60 {
 	native := islandNativeState60{
-		hideFullscreen: true,
-		cornerRadius:   38,
-		topGap:         3,
-		dualSatellite:  true,
-		devices:        true,
-		verification:   true,
-		quotaEnabled:   false,
-		order:          slices.Clone(defaultIslandModuleOrder60),
+		hideFullscreen:   true,
+		cornerRadius:     38,
+		topGap:           3,
+		dualSatellite:    true,
+		devices:          true,
+		verification:     true,
+		clipboardEnabled: true,
+		quotaEnabled:     false,
+		order:            slices.Clone(defaultIslandModuleOrder60),
 	}
 	settings := a.settings()
 	switch raw := settings["IslandModuleOrder"].(type) {
@@ -155,6 +158,9 @@ func (a *App) readIslandNative60() islandNativeState60 {
 	}
 	if value, ok := settings["VerificationCodeEnabled"].(bool); ok {
 		native.verification = value
+	}
+	if value, ok := settings["ClipboardEnabled"].(bool); ok {
+		native.clipboardEnabled = value
 	}
 	if quota, ok := a.State["aiQuota"].(map[string]any); ok {
 		if qs, ok := quota["settings"].(map[string]any); ok {
@@ -193,7 +199,7 @@ func (a *App) currentIslandSetting60(key string) any {
 		return 3.0
 	case "MotionRadius":
 		return 38.0
-	case "IslandDualSatellite", "HideIslandWhenFullscreen", "DeviceRemindersEnabled", "VerificationCodeEnabled":
+	case "IslandDualSatellite", "HideIslandWhenFullscreen", "DeviceRemindersEnabled", "VerificationCodeEnabled", "ClipboardEnabled":
 		return true
 	case "IslandSizeMode":
 		return "Classic"
@@ -349,6 +355,7 @@ func (a *App) resetIslandDefaults60() {
 		{key: "HideIslandWhenFullscreen", value: native.hideFullscreen},
 		{key: "DeviceRemindersEnabled", value: native.devices},
 		{key: "VerificationCodeEnabled", value: native.verification},
+		{key: "ClipboardEnabled", value: native.clipboardEnabled},
 		{key: "IslandModuleOrder", value: slices.Clone(native.order)},
 	}
 	a.islandUndo60 = &islandUndoEntry60{updates: prev}
@@ -360,6 +367,7 @@ func (a *App) resetIslandDefaults60() {
 		{key: "HideIslandWhenFullscreen", value: true},
 		{key: "DeviceRemindersEnabled", value: true},
 		{key: "VerificationCodeEnabled", value: true},
+		{key: "ClipboardEnabled", value: true},
 		{key: "IslandModuleOrder", value: slices.Clone(defaultIslandModuleOrder60)},
 	}
 	for _, u := range defaults {
@@ -507,7 +515,8 @@ func (a *App) island60SectionBody(c *ui.Context, t *tokens60, x, y, w float32) f
 
 func (a *App) islandPreviewCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	card60(c, t, x, y, w, h, 14)
-	heading60(c, "灵动岛实时预览", x+22, y+14, 15, t.text, w-260)
+	heading60(c, "灵动岛实时预览", x+22, y+14, 15, t.text, w-336)
+	Button60(c, t, "练习手势", x+w-302, y+10, 96, 30, "练习手势", "", 1, true, a.startGestureTutorial)
 	segmented60(c, t, []string{"收起", "双活", "展开"}, x+w-194, y+10, 172, 30, a.islandPreview60, func(i int) {
 		a.islandPreview60 = i
 	})
@@ -789,6 +798,11 @@ func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w float32) float
 			on := native.verification
 			toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+20, on, func() {
 				a.commitIslandSetting60("VerificationCodeEnabled", !on)
+			}).Label(label[0])
+		case "clipboard":
+			on := native.clipboardEnabled
+			toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+20, on, func() {
+				a.commitIslandSetting60("ClipboardEnabled", !on)
 			}).Label(label[0])
 		case "quota":
 			on := native.quotaEnabled

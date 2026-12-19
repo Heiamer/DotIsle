@@ -422,7 +422,7 @@ func (a *App) islandTabPlayers(c *ui.Context, p *Palette, x, y, w float32) float
 		}
 	}
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
-		{"浏览器媒体", "在浏览器中播放的音频也唤出灵动岛。", "BrowserMediaEnabled", false},
+		{"浏览器媒体", "在浏览器中播放的音频也唤出灵动岛。", "BrowserMediaEnabled", true},
 	})
 	y = a.islandHeading(c, p, "歌词同步", x, y, w)
 	y = a.islandRange(c, p, x, y, w, "同步偏移", "OffsetMilliseconds", 0, -5000, 5000, "ms")
