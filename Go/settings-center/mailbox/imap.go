@@ -65,9 +65,13 @@ func Validate(account Account) (Account, error) {
 	return account, nil
 }
 
-func connect(ctx context.Context, account Account) (*imapclient.Client, func(), error) {
+var dialIMAP = func(ctx context.Context, account Account) (net.Conn, error) {
 	dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 8 * time.Second}, Config: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: account.Server}}
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(account.Server, "993"))
+	return dialer.DialContext(ctx, "tcp", net.JoinHostPort(account.Server, "993"))
+}
+
+func connect(ctx context.Context, account Account) (*imapclient.Client, func(), error) {
+	conn, err := dialIMAP(ctx, account)
 	if err != nil {
 		return nil, nil, errors.New("未连接到邮箱服务器，请核对 IMAP 服务器和网络")
 	}
@@ -99,6 +103,93 @@ func Recent(ctx context.Context, account Account) (Inbox, error) {
 	}
 	defer close()
 	return readRecent(c)
+}
+
+func RecentWithBodies(ctx context.Context, account Account, selectUIDs func(Inbox) []uint32) (Inbox, map[uint32]string, error) {
+	c, close, err := connect(ctx, account)
+	if err != nil {
+		return Inbox{}, nil, err
+	}
+	defer close()
+	return readRecentWithBodies(c, selectUIDs)
+}
+
+func readRecentWithBodies(c *imapclient.Client, selectUIDs func(Inbox) []uint32) (Inbox, map[uint32]string, error) {
+	inbox, err := readRecent(c)
+	if err != nil {
+		return Inbox{}, nil, err
+	}
+	if selectUIDs == nil {
+		return inbox, nil, nil
+	}
+	uids := selectUIDs(inbox)
+	if len(uids) == 0 {
+		return inbox, nil, nil
+	}
+	bodies, _ := readBodies(c, uids)
+	return inbox, bodies, nil
+}
+
+func readBodies(c *imapclient.Client, uids []uint32) (map[uint32]string, error) {
+	var set imap.UIDSet
+	for _, uid := range uids {
+		if uid != 0 {
+			set.AddNum(imap.UID(uid))
+		}
+	}
+	if len(set) == 0 {
+		return nil, nil
+	}
+	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: bodyLimit}}
+	cmd := c.Fetch(set, &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}})
+	bodies := make(map[uint32]string, len(uids))
+	var firstErr error
+	for {
+		row := cmd.Next()
+		if row == nil {
+			break
+		}
+		var uid uint32
+		var raw []byte
+		var rowErr error
+		for {
+			item := row.Next()
+			if item == nil {
+				break
+			}
+			switch data := item.(type) {
+			case imapclient.FetchItemDataUID:
+				uid = uint32(data.UID)
+			case imapclient.FetchItemDataBodySection:
+				if data.Literal == nil {
+					continue
+				}
+				b, err := io.ReadAll(io.LimitReader(data.Literal, bodyLimit))
+				if err != nil {
+					clear(b)
+					rowErr = errors.New("无法读取邮件正文")
+					continue
+				}
+				clear(raw)
+				raw = b
+			}
+		}
+		if rowErr != nil {
+			clear(raw)
+			if firstErr == nil {
+				firstErr = rowErr
+			}
+			continue
+		}
+		if uid != 0 && raw != nil {
+			bodies[uid] = preview(raw)
+		}
+		clear(raw)
+	}
+	if err := cmd.Close(); err != nil && firstErr == nil {
+		firstErr = errors.New("无法读取邮件正文")
+	}
+	return bodies, firstErr
 }
 
 func readRecent(c *imapclient.Client) (Inbox, error) {
