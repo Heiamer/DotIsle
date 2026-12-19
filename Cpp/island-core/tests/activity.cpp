@@ -400,6 +400,35 @@ static void checkNotifications() {
     auto imPolicy = Object::Parse(LR"({"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,"WeChatMessageHintsEnabled":false,"FeishuMessageHintsEnabled":true})");
     expect(!Notifications::allows(imPolicy,L"Tencent.WeChat",L"微信"),"wechat toggle ignored");
     expect(Notifications::allows(imPolicy,L"Lark.Feishu",L"飞书"),"feishu toggle blocked");
+    {
+        auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-inbox-test-");
+        struct Cleanup { Path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); } } cleanup{root};
+        Notifications inbox;
+        inbox.load(root, 7);
+        Tasks clock;
+        clock.today = L"2026-12-18";
+        clock.now = L"19:30";
+        Activity a1, a2, a3;
+        a1.card = a2.card = a3.card = Card::notice;
+        a1.id = L"WeChat"; a1.title = L"微信"; a1.detail = L"第一条未读";
+        a2.id = L"Feishu"; a2.title = L"飞书"; a2.detail = L"第二条未读";
+        a3.id = L"Mail"; a3.title = L"邮件"; a3.detail = L"已读通知";
+        auto id1 = inbox.record(L"notice", a1, clock, true);
+        auto id2 = inbox.record(L"notice", a2, clock, true);
+        auto id3 = inbox.record(L"notice", a3, clock, false);
+        expect(!id1.empty() && !id2.empty() && !id3.empty() && inbox.unreadCount() == 2, "unread notification count after record");
+        Notifications reloaded;
+        reloaded.load(root, 7);
+        expect(reloaded.unreadCount() == 2, "unread count survives restart");
+        expect(reloaded.markRead(id1) && reloaded.unreadCount() == 1, "markRead decrements unread count");
+        expect(reloaded.dismiss(id2) && reloaded.unreadCount() == 0 && reloaded.list().Size() == 2, "dismiss removes entry and updates unread count");
+        auto id4 = reloaded.record(L"notice", a1, clock, true);
+        expect(!id4.empty() && reloaded.unreadCount() == 1 && reloaded.markAllRead() && reloaded.unreadCount() == 0, "markAllRead resets unread count");
+        auto markBox = ActivityLayout::inboxMarkAllBox(404.f);
+        auto footBox = ActivityLayout::inboxFooterBox(404.f, 168.f);
+        expect(ActivityLayout::hit(Card::inbox, 404.f, 168.f, markBox.left + 2.f, markBox.top + 2.f, false) == Control::inboxMarkAllRead, "inbox mark-all-read hit");
+        expect(ActivityLayout::hit(Card::inbox, 404.f, 168.f, footBox.left + 2.f, footBox.top + 2.f, false) == Control::inboxSettings, "inbox footer settings hit");
+    }
     Notifications hub;
     Tasks clock;
     clock.today = L"2028-02-29";
@@ -533,6 +562,62 @@ static void checkPluginButtons() {
     expect(ActivityLayout::hit(disabled,404,168,box.left+1,box.top+1)==Control::none,"disabled button never activates");
 }
 
+static void checkSmartDefaultsAndUpgradePreservation() {
+    auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-defaults-test-");
+    struct Cleanup { Path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); } } cleanup{root};
+    std::filesystem::create_directories(root);
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE",L"1");
+    struct EnvReset { ~EnvReset() { SetEnvironmentVariableW(L"DOTISLE_TEST_STORE",nullptr); } } envReset;
+    auto host = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+    expect(host!=nullptr,"defaults test host");
+    struct HostCleanup { HWND hwnd; ~HostCleanup() { DestroyWindow(hwnd); } } hostCleanup{host};
+
+    // 1. Fresh install: IslandKeepVisibleEnabled, IslandResidentShowTime, BrowserMediaEnabled enabled; IgnoredSources empty.
+    {
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.cpp.defaults";
+        server.data = root/L"fresh";
+        server.inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        server.wake.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        Model model(server,host);
+        Object state;
+        model.snapshot(state);
+        auto cfg = state.GetNamedObject(L"settings");
+        expect(cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled",false),"fresh install keeps island visible");
+        expect(cfg.GetNamedBoolean(L"IslandResidentShowTime",false),"fresh install shows resident time");
+        expect(cfg.GetNamedBoolean(L"BrowserMediaEnabled",false),"fresh install enables browser media");
+        expect(cfg.GetNamedArray(L"IgnoredSources").Size()==0,"fresh install does not ignore Browser");
+        auto policy = server.mediaPolicy.load();
+        expect(policy && policy->browser && policy->allows(L"chrome.exe",{}) && policy->allows(L"msedge.exe",{}) && policy->allows(L"firefox.exe",{}),"fresh install allows browser media");
+    }
+
+    // 2. Existing settings.json: custom visibility and browser media choices are preserved on upgrade.
+    {
+        auto upgradeDir = root/L"upgrade";
+        std::filesystem::create_directories(upgradeDir);
+        saveJson(upgradeDir/L"settings.json",Object::Parse(LR"({
+            "IslandKeepVisibleEnabled":false,
+            "BrowserMediaEnabled":false,
+            "IgnoredSources":["Browser"]
+        })"));
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.cpp.upgrade";
+        server.data = upgradeDir;
+        server.inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        server.wake.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        Model model(server,host);
+        Object state;
+        model.snapshot(state);
+        auto cfg = state.GetNamedObject(L"settings");
+        expect(!cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled",true),"upgrade preserves IslandKeepVisibleEnabled=false");
+        expect(!cfg.GetNamedBoolean(L"BrowserMediaEnabled",true),"upgrade preserves BrowserMediaEnabled=false");
+        auto ignored = cfg.GetNamedArray(L"IgnoredSources");
+        expect(ignored.Size()==1 && ignored.GetStringAt(0)==L"Browser","upgrade preserves IgnoredSources Browser");
+        auto policy = server.mediaPolicy.load();
+        expect(policy && !policy->browser && !policy->allows(L"chrome.exe",{}),"upgrade preserves browser exclusion");
+    }
+}
+
 static void checkTelemetryWorker() {
     // 1. Verify background worker reacts to devicesChanged without 3s timer and signals wakeup only on change
     {
@@ -602,6 +687,7 @@ int main() {
     winrt::init_apartment();
     try {
         checkAbi();
+        checkSmartDefaultsAndUpgradePreservation();
         checkPluginButtons();
         checkSounds();
         checkSources();
