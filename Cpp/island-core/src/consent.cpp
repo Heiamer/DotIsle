@@ -1,5 +1,6 @@
 #include "consent.h"
 #include "i18n.h"
+#include "accessible_palette.h"
 #include <bcrypt.h>
 #include <dwmapi.h>
 #include <algorithm>
@@ -29,6 +30,12 @@ bool isSystemLightTheme() {
     return val != 0;
 }
 
+void applyConsentDialogTheme(HWND hwnd) {
+    const auto hc = accessible::queryHighContrast();
+    BOOL dark = (!hc.active && !isSystemLightTheme()) ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+}
+
 struct ConsentDialogState {
     const Text* text = nullptr;
 };
@@ -39,8 +46,7 @@ INT_PTR CALLBACK consentDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(hwnd, DWLP_USER, lp);
         DWORD corner = DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-        BOOL dark = isSystemLightTheme() ? FALSE : TRUE;
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+        applyConsentDialogTheme(hwnd);
 
         if (i18n::isEnglish()) {
             SetWindowTextW(hwnd, i18n::tr("consent.title", L"DotIsle · Terms of Use & Disclaimer").c_str());
@@ -64,6 +70,13 @@ INT_PTR CALLBACK consentDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return FALSE;
         }
         return TRUE;
+    }
+
+    if (msg == WM_SETTINGCHANGE || msg == WM_SYSCOLORCHANGE) {
+        applyConsentDialogTheme(hwnd);
+        InvalidateRect(hwnd, nullptr, TRUE);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return FALSE;
     }
 
     if (msg == WM_COMMAND) {

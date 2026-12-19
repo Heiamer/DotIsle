@@ -268,9 +268,9 @@ func (a *App) colorPickerView(c *ui.Context, w, h float32) {
 						ui.Box(c).Absolute().Left(8).Top(8).Size(24, 24).Radius(12).Background(Col(p.hsv.rgb())).IgnoreInput(true)
 					})
 					previous := p.hex
-					ui.TextInput(c, &p.hex).Absolute().Left(60).Top(8).Width(246).Height(38).
+					hexInput := ui.TextInput(c, &p.hex).Absolute().Left(60).Top(8).Width(246).Height(38).
 						Font(UIFont).FontSize(21).FontWeight(400).TextColor(Col(0x1D1D1F)).
-						Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).MaxLength(7).Label("HEX 色值").
+						Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(7).Label("HEX 色值").
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key != ui.KeyEnter || k.Mods != 0 {
 								return false
@@ -279,6 +279,7 @@ func (a *App) colorPickerView(c *ui.Context, w, h float32) {
 							a.pickerSave()
 							return true
 						})
+					applyRecessedInputFocusRing(&field, &hexInput, Col(0x007AFF), p.err != "")
 					if previous != p.hex {
 						p.err = ""
 						if rgb, ok := parseHexColor(p.hex); ok {
