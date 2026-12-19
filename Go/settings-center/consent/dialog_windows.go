@@ -11,8 +11,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// A fixed-size modal dialog keeps the full document scrollable on small screens.
-// Its default decision is rejection; closing it never records acceptance.
+const consentSummary = "欢迎使用点屿 DotIsle，开始前请了解以下要点：\r\n\r\n" +
+	"• 本地优先：您的设置、待办、计时与通知历史均保存在本机，不会将消息正文或待办上传给开发者。\r\n\r\n" +
+	"• 按需联网：仅天气查询、歌词与封面检索及检查更新会访问第三方或镜像服务，各项联网功能均可随时关闭。\r\n\r\n" +
+	"• 免费开源、按现状提供：点屿仅供日常桌面辅助，重要事项请以权威信息为准，您可随时展开阅读完整法律声明。"
+
+// A modal consent dialog with a concise summary, an always-enabled accept
+// button, and an expandable full legal disclaimer view. Closing it never
+// records acceptance.
 func documentDialog() bool {
 	var template []byte
 	word := func(v uint16) { template = binary.LittleEndian.AppendUint16(template, v) }
@@ -25,8 +31,8 @@ func documentDialog() bool {
 	}
 	dword(0x80c808c0) // WS_POPUP | CAPTION | SYSMENU | DS_CENTER | DS_SETFONT
 	dword(0)
-	word(4)
-	for _, v := range []uint16{0, 0, 450, 280, 0, 0} {
+	word(5)
+	for _, v := range []uint16{0, 0, 450, 236, 0, 0} {
 		word(v)
 	}
 	wide("点屿 · 使用声明与免责条款")
@@ -44,48 +50,39 @@ func documentDialog() bool {
 		wide(title)
 		word(0)
 	}
-	control(0x50a10844, 10, 10, 430, 218, 1001, 0x81, "")
-	control(0x50000000, 10, 234, 430, 12, 1002, 0x82, "请阅读全文，滚动至文末后才能同意。")
-	control(0x58010000, 210, 252, 110, 18, 6, 0x80, "同意并继续")
-	control(0x50010001, 330, 252, 110, 18, 7, 0x80, "不同意并退出")
+	control(0x50a10844, 10, 10, 430, 174, 1001, 0x81, "")
+	control(0x50000000, 10, 190, 430, 12, 1002, 0x82, "点击「同意并继续」即可立即使用，或展开阅读完整条款。")
+	control(0x50010000, 10, 208, 124, 18, 1003, 0x80, "展开完整条款 ▾")
+	control(0x50010000, 210, 208, 110, 18, 7, 0x80, "不同意并退出")
+	control(0x50010001, 330, 208, 110, 18, 6, 0x80, "同意并继续")
 	user := windows.NewLazySystemDLL("user32.dll")
 	end := user.NewProc("EndDialog")
-	type scrollInfo struct {
-		Size, Mask uint32
-		Min, Max   int32
-		Page       uint32
-		Pos, Track int32
-	}
+	setText := user.NewProc("SetDlgItemTextW")
+	summaryPtr, _ := windows.UTF16PtrFromString(consentSummary)
+	fullPtr, _ := windows.UTF16PtrFromString(strings.ReplaceAll(strings.ReplaceAll(Text, "\r\n", "\n"), "\n", "\r\n"))
+	expandLabel, _ := windows.UTF16PtrFromString("展开完整条款 ▾")
+	collapseLabel, _ := windows.UTF16PtrFromString("收起完整条款 ▴")
+	expanded := false
 	callback := windows.NewCallback(func(hwnd, msg, wp, lp uintptr) uintptr {
 		switch msg {
 		case 0x110: // WM_INITDIALOG
-			user.NewProc("SetDlgItemTextW").Call(hwnd, 1001, lp)
-			button, _, _ := user.NewProc("GetDlgItem").Call(hwnd, 7)
+			setText.Call(hwnd, 1001, uintptr(unsafe.Pointer(summaryPtr)))
+			button, _, _ := user.NewProc("GetDlgItem").Call(hwnd, 6)
 			user.NewProc("SetFocus").Call(button)
-			user.NewProc("SetTimer").Call(hwnd, 1, 120, 0)
 			return 0
-		case 0x113: // WM_TIMER
-			edit, _, _ := user.NewProc("GetDlgItem").Call(hwnd, 1001)
-			info := scrollInfo{Mask: 0x17}
-			info.Size = uint32(unsafe.Sizeof(info))
-			ok, _, _ := user.NewProc("GetScrollInfo").Call(edit, 1, uintptr(unsafe.Pointer(&info)))
-			if ok != 0 && int64(info.Pos)+int64(info.Page) > int64(info.Max) {
-				button, _, _ := user.NewProc("GetDlgItem").Call(hwnd, 6)
-				user.NewProc("EnableWindow").Call(button, 1)
-				text, _ := windows.UTF16PtrFromString("已到文末，请决定是否同意。")
-				user.NewProc("SetDlgItemTextW").Call(hwnd, 1002, uintptr(unsafe.Pointer(text)))
-				user.NewProc("KillTimer").Call(hwnd, 1)
-			}
-			return 1
 		case 0x111: // WM_COMMAND
-			if id := wp & 0xffff; id == 6 || id == 7 || id == 2 {
-				if id == 6 {
-					button, _, _ := user.NewProc("GetDlgItem").Call(hwnd, 6)
-					enabled, _, _ := user.NewProc("IsWindowEnabled").Call(button)
-					if enabled == 0 {
-						return 1
-					}
+			switch id := wp & 0xffff; id {
+			case 1003:
+				expanded = !expanded
+				if expanded {
+					setText.Call(hwnd, 1001, uintptr(unsafe.Pointer(fullPtr)))
+					setText.Call(hwnd, 1003, uintptr(unsafe.Pointer(collapseLabel)))
+				} else {
+					setText.Call(hwnd, 1001, uintptr(unsafe.Pointer(summaryPtr)))
+					setText.Call(hwnd, 1003, uintptr(unsafe.Pointer(expandLabel)))
 				}
+				return 1
+			case 6, 7, 2:
 				end.Call(hwnd, id)
 				return 1
 			}
@@ -95,9 +92,11 @@ func documentDialog() bool {
 		}
 		return 0
 	})
-	text, _ := windows.UTF16PtrFromString(strings.ReplaceAll(strings.ReplaceAll(Text, "\r\n", "\n"), "\n", "\r\n"))
-	result, _, _ := user.NewProc("DialogBoxIndirectParamW").Call(0, uintptr(unsafe.Pointer(&template[0])), 0, callback, uintptr(unsafe.Pointer(text)))
+	result, _, _ := user.NewProc("DialogBoxIndirectParamW").Call(0, uintptr(unsafe.Pointer(&template[0])), 0, callback, 0)
 	runtime.KeepAlive(template)
-	runtime.KeepAlive(text)
+	runtime.KeepAlive(summaryPtr)
+	runtime.KeepAlive(fullPtr)
+	runtime.KeepAlive(expandLabel)
+	runtime.KeepAlive(collapseLabel)
 	return result == 6
 }

@@ -229,9 +229,25 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 		a.navItems60(c, t, ext, y+34)
 	}
 
-	// 侧边栏底部赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
+	// 侧边栏底部上手引导入口 + 赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
 	dotY := h - 30
 	sponsorY := dotY - 50
+	guideY := sponsorY - 40
+	guideBtn := ui.ButtonBase(c).Key("sidebar-quick-start").Absolute().Left(13).Top(guideY).Width(174).Height(32).
+		Radius(8).Label("上手引导").Cursor(ui.CursorPointer)
+	if guideBtn.Hovered() {
+		guideBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+	}
+	if guideBtn.Clicked() {
+		a.startGestureTutorial()
+	}
+	guideBtn.Children(func() {
+		icon60(c, "play_arrow", 12, 8, 16, t.blue).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(36).Top(0).Width(124).Height(32).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
+			ui.Text(c, "上手引导").FontSize(13).FontWeight(500).TextColor(Col(t.secondary)).IgnoreInput(true)
+		})
+	})
+
 	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(174).Height(34).
 		Radius(10).Label("前往爱发电赞助支持点屿").Cursor(ui.CursorPointer)
 	if t.dark {
@@ -258,7 +274,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	// Resident island status, bottom-left (live health badge, opens error drawer).
 	st := a.healthStatus60()
 	dotColor := st.semanticColor(t)
-	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY-10).Width(174).Height(28).
+	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY - 10).Width(174).Height(28).
 		Radius(8).Label(st.label).Cursor(ui.CursorPointer)
 	if statusBtn.Hovered() {
 		statusBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))

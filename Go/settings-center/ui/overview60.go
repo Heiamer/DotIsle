@@ -136,16 +136,104 @@ func (a *App) saveCenterLayout60() {
 	}
 }
 
+func (a *App) dismissQuickStart60() {
+	a.loadCenterLayout()
+	if !a.layout.QuickStartDismissed {
+		a.layout.QuickStartDismissed = true
+		a.saveCenterLayout60()
+	}
+	a.Refresh()
+}
+
+func (a *App) quickStartBanner60(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+	compact := w < 960
+	h := float32(64)
+	if compact {
+		h = 104
+	}
+	fillAlpha := 0.08
+	borderAlpha := 0.20
+	if t.dark {
+		fillAlpha = 0.16
+		borderAlpha = 0.28
+	}
+	box := ui.Box(c).Key("overview-quick-start-banner").Absolute().Left(x).Top(y).Width(w).Height(h).Radius(12).
+		Background(AlphaCol(t.blue, fillAlpha)).Border(1, AlphaCol(t.blue, borderAlpha))
+	box.Children(func() {
+		// Accent dot + title
+		ui.Box(c).Absolute().Left(18).Top(22).Width(8).Height(8).Radius(4).Background(Col(t.blue)).IgnoreInput(true)
+		heading60(c, "快速上手", 32, 16, 14, t.text, 76)
+
+		// Action controls on the right
+		closeX := w - 36
+		closeBtn := ui.ButtonBase(c).Key("quick-start-close").Absolute().Left(closeX).Top(16).Width(26).Height(26).
+			Radius(6).Label("关闭快速上手").Cursor(ui.CursorPointer)
+		if closeBtn.Hovered() {
+			closeBtn.Background(AlphaCol(t.text, 0.08))
+		}
+		if closeBtn.Clicked() {
+			a.dismissQuickStart60()
+		}
+		closeBtn.Children(func() { icon60(c, "close", 6, 6, 14, t.secondary).IgnoreInput(true) })
+
+		dismissW := float32(72)
+		practiceW := float32(84)
+		dismissX := closeX - dismissW - 8
+		practiceX := dismissX - practiceW - 8
+		btnTop := float32(16)
+		Button60(c, t, "不再提示", dismissX, btnTop, dismissW, 30, "不再提示", "", 3, true, a.dismissQuickStart60)
+		Button60(c, t, "练习手势", practiceX, btnTop, practiceW, 30, "练习手势", "", 0, true, a.startGestureTutorial)
+
+		// Three core gesture tips (click/hover expand, wheel switch, right-click hide + blue strip recovery)
+		tips := []struct {
+			icon string
+			text string
+			w    float32
+		}{
+			{"open_with", "点击或悬停展开胶囊", 150},
+			{"shuffle", "滚轮切换多活动卡片", 150},
+			{"mouse", "右键隐藏，点击顶部蓝色边条恢复", 224},
+		}
+		if !compact {
+			tx := float32(116)
+			avail := practiceX - tx - 12
+			for _, tip := range tips {
+				if tx+tip.w > 116+avail {
+					break
+				}
+				icon60(c, tip.icon, tx, 24, 15, t.blue)
+				label60(c, tip.text, tx+20, 22, 12.5, t.secondary, 400, tip.w-22)
+				tx += tip.w + 10
+			}
+		} else {
+			tx := float32(18)
+			rowY := float32(58)
+			for _, tip := range tips {
+				if tx+tip.w > w-16 && tx > 18 {
+					break
+				}
+				icon60(c, tip.icon, tx, rowY+2, 14, t.blue)
+				label60(c, tip.text, tx+18, rowY, 12, t.secondary, 400, tip.w-20)
+				tx += tip.w + 8
+			}
+		}
+	})
+	return h
+}
+
 func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
 	const gap float32 = 16
+	cursor := y
+	if !a.layout.QuickStartDismissed {
+		cursor += a.quickStartBanner60(c, &t, x, cursor, w) + gap
+	}
 	visible := a.visibleCards60()
 	if len(visible) == 0 {
-		label60(c, "没有显示的概览卡片", x, y+18, 14, t.secondary, 400, w)
-		return y + 54
+		label60(c, "没有显示的概览卡片", x, cursor+18, 14, t.secondary, 400, w)
+		return cursor + 54
 	}
-	cursor := y
 	if a.homeView60 == 1 {
 		for _, key := range visible {
 			height := float32(276)
