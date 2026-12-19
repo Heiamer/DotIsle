@@ -28,11 +28,9 @@ namespace island {
 /// - On `parentStop`, all tier stop sources are immediately canceled and all spawned threads
 ///   are cleanly joined before returning.
 template <typename T>
-std::optional<T> runHedgedTiers(
-    const std::vector<std::function<std::optional<T>(std::stop_token)>>& tiers,
-    std::stop_token parentStop,
-    std::size_t maxInFlight = 4,
-    std::chrono::milliseconds hedgeDelay = std::chrono::milliseconds(40)) {
+std::optional<T> runHedgedTiers(const std::vector<std::function<std::optional<T>(std::stop_token)>>& tiers,
+                                std::stop_token parentStop, std::size_t maxInFlight = 4,
+                                std::chrono::milliseconds hedgeDelay = std::chrono::milliseconds(40)) {
     const std::size_t count = tiers.size();
     if (count == 0 || parentStop.stop_requested()) return std::nullopt;
     if (maxInFlight == 0) maxInFlight = 1;
@@ -114,12 +112,14 @@ std::optional<T> runHedgedTiers(
 
         for (;;) {
             if (parentStop.stop_requested()) {
-                for (auto& ss : state->stopSources) ss.request_stop();
+                for (auto& ss : state->stopSources)
+                    ss.request_stop();
                 break;
             }
             if (winnerFinalizedLocked()) {
                 finalResult = std::move(state->results[state->bestWinner]);
-                for (auto& ss : state->stopSources) ss.request_stop();
+                for (auto& ss : state->stopSources)
+                    ss.request_stop();
                 break;
             }
             if (allDoneLocked()) {
@@ -127,9 +127,7 @@ std::optional<T> runHedgedTiers(
             }
 
             const auto now = std::chrono::steady_clock::now();
-            const bool canLaunchMore =
-                state->nextToLaunch < state->bestWinner &&
-                state->inFlight < maxInFlight;
+            const bool canLaunchMore = state->nextToLaunch < state->bestWinner && state->inFlight < maxInFlight;
 
             if (canLaunchMore && (state->inFlight == 0 || now >= nextLaunchAt)) {
                 const std::size_t idx = state->nextToLaunch++;
@@ -141,9 +139,7 @@ std::optional<T> runHedgedTiers(
             if (canLaunchMore) {
                 const std::size_t prevInFlight = state->inFlight;
                 state->cv.wait_until(lk, nextLaunchAt, [&]() {
-                    return parentStop.stop_requested() ||
-                           winnerFinalizedLocked() ||
-                           allDoneLocked() ||
+                    return parentStop.stop_requested() || winnerFinalizedLocked() || allDoneLocked() ||
                            state->inFlight < prevInFlight;
                 });
                 // If an active tier finished with a miss, allow immediate launch of next tier.
@@ -152,9 +148,7 @@ std::optional<T> runHedgedTiers(
                 }
             } else {
                 state->cv.wait(lk, [&]() {
-                    return parentStop.stop_requested() ||
-                           winnerFinalizedLocked() ||
-                           allDoneLocked() ||
+                    return parentStop.stop_requested() || winnerFinalizedLocked() || allDoneLocked() ||
                            (state->nextToLaunch < state->bestWinner && state->inFlight < maxInFlight);
                 });
             }
@@ -172,11 +166,8 @@ std::optional<T> runHedgedTiers(
 /// Atomically writes `content` to `cacheFile` only if `isStillActive()` remains true
 /// right before the rename, so a canceled track never overwrites cache files for a newer song.
 template <typename ActivePred>
-inline bool writeCacheAtomicallyIfActive(const std::filesystem::path& cacheFile,
-                                         std::string_view content,
-                                         uint64_t generation,
-                                         uint64_t revision,
-                                         ActivePred&& isStillActive) {
+inline bool writeCacheAtomicallyIfActive(const std::filesystem::path& cacheFile, std::string_view content,
+                                         uint64_t generation, uint64_t revision, ActivePred&& isStillActive) {
     if (cacheFile.empty() || content.empty() || !isStillActive()) return false;
     std::error_code ec;
     std::filesystem::create_directories(cacheFile.parent_path(), ec);

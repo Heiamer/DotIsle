@@ -3,9 +3,11 @@
 package island
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -144,5 +146,157 @@ func TestSameDataDirNormalizesPortablePaths(t *testing.T) {
 		if SameDataDir(pair[0], pair[1]) {
 			t.Fatalf("different directories accepted: %q vs %q", pair[0], pair[1])
 		}
+	}
+}
+
+func TestSpawnIslandReturnsErrorWhenBinaryMissing(t *testing.T) {
+	origExe := executablePath
+	origStart := startIslandFn
+	defer func() {
+		executablePath = origExe
+		startIslandFn = origStart
+	}()
+
+	emptyDir := t.TempDir()
+	executablePath = func() (string, error) {
+		return filepath.Join(emptyDir, "LyricIsland.Center.exe"), nil
+	}
+	t.Setenv("DOTISLE_MODULE_DIR", t.TempDir())
+
+	err := spawnIsland(t.TempDir())
+	if err == nil {
+		t.Fatal("expected error when LyricIsland.exe is missing")
+	}
+	if !strings.Contains(err.Error(), "LyricIsland.exe") {
+		t.Fatalf("expected missing binary message, got %q", err.Error())
+	}
+}
+
+func TestStartIslandReturnsErrorOnStartFailure(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "LyricIsland.exe")
+	err := startIsland(missing, t.TempDir())
+	if err == nil {
+		t.Fatal("expected startIsland to return cmd.Start() error for missing executable")
+	}
+	if !strings.Contains(err.Error(), "无法启动灵动岛") {
+		t.Fatalf("unexpected startIsland error: %v", err)
+	}
+}
+
+func TestSpawnIslandPropagatesStartFailure(t *testing.T) {
+	origExe := executablePath
+	origStart := startIslandFn
+	defer func() {
+		executablePath = origExe
+		startIslandFn = origStart
+	}()
+
+	executablePath = func() (string, error) {
+		return filepath.Join(t.TempDir(), "LyricIsland.Center.exe"), nil
+	}
+	moduleDir := t.TempDir()
+	fakeExe := filepath.Join(moduleDir, "LyricIsland.exe")
+	if err := os.WriteFile(fakeExe, []byte("stub"), 0o644); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+	t.Setenv("DOTISLE_MODULE_DIR", moduleDir)
+
+	var gotPath, gotData string
+	wantErr := errors.New("access denied")
+	startIslandFn = func(path, data string) error {
+		gotPath, gotData = path, data
+		return wantErr
+	}
+
+	dataDir := t.TempDir()
+	err := spawnIsland(dataDir)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("expected %v, got %v", wantErr, err)
+	}
+	if gotPath != fakeExe {
+		t.Fatalf("spawnIsland path = %q, want %q", gotPath, fakeExe)
+	}
+	if gotData != dataDir {
+		t.Fatalf("spawnIsland data = %q, want %q", gotData, dataDir)
+	}
+}
+
+func TestWakeSignalsSharedEvent(t *testing.T) {
+	_ = testPipeName(t)
+	h := openWake()
+	if h == 0 {
+		t.Fatal("openWake returned null handle")
+	}
+	defer windows.CloseHandle(h)
+
+	Wake()
+	status, err := windows.WaitForSingleObject(h, 500)
+	if err != nil {
+		t.Fatalf("WaitForSingleObject failed: %v", err)
+	}
+	if status != windows.WAIT_OBJECT_0 {
+		t.Fatalf("expected wake event to be signaled, got status %d", status)
+	}
+}
+
+func TestPersistentNamedPipeReuseAndReconnect(t *testing.T) {
+	name := testPipeName(t)
+	h := createTestPipe(t, name)
+	defer defaultClient.close()
+
+	connects := make(chan int, 4)
+	go func() {
+		// Session 1: serve 2 requests on one connection, then disconnect.
+		if err := windows.ConnectNamedPipe(h, nil); err != nil && err != windows.ERROR_PIPE_CONNECTED {
+			return
+		}
+		connects <- 1
+		buf := make([]byte, 4096)
+		for i := 0; i < 2; i++ {
+			var n uint32
+			if windows.ReadFile(h, buf, &n, nil) != nil {
+				return
+			}
+			resp := []byte(fmt.Sprintf("{\"success\":true,\"session\":1,\"seq\":%d}\n", i+1))
+			var written uint32
+			if windows.WriteFile(h, resp, &written, nil) != nil {
+				return
+			}
+			_ = windows.FlushFileBuffers(h)
+		}
+		_ = windows.DisconnectNamedPipe(h)
+
+		// Session 2: accept reconnect and serve 1 request.
+		if err := windows.ConnectNamedPipe(h, nil); err != nil && err != windows.ERROR_PIPE_CONNECTED {
+			return
+		}
+		connects <- 2
+		var n uint32
+		if windows.ReadFile(h, buf, &n, nil) != nil {
+			return
+		}
+		resp := []byte("{\"success\":true,\"session\":2,\"seq\":1}\n")
+		var written uint32
+		if windows.WriteFile(h, resp, &written, nil) != nil {
+			return
+		}
+		_ = windows.FlushFileBuffers(h)
+		_ = windows.DisconnectNamedPipe(h)
+	}()
+
+	out1, err := request("state", nil)
+	if err != nil || out1["session"] != float64(1) || out1["seq"] != float64(1) {
+		t.Fatalf("request 1 failed: out=%v err=%v", out1, err)
+	}
+	out2, err := request("state", nil)
+	if err != nil || out2["session"] != float64(1) || out2["seq"] != float64(2) {
+		t.Fatalf("request 2 did not reuse session 1: out=%v err=%v", out2, err)
+	}
+	out3, err := request("state", nil)
+	if err != nil || out3["session"] != float64(2) || out3["seq"] != float64(1) {
+		t.Fatalf("request 3 did not reconnect to session 2: out=%v err=%v", out3, err)
+	}
+	if len(connects) != 2 {
+		t.Fatalf("expected 2 pipe connections total, got %d", len(connects))
 	}
 }

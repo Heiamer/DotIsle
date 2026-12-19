@@ -20,7 +20,8 @@ int main() {
     const std::wstring wideSample = L"DotIsle \u70B9\u5C7F \U0001F3B5";
     if (island::utf8ToWide(utf8Sample) != wideSample) return 6;
     if (island::wideToUtf8(wideSample) != utf8Sample) return 7;
-    if (island::utf8ToWide(reinterpret_cast<const uint8_t*>(utf8Sample.data()), utf8Sample.size()) != wideSample) return 8;
+    if (island::utf8ToWide(reinterpret_cast<const uint8_t*>(utf8Sample.data()), utf8Sample.size()) != wideSample)
+        return 8;
     if (island::utf8ToWide(utf8Sample, MB_ERR_INVALID_CHARS) != wideSample) return 9;
 
     // 3. Invalid UTF-8 sequences rejected when MB_ERR_INVALID_CHARS is passed
@@ -72,7 +73,8 @@ int main() {
     {
         std::ofstream ofs(bigFile, std::ios::binary | std::ios::trunc);
         const std::string block(100000, 'a');
-        for (int i = 0; i < 10; ++i) ofs.write(block.data(), static_cast<std::streamsize>(block.size()));
+        for (int i = 0; i < 10; ++i)
+            ofs.write(block.data(), static_cast<std::streamsize>(block.size()));
         if (!ofs) return 20;
     }
     if (island::sha256File(bigFile) != L"cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0") return 21;

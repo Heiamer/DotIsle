@@ -11,11 +11,21 @@ inline void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::v
     if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
     HDC screenDc = GetDC(nullptr);
     if (!screenDc) return;
-    struct ScreenDcGuard { HDC dc; ~ScreenDcGuard() { if (dc) ReleaseDC(nullptr, dc); } } screenGuard{screenDc};
+    struct ScreenDcGuard {
+        HDC dc;
+        ~ScreenDcGuard() {
+            if (dc) ReleaseDC(nullptr, dc);
+        }
+    } screenGuard{screenDc};
 
     HDC memDc = CreateCompatibleDC(screenDc);
     if (!memDc) return;
-    struct MemDcGuard { HDC dc; ~MemDcGuard() { if (dc) DeleteDC(dc); } } memGuard{memDc};
+    struct MemDcGuard {
+        HDC dc;
+        ~MemDcGuard() {
+            if (dc) DeleteDC(dc);
+        }
+    } memGuard{memDc};
 
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -27,7 +37,12 @@ inline void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::v
     void* bits = nullptr;
     HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
     if (!dib) return;
-    struct DibGuard { HBITMAP bmp; ~DibGuard() { if (bmp) DeleteObject(bmp); } } dibGuard{dib};
+    struct DibGuard {
+        HBITMAP bmp;
+        ~DibGuard() {
+            if (bmp) DeleteObject(bmp);
+        }
+    } dibGuard{dib};
 
     if (bits) {
         std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);

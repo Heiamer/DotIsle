@@ -1,4 +1,5 @@
 """Exercise the packaged native music-card glow without touching user data."""
+
 import argparse
 import base64
 import io
@@ -8,7 +9,6 @@ import uuid
 from pathlib import Path
 
 from PIL import Image, ImageChops
-
 from verify_pomodoro import Runtime
 
 
@@ -18,11 +18,21 @@ def run(runtime, out):
     app.write_settings()
     config = app.data / 'settings.json'
     settings = json.loads(config.read_text(encoding='utf-8'))
-    settings.update(Animation=False, AutoCheckUpdatesEnabled=False, StartupSignatureEnabled=False,
-                    StartupGreetingEnabled=False, IslandMaterial='Acrylic', IslandSizeMode='Classic',
-                    IslandColorSource='Custom', IslandDynamicSeedColor='#985F53',
-                    FontSize=19, LyricColorFromCover=False, LyricProgressColor='#DEE8FF',
-                    ProgressBarGlow=True, WeatherAlertsEnabled=False)
+    settings.update(
+        Animation=False,
+        AutoCheckUpdatesEnabled=False,
+        StartupSignatureEnabled=False,
+        StartupGreetingEnabled=False,
+        IslandMaterial='Acrylic',
+        IslandSizeMode='Classic',
+        IslandColorSource='Custom',
+        IslandDynamicSeedColor='#985F53',
+        FontSize=19,
+        LyricColorFromCover=False,
+        LyricProgressColor='#DEE8FF',
+        ProgressBarGlow=True,
+        WeatherAlertsEnabled=False,
+    )
     config.write_text(json.dumps(settings), encoding='utf-8')
 
     def update(key, value):
@@ -37,7 +47,7 @@ def run(runtime, out):
         return reply, Image.open(io.BytesIO(png)).convert('RGBA')
 
     def presented(name):
-        time.sleep(.3)
+        time.sleep(0.3)
         state = app.request('state')
         assert state['islandVisible'] and not state['lastError'], state['lastError']
         path = (out / (name + '.png')).resolve()
@@ -46,14 +56,16 @@ def run(runtime, out):
         return Image.open(path).convert('RGBA')
 
     def visible_delta(a, b):
-        return ImageChops.difference(a.convert('RGB'), b.convert('RGB')).convert('L').point(
-            lambda v: v if v >= 3 else 0)
+        return (
+            ImageChops.difference(a.convert('RGB'), b.convert('RGB')).convert('L').point(lambda v: v if v >= 3 else 0)
+        )
 
     try:
         state = app.launch(args=['--demo'], env={'LYRICISLAND_FONT_PROBE': '1'})
         assert state['settings']['MusicLyricGlow'] is True
-        assert app.request('testCompactFrame', {'line': '总好于那日我没有 没有遇过某某',
-                                                'translation': '翻译保留原样，不跟着发光'})['success']
+        assert app.request(
+            'testCompactFrame', {'line': '总好于那日我没有 没有遇过某某', 'translation': '翻译保留原样，不跟着发光'}
+        )['success']
         compact_on = presented('compact-on')
         update('MusicLyricGlow', False)
         compact_off = presented('compact-off')
@@ -86,20 +98,32 @@ def run(runtime, out):
         # fractional-alpha halo. Encoding that image inside the fade used to panic
         # and kill the island, so keep three line changes animating while it renders.
         update('Animation', True)
-        for index, line in enumerate(['拖动进度之后歌词换成了这一句', '再换一句确认淡入仍然安全', '第三句用于确认岛没有退出'], 1):
-            assert app.request('testCompactFrame', {
-                'line': line, 'translation': f'第 {index} 次切换',
-                'index': index, 'position': 60. + index,
-            })['success']
-            time.sleep(.03)
-        time.sleep(.3)
+        for index, line in enumerate(
+            ['拖动进度之后歌词换成了这一句', '再换一句确认淡入仍然安全', '第三句用于确认岛没有退出'], 1
+        ):
+            assert app.request(
+                'testCompactFrame',
+                {
+                    'line': line,
+                    'translation': f'第 {index} 次切换',
+                    'index': index,
+                    'position': 60.0 + index,
+                },
+            )['success']
+            time.sleep(0.03)
+        time.sleep(0.3)
         state = app.request('state')
         assert state['settings']['Animation'] and state['settings']['MusicLyricGlow'], state['settings']
         assert state['expanded'] and not state['lastError'], state['lastError']
         assert app.process.poll() is None
         presented('lyric-fade')
-        return {'success': True, 'compactUnchanged': True, 'independentProgressGlow': True,
-                'lyricFadeSurvivesSeek': True, 'cases': cases}
+        return {
+            'success': True,
+            'compactUnchanged': True,
+            'independentProgressGlow': True,
+            'lyricFadeSurvivesSeek': True,
+            'cases': cases,
+        }
     finally:
         app.stop()
 

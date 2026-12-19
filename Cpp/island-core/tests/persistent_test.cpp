@@ -1,6 +1,8 @@
 // DotIsle 常驻模式全面自动化验收测试（严格对应 dotisle_persistent_mode_spec.md 第 9 章 12 条验收清单）
 #include "persistent.h"
 #include "music.h"
+#define DOTISLE_SINGLE_POINTER_EMBEDDED_TEST
+#include "single_pointer_test.cpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -8,12 +10,12 @@
 using namespace island::persistent;
 
 static int g_failures = 0;
-#define CHECK(cond, msg)                                                           \
-    do {                                                                           \
-        if (!(cond)) {                                                             \
-            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);           \
-            ++g_failures;                                                          \
-        }                                                                          \
+#define CHECK(cond, msg)                                                                                               \
+    do {                                                                                                               \
+        if (!(cond)) {                                                                                                 \
+            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);                                               \
+            ++g_failures;                                                                                              \
+        }                                                                                                              \
     } while (0)
 
 int main() {
@@ -22,13 +24,15 @@ int main() {
         auto cfg = Config::defaults();
         cfg.layoutStyle = LayoutStyle::CompactPager;
         cfg.idleContent = IdleContent::WidgetPager;
-        for (auto& w : cfg.widgets) w.enabled = true;
+        for (auto& w : cfg.widgets)
+            w.enabled = true;
         RuntimeInputs in;
         auto fp = resolveIslandFrameState(1000, in, cfg);
         CHECK(fp.shape == Shape::TierS_Single, "1. compact_pager single shape");
         CHECK(fp.targetWidthDip == 250.f && fp.targetHeightDip == 42.f, "1. compact_pager 250x42");
         in.liveActivities.push_back(LiveActivity{L"m1", L"music", L"Song", L"Artist", 20, true, true, true, 0, 0.3f});
-        in.liveActivities.push_back(LiveActivity{L"t1", L"timer", L"Pomodoro", L"15:00", 30, true, true, false, 0, 0.5f});
+        in.liveActivities.push_back(
+            LiveActivity{L"t1", L"timer", L"Pomodoro", L"15:00", 30, true, true, false, 0, 0.5f});
         auto fpDual = resolveIslandFrameState(1000, in, cfg);
         CHECK(fpDual.shape == Shape::TierS_Dual && fpDual.targetWidthDip == 288.f && fpDual.targetHeightDip == 42.f,
               "1. dual slot <= 288x42");
@@ -39,7 +43,8 @@ int main() {
         auto cfg = Config::defaults();
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         cfg.stripMaxTiles = 4;
-        for (auto& w : cfg.widgets) w.enabled = true;
+        for (auto& w : cfg.widgets)
+            w.enabled = true;
         RuntimeInputs in;
         in.monitorWidthDip = 1920.f;
         auto fp = resolveIslandFrameState(1000, in, cfg);
@@ -60,7 +65,8 @@ int main() {
         auto cfg = Config::defaults();
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         cfg.idleClockFormat = ClockFormat::Hms24;
-        for (auto& w : cfg.widgets) w.enabled = (w.id == L"clock" || w.id == L"system_load");
+        for (auto& w : cfg.widgets)
+            w.enabled = (w.id == L"clock" || w.id == L"system_load");
         auto base = buildStripTiles(cfg, 1920.f);
         for (int sec = 0; sec < 15; ++sec) {
             auto cur = buildStripTiles(cfg, 1920.f);
@@ -97,14 +103,16 @@ int main() {
     // 验收 5：动画中途可打断（100% 继承当前 x 与实时速度 v，无跳变或速度归零，且收敛后停止）
     {
         SpringAxis ax{250.0, 0.0, 404.0};
-        for (int i = 0; i < 15; ++i) ax.step(1.0 / 120.0, kSpringMorphExpand);
+        for (int i = 0; i < 15; ++i)
+            ax.step(1.0 / 120.0, kSpringMorphExpand);
         const double midX = ax.x;
         const double midV = ax.v;
         CHECK(midX > 260.0 && midX < 400.0 && midV > 10.0, "5. mid-flight expand has positive velocity");
         ax.retarget(250.0);
         CHECK(ax.x == midX && ax.v == midV, "5. interrupt preserves exact x and v");
         bool moving = true;
-        for (int i = 0; i < 360 && moving; ++i) moving = ax.step(1.0 / 120.0, kSpringMorphCollapse);
+        for (int i = 0; i < 360 && moving; ++i)
+            moving = ax.step(1.0 / 120.0, kSpringMorphCollapse);
         CHECK(!moving && ax.x == 250.0 && ax.v == 0.0, "5. converges cleanly to target");
     }
 
@@ -154,10 +162,14 @@ int main() {
         CHECK(!isInsideKeepZone(20.f, 220.f, collapsed, expanded), "10. far outside keep zone");
 
         int idx = 0;
-        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 1, "10. cycle 0->1");
-        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 2, "10. cycle 1->2");
-        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 0, "10. cycle 2->0");
-        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 1, "10. cycle 0->1");
+        idx = cyclePageIndex(idx, 1, 3);
+        CHECK(idx == 1, "10. cycle 0->1");
+        idx = cyclePageIndex(idx, 1, 3);
+        CHECK(idx == 2, "10. cycle 1->2");
+        idx = cyclePageIndex(idx, 1, 3);
+        CHECK(idx == 0, "10. cycle 2->0");
+        idx = cyclePageIndex(idx, 1, 3);
+        CHECK(idx == 1, "10. cycle 0->1");
     }
 
     // 验收 11：P1 抑制冷却表（30 分钟内不重弹；条件恢复正常后立即自动清除）
@@ -228,12 +240,15 @@ int main() {
     {
         auto cfg = Config::defaults();
         cfg.layoutStyle = LayoutStyle::InlineStrip;
-        for (auto& w : cfg.widgets) w.enabled = (w.id == L"clock" || w.id == L"notifications");
+        for (auto& w : cfg.widgets)
+            w.enabled = (w.id == L"clock" || w.id == L"notifications");
         auto strip = buildStripTiles(cfg, 1920.f);
         CHECK((strip.visibleMask & kVisNotifications) != 0, "15. notifications visible bit set");
         CHECK(canTargetExpand(L"notifications", cfg), "15. notifications tile is expandable");
-        CHECK(tileFixedWidthDip(L"notifications", ClockFormat::DateHm, StripStyle::Stacked) == 56.f, "15. stacked notifications tile width");
-        CHECK(tileFixedWidthDip(L"notifications", ClockFormat::DateHm, StripStyle::Inline) == 52.f, "15. inline notifications tile width");
+        CHECK(tileFixedWidthDip(L"notifications", ClockFormat::DateHm, StripStyle::Stacked) == 56.f,
+              "15. stacked notifications tile width");
+        CHECK(tileFixedWidthDip(L"notifications", ClockFormat::DateHm, StripStyle::Inline) == 52.f,
+              "15. inline notifications tile width");
 
         RuntimeInputs in;
         in.isExpanded = true;
@@ -253,7 +268,8 @@ int main() {
         auto cfg = Config::defaults();
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         cfg.stripMaxTiles = 4;
-        for (auto& w : cfg.widgets) w.enabled = true;
+        for (auto& w : cfg.widgets)
+            w.enabled = true;
 
         const float w100 = tileFixedWidthDip(L"clock", ClockFormat::Hms24, StripStyle::Stacked, 1.0f);
         const float w150 = tileFixedWidthDip(L"clock", ClockFormat::Hms24, StripStyle::Stacked, 1.5f);
@@ -275,14 +291,14 @@ int main() {
         using island::Box;
         using island::Card;
         using island::Control;
-        using island::MusicLayout;
         using island::inflateEdgeHitBox;
         using island::inflateHitBox;
         using island::inflateHitBoxClamped;
+        using island::MusicLayout;
 
         auto boxesOverlap = [](Box a, Box b) {
-            return a.left < b.left + b.width && a.left + a.width > b.left &&
-                   a.top < b.top + b.height && a.top + a.height > b.top;
+            return a.left < b.left + b.width && a.left + a.width > b.left && a.top < b.top + b.height &&
+                   a.top + a.height > b.top;
         };
 
         // 17a. ActivityLayout: closeBox, todoNewBox, todoFooterBox >= 24x24 DIP, zero overlap
@@ -296,11 +312,14 @@ int main() {
         CHECK(!boxesOverlap(closeHit, todoNewHit), "17. closeHitBox and todoNewHitBox do not overlap");
 
         // Verify ActivityLayout::hit recognizes clicks in inflated padding outside visual bounds
-        CHECK(ActivityLayout::hit(Card::todo, cardW, cardH, closeHit.left + 0.5f, closeHit.top + 0.5f, true) == Control::close,
+        CHECK(ActivityLayout::hit(Card::todo, cardW, cardH, closeHit.left + 0.5f, closeHit.top + 0.5f, true) ==
+                  Control::close,
               "17. closeHitBox top-left padding hits close");
-        CHECK(ActivityLayout::hit(Card::todo, cardW, cardH, todoNewHit.left + 1.f, todoNewHit.top + 0.5f, true) == Control::todoNew,
+        CHECK(ActivityLayout::hit(Card::todo, cardW, cardH, todoNewHit.left + 1.f, todoNewHit.top + 0.5f, true) ==
+                  Control::todoNew,
               "17. todoNewHitBox top padding hits todoNew");
-        CHECK(ActivityLayout::hit(Card::todo, cardW, cardH, todoFooterHit.left + 1.f, todoFooterHit.top + 0.5f, true) == Control::todoManage,
+        CHECK(ActivityLayout::hit(Card::todo, cardW, cardH, todoFooterHit.left + 1.f, todoFooterHit.top + 0.5f, true) ==
+                  Control::todoManage,
               "17. todoFooterHitBox top padding hits todoManage");
 
         // 17b. Tightly-spaced siblings clamp cleanly at midpoint with zero overlap
@@ -321,11 +340,14 @@ int main() {
 
         // 17d. Edge strips (top 72x13, side 6x72, EdgePeekTop 120x6), mini capsule (14 DIP), and narrow thumb (6x34)
         const Box topStrip = inflateEdgeHitBox(Box{244.f, 0.f, 72.f, 13.f}, 560.f, 220.f);
-        CHECK(topStrip.width >= 24.f && topStrip.height >= 24.f && topStrip.top >= 0.f, "17. top hidden strip >= 24 DIP tall");
+        CHECK(topStrip.width >= 24.f && topStrip.height >= 24.f && topStrip.top >= 0.f,
+              "17. top hidden strip >= 24 DIP tall");
         const Box leftSideStrip = inflateEdgeHitBox(Box{0.f, 60.f, 6.f, 72.f}, 420.f, 200.f);
-        CHECK(leftSideStrip.width >= 24.f && leftSideStrip.height >= 24.f && leftSideStrip.left == 0.f, "17. left side strip >= 24 DIP wide");
+        CHECK(leftSideStrip.width >= 24.f && leftSideStrip.height >= 24.f && leftSideStrip.left == 0.f,
+              "17. left side strip >= 24 DIP wide");
         const Box rightSideStrip = inflateEdgeHitBox(Box{414.f, 60.f, 6.f, 72.f}, 420.f, 200.f);
-        CHECK(rightSideStrip.width >= 24.f && rightSideStrip.left + rightSideStrip.width <= 420.f, "17. right side strip >= 24 DIP wide inside canvas");
+        CHECK(rightSideStrip.width >= 24.f && rightSideStrip.left + rightSideStrip.width <= 420.f,
+              "17. right side strip >= 24 DIP wide inside canvas");
         const Box miniCapsule = inflateEdgeHitBox(Box{155.f, 14.f, 250.f, 14.f}, 560.f, 220.f);
         CHECK(miniCapsule.width >= 24.f && miniCapsule.height >= 24.f, "17. mini capsule >= 24 DIP tall");
         const Box narrowThumb = inflateHitBox(Box{546.f, 100.f, 6.f, 34.f});
@@ -345,6 +367,8 @@ int main() {
         CHECK(edgeFs.shape == Shape::Hidden && edgeFs.hitWidthDip == 0.f && edgeFs.hitHeightDip == 0.f,
               "17. EdgePeekTop fullscreen suppression clears hit band");
     }
+
+    g_failures += runSinglePointerTests();
 
     if (g_failures == 0) {
         std::puts("[PASS] All 17 DotIsle persistent mode and 24 DIP hit-target acceptance checks passed.");

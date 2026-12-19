@@ -43,7 +43,8 @@ public:
     void chooseDisplay(const Object& value, const Object& response);
     std::vector<PluginTarget> enabledTargets() const;
     bool applyPollResults(const std::vector<PluginPollResult>& results);
-    static bool pollPlugin(const PluginTarget& target, FileStamp& manifestStamp, FileStamp& stateStamp, bool& hasStamp, PluginPollResult& out);
+    static bool pollPlugin(const PluginTarget& target, FileStamp& manifestStamp, FileStamp& stateStamp, bool& hasStamp,
+                           PluginPollResult& out);
     uint64_t readCount() const { return fileReads; }
 
 private:
@@ -74,4 +75,4 @@ private:
     void rebuildPlugins();
     void rebuildDisplays(ULONGLONG now);
 };
-}
+} // namespace island

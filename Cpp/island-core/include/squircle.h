@@ -43,14 +43,9 @@ inline constexpr float kDefaultSquircleControlRatio = 0.36f;
     return std::max(0.0f, innerRadius) + std::max(0.0f, padding);
 }
 
-[[nodiscard]] inline SquirclePath buildSquirclePath(
-    float left,
-    float top,
-    float right,
-    float bottom,
-    float radius,
-    float extension = kDefaultSquircleExtension,
-    float controlRatio = kDefaultSquircleControlRatio) noexcept {
+[[nodiscard]] inline SquirclePath buildSquirclePath(float left, float top, float right, float bottom, float radius,
+                                                    float extension = kDefaultSquircleExtension,
+                                                    float controlRatio = kDefaultSquircleControlRatio) noexcept {
     const float w = std::max(1.0f, right - left);
     const float h = std::max(1.0f, bottom - top);
     const float r = std::clamp(radius, 0.0f, std::min(w, h) * 0.5f);
@@ -93,16 +88,12 @@ inline constexpr float kDefaultSquircleControlRatio = 0.36f;
 
 #if defined(_WIN32) && defined(D2D1_INVALID_TAG)
 template <typename ComPtrT>
-inline ComPtrT createD2DSquircle(
-    ID2D1Factory* d2d,
-    const D2D1_RECT_F& rect,
-    float radius,
-    float extension = kDefaultSquircleExtension,
-    float controlRatio = kDefaultSquircleControlRatio) {
+inline ComPtrT createD2DSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius,
+                                 float extension = kDefaultSquircleExtension,
+                                 float controlRatio = kDefaultSquircleControlRatio) {
     ComPtrT geo;
     if (!d2d) return geo;
-    const auto path = buildSquirclePath(
-        rect.left, rect.top, rect.right, rect.bottom, radius, extension, controlRatio);
+    const auto path = buildSquirclePath(rect.left, rect.top, rect.right, rect.bottom, radius, extension, controlRatio);
     ID2D1GeometrySink* rawSink = nullptr;
     if (FAILED(d2d->CreatePathGeometry(&geo)) || FAILED(geo->Open(&rawSink)) || !rawSink) {
         return ComPtrT{};
@@ -111,10 +102,8 @@ inline ComPtrT createD2DSquircle(
     for (std::size_t i = 0; i < 4; ++i) {
         rawSink->AddLine(D2D1::Point2F(path.lineEnds[i].x, path.lineEnds[i].y));
         const auto& c = path.corners[i];
-        rawSink->AddBezier(D2D1::BezierSegment(
-            D2D1::Point2F(c.c1.x, c.c1.y),
-            D2D1::Point2F(c.c2.x, c.c2.y),
-            D2D1::Point2F(c.end.x, c.end.y)));
+        rawSink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(c.c1.x, c.c1.y), D2D1::Point2F(c.c2.x, c.c2.y),
+                                               D2D1::Point2F(c.end.x, c.end.y)));
     }
     rawSink->EndFigure(D2D1_FIGURE_END_CLOSED);
     const HRESULT hr = rawSink->Close();

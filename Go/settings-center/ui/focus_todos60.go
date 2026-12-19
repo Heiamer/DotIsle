@@ -6,6 +6,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -106,10 +107,11 @@ func (a *App) focusSessionCard60(c *ui.Context, t *tokens60, x, y, w, h float32)
 		}
 	})
 
-	task, hasTask := a.focusTask60()
+	model := a.focusTodoModel60()
+	task, hasTask := model.focusTask, model.hasFocusTask
 	if hasTimer {
-		if linked, ok := a.todoByID60(timer.TodoID); ok {
-			task, hasTask = linked, true
+		if model.hasLinkedTask {
+			task, hasTask = model.linkedTask, true
 		} else if timer.Name != "" {
 			task.Title, hasTask = timer.Name, true
 		}
@@ -307,14 +309,8 @@ func (a *App) focusSessionCard60(c *ui.Context, t *tokens60, x, y, w, h float32)
 }
 
 func (a *App) focusStatsCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	date, _ := a.todoNow()
-	done := 0
-	for _, todo := range a.todayTodos60() {
-		if todoDone(todo, date) {
-			done++
-		}
-	}
-	items := [][2]string{{"今日完成", fmt.Sprintf("%d 项", done)}, {"深度专注", compactDuration60(a.focusToday60())}}
+	model := a.focusTodoModel60()
+	items := [][2]string{{"今日完成", fmt.Sprintf("%d 项", model.doneToday)}, {"深度专注", compactDuration60(a.focusToday60())}}
 	width := (w - 10) / 2
 	for i, item := range items {
 		left := x + float32(i)*(width+10)
@@ -348,15 +344,223 @@ type todoGroup60 struct {
 	items []goTodo
 }
 
-func (a *App) todoListCard60(c *ui.Context, t *tokens60, x, y, w, maxH float32) float32 {
-	date, _ := a.todoNow()
-	totalToday := len(a.todayTodos60())
-	groups := a.todoGroups60()
+type focusTodoCacheKey60 struct {
+	rev         uint64
+	focusView   int
+	todoFilter  int
+	focusTaskID string
+	timerTodoID string
+	minuteKey   string
+}
 
-	var hasItems bool
-	for _, g := range groups {
-		hasItems = hasItems || len(g.items) > 0
+type todoRowModel60 struct {
+	todo       goTodo
+	done       bool
+	active     bool
+	rightText  string
+	tag        string
+	tagUrgency int // 0=中性, 1=2小时内到期(warning), 2=逾期(critical)
+}
+
+type todoGroupModel60 struct {
+	title       string
+	activeGroup bool
+	items       []todoRowModel60
+	headerY     float32
+	firstRowY   float32
+	endY        float32
+}
+
+type focusTodoCache60 struct {
+	valid         bool
+	key           focusTodoCacheKey60
+	date          string
+	totalToday    int
+	doneToday     int
+	focusTask     goTodo
+	hasFocusTask  bool
+	linkedTask    goTodo
+	hasLinkedTask bool
+	hasItems      bool
+	groups        []todoGroupModel60
+	totalH        float32
+	builds        int
+}
+
+func (a *App) focusTodoModel60() *focusTodoCache60 {
+	date, clock := a.todoNow()
+	timerTodoID := ""
+	if timer, ok := a.currentGoTimer60(); ok {
+		timerTodoID = timer.TodoID
 	}
+	key := focusTodoCacheKey60{
+		rev:         a.todosRev,
+		focusView:   a.focusView60,
+		todoFilter:  a.todoFilter60,
+		focusTaskID: a.focusTaskID60,
+		timerTodoID: timerTodoID,
+		minuteKey:   date + " " + clock,
+	}
+	if a.focusCache60.valid && a.focusCache60.key == key {
+		return &a.focusCache60
+	}
+
+	now := a.now60()
+	tomorrowStr := now.AddDate(0, 0, 1).Format("2006-01-02")
+	all := a.todoItems()
+	totalToday, doneToday := 0, 0
+	var linkedTask goTodo
+	hasLinkedTask := false
+	for _, todo := range all {
+		if timerTodoID != "" && !hasLinkedTask && todo.ID == timerTodoID {
+			linkedTask, hasLinkedTask = todo, true
+		}
+		if todo.Daily || todo.Date == date {
+			totalToday++
+			if todoDone(todo, date) {
+				doneToday++
+			}
+		}
+	}
+	focusTask, hasFocusTask := a.resolveFocusTask60(all, date, linkedTask, hasLinkedTask)
+	rawGroups := a.buildTodoGroups60(all, date, now, timerTodoID)
+	groups := make([]todoGroupModel60, 0, len(rawGroups))
+	cursor := float32(0)
+	hasItems := false
+	for _, g := range rawGroups {
+		if len(g.items) == 0 {
+			continue
+		}
+		hasItems = true
+		activeGroup := g.title == "进行中" || g.title == "本周进行中"
+		headerY := cursor
+		cursor += 28
+		firstRowY := cursor
+		rows := make([]todoRowModel60, len(g.items))
+		for i, todo := range g.items {
+			rows[i] = buildTodoRowModel60(todo, date, now, tomorrowStr, activeGroup)
+			cursor += 48
+		}
+		cursor += 8
+		groups = append(groups, todoGroupModel60{
+			title:       g.title,
+			activeGroup: activeGroup,
+			items:       rows,
+			headerY:     headerY,
+			firstRowY:   firstRowY,
+			endY:        cursor,
+		})
+	}
+	if !hasItems {
+		cursor = 72
+	}
+	a.focusCache60 = focusTodoCache60{
+		valid:         true,
+		key:           key,
+		date:          date,
+		totalToday:    totalToday,
+		doneToday:     doneToday,
+		focusTask:     focusTask,
+		hasFocusTask:  hasFocusTask,
+		linkedTask:    linkedTask,
+		hasLinkedTask: hasLinkedTask,
+		hasItems:      hasItems,
+		groups:        groups,
+		totalH:        cursor,
+		builds:        a.focusCache60.builds + 1,
+	}
+	return &a.focusCache60
+}
+
+func (a *App) resolveFocusTask60(all []goTodo, date string, linkedTask goTodo, hasLinkedTask bool) (goTodo, bool) {
+	if hasLinkedTask {
+		return linkedTask, true
+	}
+	if a.focusTaskID60 != "" {
+		for _, todo := range all {
+			if (todo.Daily || todo.Date == date) && todo.ID == a.focusTaskID60 {
+				return todo, true
+			}
+		}
+	}
+	for _, todo := range all {
+		if (todo.Daily || todo.Date == date) && !todoDone(todo, date) {
+			return todo, true
+		}
+	}
+	return goTodo{}, false
+}
+
+func buildTodoRowModel60(todo goTodo, date string, now time.Time, tomorrowStr string, active bool) todoRowModel60 {
+	done := todoDone(todo, date)
+	tag := ""
+	tagUrgency := 0 // 0=中性, 1=2小时内到期(warning), 2=逾期(critical)
+	if !done {
+		if todo.Daily {
+			tag = "每天"
+		} else if todo.Date == "" || todo.Date == date {
+			if todo.Time != "" {
+				tag = "今天 " + todo.Time
+				if due, err := time.ParseInLocation("2006-01-02 15:04", date+" "+todo.Time, time.Local); err == nil {
+					diff := due.Sub(now)
+					if diff < 0 {
+						tagUrgency = 2
+					} else if diff <= 2*time.Hour {
+						tagUrgency = 1
+					}
+				}
+			} else {
+				tag = "今天"
+			}
+		} else if todo.Date < date {
+			tag = "已逾期"
+			tagUrgency = 2
+		} else if todo.Date == tomorrowStr {
+			tag = "明天"
+		} else if len(todo.Date) == 10 {
+			tag = todo.Date[5:]
+		} else {
+			tag = todo.Date
+		}
+	}
+	return todoRowModel60{
+		todo:       todo,
+		done:       done,
+		active:     active,
+		rightText:  todoRowStaticWhen60(todo, date, tomorrowStr, done),
+		tag:        tag,
+		tagUrgency: tagUrgency,
+	}
+}
+
+func todoRowStaticWhen60(todo goTodo, date, tomorrowStr string, done bool) string {
+	if done {
+		if todo.Time != "" {
+			return strings.TrimSpace(todo.Time + " 完成")
+		}
+		return "已完成"
+	}
+	if todo.Date != "" && todo.Date > date {
+		if todo.Date == tomorrowStr {
+			return "明天"
+		}
+		if len(todo.Date) == 10 {
+			return todo.Date[5:]
+		}
+		return todo.Date
+	}
+	if todo.Time != "" {
+		return todo.Time + " 前"
+	}
+	return "今天"
+}
+
+func (a *App) todoListCard60(c *ui.Context, t *tokens60, x, y, w, maxH float32) float32 {
+	model := a.focusTodoModel60()
+	date := model.date
+	totalToday := model.totalToday
+	groups := model.groups
+	hasItems := model.hasItems
 	h := maxH
 
 	card60(c, t, x, y, w, h, 14)
@@ -388,30 +592,34 @@ func (a *App) todoListCard60(c *ui.Context, t *tokens60, x, y, w, maxH float32) 
 	scrollArea.Children(func() {
 		scroller := ui.Scroll(c).Scrollbars(false).Fill().TrackScroll(&a.Scroll[11])
 		scroller.Children(func() {
-			cursor := float32(0)
+			const rowH = float32(48)
+			scrollY := a.Scroll[11].Y
+			visTop := scrollY - rowH
+			visBot := scrollY + listH + rowH
 			if !hasItems {
 				label60(c, "这里还是空的", 10, 12, 14, t.text, 600, w-44)
 				label60(c, "写下一件想完成的事。", 10, 38, 12, t.secondary, 400, w-44)
-				cursor = 72
 			} else {
 				for _, group := range groups {
-					if len(group.items) == 0 {
+					if group.endY < visTop || group.headerY > visBot {
 						continue
 					}
-					activeGroup := group.title == "进行中" || group.title == "本周进行中"
-					label60(c, group.title, 10, cursor+4, 12, t.secondary, 500, 160)
-					cursor += 28
-					for i, todo := range group.items {
-						a.todoListRow60(c, t, todo, 0, cursor, w-24, 48, date, activeGroup)
-						if i < len(group.items)-1 {
-							rule60(c, t, 36, cursor+47, w-70)
-						}
-						cursor += 48
+					if group.headerY+28 >= visTop && group.headerY <= visBot {
+						label60(c, group.title, 10, group.headerY+4, 12, t.secondary, 500, 160)
 					}
-					cursor += 8
+					for i, row := range group.items {
+						rowY := group.firstRowY + float32(i)*rowH
+						if rowY+rowH < visTop || rowY > visBot {
+							continue
+						}
+						a.todoListRow60(c, t, row, 0, rowY, w-24, rowH)
+						if i < len(group.items)-1 {
+							rule60(c, t, 36, rowY+47, w-70)
+						}
+					}
 				}
 			}
-			ui.Box(c).Absolute().Left(0).Top(cursor).Width(1).Height(1).IgnoreInput(true)
+			ui.Box(c).Absolute().Left(0).Top(model.totalH).Width(1).Height(1).IgnoreInput(true)
 		})
 	})
 
@@ -425,10 +633,16 @@ func (a *App) todoListCard60(c *ui.Context, t *tokens60, x, y, w, maxH float32) 
 
 func (a *App) todoGroups60() []todoGroup60 {
 	date, _ := a.todoNow()
-	all := a.todoItems()
+	timerTodoID := ""
+	if timer, ok := a.currentGoTimer60(); ok {
+		timerTodoID = timer.TodoID
+	}
+	return a.buildTodoGroups60(a.todoItems(), date, a.now60(), timerTodoID)
+}
+
+func (a *App) buildTodoGroups60(all []goTodo, date string, now time.Time, timerTodoID string) []todoGroup60 {
 	if a.focusView60 == 1 {
 		// Current Monday-to-Sunday week, including daily items.
-		now := a.now60()
 		monday := now.AddDate(0, 0, -((int(now.Weekday()) + 6) % 7))
 		start := monday.Format("2006-01-02")
 		end := monday.AddDate(0, 0, 6).Format("2006-01-02")
@@ -477,10 +691,7 @@ func (a *App) todoGroups60() []todoGroup60 {
 		}
 		return []todoGroup60{{"已完成", done}}
 	default:
-		activeID := ""
-		if focus, ok := a.focusTask60(); ok && !todoDone(focus, date) {
-			activeID = focus.ID
-		}
+		activeID := a.resolveActiveTodoID60(all, date, timerTodoID)
 		active, pending, done := []goTodo{}, []goTodo{}, []goTodo{}
 		for _, todo := range all {
 			switch {
@@ -509,21 +720,48 @@ func (a *App) todoGroups60() []todoGroup60 {
 	}
 }
 
-func sortTodosByTime60(items []goTodo) {
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0; j-- {
-			a, b := items[j-1], items[j]
-			if a.Date > b.Date || (a.Date == b.Date && a.Time > b.Time) {
-				items[j-1], items[j] = b, a
-				continue
+func (a *App) resolveActiveTodoID60(all []goTodo, date, timerTodoID string) string {
+	if timerTodoID != "" {
+		for _, todo := range all {
+			if todo.ID == timerTodoID {
+				if !todoDone(todo, date) {
+					return todo.ID
+				}
+				return ""
 			}
-			break
 		}
 	}
+	if a.focusTaskID60 != "" {
+		for _, todo := range all {
+			if (todo.Daily || todo.Date == date) && todo.ID == a.focusTaskID60 {
+				if !todoDone(todo, date) {
+					return todo.ID
+				}
+				return ""
+			}
+		}
+	}
+	for _, todo := range all {
+		if (todo.Daily || todo.Date == date) && !todoDone(todo, date) {
+			return todo.ID
+		}
+	}
+	return ""
 }
 
-func (a *App) todoListRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h float32, date string, active bool) {
-	done := todoDone(todo, date)
+func sortTodosByTime60(items []goTodo) {
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].Date != items[j].Date {
+			return items[i].Date < items[j].Date
+		}
+		return items[i].Time < items[j].Time
+	})
+}
+
+func (a *App) todoListRow60(c *ui.Context, t *tokens60, item todoRowModel60, x, y, w, h float32) {
+	todo := item.todo
+	done := item.done
+	active := item.active
 	row := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(10).Label("待办：" + todo.Title).Cursor(ui.CursorPointer)
 	if active {
 		row.Background(AlphaCol(t.spec.BgRowActive.RGB, t.spec.BgRowActive.Alpha))
@@ -569,39 +807,18 @@ func (a *App) todoListRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h 
 		titleX := float32(36)
 		label60(c, todo.Title, titleX, (h-18)/2, 13, ink, weight, w-210)
 
-		right := a.todoRowWhen60(todo, date, done, active)
-		now := a.now60()
-		tomorrowStr := now.AddDate(0, 0, 1).Format("2006-01-02")
-		tag := ""
-		tagUrgency := 0 // 0=中性, 1=2小时内到期(warning), 2=逾期(critical)
-		if !done {
-			if todo.Daily {
-				tag = "每天"
-			} else if todo.Date == "" || todo.Date == date {
-				if todo.Time != "" {
-					tag = "今天 " + todo.Time
-					if due, err := time.ParseInLocation("2006-01-02 15:04", date+" "+todo.Time, time.Local); err == nil {
-						diff := due.Sub(now)
-						if diff < 0 {
-							tagUrgency = 2
-						} else if diff <= 2*time.Hour {
-							tagUrgency = 1
-						}
-					}
-				} else {
-					tag = "今天"
+		right := item.rightText
+		if active && !done {
+			if timer, ok := a.currentGoTimer60(); ok && timer.TodoID == todo.ID {
+				state := "计时中 "
+				if !timer.Running {
+					state = "已暂停 "
 				}
-			} else if todo.Date < date {
-				tag = "已逾期"
-				tagUrgency = 2
-			} else if todo.Date == tomorrowStr {
-				tag = "明天"
-			} else if len(todo.Date) == 10 {
-				tag = todo.Date[5:]
-			} else {
-				tag = todo.Date
+				right = state + timer.clock()
 			}
 		}
+		tag := item.tag
+		tagUrgency := item.tagUrgency
 		hovered := row.Hovered()
 		actionReserve := float32(12)
 		if hovered {
@@ -680,13 +897,7 @@ func (a *App) todoListRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h 
 }
 
 func (a *App) todoRowWhen60(todo goTodo, date string, done, active bool) string {
-	if done {
-		if todo.Time != "" {
-			return strings.TrimSpace(todo.Time + " 完成")
-		}
-		return "已完成"
-	}
-	if active {
+	if !done && active {
 		if timer, ok := a.currentGoTimer60(); ok && timer.TodoID == todo.ID {
 			state := "计时中 "
 			if !timer.Running {
@@ -695,19 +906,8 @@ func (a *App) todoRowWhen60(todo goTodo, date string, done, active bool) string 
 			return state + timer.clock()
 		}
 	}
-	if todo.Date != "" && todo.Date > date {
-		if todo.Date == a.now60().AddDate(0, 0, 1).Format("2006-01-02") {
-			return "明天"
-		}
-		if len(todo.Date) == 10 {
-			return todo.Date[5:]
-		}
-		return todo.Date
-	}
-	if todo.Time != "" {
-		return todo.Time + " 前"
-	}
-	return "今天"
+	tomorrowStr := a.now60().AddDate(0, 0, 1).Format("2006-01-02")
+	return todoRowStaticWhen60(todo, date, tomorrowStr, done)
 }
 
 func parseTodoColor60(text string) uint32 {

@@ -4,6 +4,7 @@ package ui
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,6 +55,10 @@ type App struct {
 	Prefs          prefs.Preferences
 	Data           string
 	State          map[string]any
+	todosRev       uint64
+	aiQuotaRev     uint64
+	focusCache60   focusTodoCache60
+	quotaCache60   quotaViewCache60
 	packetAt       time.Time
 	Connected      bool
 	ConnErr        string
@@ -145,6 +150,10 @@ type App struct {
 	lastRecordedConnErr        string
 	lastRecordedBackendErr     string
 	diagnosticsExporting       bool
+	islandRecovering           bool
+	islandRecoveryAction       string
+	onLaunchIsland             func(data string) error
+	onWakeIsland               func()
 	DesktopHostHealth          HostHealth
 	OnRetryDesktopHost         func()
 	lastRecordedDesktopTripped bool
@@ -343,7 +352,17 @@ func (a *App) applyPendingPage() {
 // flashing the whole UI back to defaults until the stream recovers.
 func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) {
 	if state != nil {
+		prev := a.State
 		a.State = state
+		if prev == nil ||
+			stateString(prev, "", "today") != stateString(state, "", "today") ||
+			stateString(prev, "", "now") != stateString(state, "", "now") ||
+			!reflect.DeepEqual(prev["todos"], state["todos"]) {
+			a.todosRev++
+		}
+		if prev == nil || !reflect.DeepEqual(prev["aiQuota"], state["aiQuota"]) {
+			a.aiQuotaRev++
+		}
 		a.usage60.observe(state, time.Now())
 		// native_sync.rs routes pendingPage on every snapshot; without this call the
 		// island's "open this page" request (main.rs:1152, published as pendingPage and

@@ -31,13 +31,15 @@ inline std::wstring sha256File(const std::filesystem::path& file) {
         }
     }
     std::array<BYTE, 32> digest{};
-    bool ok = hashOk && !ifs.bad() && BCRYPT_SUCCESS(BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0));
+    bool ok = hashOk && !ifs.bad() &&
+              BCRYPT_SUCCESS(BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0));
     BCryptDestroyHash(hash);
     BCryptCloseAlgorithmProvider(alg, 0);
     if (!ok) return {};
     std::wstring hex;
     hex.reserve(64);
-    for (auto b : digest) hex += std::format(L"{:02x}", b);
+    for (auto b : digest)
+        hex += std::format(L"{:02x}", b);
     return hex;
 }
 

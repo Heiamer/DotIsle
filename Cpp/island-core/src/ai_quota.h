@@ -31,7 +31,8 @@ public:
     Object snapshot(const Object& settingsObj, const Array& profilesArr, const std::filesystem::path& dataDir);
 
     /// 当配置或来源变化时触发一次后台异步刷新（微秒级返回，绝对不阻塞调用线程）。
-    void triggerRefresh(const Object& settingsObj, const Array& profilesArr, const std::filesystem::path& dataDir, bool force = false);
+    void triggerRefresh(const Object& settingsObj, const Array& profilesArr, const std::filesystem::path& dataDir,
+                        bool force = false);
 
     /// 校验来源 ID 是否为 32 位小写十六进制字符串。
     static bool isValidProfileId(std::wstring_view id);
@@ -47,13 +48,13 @@ public:
 
     /// 任务栏/侧边空闲态轻量配额主摘要（供空闲三级回退链使用）。
     struct PrimarySummary {
-        bool configured = false;         // 用户已启用且至少配置了一个来源
-        bool available = false;          // 当前是否满足“连续失败 < tolerance 且有可读数据”
-        std::wstring provider;           // 来源标识（codex/claude/antigravity/cursor/external）
-        std::wstring name;               // 主力模型或来源展示名称
-        int remainingPct = -1;           // 0..100，-1 表示未知
-        std::wstring resetLabel;         // 重置倒计时短文案（如 "3h 12m"）
-        int consecutiveFailures = 0;     // 最近连续失败次数
+        bool configured = false;     // 用户已启用且至少配置了一个来源
+        bool available = false;      // 当前是否满足“连续失败 < tolerance 且有可读数据”
+        std::wstring provider;       // 来源标识（codex/claude/antigravity/cursor/external）
+        std::wstring name;           // 主力模型或来源展示名称
+        int remainingPct = -1;       // 0..100，-1 表示未知
+        std::wstring resetLabel;     // 重置倒计时短文案（如 "3h 12m"）
+        int consecutiveFailures = 0; // 最近连续失败次数
     };
 
     PrimarySummary primarySummary(int failureTolerance = 2) const;
