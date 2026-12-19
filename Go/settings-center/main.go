@@ -102,6 +102,35 @@ func main() {
 
 	host := desktop.New(data)
 	defer host.Stop()
+	toUIHostHealth := func(st desktop.HostStatus) ui.HostHealth {
+		return ui.HostHealth{
+			Running:             st.Running,
+			Tripped:             st.Tripped,
+			ConsecutiveFailures: st.ConsecutiveFailures,
+			LastError:           st.LastError,
+			NextRetryAt:         st.NextRetryAt,
+			LogPath:             st.LogPath,
+		}
+	}
+	var lastDesktopState map[string]any
+	applyDesktopHost := func(raw map[string]any) {
+		lastDesktopState = raw
+		if err := host.Apply(raw); err != nil {
+			log.Printf("desktop bridge: %v", err)
+			app.ReportErrorFrom("桌面组件", err.Error())
+		}
+		app.SetDesktopHostHealth(toUIHostHealth(host.Status()))
+	}
+	app.OnRetryDesktopHost = func() {
+		host.Retry()
+		if lastDesktopState != nil {
+			if err := host.Apply(lastDesktopState); err != nil {
+				log.Printf("desktop bridge retry: %v", err)
+				app.ReportErrorFrom("桌面组件", err.Error())
+			}
+		}
+		app.SetDesktopHostHealth(toUIHostHealth(host.Status()))
+	}
 	center := &centerWindow{app: app, allowIdleExit: os.Getenv("DOTISLE_CENTER_IDLE_EXIT") == "1", released: *warm}
 	var api *localapi.Server
 	closeAPI := func() {
@@ -194,10 +223,7 @@ func main() {
 			firstState := initial == nil || initial.Err != ""
 			if initial != nil && initial.Err == "" {
 				mygo.RunOnMain(func() {
-					if err := host.Apply(initial.Raw); err != nil {
-						log.Printf("desktop bridge: %v", err)
-						app.ReportErrorFrom("桌面组件", err.Error())
-					}
+					applyDesktopHost(initial.Raw)
 				})
 			}
 			for st := range snapshots {
@@ -226,10 +252,7 @@ func main() {
 							startupMark("first-state")
 							firstState = false
 						}
-						if err := host.Apply(st.Raw); err != nil {
-							log.Printf("desktop bridge: %v", err)
-							app.ReportErrorFrom("桌面组件", err.Error())
-						}
+						applyDesktopHost(st.Raw)
 					}
 					island.PumpTrace("update applied")
 					center.tryIdleExit()

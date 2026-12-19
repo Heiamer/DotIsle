@@ -10,6 +10,7 @@
 #include "taskbar.h"
 #include "sidedock.h"
 #include "loop_cache.h"
+#include "render_recovery.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -476,6 +477,30 @@ struct Host {
     TaskbarProbeThrottle<HMONITOR, TaskbarProbe> taskbarProbeCache;
     bool taskbarSpaceHidden = false;
     uint64_t activityGeneration = 0;
+    RenderCircuitBreaker renderBreaker;
+    RotatingRenderLog renderLog;
+    Clock::time_point renderRetry{};
+
+    void ensureRenderLogPath() {
+        if (renderLog.path().empty() && !settings.data.empty()) {
+            renderLog.setPath(std::filesystem::path(settings.data) / L"logs" / L"island-render.log");
+        }
+    }
+
+    void recoverRenderer(const wchar_t* reason) {
+        const bool wasTripped = renderBreaker.isTripped();
+        const bool hadFault = renderBreaker.reset();
+        renderRetry = Clock::time_point{};
+        if (hadFault || wasTripped) {
+            ensureRenderLogPath();
+            renderLog.append(std::format("render recovery triggered ({})", winrt::to_string(reason ? reason : L"unknown")));
+            dirty = true;
+            reset = true;
+            if (wasTripped) {
+                settings.send(L"renderRecovered", reason ? std::wstring(reason) : std::wstring{});
+            }
+        }
+    }
 
     const std::vector<Display>& cachedDisplays() {
         return displayCache.get(displays);
@@ -560,6 +585,11 @@ struct Host {
         auto menu = CreatePopupMenu();
         if (!menu) return;
         // 1:1 还原原版 DotIsle 托盘右键菜单（Rust/crates/lyric-native/src/main.rs）
+        if (renderBreaker.isTripped()) {
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"渲染已暂停（连续错误）");
+            AppendMenuW(menu, MF_STRING, 8, L"重试渲染");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
         const auto& card = *frame.activity;
         AppendMenuW(menu, MF_STRING, 1, L"展开灵动岛");
         AppendMenuW(menu, MF_STRING, 2, L"显示 / 隐藏灵动岛");
@@ -581,6 +611,7 @@ struct Host {
         case 3: settings.send(L"settings"); break;
         case 7: settings.send(L"toggleAutoStart"); break;
         case 6: settings.send(L"toggleNotifications"); break;
+        case 8: recoverRenderer(L"tray"); break;
         case 5: {
             if (window) ShowWindow(window, SW_HIDE);
             bottom.clear();
@@ -1088,8 +1119,14 @@ struct Host {
                 return 0;
             case Settings::quickReady: host->quick.receive(); return 0;
             case Settings::previewMessage: host->preview(); return 0;
+            case Settings::renderReset:
+                host->recoverRenderer(L"manual");
+                return 0;
             case WM_POWERBROADCAST:
-                if (key==PBT_APMRESUMEAUTOMATIC) host->settings.send(L"devicesReset");
+                if (key==PBT_APMRESUMEAUTOMATIC) {
+                    host->settings.send(L"devicesReset");
+                    host->recoverRenderer(L"power_resume");
+                }
                 return TRUE;
             case Settings::deviceChanged: case WM_DEVICECHANGE:
                 if (message==Settings::deviceChanged || key==DBT_DEVICEARRIVAL || key==DBT_DEVICEREMOVECOMPLETE || key==DBT_DEVNODES_CHANGED)
@@ -1111,6 +1148,7 @@ struct Host {
             case WM_DPICHANGED:
                 host->invalidateDisplays();
                 host->invalidateTaskbarCache();
+                host->recoverRenderer(L"dpi_change");
                 host->dirty = true;
                 if (host->dragging) {
                     auto rect = reinterpret_cast<RECT*>(param);
@@ -1125,6 +1163,7 @@ struct Host {
             case WM_DISPLAYCHANGE:
                 host->invalidateDisplays();
                 host->invalidateTaskbarCache();
+                host->recoverRenderer(L"display_change");
                 host->dirty = true;
                 host->position();
                 host->settings.send(L"displays");
@@ -1328,14 +1367,16 @@ struct Host {
         auto last = Clock::now(), sample = last, probe = last, next = last;
         auto tbNext = last, sdNext = last, tbLast = last, sdLast = last;
         float cpu = 0, total = 0;
-        unsigned frames = 0, failures = 0;
+        unsigned frames = 0;
         bool animate = true;
         bool tbAnimate = false, sdAnimate = false;
         bool lastSidePreviewActive = false, lastSideStripMode = false;
         int lastSnapPreviewEdge = 0;
         double lastSnapPreviewYRatio = 0.45;
         bool mediaPaused = false;
-        Clock::time_point renderRetry{};
+        bool timerArmed = false;
+        renderRetry = Clock::time_point{};
+        ensureRenderLogPath();
         while (!closing) {
             MSG message{};
             while (PeekMessageW(&message,nullptr,0,0,PM_REMOVE)) {
@@ -1879,9 +1920,10 @@ struct Host {
                 mediaPaused = suspended;
                 media->suspend(suspended);
             }
-            if (reset || paused) {
+            const bool renderPaused = paused || renderBreaker.isTripped();
+            if (reset || renderPaused) {
                 if (renderer.active() && (reset || settings.visible)) {
-                    if (paused || !dragging) {
+                    if (renderPaused || !dragging) {
                         if (GetCapture()==window) ReleaseCapture();
                         frame.hover = frame.pressed = Control::none;
                         ShowWindow(window,SW_HIDE);
@@ -1897,7 +1939,7 @@ struct Host {
                 }
                 reset = false;
             }
-            if (!paused && now>=renderRetry && (!settings.visible || !renderer.active() || dirty || (animate && now>=next))) {
+            if (!renderPaused && now>=renderRetry && (!settings.visible || !renderer.active() || dirty || (animate && now>=next))) {
                 try {
                     if (!renderer.active()) {
                         position(false);
@@ -2113,7 +2155,7 @@ struct Host {
                         total += frameInterval*1000;
                         ++frames;
                         ++settings.frames;
-                        failures = 0;
+                        renderBreaker.recordSuccess(now);
                     }
                     if (presented && !settings.visible.exchange(true)) {
                         ShowWindow(window,SW_SHOWNOACTIVATE);
@@ -2150,15 +2192,68 @@ struct Host {
                     }
                     animate = !presented || updateGlowAnim || fastAnim || glowAnim || waveAnim || (needs1Hz && isPureIdleStandby) || (frame.age < 8 && !isPureIdleStandby);
                 } catch (HRESULT result) {
-                    std::fprintf(stderr, "[DotIsle] render HRESULT 0x%08lX, resetting renderer (%u)\n", static_cast<unsigned long>(result), failures + 1);
-                    if (++failures > 5) {
-                        failures = 0;
-                        renderRetry = Clock::now()+std::chrono::milliseconds(100);
+                    const auto code = static_cast<unsigned long>(result);
+                    const auto failNow = Clock::now();
+                    const std::string detail = std::format("HRESULT 0x{:08X}", code);
+                    const auto decision = renderBreaker.recordFailure(failNow, detail, static_cast<std::uint32_t>(result));
+                    ensureRenderLogPath();
+                    if (decision.tripped) {
+                        const std::string msg = std::format("render {} failed ({}/{}), circuit breaker tripped; rendering paused", detail, decision.failures, RenderCircuitBreaker::kDefaultThreshold);
+                        renderLog.append(msg);
+                        std::fprintf(stderr, "[DotIsle] %s\n", msg.c_str());
+                        renderRetry = Clock::time_point{};
+                        animate = false;
+                        if (decision.newlyTripped) {
+                            settings.send(L"renderFault", winrt::to_hstring(detail).c_str(), static_cast<double>(decision.failures));
+                        }
+                    } else {
+                        const std::string msg = std::format("render {} failed ({}/{}), resetting renderer; retry in {}ms", detail, decision.failures, RenderCircuitBreaker::kDefaultThreshold, decision.retryDelay.count());
+                        renderLog.append(msg);
+                        std::fprintf(stderr, "[DotIsle] %s\n", msg.c_str());
+                        renderRetry = failNow + decision.retryDelay;
+                    }
+                    reset = true;
+                } catch (const std::exception& ex) {
+                    const auto failNow = Clock::now();
+                    const std::string detail = std::format("exception: {}", ex.what());
+                    const auto decision = renderBreaker.recordFailure(failNow, detail);
+                    ensureRenderLogPath();
+                    if (decision.tripped) {
+                        const std::string msg = std::format("render {} ({}/{}), circuit breaker tripped; rendering paused", detail, decision.failures, RenderCircuitBreaker::kDefaultThreshold);
+                        renderLog.append(msg);
+                        std::fprintf(stderr, "[DotIsle] %s\n", msg.c_str());
+                        renderRetry = Clock::time_point{};
+                        animate = false;
+                        if (decision.newlyTripped) {
+                            settings.send(L"renderFault", winrt::to_hstring(detail).c_str(), static_cast<double>(decision.failures));
+                        }
+                    } else {
+                        const std::string msg = std::format("render {} ({}/{}), resetting renderer; retry in {}ms", detail, decision.failures, RenderCircuitBreaker::kDefaultThreshold, decision.retryDelay.count());
+                        renderLog.append(msg);
+                        std::fprintf(stderr, "[DotIsle] %s\n", msg.c_str());
+                        renderRetry = failNow + decision.retryDelay;
                     }
                     reset = true;
                 } catch (...) {
-                    std::fprintf(stderr, "[DotIsle] unexpected render exception, resetting renderer\n");
-                    renderRetry = Clock::now()+std::chrono::milliseconds(100);
+                    const auto failNow = Clock::now();
+                    const std::string detail = "unexpected render exception";
+                    const auto decision = renderBreaker.recordFailure(failNow, detail);
+                    ensureRenderLogPath();
+                    if (decision.tripped) {
+                        const std::string msg = std::format("{} ({}/{}), circuit breaker tripped; rendering paused", detail, decision.failures, RenderCircuitBreaker::kDefaultThreshold);
+                        renderLog.append(msg);
+                        std::fprintf(stderr, "[DotIsle] %s\n", msg.c_str());
+                        renderRetry = Clock::time_point{};
+                        animate = false;
+                        if (decision.newlyTripped) {
+                            settings.send(L"renderFault", winrt::to_hstring(detail).c_str(), static_cast<double>(decision.failures));
+                        }
+                    } else {
+                        const std::string msg = std::format("{} ({}/{}), resetting renderer; retry in {}ms", detail, decision.failures, RenderCircuitBreaker::kDefaultThreshold, decision.retryDelay.count());
+                        renderLog.append(msg);
+                        std::fprintf(stderr, "[DotIsle] %s\n", msg.c_str());
+                        renderRetry = failNow + decision.retryDelay;
+                    }
                     reset = true;
                 }
             }
@@ -2168,11 +2263,11 @@ struct Host {
                 total = cpu = 0;
                 sample = Clock::now();
             }
-            if (renderRetry > now && next < renderRetry) next = renderRetry;
-            const bool mainPaced = !paused && animate;
+            if (!renderBreaker.isTripped() && renderRetry > now && next < renderRetry) next = renderRetry;
+            const bool mainPaced = !renderPaused && animate;
             const bool sidePaced = mainHiddenForSide && sideShown && sdAnimate;
             const bool tbPaced = mainHiddenForTaskbar && tbShown && tbAnimate;
-            const bool retryPaced = renderRetry > now;
+            const bool retryPaced = !renderBreaker.isTripped() && renderRetry > now;
             const bool paced = mainPaced || sidePaced || tbPaced || retryPaced;
             if (paced) {
                 Clock::time_point waitDeadline = Clock::time_point::max();
@@ -2183,6 +2278,10 @@ struct Host {
                 LARGE_INTEGER due{};
                 due.QuadPart = -std::max<INT64>(1,std::chrono::duration_cast<std::chrono::nanoseconds>(waitDeadline-Clock::now()).count()/100);
                 if (!SetWaitableTimer(timer.value,&due,0,nullptr,nullptr,FALSE)) throw HRESULT_FROM_WIN32(GetLastError());
+                timerArmed = true;
+            } else if (timerArmed) {
+                CancelWaitableTimer(timer.value);
+                timerArmed = false;
             }
             if (MsgWaitForMultipleObjectsEx(paced ? 1 : 0,&timer.value,200,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==WAIT_FAILED)
                 throw HRESULT_FROM_WIN32(GetLastError());

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/applog"
 	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
 	"github.com/egoist/mygo/ui"
@@ -29,6 +30,17 @@ const (
 	healthDisconnected
 )
 
+// HostHealth summarizes circuit-breaker and backoff state for a supervised host
+// (either the native C++ island renderer or the Go desktop widget host).
+type HostHealth struct {
+	Running             bool
+	Tripped             bool
+	ConsecutiveFailures int
+	LastError           string
+	NextRetryAt         time.Time
+	LogPath             string
+}
+
 type healthStatus struct {
 	level     healthLevel
 	label     string
@@ -36,6 +48,52 @@ type healthStatus struct {
 	detail    string
 	lastError string
 	key       string
+	canRetry  bool
+	logPath   string
+}
+
+// SetDesktopHostHealth updates the Control Center's view of the desktop widget
+// host supervisor and surfaces a persistent recovery banner when tripped.
+func (a *App) SetDesktopHostHealth(health HostHealth) {
+	a.DesktopHostHealth = health
+	if health.Tripped {
+		if !a.lastRecordedDesktopTripped {
+			a.lastRecordedDesktopTripped = true
+			a.healthBannerDismissedKey = ""
+			msg := strings.TrimSpace(health.LastError)
+			if msg == "" {
+				msg = fmt.Sprintf("桌面组件宿主连续崩溃 %d 次，已暂停自动重启", health.ConsecutiveFailures)
+			}
+			a.recordError("桌面组件", msg)
+		}
+	} else {
+		a.lastRecordedDesktopTripped = false
+		if a.healthStatus60().level == healthHealthy {
+			a.healthBannerDismissedKey = ""
+		}
+	}
+	a.Refresh()
+}
+
+func (a *App) renderHostHealth() HostHealth {
+	if a.State == nil {
+		return HostHealth{}
+	}
+	raw, _ := a.State["renderHealth"].(map[string]any)
+	if raw == nil {
+		return HostHealth{}
+	}
+	var h HostHealth
+	h.Tripped, _ = raw["tripped"].(bool)
+	switch v := raw["failures"].(type) {
+	case float64:
+		h.ConsecutiveFailures = int(v)
+	case int:
+		h.ConsecutiveFailures = v
+	}
+	h.LastError = strings.TrimSpace(stateString(raw, "", "lastError"))
+	h.LogPath = strings.TrimSpace(stateString(raw, "", "logPath"))
+	return h
 }
 
 func (a *App) backendLastError() string {
@@ -43,10 +101,12 @@ func (a *App) backendLastError() string {
 }
 
 // healthStatus60 derives the live Control Center health from a.Connected,
-// a.ConnErr, and a.State["lastError"].
+// a.ConnErr, a.State["lastError"], and host circuit-breaker states.
 func (a *App) healthStatus60() healthStatus {
 	connErr := strings.TrimSpace(a.ConnErr)
 	lastErr := a.backendLastError()
+	renderHealth := a.renderHostHealth()
+	desktopHealth := a.DesktopHostHealth
 
 	if !a.Connected {
 		detail := connErr
@@ -56,13 +116,61 @@ func (a *App) healthStatus60() healthStatus {
 		if detail == "" {
 			detail = "等待连接到灵动岛核心服务"
 		}
-		return healthStatus{
+		st := healthStatus{
 			level:     healthDisconnected,
 			label:     "灵动岛未连接",
 			title:     "灵动岛连接已断开",
 			detail:    detail,
 			lastError: lastErr,
 			key:       "disconnected|" + connErr + "|" + lastErr,
+		}
+		if desktopHealth.Tripped {
+			st.canRetry = true
+			st.logPath = desktopHealth.LogPath
+			st.key += fmt.Sprintf("|desktop-tripped-%d", desktopHealth.ConsecutiveFailures)
+		}
+		return st
+	}
+	if renderHealth.Tripped || desktopHealth.Tripped {
+		var titles []string
+		var details []string
+		var logPath string
+		if renderHealth.Tripped {
+			titles = append(titles, "灵动岛渲染已暂停")
+			if renderHealth.LastError != "" {
+				details = append(details, fmt.Sprintf("渲染连续失败 %d 次（%s）", renderHealth.ConsecutiveFailures, renderHealth.LastError))
+			} else if renderHealth.ConsecutiveFailures > 0 {
+				details = append(details, fmt.Sprintf("渲染连续失败 %d 次", renderHealth.ConsecutiveFailures))
+			}
+			logPath = renderHealth.LogPath
+		}
+		if desktopHealth.Tripped {
+			titles = append(titles, "桌面组件宿主已暂停")
+			if desktopHealth.LastError != "" {
+				details = append(details, desktopHealth.LastError)
+			} else if desktopHealth.ConsecutiveFailures > 0 {
+				details = append(details, fmt.Sprintf("组件宿主连续崩溃 %d 次", desktopHealth.ConsecutiveFailures))
+			}
+			if logPath == "" {
+				logPath = desktopHealth.LogPath
+			}
+		}
+		if logPath == "" {
+			if renderHealth.Tripped {
+				logPath = filepath.Join(applog.LogsDir(a.resolvedDataDir()), "island-render.log")
+			} else {
+				logPath = filepath.Join(applog.LogsDir(a.resolvedDataDir()), "desktop-host.log")
+			}
+		}
+		return healthStatus{
+			level:     healthDegraded,
+			label:     "运行已暂停",
+			title:     strings.Join(titles, " · "),
+			detail:    strings.Join(details, "；"),
+			lastError: lastErr,
+			key:       fmt.Sprintf("breaker|%v|%d|%v|%d", renderHealth.Tripped, renderHealth.ConsecutiveFailures, desktopHealth.Tripped, desktopHealth.ConsecutiveFailures),
+			canRetry:  true,
+			logPath:   logPath,
 		}
 	}
 	if connErr != "" || lastErr != "" {
@@ -102,10 +210,60 @@ func (a *App) healthBannerVisible60() (healthStatus, bool) {
 	if st.level == healthHealthy {
 		return st, false
 	}
-	if a.healthBannerDismissedKey != "" && a.healthBannerDismissedKey == st.key {
+	if !st.canRetry && a.healthBannerDismissedKey != "" && a.healthBannerDismissedKey == st.key {
 		return st, false
 	}
 	return st, true
+}
+
+func (a *App) retryTrippedHost() {
+	restarted := false
+	if a.DesktopHostHealth.Tripped {
+		a.DesktopHostHealth.Tripped = false
+		a.DesktopHostHealth.ConsecutiveFailures = 0
+		a.DesktopHostHealth.LastError = ""
+		a.lastRecordedDesktopTripped = false
+		if a.OnRetryDesktopHost != nil {
+			a.OnRetryDesktopHost()
+		}
+		restarted = true
+	}
+	if a.renderHostHealth().Tripped {
+		a.command("renderRetry", nil)
+		restarted = true
+	}
+	a.healthBannerDismissedKey = ""
+	if restarted {
+		a.pushToast("已触发宿主重试")
+	}
+	a.Refresh()
+}
+
+func (a *App) openHostLog() {
+	st := a.healthStatus60()
+	target := strings.TrimSpace(st.logPath)
+	if target != "" {
+		if _, err := os.Stat(target); err == nil {
+			if openErr := openExternalFn(target); openErr != nil {
+				msg := "无法打开日志文件：" + openErr.Error()
+				a.recordError("日志", msg)
+				a.pushToast(msg)
+			}
+			return
+		}
+	}
+	logsDir := applog.LogsDir(a.resolvedDataDir())
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		msg := "无法创建日志目录：" + err.Error()
+		a.recordError("日志", msg)
+		a.pushToast(msg)
+		return
+	}
+	if err := openExternalFn(logsDir); err != nil {
+		msg := "无法打开日志目录：" + err.Error()
+		a.recordError("日志", msg)
+		a.pushToast(msg)
+	}
 }
 
 func (a *App) dismissOrClearHealthBanner() {
@@ -309,22 +467,42 @@ func (a *App) healthBanner60(c *ui.Context, t *tokens60, x, y, w float32, st hea
 		ui.Box(c).Absolute().Left(14).Top((healthBannerHeight60-8)/2).Width(8).Height(8).Radius(4).
 			Background(Col(sem)).IgnoreInput(true)
 
+		summary := st.title
+		if st.detail != "" {
+			summary += " · " + st.detail
+		}
+
+		gap := float32(8)
+		rightPad := float32(10)
+		if st.canRetry {
+			detailsW := float32(78)
+			logW := float32(78)
+			retryW := float32(58)
+			detailsX := w - rightPad - detailsW
+			logX := detailsX - gap - logW
+			retryX := logX - gap - retryW
+			textMaxW := max(80, retryX-32-12)
+			label60(c, summary, 30, (healthBannerHeight60-LineHeight(12))/2, 12, t.text, 500, textMaxW).Clip()
+
+			Button60(c, t, "重试", retryX, (healthBannerHeight60-26)/2, retryW, 26, "重试", "", 0, true, a.retryTrippedHost).
+				Radius(8).Label("重试")
+			Button60(c, t, "打开日志", logX, (healthBannerHeight60-26)/2, logW, 26, "打开日志", "", 1, true, a.openHostLog).
+				Radius(8).Label("打开日志")
+			Button60(c, t, "查看详情", detailsX, (healthBannerHeight60-26)/2, detailsW, 26, "查看详情", "", 3, true, a.openErrorDrawer).
+				Radius(8).Label("查看详情")
+			return
+		}
+
 		actionLabel := "忽略"
 		if st.lastError != "" {
 			actionLabel = "清除"
 		}
 		clearW := float32(60)
 		detailsW := float32(82)
-		gap := float32(8)
-		rightPad := float32(10)
 		clearX := w - rightPad - clearW
 		detailsX := clearX - gap - detailsW
 
 		textMaxW := max(80, detailsX-32-12)
-		summary := st.title
-		if st.detail != "" {
-			summary += " · " + st.detail
-		}
 		label60(c, summary, 30, (healthBannerHeight60-LineHeight(12))/2, 12, t.text, 500, textMaxW).Clip()
 
 		Button60(c, t, "查看详情", detailsX, (healthBannerHeight60-26)/2, detailsW, 26, "查看详情", "", 1, true, a.openErrorDrawer).

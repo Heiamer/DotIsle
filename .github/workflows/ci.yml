@@ -62,7 +62,7 @@ jobs:
           $bld = Join-Path $env:RUNNER_TEMP 'cpp-build'
           cmake -S $cpp -B $bld -A x64
           if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
-          cmake --build $bld --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test
+          cmake --build $bld --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test render_recovery_test
           if ($LASTEXITCODE -ne 0) { throw 'C++ Release build failed' }
           ctest --test-dir $bld -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'CTest suite failed' }

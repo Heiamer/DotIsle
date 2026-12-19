@@ -27,6 +27,7 @@ struct Settings {
     static constexpr UINT previewMessage = WM_APP+52;
     static constexpr UINT deviceChanged = WM_APP+54;
     static constexpr UINT quickOpen = WM_APP+55, quickReady = WM_APP+56;
+    static constexpr UINT renderReset = WM_APP+57;
     struct QuickReply {
         unsigned request{};
         std::wstring token,message;

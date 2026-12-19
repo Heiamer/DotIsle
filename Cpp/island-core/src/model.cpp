@@ -1314,6 +1314,16 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"todoError",tasks.todos.error.empty() ? nil() : str(tasks.todos.error));
     state.SetNamedValue(L"workflowTemplateError",focus.templates.error.empty() ? nil() : str(focus.templates.error));
     state.SetNamedValue(L"lastError",error.empty() ? nil() : str(error));
+    {
+        Object renderHealth;
+        renderHealth.SetNamedValue(L"tripped", flag(renderFaulted));
+        renderHealth.SetNamedValue(L"failures", num(static_cast<double>(renderFaultCount)));
+        renderHealth.SetNamedValue(L"lastError", renderFaultReason.empty() ? nil() : str(renderFaultReason));
+        if (!directory.empty()) {
+            renderHealth.SetNamedValue(L"logPath", str((directory / L"logs" / L"island-render.log").wstring()));
+        }
+        state.SetNamedValue(L"renderHealth", renderHealth);
+    }
     state.SetNamedValue(L"activeComponent",str(components.empty() ? L"" : selected));
     auto activity = server.activity.load();
     Object geometry;
@@ -1831,6 +1841,15 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         pendingAction = nullptr;
     } else if (command==L"clearError") {
         error.clear();
+    } else if (command==L"renderRetry") {
+        renderFaulted = false;
+        renderFaultReason.clear();
+        renderFaultCount = 0;
+        if (error.starts_with(L"灵动岛渲染已暂停")) error.clear();
+        if (window) PostMessageW(window, Settings::renderReset, 0, 0);
+        response.SetNamedValue(L"retrying", flag(true));
+        SetEvent(server.wake.value);
+        return;
     } else if (command==L"dismissNotice") {
         noticeUntil = 0;
         noticeKind.clear();
@@ -2389,6 +2408,20 @@ void Model::input() {
                 telemetry.notifyDevicesReset();
             }
             else if (event.command==L"devicesChanged") telemetry.notifyDevicesChanged();
+            else if (event.command==L"renderFault") {
+                renderFaulted = true;
+                renderFaultReason = event.id;
+                renderFaultCount = static_cast<unsigned>(event.revision);
+                error = L"灵动岛渲染已暂停：" + (event.id.empty() ? Text(L"连续渲染失败") : event.id);
+                SetEvent(server.wake.value);
+            }
+            else if (event.command==L"renderRecovered") {
+                renderFaulted = false;
+                renderFaultReason.clear();
+                renderFaultCount = 0;
+                if (error.starts_with(L"灵动岛渲染已暂停")) error.clear();
+                SetEvent(server.wake.value);
+            }
             else if (event.command==L"dismissNotice") { noticeUntil = 0; noticeKind.clear(); publish(false); }
             else if (event.command==L"idleWheelNext" || event.command==L"idleWheelPrev") {
                 idleEngine.wheelStep(event.command == L"idleWheelNext" ? 1 : -1);
