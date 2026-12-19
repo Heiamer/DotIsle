@@ -274,7 +274,8 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     updater.configure(directory, [settings = &server]() {
         settings->send(L"refresh");
         SetEvent(settings->wake.value);
-    }, testPipe() ? environment(L"DOTISLE_TEST_UPDATE_ENDPOINT") : Text{});
+    }, testPipe() ? environment(L"DOTISLE_TEST_UPDATE_ENDPOINT") : Text{},
+       testPipe() ? environment(L"DOTISLE_TEST_UPDATE_PUBKEY") : Text{});
     refreshWidgetSources();
     hydrationDate = field(config,L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));

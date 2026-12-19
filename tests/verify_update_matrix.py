@@ -37,6 +37,8 @@ from _harness import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "build"))
+import sign_manifest as _sign_manifest  # noqa: E402
 RELEASE_OUT = ROOT / "publish" / "release-output"
 RELEASE_RUNTIME = RELEASE_OUT / "DotIsle-5.6.2"
 RELEASE_ZIP = RELEASE_OUT / "LyricIsland-5.6.2-Portable.zip"
@@ -147,12 +149,34 @@ def pipe_request(pipe: str, command: str, value=None, *, timeout=8.0,
 
 
 class UpdateFeed:
-    def __init__(self, version: str, package_path: Path, sha_override: str | None = None):
+    def __init__(
+        self,
+        version: str,
+        package_path: Path,
+        sha_override: str | None = None,
+        *,
+        include_sig: bool = True,
+        sig_override: str | None = None,
+        package_url_override: str | None = None,
+        sha_url_override: str | None = None,
+        sha_sig_url_override: str | None = None,
+    ):
         self.version = version
         self.package_path = Path(package_path)
         self.package_bytes = self.package_path.read_bytes()
         self.sha = sha_override if sha_override is not None else sha256_file(self.package_path)
         self.asset = f"LyricIsland-{version}-Portable.zip"
+        self.manifest_bytes = f"{self.sha}  {self.asset}\n".encode("ascii")
+        self.priv_pem, _, self.pubkey_hex = _sign_manifest.generate_keypair_pem()
+        self.sig_text = (
+            sig_override
+            if sig_override is not None
+            else _sign_manifest.sign_manifest_bytes(self.manifest_bytes, self.priv_pem, key_id="dotisle-test-key")
+        )
+        self.include_sig = include_sig
+        self.package_url_override = package_url_override
+        self.sha_url_override = sha_url_override
+        self.sha_sig_url_override = sha_sig_url_override
         feed = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -173,18 +197,26 @@ class UpdateFeed:
 
             def do_GET(self):
                 if self.path == "/releases":
+                    assets = [
+                        {"name": feed.asset, "browser_download_url": feed.package_url_override or (feed.base + "/package")},
+                        {"name": f"LyricIsland-{feed.version}-SHA256.txt",
+                         "browser_download_url": feed.sha_url_override or (feed.base + "/sha")},
+                    ]
+                    if feed.include_sig:
+                        assets.append({
+                            "name": f"LyricIsland-{feed.version}-SHA256.txt.sig",
+                            "browser_download_url": feed.sha_sig_url_override or (feed.base + "/sha.sig"),
+                        })
                     payload = [{
                         "tag_name": "v" + feed.version,
                         "body": "update matrix fixture",
-                        "assets": [
-                            {"name": feed.asset, "browser_download_url": feed.base + "/package"},
-                            {"name": f"LyricIsland-{feed.version}-SHA256.txt",
-                             "browser_download_url": feed.base + "/sha"},
-                        ],
+                        "assets": assets,
                     }]
                     self.reply(json.dumps(payload).encode("utf-8"), "application/json")
                 elif self.path == "/sha":
-                    self.reply(f"{feed.sha}  {feed.asset}\n".encode("ascii"), "text/plain")
+                    self.reply(feed.manifest_bytes, "text/plain")
+                elif self.path == "/sha.sig":
+                    self.reply(feed.sig_text.encode("ascii"), "text/plain")
                 elif self.path == "/package":
                     self.reply(feed.package_bytes)
                 else:
@@ -204,7 +236,8 @@ class UpdateFeed:
 
 def clean_env() -> dict[str, str]:
     env = dict(os.environ)
-    for key in ("DOTISLE_TEST_UPDATE_ENDPOINT", "DOTISLE_TEST_STORE", "DOTISLE_TEST_WIDGETS",
+    for key in ("DOTISLE_TEST_UPDATE_ENDPOINT", "DOTISLE_TEST_UPDATE_PUBKEY",
+                "DOTISLE_TEST_STORE", "DOTISLE_TEST_WIDGETS",
                 "LYRICISLAND_TEST_PIPE", "LYRICISLAND_NATIVE_DATA", "DOTISLE_POC_MEDIA"):
         env.pop(key, None)
     env["PATH"] = r"C:\Windows\System32;C:\Windows;" + env.get("PATH", "")
@@ -223,6 +256,7 @@ def prepare_data(data: Path, runtime: Path, marker="keep-me") -> None:
 
 class Session:
     def __init__(self, runtime: Path, data: Path, *, endpoint: str | None = None,
+                 pubkey_hex: str | None = None,
                  pipe: str | None = None, env_extra: dict | None = None):
         self.runtime = runtime.resolve()
         self.data = data.resolve()
@@ -236,6 +270,8 @@ class Session:
         })
         if endpoint:
             self.env["DOTISLE_TEST_UPDATE_ENDPOINT"] = endpoint
+        if pubkey_hex:
+            self.env["DOTISLE_TEST_UPDATE_PUBKEY"] = pubkey_hex
         if env_extra:
             self.env.update(env_extra)
         self.proc: subprocess.Popen | None = None
@@ -379,10 +415,30 @@ def copy_updater(runtime: Path, destination: Path) -> Path:
     return destination
 
 
+def write_signed_manifest(cache: Path, version: str, sha: str, *, sig_override: str | None = None) -> tuple[Path, Path, str]:
+    cache.mkdir(parents=True, exist_ok=True)
+    asset = f"LyricIsland-{version}-Portable.zip"
+    manifest = cache / f"DotIsle-{version}-SHA256.txt"
+    manifest_bytes = f"{sha}  {asset}\n".encode("ascii")
+    manifest.write_bytes(manifest_bytes)
+    priv_pem, _, pubkey_hex = _sign_manifest.generate_keypair_pem()
+    sig_text = sig_override if sig_override is not None else _sign_manifest.sign_manifest_bytes(
+        manifest_bytes, priv_pem, key_id="dotisle-test-key"
+    )
+    manifest_sig = cache / f"DotIsle-{version}-SHA256.txt.sig"
+    manifest_sig.write_text(sig_text, encoding="ascii", newline="\n")
+    return manifest, manifest_sig, pubkey_hex
+
+
 def run_updater(updater: Path, target: Path, package: Path, version: str, sha: str,
-                env: dict[str, str], timeout=90.0) -> int:
+                env: dict[str, str], timeout=90.0, *,
+                manifest: Path | None = None, manifest_sig: Path | None = None) -> int:
     cmd = [str(updater), "--apply", "--pid", "0", "--target", str(target),
            "--package", str(package), "--version", version, "--sha256", sha]
+    if manifest is not None:
+        cmd.extend(["--manifest", str(manifest)])
+    if manifest_sig is not None:
+        cmd.extend(["--manifest-sig", str(manifest_sig)])
     proc = subprocess.Popen(cmd, cwd=updater.parent, env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return proc.wait(timeout=timeout)
@@ -576,7 +632,7 @@ def scenario_downgrade_check_refused(scratch: Path) -> dict:
     prepare_data(data, runtime)
     old_zip = OLD_ZIPS / "v5.6.1" / "LyricIsland-5.6.1-Portable.zip"
     feed = UpdateFeed("5.6.1", old_zip)
-    session = Session(runtime, data, endpoint=feed.endpoint)
+    session = Session(runtime, data, endpoint=feed.endpoint, pubkey_hex=feed.pubkey_hex)
     checks = []
     evidence = {}
     before = tree_hashes(runtime)
@@ -633,7 +689,7 @@ def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
 
     build_synthetic_package(synthetic_zip, "5.6.3", mutate)
     feed = UpdateFeed("5.6.3", synthetic_zip)
-    session = Session(runtime, data, endpoint=feed.endpoint)
+    session = Session(runtime, data, endpoint=feed.endpoint, pubkey_hex=feed.pubkey_hex)
     other = Session(other_runtime, other_data)
     checks = []
     evidence = {}
@@ -753,14 +809,18 @@ def scenario_forced_downgrade(scratch: Path) -> dict:
         updater = copy_updater(runtime, cache / "DotIsle.Updater.run.exe")
         package = cache / "DotIsle-5.6.1-update.zip"
         shutil.copy2(old_zip, package)
+        package_sha = sha256_file(package)
+        manifest, manifest_sig, pubkey_hex = write_signed_manifest(cache, "5.6.1", package_sha)
         env = clean_env()
         env.update({
             "LYRICISLAND_TEST_PIPE": session.pipe.split("\\")[-1],
             "LYRICISLAND_NATIVE_DATA": str(data),
             "DOTISLE_TEST_STORE": "1",
             "DOTISLE_POC_MEDIA": "0",
+            "DOTISLE_TEST_UPDATE_PUBKEY": pubkey_hex,
         })
-        code = run_updater(updater, runtime, package, "5.6.1", sha256_file(package), env, timeout=90)
+        code = run_updater(updater, runtime, package, "5.6.1", package_sha, env, timeout=90,
+                           manifest=manifest, manifest_sig=manifest_sig)
         evidence["updaterExit"] = code
         assert code == 0, code
         checks.append("5.6.2 updater accepted the official 5.6.1 package for downgrade")
@@ -801,7 +861,7 @@ def scenario_download_bad_sha(scratch: Path) -> dict:
     data = base / "data"
     prepare_data(data, runtime)
     feed = UpdateFeed("5.6.6", RELEASE_ZIP, sha_override="0" * 64)
-    session = Session(runtime, data, endpoint=feed.endpoint)
+    session = Session(runtime, data, endpoint=feed.endpoint, pubkey_hex=feed.pubkey_hex)
     checks = []
     evidence = {}
     before = tree_hashes(runtime)
@@ -836,7 +896,12 @@ def scenario_updater_bad_sha(scratch: Path) -> dict:
     package = cache / "DotIsle-5.6.2-update.zip"
     shutil.copy2(RELEASE_ZIP, package)
     before = tree_hashes(runtime)
-    code = run_updater(updater, runtime, package, VERSION, "0" * 64, clean_env(), timeout=45)
+    manifest, manifest_sig, pubkey_hex = write_signed_manifest(cache, VERSION, "0" * 64)
+    env = clean_env()
+    env["LYRICISLAND_TEST_PIPE"] = "LyricIsland.Settings.test.badsha." + uuid.uuid4().hex
+    env["DOTISLE_TEST_UPDATE_PUBKEY"] = pubkey_hex
+    code = run_updater(updater, runtime, package, VERSION, "0" * 64, env, timeout=45,
+                       manifest=manifest, manifest_sig=manifest_sig)
     assert code == 0, code
     log = log_text(runtime, VERSION)
     assert "更新包 SHA-256 校验失败" in log, log
@@ -879,7 +944,13 @@ def scenario_updater_invalid_inventory(scratch: Path) -> dict:
                 if path.is_file():
                     zf.write(path, "LyricIsland-5.6.2/" + path.relative_to(payload).as_posix())
     before = tree_hashes(runtime)
-    code = run_updater(updater, runtime, bad_zip, VERSION, sha256_file(bad_zip), clean_env(), timeout=45)
+    bad_sha = sha256_file(bad_zip)
+    manifest, manifest_sig, pubkey_hex = write_signed_manifest(cache, VERSION, bad_sha)
+    env = clean_env()
+    env["LYRICISLAND_TEST_PIPE"] = "LyricIsland.Settings.test.badinv." + uuid.uuid4().hex
+    env["DOTISLE_TEST_UPDATE_PUBKEY"] = pubkey_hex
+    code = run_updater(updater, runtime, bad_zip, VERSION, bad_sha, env, timeout=45,
+                       manifest=manifest, manifest_sig=manifest_sig)
     assert code == 0, code
     log = log_text(runtime, VERSION)
     assert "更新文件摘要不符" in log, log
@@ -912,7 +983,7 @@ def scenario_launch_failure_rollback(scratch: Path) -> dict:
 
     build_synthetic_package(synthetic_zip, "5.6.4", mutate)
     feed = UpdateFeed("5.6.4", synthetic_zip)
-    session = Session(runtime, data, endpoint=feed.endpoint)
+    session = Session(runtime, data, endpoint=feed.endpoint, pubkey_hex=feed.pubkey_hex)
     checks = []
     evidence = {}
     before = tree_hashes(runtime)
@@ -978,11 +1049,16 @@ def scenario_install_failure_rollback(scratch: Path) -> dict:
 
     build_synthetic_package(synthetic_zip, "5.6.5", mutate)
     before = tree_hashes(runtime)
+    syn_sha = sha256_file(synthetic_zip)
+    manifest, manifest_sig, pubkey_hex = write_signed_manifest(cache, "5.6.5", syn_sha)
+    env = clean_env()
+    env["LYRICISLAND_TEST_PIPE"] = "LyricIsland.Settings.test.rollback." + uuid.uuid4().hex
+    env["DOTISLE_TEST_UPDATE_PUBKEY"] = pubkey_hex
     locked_path = runtime / "sdk" / "python" / "README.md"
     lock = open_no_delete_lock(locked_path)
     try:
-        code = run_updater(updater, runtime, synthetic_zip, "5.6.5", sha256_file(synthetic_zip),
-                           clean_env(), timeout=90)
+        code = run_updater(updater, runtime, synthetic_zip, "5.6.5", syn_sha,
+                           env, timeout=90, manifest=manifest, manifest_sig=manifest_sig)
     finally:
         close_handle(lock)
     assert code == 0, code
@@ -1000,6 +1076,158 @@ def scenario_install_failure_rollback(scratch: Path) -> dict:
     ], "evidence": {"log": log[-2500:]}}
 
 
+def scenario_reject_disallowed_host(scratch: Path) -> dict:
+    name = "5.6.2_reject_disallowed_download_host"
+    base = scratch / name
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    runtime = base / "app"
+    shutil.copytree(RELEASE_RUNTIME, runtime)
+    data = base / "data"
+    prepare_data(data, runtime)
+    feed = UpdateFeed(
+        "5.6.7",
+        RELEASE_ZIP,
+        package_url_override="https://evil.example.invalid/LyricIsland-5.6.7-Portable.zip",
+    )
+    session = Session(runtime, data, endpoint=feed.endpoint, pubkey_hex=feed.pubkey_hex)
+    try:
+        session.launch()
+        session.command("updateCheck")
+        state = session.wait_phase("failed", timeout=30)
+        return {
+            "ok": True,
+            "checks": ["disallowed download host in release feed is rejected"],
+            "evidence": {"message": state["softwareUpdate"].get("message")},
+        }
+    finally:
+        feed.close()
+        session.stop()
+
+
+def scenario_reject_cleartext_non_loopback(scratch: Path) -> dict:
+    name = "5.6.2_reject_cleartext_non_loopback_url"
+    base = scratch / name
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    runtime = base / "app"
+    shutil.copytree(RELEASE_RUNTIME, runtime)
+    data = base / "data"
+    prepare_data(data, runtime)
+    feed = UpdateFeed(
+        "5.6.7",
+        RELEASE_ZIP,
+        package_url_override="http://github.com/Heiamer/DotIsle/releases/download/v5.6.7/LyricIsland-5.6.7-Portable.zip",
+    )
+    session = Session(runtime, data, endpoint=feed.endpoint, pubkey_hex=feed.pubkey_hex)
+    try:
+        session.launch()
+        session.command("updateCheck")
+        state = session.wait_phase("failed", timeout=30)
+        return {
+            "ok": True,
+            "checks": ["cleartext http:// non-loopback asset URL is rejected"],
+            "evidence": {"message": state["softwareUpdate"].get("message")},
+        }
+    finally:
+        feed.close()
+        session.stop()
+
+
+def scenario_reject_missing_manifest_sig(scratch: Path) -> dict:
+    name = "5.6.2_reject_missing_manifest_signature"
+    base = scratch / name
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    runtime = base / "app"
+    shutil.copytree(RELEASE_RUNTIME, runtime)
+    data = base / "data"
+    prepare_data(data, runtime)
+    feed = UpdateFeed("5.6.7", RELEASE_ZIP, include_sig=False)
+    session = Session(runtime, data, endpoint=feed.endpoint, pubkey_hex=feed.pubkey_hex)
+    try:
+        session.launch()
+        session.command("updateCheck")
+        state = session.wait_phase("failed", timeout=30)
+        return {
+            "ok": True,
+            "checks": ["release missing detached .sig manifest asset is rejected"],
+            "evidence": {"message": state["softwareUpdate"].get("message")},
+        }
+    finally:
+        feed.close()
+        session.stop()
+
+
+def scenario_reject_bad_manifest_sig(scratch: Path) -> dict:
+    name = "5.6.2_reject_invalid_manifest_signature"
+    base = scratch / name
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    runtime = base / "app"
+    shutil.copytree(RELEASE_RUNTIME, runtime)
+    data = base / "data"
+    prepare_data(data, runtime)
+    bad_sig = _sign_manifest.format_detached_signature(b"\x01" * 64, key_id="dotisle-test-key")
+    feed = UpdateFeed("5.6.7", RELEASE_ZIP, sig_override=bad_sig)
+    session = Session(runtime, data, endpoint=feed.endpoint, pubkey_hex=feed.pubkey_hex)
+    before = tree_hashes(runtime)
+    try:
+        session.launch()
+        session.command("updateCheck")
+        session.wait_phase("available", timeout=30, version="5.6.7")
+        session.command("updateDownload")
+        state = session.wait_phase("failed", timeout=60)
+        msg = state["softwareUpdate"].get("message", "")
+        assert "签名" in msg, state["softwareUpdate"]
+        assert tree_hashes(runtime) == before
+        assert not (data / "Cache" / "Updates" / "DotIsle-5.6.7-update.zip").exists()
+        return {
+            "ok": True,
+            "checks": ["invalid manifest signature rejected before downloading/staging package"],
+            "evidence": {"message": msg},
+        }
+    finally:
+        feed.close()
+        session.stop()
+
+
+def scenario_updater_rejects_bad_manifest_sig(scratch: Path) -> dict:
+    name = "updater_rejects_invalid_manifest_signature"
+    base = scratch / name
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    runtime = base / "app"
+    shutil.copytree(RELEASE_RUNTIME, runtime)
+    cache = base / "cache"
+    updater = copy_updater(runtime, cache / "DotIsle.Updater.run.exe")
+    package = cache / "DotIsle-5.6.2-update.zip"
+    shutil.copy2(RELEASE_ZIP, package)
+    pkg_sha = sha256_file(package)
+    bad_sig = _sign_manifest.format_detached_signature(b"\x02" * 64, key_id="dotisle-test-key")
+    manifest, manifest_sig, pubkey_hex = write_signed_manifest(cache, VERSION, pkg_sha, sig_override=bad_sig)
+    env = clean_env()
+    env["LYRICISLAND_TEST_PIPE"] = "LyricIsland.Settings.test.badsig." + uuid.uuid4().hex
+    env["DOTISLE_TEST_UPDATE_PUBKEY"] = pubkey_hex
+    before = tree_hashes(runtime)
+    code = run_updater(updater, runtime, package, VERSION, pkg_sha, env, timeout=45,
+                       manifest=manifest, manifest_sig=manifest_sig)
+    assert code == 0, code
+    log = log_text(runtime, VERSION)
+    assert "更新清单签名校验失败" in log, log
+    assert tree_hashes(runtime) == before
+    assert not (cache / "stage-5.6.2").exists()
+    assert not (cache / "backup-5.6.2").exists()
+    return {
+        "ok": True,
+        "checks": [
+            "DotIsle.Updater.exe rejects invalid manifest signature before extraction",
+            "target untouched and no stage/backup directory created",
+        ],
+        "evidence": {"log": log[-1500:]},
+    }
+
+
 SCENARIOS = [
     ("561_in_app", scenario_561_in_app_upgrade),
     ("560_old_updater", scenario_560_old_updater_upgrade),
@@ -1011,6 +1239,11 @@ SCENARIOS = [
     ("invalid_inventory", scenario_updater_invalid_inventory),
     ("launch_rollback", scenario_launch_failure_rollback),
     ("install_rollback", scenario_install_failure_rollback),
+    ("reject_disallowed_host", scenario_reject_disallowed_host),
+    ("reject_cleartext_non_loopback", scenario_reject_cleartext_non_loopback),
+    ("reject_missing_manifest_sig", scenario_reject_missing_manifest_sig),
+    ("reject_bad_manifest_sig", scenario_reject_bad_manifest_sig),
+    ("updater_bad_manifest_sig", scenario_updater_rejects_bad_manifest_sig),
 ]
 
 
