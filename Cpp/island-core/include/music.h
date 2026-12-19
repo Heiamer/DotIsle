@@ -295,6 +295,25 @@ struct ActivityLayout {
                  {Control::shelfClear, {thirdX, y, w - 18.f - thirdX, 32.f}}}};
     }
 
+    static Box shelfChipBox(float w, float h, unsigned index, unsigned count) {
+        if (count == 0 || index >= count || index >= 4) return {};
+        const unsigned cols = (count == 1) ? 1u : 2u;
+        const float padX = 18.f, gapX = 8.f, gapY = 8.f, topY = 40.f;
+        const float chipW = (w - padX * 2.f - gapX * static_cast<float>(cols - 1u)) / static_cast<float>(cols);
+        const float availH = std::max(34.f, (h - 54.f) - topY);
+        const unsigned rows = (count + cols - 1u) / cols;
+        const float chipH = (availH - gapY * static_cast<float>(rows - 1u)) / static_cast<float>(rows);
+        const unsigned col = index % cols;
+        const unsigned row = index / cols;
+        return {padX + static_cast<float>(col) * (chipW + gapX), topY + static_cast<float>(row) * (chipH + gapY), chipW,
+                chipH};
+    }
+
+    static Box shelfChipRemoveBox(const Box& chip) {
+        if (chip.width < 36.f || chip.height < 18.f) return {};
+        return {chip.left + chip.width - 24.f, chip.top + (chip.height - 18.f) * 0.5f, 18.f, 18.f};
+    }
+
     static Control hit(Card card, float w, float h, float xpos, float ypos, bool interactive) {
         if (closeHitBox(w).contains(xpos, ypos)) return Control::close;
         if (card == Card::timer) {

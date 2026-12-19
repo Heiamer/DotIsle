@@ -59,6 +59,24 @@ constexpr uint32_t kPinkLight = 0xff2d55u;
 constexpr uint32_t kPinkDark = 0xff375fu;
 constexpr uint32_t kYellow = 0xffd60au;
 
+// Accessible semantic colors are defined in island::accessible::WidgetTokens (accessible_palette.h).
+std::mutex g_hcMutex;
+island::accessible::HighContrastPalette g_highContrast{};
+std::atomic<bool> g_hcRepaintNeeded{false};
+
+island::accessible::HighContrastPalette refreshWidgetHighContrast() {
+    auto hc = island::accessible::refreshHighContrastCache();
+    island::a11y::refreshSystemFocusRingStyle();
+    std::lock_guard lk(g_hcMutex);
+    g_highContrast = hc;
+    return hc;
+}
+
+island::accessible::HighContrastPalette currentWidgetHighContrast() {
+    std::lock_guard lk(g_hcMutex);
+    return g_highContrast;
+}
+
 std::atomic<bool> g_stop{false};
 std::mutex g_snapMutex;
 std::string g_lastSnapshot;
@@ -3081,6 +3099,18 @@ struct WidgetWindow {
     SIZE pixels() const { return {std::lround(w * scale), std::lround(h * scale)}; }
     RECT bounds() const { return {x, y, x + pixels().cx, y + pixels().cy}; }
     ULONGLONG nextPaint=0;
+    bool pressedMenuButton = false;
+    bool dropRegistered = false;
+    bool dropHover = false;
+    double shelfRevision = -1.0;
+    std::wstring shelfMode = L"copy";
+    std::vector<shelf::ShelfItem> shelfItems;
+    bool shelfDragPending = false;
+    int shelfPressedChip = -1;
+    POINT shelfDragStart{};
+    a11y::SurfaceUiaHost uia;
+    HWND priorForeground = nullptr;
+    bool keyboardFocused = false;
     ~WidgetWindow() {
         uia.disconnect();
         if (hwnd) {

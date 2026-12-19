@@ -1,4 +1,8 @@
 #include "renderer.h"
+#include "a11y_policy.h"
+#include "i18n.h"
+#include "uia_focus.h"
+#include "accessible_palette.h"
 #include "quota_logos.h"
 #include "handles.h"
 #include "sidedock.h"
@@ -1551,6 +1555,8 @@ struct Renderer::Resources {
         case Card::timer: return card.primary == L"restart" ? mint : amber;
         case Card::todo: return sky;
         case Card::quota: return lilac;
+        case Card::clipboard: return card.clipboardPaused ? 0x9aa4b2u : 0x38bdf8u;
+        case Card::shelf: return 0xa9e6cdu;
         default: return mint;
         }
     }
@@ -1682,6 +1688,39 @@ struct Renderer::Resources {
                 drawCachedText(64 + 2*i, quotaSummary(row), lane < 165 ? 9.5f : 11.f, DWRITE_FONT_WEIGHT_MEDIUM,
                     x + 42, cy + 1, lane - 50, 15, DWRITE_TEXT_ALIGNMENT_LEADING, lilac, alpha);
             }
+            return;
+        }
+        if (card.card == Card::clipboard) {
+            const unsigned accent = card.clipboardPaused ? 0x9aa4b2u : 0x38bdf8u;
+            ink->SetColor(ColorF(accent));
+            ink->SetOpacity(alpha);
+            dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.5f, 25.f, cy + 7.f), 2.f, 2.f), ink.Get(), 1.5f);
+            dc->FillRoundedRectangle(RoundedRect(RectF(17.f, cy - 8.5f, 22.f, cy - 5.2f), 1.f, 1.f), ink.Get());
+            std::wstring_view previewSrc = !card.clipboardRows.empty()
+                                               ? std::wstring_view(card.clipboardRows.front().preview)
+                                               : std::wstring_view(card.detail.empty() ? card.title : card.detail);
+            drawCachedText(18, previewSrc, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, std::max(20.f, w - 108.f), h,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+            std::wstring badge = card.clipboardStatus.empty() ? (std::to_wstring(card.clipboardTotalCount) + L" 条")
+                                                              : card.clipboardStatus;
+            drawCachedText(21, badge, 12.f, DWRITE_FONT_WEIGHT_MEDIUM, w - 74.f, 0.f, 61.f, h,
+                           DWRITE_TEXT_ALIGNMENT_TRAILING, card.clipboardPaused ? 0xf59e0bu : 0xb8c2d0u, alpha, true);
+            return;
+        }
+        if (card.card == Card::shelf) {
+            const bool hoverDrop = frame.shelfDragHover;
+            const unsigned accent = hoverDrop ? 0x38bdf8u : 0xa9e6cdu;
+            ink->SetColor(ColorF(accent));
+            ink->SetOpacity(alpha);
+            dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.f, 26.f, cy + 6.f), 2.5f, 2.5f), ink.Get(), 1.6f);
+            dc->DrawLine(Point2F(17.f, cy), Point2F(23.f, cy), ink.Get(), 1.4f);
+            std::wstring titleText =
+                hoverDrop ? L"松开以暂存文件" : (card.title.empty() ? L"文件暂存台" : card.title);
+            drawCachedText(18, titleText, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 34.f, 0.f, std::max(20.f, w - 106.f), h,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+            std::wstring countText = std::to_wstring(card.shelfRows.size()) + L" 项";
+            drawCachedText(21, countText, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 68.f, 0.f, 54.f, h,
+                           DWRITE_TEXT_ALIGNMENT_TRAILING, accent, alpha, true);
             return;
         }
         std::wstring title = card.title, value = card.value;
@@ -2129,6 +2168,276 @@ struct Renderer::Resources {
                 L"刷新额度", 82, ea, origin, 13, lilac);
             drawPillButton(btns[1], false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
                 L"控制中心", 83, ea, origin);
+            return;
+        }
+
+        // ============ 6. 文件暂存台展开卡（OLE 双向拖拽暂存） ============
+        if (card.card == Card::shelf) {
+            const bool isMove = (card.shelfMode == L"move");
+            const bool dragHover = frame.shelfDragHover;
+            std::wstring header =
+                L"文件暂存台 · " + std::to_wstring(card.shelfRows.size()) + L"/" + std::to_wstring(card.shelfMaxItems);
+            if (!card.shelfStatus.empty()) header += L" · " + card.shelfStatus;
+            drawCachedText(65, header, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, w - 66.f, 20.f,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, dragHover ? 0x38bdf8u : 0x9aa4b2u, headerAlpha);
+
+            if (dragHover || card.shelfRows.empty()) {
+                const RectF dropRect(18.f, 40.f, w - 18.f, h - 54.f);
+                ink->SetColor(ColorF(dragHover ? 0x38bdf8u : 0xffffffu));
+                ink->SetOpacity((dragHover ? 0.16f : 0.05f) * ea);
+                dc->FillRoundedRectangle(RoundedRect(dropRect, 14.f, 14.f), ink.Get());
+                ink->SetColor(ColorF(dragHover ? 0x38bdf8u : 0x9aa4b2u));
+                ink->SetOpacity((dragHover ? 0.92f : 0.38f) * ea);
+                dc->DrawRoundedRectangle(RoundedRect(dropRect, 14.f, 14.f), ink.Get(), dragHover ? 2.0f : 1.25f);
+                std::wstring prompt = dragHover ? (isMove ? L"松开鼠标以暂存文件（当前默认：移动）"
+                                                          : L"松开鼠标以暂存文件（当前默认：复制）")
+                                                : L"拖入任意文件到此暂存，支持拖出到其他应用";
+                drawCachedText(67, prompt, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 26.f,
+                               dropRect.top + (dropRect.bottom - dropRect.top) * 0.5f - 10.f, w - 52.f, 22.f,
+                               DWRITE_TEXT_ALIGNMENT_CENTER, dragHover ? 0xffffffu : 0xb8c2d0u, ea);
+            } else {
+                const unsigned total = static_cast<unsigned>(card.shelfRows.size());
+                const unsigned visible = std::min<unsigned>(total, 4u);
+                for (unsigned i = 0; i < visible; ++i) {
+                    const auto& row = card.shelfRows[i];
+                    const Box chip = ActivityLayout::shelfChipBox(w, h, i, visible);
+                    const bool hovered = (frame.shelfHoverChip == static_cast<int>(i));
+                    ink->SetColor(ColorF(row.missing ? 0xff453au : 0xffffffu));
+                    ink->SetOpacity((row.missing ? 0.16f : (hovered ? 0.14f : 0.085f)) * ea);
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(chip.left, chip.top, chip.left + chip.width, chip.top + chip.height), 10.f,
+                                    10.f),
+                        ink.Get());
+
+                    const unsigned dotCol = row.missing ? 0xff453au : (row.isDirectory ? 0x38bdf8u : 0xa9e6cdu);
+                    ink->SetColor(ColorF(dotCol));
+                    ink->SetOpacity(0.95f * ea);
+                    dc->FillEllipse(Ellipse(Point2F(chip.left + 12.f, chip.top + chip.height * 0.5f), 3.5f, 3.5f),
+                                    ink.Get());
+
+                    const float textW = std::max(24.f, chip.width - 48.f);
+                    drawCachedText(68u + i * 2u, row.displayName, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, chip.left + 22.f,
+                                   chip.top + 3.f, textW, 15.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                   row.missing ? 0xff8a80u : 0xffffffu, ea);
+                    std::wstring sub = row.missing ? L"文件已缺失" : row.sizeText;
+                    drawCachedText(69u + i * 2u, sub, 9.5f, DWRITE_FONT_WEIGHT_NORMAL, chip.left + 22.f,
+                                   chip.top + 18.f, textW, 13.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                   row.missing ? 0xff8a80u : 0x9aa4b2u, ea);
+
+                    const Box rm = ActivityLayout::shelfChipRemoveBox(chip);
+                    ink->SetColor(ColorF(0xffffffu));
+                    ink->SetOpacity((hovered ? 0.72f : 0.35f) * ea);
+                    const float cx = rm.left + rm.width * 0.5f, cy = rm.top + rm.height * 0.5f;
+                    dc->DrawLine(Point2F(cx - 3.5f, cy - 3.5f), Point2F(cx + 3.5f, cy + 3.5f), ink.Get(), 1.3f);
+                    dc->DrawLine(Point2F(cx + 3.5f, cy - 3.5f), Point2F(cx - 3.5f, cy + 3.5f), ink.Get(), 1.3f);
+                }
+            }
+
+            auto btns = ActivityLayout::shelfButtons(w, h);
+            drawPillButton(btns[0].second, false, frame.hover == Control::shelfModeToggle,
+                           frame.pressed == Control::shelfModeToggle, isMove ? L"模式 · 移动" : L"模式 · 复制", 82, ea,
+                           origin);
+            drawPillButton(btns[1].second, !card.shelfRows.empty(), frame.hover == Control::shelfDragAll,
+                           frame.pressed == Control::shelfDragAll,
+                           card.shelfRows.size() > 4 ? (L"拖出全部(" + std::to_wstring(card.shelfRows.size()) + L")")
+                                                     : L"拖出全部",
+                           83, ea, origin);
+            drawPillButton(btns[2].second, false, frame.hover == Control::shelfClear,
+                           frame.pressed == Control::shelfClear, L"清空", 84, ea, origin);
+            return;
+        }
+
+        // ============ 7. 剪贴板历史活动岛展开卡（搜索、置顶、单条删除与一键清空） ============
+        if (card.card == Card::clipboard) {
+            // Header row
+            drawCachedText(49, L"剪贴板", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, 62.f, 22.f,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
+            std::wstring statusTxt =
+                card.clipboardPaused
+                    ? L"已暂停"
+                    : (std::to_wstring(card.clipboardTotalCount) + L" 条" +
+                       (card.clipboardPinnedCount > 0 ? (L" · 置顶 " + std::to_wstring(card.clipboardPinnedCount))
+                                                      : L""));
+            drawCachedText(50, statusTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 76.f, 12.f, std::max(40.f, w - 230.f), 22.f,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, card.clipboardPaused ? 0xf59e0bu : 0x9aa4b2u, headerAlpha);
+            drawPillButton(ActivityLayout::clipboardPauseBox(w), card.clipboardPaused,
+                           frame.hover == Control::clipboardPause, frame.pressed == Control::clipboardPause,
+                           card.clipboardPaused ? L"恢复" : L"暂停", 51, headerAlpha, origin, 10.5f);
+            drawPillButton(ActivityLayout::clipboardClearBox(w), false, frame.hover == Control::clipboardClear,
+                           frame.pressed == Control::clipboardClear, L"清空", 52, headerAlpha, origin, 10.5f);
+
+            // Search bar
+            auto sb = ActivityLayout::clipboardSearchBox(w);
+            const bool searchFocused = frame.clipboardSearchActive;
+            const bool searchHot = frame.hover == Control::clipboardSearch || searchFocused;
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity((searchFocused ? 0.14f : (searchHot ? 0.11f : 0.08f)) * ea);
+            dc->FillRoundedRectangle(
+                RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 9.f, 9.f), ink.Get());
+            ink->SetColor(ColorF(searchFocused ? 0x38bdf8u : 0xffffffu));
+            ink->SetOpacity((searchFocused ? 0.85f : 0.16f) * ea);
+            dc->DrawRoundedRectangle(
+                RoundedRect(RectF(sb.left + 0.5f, sb.top + 0.5f, sb.left + sb.width - 0.5f, sb.top + sb.height - 0.5f),
+                            8.5f, 8.5f),
+                ink.Get(), searchFocused ? 1.2f : 0.8f);
+            // Magnifier glyph
+            ink->SetColor(ColorF(searchFocused ? 0x38bdf8u : 0x9aa4b2u));
+            ink->SetOpacity(0.9f * ea);
+            dc->DrawEllipse(Ellipse(Point2F(sb.left + 13.f, sb.top + 12.f), 4.2f, 4.2f), ink.Get(), 1.3f);
+            dc->DrawLine(Point2F(sb.left + 16.2f, sb.top + 15.2f), Point2F(sb.left + 19.2f, sb.top + 18.2f), ink.Get(),
+                         1.3f);
+            std::wstring searchDisplay;
+            unsigned searchColor = 0x8d97a6u;
+            if (!frame.clipboardQuery.empty()) {
+                searchDisplay = searchFocused ? (frame.clipboardQuery + L"|") : frame.clipboardQuery;
+                searchColor = 0xffffffu;
+            } else if (searchFocused) {
+                searchDisplay = L"输入关键词过滤… (Enter 复制 · Esc 退出)";
+                searchColor = 0xb0bac8u;
+            } else {
+                searchDisplay = L"搜索剪贴板…";
+                if (!card.clipboardHotkey.empty()) searchDisplay += L" (" + card.clipboardHotkey + L")";
+            }
+            drawCachedText(53, searchDisplay, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, sb.left + 25.f, sb.top,
+                           std::max(40.f, sb.width - 34.f), sb.height, DWRITE_TEXT_ALIGNMENT_LEADING, searchColor, ea);
+
+            // Live filter entries
+            std::vector<size_t> filtered;
+            filtered.reserve(card.clipboardRows.size());
+            std::wstring_view q = frame.clipboardQuery;
+            while (!q.empty() && (q.front() == L' ' || q.front() == L'\t')) q.remove_prefix(1);
+            while (!q.empty() && (q.back() == L' ' || q.back() == L'\t')) q.remove_suffix(1);
+            for (size_t i = 0; i < card.clipboardRows.size(); ++i) {
+                const auto& r = card.clipboardRows[i];
+                if (q.empty() || clipboardContainsInsensitive(r.preview, q) ||
+                    clipboardContainsInsensitive(r.searchText, q) || clipboardContainsInsensitive(r.sourceApp, q) ||
+                    clipboardContainsInsensitive(r.badge, q)) {
+                    filtered.push_back(i);
+                }
+            }
+
+            const int total = static_cast<int>(filtered.size());
+            if (total == 0) {
+                std::wstring emptyMsg = card.clipboardRows.empty() ? L"暂无剪贴板记录，复制文本、图片或文件即可自动收纳"
+                                                                   : L"没有匹配的剪贴板记录";
+                drawCachedText(54, emptyMsg, 12.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f,
+                               ActivityLayout::clipboardListTop + 26.f, w - 36.f, 26.f, DWRITE_TEXT_ALIGNMENT_CENTER,
+                               0x8d97a6u, ea);
+                return;
+            }
+
+            const int maxScroll = std::max(0, total - ActivityLayout::clipboardVisibleRows);
+            const int start = std::clamp(frame.clipboardScroll, 0, maxScroll);
+            const int visible = std::min(ActivityLayout::clipboardVisibleRows, total - start);
+            for (int row = 0; row < visible; ++row) {
+                const auto& item = card.clipboardRows[filtered[static_cast<size_t>(start + row)]];
+                const float ry = ActivityLayout::clipboardListTop + row * ActivityLayout::clipboardRowHeight;
+                const bool hovered = (frame.clipboardHoverRow == row);
+                const bool selectedRow = (frame.clipboardSearchActive && frame.clipboardSelectedRow == start + row);
+                if (hovered || selectedRow) {
+                    ink->SetColor(ColorF(selectedRow ? 0x38bdf8u : 0xffffffu));
+                    ink->SetOpacity((selectedRow ? 0.16f : 0.09f) * ea);
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(16.f, ry + 1.f, w - 16.f, ry + ActivityLayout::clipboardRowHeight - 1.f), 8.f,
+                                    8.f),
+                        ink.Get());
+                } else if (row > 0) {
+                    ink->SetColor(ColorF(ColorF::White));
+                    ink->SetOpacity(0.07f * ea);
+                    dc->DrawLine(Point2F(54.f, ry), Point2F(w - 18.f, ry), ink.Get(), 0.7f);
+                }
+
+                // Left format badge or image thumbnail
+                bool drewThumb = false;
+                if (item.kind == ClipboardKind::image && item.thumbnailBgra && item.thumbnailWidth > 0 &&
+                    item.thumbnailHeight > 0 &&
+                    item.thumbnailBgra->size() >= static_cast<size_t>(item.thumbnailWidth) * item.thumbnailHeight * 4) {
+                    auto& slot = clipThumbs[static_cast<size_t>(row)];
+                    if (slot.id != item.id || !slot.bitmap) {
+                        slot.bitmap.Reset();
+                        slot.id = item.id;
+                        D2D1_BITMAP_PROPERTIES1 props =
+                            BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                                              PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                        dc->CreateBitmap(SizeU(item.thumbnailWidth, item.thumbnailHeight), item.thumbnailBgra->data(),
+                                         item.thumbnailWidth * 4, props, &slot.bitmap);
+                    }
+                    if (slot.bitmap) {
+                        dc->DrawBitmap(slot.bitmap.Get(), RectF(22.f, ry + 5.f, 44.f, ry + 25.f), ea,
+                                       D2D1_INTERPOLATION_MODE_LINEAR);
+                        drewThumb = true;
+                    }
+                }
+                if (!drewThumb) {
+                    unsigned badgeCol = item.kind == ClipboardKind::image
+                                            ? 0xa78bfau
+                                            : (item.kind == ClipboardKind::files ? 0x34d399u : 0x38bdf8u);
+                    ink->SetColor(ColorF(badgeCol));
+                    ink->SetOpacity(0.18f * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(20.f, ry + 6.f, 50.f, ry + 24.f), 6.f, 6.f), ink.Get());
+                    drawCachedText(static_cast<unsigned>(40 + row * 3), item.badge, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                   20.f, ry + 6.f, 30.f, 18.f, DWRITE_TEXT_ALIGNMENT_CENTER, badgeCol, ea);
+                }
+
+                // Preview text + timestamp
+                const float textLeft = drewThumb ? 50.f : 56.f;
+                const float timeW = 36.f;
+                const float timeX = w - 68.f - timeW;
+                drawCachedText(static_cast<unsigned>(41 + row * 3), item.preview, 12.f,
+                               item.pinned ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, textLeft, ry,
+                               std::max(40.f, timeX - textLeft - 4.f), ActivityLayout::clipboardRowHeight,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                if (!item.timeLabel.empty()) {
+                    drawCachedText(static_cast<unsigned>(42 + row * 3), item.timeLabel, 10.f, DWRITE_FONT_WEIGHT_NORMAL,
+                                   timeX, ry, timeW, ActivityLayout::clipboardRowHeight, DWRITE_TEXT_ALIGNMENT_TRAILING,
+                                   0x8d97a6u, ea, true);
+                }
+
+                // Pin button
+                auto pinBox = ActivityLayout::clipboardPinBox(w, row);
+                const bool pinHot = hovered && frame.clipboardHoverAction == Control::clipboardPin;
+                if (pinHot || item.pinned) {
+                    ink->SetColor(ColorF(item.pinned ? 0xf59e0bu : 0xffffffu));
+                    ink->SetOpacity((item.pinned ? 0.22f : 0.14f) * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(pinBox.left, pinBox.top, pinBox.left + pinBox.width,
+                                                               pinBox.top + pinBox.height),
+                                                         6.f, 6.f),
+                                             ink.Get());
+                }
+                drawCachedText(static_cast<unsigned>(55 + row * 2), item.pinned ? L"★" : L"☆", 11.5f,
+                               DWRITE_FONT_WEIGHT_SEMI_BOLD, pinBox.left, pinBox.top, pinBox.width, pinBox.height,
+                               DWRITE_TEXT_ALIGNMENT_CENTER, item.pinned ? 0xfbbf24u : (pinHot ? 0xffffffu : 0x8d97a6u),
+                               ea);
+
+                // Delete button
+                auto delBox = ActivityLayout::clipboardDeleteBox(w, row);
+                const bool delHot = hovered && frame.clipboardHoverAction == Control::clipboardDelete;
+                if (delHot) {
+                    ink->SetColor(ColorF(0xef4444u));
+                    ink->SetOpacity(0.24f * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(delBox.left, delBox.top, delBox.left + delBox.width,
+                                                               delBox.top + delBox.height),
+                                                         6.f, 6.f),
+                                             ink.Get());
+                }
+                drawCachedText(static_cast<unsigned>(56 + row * 2), L"×", 13.f, DWRITE_FONT_WEIGHT_MEDIUM, delBox.left,
+                               delBox.top, delBox.width, delBox.height, DWRITE_TEXT_ALIGNMENT_CENTER,
+                               delHot ? 0xfca5a5u : 0x8d97a6u, ea);
+            }
+
+            // Thin scrollbar when filtered items exceed visible rows
+            if (maxScroll > 0) {
+                float trackH = ActivityLayout::clipboardVisibleRows * ActivityLayout::clipboardRowHeight - 8.f;
+                float thumbH = std::max(16.f, trackH * static_cast<float>(ActivityLayout::clipboardVisibleRows) /
+                                                  static_cast<float>(total));
+                float thumbY = ActivityLayout::clipboardListTop + 4.f +
+                               (trackH - thumbH) * (static_cast<float>(start) / static_cast<float>(maxScroll));
+                ink->SetColor(ColorF(ColorF::White));
+                ink->SetOpacity(0.32f * ea);
+                dc->FillRoundedRectangle(RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f),
+                                         ink.Get());
+            }
+            return;
         }
     }
 
@@ -3113,8 +3422,12 @@ struct Renderer::Resources {
                         if (hours) drawCachedUiText(value.substr(last+1), cx-17, y+34, 34, 16, 12, DWRITE_FONT_WEIGHT_MEDIUM, secondaryText, pillAlpha);
                     }
                 } else drawCachedUiText(value, cx-17, cy-9, 34, 20, value.size() > 3 ? 11.f : 14.f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, pillAlpha);
-                const auto label = card.card == Card::todo ? L"待办" : card.card == Card::quota ? L"AI" :
-                    card.card == Card::timer ? (card.timerIndefinite ? L"秒表" : L"计时") : L"任务";
+                const auto label = card.card == Card::todo        ? L"待办"
+                                   : card.card == Card::quota     ? L"AI"
+                                   : card.card == Card::clipboard ? L"剪贴板"
+                                   : card.card == Card::shelf     ? L"暂存"
+                                   : card.card == Card::timer     ? (card.timerIndefinite ? L"秒表" : L"计时")
+                                                                  : L"任务";
                 if (card.hasSatellite()) satelliteMark(frame,cx,morphT+morphH-12,true,pillAlpha);
                 else drawCachedUiText(label, cx-16, morphT+morphH-27, 32, 17, 10, DWRITE_FONT_WEIGHT_MEDIUM, tint, pillAlpha);
             } else if (isIdle) {
