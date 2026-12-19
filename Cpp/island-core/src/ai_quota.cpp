@@ -4,6 +4,7 @@
 #include <wincrypt.h>
 #include <winhttp.h>
 #include "handles.h"
+#include "utf8_util.h"
 #include <roapi.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
@@ -89,24 +90,6 @@ std::wstring envVar(const wchar_t* name) {
     wchar_t buf[32768]{};
     DWORD n = GetEnvironmentVariableW(name, buf, ARRAYSIZE(buf));
     return (n > 0 && n < ARRAYSIZE(buf)) ? std::wstring(buf, n) : std::wstring{};
-}
-
-std::wstring utf8ToWide(std::string_view s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
-}
-
-std::string wideToUtf8(std::wstring_view w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
-    return out;
 }
 
 std::wstring formatPercentLeft(double left) {

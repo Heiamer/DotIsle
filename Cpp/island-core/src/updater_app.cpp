@@ -17,7 +17,10 @@
 #include <tlhelp32.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "bcrypt_hash.h"
+#include "layered_window.h"
 #include "squircle.h"
+#include "utf8_util.h"
 #include "updater_ui.h"
 #include <algorithm>
 #include <array>
@@ -39,6 +42,10 @@
 #include <vector>
 
 namespace {
+using island::presentLayered;
+using island::sha256File;
+using island::utf8ToWide;
+using island::wideToUtf8;
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
 namespace ui = dotisle::updater_ui;
@@ -487,82 +494,6 @@ float cometTravel(float phase) {
     if (u < 0.f) u += 2.f;
     float tri = (u <= 1.f) ? u : (2.f - u);
     return 0.5f - 0.5f * std::cos(kPi * tri);
-}
-
-std::wstring sha256File(const fs::path& file) {
-    std::ifstream ifs(file, std::ios::binary);
-    if (!ifs) return {};
-    BCRYPT_ALG_HANDLE alg{};
-    BCRYPT_HASH_HANDLE hash{};
-    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) return {};
-    if (!BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0))) {
-        BCryptCloseAlgorithmProvider(alg, 0);
-        return {};
-    }
-    std::vector<unsigned char> buf(64 * 1024);
-    while (ifs) {
-        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-        auto n = ifs.gcount();
-        if (n > 0) BCryptHashData(hash, buf.data(), static_cast<ULONG>(n), 0);
-    }
-    std::array<BYTE, 32> digest{};
-    bool ok = BCRYPT_SUCCESS(BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0));
-    BCryptDestroyHash(hash);
-    BCryptCloseAlgorithmProvider(alg, 0);
-    if (!ok) return {};
-    std::wstring hex;
-    for (auto b : digest)
-        hex += std::format(L"{:02x}", b);
-    return hex;
-}
-
-void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra) {
-    if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return;
-    struct ScreenDcGuard {
-        HDC dc;
-        ~ScreenDcGuard() {
-            if (dc) ReleaseDC(nullptr, dc);
-        }
-    } screenGuard{screenDc};
-
-    HDC memDc = CreateCompatibleDC(screenDc);
-    if (!memDc) return;
-    struct MemDcGuard {
-        HDC dc;
-        ~MemDcGuard() {
-            if (dc) DeleteDC(dc);
-        }
-    } memGuard{memDc};
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = static_cast<LONG>(w);
-    bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!dib) return;
-    struct DibGuard {
-        HBITMAP bmp;
-        ~DibGuard() {
-            if (bmp) DeleteObject(bmp);
-        }
-    } dibGuard{dib};
-
-    if (bits) {
-        std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-        HGDIOBJ old = SelectObject(memDc, dib);
-        POINT ptDst{x, y};
-        SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
-        POINT ptSrc{0, 0};
-        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
-        SelectObject(memDc, old);
-    }
 }
 
 void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw, AppCtx& ctx,
@@ -1057,25 +988,6 @@ fs::path resolvePayloadRoot(const fs::path& extractedDir) {
     return found.empty() ? extractedDir : found;
 }
 
-std::string toUtf8(const std::wstring& text) {
-    if (text.empty()) return {};
-    const int length =
-        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    if (length <= 0) return {};
-    std::string out(static_cast<size_t>(length), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length, nullptr, nullptr);
-    return out;
-}
-
-std::wstring fromUtf8(const std::string& text) {
-    if (text.empty()) return {};
-    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (length <= 0) return {};
-    std::wstring out(static_cast<size_t>(length), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length);
-    return out;
-}
-
 std::wstring lowerCopy(std::wstring text) {
     for (auto& ch : text)
         ch = static_cast<wchar_t>(towlower(ch));
@@ -1112,7 +1024,7 @@ public:
         SYSTEMTIME st{};
         GetLocalTime(&st);
         const auto stamp = std::format(L"[{:02}:{:02}:{:02}] ", st.wHour, st.wMinute, st.wSecond);
-        const std::string line = toUtf8(stamp + text + L"\r\n");
+        const std::string line = wideToUtf8(stamp + text + L"\r\n");
         ofs.write(line.data(), static_cast<std::streamsize>(line.size()));
     }
     fs::path path;
@@ -1283,18 +1195,18 @@ RuntimeInventory parseInventory(std::string_view raw) {
         } else if (key == "product") {
             std::string value;
             if (!js.string(value)) return inv;
-            inv.product = fromUtf8(value);
+            inv.product = utf8ToWide(value);
         } else if (key == "version") {
             std::string value;
             if (!js.string(value)) return inv;
-            inv.version = fromUtf8(value);
+            inv.version = utf8ToWide(value);
         } else if (key == "files") {
             if (!js.consume('{')) return inv;
             if (!js.consume('}')) {
                 for (;;) {
                     std::string name, hash;
                     if (!js.string(name) || !js.consume(':') || !js.string(hash)) return inv;
-                    inv.files.emplace_back(fromUtf8(name), fromUtf8(hash));
+                    inv.files.emplace_back(utf8ToWide(name), utf8ToWide(hash));
                     if (js.consume(',')) continue;
                     if (!js.consume('}')) return inv;
                     break;
@@ -1942,7 +1854,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 }
                 log.write(L"更新清单签名校验通过");
 
-                const std::string expectedAssetName = "LyricIsland-" + toUtf8(version) + "-Portable.zip";
+                const std::string expectedAssetName = "LyricIsland-" + wideToUtf8(version) + "-Portable.zip";
                 const std::wstring manifestSha = island::updater_sec::asciiToWide(
                     island::updater_sec::extractShaForAssetUtf8(manifestData, expectedAssetName));
                 if (manifestSha.size() != 64 || expectedSha.size() != 64 ||
@@ -2091,7 +2003,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             } catch (const std::exception& error) {
                 if (failAndWait(ui::FailureKind::exception, L"更新失败 · v" + version,
                                 L"更新过程出现异常，原程序已保留。您可以重试安装、重新启动点屿或查看日志。",
-                                L"更新异常：" + fromUtf8(error.what()))) {
+                                L"更新异常：" + utf8ToWide(error.what()))) {
                     continue;
                 }
                 return;
