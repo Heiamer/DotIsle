@@ -302,6 +302,10 @@ std::string encodeMediaControlRequest(std::string_view action, double seconds) {
     return encodeV1Request("media", payload);
 }
 
+std::string encodeUpdatePersistentRequest(const PersistentBarSettings& cfg) {
+    return encodeV1Request("updatePersistent", cfg.toJson());
+}
+
 IpcResponse decodeV1Response(std::string_view line) {
     IpcResponse resp{};
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
@@ -771,6 +775,45 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
         if (const auto* v = fs->find("todayMs"); v && v->isNumber()) {
             live.focusTimer.todayFocusMs = std::max(0.0, v->asNumber());
         }
+    }
+
+    // Persistent Mode Plan A live telemetry & configuration snapshot
+    if (const auto* v = statePayload.find("residentCpu"); v && v->isNumber()) {
+        live.residentCpu = std::clamp(v->asNumber(), 0.0, 100.0);
+    }
+    if (const auto* v = statePayload.find("residentCpuFreqGhz"); v && v->isNumber()) {
+        live.residentCpuFreqGhz = std::max(0.0, v->asNumber());
+    }
+    if (const auto* v = statePayload.find("residentGpu"); v && v->isNumber()) {
+        live.residentGpu = std::clamp(v->asNumber(), 0.0, 100.0);
+    }
+    if (const auto* v = statePayload.find("residentGpuVramGib"); v && v->isNumber()) {
+        live.residentGpuVramGib = std::max(0.0, v->asNumber());
+    }
+    if (const auto* v = statePayload.find("residentMem"); v && v->isNumber()) {
+        live.residentMem = std::clamp(v->asNumber(), 0.0, 100.0);
+    }
+    if (const auto* v = statePayload.find("residentMemUsedGib"); v && v->isNumber()) {
+        live.residentMemUsedGib = std::max(0.0, v->asNumber());
+    }
+    if (const auto* v = statePayload.find("residentNetTxKbps"); v && v->isNumber()) {
+        live.residentNetTxKbps = std::max(0.0, v->asNumber());
+    }
+    if (const auto* v = statePayload.find("residentNetRxKbps"); v && v->isNumber()) {
+        live.residentNetRxKbps = std::max(0.0, v->asNumber());
+    }
+    if (const auto* v = statePayload.find("residentWeatherTemp"); v && v->isNumber()) {
+        live.residentWeatherTemp = v->asNumber();
+    }
+    if (const auto* v = statePayload.find("residentMicMuted"); v && v->isBool()) {
+        live.residentMicMuted = v->asBool();
+    }
+    if (const auto* v = statePayload.find("residentMicInUse"); v && v->isBool()) {
+        live.residentMicInUse = v->asBool();
+    }
+    if (const auto* per = statePayload.find("persistent"); per && per->isObject()) {
+        store.settings().persistent = PersistentBarSettings::fromJson(*per, store.settings().persistent);
+        store.syncToRaw();
     }
 }
 

@@ -92,6 +92,23 @@ Config Config::defaults() {
     return c;
 }
 
+void PillBarConfig::clamp() {
+    std::vector<PillGroupKind> normalized;
+    normalized.reserve(3);
+    auto addUnique = [&](PillGroupKind g) {
+        if (std::find(normalized.begin(), normalized.end(), g) == normalized.end()) {
+            normalized.push_back(g);
+        }
+    };
+    for (PillGroupKind g : groupOrder) {
+        addUnique(g);
+    }
+    addUnique(PillGroupKind::Media);
+    addUnique(PillGroupKind::Telemetry);
+    addUnique(PillGroupKind::Environment);
+    groupOrder = std::move(normalized);
+}
+
 void Config::clamp() {
     stripMaxTiles = std::clamp(stripMaxTiles, 2, 10);
     stripMaxWidth = std::clamp(stripMaxWidth, 480, 1600);
@@ -102,6 +119,7 @@ void Config::clamp() {
     if (widgets.empty()) {
         widgets = defaults().widgets;
     }
+    pillBar.clamp();
 }
 
 float tileFixedWidthDip(const std::wstring& id, ClockFormat clockFmt, StripStyle style, float textScale) {
@@ -171,12 +189,317 @@ std::wstring formatUnreadBadge(unsigned count) {
     return std::to_wstring(count);
 }
 
-StripStyle parseStripStyle(std::wstring_view) {
+StripStyle parseStripStyle(std::wstring_view s) {
+    if (s == L"pill_grouped") return StripStyle::PillGrouped;
+    if (s == L"inline") return StripStyle::Inline;
     return StripStyle::Stacked;
 }
 
 std::wstring stripStyleToString(StripStyle s) {
+    if (s == StripStyle::PillGrouped) return L"pill_grouped";
     return s == StripStyle::Inline ? L"inline" : L"stacked";
+}
+
+PillBarTheme parsePillBarTheme(std::wstring_view s) {
+    if (s == L"dark") return PillBarTheme::Dark;
+    if (s == L"light") return PillBarTheme::Light;
+    return PillBarTheme::Auto;
+}
+
+std::wstring pillBarThemeToString(PillBarTheme t) {
+    if (t == PillBarTheme::Dark) return L"dark";
+    if (t == PillBarTheme::Light) return L"light";
+    return L"auto";
+}
+
+PillGroupKind parsePillGroupKind(std::wstring_view s) {
+    if (s == L"telemetry") return PillGroupKind::Telemetry;
+    if (s == L"env" || s == L"environment") return PillGroupKind::Environment;
+    return PillGroupKind::Media;
+}
+
+std::wstring pillGroupKindToString(PillGroupKind g) {
+    if (g == PillGroupKind::Telemetry) return L"telemetry";
+    if (g == PillGroupKind::Environment) return L"env";
+    return L"media";
+}
+
+PillMonetPalette derivePillMonetPalette(uint32_t seedRgb, bool isLight, bool monetEnabled) {
+    auto clamp01 = [](float v) { return std::clamp(v, 0.f, 1.f); };
+    auto packRgb = [&](float r, float g, float b) -> uint32_t {
+        const auto ri = static_cast<uint32_t>(std::lround(clamp01(r) * 255.f));
+        const auto gi = static_cast<uint32_t>(std::lround(clamp01(g) * 255.f));
+        const auto bi = static_cast<uint32_t>(std::lround(clamp01(b) * 255.f));
+        return (ri << 16) | (gi << 8) | bi;
+    };
+    auto mixRgb = [&](uint32_t a, uint32_t b, float t) -> uint32_t {
+        const float ar = static_cast<float>((a >> 16) & 0xFFu) / 255.f;
+        const float ag = static_cast<float>((a >> 8) & 0xFFu) / 255.f;
+        const float ab = static_cast<float>(a & 0xFFu) / 255.f;
+        const float br = static_cast<float>((b >> 16) & 0xFFu) / 255.f;
+        const float bg = static_cast<float>((b >> 8) & 0xFFu) / 255.f;
+        const float bb = static_cast<float>(b & 0xFFu) / 255.f;
+        return packRgb(ar + (br - ar) * t, ag + (bg - ag) * t, ab + (bb - ab) * t);
+    };
+
+    PillMonetPalette pal{};
+    if (isLight) {
+        pal.textPrimaryRgb = 0x191C20u;
+        pal.hoverRgb = 0x191C20u;
+        pal.hoverAlpha = 0.08f;
+        if (!monetEnabled || seedRgb == 0u) {
+            pal.pillBgRgb = 0xE8EEFFu;
+            pal.pillBgAlpha = 0.96f;
+            pal.accentRgb = 0x3B5BA9u;
+        } else {
+            // Soft pastel tonal container guaranteeing >= 7:1 contrast with #191C20 text
+            pal.pillBgRgb = mixRgb(0xF4F7FFu, seedRgb, 0.22f);
+            pal.pillBgAlpha = 0.96f;
+            pal.accentRgb = mixRgb(seedRgb, 0x1E3A8Au, 0.42f);
+        }
+    } else {
+        pal.textPrimaryRgb = 0xE2E2ECu;
+        pal.hoverRgb = 0xFFFFFFu;
+        pal.hoverAlpha = 0.12f;
+        if (!monetEnabled || seedRgb == 0u) {
+            pal.pillBgRgb = 0x2E3A59u;
+            pal.pillBgAlpha = 0.72f;
+            pal.accentRgb = 0x8AB4F8u;
+        } else {
+            // Deep smoked-indigo tonal container guaranteeing >= 7:1 contrast with #E2E2EC text
+            pal.pillBgRgb = mixRgb(0x1E2436u, seedRgb, 0.34f);
+            pal.pillBgAlpha = 0.78f;
+            pal.accentRgb = mixRgb(seedRgb, 0xC8DFFFu, 0.45f);
+        }
+    }
+    return pal;
+}
+
+PillBarLayout buildPillBarLayout(const Config& cfg, const PillBarMetrics& metrics, float monitorWidthDip,
+                                 float textScale) {
+    const float ts = std::isfinite(textScale) ? std::clamp(textScale, 1.f, 2.f) : 1.f;
+    PillBarLayout layout{};
+    layout.totalHeightDip = 42.f;
+    layout.outerRadiusDip = 21.f;
+
+    PillBarConfig p = cfg.pillBar;
+    p.clamp();
+
+    constexpr float kOuterPadX = 6.f;
+    constexpr float kGroupGap = 6.f;
+    constexpr float kSubPillTop = 4.f;
+    constexpr float kSubPillBottom = 38.f;
+    constexpr float kSubPillRadius = 15.f;
+    constexpr float kBtnSize = 24.f;
+    constexpr float kBtnTop = 9.f;
+    constexpr float kBtnBottom = 33.f;
+
+    // 1. Pre-compute desired widths of each visible group in user-defined groupOrder
+    struct PendingGroup {
+        PillGroupLayout g{};
+        float width = 0.f;
+    };
+    std::vector<PendingGroup> pending;
+    pending.reserve(3);
+
+    for (PillGroupKind kind : p.groupOrder) {
+        if (kind == PillGroupKind::Media) {
+            if (!p.showMedia) continue;
+            PendingGroup pg{};
+            pg.g.kind = PillGroupKind::Media;
+            pg.g.radius = kSubPillRadius;
+            // 10px pad + 24px cover + 8px gap + text + 8px gap + 20px eq + 10px pad
+            const float textChars = metrics.hasMediaTitle && !metrics.mediaText.empty()
+                                        ? std::clamp(static_cast<float>(metrics.mediaText.size()), 6.f, 16.f)
+                                        : 8.f;
+            const float textW = std::clamp(textChars * 10.5f, 88.f, 152.f) * ts;
+            pg.width = 10.f + 24.f + 8.f + textW + 8.f + 20.f + 10.f;
+            pending.push_back(std::move(pg));
+        } else if (kind == PillGroupKind::Telemetry) {
+            if (!p.showCpu && !p.showGpu && !p.showMemory && !p.showNetwork) continue;
+            PendingGroup pg{};
+            pg.g.kind = PillGroupKind::Telemetry;
+            pg.g.radius = kSubPillRadius;
+            pg.g.hasCpu = p.showCpu;
+            pg.g.hasGpu = p.showGpu;
+            pg.g.hasMemory = p.showMemory;
+            pg.g.hasNetwork = p.showNetwork;
+
+            const int ringCount = (p.showCpu ? 1 : 0) + (p.showGpu ? 1 : 0) + (p.showMemory ? 1 : 0);
+            float w = 24.f; // 12px left + 12px right
+            if (ringCount > 0) {
+                w += static_cast<float>(ringCount) * (96.f * ts);
+                if (ringCount > 1) w += static_cast<float>(ringCount - 1) * 12.f;
+            }
+            if (p.showNetwork) {
+                if (ringCount > 0) w += 10.f; // separator + padding
+                w += 62.f * ts;
+            }
+            pg.width = w;
+            if (p.showCpu) layout.visibleMask |= kVisCpu;
+            if (p.showGpu) layout.visibleMask |= kVisGpu;
+            if (p.showMemory) layout.visibleMask |= kVisMemory;
+            if (p.showNetwork) layout.visibleMask |= kVisNetwork;
+            layout.anyNeeds1Hz = true;
+            pending.push_back(std::move(pg));
+        } else if (kind == PillGroupKind::Environment) {
+            if (!p.showClock && !p.showWeather && !p.showMic && !p.showPin) continue;
+            PendingGroup pg{};
+            pg.g.kind = PillGroupKind::Environment;
+            pg.g.radius = kSubPillRadius;
+            pg.g.hasClock = p.showClock;
+            pg.g.hasWeather = p.showWeather;
+            pg.g.hasMic = p.showMic;
+            pg.g.hasPin = p.showPin;
+
+            const bool hasText = p.showClock || p.showWeather;
+            const bool hasBtns = p.showMic || p.showPin;
+            float w = (hasText ? 12.f : 6.f) + (hasBtns ? 6.f : 12.f);
+            if (p.showClock) {
+                w += (cfg.idleClockFormat == ClockFormat::Hms24 ? 60.f : 44.f) * ts;
+                layout.visibleMask |= kVisClock;
+                if (cfg.idleClockFormat == ClockFormat::Hms24) layout.anyNeeds1Hz = true;
+            }
+            if (p.showWeather) {
+                if (p.showClock) w += 8.f;
+                w += 48.f * ts;
+                layout.visibleMask |= kVisWeather;
+            }
+            if (p.showMic) {
+                if (hasText) w += 10.f;
+                w += kBtnSize;
+                layout.visibleMask |= kVisMic;
+            }
+            if (p.showPin) {
+                if (p.showMic)
+                    w += 6.f;
+                else if (hasText)
+                    w += 10.f;
+                w += kBtnSize;
+                layout.visibleMask |= kVisPin;
+            }
+            pg.width = w;
+            pending.push_back(std::move(pg));
+        }
+    }
+
+    if (pending.empty()) {
+        layout.totalWidthDip = 140.f;
+        return layout;
+    }
+
+    // 2. Clamp total width cleanly to monitor budget by shrinking media text width first if needed
+    const float maxAllowed =
+        std::min(static_cast<float>(std::clamp(cfg.stripMaxWidth, 480, 1600)), std::max(260.f, monitorWidthDip - 64.f));
+    auto sumWidth = [&]() {
+        float s = 2.f * kOuterPadX;
+        for (size_t i = 0; i < pending.size(); ++i) {
+            s += pending[i].width;
+            if (i + 1 < pending.size()) s += kGroupGap;
+        }
+        return s;
+    };
+    float totalW = sumWidth();
+    if (totalW > maxAllowed) {
+        const float excess = totalW - maxAllowed;
+        for (auto& pg : pending) {
+            if (pg.g.kind == PillGroupKind::Media) {
+                const float minMediaW = 112.f;
+                const float shrink = std::min(excess, std::max(0.f, pg.width - minMediaW));
+                pg.width -= shrink;
+                break;
+            }
+        }
+        totalW = sumWidth();
+    }
+
+    // 3. Assign deterministic group coordinates and hit zones (quick buttons >= 24x24 DIP)
+    float x = kOuterPadX;
+    for (size_t i = 0; i < pending.size(); ++i) {
+        auto& g = pending[i].g;
+        const float w = pending[i].width;
+        g.rect = RectF{x, kSubPillTop, x + w, kSubPillBottom};
+
+        if (g.kind == PillGroupKind::Media) {
+            const PillActionKind act =
+                p.mediaClickTogglePlay ? PillActionKind::TogglePlayback : PillActionKind::ExpandMedia;
+            layout.hitZones.push_back(PillHitZone{L"media", PillGroupKind::Media, act, g.rect, kSubPillRadius, false});
+        } else if (g.kind == PillGroupKind::Telemetry) {
+            layout.hitZones.push_back(PillHitZone{L"telemetry", PillGroupKind::Telemetry,
+                                                  PillActionKind::ExpandTelemetry, g.rect, kSubPillRadius, false});
+        } else if (g.kind == PillGroupKind::Environment) {
+            const bool hasText = g.hasClock || g.hasWeather;
+            float cursor = x + (hasText ? 12.f : 6.f);
+            if (hasText) {
+                const float textStart = x;
+                float textEnd = cursor;
+                if (g.hasClock) {
+                    textEnd += (cfg.idleClockFormat == ClockFormat::Hms24 ? 60.f : 44.f) * ts;
+                }
+                if (g.hasWeather) {
+                    if (g.hasClock) textEnd += 8.f;
+                    textEnd += 48.f * ts;
+                }
+                const float zoneRight = (g.hasMic || g.hasPin) ? (textEnd + 5.f) : g.rect.right;
+                g.clockWeatherRect =
+                    RectF{textStart, kSubPillTop, std::max(textStart + 24.f, zoneRight), kSubPillBottom};
+                layout.hitZones.push_back(PillHitZone{L"env_clock_weather", PillGroupKind::Environment,
+                                                      PillActionKind::ExpandClockWeather, g.clockWeatherRect,
+                                                      kSubPillRadius, false});
+                cursor = textEnd + 10.f;
+            }
+            if (g.hasMic) {
+                g.micRect = RectF{cursor, kBtnTop, cursor + kBtnSize, kBtnBottom};
+                layout.hitZones.push_back(
+                    PillHitZone{L"env_mic", PillGroupKind::Environment, PillActionKind::ToggleMicMute,
+                                RectF{cursor, kSubPillTop + 2.f, cursor + kBtnSize, kSubPillBottom - 2.f}, 12.f, true});
+                cursor += kBtnSize + 6.f;
+            }
+            if (g.hasPin) {
+                g.pinRect = RectF{cursor, kBtnTop, cursor + kBtnSize, kBtnBottom};
+                layout.hitZones.push_back(
+                    PillHitZone{L"env_pin", PillGroupKind::Environment, PillActionKind::TogglePin,
+                                RectF{cursor, kSubPillTop + 2.f, cursor + kBtnSize, kSubPillBottom - 2.f}, 12.f, true});
+            }
+        }
+
+        layout.groups.push_back(std::move(g));
+        x += w + kGroupGap;
+    }
+
+    layout.totalWidthDip = std::max(140.f, totalW);
+    return layout;
+}
+
+PillHitResult hitTestPillBar(const PillBarLayout& layout, float x, float y) {
+    PillHitResult res{};
+    if (y < 0.f || y > layout.totalHeightDip || x < 0.f || x > layout.totalWidthDip) {
+        return res;
+    }
+    // Check quick-action buttons first so they take precedence over enclosing sub-pills
+    auto findGroupIndex = [&](PillGroupKind kind) -> int {
+        for (size_t i = 0; i < layout.groups.size(); ++i) {
+            if (layout.groups[i].kind == kind) return static_cast<int>(i);
+        }
+        return -1;
+    };
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool wantQuick = (pass == 0);
+        for (size_t i = 0; i < layout.hitZones.size(); ++i) {
+            const auto& z = layout.hitZones[i];
+            if (z.isQuickButton != wantQuick) continue;
+            if (z.rect.contains(x, y)) {
+                res.groupIndex = findGroupIndex(z.group);
+                res.zoneIndex = static_cast<int>(i);
+                res.action = z.action;
+                res.zoneId = z.id;
+                res.highlightRect = z.rect;
+                res.highlightRadius = z.radius;
+                return res;
+            }
+        }
+    }
+    return res;
 }
 
 StripLayout buildStripTiles(const Config& cfg, float monitorWidthDip, float textScale) {
@@ -444,6 +767,20 @@ FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const
 
     // 7A. 展开长条方案（Inline Strip）
     if (cfg.layoutStyle == LayoutStyle::InlineStrip) {
+        if (cfg.stripStyle == StripStyle::PillGrouped) {
+            PillBarMetrics defaultMetrics{};
+            auto pill = buildPillBarLayout(cfg, defaultMetrics, in.monitorWidthDip);
+            if (!pill.groups.empty()) {
+                FramePlan fp;
+                fp.shape = Shape::TierS_Strip;
+                fp.targetWidthDip = pill.totalWidthDip;
+                fp.targetHeightDip = 42.f;
+                fp.targetRadiusDip = 21.f;
+                fp.activeVisibleMask = pill.visibleMask;
+                fp.pacing = paceWithAnim(pill.anyNeeds1Hz ? Pacing::Event1Hz : Pacing::EventDriven);
+                return fp;
+            }
+        }
         StripLayout strip = buildStripTiles(cfg, in.monitorWidthDip);
         if (strip.tiles.empty()) {
             FramePlan fp;

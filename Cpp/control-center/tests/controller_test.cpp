@@ -1,4 +1,5 @@
 #include "cc/controller.h"
+#include "cc/preview_svg.h"
 
 #include "test_check.h"
 #include <iostream>
@@ -783,6 +784,60 @@ int main() {
         ctrl.markLayoutDirty();
         clickCenter("btn_global_dismiss_banner");
         CC_CHECK(state.systemStatusBanner.empty());
+    }
+
+    // 15. Stage 2: Persistent Mode Plan A controls end-to-end wiring & live SVG preview
+    {
+        state.store.settings().language = "zh-CN";
+        state.activePage = PageId::Island;
+        state.islandSubTab = 0;
+        state.live.expanded = false;
+        state.scrollOffsetY = 0.0f;
+        ctrl.markLayoutDirty();
+
+        // Scroll down so Plan A Bento card is within viewport if needed, then click switches
+        auto clickScrollable = [&](std::string_view id, float fracX = 0.5f) {
+            const auto& tree = ctrl.layout();
+            const auto* item = tree.findById(id);
+            CC_CHECK(item != nullptr);
+            if (item->rect.bottom() > state.viewportHeight - 20.0f) {
+                state.scrollOffsetY = std::max(0.0f, item->rect.y - 120.0f);
+                ctrl.markLayoutDirty();
+            }
+            const auto* visibleItem = ctrl.layout().findById(id);
+            CC_CHECK(visibleItem != nullptr);
+            const float x = visibleItem->rect.x + visibleItem->rect.w * fracX;
+            const float y = visibleItem->rect.y + visibleItem->rect.h * 0.5f;
+            CC_CHECK(ctrl.onPointerDown(x, y));
+            ctrl.onPointerUp(x, y);
+        };
+
+        const std::size_t prevExtCount = extensionCommands.size();
+        clickScrollable("sw_pill_monet");
+        CC_CHECK(!state.store.settings().persistent.monetTint);
+        CC_CHECK(extensionCommands.size() == prevExtCount + 1);
+        CC_CHECK(extensionCommands.back() == "updatePersistent");
+
+        clickScrollable("seg_persistent_theme", 0.85f); // Light
+        CC_CHECK(state.store.settings().persistent.pillTheme == "light");
+        CC_CHECK(extensionCommands.back() == "updatePersistent");
+
+        clickScrollable("seg_pill_order", 0.5f); // Telemetry · Media · Env
+        CC_CHECK(state.store.settings().persistent.groupOrder[0] == "telemetry");
+
+        clickScrollable("sw_pill_mic");
+        CC_CHECK(!state.store.settings().persistent.showMic);
+
+        // Render SVG preview and verify Plan A grouped pill bar is emitted
+        state.scrollOffsetY = 0.0f;
+        ctrl.markLayoutDirty();
+        const std::string svg = renderControlCenterSvg(state, ctrl.layout(), makeTheme(state.themeMode));
+        CC_CHECK(svg.find("preview_pill_grouped_bar") != std::string::npos);
+
+        // Toggle off persistent bar -> switches to active_only
+        clickScrollable("sw_persistent_enabled");
+        CC_CHECK(!state.store.settings().persistent.enabled);
+        CC_CHECK(state.store.settings().persistent.mode == "active_only");
     }
 
     std::cout << "controller_test PASSED\n";

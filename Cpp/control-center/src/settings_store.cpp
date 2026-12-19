@@ -73,6 +73,116 @@ std::optional<std::string> readSettingsFileBounded(const std::filesystem::path& 
 
 } // namespace
 
+void PersistentBarSettings::clamp() {
+    if (mode != "active_only" && mode != "strip" && mode != "compact_idle" && mode != "edge_peek") {
+        mode = enabled ? "strip" : "active_only";
+    }
+    if (enabled && mode == "active_only") {
+        mode = "strip";
+    } else if (!enabled) {
+        mode = "active_only";
+    }
+    if (stripStyle != "pill_grouped" && stripStyle != "stacked" && stripStyle != "compact_line") {
+        stripStyle = "pill_grouped";
+    }
+    if (pillTheme != "auto" && pillTheme != "dark" && pillTheme != "light") {
+        pillTheme = "auto";
+    }
+    idleOpacity = std::clamp(idleOpacity, 20, 100);
+
+    std::vector<std::string> cleanOrder;
+    cleanOrder.reserve(3);
+    auto appendUnique = [&](const std::string& g) {
+        if (g != "media" && g != "telemetry" && g != "env") return;
+        if (std::find(cleanOrder.begin(), cleanOrder.end(), g) == cleanOrder.end()) {
+            cleanOrder.push_back(g);
+        }
+    };
+    for (const auto& g : groupOrder) {
+        appendUnique(g);
+    }
+    appendUnique("media");
+    appendUnique("telemetry");
+    appendUnique("env");
+    groupOrder = std::move(cleanOrder);
+}
+
+JsonValue PersistentBarSettings::toJson() const {
+    PersistentBarSettings copy = *this;
+    copy.clamp();
+    JsonValue obj = JsonValue::object();
+    obj.set("mode", copy.enabled ? copy.mode : std::string("active_only"));
+    obj.set("strip_style", copy.stripStyle);
+    obj.set("strip_compress_on_media", copy.compressOnMedia);
+    obj.set("avoid_maximized", copy.avoidMaximized);
+    obj.set("idle_opacity", copy.idleOpacity);
+
+    JsonValue pb = JsonValue::object();
+    pb.set("theme", copy.pillTheme);
+    pb.set("show_media", copy.showMedia);
+    pb.set("monet_tint", copy.monetTint);
+    pb.set("media_click_toggle_play", copy.mediaClickTogglePlay);
+    pb.set("show_cpu", copy.showCpu);
+    pb.set("show_gpu", copy.showGpu);
+    pb.set("show_memory", copy.showMemory);
+    pb.set("show_network", copy.showNetwork);
+    pb.set("show_clock", copy.showClock);
+    pb.set("show_weather", copy.showWeather);
+    pb.set("show_mic", copy.showMic);
+    pb.set("show_pin", copy.showPin);
+    JsonArray orderArr;
+    orderArr.reserve(copy.groupOrder.size());
+    for (const auto& g : copy.groupOrder) {
+        orderArr.push_back(JsonValue(g));
+    }
+    pb.set("group_order", JsonValue(std::move(orderArr)));
+    obj.set("pill_bar", std::move(pb));
+    return obj;
+}
+
+PersistentBarSettings PersistentBarSettings::fromJson(const JsonValue& obj, const PersistentBarSettings& fallback) {
+    PersistentBarSettings out = fallback;
+    if (!obj.isObject()) {
+        out.clamp();
+        return out;
+    }
+    const std::string parsedMode = readStr(obj, "mode", out.mode);
+    out.mode = parsedMode;
+    out.enabled = (parsedMode != "active_only");
+    out.stripStyle = readStr(obj, "strip_style", out.stripStyle);
+    out.compressOnMedia = readBool(obj, "strip_compress_on_media", out.compressOnMedia);
+    out.avoidMaximized = readBool(obj, "avoid_maximized", out.avoidMaximized);
+    out.idleOpacity = readInt(obj, "idle_opacity", out.idleOpacity);
+
+    if (const auto* pb = obj.find("pill_bar"); pb && pb->isObject()) {
+        out.pillTheme = readStr(*pb, "theme", out.pillTheme);
+        out.showMedia = readBool(*pb, "show_media", out.showMedia);
+        out.monetTint = readBool(*pb, "monet_tint", out.monetTint);
+        out.mediaClickTogglePlay = readBool(*pb, "media_click_toggle_play", out.mediaClickTogglePlay);
+        out.showCpu = readBool(*pb, "show_cpu", out.showCpu);
+        out.showGpu = readBool(*pb, "show_gpu", out.showGpu);
+        out.showMemory = readBool(*pb, "show_memory", out.showMemory);
+        out.showNetwork = readBool(*pb, "show_network", out.showNetwork);
+        out.showClock = readBool(*pb, "show_clock", out.showClock);
+        out.showWeather = readBool(*pb, "show_weather", out.showWeather);
+        out.showMic = readBool(*pb, "show_mic", out.showMic);
+        out.showPin = readBool(*pb, "show_pin", out.showPin);
+        if (const auto* arr = pb->find("group_order"); arr && arr->isArray()) {
+            std::vector<std::string> parsedOrder;
+            for (const auto& entry : arr->asArray()) {
+                if (entry.isString() && !entry.asString().empty()) {
+                    parsedOrder.push_back(entry.asString());
+                }
+            }
+            if (!parsedOrder.empty()) {
+                out.groupOrder = std::move(parsedOrder);
+            }
+        }
+    }
+    out.clamp();
+    return out;
+}
+
 SettingsStore::SettingsStore() : raw_(JsonValue::object()) {
     syncToRaw();
 }
@@ -178,6 +288,7 @@ void SettingsStore::clampSettings() {
     settings_.unreadInbox.clamp();
     cleanAppList(settings_.unreadInbox.mutedSources);
     settings_.calendarSync.clamp();
+    settings_.persistent.clamp();
 }
 
 void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
@@ -361,6 +472,12 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     }
     if (const auto* calObj = raw_.find("CalendarSync"); calObj && calObj->isObject()) {
         settings_.calendarSync = CalendarSyncSettings::fromJson(*calObj, settings_.calendarSync);
+    }
+    if (const auto* perObj = raw_.find("persistent"); perObj && perObj->isObject()) {
+        settings_.persistent = PersistentBarSettings::fromJson(*perObj, settings_.persistent);
+    } else if (const auto* keepVis = raw_.find("IslandKeepVisibleEnabled"); keepVis && keepVis->isBool()) {
+        settings_.persistent.enabled = keepVis->asBool();
+        settings_.persistent.mode = keepVis->asBool() ? "strip" : "active_only";
     }
 
     clampSettings();
@@ -635,6 +752,29 @@ void SettingsStore::syncToRaw() {
             plObj.set(k, v);
         }
         raw_.set("plugins", std::move(plObj));
+    }
+    {
+        JsonValue perObj = JsonValue::object();
+        if (const auto* existing = raw_.find("persistent"); existing && existing->isObject()) {
+            perObj = *existing;
+        }
+        const JsonValue fresh = settings_.persistent.toJson();
+        for (const auto& [k, v] : fresh.asObject()) {
+            if (k == "pill_bar" && v.isObject()) {
+                JsonValue mergedPb = JsonValue::object();
+                if (const auto* exPb = perObj.find("pill_bar"); exPb && exPb->isObject()) {
+                    mergedPb = *exPb;
+                }
+                for (const auto& [pk, pv] : v.asObject()) {
+                    mergedPb.set(pk, pv);
+                }
+                perObj.set("pill_bar", std::move(mergedPb));
+            } else {
+                perObj.set(k, v);
+            }
+        }
+        raw_.set("persistent", std::move(perObj));
+        raw_.set("IslandKeepVisibleEnabled", settings_.persistent.enabled);
     }
 }
 

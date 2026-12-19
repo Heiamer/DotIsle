@@ -142,6 +142,19 @@ struct IslandLiveSnapshot {
 
     // Focus / Pomodoro timer live snapshot (parsed from island-core `timers` & `focusStats`)
     FocusTimerLiveState focusTimer{};
+
+    // Persistent Mode Plan A live telemetry & quick-action snapshot
+    double residentCpu = 32.0;
+    double residentCpuFreqGhz = 3.8;
+    double residentGpu = 45.0;
+    double residentGpuVramGib = 5.4;
+    double residentMem = 64.0;
+    double residentMemUsedGib = 20.5;
+    double residentNetTxKbps = 128.0;
+    double residentNetRxKbps = 1433.6;
+    double residentWeatherTemp = 24.0;
+    bool residentMicMuted = false;
+    bool residentMicInUse = false;
 };
 
 struct IpcResponse {
@@ -259,6 +272,9 @@ struct IpcResponse {
                                                    int restSeconds = 300, int rounds = 4);
 [[nodiscard]] std::string encodeTimerActionRequest(std::string_view timerId, std::string_view action);
 [[nodiscard]] std::string encodeMediaControlRequest(std::string_view action, double seconds = 0.0);
+
+// Encodes Persistent Mode Plan A configuration update request (`updatePersistent`).
+[[nodiscard]] std::string encodeUpdatePersistentRequest(const PersistentBarSettings& cfg);
 
 // Decodes a v1 newline-delimited JSON response line.
 [[nodiscard]] IpcResponse decodeV1Response(std::string_view line);

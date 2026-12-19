@@ -368,10 +368,148 @@ int main() {
               "17. EdgePeekTop fullscreen suppression clears hit band");
     }
 
+    // 验收 18：常驻模式方案 A（M3E 药丸胶囊分组风）基础几何（高 42px、圆角 21px、3 个 34px 子药丸、无重叠、24x24 快捷按钮）
+    {
+        CHECK(parseStripStyle(L"pill_grouped") == StripStyle::PillGrouped, "18. parseStripStyle pill_grouped");
+        CHECK(stripStyleToString(StripStyle::PillGrouped) == L"pill_grouped", "18. stripStyleToString pill_grouped");
+        CHECK(parsePillBarTheme(L"dark") == PillBarTheme::Dark && parsePillBarTheme(L"light") == PillBarTheme::Light &&
+                  parsePillBarTheme(L"auto") == PillBarTheme::Auto,
+              "18. parsePillBarTheme round-trip");
+
+        auto cfg = Config::defaults();
+        cfg.layoutStyle = LayoutStyle::InlineStrip;
+        cfg.stripStyle = StripStyle::PillGrouped;
+        PillBarMetrics metrics{};
+        metrics.hasMediaTitle = true;
+        metrics.mediaText = L"起风了 · 买辣椒也用券";
+        metrics.hasWeather = true;
+        auto layout = buildPillBarLayout(cfg, metrics, 1920.f);
+        CHECK(layout.totalHeightDip == 42.f && layout.outerRadiusDip == 21.f,
+              "18. outer pill 42px height / 21px radius");
+        CHECK(layout.groups.size() == 3, "18. 3 tonal sub-pills visible by default");
+        CHECK(layout.groups[0].kind == PillGroupKind::Media && layout.groups[1].kind == PillGroupKind::Telemetry &&
+                  layout.groups[2].kind == PillGroupKind::Environment,
+              "18. default group order Media -> Telemetry -> Environment");
+        for (size_t i = 0; i < layout.groups.size(); ++i) {
+            CHECK(std::abs(layout.groups[i].rect.height() - 34.f) < 1e-4f, "18. sub-pill height 34px");
+            CHECK(layout.groups[i].radius == 15.f, "18. sub-pill radius 15px");
+            if (i > 0) {
+                CHECK(layout.groups[i].rect.left >= layout.groups[i - 1].rect.right + 5.9f,
+                      "18. sub-pills separated cleanly by 6px gap without overlap");
+            }
+        }
+        CHECK(layout.groups[2].micRect.width() >= 24.f && layout.groups[2].micRect.height() >= 24.f,
+              "18. mic button >= 24x24 DIP");
+        CHECK(layout.groups[2].pinRect.width() >= 24.f && layout.groups[2].pinRect.height() >= 24.f,
+              "18. pin button >= 24x24 DIP");
+        CHECK((layout.visibleMask &
+               (kVisCpu | kVisGpu | kVisMemory | kVisNetwork | kVisClock | kVisWeather | kVisMic | kVisPin)) != 0,
+              "18. visibleMask tracks all enabled Plan A modules");
+
+        RuntimeInputs in;
+        in.monitorWidthDip = 1920.f;
+        auto fp = resolveIslandFrameState(1000, in, cfg);
+        CHECK(fp.shape == Shape::TierS_Strip && fp.targetHeightDip == 42.f && fp.targetRadiusDip == 21.f,
+              "18. resolveIslandFrameState emits TierS_Strip 42px for PillGrouped");
+    }
+
+    // 验收 19：方案 A 模块化显隐与动态重排（关闭任意模块或整组后平滑收缩不留空洞，且支持自定义分组顺序）
+    {
+        auto cfg = Config::defaults();
+        cfg.stripStyle = StripStyle::PillGrouped;
+        PillBarMetrics metrics{};
+        auto fullLayout = buildPillBarLayout(cfg, metrics, 1920.f);
+
+        // 关闭整个遥测分组（CPU/GPU/内存/网速），应平滑收缩为 2 个相邻子药丸，间距仍严格为 6px
+        cfg.pillBar.showCpu = false;
+        cfg.pillBar.showGpu = false;
+        cfg.pillBar.showMemory = false;
+        cfg.pillBar.showNetwork = false;
+        auto twoGroup = buildPillBarLayout(cfg, metrics, 1920.f);
+        CHECK(twoGroup.groups.size() == 2, "19. empty telemetry group omitted cleanly");
+        CHECK(twoGroup.totalWidthDip < fullLayout.totalWidthDip, "19. outer capsule width shrinks smoothly");
+        CHECK(std::abs((twoGroup.groups[1].rect.left - twoGroup.groups[0].rect.right) - 6.f) < 1e-4f,
+              "19. zero empty hole between remaining sub-pills");
+        CHECK((twoGroup.visibleMask & (kVisCpu | kVisGpu | kVisMemory | kVisNetwork)) == 0,
+              "19. disabled telemetry bits cleared");
+
+        // 自定义分组排序：Environment -> Telemetry -> Media
+        cfg = Config::defaults();
+        cfg.stripStyle = StripStyle::PillGrouped;
+        cfg.pillBar.groupOrder = {PillGroupKind::Environment, PillGroupKind::Telemetry, PillGroupKind::Media};
+        auto reordered = buildPillBarLayout(cfg, metrics, 1920.f);
+        CHECK(reordered.groups.size() == 3, "19. reordered has 3 groups");
+        CHECK(reordered.groups[0].kind == PillGroupKind::Environment &&
+                  reordered.groups[1].kind == PillGroupKind::Telemetry &&
+                  reordered.groups[2].kind == PillGroupKind::Media,
+              "19. custom groupOrder applied deterministically");
+        CHECK(reordered.groups[0].rect.left < reordered.groups[1].rect.left &&
+                  reordered.groups[1].rect.left < reordered.groups[2].rect.left,
+              "19. reordered X positions monotonically increasing");
+    }
+
+    // 验收 20：方案 A 独立命中测试与点击分发（媒体展开/播放切换、遥测展开、时间天气展开、麦克风静音、图钉置顶）
+    {
+        auto cfg = Config::defaults();
+        cfg.stripStyle = StripStyle::PillGrouped;
+        PillBarMetrics metrics{};
+        auto layout = buildPillBarLayout(cfg, metrics, 1920.f);
+
+        auto hitMedia = hitTestPillBar(layout, layout.groups[0].rect.left + 12.f, 21.f);
+        CHECK(hitMedia.groupIndex == 0 && hitMedia.action == PillActionKind::ExpandMedia,
+              "20. clicking media sub-pill triggers ExpandMedia");
+
+        auto hitTel = hitTestPillBar(layout, layout.groups[1].rect.left + 20.f, 21.f);
+        CHECK(hitTel.groupIndex == 1 && hitTel.action == PillActionKind::ExpandTelemetry,
+              "20. clicking telemetry sub-pill triggers ExpandTelemetry");
+
+        const auto& env = layout.groups[2];
+        auto hitClock = hitTestPillBar(layout, env.clockWeatherRect.left + 14.f, 21.f);
+        CHECK(hitClock.groupIndex == 2 && hitClock.action == PillActionKind::ExpandClockWeather,
+              "20. clicking clock/weather zone triggers ExpandClockWeather");
+
+        auto hitMic = hitTestPillBar(layout, (env.micRect.left + env.micRect.right) * 0.5f,
+                                     (env.micRect.top + env.micRect.bottom) * 0.5f);
+        CHECK(hitMic.groupIndex == 2 && hitMic.action == PillActionKind::ToggleMicMute,
+              "20. clicking mic button triggers ToggleMicMute");
+
+        auto hitPin = hitTestPillBar(layout, (env.pinRect.left + env.pinRect.right) * 0.5f,
+                                     (env.pinRect.top + env.pinRect.bottom) * 0.5f);
+        CHECK(hitPin.groupIndex == 2 && hitPin.action == PillActionKind::TogglePin,
+              "20. clicking pin button triggers TogglePin");
+
+        // 切换媒体点击模式为直接播放/暂停
+        cfg.pillBar.mediaClickTogglePlay = true;
+        auto toggleLayout = buildPillBarLayout(cfg, metrics, 1920.f);
+        auto hitToggle = hitTestPillBar(toggleLayout, toggleLayout.groups[0].rect.left + 12.f, 21.f);
+        CHECK(hitToggle.action == PillActionKind::TogglePlayback,
+              "20. mediaClickTogglePlay switches media action to TogglePlayback");
+
+        // 越界坐标返回 None
+        auto hitOut = hitTestPillBar(layout, -5.f, 21.f);
+        CHECK(hitOut.zoneIndex == -1 && hitOut.action == PillActionKind::None, "20. out-of-bounds returns None");
+    }
+
+    // 验收 21：方案 A 莫奈动态取色底衬深浅双模可读性派生
+    {
+        auto darkDefault = derivePillMonetPalette(0x3B5BA9u, false, false);
+        auto darkMonet = derivePillMonetPalette(0xEC4899u, false, true);
+        auto lightDefault = derivePillMonetPalette(0x3B5BA9u, true, false);
+        auto lightMonet = derivePillMonetPalette(0x10B981u, true, true);
+        CHECK(darkDefault.pillBgRgb == 0x2E3A59u && darkDefault.textPrimaryRgb == 0xE2E2ECu,
+              "21. dark fallback matches Stitch #2E3A59");
+        CHECK(darkMonet.pillBgRgb != darkDefault.pillBgRgb && darkMonet.textPrimaryRgb == 0xE2E2ECu,
+              "21. dark Monet tints background while preserving high-contrast light text");
+        CHECK(lightDefault.pillBgRgb == 0xE8EEFFu && lightDefault.textPrimaryRgb == 0x191C20u,
+              "21. light fallback matches Stitch #E8EEFF");
+        CHECK(lightMonet.pillBgRgb != lightDefault.pillBgRgb && lightMonet.textPrimaryRgb == 0x191C20u,
+              "21. light Monet tints pastel background while preserving high-contrast dark text");
+    }
+
     g_failures += runSinglePointerTests();
 
     if (g_failures == 0) {
-        std::puts("[PASS] All 17 DotIsle persistent mode and 24 DIP hit-target acceptance checks passed.");
+        std::puts("[PASS] All 21 DotIsle persistent mode and Plan A pill-bar acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);

@@ -999,6 +999,12 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
             } else if (command == "joinCalendarMeeting") {
                 state_.systemStatusBanner = "正在打开会议入会链接";
             }
+        } else if (command == "updatePersistent") {
+            if (const auto* m = resp.payload.find("message"); m && m->isString() && !m->asString().empty()) {
+                state_.systemStatusBanner = m->asString();
+            } else {
+                state_.systemStatusBanner = "常驻药丸胶囊长条配置已同步至灵动岛";
+            }
         }
         return;
     }
@@ -1060,6 +1066,8 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
         } else if (command == "setCalendarConfig" || command == "addCalendarSource" ||
                    command == "removeCalendarSource" || command == "setCalendarSourceEnabled") {
             persistOffline("离线模式：日历与待办同步设置已原子保存至 settings.json");
+        } else if (command == "updatePersistent") {
+            persistOffline("离线模式：常驻药丸胶囊长条配置已原子保存至 settings.json");
         } else if (command == "syncCalendarNow") {
             state_.systemStatusBanner = "离线模式：灵动岛未运行，启动后将自动拉取外部日历订阅";
         } else if (command == "dismissCalendarReminder") {

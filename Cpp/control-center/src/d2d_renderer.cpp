@@ -804,6 +804,170 @@ void D2DRenderer::drawLiveIsland(const Rect& stage, const ControlCenterState& st
                  fgSecondary);
         drawText(displayLine, Rect{ir.x + 92.0f, ir.y + 58.0f, iw - 120.0f, 20.0f}, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM,
                  Color::fromHex(0x7CC2FF, opacity));
+    } else if (s.persistent.enabled && s.persistent.stripStyle == "pill_grouped") {
+        // Stage 2: Persistent Mode Plan A — 42px M3E Pill-Capsule Grouped Bar live preview
+        const auto& pb = s.persistent;
+        const bool pillDark =
+            (pb.pillTheme == "dark")
+                ? true
+                : ((pb.pillTheme == "light") ? false : (theme.mode == ThemeMode::Dark || !isLightMat));
+        const Color outerFill =
+            pillDark ? Color::fromHex(0x1B1D24, 0.92f * opacity) : Color::fromHex(0xFFFFFF, 0.90f * opacity);
+        const Color outerStroke =
+            pillDark ? Color::fromHex(0xFFFFFF, 0.14f * opacity) : Color::fromHex(0x0F172A, 0.11f * opacity);
+        const Color subFill =
+            pillDark ? Color::fromHex(0xFFFFFF, 0.068f * opacity) : Color::fromHex(0x0F172A, 0.048f * opacity);
+        const Color subStroke =
+            pillDark ? Color::fromHex(0xFFFFFF, 0.08f * opacity) : Color::fromHex(0x0F172A, 0.07f * opacity);
+        const Color mediaFill = pb.monetTint ? (pillDark ? Color::fromHex(0x2E3A59, 0.78f * opacity)
+                                                         : Color::fromHex(0xE8EEFF, 0.94f * opacity))
+                                             : subFill;
+        const Color pillFg = pillDark ? Color::fromHex(0xF3F4F6, opacity) : Color::fromHex(0x111827, opacity);
+        const Color pillSec = pillDark ? Color::fromHex(0x9CA3AF, opacity) : Color::fromHex(0x4B5563, opacity);
+        const Color cCol = pillDark ? Color::fromHex(0x22D3EE, opacity) : Color::fromHex(0x0891B2, opacity);
+        const Color gCol = pillDark ? Color::fromHex(0x818CF8, opacity) : Color::fromHex(0x4F46E5, opacity);
+        const Color mCol = pillDark ? Color::fromHex(0x60A5FA, opacity) : Color::fromHex(0x3B5BA9, opacity);
+
+        const bool hasTelemetry = (pb.showCpu || pb.showGpu || pb.showMemory || pb.showNetwork);
+        const bool hasEnv = (pb.showClock || pb.showWeather || pb.showMic || pb.showPin);
+
+        struct PillGrp {
+            std::string kind;
+            float w = 0.0f;
+        };
+        std::vector<PillGrp> groups;
+        for (const auto& g : pb.groupOrder) {
+            if (g == "media" && pb.showMedia) {
+                groups.push_back({"media", 184.0f});
+            } else if (g == "telemetry" && hasTelemetry) {
+                float tw = 14.0f;
+                int cnt = 0;
+                if (pb.showCpu) {
+                    tw += 54.0f;
+                    ++cnt;
+                }
+                if (pb.showGpu) {
+                    tw += 54.0f;
+                    ++cnt;
+                }
+                if (pb.showMemory) {
+                    tw += 54.0f;
+                    ++cnt;
+                }
+                if (pb.showNetwork) {
+                    tw += 52.0f;
+                    ++cnt;
+                }
+                if (cnt > 1) tw += static_cast<float>(cnt - 1) * 6.0f;
+                groups.push_back({"telemetry", tw});
+            } else if (g == "env" && hasEnv) {
+                float ew = 14.0f;
+                int cnt = 0;
+                if (pb.showClock) {
+                    ew += 38.0f;
+                    ++cnt;
+                }
+                if (pb.showWeather) {
+                    ew += 28.0f;
+                    ++cnt;
+                }
+                if (pb.showMic) {
+                    ew += 24.0f;
+                    ++cnt;
+                }
+                if (pb.showPin) {
+                    ew += 24.0f;
+                    ++cnt;
+                }
+                if (cnt > 1) ew += static_cast<float>(cnt - 1) * 5.0f;
+                groups.push_back({"env", ew});
+            }
+        }
+        if (groups.empty()) {
+            groups.push_back({"env", 96.0f});
+        }
+
+        const float outerH = 42.0f;
+        const float subH = 34.0f;
+        const float gap = 6.0f;
+        const float padX = 5.0f;
+        float totalW = padX * 2.0f;
+        for (std::size_t i = 0; i < groups.size(); ++i) {
+            totalW += groups[i].w;
+            if (i + 1 < groups.size()) totalW += gap;
+        }
+        const float maxW = std::max(240.0f, stage.w - 28.0f);
+        const float fitScale = (totalW > maxW) ? (maxW / totalW) : 1.0f;
+        const float barW = totalW * fitScale;
+        const Rect outerRect{stage.x + (stage.w - barW) * 0.5f, stage.y + (stage.h - outerH) * 0.5f, barW, outerH};
+        drawSquircleFilled(outerRect, 21.0f, outerFill);
+        drawSquircleStroke(outerRect, 21.0f, outerStroke, 1.0f);
+
+        float gx = outerRect.x + padX * fitScale;
+        const float gy = outerRect.y + 4.0f;
+        for (const auto& grp : groups) {
+            const float gw = grp.w * fitScale;
+            const Rect subRect{gx, gy, gw, subH};
+            if (grp.kind == "media") {
+                drawSquircleFilled(subRect, 15.0f, mediaFill);
+                drawSquircleStroke(subRect, 15.0f, subStroke, 0.9f);
+                drawSquircleGradient(Rect{gx + 5.0f, gy + 5.0f, 24.0f, 24.0f}, 8.0f, theme.accentGradient);
+                const std::string mediaTxt = !state.live.title.empty() ? state.live.title : std::string("稻香");
+                drawText(mediaTxt, Rect{gx + 34.0f, gy + 6.0f, std::max(24.0f, gw - 42.0f), 22.0f}, 11.0f,
+                         DWRITE_FONT_WEIGHT_SEMI_BOLD, pillFg);
+            } else if (grp.kind == "telemetry") {
+                drawSquircleFilled(subRect, 15.0f, subFill);
+                drawSquircleStroke(subRect, 15.0f, subStroke, 0.9f);
+                float cx = gx + 7.0f;
+                auto drawMetric = [&](const std::string& lbl, const Color& col) {
+                    if (cx + 44.0f > gx + gw) return;
+                    if (auto* b = useSolidBrush(col)) {
+                        dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 8.0f, gy + 17.0f), 6.5f, 6.5f), b, 2.0f);
+                    }
+                    drawText(lbl, Rect{cx + 17.0f, gy + 7.0f, 34.0f, 20.0f}, 9.5f, DWRITE_FONT_WEIGHT_BOLD, pillFg);
+                    cx += 54.0f * fitScale;
+                };
+                if (pb.showCpu)
+                    drawMetric(std::to_string(static_cast<int>(std::lround(state.live.residentCpu))) + "%", cCol);
+                if (pb.showGpu)
+                    drawMetric(std::to_string(static_cast<int>(std::lround(state.live.residentGpu))) + "%", gCol);
+                if (pb.showMemory)
+                    drawMetric(std::to_string(static_cast<int>(std::lround(state.live.residentMem))) + "%", mCol);
+                if (pb.showNetwork && cx + 38.0f <= gx + gw) {
+                    drawText("↑128K", Rect{cx, gy + 4.0f, 44.0f, 13.0f}, 8.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, cCol);
+                    drawText("↓1.4M", Rect{cx, gy + 16.0f, 44.0f, 13.0f}, 8.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, gCol);
+                }
+            } else if (grp.kind == "env") {
+                drawSquircleFilled(subRect, 15.0f, subFill);
+                drawSquircleStroke(subRect, 15.0f, subStroke, 0.9f);
+                float ex = gx + 8.0f;
+                if (pb.showClock && ex + 34.0f <= gx + gw) {
+                    drawText("21:08", Rect{ex, gy + 7.0f, 38.0f, 20.0f}, 11.0f, DWRITE_FONT_WEIGHT_BOLD, pillFg);
+                    ex += 40.0f * fitScale;
+                }
+                if (pb.showWeather && ex + 24.0f <= gx + gw) {
+                    drawText(std::to_string(static_cast<int>(std::lround(state.live.residentWeatherTemp))) + "°",
+                             Rect{ex, gy + 7.0f, 28.0f, 20.0f}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pillSec);
+                    ex += 28.0f * fitScale;
+                }
+                if (pb.showMic && ex + 22.0f <= gx + gw) {
+                    const Color micBg = state.live.residentMicMuted ? Color::fromHex(0xEF4444, 0.25f)
+                                                                    : (pillDark ? Color::fromHex(0xFFFFFF, 0.10f)
+                                                                                : Color::fromHex(0x0F172A, 0.08f));
+                    if (auto* b = useSolidBrush(micBg)) {
+                        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ex + 11.0f, gy + 17.0f), 11.0f, 11.0f), b);
+                    }
+                    ex += 26.0f * fitScale;
+                }
+                if (pb.showPin && ex + 22.0f <= gx + gw) {
+                    const Color pinBg = pillDark ? Color::fromHex(0xA8C7FA, 0.22f) : Color::fromHex(0x2563EB, 0.14f);
+                    if (auto* b = useSolidBrush(pinBg)) {
+                        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ex + 11.0f, gy + 17.0f), 11.0f, 11.0f), b);
+                    }
+                }
+            }
+            gx += gw + gap * fitScale;
+        }
     } else {
         const float iw =
             std::clamp(static_cast<float>(s.compactWidth) * 1.18f, 240.0f, std::min(stage.w - 64.0f, 440.0f));

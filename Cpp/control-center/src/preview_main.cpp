@@ -758,5 +758,31 @@ int main(int argc, char** argv) {
         writePreview("preview-narrow-light.svg", st);
     }
 
+    // 14. Stage 2: Persistent Mode Plan A (Light & Dark, 1200x1420 full view including Plan A Bento card)
+    for (const bool dark : {false, true}) {
+        ControlCenterState st{};
+        st.activePage = PageId::Island;
+        st.themeMode = dark ? ThemeMode::Dark : ThemeMode::Light;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 1480.0f;
+        st.live.connected = true;
+        st.live.islandVisible = true;
+        st.live.expanded = false;
+        st.live.isPlaying = true;
+        st.live.title = "稻香 · 周杰伦";
+        st.live.artist = "周杰伦";
+        st.live.currentLine = "还记得你说家是唯一的城堡";
+        st.live.residentCpu = 32.0;
+        st.live.residentGpu = 45.0;
+        st.live.residentMem = 64.0;
+        st.live.residentWeatherTemp = 24.0;
+        st.store.settings().language = "zh-CN";
+        st.store.settings().islandMaterial = dark ? "SmokedCrystal" : "LightField";
+        st.store.settings().persistent.enabled = true;
+        st.store.settings().persistent.stripStyle = "pill_grouped";
+        st.store.settings().persistent.pillTheme = dark ? "dark" : "light";
+        writePreview(dark ? "preview-island-plan-a-dark.svg" : "preview-island-plan-a-light.svg", st);
+    }
+
     return 0;
 }

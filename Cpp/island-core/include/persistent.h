@@ -18,7 +18,18 @@ namespace island::persistent {
 
 enum class Mode { AlwaysOn, ActiveOnly, EdgePeek };
 enum class LayoutStyle { CompactPager, InlineStrip };
-enum class StripStyle { Stacked, Inline };
+enum class StripStyle { Stacked, Inline, PillGrouped };
+enum class PillBarTheme { Auto, Dark, Light };
+enum class PillGroupKind { Media, Telemetry, Environment };
+enum class PillActionKind {
+    None,
+    ExpandMedia,
+    TogglePlayback,
+    ExpandTelemetry,
+    ExpandClockWeather,
+    ToggleMicMute,
+    TogglePin
+};
 enum class EdgeAnchor { Top, Left, Right };
 enum class IdleContent { Clock, Blank, WidgetPager };
 enum class ClockFormat { Hm24, Hms24, DateHm };
@@ -56,6 +67,25 @@ struct WidgetEntry {
     bool operator==(const WidgetEntry&) const = default;
 };
 
+struct PillBarConfig {
+    PillBarTheme theme = PillBarTheme::Auto;
+    bool showMedia = true;
+    bool monetTint = true;
+    bool mediaClickTogglePlay = false;
+    bool showCpu = true;
+    bool showGpu = true;
+    bool showMemory = true;
+    bool showNetwork = true;
+    bool showClock = true;
+    bool showWeather = true;
+    bool showMic = true;
+    bool showPin = true;
+    std::vector<PillGroupKind> groupOrder{PillGroupKind::Media, PillGroupKind::Telemetry, PillGroupKind::Environment};
+
+    void clamp();
+    bool operator==(const PillBarConfig&) const = default;
+};
+
 struct Config {
     Mode mode = Mode::AlwaysOn;
     LayoutStyle layoutStyle = LayoutStyle::InlineStrip;
@@ -75,6 +105,7 @@ struct Config {
     bool globalClickThrough = false;
     bool reducedMotion = false;
     std::vector<WidgetEntry> widgets;
+    PillBarConfig pillBar{};
 
     static Config defaults();
     void clamp();
@@ -212,16 +243,91 @@ FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const
 bool canTargetExpand(const std::wstring& targetId, const Config& cfg);
 bool isTileClickThrough(InteractMode mode, bool globalClickThrough);
 
-// 防误收「左右三角保持区」2D 叉积同号判定（§5.3）
+// 方案 A · M3E 药丸胶囊分组风（外层 42px 全圆角大胶囊 + 3 个 34px Tonal 子药丸）
 struct RectF {
     float left = 0.f, top = 0.f, right = 0.f, bottom = 0.f;
     float width() const { return right - left; }
     float height() const { return bottom - top; }
+    bool contains(float px, float py) const { return px >= left && px <= right && py >= top && py <= bottom; }
     bool containsExpanded(float px, float py, float pad) const {
         return px >= left - pad && px <= right + pad && py >= top - pad && py <= bottom + pad;
     }
 };
 
+struct PillBarMetrics {
+    bool hasMediaTitle = false;
+    std::wstring mediaText; // 曲名/实时歌词
+    bool hasWeather = false;
+    bool micMuted = false;
+    bool micInUse = false;
+    bool pinned = false;
+};
+
+struct PillHitZone {
+    std::wstring id; // media / telemetry / env_clock_weather / env_mic / env_pin
+    PillGroupKind group = PillGroupKind::Media;
+    PillActionKind action = PillActionKind::None;
+    RectF rect{};
+    float radius = 15.f;
+    bool isQuickButton = false;
+};
+
+struct PillGroupLayout {
+    PillGroupKind kind = PillGroupKind::Media;
+    RectF rect{};
+    float radius = 15.f;
+    bool hasCpu = false;
+    bool hasGpu = false;
+    bool hasMemory = false;
+    bool hasNetwork = false;
+    bool hasClock = false;
+    bool hasWeather = false;
+    bool hasMic = false;
+    bool hasPin = false;
+    RectF clockWeatherRect{};
+    RectF micRect{};
+    RectF pinRect{};
+};
+
+struct PillBarLayout {
+    float totalWidthDip = 140.f;
+    float totalHeightDip = 42.f;
+    float outerRadiusDip = 21.f;
+    std::vector<PillGroupLayout> groups;
+    std::vector<PillHitZone> hitZones;
+    bool anyNeeds1Hz = false;
+    uint32_t visibleMask = kVisNone;
+};
+
+struct PillHitResult {
+    int groupIndex = -1;
+    int zoneIndex = -1;
+    PillActionKind action = PillActionKind::None;
+    std::wstring zoneId;
+    RectF highlightRect{};
+    float highlightRadius = 15.f;
+};
+
+struct PillMonetPalette {
+    uint32_t pillBgRgb = 0x2E3A59u;
+    float pillBgAlpha = 0.72f;
+    uint32_t accentRgb = 0x8AB4F8u;
+    uint32_t textPrimaryRgb = 0xE2E2ECu;
+    uint32_t hoverRgb = 0xFFFFFFu;
+    float hoverAlpha = 0.12f;
+};
+
+PillBarLayout buildPillBarLayout(const Config& cfg, const PillBarMetrics& metrics, float monitorWidthDip,
+                                 float textScale = 1.f);
+PillHitResult hitTestPillBar(const PillBarLayout& layout, float x, float y);
+PillMonetPalette derivePillMonetPalette(uint32_t seedRgb, bool isLight, bool monetEnabled);
+
+PillBarTheme parsePillBarTheme(std::wstring_view s);
+std::wstring pillBarThemeToString(PillBarTheme t);
+PillGroupKind parsePillGroupKind(std::wstring_view s);
+std::wstring pillGroupKindToString(PillGroupKind g);
+
+// 防误收「左右三角保持区」2D 叉积同号判定（§5.3）
 bool isInsideKeepZone(float px, float py, const RectF& collapsedRect, const RectF& expandedRect);
 
 // §6.1 五套标准二阶弹簧物理预设（Semi-Implicit Euler，固定子步 dt <= 1/120s，100% 可打断）

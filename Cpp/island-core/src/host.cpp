@@ -1323,6 +1323,31 @@ struct Host {
 
         if (settings.tier == 2 && frame.height > 154.f) {
             appendCardControls(snap.nodes, card, originX, originY, frame.width, frame.height, scale);
+        } else if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.pillBarLayout.groups.empty()) {
+            for (const auto& zone : frame.pillBarLayout.hitZones) {
+                a11y::A11yNode node{};
+                node.id = L"pill:" + zone.id;
+                if (zone.action == persistent::PillActionKind::ToggleMicMute) {
+                    node.name = card.residentMicMuted ? L"取消麦克风静音" : L"麦克风静音";
+                } else if (zone.action == persistent::PillActionKind::TogglePin) {
+                    node.name = frame.stripPinned ? L"取消置顶常驻条" : L"置顶常驻条";
+                } else if (zone.action == persistent::PillActionKind::ExpandMedia ||
+                           zone.action == persistent::PillActionKind::TogglePlayback) {
+                    node.name = L"媒体律动子药丸";
+                } else if (zone.action == persistent::PillActionKind::ExpandTelemetry) {
+                    node.name = L"系统遥测子药丸";
+                } else {
+                    node.name = L"时间与天气子药丸";
+                }
+                node.role = a11y::A11yRole::Button;
+                node.patterns = a11y::kPatternInvoke;
+                node.bounds = a11y::DipRect{originX + zone.rect.left, originY + zone.rect.top, zone.rect.width(),
+                                            zone.rect.height()};
+                node.cornerRadius = zone.radius;
+                node.enabled = !card.persistent.globalClickThrough;
+                node.focusable = true;
+                snap.nodes.push_back(std::move(node));
+            }
         } else if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty()) {
             for (const auto& tile : frame.stripTiles) {
                 if (tile.isOverflow || tile.interactMode != persistent::InteractMode::Expandable) continue;
@@ -2259,6 +2284,7 @@ struct Host {
     std::wstring pressedPluginAction;
     std::wstring pressedStripTile;
     bool pressedStripExpandable = false;
+    persistent::PillActionKind pressedPillAction = persistent::PillActionKind::None;
     bool pressedActionMenu = false;
 
     void pointer(UINT message, LPARAM param) {
@@ -2312,7 +2338,28 @@ struct Host {
             dirty = true;
         }
         // §5.2 展开长条按格独立命中（必须在 SetCapture 之前处理 display_only 穿透，防止锁死捕获）
-        if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty()) {
+        if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.pillBarLayout.groups.empty()) {
+            const auto hitPill = persistent::hitTestPillBar(frame.pillBarLayout, xpos, ypos);
+            if (frame.pillHoverGroup != hitPill.groupIndex || frame.pillHoverZone != hitPill.zoneIndex) {
+                frame.pillHoverGroup = hitPill.groupIndex;
+                frame.pillHoverZone = hitPill.zoneIndex;
+                dirty = true;
+            }
+            if (frame.stripHoverTile != -1) {
+                frame.stripHoverTile = -1;
+                dirty = true;
+            }
+            if (hitPill.zoneIndex >= 0 && card.persistent.globalClickThrough) {
+                if (GetCapture() == window) ReleaseCapture();
+                frame.pressed = Control::none;
+                return;
+            }
+        } else if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty()) {
+            if (frame.pillHoverGroup != -1 || frame.pillHoverZone != -1) {
+                frame.pillHoverGroup = -1;
+                frame.pillHoverZone = -1;
+                dirty = true;
+            }
             int hitTile = -1;
             for (size_t i = 0; i < frame.stripTiles.size(); ++i) {
                 const auto& t = frame.stripTiles[i];
@@ -2345,8 +2392,10 @@ struct Host {
                 frame.pressed = Control::none;
                 return;
             }
-        } else if (frame.stripHoverTile != -1) {
+        } else if (frame.stripHoverTile != -1 || frame.pillHoverGroup != -1 || frame.pillHoverZone != -1) {
             frame.stripHoverTile = -1;
+            frame.pillHoverGroup = -1;
+            frame.pillHoverZone = -1;
             dirty = true;
         }
         if (message == WM_LBUTTONDOWN) {
@@ -2362,6 +2411,7 @@ struct Host {
                                 single_pointer::hitExpandedIslandActionMenu(frame.width, music, xpos, ypos);
             pressedStripTile.clear();
             pressedStripExpandable = false;
+            pressedPillAction = persistent::PillActionKind::None;
             shelfDragOutPending = false;
             pressedShelfChip = -1;
             pressedShelfRemove = false;
@@ -2377,7 +2427,10 @@ struct Host {
                     shelfDragOutPending = true;
                 }
             }
-            if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty()) {
+            if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.pillBarLayout.groups.empty()) {
+                const auto hitPill = persistent::hitTestPillBar(frame.pillBarLayout, xpos, ypos);
+                pressedPillAction = hitPill.action;
+            } else if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty()) {
                 for (const auto& t : frame.stripTiles) {
                     if (xpos >= t.x - 4.f && xpos <= t.x + t.width + 4.f && ypos >= 0.f && ypos <= frame.height) {
                         pressedStripTile = t.id;
@@ -2661,6 +2714,52 @@ struct Host {
             POINT anchor{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
             ClientToScreen(window, &anchor);
             islandActionMenu(window, anchor, false);
+            return;
+        }
+        if (pressedPillAction != persistent::PillActionKind::None) {
+            const auto action = std::exchange(pressedPillAction, persistent::PillActionKind::None);
+            if (!card.persistent.globalClickThrough) {
+                switch (action) {
+                case persistent::PillActionKind::ExpandMedia:
+                    opening = true;
+                    hovering = false;
+                    activity = Clock::now();
+                    settings.send(L"stripExpand", L"music");
+                    break;
+                case persistent::PillActionKind::TogglePlayback:
+                    if (media && frame.live && !frame.live->key.empty()) {
+                        media->enqueue(Control::play, *frame.live);
+                    } else {
+                        opening = true;
+                        settings.send(L"stripExpand", L"music");
+                    }
+                    activity = Clock::now();
+                    break;
+                case persistent::PillActionKind::ExpandTelemetry:
+                    opening = true;
+                    hovering = false;
+                    activity = Clock::now();
+                    settings.send(L"stripExpand", L"telemetry");
+                    break;
+                case persistent::PillActionKind::ExpandClockWeather:
+                    opening = true;
+                    hovering = false;
+                    activity = Clock::now();
+                    settings.send(L"stripExpand", L"weather");
+                    break;
+                case persistent::PillActionKind::ToggleMicMute:
+                    activity = Clock::now();
+                    settings.send(L"toggleMicMute");
+                    break;
+                case persistent::PillActionKind::TogglePin:
+                    frame.stripPinned = !frame.stripPinned;
+                    dirty = true;
+                    activity = Clock::now();
+                    break;
+                case persistent::PillActionKind::None:
+                    break;
+                }
+            }
             return;
         }
         if (!pressedStripTile.empty()) {
@@ -3164,20 +3263,26 @@ struct Host {
             case WM_NCHITTEST: {
                 // 常驻长条里的“仅展示”格（display_only）对鼠标真正穿透，不拦截下方窗口的点击。
                 if (host->settings.tier == 0 && !host->dragging &&
-                    host->frame.persistentShape == persistent::Shape::TierS_Strip && !host->frame.stripTiles.empty()) {
-                    POINT pt{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
-                    if (ScreenToClient(hwnd, &pt)) {
-                        const float scale = host->dpi / 96.f;
-                        const float xpos = pt.x / scale - (canvasWidth - host->frame.width) / 2.f;
-                        const float ypos = pt.y / scale - top;
-                        const auto& card = *host->frame.activity;
-                        for (const auto& tile : host->frame.stripTiles) {
-                            if (xpos >= tile.x - 4.f && xpos <= tile.x + tile.width + 4.f && ypos >= 0.f &&
-                                ypos <= host->frame.height) {
-                                if (!tile.isOverflow && persistent::isTileClickThrough(
-                                                            tile.interactMode, card.persistent.globalClickThrough))
-                                    return HTTRANSPARENT;
-                                break;
+                    host->frame.persistentShape == persistent::Shape::TierS_Strip) {
+                    const auto& card = *host->frame.activity;
+                    if (!host->frame.pillBarLayout.groups.empty()) {
+                        if (card.persistent.globalClickThrough) return HTTRANSPARENT;
+                        break;
+                    }
+                    if (!host->frame.stripTiles.empty()) {
+                        POINT pt{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
+                        if (ScreenToClient(hwnd, &pt)) {
+                            const float scale = host->dpi / 96.f;
+                            const float xpos = pt.x / scale - (canvasWidth - host->frame.width) / 2.f;
+                            const float ypos = pt.y / scale - top;
+                            for (const auto& tile : host->frame.stripTiles) {
+                                if (xpos >= tile.x - 4.f && xpos <= tile.x + tile.width + 4.f && ypos >= 0.f &&
+                                    ypos <= host->frame.height) {
+                                    if (!tile.isOverflow && persistent::isTileClickThrough(
+                                                                tile.interactMode, card.persistent.globalClickThrough))
+                                        return HTTRANSPARENT;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -4196,6 +4301,7 @@ struct Host {
                     if (isPureIdleStandby && card.persistent.mode == persistent::Mode::EdgePeek && !edgeRevealed) {
                         frame.persistentShape = persistent::Shape::EdgePeekTop;
                         frame.stripTiles.clear();
+                        frame.pillBarLayout = {};
                         frame.stripOverflowCount = 0;
                     } else if (isPureIdleStandby &&
                                card.persistent.layoutStyle == persistent::LayoutStyle::InlineStrip &&
@@ -4206,22 +4312,59 @@ struct Host {
                             monW = static_cast<float>(mi.rcMonitor.right - mi.rcMonitor.left) * 96.f /
                                    std::max<UINT>(96, dpi);
                         }
-                        // 没数据的微件自动跳过不占坑，保证展开长条里每一格都是真实有效数据
-                        auto effectiveCfg = buildEffectivePersistent(card);
-                        const float satReserve = frame.dual ? 64.f : 0.f;
-                        effectiveCfg.stripMaxWidth =
-                            std::min(effectiveCfg.stripMaxWidth, static_cast<int>(canvasWidth - 28.f - satReserve));
                         frame.textScale = textScale;
-                        auto strip = persistent::buildStripTiles(effectiveCfg, monW, textScale);
-                        if (!strip.tiles.empty()) {
-                            frame.persistentShape = persistent::Shape::TierS_Strip;
-                            frame.stripTiles = std::move(strip.tiles);
-                            frame.stripOverflowCount = strip.overflowCount;
-                            compact = strip.totalWidthDip;
+                        if (card.persistent.stripStyle == persistent::StripStyle::PillGrouped) {
+                            persistent::PillBarMetrics pm{};
+                            pm.hasWeather = (card.residentWeatherTemp > -900);
+                            pm.micMuted = card.residentMicMuted;
+                            pm.micInUse = card.residentMicInUse;
+                            pm.pinned = frame.stripPinned;
+                            if (frame.live && !frame.live->title.empty()) {
+                                pm.hasMediaTitle = true;
+                                pm.mediaText = !frame.live->line.empty()
+                                                   ? frame.live->line
+                                                   : (frame.live->artist.empty()
+                                                          ? frame.live->title
+                                                          : (frame.live->title + L" · " + frame.live->artist));
+                            } else if (!card.title.empty() && card.card == Card::music) {
+                                pm.hasMediaTitle = true;
+                                pm.mediaText = card.title;
+                            }
+                            auto pillCfg = card.persistent;
+                            const float satReserve = frame.dual ? 64.f : 0.f;
+                            pillCfg.stripMaxWidth =
+                                std::min(pillCfg.stripMaxWidth, static_cast<int>(canvasWidth - 28.f - satReserve));
+                            auto pill = persistent::buildPillBarLayout(pillCfg, pm, monW, textScale);
+                            if (!pill.groups.empty()) {
+                                frame.persistentShape = persistent::Shape::TierS_Strip;
+                                frame.pillBarLayout = std::move(pill);
+                                frame.stripTiles.clear();
+                                frame.stripOverflowCount = 0;
+                                compact = frame.pillBarLayout.totalWidthDip;
+                            } else {
+                                frame.persistentShape = persistent::Shape::TierS_Single;
+                                frame.pillBarLayout = {};
+                                frame.stripTiles.clear();
+                                frame.stripOverflowCount = 0;
+                            }
                         } else {
-                            frame.persistentShape = persistent::Shape::TierS_Single;
-                            frame.stripTiles.clear();
-                            frame.stripOverflowCount = 0;
+                            frame.pillBarLayout = {};
+                            // 没数据的微件自动跳过不占坑，保证展开长条里每一格都是真实有效数据
+                            auto effectiveCfg = buildEffectivePersistent(card);
+                            const float satReserve = frame.dual ? 64.f : 0.f;
+                            effectiveCfg.stripMaxWidth =
+                                std::min(effectiveCfg.stripMaxWidth, static_cast<int>(canvasWidth - 28.f - satReserve));
+                            auto strip = persistent::buildStripTiles(effectiveCfg, monW, textScale);
+                            if (!strip.tiles.empty()) {
+                                frame.persistentShape = persistent::Shape::TierS_Strip;
+                                frame.stripTiles = std::move(strip.tiles);
+                                frame.stripOverflowCount = strip.overflowCount;
+                                compact = strip.totalWidthDip;
+                            } else {
+                                frame.persistentShape = persistent::Shape::TierS_Single;
+                                frame.stripTiles.clear();
+                                frame.stripOverflowCount = 0;
+                            }
                         }
                         // 最大化窗口低打扰降透明（被图钉钉住或鼠标移入时保持 100%）
                         if (card.persistent.avoidMaximized && !frame.stripPinned && !frame.hasCursor &&
@@ -4252,6 +4395,7 @@ struct Host {
                         // Retain the outgoing strip while the resident card opens.
                         if (tier != 2 || card.card != Card::clock) {
                             frame.stripTiles.clear();
+                            frame.pillBarLayout = {};
                             frame.stripOverflowCount = 0;
                         }
                     }
