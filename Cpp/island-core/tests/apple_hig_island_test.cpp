@@ -237,6 +237,96 @@ void testImCalendarPluginShelfAndMultiMonitor() {
            "Secondary monitor instance preserves anchor and offsets");
 }
 
+void testLiveActivitiesKeyLineConcentricAdaptiveAndCap() {
+    using namespace island::apple_hig;
+
+    // 1. Key Line: dark-mode activity-keyed outline in [0.22, 0.35] with contrast lift
+    const auto klAiAppr = resolveKeyLineStyle(ActivityToneKind::AiApproval, 0u, 1.0f, true);
+    expect(klAiAppr.rgb == kSystemOrange, "AI approval Key Line uses #FF9F0A");
+    expect(klAiAppr.alpha >= kKeyLineMinAlpha && klAiAppr.alpha <= kKeyLineMaxAlpha,
+           "AI approval Key Line alpha in [0.22, 0.35]");
+    const auto klAiRun = resolveKeyLineStyle(ActivityToneKind::AiRunning, 0u, 2.0f, true);
+    expect(klAiRun.rgb == kSystemBlue && std::abs(klAiRun.strokeWidthDip - 0.5f) < 0.01f,
+           "AI running Key Line uses #0A84FF and 0.5px at 2x DPI");
+    const auto klCalUrg = resolveKeyLineStyle(ActivityToneKind::CalendarUrgent, 0u, 1.0f, true);
+    expect(klCalUrg.rgb == kSystemRed && klCalUrg.alpha >= kKeyLineMinAlpha && klCalUrg.alpha <= kKeyLineMaxAlpha,
+           "Urgent calendar Key Line uses #FF453A");
+    const auto klImDiscord = resolveKeyLineStyle(ActivityToneKind::ImDiscord, 0u, 1.0f, true);
+    expect(klImDiscord.rgb == kImDiscordRgb, "IM Discord Key Line uses brand color #5865F2");
+    const auto klMusicDark = resolveKeyLineStyle(ActivityToneKind::Music, 0x050505u, 1.0f, true);
+    expect(klMusicDark.rgb != 0x050505u, "Very dark media accent is lifted for Key Line visibility on #000000");
+    const auto klNeutral = resolveKeyLineStyle(ActivityToneKind::Neutral, 0u, 1.0f, true);
+    expect(klNeutral.rgb == kInnerStrokeRgb && std::abs(klNeutral.alpha - kInnerStrokeAlpha) < 0.001f,
+           "Neutral fallback uses subtle white border");
+
+    // 2. Concentric inner radius: max(8, outerRadius - padding)
+    expect(std::abs(concentricInnerRadius(42.0f, 18.0f) - 24.0f) < 0.01f, "Concentric inner radius: 42 - 18 = 24");
+    expect(std::abs(concentricInnerRadius(20.0f, 18.0f) - 8.0f) < 0.01f, "Concentric inner radius clamps to >= 8");
+    expect(std::abs(concentricSubRadius(42.0f, 28.0f, 29.0f) - 14.0f) < 0.01f,
+           "Concentric sub-element radius for 29px row is 14px");
+
+    // 3. Compact dual-zone balance & narrow-width graceful degradation
+    const auto normalSlots = computeCompactSlots(260.0f, 68.0f, 14.0f);
+    expect(normalSlots.showTrailing && !normalSlots.narrowMode, "Normal 260px Compact shows both Leading & Trailing");
+    expect(normalSlots.leadingX == 14.0f && normalSlots.leadingX + normalSlots.leadingW < normalSlots.trailingX,
+           "Compact Leading and Trailing do not overlap");
+    expect(normalSlots.trailingW <= (260.0f - 28.0f) * 0.42f + 0.5f, "Compact Trailing capped <= 42% of inner width");
+
+    const auto narrowSlots = computeCompactSlots(160.0f, 68.0f, 14.0f);
+    expect(!narrowSlots.showTrailing && narrowSlots.narrowMode && narrowSlots.trailingW == 0.0f,
+           "Narrow < 176px Compact gracefully hides Trailing and preserves Leading");
+
+    // 4. Expanded adaptive dynamic height (no dead blank blocks)
+    island::Activity aiEmpty{};
+    aiEmpty.card = island::Card::aiSession;
+    island::Activity aiOne = aiEmpty;
+    island::AiSessionRow r1{};
+    r1.id = L"s1";
+    aiOne.aiSessionRows.push_back(r1);
+    island::Activity aiThree = aiOne;
+    island::AiSessionRow r2{};
+    r2.id = L"s2";
+    island::AiSessionRow r3{};
+    r3.id = L"s3";
+    aiThree.aiSessionRows.push_back(r2);
+    aiThree.aiSessionRows.push_back(r3);
+    const float h0 = island::ActivityLayout::expandedHeight(aiEmpty);
+    const float h1 = island::ActivityLayout::expandedHeight(aiOne);
+    const float h3 = island::ActivityLayout::expandedHeight(aiThree);
+    expect(h0 < h1 && h1 < h3 && h3 == 168.0f, "Expanded height dynamically adapts: empty < 1 row < 3 rows (168px)");
+
+    island::Activity musicCard{};
+    musicCard.card = island::Card::music;
+    expect(island::ActivityLayout::expandedHeight(musicCard) == 168.0f, "Music console retains 168px height");
+
+    // 5. Max 2-second animation cap
+    expect(kMaxAnimationDurationSec == 2.0 && clampAnimationDurationMs(5000.0) == 2000.0,
+           "Animation duration cap enforced at 2.0s / 2000ms");
+    island::IslandMorph cappedMorph{};
+    cappedMorph.transition({80., 8., 260., 42.}, 21., 0., 0., 0., island::MorphMode::Card, {0., 8., 404., 168.}, 42.,
+                           0.0, true, 5000.0);
+    expect(!cappedMorph.tick(2.05), "IslandMorph force-settles by 2.0s cap");
+
+    island::Spring cappedSpring{0.0};
+    island::Motion slowMotion{};
+    slowMotion.duration = 5000.0;
+    slowMotion.curve = std::array<double, 4>{0.2, 0.8, 0.2, 1.0};
+    expect(!cappedSpring.step(100.0, 2.05, true, slowMotion) && cappedSpring.position == 100.0,
+           "Spring trajectory settles within 2.0s cap");
+
+    // 6. Streamlined 2-button interaction restraint
+    const float w = island::ActivityLayout::width;
+    const auto coreBtns = island::ActivityLayout::coreTwoButtons(w, h1);
+    expect(island::ActivityLayout::hit(island::Card::aiSession, w, h1, coreBtns[0].left + 6.f, coreBtns[0].top + 6.f,
+                                       true) == island::Control::primary,
+           "AI session primary button hit at adaptive height");
+    expect(island::ActivityLayout::hit(island::Card::aiSession, w, h1, coreBtns[1].left + 6.f, coreBtns[1].top + 6.f,
+                                       true) == island::Control::auxiliary,
+           "AI session auxiliary button hit at adaptive height");
+    const auto shelfBtns = island::ActivityLayout::shelfButtons(w, h1);
+    expect(shelfBtns.size() == kMaxExpandedCoreButtons, "Shelf expanded bar restrained to 2 core buttons");
+}
+
 } // namespace
 
 int main() {
@@ -245,6 +335,7 @@ int main() {
     testPersistentStripZonesPreserved();
     testAiSessionBottomAndRowRouting();
     testImCalendarPluginShelfAndMultiMonitor();
+    testLiveActivitiesKeyLineConcentricAdaptiveAndCap();
 
     if (failures == 0) {
         std::printf("apple_hig_island_test: ALL PASSED\n");

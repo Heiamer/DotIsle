@@ -155,8 +155,10 @@ public:
 
         curMode = toMode;
         isActive = true;
+        const double clampedDurationMs = apple_hig::clampAnimationDurationMs(durationMs);
         const double baseMs = (toMode == MorphMode::Card) ? apple_hig::kExpandDurationMs : 480.;
-        const double k = std::clamp(baseMs / std::clamp(durationMs, 150., 1200.), 0.65, 1.45);
+        const double k = std::clamp(baseMs / std::clamp(clampedDurationMs, 150., 1200.), 0.65, 1.45);
+        morphStartSec = now;
 
         struct Param {
             double w, z;
@@ -240,11 +242,12 @@ public:
 
     bool tick(double now) {
         if (!isActive) return false;
+        const bool timedOut = (now - morphStartSec) >= apple_hig::kMaxAnimationDurationSec;
         const bool geomDone = cx.settled(now, 0.08, 0.5) && y.settled(now, 0.08, 0.5) && w.settled(now, 0.08, 0.5) &&
                               h.settled(now, 0.08, 0.5) && radius.settled(now, 0.08, 0.5);
         const bool mixDone = stripMix.settled(now, 0.002, 0.01) && miniMix.settled(now, 0.002, 0.01) &&
                              cardMix.settled(now, 0.002, 0.01);
-        if (geomDone && mixDone) {
+        if (timedOut || (geomDone && mixDone)) {
             cx.snap(cx.to, now);
             y.snap(y.to, now);
             w.snap(w.to, now);
@@ -296,6 +299,7 @@ private:
     }
 
     bool isActive = false;
+    double morphStartSec = 0.;
     MorphMode curMode = MorphMode::Normal;
     MorphMode fromMode = MorphMode::Normal;
     AnalyticSpringAxis cx, y, w, h, radius, stripMix, miniMix, cardMix;

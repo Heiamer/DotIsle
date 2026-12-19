@@ -1728,7 +1728,8 @@ struct Renderer::Resources {
         }
         if (card.card == Card::inbox) {
             const bool hasUnread = card.unreadNotificationCount > 0;
-            ink->SetColor(ColorF(hasUnread ? 0x1f6bffu : 0xb8c2d0u));
+            const auto slots = apple_hig::computeCompactSlots(w, 60.f, 14.f);
+            ink->SetColor(ColorF(hasUnread ? apple_hig::kSystemBlue : 0xb8c2d0u));
             ink->SetOpacity(alpha);
             dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.f, 24.f, cy + 4.f), 4.f, 4.f), ink.Get(), 1.6f);
             dc->DrawLine(Point2F(12.5f, cy + 4.f), Point2F(25.5f, cy + 4.f), ink.Get(), 1.5f);
@@ -1737,16 +1738,21 @@ struct Renderer::Resources {
                                                            : std::wstring_view(card.inboxRows.front().title.empty()
                                                                                    ? card.inboxRows.front().appName
                                                                                    : card.inboxRows.front().title);
-            drawCachedText(18, src, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, std::max(20.f, w - 102.f), h,
+            const float leadW = std::max(24.f, slots.leadingX + slots.leadingW - 33.f);
+            drawCachedText(18, src, apple_hig::kCompactTitleFontDip, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, leadW, h,
                            DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
-            std::wstring badge =
-                hasUnread ? (persistent::formatUnreadBadge(card.unreadNotificationCount) + L" 未读") : L"已读";
-            drawCachedText(21, badge, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 68.f, 0.f, 55.f, h,
-                           DWRITE_TEXT_ALIGNMENT_TRAILING, hasUnread ? 0x6cb8ffu : 0x8d97a6u, alpha, true);
+            if (slots.showTrailing) {
+                std::wstring badge =
+                    hasUnread ? (persistent::formatUnreadBadge(card.unreadNotificationCount) + L" 未读") : L"已读";
+                drawCachedText(21, badge, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, slots.trailingX, 0.f, slots.trailingW, h,
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, hasUnread ? apple_hig::kSystemBlue : 0x8d97a6u, alpha,
+                               true);
+            }
             return;
         }
         if (card.card == Card::clipboard) {
             const unsigned accent = card.clipboardPaused ? apple_hig::kSystemOrange : apple_hig::kSystemBlue;
+            const auto slots = apple_hig::computeCompactSlots(w, 62.f, 14.f);
             ink->SetColor(ColorF(accent));
             ink->SetOpacity(alpha);
             dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.5f, 25.f, cy + 7.f), 2.f, 2.f), ink.Get(), 1.5f);
@@ -1754,41 +1760,39 @@ struct Renderer::Resources {
             std::wstring_view previewSrc = !card.clipboardRows.empty()
                                                ? std::wstring_view(card.clipboardRows.front().preview)
                                                : std::wstring_view(card.detail.empty() ? card.title : card.detail);
-            drawCachedText(18, previewSrc, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, std::max(20.f, w - 108.f), h,
-                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
-            std::wstring badge = card.clipboardStatus.empty() ? (std::to_wstring(card.clipboardTotalCount) + L" 条")
-                                                              : card.clipboardStatus;
-            drawCachedText(21, badge, 12.f, DWRITE_FONT_WEIGHT_MEDIUM, w - 74.f, 0.f, 61.f, h,
-                           DWRITE_TEXT_ALIGNMENT_TRAILING, card.clipboardPaused ? apple_hig::kSystemOrange : 0xebebf5u,
-                           alpha * (card.clipboardPaused ? 1.f : 0.72f), true);
+            const float leadW = std::max(24.f, slots.leadingX + slots.leadingW - 33.f);
+            drawCachedText(18, previewSrc, apple_hig::kCompactTitleFontDip, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, leadW,
+                           h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+            if (slots.showTrailing) {
+                std::wstring badge = card.clipboardStatus.empty() ? (std::to_wstring(card.clipboardTotalCount) + L" 条")
+                                                                  : card.clipboardStatus;
+                drawCachedText(21, badge, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, slots.trailingX, 0.f, slots.trailingW, h,
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, accent, alpha, true);
+            }
             return;
         }
         if (card.card == Card::shelf) {
             const bool hoverDrop = frame.shelfDragHover;
             const unsigned accent = hoverDrop ? apple_hig::kSystemBlue : apple_hig::kSystemGreen;
+            const auto slots = apple_hig::computeCompactSlots(w, 54.f, 14.f);
             ink->SetColor(ColorF(accent));
             ink->SetOpacity(alpha);
             dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.f, 26.f, cy + 6.f), 2.5f, 2.5f), ink.Get(), 1.6f);
             dc->DrawLine(Point2F(17.f, cy), Point2F(23.f, cy), ink.Get(), 1.4f);
             std::wstring titleText = hoverDrop ? L"松开以暂存文件" : (card.title.empty() ? L"文件暂存台" : card.title);
-            drawCachedText(18, titleText, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 34.f, 0.f, std::max(20.f, w - 106.f), h,
-                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
-            std::wstring countText = std::to_wstring(card.shelfRows.size()) + L" 项";
-            drawCachedText(21, countText, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 68.f, 0.f, 54.f, h,
-                           DWRITE_TEXT_ALIGNMENT_TRAILING, accent, alpha, true);
+            const float leadW = std::max(24.f, slots.leadingX + slots.leadingW - 34.f);
+            drawCachedText(18, titleText, apple_hig::kCompactTitleFontDip, DWRITE_FONT_WEIGHT_MEDIUM, 34.f, 0.f, leadW,
+                           h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+            if (slots.showTrailing) {
+                std::wstring countText = std::to_wstring(card.shelfRows.size()) + L" 项";
+                drawCachedText(21, countText, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, slots.trailingX, 0.f,
+                               slots.trailingW, h, DWRITE_TEXT_ALIGNMENT_TRAILING, accent, alpha, true);
+            }
             return;
         }
         if (card.card == Card::aiSession) {
             const bool awaiting = card.aiSessionApprovalCount > 0 || card.aiSessionStatus == L"awaiting_approval";
-            unsigned dotColor = apple_hig::kSystemBlue; // running
-            if (awaiting)
-                dotColor = apple_hig::kSystemOrange;
-            else if (card.aiSessionStatus == L"completed")
-                dotColor = apple_hig::kSystemGreen;
-            else if (card.aiSessionStatus == L"failed")
-                dotColor = apple_hig::kSystemRed;
-            else if (card.aiSessionStatus == L"idle")
-                dotColor = 0x8e8e93u;
+            const unsigned dotColor = apple_hig::resolveKeyLineColor(resolveCardTone(card), resolveAccent(card));
             ink->SetColor(ColorF(dotColor));
             ink->SetOpacity(0.24f * alpha);
             dc->FillEllipse(Ellipse(Point2F(21.f, cy), 8.f, 8.f), ink.Get());
@@ -1799,38 +1803,34 @@ struct Renderer::Resources {
                     ? card.aiSessionRows.front().remainingQuotaPct
                     : (card.residentQuotaPct >= 0 ? static_cast<float>(card.residentQuotaPct) : -1.f);
             const bool showQuotaRing = !awaiting && quotaPct >= 0.f;
-            const float rightReserve = showQuotaRing ? 76.f : 86.f;
+            const auto slots = apple_hig::computeCompactSlots(w, showQuotaRing ? 66.f : 72.f, 14.f);
             std::wstring_view titleSrc =
                 card.title.empty() ? std::wstring_view(L"AI 会话") : std::wstring_view(card.title);
-            drawCachedText(18, titleSrc, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 35.f, 0.f,
-                           std::max(24.f, w - 35.f - rightReserve), h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
-            if (showQuotaRing) {
-                const unsigned ringCol = quotaPct <= 15.f   ? apple_hig::kSystemRed
-                                         : quotaPct <= 35.f ? apple_hig::kSystemOrange
-                                                            : apple_hig::kSystemGreen;
-                drawQuotaArc(w - 22.f, cy, 8.5f, 2.2f, quotaPct, ringCol, alpha);
-                drawCachedText(21, formatQuotaPct(quotaPct), 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 72.f, 0.f, 38.f, h,
-                               DWRITE_TEXT_ALIGNMENT_TRAILING, ringCol, alpha, true);
-            } else {
-                std::wstring approvalBadge =
-                    awaiting ? (std::to_wstring(std::max(1u, card.aiSessionApprovalCount)) + L" 待批")
-                             : (card.value.empty() ? L"待命" : card.value);
-                drawCachedText(21, approvalBadge, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 84.f, 0.f, 70.f, h,
-                               DWRITE_TEXT_ALIGNMENT_TRAILING, dotColor, alpha, true);
+            const float leadW = std::max(24.f, slots.leadingX + slots.leadingW - 35.f);
+            drawCachedText(18, titleSrc, apple_hig::kCompactTitleFontDip, DWRITE_FONT_WEIGHT_SEMI_BOLD, 35.f, 0.f,
+                           leadW, h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+            if (slots.showTrailing) {
+                if (showQuotaRing) {
+                    const unsigned ringCol = quotaPct <= 15.f   ? apple_hig::kSystemRed
+                                             : quotaPct <= 35.f ? apple_hig::kSystemOrange
+                                                                : apple_hig::kSystemGreen;
+                    drawQuotaArc(w - 22.f, cy, 8.5f, 2.2f, quotaPct, ringCol, alpha);
+                    drawCachedText(21, formatQuotaPct(quotaPct), 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, slots.trailingX,
+                                   0.f, std::max(24.f, slots.trailingW - 22.f), h, DWRITE_TEXT_ALIGNMENT_TRAILING,
+                                   ringCol, alpha, true);
+                } else {
+                    std::wstring approvalBadge =
+                        awaiting ? (std::to_wstring(std::max(1u, card.aiSessionApprovalCount)) + L" 待批")
+                                 : (card.value.empty() ? L"待命" : card.value);
+                    drawCachedText(21, approvalBadge, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, slots.trailingX, 0.f,
+                                   slots.trailingW, h, DWRITE_TEXT_ALIGNMENT_TRAILING, dotColor, alpha, true);
+                }
             }
             return;
         }
         if (card.card == Card::im) {
-            unsigned srcColor = card.imTotalUnread > 0 ? apple_hig::kSystemGreen : apple_hig::kSystemBlue;
-            if (!card.imRows.empty()) {
-                const auto& sk = card.imRows.front().sourceKey;
-                if (sk == L"qq" || sk == L"dingtalk" || sk == L"telegram")
-                    srcColor = apple_hig::kSystemBlue;
-                else if (sk == L"discord")
-                    srcColor = apple_hig::kSystemIndigo;
-                else if (sk == L"feishu")
-                    srcColor = apple_hig::kSystemGreen;
-            }
+            const unsigned srcColor = apple_hig::resolveKeyLineColor(resolveCardTone(card), resolveAccent(card));
+            const auto slots = apple_hig::computeCompactSlots(w, 68.f, 14.f);
             ink->SetColor(ColorF(srcColor));
             ink->SetOpacity(0.24f * alpha);
             dc->FillEllipse(Ellipse(Point2F(21.f, cy), 8.f, 8.f), ink.Get());
@@ -1838,12 +1838,15 @@ struct Renderer::Resources {
             dc->FillEllipse(Ellipse(Point2F(21.f, cy), 4.2f, 4.2f), ink.Get());
             std::wstring_view titleSrc =
                 card.title.empty() ? std::wstring_view(L"IM 消息聚合") : std::wstring_view(card.title);
-            drawCachedText(18, titleSrc, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 35.f, 0.f, std::max(24.f, w - 122.f), h,
-                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
-            std::wstring_view badgeSrc =
-                card.value.empty() ? std::wstring_view(L"0 未读") : std::wstring_view(card.value);
-            drawCachedText(21, badgeSrc, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 84.f, 0.f, 70.f, h,
-                           DWRITE_TEXT_ALIGNMENT_TRAILING, srcColor, alpha, true);
+            const float leadW = std::max(24.f, slots.leadingX + slots.leadingW - 35.f);
+            drawCachedText(18, titleSrc, apple_hig::kCompactTitleFontDip, DWRITE_FONT_WEIGHT_SEMI_BOLD, 35.f, 0.f,
+                           leadW, h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+            if (slots.showTrailing) {
+                std::wstring_view badgeSrc =
+                    card.value.empty() ? std::wstring_view(L"0 未读") : std::wstring_view(card.value);
+                drawCachedText(21, badgeSrc, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, slots.trailingX, 0.f, slots.trailingW,
+                               h, DWRITE_TEXT_ALIGNMENT_TRAILING, srcColor, alpha, true);
+            }
             return;
         }
         std::wstring title = card.title, value = card.value;
@@ -1880,22 +1883,26 @@ struct Renderer::Resources {
             if (card.card == Card::todo && value.empty()) value = std::to_wstring(card.todoRows.size()) + L" 项";
         }
         const bool longTime = card.card == Card::timer && value.size() > 5;
-        const float reserve = value.empty() ? 0.f : std::min(w - 52, longTime ? 96.f : 74.f);
-        const float available = w - reserve - 54;
-        if (available >= 28)
-            drawCachedText(18, title, 13, DWRITE_FONT_WEIGHT_MEDIUM, 39, 0, available, h, DWRITE_TEXT_ALIGNMENT_LEADING,
-                           0xffffffu, alpha);
-        const float valueX = available >= 28 ? w - reserve - 15 : 36.f;
+        const auto slots = apple_hig::computeCompactSlots(w, value.empty() ? 0.f : (longTime ? 96.f : 74.f), 14.f);
+        const float leadW = std::max(0.f, slots.leadingX + slots.leadingW - 39.f);
+        if (leadW >= 24.f)
+            drawCachedText(18, title, apple_hig::kCompactTitleFontDip, DWRITE_FONT_WEIGHT_MEDIUM, 39.f, 0.f, leadW, h,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+        if (!slots.showTrailing && !value.empty() && card.card != Card::timer) {
+            return;
+        }
+        const float valueX = slots.showTrailing ? slots.trailingX : 36.f;
+        const float valueW = slots.showTrailing ? slots.trailingW : std::max(24.f, w - 51.f);
         if (card.card == Card::timer) {
-            drawTimer(frame, value, 0, valueX, 0, w - valueX - 15, h, 16, DWRITE_TEXT_ALIGNMENT_TRAILING, tint, alpha);
+            drawTimer(frame, value, 0, valueX, 0, valueW, h, 16, DWRITE_TEXT_ALIGNMENT_TRAILING, tint, alpha);
             return;
         }
         const unsigned valColor =
-            isCalendarReminder ? (card.displayProgress >= 0.8f ? apple_hig::kSystemRed : apple_hig::kSystemOrange)
-                               : tint;
-        drawCachedText(21, value, (card.card == Card::clock || isCalendarReminder) ? 15.f : 14.f,
-                       DWRITE_FONT_WEIGHT_SEMI_BOLD, valueX, 0, w - valueX - 15, h, DWRITE_TEXT_ALIGNMENT_TRAILING,
-                       valColor, alpha, isCalendarReminder || card.card == Card::clock);
+            isCalendarReminder ? (card.displayProgress >= 0.8f ? apple_hig::kSystemRed : apple_hig::kSystemBlue) : tint;
+        drawCachedText(21, value,
+                       (card.card == Card::clock || isCalendarReminder) ? 15.f : apple_hig::kCompactValueFontDip,
+                       DWRITE_FONT_WEIGHT_SEMI_BOLD, valueX, 0, valueW, h, DWRITE_TEXT_ALIGNMENT_TRAILING, valColor,
+                       alpha, isCalendarReminder || card.card == Card::clock || card.card == Card::todo);
     }
 
     void paintActivity(const Frame& frame, float visibility = 1.f) {
@@ -1907,9 +1914,10 @@ struct Renderer::Resources {
         Matrix3x2F origin{};
         dc->GetTransform(&origin);
         // Layout the full card once in its own coordinate space. Never squeeze rows into a moving shell.
+        const float cardH = ActivityLayout::expandedHeight(card);
         const float availableW = frame.sideDock ? frame.sideMorphBox.width : frame.width;
         const float availableH = frame.sideDock ? frame.sideMorphBox.height : frame.height;
-        const float fit = ActivityLayout::fitScale(availableW, availableH);
+        const float fit = ActivityLayout::fitScale(availableW, availableH, cardH);
         const float expanded = revealBetween(fit, 0.58f, 0.86f);
         const float compact = 1.f - revealBetween(fit, 0.54f, 0.74f);
         // Keep the summary in the header until there is room for the full card.
@@ -1931,19 +1939,22 @@ struct Renderer::Resources {
         }
         if (expanded <= 0.f) return;
         const float header = frame.sideDock ? 0.f : 18.f * (1.f - revealBetween(fit, 0.73f, 0.9f));
-        const float zoom = ActivityLayout::fitScale(availableW, availableH - header);
+        const float zoom = ActivityLayout::fitScale(availableW, availableH - header, cardH);
         dc->SetTransform(Matrix3x2F::Scale(zoom, zoom) *
                          Matrix3x2F::Translation((availableW - ActivityLayout::width * zoom) / 2,
-                                                 (availableH + header - ActivityLayout::height * zoom) / 2) *
+                                                 (availableH + header - cardH * zoom) / 2) *
                          origin);
         const float headerAlpha = frame.sideDock ? expanded : revealBetween(fit, 0.74f, 0.92f);
-        paintExpandedActivity(frame, visibility * expanded, visibility * headerAlpha);
+        paintExpandedActivity(frame, visibility * expanded, visibility * headerAlpha, cardH);
         dc->SetTransform(origin);
     }
 
-    void paintExpandedActivity(const Frame& frame, float ea, float headerAlpha) {
+    void paintExpandedActivity(const Frame& frame, float ea, float headerAlpha, float cardH = ActivityLayout::height) {
         const auto& card = *frame.activity;
-        constexpr float w = ActivityLayout::width, h = ActivityLayout::height;
+        const float w = ActivityLayout::width, h = cardH;
+        const float outerRad = apple_hig::expandedRadiusForHeight(h, card.radius);
+        const float containerRad = apple_hig::concentricInnerRadius(outerRad, apple_hig::kExpandedPaddingDip);
+        const float rowRad = apple_hig::concentricSubRadius(outerRad, 28.f, 29.f);
         Matrix3x2F origin{};
         dc->GetTransform(&origin);
         const auto tint = activityTint(card);
@@ -1954,16 +1965,14 @@ struct Renderer::Resources {
             const bool hasIcon = !card.displayIcon.empty();
             const bool hasLink = !card.displayLink.empty();
             const bool hasProgress = card.displayProgress >= 0.f || card.displayIndeterminate;
-            const float titleX = hasIcon ? 48.f : 18.f;
+            const float titleX = hasIcon ? 46.f : 18.f;
             if (hasIcon) {
+                // Apple HIG live-activities.md：无容器纯 Logo 标志，不套完整 App 方框/重色底圆
                 if (auto* icon = ensureDisplayIcon(card.displayIcon)) {
-                    dc->DrawBitmap(icon, RectF(18.f, 9.f, 40.f, 31.f), headerAlpha, D2D1_INTERPOLATION_MODE_LINEAR);
+                    dc->DrawBitmap(icon, RectF(18.f, 10.f, 38.f, 30.f), headerAlpha, D2D1_INTERPOLATION_MODE_LINEAR);
                 } else {
                     const auto name = builtinIconName(card.displayIcon);
-                    ink->SetColor(ColorF(isCalReminder ? apple_hig::kSystemOrange : apple_hig::kSystemBlue));
-                    ink->SetOpacity(0.18f * headerAlpha);
-                    dc->FillEllipse(Ellipse(Point2F(29.f, 20.f), 11.f, 11.f), ink.Get());
-                    drawBuiltinIcon(name, 29.f, 20.f, 14.f, headerAlpha);
+                    drawBuiltinIcon(name, 28.f, 20.f, 16.f, headerAlpha);
                 }
             }
             constexpr float width = w - 36;
@@ -2386,7 +2395,7 @@ struct Renderer::Resources {
                         dc->FillRoundedRectangle(
                             RoundedRect(RectF(geom.rowBox.left, geom.rowBox.top, geom.rowBox.left + geom.rowBox.width,
                                               geom.rowBox.top + geom.rowBox.height),
-                                        11.f, 11.f),
+                                        rowRad, rowRad),
                             ink.Get());
                         if (item.awaitingApproval) {
                             ink->SetColor(ColorF(apple_hig::kSystemOrange));
@@ -2394,7 +2403,8 @@ struct Renderer::Resources {
                             dc->DrawRoundedRectangle(RoundedRect(RectF(geom.rowBox.left + 0.5f, geom.rowBox.top + 0.5f,
                                                                        geom.rowBox.left + geom.rowBox.width - 0.5f,
                                                                        geom.rowBox.top + geom.rowBox.height - 0.5f),
-                                                                 10.5f, 10.5f),
+                                                                 std::max(8.f, rowRad - 0.5f),
+                                                                 std::max(8.f, rowRad - 0.5f)),
                                                      ink.Get(), 1.f);
                         }
 
@@ -2413,9 +2423,10 @@ struct Renderer::Resources {
 
                         std::wstring leftTitle = item.title.empty() ? item.source : item.title;
                         if (!item.awaitingApproval && !item.stage.empty()) leftTitle += L" · " + item.stage;
-                        drawCachedText(67u + static_cast<unsigned>(row) * 2u, leftTitle, 11.2f,
+                        drawCachedText(67u + static_cast<unsigned>(row) * 2u, leftTitle, 12.f,
                                        item.unread ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM, 40.f,
-                                       ry + 2.f, geom.textMaxWidth, 14.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                                       ry + 1.5f, geom.textMaxWidth, 14.5f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu,
+                                       ea);
 
                         std::wstring sub;
                         if (item.awaitingApproval) {
@@ -2436,10 +2447,10 @@ struct Renderer::Resources {
                                 sub += L" · " + item.tokenSummary;
                             if (!item.quotaSummary.empty()) sub += L" · " + item.quotaSummary;
                         }
-                        drawCachedText(68u + static_cast<unsigned>(row) * 2u, sub, 9.3f, DWRITE_FONT_WEIGHT_NORMAL,
-                                       40.f, ry + 16.f, geom.textMaxWidth, 12.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                        drawCachedText(68u + static_cast<unsigned>(row) * 2u, sub, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM,
+                                       40.f, ry + 15.5f, geom.textMaxWidth, 12.5f, DWRITE_TEXT_ALIGNMENT_LEADING,
                                        item.awaitingApproval ? apple_hig::kSystemOrange : apple_hig::kTextSecondary,
-                                       ea * (item.awaitingApproval ? 0.95f : 0.72f));
+                                       ea * (item.awaitingApproval ? 0.95f : 0.78f));
 
                         auto drawRowBtn = [&](const Box& b, unsigned slot, const wchar_t* lbl, unsigned baseRgb,
                                               bool isHot) {
@@ -2476,35 +2487,25 @@ struct Renderer::Resources {
                     }
                 }
 
-                auto btns = ActivityLayout::residentButtons(w, h);
+                // Apple HIG 交互克制：展开卡片底部精简为 2 个核心直达按钮（点击卡片主体或行直达终端/IDE）
+                const auto btns = ActivityLayout::coreTwoButtons(w, h);
                 const auto bottomTarget = resolveAiSessionBottomTarget(card);
                 if (bottomTarget.mode == AiSessionBottomMode::approval) {
-                    drawPillButton(btns[0].second, true, frame.hover == Control::primary,
-                                   frame.pressed == Control::primary, L"批准", 81, ea, origin, 13.f,
-                                   apple_hig::kSystemGreen);
-                    drawPillButton(btns[1].second, true, frame.hover == Control::auxiliary,
-                                   frame.pressed == Control::auxiliary, L"拒绝", 82, ea, origin, 13.f,
-                                   apple_hig::kSystemRed);
-                    drawPillButton(btns[2].second, !bottomTarget.focusSessionId.empty(),
-                                   frame.hover == Control::settings, frame.pressed == Control::settings,
-                                   !bottomTarget.focusSessionId.empty() ? L"跳转终端/IDE" : L"控制中心", 83, ea, origin,
-                                   12.f, apple_hig::kSystemBlue);
+                    drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
+                                   L"批准", 81, ea, origin, apple_hig::kExpandedButtonFontDip, apple_hig::kSystemGreen);
+                    drawPillButton(btns[1], true, frame.hover == Control::auxiliary,
+                                   frame.pressed == Control::auxiliary, L"拒绝", 82, ea, origin,
+                                   apple_hig::kExpandedButtonFontDip, apple_hig::kSystemRed);
                 } else if (bottomTarget.mode == AiSessionBottomMode::focus) {
-                    drawPillButton(btns[0].second, true, frame.hover == Control::primary,
-                                   frame.pressed == Control::primary, L"跳转终端/IDE", 81, ea, origin, 12.f,
-                                   apple_hig::kSystemBlue);
-                    drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary,
-                                   frame.pressed == Control::auxiliary, L"刷新会话", 82, ea, origin);
-                    drawPillButton(btns[2].second, false, frame.hover == Control::settings,
-                                   frame.pressed == Control::settings, L"全部已读", 83, ea, origin);
+                    drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
+                                   L"跳转终端/IDE", 81, ea, origin, 13.f, apple_hig::kSystemBlue);
+                    drawPillButton(btns[1], false, frame.hover == Control::auxiliary,
+                                   frame.pressed == Control::auxiliary, L"全部已读", 82, ea, origin, 13.f);
                 } else {
-                    drawPillButton(btns[0].second, true, frame.hover == Control::primary,
-                                   frame.pressed == Control::primary, L"全部已读", 81, ea, origin, 13.f,
-                                   apple_hig::kSystemBlue);
-                    drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary,
-                                   frame.pressed == Control::auxiliary, L"刷新会话", 82, ea, origin);
-                    drawPillButton(btns[2].second, false, frame.hover == Control::settings,
-                                   frame.pressed == Control::settings, L"控制中心", 83, ea, origin);
+                    drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
+                                   L"全部已读", 81, ea, origin, 13.f, apple_hig::kSystemBlue);
+                    drawPillButton(btns[1], false, frame.hover == Control::auxiliary,
+                                   frame.pressed == Control::auxiliary, L"刷新会话", 82, ea, origin, 13.f);
                 }
             }
             return;
@@ -2535,20 +2536,24 @@ struct Renderer::Resources {
                         const bool hot = frame.imHoverRow == row;
                         const auto hotAction = hot ? frame.imHoverAction : ActivityLayout::ImRowAction::none;
 
-                        unsigned srcColor = apple_hig::kSystemGreen; // WeChat green
-                        if (item.sourceKey == L"qq" || item.sourceKey == L"dingtalk" || item.sourceKey == L"telegram")
-                            srcColor = apple_hig::kSystemBlue;
+                        unsigned srcColor = apple_hig::kImWechatRgb;
+                        if (item.sourceKey == L"qq")
+                            srcColor = apple_hig::kImQqRgb;
+                        else if (item.sourceKey == L"dingtalk")
+                            srcColor = apple_hig::kImDingtalkRgb;
+                        else if (item.sourceKey == L"telegram")
+                            srcColor = apple_hig::kImTelegramRgb;
                         else if (item.sourceKey == L"feishu")
-                            srcColor = apple_hig::kSystemGreen;
+                            srcColor = apple_hig::kImFeishuRgb;
                         else if (item.sourceKey == L"discord")
-                            srcColor = apple_hig::kSystemIndigo;
+                            srcColor = apple_hig::kImDiscordRgb;
 
                         ink->SetColor(ColorF(hot ? apple_hig::kRowSurfaceHoverBg : apple_hig::kRowSurfaceBg));
                         ink->SetOpacity(ea);
                         dc->FillRoundedRectangle(
                             RoundedRect(RectF(geom.rowBox.left, geom.rowBox.top, geom.rowBox.left + geom.rowBox.width,
                                               geom.rowBox.top + geom.rowBox.height),
-                                        11.f, 11.f),
+                                        rowRad, rowRad),
                             ink.Get());
 
                         ink->SetColor(ColorF(srcColor));
@@ -2559,16 +2564,16 @@ struct Renderer::Resources {
                         if (item.unreadCount > 0) {
                             leftTitle += L" (" + std::to_wstring(item.unreadCount) + L")";
                         }
-                        drawCachedText(67u + static_cast<unsigned>(row) * 2u, leftTitle, 11.2f,
+                        drawCachedText(67u + static_cast<unsigned>(row) * 2u, leftTitle, 12.f,
                                        item.unreadCount > 0 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
-                                       40.f, ry + 2.f, geom.textMaxWidth, 14.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                       40.f, ry + 1.5f, geom.textMaxWidth, 14.5f, DWRITE_TEXT_ALIGNMENT_LEADING,
                                        0xffffffu, ea);
 
-                        drawCachedText(68u + static_cast<unsigned>(row) * 2u, item.preview, 9.3f,
-                                       DWRITE_FONT_WEIGHT_NORMAL, 40.f, ry + 16.f, geom.textMaxWidth, 12.f,
+                        drawCachedText(68u + static_cast<unsigned>(row) * 2u, item.preview, 10.5f,
+                                       DWRITE_FONT_WEIGHT_MEDIUM, 40.f, ry + 15.5f, geom.textMaxWidth, 12.5f,
                                        DWRITE_TEXT_ALIGNMENT_LEADING,
                                        item.privacyMasked ? apple_hig::kSystemOrange : apple_hig::kTextSecondary,
-                                       ea * (item.privacyMasked ? 0.92f : 0.72f));
+                                       ea * (item.privacyMasked ? 0.92f : 0.78f));
 
                         auto drawImBtn = [&](const Box& b, unsigned slot, const wchar_t* lbl, unsigned baseRgb,
                                              bool isHot) {
@@ -2593,13 +2598,12 @@ struct Renderer::Resources {
                     }
                 }
 
-                auto btns = ActivityLayout::residentButtons(w, h);
-                drawPillButton(btns[0].second, true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                               L"全部已读", 81, ea, origin, 13.f, apple_hig::kSystemBlue);
-                drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary,
-                               frame.pressed == Control::auxiliary, L"清理已读", 82, ea, origin);
-                drawPillButton(btns[2].second, false, frame.hover == Control::settings,
-                               frame.pressed == Control::settings, L"聚合设置", 83, ea, origin);
+                // Apple HIG 交互克制：精简为 2 个核心直达按钮（点击任意行或卡片主体直达聊天窗口）
+                const auto btns = ActivityLayout::coreTwoButtons(w, h);
+                drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
+                               L"全部已读", 81, ea, origin, apple_hig::kExpandedButtonFontDip, apple_hig::kSystemBlue);
+                drawPillButton(btns[1], false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
+                               L"清理已读", 82, ea, origin, apple_hig::kExpandedButtonFontDip);
             }
             return;
         }
@@ -2617,33 +2621,36 @@ struct Renderer::Resources {
 
             if (dragHover || card.shelfRows.empty()) {
                 const auto dropRect = RectF(18.f, 40.f, w - 18.f, h - 54.f);
+                const float dropRad = apple_hig::concentricSubRadius(outerRad, apple_hig::kExpandedPaddingDip,
+                                                                     dropRect.bottom - dropRect.top);
                 ink->SetColor(ColorF(dragHover ? apple_hig::kSystemBlue : apple_hig::kRowSurfaceBg));
                 ink->SetOpacity((dragHover ? 0.16f : 1.0f) * ea);
-                dc->FillRoundedRectangle(RoundedRect(dropRect, 14.f, 14.f), ink.Get());
+                dc->FillRoundedRectangle(RoundedRect(dropRect, dropRad, dropRad), ink.Get());
                 ink->SetColor(ColorF(dragHover ? apple_hig::kSystemBlue : apple_hig::kInnerStrokeRgb));
                 ink->SetOpacity((dragHover ? 0.92f : 0.14f) * ea);
-                dc->DrawRoundedRectangle(RoundedRect(dropRect, 14.f, 14.f), ink.Get(), dragHover ? 1.8f : 1.0f);
+                dc->DrawRoundedRectangle(RoundedRect(dropRect, dropRad, dropRad), ink.Get(), dragHover ? 1.8f : 1.0f);
                 std::wstring prompt = dragHover ? (isMove ? L"松开鼠标以暂存文件（当前默认：移动）"
                                                           : L"松开鼠标以暂存文件（当前默认：复制）")
                                                 : L"拖入任意文件到此暂存，支持安全打开与拖出";
-                drawCachedText(67, prompt, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 26.f,
+                drawCachedText(67, prompt, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 26.f,
                                dropRect.top + (dropRect.bottom - dropRect.top) * 0.5f - 10.f, w - 52.f, 22.f,
                                DWRITE_TEXT_ALIGNMENT_CENTER, dragHover ? 0xffffffu : apple_hig::kTextSecondary,
-                               ea * (dragHover ? 1.f : 0.78f));
+                               ea * (dragHover ? 1.f : 0.82f));
             } else {
                 const unsigned total = static_cast<unsigned>(card.shelfRows.size());
                 const unsigned visible = std::min<unsigned>(total, 4u);
                 for (unsigned i = 0; i < visible; ++i) {
                     const auto& row = card.shelfRows[i];
                     const Box chip = ActivityLayout::shelfChipBox(w, h, i, visible);
+                    const float chipRad = apple_hig::concentricSubRadius(outerRad, 26.f, chip.height);
                     const bool hovered = (frame.shelfHoverChip == static_cast<int>(i));
                     ink->SetColor(ColorF(row.missing
                                              ? apple_hig::kSystemRed
                                              : (hovered ? apple_hig::kRowSurfaceHoverBg : apple_hig::kRowSurfaceBg)));
                     ink->SetOpacity((row.missing ? 0.22f : 1.0f) * ea);
                     dc->FillRoundedRectangle(
-                        RoundedRect(RectF(chip.left, chip.top, chip.left + chip.width, chip.top + chip.height), 11.f,
-                                    11.f),
+                        RoundedRect(RectF(chip.left, chip.top, chip.left + chip.width, chip.top + chip.height), chipRad,
+                                    chipRad),
                         ink.Get());
 
                     const unsigned dotCol = row.missing       ? apple_hig::kSystemRed
@@ -2655,13 +2662,13 @@ struct Renderer::Resources {
                                     ink.Get());
 
                     const float textW = std::max(24.f, chip.width - 48.f);
-                    drawCachedText(68u + i * 2u, row.displayName, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, chip.left + 22.f,
+                    drawCachedText(68u + i * 2u, row.displayName, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, chip.left + 22.f,
                                    chip.top + 3.f, textW, 15.f, DWRITE_TEXT_ALIGNMENT_LEADING,
                                    row.missing ? apple_hig::kSystemRed : 0xffffffu, ea);
                     std::wstring sub = row.missing ? L"文件已缺失" : row.sizeText;
-                    drawCachedText(69u + i * 2u, sub, 9.5f, DWRITE_FONT_WEIGHT_NORMAL, chip.left + 22.f,
+                    drawCachedText(69u + i * 2u, sub, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM, chip.left + 22.f,
                                    chip.top + 18.f, textW, 13.f, DWRITE_TEXT_ALIGNMENT_LEADING,
-                                   row.missing ? apple_hig::kSystemRed : apple_hig::kTextSecondary, ea * 0.72f);
+                                   row.missing ? apple_hig::kSystemRed : apple_hig::kTextSecondary, ea * 0.78f);
 
                     const Box rm = ActivityLayout::shelfChipRemoveBox(chip);
                     ink->SetColor(ColorF(0xffffffu));
@@ -2672,17 +2679,17 @@ struct Renderer::Resources {
                 }
             }
 
-            auto btns = ActivityLayout::shelfButtons(w, h);
-            drawPillButton(btns[0].second, false, frame.hover == Control::shelfModeToggle,
-                           frame.pressed == Control::shelfModeToggle, isMove ? L"模式 · 移动" : L"模式 · 复制", 82, ea,
-                           origin);
-            drawPillButton(btns[1].second, !card.shelfRows.empty(), frame.hover == Control::shelfDragAll,
+            // Apple HIG 交互克制：精简为 2 个核心直达按钮（拖出全部 + 清空）
+            const auto btns = ActivityLayout::shelfButtons(w, h);
+            drawPillButton(btns[0].second, !card.shelfRows.empty(), frame.hover == Control::shelfDragAll,
                            frame.pressed == Control::shelfDragAll,
                            card.shelfRows.size() > 4 ? (L"拖出全部(" + std::to_wstring(card.shelfRows.size()) + L")")
                                                      : L"拖出全部",
-                           83, ea, origin, 13.f, apple_hig::kSystemBlue);
-            drawPillButton(btns[2].second, false, frame.hover == Control::shelfClear,
-                           frame.pressed == Control::shelfClear, L"清空", 84, ea, origin);
+                           83, ea, origin, apple_hig::kExpandedButtonFontDip, apple_hig::kSystemBlue);
+            drawPillButton(btns[1].second, false, frame.hover == Control::shelfClear,
+                           frame.pressed == Control::shelfClear, L"清空", 84, ea, origin,
+                           apple_hig::kExpandedButtonFontDip);
+            (void)containerRad;
             return;
         }
 
@@ -2910,6 +2917,62 @@ struct Renderer::Resources {
         return extractedAccent;
     }
 
+    static apple_hig::ActivityToneKind resolveCardTone(const Activity& card) noexcept {
+        switch (card.card) {
+        case Card::music:
+            return apple_hig::ActivityToneKind::Music;
+        case Card::aiSession:
+            if (card.aiSessionApprovalCount > 0 || card.aiSessionStatus == L"awaiting_approval")
+                return apple_hig::ActivityToneKind::AiApproval;
+            if (card.aiSessionStatus == L"completed") return apple_hig::ActivityToneKind::AiCompleted;
+            if (card.aiSessionStatus == L"failed") return apple_hig::ActivityToneKind::AiFailed;
+            return apple_hig::ActivityToneKind::AiRunning;
+        case Card::extension:
+            if (card.id == L"calendar:reminder") {
+                return card.displayProgress >= 0.8f ? apple_hig::ActivityToneKind::CalendarUrgent
+                                                    : apple_hig::ActivityToneKind::CalendarNormal;
+            }
+            return apple_hig::ActivityToneKind::Plugin;
+        case Card::im:
+            if (!card.imRows.empty()) {
+                const auto& sk = card.imRows.front().sourceKey;
+                if (sk == L"qq") return apple_hig::ActivityToneKind::ImQq;
+                if (sk == L"discord") return apple_hig::ActivityToneKind::ImDiscord;
+                if (sk == L"telegram") return apple_hig::ActivityToneKind::ImTelegram;
+                if (sk == L"dingtalk") return apple_hig::ActivityToneKind::ImDingtalk;
+                if (sk == L"feishu") return apple_hig::ActivityToneKind::ImFeishu;
+            }
+            return apple_hig::ActivityToneKind::ImWechat;
+        case Card::timer:
+            return apple_hig::ActivityToneKind::Timer;
+        case Card::shelf:
+            return apple_hig::ActivityToneKind::Shelf;
+        case Card::clipboard:
+            return apple_hig::ActivityToneKind::Clipboard;
+        case Card::quota:
+            return apple_hig::ActivityToneKind::Quota;
+        default:
+            return apple_hig::ActivityToneKind::Neutral;
+        }
+    }
+
+    static apple_hig::ActivityToneKind resolveSecondaryTone(const Activity& card) noexcept {
+        const auto& task = card.secondary;
+        if (task == L"music") return apple_hig::ActivityToneKind::Music;
+        if (task.starts_with(L"timer:")) return apple_hig::ActivityToneKind::Timer;
+        if (task == L"calendar:reminder") return apple_hig::ActivityToneKind::CalendarUrgent;
+        if (task == L"aiSession")
+            return card.aiSessionApprovalCount > 0 ? apple_hig::ActivityToneKind::AiApproval
+                                                   : apple_hig::ActivityToneKind::AiRunning;
+        if (task == L"im") return apple_hig::ActivityToneKind::ImWechat;
+        if (task == L"shelf") return apple_hig::ActivityToneKind::Shelf;
+        if (task == L"clipboard") return apple_hig::ActivityToneKind::Clipboard;
+        if (task == L"quota") return apple_hig::ActivityToneKind::Quota;
+        if (task.starts_with(L"pcard:") || task.starts_with(L"plugin:") || task.starts_with(L"api:"))
+            return apple_hig::ActivityToneKind::Plugin;
+        return apple_hig::ActivityToneKind::Neutral;
+    }
+
     // G2 连续自由曲率超椭圆路径生成器（带两槽几何缓存，避免每帧重复 COM 堆分配）
     ComPtr<ID2D1PathGeometry> createSquircleGeometry(const D2D1_RECT_F& rect, float radius) {
         const float l = rect.left, t = rect.top, ri = rect.right, b = rect.bottom;
@@ -2929,7 +2992,8 @@ struct Renderer::Resources {
     void paintShell(const D2D1_RECT_F& rect, float radius, const Activity& card, bool isPopup, bool isExpanded,
                     float age = 0.f, bool playing = false, const CrystalParams* crystalParams = nullptr,
                     bool hasCursor = false, float cursorX = 0.f, float cursorY = 0.f,
-                    ID2D1Geometry* customGeo = nullptr) {
+                    ID2D1Geometry* customGeo = nullptr,
+                    std::optional<apple_hig::ActivityToneKind> toneOverride = std::nullopt) {
         (void)hasCursor;
         (void)cursorX;
         (void)cursorY;
@@ -3143,11 +3207,12 @@ struct Renderer::Resources {
             }
         }
 
-        // Apple HIG 极简 0.5px–1px 微妙内描边 rgba(255, 255, 255, 0.12)
-        const float strokeWidth = apple_hig::innerStrokeWidthForScale(scale);
-        ink->SetColor(ColorF(apple_hig::kInnerStrokeRgb));
-        ink->SetOpacity(apple_hig::kInnerStrokeAlpha);
-        drawShellBorder(ink.Get(), strokeWidth, strokeWidth * 0.5f);
+        // Apple HIG live-activities.md：深色模式下按当前活动主色绘制微弱 Key Line 轮廓描边（0.22–0.35）
+        const auto keyLine =
+            apple_hig::resolveKeyLineStyle(toneOverride.value_or(resolveCardTone(card)), accent, scale, true);
+        ink->SetColor(ColorF(keyLine.rgb));
+        ink->SetOpacity(keyLine.alpha);
+        drawShellBorder(ink.Get(), keyLine.strokeWidthDip, keyLine.strokeWidthDip * 0.5f);
         ink->SetColor(ColorF(ColorF::White));
         ink->SetOpacity(1.f);
     }
@@ -3295,7 +3360,8 @@ struct Renderer::Resources {
         dc->BeginDraw();
         dc->Clear(ColorF(0, 0.f));
         dc->PushAxisAlignedClip(RectF(0, 0, 48, 48), D2D1_ANTIALIAS_MODE_ALIASED);
-        paintShell(RectF(3, 3, 45, 45), Satellite::radius, card, false, false);
+        paintShell(RectF(3, 3, 45, 45), Satellite::radius, card, false, false, 0.f, false, nullptr, false, 0.f, 0.f,
+                   nullptr, resolveSecondaryTone(card));
         satelliteMark(frame, satCx, satCx, false, frame.pressed == Control::cycle ? .62f : 1.f);
         ink->SetColor(ColorF(ColorF::White));
         ink->SetOpacity(1);

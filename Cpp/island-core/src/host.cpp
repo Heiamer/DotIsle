@@ -1475,7 +1475,7 @@ struct Host {
             snap.statusText = msg;
         }
 
-        if (settings.tier == 2 && frame.height > 154.f) {
+        if (settings.tier == 2 && frame.height > ActivityLayout::expandedHeight(card) - 14.f) {
             appendCardControls(snap.nodes, card, originX, originY, frame.width, frame.height, scale);
         } else if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.pillBarLayout.groups.empty()) {
             for (const auto& zone : frame.pillBarLayout.hitZones) {
@@ -2459,12 +2459,14 @@ struct Host {
                      Satellite::contains(frame.width, xpos, ypos);
         if (!inMain && !inSat && frame.pressed == Control::none && !dragging && !frame.hiddenStrip) return;
         auto hit = Control::surface;
-        const float fit = ActivityLayout::fitScale(frame.width, frame.height);
+        const float cardH = ActivityLayout::expandedHeight(card);
+        const float fit = ActivityLayout::fitScale(frame.width, frame.height, cardH);
         const float cardX = (xpos - frame.switchOffset - frame.width / 2) / fit + ActivityLayout::width / 2;
-        const float cardY = (ypos + top - frame.posY - frame.height / 2) / fit + ActivityLayout::height / 2;
-        if (settings.tier == 2 && frame.height > 154) {
+        const float cardY = (ypos + top - frame.posY - frame.height / 2) / fit + cardH / 2;
+        const bool expandedReady = settings.tier == 2 && frame.height > cardH - 14.f;
+        if (expandedReady) {
             if (!music)
-                hit = ActivityLayout::hit(card, ActivityLayout::width, ActivityLayout::height, cardX, cardY);
+                hit = ActivityLayout::hit(card, ActivityLayout::width, cardH, cardX, cardY);
             else
                 hit = card.panel ? panelHit(*card.panel, xpos, ypos) : layout.hit(xpos, ypos);
         }
@@ -2562,8 +2564,7 @@ struct Host {
             ClientToScreen(window, &down);
             frame.pressed = hit;
             pressedPluginAction = pluginActionKey(card, hit);
-            pressedActionMenu = settings.tier == 2 && frame.height > 154 && card.card != Card::notice &&
-                                hit == Control::surface &&
+            pressedActionMenu = expandedReady && card.card != Card::notice && hit == Control::surface &&
                                 single_pointer::hitExpandedIslandActionMenu(frame.width, music, xpos, ypos);
             pressedStripTile.clear();
             pressedStripExpandable = false;
@@ -2623,8 +2624,8 @@ struct Host {
             return;
         }
         int todoRowHit = -1;
-        if (settings.tier == 2 && frame.height > 154 && card.card == Card::todo && !card.todoRows.empty() &&
-            cardX >= 18 && cardX <= ActivityLayout::width - 18 && cardY >= 40 && cardY < 136) {
+        if (expandedReady && card.card == Card::todo && !card.todoRows.empty() && cardX >= 18 &&
+            cardX <= ActivityLayout::width - 18 && cardY >= 40 && cardY < cardH - 32.f) {
             int row = static_cast<int>((cardY - 40.f) / 32.f);
             int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
             int start = std::clamp(frame.todoScroll, 0, maxScroll);
@@ -2641,8 +2642,8 @@ struct Host {
         }
         int inboxRowHit = -1;
         bool inboxDismissHit = false;
-        if (settings.tier == 2 && frame.height > 154 && card.card == Card::inbox && !card.inboxRows.empty() &&
-            xpos >= 18 && xpos <= frame.width - 18 && ypos >= 40 && ypos < 136) {
+        if (expandedReady && card.card == Card::inbox && !card.inboxRows.empty() && xpos >= 18 &&
+            xpos <= frame.width - 18 && ypos >= 40 && ypos < cardH - 32.f) {
             int row = static_cast<int>((ypos - 40.f) / 32.f);
             int maxScroll = std::max(0, static_cast<int>(card.inboxRows.size()) - 3);
             int start = std::clamp(frame.inboxScroll, 0, maxScroll);
@@ -2658,7 +2659,7 @@ struct Host {
         }
         int aiSessionRowHit = -1;
         auto aiSessionActionHit = ActivityLayout::AiSessionRowAction::none;
-        if (settings.tier == 2 && frame.height > 154 && card.card == Card::aiSession && !card.aiSessionRows.empty()) {
+        if (expandedReady && card.card == Card::aiSession && !card.aiSessionRows.empty()) {
             int maxScroll = std::max(0, static_cast<int>(card.aiSessionRows.size()) - 3);
             int start = std::clamp(frame.aiSessionScroll, 0, maxScroll);
             int visible = std::min(3, static_cast<int>(card.aiSessionRows.size()) - start);
@@ -2681,7 +2682,7 @@ struct Host {
         }
         int imRowHit = -1;
         auto imActionHit = ActivityLayout::ImRowAction::none;
-        if (settings.tier == 2 && frame.height > 154 && card.card == Card::im && !card.imRows.empty()) {
+        if (expandedReady && card.card == Card::im && !card.imRows.empty()) {
             int maxScroll = std::max(0, static_cast<int>(card.imRows.size()) - 3);
             int start = std::clamp(frame.imScroll, 0, maxScroll);
             int visible = std::min(3, static_cast<int>(card.imRows.size()) - start);
@@ -2703,7 +2704,7 @@ struct Host {
         }
         int clipRowHit = -1;
         Control clipActionHit = Control::none;
-        if (settings.tier == 2 && frame.height > 154 && card.card == Card::clipboard) {
+        if (expandedReady && card.card == Card::clipboard) {
             auto filtered = filteredClipboardIndices();
             int total = static_cast<int>(filtered.size());
             int maxScroll = std::max(0, total - ActivityLayout::clipboardVisibleRows);
@@ -2864,9 +2865,8 @@ struct Host {
             }
             return;
         }
-        if (wasActionMenu && pressed == Control::surface && hit == Control::surface && settings.tier == 2 &&
-            frame.height > 154 && card.card != Card::notice &&
-            single_pointer::hitExpandedIslandActionMenu(frame.width, music, xpos, ypos)) {
+        if (wasActionMenu && pressed == Control::surface && hit == Control::surface && expandedReady &&
+            card.card != Card::notice && single_pointer::hitExpandedIslandActionMenu(frame.width, music, xpos, ypos)) {
             POINT anchor{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
             ClientToScreen(window, &anchor);
             islandActionMenu(window, anchor, false);
@@ -3038,6 +3038,14 @@ struct Host {
                 settings.send(L"apiDisplayOpen", card.id.substr(4));
                 break;
             }
+            if (settings.tier == 2 && card.card == Card::extension && card.id == L"calendar:reminder" &&
+                !card.buttons.empty() && card.buttons.front().enabled) {
+                const auto key = pluginActionKey(card, Control::extensionFirst);
+                if (!key.empty()) {
+                    settings.send(L"pluginCardClick", key);
+                    break;
+                }
+            }
             if (todoRowHit >= 0) {
                 int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
                 int start = std::clamp(frame.todoScroll, 0, maxScroll);
@@ -3138,6 +3146,21 @@ struct Host {
             if (card.card == Card::music && media && card.musicClickOpenApp && !card.mini && settings.tier == 0 &&
                 xpos >= 10 && xpos <= 40 && ypos >= 6 && ypos <= 36 && !frame.live->source.empty()) {
                 settings.send(L"activateApp", frame.live->source);
+                break;
+            }
+            if (settings.tier == 2 && card.card == Card::aiSession) {
+                const auto target = resolveAiSessionBottomTarget(card);
+                if (!target.focusSessionId.empty())
+                    settings.send(L"aiSessionFocus", target.focusSessionId);
+                else
+                    settings.send(L"settings");
+                break;
+            }
+            if (settings.tier == 2 && card.card == Card::im) {
+                if (!card.imRows.empty())
+                    settings.send(L"imFocusWindow", card.imRows.front().id);
+                else
+                    settings.send(L"settings");
                 break;
             }
             if (settings.tier != 0 || card.clickAnywhere || card.mini ||
@@ -3715,20 +3738,22 @@ struct Host {
                     settings.send(L"settings");
                 return true;
             }
+        } else if (target.mode == AiSessionBottomMode::focus) {
+            if (hit == Control::primary) {
+                settings.send(L"aiSessionFocus", target.focusSessionId);
+                return true;
+            }
+            if (hit == Control::auxiliary) {
+                settings.send(L"aiSessionAckAll");
+                return true;
+            }
         } else {
             if (hit == Control::primary) {
-                if (!target.focusSessionId.empty())
-                    settings.send(L"aiSessionFocus", target.focusSessionId);
-                else
-                    settings.send(L"aiSessionRefresh");
+                settings.send(L"aiSessionAckAll");
                 return true;
             }
             if (hit == Control::auxiliary) {
                 settings.send(L"aiSessionRefresh");
-                return true;
-            }
-            if (hit == Control::settings) {
-                settings.send(L"aiSessionAckAll");
                 return true;
             }
         }
@@ -4627,15 +4652,16 @@ struct Host {
                                                                                : isCompactDevice ? 276.
                                                                                : tier            ? 404.
                                                                                                  : compact));
-                    double depth = frame.hiddenStrip
-                                       ? 5.
-                                       : (isEdgePeekTop ? 6.
-                                                        : (isCompactOsd                ? 44.
-                                                           : isCompactDevice           ? 48.
-                                                           : tier == 2                 ? 168.
-                                                           : tier == 1                 ? 92.
-                                                           : (card.mini || hiddenMini) ? 14.
-                                                                                       : (isInlineThin ? 34. : 42.)));
+                    double depth =
+                        frame.hiddenStrip
+                            ? 5.
+                            : (isEdgePeekTop ? 6.
+                                             : (isCompactOsd      ? 44.
+                                                : isCompactDevice ? 48.
+                                                : tier == 2 ? static_cast<double>(ActivityLayout::expandedHeight(card))
+                                                : tier == 1 ? 92.
+                                                : (card.mini || hiddenMini) ? 14.
+                                                                            : (isInlineThin ? 34. : 42.)));
                     double corner =
                         frame.hiddenStrip
                             ? 2.5
