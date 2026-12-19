@@ -60,6 +60,7 @@ enum VisibleBit : uint32_t {
     kVisMic        = 1u << 11,
     kVisDevices    = 1u << 12,
     kVisPin        = 1u << 13,
+    kVisNotifications = 1u << 14,
 };
 
 struct WidgetEntry {
@@ -203,6 +204,7 @@ float tileFixedWidthDip(const std::wstring& id, ClockFormat clockFmt, StripStyle
 std::wstring fmtBytesRate(double kbps, bool compact = false);
 std::wstring fmtGhz(double ghz);
 std::wstring fmtGib(double gib);
+std::wstring formatUnreadBadge(unsigned count);
 StripStyle parseStripStyle(std::wstring_view s);
 std::wstring stripStyleToString(StripStyle s);
 

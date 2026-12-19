@@ -144,3 +144,32 @@ func TestAppSpringReversalKeepsPositionAndVelocity(t *testing.T) {
 		t.Fatal("reversal kept scheduling frames")
 	}
 }
+
+func TestPluginEmptyStateOpensInstalledExamplesFolder(t *testing.T) {
+	a := newTestApp(t)
+	a.State["pendingPage"] = ""
+	a.State["plugins"] = []any{}
+	a.Page = PagePlugins
+	root := t.TempDir()
+	helloDir := filepath.Join(root, "Examples", "hello")
+	if err := os.MkdirAll(helloDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a.examplesBaseDir = root
+	var opened string
+	a.openExternal = func(target string) error {
+		opened = target
+		return nil
+	}
+	tt := ui.NewTester(a.View, 1200, 900)
+	tt.Frame()
+	if !tt.HasText("内附示例：Examples/hello") {
+		t.Fatal("plugin empty state did not display Examples/hello")
+	}
+	if err := tt.Click("打开示例目录"); err != nil {
+		t.Fatalf("click open examples folder: %v", err)
+	}
+	if opened != helloDir {
+		t.Fatalf("opened dir = %q, want %q", opened, helloDir)
+	}
+}
