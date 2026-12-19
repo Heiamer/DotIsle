@@ -169,6 +169,34 @@ int main() {
               "5. oversized DIB payload is dropped while metadata stays");
     }
 
+    // 6. Sensitive content heuristic toggle and explicit setPinned(id, bool)
+    {
+        ClipboardHistory h;
+        ClipboardPrivacyFlags pub{};
+        pub.sourceProcess = L"Code.exe";
+
+        CHECK(clipboardLooksSensitive(L"ghp_1234567890abcdefghijklmnop"), "6. detects GitHub PAT");
+        CHECK(clipboardLooksSensitive(L"-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"),
+              "6. detects PEM private key");
+        CHECK(!clipboardLooksSensitive(L"Regular clipboard sentence"), "6. normal text not flagged sensitive");
+
+        CHECK(h.recordText(L"ghp_1234567890abcdefghijklmnop", pub, 100, L"13:00") == nullptr,
+              "6. ignoreSensitive=true blocks secret token");
+
+        auto policy = h.policy();
+        policy.ignoreSensitive = false;
+        h.setPolicy(policy);
+        auto* allowed = h.recordText(L"ghp_1234567890abcdefghijklmnop", pub, 101, L"13:01");
+        CHECK(allowed != nullptr, "6. ignoreSensitive=false allows token capture");
+
+        std::wstring id = allowed->id;
+        CHECK(h.setPinned(id, true), "6. explicit setPinned(true)");
+        CHECK(h.pinnedCount() == 1, "6. pinned count is 1");
+        CHECK(h.setPinned(id, true), "6. idempotent setPinned(true)");
+        CHECK(h.setPinned(id, false), "6. explicit setPinned(false)");
+        CHECK(h.pinnedCount() == 0, "6. unpinned count back to 0");
+    }
+
     if (g_failures == 0) {
         std::printf("ALL_CLIPBOARD_TESTS_PASSED\n");
         return 0;

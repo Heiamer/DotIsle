@@ -130,6 +130,65 @@ int main() {
         CHECK(dropActionToString(DropAction::MoveToFolder) == L"move", "dropActionToString move");
     }
 
+    // 6. Safe path validation, TTL expiry, size limits, lifecycle config, and mock action adapter
+    {
+        CHECK(!isSafeShelfPath(L""), "rejects empty path");
+        CHECK(!isSafeShelfPath(L"relative/path.txt"), "rejects relative path");
+        CHECK(!isSafeShelfPath(L"C:\\Users\\..\\Windows\\win.ini"), "rejects traversal path");
+        CHECK(!isSafeShelfPath(L"\\\\server\\share\\file.txt"), "rejects UNC path");
+        CHECK(!isSafeShelfPath(L"\\\\.\\PhysicalDrive0"), "rejects device namespace");
+        CHECK(isSafeShelfPath(fileA.wstring()), "accepts valid local path");
+
+        struct MockAdapter : IShelfActionAdapter {
+            std::wstring openedPath;
+            std::vector<std::wstring> copiedPaths;
+            bool openContainingFolder(const std::wstring& path) override {
+                openedPath = path;
+                return true;
+            }
+            bool copyPathsToClipboard(const std::vector<std::wstring>& paths) override {
+                copiedPaths = paths;
+                return true;
+            }
+        };
+
+        ShelfStore store;
+        auto adapter = std::make_shared<MockAdapter>();
+        store.setActionAdapter(adapter);
+        store.setTtlMinutes(10);
+        store.setClearOnExit(true);
+        CHECK(!store.config().persistOnExit && store.config().clearOnExit, "clearOnExit synced with persistOnExit");
+
+        size_t staged = store.addPaths({fileA.wstring(), L"../bad.txt", fileB.wstring()}, true, 1000);
+        CHECK(staged == 2, "safe validation accepts 2 valid files and rejects traversal");
+        CHECK(store.totalSizeBytes() == 11 + 2048, "totalSizeBytes sums staged files");
+        CHECK(store.items()[0].fileType == L"PNG", "extracts uppercase extension as fileType");
+
+        ShelfConfig tight = store.config();
+        tight.maxSingleFileBytes = 1024;
+        tight.maxTotalBytes = 2000;
+        store.setConfig(tight);
+        CHECK(store.exceedsSingleFileLimit(store.items()[0]), "detects single file limit exceeded");
+        CHECK(store.exceedsTotalSizeLimit(), "detects total size limit exceeded");
+
+        CHECK(store.openContainingFolder(store.items()[0].id), "mock openContainingFolder succeeds");
+        CHECK(adapter->openedPath == store.items()[0].path, "mock adapter received exact path");
+        auto copied = store.copyPaths();
+        CHECK(copied.size() == 2 && adapter->copiedPaths.size() == 2, "mock copyPaths copied all items");
+
+        // Advance time by 5 minutes (< 10 min TTL) -> nothing pruned
+        CHECK(store.pruneExpired(1000 + 300) == 0, "no items expired before TTL");
+        // Refresh fileA at t=1500
+        store.addPaths({fileA.wstring()}, true, 1500);
+        // At t=1700, fileB (staged at 1000, age=700s >= 600s) expires, fileA (age=200s) survives
+        CHECK(store.pruneExpired(1700) == 1, "pruneExpired removes only expired item");
+        CHECK(store.size() == 1 && store.items()[0].displayName == L"report.pdf", "fresh item survives TTL");
+
+        // Disabled shelf rejects new drops
+        store.setEnabled(false);
+        CHECK(store.addPaths({fileB.wstring()}, true, 1800) == 0, "disabled shelf ignores addPaths");
+    }
+
     fs::remove_all(tmpDir, ec);
     if (g_failures == 0) {
         std::printf("shelf_test: ALL PASSED\n");

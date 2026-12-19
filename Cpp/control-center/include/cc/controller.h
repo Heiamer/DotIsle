@@ -80,6 +80,27 @@ private:
         std::size_t displayCount = 0;
         std::size_t pluginManifestCount = 0;
         std::size_t activePluginCardCount = 0;
+        bool clipboardEnabled = true;
+        bool clipboardIgnoreSensitive = true;
+        int clipboardHistoryLimit = 30;
+        std::string clipboardHotkey{};
+        int clipboardTotalCount = 0;
+        int clipboardPinnedCount = 0;
+        bool shelfEnabled = true;
+        bool shelfAutoExpandOnDrag = true;
+        bool shelfClearOnExit = true;
+        int shelfCount = 0;
+        std::uint64_t shelfTotalSizeBytes = 0;
+        bool unreadInboxEnabled = true;
+        bool unreadInboxIncludeIm = true;
+        bool unreadInboxIncludeSystem = true;
+        bool unreadInboxIncludeMail = true;
+        bool unreadInboxIncludePlugin = true;
+        int unreadInboxTotalUnread = 0;
+        int unreadInboxImUnread = 0;
+        int unreadInboxSystemUnread = 0;
+        int unreadInboxMailUnread = 0;
+        int unreadInboxPluginUnread = 0;
 
         bool operator==(const LayoutSignature&) const = default;
     };

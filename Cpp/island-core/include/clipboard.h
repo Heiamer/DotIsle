@@ -38,6 +38,7 @@ struct ClipboardPolicy {
     bool enabled = true;
     bool paused = false;
     bool autoPaste = false;
+    bool ignoreSensitive = true;
     size_t historyLimit = 30;
     size_t maxPinned = 50;
     size_t maxTextChars = 16384;
@@ -71,6 +72,7 @@ std::wstring clipboardMakeImagePreview(uint32_t width, uint32_t height, uint64_t
 std::wstring clipboardKindBadge(ClipboardKind kind);
 bool clipboardContainsInsensitive(std::wstring_view haystack, std::wstring_view needle);
 bool clipboardMatchesQuery(const ClipboardEntry& entry, std::wstring_view query);
+bool clipboardLooksSensitive(std::wstring_view text);
 
 class ClipboardHistory {
 public:
@@ -92,6 +94,7 @@ public:
                                       const ClipboardPrivacyFlags& privacy, uint64_t timestampMs,
                                       std::wstring_view timeLabel);
 
+    bool setPinned(std::wstring_view id, bool pinned);
     bool togglePin(std::wstring_view id);
     bool remove(std::wstring_view id);
     size_t clearUnpinned();
