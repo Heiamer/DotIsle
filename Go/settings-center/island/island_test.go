@@ -146,3 +146,65 @@ func TestSameDataDirNormalizesPortablePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestPersistentNamedPipeReuseAndReconnect(t *testing.T) {
+	name := testPipeName(t)
+	h := createTestPipe(t, name)
+	defer defaultClient.close()
+
+	connects := make(chan int, 4)
+	go func() {
+		// Session 1: serve 2 requests on one connection, then disconnect.
+		if err := windows.ConnectNamedPipe(h, nil); err != nil && err != windows.ERROR_PIPE_CONNECTED {
+			return
+		}
+		connects <- 1
+		buf := make([]byte, 4096)
+		for i := 0; i < 2; i++ {
+			var n uint32
+			if windows.ReadFile(h, buf, &n, nil) != nil {
+				return
+			}
+			resp := []byte(fmt.Sprintf("{\"success\":true,\"session\":1,\"seq\":%d}\n", i+1))
+			var written uint32
+			if windows.WriteFile(h, resp, &written, nil) != nil {
+				return
+			}
+			_ = windows.FlushFileBuffers(h)
+		}
+		_ = windows.DisconnectNamedPipe(h)
+
+		// Session 2: accept reconnect and serve 1 request.
+		if err := windows.ConnectNamedPipe(h, nil); err != nil && err != windows.ERROR_PIPE_CONNECTED {
+			return
+		}
+		connects <- 2
+		var n uint32
+		if windows.ReadFile(h, buf, &n, nil) != nil {
+			return
+		}
+		resp := []byte("{\"success\":true,\"session\":2,\"seq\":1}\n")
+		var written uint32
+		if windows.WriteFile(h, resp, &written, nil) != nil {
+			return
+		}
+		_ = windows.FlushFileBuffers(h)
+		_ = windows.DisconnectNamedPipe(h)
+	}()
+
+	out1, err := request("state", nil)
+	if err != nil || out1["session"] != float64(1) || out1["seq"] != float64(1) {
+		t.Fatalf("request 1 failed: out=%v err=%v", out1, err)
+	}
+	out2, err := request("state", nil)
+	if err != nil || out2["session"] != float64(1) || out2["seq"] != float64(2) {
+		t.Fatalf("request 2 did not reuse session 1: out=%v err=%v", out2, err)
+	}
+	out3, err := request("state", nil)
+	if err != nil || out3["session"] != float64(2) || out3["seq"] != float64(1) {
+		t.Fatalf("request 3 did not reconnect to session 2: out=%v err=%v", out3, err)
+	}
+	if len(connects) != 2 {
+		t.Fatalf("expected 2 pipe connections total, got %d", len(connects))
+	}
+}
