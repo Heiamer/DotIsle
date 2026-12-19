@@ -94,6 +94,73 @@ bool isSafeShelfPath(std::wstring_view raw) noexcept {
     return isWinDrive || isPosixAbs;
 }
 
+bool isSafeShelfOpenPath(std::wstring_view path) noexcept {
+    if (!isSafeShelfPath(path)) return false;
+
+    size_t start = 0;
+    size_t end = path.size();
+    while (start < end && (path[start] == L' ' || path[start] == L'\t' || path[start] == L'\r' || path[start] == L'\n'))
+        ++start;
+    while (end > start &&
+           (path[end - 1] == L' ' || path[end - 1] == L'\t' || path[end - 1] == L'\r' || path[end - 1] == L'\n'))
+        --end;
+    if (end - start >= 2 && path[start] == L'"' && path[end - 1] == L'"') {
+        ++start;
+        --end;
+    }
+    const std::wstring_view trimmed = path.substr(start, end - start);
+    if (trimmed.empty() || trimmed.size() > 2048) return false;
+
+    // Reject additional Windows device/extended prefixes and NTFS Alternate Data Streams (extra colons).
+    if (trimmed.starts_with(L"\\?") || trimmed.starts_with(L"/?") || trimmed.starts_with(L"\\.") ||
+        trimmed.starts_with(L"/.")) {
+        return false;
+    }
+    const bool isWinDrive =
+        trimmed.size() >= 3 &&
+        ((trimmed[0] >= L'A' && trimmed[0] <= L'Z') || (trimmed[0] >= L'a' && trimmed[0] <= L'z')) &&
+        trimmed[1] == L':' && (trimmed[2] == L'\\' || trimmed[2] == L'/');
+    if (isWinDrive) {
+        if (trimmed.find(L':', 2) != std::wstring_view::npos) return false;
+    } else if (trimmed.find(L':') != std::wstring_view::npos) {
+        return false;
+    }
+
+    // Trailing path separator indicates a directory path (no file extension to check).
+    if (trimmed.back() == L'\\' || trimmed.back() == L'/') return true;
+
+    const size_t sep = trimmed.find_last_of(L"\\/");
+    std::wstring_view fileName = (sep == std::wstring_view::npos) ? trimmed : trimmed.substr(sep + 1);
+    // Strip trailing dots and spaces to defeat Windows filename normalization bypasses (e.g. "evil.exe.").
+    while (!fileName.empty() && (fileName.back() == L'.' || fileName.back() == L' ')) {
+        fileName.remove_suffix(1);
+    }
+    if (fileName.empty()) return true;
+
+    const size_t dot = fileName.rfind(L'.');
+    if (dot == std::wstring_view::npos || dot == 0) return true;
+
+    const std::wstring_view rawExt = fileName.substr(dot);
+    if (rawExt.size() > 8) return true;
+
+    wchar_t lowerBuf[8]{};
+    for (size_t i = 0; i < rawExt.size(); ++i) {
+        wchar_t ch = rawExt[i];
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        lowerBuf[i] = ch;
+    }
+    const std::wstring_view ext(lowerBuf, rawExt.size());
+
+    static constexpr std::wstring_view kBlockedExtensions[] = {
+        L".exe", L".com", L".bat", L".cmd", L".ps1", L".psm1", L".vbs", L".vbe", L".js",  L".jse", L".wsf", L".wsh",
+        L".hta", L".scr", L".msi", L".msp", L".pif", L".lnk",  L".cpl", L".reg", L".inf", L".msc", L".jar",
+    };
+    for (std::wstring_view blocked : kBlockedExtensions) {
+        if (ext == blocked) return false;
+    }
+    return true;
+}
+
 std::wstring normalizePath(std::wstring_view raw) {
     size_t start = 0;
     size_t end = raw.size();

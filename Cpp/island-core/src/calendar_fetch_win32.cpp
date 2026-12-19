@@ -94,8 +94,20 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
 
     FetchResult res;
     if (!isValidSourceUrl(source.type, source.url)) {
-        res.error = "非法的日历订阅 URL（仅允许 http:// 或 https://）";
+        res.error = "非法的日历订阅 URL（仅允许公网 HTTP/HTTPS，CalDAV 须使用 HTTPS）";
         return res;
+    }
+    const bool hasCredentials = !source.username.empty() || !source.credentialRef.empty();
+    if (hasCredentials) {
+        bool isHttpsPrefix =
+            source.url.size() > 8 && (source.url[0] == 'h' || source.url[0] == 'H') &&
+            (source.url[1] == 't' || source.url[1] == 'T') && (source.url[2] == 't' || source.url[2] == 'T') &&
+            (source.url[3] == 'p' || source.url[3] == 'P') && (source.url[4] == 's' || source.url[4] == 'S') &&
+            source.url[5] == ':' && source.url[6] == '/' && source.url[7] == '/';
+        if (!isHttpsPrefix) {
+            res.error = "携带认证凭据的日历订阅仅允许使用 HTTPS";
+            return res;
+        }
     }
 
 #ifndef _WIN32
@@ -119,6 +131,10 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
     }
     if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) {
         res.error = "日历订阅仅支持 HTTP/HTTPS 协议";
+        return res;
+    }
+    if ((source.type == SourceType::CalDav || hasCredentials) && uc.nScheme != INTERNET_SCHEME_HTTPS) {
+        res.error = "CalDAV 或携带认证凭据的日历订阅仅允许使用 HTTPS";
         return res;
     }
 
@@ -145,13 +161,23 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
         return res;
     }
 
+    bool hasAuthHeader = false;
     std::wstring headers = L"Accept: text/calendar, text/plain, */*\r\n";
-    if (source.type == SourceType::CalDav && !source.username.empty() && !source.credentialRef.empty()) {
+    if (uc.nScheme == INTERNET_SCHEME_HTTPS && source.type == SourceType::CalDav && !source.username.empty() &&
+        !source.credentialRef.empty()) {
         const std::string secret = resolveEnvPlaceholder(source.credentialRef);
         if (!secret.empty()) {
             const std::string token = base64Encode(source.username + ":" + secret);
             headers += L"Authorization: Basic " + utf8ToWideLocal(token) + L"\r\n";
+            hasAuthHeader = true;
         }
+    }
+
+    DWORD redirectPolicy =
+        hasAuthHeader ? WINHTTP_OPTION_REDIRECT_POLICY_NEVER : WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    if (!WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy))) {
+        res.error = "配置日历请求重定向策略失败";
+        return res;
     }
 
     if (!WinHttpSendRequest(request.h, headers.c_str(), static_cast<DWORD>(headers.size()), WINHTTP_NO_REQUEST_DATA, 0,
