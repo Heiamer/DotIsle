@@ -6,7 +6,7 @@ var featureCommands = map[string][]string{
 	"media":         {"media", "favorite", "neteaseEnableSilent", "playbackProgressPreview", "musicLayoutPreview"},
 	"timers":        {"timerCreate", "timerAction", "timerWorkflowEdit", "workflowTemplateSave", "workflowTemplateDelete", "focusResume", "focusResumeDismiss"},
 	"todos":         {"todos", "todoSave", "todoRestore", "todoComplete", "todoDelete", "todoSnooze", "quickReminderPreview", "quickReminderCommit"},
-	"notifications": {"toggleNotifications", "notificationPreview", "notificationSourceIcon", "historyClear", "historyOpen", "soundPreview", "deviceSoundPreview", "devicePreview", "osdPreview", "soundSelect", "resetBuiltinSounds", "appRuleSave", "appRuleAction", "appRuleClearUsage", "foregroundInfo"},
+	"notifications": {"toggleNotifications", "notificationPreview", "notificationRecheck", "notificationSourceIcon", "historyClear", "historyOpen", "soundPreview", "deviceSoundPreview", "devicePreview", "osdPreview", "soundSelect", "resetBuiltinSounds", "appRuleSave", "appRuleAction", "appRuleClearUsage", "foregroundInfo"},
 	"system":        {"toggleMicMute", "widgetVolume", "weatherSetCity", "weatherLocate", "weatherRefresh", "collectLogs", "synchronize", "clearError"},
 	"settings":      {"settings", "settingsFocus", "update", "resetMotion", "resetAppearance", "resetSettingsColors", "toggleAutoStart"},
 	"extensions":    {"extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure", "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger", "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"},

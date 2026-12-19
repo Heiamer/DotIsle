@@ -13,6 +13,7 @@
 #include "ai_quota.h"
 #include "updater.h"
 #include "weather.h"
+#include "clipboard.h"
 #include <map>
 
 namespace island {
@@ -38,6 +39,9 @@ private:
     Notifications notifications;
     Sounds sounds;
     QuickBinding binding;
+    ClipboardHistory clipboard;
+    Text clipboardHotkeyError;
+    bool dirtyClipboardPins = false;
     AiQuotaMonitor quotaMonitor;
     UpdaterService updater;
     struct Delivery { unsigned sequence; Text kind; Activity card; bool record; };
@@ -106,6 +110,9 @@ private:
     a11y::AlertTimer noticeTimer;
     a11y::TimingConfig timingConfig() const;
     void publish(bool animate = false);
+    void applyClipboardPolicy();
+    void saveClipboardPins();
+    void drainClipboardCaptured();
     void refreshDisplays();
     void rememberPosition();
     bool configure(View command,const Object& value);
