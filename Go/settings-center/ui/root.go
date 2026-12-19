@@ -12,6 +12,7 @@ import (
 
 	"dotisle/settings/desktop"
 	"dotisle/settings/diagnostics"
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"

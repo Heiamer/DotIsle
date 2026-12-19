@@ -172,8 +172,8 @@ inline Control panelHit(const PanelGeometry& panel, float xpos, float ypos) {
 
 inline Box extensionButtonBox(float w, float h, unsigned index, unsigned count) {
     if (count == 0 || index >= count || w < 72.f || h < 76.f) return {};
-    const auto track = surface_layout::action(w,count,index);
-    return {track.start, h-43.f, track.length, 32.f};
+    const auto track = surface_layout::action(w, count, index);
+    return {track.start, h - 43.f, track.length, 32.f};
 }
 
 inline Control extensionButtonControl(unsigned index) {
@@ -216,9 +216,7 @@ inline std::wstring pluginActionKey(const Activity& card, Control control) {
 
 struct ActivityLayout {
     static constexpr float width = 404.f, height = 168.f;
-    static float fitScale(float w, float h) {
-        return surface_layout::fit(w,h,width,height);
-    }
+    static float fitScale(float w, float h) { return surface_layout::fit(w, h, width, height); }
 
     static Control hit(const Activity& card, float w, float h, float x, float y) {
         for (unsigned index = 0; index < card.buttons.size(); ++index) {
@@ -265,17 +263,15 @@ struct ActivityLayout {
         float sideW = std::max(44.f, std::floor((avail - primaryW - gap * 2.f) * 0.5f));
         float y = std::max(96.f, h - 16.f - 34.f);
         float thirdX = x0 + primaryW + gap + sideW + gap;
-        return {{
-            {Control::primary, {x0, y, primaryW, 34.f}},
-            {Control::auxiliary, {x0 + primaryW + gap, y, sideW, 34.f}},
-            {Control::settings, {thirdX, y, w - x0 - thirdX, 34.f}}
-        }};
+        return {{{Control::primary, {x0, y, primaryW, 34.f}},
+                 {Control::auxiliary, {x0 + primaryW + gap, y, sideW, 34.f}},
+                 {Control::settings, {thirdX, y, w - x0 - thirdX, 34.f}}}};
     }
 
     static std::array<Box, 2> quotaButtons(float w, float h) {
-        const auto left = surface_layout::action(w,2,0);
-        const auto right = surface_layout::action(w,2,1);
-        return {{{left.start,h-48.f,left.length,34.f}, {right.start,h-48.f,right.length,34.f}}};
+        const auto left = surface_layout::action(w, 2, 0);
+        const auto right = surface_layout::action(w, 2, 1);
+        return {{{left.start, h - 48.f, left.length, 34.f}, {right.start, h - 48.f, right.length, 34.f}}};
     }
 
     static std::array<std::pair<Control, Box>, 3> residentButtons(float w, float h) {

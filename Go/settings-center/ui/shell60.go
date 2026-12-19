@@ -6,6 +6,7 @@ package ui
 
 import (
 	"dotisle/settings/desktop"
+	"dotisle/settings/i18n"
 	"dotisle/settings/themes"
 	"fmt"
 	"math"
@@ -683,7 +684,7 @@ func (a *App) content60(c *ui.Context, t *tokens60, contentLeft, contentTop, w, 
 	body.Clip()
 	body.Children(func() {
 		if base == PageIsland60 {
-			a.island60Workspace(c, t, bodyW, max(float32(0), clipBottom-clipTop))
+			a.island60Workspace(c, t, bodyW, frame.Height)
 			return
 		}
 		scroller := ui.Scroll(c).Scrollbars(true).Fill().TrackScroll(&a.Scroll[base])

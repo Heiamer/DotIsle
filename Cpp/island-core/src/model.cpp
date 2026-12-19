@@ -1767,8 +1767,8 @@ void Model::publish(bool animate) {
         next.persistent = std::move(pcfg);
         // 仅由点屿自身设置（Animation / ReduceMotionEnabled / persistent.reduced_motion）控制动效，
         // 不被 Windows 性能选项 SPI_GETCLIENTAREAANIMATION 静默杀死（与 host.cpp / app_motion.go 一致）。
-        next.animation = a11y::isAppMotionAllowed(configAnimationEnabled, configReduceMotionEnabled,
-                                                  next.persistent.reducedMotion);
+        next.animation =
+            a11y::isAppMotionAllowed(configAnimationEnabled, configReduceMotionEnabled, next.persistent.reducedMotion);
         // 统一同步硬件遥测、麦克风、电池与 AI 额度快照供常驻拼接长条直接读取
         next.residentCpu = metrics.cpuPercent;
         next.residentCpuFreqGhz = metrics.cpuFreqGhz;
@@ -1799,7 +1799,9 @@ void Model::publish(bool animate) {
         };
         if (!next.quotaRows.empty()) {
             for (const auto& q : next.quotaRows) {
-                const float pct = q.hourPct < 0 ? q.weekPct : q.weekPct < 0 ? q.hourPct : std::min(q.hourPct, q.weekPct);
+                const float pct = q.hourPct < 0   ? q.weekPct
+                                  : q.weekPct < 0 ? q.hourPct
+                                                  : std::min(q.hourPct, q.weekPct);
                 addGauge(q.provider, static_cast<int>(std::lround(pct)));
             }
         } else if (!testPipe()) {
@@ -1834,33 +1836,37 @@ void Model::publish(bool animate) {
     next.motion.mass = std::clamp(spring.GetNamedNumber(L"Mass", 0.8), 0.3, 2.);
     next.motion.damping = std::clamp(spring.GetNamedNumber(L"Damping", 28), 10., 80.);
     next.satelliteEnabled = config.GetNamedBoolean(L"IslandDualSatellite");
-    if (noticeKind.empty() && components.size()>1) {
-        auto index = std::ranges::find(components,selected)-components.begin();
-        next.secondary = components[(index+1)%components.size()];
+    if (noticeKind.empty() && components.size() > 1) {
+        auto index = std::ranges::find(components, selected) - components.begin();
+        next.secondary = components[(index + 1) % components.size()];
         if (next.hasSatellite() && next.secondary.starts_with(L"timer:")) {
             Activity timer;
-            focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items,next.secondary.substr(6))),timer);
+            focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items, next.secondary.substr(6))), timer);
             next.satelliteLabel = timer.value;
-            if (!timer.timerIndefinite) next.satellitePercent = static_cast<int>(std::lround(timer.progress*100));
-            next.satellitePaused = !timer.running && timer.primary==L"resume";
-        } else if (next.hasSatellite() && next.secondary==L"todos") {
-            const unsigned done = std::min(todo.todoTotalCount,todo.todoDoneCount);
-            const auto left = todo.todoTotalCount-done;
-            next.satelliteLabel = left>99 ? L"99+" : std::to_wstring(left);
-            if (todo.todoTotalCount) next.satellitePercent = static_cast<int>(100.*done/todo.todoTotalCount);
+            if (!timer.timerIndefinite) next.satellitePercent = static_cast<int>(std::lround(timer.progress * 100));
+            next.satellitePaused = !timer.running && timer.primary == L"resume";
+        } else if (next.hasSatellite() && next.secondary == L"todos") {
+            const unsigned done = std::min(todo.todoTotalCount, todo.todoDoneCount);
+            const auto left = todo.todoTotalCount - done;
+            next.satelliteLabel = left > 99 ? L"99+" : std::to_wstring(left);
+            if (todo.todoTotalCount) next.satellitePercent = static_cast<int>(100. * done / todo.todoTotalCount);
         } else if (next.hasSatellite() && next.secondary.starts_with(L"practice:")) {
-            next.satelliteLabel = next.secondary==L"practice:first" ? L"A" : L"B";
-        } else if (next.hasSatellite() && (next.secondary.starts_with(L"plugin:") || next.secondary.starts_with(L"api:"))) {
+            next.satelliteLabel = next.secondary == L"practice:first" ? L"A" : L"B";
+        } else if (next.hasSatellite() &&
+                   (next.secondary.starts_with(L"plugin:") || next.secondary.starts_with(L"api:"))) {
             Activity extra;
-            if (extensions.present(next.secondary,extra)) {
+            if (extensions.present(next.secondary, extra)) {
                 next.satelliteLabel = next.secondary.starts_with(L"plugin:") ? L"插件" : L"API";
-                if (!extra.title.empty() && extra.title.front()>=0x4e00 && extra.title.front()<=0x9fff)
-                    next.satelliteLabel = extra.title.substr(0,1);
+                if (!extra.title.empty() && extra.title.front() >= 0x4e00 && extra.title.front() <= 0x9fff)
+                    next.satelliteLabel = extra.title.substr(0, 1);
                 float progress = extra.displayIndeterminate ? -1.f : extra.displayProgress;
                 for (const auto& block : extra.blocks) {
-                    if (block.kind == L"progress") { progress = block.value; break; }
+                    if (block.kind == L"progress") {
+                        progress = block.value;
+                        break;
+                    }
                 }
-                if (progress>=0) next.satellitePercent = static_cast<int>(std::lround(std::min(1.f,progress)*100));
+                if (progress >= 0) next.satellitePercent = static_cast<int>(std::lround(std::min(1.f, progress) * 100));
             }
         }
     }
@@ -2228,11 +2234,13 @@ void Model::snapshot(const Object& state) {
     bool music = activity->card == Card::music;
     float nominal = activity->hasSatellite() ? 288.f : 250.f;
     bool measured = music && (live || !activity->autoCompact);
-    state.SetNamedValue(L"compactTargetWidth",num(measured ? server.compactTarget.load() : nominal));
-    state.SetNamedValue(L"compactWidth",num(measured ? server.compactWidth.load() : nominal));
-    state.SetNamedValue(L"compactSecondary",str(music && live && !activity->mini ?
-        live->secondaryLyric(activity->compactTranslation, activity->chineseTwoLine) : View{}));
-    state.SetNamedValue(L"compactHeight",num(activity->mini ? 14 : 42));
+    state.SetNamedValue(L"compactTargetWidth", num(measured ? server.compactTarget.load() : nominal));
+    state.SetNamedValue(L"compactWidth", num(measured ? server.compactWidth.load() : nominal));
+    state.SetNamedValue(L"compactSecondary",
+                        str(music && live && !activity->mini
+                                ? live->secondaryLyric(activity->compactTranslation, activity->chineseTwoLine)
+                                : View{}));
+    state.SetNamedValue(L"compactHeight", num(activity->mini ? 14 : 42));
     Array list;
     for (auto& component : components)
         list.Append(str(component));
@@ -2366,13 +2374,13 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
-    state.SetNamedValue(L"version",str(L"5.6.3"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.6.3"));
-    state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
-    state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
-    state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
-    state.SetNamedValue(L"softwareUpdate",updater.snapshot());
-    state.SetNamedValue(L"updateGlowActive",flag(activity->updateGlow));
+    state.SetNamedValue(L"version", str(L"5.6.3"));
+    state.SetNamedValue(L"bundleVersion", str(L"5.6.3"));
+    state.SetNamedValue(L"processId", num(GetCurrentProcessId()));
+    state.SetNamedValue(L"updateChannel", str(field(config, L"UpdateChannel", L"stable")));
+    state.SetNamedValue(L"updateSource", str(field(config, L"UpdateSource", L"gitcode")));
+    state.SetNamedValue(L"softwareUpdate", updater.snapshot());
+    state.SetNamedValue(L"updateGlowActive", flag(activity->updateGlow));
     if (practice.active) {
         state.SetNamedValue(L"gesturePractice", practice.state());
     }
@@ -2844,12 +2852,12 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         response.SetNamedValue(L"synchronized", flag(true));
     } else if (command == L"collectLogs") {
         Object diag;
-        diag.SetNamedValue(L"version",str(L"5.6.3"));
-        diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
-        diag.SetNamedValue(L"dataDirectory",str(server.data));
-        diag.SetNamedValue(L"displays",monitors);
-        diag.SetNamedValue(L"taskbarMode",flag(config.GetNamedBoolean(L"TaskbarModeEnabled")));
-        diag.SetNamedValue(L"lastError",error.empty() ? nil() : str(error));
+        diag.SetNamedValue(L"version", str(L"5.6.3"));
+        diag.SetNamedValue(L"processId", num(GetCurrentProcessId()));
+        diag.SetNamedValue(L"dataDirectory", str(server.data));
+        diag.SetNamedValue(L"displays", monitors);
+        diag.SetNamedValue(L"taskbarMode", flag(config.GetNamedBoolean(L"TaskbarModeEnabled")));
+        diag.SetNamedValue(L"lastError", error.empty() ? nil() : str(error));
         if (!directory.empty()) {
             auto out = directory / L"dotisle-diagnostics.json";
             try {
