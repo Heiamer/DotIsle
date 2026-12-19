@@ -608,6 +608,62 @@ static void checkPluginButtons() {
     expect(ActivityLayout::hit(disabled,404,168,box.left+1,box.top+1)==Control::none,"disabled button never activates");
 }
 
+static void checkSmartDefaultsAndUpgradePreservation() {
+    auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-defaults-test-");
+    struct Cleanup { Path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); } } cleanup{root};
+    std::filesystem::create_directories(root);
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE",L"1");
+    struct EnvReset { ~EnvReset() { SetEnvironmentVariableW(L"DOTISLE_TEST_STORE",nullptr); } } envReset;
+    auto host = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+    expect(host!=nullptr,"defaults test host");
+    struct HostCleanup { HWND hwnd; ~HostCleanup() { DestroyWindow(hwnd); } } hostCleanup{host};
+
+    // 1. Fresh install: IslandKeepVisibleEnabled, IslandResidentShowTime, BrowserMediaEnabled enabled; IgnoredSources empty.
+    {
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.cpp.defaults";
+        server.data = root/L"fresh";
+        server.inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        server.wake.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        Model model(server,host);
+        Object state;
+        model.snapshot(state);
+        auto cfg = state.GetNamedObject(L"settings");
+        expect(cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled",false),"fresh install keeps island visible");
+        expect(cfg.GetNamedBoolean(L"IslandResidentShowTime",false),"fresh install shows resident time");
+        expect(cfg.GetNamedBoolean(L"BrowserMediaEnabled",false),"fresh install enables browser media");
+        expect(cfg.GetNamedArray(L"IgnoredSources").Size()==0,"fresh install does not ignore Browser");
+        auto policy = server.mediaPolicy.load();
+        expect(policy && policy->browser && policy->allows(L"chrome.exe",{}) && policy->allows(L"msedge.exe",{}) && policy->allows(L"firefox.exe",{}),"fresh install allows browser media");
+    }
+
+    // 2. Existing settings.json: custom visibility and browser media choices are preserved on upgrade.
+    {
+        auto upgradeDir = root/L"upgrade";
+        std::filesystem::create_directories(upgradeDir);
+        saveJson(upgradeDir/L"settings.json",Object::Parse(LR"({
+            "IslandKeepVisibleEnabled":false,
+            "BrowserMediaEnabled":false,
+            "IgnoredSources":["Browser"]
+        })"));
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.cpp.upgrade";
+        server.data = upgradeDir;
+        server.inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        server.wake.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        Model model(server,host);
+        Object state;
+        model.snapshot(state);
+        auto cfg = state.GetNamedObject(L"settings");
+        expect(!cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled",true),"upgrade preserves IslandKeepVisibleEnabled=false");
+        expect(!cfg.GetNamedBoolean(L"BrowserMediaEnabled",true),"upgrade preserves BrowserMediaEnabled=false");
+        auto ignored = cfg.GetNamedArray(L"IgnoredSources");
+        expect(ignored.Size()==1 && ignored.GetStringAt(0)==L"Browser","upgrade preserves IgnoredSources Browser");
+        auto policy = server.mediaPolicy.load();
+        expect(policy && !policy->browser && !policy->allows(L"chrome.exe",{}),"upgrade preserves browser exclusion");
+    }
+}
+
 static void checkTelemetryWorker() {
     // 1. Verify background worker reacts to devicesChanged without 3s timer and signals wakeup only on change
     {
@@ -678,6 +734,7 @@ int main() {
     try {
         checkAbi();
         checkDisplayLinks();
+        checkSmartDefaultsAndUpgradePreservation();
         checkPluginButtons();
         checkSounds();
         checkSources();
