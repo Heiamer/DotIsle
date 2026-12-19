@@ -38,6 +38,8 @@ int runSinglePointerTests() {
 
         SP_CHECK(!boxesOverlap(centerBox, island::ActivityLayout::closeBox(w)), "1. center box disjoint from closeBox");
         SP_CHECK(!boxesOverlap(centerBox, island::ActivityLayout::todoNewBox(w)), "1. center box disjoint from todoNewBox");
+        SP_CHECK(!boxesOverlap(centerBox, island::ActivityLayout::inboxMarkAllBox(w)), "1. center box disjoint from inboxMarkAllBox");
+        SP_CHECK(!boxesOverlap(centerBox, island::ActivityLayout::clipboardPauseBox(w)), "1. center box disjoint from clipboardPauseBox");
         SP_CHECK(!boxesOverlap(centerBox, island::MusicLayout::sessionBox(w)), "1. center box disjoint from sessionBox");
         SP_CHECK(!boxesOverlap(musicCornerBox, island::MusicLayout::sessionBox(w)), "1. music corner box disjoint from sessionBox");
     }
