@@ -106,7 +106,9 @@ func (e *musicEditor) refresh() {
 	}
 	_, elements, height, err := decodeLayout(e.Draft, e.BaseLayout, e.FontSize)
 	if err != nil {
-		e.Error = err.Error()
+		ue := mapUIError("解析布局", err)
+		logMappedError("布局编辑器", ue)
+		e.Error = ue.Summary
 		return
 	}
 	e.Geometry, e.Height, e.Cache = elements, height, key
@@ -140,7 +142,9 @@ func (e *musicEditor) record(before string) {
 func (e *musicEditor) restore(raw string) {
 	var restored musicLayout
 	if err := json.Unmarshal([]byte(raw), &restored); err != nil {
-		e.Error = err.Error()
+		ue := mapUIError("撤销布局变更", err)
+		logMappedError("布局编辑器", ue)
+		e.Error = ue.Summary
 		return
 	}
 	e.Draft = restored
@@ -149,7 +153,9 @@ func (e *musicEditor) restore(raw string) {
 func (e *musicEditor) restoreSaved() {
 	var restored musicLayout
 	if err := json.Unmarshal([]byte(e.Baseline), &restored); err != nil {
-		e.Error = err.Error()
+		ue := mapUIError("恢复初始布局", err)
+		logMappedError("布局编辑器", ue)
+		e.Error = ue.Summary
 		return
 	}
 	e.edit(func(l *musicLayout) { *l = restored }, false)
@@ -237,7 +243,7 @@ func (a *App) applyMusicLayout() {
 	}
 	_, _, _, err := decodeLayout(e.Draft, e.BaseLayout, e.FontSize)
 	if err != nil {
-		e.Error = err.Error()
+		e.Error = a.inlineMappedError("布局编辑器", "校验布局", err)
 		return
 	}
 	raw := layoutJSON(e.Draft)
@@ -249,7 +255,7 @@ func (a *App) applyMusicLayout() {
 		a.applyAsync(func() {
 			e.Pending = false
 			if err != nil {
-				e.Error = err.Error()
+				e.Error = a.inlineMappedError("布局编辑器", "保存布局", err)
 				return
 			}
 			if reply["success"] != true {
@@ -274,7 +280,9 @@ func (a *App) seedCustomLayoutStyles(l *musicLayout) {
 func (e *musicEditor) resetLayout(stylesOnly bool) {
 	draft, _, _, err := decodeLayout(nil, e.BaseLayout, e.FontSize)
 	if err != nil {
-		e.Error = err.Error()
+		ue := mapUIError("重置布局", err)
+		logMappedError("布局编辑器", ue)
+		e.Error = ue.Summary
 		return
 	}
 	e.edit(func(layout *musicLayout) {
@@ -293,7 +301,7 @@ func (a *App) musicLayoutEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 	if a.musicEditor == nil {
 		draft, elements, height, err := decodeLayout(a.settings()["MusicCustomLayout"], a.leafString("MusicExpandedLayout", "Console"), a.leafFloat("FontSize", 14))
 		if err != nil {
-			Label(c, "布局编辑器加载失败："+err.Error(), x, y, 13, p.Scheme.Error, false, w)
+			Label(c, a.inlineMappedError("布局编辑器", "布局编辑器加载", err), x, y, 13, p.Scheme.Error, false, w)
 			return y + 60
 		}
 		if !draft.Enabled {

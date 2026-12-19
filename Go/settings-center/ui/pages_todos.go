@@ -292,7 +292,7 @@ func (a *App) sendTodoSave() {
 		a.applyAsync(func() {
 			switch {
 			case err != nil:
-				todoDialogDraft.err = err.Error()
+				todoDialogDraft.err = a.inlineMappedError("待办", "保存待办", err)
 			default:
 				if ok, _ := reply["success"].(bool); ok || reply["success"] == nil {
 					a.todoDialog = false // success: the dialog closes

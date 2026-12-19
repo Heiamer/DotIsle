@@ -25,8 +25,8 @@ func DefaultIslandEditor() IslandEditor {
 		TopGap:               12,
 		ExpandedCornerRadius: 38,
 		DualSatellite:        true,
-		ModuleOrder:          []string{"music", "devices", "verification", "focus", "quota"},
-		ModuleVisibility:     map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false},
+		ModuleOrder:          []string{"music", "devices", "verification", "focus", "quota", "clipboard"},
+		ModuleVisibility:     map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false, "clipboard": true},
 	}
 }
 
