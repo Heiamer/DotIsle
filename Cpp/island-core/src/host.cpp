@@ -26,6 +26,8 @@
 #include <cstdio>
 #include <format>
 #include <winrt/base.h>
+#include <winrt/Windows.UI.ViewManagement.h>
+#include "text_scale.h"
 
 namespace island {
 using Clock = std::chrono::steady_clock;
@@ -452,6 +454,7 @@ struct SideDockHost {
 
 struct Host {
     static constexpr UINT trayMessage = WM_APP+50;
+    static constexpr UINT textScaleChanged = WM_APP+51;
     NOTIFYICONDATAW icon{};
     UINT trayCreated = RegisterWindowMessageW(L"TaskbarCreated");
     bool demoDual = false, hovering = false;
@@ -490,6 +493,8 @@ struct Host {
     bool morphing = false, regionDual = false, hiddenMini = false, regionGlow = false, swiping = false;
     float regionW = 0.f, regionH = 0.f, regionY = -1.f;
     UINT dpi = 96;
+    float textScale = 1.f;
+    TextScaleSubscription textScaleSub;
     Clock::time_point activity = Clock::now(), track = activity-std::chrono::seconds(2);
     Clock::time_point sampled = activity;
     Clock::time_point missing = activity;
@@ -729,6 +734,7 @@ struct Host {
             sample.previewGap = request->gap;
             sample.hover = sample.pressed = Control::none;
             sample.rippleAge = 2;
+            sample.textScale = textScale;
             try {
                 if (request->mode!=2 && !request->progress) sample.width = renderer.compactWidth(sample);
                 png = renderer.preview(sample,request->progress);
@@ -1502,9 +1508,16 @@ struct Host {
                 host->position();
                 host->settings.send(L"displays");
                 break;
+            case textScaleChanged:
+                host->textScale = host->textScaleSub.current();
+                host->frame.textScale = host->textScale;
+                host->dirty = true;
+                return 0;
             case WM_SETTINGCHANGE:
                 a11y::refreshSystemClientAreaAnimation();
                 host->invalidateTaskbarCache();
+                host->textScale = host->textScaleSub.current();
+                host->frame.textScale = host->textScale;
                 if (key==SPI_SETWORKAREA) {
                     host->invalidateDisplays();
                     host->position();
@@ -1661,6 +1674,8 @@ struct Host {
             wc.lpszClassName,L"点屿 · DotIsle",WS_POPUP,0,0,static_cast<int>(canvasWidth),static_cast<int>(canvasHeight),nullptr,nullptr,wc.hInstance,nullptr);
         if (!window) throw HRESULT_FROM_WIN32(GetLastError());
         SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));
+        textScale = textScaleSub.start(window, textScaleChanged);
+        frame.textScale = textScale;
         position();
         if (!settings.start(window,standalone)) { closing = true; return; }
         refreshActivity(false);
@@ -1693,6 +1708,7 @@ struct Host {
     }
 
     ~Host() {
+        textScaleSub.stop();
         if (window) ShowWindow(window, SW_HIDE);
         if (icon.hWnd) { Shell_NotifyIconW(NIM_DELETE, &icon); icon.hWnd = nullptr; }
         quick.close();
@@ -2363,7 +2379,8 @@ struct Host {
                         auto effectiveCfg = buildEffectivePersistent(card);
                         const float satReserve = frame.dual ? 64.f : 0.f;
                         effectiveCfg.stripMaxWidth = std::min(effectiveCfg.stripMaxWidth, static_cast<int>(canvasWidth - 28.f - satReserve));
-                        auto strip = persistent::buildStripTiles(effectiveCfg, monW);
+                        frame.textScale = textScale;
+                        auto strip = persistent::buildStripTiles(effectiveCfg, monW, textScale);
                         if (!strip.tiles.empty()) {
                             frame.persistentShape = persistent::Shape::TierS_Strip;
                             frame.stripTiles = std::move(strip.tiles);
