@@ -152,7 +152,7 @@ func (a *App) mail60Page(c *ui.Context, x, y, w float32) float32 {
 		steps := []struct{ idx, title, desc string }{
 			{"1", "开启 IMAP 服务", "登录网页版邮箱「设置 → 账户与安全」，开启 IMAP/SMTP 服务。"},
 			{"2", "生成专用授权码", "申请并复制 16 位 IMAP 授权码，勿使用主邮箱登录密码。"},
-			{"3", "Windows 级加密保存", "凭据经系统 DPAPI 仅当前用户隔离加密，只读检索不标已读。"},
+			{"3", "Windows 级加密保存", "凭据由当前 Windows 账户独立加密保存，仅只读检索验证码，不标记已读。"},
 		}
 		sw := (w - 44 - 24) / 3
 		for i, st := range steps {

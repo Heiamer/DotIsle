@@ -110,6 +110,7 @@ func (a *App) extensionSettings(c *ui.Context, p *Palette, x, y, w float32) floa
 				a.toggleExtension(extension.id, !enabled)
 			}
 		}).Disabled(!available)
+		a.markSettingControl(c, p, "ext:"+extension.id, x, rowY, w, rowH)
 	}
 	return a.extensionPluginRows(c, &t, x, y+rowH*float32(len(extensions60)), w)
 }

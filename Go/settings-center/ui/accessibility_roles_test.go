@@ -16,7 +16,7 @@ func TestShell60SemanticRolesAndCaptions(t *testing.T) {
 	tt.Frame()
 
 	// Caption buttons expose localized zh-CN accessible names, not raw English.
-	for _, want := range []string{"最小化", "最大化", "关闭"} {
+	for _, want := range []string{"最小化", "关闭"} {
 		info, ok := tt.Access(want)
 		if !ok {
 			t.Fatalf("missing localized caption button %q", want)

@@ -145,8 +145,10 @@ func TestWidgetLibraryAddCommandCarriesSelections(t *testing.T) {
 			got, _ = value.(map[string]any)
 		}
 	}
-	tt := widgetLibraryTester(app, 900, 320)
-	for _, label := range []string{"音乐与桌搭", "特大 4×4", "纯黑曜石"} {
+	tt := ui.NewTester(func(c *ui.Context) {
+		app.appleWidgetsGallery(c, 0, 0, 900)
+	}, 900, 760)
+	for _, label := range []string{"音乐与桌搭 (10)", "特大 4×4", "纯黑曜石"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("click %q: %v", label, err)
 		}
@@ -156,8 +158,8 @@ func TestWidgetLibraryAddCommandCarriesSelections(t *testing.T) {
 		t.Fatalf("selections = category %q size %q material %q", app.widgetLibraryCategory(),
 			app.widgetLibrarySize(), app.widgetLibraryMaterial())
 	}
-	if err := tt.Click("+ 添加到桌面"); err != nil {
-		t.Fatalf("click add: %v", err)
+	if err := tt.Click("添加到桌面"); err != nil {
+		t.Fatalf("click card add: %v", err)
 	}
 	if got == nil {
 		t.Fatal("widgetAdd command was not sent")
@@ -284,7 +286,9 @@ func TestWidgetLibraryNoResultsNeverAddsHiddenKind(t *testing.T) {
 		}
 	}
 	app.widgetLibraryState().query = "没有这个组件zzz"
-	tt := widgetLibraryTester(app, 900, 320)
+	tt := ui.NewTester(func(c *ui.Context) {
+		app.appleWidgetsGallery(c, 0, 0, 900)
+	}, 900, 760)
 	tt.Frame()
 	if entries := app.widgetLibraryEntries(); len(entries) != 0 {
 		t.Fatalf("no-result entries = %v", widgetEntryKinds(entries))
@@ -292,13 +296,17 @@ func TestWidgetLibraryNoResultsNeverAddsHiddenKind(t *testing.T) {
 	if app.widgetLibraryState().selected != "" {
 		t.Fatalf("no-result selection = %q, want cleared", app.widgetLibraryState().selected)
 	}
-	if !tt.HasText("未选择组件") {
-		t.Error("panel should state that nothing is selected")
+	if !tt.HasText("没有匹配的组件") {
+		t.Error("gallery should state that no widgets match")
 	}
-	// A disabled button still accepts a click event but must not run its handler.
-	_ = tt.Click("+ 添加到桌面")
+	if tt.HasText("+ 添加到桌面") {
+		t.Error("duplicate top-bar add button should not exist")
+	}
+	if _, ok := tt.Find("添加到桌面"); ok {
+		t.Error("no-result state should not render any add button")
+	}
 	if got != nil {
-		t.Fatalf("no-result add sent %v, want no command", got)
+		t.Fatalf("no-result state sent %v, want no command", got)
 	}
 	// Clearing restores a real selection but still sends nothing by itself.
 	app.widgetLibraryState().query = ""
@@ -314,8 +322,9 @@ func TestWidgetLibraryNoResultsNeverAddsHiddenKind(t *testing.T) {
 func TestWidgetLibraryAddUsesExplicitSelectedKind(t *testing.T) {
 	app := newTestApp(t)
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
-	app.setWidgetLibrarySelection("weather") // not the first catalog kind
+	app.widgetLibraryState().query = "weather"
 	app.setWidgetLibraryValue("_defaultSize", "small")
+	app.setWidgetLibraryValue("_sizeOverride", "1")
 	app.setWidgetLibraryValue("_material", "lumen") // 旧持久化值：添加时按系统深浅色回落
 	app.setWidgetLibraryValue("_opacity", "0.42")
 	var got map[string]any
@@ -324,10 +333,12 @@ func TestWidgetLibraryAddUsesExplicitSelectedKind(t *testing.T) {
 			got, _ = value.(map[string]any)
 		}
 	}
-	tt := widgetLibraryTester(app, 900, 320)
+	tt := ui.NewTester(func(c *ui.Context) {
+		app.appleWidgetsGallery(c, 0, 0, 900)
+	}, 900, 760)
 	tt.Frame()
-	if err := tt.Click("+ 添加到桌面"); err != nil {
-		t.Fatalf("click add: %v", err)
+	if err := tt.Click("添加到桌面"); err != nil {
+		t.Fatalf("click card add: %v", err)
 	}
 	if got == nil {
 		t.Fatal("widgetAdd command was not sent")
@@ -349,7 +360,10 @@ func TestWidgetLibraryAddDisabledCases(t *testing.T) {
 		setup func(*App)
 	}{
 		{"disconnected", func(a *App) { a.Connected = false }},
-		{"capacity", func(a *App) { a.State["desktopWidgets"] = make([]any, 16) }},
+		{"capacity", func(a *App) {
+			a.State["desktopWidgets"] = make([]any, 16)
+			a.setWidgetLibraryTab(widgetTabGallery)
+		}},
 		{"no-results", func(a *App) { a.widgetLibraryState().query = "没有任何匹配zzz" }},
 	}
 	for _, tc := range cases {
@@ -363,14 +377,16 @@ func TestWidgetLibraryAddDisabledCases(t *testing.T) {
 				}
 			}
 			tc.setup(app)
-			tt := widgetLibraryTester(app, 900, 320)
+			tt := ui.NewTester(func(c *ui.Context) {
+				app.appleWidgetsGallery(c, 0, 0, 900)
+			}, 900, 760)
 			tt.Frame()
 			kind, hasSelection := app.widgetLibrarySelectedKind(app.widgetLibraryEntries())
 			if app.widgetLibraryCanAdd(hasSelection) {
 				t.Fatalf("%s should not be addable (kind %q, selection %v)", tc.name, kind, hasSelection)
 			}
 			// A disabled button still accepts a click event but must not run its handler.
-			_ = tt.Click("+ 添加到桌面")
+			_ = tt.Click("添加到桌面")
 			if calls != 0 {
 				t.Fatalf("%s sent %d widgetAdd commands, want 0", tc.name, calls)
 			}
@@ -406,7 +422,7 @@ func TestWidgetLibraryFilterAndSearchFitContentWidth(t *testing.T) {
 func TestWidgetLibrarySearchUsableAtNarrowContentWidth(t *testing.T) {
 	app := newTestApp(t)
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
-	tt := widgetLibraryTester(app, 560, 320)
+	tt := widgetLibraryTester(app, 560, 160)
 	if err := tt.Click("搜索组件"); err != nil {
 		t.Fatalf("focus narrow search: %v", err)
 	}
@@ -414,9 +430,6 @@ func TestWidgetLibrarySearchUsableAtNarrowContentWidth(t *testing.T) {
 	tt.Frame()
 	if got := widgetEntryKinds(app.widgetLibraryEntries()); got != "weather" {
 		t.Fatalf("narrow search -> %q, want weather", got)
-	}
-	if !tt.HasText("已选：天气") {
-		t.Error("narrow panel should show the explicit selection")
 	}
 	if r, ok := tt.Find("搜索组件"); ok && (r.X < 0 || r.X+r.W > 560) {
 		t.Errorf("search label at %.1f..%.1f overflows 560", r.X, r.X+r.W)
@@ -428,7 +441,7 @@ func TestWidgetLibraryOpacitySliderUsesInverseMapping(t *testing.T) {
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
 	delete(sliderDrags, "WidgetLibraryOpacity")
 	app.setWidgetLibraryValue("_opacity", "0.42")
-	tt := widgetLibraryTester(app, 900, 320)
+	tt := widgetLibraryTester(app, 900, 160)
 	tt.Frame()
 	st := sliderDrags["WidgetLibraryOpacity"]
 	if st == nil {
@@ -454,7 +467,11 @@ func TestWidgetLibraryOpacitySliderUsesInverseMapping(t *testing.T) {
 	// keeps the thumb at the inverse-mapped fraction instead of jumping to it.
 	app.setWidgetLibraryValue("_opacity", "0.88")
 	tt.Frame()
-	tt.ClickAt(463+365/2, 185)
+	sr, ok := tt.Find("WidgetLibraryOpacity")
+	if !ok {
+		t.Fatal("opacity slider rect not found")
+	}
+	tt.ClickAt(sr.X+sr.W/2, sr.Y+sr.H/2)
 	tt.Frame()
 	got := app.widgetLibraryOpacity()
 	if math.Abs(got-0.525) > 0.02 {
@@ -479,23 +496,21 @@ func TestWidgetLibraryGallerySelectionAndNoResults(t *testing.T) {
 			got, _ = value.(map[string]any)
 		}
 	}
-	for i := range app.Scroll {
-		app.Scroll[i].Y = 600 // gallery cards start below the initial viewport
-	}
+	// First row of gallery cards is above the fold with zero scroll.
 	tt := ui.NewTester(func(c *ui.Context) {
 		app.appleWidgetsGallery(c, 0, 0, 900)
-	}, 900, 1400)
+	}, 900, 760)
 	if kind, ok := app.widgetLibrarySelectedKind(app.widgetLibraryEntries()); !ok || kind != "clock" {
 		t.Fatalf("gallery initial selection = %q, %v; want clock", kind, ok)
 	}
-	// The first card's preview stage is the explicit selection target.
-	tt.ClickAt(60, 690)
+	// The first card's preview stage is the explicit selection target (y ≈ 248..432).
+	tt.ClickAt(60, 310)
 	tt.Frame()
 	if got := app.widgetLibraryState().selected; got != "clock" {
 		t.Fatalf("first card selected %q, want clock", got)
 	}
 	// The second card is calendar; clicking its stage moves the selection.
-	tt.ClickAt(500, 690)
+	tt.ClickAt(500, 310)
 	tt.Frame()
 	if got := app.widgetLibraryState().selected; got != "calendar" {
 		t.Fatalf("second card selected %q, want calendar", got)
@@ -503,7 +518,7 @@ func TestWidgetLibraryGallerySelectionAndNoResults(t *testing.T) {
 	if !tt.HasText("已选 日历") {
 		t.Error("gallery heading should name the selected kind")
 	}
-	// No results: no cards, no selection, message shown, add disabled.
+	// No results: no cards, no selection, message shown, no add button.
 	app.widgetLibraryState().query = "没有任何匹配zzz"
 	tt.Frame()
 	if entries := app.widgetLibraryEntries(); len(entries) != 0 {
@@ -515,10 +530,11 @@ func TestWidgetLibraryGallerySelectionAndNoResults(t *testing.T) {
 	if !tt.HasText("没有匹配的组件") {
 		t.Error("gallery should show the no-results message")
 	}
-	// A disabled button still accepts a click event but must not run its handler.
-	_ = tt.Click("+ 添加到桌面")
+	if _, ok := tt.Find("添加到桌面"); ok {
+		t.Error("gallery no-result should not render any add button")
+	}
 	if got != nil {
-		t.Fatalf("gallery no-result add sent %v, want no command", got)
+		t.Fatalf("gallery no-result sent %v, want no command", got)
 	}
 }
 
@@ -543,4 +559,113 @@ func TestWidgetLibraryOpacityHelpers(t *testing.T) {
 			t.Errorf("round trip %v -> %v", c.value, got)
 		}
 	}
+}
+
+func TestWidgetLibraryDefaultTabDependsOnPlacedCount(t *testing.T) {
+	t.Run("zero placed defaults to Gallery above the fold", func(t *testing.T) {
+		app := newTestApp(t)
+		app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
+		tt := ui.NewTester(func(c *ui.Context) {
+			app.appleWidgetsGallery(c, 0, 0, 900)
+		}, 900, 644)
+		tt.Frame()
+		if app.widgetLibraryTab() != widgetTabGallery {
+			t.Fatalf("tab = %d, want widgetTabGallery", app.widgetLibraryTab())
+		}
+		for _, want := range []string{"已摆放组件 (0)", "组件库 (42)", "全部 (42)", "效率与日程 (18)", "音乐与桌搭 (10)", "硬件与性能 (14)", "添加到桌面"} {
+			if !tt.HasText(want) {
+				t.Errorf("missing expected text %q in Gallery tab", want)
+			}
+		}
+		if tt.HasText("全部 (26)") || tt.HasText("两档材质对比") || tt.HasText("+ 添加到桌面") {
+			t.Error("stale count, material showcase, or duplicate top add button should not be rendered")
+		}
+		// First row of gallery cards must fit above the fold on 760px (clipH=672) and 800px (clipH=644).
+		r, ok := tt.Find("添加到桌面")
+		if !ok {
+			t.Fatal("first gallery card add button not found above the fold")
+		}
+		if r.Y+r.H > 644 {
+			t.Errorf("first gallery card add button bottom %.1f exceeds 800px viewport clipH 644", r.Y+r.H)
+		}
+	})
+
+	t.Run("placed widgets defaults to Active tab with zero scroll", func(t *testing.T) {
+		app := newTestApp(t)
+		app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
+		app.State["desktopWidgets"] = []any{
+			map[string]any{"id": "w1", "kind": "clock", "size": "small", "material": "solidDark", "opacity": 1.0},
+		}
+		tt := ui.NewTester(func(c *ui.Context) {
+			app.appleWidgetsGallery(c, 0, 0, 900)
+		}, 900, 644)
+		tt.Frame()
+		if app.widgetLibraryTab() != widgetTabActive {
+			t.Fatalf("tab = %d, want widgetTabActive", app.widgetLibraryTab())
+		}
+		if !tt.HasText("已摆放组件 (1)") || !tt.HasText("组件库 (42)") {
+			t.Error("missing tab switcher labels")
+		}
+		if !tt.HasText("时钟 · 2×2 · 纯黑曜石") {
+			t.Errorf("missing plain Chinese placed row title; texts=%v", tt.Texts())
+		}
+		if tt.HasText("添加到桌面") {
+			t.Error("Gallery cards should not render in Active tab")
+		}
+	})
+}
+
+func TestWidgetLibraryActiveTabEmptyStateAndSwitch(t *testing.T) {
+	app := newTestApp(t)
+	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
+	tt := ui.NewTester(func(c *ui.Context) {
+		app.appleWidgetsGallery(c, 0, 0, 900)
+	}, 900, 644)
+	tt.Frame()
+	if err := tt.Click("已摆放组件 (0)"); err != nil {
+		t.Fatalf("click active tab: %v", err)
+	}
+	if app.widgetLibraryTab() != widgetTabActive {
+		t.Fatalf("tab = %d, want widgetTabActive", app.widgetLibraryTab())
+	}
+	if !tt.HasText("前往组件库添加") {
+		t.Fatal("Active tab empty state should show 前往组件库添加 button")
+	}
+	if err := tt.Click("前往组件库添加"); err != nil {
+		t.Fatalf("click goto gallery: %v", err)
+	}
+	if app.widgetLibraryTab() != widgetTabGallery {
+		t.Fatalf("tab after clicking 前往组件库添加 = %d, want widgetTabGallery", app.widgetLibraryTab())
+	}
+}
+
+func TestWidgetLibraryNoVisibleKindJargon(t *testing.T) {
+	checkNoKind := func(t *testing.T, texts []string) {
+		t.Helper()
+		for _, txt := range texts {
+			if strings.Contains(strings.ToLower(txt), "kind") {
+				t.Errorf("visible text exposes raw 'kind' jargon: %q", txt)
+			}
+		}
+	}
+
+	app := newTestApp(t)
+	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
+	app.State["desktopWidgets"] = []any{
+		map[string]any{"id": "w1", "kind": "analogClock", "size": "small", "material": "solidLight", "opacity": 1.0},
+	}
+	tt := ui.NewTester(func(c *ui.Context) {
+		app.appleWidgetsGallery(c, 0, 0, 900)
+	}, 900, 644)
+	tt.Frame()
+	checkNoKind(t, tt.Texts())
+
+	if err := tt.Click("组件库 (42)"); err != nil {
+		t.Fatalf("switch to gallery: %v", err)
+	}
+	checkNoKind(t, tt.Texts())
+
+	app.widgetLibraryState().query = "没有匹配zzz"
+	tt.Frame()
+	checkNoKind(t, tt.Texts())
 }

@@ -23,7 +23,7 @@ var Pages = []string{"概览", "组件", "计时", "待办", "通知", "设置",
 
 // Pages60 are the DotIsle 1.0 routes shown by the persistent sidebar. The page
 // constants after PagePlugins index this list through the modern shell only.
-var Pages60 = []string{"概览", "灵动岛", "专注与待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒"}
+var Pages60 = []string{"概览", "专注与待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒"}
 
 const (
 	PageHome = iota
@@ -98,11 +98,7 @@ type App struct {
 	calendarMonthOffset60 int
 
 	todoDialog  bool
-	editTodoID  string
 	lastPending string
-
-	// Focus page extras (workflow editor lives in the Go front-end draft).
-	workflowDraftError string
 
 	// Widgets page: per-kind size choices (model.widget_sizes), default medium.
 	widgetSizes         map[string]string
@@ -120,19 +116,23 @@ type App struct {
 	reminderFields      [4]leafEditField
 
 	// Open color picker dialog and the toast message (fresh for a few seconds).
-	picker         *pickerState
-	toast          string
-	toastAt        time.Time
-	onCommand      func(name string, value any)                         // 仅用于无窗口单元测试拦截设置变更指令
-	onRequest      func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
-	frameNow       time.Time
-	contentMounted bool
+	picker          *pickerState
+	toast           string
+	toastAt         time.Time
+	onCommand       func(name string, value any)                         // 仅用于无窗口单元测试拦截设置变更指令
+	onRequest       func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
+	openExternal    func(target string) error                            // 可注入的外部链接/目录打开器
+	examplesBaseDir string                                               // 可注入的安装根目录（用于定位 Examples）
+	frameNow        time.Time
+	contentMounted  bool
 
 	// Persistent error history drawer, live health banner, and diagnostics export.
 	errorHistory             []diagnostics.ErrorEntry
 	errorNextID              int
 	errorDrawerOpen          bool
 	errorDrawerScroll        ui.ScrollState
+	errorExpanded            map[int]bool
+	springAdvancedOpen       bool
 	healthBannerDismissedKey string
 	lastRecordedConnErr      string
 	lastRecordedBackendErr   string
@@ -295,7 +295,7 @@ func (a *App) applyPendingPage() {
 		a.navigate(PageNotifications)
 	case "island":
 		if a.Shell60 {
-			a.navigate(PageIsland60)
+			a.openSettings(tabIslandOverview)
 		} else {
 			a.openSettings(TabIslandFirst)
 		}
@@ -454,6 +454,9 @@ func (a *App) navigate(page int) {
 	traceEvent("navigate -> %d", page)
 	if page != a.Page {
 		a.dismissPageDialogs60()
+		if page == PageWidgets && a.widgetLibrary != nil {
+			a.widgetLibrary.tabChosen = false
+		}
 	}
 	a.navigationOpen = false
 	a.cancelOverviewGesture()
@@ -495,6 +498,9 @@ func (a *App) openSettings(tab uint8) {
 	if a.Page != PageSettings || a.SettingsTab != tab {
 		a.settingsPanel.scroll, a.settingsPanel.bodyHeight = ui.ScrollState{}, 0
 	}
+	a.settingsPanel.pendingTarget = ""
+	a.settingsPanel.highlightTarget = ""
+	a.settingsPanel.highlightUntil = time.Time{}
 	if a.settingsPanel.query != "" {
 		a.settingsPanel.query, a.settingsPanel.navScroll = "", ui.ScrollState{}
 	}
@@ -502,6 +508,20 @@ func (a *App) openSettings(tab uint8) {
 	if tab >= TabIslandFirst && tab <= TabIslandLast {
 		a.IslandTab = tab - TabIslandFirst
 	}
+}
+
+func (a *App) openSettingsTarget(tab uint8, targetID string) {
+	a.openSettings(tab)
+	if targetID == "" {
+		return
+	}
+	now := a.frameNow
+	if now.IsZero() {
+		now = time.Now()
+	}
+	a.settingsPanel.pendingTarget = targetID
+	a.settingsPanel.highlightTarget = targetID
+	a.settingsPanel.highlightUntil = now.Add(settingHighlightDuration)
 }
 
 func (a *App) toggleDark() {
@@ -519,9 +539,7 @@ func (a *App) toggleDark() {
 func (a *App) savePrefs() {
 	path, _, _ := prefs.Paths(a.Data)
 	if err := prefs.Save(path, &a.Prefs); err != nil {
-		msg := "偏好保存失败：" + err.Error()
-		a.recordError("偏好设置", msg)
-		a.pushToast(msg)
+		a.reportMappedError("偏好设置", "偏好保存", err)
 	}
 }
 

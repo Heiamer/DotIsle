@@ -51,6 +51,8 @@ func persistentSample60(id string) string {
 		return "AI 额度 80%"
 	case "todo":
 		return "待办 3 件"
+	case "notifications":
+		return "通知 3"
 	case "weather":
 		return "晴 22°C"
 	case "system_load":
