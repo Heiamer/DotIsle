@@ -64,11 +64,12 @@ struct SettingsSearchResult {
     std::string title;
     std::string subtitle;
     std::string pageLabel;
+    std::string targetCardId;
 };
 
-// Searches the Control Center settings catalog across all 6 pages by Chinese or English
+// Searches the Control Center settings catalog across all 9 pages by Chinese or English
 // titles, descriptions, and keywords (case-insensitive substring match).
 [[nodiscard]] std::vector<SettingsSearchResult> searchSettingsCatalog(std::string_view query, std::string_view locale,
-                                                                      std::size_t maxResults = 6);
+                                                                      std::size_t maxResults = 8);
 
 } // namespace dotisle::cc

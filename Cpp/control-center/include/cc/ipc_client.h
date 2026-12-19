@@ -21,6 +21,44 @@ struct RenderHealthState {
     std::string logPath;
 };
 
+struct FocusTimerLiveState {
+    std::string id;
+    std::string mode = "pomodoro"; // "pomodoro", "countdown", "stopwatch", "workflow"
+    std::string name;
+    std::string phase = "focus"; // "focus" or "rest"
+    int round = 1;
+    int rounds = 4;
+    int focusSeconds = 1500;
+    int restSeconds = 300;
+    int durationSeconds = 1500;
+    double elapsedMs = 0.0;
+    bool running = false;
+    bool finished = false;
+    double todayFocusMs = 0.0;
+
+    [[nodiscard]] double phaseTotalMs() const noexcept {
+        if (mode == "pomodoro") {
+            return static_cast<double>((phase == "rest" ? restSeconds : focusSeconds) * 1000);
+        }
+        return static_cast<double>((durationSeconds > 0 ? durationSeconds : focusSeconds) * 1000);
+    }
+
+    [[nodiscard]] float progressFraction() const noexcept {
+        const double total = phaseTotalMs();
+        if (total <= 1.0) return 0.0f;
+        const double frac = elapsedMs / total;
+        if (frac < 0.0) return 0.0f;
+        if (frac > 1.0) return 1.0f;
+        return static_cast<float>(frac);
+    }
+
+    [[nodiscard]] int remainingSeconds() const noexcept {
+        const double total = phaseTotalMs();
+        const double remMs = total > elapsedMs ? (total - elapsedMs) : 0.0;
+        return static_cast<int>((remMs + 999.0) / 1000.0);
+    }
+};
+
 struct IslandLiveSnapshot {
     bool connected = false;
     std::string version = DOTISLE_VERSION_STR;
@@ -101,6 +139,9 @@ struct IslandLiveSnapshot {
 
     // Step 7: External Calendar & Todo Sync live snapshot
     CalendarSyncLiveState calendarSync{};
+
+    // Focus / Pomodoro timer live snapshot (parsed from island-core `timers` & `focusStats`)
+    FocusTimerLiveState focusTimer{};
 };
 
 struct IpcResponse {
@@ -212,6 +253,12 @@ struct IpcResponse {
 [[nodiscard]] std::string encodeSyncCalendarNowRequest();
 [[nodiscard]] std::string encodeDismissCalendarReminderRequest(std::string_view eventId, int snoozeSeconds = 0);
 [[nodiscard]] std::string encodeJoinCalendarMeetingRequest(std::string_view eventId, std::string_view url = {});
+
+// Encodes Focus / Pomodoro timer & Media playback IPC requests matching Cpp/island-core/src/model.cpp.
+[[nodiscard]] std::string encodeTimerCreateRequest(std::string_view mode, std::string_view name, int focusSeconds,
+                                                   int restSeconds = 300, int rounds = 4);
+[[nodiscard]] std::string encodeTimerActionRequest(std::string_view timerId, std::string_view action);
+[[nodiscard]] std::string encodeMediaControlRequest(std::string_view action, double seconds = 0.0);
 
 // Decodes a v1 newline-delimited JSON response line.
 [[nodiscard]] IpcResponse decodeV1Response(std::string_view line);

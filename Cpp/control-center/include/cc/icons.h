@@ -55,6 +55,11 @@ enum class IconId {
     Terminal,
     Search,
     ChevronDown,
+    Heart,
+    Play,
+    Pause,
+    SkipBack,
+    SkipForward,
 };
 
 enum class VectorCmdType {

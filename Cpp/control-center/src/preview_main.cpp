@@ -39,11 +39,13 @@ int main(int argc, char** argv) {
                   << ", items=" << tree.items.size() << ", contentH=" << tree.contentTotalHeight << ")\n";
     };
 
-    // 1. Overview (Light Theme) — live connected state, expanded hero preview option
+    // 1. Dynamic Island (Light Theme, 16:10 1200x760)
     {
         ControlCenterState st{};
-        st.activePage = PageId::Overview;
+        st.activePage = PageId::Island;
         st.themeMode = ThemeMode::Light;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 760.0f;
         st.live.connected = true;
         st.live.expanded = false;
         st.live.title = "Afterglow";
@@ -53,14 +55,16 @@ int main(int argc, char** argv) {
         st.store.settings().compactWidth = 286;
         st.store.settings().capsuleCornerRadius = 22;
         st.store.settings().hideWhenFullscreen = false;
-        writePreview("preview-overview-light.svg", st);
+        writePreview("preview-island-light.svg", st);
     }
 
-    // 2. Overview (Dark Theme) — live expanded Dynamic Island music card
+    // 2. Dynamic Island (Dark Theme, 16:10 1200x760) — live expanded Dynamic Island music card
     {
         ControlCenterState st{};
-        st.activePage = PageId::Overview;
+        st.activePage = PageId::Island;
         st.themeMode = ThemeMode::Dark;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 760.0f;
         st.live.connected = true;
         st.live.expanded = true;
         st.live.title = "Nightfall Reverie";
@@ -69,23 +73,27 @@ int main(int argc, char** argv) {
         st.store.settings().islandOpacity = 96;
         st.store.settings().compactWidth = 310;
         st.store.settings().capsuleCornerRadius = 24;
-        writePreview("preview-overview-dark.svg", st);
+        writePreview("preview-island-dark.svg", st);
     }
 
-    // 3. Core Island Settings (Light Theme) — with Step 5 Multi-Monitor Bento showcase
+    // 3. Focus & Clipboard (Light & Dark 16:10) — with 12px CircularProgressRing Pomodoro timer
     {
         ControlCenterState st{};
-        st.activePage = PageId::IslandCore;
+        st.activePage = PageId::FocusClipboard;
         st.themeMode = ThemeMode::Light;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 1400.0f;
+        st.viewportHeight = 760.0f;
         st.live.connected = true;
-        st.live.title = "Afterglow";
-        st.live.artist = "DotIsle Studio";
-        st.live.displays = {
-            {"DISPLAY1", R"(\\.\DISPLAY1)", "显示器 1 · 主屏 (3840×2160)", true},
-            {"DISPLAY2", R"(\\.\DISPLAY2)", "显示器 2 · 副屏 (2560×1440)", false},
-        };
+        st.live.focusTimer.id = "pomo-1";
+        st.live.focusTimer.mode = "pomodoro";
+        st.live.focusTimer.phase = "focus";
+        st.live.focusTimer.round = 2;
+        st.live.focusTimer.rounds = 4;
+        st.live.focusTimer.focusSeconds = 1500;
+        st.live.focusTimer.durationSeconds = 1500;
+        st.live.focusTimer.elapsedMs = 630000.0; // 10:30 elapsed -> 14:30 remaining (42%)
+        st.live.focusTimer.running = true;
+        st.live.focusTimer.todayFocusMs = 75 * 60000.0;
         st.live.clipboard.totalCount = 18;
         st.live.clipboard.pinnedCount = 3;
         st.live.clipboard.unpinnedCount = 15;
@@ -93,28 +101,17 @@ int main(int argc, char** argv) {
         st.live.fileShelf.totalSizeBytes = 14820480u;
         st.live.fileShelf.totalSizeText = "14.1 MB";
         auto& s = st.store.settings();
-        s.islandOpacity = 92;
-        s.compactWidth = 286;
-        s.capsuleCornerRadius = 22;
-        s.fontSize = 15;
-        s.hoverExpand = true;
         s.clipboard.enabled = true;
         s.clipboard.historyLimit = 50;
         s.clipboard.ignoreSensitive = true;
-        s.clipboard.hotkey = "Ctrl+Shift+V";
         s.hotkeys.clipboard = "Ctrl+Shift+V";
         s.fileShelf.enabled = true;
         s.fileShelf.autoExpandOnDrag = true;
         s.fileShelf.clearOnExit = true;
-        s.multiMonitor.mode = "IndependentPerMonitor";
-        s.multiMonitor.upsertPolicy(
-            MonitorIslandPolicyItem{"DISPLAY1", true, "TopCenter", 0, 0, "HideOnFullscreen", "MirrorPrimary", {}});
-        s.multiMonitor.upsertPolicy(MonitorIslandPolicyItem{
-            "DISPLAY2", true, "TopRight", -16, 4, "AlwaysShow", "Independent", {"music", "plugin:ci.watch"}});
-        writePreview("preview-island-core-light.svg", st);
+        writePreview("preview-focus-light.svg", st);
 
         st.themeMode = ThemeMode::Dark;
-        writePreview("preview-island-core-dark.svg", st);
+        writePreview("preview-focus-dark.svg", st);
     }
 
     // 4. Desktop Widgets (Light Theme) — Phase 2 Bento showcase
@@ -173,13 +170,14 @@ int main(int argc, char** argv) {
         writePreview("preview-widgets-dark.svg", st);
     }
 
-    // 6. Appearance & Themes (Light Theme) — Phase 3 Bento showcase
+    // 6. Island Appearance Sub-Tab (Light Theme)
     {
         ControlCenterState st{};
-        st.activePage = PageId::Appearance;
+        st.activePage = PageId::Island;
+        st.islandSubTab = 1;
         st.themeMode = ThemeMode::Light;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 1540.0f;
+        st.viewportHeight = 1120.0f;
         st.live.connected = true;
         st.live.expanded = true;
         st.live.title = "Afterglow";
@@ -206,13 +204,13 @@ int main(int argc, char** argv) {
         writePreview("preview-appearance-light.svg", st);
     }
 
-    // 7. Appearance & Themes (Dark Theme) — Phase 3 Bento showcase with Monet custom seed
+    // 7. Music & Lyrics (Dark Theme)
     {
         ControlCenterState st{};
-        st.activePage = PageId::Appearance;
+        st.activePage = PageId::MusicLyrics;
         st.themeMode = ThemeMode::Dark;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 1540.0f;
+        st.viewportHeight = 760.0f;
         st.live.connected = true;
         st.live.expanded = true;
         st.live.title = "Nightfall Reverie";
@@ -240,13 +238,13 @@ int main(int argc, char** argv) {
         writePreview("preview-appearance-dark.svg", st);
     }
 
-    // 8. Integrations, Notifications & Mailbox (Light Theme) — Phase 4 Bento showcase
+    // 8. Notifications & Devices (Light Theme)
     {
         ControlCenterState st{};
-        st.activePage = PageId::Integrations;
+        st.activePage = PageId::NotificationsDevices;
         st.themeMode = ThemeMode::Light;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 3820.0f;
+        st.viewportHeight = 760.0f;
         st.live.connected = true;
         st.live.pluginsDirectory = R"(C:\Users\DotIsle\AppData\Local\DotIsle\Data\plugins)";
         st.live.pluginManifests = {
@@ -437,13 +435,13 @@ int main(int argc, char** argv) {
         writePreview("preview-integrations-light.svg", st);
     }
 
-    // 9. Integrations, Notifications & Mailbox (Dark Theme) — Phase 4 Bento showcase
+    // 9. AI Quota (Light & Dark 16:10) — all 28 AI providers
     {
         ControlCenterState st{};
-        st.activePage = PageId::Integrations;
-        st.themeMode = ThemeMode::Dark;
+        st.activePage = PageId::AiQuota;
+        st.themeMode = ThemeMode::Light;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 3820.0f;
+        st.viewportHeight = 760.0f;
         st.live.connected = true;
         st.live.pluginsDirectory = R"(D:\Apps\DotIsle\Data\plugins)";
         st.live.pluginManifests = {
@@ -730,6 +728,34 @@ int main(int argc, char** argv) {
         s.hotkeys.islandCycle = "Ctrl+Alt+N";
         s.hotkeys.clipboard = "Ctrl+Shift+V";
         writePreview("preview-system-dark.svg", st);
+    }
+
+    // 12. Health Reminders (Light 16:10) — with 12px hydration CircularProgressRing
+    {
+        ControlCenterState st{};
+        st.activePage = PageId::HealthReminders;
+        st.themeMode = ThemeMode::Light;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 760.0f;
+        st.live.connected = true;
+        st.live.hydrationDrankMl = 1250;
+        st.store.settings().reminderPlugins.hydrationEnabled = true;
+        st.store.settings().reminderPlugins.hydrationGoalMl = 2000;
+        st.store.settings().reminderPlugins.sedentaryEnabled = true;
+        writePreview("preview-health-light.svg", st);
+    }
+
+    // 13. Narrow Viewport Reflow (480x760) — compact top 3x3 nav + 1-column Bento
+    {
+        ControlCenterState st{};
+        st.activePage = PageId::Island;
+        st.themeMode = ThemeMode::Light;
+        st.viewportWidth = 480.0f;
+        st.viewportHeight = 760.0f;
+        st.live.connected = true;
+        st.live.title = "Afterglow";
+        st.live.artist = "DotIsle Studio";
+        writePreview("preview-narrow-light.svg", st);
     }
 
     return 0;

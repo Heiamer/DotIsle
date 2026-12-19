@@ -161,7 +161,8 @@ void testIpcEncodersAndSnapshotDecoding() {
 
 void testControllerAndLayoutSignatureInvalidation() {
     ControlCenterState state{};
-    state.activePage = PageId::IslandCore;
+    state.activePage = PageId::Island;
+    state.islandSubTab = 2;
     state.viewportWidth = 1200.0f;
     state.viewportHeight = 1400.0f;
     state.live.displays = {
@@ -199,8 +200,9 @@ void testControllerAndLayoutSignatureInvalidation() {
     CC_CHECK(ctrl.layoutBuildCount() > builds1);
     CC_CHECK(tree2.findById("mm_mon_toggle_DISPLAY3") != nullptr);
 
-    // Switch to Integrations page and test plugin cards Bento UI + LayoutSignature
-    state.activePage = PageId::Integrations;
+    // Switch to Island Multi-Monitor & Plugins sub-tab and test plugin cards Bento UI + LayoutSignature
+    state.activePage = PageId::Island;
+    state.islandSubTab = 2;
     state.viewportHeight = 3200.0f;
     state.live.pluginManifests = {
         {"ci.watch", "CI Watch", "1.0.0", "DotIsle", "desc", {"card.push"}, "ipc", 3000, true, true, "", 1},

@@ -850,47 +850,78 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
 
         switch (item.kind) {
         case LayoutItemKind::BrandHeader: {
-            const float badgeSize = 38.0f;
-            const float bx = r.x + 2.0f;
+            out << "<path d=\"" << squircleSvgPath(r.x, r.y, r.w, r.h, item.radius) << "\" fill=\""
+                << theme.primaryFixed.toCssRgba() << "\"";
+            if (theme.highContrast) {
+                out << " stroke=\"" << theme.accentBorder.toCssRgba() << "\" stroke-width=\"1.5\"";
+            }
+            out << "/>\n";
+            const bool compact = (r.h < 46.0f);
+            const float padX = compact ? 8.0f : 12.0f;
+            const float badgeSize = compact ? 28.0f : 34.0f;
+            const float bx = r.x + padX;
             const float by = r.y + (r.h - badgeSize) * 0.5f;
-            out << "<path d=\"" << squircleSvgPath(bx, by, badgeSize, badgeSize, 12.0f)
-                << "\" fill=\"url(#accentGrad)\" filter=\"url(#accentShadow)\"/>\n";
-            emitIcon(out, item.icon, bx + 8.0f, by + 8.0f, 22.0f, theme.inkOnAccent);
-            out << "<text x=\"" << fmtF(bx + badgeSize + 12.0f) << "\" y=\"" << fmtF(by + 16.5f)
-                << "\" font-size=\"15.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
-                << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(bx + badgeSize + 12.0f) << "\" y=\"" << fmtF(by + 32.5f)
-                << "\" font-size=\"11\" font-weight=\"500\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
-                << xmlEscape(item.subtitle) << "</text>\n";
+            out << "<path d=\"" << squircleSvgPath(bx, by, badgeSize, badgeSize, compact ? 9.0f : 11.0f)
+                << "\" fill=\"url(#accentGrad)\"/>\n";
+            const float iconSz = compact ? 16.0f : 19.0f;
+            emitIcon(out, item.icon, bx + (badgeSize - iconSz) * 0.5f, by + (badgeSize - iconSz) * 0.5f, iconSz,
+                     theme.inkOnAccent);
+            const float tx = bx + badgeSize + (compact ? 8.0f : 10.0f);
+            if (compact) {
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.5f)
+                    << "\" font-size=\"13.5\" font-weight=\"700\" fill=\"" << theme.onPrimaryFixed.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+            } else {
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(by + 14.0f)
+                    << "\" font-size=\"14.5\" font-weight=\"700\" fill=\"" << theme.onPrimaryFixed.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(by + 29.0f)
+                    << "\" font-size=\"10.5\" font-weight=\"500\" fill=\""
+                    << theme.onPrimaryFixed.withAlpha(0.78f).toCssRgba() << "\">" << xmlEscape(item.subtitle)
+                    << "</text>\n";
+            }
             break;
         }
 
         case LayoutItemKind::NavSectionLabel:
-            out << "<text x=\"" << fmtF(r.x + 10.0f) << "\" y=\"" << fmtF(r.y + 15.0f)
-                << "\" font-size=\"11\" font-weight=\"600\" letter-spacing=\"0.6\" fill=\""
+            out << "<text x=\"" << fmtF(r.x + 10.0f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.0f)
+                << "\" font-size=\"10.5\" font-weight=\"600\" letter-spacing=\"0.6\" fill=\""
                 << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.title) << "</text>\n";
             break;
 
         case LayoutItemKind::NavItem: {
+            const bool compactPill = (r.w < 140.0f);
             if (item.active) {
                 out << "<path d=\"" << squircleSvgPath(r.x, r.y, r.w, r.h, item.radius) << "\" fill=\""
-                    << theme.navPillActiveBg.toCssRgba() << "\"/>\n";
+                    << theme.navPillActiveBg.toCssRgba() << "\"";
+                if (theme.highContrast) {
+                    out << " stroke=\"" << theme.accentBorder.toCssRgba() << "\" stroke-width=\"1.5\"";
+                }
+                out << "/>\n";
             } else if (isHovered) {
                 out << "<path d=\"" << squircleSvgPath(r.x, r.y, r.w, r.h, item.radius) << "\" fill=\""
                     << theme.navPillHoverBg.toCssRgba() << "\"/>\n";
             }
-            const float iconSize = 18.0f;
             const Color iconCol = item.active ? theme.navPillActiveText : theme.inkSecondary;
             const Color textCol = item.active ? theme.navPillActiveText : theme.inkPrimary;
-            emitIcon(out, item.icon, r.x + 15.0f, r.y + (r.h - iconSize) * 0.5f, iconSize, iconCol);
-            out << "<text x=\"" << fmtF(r.x + 42.0f) << "\" y=\"" << fmtF(r.y + 25.5f)
-                << "\" font-size=\"13.5\" font-weight=\"" << (item.active ? "600" : "500") << "\" fill=\""
-                << textCol.toCssRgba() << "\">" << xmlEscape(item.title) << "</text>\n";
-            if (!item.badge.empty()) {
+            if (compactPill) {
+                const float iconSize = 14.0f;
+                emitIcon(out, item.icon, r.x + 8.0f, r.y + (r.h - iconSize) * 0.5f, iconSize, iconCol);
+                out << "<text x=\"" << fmtF(r.x + 25.0f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.0f)
+                    << "\" font-size=\"11.5\" font-weight=\"" << (item.active ? "600" : "500") << "\" fill=\""
+                    << textCol.toCssRgba() << "\">" << xmlEscape(item.title) << "</text>\n";
+            } else {
+                const float iconSize = 16.0f;
+                emitIcon(out, item.icon, r.x + 14.0f, r.y + (r.h - iconSize) * 0.5f, iconSize, iconCol);
+                out << "<text x=\"" << fmtF(r.x + 38.0f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.5f)
+                    << "\" font-size=\"13\" font-weight=\"" << (item.active ? "600" : "500") << "\" fill=\""
+                    << textCol.toCssRgba() << "\">" << xmlEscape(item.title) << "</text>\n";
+            }
+            if (!item.badge.empty() && !compactPill) {
                 const float bw = 28.0f, bh = 18.0f;
                 const float bx = r.right() - bw - 10.0f;
                 const float by = r.y + (r.h - bh) * 0.5f;
-                out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 6.0f) << "\" fill=\""
+                out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 9.0f) << "\" fill=\""
                     << theme.cardElevatedBg.toCssRgba() << "\" stroke=\"" << theme.cardBorder.toCssRgba()
                     << "\" stroke-width=\"0.8\"/>\n";
                 out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 12.5f)
@@ -901,20 +932,24 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         }
 
         case LayoutItemKind::FooterCard: {
-            emitCardShell(out, r, item.radius, theme, true);
-            // Connection status dot + label
-            const Color dotCol = item.active ? theme.success : theme.warning;
-            out << "<circle cx=\"" << fmtF(r.x + 18.0f) << "\" cy=\"" << fmtF(r.y + 22.0f) << "\" r=\"4\" fill=\""
+            const bool isReconnecting = (item.value > 0.5f);
+            const Color pillBg = isHovered && item.interactive ? theme.tileOffHoverBg : theme.cardElevatedBg;
+            const Color dotCol = isReconnecting ? theme.accentSolid : (item.active ? theme.success : theme.warning);
+            const Color borderCol = theme.highContrast ? dotCol : (isHovered ? theme.accentBorder : theme.cardBorder);
+            out << "<path d=\"" << squircleSvgPath(r.x, r.y, r.w, r.h, item.radius) << "\" fill=\""
+                << pillBg.toCssRgba() << "\" stroke=\"" << borderCol.toCssRgba() << "\" stroke-width=\""
+                << (theme.highContrast ? "1.5" : "1") << "\"/>\n";
+            const float dotCx = r.x + 16.0f;
+            const float dotCy = r.y + r.h * 0.5f;
+            out << "<circle cx=\"" << fmtF(dotCx) << "\" cy=\"" << fmtF(dotCy) << "\" r=\"7\" fill=\""
+                << dotCol.withAlpha(0.22f).toCssRgba() << "\"/>\n";
+            out << "<circle cx=\"" << fmtF(dotCx) << "\" cy=\"" << fmtF(dotCy) << "\" r=\"3.8\" fill=\""
                 << dotCol.toCssRgba() << "\"/>\n";
-            out << "<circle cx=\"" << fmtF(r.x + 18.0f) << "\" cy=\"" << fmtF(r.y + 22.0f) << "\" r=\"7.5\" fill=\""
-                << dotCol.withAlpha(0.20f).toCssRgba() << "\"/>\n";
-            out << "<text x=\"" << fmtF(r.x + 30.0f) << "\" y=\"" << fmtF(r.y + 26.0f)
-                << "\" font-size=\"12\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+            out << "<text x=\"" << fmtF(r.x + 28.0f) << "\" y=\"" << fmtF(r.y + 16.0f)
+                << "\" font-size=\"11.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
-            // Version caption at bottom
-            out << "<text x=\"" << fmtF(r.x + r.w * 0.5f) << "\" y=\"" << fmtF(r.bottom() - 12.0f)
-                << "\" text-anchor=\"middle\" font-size=\"10.5\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
-                << xmlEscape(item.subtitle) << "</text>\n";
+            out << "<text x=\"" << fmtF(r.x + 28.0f) << "\" y=\"" << fmtF(r.y + 30.0f) << "\" font-size=\"10\" fill=\""
+                << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
             break;
         }
 

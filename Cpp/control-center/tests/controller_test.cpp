@@ -40,6 +40,7 @@ int main() {
     };
 
     // 1. Toggle theme switcher (click right half -> Dark)
+    ctrl.setViewport(1200.0f, 1600.0f);
     CC_CHECK(state.themeMode == ThemeMode::Light);
     clickCenter("theme_switcher", 0.78f);
     CC_CHECK(state.themeMode == ThemeMode::Dark);
@@ -68,9 +69,9 @@ int main() {
         CC_CHECK(state.store.settings().islandOpacity == 65);
     }
 
-    // 5. Navigate to Core Island Settings & test segmented dock + material selector
-    clickCenter("nav_island_core");
-    CC_CHECK(state.activePage == PageId::IslandCore);
+    // 5. Island page: dock & material selector (already on PageId::Island, subTab 0)
+    clickCenter("nav_island");
+    CC_CHECK(state.activePage == PageId::Island);
     clickCenter("seg_dock_mode", 0.5f); // Middle option = Side
     CC_CHECK(state.store.settings().dockMode == "Side");
     clickCenter("mat_light");
@@ -166,10 +167,12 @@ int main() {
     }
     CC_CHECK(state.store.settings().desktopWidgets.size() == kMaxDesktopWidgets);
 
-    // 9. Appearance & Themes page (Phase 3): theme, Monet swatches, HSL sliders, frost, fonts, reset
+    // 9. Appearance & Themes sub-tab on Island page + Music & Lyrics typography
     ctrl.setViewport(1200.0f, 1600.0f);
-    clickCenter("nav_appearance");
-    CC_CHECK(state.activePage == PageId::Appearance);
+    clickCenter("nav_island");
+    CC_CHECK(state.activePage == PageId::Island);
+    clickCenter("seg_island_subtab", 0.5f); // 外观与材质 sub-tab
+    CC_CHECK(state.islandSubTab == 1);
 
     // Switch theme to Light via seg_settings_theme (left third)
     clickCenter("seg_settings_theme", 0.16f);
@@ -205,9 +208,7 @@ int main() {
         CC_CHECK(!changedKeys.empty() && changedKeys.back() == "MotionRadius");
     }
 
-    // Select font preset Space Mono & toggle music glow + high contrast
-    clickCenter("font_mono");
-    CC_CHECK(state.store.settings().islandFontFamily == "Space Mono");
+    // Toggle music glow + high contrast and reset colors
     clickCenter("sw_music_glow");
     CC_CHECK(state.store.settings().musicGlowEnabled);
     clickCenter("sw_high_contrast");
@@ -219,9 +220,16 @@ int main() {
     CC_CHECK(state.store.settings().islandDynamicSeedColor == "#A9E6CD");
     CC_CHECK(!actions.empty() && actions.back() == "resetSettingsColors");
 
-    // 10. Phase 4 (Integrations, Notifications & Mailbox) interactions
-    state.viewportWidth = 1200.0f;
-    state.viewportHeight = 1660.0f;
+    // Select font preset Space Mono & test media transport on Music & Lyrics page
+    clickCenter("nav_music_lyrics");
+    CC_CHECK(state.activePage == PageId::MusicLyrics);
+    clickCenter("font_mono");
+    CC_CHECK(state.store.settings().islandFontFamily == "Space Mono");
+    clickCenter("btn_music_play_pause");
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "media");
+
+    // 10. Notifications & Devices, AI Quota, and Health Reminders interactions
+    ctrl.setViewport(1200.0f, 3400.0f);
     state.live.unreadNotificationCount = 2;
     state.live.notificationHistory = {
         NotificationHistoryItem{.id = "msg-1",
@@ -247,8 +255,8 @@ int main() {
                                 .todoId = "",
                                 .unread = true},
     };
-    clickCenter("nav_integrations");
-    CC_CHECK(state.activePage == PageId::Integrations);
+    clickCenter("nav_notifications_devices");
+    CC_CHECK(state.activePage == PageId::NotificationsDevices);
 
     // Toggle Do-Not-Disturb button
     CC_CHECK(!state.store.settings().pauseNotifications);
@@ -275,18 +283,6 @@ int main() {
     CC_CHECK(state.store.settings().notificationAllowedApps.size() == beforeAllowed + 1);
     CC_CHECK(!changedKeys.empty() && changedKeys.back() == "NotificationAllowedApps");
 
-    // Toggle AI quota monitor & emit aiQuotaConfigure
-    const bool prevQuota = state.store.settings().aiQuotaMonitor.enabled;
-    clickCenter("sw_quota_enabled");
-    CC_CHECK(state.store.settings().aiQuotaMonitor.enabled != prevQuota);
-    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiQuotaConfigure");
-
-    // Click hydration +250mL button
-    const int prevDrank = state.live.hydrationDrankMl;
-    clickCenter("btn_hydration_drink");
-    CC_CHECK(state.live.hydrationDrankMl > prevDrank);
-    CC_CHECK(!actions.empty() && actions.back() == "hydrationRecord");
-
     // Inbox single-item mark read
     clickCenter("inbox_read_msg-1");
     CC_CHECK(!state.live.notificationHistory[0].unread);
@@ -307,7 +303,28 @@ int main() {
     CC_CHECK(state.live.notificationHistory.empty());
     CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "historyClear");
 
-    // 11. Live AI Session Monitor (2A/2B) controls on Integrations page
+    // 10b. Health Reminders page: hydration +250mL button
+    clickCenter("nav_health_reminders");
+    CC_CHECK(state.activePage == PageId::HealthReminders);
+    const int prevDrank = state.live.hydrationDrankMl;
+    clickCenter("btn_hydration_drink");
+    CC_CHECK(state.live.hydrationDrankMl > prevDrank);
+    CC_CHECK(!actions.empty() && actions.back() == "hydrationRecord");
+
+    // 10c. Focus & Clipboard page: Pomodoro timer start/pause/reset
+    clickCenter("nav_focus_clipboard");
+    CC_CHECK(state.activePage == PageId::FocusClipboard);
+    clickCenter("btn_focus_start_pause");
+    CC_CHECK(!extensionCommands.empty() &&
+             (extensionCommands.back() == "timerCreate" || extensionCommands.back() == "timerAction"));
+
+    // 11. AI Quota & Live AI Session Monitor (2A/2B) controls on AI Quota page
+    clickCenter("nav_ai_quota");
+    CC_CHECK(state.activePage == PageId::AiQuota);
+    const bool prevQuota = state.store.settings().aiQuotaMonitor.enabled;
+    clickCenter("sw_quota_enabled");
+    CC_CHECK(state.store.settings().aiQuotaMonitor.enabled != prevQuota);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiQuotaConfigure");
     state.live.aiSessions = {
         AiSessionItem{.id = "sess-1",
                       .source = "claude-code",
@@ -393,7 +410,9 @@ int main() {
     CC_CHECK(state.live.aiSessionUnreadCount == 0);
     CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiSessionAck");
 
-    // 11b. IM Message Aggregator controls on Integrations page (Section 5)
+    // 11b. IM Message Aggregator controls on Notifications & Devices page (Section 5)
+    clickCenter("nav_notifications_devices");
+    CC_CHECK(state.activePage == PageId::NotificationsDevices);
     ctrl.setViewport(1200.0f, 3400.0f);
     state.live.imTotalUnread = 5;
     state.live.imWechatUnread = 3;
@@ -574,8 +593,10 @@ int main() {
     // 12. Performance regression: hover pointer-move reuses cached Yoga layout without recomputing,
     // and rapid hue slider dragging coalesces setting emissions until throttle window / pointer release.
     {
-        clickCenter("nav_appearance");
-        CC_CHECK(state.activePage == PageId::Appearance);
+        clickCenter("nav_island");
+        state.islandSubTab = 1;
+        ctrl.markLayoutDirty();
+        CC_CHECK(state.activePage == PageId::Island);
         ctrl.setViewport(1200.0f, 1600.0f);
         const auto& cachedBefore = ctrl.cachedLayout();
         const auto buildsBeforeHover = ctrl.layoutBuildCount();
@@ -602,15 +623,17 @@ int main() {
         CC_CHECK(buildsAfterResize > buildsBeforeHover);
 
         // Direct state signature change (e.g. activePage switched externally) also triggers rebuild.
-        state.activePage = PageId::Overview;
+        state.activePage = PageId::FocusClipboard;
         (void)ctrl.cachedLayout();
         const auto buildsAfterPageSwitch = ctrl.layoutBuildCount();
         CC_CHECK(buildsAfterPageSwitch == buildsAfterResize + 1);
 
-        // Restore Appearance page and viewport for slider drag test.
-        clickCenter("nav_appearance");
+        // Restore Island Appearance sub-tab and viewport for slider drag test.
+        clickCenter("nav_island");
+        state.islandSubTab = 1;
+        ctrl.markLayoutDirty();
         ctrl.setViewport(1200.0f, 1600.0f);
-        CC_CHECK(state.activePage == PageId::Appearance);
+        CC_CHECK(state.activePage == PageId::Island);
 
         // Rapid slider drag on slider_accent_hue coalesces 3-key updates during drag and flushes final values on up.
         const auto* hueSlider = ctrl.cachedLayout().findById("slider_accent_hue");
@@ -631,17 +654,30 @@ int main() {
         CC_CHECK(changedKeys.size() == keysBeforeDrag + 3);
     }
 
-    // 13. WCAG 2.2 keyboard accessibility: Tab / Shift+Tab wrap-around, auto scroll-into-view,
-    //     SegmentedControl cycling (Enter / Space / Left / Right), and HighContrast / TextScaleFactor
+    // 13. WCAG 2.2 keyboard accessibility: Ctrl+K search focus, nav_footer reconnect,
+    //     Tab / Shift+Tab wrap-around, auto scroll-into-view, SegmentedControl cycling, HighContrast / TextScaleFactor
     {
-        clickCenter("nav_island_core");
-        CC_CHECK(state.activePage == PageId::IslandCore);
+        clickCenter("nav_island");
+        state.islandSubTab = 0;
+        ctrl.markLayoutDirty();
+        CC_CHECK(state.activePage == PageId::Island);
+
+        // Ctrl+K focuses search input
+        CC_CHECK(ctrl.onKeyDown(KeyCode::SearchFocus));
+        CC_CHECK(ctrl.isTextInputFocused());
+        CC_CHECK(state.focusedId == "input_settings_search");
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Escape));
+
+        // Clicking bottom connection status pill triggers reconnect action
+        clickCenter("nav_footer");
+        CC_CHECK(!actions.empty() && actions.back() == "reconnect");
+
         ctrl.setViewport(1200.0f, 420.0f);
         state.scrollOffsetY = 0.0f;
         state.focusedId.clear();
         ctrl.markLayoutDirty();
 
-        // Collect all focusable item IDs on IslandCore page
+        // Collect all focusable item IDs on Island page
         const auto initialTree = ctrl.cachedLayout();
         std::vector<std::string> focusIds;
         for (const auto& item : initialTree.items) {
@@ -722,7 +758,7 @@ int main() {
         ctrl.setTextScaleFactor(1.0f);
         ctrl.setHighContrast(false);
         ctrl.setViewport(1200.0f, 820.0f);
-        state.activePage = PageId::Overview;
+        state.activePage = PageId::Island;
         state.scrollOffsetY = 0.0f;
 
         // Offline -> clicking btn_global_launch_island emits launchIsland

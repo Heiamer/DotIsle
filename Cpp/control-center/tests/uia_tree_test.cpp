@@ -15,7 +15,7 @@ namespace {
 void testOverviewControlsAndRoles() {
     ControlCenterState state{};
     state.store.settings().language = "zh-CN";
-    state.activePage = PageId::Overview;
+    state.activePage = PageId::Island;
     state.store.settings().alwaysOnTop = true;
     state.store.settings().hideWhenFullscreen = false;
     state.store.settings().islandOpacity = 85;
@@ -37,14 +37,23 @@ void testOverviewControlsAndRoles() {
         CC_CHECK(runtimeIds.insert(node.runtimeId).second);
     }
 
-    // Navigation items -> TabItem
-    const auto* navOverview = findUiaNodeById(snapshot, "nav_overview");
-    CC_CHECK(navOverview != nullptr);
-    CC_CHECK(navOverview->role == UiaRole::TabItem);
-    CC_CHECK(navOverview->name == "概览");
-    CC_CHECK(navOverview->value == "已选中");
-    CC_CHECK(navOverview->isFocusable);
-    CC_CHECK((navOverview->patterns & kUiaPatternInvoke) != 0);
+    // All 9 Navigation items -> TabItem
+    const char* allNavIds[] = {
+        "nav_island",   "nav_focus_clipboard", "nav_widgets",          "nav_music_lyrics", "nav_notifications_devices",
+        "nav_ai_quota", "nav_mail_verify",     "nav_health_reminders", "nav_system",
+    };
+    for (const char* navId : allNavIds) {
+        const auto* navNode = findUiaNodeById(snapshot, navId);
+        CC_CHECK(navNode != nullptr);
+        CC_CHECK(navNode->role == UiaRole::TabItem);
+        CC_CHECK(navNode->isFocusable);
+        CC_CHECK((navNode->patterns & kUiaPatternInvoke) != 0);
+    }
+
+    const auto* navIsland = findUiaNodeById(snapshot, "nav_island");
+    CC_CHECK(navIsland != nullptr);
+    CC_CHECK(navIsland->name == "灵动岛");
+    CC_CHECK(navIsland->value == "已选中");
 
     const auto* navSystem = findUiaNodeById(snapshot, "nav_system");
     CC_CHECK(navSystem != nullptr);
@@ -52,12 +61,17 @@ void testOverviewControlsAndRoles() {
     CC_CHECK(navSystem->name == "系统与更新");
     CC_CHECK(navSystem->value.empty());
 
-    // Theme switcher -> Tab with selected option value
-    const auto* themeSeg = findUiaNodeById(snapshot, "theme_switcher");
-    CC_CHECK(themeSeg != nullptr);
-    CC_CHECK(themeSeg->role == UiaRole::Tab);
-    CC_CHECK(themeSeg->value == "深色");
-    CC_CHECK(themeSeg->isFocusable);
+    // Clickable FooterCard connection status pill -> Button with Invoke pattern
+    const auto* footerPill = findUiaNodeById(snapshot, "nav_footer");
+    CC_CHECK(footerPill != nullptr);
+    CC_CHECK(footerPill->role == UiaRole::Button);
+    CC_CHECK((footerPill->patterns & kUiaPatternInvoke) != 0);
+
+    // Sub-tab switcher -> Tab
+    const auto* subTab = findUiaNodeById(snapshot, "seg_island_subtab");
+    CC_CHECK(subTab != nullptr);
+    CC_CHECK(subTab->role == UiaRole::Tab);
+    CC_CHECK(subTab->isFocusable);
 
     // Quick toggle tiles -> Switch with ToggleState
     const auto* tileTop = findUiaNodeById(snapshot, "tile_always_on_top");
@@ -71,7 +85,7 @@ void testOverviewControlsAndRoles() {
     CC_CHECK(tileFull->role == UiaRole::Switch);
     CC_CHECK(tileFull->toggleState == UiaToggleState::Off);
 
-    // Hero action button -> Button with Invoke pattern
+    // Hero SplitButton -> Button with Invoke pattern
     const auto* expandBtn = findUiaNodeById(snapshot, "hero_toggle_expand");
     CC_CHECK(expandBtn != nullptr);
     CC_CHECK(expandBtn->role == UiaRole::Button);
@@ -134,7 +148,7 @@ void testSystemPageSwitchesAndStatusBanner() {
 
 void testFocusLookupAndHitTesting() {
     ControlCenterState state{};
-    state.activePage = PageId::Overview;
+    state.activePage = PageId::Island;
     state.focusedId = "tile_always_on_top";
 
     const ThemeTokens theme = makeTheme(state.themeMode);
@@ -235,7 +249,7 @@ void testLiveRegionDiffAndDeduplication() {
 void testGlobalStatusBannerRoleAndLiveSetting() {
     // 1. Offline banner -> StatusBar + Polite LiveRegion
     ControlCenterState offlineState{};
-    offlineState.activePage = PageId::Overview;
+    offlineState.activePage = PageId::Island;
     offlineState.live.connected = false;
     const ThemeTokens theme = makeTheme(offlineState.themeMode);
     const UiaTreeSnapshot offlineSnap = buildUiaTreeSnapshot(computeLayout(offlineState, theme), offlineState);
@@ -250,7 +264,7 @@ void testGlobalStatusBannerRoleAndLiveSetting() {
 
     // 2. Render tripped banner -> StatusBar + Assertive LiveRegion
     ControlCenterState trippedState{};
-    trippedState.activePage = PageId::Overview;
+    trippedState.activePage = PageId::Island;
     trippedState.live.connected = true;
     trippedState.live.renderHealth.tripped = true;
     trippedState.live.renderHealth.failures = 3;
@@ -271,9 +285,9 @@ void testGlobalStatusBannerRoleAndLiveSetting() {
 }
 
 void testTextInputRoleValueAndPasswordMasking() {
-    // 1. Plain text input (settings search on Overview page)
+    // 1. Plain text input (settings search in left rail)
     ControlCenterState searchState{};
-    searchState.activePage = PageId::Overview;
+    searchState.activePage = PageId::Island;
     searchState.searchInput.value = "透明度";
     searchState.searchInput.cursorByte = searchState.searchInput.value.size();
     const ThemeTokens theme = makeTheme(searchState.themeMode);
@@ -291,18 +305,22 @@ void testTextInputRoleValueAndPasswordMasking() {
     CC_CHECK(searchNode->name != "透明度");
     CC_CHECK(searchNode->value == "透明度");
 
-    // 2. Password/secret inputs on Integrations page must never expose plaintext
-    ControlCenterState credState{};
-    credState.activePage = PageId::Integrations;
-    const UiaTreeSnapshot emptyCredSnap = buildUiaTreeSnapshot(computeLayout(credState, theme), credState);
+    // 2. Password/secret inputs on AiQuota & MailVerify pages must never expose plaintext
+    ControlCenterState aiState{};
+    aiState.activePage = PageId::AiQuota;
+    const UiaTreeSnapshot emptyAiSnap = buildUiaTreeSnapshot(computeLayout(aiState, theme), aiState);
 
-    const auto* emptyKeyNode = findUiaNodeById(emptyCredSnap, "input_quota_source_key");
+    const auto* emptyKeyNode = findUiaNodeById(emptyAiSnap, "input_quota_source_key");
     CC_CHECK(emptyKeyNode != nullptr);
     CC_CHECK(emptyKeyNode->role == UiaRole::Edit);
     CC_CHECK(emptyKeyNode->isPassword);
     CC_CHECK(emptyKeyNode->value.empty());
 
-    const auto* emptyPwdNode = findUiaNodeById(emptyCredSnap, "input_imap_password");
+    ControlCenterState mailState{};
+    mailState.activePage = PageId::MailVerify;
+    const UiaTreeSnapshot emptyMailSnap = buildUiaTreeSnapshot(computeLayout(mailState, theme), mailState);
+
+    const auto* emptyPwdNode = findUiaNodeById(emptyMailSnap, "input_imap_password");
     CC_CHECK(emptyPwdNode != nullptr);
     CC_CHECK(emptyPwdNode->role == UiaRole::Edit);
     CC_CHECK(emptyPwdNode->isPassword);
@@ -310,14 +328,13 @@ void testTextInputRoleValueAndPasswordMasking() {
 
     const std::string apiSecret = "sk-live-secret-token-987654";
     const std::string imapSecret = "imap-app-password-xyz789";
-    credState.customQuotaKeyInput.value = apiSecret;
-    credState.customQuotaKeyInput.cursorByte = apiSecret.size();
-    credState.imapPasswordInput.value = imapSecret;
-    credState.imapPasswordInput.cursorByte = imapSecret.size();
+    aiState.customQuotaKeyInput.value = apiSecret;
+    aiState.customQuotaKeyInput.cursorByte = apiSecret.size();
+    mailState.imapPasswordInput.value = imapSecret;
+    mailState.imapPasswordInput.cursorByte = imapSecret.size();
 
-    const UiaTreeSnapshot filledCredSnap = buildUiaTreeSnapshot(computeLayout(credState, theme), credState);
-
-    const auto* keyNode = findUiaNodeById(filledCredSnap, "input_quota_source_key");
+    const UiaTreeSnapshot filledAiSnap = buildUiaTreeSnapshot(computeLayout(aiState, theme), aiState);
+    const auto* keyNode = findUiaNodeById(filledAiSnap, "input_quota_source_key");
     CC_CHECK(keyNode != nullptr);
     CC_CHECK(keyNode->role == UiaRole::Edit);
     CC_CHECK(keyNode->isFocusable);
@@ -328,7 +345,8 @@ void testTextInputRoleValueAndPasswordMasking() {
     CC_CHECK(keyNode->value.find(apiSecret) == std::string::npos);
     CC_CHECK(keyNode->helpText.find(apiSecret) == std::string::npos);
 
-    const auto* pwdNode = findUiaNodeById(filledCredSnap, "input_imap_password");
+    const UiaTreeSnapshot filledMailSnap = buildUiaTreeSnapshot(computeLayout(mailState, theme), mailState);
+    const auto* pwdNode = findUiaNodeById(filledMailSnap, "input_imap_password");
     CC_CHECK(pwdNode != nullptr);
     CC_CHECK(pwdNode->role == UiaRole::Edit);
     CC_CHECK(pwdNode->isFocusable);

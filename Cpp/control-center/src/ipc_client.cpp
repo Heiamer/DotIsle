@@ -269,6 +269,39 @@ std::string encodeResetSettingsColorsRequest() {
     return encodeV1Request("resetSettingsColors", JsonValue(nullptr));
 }
 
+std::string encodeTimerCreateRequest(std::string_view mode, std::string_view name, int focusSeconds, int restSeconds,
+                                     int rounds) {
+    JsonValue payload = JsonValue::object();
+    payload.set("mode", mode.empty() ? std::string("pomodoro") : std::string(mode));
+    if (!name.empty()) {
+        payload.set("name", std::string(name));
+    }
+    const int clampedFocus = std::clamp(focusSeconds, 60, 14400);
+    const int clampedRest = std::clamp(restSeconds, 60, 3600);
+    const int clampedRounds = std::clamp(rounds, 1, 16);
+    payload.set("focus", clampedFocus);
+    payload.set("duration", clampedFocus);
+    payload.set("rest", clampedRest);
+    payload.set("rounds", clampedRounds);
+    return encodeV1Request("timerCreate", payload);
+}
+
+std::string encodeTimerActionRequest(std::string_view timerId, std::string_view action) {
+    JsonValue payload = JsonValue::object();
+    payload.set("id", std::string(timerId));
+    payload.set("action", std::string(action));
+    return encodeV1Request("timerAction", payload);
+}
+
+std::string encodeMediaControlRequest(std::string_view action, double seconds) {
+    JsonValue payload = JsonValue::object();
+    payload.set("action", std::string(action));
+    if (action == "seek") {
+        payload.set("seconds", std::max(0.0, seconds));
+    }
+    return encodeV1Request("media", payload);
+}
+
 IpcResponse decodeV1Response(std::string_view line) {
     IpcResponse resp{};
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
@@ -692,6 +725,52 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
         live.calendarSync = CalendarSyncLiveState::fromJson(*cal);
         store.settings().calendarSync = CalendarSyncSettings::fromJson(*cal, store.settings().calendarSync);
         store.syncToRaw();
+    }
+
+    if (const auto* timers = statePayload.find("timers"); timers && timers->isArray()) {
+        const JsonValue* chosen = nullptr;
+        for (const auto& entry : timers->asArray()) {
+            if (!entry.isObject()) continue;
+            if (!chosen) chosen = &entry;
+            if (const auto* mode = entry.find("mode"); mode && mode->isString() && mode->asString() == "pomodoro") {
+                chosen = &entry;
+                if (const auto* run = entry.find("running"); run && run->isBool() && run->asBool()) {
+                    break;
+                }
+            }
+        }
+        if (chosen) {
+            FocusTimerLiveState ft = live.focusTimer;
+            if (const auto* v = chosen->find("id"); v && v->isString()) ft.id = v->asString();
+            if (const auto* v = chosen->find("mode"); v && v->isString()) ft.mode = v->asString();
+            if (const auto* v = chosen->find("name"); v && v->isString()) ft.name = v->asString();
+            if (const auto* v = chosen->find("phase"); v && v->isString()) ft.phase = v->asString();
+            if (const auto* v = chosen->find("round"); v && v->isNumber())
+                ft.round = std::max(1, static_cast<int>(v->asNumber()));
+            if (const auto* v = chosen->find("rounds"); v && v->isNumber())
+                ft.rounds = std::max(1, static_cast<int>(v->asNumber()));
+            if (const auto* v = chosen->find("focus"); v && v->isNumber())
+                ft.focusSeconds = std::max(60, static_cast<int>(v->asNumber()));
+            if (const auto* v = chosen->find("rest"); v && v->isNumber())
+                ft.restSeconds = std::max(60, static_cast<int>(v->asNumber()));
+            if (const auto* v = chosen->find("duration"); v && v->isNumber())
+                ft.durationSeconds = std::max(60, static_cast<int>(v->asNumber()));
+            if (const auto* v = chosen->find("elapsedMs"); v && v->isNumber())
+                ft.elapsedMs = std::max(0.0, v->asNumber());
+            if (const auto* v = chosen->find("running"); v && v->isBool()) ft.running = v->asBool();
+            if (const auto* v = chosen->find("finished"); v && v->isBool()) ft.finished = v->asBool();
+            live.focusTimer = std::move(ft);
+        } else {
+            live.focusTimer.id.clear();
+            live.focusTimer.running = false;
+            live.focusTimer.finished = false;
+            live.focusTimer.elapsedMs = 0.0;
+        }
+    }
+    if (const auto* fs = statePayload.find("focusStats"); fs && fs->isObject()) {
+        if (const auto* v = fs->find("todayMs"); v && v->isNumber()) {
+            live.focusTimer.todayFocusMs = std::max(0.0, v->asNumber());
+        }
     }
 }
 

@@ -67,7 +67,7 @@ struct ControlCenterLaunchOptions {
 [[nodiscard]] ControlCenterLaunchOptions parseControlCenterArgs(const std::vector<std::string>& args);
 
 struct PendingPageRoute {
-    PageId page = PageId::Overview;
+    PageId page = PageId::Island;
     std::optional<InboxFilter> inboxFilter{};
 };
 

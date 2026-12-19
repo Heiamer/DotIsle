@@ -179,7 +179,7 @@ void testRuntimeBridgeOnlineOfflineAndControllerLayoutSignature() {
     std::filesystem::create_directories(tempDir, ec);
 
     ControlCenterState state;
-    state.activePage = PageId::Integrations;
+    state.activePage = PageId::FocusClipboard;
     state.viewportWidth = 1200.0f;
     state.viewportHeight = 3820.0f;
     CalendarReminderSummary rem;
