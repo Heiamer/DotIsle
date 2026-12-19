@@ -72,6 +72,23 @@ static void testIdleStateMachineAndFallback() {
     d = engine.evaluate(cfg, in);
     assert(d.activeSource == idle::Source::SystemMetrics);
     assert(d.percent == 22);
+    assert(d.title == L"CPU 22% · RAM 54%");
+    assert(d.subtitle == L"↓128K ↑16K");
+
+    // 验证 MB/s 与边界网速格式化
+    in.netRxKbps = 2560.0;
+    in.netTxKbps = 1536.0;
+    d = engine.evaluate(cfg, in);
+    assert(d.activeSource == idle::Source::SystemMetrics);
+    assert(d.subtitle == L"↓2.5M ↑1.5M");
+
+    in.netRxKbps = 1024.0;
+    in.netTxKbps = 0.0;
+    d = engine.evaluate(cfg, in);
+    assert(d.subtitle == L"↓1.0M ↑0K");
+
+    in.netRxKbps = 128.0;
+    in.netTxKbps = 16.0;
 
     engine.wheelStep(1);
     d = engine.evaluate(cfg, in);

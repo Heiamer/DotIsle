@@ -1,22 +1,12 @@
-// 现代化 Direct2D + DirectWrite 自绘免责声明弹窗：
-// 自适应系统深浅色、DWM 原生圆角、平滑滚动与分段排版，彻底取代传统 Win32 灰框文本框。
-#include "store.h"
+#include "consent.h"
 #include "i18n.h"
 #include <bcrypt.h>
-#include <d2d1.h>
 #include <dwmapi.h>
-#include <dwrite.h>
-#include <wincodec.h>
-#include <windowsx.h>
-#include <wrl/client.h>
 #include <algorithm>
 #include <array>
-#include <cmath>
-#include <vector>
+#include <ctime>
 
 namespace island {
-using Microsoft::WRL::ComPtr;
-
 namespace {
 
 Text digest(std::string_view input) {
@@ -39,420 +29,84 @@ bool isSystemLightTheme() {
     return val != 0;
 }
 
-struct ConsentDialog {
-    static constexpr float kWidth = 580.f;
-    static constexpr float kHeight = 620.f;
-    static constexpr float kHeaderH = 84.f;
-    static constexpr float kFooterH = 78.f;
-    static constexpr float kPad = 24.f;
-
-    HWND hwnd = nullptr;
-    float dpiScale = 1.f;
-    bool light = true;
-    std::wstring content;
-    ComPtr<IWICImagingFactory> wic;
-    ComPtr<ID2D1Factory> d2d;
-    ComPtr<IDWriteFactory> dw;
-    ComPtr<IWICBitmap> wicBmp;
-    ComPtr<ID2D1RenderTarget> rt;
-    ComPtr<ID2D1SolidColorBrush> brush;
-    UINT bmpW = 0, bmpH = 0;
-    std::vector<uint8_t> pixels;
-    ComPtr<IDWriteTextFormat> titleFmt, subFmt, bodyFmt, btnFmt, hintFmt;
-    ComPtr<IDWriteTextLayout> bodyLayout;
-
-    float contentHeight = 0.f;
-    float scrollY = 0.f;
-    float maxScroll = 0.f;
-    bool reachedBottom = false;
-    bool draggingThumb = false;
-    float dragStartY = 0.f;
-    float dragStartScroll = 0.f;
-    int hoverBtn = 0; // 1=close, 2=cancel, 3=accept
-    int result = IDCANCEL;
-    bool done = false;
-
-    D2D1_RECT_F bodyBox() const {
-        return D2D1::RectF(kPad, kHeaderH, kWidth - kPad, kHeight - kFooterH);
-    }
-    D2D1_RECT_F closeRect() const {
-        return D2D1::RectF(kWidth - 48.f, 18.f, kWidth - 18.f, 48.f);
-    }
-    D2D1_RECT_F cancelRect() const {
-        return D2D1::RectF(kWidth - kPad - 150.f - 12.f - 150.f, kHeight - 56.f, kWidth - kPad - 150.f - 12.f, kHeight - 20.f);
-    }
-    D2D1_RECT_F acceptRect() const {
-        return D2D1::RectF(kWidth - kPad - 150.f, kHeight - 56.f, kWidth - kPad, kHeight - 20.f);
-    }
-    D2D1_RECT_F thumbRect() const {
-        auto box = bodyBox();
-        float trackH = (box.bottom - box.top) - 20.f;
-        float viewH = (box.bottom - box.top) - 32.f;
-        if (maxScroll <= 1.f || contentHeight <= viewH) return D2D1::RectF(0, 0, 0, 0);
-        float thumbH = std::max(34.f, trackH * (viewH / contentHeight));
-        float ratio = std::clamp(scrollY / maxScroll, 0.f, 1.f);
-        float y0 = box.top + 10.f + (trackH - thumbH) * ratio;
-        return D2D1::RectF(box.right - 10.f, y0, box.right - 4.f, y0 + thumbH);
-    }
-
-    static bool hit(D2D1_RECT_F r, float x, float y) {
-        return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-    }
-
-    void updateScroll(float next) {
-        scrollY = std::clamp(next, 0.f, maxScroll);
-        if (maxScroll <= 1.f || scrollY >= maxScroll - 6.f) reachedBottom = true;
-        InvalidateRect(hwnd, nullptr, FALSE);
-    }
-
-    void initResources() {
-        if (!wic) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
-        if (!d2d) D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf());
-        if (!dw) DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
-        if (!rt && wic && d2d && hwnd) {
-            UINT wdpi = GetDpiForWindow(hwnd);
-            if (wdpi >= 96) dpiScale = static_cast<float>(wdpi) / 96.f;
-            bmpW = static_cast<UINT>(std::lround(kWidth * dpiScale));
-            bmpH = static_cast<UINT>(std::lround(kHeight * dpiScale));
-            if (SUCCEEDED(wic->CreateBitmap(bmpW, bmpH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &wicBmp))) {
-                auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f * dpiScale, 96.f * dpiScale);
-                if (SUCCEEDED(d2d->CreateWicBitmapRenderTarget(wicBmp.Get(), props, &rt))) {
-                    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                    rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
-                    rt->CreateSolidColorBrush(D2D1::ColorF(0xffffffu, 1.f), &brush);
-                }
-            }
-        }
-        if (dw && !titleFmt) {
-            const wchar_t* fontName = i18n::uiFontFamily();
-            const wchar_t* localeName = i18n::dwriteLocale();
-            dw->CreateTextFormat(fontName, nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 17.5f, localeName, &titleFmt);
-            dw->CreateTextFormat(fontName, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 12.f, localeName, &subFmt);
-            dw->CreateTextFormat(fontName, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 13.f, localeName, &bodyFmt);
-            if (bodyFmt) {
-                bodyFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-                bodyFmt->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 21.f, 16.5f);
-            }
-            dw->CreateTextFormat(fontName, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 13.f, localeName, &btnFmt);
-            if (btnFmt) {
-                btnFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                btnFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            }
-            dw->CreateTextFormat(fontName, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 11.5f, localeName, &hintFmt);
-            if (hintFmt) hintFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        }
-        if (dw && bodyFmt && !bodyLayout) {
-            auto box = bodyBox();
-            float textW = (box.right - box.left) - 42.f;
-            dw->CreateTextLayout(content.c_str(), static_cast<UINT32>(content.size()), bodyFmt.Get(), textW, 10000.f, &bodyLayout);
-            if (bodyLayout) {
-                // Bold section headings in both Chinese ("一、".."七、") and English ("1. ".."7. ").
-                size_t pos = 0;
-                while (pos < content.size()) {
-                    size_t nl = content.find(L'\n', pos);
-                    size_t end = (nl == std::wstring::npos) ? content.size() : nl;
-                    std::wstring_view line(content.data() + pos, end - pos);
-                    bool isHeading = pos == 0 ||
-                        line.starts_with(L"一、") || line.starts_with(L"二、") || line.starts_with(L"三、") ||
-                        line.starts_with(L"四、") || line.starts_with(L"五、") || line.starts_with(L"六、") || line.starts_with(L"七、") ||
-                        (line.size() >= 3 && line[0] >= L'1' && line[0] <= L'9' && line[1] == L'.' && line[2] == L' ');
-                    if (isHeading) {
-                        DWRITE_TEXT_RANGE rng{static_cast<UINT32>(pos), static_cast<UINT32>(end - pos)};
-                        bodyLayout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, rng);
-                        if (pos == 0) bodyLayout->SetFontSize(15.f, rng);
-                    }
-                    if (nl == std::wstring::npos) break;
-                    pos = nl + 1;
-                }
-                DWRITE_TEXT_METRICS tm{};
-                bodyLayout->GetMetrics(&tm);
-                contentHeight = tm.height + 16.f;
-                float viewH = (box.bottom - box.top) - 32.f;
-                maxScroll = std::max(0.f, contentHeight - viewH);
-                if (maxScroll <= 1.f) reachedBottom = true;
-            }
-        }
-    }
-
-    void paint(HDC hdc) {
-        initResources();
-        if (!rt || !brush || !wicBmp) return;
-        const uint32_t bg = light ? 0xf8f9fcu : 0x16181du;
-        const uint32_t cardBg = light ? 0xffffffu : 0x1e2027u;
-        const uint32_t borderCol = light ? 0xe2e6efu : 0x2f3340u;
-        const uint32_t fg = light ? 0x18191cu : 0xf4f6fau;
-        const uint32_t muted = light ? 0x6b7280u : 0x9aa4b2u;
-
-        rt->BeginDraw();
-        rt->Clear(D2D1::ColorF(bg, 1.f));
-
-        // 顶部点屿胶囊微标
-        brush->SetColor(D2D1::ColorF(0x007affu, 0.14f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad, 22.f, kPad + 40.f, 62.f), 12.f, 12.f), brush.Get());
-        brush->SetColor(D2D1::ColorF(0x007affu, 0.96f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad + 8.f, 36.f, kPad + 32.f, 48.f), 6.f, 6.f), brush.Get());
-
-        // 标题与副标题
-        const bool en = i18n::isEnglish();
-        if (titleFmt) {
-            brush->SetColor(D2D1::ColorF(fg, 0.98f));
-            auto title = i18n::tr("consent.title", en ? L"DotIsle · Terms of Use & Disclaimer" : L"点屿 · 使用声明与免责条款");
-            rt->DrawText(title.data(), static_cast<UINT32>(title.size()), titleFmt.Get(),
-                         D2D1::RectF(kPad + 52.f, 20.f, kWidth - 60.f, 44.f), brush.Get());
-        }
-        if (subFmt) {
-            brush->SetColor(D2D1::ColorF(muted, 0.92f));
-            auto sub = i18n::tr("consent.subtitle", en ? L"Please read the terms in full and scroll to the bottom before continuing" : L"请完整阅读以下条款并滚动至末尾，再选择是否继续使用");
-            rt->DrawText(sub.data(), static_cast<UINT32>(sub.size()), subFmt.Get(),
-                         D2D1::RectF(kPad + 52.f, 46.f, kWidth - 60.f, 66.f), brush.Get());
-        }
-
-        // 右上角关闭按钮
-        auto cr = closeRect();
-        if (hoverBtn == 1) {
-            brush->SetColor(D2D1::ColorF(light ? 0x000000u : 0xffffffu, 0.08f));
-            rt->FillRoundedRectangle(D2D1::RoundedRect(cr, 8.f, 8.f), brush.Get());
-        }
-        brush->SetColor(D2D1::ColorF(muted, 0.9f));
-        rt->DrawLine(D2D1::Point2F(cr.left + 10.f, cr.top + 10.f), D2D1::Point2F(cr.right - 10.f, cr.bottom - 10.f), brush.Get(), 1.6f);
-        rt->DrawLine(D2D1::Point2F(cr.right - 10.f, cr.top + 10.f), D2D1::Point2F(cr.left + 10.f, cr.bottom - 10.f), brush.Get(), 1.6f);
-
-        // 中间圆角条款卡片
-        auto box = bodyBox();
-        brush->SetColor(D2D1::ColorF(cardBg, 1.f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(box, 16.f, 16.f), brush.Get());
-        brush->SetColor(D2D1::ColorF(borderCol, 1.f));
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 16.f, 16.f), brush.Get(), 1.f);
-
-        // 裁切渲染滚动正文
-        rt->PushAxisAlignedClip(D2D1::RectF(box.left + 12.f, box.top + 12.f, box.right - 16.f, box.bottom - 12.f), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        if (bodyLayout) {
-            brush->SetColor(D2D1::ColorF(fg, 0.92f));
-            rt->DrawTextLayout(D2D1::Point2F(box.left + 18.f, box.top + 16.f - scrollY), bodyLayout.Get(), brush.Get());
-        }
-        rt->PopAxisAlignedClip();
-
-        // 细圆角滚动条
-        auto tr = thumbRect();
-        if (tr.bottom > tr.top) {
-            brush->SetColor(D2D1::ColorF(muted, draggingThumb ? 0.65f : 0.36f));
-            rt->FillRoundedRectangle(D2D1::RoundedRect(tr, 3.f, 3.f), brush.Get());
-        }
-
-        // 底部阅读状态提示
-        if (hintFmt) {
-            auto tip = reachedBottom
-                ? i18n::tr("consent.hint_ready", en ? L"✓ Reached the bottom — ready to continue" : L"✓ 已阅读至底部，可以继续")
-                : i18n::tr("consent.hint_scroll", en ? L"Scroll down to read to the bottom" : L"请向下滚动阅读至底部");
-            brush->SetColor(D2D1::ColorF(reachedBottom ? 0x16a34au : muted, 0.95f));
-            rt->DrawText(tip.data(), static_cast<UINT32>(tip.size()), hintFmt.Get(),
-                         D2D1::RectF(kPad, kHeight - 56.f, cancelRect().left - 12.f, kHeight - 20.f), brush.Get());
-        }
-
-        // 「不同意并退出」胶囊按钮
-        auto canR = cancelRect();
-        brush->SetColor(D2D1::ColorF(light ? 0xeef1f6u : 0x262934u, hoverBtn == 2 ? 1.f : 0.88f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get());
-        brush->SetColor(D2D1::ColorF(borderCol, 1.f));
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get(), 1.f);
-        if (btnFmt) {
-            brush->SetColor(D2D1::ColorF(fg, 0.92f));
-            auto noText = i18n::tr("consent.decline", en ? L"Decline & Exit" : L"不同意并退出");
-            rt->DrawText(noText.data(), static_cast<UINT32>(noText.size()), btnFmt.Get(), canR, brush.Get());
-        }
-
-        // 「同意并继续」主胶囊按钮
-        auto accR = acceptRect();
-        uint32_t accBg = reachedBottom ? (hoverBtn == 3 ? 0x0066d6u : 0x007affu) : (light ? 0xdbe2eeu : 0x2b303cu);
-        brush->SetColor(D2D1::ColorF(accBg, 1.f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(accR, 18.f, 18.f), brush.Get());
-        if (btnFmt) {
-            brush->SetColor(D2D1::ColorF(reachedBottom ? 0xffffffu : muted, reachedBottom ? 1.f : 0.72f));
-            auto yesText = i18n::tr("consent.agree", en ? L"Agree & Continue" : L"同意并继续");
-            rt->DrawText(yesText.data(), static_cast<UINT32>(yesText.size()), btnFmt.Get(), accR, brush.Get());
-        }
-
-        // 窗口外框微描边
-        brush->SetColor(D2D1::ColorF(borderCol, 0.9f));
-        rt->DrawRectangle(D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), brush.Get(), 1.f);
-
-        if (SUCCEEDED(rt->EndDraw())) {
-            pixels.resize(static_cast<size_t>(bmpW) * bmpH * 4);
-            WICRect wrc{0, 0, static_cast<INT>(bmpW), static_cast<INT>(bmpH)};
-            if (SUCCEEDED(wicBmp->CopyPixels(&wrc, bmpW * 4, static_cast<UINT>(pixels.size()), pixels.data()))) {
-                BITMAPINFO bmi{};
-                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-                bmi.bmiHeader.biWidth = static_cast<LONG>(bmpW);
-                bmi.bmiHeader.biHeight = -static_cast<LONG>(bmpH);
-                bmi.bmiHeader.biPlanes = 1;
-                bmi.bmiHeader.biBitCount = 32;
-                bmi.bmiHeader.biCompression = BI_RGB;
-                RECT rc{};
-                GetClientRect(hwnd, &rc);
-                int dstW = std::max<int>(1, rc.right - rc.left);
-                int dstH = std::max<int>(1, rc.bottom - rc.top);
-                SetStretchBltMode(hdc, HALFTONE);
-                StretchDIBits(hdc, 0, 0, dstW, dstH, 0, 0, static_cast<int>(bmpW), static_cast<int>(bmpH),
-                              pixels.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
-            }
-        }
-    }
-
-    static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-        auto* self = reinterpret_cast<ConsentDialog*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        if (msg == WM_NCCREATE) {
-            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
-            auto* dlg = reinterpret_cast<ConsentDialog*>(cs->lpCreateParams);
-            if (dlg) dlg->hwnd = hwnd;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(dlg));
-            return TRUE;
-        }
-        if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
-        switch (msg) {
-        case WM_PAINT: {
-            PAINTSTRUCT ps{};
-            HDC hdc = BeginPaint(hwnd, &ps);
-            self->paint(hdc);
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-        case WM_ERASEBKGND:
-            return 1;
-        case WM_MOUSEWHEEL: {
-            int delta = GET_WHEEL_DELTA_WPARAM(wp);
-            self->updateScroll(self->scrollY - static_cast<float>(delta) * 0.42f);
-            return 0;
-        }
-        case WM_KEYDOWN:
-            if (wp == VK_ESCAPE) { self->result = IDCANCEL; self->done = true; DestroyWindow(hwnd); return 0; }
-            if (wp == VK_DOWN) { self->updateScroll(self->scrollY + 48.f); return 0; }
-            if (wp == VK_UP) { self->updateScroll(self->scrollY - 48.f); return 0; }
-            if (wp == VK_NEXT) { self->updateScroll(self->scrollY + 280.f); return 0; }
-            if (wp == VK_PRIOR) { self->updateScroll(self->scrollY - 280.f); return 0; }
-            if (wp == VK_END) { self->updateScroll(self->maxScroll); return 0; }
-            return 0;
-        case WM_MOUSEMOVE: {
-            float x = static_cast<float>(GET_X_LPARAM(lp)) / self->dpiScale;
-            float y = static_cast<float>(GET_Y_LPARAM(lp)) / self->dpiScale;
-            if (self->draggingThumb) {
-                auto box = self->bodyBox();
-                auto tr = self->thumbRect();
-                float trackH = std::max(1.f, (box.bottom - box.top) - 20.f - (tr.bottom - tr.top));
-                self->updateScroll(self->dragStartScroll + (y - self->dragStartY) * (self->maxScroll / trackH));
-                return 0;
-            }
-            int nextHover = 0;
-            if (hit(self->closeRect(), x, y)) nextHover = 1;
-            else if (hit(self->cancelRect(), x, y)) nextHover = 2;
-            else if (self->reachedBottom && hit(self->acceptRect(), x, y)) nextHover = 3;
-            if (nextHover != self->hoverBtn) {
-                self->hoverBtn = nextHover;
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-            SetCursor(LoadCursorW(nullptr, nextHover != 0 ? IDC_HAND : IDC_ARROW));
-            return 0;
-        }
-        case WM_LBUTTONDOWN: {
-            float x = static_cast<float>(GET_X_LPARAM(lp)) / self->dpiScale;
-            float y = static_cast<float>(GET_Y_LPARAM(lp)) / self->dpiScale;
-            if (hit(self->closeRect(), x, y) || hit(self->cancelRect(), x, y)) {
-                self->result = IDCANCEL;
-                self->done = true;
-                DestroyWindow(hwnd);
-                return 0;
-            }
-            if (self->reachedBottom && hit(self->acceptRect(), x, y)) {
-                self->result = IDOK;
-                self->done = true;
-                DestroyWindow(hwnd);
-                return 0;
-            }
-            auto tr = self->thumbRect();
-            if (tr.bottom > tr.top && x >= tr.left - 6.f && x <= tr.right + 6.f && y >= tr.top && y <= tr.bottom) {
-                self->draggingThumb = true;
-                self->dragStartY = y;
-                self->dragStartScroll = self->scrollY;
-                SetCapture(hwnd);
-                InvalidateRect(hwnd, nullptr, FALSE);
-                return 0;
-            }
-            if (y < kHeaderH) {
-                ReleaseCapture();
-                SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
-                return 0;
-            }
-            return 0;
-        }
-        case WM_LBUTTONUP:
-            if (self->draggingThumb) {
-                self->draggingThumb = false;
-                ReleaseCapture();
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-            return 0;
-        case WM_CLOSE:
-            self->result = IDCANCEL;
-            self->done = true;
-            DestroyWindow(hwnd);
-            return 0;
-        default:
-            return DefWindowProcW(hwnd, msg, wp, lp);
-        }
-    }
-
-    int show(HINSTANCE inst) {
-        light = isSystemLightTheme();
-        UINT dpi = GetDpiForSystem();
-        dpiScale = std::max(1.f, static_cast<float>(dpi) / 96.f);
-        WNDCLASSW wc{};
-        wc.lpfnWndProc = wndProc;
-        wc.hInstance = inst;
-        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.lpszClassName = L"DotIsle.ConsentDialog.v2";
-        RegisterClassW(&wc);
-
-        int pxW = static_cast<int>(std::lround(kWidth * dpiScale));
-        int pxH = static_cast<int>(std::lround(kHeight * dpiScale));
-        RECT wa{};
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-        int x = wa.left + ((wa.right - wa.left) - pxW) / 2;
-        int y = wa.top + ((wa.bottom - wa.top) - pxH) / 2;
-
-        auto winTitle = i18n::tr("consent.title", i18n::isEnglish() ? L"DotIsle · Terms of Use & Disclaimer" : L"点屿 · 使用声明与免责条款");
-        hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, winTitle.c_str(),
-                               WS_POPUP | WS_VISIBLE, x, y, pxW, pxH, nullptr, nullptr, inst, this);
-        if (!hwnd) return -1;
-        DWORD corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-        BOOL dark = light ? FALSE : TRUE;
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-        ShowWindow(hwnd, SW_SHOW);
-        SetForegroundWindow(hwnd);
-        UpdateWindow(hwnd);
-
-        MSG msg{};
-        while (!done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        // 退出前主动释放离屏位图与像素缓冲，避免主进程残留数 MB 一次性冷内存
-        pixels.clear();
-        pixels.shrink_to_fit();
-        bodyLayout.Reset();
-        brush.Reset();
-        rt.Reset();
-        wicBmp.Reset();
-        return result;
-    }
+struct ConsentDialogState {
+    const Text* text = nullptr;
 };
 
+INT_PTR CALLBACK consentDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_INITDIALOG) {
+        auto* state = reinterpret_cast<ConsentDialogState*>(lp);
+        SetWindowLongPtrW(hwnd, DWLP_USER, lp);
+        DWORD corner = DWMWCP_ROUND;
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+        BOOL dark = isSystemLightTheme() ? FALSE : TRUE;
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+
+        if (i18n::isEnglish()) {
+            SetWindowTextW(hwnd, i18n::tr("consent.title", L"DotIsle · Terms of Use & Disclaimer").c_str());
+            SetDlgItemTextW(hwnd, kConsentSummaryId, i18n::tr("consent.summary",
+                L"Summary: DotIsle is free and open-source. Settings and records are stored locally; weather, lyrics, and updates connect on demand. Scroll below to read the full terms.").c_str());
+            SetDlgItemTextW(hwnd, kConsentStatusId, i18n::tr("consent.status_hint",
+                L"Scroll to read the full terms; acceptance is saved locally once.").c_str());
+            SetDlgItemTextW(hwnd, IDOK, i18n::tr("consent.agree", L"Agree & Continue").c_str());
+            SetDlgItemTextW(hwnd, IDCANCEL, i18n::tr("consent.decline", L"Decline & Exit").c_str());
+        } else {
+            SetDlgItemTextW(hwnd, kConsentSummaryId, kConsentSummaryText);
+            SetDlgItemTextW(hwnd, kConsentStatusId, kConsentStatusHint);
+        }
+        HWND edit = GetDlgItem(hwnd, kConsentEditId);
+        if (state && state->text) {
+            SetDlgItemTextW(hwnd, kConsentEditId, state->text->c_str());
+        }
+        if (edit) {
+            SendMessageW(edit, EM_SETSEL, 0, 0);
+            SetFocus(edit);
+            return FALSE;
+        }
+        return TRUE;
+    }
+
+    if (msg == WM_COMMAND) {
+        const WORD id = LOWORD(wp);
+        if (id == IDCANCEL) {
+            EndDialog(hwnd, IDCANCEL);
+            return TRUE;
+        }
+        if (id == IDOK) {
+            EndDialog(hwnd, IDOK);
+            return TRUE;
+        }
+    } else if (msg == WM_CLOSE) {
+        EndDialog(hwnd, IDCANCEL);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 } // namespace
+
+Text normalizeConsentLineEndings(View input) {
+    Text output;
+    output.reserve(input.size() + input.size() / 16);
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (input[i] == L'\r') {
+            if (i + 1 < input.size() && input[i + 1] == L'\n') ++i;
+            output += L"\r\n";
+        } else if (input[i] == L'\n') {
+            output += L"\r\n";
+        } else {
+            output += input[i];
+        }
+    }
+    return output;
+}
+
+INT_PTR showConsentDialog(HMODULE module, const Text& text, HWND owner) {
+    ConsentDialogState state{};
+    state.text = &text;
+    return DialogBoxParamW(module, MAKEINTRESOURCEW(kConsentDialogId), owner, consentDialogProc,
+                           reinterpret_cast<LPARAM>(&state));
+}
 
 bool consent(const Path& data) {
     auto name = data.wstring();
@@ -497,18 +151,19 @@ bool consent(const Path& data) {
     HMODULE module{};
     require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                reinterpret_cast<LPCWSTR>(&isSystemLightTheme), &module) != FALSE, L"无法定位协议");
-    WORD resId = i18n::isEnglish() ? 105 : 102;
+    const WORD resId = i18n::isEnglish() ? 105 : static_cast<WORD>(kConsentResourceId);
     auto resource = FindResourceW(module, MAKEINTRESOURCEW(resId), RT_RCDATA);
-    if (!resource && resId != 102) resource = FindResourceW(module, MAKEINTRESOURCEW(102), RT_RCDATA);
+    if (!resource && resId != static_cast<WORD>(kConsentResourceId)) {
+        resource = FindResourceW(module, MAKEINTRESOURCEW(kConsentResourceId), RT_RCDATA);
+    }
     require(resource != nullptr, L"缺少使用声明");
     auto bytes = static_cast<const char*>(LockResource(LoadResource(module, resource)));
     require(bytes != nullptr, L"缺少使用声明");
     std::string raw(bytes, SizeofResource(module, resource));
     std::erase(raw, '\r');
 
-    ConsentDialog dlg;
-    dlg.content = std::wstring(winrt::to_hstring(raw));
-    int decision = dlg.show(module);
+    Text formatted = normalizeConsentLineEndings(winrt::to_hstring(raw));
+    INT_PTR decision = showConsentDialog(module, formatted);
     require(decision != -1, L"无法打开使用声明");
     if (decision != IDOK) return false;
 

@@ -9,8 +9,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <ctime>
+#include <format>
 #include <fstream>
 #include <optional>
 #include <sstream>
@@ -110,17 +110,13 @@ std::string wideToUtf8(std::wstring_view w) {
 }
 
 std::wstring formatPercentLeft(double left) {
-    wchar_t buf[64]{};
-    std::swprintf(buf, ARRAYSIZE(buf), L"剩余 %.1f%%", std::clamp(left, 0.0, 100.0));
-    return buf;
+    return std::format(L"剩余 {:.1f}%", std::clamp(left, 0.0, 100.0));
 }
 
 std::wstring formatMoney(double amount, const std::wstring& currency) {
-    wchar_t buf[64]{};
-    if (currency == L"USD") std::swprintf(buf, ARRAYSIZE(buf), L"$%.2f", amount);
-    else if (currency == L"CNY") std::swprintf(buf, ARRAYSIZE(buf), L"¥%.2f", amount);
-    else std::swprintf(buf, ARRAYSIZE(buf), L"%.2f %ls", amount, currency.c_str());
-    return buf;
+    if (currency == L"USD") return std::format(L"${:.2f}", amount);
+    if (currency == L"CNY") return std::format(L"¥{:.2f}", amount);
+    return std::format(L"{:.2f} {}", amount, currency);
 }
 
 std::optional<int64_t> parseStampSec(const IJsonValue& v) {
@@ -261,6 +257,7 @@ std::optional<DecryptedCred> readDpapiCredential(const std::filesystem::path& da
                                                  const std::wstring& id,
                                                  const std::wstring& expectedProvider,
                                                  const std::wstring& expectedSite) {
+    if (dataDir.empty() || !AiQuotaMonitor::isValidProfileId(id)) return std::nullopt;
     auto p = dataDir / L"ai-quota" / (id + L".dpapi");
     std::error_code ec;
     if (!std::filesystem::is_regular_file(p, ec)) return std::nullopt;
@@ -446,8 +443,7 @@ LocalReading sampleCodex(std::stop_token stop, int64_t nowSec) {
             time_t t = static_cast<time_t>(nowSec + dayOffset * 86400);
             std::tm lt{};
             localtime_s(&lt, &t);
-            wchar_t sub[64]{};
-            std::swprintf(sub, ARRAYSIZE(sub), L"%04d\\%02d\\%02d", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+            const auto sub = std::format(L"{:04}\\{:02}\\{:02}", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
             auto dir = home / L"sessions" / sub;
             if (!std::filesystem::is_directory(dir, ec)) continue;
             int cnt = 0;
@@ -929,13 +925,19 @@ AiQuotaMonitor::Array AiQuotaMonitor::catalog() {
     return arr;
 }
 
+bool AiQuotaMonitor::isValidProfileId(std::wstring_view id) {
+    return id.size() == 32 && std::ranges::all_of(id, [](wchar_t c) {
+        return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f');
+    });
+}
+
 bool AiQuotaMonitor::validateProfile(const Object& profile, std::wstring* errorOut) {
     if (!profile) { if (errorOut) *errorOut = L"参数为空"; return false; }
     auto id = jsonStr(profile, L"id");
     auto prov = jsonStr(profile, L"provider");
     auto site = jsonStr(profile, L"site");
     auto name = jsonStr(profile, L"name");
-    if (id.size() != 32 || !std::ranges::all_of(id, [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'); })) {
+    if (!isValidProfileId(id)) {
         if (errorOut) *errorOut = L"来源 ID 格式无效";
         return false;
     }
@@ -982,10 +984,12 @@ AiQuotaMonitor::Object AiQuotaMonitor::readingToJson(const Reading& r) {
 }
 
 void AiQuotaMonitor::removeSource(const std::wstring& id, const std::filesystem::path& dataDir) {
+    if (!isValidProfileId(id)) return;
     {
         std::lock_guard lock(mutex);
         std::erase_if(readings, [&](const Reading& r) { return r.id == id; });
     }
+    if (dataDir.empty()) return;
     std::error_code ec;
     std::filesystem::remove(dataDir / L"ai-quota" / (id + L".dpapi"), ec);
 }

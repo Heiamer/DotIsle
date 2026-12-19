@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <format>
 #include <winrt/base.h>
 
 namespace island {
@@ -50,18 +51,18 @@ static void report(float cpu, float total, unsigned frames, float seconds) {
     static ULONGLONG lastHandleLogMs = 0;
     const ULONGLONG nowMs = GetTickCount64();
     auto snap = captureResourceSnapshot();
-    char line[320];
+    std::string line;
     if (lastHandleLogMs == 0 || nowMs - lastHandleLogMs >= 60000) {
         lastHandleLogMs = nowMs;
-        sprintf_s(line,"[DotIsle] %.1f fps, mean submit %.3f ms, mean interval %.3f ms, private WS %.2f MiB, handles=%lu gdi=%lu user=%lu\n",
-            frames/seconds,frames ? cpu/frames : 0, frames ? total/frames : 0, snap.privateWorkingSetMiB,
+        line = std::format("[DotIsle] {:.1f} fps, mean submit {:.3f} ms, mean interval {:.3f} ms, private WS {:.2f} MiB, handles={} gdi={} user={}\n",
+            frames/seconds,frames ? cpu/frames : 0.f, frames ? total/frames : 0.f, snap.privateWorkingSetMiB,
             snap.kernelHandles, snap.gdiObjects, snap.userObjects);
     } else {
-        sprintf_s(line,"[DotIsle] %.1f fps, mean submit %.3f ms, mean interval %.3f ms, private WS %.2f MiB\n",
-            frames/seconds,frames ? cpu/frames : 0, frames ? total/frames : 0, snap.privateWorkingSetMiB);
+        line = std::format("[DotIsle] {:.1f} fps, mean submit {:.3f} ms, mean interval {:.3f} ms, private WS {:.2f} MiB\n",
+            frames/seconds,frames ? cpu/frames : 0.f, frames ? total/frames : 0.f, snap.privateWorkingSetMiB);
     }
-    OutputDebugStringA(line);
-    std::fputs(line,stdout);
+    OutputDebugStringA(line.c_str());
+    std::fputs(line.c_str(),stdout);
     std::fflush(stdout);
 }
 
@@ -471,6 +472,196 @@ struct Host {
     Clock::time_point activity = Clock::now(), track = activity-std::chrono::seconds(2);
     Clock::time_point sampled = activity;
     Clock::time_point missing = activity;
+    static constexpr UINT_PTR kClipboardRetryTimerId = 4101;
+    bool clipboardListenerActive = false;
+    int clipboardRetryAttempt = 0;
+    HWND clipboardPrevForeground = nullptr;
+
+    std::vector<size_t> filteredClipboardIndices() const {
+        std::vector<size_t> indices;
+        if (!frame.activity) return indices;
+        const auto& rows = frame.activity->clipboardRows;
+        indices.reserve(rows.size());
+        std::wstring_view q = frame.clipboardQuery;
+        while (!q.empty() && (q.front() == L' ' || q.front() == L'\t')) q.remove_prefix(1);
+        while (!q.empty() && (q.back() == L' ' || q.back() == L'\t')) q.remove_suffix(1);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (q.empty() ||
+                clipboardContainsInsensitive(rows[i].preview, q) ||
+                clipboardContainsInsensitive(rows[i].searchText, q) ||
+                clipboardContainsInsensitive(rows[i].sourceApp, q) ||
+                clipboardContainsInsensitive(rows[i].badge, q)) {
+                indices.push_back(i);
+            }
+        }
+        return indices;
+    }
+
+    void enterClipboardSearch(bool saveForeground) {
+        if (!window) return;
+        if (saveForeground || !clipboardPrevForeground) {
+            HWND fg = GetForegroundWindow();
+            if (fg && fg != window && IsWindow(fg)) clipboardPrevForeground = fg;
+        }
+        LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        if (ex & WS_EX_NOACTIVATE) {
+            SetWindowLongPtrW(window, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+        }
+        frame.clipboardSearchActive = true;
+        auto filtered = filteredClipboardIndices();
+        if (!filtered.empty() && frame.clipboardSelectedRow < 0) frame.clipboardSelectedRow = 0;
+        SetForegroundWindow(window);
+        SetFocus(window);
+        dirty = true;
+    }
+
+    void exitClipboardSearch(bool restoreFocus, bool collapse) {
+        HWND prev = clipboardPrevForeground;
+        if (frame.clipboardSearchActive) {
+            frame.clipboardSearchActive = false;
+            frame.clipboardQuery.clear();
+            frame.clipboardSelectedRow = -1;
+            frame.clipboardScroll = 0;
+            if (window) {
+                LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+                if (!(ex & WS_EX_NOACTIVATE)) {
+                    SetWindowLongPtrW(window, GWL_EXSTYLE, ex | static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+                }
+            }
+            dirty = true;
+        }
+        if (collapse && settings.tier == 2) {
+            settings.tier = 0;
+            opening = false;
+            activity = Clock::now();
+            dirty = true;
+        }
+        if (restoreFocus) {
+            clipboardPrevForeground = nullptr;
+            if (prev && prev != window && IsWindow(prev)) {
+                SetForegroundWindow(prev);
+            }
+        }
+    }
+
+    void tryCaptureClipboard(int attempt) {
+        if (!window || !settings.clipboardCaptureEnabled.load() || settings.clipboardCapturePaused.load()) {
+            KillTimer(window, kClipboardRetryTimerId);
+            clipboardRetryAttempt = 0;
+            return;
+        }
+        const DWORD seq = GetClipboardSequenceNumber();
+        if (seq != 0 && seq == settings.clipboardIgnoreSeq.load()) {
+            KillTimer(window, kClipboardRetryTimerId);
+            clipboardRetryAttempt = 0;
+            return;
+        }
+        auto captured = captureWin32Clipboard(window, 16384, 64, 4u * 1024u * 1024u);
+        if (captured.locked) {
+            // Bounded non-blocking retry with exponential backoff on OpenClipboard lock contention.
+            static constexpr UINT kBackoffMs[]{25, 50, 100, 200, 300};
+            if (attempt < static_cast<int>(std::size(kBackoffMs))) {
+                clipboardRetryAttempt = attempt + 1;
+                SetTimer(window, kClipboardRetryTimerId, kBackoffMs[attempt], nullptr);
+            } else {
+                KillTimer(window, kClipboardRetryTimerId);
+                clipboardRetryAttempt = 0;
+            }
+            return;
+        }
+        KillTimer(window, kClipboardRetryTimerId);
+        clipboardRetryAttempt = 0;
+        if (!captured.valid) return;
+        {
+            std::scoped_lock lock(settings.clipboardLock);
+            if (settings.clipboardCaptured.size() >= 16) settings.clipboardCaptured.pop_front();
+            settings.clipboardCaptured.push_back(std::move(captured));
+        }
+        settings.send(L"clipboardCaptured");
+    }
+
+    void handleClipboardWrite() {
+        auto entry = settings.clipboardPendingWrite.exchange(nullptr);
+        bool wantAutoPaste = settings.clipboardPendingAutoPaste.exchange(false);
+        if (!entry || !window) return;
+        DWORD seq = 0;
+        if (writeWin32Clipboard(window, *entry, seq)) {
+            if (seq != 0) settings.clipboardIgnoreSeq.store(seq);
+            if (wantAutoPaste) {
+                HWND prev = clipboardPrevForeground;
+                exitClipboardSearch(true, true);
+                if (prev && prev != window && IsWindow(prev)) {
+                    sendClipboardPasteChord();
+                }
+            }
+        }
+    }
+
+    void handleClipboardChar(WPARAM ch) {
+        if (!frame.clipboardSearchActive || !frame.activity || frame.activity->card != Card::clipboard) return;
+        if (ch == L'\r' || ch == L'\n' || ch == 0x1B) return; // handled in WM_KEYDOWN
+        if (ch == L'\b') {
+            if (!frame.clipboardQuery.empty()) {
+                frame.clipboardQuery.pop_back();
+                frame.clipboardScroll = 0;
+                auto filtered = filteredClipboardIndices();
+                frame.clipboardSelectedRow = filtered.empty() ? -1 : 0;
+                dirty = true;
+            }
+            return;
+        }
+        if (ch >= 0x20 && frame.clipboardQuery.size() < 96) {
+            frame.clipboardQuery.push_back(static_cast<wchar_t>(ch));
+            frame.clipboardScroll = 0;
+            auto filtered = filteredClipboardIndices();
+            frame.clipboardSelectedRow = filtered.empty() ? -1 : 0;
+            dirty = true;
+        }
+    }
+
+    void handleClipboardKeyDown(WPARAM vk) {
+        if (!frame.clipboardSearchActive || !frame.activity || frame.activity->card != Card::clipboard) return;
+        auto filtered = filteredClipboardIndices();
+        if (vk == VK_ESCAPE) {
+            exitClipboardSearch(true, true);
+            return;
+        }
+        if (vk == VK_DOWN) {
+            if (!filtered.empty()) {
+                int next = std::min<int>(static_cast<int>(filtered.size()) - 1, std::max(0, frame.clipboardSelectedRow + 1));
+                frame.clipboardSelectedRow = next;
+                if (next >= frame.clipboardScroll + ActivityLayout::clipboardVisibleRows) {
+                    frame.clipboardScroll = next - ActivityLayout::clipboardVisibleRows + 1;
+                }
+                dirty = true;
+            }
+            return;
+        }
+        if (vk == VK_UP) {
+            if (!filtered.empty()) {
+                int next = std::max(0, frame.clipboardSelectedRow - 1);
+                frame.clipboardSelectedRow = next;
+                if (next < frame.clipboardScroll) frame.clipboardScroll = next;
+                dirty = true;
+            }
+            return;
+        }
+        if (vk == VK_RETURN) {
+            if (!filtered.empty()) {
+                int idx = std::clamp(frame.clipboardSelectedRow < 0 ? 0 : frame.clipboardSelectedRow, 0, static_cast<int>(filtered.size()) - 1);
+                const auto& row = frame.activity->clipboardRows[filtered[static_cast<size_t>(idx)]];
+                if (frame.activity->clipboardAutoPaste) {
+                    settings.send(L"clipboardCopyPaste", row.id);
+                } else {
+                    settings.send(L"clipboardCopy", row.id);
+                    exitClipboardSearch(true, true);
+                }
+            } else {
+                exitClipboardSearch(true, true);
+            }
+        }
+    }
+
     DisplayCache<Display> displayCache;
     TaskbarSystemCache taskbarSystemCache;
     TaskbarProbeThrottle<HMONITOR, TaskbarProbe> taskbarProbeCache;
@@ -533,6 +724,9 @@ struct Host {
         if (!next) return;
         auto old = frame.activity;
         if (!old || old->id!=next->id || old->card!=next->card || old->panel!=next->panel) {
+            if (old && old->card == Card::clipboard && next->card != Card::clipboard) {
+                exitClipboardSearch(false, false);
+            }
             if (GetCapture()==window) ReleaseCapture();
             frame.hover = frame.pressed = Control::none;
             if (old && old->card != Card::notice && next->card != Card::notice && next->animation) {
@@ -639,6 +833,21 @@ struct Host {
             frame.todoScroll = std::clamp(frame.todoScroll + (steps > 0 ? -1 : 1), 0, maxScroll);
             dirty = true;
             return;
+        }
+        if (settings.tier==2 && card.card==Card::inbox && card.inboxRows.size()>3) {
+            int maxScroll = static_cast<int>(card.inboxRows.size()) - 3;
+            frame.inboxScroll = std::clamp(frame.inboxScroll + (steps > 0 ? -1 : 1), 0, maxScroll);
+            dirty = true;
+            return;
+        }
+        if (settings.tier==2 && card.card==Card::clipboard) {
+            auto filtered = filteredClipboardIndices();
+            if (static_cast<int>(filtered.size()) > ActivityLayout::clipboardVisibleRows) {
+                int maxScroll = static_cast<int>(filtered.size()) - ActivityLayout::clipboardVisibleRows;
+                frame.clipboardScroll = std::clamp(frame.clipboardScroll + (steps > 0 ? -1 : 1), 0, maxScroll);
+                dirty = true;
+                return;
+            }
         }
         if (frame.hover==Control::audio) audio(steps*2,false);
         else if (card.swipe || card.persistent.wheelPagingEnabled) {
@@ -853,6 +1062,46 @@ struct Host {
             frame.todoHoverRow = todoRowHit;
             dirty = true;
         }
+        int inboxRowHit = -1;
+        bool inboxDismissHit = false;
+        if (settings.tier==2 && frame.height>154 && card.card==Card::inbox && !card.inboxRows.empty() &&
+            xpos>=18 && xpos<=frame.width-18 && ypos>=40 && ypos<136) {
+            int row = static_cast<int>((ypos - 40.f) / 32.f);
+            int maxScroll = std::max(0, static_cast<int>(card.inboxRows.size()) - 3);
+            int start = std::clamp(frame.inboxScroll, 0, maxScroll);
+            if (row >= 0 && row < 3 && start + row < static_cast<int>(card.inboxRows.size())) {
+                inboxRowHit = row;
+                inboxDismissHit = ActivityLayout::inboxRowDismissBox(frame.width, row).contains(xpos, ypos);
+            }
+        }
+        if (frame.inboxHoverRow != inboxRowHit || frame.inboxHoverDismiss != inboxDismissHit) {
+            frame.inboxHoverRow = inboxRowHit;
+            frame.inboxHoverDismiss = inboxDismissHit;
+            dirty = true;
+        }
+        int clipRowHit = -1;
+        Control clipActionHit = Control::none;
+        if (settings.tier==2 && frame.height>154 && card.card==Card::clipboard) {
+            auto filtered = filteredClipboardIndices();
+            int total = static_cast<int>(filtered.size());
+            int maxScroll = std::max(0, total - ActivityLayout::clipboardVisibleRows);
+            int start = std::clamp(frame.clipboardScroll, 0, maxScroll);
+            if (xpos >= 18.f && xpos <= frame.width - 18.f &&
+                ypos >= ActivityLayout::clipboardListTop &&
+                ypos < ActivityLayout::clipboardListTop + ActivityLayout::clipboardVisibleRows * ActivityLayout::clipboardRowHeight) {
+                int row = static_cast<int>((ypos - ActivityLayout::clipboardListTop) / ActivityLayout::clipboardRowHeight);
+                if (row >= 0 && row < ActivityLayout::clipboardVisibleRows && start + row < total) {
+                    clipRowHit = row;
+                    if (ActivityLayout::clipboardPinBox(frame.width, row).contains(xpos, ypos)) clipActionHit = Control::clipboardPin;
+                    else if (ActivityLayout::clipboardDeleteBox(frame.width, row).contains(xpos, ypos)) clipActionHit = Control::clipboardDelete;
+                }
+            }
+        }
+        if (frame.clipboardHoverRow != clipRowHit || frame.clipboardHoverAction != clipActionHit) {
+            frame.clipboardHoverRow = clipRowHit;
+            frame.clipboardHoverAction = clipActionHit;
+            dirty = true;
+        }
         if (frame.pressed==Control::surface && GetCapture()==window && message!=WM_LBUTTONDOWN && card.card!=Card::notice) {
             POINT cursor{GET_X_LPARAM(param),GET_Y_LPARAM(param)};
             ClientToScreen(window,&cursor);
@@ -980,11 +1229,23 @@ struct Host {
             settings.send(card.card == Card::timer ? L"settingsFocus" : L"settings");
             break;
         case Control::todoManage: settings.send(L"settingsFocus"); break;
+        case Control::inboxMarkAllRead: settings.send(L"historyMarkAllRead"); break;
+        case Control::inboxSettings: settings.send(L"settingsNotifications"); break;
         case Control::residentCenter: settings.send(L"settings"); break;
         case Control::close:
             if (card.card == Card::timer) settings.send(L"delete", card.id, card.revision);
             else if (card.card == Card::todo) settings.send(L"closeTodoIsland");
+            else if (card.card == Card::clipboard) exitClipboardSearch(frame.clipboardSearchActive, true);
             else action(1);
+            break;
+        case Control::clipboardSearch:
+            if (settings.tier == 2 && card.card == Card::clipboard) enterClipboardSearch(true);
+            break;
+        case Control::clipboardPause:
+            settings.send(L"clipboardTogglePause");
+            break;
+        case Control::clipboardClear:
+            settings.send(L"clipboardClearUnpinned");
             break;
         case Control::todoNew: case Control::residentTodo: PostMessageW(window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: settings.send(L"timerCreate", L"pomodoro"); break;
@@ -1016,6 +1277,40 @@ struct Host {
                     break;
                 }
             }
+            if (inboxRowHit >= 0) {
+                int maxScroll = std::max(0, static_cast<int>(card.inboxRows.size()) - 3);
+                int start = std::clamp(frame.inboxScroll, 0, maxScroll);
+                if (start + inboxRowHit < static_cast<int>(card.inboxRows.size())) {
+                    const auto& row = card.inboxRows[start + inboxRowHit];
+                    settings.send(inboxDismissHit ? L"historyDismiss" : L"historyOpen", row.id);
+                    break;
+                }
+            }
+            if (clipRowHit >= 0 && card.card == Card::clipboard) {
+                auto filtered = filteredClipboardIndices();
+                int total = static_cast<int>(filtered.size());
+                int maxScroll = std::max(0, total - ActivityLayout::clipboardVisibleRows);
+                int start = std::clamp(frame.clipboardScroll, 0, maxScroll);
+                if (start + clipRowHit < total) {
+                    const auto& row = card.clipboardRows[filtered[static_cast<size_t>(start + clipRowHit)]];
+                    if (clipActionHit == Control::clipboardPin) {
+                        settings.send(L"clipboardPin", row.id);
+                    } else if (clipActionHit == Control::clipboardDelete) {
+                        settings.send(L"clipboardDelete", row.id);
+                    } else if (frame.clipboardSearchActive) {
+                        if (card.clipboardAutoPaste) {
+                            settings.send(L"clipboardCopyPaste", row.id);
+                        } else {
+                            settings.send(L"clipboardCopy", row.id);
+                            exitClipboardSearch(true, true);
+                        }
+                    } else {
+                        // Search inactive: copy directly without stealing focus from target window.
+                        settings.send(L"clipboardCopy", row.id);
+                    }
+                    break;
+                }
+            }
             if (card.card==Card::notice) {
                 bool isOtp = card.device==DeviceKind::none && card.value.size()>=4 && card.value.size()<=8 &&
                     std::ranges::all_of(card.value, [](wchar_t c) { return c>=L'0' && c<=L'9'; });
@@ -1030,10 +1325,11 @@ struct Host {
                         } else GlobalFree(mem);
                     }
                     CloseClipboard();
+                    settings.clipboardIgnoreSeq.store(GetClipboardSequenceNumber());
                 } else if (xpos < frame.width - 54.f && card.notificationClickOpenApp && !card.id.empty()) {
                     settings.send(L"activateApp",card.id);
                 }
-                settings.send(L"dismissNotice");
+                settings.send(L"dismissNotice", L"interacted");
                 break;
             }
             if (card.card==Card::music && media && card.musicClickOpenApp && !card.mini && settings.tier==0 &&
@@ -1091,6 +1387,49 @@ struct Host {
                 if (!host->settings.locked && !host->settings.fullscreen && !host->manual) host->quick.open();
                 return 0;
             case Settings::quickReady: host->quick.receive(); return 0;
+            case Settings::clipboardSummon:
+                if (!host->settings.locked && !host->settings.fullscreen && !host->manual) {
+                    host->opening = true;
+                    host->activity = Clock::now();
+                    host->frame.clipboardQuery.clear();
+                    host->frame.clipboardScroll = 0;
+                    host->frame.clipboardSelectedRow = 0;
+                    host->enterClipboardSearch(true);
+                }
+                return 0;
+            case Settings::clipboardWrite:
+                host->handleClipboardWrite();
+                return 0;
+            case WM_CLIPBOARDUPDATE:
+                host->tryCaptureClipboard(0);
+                return 0;
+            case WM_TIMER:
+                if (key == kClipboardRetryTimerId) {
+                    KillTimer(hwnd, kClipboardRetryTimerId);
+                    host->tryCaptureClipboard(host->clipboardRetryAttempt);
+                    return 0;
+                }
+                break;
+            case WM_CHAR:
+                if (host->frame.clipboardSearchActive) {
+                    host->handleClipboardChar(key);
+                    return 0;
+                }
+                break;
+            case WM_KEYDOWN:
+                if (host->frame.clipboardSearchActive) {
+                    host->handleClipboardKeyDown(key);
+                    return 0;
+                }
+                break;
+            case WM_KILLFOCUS:
+                if (host->frame.clipboardSearchActive) host->exitClipboardSearch(false, false);
+                return 0;
+            case WM_ACTIVATE:
+                if (LOWORD(key) == WA_INACTIVE && host->frame.clipboardSearchActive) {
+                    host->exitClipboardSearch(false, false);
+                }
+                return 0;
             case Settings::previewMessage: host->preview(); return 0;
             case WM_POWERBROADCAST:
                 if (key==PBT_APMRESUMEAUTOMATIC) host->settings.send(L"devicesReset");
@@ -1143,7 +1482,7 @@ struct Host {
                 host->dirty = true;
                 break;
             case WM_HOTKEY: host->action(static_cast<int>(key)); return 0;
-            case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+            case WM_MOUSEACTIVATE: return host->frame.clipboardSearchActive ? MA_ACTIVATE : MA_NOACTIVATE;
             case WM_NCHITTEST: {
                 // 常驻长条里的“仅展示”格（display_only）对鼠标真正穿透，不拦截下方窗口的点击。
                 if (host->settings.tier == 0 && !host->dragging &&
@@ -1184,6 +1523,10 @@ struct Host {
                 host->frame.hover = Control::none;
                 host->frame.hasCursor = false;
                 host->frame.todoHoverRow = -1;
+                host->frame.inboxHoverRow = -1;
+                host->frame.inboxHoverDismiss = false;
+                host->frame.clipboardHoverRow = -1;
+                host->frame.clipboardHoverAction = Control::none;
                 host->frame.stripHoverTile = -1;
                 host->frame.edgePeekHovered = false;
                 host->hoverEntering = false;
@@ -1273,13 +1616,16 @@ struct Host {
         wc.lpszClassName = L"DotIsle.Core.Poc";
         if (!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) throw HRESULT_FROM_WIN32(GetLastError());
         window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP|WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,
-            wc.lpszClassName,L"DotIsle POC",WS_POPUP,0,0,static_cast<int>(canvasWidth),static_cast<int>(canvasHeight),nullptr,nullptr,wc.hInstance,nullptr);
+            wc.lpszClassName,L"点屿 · DotIsle",WS_POPUP,0,0,static_cast<int>(canvasWidth),static_cast<int>(canvasHeight),nullptr,nullptr,wc.hInstance,nullptr);
         if (!window) throw HRESULT_FROM_WIN32(GetLastError());
         SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));
         position();
         if (!settings.start(window,standalone)) { closing = true; return; }
         refreshActivity(false);
         WTSRegisterSessionNotification(window,NOTIFY_FOR_THIS_SESSION);
+        if (!settings.name.starts_with(L"LyricIsland.Settings.test.")) {
+            clipboardListenerActive = (AddClipboardFormatListener(window) != FALSE);
+        }
         if (!settings.name.starts_with(L"LyricIsland.Settings.test.")) {
             icon.cbSize = sizeof(icon);
             icon.uID = 1;
@@ -1318,6 +1664,11 @@ struct Host {
         media.reset();
         renderer.SuspendRenderer();
         if (window) {
+            if (clipboardListenerActive) {
+                RemoveClipboardFormatListener(window);
+                clipboardListenerActive = false;
+            }
+            KillTimer(window, kClipboardRetryTimerId);
             trayIcon.reset();
             WTSUnRegisterSessionNotification(window);
             DestroyWindow(window);
@@ -2614,10 +2965,9 @@ int run(bool standalone) noexcept {
     if (SUCCEEDED(init)) CoUninitialize();
     if (previous) SetThreadDpiAwarenessContext(previous);
     if (FAILED(error)) {
-        char line[128];
-        sprintf_s(line,"DotIsle POC failed: 0x%08lX\n",static_cast<unsigned long>(error));
-        OutputDebugStringA(line);
-        std::fputs(line,stderr);
+        const auto line = std::format("DotIsle POC failed: 0x{:08X}\n",static_cast<unsigned long>(error));
+        OutputDebugStringA(line.c_str());
+        std::fputs(line.c_str(),stderr);
         return 1;
     }
     return 0;
