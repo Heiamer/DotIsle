@@ -49,6 +49,7 @@ private:
     void applyDwmBackdrop();
     void wireAccessibilityCallbacks();
     void syncAccessibility();
+    bool syncSystemAccessibility();
     void redraw();
     LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

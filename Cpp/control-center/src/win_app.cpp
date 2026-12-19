@@ -57,6 +57,26 @@ std::filesystem::path currentExeDir() {
     return std::filesystem::path(std::wstring_view(exePath, len)).parent_path();
 }
 
+bool detectSystemHighContrast() {
+    HIGHCONTRASTW hc{};
+    hc.cbSize = sizeof(hc);
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)) {
+        return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    }
+    return false;
+}
+
+float detectSystemTextScaleFactor() {
+    DWORD pct = 100;
+    DWORD size = sizeof(pct);
+    const LSTATUS st = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Accessibility", L"TextScaleFactor",
+                                    RRF_RT_REG_DWORD, nullptr, &pct, &size);
+    if (st != ERROR_SUCCESS || pct < 100) {
+        return 1.0f;
+    }
+    return std::clamp(static_cast<float>(pct) / 100.0f, 1.0f, 2.0f);
+}
+
 } // namespace
 
 WinApp::WinApp() {
@@ -229,6 +249,13 @@ void WinApp::syncAccessibility() {
     uiaHost_.syncSnapshot(snapshot, dpi_);
 }
 
+bool WinApp::syncSystemAccessibility() {
+    if (!controller_) return false;
+    const bool hcChanged = controller_->setHighContrast(detectSystemHighContrast());
+    const bool scaleChanged = controller_->setTextScaleFactor(detectSystemTextScaleFactor());
+    return hcChanged || scaleChanged;
+}
+
 void WinApp::redraw() {
     const auto& tree = controller_->cachedLayout();
     const auto& theme = controller_->cachedTheme();
@@ -263,6 +290,7 @@ int WinApp::run(HINSTANCE instance, int showCmd) {
     const UINT cw = static_cast<UINT>(client.right - client.left);
     const UINT ch = static_cast<UINT>(client.bottom - client.top);
     controller_->setViewport(static_cast<float>(cw) * 96.0f / dpi_, static_cast<float>(ch) * 96.0f / dpi_);
+    syncSystemAccessibility();
 
     applyDwmBackdrop();
     uiaHost_.attach(hwnd_);
@@ -363,9 +391,11 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         bool handled = false;
         switch (wParam) {
-        case VK_TAB:
-            handled = controller_->onKeyDown(KeyCode::Tab);
+        case VK_TAB: {
+            const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            handled = controller_->onKeyDown(KeyCode::Tab, shiftDown);
             break;
+        }
         case VK_UP:
             handled = controller_->onKeyDown(KeyCode::Up);
             break;
@@ -443,6 +473,14 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return uiaResult;
         }
         return DefWindowProcW(hwnd_, msg, wParam, lParam);
+    }
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE: {
+        if (syncSystemAccessibility()) {
+            applyDwmBackdrop();
+            redraw();
+        }
+        return 0;
     }
     case WM_PAINT: {
         PAINTSTRUCT ps{};
