@@ -138,9 +138,16 @@ func tbLyricsfile(s string) *tbDocument {
 		if len(line.Words) == 0 {
 			line.Text = tbText(m["text"], &budget)
 		} else {
+			total := 0
 			for _, w := range line.Words {
-				line.Text += w.Text
+				total += len(w.Text)
 			}
+			var b strings.Builder
+			b.Grow(total)
+			for _, w := range line.Words {
+				b.WriteString(w.Text)
+			}
+			line.Text = b.String()
 			line.Until = line.Words[len(line.Words)-1].Until
 		}
 		if line.Text != "" {

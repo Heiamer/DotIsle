@@ -15,9 +15,28 @@ type event struct {
 	State    map[string]any `json:"state,omitempty"`
 }
 
+type snapshot struct {
+	event   event
+	once    sync.Once
+	payload string
+	err     error
+}
+
+func (s *snapshot) json() (string, error) {
+	s.once.Do(func() {
+		raw, err := json.Marshal(s.event)
+		if err != nil {
+			s.err = err
+			return
+		}
+		s.payload = string(raw)
+	})
+	return s.payload, s.err
+}
+
 type snapshotStream struct {
 	sync.Mutex
-	latest  event
+	latest  *snapshot
 	changed chan struct{}
 }
 
@@ -28,7 +47,11 @@ func (s *Server) Publish(state map[string]any) {
 	}
 	s.events.Lock()
 	defer s.events.Unlock()
-	s.events.latest = event{Type: "snapshot", Sequence: s.events.latest.Sequence + 1, State: state}
+	var seq uint64
+	if s.events.latest != nil {
+		seq = s.events.latest.event.Sequence
+	}
+	s.events.latest = &snapshot{event: event{Type: "snapshot", Sequence: seq + 1, State: state}}
 	close(s.events.changed)
 	s.events.changed = make(chan struct{})
 }
@@ -57,10 +80,13 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 				}
 			}()
 			defer func() { _ = conn.SetDeadline(time.Now()); _ = conn.Close(); <-readerDone }()
-			sendEvent := func(e event) bool {
+			sendPayload := func(payload string) bool {
 				_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+				return websocket.Message.Send(conn, payload) == nil
+			}
+			sendEvent := func(e event) bool {
 				payload, err := json.Marshal(e)
-				return err == nil && websocket.Message.Send(conn, string(payload)) == nil
+				return err == nil && sendPayload(string(payload))
 			}
 
 			heartbeat := time.NewTicker(15 * time.Second)
@@ -70,11 +96,12 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 				s.events.Lock()
 				latest, changed := s.events.latest, s.events.changed
 				s.events.Unlock()
-				if latest.Sequence != last {
-					if !sendEvent(latest) {
+				if latest != nil && latest.event.Sequence != last {
+					payload, err := latest.json()
+					if err != nil || !sendPayload(payload) {
 						return
 					}
-					last = latest.Sequence
+					last = latest.event.Sequence
 				}
 				select {
 				case <-s.done:

@@ -70,7 +70,30 @@ jobs:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
         run: |
-          extra_args=(--channels "$INPUT_CHANNELS")
+          if [[ -z "${INPUT_CHANNELS//[[:space:]]/}" ]]; then
+            echo "::error::Invalid channels: value cannot be empty"
+            exit 1
+          fi
+          validated_channels=()
+          while IFS= read -r -d ',' raw_channel; do
+            channel="${raw_channel#"${raw_channel%%[![:space:]]*}"}"
+            channel="${channel%"${channel##*[![:space:]]}"}"
+            case "$channel" in
+              gitee|gitcode)
+                validated_channels+=("$channel")
+                ;;
+              *)
+                echo "::error::Invalid channel: ${channel}"
+                exit 1
+                ;;
+            esac
+          done < <(printf '%s,' "$INPUT_CHANNELS")
+          if (( ${#validated_channels[@]} == 0 )); then
+            echo "::error::Invalid channels: value cannot be empty"
+            exit 1
+          fi
+          channels_arg="$(IFS=','; echo "${validated_channels[*]}")"
+          extra_args=(--channels "$channels_arg")
           if [[ "$INPUT_REPLACE" == "true" ]]; then
             extra_args+=(--replace)
           fi

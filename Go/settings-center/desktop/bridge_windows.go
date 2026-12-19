@@ -5,6 +5,7 @@ package desktop
 
 import (
 	"bytes"
+	"dotisle/settings/applog"
 	"dotisle/settings/island"
 	"encoding/json"
 	"fmt"
@@ -174,8 +175,9 @@ func (h *Host) start() error {
 	defer read.Close()
 	cmd := exec.Command(exe, "--"+HostFlag, "--data-dir", h.data)
 	cmd.Stdin = read
-	// 落盘宿主 stderr 便于定位异常；Go 标准库在 Windows 上会自动只继承 Stdio 句柄，勿重复填入 AdditionalInheritedHandles
-	if f, err := os.OpenFile(filepath.Join(os.TempDir(), "dotisle-desktop-host.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err == nil {
+	// 落盘宿主 stderr 到数据目录轮转日志（logs/desktop-host.log），重启时不截断历史崩溃堆栈；
+	// Go 标准库在 Windows 上会自动只继承 Stdio 句柄，勿重复填入 AdditionalInheritedHandles
+	if f, err := applog.OpenSessionLog(h.data, "desktop-host.log", applog.DefaultMaxBytes, applog.DefaultMaxBackups); err == nil {
 		cmd.Stderr = f
 		defer f.Close()
 	}

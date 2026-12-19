@@ -11,6 +11,7 @@ from pathlib import Path
 import time
 import uuid
 
+from _harness import poll_until
 from verify_pomodoro import Runtime
 from verify_unified_center import WindowCallback, user
 
@@ -89,8 +90,9 @@ def verify(runtime, report):
 
     def wait(label, visible, suppressed, enabled, timeout=15):
         last = None
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+
+        def check():
+            nonlocal last
             pump()
             state = app.request('state')
             handles = island_windows(state['processId'])
@@ -102,8 +104,14 @@ def verify(runtime, report):
                     and (not suppressed or not any(flags.values()))):
                 checks.append(label)
                 return state
-            time.sleep(.04)
-        raise AssertionError(f'{label}: {last}')
+            return None
+
+        return poll_until(
+            check,
+            timeout=timeout,
+            interval=.04,
+            on_timeout=lambda _: AssertionError(f'{label}: {last}'),
+        )
 
     try:
         app.data.mkdir(parents=True)

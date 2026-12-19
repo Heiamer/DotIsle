@@ -26,7 +26,9 @@ struct Playback {
 enum class Control {
     none, surface, like, previous, play, next, audio, seek,
     primary, auxiliary, cycle, translation, settings, sessionSwitch,
-    close, todoNew, todoManage, inboxMarkAllRead, inboxSettings, residentFocus, residentTodo, residentCenter, extensionFirst, extensionSecond, extensionThird, extensionFourth
+    close, todoNew, todoManage, inboxMarkAllRead, inboxSettings, residentFocus, residentTodo, residentCenter,
+    clipboardSearch, clipboardPause, clipboardClear, clipboardPin, clipboardDelete,
+    extensionFirst, extensionSecond, extensionThird, extensionFourth
 };
 inline constexpr std::pair<unsigned,Control> panelButtons[]{
     {35,Control::previous},{36,Control::play},{37,Control::next},{38,Control::translation},{39,Control::settings},{41,Control::like},{48,Control::audio}};
@@ -85,6 +87,18 @@ struct ActivityLayout {
     static Box inboxMarkAllBox(float w) { return {w - 114.f, 12.f, 68.f, 22.f}; }
     static Box inboxFooterBox(float w, float h) { return {w - 116.f, h - 28.f, 98.f, 20.f}; }
     static Box inboxRowDismissBox(float w, int visibleRow) { return {w - 40.f, 40.f + visibleRow * 32.f + 5.f, 22.f, 22.f}; }
+    static Box clipboardPauseBox(float w) { return {w - 146.f, 12.f, 48.f, 22.f}; }
+    static Box clipboardClearBox(float w) { return {w - 94.f, 12.f, 48.f, 22.f}; }
+    static Box clipboardSearchBox(float w) { return {18.f, 38.f, std::max(80.f, w - 36.f), 26.f}; }
+    static constexpr float clipboardListTop = 68.f;
+    static constexpr float clipboardRowHeight = 30.f;
+    static constexpr int clipboardVisibleRows = 3;
+    static Box clipboardPinBox(float w, int row) {
+        return {w - 64.f, clipboardListTop + row * clipboardRowHeight + 4.f, 22.f, 22.f};
+    }
+    static Box clipboardDeleteBox(float w, int row) {
+        return {w - 38.f, clipboardListTop + row * clipboardRowHeight + 4.f, 20.f, 22.f};
+    }
 
     static std::array<std::pair<Control, Box>, 3> timerButtons(float w, float h) {
         float x0 = std::min(146.f, w * 0.36f);
@@ -144,6 +158,12 @@ struct ActivityLayout {
             auto btns = residentButtons(w, h);
             if (btns[0].second.contains(xpos, ypos)) return Control::primary;
             if (btns[2].second.contains(xpos, ypos)) return Control::auxiliary;
+            return Control::surface;
+        }
+        if (card == Card::clipboard) {
+            if (clipboardPauseBox(w).contains(xpos, ypos)) return Control::clipboardPause;
+            if (clipboardClearBox(w).contains(xpos, ypos)) return Control::clipboardClear;
+            if (clipboardSearchBox(w).contains(xpos, ypos)) return Control::clipboardSearch;
             return Control::surface;
         }
         return Control::surface;

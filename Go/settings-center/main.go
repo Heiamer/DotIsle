@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"dotisle/settings/applog"
 	"dotisle/settings/consent"
 	"dotisle/settings/desktop"
 	"dotisle/settings/island"
@@ -76,6 +77,9 @@ func main() {
 	}
 
 	data := island.DataDir(*dataFlag)
+	if logCloser, err := applog.SetupDefault(data); err == nil {
+		defer logCloser.Close()
+	}
 	if !acquireSingleInstance(data) {
 		// A center for this data directory is already resident: raise it instead of
 		// leaving the user with a click that appears to do nothing.
@@ -192,7 +196,7 @@ func main() {
 				mygo.RunOnMain(func() {
 					if err := host.Apply(initial.Raw); err != nil {
 						log.Printf("desktop bridge: %v", err)
-						app.ReportError(err.Error())
+						app.ReportErrorFrom("桌面组件", err.Error())
 					}
 				})
 			}
@@ -224,7 +228,7 @@ func main() {
 						}
 						if err := host.Apply(st.Raw); err != nil {
 							log.Printf("desktop bridge: %v", err)
-							app.ReportError(err.Error())
+							app.ReportErrorFrom("桌面组件", err.Error())
 						}
 					}
 					island.PumpTrace("update applied")

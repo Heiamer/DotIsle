@@ -36,6 +36,7 @@ type islandNativeState60 struct {
 	devices             bool
 	verification        bool
 	quotaEnabled        bool
+	clipboardEnabled    bool
 	sizeKnown           bool
 	hideKnown           bool
 	radiusKnown         bool
@@ -45,6 +46,7 @@ type islandNativeState60 struct {
 	devicesKnown        bool
 	verificationKnown   bool
 	quotaKnown          bool
+	clipboardKnown      bool
 	order               []string
 }
 
@@ -70,6 +72,7 @@ var islandModuleLabels60 = map[string][2]string{
 	"verification": {"验证码与消息", "识别短信验证码并隐藏通知正文"},
 	"focus":        {"专注与喝水提醒", "番茄钟卫星岛与喝水打卡"},
 	"quota":        {"AI 额度监控（可选扩展）", "追踪常用 AI 模型配额与余额"},
+	"clipboard":    {"剪贴板历史", "记录文本、图片与文件，支持搜索与置顶"},
 }
 
 func numeric60(value any) (float64, bool) {
@@ -145,6 +148,9 @@ func (a *App) readIslandNative60() islandNativeState60 {
 	if value, ok := settings["VerificationCodeEnabled"].(bool); ok {
 		native.verification, native.verificationKnown = value, true
 	}
+	if value, ok := settings["ClipboardEnabled"].(bool); ok {
+		native.clipboardEnabled, native.clipboardKnown = value, true
+	}
 	if quota, ok := a.State["aiQuota"].(map[string]any); ok {
 		if qs, ok := quota["settings"].(map[string]any); ok {
 			if value, ok := qs["enabled"].(bool); ok {
@@ -167,8 +173,8 @@ func (a *App) ensureIslandDraft60() {
 		cornerRadius:   38,
 		dualSatellite:  true,
 		hideFullscreen: true,
-		modules:        map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false},
-		order:          []string{"music", "devices", "verification", "focus", "quota"},
+		modules:        map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false, "clipboard": true},
+		order:          []string{"music", "devices", "verification", "focus", "quota", "clipboard"},
 	}
 	// Native-backed fields are seeded from the snapshot first. The local file is
 	// a legacy mirror of some of these fields and must never override live native
@@ -190,6 +196,9 @@ func (a *App) ensureIslandDraft60() {
 	}
 	if native.quotaKnown {
 		d.modules["quota"] = native.quotaEnabled
+	}
+	if native.clipboardKnown {
+		d.modules["clipboard"] = native.clipboardEnabled
 	}
 	if a.Data != "" {
 		if saved, err := prefs.LoadIslandEditor(filepath.Join(a.Data, "island-editor.json")); err == nil {
@@ -220,6 +229,11 @@ func (a *App) ensureIslandDraft60() {
 			if !native.quotaKnown {
 				if visible, ok := saved.ModuleVisibility["quota"]; ok {
 					d.modules["quota"] = visible
+				}
+			}
+			if !native.clipboardKnown {
+				if visible, ok := saved.ModuleVisibility["clipboard"]; ok {
+					d.modules["clipboard"] = visible
 				}
 			}
 		}
@@ -255,6 +269,9 @@ func (a *App) ensureIslandDraft60() {
 	if !native.quotaKnown {
 		d.native.quotaEnabled = d.modules["quota"]
 	}
+	if !native.clipboardKnown {
+		d.native.clipboardEnabled = d.modules["clipboard"]
+	}
 	if native.order != nil {
 		d.order = slices.Clone(native.order)
 	} else {
@@ -272,7 +289,7 @@ func sanitizeModuleOrder60(order []string) []string {
 			seen[key] = true
 		}
 	}
-	for _, key := range []string{"music", "devices", "verification", "focus", "quota"} {
+	for _, key := range []string{"music", "devices", "verification", "focus", "quota", "clipboard"} {
 		if !seen[key] {
 			out = append(out, key)
 		}
@@ -341,22 +358,32 @@ func (a *App) syncIslandNative60(d *islandDraft60) {
 		}
 		d.native.quotaEnabled, d.native.quotaKnown = native.quotaEnabled, true
 	}
+	if native.clipboardKnown {
+		if d.modules["clipboard"] == d.native.clipboardEnabled {
+			d.modules["clipboard"] = native.clipboardEnabled
+		}
+		d.native.clipboardEnabled, d.native.clipboardKnown = native.clipboardEnabled, true
+	}
 }
 
 func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
-	Button60(c, t, "重置默认", right-210, 16, 96, 32, "重置默认", "", 1, true, func() {
+	Button60(c, t, "重置默认", right-210, 16, 96, 32, "重置默认", "", 1, !a.islandApplying, func() {
 		d := a.islandDraft
 		d.sizeMode = "classic"
 		d.topGap = 3
 		d.cornerRadius = 38
 		d.dualSatellite = true
 		d.hideFullscreen = true
-		d.modules = map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false}
-		d.order = []string{"music", "devices", "verification", "focus", "quota"}
+		d.modules = map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false, "clipboard": true}
+		d.order = []string{"music", "devices", "verification", "focus", "quota", "clipboard"}
 		d.dirty = true
 		a.islandDraft = d
 	})
-	Button60(c, t, "应用更改", right-106, 16, 106, 32, "应用更改", "", 0, true, a.applyIsland60)
+	applyLabel := "应用更改"
+	if a.islandApplying {
+		applyLabel = "应用中…"
+	}
+	Button60(c, t, "应用更改", right-106, 16, 106, 32, applyLabel, "", 0, a.Connected && !a.islandApplying, a.applyIsland60)
 }
 
 func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
@@ -382,7 +409,8 @@ func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
 
 func (a *App) islandPreviewCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	card60(c, t, x, y, w, h, 14)
-	heading60(c, "灵动岛实时预览", x+22, y+16, 15, t.text, w-260)
+	heading60(c, "灵动岛实时预览", x+22, y+16, 15, t.text, w-336)
+	Button60(c, t, "练习手势", x+w-302, y+12, 96, 30, "练习手势", "", 1, true, a.startGestureTutorial)
 	segmented60(c, t, []string{"收起", "双活", "展开"}, x+w-194, y+12, 172, 30, a.islandPreview60, func(i int) {
 		a.islandPreview60 = i
 	})
@@ -676,6 +704,9 @@ func (a *App) moveIslandModule60(from, to int) {
 // Apply / reset
 
 func (a *App) applyIsland60() {
+	if a.islandApplying {
+		return
+	}
 	a.ensureIslandDraft60()
 	// An unrelated Apply must not push stale values over a native edit that
 	// arrived since the page opened. Untouched fields follow the latest snapshot;
@@ -693,6 +724,7 @@ func (a *App) applyIsland60() {
 		{"HideIslandWhenFullscreen", "全屏隐藏", d.hideFullscreen},
 		{"DeviceRemindersEnabled", "设备提醒", d.modules["devices"]},
 		{"VerificationCodeEnabled", "验证码", d.modules["verification"]},
+		{"ClipboardEnabled", "剪贴板历史", d.modules["clipboard"]},
 		{"MotionRadius", "展开圆角", d.cornerRadius},
 		{"IslandModuleOrder", "上岛模块排序", d.order},
 		{"IslandTopGap", "顶部悬空距", d.topGap},
@@ -715,7 +747,8 @@ func (a *App) applyIsland60() {
 		}
 		localErr = prefs.SaveIslandEditor(filepath.Join(a.Data, "island-editor.json"), saved)
 	}
-	a.islandDraft.dirty = false
+	a.islandApplying = true
+	a.Refresh()
 
 	if a.onRequest != nil {
 		failures, applied := a.sendIslandApply60(updates, quotaSettings, sendQuota, preFailures)
@@ -731,6 +764,7 @@ func (a *App) applyIsland60() {
 		if sendQuota {
 			a.onCommand("aiQuotaConfigure", quotaSettings)
 		}
+		a.islandApplying = false
 		toast := "设置请求已发送；音乐和专注可见性保存在控制中心"
 		if quotaFailure != "" {
 			toast = "设置请求已发送；" + quotaFailure + "；音乐和专注可见性保存在控制中心"
@@ -790,7 +824,7 @@ func (a *App) sendIslandApply60(updates []islandNativeUpdate60, quotaSettings ma
 	for _, update := range updates {
 		reply, err := a.requestIsland60("update", map[string]any{"key": update.key, "value": update.value})
 		if err != nil {
-			failures = append(failures, update.label+"（"+err.Error()+"）")
+			failures = append(failures, update.label+"（"+friendlyTransportReason(err)+"）")
 		} else if reply["success"] != true {
 			failures = append(failures, update.label)
 		} else {
@@ -802,7 +836,7 @@ func (a *App) sendIslandApply60(updates []islandNativeUpdate60, quotaSettings ma
 	}
 	reply, err := a.requestIsland60("aiQuotaConfigure", quotaSettings)
 	if err != nil {
-		failures = append(failures, "AI 额度（"+err.Error()+"）")
+		failures = append(failures, "AI 额度（"+friendlyTransportReason(err)+"）")
 	} else if reply["success"] != true {
 		failures = append(failures, "AI 额度")
 	} else {
@@ -844,15 +878,31 @@ func (a *App) confirmIslandNative60(applied map[string]bool, sent islandDraft60)
 	if applied["VerificationCodeEnabled"] {
 		d.native.verification, d.native.verificationKnown = sent.modules["verification"], true
 	}
+	if applied["ClipboardEnabled"] {
+		d.native.clipboardEnabled, d.native.clipboardKnown = sent.modules["clipboard"], true
+	}
 	if applied["aiQuotaConfigure"] {
 		d.native.quotaEnabled, d.native.quotaKnown = sent.modules["quota"], true
 	}
 	a.islandDraft = d
 }
 
+func islandDraftMatchesSent60(cur, sent islandDraft60) bool {
+	return cur.sizeMode == sent.sizeMode &&
+		cur.topGap == sent.topGap &&
+		cur.cornerRadius == sent.cornerRadius &&
+		cur.dualSatellite == sent.dualSatellite &&
+		cur.hideFullscreen == sent.hideFullscreen &&
+		maps.Equal(cur.modules, sent.modules) &&
+		slices.Equal(cur.order, sent.order)
+}
+
 func (a *App) finishIslandApply60(failures []string, applied map[string]bool, sent islandDraft60, localErr error) {
+	a.islandApplying = false
 	a.confirmIslandNative60(applied, sent)
-	if len(failures) > 0 || localErr != nil {
+	if len(failures) == 0 && localErr == nil && islandDraftMatchesSent60(a.islandDraft, sent) {
+		a.islandDraft.dirty = false
+	} else {
 		a.islandDraft.dirty = true
 	}
 	const previewOnly = "音乐和专注可见性保存在控制中心"
@@ -860,10 +910,11 @@ func (a *App) finishIslandApply60(failures []string, applied map[string]bool, se
 	case len(failures) == 0 && localErr == nil:
 		a.pushToast("原生设置已应用；" + previewOnly)
 	case len(failures) == 0:
-		a.pushToast("原生设置已应用；本地预览保存失败：" + localErr.Error())
+		a.pushToast("原生设置已应用；本地预览保存失败，请稍后重试")
 	case localErr == nil:
 		a.pushToast("部分原生设置未应用：" + strings.Join(failures, "、") + "；本地预览已保存")
 	default:
-		a.pushToast("部分原生设置未应用：" + strings.Join(failures, "、") + "；本地预览保存失败：" + localErr.Error())
+		a.pushToast("部分原生设置未应用：" + strings.Join(failures, "、") + "；本地预览保存失败")
 	}
+	a.Refresh()
 }

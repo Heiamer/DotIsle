@@ -1,6 +1,7 @@
 """Legacy database must not deliver Feishu, DingTalk or WeChat notification bodies."""
 import argparse, json, os, sqlite3, subprocess, time, uuid
 from pathlib import Path
+from _harness import poll_until
 from verify_pomodoro import Runtime
 
 
@@ -19,13 +20,19 @@ def run(a):
     serial = 0
 
     def wait(predicate, timeout=8):
-        until = time.monotonic() + timeout
-        while time.monotonic() < until:
+        state = {}
+
+        def check():
+            nonlocal state
             state = app.request('state')
-            if predicate(state):
-                return state
-            time.sleep(.1)
-        raise AssertionError(('Synthetic message assertion timed out', state.get('notificationState'), state.get('moduleErrors')))
+            return state if predicate(state) else None
+
+        return poll_until(
+            check,
+            timeout=timeout,
+            interval=.1,
+            on_timeout=lambda _: AssertionError(('Synthetic message assertion timed out', state.get('notificationState'), state.get('moduleErrors'))),
+        )
 
     def insert(handler, body, title='合成发件人'):
         nonlocal serial

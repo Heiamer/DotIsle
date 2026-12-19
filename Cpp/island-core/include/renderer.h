@@ -37,6 +37,10 @@ struct Frame {
     int todoScroll = 0, todoHoverRow = -1;
     int inboxScroll = 0, inboxHoverRow = -1;
     bool inboxHoverDismiss = false;
+    int clipboardScroll = 0, clipboardHoverRow = -1, clipboardSelectedRow = -1;
+    bool clipboardSearchActive = false;
+    std::wstring clipboardQuery;
+    Control clipboardHoverAction = Control::none;
     bool taskbar = false, taskbarLight = false, taskbarHovered = false, taskbarExpanded = false;
     bool taskbarShowControls = true;
     Box taskbarCapsule{}, taskbarCard{};

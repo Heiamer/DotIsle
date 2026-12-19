@@ -84,7 +84,7 @@ func (a *App) notesReceiptPath() string { return filepath.Join(a.Data, "center-r
 
 func (a *App) considerInstalledNotes() {
 	if !a.centerVisible || !a.Connected || a.updateNotes != nil || a.releaseVersion() == "" ||
-		a.updateReviewLoading || a.signaturePending || !a.signatureStart.IsZero() || a.paletteOpen || a.navigationOpen || a.overview.manage ||
+		a.updateReviewLoading || a.islandApplying || a.quotaRefreshing || a.signaturePending || !a.signatureStart.IsZero() || a.paletteOpen || a.navigationOpen || a.overview.manage ||
 		a.cityPrompt != nil || a.picker != nil || a.showRuleDialog || a.showQuickReminder || a.widgetEditor != nil || a.overviewEditor != nil || a.todoDialog || a.fontPicker != nil || a.gestureTutorial != nil {
 		return
 	}

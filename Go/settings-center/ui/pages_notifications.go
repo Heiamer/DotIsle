@@ -85,9 +85,12 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 
 	// Local geometry pass (Rust mutates y through the same steps).
 	ly := float32(0)
-	banner := false
-	if access := stateString(a.State, "", "notificationState", "access"); access != "granted" && access != "allowed" {
-		banner = true
+	access := stateString(a.State, "", "notificationState", "access")
+	denied := access == "denied"
+	banner := access != "granted" && access != "allowed"
+	bannerH := float32(72)
+	if denied {
+		bannerH = 112
 	}
 	kind := [5]string{"", "notice", "todo", "timer", "device"}[min8(noticeFilter, 4)]
 	count := 0
@@ -98,7 +101,7 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 	}
 	bottom := float32(56 + 56)
 	if banner {
-		bottom += 90
+		bottom += bannerH + 18
 	}
 	if count > 0 {
 		bottom += float32(count) * 120
@@ -144,9 +147,23 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 		ly += 56
 		if banner {
 			detail := stateString(a.State, "连接后显示 Windows 通知访问状态", "notificationState", "message")
-			Panel(c, p, 0, ly, w, 72, s.High)
-			Label(c, detail, 22, ly+23, 13, s.OnSurfaceVariant, false, w-44)
-			ly += 90
+			Panel(c, p, 0, ly, w, bannerH, s.High)
+			if denied {
+				Label(c, "需要开启 Windows 通知访问权限", 22, ly+14, 14, s.OnSurface, true, w-44)
+				Label(c, detail+" · 在系统设置中授权后可点击“重新检查”立即生效。", 22, ly+38, 12, s.OnSurfaceVariant, false, w-44)
+				Button(c, p, "打开系统通知设置", 22, ly+64, 176, 36, "打开系统通知设置", "settings", true, true, func() {
+					if err := a.openExternalTarget("ms-settings:privacy-notifications"); err != nil {
+						a.pushToast("无法打开 Windows 通知设置")
+					}
+				})
+				Button(c, p, "重新检查通知权限", 210, ly+64, 112, 36, "重新检查", "", false, a.Connected || a.onCommand != nil, func() {
+					a.command("notificationRecheck", nil)
+					a.pushToast("正在重新检查 Windows 通知权限…")
+				})
+			} else {
+				Label(c, detail, 22, ly+23, 13, s.OnSurfaceVariant, false, w-44)
+			}
+			ly += bannerH + 18
 		}
 		shown := 0
 		for _, e := range events {
