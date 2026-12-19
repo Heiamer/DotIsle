@@ -870,8 +870,8 @@
   "widgets.kind.wireless": "Wireless Battery",
   "widgets.kind.worldClock": "World Clock",
   "widgets.kind.yearProgress": "Year Progress",
-  "widgets.material.m3eDark": "M3E Dark",
-  "widgets.material.m3eLight": "M3E Light",
+  "widgets.material.couiDark": "ColorOS 17 Dark",
+  "widgets.material.couiLight": "ColorOS 17 Light",
   "widgets.material.solidDark": "Solid Dark",
   "widgets.material.solidLight": "Solid Light"
 }

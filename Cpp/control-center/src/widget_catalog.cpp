@@ -312,20 +312,26 @@ std::pair<int, int> widgetSizeDimensions(std::string_view size) noexcept {
 }
 
 std::string normalizeWidgetMaterial(std::string_view material, bool darkDefault) {
-    if (material == "solidDark" || material == "solidLight" || material == "m3eLight" || material == "m3eDark") {
+    if (material == "solidDark" || material == "solidLight") {
         return std::string(material);
+    }
+    if (material == "couiLight" || material == "m3eLight") {
+        return "couiLight";
+    }
+    if (material == "couiDark" || material == "m3eDark") {
+        return "couiDark";
     }
     return darkDefault ? "solidDark" : "solidLight";
 }
 
-bool isM3eWidgetMaterial(std::string_view material) noexcept {
-    return material == "m3eLight" || material == "m3eDark";
+bool isCouiWidgetMaterial(std::string_view material) noexcept {
+    return material == "couiLight" || material == "couiDark";
 }
 
 int widgetMaterialIndex(std::string_view material) noexcept {
     if (material == "solidLight") return 1;
-    if (material == "m3eLight") return 2;
-    if (material == "m3eDark") return 3;
+    if (material == "couiLight" || material == "m3eLight") return 2;
+    if (material == "couiDark" || material == "m3eDark") return 3;
     return 0;
 }
 
@@ -334,9 +340,9 @@ std::string_view widgetMaterialFromIndex(int index) noexcept {
     case 1:
         return "solidLight";
     case 2:
-        return "m3eLight";
+        return "couiLight";
     case 3:
-        return "m3eDark";
+        return "couiDark";
     default:
         return "solidDark";
     }
@@ -344,8 +350,8 @@ std::string_view widgetMaterialFromIndex(int index) noexcept {
 
 std::string_view widgetMaterialDisplayLabel(std::string_view material) noexcept {
     if (material == "solidLight") return "纯白极简";
-    if (material == "m3eLight") return "M3E 浅色";
-    if (material == "m3eDark") return "M3E 深色";
+    if (material == "couiLight" || material == "m3eLight") return "ColorOS 17 浅色";
+    if (material == "couiDark" || material == "m3eDark") return "ColorOS 17 深色";
     return "纯黑曜石";
 }
 

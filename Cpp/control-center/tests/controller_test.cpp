@@ -121,12 +121,12 @@ int main() {
     CC_CHECK(state.store.settings().desktopWidgets[1].material == "solidLight");
     CC_CHECK(widgetCommands.back() == "widgetUpdate");
 
-    clickCenter("seg_widget_material", 0.625f); // m3eLight (index 2 of 4)
-    CC_CHECK(state.store.settings().desktopWidgets[1].material == "m3eLight");
+    clickCenter("seg_widget_material", 0.625f); // couiLight (index 2 of 4)
+    CC_CHECK(state.store.settings().desktopWidgets[1].material == "couiLight");
     CC_CHECK(widgetCommands.back() == "widgetUpdate");
 
-    clickCenter("seg_widget_material", 0.875f); // m3eDark (index 3 of 4)
-    CC_CHECK(state.store.settings().desktopWidgets[1].material == "m3eDark");
+    clickCenter("seg_widget_material", 0.875f); // couiDark (index 3 of 4)
+    CC_CHECK(state.store.settings().desktopWidgets[1].material == "couiDark");
     CC_CHECK(widgetCommands.back() == "widgetUpdate");
 
     clickCenter("seg_widget_display", 0.75f); // DISPLAY2

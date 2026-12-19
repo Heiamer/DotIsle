@@ -158,69 +158,83 @@ int main() {
     CHECK_CONTRAST("14c. Widget trackBg (light)", compositeOver(wLight.trackBg, wLight.trackBgAlpha, kWidgetLightBg),
                    kWidgetLightBg, 3.0);
 
-    // 2b. Desktop Widgets M3E themes (m3eLight / m3eDark) parsing, tonal tokens & WCAG 2.2 AA
+    // 2b. Desktop Widgets ColorOS 17 themes (couiLight / couiDark) parsing, legacy m3e fallback, tokens & WCAG 2.2 AA
     CHECK(parseWidgetTheme("solidDark", false) == WidgetTheme::SolidDark, "parseWidgetTheme solidDark");
     CHECK(parseWidgetTheme("solidLight", true) == WidgetTheme::SolidLight, "parseWidgetTheme solidLight");
-    CHECK(parseWidgetTheme("m3eLight", true) == WidgetTheme::M3eLight, "parseWidgetTheme m3eLight");
-    CHECK(parseWidgetTheme("m3eDark", false) == WidgetTheme::M3eDark, "parseWidgetTheme m3eDark");
-    CHECK(parseWidgetTheme(L"m3eLight", true) == WidgetTheme::M3eLight, "parseWidgetTheme wide m3eLight");
-    CHECK(parseWidgetTheme(L"m3eDark", false) == WidgetTheme::M3eDark, "parseWidgetTheme wide m3eDark");
+    CHECK(parseWidgetTheme("couiLight", true) == WidgetTheme::CouiLight, "parseWidgetTheme couiLight");
+    CHECK(parseWidgetTheme("couiDark", false) == WidgetTheme::CouiDark, "parseWidgetTheme couiDark");
+    CHECK(parseWidgetTheme(L"couiLight", true) == WidgetTheme::CouiLight, "parseWidgetTheme wide couiLight");
+    CHECK(parseWidgetTheme(L"couiDark", false) == WidgetTheme::CouiDark, "parseWidgetTheme wide couiDark");
+    // Backward compatibility: legacy m3eLight / m3eDark map seamlessly to CouiLight / CouiDark
+    CHECK(parseWidgetTheme("m3eLight", true) == WidgetTheme::CouiLight, "legacy m3eLight maps to CouiLight");
+    CHECK(parseWidgetTheme("m3eDark", false) == WidgetTheme::CouiDark, "legacy m3eDark maps to CouiDark");
+    CHECK(parseWidgetTheme(L"m3eLight", true) == WidgetTheme::CouiLight, "legacy wide m3eLight maps to CouiLight");
+    CHECK(parseWidgetTheme(L"m3eDark", false) == WidgetTheme::CouiDark, "legacy wide m3eDark maps to CouiDark");
     CHECK(parseWidgetTheme("lumen", true) == WidgetTheme::SolidDark, "legacy lumen falls back to SolidDark");
     CHECK(parseWidgetTheme("acrylic", false) == WidgetTheme::SolidLight, "legacy acrylic falls back to SolidLight");
-    CHECK(!isM3eWidgetTheme(WidgetTheme::SolidDark) && !isM3eWidgetTheme(WidgetTheme::SolidLight),
-          "legacy themes are not M3E");
-    CHECK(isM3eWidgetTheme(WidgetTheme::M3eLight) && isM3eWidgetTheme(WidgetTheme::M3eDark),
-          "M3E themes flagged as M3E");
-    CHECK(widgetThemeKey(WidgetTheme::M3eLight) == "m3eLight" && widgetThemeKey(WidgetTheme::M3eDark) == "m3eDark",
+    CHECK(!isCouiWidgetTheme(WidgetTheme::SolidDark) && !isCouiWidgetTheme(WidgetTheme::SolidLight),
+          "legacy themes are not COUI");
+    CHECK(isCouiWidgetTheme(WidgetTheme::CouiLight) && isCouiWidgetTheme(WidgetTheme::CouiDark),
+          "COUI themes flagged as COUI");
+    CHECK(widgetThemeKey(WidgetTheme::CouiLight) == "couiLight" && widgetThemeKey(WidgetTheme::CouiDark) == "couiDark",
           "widgetThemeKey round-trip");
 
     // Non-regression: WidgetTheme::SolidDark / SolidLight match legacy widgetTokens(bool, ...) exactly
     const auto wSolidDark = widgetTokens(WidgetTheme::SolidDark, 1.0f, normalHc);
     const auto wSolidLight = widgetTokens(WidgetTheme::SolidLight, 1.0f, normalHc);
-    CHECK(!wSolidDark.m3e && wSolidDark.outerRadius == 24.0f && wSolidDark.cardBg == wDark.cardBg &&
+    CHECK(!wSolidDark.coui && wSolidDark.outerRadius == 24.0f && wSolidDark.cardBg == wDark.cardBg &&
               wSolidDark.blue == wDark.blue,
           "SolidDark preserves legacy tokens verbatim");
-    CHECK(!wSolidLight.m3e && wSolidLight.outerRadius == 24.0f && wSolidLight.cardBg == wLight.cardBg &&
+    CHECK(!wSolidLight.coui && wSolidLight.outerRadius == 24.0f && wSolidLight.cardBg == wLight.cardBg &&
               wSolidLight.blue == wLight.blue,
           "SolidLight preserves legacy tokens verbatim");
 
-    const auto wM3eLight = widgetTokens(WidgetTheme::M3eLight, 1.0f, normalHc);
-    const auto wM3eDark = widgetTokens(WidgetTheme::M3eDark, 1.0f, normalHc);
-    CHECK(wM3eLight.m3e && wM3eLight.light && wM3eLight.outerRadius == 28.0f, "m3eLight flags and 28px radius");
-    CHECK(wM3eLight.canvasBg == 0xf9f9ffu && wM3eLight.cardBg == 0xffffffu && wM3eLight.surfaceContainer == 0xf1f3fcu &&
-              wM3eLight.primaryContainer == 0xdde1ffu && wM3eLight.accent == 0x2b59ffu,
-          "m3eLight tonal palette matches Stitch spec");
-    CHECK(wM3eDark.m3e && !wM3eDark.light && wM3eDark.outerRadius == 28.0f, "m3eDark flags and 28px radius");
-    CHECK(wM3eDark.canvasBg == 0x121318u && wM3eDark.cardBg == 0x1b1d24u && wM3eDark.surfaceContainer == 0x252833u &&
-              wM3eDark.primaryContainer == 0x283566u && wM3eDark.accent == 0x6e8bffu &&
-              wM3eDark.accentSolid == 0x2b59ffu,
-          "m3eDark tonal palette matches Stitch spec");
+    const auto wCouiLight = widgetTokens(WidgetTheme::CouiLight, 1.0f, normalHc);
+    const auto wCouiDark = widgetTokens(WidgetTheme::CouiDark, 1.0f, normalHc);
+    CHECK(wCouiLight.coui && wCouiLight.light && wCouiLight.outerRadius == 20.0f, "couiLight flags and 20px radius");
+    CHECK(wCouiLight.canvasBg == 0xf0f1f3u && wCouiLight.cardBg == 0xffffffu &&
+              wCouiLight.surfaceContainer == 0xf0f1f3u && wCouiLight.primaryContainer == 0xeaf3ffu &&
+              wCouiLight.accent == 0x0066dbu && wCouiLight.sliderTrack == 0xe5e6eau &&
+              wCouiLight.sliderFill == 0x007affu && wCouiLight.border == 0x000000u &&
+              std::fabs(wCouiLight.borderAlpha - 20.0f / 255.0f) < 1e-4f,
+          "couiLight palette, 1px #14000000 border, and COUI 17 capsule slider match spec");
+    CHECK(wCouiDark.coui && !wCouiDark.light && wCouiDark.outerRadius == 20.0f, "couiDark flags and 20px radius");
+    CHECK(wCouiDark.canvasBg == 0x000000u && wCouiDark.cardBg == 0x1c1c1eu && wCouiDark.surfaceContainer == 0x242426u &&
+              wCouiDark.primaryContainer == 0x091a2eu && wCouiDark.accent == 0x1a8cffu &&
+              wCouiDark.accentSolid == 0x0a84ffu && wCouiDark.sliderTrack == 0x2c2c2eu &&
+              wCouiDark.sliderFill == 0x1a8cffu && wCouiDark.border == 0xffffffu &&
+              wCouiDark.borderAlpha >= 30.0f / 255.0f && wCouiDark.borderAlpha <= 36.0f / 255.0f,
+          "couiDark AMOLED palette, subtle #1E-#24FFFFFF border, and COUI 17 capsule slider match spec");
 
-    const RgbF kM3eLightCard = unpackRgb(wM3eLight.cardBg);
-    const RgbF kM3eLightSub = unpackRgb(wM3eLight.surfaceContainer);
-    const RgbF kM3eLightPri = unpackRgb(wM3eLight.primaryContainer);
-    CHECK_CONTRAST("14d. M3E Light textPrimary on card", unpackRgb(wM3eLight.textPrimary), kM3eLightCard, 4.5);
-    CHECK_CONTRAST("14e. M3E Light textSecondary on card", unpackRgb(wM3eLight.textSecondary), kM3eLightCard, 4.5);
-    CHECK_CONTRAST("14f. M3E Light textTertiary on card", unpackRgb(wM3eLight.textTertiary), kM3eLightCard, 4.5);
-    CHECK_CONTRAST("14g. M3E Light accent on card", unpackRgb(wM3eLight.accent), kM3eLightCard, 4.5);
-    CHECK_CONTRAST("14h. M3E Light accent on surfaceContainer", unpackRgb(wM3eLight.accent), kM3eLightSub, 4.5);
-    CHECK_CONTRAST("14i. M3E Light onPrimaryContainer", unpackRgb(wM3eLight.onPrimaryContainer), kM3eLightPri, 4.5);
-    CHECK_CONTRAST("14j. M3E Light onAccent on accentSolid", unpackRgb(wM3eLight.onAccent),
-                   unpackRgb(wM3eLight.accentSolid), 4.5);
-    CHECK_CONTRAST("14k. M3E Light trackBg on card", unpackRgb(wM3eLight.trackBg), kM3eLightCard, 3.0);
+    const RgbF kCouiLightCard = unpackRgb(wCouiLight.cardBg);
+    const RgbF kCouiLightSub = unpackRgb(wCouiLight.surfaceContainer);
+    const RgbF kCouiLightPri = unpackRgb(wCouiLight.primaryContainer);
+    CHECK_CONTRAST("14d. COUI Light textPrimary on card", unpackRgb(wCouiLight.textPrimary), kCouiLightCard, 4.5);
+    CHECK_CONTRAST("14e. COUI Light textSecondary on card", unpackRgb(wCouiLight.textSecondary), kCouiLightCard, 4.5);
+    CHECK_CONTRAST("14f. COUI Light textTertiary on card", unpackRgb(wCouiLight.textTertiary), kCouiLightCard, 4.5);
+    CHECK_CONTRAST("14g. COUI Light accent on card", unpackRgb(wCouiLight.accent), kCouiLightCard, 4.5);
+    CHECK_CONTRAST("14h. COUI Light accent on surfaceContainer", unpackRgb(wCouiLight.accent), kCouiLightSub, 4.5);
+    CHECK_CONTRAST("14i. COUI Light onPrimaryContainer", unpackRgb(wCouiLight.onPrimaryContainer), kCouiLightPri, 4.5);
+    CHECK_CONTRAST("14j. COUI Light onAccent on accentSolid", unpackRgb(wCouiLight.onAccent),
+                   unpackRgb(wCouiLight.accentSolid), 4.5);
+    CHECK_CONTRAST("14k. COUI Light trackBg on card", unpackRgb(wCouiLight.trackBg), kCouiLightCard, 3.0);
+    CHECK_CONTRAST("14k2. COUI Light sliderFill on sliderTrack", unpackRgb(wCouiLight.sliderFill),
+                   unpackRgb(wCouiLight.sliderTrack), 3.0);
 
-    const RgbF kM3eDarkCard = unpackRgb(wM3eDark.cardBg);
-    const RgbF kM3eDarkSub = unpackRgb(wM3eDark.surfaceContainer);
-    const RgbF kM3eDarkPri = unpackRgb(wM3eDark.primaryContainer);
-    CHECK_CONTRAST("14l. M3E Dark textPrimary on card", unpackRgb(wM3eDark.textPrimary), kM3eDarkCard, 4.5);
-    CHECK_CONTRAST("14m. M3E Dark textSecondary on card", unpackRgb(wM3eDark.textSecondary), kM3eDarkCard, 4.5);
-    CHECK_CONTRAST("14n. M3E Dark textTertiary on card", unpackRgb(wM3eDark.textTertiary), kM3eDarkCard, 4.5);
-    CHECK_CONTRAST("14o. M3E Dark accent on card", unpackRgb(wM3eDark.accent), kM3eDarkCard, 4.5);
-    CHECK_CONTRAST("14p. M3E Dark accent on surfaceContainer", unpackRgb(wM3eDark.accent), kM3eDarkSub, 4.5);
-    CHECK_CONTRAST("14q. M3E Dark onPrimaryContainer", unpackRgb(wM3eDark.onPrimaryContainer), kM3eDarkPri, 4.5);
-    CHECK_CONTRAST("14r. M3E Dark onAccent on accentSolid", unpackRgb(wM3eDark.onAccent),
-                   unpackRgb(wM3eDark.accentSolid), 4.5);
-    CHECK_CONTRAST("14s. M3E Dark trackBg on card", unpackRgb(wM3eDark.trackBg), kM3eDarkCard, 3.0);
+    const RgbF kCouiDarkCard = unpackRgb(wCouiDark.cardBg);
+    const RgbF kCouiDarkSub = unpackRgb(wCouiDark.surfaceContainer);
+    const RgbF kCouiDarkPri = unpackRgb(wCouiDark.primaryContainer);
+    CHECK_CONTRAST("14l. COUI Dark textPrimary on card", unpackRgb(wCouiDark.textPrimary), kCouiDarkCard, 4.5);
+    CHECK_CONTRAST("14m. COUI Dark textSecondary on card", unpackRgb(wCouiDark.textSecondary), kCouiDarkCard, 4.5);
+    CHECK_CONTRAST("14n. COUI Dark textTertiary on card", unpackRgb(wCouiDark.textTertiary), kCouiDarkCard, 4.5);
+    CHECK_CONTRAST("14o. COUI Dark accent on card", unpackRgb(wCouiDark.accent), kCouiDarkCard, 4.5);
+    CHECK_CONTRAST("14p. COUI Dark accent on surfaceContainer", unpackRgb(wCouiDark.accent), kCouiDarkSub, 4.5);
+    CHECK_CONTRAST("14q. COUI Dark onPrimaryContainer", unpackRgb(wCouiDark.onPrimaryContainer), kCouiDarkPri, 4.5);
+    CHECK_CONTRAST("14r. COUI Dark onAccent on accentSolid", unpackRgb(wCouiDark.onAccent),
+                   unpackRgb(wCouiDark.accentSolid), 4.5);
+    CHECK_CONTRAST("14s. COUI Dark trackBg on card", unpackRgb(wCouiDark.trackBg), kCouiDarkCard, 3.0);
+    CHECK_CONTRAST("14s2. COUI Dark sliderFill on sliderTrack", unpackRgb(wCouiDark.sliderFill),
+                   unpackRgb(wCouiDark.sliderTrack), 3.0);
 
     // -------------------------------------------------------------------------
     // 3. Consent Dialog surface tokens (consent.cpp)
@@ -286,11 +300,11 @@ int main() {
           "Widget maps cardBg/textPrimary to GetSysColor");
     CHECK(hcWidget.badgeFill == hcBlack.highlightBg && hcWidget.badgeText == hcBlack.highlightText,
           "Widget maps badge to highlight colors");
-    const auto hcWidgetM3e = widgetTokens(WidgetTheme::M3eLight, 0.45f, hcBlack);
-    CHECK(hcWidgetM3e.highContrast && hcWidgetM3e.m3e && hcWidgetM3e.outerRadius == 28.0f &&
-              hcWidgetM3e.cardAlpha == 1.0f && hcWidgetM3e.cardBg == hcBlack.windowBg &&
-              hcWidgetM3e.textPrimary == hcBlack.windowText,
-          "M3E Widget adopts High Contrast while retaining 28px outer radius");
+    const auto hcWidgetCoui = widgetTokens(WidgetTheme::CouiLight, 0.45f, hcBlack);
+    CHECK(hcWidgetCoui.highContrast && hcWidgetCoui.coui && hcWidgetCoui.outerRadius == 20.0f &&
+              hcWidgetCoui.cardAlpha == 1.0f && hcWidgetCoui.cardBg == hcBlack.windowBg &&
+              hcWidgetCoui.textPrimary == hcBlack.windowText,
+          "COUI Widget adopts High Contrast while retaining 20px outer radius");
 
     const auto hcConsent = consentTokens(true, hcBlack);
     CHECK(hcConsent.highContrast && hcConsent.bg == hcBlack.windowBg && hcConsent.fg == hcBlack.windowText,

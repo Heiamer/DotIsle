@@ -52,7 +52,7 @@ struct DesktopWidgetItem {
     std::string id;
     std::string kind = "clock";
     std::string size = "medium";        // "small" | "medium" | "large"
-    std::string material = "solidDark"; // "solidDark" | "solidLight" | "m3eLight" | "m3eDark"
+    std::string material = "solidDark"; // "solidDark" | "solidLight" | "couiLight" | "couiDark"
     double opacity = 1.0;               // 0.05..1.0
     double scale = 1.25;                // 0.75..2.0
     int x = 24;
@@ -110,17 +110,18 @@ struct DesktopWidgetItem {
 // Returns pixel dimensions {width, height} in DIP for the given size.
 [[nodiscard]] std::pair<int, int> widgetSizeDimensions(std::string_view size) noexcept;
 
-// Normalizes material key to "solidDark", "solidLight", "m3eLight", or "m3eDark" (handles legacy lumen/acrylic).
+// Normalizes material key to "solidDark", "solidLight", "couiLight", or "couiDark"
+// (maps legacy "m3eLight" -> "couiLight", "m3eDark" -> "couiDark", and legacy lumen/acrylic).
 [[nodiscard]] std::string normalizeWidgetMaterial(std::string_view material, bool darkDefault = true);
 
-// Returns true when material is an independent Material 3 Expressive widget theme ("m3eLight" / "m3eDark").
-[[nodiscard]] bool isM3eWidgetMaterial(std::string_view material) noexcept;
+// Returns true when material is an independent ColorOS 17 widget theme ("couiLight" / "couiDark").
+[[nodiscard]] bool isCouiWidgetMaterial(std::string_view material) noexcept;
 
-// Maps material key <-> segmented control index (0=solidDark, 1=solidLight, 2=m3eLight, 3=m3eDark).
+// Maps material key <-> segmented control index (0=solidDark, 1=solidLight, 2=couiLight, 3=couiDark).
 [[nodiscard]] int widgetMaterialIndex(std::string_view material) noexcept;
 [[nodiscard]] std::string_view widgetMaterialFromIndex(int index) noexcept;
 
-// Returns Chinese display label for material ("纯黑曜石" / "纯白极简" / "M3E 浅色" / "M3E 深色").
+// Returns Chinese display label for material ("纯黑曜石" / "纯白极简" / "ColorOS 17 浅色" / "ColorOS 17 深色").
 [[nodiscard]] std::string_view widgetMaterialDisplayLabel(std::string_view material) noexcept;
 
 // Resolves human-readable display label for a widget's target displayId.

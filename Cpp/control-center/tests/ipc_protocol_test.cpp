@@ -134,8 +134,10 @@ int main() {
         ],
         "desktopWidgets": [
             { "id": "w-clock-1", "kind": "clock", "size": "small", "material": "solidLight", "opacity": 0.95, "scale": 1.1, "x": 40, "y": 40, "hidden": false },
-            { "id": "w-music-m3e", "kind": "music", "size": "medium", "material": "m3eLight", "opacity": 1.0, "scale": 1.25, "x": 240, "y": 40, "hidden": false },
-            { "id": "w-sys-m3e", "kind": "system", "size": "large", "material": "m3eDark", "opacity": 1.0, "scale": 1.0, "x": 620, "y": 40, "hidden": false }
+            { "id": "w-music-coui", "kind": "music", "size": "medium", "material": "couiLight", "opacity": 1.0, "scale": 1.25, "x": 240, "y": 40, "hidden": false },
+            { "id": "w-sys-coui", "kind": "system", "size": "large", "material": "couiDark", "opacity": 1.0, "scale": 1.0, "x": 620, "y": 40, "hidden": false },
+            { "id": "w-legacy-m3e-l", "kind": "weather", "size": "medium", "material": "m3eLight", "opacity": 1.0, "scale": 1.0, "x": 80, "y": 240, "hidden": false },
+            { "id": "w-legacy-m3e-d", "kind": "battery", "size": "small", "material": "m3eDark", "opacity": 1.0, "scale": 1.0, "x": 460, "y": 240, "hidden": false }
         ],
         "settings": { "WidgetSystemEnabled": true }
     })"
@@ -145,20 +147,24 @@ int main() {
     applyStateSnapshot(wResp.payload, live, store);
     CC_CHECK(live.displays.size() == 2);
     CC_CHECK(live.displays[1].label == "扩展屏");
-    CC_CHECK(store.settings().desktopWidgets.size() == 3);
+    CC_CHECK(store.settings().desktopWidgets.size() == 5);
     CC_CHECK(store.settings().desktopWidgets[0].id == "w-clock-1");
     CC_CHECK(store.settings().desktopWidgets[0].material == "solidLight");
-    CC_CHECK(store.settings().desktopWidgets[1].id == "w-music-m3e");
-    CC_CHECK(store.settings().desktopWidgets[1].material == "m3eLight");
-    CC_CHECK(store.settings().desktopWidgets[2].id == "w-sys-m3e");
-    CC_CHECK(store.settings().desktopWidgets[2].material == "m3eDark");
+    CC_CHECK(store.settings().desktopWidgets[1].id == "w-music-coui");
+    CC_CHECK(store.settings().desktopWidgets[1].material == "couiLight");
+    CC_CHECK(store.settings().desktopWidgets[2].id == "w-sys-coui");
+    CC_CHECK(store.settings().desktopWidgets[2].material == "couiDark");
+    CC_CHECK(store.settings().desktopWidgets[3].id == "w-legacy-m3e-l");
+    CC_CHECK(store.settings().desktopWidgets[3].material == "couiLight");
+    CC_CHECK(store.settings().desktopWidgets[4].id == "w-legacy-m3e-d");
+    CC_CHECK(store.settings().desktopWidgets[4].material == "couiDark");
 
-    DesktopWidgetItem m3eUpd = store.settings().desktopWidgets[1];
-    m3eUpd.material = "m3eDark";
-    const auto m3eUpdLine = encodeWidgetUpdateRequest(m3eUpd);
-    auto m3eUpdParsed = parseJson(m3eUpdLine);
-    CC_CHECK(m3eUpdParsed && m3eUpdParsed->find("command")->asString() == "widgetUpdate");
-    CC_CHECK(m3eUpdParsed->find("value")->find("material")->asString() == "m3eDark");
+    DesktopWidgetItem couiUpd = store.settings().desktopWidgets[1];
+    couiUpd.material = "couiDark";
+    const auto couiUpdLine = encodeWidgetUpdateRequest(couiUpd);
+    auto couiUpdParsed = parseJson(couiUpdLine);
+    CC_CHECK(couiUpdParsed && couiUpdParsed->find("command")->asString() == "widgetUpdate");
+    CC_CHECK(couiUpdParsed->find("value")->find("material")->asString() == "couiDark");
 
     // 6. Phase 3 Appearance IPC encoding & snapshot application
     const auto seedReq = encodeUpdateSettingRequest("IslandDynamicSeedColor", "#6366F1");
