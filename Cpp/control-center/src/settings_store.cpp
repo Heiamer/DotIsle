@@ -97,6 +97,7 @@ void SettingsStore::clampSettings() {
     settings_.notificationHistoryDays = std::clamp(settings_.notificationHistoryDays, 1, 30);
     settings_.aiQuotaMonitor.clamp();
     settings_.aiSessionMonitor.clamp();
+    settings_.imAggregator.clamp();
     settings_.reminderPlugins.clamp();
     auto cleanAppList = [](std::vector<std::string>& apps) {
         std::vector<std::string> out;
@@ -232,6 +233,9 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     }
     if (const auto* sess = raw_.find("AiSessionMonitor"); sess && sess->isObject()) {
         settings_.aiSessionMonitor = AiSessionMonitorSettings::fromJson(*sess, settings_.aiSessionMonitor);
+    }
+    if (const auto* im = raw_.find("ImAggregator"); im && im->isObject()) {
+        settings_.imAggregator = ImAggregatorSettings::fromJson(*im, settings_.imAggregator);
     }
     if (const auto* qSources = obj.find("AiQuotaSources"); qSources && qSources->isArray()) {
         settings_.aiQuotaSources.clear();
@@ -401,6 +405,17 @@ void SettingsStore::syncToRaw() {
             sessObj.set(k, v);
         }
         raw_.set("AiSessionMonitor", std::move(sessObj));
+    }
+    {
+        JsonValue imObj = JsonValue::object();
+        if (const auto* existing = raw_.find("ImAggregator"); existing && existing->isObject()) {
+            imObj = *existing;
+        }
+        const JsonValue fresh = settings_.imAggregator.toJson();
+        for (const auto& [k, v] : fresh.asObject()) {
+            imObj.set(k, v);
+        }
+        raw_.set("ImAggregator", std::move(imObj));
     }
     {
         JsonArray sourcesArr;

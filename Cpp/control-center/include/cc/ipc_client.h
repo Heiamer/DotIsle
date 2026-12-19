@@ -47,6 +47,17 @@ struct IslandLiveSnapshot {
     std::string aiSessionWatchPath;
     std::string aiSessionFeedback;
 
+    // IM Message Aggregator live runtime snapshot (Step 3)
+    std::vector<ImConversationItem> imConversations{};
+    int imTotalUnread = 0;
+    int imWechatUnread = 0;
+    int imQqUnread = 0;
+    int imDingTalkUnread = 0;
+    int imFeishuUnread = 0;
+    int imDiscordUnread = 0;
+    int imTelegramUnread = 0;
+    std::string imFeedback;
+
     // System, Hotkeys & Updates live runtime snapshot (Phase 5)
     bool quickHotkeyActive = false;
     bool quickHotkeyActiveKnown = false;
@@ -108,6 +119,13 @@ struct IpcResponse {
                                                                  std::string_view approvalId, std::string_view decision,
                                                                  std::string_view reason = {});
 [[nodiscard]] std::string encodeAiSessionFocusWindowRequest(std::string_view sessionId);
+[[nodiscard]] std::string encodeImAggregatorConfigureRequest(const ImAggregatorSettings& cfg);
+[[nodiscard]] std::string encodeImAggregatorSnapshotRequest();
+[[nodiscard]] std::string encodeImAggregatorMarkReadRequest(std::string_view conversationId);
+[[nodiscard]] std::string encodeImAggregatorMarkAllReadRequest();
+[[nodiscard]] std::string encodeImAggregatorClearReadRequest();
+[[nodiscard]] std::string encodeImAggregatorFocusWindowRequest(std::string_view conversationId,
+                                                               std::string_view source = {});
 
 // Encodes Phase 5 system, diagnostics, auto-start & OTA updater IPC requests.
 [[nodiscard]] std::string encodeUpdateChannelRequest(std::string_view channel);

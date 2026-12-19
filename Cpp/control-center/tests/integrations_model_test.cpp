@@ -193,6 +193,71 @@ int main() {
         CC_CHECK(parsedRec.decidedAtMs == 1700009000123LL);
     }
 
+    // 10. ImAggregatorSettings clamping & JSON round-trip + ImConversationItem & helpers
+    {
+        ImAggregatorSettings cfg{};
+        cfg.enabled = true;
+        cfg.wechat = true;
+        cfg.qq = false;
+        cfg.discord = true;
+        cfg.telegram = false;
+        cfg.mergeWindowSeconds = 999; // clamp -> 300
+        cfg.privacyMode = true;
+        const JsonValue json = cfg.toJson();
+        const auto parsed = ImAggregatorSettings::fromJson(json);
+        CC_CHECK(parsed.enabled);
+        CC_CHECK(parsed.wechat && !parsed.qq && parsed.discord && !parsed.telegram);
+        CC_CHECK(parsed.mergeWindowSeconds == 300);
+        CC_CHECK(parsed.privacyMode);
+
+        ImAggregatorSettings low{};
+        low.mergeWindowSeconds = -5; // clamp -> 0
+        CC_CHECK(ImAggregatorSettings::fromJson(low.toJson()).mergeWindowSeconds == 0);
+
+        JsonValue convRaw = JsonValue::object();
+        convRaw.set("id", "wechat:alice");
+        convRaw.set("source", "wechat");
+        convRaw.set("sourceLabel", "微信");
+        convRaw.set("conversation", "Alice");
+        convRaw.set("preview", "今晚一起吃饭？");
+        convRaw.set("displayPreview", "今晚一起吃饭？");
+        convRaw.set("unreadCount", 4.0);
+        convRaw.set("burstMergedCount", 2.0);
+        convRaw.set("latestTimestampSec", 1700009100.0);
+        convRaw.set("pid", 1234.0);
+        const auto conv = ImConversationItem::fromJson(convRaw);
+        CC_CHECK(conv.id == "wechat:alice");
+        CC_CHECK(conv.source == "wechat");
+        CC_CHECK(conv.sourceLabel == "微信");
+        CC_CHECK(conv.conversation == "Alice");
+        CC_CHECK(conv.preview == "今晚一起吃饭？");
+        CC_CHECK(conv.displayPreview == "今晚一起吃饭？");
+        CC_CHECK(conv.unreadCount == 4);
+        CC_CHECK(conv.burstMergedCount == 2);
+        CC_CHECK(conv.latestTimestampSec == 1700009100);
+        CC_CHECK(conv.pid == 1234);
+
+        CC_CHECK(imSourceDisplayName("wechat") == "微信");
+        CC_CHECK(imSourceDisplayName("qq") == "QQ");
+        CC_CHECK(imSourceDisplayName("dingtalk") == "钉钉");
+        CC_CHECK(imSourceDisplayName("feishu") == "飞书");
+        CC_CHECK(imSourceDisplayName("lark") == "飞书");
+        CC_CHECK(imSourceDisplayName("discord") == "Discord");
+        CC_CHECK(imSourceDisplayName("telegram") == "Telegram");
+
+        ImAggregatorSettings ext{};
+        ext.dingTalkEnabled = false;
+        ext.feishuEnabled = true;
+        ext.uiaBodyCapture = false;
+        const auto extParsed = ImAggregatorSettings::fromJson(ext.toJson());
+        CC_CHECK(!extParsed.dingTalkEnabled);
+        CC_CHECK(extParsed.feishuEnabled);
+        CC_CHECK(!extParsed.uiaBodyCapture);
+        CC_CHECK(formatImMergeWindow(0) == "关闭");
+        CC_CHECK(formatImMergeWindow(15) == "15 秒");
+        CC_CHECK(formatImMergeWindow(60) == "60 秒");
+    }
+
     std::cout << "integrations_model_test PASSED\n";
     return 0;
 }

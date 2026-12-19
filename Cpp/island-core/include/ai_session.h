@@ -159,6 +159,7 @@ enum class WindowFocusMatch {
     Pid = 2,
     ParentPid = 3,
     Title = 4,
+    ProcessName = 5,
 };
 
 /// 窗口回跳请求（解耦平台 HWND/PID 实现）。
@@ -170,6 +171,7 @@ struct WindowFocusRequest {
     std::string workspace;
     std::string title;
     std::string source;
+    std::vector<std::string> processNames;
 };
 
 /// 窗口回跳结构化结果。

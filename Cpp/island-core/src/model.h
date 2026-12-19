@@ -12,6 +12,8 @@
 #include "quick.h"
 #include "ai_quota.h"
 #include "ai_session.h"
+#include "im_aggregator.h"
+#include "im_uia_reader.h"
 #include "updater.h"
 #include "weather.h"
 #include "clipboard.h"
@@ -80,6 +82,12 @@ private:
     ai_session::ScanPaths aiSessionScanPaths() const;
     Object aiSessionSnapshot() const;
     bool pollAiSessions(ULONGLONG now, bool force = false);
+    im_aggregator::ImAggregator imAggregator;
+    im_aggregator::ImUiaBodyCapturer imUiaCapturer;
+    std::wstring imFeedback;
+    ULONGLONG imFeedbackUntil = 0;
+    void loadImAggregatorConfig();
+    Object imAggregatorSnapshot() const;
     UpdaterService updater;
     struct Delivery {
         unsigned sequence;

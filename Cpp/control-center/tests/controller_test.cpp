@@ -387,6 +387,94 @@ int main() {
     CC_CHECK(state.live.aiSessionUnreadCount == 0);
     CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiSessionAck");
 
+    // 11b. IM Message Aggregator controls on Integrations page (Section 5)
+    ctrl.setViewport(1200.0f, 3400.0f);
+    state.live.imTotalUnread = 5;
+    state.live.imWechatUnread = 3;
+    state.live.imDiscordUnread = 2;
+    state.live.imConversations = {
+        ImConversationItem{.id = "wechat:alice",
+                           .source = "wechat",
+                           .sourceLabel = "微信",
+                           .conversation = "Alice",
+                           .preview = "下午三点开会",
+                           .displayPreview = "下午三点开会",
+                           .unreadCount = 3,
+                           .burstMergedCount = 1,
+                           .latestTimestampSec = 1700009100,
+                           .pid = 0,
+                           .hwnd = 0},
+        ImConversationItem{.id = "discord:dev",
+                           .source = "discord",
+                           .sourceLabel = "Discord",
+                           .conversation = "#general",
+                           .preview = "PR merged",
+                           .displayPreview = "PR merged",
+                           .unreadCount = 2,
+                           .burstMergedCount = 0,
+                           .latestTimestampSec = 1700009050,
+                           .pid = 0,
+                           .hwnd = 0},
+    };
+
+    const bool prevImEnabled = state.store.settings().imAggregator.enabled;
+    clickCenter("sw_im_agg_enabled");
+    CC_CHECK(state.store.settings().imAggregator.enabled != prevImEnabled);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorConfigure");
+
+    const bool prevImQq = state.store.settings().imAggregator.qq;
+    clickCenter("im_agg_src_qq");
+    CC_CHECK(state.store.settings().imAggregator.qq != prevImQq);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorConfigure");
+
+    const bool prevImPrivacy = state.store.settings().imAggregator.privacyMode;
+    clickCenter("sw_im_agg_privacy");
+    CC_CHECK(state.store.settings().imAggregator.privacyMode != prevImPrivacy);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorConfigure");
+
+    const bool prevDingTalk = state.store.settings().imAggregator.dingTalkEnabled;
+    clickCenter("im_agg_src_dingtalk");
+    CC_CHECK(state.store.settings().imAggregator.dingTalkEnabled != prevDingTalk);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorConfigure");
+
+    const bool prevFeishu = state.store.settings().imAggregator.feishuEnabled;
+    clickCenter("im_agg_src_feishu");
+    CC_CHECK(state.store.settings().imAggregator.feishuEnabled != prevFeishu);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorConfigure");
+
+    const bool prevUiaBody = state.store.settings().imAggregator.uiaBodyCapture;
+    clickCenter("sw_im_agg_uia_body");
+    CC_CHECK(state.store.settings().imAggregator.uiaBodyCapture != prevUiaBody);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorConfigure");
+
+    {
+        const auto tree = ctrl.layout();
+        const auto* sl = tree.findById("slider_im_agg_merge_window");
+        CC_CHECK(sl != nullptr);
+        const float cy = sl->rect.y + sl->rect.h * 0.5f;
+        ctrl.onPointerDown(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerUp(sl->rect.x + sl->rect.w * 0.5f, cy);
+        CC_CHECK(state.store.settings().imAggregator.mergeWindowSeconds >= 27 &&
+                 state.store.settings().imAggregator.mergeWindowSeconds <= 33);
+        CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorConfigure");
+    }
+
+    clickCenter("btn_im_agg_focus_wechat:alice");
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorFocusWindow");
+
+    clickCenter("btn_im_agg_read_wechat:alice");
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorMarkRead");
+    CC_CHECK(state.live.imConversations[0].unreadCount == 0);
+    CC_CHECK(state.live.imTotalUnread == 2);
+
+    clickCenter("btn_im_agg_mark_all_read");
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorMarkAllRead");
+    CC_CHECK(state.live.imTotalUnread == 0);
+
+    clickCenter("btn_im_agg_clear_read");
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "imAggregatorClearRead");
+    CC_CHECK(state.live.imConversations.empty());
+
     // 12. Phase 5 (System, Hotkeys, Updates & Diagnostics) interactions
     ctrl.setViewport(1200.0f, 1660.0f);
     clickCenter("nav_system");

@@ -313,6 +313,56 @@ int main() {
     CC_CHECK(p5Reloaded.raw().find("FuturePhase5Unknown") &&
              p5Reloaded.raw().find("FuturePhase5Unknown")->find("preserved")->asBool() == true);
 
+    // 10. ImAggregator lossless round-trip + nested unknown key preservation
+    const std::string imJson = R"json({
+        "ImAggregator": {
+            "enabled": true,
+            "wechat": true,
+            "qq": false,
+            "dingTalkEnabled": false,
+            "feishuEnabled": true,
+            "discord": true,
+            "telegram": true,
+            "mergeWindowSeconds": 25,
+            "privacyMode": true,
+            "uiaBodyCapture": false,
+            "futureImMeta": "keep-im-key"
+        },
+        "FutureTopLevelIm": 42
+    })json";
+
+    SettingsStore imStore;
+    CC_CHECK(imStore.loadFromJson(imJson));
+    CC_CHECK(imStore.settings().imAggregator.enabled);
+    CC_CHECK(imStore.settings().imAggregator.wechat);
+    CC_CHECK(!imStore.settings().imAggregator.qq);
+    CC_CHECK(!imStore.settings().imAggregator.dingTalkEnabled);
+    CC_CHECK(imStore.settings().imAggregator.feishuEnabled);
+    CC_CHECK(imStore.settings().imAggregator.discord);
+    CC_CHECK(imStore.settings().imAggregator.telegram);
+    CC_CHECK(imStore.settings().imAggregator.mergeWindowSeconds == 25);
+    CC_CHECK(imStore.settings().imAggregator.privacyMode);
+    CC_CHECK(!imStore.settings().imAggregator.uiaBodyCapture);
+
+    imStore.settings().imAggregator.qq = true;
+    imStore.settings().imAggregator.dingTalkEnabled = true;
+    imStore.settings().imAggregator.feishuEnabled = false;
+    imStore.settings().imAggregator.uiaBodyCapture = true;
+    imStore.settings().imAggregator.mergeWindowSeconds = 45;
+    imStore.settings().imAggregator.privacyMode = false;
+    const std::string imSaved = imStore.toJsonString(false);
+    SettingsStore imReloaded;
+    CC_CHECK(imReloaded.loadFromJson(imSaved));
+    CC_CHECK(imReloaded.settings().imAggregator.qq);
+    CC_CHECK(imReloaded.settings().imAggregator.dingTalkEnabled);
+    CC_CHECK(!imReloaded.settings().imAggregator.feishuEnabled);
+    CC_CHECK(imReloaded.settings().imAggregator.uiaBodyCapture);
+    CC_CHECK(imReloaded.settings().imAggregator.mergeWindowSeconds == 45);
+    CC_CHECK(!imReloaded.settings().imAggregator.privacyMode);
+    CC_CHECK(imReloaded.raw().find("FutureTopLevelIm")->asNumber() == 42.0);
+    const auto* imRaw = imReloaded.raw().find("ImAggregator");
+    CC_CHECK(imRaw && imRaw->find("futureImMeta") && imRaw->find("futureImMeta")->asString() == "keep-im-key");
+
     std::cout << "settings_store_test PASSED\n";
     return 0;
 }

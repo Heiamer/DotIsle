@@ -256,6 +256,24 @@ static bool identifyImExe(HWND hwnd, std::wstring& appId, std::wstring& appName,
         settingKey = L"WeChatMessageHintsEnabled";
         return true;
     }
+    if (file == L"qq.exe" || file == L"qqnt.exe" || file == L"tim.exe") {
+        appId = L"QQNT";
+        appName = L"QQ";
+        settingKey.clear();
+        return true;
+    }
+    if (file == L"discord.exe" || file == L"discordptb.exe" || file == L"discordcanary.exe") {
+        appId = L"Discord";
+        appName = L"Discord";
+        settingKey.clear();
+        return true;
+    }
+    if (file == L"telegram.exe" || file == L"telegramdesktop.exe") {
+        appId = L"Telegram";
+        appName = L"Telegram";
+        settingKey.clear();
+        return true;
+    }
     if (file == L"wxwork.exe") {
         appId = L"WXWork";
         appName = L"企业微信";
@@ -390,7 +408,7 @@ void Notifications::poll(const Object& config, ULONGLONG now) {
                 HWND target = reinterpret_cast<HWND>(msg.lParam);
                 std::wstring imId, imName, imKey;
                 if (identifyImExe(target, imId, imName, imKey)) {
-                    bool enabled = config.HasKey(imKey) && config.GetNamedBoolean(imKey);
+                    bool enabled = imKey.empty() || (config.HasKey(imKey) && config.GetNamedBoolean(imKey));
                     bool fg = (GetForegroundWindow() == target);
                     auto it = listener->lastImEmit.find(imId);
                     bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 8000);

@@ -237,6 +237,7 @@ static Object defaults() {
         "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
         "AiQuotaSources":[],
         "AiSessionMonitor":{"enabled":true,"watchPath":"","watchDirectoryEnabled":true,"claudeCode":true,"codex":true,"geminiCli":true,"notifyAwaitingApproval":true,"notifyCompleted":true,"notifyFailed":true,"autoHideCompletedSeconds":300},
+        "ImAggregator":{"enabled":true,"wechat":true,"qq":true,"dingTalkEnabled":true,"feishuEnabled":true,"discord":true,"telegram":true,"mergeWindowSeconds":8,"privacyMode":false,"uiaBodyCapture":true},
         "DesktopWidgets":[],
         "WeChatMessageHintsEnabled":true,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
         "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
@@ -460,10 +461,15 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     loadShelf();
     aiSessions.setWindowFocusAdapter(ai_session::createWin32WindowFocusAdapter());
     loadAiSessionConfig();
+    imAggregator.setWindowFocusAdapter(ai_session::createWin32WindowFocusAdapter());
+    loadImAggregatorConfig();
+    if (server.media && !testPipe()) {
+        imUiaCapturer.start(imAggregator.config());
+    }
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
     cachedCapabilities = Object::Parse(
-        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true,"aiSessions":true})");
+        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true,"aiSessions":true,"imAggregator":true})");
     lastTasksRev = tasks.revision();
     lastRulesRev = automation.revision();
     lastFocusRev = focus.revision();
@@ -485,6 +491,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
 }
 
 Model::~Model() {
+    imUiaCapturer.stop();
     telemetry.stop();
 }
 
@@ -1248,6 +1255,11 @@ void Model::publish(bool animate) {
     if (aiSessions.config().enabled && (!aiSessSnap.sessions.empty() || selected == L"aiSession")) {
         components.push_back(L"aiSession");
     }
+    auto imSnap = imAggregator.buildSnapshot();
+    if (imAggregator.config().enabled &&
+        (imSnap.totalUnread > 0 || !imSnap.conversations.empty() || selected == L"im")) {
+        components.push_back(L"im");
+    }
     if (config.GetNamedBoolean(L"ClipboardEnabled", true)) components.push_back(L"clipboard");
     extensions.appendComponents(components);
     if (shelfDragActive || !shelfStore.empty()) components.push_back(L"shelf");
@@ -1434,6 +1446,46 @@ void Model::publish(bool animate) {
             } else {
                 next.value = topSess.elapsedText;
             }
+        }
+    } else if (selected == L"im") {
+        next.card = Card::im;
+        next.id = L"im";
+        next.title = L"IM 消息聚合";
+        next.detail = L"暂无未读消息";
+        next.value = std::to_wstring(imSnap.totalUnread) + L" 未读";
+        next.primary = L"imMarkAllRead";
+        next.auxiliary = L"imClearRead";
+        next.imTotalUnread = imSnap.totalUnread;
+        next.imConversationCount = static_cast<unsigned>(imSnap.conversations.size());
+        next.imPrivacyMode = imSnap.privacyMode;
+        next.imRows.clear();
+        next.imRows.reserve(imSnap.conversations.size());
+        for (const auto& conv : imSnap.conversations) {
+            ImConversationRow row;
+            row.id = utf8ToWide(conv.id);
+            row.sourceKey = utf8ToWide(conv.sourceKey);
+            row.sourceLabel = utf8ToWide(conv.sourceLabel);
+            row.conversation = utf8ToWide(conv.conversation);
+            row.preview = utf8ToWide(conv.displayPreview);
+            row.unreadCount = conv.unreadCount;
+            row.privacyMasked = imSnap.privacyMode;
+            next.imRows.push_back(std::move(row));
+        }
+        if (imFeedbackUntil > 0 && GetTickCount64() <= imFeedbackUntil) {
+            next.imFeedback = imFeedback;
+        } else {
+            next.imFeedback.clear();
+        }
+        if (!next.imRows.empty()) {
+            const auto& topConv = next.imRows.front();
+            if (imSnap.privacyMode) {
+                next.title = topConv.sourceLabel + L" · 新消息";
+                next.detail = topConv.preview;
+            } else {
+                next.title = L"[" + topConv.sourceLabel + L"] " + topConv.conversation;
+                next.detail = topConv.preview;
+            }
+            next.value = std::to_wstring(imSnap.totalUnread) + L" 未读";
         }
     } else if (selected == L"shelf") {
         next.card = Card::shelf;
@@ -2318,6 +2370,7 @@ void Model::snapshot(const Object& state) {
     }
     state.SetNamedValue(L"aiQuota", aiQuotaSnap);
     state.SetNamedValue(L"aiSessions", aiSessionSnapObj);
+    state.SetNamedValue(L"imAggregator", imAggregatorSnapshot());
     auto desktop = config.GetNamedArray(L"DesktopWidgets", Array{});
     auto overview = config.GetNamedArray(L"OverviewWidgets", Array{});
     // Older centers look up weather by tile ID even for a global city.
@@ -3266,6 +3319,122 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         }
         response.SetNamedValue(L"aiSessions", aiSessionSnapshot());
         response.SetNamedValue(L"message", str(replyMsg));
+    } else if (command == L"imAggregatorConfigure" || command == L"imAggregatorSnapshot" ||
+               command == L"imAggregatorList" || command == L"imAggregatorIngest" ||
+               command == L"imAggregatorMarkRead" || command == L"imAggregatorMarkAllRead" ||
+               command == L"imAggregatorClearRead" || command == L"imAggregatorFocusWindow") {
+        std::wstring replyMsg = L"已更新 IM 消息聚合状态";
+        const auto nowUnixSec =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        if (command == L"imAggregatorConfigure") {
+            require(!invalidSettings, L"设置文件异常，原文件已保留");
+            auto next = Object::Parse(config.Stringify());
+            auto merged = next.GetNamedObject(L"ImAggregator", Object{});
+            for (const auto& kv : value) {
+                merged.SetNamedValue(kv.Key(), kv.Value());
+            }
+            next.SetNamedValue(L"ImAggregator", merged);
+            if (!directory.empty()) saveJson(directory / L"settings.json", next);
+            config = next;
+            loadImAggregatorConfig();
+            markSettingsChanged();
+            publish(false);
+            SetEvent(server.wake.get());
+            replyMsg = L"已保存 IM 消息聚合配置";
+        } else if (command == L"imAggregatorIngest") {
+            im_aggregator::ImMessageInput msg{};
+            auto srcStr = field(value, L"source");
+            if (!srcStr.empty()) msg.source = im_aggregator::sourceFromString(wideToUtf8(srcStr));
+            msg.appId = wideToUtf8(field(value, L"appId"));
+            msg.appName = wideToUtf8(field(value, L"appName"));
+            msg.processName = wideToUtf8(field(value, L"processName"));
+            msg.conversation = wideToUtf8(field(value, L"conversation"));
+            msg.title = wideToUtf8(field(value, L"title"));
+            msg.body = wideToUtf8(field(value, L"body"));
+            msg.timestampSec = value.HasKey(L"timestampSec")
+                                   ? static_cast<int64_t>(std::llround(value.GetNamedNumber(L"timestampSec", 0.0)))
+                                   : nowUnixSec;
+            if (value.HasKey(L"pid")) msg.pid = static_cast<uint32_t>(value.GetNamedNumber(L"pid", 0.0));
+            if (value.HasKey(L"hwnd")) msg.hwnd = static_cast<uint64_t>(value.GetNamedNumber(L"hwnd", 0.0));
+            const auto res = imAggregator.ingest(msg);
+            response.SetNamedValue(L"accepted", flag(res.accepted));
+            response.SetNamedValue(L"shouldPopup", flag(res.shouldPopup));
+            response.SetNamedValue(L"mergedInBurst", flag(res.mergedInBurst));
+            if (!res.conversationId.empty()) {
+                response.SetNamedValue(L"conversationId", str(utf8ToWide(res.conversationId)));
+            }
+            markStateChanged();
+            publish(false);
+            SetEvent(server.wake.get());
+            replyMsg = res.accepted ? L"已接收 IM 聚合消息" : L"IM 来源未启用或未识别";
+        } else if (command == L"imAggregatorMarkRead") {
+            auto cid = field(value, L"conversationId");
+            if (cid.empty()) cid = field(value, L"id");
+            require(!cid.empty(), L"缺少会话 ID");
+            imAggregator.markConversationRead(wideToUtf8(cid));
+            imFeedback = L"已标记该会话为已读";
+            imFeedbackUntil = GetTickCount64() + 3000;
+            markStateChanged();
+            publish(false);
+            SetEvent(server.wake.get());
+            replyMsg = imFeedback;
+        } else if (command == L"imAggregatorMarkAllRead") {
+            imAggregator.markAllRead();
+            imFeedback = L"已标记全部 IM 消息为已读";
+            imFeedbackUntil = GetTickCount64() + 3000;
+            markStateChanged();
+            publish(false);
+            SetEvent(server.wake.get());
+            replyMsg = imFeedback;
+        } else if (command == L"imAggregatorClearRead") {
+            const size_t removed = imAggregator.clearRead();
+            imFeedback =
+                removed > 0 ? (L"已清理 " + std::to_wstring(removed) + L" 条已读会话") : L"暂无可清理的已读会话";
+            imFeedbackUntil = GetTickCount64() + 3000;
+            markStateChanged();
+            publish(false);
+            SetEvent(server.wake.get());
+            replyMsg = imFeedback;
+        } else if (command == L"imAggregatorFocusWindow") {
+            auto cid = field(value, L"conversationId");
+            if (cid.empty()) cid = field(value, L"id");
+            auto srcStr = field(value, L"source");
+            require(!cid.empty() || !srcStr.empty(), L"缺少会话 ID 或 IM 来源");
+            const auto focusRes = !cid.empty()
+                                      ? imAggregator.focusConversation(wideToUtf8(cid))
+                                      : imAggregator.focusSource(im_aggregator::sourceFromString(wideToUtf8(srcStr)));
+            const std::wstring matchedByW = utf8ToWide(ai_session::windowFocusMatchToString(focusRes.matchedBy));
+            response.SetNamedValue(L"matchedBy", str(matchedByW));
+            if (focusRes.focusedHwnd > 0)
+                response.SetNamedValue(L"hwnd", num(static_cast<double>(focusRes.focusedHwnd)));
+            if (focusRes.focusedPid > 0) response.SetNamedValue(L"pid", num(static_cast<double>(focusRes.focusedPid)));
+            if (!focusRes.matchedTitle.empty()) {
+                response.SetNamedValue(L"matchedTitle", str(utf8ToWide(focusRes.matchedTitle)));
+            }
+            if (!focusRes.success) {
+                const std::wstring errW =
+                    utf8ToWide(focusRes.error.empty() ? "未能激活目标 IM 窗口（应用可能未运行）" : focusRes.error);
+                imFeedback = errW;
+                imFeedbackUntil = GetTickCount64() + 4500;
+                response.SetNamedValue(L"success", flag(false));
+                response.SetNamedValue(L"error", str(errW));
+                response.SetNamedValue(L"message", str(errW));
+                response.SetNamedValue(L"imAggregator", imAggregatorSnapshot());
+                markStateChanged();
+                publish(false);
+                SetEvent(server.wake.get());
+                return;
+            }
+            replyMsg = L"已回跳至目标 IM 窗口 (" + matchedByW + L")";
+            imFeedback = replyMsg;
+            imFeedbackUntil = GetTickCount64() + 3500;
+            markStateChanged();
+            publish(false);
+            SetEvent(server.wake.get());
+        }
+        response.SetNamedValue(L"imAggregator", imAggregatorSnapshot());
+        response.SetNamedValue(L"message", str(replyMsg));
     } else if (command == L"mailOtp") {
         auto code = clean(field(value, L"code"), 16);
         auto sender = clean(field(value, L"from", L"邮箱验证码"), 80);
@@ -4011,6 +4180,16 @@ void Model::input() {
             } else if (event.command == L"aiSessionFocus") {
                 value.SetNamedValue(L"sessionId", str(event.id));
                 dispatch(L"aiSessionFocusWindow", value, response);
+            } else if (event.command == L"imMarkRead") {
+                value.SetNamedValue(L"conversationId", str(event.id));
+                dispatch(L"imAggregatorMarkRead", value, response);
+            } else if (event.command == L"imMarkAllRead") {
+                dispatch(L"imAggregatorMarkAllRead", value, response);
+            } else if (event.command == L"imClearRead") {
+                dispatch(L"imAggregatorClearRead", value, response);
+            } else if (event.command == L"imFocusWindow") {
+                value.SetNamedValue(L"conversationId", str(event.id));
+                dispatch(L"imAggregatorFocusWindow", value, response);
             } else if (event.command == L"closeTodoIsland") {
                 value.SetNamedValue(L"key", str(L"TodoIslandEnabled"));
                 value.SetNamedValue(L"value", flag(false));
@@ -4328,6 +4507,77 @@ Object Model::aiSessionSnapshot() const {
     return out;
 }
 
+void Model::loadImAggregatorConfig() {
+    auto obj = config.GetNamedObject(L"ImAggregator", Object{});
+    im_aggregator::ImAggregatorConfig cfg{};
+    cfg.enabled = obj.GetNamedBoolean(L"enabled", true);
+    cfg.wechat = obj.GetNamedBoolean(L"wechat", true);
+    cfg.qq = obj.GetNamedBoolean(L"qq", true);
+    cfg.dingTalkEnabled = obj.HasKey(L"dingTalkEnabled") ? obj.GetNamedBoolean(L"dingTalkEnabled", true)
+                                                         : obj.GetNamedBoolean(L"dingtalk", true);
+    cfg.feishuEnabled = obj.HasKey(L"feishuEnabled") ? obj.GetNamedBoolean(L"feishuEnabled", true)
+                                                     : obj.GetNamedBoolean(L"feishu", true);
+    cfg.discord = obj.GetNamedBoolean(L"discord", true);
+    cfg.telegram = obj.GetNamedBoolean(L"telegram", true);
+    cfg.mergeWindowSeconds = static_cast<int>(std::lround(obj.GetNamedNumber(L"mergeWindowSeconds", 8.0)));
+    cfg.privacyMode = obj.GetNamedBoolean(L"privacyMode", false);
+    cfg.uiaBodyCapture = obj.GetNamedBoolean(L"uiaBodyCapture", true);
+    imAggregator.setConfig(cfg);
+    imUiaCapturer.updateConfig(cfg);
+}
+
+Object Model::imAggregatorSnapshot() const {
+    const auto snap = imAggregator.buildSnapshot();
+    const auto& cfg = snap.config;
+
+    Object settingsObj;
+    settingsObj.SetNamedValue(L"enabled", flag(cfg.enabled));
+    settingsObj.SetNamedValue(L"wechat", flag(cfg.wechat));
+    settingsObj.SetNamedValue(L"qq", flag(cfg.qq));
+    settingsObj.SetNamedValue(L"dingTalkEnabled", flag(cfg.dingTalkEnabled));
+    settingsObj.SetNamedValue(L"feishuEnabled", flag(cfg.feishuEnabled));
+    settingsObj.SetNamedValue(L"discord", flag(cfg.discord));
+    settingsObj.SetNamedValue(L"telegram", flag(cfg.telegram));
+    settingsObj.SetNamedValue(L"mergeWindowSeconds", num(static_cast<double>(cfg.mergeWindowSeconds)));
+    settingsObj.SetNamedValue(L"privacyMode", flag(cfg.privacyMode));
+    settingsObj.SetNamedValue(L"uiaBodyCapture", flag(cfg.uiaBodyCapture));
+
+    Array convArr;
+    for (const auto& c : snap.conversations) {
+        Object row;
+        row.SetNamedValue(L"id", str(utf8ToWide(c.id)));
+        row.SetNamedValue(L"source", str(utf8ToWide(c.sourceKey)));
+        row.SetNamedValue(L"sourceLabel", str(utf8ToWide(c.sourceLabel)));
+        row.SetNamedValue(L"conversation", str(utf8ToWide(c.conversation)));
+        row.SetNamedValue(L"preview", str(utf8ToWide(c.latestPreview)));
+        row.SetNamedValue(L"displayPreview", str(utf8ToWide(c.displayPreview)));
+        row.SetNamedValue(L"unreadCount", num(static_cast<double>(c.unreadCount)));
+        row.SetNamedValue(L"burstMergedCount", num(static_cast<double>(c.burstMergedCount)));
+        row.SetNamedValue(L"latestTimestampSec", num(static_cast<double>(c.latestTimestampSec)));
+        if (c.pid > 0) row.SetNamedValue(L"pid", num(static_cast<double>(c.pid)));
+        if (c.hwnd > 0) row.SetNamedValue(L"hwnd", num(static_cast<double>(c.hwnd)));
+        convArr.Append(row);
+    }
+
+    Object summaryObj;
+    summaryObj.SetNamedValue(L"totalUnread", num(static_cast<double>(snap.totalUnread)));
+    summaryObj.SetNamedValue(L"unreadConversations", num(static_cast<double>(snap.unreadConversationCount)));
+    summaryObj.SetNamedValue(L"wechatUnread", num(static_cast<double>(snap.wechatUnread)));
+    summaryObj.SetNamedValue(L"qqUnread", num(static_cast<double>(snap.qqUnread)));
+    summaryObj.SetNamedValue(L"dingTalkUnread", num(static_cast<double>(snap.dingTalkUnread)));
+    summaryObj.SetNamedValue(L"feishuUnread", num(static_cast<double>(snap.feishuUnread)));
+    summaryObj.SetNamedValue(L"discordUnread", num(static_cast<double>(snap.discordUnread)));
+    summaryObj.SetNamedValue(L"telegramUnread", num(static_cast<double>(snap.telegramUnread)));
+    summaryObj.SetNamedValue(L"privacyMode", flag(snap.privacyMode));
+
+    Object out;
+    out.SetNamedValue(L"settings", settingsObj);
+    out.SetNamedValue(L"summary", summaryObj);
+    out.SetNamedValue(L"conversations", convArr);
+    out.SetNamedValue(L"status", str(!cfg.enabled ? L"未启用" : (snap.totalUnread > 0 ? L"有未读" : L"监听中")));
+    return out;
+}
+
 bool Model::pollAiSessions(ULONGLONG now, bool force) {
     if (!aiSessions.config().enabled) return false;
     bool changed = false;
@@ -4452,11 +4702,52 @@ void Model::tick() {
         notifications.poll(config, now);
     else
         notifications.stop();
+    const auto nowImUnixSec =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    if (auto uiaMsgs = imUiaCapturer.drainMessages(); !uiaMsgs.empty() && imAggregator.config().enabled) {
+        const bool recordHistory = config.GetNamedBoolean(L"NotificationHistoryEnabled");
+        const auto uiaTiming = timingConfig();
+        for (const auto& uiaMsg : uiaMsgs) {
+            const auto imRes = imAggregator.ingest(uiaMsg);
+            if (!imRes.accepted) continue;
+            markStateChanged();
+            changed = true;
+            Activity uiaCard;
+            uiaCard.card = Card::notice;
+            uiaCard.id = utf8ToWide(imRes.conversationId);
+            uiaCard.title = utf8ToWide(uiaMsg.appName + " · " + uiaMsg.conversation);
+            uiaCard.detail = utf8ToWide(imRes.displayPreview);
+            uiaCard.value = tasks.now;
+            if (allow && !phase && !noticeTimer.active() && imRes.shouldPopup) {
+                notice = std::move(uiaCard);
+                noticeKind = L"notice";
+                noticeTimer.start(now, 5000, uiaTiming, alertPausedNow);
+                activeNoticeInteracted = false;
+                activeNoticeHistoryId.clear();
+                track(L"notice", notice, true);
+                activeNoticeDeliverySeq = presenting;
+            } else if (recordHistory) {
+                notifications.record(L"notice", uiaCard, tasks, true);
+            }
+        }
+    }
     if (server.fullscreen && !allow && !notifications.queue.empty()) {
         const bool recordHistory = config.GetNamedBoolean(L"NotificationHistoryEnabled");
         while (!notifications.queue.empty()) {
             auto suppressed = std::move(notifications.queue.front());
             notifications.queue.pop_front();
+            if (imAggregator.config().enabled) {
+                im_aggregator::ImMessageInput imIn{};
+                imIn.appId = wideToUtf8(suppressed.id);
+                imIn.appName = wideToUtf8(suppressed.title);
+                imIn.title = wideToUtf8(suppressed.title);
+                imIn.body = wideToUtf8(suppressed.detail);
+                imIn.timestampSec = nowImUnixSec;
+                const auto imRes = imAggregator.ingest(imIn);
+                if (imRes.accepted && imAggregator.config().privacyMode) {
+                    suppressed.detail = utf8ToWide(imRes.displayPreview);
+                }
+            }
             suppressed.value = tasks.now;
             if (recordHistory) notifications.record(L"notice", suppressed, tasks, true);
             changed = true;
@@ -4500,16 +4791,43 @@ void Model::tick() {
         changed = true;
     }
     if (allow && !phase && !noticeTimer.active() && !notifications.queue.empty()) {
-        notice = std::move(notifications.queue.front());
+        auto incoming = std::move(notifications.queue.front());
         notifications.queue.pop_front();
-        notice.value = tasks.now;
-        noticeKind = L"notice";
-        noticeTimer.start(now, 5000, timing, alertPausedNow);
-        activeNoticeInteracted = false;
-        activeNoticeHistoryId.clear();
-        track(L"notice", notice, true);
-        activeNoticeDeliverySeq = presenting;
-        changed = true;
+        bool suppressPopup = false;
+        if (imAggregator.config().enabled) {
+            im_aggregator::ImMessageInput imIn{};
+            imIn.appId = wideToUtf8(incoming.id);
+            imIn.appName = wideToUtf8(incoming.title);
+            imIn.title = wideToUtf8(incoming.title);
+            imIn.body = wideToUtf8(incoming.detail);
+            imIn.timestampSec = nowImUnixSec;
+            const auto imRes = imAggregator.ingest(imIn);
+            if (imRes.accepted) {
+                if (imAggregator.config().privacyMode) {
+                    incoming.detail = utf8ToWide(imRes.displayPreview);
+                }
+                if (!imRes.shouldPopup) {
+                    suppressPopup = true;
+                }
+            }
+        }
+        incoming.value = tasks.now;
+        if (suppressPopup) {
+            if (config.GetNamedBoolean(L"NotificationHistoryEnabled")) {
+                notifications.record(L"notice", incoming, tasks, true);
+            }
+            markStateChanged();
+            changed = true;
+        } else {
+            notice = std::move(incoming);
+            noticeKind = L"notice";
+            noticeTimer.start(now, 5000, timing, alertPausedNow);
+            activeNoticeInteracted = false;
+            activeNoticeHistoryId.clear();
+            track(L"notice", notice, true);
+            activeNoticeDeliverySeq = presenting;
+            changed = true;
+        }
     }
     if (!telemetryEvents.systemEvents.empty()) {
         const auto& ev = telemetryEvents.systemEvents.back();

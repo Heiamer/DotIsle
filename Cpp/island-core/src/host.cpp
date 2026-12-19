@@ -1038,7 +1038,7 @@ struct Host {
             auto btns = ActivityLayout::residentButtons(cardW, cardH);
             addCtrl(Control::primary, btns[0].second, 12.f);
             addCtrl(Control::auxiliary, btns[2].second, 12.f);
-        } else if (card.card == Card::aiSession) {
+        } else if (card.card == Card::aiSession || card.card == Card::im) {
             auto btns = ActivityLayout::residentButtons(cardW, cardH);
             addCtrl(Control::primary, btns[0].second, 12.f);
             addCtrl(Control::auxiliary, btns[1].second, 12.f);
@@ -2129,6 +2129,12 @@ struct Host {
             dirty = true;
             return;
         }
+        if (settings.tier == 2 && card.card == Card::im && card.imRows.size() > 3) {
+            int maxScroll = static_cast<int>(card.imRows.size()) - 3;
+            frame.imScroll = std::clamp(frame.imScroll + (steps > 0 ? -1 : 1), 0, maxScroll);
+            dirty = true;
+            return;
+        }
         if (settings.tier == 2 && card.card == Card::clipboard) {
             auto filtered = filteredClipboardIndices();
             if (static_cast<int>(filtered.size()) > ActivityLayout::clipboardVisibleRows) {
@@ -2461,6 +2467,28 @@ struct Host {
             frame.aiSessionHoverAction = aiSessionActionHit;
             dirty = true;
         }
+        int imRowHit = -1;
+        auto imActionHit = ActivityLayout::ImRowAction::none;
+        if (settings.tier == 2 && frame.height > 154 && card.card == Card::im && !card.imRows.empty()) {
+            int maxScroll = std::max(0, static_cast<int>(card.imRows.size()) - 3);
+            int start = std::clamp(frame.imScroll, 0, maxScroll);
+            int visible = std::min(3, static_cast<int>(card.imRows.size()) - start);
+            for (int row = 0; row < visible; ++row) {
+                const auto& item = card.imRows[static_cast<size_t>(start + row)];
+                const auto geom = ActivityLayout::imRowGeometry(frame.width, row, item.unreadCount > 0);
+                const auto act = geom.hitTest(xpos, ypos);
+                if (act != ActivityLayout::ImRowAction::none) {
+                    imRowHit = row;
+                    imActionHit = act;
+                    break;
+                }
+            }
+        }
+        if (frame.imHoverRow != imRowHit || frame.imHoverAction != imActionHit) {
+            frame.imHoverRow = imRowHit;
+            frame.imHoverAction = imActionHit;
+            dirty = true;
+        }
         int clipRowHit = -1;
         Control clipActionHit = Control::none;
         if (settings.tier == 2 && frame.height > 154 && card.card == Card::clipboard) {
@@ -2783,6 +2811,19 @@ struct Host {
                         settings.send(L"aiSessionDismiss", row.id);
                     } else {
                         settings.send(L"aiSessionAck", row.id);
+                    }
+                    break;
+                }
+            }
+            if (imRowHit >= 0) {
+                int maxScroll = std::max(0, static_cast<int>(card.imRows.size()) - 3);
+                int start = std::clamp(frame.imScroll, 0, maxScroll);
+                if (start + imRowHit < static_cast<int>(card.imRows.size())) {
+                    const auto& row = card.imRows[static_cast<size_t>(start + imRowHit)];
+                    if (imActionHit == ActivityLayout::ImRowAction::markRead) {
+                        settings.send(L"imMarkRead", row.id);
+                    } else {
+                        settings.send(L"imFocusWindow", row.id);
                     }
                     break;
                 }
@@ -3128,6 +3169,8 @@ struct Host {
                 host->frame.inboxHoverDismiss = false;
                 host->frame.aiSessionHoverRow = -1;
                 host->frame.aiSessionHoverAction = ActivityLayout::AiSessionRowAction::none;
+                host->frame.imHoverRow = -1;
+                host->frame.imHoverAction = ActivityLayout::ImRowAction::none;
                 host->frame.clipboardHoverRow = -1;
                 host->frame.clipboardHoverAction = Control::none;
                 host->frame.stripHoverTile = -1;

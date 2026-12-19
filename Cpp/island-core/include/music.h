@@ -287,6 +287,37 @@ struct ActivityLayout {
         g.textMaxWidth = std::max(44.f, cursorRight - 40.f);
         return g;
     }
+    enum class ImRowAction { none, focus, markRead };
+    struct ImRowGeometry {
+        Box rowBox{};
+        Box focusBox{};
+        Box readBox{};
+        float textMaxWidth = 160.f;
+
+        ImRowAction hitTest(float x, float y) const {
+            if (!rowBox.contains(x, y)) return ImRowAction::none;
+            if (readBox.width > 0.f && readBox.contains(x, y)) return ImRowAction::markRead;
+            if (focusBox.width > 0.f && focusBox.contains(x, y)) return ImRowAction::focus;
+            return ImRowAction::focus;
+        }
+    };
+    static ImRowGeometry imRowGeometry(float w, int visibleRow, bool hasUnread) {
+        ImRowGeometry g{};
+        const float ry = 38.f + static_cast<float>(visibleRow) * 32.f;
+        g.rowBox = {18.f, ry, std::max(80.f, w - 36.f), 29.f};
+        const float btnY = ry + 4.5f;
+        const float btnH = 20.f;
+        float cursorRight = w - 22.f;
+
+        if (hasUnread) {
+            g.readBox = {cursorRight - 36.f, btnY, 36.f, btnH};
+            cursorRight = g.readBox.left - 4.f;
+        }
+        g.focusBox = {cursorRight - 36.f, btnY, 36.f, btnH};
+        cursorRight = g.focusBox.left - 6.f;
+        g.textMaxWidth = std::max(44.f, cursorRight - 40.f);
+        return g;
+    }
     static Box clipboardPauseBox(float w) { return {w - 146.f, 12.f, 48.f, 22.f}; }
     static Box clipboardClearBox(float w) { return {w - 94.f, 12.f, 48.f, 22.f}; }
     static Box clipboardSearchBox(float w) { return {18.f, 38.f, std::max(80.f, w - 36.f), 26.f}; }
@@ -391,7 +422,7 @@ struct ActivityLayout {
             if (btns[1].contains(xpos, ypos)) return Control::auxiliary;
             return Control::surface;
         }
-        if (card == Card::aiSession) {
+        if (card == Card::aiSession || card == Card::im) {
             if (closeHitBox(w).contains(xpos, ypos)) return Control::close;
             auto btns = residentButtons(w, h);
             if (btns[0].second.contains(xpos, ypos)) return Control::primary;

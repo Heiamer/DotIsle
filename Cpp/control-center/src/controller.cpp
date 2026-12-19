@@ -271,6 +271,11 @@ bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
         emitExtensionCommand("aiSessionConfigure", s.aiSessionMonitor.toJson());
         return true;
     }
+    if (slider.id == "slider_im_agg_merge_window" && s.imAggregator.mergeWindowSeconds != nextVal) {
+        s.imAggregator.mergeWindowSeconds = std::clamp(nextVal, 0, 300);
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
 
     // Desktop widget parameter sliders
     if (auto* w = resolveSelectedWidget(state_, slider.widgetId)) {
@@ -981,6 +986,96 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         JsonValue payload = JsonValue::object();
         payload.set("id", sid);
         emitExtensionCommand("aiSessionAck", payload);
+        return true;
+    }
+
+    // IM Message Aggregator controls (Step 3)
+    if (item.id == "sw_im_agg_enabled") {
+        s.imAggregator.enabled = !s.imAggregator.enabled;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
+    if (item.id == "im_agg_src_wechat") {
+        s.imAggregator.wechat = !s.imAggregator.wechat;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
+    if (item.id == "im_agg_src_qq") {
+        s.imAggregator.qq = !s.imAggregator.qq;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
+    if (item.id == "im_agg_src_dingtalk") {
+        s.imAggregator.dingTalkEnabled = !s.imAggregator.dingTalkEnabled;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
+    if (item.id == "im_agg_src_feishu") {
+        s.imAggregator.feishuEnabled = !s.imAggregator.feishuEnabled;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
+    if (item.id == "im_agg_src_discord") {
+        s.imAggregator.discord = !s.imAggregator.discord;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
+    if (item.id == "im_agg_src_telegram") {
+        s.imAggregator.telegram = !s.imAggregator.telegram;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
+    if (item.id == "sw_im_agg_privacy") {
+        s.imAggregator.privacyMode = !s.imAggregator.privacyMode;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
+    if (item.id == "sw_im_agg_uia_body") {
+        s.imAggregator.uiaBodyCapture = !s.imAggregator.uiaBodyCapture;
+        emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
+    if (item.id == "btn_im_agg_mark_all_read") {
+        for (auto& conv : state_.live.imConversations) {
+            conv.unreadCount = 0;
+        }
+        state_.live.imTotalUnread = 0;
+        state_.live.imWechatUnread = 0;
+        state_.live.imQqUnread = 0;
+        state_.live.imDingTalkUnread = 0;
+        state_.live.imFeishuUnread = 0;
+        state_.live.imDiscordUnread = 0;
+        state_.live.imTelegramUnread = 0;
+        emitExtensionCommand("imAggregatorMarkAllRead", JsonValue::object());
+        return true;
+    }
+    if (item.id == "btn_im_agg_clear_read") {
+        std::erase_if(state_.live.imConversations, [](const ImConversationItem& c) { return c.unreadCount == 0; });
+        emitExtensionCommand("imAggregatorClearRead", JsonValue::object());
+        return true;
+    }
+    if (item.id.starts_with("btn_im_agg_read_")) {
+        const std::string cid = item.id.substr(std::string_view("btn_im_agg_read_").size());
+        int total = 0;
+        for (auto& conv : state_.live.imConversations) {
+            if (conv.id == cid) conv.unreadCount = 0;
+            total += conv.unreadCount;
+        }
+        state_.live.imTotalUnread = total;
+        JsonValue payload = JsonValue::object();
+        payload.set("conversationId", cid);
+        emitExtensionCommand("imAggregatorMarkRead", payload);
+        return true;
+    }
+    if (item.id.starts_with("btn_im_agg_focus_") ||
+        (item.id.starts_with("im_agg_row_") && item.id != "im_agg_row_empty")) {
+        const std::string_view prefix = item.id.starts_with("btn_im_agg_focus_") ? std::string_view("btn_im_agg_focus_")
+                                                                                 : std::string_view("im_agg_row_");
+        const std::string cid = item.id.substr(prefix.size());
+        state_.live.imFeedback = "正在回跳至 IM 窗口 · " + cid;
+        JsonValue payload = JsonValue::object();
+        payload.set("conversationId", cid);
+        emitExtensionCommand("imAggregatorFocusWindow", payload);
         return true;
     }
 

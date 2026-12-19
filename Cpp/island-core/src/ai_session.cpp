@@ -745,6 +745,8 @@ std::string_view windowFocusMatchToString(WindowFocusMatch match) noexcept {
         return "parent_pid";
     case WindowFocusMatch::Title:
         return "title";
+    case WindowFocusMatch::ProcessName:
+        return "process_name";
     }
     return "none";
 }
@@ -864,7 +866,46 @@ WindowFocusResult CascadingWindowFocusAdapter::focusWindow(const WindowFocusRequ
         }
     }
 
-    // 4. 按 workingDir 目录名 / workspace / 会话 title 匹配常见 IDE / 终端窗口标题
+    // 4. 按进程名精确匹配（如 IM 客户端 WeChat / QQ / QQNT / Discord / Telegram）
+    if (!request.processNames.empty()) {
+        auto normalizeProc = [](std::string_view name) {
+            std::string low = toLowerAscii(trimAscii(name));
+            if (low.size() > 4 && low.ends_with(".exe")) low.resize(low.size() - 4);
+            return low;
+        };
+        std::vector<std::string> wantedProcs;
+        wantedProcs.reserve(request.processNames.size());
+        for (const auto& p : request.processNames) {
+            if (auto norm = normalizeProc(p); !norm.empty()) wantedProcs.push_back(std::move(norm));
+        }
+        const std::string titleHint = trimAscii(request.title);
+        const WindowCandidateInfo* titleAndProcMatch = nullptr;
+        const WindowCandidateInfo* procMatch = nullptr;
+        for (const auto& w : windows) {
+            if (!(w.visible || w.minimized) || w.processName.empty()) continue;
+            const std::string candProc = normalizeProc(w.processName);
+            bool matchedProc = false;
+            for (const auto& wp : wantedProcs) {
+                if (candProc == wp) {
+                    matchedProc = true;
+                    break;
+                }
+            }
+            if (!matchedProc) continue;
+            if (!titleHint.empty() && !w.title.empty() && containsCaseInsensitive(w.title, titleHint)) {
+                titleAndProcMatch = &w;
+                break;
+            }
+            if (!procMatch) procMatch = &w;
+        }
+        if (titleAndProcMatch) {
+            if (auto ok = tryActivate(*titleAndProcMatch, WindowFocusMatch::ProcessName)) return *ok;
+        } else if (procMatch) {
+            if (auto ok = tryActivate(*procMatch, WindowFocusMatch::ProcessName)) return *ok;
+        }
+    }
+
+    // 5. 按 workingDir 目录名 / workspace / 会话 title 匹配常见 IDE / 终端窗口标题
     std::vector<std::string> needles;
     if (auto wdBase = basenameFromPath(request.workingDir); wdBase.size() >= 2) {
         needles.push_back(std::move(wdBase));

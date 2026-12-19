@@ -426,6 +426,117 @@ int main() {
         CC_CHECK(p5Live.softwareUpdate.receivedBytes == 6291456);
     }
 
+    // 9. IM Message Aggregator IPC encoders & state snapshot parsing
+    {
+        ImAggregatorSettings imCfg{};
+        imCfg.enabled = true;
+        imCfg.wechat = true;
+        imCfg.qq = false;
+        imCfg.dingTalkEnabled = false;
+        imCfg.feishuEnabled = true;
+        imCfg.discord = true;
+        imCfg.telegram = true;
+        imCfg.mergeWindowSeconds = 30;
+        imCfg.privacyMode = true;
+        imCfg.uiaBodyCapture = false;
+        auto parsed = parseJson(encodeImAggregatorConfigureRequest(imCfg));
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "imAggregatorConfigure");
+        CC_CHECK(parsed->find("value")->find("qq")->asBool() == false);
+        CC_CHECK(parsed->find("value")->find("dingTalkEnabled")->asBool() == false);
+        CC_CHECK(parsed->find("value")->find("feishuEnabled")->asBool() == true);
+        CC_CHECK(parsed->find("value")->find("uiaBodyCapture")->asBool() == false);
+        CC_CHECK(parsed->find("value")->find("mergeWindowSeconds")->asNumber() == 30.0);
+        CC_CHECK(parsed->find("value")->find("privacyMode")->asBool() == true);
+
+        parsed = parseJson(encodeImAggregatorMarkReadRequest("wechat:alice"));
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "imAggregatorMarkRead");
+        CC_CHECK(parsed->find("value")->find("conversationId")->asString() == "wechat:alice");
+
+        parsed = parseJson(encodeImAggregatorMarkAllReadRequest());
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "imAggregatorMarkAllRead");
+
+        parsed = parseJson(encodeImAggregatorClearReadRequest());
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "imAggregatorClearRead");
+
+        parsed = parseJson(encodeImAggregatorFocusWindowRequest("discord:dev", "discord"));
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "imAggregatorFocusWindow");
+        CC_CHECK(parsed->find("value")->find("conversationId")->asString() == "discord:dev");
+        CC_CHECK(parsed->find("value")->find("source")->asString() == "discord");
+
+        const std::string imSnap = R"json({
+            "imAggregator": {
+                "settings": {
+                    "enabled": true,
+                    "wechat": true,
+                    "qq": false,
+                    "dingTalkEnabled": true,
+                    "feishuEnabled": false,
+                    "discord": true,
+                    "telegram": true,
+                    "mergeWindowSeconds": 20,
+                    "privacyMode": true,
+                    "uiaBodyCapture": false
+                },
+                "summary": {
+                    "totalUnread": 8,
+                    "wechatUnread": 3,
+                    "qqUnread": 0,
+                    "dingTalkUnread": 2,
+                    "feishuUnread": 1,
+                    "discordUnread": 2,
+                    "telegramUnread": 0
+                },
+                "conversations": [
+                    {
+                        "id": "wechat:product",
+                        "source": "wechat",
+                        "sourceLabel": "微信",
+                        "conversation": "产品群",
+                        "preview": "原始消息",
+                        "displayPreview": "已隐藏消息正文（隐私模式）",
+                        "unreadCount": 3,
+                        "burstMergedCount": 2,
+                        "latestTimestampSec": 1700009100
+                    },
+                    {
+                        "id": "discord:dev",
+                        "source": "discord",
+                        "sourceLabel": "Discord",
+                        "conversation": "#releases",
+                        "preview": "v1.0",
+                        "displayPreview": "已隐藏消息正文（隐私模式）",
+                        "unreadCount": 2,
+                        "burstMergedCount": 0,
+                        "latestTimestampSec": 1700009000
+                    }
+                ]
+            }
+        })json";
+
+        auto snapVal = parseJson(imSnap);
+        CC_CHECK(snapVal.has_value());
+        IslandLiveSnapshot imLive{};
+        SettingsStore imStore{};
+        applyStateSnapshot(*snapVal, imLive, imStore);
+        CC_CHECK(imStore.settings().imAggregator.privacyMode);
+        CC_CHECK(!imStore.settings().imAggregator.uiaBodyCapture);
+        CC_CHECK(imStore.settings().imAggregator.dingTalkEnabled);
+        CC_CHECK(!imStore.settings().imAggregator.feishuEnabled);
+        CC_CHECK(imStore.settings().imAggregator.mergeWindowSeconds == 20);
+        CC_CHECK(!imStore.settings().imAggregator.qq);
+        CC_CHECK(imLive.imTotalUnread == 8);
+        CC_CHECK(imLive.imWechatUnread == 3);
+        CC_CHECK(imLive.imQqUnread == 0);
+        CC_CHECK(imLive.imDingTalkUnread == 2);
+        CC_CHECK(imLive.imFeishuUnread == 1);
+        CC_CHECK(imLive.imDiscordUnread == 2);
+        CC_CHECK(imLive.imTelegramUnread == 0);
+        CC_CHECK(imLive.imConversations.size() == 2);
+        CC_CHECK(imLive.imConversations[0].id == "wechat:product");
+        CC_CHECK(imLive.imConversations[0].unreadCount == 3);
+        CC_CHECK(imLive.imConversations[1].source == "discord");
+    }
+
     std::cout << "ipc_protocol_test PASSED\n";
     return 0;
 }
