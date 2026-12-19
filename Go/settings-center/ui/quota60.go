@@ -264,7 +264,7 @@ func (a *App) quotaAgents60(c *ui.Context, t *tokens60, x, y, w float32, setting
 	agents := [][2]string{{"antigravity", "Antigravity"}, {"codex", "Codex CLI"}, {"claude", "Claude Code"}, {"cursor", "Cursor"}}
 	for i, agent := range agents {
 		rowY := y + 64 + float32(i)*52
-		providerBadge60(c, t, x+20, rowY+9, 28, agent[0], agent[1])
+		quotaLogo(c, t.dark, x+20, rowY+9, 28, agent[0])
 		label60(c, agent[1], x+58, rowY+4, 13, t.text, 600, w-130)
 		detail, ink := "等待连接", t.secondary
 		for _, row := range readings {
@@ -680,7 +680,7 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row quotaReadingRow60
 	}
 
 	// 列 1：来源（28px 品牌徽标 + 13/500 名称 + 12 secondary/critical 副标题）
-	providerBadge60(c, t, rx, rowY+14, 28, provider, name)
+	quotaLogo(c, t.dark, rx, rowY+14, 28, provider)
 	sub := plan
 	if sub == "" {
 		sub = status
@@ -790,66 +790,4 @@ func (a *App) quotaIslandToggle60(c *ui.Context, t *tokens60, provider, name str
 		}
 		a.sendQuotaConfig60(settings, map[string]any{settingKey: !on, "enabled": true})
 	})
-}
-
-func providerBadge60(c *ui.Context, t *tokens60, x, y, size float32, provider, name string) {
-	color := providerBadgeColors60[provider]
-	if color == 0 {
-		hash := uint32(0)
-		for _, r := range provider {
-			hash = hash*31 + uint32(r)
-		}
-		color = providerBadgePalette60[int(hash)%len(providerBadgePalette60)]
-	}
-	// P0-2：暗色模式下 Codex 徽标使用 #2C2C2E 并统一加 1px 内描边防止与背景融合
-	if t.dark && provider == "codex" {
-		color = 0x2C2C2E
-	}
-	rim := AlphaCol(0x000000, .06)
-	if t.dark {
-		rim = AlphaCol(0xFFFFFF, .12)
-	}
-	badge := ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).Radius(size/2).
-		Background(Col(color)).Border(1, rim).IgnoreInput(true)
-	switch provider {
-	case "codex":
-		badge.Children(func() {
-			ui.Box(c).Absolute().Left(0).Top(0).Width(size).Height(size).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-				var mark ui.Path
-				mark.MoveTo(r.X+8, r.Y+8)
-				mark.LineTo(r.X+13, r.Y+14)
-				mark.LineTo(r.X+8, r.Y+20)
-				mark.MoveTo(r.X+14, r.Y+20)
-				mark.LineTo(r.X+20, r.Y+20)
-				pc.StrokePath(&mark, 1.8, Col(0xFFFFFF))
-			})
-		})
-	case "cursor":
-		badge.Children(func() {
-			ui.Box(c).Absolute().Left(0).Top(0).Width(size).Height(size).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-				var arrow ui.Path
-				arrow.MoveTo(r.X+9, r.Y+6)
-				arrow.LineTo(r.X+9, r.Y+21)
-				arrow.LineTo(r.X+13, r.Y+17)
-				arrow.LineTo(r.X+17, r.Y+21)
-				arrow.LineTo(r.X+19, r.Y+18)
-				arrow.LineTo(r.X+15, r.Y+14)
-				arrow.LineTo(r.X+20, r.Y+12)
-				arrow.LineTo(r.X+9, r.Y+6)
-				pc.FillPath(&arrow, Col(0xFFFFFF))
-			})
-		})
-	default:
-		initial := providerBadgeLabels60[provider]
-		if initial == "" {
-			for _, r := range name {
-				initial = strings.ToUpper(string(r))
-				break
-			}
-		}
-		if initial == "" {
-			initial = "?"
-		}
-		centered60(c, initial, x, y, size, size, 13, 0xFFFFFF, 600).IgnoreInput(true)
-	}
 }

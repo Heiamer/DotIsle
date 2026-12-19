@@ -10,7 +10,6 @@ namespace island::sidedock {
 constexpr float kCanvasWidth = 440.f;
 constexpr float kCanvasHeight = 460.f;
 constexpr float kCapsuleWidth = 36.f;
-constexpr float kCapsuleWidthBilingual = 48.f;
 constexpr float kCapsuleWidthIdle = 48.f;
 constexpr float kCapsuleHeightMedia = 168.f;
 constexpr float kCapsuleHeightInstrumental = 88.f;

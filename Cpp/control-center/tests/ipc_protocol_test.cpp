@@ -28,7 +28,7 @@ int main() {
     // 3. v1 response decoding & state snapshot application
     const std::string stateRespLine = R"({
         "success": true,
-        "version": "5.6.2",
+        "version": "5.6.3",
         "islandVisible": true,
         "expanded": true,
         "foregroundFullscreen": false,

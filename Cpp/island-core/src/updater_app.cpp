@@ -1685,7 +1685,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool applyMode = false;
     DWORD parentPid = 0;
     fs::path targetDir, packageFile, manifestFile, manifestSigFile;
-    std::wstring version = L"5.6.2", expectedSha, langArg, displayId;
+    std::wstring version = L"5.6.3", expectedSha, langArg, displayId;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];

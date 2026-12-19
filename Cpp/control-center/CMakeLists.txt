@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(dotisle_control_center VERSION 5.6.2 LANGUAGES CXX)
+project(dotisle_control_center VERSION 5.6.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
