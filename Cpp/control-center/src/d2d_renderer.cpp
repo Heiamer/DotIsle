@@ -113,7 +113,8 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
     }
 
     D2D1_FACTORY_OPTIONS opts{};
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts, &d2dFactory_)) ||
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts,
+                                 reinterpret_cast<void**>(d2dFactory_.GetAddressOf()))) ||
         FAILED(d2dFactory_->CreateDevice(dxgiDevice_.Get(), &d2dDevice_)) ||
         FAILED(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc_))) {
         return false;
@@ -389,8 +390,8 @@ void D2DRenderer::drawText(
     auto* brush = fmt ? useSolidBrush(color) : nullptr;
     if (!fmt || !brush) return;
     const std::wstring wide = utf8ToWide(utf8);
-    dc_->DrawTextW(wide.c_str(), static_cast<UINT32>(wide.size()), fmt, toD2DRect(r), brush,
-                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    dc_->DrawText(wide.c_str(), static_cast<UINT32>(wide.size()), fmt, toD2DRect(r), brush,
+                  D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 void D2DRenderer::drawLiveIsland(
@@ -1025,7 +1026,7 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                 const Color bg = isRecording
                                      ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.10f : 0.18f)
                                      : (item.danger ? Color::fromHex(0xEF4444u, 0.08f)
-                                                    : (isHovered ? theme.navPillHoverBg : theme.tileOffBg));
+                                                    : (hovered ? theme.navPillHoverBg : theme.tileOffBg));
                 const Color stroke = isRecording
                                          ? theme.accentSolid
                                          : (item.danger ? Color::fromHex(0xEF4444u, 0.45f) : theme.tileOffBorder);
