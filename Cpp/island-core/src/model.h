@@ -6,6 +6,7 @@
 #include "notifications.h"
 #include "devices.h"
 #include "battery.h"
+#include "telemetry.h"
 #include "sound.h"
 #include "quick.h"
 #include "ai_quota.h"
@@ -34,6 +35,7 @@ public:
         uint64_t centerStatChecks = 0;
     };
     Model(Settings& settings, HWND host);
+    ~Model();
     void dispatch(View command,const IJsonValue& payload,const Object& response);
     void snapshot(const Object& state);
     void tick();
@@ -57,7 +59,6 @@ private:
     Statistics stats;
     Rules automation;
     Notifications notifications;
-    DeviceWatch devices;
     Sounds sounds;
     QuickBinding binding;
     AiQuotaMonitor quotaMonitor;
@@ -69,19 +70,23 @@ private:
     void track(View kind,const Activity& card);
     bool allowAlerts() const;
     bool testPipe() const;
-    SystemState system;
-    SystemMetrics metrics;
+    MetricsSnapshot metrics;
+    std::optional<bool> micState, touchpadState;
+    bool deviceMonitoring = false;
+    std::deque<Activity> deviceAlerts;
+    uint64_t telemetryGeneration = 0;
+    TelemetryWorker telemetry;
+    TelemetryConfig buildTelemetryConfig() const;
     Weather weather;
     std::map<Text,Weather> otherCities;
     bool desktopGpu = false, desktopDisk = false, desktopNet = false, desktopAudio = false;
     void refreshWidgetSources();
     Volume desktopVolume;
-    ULONGLONG nextVolume = 0;
     Text weatherCity() const;
     idle::Engine idleEngine;
     idle::Decision lastIdleDecision;
     std::vector<WirelessBattery> batteries;
-    ULONGLONG nextBattery = 0, residentSwitchAt = 0, nextIdlePoll = 0;
+    ULONGLONG residentSwitchAt = 0;
     unsigned residentSlot = 0;
     int hydrationDrankMl = 0;
     Text hydrationDate;
