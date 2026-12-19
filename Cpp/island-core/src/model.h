@@ -17,13 +17,14 @@ namespace island {
 class Model {
 public:
     Model(Settings& settings, HWND host);
-    void dispatch(View command,const IJsonValue& payload,const Object& response);
+    void dispatch(View command, const IJsonValue& payload, const Object& response);
     void snapshot(const Object& state);
     void tick();
     void input();
     void hotkey();
     void flush();
     DWORD delay() const;
+
 private:
     Settings& server;
     HWND window;
@@ -38,17 +39,22 @@ private:
     QuickBinding binding;
     AiQuotaMonitor quotaMonitor;
     UpdaterService updater;
-    struct Delivery { unsigned sequence; Text kind; Activity card; bool record; };
+    struct Delivery {
+        unsigned sequence;
+        Text kind;
+        Activity card;
+        bool record;
+    };
     std::deque<Delivery> deliveries;
     unsigned sequence = 0, presenting = 0, mutedCues = 0;
     ULONGLONG nextPrune = 0;
-    void track(View kind,const Activity& card);
+    void track(View kind, const Activity& card);
     bool allowAlerts() const;
     bool testPipe() const;
     SystemState system;
     SystemMetrics metrics;
     Weather weather;
-    std::map<Text,Weather> otherCities;
+    std::map<Text, Weather> otherCities;
     bool desktopGpu = false, desktopDisk = false, desktopNet = false, desktopAudio = false;
     void refreshWidgetSources();
     Volume desktopVolume;
@@ -100,10 +106,10 @@ private:
     void publish(bool animate = false);
     void refreshDisplays();
     void rememberPosition();
-    bool configure(View command,const Object& value);
+    bool configure(View command, const Object& value);
     void startCenter(bool warm);
     void showCenter(const Object& target);
-    void session(bool lock,const Object& value,const Object& response);
-    void preview(View command,const Object& value);
+    void session(bool lock, const Object& value, const Object& response);
+    void preview(View command, const Object& value);
 };
-}
+} // namespace island

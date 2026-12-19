@@ -7,12 +7,12 @@
 using namespace island::persistent;
 
 static int g_failures = 0;
-#define CHECK(cond, msg)                                                           \
-    do {                                                                           \
-        if (!(cond)) {                                                             \
-            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);           \
-            ++g_failures;                                                          \
-        }                                                                          \
+#define CHECK(cond, msg)                                                                                               \
+    do {                                                                                                               \
+        if (!(cond)) {                                                                                                 \
+            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);                                               \
+            ++g_failures;                                                                                              \
+        }                                                                                                              \
     } while (0)
 
 int main() {
@@ -21,13 +21,15 @@ int main() {
         auto cfg = Config::defaults();
         cfg.layoutStyle = LayoutStyle::CompactPager;
         cfg.idleContent = IdleContent::WidgetPager;
-        for (auto& w : cfg.widgets) w.enabled = true;
+        for (auto& w : cfg.widgets)
+            w.enabled = true;
         RuntimeInputs in;
         auto fp = resolveIslandFrameState(1000, in, cfg);
         CHECK(fp.shape == Shape::TierS_Single, "1. compact_pager single shape");
         CHECK(fp.targetWidthDip == 250.f && fp.targetHeightDip == 42.f, "1. compact_pager 250x42");
         in.liveActivities.push_back(LiveActivity{L"m1", L"music", L"Song", L"Artist", 20, true, true, true, 0, 0.3f});
-        in.liveActivities.push_back(LiveActivity{L"t1", L"timer", L"Pomodoro", L"15:00", 30, true, true, false, 0, 0.5f});
+        in.liveActivities.push_back(
+            LiveActivity{L"t1", L"timer", L"Pomodoro", L"15:00", 30, true, true, false, 0, 0.5f});
         auto fpDual = resolveIslandFrameState(1000, in, cfg);
         CHECK(fpDual.shape == Shape::TierS_Dual && fpDual.targetWidthDip == 288.f && fpDual.targetHeightDip == 42.f,
               "1. dual slot <= 288x42");
@@ -38,7 +40,8 @@ int main() {
         auto cfg = Config::defaults();
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         cfg.stripMaxTiles = 4;
-        for (auto& w : cfg.widgets) w.enabled = true;
+        for (auto& w : cfg.widgets)
+            w.enabled = true;
         RuntimeInputs in;
         in.monitorWidthDip = 1920.f;
         auto fp = resolveIslandFrameState(1000, in, cfg);
@@ -59,7 +62,8 @@ int main() {
         auto cfg = Config::defaults();
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         cfg.idleClockFormat = ClockFormat::Hms24;
-        for (auto& w : cfg.widgets) w.enabled = (w.id == L"clock" || w.id == L"system_load");
+        for (auto& w : cfg.widgets)
+            w.enabled = (w.id == L"clock" || w.id == L"system_load");
         auto base = buildStripTiles(cfg, 1920.f);
         for (int sec = 0; sec < 15; ++sec) {
             auto cur = buildStripTiles(cfg, 1920.f);
@@ -96,14 +100,16 @@ int main() {
     // 验收 5：动画中途可打断（100% 继承当前 x 与实时速度 v，无跳变或速度归零，且收敛后停止）
     {
         SpringAxis ax{250.0, 0.0, 404.0};
-        for (int i = 0; i < 15; ++i) ax.step(1.0 / 120.0, kSpringMorphExpand);
+        for (int i = 0; i < 15; ++i)
+            ax.step(1.0 / 120.0, kSpringMorphExpand);
         const double midX = ax.x;
         const double midV = ax.v;
         CHECK(midX > 260.0 && midX < 400.0 && midV > 10.0, "5. mid-flight expand has positive velocity");
         ax.retarget(250.0);
         CHECK(ax.x == midX && ax.v == midV, "5. interrupt preserves exact x and v");
         bool moving = true;
-        for (int i = 0; i < 360 && moving; ++i) moving = ax.step(1.0 / 120.0, kSpringMorphCollapse);
+        for (int i = 0; i < 360 && moving; ++i)
+            moving = ax.step(1.0 / 120.0, kSpringMorphCollapse);
         CHECK(!moving && ax.x == 250.0 && ax.v == 0.0, "5. converges cleanly to target");
     }
 
@@ -153,10 +159,14 @@ int main() {
         CHECK(!isInsideKeepZone(20.f, 220.f, collapsed, expanded), "10. far outside keep zone");
 
         int idx = 0;
-        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 1, "10. cycle 0->1");
-        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 2, "10. cycle 1->2");
-        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 0, "10. cycle 2->0");
-        idx = cyclePageIndex(idx, 1, 3); CHECK(idx == 1, "10. cycle 0->1");
+        idx = cyclePageIndex(idx, 1, 3);
+        CHECK(idx == 1, "10. cycle 0->1");
+        idx = cyclePageIndex(idx, 1, 3);
+        CHECK(idx == 2, "10. cycle 1->2");
+        idx = cyclePageIndex(idx, 1, 3);
+        CHECK(idx == 0, "10. cycle 2->0");
+        idx = cyclePageIndex(idx, 1, 3);
+        CHECK(idx == 1, "10. cycle 0->1");
     }
 
     // 验收 11：P1 抑制冷却表（30 分钟内不重弹；条件恢复正常后立即自动清除）

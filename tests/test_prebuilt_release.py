@@ -1,12 +1,13 @@
 """Publication must reject modified assets, failed acceptance and mismatched source."""
+
 import hashlib
 import json
-from pathlib import Path
 import shutil
 import sys
 import tempfile
 import unittest
 import zipfile
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'build'))
 from portable_archive import create_portable, tar_command
@@ -28,7 +29,9 @@ class PrebuiltReleaseTests(unittest.TestCase):
         self.prefix = 'DotIsle-' + self.version
         self.runtime = {f'dotisle_module{i}.dll': b'module' for i in range(14)}
         self.runtime['dotisle_desktop.dll'] = b'desktop'
-        self.runtime.update({name: b'binary' for name in ('LyricIsland.exe', 'LyricIsland.Center.exe', 'LyricIsland.Updater.exe')})
+        self.runtime.update(
+            {name: b'binary' for name in ('LyricIsland.exe', 'LyricIsland.Center.exe', 'LyricIsland.Updater.exe')}
+        )
         self.portable()
         with zipfile.ZipFile(self.root / f'{self.prefix}-Source.zip', 'w') as archive:
             archive.comment = self.commit.encode('ascii')
@@ -38,9 +41,19 @@ class PrebuiltReleaseTests(unittest.TestCase):
         (self.root / f'{self.prefix}-Notes.md').write_text('notes')
         (self.root / f'LyricIsland-{self.version}-SHA256.txt').write_text('legacy checksum')
         (self.root / 'module.zip').write_bytes(b'module update')
-        index = dict(version=self.version, runtimeVersion=self.version, packages=[dict(archive='module.zip', sha256=digest(self.root / 'module.zip'))])
+        index = dict(
+            version=self.version,
+            runtimeVersion=self.version,
+            packages=[dict(archive='module.zip', sha256=digest(self.root / 'module.zip'))],
+        )
         (self.root / f'LyricIsland-{self.version}-Modules.json').write_text(json.dumps(index))
-        evidence = dict(success=True, version=self.version, sourceCommit=self.commit, checks=dict.fromkeys(CHECKS, True), runtimeSha256={name: hashlib.sha256(data).hexdigest() for name, data in self.runtime.items()})
+        evidence = dict(
+            success=True,
+            version=self.version,
+            sourceCommit=self.commit,
+            checks=dict.fromkeys(CHECKS, True),
+            runtimeSha256={name: hashlib.sha256(data).hexdigest() for name, data in self.runtime.items()},
+        )
         (self.root / f'{self.prefix}-Verification.json').write_text(json.dumps(evidence))
 
     def portable(self):
@@ -62,7 +75,9 @@ class PrebuiltReleaseTests(unittest.TestCase):
 
     def manifest(self):
         path = self.root / f'{self.prefix}-SHA256.txt'
-        path.write_text(''.join(f'{digest(item)}  {item.name}\n' for item in sorted(self.root.iterdir()) if item != path))
+        path.write_text(
+            ''.join(f'{digest(item)}  {item.name}\n' for item in sorted(self.root.iterdir()) if item != path)
+        )
         return digest(path)
 
     def check(self):

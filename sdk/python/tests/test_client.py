@@ -52,8 +52,10 @@ class FakeDotIsle(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         if self.path == "/api/v1/capabilities":
-            self._send(200, {"success": True, "apiVersion": 1,
-                             "commands": {"island": ["expand", "collapse"], "media": ["media"]}})
+            self._send(
+                200,
+                {"success": True, "apiVersion": 1, "commands": {"island": ["expand", "collapse"], "media": ["media"]}},
+            )
             return
         if self.path == "/api/v1/state":
             payload = {"success": True, "apiDisplayActions": list(FakeDotIsle.actions)}
@@ -76,10 +78,17 @@ class ClientTests(unittest.TestCase):
         address = f"127.0.0.1:{cls.server.server_port}"
         cls.tmp = tempfile.TemporaryDirectory()
         cls.data_dir = Path(cls.tmp.name)
-        (cls.data_dir / "api-endpoint.json").write_text(json.dumps({
-            "apiVersion": 1, "baseUrl": "http://" + address,
-            "wsUrl": "ws://" + address + "/api/v1/ws", "token": FakeDotIsle.token,
-        }), encoding="utf-8")
+        (cls.data_dir / "api-endpoint.json").write_text(
+            json.dumps(
+                {
+                    "apiVersion": 1,
+                    "baseUrl": "http://" + address,
+                    "wsUrl": "ws://" + address + "/api/v1/ws",
+                    "token": FakeDotIsle.token,
+                }
+            ),
+            encoding="utf-8",
+        )
 
     @classmethod
     def tearDownClass(cls):
@@ -104,8 +113,16 @@ class ClientTests(unittest.TestCase):
         discovery = find_endpoint(self.data_dir)
         self.assertEqual(discovery["apiVersion"], 1)
         client = DotIsleClient(self.data_dir)
-        result = client.push("example.build", "构建完成", "8/8", ttl_seconds=30, icon=builtin_icon("rocket"),
-                             progress=0.75, link=r"C:\Projects\demo", options=["打开目录", "知道了"])
+        result = client.push(
+            "example.build",
+            "构建完成",
+            "8/8",
+            ttl_seconds=30,
+            icon=builtin_icon("rocket"),
+            progress=0.75,
+            link=r"C:\Projects\demo",
+            options=["打开目录", "知道了"],
+        )
         self.assertTrue(result["success"])
         path, body = FakeDotIsle.requests[-1]
         self.assertEqual(path, "/api/v1/display")
@@ -190,7 +207,9 @@ class ClientTests(unittest.TestCase):
         client.todo_save("同步构建结果", todo_id="todo-1", date="2026-12-18", time="09:30")
         name, body = self.last_command()
         self.assertEqual(name, "todoSave")
-        self.assertEqual((body["id"], body["title"], body["date"], body["time"]), ("todo-1", "同步构建结果", "2026-12-18", "09:30"))
+        self.assertEqual(
+            (body["id"], body["title"], body["date"], body["time"]), ("todo-1", "同步构建结果", "2026-12-18", "09:30")
+        )
         client.todo_snooze("todo-1", 60)
         self.assertEqual(self.last_command(), ("todoSnooze", {"id": "todo-1", "minutes": 60}))
         client.update_setting("SettingsTheme", "Dark")
@@ -211,10 +230,15 @@ class ClientTests(unittest.TestCase):
         client.plugin_install(r"C:\Plugins\hello")
         self.assertEqual(self.last_command(), ("pluginInstall", {"path": r"C:\Plugins\hello"}))
         client.plugin_action_invoke("example.hello", "refresh")
-        self.assertEqual(self.last_command(), ("pluginActionInvoke",
-                                               {"pluginId": "example.hello", "surface": "island", "actionId": "refresh"}))
+        self.assertEqual(
+            self.last_command(),
+            ("pluginActionInvoke", {"pluginId": "example.hello", "surface": "island", "actionId": "refresh"}),
+        )
         client.widget_add("plugin", size="large", config={"pluginId": "example.hello"})
-        self.assertEqual(self.last_command(), ("widgetAdd", {"kind": "plugin", "size": "large", "config": {"pluginId": "example.hello"}}))
+        self.assertEqual(
+            self.last_command(),
+            ("widgetAdd", {"kind": "plugin", "size": "large", "config": {"pluginId": "example.hello"}}),
+        )
         client.widget_update("w-1", config_patch={"city": "上海"})
         self.assertEqual(self.last_command(), ("widgetUpdate", {"id": "w-1", "configPatch": {"city": "上海"}}))
         client.weather_set_city("上海")
@@ -230,10 +254,12 @@ class ClientTests(unittest.TestCase):
 
     def test_catalog_matches_localapi_allowlist(self):
         import re
+
         source = Path(__file__).resolve().parents[3] / "Go" / "settings-center" / "localapi" / "commands.go"
         text = source.read_text(encoding="utf-8")
-        parsed = {group: re.findall(r'"([A-Za-z]+)"', body)
-                  for group, body in re.findall(r'"(\w+)":\s*\{([^}]*)\}', text)}
+        parsed = {
+            group: re.findall(r'"([A-Za-z]+)"', body) for group, body in re.findall(r'"(\w+)":\s*\{([^}]*)\}', text)
+        }
         self.assertEqual({group: list(names) for group, names in COMMANDS.items()}, parsed)
 
 

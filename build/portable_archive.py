@@ -1,9 +1,10 @@
 """Build and verify solid 7z user downloads, independent of the OTA ZIP."""
+
 import hashlib
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
@@ -32,9 +33,21 @@ def hashes(directory):
 
 
 def create_portable(runtime, archive):
-    subprocess.run([tar_command(), '--format', '7zip', '--options',
-                    'compression=lzma2,compression-level=9', '-cf', str(archive.resolve()),
-                    '-C', str(runtime.parent.resolve()), runtime.name], check=True)
+    subprocess.run(
+        [
+            tar_command(),
+            '--format',
+            '7zip',
+            '--options',
+            'compression=lzma2,compression-level=9',
+            '-cf',
+            str(archive.resolve()),
+            '-C',
+            str(runtime.parent.resolve()),
+            runtime.name,
+        ],
+        check=True,
+    )
 
 
 def verify_portable(archive, prefix, expected):
@@ -42,7 +55,12 @@ def verify_portable(archive, prefix, expected):
     archive = archive.resolve()
     listing = subprocess.check_output([tar, '-tf', str(archive)], encoding='utf-8').splitlines()
     allowed = {f'{prefix}/{name}' for name in expected}
-    directories = {str(parent).replace(os.sep, '/') + '/' for name in allowed for parent in Path(name).parents if parent != Path('.')}
+    directories = {
+        str(parent).replace(os.sep, '/') + '/'
+        for name in allowed
+        for parent in Path(name).parents
+        if parent != Path('.')
+    }
     if len(listing) != len(set(listing)) or set(listing) - allowed - directories or not allowed <= set(listing):
         raise ValueError('Unexpected entries in portable 7z')
     with TemporaryDirectory(prefix='dotisle-portable-', dir=archive.parent) as temp:

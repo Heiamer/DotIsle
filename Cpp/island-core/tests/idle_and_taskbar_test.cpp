@@ -178,8 +178,8 @@ static void testHandleLeakZeroRegression() {
     wc.lpfnWndProc = DefWindowProcW;
     wc.lpszClassName = L"DotIsle.HandleStressTest";
     RegisterClassW(&wc);
-    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 400, 200,
-        nullptr, nullptr, wc.hInstance, nullptr);
+    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 400, 200, nullptr, nullptr,
+                                wc.hInstance, nullptr);
     assert(hwnd != nullptr);
 
     auto base = captureResourceSnapshot();

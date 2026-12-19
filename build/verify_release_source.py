@@ -1,8 +1,10 @@
 """Check release metadata and the declared source/license inventory before packaging."""
-from pathlib import Path
+
 import argparse
 import json
 import re
+from pathlib import Path
+
 import tomllib
 
 
@@ -34,8 +36,12 @@ def verify(root, version):
         stable_tag = manifest.get('tag_name', '')
         stable_version = stable_tag.removeprefix('v')
         stable = re.fullmatch(r'\d+\.\d+\.\d+', stable_version)
-        if (not stable or manifest.get('published') is not True or
-                manifest.get('draft') is not False or manifest.get('prerelease') is not False):
+        if (
+            not stable
+            or manifest.get('published') is not True
+            or manifest.get('draft') is not False
+            or manifest.get('prerelease') is not False
+        ):
             errors.append('RC builds must preserve a published stable update manifest')
         elif tuple(map(int, stable_version.split('.'))) > tuple(map(int, version.split('-')[0].split('.'))):
             errors.append('Stable update manifest is newer than the RC base version')
@@ -47,20 +53,31 @@ def verify(root, version):
     for removed in policy['removedCoreModules']:
         if (root / removed).exists():
             errors.append(f'Retired module is still present: {removed}')
-    license_files = sorted(p.relative_to(root / 'licenses').as_posix()
-                           for p in (root / 'licenses').rglob('*') if p.is_file())
+    license_files = sorted(
+        p.relative_to(root / 'licenses').as_posix() for p in (root / 'licenses').rglob('*') if p.is_file()
+    )
     if license_files != policy['licenseFiles']:
         errors.append('License inventory differs from the reviewed source policy')
-    for required in ['licenses/qq-lyric-codec-MIT.txt', 'licenses/Lyrics-Apache-2.0.txt',
-                     'licenses/roxmltree-MIT.txt', 'licenses/Rewrite-Rust-Licenses.txt',
-                     'licenses/iced-x86-MIT.txt', 'licenses/lazy_static-MIT.txt',
-                     'Rust/vendor/qq-lyric-codec/LICENSE']:
+    for required in [
+        'licenses/qq-lyric-codec-MIT.txt',
+        'licenses/Lyrics-Apache-2.0.txt',
+        'licenses/roxmltree-MIT.txt',
+        'licenses/Rewrite-Rust-Licenses.txt',
+        'licenses/iced-x86-MIT.txt',
+        'licenses/lazy_static-MIT.txt',
+        'Rust/vendor/qq-lyric-codec/LICENSE',
+    ]:
         if not (root / required).is_file():
             errors.append(f'Required dependency license is missing: {required}')
-    return {'success': not errors, 'version': version, 'rootCopyright': copyright_lines,
-            'workspacePackages': len(workspace['workspace']['members']),
-            'removedModulesChecked': len(policy['removedCoreModules']),
-            'licenseFiles': len(license_files), 'errors': errors}
+    return {
+        'success': not errors,
+        'version': version,
+        'rootCopyright': copyright_lines,
+        'workspacePackages': len(workspace['workspace']['members']),
+        'removedModulesChecked': len(policy['removedCoreModules']),
+        'licenseFiles': len(license_files),
+        'errors': errors,
+    }
 
 
 def main():

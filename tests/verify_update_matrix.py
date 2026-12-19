@@ -9,26 +9,26 @@ rollback / diagnostic-log paths.
 Every scenario runs in its own temporary directory with a unique test pipe and
 data directory; the user's real DotIsle installation is never touched.
 """
+
 from __future__ import annotations
 
 import argparse
 import ctypes
-from ctypes import wintypes
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import msvcrt
 import os
-from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 import traceback
 import uuid
 import zipfile
+from ctypes import wintypes
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RELEASE_OUT = ROOT / "publish" / "release-output"
@@ -37,14 +37,25 @@ RELEASE_ZIP = RELEASE_OUT / "LyricIsland-5.6.2-Portable.zip"
 OLD = ROOT / "dist-test" / "update-tests" / "old"
 OLD_ZIPS = ROOT / "dist-test" / "update-tests" / "releases"
 VERSION = "5.6.2"
-REQUIRED_BINS = ["LyricIsland.exe", "LyricIsland.Center.exe", "DotIsle.Updater.exe",
-                 "dotisle_core.dll", "dotisle_desktop.dll"]
+REQUIRED_BINS = [
+    "LyricIsland.exe",
+    "LyricIsland.Center.exe",
+    "DotIsle.Updater.exe",
+    "dotisle_core.dll",
+    "dotisle_desktop.dll",
+]
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 kernel32.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
 kernel32.WaitNamedPipeW.restype = wintypes.BOOL
-kernel32.PeekNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-                                   ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+kernel32.PeekNamedPipe.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.c_void_p,
+]
 kernel32.PeekNamedPipe.restype = wintypes.BOOL
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -56,8 +67,15 @@ kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 kernel32.WaitForSingleObject.restype = wintypes.DWORD
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 kernel32.CloseHandle.restype = wintypes.BOOL
-kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                                 ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+kernel32.CreateFileW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.HANDLE,
+]
 kernel32.CreateFileW.restype = wintypes.HANDLE
 kernel32.INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
@@ -126,9 +144,15 @@ def terminate_pid(pid: int) -> None:
 
 def open_no_delete_lock(path: Path):
     """Hold a read/write handle without FILE_SHARE_DELETE so replace fails."""
-    handle = kernel32.CreateFileW(str(path), 0x80000000 | 0x40000000,
-                                  FILE_SHARE_READ | FILE_SHARE_WRITE, None,
-                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None)
+    handle = kernel32.CreateFileW(
+        str(path),
+        0x80000000 | 0x40000000,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        None,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
     if handle in (None, 0, kernel32.INVALID_HANDLE_VALUE):
         raise ctypes.WinError(ctypes.get_last_error())
     return handle
@@ -139,8 +163,7 @@ def close_handle(handle) -> None:
         kernel32.CloseHandle(handle)
 
 
-def pipe_request(pipe: str, command: str, value=None, *, timeout=8.0,
-                 connect_timeout=5.0, allow_closed=False):
+def pipe_request(pipe: str, command: str, value=None, *, timeout=8.0, connect_timeout=5.0, allow_closed=False):
     deadline = time.monotonic() + connect_timeout
     stream = None
     while True:
@@ -165,8 +188,9 @@ def pipe_request(pipe: str, command: str, value=None, *, timeout=8.0,
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             available = wintypes.DWORD()
-            if not kernel32.PeekNamedPipe(msvcrt.get_osfhandle(stream.fileno()), None, 0,
-                                          None, ctypes.byref(available), None):
+            if not kernel32.PeekNamedPipe(
+                msvcrt.get_osfhandle(stream.fileno()), None, 0, None, ctypes.byref(available), None
+            ):
                 error = ctypes.get_last_error()
                 if allow_closed and error in (109, 232, 233):
                     return None
@@ -218,15 +242,19 @@ class UpdateFeed:
 
             def do_GET(self):
                 if self.path == "/releases":
-                    payload = [{
-                        "tag_name": "v" + feed.version,
-                        "body": "update matrix fixture",
-                        "assets": [
-                            {"name": feed.asset, "browser_download_url": feed.base + "/package"},
-                            {"name": f"LyricIsland-{feed.version}-SHA256.txt",
-                             "browser_download_url": feed.base + "/sha"},
-                        ],
-                    }]
+                    payload = [
+                        {
+                            "tag_name": "v" + feed.version,
+                            "body": "update matrix fixture",
+                            "assets": [
+                                {"name": feed.asset, "browser_download_url": feed.base + "/package"},
+                                {
+                                    "name": f"LyricIsland-{feed.version}-SHA256.txt",
+                                    "browser_download_url": feed.base + "/sha",
+                                },
+                            ],
+                        }
+                    ]
                     self.reply(json.dumps(payload).encode("utf-8"), "application/json")
                 elif self.path == "/sha":
                     self.reply(f"{feed.sha}  {feed.asset}\n".encode("ascii"), "text/plain")
@@ -249,8 +277,14 @@ class UpdateFeed:
 
 def clean_env() -> dict[str, str]:
     env = dict(os.environ)
-    for key in ("DOTISLE_TEST_UPDATE_ENDPOINT", "DOTISLE_TEST_STORE", "DOTISLE_TEST_WIDGETS",
-                "LYRICISLAND_TEST_PIPE", "LYRICISLAND_NATIVE_DATA", "DOTISLE_POC_MEDIA"):
+    for key in (
+        "DOTISLE_TEST_UPDATE_ENDPOINT",
+        "DOTISLE_TEST_STORE",
+        "DOTISLE_TEST_WIDGETS",
+        "LYRICISLAND_TEST_PIPE",
+        "LYRICISLAND_NATIVE_DATA",
+        "DOTISLE_POC_MEDIA",
+    ):
         env.pop(key, None)
     env["PATH"] = r"C:\Windows\System32;C:\Windows;" + env.get("PATH", "")
     return env
@@ -259,41 +293,66 @@ def clean_env() -> dict[str, str]:
 def write_consent(data: Path, runtime: Path) -> None:
     text = (ROOT / "Go/settings-center/consent/disclaimer.zh-CN.txt").read_text(encoding="utf-8")
     inventory = json.loads((runtime / "Assets/RuntimeFiles.json").read_text(encoding="utf-8"))
-    (data / "consent.json").write_text(json.dumps({
-        "appVersion": inventory["version"],
-        "revision": "2026-11-17.1",
-        "sha256": hashlib.sha256(text.encode()).hexdigest(),
-        "accepted": True,
-        "acceptedAtUnix": int(time.time()),
-    }), encoding="utf-8")
+    (data / "consent.json").write_text(
+        json.dumps(
+            {
+                "appVersion": inventory["version"],
+                "revision": "2026-11-17.1",
+                "sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "accepted": True,
+                "acceptedAtUnix": int(time.time()),
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 def prepare_data(data: Path, runtime: Path, marker="keep-me") -> None:
     data.mkdir(parents=True, exist_ok=True)
     write_consent(data, runtime)
-    (data / "settings.json").write_text(json.dumps({
-        "AutoStart": False, "AutoCheckUpdatesEnabled": False,
-        "DeviceRemindersEnabled": False, "SystemStateHintsEnabled": False,
-        "NotificationsEnabled": False, "TodoSoundEnabled": False,
-        "NotificationSoundEnabled": False, "DeviceSoundEnabled": False,
-        "GestureTutorialSeen": True, "OnlineSongInfo": False,
-        "UpdateGlowEnabled": True, "UpdateMatrixMarker": marker,
-    }), encoding="utf-8")
+    (data / "settings.json").write_text(
+        json.dumps(
+            {
+                "AutoStart": False,
+                "AutoCheckUpdatesEnabled": False,
+                "DeviceRemindersEnabled": False,
+                "SystemStateHintsEnabled": False,
+                "NotificationsEnabled": False,
+                "TodoSoundEnabled": False,
+                "NotificationSoundEnabled": False,
+                "DeviceSoundEnabled": False,
+                "GestureTutorialSeen": True,
+                "OnlineSongInfo": False,
+                "UpdateGlowEnabled": True,
+                "UpdateMatrixMarker": marker,
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 class Session:
-    def __init__(self, runtime: Path, data: Path, *, endpoint: str | None = None,
-                 pipe: str | None = None, env_extra: dict | None = None):
+    def __init__(
+        self,
+        runtime: Path,
+        data: Path,
+        *,
+        endpoint: str | None = None,
+        pipe: str | None = None,
+        env_extra: dict | None = None,
+    ):
         self.runtime = runtime.resolve()
         self.data = data.resolve()
         self.pipe = pipe or (r"\\.\pipe\LyricIsland.Settings.test.cpp.matrix." + uuid.uuid4().hex)
         self.env = clean_env()
-        self.env.update({
-            "LYRICISLAND_TEST_PIPE": self.pipe.split("\\")[-1],
-            "LYRICISLAND_NATIVE_DATA": str(self.data),
-            "DOTISLE_TEST_STORE": "1",
-            "DOTISLE_POC_MEDIA": "0",
-        })
+        self.env.update(
+            {
+                "LYRICISLAND_TEST_PIPE": self.pipe.split("\\")[-1],
+                "LYRICISLAND_NATIVE_DATA": str(self.data),
+                "DOTISLE_TEST_STORE": "1",
+                "DOTISLE_POC_MEDIA": "0",
+            }
+        )
         if endpoint:
             self.env["DOTISLE_TEST_UPDATE_ENDPOINT"] = endpoint
         if env_extra:
@@ -305,9 +364,14 @@ class Session:
 
     def launch(self, args=("--demo",), timeout=30.0) -> dict:
         self._log = self.log_path.open("ab")
-        self.proc = subprocess.Popen([str(self.runtime / "LyricIsland.exe"), *args],
-                                     cwd=self.runtime, env=self.env, stdout=self._log,
-                                     stderr=self._log, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.proc = subprocess.Popen(
+            [str(self.runtime / "LyricIsland.exe"), *args],
+            cwd=self.runtime,
+            env=self.env,
+            stdout=self._log,
+            stderr=self._log,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
         self.pid = self.proc.pid
 
         def ready():
@@ -340,13 +404,14 @@ class Session:
             if version is not None and update.get("version") != version:
                 return None
             return state
-        return wait_for(check, timeout=timeout, interval=0.15,
-                        description=f"update phase {phase}")
+
+        return wait_for(check, timeout=timeout, interval=0.15, description=f"update phase {phase}")
 
     def wait_new_state(self, old_pid: int, predicate, timeout=45.0, description="new process state") -> dict:
         def check():
             state = self.state(connect_timeout=1.5, timeout=4, not_pid=old_pid)
             return state if predicate(state) else None
+
         return wait_for(check, timeout=timeout, interval=0.2, description=description)
 
     def log_tail(self, limit=4000) -> str:
@@ -399,9 +464,20 @@ def write_inventory(runtime: Path, version: str) -> None:
         if rel.lower() in {"installed.json", "modulestate.json", "otainstall.json", "settings.json"}:
             continue
         files[rel] = sha256_file(path).lower()
-    (runtime / inv_rel).write_text(json.dumps({
-        "schemaVersion": 1, "product": "DotIsle", "version": version, "files": files,
-    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (runtime / inv_rel).write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "product": "DotIsle",
+                "version": version,
+                "files": files,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 def build_synthetic_package(destination: Path, version: str, mutate) -> tuple[Path, str]:
@@ -409,9 +485,17 @@ def build_synthetic_package(destination: Path, version: str, mutate) -> tuple[Pa
         payload = Path(tmp) / f"LyricIsland-{version}"
         shutil.copytree(RELEASE_RUNTIME, payload)
         mutate(payload)
-        (payload / "Portable.json").write_text(json.dumps({
-            "portable": True, "version": version, "channel": "native-preview",
-        }) + "\n", encoding="utf-8")
+        (payload / "Portable.json").write_text(
+            json.dumps(
+                {
+                    "portable": True,
+                    "version": version,
+                    "channel": "native-preview",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         write_inventory(payload, version)
         destination.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -439,12 +523,24 @@ def copy_updater(runtime: Path, destination: Path) -> Path:
     return destination
 
 
-def run_updater(updater: Path, target: Path, package: Path, version: str, sha: str,
-                env: dict[str, str], timeout=90.0) -> int:
-    cmd = [str(updater), "--apply", "--pid", "0", "--target", str(target),
-           "--package", str(package), "--version", version, "--sha256", sha]
-    proc = subprocess.Popen(cmd, cwd=updater.parent, env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def run_updater(
+    updater: Path, target: Path, package: Path, version: str, sha: str, env: dict[str, str], timeout=90.0
+) -> int:
+    cmd = [
+        str(updater),
+        "--apply",
+        "--pid",
+        "0",
+        "--target",
+        str(target),
+        "--package",
+        str(package),
+        "--version",
+        version,
+        "--sha256",
+        sha,
+    ]
+    proc = subprocess.Popen(cmd, cwd=updater.parent, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return proc.wait(timeout=timeout)
 
 
@@ -462,9 +558,20 @@ def log_text(target: Path, version: str) -> str:
 def wait_updater_done(target: Path, version: str, timeout=60.0) -> str:
     def done():
         text = log_text(target, version)
-        if any(marker in text for marker in ("更新完成 v", "新版启动失败", "文件替换失败", "解压更新包失败", "更新包内容校验失败", "更新包 SHA-256 校验失败")):
+        if any(
+            marker in text
+            for marker in (
+                "更新完成 v",
+                "新版启动失败",
+                "文件替换失败",
+                "解压更新包失败",
+                "更新包内容校验失败",
+                "更新包 SHA-256 校验失败",
+            )
+        ):
             return text
         return None
+
     return wait_for(done, timeout=timeout, interval=0.2, description=f"updater {version} completion log")
 
 
@@ -510,8 +617,12 @@ def scenario_561_in_app_upgrade(scratch: Path) -> dict:
         center_log = (base / "center.log").open("wb")
         center_proc = subprocess.Popen(
             [str(runtime / "LyricIsland.Center.exe"), "--data-dir", str(data)],
-            cwd=runtime, env=center_env, stdout=center_log, stderr=center_log,
-            creationflags=subprocess.CREATE_NO_WINDOW)
+            cwd=runtime,
+            env=center_env,
+            stdout=center_log,
+            stderr=center_log,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
         time.sleep(1.2)
         assert center_proc.poll() is None, "old Center exited before update"
         checks.append("5.6.1 control center running beside app")
@@ -537,7 +648,8 @@ def scenario_561_in_app_upgrade(scratch: Path) -> dict:
         state = session.wait_new_state(
             old_pid,
             lambda s: s.get("version") == VERSION and s.get("bundleVersion") == VERSION,
-            timeout=75, description="5.6.2 after 5.6.1 update",
+            timeout=75,
+            description="5.6.2 after 5.6.1 update",
         )
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
@@ -595,19 +707,24 @@ def scenario_560_old_updater_upgrade(scratch: Path) -> dict:
         package = cache / "DotIsle-5.6.2-update.zip"
         shutil.copy2(RELEASE_ZIP, package)
         env = clean_env()
-        env.update({
-            "LYRICISLAND_TEST_PIPE": session.pipe.split("\\")[-1],
-            "LYRICISLAND_NATIVE_DATA": str(data),
-            "DOTISLE_TEST_STORE": "1",
-            "DOTISLE_POC_MEDIA": "0",
-        })
+        env.update(
+            {
+                "LYRICISLAND_TEST_PIPE": session.pipe.split("\\")[-1],
+                "LYRICISLAND_NATIVE_DATA": str(data),
+                "DOTISLE_TEST_STORE": "1",
+                "DOTISLE_POC_MEDIA": "0",
+            }
+        )
         code = run_updater(updater, runtime, package, VERSION, sha256_file(package), env, timeout=90)
         evidence["updaterExit"] = code
         assert code == 0, code
         checks.append("5.6.0 DotIsle.Updater.exe applied 5.6.2 package")
 
-        state = wait_for(lambda: session.state(connect_timeout=2, timeout=4),
-                         timeout=45, description="5.6.2 launched by 5.6.0 updater")
+        state = wait_for(
+            lambda: session.state(connect_timeout=2, timeout=4),
+            timeout=45,
+            description="5.6.2 launched by 5.6.0 updater",
+        )
         assert state["version"] == state["bundleVersion"] == VERSION, state.get("version")
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
@@ -646,8 +763,11 @@ def scenario_downgrade_check_refused(scratch: Path) -> dict:
         session.command("updateCheck")
         state = session.wait_phase("upToDate", timeout=30)
         update = state["softwareUpdate"]
-        evidence["update"] = {"phase": update.get("phase"), "version": update.get("version"),
-                              "message": update.get("message")}
+        evidence["update"] = {
+            "phase": update.get("phase"),
+            "version": update.get("version"),
+            "message": update.get("message"),
+        }
         assert update.get("version") == VERSION, update
         checks.append("older feed is reported as upToDate, not offered as an update")
 
@@ -717,12 +837,17 @@ def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
         center_log = (base / "center.log").open("wb")
         center_proc = subprocess.Popen(
             [str(runtime / "LyricIsland.Center.exe"), "--data-dir", str(other_data)],
-            cwd=runtime, env=center_env, stdout=center_log, stderr=center_log,
-            creationflags=subprocess.CREATE_NO_WINDOW)
-        wait_for(lambda: center_proc.poll() is None, timeout=8, interval=0.2,
-                 description="Center startup")
+            cwd=runtime,
+            env=center_env,
+            stdout=center_log,
+            stderr=center_log,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        wait_for(lambda: center_proc.poll() is None, timeout=8, interval=0.2, description="Center startup")
         time.sleep(1.0)
-        assert center_proc.poll() is None, f"Center exited before update rc={center_proc.poll()} log={(base / 'center.log').read_text(encoding='utf-8', errors='replace')[:500]}"
+        assert center_proc.poll() is None, (
+            f"Center exited before update rc={center_proc.poll()} log={(base / 'center.log').read_text(encoding='utf-8', errors='replace')[:500]}"
+        )
         checks.append("stale Center process is running from target directory")
 
         session.command("updateCheck")
@@ -738,7 +863,8 @@ def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
         state = session.wait_new_state(
             old_pid,
             lambda s: True,
-            timeout=30, description="new process after 5.6.3 install",
+            timeout=30,
+            description="new process after 5.6.3 install",
         )
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
@@ -814,19 +940,24 @@ def scenario_forced_downgrade(scratch: Path) -> dict:
         package = cache / "DotIsle-5.6.1-update.zip"
         shutil.copy2(old_zip, package)
         env = clean_env()
-        env.update({
-            "LYRICISLAND_TEST_PIPE": session.pipe.split("\\")[-1],
-            "LYRICISLAND_NATIVE_DATA": str(data),
-            "DOTISLE_TEST_STORE": "1",
-            "DOTISLE_POC_MEDIA": "0",
-        })
+        env.update(
+            {
+                "LYRICISLAND_TEST_PIPE": session.pipe.split("\\")[-1],
+                "LYRICISLAND_NATIVE_DATA": str(data),
+                "DOTISLE_TEST_STORE": "1",
+                "DOTISLE_POC_MEDIA": "0",
+            }
+        )
         code = run_updater(updater, runtime, package, "5.6.1", sha256_file(package), env, timeout=90)
         evidence["updaterExit"] = code
         assert code == 0, code
         checks.append("5.6.2 updater accepted the official 5.6.1 package for downgrade")
 
-        state = wait_for(lambda: session.state(connect_timeout=2, timeout=4),
-                         timeout=45, description="5.6.1 relaunched after downgrade")
+        state = wait_for(
+            lambda: session.state(connect_timeout=2, timeout=4),
+            timeout=45,
+            description="5.6.1 relaunched after downgrade",
+        )
         assert state["version"] == state["bundleVersion"] == "5.6.1", state.get("version")
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
@@ -904,10 +1035,14 @@ def scenario_updater_bad_sha(scratch: Path) -> dict:
     assert not (cache / "backup-5.6.2").exists()
     assert not (cache / "stage-5.6.2").exists()
     assert not pid_alive(0)
-    return {"ok": True, "checks": [
-        "updater rejects SHA-256 mismatch without touching target",
-        "diagnostic log records the rejection; no stage/backup left",
-    ], "evidence": {"log": log[-1500:]}}
+    return {
+        "ok": True,
+        "checks": [
+            "updater rejects SHA-256 mismatch without touching target",
+            "diagnostic log records the rejection; no stage/backup left",
+        ],
+        "evidence": {"log": log[-1500:]},
+    }
 
 
 def scenario_updater_invalid_inventory(scratch: Path) -> dict:
@@ -946,10 +1081,14 @@ def scenario_updater_invalid_inventory(scratch: Path) -> dict:
     assert tree_hashes(runtime) == before
     assert not (cache / "stage-5.6.2").exists()
     assert not (cache / "backup-5.6.2").exists()
-    return {"ok": True, "checks": [
-        "updater validates RuntimeFiles.json before replacing any file",
-        "tampered package rejected, target untouched, stage removed",
-    ], "evidence": {"log": log[-1500:]}}
+    return {
+        "ok": True,
+        "checks": [
+            "updater validates RuntimeFiles.json before replacing any file",
+            "tampered package rejected, target untouched, stage removed",
+        ],
+        "evidence": {"log": log[-1500:]},
+    }
 
 
 def scenario_launch_failure_rollback(scratch: Path) -> dict:
@@ -991,7 +1130,8 @@ def scenario_launch_failure_rollback(scratch: Path) -> dict:
         state = session.wait_new_state(
             old_pid,
             lambda s: s.get("version") == VERSION,
-            timeout=30, description="rolled-back 5.6.2 relaunch",
+            timeout=30,
+            description="rolled-back 5.6.2 relaunch",
         )
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
@@ -1041,8 +1181,9 @@ def scenario_install_failure_rollback(scratch: Path) -> dict:
     locked_path = runtime / "sdk" / "python" / "README.md"
     lock = open_no_delete_lock(locked_path)
     try:
-        code = run_updater(updater, runtime, synthetic_zip, "5.6.5", sha256_file(synthetic_zip),
-                           clean_env(), timeout=90)
+        code = run_updater(
+            updater, runtime, synthetic_zip, "5.6.5", sha256_file(synthetic_zip), clean_env(), timeout=90
+        )
     finally:
         close_handle(lock)
     assert code == 0, code
@@ -1053,11 +1194,15 @@ def scenario_install_failure_rollback(scratch: Path) -> dict:
     after = tree_hashes(runtime)
     assert after == before, f"partial changes were not rolled back: {set(after.items()) ^ set(before.items())}"
     assert not (cache / "stage-5.6.5").exists()
-    return {"ok": True, "checks": [
-        "locked target file causes clean install failure",
-        "all earlier replaced/added files rolled back byte-for-byte",
-        "diagnostic log records failure and rollback",
-    ], "evidence": {"log": log[-2500:]}}
+    return {
+        "ok": True,
+        "checks": [
+            "locked target file causes clean install failure",
+            "all earlier replaced/added files rolled back byte-for-byte",
+            "diagnostic log records failure and rollback",
+        ],
+        "evidence": {"log": log[-2500:]},
+    }
 
 
 SCENARIOS = [
@@ -1078,8 +1223,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", action="append", default=[], help="scenario key to run (repeatable)")
     parser.add_argument("--scratch", type=Path, default=ROOT / "dist-test" / "update-tests" / "runs")
-    parser.add_argument("--report", type=Path,
-                        default=ROOT / "publish" / "validation" / "update-matrix-report.json")
+    parser.add_argument("--report", type=Path, default=ROOT / "publish" / "validation" / "update-matrix-report.json")
     args = parser.parse_args()
 
     selected = [(key, fn) for key, fn in SCENARIOS if not args.only or key in args.only]
@@ -1110,8 +1254,11 @@ def main() -> int:
 
     report["finishedUtc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     passed = sum(1 for item in report["scenarios"].values() if item["ok"])
-    report["summary"] = {"passed": passed, "failed": len(report["scenarios"]) - passed,
-                         "total": len(report["scenarios"])}
+    report["summary"] = {
+        "passed": passed,
+        "failed": len(report["scenarios"]) - passed,
+        "total": len(report["scenarios"]),
+    }
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"SUMMARY {passed}/{len(report['scenarios'])} passed -> {args.report}", flush=True)

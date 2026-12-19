@@ -1,21 +1,28 @@
 """Exercise the packaged native timer over its real, isolated settings pipe."""
-import hashlib
+
 import argparse
 import ctypes
-from ctypes import wintypes
+import hashlib
 import json
 import msvcrt
 import os
-from pathlib import Path
 import subprocess
 import time
 import uuid
+from ctypes import wintypes
+from pathlib import Path
 
 kernel = ctypes.WinDLL('kernel32', use_last_error=True)
 kernel.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
 kernel.WaitNamedPipeW.restype = wintypes.BOOL
-kernel.PeekNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-                                ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+kernel.PeekNamedPipe.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.c_void_p,
+]
 kernel.PeekNamedPipe.restype = wintypes.BOOL
 native = ctypes.WinDLL('ntdll')
 native.NtSuspendProcess.argtypes = [wintypes.HANDLE]
@@ -39,23 +46,53 @@ class Runtime:
 
     def write_settings(self):
         # Isolated test data only; production consent is exercised separately.
-        text = (Path(__file__).resolve().parents[1] / 'Go/settings-center/consent/disclaimer.zh-CN.txt').read_text(encoding='utf-8')
-        (self.data / 'consent.json').write_text(json.dumps({'appVersion':json.loads((self.runtime/'Assets/RuntimeFiles.json').read_text(encoding='utf-8'))['version'],'revision':'2026-11-17.1','sha256':hashlib.sha256(text.encode()).hexdigest(),'accepted':True,'acceptedAtUnix':int(time.time())}), encoding='utf-8')
-        (self.data / 'settings.json').write_text(json.dumps({
-            'AutoStart': False, 'AutoCheckUpdatesEnabled': False,
-            'DeviceRemindersEnabled': False, 'SystemStateHintsEnabled': False,
-            'NotificationsEnabled': False, 'TodoSoundEnabled': False,
-            'NotificationSoundEnabled': False, 'DeviceSoundEnabled': False,
-            'GestureTutorialSeen': True, 'OnlineSongInfo': False,
-        }), encoding='utf-8')
+        text = (Path(__file__).resolve().parents[1] / 'Go/settings-center/consent/disclaimer.zh-CN.txt').read_text(
+            encoding='utf-8'
+        )
+        (self.data / 'consent.json').write_text(
+            json.dumps(
+                {
+                    'appVersion': json.loads((self.runtime / 'Assets/RuntimeFiles.json').read_text(encoding='utf-8'))[
+                        'version'
+                    ],
+                    'revision': '2026-11-17.1',
+                    'sha256': hashlib.sha256(text.encode()).hexdigest(),
+                    'accepted': True,
+                    'acceptedAtUnix': int(time.time()),
+                }
+            ),
+            encoding='utf-8',
+        )
+        (self.data / 'settings.json').write_text(
+            json.dumps(
+                {
+                    'AutoStart': False,
+                    'AutoCheckUpdatesEnabled': False,
+                    'DeviceRemindersEnabled': False,
+                    'SystemStateHintsEnabled': False,
+                    'NotificationsEnabled': False,
+                    'TodoSoundEnabled': False,
+                    'NotificationSoundEnabled': False,
+                    'DeviceSoundEnabled': False,
+                    'GestureTutorialSeen': True,
+                    'OnlineSongInfo': False,
+                }
+            ),
+            encoding='utf-8',
+        )
+
     def launch(self, *, args=(), env=None, creationflags=subprocess.CREATE_NO_WINDOW):
         environment = dict(os.environ, **(env or {}))
         environment['LYRICISLAND_TEST_PIPE'] = self.pipe.split('\\')[-1]
         self.log = (self.data / 'process.log').open('ab')
         self.process = subprocess.Popen(
             [str(self.runtime / 'LyricIsland.exe'), '--data-dir', str(self.data), '--startup', *args],
-            cwd=self.runtime, env=environment, stdout=self.log, stderr=self.log,
-            creationflags=creationflags)
+            cwd=self.runtime,
+            env=environment,
+            stdout=self.log,
+            stderr=self.log,
+            creationflags=creationflags,
+        )
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
@@ -63,7 +100,7 @@ class Runtime:
             try:
                 return self.request('state')
             except (OSError, TimeoutError):
-                time.sleep(.1)
+                time.sleep(0.1)
         raise TimeoutError('Native test pipe did not start')
 
     def request(self, command, value=None):
@@ -77,7 +114,7 @@ class Runtime:
                     pass
             if time.monotonic() >= deadline:
                 raise TimeoutError('Cannot connect to test pipe')
-            time.sleep(.01)
+            time.sleep(0.01)
         with stream:
             # Retry only connection establishment; never replay a mutation.
             packet = json.dumps({'version': 1, 'command': command, 'value': value}) + '\n'
@@ -86,14 +123,15 @@ class Runtime:
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 available = wintypes.DWORD()
-                if not kernel.PeekNamedPipe(msvcrt.get_osfhandle(stream.fileno()), None, 0,
-                                            None, ctypes.byref(available), None):
+                if not kernel.PeekNamedPipe(
+                    msvcrt.get_osfhandle(stream.fileno()), None, 0, None, ctypes.byref(available), None
+                ):
                     raise ctypes.WinError(ctypes.get_last_error())
                 if available.value:
                     response.extend(stream.read(min(available.value, 65536)))
                     if b'\n' in response:
                         return json.loads(response)
-                time.sleep(.005)
+                time.sleep(0.005)
             raise TimeoutError(f'Pipe response timed out: {command}')
 
     def create(self, value):
@@ -131,7 +169,7 @@ def wait_timer(app, identifier, predicate, timeout=15):
         timer = app.timer(identifier)
         if predicate(timer):
             return timer
-        time.sleep(.06)
+        time.sleep(0.06)
     raise AssertionError(f'Timer state timed out: {timer}')
 
 
@@ -163,7 +201,7 @@ def run(args):
                     sequence.append(phase)
                 if current['finished']:
                     break
-                time.sleep(.06)
+                time.sleep(0.06)
             assert current['finished'] and not current['running'], current
             assert sequence == [(1, 'focus'), (1, 'rest'), (2, 'focus'), (2, 'rest'), (3, 'focus')], sequence
             report['snapshots']['sequenceAfterStall'] = sequence
@@ -176,9 +214,17 @@ def run(args):
             wait_timer(app, forward, lambda t: t['finished'])
             report['checks'].append('Count-up mode also preserves the rest phase and final completion')
 
-            flow = app.create({'mode': 'workflow', 'name': '学习休息回归', 'stages': [
-                {'name': '学习', 'seconds': 60}, {'name': '休息', 'seconds': 60},
-                {'name': '学习', 'seconds': 60}]})
+            flow = app.create(
+                {
+                    'mode': 'workflow',
+                    'name': '学习休息回归',
+                    'stages': [
+                        {'name': '学习', 'seconds': 60},
+                        {'name': '休息', 'seconds': 60},
+                        {'name': '学习', 'seconds': 60},
+                    ],
+                }
+            )
             revision = app.timer(flow)['revision']
             assert app.act(flow, 'skip', revision)['success']
             assert not app.act(flow, 'skip', revision)['success']
@@ -187,24 +233,30 @@ def run(args):
             assert not app.act(flow, 'next')['success']
             assert app.act(flow, 'pause')['success']
             paused = app.timer(flow)
-            time.sleep(.5)
+            time.sleep(0.5)
             assert app.timer(flow)['elapsedMs'] == paused['elapsedMs']
             assert app.act(flow, 'resume')['success']
-            time.sleep(.4)
+            time.sleep(0.4)
             assert app.act(flow, 'pause')['success']
             saved = app.timer(flow)
             assert saved['workflow']['stageIndex'] == 1
             report['snapshots']['workflowSaved'] = saved
-            report['snapshots']['timersFileBeforeRestart'] = json.loads((app.data / 'timers.json').read_text(encoding='utf-8'))
-            report['checks'].append('Duplicate skip rejected; rest retained; next cannot bypass a running stage; pause/resume stable')
+            report['snapshots']['timersFileBeforeRestart'] = json.loads(
+                (app.data / 'timers.json').read_text(encoding='utf-8')
+            )
+            report['checks'].append(
+                'Duplicate skip rejected; rest retained; next cannot bypass a running stage; pause/resume stable'
+            )
             print('PASS: workflow duplicate actions and pause/resume', flush=True)
 
             app.stop()
-            time.sleep(.15)
+            time.sleep(0.15)
             app.start()
             restored = app.timer(flow)
             report['snapshots']['workflowRestored'] = restored
-            report['snapshots']['timersFileAfterRestart'] = json.loads((app.data / 'timers.json').read_text(encoding='utf-8'))
+            report['snapshots']['timersFileAfterRestart'] = json.loads(
+                (app.data / 'timers.json').read_text(encoding='utf-8')
+            )
             assert not restored['running'] and restored['workflow']['stageIndex'] == 1, restored
             assert restored['elapsedMs'] == saved['elapsedMs'], {'saved': saved, 'restored': restored}
             assert app.act(flow, 'resume')['success']
@@ -212,7 +264,9 @@ def run(args):
             assert app.timer(flow)['workflow']['stageIndex'] == 2
             assert app.act(flow, 'skip')['success']
             assert app.timer(flow)['finished']
-            report['checks'].append('Restart retains the same paused rest and elapsed time; final stage finishes correctly')
+            report['checks'].append(
+                'Restart retains the same paused rest and elapsed time; final stage finishes correctly'
+            )
             print('PASS: persisted rest and restart', flush=True)
         report['success'] = True
     except Exception as error:

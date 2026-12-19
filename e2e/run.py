@@ -1,27 +1,33 @@
 """Run DotIsle's Windows release acceptance cases in separate scratch directories."""
+
 import argparse
-from collections import Counter
-from datetime import datetime
-from pathlib import Path
 import sys
 import tempfile
 import time
 import traceback
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I removes the script directory
-from scenarios import CASES, Release
-from rig import ROOT, Rig, write
 import desktop_cases
-import source_cases
 import service_cases
+import source_cases
+from rig import ROOT, Rig, write
+from scenarios import CASES, Release
 
 
 def run_case(case, release, output):
     evidence = output / case.name
     evidence.mkdir()
     started = time.monotonic()
-    result = {'name': case.name, 'modules': case.modules, 'features': case.features,
-              'method': case.method, 'result': 'pass'}
+    result = {
+        'name': case.name,
+        'modules': case.modules,
+        'features': case.features,
+        'method': case.method,
+        'result': 'pass',
+    }
     try:
         with tempfile.TemporaryDirectory(prefix='dotisle-e2e-') as directory:
             scratch = Path(directory).resolve()
@@ -46,20 +52,33 @@ def run_case(case, release, output):
 
 def report(output, release, results, elapsed):
     counts = dict(Counter(row['result'] for row in results))
-    write(output / 'results.json', {'release': str(release.directory), 'version': release.version,
-                                    'seconds': round(elapsed, 3), 'counts': counts, 'cases': results})
-    lines = ['# DotIsle E2E', '', f'{len(results)} cases · {counts.get("pass", 0)} passed · '
-             f'{counts.get("fail", 0)} failed · {elapsed:.1f} s', '',
-             '| Case | Module | Feature | Method | Result | Seconds | Evidence |',
-             '| --- | --- | --- | --- | --- | ---: | --- |']
+    write(
+        output / 'results.json',
+        {
+            'release': str(release.directory),
+            'version': release.version,
+            'seconds': round(elapsed, 3),
+            'counts': counts,
+            'cases': results,
+        },
+    )
+    lines = [
+        '# DotIsle E2E',
+        '',
+        f'{len(results)} cases · {counts.get("pass", 0)} passed · {counts.get("fail", 0)} failed · {elapsed:.1f} s',
+        '',
+        '| Case | Module | Feature | Method | Result | Seconds | Evidence |',
+        '| --- | --- | --- | --- | --- | ---: | --- |',
+    ]
     for row in results:
-        lines.append(f'| {row["name"]} | {", ".join(row["modules"])} | {row["features"]} | '
-                     f'{row["method"]} | {row["result"]} | {row["seconds"]:.1f} | '
-                     f'[{row["name"]}]({row["name"]}/) |')
+        lines.append(
+            f'| {row["name"]} | {", ".join(row["modules"])} | {row["features"]} | '
+            f'{row["method"]} | {row["result"]} | {row["seconds"]:.1f} | '
+            f'[{row["name"]}]({row["name"]}/) |'
+        )
     for row in results:
         if row['result'] == 'fail':
-            lines.extend(['', f'## {row["name"]}', '', row['error'], '',
-                          f'[Traceback]({row["name"]}/failure.log)'])
+            lines.extend(['', f'## {row["name"]}', '', row['error'], '', f'[Traceback]({row["name"]}/failure.log)'])
     (output / 'summary.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
@@ -70,8 +89,12 @@ def main():
     parser.add_argument('--filter', action='append', default=[], help='Case or module substring, repeatable')
     parser.add_argument('--list', action='store_true')
     args = parser.parse_args()
-    selected = [case for case in CASES if not args.filter or any(
-        query.casefold() in ' '.join((case.name, *case.modules)).casefold() for query in args.filter)]
+    selected = [
+        case
+        for case in CASES
+        if not args.filter
+        or any(query.casefold() in ' '.join((case.name, *case.modules)).casefold() for query in args.filter)
+    ]
     if not selected:
         parser.error('No case matched --filter')
     if args.list:

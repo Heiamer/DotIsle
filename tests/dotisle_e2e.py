@@ -9,6 +9,7 @@
     python dotisle_e2e.py --launch --data <dir>  # 自行启动隔离 island 再测
 退出码：0 = 全过，1 = 有失败。
 """
+
 import argparse
 import json
 import os
@@ -49,8 +50,10 @@ class PipeClient:
         if f is None:
             raise ConnectionError("无法连接管道")
         try:
-            req = json.dumps({"version": 1, "command": command, "value": value},
-                             ensure_ascii=False).encode("utf-8") + b"\n"
+            req = (
+                json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False).encode("utf-8")
+                + b"\n"
+            )
             f.write(req)
             return self._read_line_on(f, timeout_s)
         finally:
@@ -136,8 +139,7 @@ def main():
         env = dict(os.environ)
         env["LYRICISLAND_TEST_PIPE"] = args.pipe
         env["LYRICISLAND_NATIVE_DATA"] = args.data
-        island_proc = subprocess.Popen([args.exe, "--startup"], env=env,
-                                       creationflags=0x08000000)
+        island_proc = subprocess.Popen([args.exe, "--startup"], env=env, creationflags=0x08000000)
         time.sleep(4)
 
     client = PipeClient(args.pipe)
@@ -223,17 +225,25 @@ def main():
         ("CompactTranslation", False, False),
         ("ChineseTwoLine", False, False),
         ("TranslationButton", False, False),
-
         ("CoverBackground", True, True),
         ("ExpandedMonetEnabled", False, False),
         ("LyricColorFromCover", False, False),
         ("ExpandedCoverOverlay", False, False),
         ("OnlineSongInfo", True, True),
         ("Animation", False, False),
-        ("WorkflowModules", [{"id":"e2e-a","name":"专注","minutes":25,"kind":1},{"id":"e2e-b","name":"休息","minutes":5,"kind":2}], [{"id":"e2e-a","name":"专注","minutes":25,"kind":1},{"id":"e2e-b","name":"休息","minutes":5,"kind":2}]),
+        (
+            "WorkflowModules",
+            [
+                {"id": "e2e-a", "name": "专注", "minutes": 25, "kind": 1},
+                {"id": "e2e-b", "name": "休息", "minutes": 5, "kind": 2},
+            ],
+            [
+                {"id": "e2e-a", "name": "专注", "minutes": 25, "kind": 1},
+                {"id": "e2e-b", "name": "休息", "minutes": 5, "kind": 2},
+            ],
+        ),
     ]
     st = wait_apply(client)
-    ok_all = True
     for key, value, expect in roundtrips:
         sent = upd(key, value)
         st = wait_apply(client)
@@ -245,32 +255,43 @@ def main():
             ok = sent and [x.get("id") for x in (got or [])] == [x["id"] for x in expect]
         else:
             ok = sent and got == expect
-        if not ok:
-            ok_all = False
-        t.check("update %s = %r" % (key, expect), ok,
-                "sent=%s got=%r reply=%r" % (sent, got, last_reply.get("message")))
+        t.check(
+            "update %s = %r" % (key, expect), ok, "sent=%s got=%r reply=%r" % (sent, got, last_reply.get("message"))
+        )
         # remember last reply message for diagnostics
 
     # 列表键
     # LocalFolders 往返不在列：island 接受 update 但 settings 回显为 []（island 侧行为，
     # Rust UI 同样受影响）；lyrics resolver 的集成由 dotisle_lyrics 的 e2e 覆盖。
-    for key, value in [("IgnoredSources", ["Browser"]),
-                       ("SelectedSources", ["Netease", "Spotify"])]:
+    for key, value in [("IgnoredSources", ["Browser"]), ("SelectedSources", ["Netease", "Spotify"])]:
         sent = upd(key, value)
         st = wait_apply(client)
         got = setting(key)
         t.check("update %s = %r" % (key, value), sent and got == value, "got=%r" % (got,))
 
     # 还原默认值，避免污染下一次测试
-    for key, value in [("SettingsTheme", "System"), ("IslandSizeMode", "Classic"),
-                       ("IslandColorSource", "Content"), ("IslandMaterial", "Acrylic"),
-                       ("PlayerResponseMode", "All"), ("ProgressBarStyle", "Wavy"),
-                       ("ProgressBarThumbEnabled", False), ("TransportTheme", "Reef"),
-                       ("MusicExpandedLayout", "SideBySide"), ("MusicGlowMode", "Breath"),
-                       ("SystemStateHintPlacement", "Island"), ("IslandFontFamily", "Noto Sans SC"),
-                       ("HideWhenPaused", True), ("HoverExpand", False), ("Floating", False),
-                       ("ControlCenterColorSource", "Content"), ("DynamicColorHighContrast", False),
-                       ("OffsetMilliseconds", 0), ("TodoRemindersEnabled", True), ("TimerMonoDigits", False)]:
+    for key, value in [
+        ("SettingsTheme", "System"),
+        ("IslandSizeMode", "Classic"),
+        ("IslandColorSource", "Content"),
+        ("IslandMaterial", "Acrylic"),
+        ("PlayerResponseMode", "All"),
+        ("ProgressBarStyle", "Wavy"),
+        ("ProgressBarThumbEnabled", False),
+        ("TransportTheme", "Reef"),
+        ("MusicExpandedLayout", "SideBySide"),
+        ("MusicGlowMode", "Breath"),
+        ("SystemStateHintPlacement", "Island"),
+        ("IslandFontFamily", "Noto Sans SC"),
+        ("HideWhenPaused", True),
+        ("HoverExpand", False),
+        ("Floating", False),
+        ("ControlCenterColorSource", "Content"),
+        ("DynamicColorHighContrast", False),
+        ("OffsetMilliseconds", 0),
+        ("TodoRemindersEnabled", True),
+        ("TimerMonoDigits", False),
+    ]:
         upd(key, value)
 
     # ---- 2. toggleVisibility 翻转 ----------------------------------------
@@ -285,9 +306,18 @@ def main():
     t.check("toggleVisibility 翻转", hidden != shown, "hide=%r show=%r" % (hidden, shown))
 
     # ---- 3. 待办生命周期 ---------------------------------------------------
-    r = client.request("todoSave", {"id": "", "title": "e2e 待办", "content": "内容",
-                                    "date": "2030-01-01", "time": "09:00",
-                                    "daily": False, "color": "#F3D79B"})
+    r = client.request(
+        "todoSave",
+        {
+            "id": "",
+            "title": "e2e 待办",
+            "content": "内容",
+            "date": "2030-01-01",
+            "time": "09:00",
+            "daily": False,
+            "color": "#F3D79B",
+        },
+    )
     t.check("todoSave", r.get("success") is True, str(r))
     st = wait_apply(client)
     todo_id = None
@@ -299,8 +329,7 @@ def main():
         client.request("todoComplete", {"id": todo_id})
         time.sleep(0.15)
         st = wait_apply(client)
-        done = any(x.get("id") == todo_id and x.get("completed")
-                   for x in (st.get("todos") or []))
+        done = any(x.get("id") == todo_id and x.get("completed") for x in (st.get("todos") or []))
         t.check("todoComplete", done, "")
         client.request("todoDelete", {"id": todo_id})
         time.sleep(0.15)
@@ -309,8 +338,7 @@ def main():
         t.check("todoDelete", gone, "")
 
     # ---- 4. 计时生命周期 ---------------------------------------------------
-    r = client.request("timerCreate", {"mode": "pomodoro", "duration": 1500,
-                                       "focus": 1500, "rest": 300, "rounds": 1})
+    r = client.request("timerCreate", {"mode": "pomodoro", "duration": 1500, "focus": 1500, "rest": 300, "rounds": 1})
     t.check("timerCreate", r.get("success") is True, str(r))
     timer_id = r.get("id")
     time.sleep(0.15)
@@ -322,8 +350,7 @@ def main():
         for x in timers:
             if x.get("id") == timer_id:
                 revision = x.get("revision", 0)
-        r = client.request("timerAction", {"id": timer_id, "action": "delete",
-                                           "revision": revision})
+        r = client.request("timerAction", {"id": timer_id, "action": "delete", "revision": revision})
         time.sleep(0.15)
         st = wait_apply(client)
         gone = all(x.get("id") != timer_id for x in (st.get("timers") or []))
@@ -335,17 +362,23 @@ def main():
     token = r.get("previewToken")
     t.check("quickReminderPreview", ok and bool(token), str(r)[:160])
     if ok:
-        r = client.request("quickReminderCommit",
-                           {"previewToken": token,
-                            "clientRequestId": "vello-" + str(token)})
+        r = client.request("quickReminderCommit", {"previewToken": token, "clientRequestId": "vello-" + str(token)})
         t.check("quickReminderCommit", r.get("success") is True, str(r)[:160])
 
     # ---- 6. 应用规则生命周期 ------------------------------------------------
-    r = client.request("appRuleSave", {"id": "", "name": "e2e 规则",
-                                       "executablePath": r"C:\Windows\System32\notepad.exe",
-                                       "message": "该休息了", "cooldownMinutes": 30,
-                                       "thresholdMinutes": 60,
-                                       "trigger": "foregroundDaily", "enabled": True})
+    r = client.request(
+        "appRuleSave",
+        {
+            "id": "",
+            "name": "e2e 规则",
+            "executablePath": r"C:\Windows\System32\notepad.exe",
+            "message": "该休息了",
+            "cooldownMinutes": 30,
+            "thresholdMinutes": 60,
+            "trigger": "foregroundDaily",
+            "enabled": True,
+        },
+    )
     t.check("appRuleSave", r.get("success") is True, str(r)[:160])
     time.sleep(0.15)
     st = wait_apply(client)
@@ -357,17 +390,14 @@ def main():
             rule_rev = rule.get("revision", 0)
     t.check("规则出现在 state", rule_id is not None, "")
     if rule_id:
-        r = client.request("appRuleAction", {"id": rule_id, "action": "disable",
-                                             "revision": rule_rev})
+        r = client.request("appRuleAction", {"id": rule_id, "action": "disable", "revision": rule_rev})
         t.check("appRuleAction disable", r.get("success") is True, str(r)[:120])
         time.sleep(0.15)
         st = wait_apply(client)
-        rev = 0
         for rule in st.get("appRules") or []:
             if rule.get("id") == rule_id:
                 rule_rev = rule.get("revision", 0)
-        client.request("appRuleAction", {"id": rule_id, "action": "delete",
-                                         "revision": rule_rev})
+        client.request("appRuleAction", {"id": rule_id, "action": "delete", "revision": rule_rev})
         time.sleep(0.15)
         st = wait_apply(client)
         gone = all(x.get("id") != rule_id for x in (st.get("appRules") or []))
@@ -387,8 +417,7 @@ def main():
         client.request("widgetUpdate", {"id": widget_id, "size": "large"})
         time.sleep(0.15)
         st = wait_apply(client)
-        resized = any(x.get("id") == widget_id and x.get("size") == "large"
-                      for x in (st.get("desktopWidgets") or []))
+        resized = any(x.get("id") == widget_id and x.get("size") == "large" for x in (st.get("desktopWidgets") or []))
         t.check("widgetUpdate size", resized, "")
         client.request("widgetRemove", {"id": widget_id})
         time.sleep(0.15)
@@ -398,15 +427,16 @@ def main():
 
     # ---- 8. 应答型命令（无崩溃即过） ------------------------------------------
     for name, cmd, value in [
-            ("media toggle", "media", {"action": "toggle"}),
-            ("notificationPreview", "notificationPreview", None),
-            ("historyClear", "historyClear", None),
-            ("moduleRefresh", "moduleRefresh", None),
-            ("pageSeen", "pageSeen", None),
-            ("soundPreview", "soundPreview", None),
-            ("islandSelect", "islandSelect", {"page": "music"}),
-            ("expand", "expand", None),
-            ("resetAppearance", "resetAppearance", None)]:
+        ("media toggle", "media", {"action": "toggle"}),
+        ("notificationPreview", "notificationPreview", None),
+        ("historyClear", "historyClear", None),
+        ("moduleRefresh", "moduleRefresh", None),
+        ("pageSeen", "pageSeen", None),
+        ("soundPreview", "soundPreview", None),
+        ("islandSelect", "islandSelect", {"page": "music"}),
+        ("expand", "expand", None),
+        ("resetAppearance", "resetAppearance", None),
+    ]:
         try:
             r = client.request(cmd, value)
             t.check(name, isinstance(r, dict), str(r)[:120])
@@ -414,8 +444,7 @@ def main():
             t.check(name, False, str(e))
 
     # ---- 9. 音效选择 ---------------------------------------------------------
-    r = client.request("soundSelect", {"category": "notification", "source": "Builtin",
-                                       "kind": "SoftChime"})
+    r = client.request("soundSelect", {"category": "notification", "source": "Builtin", "kind": "SoftChime"})
     t.check("soundSelect", isinstance(r, dict), str(r)[:120])
     client.request("update", {"key": "NotificationSound", "value": "SoftChime"})
 

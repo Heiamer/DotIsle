@@ -49,9 +49,7 @@ inline bool isLatinDominant(std::wstring_view text) noexcept {
     size_t cjk = 0;
     size_t latin = 0;
     for (wchar_t ch : text) {
-        if ((ch >= 0x4E00 && ch <= 0x9FFF) ||
-            (ch >= 0x3040 && ch <= 0x30FF) ||
-            (ch >= 0xAC00 && ch <= 0xD7AF) ||
+        if ((ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3040 && ch <= 0x30FF) || (ch >= 0xAC00 && ch <= 0xD7AF) ||
             (ch >= 0x3400 && ch <= 0x4DBF)) {
             ++cjk;
         } else if ((ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9')) {
@@ -64,15 +62,9 @@ inline bool isLatinDominant(std::wstring_view text) noexcept {
 }
 
 /// 计算侧边吸附窗口位置、安全钳位 Y 比例、36dp 贴边竖胶囊矩形与向内展开的横向 Tier M/L 卡片矩形。
-inline Placement computePlacement(
-    RECT workArea,
-    bool rightEdge,
-    double yRatio,
-    float capsuleHeightDp,
-    float cardWidthDp,
-    float cardHeightDp,
-    double scale,
-    float capsuleWidthDp = kCapsuleWidth) noexcept {
+inline Placement computePlacement(RECT workArea, bool rightEdge, double yRatio, float capsuleHeightDp,
+                                  float cardWidthDp, float cardHeightDp, double scale,
+                                  float capsuleWidthDp = kCapsuleWidth) noexcept {
     scale = std::max(1.0, scale);
     const double workTop = static_cast<double>(workArea.top);
     const double workBottom = static_cast<double>(workArea.bottom);
@@ -94,9 +86,8 @@ inline Placement computePlacement(
 
     // 窗口 Y 轴定位确保竖胶囊与展开卡片均完整落在 workArea 内，绝不越过任务栏或顶边
     const double cardHPx = cardHeightDp * scale;
-    double desiredWinTopPx = stackUp
-        ? (capTopScreenPx + capHPx - (kCanvasHeight - 16.f) * scale)
-        : (capTopScreenPx - 16.f * scale);
+    double desiredWinTopPx =
+        stackUp ? (capTopScreenPx + capHPx - (kCanvasHeight - 16.f) * scale) : (capTopScreenPx - 16.f * scale);
     double minWinTop = workTop;
     double maxWinTop = std::max(minWinTop, workBottom - static_cast<double>(winH));
     int winY = static_cast<int>(std::llround(std::clamp(desiredWinTopPx, minWinTop, maxWinTop)));
@@ -106,12 +97,8 @@ inline Placement computePlacement(
     const float capW = std::clamp(capsuleWidthDp, 6.f, 64.f);
     const float capX = rightEdge ? (kCanvasWidth - capW) : 0.f;
 
-    const float cardX = rightEdge
-        ? (kCanvasWidth - kCardEdgeGap - cardWidthDp)
-        : kCardEdgeGap;
-    float cardY = stackUp
-        ? (capY + capsuleHeightDp - cardHeightDp)
-        : capY;
+    const float cardX = rightEdge ? (kCanvasWidth - kCardEdgeGap - cardWidthDp) : kCardEdgeGap;
+    float cardY = stackUp ? (capY + capsuleHeightDp - cardHeightDp) : capY;
     cardY = std::clamp(cardY, 8.f, kCanvasHeight - cardHeightDp - 8.f);
 
     Placement out{};
@@ -119,7 +106,8 @@ inline Placement computePlacement(
     out.winY = winY;
     out.winW = winW;
     out.winH = winH;
-    out.clampedYRatio = (maxTopPx > minTopPx) ? std::clamp((capTopScreenPx - minTopPx) / (maxTopPx - minTopPx), 0.0, 1.0) : 0.0;
+    out.clampedYRatio =
+        (maxTopPx > minTopPx) ? std::clamp((capTopScreenPx - minTopPx) / (maxTopPx - minTopPx), 0.0, 1.0) : 0.0;
     out.rightEdge = rightEdge;
     out.stackUp = stackUp;
     out.capsule = {capX, capY, capW, capsuleHeightDp};

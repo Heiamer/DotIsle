@@ -1,4 +1,5 @@
 """A/B production presentation under isolated, reproducible active workloads."""
+
 import argparse
 import json
 import statistics
@@ -18,9 +19,14 @@ def run(runtime, root, scenario, material, seconds, *, lyric_glow=None):
         app.write_settings()
         path = app.data / 'settings.json'
         settings = json.loads(path.read_text(encoding='utf-8'))
-        settings.update(StartupSignatureEnabled=False, StartupGreetingEnabled=False,
-                        WeatherAlertsEnabled=False, IslandMaterial=material, IslandSizeMode='Classic',
-                        AllowedSources=['LyricIsland.Verify13'])
+        settings.update(
+            StartupSignatureEnabled=False,
+            StartupGreetingEnabled=False,
+            WeatherAlertsEnabled=False,
+            IslandMaterial=material,
+            IslandSizeMode='Classic',
+            AllowedSources=['LyricIsland.Verify13'],
+        )
         if is_music and lyric_glow is not None:
             settings['MusicLyricGlow'] = lyric_glow
         path.write_text(json.dumps(settings), encoding='utf-8')
@@ -60,12 +66,16 @@ def run(runtime, root, scenario, material, seconds, *, lyric_glow=None):
         assert frames > 0 and last['rendererGeneration'] == first['rendererGeneration'], last
         shot = app.data / 'expanded.png'
         assert app.request('debugSnapshot', str(shot))['success'] and shot.stat().st_size > 0
-        return dict(privateBytes=statistics.median(x[1] for x in rows),
-                    workingSetBytes=statistics.median(x[2] for x in rows),
-                    maxSamplePrivateBytes=max(x[1] for x in rows),
-                    cpuMsPerSecond=(rows[-1][0] - cpu) / elapsed,
-                    framesPerSecond=frames / elapsed,
-                    samples=rows, screenshot=str(shot), log=str(app.data / 'process.log'))
+        return dict(
+            privateBytes=statistics.median(x[1] for x in rows),
+            workingSetBytes=statistics.median(x[2] for x in rows),
+            maxSamplePrivateBytes=max(x[1] for x in rows),
+            cpuMsPerSecond=(rows[-1][0] - cpu) / elapsed,
+            framesPerSecond=frames / elapsed,
+            samples=rows,
+            screenshot=str(shot),
+            log=str(app.data / 'process.log'),
+        )
     finally:
         app.stop()
 
@@ -89,9 +99,14 @@ if __name__ == '__main__':
         for scenario in ('timer', 'music'):
             results = output['workloads'].setdefault(f'{scenario}/{material}', {})
             for trial in range(cli.runs):
-                for label, runtime in (variants if trial % 2 == 0 else variants[::-1]):
+                for label, runtime in variants if trial % 2 == 0 else variants[::-1]:
                     result = run(runtime, dest.parent / 'active-data', scenario, material, cli.seconds)
                     results.setdefault(label, []).append(result)
-                    print(label, scenario, material, {k: round(v, 2) for k, v in result.items()
-                                                       if isinstance(v, (int, float))}, flush=True)
+                    print(
+                        label,
+                        scenario,
+                        material,
+                        {k: round(v, 2) for k, v in result.items() if isinstance(v, (int, float))},
+                        flush=True,
+                    )
                     dest.write_text(json.dumps(output, indent=2), encoding='utf-8')

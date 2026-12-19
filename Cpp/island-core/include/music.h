@@ -9,7 +9,7 @@
 namespace island {
 struct Artwork {
     static constexpr unsigned side = 192;
-    std::array<unsigned char,side*side*4> pixels;
+    std::array<unsigned char, side * side * 4> pixels;
 };
 
 struct Playback {
@@ -24,64 +24,100 @@ struct Playback {
 };
 
 enum class Control {
-    none, surface, like, previous, play, next, audio, seek,
-    primary, auxiliary, cycle, translation, settings, sessionSwitch,
-    close, todoNew, todoManage, residentFocus, residentTodo, residentCenter, extensionFirst, extensionSecond, extensionThird, extensionFourth
+    none,
+    surface,
+    like,
+    previous,
+    play,
+    next,
+    audio,
+    seek,
+    primary,
+    auxiliary,
+    cycle,
+    translation,
+    settings,
+    sessionSwitch,
+    close,
+    todoNew,
+    todoManage,
+    residentFocus,
+    residentTodo,
+    residentCenter,
+    extensionFirst,
+    extensionSecond,
+    extensionThird,
+    extensionFourth
 };
-inline constexpr std::pair<unsigned,Control> panelButtons[]{
-    {35,Control::previous},{36,Control::play},{37,Control::next},{38,Control::translation},{39,Control::settings},{41,Control::like},{48,Control::audio}};
+inline constexpr std::pair<unsigned, Control> panelButtons[]{
+    {35, Control::previous}, {36, Control::play}, {37, Control::next}, {38, Control::translation},
+    {39, Control::settings}, {41, Control::like}, {48, Control::audio}};
 
-inline Control panelHit(const PanelGeometry& panel,float xpos,float ypos) {
-    for (auto [id,control] : panelButtons) if (panel.boxes[id].contains(xpos,ypos)) return control;
-    if (panel.boxes[6].contains(xpos,ypos)) return Control::seek;
+inline Control panelHit(const PanelGeometry& panel, float xpos, float ypos) {
+    for (auto [id, control] : panelButtons)
+        if (panel.boxes[id].contains(xpos, ypos)) return control;
+    if (panel.boxes[6].contains(xpos, ypos)) return Control::seek;
     return Control::surface;
 }
 
 inline Box extensionButtonBox(float w, float h, unsigned index, unsigned count) {
     if (count == 0 || index >= count || w < 72.f || h < 76.f) return {};
-    const float width = (w-36.f-8.f*(count-1))/count;
-    return {18.f+index*(width+8.f), h-43.f, width, 32.f};
+    const float width = (w - 36.f - 8.f * (count - 1)) / count;
+    return {18.f + index * (width + 8.f), h - 43.f, width, 32.f};
 }
 
 inline Control extensionButtonControl(unsigned index) {
     switch (index) {
-    case 0: return Control::extensionFirst;
-    case 1: return Control::extensionSecond;
-    case 2: return Control::extensionThird;
-    default: return Control::extensionFourth;
+    case 0:
+        return Control::extensionFirst;
+    case 1:
+        return Control::extensionSecond;
+    case 2:
+        return Control::extensionThird;
+    default:
+        return Control::extensionFourth;
     }
 }
 
 inline int extensionButtonIndex(Control control) {
     switch (control) {
-    case Control::extensionFirst: return 0;
-    case Control::extensionSecond: return 1;
-    case Control::extensionThird: return 2;
-    case Control::extensionFourth: return 3;
-    default: return -1;
+    case Control::extensionFirst:
+        return 0;
+    case Control::extensionSecond:
+        return 1;
+    case Control::extensionThird:
+        return 2;
+    case Control::extensionFourth:
+        return 3;
+    default:
+        return -1;
     }
 }
 
 inline std::wstring pluginActionKey(const Activity& card, Control control) {
     const int index = extensionButtonIndex(control);
-    if (index < 0 || static_cast<size_t>(index) >= card.buttons.size() || !card.buttons[static_cast<size_t>(index)].enabled) return {};
-    if (card.id.starts_with(L"plugin:")) return card.id.substr(7)+L"/"+card.buttons[static_cast<size_t>(index)].id;
-    if (card.id.starts_with(L"api:")) return card.id.substr(4)+L"/"+std::to_wstring(index);
+    if (index < 0 || static_cast<size_t>(index) >= card.buttons.size() ||
+        !card.buttons[static_cast<size_t>(index)].enabled)
+        return {};
+    if (card.id.starts_with(L"plugin:")) return card.id.substr(7) + L"/" + card.buttons[static_cast<size_t>(index)].id;
+    if (card.id.starts_with(L"api:")) return card.id.substr(4) + L"/" + std::to_wstring(index);
     return {};
 }
 
 struct ActivityLayout {
     static Control hit(const Activity& card, float w, float h, float x, float y) {
         for (unsigned index = 0; index < card.buttons.size(); ++index) {
-            if (extensionButtonBox(w,h,index,static_cast<unsigned>(card.buttons.size())).contains(x,y))
+            if (extensionButtonBox(w, h, index, static_cast<unsigned>(card.buttons.size())).contains(x, y))
                 return card.buttons[index].enabled ? extensionButtonControl(index) : Control::none;
         }
-        return hit(card.card,w,h,x,y,!card.primary.empty());
+        return hit(card.card, w, h, x, y, !card.primary.empty());
     }
     static Box closeBox(float w) { return {w - 40.f, 12.f, 22.f, 22.f}; }
     static Box todoNewBox(float w) { return {w - 98.f, 12.f, 52.f, 22.f}; }
     static Box todoFooterBox(float w, float h) { return {w - 98.f, h - 28.f, 80.f, 20.f}; }
-    static Box todoViewport(float w, float h) { return {18.f, 40.f, std::max(80.f, w - 36.f), std::max(64.f, h - 72.f)}; }
+    static Box todoViewport(float w, float h) {
+        return {18.f, 40.f, std::max(80.f, w - 36.f), std::max(64.f, h - 72.f)};
+    }
 
     static std::array<std::pair<Control, Box>, 3> timerButtons(float w, float h) {
         float x0 = std::min(146.f, w * 0.36f);
@@ -91,11 +127,9 @@ struct ActivityLayout {
         float sideW = std::max(44.f, std::floor((avail - primaryW - gap * 2.f) * 0.5f));
         float y = std::max(96.f, h - 16.f - 34.f);
         float thirdX = x0 + primaryW + gap + sideW + gap;
-        return {{
-            {Control::primary, {x0, y, primaryW, 34.f}},
-            {Control::auxiliary, {x0 + primaryW + gap, y, sideW, 34.f}},
-            {Control::settings, {thirdX, y, std::max(44.f, w - 20.f - thirdX), 34.f}}
-        }};
+        return {{{Control::primary, {x0, y, primaryW, 34.f}},
+                 {Control::auxiliary, {x0 + primaryW + gap, y, sideW, 34.f}},
+                 {Control::settings, {thirdX, y, std::max(44.f, w - 20.f - thirdX), 34.f}}}};
     }
 
     static std::array<std::pair<Control, Box>, 3> residentButtons(float w, float h) {
@@ -103,11 +137,9 @@ struct ActivityLayout {
         float bw = std::floor((w - 36.f - gap * 2.f) / 3.f);
         float y = h - 14.f - 34.f;
         float thirdX = 18.f + (bw + gap) * 2.f;
-        return {{
-            {Control::residentFocus, {18.f, y, bw, 34.f}},
-            {Control::residentTodo, {18.f + bw + gap, y, bw, 34.f}},
-            {Control::residentCenter, {thirdX, y, w - 18.f - thirdX, 34.f}}
-        }};
+        return {{{Control::residentFocus, {18.f, y, bw, 34.f}},
+                 {Control::residentTodo, {18.f + bw + gap, y, bw, 34.f}},
+                 {Control::residentCenter, {thirdX, y, w - 18.f - thirdX, 34.f}}}};
     }
 
     static Control hit(Card card, float w, float h, float xpos, float ypos, bool interactive) {
@@ -150,22 +182,27 @@ struct Button {
 struct MusicLayout {
     static constexpr float row = 128, railLeft = 63, railY = 84;
     float railWidth;
-    std::array<Button,5> buttons;
+    std::array<Button, 5> buttons;
 
-    MusicLayout(float width, float scale) : railWidth(width-railLeft*2) {
-        auto snap = [scale](float value) { return std::nearbyint(value*scale)/scale; };
-        float like = snap(45), play = snap(width/2), audio = snap(width-45);
-        buttons = {Button{Control::like,like,38}, {Control::previous,snap((like+play)/2),38},
-            {Control::play,play,52}, {Control::next,snap((play+audio)/2),38}, {Control::audio,audio,38}};
+    MusicLayout(float width, float scale) : railWidth(width - railLeft * 2) {
+        auto snap = [scale](float value) { return std::nearbyint(value * scale) / scale; };
+        float like = snap(45), play = snap(width / 2), audio = snap(width - 45);
+        buttons = {Button{Control::like, like, 38},
+                   {Control::previous, snap((like + play) / 2), 38},
+                   {Control::play, play, 52},
+                   {Control::next, snap((play + audio) / 2), 38},
+                   {Control::audio, audio, 38}};
     }
 
     static Box sessionBox(float width) { return {width - 122.f, 20.f, 70.f, 20.f}; }
 
     Control hit(float xpos, float ypos) const {
         if (sessionBox(railWidth + railLeft * 2.f).contains(xpos, ypos)) return Control::sessionSwitch;
-        if (std::abs(ypos-railY)<14 && xpos>=railLeft-4 && xpos<railLeft+railWidth+4) return Control::seek;
+        if (std::abs(ypos - railY) < 14 && xpos >= railLeft - 4 && xpos < railLeft + railWidth + 4)
+            return Control::seek;
         for (const auto& button : buttons) {
-            if (std::abs(xpos-button.center)<button.size/2 && std::abs(ypos-row)<button.size/2) return button.control;
+            if (std::abs(xpos - button.center) < button.size / 2 && std::abs(ypos - row) < button.size / 2)
+                return button.control;
         }
         return Control::surface;
     }
@@ -174,9 +211,9 @@ struct MusicLayout {
 struct Spring {
     double position, velocity = 0;
     double target = position, age = 0, origin = position;
-    std::optional<std::array<double,4>> trajectory{};
-    bool step(double destination, double seconds, bool opening,const Motion& motion) {
-        if (target != destination || trajectory!=motion.curve) {
+    std::optional<std::array<double, 4>> trajectory{};
+    bool step(double destination, double seconds, bool opening, const Motion& motion) {
+        if (target != destination || trajectory != motion.curve) {
             origin = position;
             trajectory = motion.curve;
             target = destination;
@@ -185,47 +222,54 @@ struct Spring {
         if (position == target && velocity == 0) return false;
         age += seconds;
         if (trajectory) {
-            auto duration = (opening ? motion.duration : motion.collapse)/1000;
-            if (age>=duration) { position = target; velocity = 0; return false; }
-            auto [firstX,firstY,secondX,secondY] = *trajectory;
-            auto cubic = [](double first,double second,double time) {
-                double back = 1-time;
-                return time*(3*back*back*first+time*(3*back*second+time));
+            auto duration = (opening ? motion.duration : motion.collapse) / 1000;
+            if (age >= duration) {
+                position = target;
+                velocity = 0;
+                return false;
+            }
+            auto [firstX, firstY, secondX, secondY] = *trajectory;
+            auto cubic = [](double first, double second, double time) {
+                double back = 1 - time;
+                return time * (3 * back * back * first + time * (3 * back * second + time));
             };
             double low = 0, high = 1;
-            for (int index=0; index<28; ++index) {
-                auto mid = (low+high)/2;
-                if (cubic(firstX,secondX,mid)<age/duration) low = mid;
-                else high = mid;
+            for (int index = 0; index < 28; ++index) {
+                auto mid = (low + high) / 2;
+                if (cubic(firstX, secondX, mid) < age / duration)
+                    low = mid;
+                else
+                    high = mid;
             }
-            auto next = std::lerp(origin,target,cubic(firstY,secondY,(low+high)/2));
-            velocity = seconds>0 ? (next-position)/seconds : 0;
+            auto next = std::lerp(origin, target, cubic(firstY, secondY, (low + high) / 2));
+            velocity = seconds > 0 ? (next - position) / seconds : 0;
             position = next;
             return true;
         }
-        const double frequency = std::sqrt(motion.stiffness/motion.mass)*360.0/(opening ? motion.duration : motion.collapse);
-        const double ratio = std::max(1.,motion.damping/(2*std::sqrt(motion.stiffness*motion.mass)));
-        const double factor = ratio+std::sqrt(ratio*ratio-1);
-        if (age >= 12.0*factor/frequency) {
+        const double frequency =
+            std::sqrt(motion.stiffness / motion.mass) * 360.0 / (opening ? motion.duration : motion.collapse);
+        const double ratio = std::max(1., motion.damping / (2 * std::sqrt(motion.stiffness * motion.mass)));
+        const double factor = ratio + std::sqrt(ratio * ratio - 1);
+        if (age >= 12.0 * factor / frequency) {
             position = target;
             velocity = 0;
             return false;
         }
-        double offset = position-target;
-        if (factor>1.00001) {
-            double slow = frequency/factor, fast = frequency*factor;
-            double first = (velocity+fast*offset)/(fast-slow);
-            double second = (offset-first)*std::exp(-fast*seconds);
-            first *= std::exp(-slow*seconds);
-            position = target+first+second;
-            velocity = -slow*first-fast*second;
+        double offset = position - target;
+        if (factor > 1.00001) {
+            double slow = frequency / factor, fast = frequency * factor;
+            double first = (velocity + fast * offset) / (fast - slow);
+            double second = (offset - first) * std::exp(-fast * seconds);
+            first *= std::exp(-slow * seconds);
+            position = target + first + second;
+            velocity = -slow * first - fast * second;
             return true;
         }
-        double linear = velocity+frequency*offset;
-        double decay = std::exp(-frequency*seconds);
-        position = target+(offset+linear*seconds)*decay;
-        velocity = (velocity-frequency*linear*seconds)*decay;
+        double linear = velocity + frequency * offset;
+        double decay = std::exp(-frequency * seconds);
+        position = target + (offset + linear * seconds) * decay;
+        velocity = (velocity - frequency * linear * seconds) * decay;
         return true;
     }
 };
-}
+} // namespace island

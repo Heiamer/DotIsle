@@ -74,13 +74,17 @@ ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rec
     const float l = rect.left, t = rect.top, ri = rect.right, b = rect.bottom;
     sink->BeginFigure(D2D1::Point2F(l + extX, t), D2D1_FIGURE_BEGIN_FILLED);
     sink->AddLine(D2D1::Point2F(ri - extX, t));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri - cX, t), D2D1::Point2F(ri, t + cY), D2D1::Point2F(ri, t + extY)));
+    sink->AddBezier(
+        D2D1::BezierSegment(D2D1::Point2F(ri - cX, t), D2D1::Point2F(ri, t + cY), D2D1::Point2F(ri, t + extY)));
     sink->AddLine(D2D1::Point2F(ri, b - extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri, b - cY), D2D1::Point2F(ri - cX, b), D2D1::Point2F(ri - extX, b)));
+    sink->AddBezier(
+        D2D1::BezierSegment(D2D1::Point2F(ri, b - cY), D2D1::Point2F(ri - cX, b), D2D1::Point2F(ri - extX, b)));
     sink->AddLine(D2D1::Point2F(l + extX, b));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l + cX, b), D2D1::Point2F(l, b - cY), D2D1::Point2F(l, b - extY)));
+    sink->AddBezier(
+        D2D1::BezierSegment(D2D1::Point2F(l + cX, b), D2D1::Point2F(l, b - cY), D2D1::Point2F(l, b - extY)));
     sink->AddLine(D2D1::Point2F(l, t + extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l, t + cY), D2D1::Point2F(l + cX, t), D2D1::Point2F(l + extX, t)));
+    sink->AddBezier(
+        D2D1::BezierSegment(D2D1::Point2F(l, t + cY), D2D1::Point2F(l + cX, t), D2D1::Point2F(l + extX, t)));
     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
     if (FAILED(sink->Close())) return nullptr;
     return geo;
@@ -115,7 +119,8 @@ std::wstring sha256File(const fs::path& file) {
     BCryptCloseAlgorithmProvider(alg, 0);
     if (!ok) return {};
     std::wstring hex;
-    for (auto b : digest) hex += std::format(L"{:02x}", b);
+    for (auto b : digest)
+        hex += std::format(L"{:02x}", b);
     return hex;
 }
 
@@ -123,11 +128,21 @@ void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<u
     if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
     HDC screenDc = GetDC(nullptr);
     if (!screenDc) return;
-    struct ScreenDcGuard { HDC dc; ~ScreenDcGuard() { if (dc) ReleaseDC(nullptr, dc); } } screenGuard{screenDc};
+    struct ScreenDcGuard {
+        HDC dc;
+        ~ScreenDcGuard() {
+            if (dc) ReleaseDC(nullptr, dc);
+        }
+    } screenGuard{screenDc};
 
     HDC memDc = CreateCompatibleDC(screenDc);
     if (!memDc) return;
-    struct MemDcGuard { HDC dc; ~MemDcGuard() { if (dc) DeleteDC(dc); } } memGuard{memDc};
+    struct MemDcGuard {
+        HDC dc;
+        ~MemDcGuard() {
+            if (dc) DeleteDC(dc);
+        }
+    } memGuard{memDc};
 
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -139,7 +154,12 @@ void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<u
     void* bits = nullptr;
     HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
     if (!dib) return;
-    struct DibGuard { HBITMAP bmp; ~DibGuard() { if (bmp) DeleteObject(bmp); } } dibGuard{dib};
+    struct DibGuard {
+        HBITMAP bmp;
+        ~DibGuard() {
+            if (bmp) DeleteObject(bmp);
+        }
+    } dibGuard{dib};
 
     if (bits) {
         std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
@@ -153,7 +173,8 @@ void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<u
     }
 }
 
-void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw, AppCtx& ctx, std::vector<uint8_t>& pixels) {
+void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw, AppCtx& ctx,
+                 std::vector<uint8_t>& pixels) {
     UiState s;
     {
         std::scoped_lock lock(ctx.mu);
@@ -162,8 +183,9 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     const float timeMs = static_cast<float>(GetTickCount64() - ctx.startMs);
     ComPtr<IWICBitmap> bmp;
     if (FAILED(wic->CreateBitmap(ctx.pxW, ctx.pxH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bmp))) return;
-    auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f * ctx.dpiScale, 96.f * ctx.dpiScale);
+    auto props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.f * ctx.dpiScale, 96.f * ctx.dpiScale);
     ComPtr<ID2D1RenderTarget> rt;
     if (FAILED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), props, &rt))) return;
     rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -171,9 +193,11 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
 
     ComPtr<ID2D1SolidColorBrush> brush;
     rt->CreateSolidColorBrush(D2D1::ColorF(0xffffffu, 1.f), &brush);
-    auto makeFmt = [&](float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT al = DWRITE_TEXT_ALIGNMENT_LEADING, bool wrap = false) {
+    auto makeFmt = [&](float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT al = DWRITE_TEXT_ALIGNMENT_LEADING,
+                       bool wrap = false) {
         ComPtr<IDWriteTextFormat> f;
-        dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"zh-CN", &f);
+        dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                             sz, L"zh-CN", &f);
         if (f) {
             f->SetTextAlignment(al);
             f->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -196,7 +220,10 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     // 外缘柔和投影
     for (int i = 0; i < 4; ++i) {
         float expand = 2.f + i * 3.5f;
-        if (auto sh = makeSquircle(d2d, D2D1::RectF(card.left - expand, card.top - expand * 0.4f + 4.f, card.right + expand, card.bottom + expand + 4.f), kCardR + expand * 0.5f)) {
+        if (auto sh = makeSquircle(d2d,
+                                   D2D1::RectF(card.left - expand, card.top - expand * 0.4f + 4.f, card.right + expand,
+                                               card.bottom + expand + 4.f),
+                                   kCardR + expand * 0.5f)) {
             brush->SetColor(D2D1::ColorF(0x000000u, 0.10f * (4 - i) / 4.f));
             rt->FillGeometry(sh.Get(), brush.Get());
         }
@@ -213,7 +240,9 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         };
         if (squircle && SUCCEEDED(rt->CreateGradientStopCollection(gs, ARRAYSIZE(gs), &stops))) {
             ComPtr<ID2D1LinearGradientBrush> grad;
-            if (SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, card.top), D2D1::Point2F(0, card.bottom)), stops.Get(), &grad))) {
+            if (SUCCEEDED(rt->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, card.top), D2D1::Point2F(0, card.bottom)),
+                    stops.Get(), &grad))) {
                 rt->FillGeometry(squircle.Get(), grad.Get());
             }
         }
@@ -221,7 +250,8 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
 
     // 顶部 1px 中性细玻璃丝光（仿 Rust update_card.rs top_filament）
     brush->SetColor(D2D1::ColorF(0xffffffu, 0.24f));
-    rt->DrawLine(D2D1::Point2F(card.left + 28.f, card.top + 1.2f), D2D1::Point2F(card.right - 28.f, card.top + 1.2f), brush.Get(), 1.f);
+    rt->DrawLine(D2D1::Point2F(card.left + 28.f, card.top + 1.2f), D2D1::Point2F(card.right - 28.f, card.top + 1.2f),
+                 brush.Get(), 1.f);
 
     // 左侧 44x44 圆角 14px 中性玻璃图标座 + 灵动岛胶囊微标
     const float pad = 24.f;
@@ -229,9 +259,12 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     brush->SetColor(D2D1::ColorF(0xffffffu, 0.10f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, ty, tx + tile, ty + tile), 14.f, 14.f), brush.Get());
     brush->SetColor(D2D1::ColorF(0xffffffu, 0.12f));
-    rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 0.5f, ty + 0.5f, tx + tile - 0.5f, ty + tile - 0.5f), 13.5f, 13.5f), brush.Get(), 1.f);
+    rt->DrawRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(tx + 0.5f, ty + 0.5f, tx + tile - 0.5f, ty + tile - 0.5f), 13.5f, 13.5f),
+        brush.Get(), 1.f);
     brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
-    rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 10.f, ty + 16.f, tx + 34.f, ty + 28.f), 6.f, 6.f), brush.Get());
+    rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 10.f, ty + 16.f, tx + 34.f, ty + 28.f), 6.f, 6.f),
+                             brush.Get());
 
     // 两级标题与副标题（完全对齐 Rust update_card.rs 像素坐标）
     const float textX = tx + tile + 14.f;
@@ -239,19 +272,23 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     if (fLabel) {
         brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.95f));
         static constexpr std::wstring_view kHdr = L"软件更新";
-        rt->DrawText(kHdr.data(), static_cast<UINT32>(kHdr.size()), fLabel.Get(), D2D1::RectF(textX, ty + 1.f, rightEdge - 64.f, ty + 18.f), brush.Get());
+        rt->DrawText(kHdr.data(), static_cast<UINT32>(kHdr.size()), fLabel.Get(),
+                     D2D1::RectF(textX, ty + 1.f, rightEdge - 64.f, ty + 18.f), brush.Get());
     }
     if (fTitle) {
         brush->SetColor(D2D1::ColorF(s.failed ? 0xff6961u : 0xffffffu, 0.98f));
-        rt->DrawText(s.title.data(), static_cast<UINT32>(s.title.size()), fTitle.Get(), D2D1::RectF(textX, ty + 18.f, rightEdge - 40.f, ty + 40.f), brush.Get());
+        rt->DrawText(s.title.data(), static_cast<UINT32>(s.title.size()), fTitle.Get(),
+                     D2D1::RectF(textX, ty + 18.f, rightEdge - 40.f, ty + 40.f), brush.Get());
     }
     if (fSub) {
         brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.92f));
-        rt->DrawText(s.subtitle.data(), static_cast<UINT32>(s.subtitle.size()), fSub.Get(), D2D1::RectF(textX, ty + 44.f, rightEdge, ty + 82.f), brush.Get());
+        rt->DrawText(s.subtitle.data(), static_cast<UINT32>(s.subtitle.size()), fSub.Get(),
+                     D2D1::RectF(textX, ty + 44.f, rightEdge, ty + 82.f), brush.Get());
     }
     if (!s.value.empty() && fRight) {
         brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
-        rt->DrawText(s.value.data(), static_cast<UINT32>(s.value.size()), fRight.Get(), D2D1::RectF(rightEdge - 72.f, ty + 2.f, rightEdge, ty + 20.f), brush.Get());
+        rt->DrawText(s.value.data(), static_cast<UINT32>(s.value.size()), fRight.Get(),
+                     D2D1::RectF(rightEdge - 72.f, ty + 2.f, rightEdge, ty + 20.f), brush.Get());
     }
     if (s.progress >= 1.f) {
         float cx = rightEdge - 14.f, cy = ty + tile * 0.5f;
@@ -268,7 +305,8 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     const float barW = kCardW - pad * 2.f;
     const float barH = 4.f;
     brush->SetColor(D2D1::ColorF(0xffffffu, 0.16f));
-    rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + barW, barY + barH), 2.f, 2.f), brush.Get());
+    rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + barW, barY + barH), 2.f, 2.f),
+                             brush.Get());
 
     auto drawFlare = [&](float hx, float cy, float rx, float ry) {
         D2D1_GRADIENT_STOP fs[] = {
@@ -279,7 +317,8 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         ComPtr<ID2D1GradientStopCollection> sc;
         ComPtr<ID2D1RadialGradientBrush> rb;
         if (SUCCEEDED(rt->CreateGradientStopCollection(fs, 3, &sc)) &&
-            SUCCEEDED(rt->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(hx, cy), D2D1::Point2F(), rx, ry), sc.Get(), &rb))) {
+            SUCCEEDED(rt->CreateRadialGradientBrush(
+                D2D1::RadialGradientBrushProperties(D2D1::Point2F(hx, cy), D2D1::Point2F(), rx, ry), sc.Get(), &rb))) {
             rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(hx, cy), rx, ry), rb.Get());
         }
     };
@@ -289,7 +328,8 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         if (frac > 0.005f) {
             float fw = barW * frac;
             brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
-            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + fw, barY + barH), 2.f, 2.f), brush.Get());
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + fw, barY + barH), 2.f, 2.f),
+                                     brush.Get());
             drawFlare(barX + fw - 4.f, barY + barH * 0.5f, 22.f, 8.f);
         }
     } else {
@@ -298,19 +338,23 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         float hx = barX + (barW - headW) * ease;
         drawFlare(hx + headW * 0.5f, barY + barH * 0.5f, headW * 0.72f, 10.f);
         brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f), brush.Get());
+        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f),
+                                 brush.Get());
     }
 
     // 底部状态栏
     if (fFoot) {
         brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.85f));
         static constexpr std::wstring_view kSvc = L"点屿更新服务";
-        rt->DrawText(kSvc.data(), static_cast<UINT32>(kSvc.size()), fFoot.Get(), D2D1::RectF(barX, card.bottom - 34.f, barX + 160.f, card.bottom - 14.f), brush.Get());
+        rt->DrawText(kSvc.data(), static_cast<UINT32>(kSvc.size()), fFoot.Get(),
+                     D2D1::RectF(barX, card.bottom - 34.f, barX + 160.f, card.bottom - 14.f), brush.Get());
     }
     if (fFootR) {
         brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.85f));
-        std::wstring_view hint = s.failed ? L"原程序已保留" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
-        rt->DrawText(hint.data(), static_cast<UINT32>(hint.size()), fFootR.Get(), D2D1::RectF(rightEdge - 180.f, card.bottom - 34.f, rightEdge, card.bottom - 14.f), brush.Get());
+        std::wstring_view hint =
+            s.failed ? L"原程序已保留" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
+        rt->DrawText(hint.data(), static_cast<UINT32>(hint.size()), fFootR.Get(),
+                     D2D1::RectF(rightEdge - 180.f, card.bottom - 34.f, rightEdge, card.bottom - 14.f), brush.Get());
     }
 
     // 卡片 1px 外缘微光学边
@@ -332,7 +376,8 @@ bool runCommandWait(const std::wstring& cmdLine) {
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si,
+                        &pi)) {
         return false;
     }
     WaitForSingleObject(pi.hProcess, 120000);
@@ -358,7 +403,8 @@ fs::path resolvePayloadRoot(const fs::path& extractedDir) {
 
 std::string toUtf8(const std::wstring& text) {
     if (text.empty()) return {};
-    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    const int length =
+        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
     if (length <= 0) return {};
     std::string out(static_cast<size_t>(length), '\0');
     WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length, nullptr, nullptr);
@@ -375,7 +421,8 @@ std::wstring fromUtf8(const std::string& text) {
 }
 
 std::wstring lowerCopy(std::wstring text) {
-    for (auto& ch : text) ch = static_cast<wchar_t>(towlower(ch));
+    for (auto& ch : text)
+        ch = static_cast<wchar_t>(towlower(ch));
     return text;
 }
 
@@ -394,7 +441,8 @@ public:
         SYSTEMTIME st{};
         GetLocalTime(&st);
         wchar_t name[128]{};
-        swprintf_s(name, L"updater-%s-%04u%02u%02u-%02u%02u%02u.log", version.c_str(), st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        swprintf_s(name, L"updater-%s-%04u%02u%02u-%02u%02u%02u.log", version.c_str(), st.wYear, st.wMonth, st.wDay,
+                   st.wHour, st.wMinute, st.wSecond);
         path = dir / name;
     }
     void write(const std::wstring& text) {
@@ -410,6 +458,7 @@ public:
         ofs.write(line.data(), static_cast<std::streamsize>(line.size()));
     }
     fs::path path;
+
 private:
     std::mutex mu;
 };
@@ -418,11 +467,15 @@ class JsonScanner {
 public:
     explicit JsonScanner(std::string_view text) : s(text) {}
     void ws() {
-        while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\n' || s[pos] == '\r' || s[pos] == '\t')) ++pos;
+        while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\n' || s[pos] == '\r' || s[pos] == '\t'))
+            ++pos;
     }
     bool consume(char c) {
         ws();
-        if (pos < s.size() && s[pos] == c) { ++pos; return true; }
+        if (pos < s.size() && s[pos] == c) {
+            ++pos;
+            return true;
+        }
         return false;
     }
     bool string(std::string& out) {
@@ -433,41 +486,66 @@ public:
         while (pos < s.size()) {
             const char c = s[pos++];
             if (c == '"') return true;
-            if (c != '\\') { out.push_back(c); continue; }
+            if (c != '\\') {
+                out.push_back(c);
+                continue;
+            }
             if (pos >= s.size()) return false;
             const char esc = s[pos++];
             switch (esc) {
-                case '"': out.push_back('"'); break;
-                case '\\': out.push_back('\\'); break;
-                case '/': out.push_back('/'); break;
-                case 'b': out.push_back('\b'); break;
-                case 'f': out.push_back('\f'); break;
-                case 'n': out.push_back('\n'); break;
-                case 'r': out.push_back('\r'); break;
-                case 't': out.push_back('\t'); break;
-                case 'u': {
-                    if (pos + 4 > s.size()) return false;
-                    unsigned code = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        const char h = s[pos++];
-                        code <<= 4;
-                        if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
-                        else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
-                        else return false;
-                    }
-                    if (code < 0x80) out.push_back(static_cast<char>(code));
-                    else if (code < 0x800) {
-                        out.push_back(static_cast<char>(0xC0 | (code >> 6)));
-                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                    } else {
-                        out.push_back(static_cast<char>(0xE0 | (code >> 12)));
-                        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                    }
-                    break;
+            case '"':
+                out.push_back('"');
+                break;
+            case '\\':
+                out.push_back('\\');
+                break;
+            case '/':
+                out.push_back('/');
+                break;
+            case 'b':
+                out.push_back('\b');
+                break;
+            case 'f':
+                out.push_back('\f');
+                break;
+            case 'n':
+                out.push_back('\n');
+                break;
+            case 'r':
+                out.push_back('\r');
+                break;
+            case 't':
+                out.push_back('\t');
+                break;
+            case 'u': {
+                if (pos + 4 > s.size()) return false;
+                unsigned code = 0;
+                for (int i = 0; i < 4; ++i) {
+                    const char h = s[pos++];
+                    code <<= 4;
+                    if (h >= '0' && h <= '9')
+                        code |= static_cast<unsigned>(h - '0');
+                    else if (h >= 'a' && h <= 'f')
+                        code |= static_cast<unsigned>(h - 'a' + 10);
+                    else if (h >= 'A' && h <= 'F')
+                        code |= static_cast<unsigned>(h - 'A' + 10);
+                    else
+                        return false;
                 }
-                default: return false;
+                if (code < 0x80)
+                    out.push_back(static_cast<char>(code));
+                else if (code < 0x800) {
+                    out.push_back(static_cast<char>(0xC0 | (code >> 6)));
+                    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+                } else {
+                    out.push_back(static_cast<char>(0xE0 | (code >> 12)));
+                    out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+                }
+                break;
+            }
+            default:
+                return false;
             }
         }
         return false;
@@ -486,7 +564,10 @@ public:
         ws();
         if (pos >= s.size()) return false;
         const char c = s[pos];
-        if (c == '"') { std::string tmp; return string(tmp); }
+        if (c == '"') {
+            std::string tmp;
+            return string(tmp);
+        }
         if (c == '{') {
             ++pos;
             if (consume('}')) return true;
@@ -507,10 +588,12 @@ public:
             }
         }
         const size_t start = pos;
-        while (pos < s.size() && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' &&
-               s[pos] != ' ' && s[pos] != '\n' && s[pos] != '\r' && s[pos] != '\t') ++pos;
+        while (pos < s.size() && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' && s[pos] != ' ' && s[pos] != '\n' &&
+               s[pos] != '\r' && s[pos] != '\t')
+            ++pos;
         return pos > start;
     }
+
 private:
     std::string_view s;
     size_t pos = 0;
@@ -528,7 +611,10 @@ RuntimeInventory parseInventory(std::string_view raw) {
     RuntimeInventory inv;
     JsonScanner js(raw);
     if (!js.consume('{')) return inv;
-    if (js.consume('}')) { inv.present = true; return inv; }
+    if (js.consume('}')) {
+        inv.present = true;
+        return inv;
+    }
     for (;;) {
         std::string key;
         if (!js.string(key) || !js.consume(':')) return inv;
@@ -556,7 +642,8 @@ RuntimeInventory parseInventory(std::string_view raw) {
                     break;
                 }
             }
-        } else if (!js.skipValue()) return inv;
+        } else if (!js.skipValue())
+            return inv;
         if (js.consume(',')) continue;
         if (!js.consume('}')) return inv;
         break;
@@ -577,28 +664,53 @@ bool safeRelative(const fs::path& rel) {
 bool collectFiles(const fs::path& root, std::vector<fs::path>& files, std::wstring& err) {
     std::error_code ec;
     fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-    if (ec) { err = L"无法读取更新包目录"; return false; }
+    if (ec) {
+        err = L"无法读取更新包目录";
+        return false;
+    }
     for (; it != end; it.increment(ec)) {
-        if (ec) { err = L"遍历更新包失败"; return false; }
+        if (ec) {
+            err = L"遍历更新包失败";
+            return false;
+        }
         std::error_code sec;
         const auto status = fs::symlink_status(it->path(), sec);
-        if (sec) { err = L"读取更新包文件状态失败"; return false; }
-        if (fs::is_symlink(status)) { err = L"更新包包含链接，已拒绝"; return false; }
+        if (sec) {
+            err = L"读取更新包文件状态失败";
+            return false;
+        }
+        if (fs::is_symlink(status)) {
+            err = L"更新包包含链接，已拒绝";
+            return false;
+        }
         if (!fs::is_regular_file(status)) continue;
         const fs::path rel = fs::relative(it->path(), root, sec);
-        if (sec || !safeRelative(rel)) { err = L"更新包包含无效路径"; return false; }
+        if (sec || !safeRelative(rel)) {
+            err = L"更新包包含无效路径";
+            return false;
+        }
         files.push_back(rel);
     }
-    if (ec) { err = L"遍历更新包失败"; return false; }
+    if (ec) {
+        err = L"遍历更新包失败";
+        return false;
+    }
     return true;
 }
 
-bool validatePayload(const fs::path& root, const std::wstring& version, std::vector<fs::path>& files, std::wstring& err) {
+bool validatePayload(const fs::path& root, const std::wstring& version, std::vector<fs::path>& files,
+                     std::wstring& err) {
     std::error_code ec;
-    if (!fs::is_regular_file(root / L"LyricIsland.exe", ec)) { err = L"更新包缺少 LyricIsland.exe"; return false; }
+    if (!fs::is_regular_file(root / L"LyricIsland.exe", ec)) {
+        err = L"更新包缺少 LyricIsland.exe";
+        return false;
+    }
     if (!collectFiles(root, files, err)) return false;
     std::ifstream ifs(root / L"Assets" / L"RuntimeFiles.json", std::ios::binary);
-    if (!ifs) { err = L"更新包缺少 Assets/RuntimeFiles.json 校验清单"; return false; }
+    if (!ifs) {
+        err = L"更新包缺少 Assets/RuntimeFiles.json 校验清单";
+        return false;
+    }
     const std::string raw((std::istreambuf_iterator<char>(ifs)), {});
     const RuntimeInventory inv = parseInventory(raw);
     if (!inv.present || inv.schema != 1 || inv.product != L"DotIsle" || inv.version != version) {
@@ -612,16 +724,28 @@ bool validatePayload(const fs::path& root, const std::wstring& version, std::vec
             return false;
         }
         const fs::path rel(name);
-        if (!safeRelative(rel)) { err = L"更新包清单包含无效路径"; return false; }
+        if (!safeRelative(rel)) {
+            err = L"更新包清单包含无效路径";
+            return false;
+        }
         declared[lowerCopy(normalizeRelative(name))] = hash;
     }
-    if (declared.find(L"lyricisland.exe") == declared.end()) { err = L"更新包清单缺少 LyricIsland.exe"; return false; }
-    if (declared.size() + 1 != files.size()) { err = L"更新包文件与清单不符"; return false; }
+    if (declared.find(L"lyricisland.exe") == declared.end()) {
+        err = L"更新包清单缺少 LyricIsland.exe";
+        return false;
+    }
+    if (declared.size() + 1 != files.size()) {
+        err = L"更新包文件与清单不符";
+        return false;
+    }
     for (const auto& rel : files) {
         const std::wstring key = lowerCopy(rel.wstring());
         if (key == L"assets\\runtimefiles.json") continue;
         const auto it = declared.find(key);
-        if (it == declared.end()) { err = L"更新包包含清单外文件：" + rel.wstring(); return false; }
+        if (it == declared.end()) {
+            err = L"更新包包含清单外文件：" + rel.wstring();
+            return false;
+        }
         const std::wstring actual = sha256File(root / rel);
         if (actual.empty() || _wcsicmp(actual.c_str(), it->second.c_str()) != 0) {
             err = L"更新文件摘要不符：" + rel.wstring();
@@ -636,7 +760,8 @@ std::wstring normalizedDirectory(const fs::path& dir) {
     fs::path abs = fs::weakly_canonical(dir, ec);
     if (ec) abs = fs::absolute(dir, ec);
     std::wstring text = abs.lexically_normal().wstring();
-    while (text.size() > 3 && (text.back() == L'\\' || text.back() == L'/')) text.pop_back();
+    while (text.size() > 3 && (text.back() == L'\\' || text.back() == L'/'))
+        text.pop_back();
     return text;
 }
 
@@ -672,7 +797,9 @@ std::vector<DWORD> appProcessesInDirectory(const fs::path& targetDir) {
     return pids;
 }
 
-struct WindowCloseContext { DWORD pid; };
+struct WindowCloseContext {
+    DWORD pid;
+};
 
 BOOL CALLBACK closeProcessWindow(HWND window, LPARAM param) {
     DWORD pid = 0;
@@ -698,7 +825,10 @@ bool stopDirectoryProcesses(const fs::path& targetDir, UpdateLog& log, std::wstr
         WindowCloseContext context{pid};
         EnumWindows(closeProcessWindow, reinterpret_cast<LPARAM>(&context));
     }
-    if (waitNoAppProcesses(targetDir, 4000)) { log.write(L"同目录进程已退出"); return true; }
+    if (waitNoAppProcesses(targetDir, 4000)) {
+        log.write(L"同目录进程已退出");
+        return true;
+    }
     for (const DWORD pid : appProcessesInDirectory(targetDir)) {
         const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
         if (!process) continue;
@@ -706,7 +836,10 @@ bool stopDirectoryProcesses(const fs::path& targetDir, UpdateLog& log, std::wstr
         WaitForSingleObject(process, 2000);
         CloseHandle(process);
     }
-    if (waitNoAppProcesses(targetDir, 2500)) { log.write(L"已结束未退出的同目录进程"); return true; }
+    if (waitNoAppProcesses(targetDir, 2500)) {
+        log.write(L"已结束未退出的同目录进程");
+        return true;
+    }
     err = L"无法关闭同目录的点屿进程，请手动退出后重试";
     return false;
 }
@@ -714,7 +847,8 @@ bool stopDirectoryProcesses(const fs::path& targetDir, UpdateLog& log, std::wstr
 bool copyReplace(const fs::path& src, const fs::path& dst, std::wstring& err) {
     std::error_code ec;
     fs::create_directories(dst.parent_path(), ec);
-    fs::path temp = dst.parent_path() / (dst.filename().wstring() + L".dotisle-new-" + std::to_wstring(GetCurrentProcessId()));
+    fs::path temp =
+        dst.parent_path() / (dst.filename().wstring() + L".dotisle-new-" + std::to_wstring(GetCurrentProcessId()));
     fs::remove(temp, ec);
     ec.clear();
     fs::copy_file(src, temp, fs::copy_options::overwrite_existing, ec);
@@ -738,28 +872,36 @@ struct ChangedFile {
     bool existed = false;
 };
 
-void rollbackFiles(const fs::path& targetDir, const fs::path& backupDir, const std::vector<ChangedFile>& changed, UpdateLog& log) {
+void rollbackFiles(const fs::path& targetDir, const fs::path& backupDir, const std::vector<ChangedFile>& changed,
+                   UpdateLog& log) {
     for (auto it = changed.rbegin(); it != changed.rend(); ++it) {
         std::error_code ec;
         const fs::path dst = targetDir / it->rel;
         if (it->existed) {
             std::wstring err;
-            if (copyReplace(backupDir / it->rel, dst, err)) log.write(L"已回滚文件：" + it->rel.wstring());
-            else log.write(L"回滚文件失败：" + it->rel.wstring() + L" " + err);
+            if (copyReplace(backupDir / it->rel, dst, err))
+                log.write(L"已回滚文件：" + it->rel.wstring());
+            else
+                log.write(L"回滚文件失败：" + it->rel.wstring() + L" " + err);
         } else {
             ec.clear();
             fs::remove(dst, ec);
-            if (ec) log.write(L"回滚删除失败：" + it->rel.wstring());
-            else log.write(L"已移除新文件：" + it->rel.wstring());
+            if (ec)
+                log.write(L"回滚删除失败：" + it->rel.wstring());
+            else
+                log.write(L"已移除新文件：" + it->rel.wstring());
         }
     }
 }
 
 bool installFiles(const fs::path& srcRoot, const fs::path& targetDir, const fs::path& backupDir,
-                  const std::vector<fs::path>& files, UpdateLog& log,
-                  std::vector<ChangedFile>& changed, std::wstring& err) {
+                  const std::vector<fs::path>& files, UpdateLog& log, std::vector<ChangedFile>& changed,
+                  std::wstring& err) {
     for (const auto& rel : files) {
-        if (!safeRelative(rel)) { err = L"更新包包含无效路径"; return false; }
+        if (!safeRelative(rel)) {
+            err = L"更新包包含无效路径";
+            return false;
+        }
         if (_wcsicmp(rel.begin()->wstring().c_str(), L"Data") == 0) continue;
         const fs::path src = srcRoot / rel;
         const fs::path dst = targetDir / rel;
@@ -778,7 +920,10 @@ bool installFiles(const fs::path& srcRoot, const fs::path& targetDir, const fs::
             fs::create_directories(backup.parent_path(), ec);
             ec.clear();
             fs::copy_file(dst, backup, fs::copy_options::overwrite_existing, ec);
-            if (ec) { err = L"无法备份文件：" + rel.wstring(); return false; }
+            if (ec) {
+                err = L"无法备份文件：" + rel.wstring();
+                return false;
+            }
             if (!copyReplace(src, dst, err)) return false;
             changed.push_back(ChangedFile{rel, true});
         } else {
@@ -792,7 +937,8 @@ bool installFiles(const fs::path& srcRoot, const fs::path& targetDir, const fs::
 
 bool managedPath(const std::wstring& key) {
     const std::wstring lower = lowerCopy(key);
-    if (lower.empty() || lower.find(L"..") != std::wstring::npos || lower.find(L':') != std::wstring::npos) return false;
+    if (lower.empty() || lower.find(L"..") != std::wstring::npos || lower.find(L':') != std::wstring::npos)
+        return false;
     const auto slash = lower.find(L'\\');
     if (slash == std::wstring::npos) {
         return lower.ends_with(L".exe") || lower.ends_with(L".dll") || lower == L"readme.md" || lower == L"license" ||
@@ -804,9 +950,11 @@ bool managedPath(const std::wstring& key) {
     return first == L"assets" || first == L"licenses" || first == L"docs" || first == L"examples" || first == L"sdk";
 }
 
-void cleanupObsolete(const fs::path& targetDir, const RuntimeInventory& oldInv, const std::vector<fs::path>& newFiles, UpdateLog& log) {
+void cleanupObsolete(const fs::path& targetDir, const RuntimeInventory& oldInv, const std::vector<fs::path>& newFiles,
+                     UpdateLog& log) {
     std::set<std::wstring> keep;
-    for (const auto& rel : newFiles) keep.insert(lowerCopy(rel.wstring()));
+    for (const auto& rel : newFiles)
+        keep.insert(lowerCopy(rel.wstring()));
     std::error_code ec;
     for (const auto& [name, hash] : oldInv.files) {
         const std::wstring key = normalizeRelative(name);
@@ -841,7 +989,10 @@ std::wstring systemTarPath() {
 
 bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err) {
     std::error_code ec;
-    if (!fs::is_regular_file(exe, ec)) { err = L"找不到启动程序"; return false; }
+    if (!fs::is_regular_file(exe, ec)) {
+        err = L"找不到启动程序";
+        return false;
+    }
     std::wstring command = L"\"" + exe.wstring() + L"\"";
     std::vector<wchar_t> buffer(command.begin(), command.end());
     buffer.push_back(L'\0');
@@ -862,8 +1013,10 @@ bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool co
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    if (ok) log.write(L"已启动：" + exe.wstring());
-    else log.write(err);
+    if (ok)
+        log.write(L"已启动：" + exe.wstring());
+    else
+        log.write(err);
     return ok;
 }
 
@@ -883,13 +1036,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
-        if (a == L"--preview") previewMode = true;
-        else if (a == L"--apply") applyMode = true;
-        else if (a == L"--pid" && i + 1 < argc) parentPid = static_cast<DWORD>(_wtoi(argv[++i]));
-        else if (a == L"--target" && i + 1 < argc) targetDir = argv[++i];
-        else if (a == L"--package" && i + 1 < argc) packageFile = argv[++i];
-        else if (a == L"--version" && i + 1 < argc) version = argv[++i];
-        else if (a == L"--sha256" && i + 1 < argc) expectedSha = argv[++i];
+        if (a == L"--preview")
+            previewMode = true;
+        else if (a == L"--apply")
+            applyMode = true;
+        else if (a == L"--pid" && i + 1 < argc)
+            parentPid = static_cast<DWORD>(_wtoi(argv[++i]));
+        else if (a == L"--target" && i + 1 < argc)
+            targetDir = argv[++i];
+        else if (a == L"--package" && i + 1 < argc)
+            packageFile = argv[++i];
+        else if (a == L"--version" && i + 1 < argc)
+            version = argv[++i];
+        else if (a == L"--sha256" && i + 1 < argc)
+            expectedSha = argv[++i];
     }
     if (argv) LocalFree(argv);
 
@@ -911,11 +1071,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wc.lpszClassName = L"DotIsle.UpdaterOverlay.v1";
     RegisterClassW(&wc);
 
-    ctx.hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-        wc.lpszClassName, L"点屿更新服务", WS_POPUP | WS_VISIBLE,
-        ctx.winX, ctx.winY, static_cast<int>(ctx.pxW), static_cast<int>(ctx.pxH),
-        nullptr, nullptr, inst, nullptr);
+    ctx.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                               wc.lpszClassName, L"点屿更新服务", WS_POPUP | WS_VISIBLE, ctx.winX, ctx.winY,
+                               static_cast<int>(ctx.pxW), static_cast<int>(ctx.pxH), nullptr, nullptr, inst, nullptr);
     if (!ctx.hwnd) {
         CoUninitialize();
         return 1;
@@ -944,8 +1102,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
         UpdateLog log;
         log.open(targetDir, version);
-        log.write(L"开始安装 v" + version + L"，目标目录：" + targetDir.wstring() + L"，安装包：" + packageFile.wstring());
-        auto fail = [&](const std::wstring& title, const std::wstring& detail, const std::wstring& logMessage, int waitMs) {
+        log.write(L"开始安装 v" + version + L"，目标目录：" + targetDir.wstring() + L"，安装包：" +
+                  packageFile.wstring());
+        auto fail = [&](const std::wstring& title, const std::wstring& detail, const std::wstring& logMessage,
+                        int waitMs) {
             log.write(logMessage);
             setUi(title, detail, L"", 0.f, true);
             Sleep(waitMs);
@@ -957,7 +1117,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             setUi(L"正在准备安装 v" + version, L"等待点屿主程序保存数据并退出…", L"", -1.f);
             if (parentPid != 0) {
                 if (HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parentPid)) {
-                    if (WaitForSingleObject(hp, 15000) == WAIT_TIMEOUT) log.write(L"等待原主进程退出超时，将尝试关闭同目录进程");
+                    if (WaitForSingleObject(hp, 15000) == WAIT_TIMEOUT)
+                        log.write(L"等待原主进程退出超时，将尝试关闭同目录进程");
                     CloseHandle(hp);
                 }
             }
@@ -965,7 +1126,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
             // 2. SHA-256 校验
             setUi(L"正在校验更新包 v" + version, L"校验下载文件完整性，确保安全替换", L"20%", 0.20f);
-            if (expectedSha.size() != 64 || expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
+            if (expectedSha.size() != 64 ||
+                expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
                 fail(L"校验失败", L"缺少有效的更新包摘要，原程序保持不变", L"更新包摘要格式无效", 3000);
                 return;
             }
@@ -990,7 +1152,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             std::error_code ec;
             fs::remove_all(stageDir, ec);
             fs::create_directories(stageDir, ec);
-            const std::wstring extractCmd = std::format(L"\"{}\" -xf \"{}\" -C \"{}\"", systemTarPath(), packageFile.wstring(), stageDir.wstring());
+            const std::wstring extractCmd =
+                std::format(L"\"{}\" -xf \"{}\" -C \"{}\"", systemTarPath(), packageFile.wstring(), stageDir.wstring());
             if (!runCommandWait(extractCmd)) {
                 fs::remove_all(stageDir, ec);
                 fail(L"解压更新包失败", L"无法展开更新归档，原程序保持不变", L"解压更新包失败", 3500);
@@ -1064,7 +1227,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ComPtr<IDWriteFactory> dw;
     CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf());
-    DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
+    DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                        reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
 
     std::vector<uint8_t> pixels;
     MSG msg{};

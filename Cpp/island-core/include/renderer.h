@@ -11,9 +11,9 @@ constexpr float canvasWidth = 840, canvasHeight = 260, top = 14;
 constexpr float previewWidth = 560, layoutPadding = 20;
 struct Satellite {
     static constexpr float gap = 8, radius = 21;
-    static float center(float width) { return (canvasWidth+width)/2+gap+radius; }
-    static bool contains(float width,float xpos,float ypos) {
-        return std::hypot(xpos-width-gap-radius,ypos-radius)<=radius;
+    static float center(float width) { return (canvasWidth + width) / 2 + gap + radius; }
+    static bool contains(float width, float xpos, float ypos) {
+        return std::hypot(xpos - width - gap - radius, ypos - radius) <= radius;
     }
 };
 struct Frame {
@@ -24,7 +24,7 @@ struct Frame {
     float width = 250, height = 42, radius = 21, posY = top;
     float previewGap = 0;
     float wordFraction = 0;
-    float age = 0, rippleAge = 2, progress = 78.f/216;
+    float age = 0, rippleAge = 2, progress = 78.f / 216;
     bool alternate = false, playing = true, dual = false;
     bool liked = false, muted = false, bottom = false, layoutPreview = false;
     bool hiddenStrip = false;
@@ -42,8 +42,8 @@ struct Frame {
     bool sideDock = false;
     bool sideRight = false;
     bool sideExpanded = false;
-    bool sideStackUp = false; // 下半屏展开时自动向上堆叠，防止越过任务栏
-    bool sidePreview = false; // 拖动接近屏边 <24dp 时的半透明磁吸预览轮廓
+    bool sideStackUp = false;     // 下半屏展开时自动向上堆叠，防止越过任务栏
+    bool sidePreview = false;     // 拖动接近屏边 <24dp 时的半透明磁吸预览轮廓
     bool sideHiddenStrip = false; // 侧边右键隐藏：紧贴当前侧边边缘的竖向蓝色隐藏微条（6x72dp）
     bool topSnapPreview = false;  // 从侧边拖回屏幕顶部时在顶部显示的半透明蓝色预定位轮廓框
     float sideExpandMix = 0.f;    // 0 = 极窄贴边竖胶囊，1 = 横向 Tier M/L 标准卡片（弹簧 Morph）
@@ -67,14 +67,16 @@ class Renderer {
 public:
     Renderer();
     ~Renderer();
-    void ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor = nullptr, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
+    void ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor = nullptr, float surfaceWidth = canvasWidth,
+                        float surfaceHeight = canvasHeight);
     void SuspendRenderer();
     void PauseRenderer();
     void ResetRenderer();
     bool draw(const Frame& frame);
     float compactWidth(const Frame& frame);
-    std::wstring preview(const Frame& frame,const std::optional<ProgressPreview>& progress);
+    std::wstring preview(const Frame& frame, const std::optional<ProgressPreview>& progress);
     bool active() const { return resources != nullptr; }
+
 private:
     struct Resources;
     struct Device;
@@ -86,8 +88,9 @@ private:
 
 inline void check(HRESULT result, std::source_location location = std::source_location::current()) {
     if (FAILED(result)) {
-        std::fprintf(stderr,"%s:%u failed (0x%08lX)\n",location.file_name(),location.line(),static_cast<unsigned long>(result));
+        std::fprintf(stderr, "%s:%u failed (0x%08lX)\n", location.file_name(), location.line(),
+                     static_cast<unsigned long>(result));
         throw result;
     }
 }
-}
+} // namespace island

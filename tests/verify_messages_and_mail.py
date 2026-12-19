@@ -1,20 +1,21 @@
 """Synthetic DesktopToast snapshots and mail bridge checks against an isolated packaged island."""
-import base64
+
 import argparse
+import base64
 import json
-from pathlib import Path
 import time
 import uuid
+from pathlib import Path
 
 from verify_pomodoro import Runtime
-from verify_unified_center import stop, wait
-
 from verify_relay_balance import protect
+from verify_unified_center import stop, wait
 
 
 def verify_encrypted_mail(app, state, report):
     def encrypted(value, entropy=b'DotIsle.MailOtp.v1'):
         return {'sealed': base64.b64encode(protect(value, entropy)).decode('ascii')}
+
     ignored = app.request('mailOtp', encrypted({'subject': 'News', 'body': 'Issue 452316 is available'}))
     assert ignored == {'success': True, 'shown': False}, ignored
     mail = {'subject': '邮箱登录安全验证', 'body': '您的登录验证码为 452316，请勿转发。'}
@@ -29,11 +30,13 @@ def verify_encrypted_mail(app, state, report):
     for path in app.data.rglob('*'):
         if path.is_file() and path.suffix.lower() in {'.txt', '.json', '.log'}:
             assert mail['body'].encode('utf-8') not in path.read_bytes(), f'mail body persisted: {path.name}'
-    report['checks'].extend([
-        'Plaintext and wrong-context messages are rejected',
-        'DPAPI-protected fixture mail invokes the native verification card without touching clipboard',
-        'The code does not appear in settings state and the mail body is not written into app logs or settings',
-    ])
+    report['checks'].extend(
+        [
+            'Plaintext and wrong-context messages are rejected',
+            'DPAPI-protected fixture mail invokes the native verification card without touching clipboard',
+            'The code does not appear in settings state and the mail body is not written into app logs or settings',
+        ]
+    )
 
 
 def run(runtime, output, mail_only=False):
@@ -57,10 +60,17 @@ def run(runtime, output, mail_only=False):
         app.write_settings()
         path = app.data / 'settings.json'
         settings = json.loads(path.read_text(encoding='utf-8'))
-        settings.update(NotificationsEnabled=True, NotificationWhitelistEnabled=False,
-                        NotificationBlacklistEnabled=False, DingTalkMessageHintsEnabled=True,
-                        FeishuMessageHintsEnabled=True, VerificationCodeEnabled=True,
-                        StartupSignatureEnabled=False, StartupGreetingEnabled=False, Animation=False)
+        settings.update(
+            NotificationsEnabled=True,
+            NotificationWhitelistEnabled=False,
+            NotificationBlacklistEnabled=False,
+            DingTalkMessageHintsEnabled=True,
+            FeishuMessageHintsEnabled=True,
+            VerificationCodeEnabled=True,
+            StartupSignatureEnabled=False,
+            StartupGreetingEnabled=False,
+            Animation=False,
+        )
         path.write_text(json.dumps(settings), encoding='utf-8')
         emit(0, 'Feishu', 'Startup sender', 'Must not replay')
         app.launch(env={'LYRICISLAND_DESKTOP_TOAST_FIXTURE': str(snapshots), 'LOCALAPPDATA': str(fixture / 'Local')})
@@ -69,22 +79,29 @@ def run(runtime, output, mail_only=False):
             verify_encrypted_mail(app, state, report)
             report['success'] = True
             return report
-        wait(lambda: state()['notificationState'].get('desktopToast', {}).get('access') == 'listening', 'isolated notification reader')
+        wait(
+            lambda: state()['notificationState'].get('desktopToast', {}).get('access') == 'listening',
+            'isolated notification reader',
+        )
         assert not state()['notificationHistory'], 'Startup toast replayed'
         for seq, provider in enumerate(('DingTalk', 'Feishu'), 1):
             emit(seq, provider, 'Fixture sender', 'Actual fixture message')
+
             def content_visible():
                 seen = state()
                 c = seen['notificationContent'] or {}
                 return seen['notificationVisible'] and c.get('appId') == provider and c.get('bodyCharacters') == 22
+
             wait(content_visible, provider + ' content')
             wait(lambda: not state()['notificationVisible'], provider + ' content dismissed')
             report['checks'].append(provider + ' toast retains its actual message body')
         for seq, provider, title in [(3, 'DingTalk', '钉钉'), (4, 'Feishu', '飞书')]:
             emit(seq, provider, title, '您收到了一条新消息。')
             expected = title + '有新消息'
-            wait(lambda: (state().get('testMessageAlert') or {}).get('title') == expected,
-                 provider + ' metadata-only alert')
+            wait(
+                lambda: (state().get('testMessageAlert') or {}).get('title') == expected,
+                provider + ' metadata-only alert',
+            )
             assert not state()['notificationVisible']
             wait(lambda: not state().get('testMessageAlert'), provider + ' metadata alert dismissed')
             report['checks'].append(provider + ' generic toast does not fabricate message content')
@@ -114,6 +131,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--mail-only', action='store_true', help='Verify encrypted mail without the unrelated Windows toast listener')
+    parser.add_argument(
+        '--mail-only', action='store_true', help='Verify encrypted mail without the unrelated Windows toast listener'
+    )
     args = parser.parse_args()
     print(json.dumps(run(args.runtime, args.output, args.mail_only), ensure_ascii=False))

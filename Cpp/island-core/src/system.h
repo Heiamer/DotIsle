@@ -46,7 +46,8 @@ struct SystemMetrics {
     bool pdhDiskAttached = false;
 
     ~SystemMetrics();
-    void sample(ULONGLONG now, bool collectGpu = false, bool collectNet = false, bool collectDisk = false, bool collectMic = false);
+    void sample(ULONGLONG now, bool collectGpu = false, bool collectNet = false, bool collectDisk = false,
+                bool collectMic = false);
     bool toggleMicMute();
 };
 
@@ -55,4 +56,4 @@ struct Volume {
     bool muted = false;
     void apply(int delta = 0, bool toggle = false);
 };
-}
+} // namespace island

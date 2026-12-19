@@ -21,13 +21,15 @@ namespace {
 Text digest(std::string_view input) {
     std::array<BYTE, 32> bytes{};
     BCRYPT_ALG_HANDLE algorithm{};
-    require(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0)), L"SHA-256 不可用");
+    require(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0)),
+            L"SHA-256 不可用");
     auto status = BCryptHash(algorithm, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(input.data())),
                              static_cast<ULONG>(input.size()), bytes.data(), 32);
     BCryptCloseAlgorithmProvider(algorithm, 0);
     require(BCRYPT_SUCCESS(status), L"SHA-256 计算失败");
     Text hash;
-    for (auto byte : bytes) hash += std::format(L"{:02x}", byte);
+    for (auto byte : bytes)
+        hash += std::format(L"{:02x}", byte);
     return hash;
 }
 
@@ -71,14 +73,11 @@ struct ConsentDialog {
     int result = IDCANCEL;
     bool done = false;
 
-    D2D1_RECT_F bodyBox() const {
-        return D2D1::RectF(kPad, kHeaderH, kWidth - kPad, kHeight - kFooterH);
-    }
-    D2D1_RECT_F closeRect() const {
-        return D2D1::RectF(kWidth - 48.f, 18.f, kWidth - 18.f, 48.f);
-    }
+    D2D1_RECT_F bodyBox() const { return D2D1::RectF(kPad, kHeaderH, kWidth - kPad, kHeight - kFooterH); }
+    D2D1_RECT_F closeRect() const { return D2D1::RectF(kWidth - 48.f, 18.f, kWidth - 18.f, 48.f); }
     D2D1_RECT_F cancelRect() const {
-        return D2D1::RectF(kWidth - kPad - 134.f - 12.f - 134.f, kHeight - 56.f, kWidth - kPad - 134.f - 12.f, kHeight - 20.f);
+        return D2D1::RectF(kWidth - kPad - 134.f - 12.f - 134.f, kHeight - 56.f, kWidth - kPad - 134.f - 12.f,
+                           kHeight - 20.f);
     }
     D2D1_RECT_F acceptRect() const {
         return D2D1::RectF(kWidth - kPad - 134.f, kHeight - 56.f, kWidth - kPad, kHeight - 20.f);
@@ -107,15 +106,20 @@ struct ConsentDialog {
     void initResources() {
         if (!wic) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
         if (!d2d) D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf());
-        if (!dw) DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
+        if (!dw)
+            DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
         if (!rt && wic && d2d && hwnd) {
             UINT wdpi = GetDpiForWindow(hwnd);
             if (wdpi >= 96) dpiScale = static_cast<float>(wdpi) / 96.f;
             bmpW = static_cast<UINT>(std::lround(kWidth * dpiScale));
             bmpH = static_cast<UINT>(std::lround(kHeight * dpiScale));
-            if (SUCCEEDED(wic->CreateBitmap(bmpW, bmpH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &wicBmp))) {
-                auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f * dpiScale, 96.f * dpiScale);
+            if (SUCCEEDED(
+                    wic->CreateBitmap(bmpW, bmpH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &wicBmp))) {
+                auto props = D2D1::RenderTargetProperties(
+                    D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f * dpiScale,
+                    96.f * dpiScale);
                 if (SUCCEEDED(d2d->CreateWicBitmapRenderTarget(wicBmp.Get(), props, &rt))) {
                     rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
@@ -147,7 +151,8 @@ struct ConsentDialog {
         if (dw && bodyFmt && !bodyLayout) {
             auto box = bodyBox();
             float textW = (box.right - box.left) - 42.f;
-            dw->CreateTextLayout(content.c_str(), static_cast<UINT32>(content.size()), bodyFmt.Get(), textW, 10000.f, &bodyLayout);
+            dw->CreateTextLayout(content.c_str(), static_cast<UINT32>(content.size()), bodyFmt.Get(), textW, 10000.f,
+                                 &bodyLayout);
             if (bodyLayout) {
                 // 对以“一、”“二、”等开头的章节标题行加粗突出显示
                 size_t pos = 0;
@@ -155,8 +160,9 @@ struct ConsentDialog {
                     size_t nl = content.find(L'\n', pos);
                     size_t end = (nl == std::wstring::npos) ? content.size() : nl;
                     std::wstring_view line(content.data() + pos, end - pos);
-                    if (pos == 0 || line.starts_with(L"一、") || line.starts_with(L"二、") || line.starts_with(L"三、") ||
-                        line.starts_with(L"四、") || line.starts_with(L"五、") || line.starts_with(L"六、") || line.starts_with(L"七、")) {
+                    if (pos == 0 || line.starts_with(L"一、") || line.starts_with(L"二、") ||
+                        line.starts_with(L"三、") || line.starts_with(L"四、") || line.starts_with(L"五、") ||
+                        line.starts_with(L"六、") || line.starts_with(L"七、")) {
                         DWRITE_TEXT_RANGE rng{static_cast<UINT32>(pos), static_cast<UINT32>(end - pos)};
                         bodyLayout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, rng);
                         if (pos == 0) bodyLayout->SetFontSize(15.f, rng);
@@ -188,9 +194,11 @@ struct ConsentDialog {
 
         // 顶部点屿胶囊微标
         brush->SetColor(D2D1::ColorF(0x007affu, 0.14f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad, 22.f, kPad + 40.f, 62.f), 12.f, 12.f), brush.Get());
+        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad, 22.f, kPad + 40.f, 62.f), 12.f, 12.f),
+                                 brush.Get());
         brush->SetColor(D2D1::ColorF(0x007affu, 0.96f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad + 8.f, 36.f, kPad + 32.f, 48.f), 6.f, 6.f), brush.Get());
+        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad + 8.f, 36.f, kPad + 32.f, 48.f), 6.f, 6.f),
+                                 brush.Get());
 
         // 标题与副标题
         if (titleFmt) {
@@ -213,8 +221,10 @@ struct ConsentDialog {
             rt->FillRoundedRectangle(D2D1::RoundedRect(cr, 8.f, 8.f), brush.Get());
         }
         brush->SetColor(D2D1::ColorF(muted, 0.9f));
-        rt->DrawLine(D2D1::Point2F(cr.left + 10.f, cr.top + 10.f), D2D1::Point2F(cr.right - 10.f, cr.bottom - 10.f), brush.Get(), 1.6f);
-        rt->DrawLine(D2D1::Point2F(cr.right - 10.f, cr.top + 10.f), D2D1::Point2F(cr.left + 10.f, cr.bottom - 10.f), brush.Get(), 1.6f);
+        rt->DrawLine(D2D1::Point2F(cr.left + 10.f, cr.top + 10.f), D2D1::Point2F(cr.right - 10.f, cr.bottom - 10.f),
+                     brush.Get(), 1.6f);
+        rt->DrawLine(D2D1::Point2F(cr.right - 10.f, cr.top + 10.f), D2D1::Point2F(cr.left + 10.f, cr.bottom - 10.f),
+                     brush.Get(), 1.6f);
 
         // 中间圆角条款卡片
         auto box = bodyBox();
@@ -224,7 +234,8 @@ struct ConsentDialog {
         rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 16.f, 16.f), brush.Get(), 1.f);
 
         // 裁切渲染滚动正文
-        rt->PushAxisAlignedClip(D2D1::RectF(box.left + 12.f, box.top + 12.f, box.right - 16.f, box.bottom - 12.f), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        rt->PushAxisAlignedClip(D2D1::RectF(box.left + 12.f, box.top + 12.f, box.right - 16.f, box.bottom - 12.f),
+                                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         if (bodyLayout) {
             brush->SetColor(D2D1::ColorF(fg, 0.92f));
             rt->DrawTextLayout(D2D1::Point2F(box.left + 18.f, box.top + 16.f - scrollY), bodyLayout.Get(), brush.Get());
@@ -321,12 +332,32 @@ struct ConsentDialog {
             return 0;
         }
         case WM_KEYDOWN:
-            if (wp == VK_ESCAPE) { self->result = IDCANCEL; self->done = true; DestroyWindow(hwnd); return 0; }
-            if (wp == VK_DOWN) { self->updateScroll(self->scrollY + 48.f); return 0; }
-            if (wp == VK_UP) { self->updateScroll(self->scrollY - 48.f); return 0; }
-            if (wp == VK_NEXT) { self->updateScroll(self->scrollY + 280.f); return 0; }
-            if (wp == VK_PRIOR) { self->updateScroll(self->scrollY - 280.f); return 0; }
-            if (wp == VK_END) { self->updateScroll(self->maxScroll); return 0; }
+            if (wp == VK_ESCAPE) {
+                self->result = IDCANCEL;
+                self->done = true;
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            if (wp == VK_DOWN) {
+                self->updateScroll(self->scrollY + 48.f);
+                return 0;
+            }
+            if (wp == VK_UP) {
+                self->updateScroll(self->scrollY - 48.f);
+                return 0;
+            }
+            if (wp == VK_NEXT) {
+                self->updateScroll(self->scrollY + 280.f);
+                return 0;
+            }
+            if (wp == VK_PRIOR) {
+                self->updateScroll(self->scrollY - 280.f);
+                return 0;
+            }
+            if (wp == VK_END) {
+                self->updateScroll(self->maxScroll);
+                return 0;
+            }
             return 0;
         case WM_MOUSEMOVE: {
             float x = static_cast<float>(GET_X_LPARAM(lp)) / self->dpiScale;
@@ -339,9 +370,12 @@ struct ConsentDialog {
                 return 0;
             }
             int nextHover = 0;
-            if (hit(self->closeRect(), x, y)) nextHover = 1;
-            else if (hit(self->cancelRect(), x, y)) nextHover = 2;
-            else if (self->reachedBottom && hit(self->acceptRect(), x, y)) nextHover = 3;
+            if (hit(self->closeRect(), x, y))
+                nextHover = 1;
+            else if (hit(self->cancelRect(), x, y))
+                nextHover = 2;
+            else if (self->reachedBottom && hit(self->acceptRect(), x, y))
+                nextHover = 3;
             if (nextHover != self->hoverBtn) {
                 self->hoverBtn = nextHover;
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -415,8 +449,8 @@ struct ConsentDialog {
         int x = wa.left + ((wa.right - wa.left) - pxW) / 2;
         int y = wa.top + ((wa.bottom - wa.top) - pxH) / 2;
 
-        hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"点屿 · 使用声明与免责条款",
-                               WS_POPUP | WS_VISIBLE, x, y, pxW, pxH, nullptr, nullptr, inst, this);
+        hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"点屿 · 使用声明与免责条款", WS_POPUP | WS_VISIBLE,
+                               x, y, pxW, pxH, nullptr, nullptr, inst, this);
         if (!hwnd) return -1;
         DWORD corner = DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
@@ -453,7 +487,10 @@ bool consent(const Path& data) {
     require(mutex.value != nullptr, L"无法锁定本机协议记录");
     auto result = WaitForSingleObject(mutex.value, INFINITE);
     require(result == WAIT_OBJECT_0 || result == WAIT_ABANDONED, L"无法锁定本机协议记录");
-    struct Unlock { HANDLE handle; ~Unlock() { ReleaseMutex(handle); } } guard{mutex.value};
+    struct Unlock {
+        HANDLE handle;
+        ~Unlock() { ReleaseMutex(handle); }
+    } guard{mutex.value};
 
     auto file = data / L"consent.json";
     auto isAccepted = [](const Path& p) -> bool {
@@ -472,7 +509,8 @@ bool consent(const Path& data) {
 
     HMODULE module{};
     require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               reinterpret_cast<LPCWSTR>(&isSystemLightTheme), &module) != FALSE, L"无法定位协议");
+                               reinterpret_cast<LPCWSTR>(&isSystemLightTheme), &module) != FALSE,
+            L"无法定位协议");
     auto resource = FindResourceW(module, MAKEINTRESOURCEW(102), RT_RCDATA);
     require(resource != nullptr, L"缺少使用声明");
     auto bytes = static_cast<const char*>(LockResource(LoadResource(module, resource)));

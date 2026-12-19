@@ -25,41 +25,27 @@ enum class ClockFormat { Hm24, Hms24, DateHm };
 enum class ExpandTrigger { Hover, Click };
 enum class InteractMode { Expandable, PageOnly, DisplayOnly };
 
-enum class Shape {
-    Hidden,
-    EdgePeekTop,
-    EdgePeekSide,
-    TierS_Single,
-    TierS_Dual,
-    TierS_Strip,
-    TierM,
-    TierL
-};
+enum class Shape { Hidden, EdgePeekTop, EdgePeekSide, TierS_Single, TierS_Dual, TierS_Strip, TierM, TierL };
 
-enum class Pacing {
-    Stopped,
-    EventDriven,
-    Event1Hz,
-    Active120Hz
-};
+enum class Pacing { Stopped, EventDriven, Event1Hz, Active120Hz };
 
 // 可见性驱动的按需采集位掩码
 enum VisibleBit : uint32_t {
-    kVisNone       = 0,
-    kVisClock      = 1u << 0,
-    kVisWeather    = 1u << 1,
-    kVisBattery    = 1u << 2,
-    kVisAiQuota    = 1u << 3,
-    kVisTodo       = 1u << 4,
+    kVisNone = 0,
+    kVisClock = 1u << 0,
+    kVisWeather = 1u << 1,
+    kVisBattery = 1u << 2,
+    kVisAiQuota = 1u << 3,
+    kVisTodo = 1u << 4,
     kVisSystemLoad = 1u << 5,
-    kVisCpu        = 1u << 6,
-    kVisGpu        = 1u << 7,
-    kVisMemory     = 1u << 8,
-    kVisNetwork    = 1u << 9,
-    kVisDisk       = 1u << 10,
-    kVisMic        = 1u << 11,
-    kVisDevices    = 1u << 12,
-    kVisPin        = 1u << 13,
+    kVisCpu = 1u << 6,
+    kVisGpu = 1u << 7,
+    kVisMemory = 1u << 8,
+    kVisNetwork = 1u << 9,
+    kVisDisk = 1u << 10,
+    kVisMic = 1u << 11,
+    kVisDevices = 1u << 12,
+    kVisPin = 1u << 13,
 };
 
 struct WidgetEntry {
@@ -76,14 +62,14 @@ struct Config {
     EdgeAnchor edgePeekAnchor = EdgeAnchor::Top;
     IdleContent idleContent = IdleContent::Clock;
     ClockFormat idleClockFormat = ClockFormat::DateHm;
-    int stripMaxTiles = 10;              // [2, 10]
-    int stripMaxWidth = 960;             // [480, 1600]
+    int stripMaxTiles = 10;  // [2, 10]
+    int stripMaxWidth = 960; // [480, 1600]
     bool stripCompressOnMedia = true;
     bool avoidMaximized = false;
-    int idleOpacity = 55;                // [20, 100]
+    int idleOpacity = 55; // [20, 100]
     ExpandTrigger expandTrigger = ExpandTrigger::Hover;
-    int hoverExpandDelayMs = 300;        // [150, 600]
-    int collapseDelayMs = 450;           // [200, 1500]
+    int hoverExpandDelayMs = 300; // [150, 600]
+    int collapseDelayMs = 450;    // [200, 1500]
     bool wheelPagingEnabled = true;
     bool globalClickThrough = false;
     bool reducedMotion = false;
@@ -96,7 +82,7 @@ struct Config {
 
 // P0 瞬态打断（固定 TTL 2500ms）
 struct TransientEvent {
-    std::wstring kind;  // volume / power / device / notice
+    std::wstring kind; // volume / power / device / notice
     std::wstring title;
     std::wstring detail;
     float progress = -1.f;
@@ -138,8 +124,8 @@ using SuppressionMap = std::unordered_map<std::wstring, SuppressionRule>;
 
 struct StripTile {
     std::wstring id;
-    float x = 0.f;      // 相对胶囊左边缘的固定偏移（DIP）
-    float width = 0.f;  // 固定原子格宽（DIP）
+    float x = 0.f;     // 相对胶囊左边缘的固定偏移（DIP）
+    float width = 0.f; // 固定原子格宽（DIP）
     InteractMode interactMode = InteractMode::DisplayOnly;
     bool isOverflow = false;
 };
@@ -209,7 +195,8 @@ StripLayout buildStripTiles(const Config& cfg, float monitorWidthDip);
 std::wstring suppressionKey(const std::wstring& kind, const std::wstring& sourceId);
 void dismissAlert(SuppressionMap& map, const std::wstring& kind, const std::wstring& sourceId, uint64_t nowMs);
 void pruneRecoveredSuppressions(SuppressionMap& map, const std::vector<AlertEvent>& alerts);
-std::vector<AlertEvent> filterUnsuppressedAlerts(const std::vector<AlertEvent>& alerts, const SuppressionMap& map, uint64_t nowMs);
+std::vector<AlertEvent> filterUnsuppressedAlerts(const std::vector<AlertEvent>& alerts, const SuppressionMap& map,
+                                                 uint64_t nowMs);
 
 // 核心 4 层优先级确定性帧状态求解器（§4.3）
 FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const Config& cfg);
@@ -278,9 +265,7 @@ struct SpringAxis {
     }
 
     // §6.1 静止收敛阈值：|x - target| < 0.25 DIP 且 |v| < 0.5 DIP/s
-    bool settled() const {
-        return std::abs(x - target) < 0.25 && std::abs(v) < 0.5;
-    }
+    bool settled() const { return std::abs(x - target) < 0.25 && std::abs(v) < 0.5; }
 };
 
 // 滚轮翻页循环索引计算（§5.2）

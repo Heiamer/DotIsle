@@ -1,21 +1,21 @@
 """Launch a private copy and reuse the production pipe and existing probe helpers."""
+
 import ctypes as c
-from ctypes import wintypes as w
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
+from ctypes import wintypes as w
+from pathlib import Path
 
 from PIL import Image, ImageGrab, ImageStat
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from verify_pomodoro import Runtime, native
-from verify_unified_center import (Process, WindowCallback, kernel, snapshot, user,
-                                   wait, widget_coverage, widget_windows)
+from verify_unified_center import Process, WindowCallback, kernel, snapshot, user, wait, widget_coverage, widget_windows
 
 
 def require(condition, detail):
@@ -58,8 +58,7 @@ key = api(user, 'keybd_event', None, w.BYTE, w.BYTE, w.DWORD, c.c_size_t)
 
 
 class MonitorInfo(c.Structure):
-    _fields_ = [('size', w.DWORD), ('bounds', w.RECT), ('work', w.RECT),
-                ('flags', w.DWORD), ('device', w.WCHAR * 32)]
+    _fields_ = [('size', w.DWORD), ('bounds', w.RECT), ('work', w.RECT), ('flags', w.DWORD), ('device', w.WCHAR * 32)]
 
 
 def monitor(handle):
@@ -98,10 +97,10 @@ def center_shortcut(hwnd, letter, control=False):
     letter_scan = scan_code(letter, 0)
     if control:
         key(0x11, 0x1D, 0, 0)
-        time.sleep(.08)
+        time.sleep(0.08)
     try:
         key(letter, letter_scan, 0, 0)
-        time.sleep(.12)
+        time.sleep(0.12)
         key(letter, letter_scan, 2, 0)
     finally:
         if control:
@@ -117,9 +116,17 @@ def click(hwnd, x, y):
 
 
 class BasicLimits(c.Structure):
-    _fields_ = [('processTime', c.c_int64), ('jobTime', c.c_int64), ('flags', w.DWORD),
-                ('minimum', c.c_size_t), ('maximum', c.c_size_t), ('processes', w.DWORD),
-                ('affinity', c.c_size_t), ('priority', w.DWORD), ('scheduling', w.DWORD)]
+    _fields_ = [
+        ('processTime', c.c_int64),
+        ('jobTime', c.c_int64),
+        ('flags', w.DWORD),
+        ('minimum', c.c_size_t),
+        ('maximum', c.c_size_t),
+        ('processes', w.DWORD),
+        ('affinity', c.c_size_t),
+        ('priority', w.DWORD),
+        ('scheduling', w.DWORD),
+    ]
 
 
 class ExtendedLimits(c.Structure):
@@ -170,15 +177,22 @@ class Rig(Runtime):
         local, roaming = scratch / 'local', scratch / 'roaming'
         for path in (self.temp, local, roaming):
             path.mkdir()
-        self.child_env = {k: v for k, v in os.environ.items()
-                          if not k.upper().startswith(('DOTISLE_', 'LYRICISLAND_', 'HTTP_PROXY',
-                                                       'HTTPS_PROXY', 'ALL_PROXY'))}
-        self.child_env.update(TEMP=str(self.temp), TMP=str(self.temp), LOCALAPPDATA=str(local),
-                              APPDATA=str(roaming), LYRICISLAND_TEST_PIPE=Path(self.pipe).name,
-                              DOTISLE_TRACE_UI='1',
-                              DOTISLE_STARTUP_TRACE=str(evidence / 'center-startup.json'),
-                              LYRICISLAND_DESKTOP_TOAST_FIXTURE=str(scratch / 'toasts.json'),
-                              LYRICISLAND_NOTIFICATION_DB=str(scratch / 'notifications.db'))
+        self.child_env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.upper().startswith(('DOTISLE_', 'LYRICISLAND_', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'))
+        }
+        self.child_env.update(
+            TEMP=str(self.temp),
+            TMP=str(self.temp),
+            LOCALAPPDATA=str(local),
+            APPDATA=str(roaming),
+            LYRICISLAND_TEST_PIPE=Path(self.pipe).name,
+            DOTISLE_TRACE_UI='1',
+            DOTISLE_STARTUP_TRACE=str(evidence / 'center-startup.json'),
+            LYRICISLAND_DESKTOP_TOAST_FIXTURE=str(scratch / 'toasts.json'),
+            LYRICISLAND_NOTIFICATION_DB=str(scratch / 'notifications.db'),
+        )
         write(scratch / 'toasts.json', [])
         self.job = Job()
         self.generation = 0
@@ -188,14 +202,24 @@ class Rig(Runtime):
         self.write_settings()
         write(self.data / 'center-release-notes.json', {'version': self.version})
         settings = read(self.data / 'settings.json')
-        settings.update(StartupSignatureEnabled=False, StartupGreetingEnabled=False,
-                        GesturePracticeSeen=True, WeatherAlertsEnabled=False,
-                        DefaultsOnboardingVersion=1, MailExtensionEnabled=False,
-                        FeishuMessageHintsEnabled=False, DingTalkMessageHintsEnabled=False,
-                        WeComMessageHintsEnabled=False, LocalLyricsOnly=True,
-                        AllowedSources=['DotIsle-E2E-Synthetic'],
-                        AlwaysOnTop=False, Animation=False, WeatherCity='',
-                        HideWhenPaused=False, WidgetSystemEnabled=False)
+        settings.update(
+            StartupSignatureEnabled=False,
+            StartupGreetingEnabled=False,
+            GesturePracticeSeen=True,
+            WeatherAlertsEnabled=False,
+            DefaultsOnboardingVersion=1,
+            MailExtensionEnabled=False,
+            FeishuMessageHintsEnabled=False,
+            DingTalkMessageHintsEnabled=False,
+            WeComMessageHintsEnabled=False,
+            LocalLyricsOnly=True,
+            AllowedSources=['DotIsle-E2E-Synthetic'],
+            AlwaysOnTop=False,
+            Animation=False,
+            WeatherCity='',
+            HideWhenPaused=False,
+            WidgetSystemEnabled=False,
+        )
         write(self.data / 'settings.json', settings | overrides)
 
     @property
@@ -207,10 +231,14 @@ class Rig(Runtime):
 
     def spawn_command(self, executable, args, log, cwd, extra_env=None):
         with (self.evidence / log).open('ab') as stream:
-            process = subprocess.Popen([str(executable), *map(str, args)], cwd=cwd,
-                                       env=self.child_env | (extra_env or {}), stdout=stream,
-                                       stderr=subprocess.STDOUT,
-                                       creationflags=subprocess.CREATE_NO_WINDOW | 0x4)  # CREATE_SUSPENDED
+            process = subprocess.Popen(
+                [str(executable), *map(str, args)],
+                cwd=cwd,
+                env=self.child_env | (extra_env or {}),
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                creationflags=subprocess.CREATE_NO_WINDOW | 0x4,
+            )  # CREATE_SUSPENDED
         self.processes.append(process)
         self.job.adopt(process)
         require(native.NtResumeProcess(int(process._handle)) == 0, 'Cannot resume isolated release process')
@@ -218,9 +246,11 @@ class Rig(Runtime):
 
     def launch(self, *args):
         self.generation += 1
-        self.process = self.spawn('LyricIsland.exe', ['--startup', '--data-dir', self.data,
-                                  '--test-pipe', self.child_env['LYRICISLAND_TEST_PIPE'], *args],
-                                  f'island-{self.generation}.log')
+        self.process = self.spawn(
+            'LyricIsland.exe',
+            ['--startup', '--data-dir', self.data, '--test-pipe', self.child_env['LYRICISLAND_TEST_PIPE'], *args],
+            f'island-{self.generation}.log',
+        )
 
         def ready():
             require(self.process.poll() is None, f'Island exited ({self.process.returncode})')
@@ -228,17 +258,25 @@ class Rig(Runtime):
                 return self.state()
             except (OSError, TimeoutError):
                 return None
+
         state = wait(ready, 'private settings pipe', 35)
-        require(state['processId'] == self.process.pid and Path(state['dataDirectory']).samefile(self.data),
-                'Wrong pipe owner or data directory')
+        require(
+            state['processId'] == self.process.pid and Path(state['dataDirectory']).samefile(self.data),
+            'Wrong pipe owner or data directory',
+        )
         return state
 
     def request(self, command, value=None):
         reply = super().request(command, value)
         # Native state can include the actual foreground application's metadata.
         with (self.evidence / 'pipe.jsonl').open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps({'command': command, 'success': reply.get('success'),
-                                     'message': reply.get('message')}, ensure_ascii=False) + '\n')
+            stream.write(
+                json.dumps(
+                    {'command': command, 'success': reply.get('success'), 'message': reply.get('message')},
+                    ensure_ascii=False,
+                )
+                + '\n'
+            )
         return reply
 
     def ok(self, command, value=None):
@@ -258,18 +296,23 @@ class Rig(Runtime):
         def probe():
             state = self.state()
             return state if predicate(state) else None
+
         return wait(probe, label, seconds)
 
     def drawn(self):
         return self.until(lambda s: s['islandVisible'] and s['renderFrames'] > 1, 'visible render frames')
 
     def island(self):
-        return wait(lambda: next(iter(windows([self.process.pid], 'LyricIsland.Native.Visual.v1')), None),
-                    'visible island HWND', 12)
+        return wait(
+            lambda: next(iter(windows([self.process.pid], 'LyricIsland.Native.Visual.v1')), None),
+            'visible island HWND',
+            12,
+        )
 
     def center(self):
-        return wait(lambda: next(iter(windows(self.job.members(), title='点屿 · 控制中心')), None),
-                    'Go center HWND', 20)
+        return wait(
+            lambda: next(iter(windows(self.job.members(), title='点屿 · 控制中心')), None), 'Go center HWND', 20
+        )
 
     def route(self, page, number):
         trace = self.temp / 'ui-trace.txt'
@@ -277,8 +320,16 @@ class Rig(Runtime):
         self.ok('settings', {'page': page})
         hwnd = self.center()
         self.until(lambda s: not s['pendingPage'], f'Go acknowledged {page}')
-        wait(lambda: trace.exists() and any(line.endswith(f'page={number}') for line in
-             trace.read_text(encoding='utf-8')[before:].splitlines()), f'Go rendered {page}', 10)
+        wait(
+            lambda: (
+                trace.exists()
+                and any(
+                    line.endswith(f'page={number}') for line in trace.read_text(encoding='utf-8')[before:].splitlines()
+                )
+            ),
+            f'Go rendered {page}',
+            10,
+        )
         return hwnd
 
     def native_capture(self, name):
@@ -299,8 +350,11 @@ class Rig(Runtime):
             kernel.CloseHandle(self.job.handle)
             for process in self.processes:
                 process.wait(timeout=10)
-            wait(lambda: not set(members).intersection(p['pid'] for p in snapshot(2, 0, Process, 'Process32')),
-                 'release process tree cleanup', 10)
+            wait(
+                lambda: not set(members).intersection(p['pid'] for p in snapshot(2, 0, Process, 'Process32')),
+                'release process tree cleanup',
+                10,
+            )
             for name in ('ui-trace.txt', 'view-panic.txt'):
                 path = self.temp / name
                 if path.is_file():
@@ -337,8 +391,9 @@ def check_png(path):
     with Image.open(path) as file:
         require(file.format == 'PNG', f'Invalid PNG: {path.name}')
         image = file.convert('RGB')
-    require(min(image.size) >= 16 and max(ImageStat.Stat(image).stddev) >= 2,
-            f'Blank or undersized capture: {path.name}')
+    require(
+        min(image.size) >= 16 and max(ImageStat.Stat(image).stddev) >= 2, f'Blank or undersized capture: {path.name}'
+    )
     return image
 
 
@@ -357,8 +412,7 @@ def capture(hwnd, path, crop=None):
             box = (x1 + crop[0], y1 + crop[1], x1 + crop[2], y1 + crop[3])
         for x in range(box[0], box[2], 36):
             for y in range(box[1], box[3], 36):
-                require(ancestor(at_point(w.POINT(x, y)), 2) == hwnd,
-                        'Cannot capture an occluded Center window')
+                require(ancestor(at_point(w.POINT(x, y)), 2) == hwnd, 'Cannot capture an occluded Center window')
         frame = ImageGrab.grab(bbox=box, all_screens=True).convert('RGB')
     frame.save(path)
     return check_png(path)

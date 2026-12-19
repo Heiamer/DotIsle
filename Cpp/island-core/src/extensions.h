@@ -43,4 +43,4 @@ private:
     void rebuildPlugins();
     void rebuildDisplays(ULONGLONG now);
 };
-}
+} // namespace island

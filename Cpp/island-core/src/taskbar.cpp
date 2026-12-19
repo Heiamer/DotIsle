@@ -17,12 +17,12 @@ bool revealStrip(RECT taskbar, RECT monitor) {
 
 bool topDock(RECT taskbar, RECT monitor) {
     return (taskbar.bottom - taskbar.top) < (taskbar.right - taskbar.left) &&
-        std::abs(taskbar.top - monitor.top) < std::abs(taskbar.bottom - monitor.bottom);
+           std::abs(taskbar.top - monitor.top) < std::abs(taskbar.bottom - monitor.bottom);
 }
 
 bool coversMonitor(RECT window, RECT monitor) {
-    return window.left <= monitor.left + 2 && window.top <= monitor.top + 2 &&
-        window.right >= monitor.right - 2 && window.bottom >= monitor.bottom - 2;
+    return window.left <= monitor.left + 2 && window.top <= monitor.top + 2 && window.right >= monitor.right - 2 &&
+           window.bottom >= monitor.bottom - 2;
 }
 
 bool fullscreenFrame(RECT bounds, RECT monitor, bool captionedMaximized) {
@@ -35,15 +35,9 @@ TaskbarSpaceTier classifyTaskbarSpace(double availableWidthDp) {
     return TaskbarSpaceTier::Full;
 }
 
-DockPlacement computeDockPlacement(
-    const TaskbarProbe& probe,
-    std::wstring_view alignMode,
-    double positionPct,
-    double hostWidthDp,
-    double capsuleWidthDp,
-    double cardWidthDp,
-    double scale,
-    bool autoAvoidIcons) {
+DockPlacement computeDockPlacement(const TaskbarProbe& probe, std::wstring_view alignMode, double positionPct,
+                                   double hostWidthDp, double capsuleWidthDp, double cardWidthDp, double scale,
+                                   bool autoAvoidIcons) {
     scale = std::max(1.0, scale);
     const auto& tb = probe.taskbar;
     double tbW = static_cast<double>(std::max<long>(320, tb.right - tb.left));
@@ -68,10 +62,9 @@ DockPlacement computeDockPlacement(
 
     if (autoAvoidIcons) {
         if (probe.appIcons && probe.appIcons->right > probe.appIcons->left) {
-            double iconsLeft = std::clamp(static_cast<double>(probe.appIcons->left),
-                static_cast<double>(tb.left), trayLeft);
-            double iconsRight = std::clamp(static_cast<double>(probe.appIcons->right),
-                iconsLeft, trayLeft);
+            double iconsLeft =
+                std::clamp(static_cast<double>(probe.appIcons->left), static_cast<double>(tb.left), trayLeft);
+            double iconsRight = std::clamp(static_cast<double>(probe.appIcons->right), iconsLeft, trayLeft);
             double leftGap = std::max(0.0, iconsLeft - (static_cast<double>(tb.left) + padPx));
             double rightGap = std::max(0.0, (trayLeft - padPx) - iconsRight);
             if (alignMode == L"Left") {
@@ -115,9 +108,7 @@ DockPlacement computeDockPlacement(
     }
 
     double availableWidthDp = std::max(0.0, (slotRight - slotLeft) / scale);
-    TaskbarSpaceTier spaceTier = autoAvoidIcons
-        ? classifyTaskbarSpace(availableWidthDp)
-        : TaskbarSpaceTier::Full;
+    TaskbarSpaceTier spaceTier = autoAvoidIcons ? classifyTaskbarSpace(availableWidthDp) : TaskbarSpaceTier::Full;
 
     double effCapWidthDp = capsuleWidthDp;
     if (spaceTier == TaskbarSpaceTier::Compact) {
@@ -127,9 +118,7 @@ DockPlacement computeDockPlacement(
     }
 
     double capPx = effCapWidthDp * scale;
-    double minCenter = std::min(
-        slotLeft + capPx * 0.5,
-        static_cast<double>(tb.right) - capPx * 0.5 - 8.0 * scale);
+    double minCenter = std::min(slotLeft + capPx * 0.5, static_cast<double>(tb.right) - capPx * 0.5 - 8.0 * scale);
     double maxCenter = std::max(minCenter, slotRight - capPx * 0.5);
 
     double targetCapsuleCenterPx = minCenter;
@@ -146,9 +135,8 @@ DockPlacement computeDockPlacement(
         targetCapsuleCenterPx = useRightSlot ? maxCenter : minCenter;
     }
 
-    double desiredCardLeft = (alignMode == L"Right" || useRightSlot)
-        ? (trayLeft - padPx - cardPx)
-        : (targetCapsuleCenterPx - cardPx * 0.5);
+    double desiredCardLeft =
+        (alignMode == L"Right" || useRightSlot) ? (trayLeft - padPx - cardPx) : (targetCapsuleCenterPx - cardPx * 0.5);
     double maxCardLeft = std::max(static_cast<double>(tb.left), static_cast<double>(tb.right) - cardPx - 8.0 * scale);
     double clampedCardLeft = std::clamp(desiredCardLeft, static_cast<double>(tb.left) + 8.0 * scale, maxCardLeft);
     double cardCenterPx = clampedCardLeft + cardPx * 0.5;
@@ -156,8 +144,8 @@ DockPlacement computeDockPlacement(
     double minHostLeft = static_cast<double>(tb.left);
     double maxHostLeft = std::max(minHostLeft, static_cast<double>(tb.left) + tbW - hostPx);
     double desiredHostLeft = (alignMode == L"Right" || useRightSlot)
-        ? (trayLeft - hostPx)
-        : ((targetCapsuleCenterPx + cardCenterPx) * 0.5 - hostPx * 0.5);
+                                 ? (trayLeft - hostPx)
+                                 : ((targetCapsuleCenterPx + cardCenterPx) * 0.5 - hostPx * 0.5);
     double winLeftPx = std::clamp(desiredHostLeft, minHostLeft, maxHostLeft);
 
     return DockPlacement{
@@ -172,12 +160,8 @@ DockPlacement computeDockPlacement(
     };
 }
 
-TaskbarGeometry computeTaskbarGeometry(
-    const DockPlacement& dock,
-    bool isTopDock,
-    float capsuleWidthDp,
-    float cardWidthDp,
-    float cardHeightDp) {
+TaskbarGeometry computeTaskbarGeometry(const DockPlacement& dock, bool isTopDock, float capsuleWidthDp,
+                                       float cardWidthDp, float cardHeightDp) {
     TaskbarGeometry geom{};
     geom.topDock = isTopDock;
     geom.spaceTier = dock.spaceTier;
@@ -185,12 +169,14 @@ TaskbarGeometry computeTaskbarGeometry(
     geom.taskbarHeightDp = static_cast<float>(std::clamp(dock.taskbarHeightDp, 32.0, 76.0));
     constexpr float cardGap = 10.f;
     float capW = (dock.spaceTier == TaskbarSpaceTier::Compact && dock.effectiveCapsuleWidthDp > 0.0)
-        ? std::clamp(static_cast<float>(dock.effectiveCapsuleWidthDp), 140.f, 640.f)
-        : std::clamp(capsuleWidthDp, 140.f, 640.f);
+                     ? std::clamp(static_cast<float>(dock.effectiveCapsuleWidthDp), 140.f, 640.f)
+                     : std::clamp(capsuleWidthDp, 140.f, 640.f);
     // Win11 小任务栏（32dp）下自动压薄胶囊高度，防止视觉溢出
     float capH = std::min(taskbarStripHeight, std::max(28.f, geom.taskbarHeightDp - 4.f));
-    float capX = std::clamp(static_cast<float>(dock.capsuleCenterDp) - capW * 0.5f, 4.f, taskbarCanvasWidth - capW - 4.f);
-    float cardX = std::clamp(static_cast<float>(dock.cardCenterDp) - cardWidthDp * 0.5f, 4.f, taskbarCanvasWidth - cardWidthDp - 4.f);
+    float capX =
+        std::clamp(static_cast<float>(dock.capsuleCenterDp) - capW * 0.5f, 4.f, taskbarCanvasWidth - capW - 4.f);
+    float cardX = std::clamp(static_cast<float>(dock.cardCenterDp) - cardWidthDp * 0.5f, 4.f,
+                             taskbarCanvasWidth - cardWidthDp - 4.f);
 
     if (isTopDock) {
         float capY = (geom.taskbarHeightDp - capH) * 0.5f;
@@ -226,27 +212,15 @@ std::array<std::pair<Control, Box>, 3> taskbarWidgetButtons(const Box& capsule) 
 
 bool isTaskbarCentered() {
     DWORD val = 1, size = sizeof(val);
-    auto status = RegGetValueW(
-        HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        L"TaskbarAl",
-        RRF_RT_REG_DWORD,
-        nullptr,
-        &val,
-        &size);
+    auto status = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+                               L"TaskbarAl", RRF_RT_REG_DWORD, nullptr, &val, &size);
     return status == ERROR_SUCCESS ? (val != 0) : true;
 }
 
 bool isSystemLightTaskbar() {
     DWORD val = 0, size = sizeof(val);
-    auto status = RegGetValueW(
-        HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        L"SystemUsesLightTheme",
-        RRF_RT_REG_DWORD,
-        nullptr,
-        &val,
-        &size);
+    auto status = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                               L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &val, &size);
     return status == ERROR_SUCCESS && val != 0;
 }
 
@@ -284,7 +258,8 @@ std::optional<RECT> probeAppIconsRect(HWND tbHwnd, const RECT& tbRect) {
         HWND target = taskSw ? FindWindowExW(taskSw, nullptr, L"MSTaskListWClass", nullptr) : nullptr;
         if (!target) target = taskSw ? taskSw : rebar;
         RECT r{};
-        if (target && GetWindowRect(target, &r) && r.right > r.left && r.right - r.left < (tbRect.right - tbRect.left) * 9 / 10) {
+        if (target && GetWindowRect(target, &r) && r.right > r.left &&
+            r.right - r.left < (tbRect.right - tbRect.left) * 9 / 10) {
             return r;
         }
     }
@@ -292,7 +267,8 @@ std::optional<RECT> probeAppIconsRect(HWND tbHwnd, const RECT& tbRect) {
     if (HWND worker = FindWindowExW(tbHwnd, nullptr, L"WorkerW", nullptr)) {
         if (HWND list = FindWindowExW(worker, nullptr, L"MSTaskListWClass", nullptr)) {
             RECT r{};
-            if (GetWindowRect(list, &r) && r.right > r.left && r.right - r.left < (tbRect.right - tbRect.left) * 9 / 10) {
+            if (GetWindowRect(list, &r) && r.right > r.left &&
+                r.right - r.left < (tbRect.right - tbRect.left) * 9 / 10) {
                 return r;
             }
         }
@@ -349,7 +325,8 @@ bool shouldSuppressTaskbar(HMONITOR monitor, const std::optional<TaskbarProbe>& 
     if (!foreground || foreground == selfWindow || IsIconic(foreground)) return false;
     wchar_t cls[64]{};
     GetClassNameW(foreground, cls, ARRAYSIZE(cls));
-    if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd")) {
+    if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd") ||
+        !wcscmp(cls, L"Shell_SecondaryTrayWnd")) {
         return false;
     }
     auto bounds = extendedFrameBounds(foreground);

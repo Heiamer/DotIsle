@@ -32,7 +32,8 @@ ComPtr<IAudioEndpointVolume> endpoint(EDataFlow flow, std::wstring* identifier =
     ComPtr<IMMDeviceEnumerator> enumerator;
     ComPtr<IMMDevice> device;
     ComPtr<IAudioEndpointVolume> volume;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) return {};
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))))
+        return {};
     ERole role = flow == eCapture ? eCommunications : eConsole;
     if (FAILED(enumerator->GetDefaultAudioEndpoint(flow, role, &device))) {
         if (flow != eCapture || FAILED(enumerator->GetDefaultAudioEndpoint(flow, eConsole, &device))) return {};
@@ -44,7 +45,9 @@ ComPtr<IAudioEndpointVolume> endpoint(EDataFlow flow, std::wstring* identifier =
             CoTaskMemFree(raw);
         }
     }
-    if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(volume.GetAddressOf())))) return {};
+    if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+                                reinterpret_cast<void**>(volume.GetAddressOf()))))
+        return {};
     return volume;
 }
 
@@ -68,9 +71,11 @@ bool readCapStoreInUse(HKEY root, const wchar_t* subkey) {
         if (RegOpenKeyExW(hKey.get(), name, 0, KEY_READ, hChild.put()) == ERROR_SUCCESS) {
             ULONGLONG start = 0, stop = 0;
             DWORD sz = sizeof(start), type = 0;
-            bool hasStart = RegQueryValueExW(hChild.get(), L"LastUsedTimeStart", nullptr, &type, reinterpret_cast<LPBYTE>(&start), &sz) == ERROR_SUCCESS;
+            bool hasStart = RegQueryValueExW(hChild.get(), L"LastUsedTimeStart", nullptr, &type,
+                                             reinterpret_cast<LPBYTE>(&start), &sz) == ERROR_SUCCESS;
             sz = sizeof(stop);
-            bool hasStop = RegQueryValueExW(hChild.get(), L"LastUsedTimeStop", nullptr, &type, reinterpret_cast<LPBYTE>(&stop), &sz) == ERROR_SUCCESS;
+            bool hasStop = RegQueryValueExW(hChild.get(), L"LastUsedTimeStop", nullptr, &type,
+                                            reinterpret_cast<LPBYTE>(&stop), &sz) == ERROR_SUCCESS;
             if (hasStart && start != 0 && (!hasStop || stop == 0)) inUse = true;
         }
     }
@@ -82,7 +87,8 @@ double sampleCpuFreqGhz() {
     GetSystemInfo(&si);
     const DWORD count = std::max<DWORD>(1, si.dwNumberOfProcessors);
     std::vector<ProcessorPowerInfo> info(count);
-    LONG st = CallNtPowerInformation(ProcessorInformation, nullptr, 0, info.data(), static_cast<ULONG>(info.size() * sizeof(ProcessorPowerInfo)));
+    LONG st = CallNtPowerInformation(ProcessorInformation, nullptr, 0, info.data(),
+                                     static_cast<ULONG>(info.size() * sizeof(ProcessorPowerInfo)));
     if (st != 0) return -1.0;
     double sumMhz = 0.0;
     int valid = 0;
@@ -103,7 +109,8 @@ double sumWildcardPdhCounter(PDH_HCOUNTER counter) {
     if (st != static_cast<PDH_STATUS>(PDH_MORE_DATA) || bufSize == 0 || itemCount == 0) return -1.0;
     std::vector<BYTE> buf(bufSize);
     auto* items = reinterpret_cast<PPDH_FMT_COUNTERVALUE_ITEM_W>(buf.data());
-    if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bufSize, &itemCount, items) != ERROR_SUCCESS) return -1.0;
+    if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bufSize, &itemCount, items) != ERROR_SUCCESS)
+        return -1.0;
     double total = 0.0;
     bool any = false;
     for (DWORD i = 0; i < itemCount; ++i) {
@@ -140,7 +147,8 @@ void Volume::apply(int delta, bool toggle) {
 static std::optional<bool> readTouchpad() {
     DWORD value = 1, size = sizeof(value);
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad\\Status",
-        L"Enabled", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) return value != 0;
+                     L"Enabled", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS)
+        return value != 0;
     return std::nullopt;
 }
 
@@ -160,7 +168,8 @@ std::wstring SystemState::poll(bool enabled) {
         BOOL muted = FALSE;
         if (SUCCEEDED(capture->GetMute(&muted))) {
             bool current = muted != FALSE;
-            if (microphone && *microphone != current && inputDevice == device) event = current ? L"micMuted" : L"micLive";
+            if (microphone && *microphone != current && inputDevice == device)
+                event = current ? L"micMuted" : L"micLive";
             microphone = current;
             inputDevice = std::move(device);
         }
@@ -218,7 +227,8 @@ void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool
             ULONGLONG dIdle = idle - lastIdle;
             ULONGLONG dTotal = (kernel - lastKernel) + (user - lastUser);
             if (dTotal > 0 && dTotal >= dIdle) {
-                const double pct = std::clamp<double>((dTotal - dIdle) * 100.0 / static_cast<double>(dTotal), 0.0, 100.0);
+                const double pct =
+                    std::clamp<double>((dTotal - dIdle) * 100.0 / static_cast<double>(dTotal), 0.0, 100.0);
                 cpuPercent = static_cast<int>(std::lround(pct));
                 if (cpuPercent == 0 && dTotal > dIdle) cpuPercent = 1;
             }
@@ -274,8 +284,10 @@ void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool
             if (PdhOpenQueryW(nullptr, 0, &q) == ERROR_SUCCESS) {
                 pdhQuery = q;
                 PDH_HCOUNTER cGpu = nullptr, cMem = nullptr;
-                if (PdhAddEnglishCounterW(q, L"\\GPU Engine(*)\\Utilization Percentage", 0, &cGpu) == ERROR_SUCCESS) pdhGpuUtil = cGpu;
-                if (PdhAddEnglishCounterW(q, L"\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &cMem) == ERROR_SUCCESS) pdhGpuMem = cMem;
+                if (PdhAddEnglishCounterW(q, L"\\GPU Engine(*)\\Utilization Percentage", 0, &cGpu) == ERROR_SUCCESS)
+                    pdhGpuUtil = cGpu;
+                if (PdhAddEnglishCounterW(q, L"\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &cMem) == ERROR_SUCCESS)
+                    pdhGpuMem = cMem;
                 PdhCollectQueryData(q);
             }
         }
@@ -283,10 +295,13 @@ void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool
             pdhDiskAttached = true;
             auto q = reinterpret_cast<PDH_HQUERY>(pdhQuery);
             PDH_HCOUNTER idle = nullptr;
-            if (PdhAddEnglishCounterW(q, L"\\PhysicalDisk(_Total)\\% Idle Time", 0, &idle) == ERROR_SUCCESS) pdhIdle = idle;
+            if (PdhAddEnglishCounterW(q, L"\\PhysicalDisk(_Total)\\% Idle Time", 0, &idle) == ERROR_SUCCESS)
+                pdhIdle = idle;
             PDH_HCOUNTER cR = nullptr, cW = nullptr;
-            if (PdhAddEnglishCounterW(q, L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec", 0, &cR) == ERROR_SUCCESS) pdhDiskRead = cR;
-            if (PdhAddEnglishCounterW(q, L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec", 0, &cW) == ERROR_SUCCESS) pdhDiskWrite = cW;
+            if (PdhAddEnglishCounterW(q, L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec", 0, &cR) == ERROR_SUCCESS)
+                pdhDiskRead = cR;
+            if (PdhAddEnglishCounterW(q, L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec", 0, &cW) == ERROR_SUCCESS)
+                pdhDiskWrite = cW;
             PdhCollectQueryData(q);
         }
         if (collectDisk) {
@@ -303,13 +318,22 @@ void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool
             }
             if (collectDisk) {
                 PDH_FMT_COUNTERVALUE v{};
-                if (pdhIdle && PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhIdle), PDH_FMT_DOUBLE, nullptr, &v) == ERROR_SUCCESS && v.CStatus <= PDH_CSTATUS_NEW_DATA) {
+                if (pdhIdle &&
+                    PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhIdle), PDH_FMT_DOUBLE, nullptr, &v) ==
+                        ERROR_SUCCESS &&
+                    v.CStatus <= PDH_CSTATUS_NEW_DATA) {
                     diskPercent = static_cast<int>(std::clamp(std::lround(100.0 - v.doubleValue), 0L, 100L));
                 }
-                if (pdhDiskRead && PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhDiskRead), PDH_FMT_DOUBLE, nullptr, &v) == ERROR_SUCCESS && v.CStatus <= PDH_CSTATUS_NEW_DATA) {
+                if (pdhDiskRead &&
+                    PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhDiskRead), PDH_FMT_DOUBLE, nullptr,
+                                                &v) == ERROR_SUCCESS &&
+                    v.CStatus <= PDH_CSTATUS_NEW_DATA) {
                     diskReadKbps = std::max(0.0, v.doubleValue) / 1024.0;
                 }
-                if (pdhDiskWrite && PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhDiskWrite), PDH_FMT_DOUBLE, nullptr, &v) == ERROR_SUCCESS && v.CStatus <= PDH_CSTATUS_NEW_DATA) {
+                if (pdhDiskWrite &&
+                    PdhGetFormattedCounterValue(reinterpret_cast<PDH_HCOUNTER>(pdhDiskWrite), PDH_FMT_DOUBLE, nullptr,
+                                                &v) == ERROR_SUCCESS &&
+                    v.CStatus <= PDH_CSTATUS_NEW_DATA) {
                     diskWriteKbps = std::max(0.0, v.doubleValue) / 1024.0;
                 }
             }
@@ -323,7 +347,9 @@ void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool
             BOOL muted = FALSE;
             if (SUCCEEDED(capture->GetMute(&muted))) micMuted = muted != FALSE;
         }
-        micInUse = readCapStoreInUse(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone");
+        micInUse = readCapStoreInUse(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone");
     }
 }
-}
+} // namespace island

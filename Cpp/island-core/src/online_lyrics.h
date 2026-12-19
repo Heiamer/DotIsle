@@ -26,9 +26,9 @@ public:
     ~OnlineLyrics();
 
     /// 请求异步获取指定曲目的在线歌词（支持传入精确 songId，网易云直取不串歌）。
-    void request(uint64_t generation, const std::wstring& key, const std::wstring& source,
-                 const std::wstring& artist, const std::wstring& title, const std::wstring& album,
-                 const std::wstring& songId, double durationSeconds, const std::filesystem::path& cacheDir);
+    void request(uint64_t generation, const std::wstring& key, const std::wstring& source, const std::wstring& artist,
+                 const std::wstring& title, const std::wstring& album, const std::wstring& songId,
+                 double durationSeconds, const std::filesystem::path& cacheDir);
 
     /// 取消进行中的请求并回收后台线程（切歌、挂起、禁用时调用）。
     void cancel();

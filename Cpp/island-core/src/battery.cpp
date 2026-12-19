@@ -13,15 +13,11 @@ namespace island {
 
 // Windows 公共 Bluetooth Battery PnP 属性键: {104EA319-6EE2-4701-BD47-8DDBF425BBE5}, pid=2
 static constexpr DEVPROPKEY kBluetoothBatteryKey{
-    {0x104ea319, 0x6ee2, 0x4701, {0xbd, 0x47, 0x8d, 0xdb, 0xf4, 0x25, 0xbb, 0xe5}},
-    2
-};
+    {0x104ea319, 0x6ee2, 0x4701, {0xbd, 0x47, 0x8d, 0xdb, 0xf4, 0x25, 0xbb, 0xe5}}, 2};
 
 // Windows PnP / AEP 连接状态属性键: {83DA6326-97A6-4088-9453-A1923F573B29}, pid=15 (DEVPROP_TYPE_BOOLEAN)
 static constexpr DEVPROPKEY kDevPkeyIsConnected{
-    {0x83da6326, 0x97a6, 0x4088, {0x94, 0x53, 0xa1, 0x92, 0x3f, 0x57, 0x3b, 0x29}},
-    15
-};
+    {0x83da6326, 0x97a6, 0x4088, {0x94, 0x53, 0xa1, 0x92, 0x3f, 0x57, 0x3b, 0x29}}, 15};
 
 static std::wstring readDevString(DEVINST node, const DEVPROPKEY& key) {
     DEVPROPTYPE type{};
@@ -29,8 +25,10 @@ static std::wstring readDevString(DEVINST node, const DEVPROPKEY& key) {
     auto cr = CM_Get_DevNode_PropertyW(node, &key, &type, nullptr, &size, 0);
     if (cr != CR_BUFFER_SMALL || type != DEVPROP_TYPE_STRING || size < sizeof(wchar_t) || size > 2048) return {};
     std::wstring out(size / sizeof(wchar_t), L'\0');
-    if (CM_Get_DevNode_PropertyW(node, &key, &type, reinterpret_cast<PBYTE>(out.data()), &size, 0) != CR_SUCCESS) return {};
-    while (!out.empty() && out.back() == L'\0') out.pop_back();
+    if (CM_Get_DevNode_PropertyW(node, &key, &type, reinterpret_cast<PBYTE>(out.data()), &size, 0) != CR_SUCCESS)
+        return {};
+    while (!out.empty() && out.back() == L'\0')
+        out.pop_back();
     return out;
 }
 
@@ -41,8 +39,9 @@ static int queryNodeConnectedState(DEVINST node) {
         DEVPROPTYPE type{};
         DEVPROP_BOOLEAN connected = DEVPROP_FALSE;
         ULONG size = sizeof(connected);
-        if (CM_Get_DevNode_PropertyW(cur, &kDevPkeyIsConnected, &type, reinterpret_cast<PBYTE>(&connected), &size, 0) == CR_SUCCESS
-            && type == DEVPROP_TYPE_BOOLEAN) {
+        if (CM_Get_DevNode_PropertyW(cur, &kDevPkeyIsConnected, &type, reinterpret_cast<PBYTE>(&connected), &size, 0) ==
+                CR_SUCCESS &&
+            type == DEVPROP_TYPE_BOOLEAN) {
             return connected == DEVPROP_TRUE ? 1 : 0;
         }
         DEVINST parent{};
@@ -70,9 +69,9 @@ static std::unordered_set<std::wstring> queryConnectedBluetoothMacs() {
     do {
         if (info.fConnected) {
             wchar_t mac[16]{};
-            std::swprintf(mac, ARRAYSIZE(mac), L"%02X%02X%02X%02X%02X%02X",
-                          info.Address.rgBytes[5], info.Address.rgBytes[4], info.Address.rgBytes[3],
-                          info.Address.rgBytes[2], info.Address.rgBytes[1], info.Address.rgBytes[0]);
+            std::swprintf(mac, ARRAYSIZE(mac), L"%02X%02X%02X%02X%02X%02X", info.Address.rgBytes[5],
+                          info.Address.rgBytes[4], info.Address.rgBytes[3], info.Address.rgBytes[2],
+                          info.Address.rgBytes[1], info.Address.rgBytes[0]);
             macs.emplace(mac);
         }
     } while (BluetoothFindNextDevice(hFind, &info));
@@ -83,7 +82,8 @@ static std::unordered_set<std::wstring> queryConnectedBluetoothMacs() {
 static std::wstring toUpperCopy(std::wstring_view s) {
     std::wstring out;
     out.reserve(s.size());
-    for (wchar_t ch : s) out.push_back(static_cast<wchar_t>(std::towupper(ch)));
+    for (wchar_t ch : s)
+        out.push_back(static_cast<wchar_t>(std::towupper(ch)));
     return out;
 }
 
@@ -99,7 +99,8 @@ static bool matchesAnyConnectedMac(const std::wstring& upperInstance, const std:
 std::vector<WirelessBattery> queryWirelessBatteries() {
     std::vector<WirelessBattery> result;
     ULONG length = 0;
-    if (CM_Get_Device_ID_List_SizeW(&length, nullptr, CM_GETIDLIST_FILTER_PRESENT) != CR_SUCCESS || length == 0 || length > 2 * 1024 * 1024) {
+    if (CM_Get_Device_ID_List_SizeW(&length, nullptr, CM_GETIDLIST_FILTER_PRESENT) != CR_SUCCESS || length == 0 ||
+        length > 2 * 1024 * 1024) {
         return result;
     }
     std::vector<wchar_t> buffer(length + 1, L'\0');
@@ -111,7 +112,8 @@ std::vector<WirelessBattery> queryWirelessBatteries() {
     std::unordered_set<std::wstring> seen;
     for (const wchar_t* instance = buffer.data(); *instance; instance += wcslen(instance) + 1) {
         DEVINST node{};
-        if (CM_Locate_DevNodeW(&node, const_cast<DEVINSTID_W>(instance), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) continue;
+        if (CM_Locate_DevNodeW(&node, const_cast<DEVINSTID_W>(instance), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS)
+            continue;
 
         ULONG status = 0;
         ULONG problem = 0;
@@ -125,10 +127,8 @@ std::vector<WirelessBattery> queryWirelessBatteries() {
         if (type != DEVPROP_TYPE_BYTE || level > 100) continue;
 
         const std::wstring upperInst = toUpperCopy(instance);
-        const bool isBluetooth = upperInst.starts_with(L"BTHENUM\\")
-                              || upperInst.starts_with(L"BTH\\")
-                              || upperInst.starts_with(L"BTHLE\\")
-                              || upperInst.starts_with(L"BTHLEDEVICE\\");
+        const bool isBluetooth = upperInst.starts_with(L"BTHENUM\\") || upperInst.starts_with(L"BTH\\") ||
+                                 upperInst.starts_with(L"BTHLE\\") || upperInst.starts_with(L"BTHLEDEVICE\\");
         const int connState = queryNodeConnectedState(node);
         if (connState == 0) continue; // 明确离线，直接跳过
         if (isBluetooth) {
@@ -144,7 +144,9 @@ std::vector<WirelessBattery> queryWirelessBatteries() {
         GUID container{};
         ULONG guidSize = sizeof(container);
         std::wstring id;
-        if (CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &type, reinterpret_cast<PBYTE>(&container), &guidSize, 0) == CR_SUCCESS && type == DEVPROP_TYPE_GUID) {
+        if (CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &type, reinterpret_cast<PBYTE>(&container),
+                                     &guidSize, 0) == CR_SUCCESS &&
+            type == DEVPROP_TYPE_GUID) {
             wchar_t guidStr[40]{};
             if (StringFromGUID2(container, guidStr, ARRAYSIZE(guidStr)) > 0) id = guidStr;
         }

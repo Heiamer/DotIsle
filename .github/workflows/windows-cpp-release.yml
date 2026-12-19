@@ -48,6 +48,19 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Run strict C++, Python, and config lint checks
+        run: |
+          python -m pip install --upgrade ruff==0.17.6 clang-format==18.1.8
+          if($LASTEXITCODE -ne 0){throw 'Lint tool installation failed'}
+          ruff check build e2e examples/plugins sdk/python tests tools
+          if($LASTEXITCODE -ne 0){throw 'ruff check failed'}
+          ruff format --check build e2e examples/plugins sdk/python tests tools
+          if($LASTEXITCODE -ne 0){throw 'ruff format --check failed'}
+          $cppFiles=@(Get-ChildItem -Path 'Cpp/island-core/src','Cpp/island-core/include','Cpp/island-core/tests' -File -Include '*.c','*.cc','*.cpp','*.cxx','*.h','*.hh','*.hpp','*.hxx' | ForEach-Object FullName)
+          if($cppFiles.Count -eq 0){throw 'No C++ source files found for clang-format check'}
+          clang-format --style=file --dry-run --Werror @cppFiles
+          if($LASTEXITCODE -ne 0){throw 'clang-format check failed'}
+
       - name: Resolve release version and mirror availability
         id: version
         env:
@@ -126,7 +139,9 @@ jobs:
           $gofmtExe=Join-Path $env:RUNNER_TEMP 'go/go/bin/gofmt.exe'
           $env:GOCACHE=Join-Path $env:RUNNER_TEMP 'go-build'
           $env:GOTOOLCHAIN='local'
-          $unformatted=@(& $gofmtExe -l .)
+          $fmtDirs=@('cmd','consent','desktop','docs','island','localapi','lyrics','mailbox','prefs','themes','ui')
+          $fmtRoot=@(Get-ChildItem -File -Filter '*.go' | ForEach-Object Name)
+          $unformatted=@(& $gofmtExe -l @fmtRoot @fmtDirs)
           if($LASTEXITCODE -ne 0){throw 'gofmt failed'}
           if($unformatted.Count -ne 0){throw "gofmt would rewrite: $($unformatted -join ', ')"}
           $modFile=Join-Path $env:RUNNER_TEMP 'dotisle-center/center.mod'
@@ -139,6 +154,8 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'Go center build failed'}
           & $goExe test @buildFlags -count=1 -timeout=120s ./...
           if($LASTEXITCODE -ne 0){throw 'Go center tests failed'}
+          & $goExe test -modfile="$modFile" -count=1 -timeout=30s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
+          if($LASTEXITCODE -ne 0){throw 'MyGo hardware-only regression test failed'}
           "CENTER_EXE=$dst" >> $env:GITHUB_ENV
 
       - name: Assemble clean C++ runtime, package 7z/zip/Setup/Source and generate SHA-256 manifests
