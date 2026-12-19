@@ -1,19 +1,13 @@
-// The widgets page (desktop_cards.rs gallery): per-kind size chips and style cards
-// that add widgets through the island, plus the list of desktop widgets. Preview
-// interiors render each kind's real content at its 1:1 desktop size (desktop_cards.rs
-// card + widget_extras.rs render), scaled down by the card container exactly like
-// the Rust gallery append transform. Original uses the live palette; the four other
-// styles use fixed schemes approximating the Rust theme modules.
+// The widgets page: library catalog, search/category filters, size/material/opacity
+// controls, and the list of placed desktop widgets. Gallery card previews render
+// through nativeWidgetPreview.
 package ui
 
 import (
 	"fmt"
 	"math"
-	"sort"
 	"strings"
-	"time"
 
-	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,13 +15,20 @@ import (
 // names; kind is the serde camelCase value used in the widgetAdd payload.
 type widgetLibraryEntry struct{ kind, label string }
 
-// widgetLibraryState holds page-local search and selection state. It lives outside
+const (
+	widgetTabActive  = 0 // 已摆放组件
+	widgetTabGallery = 1 // 组件库
+)
+
+// widgetLibraryState holds page-local search, tab, and selection state. It lives outside
 // App.State because TextInput needs a stable string pointer across state packets.
 type widgetLibraryState struct {
-	query    string
-	selected string
-	previews map[widgetPreviewKey]widgetPreviewResult
-	pending  bool
+	query     string
+	selected  string
+	previews  map[widgetPreviewKey]widgetPreviewResult
+	pending   bool
+	tab       int
+	tabChosen bool
 }
 
 func (a *App) widgetLibraryState() *widgetLibraryState {
@@ -35,6 +36,30 @@ func (a *App) widgetLibraryState() *widgetLibraryState {
 		a.widgetLibrary = &widgetLibraryState{}
 	}
 	return a.widgetLibrary
+}
+
+// widgetLibraryTab resolves the active Desktop Widgets tab. On first visit it
+// defaults to Active when at least one widget is placed, or Gallery when empty.
+func (a *App) widgetLibraryTab() int {
+	state := a.widgetLibraryState()
+	if !state.tabChosen {
+		if a.widgetCount() > 0 {
+			state.tab = widgetTabActive
+		} else {
+			state.tab = widgetTabGallery
+		}
+		state.tabChosen = true
+	}
+	return state.tab
+}
+
+func (a *App) setWidgetLibraryTab(tab int) {
+	if tab != widgetTabActive && tab != widgetTabGallery {
+		tab = widgetTabGallery
+	}
+	state := a.widgetLibraryState()
+	state.tab = tab
+	state.tabChosen = true
 }
 
 // widgetKindLabel returns the Chinese display name for a kind key.
@@ -167,7 +192,7 @@ func widgetLibraryOpacityValue(fraction float64) float64 {
 	return 0.05 + clamp01(fraction)*0.95
 }
 
-// widgetCategoryOf 将 26 种组件归入 A4 小组件库的四个筛选胶囊。
+// widgetCategoryOf 将所有桌面组件归入小组件库的三个分类。
 func widgetCategoryOf(kind string) string {
 	switch kind {
 	case "calendar", "todos", "focus", "today", "schedule", "anniversary", "focusStats", "screenTime", "clock", "worldClock", "weather", "yearProgress", "pomodoro", "habitTracker", "countdown", "waterGoal", "clipboard", "miniCalendar":
@@ -178,6 +203,20 @@ func widgetCategoryOf(kind string) string {
 		return "硬件与性能"
 	}
 	return "全部"
+}
+
+// widgetCategoryCount returns the live count of widget kinds in the given category.
+func widgetCategoryCount(category string) int {
+	if category == "全部" {
+		return len(widgetKindLabels)
+	}
+	n := 0
+	for _, entry := range widgetKindLabels {
+		if widgetCategoryOf(entry.kind) == category {
+			n++
+		}
+	}
+	return n
 }
 
 func (a *App) widgetLibraryCategory() string { return a.widgetLibraryValue("_category", "全部") }
@@ -238,8 +277,6 @@ func (a *App) widgetLibraryCanAdd(hasSelection bool) bool {
 	return a.widgetEditor == nil && a.Connected && a.widgetCount() < 16 && hasSelection
 }
 
-var widgetStyleLabels = [5]string{"默认", "Miuix", "终端", "像素", "画廊"}
-
 var widgetSizes = []struct {
 	key      string
 	label    string
@@ -290,29 +327,6 @@ func (a *App) setWidgetSize(kind, size string) {
 	a.widgetSizes[kind] = size
 }
 
-// widgetStyleCard draws one style card: live widget preview, style label, add button.
-func (a *App) widgetStyleCard(c *ui.Context, p *Palette, x, y, cw float32, kind, size string, style int) {
-	s := &p.Scheme
-	Panel(c, p, x, y, cw, 250, s.Container)
-	dims := widgetDims(size)
-	pw, ph := dims[0], dims[1]
-	scale := float64(cw-32) / pw
-	if 150/ph < scale {
-		scale = 150 / ph
-	}
-	a.widgetPreview(c, p, kind, size, style,
-		x+(cw-float32(pw*scale))/2, y+12, float32(pw*scale), float32(ph*scale))
-	Label(c, widgetStyleLabels[style], x+18, y+172, 15, s.OnSurface, true, cw-36)
-	styleKey := widgetStyleKeys[style]
-	Button(c, p, "add-"+kind+styleKey, x+16, y+206, cw-32, 32, "添加到桌面", "add", false,
-		a.widgetCount() < 16, func() {
-			a.command("widgetAdd", map[string]any{
-				"kind": kind, "size": size, "style": styleKey})
-		})
-}
-
-var widgetStyleKeys = [5]string{"original", "miuix", "terminal", "pixel", "gallery"}
-
 func widgetDims(size string) [2]float64 {
 	switch size {
 	case "small":
@@ -334,120 +348,137 @@ func widgetSizeGrid(size string) string {
 	return "4×2"
 }
 
-// widgetLibraryPanel 复刻 A4「控制中心 · 桌面小组件库」顶部控制区：
-// 分类胶囊、Apple 16px 尺寸规格、两档材质与透明度滑杆、添加到桌面。
+// widgetLibraryPanel renders the compact 136px gallery toolbar:
+// Row 1: dynamic category chips + search input.
+// Row 2: compact size pills + single inline material toggle + opacity slider.
 func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
-	const panelH float32 = 312
+	const panelH float32 = 136
+	const pad float32 = 24
 	Panel(c, p, x, y, w, panelH, s.Container)
-	Label(c, "桌面小组件库", x+24, y+18, 17, s.OnSurface, true, w-340)
-	// 真实搜索：中文名称与 kind 键都参与匹配；字段固定在卡片右缘内，窄宽度时收缩。
+
+	innerW := max(float32(0), w-pad*2)
+
+	// Row 1: dynamic category chips on the left, search field anchored on the right.
+	categories := []struct {
+		key, label string
+		width      float32
+	}{
+		{"全部", fmt.Sprintf("全部 (%d)", widgetCategoryCount("全部")), 98},
+		{"效率与日程", fmt.Sprintf("效率与日程 (%d)", widgetCategoryCount("效率与日程")), 136},
+		{"音乐与桌搭", fmt.Sprintf("音乐与桌搭 (%d)", widgetCategoryCount("音乐与桌搭")), 136},
+		{"硬件与性能", fmt.Sprintf("硬件与性能 (%d)", widgetCategoryCount("硬件与性能")), 136},
+	}
 	searchW := widgetLibrarySearchWidth(w)
-	searchX := x + w - 24 - searchW
+	const chipBase float32 = 98 + 136*3
+	const chipGaps float32 = 8 * 3
+	const row1Gap float32 = 12
+	if innerW < chipBase+chipGaps+row1Gap+searchW {
+		if capW := innerW * 0.28; capW < searchW {
+			searchW = max(float32(140), capW)
+		}
+	}
+	chipScale := float32(1)
+	if avail := innerW - searchW - row1Gap - chipGaps; avail < chipBase {
+		if avail > 0 {
+			chipScale = avail / chipBase
+		} else {
+			chipScale = 0
+		}
+	}
+	cx := x + pad
+	for _, cat := range categories {
+		cat := cat
+		chipW := cat.width * chipScale
+		Chip(c, p, "wl-cat-"+cat.key, cx, y+17, chipW, 32, cat.label,
+			a.widgetLibraryCategory() == cat.key, func() { a.setWidgetLibraryValue("_category", cat.key) })
+		cx += chipW + 8
+	}
+
+	searchX := x + w - pad - searchW
 	ui.Box(c).Absolute().Left(searchX).Top(y + 16).Width(searchW).Height(34).Radius(17).
 		Background(Col(s.High)).IgnoreInput(true)
 	c.Key("wl-search")
 	ui.TextInputBase(c, &a.widgetLibraryState().query).
 		Absolute().Left(searchX+14).Top(y+24).Width(searchW-28).Height(18).FixedLineHeight(18).
 		Label("搜索组件").Font(UIFont).FontSize(12).TextColor(Col(s.OnSurface)).
-		Placeholder("搜索组件名称或 kind").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
+		Placeholder("搜索组件名称").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
 
-	categories := []struct {
-		key, label string
-		width      float32
-	}{
-		{"全部", "全部 (26)", 108},
-		{"效率与日程", "效率与日程", 126},
-		{"音乐与桌搭", "音乐与桌搭", 126},
-		{"硬件与性能", "硬件与性能", 126},
+	// Hairline divider between Row 1 and Row 2.
+	ui.Box(c).Absolute().Left(x + pad).Top(y + 64).Width(innerW).Height(1).
+		Background(AlphaCol(s.OnSurface, 0.06)).IgnoreInput(true)
+
+	// Row 2: compact size pills, single inline material toggle, and opacity slider.
+	narrow := w < 760
+	rx := x + pad
+	if !narrow {
+		Label(c, "尺寸", rx, y+90, 12, s.OnSurfaceVariant, true, 32)
+		rx += 38
 	}
-	catScale := widgetLibraryCategoryScale(w)
-	cx := x + 24
-	for _, cat := range categories {
-		cat := cat
-		chipW := cat.width * catScale
-		Chip(c, p, "wl-cat-"+cat.key, cx, y+62, chipW, 30, cat.label,
-			a.widgetLibraryCategory() == cat.key, func() { a.setWidgetLibraryValue("_category", cat.key) })
-		cx += chipW + 8
+	sizeWidths := [3]float32{64, 64, 80}
+	sizeGap := float32(6)
+	if narrow {
+		sizeWidths = [3]float32{52, 52, 64}
+		sizeGap = 4
 	}
-
-	// Resolve the explicit selection against what is visible after the category
-	// and query filters; an empty result clears it so Add cannot add a hidden kind.
-	entries := a.widgetLibraryEntries()
-	selectedKind, hasSelection := a.widgetLibrarySelectedKind(entries)
-	selectedLabel := "未选择组件"
-	if hasSelection {
-		selectedLabel = "已选：" + widgetKindLabel(selectedKind)
-	}
-
-	colGap := float32(26)
-	leftW := (w - 48 - colGap) / 2
-	rightX := x + 24 + leftW + colGap
-	rightW := w - 24 - (rightX - x)
-
-	Label(c, "尺寸规格（Apple 半格网格 · R38）", x+24, y+106, 12, s.OnSurface, true, leftW)
-	cardW := (leftW - 20) / 3
 	for i, sz := range widgetSizes {
 		sz := sz
-		bx := x + 24 + float32(i)*(cardW+10)
-		by := y + 128
+		sw := sizeWidths[i]
 		selected := a.widgetLibrarySize() == sz.key
-		card := ui.ButtonBase(c).Key("wl-size-" + sz.key).Absolute().Left(bx).Top(by).Width(cardW).Height(80).
-			Radius(12).Background(Col(s.High)).Label(sz.label + " " + widgetSizeGrid(sz.key)).Cursor(ui.CursorPointer)
-		if selected {
-			card.Border(1.5, Col(s.Primary))
-		} else {
-			card.Border(1, AlphaCol(s.OnSurface, 0.07))
-		}
-		if card.Clicked() {
-			a.setWidgetLibraryValue("_defaultSize", sz.key)
-			a.setWidgetLibraryValue("_sizeOverride", "1")
-		}
-		card.Children(func() {
-			pw, ph := float32(34), float32(34)
-			if sz.key == "medium" {
-				pw, ph = 62, 30
-			} else if sz.key == "large" {
-				pw, ph = 44, 44
-			}
-			ui.Box(c).Absolute().Left((cardW-pw)/2).Top(12).Width(pw).Height(ph).Radius(7).
-				Background(Col(s.Container)).Border(1, AlphaCol(s.Primary, 0.35)).IgnoreInput(true)
-			CenteredText(c, sz.label+" "+widgetSizeGrid(sz.key), 0, 54, cardW, 20, 10.5,
-				boolColor(selected, s.Primary, s.OnSurfaceVariant), selected).IgnoreInput(true)
-		})
+		Chip(c, p, "wl-size-"+sz.key, rx, y+82, sw, 32, sz.label+" "+widgetSizeGrid(sz.key),
+			selected, func() {
+				a.setWidgetLibraryValue("_defaultSize", sz.key)
+				a.setWidgetLibraryValue("_sizeOverride", "1")
+			})
+		rx += sw + sizeGap
 	}
 
-	opacity := a.widgetLibraryOpacity()
-	Label(c, fmt.Sprintf("材质与透明度 (%d%%)", int(math.Round(opacity*100))), rightX, y+106, 12, s.OnSurface, true, rightW)
-	mw := (rightW - float32(len(widgetMaterials)-1)*8) / float32(len(widgetMaterials))
-	for i, mat := range widgetMaterials {
-		mat := mat
-		Chip(c, p, "wl-mat-"+mat.key, rightX+float32(i)*(mw+8), y+128, mw, 34, mat.label,
-			a.widgetLibraryMaterial() == mat.key, func() { a.setWidgetLibraryValue("_material", mat.key) })
+	matGap := float32(16)
+	matW := float32(196)
+	if narrow {
+		matGap = 8
+		matW = 160
 	}
+	rx += matGap - sizeGap
+	matLabels := make([]string, len(widgetMaterials))
+	matIdx := 0
+	curMat := a.widgetLibraryMaterial()
+	for i, mat := range widgetMaterials {
+		matLabels[i] = mat.label
+		if mat.key == curMat {
+			matIdx = i
+		}
+	}
+	SegmentedKeyed(c, p, "wl-material", rx, y+78, matW, matLabels, matIdx, func(idx int) {
+		if idx >= 0 && idx < len(widgetMaterials) {
+			a.setWidgetLibraryValue("_material", widgetMaterials[idx].key)
+		}
+	})
+	rx += matW + matGap
+
+	opacity := a.widgetLibraryOpacity()
+	opacityText := fmt.Sprintf("透明度 %d%%", int(math.Round(opacity*100)))
+	labelW := float32(82)
+	if narrow {
+		labelW = 72
+	}
+	availOpacity := (x + w - pad) - rx
+	sliderW := min(float32(180), max(float32(64), availOpacity-labelW-8))
+	sliderX := x + w - pad - sliderW
+	labelX := sliderX - labelW - 8
+	if labelX < rx {
+		labelX = rx
+		sliderX = labelX + labelW + 6
+		sliderW = max(float32(56), (x+w-pad)-sliderX)
+	}
+	Label(c, opacityText, labelX, y+90, 12, s.OnSurfaceVariant, true, labelW)
 	// The Slider works in 0..1 fractions; the committed 5..100% value and this
 	// callback are exact inverse mappings so the thumb does not move next frame.
-	Slider(c, p, "WidgetLibraryOpacity", rightX, y+172, rightW-48, 26,
+	Slider(c, p, "WidgetLibraryOpacity", sliderX, y+85, sliderW, 26,
 		widgetLibraryOpacityFraction(opacity), true, func(fraction float64) {
 			a.setWidgetLibraryValue("_opacity", fmt.Sprintf("%.2f", widgetLibraryOpacityValue(fraction)))
 		})
-	Label(c, fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rightX+rightW-40, y+176, 11, s.OnSurfaceVariant, true, 36)
 
-	Label(c, "右键编辑数值与外观，拖动可调整位置", x+24, y+panelH-36, 11, s.OnSurfaceVariant, false, w-260)
-	if w >= 560 {
-		Label(c, selectedLabel, x+w-24-132-12-160, y+panelH-68, 10.5, s.OnSurfaceVariant, false, 160)
-	}
-	Button(c, p, "wl-add", x+w-24-132, y+panelH-52, 132, 34, "+ 添加到桌面", "", false,
-		a.widgetLibraryCanAdd(hasSelection), func() {
-			kind, ok := a.widgetLibrarySelectedKind(a.widgetLibraryEntries())
-			if !ok {
-				return
-			}
-			a.command("widgetAdd", map[string]any{
-				"kind": kind, "size": a.widgetLibrarySize(), "style": "original",
-				"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
-			})
-		})
 	return y + panelH
 }
 
@@ -457,394 +488,6 @@ func boolColor(flag bool, a, b uint32) uint32 {
 		return a
 	}
 	return b
-}
-
-func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
-	Label(c, "两档材质对比", x, y, 14, s.OnSurface, true, w)
-	Label(c, "切换下方组件的预览外观。", x, y+24, 11, s.OnSurfaceVariant, false, w)
-	top := y + 44
-	stageH := float32(122)
-	pad := float32(0)
-	cardW := (w - pad*2 - 12) / 2
-	cardTop := top + 10
-	cardH := float32(102)
-	type swatch struct {
-		mat      string
-		bg, line ui.Color
-		ink, sub uint32
-	}
-	swatches := []swatch{
-		{"solidDark", Col(0x1E1F20), AlphaCol(0xFFFFFF, 0.10), 0xDDDDDE, 0x9A9A9B},
-		{"solidLight", Col(0xFFFFFF), AlphaCol(0, 0.10), 0x262626, 0x7F7F7F},
-	}
-	for i, sw := range swatches {
-		sw := sw
-		bx := x + pad + float32(i)*(cardW+12)
-		on := a.widgetLibraryMaterial() == sw.mat
-		btn := ui.ButtonBase(c).Key("wl-showcase-" + sw.mat).Absolute().Left(bx).Top(cardTop).Width(cardW).Height(cardH).
-			Radius(15).Background(sw.bg).Cursor(ui.CursorPointer).Label("切换材质 " + widgetMaterialLabel(sw.mat))
-		if on {
-			btn.Border(2, Col(0x0088FF))
-		} else {
-			btn.Border(1, sw.line)
-		}
-		if btn.Clicked() {
-			a.setWidgetLibraryValue("_material", sw.mat)
-		}
-		btn.Children(func() {
-			Label(c, a.now60().Format("15:04"), 16, 10, 27, sw.ink, true, cardW-44).IgnoreInput(true)
-			Label(c, widgetMaterialLabel(sw.mat), 16, 51, 13, sw.ink, true, cardW-32).IgnoreInput(true)
-			Label(c, widgetMaterialEnglish(sw.mat), 16, 73, 11, sw.sub, false, cardW-32).IgnoreInput(true)
-			if on {
-				ui.Box(c).Absolute().Left(cardW - 26).Top(10).Width(16).Height(16).Radius(8).
-					Background(Col(0x0088FF)).IgnoreInput(true)
-				CenteredText(c, "✓", cardW-26, 10, 16, 16, 10, 0xFFFFFF, true).IgnoreInput(true)
-			}
-		})
-	}
-	return top + stageH
-}
-
-// widgetMaterialEnglish 返回材质英文副标题。
-func widgetMaterialEnglish(key string) string {
-	for _, m := range widgetMaterials {
-		if m.key == key {
-			return m.en
-		}
-	}
-	return ""
-}
-
-// widgetScheme is the fixed presentation of one preview style: color scheme plus
-// the corner and type language of the matching Rust theme module.
-type widgetScheme struct {
-	colors   themes.Scheme
-	face     string  // preferred font stack, empty for the app default
-	serif    string  // serif face for large display lines (Gallery), empty to skip
-	radius   float32 // panel corner radius (widgets.rs panel)
-	terminal bool    // square panels without the hairline stroke
-	pixel    bool    // fixed-size label ramp (widgets.rs label pixel branch)
-	sharp    bool    // square record art and flat fills
-}
-
-// widgetStyleScheme resolves one style's scheme: Original uses the live palette,
-// the others use the fixed schemes of miuix.rs / terminal.rs / pixel.rs / swiss.rs.
-func widgetStyleScheme(style int, p *Palette) *widgetScheme {
-	return &widgetScheme{colors: p.Scheme, face: UIFont, radius: 24}
-}
-
-// widgetPreview draws one widget's real content into a scaled container at (x, y):
-// the interior renders at its 1:1 desktop size (pw×ph from Size::dimensions) and
-// the container applies the gallery scale, like the Rust append transform.
-func (a *App) widgetPreview(c *ui.Context, p *Palette, kind, size string, styleIndex int, x, y, w, h float32) {
-	a.appleDesktopPreview(c, p, kind, size, x, y, w, h)
-}
-
-// widgetCardBody ports desktop_cards.rs fn card for the six native cards.
-func (a *App) widgetCardBody(c *ui.Context, ws *widgetScheme, kind, size string, ix, iy, iw, ih float32) {
-	s := &ws.colors
-	bg := s.Container
-	if kind == "focus" {
-		bg = s.TertiaryContainer
-	} else if kind == "music" {
-		bg = s.PrimaryContainer
-	}
-	wPanel(c, ws, ix, iy, iw, ih, bg)
-	x, y := ix+16, iy+16
-	w := iw - 32
-	big := size == "large"
-	small := size == "small"
-	wLabel(c, ws, kindLabel(kind), x, y, 12, s.OnSurfaceVariant, true, w)
-	switch kind {
-	case "clock":
-		a.widgetClock(c, ws, x, y, w, ix, iy, iw, big, small)
-	case "calendar":
-		a.widgetCalendar(c, ws, x, y+22, w, ih-54, big)
-	case "todos":
-		a.widgetTodos(c, ws, x, y, w, ix, iy, ih, big, small)
-	case "focus":
-		a.widgetFocus(c, ws, x, y, w, ix, iy, iw, ih, big, small)
-	case "music":
-		a.widgetMusic(c, ws, x, y, w, ix, iy, iw, ih, big, small)
-	case "system":
-		a.widgetSystem(c, ws, x, y, w, ix, iy, ih, big, small)
-	}
-}
-
-// widgetClock renders Kind::Clock: the large time, the date line and, on the
-// large size, the analog face at 239 below the panel top (desktop_cards.rs).
-func (a *App) widgetClock(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, iw float32, big, small bool) {
-	s := &ws.colors
-	now := time.Now()
-	hour, minute := now.Hour(), now.Minute()
-	wLabel(c, ws, twoDigits(hour)+":"+twoDigits(minute), x, y+31,
-		boolSize(small, 34, 48), s.OnSurface, true, w)
-	month, day := int(now.Month()), now.Day()
-	wLabel(c, ws, itoa(month)+"月"+itoa(day)+"日 · "+widgetWeekdayLabel(now.Year(), month, day),
-		x, y+boolSize(small, 88, 102), 11, s.OnSurfaceVariant, false, w)
-	if !big {
-		return
-	}
-	cx := ix + iw/2
-	cy := iy + 239
-	ui.Box(c).Absolute().Left(cx - 66).Top(cy - 66).Width(132).Height(132).
-		Radius(66).Background(Col(s.High))
-	for i := 0; i < 12; i++ {
-		deg := float64(i) * 30
-		rad := deg * math.Pi / 180
-		ui.Box(c).Absolute().
-			Left(cx+float32(math.Sin(rad)*59)-1).Top(cy-float32(math.Cos(rad)*59)-3).
-			Width(2).Height(6).Radius(1).Background(Col(s.OnSurfaceVariant)).
-			TransformOrigin(0.5, 0.5).Rotate(float32(deg))
-	}
-	// Hour and minute hands, rotated bars pinned at the face center.
-	wHand(c, cx, cy, 34, 4, float64(hour%12)*30+float64(minute)*0.5, s.OnSurface)
-	wHand(c, cx, cy, 49, 3, float64(minute)*6, s.Primary)
-	ui.Box(c).Absolute().Left(cx - 4).Top(cy - 4).Width(8).Height(8).
-		Radius(4).Background(Col(s.Primary))
-}
-
-// wHand draws one clock hand: a bar standing on the face center, rotated clockwise.
-func wHand(c *ui.Context, cx, cy, length, width float32, degrees float64, rgb uint32) {
-	ui.Box(c).Absolute().Left(cx-width/2).Top(cy-length).Width(width).Height(length).
-		Radius(width/2).Background(Col(rgb)).
-		TransformOrigin(0.5, 1).Rotate(float32(degrees))
-}
-
-// widgetCalendar renders Kind::Calendar: month header and the day grid with a
-// filled pill on today (desktop_cards.rs).
-func (a *App) widgetCalendar(c *ui.Context, ws *widgetScheme, x, y, w, h float32, big bool) {
-	drawWidgetCalendar(c, ws, x, y, w, h, time.Now(), big)
-}
-
-func drawWidgetCalendar(c *ui.Context, ws *widgetScheme, x, y, w, h float32, now time.Time, big bool) {
-	s := &ws.colors
-	year, month, day := now.Year(), int(now.Month()), now.Day()
-	wLabel(c, ws, itoa(year)+" 年 "+itoa(month)+" 月", x, y,
-		boolSize(big, 22, 18), s.Primary, true, w)
-	cw := w / 7
-	top := y + boolSize(big, 45, 32)
-	headerH := boolSize(big, 24, 14)
-	first, days := widgetFirstWeekday(year, month), widgetDaysInMonth(year, month)
-	rows := (first + days + 6) / 7
-	ch := (y + h - top - headerH) / float32(rows)
-	for i, head := range [7]string{"一", "二", "三", "四", "五", "六", "日"} {
-		wCenter(c, ws, head, x+float32(i)*cw, top, cw, headerH, boolSize(big, 12, 10), s.OnSurfaceVariant, false)
-	}
-	for d := 1; d <= days; d++ {
-		n := first + d - 1
-		cellX := x + float32(n%7)*cw
-		cellY := top + headerH + float32(n/7)*ch
-		today := d == day
-		if today {
-			ui.Box(c).Absolute().Left(cellX + 1).Top(cellY).Width(cw - 2).Height(ch).
-				Radius(ch / 2).Background(Col(s.Primary))
-		}
-		ink, bold := s.OnSurface, false
-		if today {
-			ink, bold = s.OnPrimary, true
-		}
-		wCenter(c, ws, itoa(d), cellX, cellY, cw, ch, boolSize(big, 15, 10), ink, bold)
-	}
-}
-
-// widgetTodos renders Kind::Todos: the pending count, the next rows and the add
-// button (desktop_cards.rs; live todo items, "清爽的一天" when empty).
-func (a *App) widgetTodos(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, ih float32, big, small bool) {
-	s := &ws.colors
-	now, _ := a.todoNow()
-	items := []goTodo{}
-	for _, t := range a.todoItems() {
-		if !todoDone(t, now) {
-			items = append(items, t)
-		}
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Date != items[j].Date {
-			return items[i].Date < items[j].Date
-		}
-		return items[i].Time < items[j].Time
-	})
-	wLabel(c, ws, itoa(len(items))+" 件小事", x, y+24,
-		boolSize(small, 22, 27), s.OnSurface, true, w)
-	if len(items) == 0 {
-		wLabel(c, ws, "清爽的一天", x, y+71, 14, s.OnSurfaceVariant, false, w)
-	}
-	rows := 1
-	if big {
-		rows = 4
-	}
-	for i := 0; i < len(items) && i < rows; i++ {
-		ty := y + 67 + float32(i)*50
-		Icon(c, "check", x-2, ty+6, 24, s.OnSurfaceVariant)
-		wLabel(c, ws, items[i].Title, x+33, ty+7, 13, s.OnSurface, true, w-37)
-	}
-	wButton(c, ws, x, iy+ih-44, w, 30, "添加待办", "add", true)
-}
-
-// widgetFocus renders Kind::Focus: the timer clock, optional subtitle, primary
-// action button and the reset control (desktop_cards.rs).
-func (a *App) widgetFocus(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, iw, ih float32, big, small bool) {
-	s := &ws.colors
-	timer := a.currentTimer()
-	clock := "25:00"
-	if timer != nil {
-		clock = timerClock(timer)
-	}
-	wLabel(c, ws, clock, x, y+27, boolSize(small, 32, 43), s.OnSurface, true, w)
-	if big {
-		// Big cards carry the subtitle line between clock and button.
-		subtitle := "25 分钟专注 · 5 分钟休息"
-		if timer != nil {
-			subtitle = timerSubtitle(timer)
-		}
-		wLabel(c, ws, subtitle, x, y+111, 13, s.OnSurfaceVariant, false, w)
-	}
-	label, icon := "开始专注", "play_arrow"
-	if timer != nil {
-		switch timerPrimaryAction(timer) {
-		case "pause":
-			label, icon = "暂停", "pause"
-		case "resume":
-			label, icon = "继续", "play_arrow"
-		case "next":
-			label, icon = "下一阶段", "skip_next"
-		default:
-			label = "重新开始"
-		}
-	}
-	bw := w
-	if !small {
-		bw = w - 44
-	}
-	wButton(c, ws, x, iy+ih-53, bw, 38, label, icon, false)
-	if !small {
-		Icon(c, "restart_alt", ix+iw-52+7, iy+ih-55+7, 24, s.OnSurfaceVariant)
-	}
-}
-
-// widgetMusic renders Kind::Music: cover disc, track line, transport and — on the
-// large size — the current lyric line and the progress bar (desktop_cards.rs).
-func (a *App) widgetMusic(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, iw, ih float32, big, small bool) {
-	s := &ws.colors
-	cover := float32(64)
-	if small {
-		cover = 42
-	}
-	// views::record without artwork: flat disc with a music glyph.
-	radius := float32(15)
-	recordBg := s.SecondaryContainer
-	if ws.sharp {
-		radius, recordBg = 0, s.High
-	} else if ws.face == "MiSans" {
-		radius = 16
-	}
-	ui.Box(c).Absolute().Left(x).Top(y + 27).Width(cover).Height(cover).
-		Radius(radius).Background(Col(recordBg))
-	glyph := cover * 0.32
-	Icon(c, "music_note", x+(cover-glyph)/2, y+27+(cover-glyph)/2, glyph, s.OnSurfaceVariant)
-	tx, ty, tw := x, y+73, w
-	if !small {
-		tx, ty, tw = x+cover+12, y+30, w-cover-12
-	}
-	wLabel(c, ws, a.trackTitle(), tx, ty, boolSize(small, 13, 17), s.OnPrimaryContainer, true, tw)
-	if !small {
-		wLabel(c, ws, a.trackArtist(), tx, ty+30, 12, s.OnPrimaryContainer, false, tw)
-	}
-	if big {
-		line := stateString(a.lyricFrame(), "", "currentLine")
-		if line == "" {
-			line = "把耳朵交给音乐，把此刻留给自己。"
-		}
-		wLabel(c, ws, line, x, y+125, 16, s.OnPrimaryContainer, false, w)
-		fraction, duration := a.mediaFraction()
-		a.widgetProgress(c, ws, x, y+185, w, 24, fraction, fraction*duration, duration)
-	}
-	// Transport: prev / play-pause (filled accent) / next, centered on the card.
-	by := iy + ih - 49
-	bw, gap := float32(42), float32(18)
-	if small {
-		bw, gap = 36, 8
-	}
-	total := 3*bw + 2*gap
-	bx := ix + iw/2 - total/2
-	Icon(c, "skip_previous", bx+(bw-22)/2, by+(bw-22)/2, 22, s.OnSurface)
-	ui.Box(c).Absolute().Left(bx + bw + gap).Top(by).Width(bw).Height(bw).
-		Radius(bw / 2).Background(Col(s.Primary))
-	playIcon := "play_arrow"
-	if a.playing() {
-		playIcon = "pause"
-	}
-	Icon(c, playIcon, bx+bw+gap+(bw-24)/2, by+(bw-24)/2, 24, s.OnPrimary)
-	Icon(c, "skip_next", bx+2*(bw+gap)+(bw-22)/2, by+(bw-22)/2, 22, s.OnSurface)
-}
-
-// widgetProgress draws the static music progress line with its time labels
-// (views.rs progress on the disabled slider look).
-func (a *App) widgetProgress(c *ui.Context, ws *widgetScheme, x, y, w, h float32, fraction, pos, duration float64) {
-	s := &ws.colors
-	mid := y + h/2 - 2.5
-	ui.Box(c).Absolute().Left(x).Top(mid).Width(float32(w)).Height(5).Radius(2.5).
-		Background(AlphaCol(s.Outline, 0.4))
-	ui.Box(c).Absolute().Left(x).Top(mid).Width(w * float32(clamp01(fraction))).Height(5).
-		Radius(2.5).Background(AlphaCol(s.Primary, 0.4))
-	wLabel(c, ws, widgetFormatTime(pos), x, y+h+2, 11, s.OnSurfaceVariant, false, 80)
-	e := ui.Box(c).Absolute().Left(x + w - 90).Top(y + h + 2).Width(90).Justify(ui.End)
-	e.Children(func() {
-		line := ui.Text(c, widgetFormatTime(duration)).FontSize(11).
-			FixedLineHeight(LineHeight(11)).TextColor(Col(s.OnSurfaceVariant)).SingleLine()
-		if ws.face != "" {
-			line.Font(ws.face)
-		}
-	})
-}
-
-// widgetSystem renders Kind::System: CPU / memory / battery rows with meter bars
-// on the large size and the memory footnote (desktop_cards.rs).
-func (a *App) widgetSystem(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, ih float32, big, small bool) {
-	s := &ws.colors
-	m := a.widgetSystemMetrics()
-	entries := []struct {
-		title string
-		value float64
-		has   bool
-	}{
-		{"CPU", m.cpu, m.hasCPU},
-		{"内存", m.memory, m.hasMemory},
-		{"电池", m.battery, m.hasBattery},
-	}
-	count := 3
-	if small {
-		count = 2
-	}
-	for i := 0; i < count; i++ {
-		entry := entries[i]
-		ty := y + 31 + float32(i)*boolSize(big, 78, 34)
-		wLabel(c, ws, entry.title, x, ty, 12, s.OnSurfaceVariant, false, 65)
-		text := "暂无读数"
-		if entry.has {
-			text = itoa(int(math.Round(entry.value))) + "%"
-		}
-		wLabel(c, ws, text, x+boolSize(small, 54, 82), ty,
-			boolSize(big, 22, 15), s.OnSurface, true, w-60)
-		if big {
-			ui.Box(c).Absolute().Left(x).Top(ty + 36).Width(w).Height(7).
-				Radius(3).Background(Col(s.High))
-			if entry.has {
-				fw := float32(math.Max(math.Min(entry.value, 100), 0)) / 100 * w
-				ui.Box(c).Absolute().Left(x).Top(ty + 36).Width(fw).Height(7).
-					Radius(3).Background(Col(s.Primary))
-			}
-		}
-	}
-	if big {
-		footer := "等待系统读数"
-		if m.hasSizes {
-			footer = fmt.Sprintf("内存 %.1f / %.1f GiB", m.usedGiB, m.totalGiB)
-		}
-		wLabel(c, ws, footer, x, iy+ih-43, 12, s.OnSurfaceVariant, false, w)
-	}
 }
 
 // Missing telemetry stays unknown; preview defaults must never become live data.
@@ -883,258 +526,6 @@ func (a *App) widgetSystemMetrics() widgetMetricsSnapshot {
 	return m
 }
 
-// widgetExtrasBody ports widget_extras.rs render for the nine information
-// widgets: tinted rounded surface with a soft shadow, accent title and the
-// Apple-style hierarchy of values.
-func (a *App) widgetExtrasBody(c *ui.Context, ws *widgetScheme, kind, size string, ix, iy, iw, ih float32) {
-	dark := ws.colors.Surface < 0x808080
-	bg, fg, accent := extraColors(kind, dark)
-	ui.Box(c).Absolute().Left(ix).Top(iy).Width(iw).Height(ih).Radius(24).
-		Background(Col(bg)).
-		Shadow(0, 3, 7, 0, ui.RGBA(0, 0, 0, 0.09))
-	x, y := ix+16, iy+16
-	w := iw - 32
-	baseline := y + 24
-	bottom := iy + ih
-	small := size == "small"
-	large := size == "large"
-	data := a.widgetPreviewData(kind)
-	title := kindLabel(kind)
-	switch kind {
-	case "weather":
-		title = wdataString(data, "city", "北京")
-	case "worldClock":
-		title = "UTC"
-	}
-	wLabel(c, ws, title, x, y, 14, accent, true, w)
-	switch kind {
-	case "note":
-		text := []string{"记下一点想法", "点击编辑便签"}
-		size := float32(16)
-		if small {
-			size = 14
-		}
-		rows := 4
-		if large {
-			rows = 10
-		}
-		for i, line := range text {
-			if i >= rows {
-				break
-			}
-			wLabel(c, ws, line, x, baseline+float32(i)*size*1.5, size, fg, false, w)
-		}
-	case "anniversary":
-		wLabel(c, ws, "值得期待", x, baseline+8, boolSize(small, 22, 28), fg, true, w)
-		wLabel(c, ws, "点击设置一个重要日期", x, baseline+66, 12, accent, false, w)
-	case "weather":
-		temperature := wdataFloat(data, "temperature", 18)
-		code := int(wdataFloat(data, "code", 2))
-		wLabel(c, ws, itoa(int(math.Round(temperature)))+"°", x, baseline+6,
-			boolSize(small, 44, 52), fg, false, w)
-		label := "天气更新中"
-		switch {
-		case code == 0:
-			label = "晴"
-		case code >= 1 && code <= 3:
-			label = "多云"
-		case code == 45 || code == 48:
-			label = "有雾"
-		case code >= 51 && code <= 67:
-			label = "有雨"
-		case code >= 71 && code <= 77:
-			label = "有雪"
-		case code >= 80 && code <= 86:
-			label = "阵雨"
-		case code >= 95 && code <= 99:
-			label = "雷雨"
-		}
-		wLabel(c, ws, label, x, bottom-38, 12, fg, false, w)
-		if large {
-			high, hok := stateFloat(data, "high")
-			low, lok := stateFloat(data, "low")
-			if hok && lok {
-				prefix := "最高 "
-				if stateString(data, "", "dailyRangeKind") == "available-hourly-samples" {
-					prefix = "预报范围 "
-				}
-				wLabel(c, ws, prefix+itoa(int(math.Round(high)))+"° / "+itoa(int(math.Round(low)))+"°", x, baseline+112, 14, fg, false, w)
-			}
-			wLabel(c, ws, stateString(data, "天气来源待更新", "source"), x, bottom-62, 10, accent, false, w)
-		}
-		if !small {
-			name := "light_mode"
-			if int(wdataFloat(data, "day", 1)) == 0 {
-				name = "dark_mode"
-			}
-			Icon(c, name, ix+iw-77, baseline+7, 44, fg)
-		}
-	case "today":
-		now := time.Now()
-		wLabel(c, ws, itoa(int(now.Month()))+"月"+itoa(now.Day())+"日", x, baseline,
-			boolSize(small, 24, 30), fg, true, w)
-		wLabel(c, ws, itoa(a.pendingTodos())+" 件待办", x, baseline+52, 17, fg, true, w)
-		wLabel(c, ws, itoa(a.runningTimers())+" 个计时进行中", x, baseline+82, 12, accent, false, w)
-		if large {
-			row := 0
-			for _, t := range a.todoItems() {
-				if t.Completed {
-					continue
-				}
-				if row >= 4 {
-					break
-				}
-				wLabel(c, ws, t.Title, x, baseline+132+float32(row)*30, 13, fg, false, w)
-				row++
-			}
-		}
-	case "battery":
-		m := a.widgetSystemMetrics()
-		text, status := "—", "未检测到电池"
-		if m.hasBattery {
-			text = itoa(int(m.battery)) + "%"
-			if m.power {
-				status = "已连接电源"
-			} else {
-				status = "正在使用电池"
-			}
-		}
-		wLabel(c, ws, text, x, baseline, boolSize(small, 44, 52), fg, true, w)
-		wMeter(c, x, bottom-52, w-4, 13, float32(m.battery/100), accent, mix(bg, accent, 0.18))
-		wLabel(c, ws, status, x, bottom-31, 11, accent, false, w)
-	case "storage":
-		free := wdataFloat(data, "free", 128000000000)
-		total := wdataFloat(data, "total", 512000000000)
-		wLabel(c, ws, itoa(int(math.Round(free/1e9)))+" GB", x, baseline,
-			boolSize(small, 30, 40), fg, true, w)
-		wLabel(c, ws, "C: 可用空间", x, baseline+53, 12, accent, false, w)
-		wMeter(c, x, bottom-39, w, 8, float32(1-free/math.Max(total, 1)), accent, mix(bg, accent, 0.16))
-		if large {
-			wLabel(c, ws, "总容量 "+itoa(int(math.Round(total/1e9)))+" GB",
-				x, baseline+110, 15, fg, false, w)
-		}
-	case "worldClock":
-		wLabel(c, ws, wdataString(data, "clock", "09:41"), x, baseline+4,
-			boolSize(small, 36, 56), fg, true, w)
-		wLabel(c, ws, wdataString(data, "date", "11月12日"), x, bottom-35, 12, accent, false, w)
-		if large {
-			name := "dark_mode"
-			if hour := wdataFloat(data, "hour", 9); hour >= 6 && hour < 18 {
-				name = "light_mode"
-			}
-			Icon(c, name, x, baseline+108, 52, accent)
-		}
-	case "launcher":
-		wLabel(c, ws, "添加入口", x, baseline+8, boolSize(small, 20, 28), fg, true, w)
-		wLabel(c, ws, "点击选择常用程序或网页", x, bottom-32, 11, accent, false, w)
-	case "focusStats":
-		todayMs, week := a.widgetFocusStats()
-		wLabel(c, ws, itoa(int(todayMs/60000)), x, baseline, boolSize(small, 39, 48), fg, true, w)
-		wLabel(c, ws, "分钟 · 今日专注", x, baseline+58, 11, accent, false, w)
-		if large {
-			max := 1.0
-			for _, v := range week {
-				if v > max {
-					max = v
-				}
-			}
-			cw := w / 7
-			for i := 0; i < 7; i++ {
-				amount := 0.0
-				if i < len(week) {
-					amount = week[i] / max
-				}
-				bh := float32(math.Max(amount*98, 3))
-				ui.Box(c).Absolute().Left(x + float32(i)*cw).Top(bottom - 51 - bh).
-					Width(cw - 8).Height(bh).Radius(5).Background(Col(accent))
-			}
-			wLabel(c, ws, "近七天 · 番茄专注与流程计时", x, bottom-32, 11, accent, false, w)
-		}
-	}
-}
-
-// extraColors ports widget_extras.rs colors(kind, dark): the per-kind background,
-// foreground and accent of the information widgets.
-func extraColors(kind string, dark bool) (uint32, uint32, uint32) {
-	if dark {
-		accent := uint32(0xA7BFFF)
-		switch kind {
-		case "note":
-			accent = 0xF4D475
-		case "battery":
-			accent = 0x77DDA8
-		case "weather":
-			accent = 0x94C9FF
-		}
-		return 0x20232B, 0xF4F5F8, accent
-	}
-	switch kind {
-	case "note":
-		return 0xFFF1BC, 0x40331E, 0x9D7119
-	case "anniversary":
-		return 0xF1E9FC, 0x352C49, 0x8861BD
-	case "weather":
-		return 0x336CB3, 0xFFFFFF, 0xDAEBFF
-	case "battery":
-		return 0xEDF8F1, 0x193A2A, 0x268E58
-	case "focusStats":
-		return 0xF0EDFC, 0x362C50, 0x8964D3
-	}
-	return 0xFAFBFD, 0x262A33, 0x5786C9
-}
-
-// widgetPreviewData returns the island's live widgetData for the first desktop
-// widget of this kind, so previews show real readings when one exists; each
-// field falls back to the Rust demo fixture (widget_extras.rs verify).
-func (a *App) widgetPreviewData(kind string) map[string]any {
-	if a.State == nil {
-		return nil
-	}
-	items, _ := a.State["desktopWidgets"].([]any)
-	root, _ := a.State["widgetData"].(map[string]any)
-	for _, item := range items {
-		widget, ok := item.(map[string]any)
-		if !ok || stateString(widget, "", "kind") != kind {
-			continue
-		}
-		id, _ := widget["id"].(string)
-		if d, ok := root[id].(map[string]any); ok {
-			return d
-		}
-	}
-	return nil
-}
-
-// widgetFocusStats reads a.State["widgetData"]["focusStats"] with the Rust demo
-// fixture (75 minutes, one populated week) as fallback.
-func (a *App) widgetFocusStats() (float64, []float64) {
-	todayMs := 4500000.0
-	week := []float64{1200000, 2400000, 1800000, 3600000, 2700000, 4200000, 4500000}
-	if a.State == nil {
-		return todayMs, week
-	}
-	root, _ := a.State["widgetData"].(map[string]any)
-	stats, _ := root["focusStats"].(map[string]any)
-	if stats == nil {
-		return todayMs, week
-	}
-	if v, ok := stateFloat(stats, "todayMs"); ok {
-		todayMs = v
-	}
-	if arr, ok := stats["week"].([]any); ok {
-		parsed := []float64{}
-		for _, v := range arr {
-			if f, ok := v.(float64); ok {
-				parsed = append(parsed, f)
-			}
-		}
-		if len(parsed) > 0 {
-			week = parsed
-		}
-	}
-	return todayMs, week
-}
-
 // runningTimers counts timers currently running (widget_extras.rs Today).
 func (a *App) runningTimers() int {
 	if a.State == nil {
@@ -1148,177 +539,6 @@ func (a *App) runningTimers() int {
 		}
 	}
 	return n
-}
-
-// wdataFloat reads one numeric widget data field, falling back to the demo value.
-func wdataFloat(data map[string]any, key string, demo float64) float64 {
-	if v, ok := stateFloat(data, key); ok {
-		return v
-	}
-	return demo
-}
-
-// wdataString reads one string widget data field, falling back to the demo value.
-func wdataString(data map[string]any, key, demo string) string {
-	if s := stateString(data, "", key); s != "" {
-		return s
-	}
-	return demo
-}
-
-// widgetDaysInMonth ports dotisle_domain Date::days.
-func widgetDaysInMonth(year, month int) int {
-	switch month {
-	case 4, 6, 9, 11:
-		return 30
-	case 2:
-		if year%4 == 0 && (year%100 != 0 || year%400 == 0) {
-			return 29
-		}
-		return 28
-	}
-	return 31
-}
-
-// widgetFirstWeekday ports Date::first_weekday: Gregorian calendar, Monday first.
-func widgetFirstWeekday(year, month int) int {
-	y := year - 1
-	days := 365*y + y/4 - y/100 + y/400
-	for m := 1; m < month; m++ {
-		days += widgetDaysInMonth(year, m)
-	}
-	return days % 7
-}
-
-// widgetWeekdayLabel ports Date::weekday_label.
-func widgetWeekdayLabel(year, month, day int) string {
-	return [7]string{"星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"}[(widgetFirstWeekday(year, month)+day-1)%7]
-}
-
-// widgetFormatTime formats seconds as m:ss (h:mm:ss past an hour), like the
-// timers engine format_time.
-func widgetFormatTime(seconds float64) string {
-	s := int(math.Floor(seconds))
-	if s < 0 {
-		s = 0
-	}
-	h, m, sec := s/3600, (s/60)%60, s%60
-	if h > 0 {
-		return itoa(h) + ":" + twoDigits(m) + ":" + twoDigits(sec)
-	}
-	return itoa(m) + ":" + twoDigits(sec)
-}
-
-// boolSize picks one of two sizes (the Rust small/big branches).
-func boolSize(flag bool, when, otherwise float32) float32 {
-	if flag {
-		return when
-	}
-	return otherwise
-}
-
-// wPanel draws the widget surface with the style's corner language and the
-// on_surface hairline stroke (widgets.rs panel; Terminal skips the stroke).
-func wPanel(c *ui.Context, ws *widgetScheme, x, y, w, h float32, rgb uint32) {
-	e := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Radius(ws.radius).Background(Col(rgb))
-	if !ws.terminal {
-		alpha := 0.045
-		if ws.colors.Surface < 0x808080 {
-			alpha = 0.075
-		}
-		e.Border(1, AlphaCol(ws.colors.OnSurface, alpha))
-	}
-}
-
-// wLabel draws one single-line preview label with the style's type treatment
-// (widgets.rs label: the pixel size ramp and the Gallery serif display face).
-func wLabel(c *ui.Context, ws *widgetScheme, text string, x, y, size float32, rgb uint32, bold bool, maxw float32) {
-	size = rampSize(ws, size)
-	face := ws.face
-	if ws.serif != "" && size >= 20 {
-		face = ws.serif
-	}
-	e := ui.Box(c).Absolute().Left(x).Top(y).Width(maxw)
-	e.Children(func() {
-		line := ui.Text(c, text).FontSize(size).FixedLineHeight(LineHeight(size)).
-			TextColor(Col(rgb)).SingleLine()
-		if face != "" {
-			line.Font(face)
-		}
-		if bold {
-			line.FontWeight(600)
-		}
-	})
-}
-
-// wCenter centers one line in a rect, like the calendar cells (text line_fixed).
-func wCenter(c *ui.Context, ws *widgetScheme, text string, x, y, w, h, size float32, rgb uint32, bold bool) {
-	size = rampSize(ws, size)
-	face := ws.face
-	if ws.serif != "" && size >= 20 {
-		face = ws.serif
-	}
-	e := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Justify(ui.Center).AlignItems(ui.Center)
-	e.Children(func() {
-		line := ui.Text(c, text).FontSize(size).FixedLineHeight(LineHeight(size)).
-			TextColor(Col(rgb)).SingleLine()
-		if face != "" {
-			line.Font(face)
-		}
-		if bold {
-			line.FontWeight(600)
-		}
-	})
-}
-
-// rampSize applies the pixel style's fixed label ramp (widgets.rs label pixel branch).
-func rampSize(ws *widgetScheme, size float32) float32 {
-	if !ws.pixel {
-		return size
-	}
-	if size >= 28 {
-		return 36
-	}
-	if size >= 20 {
-		return 24
-	}
-	return 12
-}
-
-// wButton draws a static preview pill button (widgets.rs button look: filled
-// primary or tonal container, 14px semibold label with an optional leading icon).
-func wButton(c *ui.Context, ws *widgetScheme, x, y, w, h float32, text, icon string, tonal bool) {
-	bg, fg := ws.colors.Primary, ws.colors.OnPrimary
-	if tonal {
-		bg, fg = ws.colors.SecondaryContainer, ws.colors.OnSecondaryContainer
-	}
-	e := ui.Row(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Justify(ui.Center).AlignItems(ui.Center).Gap(8).
-		Radius(h / 2).Background(Col(bg))
-	e.Children(func() {
-		if icon != "" {
-			if svg := Symbol(icon); svg != nil {
-				ui.Icon(c, svg).FontSize(20).TextColor(Col(fg))
-			}
-		}
-		line := ui.Text(c, text).Font(textFamily(text)).FontSize(14).FixedLineHeight(LineHeight(14)).
-			TextColor(Col(fg)).FontWeight(600).SingleLine()
-		if ws.face != "" {
-			line.Font(ws.face)
-		}
-	})
-}
-
-// wMeter draws the rounded progress meter (widget_extras.rs meter).
-func wMeter(c *ui.Context, x, y, w, h, progress float32, accent, track uint32) {
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Radius(h / 2).Background(Col(track))
-	if progress > 0 {
-		ui.Box(c).Absolute().Left(x).Top(y).Width(w * float32(clamp01(float64(progress)))).Height(h).
-			Radius(h / 2).Background(Col(accent))
-	}
 }
 
 // widgetRows lists the desktop widgets with size chips, material chips and remove (gallery tail).
@@ -1353,7 +573,7 @@ func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		hidden, _ := widget["hidden"].(bool)
 		stackID := stateString(widget, "", "stackId")
 		Panel(c, p, x, y, w, 132, s.Container)
-		Label(c, fmt.Sprintf("%s %s · %s · %s", kindLabel(kind), kind, widgetSizeGrid(size), widgetMaterialLabel(curMat)),
+		Label(c, fmt.Sprintf("%s · %s · %s", kindLabel(kind), widgetSizeGrid(size), widgetMaterialLabel(curMat)),
 			x+22, y+16, 15, s.OnSurface, true, w-300)
 		Label(c, fmt.Sprintf("%s · 透明度 %d%% · 拖动调整位置", widgetDisplayLabel(displays, widget), int(math.Round(opacity*100))),
 			x+22, y+42, 11, s.OnSurfaceVariant, false, w-300)
@@ -1396,13 +616,4 @@ func kindLabel(kind string) string {
 		}
 	}
 	return kind
-}
-
-func styleLabel(style string) string {
-	for i, key := range widgetStyleKeys {
-		if key == style {
-			return widgetStyleLabels[i]
-		}
-	}
-	return style
 }

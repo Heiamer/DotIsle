@@ -2,17 +2,22 @@ package localapi
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestRoutingAuthenticationAndNativeResponses(t *testing.T) {
@@ -233,4 +238,258 @@ func readTextFrame(reader *bufio.Reader) ([]byte, error) {
 	b := make([]byte, size)
 	_, err := io.ReadFull(reader, b)
 	return b, err
+}
+
+func dialTestWebSocket(tb testing.TB, s *Server) (net.Conn, *bufio.Reader) {
+	tb.Helper()
+	conn, err := net.DialTimeout("tcp", s.address, 3*time.Second)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	_, err = fmt.Fprintf(conn, "GET /api/v1/ws HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", s.address, s.token)
+	if err != nil {
+		conn.Close()
+		tb.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		conn.Close()
+		tb.Fatal(err)
+	}
+	if response.StatusCode != 101 {
+		conn.Close()
+		tb.Fatal(response.Status)
+	}
+	return conn, reader
+}
+
+func TestWebSocketFanoutMultipleClients(t *testing.T) {
+	s, err := Start(t.TempDir(), func(string, any) (map[string]any, error) { return map[string]any{"success": true}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Publishing before any client connects should not fail even if unmarshalable,
+	// because serialization is deferred until a subscriber actually reads the snapshot.
+	s.Publish(map[string]any{"unmarshalable": math.NaN()})
+	s.Publish(map[string]any{"activeComponent": "music", "track": "intro"})
+
+	const clientCount = 4
+	conns := make([]net.Conn, clientCount)
+	readers := make([]*bufio.Reader, clientCount)
+	for i := range clientCount {
+		conns[i], readers[i] = dialTestWebSocket(t, s)
+		defer conns[i].Close()
+	}
+
+	assertFanout := func(wantSeq uint64, wantComponent string) {
+		t.Helper()
+		payloads := make([][]byte, clientCount)
+		errs := make([]error, clientCount)
+		var wg sync.WaitGroup
+		wg.Add(clientCount)
+		for i := range clientCount {
+			go func(idx int) {
+				defer wg.Done()
+				payloads[idx], errs[idx] = readTextFrame(readers[idx])
+			}(i)
+		}
+		wg.Wait()
+
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("client %d read error: %v", i, err)
+			}
+			if !utf8.Valid(payloads[i]) {
+				t.Fatalf("client %d received invalid UTF-8 payload", i)
+			}
+			if i > 0 && !bytes.Equal(payloads[i], payloads[0]) {
+				t.Fatalf("client %d payload mismatch:\ngot:  %s\nwant: %s", i, payloads[i], payloads[0])
+			}
+			var msg event
+			if err := json.Unmarshal(payloads[i], &msg); err != nil {
+				t.Fatalf("client %d invalid json: %v", i, err)
+			}
+			if msg.Type != "snapshot" || msg.Sequence != wantSeq || msg.State["activeComponent"] != wantComponent {
+				t.Fatalf("client %d unexpected snapshot: %+v", i, msg)
+			}
+		}
+	}
+
+	assertFanout(2, "music")
+
+	s.Publish(map[string]any{"activeComponent": "timer", "remaining": 42})
+	assertFanout(3, "timer")
+
+	// Publishing an unmarshalable snapshot should close subscriber streams cleanly.
+	s.Publish(map[string]any{"bad": math.NaN()})
+	for i := range clientCount {
+		if first, err := readers[i].ReadByte(); err != io.EOF && (err != nil || first&0xf != 8) {
+			t.Fatalf("client %d expected closed WebSocket, got byte %d, err %v", i, first, err)
+		}
+	}
+}
+
+type countingMarshaler struct {
+	calls atomic.Int64
+	value string
+}
+
+func (c *countingMarshaler) MarshalJSON() ([]byte, error) {
+	c.calls.Add(1)
+	return json.Marshal(c.value)
+}
+
+func TestWebSocketSnapshotMarshaledOncePerSequence(t *testing.T) {
+	s, err := Start(t.TempDir(), func(string, any) (map[string]any, error) { return map[string]any{"success": true}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	unused := &countingMarshaler{value: "unused"}
+	s.Publish(map[string]any{"label": unused})
+	if got := unused.calls.Load(); got != 0 {
+		t.Fatalf("expected 0 marshal calls with no clients, got %d", got)
+	}
+
+	shared := &countingMarshaler{value: "shared"}
+	s.Publish(map[string]any{"label": shared})
+	if got := shared.calls.Load(); got != 0 {
+		t.Fatalf("expected 0 marshal calls before clients connect, got %d", got)
+	}
+
+	const clientCount = 4
+	conns := make([]net.Conn, clientCount)
+	readers := make([]*bufio.Reader, clientCount)
+	for i := range clientCount {
+		conns[i], readers[i] = dialTestWebSocket(t, s)
+		defer conns[i].Close()
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, clientCount)
+	wg.Add(clientCount)
+	for i := range clientCount {
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = readTextFrame(readers[idx])
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("client %d read error: %v", i, err)
+		}
+	}
+
+	if got := shared.calls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 marshal call across %d clients, got %d", clientCount, got)
+	}
+	if got := unused.calls.Load(); got != 0 {
+		t.Fatalf("expected superseded snapshot to remain unmarshaled, got %d calls", got)
+	}
+}
+
+func benchmarkSnapshotState() map[string]any {
+	todos := make([]map[string]any, 100)
+	for i := range todos {
+		todos[i] = map[string]any{
+			"id":        fmt.Sprintf("todo-%03d", i),
+			"title":     fmt.Sprintf("Task item %d for DotIsle settings center", i),
+			"completed": i%3 == 0,
+			"priority":  i % 4,
+			"dueAt":     "2026-12-18T12:00:00Z",
+		}
+	}
+	history := make([]map[string]any, 200)
+	for i := range history {
+		history[i] = map[string]any{
+			"id":        fmt.Sprintf("notif-%03d", i),
+			"app":       "DotIsle",
+			"title":     fmt.Sprintf("Notification %d", i),
+			"body":      "Playback and system status update payload for fan-out benchmark",
+			"timestamp": 1700000000 + i,
+			"read":      i%2 == 0,
+		}
+	}
+	return map[string]any{
+		"activeComponent":     "music",
+		"playing":             true,
+		"positionMs":          42150,
+		"durationMs":          215000,
+		"todos":               todos,
+		"notificationHistory": history,
+	}
+}
+
+func BenchmarkWebSocketFanout8Clients(b *testing.B) {
+	s, err := Start(b.TempDir(), func(string, any) (map[string]any, error) { return map[string]any{"success": true}, nil })
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+
+	const clientCount = 8
+	conns := make([]net.Conn, clientCount)
+	readers := make([]*bufio.Reader, clientCount)
+	for i := range clientCount {
+		conns[i], readers[i] = dialTestWebSocket(b, s)
+		_ = conns[i].SetDeadline(time.Time{})
+		defer conns[i].Close()
+	}
+
+	done := make(chan error, clientCount)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(clientCount)
+	for i := range clientCount {
+		go func(r *bufio.Reader) {
+			defer wg.Done()
+			for {
+				_, err := readTextFrame(r)
+				select {
+				case <-stop:
+					return
+				case done <- err:
+					if err != nil {
+						return
+					}
+				}
+			}
+		}(readers[i])
+	}
+	defer func() {
+		close(stop)
+		s.Close()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		wg.Wait()
+	}()
+
+	state := benchmarkSnapshotState()
+
+	// Warm up one snapshot so all 8 stream goroutines are active before timing starts.
+	s.Publish(state)
+	for range clientCount {
+		if err := <-done; err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s.Publish(state)
+		for range clientCount {
+			if err := <-done; err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	b.StopTimer()
 }

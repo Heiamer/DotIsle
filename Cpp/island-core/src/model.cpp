@@ -54,13 +54,34 @@ static std::optional<std::array<double,4>> curveOf(const IJsonValue& value) {
 }
 
 static void validateOrder(const Array& order) {
-    constexpr View modules[]{L"music",L"devices",L"verification",L"focus",L"quota"};
-    require(order.Size()==std::size(modules),L"模块顺序无效");
-    for (auto id : modules) {
+    constexpr View legacyModules[]{L"music",L"devices",L"verification",L"focus",L"quota"};
+    constexpr View fullModules[]{L"music",L"devices",L"verification",L"focus",L"quota",L"clipboard"};
+    if (order.Size()==std::size(legacyModules)) {
+        for (auto id : legacyModules) {
+            bool found = false;
+            for (auto item : order) if (item.GetString()==id) found = true;
+            require(found,L"模块缺失或重复");
+        }
+        return;
+    }
+    require(order.Size()==std::size(fullModules),L"模块顺序无效");
+    for (auto id : fullModules) {
         bool found = false;
         for (auto item : order) if (item.GetString()==id) found = true;
         require(found,L"模块缺失或重复");
     }
+}
+
+static Array normalizeOrder(const Array& order) {
+    Array out;
+    bool hasClipboard = false;
+    for (auto item : order) {
+        auto id = item.GetString();
+        if (id == L"clipboard") hasClipboard = true;
+        out.Append(str(id));
+    }
+    if (!hasClipboard) out.Append(str(L"clipboard"));
+    return out;
 }
 
 static void validateProgress(View key,View name) {
@@ -140,7 +161,7 @@ static Object defaults() {
         "Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
         "ClickAnywhereExpand":true,"CompactTranslation":true,"ChineseTwoLine":true,
         "AutoCompactWidth":true,"CompactWidth":260,"AutoCompactMaxWidth":420,
-        "PlayerResponseMode":"All","IgnoredSources":["Browser"],"LocalFolders":[],
+        "PlayerResponseMode":"All","IgnoredSources":[],"LocalFolders":[],
         "SelectedSources":["Netease","QQMusic","Kugou","Kuwo","SodaMusic","Spotify","AppleMusic","YouTubeMusic","PotPlayer","Foobar2000","MusicBee","AIMP","SaltPlayer","LXMusic","MusicFree","Cider","YesPlayMusic"],
         "Display":"","Floating":false,"SwipeActivities":true,"TopFraction":0.015,
         "dockMode":"Top","dragToSideDock":true,
@@ -170,10 +191,13 @@ static Object defaults() {
         "IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
         "TransportTheme":"Layered","MusicExpandedLayout":"Console","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
         "Translation":true,"WordHighlight":true,"LyricProgressColor":"#DDF6FF","FontSize":14,
-        "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
-        "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
+        "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":true,"IslandResidentShowTime":true,
+        "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":true,"OnlineSongInfo":true,"OffsetMilliseconds":0,
         "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
         "QuickReminderHotkey":"","IslandExpandHotkey":"","IslandToggleVisibleHotkey":"","IslandCycleHotkey":"",
+        "ClipboardEnabled":true,"ClipboardHotkey":"Ctrl+Shift+V","ClipboardHistoryLimit":30,
+        "ClipboardPaused":false,"ClipboardAutoPaste":false,
+        "ClipboardExcludedApps":["KeePass.exe","KeePassXC.exe","1Password.exe","Bitwarden.exe"],
         "FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
         "SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
         "ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
@@ -207,7 +231,11 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
                     if (pair.Value().ValueType()==JsonValueType::Null && View(pair.Key()).ends_with(L"SoundSource")) continue;
                     if (pair.Key()==L"IslandModuleOrder") {
                         try {
-                            if (pair.Value().ValueType()!=JsonValueType::Null) validateOrder(pair.Value().GetArray());
+                            if (pair.Value().ValueType()!=JsonValueType::Null) {
+                                validateOrder(pair.Value().GetArray());
+                                config.SetNamedValue(pair.Key(),normalizeOrder(pair.Value().GetArray()));
+                                continue;
+                            }
                         } catch (...) { continue; }
                     } else if (pair.Key()==L"CapsuleCornerRadius" && pair.Value().ValueType()==JsonValueType::Null) {
                         continue;
@@ -262,6 +290,21 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             try { binding.change(spec.slot, Shortcut::parse(field(config, spec.settingKey))); }
             catch (const wchar_t* message) { error = Text(spec.label) + L"：" + message; }
         }
+        try {
+            binding.change(HotkeySlot::clipboard, Shortcut::parse(field(config, L"ClipboardHotkey", L"Ctrl+Shift+V")));
+            clipboardHotkeyError.clear();
+        } catch (const wchar_t* message) {
+            clipboardHotkeyError = message;
+        }
+    }
+    applyClipboardPolicy();
+    if (!directory.empty()) {
+        try {
+            auto pinFile = directory/L"clipboard-pins.json";
+            if (std::filesystem::exists(pinFile)) {
+                clipboard.loadPinnedJson(winrt::to_string(readJson(pinFile)));
+            }
+        } catch (...) {}
     }
     extensions.load(directory);
     focus.load(directory);
@@ -414,6 +457,7 @@ bool Model::configure(View command,const Object& value) {
             {HotkeySlot::islandExpand,        L"IslandExpandHotkey"},
             {HotkeySlot::islandToggleVisible, L"IslandToggleVisibleHotkey"},
             {HotkeySlot::islandCycle,         L"IslandCycleHotkey"},
+            {HotkeySlot::clipboard,           L"ClipboardHotkey"},
         };
         auto updateKey = field(value,L"key");
         const HotkeyEntry* matched = nullptr;
@@ -430,13 +474,26 @@ bool Model::configure(View command,const Object& value) {
             if (!shortcut.label.empty()) {
                 for (const auto& other : kHotkeys) {
                     if (other.slot != matched->slot) {
-                        require(!matchesExisting(field(config, other.key), shortcut.label), L"该快捷键已被其他功能占用，请更换组合");
+                        if (matchesExisting(field(config, other.key), shortcut.label)) {
+                            if (matched->slot == HotkeySlot::clipboard) clipboardHotkeyError = L"该快捷键已被其他功能占用，请更换组合";
+                            throw L"该快捷键已被其他功能占用，请更换组合";
+                        }
                     }
                 }
             }
             next.SetNamedValue(matched->key, str(shortcut.label));
             bool bound = binding.active(matched->slot);
-            if (server.media && !testPipe()) binding.change(matched->slot, std::move(shortcut));
+            if (server.media && !testPipe()) {
+                try {
+                    binding.change(matched->slot, std::move(shortcut));
+                    if (matched->slot == HotkeySlot::clipboard) clipboardHotkeyError.clear();
+                } catch (const wchar_t* message) {
+                    if (matched->slot == HotkeySlot::clipboard) clipboardHotkeyError = message;
+                    throw;
+                }
+            } else if (matched->slot == HotkeySlot::clipboard) {
+                clipboardHotkeyError.clear();
+            }
             try { if (!directory.empty()) saveJson(directory/L"settings.json", next); }
             catch (...) {
                 if (server.media && !testPipe()) {
@@ -446,7 +503,7 @@ bool Model::configure(View command,const Object& value) {
                 throw;
             }
             config = next;
-            return false;
+            return matched->slot == HotkeySlot::clipboard;
         }
     }
     if (Sounds::change(next,command,value)) {
@@ -480,7 +537,22 @@ bool Model::configure(View command,const Object& value) {
         bool motion = key.starts_with(L"Motion") || key.starts_with(L"Spring");
         bool capNull = key==L"CapsuleCornerRadius" && data.ValueType()==JsonValueType::Null;
         require(motion || capNull || key==L"IslandModuleOrder" || (key!=L"SoundLibraryVersion" && base.HasKey(key) && base.Lookup(key).ValueType()==data.ValueType()),L"不支持的设置或类型错误");
-        if (key==L"IslandModuleOrder") validateOrder(data.GetArray());
+        if (key==L"IslandModuleOrder") {
+            validateOrder(data.GetArray());
+            data = normalizeOrder(data.GetArray());
+        }
+        else if (key==L"ClipboardHistoryLimit") {
+            integer(value,L"value",30,10,200);
+        } else if (key==L"ClipboardExcludedApps") {
+            auto apps = data.GetArray();
+            require(apps.Size()<=64,L"排除应用列表过长");
+            Array cleaned;
+            for (unsigned index=0; index<apps.Size(); ++index) {
+                auto app = clean(Text(apps.GetStringAt(index)),260);
+                if (!app.empty()) cleaned.Append(str(app));
+            }
+            data = cleaned;
+        }
         else if (key==L"PlayerResponseMode") require(data.GetString()==L"All" || data.GetString()==L"Selected",L"播放器响应范围无效");
         else if (key==L"SelectedSources" || key==L"IgnoredSources" || key==L"LocalFolders") {
             data = mediaList(key,data.GetArray());
@@ -660,6 +732,7 @@ bool Model::configure(View command,const Object& value) {
         if (notice.device!=DeviceKind::none) noticeUntil = 0;
     }
     config = next;
+    if (setting.starts_with(L"Clipboard")) applyClipboardPolicy();
     if (!config.GetNamedBoolean(L"NotificationHistoryEnabled")) for (auto& item : deliveries) item.record = false;
     if (field(value,L"key")==L"NotificationHistoryDays") notifications.prune(integer(config,L"NotificationHistoryDays",7,1,30));
     if (resetRules) {
@@ -735,11 +808,11 @@ bool Model::testPipe() const {
     return server.name.starts_with(L"LyricIsland.Settings.test.");
 }
 
-void Model::track(View kind,const Activity& card) {
+void Model::track(View kind,const Activity& card,bool unread) {
     if (!allowAlerts()) return;
     if (deliveries.size()>=16) deliveries.pop_front();
     presenting = ++sequence;
-    deliveries.push_back({presenting,Text(kind),card,config.GetNamedBoolean(L"NotificationHistoryEnabled")});
+    deliveries.push_back({presenting,Text(kind),card,config.GetNamedBoolean(L"NotificationHistoryEnabled"),unread});
 }
 
 static Object widgetOptions(const Object& item) {
@@ -788,6 +861,64 @@ Text Model::weatherCity() const {
     return {};
 }
 
+void Model::applyClipboardPolicy() {
+    ClipboardPolicy policy;
+    policy.enabled = config.GetNamedBoolean(L"ClipboardEnabled", true);
+    policy.paused = config.GetNamedBoolean(L"ClipboardPaused", false);
+    policy.autoPaste = config.GetNamedBoolean(L"ClipboardAutoPaste", false);
+    policy.historyLimit = ClipboardPolicy::clampHistoryLimit(
+        static_cast<size_t>(std::clamp(config.GetNamedNumber(L"ClipboardHistoryLimit", 30.), 10., 200.)));
+    policy.excludedApps.clear();
+    if (config.HasKey(L"ClipboardExcludedApps") && config.Lookup(L"ClipboardExcludedApps").ValueType()==JsonValueType::Array) {
+        for (auto entry : config.GetNamedArray(L"ClipboardExcludedApps")) {
+            if (entry.ValueType()==JsonValueType::String) {
+                Text app(entry.GetString());
+                if (!app.empty()) policy.excludedApps.push_back(std::move(app));
+            }
+        }
+    }
+    clipboard.setPolicy(policy);
+    server.clipboardCaptureEnabled.store(policy.enabled);
+    server.clipboardCapturePaused.store(policy.paused);
+}
+
+void Model::saveClipboardPins() {
+    if (directory.empty()) return;
+    try {
+        auto json = Object::Parse(winrt::to_hstring(clipboard.serializePinnedJson()));
+        saveJson(directory/L"clipboard-pins.json", json);
+        dirtyClipboardPins = false;
+    } catch (...) {}
+}
+
+void Model::drainClipboardCaptured() {
+    std::deque<CapturedClipboard> captured;
+    {
+        std::scoped_lock lock(server.clipboardLock);
+        captured.swap(server.clipboardCaptured);
+    }
+    bool recorded = false;
+    for (auto& item : captured) {
+        if (!item.valid) continue;
+        const ClipboardEntry* res = nullptr;
+        if (item.kind == ClipboardKind::files) {
+            res = clipboard.recordFiles(item.files, item.privacy, item.timestampMs, item.timeLabel);
+        } else if (item.kind == ClipboardKind::image) {
+            res = clipboard.recordImage(
+                item.imageWidth, item.imageHeight, item.byteSize,
+                item.thumbWidth, item.thumbHeight, item.thumbBgra, item.dibBytes,
+                item.privacy, item.timestampMs, item.timeLabel);
+        } else {
+            res = clipboard.recordText(item.text, item.privacy, item.timestampMs, item.timeLabel);
+        }
+        if (res) recorded = true;
+    }
+    if (recorded) {
+        publish(false);
+        SetEvent(server.wake.value);
+    }
+}
+
 void Model::publish(bool animate) {
     if (!allowAlerts()) {
         sounds.poll(false);
@@ -796,6 +927,7 @@ void Model::publish(bool animate) {
         noticeUntil = 0;
     }
     Activity next, todo;
+    next.unreadNotificationCount = notifications.unreadCount();
     auto live = server.live.load();
     next.keepVisible = config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
     next.hidePaused = config.GetNamedBoolean(L"HideWhenPaused");
@@ -809,6 +941,23 @@ void Model::publish(bool animate) {
         running |= timer.GetNamedBoolean(L"running");
     }
     if (config.GetNamedBoolean(L"TodoIslandEnabled") && tasks.present(todo,preferred)) components.push_back(L"todos");
+    bool notificationsWidgetEnabled = false;
+    if (config.HasKey(L"persistent") && config.Lookup(L"persistent").ValueType() == JsonValueType::Object) {
+        auto po = config.GetNamedObject(L"persistent");
+        if (po.HasKey(L"widgets") && po.Lookup(L"widgets").ValueType() == JsonValueType::Array) {
+            for (auto entry : po.GetNamedArray(L"widgets")) {
+                if (entry.ValueType() != JsonValueType::Object) continue;
+                auto wi = entry.GetObject();
+                if (field(wi, L"id") == L"notifications" && wi.GetNamedBoolean(L"enabled", false)) {
+                    notificationsWidgetEnabled = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (selected == L"inbox" || next.unreadNotificationCount > 0 || notificationsWidgetEnabled) {
+        components.push_back(L"inbox");
+    }
     auto quotaCfg = config.GetNamedObject(L"AiQuotaMonitor",Object{});
     auto quotaSources = config.GetNamedArray(L"AiQuotaSources",Array{});
     bool showQuota = quotaCfg.GetNamedBoolean(L"enabled",false) &&
@@ -816,6 +965,7 @@ void Model::publish(bool animate) {
          quotaCfg.GetNamedBoolean(L"antigravity",false) || quotaCfg.GetNamedBoolean(L"cursor",false) ||
          quotaSources.Size() > 0);
     if (showQuota) components.push_back(L"quota");
+    if (config.GetNamedBoolean(L"ClipboardEnabled", true)) components.push_back(L"clipboard");
     extensions.appendComponents(components);
     if (shelfDragActive || !shelfStore.empty()) components.push_back(L"shelf");
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
@@ -855,6 +1005,28 @@ void Model::publish(bool animate) {
         next.taskbar.enabled = false;
         next.persistent.mode = persistent::Mode::ActiveOnly;
     } else if (selected==L"todos") next = todo;
+    else if (selected==L"inbox") {
+        next.card = Card::inbox;
+        next.id = L"inbox";
+        next.title = L"通知收件箱";
+        next.unreadNotificationCount = notifications.unreadCount();
+        next.inboxRows.clear();
+        const auto& items = notifications.history.items;
+        next.inboxRows.reserve(items.Size());
+        for (unsigned index = items.Size(); index > 0; --index) {
+            auto obj = items.GetObjectAt(index - 1);
+            InboxRow row;
+            row.id = field(obj, L"id");
+            row.appName = field(obj, L"appName");
+            row.title = field(obj, L"title");
+            row.body = field(obj, L"body");
+            row.clock = field(obj, L"clock");
+            row.sourceId = field(obj, L"sourceId");
+            if (row.sourceId.empty()) row.sourceId = field(obj, L"appId");
+            row.unread = obj.HasKey(L"unread") && obj.Lookup(L"unread").ValueType() == JsonValueType::Boolean && obj.GetNamedBoolean(L"unread");
+            next.inboxRows.push_back(std::move(row));
+        }
+    }
     else if (selected==L"quota") {
         next.card = Card::quota;
         next.id = L"quota";
@@ -908,6 +1080,50 @@ void Model::publish(bool animate) {
         next.title = L"文件暂存台";
         next.value = std::to_wstring(shelfStore.size()) + L" 项";
         next.detail = shelfStore.config().mode == shelf::TransferMode::Move ? L"移动模式" : L"复制模式";
+    }
+    else if (selected==L"clipboard") {
+        next.card = Card::clipboard;
+        next.id = L"clipboard";
+        next.title = L"剪贴板";
+        next.clipboardPaused = clipboard.policy().paused;
+        next.clipboardAutoPaste = clipboard.policy().autoPaste;
+        next.clipboardTotalCount = static_cast<unsigned>(clipboard.totalCount());
+        next.clipboardPinnedCount = static_cast<unsigned>(clipboard.pinnedCount());
+        next.clipboardHotkey = field(config, L"ClipboardHotkey", L"Ctrl+Shift+V");
+        next.clipboardStatus = next.clipboardPaused
+            ? L"已暂停"
+            : (clipboard.totalCount() == 0 ? L"暂无记录" : (std::to_wstring(clipboard.totalCount()) + L" 条"));
+        next.value = next.clipboardStatus;
+        next.detail = clipboard.entries().empty() ? L"复制任意内容即可记录" : clipboard.entries().front().preview;
+        next.clipboardRows.reserve(clipboard.entries().size());
+        for (const auto& entry : clipboard.entries()) {
+            ClipboardRow row;
+            row.id = entry.id;
+            row.preview = entry.preview;
+            row.badge = clipboardKindBadge(entry.kind);
+            row.timeLabel = entry.timeLabel;
+            row.sourceApp = entry.sourceApp;
+            row.kind = entry.kind;
+            row.pinned = entry.pinned;
+            row.imageWidth = entry.imageWidth;
+            row.imageHeight = entry.imageHeight;
+            row.thumbnailWidth = entry.thumbnailWidth;
+            row.thumbnailHeight = entry.thumbnailHeight;
+            row.thumbnailBgra = entry.thumbnailBgra;
+            // Compact searchable text for zero-latency live filtering in Host/Renderer.
+            if (entry.kind == ClipboardKind::text) {
+                row.searchText = entry.fullText.size() > 512 ? entry.fullText.substr(0, 512) : entry.fullText;
+            } else if (entry.kind == ClipboardKind::files) {
+                for (const auto& f : entry.files) {
+                    if (!row.searchText.empty()) row.searchText += L' ';
+                    row.searchText += f;
+                    if (row.searchText.size() > 512) break;
+                }
+            } else {
+                row.searchText = entry.preview;
+            }
+            next.clipboardRows.push_back(std::move(row));
+        }
     }
     else if (selected.starts_with(L"timer:")) focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items,selected.substr(6))),next);
     else if (selected==L"resident") {
@@ -1168,7 +1384,7 @@ void Model::publish(bool animate) {
         // 展开长条里其余内容鼠标穿透（display_only），紧凑翻页里保留翻页但不展开（page_only）。
         const bool compactPager = pcfg.layoutStyle == persistent::LayoutStyle::CompactPager;
         for (auto& w : pcfg.widgets) {
-            const bool detail = w.id == L"todo" || w.id == L"ai_quota";
+            const bool detail = w.id == L"todo" || w.id == L"ai_quota" || w.id == L"notifications";
             w.interactMode = detail ? persistent::InteractMode::Expandable
                                     : (compactPager ? persistent::InteractMode::PageOnly : persistent::InteractMode::DisplayOnly);
         }
@@ -1285,6 +1501,12 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"islandToggleVisibleHotkeyActive",flag(binding.active(HotkeySlot::islandToggleVisible)));
     state.SetNamedValue(L"islandCycleHotkey",config.Lookup(L"IslandCycleHotkey"));
     state.SetNamedValue(L"islandCycleHotkeyActive",flag(binding.active(HotkeySlot::islandCycle)));
+    state.SetNamedValue(L"clipboardHotkey",config.Lookup(L"ClipboardHotkey"));
+    state.SetNamedValue(L"clipboardHotkeyActive",flag(binding.active(HotkeySlot::clipboard)));
+    state.SetNamedValue(L"clipboardHotkeyError",clipboardHotkeyError.empty() ? nil() : str(clipboardHotkeyError));
+    state.SetNamedValue(L"clipboardCount",num(static_cast<double>(clipboard.totalCount())));
+    state.SetNamedValue(L"clipboardPinnedCount",num(static_cast<double>(clipboard.pinnedCount())));
+    state.SetNamedValue(L"clipboardPaused",flag(clipboard.policy().paused));
     if (testPipe()) state.SetNamedValue(L"mutedCueCount",num(mutedCues));
     state.SetNamedValue(L"displays",monitors);
     state.SetNamedValue(L"islandEnabled",flag(enabled));
@@ -1528,6 +1750,7 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"notificationVisible",flag((noticeKind==L"notificationPreview" || noticeKind==L"notice") && server.visible));
     state.SetNamedValue(L"notificationState",notifications.status());
     state.SetNamedValue(L"notificationHistory",notifications.list());
+    state.SetNamedValue(L"unreadNotificationCount",num(notifications.unreadCount()));
     auto historyError = notifications.history.error.empty() ? notifications.failure : notifications.history.error;
     state.SetNamedValue(L"historyError",historyError.empty() ? nil() : str(historyError));
     state.SetNamedValue(L"capsuleAlertVisible",flag((noticeKind==L"devicePreview" || noticeKind==L"device") && server.visible));
@@ -1733,7 +1956,49 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         notifications.clear(kind);
         for (auto& item : deliveries) if (kind.empty() || item.kind==kind) item.record = false;
         response.SetNamedValue(L"history",notifications.list());
+        response.SetNamedValue(L"unreadCount",num(notifications.unreadCount()));
         response.SetNamedValue(L"message",str(L"已清除通知历史"));
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command==L"historyMarkRead") {
+        auto id = field(value,L"id");
+        if (id.empty() && payload && payload.ValueType()==JsonValueType::String) id = Text(payload.GetString());
+        require(!id.empty(),L"缺少通知标识");
+        notifications.markRead(id);
+        response.SetNamedValue(L"history",notifications.list());
+        response.SetNamedValue(L"unreadCount",num(notifications.unreadCount()));
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command==L"historyMarkAllRead") {
+        notifications.markAllRead();
+        response.SetNamedValue(L"history",notifications.list());
+        response.SetNamedValue(L"unreadCount",num(notifications.unreadCount()));
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command==L"historyDismiss") {
+        auto id = field(value,L"id");
+        if (id.empty() && payload && payload.ValueType()==JsonValueType::String) id = Text(payload.GetString());
+        require(!id.empty(),L"缺少通知标识");
+        notifications.dismiss(id);
+        response.SetNamedValue(L"history",notifications.list());
+        response.SetNamedValue(L"unreadCount",num(notifications.unreadCount()));
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command==L"notificationRecheck") {
+        notifications.recheck();
+        if (server.media && !testPipe() && config.GetNamedBoolean(L"NotificationsEnabled") && !config.GetNamedBoolean(L"PauseNotifications")) {
+            notifications.poll(config,GetTickCount64());
+        }
+        publish();
+        response.SetNamedValue(L"notificationState",notifications.status());
         SetEvent(server.wake.value);
         return;
     }
@@ -1855,6 +2120,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     }
     else if (command==L"settings") showCenter(value);
     else if (command==L"settingsFocus") showCenter(Object::Parse(LR"({"page":"focus"})"));
+    else if (command==L"settingsNotifications") showCenter(Object::Parse(LR"({"page":"notifications"})"));
     else if (command==L"pageSeen") {
         if (value.GetNamedNumber(L"requestId",pendingId)==pendingId) { pendingPage.clear(); pendingAction = nullptr; }
     } else if (command==L"pendingActionSeen") {
@@ -1894,6 +2160,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         return;
     } else if (command==L"historyOpen") {
         auto id = field(value,L"id");
+        if (id.empty() && payload && payload.ValueType()==JsonValueType::String) id = Text(payload.GetString());
         auto source = field(value,L"sourceId");
         if (source.empty() && !id.empty()) {
             for (auto item : notifications.history.items) {
@@ -1905,7 +2172,13 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 }
             }
         }
+        if (!id.empty()) {
+            notifications.markRead(id);
+            publish(false);
+            SetEvent(server.wake.value);
+        }
         require(!source.empty(),L"未找到可打开的来源应用");
+        response.SetNamedValue(L"unreadCount",num(notifications.unreadCount()));
         if (testPipe()) {
             response.SetNamedValue(L"activated",flag(false));
             response.SetNamedValue(L"skippedForTest",flag(true));
@@ -2400,6 +2673,47 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         }
         if (shelfStore.config().persistOnExit) saveShelf();
         response.SetNamedValue(L"shelf", shelfSnapshot());
+    } else if (command==L"clipboardClearUnpinned") {
+        auto cleared = clipboard.clearUnpinned();
+        response.SetNamedValue(L"cleared", num(static_cast<double>(cleared)));
+    } else if (command==L"clipboardTogglePause") {
+        auto next = Object::Parse(config.Stringify());
+        bool paused = !config.GetNamedBoolean(L"ClipboardPaused", false);
+        next.SetNamedValue(L"ClipboardPaused", flag(paused));
+        if (!directory.empty()) saveJson(directory/L"settings.json", next);
+        config = next;
+        centerSettings = nullptr;
+        applyClipboardPolicy();
+        response.SetNamedValue(L"paused", flag(paused));
+    } else if (command==L"clipboardPin") {
+        auto id = field(value, L"id");
+        require(!id.empty() && clipboard.togglePin(id), L"剪贴板条目不存在或置顶数量已满");
+        dirtyClipboardPins = true;
+        saveClipboardPins();
+    } else if (command==L"clipboardDelete") {
+        auto id = field(value, L"id");
+        auto existing = clipboard.find(id);
+        require(existing.has_value() && clipboard.remove(id), L"剪贴板条目不存在");
+        if (existing->pinned) {
+            dirtyClipboardPins = true;
+            saveClipboardPins();
+        }
+    } else if (command==L"clipboardCopy") {
+        auto id = field(value, L"id");
+        auto existing = clipboard.find(id);
+        require(existing.has_value(), L"剪贴板条目不存在");
+        auto copy = std::make_shared<ClipboardEntry>(*existing);
+        server.clipboardPendingWrite.store(std::move(copy));
+        server.clipboardPendingAutoPaste.store(value.GetNamedBoolean(L"autoPaste", false));
+        PostMessageW(window, Settings::clipboardWrite, 0, 0);
+    } else if (command==L"clipboardSummon") {
+        if (config.GetNamedBoolean(L"ClipboardEnabled", true)) {
+            selected = L"clipboard";
+            enabled = true;
+            server.tier = 2;
+            publish(true);
+            PostMessageW(window, Settings::clipboardSummon, 0, 0);
+        }
     } else if (command==L"focusResume") session(false,value,response);
     else if (command==L"focusResumeDismiss") resume = nullptr;
     else if (command==L"osdPreview" || command==L"notificationPreview" || command==L"devicePreview") preview(command,value);
@@ -2432,6 +2746,14 @@ void Model::hotkey() {
     }
     if ((hits & QuickBinding::bit(HotkeySlot::islandCycle)) != 0) {
         PostMessageW(window, WM_HOTKEY, 4, 0);
+    }
+    if ((hits & QuickBinding::bit(HotkeySlot::clipboard)) != 0 && config.GetNamedBoolean(L"ClipboardEnabled", true)) {
+        selected = L"clipboard";
+        enabled = true;
+        server.tier = 2;
+        publish(true);
+        PostMessageW(window, Settings::clipboardSummon, 0, 0);
+        SetEvent(server.wake.value);
     }
 }
 
@@ -2475,7 +2797,13 @@ void Model::input() {
                         try { if (sounds.play(config,category,testPipe()) && testPipe()) ++mutedCues; }
                         catch (...) { error = L"提示音播放失败"; }
                     }
-                    if (delivered.record) notifications.record(delivered.kind,delivered.card,tasks);
+                    if (delivered.record) {
+                        const bool isActiveNotice = (delivered.sequence == activeNoticeDeliverySeq);
+                        const bool markUnread = delivered.unread && !(isActiveNotice && activeNoticeInteracted);
+                        auto recordedId = notifications.record(delivered.kind,delivered.card,tasks,markUnread);
+                        if (isActiveNotice) activeNoticeHistoryId = std::move(recordedId);
+                        publish(false);
+                    }
                     SetEvent(server.wake.value);
                 }
             } else if (event.command==L"lock" || event.command==L"unlock") {
@@ -2499,7 +2827,23 @@ void Model::input() {
                 telemetry.notifyDevicesReset();
             }
             else if (event.command==L"devicesChanged") telemetry.notifyDevicesChanged();
-            else if (event.command==L"dismissNotice") { noticeUntil = 0; noticeKind.clear(); publish(false); }
+            else if (event.command==L"dismissNotice") {
+                if (event.id == L"interacted") {
+                    activeNoticeInteracted = true;
+                    if (!activeNoticeHistoryId.empty()) {
+                        notifications.markRead(activeNoticeHistoryId);
+                    }
+                    for (auto& pending : deliveries) {
+                        if (pending.sequence == activeNoticeDeliverySeq) pending.unread = false;
+                    }
+                }
+                noticeUntil = 0;
+                noticeKind.clear();
+                activeNoticeHistoryId.clear();
+                activeNoticeDeliverySeq = 0;
+                activeNoticeInteracted = false;
+                publish(false);
+            }
             else if (event.command==L"idleWheelNext" || event.command==L"idleWheelPrev") {
                 idleEngine.wheelStep(event.command == L"idleWheelNext" ? 1 : -1);
                 publish(false);
@@ -2565,12 +2909,14 @@ void Model::input() {
             }
             else if (event.command==L"islandCycle") dispatch(event.command,num(event.revision),response);
             else if (event.command==L"stripExpand") {
-                // 常驻长条按格展开：只有带详情卡片的微件（待办提醒 / AI 额度环）会响应；
+                // 常驻长条按格展开：只有带详情卡片的微件（待办提醒 / AI 额度环 / 通知收件箱）会响应；
                 // 其余微件仅作展示，不展开也不劫持当前活动。
                 Text target;
                 if (event.id == L"todo") target = L"todos";
                 else if (event.id == L"ai_quota") target = L"quota";
-                if (target.empty() || std::ranges::find(components,target)==components.end()) continue;
+                else if (event.id == L"notifications") target = L"inbox";
+                if (target.empty()) continue;
+                if (target != L"inbox" && std::ranges::find(components,target)==components.end()) continue;
                 selected = target;
                 enabled = true;
                 server.tier = 2;
@@ -2676,6 +3022,21 @@ void Model::input() {
                 publish(false);
                 SetEvent(server.wake.value);
             }
+            else if (event.command==L"clipboardCaptured") {
+                drainClipboardCaptured();
+            }
+            else if (event.command==L"clipboardCopy" || event.command==L"clipboardCopyPaste") {
+                value.SetNamedValue(L"id", str(event.id));
+                value.SetNamedValue(L"autoPaste", flag(event.command==L"clipboardCopyPaste" && clipboard.policy().autoPaste));
+                dispatch(L"clipboardCopy", value, response);
+            }
+            else if (event.command==L"clipboardPin" || event.command==L"clipboardDelete") {
+                value.SetNamedValue(L"id", str(event.id));
+                dispatch(event.command, value, response);
+            }
+            else if (event.command==L"clipboardClearUnpinned" || event.command==L"clipboardTogglePause") {
+                dispatch(event.command, value, response);
+            }
             else if (event.command==L"closeTodoIsland") {
                 value.SetNamedValue(L"key",str(L"TodoIslandEnabled"));
                 value.SetNamedValue(L"value",flag(false));
@@ -2719,6 +3080,9 @@ void Model::flush() {
     if (dirtyTimers && focus.timers.error.empty()) {
         focus.timers.commit(focus.timers.items);
         dirtyTimers = false;
+    }
+    if (dirtyClipboardPins) {
+        saveClipboardPins();
     }
     stats.flush();
     automation.flush();
@@ -2907,8 +3271,20 @@ void Model::tick() {
         notifications.prune(static_cast<unsigned>(std::clamp(config.GetNamedNumber(L"NotificationHistoryDays"),1.,30.)));
         nextPrune = now+3600000;
     }
-    if (allow && production && config.GetNamedBoolean(L"NotificationsEnabled")) notifications.poll(config,now);
+    const bool canPollNotifications = enabled && !server.manual && !server.locked &&
+        !config.GetNamedBoolean(L"PauseNotifications") && config.GetNamedBoolean(L"NotificationsEnabled");
+    if (canPollNotifications && production) notifications.poll(config,now);
     else notifications.stop();
+    if (server.fullscreen && !allow && !notifications.queue.empty()) {
+        const bool recordHistory = config.GetNamedBoolean(L"NotificationHistoryEnabled");
+        while (!notifications.queue.empty()) {
+            auto suppressed = std::move(notifications.queue.front());
+            notifications.queue.pop_front();
+            suppressed.value = tasks.now;
+            if (recordHistory) notifications.record(L"notice",suppressed,tasks,true);
+            changed = true;
+        }
+    }
     if (allow && !noticeUntil && !transitions.empty()) {
         auto found = std::ranges::find_if(transitions,[&](const auto& item){return selected==L"timer:"+item.id;});
         const auto& card = found==transitions.end() ? transitions.front() : *found;
@@ -2948,7 +3324,10 @@ void Model::tick() {
         notice.value = tasks.now;
         noticeKind = L"notice";
         noticeUntil = now+5000;
-        track(L"notice",notice);
+        activeNoticeInteracted = false;
+        activeNoticeHistoryId.clear();
+        track(L"notice",notice,true);
+        activeNoticeDeliverySeq = presenting;
         changed = true;
     }
     if (!telemetryEvents.systemEvents.empty()) {

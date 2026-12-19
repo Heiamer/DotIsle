@@ -204,9 +204,9 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 			}
 			e.saving = false
 			if err != nil {
-				e.err = err.Error()
+				e.err = a.inlineMappedError("组件编辑", "保存组件设置", err)
 			} else if reply["success"] != true {
-				e.err = stateString(reply, "保存失败，请重试", "message")
+				e.err = a.inlineBackendError("组件编辑", "保存组件设置", stateString(reply, "保存失败，请重试", "message"))
 			} else {
 				a.widgetEditor = nil
 			}

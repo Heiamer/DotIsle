@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -94,12 +95,10 @@ func TestShell60Captures(t *testing.T) {
 		}, want: []string{"双栏均衡", "宽幅歌词", "居中沉浸"}},
 		{name: "W-widgets-solid-dark", page: PageWidgets, width: WindowW60, height: WindowH60, setup: func(a *App) {
 			a.setWidgetLibraryValue("_material", "solidDark")
-		}, want: []string{"桌面组件库", "两档材质对比", "纯黑曜石"}},
+		}, want: []string{"桌面组件库", "全部 (42)", "纯黑曜石"}},
 		{name: "W-widgets-appfolder", page: PageWidgets, width: WindowW60, height: WindowH60, setup: func(a *App) {
 			a.setWidgetLibraryValue("_material", "solidLight")
 			a.widgetLibraryState().query = "appFolder"
-			a.contentH[PageWidgets] = 1600
-			a.Scroll[PageWidgets].Y = 380
 		}, want: []string{"应用文件夹", "添加到桌面"}},
 	}
 	manifest := []map[string]any{}
@@ -221,6 +220,7 @@ func installFixture60(a *App, cover string) {
 	a.State["hydrationToday"] = map[string]any{"drankMl": float64(750)}
 	a.State["reminderPlugins"] = map[string]any{"hydration": map[string]any{"goalMl": float64(2000), "servingMl": float64(250)}}
 	a.State["aiQuota"] = quotaFixture60()
+	a.packetAt = time.Now()
 }
 
 func quotaFixture60() map[string]any {
