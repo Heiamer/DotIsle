@@ -57,6 +57,17 @@ bool identifier(View text) {
         text.find(L"..") == View::npos && text.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz0123456789.-") == View::npos;
 }
 
+Extensions::FileStamp statFile(const Path& path) {
+    std::error_code ec;
+    auto status = std::filesystem::status(path, ec);
+    if (ec || !std::filesystem::is_regular_file(status)) return {};
+    auto wt = std::filesystem::last_write_time(path, ec);
+    if (ec) return {};
+    auto sz = std::filesystem::file_size(path, ec);
+    if (ec) return {};
+    return {true, wt, sz};
+}
+
 Object readObject(const Path& path, size_t limit, bool optional = false) {
     std::ifstream input(path, std::ios::binary);
     if (!input && optional && !std::filesystem::exists(path)) return {};
@@ -197,7 +208,14 @@ Text pathInput(const Object& value) {
 }
 }
 
-bool Extensions::Plugin::read() {
+bool Extensions::Plugin::read(bool force, uint64_t* counter) {
+    auto curManifest = statFile(path / L"manifest.json");
+    auto curState = statFile(path / L"state.json");
+    if (!force && hasStamp && curManifest == manifestStamp && curState == stateStamp) return false;
+    manifestStamp = curManifest;
+    stateStamp = curState;
+    hasStamp = true;
+    if (counter) ++(*counter);
     auto oldName = name, oldVersion = version, oldDescription = description, oldError = error;
     auto oldViews = views.Stringify();
     try {
@@ -234,7 +252,7 @@ void Extensions::load(const Path& directory) {
             require(identifier(plugin.id) && !plugins.contains(plugin.id), L"插件注册表 ID 无效或重复");
             plugin.path = pathInput(value);
             plugin.enabled = value.GetNamedBoolean(L"enabled");
-            plugin.read();
+            plugin.read(true, &fileReads);
             plugins.emplace(plugin.id, std::move(plugin));
         }
     } catch (...) {
@@ -268,7 +286,7 @@ void Extensions::change(View command, const Object& value, const Object& respons
         require(candidate.size() < maxPlugins, L"最多导入 32 个插件");
         Plugin plugin;
         plugin.path = pathInput(value);
-        plugin.read();
+        plugin.read(true, &fileReads);
         if (!plugin.error.empty()) {
             response.SetNamedValue(L"success", flag(false));
             response.SetNamedValue(L"message", str(plugin.error));
@@ -282,7 +300,7 @@ void Extensions::change(View command, const Object& value, const Object& respons
         require(found != candidate.end(), L"插件不存在");
         if (command == L"pluginEnable") {
             found->second.enabled = value.GetNamedBoolean(L"enabled");
-            if (found->second.enabled) found->second.read();
+            if (found->second.enabled) found->second.read(true, &fileReads);
         } else candidate.erase(found);
     }
     Array entries;
@@ -302,17 +320,94 @@ void Extensions::change(View command, const Object& value, const Object& respons
     response.SetNamedValue(L"plugins", pluginSnapshot);
 }
 
-bool Extensions::refresh(ULONGLONG now) {
+bool Extensions::expireDisplays(ULONGLONG now) {
     bool changed = std::erase_if(items, [now](const auto& item) { return item.second.expires <= now; }) != 0;
     if (changed) rebuildDisplays(now);
+    return changed;
+}
+
+bool Extensions::refresh(ULONGLONG now) {
+    bool changed = expireDisplays(now);
     if (now >= nextRead) {
         nextRead = now + 1000;
         bool pluginsChanged = false;
-        for (auto& [id, plugin] : plugins) if (plugin.enabled) pluginsChanged |= plugin.read();
+        for (auto& [id, plugin] : plugins) if (plugin.enabled) pluginsChanged |= plugin.read(false, &fileReads);
         if (pluginsChanged) rebuildPlugins();
         changed |= pluginsChanged;
     }
     return changed;
+}
+
+std::vector<Extensions::PluginTarget> Extensions::enabledTargets() const {
+    std::vector<PluginTarget> result;
+    result.reserve(plugins.size());
+    for (const auto& [id, plugin] : plugins) {
+        if (!plugin.enabled) continue;
+        result.push_back(PluginTarget{id, plugin.path, plugin.manifestStamp, plugin.stateStamp, plugin.hasStamp});
+    }
+    return result;
+}
+
+bool Extensions::pollPlugin(const PluginTarget& target, FileStamp& manifestStamp, FileStamp& stateStamp, bool& hasStamp, PluginPollResult& out) {
+    auto curManifest = statFile(target.path / L"manifest.json");
+    auto curState = statFile(target.path / L"state.json");
+    if (hasStamp && curManifest == manifestStamp && curState == stateStamp) return false;
+    manifestStamp = curManifest;
+    stateStamp = curState;
+    hasStamp = true;
+
+    out = PluginPollResult{};
+    out.id = target.id;
+    out.path = target.path;
+    out.manifestStamp = curManifest;
+    out.stateStamp = curState;
+    try {
+        auto manifest = readObject(target.path / L"manifest.json", 64 << 10);
+        auto newID = field(manifest, L"id");
+        require(identifier(newID) && (target.id.empty() || target.id == newID), L"插件 ID 无效或已改变");
+        require(manifest.GetNamedNumber(L"apiVersion", 0) == 1, L"不支持此插件 API 版本");
+        auto newName = clean(field(manifest, L"name"), 40);
+        auto newVersion = clean(field(manifest, L"version"), 32);
+        auto newDescription = clean(field(manifest, L"description"), 180);
+        require(!newName.empty() && !newVersion.empty(), L"清单需要名称和版本");
+        auto resolved = resolveViews(manifest, readObject(target.path / L"state.json", 128 << 10, true));
+        out.name = std::move(newName);
+        out.version = std::move(newVersion);
+        out.description = std::move(newDescription);
+        out.viewsJson = Text(resolved.Stringify());
+    } catch (const wchar_t* message) { out.error = message; }
+    catch (...) { out.error = L"无法读取插件清单或数据，请检查 JSON 格式"; }
+    return true;
+}
+
+bool Extensions::applyPollResults(const std::vector<PluginPollResult>& results) {
+    bool pluginsChanged = false;
+    for (const auto& res : results) {
+        auto found = plugins.find(res.id);
+        if (found == plugins.end() || !found->second.enabled || found->second.path != res.path) continue;
+        auto& plugin = found->second;
+        plugin.manifestStamp = res.manifestStamp;
+        plugin.stateStamp = res.stateStamp;
+        plugin.hasStamp = true;
+        auto oldViews = Text(plugin.views.Stringify());
+        if (res.error.empty()) {
+            bool diff = plugin.name != res.name || plugin.version != res.version ||
+                plugin.description != res.description || !plugin.error.empty() || oldViews != res.viewsJson;
+            if (diff) {
+                plugin.name = res.name;
+                plugin.version = res.version;
+                plugin.description = res.description;
+                plugin.error.clear();
+                plugin.views = res.viewsJson.empty() ? Object{} : Object::Parse(res.viewsJson);
+                pluginsChanged = true;
+            }
+        } else if (plugin.error != res.error) {
+            plugin.error = res.error;
+            pluginsChanged = true;
+        }
+    }
+    if (pluginsChanged) rebuildPlugins();
+    return pluginsChanged;
 }
 
 void Extensions::rebuildDisplays(ULONGLONG now) {

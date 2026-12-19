@@ -152,7 +152,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
     Handle ready(CreateEventW(nullptr,TRUE,FALSE,nullptr));
     if (!ready.value) winrt::throw_last_error();
     Model model(server,window);
-    HANDLE events[]{server.stop.value,ready.value,server.inputReady.value};
+    HANDLE events[]{server.stop.value,ready.value,server.inputReady.value,server.telemetryReady.value};
     auto io = [&](auto operation, DWORD timeout, DWORD& bytes) {
         OVERLAPPED async{};
         async.hEvent = ready.value;
@@ -163,13 +163,13 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
             while (true) {
                 auto now = GetTickCount64();
                 auto interval = timeout==INFINITE ? model.delay() : static_cast<DWORD>(std::min<ULONGLONG>(model.delay(),end>now ? end-now : 0));
-                auto result = MsgWaitForMultipleObjectsEx(3,events,interval,QS_HOTKEY,MWMO_INPUTAVAILABLE);
+                auto result = MsgWaitForMultipleObjectsEx(4,events,interval,QS_HOTKEY,MWMO_INPUTAVAILABLE);
                 if (result==WAIT_OBJECT_0+1) break;
-                if (result==WAIT_TIMEOUT || result==WAIT_OBJECT_0+2 || result==WAIT_OBJECT_0+3) {
+                if (result==WAIT_TIMEOUT || result==WAIT_OBJECT_0+2 || result==WAIT_OBJECT_0+3 || result==WAIT_OBJECT_0+4) {
                     try {
                         model.tick();
                         if (result==WAIT_OBJECT_0+2) model.input();
-                        if (result==WAIT_OBJECT_0+3) model.hotkey();
+                        if (result==WAIT_OBJECT_0+4) model.hotkey();
                     } catch (...) {
                         CancelIoEx(pipe.value,&async);
                         GetOverlappedResult(pipe.value,&async,&bytes,TRUE);
@@ -263,7 +263,8 @@ bool Settings::start(HWND window, bool standalone) {
     wake.value = CreateEventW(nullptr,FALSE,FALSE,(L"Local\\DotIsle.SettingsWake."+name).c_str());
     stop.value = CreateEventW(nullptr,TRUE,FALSE,nullptr);
     inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-    if (!wake.value || !stop.value || !inputReady.value) throw E_FAIL;
+    telemetryReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    if (!wake.value || !stop.value || !inputReady.value || !telemetryReady.value) throw E_FAIL;
     std::promise<void> started;
     auto future = started.get_future();
     worker = std::jthread([this,window,started=std::move(started)]() mutable {

@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"dotisle/settings/island"
@@ -192,10 +193,15 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 	case "recover":
 		switch a.leafString("HiddenDisplay", "Strip") {
 		case "None":
+			toggleHotkey := strings.TrimSpace(a.leafString("IslandToggleVisibleHotkey", ""))
+			actionHint := "当前隐藏样式为「完全隐藏」，随时可通过托盘右键找回；如需按键唤醒，可在「设置 → 启动与窗口 → 灵动岛快捷键」中设置。"
+			if toggleHotkey != "" {
+				actionHint = fmt.Sprintf("当前隐藏样式为「完全隐藏」，随时可通过托盘右键或快捷键 %s 找回。", toggleHotkey)
+			}
 			copy = practiceCopy{
 				title:      "从任务栏托盘找回点屿",
 				detail:     "在任务栏右下角找到点屿图标（也可能在 ︿ 折叠区里），右键选择「显示 / 隐藏灵动岛」即可恢复。",
-				actionHint: "当前隐藏样式为「完全隐藏」，随时可通过托盘右键或快捷键找回。",
+				actionHint: actionHint,
 				proTip:     "提示：如果希望隐藏后一键点回，可在「系统设置 → 灵动岛 → 交互与提示」将隐藏样式设为「蓝色边条」。",
 			}
 		default:

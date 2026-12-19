@@ -15,6 +15,8 @@
 #include "sound.h"
 #include "sources.h"
 #include "model.h"
+#include "telemetry.h"
+#include <atomic>
 #include <bit>
 #include <cstdio>
 #include <stdexcept>
@@ -35,13 +37,51 @@ static void checkHotkey() {
     }
     QuickBinding binding;
     auto key = Shortcut::parse(L"Ctrl+Shift+Alt+F23");
+    auto expandKey = Shortcut::parse(L"Ctrl+Shift+Alt+F22");
+    auto toggleKey = Shortcut::parse(L"Ctrl+Shift+Alt+F21");
+    auto cycleKey = Shortcut::parse(L"Ctrl+Shift+Alt+F20");
     binding.change(key);
     expect(binding.active(),"hotkey not registered");
     expect(PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,80,MAKELPARAM(key.modifiers,key.key)) && binding.pressed(),"hotkey routing");
-    binding.change({});
-    expect(!binding.active() && !binding.pressed(),"hotkey teardown");
-    expect(RegisterHotKey(nullptr,89,key.modifiers,key.key)!=FALSE,"hotkey not released");
-    UnregisterHotKey(nullptr,89);
+
+    // Multi-slot registration with distinct IDs and duplicate rejection
+    binding.change(HotkeySlot::islandExpand, expandKey);
+    binding.change(HotkeySlot::islandToggleVisible, toggleKey);
+    binding.change(HotkeySlot::islandCycle, cycleKey);
+    expect(binding.active(HotkeySlot::quickReminder) && binding.active(HotkeySlot::islandExpand) &&
+        binding.active(HotkeySlot::islandToggleVisible) && binding.active(HotkeySlot::islandCycle),"multi-slot registration");
+    expect(binding.id(HotkeySlot::quickReminder)!=binding.id(HotkeySlot::islandExpand) &&
+        binding.id(HotkeySlot::islandExpand)!=binding.id(HotkeySlot::islandToggleVisible) &&
+        binding.id(HotkeySlot::islandToggleVisible)!=binding.id(HotkeySlot::islandCycle),"distinct hotkey ids");
+    try {
+        binding.change(HotkeySlot::islandCycle, expandKey);
+        throw std::runtime_error("accepted duplicate hotkey across slots");
+    } catch (const wchar_t*) {}
+    expect(binding.active(HotkeySlot::islandCycle),"duplicate rejection cleared existing slot");
+
+    // Single-pass WM_HOTKEY draining across multiple slots
+    expect(PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,binding.id(HotkeySlot::islandExpand),MAKELPARAM(expandKey.modifiers,expandKey.key)) &&
+        PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,binding.id(HotkeySlot::islandToggleVisible),MAKELPARAM(toggleKey.modifiers,toggleKey.key)) &&
+        PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,binding.id(HotkeySlot::islandCycle),MAKELPARAM(cycleKey.modifiers,cycleKey.key)),"queue multi-slot hotkeys");
+    unsigned hits = binding.poll();
+    expect((hits & QuickBinding::bit(HotkeySlot::islandExpand))!=0 &&
+        (hits & QuickBinding::bit(HotkeySlot::islandToggleVisible))!=0 &&
+        (hits & QuickBinding::bit(HotkeySlot::islandCycle))!=0 &&
+        (hits & QuickBinding::bit(HotkeySlot::quickReminder))==0,"single-pass multi-slot routing");
+    expect(binding.poll()==0,"hotkey queue not drained in single pass");
+
+    // Clean unregister of all slots
+    binding.change(HotkeySlot::quickReminder, {});
+    binding.change(HotkeySlot::islandExpand, {});
+    binding.change(HotkeySlot::islandToggleVisible, {});
+    binding.change(HotkeySlot::islandCycle, {});
+    expect(!binding.active() && !binding.active(HotkeySlot::islandExpand) &&
+        !binding.active(HotkeySlot::islandToggleVisible) && !binding.active(HotkeySlot::islandCycle) &&
+        !binding.pressed(),"hotkey teardown");
+    for (const auto& released : {key, expandKey, toggleKey, cycleKey}) {
+        expect(RegisterHotKey(nullptr,89,released.modifiers,released.key)!=FALSE,"hotkey not released");
+        UnregisterHotKey(nullptr,89);
+    }
 
     Settings server;
     server.name = L"LyricIsland.Settings.test.dialog";
@@ -160,6 +200,38 @@ static void checkDevices() {
         watch.dirty();
         watch.poll(window,config,false,GetTickCount64());
         expect(!watch.active() && watch.queue.baseline.empty() && watch.queue.alerts.empty(),"device teardown");
+    }
+    // Verify 3-second fallback timer is removed and 600 ms dirty() debounce drives rescans
+    {
+        DeviceWatch eventWatch;
+        Devices simulated{{L"audio:A",{DeviceKind::headphones,L"Headset"}}};
+        bool shouldFail = false;
+        eventWatch.setScanner([&](Devices& out) {
+            if (shouldFail) return false;
+            out = simulated;
+            return true;
+        });
+        const ULONGLONG t0 = 100000;
+        eventWatch.poll(window,config,true,t0);
+        expect(eventWatch.active() && eventWatch.scanCount()==1 && !eventWatch.nextDue(),"initial device scan once");
+        for (ULONGLONG dt = 1000; dt <= 60000; dt += 3000) {
+            eventWatch.poll(window,config,true,t0 + dt);
+        }
+        expect(eventWatch.scanCount()==1,"device watch must not rescan on 3-second timer when idle");
+        simulated.emplace(L"usb:B",DeviceEntry{DeviceKind::usb,L"Flash Drive"});
+        eventWatch.dirty(t0 + 60000);
+        expect(eventWatch.nextDue().has_value() && *eventWatch.nextDue()==t0 + 60600,"dirty schedules 600ms debounce");
+        eventWatch.poll(window,config,true,t0 + 60599);
+        expect(eventWatch.scanCount()==1,"debounce prevented early scan");
+        eventWatch.dirty(t0 + 60300);
+        eventWatch.poll(window,config,true,t0 + 60899);
+        expect(eventWatch.scanCount()==1,"coalesced debounce extended window");
+        eventWatch.poll(window,config,true,t0 + 60900);
+        expect(eventWatch.scanCount()==2 && !eventWatch.nextDue() && eventWatch.queue.alerts.size()==1,"devicesChanged triggered single debounced scan");
+        shouldFail = true;
+        eventWatch.dirty(t0 + 61000);
+        eventWatch.poll(window,config,true,t0 + 61600);
+        expect(!eventWatch.active() && eventWatch.nextDue().has_value() && *eventWatch.nextDue()==t0 + 91600,"failed scan schedules 30s retry");
     }
     DestroyWindow(window);
 }
@@ -449,7 +521,12 @@ static void checkPluginButtons() {
     extensions.snapshot(snapshot);
     expect(snapshot.GetNamedArray(L"pluginActions").Size()==1,"plugin event delivery");
     saveJson(plugin/L"state.json",Object::Parse(LR"({"ready":false})"));
-    expect(extensions.refresh(GetTickCount64()),"plugin button conditional refresh");
+    const auto baseNow = GetTickCount64();
+    expect(extensions.refresh(baseNow),"plugin button conditional refresh");
+    const auto readsAfterChange = extensions.readCount();
+    expect(!extensions.refresh(baseNow + 2000),"unchanged plugin should not report change");
+    expect(!extensions.refresh(baseNow + 4000),"unchanged plugin should stay idle");
+    expect(extensions.readCount()==readsAfterChange,"unchanged plugin must skip file reads and parsing");
     Activity disabled;
     extensions.present(L"plugin:example.buttons",disabled);
     box=extensionButtonBox(404,168,1,2);
@@ -512,6 +589,71 @@ static void checkSmartDefaultsAndUpgradePreservation() {
     }
 }
 
+static void checkTelemetryWorker() {
+    // 1. Verify background worker reacts to devicesChanged without 3s timer and signals wakeup only on change
+    {
+        UniqueHandle stopEvent(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        UniqueHandle notifyEvent(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+        std::atomic<int> scans{0};
+        std::atomic<bool> addDevice{false};
+        TelemetryConfig cfg;
+        cfg.production = true;
+        cfg.devices.active = true;
+        cfg.devices.remindersEnabled = true;
+        cfg.devices.disconnectEnabled = true;
+        cfg.devices.kinds.fill(true);
+
+        TelemetryWorker::Hooks hooks;
+        hooks.deviceScanner = [&](Devices& out) {
+            ++scans;
+            out.emplace(L"audio:base",DeviceEntry{DeviceKind::headphones,L"Headset"});
+            if (addDevice.load()) out.emplace(L"usb:new",DeviceEntry{DeviceKind::usb,L"Drive"});
+            return true;
+        };
+
+        TelemetryWorker worker;
+        worker.start(nullptr,stopEvent.get(),notifyEvent.get(),cfg,std::move(hooks));
+        expect(WaitForSingleObject(notifyEvent.get(),2000)==WAIT_OBJECT_0,"initial telemetry snapshot wakeup");
+        expect(scans.load()==1,"worker ran exactly one startup device scan");
+        expect(worker.snapshot()->deviceMonitoring,"worker reported active device monitoring");
+
+        addDevice.store(true);
+        worker.notifyDevicesChanged();
+        expect(WaitForSingleObject(notifyEvent.get(),2000)==WAIT_OBJECT_0,"devicesChanged debounced wakeup");
+        expect(scans.load()==2,"devicesChanged triggered exactly one rescan");
+        auto events = worker.drainEvents();
+        expect(events.deviceAlerts.size()==1 && events.deviceAlerts.front().device==DeviceKind::usb,"device arrival alert delivered");
+        worker.stop();
+    }
+
+    // 2. Verify clean shutdown within 1 second when server.stop is signaled during an active poll cycle
+    {
+        UniqueHandle stopEvent(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        UniqueHandle notifyEvent(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+        UniqueHandle pollStarted(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        TelemetryConfig cfg;
+        cfg.production = true;
+        cfg.sampleBatteries = true;
+        cfg.batteryIntervalMs = 1000;
+
+        TelemetryWorker::Hooks hooks;
+        hooks.batterySampler = [&]() {
+            SetEvent(pollStarted.get());
+            Sleep(150);
+            return std::vector<WirelessBattery>{{L"bt-1",L"Buds",85}};
+        };
+
+        TelemetryWorker worker;
+        worker.start(nullptr,stopEvent.get(),notifyEvent.get(),cfg,std::move(hooks));
+        expect(WaitForSingleObject(pollStarted.get(),2000)==WAIT_OBJECT_0,"active poll cycle started");
+        const ULONGLONG t0 = GetTickCount64();
+        SetEvent(stopEvent.get());
+        worker.stop();
+        const ULONGLONG elapsed = GetTickCount64() - t0;
+        expect(elapsed < 1000,"telemetry worker must exit within 1 second on server.stop");
+    }
+}
+
 int main() {
     winrt::init_apartment();
     try {
@@ -523,6 +665,7 @@ int main() {
         checkHotkey();
         checkLayout();
         checkDevices();
+        checkTelemetryWorker();
         checkDisplays();
         checkTaskbar();
         checkTimers();
