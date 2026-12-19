@@ -158,7 +158,7 @@ func (a *App) addQuotaSource() {
 		var err error
 		secret, err = packQuotaScript(v.code, site, secret)
 		if err != nil {
-			v.status = err.Error()
+			v.status = a.inlineMappedError("AI 额度", "校验自定义脚本", err)
 			a.Refresh()
 			return
 		}
@@ -214,7 +214,9 @@ func (a *App) addQuotaSource() {
 			if ctx.Err() != nil {
 				status = "官网授权已取消或超时。"
 			} else if err != nil {
-				status = err.Error()
+				ue := mapUIError("官网授权", err)
+				logMappedError("AI 额度", ue)
+				status = ue.Summary
 			}
 			// Disable cancellation once committing the source and DPAPI file.
 			commitStatus := "正在保存来源…"
@@ -237,7 +239,9 @@ func (a *App) addQuotaSource() {
 			if err != nil {
 				status = "控制中心没有收到保存确认，请刷新后检查来源。"
 			} else if reply["success"] != true {
-				status = stateString(reply, "额度来源保存失败。", "message")
+				ue := mapBackendError("保存额度来源", stateString(reply, "额度来源保存失败。", "message"))
+				logMappedError("AI 额度", ue)
+				status = ue.Summary
 				if secret != "" {
 					_ = os.Remove(filepath.Join(data, "ai-quota", id+".dpapi"))
 				}
@@ -316,14 +320,14 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 				})
 				Label(c, v.title, 24, 124, 17, s.OnSurface, true, w-48)
 				if v.mode == "custom" {
-					Label(c, "只运行你信任的脚本；脚本只看指定接口的 JSON，不读取密钥。", 24, 153, 12, s.OnSurfaceVariant, false, w-48)
+					Label(c, "只运行你信任的脚本；脚本仅访问上方接口地址，不会读取本机其他密钥。", 24, 153, 12, s.OnSurfaceVariant, false, w-48)
 					const firstFieldY float32 = 175
 					const fieldStep = dialogFieldHeight + 12
 					const scriptLabelY = firstFieldY + 2*fieldStep + dialogFieldHeight + 12
 					a.dialogFieldInput(c, p, 24, firstFieldY, w-48, "显示名（可选）", &v.name, 50, false, v.busy)
-					a.dialogFieldInput(c, p, 24, firstFieldY+fieldStep, w-48, "指定 HTTPS JSON 地址（可选）", &v.site, 512, false, v.busy)
-					a.dialogFieldInput(c, p, 24, firstFieldY+2*fieldStep, w-48, "仅发往该地址的 Bearer 密钥（可选）", &v.secret, 1024, true, v.busy)
-					Label(c, "JavaScript · fetchUsage(ctx)", 24, scriptLabelY, 13, s.OnSurface, true, w-48)
+					a.dialogFieldInput(c, p, 24, firstFieldY+fieldStep, w-48, "接口地址（可选，需使用加密连接）", &v.site, 512, false, v.busy)
+					a.dialogFieldInput(c, p, 24, firstFieldY+2*fieldStep, w-48, "访问令牌（可选，仅发往上方地址）", &v.secret, 1024, true, v.busy)
+					Label(c, "自定义脚本（开发者模式 · JavaScript）", 24, scriptLabelY, 13, s.OnSurface, true, w-48)
 					field := ui.TextArea(c, &v.code).Absolute().Left(24).Top(scriptLabelY + 22).Width(w - 48).Height(88).Label("自定义额度脚本").Placeholder("async function fetchUsage(ctx) { … }")
 					fieldStyle(&field, p)
 					field.Disabled(v.busy)
@@ -338,11 +342,11 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 				} else if v.mode == "cloud-ak" {
 					hint := "填写有权查询套餐与余额的云访问密钥，不是模型 API Key。"
 					if v.selected == "aliyun-bss" {
-						hint = "填写只读云访问密钥，不是模型 API Key；RAM 用户需授予 AliyunBSSReadOnlyAccess。"
+						hint = "填写只读云访问密钥，不是模型 API Key；请在阿里云控制台为该账号开启账单只读权限。"
 					}
 					Label(c, hint, 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				} else {
-					Label(c, "密钥由 Windows 用户级加密保存，不通过设置管道传输。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
+					Label(c, "密钥由当前 Windows 账户加密保存在本机，不会对外明文传输。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
 				}
 				a.dialogField(c, p, 24, 186, w-48, "显示名（可选）", &v.name, 50)
 				const secondFieldY = 186 + dialogFieldHeight + 12

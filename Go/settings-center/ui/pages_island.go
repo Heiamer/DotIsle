@@ -204,7 +204,7 @@ func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 
 	y = a.islandRange(c, p, x, y, w, "基础宽度", "CompactWidth", 260, 140, 480, "px")
 	y = a.islandRange(c, p, x, y, w, "自适应宽度上限", "AutoCompactMaxWidth", 420, 140, 480, "px")
 	y = a.islandRange(c, p, x, y, w, "歌词字号", "FontSize", 14, 11, 20, "px")
-	Button(c, p, "推荐字号", x, y, 220, 44, "应用 V3 推荐字号 · 14", "", true, true, func() {
+	Button(c, p, "推荐字号", x, y, 220, 44, "应用推荐字号 · 14", "", true, true, func() {
 		a.pushNative("FontSize", 14.0)
 	})
 	y += 64
@@ -320,7 +320,7 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 	})
 	y = a.islandHeading(c, p, "隐藏行为", x, y, w)
 	y = a.islandChoices(c, p, x, y, w, "隐藏后显示", "HiddenDisplay", "Strip",
-		[][2]string{{"无显示", "None"}, {"蓝条", "Strip"}, {"Mini", "Mini"}})
+		[][2]string{{"无显示", "None"}, {"蓝条", "Strip"}})
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"鼠标触碰边缘显示", "右键可隐藏灵动岛；设为无显示时可触碰边缘或用托盘找回。", "EdgeHoverRevealEnabled", false},
 		{"自由悬浮", "允许直接按住胶囊或卡片拖动到任意位置或屏幕，并自动保存。", "Floating", false},
@@ -361,9 +361,9 @@ func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float3
 	})
 	y = a.islandChoices(c, p, x, y, w, "音乐光晕方式", "MusicGlowMode", "Breath",
 		[][2]string{{"柔和呼吸", "Breath"}, {"音乐律动", "Rhythm"}})
-	Label(c, "仅经典岛显示外围光效，Mini 不显示。", x, y, 13, p.Scheme.OnSurfaceVariant, false, w)
+	Label(c, "开启后，外围光效将环绕灵动岛边缘柔和呈现。", x, y, 13, p.Scheme.OnSurfaceVariant, false, w)
 	y += 36
-	y = a.islandHeading(c, p, "动效曲线与弹簧", x, y, w)
+	y = a.islandHeading(c, p, "动效曲线与手感", x, y, w)
 	y = a.motionCurveEditor(c, p, x, y, w)
 	// def/min/max mirror island_settings.rs motion rows; the ranges must stay
 	// inside config.rs validate_setting or the island silently rejects the commit
@@ -374,11 +374,53 @@ func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float3
 	y = a.islandRange(c, p, x, y, w, "动效时长", "MotionDuration", 480, 250, 1200, "ms")
 	y = a.islandRange(c, p, x, y, w, "收起时长", "MotionCollapseDuration", 440, 150, 700, "ms")
 	y = a.islandRange(c, p, x, y, w, "卡片间距", "MotionGap", 8, 0, 24, "px")
-	y = a.islandRange(c, p, x, y, w, "弹簧质量", "SpringMass", 0.8, 0.3, 2, "")
-	y = a.islandRange(c, p, x, y, w, "弹簧刚度", "SpringStiffness", 420, 100, 1000, "")
-	y = a.islandRange(c, p, x, y, w, "弹簧阻尼", "SpringDamping", 30, 10, 80, "")
+	y = a.islandSpringPresets(c, p, x, y, w)
+	if a.springAdvancedOpen {
+		y = a.islandRange(c, p, x, y, w, "弹簧质量", "SpringMass", 0.8, 0.3, 2, "")
+		y = a.islandRange(c, p, x, y, w, "弹簧刚度", "SpringStiffness", 420, 100, 1000, "")
+		y = a.islandRange(c, p, x, y, w, "弹簧阻尼", "SpringDamping", 30, 10, 80, "")
+	}
 	y = a.islandRange(c, p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 20, 8, 48, "px")
 	return y
+}
+
+func (a *App) islandSpringPresets(c *ui.Context, p *Palette, x, y, w float32) float32 {
+	type springPreset struct {
+		label     string
+		mass      float64
+		stiffness float64
+		damping   float64
+	}
+	presets := []springPreset{
+		{label: "柔和舒缓", mass: 1.1, stiffness: 280, damping: 28},
+		{label: "标准灵动", mass: 0.8, stiffness: 420, damping: 30},
+		{label: "轻快跟手", mass: 0.6, stiffness: 620, damping: 36},
+	}
+	curMass := a.islandFloat("SpringMass", 0.8)
+	curStiff := a.islandFloat("SpringStiffness", 420)
+	curDamp := a.islandFloat("SpringDamping", 30)
+
+	settingCard(c, x, y, w, 122, p.Scheme.Container)
+	Label(c, "弹性手感预设", x+24, y+16, 15, p.Scheme.OnSurface, true, w-200)
+	toggleLabel := "展开高级参数"
+	if a.springAdvancedOpen {
+		toggleLabel = "收起高级参数"
+	}
+	Button(c, p, "切换高级弹簧参数", x+w-154, y+12, 130, 32, toggleLabel, "", true, true, func() {
+		a.springAdvancedOpen = !a.springAdvancedOpen
+		a.Refresh()
+	})
+	cw := (w - 48 - 16) / 3
+	for i, preset := range presets {
+		pr := preset
+		selected := math.Abs(curMass-pr.mass) < 0.05 && math.Abs(curStiff-pr.stiffness) < 15 && math.Abs(curDamp-pr.damping) < 2
+		Chip(c, p, "弹性预设"+pr.label, x+24+float32(i)*(cw+8), y+62, cw, 40, pr.label, selected, func() {
+			a.pushNative("SpringMass", pr.mass)
+			a.pushNative("SpringStiffness", pr.stiffness)
+			a.pushNative("SpringDamping", pr.damping)
+		})
+	}
+	return y + 138
 }
 
 var playerGroups = [][2]any{

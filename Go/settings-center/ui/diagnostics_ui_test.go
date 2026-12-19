@@ -110,8 +110,8 @@ func TestErrorHistoryBoundedAndCopyableAfterToastExpires(t *testing.T) {
 	if len(a.errorHistory) != maxErrorHistory {
 		t.Fatalf("expected errorHistory capped at %d, got %d", maxErrorHistory, len(a.errorHistory))
 	}
-	if !strings.Contains(a.errorHistory[0].Message, "pipe timeout") {
-		t.Fatalf("expected newest error first, got %+v", a.errorHistory[0])
+	if !strings.Contains(a.errorHistory[0].Message, "连接暂时中断或超时") || !strings.Contains(a.errorHistory[0].Detail, "pipe timeout") {
+		t.Fatalf("expected mapped summary and raw detail newest first, got %+v", a.errorHistory[0])
 	}
 
 	// Expire transient toast and verify drawer still keeps and copies the entry.
@@ -130,12 +130,12 @@ func TestErrorHistoryBoundedAndCopyableAfterToastExpires(t *testing.T) {
 	if a.toast != "" {
 		t.Fatal("expired toast should be cleared by toastView")
 	}
-	if !tt.HasText("请求失败：pipe timeout") {
-		t.Fatal("error drawer should still display error after toast expires")
+	if !tt.HasText("与灵动岛核心服务的连接暂时中断或超时，请确认点屿正在运行后重试。") {
+		t.Fatal("error drawer should still display plain Chinese error after toast expires")
 	}
 	a.copyErrorEntry(a.errorHistory[0])
 	if !strings.Contains(copied, "pipe timeout") {
-		t.Fatalf("clipboard copy missing expected error, got %q", copied)
+		t.Fatalf("clipboard copy missing raw technical detail, got %q", copied)
 	}
 }
 

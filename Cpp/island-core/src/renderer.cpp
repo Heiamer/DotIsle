@@ -14,6 +14,7 @@
 #include <wincrypt.h>
 #include <shobjidl.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <tlhelp32.h>
 #include <dwmapi.h>
 #include <wrl/client.h>
@@ -170,6 +171,8 @@ struct Renderer::Resources {
     ComPtr<IDWriteFontCollection1> collection;
     ProgressPainter progress;
     TransportPainter transport;
+    ComPtr<ID2D1DeviceContext5> svgContext;
+    std::unordered_map<std::wstring, ComPtr<ID2D1SvgDocument>> builtinSvgCache;
     std::array<ComPtr<IDWriteTextLayout>, 96> labels;
     std::array<std::wstring,96> cached;
     ComPtr<IDWriteTextLayout> prevCompactLine, prevCompactSub, prevExpandedLine;
@@ -429,37 +432,88 @@ struct Renderer::Resources {
         return spec.starts_with(L"builtin:") ? spec.substr(8) : spec;
     }
 
-    static std::wstring builtinIconGlyph(std::wstring_view name) {
-        if (name == L"check" || name == L"success") return L"✓";
-        if (name == L"warning") return L"!";
-        if (name == L"error" || name == L"fail") return L"×";
-        if (name == L"info") return L"i";
-        if (name == L"download") return L"↓";
-        if (name == L"upload") return L"↑";
-        if (name == L"music") return L"♪";
-        if (name == L"star") return L"★";
-        if (name == L"heart") return L"♥";
-        if (name == L"link") return L"↗";
-        if (name == L"play") return L"▶";
-        if (name == L"pause") return L"II";
-        if (name == L"stop") return L"■";
-        if (name == L"refresh" || name == L"sync") return L"R";
-        if (name == L"loading") return L"…";
-        if (name == L"settings") return L"S";
-        if (name == L"weather") return L"W";
-        if (name == L"battery") return L"B";
-        if (name == L"calendar") return L"C";
-        if (name == L"lock") return L"L";
-        if (name == L"mail") return L"M";
-        if (name == L"chat") return L"…";
-        if (name == L"rocket") return L"^";
-        if (name == L"code") return L"</>";
-        if (name == L"timer") return L"T";
-        if (name == L"home") return L"H";
-        if (name == L"bell") return L"N";
-        if (name == L"folder") return L">";
-        if (name == L"file") return L"F";
-        return L"●";
+    static const wchar_t* builtinIconSvgFile(std::wstring_view name) {
+        if (name == L"check" || name == L"success") return L"check.svg";
+        if (name == L"info") return L"info.svg";
+        if (name == L"warning") return L"warning.svg";
+        if (name == L"error" || name == L"fail") return L"error.svg";
+        if (name == L"download") return L"download.svg";
+        if (name == L"upload") return L"upload.svg";
+        if (name == L"music") return L"music_note.svg";
+        if (name == L"bell") return L"notifications.svg";
+        if (name == L"star") return L"star.svg";
+        if (name == L"heart") return L"favorite.svg";
+        if (name == L"folder") return L"folder.svg";
+        if (name == L"file") return L"description.svg";
+        if (name == L"link") return L"link.svg";
+        if (name == L"play") return L"play_arrow.svg";
+        if (name == L"pause") return L"pause.svg";
+        if (name == L"stop") return L"stop.svg";
+        if (name == L"refresh") return L"refresh.svg";
+        if (name == L"sync") return L"sync.svg";
+        if (name == L"loading") return L"progress_activity.svg";
+        if (name == L"settings") return L"settings.svg";
+        if (name == L"weather") return L"partly_cloudy_day.svg";
+        if (name == L"battery") return L"battery_full.svg";
+        if (name == L"calendar") return L"calendar_today.svg";
+        if (name == L"lock") return L"lock.svg";
+        if (name == L"mail") return L"mail.svg";
+        if (name == L"chat") return L"chat_bubble.svg";
+        if (name == L"rocket") return L"rocket_launch.svg";
+        if (name == L"code") return L"code.svg";
+        if (name == L"timer") return L"timer.svg";
+        if (name == L"home") return L"home.svg";
+        return nullptr;
+    }
+
+    ID2D1SvgDocument* ensureBuiltinIconSvg(std::wstring_view name) {
+        const wchar_t* file = builtinIconSvgFile(name);
+        if (!file) return nullptr;
+        std::wstring key(file);
+        if (auto it = builtinSvgCache.find(key); it != builtinSvgCache.end()) {
+            return it->second.Get();
+        }
+        if (!svgContext && (!dc || FAILED(dc->QueryInterface(IID_PPV_ARGS(&svgContext))))) {
+            return nullptr;
+        }
+        const fs::path path = demoCover.parent_path() / L"MaterialSymbols" / file;
+        ComPtr<IStream> stream;
+        ComPtr<ID2D1SvgDocument> document;
+        if (SUCCEEDED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_WRITE, 0, FALSE, nullptr, &stream)) &&
+            SUCCEEDED(svgContext->CreateSvgDocument(stream.Get(), SizeF(24.f, 24.f), &document))) {
+            ComPtr<ID2D1SvgElement> svg;
+            document->GetRoot(&svg);
+            auto attr = [&](const wchar_t* attrKey, const wchar_t* attrVal) {
+                return svg && SUCCEEDED(svg->SetAttributeValue(attrKey, D2D1_SVG_ATTRIBUTE_STRING_TYPE_SVG, attrVal));
+            };
+            if (!attr(L"width", L"24") || !attr(L"height", L"24") || !attr(L"fill", L"#A9E6CD")) {
+                document.Reset();
+            }
+        }
+        auto* raw = document.Get();
+        builtinSvgCache.emplace(std::move(key), std::move(document));
+        return raw;
+    }
+
+    void drawBuiltinIcon(std::wstring_view name, float cx, float cy, float size, float opacity) {
+        if (auto* svg = ensureBuiltinIconSvg(name)) {
+            Matrix3x2F original{};
+            svgContext->GetTransform(&original);
+            if (opacity < 1.f) {
+                svgContext->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, Matrix3x2F::Identity(), opacity), nullptr);
+            }
+            const float s = size / 24.f;
+            svgContext->SetTransform(Matrix3x2F::Translation(-12.f, -12.f) * Matrix3x2F::Scale(s, s) * Matrix3x2F::Translation(cx, cy) * original);
+            svgContext->DrawSvgDocument(svg);
+            svgContext->SetTransform(original);
+            if (opacity < 1.f) {
+                svgContext->PopLayer();
+            }
+            return;
+        }
+        ink->SetColor(ColorF(0xa9e6cdu));
+        ink->SetOpacity(opacity);
+        dc->FillEllipse(Ellipse(Point2F(cx, cy), size * 0.24f, size * 0.24f), ink.Get());
     }
 
     ComPtr<ID2D1Bitmap1> iconBitmapFromFrame(IWICImagingFactory* wic, IWICBitmapSource* source) {
@@ -1568,8 +1622,7 @@ struct Renderer::Resources {
                         ink->SetColor(ColorF(0xa9e6cdu));
                         ink->SetOpacity(0.18f * ca);
                         dc->FillEllipse(Ellipse(Point2F(24.f, cy), 10.f, 10.f), ink.Get());
-                        drawCachedText(61, builtinIconGlyph(name), 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.f, cy - 10.f, 20.f, 20.f,
-                            DWRITE_TEXT_ALIGNMENT_CENTER, 0xa9e6cdu, ca);
+                        drawBuiltinIcon(name, 24.f, cy, 13.f, ca);
                     }
                 } else {
                     ink->SetColor(ColorF(0xa9e6cdu));
@@ -1628,8 +1681,7 @@ struct Renderer::Resources {
                     ink->SetColor(ColorF(0xa9e6cdu));
                     ink->SetOpacity(0.18f * ea);
                     dc->FillEllipse(Ellipse(Point2F(29.f, 20.f), 11.f, 11.f), ink.Get());
-                    drawCachedText(61, builtinIconGlyph(name), 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 9.f, 22.f, 22.f,
-                        DWRITE_TEXT_ALIGNMENT_CENTER, 0xa9e6cdu, ea);
+                    drawBuiltinIcon(name, 29.f, 20.f, 14.f, ea);
                 }
             }
             const float width = std::max(1.f, w - titleX - 18.f);

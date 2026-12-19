@@ -258,7 +258,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	// Resident island status, bottom-left (live health badge, opens error drawer).
 	st := a.healthStatus60()
 	dotColor := st.semanticColor(t)
-	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY-10).Width(174).Height(28).
+	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY - 10).Width(174).Height(28).
 		Radius(8).Label(st.label).Cursor(ui.CursorPointer)
 	if statusBtn.Hovered() {
 		statusBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
@@ -436,21 +436,20 @@ func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32) {
 }
 
 func (a *App) captionButtons60(c *ui.Context, t *tokens60, w float32) {
-	caption60(c, t, w-93, 18, "minimize", false, func() {
+	caption60(c, t, w-69, 18, "minimize", "最小化", false, func() {
 		if a.Win != nil {
 			a.Win.Minimize()
 		}
 	})
-	caption60(c, t, w-69, 18, "maximize", false, func() {})
-	caption60(c, t, w-45, 18, "close", true, func() {
+	caption60(c, t, w-45, 18, "close", "关闭", true, func() {
 		if a.Win != nil {
 			a.Win.Hide()
 		}
 	})
 }
 
-func caption60(c *ui.Context, t *tokens60, x, y float32, kind string, close bool, onClick func()) {
-	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(22).Height(28).Radius(7).Label(kind)
+func caption60(c *ui.Context, t *tokens60, x, y float32, kind, label string, close bool, onClick func()) {
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(22).Height(28).Radius(7).Label(label)
 	if close && btn.Hovered() {
 		btn.Background(AlphaCol(0xE11D48, .9))
 	} else if btn.Hovered() {

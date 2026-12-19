@@ -133,6 +133,8 @@ type App struct {
 	errorNextID              int
 	errorDrawerOpen          bool
 	errorDrawerScroll        ui.ScrollState
+	errorExpanded            map[int]bool
+	springAdvancedOpen       bool
 	healthBannerDismissedKey string
 	lastRecordedConnErr      string
 	lastRecordedBackendErr   string
@@ -517,9 +519,7 @@ func (a *App) toggleDark() {
 func (a *App) savePrefs() {
 	path, _, _ := prefs.Paths(a.Data)
 	if err := prefs.Save(path, &a.Prefs); err != nil {
-		msg := "偏好保存失败：" + err.Error()
-		a.recordError("偏好设置", msg)
-		a.pushToast(msg)
+		a.reportMappedError("偏好设置", "偏好保存", err)
 	}
 }
 

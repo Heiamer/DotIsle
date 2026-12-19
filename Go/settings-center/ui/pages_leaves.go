@@ -776,7 +776,7 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 				a.savePrefs()
 			})
 	}
-	Label(c, "换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
+	Label(c, "更换字体后，界面文字位置会自动保持对齐，不会错位。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
 	y += 148
 	return y
 }
@@ -789,7 +789,7 @@ func (a *App) devicesBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		{"设备连接提醒", "识别设备接入和移除。", "DeviceRemindersEnabled", true},
 		{"耳机连接", "有线与蓝牙耳机接入时提醒。", "HeadphoneConnectionRemindersEnabled", true},
 		{"音响连接", "音响或扬声器接入时提醒。", "SpeakerConnectionRemindersEnabled", true},
-		{"手柄连接", "XInput 与 HID 手柄接入时提醒。", "GamepadConnectionRemindersEnabled", true},
+		{"手柄连接", "有线与无线游戏手柄接入时提醒。", "GamepadConnectionRemindersEnabled", true},
 		{"鼠标连接", "休眠唤醒可能重复连接，原版默认关闭。", "MouseConnectionRemindersEnabled", false},
 		{"键盘连接", "休眠唤醒可能重复连接，原版默认关闭。", "KeyboardConnectionRemindersEnabled", false},
 		{"设备断开", "移除设备时也显示提醒。", "DeviceDisconnectRemindersEnabled", true},
@@ -986,9 +986,9 @@ func (a *App) soundSection(c *ui.Context, p *Palette, x, y, w float32, index int
 	// 自定义 WAV editor (Action::EditSetting on the path key).
 	wavDetail := customPath
 	if wavDetail == "" {
-		wavDetail = "本地 PCM WAV · 可选"
+		wavDetail = "本地 WAV 音频文件 · 可选"
 	}
-	y = a.leafEditRow(c, p, x, y, w, path, "自定义 WAV", wavDetail, "设置文件", "PCM WAV 完整路径 · 留空使用内置音色")
+	y = a.leafEditRow(c, p, x, y, w, path, "自定义提示音", wavDetail, "设置文件", "本地 WAV 音频完整路径 · 留空使用内置音色")
 	if customPath != "" {
 		Button(c, p, "使用自定义音效"+title, x, y, leafMinF(w, 220), 40, "使用已保存的自定义文件", "", true, true, func() {
 			a.command("soundSelect", map[string]any{"category": prefix, "source": "Custom"})
@@ -1085,7 +1085,7 @@ func (a *App) focusPrefsBody(c *ui.Context, p *Palette, x, y, w float32) float32
 
 // The 15 internal modules (dotisle_module_api::MODULES): id, label.
 var leafModules = [15][2]string{
-	{"core", "CORE 核心"}, {"desktop", "桌面组件渲染"}, {"focus", "计时与流程"},
+	{"core", "核心引擎"}, {"desktop", "桌面组件渲染"}, {"focus", "计时与流程"},
 	{"todos", "待办与快捷提醒"}, {"music", "音乐与播放器"}, {"lyrics", "歌词检索与同步"},
 	{"notifications", "通知接收"}, {"history", "通知历史"}, {"automation", "应用提醒规则"},
 	{"devices", "设备连接提醒"}, {"osd", "系统状态提示"}, {"sound", "音效"},
@@ -1123,9 +1123,9 @@ func (a *App) moduleManagerBody(c *ui.Context, p *Palette, x, y, w float32) floa
 	phase := leafStr(state["phase"], "idle")
 	busy := phase == "checking" || phase == "applying"
 	staged := phase == "staged"
-	Label(c, "每个功能独立更新，CORE 也可以替换", x, y, 19, s.OnSurface, true, w)
+	Label(c, "各功能组件支持独立更新与替换", x, y, 19, s.OnSurface, true, w)
 	y += 34
-	Label(c, "只选择可信的内部 DLL。校验通过后重启安装，启动失败会恢复原模块。", x, y, 12, s.OnSurfaceVariant, false, w)
+	Label(c, "请仅选择官方或可信来源的组件文件。校验通过后将重启安装，若启动失败会自动恢复原版本。", x, y, 12, s.OnSurfaceVariant, false, w)
 	y += 32
 	settingCard(c, x, y, w, 132, s.Container)
 	Label(c, leafStr(state["message"], "连接主程序后可以查看模块版本"), x+20, y+16, 13, s.OnSurface, true, w-40)
@@ -1143,10 +1143,10 @@ func (a *App) moduleManagerBody(c *ui.Context, p *Palette, x, y, w float32) floa
 		id := mod[0]
 		settingCard(c, x, y, w, 112, s.Container)
 		Label(c, mod[1], x+20, y+15, 17, s.OnSurface, true, w-365)
-		Label(c, fmt.Sprintf("dotisle_%s.dll · %s · API 1", id, a.leafModuleVersion(id)),
+		Label(c, fmt.Sprintf("版本 %s · 组件文件 dotisle_%s.dll", a.leafModuleVersion(id), id),
 			x+20, y+55, 12, s.OnSurfaceVariant, false, w-365)
 		// platform::choose_module: native file dialog, then moduleStage {"id","path"}.
-		Button(c, p, "选择替换"+id, x+w-324, y+34, 142, 42, "选择替换 DLL", "", !busy, !busy, func() {
+		Button(c, p, "选择替换"+id, x+w-324, y+34, 142, 42, "选择组件文件", "", !busy, !busy, func() {
 			a.pickModuleDLL(id)
 		})
 		Button(c, p, "恢复上一版本"+id, x+w-166, y+34, 146, 42, "恢复上一版本", "", !busy, !busy, func() {
