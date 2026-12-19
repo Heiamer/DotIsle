@@ -246,11 +246,11 @@ int main() {
         const auto wideTree = computeLayout(st, theme);
         CC_CHECK(wideTree.twoColumnBento);
 
-        // Sidebar "P4" badge removed on nav_integrations, "P5" remains on nav_system
+        // Sidebar "P4" and "P5" badges are both removed now that all 5 phases are complete
         const auto* navInt = wideTree.findById("nav_integrations");
         const auto* navSys = wideTree.findById("nav_system");
         CC_CHECK(navInt != nullptr && navInt->badge.empty());
-        CC_CHECK(navSys != nullptr && navSys->badge == "P5");
+        CC_CHECK(navSys != nullptr && navSys->badge.empty());
 
         const auto* statNotif = wideTree.findById("stat_int_notif");
         const auto* statInbox = wideTree.findById("stat_int_inbox");
@@ -292,15 +292,59 @@ int main() {
         CC_CHECK(!rectsOverlap(nRem->rect, nInbox->rect));
     }
 
-    // 7. Phase 5 placeholder page renders structured roadmap cards
-    for (PageId page : {PageId::System}) {
+    // 7. Phase 5 (System, Hotkeys, Updates & About) wide + narrow Bento layout
+    {
         ControlCenterState st{};
-        st.activePage = page;
-        const auto tree = computeLayout(st, theme);
-        const auto* r1 = tree.findById("roadmap_primary");
-        const auto* r2 = tree.findById("roadmap_compat");
-        CC_CHECK(r1 && r2);
-        CC_CHECK(!rectsOverlap(r1->rect, r2->rect));
+        st.activePage = PageId::System;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 1480.0f;
+        st.live.version = "5.7.0";
+        st.live.softwareUpdate.phase = "available";
+        st.live.softwareUpdate.version = "v5.8.0";
+
+        const auto wideTree = computeLayout(st, theme);
+        CC_CHECK(wideTree.twoColumnBento);
+
+        const auto* hero = wideTree.findById("card_system_hero");
+        const auto* statEngine = wideTree.findById("stat_sys_engine");
+        const auto* statIpc = wideTree.findById("stat_sys_ipc");
+        const auto* statHk = wideTree.findById("stat_sys_hotkeys");
+        const auto* cardBehavior = wideTree.findById("card_system_behavior");
+        const auto* cardUpdates = wideTree.findById("card_system_updates");
+        const auto* cardAbout = wideTree.findById("card_system_about");
+        const auto* cardHotkeys = wideTree.findById("card_system_hotkeys");
+        const auto* hk1 = wideTree.findById("hk_row_QuickReminderHotkey");
+        const auto* hk5 = wideTree.findById("hk_row_ClipboardHotkey");
+
+        CC_CHECK(hero && statEngine && statIpc && statHk);
+        CC_CHECK(cardBehavior && cardUpdates && cardAbout && cardHotkeys);
+        CC_CHECK(hk1 && hk5);
+
+        CC_CHECK(!rectsOverlap(statEngine->rect, statIpc->rect));
+        CC_CHECK(!rectsOverlap(statIpc->rect, statHk->rect));
+        CC_CHECK(cardUpdates->rect.x >= cardBehavior->rect.right() + 14.0f);
+        CC_CHECK(!rectsOverlap(cardBehavior->rect, cardUpdates->rect));
+        CC_CHECK(cardAbout->rect.y >= cardUpdates->rect.bottom() + 14.0f);
+        CC_CHECK(!rectsOverlap(cardUpdates->rect, cardAbout->rect));
+        CC_CHECK(cardHotkeys->rect.y >= std::max(cardBehavior->rect.bottom(), cardAbout->rect.bottom()) + 14.0f);
+        CC_CHECK(!rectsOverlap(hk1->rect, hk5->rect));
+
+        // Narrow viewport (< 840px) collapses cleanly to single column with zero overlap
+        st.viewportWidth = 760.0f;
+        st.viewportHeight = 680.0f;
+        const auto narrowTree = computeLayout(st, theme);
+        CC_CHECK(!narrowTree.twoColumnBento);
+        const auto* nBeh = narrowTree.findById("card_system_behavior");
+        const auto* nUpd = narrowTree.findById("card_system_updates");
+        const auto* nAbt = narrowTree.findById("card_system_about");
+        const auto* nHk = narrowTree.findById("card_system_hotkeys");
+        CC_CHECK(nBeh && nUpd && nAbt && nHk);
+        CC_CHECK(nUpd->rect.y >= nBeh->rect.bottom() + 12.0f);
+        CC_CHECK(nAbt->rect.y >= nUpd->rect.bottom() + 12.0f);
+        CC_CHECK(nHk->rect.y >= nAbt->rect.bottom() + 12.0f);
+        CC_CHECK(!rectsOverlap(nBeh->rect, nUpd->rect));
+        CC_CHECK(!rectsOverlap(nUpd->rect, nAbt->rect));
+        CC_CHECK(!rectsOverlap(nAbt->rect, nHk->rect));
     }
 
     std::cout << "layout_test PASSED\n";

@@ -71,7 +71,7 @@ def exercise(runtime, plugin, data):
 
         state = call("state")
         assert state["processId"] == native.pid
-        assert state["version"] == state["bundleVersion"] == "5.6.2"
+        assert state["version"] == state["bundleVersion"] == "5.6.3"
         verify_update(with_update, command, call, native.pid)
         assert "pluginInstall" in call("capabilities")["commands"]["extensions"]
         verify_quickstart(data, command, call)
@@ -246,7 +246,7 @@ def verify_update(feed, command, call, pid):
     command("updateDownload")
     assert time.monotonic() - start < 1
     feed.finish.set()
-    print("PASS 5.6.2 update: glow follows download and terminal states, switch works, window answers 20 probes")
+    print("PASS 5.6.3 update: glow follows download and terminal states, switch works, window answers 20 probes")
 
 
 def verify_quickstart(data, command, call):

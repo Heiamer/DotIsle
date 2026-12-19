@@ -135,7 +135,7 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
     auto activePid = NeteaseCdp::findListenerPid(port);
     if (!activePid || *activePid != pid) return {};
 
-    UniqueWinHttp session(WinHttpOpen(L"DotIsle/5.6.2 LocalMusicControl", WINHTTP_ACCESS_TYPE_NO_PROXY,
+    UniqueWinHttp session(WinHttpOpen(L"DotIsle/5.6.3 LocalMusicControl", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) return {};
     WinHttpSetTimeouts(session.get(), 350, 350, 500, 700);

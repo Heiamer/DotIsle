@@ -2,6 +2,7 @@
 
 #include "cc/integrations_model.h"
 #include "cc/json.h"
+#include "cc/system_model.h"
 #include "cc/widget_catalog.h"
 
 #include <filesystem>
@@ -95,6 +96,19 @@ struct IslandSettings {
     bool verificationCodeEnabled = true;
     bool todoRemindersEnabled = true;
     bool weatherAlertsEnabled = true;
+
+    // System, Hotkeys & Updates (Phase 5)
+    bool autoStart = false;
+    bool startupSignatureEnabled = true;
+    bool startupGreetingEnabled = true;
+    bool alertAutoDismissEnabled = true;
+    std::string controlCenterStartPage = "overview"; // "overview", "island", "timers", "todos", "settings"
+
+    HotkeyConfig hotkeys{};
+
+    bool autoCheckUpdatesEnabled = false;
+    std::string updateChannel = "stable"; // "stable", "beta"
+    std::string updateSource = "gitcode"; // "gitcode", "github", "gitee"
 };
 
 class SettingsStore {

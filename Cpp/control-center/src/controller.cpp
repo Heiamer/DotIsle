@@ -1,5 +1,6 @@
 #include "cc/controller.h"
 #include "cc/appearance_model.h"
+#include "cc/system_model.h"
 
 #include <algorithm>
 #include <cmath>
@@ -65,6 +66,15 @@ void Controller::emitExtensionCommand(std::string_view command, const JsonValue&
     state_.store.syncToRaw();
     if (callbacks_.onExtensionCommand) {
         callbacks_.onExtensionCommand(command, payload);
+    }
+}
+
+void Controller::emitSystemCommand(std::string_view command, const JsonValue& payload) {
+    state_.store.syncToRaw();
+    if (callbacks_.onSystemCommand) {
+        callbacks_.onSystemCommand(command, payload);
+    } else if (callbacks_.onActionCommand) {
+        callbacks_.onActionCommand(command);
     }
 }
 
@@ -263,6 +273,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         s.dynamicColorHighContrast = false;
         emitSetting("IslandColorSource", s.islandColorSource);
         emitSetting("IslandDynamicSeedColor", s.islandDynamicSeedColor);
+        emitSetting("DynamicColorHighContrast", s.dynamicColorHighContrast);
         emitAction("resetSettingsColors");
         return true;
     }
@@ -896,6 +907,225 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         return true;
     }
 
+    // --- System, Hotkeys & Updates Page (Phase 5) ---
+
+    auto hotkeyRefFor = [&](std::string_view key) -> std::string* {
+        if (key == "QuickReminderHotkey") return &s.hotkeys.quickReminder;
+        if (key == "IslandExpandHotkey") return &s.hotkeys.islandExpand;
+        if (key == "IslandToggleVisibleHotkey") return &s.hotkeys.islandToggleVisible;
+        if (key == "IslandCycleHotkey") return &s.hotkeys.islandCycle;
+        if (key == "ClipboardHotkey") return &s.hotkeys.clipboard;
+        return nullptr;
+    };
+
+    // Hero quick action capsules
+    if (item.id == "btn_sys_check_update") {
+        state_.live.softwareUpdate.phase = "checking";
+        state_.live.softwareUpdate.message = "正在连接更新源检查新版本…";
+        state_.systemStatusBanner = "已触发 DotIsle.Updater.exe 检查更新";
+        emitSystemCommand("updateCheck", JsonValue(nullptr));
+        return true;
+    }
+    if (item.id == "btn_sys_open_data") {
+        state_.systemStatusBanner = "正在打开数据目录";
+        emitAction("openDataDir");
+        return true;
+    }
+    if (item.id == "btn_sys_reload_island") {
+        state_.systemStatusBanner = "已向灵动岛发送重载同步指令";
+        emitSystemCommand("synchronize", JsonValue(nullptr));
+        return true;
+    }
+
+    // Startup & System Behavior switches
+    if (item.id == "sw_sys_autostart") {
+        s.autoStart = !s.autoStart;
+        emitSetting("AutoStart", s.autoStart);
+        return true;
+    }
+    if (item.id == "sw_sys_signature") {
+        s.startupSignatureEnabled = !s.startupSignatureEnabled;
+        emitSetting("StartupSignatureEnabled", s.startupSignatureEnabled);
+        return true;
+    }
+    if (item.id == "sw_sys_greeting") {
+        s.startupGreetingEnabled = !s.startupGreetingEnabled;
+        emitSetting("StartupGreetingEnabled", s.startupGreetingEnabled);
+        return true;
+    }
+    if (item.id == "sw_sys_reduce_motion") {
+        s.reduceMotion = !s.reduceMotion;
+        emitSetting("ReduceMotionEnabled", s.reduceMotion);
+        return true;
+    }
+    if (item.id == "sw_sys_alert_autodismiss") {
+        s.alertAutoDismissEnabled = !s.alertAutoDismissEnabled;
+        emitSetting("AlertAutoDismissEnabled", s.alertAutoDismissEnabled);
+        return true;
+    }
+
+    // Default start page segmented control
+    if (item.id == "seg_sys_start_page" && !item.options.empty()) {
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = static_cast<int>(rel * static_cast<float>(item.options.size()));
+        const std::string nextPage = startPageByIndex(idx);
+        if (s.controlCenterStartPage != nextPage) {
+            s.controlCenterStartPage = nextPage;
+            emitSetting("ControlCenterStartPage", s.controlCenterStartPage);
+            return true;
+        }
+        return false;
+    }
+
+    // Diagnostics & Maintenance actions
+    if (item.id == "btn_sys_collect_logs") {
+        state_.systemStatusBanner = "已导出诊断快照 dotisle-diagnostics.json";
+        emitSystemCommand("collectLogs", JsonValue(nullptr));
+        return true;
+    }
+    if (item.id == "btn_sys_reset_appearance") {
+        s.compactWidth = 260;
+        s.capsuleCornerRadius = 21;
+        s.fontSize = 14;
+        s.islandOpacity = 100;
+        state_.systemStatusBanner = "已恢复默认灵动岛尺寸与外观参数";
+        emitSystemCommand("resetAppearance", JsonValue(nullptr));
+        emitSetting("CapsuleCornerRadius", s.capsuleCornerRadius);
+        emitSetting("IslandOpacity", s.islandOpacity);
+        return true;
+    }
+    if (item.id == "btn_sys_reset_colors") {
+        s.islandColorSource = "Content";
+        s.controlCenterMonetEnabled = true;
+        s.settingsLightAccentColor = "#2563EB";
+        s.settingsDarkAccentColor = "#6EA8FF";
+        state_.systemStatusBanner = "已恢复控制中心默认配色";
+        emitSetting("IslandColorSource", s.islandColorSource);
+        emitSetting("ControlCenterMonetEnabled", s.controlCenterMonetEnabled);
+        emitSystemCommand("resetSettingsColors", JsonValue(nullptr));
+        return true;
+    }
+
+    // Software Updates: channel, source, auto-check & OTA action button
+    if (item.id == "seg_sys_update_channel" && !item.options.empty()) {
+        if (isUpdateChannelLocked(state_.live.softwareUpdate.phase)) return false;
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = static_cast<int>(rel * static_cast<float>(item.options.size()));
+        const std::string nextCh = (idx == 1) ? "beta" : "stable";
+        if (s.updateChannel != nextCh) {
+            s.updateChannel = nextCh;
+            emitSystemCommand("updateChannel", JsonValue(nextCh));
+            return true;
+        }
+        return false;
+    }
+    if (item.id == "seg_sys_update_source" && !item.options.empty()) {
+        if (isUpdateChannelLocked(state_.live.softwareUpdate.phase)) return false;
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = static_cast<int>(rel * static_cast<float>(item.options.size()));
+        const std::string nextSrc = (idx == 1) ? "github" : "gitcode";
+        if (s.updateSource != nextSrc) {
+            s.updateSource = nextSrc;
+            emitSystemCommand("updateSource", JsonValue(nextSrc));
+            return true;
+        }
+        return false;
+    }
+    if (item.id == "sw_sys_auto_update") {
+        s.autoCheckUpdatesEnabled = !s.autoCheckUpdatesEnabled;
+        emitSetting("AutoCheckUpdatesEnabled", s.autoCheckUpdatesEnabled);
+        return true;
+    }
+    if (item.id == "btn_sys_update_action") {
+        const auto action = updatePrimaryAction(state_.live.softwareUpdate.phase);
+        if (!action.enabled || action.command.empty()) return false;
+        if (action.command == "updateCheck") {
+            state_.live.softwareUpdate.phase = "checking";
+            state_.live.softwareUpdate.message = "正在检查更新…";
+        } else if (action.command == "updateDownload") {
+            state_.live.softwareUpdate.phase = "downloading";
+            state_.live.softwareUpdate.message = "正在下载更新包…";
+        } else if (action.command == "updateCancel") {
+            state_.live.softwareUpdate.phase = "cancelled";
+            state_.live.softwareUpdate.message = "已取消更新";
+        } else if (action.command == "updateInstall") {
+            state_.live.softwareUpdate.phase = "applying";
+            state_.live.softwareUpdate.message = "正在启动 DotIsle.Updater.exe…";
+        }
+        emitSystemCommand(action.command, JsonValue(nullptr));
+        return true;
+    }
+    if (item.id == "btn_sys_update_cancel") {
+        state_.live.softwareUpdate.phase = "cancelled";
+        state_.live.softwareUpdate.message = "已取消就绪的更新";
+        emitSystemCommand("updateCancel", JsonValue(nullptr));
+        return true;
+    }
+
+    // Global Hotkeys: reset defaults, cancel recording, clear single slot, click row to record / cycle preset
+    if (item.id == "btn_sys_hotkeys_reset") {
+        state_.recordingHotkeyKey.clear();
+        state_.hotkeyConflictMessage.clear();
+        state_.live.clipboardHotkeyError.clear();
+        for (const auto& spec : hotkeyCatalog()) {
+            if (auto* ref = hotkeyRefFor(spec.key)) {
+                const std::string defVal = defaultHotkeyForKey(spec.key);
+                if (*ref != defVal) {
+                    *ref = defVal;
+                    emitSetting(spec.key, *ref);
+                }
+            }
+        }
+        return true;
+    }
+    if (item.id == "btn_sys_hotkeys_cancel_rec") {
+        state_.recordingHotkeyKey.clear();
+        state_.hotkeyConflictMessage.clear();
+        return true;
+    }
+    if (item.id.starts_with("hk_clr_") && !item.widgetId.empty()) {
+        if (auto* ref = hotkeyRefFor(item.widgetId)) {
+            state_.recordingHotkeyKey.clear();
+            state_.hotkeyConflictMessage.clear();
+            if (item.widgetId == "ClipboardHotkey") {
+                state_.live.clipboardHotkeyError.clear();
+            }
+            if (!ref->empty()) {
+                ref->clear();
+                emitSetting(item.widgetId, std::string{});
+                return true;
+            }
+        }
+        return false;
+    }
+    if (item.kind == LayoutItemKind::HotkeyRow && !item.widgetId.empty()) {
+        state_.hotkeyConflictMessage.clear();
+        if (state_.recordingHotkeyKey == item.widgetId) {
+            // Second click on the same row cycles to a non-conflicting recommended preset for pointer-only UX
+            if (auto* ref = hotkeyRefFor(item.widgetId)) {
+                std::string candidate = nextPresetHotkeyForKey(item.widgetId, *ref);
+                for (int tries = 0; tries < 3; ++tries) {
+                    const auto conflict = checkHotkeyConflict(s.hotkeys, item.widgetId, candidate);
+                    if (!conflict.hasConflict) {
+                        *ref = candidate;
+                        state_.recordingHotkeyKey.clear();
+                        if (item.widgetId == "ClipboardHotkey") {
+                            state_.live.clipboardHotkeyError.clear();
+                        }
+                        emitSetting(item.widgetId, *ref);
+                        return true;
+                    }
+                    candidate = nextPresetHotkeyForKey(item.widgetId, candidate);
+                }
+                state_.hotkeyConflictMessage = "预设组合均与其他槽位冲突，请直接按下自定义快捷键";
+                return true;
+            }
+        } else {
+            state_.recordingHotkeyKey = item.widgetId;
+            return true;
+        }
+    }
+
     return false;
 }
 
@@ -958,7 +1188,49 @@ bool Controller::onWheel(float deltaY) {
     return std::abs(state_.scrollOffsetY - prev) > 0.01f;
 }
 
+bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
+    if (state_.recordingHotkeyKey.empty()) return false;
+    const std::string targetKey = state_.recordingHotkeyKey;
+    auto& s = state_.store.settings();
+
+    const auto normalized = normalizeHotkeyCombo(rawCombo);
+    if (!normalized) {
+        state_.hotkeyConflictMessage = "无效快捷键组合，请包含修饰键（Ctrl / Alt / Shift / Win）与主键";
+        return true;
+    }
+
+    const auto conflict = checkHotkeyConflict(s.hotkeys, targetKey, *normalized);
+    if (conflict.hasConflict) {
+        state_.hotkeyConflictMessage = conflict.message;
+        return true;
+    }
+
+    auto setHotkey = [&](std::string_view key, const std::string& val) -> bool {
+        if (key == "QuickReminderHotkey") { s.hotkeys.quickReminder = val; return true; }
+        if (key == "IslandExpandHotkey") { s.hotkeys.islandExpand = val; return true; }
+        if (key == "IslandToggleVisibleHotkey") { s.hotkeys.islandToggleVisible = val; return true; }
+        if (key == "IslandCycleHotkey") { s.hotkeys.islandCycle = val; return true; }
+        if (key == "ClipboardHotkey") {
+            s.hotkeys.clipboard = val;
+            state_.live.clipboardHotkeyError.clear();
+            return true;
+        }
+        return false;
+    };
+
+    if (!setHotkey(targetKey, *normalized)) return false;
+    state_.recordingHotkeyKey.clear();
+    state_.hotkeyConflictMessage.clear();
+    emitSetting(targetKey, *normalized);
+    return true;
+}
+
 bool Controller::onKeyDown(KeyCode key) {
+    if (key == KeyCode::Escape && !state_.recordingHotkeyKey.empty()) {
+        state_.recordingHotkeyKey.clear();
+        state_.hotkeyConflictMessage.clear();
+        return true;
+    }
     const auto tree = layout();
     if (key == KeyCode::PageDown) return onWheel(160.0f);
     if (key == KeyCode::PageUp) return onWheel(-160.0f);

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "5.6.2"
+  #define AppVersion "5.6.3"
 #endif
 #ifndef AppId
   #define AppId "DotIsle"
@@ -33,7 +33,7 @@ Compression=lzma2/ultra64
 LZMANumBlockThreads=1
 SolidCompression=yes
 CloseApplications=yes
-CloseApplicationsFilter=LyricIsland.exe,LyricIsland.Center.exe,DotIsle.Updater.exe,LyricIsland.Updater.exe,LyricIsland.Settings.exe
+CloseApplicationsFilter=LyricIsland.exe,DotIsle.Center.Native.exe,LyricIsland.Center.exe,DotIsle.Updater.exe,LyricIsland.Updater.exe,LyricIsland.Settings.exe
 RestartApplications=no
 SetupLogging=yes
 LanguageDetectionMethod=uilanguage

@@ -47,6 +47,12 @@ enum class IconId {
     Shield,
     Inbox,
     SparkGauge,
+    Keyboard,
+    Download,
+    FolderOpen,
+    RotateCcw,
+    Info,
+    Terminal,
 };
 
 enum class VectorCmdType {

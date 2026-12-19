@@ -16,6 +16,7 @@ int main() {
     std::vector<std::string> actions;
     std::vector<std::string> widgetCommands;
     std::vector<std::string> extensionCommands;
+    std::vector<std::string> systemCommands;
 
     Controller ctrl(state, ControllerCallbacks{
         .onSettingChanged = [&](std::string_view key, const JsonValue&) {
@@ -29,6 +30,9 @@ int main() {
         },
         .onExtensionCommand = [&](std::string_view cmd, const JsonValue&) {
             extensionCommands.emplace_back(cmd);
+        },
+        .onSystemCommand = [&](std::string_view cmd, const JsonValue&) {
+            systemCommands.emplace_back(cmd);
         },
     });
 
@@ -297,7 +301,97 @@ int main() {
     CC_CHECK(state.live.notificationHistory.empty());
     CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "historyClear");
 
-    // 11. System Volume/Brightness HUD & Quick Controls on IslandCore page
+    // 11. Phase 5 (System, Hotkeys, Updates & Diagnostics) interactions
+    ctrl.setViewport(1200.0f, 1660.0f);
+    clickCenter("nav_system");
+    CC_CHECK(state.activePage == PageId::System);
+
+    // Toggle AutoStart -> emits AutoStart setting
+    CC_CHECK(!state.store.settings().autoStart);
+    clickCenter("sw_sys_autostart");
+    CC_CHECK(state.store.settings().autoStart);
+    CC_CHECK(!changedKeys.empty() && changedKeys.back() == "AutoStart");
+
+    // Toggle ReduceMotionEnabled & AlertAutoDismissEnabled
+    clickCenter("sw_sys_reduce_motion");
+    CC_CHECK(state.store.settings().reduceMotion);
+    CC_CHECK(!changedKeys.empty() && changedKeys.back() == "ReduceMotionEnabled");
+
+    clickCenter("sw_sys_alert_autodismiss");
+    CC_CHECK(!state.store.settings().alertAutoDismissEnabled);
+    CC_CHECK(!changedKeys.empty() && changedKeys.back() == "AlertAutoDismissEnabled");
+
+    // Change ControlCenterStartPage segmented control (index 2 = timers)
+    clickCenter("seg_sys_start_page", 0.50f);
+    CC_CHECK(state.store.settings().controlCenterStartPage == "timers");
+    CC_CHECK(!changedKeys.empty() && changedKeys.back() == "ControlCenterStartPage");
+
+    // Hero actions: Check Update, Open Data Dir, Reload Island
+    clickCenter("btn_sys_check_update");
+    CC_CHECK(state.live.softwareUpdate.phase == "checking");
+    CC_CHECK(!systemCommands.empty() && systemCommands.back() == "updateCheck");
+
+    // While checking, update channel is locked (clicking it should not change channel)
+    const std::string prevChannel = state.store.settings().updateChannel;
+    clickCenter("seg_sys_update_channel", 0.78f);
+    CC_CHECK(state.store.settings().updateChannel == prevChannel);
+
+    // Return update phase to idle, then switch update channel to beta & source to github
+    state.live.softwareUpdate.phase = "idle";
+    clickCenter("seg_sys_update_channel", 0.78f);
+    CC_CHECK(state.store.settings().updateChannel == "beta");
+    CC_CHECK(!systemCommands.empty() && systemCommands.back() == "updateChannel");
+
+    clickCenter("seg_sys_update_source", 0.78f);
+    CC_CHECK(state.store.settings().updateSource == "github");
+    CC_CHECK(!systemCommands.empty() && systemCommands.back() == "updateSource");
+
+    clickCenter("btn_sys_open_data");
+    CC_CHECK(!actions.empty() && actions.back() == "openDataDir");
+
+    clickCenter("btn_sys_reload_island");
+    CC_CHECK(!systemCommands.empty() && systemCommands.back() == "synchronize");
+
+    // Diagnostics & Maintenance buttons
+    clickCenter("btn_sys_collect_logs");
+    CC_CHECK(!systemCommands.empty() && systemCommands.back() == "collectLogs");
+    clickCenter("btn_sys_reset_appearance");
+    CC_CHECK(!systemCommands.empty() && systemCommands.back() == "resetAppearance");
+    clickCenter("btn_sys_reset_colors");
+    CC_CHECK(!systemCommands.empty() && systemCommands.back() == "resetSettingsColors");
+
+    // Hotkey recording, valid capture, conflict rejection, Escape cancel, clear, and reset defaults
+    clickCenter("hk_row_QuickReminderHotkey", 0.30f);
+    CC_CHECK(state.recordingHotkeyKey == "QuickReminderHotkey");
+
+    // Attempt to assign conflicting combo (ClipboardHotkey is "Ctrl+Shift+V")
+    CC_CHECK(ctrl.onHotkeyCaptured("Ctrl+Shift+V"));
+    CC_CHECK(!state.hotkeyConflictMessage.empty());
+    CC_CHECK(state.store.settings().hotkeys.quickReminder.empty());
+
+    // Capture a valid non-conflicting combo
+    CC_CHECK(ctrl.onHotkeyCaptured("ctrl+alt+n"));
+    CC_CHECK(state.recordingHotkeyKey.empty());
+    CC_CHECK(state.hotkeyConflictMessage.empty());
+    CC_CHECK(state.store.settings().hotkeys.quickReminder == "Ctrl+Alt+N");
+    CC_CHECK(!changedKeys.empty() && changedKeys.back() == "QuickReminderHotkey");
+
+    // Start recording and cancel via Escape
+    clickCenter("hk_row_IslandExpandHotkey", 0.30f);
+    CC_CHECK(state.recordingHotkeyKey == "IslandExpandHotkey");
+    CC_CHECK(ctrl.onKeyDown(KeyCode::Escape));
+    CC_CHECK(state.recordingHotkeyKey.empty());
+
+    // Clear QuickReminderHotkey via inline trash button
+    clickCenter("hk_clr_QuickReminderHotkey");
+    CC_CHECK(state.store.settings().hotkeys.quickReminder.empty());
+
+    // Reset all hotkeys to defaults
+    clickCenter("btn_sys_hotkeys_reset");
+    CC_CHECK(state.store.settings().hotkeys.clipboard == "Ctrl+Shift+V");
+    CC_CHECK(state.store.settings().hotkeys.quickReminder.empty());
+
+    // 12. System Volume/Brightness HUD & Quick Controls on IslandCore page
     ctrl.setViewport(1200.0f, 1600.0f);
     clickCenter("nav_island_core");
     CC_CHECK(state.activePage == PageId::IslandCore);
