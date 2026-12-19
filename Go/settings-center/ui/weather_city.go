@@ -17,12 +17,21 @@ type cityPromptState struct {
 // Background widget startup must not ask for input until the center is shown.
 func (a *App) BeginCenterVisit() {
 	a.centerVisible = true
-	if a.tutorialRequired {
-		a.forceGestureTutorial()
-	}
-	a.cityPromptAsked = false
+	a.loadCenterLayout()
+	a.cityPromptAsked = a.layout.WeatherCityPromptDismissed
 	if a.cityPrompt == nil || !a.cityPrompt.saving {
 		a.cityPrompt = nil
+	}
+	a.Refresh()
+}
+
+func (a *App) dismissCityPrompt() {
+	a.loadCenterLayout()
+	a.cityPrompt = nil
+	a.cityPromptAsked = true
+	if !a.layout.WeatherCityPromptDismissed {
+		a.layout.WeatherCityPromptDismissed = true
+		a.saveCenterLayout60()
 	}
 	a.Refresh()
 }
@@ -65,6 +74,10 @@ func (a *App) configuredWeatherCity() string {
 }
 
 func (a *App) maybePromptCity() {
+	a.loadCenterLayout()
+	if a.layout.WeatherCityPromptDismissed {
+		return
+	}
 	if a.Shell60 && (a.Page != PageHome && a.Page != PageOverview60 || a.layoutEdit60) {
 		return
 	}
@@ -85,7 +98,9 @@ func (a *App) maybePromptCity() {
 }
 
 func (a *App) applyCitySaveReply(draft *cityPromptState, reply map[string]any, err error) {
-	if a.cityPrompt != draft {
+	isModal := a.cityPrompt == draft
+	isInline := &a.inlineWeather == draft
+	if !isModal && !isInline {
 		return
 	}
 	draft.saving = false
@@ -109,12 +124,13 @@ func (a *App) applyCitySaveReply(draft *cityPromptState, reply map[string]any, e
 		a.State["settings"] = settings
 	}
 	settings["WeatherCity"] = draft.sent
-	a.cityPrompt = nil
+	if isModal {
+		a.cityPrompt = nil
+	}
 	a.pushToast("城市已保存")
 }
 
-func (a *App) saveCityPrompt() {
-	draft := a.cityPrompt
+func (a *App) saveCityDraft(draft *cityPromptState) {
 	if draft == nil || draft.saving {
 		return
 	}
@@ -136,6 +152,10 @@ func (a *App) saveCityPrompt() {
 		reply, err := island.Request("update", map[string]any{"key": "WeatherCity", "value": city})
 		a.applyAsync(func() { a.applyCitySaveReply(draft, reply, err) })
 	})
+}
+
+func (a *App) saveCityPrompt() {
+	a.saveCityDraft(a.cityPrompt)
 }
 
 func (a *App) cityPromptView(c *ui.Context) {
@@ -208,6 +228,6 @@ func (a *App) cityPromptView(c *ui.Context) {
 		})
 	})
 	if !open && !draft.saving {
-		a.cityPrompt = nil
+		a.dismissCityPrompt()
 	}
 }
