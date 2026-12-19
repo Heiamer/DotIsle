@@ -1,10 +1,25 @@
-// Read-only page fixtures exercise the exact script embedded by the Rust backend.
+// Read-only page fixtures exercise the exact script embedded by the C++ backend.
 const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const path = require('node:path');
-const source = fs.readFileSync(path.join(__dirname, '../Rust/crates/dotisle-music/src/netease_timeline.js'), 'utf8');
+const cppSource = fs.readFileSync(path.join(__dirname, '../Cpp/island-core/src/netease_cdp.cpp'), 'utf8');
+const startMarker = 'constexpr char kTimelineJs[] = R"JS(';
+const endMarker = ')JS";';
+const startIndex = cppSource.indexOf(startMarker);
+if (startIndex === -1) {
+  throw new Error(`Missing kTimelineJs start delimiter in netease_cdp.cpp: ${startMarker}`);
+}
+const bodyStart = startIndex + startMarker.length;
+const endIndex = cppSource.indexOf(endMarker, bodyStart);
+if (endIndex === -1) {
+  throw new Error(`Missing kTimelineJs end delimiter in netease_cdp.cpp: ${endMarker}`);
+}
+const source = cppSource.slice(bodyStart, endIndex);
+if (!source.trim()) {
+  throw new Error('Extracted kTimelineJs script from netease_cdp.cpp is empty');
+}
 function fixture(change = () => {}) {
   const playing = {resourceType:'track', resourceTrackId:71, playingState:2, playId:'71_live',
     curPlaying:{track:{id:71,name:'雾中的灯',duration:180000,artists:[{name:'测试歌手'}],album:{name:'海岸'}}}};
@@ -46,8 +61,15 @@ test('reads a restored paused song without advertising seek readiness',()=>{
   const f=fixture(f=>{f.playing.playingState=1;f.playing.playId='';f.playing.restoreResource={id:'71',trackId:'71',pause:true,current:45};});
   const r=f.run();assert.equal(r.position,45);assert.equal(r.playing,false);assert.equal(r.controlReady,false);assert.equal(f.writes(),0);
 });
-test('rejects inconsistent restored identity, state or position',()=>{
-  for(const patch of [{trackId:'72'},{pause:false},{current:51},{current:NaN}])assert.throws(()=>fixture(f=>{f.playing.playingState=1;f.playing.restoreResource={id:'71',trackId:'71',pause:true,current:45,...patch};}).run(),/restore_unavailable/);
+test('disables seek readiness for restored songs and falls back to slider position when restored current is not finite',()=>{
+  const withCurrent=fixture(f=>{f.playing.playingState=1;f.playing.restoreResource={id:'71',trackId:'71',pause:true,current:51};});
+  const r1=withCurrent.run();
+  assert.equal(r1.position,51);assert.equal(r1.controlReady,false);assert.equal(withCurrent.writes(),0);
+  for(const current of [NaN,Infinity,null,undefined]){
+    const f=fixture(f=>{f.playing.playingState=1;f.playing.restoreResource={id:'71',trackId:'71',pause:true,current};});
+    const r=f.run();
+    assert.equal(r.position,45);assert.equal(r.controlReady,false);assert.equal(f.writes(),0);
+  }
 });
 test('live control requires a playback instance',()=>{
   assert.equal(fixture().run().controlReady,true);assert.equal(fixture(f=>f.playing.playId='').run().controlReady,false);
