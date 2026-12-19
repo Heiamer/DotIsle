@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 JSON_PATH = REPO_ROOT / "Go" / "settings-center" / "themes" / "tokens60.json"
@@ -72,7 +72,7 @@ def render_palette(name: str, dark: bool, data: dict) -> str:
 def render_header(spec: dict) -> str:
     layout = spec["layout"]
     fonts = spec["fonts"]["uiStack"]
-    font_entries = ", ".join(f'L"{f}"' for f in fonts)
+    font_entries = "\n".join(f'    L"{f}",' for f in fonts)
     return f"""// Auto-generated from Go/settings-center/themes/tokens60.json.
 // Do not edit manually; regenerate with: python3 tools/generate_tokens60.py
 #pragma once
@@ -131,7 +131,7 @@ inline constexpr float kRadiusSegment = {fmt_float(layout['radiusSegment60'])};
 inline constexpr float kRadiusTag = {fmt_float(layout['radiusTag60'])};
 
 inline constexpr std::array<const wchar_t*, {len(fonts)}> kFontFallbacks = {{
-    {font_entries}
+{font_entries}
 }};
 
 {render_palette("kLight", False, spec["light"])}

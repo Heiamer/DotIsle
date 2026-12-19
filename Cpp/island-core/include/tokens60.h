@@ -56,7 +56,10 @@ inline constexpr float kRadiusSegment = 8.0f;
 inline constexpr float kRadiusTag = 6.0f;
 
 inline constexpr std::array<const wchar_t*, 4> kFontFallbacks = {
-    L"Segoe UI Variable", L"Segoe UI Variable Text", L"Segoe UI", L"Noto Sans SC"
+    L"Segoe UI Variable",
+    L"Segoe UI Variable Text",
+    L"Segoe UI",
+    L"Noto Sans SC",
 };
 
 inline constexpr Palette kLight = {
