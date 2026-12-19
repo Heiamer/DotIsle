@@ -11,6 +11,7 @@ Controller::Controller(ControlCenterState& state, ControllerCallbacks callbacks)
     : state_(state), callbacks_(std::move(callbacks)) {}
 
 Controller::LayoutSignature Controller::currentLayoutSignature() const {
+    const auto& s = state_.store.settings();
     const float clampedTextScale = std::clamp(state_.textScaleFactor, 1.0f, 2.0f);
     return LayoutSignature{
         .viewportWidthQ = static_cast<std::int32_t>(std::lround(state_.viewportWidth * 100.0f)),
@@ -27,10 +28,31 @@ Controller::LayoutSignature Controller::currentLayoutSignature() const {
         .selectedWidgetId = state_.selectedWidgetId,
         .recordingHotkeyKey = state_.recordingHotkeyKey,
         .focusedId = state_.focusedId,
-        .multiMonitorMode = state_.store.settings().multiMonitor.mode,
+        .multiMonitorMode = s.multiMonitor.mode,
         .displayCount = state_.live.displays.size(),
         .pluginManifestCount = state_.live.pluginManifests.size(),
         .activePluginCardCount = state_.live.activePluginCards.size(),
+        .clipboardEnabled = s.clipboard.enabled,
+        .clipboardIgnoreSensitive = s.clipboard.ignoreSensitive,
+        .clipboardHistoryLimit = s.clipboard.historyLimit,
+        .clipboardHotkey = s.hotkeys.clipboard,
+        .clipboardTotalCount = state_.live.clipboard.totalCount,
+        .clipboardPinnedCount = state_.live.clipboard.pinnedCount,
+        .shelfEnabled = s.fileShelf.enabled,
+        .shelfAutoExpandOnDrag = s.fileShelf.autoExpandOnDrag,
+        .shelfClearOnExit = s.fileShelf.clearOnExit,
+        .shelfCount = state_.live.fileShelf.count,
+        .shelfTotalSizeBytes = state_.live.fileShelf.totalSizeBytes,
+        .unreadInboxEnabled = s.unreadInbox.enabled,
+        .unreadInboxIncludeIm = s.unreadInbox.includeIm,
+        .unreadInboxIncludeSystem = s.unreadInbox.includeSystem,
+        .unreadInboxIncludeMail = s.unreadInbox.includeMail,
+        .unreadInboxIncludePlugin = s.unreadInbox.includePlugin,
+        .unreadInboxTotalUnread = state_.live.unreadInbox.totalUnread,
+        .unreadInboxImUnread = state_.live.unreadInbox.imUnread,
+        .unreadInboxSystemUnread = state_.live.unreadInbox.systemUnread,
+        .unreadInboxMailUnread = state_.live.unreadInbox.mailUnread,
+        .unreadInboxPluginUnread = state_.live.unreadInbox.pluginUnread,
     };
 }
 
@@ -321,6 +343,11 @@ bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
     if (slider.id == "slider_im_agg_merge_window" && s.imAggregator.mergeWindowSeconds != nextVal) {
         s.imAggregator.mergeWindowSeconds = std::clamp(nextVal, 0, 300);
         emitExtensionCommand("imAggregatorConfigure", s.imAggregator.toJson());
+        return true;
+    }
+    if (slider.id == "slider_clipboard_limit" && s.clipboard.historyLimit != nextVal) {
+        s.clipboard.historyLimit = std::clamp(nextVal, 10, 200);
+        emitExtensionCommand("setClipboardConfig", s.clipboard.toConfigPayload());
         return true;
     }
 
@@ -1195,6 +1222,98 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         return true;
     }
 
+    // Step 6: Clipboard History controls
+    if (item.id == "sw_clipboard_enabled") {
+        s.clipboard.enabled = !s.clipboard.enabled;
+        emitExtensionCommand("setClipboardConfig", s.clipboard.toConfigPayload());
+        return true;
+    }
+    if (item.id == "sw_clipboard_ignore_sensitive") {
+        s.clipboard.ignoreSensitive = !s.clipboard.ignoreSensitive;
+        emitExtensionCommand("setClipboardConfig", s.clipboard.toConfigPayload());
+        return true;
+    }
+    if (item.id == "btn_clipboard_clear") {
+        std::erase_if(state_.live.clipboard.recentItems,
+                      [](const ClipboardEntrySummary& entry) { return !entry.pinned; });
+        state_.live.clipboard.unpinnedCount = 0;
+        state_.live.clipboard.totalCount = state_.live.clipboard.pinnedCount;
+        JsonValue payload = JsonValue::object();
+        payload.set("includePinned", false);
+        emitExtensionCommand("clearClipboardHistory", payload);
+        return true;
+    }
+
+    // Step 6: Drag-and-Drop File Shelf controls
+    if (item.id == "sw_shelf_enabled") {
+        s.fileShelf.enabled = !s.fileShelf.enabled;
+        emitExtensionCommand("setShelfConfig", s.fileShelf.toJson());
+        return true;
+    }
+    if (item.id == "sw_shelf_auto_expand") {
+        s.fileShelf.autoExpandOnDrag = !s.fileShelf.autoExpandOnDrag;
+        emitExtensionCommand("setShelfConfig", s.fileShelf.toJson());
+        return true;
+    }
+    if (item.id == "sw_shelf_clear_on_exit") {
+        s.fileShelf.clearOnExit = !s.fileShelf.clearOnExit;
+        emitExtensionCommand("setShelfConfig", s.fileShelf.toJson());
+        return true;
+    }
+    if (item.id == "btn_shelf_clear") {
+        state_.live.fileShelf.items.clear();
+        state_.live.fileShelf.count = 0;
+        state_.live.fileShelf.totalSizeBytes = 0;
+        state_.live.fileShelf.totalSizeText = "0 B";
+        state_.live.fileShelf.oversizedWarning = false;
+        emitExtensionCommand("shelfClear", JsonValue::object());
+        return true;
+    }
+
+    // Step 6: Unified Unread Inbox controls
+    if (item.id == "sw_unread_inbox_enabled") {
+        s.unreadInbox.enabled = !s.unreadInbox.enabled;
+        emitExtensionCommand("setUnreadInboxConfig", s.unreadInbox.toJson());
+        return true;
+    }
+    if (item.id == "unread_inbox_src_im") {
+        s.unreadInbox.includeIm = !s.unreadInbox.includeIm;
+        emitExtensionCommand("setUnreadInboxConfig", s.unreadInbox.toJson());
+        return true;
+    }
+    if (item.id == "unread_inbox_src_system") {
+        s.unreadInbox.includeSystem = !s.unreadInbox.includeSystem;
+        emitExtensionCommand("setUnreadInboxConfig", s.unreadInbox.toJson());
+        return true;
+    }
+    if (item.id == "unread_inbox_src_mail") {
+        s.unreadInbox.includeMail = !s.unreadInbox.includeMail;
+        emitExtensionCommand("setUnreadInboxConfig", s.unreadInbox.toJson());
+        return true;
+    }
+    if (item.id == "unread_inbox_src_plugin") {
+        s.unreadInbox.includePlugin = !s.unreadInbox.includePlugin;
+        emitExtensionCommand("setUnreadInboxConfig", s.unreadInbox.toJson());
+        return true;
+    }
+    if (item.id == "btn_unread_inbox_mark_all_read") {
+        for (auto& entry : state_.live.unreadInbox.items) {
+            entry.unread = false;
+        }
+        state_.live.unreadInbox.totalUnread = 0;
+        state_.live.unreadInbox.imUnread = 0;
+        state_.live.unreadInbox.systemUnread = 0;
+        state_.live.unreadInbox.mailUnread = 0;
+        state_.live.unreadInbox.pluginUnread = 0;
+        emitExtensionCommand("inboxMarkAllRead", JsonValue::object());
+        return true;
+    }
+    if (item.id == "btn_unread_inbox_clear_read") {
+        std::erase_if(state_.live.unreadInbox.items, [](const UnreadInboxItemSummary& entry) { return !entry.unread; });
+        emitExtensionCommand("inboxClearRead", JsonValue::object());
+        return true;
+    }
+
     // Reminder plugins & mailbox extensions
     if (item.id == "sw_rem_hydration") {
         s.reminderPlugins.hydrationEnabled = !s.reminderPlugins.hydrationEnabled;
@@ -1523,6 +1642,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
             state_.recordingHotkeyKey.clear();
             state_.hotkeyConflictMessage.clear();
             if (item.widgetId == "ClipboardHotkey") {
+                s.clipboard.hotkey.clear();
                 state_.live.clipboardHotkeyError.clear();
             }
             if (!ref->empty()) {
@@ -1545,6 +1665,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
                         *ref = candidate;
                         state_.recordingHotkeyKey.clear();
                         if (item.widgetId == "ClipboardHotkey") {
+                            s.clipboard.hotkey = *ref;
                             state_.live.clipboardHotkeyError.clear();
                         }
                         emitSetting(item.widgetId, *ref);
@@ -1684,6 +1805,7 @@ bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
         if (key == "IslandCycleHotkey") { s.hotkeys.islandCycle = val; return true; }
         if (key == "ClipboardHotkey") {
             s.hotkeys.clipboard = val;
+            s.clipboard.hotkey = val;
             state_.live.clipboardHotkeyError.clear();
             return true;
         }

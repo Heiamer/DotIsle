@@ -794,6 +794,45 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
             }
             state_.live.imFeedback = msg;
             state_.systemStatusBanner = msg;
+        } else if (command == "setClipboardConfig" || command == "clearClipboardHistory" ||
+                   command == "pinClipboardItem" || command == "deleteClipboardItem" ||
+                   command == "pasteClipboardItem") {
+            if (command == "setClipboardConfig") {
+                state_.systemStatusBanner = "剪贴板历史设置已同步至灵动岛";
+            } else if (command == "clearClipboardHistory") {
+                state_.systemStatusBanner = "已清空剪贴板历史记录";
+            } else if (command == "pinClipboardItem") {
+                state_.systemStatusBanner = "已更新剪贴板置顶状态";
+            } else if (command == "deleteClipboardItem") {
+                state_.systemStatusBanner = "已删除剪贴板历史条目";
+            } else {
+                state_.systemStatusBanner = "已复制剪贴板条目到系统剪贴板";
+            }
+        } else if (command == "setShelfConfig" || command == "shelfClear" || command == "shelfRemove" ||
+                   command == "shelfOpenFolder" || command == "shelfCopyPaths") {
+            if (command == "setShelfConfig") {
+                state_.systemStatusBanner = "拖放文件中转架设置已同步至灵动岛";
+            } else if (command == "shelfClear") {
+                state_.systemStatusBanner = "已清空中转架暂存文件";
+            } else if (command == "shelfRemove") {
+                state_.systemStatusBanner = "已从中转架移除文件";
+            } else if (command == "shelfOpenFolder") {
+                state_.systemStatusBanner = "已定位并打开文件所在目录";
+            } else {
+                state_.systemStatusBanner = "已复制中转架文件路径";
+            }
+        } else if (command == "setUnreadInboxConfig" || command == "inboxMarkRead" ||
+                   command == "inboxMarkSourceRead" || command == "inboxMarkAllRead" || command == "inboxClearRead" ||
+                   command == "inboxClearAll") {
+            if (command == "setUnreadInboxConfig") {
+                state_.systemStatusBanner = "统一未读收件箱设置已同步至灵动岛";
+            } else if (command == "inboxMarkAllRead") {
+                state_.systemStatusBanner = "已将统一未读收件箱全部标为已读";
+            } else if (command == "inboxClearRead" || command == "inboxClearAll") {
+                state_.systemStatusBanner = "已清理未读收件箱条目";
+            } else {
+                state_.systemStatusBanner = "未读收件箱状态已更新";
+            }
         }
         return;
     }
@@ -803,6 +842,57 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
         if (command == "aiQuotaConfigure" || command == "aiSessionConfigure" || command == "reminderPluginConfigure" ||
             command == "extensionSetEnabled") {
             persistOffline("离线模式：扩展与提醒设置已写入 settings.json");
+        } else if (command == "setClipboardConfig") {
+            persistOffline("离线模式：剪贴板历史设置已原子保存至 settings.json");
+        } else if (command == "clearClipboardHistory") {
+            const bool includePinned =
+                payload.isObject() && payload.find("includePinned") && payload.find("includePinned")->asBool(false);
+            if (includePinned) {
+                state_.live.clipboard.recentItems.clear();
+                state_.live.clipboard.totalCount = 0;
+                state_.live.clipboard.pinnedCount = 0;
+                state_.live.clipboard.unpinnedCount = 0;
+            } else {
+                std::erase_if(state_.live.clipboard.recentItems,
+                              [](const ClipboardEntrySummary& item) { return !item.pinned; });
+                state_.live.clipboard.unpinnedCount = 0;
+                state_.live.clipboard.totalCount = state_.live.clipboard.pinnedCount;
+            }
+            state_.systemStatusBanner = "离线模式：已清空本地剪贴板历史列表";
+        } else if (command == "pinClipboardItem" || command == "deleteClipboardItem" ||
+                   command == "pasteClipboardItem") {
+            state_.systemStatusBanner = "离线模式：剪贴板实时操作将在灵动岛启动后同步";
+        } else if (command == "setShelfConfig") {
+            persistOffline("离线模式：拖放文件中转架设置已原子保存至 settings.json");
+        } else if (command == "shelfClear") {
+            state_.live.fileShelf.items.clear();
+            state_.live.fileShelf.count = 0;
+            state_.live.fileShelf.totalSizeBytes = 0;
+            state_.live.fileShelf.totalSizeText = "0 B";
+            state_.live.fileShelf.oversizedWarning = false;
+            state_.systemStatusBanner = "离线模式：已清空本地中转架列表";
+        } else if (command == "shelfRemove") {
+            if (payload.isObject()) {
+                if (const auto* idVal = payload.find("id"); idVal && idVal->isString()) {
+                    const std::string targetId = idVal->asString();
+                    std::erase_if(state_.live.fileShelf.items,
+                                  [&](const ShelfFileSummary& item) { return item.id == targetId; });
+                    std::uint64_t total = 0;
+                    for (const auto& item : state_.live.fileShelf.items)
+                        total += item.sizeBytes;
+                    state_.live.fileShelf.count = static_cast<int>(state_.live.fileShelf.items.size());
+                    state_.live.fileShelf.totalSizeBytes = total;
+                    state_.live.fileShelf.totalSizeText = formatByteSizeUtf8(total);
+                }
+            }
+            state_.systemStatusBanner = "离线模式：已更新本地中转架列表";
+        } else if (command == "shelfOpenFolder" || command == "shelfCopyPaths") {
+            state_.systemStatusBanner = "离线模式：灵动岛未运行，请启动灵动岛后执行中转架文件操作";
+        } else if (command == "setUnreadInboxConfig") {
+            persistOffline("离线模式：统一未读收件箱设置已原子保存至 settings.json");
+        } else if (command == "inboxMarkRead" || command == "inboxMarkSourceRead" || command == "inboxMarkAllRead" ||
+                   command == "inboxClearRead" || command == "inboxClearAll") {
+            state_.systemStatusBanner = "离线模式：已更新本地未读收件箱状态，灵动岛启动后将自动同步";
         } else if (command == "imAggregatorConfigure") {
             persistOffline("离线模式：IM 消息聚合设置已写入 settings.json");
             state_.live.imFeedback = "离线模式：IM 消息聚合设置已写入 settings.json";

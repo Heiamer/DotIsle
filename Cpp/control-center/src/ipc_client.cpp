@@ -605,6 +605,52 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
             }
         }
     }
+
+    // Step 6: Clipboard history, File Shelf & Unified Unread Inbox live snapshot
+    if (const auto* cb = statePayload.find("clipboard"); cb && cb->isObject()) {
+        live.clipboard = ClipboardLiveState::fromJson(*cb);
+        auto& ccfg = store.settings().clipboard;
+        if (const auto* v = cb->find("enabled"); v && v->isBool()) ccfg.enabled = v->asBool();
+        if (const auto* v = cb->find("paused"); v && v->isBool()) ccfg.paused = v->asBool();
+        if (const auto* v = cb->find("autoPaste"); v && v->isBool()) ccfg.autoPaste = v->asBool();
+        if (const auto* v = cb->find("ignoreSensitive"); v && v->isBool()) ccfg.ignoreSensitive = v->asBool();
+        if (const auto* v = cb->find("historyLimit"); v && v->isNumber()) {
+            ccfg.historyLimit = static_cast<int>(v->asNumber());
+        }
+        if (const auto* v = cb->find("hotkey"); v && v->isString()) {
+            ccfg.hotkey = v->asString();
+            store.settings().hotkeys.clipboard = ccfg.hotkey;
+        }
+        if (const auto* arr = cb->find("excludedApps"); arr && arr->isArray()) {
+            ccfg.excludedApps.clear();
+            for (const auto& item : arr->asArray()) {
+                if (item.isString() && !item.asString().empty()) ccfg.excludedApps.push_back(item.asString());
+            }
+        }
+        store.syncToRaw();
+    } else {
+        if (const auto* v = statePayload.find("clipboardCount"); v && v->isNumber()) {
+            live.clipboard.totalCount = std::max(0, static_cast<int>(v->asNumber()));
+        }
+        if (const auto* v = statePayload.find("clipboardPinnedCount"); v && v->isNumber()) {
+            live.clipboard.pinnedCount = std::max(0, static_cast<int>(v->asNumber()));
+        }
+        if (const auto* v = statePayload.find("clipboardPaused"); v && v->isBool()) {
+            live.clipboard.paused = v->asBool();
+        }
+    }
+
+    if (const auto* sh = statePayload.find("shelf"); sh && sh->isObject()) {
+        live.fileShelf = FileShelfLiveState::fromJson(*sh);
+        store.settings().fileShelf = FileShelfSettings::fromJson(*sh, store.settings().fileShelf);
+        store.syncToRaw();
+    }
+
+    if (const auto* inbox = statePayload.find("unreadInbox"); inbox && inbox->isObject()) {
+        live.unreadInbox = UnreadInboxLiveState::fromJson(*inbox);
+        store.settings().unreadInbox = UnreadInboxSettings::fromJson(*inbox, store.settings().unreadInbox);
+        store.syncToRaw();
+    }
 }
 
 std::string encodeSetMultiMonitorConfigRequest(const MultiMonitorSettings& cfg) {
@@ -652,6 +698,102 @@ std::string encodeRemovePluginCardRequest(std::string_view pluginId, std::string
     val.set("pluginId", std::string(pluginId));
     val.set("cardId", std::string(cardId));
     return encodeV1Request("removePluginCard", val);
+}
+
+std::string encodeGetClipboardStateRequest(std::string_view query) {
+    JsonValue val = JsonValue::object();
+    if (!query.empty()) val.set("query", std::string(query));
+    return encodeV1Request("getClipboardState", val);
+}
+
+std::string encodeSetClipboardConfigRequest(const ClipboardSettings& cfg) {
+    return encodeV1Request("setClipboardConfig", cfg.toConfigPayload());
+}
+
+std::string encodePinClipboardItemRequest(std::string_view id, std::optional<bool> pinned) {
+    JsonValue val = JsonValue::object();
+    val.set("id", std::string(id));
+    if (pinned.has_value()) val.set("pinned", *pinned);
+    return encodeV1Request("pinClipboardItem", val);
+}
+
+std::string encodeDeleteClipboardItemRequest(std::string_view id) {
+    JsonValue val = JsonValue::object();
+    val.set("id", std::string(id));
+    return encodeV1Request("deleteClipboardItem", val);
+}
+
+std::string encodeClearClipboardHistoryRequest(bool includePinned) {
+    JsonValue val = JsonValue::object();
+    val.set("includePinned", includePinned);
+    return encodeV1Request("clearClipboardHistory", val);
+}
+
+std::string encodePasteClipboardItemRequest(std::string_view id, bool autoPaste) {
+    JsonValue val = JsonValue::object();
+    val.set("id", std::string(id));
+    val.set("autoPaste", autoPaste);
+    return encodeV1Request("pasteClipboardItem", val);
+}
+
+std::string encodeGetShelfStateRequest() {
+    return encodeV1Request("getShelfState", JsonValue(nullptr));
+}
+
+std::string encodeSetShelfConfigRequest(const FileShelfSettings& cfg) {
+    return encodeV1Request("setShelfConfig", cfg.toJson());
+}
+
+std::string encodeShelfRemoveRequest(std::string_view id) {
+    JsonValue val = JsonValue::object();
+    val.set("id", std::string(id));
+    return encodeV1Request("shelfRemove", val);
+}
+
+std::string encodeShelfClearRequest() {
+    return encodeV1Request("shelfClear", JsonValue(nullptr));
+}
+
+std::string encodeShelfOpenFolderRequest(std::string_view id) {
+    JsonValue val = JsonValue::object();
+    val.set("id", std::string(id));
+    return encodeV1Request("shelfOpenFolder", val);
+}
+
+std::string encodeShelfCopyPathsRequest(std::string_view id) {
+    JsonValue val = JsonValue::object();
+    if (!id.empty()) val.set("id", std::string(id));
+    return encodeV1Request("shelfCopyPaths", val);
+}
+
+std::string encodeGetUnreadInboxStateRequest(std::string_view source) {
+    JsonValue val = JsonValue::object();
+    val.set("source", std::string(source.empty() ? "all" : source));
+    return encodeV1Request("getUnreadInboxState", val);
+}
+
+std::string encodeSetUnreadInboxConfigRequest(const UnreadInboxSettings& cfg) {
+    return encodeV1Request("setUnreadInboxConfig", cfg.toJson());
+}
+
+std::string encodeInboxMarkReadRequest(std::string_view id) {
+    JsonValue val = JsonValue::object();
+    val.set("id", std::string(id));
+    return encodeV1Request("inboxMarkRead", val);
+}
+
+std::string encodeInboxMarkSourceReadRequest(std::string_view source) {
+    JsonValue val = JsonValue::object();
+    val.set("source", std::string(source.empty() ? "all" : source));
+    return encodeV1Request("inboxMarkSourceRead", val);
+}
+
+std::string encodeInboxMarkAllReadRequest() {
+    return encodeV1Request("inboxMarkAllRead", JsonValue(nullptr));
+}
+
+std::string encodeInboxClearReadRequest() {
+    return encodeV1Request("inboxClearRead", JsonValue(nullptr));
 }
 
 IpcClient::IpcClient(std::string pipeName) : pipeName_(resolvePipeName(pipeName)) {}

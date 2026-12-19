@@ -83,6 +83,11 @@ struct IslandLiveSnapshot {
     std::string pluginsDirectory;
     std::vector<PluginCardManifestItem> pluginManifests{};
     std::vector<PluginCardRuntimeItem> activePluginCards{};
+
+    // Step 6: Clipboard history, File Shelf & Unified Unread Inbox live snapshot
+    ClipboardLiveState clipboard{};
+    FileShelfLiveState fileShelf{};
+    UnreadInboxLiveState unreadInbox{};
 };
 
 struct IpcResponse {
@@ -161,6 +166,28 @@ struct IpcResponse {
 [[nodiscard]] std::string encodeReloadPluginsRequest();
 [[nodiscard]] std::string encodePushPluginCardRequest(const PluginCardRuntimeItem& card, int ttlSeconds = 60);
 [[nodiscard]] std::string encodeRemovePluginCardRequest(std::string_view pluginId, std::string_view cardId);
+
+// Encodes Step 6 clipboard history, file shelf & unified unread inbox IPC requests.
+[[nodiscard]] std::string encodeGetClipboardStateRequest(std::string_view query = {});
+[[nodiscard]] std::string encodeSetClipboardConfigRequest(const ClipboardSettings& cfg);
+[[nodiscard]] std::string encodePinClipboardItemRequest(std::string_view id, std::optional<bool> pinned = std::nullopt);
+[[nodiscard]] std::string encodeDeleteClipboardItemRequest(std::string_view id);
+[[nodiscard]] std::string encodeClearClipboardHistoryRequest(bool includePinned = false);
+[[nodiscard]] std::string encodePasteClipboardItemRequest(std::string_view id, bool autoPaste = true);
+
+[[nodiscard]] std::string encodeGetShelfStateRequest();
+[[nodiscard]] std::string encodeSetShelfConfigRequest(const FileShelfSettings& cfg);
+[[nodiscard]] std::string encodeShelfRemoveRequest(std::string_view id);
+[[nodiscard]] std::string encodeShelfClearRequest();
+[[nodiscard]] std::string encodeShelfOpenFolderRequest(std::string_view id);
+[[nodiscard]] std::string encodeShelfCopyPathsRequest(std::string_view id = {});
+
+[[nodiscard]] std::string encodeGetUnreadInboxStateRequest(std::string_view source = "all");
+[[nodiscard]] std::string encodeSetUnreadInboxConfigRequest(const UnreadInboxSettings& cfg);
+[[nodiscard]] std::string encodeInboxMarkReadRequest(std::string_view id);
+[[nodiscard]] std::string encodeInboxMarkSourceReadRequest(std::string_view source);
+[[nodiscard]] std::string encodeInboxMarkAllReadRequest();
+[[nodiscard]] std::string encodeInboxClearReadRequest();
 
 // Decodes a v1 newline-delimited JSON response line.
 [[nodiscard]] IpcResponse decodeV1Response(std::string_view line);

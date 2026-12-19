@@ -3,6 +3,7 @@
 #include "cc/integrations_model.h"
 #include "cc/json.h"
 #include "cc/multi_monitor_plugin_model.h"
+#include "cc/productivity_model.h"
 #include "cc/system_model.h"
 #include "cc/widget_catalog.h"
 
@@ -111,6 +112,11 @@ struct IslandSettings {
     // Step 5: Multi-monitor independent islands & lightweight plugin cards
     MultiMonitorSettings multiMonitor{};
     PluginSettings plugins{};
+
+    // Step 6: Clipboard history, File Shelf & Unified Unread Inbox
+    ClipboardSettings clipboard{};
+    FileShelfSettings fileShelf{};
+    UnreadInboxSettings unreadInbox{};
 };
 
 class SettingsStore {
