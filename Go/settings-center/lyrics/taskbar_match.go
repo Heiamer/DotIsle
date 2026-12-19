@@ -7,15 +7,14 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 	"unsafe"
 )
 
 var tbMap = syscall.NewLazyDLL("kernel32.dll").NewProc("LCMapStringEx")
-var tbCRT = syscall.NewLazyDLL("msvcrt.dll")
-var tbLowerProc = tbCRT.NewProc("towlower")
-var tbSpaceProc = tbCRT.NewProc("iswspace")
-var tbAlnumProc = tbCRT.NewProc("iswalnum")
+var tbLocaleZH, _ = syscall.UTF16PtrFromString("zh-CN")
 
 func tbRune(n uintptr) rune {
 	if n >= 0xd800 && n <= 0xdfff {
@@ -46,52 +45,112 @@ func tbUTF8(s string) string {
 	return string(utf16.Decode(u))
 }
 func tbTrim(s string) string { return strings.Trim(s, " \t\r\n") }
-func tbLower(s string) string {
-	return strings.Map(func(r rune) rune { n, _, _ := tbLowerProc.Call(tbUnit(r)); return tbRune(n) }, s)
+func tbLowerRune(r rune) rune {
+	if r <= unicode.MaxASCII {
+		return unicode.ToLower(r)
+	}
+	return r
 }
-func tbSpace(r rune) bool { n, _, _ := tbSpaceProc.Call(tbUnit(r)); return n != 0 }
-func tbAlnum(r rune) bool { n, _, _ := tbAlnumProc.Call(tbUnit(r)); return n != 0 }
+func tbLower(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			var b strings.Builder
+			b.Grow(len(s))
+			b.WriteString(s[:i])
+			for ; i < len(s); i++ {
+				c := s[i]
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				b.WriteByte(c)
+			}
+			return b.String()
+		}
+	}
+	return s
+}
+func tbSpace(r rune) bool { return r <= unicode.MaxASCII && unicode.IsSpace(r) }
+func tbAlnum(r rune) bool {
+	return r <= unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r))
+}
 func tbSimple(s string) string {
 	if s == "" {
 		return s
 	}
-	var in []uint16
+	ascii := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		return s
+	}
+	in := make([]uint16, 0, utf8.RuneCountInString(s))
 	for _, r := range s {
 		in = append(in, uint16(tbUnit(r)))
 	}
-	locale, _ := syscall.UTF16PtrFromString("zh-CN")
-	n, _, _ := tbMap.Call(uintptr(unsafe.Pointer(locale)), 0x02000000, uintptr(unsafe.Pointer(&in[0])), uintptr(len(in)), 0, 0, 0, 0, 0)
+	n, _, _ := tbMap.Call(uintptr(unsafe.Pointer(tbLocaleZH)), 0x02000000, uintptr(unsafe.Pointer(&in[0])), uintptr(len(in)), 0, 0, 0, 0, 0)
 	if n == 0 {
 		return s
 	}
 	out := make([]uint16, n)
-	got, _, _ := tbMap.Call(uintptr(unsafe.Pointer(locale)), 0x02000000, uintptr(unsafe.Pointer(&in[0])), uintptr(len(in)), uintptr(unsafe.Pointer(&out[0])), n, 0, 0, 0)
+	got, _, _ := tbMap.Call(uintptr(unsafe.Pointer(tbLocaleZH)), 0x02000000, uintptr(unsafe.Pointer(&in[0])), uintptr(len(in)), uintptr(unsafe.Pointer(&out[0])), n, 0, 0, 0)
 	if got != n {
 		return s
 	}
-	var r []rune
-	for _, v := range out {
-		r = append(r, tbRune(uintptr(v)))
+	r := make([]rune, len(out))
+	for i, v := range out {
+		r[i] = tbRune(uintptr(v))
 	}
 	return string(r)
 }
-func tbContains(raw, word string) bool {
-	s, w := []rune(tbLower(tbSimple(raw))), []rune(tbLower(word))
-	if len(w) == 0 {
-		return false
-	}
+
+type tbPattern struct {
+	runes []rune
+	ascii bool
+}
+
+func tbMakePattern(word string) tbPattern {
+	w := []rune(tbLower(word))
 	ascii := true
 	for _, r := range w {
 		if r >= 128 || !tbAlnum(r) && r != '.' {
 			ascii = false
+			break
 		}
 	}
-	for i := 0; i+len(w) <= len(s); i++ {
-		if string(s[i:i+len(w)]) == string(w) && (!ascii || i == 0 || !tbAlnum(s[i-1])) && (!ascii || i+len(w) == len(s) || !tbAlnum(s[i+len(w)])) {
+	return tbPattern{runes: w, ascii: ascii}
+}
+
+func tbContainsRunes(s []rune, p tbPattern) bool {
+	w := p.runes
+	if len(w) == 0 || len(w) > len(s) {
+		return false
+	}
+	limit := len(s) - len(w)
+	first := w[0]
+	for i := 0; i <= limit; i++ {
+		if s[i] != first {
+			continue
+		}
+		match := true
+		for j := 1; j < len(w); j++ {
+			if s[i+j] != w[j] {
+				match = false
+				break
+			}
+		}
+		if match && (!p.ascii || i == 0 || !tbAlnum(s[i-1])) && (!p.ascii || i+len(w) == len(s) || !tbAlnum(s[i+len(w)])) {
 			return true
 		}
 	}
 	return false
+}
+
+func tbContains(raw, word string) bool {
+	return tbContainsRunes([]rune(tbLower(tbSimple(raw))), tbMakePattern(word))
 }
 
 var tbVersionWords = []struct {
@@ -104,6 +163,35 @@ var tbVersionWords = []struct {
 	{"english", []string{"english", "英文", "英语"}}, {"chinese", []string{"chinese", "中文", "中文版", "国语", "普通话"}},
 	{"special", []string{"dj", "dj版", "剧情", "剧情版"}}, {"award", []string{"vma", "award", "颁奖", "典礼"}},
 	{"remastered", []string{"remastered", "重制"}}, {"ai", []string{"ai翻唱", "ai 翻唱", "ai cover", "ai版", "ai声库"}}, {"cover", []string{"翻唱", "翻唱版", "cover"}},
+}
+
+type tbVersionGroup struct {
+	tag     string
+	aliases []tbPattern
+}
+
+var (
+	tbVersionPatterns  []tbVersionGroup
+	tbFallbackPatterns []tbPattern
+	tbPatAI            = tbMakePattern("ai")
+	tbPatVersion       = tbMakePattern("version")
+	tbPatVerDot        = tbMakePattern("ver.")
+)
+
+func init() {
+	tbVersionPatterns = make([]tbVersionGroup, len(tbVersionWords))
+	for i, g := range tbVersionWords {
+		pats := make([]tbPattern, len(g.aliases))
+		for j, a := range g.aliases {
+			pats[j] = tbMakePattern(a)
+		}
+		tbVersionPatterns[i] = tbVersionGroup{tag: g.tag, aliases: pats}
+	}
+	fallbacks := []string{"version", "ver.", "edit", "special", "anniversary"}
+	tbFallbackPatterns = make([]tbPattern, len(fallbacks))
+	for i, a := range fallbacks {
+		tbFallbackPatterns[i] = tbMakePattern(a)
+	}
 }
 
 func tbAppend(out []string, values ...string) []string {
@@ -121,19 +209,19 @@ func tbAppend(out []string, values ...string) []string {
 	}
 	return out
 }
-func tbTagsText(s string) []string {
+func tbTagsRunes(s []rune) []string {
 	var tags []string
-	for _, g := range tbVersionWords {
+	for _, g := range tbVersionPatterns {
 		for _, a := range g.aliases {
-			if tbContains(s, a) {
+			if tbContainsRunes(s, a) {
 				tags = append(tags, g.tag)
 				break
 			}
 		}
 	}
 	if len(tags) == 0 {
-		for _, a := range []string{"version", "ver.", "edit", "special", "anniversary"} {
-			if tbContains(s, a) {
+		for _, a := range tbFallbackPatterns {
+			if tbContainsRunes(s, a) {
 				tags = append(tags, "version")
 				break
 			}
@@ -141,30 +229,40 @@ func tbTagsText(s string) []string {
 	}
 	return tags
 }
+func tbTagsText(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return tbTagsRunes([]rune(tbLower(tbSimple(s))))
+}
 
 var tbBrackets = map[rune]rune{'(': ')', '[': ']', '（': '）', '【': '】'}
+var tbBracketPairs = [][2]rune{{'(', ')'}, {'[', ']'}, {'（', '）'}, {'【', '】'}}
 
 func tbTags(s string) []string {
 	var tags []string
-	for _, pair := range []string{"()", "[]", "（）", "【】"} {
-		p := []rune(pair)
+	for _, p := range tbBracketPairs {
+		openLen, closeLen := utf8.RuneLen(p[0]), utf8.RuneLen(p[1])
 		rest := s
 		for {
 			i := strings.IndexRune(rest, p[0])
 			if i < 0 {
 				break
 			}
-			rest = rest[i+len(string(p[0])):]
+			rest = rest[i+openLen:]
 			j := strings.IndexRune(rest, p[1])
 			if j < 0 {
 				break
 			}
 			content := rest[:j]
-			tags = tbAppend(tags, tbTagsText(content)...)
-			if tbContains(content, "ai") {
-				tags = tbAppend(tags, "ai")
+			if content != "" {
+				cr := []rune(tbLower(tbSimple(content)))
+				tags = tbAppend(tags, tbTagsRunes(cr)...)
+				if tbContainsRunes(cr, tbPatAI) {
+					tags = tbAppend(tags, "ai")
+				}
 			}
-			rest = rest[j+len(string(p[1])):]
+			rest = rest[j+closeLen:]
 		}
 	}
 	delim, dl := -1, 0
@@ -179,28 +277,33 @@ func tbTags(s string) []string {
 		tags = tbAppend(tags, tbTagsText(s[delim+dl:])...)
 	}
 	t := tbTrim(s)
-	if t != "" && !strings.ContainsRune(")]）】", []rune(t)[len([]rune(t))-1]) {
-		i := strings.LastIndexAny(t, " \t\r\n")
-		token := t[i+1:]
-		tags = tbAppend(tags, tbTagsText(token)...)
-		if tbContains(token, "version") || tbContains(token, "ver.") {
-			p := -1
-			if i > 0 {
-				p = strings.LastIndexAny(t[:i], " \t\r\n")
+	if t != "" {
+		last, _ := utf8.DecodeLastRuneInString(t)
+		if !strings.ContainsRune(")]）】", last) {
+			i := strings.LastIndexAny(t, " \t\r\n")
+			token := t[i+1:]
+			tr := []rune(tbLower(tbSimple(token)))
+			tags = tbAppend(tags, tbTagsRunes(tr)...)
+			if tbContainsRunes(tr, tbPatVersion) || tbContainsRunes(tr, tbPatVerDot) {
+				p := -1
+				if i > 0 {
+					p = strings.LastIndexAny(t[:i], " \t\r\n")
+				}
+				tags = tbAppend(tags, tbTagsText(t[p+1:])...)
 			}
-			tags = tbAppend(tags, tbTagsText(t[p+1:])...)
 		}
 	}
 	return tags
 }
+
+var tbNoiseSet = map[string]struct{}{
+	"explicit": {}, "deluxe": {}, "digital": {}, "premium": {}, "album": {},
+	"edit": {}, "version": {}, "special": {}, "anniversary": {}, "studio": {}, "remastered": {},
+}
+
 func tbNoise(s string) bool {
-	s = tbLower(tbTrim(s))
-	for _, v := range []string{"explicit", "deluxe", "digital", "premium", "album", "edit", "version", "special", "anniversary", "studio", "remastered"} {
-		if s == v {
-			return true
-		}
-	}
-	return false
+	_, ok := tbNoiseSet[tbLower(tbTrim(s))]
+	return ok
 }
 func tbFeature(s string) string {
 	lower := tbLower(s)
@@ -226,7 +329,7 @@ func tbToken(s string) string {
 				space = true
 			}
 		} else {
-			out = append(out, []rune(tbLower(string(r)))[0])
+			out = append(out, tbLowerRune(r))
 			space = false
 		}
 	}
@@ -243,7 +346,7 @@ func tbNormalize(s string) string {
 				space = true
 			}
 		} else {
-			out = append(out, []rune(tbLower(string(r)))[0])
+			out = append(out, tbLowerRune(r))
 			space = false
 		}
 	}
@@ -362,16 +465,24 @@ func tbKeyword(r []rune, i int, leading bool) int {
 	}
 	return 0
 }
+
+var tbNonAliasSet = map[string]struct{}{
+	"翻唱": {}, "翻唱版": {}, "原唱": {}, "原版": {}, "合唱": {}, "合唱版": {}, "伴唱": {}, "和声": {},
+	"伴奏": {}, "伴奏版": {}, "纯音乐": {}, "现场": {}, "现场版": {}, "演唱会": {}, "男声": {}, "男声版": {},
+	"女声": {}, "女声版": {}, "童声": {}, "群星": {}, "华语群星": {}, "未知歌手": {}, "乐队": {}, "组合": {},
+	"声优": {}, "配音": {}, "dj版": {}, "live版": {}, "加速版": {}, "剧情版": {}, "cover": {}, "original": {},
+	"chorus": {}, "choir": {}, "backing vocals": {}, "vocals": {}, "vocal": {}, "instrumental": {}, "karaoke": {},
+	"live": {}, "concert": {}, "remix": {}, "acoustic": {}, "unplugged": {}, "demo": {}, "ver": {}, "cv": {},
+	"va": {}, "various": {}, "various artists": {}, "unknown": {}, "unknown artist": {}, "band": {},
+	"male": {}, "female": {}, "ost": {}, "cast": {},
+}
+
 func tbNonAlias(s string) bool {
 	if s == "" || tbNoise(s) {
 		return true
 	}
-	for _, v := range strings.Split("翻唱|翻唱版|原唱|原版|合唱|合唱版|伴唱|和声|伴奏|伴奏版|纯音乐|现场|现场版|演唱会|男声|男声版|女声|女声版|童声|群星|华语群星|未知歌手|乐队|组合|声优|配音|dj版|live版|加速版|剧情版|cover|original|chorus|choir|backing vocals|vocals|vocal|instrumental|karaoke|live|concert|remix|acoustic|unplugged|demo|ver|cv|va|various|various artists|unknown|unknown artist|band|male|female|ost|cast", "|") {
-		if s == v {
-			return true
-		}
-	}
-	return false
+	_, ok := tbNonAliasSet[s]
+	return ok
 }
 func tbArtists(s string, out *[][]string, depth int) {
 	if depth > 4 || len(*out) > 64 {
@@ -588,85 +699,144 @@ func tbJaro(a, b string) float64 {
 	}
 	return min(1, max(0, s))
 }
-func tbSinger(a, b string) int {
-	if a == "" || b == "" || len([]rune(a)) > 1024 || len([]rune(b)) > 1024 {
+func tbNormalizeFeat(s string) string {
+	s = " " + s + " "
+	for _, kw := range []string{" feat. ", " feat ", " ft. ", " ft ", " featuring ", " with ", " vs ", " vs. "} {
+		s = strings.ReplaceAll(s, kw, " / ")
+	}
+	return tbTrim(s)
+}
+
+func tbUnknownTitle(s string) bool {
+	s = tbLower(tbTrim(s))
+	return s == "" || s == "unknown title"
+}
+
+func tbUsefulArtist(s string) bool {
+	s = tbLower(tbTrim(s))
+	return s != "" && s != "unknown artist" && s != "未知歌手"
+}
+
+type tbPreparedQuery struct {
+	valid          bool
+	titleNorm      string
+	tagsKey        string
+	durationMS     int64
+	artistWide     string
+	artistUseful   bool
+	artistGroups   [][]string
+	artistNorm     string
+	artistNormFeat string
+}
+
+func tbPrepareQuery(r request) tbPreparedQuery {
+	title := tbWide(r.Title)
+	if tbUnknownTitle(title) {
+		return tbPreparedQuery{}
+	}
+	artist := tbWide(r.Artist)
+	if utf8.RuneCountInString(artist) > 1024 {
+		return tbPreparedQuery{}
+	}
+	titleNorm := tbNormalize(title)
+	if titleNorm == "" {
+		return tbPreparedQuery{}
+	}
+	qa := tbTags(title)
+	sort.Strings(qa)
+	q := tbPreparedQuery{
+		valid:        true,
+		titleNorm:    titleNorm,
+		tagsKey:      strings.Join(qa, "|"),
+		durationMS:   r.DurationMS,
+		artistWide:   artist,
+		artistUseful: tbUsefulArtist(artist),
+	}
+	if q.artistUseful {
+		tbArtists(artist, &q.artistGroups, 0)
+		q.artistNorm = tbNormalize(artist)
+		q.artistNormFeat = tbNormalizeFeat(q.artistNorm)
+	}
+	return q
+}
+
+func (q tbPreparedQuery) scoreSinger(b string) int {
+	if q.artistWide == "" || b == "" || utf8.RuneCountInString(b) > 1024 {
 		return 0
 	}
-	if a == b {
+	if q.artistWide == b {
 		return 100
 	}
-	var pa, pb [][]string
-	tbArtists(a, &pa, 0)
+	if len(q.artistGroups) > 64 {
+		return 0
+	}
+	var pb [][]string
 	tbArtists(b, &pb, 0)
-	if len(pa) > 64 || len(pb) > 64 {
+	if len(pb) > 64 {
 		return 0
 	}
-	count := max(len(pa), len(pb))
-	if len(pa) > 1 && len(pb) > 1 {
-		return tbAssignment(pa, pb) / count
+	count := max(len(q.artistGroups), len(pb))
+	if len(q.artistGroups) > 1 && len(pb) > 1 {
+		return tbAssignment(q.artistGroups, pb) / count
 	}
-	na, nb := tbNormalize(a), tbNormalize(b)
-	if na == nb {
+	nb := tbNormalize(b)
+	if q.artistNorm == nb {
 		return 100
 	}
-	for _, p := range []*string{&na, &nb} {
-		*p = " " + *p + " "
-		for _, kw := range []string{" feat. ", " feat ", " ft. ", " ft ", " featuring ", " with ", " vs ", " vs. "} {
-			*p = strings.ReplaceAll(*p, kw, " / ")
-		}
-		*p = tbTrim(*p)
-	}
-	if na == nb {
+	naFeat, nbFeat := q.artistNormFeat, tbNormalizeFeat(nb)
+	if naFeat == nbFeat {
 		return 100
 	}
-	if strings.Contains(na, nb) || strings.Contains(nb, na) {
+	if strings.Contains(naFeat, nbFeat) || strings.Contains(nbFeat, naFeat) {
 		return 90
 	}
-	if len(pa) == 0 || len(pb) == 0 {
+	if len(q.artistGroups) == 0 || len(pb) == 0 {
 		return 0
 	}
-	sum := tbAssignment(pa, pb)
+	sum := tbAssignment(q.artistGroups, pb)
 	if sum == 0 {
 		return 0
 	}
-	return max(sum/count, int(math.Round(tbJaro(na, nb)*100)))
+	return max(sum/count, int(math.Round(tbJaro(naFeat, nbFeat)*100)))
 }
-func tbScore(r request, h hit) int {
-	title, artist, name, singer := tbWide(r.Title), tbWide(r.Artist), tbWide(h.Title), tbWide(strings.Join(h.Artists, "/"))
-	unknown := func(s string) bool { s = tbLower(tbTrim(s)); return s == "" || s == "unknown title" }
-	if unknown(title) || unknown(name) || len([]rune(artist)) > 1024 || len([]rune(singer)) > 1024 {
+
+func (q tbPreparedQuery) score(h hit) int {
+	if !q.valid {
 		return 0
 	}
-	a, b := tbNormalize(title), tbNormalize(name)
-	if a == "" || b == "" {
+	name := tbWide(h.Title)
+	if tbUnknownTitle(name) {
 		return 0
 	}
-	sim := tbJaro(a, b)
+	singer := tbWide(strings.Join(h.Artists, "/"))
+	if utf8.RuneCountInString(singer) > 1024 {
+		return 0
+	}
+	b := tbNormalize(name)
+	if b == "" {
+		return 0
+	}
+	sim := tbJaro(q.titleNorm, b)
 	if sim < 0.5 {
 		return 0
 	}
 	t := float64(math.Round(sim*100)) / 100
-	useful := func(s string) bool {
-		s = tbLower(tbTrim(s))
-		return s != "" && s != "unknown artist" && s != "未知歌手"
-	}
-	hasArtist := useful(artist) && useful(singer)
+	hasArtist := q.artistUseful && tbUsefulArtist(singer)
 	s := 0.
 	if hasArtist {
-		s = float64(tbSinger(artist, singer)) / 100
+		s = float64(q.scoreSinger(singer)) / 100
 		if s == 0 {
 			return 0
 		}
 	}
-	diff := math.Abs(float64(r.DurationMS - h.DurationMS))
-	hasDuration := r.DurationMS > 0 && h.DurationMS > 0
+	diff := math.Abs(float64(q.durationMS - h.DurationMS))
+	hasDuration := q.durationMS > 0 && h.DurationMS > 0
 	if hasDuration && diff > 15000 {
 		return 0
 	}
-	qa, ca := tbTags(title), tbTags(name)
-	sort.Strings(qa)
+	ca := tbTags(name)
 	sort.Strings(ca)
-	if strings.Join(qa, "|") != strings.Join(ca, "|") {
+	if q.tagsKey != strings.Join(ca, "|") {
 		return 0
 	}
 	d := 0.
@@ -686,6 +856,10 @@ func tbScore(r request, h hit) int {
 		total = t*.75 + d*.25
 	}
 	return int(math.Round(min(1, max(0, total)) * 100))
+}
+
+func tbScore(r request, h hit) int {
+	return tbPrepareQuery(r).score(h)
 }
 func tbPrimary(a string) string {
 	n := tbNormalize(a)
