@@ -26,6 +26,7 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#include "updater_security.h"
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -324,14 +325,14 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     bmp->CopyPixels(&rc, ctx.pxW * 4, static_cast<UINT>(pixels.size()), pixels.data());
 }
 
-bool runCommandWait(const std::wstring& cmdLine) {
+bool runCommandWait(const std::wstring& cmdLine, const wchar_t* appPath = nullptr) {
     std::wstring mutableCmd = cmdLine;
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(appPath, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         return false;
     }
     WaitForSingleObject(pi.hProcess, 120000);
@@ -387,14 +388,18 @@ std::wstring normalizeRelative(const std::wstring& name) {
 class UpdateLog {
 public:
     void open(const fs::path& targetDir, const std::wstring& version) {
+        if (targetDir.empty() || !island::isValidVersionTag(version)) return;
         std::error_code ec;
         fs::path dir = targetDir / L"Logs" / L"Update";
-        fs::create_directories(dir, ec);
         SYSTEMTIME st{};
         GetLocalTime(&st);
         const auto name = std::format(L"updater-{}-{:04}{:02}{:02}-{:02}{:02}{:02}.log",
                                       version, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-        path = dir / name;
+        fs::path candidate = dir / name;
+        if (!island::isDirectChildPath(dir, candidate)) return;
+        fs::create_directories(dir, ec);
+        if (ec) return;
+        path = std::move(candidate);
     }
     void write(const std::wstring& text) {
         std::scoped_lock lock(mu);
@@ -840,7 +845,7 @@ std::wstring systemTarPath() {
 bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err) {
     std::error_code ec;
     if (!fs::is_regular_file(exe, ec)) { err = L"找不到启动程序"; return false; }
-    std::wstring command = L"\"" + exe.wstring() + L"\"";
+    std::wstring command = island::quoteWindowsArg(exe.wstring());
     std::vector<wchar_t> buffer(command.begin(), command.end());
     buffer.push_back(L'\0');
     STARTUPINFOW si{};
@@ -890,6 +895,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         else if (a == L"--sha256" && i + 1 < argc) expectedSha = argv[++i];
     }
     if (argv) LocalFree(argv);
+
+    if (!island::isValidVersionTag(version)) {
+        CoUninitialize();
+        return 1;
+    }
 
     if (!applyMode && !previewMode) previewMode = true;
 
@@ -984,12 +994,26 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
             // 4. 解压更新包到临时目录
             setUi(L"正在解压更新 v" + version, L"正在展开新版运行文件…", L"48%", 0.48f);
-            const fs::path stageDir = packageFile.parent_path() / (L"stage-" + version);
+            const fs::path workBaseDir = packageFile.parent_path();
+            const fs::path stageDir = workBaseDir / (L"stage-" + version);
+            if (!island::isDirectChildPath(workBaseDir, stageDir)) {
+                fail(L"路径校验失败", L"临时解压目录无效，原程序保持不变", L"临时解压目录超出预期范围", 3500);
+                return;
+            }
             std::error_code ec;
             fs::remove_all(stageDir, ec);
             fs::create_directories(stageDir, ec);
-            const std::wstring extractCmd = std::format(L"\"{}\" -xf \"{}\" -C \"{}\"", systemTarPath(), packageFile.wstring(), stageDir.wstring());
-            if (!runCommandWait(extractCmd)) {
+            const std::wstring tarExe = systemTarPath();
+            const fs::path tarPath(tarExe);
+            const wchar_t* tarAppName = tarPath.is_absolute() ? tarExe.c_str() : nullptr;
+            const std::wstring packageStr = packageFile.wstring();
+            const std::wstring stageStr = stageDir.wstring();
+            const std::wstring extractCmd = island::joinWindowsArgs({
+                tarExe,
+                L"-xf", packageStr,
+                L"-C", stageStr,
+            });
+            if (!runCommandWait(extractCmd, tarAppName)) {
                 fs::remove_all(stageDir, ec);
                 fail(L"解压更新包失败", L"无法展开更新归档，原程序保持不变", L"解压更新包失败", 3500);
                 return;
@@ -1015,7 +1039,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
             // 5. 备份并替换文件（保留用户 Data/ 目录）
             setUi(L"正在安装更新 v" + version, L"正在替换程序文件，请勿断电或关闭…", L"78%", 0.78f);
-            const fs::path backupDir = packageFile.parent_path() / (L"backup-" + version);
+            const fs::path backupDir = workBaseDir / (L"backup-" + version);
+            if (!island::isDirectChildPath(workBaseDir, backupDir)) {
+                fs::remove_all(stageDir, ec);
+                fail(L"路径校验失败", L"备份目录无效，原程序保持不变", L"备份目录超出预期范围", 3500);
+                return;
+            }
             fs::remove_all(backupDir, ec);
             fs::create_directories(backupDir, ec);
             std::vector<ChangedFile> changed;
