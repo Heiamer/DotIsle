@@ -96,7 +96,7 @@ func (a *App) requestLayoutPreview(e *musicEditor) {
 				return
 			}
 			if err != nil {
-				e.Preview, e.PreviewError = nil, err.Error()
+				e.Preview, e.PreviewError = nil, a.inlineMappedError("布局预览", "加载布局预览", err)
 				return
 			}
 			if e.Preview != nil {
