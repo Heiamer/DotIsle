@@ -92,6 +92,7 @@ if(BUILD_TESTING)
       squircle_test
       theme_test
       layout_test
+      render_cache_test
       settings_store_test
       ipc_protocol_test
       controller_test
@@ -110,4 +111,5 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ${test_name} COMMAND ${test_name} WORKING_DIRECTORY "${DOTISLE_REPO_ROOT}")
   endforeach()
+  add_dependencies(controller_test render_cache_test)
 endif()

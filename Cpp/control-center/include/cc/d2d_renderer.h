@@ -18,25 +18,45 @@
 #include <wrl/client.h>
 
 #include "cc/layout.h"
+#include "cc/render_cache.h"
 #include "cc/state.h"
 #include "cc/theme.h"
 
 #include <cstdint>
 #include <string_view>
-#include <unordered_map>
+#include <vector>
 
 namespace dotisle::cc {
 
 class D2DRenderer {
 public:
     D2DRenderer() = default;
-    ~D2DRenderer() = default;
+    ~D2DRenderer();
 
     bool initialize(HWND hwnd, UINT width, UINT height, float dpi);
     bool resize(UINT width, UINT height, float dpi);
     void render(const ControlCenterState& state, const LayoutTree& tree, const ThemeTokens& theme);
 
 private:
+    struct CachedIconPrimitive {
+        enum class Kind {
+            Path,
+            Ellipse,
+            RoundedRect,
+        };
+        Kind kind = Kind::Path;
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+        D2D1_ELLIPSE ellipse{};
+        D2D1_ROUNDED_RECT roundedRect{};
+        bool filled = false;
+        float strokeWidth = 1.85f;
+    };
+
+    struct CachedIconGeometry {
+        float viewBox = 24.0f;
+        std::vector<CachedIconPrimitive> primitives;
+    };
+
     Microsoft::WRL::ComPtr<ID3D11Device> d3dDevice_;
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice_;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
@@ -50,20 +70,30 @@ private:
     Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStroke_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> solidBrush_;
-    std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> textFormatCache_;
-    std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<ID2D1PathGeometry>> squircleCache_;
+
+    // Device-dependent brush cache (cleared on device loss / discardDeviceResources).
+    BoundedLruCache<GradientBrushKey, Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush>, GradientBrushKeyHash>
+        gradientBrushCache_{64};
+
+    // Factory-level resource caches (bounded LRU, cleared when factories are released).
+    BoundedLruCache<TextFormatKey, Microsoft::WRL::ComPtr<IDWriteTextFormat>, TextFormatKeyHash> textFormatCache_{64};
+    BoundedLruCache<SquircleKey, Microsoft::WRL::ComPtr<ID2D1PathGeometry>, SquircleKeyHash> squircleCache_{256};
+    BoundedLruCache<IconGeometryKey, CachedIconGeometry, IconGeometryKeyHash> iconCache_{64};
 
     HWND hwnd_ = nullptr;
     UINT width_ = 0;
     UINT height_ = 0;
     float dpi_ = 96.0f;
 
-    void clearCaches();
+    void discardDeviceResources();
+    void clearFactoryCaches();
     void releaseDeviceResources();
     bool bindSwapChainBitmap();
     ID2D1SolidColorBrush* useSolidBrush(const Color& color);
+    ID2D1LinearGradientBrush* cachedGradientBrush(const Gradient& grad, float width, float height);
     IDWriteTextFormat* cachedTextFormat(float fontSize, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align);
     ID2D1PathGeometry* cachedSquircle(float width, float height, float radius);
+    const CachedIconGeometry* cachedIcon(IconId id);
     void drawSquircleFilled(const Rect& r, float radius, const Color& color);
     void drawSquircleGradient(const Rect& r, float radius, const Gradient& grad);
     void drawSquircleStroke(const Rect& r, float radius, const Color& color, float width);
