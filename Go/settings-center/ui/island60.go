@@ -494,7 +494,7 @@ func (a *App) requestIslandPreview60(c *ui.Context) {
 			}
 			state.mode, state.key = mode, key
 			if err != nil {
-				state.frame, state.err = nil, err.Error()
+				state.frame, state.err = nil, a.inlineMappedError("灵动岛预览", "预览加载", err)
 				return
 			}
 			frame.Bitmap = ui.NewBitmap(img)
@@ -829,9 +829,14 @@ func (a *App) sendIslandApply60(updates []islandNativeUpdate60, quotaSettings ma
 	for _, update := range updates {
 		reply, err := a.requestIsland60("update", map[string]any{"key": update.key, "value": update.value})
 		if err != nil {
-			failures = append(failures, update.label+"（"+friendlyTransportReason(err)+"）")
+			failures = append(failures, update.label+"（"+a.inlineTransportError("灵动岛设置", update.label, err)+"）")
 		} else if reply["success"] != true {
-			failures = append(failures, update.label)
+			rawMsg := stateString(reply, "", "message")
+			if rawMsg != "" {
+				failures = append(failures, update.label+"（"+a.inlineBackendError("灵动岛设置", update.label, rawMsg)+"）")
+			} else {
+				failures = append(failures, update.label)
+			}
 		} else {
 			applied[update.key] = true
 		}
@@ -841,9 +846,14 @@ func (a *App) sendIslandApply60(updates []islandNativeUpdate60, quotaSettings ma
 	}
 	reply, err := a.requestIsland60("aiQuotaConfigure", quotaSettings)
 	if err != nil {
-		failures = append(failures, "AI 额度（"+friendlyTransportReason(err)+"）")
+		failures = append(failures, "AI 额度（"+a.inlineTransportError("AI 额度", "AI 额度保存", err)+"）")
 	} else if reply["success"] != true {
-		failures = append(failures, "AI 额度")
+		rawMsg := stateString(reply, "", "message")
+		if rawMsg != "" {
+			failures = append(failures, "AI 额度（"+a.inlineBackendError("AI 额度", "AI 额度保存", rawMsg)+"）")
+		} else {
+			failures = append(failures, "AI 额度")
+		}
 	} else {
 		applied["aiQuotaConfigure"] = true
 	}

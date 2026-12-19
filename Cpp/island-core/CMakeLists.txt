@@ -74,7 +74,39 @@ if(BUILD_TESTING)
 endif()
 
 file(GLOB fonts CONFIGURE_DEPENDS "${assets}/Fonts/GoogleSansFlex-*.ttf")
-set(symbols "${assets}/MaterialSymbols/play_arrow.svg" "${assets}/MaterialSymbols/pause.svg" "${assets}/MaterialSymbols/skip_previous.svg" "${assets}/MaterialSymbols/skip_next.svg")
+set(symbols
+  "${assets}/MaterialSymbols/play_arrow.svg"
+  "${assets}/MaterialSymbols/pause.svg"
+  "${assets}/MaterialSymbols/skip_previous.svg"
+  "${assets}/MaterialSymbols/skip_next.svg"
+  "${assets}/MaterialSymbols/battery_full.svg"
+  "${assets}/MaterialSymbols/calendar_today.svg"
+  "${assets}/MaterialSymbols/chat_bubble.svg"
+  "${assets}/MaterialSymbols/check.svg"
+  "${assets}/MaterialSymbols/code.svg"
+  "${assets}/MaterialSymbols/description.svg"
+  "${assets}/MaterialSymbols/download.svg"
+  "${assets}/MaterialSymbols/error.svg"
+  "${assets}/MaterialSymbols/favorite.svg"
+  "${assets}/MaterialSymbols/folder.svg"
+  "${assets}/MaterialSymbols/home.svg"
+  "${assets}/MaterialSymbols/info.svg"
+  "${assets}/MaterialSymbols/link.svg"
+  "${assets}/MaterialSymbols/lock.svg"
+  "${assets}/MaterialSymbols/mail.svg"
+  "${assets}/MaterialSymbols/music_note.svg"
+  "${assets}/MaterialSymbols/notifications.svg"
+  "${assets}/MaterialSymbols/partly_cloudy_day.svg"
+  "${assets}/MaterialSymbols/progress_activity.svg"
+  "${assets}/MaterialSymbols/refresh.svg"
+  "${assets}/MaterialSymbols/rocket_launch.svg"
+  "${assets}/MaterialSymbols/settings.svg"
+  "${assets}/MaterialSymbols/star.svg"
+  "${assets}/MaterialSymbols/stop.svg"
+  "${assets}/MaterialSymbols/sync.svg"
+  "${assets}/MaterialSymbols/timer.svg"
+  "${assets}/MaterialSymbols/upload.svg"
+  "${assets}/MaterialSymbols/warning.svg")
 add_custom_target(island_assets
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Fonts"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${fonts} "${assets}/Fonts/NotoSansSC.ttf" "${assets}/Fonts/NotoSansJP.ttf" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Fonts"

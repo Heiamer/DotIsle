@@ -945,7 +945,7 @@ func rowChevron(c *ui.Context, p *Palette, x, y, w, h float32, up bool, label st
 func (a *App) startWorkflow() {
 	stages, err := wfStagePayload(workflowUI.stages)
 	if err != nil {
-		focusMsg = err.Error()
+		focusMsg = a.inlineMappedError("专注流程", "校验流程阶段", err)
 		return
 	}
 	name := strings.TrimSpace(workflowUI.templateName)
@@ -1099,7 +1099,7 @@ func (a *App) editorFull(c *ui.Context, p *Palette, lx, ly, w float32) {
 		quickChip(c, p, fmt.Sprintf("%s · %d 分", module.Name, module.Minutes), cx, ry, cw, addEnabled, func(m goModule) func() {
 			return func() {
 				if err := wfAddStage(wfStageDraft{m.Name, m.Minutes}); err != nil {
-					focusMsg = err.Error()
+					focusMsg = a.inlineMappedError("专注流程", "添加阶段", err)
 				}
 			}
 		}(module))
@@ -1141,28 +1141,28 @@ func (a *App) stageRowFull(c *ui.Context, p *Palette, index int, stage wfStageDr
 		Radius(18).Background(Col(s.High))
 	rowStep(c, p, pillX+4, ly+16, 32, 32, false, "减少 5 分钟", stage.Minutes > 1, func() {
 		if err := wfNudgeStage(index, -wfStageStep); err != nil {
-			focusMsg = err.Error()
+			focusMsg = a.inlineMappedError("专注流程", "调整阶段时长", err)
 		}
 	})
 	CenteredText(c, fmt.Sprintf("%d 分钟", stage.Minutes), pillX+38, ly+16, 100, 32, 12.5, s.OnSurface, true)
 	rowStep(c, p, pillX+176-36, ly+16, 32, 32, true, "增加 5 分钟", stage.Minutes < wfStageMaxMin, func() {
 		if err := wfNudgeStage(index, wfStageStep); err != nil {
-			focusMsg = err.Error()
+			focusMsg = a.inlineMappedError("专注流程", "调整阶段时长", err)
 		}
 	})
 	rowChevron(c, p, lx+w-108, ly+8, 28, 24, true, "上移阶段", index > 0, func() {
 		if err := wfMoveStage(index, -1); err != nil {
-			focusMsg = err.Error()
+			focusMsg = a.inlineMappedError("专注流程", "调整阶段顺序", err)
 		}
 	})
 	rowIcon(c, p, lx+w-44, ly+16, 32, 32, "delete", "删除阶段", count > wfStageMin, func() {
 		if err := wfDeleteStage(index); err != nil {
-			focusMsg = err.Error()
+			focusMsg = a.inlineMappedError("专注流程", "删除阶段", err)
 		}
 	})
 	rowChevron(c, p, lx+w-108, ly+32, 28, 24, false, "下移阶段", index+1 < count, func() {
 		if err := wfMoveStage(index, 1); err != nil {
-			focusMsg = err.Error()
+			focusMsg = a.inlineMappedError("专注流程", "调整阶段顺序", err)
 		}
 	})
 }
@@ -1270,7 +1270,7 @@ func (a *App) openStageDialog(index int) {
 // submitStageDialog is Model::submit_stage_dialog.
 func (a *App) submitStageDialog() {
 	if err := wfApplyStage(focusDialog.sIndex, focusDialog.sName, focusDialog.sMins); err != nil {
-		focusDialog.sErr = err.Error()
+		focusDialog.sErr = a.inlineMappedError("专注流程", "更新阶段", err)
 		return
 	}
 	closeStageDialog60()
@@ -1306,7 +1306,7 @@ func (a *App) submitTemplateDialog() {
 	}
 	stages, err := wfStagePayload(workflowUI.stages)
 	if err != nil {
-		focusDialog.tErr = err.Error()
+		focusDialog.tErr = a.inlineMappedError("专注流程", "校验流程阶段", err)
 		return
 	}
 	overwrite := focusDialog.tOverwrite && workflowUI.templateID != ""
