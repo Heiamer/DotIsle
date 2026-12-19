@@ -113,8 +113,10 @@ std::string handleSettingsRequest(const Settings& server, Model& model, std::str
     state.SetNamedValue(L"expanded", JsonValue::CreateBooleanValue(server.tier.load() == 2));
     const auto live = server.live.load();
     if (server.media) {
-        state.SetNamedValue(L"mediaBackend", JsonValue::CreateStringValue(L"Windows GSMTC"));
-        state.SetNamedValue(L"sourceId", JsonValue::CreateStringValue(live->source));
+        const std::wstring backendLabel =
+            (live && !live->backend.empty()) ? live->backend : std::wstring(L"Windows GSMTC");
+        state.SetNamedValue(L"mediaBackend", JsonValue::CreateStringValue(backendLabel));
+        state.SetNamedValue(L"sourceId", JsonValue::CreateStringValue(live ? live->source : std::wstring{}));
         auto receipt = server.media->receipt.load();
         auto id = receipt >> 1;
         if (id) {

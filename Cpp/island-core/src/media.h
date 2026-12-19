@@ -15,6 +15,8 @@ public:
     uint64_t enqueue(Control control, const Playback& current, double seconds = 0);
     std::atomic<uint64_t> receipt{};
     std::atomic<int> lockedSessionSlot{-1};
+    std::atomic<bool> gsmtcAvailable{true};
+    std::atomic<bool> exclusiveAdaptersAvailable{true};
 
 private:
     struct Command {

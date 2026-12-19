@@ -17,6 +17,7 @@ struct Artwork {
 
 struct Playback {
     std::wstring key, source, title, artist, line, translation, nextLine;
+    std::wstring backend = L"Windows GSMTC";
     unsigned wordStart = 0, wordEnd = 0;
     double wordFraction = 0, wordDuration = 0;
     std::shared_ptr<const Artwork> artwork;

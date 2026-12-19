@@ -1,4 +1,5 @@
 #include "netease_window.h"
+#include "media_fallback.h"
 #include <objbase.h>
 #include <ole2.h>
 #include <uiautomation.h>
@@ -353,13 +354,9 @@ std::optional<std::pair<std::wstring, std::wstring>> NeteaseWindow::metadata(con
     wchar_t buf[512]{};
     int n = GetWindowTextW(tree->root, buf, ARRAYSIZE(buf));
     if (n <= 0) return std::nullopt;
-    std::wstring text(buf, n);
-    auto sep = text.rfind(L" - ");
-    if (sep == std::wstring::npos || sep == 0 || sep + 3 >= text.size()) return std::nullopt;
-    std::wstring title = text.substr(0, sep);
-    std::wstring artist = text.substr(sep + 3);
-    if (title.empty() || artist.empty()) return std::nullopt;
-    return std::make_pair(std::move(title), std::move(artist));
+    auto parsed = parseDesktopWindowTitle(L"cloudmusic.exe", std::wstring_view(buf, static_cast<size_t>(n)));
+    if (!parsed || parsed->title.empty()) return std::nullopt;
+    return std::make_pair(std::move(parsed->title), std::move(parsed->artist));
 }
 
 bool NeteaseWindow::seek(const NeteaseTarget& target, double seconds, double duration, std::string* errorOut) {
@@ -468,6 +465,68 @@ bool NeteaseWindow::seek(const NeteaseTarget& target, double seconds, double dur
     // 等待 CEF 在 NOACTIVATE 下消费完整点击手势
     Sleep(180);
     return true;
+}
+
+bool NeteaseWindow::invokeControl(const NeteaseTarget& target, std::wstring_view action) {
+    const wchar_t* automationId = nullptr;
+    const wchar_t* fallbackName = nullptr;
+    if (action == L"play") {
+        automationId = L"btn_pc_minibar_play";
+        fallbackName = L"播放";
+    } else if (action == L"previous") {
+        automationId = L"btn_pc_minibar_prev";
+        fallbackName = L"上一首";
+    } else if (action == L"next") {
+        automationId = L"btn_pc_minibar_next";
+        fallbackName = L"下一首";
+    } else {
+        return false;
+    }
+
+    auto tree = findWindowTree(target.pid);
+    if (!tree) return false;
+
+    ComPtr<IUIAutomation> uia;
+    HRESULT hr = CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia));
+    if (FAILED(hr)) hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia));
+    if (FAILED(hr) || !uia) return false;
+
+    ComPtr<IUIAutomation2> uia2;
+    if (SUCCEEDED(uia.As(&uia2)) && uia2) {
+        uia2->put_ConnectionTimeout(350);
+        uia2->put_TransactionTimeout(350);
+    }
+
+    auto tryInvokeOn = [&](HWND hwnd) -> bool {
+        if (!hwnd) return false;
+        ComPtr<IUIAutomationElement> rootEl;
+        if (FAILED(uia->ElementFromHandle(hwnd, &rootEl)) || !rootEl) return false;
+
+        auto findAndInvoke = [&](PROPERTYID propId, const wchar_t* val) -> bool {
+            VARIANT v{};
+            v.vt = VT_BSTR;
+            v.bstrVal = SysAllocString(val);
+            ComPtr<IUIAutomationCondition> cond;
+            HRESULT chr = uia->CreatePropertyCondition(propId, v, &cond);
+            VariantClear(&v);
+            if (FAILED(chr) || !cond) return false;
+            ComPtr<IUIAutomationElement> el;
+            if (FAILED(rootEl->FindFirst(TreeScope_Descendants, cond.Get(), &el)) || !el) return false;
+            ComPtr<IUIAutomationInvokePattern> invoke;
+            if (SUCCEEDED(el->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&invoke))) && invoke) {
+                return SUCCEEDED(invoke->Invoke());
+            }
+            return false;
+        };
+
+        if (findAndInvoke(UIA_AutomationIdPropertyId, automationId)) return true;
+        if (fallbackName && findAndInvoke(UIA_NamePropertyId, fallbackName)) return true;
+        if (action == L"play" && findAndInvoke(UIA_NamePropertyId, L"暂停")) return true;
+        return false;
+    };
+
+    if (tree->renderer && tryInvokeOn(tree->renderer)) return true;
+    return tryInvokeOn(tree->root);
 }
 
 } // namespace island

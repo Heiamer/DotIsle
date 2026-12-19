@@ -2170,11 +2170,12 @@ struct Host {
         }
         const auto& old = *frame.live;
         bool changed = current->key != old.key;
-        bool content =
-            changed || current->title != old.title || current->artist != old.artist || current->line != old.line ||
-            current->translation != old.translation || current->nextLine != old.nextLine ||
-            current->artwork != old.artwork || current->playing != old.playing || current->canSeek != old.canSeek ||
-            current->duration != old.duration || current->ready != old.ready || current->failed != old.failed;
+        bool content = changed || current->title != old.title || current->artist != old.artist ||
+                       current->line != old.line || current->translation != old.translation ||
+                       current->nextLine != old.nextLine || current->artwork != old.artwork ||
+                       current->playing != old.playing || current->canSeek != old.canSeek ||
+                       current->duration != old.duration || current->ready != old.ready ||
+                       current->failed != old.failed || current->backend != old.backend;
         bool tick = static_cast<int>(current->position) != static_cast<int>(old.position);
         bool highlighting =
             frame.activity->wordHighlight && (old.wordStart != current->wordStart || old.wordEnd != current->wordEnd ||

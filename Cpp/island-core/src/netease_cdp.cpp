@@ -45,24 +45,51 @@ constexpr char kTimelineJs[] = R"JS((() => {
   const id = String(playing.resourceTrackId);
   const track = playing.curPlaying?.track;
   if (!/^\d+$/.test(id) || !track || String(track.id) !== id) throw Error('metadata_mismatch');
-  const duration = Number(track.duration) / 1000 || Number(playing.resourceDuration);
+  const duration = Number(track.duration) / 1000 || Number(playing.resourceDuration) || 0;
   const sliders = [...document.querySelectorAll('[aria-label="播放进度调节"]')];
-  if (sliders.length !== 1) throw Error('timeline_unavailable');
-  const percentText = sliders[0].style.getPropertyValue('--track-precent').trim();
-  if (!/^\d+(\.\d+)?%$/.test(percentText)) throw Error('position_unavailable');
-  const fraction = Number(percentText.slice(0, -1)) / 100;
-  if (!Number.isFinite(duration) || duration <= 0 || duration > 86400 || fraction < 0 || fraction > 1) throw Error('invalid_timeline');
+  let fraction = -1;
+  if (sliders.length === 1) {
+    const percentText = sliders[0].style.getPropertyValue('--track-precent').trim();
+    if (/^\d+(\.\d+)?%$/.test(percentText)) {
+      const f = Number(percentText.slice(0, -1)) / 100;
+      if (Number.isFinite(f) && f >= 0 && f <= 1) fraction = f;
+    }
+  }
   if (![1,2].includes(playing.playingState)) throw Error('playback_state_unavailable');
   const restored = playing.restoreResource;
+  const validDur = Number.isFinite(duration) && duration > 0 && duration <= 86400;
+  const hasRestoredPos = !!(restored && Number.isFinite(restored.current) && restored.current >= 0);
+  const hasTimeline = validDur && (hasRestoredPos || fraction >= 0);
+  const position = hasRestoredPos ? restored.current : (validDur && fraction >= 0 ? duration * fraction : 0);
   return {
     songId: id, title: String(track.name || playing.resourceName || ''),
     artist: (track.artists || track.ar || []).map(a => a.name).filter(Boolean).join(' / '),
     album: String((track.album || track.al)?.name || ''),
-    position: restored && Number.isFinite(restored.current) ? restored.current : duration * fraction,
-    duration, playing: playing.playingState === 2,
+    coverUrl: String((track.album || track.al)?.picUrl || track.picUrl || ''),
+    position, duration: validDur ? duration : 0, playing: playing.playingState === 2,
+    hasTimeline,
     controlReady: !restored && typeof playing.playId === 'string' && !!playing.playId
   };
 })())JS";
+
+constexpr char kControlJsPrefix[] = R"JS((function(action) {
+  if (location.href.split(/[?#]/)[0] !== 'orpheus://orpheus/pub/app.html') throw Error('player_page_mismatch');
+  const selectors = action === 'play'
+    ? ['#btn_pc_minibar_play', '[data-action="play"]', '[aria-label="播放"]', '[aria-label="暂停"]']
+    : action === 'previous'
+      ? ['#btn_pc_minibar_prev', '[data-action="prev"]', '[aria-label="上一首"]']
+      : action === 'next'
+        ? ['#btn_pc_minibar_next', '[data-action="next"]', '[aria-label="下一首"]']
+        : [];
+  for (const sel of selectors) {
+    const el = document.querySelector(sel);
+    if (el && typeof el.click === 'function') {
+      el.click();
+      return {dispatched: true};
+    }
+  }
+  return {dispatched: false};
+}))JS";
 
 constexpr char kSeekJsPrefix[] = R"JS((function(expected, seconds, commit) {
   if (location.href.split(/[?#]/)[0] !== 'orpheus://orpheus/pub/app.html') throw Error('player_page_mismatch');
@@ -297,14 +324,34 @@ std::optional<NeteaseCdp::Timeline> NeteaseCdp::readTimeline(DWORD pid, uint16_t
     out.title = v.GetNamedString(L"title", L"");
     out.artist = v.GetNamedString(L"artist", L"");
     out.album = v.GetNamedString(L"album", L"");
-    out.position = v.GetNamedNumber(L"position", -1.0);
+    out.coverUrl = v.GetNamedString(L"coverUrl", L"");
+    out.position = v.GetNamedNumber(L"position", 0.0);
     out.duration = v.GetNamedNumber(L"duration", 0.0);
     out.playing = v.GetNamedBoolean(L"playing", false);
+    out.hasTimeline = v.GetNamedBoolean(L"hasTimeline", out.duration > 0.0 && out.position >= 0.0);
     out.controlReady = v.GetNamedBoolean(L"controlReady", false);
     out.capturedMs = GetTickCount64();
-    if (!std::isfinite(out.position) || !std::isfinite(out.duration) || out.duration <= 0.0 || out.position < 0.0)
-        return {};
+    if (!std::isfinite(out.duration) || out.duration < 0.0 || out.duration > 86400.0) out.duration = 0.0;
+    if (!std::isfinite(out.position) || out.position < 0.0) out.position = 0.0;
+    if (out.hasTimeline && out.duration <= 0.0) out.hasTimeline = false;
+    if (out.title.empty() && !out.hasTimeline) return {};
     return out;
+}
+
+bool NeteaseCdp::control(DWORD pid, uint16_t port, std::string_view action) {
+    if (action != "play" && action != "previous" && action != "next") return false;
+    std::string expr = std::string(kControlJsPrefix) + "(\"" + std::string(action) + "\")";
+    auto reply = evaluate(pid, port, expr);
+    if (!reply || reply->HasKey(L"error")) return false;
+    auto resVal = reply->TryLookup(L"result");
+    if (!resVal || resVal.ValueType() != JsonValueType::Object) return false;
+    auto resObj = resVal.GetObject();
+    if (resObj.HasKey(L"exceptionDetails")) return false;
+    auto innerVal = resObj.TryLookup(L"result");
+    if (!innerVal || innerVal.ValueType() != JsonValueType::Object) return false;
+    auto valVal = innerVal.GetObject().TryLookup(L"value");
+    if (!valVal || valVal.ValueType() != JsonValueType::Object) return false;
+    return valVal.GetObject().GetNamedBoolean(L"dispatched", false);
 }
 
 bool NeteaseCdp::seek(DWORD pid, uint16_t port, std::wstring_view songId, double seconds) {
