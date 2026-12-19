@@ -30,11 +30,11 @@ using Microsoft::WRL::ComPtr;
 
 std::wstring utf8ToWide(std::string_view utf8) {
     if (utf8.empty()) return {};
-    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    const int needed = ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
     if (needed <= 0) return {};
     std::wstring wide(static_cast<std::size_t>(needed), L'\0');
     const int written =
-        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), needed);
+        ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), needed);
     if (written <= 0) return {};
     wide.resize(static_cast<std::size_t>(written));
     return wide;
@@ -117,12 +117,12 @@ LONG toUiaLiveSetting(UiaLiveSetting setting) noexcept {
 }
 
 SAFEARRAY* makeRuntimeId(int prefix, int childId) {
-    SAFEARRAY* arr = SafeArrayCreateVector(VT_I4, 0, 2);
+    SAFEARRAY* arr = ::SafeArrayCreateVector(VT_I4, 0, 2);
     if (!arr) return nullptr;
     LONG idx0 = 0;
     LONG idx1 = 1;
-    SafeArrayPutElement(arr, &idx0, &prefix);
-    SafeArrayPutElement(arr, &idx1, &childId);
+    ::SafeArrayPutElement(arr, &idx0, &prefix);
+    ::SafeArrayPutElement(arr, &idx1, &childId);
     return arr;
 }
 
@@ -322,7 +322,7 @@ public:
 
     IFACEMETHODIMP GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) override {
         if (!pRetVal) return E_POINTER;
-        VariantInit(pRetVal);
+        ::VariantInit(pRetVal);
         auto state = state_.lock();
         if (!state || !state->isAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
         auto node = state->findNode(nodeId_);
@@ -332,20 +332,20 @@ public:
         case UIA_NamePropertyId: {
             const std::wstring wide = utf8ToWide(node->name);
             pRetVal->vt = VT_BSTR;
-            pRetVal->bstrVal = SysAllocString(wide.c_str());
+            pRetVal->bstrVal = ::SysAllocString(wide.c_str());
             return pRetVal->bstrVal ? S_OK : E_OUTOFMEMORY;
         }
         case UIA_AutomationIdPropertyId: {
             const std::wstring wide = utf8ToWide(node->id);
             pRetVal->vt = VT_BSTR;
-            pRetVal->bstrVal = SysAllocString(wide.c_str());
+            pRetVal->bstrVal = ::SysAllocString(wide.c_str());
             return pRetVal->bstrVal ? S_OK : E_OUTOFMEMORY;
         }
         case UIA_HelpTextPropertyId:
             if (!node->helpText.empty()) {
                 const std::wstring wide = utf8ToWide(node->helpText);
                 pRetVal->vt = VT_BSTR;
-                pRetVal->bstrVal = SysAllocString(wide.c_str());
+                pRetVal->bstrVal = ::SysAllocString(wide.c_str());
                 return pRetVal->bstrVal ? S_OK : E_OUTOFMEMORY;
             }
             return S_OK;
@@ -355,7 +355,7 @@ public:
             return S_OK;
         case UIA_LocalizedControlTypePropertyId:
             pRetVal->vt = VT_BSTR;
-            pRetVal->bstrVal = SysAllocString(localizedControlType(node->role));
+            pRetVal->bstrVal = ::SysAllocString(localizedControlType(node->role));
             return pRetVal->bstrVal ? S_OK : E_OUTOFMEMORY;
         case UIA_IsEnabledPropertyId:
             pRetVal->vt = VT_BOOL;
@@ -536,7 +536,7 @@ public:
         auto node = state->findNode(nodeId_);
         if (!node) return UIA_E_ELEMENTNOTAVAILABLE;
         const std::wstring wide = utf8ToWide(node->value);
-        *pRetVal = SysAllocString(wide.c_str());
+        *pRetVal = ::SysAllocString(wide.c_str());
         return *pRetVal ? S_OK : E_OUTOFMEMORY;
     }
 
@@ -570,7 +570,7 @@ public:
             children_.clear();
         }
         for (auto& child : toDisconnect) {
-            UiaDisconnectProvider(static_cast<IRawElementProviderSimple*>(child.Get()));
+            ::UiaDisconnectProvider(static_cast<IRawElementProviderSimple*>(child.Get()));
         }
     }
 
@@ -625,7 +625,7 @@ public:
 
     IFACEMETHODIMP GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) override {
         if (!pRetVal) return E_POINTER;
-        VariantInit(pRetVal);
+        ::VariantInit(pRetVal);
         auto state = state_.lock();
         if (!state || !state->isAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
         const auto bundle = state->bundle();
@@ -634,7 +634,7 @@ public:
         case UIA_NamePropertyId: {
             const std::wstring wide = utf8ToWide(bundle.snapshot.rootName);
             pRetVal->vt = VT_BSTR;
-            pRetVal->bstrVal = SysAllocString(wide.c_str());
+            pRetVal->bstrVal = ::SysAllocString(wide.c_str());
             return pRetVal->bstrVal ? S_OK : E_OUTOFMEMORY;
         }
         case UIA_ControlTypePropertyId:
@@ -643,7 +643,7 @@ public:
             return S_OK;
         case UIA_LocalizedControlTypePropertyId:
             pRetVal->vt = VT_BSTR;
-            pRetVal->bstrVal = SysAllocString(localizedControlType(UiaRole::Window));
+            pRetVal->bstrVal = ::SysAllocString(localizedControlType(UiaRole::Window));
             return pRetVal->bstrVal ? S_OK : E_OUTOFMEMORY;
         case UIA_IsEnabledPropertyId:
         case UIA_IsKeyboardFocusablePropertyId:
@@ -668,11 +668,11 @@ public:
 
     IFACEMETHODIMP get_HostRawElementProvider(IRawElementProviderSimple** pRetVal) override {
         if (!pRetVal) return E_POINTER;
-        if (!hwnd_ || !IsWindow(hwnd_)) {
+        if (!hwnd_ || !::IsWindow(hwnd_)) {
             *pRetVal = nullptr;
             return S_OK;
         }
-        return UiaHostProviderFromHwnd(hwnd_, pRetVal);
+        return ::UiaHostProviderFromHwnd(hwnd_, pRetVal);
     }
 
     // IRawElementProviderFragment
@@ -705,7 +705,7 @@ public:
         if (!pRetVal) return E_POINTER;
         *pRetVal = {};
         RECT rc{};
-        if (hwnd_ && GetWindowRect(hwnd_, &rc)) {
+        if (hwnd_ && ::GetWindowRect(hwnd_, &rc)) {
             pRetVal->left = static_cast<double>(rc.left);
             pRetVal->top = static_cast<double>(rc.top);
             pRetVal->width = static_cast<double>(rc.right - rc.left);
@@ -721,7 +721,7 @@ public:
     }
 
     IFACEMETHODIMP SetFocus() override {
-        if (hwnd_ && IsWindow(hwnd_)) {
+        if (hwnd_ && ::IsWindow(hwnd_)) {
             ::SetFocus(hwnd_);
         }
         return S_OK;
@@ -820,7 +820,7 @@ struct ControlCenterUiaHost::Impl {
     std::string lastFocusedId;
 
     void ensureProvider() {
-        if (!provider && hwnd && IsWindow(hwnd)) {
+        if (!provider && hwnd && ::IsWindow(hwnd)) {
             provider.Attach(new RootUiaProvider(hwnd, state));
         }
     }
@@ -850,10 +850,10 @@ void ControlCenterUiaHost::setCallbacks(ControlCenterUiaCallbacks callbacks) {
 }
 
 void ControlCenterUiaHost::syncSnapshot(const UiaTreeSnapshot& snapshot, float dpi) {
-    if (!impl_->hwnd || !IsWindow(impl_->hwnd)) return;
+    if (!impl_->hwnd || !::IsWindow(impl_->hwnd)) return;
 
     POINT origin{0, 0};
-    ClientToScreen(impl_->hwnd, &origin);
+    ::ClientToScreen(impl_->hwnd, &origin);
     const float dpiScale = std::max(96.0f, dpi) / 96.0f;
     impl_->state->update(snapshot, dpiScale, origin.x, origin.y);
 
@@ -862,15 +862,15 @@ void ControlCenterUiaHost::syncSnapshot(const UiaTreeSnapshot& snapshot, float d
 
     const auto announcements = impl_->liveTracker.update(snapshot);
 
-    if (!UiaClientsAreListening()) return;
+    if (!::UiaClientsAreListening()) return;
     impl_->ensureProvider();
     if (!impl_->provider) return;
 
     if (focusChanged && !snapshot.focusedId.empty()) {
         if (const auto* focused = findFocusedUiaNode(snapshot)) {
             auto child = impl_->provider->getOrCreateChild(focused->id, focused->runtimeId);
-            UiaRaiseAutomationEvent(static_cast<IRawElementProviderSimple*>(child.Get()),
-                                    UIA_AutomationFocusChangedEventId);
+            ::UiaRaiseAutomationEvent(static_cast<IRawElementProviderSimple*>(child.Get()),
+                                      UIA_AutomationFocusChangedEventId);
         }
     }
 
@@ -884,20 +884,20 @@ void ControlCenterUiaHost::syncSnapshot(const UiaTreeSnapshot& snapshot, float d
             }
         }
 
-        UiaRaiseAutomationEvent(target, UIA_LiveRegionChangedEventId);
+        ::UiaRaiseAutomationEvent(target, UIA_LiveRegionChangedEventId);
 
         const std::wstring wideText = utf8ToWide(item.text);
         const std::wstring wideActivity = utf8ToWide("DotIsle.ControlCenter." + item.channel);
-        BSTR display = SysAllocString(wideText.c_str());
-        BSTR activity = SysAllocString(wideActivity.c_str());
+        BSTR display = ::SysAllocString(wideText.c_str());
+        BSTR activity = ::SysAllocString(wideActivity.c_str());
         if (display && activity) {
-            UiaRaiseNotificationEvent(target, NotificationKind_Other,
-                                      item.assertive ? NotificationProcessing_ImportantMostRecent
-                                                     : NotificationProcessing_MostRecent,
-                                      display, activity);
+            ::UiaRaiseNotificationEvent(target, NotificationKind_Other,
+                                        item.assertive ? NotificationProcessing_ImportantMostRecent
+                                                       : NotificationProcessing_MostRecent,
+                                        display, activity);
         }
-        if (display) SysFreeString(display);
-        if (activity) SysFreeString(activity);
+        if (display) ::SysFreeString(display);
+        if (activity) ::SysFreeString(activity);
     }
 }
 
@@ -908,8 +908,8 @@ bool ControlCenterUiaHost::handleGetObject(HWND hwnd, WPARAM wParam, LPARAM lPar
     attach(hwnd);
     impl_->ensureProvider();
     if (!impl_->provider) return false;
-    outResult = UiaReturnRawElementProvider(hwnd, wParam, lParam,
-                                            static_cast<IRawElementProviderSimple*>(impl_->provider.Get()));
+    outResult = ::UiaReturnRawElementProvider(hwnd, wParam, lParam,
+                                              static_cast<IRawElementProviderSimple*>(impl_->provider.Get()));
     return true;
 }
 
@@ -920,7 +920,7 @@ void ControlCenterUiaHost::disconnect() {
     }
     if (impl_->provider) {
         impl_->provider->disconnectChildren();
-        UiaDisconnectProvider(static_cast<IRawElementProviderSimple*>(impl_->provider.Get()));
+        ::UiaDisconnectProvider(static_cast<IRawElementProviderSimple*>(impl_->provider.Get()));
         impl_->provider.Reset();
     }
     impl_->hwnd = nullptr;
