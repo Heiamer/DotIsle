@@ -87,10 +87,8 @@ std::optional<double> parseJsonNumber(std::string_view json, std::string_view ke
 } // namespace
 
 bool isMotionAllowed(const MotionInputs& inputs) noexcept {
-    return inputs.animationEnabled
-        && !inputs.reduceMotionEnabled
-        && !inputs.persistentReducedMotion
-        && inputs.systemClientAreaAnimation;
+    return inputs.animationEnabled && !inputs.reduceMotionEnabled && !inputs.persistentReducedMotion &&
+           inputs.systemClientAreaAnimation;
 }
 
 bool querySystemClientAreaAnimation() noexcept {
@@ -231,9 +229,7 @@ void AlertTimer::updateConfig(uint64_t nowMs, const TimingConfig& config) noexce
     if (multiplier_ > 0.0 && std::abs(nextMult - multiplier_) > 1e-9) {
         const double ratio = nextMult / multiplier_;
         const double rescaled = static_cast<double>(remainingMs_) * ratio;
-        remainingMs_ = std::isfinite(rescaled) && rescaled > 0.0
-            ? static_cast<uint64_t>(std::llround(rescaled))
-            : 0u;
+        remainingMs_ = std::isfinite(rescaled) && rescaled > 0.0 ? static_cast<uint64_t>(std::llround(rescaled)) : 0u;
     }
     multiplier_ = nextMult;
 }

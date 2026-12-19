@@ -14,68 +14,71 @@ namespace {
 std::optional<int> integer(std::string_view token) {
     if (token.starts_with('+')) token.remove_prefix(1);
     int value{};
-    auto result = std::from_chars(token.data(),token.data()+token.size(),value);
-    if (result.ec!=std::errc{} || result.ptr!=token.data()+token.size()) return {};
+    auto result = std::from_chars(token.data(), token.data() + token.size(), value);
+    if (result.ec != std::errc{} || result.ptr != token.data() + token.size()) return {};
     return value;
 }
 
 std::optional<int> timestamp(std::string_view token) {
     auto colon = token.find(':');
-    if (colon==token.npos) return {};
-    auto minutes = integer(token.substr(0,colon));
-    token.remove_prefix(colon+1);
+    if (colon == token.npos) return {};
+    auto minutes = integer(token.substr(0, colon));
+    token.remove_prefix(colon + 1);
     auto point = token.find_first_of(".:");
-    auto seconds = integer(token.substr(0,point));
-    if (!minutes || *minutes<0 || *minutes>1440 || !seconds || *seconds<0 || *seconds>59) return {};
-    int time = (*minutes*60+*seconds)*1000;
-    if (point==token.npos) return time;
-    auto fraction = token.substr(point+1,3);
+    auto seconds = integer(token.substr(0, point));
+    if (!minutes || *minutes < 0 || *minutes > 1440 || !seconds || *seconds < 0 || *seconds > 59) return {};
+    int time = (*minutes * 60 + *seconds) * 1000;
+    if (point == token.npos) return time;
+    auto fraction = token.substr(point + 1, 3);
     auto part = integer(fraction);
-    if (!part || *part<0) return {};
-    return time+*part*(fraction.size()==1 ? 100 : fraction.size()==2 ? 10 : 1);
+    if (!part || *part < 0) return {};
+    return time + *part * (fraction.size() == 1 ? 100 : fraction.size() == 2 ? 10 : 1);
 }
 
 std::wstring text(std::string_view raw) {
-    std::wstring result(raw.size(),L'\0');
+    std::wstring result(raw.size(), L'\0');
     const auto length = static_cast<int>(raw.size());
-    result.resize(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,raw.data(),length,result.data(),length));
+    result.resize(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), length, result.data(), length));
     return result;
 }
-}
+} // namespace
 
 void Lyrics::parse(std::string_view raw) {
     lines.clear();
     offset = 0;
     if (raw.starts_with("\xef\xbb\xbf")) raw.remove_prefix(3);
-    while (!raw.empty() && lines.size()<16384) {
+    while (!raw.empty() && lines.size() < 16384) {
         auto end = raw.find('\n');
-        auto row = raw.substr(0,end);
-        raw.remove_prefix(end==raw.npos ? raw.size() : end+1);
+        auto row = raw.substr(0, end);
+        raw.remove_prefix(end == raw.npos ? raw.size() : end + 1);
         if (row.ends_with('\r')) row.remove_suffix(1);
-        if (row.size()>4096) continue;
+        if (row.size() > 4096) continue;
         std::vector<int> times;
-        while (row.starts_with('[') && times.size()<32) {
+        while (row.starts_with('[') && times.size() < 32) {
             auto close = row.find(']');
-            if (close==row.npos) break;
-            auto tag = row.substr(1,close-1);
-            if (auto time = timestamp(tag)) times.push_back(*time);
-            else if (tag.starts_with("offset:")) offset = std::clamp(integer(tag.substr(7)).value_or(0),-60000,60000);
-            else if (!times.empty()) break;
-            row.remove_prefix(close+1);
+            if (close == row.npos) break;
+            auto tag = row.substr(1, close - 1);
+            if (auto time = timestamp(tag))
+                times.push_back(*time);
+            else if (tag.starts_with("offset:"))
+                offset = std::clamp(integer(tag.substr(7)).value_or(0), -60000, 60000);
+            else if (!times.empty())
+                break;
+            row.remove_prefix(close + 1);
         }
         if (times.empty()) continue;
         Entry entry{};
         size_t consumed = 0;
-        for (auto begin=row.find('<'); begin!=row.npos; begin=row.find('<',begin+1)) {
-            auto endTag = row.find('>',begin+1);
-            if (endTag==row.npos) break;
-            auto mark = timestamp(row.substr(begin+1,endTag-begin-1));
+        for (auto begin = row.find('<'); begin != row.npos; begin = row.find('<', begin + 1)) {
+            auto endTag = row.find('>', begin + 1);
+            if (endTag == row.npos) break;
+            auto mark = timestamp(row.substr(begin + 1, endTag - begin - 1));
             if (!mark) continue;
-            entry.text += text(row.substr(consumed,begin-consumed));
-            consumed = endTag+1;
-            int relative = *mark-times.front();
-            if (relative>=0 && (entry.marks.empty() || relative>entry.marks.back().time))
-                entry.marks.push_back({relative,static_cast<unsigned>(entry.text.size())});
+            entry.text += text(row.substr(consumed, begin - consumed));
+            consumed = endTag + 1;
+            int relative = *mark - times.front();
+            if (relative >= 0 && (entry.marks.empty() || relative > entry.marks.back().time))
+                entry.marks.push_back({relative, static_cast<unsigned>(entry.text.size())});
         }
         entry.text += text(row.substr(consumed));
         for (int time : times) {
@@ -83,16 +86,18 @@ void Lyrics::parse(std::string_view raw) {
             lines.push_back(entry);
         }
     }
-    std::ranges::stable_sort(lines,{},&Entry::time);
+    std::ranges::stable_sort(lines, {}, &Entry::time);
     size_t count = 0;
-    for (size_t index=0; index<lines.size(); ++index) {
+    for (size_t index = 0; index < lines.size(); ++index) {
         auto& row = lines[index];
-        if (count && lines[count-1].time==row.time) {
-            auto& first = lines[count-1];
-            if (first.text.empty()) first = std::move(row);
-            else if (first.translation.empty() && first.text!=row.text) first.translation = std::move(row.text);
+        if (count && lines[count - 1].time == row.time) {
+            auto& first = lines[count - 1];
+            if (first.text.empty())
+                first = std::move(row);
+            else if (first.translation.empty() && first.text != row.text)
+                first.translation = std::move(row.text);
         } else {
-            if (index!=count) lines[count] = std::move(row);
+            if (index != count) lines[count] = std::move(row);
             ++count;
         }
     }
@@ -102,16 +107,18 @@ void Lyrics::parse(std::string_view raw) {
 void Lyrics::load(const std::filesystem::path& folder, const std::wstring& artist, const std::wstring& title) {
     lines.clear();
     if (title.empty()) return;
-    for (const auto& base : {artist+L" - "+title,title}) {
-        if (base.empty() || base.size()>245 || base.find_first_of(L"\\/:*?\"<>|")!=base.npos || base.contains(L'\0')) continue;
-        const auto path = folder/(base+L".lrc");
+    for (const auto& base : {artist + L" - " + title, title}) {
+        if (base.empty() || base.size() > 245 || base.find_first_of(L"\\/:*?\"<>|") != base.npos ||
+            base.contains(L'\0'))
+            continue;
+        const auto path = folder / (base + L".lrc");
         std::error_code error;
-        if (!std::filesystem::is_regular_file(path,error)) continue;
-        auto length = std::filesystem::file_size(path,error);
-        if (error || !length || length>1024*1024) continue;
-        std::ifstream file(path,std::ios::binary);
-        std::string bytes(static_cast<size_t>(length),'\0');
-        if (file.read(bytes.data(),static_cast<std::streamsize>(length))) parse(bytes);
+        if (!std::filesystem::is_regular_file(path, error)) continue;
+        auto length = std::filesystem::file_size(path, error);
+        if (error || !length || length > 1024 * 1024) continue;
+        std::ifstream file(path, std::ios::binary);
+        std::string bytes(static_cast<size_t>(length), '\0');
+        if (file.read(bytes.data(), static_cast<std::streamsize>(length))) parse(bytes);
         if (!lines.empty()) break;
     }
 }
@@ -128,18 +135,22 @@ std::wstring normalizeKey(std::wstring_view s) {
 }
 
 std::optional<int64_t> parseTtmlTimeMs(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t'))
+        s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t'))
+        s.remove_suffix(1);
     if (s.empty()) return std::nullopt;
     if (s.ends_with("ms")) {
         s.remove_suffix(2);
         double v = std::strtod(std::string(s).c_str(), nullptr);
-        return (std::isfinite(v) && v >= 0.0) ? std::optional<int64_t>(static_cast<int64_t>(std::llround(v))) : std::nullopt;
+        return (std::isfinite(v) && v >= 0.0) ? std::optional<int64_t>(static_cast<int64_t>(std::llround(v)))
+                                              : std::nullopt;
     }
     if (s.ends_with('s')) {
         s.remove_suffix(1);
         double v = std::strtod(std::string(s).c_str(), nullptr);
-        return (std::isfinite(v) && v >= 0.0) ? std::optional<int64_t>(static_cast<int64_t>(std::llround(v * 1000.0))) : std::nullopt;
+        return (std::isfinite(v) && v >= 0.0) ? std::optional<int64_t>(static_cast<int64_t>(std::llround(v * 1000.0)))
+                                              : std::nullopt;
     }
     double total = 0.0;
     size_t parts = 0;
@@ -159,7 +170,10 @@ std::optional<int64_t> parseTtmlTimeMs(std::string_view s) {
 std::string unescapeXml(std::string s) {
     auto rep = [&](std::string_view a, std::string_view b) {
         size_t p = 0;
-        while ((p = s.find(a, p)) != std::string::npos) { s.replace(p, a.size(), b); p += b.size(); }
+        while ((p = s.find(a, p)) != std::string::npos) {
+            s.replace(p, a.size(), b);
+            p += b.size();
+        }
     };
     rep("&quot;", "\"");
     rep("&apos;", "'");
@@ -186,21 +200,29 @@ std::string jsonUnescapeField(std::string_view json, std::string_view key) {
         if (c == '"') break;
         if (c == '\\' && i + 1 < json.size()) {
             char n = json[++i];
-            if (n == 'n') out.push_back('\n');
-            else if (n == 'r') out.push_back('\r');
-            else if (n == 't') out.push_back('\t');
-            else if (n == '"' || n == '\\' || n == '/') out.push_back(n);
+            if (n == 'n')
+                out.push_back('\n');
+            else if (n == 'r')
+                out.push_back('\r');
+            else if (n == 't')
+                out.push_back('\t');
+            else if (n == '"' || n == '\\' || n == '/')
+                out.push_back(n);
             else if (n == 'u' && i + 4 < json.size()) {
                 unsigned code = 0;
                 for (int k = 1; k <= 4; ++k) {
                     char h = json[i + k];
                     code <<= 4;
-                    if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
-                    else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
-                    else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
+                    if (h >= '0' && h <= '9')
+                        code |= static_cast<unsigned>(h - '0');
+                    else if (h >= 'a' && h <= 'f')
+                        code |= static_cast<unsigned>(h - 'a' + 10);
+                    else if (h >= 'A' && h <= 'F')
+                        code |= static_cast<unsigned>(h - 'A' + 10);
                 }
                 i += 4;
-                if (code < 0x80) out.push_back(static_cast<char>(code));
+                if (code < 0x80)
+                    out.push_back(static_cast<char>(code));
                 else if (code < 0x800) {
                     out.push_back(static_cast<char>(0xC0 | (code >> 6)));
                     out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
@@ -296,13 +318,20 @@ std::string parseAppleTtmlToLrc(std::string_view jsonBytes, double durationSecon
             std::string plain;
             bool inTag = false;
             for (char ch : inner) {
-                if (ch == '<') inTag = true;
-                else if (ch == '>') inTag = false;
-                else if (!inTag) plain.push_back(ch);
+                if (ch == '<')
+                    inTag = true;
+                else if (ch == '>')
+                    inTag = false;
+                else if (!inTag)
+                    plain.push_back(ch);
             }
             plain = unescapeXml(std::move(plain));
-            while (!plain.empty() && (plain.front() == ' ' || plain.front() == '\t' || plain.front() == '\r' || plain.front() == '\n')) plain.erase(plain.begin());
-            while (!plain.empty() && (plain.back() == ' ' || plain.back() == '\t' || plain.back() == '\r' || plain.back() == '\n')) plain.pop_back();
+            while (!plain.empty() &&
+                   (plain.front() == ' ' || plain.front() == '\t' || plain.front() == '\r' || plain.front() == '\n'))
+                plain.erase(plain.begin());
+            while (!plain.empty() &&
+                   (plain.back() == ' ' || plain.back() == '\t' || plain.back() == '\r' || plain.back() == '\n'))
+                plain.pop_back();
             if (!plain.empty()) {
                 lineStr.append(plain);
                 lineStr.push_back('\n');
@@ -322,7 +351,8 @@ std::filesystem::path readKugouIniLyricPath(const std::filesystem::path& iniPath
     std::string raw(static_cast<size_t>(sz), '\0');
     if (!f.read(raw.data(), static_cast<std::streamsize>(sz))) return {};
     std::wstring text;
-    if (raw.size() >= 2 && ((static_cast<uint8_t>(raw[0]) == 0xFF && static_cast<uint8_t>(raw[1]) == 0xFE) || raw[1] == '\0')) {
+    if (raw.size() >= 2 &&
+        ((static_cast<uint8_t>(raw[0]) == 0xFF && static_cast<uint8_t>(raw[1]) == 0xFE) || raw[1] == '\0')) {
         size_t off = (static_cast<uint8_t>(raw[0]) == 0xFF && static_cast<uint8_t>(raw[1]) == 0xFE) ? 2 : 0;
         for (size_t i = off; i + 1 < raw.size(); i += 2) {
             wchar_t wc = static_cast<wchar_t>(static_cast<uint8_t>(raw[i]) | (static_cast<uint8_t>(raw[i + 1]) << 8));
@@ -345,12 +375,16 @@ std::filesystem::path readKugouIniLyricPath(const std::filesystem::path& iniPath
         auto eq = line.find(L'=');
         if (eq == std::wstring::npos) continue;
         std::wstring k = line.substr(0, eq);
-        while (!k.empty() && std::iswspace(k.front())) k.erase(k.begin());
-        while (!k.empty() && std::iswspace(k.back())) k.pop_back();
+        while (!k.empty() && std::iswspace(k.front()))
+            k.erase(k.begin());
+        while (!k.empty() && std::iswspace(k.back()))
+            k.pop_back();
         if (_wcsicmp(k.c_str(), L"LyricPath") == 0) {
             std::wstring v = line.substr(eq + 1);
-            while (!v.empty() && (std::iswspace(v.front()) || v.front() == L'"')) v.erase(v.begin());
-            while (!v.empty() && (std::iswspace(v.back()) || v.back() == L'"')) v.pop_back();
+            while (!v.empty() && (std::iswspace(v.front()) || v.front() == L'"'))
+                v.erase(v.begin());
+            while (!v.empty() && (std::iswspace(v.back()) || v.back() == L'"'))
+                v.pop_back();
             if (!v.empty()) return std::filesystem::path(v);
         }
     }
@@ -359,9 +393,8 @@ std::filesystem::path readKugouIniLyricPath(const std::filesystem::path& iniPath
 
 } // namespace
 
-void Lyrics::loadPlayerCache(const std::wstring& artist, const std::wstring& title,
-                             const std::wstring& source, double durationSeconds,
-                             int64_t trackStartedUnixMs, KrcDecoder krcDecoder) {
+void Lyrics::loadPlayerCache(const std::wstring& artist, const std::wstring& title, const std::wstring& source,
+                             double durationSeconds, int64_t trackStartedUnixMs, KrcDecoder krcDecoder) {
     if (!lines.empty() || title.empty()) return;
     auto envPath = [](const wchar_t* key) -> std::filesystem::path {
         wchar_t buf[32768]{};
@@ -371,8 +404,10 @@ void Lyrics::loadPlayerCache(const std::wstring& artist, const std::wstring& tit
     const std::filesystem::path appData = envPath(L"APPDATA");
     const std::filesystem::path localAppData = envPath(L"LOCALAPPDATA");
     std::wstring lowSource = source;
-    for (auto& c : lowSource) c = static_cast<wchar_t>(std::towlower(c));
-    const bool isApple = lowSource.find(L"applemusic") != std::wstring::npos || lowSource.find(L"appleinc") != std::wstring::npos;
+    for (auto& c : lowSource)
+        c = static_cast<wchar_t>(std::towlower(c));
+    const bool isApple =
+        lowSource.find(L"applemusic") != std::wstring::npos || lowSource.find(L"appleinc") != std::wstring::npos;
     const bool isKugou = lowSource.find(L"kugou") != std::wstring::npos;
 
     // 1. Apple Music 本地 TTML 缓存（对照原版 player_cache.rs）
@@ -381,7 +416,8 @@ void Lyrics::loadPlayerCache(const std::wstring& artist, const std::wstring& tit
         auto packages = localAppData / L"Packages";
         if (std::filesystem::is_directory(packages, ec)) {
             int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
+                                std::chrono::system_clock::now().time_since_epoch())
+                                .count();
             int64_t refMs = (trackStartedUnixMs > 0) ? trackStartedUnixMs : nowMs;
             int seen = 0;
             for (const auto& pkg : std::filesystem::directory_iterator(packages, ec)) {
@@ -407,7 +443,8 @@ void Lyrics::loadPlayerCache(const std::wstring& artist, const std::wstring& tit
                         auto ft = entry.last_write_time(ec);
                         if (!ec) {
                             auto sysTp = std::chrono::clock_cast<std::chrono::system_clock>(ft);
-                            int64_t fms = std::chrono::duration_cast<std::chrono::milliseconds>(sysTp.time_since_epoch()).count();
+                            int64_t fms =
+                                std::chrono::duration_cast<std::chrono::milliseconds>(sysTp.time_since_epoch()).count();
                             if (fms < refMs - 5000 || fms > nowMs + 2000) continue;
                         }
                         std::ifstream f(entry.path(), std::ios::binary);
@@ -490,26 +527,26 @@ std::wstring_view Lyrics::line(double seconds) const {
 }
 
 Lyrics::Cue Lyrics::at(double seconds) const {
-    double now = seconds*1000+offset;
-    auto next = std::ranges::upper_bound(lines,now,{},&Entry::time);
+    double now = seconds * 1000 + offset;
+    auto next = std::ranges::upper_bound(lines, now, {}, &Entry::time);
     Cue cue;
-    if (next!=lines.end()) cue.next = next->text;
-    if (next==lines.begin()) return cue;
+    if (next != lines.end()) cue.next = next->text;
+    if (next == lines.begin()) return cue;
     auto& row = *std::prev(next);
     cue.text = row.text;
     cue.translation = row.translation;
     if (row.marks.empty()) return cue;
-    double elapsed = now-row.time;
-    auto mark = std::ranges::upper_bound(row.marks,elapsed,{},&Mark::time);
-    if (mark==row.marks.begin()) return cue;
+    double elapsed = now - row.time;
+    auto mark = std::ranges::upper_bound(row.marks, elapsed, {}, &Mark::time);
+    if (mark == row.marks.begin()) return cue;
     auto& previous = *std::prev(mark);
     cue.start = previous.position;
-    cue.end = mark==row.marks.end() ? static_cast<unsigned>(row.text.size()) : mark->position;
-    int stop = mark!=row.marks.end() ? mark->time : next!=lines.end() ? next->time-row.time : previous.time+500;
-    if (stop>previous.time && cue.end>cue.start) {
-        cue.fraction = std::clamp((elapsed-previous.time)/(stop-previous.time),0.,1.);
-        cue.duration = (stop-previous.time)/1000.;
+    cue.end = mark == row.marks.end() ? static_cast<unsigned>(row.text.size()) : mark->position;
+    int stop = mark != row.marks.end() ? mark->time : next != lines.end() ? next->time - row.time : previous.time + 500;
+    if (stop > previous.time && cue.end > cue.start) {
+        cue.fraction = std::clamp((elapsed - previous.time) / (stop - previous.time), 0., 1.);
+        cue.duration = (stop - previous.time) / 1000.;
     }
     return cue;
 }
-}
+} // namespace island

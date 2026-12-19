@@ -1,20 +1,62 @@
 # AGENTS.md
 
-This file documents the local verification commands that mirror `.github/workflows/ci.yml`. Run the relevant suite(s) before pushing changes or opening a pull request targeting `main`.
+Instructions for contributors and coding agents working in `Heiamer/DotIsle`. This file documents the repository layout, guardrails, pre-commit hooks, and local verification commands that mirror `.github/workflows/ci.yml`, `.github/workflows/lint.yml`, and `.github/workflows/windows-cpp-release.yml`. Run the relevant suite(s) before pushing changes or opening a pull request targeting `main`.
 
 ## CI Overview
 
-`.github/workflows/ci.yml` runs three parallel jobs on every `pull_request` to `main`, `push` to `main`, and `workflow_dispatch`:
+- `.github/workflows/ci.yml` runs three parallel jobs on every `pull_request` to `main`, `push` to `main`, and `workflow_dispatch`:
+  - `python-tests` (`ubuntu-latest`)
+  - `cpp-build-test` (`windows-latest`)
+  - `go-center-test` (`windows-latest`)
+  - Keep these job names stable so they can be enforced as required branch-protection checks.
+- `.github/workflows/lint.yml` runs strict Python (`ruff`), C++ (`clang-format`), and Go (package-scoped `gofmt` and `go vet`) lint/format checks on every `pull_request` and `push` to `main`.
 
-- `python-tests` (`ubuntu-latest`)
-- `cpp-build-test` (`windows-latest`)
-- `go-center-test` (`windows-latest`)
+## Repository Layout
 
-Keep these job names stable so they can be enforced as required branch-protection checks.
+- `Cpp/island-core/` — Windows C++23 native core (`src/`, `include/`, `tests/`, `shaders/`). Vendored code lives in `Cpp/island-core/third_party/` and must not be reformatted.
+- `Go/settings-center/` — Go/MyGo hardware-only control center. Module package directories are `cmd`, `consent`, `desktop`, `docs`, `island`, `localapi`, `lyrics`, `mailbox`, `prefs`, `themes`, `ui` plus root `*.go` files. Untracked A/B render directories (`text-super`, `font-ab`, `text-macos-ab`) are excluded from formatting checks.
+- `build/`, `e2e/`, `examples/plugins/`, `sdk/python/`, `tests/`, `tools/` — Python tooling, SDK (`requires-python = ">=3.9"`), E2E harnesses, and verification scripts.
+- `.github/workflows/` — GitHub Actions CI and release workflows.
+
+## Guardrails
+
+- Do **not** disable or weaken MSVC `/W4` or `/permissive-` in `Cpp/island-core/CMakeLists.txt`.
+- Do **not** weaken `go vet`, `go test ./...`, or `TestDotIsleHardwareOnly` checks.
+- Do **not** reformat `Cpp/island-core/third_party/` or untracked Go A/B render directories (`text-super`, `font-ab`, `text-macos-ab`).
+- Keep `Go/**/*.go` line endings as LF (enforced by `.gitattributes` and `.editorconfig`).
 
 ---
 
-## 1. Python Unit Tests (`python-tests`)
+## Pre-commit Hooks
+
+Install and run all configured hooks (YAML/JSON syntax, `ruff`, `clang-format`, package-scoped `gofmt`, and `go vet`):
+
+```bash
+pip install pre-commit
+pre-commit install
+pre-commit run --all-files
+```
+
+---
+
+## 1. Python (`ruff` and `python-tests`)
+
+Root lint/format configuration lives in `ruff.toml` (`target-version = "py39"`).
+
+### Lint and format checks (matching CI)
+
+```bash
+ruff check build e2e examples/plugins sdk/python tests tools
+ruff format --check build e2e examples/plugins sdk/python tests tools
+```
+
+Auto-format locally:
+
+```bash
+ruff format build e2e examples/plugins sdk/python tests tools
+```
+
+### Unit tests (`python-tests`)
 
 Requires Python 3.12 and `bsdtar` (on Debian/Ubuntu: `sudo apt-get update && sudo apt-get install -y --no-install-recommends libarchive-tools`; on Windows, `C:\Windows\System32\tar.exe` is used automatically).
 
@@ -35,7 +77,29 @@ python -m unittest discover -s sdk/python/tests -p "test_*.py" -v
 
 ---
 
-## 2. C++23 Native Core Build & CTest (`cpp-build-test`)
+## 2. C++23 Native Core (`clang-format` and `cpp-build-test`)
+
+Root formatting configuration lives in `.clang-format` (`Standard: Latest` for C++23, `SortIncludes: Never`). `Cpp/island-core/third_party/.clang-format` disables formatting for vendored code.
+
+### Format checks (matching CI)
+
+On Linux/macOS (bash):
+
+```bash
+mapfile -t cpp_files < <(git ls-files 'Cpp/island-core/src' 'Cpp/island-core/include' 'Cpp/island-core/tests' | grep -E '\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$')
+clang-format --style=file --dry-run --Werror "${cpp_files[@]}"
+```
+
+On Windows (PowerShell):
+
+```powershell
+$cppFiles = @(Get-ChildItem -Path 'Cpp/island-core/src','Cpp/island-core/include','Cpp/island-core/tests' -File -Include '*.c','*.cc','*.cpp','*.cxx','*.h','*.hh','*.hpp','*.hxx' | ForEach-Object FullName)
+clang-format --style=file --dry-run --Werror @cppFiles
+```
+
+Auto-format locally (replace `--dry-run --Werror` with `-i`).
+
+### Build and CTest (`cpp-build-test`)
 
 Requires Windows x64, MSVC (Visual Studio 2022), CMake >= 3.25, and the Windows 10/11 SDK (`fxc.exe`).
 
@@ -58,21 +122,30 @@ CTest runs all 6 suites: `lyrics`, `module`, `activities`, `persistent`, `idle_a
 
 ---
 
-## 3. Go/MyGo Control Center Checks (`go-center-test`)
+## 3. Go/MyGo Control Center (`go-center-test`)
 
-Requires Windows x64 and Go `1.27.3`. Never run a bare `go build` in `Go/settings-center` without first generating the patched MyGo `.mod` file via `cmd/mygo-patch` and passing `-tags=dotisle_mygo_fontfile`.
+Requires Windows x64 and Go `1.27.3` for full builds/tests. Never run a bare `go build` in `Go/settings-center` without first generating the patched MyGo `.mod` file via `cmd/mygo-patch` and passing `-tags=dotisle_mygo_fontfile`.
 
-### Recommended wrapper script
+### Recommended wrapper script (Windows)
 
 ```cmd
 cmd /c "cd /d Go\settings-center && build.cmd"
 ```
 
+### Cross-platform `gofmt` (module packages only) and `go vet` (used by `pre-commit` and CI)
+
+```bash
+python3 tools/pre_commit_go.py gofmt
+python3 tools/pre_commit_go.py vet
+```
+
 ### Equivalent step-by-step commands (PowerShell, from `Go/settings-center`)
 
 ```powershell
-# 1. Check formatting
-$unformatted = @(gofmt -l .)
+# 1. Check formatting (scoped to module packages, matching build.cmd and windows-cpp-release.yml)
+$fmtDirs = @('cmd','consent','desktop','docs','island','localapi','lyrics','mailbox','prefs','themes','ui')
+$fmtRoot = @(Get-ChildItem -File -Filter '*.go' | ForEach-Object Name)
+$unformatted = @(gofmt -l @fmtRoot @fmtDirs)
 if ($unformatted.Count -ne 0) { throw "gofmt would rewrite: $($unformatted -join ', ')" }
 
 # 2. Generate patched MyGo modfile

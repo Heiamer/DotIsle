@@ -1,11 +1,12 @@
 """Drive the shipped island's window procedures on a private pipe and data directory."""
+
 import argparse
 import ctypes
-from ctypes import wintypes as w
 import json
-from pathlib import Path
-import uuid
 import time
+import uuid
+from ctypes import wintypes as w
+from pathlib import Path
 
 from verify_pomodoro import Runtime
 from verify_unified_center import WindowCallback, stop, user, wait
@@ -38,11 +39,22 @@ def run(runtime, output):
     app.data.mkdir(parents=True)
     app.write_settings()  # Simulate an existing user with the old tutorial marked seen.
     settings = app.data / 'settings.json'
-    settings.write_text(json.dumps(dict(json.loads(settings.read_text(encoding='utf-8')),
-                                       Animation=False, IslandSizeMode='Classic',
-                                       ClickAnywhereExpand=True, HoverExpand=False,
-                                       SwipeActivities=True, HideTrigger='SwipeUp', SwipeUpHide=True,
-                                       AllowedSources=['DotIsle.VerifyPractice'])), encoding='utf-8')
+    settings.write_text(
+        json.dumps(
+            dict(
+                json.loads(settings.read_text(encoding='utf-8')),
+                Animation=False,
+                IslandSizeMode='Classic',
+                ClickAnywhereExpand=True,
+                HoverExpand=False,
+                SwipeActivities=True,
+                HideTrigger='SwipeUp',
+                SwipeUpHide=True,
+                AllowedSources=['DotIsle.VerifyPractice'],
+            )
+        ),
+        encoding='utf-8',
+    )
     owner = uuid.uuid4().hex
 
     def lesson(action, id=owner):
@@ -52,15 +64,15 @@ def run(runtime, output):
         wait(lambda: app.request('state').get('gesturePractice', {}).get('step') == target, target, 8)
 
     def drag(dx, dy):
-        time.sleep(.35)  # Let the native shape settle after the preceding click.
+        time.sleep(0.35)  # Let the native shape settle after the preceding click.
         r = app.request('state')['islandGeometry']['capsule']
         x, y = r['x'] + r['w'] / 2, r['y'] + r['h'] / 2
         # The island's message coordinates are its own layout pixels: this process is
         # DPI-virtualised, so scaling by GetDpiForWindow() here misses the capsule.
-        for msg, buttons, tx, ty in [(0x201, 1, x, y), (0x200, 1, x+dx, y+dy), (0x202, 0, x+dx, y+dy)]:
-            pos = (round(tx) & 0xffff) | ((round(ty) & 0xffff) << 16)
+        for msg, buttons, tx, ty in [(0x201, 1, x, y), (0x200, 1, x + dx, y + dy), (0x202, 0, x + dx, y + dy)]:
+            pos = (round(tx) & 0xFFFF) | ((round(ty) & 0xFFFF) << 16)
             assert user.PostMessageW(hwnd, msg, buttons, pos)
-            time.sleep(.03)
+            time.sleep(0.03)
 
     try:
         initial = app.launch()
@@ -69,8 +81,10 @@ def run(runtime, output):
         # Guarantee two real components even on a desktop without a running player.
         app.create({'mode': 'stopwatch'})
         app.create({'mode': 'stopwatch'})
-        initial = wait(lambda: (state if len((state := app.request('state'))['components']) > 1 else None),
-                       'two components for the horizontal gesture')
+        initial = wait(
+            lambda: state if len((state := app.request('state'))['components']) > 1 else None,
+            'two components for the horizontal gesture',
+        )
         hwnd = wait(lambda: input_window(app.process.pid), 'isolated island input window')
         assert lesson('start')['success']
         step('clickExpand')
@@ -78,16 +92,29 @@ def run(runtime, output):
         assert not lesson('finish')['success']
         assert not lesson('skip', 'unrelated-session')['success']
         assert not app.request('expand')['success']
-        assert app.request('testPointerClick', {'x': .5, 'y': .52})['success']
+        assert app.request('testPointerClick', {'x': 0.5, 'y': 0.52})['success']
         step('clickCollapse')
-        assert app.request('testPointerClick', {'x': .5, 'y': .38})['success']
+        assert app.request('testPointerClick', {'x': 0.5, 'y': 0.38})['success']
         step('swipe')
         drag(-130, 0)
         try:
             step('hide')
         except AssertionError as err:
             debug = app.request('state')
-            raise AssertionError({k: debug.get(k) for k in ('gesturePractice', 'activeComponent', 'components', 'expanded', 'islandGeometry', 'islandVisible', 'lastError')}) from err
+            raise AssertionError(
+                {
+                    k: debug.get(k)
+                    for k in (
+                        'gesturePractice',
+                        'activeComponent',
+                        'components',
+                        'expanded',
+                        'islandGeometry',
+                        'islandVisible',
+                        'lastError',
+                    )
+                }
+            ) from err
         assert app.request('state')['activeComponent'] == 'practice:second'
         drag(0, -12)  # Releasing inside the same capsule still must not click/expand it.
         same = app.request('state')
@@ -109,9 +136,20 @@ def run(runtime, output):
         assert app.launch()['settings']['GesturePracticeSeen']
         assert lesson('start')['success'], 'manual replay must remain available'
         assert lesson('cancel')['success']
-        return {'success': True, 'checks': ['old tutorial flag ignored', 'click expand and collapse',
-                 'drag between cards', 'upward drag ignored', 'right click hides', 'tray-only recovery gate', 'cancel restores',
-                 'skip survives restart', 'manual replay']}
+        return {
+            'success': True,
+            'checks': [
+                'old tutorial flag ignored',
+                'click expand and collapse',
+                'drag between cards',
+                'upward drag ignored',
+                'right click hides',
+                'tray-only recovery gate',
+                'cancel restores',
+                'skip survives restart',
+                'manual replay',
+            ],
+        }
     finally:
         stop(app)
 

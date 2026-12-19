@@ -24,6 +24,7 @@ class QuickBinding {
         Shortcut shortcut;
     };
     std::array<Entry, static_cast<size_t>(HotkeySlot::count)> slots{};
+
 public:
     static constexpr unsigned bit(HotkeySlot slot) { return 1u << static_cast<unsigned>(slot); }
     QuickBinding() = default;
@@ -43,14 +44,15 @@ class QuickDialog {
     HWND dialog{};
     std::wstring token;
     unsigned request = 0;
-    static INT_PTR CALLBACK procedure(HWND hwnd,UINT message,WPARAM key,LPARAM param);
+    static INT_PTR CALLBACK procedure(HWND hwnd, UINT message, WPARAM key, LPARAM param);
     void submit();
+
 public:
     explicit QuickDialog(Settings& owner) : settings(owner) {}
     ~QuickDialog() { close(); }
     HWND open(bool show = true);
     void close();
     void receive();
-    bool translate(MSG& message) { return dialog && IsDialogMessageW(dialog,&message); }
+    bool translate(MSG& message) { return dialog && IsDialogMessageW(dialog, &message); }
 };
-}
+} // namespace island

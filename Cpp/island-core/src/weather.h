@@ -4,7 +4,8 @@
 
 namespace island {
 class Weather {
-    using Request = winrt::Windows::Foundation::IAsyncOperationWithProgress<winrt::hstring, winrt::Windows::Web::Http::HttpProgress>;
+    using Request = winrt::Windows::Foundation::IAsyncOperationWithProgress<winrt::hstring,
+                                                                            winrt::Windows::Web::Http::HttpProgress>;
     Request pending{nullptr};
     Text city;
     Object reading{nullptr};
@@ -12,24 +13,72 @@ class Weather {
 
     void cancel() noexcept {
         if (!pending) return;
-        try { pending.Cancel(); } catch (...) {}
+        try {
+            pending.Cancel();
+        } catch (...) {}
         pending = nullptr;
     }
 
     // Translate wttr.in's World Weather Online codes to the overview's WMO codes.
     static int condition(int code) {
         switch (code) {
-        case 113: return 0;
-        case 116: case 119: case 122: return 3;
-        case 143: case 248: case 260: return 45;
-        case 176: case 263: case 266: case 281: case 284: case 293: case 296:
-        case 299: case 302: case 305: case 308: case 311: case 314: return 61;
-        case 179: case 182: case 185: case 227: case 230: case 317: case 320:
-        case 323: case 326: case 329: case 332: case 335: case 338: case 350:
-        case 362: case 365: case 368: case 371: case 374: case 377: return 71;
-        case 353: case 356: case 359: return 80;
-        case 200: case 386: case 389: case 392: case 395: return 95;
-        default: return -1;
+        case 113:
+            return 0;
+        case 116:
+        case 119:
+        case 122:
+            return 3;
+        case 143:
+        case 248:
+        case 260:
+            return 45;
+        case 176:
+        case 263:
+        case 266:
+        case 281:
+        case 284:
+        case 293:
+        case 296:
+        case 299:
+        case 302:
+        case 305:
+        case 308:
+        case 311:
+        case 314:
+            return 61;
+        case 179:
+        case 182:
+        case 185:
+        case 227:
+        case 230:
+        case 317:
+        case 320:
+        case 323:
+        case 326:
+        case 329:
+        case 332:
+        case 335:
+        case 338:
+        case 350:
+        case 362:
+        case 365:
+        case 368:
+        case 371:
+        case 374:
+        case 377:
+            return 71;
+        case 353:
+        case 356:
+        case 359:
+            return 80;
+        case 200:
+        case 386:
+        case 389:
+        case 392:
+        case 395:
+            return 95;
+        default:
+            return -1;
         }
     }
 
@@ -44,20 +93,21 @@ public:
             return degrees;
         };
         Object result;
-        result.SetNamedValue(L"city",str(name));
-        result.SetNamedValue(L"temperature",num(temperature(field(current,L"temp_C"))));
-        result.SetNamedValue(L"code",num(condition(_wtoi(field(current,L"weatherCode").c_str()))));
-        auto days = root.GetNamedArray(L"weather",Array{});
+        result.SetNamedValue(L"city", str(name));
+        result.SetNamedValue(L"temperature", num(temperature(field(current, L"temp_C"))));
+        result.SetNamedValue(L"code", num(condition(_wtoi(field(current, L"weatherCode").c_str()))));
+        auto days = root.GetNamedArray(L"weather", Array{});
         if (days.Size()) {
             auto today = days.GetObjectAt(0);
-            auto astronomy = today.GetNamedArray(L"astronomy",Array{});
+            auto astronomy = today.GetNamedArray(L"astronomy", Array{});
             if (astronomy.Size()) {
-                for (auto key : {L"sunrise", L"sunset"}) result.SetNamedValue(key,str(field(astronomy.GetObjectAt(0),key)));
+                for (auto key : {L"sunrise", L"sunset"})
+                    result.SetNamedValue(key, str(field(astronomy.GetObjectAt(0), key)));
             }
-            auto high = field(today,L"maxtempC"), low = field(today,L"mintempC");
+            auto high = field(today, L"maxtempC"), low = field(today, L"mintempC");
             if (!high.empty() && !low.empty()) {
-                result.SetNamedValue(L"high",num(temperature(high)));
-                result.SetNamedValue(L"low",num(temperature(low)));
+                result.SetNamedValue(L"high", num(temperature(high)));
+                result.SetNamedValue(L"low", num(temperature(low)));
             }
         }
         return result;
@@ -90,16 +140,17 @@ public:
         } catch (...) {
             cancel();
             next = now + 2 * 60000;
-            if (reading && now < expires) reading.SetNamedValue(L"stale",flag(true));
+            if (reading && now < expires)
+                reading.SetNamedValue(L"stale", flag(true));
             else {
                 reading = Object{};
-                reading.SetNamedValue(L"city",str(city));
-                reading.SetNamedValue(L"error",str(L"天气获取失败，将自动重试"));
+                reading.SetNamedValue(L"city", str(city));
+                reading.SetNamedValue(L"error", str(L"天气获取失败，将自动重试"));
             }
         }
         return true;
     }
-    int temperature() const { return reading ? static_cast<int>(reading.GetNamedNumber(L"temperature",-999)) : -999; }
+    int temperature() const { return reading ? static_cast<int>(reading.GetNamedNumber(L"temperature", -999)) : -999; }
     Object snapshot() const { return reading; }
 };
-}
+} // namespace island

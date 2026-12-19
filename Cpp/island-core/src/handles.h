@@ -43,15 +43,12 @@ public:
     }
 
 private:
-    static HANDLE normalize(HANDLE h) noexcept {
-        return (h && h != INVALID_HANDLE_VALUE) ? h : nullptr;
-    }
+    static HANDLE normalize(HANDLE h) noexcept { return (h && h != INVALID_HANDLE_VALUE) ? h : nullptr; }
     HANDLE handle_ = nullptr;
 };
 
 /// 统一 GDI 对象 RAII 守卫（用于 HRGN / HBITMAP / HBRUSH 等；交权给 SetWindowRgn 时调用 release()）。
-template <typename T>
-class UniqueGdiObj {
+template <typename T> class UniqueGdiObj {
 public:
     UniqueGdiObj() noexcept = default;
     explicit UniqueGdiObj(T obj) noexcept : obj_(obj) {}
@@ -164,9 +161,13 @@ public:
         if (key_ && key_ != k) RegCloseKey(key_);
         key_ = k;
     }
-    HKEY* put() noexcept { reset(); return &key_; }
+    HKEY* put() noexcept {
+        reset();
+        return &key_;
+    }
     HKEY get() const noexcept { return key_; }
     explicit operator bool() const noexcept { return key_ != nullptr; }
+
 private:
     HKEY key_ = nullptr;
 };
@@ -192,8 +193,8 @@ inline bool applyWindowRegion(HWND hwnd, const WindowRegionKey& key, WindowRegio
 
     if (key.hasSecond) {
         UniqueGdiObj<HRGN> extra(key.secondElliptic
-            ? CreateEllipticRgn(key.l2, key.t2, key.r2 + 1, key.b2 + 1)
-            : CreateRoundRectRgn(key.l2, key.t2, key.r2 + 1, key.b2 + 1, key.d2, key.d2));
+                                     ? CreateEllipticRgn(key.l2, key.t2, key.r2 + 1, key.b2 + 1)
+                                     : CreateRoundRectRgn(key.l2, key.t2, key.r2 + 1, key.b2 + 1, key.d2, key.d2));
         if (extra) {
             CombineRgn(primary.get(), primary.get(), extra.get(), RGN_OR);
         }

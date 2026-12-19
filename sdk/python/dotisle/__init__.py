@@ -16,6 +16,7 @@
     client.timer_create(mode="countdown", name="构建计时", duration=300, start_paused=True)
     client.update_setting("SettingsTheme", "Dark")
 """
+
 from __future__ import annotations
 
 import base64
@@ -33,41 +34,155 @@ API_VERSION = 1
 
 # 与 Go/settings-center/localapi/commands.go 的 featureCommands 保持一致。
 COMMANDS: dict[str, tuple[str, ...]] = {
-    "island": ("toggleVisibility", "expand", "collapse", "islandSelect", "islandCycle", "dismissNotice",
-               "islandPreview", "updatePersistent", "gesturePractice"),
+    "island": (
+        "toggleVisibility",
+        "expand",
+        "collapse",
+        "islandSelect",
+        "islandCycle",
+        "dismissNotice",
+        "islandPreview",
+        "updatePersistent",
+        "gesturePractice",
+    ),
     "media": ("media", "favorite", "neteaseEnableSilent", "playbackProgressPreview", "musicLayoutPreview"),
-    "timers": ("timerCreate", "timerAction", "timerWorkflowEdit", "workflowTemplateSave",
-               "workflowTemplateDelete", "focusResume", "focusResumeDismiss"),
-    "todos": ("todos", "todoSave", "todoRestore", "todoComplete", "todoDelete", "todoSnooze",
-              "quickReminderPreview", "quickReminderCommit"),
-    "notifications": ("toggleNotifications", "notificationPreview", "notificationRecheck", "notificationSourceIcon",
-                      "historyClear", "historyOpen", "historyMarkRead", "historyMarkAllRead", "historyDismiss",
-                      "soundPreview", "deviceSoundPreview", "devicePreview", "osdPreview",
-                      "soundSelect", "resetBuiltinSounds", "appRuleSave", "appRuleAction",
-                      "appRuleClearUsage", "foregroundInfo"),
-    "system": ("toggleMicMute", "widgetVolume", "weatherSetCity", "weatherLocate", "weatherRefresh",
-               "collectLogs", "synchronize", "clearError"),
-    "settings": ("settings", "settingsFocus", "settingsNotifications", "update", "resetMotion", "resetAppearance",
-                 "resetSettingsColors", "toggleAutoStart"),
-    "extensions": ("extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure",
-                   "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger",
-                   "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"),
-    "widgets": ("widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "overviewWidgetSet",
-                "overviewWidgetRemove"),
-    "updates": ("updateChannel", "updateSource", "updateCheck", "updateDownload", "updateCancel",
-                "updateReview", "updateInstall"),
+    "timers": (
+        "timerCreate",
+        "timerAction",
+        "timerWorkflowEdit",
+        "workflowTemplateSave",
+        "workflowTemplateDelete",
+        "focusResume",
+        "focusResumeDismiss",
+    ),
+    "todos": (
+        "todos",
+        "todoSave",
+        "todoRestore",
+        "todoComplete",
+        "todoDelete",
+        "todoSnooze",
+        "quickReminderPreview",
+        "quickReminderCommit",
+    ),
+    "notifications": (
+        "toggleNotifications",
+        "notificationPreview",
+        "notificationRecheck",
+        "notificationSourceIcon",
+        "historyClear",
+        "historyOpen",
+        "historyMarkRead",
+        "historyMarkAllRead",
+        "historyDismiss",
+        "soundPreview",
+        "deviceSoundPreview",
+        "devicePreview",
+        "osdPreview",
+        "soundSelect",
+        "resetBuiltinSounds",
+        "appRuleSave",
+        "appRuleAction",
+        "appRuleClearUsage",
+        "foregroundInfo",
+    ),
+    "system": (
+        "toggleMicMute",
+        "widgetVolume",
+        "weatherSetCity",
+        "weatherLocate",
+        "weatherRefresh",
+        "collectLogs",
+        "synchronize",
+        "clearError",
+    ),
+    "settings": (
+        "settings",
+        "settingsFocus",
+        "settingsNotifications",
+        "update",
+        "resetMotion",
+        "resetAppearance",
+        "resetSettingsColors",
+        "toggleAutoStart",
+    ),
+    "extensions": (
+        "extensionSetEnabled",
+        "reminderPluginConfigure",
+        "hydrationRecord",
+        "aiQuotaConfigure",
+        "aiQuotaRefresh",
+        "aiQuotaSourceAdd",
+        "aiQuotaSourceRemove",
+        "aiQuotaSourceTrigger",
+        "pluginInstall",
+        "pluginEnable",
+        "pluginRemove",
+        "pluginActionInvoke",
+    ),
+    "widgets": (
+        "widgetAdd",
+        "widgetUpdate",
+        "widgetRemove",
+        "widgetLaunch",
+        "overviewWidgetSet",
+        "overviewWidgetRemove",
+    ),
+    "updates": (
+        "updateChannel",
+        "updateSource",
+        "updateCheck",
+        "updateDownload",
+        "updateCancel",
+        "updateReview",
+        "updateInstall",
+    ),
 }
 
 BUILTIN_ICONS = (
-    "check", "success", "info", "warning", "error", "fail", "download", "upload",
-    "music", "bell", "star", "heart", "folder", "file", "link", "play", "pause",
-    "stop", "refresh", "sync", "loading", "settings", "weather", "battery",
-    "calendar", "lock", "mail", "chat", "rocket", "code", "timer", "home",
+    "check",
+    "success",
+    "info",
+    "warning",
+    "error",
+    "fail",
+    "download",
+    "upload",
+    "music",
+    "bell",
+    "star",
+    "heart",
+    "folder",
+    "file",
+    "link",
+    "play",
+    "pause",
+    "stop",
+    "refresh",
+    "sync",
+    "loading",
+    "settings",
+    "weather",
+    "battery",
+    "calendar",
+    "lock",
+    "mail",
+    "chat",
+    "rocket",
+    "code",
+    "timer",
+    "home",
 )
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}[a-z0-9]$|^[a-z0-9]$")
-_IMAGE_MIMES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-                ".bmp": "image/bmp", ".gif": "image/gif", ".ico": "image/x-icon"}
+_IMAGE_MIMES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".bmp": "image/bmp",
+    ".gif": "image/gif",
+    ".ico": "image/x-icon",
+}
 
 
 class DotIsleError(RuntimeError):
@@ -103,8 +218,9 @@ def icon_from_file(path: str | os.PathLike[str]) -> str:
     return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
 
 
-def find_endpoint(data_dir: str | os.PathLike[str] | None = None,
-                  endpoint_file: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+def find_endpoint(
+    data_dir: str | os.PathLike[str] | None = None, endpoint_file: str | os.PathLike[str] | None = None
+) -> dict[str, Any]:
     """读取 api-endpoint.json。未指定时依次检查 DOTISLE_DATA、./Data 与 %APPDATA%\\DotIsle\\V3。"""
     candidates: list[Path] = []
     if endpoint_file:
@@ -130,8 +246,13 @@ def find_endpoint(data_dir: str | os.PathLike[str] | None = None,
 class DotIsleClient:
     """点屿本地 API 客户端。token 只保存在内存中，不会被记录到日志。"""
 
-    def __init__(self, data_dir: str | os.PathLike[str] | None = None, *,
-                 endpoint: dict[str, Any] | None = None, timeout: float = 20.0):
+    def __init__(
+        self,
+        data_dir: str | os.PathLike[str] | None = None,
+        *,
+        endpoint: dict[str, Any] | None = None,
+        timeout: float = 20.0,
+    ):
         self._discovery = endpoint or find_endpoint(data_dir)
         self._timeout = timeout
 
@@ -191,8 +312,13 @@ class DotIsleClient:
             return {str(group): [str(name) for name in names] for group, names in commands.items()}
         return {group: list(names) for group, names in COMMANDS.items()}
 
-    def wait_state(self, predicate: Callable[[dict[str, Any]], bool] | None = None, *,
-                   timeout: float = 20.0, interval: float = 0.25) -> dict[str, Any] | None:
+    def wait_state(
+        self,
+        predicate: Callable[[dict[str, Any]], bool] | None = None,
+        *,
+        timeout: float = 20.0,
+        interval: float = 0.25,
+    ) -> dict[str, Any] | None:
         """轮询 state()，直到 predicate(state) 为真；未提供 predicate 时返回首个状态。超时返回 None。"""
         deadline = time.monotonic() + timeout
         while True:
@@ -204,11 +330,22 @@ class DotIsleClient:
             time.sleep(interval)
 
     # ---- 展示条目 ----
-    def push(self, id: str, title: str, detail: str = "", *, ttl_seconds: int = 15,
-             icon: str | None = None, progress: float | None = None,
-             indeterminate: bool = False, link: str | None = None,
-             url: str | None = None, path: str | None = None,
-             options: Iterable[str] | None = None, activate: bool = True) -> dict[str, Any]:
+    def push(
+        self,
+        id: str,
+        title: str,
+        detail: str = "",
+        *,
+        ttl_seconds: int = 15,
+        icon: str | None = None,
+        progress: float | None = None,
+        indeterminate: bool = False,
+        link: str | None = None,
+        url: str | None = None,
+        path: str | None = None,
+        options: Iterable[str] | None = None,
+        activate: bool = True,
+    ) -> dict[str, Any]:
         """新增或更新展示条目。
 
         icon 支持内置图标名（builtin_icon）、本地图片路径或 icon_from_file 生成的 base64。
@@ -249,8 +386,9 @@ class DotIsleClient:
     def remove(self, id: str) -> dict[str, Any]:
         return self._request("DELETE", "/api/v1/display/" + id)
 
-    def wait_action(self, display_id: str | None = None, *, after_sequence: int = 0,
-                    timeout: float = 20.0, interval: float = 0.25) -> dict[str, Any] | None:
+    def wait_action(
+        self, display_id: str | None = None, *, after_sequence: int = 0, timeout: float = 20.0, interval: float = 0.25
+    ) -> dict[str, Any] | None:
         """等待用户在展开卡片上点击选项。返回 {sequence,id,index,option}，超时返回 None。"""
         deadline = time.monotonic() + timeout
         while True:
@@ -276,8 +414,15 @@ class DotIsleClient:
 
     def set_island_state(self, state: str) -> dict[str, Any]:
         """state 为 expanded / collapsed / toggle（visible、hidden 等价于 toggle）。"""
-        actions = {"expanded": "expand", "expand": "expand", "collapsed": "collapse", "collapse": "collapse",
-                   "toggle": "toggleVisibility", "visible": "toggleVisibility", "hidden": "toggleVisibility"}
+        actions = {
+            "expanded": "expand",
+            "expand": "expand",
+            "collapsed": "collapse",
+            "collapse": "collapse",
+            "toggle": "toggleVisibility",
+            "visible": "toggleVisibility",
+            "hidden": "toggleVisibility",
+        }
         name = actions.get(state.lower())
         if not name:
             raise ValueError("state 需要 expanded、collapsed 或 toggle")
@@ -343,36 +488,59 @@ class DotIsleClient:
         return self.command("musicLayoutPreview", _compact(options))
 
     # ---- 计时器 / 专注 / 流程 ----
-    def timer_create(self, mode: str = "countdown", name: str = "", *,
-                     duration: int | None = None, focus: int | None = None, rest: int | None = None,
-                     rounds: int | None = None, start_paused: bool = False, todo_id: str | None = None,
-                     stages: list[dict[str, Any]] | None = None, template_id: str | None = None,
-                     count_up: bool | None = None) -> dict[str, Any]:
+    def timer_create(
+        self,
+        mode: str = "countdown",
+        name: str = "",
+        *,
+        duration: int | None = None,
+        focus: int | None = None,
+        rest: int | None = None,
+        rounds: int | None = None,
+        start_paused: bool = False,
+        todo_id: str | None = None,
+        stages: list[dict[str, Any]] | None = None,
+        template_id: str | None = None,
+        count_up: bool | None = None,
+    ) -> dict[str, Any]:
         """创建计时器。mode 为 countdown / pomodoro / stopwatch / workflow。
 
         workflow 需提供 stages（2–12 个 {"name":..., "seconds":...}）；pomodoro 可提供 focus/rest/rounds。
         """
-        payload: dict[str, Any] = _compact({"mode": mode, "name": name or None, "duration": duration,
-                                            "focus": focus, "rest": rest, "rounds": rounds,
-                                            "todoId": todo_id, "stages": stages, "templateId": template_id,
-                                            "countUp": count_up})
+        payload: dict[str, Any] = _compact(
+            {
+                "mode": mode,
+                "name": name or None,
+                "duration": duration,
+                "focus": focus,
+                "rest": rest,
+                "rounds": rounds,
+                "todoId": todo_id,
+                "stages": stages,
+                "templateId": template_id,
+                "countUp": count_up,
+            }
+        )
         if start_paused:
             payload["startPaused"] = True
         return self.command("timerCreate", payload)
 
-    def timer_action(self, timer_id: str, action: str, *, revision: float | None = None,
-                     count_up: bool | None = None, **fields: Any) -> dict[str, Any]:
+    def timer_action(
+        self, timer_id: str, action: str, *, revision: float | None = None, count_up: bool | None = None, **fields: Any
+    ) -> dict[str, Any]:
         """操作计时器。action 为 resume / pause / toggle / reset / restart / delete / lap / skip / end /
         extend5 / next / direction（direction 需 count_up）。提供 revision 可防止并发修改。"""
         payload = _compact({"id": timer_id, "action": action, "revision": revision, "countUp": count_up, **fields})
         return self.command("timerAction", payload)
 
-    def timer_workflow_edit(self, timer_id: str, stages: list[dict[str, Any]], *,
-                            revision: float | None = None) -> dict[str, Any]:
+    def timer_workflow_edit(
+        self, timer_id: str, stages: list[dict[str, Any]], *, revision: float | None = None
+    ) -> dict[str, Any]:
         return self.command("timerWorkflowEdit", _compact({"id": timer_id, "stages": stages, "revision": revision}))
 
-    def workflow_template_save(self, name: str, stages: list[dict[str, Any]], *,
-                               template_id: str | None = None) -> dict[str, Any]:
+    def workflow_template_save(
+        self, name: str, stages: list[dict[str, Any]], *, template_id: str | None = None
+    ) -> dict[str, Any]:
         return self.command("workflowTemplateSave", _compact({"id": template_id, "name": name, "stages": stages}))
 
     def workflow_template_delete(self, template_id: str) -> dict[str, Any]:
@@ -396,12 +564,29 @@ class DotIsleClient:
         """返回 {"todos": [...], "today": "YYYY-MM-DD"}。"""
         return self.command("todos")
 
-    def todo_save(self, title: str, *, todo_id: str | None = None, content: str | None = None,
-                  date: str | None = None, time: str | None = None, daily: bool | None = None,
-                  color: str | None = None) -> dict[str, Any]:
+    def todo_save(
+        self,
+        title: str,
+        *,
+        todo_id: str | None = None,
+        content: str | None = None,
+        date: str | None = None,
+        time: str | None = None,
+        daily: bool | None = None,
+        color: str | None = None,
+    ) -> dict[str, Any]:
         """新增或更新待办（更新时传 todo_id）。date 为 YYYY-MM-DD，time 为 HH:MM。"""
-        payload = _compact({"id": todo_id or "", "title": title, "content": content, "date": date,
-                            "time": time, "daily": daily, "color": color})
+        payload = _compact(
+            {
+                "id": todo_id or "",
+                "title": title,
+                "content": content,
+                "date": date,
+                "time": time,
+                "daily": daily,
+                "color": color,
+            }
+        )
         return self.command("todoSave", payload)
 
     def todo_restore(self, task: dict[str, Any]) -> dict[str, Any]:
@@ -424,8 +609,10 @@ class DotIsleClient:
 
     def quick_reminder_commit(self, preview_token: str, client_request_id: str | None = None) -> dict[str, Any]:
         """提交快速提醒预览。client_request_id 用于幂等去重，省略时使用 preview_token。"""
-        return self.command("quickReminderCommit", {"previewToken": preview_token,
-                                                    "clientRequestId": client_request_id or preview_token})
+        return self.command(
+            "quickReminderCommit",
+            {"previewToken": preview_token, "clientRequestId": client_request_id or preview_token},
+        )
 
     # ---- 通知、提示与音效 ----
     def toggle_notifications(self) -> dict[str, Any]:
@@ -464,14 +651,33 @@ class DotIsleClient:
     def reset_builtin_sounds(self) -> dict[str, Any]:
         return self.command("resetBuiltinSounds")
 
-    def app_rule_save(self, executable_path: str, *, name: str = "", message: str = "",
-                      trigger: str = "enter", enabled: bool = True, cooldown_minutes: int = 30,
-                      threshold_minutes: int = 60, rule_id: str | None = None,
-                      revision: float | None = None) -> dict[str, Any]:
+    def app_rule_save(
+        self,
+        executable_path: str,
+        *,
+        name: str = "",
+        message: str = "",
+        trigger: str = "enter",
+        enabled: bool = True,
+        cooldown_minutes: int = 30,
+        threshold_minutes: int = 60,
+        rule_id: str | None = None,
+        revision: float | None = None,
+    ) -> dict[str, Any]:
         """新增或更新应用提醒规则。trigger 为 enter / foregroundDaily。"""
-        payload = _compact({"id": rule_id, "name": name, "message": message, "executablePath": executable_path,
-                            "trigger": trigger, "enabled": bool(enabled), "cooldownMinutes": cooldown_minutes,
-                            "thresholdMinutes": threshold_minutes, "revision": revision})
+        payload = _compact(
+            {
+                "id": rule_id,
+                "name": name,
+                "message": message,
+                "executablePath": executable_path,
+                "trigger": trigger,
+                "enabled": bool(enabled),
+                "cooldownMinutes": cooldown_minutes,
+                "thresholdMinutes": threshold_minutes,
+                "revision": revision,
+            }
+        )
         return self.command("appRuleSave", payload)
 
     def app_rule_action(self, rule_id: str, action: str, *, revision: float | None = None) -> dict[str, Any]:
@@ -512,8 +718,9 @@ class DotIsleClient:
         return self.command("clearError")
 
     # ---- 设置 ----
-    def open_settings(self, page: str | None = None, action: str | None = None,
-                      target_id: str | None = None) -> dict[str, Any]:
+    def open_settings(
+        self, page: str | None = None, action: str | None = None, target_id: str | None = None
+    ) -> dict[str, Any]:
         """打开控制中心指定页面，例如 page="extensions"。action 支持 widgetConfigure、todoEdit。"""
         return self.command("settings", _compact({"page": page, "action": action, "id": target_id}) or {})
 
@@ -541,13 +748,27 @@ class DotIsleClient:
         """开关内置扩展。extension_id 为 mail / widgets / quota / hydration / sedentary。"""
         return self.command("extensionSetEnabled", {"id": extension_id, "enabled": bool(enabled)})
 
-    def reminder_plugin_configure(self, extension_id: str, *, enabled: bool | None = None,
-                                  minutes: int | None = None, goal_ml: float | None = None,
-                                  daily_goal_ml: float | None = None,
-                                  serving_ml: float | None = None) -> dict[str, Any]:
+    def reminder_plugin_configure(
+        self,
+        extension_id: str,
+        *,
+        enabled: bool | None = None,
+        minutes: int | None = None,
+        goal_ml: float | None = None,
+        daily_goal_ml: float | None = None,
+        serving_ml: float | None = None,
+    ) -> dict[str, Any]:
         """配置提醒扩展（hydration / sedentary）。"""
-        payload = _compact({"id": extension_id, "enabled": enabled, "minutes": minutes, "goalMl": goal_ml,
-                            "dailyGoalMl": daily_goal_ml, "servingMl": serving_ml})
+        payload = _compact(
+            {
+                "id": extension_id,
+                "enabled": enabled,
+                "minutes": minutes,
+                "goalMl": goal_ml,
+                "dailyGoalMl": daily_goal_ml,
+                "servingMl": serving_ml,
+            }
+        )
         return self.command("reminderPluginConfigure", payload)
 
     def hydration_record(self) -> dict[str, Any]:
@@ -584,14 +805,27 @@ class DotIsleClient:
         return self.command("pluginActionInvoke", {"pluginId": plugin_id, "surface": surface, "actionId": action_id})
 
     # ---- 桌面组件与概览组件 ----
-    def widget_add(self, kind: str, *, size: str | None = None, config: dict[str, Any] | None = None,
-                   widget_id: str | None = None, **fields: Any) -> dict[str, Any]:
+    def widget_add(
+        self,
+        kind: str,
+        *,
+        size: str | None = None,
+        config: dict[str, Any] | None = None,
+        widget_id: str | None = None,
+        **fields: Any,
+    ) -> dict[str, Any]:
         """添加桌面组件。fields 可传其他组件字段（如 pluginId、city 等）。"""
         payload = _compact({"kind": kind, "size": size, "config": config, "id": widget_id, **fields})
         return self.command("widgetAdd", payload)
 
-    def widget_update(self, widget_id: str, *, patch: dict[str, Any] | None = None,
-                      config_patch: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
+    def widget_update(
+        self,
+        widget_id: str,
+        *,
+        patch: dict[str, Any] | None = None,
+        config_patch: dict[str, Any] | None = None,
+        **fields: Any,
+    ) -> dict[str, Any]:
         """更新桌面组件。config_patch 会合并进组件现有 config。"""
         payload: dict[str, Any] = {"id": widget_id}
         if patch:
@@ -608,8 +842,9 @@ class DotIsleClient:
         """启动 launcher 类型桌面组件。"""
         return self.command("widgetLaunch", {"id": widget_id})
 
-    def overview_widget_set(self, kind: str, *, config: dict[str, Any] | None = None,
-                            widget_id: str | None = None) -> dict[str, Any]:
+    def overview_widget_set(
+        self, kind: str, *, config: dict[str, Any] | None = None, widget_id: str | None = None
+    ) -> dict[str, Any]:
         payload = _compact({"kind": kind, "config": config or {}, "id": widget_id})
         return self.command("overviewWidgetSet", payload)
 

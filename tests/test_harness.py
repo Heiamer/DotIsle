@@ -1,12 +1,13 @@
 """Unit tests for shared test helpers in tests/_harness.py."""
+
 from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -240,15 +241,11 @@ class ConsentAndSettingsTests(unittest.TestCase):
             runtime = root / "runtime"
             data.mkdir()
             (runtime / "Assets").mkdir(parents=True)
-            (runtime / "Assets" / "RuntimeFiles.json").write_text(
-                json.dumps({"version": "5.6.2"}), encoding="utf-8"
-            )
+            (runtime / "Assets" / "RuntimeFiles.json").write_text(json.dumps({"version": "5.6.2"}), encoding="utf-8")
 
             path = write_consent(data, runtime)
             payload = json.loads(path.read_text(encoding="utf-8"))
-            expected_sha = hashlib.sha256(
-                CONSENT_DISCLAIMER.read_text(encoding="utf-8").encode()
-            ).hexdigest()
+            expected_sha = hashlib.sha256(CONSENT_DISCLAIMER.read_text(encoding="utf-8").encode()).hexdigest()
             self.assertEqual(payload["appVersion"], "5.6.2")
             self.assertEqual(payload["revision"], CONSENT_REVISION)
             self.assertEqual(payload["sha256"], expected_sha)

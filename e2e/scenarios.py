@@ -1,22 +1,46 @@
 """Release scenarios and their declared coverage."""
-from dataclasses import dataclass
+
 import hashlib
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import time
 import zipfile
+from dataclasses import dataclass
+from pathlib import Path
 
 from PIL import ImageChops
-
-from rig import capture, check_png, close_window, owner, read, rect, require, wait, write
+from rig import capture, close_window, owner, read, rect, require, write
 
 MODULES = ('core', 'desktop')
-KINDS = ('clock', 'calendar', 'todos', 'focus', 'music', 'system', 'note', 'anniversary', 'weather',
-         'today', 'battery', 'storage', 'worldClock', 'launcher', 'focusStats', 'wireless', 'schedule',
-         'screenTime', 'photoFrame', 'dropzone', 'systemPro', 'analogClock', 'activityRings',
-         'quickDock', 'quote', 'appFolder')
+KINDS = (
+    'clock',
+    'calendar',
+    'todos',
+    'focus',
+    'music',
+    'system',
+    'note',
+    'anniversary',
+    'weather',
+    'today',
+    'battery',
+    'storage',
+    'worldClock',
+    'launcher',
+    'focusStats',
+    'wireless',
+    'schedule',
+    'screenTime',
+    'photoFrame',
+    'dropzone',
+    'systemPro',
+    'analogClock',
+    'activityRings',
+    'quickDock',
+    'quote',
+    'appFolder',
+)
 CASES = []
 
 
@@ -52,6 +76,7 @@ def case(name, modules, features, *, method='release', runtime=True):
     def register(function):
         CASES.append(Case(name, tuple(modules.split()), features, method, runtime, function))
         return function
+
     return register
 
 
@@ -67,29 +92,48 @@ def inventory(directory, version):
     expected = manifest['files'] | {'Assets/RuntimeFiles.json': sha(path)}
     actual = {}
     for item in directory.rglob('*'):
-        require(not item.is_symlink() and not getattr(item, 'is_junction', lambda: False)(),
-                f'Reparse point in runtime: {item.name}')
+        require(
+            not item.is_symlink() and not getattr(item, 'is_junction', lambda: False)(),
+            f'Reparse point in runtime: {item.name}',
+        )
         if not item.is_file():
             continue
         relative = item.relative_to(directory)
-        forbidden = {'data', 'logs', 'outputs', 'figma-ref', 'target', 'tests', '.git', '.env',
-                     'settings.json', 'desktop-widgets.json', 'consent.json', 'preferences.json'}
-        require(not (set(p.casefold() for p in relative.parts) & forbidden) and
-                item.suffix.lower() not in {'.log', '.key', '.pem', '.p12', '.pfx', '.dpapi', '.db', '.pyc'},
-                f'Unexpected private or test content: {relative}')
+        forbidden = {
+            'data',
+            'logs',
+            'outputs',
+            'figma-ref',
+            'target',
+            'tests',
+            '.git',
+            '.env',
+            'settings.json',
+            'desktop-widgets.json',
+            'consent.json',
+            'preferences.json',
+        }
+        require(
+            not (set(p.casefold() for p in relative.parts) & forbidden)
+            and item.suffix.lower() not in {'.log', '.key', '.pem', '.p12', '.pfx', '.dpapi', '.db', '.pyc'},
+            f'Unexpected private or test content: {relative}',
+        )
         actual[relative.as_posix()] = sha(item)
     require(actual == expected, f'RuntimeFiles inventory mismatch: {set(actual) ^ set(expected)}')
-    require({p.name for p in directory.glob('dotisle_*.dll')} == {f'dotisle_{m}.dll' for m in MODULES},
-            'Unexpected DLL inventory')
+    require(
+        {p.name for p in directory.glob('dotisle_*.dll')} == {f'dotisle_{m}.dll' for m in MODULES},
+        'Unexpected DLL inventory',
+    )
     return actual
 
 
 def safe_entry(name, root):
     # Windows aliases trailing separators and spaces. Reject alternate spellings before extraction.
     pieces = name.rstrip('/').split('/')
-    return pieces[0] == root and all(piece and piece not in ('.', '..') and
-                                   piece == piece.rstrip(' .') and ':' not in piece and
-                                   chr(92) not in piece for piece in pieces)
+    return pieces[0] == root and all(
+        piece and piece not in ('.', '..') and piece == piece.rstrip(' .') and ':' not in piece and chr(92) not in piece
+        for piece in pieces
+    )
 
 
 def extract_zip(release, target):
@@ -99,8 +143,10 @@ def extract_zip(release, target):
         names = [entry.filename.casefold() for entry in entries]
         require(len(names) == len(set(names)), 'Duplicate ZIP paths')
         for entry in entries:
-            require(safe_entry(entry.filename, root) and
-                not stat.S_ISLNK(entry.external_attr >> 16), f'Unsafe ZIP path: {entry.filename}')
+            require(
+                safe_entry(entry.filename, root) and not stat.S_ISLNK(entry.external_attr >> 16),
+                f'Unsafe ZIP path: {entry.filename}',
+            )
         archive.extractall(target)
     return target / root
 
@@ -116,8 +162,10 @@ def package(release, rig):
         require(checks[name] == digest.lower(), f'Hash mismatch for {name}')
     require({release.zip.name, release.seven.name} <= checks.keys(), 'Both archives need SHA-256 entries')
     older = release.directory / f'LyricIsland-{release.version}-SHA256.txt'
-    require(older.read_text(encoding='utf-8-sig').split() == [checks[release.zip.name], release.zip.name],
-            'ZIP compatibility checksum mismatch')
+    require(
+        older.read_text(encoding='utf-8-sig').split() == [checks[release.zip.name], release.zip.name],
+        'ZIP compatibility checksum mismatch',
+    )
     expected = inventory(release.runtime, release.version)
     expanded = extract_zip(release, rig.scratch)
     require(inventory(expanded, release.version) == expected, 'ZIP differs from the runtime directory')
@@ -129,8 +177,10 @@ def package(release, rig):
     listing = subprocess.check_output([tar, '-tf', str(release.seven)], timeout=30, encoding='utf-8')
     require(all(safe_entry(n, release.runtime.name) for n in listing.splitlines()), 'Unsafe 7z paths')
     names = [n for n in listing.splitlines() if not n.endswith('/')]
-    require(sorted(names) == sorted(f'{release.runtime.name}/{p}' for p in expected),
-            '7z file listing differs from RuntimeFiles')
+    require(
+        sorted(names) == sorted(f'{release.runtime.name}/{p}' for p in expected),
+        '7z file listing differs from RuntimeFiles',
+    )
     subprocess.run([tar, '-xf', str(release.seven), '-C', str(seven)], timeout=45, check=True)
     require(inventory(seven / release.runtime.name, release.version) == expected, '7z content differs from ZIP')
     write(rig.evidence / 'inventory.json', expected)
@@ -147,14 +197,19 @@ def installed_smoke(release, rig):
     require(bounds[2] > bounds[0] and bounds[3] > bounds[1], f'Bad island geometry {bounds}')
     rig.native_capture('island')
     hwnd = rig.route('overview', 7)
-    time.sleep(.4)
+    time.sleep(0.4)
     image = capture(hwnd, rig.evidence / 'center.png')
     require(image.width > 700 and image.height > 400, 'Go center window too small')
     code = close_window(hwnd, owner(hwnd))
     require(code == 35, f'Expected clean managed Center exit 35, got {code}')
     rig.quit()
-    return {'version': state['version'], 'islandBounds': bounds, 'centerExit': code,
-            'islandExit': rig.process.returncode, 'centerPixels': image.size}
+    return {
+        'version': state['version'],
+        'islandBounds': bounds,
+        'centerExit': code,
+        'islandExit': rig.process.returncode,
+        'centerPixels': image.size,
+    }
 
 
 @case('startup-directory', 'core center', 'Portable directory startup and native window lifecycle')
@@ -174,8 +229,15 @@ def updater(_, rig):
     process = rig.spawn('LyricIsland.Updater.exe', ['--self-test', report], 'updater.log')
     require(process.wait(timeout=45) == 0, f'Updater self-test exited {process.returncode}')
     data = read(report)
-    keys = ('success', 'rollback', 'preservesData', 'packageInventory', 'removedComponent',
-            'preservesModifiedComponent', 'rejectsCorruptMissingExtraAliasAndWrongVersion')
+    keys = (
+        'success',
+        'rollback',
+        'preservesData',
+        'packageInventory',
+        'removedComponent',
+        'preservesModifiedComponent',
+        'rejectsCorruptMissingExtraAliasAndWrongVersion',
+    )
     require(all(data.get(key) is True for key in keys), data)
     return data
 
@@ -185,14 +247,22 @@ def center_routes(_, rig):
     rig.seed(WidgetSystemEnabled=True, SettingsTheme='Light')
     rig.launch()
     verified = []
-    for page, number in [('overview', 7), ('island', 8), ('todos', 9), ('widgets', 1),
-                         ('notifications', 4), ('plugins', 6), ('music', 5), ('extensions', 5)]:
+    for page, number in [
+        ('overview', 7),
+        ('island', 8),
+        ('todos', 9),
+        ('widgets', 1),
+        ('notifications', 4),
+        ('plugins', 6),
+        ('music', 5),
+        ('extensions', 5),
+    ]:
         hwnd = rig.route(page, number)
-        time.sleep(.32)
+        time.sleep(0.32)
         capture(hwnd, rig.evidence / f'{page}-light.png')
         verified.append(page)
     hwnd = rig.route('overview', 7)
-    time.sleep(.4)
+    time.sleep(0.4)
     light = capture(hwnd, rig.evidence / 'overview-light.png')
     rig.setting('SettingsTheme', 'Dark')
     time.sleep(1)
@@ -213,27 +283,36 @@ def settings_restart(_, rig):
     require(expected[0]['id'] == identifier, 'Placement not saved')
     rig.quit()
     state = rig.launch()
-    require(state['settings']['MusicExpandedLayout'] == 'SideBySide' and
-            state['settings']['OffsetMilliseconds'] == -300 and state['desktopWidgets'] == expected,
-            'Settings or placements lost across restart')
+    require(
+        state['settings']['MusicExpandedLayout'] == 'SideBySide'
+        and state['settings']['OffsetMilliseconds'] == -300
+        and state['desktopWidgets'] == expected,
+        'Settings or placements lost across restart',
+    )
     return {'placement': identifier, 'offsetMs': -300, 'layout': 'SideBySide'}
 
 
-@case('settings-corrupt-recovery', 'core widgets storage', 'Corrupt settings and placements, default fallback and repair')
+@case(
+    'settings-corrupt-recovery', 'core widgets storage', 'Corrupt settings and placements, default fallback and repair'
+)
 def corrupt_settings(_, rig):
     rig.seed()
     (rig.data / 'settings.json').write_bytes(b'{ malformed fixture')
     (rig.data / 'desktop-widgets.json').write_bytes(b'[ malformed fixture')
     # Test pipe and sandboxed APPDATA still isolate first-run defaults.
     state = rig.launch()
-    require(state['settings']['MusicExpandedLayout'] == 'Console' and state['settings']['Display'] == '',
-            'Expected default appearance and primary display')
+    require(
+        state['settings']['MusicExpandedLayout'] == 'Console' and state['settings']['Display'] == '',
+        'Expected default appearance and primary display',
+    )
     require(state['desktopWidgets'] == [], 'Corrupt widget file created phantom placements')
     rig.setting('SettingsTheme', 'Dark')
     path = rig.data / 'desktop-widgets.json'
     result = rig.request('widgetAdd', {'kind': 'note'})
-    require(not result['success'] and path.read_bytes() == b'[ malformed fixture',
-            'Corrupt placements must be preserved and writes rejected')
+    require(
+        not result['success'] and path.read_bytes() == b'[ malformed fixture',
+        'Corrupt placements must be preserved and writes rejected',
+    )
     rig.quit()
     path.rename(rig.scratch / 'corrupt-placements.saved')
     rig.launch()

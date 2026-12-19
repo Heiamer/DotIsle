@@ -2,10 +2,10 @@ import contextlib
 import hashlib
 import io
 import json
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'build'))
@@ -24,15 +24,20 @@ class PublishReleaseChannelTests(unittest.TestCase):
         self.archive.write_bytes(b'portable-archive')
         self.checksum = self.assets / f'LyricIsland-{self.version}-SHA256.txt'
         self.checksum.write_text(
-            f'{hashlib.sha256(self.archive.read_bytes()).hexdigest()}  {self.archive.name}\n',
-            encoding='utf-8')
+            f'{hashlib.sha256(self.archive.read_bytes()).hexdigest()}  {self.archive.name}\n', encoding='utf-8'
+        )
         self.notes = self.root / f'DotIsle-{self.version}-Notes.md'
         self.notes.write_text('# 点屿\n\n- tests.\n', encoding='utf-8')
         self.sources = self.root / 'UpdateSources.json'
-        self.sources.write_text(json.dumps({
-            'giteeRepository': 'https://gitee.com/heiamer/DotIsle',
-            'gitcodeRepository': 'https://gitcode.com/Heiamer/DotIsle',
-        }), encoding='utf-8')
+        self.sources.write_text(
+            json.dumps(
+                {
+                    'giteeRepository': 'https://gitee.com/heiamer/DotIsle',
+                    'gitcodeRepository': 'https://gitcode.com/Heiamer/DotIsle',
+                }
+            ),
+            encoding='utf-8',
+        )
 
     def test_repository_urls_and_endpoints_are_derived_from_update_sources(self):
         sources = channels.load_sources(self.sources)
@@ -41,7 +46,8 @@ class PublishReleaseChannelTests(unittest.TestCase):
         self.assertEqual(sources['gitcode']['host'], 'gitcode.com')
         self.assertEqual(
             channels.release_lookup_url(sources['gitcode'], self.version),
-            'https://gitcode.com/api/v5/repos/Heiamer/DotIsle/releases/tags/v5.5.5')
+            'https://gitcode.com/api/v5/repos/Heiamer/DotIsle/releases/tags/v5.5.5',
+        )
 
     def test_collects_and_verifies_the_mirror_assets(self):
         archive, checksum, digest = channels.verify_checksum(self.assets, self.version)
@@ -65,13 +71,19 @@ class PublishReleaseChannelTests(unittest.TestCase):
         self.addCleanup(setattr, channels, 'http_request', original)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            code = channels.main([
-                '--version', self.version,
-                '--assets-dir', str(self.assets),
-                '--notes-file', str(self.notes),
-                '--sources', str(self.sources),
-                '--dry-run',
-            ])
+            code = channels.main(
+                [
+                    '--version',
+                    self.version,
+                    '--assets-dir',
+                    str(self.assets),
+                    '--notes-file',
+                    str(self.notes),
+                    '--sources',
+                    str(self.sources),
+                    '--dry-run',
+                ]
+            )
         self.assertEqual(code, 0)
         text = output.getvalue()
         self.assertIn('[gitee]', text)

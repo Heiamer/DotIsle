@@ -14,8 +14,10 @@ constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\y.qq.com\\QQMusicTransportServer"
 constexpr char kLoginFrame[] = "{\"cmd\":\"login\",\"params\":{\"appName\":\"DotIsle\",\"appKey\":\"DotIsle\"}}\n";
 
 std::wstring trimCopy(std::wstring_view v) {
-    while (!v.empty() && iswspace(v.front())) v.remove_prefix(1);
-    while (!v.empty() && iswspace(v.back())) v.remove_suffix(1);
+    while (!v.empty() && iswspace(v.front()))
+        v.remove_prefix(1);
+    while (!v.empty() && iswspace(v.back()))
+        v.remove_suffix(1);
     return std::wstring(v);
 }
 
@@ -108,7 +110,7 @@ bool QqTransport::acceptMessage(std::string_view jsonLine, ULONGLONG nowMs) {
         auto album = fieldStr(data, L"album");
         auto id = parseSongId(data);
         bool changed = title != song.title || artist != song.artist || album != song.album ||
-            (!id.empty() && !song.songId.empty() && id != song.songId);
+                       (!id.empty() && !song.songId.empty() && id != song.songId);
         if (changed) {
             song.hasProgress = false;
             song.position = song.duration = 0.0;
@@ -122,10 +124,18 @@ bool QqTransport::acceptMessage(std::string_view jsonLine, ULONGLONG nowMs) {
         auto val = fieldU64(data, L"value");
         if (!val) return true;
         switch (*val) {
-        case 2: status = Status::stopped; break;
-        case 3: status = Status::playing; break;
-        case 4: status = Status::paused; break;
-        default: status = Status::unknown; break;
+        case 2:
+            status = Status::stopped;
+            break;
+        case 3:
+            status = Status::playing;
+            break;
+        case 4:
+            status = Status::paused;
+            break;
+        default:
+            status = Status::unknown;
+            break;
         }
         song.playing = (status == Status::playing);
         if (status == Status::stopped || status == Status::unknown) song.lyric.clear();
@@ -152,14 +162,8 @@ std::optional<QqTransport::Sample> QqTransport::current() const {
 }
 
 bool QqTransport::connect(ULONGLONG nowMs) {
-    UniqueHandle handle(CreateFileW(
-        kPipeName,
-        GENERIC_READ | GENERIC_WRITE,
-        0,
-        nullptr,
-        OPEN_EXISTING,
-        SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-        nullptr));
+    UniqueHandle handle(CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                    SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
     if (!handle) return false;
     if (!verifiedQqOwner(handle.get())) return false;
     DWORD written = 0;

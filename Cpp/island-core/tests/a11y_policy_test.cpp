@@ -8,12 +8,12 @@ using namespace island::a11y;
 
 static int g_failures = 0;
 
-#define CHECK(cond, msg)                                                           \
-    do {                                                                           \
-        if (!(cond)) {                                                             \
-            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);           \
-            ++g_failures;                                                          \
-        }                                                                          \
+#define CHECK(cond, msg)                                                                                               \
+    do {                                                                                                               \
+        if (!(cond)) {                                                                                                 \
+            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);                                               \
+            ++g_failures;                                                                                              \
+        }                                                                                                              \
     } while (0)
 
 int main() {
@@ -23,7 +23,8 @@ int main() {
         CHECK(!isMotionAllowed({false, false, false, true}), "motion disallowed when Animation is false");
         CHECK(!isMotionAllowed({true, true, false, true}), "motion disallowed when ReduceMotionEnabled is true");
         CHECK(!isMotionAllowed({true, false, true, true}), "motion disallowed when persistentReducedMotion is true");
-        CHECK(!isMotionAllowed({true, false, false, false}), "motion disallowed when SPI_GETCLIENTAREAANIMATION is false");
+        CHECK(!isMotionAllowed({true, false, false, false}),
+              "motion disallowed when SPI_GETCLIENTAREAANIMATION is false");
         CHECK(!isMotionAllowed({false, true, true, false}), "motion disallowed when all disable flags active");
     }
 
@@ -31,10 +32,12 @@ int main() {
     {
         setSystemClientAreaAnimationForTest(false);
         CHECK(!systemClientAreaAnimation(), "cached systemClientAreaAnimation reflects false");
-        CHECK(!isMotionAllowed({true, false, false, systemClientAreaAnimation()}), "motionAllowed false when cached OS setting false");
+        CHECK(!isMotionAllowed({true, false, false, systemClientAreaAnimation()}),
+              "motionAllowed false when cached OS setting false");
         setSystemClientAreaAnimationForTest(true);
         CHECK(systemClientAreaAnimation(), "cached systemClientAreaAnimation reflects true");
-        CHECK(isMotionAllowed({true, false, false, systemClientAreaAnimation()}), "motionAllowed true when cached OS setting true");
+        CHECK(isMotionAllowed({true, false, false, systemClientAreaAnimation()}),
+              "motionAllowed true when cached OS setting true");
     }
 
     // 3. Crystal shader timing clamp (keeps crystal.hlsl energy==0 and skips rippleAge<0.820)
@@ -140,9 +143,7 @@ int main() {
     }
 
     // 10. Updater failure policy never auto-dismisses
-    {
-        CHECK(!updaterShouldAutoDismissFailure(), "updater failure cards must not auto-dismiss");
-    }
+    { CHECK(!updaterShouldAutoDismissFailure(), "updater failure cards must not auto-dismiss"); }
 
     // 11. Lightweight settings.json parser for DotIsle.Updater
     {

@@ -38,7 +38,7 @@ public:
     };
     Model(Settings& settings, HWND host);
     ~Model();
-    void dispatch(View command,const IJsonValue& payload,const Object& response);
+    void dispatch(View command, const IJsonValue& payload, const Object& response);
     void snapshot(const Object& state);
     void tick();
     void input();
@@ -52,6 +52,7 @@ public:
     void recordNotification(View kind, const Activity& card);
     bool advanceTimersForTest(double milliseconds);
     void invalidateDomainCaches();
+
 private:
     Settings& server;
     HWND window;
@@ -68,13 +69,19 @@ private:
     bool dirtyClipboardPins = false;
     AiQuotaMonitor quotaMonitor;
     UpdaterService updater;
-    struct Delivery { unsigned sequence; Text kind; Activity card; bool record; bool unread = false; };
+    struct Delivery {
+        unsigned sequence;
+        Text kind;
+        Activity card;
+        bool record;
+        bool unread = false;
+    };
     std::deque<Delivery> deliveries;
     unsigned sequence = 0, presenting = 0, mutedCues = 0, activeNoticeDeliverySeq = 0;
     Text activeNoticeHistoryId;
     bool activeNoticeInteracted = false;
     ULONGLONG nextPrune = 0;
-    void track(View kind,const Activity& card,bool unread = false);
+    void track(View kind, const Activity& card, bool unread = false);
     bool allowAlerts() const;
     bool testPipe() const;
     MetricsSnapshot metrics;
@@ -85,7 +92,7 @@ private:
     TelemetryWorker telemetry;
     TelemetryConfig buildTelemetryConfig() const;
     Weather weather;
-    std::map<Text,Weather> otherCities;
+    std::map<Text, Weather> otherCities;
     bool desktopGpu = false, desktopDisk = false, desktopNet = false, desktopAudio = false;
     void refreshWidgetSources();
     Volume desktopVolume;
@@ -144,11 +151,11 @@ private:
     void drainClipboardCaptured();
     void refreshDisplays();
     void rememberPosition();
-    bool configure(View command,const Object& value);
+    bool configure(View command, const Object& value);
     void startCenter(bool warm);
     void showCenter(const Object& target);
-    void session(bool lock,const Object& value,const Object& response);
-    void preview(View command,const Object& value);
+    void session(bool lock, const Object& value, const Object& response);
+    void preview(View command, const Object& value);
     Revisions revisions;
     uint64_t lastTasksRev = 0, lastRulesRev = 0, lastFocusRev = 0, lastNotifRev = 0;
     uint64_t mutationEpoch = 0;
@@ -165,10 +172,17 @@ private:
     const Text& resolveCenterFrontend(ULONGLONG now, bool force = false);
     void syncDomainRevisions();
     uint64_t computeStateFingerprint() const;
-    void markSettingsChanged() { centerSettings = nullptr; ++revisions.settings; ++mutationEpoch; }
-    void markWidgetsChanged() { ++revisions.widgets; ++mutationEpoch; }
+    void markSettingsChanged() {
+        centerSettings = nullptr;
+        ++revisions.settings;
+        ++mutationEpoch;
+    }
+    void markWidgetsChanged() {
+        ++revisions.widgets;
+        ++mutationEpoch;
+    }
     void markStateChanged() { ++mutationEpoch; }
 };
 
 std::string handleSettingsRequest(const Settings& server, Model& model, std::string_view line, bool& exitRequested);
-}
+} // namespace island
