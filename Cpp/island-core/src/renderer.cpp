@@ -43,8 +43,8 @@ struct Renderer::Device {
 
     Device() {
         auto create = [&](D3D_DRIVER_TYPE driver) {
-            return D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                nullptr, 0, D3D11_SDK_VERSION, gpu.ReleaseAndGetAddressOf(), nullptr, nullptr);
+            return D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                                     D3D11_SDK_VERSION, gpu.ReleaseAndGetAddressOf(), nullptr, nullptr);
         };
         if (FAILED(create(D3D_DRIVER_TYPE_HARDWARE))) check(create(D3D_DRIVER_TYPE_WARP));
         ComPtr<IDXGIDevice> dxgi;
@@ -59,12 +59,15 @@ struct Renderer::Device {
 
     void loadFonts(const fs::path& dir) {
         if (collection) return;
-        check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5), reinterpret_cast<IUnknown**>(write.ReleaseAndGetAddressOf())));
+        check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),
+                                  reinterpret_cast<IUnknown**>(write.ReleaseAndGetAddressOf())));
         ComPtr<IDWriteFontSetBuilder1> builder;
         check(write->CreateFontSetBuilder(&builder));
         for (const auto& item : fs::directory_iterator(dir)) {
             const auto name = item.path().filename().wstring();
-            if (!(name.starts_with(L"GoogleSansFlex-") && name.ends_with(L".ttf")) && name != L"NotoSansSC.ttf" && name != L"NotoSansJP.ttf") continue;
+            if (!(name.starts_with(L"GoogleSansFlex-") && name.ends_with(L".ttf")) && name != L"NotoSansSC.ttf" &&
+                name != L"NotoSansJP.ttf")
+                continue;
             ComPtr<IDWriteFontFile> font;
             check(write->CreateFontFileReference(item.path().c_str(), nullptr, &font));
             check(builder->AddFontFile(font.Get()));
@@ -116,12 +119,19 @@ struct Renderer::Resources {
     ComPtr<ID2D1RadialGradientBrush> mist;
     ComPtr<ID2D1RadialGradientBrush> cometOuterBrush, cometCoreBrush;
     unsigned cometAccentKey = 0xffffffffu;
-    struct SquircleSlot { float l = 0, t = 0, r = 0, b = 0, rad = -1; ComPtr<ID2D1PathGeometry> geo; };
+    struct SquircleSlot {
+        float l = 0, t = 0, r = 0, b = 0, rad = -1;
+        ComPtr<ID2D1PathGeometry> geo;
+    };
     std::array<SquircleSlot, 2> squircleCache;
     struct RoundedRectSlot {
         float l = 0, t = 0, r = 0, b = 0, rad = -1;
         ComPtr<ID2D1RoundedRectangleGeometry> geo;
-        void reset() { l = t = r = b = 0; rad = -1; geo.Reset(); }
+        void reset() {
+            l = t = r = b = 0;
+            rad = -1;
+            geo.Reset();
+        }
     };
     RoundedRectSlot shellClipCache, badgeClipCache, coverWaveClipCache;
     ComPtr<ID2D1StrokeStyle> roundCapStroke;
@@ -202,7 +212,7 @@ struct Renderer::Resources {
     ComPtr<ID2D1DeviceContext5> svgContext;
     std::unordered_map<std::wstring, ComPtr<ID2D1SvgDocument>> builtinSvgCache;
     std::array<ComPtr<IDWriteTextLayout>, 96> labels;
-    std::array<std::wstring,96> cached;
+    std::array<std::wstring, 96> cached;
     ComPtr<IDWriteTextLayout> prevCompactLine, prevCompactSub, prevExpandedLine;
     std::chrono::steady_clock::time_point lyricSwapAt{};
     bool lyricSwapping = false;
@@ -241,7 +251,8 @@ struct Renderer::Resources {
         }
         return roundCapStroke.Get();
     }
-    ComPtr<ID2D1RoundedRectangleGeometry> getRoundedRectGeo(RoundedRectSlot& slot, const D2D1_RECT_F& rect, float radius) {
+    ComPtr<ID2D1RoundedRectangleGeometry> getRoundedRectGeo(RoundedRectSlot& slot, const D2D1_RECT_F& rect,
+                                                            float radius) {
         if (slot.geo && std::abs(slot.l - rect.left) < 0.05f && std::abs(slot.t - rect.top) < 0.05f &&
             std::abs(slot.r - rect.right) < 0.05f && std::abs(slot.b - rect.bottom) < 0.05f &&
             std::abs(slot.rad - radius) < 0.05f) {
@@ -255,17 +266,14 @@ struct Renderer::Resources {
     }
 
     // 热路径缓存的等宽 UI 文本绘制（顶部常驻与侧边常驻共用，静止帧 0 次 COM 创建）
-    void drawCachedUiText(std::wstring_view s, float x, float y, float w, float h, float sz,
-                          DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha,
-                          DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
+    void drawCachedUiText(std::wstring_view s, float x, float y, float w, float h, float sz, DWRITE_FONT_WEIGHT wt,
+                          unsigned rgb, float alpha, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
         if (!write || !dc || s.empty() || w <= 0.f || h <= 0.f) return;
         const float ts = clampTextScale(activeTextScale);
         const float scaledSz = sz * ts;
         const uint64_t scaleKey = static_cast<uint64_t>(std::lround(ts * 100.f));
-        const uint64_t fmtKey = (scaleKey << 40)
-                              | (static_cast<uint64_t>(std::lround(scaledSz * 10.f)) << 20)
-                              | (static_cast<uint64_t>(wt) << 8)
-                              | static_cast<uint64_t>(align);
+        const uint64_t fmtKey = (scaleKey << 40) | (static_cast<uint64_t>(std::lround(scaledSz * 10.f)) << 20) |
+                                (static_cast<uint64_t>(wt) << 8) | static_cast<uint64_t>(align);
         IDWriteTextFormat* fmtPtr = nullptr;
         if (auto it = uiFmtCache.find(fmtKey); it != uiFmtCache.end()) {
             fmtPtr = it->second.Get();
@@ -273,7 +281,8 @@ struct Renderer::Resources {
             if (uiFmtCache.size() >= 32) uiFmtCache.clear();
             ComPtr<IDWriteTextFormat> fmt;
             if (FAILED(write->CreateTextFormat(L"Microsoft YaHei UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
-                                               DWRITE_FONT_STRETCH_NORMAL, scaledSz, L"zh-CN", &fmt))) return;
+                                               DWRITE_FONT_STRETCH_NORMAL, scaledSz, L"zh-CN", &fmt)))
+                return;
             fmt->SetTextAlignment(align);
             fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -281,10 +290,14 @@ struct Renderer::Resources {
             uiFmtCache.emplace(fmtKey, std::move(fmt));
         }
         uint64_t hash = 14695981039346656037ULL ^ fmtKey;
-        auto mix = [&](uint64_t v) { hash ^= v; hash *= 1099511628211ULL; };
+        auto mix = [&](uint64_t v) {
+            hash ^= v;
+            hash *= 1099511628211ULL;
+        };
         mix(static_cast<uint64_t>(std::lround(w * 2.f)));
         mix(static_cast<uint64_t>(std::lround(h * 2.f)));
-        for (wchar_t ch : s) mix(static_cast<uint64_t>(ch));
+        for (wchar_t ch : s)
+            mix(static_cast<uint64_t>(ch));
         CachedStripLayout* cachedLayout = nullptr;
         if (auto it = stripLayoutCache.find(hash); it != stripLayoutCache.end()) {
             cachedLayout = &it->second;
@@ -309,7 +322,8 @@ struct Renderer::Resources {
                     layout->SetMaxHeight(measuredH);
                 }
             }
-            auto [inserted, _] = stripLayoutCache.emplace(hash, CachedStripLayout{std::move(layout), measuredW, measuredH});
+            auto [inserted, _] =
+                stripLayoutCache.emplace(hash, CachedStripLayout{std::move(layout), measuredW, measuredH});
             cachedLayout = &inserted->second;
         }
         float drawY = y;
@@ -323,14 +337,17 @@ struct Renderer::Resources {
         ink->SetOpacity(1.f);
     }
 
-    void setup(HWND window, UINT dpi,const Renderer* anchor,bool layoutPreview,float widthDp,float heightDp, Device* retained) {
+    void setup(HWND window, UINT dpi, const Renderer* anchor, bool layoutPreview, float widthDp, float heightDp,
+               Device* retained) {
         surfaceW = widthDp;
         surfaceH = heightDp;
         const float resolution = static_cast<float>(dpi);
         scale = resolution / 96;
         auto shared = anchor ? anchor->resources.get() : nullptr;
-        if (shared) gpu = shared->gpu;
-        else gpu = retained->gpu;
+        if (shared)
+            gpu = shared->gpu;
+        else
+            gpu = retained->gpu;
         ComPtr<IDXGIDevice1> dxgi;
         check(gpu.As(&dxgi));
         check(dxgi->SetMaximumFrameLatency(1));
@@ -358,7 +375,8 @@ struct Renderer::Resources {
         dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         ComPtr<IDXGISurface> surface;
         const auto format = PixelFormat(desc.Format, D2D1_ALPHA_MODE_PREMULTIPLIED);
-        auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, format, resolution, resolution);
+        auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, format, resolution,
+                                       resolution);
         ComPtr<ID2D1Bitmap1> buffer;
         if (window) {
             check(chain->GetBuffer(0, IID_PPV_ARGS(&surface)));
@@ -370,8 +388,8 @@ struct Renderer::Resources {
             check(visual->SetEffect(visualEffect.Get()));
             check(visual->SetContent(chain.Get()));
             if (anchor) {
-                check(visual->SetOffsetX(-std::round(104*scale)));
-                check(visual->SetOffsetY(-std::round(2*scale)));
+                check(visual->SetOffsetX(-std::round(104 * scale)));
+                check(visual->SetOffsetY(-std::round(2 * scale)));
             }
             check(target->SetRoot(visual.Get()));
             check(composition->Commit());
@@ -380,7 +398,7 @@ struct Renderer::Resources {
         wchar_t path[32768]{};
         GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
         const auto assets = fs::path(path).parent_path() / L"Assets";
-        if (GetEnvironmentVariableW(L"DOTISLE_POC_CAPTURE",nullptr,0)) captureDir = assets.parent_path();
+        if (GetEnvironmentVariableW(L"DOTISLE_POC_CAPTURE", nullptr, 0)) captureDir = assets.parent_path();
         if (shared) {
             write = shared->write;
             collection = shared->collection;
@@ -410,34 +428,40 @@ struct Renderer::Resources {
         check(factory->CreatePathGeometry(&triangle));
         ComPtr<ID2D1GeometrySink> sink;
         check(triangle->Open(&sink));
-        sink->BeginFigure(Point2F(-5,-7), D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddLine(Point2F(6,0));
-        sink->AddLine(Point2F(-5,7));
+        sink->BeginFigure(Point2F(-5, -7), D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine(Point2F(6, 0));
+        sink->AddLine(Point2F(-5, 7));
         sink->EndFigure(D2D1_FIGURE_END_CLOSED);
         check(sink->Close());
         check(factory->CreatePathGeometry(&heart));
         check(heart->Open(sink.ReleaseAndGetAddressOf()));
-        sink->BeginFigure(Point2F(0,9),D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddBezier(BezierSegment(Point2F(-2,7),Point2F(-10,2),Point2F(-10,-3)));
-        sink->AddBezier(BezierSegment(Point2F(-10,-9),Point2F(-4,-11),Point2F(0,-6)));
-        sink->AddBezier(BezierSegment(Point2F(4,-11),Point2F(10,-9),Point2F(10,-3)));
-        sink->AddBezier(BezierSegment(Point2F(10,2),Point2F(2,7),Point2F(0,9)));
+        sink->BeginFigure(Point2F(0, 9), D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddBezier(BezierSegment(Point2F(-2, 7), Point2F(-10, 2), Point2F(-10, -3)));
+        sink->AddBezier(BezierSegment(Point2F(-10, -9), Point2F(-4, -11), Point2F(0, -6)));
+        sink->AddBezier(BezierSegment(Point2F(4, -11), Point2F(10, -9), Point2F(10, -3)));
+        sink->AddBezier(BezierSegment(Point2F(10, 2), Point2F(2, 7), Point2F(0, 9)));
         sink->EndFigure(D2D1_FIGURE_END_CLOSED);
         check(sink->Close());
         check(factory->CreatePathGeometry(&speaker));
         check(speaker->Open(sink.ReleaseAndGetAddressOf()));
-        sink->BeginFigure(Point2F(-10,-4),D2D1_FIGURE_BEGIN_FILLED);
-        for (auto point : {Point2F(-6,-4),Point2F(0,-9),Point2F(0,9),Point2F(-6,4),Point2F(-10,4)}) sink->AddLine(point);
+        sink->BeginFigure(Point2F(-10, -4), D2D1_FIGURE_BEGIN_FILLED);
+        for (auto point : {Point2F(-6, -4), Point2F(0, -9), Point2F(0, 9), Point2F(-6, 4), Point2F(-10, 4)})
+            sink->AddLine(point);
         sink->EndFigure(D2D1_FIGURE_END_CLOSED);
         check(sink->Close());
-        const D2D1_GRADIENT_STOP halo[]{{0,ColorF(ColorF::White,0.46f)},{0.45f,ColorF(ColorF::White,0.19f)},
-            {0.78f,ColorF(ColorF::White,0.038f)},{1,ColorF(ColorF::White,0.f)}};
+        const D2D1_GRADIENT_STOP halo[]{{0, ColorF(ColorF::White, 0.46f)},
+                                        {0.45f, ColorF(ColorF::White, 0.19f)},
+                                        {0.78f, ColorF(ColorF::White, 0.038f)},
+                                        {1, ColorF(ColorF::White, 0.f)}};
         ComPtr<ID2D1GradientStopCollection> gradient;
-        check(dc->CreateGradientStopCollection(halo,ARRAYSIZE(halo),&gradient));
-        check(dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(),Point2F(),40,14),gradient.Get(),&mist));
-        const D2D1_GRADIENT_STOP bar[]{{0,ColorF(0xb8d8ffu,0.62f)},{0.68f,ColorF(0xe4f1ffu,0.92f)},{1,ColorF(ColorF::White,1.f)}};
-        check(dc->CreateGradientStopCollection(bar,ARRAYSIZE(bar),gradient.ReleaseAndGetAddressOf()));
-        check(dc->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(),Point2F(1,0)),gradient.Get(),&fill));
+        check(dc->CreateGradientStopCollection(halo, ARRAYSIZE(halo), &gradient));
+        check(dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(), Point2F(), 40, 14), gradient.Get(),
+                                            &mist));
+        const D2D1_GRADIENT_STOP bar[]{
+            {0, ColorF(0xb8d8ffu, 0.62f)}, {0.68f, ColorF(0xe4f1ffu, 0.92f)}, {1, ColorF(ColorF::White, 1.f)}};
+        check(dc->CreateGradientStopCollection(bar, ARRAYSIZE(bar), gradient.ReleaseAndGetAddressOf()));
+        check(dc->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(), Point2F(1, 0)), gradient.Get(),
+                                            &fill));
     }
 
     ~Resources() {
@@ -447,11 +471,12 @@ struct Renderer::Resources {
         if (composition) composition->Commit();
     }
 
-    ComPtr<ID2D1Bitmap1> loadBitmap(const fs::path& path,UINT size) {
+    ComPtr<ID2D1Bitmap1> loadBitmap(const fs::path& path, UINT size) {
         ComPtr<IWICImagingFactory> wic;
         check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
         ComPtr<IWICBitmapDecoder> decoder;
-        check(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder));
+        check(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad,
+                                             &decoder));
         ComPtr<IWICBitmapFrameDecode> image;
         check(decoder->GetFrame(0, &image));
         ComPtr<IWICBitmapScaler> scaler;
@@ -459,8 +484,10 @@ struct Renderer::Resources {
         check(scaler->Initialize(image.Get(), size, size, WICBitmapInterpolationModeFant));
         ComPtr<IWICFormatConverter> converted;
         check(wic->CreateFormatConverter(&converted));
-        check(converted->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom));
-        auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
+        check(converted->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0,
+                                    WICBitmapPaletteTypeCustom));
+        auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                                       PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
         ComPtr<ID2D1Bitmap1> bitmap;
         check(dc->CreateBitmapFromWicBitmap(converted.Get(), &props, &bitmap));
         return bitmap;
@@ -468,10 +495,10 @@ struct Renderer::Resources {
 
     static bool isBuiltinIconName(std::wstring_view name) {
         static constexpr std::wstring_view names[]{
-            L"check", L"success", L"info", L"warning", L"error", L"fail", L"download", L"upload", L"music", L"bell",
-            L"star", L"heart", L"folder", L"file", L"link", L"play", L"pause", L"stop", L"refresh", L"sync",
-            L"loading", L"settings", L"weather", L"battery", L"calendar", L"lock", L"mail", L"chat", L"rocket", L"code",
-            L"timer", L"home"};
+            L"check",    L"success", L"info",    L"warning", L"error",   L"fail",     L"download", L"upload",
+            L"music",    L"bell",    L"star",    L"heart",   L"folder",  L"file",     L"link",     L"play",
+            L"pause",    L"stop",    L"refresh", L"sync",    L"loading", L"settings", L"weather",  L"battery",
+            L"calendar", L"lock",    L"mail",    L"chat",    L"rocket",  L"code",     L"timer",    L"home"};
         return std::ranges::find(names, name) != std::end(names);
     }
 
@@ -526,7 +553,8 @@ struct Renderer::Resources {
         const fs::path path = demoCover.parent_path() / L"MaterialSymbols" / file;
         ComPtr<IStream> stream;
         ComPtr<ID2D1SvgDocument> document;
-        if (SUCCEEDED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_WRITE, 0, FALSE, nullptr, &stream)) &&
+        if (SUCCEEDED(
+                SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_WRITE, 0, FALSE, nullptr, &stream)) &&
             SUCCEEDED(svgContext->CreateSvgDocument(stream.Get(), SizeF(24.f, 24.f), &document))) {
             ComPtr<ID2D1SvgElement> svg;
             document->GetRoot(&svg);
@@ -547,10 +575,13 @@ struct Renderer::Resources {
             Matrix3x2F original{};
             svgContext->GetTransform(&original);
             if (opacity < 1.f) {
-                svgContext->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, Matrix3x2F::Identity(), opacity), nullptr);
+                svgContext->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                       Matrix3x2F::Identity(), opacity),
+                                      nullptr);
             }
             const float s = size / 24.f;
-            svgContext->SetTransform(Matrix3x2F::Translation(-12.f, -12.f) * Matrix3x2F::Scale(s, s) * Matrix3x2F::Translation(cx, cy) * original);
+            svgContext->SetTransform(Matrix3x2F::Translation(-12.f, -12.f) * Matrix3x2F::Scale(s, s) *
+                                     Matrix3x2F::Translation(cx, cy) * original);
             svgContext->DrawSvgDocument(svg);
             svgContext->SetTransform(original);
             if (opacity < 1.f) {
@@ -569,8 +600,10 @@ struct Renderer::Resources {
         check(scaler->Initialize(source, 96, 96, WICBitmapInterpolationModeFant));
         ComPtr<IWICFormatConverter> converted;
         check(wic->CreateFormatConverter(&converted));
-        check(converted->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom));
-        auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+        check(converted->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0,
+                                    WICBitmapPaletteTypeCustom));
+        auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                                       PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
         ComPtr<ID2D1Bitmap1> bitmap;
         check(dc->CreateBitmapFromWicBitmap(converted.Get(), &props, &bitmap));
         return bitmap;
@@ -590,9 +623,14 @@ struct Renderer::Resources {
                 if (comma == std::wstring::npos) throw E_FAIL;
                 auto payload = spec.substr(comma + 1);
                 DWORD bytes = 0;
-                if (!CryptStringToBinaryW(payload.c_str(), static_cast<DWORD>(payload.size()), CRYPT_STRING_BASE64, nullptr, &bytes, nullptr, nullptr) || bytes == 0) throw E_FAIL;
+                if (!CryptStringToBinaryW(payload.c_str(), static_cast<DWORD>(payload.size()), CRYPT_STRING_BASE64,
+                                          nullptr, &bytes, nullptr, nullptr) ||
+                    bytes == 0)
+                    throw E_FAIL;
                 std::vector<unsigned char> raw(bytes);
-                if (!CryptStringToBinaryW(payload.c_str(), static_cast<DWORD>(payload.size()), CRYPT_STRING_BASE64, raw.data(), &bytes, nullptr, nullptr)) throw E_FAIL;
+                if (!CryptStringToBinaryW(payload.c_str(), static_cast<DWORD>(payload.size()), CRYPT_STRING_BASE64,
+                                          raw.data(), &bytes, nullptr, nullptr))
+                    throw E_FAIL;
                 ComPtr<IWICImagingFactory> wic;
                 check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
                 ComPtr<IWICStream> stream;
@@ -622,16 +660,21 @@ struct Renderer::Resources {
     }
 
     void updateCover(const Frame& frame) {
-        if (cover && (!frame.live || lastArt==frame.live->artwork)) return;
+        if (cover && (!frame.live || lastArt == frame.live->artwork)) return;
         if (frame.live) {
             lastArt = frame.live->artwork;
             const UINT side = lastArt ? Artwork::side : 1;
-            const BYTE neutral[]{68,68,68,255};
-            auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
-            check(dc->CreateBitmap(SizeU(side,side),lastArt ? lastArt->pixels.data() : neutral,side*4,props,cover.ReleaseAndGetAddressOf()));
+            const BYTE neutral[]{68, 68, 68, 255};
+            auto props =
+                BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                                  PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+            check(dc->CreateBitmap(SizeU(side, side), lastArt ? lastArt->pixels.data() : neutral, side * 4, props,
+                                   cover.ReleaseAndGetAddressOf()));
             if (lastArt) {
                 // 按 12 色相桶从专辑封面提取鲜明主色，避免白底/黑底把饱和度洗灰
-                struct HueBucket { double r = 0, g = 0, b = 0, w = 0; };
+                struct HueBucket {
+                    double r = 0, g = 0, b = 0, w = 0;
+                };
                 HueBucket buckets[12]{};
                 double fallbackR = 0, fallbackG = 0, fallbackB = 0, fallbackW = 0;
                 const auto& px = lastArt->pixels;
@@ -642,13 +685,19 @@ struct Renderer::Resources {
                         double mx = std::max({r, g, b}), mn = std::min({r, g, b});
                         double delta = mx - mn;
                         double sat = mx > 1.0 ? delta / mx : 0.0;
-                        fallbackR += r; fallbackG += g; fallbackB += b; fallbackW += 1.0;
+                        fallbackR += r;
+                        fallbackG += g;
+                        fallbackB += b;
+                        fallbackW += 1.0;
                         if (mx < 36.0 || (mn > 224.0 && sat < 0.16)) continue;
                         if (sat < 0.12 || delta < 14.0) continue;
                         double hue = 0.0;
-                        if (mx == r) hue = std::fmod((g - b) / delta + 6.0, 6.0) * 60.0;
-                        else if (mx == g) hue = ((b - r) / delta + 2.0) * 60.0;
-                        else hue = ((r - g) / delta + 4.0) * 60.0;
+                        if (mx == r)
+                            hue = std::fmod((g - b) / delta + 6.0, 6.0) * 60.0;
+                        else if (mx == g)
+                            hue = ((b - r) / delta + 2.0) * 60.0;
+                        else
+                            hue = ((r - g) / delta + 4.0) * 60.0;
                         int bin = std::clamp(static_cast<int>(hue / 30.0) % 12, 0, 11);
                         double luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
                         double lumaWeight = 1.0 - std::abs(luma - 0.52) * 0.9;
@@ -677,7 +726,9 @@ struct Renderer::Resources {
                 double mx = std::max({cr, cg, cb});
                 if (mx > 1.0 && mx < 165.0) {
                     double boost = 165.0 / mx;
-                    cr *= boost; cg *= boost; cb *= boost;
+                    cr *= boost;
+                    cg *= boost;
+                    cb *= boost;
                 }
                 unsigned rr = static_cast<unsigned>(std::clamp(cr, 36.0, 248.0));
                 unsigned gg = static_cast<unsigned>(std::clamp(cg, 36.0, 248.0));
@@ -686,28 +737,30 @@ struct Renderer::Resources {
             } else {
                 extractedAccent = 0xa9e6cd;
             }
-        } else cover = loadBitmap(demoCover,192);
-        check(dc->CreateBitmapBrush(cover.Get(),BitmapBrushProperties1(),BrushProperties(),coverBrush.ReleaseAndGetAddressOf()));
+        } else
+            cover = loadBitmap(demoCover, 192);
+        check(dc->CreateBitmapBrush(cover.Get(), BitmapBrushProperties1(), BrushProperties(),
+                                    coverBrush.ReleaseAndGetAddressOf()));
         ComPtr<ID2D1Effect> blur;
-        check(dc->CreateEffect(CLSID_D2D1GaussianBlur,&blur));
-        blur->SetInput(0,cover.Get());
+        check(dc->CreateEffect(CLSID_D2D1GaussianBlur, &blur));
+        blur->SetInput(0, cover.Get());
         const auto size = cover->GetSize();
-        check(blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,20.f*size.width/canvasWidth));
-        check(blur->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,D2D1_BORDER_MODE_HARD));
+        check(blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 20.f * size.width / canvasWidth));
+        check(blur->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD));
         ComPtr<ID2D1Image> buffer;
         dc->GetTarget(&buffer);
         dc->SetTarget(backdrop.Get());
-        dc->SetDpi(96,96);
+        dc->SetDpi(96, 96);
         dc->BeginDraw();
         dc->Clear(ColorF(0x101012));
         const auto pixels = backdrop->GetPixelSize();
-        dc->SetTransform(Matrix3x2F::Scale(pixels.width/size.width,pixels.height/size.height));
+        dc->SetTransform(Matrix3x2F::Scale(pixels.width / size.width, pixels.height / size.height));
         dc->DrawImage(blur.Get());
         dc->SetTransform(Matrix3x2F::Identity());
         check(dc->EndDraw());
-        dc->SetDpi(96*scale,96*scale);
+        dc->SetDpi(96 * scale, 96 * scale);
         dc->SetTarget(buffer.Get());
-        crystal->SetInput(0,backdrop.Get());
+        crystal->SetInput(0, backdrop.Get());
         ++backdropRevision;
     }
 
@@ -718,36 +771,40 @@ struct Renderer::Resources {
         label(3, L"Nightfall - DotIsle", L"Google Sans Flex", 13.5f, DWRITE_FONT_WEIGHT_NORMAL);
         label(4, L"晚风经过海岸", L"Noto Sans SC", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         label(5, L"夜の向こう", L"Noto Sans JP", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        label(26,L"译",L"Noto Sans SC",16,DWRITE_FONT_WEIGHT_SEMI_BOLD,20);
-        for (size_t index=0; index<=10; ++index) {
-            const wchar_t glyph[]{static_cast<wchar_t>(L'0'+index),0};
-            label(7+index,glyph,L"Google Sans Flex",12,DWRITE_FONT_WEIGHT_NORMAL);
-            check(labels[7+index]->SetMaxWidth(8));
-            check(labels[7+index]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
+        label(26, L"译", L"Noto Sans SC", 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, 20);
+        for (size_t index = 0; index <= 10; ++index) {
+            const wchar_t glyph[]{static_cast<wchar_t>(L'0' + index), 0};
+            label(7 + index, glyph, L"Google Sans Flex", 12, DWRITE_FONT_WEIGHT_NORMAL);
+            check(labels[7 + index]->SetMaxWidth(8));
+            check(labels[7 + index]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
         }
     }
 
-    void label(size_t index, std::wstring_view text, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, float width = 230) {
+    void label(size_t index, std::wstring_view text, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight,
+               float width = 230) {
         ComPtr<IDWriteTextFormat> format;
-        check(write->CreateTextFormat(family,collection.Get(),weight,DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,size,L"zh-CN",&format));
+        check(write->CreateTextFormat(family, collection.Get(), weight, DWRITE_FONT_STYLE_NORMAL,
+                                      DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &format));
         check(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
-        if (index<=6 || index>=18) {
+        if (index <= 6 || index >= 18) {
             ComPtr<IDWriteInlineObject> ellipsis;
-            check(write->CreateEllipsisTrimmingSign(format.Get(),&ellipsis));
-            DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
-            check(format->SetTrimming(&trim,ellipsis.Get()));
+            check(write->CreateEllipsisTrimmingSign(format.Get(), &ellipsis));
+            DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            check(format->SetTrimming(&trim, ellipsis.Get()));
         }
-        text = text.substr(0,text.find_first_of(L"\r\n"));
-        check(write->CreateTextLayout(text.data(),static_cast<UINT32>(text.size()),format.Get(),width,size>22 ? 52.f : 30.f,labels[index].ReleaseAndGetAddressOf()));
+        text = text.substr(0, text.find_first_of(L"\r\n"));
+        check(write->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format.Get(), width,
+                                      size > 22 ? 52.f : 30.f, labels[index].ReleaseAndGetAddressOf()));
         ComPtr<IDWriteTextLayout1> layout;
         check(labels[index].As(&layout));
-        check(layout->SetCharacterSpacing(0,size<=14 ? size*0.008f : 0,0,{0,UINT32_MAX}));
+        check(layout->SetCharacterSpacing(0, size <= 14 ? size * 0.008f : 0, 0, {0, UINT32_MAX}));
     }
 
     static const wchar_t* familyOf(std::wstring_view value) {
-        for (auto point : value) if (point>=0x3040 && point<=0x30ff) return L"Noto Sans JP";
-        for (auto point : value) if (point>=0x2e80) return L"Noto Sans SC";
+        for (auto point : value)
+            if (point >= 0x3040 && point <= 0x30ff) return L"Noto Sans JP";
+        for (auto point : value)
+            if (point >= 0x2e80) return L"Noto Sans SC";
         return L"Google Sans Flex";
     }
 
@@ -762,12 +819,14 @@ struct Renderer::Resources {
         std::wstring_view line = live.line.empty() ? live.title : live.line;
         if (line.empty()) line = live.failed ? L"音乐模块不可用" : live.ready ? L"暂无播放" : L"正在连接音乐模块";
         auto& card = *frame.activity;
-        std::wstring_view subtitle = card.compactTranslation && card.chineseTwoLine && !card.mini && !live.line.empty() ? std::wstring_view(live.translation) : std::wstring_view{};
-        float size = subtitle.empty() ? card.fontSize : std::min(card.fontSize,18.f);
-        float smaller = std::clamp(card.fontSize*0.74f,9.f,13.f);
-        if (primary!=line || compactFont!=size || subtitle!=cached[6] || smaller!=secondFont) {
+        std::wstring_view subtitle = card.compactTranslation && card.chineseTwoLine && !card.mini && !live.line.empty()
+                                         ? std::wstring_view(live.translation)
+                                         : std::wstring_view{};
+        float size = subtitle.empty() ? card.fontSize : std::min(card.fontSize, 18.f);
+        float smaller = std::clamp(card.fontSize * 0.74f, 9.f, 13.f);
+        if (primary != line || compactFont != size || subtitle != cached[6] || smaller != secondFont) {
             // 仅在真正切换歌词行时记录上一句用于平滑垂直滚动过渡（字号微调不触发）
-            if (!primary.empty() && primary!=line && card.animation) {
+            if (!primary.empty() && primary != line && card.animation) {
                 prevCompactLine = labels[4];
                 prevCompactSub = labels[6];
                 prevExpandedLine = labels[0];
@@ -777,18 +836,21 @@ struct Renderer::Resources {
             primary = line;
             compactFont = size;
             secondFont = smaller;
-            label(0,line,familyOf(line),17.5f,DWRITE_FONT_WEIGHT_SEMI_BOLD,262);
-            label(4,line,familyOf(line),compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,1024);
+            label(0, line, familyOf(line), 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 262);
+            label(4, line, familyOf(line), compactFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, 1024);
             measuredLine = measure(4);
             cached[6] = subtitle;
             if (!subtitle.empty()) {
-                label(6,subtitle,familyOf(subtitle),secondFont,DWRITE_FONT_WEIGHT_NORMAL,1024);
-                measuredLine = std::max(measuredLine,measure(6));
-            } else labels[6].Reset();
+                label(6, subtitle, familyOf(subtitle), secondFont, DWRITE_FONT_WEIGHT_NORMAL, 1024);
+                measuredLine = std::max(measuredLine, measure(6));
+            } else
+                labels[6].Reset();
         }
         const bool showLyrics = !live.line.empty();
-        std::wstring_view translation = frame.activity->translation ? std::wstring_view(live.translation) : std::wstring_view{};
-        if (!liveLabels || lastTitle!=live.title || lastArtist!=live.artist || hasLyrics!=showLyrics || lastTranslation!=translation) {
+        std::wstring_view translation =
+            frame.activity->translation ? std::wstring_view(live.translation) : std::wstring_view{};
+        if (!liveLabels || lastTitle != live.title || lastArtist != live.artist || hasLyrics != showLyrics ||
+            lastTranslation != translation) {
             liveLabels = true;
             lastTitle = live.title;
             lastArtist = live.artist;
@@ -801,18 +863,21 @@ struct Renderer::Resources {
             }
             if (!translation.empty()) secondary = translation;
             if (secondary.empty()) secondary = L"DotIsle";
-            label(1,secondary,familyOf(secondary),13.5f,DWRITE_FONT_WEIGHT_NORMAL,262);
+            label(1, secondary, familyOf(secondary), 13.5f, DWRITE_FONT_WEIGHT_NORMAL, 262);
         }
     }
 
     void prepareMini(const Frame& frame) {
         auto& card = *frame.activity;
-        float size = std::clamp(card.fontSize*0.8f,9.f,11.f);
-        if (labels[25] && miniFont==size && card.card==Card::music && frame.live && cached[25]==primary) return;
-        auto text = card.card!=Card::music ? card.title+L"   "+card.value : frame.live ? primary : frame.alternate ? L"夜の向こう" : L"晚风经过海岸";
-        if (labels[25] && miniFont==size && cached[25]==text) return;
+        float size = std::clamp(card.fontSize * 0.8f, 9.f, 11.f);
+        if (labels[25] && miniFont == size && card.card == Card::music && frame.live && cached[25] == primary) return;
+        auto text = card.card != Card::music ? card.title + L"   " + card.value
+                    : frame.live             ? primary
+                    : frame.alternate        ? L"夜の向こう"
+                                             : L"晚风经过海岸";
+        if (labels[25] && miniFont == size && cached[25] == text) return;
         miniFont = size;
-        label(25,text,familyOf(text),size,DWRITE_FONT_WEIGHT_SEMI_BOLD,1024);
+        label(25, text, familyOf(text), size, DWRITE_FONT_WEIGHT_SEMI_BOLD, 1024);
         measuredMini = measure(25);
         check(labels[25]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
         check(labels[25]->SetMaxHeight(14));
@@ -826,195 +891,220 @@ struct Renderer::Resources {
         float baseWidth = std::min(limit, std::clamp(card.compactWidth, 140.f, 480.f));
         float maxWidth = std::min(limit, std::clamp(card.maxCompact, 140.f, 480.f));
         float nominal = frame.dual ? std::max(288.f, baseWidth) : baseWidth;
-        if (card.card!=Card::music) return nominal;
+        if (card.card != Card::music) return nominal;
         if (!card.autoCompact) return baseWidth;
         if (!frame.live || frame.live->key.empty()) return std::clamp(nominal, 140.f, maxWidth);
         updateText(frame);
         if (card.mini) prepareMini(frame);
         // 自适应宽度完全跟随当前歌词实际长度双向伸缩（短歌词可自由缩窄至 140px，长歌词上限为 maxWidth）
-        float extent = card.mini ? measuredMini+48.f : measuredLine+96.f;
-        return std::clamp(std::ceil(extent*scale)/scale, 140.f, maxWidth);
+        float extent = card.mini ? measuredMini + 48.f : measuredLine + 96.f;
+        return std::clamp(std::ceil(extent * scale) / scale, 140.f, maxWidth);
     }
 
     void capture(const Frame& frame, unsigned& captured) {
-        unsigned tier = frame.height == 42 ? (frame.dual ? 1 : 0) : frame.height == 92 ? 2 : frame.height == 168 ? 3 : 4;
-        if (tier==4 || (captured & (1u<<tier))) return;
-        if (frame.width != (tier==0 ? 250.f : tier==1 ? 288.f : 404.f)) return;
-        captured |= 1u<<tier;
+        unsigned tier = frame.height == 42    ? (frame.dual ? 1 : 0)
+                        : frame.height == 92  ? 2
+                        : frame.height == 168 ? 3
+                                              : 4;
+        if (tier == 4 || (captured & (1u << tier))) return;
+        if (frame.width != (tier == 0 ? 250.f : tier == 1 ? 288.f : 404.f)) return;
+        captured |= 1u << tier;
         ComPtr<ID2D1Image> targetImage;
         dc->GetTarget(&targetImage);
         ComPtr<ID2D1Bitmap1> buffer;
         check(targetImage.As(&buffer));
         ComPtr<ID2D1Bitmap1> source;
-        auto properties = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));
-        check(dc->CreateBitmap(buffer->GetPixelSize(),nullptr,0,properties,&source));
-        check(source->CopyFromBitmap(nullptr,buffer.Get(),nullptr));
+        auto properties = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                                            PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        check(dc->CreateBitmap(buffer->GetPixelSize(), nullptr, 0, properties, &source));
+        check(source->CopyFromBitmap(nullptr, buffer.Get(), nullptr));
         ComPtr<IWICImagingFactory2> wic;
-        check(CoCreateInstance(CLSID_WICImagingFactory2,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic)));
+        check(CoCreateInstance(CLSID_WICImagingFactory2, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
         ComPtr<IWICStream> stream;
         check(wic->CreateStream(&stream));
         auto output = captureDir / (L"tier" + std::to_wstring(tier) + L".png");
-        check(stream->InitializeFromFilename(output.c_str(),GENERIC_WRITE));
-        encode(wic.Get(),stream.Get(),source.Get());
+        check(stream->InitializeFromFilename(output.c_str(), GENERIC_WRITE));
+        encode(wic.Get(), stream.Get(), source.Get());
     }
 
-    void encode(IWICImagingFactory2* wic,IStream* stream,ID2D1Bitmap1* source) {
+    void encode(IWICImagingFactory2* wic, IStream* stream, ID2D1Bitmap1* source) {
         ComPtr<IWICBitmapEncoder> encoder;
-        check(wic->CreateEncoder(GUID_ContainerFormatPng,nullptr,&encoder));
-        check(encoder->Initialize(stream,WICBitmapEncoderNoCache));
+        check(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder));
+        check(encoder->Initialize(stream, WICBitmapEncoderNoCache));
         ComPtr<IWICBitmapFrameEncode> dest;
-        check(encoder->CreateNewFrame(&dest,nullptr));
+        check(encoder->CreateNewFrame(&dest, nullptr));
         check(dest->Initialize(nullptr));
         ComPtr<ID2D1Device> device;
         dc->GetDevice(&device);
         ComPtr<IWICImageEncoder> image;
-        check(wic->CreateImageEncoder(device.Get(),&image));
-        check(image->WriteFrame(source,dest.Get(),nullptr));
+        check(wic->CreateImageEncoder(device.Get(), &image));
+        check(image->WriteFrame(source, dest.Get(), nullptr));
         check(dest->Commit());
         check(encoder->Commit());
     }
 
-    std::wstring preview(const Frame& frame,const std::optional<ProgressPreview>& options) {
+    std::wstring preview(const Frame& frame, const std::optional<ProgressPreview>& options) {
         ComPtr<ID2D1Bitmap1> bitmap;
-        auto format = PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED);
-        auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,format,96*scale,96*scale);
-        auto size = options ? SizeU((options->width*3+1)/2,42) : backdrop->GetPixelSize();
+        auto format = PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+        auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, format, 96 * scale, 96 * scale);
+        auto size = options ? SizeU((options->width * 3 + 1) / 2, 42) : backdrop->GetPixelSize();
         if (options) {
             props.dpiX = props.dpiY = 144;
-            progress.prepare(dc.Get(),options->style,options->ink);
+            progress.prepare(dc.Get(), options->style, options->ink);
         }
-        check(dc->CreateBitmap(size,nullptr,0,props,&bitmap));
+        check(dc->CreateBitmap(size, nullptr, 0, props, &bitmap));
         ComPtr<ID2D1Image> original;
         dc->GetTarget(&original);
         dc->SetTarget(bitmap.Get());
         try {
             if (options) {
-                dc->SetDpi(144,144);
+                dc->SetDpi(144, 144);
                 dc->BeginDraw();
-                dc->Clear(ColorF(0,0.f));
-                progress.draw(dc.Get(),options->style,8,14,options->width-16.f,0.38f,1,0,options->animate ? 16.f : 0.f,options->animate,&*options);
+                dc->Clear(ColorF(0, 0.f));
+                progress.draw(dc.Get(), options->style, 8, 14, options->width - 16.f, 0.38f, 1, 0,
+                              options->animate ? 16.f : 0.f, options->animate, &*options);
                 check(dc->EndDraw());
-                dc->SetDpi(96*scale,96*scale);
+                dc->SetDpi(96 * scale, 96 * scale);
             } else {
                 render(frame);
                 {
                     ComPtr<ID2D1Bitmap1> shifted;
-                    const float width = frame.layoutPreview ? frame.width + 2*layoutPadding : previewWidth;
-                    const float height = frame.layoutPreview ? frame.height + 2*layoutPadding : canvasHeight;
-                    const float dy = frame.layoutPreview ? layoutPadding - frame.posY : std::round(frame.previewGap*scale)/scale;
-                    size = SizeU(static_cast<UINT>(std::ceil(width*scale)),static_cast<UINT>(std::ceil(height*scale)));
-                    check(dc->CreateBitmap(size,nullptr,0,props,&shifted));
+                    const float width = frame.layoutPreview ? frame.width + 2 * layoutPadding : previewWidth;
+                    const float height = frame.layoutPreview ? frame.height + 2 * layoutPadding : canvasHeight;
+                    const float dy =
+                        frame.layoutPreview ? layoutPadding - frame.posY : std::round(frame.previewGap * scale) / scale;
+                    size = SizeU(static_cast<UINT>(std::ceil(width * scale)),
+                                 static_cast<UINT>(std::ceil(height * scale)));
+                    check(dc->CreateBitmap(size, nullptr, 0, props, &shifted));
                     dc->SetTarget(shifted.Get());
                     dc->BeginDraw();
-                    dc->Clear(ColorF(0,0.f));
-                    dc->DrawImage(bitmap.Get(),Point2F((width-canvasWidth)*0.5f,dy));
+                    dc->Clear(ColorF(0, 0.f));
+                    dc->DrawImage(bitmap.Get(), Point2F((width - canvasWidth) * 0.5f, dy));
                     check(dc->EndDraw());
                     bitmap = std::move(shifted);
                 }
             }
-        } catch (...) { dc->SetDpi(96*scale,96*scale); dc->SetTarget(original.Get()); throw; }
+        } catch (...) {
+            dc->SetDpi(96 * scale, 96 * scale);
+            dc->SetTarget(original.Get());
+            throw;
+        }
         dc->SetTarget(original.Get());
         ComPtr<ID2D1Bitmap1> pixels;
-        props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,bitmap->GetPixelFormat(),96,96);
-        check(dc->CreateBitmap(bitmap->GetPixelSize(),nullptr,0,props,&pixels));
-        check(pixels->CopyFromBitmap(nullptr,bitmap.Get(),nullptr));
+        props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, bitmap->GetPixelFormat(), 96, 96);
+        check(dc->CreateBitmap(bitmap->GetPixelSize(), nullptr, 0, props, &pixels));
+        check(pixels->CopyFromBitmap(nullptr, bitmap.Get(), nullptr));
         ComPtr<IWICImagingFactory2> wic;
-        check(CoCreateInstance(CLSID_WICImagingFactory2,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic)));
+        check(CoCreateInstance(CLSID_WICImagingFactory2, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
         ComPtr<IStream> stream;
-        check(CreateStreamOnHGlobal(nullptr,TRUE,&stream));
-        encode(wic.Get(),stream.Get(),pixels.Get());
+        check(CreateStreamOnHGlobal(nullptr, TRUE, &stream));
+        encode(wic.Get(), stream.Get(), pixels.Get());
         STATSTG info{};
-        check(stream->Stat(&info,STATFLAG_NONAME));
-        if (info.cbSize.QuadPart>4*1024*1024) throw E_FAIL;
+        check(stream->Stat(&info, STATFLAG_NONAME));
+        if (info.cbSize.QuadPart > 4 * 1024 * 1024) throw E_FAIL;
         auto length = info.cbSize.LowPart;
         std::vector<BYTE> bytes(length);
-        check(stream->Seek({},STREAM_SEEK_SET,nullptr));
+        check(stream->Seek({}, STREAM_SEEK_SET, nullptr));
         ULONG read{};
-        check(stream->Read(bytes.data(),length,&read));
-        if (read!=length) throw E_FAIL;
+        check(stream->Read(bytes.data(), length, &read));
+        if (read != length) throw E_FAIL;
         DWORD count{};
-        constexpr DWORD flags = CRYPT_STRING_BASE64|CRYPT_STRING_NOCRLF;
-        if (!CryptBinaryToStringW(bytes.data(),length,flags,nullptr,&count)) throw HRESULT_FROM_WIN32(GetLastError());
-        std::wstring result(count,L'\0');
-        if (!CryptBinaryToStringW(bytes.data(),length,flags,result.data(),&count)) throw HRESULT_FROM_WIN32(GetLastError());
+        constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+        if (!CryptBinaryToStringW(bytes.data(), length, flags, nullptr, &count))
+            throw HRESULT_FROM_WIN32(GetLastError());
+        std::wstring result(count, L'\0');
+        if (!CryptBinaryToStringW(bytes.data(), length, flags, result.data(), &count))
+            throw HRESULT_FROM_WIN32(GetLastError());
         result.resize(count);
         return result;
     }
 
-    void controls(const Frame& frame, float opacity, const Matrix3x2F& origin,const PanelGeometry* panel = nullptr) {
-        MusicLayout layout(frame.width,scale);
+    void controls(const Frame& frame, float opacity, const Matrix3x2F& origin, const PanelGeometry* panel = nullptr) {
+        MusicLayout layout(frame.width, scale);
         auto isNetease = [](std::wstring_view src) {
             std::wstring s(src);
             std::ranges::transform(s, s.begin(), towlower);
             return s.find(L"netease") != std::wstring::npos || s.find(L"cloudmusic") != std::wstring::npos;
         };
-        auto draw = [&](const Button& button,float row,float ratio) {
-            if (button.control==Control::translation && !frame.activity->translationButton) return;
-            bool disabled = frame.live && button.control!=Control::settings && button.control!=Control::translation &&
-                ((button.control==Control::like && !isNetease(frame.live->source)) || frame.live->key.empty());
-            bool pressed = frame.pressed==button.control, hot = frame.hover==button.control;
-            float factor = (pressed ? 0.89f : 1.f)*ratio;
-            dc->SetTransform(Matrix3x2F::Scale(factor,factor)*Matrix3x2F::Translation(button.center,row)*origin);
-            if (!disabled && transport.draw(button,frame.playing,hot,pressed,opacity,ink.Get())) return;
-            bool play = button.control==Control::play;
+        auto draw = [&](const Button& button, float row, float ratio) {
+            if (button.control == Control::translation && !frame.activity->translationButton) return;
+            bool disabled =
+                frame.live && button.control != Control::settings && button.control != Control::translation &&
+                ((button.control == Control::like && !isNetease(frame.live->source)) || frame.live->key.empty());
+            bool pressed = frame.pressed == button.control, hot = frame.hover == button.control;
+            float factor = (pressed ? 0.89f : 1.f) * ratio;
+            dc->SetTransform(Matrix3x2F::Scale(factor, factor) * Matrix3x2F::Translation(button.center, row) * origin);
+            if (!disabled && transport.draw(button, frame.playing, hot, pressed, opacity, ink.Get())) return;
+            bool play = button.control == Control::play;
             if (play || hot || pressed) {
                 float alpha = play ? (pressed ? 0.30f : hot ? 0.24f : 0.16f) : (pressed ? 0.16f : 0.10f);
-                ink->SetOpacity(alpha*opacity);
-                dc->FillEllipse(Ellipse(Point2F(),button.size/2,button.size/2),ink.Get());
+                ink->SetOpacity(alpha * opacity);
+                dc->FillEllipse(Ellipse(Point2F(), button.size / 2, button.size / 2), ink.Get());
             }
-            ink->SetOpacity(disabled ? opacity*0.32f : opacity);
+            ink->SetOpacity(disabled ? opacity * 0.32f : opacity);
             switch (button.control) {
             case Control::settings:
-                for (int index=-1; index<=1; ++index) dc->FillEllipse(Ellipse(Point2F(index*7.f,0),2,2),ink.Get());
+                for (int index = -1; index <= 1; ++index)
+                    dc->FillEllipse(Ellipse(Point2F(index * 7.f, 0), 2, 2), ink.Get());
                 break;
             case Control::translation:
-                ink->SetOpacity(opacity*(frame.activity->translation ? 1.f : 0.45f));
-                dc->DrawTextLayout(Point2F(-8,-11),labels[26].Get(),ink.Get(),D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                ink->SetOpacity(opacity * (frame.activity->translation ? 1.f : 0.45f));
+                dc->DrawTextLayout(Point2F(-8, -11), labels[26].Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
                 break;
             case Control::like:
                 ink->SetColor(ColorF(frame.liked ? 0xff3b5c : 0xffffff));
-                if (frame.liked) dc->FillGeometry(heart.Get(),ink.Get());
-                else dc->DrawGeometry(heart.Get(),ink.Get(),1.8f);
+                if (frame.liked)
+                    dc->FillGeometry(heart.Get(), ink.Get());
+                else
+                    dc->DrawGeometry(heart.Get(), ink.Get(), 1.8f);
                 ink->SetColor(ColorF(ColorF::White));
                 break;
             case Control::audio:
-                dc->FillGeometry(speaker.Get(),ink.Get());
+                dc->FillGeometry(speaker.Get(), ink.Get());
                 if (frame.muted) {
-                    dc->DrawLine(Point2F(4,-3),Point2F(10,3),ink.Get(),2);
-                    dc->DrawLine(Point2F(4,3),Point2F(10,-3),ink.Get(),2);
+                    dc->DrawLine(Point2F(4, -3), Point2F(10, 3), ink.Get(), 2);
+                    dc->DrawLine(Point2F(4, 3), Point2F(10, -3), ink.Get(), 2);
                 } else {
-                    dc->PushAxisAlignedClip(RectF(3,-9,12,9),D2D1_ANTIALIAS_MODE_ALIASED);
-                    for (float edge : {5.f,9.f}) dc->DrawEllipse(Ellipse(Point2F(),edge,edge),ink.Get(),1.8f);
+                    dc->PushAxisAlignedClip(RectF(3, -9, 12, 9), D2D1_ANTIALIAS_MODE_ALIASED);
+                    for (float edge : {5.f, 9.f})
+                        dc->DrawEllipse(Ellipse(Point2F(), edge, edge), ink.Get(), 1.8f);
                     dc->PopAxisAlignedClip();
                 }
                 break;
             case Control::play:
                 if (frame.playing) {
-                    for (float offset : {-7.f,2.f}) dc->FillRoundedRectangle(RoundedRect(RectF(offset,-10,offset+5,10),2,2),ink.Get());
+                    for (float offset : {-7.f, 2.f})
+                        dc->FillRoundedRectangle(RoundedRect(RectF(offset, -10, offset + 5, 10), 2, 2), ink.Get());
                 } else {
-                    dc->SetTransform(Matrix3x2F::Scale(1.54f*factor,1.45f*factor)*Matrix3x2F::Translation(button.center+1,row)*origin);
-                    dc->FillGeometry(triangle.Get(),ink.Get());
+                    dc->SetTransform(Matrix3x2F::Scale(1.54f * factor, 1.45f * factor) *
+                                     Matrix3x2F::Translation(button.center + 1, row) * origin);
+                    dc->FillGeometry(triangle.Get(), ink.Get());
                 }
                 break;
-            case Control::previous: case Control::next: {
-                float direction = button.control==Control::previous ? -1.f : 1.f;
-                dc->SetTransform(Matrix3x2F::Scale(direction*factor,1.2f*factor)*Matrix3x2F::Translation(button.center,row)*origin);
-                dc->FillGeometry(triangle.Get(),ink.Get());
-                dc->FillRoundedRectangle(RoundedRect(RectF(6,-7,9,7),1.5f,1.5f),ink.Get());
+            case Control::previous:
+            case Control::next: {
+                float direction = button.control == Control::previous ? -1.f : 1.f;
+                dc->SetTransform(Matrix3x2F::Scale(direction * factor, 1.2f * factor) *
+                                 Matrix3x2F::Translation(button.center, row) * origin);
+                dc->FillGeometry(triangle.Get(), ink.Get());
+                dc->FillRoundedRectangle(RoundedRect(RectF(6, -7, 9, 7), 1.5f, 1.5f), ink.Get());
                 break;
             }
-            default: break;
+            default:
+                break;
             }
         };
         if (panel) {
-            for (auto [id,control] : panelButtons) {
+            for (auto [id, control] : panelButtons) {
                 const auto& box = panel->boxes[id];
                 if (!box.width) continue;
-                float size = control==Control::play ? 52.f : 38.f;
-                draw({control,box.left+box.width/2,size},box.top+box.height/2,std::min(box.width,box.height)/size);
+                float size = control == Control::play ? 52.f : 38.f;
+                draw({control, box.left + box.width / 2, size}, box.top + box.height / 2,
+                     std::min(box.width, box.height) / size);
             }
         } else {
-            for (const auto& button : layout.buttons) draw(button,layout.row,1);
+            for (const auto& button : layout.buttons)
+                draw(button, layout.row, 1);
         }
         dc->SetTransform(origin);
     }
@@ -1022,16 +1112,17 @@ struct Renderer::Resources {
     void preparePanel(const Frame& frame) {
         const auto& panel = *frame.activity->panel;
         const auto& live = frame.live;
-        bool changed = cachedPanel!=panel;
-        auto prepare = [&](unsigned id,std::wstring_view content,float size) {
+        bool changed = cachedPanel != panel;
+        auto prepare = [&](unsigned id, std::wstring_view content, float size) {
             auto box = panel.boxes[id];
-            auto index = 27+id;
-            if (!box.width || (!changed && labels[index] && cached[index]==content)) return;
-            auto weight = id==1 || id==3 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
-            label(index,content,familyOf(content),std::min(size,box.height*0.79f),weight,box.width);
-            auto alignment = id==7 ? 0u : id==8 ? 2u : panel.alignment;
-            check(labels[index]->SetTextAlignment(alignment==0 ? DWRITE_TEXT_ALIGNMENT_LEADING :
-                alignment==1 ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_TRAILING));
+            auto index = 27 + id;
+            if (!box.width || (!changed && labels[index] && cached[index] == content)) return;
+            auto weight = id == 1 || id == 3 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
+            label(index, content, familyOf(content), std::min(size, box.height * 0.79f), weight, box.width);
+            auto alignment = id == 7 ? 0u : id == 8 ? 2u : panel.alignment;
+            check(labels[index]->SetTextAlignment(alignment == 0   ? DWRITE_TEXT_ALIGNMENT_LEADING
+                                                  : alignment == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER
+                                                                   : DWRITE_TEXT_ALIGNMENT_TRAILING));
             check(labels[index]->SetMaxHeight(box.height));
             check(labels[index]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER));
             cached[index] = content;
@@ -1042,21 +1133,26 @@ struct Renderer::Resources {
         auto secondary = artist;
         if (live && !live->nextLine.empty()) secondary = live->nextLine;
         if (live && frame.activity->translation && !live->translation.empty()) secondary = live->translation;
-        prepare(1,title,18);
-        prepare(2,artist,13);
-        prepare(3,line,frame.activity->fontSize+3.5f);
-        prepare(4,secondary,13.5f);
-        prepare(5,frame.playing ? L"播放中" : L"已暂停",12);
-        auto timestamp = [&](unsigned id,int seconds) {
+        prepare(1, title, 18);
+        prepare(2, artist, 13);
+        prepare(3, line, frame.activity->fontSize + 3.5f);
+        prepare(4, secondary, 13.5f);
+        prepare(5, frame.playing ? L"播放中" : L"已暂停", 12);
+        auto timestamp = [&](unsigned id, int seconds) {
             std::wstring buffer;
-            if (seconds < 0) buffer = L"--:--";
-            else if (seconds>=3600) buffer = std::format(L"{}:{:02}:{:02}",seconds/3600,seconds/60%60,seconds%60);
-            else buffer = std::format(L"{:02}:{:02}",seconds/60,seconds%60);
-            prepare(id,buffer,12);
+            if (seconds < 0)
+                buffer = L"--:--";
+            else if (seconds >= 3600)
+                buffer = std::format(L"{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
+            else
+                buffer = std::format(L"{:02}:{:02}", seconds / 60, seconds % 60);
+            prepare(id, buffer, 12);
         };
         const bool hasDur = frame.duration > 0.0;
-        timestamp(7,hasDur ? static_cast<int>(live && frame.pressed!=Control::seek ? live->position : frame.progress*frame.duration) : -1);
-        timestamp(8,hasDur ? static_cast<int>(frame.duration) : -1);
+        timestamp(7, hasDur ? static_cast<int>(live && frame.pressed != Control::seek ? live->position
+                                                                                      : frame.progress * frame.duration)
+                            : -1);
+        timestamp(8, hasDur ? static_cast<int>(frame.duration) : -1);
         if (changed) cachedPanel = panel;
     }
 
@@ -1065,13 +1161,17 @@ struct Renderer::Resources {
         ComPtr<ID2D1Bitmap1> out;
         try {
             ComPtr<IWICImagingFactory> wic;
-            if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
+            if (SUCCEEDED(
+                    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
                 ComPtr<IWICBitmap> wicBmp;
                 ComPtr<IWICFormatConverter> conv;
                 if (SUCCEEDED(wic->CreateBitmapFromHBITMAP(hbmp, nullptr, WICBitmapUseAlpha, &wicBmp)) &&
                     SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
-                    SUCCEEDED(conv->Initialize(wicBmp.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) {
-                    auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+                    SUCCEEDED(conv->Initialize(wicBmp.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                               nullptr, 0, WICBitmapPaletteTypeCustom))) {
+                    auto props = BitmapProperties1(
+                        D2D1_BITMAP_OPTIONS_NONE,
+                        PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
                     dc->CreateBitmapFromWicBitmap(conv.Get(), &props, &out);
                 }
             }
@@ -1098,13 +1198,17 @@ struct Renderer::Resources {
             ComPtr<ID2D1Bitmap1> out;
             try {
                 ComPtr<IWICImagingFactory> wic;
-                if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
+                if (SUCCEEDED(
+                        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
                     ComPtr<IWICBitmap> wicBmp;
                     ComPtr<IWICFormatConverter> conv;
                     if (SUCCEEDED(wic->CreateBitmapFromHICON(hIcon.get(), &wicBmp)) &&
                         SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
-                        SUCCEEDED(conv->Initialize(wicBmp.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) {
-                        auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+                        SUCCEEDED(conv->Initialize(wicBmp.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                                   nullptr, 0, WICBitmapPaletteTypeCustom))) {
+                        auto props = BitmapProperties1(
+                            D2D1_BITMAP_OPTIONS_NONE,
+                            PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
                         dc->CreateBitmapFromWicBitmap(conv.Get(), &props, &out);
                     }
                 }
@@ -1169,7 +1273,9 @@ struct Renderer::Resources {
         if (appId.empty()) {
             auto brand = demoCover.parent_path() / L"LyricIsland-v3.png";
             if (fs::is_regular_file(brand)) {
-                try { return loadBitmap(brand, 96); } catch (...) {}
+                try {
+                    return loadBitmap(brand, 96);
+                } catch (...) {}
             }
             return {};
         }
@@ -1198,13 +1304,15 @@ struct Renderer::Resources {
             displayedNoticeId.clear();
             noticeIcon.Reset();
         }
-        if (displayedDevice!=card.device) {
+        if (displayedDevice != card.device) {
             deviceIcon.Reset();
             displayedDevice = card.device;
-            if (card.device!=DeviceKind::none) {
-                constexpr const wchar_t* names[]{L"",L"headphones",L"speaker",L"gamepad",L"mouse",L"keyboard",L"phone",L"hard-drive",L"usb-drive"};
-                auto path = demoCover.parent_path()/L"DeviceIcons"/(std::wstring(names[static_cast<unsigned>(card.device)])+L"-128.png");
-                if (fs::is_regular_file(path)) deviceIcon = loadBitmap(path,128);
+            if (card.device != DeviceKind::none) {
+                constexpr const wchar_t* names[]{L"",         L"headphones", L"speaker",    L"gamepad",  L"mouse",
+                                                 L"keyboard", L"phone",      L"hard-drive", L"usb-drive"};
+                auto path = demoCover.parent_path() / L"DeviceIcons" /
+                            (std::wstring(names[static_cast<unsigned>(card.device)]) + L"-128.png");
+                if (fs::is_regular_file(path)) deviceIcon = loadBitmap(path, 128);
             }
         }
     }
@@ -1215,7 +1323,8 @@ struct Renderer::Resources {
 
         // 1. 底部 OSD（240×44 居中胶囊，图标 + 标题 + 状态整组精准居中）
         if (frame.bottom) {
-            auto measureSlot = [&](unsigned slot, std::wstring_view text, float size, DWRITE_FONT_WEIGHT weight, float maxW) -> float {
+            auto measureSlot = [&](unsigned slot, std::wstring_view text, float size, DWRITE_FONT_WEIGHT weight,
+                                   float maxW) -> float {
                 if (text.empty()) return 0.f;
                 std::wstring key = std::wstring(text) + L"|osd|" + std::to_wstring(static_cast<int>(size * 10));
                 if (!labels[slot] || cached[slot] != key) {
@@ -1235,7 +1344,8 @@ struct Renderer::Resources {
             const float iconY = (h - iconW) * 0.5f;
             ink->SetColor(ColorF(card.running ? 0x30d158u : 0xffffffu));
             ink->SetOpacity(card.running ? 0.20f : 0.14f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(startX, iconY, startX + iconW, iconY + iconW), 7.f, 7.f), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(startX, iconY, startX + iconW, iconY + iconW), 7.f, 7.f),
+                                     ink.Get());
             ink->SetOpacity(1.f);
             auto cc = Point2F(startX + iconW * 0.5f, h * 0.5f);
             dc->DrawEllipse(Ellipse(cc, 6.f, 6.f), ink.Get(), 1.5f);
@@ -1243,12 +1353,14 @@ struct Renderer::Resources {
             if (labels[19]) {
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(1.f);
-                dc->DrawTextLayout(Point2F(startX + iconW + gap, 0.f), labels[19].Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                dc->DrawTextLayout(Point2F(startX + iconW + gap, 0.f), labels[19].Get(), ink.Get(),
+                                   D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
             }
             if (valW > 0.f && labels[21]) {
                 ink->SetColor(ColorF(card.running ? 0x30d158u : 0xb8c2d0u));
                 ink->SetOpacity(0.95f);
-                dc->DrawTextLayout(Point2F(startX + iconW + gap + titleW + gap, 0.f), labels[21].Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                dc->DrawTextLayout(Point2F(startX + iconW + gap + titleW + gap, 0.f), labels[21].Get(), ink.Get(),
+                                   D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
             }
             ink->SetColor(ColorF(ColorF::White));
             return;
@@ -1258,7 +1370,7 @@ struct Renderer::Resources {
         const float tileX = 18.f, tileSize = 46.f, tileY = (h - tileSize) * 0.5f;
         const bool isDevice = card.device != DeviceKind::none;
         const bool isOtp = !isDevice && card.value.size() >= 4 && card.value.size() <= 8 &&
-            std::ranges::all_of(card.value, [](wchar_t c) { return c >= L'0' && c <= L'9'; });
+                           std::ranges::all_of(card.value, [](wchar_t c) { return c >= L'0' && c <= L'9'; });
         const bool isSystemOsd = !isDevice && !isOtp && card.detail == L"系统状态";
 
         if (isSystemOsd) {
@@ -1267,11 +1379,12 @@ struct Renderer::Resources {
             const float ix = 10.f, iy = (h - iSize) * 0.5f;
             ink->SetColor(ColorF(card.running ? 0x30d158u : 0xffffffu));
             ink->SetOpacity(card.running ? 0.22f : 0.14f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(ix, iy, ix + iSize, iy + iSize), iSize * 0.34f, iSize * 0.34f), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(ix, iy, ix + iSize, iy + iSize), iSize * 0.34f, iSize * 0.34f),
+                                     ink.Get());
             if (card.title.find(L"大写") != std::wstring::npos || card.title.find(L"数字") != std::wstring::npos) {
                 std::wstring sym = card.title.find(L"大写") != std::wstring::npos ? L"A" : L"1";
                 drawCachedText(44, sym, 14.f, DWRITE_FONT_WEIGHT_BOLD, ix, iy, iSize, iSize,
-                    DWRITE_TEXT_ALIGNMENT_CENTER, card.running ? 0x30d158u : 0xd0d7e2u, 1.f, true);
+                               DWRITE_TEXT_ALIGNMENT_CENTER, card.running ? 0x30d158u : 0xd0d7e2u, 1.f, true);
             } else {
                 ink->SetColor(ColorF(card.running ? 0x30d158u : 0xd0d7e2u));
                 ink->SetOpacity(1.f);
@@ -1283,14 +1396,15 @@ struct Renderer::Resources {
             const float pillX = w - 10.f - pillW, pillY = (h - pillH) * 0.5f;
             ink->SetColor(ColorF(card.running ? 0x30d158u : 0xffffffu));
             ink->SetOpacity(card.running ? 0.22f : 0.14f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(pillX, pillY, pillX + pillW, pillY + pillH), 11.f, 11.f), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(pillX, pillY, pillX + pillW, pillY + pillH), 11.f, 11.f),
+                                     ink.Get());
             drawCachedText(21, card.value, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pillX, pillY, pillW, pillH,
-                DWRITE_TEXT_ALIGNMENT_CENTER, card.running ? 0x30d158u : 0xd0d7e2u, 1.f, true);
+                           DWRITE_TEXT_ALIGNMENT_CENTER, card.running ? 0x30d158u : 0xd0d7e2u, 1.f, true);
 
             const float textX = ix + iSize + 10.f;
             const float textW = std::max(56.f, pillX - 8.f - textX);
             drawCachedText(19, card.title, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, textX, 0.f, textW, h,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f, true);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f, true);
             return;
         }
 
@@ -1300,30 +1414,32 @@ struct Renderer::Resources {
             const float ix = 10.f, iy = (h - iSize) * 0.5f;
             ink->SetColor(ColorF(card.running ? 0x30d158u : 0xffffffu));
             ink->SetOpacity(card.running ? 0.18f : 0.12f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(ix, iy, ix + iSize, iy + iSize), iSize * 0.34f, iSize * 0.34f), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(ix, iy, ix + iSize, iy + iSize), iSize * 0.34f, iSize * 0.34f),
+                                     ink.Get());
             if (deviceIcon) {
                 const float pad = 4.f;
-                dc->DrawBitmap(deviceIcon.Get(), RectF(ix + pad, iy + pad, ix + iSize - pad, iy + iSize - pad),
-                    1.f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                dc->DrawBitmap(deviceIcon.Get(), RectF(ix + pad, iy + pad, ix + iSize - pad, iy + iSize - pad), 1.f,
+                               D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
             }
             const float pillW = 56.f, pillH = 22.f;
             const float pillX = w - 10.f - pillW, pillY = (h - pillH) * 0.5f;
             ink->SetColor(ColorF(card.running ? 0x30d158u : 0xffffffu));
             ink->SetOpacity(card.running ? 0.22f : 0.14f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(pillX, pillY, pillX + pillW, pillY + pillH), 11.f, 11.f), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(pillX, pillY, pillX + pillW, pillY + pillH), 11.f, 11.f),
+                                     ink.Get());
             drawCachedText(21, card.value, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pillX, pillY, pillW, pillH,
-                DWRITE_TEXT_ALIGNMENT_CENTER, card.running ? 0x30d158u : 0xd0d7e2u, 1.f, true);
+                           DWRITE_TEXT_ALIGNMENT_CENTER, card.running ? 0x30d158u : 0xd0d7e2u, 1.f, true);
 
             const float textX = ix + iSize + 10.f;
             const float textW = std::max(72.f, pillX - 8.f - textX);
             if (!card.detail.empty() && h >= 44.f) {
                 drawCachedText(19, card.title, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, textX, 6.f, textW, 18.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f);
                 drawCachedText(20, card.detail, 10.5f, DWRITE_FONT_WEIGHT_NORMAL, textX, 24.f, textW, 16.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0x9aa4b2u, 0.92f);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0x9aa4b2u, 0.92f);
             } else {
                 drawCachedText(19, card.title, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, textX, 0.f, textW, h,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f, true);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f, true);
             }
             return;
         }
@@ -1332,27 +1448,30 @@ struct Renderer::Resources {
             // 验证码弹窗：左槽 46×46 OPPO 蓝磁贴 + 中槽来源/大号验证码 + 右槽 68×34 OPPO 蓝复制药丸
             ink->SetColor(ColorF(0x1f6bffu));
             ink->SetOpacity(0.24f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(tileX, tileY, tileX + tileSize, tileY + tileSize), 14.f, 14.f), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(tileX, tileY, tileX + tileSize, tileY + tileSize), 14.f, 14.f),
+                                     ink.Get());
             ink->SetColor(ColorF(0x6ea8ffu));
             ink->SetOpacity(1.f);
             auto cc = Point2F(tileX + tileSize * 0.5f, tileY + tileSize * 0.5f);
-            dc->DrawRoundedRectangle(RoundedRect(RectF(cc.x - 9.f, cc.y - 7.f, cc.x + 9.f, cc.y + 7.f), 3.f, 3.f), ink.Get(), 1.6f);
+            dc->DrawRoundedRectangle(RoundedRect(RectF(cc.x - 9.f, cc.y - 7.f, cc.x + 9.f, cc.y + 7.f), 3.f, 3.f),
+                                     ink.Get(), 1.6f);
             dc->DrawLine(Point2F(cc.x - 5.f, cc.y), Point2F(cc.x + 5.f, cc.y), ink.Get(), 1.6f);
 
             const float pillW = 68.f, pillH = 34.f;
             const float pillX = w - 18.f - pillW, pillY = (h - pillH) * 0.5f;
             ink->SetColor(ColorF(0x1f6bffu));
             ink->SetOpacity(1.f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(pillX, pillY, pillX + pillW, pillY + pillH), 17.f, 17.f), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(pillX, pillY, pillX + pillW, pillY + pillH), 17.f, 17.f),
+                                     ink.Get());
             drawCachedText(45, L"复制", 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pillX, pillY, pillW, pillH,
-                DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, 1.f);
+                           DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, 1.f);
 
             const float textX = tileX + tileSize + 14.f;
             const float textW = std::max(80.f, pillX - 12.f - textX);
             drawCachedText(19, card.title, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, textX, 20.f, textW, 20.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0xb8c2d0u, 1.f);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xb8c2d0u, 1.f);
             drawCachedText(22, card.value, 22.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, textX, 42.f, textW, 28.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f, true);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f, true);
             return;
         }
 
@@ -1361,17 +1480,20 @@ struct Renderer::Resources {
             ComPtr<ID2D1BitmapBrush1> iconBrush;
             if (SUCCEEDED(dc->CreateBitmapBrush(noticeIcon.Get(), &iconBrush))) {
                 auto sz = noticeIcon->GetSize();
-                iconBrush->SetTransform(Matrix3x2F::Scale(tileSize / std::max(1.f, sz.width), tileSize / std::max(1.f, sz.height)) *
+                iconBrush->SetTransform(
+                    Matrix3x2F::Scale(tileSize / std::max(1.f, sz.width), tileSize / std::max(1.f, sz.height)) *
                     Matrix3x2F::Translation(tileX, tileY));
-                dc->FillRoundedRectangle(RoundedRect(RectF(tileX, tileY, tileX + tileSize, tileY + tileSize), 14.f, 14.f), iconBrush.Get());
+                dc->FillRoundedRectangle(
+                    RoundedRect(RectF(tileX, tileY, tileX + tileSize, tileY + tileSize), 14.f, 14.f), iconBrush.Get());
             }
         } else {
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(0.16f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(tileX, tileY, tileX + tileSize, tileY + tileSize), 14.f, 14.f), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(tileX, tileY, tileX + tileSize, tileY + tileSize), 14.f, 14.f),
+                                     ink.Get());
             std::wstring glyph = card.title.empty() ? L"•" : card.title.substr(0, 1);
             drawCachedText(44, glyph, 20.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, tileX, tileY, tileSize, tileSize,
-                DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, 0.96f);
+                           DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, 0.96f);
         }
 
         // 右槽：36×36 中性磨砂关闭圆钮（距右缘 18px）
@@ -1379,7 +1501,9 @@ struct Renderer::Resources {
         const float closeX = w - 18.f - closeSize, closeY = (h - closeSize) * 0.5f;
         ink->SetColor(ColorF(ColorF::White));
         ink->SetOpacity(frame.hover == Control::surface ? 0.22f : 0.16f);
-        dc->FillEllipse(Ellipse(Point2F(closeX + closeSize * 0.5f, closeY + closeSize * 0.5f), closeSize * 0.5f, closeSize * 0.5f), ink.Get());
+        dc->FillEllipse(
+            Ellipse(Point2F(closeX + closeSize * 0.5f, closeY + closeSize * 0.5f), closeSize * 0.5f, closeSize * 0.5f),
+            ink.Get());
         ink->SetOpacity(0.92f);
         const float cx = closeX + closeSize * 0.5f, cy = closeY + closeSize * 0.5f, arm = 5.2f;
         dc->DrawLine(Point2F(cx - arm, cy - arm), Point2F(cx + arm, cy + arm), ink.Get(), 1.6f);
@@ -1391,25 +1515,27 @@ struct Renderer::Resources {
         const float timeW = card.value.empty() ? 0.f : 48.f;
         const float titleW = card.value.empty() ? bodyW : std::max(60.f, bodyW - timeW - 8.f);
         drawCachedText(19, card.title, 14.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, textX, 23.f, titleW, 22.f,
-            DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f);
+                       DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f);
         if (!card.value.empty()) {
             drawCachedText(21, card.value, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, textX + bodyW - timeW, 24.f, timeW, 20.f,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, pal.textMuted, 1.f, true);
+                           DWRITE_TEXT_ALIGNMENT_TRAILING, pal.textMuted, 1.f, true);
         }
         drawCachedText(20, card.detail, 13.f, DWRITE_FONT_WEIGHT_NORMAL, textX, 47.f, bodyW, 22.f,
-            DWRITE_TEXT_ALIGNMENT_LEADING, pal.textSecondary, pal.highContrast ? 1.f : 0.94f);
+                       DWRITE_TEXT_ALIGNMENT_LEADING, pal.textSecondary, pal.highContrast ? 1.f : 0.94f);
         ink->SetColor(ColorF(pal.textPrimary));
     }
 
-    void drawCachedText(unsigned slot, std::wstring_view content, float size, DWRITE_FONT_WEIGHT weight,
-        float x, float y, float w, float h, DWRITE_TEXT_ALIGNMENT align, unsigned rgb, float alpha, bool monoDigits = false) {
+    void drawCachedText(unsigned slot, std::wstring_view content, float size, DWRITE_FONT_WEIGHT weight, float x,
+                        float y, float w, float h, DWRITE_TEXT_ALIGNMENT align, unsigned rgb, float alpha,
+                        bool monoDigits = false) {
         if (content.empty() || alpha <= 0.01f) return;
         std::wstring key = std::wstring(content) + L"|" + std::to_wstring(static_cast<int>(size * 10)) + L"|" +
-            std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align));
+                           std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align));
         if (!labels[slot] || cached[slot] != key) {
             cached[slot] = key;
             const wchar_t* fam = monoDigits || content.find_first_not_of(L"0123456789:.-/% ") == std::wstring_view::npos
-                ? L"Google Sans Flex" : familyOf(content);
+                                     ? L"Google Sans Flex"
+                                     : familyOf(content);
             label(slot, content, fam, size, weight, std::max(8.f, w));
             check(labels[slot]->SetTextAlignment(align));
             check(labels[slot]->SetMaxHeight(std::max(10.f, h)));
@@ -1436,17 +1562,21 @@ struct Renderer::Resources {
     }
 
     void drawPillButton(const Box& r, bool isPrimary, bool hot, bool pressed, std::wstring_view text, unsigned slot,
-        float opacity, const Matrix3x2F& origin, float fontSize = 13.f) {
+                        float opacity, const Matrix3x2F& origin, float fontSize = 13.f) {
         float cx = r.left + r.width * 0.5f, cy = r.top + r.height * 0.5f;
         float sc = pressed ? 0.89f : 1.f;
         dc->SetTransform(Matrix3x2F::Scale(sc, sc, Point2F(cx, cy)) * origin);
-        const auto rr = RoundedRect(RectF(r.left, r.top, r.left + r.width, r.top + r.height), r.height * 0.5f, r.height * 0.5f);
+        const auto rr =
+            RoundedRect(RectF(r.left, r.top, r.left + r.width, r.top + r.height), r.height * 0.5f, r.height * 0.5f);
         if (isPrimary) {
             ink->SetColor(ColorF(pressed ? pal.primaryBtnPressedBg : hot ? pal.primaryBtnHoverBg : pal.primaryBtnBg));
             ink->SetOpacity(pal.highContrast ? 1.f : opacity);
         } else {
             ink->SetColor(ColorF(pal.secondaryBtnBg));
-            ink->SetOpacity((pressed ? pal.secondaryBtnPressedAlpha : hot ? pal.secondaryBtnHoverAlpha : pal.secondaryBtnAlpha) * (pal.highContrast ? 1.f : opacity));
+            ink->SetOpacity((pressed ? pal.secondaryBtnPressedAlpha
+                             : hot   ? pal.secondaryBtnHoverAlpha
+                                     : pal.secondaryBtnAlpha) *
+                            (pal.highContrast ? 1.f : opacity));
         }
         dc->FillRoundedRectangle(rr, ink.Get());
         if (pal.highContrast || (!isPrimary && pal.secondaryBtnBorderAlpha > 0.f)) {
@@ -1455,7 +1585,8 @@ struct Renderer::Resources {
             dc->DrawRoundedRectangle(rr, ink.Get(), pal.highContrast ? 1.5f : 1.f);
         }
         drawCachedText(slot, text, fontSize, DWRITE_FONT_WEIGHT_SEMI_BOLD, r.left, r.top, r.width, r.height,
-            DWRITE_TEXT_ALIGNMENT_CENTER, isPrimary ? pal.primaryBtnText : pal.secondaryBtnText, pal.highContrast ? 1.f : opacity);
+                       DWRITE_TEXT_ALIGNMENT_CENTER, isPrimary ? pal.primaryBtnText : pal.secondaryBtnText,
+                       pal.highContrast ? 1.f : opacity);
         dc->SetTransform(origin);
     }
 
@@ -1469,14 +1600,16 @@ struct Renderer::Resources {
             if (SUCCEEDED(arc->Open(&sink))) {
                 sink->BeginFigure(Point2F(cx - r, cy + r * 0.1f), D2D1_FIGURE_BEGIN_HOLLOW);
                 sink->AddArc(ArcSegment(Point2F(cx + r, cy + r * 0.1f), SizeF(r, r), 0.f,
-                    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+                                        D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
                 sink->EndFigure(D2D1_FIGURE_END_OPEN);
                 sink->Close();
                 dc->DrawGeometry(arc.Get(), ink.Get(), 1.6f);
             }
         }
-        dc->FillRoundedRectangle(RoundedRect(RectF(cx - r - 1.5f, cy, cx - r + 2.2f, cy + s * 0.34f), 1.5f, 1.5f), ink.Get());
-        dc->FillRoundedRectangle(RoundedRect(RectF(cx + r - 2.2f, cy, cx + r + 1.5f, cy + s * 0.34f), 1.5f, 1.5f), ink.Get());
+        dc->FillRoundedRectangle(RoundedRect(RectF(cx - r - 1.5f, cy, cx - r + 2.2f, cy + s * 0.34f), 1.5f, 1.5f),
+                                 ink.Get());
+        dc->FillRoundedRectangle(RoundedRect(RectF(cx + r - 2.2f, cy, cx + r + 1.5f, cy + s * 0.34f), 1.5f, 1.5f),
+                                 ink.Get());
         ink->SetColor(ColorF(ColorF::White));
     }
 
@@ -1487,8 +1620,10 @@ struct Renderer::Resources {
         dc->DrawEllipse(Ellipse(Point2F(cx, cy), radius, radius), ink.Get(), 4.6f);
         float frac = indefinite ? 0.28f : std::clamp(ratio, 0.f, 0.999f);
         if (frac <= 0.003f) return;
-        float startAngle = indefinite ? (std::fmod(age * 0.85f, 1.f) * 2.f * std::numbers::pi_v<float> - std::numbers::pi_v<float> * 0.5f)
-            : (-std::numbers::pi_v<float> * 0.5f);
+        float startAngle =
+            indefinite
+                ? (std::fmod(age * 0.85f, 1.f) * 2.f * std::numbers::pi_v<float> - std::numbers::pi_v<float> * 0.5f)
+                : (-std::numbers::pi_v<float> * 0.5f);
         float sweep = frac * 2.f * std::numbers::pi_v<float>;
         float endAngle = startAngle + sweep;
         auto pt = [&](float a) { return Point2F(cx + radius * std::cos(a), cy + radius * std::sin(a)); };
@@ -1497,8 +1632,8 @@ struct Renderer::Resources {
             ComPtr<ID2D1GeometrySink> sink;
             if (SUCCEEDED(arc->Open(&sink))) {
                 sink->BeginFigure(pt(startAngle), D2D1_FIGURE_BEGIN_HOLLOW);
-                sink->AddArc(ArcSegment(pt(endAngle), SizeF(radius, radius), 0.f,
-                    D2D1_SWEEP_DIRECTION_CLOCKWISE, sweep > std::numbers::pi_v<float> ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+                sink->AddArc(ArcSegment(pt(endAngle), SizeF(radius, radius), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                        sweep > std::numbers::pi_v<float> ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
                 sink->EndFigure(D2D1_FIGURE_END_OPEN);
                 sink->Close();
                 auto* roundCap = ensureRoundCapStroke();
@@ -1542,11 +1677,11 @@ struct Renderer::Resources {
         ComPtr<ID2D1PathGeometry> geo;
         ComPtr<ID2D1GeometrySink> sink;
         if (SUCCEEDED(factory->CreatePathGeometry(&geo)) && SUCCEEDED(geo->Open(&sink))) {
-            sink->BeginFigure(Point2F(cx + std::cos(startA) * radius, cy + std::sin(startA) * radius), D2D1_FIGURE_BEGIN_HOLLOW);
-            sink->AddArc(ArcSegment(
-                Point2F(cx + std::cos(endA) * radius, cy + std::sin(endA) * radius),
-                SizeF(radius, radius), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                sweep > std::numbers::pi_v<float> ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+            sink->BeginFigure(Point2F(cx + std::cos(startA) * radius, cy + std::sin(startA) * radius),
+                              D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddArc(ArcSegment(Point2F(cx + std::cos(endA) * radius, cy + std::sin(endA) * radius),
+                                    SizeF(radius, radius), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                    sweep > std::numbers::pi_v<float> ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
             sink->EndFigure(D2D1_FIGURE_END_OPEN);
             if (SUCCEEDED(sink->Close())) {
                 dc->DrawGeometry(geo.Get(), ink.Get(), strokeW, ensureRoundCapStroke());
@@ -1568,13 +1703,17 @@ struct Renderer::Resources {
             float sw = std::max(1.1f, r * 0.08f);
             dc->DrawLine(Point2F(cx - ka, cy + ka * 0.68f), Point2F(cx, cy - ka * 0.78f), ink.Get(), sw);
             dc->DrawLine(Point2F(cx, cy - ka * 0.78f), Point2F(cx + ka, cy + ka * 0.68f), ink.Get(), sw);
-            dc->DrawLine(Point2F(cx - ka * 0.43f, cy + ka * 0.27f), Point2F(cx + ka * 0.43f, cy + ka * 0.27f), ink.Get(), sw);
+            dc->DrawLine(Point2F(cx - ka * 0.43f, cy + ka * 0.27f), Point2F(cx + ka * 0.43f, cy + ka * 0.27f),
+                         ink.Get(), sw);
         } else if (row.provider == L"codex") {
             float sw = std::max(1.f, r * 0.075f);
-            dc->DrawRoundedRectangle(RoundedRect(RectF(cx - k, cy - k * 0.72f, cx + k, cy + k * 0.72f), k * 0.36f, k * 0.36f), ink.Get(), sw);
+            dc->DrawRoundedRectangle(
+                RoundedRect(RectF(cx - k, cy - k * 0.72f, cx + k, cy + k * 0.72f), k * 0.36f, k * 0.36f), ink.Get(),
+                sw);
             dc->DrawLine(Point2F(cx - k * 0.51f, cy - k * 0.25f), Point2F(cx - k * 0.16f, cy), ink.Get(), 1.f);
             dc->DrawLine(Point2F(cx - k * 0.16f, cy), Point2F(cx - k * 0.51f, cy + k * 0.25f), ink.Get(), 1.f);
-            dc->DrawLine(Point2F(cx + k * 0.08f, cy + k * 0.25f), Point2F(cx + k * 0.51f, cy + k * 0.25f), ink.Get(), 1.f);
+            dc->DrawLine(Point2F(cx + k * 0.08f, cy + k * 0.25f), Point2F(cx + k * 0.51f, cy + k * 0.25f), ink.Get(),
+                         1.f);
         } else if (row.provider == L"claude") {
             float sw = std::max(1.f, r * 0.075f);
             for (int i = 0; i < 10; ++i) {
@@ -1587,15 +1726,21 @@ struct Renderer::Resources {
             float sw = std::max(1.f, r * 0.10f);
             dc->DrawLine(Point2F(cx - k * 0.7f, cy - k * 0.82f), Point2F(cx + k * 0.84f, cy), ink.Get(), sw);
             dc->DrawLine(Point2F(cx + k * 0.84f, cy), Point2F(cx - k * 0.65f, cy + k * 0.82f), ink.Get(), sw);
-            dc->DrawLine(Point2F(cx - k * 0.65f, cy + k * 0.82f), Point2F(cx - k * 0.7f, cy - k * 0.82f), ink.Get(), sw);
+            dc->DrawLine(Point2F(cx - k * 0.65f, cy + k * 0.82f), Point2F(cx - k * 0.7f, cy - k * 0.82f), ink.Get(),
+                         sw);
         } else if (row.provider == L"zcode") {
             float sw = std::max(1.f, r * 0.092f);
-            dc->DrawLine(Point2F(cx - k * 0.72f, cy - k * 0.62f), Point2F(cx + k * 0.72f, cy - k * 0.62f), ink.Get(), sw);
-            dc->DrawLine(Point2F(cx + k * 0.72f, cy - k * 0.62f), Point2F(cx - k * 0.72f, cy + k * 0.62f), ink.Get(), sw);
-            dc->DrawLine(Point2F(cx - k * 0.72f, cy + k * 0.62f), Point2F(cx + k * 0.72f, cy + k * 0.62f), ink.Get(), sw);
+            dc->DrawLine(Point2F(cx - k * 0.72f, cy - k * 0.62f), Point2F(cx + k * 0.72f, cy - k * 0.62f), ink.Get(),
+                         sw);
+            dc->DrawLine(Point2F(cx + k * 0.72f, cy - k * 0.62f), Point2F(cx - k * 0.72f, cy + k * 0.62f), ink.Get(),
+                         sw);
+            dc->DrawLine(Point2F(cx - k * 0.72f, cy + k * 0.62f), Point2F(cx + k * 0.72f, cy + k * 0.62f), ink.Get(),
+                         sw);
         } else {
             float sw = std::max(1.f, r * 0.09f);
-            dc->DrawRoundedRectangle(RoundedRect(RectF(cx - k, cy - k * 0.64f, cx + k, cy + k * 0.64f), k * 0.28f, k * 0.28f), ink.Get(), sw);
+            dc->DrawRoundedRectangle(
+                RoundedRect(RectF(cx - k, cy - k * 0.64f, cx + k, cy + k * 0.64f), k * 0.28f, k * 0.28f), ink.Get(),
+                sw);
             dc->DrawLine(Point2F(cx + k * 0.28f, cy), Point2F(cx + k * 0.65f, cy), ink.Get(), sw);
         }
         ink->SetOpacity(1.f);
@@ -1625,7 +1770,8 @@ struct Renderer::Resources {
                     float barW = std::max(0.f, (w - 36.f) * std::clamp(card.progress, 0.f, 1.f));
                     ink->SetColor(ColorF(ColorF::White));
                     ink->SetOpacity(0.92f * ca);
-                    dc->FillRoundedRectangle(RoundedRect(RectF(18.f, h - 4.f, 18.f + barW, h - 2.f), 1.f, 1.f), ink.Get());
+                    dc->FillRoundedRectangle(RoundedRect(RectF(18.f, h - 4.f, 18.f + barW, h - 2.f), 1.f, 1.f),
+                                             ink.Get());
                 }
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(ca);
@@ -1633,20 +1779,22 @@ struct Renderer::Resources {
                 dc->DrawLine(Point2F(21.f, cy), Point2F(21.f, cy - 3.8f), ink.Get(), 1.5f);
                 dc->DrawLine(Point2F(21.f, cy), Point2F(24.2f, cy + 1.4f), ink.Get(), 1.5f);
                 drawCachedText(18, card.title, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 35.f, 0.f, std::max(20.f, w - 126.f), h,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
                 drawCachedText(21, card.value, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 86.f, 0.f, 73.f, h,
-                    DWRITE_TEXT_ALIGNMENT_TRAILING, 0xffffffu, ca, true);
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, 0xffffffu, ca, true);
             } else if (card.card == Card::todo) {
                 ink->SetColor(ColorF(0x1f6bffu));
                 ink->SetOpacity(ca);
                 dc->DrawEllipse(Ellipse(Point2F(19.f, cy), 6.2f, 6.2f), ink.Get(), 1.8f);
-                std::wstring_view src = card.todoRows.empty() ? std::wstring_view(card.title) : std::wstring_view(card.todoRows.front().title);
+                std::wstring_view src = card.todoRows.empty() ? std::wstring_view(card.title)
+                                                              : std::wstring_view(card.todoRows.front().title);
                 drawCachedText(18, src, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, std::max(20.f, w - 112.f), h,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
                 std::wstring badge = (!card.todoRows.empty() && !card.todoRows.front().clock.empty())
-                    ? card.todoRows.front().clock : (std::to_wstring(card.todoRows.size()) + L" 项");
+                                         ? card.todoRows.front().clock
+                                         : (std::to_wstring(card.todoRows.size()) + L" 项");
                 drawCachedText(21, badge, 12.f, DWRITE_FONT_WEIGHT_MEDIUM, w - 78.f, 0.f, 65.f, h,
-                    DWRITE_TEXT_ALIGNMENT_TRAILING, 0xb8c2d0u, ca, true);
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, 0xb8c2d0u, ca, true);
             } else if (card.card == Card::inbox) {
                 const bool hasUnread = card.unreadNotificationCount > 0;
                 ink->SetColor(ColorF(hasUnread ? 0x1f6bffu : 0xb8c2d0u));
@@ -1654,28 +1802,29 @@ struct Renderer::Resources {
                 dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.f, 24.f, cy + 4.f), 4.f, 4.f), ink.Get(), 1.6f);
                 dc->DrawLine(Point2F(12.5f, cy + 4.f), Point2F(25.5f, cy + 4.f), ink.Get(), 1.5f);
                 dc->FillEllipse(Ellipse(Point2F(19.f, cy + 6.5f), 1.6f, 1.6f), ink.Get());
-                std::wstring_view src = card.inboxRows.empty()
-                    ? std::wstring_view(L"通知收件箱")
-                    : std::wstring_view(card.inboxRows.front().title.empty() ? card.inboxRows.front().appName : card.inboxRows.front().title);
+                std::wstring_view src = card.inboxRows.empty() ? std::wstring_view(L"通知收件箱")
+                                                               : std::wstring_view(card.inboxRows.front().title.empty()
+                                                                                       ? card.inboxRows.front().appName
+                                                                                       : card.inboxRows.front().title);
                 drawCachedText(18, src, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, std::max(20.f, w - 102.f), h,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
-                std::wstring badge = hasUnread
-                    ? (persistent::formatUnreadBadge(card.unreadNotificationCount) + L" 未读")
-                    : L"已读";
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                std::wstring badge =
+                    hasUnread ? (persistent::formatUnreadBadge(card.unreadNotificationCount) + L" 未读") : L"已读";
                 drawCachedText(21, badge, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 68.f, 0.f, 55.f, h,
-                    DWRITE_TEXT_ALIGNMENT_TRAILING, hasUnread ? 0x6cb8ffu : 0x8d97a6u, ca, true);
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, hasUnread ? 0x6cb8ffu : 0x8d97a6u, ca, true);
             } else if (card.card == Card::clock) {
                 if (card.residentPage == 1) {
                     drawCachedText(18, card.detail, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 12.f, 0.f, w - 24.f, h,
-                        DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, ca);
+                                   DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, ca);
                 } else if (card.residentPage == 2 && card.residentDeviceBattery >= 0) {
                     drawHeadphones(13.f, cy - 8.f, 16.f, ca);
-                    drawCachedText(18, card.title, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 36.f, 0.f, std::max(20.f, w - 90.f), h,
-                        DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                    drawCachedText(18, card.title, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 36.f, 0.f, std::max(20.f, w - 90.f),
+                                   h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
                     drawCachedText(21, card.value, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 54.f, 0.f, 41.f, h,
-                        DWRITE_TEXT_ALIGNMENT_TRAILING, 0xffffffu, ca, true);
+                                   DWRITE_TEXT_ALIGNMENT_TRAILING, 0xffffffu, ca, true);
                 } else {
-                    std::wstring_view clk = card.residentClock.empty() ? std::wstring_view(card.value) : std::wstring_view(card.residentClock);
+                    std::wstring_view clk = card.residentClock.empty() ? std::wstring_view(card.value)
+                                                                       : std::wstring_view(card.residentClock);
                     float cw = 46.f;
                     float total = 7.f + 8.f + cw;
                     float sx = std::max(12.f, (w - total) * 0.5f);
@@ -1683,14 +1832,15 @@ struct Renderer::Resources {
                     ink->SetOpacity(ca);
                     dc->FillEllipse(Ellipse(Point2F(sx + 3.5f, cy), 3.5f, 3.5f), ink.Get());
                     drawCachedText(18, clk, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, sx + 14.f, 0.f, cw + 12.f, h,
-                        DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca, true);
+                                   DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca, true);
                 }
             } else if (card.card == Card::extension) {
                 float textX = 32.f;
                 if (!card.displayIcon.empty()) {
                     textX = 40.f;
                     if (auto* icon = ensureDisplayIcon(card.displayIcon)) {
-                        dc->DrawBitmap(icon, RectF(14.f, cy - 10.f, 34.f, cy + 10.f), ca, D2D1_INTERPOLATION_MODE_LINEAR);
+                        dc->DrawBitmap(icon, RectF(14.f, cy - 10.f, 34.f, cy + 10.f), ca,
+                                       D2D1_INTERPOLATION_MODE_LINEAR);
                     } else {
                         const auto name = builtinIconName(card.displayIcon);
                         ink->SetColor(ColorF(0xa9e6cdu));
@@ -1701,36 +1851,38 @@ struct Renderer::Resources {
                 } else {
                     ink->SetColor(ColorF(0xa9e6cdu));
                     ink->SetOpacity(ca);
-                    dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy-5.f, 24.f, cy+5.f), 2.f, 2.f), ink.Get(), 1.5f);
+                    dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 5.f, 24.f, cy + 5.f), 2.f, 2.f), ink.Get(),
+                                             1.5f);
                 }
-                drawCachedText(18, card.title, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, textX, 0.f, std::max(1.f, w - textX - 13.f), h,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                drawCachedText(18, card.title, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, textX, 0.f,
+                               std::max(1.f, w - textX - 13.f), h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
             } else if (card.card == Card::clipboard) {
                 // Clipboard glyph + latest entry preview + count/paused badge
                 const unsigned accent = card.clipboardPaused ? 0x9aa4b2u : 0x38bdf8u;
                 ink->SetColor(ColorF(accent));
                 ink->SetOpacity(ca);
-                dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.5f, 25.f, cy + 7.f), 2.f, 2.f), ink.Get(), 1.5f);
+                dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.5f, 25.f, cy + 7.f), 2.f, 2.f), ink.Get(),
+                                         1.5f);
                 dc->FillRoundedRectangle(RoundedRect(RectF(17.f, cy - 8.5f, 22.f, cy - 5.2f), 1.f, 1.f), ink.Get());
                 std::wstring_view previewSrc = !card.clipboardRows.empty()
-                    ? std::wstring_view(card.clipboardRows.front().preview)
-                    : std::wstring_view(card.detail.empty() ? card.title : card.detail);
+                                                   ? std::wstring_view(card.clipboardRows.front().preview)
+                                                   : std::wstring_view(card.detail.empty() ? card.title : card.detail);
                 drawCachedText(18, previewSrc, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, std::max(20.f, w - 108.f), h,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
-                std::wstring badge = card.clipboardStatus.empty()
-                    ? (std::to_wstring(card.clipboardTotalCount) + L" 条")
-                    : card.clipboardStatus;
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                std::wstring badge = card.clipboardStatus.empty() ? (std::to_wstring(card.clipboardTotalCount) + L" 条")
+                                                                  : card.clipboardStatus;
                 drawCachedText(21, badge, 12.f, DWRITE_FONT_WEIGHT_MEDIUM, w - 74.f, 0.f, 61.f, h,
-                    DWRITE_TEXT_ALIGNMENT_TRAILING, card.clipboardPaused ? 0xf59e0bu : 0xb8c2d0u, ca, true);
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, card.clipboardPaused ? 0xf59e0bu : 0xb8c2d0u, ca, true);
             } else if (card.card == Card::quota) {
                 // 1:1 复刻原版 Rust agent_compact：同心圆弧 + 品牌徽标 + 5h/周双行摘要
                 if (card.quotaRows.empty()) {
                     QuotaRow ph{L"antigravity", L"AI 额度", card.value, card.value, -1.f, -1.f, -1.f};
                     drawQuotaTileGlyph(ph, 24.f, cy, 13.f, ca);
-                    drawCachedText(63, L"AI 额度", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                        44.f, cy - 14.f, std::max(40.f, w - 58.f), 15.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                    drawCachedText(63, L"AI 额度", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 44.f, cy - 14.f,
+                                   std::max(40.f, w - 58.f), 15.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
                     drawCachedText(64, card.value.empty() ? L"读取中…" : card.value, 9.5f, DWRITE_FONT_WEIGHT_MEDIUM,
-                        44.f, cy + 1.f, std::max(40.f, w - 58.f), 14.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0x9aa4b2u, ca);
+                                   44.f, cy + 1.f, std::max(40.f, w - 58.f), 14.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                   0x9aa4b2u, ca);
                 } else {
                     unsigned count = std::min<unsigned>(static_cast<unsigned>(card.quotaRows.size()), 2u);
                     float lane = std::min(w / static_cast<float>(count), 186.f);
@@ -1744,13 +1896,14 @@ struct Renderer::Resources {
                         }
                         drawQuotaTileGlyph(row, lx + 23.f, cy, 13.f, ca);
                         float tw = std::max(20.f, lane - 48.f);
-                        drawCachedText(63u + i * 2u, row.name, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                            lx + 42.f, cy - 14.f, tw, 15.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
-                        std::wstring sub = (row.hourPct >= 0.f || row.weekPct >= 0.f)
-                            ? (L"5h " + formatQuotaPct(row.hourPct) + L" · 周 " + formatQuotaPct(row.weekPct))
-                            : (row.detail.empty() ? row.status : row.detail);
-                        drawCachedText(64u + i * 2u, sub, 9.5f, DWRITE_FONT_WEIGHT_MEDIUM,
-                            lx + 42.f, cy + 1.f, tw, 14.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0x9aa4b2u, ca, true);
+                        drawCachedText(63u + i * 2u, row.name, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, lx + 42.f, cy - 14.f,
+                                       tw, 15.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                        std::wstring sub =
+                            (row.hourPct >= 0.f || row.weekPct >= 0.f)
+                                ? (L"5h " + formatQuotaPct(row.hourPct) + L" · 周 " + formatQuotaPct(row.weekPct))
+                                : (row.detail.empty() ? row.status : row.detail);
+                        drawCachedText(64u + i * 2u, sub, 9.5f, DWRITE_FONT_WEIGHT_MEDIUM, lx + 42.f, cy + 1.f, tw,
+                                       14.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0x9aa4b2u, ca, true);
                     }
                 }
             }
@@ -1778,15 +1931,16 @@ struct Renderer::Resources {
             const float width = std::max(1.f, w - titleX - 18.f);
             const float linkW = hasLink ? std::min(148.f, std::max(58.f, (w - titleX - 56.f) * 0.45f)) : 0.f;
             drawCachedText(18, card.title, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, titleX, 8.f,
-                std::max(1.f, w - titleX - (hasLink ? (linkW + 56.f) : 44.f)), 28.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                           std::max(1.f, w - titleX - (hasLink ? (linkW + 56.f) : 44.f)), 28.f,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
             if (hasLink) {
                 const auto hint = displayLinkHint(card.displayLink);
                 const std::wstring linkLabel = hint.empty() ? L"点击打开 ›" : (L"打开 " + hint + L" ›");
                 drawCachedText(60, linkLabel, 11.f, DWRITE_FONT_WEIGHT_MEDIUM, w - 46.f - linkW, 10.f, linkW, 22.f,
-                    DWRITE_TEXT_ALIGNMENT_TRAILING, 0xa9e6cdu, ea);
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, 0xa9e6cdu, ea);
             }
-            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
+                            ea, origin);
             const float buttonsTop = card.buttons.empty() ? h - 5.f : h - 49.f;
             const float progressTop = hasProgress ? buttonsTop - 18.f : buttonsTop;
             const float bottom = progressTop;
@@ -1804,48 +1958,57 @@ struct Renderer::Resources {
                     const float sx = 18.f + t * (barW - segW);
                     dc->FillRoundedRectangle(RoundedRect(RectF(sx, py, sx + segW, py + 4.f), 2.f, 2.f), ink.Get());
                     drawCachedText(59, L"处理中", 10.5f, DWRITE_FONT_WEIGHT_MEDIUM, w - 70.f, progressTop, 52.f, 14.f,
-                        DWRITE_TEXT_ALIGNMENT_TRAILING, 0xb8c2d0u, ea);
+                                   DWRITE_TEXT_ALIGNMENT_TRAILING, 0xb8c2d0u, ea);
                 } else {
                     const float frac = std::clamp(card.displayProgress, 0.f, 1.f);
-                    if (frac > 0.f) dc->FillRoundedRectangle(RoundedRect(RectF(18.f, py, 18.f + barW * frac, py + 4.f), 2.f, 2.f), ink.Get());
+                    if (frac > 0.f)
+                        dc->FillRoundedRectangle(RoundedRect(RectF(18.f, py, 18.f + barW * frac, py + 4.f), 2.f, 2.f),
+                                                 ink.Get());
                     std::wstring pct = std::to_wstring(static_cast<int>(std::lround(frac * 100.f))) + L"%";
                     drawCachedText(59, pct, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 70.f, progressTop, 52.f, 14.f,
-                        DWRITE_TEXT_ALIGNMENT_TRAILING, 0xffffffu, ea, true);
+                                   DWRITE_TEXT_ALIGNMENT_TRAILING, 0xffffffu, ea, true);
                 }
             }
             if (card.blocks.empty() && !card.detail.empty()) {
                 drawCachedText(21, card.detail, 13.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, 42.f, width, 24.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xb8c2d0u, ea);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xb8c2d0u, ea);
             }
             if (card.blocks.empty() && card.buttons.empty() && !hasProgress) return;
             float y = 43.f;
             const float feedbackSpace = card.extensionFeedback.empty() ? 0.f : 16.f;
-            float step = std::min(28.f,std::max(12.f,bottom-y-feedbackSpace)/std::max(1.f,static_cast<float>(card.blocks.size())));
+            float step = std::min(28.f, std::max(12.f, bottom - y - feedbackSpace) /
+                                            std::max(1.f, static_cast<float>(card.blocks.size())));
             for (unsigned i = 0; i < card.blocks.size(); ++i, y += step) {
                 const auto& block = card.blocks[i];
-                if (y+step > bottom-feedbackSpace) break;
+                if (y + step > bottom - feedbackSpace) break;
                 if (block.kind == L"divider" || block.kind == L"progress") {
                     ink->SetColor(ColorF(0xa9e6cdu));
-                    ink->SetOpacity(ea*0.25f);
-                    dc->FillRectangle(RectF(18.f,y+step-3.f,w-18.f,y+step-1.f),ink.Get());
+                    ink->SetOpacity(ea * 0.25f);
+                    dc->FillRectangle(RectF(18.f, y + step - 3.f, w - 18.f, y + step - 1.f), ink.Get());
                     if (block.kind == L"divider") continue;
                     ink->SetOpacity(ea);
-                    dc->FillRectangle(RectF(18.f,y+step-3.f,18.f+width*block.value,y+step-1.f),ink.Get());
+                    dc->FillRectangle(RectF(18.f, y + step - 3.f, 18.f + width * block.value, y + step - 1.f),
+                                      ink.Get());
                 }
-                auto text = block.kind == L"progress" ? block.label : block.label.empty() ? block.text : block.label+L"  "+block.text;
-                drawCachedText(54+i, text, std::min(13.f,step-2.f), DWRITE_FONT_WEIGHT_MEDIUM, 18.f, y, width, step-2.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                auto text = block.kind == L"progress" ? block.label
+                            : block.label.empty()     ? block.text
+                                                      : block.label + L"  " + block.text;
+                drawCachedText(54 + i, text, std::min(13.f, step - 2.f), DWRITE_FONT_WEIGHT_MEDIUM, 18.f, y, width,
+                               step - 2.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
             }
             if (!card.extensionFeedback.empty() && bottom > 57.f)
-                drawCachedText(53,card.extensionFeedback,11.f,DWRITE_FONT_WEIGHT_MEDIUM,18.f,bottom-15.f,width,15.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING,0xb8c2d0u,ea);
-            if (frame.height >= 110.f) for (unsigned i = 0; i < card.buttons.size(); ++i) {
-                const auto& button = card.buttons[i];
-                auto ctrl = extensionButtonControl(i);
-                auto box = extensionButtonBox(w,h,i,static_cast<unsigned>(card.buttons.size()));
-                if (box.width > 0.f) drawPillButton(box,button.enabled && i==0,button.enabled && frame.hover==ctrl,
-                    button.enabled && frame.pressed==ctrl,button.label,62+i,ea*(button.enabled ? 1.f : 0.45f),origin);
-            }
+                drawCachedText(53, card.extensionFeedback, 11.f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, bottom - 15.f, width,
+                               15.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xb8c2d0u, ea);
+            if (frame.height >= 110.f)
+                for (unsigned i = 0; i < card.buttons.size(); ++i) {
+                    const auto& button = card.buttons[i];
+                    auto ctrl = extensionButtonControl(i);
+                    auto box = extensionButtonBox(w, h, i, static_cast<unsigned>(card.buttons.size()));
+                    if (box.width > 0.f)
+                        drawPillButton(box, button.enabled && i == 0, button.enabled && frame.hover == ctrl,
+                                       button.enabled && frame.pressed == ctrl, button.label, 62 + i,
+                                       ea * (button.enabled ? 1.f : 0.45f), origin);
+                }
             return;
         }
 
@@ -1856,42 +2019,52 @@ struct Renderer::Resources {
             const float rcx = ringX + ringSize * 0.5f, rcy = ringY + ringSize * 0.5f;
             drawTimerRing(rcx, rcy, 50.f, card.progress, card.timerIndefinite, frame.age, ea);
             // 环心 23px 等宽倒计时 + 10.5px 状态词
-            drawCachedText(22, card.value, 22.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, ringX + 6.f, rcy - 19.f, ringSize - 12.f, 26.f,
-                DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, ea, true);
-            std::wstring statusWord = card.primary == L"restart" ? L"已完成" : card.running ? (card.timerIndefinite ? L"计时中" : L"专注中") : L"已暂停";
-            drawCachedText(46, statusWord, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM, ringX + 10.f, rcy + 9.f, ringSize - 20.f, 16.f,
-                DWRITE_TEXT_ALIGNMENT_CENTER, pal.textMuted, ea);
+            drawCachedText(22, card.value, 22.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, ringX + 6.f, rcy - 19.f, ringSize - 12.f,
+                           26.f, DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, ea, true);
+            std::wstring statusWord = card.primary == L"restart" ? L"已完成"
+                                      : card.running             ? (card.timerIndefinite ? L"计时中" : L"专注中")
+                                                                 : L"已暂停";
+            drawCachedText(46, statusWord, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM, ringX + 10.f, rcy + 9.f, ringSize - 20.f,
+                           16.f, DWRITE_TEXT_ALIGNMENT_CENTER, pal.textMuted, ea);
 
             // 右槽顶栏：微标签药丸 + 右上关闭圆钮
             const float rightX = std::min(146.f, w * 0.36f);
-            std::wstring tagText = card.timerIndefinite ? L"秒表 · 正向计时" : (card.detail.find(L"专注") != std::wstring::npos ? L"番茄钟 · 专注" : L"计时 · 倒计时");
+            std::wstring tagText =
+                card.timerIndefinite
+                    ? L"秒表 · 正向计时"
+                    : (card.detail.find(L"专注") != std::wstring::npos ? L"番茄钟 · 专注" : L"计时 · 倒计时");
             float tagW = 104.f;
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(0.12f * ea);
             dc->FillRoundedRectangle(RoundedRect(RectF(rightX, 12.f, rightX + tagW, 34.f), 11.f, 11.f), ink.Get());
             drawCachedText(47, tagText, 11.f, DWRITE_FONT_WEIGHT_MEDIUM, rightX, 12.f, tagW, 22.f,
-                DWRITE_TEXT_ALIGNMENT_CENTER, 0xd8e0eeu, ea);
-            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+                           DWRITE_TEXT_ALIGNMENT_CENTER, 0xd8e0eeu, ea);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
+                            ea, origin);
 
             // 右槽中部：16px 标题 + 12px 副行
             float textW = std::max(80.f, w - 20.f - rightX);
             drawCachedText(19, card.title, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, rightX, 50.f, textW, 24.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
             drawCachedText(20, card.detail, 12.f, DWRITE_FONT_WEIGHT_NORMAL, rightX, 76.f, textW, 20.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
 
             // 右槽底部：3 枚 34px 药丸钮（暂停/继续 #1F6BFF + 重置/计次 + 设置）
             if (large > 0.05f && !card.primary.empty()) {
                 auto btns = ActivityLayout::timerButtons(w, h);
-                std::wstring primaryLabel = card.primary == L"pause" ? L"暂停" : card.primary == L"next" ? L"下一阶段" :
-                    card.primary == L"restart" ? L"重新开始" : L"继续";
-                std::wstring auxLabel = card.auxiliary == L"lap" ? L"计次" : card.auxiliary == L"extend5" ? L"+5分" : L"重置";
+                std::wstring primaryLabel = card.primary == L"pause"     ? L"暂停"
+                                            : card.primary == L"next"    ? L"下一阶段"
+                                            : card.primary == L"restart" ? L"重新开始"
+                                                                         : L"继续";
+                std::wstring auxLabel = card.auxiliary == L"lap"       ? L"计次"
+                                        : card.auxiliary == L"extend5" ? L"+5分"
+                                                                       : L"重置";
                 drawPillButton(btns[0].second, true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                    primaryLabel, 23, large, origin);
-                drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
-                    auxLabel, 24, large, origin);
-                drawPillButton(btns[2].second, false, frame.hover == Control::settings, frame.pressed == Control::settings,
-                    L"设置", 48, large, origin);
+                               primaryLabel, 23, large, origin);
+                drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary,
+                               frame.pressed == Control::auxiliary, auxLabel, 24, large, origin);
+                drawPillButton(btns[2].second, false, frame.hover == Control::settings,
+                               frame.pressed == Control::settings, L"设置", 48, large, origin);
             }
             return;
         }
@@ -1899,14 +2072,17 @@ struct Renderer::Resources {
         // ---- 3. 待办提醒展开卡（ColorOS 17 Tier L：404×168，3 行去盒化清单）----
         if (card.card == Card::todo) {
             drawCachedText(49, L"待办提醒", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, 100.f, 22.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
-            std::wstring progressTxt = std::to_wstring(card.todoDoneCount) + L" / " +
-                std::to_wstring(std::max<unsigned>(card.todoTotalCount, static_cast<unsigned>(card.todoRows.size()))) + L" 已完成";
+                           DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
+            std::wstring progressTxt =
+                std::to_wstring(card.todoDoneCount) + L" / " +
+                std::to_wstring(std::max<unsigned>(card.todoTotalCount, static_cast<unsigned>(card.todoRows.size()))) +
+                L" 已完成";
             drawCachedText(50, progressTxt, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, 120.f, 12.f, w - 226.f, 22.f,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, pal.textMuted, ea);
-            drawPillButton(ActivityLayout::todoNewBox(w), false, frame.hover == Control::todoNew, frame.pressed == Control::todoNew,
-                L"+ 新建", 51, ea, origin, 11.f);
-            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+                           DWRITE_TEXT_ALIGNMENT_TRAILING, pal.textMuted, ea);
+            drawPillButton(ActivityLayout::todoNewBox(w), false, frame.hover == Control::todoNew,
+                           frame.pressed == Control::todoNew, L"+ 新建", 51, ea, origin, 11.f);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
+                            ea, origin);
 
             int total = static_cast<int>(card.todoRows.size());
             int maxScroll = std::max(0, total - 3);
@@ -1936,10 +2112,10 @@ struct Renderer::Resources {
                 }
                 size_t titleSlot = 40 + static_cast<size_t>(row) * 2;
                 size_t clockSlot = titleSlot + 1;
-                drawCachedText(static_cast<unsigned>(titleSlot), item.title, 13.5f, DWRITE_FONT_WEIGHT_MEDIUM,
-                    44.f, ry, std::max(60.f, w - 144.f), 32.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
-                drawCachedText(static_cast<unsigned>(clockSlot), item.clock, 11.5f, DWRITE_FONT_WEIGHT_NORMAL,
-                    w - 96.f, ry, 78.f, 32.f, DWRITE_TEXT_ALIGNMENT_TRAILING, pal.textMuted, ea, true);
+                drawCachedText(static_cast<unsigned>(titleSlot), item.title, 13.5f, DWRITE_FONT_WEIGHT_MEDIUM, 44.f, ry,
+                               std::max(60.f, w - 144.f), 32.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                drawCachedText(static_cast<unsigned>(clockSlot), item.clock, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, w - 96.f,
+                               ry, 78.f, 32.f, DWRITE_TEXT_ALIGNMENT_TRAILING, pal.textMuted, ea, true);
             }
             if (maxScroll > 0) {
                 float trackH = 88.f;
@@ -1947,41 +2123,47 @@ struct Renderer::Resources {
                 float thumbY = 44.f + (trackH - thumbH) * (static_cast<float>(start) / maxScroll);
                 ink->SetColor(ColorF(pal.trackUnfilled));
                 ink->SetOpacity(pal.trackUnfilledAlpha * ea);
-                dc->FillRoundedRectangle(RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f), ink.Get());
+                dc->FillRoundedRectangle(RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f),
+                                         ink.Get());
                 std::wstring moreTxt = L"共 " + std::to_wstring(total) + L" 项 · 滚轮查看更多";
                 drawCachedText(52, moreTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, h - 28.f, 200.f, 20.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
             }
             auto footer = ActivityLayout::todoFooterBox(w, h);
             bool footHot = frame.hover == Control::todoManage || frame.pressed == Control::todoManage;
             if (footHot) {
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(0.12f * ea);
-                dc->FillRoundedRectangle(RoundedRect(RectF(footer.left, footer.top, footer.left + footer.width, footer.top + footer.height), 10.f, 10.f), ink.Get());
+                dc->FillRoundedRectangle(
+                    RoundedRect(RectF(footer.left, footer.top, footer.left + footer.width, footer.top + footer.height),
+                                10.f, 10.f),
+                    ink.Get());
             }
-            drawCachedText(53, L"管理清单 ›", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, footer.left, footer.top, footer.width, footer.height,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, footHot ? 0xffffffu : 0xb0bac8u, ea);
+            drawCachedText(53, L"管理清单 ›", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, footer.left, footer.top, footer.width,
+                           footer.height, DWRITE_TEXT_ALIGNMENT_TRAILING, footHot ? 0xffffffu : 0xb0bac8u, ea);
             return;
         }
 
         // ---- 3b. 通知收件箱展开卡（ColorOS 17 Tier L：404×168，3 行滚轮可滚动清单）----
         if (card.card == Card::inbox) {
             drawCachedText(49, L"通知收件箱", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, 100.f, 22.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0x8d97a6u, ea);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0x8d97a6u, ea);
             std::wstring unreadTxt = card.unreadNotificationCount > 0
-                ? (persistent::formatUnreadBadge(card.unreadNotificationCount) + L" 条未读")
-                : L"全部已读";
-            drawCachedText(50, unreadTxt, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, 110.f, 12.f, std::max(40.f, w - 232.f), 22.f,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, card.unreadNotificationCount > 0 ? 0x6cb8ffu : 0x9aa4b2u, ea);
+                                         ? (persistent::formatUnreadBadge(card.unreadNotificationCount) + L" 条未读")
+                                         : L"全部已读";
+            drawCachedText(50, unreadTxt, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, 110.f, 12.f, std::max(40.f, w - 232.f),
+                           22.f, DWRITE_TEXT_ALIGNMENT_TRAILING,
+                           card.unreadNotificationCount > 0 ? 0x6cb8ffu : 0x9aa4b2u, ea);
             drawPillButton(ActivityLayout::inboxMarkAllBox(w), false, frame.hover == Control::inboxMarkAllRead,
-                frame.pressed == Control::inboxMarkAllRead, L"全部已读", 51,
-                ea * (card.unreadNotificationCount > 0 ? 1.f : 0.45f), origin, 11.f);
-            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+                           frame.pressed == Control::inboxMarkAllRead, L"全部已读", 51,
+                           ea * (card.unreadNotificationCount > 0 ? 1.f : 0.45f), origin, 11.f);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
+                            ea, origin);
 
             int total = static_cast<int>(card.inboxRows.size());
             if (total == 0) {
                 drawCachedText(52, L"暂无通知记录", 13.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, 72.f, w - 36.f, 24.f,
-                    DWRITE_TEXT_ALIGNMENT_CENTER, 0x8d97a6u, ea);
+                               DWRITE_TEXT_ALIGNMENT_CENTER, 0x8d97a6u, ea);
             } else {
                 int maxScroll = std::max(0, total - 3);
                 int start = std::clamp(frame.inboxScroll, 0, maxScroll);
@@ -1998,7 +2180,8 @@ struct Renderer::Resources {
                     if (hot) {
                         ink->SetColor(ColorF(ColorF::White));
                         ink->SetOpacity(0.07f * ea);
-                        dc->FillRoundedRectangle(RoundedRect(RectF(14.f, ry + 1.f, w - 14.f, ry + 31.f), 8.f, 8.f), ink.Get());
+                        dc->FillRoundedRectangle(RoundedRect(RectF(14.f, ry + 1.f, w - 14.f, ry + 31.f), 8.f, 8.f),
+                                                 ink.Get());
                     }
                     if (item.unread) {
                         ink->SetColor(ColorF(0x1f6bffu));
@@ -2019,21 +2202,23 @@ struct Renderer::Resources {
                     }
                     const float textW = std::max(60.f, w - 128.f);
                     drawCachedUiText(heading, 34.f, ry + 1.f, textW, 16.f, 12.f,
-                        item.unread ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
-                        item.unread ? 0xffffffu : 0xd0d7e2u, ea, DWRITE_TEXT_ALIGNMENT_LEADING);
+                                     item.unread ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                                     item.unread ? 0xffffffu : 0xd0d7e2u, ea, DWRITE_TEXT_ALIGNMENT_LEADING);
                     if (!item.body.empty()) {
-                        drawCachedUiText(item.body, 34.f, ry + 16.f, textW, 15.f, 10.5f,
-                            DWRITE_FONT_WEIGHT_NORMAL, 0x9aa4b2u, ea * 0.92f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                        drawCachedUiText(item.body, 34.f, ry + 16.f, textW, 15.f, 10.5f, DWRITE_FONT_WEIGHT_NORMAL,
+                                         0x9aa4b2u, ea * 0.92f, DWRITE_TEXT_ALIGNMENT_LEADING);
                     }
-                    drawCachedUiText(item.clock, w - 92.f, ry, 46.f, 32.f, 10.5f,
-                        DWRITE_FONT_WEIGHT_NORMAL, 0x8d97a6u, ea, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    drawCachedUiText(item.clock, w - 92.f, ry, 46.f, 32.f, 10.5f, DWRITE_FONT_WEIGHT_NORMAL, 0x8d97a6u,
+                                     ea, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
                     auto dbox = ActivityLayout::inboxRowDismissBox(w, row);
                     const bool dismissHot = hot && frame.inboxHoverDismiss;
                     if (dismissHot) {
                         ink->SetColor(ColorF(ColorF::White));
                         ink->SetOpacity(0.16f * ea);
-                        dc->FillEllipse(Ellipse(Point2F(dbox.left + dbox.width * 0.5f, dbox.top + dbox.height * 0.5f), 9.5f, 9.5f), ink.Get());
+                        dc->FillEllipse(
+                            Ellipse(Point2F(dbox.left + dbox.width * 0.5f, dbox.top + dbox.height * 0.5f), 9.5f, 9.5f),
+                            ink.Get());
                     }
                     const float dcx = dbox.left + dbox.width * 0.5f;
                     const float dcy = dbox.top + dbox.height * 0.5f;
@@ -2048,10 +2233,11 @@ struct Renderer::Resources {
                     float thumbY = 44.f + (trackH - thumbH) * (static_cast<float>(start) / maxScroll);
                     ink->SetColor(ColorF(ColorF::White));
                     ink->SetOpacity(0.32f * ea);
-                    dc->FillRoundedRectangle(RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f), ink.Get());
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f), ink.Get());
                     std::wstring moreTxt = L"共 " + std::to_wstring(total) + L" 条 · 滚轮查看更多";
                     drawCachedText(52, moreTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, h - 28.f, 200.f, 20.f,
-                        DWRITE_TEXT_ALIGNMENT_LEADING, 0x8d97a6u, ea);
+                                   DWRITE_TEXT_ALIGNMENT_LEADING, 0x8d97a6u, ea);
                 }
             }
             auto footer = ActivityLayout::inboxFooterBox(w, h);
@@ -2059,21 +2245,26 @@ struct Renderer::Resources {
             if (footHot) {
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(0.12f * ea);
-                dc->FillRoundedRectangle(RoundedRect(RectF(footer.left, footer.top, footer.left + footer.width, footer.top + footer.height), 10.f, 10.f), ink.Get());
+                dc->FillRoundedRectangle(
+                    RoundedRect(RectF(footer.left, footer.top, footer.left + footer.width, footer.top + footer.height),
+                                10.f, 10.f),
+                    ink.Get());
             }
-            drawCachedText(53, L"全部通知 ›", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, footer.left, footer.top, footer.width, footer.height,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, footHot ? 0xffffffu : 0xb0bac8u, ea);
+            drawCachedText(53, L"全部通知 ›", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, footer.left, footer.top, footer.width,
+                           footer.height, DWRITE_TEXT_ALIGNMENT_TRAILING, footHot ? 0xffffffu : 0xb0bac8u, ea);
             return;
         }
 
         // ---- 4. 常驻面板展开卡（ColorOS 17 Tier L：404×168，时钟 + CPU/内存 + 无线电量 + 三药丸）----
         if (card.card == Card::clock) {
-            std::wstring_view clk = card.residentClock.empty() ? std::wstring_view(card.value) : std::wstring_view(card.residentClock);
+            std::wstring_view clk =
+                card.residentClock.empty() ? std::wstring_view(card.value) : std::wstring_view(card.residentClock);
             drawCachedText(19, clk, 26.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 10.f, 92.f, 32.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea, true);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea, true);
             drawCachedText(20, card.residentDate, 12.5f, DWRITE_FONT_WEIGHT_NORMAL, 108.f, 17.f, 150.f, 20.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
-            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
+                            ea, origin);
 
             // 中部 CPU / 内存两列轻量卡片 + 纯白追光微轨
             const float gap = 10.f, metricW = (w - 36.f - gap) * 0.5f;
@@ -2084,10 +2275,10 @@ struct Renderer::Resources {
                 dc->FillRoundedRectangle(RoundedRect(RectF(mx, my, mx + metricW, my + mh), 12.f, 12.f), ink.Get());
                 int pct = i == 0 ? card.residentCpu : card.residentMem;
                 std::wstring pctStr = pct >= 0 ? (std::to_wstring(pct) + L"%") : L"—";
-                drawCachedText(54 + i * 2, i == 0 ? L"CPU" : L"内存", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM,
-                    mx + 12.f, my + 4.f, 54.f, 18.f, DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
-                drawCachedText(55 + i * 2, pctStr, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    mx + metricW - 76.f, my + 4.f, 64.f, 18.f, DWRITE_TEXT_ALIGNMENT_TRAILING, pal.textPrimary, ea, true);
+                drawCachedText(54 + i * 2, i == 0 ? L"CPU" : L"内存", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, mx + 12.f,
+                               my + 4.f, 54.f, 18.f, DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
+                drawCachedText(55 + i * 2, pctStr, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, mx + metricW - 76.f, my + 4.f,
+                               64.f, 18.f, DWRITE_TEXT_ALIGNMENT_TRAILING, pal.textPrimary, ea, true);
                 float tx = mx + 12.f, ty = my + 26.f, tw = metricW - 24.f;
                 ink->SetColor(ColorF(pal.trackUnfilled));
                 ink->SetOpacity(pal.trackUnfilledAlpha * ea);
@@ -2103,24 +2294,25 @@ struct Renderer::Resources {
             // 单行无线设备电量概要
             if (card.residentDeviceBattery >= 0 && !card.residentDeviceName.empty()) {
                 drawHeadphones(20.f, 95.f, 14.f, ea);
-                drawCachedText(58, card.residentDeviceName, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 40.f, 92.f, w - 116.f, 20.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, pal.textPrimary, ea);
-                drawCachedText(59, std::to_wstring(card.residentDeviceBattery) + L"%", 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    w - 72.f, 92.f, 54.f, 20.f, DWRITE_TEXT_ALIGNMENT_TRAILING, pal.textMuted, ea, true);
+                drawCachedText(58, card.residentDeviceName, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 40.f, 92.f, w - 116.f,
+                               20.f, DWRITE_TEXT_ALIGNMENT_LEADING, pal.textPrimary, ea);
+                drawCachedText(59, std::to_wstring(card.residentDeviceBattery) + L"%", 12.5f,
+                               DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 72.f, 92.f, 54.f, 20.f, DWRITE_TEXT_ALIGNMENT_TRAILING,
+                               pal.textMuted, ea, true);
             } else {
                 drawCachedText(58, L"暂无已连接无线外设", 12.f, DWRITE_FONT_WEIGHT_NORMAL, 20.f, 92.f, w - 40.f, 20.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
             }
 
             // 底部 3 枚 34px 药丸钮：开始专注 (#1F6BFF) / 快速记待办 / 控制中心
             if (large > 0.05f) {
                 auto btns = ActivityLayout::residentButtons(w, h);
-                drawPillButton(btns[0].second, true, frame.hover == Control::residentFocus, frame.pressed == Control::residentFocus,
-                    L"开始专注", 60, large, origin);
-                drawPillButton(btns[1].second, false, frame.hover == Control::residentTodo, frame.pressed == Control::residentTodo,
-                    L"快速记待办", 61, large, origin);
-                drawPillButton(btns[2].second, false, frame.hover == Control::residentCenter, frame.pressed == Control::residentCenter,
-                    L"控制中心", 62, large, origin);
+                drawPillButton(btns[0].second, true, frame.hover == Control::residentFocus,
+                               frame.pressed == Control::residentFocus, L"开始专注", 60, large, origin);
+                drawPillButton(btns[1].second, false, frame.hover == Control::residentTodo,
+                               frame.pressed == Control::residentTodo, L"快速记待办", 61, large, origin);
+                drawPillButton(btns[2].second, false, frame.hover == Control::residentCenter,
+                               frame.pressed == Control::residentCenter, L"控制中心", 62, large, origin);
             }
             return;
         }
@@ -2129,11 +2321,12 @@ struct Renderer::Resources {
         if (card.card == Card::quota) {
             if (ea > 0.05f) {
                 drawCachedText(65, L"AI 额度", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, w - 64.f, 20.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
-                drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
+                drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close,
+                                frame.pressed == Control::close, ea, origin);
                 if (card.quotaRows.empty()) {
-                    drawCachedText(67, L"正在同步本机与已配置来源的余量…", 13.f, DWRITE_FONT_WEIGHT_NORMAL,
-                        20.f, 64.f, w - 40.f, 24.f, DWRITE_TEXT_ALIGNMENT_CENTER, pal.textMuted, ea);
+                    drawCachedText(67, L"正在同步本机与已配置来源的余量…", 13.f, DWRITE_FONT_WEIGHT_NORMAL, 20.f, 64.f,
+                                   w - 40.f, 24.f, DWRITE_TEXT_ALIGNMENT_CENTER, pal.textMuted, ea);
                 } else {
                     unsigned n = std::min<unsigned>(static_cast<unsigned>(card.quotaRows.size()), 4u);
                     unsigned cols = n == 1 ? 1u : 2u;
@@ -2141,7 +2334,8 @@ struct Renderer::Resources {
                     float padX = 16.f, gap = 10.f, topY = 38.f;
                     float availH = (large > 0.05f ? (h - 56.f) : (h - 14.f)) - topY;
                     float tileW = (w - padX * 2.f - gap * static_cast<float>(cols - 1u)) / static_cast<float>(cols);
-                    float tileH = std::max(54.f, (availH - gap * static_cast<float>(rowsN - 1u)) / static_cast<float>(rowsN));
+                    float tileH =
+                        std::max(54.f, (availH - gap * static_cast<float>(rowsN - 1u)) / static_cast<float>(rowsN));
                     for (unsigned i = 0; i < n; ++i) {
                         const auto& row = card.quotaRows[i];
                         float bx = padX + static_cast<float>(i % cols) * (tileW + gap);
@@ -2149,29 +2343,34 @@ struct Renderer::Resources {
                         // ColorOS 17 中性微透磁贴
                         ink->SetColor(ColorF(0xffffffu));
                         ink->SetOpacity(0.075f * ea);
-                        dc->FillRoundedRectangle(RoundedRect(RectF(bx, by, bx + tileW, by + tileH), 14.f, 14.f), ink.Get());
+                        dc->FillRoundedRectangle(RoundedRect(RectF(bx, by, bx + tileW, by + tileH), 14.f, 14.f),
+                                                 ink.Get());
                         float rRing = tileH >= 68.f ? 20.f : 15.f;
                         drawQuotaTileGlyph(row, bx + 34.f, by + tileH * 0.5f, rRing, ea);
                         float tx = bx + 66.f, tw = std::max(24.f, tileW - 76.f);
-                        drawCachedText(67u + i * 3u, row.name, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                            tx, by + (tileH >= 68.f ? 8.f : 5.f), tw, 18.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                        drawCachedText(67u + i * 3u, row.name, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, tx,
+                                       by + (tileH >= 68.f ? 8.f : 5.f), tw, 18.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                       0xffffffu, ea);
                         if (row.hourPct >= 0.f || row.weekPct >= 0.f) {
-                            drawCachedText(68u + i * 3u, L"5 小时 " + formatQuotaPct(row.hourPct), 11.f, DWRITE_FONT_WEIGHT_MEDIUM,
-                                tx, by + (tileH >= 68.f ? 28.f : 22.f), tw, 16.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea, true);
-                            drawCachedText(69u + i * 3u, L"本周   " + formatQuotaPct(row.weekPct), 10.5f, DWRITE_FONT_WEIGHT_NORMAL,
-                                tx, by + (tileH >= 68.f ? 45.f : 36.f), tw, 15.f, DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea, true);
+                            drawCachedText(68u + i * 3u, L"5 小时 " + formatQuotaPct(row.hourPct), 11.f,
+                                           DWRITE_FONT_WEIGHT_MEDIUM, tx, by + (tileH >= 68.f ? 28.f : 22.f), tw, 16.f,
+                                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea, true);
+                            drawCachedText(69u + i * 3u, L"本周   " + formatQuotaPct(row.weekPct), 10.5f,
+                                           DWRITE_FONT_WEIGHT_NORMAL, tx, by + (tileH >= 68.f ? 45.f : 36.f), tw, 15.f,
+                                           DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea, true);
                         } else {
-                            drawCachedText(68u + i * 3u, row.detail.empty() ? row.status : row.detail, 11.f, DWRITE_FONT_WEIGHT_MEDIUM,
-                                tx, by + (tileH >= 68.f ? 30.f : 24.f), tw, 18.f, DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
+                            drawCachedText(68u + i * 3u, row.detail.empty() ? row.status : row.detail, 11.f,
+                                           DWRITE_FONT_WEIGHT_MEDIUM, tx, by + (tileH >= 68.f ? 30.f : 24.f), tw, 18.f,
+                                           DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
                         }
                     }
                 }
                 if (large > 0.05f) {
                     auto btns = ActivityLayout::residentButtons(w, h);
-                    drawPillButton(btns[0].second, true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                        L"刷新额度", 82, large, origin);
-                    drawPillButton(btns[2].second, false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
-                        L"控制中心", 83, large, origin);
+                    drawPillButton(btns[0].second, true, frame.hover == Control::primary,
+                                   frame.pressed == Control::primary, L"刷新额度", 82, large, origin);
+                    drawPillButton(btns[2].second, false, frame.hover == Control::auxiliary,
+                                   frame.pressed == Control::auxiliary, L"控制中心", 83, large, origin);
                 }
             }
             return;
@@ -2181,20 +2380,22 @@ struct Renderer::Resources {
         if (card.card == Card::clipboard && ea > 0.05f) {
             // Header row
             drawCachedText(49, L"剪贴板", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, 62.f, 22.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
-            std::wstring statusTxt = card.clipboardPaused
-                ? L"已暂停"
-                : (std::to_wstring(card.clipboardTotalCount) + L" 条" +
-                   (card.clipboardPinnedCount > 0 ? (L" · 置顶 " + std::to_wstring(card.clipboardPinnedCount)) : L""));
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+            std::wstring statusTxt =
+                card.clipboardPaused
+                    ? L"已暂停"
+                    : (std::to_wstring(card.clipboardTotalCount) + L" 条" +
+                       (card.clipboardPinnedCount > 0 ? (L" · 置顶 " + std::to_wstring(card.clipboardPinnedCount))
+                                                      : L""));
             drawCachedText(50, statusTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 76.f, 12.f, std::max(40.f, w - 230.f), 22.f,
-                DWRITE_TEXT_ALIGNMENT_LEADING, card.clipboardPaused ? 0xf59e0bu : 0x9aa4b2u, ea);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, card.clipboardPaused ? 0xf59e0bu : 0x9aa4b2u, ea);
             drawPillButton(ActivityLayout::clipboardPauseBox(w), card.clipboardPaused,
-                frame.hover == Control::clipboardPause, frame.pressed == Control::clipboardPause,
-                card.clipboardPaused ? L"恢复" : L"暂停", 51, ea, origin, 10.5f);
-            drawPillButton(ActivityLayout::clipboardClearBox(w), false,
-                frame.hover == Control::clipboardClear, frame.pressed == Control::clipboardClear,
-                L"清空", 52, ea, origin, 10.5f);
-            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+                           frame.hover == Control::clipboardPause, frame.pressed == Control::clipboardPause,
+                           card.clipboardPaused ? L"恢复" : L"暂停", 51, ea, origin, 10.5f);
+            drawPillButton(ActivityLayout::clipboardClearBox(w), false, frame.hover == Control::clipboardClear,
+                           frame.pressed == Control::clipboardClear, L"清空", 52, ea, origin, 10.5f);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
+                            ea, origin);
 
             // Search bar
             auto sb = ActivityLayout::clipboardSearchBox(w);
@@ -2202,15 +2403,20 @@ struct Renderer::Resources {
             const bool searchHot = frame.hover == Control::clipboardSearch || searchFocused;
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity((searchFocused ? 0.14f : (searchHot ? 0.11f : 0.08f)) * ea);
-            dc->FillRoundedRectangle(RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 9.f, 9.f), ink.Get());
+            dc->FillRoundedRectangle(
+                RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 9.f, 9.f), ink.Get());
             ink->SetColor(ColorF(searchFocused ? 0x38bdf8u : 0xffffffu));
             ink->SetOpacity((searchFocused ? 0.85f : 0.16f) * ea);
-            dc->DrawRoundedRectangle(RoundedRect(RectF(sb.left + 0.5f, sb.top + 0.5f, sb.left + sb.width - 0.5f, sb.top + sb.height - 0.5f), 8.5f, 8.5f), ink.Get(), searchFocused ? 1.2f : 0.8f);
+            dc->DrawRoundedRectangle(
+                RoundedRect(RectF(sb.left + 0.5f, sb.top + 0.5f, sb.left + sb.width - 0.5f, sb.top + sb.height - 0.5f),
+                            8.5f, 8.5f),
+                ink.Get(), searchFocused ? 1.2f : 0.8f);
             // Magnifier glyph
             ink->SetColor(ColorF(searchFocused ? 0x38bdf8u : 0x9aa4b2u));
             ink->SetOpacity(0.9f * ea);
             dc->DrawEllipse(Ellipse(Point2F(sb.left + 13.f, sb.top + 12.f), 4.2f, 4.2f), ink.Get(), 1.3f);
-            dc->DrawLine(Point2F(sb.left + 16.2f, sb.top + 15.2f), Point2F(sb.left + 19.2f, sb.top + 18.2f), ink.Get(), 1.3f);
+            dc->DrawLine(Point2F(sb.left + 16.2f, sb.top + 15.2f), Point2F(sb.left + 19.2f, sb.top + 18.2f), ink.Get(),
+                         1.3f);
             std::wstring searchDisplay;
             unsigned searchColor = 0x8d97a6u;
             if (!frame.clipboardQuery.empty()) {
@@ -2223,22 +2429,21 @@ struct Renderer::Resources {
                 searchDisplay = L"搜索剪贴板…";
                 if (!card.clipboardHotkey.empty()) searchDisplay += L" (" + card.clipboardHotkey + L")";
             }
-            drawCachedText(53, searchDisplay, 11.5f, DWRITE_FONT_WEIGHT_NORMAL,
-                sb.left + 25.f, sb.top, std::max(40.f, sb.width - 34.f), sb.height,
-                DWRITE_TEXT_ALIGNMENT_LEADING, searchColor, ea);
+            drawCachedText(53, searchDisplay, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, sb.left + 25.f, sb.top,
+                           std::max(40.f, sb.width - 34.f), sb.height, DWRITE_TEXT_ALIGNMENT_LEADING, searchColor, ea);
 
             // Live filter entries
             std::vector<size_t> filtered;
             filtered.reserve(card.clipboardRows.size());
             std::wstring_view q = frame.clipboardQuery;
-            while (!q.empty() && (q.front() == L' ' || q.front() == L'\t')) q.remove_prefix(1);
-            while (!q.empty() && (q.back() == L' ' || q.back() == L'\t')) q.remove_suffix(1);
+            while (!q.empty() && (q.front() == L' ' || q.front() == L'\t'))
+                q.remove_prefix(1);
+            while (!q.empty() && (q.back() == L' ' || q.back() == L'\t'))
+                q.remove_suffix(1);
             for (size_t i = 0; i < card.clipboardRows.size(); ++i) {
                 const auto& r = card.clipboardRows[i];
-                if (q.empty() ||
-                    clipboardContainsInsensitive(r.preview, q) ||
-                    clipboardContainsInsensitive(r.searchText, q) ||
-                    clipboardContainsInsensitive(r.sourceApp, q) ||
+                if (q.empty() || clipboardContainsInsensitive(r.preview, q) ||
+                    clipboardContainsInsensitive(r.searchText, q) || clipboardContainsInsensitive(r.sourceApp, q) ||
                     clipboardContainsInsensitive(r.badge, q)) {
                     filtered.push_back(i);
                 }
@@ -2246,12 +2451,11 @@ struct Renderer::Resources {
 
             const int total = static_cast<int>(filtered.size());
             if (total == 0) {
-                std::wstring emptyMsg = card.clipboardRows.empty()
-                    ? L"暂无剪贴板记录，复制文本、图片或文件即可自动收纳"
-                    : L"没有匹配的剪贴板记录";
-                drawCachedText(54, emptyMsg, 12.f, DWRITE_FONT_WEIGHT_NORMAL,
-                    18.f, ActivityLayout::clipboardListTop + 26.f, w - 36.f, 26.f,
-                    DWRITE_TEXT_ALIGNMENT_CENTER, 0x8d97a6u, ea);
+                std::wstring emptyMsg = card.clipboardRows.empty() ? L"暂无剪贴板记录，复制文本、图片或文件即可自动收纳"
+                                                                   : L"没有匹配的剪贴板记录";
+                drawCachedText(54, emptyMsg, 12.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f,
+                               ActivityLayout::clipboardListTop + 26.f, w - 36.f, 26.f, DWRITE_TEXT_ALIGNMENT_CENTER,
+                               0x8d97a6u, ea);
                 return;
             }
 
@@ -2266,7 +2470,10 @@ struct Renderer::Resources {
                 if (hovered || selectedRow) {
                     ink->SetColor(ColorF(selectedRow ? 0x38bdf8u : 0xffffffu));
                     ink->SetOpacity((selectedRow ? 0.16f : 0.09f) * ea);
-                    dc->FillRoundedRectangle(RoundedRect(RectF(16.f, ry + 1.f, w - 16.f, ry + ActivityLayout::clipboardRowHeight - 1.f), 8.f, 8.f), ink.Get());
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(16.f, ry + 1.f, w - 16.f, ry + ActivityLayout::clipboardRowHeight - 1.f), 8.f,
+                                    8.f),
+                        ink.Get());
                 } else if (row > 0) {
                     ink->SetColor(ColorF(ColorF::White));
                     ink->SetOpacity(0.07f * ea);
@@ -2275,35 +2482,34 @@ struct Renderer::Resources {
 
                 // Left format badge or image thumbnail
                 bool drewThumb = false;
-                if (item.kind == ClipboardKind::image && item.thumbnailBgra && item.thumbnailWidth > 0 && item.thumbnailHeight > 0 &&
+                if (item.kind == ClipboardKind::image && item.thumbnailBgra && item.thumbnailWidth > 0 &&
+                    item.thumbnailHeight > 0 &&
                     item.thumbnailBgra->size() >= static_cast<size_t>(item.thumbnailWidth) * item.thumbnailHeight * 4) {
                     auto& slot = clipThumbs[static_cast<size_t>(row)];
                     if (slot.id != item.id || !slot.bitmap) {
                         slot.bitmap.Reset();
                         slot.id = item.id;
-                        D2D1_BITMAP_PROPERTIES1 props = BitmapProperties1(
-                            D2D1_BITMAP_OPTIONS_NONE,
-                            PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-                        dc->CreateBitmap(
-                            SizeU(item.thumbnailWidth, item.thumbnailHeight),
-                            item.thumbnailBgra->data(),
-                            item.thumbnailWidth * 4,
-                            props,
-                            &slot.bitmap);
+                        D2D1_BITMAP_PROPERTIES1 props =
+                            BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                                              PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                        dc->CreateBitmap(SizeU(item.thumbnailWidth, item.thumbnailHeight), item.thumbnailBgra->data(),
+                                         item.thumbnailWidth * 4, props, &slot.bitmap);
                     }
                     if (slot.bitmap) {
-                        dc->DrawBitmap(slot.bitmap.Get(), RectF(22.f, ry + 5.f, 44.f, ry + 25.f), ea, D2D1_INTERPOLATION_MODE_LINEAR);
+                        dc->DrawBitmap(slot.bitmap.Get(), RectF(22.f, ry + 5.f, 44.f, ry + 25.f), ea,
+                                       D2D1_INTERPOLATION_MODE_LINEAR);
                         drewThumb = true;
                     }
                 }
                 if (!drewThumb) {
-                    unsigned badgeCol = item.kind == ClipboardKind::image ? 0xa78bfau
-                        : (item.kind == ClipboardKind::files ? 0x34d399u : 0x38bdf8u);
+                    unsigned badgeCol = item.kind == ClipboardKind::image
+                                            ? 0xa78bfau
+                                            : (item.kind == ClipboardKind::files ? 0x34d399u : 0x38bdf8u);
                     ink->SetColor(ColorF(badgeCol));
                     ink->SetOpacity(0.18f * ea);
                     dc->FillRoundedRectangle(RoundedRect(RectF(20.f, ry + 6.f, 50.f, ry + 24.f), 6.f, 6.f), ink.Get());
                     drawCachedText(static_cast<unsigned>(40 + row * 3), item.badge, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                        20.f, ry + 6.f, 30.f, 18.f, DWRITE_TEXT_ALIGNMENT_CENTER, badgeCol, ea);
+                                   20.f, ry + 6.f, 30.f, 18.f, DWRITE_TEXT_ALIGNMENT_CENTER, badgeCol, ea);
                 }
 
                 // Preview text + timestamp
@@ -2311,13 +2517,13 @@ struct Renderer::Resources {
                 const float timeW = 36.f;
                 const float timeX = w - 68.f - timeW;
                 drawCachedText(static_cast<unsigned>(41 + row * 3), item.preview, 12.f,
-                    item.pinned ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
-                    textLeft, ry, std::max(40.f, timeX - textLeft - 4.f), ActivityLayout::clipboardRowHeight,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                               item.pinned ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, textLeft, ry,
+                               std::max(40.f, timeX - textLeft - 4.f), ActivityLayout::clipboardRowHeight,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
                 if (!item.timeLabel.empty()) {
                     drawCachedText(static_cast<unsigned>(42 + row * 3), item.timeLabel, 10.f, DWRITE_FONT_WEIGHT_NORMAL,
-                        timeX, ry, timeW, ActivityLayout::clipboardRowHeight,
-                        DWRITE_TEXT_ALIGNMENT_TRAILING, 0x8d97a6u, ea, true);
+                                   timeX, ry, timeW, ActivityLayout::clipboardRowHeight, DWRITE_TEXT_ALIGNMENT_TRAILING,
+                                   0x8d97a6u, ea, true);
                 }
 
                 // Pin button
@@ -2326,11 +2532,15 @@ struct Renderer::Resources {
                 if (pinHot || item.pinned) {
                     ink->SetColor(ColorF(item.pinned ? 0xf59e0bu : 0xffffffu));
                     ink->SetOpacity((item.pinned ? 0.22f : 0.14f) * ea);
-                    dc->FillRoundedRectangle(RoundedRect(RectF(pinBox.left, pinBox.top, pinBox.left + pinBox.width, pinBox.top + pinBox.height), 6.f, 6.f), ink.Get());
+                    dc->FillRoundedRectangle(RoundedRect(RectF(pinBox.left, pinBox.top, pinBox.left + pinBox.width,
+                                                               pinBox.top + pinBox.height),
+                                                         6.f, 6.f),
+                                             ink.Get());
                 }
-                drawCachedText(static_cast<unsigned>(55 + row * 2), item.pinned ? L"★" : L"☆", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    pinBox.left, pinBox.top, pinBox.width, pinBox.height,
-                    DWRITE_TEXT_ALIGNMENT_CENTER, item.pinned ? 0xfbbf24u : (pinHot ? 0xffffffu : 0x8d97a6u), ea);
+                drawCachedText(static_cast<unsigned>(55 + row * 2), item.pinned ? L"★" : L"☆", 11.5f,
+                               DWRITE_FONT_WEIGHT_SEMI_BOLD, pinBox.left, pinBox.top, pinBox.width, pinBox.height,
+                               DWRITE_TEXT_ALIGNMENT_CENTER, item.pinned ? 0xfbbf24u : (pinHot ? 0xffffffu : 0x8d97a6u),
+                               ea);
 
                 // Delete button
                 auto delBox = ActivityLayout::clipboardDeleteBox(w, row);
@@ -2338,21 +2548,27 @@ struct Renderer::Resources {
                 if (delHot) {
                     ink->SetColor(ColorF(0xef4444u));
                     ink->SetOpacity(0.24f * ea);
-                    dc->FillRoundedRectangle(RoundedRect(RectF(delBox.left, delBox.top, delBox.left + delBox.width, delBox.top + delBox.height), 6.f, 6.f), ink.Get());
+                    dc->FillRoundedRectangle(RoundedRect(RectF(delBox.left, delBox.top, delBox.left + delBox.width,
+                                                               delBox.top + delBox.height),
+                                                         6.f, 6.f),
+                                             ink.Get());
                 }
-                drawCachedText(static_cast<unsigned>(56 + row * 2), L"×", 13.f, DWRITE_FONT_WEIGHT_MEDIUM,
-                    delBox.left, delBox.top, delBox.width, delBox.height,
-                    DWRITE_TEXT_ALIGNMENT_CENTER, delHot ? 0xfca5a5u : 0x8d97a6u, ea);
+                drawCachedText(static_cast<unsigned>(56 + row * 2), L"×", 13.f, DWRITE_FONT_WEIGHT_MEDIUM, delBox.left,
+                               delBox.top, delBox.width, delBox.height, DWRITE_TEXT_ALIGNMENT_CENTER,
+                               delHot ? 0xfca5a5u : 0x8d97a6u, ea);
             }
 
             // Thin scrollbar when filtered items exceed visible rows
             if (maxScroll > 0) {
                 float trackH = ActivityLayout::clipboardVisibleRows * ActivityLayout::clipboardRowHeight - 8.f;
-                float thumbH = std::max(16.f, trackH * static_cast<float>(ActivityLayout::clipboardVisibleRows) / static_cast<float>(total));
-                float thumbY = ActivityLayout::clipboardListTop + 4.f + (trackH - thumbH) * (static_cast<float>(start) / static_cast<float>(maxScroll));
+                float thumbH = std::max(16.f, trackH * static_cast<float>(ActivityLayout::clipboardVisibleRows) /
+                                                  static_cast<float>(total));
+                float thumbY = ActivityLayout::clipboardListTop + 4.f +
+                               (trackH - thumbH) * (static_cast<float>(start) / static_cast<float>(maxScroll));
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(0.32f * ea);
-                dc->FillRoundedRectangle(RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f), ink.Get());
+                dc->FillRoundedRectangle(RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f),
+                                         ink.Get());
             }
             return;
         }
@@ -2367,10 +2583,10 @@ struct Renderer::Resources {
             lastOpacity = targetOpacity;
         }
         render(frame);
-        if (!captureDir.empty()) capture(frame,captured);
+        if (!captureDir.empty()) capture(frame, captured);
         // Keep music and karaoke on the existing vsync cadence, including the music satellite.
         const bool music = frame.activity->card == Card::music || (frame.dual && frame.activity->secondary == L"music");
-        const HRESULT result = chain->Present(1,music ? 0 : DXGI_PRESENT_DO_NOT_WAIT);
+        const HRESULT result = chain->Present(1, music ? 0 : DXGI_PRESENT_DO_NOT_WAIT);
         if (result == DXGI_ERROR_WAS_STILL_DRAWING) return false;
         check(result);
         return true;
@@ -2406,24 +2622,30 @@ struct Renderer::Resources {
                     float age = 0.f, bool playing = false, const CrystalParams* crystalParams = nullptr,
                     bool hasCursor = false, float cursorX = 0.f, float cursorY = 0.f,
                     ID2D1Geometry* customGeo = nullptr) {
-        const auto& activeMat = isPopup ? card.popupMaterial :
-            isExpanded ? card.islandMaterial :
-            (rect.bottom - rect.top) < 30.f ? card.miniMaterial : card.classicMaterial;
+        const auto& activeMat = isPopup                           ? card.popupMaterial
+                                : isExpanded                      ? card.islandMaterial
+                                : (rect.bottom - rect.top) < 30.f ? card.miniMaterial
+                                                                  : card.classicMaterial;
         const bool isLightField = activeMat == L"LightField";
         const bool isAcrylic = activeMat == L"AcrylicClassic" || activeMat == L"LiquidGlass";
         const unsigned accent = resolveAccent(card);
-        const bool allowContentMonet = (card.colorSource != L"Content") || (card.card == Card::music && lastArt != nullptr);
+        const bool allowContentMonet =
+            (card.colorSource != L"Content") || (card.card == Card::music && lastArt != nullptr);
         const bool useMonet = allowContentMonet && (isExpanded ? card.expandedMonet : card.coverBackground);
-        const bool useCoverOverlay = (isExpanded && card.expandedCoverOverlay) || (!isExpanded && card.coverBackground && card.acrylicCapsuleOpacity > 1.f);
+        const bool useCoverOverlay = (isExpanded && card.expandedCoverOverlay) ||
+                                     (!isExpanded && card.coverBackground && card.acrylicCapsuleOpacity > 1.f);
         // 除收起态灵动岛胶囊外，所有卡片/弹窗统一使用自由曲率超椭圆（G2 Continuous Squircle）
         const bool useSquircle = !customGeo && (isExpanded || isPopup || (rect.bottom - rect.top) > 56.f);
         auto shell = RoundedRect(rect, radius, radius);
         ComPtr<ID2D1PathGeometry> squircle = useSquircle ? createSquircleGeometry(rect, radius) : nullptr;
         auto fillShellShape = [&](ID2D1Brush* brush) {
             if (!brush) return;
-            if (customGeo) dc->FillGeometry(customGeo, brush);
-            else if (squircle) dc->FillGeometry(squircle.Get(), brush);
-            else dc->FillRoundedRectangle(shell, brush);
+            if (customGeo)
+                dc->FillGeometry(customGeo, brush);
+            else if (squircle)
+                dc->FillGeometry(squircle.Get(), brush);
+            else
+                dc->FillRoundedRectangle(shell, brush);
         };
         auto drawShellBorder = [&](ID2D1Brush* brush, float strokeW, float inset = 0.f) {
             if (!brush) return;
@@ -2439,9 +2661,9 @@ struct Renderer::Resources {
                     dc->DrawGeometry(squircle.Get(), brush, strokeW);
                 }
             } else {
-                auto rr = RoundedRect(
-                    RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset),
-                    std::max(0.f, radius - inset), std::max(0.f, radius - inset));
+                auto rr =
+                    RoundedRect(RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset),
+                                std::max(0.f, radius - inset), std::max(0.f, radius - inset));
                 dc->DrawRoundedRectangle(rr, brush, strokeW);
             }
         };
@@ -2457,7 +2679,9 @@ struct Renderer::Resources {
             ComPtr<ID2D1GradientStopCollection> coll;
             ComPtr<ID2D1LinearGradientBrush> brush;
             if (SUCCEEDED(dc->CreateGradientStopCollection(stops.begin(), static_cast<UINT32>(stops.size()), &coll))) {
-                dc->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(rect.left, rect.top), Point2F(rect.left, rect.bottom)), coll.Get(), &brush);
+                dc->CreateLinearGradientBrush(
+                    LinearGradientBrushProperties(Point2F(rect.left, rect.top), Point2F(rect.left, rect.bottom)),
+                    coll.Get(), &brush);
             }
             return brush;
         };
@@ -2480,9 +2704,12 @@ struct Renderer::Resources {
             float h = 0.f, s = 0.f;
             if (d > 1e-4f) {
                 s = l > 0.5f ? d / (2.f - mx - mn) : d / (mx + mn);
-                if (mx == r) h = std::fmod((g - b) / d + (g < b ? 6.f : 0.f), 6.f) / 6.f;
-                else if (mx == g) h = ((b - r) / d + 2.f) / 6.f;
-                else h = ((r - g) / d + 4.f) / 6.f;
+                if (mx == r)
+                    h = std::fmod((g - b) / d + (g < b ? 6.f : 0.f), 6.f) / 6.f;
+                else if (mx == g)
+                    h = ((b - r) / d + 2.f) / 6.f;
+                else
+                    h = ((r - g) / d + 4.f) / 6.f;
             }
             // 黑白灰封面保持极低饱和中性色调，彩色封面提纯到清晰通透但不刺眼的莫奈色度
             float ns = (d > 0.04f) ? std::clamp(s * 0.92f + 0.10f, satFloor, satCeil) : 0.06f;
@@ -2500,9 +2727,8 @@ struct Renderer::Resources {
             auto toU8 = [](float v) -> unsigned {
                 return static_cast<unsigned>(std::clamp(std::lround(v * 255.f), 0l, 255l));
             };
-            return (toU8(hue2rgb(p, q, h + 1.f / 3.f)) << 16)
-                 | (toU8(hue2rgb(p, q, h)) << 8)
-                 |  toU8(hue2rgb(p, q, h - 1.f / 3.f));
+            return (toU8(hue2rgb(p, q, h + 1.f / 3.f)) << 16) | (toU8(hue2rgb(p, q, h)) << 8) |
+                   toU8(hue2rgb(p, q, h - 1.f / 3.f));
         };
         const unsigned monetTop = monetDarkTone(accent, isExpanded ? 0.09f : 0.13f, 0.36f, 0.58f);
         const unsigned monetBot = monetDarkTone(accent, isExpanded ? 0.14f : 0.19f, 0.40f, 0.64f);
@@ -2522,13 +2748,14 @@ struct Renderer::Resources {
                 drawShellBorder(brush, stroke, -expand);
             }
         };
-        const bool glowActive = classicIslandShell &&
-            ((card.card == Card::music && card.musicGlow && playing) ||
-             (card.card == Card::timer && card.timerGlow && card.running));
+        const bool glowActive = classicIslandShell && ((card.card == Card::music && card.musicGlow && playing) ||
+                                                       (card.card == Card::timer && card.timerGlow && card.running));
         if (glowActive) {
             float pulse = (card.card == Card::music && card.musicGlowMode == L"Rhythm")
-                ? (0.28f + 0.72f * std::clamp(0.55f * std::abs(std::sin(age * 6.4f)) + 0.45f * std::abs(std::sin(age * 10.7f + 0.9f)), 0.f, 1.f))
-                : (0.35f + 0.65f * (0.5f + 0.5f * std::sin(age * 2.0f)));
+                              ? (0.28f + 0.72f * std::clamp(0.55f * std::abs(std::sin(age * 6.4f)) +
+                                                                0.45f * std::abs(std::sin(age * 10.7f + 0.9f)),
+                                                            0.f, 1.f))
+                              : (0.35f + 0.65f * (0.5f + 0.5f * std::sin(age * 2.0f)));
             ink->SetColor(ColorF(monetGlow));
             for (int step = 7; step >= 0; --step) {
                 float t = step / 7.f;
@@ -2549,27 +2776,26 @@ struct Renderer::Resources {
             constexpr double turn = 6.283185307179586;
             const auto now = std::chrono::steady_clock::now().time_since_epoch();
             float ang = card.animation && !card.persistent.reducedMotion
-                ? static_cast<float>(std::fmod(std::chrono::duration<double>(now).count()*2.2,turn)) : 0.f;
+                            ? static_cast<float>(std::fmod(std::chrono::duration<double>(now).count() * 2.2, turn))
+                            : 0.f;
             float dx = std::cos(ang) * halfSpan, dy = std::sin(ang) * halfSpan;
             if (!updateGradient) {
                 ComPtr<ID2D1GradientStopCollection> rbStops;
                 const D2D1_GRADIENT_STOP rbs[] = {
-                    {0.00f, ColorF(0xff5f6du, 1.0f)},
-                    {0.20f, ColorF(0xffc371u, 1.0f)},
-                    {0.40f, ColorF(0x38ef7du, 1.0f)},
-                    {0.60f, ColorF(0x36d1dcu, 1.0f)},
-                    {0.80f, ColorF(0x5b86e5u, 1.0f)},
-                    {1.00f, ColorF(0xc471f5u, 1.0f)},
+                    {0.00f, ColorF(0xff5f6du, 1.0f)}, {0.20f, ColorF(0xffc371u, 1.0f)},
+                    {0.40f, ColorF(0x38ef7du, 1.0f)}, {0.60f, ColorF(0x36d1dcu, 1.0f)},
+                    {0.80f, ColorF(0x5b86e5u, 1.0f)}, {1.00f, ColorF(0xc471f5u, 1.0f)},
                 };
-                if (SUCCEEDED(dc->CreateGradientStopCollection(rbs,ARRAYSIZE(rbs),&rbStops)))
-                    dc->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(),Point2F(1.f,0.f)),rbStops.Get(),&updateGradient);
+                if (SUCCEEDED(dc->CreateGradientStopCollection(rbs, ARRAYSIZE(rbs), &rbStops)))
+                    dc->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(), Point2F(1.f, 0.f)),
+                                                  rbStops.Get(), &updateGradient);
             }
             if (updateGradient) {
-                updateGradient->SetStartPoint(Point2F(cx-dx,cy-dy));
-                updateGradient->SetEndPoint(Point2F(cx+dx,cy+dy));
+                updateGradient->SetStartPoint(Point2F(cx - dx, cy - dy));
+                updateGradient->SetEndPoint(Point2F(cx + dx, cy + dy));
                 for (int step = 5; step >= 0; --step) {
                     float t = step / 5.f;
-                    glowStroke(updateGradient.Get(),0.8f+t*6.5f,1.5f+t*2.2f,0.55f*std::exp(-t*2.4f));
+                    glowStroke(updateGradient.Get(), 0.8f + t * 6.5f, 1.5f + t * 2.2f, 0.55f * std::exp(-t * 2.4f));
                 }
             }
         }
@@ -2595,18 +2821,13 @@ struct Renderer::Resources {
             const bool tall = (rect.bottom - rect.top) > 64.f;
             const ShellFillKey fillKey{static_cast<uint8_t>(tall ? 0 : 1), lfTop, lfMid, lfBot, 0u};
             if (!shellFillBrush || shellFillKey != fillKey) {
-                shellFillBrush = tall
-                    ? makeGrad({
-                        {0.00f, ColorF(lfTop, accessible::kLightFieldTallAlpha0)},
-                        {0.42f, ColorF(lfMid, accessible::kLightFieldTallAlpha1)},
-                        {0.76f, ColorF(lfBot, accessible::kLightFieldTallAlpha2)},
-                        {1.00f, ColorF(lfBot, accessible::kLightFieldTallAlpha3)}
-                      })
-                    : makeGrad({
-                        {0.00f, ColorF(lfTop, accessible::kLightFieldCompactAlpha0)},
-                        {0.55f, ColorF(lfMid, accessible::kLightFieldCompactAlpha1)},
-                        {1.00f, ColorF(lfBot, accessible::kLightFieldCompactAlpha2)}
-                      });
+                shellFillBrush = tall ? makeGrad({{0.00f, ColorF(lfTop, accessible::kLightFieldTallAlpha0)},
+                                                  {0.42f, ColorF(lfMid, accessible::kLightFieldTallAlpha1)},
+                                                  {0.76f, ColorF(lfBot, accessible::kLightFieldTallAlpha2)},
+                                                  {1.00f, ColorF(lfBot, accessible::kLightFieldTallAlpha3)}})
+                                      : makeGrad({{0.00f, ColorF(lfTop, accessible::kLightFieldCompactAlpha0)},
+                                                  {0.55f, ColorF(lfMid, accessible::kLightFieldCompactAlpha1)},
+                                                  {1.00f, ColorF(lfBot, accessible::kLightFieldCompactAlpha2)}});
                 shellFillKey = shellFillBrush ? fillKey : ShellFillKey{};
             }
             if (shellFillBrush) {
@@ -2615,7 +2836,9 @@ struct Renderer::Resources {
                 fillShellShape(shellFillBrush.Get());
             }
             if (!lightFieldSheenBrush) {
-                lightFieldSheenBrush = makeGrad({{0.00f, ColorF(0xffffffu, 0.10f)}, {0.36f, ColorF(0xffffffu, 0.03f)}, {1.00f, ColorF(0xffffffu, 0.0f)}});
+                lightFieldSheenBrush = makeGrad({{0.00f, ColorF(0xffffffu, 0.10f)},
+                                                 {0.36f, ColorF(0xffffffu, 0.03f)},
+                                                 {1.00f, ColorF(0xffffffu, 0.0f)}});
             }
             if (lightFieldSheenBrush) {
                 lightFieldSheenBrush->SetStartPoint(Point2F(rect.left, rect.top));
@@ -2624,8 +2847,10 @@ struct Renderer::Resources {
             }
         } else if (isAcrylic) {
             float alpha = isExpanded
-                ? std::clamp(accessible::kAcrylicExpandedMinAlpha + card.acrylicCardOpacity * 0.0006f, accessible::kAcrylicExpandedMinAlpha, 0.98f)
-                : std::clamp(accessible::kAcrylicCompactMinAlpha + card.acrylicCapsuleOpacity * 0.0005f, accessible::kAcrylicCompactMinAlpha, 0.98f);
+                              ? std::clamp(accessible::kAcrylicExpandedMinAlpha + card.acrylicCardOpacity * 0.0006f,
+                                           accessible::kAcrylicExpandedMinAlpha, 0.98f)
+                              : std::clamp(accessible::kAcrylicCompactMinAlpha + card.acrylicCapsuleOpacity * 0.0005f,
+                                           accessible::kAcrylicCompactMinAlpha, 0.98f);
             unsigned base = useMonet ? monetBot : 0x14161cu;
             ink->SetColor(ColorF(base));
             ink->SetOpacity(alpha);
@@ -2642,21 +2867,18 @@ struct Renderer::Resources {
                 if (auto clipGeom = makeClipGeometry()) {
                     if (auto* layer = ensureShellLayer()) {
                         dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer);
-                        float coverAlpha = isExpanded
-                            ? std::clamp(card.acrylicCardOpacity / 100.f, 0.18f, 0.85f)
-                            : std::clamp(card.acrylicCapsuleOpacity / 100.f, 0.15f, 0.75f);
+                        float coverAlpha = isExpanded ? std::clamp(card.acrylicCardOpacity / 100.f, 0.18f, 0.85f)
+                                                      : std::clamp(card.acrylicCapsuleOpacity / 100.f, 0.15f, 0.75f);
                         dc->DrawBitmap(backdrop.Get(), rect, coverAlpha, D2D1_INTERPOLATION_MODE_LINEAR);
                         dc->PopLayer();
                     }
                 }
                 // Z1 (有封面叠层): 0% rgba(0,0,0,0.96) -> 30% rgba(4,4,6,0.82) -> 60% rgba(12,12,14,0.52) -> 100% rgba(16,16,18,0.42)
                 if (!coverOverlayGradBrush) {
-                    coverOverlayGradBrush = makeGrad({
-                        {0.00f, ColorF(0x000000u, 0.96f)},
-                        {0.30f, ColorF(0x040406u, 0.82f)},
-                        {0.60f, ColorF(0x0c0c0eu, 0.52f)},
-                        {1.00f, ColorF(0x101012u, 0.42f)}
-                    });
+                    coverOverlayGradBrush = makeGrad({{0.00f, ColorF(0x000000u, 0.96f)},
+                                                      {0.30f, ColorF(0x040406u, 0.82f)},
+                                                      {0.60f, ColorF(0x0c0c0eu, 0.52f)},
+                                                      {1.00f, ColorF(0x101012u, 0.42f)}});
                 }
                 if (coverOverlayGradBrush) {
                     coverOverlayGradBrush->SetStartPoint(Point2F(rect.left, rect.top));
@@ -2671,12 +2893,10 @@ struct Renderer::Resources {
                 unsigned s100 = useMonet ? mixColor(0x2a2a2eu, monetBot, 0.82f) : 0x222226u;
                 const ShellFillKey fillKey{2u, s0, s30, s60, s100};
                 if (!shellFillBrush || shellFillKey != fillKey) {
-                    shellFillBrush = makeGrad({
-                        {0.00f, ColorF(s0, 0.985f)},
-                        {0.30f, ColorF(s30, 0.975f)},
-                        {0.60f, ColorF(s60, 0.965f)},
-                        {1.00f, ColorF(s100, 0.955f)}
-                    });
+                    shellFillBrush = makeGrad({{0.00f, ColorF(s0, 0.985f)},
+                                               {0.30f, ColorF(s30, 0.975f)},
+                                               {0.60f, ColorF(s60, 0.965f)},
+                                               {1.00f, ColorF(s100, 0.955f)}});
                     shellFillKey = shellFillBrush ? fillKey : ShellFillKey{};
                 }
                 if (shellFillBrush) {
@@ -2697,8 +2917,8 @@ struct Renderer::Resources {
                 if (auto* layer = ensureShellLayer()) {
                     dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer);
                     float coverAlpha = isExpanded
-                        ? std::clamp(card.acrylicCardOpacity / 100.f * 0.55f, 0.18f, 0.55f)
-                        : std::clamp(card.acrylicCapsuleOpacity / 100.f * 0.45f, 0.12f, 0.45f);
+                                           ? std::clamp(card.acrylicCardOpacity / 100.f * 0.55f, 0.18f, 0.55f)
+                                           : std::clamp(card.acrylicCapsuleOpacity / 100.f * 0.45f, 0.12f, 0.45f);
                     dc->DrawBitmap(backdrop.Get(), rect, coverAlpha, D2D1_INTERPOLATION_MODE_LINEAR);
                     ink->SetColor(ColorF(0x050608u));
                     ink->SetOpacity(0.42f);
@@ -2715,12 +2935,14 @@ struct Renderer::Resources {
                 ComPtr<ID2D1GradientStopCollection> auraStops;
                 const float peakAlpha = isExpanded ? 0.18f : 0.22f;
                 const float midAlpha = isExpanded ? 0.05f : 0.07f;
-                D2D1_GRADIENT_STOP stops[]{{0.0f, ColorF(monetGlow, peakAlpha)}, {0.62f, ColorF(monetGlow, midAlpha)}, {1.0f, ColorF(monetGlow, 0.0f)}};
+                D2D1_GRADIENT_STOP stops[]{{0.0f, ColorF(monetGlow, peakAlpha)},
+                                           {0.62f, ColorF(monetGlow, midAlpha)},
+                                           {1.0f, ColorF(monetGlow, 0.0f)}};
                 monetAuraBrush.Reset();
                 if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &auraStops)) &&
-                    SUCCEEDED(dc->CreateRadialGradientBrush(
-                        RadialGradientBrushProperties(Point2F(), Point2F(), 1.f, 1.f),
-                        auraStops.Get(), &monetAuraBrush))) {
+                    SUCCEEDED(
+                        dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(), Point2F(), 1.f, 1.f),
+                                                      auraStops.Get(), &monetAuraBrush))) {
                     monetAuraKey = auraKey;
                 } else {
                     monetAuraKey = {};
@@ -2729,7 +2951,8 @@ struct Renderer::Resources {
             if (monetAuraBrush) {
                 float rx = (rect.right - rect.left) * (isExpanded ? 0.55f : 0.65f);
                 float ry = (rect.bottom - rect.top) * (isExpanded ? 0.85f : 1.10f);
-                monetAuraBrush->SetCenter(Point2F(rect.left + (rect.right - rect.left) * 0.18f, rect.top + (rect.bottom - rect.top) * 0.30f));
+                monetAuraBrush->SetCenter(
+                    Point2F(rect.left + (rect.right - rect.left) * 0.18f, rect.top + (rect.bottom - rect.top) * 0.30f));
                 monetAuraBrush->SetRadiusX(rx);
                 monetAuraBrush->SetRadiusY(ry);
                 fillShellShape(monetAuraBrush.Get());
@@ -2737,15 +2960,17 @@ struct Renderer::Resources {
         }
 
         // 切歌液态涟漪光效（1:1 复刻原版 crystal.hlsl 0.685s 主波 + 0.135s 余波 + 封面漫射高光，严格裁切在壳体自由曲率/圆角内）
-        if (crystalParams && card.card == Card::music && crystalParams->rippleAge >= 0.f && crystalParams->rippleAge < 0.820f) {
+        if (crystalParams && card.card == Card::music && crystalParams->rippleAge >= 0.f &&
+            crystalParams->rippleAge < 0.820f) {
             if (auto clipGeom = makeClipGeometry()) {
                 if (auto* layer = ensureShellLayer()) {
                     dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer);
                     const float rAge = crystalParams->rippleAge;
                     const float cx = rect.left + crystalParams->coverX;
                     const float cy = rect.top + crystalParams->coverY;
-                    const float maxR = std::hypot(std::max(crystalParams->coverX, (rect.right - rect.left) - crystalParams->coverX),
-                                                  std::max(crystalParams->coverY, (rect.bottom - rect.top) - crystalParams->coverY));
+                    const float maxR =
+                        std::hypot(std::max(crystalParams->coverX, (rect.right - rect.left) - crystalParams->coverX),
+                                   std::max(crystalParams->coverY, (rect.bottom - rect.top) - crystalParams->coverY));
                     auto drawWaveRing = [&](float sec, float weight) {
                         float phase = sec / 0.685f;
                         if (phase <= 0.f || phase >= 1.f) return;
@@ -2761,7 +2986,8 @@ struct Renderer::Resources {
                     drawWaveRing(rAge - 0.135f, 0.48f);
                     float attack = std::clamp(rAge / 0.125f, 0.f, 1.f);
                     float decay = std::clamp((rAge - 0.125f) / 0.695f, 0.f, 1.f);
-                    float intensity = (attack * attack * (3.f - 2.f * attack)) * (1.f - decay * decay * (3.f - 2.f * decay));
+                    float intensity =
+                        (attack * attack * (3.f - 2.f * attack)) * (1.f - decay * decay * (3.f - 2.f * decay));
                     if (intensity > 0.01f) {
                         ComPtr<ID2D1GradientStopCollection> bStops;
                         D2D1_GRADIENT_STOP bs[] = {
@@ -2773,7 +2999,8 @@ struct Renderer::Resources {
                             ComPtr<ID2D1RadialGradientBrush> bloom;
                             float br = 42.f + 56.f * attack + 44.f * decay;
                             if (SUCCEEDED(dc->CreateRadialGradientBrush(
-                                    RadialGradientBrushProperties(Point2F(cx + 42.f * decay, cy + 12.f * decay), Point2F(), br, br),
+                                    RadialGradientBrushProperties(Point2F(cx + 42.f * decay, cy + 12.f * decay),
+                                                                  Point2F(), br, br),
                                     bStops.Get(), &bloom))) {
                                 fillShellShape(bloom.Get());
                             }
@@ -2795,7 +3022,8 @@ struct Renderer::Resources {
         drawShellBorder(ink.Get(), 1.0f / scale, 0.f);
 
         // 1:1 复刻原版 ColorOS 17 Z2 随指弥散光层（150px 径向纯白 9%）+ Z6 近场 1px 光学边（120px 径向纯白 36%）
-        if (hasCursor && cursorX >= rect.left && cursorX <= rect.right && cursorY >= rect.top && cursorY <= rect.bottom) {
+        if (hasCursor && cursorX >= rect.left && cursorX <= rect.right && cursorY >= rect.top &&
+            cursorY <= rect.bottom) {
             if (!hoverZ2Brush) {
                 ComPtr<ID2D1GradientStopCollection> z2Stops;
                 D2D1_GRADIENT_STOP s2[] = {
@@ -2804,9 +3032,8 @@ struct Renderer::Resources {
                     {1.00f, ColorF(0xffffffu, 0.0f)},
                 };
                 if (SUCCEEDED(dc->CreateGradientStopCollection(s2, ARRAYSIZE(s2), &z2Stops))) {
-                    dc->CreateRadialGradientBrush(
-                        RadialGradientBrushProperties(Point2F(), Point2F(), 150.f, 150.f),
-                        z2Stops.Get(), &hoverZ2Brush);
+                    dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(), Point2F(), 150.f, 150.f),
+                                                  z2Stops.Get(), &hoverZ2Brush);
                 }
             }
             if (hoverZ2Brush) {
@@ -2821,9 +3048,8 @@ struct Renderer::Resources {
                     {1.00f, ColorF(0xffffffu, 0.0f)},
                 };
                 if (SUCCEEDED(dc->CreateGradientStopCollection(s6, ARRAYSIZE(s6), &z6Stops))) {
-                    dc->CreateRadialGradientBrush(
-                        RadialGradientBrushProperties(Point2F(), Point2F(), 120.f, 120.f),
-                        z6Stops.Get(), &hoverZ6Brush);
+                    dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(), Point2F(), 120.f, 120.f),
+                                                  z6Stops.Get(), &hoverZ6Brush);
                 }
             }
             if (hoverZ6Brush) {
@@ -2840,7 +3066,8 @@ struct Renderer::Resources {
         const auto& secondary = card.secondary;
         const bool musicAnimating = (secondary == L"music") && frame.playing && card.animation;
         const bool updateGlowAnimating = card.updateGlow && card.animation && !card.persistent.reducedMotion;
-        const bool allowContentMonet = (card.colorSource != L"Content") || (card.card == Card::music && lastArt != nullptr);
+        const bool allowContentMonet =
+            (card.colorSource != L"Content") || (card.card == Card::music && lastArt != nullptr);
         SatelliteCacheKey key{
             secondary,
             scale,
@@ -2856,56 +3083,66 @@ struct Renderer::Resources {
             backdrop.Get(),
             backdropRevision,
             musicAnimating,
-            (secondary == L"quota" && !card.quotaRows.empty()) ? std::optional<QuotaRow>(card.quotaRows.front()) : std::nullopt,
+            (secondary == L"quota" && !card.quotaRows.empty()) ? std::optional<QuotaRow>(card.quotaRows.front())
+                                                               : std::nullopt,
             secondary == L"resident" ? card.residentCpu : -1,
             secondary == L"resident" ? card.residentMem : -1,
-            (secondary != L"todos" && secondary != L"music" && secondary != L"quota" && secondary != L"resident") ? card.secondarySecond : 0u
-        };
+            (secondary != L"todos" && secondary != L"music" && secondary != L"quota" && secondary != L"resident")
+                ? card.secondarySecond
+                : 0u};
         if (satellite && !musicAnimating && !updateGlowAnimating && satelliteKey && *satelliteKey == key) {
             return;
         }
         const float satCx = canvasWidth * 0.5f;
         if (!satellite) {
-            auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,backdrop->GetPixelFormat(),96*scale,96*scale);
-            check(dc->CreateBitmap(SizeU(static_cast<UINT>(std::ceil((satCx + 24.f) * scale)),static_cast<UINT>(std::ceil(60*scale))),nullptr,0,props,&satellite));
+            auto props =
+                BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, backdrop->GetPixelFormat(), 96 * scale, 96 * scale);
+            check(dc->CreateBitmap(
+                SizeU(static_cast<UINT>(std::ceil((satCx + 24.f) * scale)), static_cast<UINT>(std::ceil(60 * scale))),
+                nullptr, 0, props, &satellite));
         }
         ComPtr<ID2D1Image> targetImage;
         dc->GetTarget(&targetImage);
         dc->SetTarget(satellite.Get());
         dc->BeginDraw();
-        dc->Clear(ColorF(0,0.f));
+        dc->Clear(ColorF(0, 0.f));
         dc->PushAxisAlignedClip(RectF(satCx - 24.f, 11, satCx + 24.f, 59), D2D1_ANTIALIAS_MODE_ALIASED);
         paintShell(RectF(satCx - 21.f, 14, satCx + 21.f, 56), 21.f, card, false, false);
-        auto center = Point2F(satCx,35);
-        ink->SetOpacity(frame.pressed==Control::cycle ? 0.65f : 1.f);
-        ink->SetColor(ColorF(secondary==L"todos" ? 0xf3d79b : 0xa9e6cd));
-        if (frame.hover==Control::cycle) {
+        auto center = Point2F(satCx, 35);
+        ink->SetOpacity(frame.pressed == Control::cycle ? 0.65f : 1.f);
+        ink->SetColor(ColorF(secondary == L"todos" ? 0xf3d79b : 0xa9e6cd));
+        if (frame.hover == Control::cycle) {
             ink->SetOpacity(0.14f);
-            dc->FillEllipse(Ellipse(center,19,19),ink.Get());
-            ink->SetOpacity(frame.pressed==Control::cycle ? 0.65f : 1.f);
+            dc->FillEllipse(Ellipse(center, 19, 19), ink.Get());
+            ink->SetOpacity(frame.pressed == Control::cycle ? 0.65f : 1.f);
         }
-        if (secondary==L"todos") {
-            dc->DrawLine(Point2F(satCx-7.f,35.f),Point2F(satCx-2.f,40.f),ink.Get(),2.f);
-            dc->DrawLine(Point2F(satCx-3.f,40.f),Point2F(satCx+7.f,30.f),ink.Get(),2.f);
-        } else if (secondary==L"music") {
-            constexpr float heights[]{8,14,10};
-            for (int index=0; index<3; ++index) {
-                float height = frame.playing && frame.activity->animation ? 6+std::abs(std::sin(frame.age/0.27f+index*1.4f))*9 : heights[index]*0.65f;
+        if (secondary == L"todos") {
+            dc->DrawLine(Point2F(satCx - 7.f, 35.f), Point2F(satCx - 2.f, 40.f), ink.Get(), 2.f);
+            dc->DrawLine(Point2F(satCx - 3.f, 40.f), Point2F(satCx + 7.f, 30.f), ink.Get(), 2.f);
+        } else if (secondary == L"music") {
+            constexpr float heights[]{8, 14, 10};
+            for (int index = 0; index < 3; ++index) {
+                float height = frame.playing && frame.activity->animation
+                                   ? 6 + std::abs(std::sin(frame.age / 0.27f + index * 1.4f)) * 9
+                                   : heights[index] * 0.65f;
                 float left = satCx - 6.f + index * 5.f;
-                dc->FillRoundedRectangle(RoundedRect(RectF(left,35-height/2,left+2,35+height/2),1,1),ink.Get());
+                dc->FillRoundedRectangle(RoundedRect(RectF(left, 35 - height / 2, left + 2, 35 + height / 2), 1, 1),
+                                         ink.Get());
             }
-        } else if (secondary==L"quota") {
+        } else if (secondary == L"quota") {
             // AI 额度卫星岛：同心双环仪表盘 + 品牌 A 徽标
             QuotaRow satRow{L"antigravity", L"AI", L"", L"", 72.f, 55.f, 72.f};
             if (!frame.activity->quotaRows.empty()) satRow = frame.activity->quotaRows.front();
-            drawQuotaTileGlyph(satRow, satCx, 35.f, 11.5f, frame.pressed==Control::cycle ? 0.65f : 1.f);
-        } else if (secondary==L"resident") {
+            drawQuotaTileGlyph(satRow, satCx, 35.f, 11.5f, frame.pressed == Control::cycle ? 0.65f : 1.f);
+        } else if (secondary == L"resident") {
             // 常驻模式卫星岛新图标：精密青蓝双环系统仪表盘（外环 CPU 青色 + 内环内存湛蓝 + 四方位微刻度 + 柔光核心）
             const float op = frame.pressed == Control::cycle ? 0.65f : 1.f;
             const float cpuPct = frame.activity->residentCpu >= 0
-                ? static_cast<float>(std::clamp(frame.activity->residentCpu, 4, 100)) : 68.f;
+                                     ? static_cast<float>(std::clamp(frame.activity->residentCpu, 4, 100))
+                                     : 68.f;
             const float memPct = frame.activity->residentMem >= 0
-                ? static_cast<float>(std::clamp(frame.activity->residentMem, 4, 100)) : 52.f;
+                                     ? static_cast<float>(std::clamp(frame.activity->residentMem, 4, 100))
+                                     : 52.f;
             // 四方位 12 / 3 / 6 / 9 点精密微刻度
             ink->SetColor(ColorF(0xffffffu));
             ink->SetOpacity(0.36f * op);
@@ -2925,10 +3162,10 @@ struct Renderer::Resources {
             ink->SetOpacity(0.95f * op);
             dc->FillEllipse(Ellipse(center, 2.0f, 2.0f), ink.Get());
         } else {
-            float angle = frame.activity->secondarySecond*std::numbers::pi_v<float>/30;
-            dc->DrawEllipse(Ellipse(center,8,8),ink.Get(),1.4f);
-            dc->DrawLine(center,Point2F(satCx+std::sin(angle)*5.f,35.f-std::cos(angle)*5.f),ink.Get(),1.4f);
-            dc->DrawLine(center,Point2F(satCx+4.f,37.f),ink.Get(),1.4f);
+            float angle = frame.activity->secondarySecond * std::numbers::pi_v<float> / 30;
+            dc->DrawEllipse(Ellipse(center, 8, 8), ink.Get(), 1.4f);
+            dc->DrawLine(center, Point2F(satCx + std::sin(angle) * 5.f, 35.f - std::cos(angle) * 5.f), ink.Get(), 1.4f);
+            dc->DrawLine(center, Point2F(satCx + 4.f, 37.f), ink.Get(), 1.4f);
         }
         ink->SetColor(ColorF(ColorF::White));
         ink->SetOpacity(1);
@@ -2947,7 +3184,9 @@ struct Renderer::Resources {
         float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
         if (lightBg && luma > 0.42f) {
             float k = 0.40f / std::max(luma, 0.01f);
-            r *= k; g *= k; b *= k;
+            r *= k;
+            g *= k;
+            b *= k;
         } else if (!lightBg && luma < 0.48f) {
             float boost = (0.56f - luma) / std::max(1.f - luma, 0.01f);
             r = r + (1.f - r) * boost;
@@ -2969,8 +3208,8 @@ struct Renderer::Resources {
         std::wstring_view policy = cfg.notFound;
         bool isSearching = !live.ready;
         bool isInstrumental = live.title.find(L"纯音乐") != std::wstring::npos ||
-            live.title.find(L"Instrumental") != std::wstring::npos ||
-            live.title.find(L"伴奏") != std::wstring::npos;
+                              live.title.find(L"Instrumental") != std::wstring::npos ||
+                              live.title.find(L"伴奏") != std::wstring::npos;
         if (isSearching) {
             if (cfg.hideSearchingHint) return live.title;
             policy = cfg.searching;
@@ -2984,8 +3223,8 @@ struct Renderer::Resources {
     }
 
     // 封面圆角贴合细线描边进度 & 双层错相位注水波浪进度（100% 贴合圆角无直角外溢）
-    void paintCoverProgress(const D2D1_RECT_F& r, float radius, float prog, unsigned accentRgb,
-                            std::wstring_view style, float phase, bool animateWave) {
+    void paintCoverProgress(const D2D1_RECT_F& r, float radius, float prog, unsigned accentRgb, std::wstring_view style,
+                            float phase, bool animateWave) {
         if (style == L"Off") return;
         float p = std::clamp(prog, 0.f, 1.f);
         float w = r.right - r.left;
@@ -3013,7 +3252,8 @@ struct Renderer::Resources {
                             sink->BeginFigure(Point2F(r.left, y0), D2D1_FIGURE_BEGIN_FILLED);
                             for (int i = 1; i <= steps; ++i) {
                                 float fx = static_cast<float>(i) / static_cast<float>(steps);
-                                float wy = std::clamp(baseY + std::sin(fx * 6.28318f + t + shift) * amp, r.top, r.bottom);
+                                float wy =
+                                    std::clamp(baseY + std::sin(fx * 6.28318f + t + shift) * amp, r.top, r.bottom);
                                 sink->AddLine(Point2F(r.left + i * dx, wy));
                             }
                             sink->AddLine(Point2F(r.right, r.bottom));
@@ -3051,13 +3291,11 @@ struct Renderer::Resources {
                 const int qFilled = static_cast<int>(std::lround(filled * 4.f));
                 const int qGap = static_cast<int>(std::lround(gap * 4.f));
                 if (!coverDashStroke || coverDashFilledKey != qFilled || coverDashGapKey != qGap) {
-                    float dashes[2]{
-                        std::max(1.f, (qFilled * 0.25f) / strokeW),
-                        std::max(0.01f / strokeW, (qGap * 0.25f) / strokeW)
-                    };
-                    D2D1_STROKE_STYLE_PROPERTIES props = StrokeStyleProperties(
-                        D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                        D2D1_LINE_JOIN_ROUND, 10.f, D2D1_DASH_STYLE_CUSTOM, 0.f);
+                    float dashes[2]{std::max(1.f, (qFilled * 0.25f) / strokeW),
+                                    std::max(0.01f / strokeW, (qGap * 0.25f) / strokeW)};
+                    D2D1_STROKE_STYLE_PROPERTIES props =
+                        StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                              D2D1_LINE_JOIN_ROUND, 10.f, D2D1_DASH_STYLE_CUSTOM, 0.f);
                     coverDashStroke.Reset();
                     if (SUCCEEDED(factory->CreateStrokeStyle(props, dashes, 2, &coverDashStroke))) {
                         coverDashFilledKey = qFilled;
@@ -3080,10 +3318,13 @@ struct Renderer::Resources {
     void drawIdleSourceGlyph(idle::Source src, float cx, float cy, float radius, const Frame& frame, bool lightBg) {
         const auto& card = *frame.activity;
         if (src == idle::Source::AiQuota) {
-            QuotaRow row{L"antigravity", L"AI", L"", L"",
-                static_cast<float>(std::clamp(card.idleState.percent, 0, 100)),
-                static_cast<float>(std::clamp(card.idleState.percent, 0, 100)),
-                static_cast<float>(std::clamp(card.idleState.percent, 0, 100))};
+            QuotaRow row{L"antigravity",
+                         L"AI",
+                         L"",
+                         L"",
+                         static_cast<float>(std::clamp(card.idleState.percent, 0, 100)),
+                         static_cast<float>(std::clamp(card.idleState.percent, 0, 100)),
+                         static_cast<float>(std::clamp(card.idleState.percent, 0, 100))};
             if (!card.quotaRows.empty()) row = card.quotaRows.front();
             drawQuotaTileGlyph(row, cx, cy, radius, 1.f);
         } else if (src == idle::Source::WirelessBattery) {
@@ -3097,15 +3338,18 @@ struct Renderer::Resources {
             ink->SetColor(ColorF(lightBg ? 0x0f172au : 0xffffffu));
             ink->SetOpacity(0.85f);
             dc->DrawRoundedRectangle(RoundedRect(RectF(bx, by, bx + bw, by + bh), 1.6f, 1.6f), ink.Get(), 1.15f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(bx + bw + 0.8f, cy - bh * 0.22f, bx + bw + 2.2f, cy + bh * 0.22f), 0.7f, 0.7f), ink.Get());
+            dc->FillRoundedRectangle(
+                RoundedRect(RectF(bx + bw + 0.8f, cy - bh * 0.22f, bx + bw + 2.2f, cy + bh * 0.22f), 0.7f, 0.7f),
+                ink.Get());
             float fillW = std::max(1.5f, (bw - 2.6f) * (pct / 100.f));
             ink->SetColor(ColorF(tint));
             ink->SetOpacity(0.98f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(bx + 1.3f, by + 1.3f, bx + 1.3f + fillW, by + bh - 1.3f), 0.8f, 0.8f), ink.Get());
+            dc->FillRoundedRectangle(
+                RoundedRect(RectF(bx + 1.3f, by + 1.3f, bx + 1.3f + fillW, by + bh - 1.3f), 0.8f, 0.8f), ink.Get());
         } else {
             // 系统性能：与顶部常驻卫星岛 1:1 同款青蓝双环精密仪表盘
             float cpuPct = card.residentCpu >= 0 ? static_cast<float>(std::clamp(card.residentCpu, 4, 100))
-                : static_cast<float>(std::clamp(card.idleState.percent, 4, 100));
+                                                 : static_cast<float>(std::clamp(card.idleState.percent, 4, 100));
             float memPct = card.residentMem >= 0 ? static_cast<float>(std::clamp(card.residentMem, 4, 100)) : 52.f;
             drawQuotaArc(cx, cy, radius, 2.0f, cpuPct, adjustAccentForContrast(0x22b8cfu, lightBg), 0.96f);
             drawQuotaArc(cx, cy, radius * 0.64f, 1.8f, memPct, adjustAccentForContrast(0x3b82f6u, lightBg), 0.92f);
@@ -3128,13 +3372,20 @@ struct Renderer::Resources {
         ink->SetOpacity(0.92f);
         dc->FillEllipse(Ellipse(Point2F(cx, cy), r + 1.f, r + 1.f), ink.Get());
         if (sourceIcon) {
-            dc->DrawBitmap(sourceIcon.Get(), RectF(cx - r, cy - r, cx + r, cy + r), 1.f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            dc->DrawBitmap(sourceIcon.Get(), RectF(cx - r, cy - r, cx + r, cy + r), 1.f,
+                           D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
             return;
         }
         unsigned tint = 0x60a5fau;
-        if (sourceApp.find(L"cloudmusic") != std::wstring_view::npos || sourceApp.find(L"Netease") != std::wstring_view::npos) tint = 0xe11d48u;
-        else if (sourceApp.find(L"QQMusic") != std::wstring_view::npos || sourceApp.find(L"qqmusic") != std::wstring_view::npos) tint = 0x10b981u;
-        else if (sourceApp.find(L"Spotify") != std::wstring_view::npos || sourceApp.find(L"spotify") != std::wstring_view::npos) tint = 0x22c55eu;
+        if (sourceApp.find(L"cloudmusic") != std::wstring_view::npos ||
+            sourceApp.find(L"Netease") != std::wstring_view::npos)
+            tint = 0xe11d48u;
+        else if (sourceApp.find(L"QQMusic") != std::wstring_view::npos ||
+                 sourceApp.find(L"qqmusic") != std::wstring_view::npos)
+            tint = 0x10b981u;
+        else if (sourceApp.find(L"Spotify") != std::wstring_view::npos ||
+                 sourceApp.find(L"spotify") != std::wstring_view::npos)
+            tint = 0x22c55eu;
         ink->SetColor(ColorF(tint));
         ink->SetOpacity(1.f);
         dc->FillEllipse(Ellipse(Point2F(cx, cy), r - 0.8f, r - 0.8f), ink.Get());
@@ -3142,7 +3393,8 @@ struct Renderer::Resources {
 
     // 构建/复用单侧圆角竖胶囊几何（靠屏边 r=0，朝内 r=18dp）
     ID2D1PathGeometry* getSidePillGeometry(float w, float h, bool rightEdge) {
-        if (sidePillGeo && std::abs(sidePillW - w) < 0.25f && std::abs(sidePillH - h) < 0.25f && sidePillRight == rightEdge) {
+        if (sidePillGeo && std::abs(sidePillW - w) < 0.25f && std::abs(sidePillH - h) < 0.25f &&
+            sidePillRight == rightEdge) {
             return sidePillGeo.Get();
         }
         sidePillGeo.Reset();
@@ -3155,9 +3407,11 @@ struct Renderer::Resources {
             // 贴左屏边：左侧直角，右侧上下各 r=18dp 圆角
             sink->BeginFigure(Point2F(0.f, 0.f), D2D1_FIGURE_BEGIN_FILLED);
             sink->AddLine(Point2F(w - r, 0.f));
-            sink->AddArc(ArcSegment(Point2F(w, r), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->AddArc(
+                ArcSegment(Point2F(w, r), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
             sink->AddLine(Point2F(w, h - r));
-            sink->AddArc(ArcSegment(Point2F(w - r, h), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->AddArc(
+                ArcSegment(Point2F(w - r, h), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
             sink->AddLine(Point2F(0.f, h));
             sink->EndFigure(D2D1_FIGURE_END_CLOSED);
         } else {
@@ -3166,9 +3420,11 @@ struct Renderer::Resources {
             sink->AddLine(Point2F(w, 0.f));
             sink->AddLine(Point2F(w, h));
             sink->AddLine(Point2F(r, h));
-            sink->AddArc(ArcSegment(Point2F(0.f, h - r), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->AddArc(
+                ArcSegment(Point2F(0.f, h - r), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
             sink->AddLine(Point2F(0.f, r));
-            sink->AddArc(ArcSegment(Point2F(r, 0.f), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->AddArc(
+                ArcSegment(Point2F(r, 0.f), SizeF(r, r), 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
             sink->EndFigure(D2D1_FIGURE_END_CLOSED);
         }
         check(sink->Close());
@@ -3186,11 +3442,15 @@ struct Renderer::Resources {
         const bool hot = (frame.hover == Control::sessionSwitch);
         ink->SetColor(ColorF(pal.sessionPillBg));
         ink->SetOpacity(hot ? pal.sessionPillBgHoverAlpha : pal.sessionPillBgAlpha);
-        dc->FillRoundedRectangle(RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 10.f, 10.f), ink.Get());
+        dc->FillRoundedRectangle(
+            RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 10.f, 10.f), ink.Get());
         ink->SetColor(ColorF(pal.sessionPillBorder));
         ink->SetOpacity(hot ? pal.sessionPillBorderHoverAlpha : pal.sessionPillBorderAlpha);
-        dc->DrawRoundedRectangle(RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 10.f, 10.f), ink.Get(), pal.highContrast ? 1.25f : 1.f);
-        std::wstring cap = L"会话 " + std::to_wstring(frame.live->sessionIndex + 1) + L"/" + std::to_wstring(frame.live->sessionCount);
+        dc->DrawRoundedRectangle(
+            RoundedRect(RectF(sb.left, sb.top, sb.left + sb.width, sb.top + sb.height), 10.f, 10.f), ink.Get(),
+            pal.highContrast ? 1.25f : 1.f);
+        std::wstring cap =
+            L"会话 " + std::to_wstring(frame.live->sessionIndex + 1) + L"/" + std::to_wstring(frame.live->sessionCount);
         if (!labels[41] || cached[41] != cap) {
             cached[41] = cap;
             label(41, cap, L"Noto Sans SC", 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, sb.width - 8.f);
@@ -3231,8 +3491,8 @@ struct Renderer::Resources {
         const float morphW = hasMorphBox ? frame.sideMorphBox.width : std::lerp(c.width, cardBox.width, mix);
         const float morphH = hasMorphBox ? frame.sideMorphBox.height : std::lerp(c.height, cardBox.height, mix);
         const float morphRad = hasMorphBox
-            ? std::clamp(frame.sideMorphRadius, 2.f, std::min(morphW, morphH) * 0.5f)
-            : std::lerp(sidedock::kInnerCornerRadius, std::min(morphH * 0.5f, card.radius), mix);
+                                   ? std::clamp(frame.sideMorphRadius, 2.f, std::min(morphW, morphH) * 0.5f)
+                                   : std::lerp(sidedock::kInnerCornerRadius, std::min(morphH * 0.5f, card.radius), mix);
         const D2D1_RECT_F morphRect = RectF(morphL, morphT, morphL + morphW, morphT + morphH);
 
         // 右键隐藏态完全收敛为侧边蓝色竖条（6x72dp）或在过渡中平滑混色
@@ -3259,13 +3519,12 @@ struct Renderer::Resources {
             auto* geo = getSidePillGeometry(morphW, morphH, rightEdge);
             ComPtr<ID2D1TransformedGeometry> placedGeo;
             factory->CreateTransformedGeometry(geo, Matrix3x2F::Translation(morphL, morphT), &placedGeo);
-            paintShell(morphRect, sidedock::kInnerCornerRadius, card, false, false,
-                frame.age, frame.playing, &cp, frame.hasCursor, frame.cursorX, frame.cursorY,
-                placedGeo.Get());
+            paintShell(morphRect, sidedock::kInnerCornerRadius, card, false, false, frame.age, frame.playing, &cp,
+                       frame.hasCursor, frame.cursorX, frame.cursorY, placedGeo.Get());
         } else {
             // Morph 展开/收起 & 隐藏过渡态：自由曲率超椭圆玄墨水晶卡片 + 隐藏蓝条平滑混色
-            paintShell(morphRect, morphRad, card, false, mix > 0.5f,
-                frame.age, frame.playing, &cp, frame.hasCursor, frame.cursorX, frame.cursorY);
+            paintShell(morphRect, morphRad, card, false, mix > 0.5f, frame.age, frame.playing, &cp, frame.hasCursor,
+                       frame.cursorX, frame.cursorY);
             if (hideMix > 0.02f) {
                 ink->SetColor(ColorF(0x3b82f6u));
                 ink->SetOpacity(0.92f * hideMix);
@@ -3279,20 +3538,23 @@ struct Renderer::Resources {
             const float w = c.width;
             const float h = c.height;
             const unsigned accent = adjustAccentForContrast(resolveAccent(card), false);
-            const bool isIdle = (card.card == Card::clock) ||
+            const bool isIdle =
+                (card.card == Card::clock) ||
                 (card.card == Card::music && (!frame.stripTiles.empty() || card.idleState.phase == idle::Phase::Idle));
 
             if (card.card != Card::music && card.card != Card::clock) {
                 // 侧边活跃非音乐任务专属竖胶囊（番茄钟 / 倒计时 / 秒表 / 待办 / AI 配额）
                 float cx = c.left + w * 0.5f;
-                unsigned taskCol = card.card == Card::timer ? 0xf59e0bu
-                    : (card.card == Card::todo ? 0x10b981u : 0x38bdf8u);
+                unsigned taskCol =
+                    card.card == Card::timer ? 0xf59e0bu : (card.card == Card::todo ? 0x10b981u : 0x38bdf8u);
                 float ringCy = c.top + 22.f;
                 float progPct = card.card == Card::timer
-                    ? std::clamp(card.progress * 100.f, 4.f, 100.f)
-                    : (card.card == Card::todo && card.todoTotalCount > 0
-                        ? std::clamp(static_cast<float>(card.todoDoneCount) * 100.f / static_cast<float>(card.todoTotalCount), 6.f, 100.f)
-                        : 72.f);
+                                    ? std::clamp(card.progress * 100.f, 4.f, 100.f)
+                                    : (card.card == Card::todo && card.todoTotalCount > 0
+                                           ? std::clamp(static_cast<float>(card.todoDoneCount) * 100.f /
+                                                            static_cast<float>(card.todoTotalCount),
+                                                        6.f, 100.f)
+                                           : 72.f);
                 drawQuotaArc(cx, ringCy, 11.f, 2.2f, progPct, taskCol, 0.96f * pillAlpha);
                 if (card.card == Card::todo) {
                     ink->SetColor(ColorF(taskCol));
@@ -3337,9 +3599,10 @@ struct Renderer::Resources {
                     text(48, c.left + 1.f, c.top + 70.f, 0.92f * pillAlpha);
                 }
                 // 短标签
-                std::wstring tagStr = card.card == Card::timer ? L"专注"
-                    : (card.card == Card::todo ? L"待办"
-                        : (card.card == Card::clipboard ? L"剪贴板" : L"额度"));
+                std::wstring tagStr =
+                    card.card == Card::timer
+                        ? L"专注"
+                        : (card.card == Card::todo ? L"待办" : (card.card == Card::clipboard ? L"剪贴板" : L"额度"));
                 if (!labels[49] || cached[49] != tagStr) {
                     cached[49] = tagStr;
                     label(49, tagStr, L"Noto Sans SC", 9.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 2.f);
@@ -3373,11 +3636,13 @@ struct Renderer::Resources {
                 auto drawSideRing = [&](float topY, int pct, const wchar_t* tag, unsigned col) {
                     const bool valid = pct >= 0;
                     const float ringCy = topY + 12.f;
-                    drawQuotaArc(cx, ringCy, 10.f, 2.1f, valid ? static_cast<float>(std::clamp(pct, 4, 100)) : 0.f,
-                                 col, (valid ? 0.96f : 0.35f) * pillAlpha);
+                    drawQuotaArc(cx, ringCy, 10.f, 2.1f, valid ? static_cast<float>(std::clamp(pct, 4, 100)) : 0.f, col,
+                                 (valid ? 0.96f : 0.35f) * pillAlpha);
                     std::wstring pStr = valid ? std::to_wstring(std::clamp(pct, 0, 100)) : L"—";
-                    drawSideText(pStr, cx - 12.f, ringCy - 7.f, 24.f, 14.f, 8.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, valid ? 0.96f : 0.4f);
-                    drawSideText(tag, c.left + 1.f, topY + 24.f, w - 2.f, 13.f, 8.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, col, 0.90f);
+                    drawSideText(pStr, cx - 12.f, ringCy - 7.f, 24.f, 14.f, 8.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu,
+                                 valid ? 0.96f : 0.4f);
+                    drawSideText(tag, c.left + 1.f, topY + 24.f, w - 2.f, 13.f, 8.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, col,
+                                 0.90f);
                 };
 
                 SYSTEMTIME st{};
@@ -3385,8 +3650,10 @@ struct Renderer::Resources {
                 if (frame.stripTiles.empty()) {
                     const auto hmBuf = std::format(L"{:02}:{:02}", st.wHour, st.wMinute);
                     const auto mdBuf = std::format(L"{:02}/{:02}", st.wMonth, st.wDay);
-                    drawSideText(hmBuf, c.left + 1.f, c.top + 12.f, w - 2.f, 18.f, 11.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.96f);
-                    drawSideText(mdBuf, c.left + 1.f, c.top + 30.f, w - 2.f, 14.f, 8.5f, DWRITE_FONT_WEIGHT_NORMAL, 0x94a3b8u, 0.85f);
+                    drawSideText(hmBuf, c.left + 1.f, c.top + 12.f, w - 2.f, 18.f, 11.5f, DWRITE_FONT_WEIGHT_BOLD,
+                                 0xffffffu, 0.96f);
+                    drawSideText(mdBuf, c.left + 1.f, c.top + 30.f, w - 2.f, 14.f, 8.5f, DWRITE_FONT_WEIGHT_NORMAL,
+                                 0x94a3b8u, 0.85f);
                 }
                 for (size_t i = 0; i < frame.stripTiles.size(); ++i) {
                     const auto& tile = frame.stripTiles[i];
@@ -3395,58 +3662,76 @@ struct Renderer::Resources {
                     if (i > 0) {
                         ink->SetColor(ColorF(0xffffffu));
                         ink->SetOpacity(0.11f * pillAlpha);
-                        dc->FillRoundedRectangle(RoundedRect(RectF(cx - 10.f, ty - 2.5f, cx + 10.f, ty - 1.5f), 0.5f, 0.5f), ink.Get());
+                        dc->FillRoundedRectangle(
+                            RoundedRect(RectF(cx - 10.f, ty - 2.5f, cx + 10.f, ty - 1.5f), 0.5f, 0.5f), ink.Get());
                     }
 
                     if (tile.isOverflow) {
                         std::wstring badge = L"+" + std::to_wstring(std::max(1, frame.stripOverflowCount));
-                        drawSideText(badge, c.left + 1.f, ty, w - 2.f, th, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x94a3b8u, 0.90f);
+                        drawSideText(badge, c.left + 1.f, ty, w - 2.f, th, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                     0x94a3b8u, 0.90f);
                     } else if (tile.id == L"clock") {
                         const auto hmBuf = std::format(L"{:02}:{:02}", st.wHour, st.wMinute);
                         const auto mdBuf = std::format(L"{:02}/{:02}", st.wMonth, st.wDay);
-                        drawSideText(hmBuf, c.left + 1.f, ty, w - 2.f, 17.f, 11.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.96f);
-                        drawSideText(mdBuf, c.left + 1.f, ty + 16.f, w - 2.f, 13.f, 8.5f, DWRITE_FONT_WEIGHT_NORMAL, 0x94a3b8u, 0.85f);
+                        drawSideText(hmBuf, c.left + 1.f, ty, w - 2.f, 17.f, 11.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu,
+                                     0.96f);
+                        drawSideText(mdBuf, c.left + 1.f, ty + 16.f, w - 2.f, 13.f, 8.5f, DWRITE_FONT_WEIGHT_NORMAL,
+                                     0x94a3b8u, 0.85f);
                     } else if (tile.id == L"weather") {
                         const bool valid = card.residentWeatherTemp > -900;
                         ink->SetColor(ColorF(valid ? 0xf59e0bu : 0xffffffu));
                         ink->SetOpacity((valid ? 0.95f : 0.35f) * pillAlpha);
                         dc->FillEllipse(Ellipse(Point2F(cx, ty + 9.f), 5.f, 5.f), ink.Get());
                         std::wstring tempStr = valid ? (std::to_wstring(card.residentWeatherTemp) + L"°") : L"—";
-                        drawSideText(tempStr, c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, valid ? 0.95f : 0.4f);
+                        drawSideText(tempStr, c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 10.5f,
+                                     DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, valid ? 0.95f : 0.4f);
                     } else if (tile.id == L"battery") {
                         const int pct = card.residentHostBattery;
-                        const unsigned col = pct < 0 ? 0xffffffu : (pct <= 10 ? 0xef4444u : (pct <= 20 ? 0xff9f0au : 0x30d158u));
+                        const unsigned col =
+                            pct < 0 ? 0xffffffu : (pct <= 10 ? 0xef4444u : (pct <= 20 ? 0xff9f0au : 0x30d158u));
                         drawSideRing(ty, pct, L"BAT", col);
                     } else if (tile.id == L"devices") {
                         const int pct = card.residentDeviceBattery;
-                        const unsigned col = pct < 0 ? 0xffffffu : (pct <= 10 ? 0xef4444u : (pct <= 20 ? 0xf59e0bu : 0x10b981u));
+                        const unsigned col =
+                            pct < 0 ? 0xffffffu : (pct <= 10 ? 0xef4444u : (pct <= 20 ? 0xf59e0bu : 0x10b981u));
                         drawSideRing(ty, pct, L"DEV", col);
                     } else if (tile.id == L"ai_quota") {
-                        const int pct = !card.residentQuotaPcts.empty() ? card.residentQuotaPcts[0] : card.residentQuotaPct;
-                        const unsigned col = pct < 0 ? 0xffffffu : (pct <= 5 ? 0xef4444u : (pct <= 15 ? 0xf59e0bu : 0x38bdf8u));
+                        const int pct =
+                            !card.residentQuotaPcts.empty() ? card.residentQuotaPcts[0] : card.residentQuotaPct;
+                        const unsigned col =
+                            pct < 0 ? 0xffffffu : (pct <= 5 ? 0xef4444u : (pct <= 15 ? 0xf59e0bu : 0x38bdf8u));
                         drawSideRing(ty, pct, L"AI", col);
                     } else if (tile.id == L"todo") {
-                        const unsigned pending = card.todoTotalCount >= card.todoDoneCount ? (card.todoTotalCount - card.todoDoneCount) : 0;
+                        const unsigned pending =
+                            card.todoTotalCount >= card.todoDoneCount ? (card.todoTotalCount - card.todoDoneCount) : 0;
                         ink->SetColor(ColorF(0x1677ffu));
                         ink->SetOpacity(0.95f * pillAlpha);
                         dc->DrawEllipse(Ellipse(Point2F(cx, ty + 9.f), 5.2f, 5.2f), ink.Get(), 1.5f);
-                        drawSideText(std::to_wstring(pending) + L"项", c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.94f);
+                        drawSideText(std::to_wstring(pending) + L"项", c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 10.f,
+                                     DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.94f);
                     } else if (tile.id == L"notifications") {
                         const bool hasUnread = card.unreadNotificationCount > 0;
                         ink->SetColor(ColorF(hasUnread ? 0xffffffu : 0x94a3b8u));
                         ink->SetOpacity((hasUnread ? 0.95f : 0.48f) * pillAlpha);
-                        dc->DrawRoundedRectangle(RoundedRect(RectF(cx - 4.5f, ty + 3.f, cx + 4.5f, ty + 12.f), 3.5f, 3.5f), ink.Get(), 1.4f);
+                        dc->DrawRoundedRectangle(
+                            RoundedRect(RectF(cx - 4.5f, ty + 3.f, cx + 4.5f, ty + 12.f), 3.5f, 3.5f), ink.Get(), 1.4f);
                         dc->DrawLine(Point2F(cx - 6.f, ty + 12.f), Point2F(cx + 6.f, ty + 12.f), ink.Get(), 1.3f);
                         if (hasUnread) {
-                            drawSideText(persistent::formatUnreadBadge(card.unreadNotificationCount), c.left + 1.f, ty + 16.f, w - 2.f, 15.f, 10.f, DWRITE_FONT_WEIGHT_BOLD, 0xef4444u, 0.96f);
+                            drawSideText(persistent::formatUnreadBadge(card.unreadNotificationCount), c.left + 1.f,
+                                         ty + 16.f, w - 2.f, 15.f, 10.f, DWRITE_FONT_WEIGHT_BOLD, 0xef4444u, 0.96f);
                         } else {
-                            drawSideText(L"0", c.left + 1.f, ty + 16.f, w - 2.f, 15.f, 9.5f, DWRITE_FONT_WEIGHT_NORMAL, 0x94a3b8u, 0.45f);
+                            drawSideText(L"0", c.left + 1.f, ty + 16.f, w - 2.f, 15.f, 9.5f, DWRITE_FONT_WEIGHT_NORMAL,
+                                         0x94a3b8u, 0.45f);
                         }
                     } else if (tile.id == L"system_load") {
-                        std::wstring cStr = card.residentCpu >= 0 ? (L"C " + std::to_wstring(card.residentCpu) + L"%") : L"C —";
-                        std::wstring mStr = card.residentMem >= 0 ? (L"M " + std::to_wstring(card.residentMem) + L"%") : L"M —";
-                        drawSideText(cStr, c.left + 1.f, ty + 1.f, w - 2.f, 15.f, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x22b8cfu, 0.94f);
-                        drawSideText(mStr, c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x3b82f6u, 0.92f);
+                        std::wstring cStr =
+                            card.residentCpu >= 0 ? (L"C " + std::to_wstring(card.residentCpu) + L"%") : L"C —";
+                        std::wstring mStr =
+                            card.residentMem >= 0 ? (L"M " + std::to_wstring(card.residentMem) + L"%") : L"M —";
+                        drawSideText(cStr, c.left + 1.f, ty + 1.f, w - 2.f, 15.f, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                     0x22b8cfu, 0.94f);
+                        drawSideText(mStr, c.left + 1.f, ty + 17.f, w - 2.f, 15.f, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                     0x3b82f6u, 0.92f);
                     } else if (tile.id == L"cpu") {
                         drawSideRing(ty, card.residentCpu, L"CPU", pal.metricCpu);
                     } else if (tile.id == L"gpu") {
@@ -3456,21 +3741,25 @@ struct Renderer::Resources {
                     } else if (tile.id == L"network") {
                         std::wstring up = L"↑" + persistent::fmtBytesRate(card.residentNetTxKbps, true);
                         std::wstring dn = L"↓" + persistent::fmtBytesRate(card.residentNetRxKbps, true);
-                        drawSideText(up, c.left + 1.f, ty + 1.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x38bdf8u, 0.94f);
-                        drawSideText(dn, c.left + 1.f, ty + 16.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x30d158u, 0.94f);
+                        drawSideText(up, c.left + 1.f, ty + 1.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                     0x38bdf8u, 0.94f);
+                        drawSideText(dn, c.left + 1.f, ty + 16.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                     0x30d158u, 0.94f);
                     } else if (tile.id == L"disk") {
                         std::wstring r = L"R" + persistent::fmtBytesRate(card.residentDiskReadKbps, true);
                         std::wstring wr = L"W" + persistent::fmtBytesRate(card.residentDiskWriteKbps, true);
-                        drawSideText(r, c.left + 1.f, ty + 1.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.90f);
-                        drawSideText(wr, c.left + 1.f, ty + 16.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_NORMAL, 0x94a3b8u, 0.84f);
+                        drawSideText(r, c.left + 1.f, ty + 1.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                     0xffffffu, 0.90f);
+                        drawSideText(wr, c.left + 1.f, ty + 16.f, w - 2.f, 15.f, 8.8f, DWRITE_FONT_WEIGHT_NORMAL,
+                                     0x94a3b8u, 0.84f);
                     }
                 }
 
                 // 底部多任务卫星微徽章（有后台任务可一键切换）
                 if (card.hasSatellite()) {
                     float dotY = c.top + h - 10.f;
-                    unsigned satCol = card.secondary == L"todos" ? 0xf3d79bu
-                        : (card.secondary == L"timer" ? 0xf59e0bu : 0x38bdf8u);
+                    unsigned satCol =
+                        card.secondary == L"todos" ? 0xf3d79bu : (card.secondary == L"timer" ? 0xf59e0bu : 0x38bdf8u);
                     ink->SetColor(ColorF(satCol));
                     ink->SetOpacity(0.24f * pillAlpha);
                     dc->FillEllipse(Ellipse(Point2F(cx, dotY), 6.5f, 6.5f), ink.Get());
@@ -3485,7 +3774,9 @@ struct Renderer::Resources {
                 float coverY = c.top + 6.f;
                 D2D1_RECT_F coverR = RectF(coverX, coverY, coverX + coverSize, coverY + coverSize);
                 if (cover) {
-                    coverBrush->SetTransform(Matrix3x2F::Scale(coverSize / cover->GetSize().width, coverSize / cover->GetSize().height) * Matrix3x2F::Translation(coverX, coverY));
+                    coverBrush->SetTransform(
+                        Matrix3x2F::Scale(coverSize / cover->GetSize().width, coverSize / cover->GetSize().height) *
+                        Matrix3x2F::Translation(coverX, coverY));
                     coverBrush->SetOpacity(pillAlpha);
                     dc->FillRoundedRectangle(RoundedRect(coverR, 7.f, 7.f), coverBrush.Get());
                     coverBrush->SetOpacity(1.f);
@@ -3494,8 +3785,8 @@ struct Renderer::Resources {
                     ink->SetOpacity(0.9f * pillAlpha);
                     dc->FillRoundedRectangle(RoundedRect(coverR, 7.f, 7.f), ink.Get());
                 }
-                paintCoverProgress(coverR, 7.f, frame.progress, accent, card.sideDock.coverProgressStyle,
-                    frame.age, frame.playing && !card.idleState.stopMediaAnimation);
+                paintCoverProgress(coverR, 7.f, frame.progress, accent, card.sideDock.coverProgressStyle, frame.age,
+                                   frame.playing && !card.idleState.stopMediaAnimation);
                 if (frame.live && !frame.live->source.empty()) {
                     paintPlayerBadge(coverR.right - 2.5f, coverR.bottom - 2.5f, 8.f, frame.live->source);
                 }
@@ -3505,9 +3796,10 @@ struct Renderer::Resources {
                     // 纯音乐/无歌词退化：4 根精致横向微频谱条
                     float midY = coverR.bottom + 14.f;
                     for (int i = 0; i < 4; ++i) {
-                        float wave = (frame.playing && !card.idleState.stopMediaAnimation)
-                            ? (0.35f + 0.65f * std::abs(std::sin(frame.age * 4.5f + static_cast<float>(i) * 1.15f)))
-                            : 0.32f;
+                        float wave =
+                            (frame.playing && !card.idleState.stopMediaAnimation)
+                                ? (0.35f + 0.65f * std::abs(std::sin(frame.age * 4.5f + static_cast<float>(i) * 1.15f)))
+                                : 0.32f;
                         float bw = 4.f + 12.f * wave;
                         float bx = c.left + (w - bw) * 0.5f;
                         float by = midY + i * 6.5f;
@@ -3526,14 +3818,16 @@ struct Renderer::Resources {
                         sideLyricSince = std::chrono::steady_clock::now();
                         ComPtr<IDWriteTextFormat> fmt;
                         check(write->CreateTextFormat(familyOf(lyric), collection.Get(), DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.f, L"zh-CN", &fmt));
+                                                      DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.f,
+                                                      L"zh-CN", &fmt));
                         check(fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
                         if (!latin) {
                             check(fmt->SetReadingDirection(DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
                             check(fmt->SetFlowDirection(DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT));
                         }
                         check(write->CreateTextLayout(lyric.data(), static_cast<UINT32>(lyric.size()), fmt.Get(),
-                            latin ? 512.f : 32.f, latin ? 26.f : 512.f, sideVertLayout.ReleaseAndGetAddressOf()));
+                                                      latin ? 512.f : 32.f, latin ? 26.f : 512.f,
+                                                      sideVertLayout.ReleaseAndGetAddressOf()));
                         DWRITE_TEXT_METRICS tm{};
                         if (SUCCEEDED(sideVertLayout->GetMetrics(&tm))) {
                             sideVertLeft = tm.left;
@@ -3565,18 +3859,20 @@ struct Renderer::Resources {
 
                     // 双栏中文翻译（与顶部灵动岛一致：有译文且开启 compactTranslation 时竖排并列展示）
                     std::wstring trans = (card.compactTranslation && frame.live && !frame.live->translation.empty())
-                        ? frame.live->translation : std::wstring{};
+                                             ? frame.live->translation
+                                             : std::wstring{};
                     const bool hasTrans = !trans.empty() && w >= 44.f;
                     if (hasTrans && (!sideTransLayout || sideTransText != trans)) {
                         sideTransText = trans;
                         ComPtr<IDWriteTextFormat> tfmt;
                         check(write->CreateTextFormat(familyOf(trans), collection.Get(), DWRITE_FONT_WEIGHT_NORMAL,
-                            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 9.5f, L"zh-CN", &tfmt));
+                                                      DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 9.5f,
+                                                      L"zh-CN", &tfmt));
                         check(tfmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
                         check(tfmt->SetReadingDirection(DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
                         check(tfmt->SetFlowDirection(DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT));
-                        check(write->CreateTextLayout(trans.data(), static_cast<UINT32>(trans.size()), tfmt.Get(),
-                            22.f, 512.f, sideTransLayout.ReleaseAndGetAddressOf()));
+                        check(write->CreateTextLayout(trans.data(), static_cast<UINT32>(trans.size()), tfmt.Get(), 22.f,
+                                                      512.f, sideTransLayout.ReleaseAndGetAddressOf()));
                         DWRITE_TEXT_METRICS ttm{};
                         if (SUCCEEDED(sideTransLayout->GetMetrics(&ttm))) {
                             sideTransLeft = ttm.left;
@@ -3590,12 +3886,13 @@ struct Renderer::Resources {
                     float lyricFrac = 1.f;
                     if (hasWordTiming) {
                         float charProg = (static_cast<float>(frame.live->wordStart) +
-                            static_cast<float>(frame.live->wordEnd - frame.live->wordStart) * std::clamp(frame.wordFraction, 0.f, 1.f))
-                            / static_cast<float>(std::max<size_t>(1, frame.live->line.size()));
+                                          static_cast<float>(frame.live->wordEnd - frame.live->wordStart) *
+                                              std::clamp(frame.wordFraction, 0.f, 1.f)) /
+                                         static_cast<float>(std::max<size_t>(1, frame.live->line.size()));
                         lyricFrac = std::clamp(charProg, 0.f, 1.f);
                     }
-                    const float lineAge = std::max(0.f, std::chrono::duration<float>(
-                        std::chrono::steady_clock::now() - sideLyricSince).count());
+                    const float lineAge = std::max(
+                        0.f, std::chrono::duration<float>(std::chrono::steady_clock::now() - sideLyricSince).count());
                     const float innerPad = 10.f;
                     const float usableH = std::max(24.f, areaH - innerPad * 2.f);
                     auto calcMarqueeScroll = [&](float contentH) -> float {
@@ -3608,9 +3905,8 @@ struct Renderer::Resources {
                         return std::min(overflow, (lineAge - startPause) * speed);
                     };
                     float scrollOffset = calcMarqueeScroll(sideVertScrollH);
-                    float baseTop = (sideVertScrollH <= usableH)
-                        ? (areaTop + (areaH - sideVertScrollH) * 0.5f)
-                        : (areaTop + innerPad - scrollOffset);
+                    float baseTop = (sideVertScrollH <= usableH) ? (areaTop + (areaH - sideVertScrollH) * 0.5f)
+                                                                 : (areaTop + innerPad - scrollOffset);
                     float sungCutY = baseTop + sideVertScrollH * lyricFrac;
 
                     // 双栏分轨：主栏（原文）偏右半轨，副栏（中文翻译）偏左半轨；单栏时严格居中
@@ -3630,7 +3926,7 @@ struct Renderer::Resources {
                             // 顺时针 90° 后按真实行高严格居中于主栏轨道
                             float cx = mainLaneLeft + (mainLaneW + sideVertHeight) * 0.5f;
                             dc->SetTransform(Matrix3x2F::Rotation(90.f, Point2F(0.f, 0.f)) *
-                                Matrix3x2F::Translation(cx, baseTop));
+                                             Matrix3x2F::Translation(cx, baseTop));
                             dc->DrawTextLayout(Point2F(0.f, 0.f), sideVertLayout.Get(), ink.Get());
                             dc->SetTransform(Matrix3x2F::Identity());
                         } else {
@@ -3641,11 +3937,14 @@ struct Renderer::Resources {
                     };
 
                     // 侧边逐字彩色涂色：与顶部灵动岛 100% 保持一致（封面主色或用户自定歌词高亮色）
-                    const unsigned sungColor = adjustAccentForContrast(card.lyricColorFromCover ? accent : card.lyricColor, false);
+                    const unsigned sungColor =
+                        adjustAccentForContrast(card.lyricColorFromCover ? accent : card.lyricColor, false);
                     if (card.wordHighlight) {
                         drawVertText(0xffffffu, 0.45f);
                         if (sungCutY > areaTop) {
-                            dc->PushAxisAlignedClip(RectF(c.left, areaTop, c.left + w, std::min(areaTop + areaH, sungCutY)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                            dc->PushAxisAlignedClip(
+                                RectF(c.left, areaTop, c.left + w, std::min(areaTop + areaH, sungCutY)),
+                                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                             drawVertText(sungColor, 1.0f);
                             dc->PopAxisAlignedClip();
                         }
@@ -3656,9 +3955,8 @@ struct Renderer::Resources {
                     // 副栏：中文翻译竖排展示（端正直立 + 柔和透明 + 长句平滑同步滚动）
                     if (hasTrans && sideTransLayout) {
                         float transScroll = calcMarqueeScroll(sideTransHeight);
-                        float transTop = (sideTransHeight <= usableH)
-                            ? (areaTop + (areaH - sideTransHeight) * 0.5f)
-                            : (areaTop + innerPad - transScroll);
+                        float transTop = (sideTransHeight <= usableH) ? (areaTop + (areaH - sideTransHeight) * 0.5f)
+                                                                      : (areaTop + innerPad - transScroll);
                         float transX = transLaneLeft + (transLaneW - sideTransWidth) * 0.5f - sideTransLeft;
                         ink->SetColor(ColorF(0xe2e8f0u));
                         ink->SetOpacity(0.68f * pillAlpha);
@@ -3671,9 +3969,11 @@ struct Renderer::Resources {
                 float dotY = c.top + h - 10.f;
                 float dotX = c.left + w * 0.5f;
                 if (card.hasSatellite()) {
-                    unsigned satCol = card.secondary == L"todos" ? 0xf3d79bu
-                        : (card.secondary == L"timer" ? 0xf59e0bu
-                        : (card.secondary == L"quota" ? 0x38bdf8u : 0x22b8cfu));
+                    unsigned satCol =
+                        card.secondary == L"todos"
+                            ? 0xf3d79bu
+                            : (card.secondary == L"timer" ? 0xf59e0bu
+                                                          : (card.secondary == L"quota" ? 0x38bdf8u : 0x22b8cfu));
                     ink->SetColor(ColorF(satCol));
                     ink->SetOpacity(0.22f * pillAlpha);
                     dc->FillEllipse(Ellipse(Point2F(dotX, dotY), 6.8f, 6.8f), ink.Get());
@@ -3706,17 +4006,23 @@ struct Renderer::Resources {
             if (panel) {
                 preparePanel(frame);
                 const auto& box = card.panel->boxes[0];
-                if (box.width) { coverX = box.left; coverY = box.top; side = box.width; center = coverY + side / 2.f; }
+                if (box.width) {
+                    coverX = box.left;
+                    coverY = box.top;
+                    side = box.width;
+                    center = coverY + side / 2.f;
+                }
             }
             auto origin = Matrix3x2F::Translation(morphL, morphT);
             dc->SetTransform(origin);
             dc->PushAxisAlignedClip(RectF(0, 0, morphW, morphH), D2D1_ANTIALIAS_MODE_ALIASED);
-            if (panel) paintPanel(frame, origin, cardAlpha, side, coverX, coverY, center);
+            if (panel)
+                paintPanel(frame, origin, cardAlpha, side, coverX, coverY, center);
             else if (card.card == Card::music) {
                 paintMusic(frame, origin, cardAlpha, cardAlpha, side, coverX, coverY, center);
                 paintSessionPill(frame, morphW);
-            }
-            else paintActivity(frame, cardAlpha, cardAlpha);
+            } else
+                paintActivity(frame, cardAlpha, cardAlpha);
             dc->PopAxisAlignedClip();
             dc->SetTransform(Matrix3x2F::Identity());
         }
@@ -3775,8 +4081,8 @@ struct Renderer::Resources {
             }
         };
 
-        const bool isIdleChain = (card.idleState.phase == idle::Phase::Idle &&
-            card.idleState.activeSource != idle::Source::None);
+        const bool isIdleChain =
+            (card.idleState.phase == idle::Phase::Idle && card.idleState.activeSource != idle::Source::None);
         const bool hasTrack = card.card == Card::music && !isIdleChain && (!frame.live || !frame.live->key.empty());
         const float badgeSize = std::clamp(c.height - 10.f, 22.f, 28.f);
         const float badgeX = c.left + 6.f;
@@ -3784,9 +4090,12 @@ struct Renderer::Resources {
 
         if (isIdleChain) {
             // 任务栏空闲态三级瀑布回退链（时间 + 精密双环 + 完整主副指标，绝不缺信息）
-            unsigned tint = card.idleState.lowAlert ? 0xf59e0bu
-                : (card.idleState.activeSource == idle::Source::AiQuota ? 0x0ea5e9u
-                : (card.idleState.activeSource == idle::Source::WirelessBattery ? 0x10b981u : 0x22b8cfu));
+            unsigned tint =
+                card.idleState.lowAlert
+                    ? 0xf59e0bu
+                    : (card.idleState.activeSource == idle::Source::AiQuota
+                           ? 0x0ea5e9u
+                           : (card.idleState.activeSource == idle::Source::WirelessBattery ? 0x10b981u : 0x22b8cfu));
             tint = adjustAccentForContrast(tint, light);
             auto cc = Point2F(badgeX + badgeSize * 0.5f, badgeY + badgeSize * 0.5f);
             drawIdleSourceGlyph(card.idleState.activeSource, cc.x, cc.y, badgeSize * 0.44f, frame, light);
@@ -3809,7 +4118,8 @@ struct Renderer::Resources {
             // 常驻时间/日期条
             ink->SetColor(ColorF(badgeBg));
             ink->SetOpacity(badgeBgAlpha);
-            dc->FillRoundedRectangle(RoundedRect(RectF(badgeX, badgeY, badgeX + badgeSize, badgeY + badgeSize), 8, 8), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(badgeX, badgeY, badgeX + badgeSize, badgeY + badgeSize), 8, 8),
+                                     ink.Get());
             ink->SetColor(ColorF(textMain));
             ink->SetOpacity(0.9f);
             auto cc = Point2F(badgeX + badgeSize * 0.5f, badgeY + badgeSize * 0.5f);
@@ -3819,8 +4129,9 @@ struct Renderer::Resources {
 
             SYSTEMTIME st{};
             GetLocalTime(&st);
-            constexpr const wchar_t* weeks[]{L"周日",L"周一",L"周二",L"周三",L"周四",L"周五",L"周六"};
-            const auto topBuf = std::format(L"{:02}:{:02} · {}月{}日 {}", st.wHour, st.wMinute, st.wMonth, st.wDay, weeks[st.wDayOfWeek % 7]);
+            constexpr const wchar_t* weeks[]{L"周日", L"周一", L"周二", L"周三", L"周四", L"周五", L"周六"};
+            const auto topBuf = std::format(L"{:02}:{:02} · {}月{}日 {}", st.wHour, st.wMinute, st.wMonth, st.wDay,
+                                            weeks[st.wDayOfWeek % 7]);
             float tx = badgeX + badgeSize + 9.f;
             float tw = std::max(48.f, c.left + c.width - tx - 12.f);
             prepLabel(36, topBuf, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, tw);
@@ -3838,7 +4149,8 @@ struct Renderer::Resources {
             const unsigned tint = card.card == Card::todo ? 0x16a34au : 0x2563ebu;
             ink->SetColor(ColorF(tint));
             ink->SetOpacity(light ? 0.14f : 0.22f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(badgeX, badgeY, badgeX + badgeSize, badgeY + badgeSize), 8, 8), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(badgeX, badgeY, badgeX + badgeSize, badgeY + badgeSize), 8, 8),
+                                     ink.Get());
             ink->SetOpacity(1.f);
             auto cc = Point2F(badgeX + badgeSize * 0.5f, badgeY + badgeSize * 0.5f);
             if (card.card == Card::todo) {
@@ -3865,25 +4177,30 @@ struct Renderer::Resources {
                 dc->FillRoundedRectangle(RoundedRect(RectF(tx, ry, tx + rw, ry + 2.f), 1.f, 1.f), ink.Get());
                 ink->SetColor(ColorF(tint));
                 ink->SetOpacity(1.f);
-                dc->FillRoundedRectangle(RoundedRect(RectF(tx, ry, tx + rw * std::clamp(card.progress, 0.f, 1.f), ry + 2.f), 1.f, 1.f), ink.Get());
+                dc->FillRoundedRectangle(
+                    RoundedRect(RectF(tx, ry, tx + rw * std::clamp(card.progress, 0.f, 1.f), ry + 2.f), 1.f, 1.f),
+                    ink.Get());
             }
             ink->SetColor(ColorF(ColorF::White));
             return;
         }
 
         // 音乐逐字歌词微条（封面描边/注水波浪进度 + WCAG 主色 + 播放器角标）
-        const unsigned tbAccent = adjustAccentForContrast(card.lyricColorFromCover ? extractedAccent : card.lyricColor, light);
+        const unsigned tbAccent =
+            adjustAccentForContrast(card.lyricColorFromCover ? extractedAccent : card.lyricColor, light);
         const D2D1_RECT_F badgeRect = RectF(badgeX, badgeY, badgeX + badgeSize, badgeY + badgeSize);
         if (cover) {
-            coverBrush->SetTransform(Matrix3x2F::Scale(badgeSize / cover->GetSize().width, badgeSize / cover->GetSize().height) * Matrix3x2F::Translation(badgeX, badgeY));
+            coverBrush->SetTransform(
+                Matrix3x2F::Scale(badgeSize / cover->GetSize().width, badgeSize / cover->GetSize().height) *
+                Matrix3x2F::Translation(badgeX, badgeY));
             dc->FillRoundedRectangle(RoundedRect(badgeRect, 6, 6), coverBrush.Get());
         } else {
             ink->SetColor(ColorF(badgeBg));
             ink->SetOpacity(badgeBgAlpha);
             dc->FillRoundedRectangle(RoundedRect(badgeRect, 6, 6), ink.Get());
         }
-        paintCoverProgress(badgeRect, 6.f, frame.progress, tbAccent, card.taskbar.coverProgressStyle,
-            frame.age, frame.playing && !card.idleState.stopMediaAnimation);
+        paintCoverProgress(badgeRect, 6.f, frame.progress, tbAccent, card.taskbar.coverProgressStyle, frame.age,
+                           frame.playing && !card.idleState.stopMediaAnimation);
         if (card.taskbar.showPlayerBadge && frame.live && !frame.live->source.empty()) {
             paintPlayerBadge(badgeRect.right - 2.f, badgeRect.bottom - 2.f, 10.f, frame.live->source);
         }
@@ -3902,7 +4219,12 @@ struct Renderer::Resources {
                 auto cy = box.top + box.height * 0.5f;
                 if (ctrl == Control::play) {
                     ink->SetColor(ColorF(light ? 0x0f172au : 0xffffffu));
-                    ink->SetOpacity(light ? (down ? 0.15f : hot ? 0.11f : 0.08f) : (down ? 0.20f : hot ? 0.16f : 0.12f));
+                    ink->SetOpacity(light ? (down  ? 0.15f
+                                             : hot ? 0.11f
+                                                   : 0.08f)
+                                          : (down  ? 0.20f
+                                             : hot ? 0.16f
+                                                   : 0.12f));
                     dc->FillEllipse(Ellipse(Point2F(cx, cy), box.width * 0.5f, box.height * 0.5f), ink.Get());
                 } else if (hot || down) {
                     ink->SetColor(ColorF(light ? 0x0f172au : 0xffffffu));
@@ -3913,8 +4235,10 @@ struct Renderer::Resources {
                 ink->SetOpacity(ctrl == Control::play || hot ? 1.f : 0.80f);
                 if (ctrl == Control::play) {
                     if (frame.playing) {
-                        dc->FillRoundedRectangle(RoundedRect(RectF(cx - 4.5f, cy - 5.5f, cx - 1.5f, cy + 5.5f), 1.f, 1.f), ink.Get());
-                        dc->FillRoundedRectangle(RoundedRect(RectF(cx + 1.5f, cy - 5.5f, cx + 4.5f, cy + 5.5f), 1.f, 1.f), ink.Get());
+                        dc->FillRoundedRectangle(
+                            RoundedRect(RectF(cx - 4.5f, cy - 5.5f, cx - 1.5f, cy + 5.5f), 1.f, 1.f), ink.Get());
+                        dc->FillRoundedRectangle(
+                            RoundedRect(RectF(cx + 1.5f, cy - 5.5f, cx + 4.5f, cy + 5.5f), 1.f, 1.f), ink.Get());
                     } else {
                         dc->SetTransform(Matrix3x2F::Scale(0.75f, 0.75f) * Matrix3x2F::Translation(cx + 1.f, cy));
                         dc->FillGeometry(triangle.Get(), ink.Get());
@@ -3922,8 +4246,12 @@ struct Renderer::Resources {
                     }
                 } else {
                     float dir = ctrl == Control::next ? 1.f : -1.f;
-                    dc->FillRoundedRectangle(RoundedRect(RectF(cx + dir * 3.5f - 1.f, cy - 4.5f, cx + dir * 3.5f + 1.f, cy + 4.5f), 0.8f, 0.8f), ink.Get());
-                    dc->SetTransform(Matrix3x2F::Scale(dir * 0.55f, 0.55f) * Matrix3x2F::Translation(cx - dir * 1.5f, cy));
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(cx + dir * 3.5f - 1.f, cy - 4.5f, cx + dir * 3.5f + 1.f, cy + 4.5f), 0.8f,
+                                    0.8f),
+                        ink.Get());
+                    dc->SetTransform(Matrix3x2F::Scale(dir * 0.55f, 0.55f) *
+                                     Matrix3x2F::Translation(cx - dir * 1.5f, cy));
                     dc->FillGeometry(triangle.Get(), ink.Get());
                     dc->SetTransform(Matrix3x2F::Identity());
                 }
@@ -3932,14 +4260,18 @@ struct Renderer::Resources {
 
         float tx = badgeX + badgeSize + 9.f;
         float tw = std::max(40.f, rightBound - tx);
-        std::wstring noLyricFallback = frame.live ? resolveNoLyricText(frame, card.taskbar.noLyricDisplay) : std::wstring{};
-        std::wstring_view mainLine = frame.live
-            ? (frame.live->line.empty() ? std::wstring_view(noLyricFallback) : std::wstring_view(primary))
-            : (frame.alternate ? L"夜の向こう" : L"晚风经过海岸");
+        std::wstring noLyricFallback =
+            frame.live ? resolveNoLyricText(frame, card.taskbar.noLyricDisplay) : std::wstring{};
+        std::wstring_view mainLine =
+            frame.live ? (frame.live->line.empty() ? std::wstring_view(noLyricFallback) : std::wstring_view(primary))
+                       : (frame.alternate ? L"夜の向こう" : L"晚风经过海岸");
         std::wstring subLine;
         if (frame.live) {
-            if (card.compactTranslation && !frame.live->translation.empty()) subLine = frame.live->translation;
-            else if (!frame.live->title.empty()) subLine = frame.live->artist.empty() ? frame.live->title : (frame.live->title + L" - " + frame.live->artist);
+            if (card.compactTranslation && !frame.live->translation.empty())
+                subLine = frame.live->translation;
+            else if (!frame.live->title.empty())
+                subLine =
+                    frame.live->artist.empty() ? frame.live->title : (frame.live->title + L" - " + frame.live->artist);
         } else {
             subLine = frame.alternate ? L"Nightfall - DotIsle" : L"Afterglow - DotIsle";
         }
@@ -3959,7 +4291,8 @@ struct Renderer::Resources {
             ink->SetColor(ColorF(textMain));
             text(36, tx, c.top + 2.f, 0.56f);
             if (cutoff > 0.f) {
-                dc->PushAxisAlignedClip(RectF(tx - 1.f, c.top, tx + cutoff, c.top + c.height), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                dc->PushAxisAlignedClip(RectF(tx - 1.f, c.top, tx + cutoff, c.top + c.height),
+                                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 ink->SetColor(ColorF(tbAccent));
                 text(36, tx, c.top + 2.f, 1.f);
                 dc->PopAxisAlignedClip();
@@ -3982,7 +4315,10 @@ struct Renderer::Resources {
         if (frame.progress > 0.002f) {
             ink->SetColor(ColorF(light ? 0x0f62feu : card.lyricColor));
             ink->SetOpacity(0.92f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(tx, ry, tx + std::max(2.f, rw * std::clamp(frame.progress, 0.f, 1.f)), ry + 2.f), 1.f, 1.f), ink.Get());
+            dc->FillRoundedRectangle(
+                RoundedRect(RectF(tx, ry, tx + std::max(2.f, rw * std::clamp(frame.progress, 0.f, 1.f)), ry + 2.f), 1.f,
+                            1.f),
+                ink.Get());
         }
         ink->SetColor(ColorF(ColorF::White));
         ink->SetOpacity(1.f);
@@ -3999,11 +4335,12 @@ struct Renderer::Resources {
                 sourceIcon = loadAppIcon(displayedSource);
             }
         }
-        if (frame.live) updateText(frame);
-        else if (!frame.bottom && compactFont!=frame.activity->fontSize) {
+        if (frame.live)
+            updateText(frame);
+        else if (!frame.bottom && compactFont != frame.activity->fontSize) {
             compactFont = frame.activity->fontSize;
-            label(4,L"晚风经过海岸",L"Noto Sans SC",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
-            label(5,L"夜の向こう",L"Noto Sans JP",compactFont,DWRITE_FONT_WEIGHT_SEMI_BOLD,162);
+            label(4, L"晚风经过海岸", L"Noto Sans SC", compactFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, 162);
+            label(5, L"夜の向こう", L"Noto Sans JP", compactFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, 162);
         }
         if (frame.topSnapPreview) {
             dc->BeginDraw();
@@ -4027,12 +4364,10 @@ struct Renderer::Resources {
             dc->Clear(ColorF(0, 0.f));
             paintSideDock(frame);
             if (frame.focusVisible && frame.focusRect.width > 0.f && frame.focusRect.height > 0.f) {
-                a11y::drawFocusRing(
-                    dc.Get(),
-                    ink.Get(),
-                    a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width, frame.focusRect.height},
-                    frame.focusRadius,
-                    a11y::querySystemFocusRingStyle());
+                a11y::drawFocusRing(dc.Get(), ink.Get(),
+                                    a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width,
+                                                  frame.focusRect.height},
+                                    frame.focusRadius, a11y::querySystemFocusRingStyle());
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(1.f);
             }
@@ -4041,7 +4376,7 @@ struct Renderer::Resources {
         }
         if (frame.taskbar) {
             dc->BeginDraw();
-            dc->Clear(ColorF(0,0.f));
+            dc->Clear(ColorF(0, 0.f));
             paintTaskbarStrip(frame);
             if (frame.taskbarExpanded) {
                 const Box cardBox = frame.taskbarCard;
@@ -4054,43 +4389,47 @@ struct Renderer::Resources {
                 if (panel) {
                     preparePanel(frame);
                     const auto& box = frame.activity->panel->boxes[0];
-                    if (box.width) { coverX = box.left; coverY = box.top; side = box.width; center = coverY + side / 2.f; }
+                    if (box.width) {
+                        coverX = box.left;
+                        coverY = box.top;
+                        side = box.width;
+                        center = coverY + side / 2.f;
+                    }
                 }
                 paintShell(RectF(cardBox.left, cardBox.top, cardBox.left + cardBox.width, cardBox.top + cardBox.height),
-                    std::min(cardBox.height * 0.5f, frame.activity->radius), *frame.activity, false, true,
-                    frame.age, frame.playing, nullptr, frame.hasCursor, frame.cursorX, frame.cursorY);
+                           std::min(cardBox.height * 0.5f, frame.activity->radius), *frame.activity, false, true,
+                           frame.age, frame.playing, nullptr, frame.hasCursor, frame.cursorX, frame.cursorY);
                 auto origin = Matrix3x2F::Translation(cardBox.left, cardBox.top);
                 dc->SetTransform(origin);
                 dc->PushAxisAlignedClip(RectF(0, 0, cardBox.width, cardBox.height), D2D1_ANTIALIAS_MODE_ALIASED);
-                if (panel) paintPanel(frame, origin, 1.f, side, coverX, coverY, center);
+                if (panel)
+                    paintPanel(frame, origin, 1.f, side, coverX, coverY, center);
                 else if (frame.activity->card == Card::music) {
                     paintMusic(frame, origin, 1.f, 1.f, side, coverX, coverY, center);
                     paintSessionPill(frame, cardBox.width);
-                }
-                else paintActivity(frame, 1.f, 1.f);
+                } else
+                    paintActivity(frame, 1.f, 1.f);
                 dc->PopAxisAlignedClip();
                 dc->SetTransform(Matrix3x2F::Identity());
             }
             if (frame.focusVisible && frame.focusRect.width > 0.f && frame.focusRect.height > 0.f) {
-                a11y::drawFocusRing(
-                    dc.Get(),
-                    ink.Get(),
-                    a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width, frame.focusRect.height},
-                    frame.focusRadius,
-                    a11y::querySystemFocusRingStyle());
+                a11y::drawFocusRing(dc.Get(), ink.Get(),
+                                    a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width,
+                                                  frame.focusRect.height},
+                                    frame.focusRadius, a11y::querySystemFocusRingStyle());
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(1.f);
             }
             check(dc->EndDraw());
             return;
         }
-        if (frame.height<42) {
+        if (frame.height < 42) {
             prepareMini(frame);
-            if (labels[25]->GetMaxWidth()!=frame.width-36) check(labels[25]->SetMaxWidth(frame.width-36));
-        } else if (frame.height==42 && frame.activity->card==Card::music) {
+            if (labels[25]->GetMaxWidth() != frame.width - 36) check(labels[25]->SetMaxWidth(frame.width - 36));
+        } else if (frame.height == 42 && frame.activity->card == Card::music) {
             // 保持单行最大宽度为 1024px（不截断不折行），交由 paintMusic 居中或跑马灯滚动显示
-            for (unsigned index : {4u,5u,6u}) {
-                if (labels[index] && labels[index]->GetMaxWidth()!=1024.f) check(labels[index]->SetMaxWidth(1024.f));
+            for (unsigned index : {4u, 5u, 6u}) {
+                if (labels[index] && labels[index]->GetMaxWidth() != 1024.f) check(labels[index]->SetMaxWidth(1024.f));
             }
         }
         // 常驻模式：EdgePeekTop (120x6 顶边微光条)
@@ -4101,14 +4440,16 @@ struct Renderer::Resources {
             float sy = 0.f;
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(frame.edgePeekHovered ? 0.85f : 0.38f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(sx, sy, sx + frame.width, sy + frame.height), 3.f, 3.f), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(sx, sy, sx + frame.width, sy + frame.height), 3.f, 3.f),
+                                     ink.Get());
             ink->SetOpacity(1.f);
             check(dc->EndDraw());
             return;
         }
         // 右键隐藏成顶部蓝条时，使用弹簧动画四轴（宽/高/Y/圆角）平滑形变过渡（1:1 对照原版）
-        const float stripBlend = frame.hiddenStrip ? std::clamp((22.f - frame.height) / 14.f, 0.f, 1.f)
-            : (frame.height < 11.f ? std::clamp((11.f - frame.height) / 6.f, 0.f, 1.f) : 0.f);
+        const float stripBlend = frame.hiddenStrip
+                                     ? std::clamp((22.f - frame.height) / 14.f, 0.f, 1.f)
+                                     : (frame.height < 11.f ? std::clamp((11.f - frame.height) / 6.f, 0.f, 1.f) : 0.f);
         if (stripBlend >= 0.96f) {
             dc->BeginDraw();
             dc->Clear(ColorF(0, 0.f));
@@ -4117,10 +4458,12 @@ struct Renderer::Resources {
             float sr = std::max(2.f, frame.radius);
             ink->SetColor(ColorF(0x3b82f6u));
             ink->SetOpacity(0.92f);
-            dc->FillRoundedRectangle(RoundedRect(RectF(sx, sy, sx + frame.width, sy + frame.height), sr, sr), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(sx, sy, sx + frame.width, sy + frame.height), sr, sr),
+                                     ink.Get());
             ink->SetColor(ColorF(0x93c5fdu));
             ink->SetOpacity(0.60f);
-            dc->DrawRoundedRectangle(RoundedRect(RectF(sx, sy, sx + frame.width, sy + frame.height), sr, sr), ink.Get(), 0.75f);
+            dc->DrawRoundedRectangle(RoundedRect(RectF(sx, sy, sx + frame.width, sy + frame.height), sr, sr), ink.Get(),
+                                     0.75f);
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(1.f);
             check(dc->EndDraw());
@@ -4133,75 +4476,99 @@ struct Renderer::Resources {
         float side = 30 + 16 * medium + 4 * large;
         float coverX = 10 + 8 * medium, coverY = 6 + 12 * medium - 2 * large;
         float center = coverY + side / 2;
-        bool panel = frame.activity->card==Card::music && frame.activity->panel && large>0;
-        if (frame.activity->card==Card::music && large>0) transport.prepare(dc.Get(),demoCover,frame.activity->transport);
+        bool panel = frame.activity->card == Card::music && frame.activity->panel && large > 0;
+        if (frame.activity->card == Card::music && large > 0)
+            transport.prepare(dc.Get(), demoCover, frame.activity->transport);
         if (panel) {
             preparePanel(frame);
             const auto& box = frame.activity->panel->boxes[0];
             if (box.width) {
-                coverX = std::lerp(coverX,box.left,large);
-                coverY = std::lerp(coverY,box.top,large);
-                side = std::lerp(side,box.width,large);
-                center = coverY+side/2;
+                coverX = std::lerp(coverX, box.left, large);
+                coverY = std::lerp(coverY, box.top, large);
+                side = std::lerp(side, box.width, large);
+                center = coverY + side / 2;
             }
         }
-        if (medium>0 && frame.activity->card==Card::music) progress.prepare(dc.Get(),frame.activity->style,0xffffff);
-        float reveal = frame.dual && frame.height>=33.f && frame.width <= (canvasWidth - 60.f) ? std::max(0.f,1-(std::max(0.f, frame.height-42.f))/7.56f) : 0.f;
-        if (reveal>0) prepareSatellite(frame);
-        else { satellite.Reset(); satelliteKey.reset(); }
+        if (medium > 0 && frame.activity->card == Card::music)
+            progress.prepare(dc.Get(), frame.activity->style, 0xffffff);
+        float reveal = frame.dual && frame.height >= 33.f && frame.width <= (canvasWidth - 60.f)
+                           ? std::max(0.f, 1 - (std::max(0.f, frame.height - 42.f)) / 7.56f)
+                           : 0.f;
+        if (reveal > 0)
+            prepareSatellite(frame);
+        else {
+            satellite.Reset();
+            satelliteKey.reset();
+        }
         dc->BeginDraw();
-        dc->Clear(ColorF(0,0.f));
-        CrystalParams crystalParams{
-            frame.width, frame.height, frame.radius, scale,
-            frame.age, frame.rippleAge,
-            coverX + side * 0.5f, center,
-            frame.alternate ? 1.f : 0.f, side * 0.5f, {}
-        };
-        paintShell(RectF(left, shellTop, left + frame.width, shellTop + frame.height), frame.radius,
-            *frame.activity, frame.activity->card == Card::notice, frame.height > 100.f, frame.age, frame.playing, &crystalParams,
-            frame.hasCursor, frame.cursorX, frame.cursorY);
+        dc->Clear(ColorF(0, 0.f));
+        CrystalParams crystalParams{frame.width,
+                                    frame.height,
+                                    frame.radius,
+                                    scale,
+                                    frame.age,
+                                    frame.rippleAge,
+                                    coverX + side * 0.5f,
+                                    center,
+                                    frame.alternate ? 1.f : 0.f,
+                                    side * 0.5f,
+                                    {}};
+        paintShell(RectF(left, shellTop, left + frame.width, shellTop + frame.height), frame.radius, *frame.activity,
+                   frame.activity->card == Card::notice, frame.height > 100.f, frame.age, frame.playing, &crystalParams,
+                   frame.hasCursor, frame.cursorX, frame.cursorY);
         const float effectiveStrip = frame.morphActive ? frame.stripMix : stripBlend;
         if (effectiveStrip > 0.015f) {
             // 1:1 复刻原版顶部蓝条材质平滑融合
             ink->SetColor(ColorF(0x3b82f6u));
             ink->SetOpacity(0.90f * effectiveStrip);
-            dc->FillRoundedRectangle(RoundedRect(RectF(left, shellTop, left + frame.width, shellTop + frame.height), frame.radius, frame.radius), ink.Get());
+            dc->FillRoundedRectangle(RoundedRect(RectF(left, shellTop, left + frame.width, shellTop + frame.height),
+                                                 frame.radius, frame.radius),
+                                     ink.Get());
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(1.f);
         }
-        if (reveal>0) {
+        if (reveal > 0) {
             const float halfCanvas = canvasWidth * 0.5f;
             float offset = std::round((Satellite::center(frame.width) - halfCanvas) * scale) / scale;
-            dc->DrawBitmap(satellite.Get(), RectF(halfCanvas - 24.f + offset, 11, halfCanvas + 24.f + offset, 59), reveal,
-                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, RectF(halfCanvas - 24.f, 11, halfCanvas + 24.f, 59));
+            dc->DrawBitmap(satellite.Get(), RectF(halfCanvas - 24.f + offset, 11, halfCanvas + 24.f + offset, 59),
+                           reveal, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                           RectF(halfCanvas - 24.f, 11, halfCanvas + 24.f, 59));
         }
         auto clipOrigin = Matrix3x2F::Translation(left, shellTop);
         dc->SetTransform(clipOrigin);
-        dc->PushAxisAlignedClip(RectF(0,0,frame.width,frame.height), D2D1_ANTIALIAS_MODE_ALIASED);
+        dc->PushAxisAlignedClip(RectF(0, 0, frame.width, frame.height), D2D1_ANTIALIAS_MODE_ALIASED);
         auto origin = Matrix3x2F::Translation(left + frame.switchOffset, shellTop);
         dc->SetTransform(origin);
-        const float miniContentAlpha = frame.morphActive ? frame.miniAlpha : (frame.height < 36.f ? 1.f - effectiveStrip : 0.f);
-        const float mainContentAlpha = frame.morphActive ? std::max(frame.classicAlpha, frame.cardAlpha) : (frame.height < 36.f ? 0.f : 1.f - effectiveStrip);
+        const float miniContentAlpha =
+            frame.morphActive ? frame.miniAlpha : (frame.height < 36.f ? 1.f - effectiveStrip : 0.f);
+        const float mainContentAlpha = frame.morphActive ? std::max(frame.classicAlpha, frame.cardAlpha)
+                                                         : (frame.height < 36.f ? 0.f : 1.f - effectiveStrip);
         if (miniContentAlpha > 0.02f && labels[25]) {
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(miniContentAlpha);
-            dc->DrawTextLayout(Point2F(18,(frame.height-14)/2),labels[25].Get(),ink.Get(),D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+            dc->DrawTextLayout(Point2F(18, (frame.height - 14) / 2), labels[25].Get(), ink.Get(),
+                               D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
             ink->SetColor(ColorF(frame.activity->coverBackground ? resolveAccent(*frame.activity) : 0xa9e6cd));
             ink->SetOpacity(miniContentAlpha);
-            dc->FillEllipse(Ellipse(Point2F(11,frame.height/2),2.5f,2.5f),ink.Get());
+            dc->FillEllipse(Ellipse(Point2F(11, frame.height / 2), 2.5f, 2.5f), ink.Get());
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(1.f);
         }
         if (mainContentAlpha > 0.02f && frame.height >= 20.f) {
             bool pushFade = mainContentAlpha < 0.99f;
             if (pushFade) {
-                dc->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, Matrix3x2F::Identity(), mainContentAlpha), ensureContentFadeLayer());
+                dc->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                               Matrix3x2F::Identity(), mainContentAlpha),
+                              ensureContentFadeLayer());
             }
             if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty()) {
                 paintInlineStrip(frame);
-            } else if (panel) paintPanel(frame,origin,large,side,coverX,coverY,center);
-            else if (frame.activity->card==Card::music) paintMusic(frame,origin,medium,large,side,coverX,coverY,center);
-            else paintActivity(frame,medium,large);
+            } else if (panel)
+                paintPanel(frame, origin, large, side, coverX, coverY, center);
+            else if (frame.activity->card == Card::music)
+                paintMusic(frame, origin, medium, large, side, coverX, coverY, center);
+            else
+                paintActivity(frame, medium, large);
             if (pushFade) dc->PopLayer();
         }
         // compact_pager 底部 3px 页码圆点（当前页拉伸为 10x3px 胶囊，停滚 1200ms 后 300ms 淡出）
@@ -4224,11 +4591,9 @@ struct Renderer::Resources {
         dc->SetTransform(Matrix3x2F::Identity());
         if (frame.focusVisible && frame.focusRect.width > 0.f && frame.focusRect.height > 0.f) {
             a11y::drawFocusRing(
-                dc.Get(),
-                ink.Get(),
+                dc.Get(), ink.Get(),
                 a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width, frame.focusRect.height},
-                frame.focusRadius,
-                a11y::querySystemFocusRingStyle());
+                frame.focusRadius, a11y::querySystemFocusRingStyle());
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(1.f);
         }
@@ -4244,29 +4609,36 @@ struct Renderer::Resources {
         const float cy = stripH * 0.5f;
         const float opMul = pal.highContrast ? 1.f : std::clamp(frame.stripOpacity, accessible::kMinIdleOpacity, 1.f);
         auto drawFixedText = [&](std::wstring_view s, float x, float y, float w, float h, float sz,
-                                 DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
+                                 DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha,
+                                 DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
             drawCachedUiText(s, x, y, w, h, sz, wt, pal.highContrast ? pal.textPrimary : rgb, alpha * opMul, align);
         };
 
-        auto drawMetricRingTile = [&](float tx, float tw, const wchar_t* letter, const wchar_t* inlLabel,
-                                      int pct, const std::wstring& subText, unsigned ringColor) {
+        auto drawMetricRingTile = [&](float tx, float tw, const wchar_t* letter, const wchar_t* inlLabel, int pct,
+                                      const std::wstring& subText, unsigned ringColor) {
             const bool valid = pct >= 0;
             const std::wstring pctStr = valid ? (std::to_wstring(pct) + L"%") : L"—";
             if (inl) {
-                drawFixedText(inlLabel, tx, 0.f, 26.f, stripH, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pal.textPrimary, pal.stripSecondaryAlpha, DWRITE_TEXT_ALIGNMENT_LEADING);
-                drawQuotaArc(tx + 34.f, cy, 6.2f, 1.8f, valid ? static_cast<float>(pct) : 0.f, ringColor, (valid ? 0.96f : 0.55f) * opMul);
-                drawFixedText(pctStr, tx + 43.f, 0.f, tw - 43.f, stripH, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pal.textPrimary, valid ? 0.96f : 0.75f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                drawFixedText(inlLabel, tx, 0.f, 26.f, stripH, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pal.textPrimary,
+                              pal.stripSecondaryAlpha, DWRITE_TEXT_ALIGNMENT_LEADING);
+                drawQuotaArc(tx + 34.f, cy, 6.2f, 1.8f, valid ? static_cast<float>(pct) : 0.f, ringColor,
+                             (valid ? 0.96f : 0.55f) * opMul);
+                drawFixedText(pctStr, tx + 43.f, 0.f, tw - 43.f, stripH, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                              pal.textPrimary, valid ? 0.96f : 0.75f, DWRITE_TEXT_ALIGNMENT_LEADING);
             } else {
-                drawQuotaArc(tx + 10.f, cy, 9.2f, 2.2f, valid ? static_cast<float>(pct) : 0.f, ringColor, (valid ? 0.96f : 0.55f) * opMul);
+                drawQuotaArc(tx + 10.f, cy, 9.2f, 2.2f, valid ? static_cast<float>(pct) : 0.f, ringColor,
+                             (valid ? 0.96f : 0.55f) * opMul);
                 drawFixedText(letter, tx + 1.f, cy - 9.f, 18.f, 18.f, 9.f, DWRITE_FONT_WEIGHT_BOLD, ringColor, 1.f);
-                drawFixedText(pctStr, tx + 23.f, 4.f, tw - 23.f, 17.f, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pal.textPrimary, valid ? 0.96f : 0.75f, DWRITE_TEXT_ALIGNMENT_LEADING);
-                drawFixedText(subText, tx + 23.f, 21.f, tw - 23.f, 15.f, 9.5f, DWRITE_FONT_WEIGHT_NORMAL, pal.textPrimary, pal.stripSecondaryAlpha, DWRITE_TEXT_ALIGNMENT_LEADING);
+                drawFixedText(pctStr, tx + 23.f, 4.f, tw - 23.f, 17.f, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                              pal.textPrimary, valid ? 0.96f : 0.75f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                drawFixedText(subText, tx + 23.f, 21.f, tw - 23.f, 15.f, 9.5f, DWRITE_FONT_WEIGHT_NORMAL,
+                              pal.textPrimary, pal.stripSecondaryAlpha, DWRITE_TEXT_ALIGNMENT_LEADING);
             }
         };
 
         SYSTEMTIME st{};
         GetLocalTime(&st);
-        static constexpr const wchar_t* kWeekdays[]{L"周日",L"周一",L"周二",L"周三",L"周四",L"周五",L"周六"};
+        static constexpr const wchar_t* kWeekdays[]{L"周日", L"周一", L"周二", L"周三", L"周四", L"周五", L"周六"};
 
         for (size_t i = 0; i < frame.stripTiles.size(); ++i) {
             const auto& tile = frame.stripTiles[i];
@@ -4279,18 +4651,24 @@ struct Renderer::Resources {
             if (static_cast<int>(i) == frame.stripHoverTile) {
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(0.08f * opMul);
-                dc->FillRoundedRectangle(RoundedRect(RectF(tile.x - 4.f, 4.f, tile.x + tile.width + 4.f, stripH - 4.f), 12.f, 12.f), ink.Get());
+                dc->FillRoundedRectangle(
+                    RoundedRect(RectF(tile.x - 4.f, 4.f, tile.x + tile.width + 4.f, stripH - 4.f), 12.f, 12.f),
+                    ink.Get());
             }
 
             if (tile.isOverflow) {
                 std::wstring badge = L"+" + std::to_wstring(std::max(1, frame.stripOverflowCount));
-                drawFixedText(badge, tile.x, 0.f, tile.width, stripH, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.85f);
+                drawFixedText(badge, tile.x, 0.f, tile.width, stripH, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu,
+                              0.85f);
             } else if (tile.id == L"clock") {
                 if (!inl && card.persistent.idleClockFormat == persistent::ClockFormat::DateHm) {
                     const auto buf = std::format(L"{:02}:{:02}", st.wHour, st.wMinute);
-                    drawFixedText(buf, tile.x, 4.f, tile.width, 18.f, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.96f);
-                    const auto dbuf = std::format(L"{:02}/{:02} {}", st.wMonth, st.wDay, kWeekdays[std::min<unsigned>(st.wDayOfWeek, 6)]);
-                    drawFixedText(dbuf, tile.x, 22.f, tile.width, 15.f, 9.5f, DWRITE_FONT_WEIGHT_NORMAL, pal.textPrimary, pal.stripSecondaryAlpha);
+                    drawFixedText(buf, tile.x, 4.f, tile.width, 18.f, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu,
+                                  0.96f);
+                    const auto dbuf = std::format(L"{:02}/{:02} {}", st.wMonth, st.wDay,
+                                                  kWeekdays[std::min<unsigned>(st.wDayOfWeek, 6)]);
+                    drawFixedText(dbuf, tile.x, 22.f, tile.width, 15.f, 9.5f, DWRITE_FONT_WEIGHT_NORMAL,
+                                  pal.textPrimary, pal.stripSecondaryAlpha);
                 } else {
                     std::wstring buf;
                     if (card.persistent.idleClockFormat == persistent::ClockFormat::Hm24) {
@@ -4300,7 +4678,8 @@ struct Renderer::Resources {
                     } else {
                         buf = std::format(L"{:02}/{:02} {:02}:{:02}", st.wMonth, st.wDay, st.wHour, st.wMinute);
                     }
-                    drawFixedText(buf, tile.x, 0.f, tile.width, stripH, inl ? 12.f : 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.96f);
+                    drawFixedText(buf, tile.x, 0.f, tile.width, stripH, inl ? 12.f : 12.5f,
+                                  DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.96f);
                 }
             } else if (tile.id == L"cpu") {
                 std::wstring sub = persistent::fmtGhz(card.residentCpuFreqGhz);
@@ -4316,33 +4695,41 @@ struct Renderer::Resources {
                 drawMetricRingTile(tile.x, tile.width, L"M", L"RAM", card.residentMem, sub, pal.metricRam);
             } else if (tile.id == L"network") {
                 if (inl) {
-                    std::wstring s = L"↑" + persistent::fmtBytesRate(card.residentNetTxKbps, true)
-                                   + L" ↓" + persistent::fmtBytesRate(card.residentNetRxKbps, true);
-                    drawFixedText(s, tile.x, 0.f, tile.width, stripH, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.90f);
+                    std::wstring s = L"↑" + persistent::fmtBytesRate(card.residentNetTxKbps, true) + L" ↓" +
+                                     persistent::fmtBytesRate(card.residentNetRxKbps, true);
+                    drawFixedText(s, tile.x, 0.f, tile.width, stripH, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu,
+                                  0.90f);
                 } else {
                     std::wstring up = L"↑ " + persistent::fmtBytesRate(card.residentNetTxKbps, false);
                     std::wstring dn = L"↓ " + persistent::fmtBytesRate(card.residentNetRxKbps, false);
-                    drawFixedText(up, tile.x, 4.f, tile.width, 16.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x38bdf8u, 0.92f, DWRITE_TEXT_ALIGNMENT_TRAILING);
-                    drawFixedText(dn, tile.x, 21.f, tile.width, 16.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x30d158u, 0.92f, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    drawFixedText(up, tile.x, 4.f, tile.width, 16.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x38bdf8u,
+                                  0.92f, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    drawFixedText(dn, tile.x, 21.f, tile.width, 16.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x30d158u,
+                                  0.92f, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 }
             } else if (tile.id == L"disk") {
                 if (inl) {
-                    std::wstring s = L"R " + persistent::fmtBytesRate(card.residentDiskReadKbps, true)
-                                   + L" W " + persistent::fmtBytesRate(card.residentDiskWriteKbps, true);
-                    drawFixedText(s, tile.x, 0.f, tile.width, stripH, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.90f);
+                    std::wstring s = L"R " + persistent::fmtBytesRate(card.residentDiskReadKbps, true) + L" W " +
+                                     persistent::fmtBytesRate(card.residentDiskWriteKbps, true);
+                    drawFixedText(s, tile.x, 0.f, tile.width, stripH, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu,
+                                  0.90f);
                 } else {
                     std::wstring r = L"R " + persistent::fmtBytesRate(card.residentDiskReadKbps, false);
                     std::wstring w = L"W " + persistent::fmtBytesRate(card.residentDiskWriteKbps, false);
-                    drawFixedText(r, tile.x, 4.f, tile.width, 16.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.88f, DWRITE_TEXT_ALIGNMENT_TRAILING);
-                    drawFixedText(w, tile.x, 21.f, tile.width, 16.f, 10.f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.62f, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    drawFixedText(r, tile.x, 4.f, tile.width, 16.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu,
+                                  0.88f, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    drawFixedText(w, tile.x, 21.f, tile.width, 16.f, 10.f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.62f,
+                                  DWRITE_TEXT_ALIGNMENT_TRAILING);
                 }
             } else if (tile.id == L"weather") {
                 ink->SetColor(ColorF(card.residentWeatherTemp > -900 ? 0xf59e0bu : 0xffffffu));
                 ink->SetOpacity((card.residentWeatherTemp > -900 ? 0.95f : 0.35f) * opMul);
                 dc->FillEllipse(Ellipse(Point2F(tile.x + 10.f, cy), 5.5f, 5.5f), ink.Get());
-                std::wstring tempStr = card.residentWeatherTemp > -900 ? (std::to_wstring(card.residentWeatherTemp) + L"°") : L"—";
-                drawFixedText(tempStr, tile.x + 18.f, 0.f, tile.width - 18.f, stripH, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                              0xffffffu, card.residentWeatherTemp > -900 ? 0.95f : 0.35f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                std::wstring tempStr =
+                    card.residentWeatherTemp > -900 ? (std::to_wstring(card.residentWeatherTemp) + L"°") : L"—";
+                drawFixedText(tempStr, tile.x + 18.f, 0.f, tile.width - 18.f, stripH, 12.f,
+                              DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, card.residentWeatherTemp > -900 ? 0.95f : 0.35f,
+                              DWRITE_TEXT_ALIGNMENT_LEADING);
             } else if (tile.id == L"battery") {
                 const int pct = card.residentHostBattery;
                 const bool valid = pct >= 0;
@@ -4350,25 +4737,35 @@ struct Renderer::Resources {
                 if (inl) {
                     ink->SetColor(ColorF(0xffffffu));
                     ink->SetOpacity(0.65f * opMul);
-                    dc->DrawRoundedRectangle(RoundedRect(RectF(tile.x, cy - 5.f, tile.x + 18.f, cy + 5.f), 2.5f, 2.5f), ink.Get(), 1.2f);
+                    dc->DrawRoundedRectangle(RoundedRect(RectF(tile.x, cy - 5.f, tile.x + 18.f, cy + 5.f), 2.5f, 2.5f),
+                                             ink.Get(), 1.2f);
                     dc->FillRectangle(RectF(tile.x + 19.f, cy - 2.f, tile.x + 20.5f, cy + 2.f), ink.Get());
                     if (valid) {
                         ink->SetColor(ColorF(col));
                         ink->SetOpacity(0.95f * opMul);
-                        dc->FillRoundedRectangle(RoundedRect(RectF(tile.x + 2.f, cy - 3.f, tile.x + 2.f + 14.f * (pct / 100.f), cy + 3.f), 1.5f, 1.5f), ink.Get());
+                        dc->FillRoundedRectangle(
+                            RoundedRect(RectF(tile.x + 2.f, cy - 3.f, tile.x + 2.f + 14.f * (pct / 100.f), cy + 3.f),
+                                        1.5f, 1.5f),
+                            ink.Get());
                     }
                     std::wstring pStr = valid ? (std::to_wstring(pct) + L"%") : L"—";
-                    drawFixedText(pStr, tile.x + 23.f, 0.f, tile.width - 23.f, stripH, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, valid ? 0.94f : 0.35f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                    drawFixedText(pStr, tile.x + 23.f, 0.f, tile.width - 23.f, stripH, 11.f,
+                                  DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, valid ? 0.94f : 0.35f,
+                                  DWRITE_TEXT_ALIGNMENT_LEADING);
                 } else {
-                    drawQuotaArc(tile.x + 11.f, cy, 10.f, 2.2f, valid ? static_cast<float>(pct) : 0.f, col, (valid ? 0.96f : 0.35f) * opMul);
+                    drawQuotaArc(tile.x + 11.f, cy, 10.f, 2.2f, valid ? static_cast<float>(pct) : 0.f, col,
+                                 (valid ? 0.96f : 0.35f) * opMul);
                     std::wstring pStr = valid ? std::to_wstring(pct) : L"—";
-                    drawFixedText(pStr, tile.x + 1.f, cy - 9.f, 20.f, 18.f, 9.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, valid ? 0.95f : 0.35f);
+                    drawFixedText(pStr, tile.x + 1.f, cy - 9.f, 20.f, 18.f, 9.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                  0xffffffu, valid ? 0.95f : 0.35f);
                 }
             } else if (tile.id == L"devices") {
                 const int pct = card.residentDeviceBattery;
                 const bool valid = pct >= 0;
-                const unsigned ringCol = !valid ? 0xffffffu : (pct <= 10 ? 0xef4444u : (pct <= 20 ? 0xf59e0bu : 0x10b981u));
-                drawQuotaArc(tile.x + 9.f, cy, 7.2f, 2.f, valid ? static_cast<float>(pct) : 0.f, ringCol, (valid ? 1.f : 0.35f) * opMul);
+                const unsigned ringCol =
+                    !valid ? 0xffffffu : (pct <= 10 ? 0xef4444u : (pct <= 20 ? 0xf59e0bu : 0x10b981u));
+                drawQuotaArc(tile.x + 9.f, cy, 7.2f, 2.f, valid ? static_cast<float>(pct) : 0.f, ringCol,
+                             (valid ? 1.f : 0.35f) * opMul);
                 std::wstring pStr = valid ? (std::to_wstring(pct) + L"%") : L"—";
                 drawFixedText(pStr, tile.x + 19.f, 0.f, tile.width - 19.f, stripH, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                               0xffffffu, valid ? 0.94f : 0.35f, DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -4386,14 +4783,18 @@ struct Renderer::Resources {
                 } else {
                     const int pct = card.residentQuotaPct;
                     const bool valid = pct >= 0;
-                    const unsigned ringCol = !valid ? 0xffffffu : (pct <= 5 ? 0xef4444u : (pct <= 10 ? 0xf59e0bu : 0x22b8cfu));
-                    drawQuotaArc(tile.x + 9.f, cy, 7.5f, 2.f, valid ? static_cast<float>(pct) : 0.f, ringCol, (valid ? 1.f : 0.35f) * opMul);
+                    const unsigned ringCol =
+                        !valid ? 0xffffffu : (pct <= 5 ? 0xef4444u : (pct <= 10 ? 0xf59e0bu : 0x22b8cfu));
+                    drawQuotaArc(tile.x + 9.f, cy, 7.5f, 2.f, valid ? static_cast<float>(pct) : 0.f, ringCol,
+                                 (valid ? 1.f : 0.35f) * opMul);
                     std::wstring pStr = valid ? (std::to_wstring(pct) + L"%") : L"—";
-                    drawFixedText(pStr, tile.x + 20.f, 0.f, tile.width - 20.f, stripH, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                  0xffffffu, valid ? 0.94f : 0.35f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                    drawFixedText(pStr, tile.x + 20.f, 0.f, tile.width - 20.f, stripH, 11.5f,
+                                  DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, valid ? 0.94f : 0.35f,
+                                  DWRITE_TEXT_ALIGNMENT_LEADING);
                 }
             } else if (tile.id == L"todo") {
-                const unsigned pending = card.todoTotalCount >= card.todoDoneCount ? (card.todoTotalCount - card.todoDoneCount) : 0;
+                const unsigned pending =
+                    card.todoTotalCount >= card.todoDoneCount ? (card.todoTotalCount - card.todoDoneCount) : 0;
                 ink->SetColor(ColorF(0x1677ffu));
                 ink->SetOpacity(0.95f * opMul);
                 dc->DrawEllipse(Ellipse(Point2F(tile.x + 9.f, cy), 5.5f, 5.5f), ink.Get(), 1.6f);
@@ -4405,7 +4806,8 @@ struct Renderer::Resources {
                 const float bx = hasUnread ? (tile.x + 9.f) : (tile.x + tile.width * 0.5f);
                 ink->SetColor(ColorF(0xffffffu));
                 ink->SetOpacity((hasUnread ? 0.94f : 0.46f) * opMul);
-                dc->DrawRoundedRectangle(RoundedRect(RectF(bx - 4.5f, cy - 5.5f, bx + 4.5f, cy + 3.5f), 3.5f, 3.5f), ink.Get(), 1.5f);
+                dc->DrawRoundedRectangle(RoundedRect(RectF(bx - 4.5f, cy - 5.5f, bx + 4.5f, cy + 3.5f), 3.5f, 3.5f),
+                                         ink.Get(), 1.5f);
                 dc->DrawLine(Point2F(bx - 6.f, cy + 3.5f), Point2F(bx + 6.f, cy + 3.5f), ink.Get(), 1.4f);
                 dc->FillEllipse(Ellipse(Point2F(bx, cy + 5.8f), 1.4f, 1.4f), ink.Get());
                 if (hasUnread) {
@@ -4416,13 +4818,17 @@ struct Renderer::Resources {
                     const float pillY = cy - pillH * 0.5f;
                     ink->SetColor(ColorF(0xef4444u));
                     ink->SetOpacity(0.95f * opMul);
-                    dc->FillRoundedRectangle(RoundedRect(RectF(pillX, pillY, pillX + pillW, pillY + pillH), pillH * 0.5f, pillH * 0.5f), ink.Get());
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(pillX, pillY, pillX + pillW, pillY + pillH), pillH * 0.5f, pillH * 0.5f),
+                        ink.Get());
                     drawFixedText(badge, pillX, pillY, pillW, pillH, badge.size() >= 3 ? 9.5f : 10.5f,
                                   DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.98f, DWRITE_TEXT_ALIGNMENT_CENTER);
                 }
             } else if (tile.id == L"system_load") {
-                std::wstring cpuStr = card.residentCpu >= 0 ? (L"CPU " + std::to_wstring(card.residentCpu) + L"%") : L"CPU —";
-                std::wstring memStr = card.residentMem >= 0 ? (L"MEM " + std::to_wstring(card.residentMem) + L"%") : L"MEM —";
+                std::wstring cpuStr =
+                    card.residentCpu >= 0 ? (L"CPU " + std::to_wstring(card.residentCpu) + L"%") : L"CPU —";
+                std::wstring memStr =
+                    card.residentMem >= 0 ? (L"MEM " + std::to_wstring(card.residentMem) + L"%") : L"MEM —";
                 drawFixedText(cpuStr, tile.x, inl ? 2.f : 5.f, tile.width, 15.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                               0xffffffu, card.residentCpu >= 0 ? 0.92f : 0.35f);
                 drawFixedText(memStr, tile.x, inl ? 17.f : 21.f, tile.width, 15.f, 10.f, DWRITE_FONT_WEIGHT_NORMAL,
@@ -4433,28 +4839,35 @@ struct Renderer::Resources {
         ink->SetOpacity(1.f);
     }
 
-    void paintCover(const Frame& frame,const Matrix3x2F& origin,float medium,float large,float side,float coverX,float coverY,float center) {
-        coverBrush->SetTransform(Matrix3x2F::Scale(side/cover->GetSize().width,side/cover->GetSize().height) * Matrix3x2F::Translation(coverX,coverY));
-        float rounding = 15 - medium - 2*large;
-        float flip = std::min(frame.rippleAge/0.280f,1.f)*std::numbers::pi_v<float>;
-        dc->SetTransform(Matrix3x2F::Scale(std::max(0.018f,std::abs(std::cos(flip))),1-0.06f*std::sin(flip),
-            Point2F(coverX+side/2,center))*origin);
-        dc->FillRoundedRectangle(RoundedRect(RectF(coverX,coverY,coverX+side,coverY+side),rounding,rounding),coverBrush.Get());
+    void paintCover(const Frame& frame, const Matrix3x2F& origin, float medium, float large, float side, float coverX,
+                    float coverY, float center) {
+        coverBrush->SetTransform(Matrix3x2F::Scale(side / cover->GetSize().width, side / cover->GetSize().height) *
+                                 Matrix3x2F::Translation(coverX, coverY));
+        float rounding = 15 - medium - 2 * large;
+        float flip = std::min(frame.rippleAge / 0.280f, 1.f) * std::numbers::pi_v<float>;
+        dc->SetTransform(Matrix3x2F::Scale(std::max(0.018f, std::abs(std::cos(flip))), 1 - 0.06f * std::sin(flip),
+                                           Point2F(coverX + side / 2, center)) *
+                         origin);
+        dc->FillRoundedRectangle(RoundedRect(RectF(coverX, coverY, coverX + side, coverY + side), rounding, rounding),
+                                 coverBrush.Get());
         if (frame.live && !lastArt) {
             ink->SetOpacity(0.75f);
-            float stem = coverX+side*0.5f;
-            dc->FillEllipse(Ellipse(Point2F(stem-side*0.08f,center+side*0.16f),side*0.11f,side*0.085f),ink.Get());
-            dc->DrawLine(Point2F(stem,center+side*0.16f),Point2F(stem,center-side*0.2f),ink.Get(),side*0.055f);
-            dc->DrawLine(Point2F(stem,center-side*0.18f),Point2F(stem+side*0.18f,center-side*0.12f),ink.Get(),side*0.09f);
+            float stem = coverX + side * 0.5f;
+            dc->FillEllipse(Ellipse(Point2F(stem - side * 0.08f, center + side * 0.16f), side * 0.11f, side * 0.085f),
+                            ink.Get());
+            dc->DrawLine(Point2F(stem, center + side * 0.16f), Point2F(stem, center - side * 0.2f), ink.Get(),
+                         side * 0.055f);
+            dc->DrawLine(Point2F(stem, center - side * 0.18f), Point2F(stem + side * 0.18f, center - side * 0.12f),
+                         ink.Get(), side * 0.09f);
         }
-        if (medium<1) {
+        if (medium < 1) {
             const float compactAlpha = 1.f - medium;
             const auto& card = *frame.activity;
             const D2D1_RECT_F coverRect = RectF(coverX, coverY, coverX + side, coverY + side);
             const unsigned coverAccent = adjustAccentForContrast(resolveAccent(card), false);
             if (card.taskbar.coverProgressStyle != L"Off") {
-                paintCoverProgress(coverRect, rounding, frame.progress, coverAccent,
-                    card.taskbar.coverProgressStyle, frame.age, frame.playing && !card.idleState.stopMediaAnimation);
+                paintCoverProgress(coverRect, rounding, frame.progress, coverAccent, card.taskbar.coverProgressStyle,
+                                   frame.age, frame.playing && !card.idleState.stopMediaAnimation);
             } else {
                 ink->SetOpacity(0.22f * compactAlpha);
                 dc->DrawRoundedRectangle(RoundedRect(coverRect, rounding, rounding), ink.Get(), 0.85f);
@@ -4468,86 +4881,100 @@ struct Renderer::Resources {
         dc->SetTransform(origin);
     }
 
-    void text(size_t index,float xpos,float ypos,float opacity) {
+    void text(size_t index, float xpos, float ypos, float opacity) {
         if (pal.highContrast) ink->SetColor(ColorF(pal.textPrimary));
         ink->SetOpacity(pal.highContrast ? 1.f : opacity);
-        dc->DrawTextLayout(Point2F(xpos,ypos),labels[index].Get(),ink.Get(),D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+        dc->DrawTextLayout(Point2F(xpos, ypos), labels[index].Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
     }
 
-    void lyric(const Frame& frame,size_t index,float titleX,float ypos,float opacity) {
+    void lyric(const Frame& frame, size_t index, float titleX, float ypos, float opacity) {
         const auto& live = frame.live;
-        if (!live || !frame.activity->wordHighlight || !live->wordEnd || live->wordEnd>live->line.size()) {
-            text(index,titleX,ypos,opacity);
+        if (!live || !frame.activity->wordHighlight || !live->wordEnd || live->wordEnd > live->line.size()) {
+            text(index, titleX, ypos, opacity);
             return;
         }
         auto edge = [&](UINT32 offset) {
             float horizontal{}, vertical{};
             DWRITE_HIT_TEST_METRICS metrics{};
-            labels[index]->HitTestTextPosition(offset ? offset-1 : 0,offset!=0,&horizontal,&vertical,&metrics);
+            labels[index]->HitTestTextPosition(offset ? offset - 1 : 0, offset != 0, &horizontal, &vertical, &metrics);
             return horizontal;
         };
-        float cutoff = std::lerp(edge(live->wordStart),edge(live->wordEnd),frame.wordFraction);
-        text(index,titleX,ypos,opacity*0.54f);
-        if (cutoff>0) {
-            dc->PushAxisAlignedClip(RectF(titleX-2,0,titleX+cutoff,frame.height),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        float cutoff = std::lerp(edge(live->wordStart), edge(live->wordEnd), frame.wordFraction);
+        text(index, titleX, ypos, opacity * 0.54f);
+        if (cutoff > 0) {
+            dc->PushAxisAlignedClip(RectF(titleX - 2, 0, titleX + cutoff, frame.height),
+                                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             ink->SetColor(ColorF(frame.activity->lyricColor));
-            text(index,titleX,ypos,opacity);
+            text(index, titleX, ypos, opacity);
             ink->SetColor(ColorF(ColorF::White));
             dc->PopAxisAlignedClip();
         }
     }
 
-    void paintPanel(const Frame& frame,const Matrix3x2F& origin,float large,float side,float coverX,float coverY,float center) {
+    void paintPanel(const Frame& frame, const Matrix3x2F& origin, float large, float side, float coverX, float coverY,
+                    float center) {
         const auto& panel = *frame.activity->panel;
-        float amount = large*large*(3-2*large);
-        if (amount<1) {
+        float amount = large * large * (3 - 2 * large);
+        if (amount < 1) {
             auto* panelLayer = ensurePanelFadeLayer();
-            dc->PushLayer(LayerParameters1(InfiniteRect(),nullptr,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,Matrix3x2F::Identity(),1-amount),panelLayer);
-            paintMusic(frame,origin,1,0,46,18,18,41);
+            dc->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                           Matrix3x2F::Identity(), 1 - amount),
+                          panelLayer);
+            paintMusic(frame, origin, 1, 0, 46, 18, 18, 41);
             dc->PopLayer();
-            dc->PushLayer(LayerParameters1(InfiniteRect(),nullptr,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,Matrix3x2F::Identity(),amount),panelLayer);
+            dc->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                           Matrix3x2F::Identity(), amount),
+                          panelLayer);
         }
-        if (panel.boxes[0].width) paintCover(frame,origin,1,large,side,coverX,coverY,center);
-        for (unsigned id : {1u,2u,3u,4u,5u,7u,8u}) {
+        if (panel.boxes[0].width) paintCover(frame, origin, 1, large, side, coverX, coverY, center);
+        for (unsigned id : {1u, 2u, 3u, 4u, 5u, 7u, 8u}) {
             auto box = panel.boxes[id];
             if (!box.width) continue;
-            if (id==3) lyric(frame,27+id,box.left,box.top,1);
-            else text(27+id,box.left,box.top,id==1 ? 1.f : 0.68f);
+            if (id == 3)
+                lyric(frame, 27 + id, box.left, box.top, 1);
+            else
+                text(27 + id, box.left, box.top, id == 1 ? 1.f : 0.68f);
         }
         auto rail = panel.boxes[6];
-        if (rail.width>8) {
-            float start = rail.left+4, centerY = rail.top+rail.height/2, length = rail.width-8;
-            bool seeking = frame.pressed==Control::seek;
-            bool hot = frame.hover==Control::seek || seeking;
+        if (rail.width > 8) {
+            float start = rail.left + 4, centerY = rail.top + rail.height / 2, length = rail.width - 8;
+            bool seeking = frame.pressed == Control::seek;
+            bool hot = frame.hover == Control::seek || seeking;
             const auto& style = frame.activity->style;
-            bool classic = style.bar==L"Normal" && !style.enabled;
+            bool classic = style.bar == L"Normal" && !style.enabled;
             if (classic) {
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(hot ? 0.24f : 0.18f);
-                dc->FillRoundedRectangle(RoundedRect(RectF(start,centerY-2.f,start+length,centerY+2.f),2.f,2.f),ink.Get());
-                float comet = length*std::clamp(frame.progress,0.f,1.f);
-                if (comet>0.8f) {
-                    float half = std::min(hot ? 2.6f : 2.2f,comet/2);
-                    fill->SetStartPoint(Point2F(start,centerY));
-                    fill->SetEndPoint(Point2F(start+comet,centerY));
+                dc->FillRoundedRectangle(
+                    RoundedRect(RectF(start, centerY - 2.f, start + length, centerY + 2.f), 2.f, 2.f), ink.Get());
+                float comet = length * std::clamp(frame.progress, 0.f, 1.f);
+                if (comet > 0.8f) {
+                    float half = std::min(hot ? 2.6f : 2.2f, comet / 2);
+                    fill->SetStartPoint(Point2F(start, centerY));
+                    fill->SetEndPoint(Point2F(start + comet, centerY));
                     fill->SetOpacity(1.f);
-                    dc->FillRoundedRectangle(RoundedRect(RectF(start,centerY-half,start+comet,centerY+half),half,half),fill.Get());
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(start, centerY - half, start + comet, centerY + half), half, half),
+                        fill.Get());
                 }
             } else {
-                progress.draw(dc.Get(),style,start,centerY,length,
-                    frame.progress,1,frame.age*4,frame.age*36,frame.playing && frame.activity->animation);
+                progress.draw(dc.Get(), style, start, centerY, length, frame.progress, 1, frame.age * 4, frame.age * 36,
+                              frame.playing && frame.activity->animation);
             }
-            if (style.glow) drawCometGlow(frame,start,centerY,length,1.f,hot,seeking);
+            if (style.glow) drawCometGlow(frame, start, centerY, length, 1.f, hot, seeking);
         }
-        controls(frame,1,origin,&panel);
-        if (amount<1) dc->PopLayer();
+        controls(frame, 1, origin, &panel);
+        if (amount < 1) dc->PopLayer();
     }
 
-    void drawCometGlow(const Frame& frame, float start, float rail, float length, float opacity, bool hot, bool seeking) {
+    void drawCometGlow(const Frame& frame, float start, float rail, float length, float opacity, bool hot,
+                       bool seeking) {
         float comet = length * std::clamp(frame.progress, 0.f, 1.f);
         if (comet <= 0.8f || opacity <= 0.01f) return;
         float tip = start + comet;
-        float pulse = (frame.playing ? 1.f + 0.06f * std::sin(frame.age * 4.3982f) : 0.92f) * (seeking ? 1.32f : hot ? 1.16f : 1.f);
+        float pulse = (frame.playing ? 1.f + 0.06f * std::sin(frame.age * 4.3982f) : 0.92f) * (seeking ? 1.32f
+                                                                                               : hot   ? 1.16f
+                                                                                                       : 1.f);
         // 按封面莫奈主色缓存彗星辉光画刷，避免 120fps 每帧重建 COM 渐变资源
         const unsigned accentRgb = frame.activity ? resolveAccent(*frame.activity) : 0u;
         if (!cometOuterBrush || !cometCoreBrush || cometAccentKey != accentRgb) {
@@ -4574,10 +5001,12 @@ struct Renderer::Resources {
             cometOuterBrush.Reset();
             cometCoreBrush.Reset();
             if (SUCCEEDED(dc->CreateGradientStopCollection(outerStops, ARRAYSIZE(outerStops), &ogsc))) {
-                dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(), Point2F(), 40.f, 12.f), ogsc.Get(), &cometOuterBrush);
+                dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(), Point2F(), 40.f, 12.f),
+                                              ogsc.Get(), &cometOuterBrush);
             }
             if (SUCCEEDED(dc->CreateGradientStopCollection(coreStops, ARRAYSIZE(coreStops), &cgsc))) {
-                dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(), Point2F(), 20.f, 5.f), cgsc.Get(), &cometCoreBrush);
+                dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(), Point2F(), 20.f, 5.f),
+                                              cgsc.Get(), &cometCoreBrush);
             }
             cometAccentKey = accentRgb;
         }
@@ -4609,21 +5038,23 @@ struct Renderer::Resources {
         dc->FillEllipse(Ellipse(Point2F(tip - 1.5f, rail), 2.8f, 2.2f), ink.Get());
     }
 
-    void paintMusic(const Frame& frame,const Matrix3x2F& origin,float medium,float large,float side,float coverX,float coverY,float center) {
+    void paintMusic(const Frame& frame, const Matrix3x2F& origin, float medium, float large, float side, float coverX,
+                    float coverY, float center) {
         auto pill = [&](float xpos, float ypos, float width, float height, float opacity) {
             ink->SetOpacity(opacity);
-            float corner = std::min(width,height)/2;
-            dc->FillRoundedRectangle(RoundedRect(RectF(xpos,ypos,xpos+width,ypos+height),corner,corner),ink.Get());
+            float corner = std::min(width, height) / 2;
+            dc->FillRoundedRectangle(RoundedRect(RectF(xpos, ypos, xpos + width, ypos + height), corner, corner),
+                                     ink.Get());
         };
-        paintCover(frame,origin,medium,large,side,coverX,coverY,center);
+        paintCover(frame, origin, medium, large, side, coverX, coverY, center);
         auto reveal = [](float value) {
-            float amount = std::clamp((value-0.24f)/0.66f,0.f,1.f);
-            return amount*amount*(3-2*amount);
+            float amount = std::clamp((value - 0.24f) / 0.66f, 0.f, 1.f);
+            return amount * amount * (3 - 2 * amount);
         };
         float content = reveal(medium), expanded = reveal(large);
-        float titleX = coverX + side + 8 + 6*medium - large;
-        float reserve = 36.f+24*medium;
-        dc->PushAxisAlignedClip(RectF(titleX-2,0,frame.width-reserve,frame.height),D2D1_ANTIALIAS_MODE_ALIASED);
+        float titleX = coverX + side + 8 + 6 * medium - large;
+        float reserve = 36.f + 24 * medium;
+        dc->PushAxisAlignedClip(RectF(titleX - 2, 0, frame.width - reserve, frame.height), D2D1_ANTIALIAS_MODE_ALIASED);
         // 切行歌词垂直滚动过渡（280ms cubic ease-out，收起态胶囊与展开卡片同步生效）
         float swapEase = 1.f;
         if (lyricSwapping && frame.activity->animation) {
@@ -4643,7 +5074,7 @@ struct Renderer::Resources {
         const float inAlpha = swapEase;
         const float outAlpha = 1.f - swapEase;
 
-        if (content<1) {
+        if (content < 1) {
             float lift = labels[6] ? 7.f : 0.f;
             float availW = std::max(20.f, (frame.width - reserve) - titleX);
             auto marqueeX = [&](unsigned idx) -> float {
@@ -4666,41 +5097,45 @@ struct Renderer::Resources {
                 float px = pm.width <= availW ? titleX + (availW - pm.width) * 0.5f : titleX;
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity((1 - content) * outAlpha * 0.85f);
-                dc->DrawTextLayout(Point2F(px, baseY + outDy), prevCompactLine.Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                dc->DrawTextLayout(Point2F(px, baseY + outDy), prevCompactLine.Get(), ink.Get(),
+                                   D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
                 if (prevCompactSub) {
                     DWRITE_TEXT_METRICS sm{};
                     prevCompactSub->GetMetrics(&sm);
                     float spx = sm.width <= availW ? titleX + (availW - sm.width) * 0.5f : titleX;
                     ink->SetOpacity((1 - content) * outAlpha * 0.65f);
-                    dc->DrawTextLayout(Point2F(spx, center + 1 + outDy), prevCompactSub.Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                    dc->DrawTextLayout(Point2F(spx, center + 1 + outDy), prevCompactSub.Get(), ink.Get(),
+                                       D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
                 }
             }
             lyric(frame, mainIdx, marqueeX(mainIdx), baseY + inDy, (1 - content) * inAlpha);
             if (labels[6]) text(6, marqueeX(6), center + 1 + inDy, (1 - content) * 0.78f * inAlpha);
         }
-        if (content>0) {
+        if (content > 0) {
             float expY = 18 + 6 * (1 - content);
             if (outAlpha > 0.02f && prevExpandedLine) {
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(content * outAlpha * 0.85f);
-                dc->DrawTextLayout(Point2F(titleX, expY + outDy), prevExpandedLine.Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                dc->DrawTextLayout(Point2F(titleX, expY + outDy), prevExpandedLine.Get(), ink.Get(),
+                                   D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
             }
             lyric(frame, frame.alternate ? 2 : 0, titleX, expY + inDy, content * inAlpha);
             text(frame.alternate ? 3 : 1, titleX, 45 + 6 * (1 - content), pal.artistTextAlpha * content);
         }
         dc->PopAxisAlignedClip();
-        if (expanded<1) {
-            constexpr float heights[]{8,15,20,13,7}, frequencies[]{175,142,128,156,188}, phases[]{0,1.15f,2.35f,3.6f,4.8f};
+        if (expanded < 1) {
+            constexpr float heights[]{8, 15, 20, 13, 7}, frequencies[]{175, 142, 128, 156, 188},
+                phases[]{0, 1.15f, 2.35f, 3.6f, 4.8f};
             ink->SetColor(ColorF(0xf2c75c));
-            for (int index=0; index<5; ++index) {
-                float wave = 0.65f+0.35f*std::sin(frame.age*1000/frequencies[index]+phases[index]);
-                float height = std::max(3.2f,heights[index]*(frame.playing ? 0.28f+0.65f*wave : 0.34f));
-                pill(frame.width-28+index*3.6f,center-height/2,2.2f,height,1-expanded);
+            for (int index = 0; index < 5; ++index) {
+                float wave = 0.65f + 0.35f * std::sin(frame.age * 1000 / frequencies[index] + phases[index]);
+                float height = std::max(3.2f, heights[index] * (frame.playing ? 0.28f + 0.65f * wave : 0.34f));
+                pill(frame.width - 28 + index * 3.6f, center - height / 2, 2.2f, height, 1 - expanded);
             }
             ink->SetColor(ColorF(ColorF::White));
         }
-        if (expanded>0) {
-            float badge = frame.width-48;
+        if (expanded > 0) {
+            float badge = frame.width - 48;
             // 右上角显示播放来源应用的真实图标（按 source 缓存，无图标时回退红底音符）
             std::wstring srcId = frame.live ? frame.live->source : std::wstring{};
             if (srcId != displayedSource) {
@@ -4719,66 +5154,73 @@ struct Renderer::Resources {
             } else {
                 ink->SetOpacity(expanded);
                 ink->SetColor(ColorF(0xe60026));
-                dc->FillRoundedRectangle(RoundedRect(RectF(badge,18,badge+30,48),8,8),ink.Get());
+                dc->FillRoundedRectangle(RoundedRect(RectF(badge, 18, badge + 30, 48), 8, 8), ink.Get());
                 ink->SetColor(ColorF(ColorF::White));
-                dc->FillEllipse(Ellipse(Point2F(badge+12,38),4,3),ink.Get());
-                pill(badge+14,25,2,13,expanded);
-                dc->DrawLine(Point2F(badge+15,26),Point2F(badge+22,29),ink.Get(),3);
+                dc->FillEllipse(Ellipse(Point2F(badge + 12, 38), 4, 3), ink.Get());
+                pill(badge + 14, 25, 2, 13, expanded);
+                dc->DrawLine(Point2F(badge + 15, 26), Point2F(badge + 22, 29), ink.Get(), 3);
             }
         }
         if (medium > 0) {
-            float rail = 76 + 8*large;
-            float start = 24 + (MusicLayout::railLeft-24)*large;
-            float length = frame.width-2*start;
-            float comet = length*frame.progress;
-            bool seeking = frame.pressed==Control::seek;
-            bool hot = frame.hover==Control::seek || seeking;
+            float rail = 76 + 8 * large;
+            float start = 24 + (MusicLayout::railLeft - 24) * large;
+            float length = frame.width - 2 * start;
+            float comet = length * frame.progress;
+            bool seeking = frame.pressed == Control::seek;
+            bool hot = frame.hover == Control::seek || seeking;
             const auto& style = frame.activity->style;
-            bool classic = style.bar==L"Normal" && !style.enabled;
+            bool classic = style.bar == L"Normal" && !style.enabled;
             if (classic) {
                 ink->SetColor(ColorF(pal.trackUnfilled));
-                pill(start, rail - 2.4f, length, 4.8f, (hot ? pal.trackUnfilledHoverAlpha : pal.trackUnfilledAlpha) * medium);
+                pill(start, rail - 2.4f, length, 4.8f,
+                     (hot ? pal.trackUnfilledHoverAlpha : pal.trackUnfilledAlpha) * medium);
                 ink->SetColor(ColorF(pal.textPrimary));
-            }
-            else progress.draw(dc.Get(),style,start,rail,length,frame.progress,medium,frame.age*4,frame.age*36,frame.playing && frame.activity->animation);
-            if (classic && comet>0.8f) {
-                float half = std::min(hot ? 2.8f : 2.5f,comet/2);
+            } else
+                progress.draw(dc.Get(), style, start, rail, length, frame.progress, medium, frame.age * 4,
+                              frame.age * 36, frame.playing && frame.activity->animation);
+            if (classic && comet > 0.8f) {
+                float half = std::min(hot ? 2.8f : 2.5f, comet / 2);
                 if (pal.highContrast) {
                     ink->SetColor(ColorF(pal.trackFilled));
                     ink->SetOpacity(medium);
-                    dc->FillRoundedRectangle(RoundedRect(RectF(start,rail-half,start+comet,rail+half),half,half),ink.Get());
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(start, rail - half, start + comet, rail + half), half, half), ink.Get());
                     ink->SetColor(ColorF(pal.textPrimary));
                 } else {
-                    fill->SetStartPoint(Point2F(start,rail));
-                    fill->SetEndPoint(Point2F(start+comet,rail));
+                    fill->SetStartPoint(Point2F(start, rail));
+                    fill->SetEndPoint(Point2F(start + comet, rail));
                     fill->SetOpacity(medium);
-                    dc->FillRoundedRectangle(RoundedRect(RectF(start,rail-half,start+comet,rail+half),half,half),fill.Get());
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(start, rail - half, start + comet, rail + half), half, half), fill.Get());
                 }
             }
-            if (style.glow && comet>0.8f && !pal.highContrast) {
-                drawCometGlow(frame,start,rail,length,medium,hot,seeking);
+            if (style.glow && comet > 0.8f && !pal.highContrast) {
+                drawCometGlow(frame, start, rail, length, medium, hot, seeking);
             }
             if (expanded > 0) {
                 auto timestamp = [&](float xpos, int seconds) {
-                    int digits[]{seconds/36000,seconds/3600%10,10,seconds/600%6,seconds/60%10,10,seconds/10%6,seconds%10};
-                    const int first = seconds<3600 ? 3 : seconds<36000 ? 1 : 0;
-                    if (first<3) dc->SetTransform(Matrix3x2F::Scale(0.82f,1.f,Point2F(xpos+18,rail))*origin);
-                    if (first<3) xpos -= first ? 6.f : 10.f;
-                    for (int index=first; index<8; ++index) {
+                    int digits[]{seconds / 36000,  seconds / 3600 % 10, 10, seconds / 600 % 6, seconds / 60 % 10, 10,
+                                 seconds / 10 % 6, seconds % 10};
+                    const int first = seconds < 3600 ? 3 : seconds < 36000 ? 1 : 0;
+                    if (first < 3) dc->SetTransform(Matrix3x2F::Scale(0.82f, 1.f, Point2F(xpos + 18, rail)) * origin);
+                    if (first < 3) xpos -= first ? 6.f : 10.f;
+                    for (int index = first; index < 8; ++index) {
                         int digit = digits[index];
-                        text(7+digit,xpos-(digit==10 ? 1.5f : 0.f),rail-7,pal.timestampAlpha*expanded);
-                        xpos += digit==10 ? 5.f : 7.5f;
+                        text(7 + digit, xpos - (digit == 10 ? 1.5f : 0.f), rail - 7, pal.timestampAlpha * expanded);
+                        xpos += digit == 10 ? 5.f : 7.5f;
                     }
                     dc->SetTransform(origin);
                 };
                 if (frame.duration > 0.0) {
-                    timestamp(18,static_cast<int>(frame.live && frame.pressed!=Control::seek ? frame.live->position : frame.progress*frame.duration));
-                    timestamp(frame.width-54,static_cast<int>(frame.duration));
+                    timestamp(18, static_cast<int>(frame.live && frame.pressed != Control::seek
+                                                       ? frame.live->position
+                                                       : frame.progress * frame.duration));
+                    timestamp(frame.width - 54, static_cast<int>(frame.duration));
                 }
-                controls(frame,expanded,origin);
-                if (frame.hover==Control::audio && frame.volume>=0) {
-                    pill(frame.width-66,152,42,3,0.22f*expanded);
-                    if (frame.volume) pill(frame.width-66,152,42*frame.volume/100.f,3,expanded);
+                controls(frame, expanded, origin);
+                if (frame.hover == Control::audio && frame.volume >= 0) {
+                    pill(frame.width - 66, 152, 42, 3, 0.22f * expanded);
+                    if (frame.volume) pill(frame.width - 66, 152, 42 * frame.volume / 100.f, 3, expanded);
                 }
             }
         }
@@ -4825,7 +5267,7 @@ void Renderer::PauseRenderer() {
     resources->coverDashGapKey = -1;
     resources->satellite.Reset();
     resources->satelliteKey.reset();
-    resources->crystal->SetInput(0,nullptr);
+    resources->crystal->SetInput(0, nullptr);
     resources->backdrop.Reset();
     resources->coverBrush.Reset();
     resources->cover.Reset();
@@ -4837,10 +5279,10 @@ void Renderer::ResetRenderer() {
     retainedDevice.reset();
     paused = false;
 }
-void Renderer::ResumeRenderer(HWND window, UINT dpi,const Renderer* anchor,float surfaceWidth,float surfaceHeight) {
+void Renderer::ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor, float surfaceWidth, float surfaceHeight) {
     if ((!anchor || !anchor->resources) && !retainedDevice) retainedDevice = std::make_unique<Device>();
     auto next = std::make_unique<Resources>();
-    next->setup(window,dpi,anchor,false,surfaceWidth,surfaceHeight,retainedDevice.get());
+    next->setup(window, dpi, anchor, false, surfaceWidth, surfaceHeight, retainedDevice.get());
     resources = std::move(next);
 }
 bool Renderer::draw(const Frame& frame) {
@@ -4849,15 +5291,17 @@ bool Renderer::draw(const Frame& frame) {
         paused = false;
     }
     resources->activeTextScale = clampTextScale(frame.textScale);
-    return resources->paint(frame,captured);
+    return resources->paint(frame, captured);
 }
-float Renderer::compactWidth(const Frame& frame) { return resources->compactWidth(frame); }
-std::wstring Renderer::preview(const Frame& frame,const std::optional<ProgressPreview>& progress) {
-    if (resources && !paused) return resources->preview(frame,progress);
+float Renderer::compactWidth(const Frame& frame) {
+    return resources->compactWidth(frame);
+}
+std::wstring Renderer::preview(const Frame& frame, const std::optional<ProgressPreview>& progress) {
+    if (resources && !paused) return resources->preview(frame, progress);
     if (!progress && !frame.layoutPreview) return {};
     if (!retainedDevice) retainedDevice = std::make_unique<Device>();
     Resources offscreen;
-    offscreen.setup(nullptr,144,nullptr,frame.layoutPreview,canvasWidth,canvasHeight,retainedDevice.get());
-    return offscreen.preview(frame,progress);
+    offscreen.setup(nullptr, 144, nullptr, frame.layoutPreview, canvasWidth, canvasHeight, retainedDevice.get());
+    return offscreen.preview(frame, progress);
 }
-}
+} // namespace island

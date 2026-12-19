@@ -8,13 +8,14 @@
 
 namespace island {
 using namespace Microsoft::WRL;
-constexpr GUID crystalId{0xa671b346,0x61fb,0x4f59,{0x91,0x44,0x92,0x14,0x8f,0x82,0x94,0xbc}};
-constexpr GUID shaderId{0x0ea8ac93,0x30d4,0x4313,{0x89,0x14,0x26,0x67,0x81,0x91,0x20,0x54}};
+constexpr GUID crystalId{0xa671b346, 0x61fb, 0x4f59, {0x91, 0x44, 0x92, 0x14, 0x8f, 0x82, 0x94, 0xbc}};
+constexpr GUID shaderId{0x0ea8ac93, 0x30d4, 0x4313, {0x89, 0x14, 0x26, 0x67, 0x81, 0x91, 0x20, 0x54}};
 
 class Crystal final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, ID2D1EffectImpl,
-    ChainInterfaces<ID2D1DrawTransform, ID2D1Transform, ID2D1TransformNode>> {
+                                          ChainInterfaces<ID2D1DrawTransform, ID2D1Transform, ID2D1TransformNode>> {
     ComPtr<ID2D1DrawInfo> info;
     CrystalParams params{};
+
 public:
     static HRESULT CALLBACK create(IUnknown** output) {
         auto instance = Make<Crystal>();
@@ -49,13 +50,14 @@ public:
         return info->SetPixelShader(shaderId);
     }
     IFACEMETHODIMP_(UINT32) GetInputCount() const override { return 1; }
-    IFACEMETHODIMP MapOutputRectToInputRects(const D2D1_RECT_L* output, D2D1_RECT_L* inputs, UINT32 count) const override {
+    IFACEMETHODIMP MapOutputRectToInputRects(const D2D1_RECT_L* output, D2D1_RECT_L* inputs,
+                                             UINT32 count) const override {
         if (count != 1) return E_INVALIDARG;
         inputs[0] = *output;
         return S_OK;
     }
     IFACEMETHODIMP MapInputRectsToOutputRect(const D2D1_RECT_L* inputs, const D2D1_RECT_L*, UINT32 count,
-                                              D2D1_RECT_L* output, D2D1_RECT_L* opaque) override {
+                                             D2D1_RECT_L* output, D2D1_RECT_L* opaque) override {
         if (count != 1) return E_INVALIDARG;
         *output = inputs[0];
         *opaque = {};
@@ -82,4 +84,4 @@ void createCrystal(ID2D1Factory1* factory, ID2D1DeviceContext* context, ID2D1Eff
     check(factory->RegisterEffectFromString(crystalId, xml, &binding, 1, Crystal::create));
     check(context->CreateEffect(crystalId, effect));
 }
-}
+} // namespace island

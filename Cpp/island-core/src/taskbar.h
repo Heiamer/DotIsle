@@ -39,11 +39,8 @@ struct TaskbarProbe {
     std::optional<RECT> appIcons;
 
     bool operator==(const TaskbarProbe& other) const noexcept {
-        return hwnd == other.hwnd &&
-            rectEquals(taskbar, other.taskbar) &&
-            optionalRectEquals(tray, other.tray) &&
-            centered == other.centered &&
-            optionalRectEquals(appIcons, other.appIcons);
+        return hwnd == other.hwnd && rectEquals(taskbar, other.taskbar) && optionalRectEquals(tray, other.tray) &&
+               centered == other.centered && optionalRectEquals(appIcons, other.appIcons);
     }
 };
 
@@ -86,23 +83,13 @@ bool fullscreenFrame(RECT bounds, RECT monitor, bool captionedMaximized);
 TaskbarSpaceTier classifyTaskbarSpace(double availableWidthDp);
 
 /// 计算任务栏微条与展开卡的停靠位置、空间分级与画布内水平中心。
-DockPlacement computeDockPlacement(
-    const TaskbarProbe& probe,
-    std::wstring_view alignMode,
-    double positionPct,
-    double hostWidthDp,
-    double capsuleWidthDp,
-    double cardWidthDp,
-    double scale,
-    bool autoAvoidIcons = true);
+DockPlacement computeDockPlacement(const TaskbarProbe& probe, std::wstring_view alignMode, double positionPct,
+                                   double hostWidthDp, double capsuleWidthDp, double cardWidthDp, double scale,
+                                   bool autoAvoidIcons = true);
 
 /// 根据停靠参数生成画布内微条（含 0px 贴边命中盒）和展开卡矩形。
-TaskbarGeometry computeTaskbarGeometry(
-    const DockPlacement& dock,
-    bool isTopDock,
-    float capsuleWidthDp,
-    float cardWidthDp = 404.f,
-    float cardHeightDp = 168.f);
+TaskbarGeometry computeTaskbarGeometry(const DockPlacement& dock, bool isTopDock, float capsuleWidthDp,
+                                       float cardWidthDp = 404.f, float cardHeightDp = 168.f);
 
 /// 返回任务栏微条右侧三枚媒体微控制按钮（上一首、播放/暂停、下一首）的局部坐标盒。
 std::array<std::pair<Control, Box>, 3> taskbarWidgetButtons(const Box& capsule);
@@ -114,7 +101,8 @@ bool isTaskbarCentered();
 bool isSystemLightTaskbar();
 
 /// 探测指定显示器上的主/副屏任务栏窗口、托盘矩形与应用图标区矩形。
-std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor, std::optional<bool> centeredOverride = std::nullopt);
+std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor,
+                                                   std::optional<bool> centeredOverride = std::nullopt);
 
 /// 检查任务栏模式下是否应抑制显示（自动隐藏仅剩窄条或前台全屏覆盖）。
 bool shouldSuppressTaskbar(HMONITOR monitor, const std::optional<TaskbarProbe>& probe, HWND selfWindow);

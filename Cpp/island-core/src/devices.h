@@ -10,13 +10,13 @@ struct DeviceEntry {
     DeviceKind kind;
     Text label;
 };
-using Devices = std::map<Text,DeviceEntry>;
+using Devices = std::map<Text, DeviceEntry>;
 
 struct DeviceConfig {
     bool active = false;
     bool remindersEnabled = false;
     bool disconnectEnabled = false;
-    std::array<bool,9> kinds{};
+    std::array<bool, 9> kinds{};
     bool operator==(const DeviceConfig&) const = default;
     static DeviceConfig fromSettings(const Object& settings, bool active);
 };
@@ -24,7 +24,7 @@ struct DeviceConfig {
 struct DeviceQueue {
     Devices baseline;
     std::deque<Activity> alerts;
-    void reconcile(Devices current,bool disconnect);
+    void reconcile(Devices current, bool disconnect);
 };
 
 struct DeviceWatch {
@@ -33,13 +33,14 @@ struct DeviceWatch {
     ~DeviceWatch();
     void stop();
     void dirty(ULONGLONG now = GetTickCount64());
-    void poll(HWND window,const DeviceConfig& config,ULONGLONG now);
-    void poll(HWND window,const Object& settings,bool active,ULONGLONG now);
-    bool active() const { return listener!=nullptr; }
+    void poll(HWND window, const DeviceConfig& config, ULONGLONG now);
+    void poll(HWND window, const Object& settings, bool active, ULONGLONG now);
+    bool active() const { return listener != nullptr; }
     std::optional<ULONGLONG> nextDue() const { return due; }
     uint64_t scanCount() const { return scans; }
     void setScanner(Scanner scanner) { customScanner = std::move(scanner); }
     DeviceQueue queue;
+
 private:
     struct Listener;
     std::unique_ptr<Listener> listener;
@@ -47,6 +48,6 @@ private:
     uint64_t scans = 0;
     Scanner customScanner;
 };
-Activity deviceCard(DeviceKind kind,View label,bool connected);
+Activity deviceCard(DeviceKind kind, View label, bool connected);
 DeviceKind previewKind(View key);
-}
+} // namespace island

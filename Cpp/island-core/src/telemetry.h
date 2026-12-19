@@ -86,7 +86,8 @@ public:
     TelemetryWorker(const TelemetryWorker&) = delete;
     TelemetryWorker& operator=(const TelemetryWorker&) = delete;
 
-    void start(HWND hostWindow, HANDLE externalStop, HANDLE notifyEvent, TelemetryConfig initialConfig, Hooks hooks = {});
+    void start(HWND hostWindow, HANDLE externalStop, HANDLE notifyEvent, TelemetryConfig initialConfig,
+               Hooks hooks = {});
     void stop();
     void updateConfig(TelemetryConfig nextConfig);
     void notifyDevicesChanged();

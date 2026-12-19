@@ -1,4 +1,5 @@
 """Measure the visible native control center and its owning island separately."""
+
 import argparse
 import ctypes as c
 import json
@@ -11,11 +12,12 @@ from types import SimpleNamespace
 
 from benchmark_idle_reminders import sample
 from verify_pomodoro import Runtime
-from verify_unified_center import children, host, wait, user, widget_windows, WindowCallback
+from verify_unified_center import WindowCallback, children, host, user, wait, widget_windows
 
 
 def center_window(pid):
     found = []
+
     @WindowCallback
     def collect(hwnd, _):
         owner = w.DWORD()
@@ -25,6 +27,7 @@ def center_window(pid):
         if owner.value == pid and user.IsWindowVisible(hwnd) and '控制中心' in title.value:
             found.append(hwnd)
         return True
+
     user.EnumWindows(collect, 0)
     return found[0] if found else None
 
@@ -42,7 +45,7 @@ def hide_center(window):
     point = (y << 16) | x
     for message, flags in [(0x200, 0), (0x201, 1), (0x202, 0)]:
         assert user.PostMessageW(w.HWND(surface), message, flags, point), c.WinError(c.get_last_error())
-        time.sleep(.06)
+        time.sleep(0.06)
 
 
 def benchmark(runtime, root, mode, seconds, cycles=0, recreate=False, widgets=False, exit_idle=False):
@@ -55,8 +58,13 @@ def benchmark(runtime, root, mode, seconds, cycles=0, recreate=False, widgets=Fa
         app.write_settings()
         settings = app.data / 'settings.json'
         state = json.loads(settings.read_text(encoding='utf-8'))
-        state.update(StartupSignatureEnabled=False, StartupGreetingEnabled=False, WeatherCity='上海',
-                     WeatherAlertsEnabled=False, AllowedSources=['LyricIsland.Verify13'])
+        state.update(
+            StartupSignatureEnabled=False,
+            StartupGreetingEnabled=False,
+            WeatherCity='上海',
+            WeatherAlertsEnabled=False,
+            AllowedSources=['LyricIsland.Verify13'],
+        )
         settings.write_text(json.dumps(state), encoding='utf-8')
         version = json.loads((app.runtime / 'Assets/RuntimeFiles.json').read_text(encoding='utf-8'))['version']
         (app.data / 'center-release-notes.json').write_text(json.dumps(dict(version=version)), encoding='utf-8')
@@ -110,10 +118,14 @@ def benchmark(runtime, root, mode, seconds, cycles=0, recreate=False, widgets=Fa
                 if widgets:
                     assert len(widget_windows(renderer)) == 1
                 rows.append(samples())
-            return {name: dict(privateBytes=statistics.median(r[n][1] for r in rows),
-                               workingSetBytes=statistics.median(r[n][2] for r in rows),
-                               cpuMsPerSecond=(rows[-1][n][0] - begin[n][0]) / seconds)
-                    for n, name in enumerate(('center', 'island'))}
+            return {
+                name: dict(
+                    privateBytes=statistics.median(r[n][1] for r in rows),
+                    workingSetBytes=statistics.median(r[n][2] for r in rows),
+                    cpuMsPerSecond=(rows[-1][n][0] - begin[n][0]) / seconds,
+                )
+                for n, name in enumerate(('center', 'island'))
+            }
 
         result = dict(islandBeforeOpen=before[1:], firstWindowMs=startup_ms, overview=phase())
         if warm_center is not None:
@@ -152,8 +164,16 @@ def benchmark(runtime, root, mode, seconds, cycles=0, recreate=False, widgets=Fa
             assert (reopened != window) == (recreate or exit_idle)
             window = reopened
             wait(lambda: not app.request('state')['pendingPage'], 'reopened page acknowledged', seconds=8)
-            result['cycles'].append(dict(hidden=hidden, reopened=phase(), reopenMs=reopen_ms,
-                                         recreated=recreate or exit_idle, processExited=exit_idle, requestedPage=page))
+            result['cycles'].append(
+                dict(
+                    hidden=hidden,
+                    reopened=phase(),
+                    reopenMs=reopen_ms,
+                    recreated=recreate or exit_idle,
+                    processExited=exit_idle,
+                    requestedPage=page,
+                )
+            )
         assert app.request('prepareUpdateExit')['success']
         app.process.wait(timeout=20)
         return result
@@ -186,12 +206,22 @@ if __name__ == '__main__':
         parser.error('The center must stay resident while a desktop widget is present')
     args.report.parent.mkdir(parents=True, exist_ok=True)
     results = {}
-    variants = [('baseline', args.baseline), ('candidate', args.runtime)] if args.baseline else [('candidate', args.runtime)]
+    variants = (
+        [('baseline', args.baseline), ('candidate', args.runtime)] if args.baseline else [('candidate', args.runtime)]
+    )
     for trial in range(args.runs):
-        for label, runtime in (variants if trial % 2 == 0 else variants[::-1]):
+        for label, runtime in variants if trial % 2 == 0 else variants[::-1]:
             for mode in args.mode:
-                row = benchmark(runtime, args.report.parent / 'center-data', mode, args.seconds, args.cycles,
-                                args.recreate and label == 'candidate', args.widgets, args.exit_idle and label == 'candidate')
+                row = benchmark(
+                    runtime,
+                    args.report.parent / 'center-data',
+                    mode,
+                    args.seconds,
+                    args.cycles,
+                    args.recreate and label == 'candidate',
+                    args.widgets,
+                    args.exit_idle and label == 'candidate',
+                )
                 results.setdefault(label, {}).setdefault(mode, []).append(row)
                 args.report.write_text(json.dumps(results, indent=2), encoding='utf-8')
                 print(label, mode, row, flush=True)

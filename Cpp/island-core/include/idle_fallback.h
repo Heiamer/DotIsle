@@ -7,10 +7,10 @@ namespace island::idle {
 
 /// 媒体 -> 空闲 4 阶段状态机（任务栏模式与侧边模式全局共享）。
 enum class Phase {
-    Playing,      // 活跃播放中
-    PausedGrace,  // 暂停宽限期（保留曲目但停止波形/波浪动画）
-    Debounce,     // 会话消失/切歌防抖空窗（保持上一帧 1.5-2.0s）
-    Idle          // 确认进入空闲态，启用三级回退链
+    Playing,     // 活跃播放中
+    PausedGrace, // 暂停宽限期（保留曲目但停止波形/波浪动画）
+    Debounce,    // 会话消失/切歌防抖空窗（保持上一帧 1.5-2.0s）
+    Idle         // 确认进入空闲态，启用三级回退链
 };
 
 /// 空闲显示模式（对应 PRD §6.2 idleFallback.mode）。
@@ -31,11 +31,11 @@ enum class Source {
 /// 空闲回退策略配置（对齐 PRD §6.2 JSON Schema）。
 struct Config {
     IdleMode mode = IdleMode::FallbackChain;
-    int pauseGraceSeconds = 15;      // 0 / 15 / 30 / 60
-    int sessionDebounceMs = 1800;    // 1500..2000ms
-    int aiFailureTolerance = 2;      // 连续失败 >= 2 次才降级
+    int pauseGraceSeconds = 15;          // 0 / 15 / 30 / 60
+    int sessionDebounceMs = 1800;        // 1500..2000ms
+    int aiFailureTolerance = 2;          // 连续失败 >= 2 次才降级
     int batteryDisconnectGraceMs = 2000; // 外设全断开后延迟 2s 降级
-    bool allowWheelSwitch = true;    // 悬停滚轮临时切换可用空闲项
+    bool allowWheelSwitch = true;        // 悬停滚轮临时切换可用空闲项
 
     bool operator==(const Config&) const = default;
 };
@@ -80,10 +80,10 @@ struct Decision {
     bool wakeIconOnly = false;       // WakeIconOnly 模式下仅留唤醒图标
 
     // 展示文案与数值
-    std::wstring title;       // 主行（如 "Codex · 78%" / "WH-1000XM5 · 18%" / "CPU 22% · RAM 54%"）
-    std::wstring subtitle;    // 副行（如 "3h 12m 后重置" / 另一台设备 / 实时网速或 GPU）
-    int percent = -1;         // 0..100（供侧边竖胶囊进度微条与底部紧凑数字使用）
-    bool lowAlert = false;    // 低电量 <20% 或低额度 <15% 琥珀/红提醒
+    std::wstring title;    // 主行（如 "Codex · 78%" / "WH-1000XM5 · 18%" / "CPU 22% · RAM 54%"）
+    std::wstring subtitle; // 副行（如 "3h 12m 后重置" / 另一台设备 / 实时网速或 GPU）
+    int percent = -1;      // 0..100（供侧边竖胶囊进度微条与底部紧凑数字使用）
+    bool lowAlert = false; // 低电量 <20% 或低额度 <15% 琥珀/红提醒
 
     // 各源可用性（供设置页可视化预览 1. AI -> 2. 电量 -> 3. 性能）
     bool aiReady = false;

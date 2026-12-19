@@ -28,9 +28,7 @@ struct RectF {
     constexpr float width() const { return right - left; }
     constexpr float height() const { return bottom - top; }
 
-    constexpr bool contains(float x, float y) const {
-        return x >= left && x <= right && y >= top && y <= bottom;
-    }
+    constexpr bool contains(float x, float y) const { return x >= left && x <= right && y >= top && y <= bottom; }
 };
 
 enum class ControlId {
@@ -150,7 +148,8 @@ inline UpdaterLayout computeLayout(bool failed) {
     return layout;
 }
 
-inline UpdaterLayout computeResponsiveLayout(bool failed, float textScale, float cardW, float contentBottomRel, float footH) {
+inline UpdaterLayout computeResponsiveLayout(bool failed, float textScale, float cardW, float contentBottomRel,
+                                             float footH) {
     const float ts = std::clamp(std::isfinite(textScale) ? textScale : 1.f, 1.f, 2.f);
     const float safeCardW = std::max(kCardW, cardW);
     const float pad = 24.f;
@@ -192,7 +191,8 @@ inline UpdaterLayout computeResponsiveLayout(bool failed, float textScale, float
     const float btnTop = kCardY + btnTopRel;
 
     layout.retryBtn = {btnLeft, btnTop, btnLeft + retryW, btnTop + btnH};
-    layout.relaunchBtn = {layout.retryBtn.right + btnGap, btnTop, layout.retryBtn.right + btnGap + relaunchW, btnTop + btnH};
+    layout.relaunchBtn = {layout.retryBtn.right + btnGap, btnTop, layout.retryBtn.right + btnGap + relaunchW,
+                          btnTop + btnH};
     layout.viewLogBtn = {rightEdge - logW, btnTop, rightEdge, btnTop + btnH};
 
     float cardH = kCardHProgress;
@@ -205,7 +205,8 @@ inline UpdaterLayout computeResponsiveLayout(bool failed, float textScale, float
         layout.footerTextTop = kCardY + footTopRel;
         layout.footerTextBottom = kCardY + footBotRel;
     } else {
-        const float barRelY = std::max(kCardHProgress - 64.f, std::max(22.f + tileSize + 14.f, contentBottomRel + 16.f));
+        const float barRelY =
+            std::max(kCardHProgress - 64.f, std::max(22.f + tileSize + 14.f, contentBottomRel + 16.f));
         const float footTopRel = barRelY + 26.f;
         const float footBotRel = footTopRel + safeFootH;
         cardH = std::max(kCardHProgress, footBotRel + 14.f);
@@ -228,15 +229,15 @@ inline float clientPxToDip(int px, float dpiScale) {
 inline bool isControlEnabled(ControlId id, bool failed, bool canRetry) {
     if (!failed) return false;
     switch (id) {
-        case ControlId::retry:
-            return canRetry;
-        case ControlId::relaunch:
-        case ControlId::viewLog:
-        case ControlId::close:
-            return true;
-        case ControlId::none:
-        default:
-            return false;
+    case ControlId::retry:
+        return canRetry;
+    case ControlId::relaunch:
+    case ControlId::viewLog:
+    case ControlId::close:
+        return true;
+    case ControlId::none:
+    default:
+        return false;
     }
 }
 
@@ -273,44 +274,44 @@ inline ControlId nextFocusControl(ControlId current, bool reverse, bool canRetry
 
 inline UiCommand commandForControl(ControlId id, bool canRetry) {
     switch (id) {
-        case ControlId::retry:
-            return canRetry ? UiCommand::retry : UiCommand::none;
-        case ControlId::relaunch:
-        case ControlId::close:
-            return UiCommand::relaunch;
-        case ControlId::viewLog:
-            return UiCommand::viewLog;
-        case ControlId::none:
-        default:
-            return UiCommand::none;
+    case ControlId::retry:
+        return canRetry ? UiCommand::retry : UiCommand::none;
+    case ControlId::relaunch:
+    case ControlId::close:
+        return UiCommand::relaunch;
+    case ControlId::viewLog:
+        return UiCommand::viewLog;
+    case ControlId::none:
+    default:
+        return UiCommand::none;
     }
 }
 
 inline UiCommand handleKeyAction(KeyCode key, bool shift, RecoveryUiState& state) {
     if (!state.failed || state.relaunching) return UiCommand::none;
     switch (key) {
-        case KeyCode::escape:
-            return UiCommand::relaunch;
-        case KeyCode::tab:
-            state.focused = nextFocusControl(state.focused, shift, state.canRetry);
-            return UiCommand::none;
-        case KeyCode::left:
-            state.focused = nextFocusControl(state.focused, true, state.canRetry);
-            return UiCommand::none;
-        case KeyCode::right:
-            state.focused = nextFocusControl(state.focused, false, state.canRetry);
-            return UiCommand::none;
-        case KeyCode::enter:
-        case KeyCode::space: {
-            const ControlId target = isControlEnabled(state.focused, state.failed, state.canRetry)
-                                         ? state.focused
-                                         : defaultFocusControl(state.canRetry);
-            state.focused = target;
-            return commandForControl(target, state.canRetry);
-        }
-        case KeyCode::none:
-        default:
-            return UiCommand::none;
+    case KeyCode::escape:
+        return UiCommand::relaunch;
+    case KeyCode::tab:
+        state.focused = nextFocusControl(state.focused, shift, state.canRetry);
+        return UiCommand::none;
+    case KeyCode::left:
+        state.focused = nextFocusControl(state.focused, true, state.canRetry);
+        return UiCommand::none;
+    case KeyCode::right:
+        state.focused = nextFocusControl(state.focused, false, state.canRetry);
+        return UiCommand::none;
+    case KeyCode::enter:
+    case KeyCode::space: {
+        const ControlId target = isControlEnabled(state.focused, state.failed, state.canRetry)
+                                     ? state.focused
+                                     : defaultFocusControl(state.canRetry);
+        state.focused = target;
+        return commandForControl(target, state.canRetry);
+    }
+    case KeyCode::none:
+    default:
+        return UiCommand::none;
     }
 }
 
@@ -337,7 +338,8 @@ inline size_t resolveTargetDisplayIndex(const std::vector<MonitorCandidate>& mon
     return 0;
 }
 
-inline OverlayPlacement computeOverlayPlacement(const MonitorCandidate& monitor, float logicalW = kWinW, float logicalH = kWinH) {
+inline OverlayPlacement computeOverlayPlacement(const MonitorCandidate& monitor, float logicalW = kWinW,
+                                                float logicalH = kWinH) {
     OverlayPlacement out{};
     const uint32_t effectiveDpi = monitor.dpi >= 96 ? monitor.dpi : 96;
     out.dpiScale = std::max(1.f, static_cast<float>(effectiveDpi) / 96.f);
@@ -362,7 +364,8 @@ inline std::wstring sanitizeDisplayArg(std::wstring_view displayId) {
     for (wchar_t ch : displayId) {
         if (ch != L'"' && ch != L'\r' && ch != L'\n') clean.push_back(ch);
     }
-    while (!clean.empty() && clean.back() == L'\\') clean.pop_back();
+    while (!clean.empty() && clean.back() == L'\\')
+        clean.pop_back();
     return clean;
 }
 

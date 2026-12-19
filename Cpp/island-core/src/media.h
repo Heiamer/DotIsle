@@ -15,6 +15,7 @@ public:
     uint64_t enqueue(Control control, const Playback& current, double seconds = 0);
     std::atomic<uint64_t> receipt{};
     std::atomic<int> lockedSessionSlot{-1};
+
 private:
     struct Command {
         uint64_t id;
@@ -30,4 +31,4 @@ private:
     bool suspended = false;
     std::jthread worker;
 };
-}
+} // namespace island

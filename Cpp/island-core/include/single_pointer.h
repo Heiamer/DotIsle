@@ -22,9 +22,7 @@ struct HitBox {
     float width = 0.f;
     float height = 0.f;
 
-    constexpr bool empty() const noexcept {
-        return width <= 0.f || height <= 0.f;
-    }
+    constexpr bool empty() const noexcept { return width <= 0.f || height <= 0.f; }
 
     constexpr bool contains(float x, float y) const noexcept {
         return !empty() && x >= left && x < left + width && y >= top && y < top + height;
@@ -61,12 +59,12 @@ constexpr bool hitExpandedIslandActionMenu(float cardWidth, bool isMusic, float 
 
 /// Single-pointer action menu hit box on the collapsed side-docked capsule.
 /// Preserves the bottom 22dp satellite cycle badge when hasSatellite is true.
-constexpr HitBox sideCapsuleActionBox(float capLeft, float capTop, float capWidth, float capHeight, bool hasSatellite) noexcept {
+constexpr HitBox sideCapsuleActionBox(float capLeft, float capTop, float capWidth, float capHeight,
+                                      bool hasSatellite) noexcept {
     if (capWidth <= 0.f || capHeight < 48.f) return {};
     constexpr float zoneH = 22.f;
-    const float top = hasSatellite
-        ? std::max(capTop, capTop + capHeight - zoneH * 2.f)
-        : std::max(capTop, capTop + capHeight - zoneH);
+    const float top = hasSatellite ? std::max(capTop, capTop + capHeight - zoneH * 2.f)
+                                   : std::max(capTop, capTop + capHeight - zoneH);
     return {capLeft, top, capWidth, zoneH};
 }
 
@@ -89,13 +87,9 @@ struct IslandMenuCapabilities {
 
 /// Computes which island menu commands are enabled for the current island state.
 /// Disables move, dock, and hide commands during Card::notice or taskbar mode.
-constexpr IslandMenuCapabilities resolveIslandMenuCapabilities(
-    bool isNotice,
-    bool isTaskbarMode,
-    bool isSideDockMode,
-    bool isSideRightEdge,
-    bool floating,
-    bool dragToSideDock) noexcept {
+constexpr IslandMenuCapabilities resolveIslandMenuCapabilities(bool isNotice, bool isTaskbarMode, bool isSideDockMode,
+                                                               bool isSideRightEdge, bool floating,
+                                                               bool dragToSideDock) noexcept {
     IslandMenuCapabilities caps{};
     if (isNotice || isTaskbarMode) return caps;
     caps.canHide = true;
@@ -143,15 +137,9 @@ enum class WidgetMoveAction {
     snapBottomRight,
 };
 
-inline IntPoint computeWidgetMove(
-    WorkArea area,
-    long currentX,
-    long currentY,
-    long width,
-    long height,
-    WidgetMoveAction action,
-    long stepPx,
-    long cornerMarginPx = kWidgetCornerMarginPx) noexcept {
+inline IntPoint computeWidgetMove(WorkArea area, long currentX, long currentY, long width, long height,
+                                  WidgetMoveAction action, long stepPx,
+                                  long cornerMarginPx = kWidgetCornerMarginPx) noexcept {
     const long step = std::max<long>(1, stepPx);
     const long margin = std::max<long>(0, cornerMarginPx);
     switch (action) {
