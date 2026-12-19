@@ -236,6 +236,39 @@ int main() {
     CHECK_CONTRAST("14s2. COUI Dark sliderFill on sliderTrack", unpackRgb(wCouiDark.sliderFill),
                    unpackRgb(wCouiDark.sliderTrack), 3.0);
 
+    // 2c. COUI 17 structural metrics, inset divider rules, and sub-surface WCAG 2.2 AA contrast
+    CHECK(CouiWidgetMetrics::kOuterRadius == 20.0f && CouiWidgetMetrics::kInnerRadius == 14.0f,
+          "COUI concentric radii (20px outer / 14px inner)");
+    CHECK(CouiWidgetMetrics::kDividerInset == 16.0f && CouiWidgetMetrics::kDividerThickness == 1.0f,
+          "COUI list divider 16px inset and 1px thickness");
+    CHECK(CouiWidgetMetrics::kProgressHeight == 18.0f, "COUI 17 18px thick capsule progress bar");
+    CHECK(!CouiWidgetMetrics::shouldDrawListDivider(0, 4), "COUI divider never drawn before first row");
+    CHECK(CouiWidgetMetrics::shouldDrawListDivider(1, 4) && CouiWidgetMetrics::shouldDrawListDivider(3, 4),
+          "COUI divider drawn between interior rows");
+    CHECK(!CouiWidgetMetrics::shouldDrawListDivider(4, 4) && !CouiWidgetMetrics::shouldDrawListDivider(0, 1),
+          "COUI divider never drawn after last row or in single-row list");
+    const auto spanOk = CouiWidgetMetrics::listDividerSpan(16.0f, 324.0f);
+    CHECK(spanOk.valid() && spanOk.x0 == 32.0f && spanOk.x1 == 308.0f, "COUI divider span insets 16px on both edges");
+    const auto spanNarrow = CouiWidgetMetrics::listDividerSpan(0.0f, 28.0f);
+    CHECK(!spanNarrow.valid(), "COUI divider span safely suppresses when container <= 32px");
+    CHECK(wCouiLight.divider == 0x000000u && std::fabs(wCouiLight.dividerAlpha - 20.0f / 255.0f) < 1e-4f,
+          "couiLight divider uses #14000000");
+    CHECK(wCouiDark.divider == 0xffffffu && std::fabs(wCouiDark.dividerAlpha - 36.0f / 255.0f) < 1e-4f,
+          "couiDark divider uses #24FFFFFF");
+    CHECK(wCouiDark.textTertiary == 0x8c8c8cu, "couiDark restrained subtitle uses #8C8C8C");
+    CHECK_CONTRAST("14t. COUI Light textPrimary on surfaceContainer", unpackRgb(wCouiLight.textPrimary), kCouiLightSub,
+                   4.5);
+    CHECK_CONTRAST("14u. COUI Light textSecondary on surfaceContainer", unpackRgb(wCouiLight.textSecondary),
+                   kCouiLightSub, 4.5);
+    CHECK_CONTRAST("14v. COUI Light textTertiary on surfaceContainer", unpackRgb(wCouiLight.textTertiary),
+                   kCouiLightSub, 4.5);
+    CHECK_CONTRAST("14w. COUI Dark textPrimary on surfaceContainer", unpackRgb(wCouiDark.textPrimary), kCouiDarkSub,
+                   4.5);
+    CHECK_CONTRAST("14x. COUI Dark textSecondary on surfaceContainer", unpackRgb(wCouiDark.textSecondary), kCouiDarkSub,
+                   4.5);
+    CHECK_CONTRAST("14y. COUI Dark textTertiary on surfaceContainer", unpackRgb(wCouiDark.textTertiary), kCouiDarkSub,
+                   4.5);
+
     // -------------------------------------------------------------------------
     // 3. Consent Dialog surface tokens (consent.cpp)
     // -------------------------------------------------------------------------

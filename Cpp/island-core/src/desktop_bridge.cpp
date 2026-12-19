@@ -45,7 +45,7 @@ using namespace island;
 
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kOuterRadius = 24.f;
-constexpr float kCouiOuterRadius = 20.f;
+constexpr float kCouiOuterRadius = island::accessible::CouiWidgetMetrics::kOuterRadius;
 // Apple System Semantic Colors (Rule 4)
 constexpr uint32_t kRedLight = 0xff3b30u;
 constexpr uint32_t kRedDark = 0xff453au;
@@ -431,11 +431,12 @@ void drawSparkline(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrus
     }
 }
 
-// 4px 比例范围胶囊条 (Rule 6)；在 ColorOS 17 (COUI) 主题下自动升级为 COUI 17 粗胶囊进度条（最高 18px，纯色轨道 + 连续填充）
+// 4px 比例范围胶囊条 (Rule 6)；在 ColorOS 17 (COUI) 主题下自动升级为 COUI 17 粗胶囊进度条（最高 18px，纯色轨道 + 连续填充，无末端圆点）
 void drawRangeBar(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, float y, float w, float h,
                   float startFrac, float endFrac, const AppleTokens& tk, uint32_t fillRgb) {
     if (tk.coui) {
-        const float th = std::clamp(h, 10.f, 18.f);
+        using M = island::accessible::CouiWidgetMetrics;
+        const float th = std::clamp(h, M::kCompactProgressHeight, M::kProgressHeight);
         const float ty = y + (h - th) * 0.5f;
         const float r = th * 0.5f;
         brush->SetColor(D2D1::ColorF(tk.sliderTrack, 1.f));
@@ -445,7 +446,7 @@ void drawRangeBar(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, f
         if (e > s) {
             const float fillW = std::max(th, w * (e - s));
             const float fx = std::min(x + w - fillW, x + w * s);
-            const uint32_t activeRgb = (fillRgb == tk.accent) ? tk.sliderFill : fillRgb;
+            const uint32_t activeRgb = (fillRgb == tk.accent || fillRgb == tk.blue) ? tk.sliderFill : fillRgb;
             brush->SetColor(D2D1::ColorF(activeRgb, 1.f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(fx, ty, fx + fillW, ty + th), r, r), brush);
         }
@@ -1360,96 +1361,62 @@ std::vector<ExtensionButton> desktopPluginButtons(const Object& plugin) {
 // ---------- ColorOS 17 (COUI) 桌面小组件原语与三档网格渲染 ----------
 // 仅在用户显式选择 couiLight / couiDark（含旧配置 m3eLight / m3eDark 回退）主题时启用；既有 solidDark / solidLight 零改动。
 
-ComPtr<ID2D1PathGeometry> makeCouiAsymmetricRoundedRect(ID2D1Factory* d2d, const D2D1_RECT_F& rc, float rTL, float rTR,
-                                                        float rBR, float rBL) {
-    ComPtr<ID2D1PathGeometry> geo;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (!d2d || FAILED(d2d->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) return nullptr;
-    const float w = std::max(1.f, rc.right - rc.left);
-    const float h = std::max(1.f, rc.bottom - rc.top);
-    const float maxR = std::min(w, h) * 0.5f;
-    rTL = std::clamp(rTL, 0.f, maxR);
-    rTR = std::clamp(rTR, 0.f, maxR);
-    rBR = std::clamp(rBR, 0.f, maxR);
-    rBL = std::clamp(rBL, 0.f, maxR);
-
-    auto addCorner = [&](float endX, float endY, float r) {
-        if (r > 0.1f) {
-            D2D1_ARC_SEGMENT arc{};
-            arc.point = D2D1::Point2F(endX, endY);
-            arc.size = D2D1::SizeF(r, r);
-            arc.sweepDirection = D2D1_SWEEP_DIRECTION_CLOCKWISE;
-            arc.arcSize = D2D1_ARC_SIZE_SMALL;
-            sink->AddArc(arc);
-        } else {
-            sink->AddLine(D2D1::Point2F(endX, endY));
-        }
-    };
-
-    sink->BeginFigure(D2D1::Point2F(rc.left + rTL, rc.top), D2D1_FIGURE_BEGIN_FILLED);
-    sink->AddLine(D2D1::Point2F(rc.right - rTR, rc.top));
-    addCorner(rc.right, rc.top + rTR, rTR);
-    sink->AddLine(D2D1::Point2F(rc.right, rc.bottom - rBR));
-    addCorner(rc.right - rBR, rc.bottom, rBR);
-    sink->AddLine(D2D1::Point2F(rc.left + rBL, rc.bottom));
-    addCorner(rc.left, rc.bottom - rBL, rBL);
-    sink->AddLine(D2D1::Point2F(rc.left, rc.top + rTL));
-    addCorner(rc.left + rTL, rc.top, rTL);
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    if (FAILED(sink->Close())) return nullptr;
-    return geo;
-}
-
-void drawCouiTonalTile(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, float y, float w, float h, float r,
-                       uint32_t bgRgb, float alpha = 1.f) {
+void drawCouiGroupCard(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, float y, float w, float h,
+                       uint32_t bgRgb, float r = island::accessible::CouiWidgetMetrics::kInnerRadius,
+                       float alpha = 1.f) {
+    if (w <= 0.f || h <= 0.f) return;
+    const float rr = std::min(r, std::min(w, h) * 0.5f);
     brush->SetColor(D2D1::ColorF(bgRgb, alpha));
-    rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), r, r), brush);
+    rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), rr, rr), brush);
 }
 
-void drawCouiSegmentedTile(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, float y,
-                           float w, float h, int index, int count, uint32_t bgRgb) {
-    const float outer = 14.f;
-    const float inner = 4.f;
-    const float rTL = (index == 0) ? outer : inner;
-    const float rTR = (index == 0) ? outer : inner;
-    const float rBL = (index + 1 >= count) ? outer : inner;
-    const float rBR = (index + 1 >= count) ? outer : inner;
-    const D2D1_RECT_F rc = D2D1::RectF(x, y, x + w, y + h);
-    if (auto geo = makeCouiAsymmetricRoundedRect(d2d, rc, rTL, rTR, rBR, rBL)) {
-        brush->SetColor(D2D1::ColorF(bgRgb, 1.f));
-        rt->FillGeometry(geo.Get(), brush);
-    } else {
-        drawCouiTonalTile(rt, brush, x, y, w, h, 12.f, bgRgb);
+// COUI 17 列表行间分割线：左右严格内缩 16px，1px 柔和细线（#14000000 浅色 / #24FFFFFF 深色），首尾不画线。
+void drawCouiListDivider(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float left, float right, float y,
+                         const AppleTokens& c) {
+    using M = island::accessible::CouiWidgetMetrics;
+    const auto span = M::listDividerSpan(left, right);
+    if (!span.valid()) return;
+    brush->SetColor(D2D1::ColorF(c.divider, c.dividerAlpha));
+    rt->DrawLine(D2D1::Point2F(span.x0, y), D2D1::Point2F(span.x1, y), brush, M::kDividerThickness);
+}
+
+// COUI 17 粗胶囊进度条：全圆角连续填充（#007AFF 浅色 / #1A8CFF 深色），纯色轨道（#E5E6EA / #2C2C2E），零末端圆点。
+void drawCouiCapsuleProgress(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, float y, float w, float h,
+                             float frac, const AppleTokens& c, uint32_t overrideFillRgb = 0u) {
+    if (w <= 0.f || h <= 0.f) return;
+    const float r = h * 0.5f;
+    brush->SetColor(D2D1::ColorF(c.sliderTrack, 1.f));
+    rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), r, r), brush);
+    const float f = std::clamp(frac, 0.f, 1.f);
+    if (f > 0.001f) {
+        const float fillW = std::max(h, w * f);
+        const uint32_t fillRgb = overrideFillRgb ? overrideFillRgb : c.sliderFill;
+        brush->SetColor(D2D1::ColorF(fillRgb, 1.f));
+        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + std::min(w, fillW), y + h), r, r), brush);
     }
 }
 
-void drawCouiConnectedButtonGroup(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
-                                  const TextKit& tk, float x, float y, float w, float h,
-                                  const std::vector<std::wstring>& labels, int activeIdx, const AppleTokens& c) {
-    if (labels.empty()) return;
-    constexpr float kGap = 3.f;
-    constexpr float kInnerR = 6.f;
+// COUI 17 柔和胶囊分段操作栏：外层全圆角胶囊轨道 + 内缩选中胶囊，无 M3E 非对称内角。
+void drawCouiSegmentedBar(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const TextKit& tk, float x, float y,
+                          float w, float h, const std::vector<std::wstring>& labels, int activeIdx,
+                          const AppleTokens& c) {
+    if (labels.empty() || w <= 0.f || h <= 0.f) return;
     const float outerR = h * 0.5f;
+    drawCouiGroupCard(rt, brush, x, y, w, h, c.surfaceContainer, outerR);
+    constexpr float kInset = 3.f;
     const size_t n = labels.size();
-    const float itemW = std::max(12.f, (w - kGap * static_cast<float>(n - 1)) / static_cast<float>(n));
+    const float innerW = std::max(1.f, w - kInset * 2.f);
+    const float innerH = std::max(1.f, h - kInset * 2.f);
+    const float segW = innerW / static_cast<float>(n);
     auto fmt = tk.make(12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
     for (size_t i = 0; i < n; ++i) {
-        const float ix = x + static_cast<float>(i) * (itemW + kGap);
-        const bool isFirst = (i == 0);
-        const bool isLast = (i + 1 == n);
+        const float sx = x + kInset + static_cast<float>(i) * segW;
         const bool active = (static_cast<int>(i) == activeIdx);
-        const D2D1_RECT_F rc = D2D1::RectF(ix, y, ix + itemW, y + h);
-        const float rL = isFirst ? outerR : kInnerR;
-        const float rR = isLast ? outerR : kInnerR;
-        const uint32_t bg = active ? c.accentSolid : c.surfaceContainer;
-        const uint32_t fg = active ? c.onAccent : c.textPrimary;
-        if (auto geo = makeCouiAsymmetricRoundedRect(d2d, rc, rL, rR, rR, rL)) {
-            brush->SetColor(D2D1::ColorF(bg, 1.f));
-            rt->FillGeometry(geo.Get(), brush);
-        } else {
-            drawCouiTonalTile(rt, brush, ix, y, itemW, h, 8.f, bg);
+        if (active) {
+            drawCouiGroupCard(rt, brush, sx, y + kInset, segW, innerH, c.accentSolid, innerH * 0.5f);
         }
-        drawText(rt, brush, fmt.Get(), labels[i], rc, fg);
+        drawText(rt, brush, fmt.Get(), labels[i], D2D1::RectF(sx + 2.f, y, sx + segW - 2.f, y + h),
+                 active ? c.onAccent : c.textPrimary);
     }
 }
 
@@ -1481,18 +1448,25 @@ void drawCouiTabularText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, con
 
 bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const TextKit& tk,
                             float w, float h, const WidgetRenderData& d, const AppleTokens& c) {
+    using M = island::accessible::CouiWidgetMetrics;
+    const auto& k = d.kind;
+    if (k == L"photoFrame" || k == L"plugin") return false;
+
     const bool isWide = (w >= 260.f);
     const bool isTall = (h >= 260.f);
     const bool isSmall = (!isWide && !isTall);
-    const float pad = isTall ? 18.f : 16.f;
-    const auto& k = d.kind;
+    const float pad = isTall ? M::kPadLarge : (isWide ? M::kPadMedium : M::kPadSmall);
+    constexpr float kBarH = M::kProgressHeight;
 
-    auto fHero = tk.make(isSmall ? 44.f : 48.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
+    // COUI 17 极简文本优先字阶：清晰主次字重层级 + 等宽数字
+    auto fHero = tk.make(isSmall ? 42.f : 48.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
+    auto fHeroMd = tk.make(isSmall ? 26.f : 32.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
     auto fHeroCenter = tk.make(44.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true);
-    auto fTitle = tk.make(14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    auto fTitle = tk.make(13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    auto fRow = tk.make(13.5f, DWRITE_FONT_WEIGHT_MEDIUM);
     auto fSub = tk.make(12.f, DWRITE_FONT_WEIGHT_NORMAL);
-    auto fWhisper = tk.make(11.5f, DWRITE_FONT_WEIGHT_NORMAL);
-    auto fNumR = tk.make(14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
+    auto fSubR = tk.make(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
+    auto fNumR = tk.make(13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
     auto fNumC = tk.make(15.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true);
     auto fCenterSub = tk.make(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
 
@@ -1505,7 +1479,14 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
         auto n = reading(sys, fieldName);
         return n < 0 ? Text(L"—") : std::format(L"{:.0f}%", n);
     };
-
+    auto drawHeader = [&](View leftText, View rightText = L"", uint32_t rightCol = 0u) {
+        const float split = rightText.empty() ? (w - pad) : (w - pad - 108.f);
+        drawText(rt, brush, fTitle.Get(), leftText, D2D1::RectF(pad, pad, split, pad + 20.f), c.textSecondary);
+        if (!rightText.empty()) {
+            drawCouiTabularText(rt, brush, tk, fSubR.Get(), rightText, D2D1::RectF(split, pad, w - pad, pad + 20.f),
+                                rightCol ? rightCol : c.textTertiary);
+        }
+    };
     auto drawCouiMonthGrid = [&](float x, float top, float width, float bottom, bool compact) {
         const int first = firstWeekdayOfMonth(d.now.wYear, d.now.wMonth);
         const int days = daysInMonth(d.now.wYear, d.now.wMonth);
@@ -1535,48 +1516,48 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
                 }
                 drawCouiTabularText(rt, brush, tk, number.Get(), std::to_wstring(day),
                                     D2D1::RectF(left, cy - 9.f, right, cy + 9.f),
-                                    today ? c.onAccent : (weekend ? c.textSecondary : c.textPrimary));
+                                    today ? c.onAccent : (weekend ? c.textTertiary : c.textPrimary));
             }
         }
     };
 
-    // 1. clock (2x2 One-Glance Hero / 4x2 Split Anchor / 4x4 Top Summary + COUI Month Grid)
+    // 1. clock (2x2 Hero + 18px Capsule / 4x2 Split + Inset Calendar / 4x4 Hero Card + 18px Capsule + Calendar)
     if (k == L"clock") {
         const auto date = std::format(L"{}月{}日 · {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
+        const float secFrac = static_cast<float>(d.now.wSecond) / 60.f;
         if (isSmall) {
-            drawText(rt, brush, fTitle.Get(), title(L"本地时间"), D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
+            drawHeader(title(L"本地时间"), std::format(L"{:02}s", d.now.wSecond));
             drawCouiTabularText(rt, brush, tk, fHero.Get(), formatTimeHM(d.now),
-                                D2D1::RectF(pad - 1.f, 42.f, w - pad, 100.f), c.textPrimary);
-            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, d.now.wSecond / 60.f, c, c.accent);
+                                D2D1::RectF(pad - 1.f, 44.f, w - pad, 102.f), c.textPrimary);
+            drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, secFrac, c);
             return true;
         }
         if (isTall) {
-            drawCouiTonalTile(rt, brush, pad, pad, w - pad * 2.f, 114.f, 14.f, c.surfaceContainer);
+            drawCouiGroupCard(rt, brush, pad, pad, w - pad * 2.f, 114.f, c.surfaceContainer);
             drawText(rt, brush, fTitle.Get(), title(L"本地时间"),
-                     D2D1::RectF(pad + 14.f, pad + 10.f, w - pad - 14.f, pad + 30.f), c.accent);
+                     D2D1::RectF(pad + 16.f, pad + 12.f, w - pad - 16.f, pad + 32.f), c.textSecondary);
             auto bigClock = tk.make(50.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
             drawCouiTabularText(rt, brush, tk, bigClock.Get(), formatTimeHM(d.now),
-                                D2D1::RectF(pad + 12.f, pad + 30.f, w - pad - 14.f, pad + 86.f), c.textPrimary);
-            drawText(rt, brush, fSub.Get(), date, D2D1::RectF(pad + 14.f, pad + 88.f, w - pad - 14.f, pad + 108.f),
-                     c.textSecondary);
-            drawRangeBar(rt, brush, pad, pad + 122.f, w - pad * 2.f, 18.f, 0.f, d.now.wSecond / 60.f, c, c.accent);
-            drawCouiTonalTile(rt, brush, pad, pad + 148.f, w - pad * 2.f, h - pad * 2.f - 148.f, 14.f,
-                              c.surfaceContainer);
-            drawCouiMonthGrid(pad + 10.f, pad + 172.f, w - pad * 2.f - 20.f, h - pad - 10.f, true);
+                                D2D1::RectF(pad + 14.f, pad + 32.f, w - pad - 16.f, pad + 88.f), c.textPrimary);
+            drawText(rt, brush, fSub.Get(), date, D2D1::RectF(pad + 16.f, pad + 88.f, w - pad - 16.f, pad + 106.f),
+                     c.textTertiary);
+            drawCouiCapsuleProgress(rt, brush, pad, pad + 124.f, w - pad * 2.f, kBarH, secFrac, c);
+            drawCouiGroupCard(rt, brush, pad, pad + 152.f, w - pad * 2.f, h - pad * 2.f - 152.f, c.surfaceContainer);
+            drawCouiMonthGrid(pad + 12.f, pad + 176.f, w - pad * 2.f - 24.f, h - pad - 10.f, true);
             return true;
         }
-        // 4x2 Split Anchor
-        drawText(rt, brush, fTitle.Get(), title(L"本地时间"), D2D1::RectF(pad, pad, 164.f, pad + 20.f), c.accent);
-        drawCouiTabularText(rt, brush, tk, fHero.Get(), formatTimeHM(d.now), D2D1::RectF(pad - 1.f, 40.f, 168.f, 96.f),
+        drawText(rt, brush, fTitle.Get(), title(L"本地时间"), D2D1::RectF(pad, pad, 162.f, pad + 20.f),
+                 c.textSecondary);
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), formatTimeHM(d.now), D2D1::RectF(pad - 1.f, 40.f, 166.f, 96.f),
                             c.textPrimary);
-        drawRangeBar(rt, brush, pad, 102.f, 144.f, 18.f, 0.f, d.now.wSecond / 60.f, c, c.accent);
-        drawText(rt, brush, fSub.Get(), date, D2D1::RectF(pad, 126.f, 168.f, h - pad), c.textSecondary);
-        drawCouiTonalTile(rt, brush, 174.f, pad, w - 174.f - pad, h - pad * 2.f, 14.f, c.surfaceContainer);
+        drawCouiCapsuleProgress(rt, brush, pad, 102.f, 144.f, kBarH, secFrac, c);
+        drawText(rt, brush, fSub.Get(), date, D2D1::RectF(pad, 126.f, 166.f, h - pad), c.textTertiary);
+        drawCouiGroupCard(rt, brush, 174.f, pad, w - 174.f - pad, h - pad * 2.f, c.surfaceContainer);
         drawCouiMonthGrid(182.f, pad + 24.f, w - 190.f - pad, h - pad - 8.f, true);
         return true;
     }
 
-    // 2. analogClock (Zero meaningless English text; tonal dial + Chinese label)
+    // 2. analogClock (Clean matte dial + tabular digital readout)
     if (k == L"analogClock") {
         const float side = isSmall ? w : 164.f;
         const float cx = side * 0.5f, cy = side * 0.5f, r = side * 0.36f;
@@ -1594,39 +1575,71 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
         rt->DrawLine(D2D1::Point2F(cx, cy),
                      D2D1::Point2F(cx + std::sin(mAng) * r * 0.88f, cy - std::cos(mAng) * r * 0.88f), brush, 2.4f,
                      cap.Get());
-        brush->SetColor(D2D1::ColorF(c.accent, 1.f));
+        brush->SetColor(D2D1::ColorF(c.sliderFill, 1.f));
         rt->DrawLine(D2D1::Point2F(cx - std::sin(sAng) * r * 0.22f, cy + std::cos(sAng) * r * 0.22f),
                      D2D1::Point2F(cx + std::sin(sAng) * r * 0.96f, cy - std::cos(sAng) * r * 0.96f), brush, 1.6f,
                      cap.Get());
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 3.4f, 3.4f), brush);
         if (isWide) {
-            drawCouiTonalTile(rt, brush, 174.f, pad, w - 174.f - pad, h - pad * 2.f, 14.f, c.surfaceContainer);
+            drawCouiGroupCard(rt, brush, 174.f, pad, w - 174.f - pad, h - pad * 2.f, c.surfaceContainer);
             drawText(rt, brush, fTitle.Get(), title(L"模拟表盘"),
-                     D2D1::RectF(188.f, pad + 12.f, w - pad - 12.f, pad + 32.f), c.accent);
+                     D2D1::RectF(190.f, pad + 14.f, w - pad - 14.f, pad + 34.f), c.textSecondary);
             drawCouiTabularText(rt, brush, tk, fHero.Get(), formatTimeHM(d.now),
-                                D2D1::RectF(186.f, pad + 34.f, w - pad - 12.f, pad + 94.f), c.textPrimary);
+                                D2D1::RectF(188.f, pad + 36.f, w - pad - 14.f, pad + 94.f), c.textPrimary);
             const auto dt = std::format(L"{}月{}日 · {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
-            drawText(rt, brush, fSub.Get(), dt, D2D1::RectF(188.f, pad + 98.f, w - pad - 12.f, h - pad - 10.f),
-                     c.textSecondary);
+            drawText(rt, brush, fSub.Get(), dt, D2D1::RectF(190.f, pad + 98.f, w - pad - 14.f, h - pad - 10.f),
+                     c.textTertiary);
         }
         return true;
     }
 
-    // 3. calendar (2x2 Hero / 4x2 Split Anchor / 4x4 Summary + COUI Grid + Segmented Tile)
-    if (k == L"calendar" || (k == L"miniCalendar" && isTall)) {
+    // 3. calendar & miniCalendar (Text-first Hero Day / Inset Grid / Restrained Next Task)
+    if (k == L"calendar" || k == L"miniCalendar") {
         const auto month = std::format(L"{}月", d.now.wMonth);
         if (isTall) {
-            auto heading = tk.make(22.f, DWRITE_FONT_WEIGHT_BOLD);
+            auto heading = tk.make(20.f, DWRITE_FONT_WEIGHT_BOLD);
             drawText(rt, brush, heading.Get(), month + L" · " + weekdayCn(d.now.wDayOfWeek),
-                     D2D1::RectF(pad, pad, w - 92.f, pad + 30.f), c.accent);
+                     D2D1::RectF(pad, pad, w - 92.f, pad + 28.f), c.textPrimary);
             drawCouiTabularText(rt, brush, tk, fNumR.Get(), std::to_wstring(d.now.wYear),
-                                D2D1::RectF(w - 92.f, pad + 4.f, w - pad, pad + 28.f), c.textSecondary);
-            drawCouiTonalTile(rt, brush, pad, pad + 38.f, w - pad * 2.f, h - pad * 2.f - 88.f, 14.f,
-                              c.surfaceContainer);
-            drawCouiMonthGrid(pad + 10.f, pad + 66.f, w - pad * 2.f - 20.f, h - pad - 56.f, false);
-            drawCouiSegmentedTile(d2d, rt, brush, pad, h - pad - 42.f, w - pad * 2.f, 42.f, 0, 1, c.surfaceContainer);
+                                D2D1::RectF(w - 92.f, pad + 4.f, w - pad, pad + 26.f), c.textTertiary);
+            drawCouiGroupCard(rt, brush, pad, pad + 38.f, w - pad * 2.f, h - pad * 2.f - 90.f, c.surfaceContainer);
+            drawCouiMonthGrid(pad + 12.f, pad + 66.f, w - pad * 2.f - 24.f, h - pad - 58.f, false);
+            drawCouiGroupCard(rt, brush, pad, h - pad - 42.f, w - pad * 2.f, 42.f, c.surfaceContainer);
             drawText(rt, brush, fSub.Get(), nextTask(d),
-                     D2D1::RectF(pad + 14.f, h - pad - 36.f, w - pad - 14.f, h - pad - 6.f), c.textPrimary);
+                     D2D1::RectF(pad + 16.f, h - pad - 34.f, w - pad - 16.f, h - pad - 8.f), c.textPrimary);
+            return true;
+        }
+        if (k == L"miniCalendar") {
+            drawHeader(std::format(L"{}年{}月", d.now.wYear, d.now.wMonth), weekdayCn(d.now.wDayOfWeek), c.accent);
+            const float boxTop = pad + 28.f;
+            const float boxH = 68.f;
+            drawCouiGroupCard(rt, brush, pad, boxTop, w - pad * 2.f, boxH, c.surfaceContainer);
+            static constexpr const wchar_t* kWk[7]{L"日", L"一", L"二", L"三", L"四", L"五", L"六"};
+            const float innerPad = isSmall ? 6.f : 12.f;
+            const float slotW = (w - pad * 2.f - innerPad * 2.f) / 7.f;
+            const float radius = isSmall ? 9.5f : 11.f;
+            auto wkFmt = tk.make(10.f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER);
+            auto dayFmt = tk.make(isSmall ? 11.5f : 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
+                                  false, true);
+            for (int i = 0; i < 7; ++i) {
+                const float cx = pad + innerPad + slotW * (static_cast<float>(i) + 0.5f);
+                drawText(rt, brush, wkFmt.Get(), kWk[i], D2D1::RectF(cx - 12.f, boxTop + 8.f, cx + 12.f, boxTop + 24.f),
+                         c.textTertiary);
+                int dayNum = static_cast<int>(d.now.wDay) - static_cast<int>(d.now.wDayOfWeek) + i;
+                const int maxD = daysInMonth(d.now.wYear, d.now.wMonth);
+                if (dayNum < 1) dayNum += daysInMonth(d.now.wYear, d.now.wMonth == 1 ? 12 : d.now.wMonth - 1);
+                if (dayNum > maxD) dayNum -= maxD;
+                const bool isToday = (i == static_cast<int>(d.now.wDayOfWeek));
+                if (isToday) {
+                    brush->SetColor(D2D1::ColorF(c.accentSolid, 1.f));
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, boxTop + 46.f), radius, radius), brush);
+                }
+                drawCouiTabularText(rt, brush, tk, dayFmt.Get(), std::to_wstring(dayNum),
+                                    D2D1::RectF(cx - 14.f, boxTop + 37.f, cx + 14.f, boxTop + 55.f),
+                                    isToday ? c.onAccent : c.textPrimary);
+            }
+            drawText(rt, brush, fSub.Get(), nextTask(d), D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad),
+                     c.textTertiary);
             return true;
         }
         const float right = isWide ? 156.f : w - pad;
@@ -1634,19 +1647,17 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
         drawText(rt, brush, fTitle.Get(), month + L" · " + weekdayCn(d.now.wDayOfWeek),
                  D2D1::RectF(pad, pad, right, pad + 20.f), c.accent);
         drawCouiTabularText(rt, brush, tk, dayFont.Get(), std::to_wstring(d.now.wDay),
-                            D2D1::RectF(pad - 2.f, 40.f, right, 108.f), c.textPrimary);
-        drawCouiTonalTile(rt, brush, pad, h - pad - 28.f, right - pad, 28.f, 10.f, c.surfaceContainer);
-        drawText(rt, brush, fWhisper.Get(), nextTask(d),
-                 D2D1::RectF(pad + 10.f, h - pad - 24.f, right - 10.f, h - pad - 4.f), c.textSecondary);
+                            D2D1::RectF(pad - 2.f, 40.f, right, 106.f), c.textPrimary);
+        drawText(rt, brush, fSub.Get(), nextTask(d), D2D1::RectF(pad, h - pad - 20.f, right, h - pad), c.textTertiary);
         if (isWide) {
-            drawCouiTonalTile(rt, brush, 168.f, pad, w - 168.f - pad, h - pad * 2.f, 14.f, c.surfaceContainer);
+            drawCouiGroupCard(rt, brush, 168.f, pad, w - 168.f - pad, h - pad * 2.f, c.surfaceContainer);
             drawCouiMonthGrid(176.f, pad + 24.f, w - 184.f - pad, h - pad - 8.f, true);
         }
         return true;
     }
 
-    // 4. weather (2x2 Hero / 4x2 Split Anchor + Geometric Weather Tile / 4x4 Hero + Segmented Tiles)
-    if (k == L"weather") {
+    // 4. weather & daylight (Zero decorative icon boxes; zero inline colored pills; 16px-inset list dividers)
+    if (k == L"weather" || k == L"daylight") {
         auto data = d.widgetData;
         auto city = safeField(d.config, L"city");
         if (city.empty()) city = safeField(namedObj(d.snapshot, L"settings"), L"WeatherCity");
@@ -1654,17 +1665,33 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
         if (!data && (city.empty() || safeField(global, L"city") == city)) data = global;
         city = safeField(data, L"city", city);
         if (!data || !data.HasKey(L"temperature")) {
-            drawText(rt, brush, fTitle.Get(), city.empty() ? L"天气" : city, D2D1::RectF(pad, pad, w - pad, pad + 20.f),
-                     c.textPrimary);
-            drawCouiTonalTile(rt, brush, w * 0.5f - 28.f, h * 0.5f - 28.f, 56.f, 56.f, 14.f, c.primaryContainer);
-            drawGlyph(d2d, rt, brush, L"cloud", w * 0.5f, h * 0.5f, 28.f, c.onPrimaryContainer);
+            drawHeader(city.empty() ? (k == L"daylight" ? L"日照轨迹" : L"天气") : city);
+            drawCouiGroupCard(rt, brush, pad, pad + 32.f, w - pad * 2.f, h - pad * 2.f - 32.f, c.surfaceContainer);
             drawText(rt, brush, fCenterSub.Get(),
                      city.empty() ? L"待配置城市" : safeField(data, L"error", L"正在同步天气"),
-                     D2D1::RectF(pad, h - pad - 22.f, w - pad, h - pad), c.textSecondary);
+                     D2D1::RectF(pad + 12.f, pad + 32.f, w - pad - 12.f, h - pad), c.textTertiary);
             return true;
         }
         auto rise = field(data, L"sunrise", L"—"), set = field(data, L"sunset", L"—");
         Text stale = data.GetNamedBoolean(L"stale", false) ? L" · 缓存" : L"";
+        if (k == L"daylight") {
+            const int nowMin = static_cast<int>(d.now.wHour) * 60 + static_cast<int>(d.now.wMinute);
+            const int riseMin = parseClockMinutes(rise, 372);
+            const int setMin = std::max(riseMin + 60, parseClockMinutes(set, 1104));
+            const bool isDay = (nowMin >= riseMin && nowMin <= setMin);
+            const float sunFrac =
+                isDay ? (0.25f + 0.50f * (static_cast<float>(nowMin - riseMin) / static_cast<float>(setMin - riseMin)))
+                      : (nowMin < riseMin ? 0.12f : 0.88f);
+            drawHeader(title(city.empty() ? L"日照轨迹" : city + stale), isDay ? L"白昼" : L"夜间",
+                       isDay ? c.amber : c.accent);
+            drawCouiGroupCard(rt, brush, pad, pad + 28.f, w - pad * 2.f, 74.f, c.surfaceContainer);
+            drawHorizonWave(d2d, rt, brush, pad + 12.f, pad + 32.f, w - pad * 2.f - 24.f, 66.f, sunFrac, c);
+            drawCouiTabularText(rt, brush, tk, fSub.Get(), L"日出 " + rise,
+                                D2D1::RectF(pad, h - pad - 18.f, w * 0.5f, h - pad), c.textTertiary);
+            drawCouiTabularText(rt, brush, tk, fSubR.Get(), L"日落 " + set,
+                                D2D1::RectF(w * 0.5f, h - pad - 18.f, w - pad, h - pad), c.textTertiary);
+            return true;
+        }
         const int wCode = static_cast<int>(reading(data, L"code"));
         static const std::map<int, Text> conditions{{0, L"晴"},  {3, L"多云"},  {45, L"雾"},  {61, L"雨"},
                                                     {71, L"雪"}, {80, L"阵雨"}, {95, L"雷雨"}};
@@ -1680,117 +1707,123 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
 
         if (isSmall) {
             drawText(rt, brush, fTitle.Get(), city.empty() ? L"天气" : city + stale,
-                     D2D1::RectF(pad, pad, w - pad - 28.f, pad + 20.f), c.textPrimary);
-            drawGlyph(d2d, rt, brush, wGlyph, w - pad - 12.f, pad + 10.f, 20.f, glyphCol);
+                     D2D1::RectF(pad, pad, w - pad - 24.f, pad + 20.f), c.textSecondary);
+            drawGlyph(d2d, rt, brush, wGlyph, w - pad - 10.f, pad + 10.f, 18.f, glyphCol);
             drawCouiTabularText(rt, brush, tk, fHero.Get(), tempNum, D2D1::RectF(pad, 44.f, w - pad, 102.f),
                                 c.textPrimary);
-            const Text foot = hasRange ? std::format(L"{} · {:.0f}°/{:.0f}°", condText, lo, hi) : condText;
-            drawText(rt, brush, fSub.Get(), foot, D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad), c.textSecondary);
+            const Text foot = hasRange ? std::format(L"{} · {:.0f}° / {:.0f}°", condText, lo, hi) : condText;
+            drawCouiTabularText(rt, brush, tk, fSub.Get(), foot, D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad),
+                                c.textTertiary);
             return true;
         }
         if (isTall) {
-            drawText(rt, brush, fTitle.Get(), city.empty() ? L"天气" : city + stale,
-                     D2D1::RectF(pad, pad, w - pad, pad + 22.f), c.accent);
+            drawHeader(city.empty() ? L"天气" : city + stale, condText, c.textSecondary);
             auto bigTemp = tk.make(64.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
-            drawCouiTabularText(rt, brush, tk, bigTemp.Get(), tempNum, D2D1::RectF(pad, 44.f, w - 108.f, 124.f),
+            drawCouiTabularText(rt, brush, tk, bigTemp.Get(), tempNum, D2D1::RectF(pad, 44.f, w - pad - 56.f, 120.f),
                                 c.textPrimary);
-            drawCouiTonalTile(rt, brush, w - pad - 82.f, 44.f, 82.f, 82.f, 14.f, c.primaryContainer);
-            drawGlyph(d2d, rt, brush, wGlyph, w - pad - 41.f, 85.f, 38.f, c.onPrimaryContainer);
-            drawText(rt, brush, fTitle.Get(), condText, D2D1::RectF(pad, 130.f, w - pad, 152.f), c.textPrimary);
+            drawGlyph(d2d, rt, brush, wGlyph, w - pad - 24.f, 82.f, 34.f, glyphCol);
             if (hasRange) {
-                drawRangeBar(rt, brush, pad, 158.f, w - pad * 2.f, 18.f, 0.f, tempPos, c, c.accent);
-                drawText(rt, brush, fSub.Get(), std::format(L"最低 {:.0f}°", lo),
-                         D2D1::RectF(pad, 182.f, w * 0.5f, 202.f), c.textSecondary);
+                drawCouiTabularText(rt, brush, tk, fSub.Get(), std::format(L"最低 {:.0f}°", lo),
+                                    D2D1::RectF(pad, 134.f, w * 0.5f, 154.f), c.textTertiary);
                 drawCouiTabularText(rt, brush, tk, fNumR.Get(), std::format(L"最高 {:.0f}°", hi),
-                                    D2D1::RectF(w * 0.5f, 182.f, w - pad, 202.f), c.textSecondary);
+                                    D2D1::RectF(w * 0.5f, 134.f, w - pad, 154.f), c.textPrimary);
+                drawCouiCapsuleProgress(rt, brush, pad, 160.f, w - pad * 2.f, kBarH, tempPos, c);
             }
-            const float listTop = 212.f;
-            const float rowH = 50.f;
-            drawCouiSegmentedTile(d2d, rt, brush, pad, listTop, w - pad * 2.f, rowH, 0, 2, c.surfaceContainer);
-            drawText(rt, brush, fTitle.Get(), L"日出时间",
-                     D2D1::RectF(pad + 14.f, listTop + 14.f, w * 0.5f, listTop + 36.f), c.textSecondary);
+            const float listTop = 198.f;
+            const float listH = h - listTop - pad;
+            const float rowH = listH * 0.5f;
+            drawCouiGroupCard(rt, brush, pad, listTop, w - pad * 2.f, listH, c.surfaceContainer);
+            drawText(rt, brush, fRow.Get(), L"日出时间", D2D1::RectF(pad + 16.f, listTop, w * 0.5f, listTop + rowH),
+                     c.textSecondary);
             drawCouiTabularText(rt, brush, tk, fNumR.Get(), rise,
-                                D2D1::RectF(w * 0.5f, listTop + 14.f, w - pad - 14.f, listTop + 36.f), c.textPrimary);
-            drawCouiSegmentedTile(d2d, rt, brush, pad, listTop + rowH + 4.f, w - pad * 2.f, rowH, 1, 2,
-                                  c.surfaceContainer);
-            drawText(rt, brush, fTitle.Get(), L"日落时间",
-                     D2D1::RectF(pad + 14.f, listTop + rowH + 18.f, w * 0.5f, listTop + rowH + 40.f), c.textSecondary);
+                                D2D1::RectF(w * 0.5f, listTop, w - pad - 16.f, listTop + rowH), c.textPrimary);
+            drawCouiListDivider(rt, brush, pad, w - pad, listTop + rowH, c);
+            drawText(rt, brush, fRow.Get(), L"日落时间",
+                     D2D1::RectF(pad + 16.f, listTop + rowH, w * 0.5f, listTop + listH), c.textSecondary);
             drawCouiTabularText(rt, brush, tk, fNumR.Get(), set,
-                                D2D1::RectF(w * 0.5f, listTop + rowH + 18.f, w - pad - 14.f, listTop + rowH + 40.f),
-                                c.textPrimary);
+                                D2D1::RectF(w * 0.5f, listTop + rowH, w - pad - 16.f, listTop + listH), c.textPrimary);
             return true;
         }
-        // 4x2 Split Anchor
+        // 4x2 Split Anchor: Left temperature hero + 18px range capsule; Right clean inset sunrise/sunset card
         drawText(rt, brush, fTitle.Get(), city.empty() ? L"天气" : city + stale,
-                 D2D1::RectF(pad, pad, 186.f, pad + 20.f), c.accent);
-        drawCouiTabularText(rt, brush, tk, fHero.Get(), tempNum, D2D1::RectF(pad, 38.f, 186.f, 94.f), c.textPrimary);
-        drawText(rt, brush, fSub.Get(), hasRange ? std::format(L"{} · {:.0f}° / {:.0f}°", condText, lo, hi) : condText,
-                 D2D1::RectF(pad, 96.f, 192.f, 116.f), c.textSecondary);
-        if (hasRange) drawRangeBar(rt, brush, pad, h - pad - 18.f, 166.f, 18.f, 0.f, tempPos, c, c.accent);
-        // Right: Geometric Weather Container (14px COUI tonal card)
-        const float rx = 198.f;
+                 D2D1::RectF(pad, pad, 184.f, pad + 20.f), c.textSecondary);
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), tempNum, D2D1::RectF(pad, 38.f, 184.f, 94.f), c.textPrimary);
+        drawCouiTabularText(rt, brush, tk, fSub.Get(),
+                            hasRange ? std::format(L"{} · {:.0f}° / {:.0f}°", condText, lo, hi) : condText,
+                            D2D1::RectF(pad, 96.f, 184.f, 114.f), c.textTertiary);
+        if (hasRange) drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, 166.f, kBarH, tempPos, c);
+        const float rx = 196.f;
         const float rw = w - rx - pad;
-        drawCouiTonalTile(rt, brush, rx, pad, rw, 60.f, 14.f, c.primaryContainer);
-        drawGlyph(d2d, rt, brush, wGlyph, rx + rw * 0.5f, pad + 30.f, 28.f, c.onPrimaryContainer);
-        drawCouiTonalTile(rt, brush, rx, pad + 66.f, rw, h - pad * 2.f - 66.f, 14.f, c.surfaceContainer);
-        drawText(rt, brush, fWhisper.Get(), L"日出", D2D1::RectF(rx + 10.f, pad + 72.f, rx + 50.f, pad + 92.f),
-                 c.textSecondary);
+        const float rh = h - pad * 2.f;
+        drawCouiGroupCard(rt, brush, rx, pad, rw, rh, c.surfaceContainer);
+        drawGlyph(d2d, rt, brush, wGlyph, rx + 24.f, pad + 24.f, 20.f, glyphCol);
+        drawText(rt, brush, fRow.Get(), condText, D2D1::RectF(rx + 42.f, pad + 14.f, w - pad - 14.f, pad + 34.f),
+                 c.textPrimary);
+        drawCouiListDivider(rt, brush, rx, rx + rw, pad + 48.f, c);
+        drawText(rt, brush, fSub.Get(), L"日出", D2D1::RectF(rx + 16.f, pad + 56.f, rx + 56.f, pad + 78.f),
+                 c.textTertiary);
         drawCouiTabularText(rt, brush, tk, fNumR.Get(), rise,
-                            D2D1::RectF(rx + 46.f, pad + 72.f, w - pad - 10.f, pad + 92.f), c.textPrimary);
-        drawText(rt, brush, fWhisper.Get(), L"日落", D2D1::RectF(rx + 10.f, pad + 98.f, rx + 50.f, pad + 118.f),
-                 c.textSecondary);
+                            D2D1::RectF(rx + 52.f, pad + 56.f, w - pad - 16.f, pad + 78.f), c.textPrimary);
+        drawCouiListDivider(rt, brush, rx, rx + rw, pad + 88.f, c);
+        drawText(rt, brush, fSub.Get(), L"日落", D2D1::RectF(rx + 16.f, pad + 96.f, rx + 56.f, pad + 118.f),
+                 c.textTertiary);
         drawCouiTabularText(rt, brush, tk, fNumR.Get(), set,
-                            D2D1::RectF(rx + 46.f, pad + 98.f, w - pad - 10.f, pad + 118.f), c.textPrimary);
+                            D2D1::RectF(rx + 52.f, pad + 96.f, w - pad - 16.f, pad + 118.f), c.textPrimary);
         return true;
     }
 
-    // 5. music (2x2 Hero / 4x2 Split Anchor + Connected Button Group / 4x4 Summary + Connected Button Group)
+    // 5. music (Text-first header, zero oversized icon box, 18px capsule progress, COUI soft-pill segmented transport)
     if (k == L"music") {
         auto m = namedObj(d.snapshot, L"media");
         Text track = safeField(m, L"title", L"未在播放");
         Text artist = safeField(m, L"artist", L"音乐播放器");
-        bool playing = m && m.GetNamedBoolean(L"playing", false);
-        double duration = reading(m, L"duration");
-        double progress = duration > 0 ? std::clamp(reading(m, L"position") / duration, 0., 1.) : 0;
+        const bool playing = m && m.GetNamedBoolean(L"playing", false);
+        const double duration = reading(m, L"duration");
+        const double pos = reading(m, L"position");
+        const float progress = duration > 0 ? static_cast<float>(std::clamp(pos / duration, 0., 1.)) : 0.f;
         const std::vector<std::wstring> transportLabels = {L"上一首", playing ? L"暂停" : L"播放", L"下一首"};
         if (isSmall) {
-            drawCouiTonalTile(rt, brush, pad, pad, 48.f, 48.f, 14.f, c.primaryContainer);
-            drawGlyph(d2d, rt, brush, L"note", pad + 24.f, pad + 24.f, 20.f, c.onPrimaryContainer);
-            drawCouiTonalTile(rt, brush, w - pad - 34.f, pad, 34.f, 34.f, 17.f,
-                              playing ? c.accentSolid : c.surfaceContainer);
+            drawText(rt, brush, fTitle.Get(), playing ? L"正在播放" : L"音乐",
+                     D2D1::RectF(pad, pad + 6.f, w - pad - 42.f, pad + 26.f), playing ? c.accent : c.textSecondary);
+            drawCouiGroupCard(rt, brush, w - pad - 34.f, pad, 34.f, 34.f, playing ? c.accentSolid : c.surfaceContainer,
+                              17.f);
             drawGlyph(d2d, rt, brush, playing ? L"pause" : L"play", w - pad - 17.f, pad + 17.f, 12.f,
                       playing ? c.onAccent : c.textPrimary);
-            drawText(rt, brush, fTitle.Get(), track, D2D1::RectF(pad, 74.f, w - pad, 96.f), c.textPrimary);
-            drawText(rt, brush, fWhisper.Get(), artist, D2D1::RectF(pad, 96.f, w - pad, 114.f), c.textSecondary);
-            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, static_cast<float>(progress), c,
-                         c.accent);
+            auto fTrack = tk.make(16.f, DWRITE_FONT_WEIGHT_BOLD);
+            drawText(rt, brush, fTrack.Get(), track, D2D1::RectF(pad, 62.f, w - pad, 86.f), c.textPrimary);
+            drawText(rt, brush, fSub.Get(), artist, D2D1::RectF(pad, 88.f, w - pad, 108.f), c.textTertiary);
+            drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, progress, c);
             return true;
         }
         if (isTall) {
-            drawCouiTonalTile(rt, brush, pad, pad, w - pad * 2.f, 134.f, 14.f, c.primaryContainer);
-            drawGlyph(d2d, rt, brush, L"note", w * 0.5f, pad + 67.f, 42.f, c.onPrimaryContainer);
-            auto heading = tk.make(18.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
-            drawText(rt, brush, heading.Get(), track, D2D1::RectF(pad, 162.f, w - pad, 190.f), c.textPrimary);
-            drawText(rt, brush, fCenterSub.Get(), artist, D2D1::RectF(pad, 192.f, w - pad, 212.f), c.textSecondary);
-            drawRangeBar(rt, brush, pad, 224.f, w - pad * 2.f, 18.f, 0.f, static_cast<float>(progress), c, c.accent);
-            drawCouiConnectedButtonGroup(d2d, rt, brush, tk, pad, h - pad - 44.f, w - pad * 2.f, 44.f, transportLabels,
-                                         playing ? 1 : -1, c);
+            drawHeader(playing ? L"正在播放" : L"音乐", duration > 0 ? std::format(L"{:.0f}%", progress * 100.f) : L"—",
+                       playing ? c.accent : c.textTertiary);
+            drawCouiGroupCard(rt, brush, pad, pad + 32.f, w - pad * 2.f, 146.f, c.surfaceContainer);
+            auto fTrackLg = tk.make(22.f, DWRITE_FONT_WEIGHT_BOLD);
+            drawText(rt, brush, fTrackLg.Get(), track, D2D1::RectF(pad + 18.f, pad + 60.f, w - pad - 18.f, pad + 92.f),
+                     c.textPrimary);
+            drawText(rt, brush, fRow.Get(), artist, D2D1::RectF(pad + 18.f, pad + 98.f, w - pad - 18.f, pad + 122.f),
+                     c.textSecondary);
+            drawText(rt, brush, fSub.Get(), playing ? L"当前音源已连接" : L"点击下方控制播放",
+                     D2D1::RectF(pad + 18.f, pad + 132.f, w - pad - 18.f, pad + 154.f), c.textTertiary);
+            drawCouiCapsuleProgress(rt, brush, pad, pad + 198.f, w - pad * 2.f, kBarH, progress, c);
+            drawCouiSegmentedBar(rt, brush, tk, pad, h - pad - 44.f, w - pad * 2.f, 44.f, transportLabels,
+                                 playing ? 1 : -1, c);
             return true;
         }
-        // 4x2 Split Anchor: Left Track + Thick Progress Bar, Bottom Connected Button Group
-        drawCouiTonalTile(rt, brush, pad, pad, 54.f, 54.f, 14.f, c.primaryContainer);
-        drawGlyph(d2d, rt, brush, L"note", pad + 27.f, pad + 27.f, 22.f, c.onPrimaryContainer);
-        drawText(rt, brush, fTitle.Get(), track, D2D1::RectF(pad + 66.f, pad + 5.f, w - pad, pad + 27.f),
-                 c.textPrimary);
-        drawText(rt, brush, fSub.Get(), artist, D2D1::RectF(pad + 66.f, pad + 29.f, w - pad, pad + 49.f),
-                 c.textSecondary);
-        drawRangeBar(rt, brush, pad, 80.f, w - pad * 2.f, 18.f, 0.f, static_cast<float>(progress), c, c.accent);
-        drawCouiConnectedButtonGroup(d2d, rt, brush, tk, pad, h - pad - 38.f, w - pad * 2.f, 38.f, transportLabels,
-                                     playing ? 1 : -1, c);
+        // 4x2: Text-first track/artist + 18px capsule progress + COUI segmented transport bar
+        auto fTrack = tk.make(16.f, DWRITE_FONT_WEIGHT_BOLD);
+        drawText(rt, brush, fTrack.Get(), track, D2D1::RectF(pad, pad, w - pad - 68.f, pad + 24.f), c.textPrimary);
+        drawText(rt, brush, fSubR.Get(), playing ? L"播放中" : L"已暂停",
+                 D2D1::RectF(w - pad - 68.f, pad + 2.f, w - pad, pad + 22.f), playing ? c.accent : c.textTertiary);
+        drawText(rt, brush, fSub.Get(), artist, D2D1::RectF(pad, pad + 26.f, w - pad, pad + 44.f), c.textTertiary);
+        drawCouiCapsuleProgress(rt, brush, pad, 74.f, w - pad * 2.f, kBarH, progress, c);
+        drawCouiSegmentedBar(rt, brush, tk, pad, h - pad - 38.f, w - pad * 2.f, 38.f, transportLabels, playing ? 1 : -1,
+                             c);
         return true;
     }
 
-    // 6. system (2x2 Single Focus CPU Hero / 4x2 Split Anchor + 2x2 Sub-Tiles / 4x4 Segmented List Tiles)
+    // 6. system (2x2 CPU Hero + 18px Capsule / 4x2 Split + 2x2 Inset Tiles / 4x4 Inset Grouped List with 16px Dividers)
     if (k == L"system") {
         struct Metric {
             View name;
@@ -1798,7 +1831,7 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
             uint32_t col;
         };
         const Metric metrics[] = {
-            {L"CPU", L"cpuPercent", c.accent},
+            {L"CPU", L"cpuPercent", c.sliderFill},
             {L"内存", L"memoryPercent", c.green},
             {L"GPU", L"gpuPercent", c.purple},
             {L"磁盘", L"diskPercent", c.orange},
@@ -1806,39 +1839,40 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
         if (isSmall) {
             const double cpu = reading(sys, L"cpuPercent");
             const Text cpuStr = cpu < 0 ? Text(L"—") : std::format(L"{:.0f}%", cpu);
-            drawText(rt, brush, fTitle.Get(), title(L"系统负载"), D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
-            drawCouiTabularText(rt, brush, tk, fHero.Get(), cpuStr, D2D1::RectF(pad, 42.f, w - pad, 100.f),
+            drawHeader(title(L"CPU 负载"));
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), cpuStr, D2D1::RectF(pad, 44.f, w - pad, 102.f),
                                 c.textPrimary);
-            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f,
-                         static_cast<float>(std::clamp(cpu / 100.0, 0.0, 1.0)), c, c.accent);
+            drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH,
+                                    static_cast<float>(std::clamp(cpu / 100.0, 0.0, 1.0)), c);
             return true;
         }
         if (isTall) {
-            drawText(rt, brush, fTitle.Get(), title(L"系统状态"), D2D1::RectF(pad, pad, w - pad, pad + 22.f), c.accent);
-            const float listTop = pad + 32.f;
-            const float gap = 4.f;
-            const float rowH = (h - listTop - pad - gap * 3.f) / 4.f;
+            drawHeader(title(L"系统状态"), L"实时负载");
+            const float listTop = pad + 30.f;
+            const float listH = h - listTop - pad;
+            const float rowH = listH / 4.f;
+            drawCouiGroupCard(rt, brush, pad, listTop, w - pad * 2.f, listH, c.surfaceContainer);
             for (int i = 0; i < 4; ++i) {
-                const float ry = listTop + static_cast<float>(i) * (rowH + gap);
+                const float ry = listTop + static_cast<float>(i) * rowH;
+                if (M::shouldDrawListDivider(i, 4)) drawCouiListDivider(rt, brush, pad, w - pad, ry, c);
                 const double val = reading(sys, metrics[i].key);
                 const Text numStr = val < 0 ? Text(L"—") : std::format(L"{:.0f}%", val);
-                drawCouiSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, 4, c.surfaceContainer);
-                drawText(rt, brush, fTitle.Get(), metrics[i].name,
-                         D2D1::RectF(pad + 14.f, ry + 8.f, pad + 110.f, ry + 28.f), c.textPrimary);
+                drawText(rt, brush, fRow.Get(), metrics[i].name,
+                         D2D1::RectF(pad + 16.f, ry + 10.f, pad + 116.f, ry + 30.f), c.textPrimary);
                 drawCouiTabularText(rt, brush, tk, fNumR.Get(), numStr,
-                                    D2D1::RectF(w - pad - 90.f, ry + 8.f, w - pad - 14.f, ry + 28.f), c.textPrimary);
-                drawRangeBar(rt, brush, pad + 14.f, ry + rowH - 22.f, w - pad * 2.f - 28.f, 14.f, 0.f,
-                             static_cast<float>(std::clamp(val / 100.0, 0.0, 1.0)), c, metrics[i].col);
+                                    D2D1::RectF(w - pad - 96.f, ry + 10.f, w - pad - 16.f, ry + 30.f), c.textPrimary);
+                drawCouiCapsuleProgress(rt, brush, pad + 16.f, ry + rowH - kBarH - 10.f, w - pad * 2.f - 32.f, kBarH,
+                                        static_cast<float>(std::clamp(val / 100.0, 0.0, 1.0)), c, metrics[i].col);
             }
             return true;
         }
-        // 4x2 Split Anchor: Left CPU Hero, Right 2x2 14px COUI Sub-Tiles
         const double cpu = reading(sys, L"cpuPercent");
         const Text cpuStr = cpu < 0 ? Text(L"—") : std::format(L"{:.0f}%", cpu);
-        drawText(rt, brush, fTitle.Get(), title(L"系统状态"), D2D1::RectF(pad, pad, 148.f, pad + 20.f), c.accent);
+        drawText(rt, brush, fTitle.Get(), title(L"系统状态"), D2D1::RectF(pad, pad, 148.f, pad + 20.f),
+                 c.textSecondary);
         drawCouiTabularText(rt, brush, tk, fHero.Get(), cpuStr, D2D1::RectF(pad, 40.f, 152.f, 98.f), c.textPrimary);
-        drawRangeBar(rt, brush, pad, h - pad - 18.f, 136.f, 18.f, 0.f,
-                     static_cast<float>(std::clamp(cpu / 100.0, 0.0, 1.0)), c, c.accent);
+        drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, 136.f, kBarH,
+                                static_cast<float>(std::clamp(cpu / 100.0, 0.0, 1.0)), c);
         const float gx = 166.f;
         const float gw = (w - gx - pad - 6.f) * 0.5f;
         const float gh = (h - pad * 2.f - 6.f) * 0.5f;
@@ -1847,10 +1881,10 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
             const float ty = pad + static_cast<float>(i / 2) * (gh + 6.f);
             const double val = reading(sys, metrics[i].key);
             const Text numStr = val < 0 ? Text(L"—") : std::format(L"{:.0f}%", val);
-            drawCouiTonalTile(rt, brush, tx, ty, gw, gh, 14.f, i == 0 ? c.primaryContainer : c.surfaceContainer);
-            drawText(rt, brush, fWhisper.Get(), metrics[i].name,
+            drawCouiGroupCard(rt, brush, tx, ty, gw, gh, i == 0 ? c.primaryContainer : c.surfaceContainer);
+            drawText(rt, brush, fSub.Get(), metrics[i].name,
                      D2D1::RectF(tx + 10.f, ty + 8.f, tx + gw - 10.f, ty + 24.f),
-                     i == 0 ? c.onPrimaryContainer : c.textSecondary);
+                     i == 0 ? c.onPrimaryContainer : c.textTertiary);
             drawCouiTabularText(rt, brush, tk, fNumC.Get(), numStr,
                                 D2D1::RectF(tx + 6.f, ty + 28.f, tx + gw - 6.f, ty + gh - 8.f),
                                 i == 0 ? c.onPrimaryContainer : c.textPrimary);
@@ -1858,7 +1892,7 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
         return true;
     }
 
-    // 7. systemPro (2x2 Hero / 4x2 & 4x4 COUI Segmented List Tiles)
+    // 7. systemPro (2x2 Hero / 4x2 & 4x4 Inset Grouped List with 16px-inset 1px Dividers)
     if (k == L"systemPro") {
         struct Row {
             const wchar_t* name;
@@ -1866,44 +1900,46 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
             Text val;
             uint32_t col;
         };
-        auto gb = reading(sys, L"memoryUsedGiB");
+        const auto gb = reading(sys, L"memoryUsedGiB");
         const Row rows[] = {
-            {L"CPU", L"cpuPercent", percent(L"cpuPercent"), c.accent},
+            {L"CPU", L"cpuPercent", percent(L"cpuPercent"), c.sliderFill},
             {L"内存", L"memoryPercent", gb < 0 ? percent(L"memoryPercent") : std::format(L"{:.1f} GiB", gb), c.green},
             {L"GPU", L"gpuPercent", percent(L"gpuPercent"), c.purple},
         };
-        drawText(rt, brush, fTitle.Get(), title(L"性能探针 Pro"), D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
+        drawHeader(title(L"性能探针 Pro"));
         if (isSmall) {
             const double cpu = reading(sys, L"cpuPercent");
-            drawCouiTabularText(rt, brush, tk, fHero.Get(), rows[0].val, D2D1::RectF(pad, 42.f, w - pad, 100.f),
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), rows[0].val, D2D1::RectF(pad, 44.f, w - pad, 102.f),
                                 c.textPrimary);
-            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f,
-                         static_cast<float>(std::clamp(cpu / 100.0, 0.0, 1.0)), c, c.accent);
+            drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH,
+                                    static_cast<float>(std::clamp(cpu / 100.0, 0.0, 1.0)), c);
             return true;
         }
-        const float listTop = pad + 30.f;
-        const float gap = 4.f;
-        const float rowH = (h - listTop - pad - gap * 2.f) / 3.f;
+        const float listTop = pad + 28.f;
+        const float listH = h - listTop - pad;
+        const float rowH = listH / 3.f;
+        drawCouiGroupCard(rt, brush, pad, listTop, w - pad * 2.f, listH, c.surfaceContainer);
         for (int i = 0; i < 3; ++i) {
-            const float ry = listTop + static_cast<float>(i) * (rowH + gap);
-            drawCouiSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, 3, c.surfaceContainer);
-            drawText(rt, brush, fSub.Get(), rows[i].name, D2D1::RectF(pad + 12.f, ry + 5.f, pad + 72.f, ry + 23.f),
-                     c.textPrimary);
+            const float ry = listTop + static_cast<float>(i) * rowH;
+            if (M::shouldDrawListDivider(i, 3)) drawCouiListDivider(rt, brush, pad, w - pad, ry, c);
+            drawText(rt, brush, fRow.Get(), rows[i].name, D2D1::RectF(pad + 16.f, ry + 4.f, pad + 84.f, ry + 22.f),
+                     c.textSecondary);
             drawCouiTabularText(rt, brush, tk, fNumR.Get(), rows[i].val,
-                                D2D1::RectF(w - pad - 96.f, ry + 5.f, w - pad - 12.f, ry + 23.f), c.textPrimary);
+                                D2D1::RectF(w - pad - 104.f, ry + 4.f, w - pad - 16.f, ry + 22.f), c.textPrimary);
             if (isTall && history[i].size() >= 2) {
-                drawSparkline(d2d, rt, brush, pad + 12.f, ry + 34.f, w - pad * 2.f - 24.f, rowH - 44.f, history[i],
+                drawSparkline(d2d, rt, brush, pad + 16.f, ry + 32.f, w - pad * 2.f - 32.f, rowH - 42.f, history[i],
                               rows[i].col);
             } else {
                 const double pct = reading(sys, rows[i].key);
-                drawRangeBar(rt, brush, pad + 12.f, ry + rowH - 14.f, w - pad * 2.f - 24.f, 10.f, 0.f,
-                             static_cast<float>(std::clamp(pct / 100.0, 0.0, 1.0)), c, rows[i].col);
+                const float barH = isTall ? kBarH : M::kCompactProgressHeight;
+                drawCouiCapsuleProgress(rt, brush, pad + 16.f, ry + rowH - barH - 4.f, w - pad * 2.f - 32.f, barH,
+                                        static_cast<float>(std::clamp(pct / 100.0, 0.0, 1.0)), c, rows[i].col);
             }
         }
         return true;
     }
 
-    // 8. todos (2x2 Hero Count / 4x2 & 4x4 Top Summary + COUI Segmented List Tiles, zero inline colored status pill)
+    // 8. todos (Inset Grouped List with 16px-inset 1px Dividers; zero inline colored status pills)
     if (k == L"todos") {
         std::vector<Object> pending;
         if (auto arr = namedArr(d.snapshot, L"todos")) {
@@ -1912,52 +1948,47 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
                 if (!obj.GetNamedBoolean(L"completed", false)) pending.push_back(obj);
             }
         }
-        drawText(rt, brush, fTitle.Get(), title(L"待办清单"), D2D1::RectF(pad, pad, w - pad - 56.f, pad + 22.f),
-                 c.accent);
-        drawCouiTabularText(rt, brush, tk, fNumR.Get(), std::to_wstring(pending.size()),
-                            D2D1::RectF(w - pad - 56.f, pad, w - pad, pad + 22.f), c.accent);
+        drawHeader(title(L"待办清单"), std::to_wstring(pending.size()), c.accent);
         if (isSmall) {
             drawCouiTabularText(rt, brush, tk, fHeroCenter.Get(), std::to_wstring(pending.size()),
                                 D2D1::RectF(pad, 48.f, w - pad, 106.f), c.textPrimary);
             const Text sub = pending.empty() ? L"暂无待办" : safeField(pending[0], L"title", L"待办事项");
-            drawText(rt, brush, fCenterSub.Get(), sub, D2D1::RectF(pad, h - pad - 22.f, w - pad, h - pad),
-                     c.textSecondary);
+            drawText(rt, brush, fCenterSub.Get(), sub, D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad),
+                     c.textTertiary);
             return true;
         }
+        const float listTop = pad + 28.f;
+        const float listH = h - listTop - pad;
+        drawCouiGroupCard(rt, brush, pad, listTop, w - pad * 2.f, listH, c.surfaceContainer);
         if (pending.empty()) {
-            drawCouiTonalTile(rt, brush, pad, pad + 32.f, w - pad * 2.f, h - pad * 2.f - 32.f, 14.f,
-                              c.surfaceContainer);
-            drawText(rt, brush, fCenterSub.Get(), L"暂无待办事项", D2D1::RectF(pad, pad + 32.f, w - pad, h - pad),
-                     c.textSecondary);
+            drawText(rt, brush, fCenterSub.Get(), L"暂无待办事项", D2D1::RectF(pad, listTop, w - pad, listTop + listH),
+                     c.textTertiary);
             return true;
         }
         const int maxRows = isTall ? 5 : 2;
         const int count = static_cast<int>(std::min<size_t>(static_cast<size_t>(maxRows), pending.size()));
-        const float listTop = pad + 32.f;
-        const float gap = 4.f;
-        const float rowH =
-            std::min(50.f, (h - listTop - pad - gap * static_cast<float>(count - 1)) / static_cast<float>(count));
+        const float rowH = listH / static_cast<float>(count);
         for (int i = 0; i < count; ++i) {
-            const float ry = listTop + static_cast<float>(i) * (rowH + gap);
+            const float ry = listTop + static_cast<float>(i) * rowH;
             const float cy = ry + rowH * 0.5f;
-            drawCouiSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, count, c.surfaceContainer);
+            if (M::shouldDrawListDivider(i, count)) drawCouiListDivider(rt, brush, pad, w - pad, ry, c);
             brush->SetColor(D2D1::ColorF(c.accent, 1.f));
-            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(pad + 18.f, cy), 6.5f, 6.5f), brush, 1.6f);
-            drawText(rt, brush, fSub.Get(), safeField(pending[static_cast<size_t>(i)], L"title", L"待办事项"),
-                     D2D1::RectF(pad + 34.f, ry + 6.f, w - pad - 12.f, ry + rowH - 6.f), c.textPrimary);
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(pad + 22.f, cy), 6.5f, 6.5f), brush, 1.6f);
+            drawText(rt, brush, fRow.Get(), safeField(pending[static_cast<size_t>(i)], L"title", L"待办事项"),
+                     D2D1::RectF(pad + 38.f, ry + 4.f, w - pad - 16.f, ry + rowH - 4.f), c.textPrimary);
             if (d.todoTargets) {
                 D2D1_MATRIX_3X2_F transform{};
                 rt->GetTransform(&transform);
                 d.todoTargets->push_back(
-                    {{(pad + 4.f) * transform._11 + transform._31, (cy - 13.f) * transform._22 + transform._32,
-                      28.f * transform._11, 26.f * transform._22},
+                    {{(pad + 6.f) * transform._11 + transform._31, (cy - 13.f) * transform._22 + transform._32,
+                      30.f * transform._11, 26.f * transform._22},
                      safeField(pending[static_cast<size_t>(i)], L"id")});
             }
         }
         return true;
     }
 
-    // 9. focus / pomodoro (2x2 Hero + 18px COUI Track / 4x2 Split Anchor + Action Button)
+    // 9. focus / pomodoro (Hero Tabular Clock + 18px Capsule Progress + COUI Action Capsule)
     if (k == L"focus" || k == L"pomodoro") {
         const bool tomato = (k == L"pomodoro");
         auto timer = activeTimer(d.snapshot);
@@ -1966,84 +1997,123 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
         const bool running = timer && timer.GetNamedBoolean(L"running", false);
         const float progress = static_cast<float>(std::clamp(reading(timer, L"progress", 0.), 0., 1.));
         const auto action = running ? L"暂停" : timer ? L"继续" : L"开始";
-        const uint32_t col = tomato ? c.red : c.accent;
-        drawText(rt, brush, fTitle.Get(), title(tomato ? L"番茄钟" : L"专注计时"),
-                 D2D1::RectF(pad, pad, w - pad, pad + 20.f), col);
+        const uint32_t barCol = tomato ? c.red : c.sliderFill;
+        const auto status =
+            timer ? safeField(timer, L"subtitle", running ? L"专注中" : L"已暂停") : std::format(L"{} 分钟", minutes);
+        drawHeader(title(tomato ? L"番茄钟" : L"专注计时"), isWide ? status : L"",
+                   running ? (tomato ? c.red : c.accent) : c.textTertiary);
         if (isSmall) {
-            drawCouiTabularText(rt, brush, tk, fHero.Get(), clock, D2D1::RectF(pad, 42.f, w - pad, 100.f),
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), clock, D2D1::RectF(pad, 44.f, w - pad, 102.f),
                                 c.textPrimary);
-            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, progress, c, col);
+            drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, progress, c, barCol);
             return true;
         }
-        drawCouiTabularText(rt, brush, tk, fHero.Get(), clock, D2D1::RectF(pad, 40.f, 196.f, 98.f), c.textPrimary);
-        drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, progress, c, col);
-        const auto status = timer ? safeField(timer, L"subtitle", running ? L"专注中" : L"已暂停")
-                                  : std::format(L"{} 分钟周期", minutes);
-        drawText(rt, brush, fSub.Get(), status, D2D1::RectF(204.f, 42.f, w - pad, 64.f), c.textSecondary);
-        drawPill(rt, brush, tk, 204.f, 70.f, 108.f, 34.f, action, running ? c.accentSolid : c.surfaceContainer, 1.f,
-                 running ? c.onAccent : c.textPrimary, 1.f, 12.5f);
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), clock, D2D1::RectF(pad, 40.f, w - pad - 108.f, 98.f),
+                            c.textPrimary);
+        // COUI capsule action button aligned with actionAt()
+        const float btnX = w - pad - 96.f;
+        const float btnY = 48.f;
+        drawCouiGroupCard(rt, brush, btnX, btnY, 96.f, 36.f, running ? c.accentSolid : c.surfaceContainer, 18.f);
+        auto fBtn = tk.make(13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
+        drawText(rt, brush, fBtn.Get(), action, D2D1::RectF(btnX, btnY, btnX + 96.f, btnY + 36.f),
+                 running ? c.onAccent : c.textPrimary);
+        drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, progress, c, barCol);
         return true;
     }
 
-    // 10. battery (2x2 Hero + 18px COUI Track / 4x2 Text-First Status + 18px COUI Track)
+    // 10. battery (Text-First Status + Bold Tabular Hero + 18px Capsule Bar)
     if (k == L"battery") {
         const int level = static_cast<int>(std::clamp(reading(sys, L"batteryPercent", 85.0), 0.0, 100.0));
         const bool charging = sys && sys.GetNamedBoolean(L"externalPower", false);
-        const uint32_t col = (level <= 20) ? c.red : (charging ? c.green : c.accent);
-        drawText(rt, brush, fTitle.Get(), title(L"电量"), D2D1::RectF(pad, pad, w - pad - 96.f, pad + 20.f), col);
+        const uint32_t barCol = (level <= 20) ? c.red : (charging ? c.green : c.sliderFill);
+        drawHeader(title(L"本机电源"), isWide ? (charging ? L"充电中" : L"电池供电") : L"",
+                   charging ? c.green : (level <= 20 ? c.red : c.textTertiary));
         drawCouiTabularText(rt, brush, tk, fHero.Get(), std::format(L"{}%", level),
-                            D2D1::RectF(pad, 42.f, w - pad, 100.f), c.textPrimary);
-        if (isWide) {
-            drawText(rt, brush, fNumR.Get(), charging ? L"充电中" : L"电池供电",
-                     D2D1::RectF(w - pad - 96.f, pad, w - pad, pad + 20.f), col);
-        }
-        drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, static_cast<float>(level) / 100.f, c,
-                     col);
+                            D2D1::RectF(pad, 44.f, w - pad, 102.f), c.textPrimary);
+        drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH,
+                                static_cast<float>(level) / 100.f, c, barCol);
         return true;
     }
 
-    // 11. waterGoal / hydration (2x2 Hero + 18px COUI Track / 4x2 Text-First Goal + 18px COUI Track)
+    // 11. wireless (Inset Grouped Device List with 16px-inset 1px Dividers)
+    if (k == L"wireless") {
+        struct Dev {
+            Text name;
+            int pct;
+        };
+        std::vector<Dev> devs;
+        if (auto devices = namedArr(d.snapshot, L"deviceBatteries")) {
+            for (auto entry : devices) {
+                if (entry.ValueType() != JsonValueType::Object) continue;
+                auto device = entry.GetObject();
+                const int level = static_cast<int>(reading(device, L"batteryPercent"));
+                if (level >= 0 && level <= 100 && device.GetNamedBoolean(L"connected", true)) {
+                    devs.push_back({field(device, L"name", L"外设"), level});
+                }
+            }
+        }
+        drawHeader(title(L"无线设备"), devs.empty() ? L"" : std::format(L"{} 台", devs.size()));
+        const float listTop = pad + 28.f;
+        const float listH = h - listTop - pad;
+        drawCouiGroupCard(rt, brush, pad, listTop, w - pad * 2.f, listH, c.surfaceContainer);
+        if (devs.empty()) {
+            drawText(rt, brush, fCenterSub.Get(), L"暂无已连设备", D2D1::RectF(pad, listTop, w - pad, listTop + listH),
+                     c.textTertiary);
+            return true;
+        }
+        const int count = static_cast<int>(std::min<size_t>(isSmall ? 2u : 3u, devs.size()));
+        const float rowH = listH / static_cast<float>(count);
+        for (int i = 0; i < count; ++i) {
+            const float ry = listTop + static_cast<float>(i) * rowH;
+            if (M::shouldDrawListDivider(i, count)) drawCouiListDivider(rt, brush, pad, w - pad, ry, c);
+            drawText(rt, brush, fRow.Get(), devs[static_cast<size_t>(i)].name,
+                     D2D1::RectF(pad + 16.f, ry, w - pad - 64.f, ry + rowH), c.textPrimary);
+            const int pct = devs[static_cast<size_t>(i)].pct;
+            drawCouiTabularText(rt, brush, tk, fNumR.Get(), std::format(L"{}%", pct),
+                                D2D1::RectF(w - pad - 64.f, ry, w - pad - 16.f, ry + rowH),
+                                pct <= 20 ? c.red : c.textPrimary);
+        }
+        return true;
+    }
+
+    // 12. waterGoal / hydration (Title + Right Target + Hero Intake + 18px Capsule Bar)
     if (k == L"waterGoal" || k == L"hydration") {
         auto water = namedObj(namedObj(d.snapshot, L"reminderPlugins"), L"hydration");
         const int goal = static_cast<int>(std::max(250.0, reading(water, L"dailyGoalMl", 2000.0)));
         const int drank = static_cast<int>(std::max(0.0, reading(namedObj(d.snapshot, L"hydrationToday"), L"ml", 0.0)));
         const float frac = std::clamp(static_cast<float>(drank) / static_cast<float>(goal), 0.f, 1.f);
-        drawText(rt, brush, fTitle.Get(), title(L"饮水打卡"), D2D1::RectF(pad, pad, w - pad - 120.f, pad + 20.f),
-                 c.cyan);
+        drawHeader(title(L"饮水打卡"),
+                   isWide ? std::format(L"目标 {} ml", goal) : std::format(L"{:.0f}%", frac * 100.f));
         const Text valStr = isSmall ? std::format(L"{}", drank) : std::format(L"{} ml", drank);
-        drawCouiTabularText(rt, brush, tk, fHero.Get(), valStr, D2D1::RectF(pad, 42.f, w - pad, 100.f), c.textPrimary);
-        if (isWide) {
-            drawText(rt, brush, fNumR.Get(), std::format(L"目标 {} ml", goal),
-                     D2D1::RectF(w - pad - 120.f, pad, w - pad, pad + 20.f), c.textSecondary);
-        }
-        drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, frac, c, c.cyan);
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), valStr, D2D1::RectF(pad, 44.f, w - pad, 102.f), c.textPrimary);
+        drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, frac, c);
         return true;
     }
 
-    // 12. note (2x2 / 4x2 / 4x4 COUI Note Container)
+    // 13. note (Clean Header + Inset Matte Note Surface)
     if (k == L"note") {
         auto body = safeField(d.config, L"text");
-        drawText(rt, brush, fTitle.Get(), title(L"便签"), D2D1::RectF(pad, pad, w - pad, pad + 22.f), c.accent);
-        drawCouiTonalTile(rt, brush, pad, pad + 28.f, w - pad * 2.f, h - pad * 2.f - 28.f, 14.f, c.surfaceContainer);
+        drawHeader(title(L"便签"));
+        drawCouiGroupCard(rt, brush, pad, pad + 28.f, w - pad * 2.f, h - pad * 2.f - 28.f, c.surfaceContainer);
         auto wrap = tk.make(13.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
         drawText(rt, brush, wrap.Get(), body.empty() ? L"右键编辑便签内容" : body,
-                 D2D1::RectF(pad + 12.f, pad + 38.f, w - pad - 12.f, h - pad - 10.f),
-                 body.empty() ? c.textSecondary : c.textPrimary);
+                 D2D1::RectF(pad + 16.f, pad + 40.f, w - pad - 16.f, h - pad - 12.f),
+                 body.empty() ? c.textTertiary : c.textPrimary);
         return true;
     }
 
-    // 13. worldClock (2x2 / 4x2 / 4x4 COUI Segmented List Tiles)
+    // 14. worldClock (2x2 Hero / 4x2 & 4x4 Inset Grouped List with 16px-inset 1px Dividers)
     if (k == L"worldClock") {
         auto primary = safeField(d.config, L"city");
         if (primary.empty()) primary = L"北京";
         if (isSmall) {
             SYSTEMTIME st = d.now;
             const bool ok = cityLocalTime(primary, st);
-            drawText(rt, brush, fTitle.Get(), primary, D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
+            drawHeader(primary);
             drawCouiTabularText(rt, brush, tk, fHero.Get(), ok ? formatTimeHM(st) : L"—",
                                 D2D1::RectF(pad, 44.f, w - pad, 102.f), c.textPrimary);
             drawText(rt, brush, fSub.Get(), (st.wHour >= 6 && st.wHour < 18) ? L"白昼时段" : L"夜间时段",
-                     D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad), c.textSecondary);
+                     D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad), c.textTertiary);
             return true;
         }
         std::vector<Text> cities{primary};
@@ -2052,28 +2122,26 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
             if (cities.size() >= targetCount) break;
             if (std::find(cities.begin(), cities.end(), Text(cand)) == cities.end()) cities.emplace_back(cand);
         }
-        drawText(rt, brush, fTitle.Get(), title(L"世界时钟"), D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
+        drawHeader(title(L"世界时钟"));
         const float listTop = pad + 28.f;
-        const float gap = 4.f;
+        const float listH = h - listTop - pad;
         const int n = static_cast<int>(cities.size());
-        const float rowH = (h - listTop - pad - gap * static_cast<float>(n - 1)) / static_cast<float>(n);
+        const float rowH = listH / static_cast<float>(n);
+        drawCouiGroupCard(rt, brush, pad, listTop, w - pad * 2.f, listH, c.surfaceContainer);
         for (int i = 0; i < n; ++i) {
             SYSTEMTIME st = d.now;
             const bool ok = cityLocalTime(cities[static_cast<size_t>(i)], st);
-            const float ry = listTop + static_cast<float>(i) * (rowH + gap);
-            drawCouiSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, n,
-                                  i == 0 ? c.primaryContainer : c.surfaceContainer);
-            drawText(rt, brush, fTitle.Get(), cities[static_cast<size_t>(i)],
-                     D2D1::RectF(pad + 14.f, ry + 4.f, w * 0.55f, ry + rowH - 4.f),
-                     i == 0 ? c.onPrimaryContainer : c.textPrimary);
+            const float ry = listTop + static_cast<float>(i) * rowH;
+            if (M::shouldDrawListDivider(i, n)) drawCouiListDivider(rt, brush, pad, w - pad, ry, c);
+            drawText(rt, brush, fRow.Get(), cities[static_cast<size_t>(i)],
+                     D2D1::RectF(pad + 16.f, ry, w * 0.55f, ry + rowH), i == 0 ? c.accent : c.textPrimary);
             drawCouiTabularText(rt, brush, tk, fNumR.Get(), ok ? formatTimeHM(st) : L"—",
-                                D2D1::RectF(w * 0.55f, ry + 4.f, w - pad - 14.f, ry + rowH - 4.f),
-                                i == 0 ? c.onPrimaryContainer : c.textPrimary);
+                                D2D1::RectF(w * 0.55f, ry, w - pad - 16.f, ry + rowH), c.textPrimary);
         }
         return true;
     }
 
-    // 14. aiQuota (2x2 Hero / 4x2 & 4x4 COUI Segmented List Tiles + Thick Tracks)
+    // 15. aiQuota (2x2 Hero + 18px Capsule / 4x2 & 4x4 Inset Grouped List with 16px-inset 1px Dividers)
     if (k == L"aiQuota") {
         auto quota = namedObj(d.snapshot, L"aiQuota");
         struct QuotaRow {
@@ -2100,54 +2168,56 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
                 if (rows.size() >= (isTall ? 4u : 2u)) break;
             }
         }
-        drawText(rt, brush, fTitle.Get(), title(L"AI 额度"), D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
+        drawHeader(title(L"AI 额度"));
         if (rows.empty()) {
-            drawCouiTonalTile(rt, brush, pad, pad + 30.f, w - pad * 2.f, h - pad * 2.f - 30.f, 14.f,
-                              c.surfaceContainer);
+            drawCouiGroupCard(rt, brush, pad, pad + 28.f, w - pad * 2.f, h - pad * 2.f - 28.f, c.surfaceContainer);
             drawText(rt, brush, fCenterSub.Get(), safeField(quota, L"status", L"等待同步"),
-                     D2D1::RectF(pad, pad + 30.f, w - pad, h - pad), c.textSecondary);
+                     D2D1::RectF(pad, pad + 28.f, w - pad, h - pad), c.textTertiary);
             return true;
         }
         if (isSmall) {
-            drawCouiTabularText(rt, brush, tk, fHero.Get(), rows[0].val, D2D1::RectF(pad, 42.f, w - pad, 100.f),
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), rows[0].val, D2D1::RectF(pad, 44.f, w - pad, 102.f),
                                 c.textPrimary);
-            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, rows[0].frac, c, c.accent);
+            drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, rows[0].frac, c);
             return true;
         }
-        const float listTop = pad + 30.f;
-        const float gap = 4.f;
+        const float listTop = pad + 28.f;
+        const float listH = h - listTop - pad;
         const int n = static_cast<int>(rows.size());
-        const float rowH = (h - listTop - pad - gap * static_cast<float>(n - 1)) / static_cast<float>(n);
+        const float rowH = listH / static_cast<float>(n);
+        drawCouiGroupCard(rt, brush, pad, listTop, w - pad * 2.f, listH, c.surfaceContainer);
         for (int i = 0; i < n; ++i) {
-            const float ry = listTop + static_cast<float>(i) * (rowH + gap);
-            drawCouiSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, n, c.surfaceContainer);
-            drawText(rt, brush, fSub.Get(), rows[static_cast<size_t>(i)].name,
-                     D2D1::RectF(pad + 12.f, ry + 6.f, w - pad - 92.f, ry + 24.f), c.textPrimary);
+            const float ry = listTop + static_cast<float>(i) * rowH;
+            if (M::shouldDrawListDivider(i, n)) drawCouiListDivider(rt, brush, pad, w - pad, ry, c);
+            drawText(rt, brush, fRow.Get(), rows[static_cast<size_t>(i)].name,
+                     D2D1::RectF(pad + 16.f, ry + 6.f, w - pad - 96.f, ry + 26.f), c.textPrimary);
             drawCouiTabularText(rt, brush, tk, fNumR.Get(), rows[static_cast<size_t>(i)].val,
-                                D2D1::RectF(w - pad - 92.f, ry + 6.f, w - pad - 12.f, ry + 24.f), c.textPrimary);
-            drawRangeBar(rt, brush, pad + 12.f, ry + rowH - 18.f, w - pad * 2.f - 24.f, 12.f, 0.f,
-                         rows[static_cast<size_t>(i)].frac, c, c.accent);
+                                D2D1::RectF(w - pad - 96.f, ry + 6.f, w - pad - 16.f, ry + 26.f), c.textPrimary);
+            const float barH = isTall ? kBarH : M::kCompactProgressHeight;
+            drawCouiCapsuleProgress(rt, brush, pad + 16.f, ry + rowH - barH - 8.f, w - pad * 2.f - 32.f, barH,
+                                    rows[static_cast<size_t>(i)].frac, c);
         }
         return true;
     }
 
-    // 15. quickDock / shortcuts (Connected Button Group / 2x2 Sub-Tiles)
+    // 16. quickDock / shortcuts (COUI Soft-Pill Segmented Bar on 4x2 / Clean 2x2 Tonal Grid on 2x2)
     if (k == L"quickDock" || k == L"shortcuts") {
         const std::vector<std::wstring> labels = (k == L"quickDock")
-                                                     ? std::vector<std::wstring>{L"网络", L"蓝牙", L"静音", L"锁屏"}
-                                                     : std::vector<std::wstring>{L"截图", L"休眠", L"锁屏", L"设置"};
-        drawText(rt, brush, fTitle.Get(), title(k == L"quickDock" ? L"控制矩阵" : L"系统快捷"),
-                 D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
+                                                     ? std::vector<std::wstring>{L"网络", L"蓝牙", L"显示", L"电源"}
+                                                     : std::vector<std::wstring>{L"设置", L"剪贴板", L"电源", L"任务"};
+        drawHeader(title(k == L"quickDock" ? L"设备设置" : L"系统快捷"));
         if (isWide) {
-            drawCouiConnectedButtonGroup(d2d, rt, brush, tk, pad, 56.f, w - pad * 2.f, 64.f, labels, 0, c);
+            drawCouiSegmentedBar(rt, brush, tk, pad, 58.f, w - pad * 2.f, 56.f, labels, 0, c);
             return true;
         }
-        const float tileW = (w - pad * 2.f - 6.f) * 0.5f;
-        const float tileH = (h - pad * 2.f - 30.f - 6.f) * 0.5f;
+        const float topY = 44.f;
+        const float gap = 8.f;
+        const float tileW = (w - pad * 2.f - gap) * 0.5f;
+        const float tileH = (h - topY - pad - gap) * 0.5f;
         for (int i = 0; i < 4; ++i) {
-            const float tx = pad + static_cast<float>(i % 2) * (tileW + 6.f);
-            const float ty = pad + 28.f + static_cast<float>(i / 2) * (tileH + 6.f);
-            drawCouiTonalTile(rt, brush, tx, ty, tileW, tileH, 14.f, i == 0 ? c.primaryContainer : c.surfaceContainer);
+            const float tx = pad + static_cast<float>(i % 2) * (tileW + gap);
+            const float ty = topY + static_cast<float>(i / 2) * (tileH + gap);
+            drawCouiGroupCard(rt, brush, tx, ty, tileW, tileH, i == 0 ? c.primaryContainer : c.surfaceContainer);
             drawText(rt, brush, fCenterSub.Get(), labels[static_cast<size_t>(i)],
                      D2D1::RectF(tx + 4.f, ty, tx + tileW - 4.f, ty + tileH),
                      i == 0 ? c.onPrimaryContainer : c.textPrimary);
@@ -2155,8 +2225,530 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
         return true;
     }
 
-    // 其余全部小组件（共 42 款 + plugin）通过纯色壳体、ColorOS 17 WidgetTokens 与 COUI 17 粗胶囊 drawRangeBar 自动完成渲染
-    return false;
+    // 17. anniversary / countdown / schedule (Zero decorative icon boxes; zero inline colored pills)
+    if (k == L"anniversary" || k == L"countdown" || k == L"schedule") {
+        const bool isSchedule = (k == L"schedule");
+        const auto date = safeField(d.config, isSchedule ? L"deadline" : L"date");
+        const Text left = timeLeft(date, d.now, isSchedule);
+        const View defTitle = (k == L"anniversary") ? L"纪念日" : (isSchedule ? L"日程倒计时" : L"事件倒计时");
+        drawHeader(title(defTitle), isSchedule ? L"即将到来" : L"", isSchedule ? c.red : 0u);
+        drawCouiTabularText(rt, brush, tk, fHeroMd.Get(), date.empty() ? L"待设置" : left,
+                            D2D1::RectF(pad, 48.f, w - pad, 104.f), c.textPrimary);
+        const Text sub = date.empty() ? (isSchedule ? L"未设置截止时间" : L"目标日期未设置")
+                                      : (k == L"countdown" ? (L"目标日期 · " + date) : date);
+        drawText(rt, brush, fSub.Get(), sub, D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad), c.textTertiary);
+        return true;
+    }
+
+    // 18. storage (Text-First Hero Free Space + Right Used % + 18px Capsule Progress)
+    if (k == L"storage") {
+        ULARGE_INTEGER avail{}, total{}, freeBytes{};
+        float usedFrac = 0.f;
+        Text freeText;
+        auto drive = safeField(d.config, L"drive");
+        if (drive.empty()) drive = L"C:";
+        const auto root = drive.substr(0, 1) + L":\\";
+        const bool ok = GetDriveTypeW(root.c_str()) == DRIVE_FIXED &&
+                        GetDiskFreeSpaceExW(root.c_str(), &avail, &total, &freeBytes) && total.QuadPart > 0;
+        if (!ok) {
+            drawHeader(L"本地磁盘 (" + root.substr(0, 2) + L")");
+            drawCouiGroupCard(rt, brush, pad, pad + 28.f, w - pad * 2.f, h - pad * 2.f - 28.f, c.surfaceContainer);
+            drawText(rt, brush, fCenterSub.Get(), L"目标磁盘当前不可用", D2D1::RectF(pad, pad + 28.f, w - pad, h - pad),
+                     c.textTertiary);
+            return true;
+        }
+        usedFrac = static_cast<float>(1.0 - static_cast<double>(avail.QuadPart) / static_cast<double>(total.QuadPart));
+        freeText = std::format(L"{:.0f} GiB", static_cast<double>(avail.QuadPart) / (1024.0 * 1024.0 * 1024.0));
+        const int usedPct = static_cast<int>(std::lround(usedFrac * 100.f));
+        const uint32_t barCol = (usedFrac > 0.85f) ? c.red : c.sliderFill;
+        drawHeader(title(L"本地磁盘 (" + root.substr(0, 2) + L")"), std::format(L"已用 {}%", usedPct),
+                   usedFrac > 0.85f ? c.red : c.textTertiary);
+        drawCouiTabularText(rt, brush, tk, fHeroMd.Get(), isSmall ? freeText : (freeText + L" 可用"),
+                            D2D1::RectF(pad, 48.f, w - pad, 102.f), c.textPrimary);
+        drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, usedFrac, c, barCol);
+        return true;
+    }
+
+    // 19. focusStats / screenTime (Header + Tabular Duration + 18px Capsule Progress)
+    if (k == L"focusStats" || k == L"screenTime") {
+        const bool isFocus = (k == L"focusStats");
+        const double ms = reading(namedObj(d.snapshot, k.c_str()), L"todayMs");
+        const double goal = std::max(1., reading(d.config, L"minutes", 60.));
+        const int64_t mins = ms < 0 ? -1 : static_cast<int64_t>(ms / 60000.);
+        const float ratio = mins < 0 ? 0.f : static_cast<float>(std::clamp(mins / goal, 0.0, 1.0));
+        const Text valStr = mins < 0       ? Text(L"—")
+                            : (mins >= 60) ? std::format(L"{}时 {}分", mins / 60, mins % 60)
+                                           : std::format(L"{} 分钟", mins);
+        const uint32_t barCol = (!isFocus && mins > goal) ? c.orange : c.sliderFill;
+        drawHeader(title(isFocus ? L"今日专注" : L"屏幕使用时间"),
+                   mins < 0 ? L"—" : std::format(L"{:.0f}%", (mins / goal) * 100.0),
+                   (!isFocus && mins > goal) ? c.orange : c.textTertiary);
+        drawCouiTabularText(rt, brush, tk, fHeroMd.Get(), valStr, D2D1::RectF(pad, 44.f, w - pad, 96.f), c.textPrimary);
+        drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, ratio, c, barCol);
+        return true;
+    }
+
+    // 20. activityRings (Clean Rings + 4x2 Inset Grouped 3-Row List with 16px-inset 1px Dividers)
+    if (k == L"activityRings") {
+        int total = 0, done = 0;
+        if (auto tasks = namedArr(d.snapshot, L"todos")) {
+            for (auto entry : tasks) {
+                if (entry.ValueType() != JsonValueType::Object) continue;
+                auto task = entry.GetObject();
+                if (field(task, L"date") != localDate(d.now) && !task.GetNamedBoolean(L"daily", false)) continue;
+                ++total;
+                if (task.GetNamedBoolean(L"completed", false)) ++done;
+            }
+        }
+        const double focusMin = reading(namedObj(d.snapshot, L"focusStats"), L"todayMs") / 60000.0;
+        const double water = reading(namedObj(d.snapshot, L"hydrationToday"), L"drankMl");
+        const double goal =
+            reading(namedObj(namedObj(d.snapshot, L"reminderPlugins"), L"hydration"), L"dailyGoalMl", 2000.0);
+        const float cx = isSmall ? w * 0.5f : 76.f;
+        const float cy = isSmall ? 70.f : h * 0.5f;
+        drawProgressRing(d2d, rt, brush, cx, cy, 46.f, 7.f,
+                         static_cast<float>(focusMin / std::max(1.0, reading(d.config, L"minutes", 60.0))),
+                         c.sliderTrack, 1.f, c.red);
+        drawProgressRing(d2d, rt, brush, cx, cy, 35.f, 7.f, static_cast<float>(water / std::max(1.0, goal)),
+                         c.sliderTrack, 1.f, c.sliderFill);
+        drawProgressRing(d2d, rt, brush, cx, cy, 24.f, 7.f,
+                         static_cast<float>(done) / static_cast<float>(std::max(total, 1)), c.sliderTrack, 1.f,
+                         c.green);
+        if (isSmall) {
+            drawText(rt, brush, fCenterSub.Get(), L"专注 · 饮水 · 待办",
+                     D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad), c.textTertiary);
+            return true;
+        }
+        const float rx = 148.f;
+        const float rw = w - rx - pad;
+        const float rh = h - pad * 2.f;
+        const float rowH = rh / 3.f;
+        drawCouiGroupCard(rt, brush, rx, pad, rw, rh, c.surfaceContainer);
+        struct RingRow {
+            const wchar_t* name;
+            Text val;
+            uint32_t col;
+        };
+        const RingRow rows[3]{
+            {L"专注", focusMin < 0 ? Text(L"—") : std::format(L"{} 分钟", static_cast<int>(focusMin)), c.red},
+            {L"饮水", water < 0 ? Text(L"—") : std::format(L"{:.0f} ml", water), c.sliderFill},
+            {L"待办", std::format(L"{} / {}", done, total), c.green},
+        };
+        for (int i = 0; i < 3; ++i) {
+            const float ry = pad + static_cast<float>(i) * rowH;
+            if (M::shouldDrawListDivider(i, 3)) drawCouiListDivider(rt, brush, rx, rx + rw, ry, c);
+            drawText(rt, brush, fRow.Get(), rows[i].name, D2D1::RectF(rx + 16.f, ry, rx + 76.f, ry + rowH),
+                     rows[i].col);
+            drawCouiTabularText(rt, brush, tk, fNumR.Get(), rows[i].val,
+                                D2D1::RectF(rx + 72.f, ry, w - pad - 16.f, ry + rowH), c.textPrimary);
+        }
+        return true;
+    }
+
+    // 21. habitTracker (Zero colored status pill; clean right-aligned tabular count + 7-day matte dots)
+    if (k == L"habitTracker") {
+        const double count = safeField(d.config, L"day") == localDate(d.now) ? reading(d.config, L"count", 0.0) : 0.0;
+        const double goal = std::max(1.0, reading(d.config, L"goal", 1.0));
+        const bool doneToday = count >= goal;
+        drawHeader(title(L"每日习惯"), std::format(L"{:.0f} / {:.0f}", count, goal),
+                   doneToday ? c.green : c.textTertiary);
+        const int todayIdx = (static_cast<int>(d.now.wDayOfWeek) + 6) % 7;
+        static constexpr const wchar_t* kWk[7]{L"一", L"二", L"三", L"四", L"五", L"六", L"日"};
+        if (isSmall) {
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), std::format(L"{:.0f}", count),
+                                D2D1::RectF(pad, 44.f, w - pad, 102.f), c.textPrimary);
+            const float slotW = (w - pad * 2.f) / 7.f;
+            for (int i = 0; i < 7; ++i) {
+                const float cx = pad + slotW * (static_cast<float>(i) + 0.5f);
+                const bool checked = (i == todayIdx && doneToday);
+                brush->SetColor(D2D1::ColorF(checked ? c.accentSolid : c.sliderTrack, 1.f));
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, h - pad - 10.f), 7.f, 7.f), brush);
+                if (checked) drawGlyph(d2d, rt, brush, L"check", cx, h - pad - 10.f, 8.f, c.onAccent);
+            }
+            return true;
+        }
+        drawText(rt, brush, fSub.Get(), doneToday ? L"今日打卡已完成" : L"本周习惯打卡",
+                 D2D1::RectF(pad, pad + 26.f, w - pad, pad + 44.f), c.textTertiary);
+        drawCouiGroupCard(rt, brush, pad, pad + 50.f, w - pad * 2.f, h - pad * 2.f - 50.f, c.surfaceContainer);
+        const float slotW = (w - pad * 2.f - 16.f) / 7.f;
+        for (int i = 0; i < 7; ++i) {
+            const float cx = pad + 8.f + slotW * (static_cast<float>(i) + 0.5f);
+            const float cy = pad + 82.f;
+            const bool checked = (i == todayIdx && doneToday);
+            const bool isToday = (i == todayIdx);
+            brush->SetColor(D2D1::ColorF(checked ? c.accentSolid : c.sliderTrack, 1.f));
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 14.f, 14.f), brush);
+            if (checked) {
+                drawGlyph(d2d, rt, brush, L"check", cx, cy, 12.f, c.onAccent);
+            } else if (isToday) {
+                brush->SetColor(D2D1::ColorF(c.accent, 1.f));
+                rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 14.f, 14.f), brush, 1.6f);
+            }
+            drawText(rt, brush, fCenterSub.Get(), kWk[i], D2D1::RectF(cx - 12.f, cy + 18.f, cx + 12.f, cy + 34.f),
+                     isToday ? c.accent : c.textTertiary);
+        }
+        return true;
+    }
+
+    // 22. netSpeed (Inset Grouped 2-Row List with 16px-inset 1px Divider + Tabular Speeds)
+    if (k == L"netSpeed") {
+        auto fmtSpeed = [&](View key) -> Text {
+            const double v = reading(sys, key);
+            if (v < 0.0) return L"—";
+            if (v < 1024.0) return std::format(L"{:.1f} KB/s", v);
+            return std::format(L"{:.2f} MB/s", v / 1024.0);
+        };
+        drawHeader(title(L"实时网速"), L"在线", c.green);
+        const float listTop = pad + 28.f;
+        const float listH = h - listTop - pad;
+        const float rowH = listH * 0.5f;
+        drawCouiGroupCard(rt, brush, pad, listTop, w - pad * 2.f, listH, c.surfaceContainer);
+        struct NetRow {
+            const wchar_t* name;
+            Text val;
+            uint32_t col;
+            size_t histIdx;
+        };
+        const NetRow rows[2]{
+            {L"下载", fmtSpeed(L"rxKiB"), c.sliderFill, 0},
+            {L"上传", fmtSpeed(L"txKiB"), c.green, 1},
+        };
+        for (int i = 0; i < 2; ++i) {
+            const float ry = listTop + static_cast<float>(i) * rowH;
+            if (M::shouldDrawListDivider(i, 2)) drawCouiListDivider(rt, brush, pad, w - pad, ry, c);
+            drawText(rt, brush, fRow.Get(), rows[i].name, D2D1::RectF(pad + 16.f, ry, pad + 64.f, ry + rowH),
+                     c.textSecondary);
+            if (isWide) {
+                auto samples = history[3 + rows[i].histIdx];
+                if (!samples.empty()) {
+                    const float peak = std::max(1.f, *std::max_element(samples.begin(), samples.end()));
+                    for (float& sample : samples)
+                        sample /= peak;
+                    drawSparkline(d2d, rt, brush, pad + 68.f, ry + 10.f, 108.f, rowH - 20.f, samples, rows[i].col);
+                }
+            }
+            drawCouiTabularText(rt, brush, tk, fNumR.Get(), rows[i].val,
+                                D2D1::RectF(pad + 60.f, ry, w - pad - 16.f, ry + rowH), c.textPrimary);
+        }
+        return true;
+    }
+
+    // 23. diskSpeed (Inset Grouped 2-Row List with 16px-inset 1px Divider + Capsule Bars)
+    if (k == L"diskSpeed") {
+        auto fmtSpeed = [&](View key) -> std::pair<Text, float> {
+            const double v = reading(sys, key);
+            if (v < 0.0) return {L"—", 0.f};
+            const float frac = static_cast<float>(std::clamp(v / (1024.0 * 120.0), 0.04, 1.0));
+            Text s = v < 1024.0 ? std::format(L"{:.0f} KB/s", v) : std::format(L"{:.1f} MB/s", v / 1024.0);
+            return {s, frac};
+        };
+        auto [rdStr, rdFrac] = fmtSpeed(L"readKiB");
+        auto [wrStr, wrFrac] = fmtSpeed(L"writeKiB");
+        drawHeader(title(L"磁盘吞吐"), L"I/O");
+        const float listTop = pad + 28.f;
+        const float listH = h - listTop - pad;
+        const float rowH = listH * 0.5f;
+        drawCouiGroupCard(rt, brush, pad, listTop, w - pad * 2.f, listH, c.surfaceContainer);
+        struct IoRow {
+            const wchar_t* label;
+            Text val;
+            float frac;
+            uint32_t col;
+        };
+        const IoRow rows[2]{{L"读取", rdStr, rdFrac, c.sliderFill}, {L"写入", wrStr, wrFrac, c.orange}};
+        for (int i = 0; i < 2; ++i) {
+            const float ry = listTop + static_cast<float>(i) * rowH;
+            if (M::shouldDrawListDivider(i, 2)) drawCouiListDivider(rt, brush, pad, w - pad, ry, c);
+            drawText(rt, brush, fRow.Get(), rows[i].label, D2D1::RectF(pad + 16.f, ry + 5.f, pad + 64.f, ry + 24.f),
+                     c.textSecondary);
+            drawCouiTabularText(rt, brush, tk, fNumR.Get(), rows[i].val,
+                                D2D1::RectF(pad + 60.f, ry + 5.f, w - pad - 16.f, ry + 24.f), c.textPrimary);
+            drawCouiCapsuleProgress(rt, brush, pad + 16.f, ry + rowH - M::kCompactProgressHeight - 7.f,
+                                    w - pad * 2.f - 32.f, M::kCompactProgressHeight, rows[i].frac, c, rows[i].col);
+        }
+        return true;
+    }
+
+    // 24. cpuTemp (Zero colored status pill; Text-First Status + Tabular Temp Hero + 18px Capsule Bar)
+    if (k == L"cpuTemp") {
+        const double temp = reading(sys, L"cpuTemperature");
+        const bool valid = (temp >= 0.0);
+        const float frac = valid ? static_cast<float>(std::clamp((temp - 25.0) / 70.0, 0.05, 1.0)) : 0.f;
+        const uint32_t col = !valid ? c.textTertiary : (temp < 55.0 ? c.sliderFill : (temp < 76.0 ? c.green : c.red));
+        const wchar_t* status = !valid ? L"未接入" : (temp < 55.0 ? L"凉爽" : (temp < 76.0 ? L"正常" : L"偏高"));
+        const Text tempStr = valid ? std::format(L"{:.0f}°C", temp) : L"—";
+        drawHeader(title(L"处理器温度"), status, col);
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), tempStr, D2D1::RectF(pad, 44.f, w - pad, 102.f), c.textPrimary);
+        drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, frac, c, col);
+        return true;
+    }
+
+    // 25. volumeSlider (Zero colored status pill; COUI 17 18px Capsule Sliders + Tabular %)
+    if (k == L"volumeSlider") {
+        const double vol = reading(sys, L"volume");
+        const bool muted = sys && sys.GetNamedBoolean(L"muted", false);
+        const float volFrac = (vol < 0.0 || muted) ? 0.f : static_cast<float>(std::clamp(vol / 100.0, 0.0, 1.0));
+        const double bri = reading(sys, L"brightness");
+        const float briFrac = static_cast<float>(std::clamp(bri / 100.0, 0.0, 1.0));
+        if (isSmall) {
+            drawHeader(title(L"音量"), muted ? L"已静音" : L"", muted ? c.red : c.textTertiary);
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), muted ? L"0%" : percent(L"volume"),
+                                D2D1::RectF(pad, 44.f, w - pad, 102.f), c.textPrimary);
+            drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, volFrac, c);
+            return true;
+        }
+        drawHeader(title(L"音量与亮度"), muted ? L"已静音" : L"输出正常", muted ? c.red : c.textTertiary);
+        const float listTop = pad + 28.f;
+        const float listH = h - listTop - pad;
+        const float rowH = listH * 0.5f;
+        drawCouiGroupCard(rt, brush, pad, listTop, w - pad * 2.f, listH, c.surfaceContainer);
+        drawText(rt, brush, fRow.Get(), L"系统音量",
+                 D2D1::RectF(pad + 16.f, listTop + 6.f, pad + 116.f, listTop + 26.f), c.textPrimary);
+        drawCouiTabularText(rt, brush, tk, fNumR.Get(), muted ? L"静音" : percent(L"volume"),
+                            D2D1::RectF(w - pad - 96.f, listTop + 6.f, w - pad - 16.f, listTop + 26.f), c.textPrimary);
+        drawCouiCapsuleProgress(rt, brush, pad + 16.f, listTop + rowH - kBarH - 6.f, w - pad * 2.f - 32.f, kBarH,
+                                volFrac, c);
+        drawCouiListDivider(rt, brush, pad, w - pad, listTop + rowH, c);
+        drawText(rt, brush, fRow.Get(), L"屏幕亮度",
+                 D2D1::RectF(pad + 16.f, listTop + rowH + 6.f, pad + 116.f, listTop + rowH + 26.f), c.textPrimary);
+        drawCouiTabularText(rt, brush, tk, fNumR.Get(), percent(L"brightness"),
+                            D2D1::RectF(w - pad - 96.f, listTop + rowH + 6.f, w - pad - 16.f, listTop + rowH + 26.f),
+                            c.textPrimary);
+        drawCouiCapsuleProgress(rt, brush, pad + 16.f, listTop + listH - kBarH - 6.f, w - pad * 2.f - 32.f, kBarH,
+                                briFrac, c);
+        return true;
+    }
+
+    // 26. quote (Minimalist typographic card with generous whitespace)
+    if (k == L"quote") {
+        static constexpr View quotes[]{L"慢一点，也能走得很远。", L"从今天最想完成的一件事开始。",
+                                       L"给生活留一点空白。"};
+        auto text = safeField(d.config, L"text");
+        if (text.empty()) text = quotes[d.now.wDay % 3];
+        drawHeader(title(L"每日一言"), std::format(L"{}月{}日", d.now.wMonth, d.now.wDay));
+        auto font = tk.make(isSmall ? 15.f : 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        drawText(rt, brush, font.Get(), text, D2D1::RectF(pad, pad + 32.f, w - pad, h - pad), c.textPrimary);
+        return true;
+    }
+
+    // 27. appFolder (Zero multi-color icon boxes; zero status pill; 16px-inset list dividers on 4x4)
+    if (k == L"appFolder") {
+        auto items = namedArr(d.config, L"items");
+        const uint32_t count = items ? items.Size() : 0u;
+        drawHeader(title(L"应用文件夹"), std::format(L"{} 项", count));
+        const float listTop = pad + 28.f;
+        const float listH = h - listTop - pad;
+        drawCouiGroupCard(rt, brush, pad, listTop, w - pad * 2.f, listH, c.surfaceContainer);
+        if (count == 0u) {
+            drawText(rt, brush, fCenterSub.Get(), L"右键添加应用", D2D1::RectF(pad, listTop, w - pad, listTop + listH),
+                     c.textTertiary);
+            return true;
+        }
+        const int maxRows = isTall ? 6 : (isWide ? 3 : 2);
+        const int show = static_cast<int>(std::min<uint32_t>(count, static_cast<uint32_t>(maxRows)));
+        const float rowH = listH / static_cast<float>(show);
+        for (int i = 0; i < show; ++i) {
+            const float ry = listTop + static_cast<float>(i) * rowH;
+            if (M::shouldDrawListDivider(i, show)) drawCouiListDivider(rt, brush, pad, w - pad, ry, c);
+            drawText(rt, brush, fRow.Get(),
+                     Path(Text(items.GetStringAt(static_cast<uint32_t>(i)))).filename().wstring(),
+                     D2D1::RectF(pad + 16.f, ry, w - pad - 16.f, ry + rowH), c.textPrimary);
+        }
+        return true;
+    }
+
+    // 28. launcher (Zero multi-color icon boxes; zero colored status pill)
+    if (k == L"launcher") {
+        auto target = safeField(d.config, L"target");
+        auto name = Path(target).filename().wstring();
+        const Text label = target.empty() ? L"待配置应用" : (name.empty() ? target : name);
+        drawHeader(title(L"快捷启动"), target.empty() ? L"待配置" : L"就绪",
+                   target.empty() ? c.textTertiary : c.accent);
+        drawCouiGroupCard(rt, brush, pad, pad + 32.f, w - pad * 2.f, h - pad * 2.f - 32.f, c.surfaceContainer);
+        auto fApp = tk.make(isSmall ? 16.f : 20.f, DWRITE_FONT_WEIGHT_BOLD);
+        drawText(rt, brush, fApp.Get(), label, D2D1::RectF(pad + 16.f, pad + 48.f, w - pad - 16.f, pad + 78.f),
+                 c.textPrimary);
+        drawText(rt, brush, fSub.Get(), target.empty() ? L"右键指定应用路径" : L"点击卡片立即启动",
+                 D2D1::RectF(pad + 16.f, h - pad - 30.f, w - pad - 16.f, h - pad - 10.f), c.textTertiary);
+        return true;
+    }
+
+    // 29. dropzone (Zero colored pills; preserves exact dropzoneHitTest coordinates)
+    if (k == L"dropzone") {
+        auto target = safeField(d.config, L"folder");
+        auto name = Path(target).filename().wstring();
+        auto shelfObj = namedObj(d.snapshot, L"shelf");
+        auto shelfArr = namedArr(shelfObj, L"items");
+        const uint32_t stagedCount = shelfArr ? shelfArr.Size() : 0u;
+        const Text shelfMode = safeField(shelfObj, L"mode", safeField(d.config, L"transferMode", L"copy"));
+        const bool isMove = (shelfMode == L"move");
+        const bool hover = d.dropHover;
+        const Text label = target.empty() ? L"拖入文件暂存" : (name.empty() ? target : name);
+        if (isSmall) {
+            drawCouiGroupCard(rt, brush, pad, pad, w - pad * 2.f, 94.f,
+                              hover ? c.primaryContainer : c.surfaceContainer);
+            drawText(rt, brush, fCenterSub.Get(),
+                     hover ? L"松开暂存" : (stagedCount > 0 ? (std::to_wstring(stagedCount) + L" 项已暂存") : label),
+                     D2D1::RectF(pad + 10.f, pad + 26.f, w - pad - 10.f, pad + 68.f),
+                     hover ? c.onPrimaryContainer : c.textPrimary);
+            // Mode toggle hit target matches dropzoneHitTest: [w*0.5-34, w*0.5+34] x [116, 138]
+            drawText(rt, brush, fCenterSub.Get(), isMove ? L"模式 · 移动" : L"模式 · 复制",
+                     D2D1::RectF(w * 0.5f - 48.f, 116.f, w * 0.5f + 48.f, 138.f), c.accent);
+            return true;
+        }
+        drawCouiGroupCard(rt, brush, pad, 20.f, 130.f, h - 40.f, hover ? c.primaryContainer : c.surfaceContainer);
+        drawText(rt, brush, fCenterSub.Get(), hover ? L"松开暂存" : (stagedCount > 0 ? L"拖出全部" : L"拖放区域"),
+                 D2D1::RectF(pad + 8.f, h * 0.5f - 12.f, 146.f - 8.f, h * 0.5f + 12.f),
+                 hover ? c.onPrimaryContainer : c.textSecondary);
+        drawText(rt, brush, fTitle.Get(), title(L"文件暂存台"), D2D1::RectF(164.f, 20.f, w - pad, 40.f),
+                 c.textSecondary);
+        if (stagedCount > 0 && shelfArr) {
+            const uint32_t maxRows = (h >= 240.f) ? 5u : 2u;
+            const uint32_t show = std::min<uint32_t>(stagedCount, maxRows);
+            const float listH = static_cast<float>(show) * 28.f;
+            drawCouiGroupCard(rt, brush, 164.f, 46.f, w - pad - 164.f, listH, c.surfaceContainer);
+            for (uint32_t idx = 0; idx < show; ++idx) {
+                if (shelfArr.GetAt(idx).ValueType() != JsonValueType::Object) continue;
+                auto row = shelfArr.GetObjectAt(idx);
+                const bool isMissing = row.GetNamedBoolean(L"missing", false);
+                const Text fname = safeField(row, L"name", L"文件");
+                const float ry = 46.f + static_cast<float>(idx) * 28.f;
+                if (M::shouldDrawListDivider(static_cast<int>(idx), static_cast<int>(show))) {
+                    drawCouiListDivider(rt, brush, 164.f, w - pad, ry, c);
+                }
+                drawText(rt, brush, fSub.Get(), isMissing ? (fname + L" (缺失)") : fname,
+                         D2D1::RectF(178.f, ry, w - pad - 12.f, ry + 28.f), isMissing ? c.red : c.textPrimary);
+            }
+        } else {
+            drawText(rt, brush, fSub.Get(), label, D2D1::RectF(164.f, 52.f, w - pad, 76.f), c.textTertiary);
+        }
+        const float pillY = h - 42.f;
+        drawText(rt, brush, fRow.Get(), isMove ? L"移动" : L"复制", D2D1::RectF(164.f, pillY, 228.f, pillY + 22.f),
+                 c.accent);
+        drawText(rt, brush, fSubR.Get(),
+                 stagedCount > 0 ? (std::to_wstring(stagedCount) + L" 项已暂存")
+                                 : (target.empty() ? L"待选目录" : L"目录就绪"),
+                 D2D1::RectF(228.f, pillY, w - pad, pillY + 22.f), c.textTertiary);
+        return true;
+    }
+
+    // 30. clipboard (Zero Win+V pill; zero circle icon box)
+    if (k == L"clipboard") {
+        const Text type = IsClipboardFormatAvailable(CF_HDROP)         ? L"文件"
+                          : IsClipboardFormatAvailable(CF_DIB)         ? L"图片"
+                          : IsClipboardFormatAvailable(CF_UNICODETEXT) ? L"文本"
+                          : CountClipboardFormats()                    ? L"其他格式"
+                                                                       : L"空";
+        const bool hasContent = (type != L"空");
+        drawHeader(title(L"剪贴板"), L"Win+V");
+        drawCouiGroupCard(rt, brush, pad, pad + 30.f, w - pad * 2.f, h - pad * 2.f - 30.f, c.surfaceContainer);
+        auto fType = tk.make(24.f, DWRITE_FONT_WEIGHT_BOLD);
+        drawText(rt, brush, fType.Get(), type, D2D1::RectF(pad + 16.f, pad + 44.f, w - pad - 16.f, pad + 76.f),
+                 c.textPrimary);
+        drawText(rt, brush, fSub.Get(), hasContent ? L"剪贴板已就绪" : L"等待复制内容",
+                 D2D1::RectF(pad + 16.f, h - pad - 30.f, w - pad - 16.f, h - pad - 10.f), c.textTertiary);
+        return true;
+    }
+
+    // 31. whiteNoise (Zero green status pill; preserves actionAt() coordinates)
+    if (k == L"whiteNoise") {
+        const bool playing = (noiseOwner == d.id && !d.id.empty());
+        drawHeader(title(L"白噪音"), playing ? L"播放中" : L"已暂停", playing ? c.accent : c.textTertiary);
+        static constexpr float kEq[6]{0.42f, 0.84f, 0.60f, 0.94f, 0.52f, 0.72f};
+        if (isSmall) {
+            const float bx0 = 36.f;
+            for (int i = 0; i < 6; ++i) {
+                const float bh = (playing ? kEq[i] : 0.24f) * 44.f;
+                const float bx = bx0 + static_cast<float>(i) * 15.f;
+                brush->SetColor(D2D1::ColorF(playing ? c.sliderFill : c.sliderTrack, 1.f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx, 100.f - bh, bx + 8.f, 100.f), 4.f, 4.f),
+                                         brush);
+            }
+            drawText(rt, brush, fCenterSub.Get(), playing ? L"点击暂停" : L"点击播放",
+                     D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad), c.textTertiary);
+            return true;
+        }
+        drawText(rt, brush, fSub.Get(), playing ? L"点击右侧按钮暂停" : L"点击右侧按钮播放",
+                 D2D1::RectF(pad, pad + 30.f, w - 96.f, pad + 50.f), c.textTertiary);
+        for (int i = 0; i < 6; ++i) {
+            const float bh = (playing ? kEq[i] : 0.24f) * 40.f;
+            const float bx = pad + static_cast<float>(i) * 14.f;
+            brush->SetColor(D2D1::ColorF(playing ? c.sliderFill : c.sliderTrack, 1.f));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx, h - pad - bh, bx + 7.f, h - pad), 3.5f, 3.5f),
+                                     brush);
+        }
+        const float cx = w - 46.f, cy = 104.f;
+        brush->SetColor(D2D1::ColorF(playing ? c.accentSolid : c.surfaceContainer, 1.f));
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 24.f, 24.f), brush);
+        drawGlyph(d2d, rt, brush, playing ? L"pause" : L"play", cx, cy, 16.f, playing ? c.onAccent : c.textPrimary);
+        return true;
+    }
+
+    // 32. yearProgress (Title + Right Remaining Days + Tabular % Hero + 18px Capsule Progress)
+    if (k == L"yearProgress") {
+        int passed = d.now.wDay;
+        for (int month = 1; month < d.now.wMonth; ++month)
+            passed += daysInMonth(d.now.wYear, month);
+        const int totalDays = ((d.now.wYear % 4 == 0 && d.now.wYear % 100 != 0) || d.now.wYear % 400 == 0) ? 366 : 365;
+        passed = std::clamp(passed, 1, totalDays);
+        const float frac = static_cast<float>(passed) / static_cast<float>(totalDays);
+        drawHeader(title(L"年度进度"), std::format(L"余 {} 天", totalDays - passed));
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), std::format(L"{:.1f}%", frac * 100.f),
+                            D2D1::RectF(pad, 44.f, w - pad, 102.f), c.textPrimary);
+        drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, frac, c);
+        return true;
+    }
+
+    // 33. uptime (Zero green status pill; Text-First Status + Tabular Duration Hero)
+    if (k == L"uptime") {
+        const int64_t minutes = static_cast<int64_t>(GetTickCount64() / 60000);
+        const int64_t days = minutes / 1440;
+        const int64_t hrs = (minutes / 60) % 24;
+        const int64_t mins = minutes % 60;
+        const Text durStr = days > 0  ? std::format(L"{}天 {}时", days, hrs)
+                            : hrs > 0 ? std::format(L"{}时 {}分", hrs, mins)
+                                      : std::format(L"{} 分钟", mins);
+        drawHeader(title(L"系统运行时长"), isWide ? L"稳定在线" : L"", c.green);
+        drawCouiTabularText(rt, brush, tk, fHeroMd.Get(), durStr, D2D1::RectF(pad, 48.f, w - pad, 102.f),
+                            c.textPrimary);
+        drawText(rt, brush, fSub.Get(), L"自上次系统启动", D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad),
+                 c.textTertiary);
+        return true;
+    }
+
+    // 34. today / fallback (Text-First Clock & Task + 4x2 Inset Grouped 3-Row Metrics with 16px-inset 1px Dividers)
+    const auto dateStr = std::format(L"{}月{}日 {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
+    drawHeader(title(L"今日概览"), isWide ? dateStr : L"");
+    drawCouiTabularText(rt, brush, tk, fHero.Get(), formatTimeHM(d.now),
+                        D2D1::RectF(pad, 44.f, isWide ? 168.f : w - pad, 102.f), c.textPrimary);
+    drawText(rt, brush, fSub.Get(), nextTask(d), D2D1::RectF(pad, h - pad - 20.f, isWide ? 168.f : w - pad, h - pad),
+             c.textTertiary);
+    if (isWide) {
+        const float rx = 180.f;
+        const float rw = w - rx - pad;
+        const float top = pad + 28.f;
+        const float listH = h - top - pad;
+        const float rowH = listH / 3.f;
+        drawCouiGroupCard(rt, brush, rx, top, rw, listH, c.surfaceContainer);
+        struct MiniStat {
+            const wchar_t* name;
+            Text val;
+        };
+        const MiniStat stats[3]{
+            {L"CPU", percent(L"cpuPercent")},
+            {L"内存", percent(L"memoryPercent")},
+            {L"电量", percent(L"batteryPercent")},
+        };
+        for (int i = 0; i < 3; ++i) {
+            const float ry = top + static_cast<float>(i) * rowH;
+            if (M::shouldDrawListDivider(i, 3)) drawCouiListDivider(rt, brush, rx, rx + rw, ry, c);
+            drawText(rt, brush, fSub.Get(), stats[i].name, D2D1::RectF(rx + 16.f, ry, rx + 64.f, ry + rowH),
+                     c.textTertiary);
+            drawCouiTabularText(rt, brush, tk, fNumR.Get(), stats[i].val,
+                                D2D1::RectF(rx + 60.f, ry, w - pad - 16.f, ry + rowH), c.textPrimary);
+        }
+    }
+    return true;
 }
 
 void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const TextKit& tk,
@@ -4051,12 +4643,38 @@ struct WidgetWindow {
 
     int actionAt(LPARAM pos) const {
         const float px = GET_X_LPARAM(pos) / scale, py = GET_Y_LPARAM(pos) / scale;
+        const bool coui = island::accessible::isCouiWidgetTheme(island::accessible::parseWidgetTheme(material, true));
         if (kind == L"focus" || kind == L"pomodoro") {
+            if (coui && w >= 260) {
+                const float left = static_cast<float>(w) - 16.f - 96.f;
+                if (px >= left && px < left + 96.f && py >= 48.f && py < 84.f) return 6;
+                return 0;
+            }
             const float left = w < 260 ? 42.f : 166.f, top = w < 260 ? 124.f : 102.f;
             if (px >= left && px < left + 80 && py >= top && py < top + 26) return 6;
         }
         if (kind == L"quickDock" || kind == L"shortcuts") {
             constexpr int quick[]{16, 17, 14, 22}, shortcuts[]{15, 21, 22, 23};
+            if (coui) {
+                constexpr float pad = 16.f;
+                if (w >= 260) {
+                    if (px >= pad && px < static_cast<float>(w) - pad && py >= 58.f && py < 114.f) {
+                        const float segW = (static_cast<float>(w) - pad * 2.f) / 4.f;
+                        const int idx = std::clamp(static_cast<int>((px - pad) / segW), 0, 3);
+                        return kind == L"quickDock" ? quick[idx] : shortcuts[idx];
+                    }
+                    return 0;
+                }
+                const surface_layout::Axis columns{static_cast<float>(w), pad, pad, 8.f};
+                const surface_layout::Axis rows{static_cast<float>(h), 44.f, pad, 8.f};
+                for (int i = 0; i < 4; ++i) {
+                    auto col = columns.span(2, i % 2), row = rows.span(2, i / 2);
+                    if (px >= col.start && px < col.start + col.length && py >= row.start &&
+                        py < row.start + row.length)
+                        return kind == L"quickDock" ? quick[i] : shortcuts[i];
+                }
+                return 0;
+            }
             const surface_layout::Axis columns{float(w), 18, 18, 10}, rows{float(h), w < 260 ? 18.f : 42.f, 18, 10};
             for (int i = 0; i < 4; ++i) {
                 auto col = columns.span(2, i % 2), row = rows.span(2, i / 2);
@@ -4067,16 +4685,33 @@ struct WidgetWindow {
         if (kind == L"whiteNoise" && px >= 0 && px < w && py >= 0 && py < h) {
             if (w < 260 ? py >= 110 : std::hypot(px - (w - 46), py - 104) < 26) return 10;
         }
-        if (kind == L"music" && h < 260) {
-            if (w < 260 && std::hypot(px - (w - 34), py - 34) < 18) return 19;
-            if (w >= 260 && std::abs(py - 92) < 20) {
-                for (int i = -1; i <= 1; ++i)
-                    if (std::abs(px - (w + 144) * .5f - i * 46) < 20) return 19 + i;
+        if (kind == L"music") {
+            if (coui) {
+                const float pad = (h >= 260) ? 18.f : 16.f;
+                if (w < 260 && h < 260) {
+                    if (std::hypot(px - (static_cast<float>(w) - pad - 17.f), py - (pad + 17.f)) < 20.f) return 19;
+                    return 0;
+                }
+                const float barH = (h >= 260) ? 44.f : 38.f;
+                const float barTop = static_cast<float>(h) - pad - barH;
+                if (px >= pad && px < static_cast<float>(w) - pad && py >= barTop && py < barTop + barH) {
+                    const float segW = (static_cast<float>(w) - pad * 2.f) / 3.f;
+                    const int idx = std::clamp(static_cast<int>((px - pad) / segW), 0, 2);
+                    return 18 + idx;
+                }
+                return 0;
             }
-        }
-        if (kind == L"music" && h >= 300 && py >= 268 && py <= 314) {
-            for (int i = -1; i <= 1; ++i)
-                if (std::abs(px - w * .5f - i * 68) < 24) return 19 + i;
+            if (h < 260) {
+                if (w < 260 && std::hypot(px - (w - 34), py - 34) < 18) return 19;
+                if (w >= 260 && std::abs(py - 92) < 20) {
+                    for (int i = -1; i <= 1; ++i)
+                        if (std::abs(px - (w + 144) * .5f - i * 46) < 20) return 19 + i;
+                }
+            }
+            if (h >= 300 && py >= 268 && py <= 314) {
+                for (int i = -1; i <= 1; ++i)
+                    if (std::abs(px - w * .5f - i * 68) < 24) return 19 + i;
+            }
         }
         return 0;
     }

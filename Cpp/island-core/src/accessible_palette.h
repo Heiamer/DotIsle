@@ -336,6 +336,34 @@ inline constexpr std::string_view widgetThemeKey(WidgetTheme theme) noexcept {
     }
 }
 
+// ColorOS 17 (COUI) desktop widget structural metrics shared by renderer and unit tests.
+struct CouiWidgetMetrics {
+    static constexpr float kOuterRadius = 20.0f;
+    static constexpr float kInnerRadius = 14.0f;
+    static constexpr float kDividerInset = 16.0f;
+    static constexpr float kDividerThickness = 1.0f;
+    static constexpr float kProgressHeight = 18.0f;
+    static constexpr float kCompactProgressHeight = 12.0f;
+    static constexpr float kPadSmall = 16.0f;
+    static constexpr float kPadMedium = 16.0f;
+    static constexpr float kPadLarge = 18.0f;
+
+    static constexpr bool shouldDrawListDivider(int index, int count) noexcept { return index > 0 && index < count; }
+
+    struct DividerSpan {
+        float x0 = 0.0f;
+        float x1 = 0.0f;
+        constexpr bool valid() const noexcept { return x1 > x0; }
+    };
+
+    static constexpr DividerSpan listDividerSpan(float left, float right) noexcept {
+        const float x0 = left + kDividerInset;
+        const float x1 = right - kDividerInset;
+        if (x1 <= x0) return {left, left};
+        return {x0, x1};
+    }
+};
+
 struct WidgetTokens {
     bool light = false;
     bool highContrast = false;
@@ -538,7 +566,7 @@ inline WidgetTokens widgetTokens(WidgetTheme theme, float requestedOpacity, cons
     t.textPrimary = 0xf5f6f8u;      // 15.73:1 on #1C1C1E
     t.textSecondary = 0xb8bdc9u;    // 9.04:1 on #1C1C1E
     t.textSecondaryAlpha = 1.0f;
-    t.textTertiary = 0x8e929eu; // 5.47:1 on #1C1C1E
+    t.textTertiary = 0x8c8c8cu; // 5.06:1 on #1C1C1E and 4.66:1 on #242426 (COUI 17 restrained subtitle)
     t.textTertiaryAlpha = 1.0f;
     t.divider = 0xffffffu;
     t.dividerAlpha = 36.0f / 255.0f; // #24FFFFFF subtle 1px divider
