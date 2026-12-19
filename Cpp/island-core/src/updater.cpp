@@ -79,7 +79,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         err = uTr("updater.err_invalid_url", L"Invalid or untrusted update URL", L"更新地址不受信任或无效");
         return false;
     }
-    UniqueWinHttp session(WinHttpOpen(L"DotIsle-Updater/5.6.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    UniqueWinHttp session(WinHttpOpen(L"DotIsle-Updater/5.6.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) {
         err = uTr("updater.err_init_session", L"Unable to initialize network session", L"无法初始化网络会话");
@@ -101,7 +101,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
     const wchar_t* hdrs =
-        L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.2\r\n";
+        L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.3\r\n";
     if (!WinHttpSendRequest(req.get(), hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req.get(), nullptr)) {
         err = uTr("updater.err_timeout", L"Connection to update source timed out or failed", L"连接更新源超时或失败");
@@ -336,9 +336,10 @@ Object UpdaterService::snapshot() const {
 
 Object UpdaterService::releaseNotesReply() const {
     std::scoped_lock lock(mu);
-    static constexpr const wchar_t* kDefaultNotes = L"点屿 DotIsle 5.6.2\n"
-                                                    L"改善灵动岛窗口响应，并修复下载结束后更新彩虹流光残留。\n"
-                                                    L"新增本地 API、插件导入与卡片按钮。";
+    static constexpr const wchar_t* kDefaultNotes =
+        L"点屿 DotIsle 5.6.3\n"
+        L"优化灵动岛展开动画、双行歌词和倒计时，更新常驻条与卫星岛。\n"
+        L"桌面小组件支持网格对齐，AI 额度使用透明品牌图标。";
     Object o;
     o.SetNamedValue(L"version", str(st.version));
     o.SetNamedValue(L"channel", str(st.channel));

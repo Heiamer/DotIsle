@@ -86,7 +86,7 @@ gh attestation verify <file> --repo Heiamer/DotIsle
 ```
 
 > [!NOTE]
-> No external C++, Go, Python, or .NET runtime is required. The clean runtime consists of exactly 5 native binaries: `LyricIsland.exe`, `LyricIsland.Center.exe`, `DotIsle.Updater.exe`, `dotisle_core.dll`, and `dotisle_desktop.dll`.
+> No external C++, Go, Python, or .NET runtime is required. The clean runtime consists of 6 native binaries: `LyricIsland.exe`, `DotIsle.Center.Native.exe` (default C++23 native control center), `LyricIsland.Center.exe` (legacy Go/MyGo fallback via `--legacy-center` or `DOTISLE_LEGACY_CENTER=1`), `DotIsle.Updater.exe`, `dotisle_core.dll`, and `dotisle_desktop.dll`.
 
 ---
 

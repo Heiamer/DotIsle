@@ -6,6 +6,10 @@
 #include <fstream>
 #include <sstream>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace dotisle::cc {
 
 namespace {
@@ -105,6 +109,22 @@ void SettingsStore::clampSettings() {
     };
     cleanAppList(settings_.notificationAllowedApps);
     cleanAppList(settings_.notificationBlockedApps);
+
+    // Phase 5: System, Hotkeys & Updates normalization
+    settings_.controlCenterStartPage = normalizeStartPage(settings_.controlCenterStartPage);
+    settings_.updateChannel = normalizeUpdateChannel(settings_.updateChannel);
+    settings_.updateSource = normalizeUpdateSource(settings_.updateSource);
+    auto cleanHotkey = [](std::string& value) {
+        if (value.empty()) return;
+        if (auto norm = normalizeHotkeyCombo(value)) {
+            value = std::move(*norm);
+        }
+    };
+    cleanHotkey(settings_.hotkeys.quickReminder);
+    cleanHotkey(settings_.hotkeys.islandExpand);
+    cleanHotkey(settings_.hotkeys.islandToggleVisible);
+    cleanHotkey(settings_.hotkeys.islandCycle);
+    cleanHotkey(settings_.hotkeys.clipboard);
 }
 
 void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
@@ -224,6 +244,24 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     settings_.verificationCodeEnabled = readBool(raw_, "VerificationCodeEnabled", settings_.verificationCodeEnabled);
     settings_.todoRemindersEnabled = readBool(raw_, "TodoRemindersEnabled", settings_.todoRemindersEnabled);
     settings_.weatherAlertsEnabled = readBool(raw_, "WeatherAlertsEnabled", settings_.weatherAlertsEnabled);
+
+    // Phase 5: System, Hotkeys & Updates
+    settings_.autoStart = readBool(raw_, "AutoStart", settings_.autoStart);
+    settings_.startupSignatureEnabled = readBool(raw_, "StartupSignatureEnabled", settings_.startupSignatureEnabled);
+    settings_.startupGreetingEnabled = readBool(raw_, "StartupGreetingEnabled", settings_.startupGreetingEnabled);
+    settings_.alertAutoDismissEnabled = readBool(raw_, "AlertAutoDismissEnabled", settings_.alertAutoDismissEnabled);
+    settings_.controlCenterStartPage = readStr(raw_, "ControlCenterStartPage", settings_.controlCenterStartPage);
+
+    settings_.hotkeys.quickReminder = readStrAllowEmpty(raw_, "QuickReminderHotkey", settings_.hotkeys.quickReminder);
+    settings_.hotkeys.islandExpand = readStrAllowEmpty(raw_, "IslandExpandHotkey", settings_.hotkeys.islandExpand);
+    settings_.hotkeys.islandToggleVisible =
+        readStrAllowEmpty(raw_, "IslandToggleVisibleHotkey", settings_.hotkeys.islandToggleVisible);
+    settings_.hotkeys.islandCycle = readStrAllowEmpty(raw_, "IslandCycleHotkey", settings_.hotkeys.islandCycle);
+    settings_.hotkeys.clipboard = readStrAllowEmpty(raw_, "ClipboardHotkey", settings_.hotkeys.clipboard);
+
+    settings_.autoCheckUpdatesEnabled = readBool(raw_, "AutoCheckUpdatesEnabled", settings_.autoCheckUpdatesEnabled);
+    settings_.updateChannel = readStr(raw_, "UpdateChannel", settings_.updateChannel);
+    settings_.updateSource = readStr(raw_, "UpdateSource", settings_.updateSource);
 
     clampSettings();
 }
@@ -379,6 +417,23 @@ void SettingsStore::syncToRaw() {
     raw_.set("VerificationCodeEnabled", settings_.verificationCodeEnabled);
     raw_.set("TodoRemindersEnabled", settings_.todoRemindersEnabled);
     raw_.set("WeatherAlertsEnabled", settings_.weatherAlertsEnabled);
+
+    // Phase 5: System, Hotkeys & Updates
+    raw_.set("AutoStart", settings_.autoStart);
+    raw_.set("StartupSignatureEnabled", settings_.startupSignatureEnabled);
+    raw_.set("StartupGreetingEnabled", settings_.startupGreetingEnabled);
+    raw_.set("AlertAutoDismissEnabled", settings_.alertAutoDismissEnabled);
+    raw_.set("ControlCenterStartPage", settings_.controlCenterStartPage);
+
+    raw_.set("QuickReminderHotkey", settings_.hotkeys.quickReminder);
+    raw_.set("IslandExpandHotkey", settings_.hotkeys.islandExpand);
+    raw_.set("IslandToggleVisibleHotkey", settings_.hotkeys.islandToggleVisible);
+    raw_.set("IslandCycleHotkey", settings_.hotkeys.islandCycle);
+    raw_.set("ClipboardHotkey", settings_.hotkeys.clipboard);
+
+    raw_.set("AutoCheckUpdatesEnabled", settings_.autoCheckUpdatesEnabled);
+    raw_.set("UpdateChannel", settings_.updateChannel);
+    raw_.set("UpdateSource", settings_.updateSource);
 }
 
 std::string SettingsStore::toJsonString(bool pretty) {
@@ -402,11 +457,18 @@ bool SettingsStore::saveToFile(const std::filesystem::path& path) {
         ofs.flush();
         if (!ofs.good()) return false;
     }
+#ifdef _WIN32
+    if (!MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::filesystem::remove(tmpPath, ec);
+        return false;
+    }
+#else
     std::filesystem::rename(tmpPath, path, ec);
     if (ec) {
         std::filesystem::remove(tmpPath, ec);
         return false;
     }
+#endif
     return true;
 }
 

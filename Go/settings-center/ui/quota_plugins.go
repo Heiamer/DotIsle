@@ -154,7 +154,8 @@ func (a *App) quotaPluginRow(c *ui.Context, x, y, w float32) float32 {
 		Label(c, quotaStatus(state, settings), x+22, y+247, 15, s.OnSurface, true, w-44)
 		Label(c, "可添加 DeepSeek Harness、New API、Sub2API 等已转译来源。", x+22, y+278, 12, s.OnSurfaceVariant, false, w-44)
 	} else {
-		Label(c, stateString(row, "额度来源", "name"), x+22, y+242, 17, s.OnSurface, true, w-174)
+		quotaLogo(c, p.Dark, x+22, y+240, 26, stateString(row, "", "provider"))
+		Label(c, stateString(row, "额度来源", "name"), x+56, y+242, 17, s.OnSurface, true, w-208)
 		Label(c, strings.Trim(strings.Join([]string{stateString(row, "", "status"), stateString(row, "", "plan")}, " · "), " ·"), x+22, y+273, 12, s.OnSurfaceVariant, false, w-44)
 		Label(c, fmt.Sprintf("%d / %d", index+1, count), x+w-139, y+248, 12, s.OnSurfaceVariant, false, 57)
 		IconButton(c, p, "上一个额度来源", x+w-83, y+237, 28, 28, "arrow_back", false, index > 0, func() { f.row = index - 1; f.metric = 0 })
@@ -244,7 +245,8 @@ func (a *App) dashboardQuota(c *ui.Context, r overviewRect) {
 		Label(c, quotaStatus(state, settings), x, y+62, 15, s.OnSurface, true, w)
 		Label(c, "设置额度来源，查看实时余额和用量。", x, y+92, 12, s.OnSurfaceVariant, false, w)
 	} else {
-		Label(c, stateString(row, "额度来源", "name"), x, y+58, 15, s.OnSurface, true, w-75)
+		quotaLogo(c, p.Dark, x, y+55, 24, stateString(row, "", "provider"))
+		Label(c, stateString(row, "额度来源", "name"), x+32, y+58, 15, s.OnSurface, true, w-107)
 		if count > 1 {
 			IconButton(c, p, "概览：上一个额度来源", x+w-64, y+51, 27, 27, "arrow_back", false, index > 0, func() { a.quotaFields.row = index - 1; a.quotaFields.metric = 0 })
 			IconButton(c, p, "概览：下一个额度来源", x+w-30, y+51, 27, 27, "arrow_forward", false, index+1 < count, func() { a.quotaFields.row = index + 1; a.quotaFields.metric = 0 })

@@ -5,9 +5,11 @@
 #include "cc/controller.h"
 #include "cc/d2d_renderer.h"
 #include "cc/ipc_client.h"
+#include "cc/runtime_bridge.h"
 #include "cc/state.h"
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <windows.h>
@@ -27,7 +29,8 @@ private:
     float dpi_ = 96.0f;
     ControlCenterState state_{};
     IpcClient ipc_{};
-    Controller controller_;
+    std::unique_ptr<RuntimeBridge> bridge_;
+    std::unique_ptr<Controller> controller_;
     D2DRenderer renderer_{};
 
     std::atomic<bool> refreshInFlight_{false};
@@ -35,8 +38,7 @@ private:
     std::mutex pendingMu_;
     std::thread refreshWorker_;
     bool hasPendingState_ = false;
-    LiveIslandSnapshot pendingLive_{};
-    SettingsStore pendingStore_{};
+    IpcResponse pendingResponse_{};
 
     void requestAsyncRefresh();
     void stopRefreshWorker();

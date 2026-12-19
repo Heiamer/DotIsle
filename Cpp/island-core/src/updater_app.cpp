@@ -1411,6 +1411,7 @@ std::vector<DWORD> appProcessesInDirectory(const fs::path& targetDir) {
             const std::wstring name = exe.filename().wstring();
             if ((_wcsicmp(name.c_str(), L"LyricIsland.exe") == 0 ||
                  _wcsicmp(name.c_str(), L"LyricIsland.Center.exe") == 0 ||
+                 _wcsicmp(name.c_str(), L"DotIsle.Center.Native.exe") == 0 ||
                  _wcsicmp(name.c_str(), L"DotIsle.Updater.exe") == 0) &&
                 sameDirectory(exe.parent_path(), targetDir)) {
                 pids.push_back(entry.th32ProcessID);
@@ -1685,7 +1686,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool applyMode = false;
     DWORD parentPid = 0;
     fs::path targetDir, packageFile, manifestFile, manifestSigFile;
-    std::wstring version = L"5.6.2", expectedSha, langArg, displayId;
+    std::wstring version = L"5.6.3", expectedSha, langArg, displayId;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];

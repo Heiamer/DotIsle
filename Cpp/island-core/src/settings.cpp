@@ -99,7 +99,7 @@ std::string handleSettingsRequest(const Settings& server, Model& model, std::str
     if (readSinceRevision(sinceRevision) && sinceRevision == currentRevision) {
         return "{\"success\":true,\"unchanged\":true,\"stateRevision\":" + std::to_string(currentRevision) + "}\n";
     }
-    state.SetNamedValue(L"version", JsonValue::CreateStringValue(L"5.6.2"));
+    state.SetNamedValue(L"version", JsonValue::CreateStringValue(L"5.6.3"));
     state.SetNamedValue(L"renderer", JsonValue::CreateStringValue(L"Direct2D 1.1 POC"));
     state.SetNamedValue(L"processId", JsonValue::CreateNumberValue(GetCurrentProcessId()));
     state.SetNamedValue(L"dataDirectory", JsonValue::CreateStringValue(server.data));
