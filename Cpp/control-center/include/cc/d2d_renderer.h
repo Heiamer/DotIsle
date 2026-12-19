@@ -113,10 +113,11 @@ private:
     void drawAsymmetricRoundedRectStroke(const Rect& r, const CornerRadii& corners, const Color& color, float width);
     void drawCheckmarkSwitch(const Rect& rowRect, bool checked, bool hovered, const ThemeTokens& theme);
     void drawExpressiveSlider(const LayoutItem& item, bool hovered, bool focused, const ThemeTokens& theme);
-    void drawConnectedButtonGroup(const LayoutItem& item, bool hovered, const ThemeTokens& theme);
-    void drawSplitButton(const LayoutItem& item, bool hovered, const ThemeTokens& theme);
-    void drawSegmentedListTileBg(const Rect& r, SegmentPosition pos, bool active, bool hovered, bool danger,
-                                 const ThemeTokens& theme);
+    void drawConnectedButtonGroup(const LayoutItem& item, bool hovered, bool pressed, const ThemeTokens& theme);
+    void drawSplitButton(const LayoutItem& item, bool hovered, bool pressed, const ThemeTokens& theme);
+    void drawSegmentedListTileBg(const Rect& r, SegmentPosition pos, bool active, bool hovered, bool pressed,
+                                 bool danger, const ThemeTokens& theme);
+    void drawCouiRowDivider(const Rect& r, SegmentPosition pos, const ThemeTokens& theme);
     void drawFocusRing(const Rect& r, float radius, const ThemeTokens& theme);
     void drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated);
     void drawIcon(IconId id, float x, float y, float size, const Color& color);

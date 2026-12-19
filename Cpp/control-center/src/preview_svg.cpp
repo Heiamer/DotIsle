@@ -176,25 +176,31 @@ void emitCardShell(std::ostringstream& out, const Rect& r, float radius, const T
     if (theme.highContrast) {
         out << "<path d=\"" << path << "\" fill=\"none\" stroke=\"" << theme.borderStrong.toCssRgba()
             << "\" stroke-width=\"1.5\"/>\n";
-    } else if (elevated) {
-        out << "<path d=\"" << path << "\" fill=\"none\" stroke=\"" << theme.outlineVariant.withAlpha(0.42f).toCssRgba()
-            << "\" stroke-width=\"0.9\"/>\n";
+    } else if (theme.mode == ThemeMode::Dark) {
+        out << "<path d=\"" << path << "\" fill=\"none\" stroke=\"" << theme.cardBorder.toCssRgba()
+            << "\" stroke-width=\"1\"/>\n";
     }
 }
 
-void emitSegmentedListTileBg(std::ostringstream& out, const Rect& r, SegmentPosition pos, bool active, bool hovered,
-                             bool danger, const ThemeTokens& theme) {
+void emitCouiRowDivider(std::ostringstream& out, const Rect& r, SegmentPosition pos, const ThemeTokens& theme) {
+    const CouiRowDividerGeometry div = computeCouiRowDivider(r, pos, theme.radii.dividerInset);
+    if (!div.visible) return;
+    const Color col = theme.highContrast ? theme.borderStrong : theme.divider;
+    out << "<line x1=\"" << fmtF(div.x1) << "\" y1=\"" << fmtF(div.y) << "\" x2=\"" << fmtF(div.x2) << "\" y2=\""
+        << fmtF(div.y) << "\" stroke=\"" << col.toCssRgba() << "\" stroke-width=\"" << fmtF(div.thickness) << "\"/>\n";
+}
+
+void emitSegmentedListTileBg(std::ostringstream& out, const Rect& r, SegmentPosition pos, bool /*active*/, bool hovered,
+                             bool pressed, bool danger, const ThemeTokens& theme) {
     const CornerRadii corners = segmentedTileCorners(pos, theme.radii.innerTile, theme.radii.segmentedInnerCorner);
     const std::string p = asymmetricRoundedRectSvgPath(r, corners);
     Color bg;
     if (danger) {
         bg = theme.dangerSoftBg;
-    } else if (active) {
-        bg = theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest : theme.surfaceContainer;
     } else if (hovered) {
-        bg = theme.surfaceContainerHigh;
+        bg = theme.tileOffHoverBg;
     } else {
-        bg = theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest : theme.surfaceContainer;
+        bg = theme.cardBg;
     }
     out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba() << "\"";
     if (theme.highContrast) {
@@ -204,97 +210,68 @@ void emitSegmentedListTileBg(std::ostringstream& out, const Rect& r, SegmentPosi
         out << " stroke=\"" << theme.danger.withAlpha(0.45f).toCssRgba() << "\" stroke-width=\"1\"";
     }
     out << "/>\n";
+    if (pressed && !theme.highContrast) {
+        const float pressAlpha = computeCouiPressOverlayAlpha(theme.mode, true, theme.highContrast);
+        out << "<path d=\"" << p << "\" fill=\"" << theme.pressOverlay.withAlpha(pressAlpha).toCssRgba() << "\"/>\n";
+    }
+    emitCouiRowDivider(out, r, pos, theme);
 }
 
 void emitCheckmarkSwitch(std::ostringstream& out, const Rect& rowRect, bool checked, bool hovered,
                          const ThemeTokens& theme) {
-    const CheckmarkSwitchGeometry g = computeCheckmarkSwitchGeometry(rowRect, checked, hovered);
-    if (checked) {
-        const Color trackBg = theme.highContrast ? theme.accentSolid : theme.primaryContainer;
-        out << "<rect x=\"" << fmtF(g.track.x) << "\" y=\"" << fmtF(g.track.y) << "\" width=\"" << fmtF(g.track.w)
-            << "\" height=\"" << fmtF(g.track.h) << "\" rx=\"" << fmtF(g.trackRadius) << "\" fill=\""
-            << trackBg.toCssRgba() << "\"";
-        if (theme.highContrast) {
-            out << " stroke=\"" << theme.borderStrong.toCssRgba() << "\" stroke-width=\"1.5\"";
-        }
-        out << "/>\n";
-        out << "<circle cx=\"" << fmtF(g.thumbCenterX) << "\" cy=\"" << fmtF(g.thumbCenterY) << "\" r=\""
-            << fmtF(g.thumbRadius) << "\" fill=\"" << theme.switchThumb.toCssRgba() << "\"/>\n";
-        if (g.drawCheckmark) {
-            const Color chkColor = theme.highContrast ? theme.inkOnAccent : theme.primaryContainer;
-            emitIcon(out, IconId::Check, g.checkmarkRect.x, g.checkmarkRect.y, g.checkmarkRect.w, chkColor);
-        }
-    } else {
-        const Color trackBg = theme.highContrast ? theme.cardBg : theme.surfaceContainerHigh;
-        const Color outlineCol = theme.highContrast ? theme.borderStrong : theme.outline;
-        out << "<rect x=\"" << fmtF(g.track.x) << "\" y=\"" << fmtF(g.track.y) << "\" width=\"" << fmtF(g.track.w)
-            << "\" height=\"" << fmtF(g.track.h) << "\" rx=\"" << fmtF(g.trackRadius) << "\" fill=\""
-            << trackBg.toCssRgba() << "\" stroke=\"" << outlineCol.toCssRgba() << "\" stroke-width=\"2\"/>\n";
-        out << "<circle cx=\"" << fmtF(g.thumbCenterX) << "\" cy=\"" << fmtF(g.thumbCenterY) << "\" r=\""
-            << fmtF(g.thumbRadius) << "\" fill=\"" << outlineCol.toCssRgba() << "\"/>\n";
+    const CouiSwitchGeometry g = computeCouiSwitchGeometry(rowRect, checked, hovered);
+    const Color trackBg = checked ? (theme.highContrast ? theme.accentSolid : theme.switchTrackOn)
+                                  : (theme.highContrast ? theme.cardBg : theme.switchTrackOff);
+    out << "<rect x=\"" << fmtF(g.track.x) << "\" y=\"" << fmtF(g.track.y) << "\" width=\"" << fmtF(g.track.w)
+        << "\" height=\"" << fmtF(g.track.h) << "\" rx=\"" << fmtF(g.trackRadius) << "\" fill=\"" << trackBg.toCssRgba()
+        << "\"";
+    if (theme.highContrast) {
+        out << " stroke=\"" << theme.borderStrong.toCssRgba() << "\" stroke-width=\"1.5\"";
     }
+    out << "/>\n";
+    out << "<circle cx=\"" << fmtF(g.thumbCenterX) << "\" cy=\"" << fmtF(g.thumbCenterY) << "\" r=\""
+        << fmtF(g.thumbRadius) << "\" fill=\"" << theme.switchThumb.toCssRgba() << "\"/>\n";
 }
 
 void emitExpressiveSlider(std::ostringstream& out, const LayoutItem& item, bool hovered, bool focused,
                           const ThemeTokens& theme) {
     const Rect& r = item.rect;
-    const ExpressiveSliderGeometry g = computeExpressiveSliderGeometry(r, item.value, item.minValue, item.maxValue);
-    const Color activeColor = theme.highContrast ? theme.accentSolid : theme.primaryContainer;
-    const Color inactiveTrackColor = theme.highContrast ? theme.sliderTrackBg : theme.surfaceContainerHigh;
+    const CouiSeekBarGeometry g = computeCouiSeekBarGeometry(r, item.value, item.minValue, item.maxValue);
+    const Color activeColor = theme.highContrast ? theme.accentSolid : theme.sliderFillBg;
+    const Color inactiveTrackColor = theme.sliderTrackBg;
 
-    // Header row: icon + title on left, capsule value badge on right (tabular numerals)
-    const float iconSize = 15.0f;
-    emitIcon(out, item.icon, g.headerRow.x + 2.0f, g.headerRow.y + (g.headerRow.h - iconSize) * 0.5f, iconSize,
-             (hovered || focused) ? activeColor : theme.inkSecondary);
-    out << "<text x=\"" << fmtF(g.headerRow.x + 24.0f) << "\" y=\"" << fmtF(g.headerRow.y + g.headerRow.h * 0.5f + 4.5f)
-        << "\" font-size=\"12.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+    // Text-first header row: title on left, borderless right-aligned tabular value on right
+    out << "<text x=\"" << fmtF(g.headerRow.x + 2.0f) << "\" y=\"" << fmtF(g.headerRow.y + g.headerRow.h * 0.5f + 4.5f)
+        << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
         << xmlEscape(item.title) << "</text>\n";
 
-    const Color badgeBg = (hovered || focused) ? theme.primaryFixed : theme.surfaceContainerLow;
-    const Color badgeFg = (hovered || focused) ? theme.onPrimaryFixed : theme.inkPrimary;
-    out << "<rect x=\"" << fmtF(g.valueBadge.x) << "\" y=\"" << fmtF(g.valueBadge.y) << "\" width=\""
-        << fmtF(g.valueBadge.w) << "\" height=\"" << fmtF(g.valueBadge.h) << "\" rx=\"" << fmtF(g.valueBadge.h * 0.5f)
-        << "\" fill=\"" << (theme.highContrast ? theme.cardElevatedBg.toCssRgba() : badgeBg.toCssRgba()) << "\"";
+    const Color valFg = (hovered || focused) ? theme.accentSolid : theme.inkSecondary;
+    out << "<text class=\"tnum\" x=\"" << fmtF(g.valueBadge.right()) << "\" y=\""
+        << fmtF(g.valueBadge.y + g.valueBadge.h * 0.5f + 4.5f)
+        << "\" text-anchor=\"end\" font-size=\"12.5\" font-weight=\"600\" fill=\"" << valFg.toCssRgba() << "\">"
+        << xmlEscape(item.valueText) << "</text>\n";
+
+    // Bottom row: COUI 17 18px thick capsule track + continuous active fill + embedded pure white thumb
+    out << "<rect x=\"" << fmtF(g.trackRect.x) << "\" y=\"" << fmtF(g.trackRect.y) << "\" width=\""
+        << fmtF(g.trackRect.w) << "\" height=\"" << fmtF(g.trackRect.h) << "\" rx=\"" << fmtF(g.trackRadius)
+        << "\" fill=\"" << inactiveTrackColor.toCssRgba() << "\"";
     if (theme.highContrast) {
         out << " stroke=\"" << theme.borderStrong.toCssRgba() << "\" stroke-width=\"1.2\"";
     }
     out << "/>\n";
-    out << "<text class=\"tnum\" x=\"" << fmtF(g.valueBadge.x + g.valueBadge.w * 0.5f) << "\" y=\""
-        << fmtF(g.valueBadge.y + g.valueBadge.h * 0.5f + 4.0f)
-        << "\" text-anchor=\"middle\" font-size=\"11.5\" font-weight=\"700\" fill=\"" << badgeFg.toCssRgba() << "\">"
-        << xmlEscape(item.valueText) << "</text>\n";
 
-    // Bottom row: 16px thick M3E track split around the vertical narrow pill handle
     if (g.hasActiveFill) {
-        const CornerRadii activeCorners{8.0f, 3.0f, 3.0f, 8.0f};
-        out << "<path d=\"" << asymmetricRoundedRectSvgPath(g.activeFillRect, activeCorners) << "\" fill=\""
-            << activeColor.toCssRgba() << "\"/>\n";
-    }
-    if (g.hasInactiveTrack) {
-        const CornerRadii inactiveCorners{3.0f, 8.0f, 8.0f, 3.0f};
-        out << "<path d=\"" << asymmetricRoundedRectSvgPath(g.inactiveTrackRect, inactiveCorners) << "\" fill=\""
-            << inactiveTrackColor.toCssRgba() << "\"";
-        if (theme.highContrast) {
-            out << " stroke=\"" << theme.borderStrong.toCssRgba() << "\" stroke-width=\"1.2\"";
-        }
-        out << "/>\n";
-    }
-    if (g.showStopIndicator) {
-        out << "<circle cx=\"" << fmtF(g.stopIndicatorX) << "\" cy=\"" << fmtF(g.stopIndicatorY) << "\" r=\""
-            << fmtF(g.stopIndicatorRadius) << "\" fill=\""
-            << (theme.highContrast ? theme.borderStrong.toCssRgba() : theme.outline.toCssRgba()) << "\"/>\n";
+        out << "<rect x=\"" << fmtF(g.activeFillRect.x) << "\" y=\"" << fmtF(g.activeFillRect.y) << "\" width=\""
+            << fmtF(g.activeFillRect.w) << "\" height=\"" << fmtF(g.activeFillRect.h) << "\" rx=\""
+            << fmtF(g.trackRadius) << "\" fill=\"" << activeColor.toCssRgba() << "\"/>\n";
     }
 
-    // Vertical narrow pill handle with subtle surface-colored halo separator
-    out << "<rect x=\"" << fmtF(g.handleRect.x - 1.5f) << "\" y=\"" << fmtF(g.handleRect.y - 1.0f) << "\" width=\""
-        << fmtF(g.handleRect.w + 3.0f) << "\" height=\"" << fmtF(g.handleRect.h + 2.0f) << "\" rx=\""
-        << fmtF((g.handleRect.w + 3.0f) * 0.5f) << "\" fill=\"" << theme.cardBg.toCssRgba() << "\"/>\n";
-    out << "<rect x=\"" << fmtF(g.handleRect.x) << "\" y=\"" << fmtF(g.handleRect.y) << "\" width=\""
-        << fmtF(g.handleRect.w) << "\" height=\"" << fmtF(g.handleRect.h) << "\" rx=\"" << fmtF(g.handleRect.w * 0.5f)
-        << "\" fill=\"" << (theme.highContrast ? theme.focusRing.toCssRgba() : activeColor.toCssRgba()) << "\"/>\n";
+    out << "<circle cx=\"" << fmtF(g.thumbCenterX) << "\" cy=\"" << fmtF(g.thumbCenterY) << "\" r=\""
+        << fmtF(g.thumbRadius) << "\" fill=\"" << theme.switchThumb.toCssRgba() << "\"/>\n";
 }
 
-void emitConnectedButtonGroup(std::ostringstream& out, const LayoutItem& item, bool hovered, const ThemeTokens& theme) {
+void emitConnectedButtonGroup(std::ostringstream& out, const LayoutItem& item, bool hovered, bool pressed,
+                              const ThemeTokens& theme) {
     const Rect& r = item.rect;
     const bool hasTopLabel = (item.kind == LayoutItemKind::SegmentedControl && r.h >= 54.0f && !item.title.empty());
     const Rect segRect = hasTopLabel ? Rect{r.x, r.y + 20.0f, r.w, r.h - 20.0f} : r;
@@ -324,8 +301,7 @@ void emitConnectedButtonGroup(std::ostringstream& out, const LayoutItem& item, b
                 segFg = theme.highContrast ? theme.inkOnAccent : theme.onPrimaryContainer;
             }
         } else {
-            segBg = hovered ? theme.surfaceContainerHigh
-                            : (theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest : theme.surfaceContainer);
+            segBg = hovered ? theme.tileOffHoverBg : theme.tileOffBg;
             segFg = theme.inkSecondary;
         }
 
@@ -334,10 +310,15 @@ void emitConnectedButtonGroup(std::ostringstream& out, const LayoutItem& item, b
         if (theme.highContrast) {
             out << " stroke=\"" << (sel ? theme.accentBorder.toCssRgba() : theme.borderStrong.toCssRgba())
                 << "\" stroke-width=\"" << (sel ? "1.8" : "1.2") << "\"";
-        } else if (!sel) {
-            out << " stroke=\"" << theme.outlineVariant.withAlpha(0.55f).toCssRgba() << "\" stroke-width=\"0.9\"";
+        } else if (!sel && theme.mode == ThemeMode::Dark) {
+            out << " stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"0.9\"";
         }
         out << "/>\n";
+        if (pressed && !sel && !theme.highContrast) {
+            const float pressAlpha = computeCouiPressOverlayAlpha(theme.mode, true, theme.highContrast);
+            out << "<path d=\"" << p << "\" fill=\"" << theme.pressOverlay.withAlpha(pressAlpha).toCssRgba()
+                << "\"/>\n";
+        }
 
         if (i < item.options.size()) {
             const float cx = seg.rect.x + seg.rect.w * 0.5f;
@@ -357,25 +338,26 @@ void emitConnectedButtonGroup(std::ostringstream& out, const LayoutItem& item, b
     }
 }
 
-void emitSplitButton(std::ostringstream& out, const LayoutItem& item, bool hovered, const ThemeTokens& theme) {
+void emitSplitButton(std::ostringstream& out, const LayoutItem& item, bool hovered, bool pressed,
+                     const ThemeTokens& theme) {
     const SplitButtonGeometry g =
         computeSplitButtonGeometry(item.rect, theme.radii.segmentedGap, theme.radii.segmentedInnerCorner);
     const Color primaryBg = item.danger
                                 ? theme.danger
                                 : (item.active ? (theme.highContrast ? theme.accentSolid : theme.primaryContainer)
-                                               : (hovered ? theme.surfaceContainerHigh : theme.surfaceContainerLowest));
+                                               : (hovered ? theme.tileOffHoverBg : theme.tileOffBg));
     const Color secondaryBg = item.danger
                                   ? theme.danger.withAlpha(0.88f)
                                   : (item.active ? (theme.highContrast ? theme.accentSolid : theme.primaryContainer)
-                                                 : (hovered ? theme.surfaceContainerHigh : theme.surfaceContainerLow));
+                                                 : (hovered ? theme.tileOffHoverBg : theme.tileOffBg));
     const Color fg = item.danger ? theme.onDanger
                                  : (item.active ? (theme.highContrast ? theme.inkOnAccent : theme.onPrimaryContainer)
                                                 : theme.inkPrimary);
 
     const std::string pPri = asymmetricRoundedRectSvgPath(g.primaryRect, g.primaryCorners);
     const std::string pSec = asymmetricRoundedRectSvgPath(g.secondaryRect, g.secondaryCorners);
-    const bool drawBorder = theme.highContrast || (!item.active && !item.danger);
-    const Color strokeCol = theme.highContrast ? theme.borderStrong : theme.outline;
+    const bool drawBorder = theme.highContrast || (!item.active && !item.danger && theme.mode == ThemeMode::Dark);
+    const Color strokeCol = theme.highContrast ? theme.borderStrong : theme.cardBorder;
     const std::string sw = theme.highContrast ? "1.5" : "1";
 
     out << "<path d=\"" << pPri << "\" fill=\"" << primaryBg.toCssRgba() << "\"";
@@ -384,6 +366,11 @@ void emitSplitButton(std::ostringstream& out, const LayoutItem& item, bool hover
     out << "<path d=\"" << pSec << "\" fill=\"" << secondaryBg.toCssRgba() << "\"";
     if (drawBorder) out << " stroke=\"" << strokeCol.toCssRgba() << "\" stroke-width=\"" << sw << "\"";
     out << "/>\n";
+    if (pressed && !theme.highContrast) {
+        const float pressAlpha = computeCouiPressOverlayAlpha(theme.mode, true, theme.highContrast);
+        out << "<path d=\"" << pPri << "\" fill=\"" << theme.pressOverlay.withAlpha(pressAlpha).toCssRgba() << "\"/>\n";
+        out << "<path d=\"" << pSec << "\" fill=\"" << theme.pressOverlay.withAlpha(pressAlpha).toCssRgba() << "\"/>\n";
+    }
 
     emitIcon(out, item.icon, g.primaryRect.x + 14.0f, g.primaryRect.y + (g.primaryRect.h - 15.0f) * 0.5f, 15.0f, fg);
     out << "<text x=\"" << fmtF(g.primaryRect.x + 35.0f) << "\" y=\""
@@ -977,29 +964,10 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                ".tnum { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1; }</style>\n";
     }
 
-    // Ambient canvas radial glows
-    out << "<radialGradient id=\"ambientTL\" cx=\"0.08\" cy=\"0.05\" r=\"0.62\">\n"
-        << "  <stop offset=\"0%\" stop-color=\"" << theme.ambientGlowTopLeft.toCssHex() << "\" stop-opacity=\""
-        << fmtF(theme.ambientGlowTopLeft.a) << "\"/>\n"
-        << "  <stop offset=\"100%\" stop-color=\"" << theme.canvasBg.toCssHex() << "\" stop-opacity=\"0\"/>\n"
-        << "</radialGradient>\n";
-    out << "<radialGradient id=\"ambientBR\" cx=\"0.92\" cy=\"0.94\" r=\"0.55\">\n"
-        << "  <stop offset=\"0%\" stop-color=\"" << theme.ambientGlowBottomRight.toCssHex() << "\" stop-opacity=\""
-        << fmtF(theme.ambientGlowBottomRight.a) << "\"/>\n"
-        << "  <stop offset=\"100%\" stop-color=\"" << theme.canvasBg.toCssHex() << "\" stop-opacity=\"0\"/>\n"
-        << "</radialGradient>\n";
-
     // ColorOS 17 Luminous Blue Accent Gradient
     out << "<linearGradient id=\"accentGrad\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\n"
         << "  <stop offset=\"0%\" stop-color=\"" << theme.accentGradient.start.toCssHex() << "\"/>\n"
         << "  <stop offset=\"100%\" stop-color=\"" << theme.accentGradient.end.toCssHex() << "\"/>\n"
-        << "</linearGradient>\n";
-
-    // Top specular rim gradient
-    out << "<linearGradient id=\"specularStroke\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">\n"
-        << "  <stop offset=\"0%\" stop-color=\"" << theme.cardSpecularTop.toCssHex() << "\" stop-opacity=\""
-        << fmtF(theme.cardSpecularTop.a) << "\"/>\n"
-        << "  <stop offset=\"28%\" stop-color=\"" << theme.cardSpecularTop.toCssHex() << "\" stop-opacity=\"0\"/>\n"
         << "</linearGradient>\n";
 
     // Hero stage background & glow
@@ -1035,19 +1003,7 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         << "  <stop offset=\"100%\" stop-color=\"#8B5CF6\"/>\n"
         << "</linearGradient>\n";
 
-    // Multi-pass diffused card shadow filter
-    out << "<filter id=\"cardShadow\" x=\"-8%\" y=\"-8%\" width=\"116%\" height=\"124%\">\n"
-        << "  <feDropShadow dx=\"0\" dy=\"2\" stdDeviation=\"2.5\" flood-color=\"" << theme.cardShadowNear.toCssHex()
-        << "\" flood-opacity=\"" << fmtF(theme.cardShadowNear.a) << "\"/>\n"
-        << "  <feDropShadow dx=\"0\" dy=\"10\" stdDeviation=\"12\" flood-color=\"" << theme.cardShadowFar.toCssHex()
-        << "\" flood-opacity=\"" << fmtF(theme.cardShadowFar.a) << "\"/>\n"
-        << "</filter>\n";
-
-    out << "<filter id=\"accentShadow\" x=\"-10%\" y=\"-12%\" width=\"120%\" height=\"135%\">\n"
-        << "  <feDropShadow dx=\"0\" dy=\"6\" stdDeviation=\"8\" flood-color=\"" << theme.accentSolid.toCssHex()
-        << "\" flood-opacity=\"" << (theme.mode == ThemeMode::Light ? "0.26" : "0.34") << "\"/>\n"
-        << "</filter>\n";
-
+    // Floating Dynamic Island preview shadow (kept only for the simulated desktop island preview)
     out << "<filter id=\"islandShadow\" x=\"-12%\" y=\"-18%\" width=\"124%\" height=\"150%\">\n"
         << "  <feDropShadow dx=\"0\" dy=\"12\" stdDeviation=\"14\" flood-color=\"#050914\" flood-opacity=\""
         << (theme.mode == ThemeMode::Light ? "0.22" : "0.52") << "\"/>\n"
@@ -1064,13 +1020,11 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
 
     out << "</defs>\n";
 
-    // 1. Canvas & ambient glow layers
+    // 1. COUI 17 Opaque Inverted-Surface Canvas (zero ambient glow washes)
     out << "<rect width=\"" << fmtF(w) << "\" height=\"" << fmtF(h) << "\" fill=\"" << theme.canvasBg.toCssHex()
         << "\"/>\n";
-    out << "<rect width=\"" << fmtF(w) << "\" height=\"" << fmtF(h) << "\" fill=\"url(#ambientTL)\"/>\n";
-    out << "<rect width=\"" << fmtF(w) << "\" height=\"" << fmtF(h) << "\" fill=\"url(#ambientBR)\"/>\n";
 
-    // 2. Left Frosted Navigation Rail
+    // 2. Left Navigation Rail
     const Rect& nav = tree.navRailRect;
     out << "<rect x=\"" << fmtF(nav.x) << "\" y=\"" << fmtF(nav.y) << "\" width=\"" << fmtF(nav.w) << "\" height=\""
         << fmtF(nav.h) << "\" fill=\"" << theme.navRailBg.toCssRgba() << "\"/>\n";
@@ -1081,6 +1035,7 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
     auto renderItem = [&](const LayoutItem& item) {
         const Rect& r = item.rect;
         const bool isHovered = (state.hoveredId == item.id);
+        const bool isPressed = (!state.pressedId.empty() && state.pressedId == item.id && item.interactive);
 
         switch (item.kind) {
         case LayoutItemKind::BrandHeader: {
@@ -1188,7 +1143,7 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         }
 
         case LayoutItemKind::ThemeSegment: {
-            emitConnectedButtonGroup(out, item, isHovered, theme);
+            emitConnectedButtonGroup(out, item, isHovered, isPressed, theme);
             break;
         }
 
@@ -1265,12 +1220,20 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             if (item.danger && item.active) {
                 out << "<path d=\"" << p << "\" fill=\"" << theme.danger.toCssRgba() << "\"/>\n";
             } else if (item.active) {
-                out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\" filter=\"url(#accentShadow)\"/>\n";
+                out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\"/>\n";
             } else {
                 out << "<path d=\"" << p << "\" fill=\""
-                    << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()) << "\" stroke=\""
-                    << (item.danger ? theme.danger.toCssRgba() : theme.tileOffBorder.toCssRgba())
-                    << "\" stroke-width=\"1\"/>\n";
+                    << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()) << "\"";
+                if (theme.highContrast || item.danger || theme.mode == ThemeMode::Dark) {
+                    out << " stroke=\"" << (item.danger ? theme.danger.toCssRgba() : theme.tileOffBorder.toCssRgba())
+                        << "\" stroke-width=\"1\"";
+                }
+                out << "/>\n";
+            }
+            if (isPressed && !theme.highContrast) {
+                const float pressAlpha = computeCouiPressOverlayAlpha(theme.mode, true, theme.highContrast);
+                out << "<path d=\"" << p << "\" fill=\"" << theme.pressOverlay.withAlpha(pressAlpha).toCssRgba()
+                    << "\"/>\n";
             }
             const Color fg =
                 (item.danger && item.active)
@@ -1301,15 +1264,19 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         case LayoutItemKind::QuickToggleTile: {
             const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
             if (item.active) {
-                out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\" filter=\"url(#accentShadow)\"/>\n";
-                const std::string inner =
-                    squircleSvgPath(r.x + 0.8f, r.y + 0.8f, r.w - 1.6f, r.h - 1.6f, std::max(0.0f, item.radius - 0.8f));
-                out << "<path d=\"" << inner
-                    << "\" fill=\"none\" stroke=\"rgba(255,255,255,0.28)\" stroke-width=\"1\"/>\n";
+                out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\"/>\n";
             } else {
                 out << "<path d=\"" << p << "\" fill=\""
-                    << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()) << "\" stroke=\""
-                    << theme.tileOffBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+                    << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()) << "\"";
+                if (theme.highContrast || theme.mode == ThemeMode::Dark) {
+                    out << " stroke=\"" << theme.tileOffBorder.toCssRgba() << "\" stroke-width=\"1\"";
+                }
+                out << "/>\n";
+            }
+            if (isPressed && !theme.highContrast) {
+                const float pressAlpha = computeCouiPressOverlayAlpha(theme.mode, true, theme.highContrast);
+                out << "<path d=\"" << p << "\" fill=\"" << theme.pressOverlay.withAlpha(pressAlpha).toCssRgba()
+                    << "\"/>\n";
             }
             // Icon badge inside tile
             const float badgeSize = 36.0f;
@@ -1385,29 +1352,20 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         }
 
         case LayoutItemKind::SegmentedControl: {
-            emitConnectedButtonGroup(out, item, isHovered, theme);
+            emitConnectedButtonGroup(out, item, isHovered, isPressed, theme);
             break;
         }
 
         case LayoutItemKind::SwitchRow: {
-            emitSegmentedListTileBg(out, r, item.segmentPosition, item.active, isHovered, item.danger, theme);
-            float textX = r.x + 14.0f;
-            if (item.icon != IconId::Overview) {
-                const float badgeSize = std::min(30.0f, std::max(22.0f, r.h - 14.0f));
-                const Rect ib{r.x + 12.0f, r.y + (r.h - badgeSize) * 0.5f, badgeSize, badgeSize};
-                out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 10.0f) << "\" fill=\""
-                    << (item.active ? theme.primaryFixed.toCssRgba() : theme.surfaceContainerLow.toCssRgba())
-                    << "\"/>\n";
-                emitIcon(out, item.icon, ib.x + (badgeSize - 15.0f) * 0.5f, ib.y + (badgeSize - 15.0f) * 0.5f, 15.0f,
-                         item.active ? theme.navPillActiveText : theme.inkSecondary);
-                textX = ib.right() + 10.0f;
-            }
-
+            emitSegmentedListTileBg(out, r, item.segmentPosition, item.active, isHovered, isPressed, item.danger,
+                                    theme);
+            const float textX = r.x + 16.0f;
             out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + r.h * 0.42f)
-                << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                << "\" font-size=\"13.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + r.h * 0.78f) << "\" font-size=\"11\" fill=\""
-                << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
+            out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + r.h * 0.78f)
+                << "\" font-size=\"11.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                << xmlEscape(item.subtitle) << "</text>\n";
             emitCheckmarkSwitch(out, r, item.active, isHovered, theme);
             break;
         }
@@ -1508,19 +1466,15 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 52.0f) << "\" font-size=\"11.5\" fill=\""
                 << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
 
-            // Status badge pill (left of icon buttons)
+            // Text-first semantic status label (no inline colored pill)
             if (!item.badge.empty()) {
                 const bool hidden = (item.badge == "已隐藏");
-                const float bw = 50.0f, bh = 22.0f;
-                const float bx = r.right() - 88.0f - bw - 8.0f;
-                const float by = r.y + 14.0f;
-                const Color bg = hidden ? theme.warningSoftBg : theme.successSoftBg;
+                const float bx = r.right() - 88.0f - 8.0f;
+                const float by = r.y + 28.5f;
                 const Color fg = hidden ? theme.warning : theme.success;
-                out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 11.0f) << "\" fill=\"" << bg.toCssRgba()
-                    << "\"/>\n";
-                out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 14.5f)
-                    << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\"" << fg.toCssRgba()
-                    << "\">" << xmlEscape(item.badge) << "</text>\n";
+                out << "<text x=\"" << fmtF(bx) << "\" y=\"" << fmtF(by)
+                    << "\" text-anchor=\"end\" font-size=\"11\" font-weight=\"600\" fill=\"" << fg.toCssRgba() << "\">"
+                    << xmlEscape(item.badge) << "</text>\n";
             }
             break;
         }
@@ -1543,11 +1497,19 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         case LayoutItemKind::FilterChip: {
             const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
             if (item.active) {
-                out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\" filter=\"url(#accentShadow)\"/>\n";
+                out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\"/>\n";
             } else {
                 out << "<path d=\"" << p << "\" fill=\""
-                    << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()) << "\" stroke=\""
-                    << theme.tileOffBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+                    << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()) << "\"";
+                if (theme.highContrast || theme.mode == ThemeMode::Dark) {
+                    out << " stroke=\"" << theme.tileOffBorder.toCssRgba() << "\" stroke-width=\"1\"";
+                }
+                out << "/>\n";
+            }
+            if (isPressed && !theme.highContrast) {
+                const float pressAlpha = computeCouiPressOverlayAlpha(theme.mode, true, theme.highContrast);
+                out << "<path d=\"" << p << "\" fill=\"" << theme.pressOverlay.withAlpha(pressAlpha).toCssRgba()
+                    << "\"/>\n";
             }
             out << "<text x=\"" << fmtF(r.x + r.w * 0.5f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.5f)
                 << "\" text-anchor=\"middle\" font-size=\"12\" font-weight=\"" << (item.active ? "600" : "500")
@@ -1896,33 +1858,21 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         }
 
         case LayoutItemKind::QuotaSourceRow: {
-            emitSegmentedListTileBg(out, r, item.segmentPosition, item.active, isHovered, item.danger, theme);
+            emitSegmentedListTileBg(out, r, item.segmentPosition, item.active, isHovered, isPressed, item.danger,
+                                    theme);
 
-            const Rect ib{r.x + 10.0f, r.y + (r.h - 32.0f) * 0.5f, 32.0f, 32.0f};
-            const Color ibBg =
-                item.danger ? theme.dangerSoftBg : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
-            const Color ibFg = item.danger ? theme.danger : (item.active ? theme.accentSolid : theme.inkSecondary);
-            out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 9.0f) << "\" fill=\"" << ibBg.toCssRgba()
-                << "\"/>\n";
-            emitIcon(out, item.icon, ib.x + 7.5f, ib.y + 7.5f, 17.0f, ibFg);
-
-            const float badgeW = 58.0f;
-            const float badgeH = 22.0f;
-            const float bx = r.right() - badgeW - 12.0f;
+            const float badgeW = 68.0f;
+            const float bx = r.right() - badgeW - 16.0f;
             const float by = r.y + 9.0f;
-            const Color bBg =
-                item.danger ? theme.dangerSoftBg : (item.active ? theme.successSoftBg : theme.warningSoftBg);
             const Color bFg = item.danger ? theme.danger : (item.active ? theme.success : theme.warning);
-            out << "<path d=\"" << squircleSvgPath(bx, by, badgeW, badgeH, 11.0f) << "\" fill=\"" << bBg.toCssRgba()
-                << "\"/>\n";
-            out << "<text x=\"" << fmtF(bx + badgeW * 0.5f) << "\" y=\"" << fmtF(by + 14.5f)
-                << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\"" << bFg.toCssRgba()
-                << "\">" << xmlEscape(item.badge) << "</text>\n";
+            out << "<text class=\"tnum\" x=\"" << fmtF(bx + badgeW) << "\" y=\"" << fmtF(by + 13.5f)
+                << "\" text-anchor=\"end\" font-size=\"11\" font-weight=\"600\" fill=\"" << bFg.toCssRgba() << "\">"
+                << xmlEscape(item.badge) << "</text>\n";
 
-            // Compact remaining quota progress bar below badge
+            // Compact remaining quota progress bar below status text
             const float barW = badgeW;
             const float barH = 4.0f;
-            const float barY = by + badgeH + 6.0f;
+            const float barY = by + 22.0f;
             const float pct = std::clamp(item.value / 100.0f, 0.0f, 1.0f);
             out << "<rect x=\"" << fmtF(bx) << "\" y=\"" << fmtF(barY) << "\" width=\"" << fmtF(barW) << "\" height=\""
                 << fmtF(barH) << "\" rx=\"2\" fill=\"" << theme.sliderTrackBg.toCssRgba() << "\"/>\n";
@@ -1931,67 +1881,56 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                     << "\" height=\"" << fmtF(barH) << "\" rx=\"2\" fill=\"" << bFg.toCssRgba() << "\"/>\n";
             }
 
-            const float tx = ib.right() + 10.0f;
-            const float maxTextW = std::max(60.0f, bx - tx - 10.0f);
+            const float tx = r.x + 16.0f;
+            const float maxTextW = std::max(60.0f, bx - tx - 12.0f);
             const std::string clipId = "qclip_" + item.id;
             out << "<clipPath id=\"" << clipId << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 4.0f)
                 << "\" width=\"" << fmtF(maxTextW) << "\" height=\"" << fmtF(r.h - 8.0f) << "\"/></clipPath>\n";
             out << "<g clip-path=\"url(#" << clipId << ")\">\n";
             out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 22.0f)
-                << "\" font-size=\"12.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 40.0f) << "\" font-size=\"10.5\" fill=\""
+            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 40.0f) << "\" font-size=\"11\" fill=\""
                 << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
             out << "</g>\n";
             break;
         }
 
         case LayoutItemKind::InboxMessageRow: {
-            emitSegmentedListTileBg(out, r, item.segmentPosition, item.active, isHovered, item.danger, theme);
+            emitSegmentedListTileBg(out, r, item.segmentPosition, item.active, isHovered, isPressed, item.danger,
+                                    theme);
 
             // Unread dot indicator
             if (item.active) {
                 out << "<circle cx=\"" << fmtF(r.x + 12.0f) << "\" cy=\"" << fmtF(r.y + r.h * 0.5f)
-                    << "\" r=\"3.5\" fill=\"" << theme.accentSolid.toCssRgba() << "\"/>\n";
+                    << "\" r=\"3\" fill=\"" << theme.accentSolid.toCssRgba() << "\"/>\n";
             }
 
-            // Category icon badge
-            const Rect ib{r.x + 22.0f, r.y + (r.h - 38.0f) * 0.5f, 38.0f, 38.0f};
-            out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 11.0f) << "\" fill=\""
-                << (item.active ? theme.accentSoftBg.toCssRgba() : theme.cardElevatedBg.toCssRgba()) << "\"/>\n";
-            emitIcon(out, item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f,
-                     item.active ? theme.accentSolid : theme.inkSecondary);
-
-            // Reserve right space for inline action buttons + badge
+            // Text-first layout (no redundant icon box, no inline colored status pill)
             const float rightReserve = item.widgetId.empty() ? 86.0f : (item.active ? 160.0f : 120.0f);
-            const float tx = ib.right() + 12.0f;
+            const float tx = r.x + (item.active ? 24.0f : 16.0f);
             const float maxTextW = std::max(100.0f, r.right() - rightReserve - tx);
             const std::string clipId = "iclip_" + item.id;
             out << "<clipPath id=\"" << clipId << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 4.0f)
                 << "\" width=\"" << fmtF(maxTextW) << "\" height=\"" << fmtF(r.h - 8.0f) << "\"/></clipPath>\n";
             out << "<g clip-path=\"url(#" << clipId << ")\">\n";
             out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 24.0f)
-                << "\" font-size=\"13\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
             out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 42.5f) << "\" font-size=\"11.5\" fill=\""
                 << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
             if (!item.valueText.empty()) {
-                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 58.0f) << "\" font-size=\"10\" fill=\""
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 58.0f) << "\" font-size=\"10.5\" fill=\""
                     << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
             }
             out << "</g>\n";
 
-            // Status / category pill positioned left of action buttons
             if (!item.badge.empty()) {
-                const float bw = 56.0f;
-                const float bh = 22.0f;
-                const float bx = r.right() - (item.widgetId.empty() ? 14.0f : (item.active ? 92.0f : 52.0f)) - bw;
-                const float by = r.y + (r.h - bh) * 0.5f;
-                out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 11.0f) << "\" fill=\""
-                    << (item.active ? theme.accentSoftBg.toCssRgba() : theme.cardElevatedBg.toCssRgba()) << "\"/>\n";
-                out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 14.5f)
-                    << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
-                    << (item.active ? theme.accentSolid.toCssRgba() : theme.inkSecondary.toCssRgba()) << "\">"
+                const float bx = r.right() - (item.widgetId.empty() ? 16.0f : (item.active ? 92.0f : 52.0f));
+                const float by = r.y + r.h * 0.5f + 4.0f;
+                out << "<text x=\"" << fmtF(bx) << "\" y=\"" << fmtF(by)
+                    << "\" text-anchor=\"end\" font-size=\"11\" font-weight=\"600\" fill=\""
+                    << (item.active ? theme.accentSolid.toCssRgba() : theme.inkTertiary.toCssRgba()) << "\">"
                     << xmlEscape(item.badge) << "</text>\n";
             }
             break;
@@ -2142,76 +2081,45 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
 
         case LayoutItemKind::HotkeyRow: {
             const bool isRecording = (state.recordingHotkeyKey == item.widgetId);
-            const CornerRadii corners =
-                segmentedTileCorners(item.segmentPosition, theme.radii.innerTile, theme.radii.segmentedInnerCorner);
-            const std::string p = asymmetricRoundedRectSvgPath(r, corners);
-            const Color bg =
-                isRecording ? theme.primaryFixed
-                            : (item.danger ? theme.dangerSoftBg
-                                           : (isHovered ? theme.surfaceContainerHigh
-                                                        : (theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest
-                                                                                          : theme.surfaceContainer)));
-            out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba() << "\"";
-            if (isRecording || item.danger || theme.highContrast) {
-                const Color stroke =
-                    isRecording ? theme.primaryContainer : (item.danger ? theme.danger : theme.borderStrong);
-                out << " stroke=\"" << stroke.toCssRgba() << "\" stroke-width=\"" << (isRecording ? "1.6" : "1.2")
-                    << "\"";
+            emitSegmentedListTileBg(out, r, item.segmentPosition, isRecording, isHovered, isPressed, item.danger,
+                                    theme);
+            if (isRecording) {
+                const CornerRadii corners =
+                    segmentedTileCorners(item.segmentPosition, theme.radii.innerTile, theme.radii.segmentedInnerCorner);
+                const std::string p = asymmetricRoundedRectSvgPath(r, corners);
+                out << "<path d=\"" << p << "\" fill=\"" << theme.primaryFixed.toCssRgba() << "\" stroke=\""
+                    << theme.primaryContainer.toCssRgba() << "\" stroke-width=\"1.5\"/>\n";
             }
-            out << "/>\n";
 
-            // Left keyboard icon badge
-            const Rect ib{r.x + 12.0f, r.y + (r.h - 36.0f) * 0.5f, 36.0f, 36.0f};
-            out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 10.0f) << "\" fill=\""
-                << (isRecording ? theme.accentSolid.toCssRgba() : theme.accentSoftBg.toCssRgba()) << "\"/>\n";
-            emitIcon(out, item.icon, ib.x + 9.0f, ib.y + 9.0f, 18.0f,
-                     isRecording ? theme.inkOnAccent : theme.accentSolid);
-
-            // Right-side layout: [keycap pill] [status badge] [optional clear btn 32px]
+            // Text-first Hotkey Row: right-aligned borderless key text + semantic status text (no colored pill)
             const bool hasClear = (item.valueText != "尚未设置" && item.valueText != "Not set" && !isRecording);
-            const float clearReserve = hasClear ? 44.0f : 12.0f;
+            const float clearReserve = hasClear ? 44.0f : 16.0f;
             const float statusW = 54.0f;
-            const float statusH = 22.0f;
             const float statusX = r.right() - clearReserve - statusW - 8.0f;
-            const float statusY = r.y + (r.h - statusH) * 0.5f;
 
             const float capW = 122.0f;
-            const float capH = 28.0f;
-            const float capX = statusX - capW - 10.0f;
-            const float capY = r.y + (r.h - capH) * 0.5f;
+            const float capX = statusX - capW - 8.0f;
 
-            // Keycap pill
-            out << "<path d=\"" << squircleSvgPath(capX, capY, capW, capH, 9.0f) << "\" fill=\""
-                << (isRecording ? theme.accentSoftBg.toCssRgba() : theme.cardElevatedBg.toCssRgba()) << "\" stroke=\""
-                << (isRecording ? theme.accentSolid.toCssRgba() : theme.cardBorder.toCssRgba())
-                << "\" stroke-width=\"1\"/>\n";
-            out << "<text x=\"" << fmtF(capX + capW * 0.5f) << "\" y=\"" << fmtF(capY + 18.0f)
-                << "\" text-anchor=\"middle\" font-size=\"11.5\" font-weight=\"600\" fill=\""
+            out << "<text x=\"" << fmtF(capX + capW) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.5f)
+                << "\" text-anchor=\"end\" font-size=\"12\" font-weight=\"600\" fill=\""
                 << (isRecording ? theme.accentSolid.toCssRgba() : theme.inkPrimary.toCssRgba()) << "\">"
                 << xmlEscape(item.valueText) << "</text>\n";
 
-            // Status badge
-            const Color bBg = item.danger ? theme.dangerSoftBg
-                                          : (isRecording ? theme.accentSoftBg
-                                                         : (item.active ? theme.successSoftBg : theme.cardElevatedBg));
             const Color bFg =
                 item.danger ? theme.danger
                             : (isRecording ? theme.accentSolid : (item.active ? theme.success : theme.inkTertiary));
-            out << "<path d=\"" << squircleSvgPath(statusX, statusY, statusW, statusH, 11.0f) << "\" fill=\""
-                << bBg.toCssRgba() << "\"/>\n";
-            out << "<text x=\"" << fmtF(statusX + statusW * 0.5f) << "\" y=\"" << fmtF(statusY + 14.5f)
-                << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\"" << bFg.toCssRgba()
-                << "\">" << xmlEscape(item.badge) << "</text>\n";
+            out << "<text x=\"" << fmtF(statusX + statusW) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.0f)
+                << "\" text-anchor=\"end\" font-size=\"11\" font-weight=\"600\" fill=\"" << bFg.toCssRgba() << "\">"
+                << xmlEscape(item.badge) << "</text>\n";
 
-            // Title & subtitle clipped cleanly before keycap pill
-            const float tx = ib.right() + 12.0f;
+            const float tx = r.x + 16.0f;
             const float maxTextW = std::max(80.0f, capX - tx - 12.0f);
             const std::string hkClip = "hkclip_" + item.id;
             out << "<clipPath id=\"" << hkClip << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 4.0f)
                 << "\" width=\"" << fmtF(maxTextW) << "\" height=\"" << fmtF(r.h - 8.0f) << "\"/></clipPath>\n";
             out << "<g clip-path=\"url(#" << hkClip << ")\">\n";
             out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 25.0f)
-                << "\" font-size=\"13\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
             out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 44.0f) << "\" font-size=\"11\" fill=\""
                 << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
@@ -2221,22 +2129,34 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
 
         case LayoutItemKind::TextInput: {
             const bool isFocused = (!state.focusedId.empty() && state.focusedId == item.id);
-            const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+            const bool isSearchCapsule = (item.id == "input_settings_search");
+            const float rad = isSearchCapsule ? std::min(item.radius, r.h * 0.5f) : item.radius;
+            const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, rad);
             const Color bg =
                 theme.highContrast
                     ? theme.cardBg
-                    : (isFocused ? theme.surfaceContainerLowest
-                                 : (isHovered ? theme.surfaceContainerHigh
-                                              : (theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest
-                                                                                : theme.surfaceContainer)));
+                    : (isSearchCapsule
+                           ? (isFocused ? theme.cardBg
+                                        : (isHovered ? theme.tileOffHoverBg
+                                                     : (theme.mode == ThemeMode::Light ? theme.surfaceContainerHigh
+                                                                                       : theme.cardBg)))
+                           : (isFocused ? theme.cardBg : (isHovered ? theme.tileOffHoverBg : theme.tileOffBg)));
+            const bool drawBorder =
+                isFocused || theme.highContrast || !isSearchCapsule || theme.mode == ThemeMode::Dark;
             const Color border =
-                isFocused ? theme.focusRing : (theme.highContrast ? theme.borderStrong : theme.outline);
-            out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba() << "\" stroke=\"" << border.toCssRgba()
-                << "\" stroke-width=\"" << (isFocused ? "1.8" : (theme.highContrast ? "1.5" : "1")) << "\"/>\n";
+                isFocused
+                    ? theme.focusRing
+                    : (theme.highContrast ? theme.borderStrong : (isSearchCapsule ? theme.cardBorder : theme.outline));
+            out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba() << "\"";
+            if (drawBorder) {
+                out << " stroke=\"" << border.toCssRgba() << "\" stroke-width=\""
+                    << (isFocused ? "1.8" : (theme.highContrast ? "1.5" : "1")) << "\"";
+            }
+            out << "/>\n";
 
-            const float textX = r.x + 32.0f;
-            const float textW = std::max(24.0f, r.right() - 12.0f - textX);
-            emitIcon(out, item.icon, r.x + 10.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f,
+            const float textX = isSearchCapsule ? (r.x + 36.0f) : (r.x + 32.0f);
+            const float textW = std::max(24.0f, r.right() - 14.0f - textX);
+            emitIcon(out, item.icon, isSearchCapsule ? (r.x + 13.0f) : (r.x + 10.0f), r.y + (r.h - 15.0f) * 0.5f, 15.0f,
                      isFocused ? theme.accentSolid : theme.inkSecondary);
 
             const bool isEmpty = item.title.empty();
@@ -2281,7 +2201,7 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         }
 
         case LayoutItemKind::SplitButton: {
-            emitSplitButton(out, item, isHovered, theme);
+            emitSplitButton(out, item, isHovered, isPressed, theme);
             break;
         }
 

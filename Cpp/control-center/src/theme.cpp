@@ -31,16 +31,18 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
     t.mode = mode;
     t.highContrast = highContrast;
 
-    // M3E Expressive concentric radii hierarchy: R_outer = R_inner + inset
-    t.radii.heroCard = 28.0f;
-    t.radii.bentoCard = 24.0f;
+    // ColorOS 17 (COUI) concentric superellipse radii hierarchy (20px grouping cards, 18px seekbar track)
+    t.radii.heroCard = 24.0f;
+    t.radii.bentoCard = 20.0f;
     t.radii.brandCard = 20.0f;
     t.radii.cardPadding = 16.0f;
     t.radii.innerTile = 16.0f;
     t.radii.segmentedInnerCorner = 6.0f;
     t.radii.segmentedGap = 3.0f;
+    t.radii.dividerInset = 16.0f;
     t.radii.inputField = 16.0f;
-    t.radii.sliderTrack = 8.0f;
+    t.radii.searchPill = 9999.0f;
+    t.radii.sliderTrack = 9.0f;
     t.radii.fullPill = 9999.0f;
     t.radii.navPill = 9999.0f;
     t.radii.buttonPill = 9999.0f;
@@ -86,6 +88,7 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
             t.cardSpecularTop = Color::fromHex(0xFFFFFF, 0.0f);
             t.cardShadowNear = Color::fromHex(0x000000, 0.0f);
             t.cardShadowFar = Color::fromHex(0x000000, 0.0f);
+            t.pressOverlay = Color::fromHex(0x000000, 0.12f);
 
             t.heroStageTop = Color::fromHex(0xFFFFFF);
             t.heroStageBottom = Color::fromHex(0xF5F5F5);
@@ -97,6 +100,8 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
             t.tileOffBorder = Color::fromHex(0x000000);
             t.tileIconBadgeOffBg = Color::fromHex(0xFFFFFF);
             t.sliderTrackBg = Color::fromHex(0x666666);
+            t.sliderFillBg = Color::fromHex(0x0033AA);
+            t.switchTrackOn = Color::fromHex(0x0033AA);
             t.switchTrackOff = Color::fromHex(0x525252);
             t.switchThumb = Color::fromHex(0xFFFFFF);
             t.segmentedBg = Color::fromHex(0xE8E8E8);
@@ -158,6 +163,7 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
             t.cardSpecularTop = Color::fromHex(0xFFFFFF, 0.0f);
             t.cardShadowNear = Color::fromHex(0x000000, 0.0f);
             t.cardShadowFar = Color::fromHex(0x000000, 0.0f);
+            t.pressOverlay = Color::fromHex(0xFFFFFF, 0.16f);
 
             t.heroStageTop = Color::fromHex(0x000000);
             t.heroStageBottom = Color::fromHex(0x0A0A0A);
@@ -169,8 +175,10 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
             t.tileOffBorder = Color::fromHex(0xFFFFFF);
             t.tileIconBadgeOffBg = Color::fromHex(0x1F1F1F);
             t.sliderTrackBg = Color::fromHex(0x666666);
+            t.sliderFillBg = Color::fromHex(0x38E8FF);
+            t.switchTrackOn = Color::fromHex(0x38E8FF);
             t.switchTrackOff = Color::fromHex(0x737373);
-            t.switchThumb = Color::fromHex(0xFFFFFF);
+            t.switchThumb = Color::fromHex(0x000000);
             t.segmentedBg = Color::fromHex(0x141414);
             t.segmentedThumbBg = Color::fromHex(0x002B3D);
 
@@ -199,151 +207,158 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
     }
 
     if (mode == ThemeMode::Light) {
-        // Google Material 3 Expressive (M3E) Light Tonal Surface Scale
-        t.surface = Color::fromHex(0xF9F9FF);
+        // ColorOS 17 (COUI) Light Inverted Surface Hierarchy: #F0F1F3 cool gray canvas + #FFFFFF pure white cards
+        t.surface = Color::fromHex(0xF0F1F3);
         t.surfaceContainerLowest = Color::fromHex(0xFFFFFF);
-        t.surfaceContainerLow = Color::fromHex(0xF1F3FC);
-        t.surfaceContainer = Color::fromHex(0xE9ECF8);
-        t.surfaceContainerHigh = Color::fromHex(0xE3E7F5);
-        t.surfaceContainerHighest = Color::fromHex(0xDCE0F0);
-        t.primary = Color::fromHex(0x003FDD);
-        t.primaryContainer = Color::fromHex(0x2B59FF);
+        t.surfaceContainerLow = Color::fromHex(0xF5F6F8);
+        t.surfaceContainer = Color::fromHex(0xECEEF2);
+        t.surfaceContainerHigh = Color::fromHex(0xE5E6EA);
+        t.surfaceContainerHighest = Color::fromHex(0xD8DADC);
+        t.primary = Color::fromHex(0x0066DB);
+        t.primaryContainer = Color::fromHex(0x0070EB);
         t.onPrimaryContainer = Color::fromHex(0xFFFFFF);
-        t.primaryFixed = Color::fromHex(0xDCE2FF);
-        t.onPrimaryFixed = Color::fromHex(0x001945);
-        t.secondaryContainer = Color::fromHex(0xDBE1FE);
-        t.onSecondaryContainer = Color::fromHex(0x1E2E52);
-        t.onSurface = Color::fromHex(0x191C20);
-        t.onSurfaceVariant = Color::fromHex(0x434656);
-        t.outline = Color::fromHex(0x747688);
-        t.outlineVariant = Color::fromHex(0xC4C5D9);
+        t.primaryFixed = Color::fromHex(0xEAF3FF);
+        t.onPrimaryFixed = Color::fromHex(0x0052B4);
+        t.secondaryContainer = Color::fromHex(0xEAF3FF);
+        t.onSecondaryContainer = Color::fromHex(0x0052B4);
+        t.onSurface = Color::fromHex(0x111317);
+        t.onSurfaceVariant = Color::fromHex(0x4B5160);
+        t.outline = Color::fromHex(0x707582);
+        t.outlineVariant = Color::fromHex(0x000000, 20.0f / 255.0f); // #14000000
 
         t.canvasBg = t.surface;
-        t.ambientGlowTopLeft = Color::fromHex(0xDCE2FF, 0.34f);
-        t.ambientGlowBottomRight = Color::fromHex(0xE3E7F5, 0.28f);
+        t.ambientGlowTopLeft = Color::fromHex(0xF0F1F3, 0.0f);
+        t.ambientGlowBottomRight = Color::fromHex(0xF0F1F3, 0.0f);
 
-        t.navRailBg = t.surfaceContainerLow;
-        t.navRailBorder = t.outline;
+        t.navRailBg = Color::fromHex(0xF5F6F8);
+        t.navRailBorder = Color::fromHex(0x000000, 20.0f / 255.0f);
         t.navPillActiveBg = t.primaryFixed;
-        t.navPillHoverBg = t.surfaceContainerHigh;
-        t.navPillActiveText = Color::fromHex(0x0035BE);
+        t.navPillHoverBg = Color::fromHex(0xECEEF2);
+        t.navPillActiveText = t.onPrimaryFixed;
 
-        // Tonal container hierarchy: #F1F3FC grouping bento cards holding #FFFFFF interactive tiles
-        t.cardBg = t.surfaceContainerLow;
-        t.cardElevatedBg = t.surfaceContainerLowest;
-        t.cardBorder = t.outline;
-        t.borderStrong = Color::fromHex(0x4E5163);
+        // Inverted Surface Hierarchy: pure white #FFFFFF cards on #F0F1F3 canvas, zero drop shadow, zero specular rim
+        t.cardBg = Color::fromHex(0xFFFFFF);
+        t.cardElevatedBg = Color::fromHex(0xF5F6F8);
+        t.cardBorder = Color::fromHex(0x000000, 0.0f);
+        t.borderStrong = Color::fromHex(0x4E5360);
         t.cardSpecularTop = Color::fromHex(0xFFFFFF, 0.0f);
-        t.cardShadowNear = Color::fromHex(0x001945, 0.02f);
-        t.cardShadowFar = Color::fromHex(0x001945, 0.04f);
+        t.cardShadowNear = Color::fromHex(0x000000, 0.0f);
+        t.cardShadowFar = Color::fromHex(0x000000, 0.0f);
+        t.pressOverlay = Color::fromHex(0x000000, 0.06f);
 
-        t.heroStageTop = Color::fromHex(0xEEF1FD);
-        t.heroStageBottom = Color::fromHex(0xF9F9FF);
-        t.heroStageGlow = Color::fromHex(0x2B59FF, 0.14f);
-        t.heroStageBorder = t.outlineVariant;
+        t.heroStageTop = Color::fromHex(0xF5F6F8);
+        t.heroStageBottom = Color::fromHex(0xEFF1F5);
+        t.heroStageGlow = Color::fromHex(0x007AFF, 0.0f);
+        t.heroStageBorder = Color::fromHex(0x000000, 16.0f / 255.0f);
 
-        t.tileOffBg = t.surfaceContainerLowest;
-        t.tileOffHoverBg = t.surfaceContainerHigh;
-        t.tileOffBorder = t.outline;
-        t.tileIconBadgeOffBg = t.surfaceContainerLow;
-        t.sliderTrackBg = t.outline;
-        t.switchTrackOff = t.outline;
+        t.tileOffBg = Color::fromHex(0xF5F6F8);
+        t.tileOffHoverBg = Color::fromHex(0xECEEF2);
+        t.tileOffBorder = Color::fromHex(0x000000, 16.0f / 255.0f);
+        t.tileIconBadgeOffBg = Color::fromHex(0xECEEF2);
+        t.sliderTrackBg = Color::fromHex(0xE5E6EA);
+        t.sliderFillBg = Color::fromHex(0x007AFF);
+        t.switchTrackOn = Color::fromHex(0x007AFF);
+        t.switchTrackOff = Color::fromHex(0xD8DADC);
         t.switchThumb = Color::fromHex(0xFFFFFF);
-        t.segmentedBg = t.surfaceContainerHigh;
-        t.segmentedThumbBg = t.surfaceContainerLowest;
+        t.segmentedBg = Color::fromHex(0xF0F1F3);
+        t.segmentedThumbBg = Color::fromHex(0xFFFFFF);
 
         t.accentGradient = {t.primary, t.primaryContainer};
         t.accentSolid = t.primary;
         t.accentSoftBg = t.primaryFixed;
         t.accentBorder = t.primaryContainer;
-        t.success = Color::fromHex(0x006045);
-        t.successSoftBg = Color::fromHex(0xD7F8E3);
-        t.warning = Color::fromHex(0x8A4300);
-        t.warningSoftBg = Color::fromHex(0xFFEDD5);
-        t.danger = Color::fromHex(0xBA1A1A);
+        t.success = Color::fromHex(0x006B48);
+        t.successSoftBg = Color::fromHex(0xE3F7EE);
+        t.warning = Color::fromHex(0x8C4500);
+        t.warningSoftBg = Color::fromHex(0xFFF2DE);
+        t.danger = Color::fromHex(0xC92A2A);
         t.onDanger = Color::fromHex(0xFFFFFF);
-        t.dangerSoftBg = Color::fromHex(0xFFDAD6);
-        t.indigo = Color::fromHex(0x3B2FD1);
-        t.indigoSoftBg = Color::fromHex(0xE4E2FF);
+        t.dangerSoftBg = Color::fromHex(0xFEECEB);
+        t.indigo = Color::fromHex(0x4338CA);
+        t.indigoSoftBg = Color::fromHex(0xECEBFF);
 
         t.inkPrimary = t.onSurface;
         t.inkSecondary = t.onSurfaceVariant;
-        t.inkTertiary = Color::fromHex(0x55586B);
+        t.inkTertiary = Color::fromHex(0x5E6473);
         t.inkOnAccent = Color::fromHex(0xFFFFFF);
-        t.divider = t.outlineVariant;
+        t.divider = Color::fromHex(0x000000, 20.0f / 255.0f); // #14000000
         t.focusRing = t.primaryContainer;
     } else {
-        // Google Material 3 Expressive (M3E) Dark Tonal Surface Scale
-        t.surface = Color::fromHex(0x111318);
-        t.surfaceContainerLowest = Color::fromHex(0x0C0E13);
-        t.surfaceContainerLow = Color::fromHex(0x191C22);
-        t.surfaceContainer = Color::fromHex(0x1E2129);
-        t.surfaceContainerHigh = Color::fromHex(0x272B35);
-        t.surfaceContainerHighest = Color::fromHex(0x313643);
-        t.primary = Color::fromHex(0xB9C3FF);
-        t.primaryContainer = Color::fromHex(0x2B59FF);
-        t.onPrimaryContainer = Color::fromHex(0xFFFFFF);
-        t.primaryFixed = Color::fromHex(0x243366);
-        t.onPrimaryFixed = Color::fromHex(0xDCE2FF);
-        t.secondaryContainer = Color::fromHex(0x293556);
-        t.onSecondaryContainer = Color::fromHex(0xDBE1FE);
-        t.onSurface = Color::fromHex(0xE5E7F0);
-        t.onSurfaceVariant = Color::fromHex(0xBCC0D2);
-        t.outline = Color::fromHex(0x8E92A4);
-        t.outlineVariant = Color::fromHex(0x444756);
+        // ColorOS 17 (COUI) Dark AMOLED Surface Hierarchy: #000000 pure black canvas + #1C1C1E matte anti-glare cards
+        t.surface = Color::fromHex(0x000000);
+        t.surfaceContainerLowest = Color::fromHex(0x000000);
+        t.surfaceContainerLow = Color::fromHex(0x1C1C1E);
+        t.surfaceContainer = Color::fromHex(0x242426);
+        t.surfaceContainerHigh = Color::fromHex(0x2C2C2E);
+        t.surfaceContainerHighest = Color::fromHex(0x3A3A3C);
+        t.primary = Color::fromHex(0x1A8CFF);
+        t.primaryContainer = Color::fromHex(0x0A84FF);
+        t.onPrimaryContainer = Color::fromHex(0x001433);
+        t.primaryFixed = Color::fromHex(0x091A2E);
+        t.onPrimaryFixed = Color::fromHex(0x8AC4FF);
+        t.secondaryContainer = Color::fromHex(0x091A2E);
+        t.onSecondaryContainer = Color::fromHex(0x8AC4FF);
+        t.onSurface = Color::fromHex(0xF5F6F8);
+        t.onSurfaceVariant = Color::fromHex(0xB8BDC9);
+        t.outline = Color::fromHex(0x8E929E);
+        t.outlineVariant = Color::fromHex(0xFFFFFF, 36.0f / 255.0f); // #24FFFFFF
 
         t.canvasBg = t.surface;
-        t.ambientGlowTopLeft = Color::fromHex(0x1E3168, 0.36f);
-        t.ambientGlowBottomRight = Color::fromHex(0x162244, 0.28f);
+        t.ambientGlowTopLeft = Color::fromHex(0x000000, 0.0f);
+        t.ambientGlowBottomRight = Color::fromHex(0x000000, 0.0f);
 
-        t.navRailBg = t.surfaceContainerLow;
-        t.navRailBorder = t.outline;
+        t.navRailBg = Color::fromHex(0x0A0A0C);
+        t.navRailBorder = Color::fromHex(0xFFFFFF, 32.0f / 255.0f); // #20FFFFFF
         t.navPillActiveBg = t.primaryFixed;
-        t.navPillHoverBg = t.surfaceContainerHigh;
+        t.navPillHoverBg = Color::fromHex(0x242426);
         t.navPillActiveText = t.onPrimaryFixed;
 
-        t.cardBg = t.surfaceContainerLow;
-        t.cardElevatedBg = t.surfaceContainer;
-        t.cardBorder = t.outline;
-        t.borderStrong = Color::fromHex(0xA4A9BD);
-        t.cardSpecularTop = Color::fromHex(0xFFFFFF, 0.06f);
-        t.cardShadowNear = Color::fromHex(0x000000, 0.20f);
-        t.cardShadowFar = Color::fromHex(0x000000, 0.32f);
+        // Matte anti-glare #1C1C1E card with subtle 1px #22FFFFFF border; strictly NO fake white specular highlight
+        t.cardBg = Color::fromHex(0x1C1C1E);
+        t.cardElevatedBg = Color::fromHex(0x242426);
+        t.cardBorder = Color::fromHex(0xFFFFFF, 34.0f / 255.0f); // #22FFFFFF (within #1EFFFFFF-#24FFFFFF)
+        t.borderStrong = Color::fromHex(0xA6ABB8);
+        t.cardSpecularTop = Color::fromHex(0xFFFFFF, 0.0f);
+        t.cardShadowNear = Color::fromHex(0x000000, 0.0f);
+        t.cardShadowFar = Color::fromHex(0x000000, 0.0f);
+        t.pressOverlay = Color::fromHex(0xFFFFFF, 0.08f);
 
-        t.heroStageTop = Color::fromHex(0x141824);
-        t.heroStageBottom = Color::fromHex(0x1A1F2E);
-        t.heroStageGlow = Color::fromHex(0x2B59FF, 0.20f);
-        t.heroStageBorder = t.outlineVariant;
+        t.heroStageTop = Color::fromHex(0x141416);
+        t.heroStageBottom = Color::fromHex(0x1C1C1E);
+        t.heroStageGlow = Color::fromHex(0x1A8CFF, 0.0f);
+        t.heroStageBorder = Color::fromHex(0xFFFFFF, 32.0f / 255.0f);
 
-        t.tileOffBg = t.surfaceContainer;
-        t.tileOffHoverBg = t.surfaceContainerHigh;
-        t.tileOffBorder = t.outline;
-        t.tileIconBadgeOffBg = t.surfaceContainerHigh;
-        t.sliderTrackBg = t.outline;
-        t.switchTrackOff = Color::fromHex(0x747A8F);
-        t.switchThumb = Color::fromHex(0xF8FAFC);
-        t.segmentedBg = t.surfaceContainerLowest;
-        t.segmentedThumbBg = t.surfaceContainerHigh;
+        t.tileOffBg = Color::fromHex(0x242426);
+        t.tileOffHoverBg = Color::fromHex(0x2C2C2E);
+        t.tileOffBorder = Color::fromHex(0xFFFFFF, 32.0f / 255.0f);
+        t.tileIconBadgeOffBg = Color::fromHex(0x2C2C2E);
+        t.sliderTrackBg = Color::fromHex(0x2C2C2E);
+        t.sliderFillBg = Color::fromHex(0x1A8CFF);
+        t.switchTrackOn = Color::fromHex(0x1A8CFF);
+        t.switchTrackOff = Color::fromHex(0x3A3A3C);
+        t.switchThumb = Color::fromHex(0xFFFFFF);
+        t.segmentedBg = Color::fromHex(0x242426);
+        t.segmentedThumbBg = Color::fromHex(0x2C2C2E);
 
-        t.accentGradient = {Color::fromHex(0x8EA4FF), Color::fromHex(0xB9C3FF)};
-        t.accentSolid = Color::fromHex(0x95AAFF);
+        t.accentGradient = {t.primary, t.primaryContainer};
+        t.accentSolid = t.primary;
         t.accentSoftBg = t.primaryFixed;
         t.accentBorder = t.primary;
-        t.success = Color::fromHex(0x6EE7B7);
-        t.successSoftBg = Color::fromHex(0x0E3A29);
+        t.success = Color::fromHex(0x4ADE80);
+        t.successSoftBg = Color::fromHex(0x0B2E1E);
         t.warning = Color::fromHex(0xFCD34D);
-        t.warningSoftBg = Color::fromHex(0x3D2A06);
-        t.danger = Color::fromHex(0xFFB4AB);
-        t.onDanger = Color::fromHex(0x410002);
-        t.dangerSoftBg = Color::fromHex(0x4D1714);
-        t.indigo = Color::fromHex(0xC7D2FE);
-        t.indigoSoftBg = Color::fromHex(0x282759);
+        t.warningSoftBg = Color::fromHex(0x332406);
+        t.danger = Color::fromHex(0xFF6B6B);
+        t.onDanger = Color::fromHex(0x2B0000);
+        t.dangerSoftBg = Color::fromHex(0x3B1214);
+        t.indigo = Color::fromHex(0xA5B4FC);
+        t.indigoSoftBg = Color::fromHex(0x1E1F47);
 
         t.inkPrimary = t.onSurface;
         t.inkSecondary = t.onSurfaceVariant;
-        t.inkTertiary = Color::fromHex(0x9EA4B8);
-        t.inkOnAccent = Color::fromHex(0x001945);
-        t.divider = t.outlineVariant;
+        t.inkTertiary = Color::fromHex(0x989EAC);
+        t.inkOnAccent = Color::fromHex(0x001433);
+        t.divider = Color::fromHex(0xFFFFFF, 36.0f / 255.0f); // #24FFFFFF
         t.focusRing = t.primary;
     }
 
@@ -362,18 +377,20 @@ ThemeTokens makeThemeWithAccent(ThemeMode mode, uint32_t seedRgb, bool highContr
     t.accentGradient = {pal.primary, pal.primaryEnd};
     t.accentSoftBg = pal.primarySoft;
     t.accentBorder = pal.primary.withAlpha(0.85f);
+    t.switchTrackOn = pal.primary;
+    t.sliderFillBg = pal.primary;
     t.primaryFixed =
-        compositeOver(pal.primary.withAlpha(mode == ThemeMode::Light ? 0.16f : 0.24f), t.surfaceContainerLow);
+        compositeOver(pal.primary.withAlpha(mode == ThemeMode::Light ? 0.14f : 0.24f), t.surfaceContainerLow);
     t.secondaryContainer = t.primaryFixed;
     t.navPillActiveBg = t.primaryFixed;
     t.navPillActiveText = (mode == ThemeMode::Light) ? pal.primary : Color::fromHex(0xF0F4FF);
     t.onPrimaryFixed = t.navPillActiveText;
     t.onSecondaryContainer = t.navPillActiveText;
     t.focusRing = (mode == ThemeMode::Light) ? pal.primary : pal.primaryEnd;
-    t.heroStageGlow = pal.surfaceTint.withAlpha(mode == ThemeMode::Light ? 0.22f : 0.24f);
-    t.ambientGlowTopLeft = pal.surfaceTint.withAlpha(mode == ThemeMode::Light ? 0.34f : 0.30f);
+    t.heroStageGlow = pal.surfaceTint.withAlpha(0.0f);
+    t.ambientGlowTopLeft = pal.surfaceTint.withAlpha(0.0f);
     const Color white = Color::fromHex(0xFFFFFF);
-    const Color darkInk = Color::fromHex(0x001945);
+    const Color darkInk = Color::fromHex(0x001433);
     const float whiteMin = std::min(contrastRatio(white, pal.primary), contrastRatio(white, pal.primaryEnd));
     const float darkMin = std::min(contrastRatio(darkInk, pal.primary), contrastRatio(darkInk, pal.primaryEnd));
     t.inkOnAccent = (whiteMin >= darkMin) ? white : darkInk;

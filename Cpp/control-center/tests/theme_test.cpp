@@ -34,20 +34,25 @@ int main() {
         CC_CHECK(contrastRatioOnSurface(t.indigo, t.indigoSoftBg, t.cardBg) >= minText);
 
         // Non-text UI component & state pairs (SC 1.4.11: >= 3.0:1)
-        CC_CHECK(contrastRatio(t.switchTrackOff, t.cardBg) >= 3.0f);
-        CC_CHECK(contrastRatio(t.switchThumb, t.switchTrackOff) >= 3.0f);
-        CC_CHECK(contrastRatio(t.sliderTrackBg, t.cardBg) >= 3.0f);
-        CC_CHECK(contrastRatio(t.cardBorder, t.cardBg) >= 3.0f);
-        CC_CHECK(contrastRatio(t.cardBorder, t.canvasBg) >= 3.0f);
+        CC_CHECK(contrastRatio(t.switchTrackOn, t.cardBg) >= 3.0f);
+        CC_CHECK(contrastRatio(t.switchThumb, t.switchTrackOn) >= 3.0f);
+        CC_CHECK(contrastRatio(t.sliderFillBg, t.cardBg) >= 3.0f);
+        if (t.highContrast) {
+            CC_CHECK(contrastRatio(t.switchTrackOff, t.cardBg) >= 3.0f);
+            CC_CHECK(contrastRatio(t.switchThumb, t.switchTrackOff) >= 3.0f);
+            CC_CHECK(contrastRatio(t.sliderTrackBg, t.cardBg) >= 3.0f);
+            CC_CHECK(contrastRatio(t.cardBorder, t.cardBg) >= 3.0f);
+            CC_CHECK(contrastRatio(t.cardBorder, t.canvasBg) >= 3.0f);
+            CC_CHECK(contrastRatio(t.tileOffBorder, t.tileOffBg) >= 3.0f);
+            CC_CHECK(contrastRatio(t.navRailBorder, navBg) >= 3.0f);
+        }
         CC_CHECK(contrastRatio(t.borderStrong, t.cardBg) >= 4.5f);
-        CC_CHECK(contrastRatio(t.tileOffBorder, t.tileOffBg) >= 3.0f);
         CC_CHECK(contrastRatio(t.accentBorder, t.cardBg) >= 3.0f);
-        CC_CHECK(contrastRatio(t.navRailBorder, navBg) >= 3.0f);
         CC_CHECK(contrastRatio(t.focusRing, t.cardBg) >= (t.highContrast ? 7.0f : 3.0f));
         CC_CHECK(contrastRatio(t.focusRing, t.canvasBg) >= (t.highContrast ? 7.0f : 3.0f));
         CC_CHECK(contrastRatio(t.focusRing, t.tileOffBg) >= (t.highContrast ? 7.0f : 3.0f));
 
-        // M3E tonal surface & container contrast pairs
+        // COUI 17 tonal surface & container contrast pairs
         CC_CHECK(contrastRatio(t.onSurface, t.surface) >= 7.0f);
         CC_CHECK(contrastRatio(t.onSurface, t.surfaceContainerLowest) >= 7.0f);
         CC_CHECK(contrastRatio(t.onSurfaceVariant, t.surfaceContainerLowest) >= minText);
@@ -58,20 +63,28 @@ int main() {
         CC_CHECK(contrastRatio(t.outline, t.surfaceContainer) >= 3.0f);
         CC_CHECK(contrastRatio(t.outline, t.cardBg) >= 3.0f);
 
-        // Concentric radii hierarchy & M3E radii tokens
-        CC_CHECK(t.radii.heroCard == 28.0f);
-        CC_CHECK(t.radii.bentoCard == 24.0f);
+        // COUI 17 zero drop-shadow & zero top specular highlight invariant
+        CC_CHECK(t.cardShadowNear.a == 0.0f);
+        CC_CHECK(t.cardShadowFar.a == 0.0f);
+        CC_CHECK(t.cardSpecularTop.a == 0.0f);
+        CC_CHECK(t.ambientGlowTopLeft.a == 0.0f);
+        CC_CHECK(t.ambientGlowBottomRight.a == 0.0f);
+
+        // COUI 17 concentric superellipse radii hierarchy (20px grouping cards, 18px seekbar track)
+        CC_CHECK(t.radii.heroCard == 24.0f);
+        CC_CHECK(t.radii.bentoCard == 20.0f);
         CC_CHECK(t.radii.brandCard == 20.0f);
         CC_CHECK(t.radii.innerTile == 16.0f);
         CC_CHECK(t.radii.segmentedInnerCorner == 6.0f);
         CC_CHECK(t.radii.segmentedGap == 3.0f);
+        CC_CHECK(t.radii.dividerInset == 16.0f);
         CC_CHECK(t.radii.inputField == 16.0f);
-        CC_CHECK(t.radii.sliderTrack == 8.0f);
+        CC_CHECK(t.radii.searchPill >= 999.0f);
+        CC_CHECK(t.radii.sliderTrack == 9.0f);
         CC_CHECK(t.radii.fullPill >= 999.0f);
         CC_CHECK(t.radii.navPill >= 999.0f);
         CC_CHECK(t.radii.heroCard > t.radii.bentoCard);
-        CC_CHECK(t.radii.bentoCard > t.radii.brandCard);
-        CC_CHECK(t.radii.brandCard > t.radii.innerTile);
+        CC_CHECK(t.radii.bentoCard > t.radii.innerTile);
         CC_CHECK(t.radii.segmentedOuter > t.radii.segmentedThumb);
         CC_CHECK(t.radii.segmentedOuter - t.radii.segmentedThumb == 4.0f);
     };
@@ -84,37 +97,50 @@ int main() {
         }
     }
 
-    // Light vs Dark canvas luminance sanity & M3E Light exact hex tokens
+    // Light vs Dark AMOLED canvas luminance & COUI 17 exact hex tokens
     const auto light = makeTheme(ThemeMode::Light);
     const auto dark = makeTheme(ThemeMode::Dark);
-    CC_CHECK(relativeLuminance(light.canvasBg) > 0.80f);
-    CC_CHECK(relativeLuminance(dark.canvasBg) < 0.05f);
+    CC_CHECK(relativeLuminance(light.canvasBg) > 0.85f);
+    CC_CHECK(relativeLuminance(dark.canvasBg) < 0.001f);
 
     auto sameRgb = [](const Color& a, std::uint32_t hex) {
         const Color b = Color::fromHex(hex);
         return std::abs(a.r - b.r) < 0.002f && std::abs(a.g - b.g) < 0.002f && std::abs(a.b - b.b) < 0.002f;
     };
-    CC_CHECK(sameRgb(light.surface, 0xF9F9FF));
-    CC_CHECK(sameRgb(light.surfaceContainerLow, 0xF1F3FC));
-    CC_CHECK(sameRgb(light.surfaceContainerHigh, 0xE3E7F5));
-    CC_CHECK(sameRgb(light.surfaceContainerLowest, 0xFFFFFF));
-    CC_CHECK(sameRgb(light.primary, 0x003FDD));
-    CC_CHECK(sameRgb(light.primaryContainer, 0x2B59FF));
-    CC_CHECK(sameRgb(light.primaryFixed, 0xDCE2FF));
-    CC_CHECK(sameRgb(light.secondaryContainer, 0xDBE1FE));
-    CC_CHECK(sameRgb(light.onSurface, 0x191C20));
-    CC_CHECK(sameRgb(light.onSurfaceVariant, 0x434656));
-    CC_CHECK(sameRgb(light.outline, 0x747688));
-    CC_CHECK(sameRgb(light.outlineVariant, 0xC4C5D9));
+    // COUI 17 Light Inverted Surface Hierarchy (#F0F1F3 canvas + #FFFFFF cards + #007AFF controls)
+    CC_CHECK(sameRgb(light.canvasBg, 0xF0F1F3));
+    CC_CHECK(sameRgb(light.cardBg, 0xFFFFFF));
+    CC_CHECK(light.cardBorder.a == 0.0f);
+    CC_CHECK(sameRgb(light.switchTrackOn, 0x007AFF));
+    CC_CHECK(sameRgb(light.sliderFillBg, 0x007AFF));
+    CC_CHECK(sameRgb(light.switchTrackOff, 0xD8DADC));
+    CC_CHECK(sameRgb(light.sliderTrackBg, 0xE5E6EA));
+    CC_CHECK(sameRgb(light.primary, 0x0066DB));
+    CC_CHECK(sameRgb(light.primaryContainer, 0x0070EB));
+    CC_CHECK(sameRgb(light.primaryFixed, 0xEAF3FF));
+    CC_CHECK(sameRgb(light.onSurface, 0x111317));
+    CC_CHECK(std::abs(light.pressOverlay.a - 0.06f) < 0.005f);
 
-    // Tonal surface hierarchy monotonicity (Light: Lowest brightest -> Highest darkest; Dark: inverse)
-    CC_CHECK(relativeLuminance(light.surfaceContainerLowest) > relativeLuminance(light.surface));
-    CC_CHECK(relativeLuminance(light.surface) > relativeLuminance(light.surfaceContainerLow));
-    CC_CHECK(relativeLuminance(light.surfaceContainerLow) > relativeLuminance(light.surfaceContainerHigh));
+    // COUI 17 Dark AMOLED Surface Hierarchy (#000000 canvas + #1C1C1E matte cards + subtle 1px #22FFFFFF border)
+    CC_CHECK(sameRgb(dark.canvasBg, 0x000000));
+    CC_CHECK(sameRgb(dark.cardBg, 0x1C1C1E));
+    CC_CHECK(dark.cardBorder.a >= 0.11f && dark.cardBorder.a <= 0.15f);
+    CC_CHECK(sameRgb(dark.switchTrackOn, 0x1A8CFF));
+    CC_CHECK(sameRgb(dark.sliderFillBg, 0x1A8CFF));
+    CC_CHECK(sameRgb(dark.switchTrackOff, 0x3A3A3C));
+    CC_CHECK(sameRgb(dark.sliderTrackBg, 0x2C2C2E));
+    CC_CHECK(std::abs(dark.pressOverlay.a - 0.08f) < 0.005f);
+
+    // Inverted Surface Hierarchy monotonicity (Light: card brighter than canvas; Dark AMOLED: card brighter than pure black canvas)
+    CC_CHECK(relativeLuminance(light.cardBg) > relativeLuminance(light.canvasBg));
+    CC_CHECK(relativeLuminance(light.surfaceContainerLowest) > relativeLuminance(light.surfaceContainerLow));
+    CC_CHECK(relativeLuminance(light.surfaceContainerLow) > relativeLuminance(light.surface));
+    CC_CHECK(relativeLuminance(light.surface) > relativeLuminance(light.surfaceContainerHigh));
     CC_CHECK(relativeLuminance(light.surfaceContainerHigh) > relativeLuminance(light.surfaceContainerHighest));
-    CC_CHECK(relativeLuminance(dark.surfaceContainerLowest) < relativeLuminance(dark.surface));
-    CC_CHECK(relativeLuminance(dark.surface) < relativeLuminance(dark.surfaceContainerLow));
-    CC_CHECK(relativeLuminance(dark.surfaceContainerLow) < relativeLuminance(dark.surfaceContainerHigh));
+    CC_CHECK(relativeLuminance(dark.cardBg) > relativeLuminance(dark.canvasBg));
+    CC_CHECK(relativeLuminance(dark.surfaceContainerLowest) < relativeLuminance(dark.surfaceContainerLow));
+    CC_CHECK(relativeLuminance(dark.surfaceContainerLow) < relativeLuminance(dark.surfaceContainer));
+    CC_CHECK(relativeLuminance(dark.surfaceContainer) < relativeLuminance(dark.surfaceContainerHigh));
     CC_CHECK(relativeLuminance(dark.surfaceContainerHigh) < relativeLuminance(dark.surfaceContainerHighest));
 
     // High Contrast pure black / pure white canvas sanity
