@@ -162,6 +162,11 @@ public:
     // Sends a v1 request over the Windows Named Pipe (no-op returning offline error on non-Windows).
     [[nodiscard]] IpcResponse sendCommand(std::string_view command, const JsonValue& value = JsonValue(nullptr)) const;
 
+    // Sends a v1 request with explicit retry count and WaitNamedPipeW timeout (ms).
+    // Background polling uses maxAttempts=1 and a short timeout to avoid offline retry stalls.
+    [[nodiscard]] IpcResponse sendCommandWithOptions(std::string_view command, const JsonValue& value, int maxAttempts,
+                                                     int waitTimeoutMs) const;
+
     [[nodiscard]] IpcResponse fetchState(IslandLiveSnapshot& live, SettingsStore& store) const;
     [[nodiscard]] IpcResponse updateSetting(std::string_view key, const JsonValue& value) const;
     [[nodiscard]] IpcResponse addWidget(const DesktopWidgetItem& widget) const;
