@@ -128,8 +128,7 @@ bool atomicWriteTextFile(const std::filesystem::path& path, std::string_view con
 bool isSafeManagedFilename(std::string_view name) {
     if (name.empty() || name.size() > 64) return false;
     if (name == "." || name == "..") return false;
-    if (name.find('/') != std::string_view::npos || name.find('\\') != std::string_view::npos ||
-        name.find("..") != std::string_view::npos) {
+    if (name.contains('/') || name.contains('\\') || name.contains("..")) {
         return false;
     }
     if (!name.ends_with(".json")) return false;

@@ -187,14 +187,14 @@ bool isSafeCanonicalWindowsDirectoryPath(std::wstring_view resolved) noexcept {
         if (resolved.size() < 7 || !isAlphaW(resolved[4]) || resolved[5] != L':' || resolved[6] != L'\\') {
             return false;
         }
-        return resolved.find(L':', 6) == std::wstring_view::npos;
+        return !resolved.substr(6).contains(L':');
     }
     if (resolved.starts_with(L"\\\\") || resolved.starts_with(L"//")) return false;
     if (resolved.size() < 3 || !isAlphaW(resolved[0]) || resolved[1] != L':' ||
         (resolved[2] != L'\\' && resolved[2] != L'/')) {
         return false;
     }
-    return resolved.find(L':', 2) == std::wstring_view::npos;
+    return !resolved.substr(2).contains(L':');
 }
 
 bool openDirectoryInExplorerImpl(const std::filesystem::path& dir, HWND hwnd) {
@@ -323,7 +323,7 @@ bool isSafeWindowsLocalDrivePath(std::string_view raw) noexcept {
     if (raw.size() < 3 || !isAsciiAlpha(raw[0]) || raw[1] != ':' || (raw[2] != '\\' && raw[2] != '/')) {
         return false;
     }
-    if (raw.find(':', 2) != std::string_view::npos) return false;
+    if (raw.substr(2).contains(':')) return false;
     if (hasDotDotSegment(raw, 3)) return false;
     return true;
 }
@@ -336,8 +336,8 @@ bool isSafeLocalDataDirectoryPath(std::string_view raw) noexcept {
     if (hasControlCharsOrTooLong(raw)) return false;
     if (raw.starts_with("//") || raw.starts_with("\\\\")) return false;
     if (raw.front() != '/') return false;
-    if (raw.find(':') != std::string_view::npos) return false;
-    if (raw.find('\\') != std::string_view::npos) return false;
+    if (raw.contains(':')) return false;
+    if (raw.contains('\\')) return false;
     if (hasDotDotSegment(raw, 1)) return false;
     return true;
 #endif
@@ -914,7 +914,7 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
             if (command == "aiSessionFocusWindow") {
                 if (const auto* mb = resp.payload.find("matchedBy"); mb && mb->isString() && !mb->asString().empty() &&
                                                                      mb->asString() != "none" &&
-                                                                     msg.find(mb->asString()) == std::string::npos) {
+                                                                     !msg.contains(mb->asString())) {
                     msg += " (" + mb->asString() + ")";
                 }
             }

@@ -669,9 +669,8 @@ std::string_view quotaProviderDisplayName(std::string_view providerId) noexcept 
 }
 
 bool quotaStatusNeedsAuth(std::string_view status) noexcept {
-    return status.find("授权") != std::string_view::npos || status.find("过期") != std::string_view::npos ||
-           status.find("失效") != std::string_view::npos || status.find("失败") != std::string_view::npos ||
-           status.find("错误") != std::string_view::npos;
+    return status.contains("授权") || status.contains("过期") || status.contains("失效") || status.contains("失败") ||
+           status.contains("错误");
 }
 
 int reminderMinutesIndex(int minutes) noexcept {

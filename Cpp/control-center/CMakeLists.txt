@@ -47,6 +47,9 @@ add_library(control_center_core STATIC
   src/theme.cpp
   src/icons.cpp
   src/layout.cpp
+  src/layout_pages_core.cpp
+  src/layout_pages_integrations.cpp
+  src/layout_pages_system.cpp
   src/controller.cpp
   src/uia_tree.cpp
   src/preview_svg.cpp)
