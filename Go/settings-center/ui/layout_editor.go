@@ -410,8 +410,8 @@ func (e *musicEditor) slider(c *ui.Context, p *Palette, label string, x, y, w fl
 		st.Value = value
 	}
 	st.Committed = value
-	knob := ui.SliderBase(c, &st.Value, lo, hi).Absolute().Left(x).Top(y + 24).Width(w).Height(28).Label("布局" + label).
-		Disabled(e.Pending).DimDisabled(false).FocusRing(false)
+	knob := accessibleSliderBase(c, &st.Value, lo, hi, x, y+24, w, 28, "布局"+label, paletteFocusRingColor(p)).
+		Disabled(e.Pending).DimDisabled(false)
 	button, down := knob.PressedButton()
 	held := down && button == 0 && !e.Pending
 	if held && !st.Held {

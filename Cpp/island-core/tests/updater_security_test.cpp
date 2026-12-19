@@ -1,23 +1,26 @@
+// Unit tests for OTA transport security, host allowlist, redirect safety, and manifest signature verification.
+// Compiles both under MSVC (Windows CTest with live BCrypt ECDSA P-256 verification) and
+// cross-platform C++23 compilers for policy/parser verification.
 #include "updater_security.h"
-
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
 
-namespace {
+using namespace island::updater_sec;
 
-int g_failures = 0;
+static int g_failures = 0;
 
-#define CHECK(cond, msg)                                                     \
-    do {                                                                     \
-        if (!(cond)) {                                                       \
-            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, (msg));   \
-            ++g_failures;                                                    \
-        }                                                                    \
+#define CHECK(cond, msg)                                                           \
+    do {                                                                           \
+        if (!(cond)) {                                                             \
+            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);           \
+            ++g_failures;                                                          \
+        }                                                                          \
     } while (0)
+
+namespace {
 
 // Faithful implementation of Windows CommandLineToArgvW argument parsing
 // (argv[1..] rules, where backslashes before quotes are special) for round-trip testing.
@@ -71,53 +74,53 @@ std::vector<std::wstring> parseWindowsArgs(std::wstring_view cmdLine) {
 }
 
 void testValidVersionTags() {
-    CHECK(island::isValidVersionTag(L"5.6.2"), "stable version 5.6.2");
-    CHECK(island::isValidVersionTag(L"0.0.0"), "zero version 0.0.0");
-    CHECK(island::isValidVersionTag(L"10.20.300"), "multi-digit stable version");
-    CHECK(island::isValidVersionTag(L"5.7.0-rc1"), "prerelease 5.7.0-rc1");
-    CHECK(island::isValidVersionTag(L"5.7.0-beta.1"), "prerelease with dot 5.7.0-beta.1");
-    CHECK(island::isValidVersionTag(L"5.7.0-Alpha.2.RC3"), "prerelease mixed case and dots");
+    CHECK(island::isValidVersionTag(L"5.6.2"), "8. stable version 5.6.2");
+    CHECK(island::isValidVersionTag(L"0.0.0"), "8. zero version 0.0.0");
+    CHECK(island::isValidVersionTag(L"10.20.300"), "8. multi-digit stable version");
+    CHECK(island::isValidVersionTag(L"5.7.0-rc1"), "8. prerelease 5.7.0-rc1");
+    CHECK(island::isValidVersionTag(L"5.7.0-beta.1"), "8. prerelease with dot 5.7.0-beta.1");
+    CHECK(island::isValidVersionTag(L"5.7.0-Alpha.2.RC3"), "8. prerelease mixed case and dots");
 
     const std::wstring exact32 = L"1.2.3-" + std::wstring(26, L'a');
-    CHECK(exact32.size() == 32, "exact 32-char setup");
-    CHECK(island::isValidVersionTag(exact32), "exact 32-char version accepted");
+    CHECK(exact32.size() == 32, "8. exact 32-char setup");
+    CHECK(island::isValidVersionTag(exact32), "8. exact 32-char version accepted");
 }
 
 void testInvalidVersionTags() {
-    CHECK(!island::isValidVersionTag(L""), "empty version rejected");
-    CHECK(!island::isValidVersionTag(L"5.6"), "missing patch rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2.1"), "four numeric segments rejected");
-    CHECK(!island::isValidVersionTag(L"v5.6.2"), "leading v rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2-"), "empty prerelease rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2-.rc1"), "leading dot in prerelease rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2-rc1."), "trailing dot in prerelease rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2-rc..1"), "consecutive dots in prerelease rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2-.."), "parent segment in prerelease rejected");
-    CHECK(!island::isValidVersionTag(L".."), "bare parent segment rejected");
-    CHECK(!island::isValidVersionTag(L".1.2"), "leading dot rejected");
-    CHECK(!island::isValidVersionTag(L"1..2"), "empty minor rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2/../evil"), "forward slash traversal rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2\\..\\evil"), "backslash traversal rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2/evil"), "forward slash rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2\\evil"), "backslash rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2\\"), "trailing backslash rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2\" --target C:\\evil"), "quote injection rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2'"), "single quote rejected");
-    CHECK(!island::isValidVersionTag(L" 5.6.2"), "leading space rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2 "), "trailing space rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2 -rc1"), "embedded space rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2\t"), "tab rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2\n"), "newline rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2-rc_1"), "underscore rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2-rc-1"), "second hyphen rejected");
-    CHECK(!island::isValidVersionTag(L"5.6.2:stream"), "colon rejected");
+    CHECK(!island::isValidVersionTag(L""), "8. empty version rejected");
+    CHECK(!island::isValidVersionTag(L"5.6"), "8. missing patch rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2.1"), "8. four numeric segments rejected");
+    CHECK(!island::isValidVersionTag(L"v5.6.2"), "8. leading v rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2-"), "8. empty prerelease rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2-.rc1"), "8. leading dot in prerelease rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2-rc1."), "8. trailing dot in prerelease rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2-rc..1"), "8. consecutive dots in prerelease rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2-.."), "8. parent segment in prerelease rejected");
+    CHECK(!island::isValidVersionTag(L".."), "8. bare parent segment rejected");
+    CHECK(!island::isValidVersionTag(L".1.2"), "8. leading dot rejected");
+    CHECK(!island::isValidVersionTag(L"1..2"), "8. empty minor rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2/../evil"), "8. forward slash traversal rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2\\..\\evil"), "8. backslash traversal rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2/evil"), "8. forward slash rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2\\evil"), "8. backslash rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2\\"), "8. trailing backslash rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2\" --target C:\\evil"), "8. quote injection rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2'"), "8. single quote rejected");
+    CHECK(!island::isValidVersionTag(L" 5.6.2"), "8. leading space rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2 "), "8. trailing space rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2 -rc1"), "8. embedded space rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2\t"), "8. tab rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2\n"), "8. newline rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2-rc_1"), "8. underscore rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2-rc-1"), "8. second hyphen rejected");
+    CHECK(!island::isValidVersionTag(L"5.6.2:stream"), "8. colon rejected");
 
     const std::wstring over32 = L"1.2.3-" + std::wstring(27, L'a');
-    CHECK(over32.size() == 33, "over 32-char setup");
-    CHECK(!island::isValidVersionTag(over32), "33-char version rejected");
+    CHECK(over32.size() == 33, "8. over 32-char setup");
+    CHECK(!island::isValidVersionTag(over32), "8. 33-char version rejected");
 
     const std::wstring withNul(L"5.6.2\0evil", 10);
-    CHECK(!island::isValidVersionTag(withNul), "embedded NUL rejected");
+    CHECK(!island::isValidVersionTag(withNul), "8. embedded NUL rejected");
 }
 
 void testDirectChildPathContainment() {
@@ -125,36 +128,35 @@ void testDirectChildPathContainment() {
     const fs::path base = fs::path(L"/tmp/dotisle/cache");
     const fs::path baseSlash = fs::path(L"/tmp/dotisle/cache/");
 
-    CHECK(island::isDirectChildPath(base, base / L"DotIsle-5.6.2-update.zip"), "valid direct child file");
-    CHECK(island::isDirectChildPath(baseSlash, baseSlash / L"stage-5.7.0-rc1"), "valid direct child with trailing slash on base");
-    CHECK(!island::isDirectChildPath(base, base / L"../evil.zip"), "parent traversal rejected");
-    CHECK(!island::isDirectChildPath(base, base / L"sub" / L"nested.zip"), "nested grandchild rejected");
-    CHECK(!island::isDirectChildPath(base, base), "same directory rejected");
-    CHECK(!island::isDirectChildPath(base, base / L"."), "dot child rejected");
-    CHECK(!island::isDirectChildPath(base, base / L".."), "dotdot child rejected");
-    CHECK(!island::isDirectChildPath(base, base / L"..\\evil.zip"), "backslash traversal in filename rejected");
-    CHECK(!island::isDirectChildPath(base, base / L"pkg.zip:ads"), "colon ADS in filename rejected");
-    CHECK(!island::isDirectChildPath(base, fs::path(L"/tmp/other/file.zip")), "unrelated directory rejected");
-    CHECK(!island::isDirectChildPath(fs::path(), fs::path(L"stage-5.6.2")), "empty base rejected");
-    CHECK(!island::isDirectChildPath(base, fs::path()), "empty candidate rejected");
+    CHECK(island::isDirectChildPath(base, base / L"DotIsle-5.6.2-update.zip"), "9. valid direct child file");
+    CHECK(island::isDirectChildPath(baseSlash, baseSlash / L"stage-5.7.0-rc1"), "9. valid direct child with trailing slash on base");
+    CHECK(!island::isDirectChildPath(base, base / L"../evil.zip"), "9. parent traversal rejected");
+    CHECK(!island::isDirectChildPath(base, base / L"sub" / L"nested.zip"), "9. nested grandchild rejected");
+    CHECK(!island::isDirectChildPath(base, base), "9. same directory rejected");
+    CHECK(!island::isDirectChildPath(base, base / L"."), "9. dot child rejected");
+    CHECK(!island::isDirectChildPath(base, base / L".."), "9. dotdot child rejected");
+    CHECK(!island::isDirectChildPath(base, base / L"..\\evil.zip"), "9. backslash traversal in filename rejected");
+    CHECK(!island::isDirectChildPath(base, base / L"pkg.zip:ads"), "9. colon ADS in filename rejected");
+    CHECK(!island::isDirectChildPath(base, fs::path(L"/tmp/other/file.zip")), "9. unrelated directory rejected");
+    CHECK(!island::isDirectChildPath(fs::path(), fs::path(L"stage-5.6.2")), "9. empty base rejected");
+    CHECK(!island::isDirectChildPath(base, fs::path()), "9. empty candidate rejected");
 }
 
 void testQuoteWindowsArgAndRoundTrip() {
-    CHECK(island::quoteWindowsArg(L"5.6.2") == L"5.6.2", "simple version unquoted");
-    CHECK(island::quoteWindowsArg(L"--apply") == L"--apply", "simple flag unquoted");
-    CHECK(island::quoteWindowsArg(L"") == L"\"\"", "empty arg quoted");
-    CHECK(island::quoteWindowsArg(L"C:\\DotIsle\\") == L"C:\\DotIsle\\", "simple Windows dir with trailing backslash preserved");
+    CHECK(island::quoteWindowsArg(L"5.6.2") == L"5.6.2", "10. simple version unquoted");
+    CHECK(island::quoteWindowsArg(L"--apply") == L"--apply", "10. simple flag unquoted");
+    CHECK(island::quoteWindowsArg(L"") == L"\"\"", "10. empty arg quoted");
+    CHECK(island::quoteWindowsArg(L"C:\\DotIsle\\") == L"C:\\DotIsle\\", "10. simple Windows dir with trailing backslash preserved");
     CHECK(island::quoteWindowsArg(L"C:\\Program Files\\DotIsle\\") == L"\"C:\\Program Files\\DotIsle\\\\\"",
-          "spaced Windows dir with trailing backslash doubled");
+          "10. spaced Windows dir with trailing backslash doubled");
     CHECK(island::quoteWindowsArg(L"C:\\Program Files\\DotIsle\\\\") == L"\"C:\\Program Files\\DotIsle\\\\\\\\\"",
-          "spaced Windows dir with double trailing backslash quadrupled");
-    CHECK(island::quoteWindowsArg(L"a\"b") == L"\"a\\\"b\"", "embedded quote escaped");
-    CHECK(island::quoteWindowsArg(L"a\\\"b") == L"\"a\\\\\\\"b\"", "backslash before quote doubled and quote escaped");
-    CHECK(island::quoteWindowsArg(L"a\\\\\"b") == L"\"a\\\\\\\\\\\"b\"", "two backslashes before quote quadrupled and quote escaped");
+          "10. spaced Windows dir with double trailing backslash quadrupled");
+    CHECK(island::quoteWindowsArg(L"a\"b") == L"\"a\\\"b\"", "10. embedded quote escaped");
+    CHECK(island::quoteWindowsArg(L"a\\\"b") == L"\"a\\\\\\\"b\"", "10. backslash before quote doubled and quote escaped");
+    CHECK(island::quoteWindowsArg(L"a\\\\\"b") == L"\"a\\\\\\\\\\\"b\"", "10. two backslashes before quote quadrupled and quote escaped");
     CHECK(island::quoteWindowsArg(L"hello\\ \"world\"") == L"\"hello\\ \\\"world\\\"\"",
-          "backslash not before quote stays single");
+          "10. backslash not before quote stays single");
 
-    // Round-trip verification for realistic updater and tar command lines + adversarial edge cases.
     const std::vector<std::wstring> vectors = {
         L"C:\\Program Files\\DotIsle\\DotIsle.Updater.run.exe",
         L"--apply",
@@ -168,6 +170,10 @@ void testQuoteWindowsArgAndRoundTrip() {
         L"5.7.0-rc1",
         L"--sha256",
         L"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        L"--manifest",
+        L"C:\\Users\\Alice Bob\\AppData\\Local\\DotIsle\\Cache\\Updates\\DotIsle-5.7.0-rc1-SHA256.txt",
+        L"--manifest-sig",
+        L"C:\\Users\\Alice Bob\\AppData\\Local\\DotIsle\\Cache\\Updates\\DotIsle-5.7.0-rc1-SHA256.txt.sig",
         L"",
         L"quote\"inside",
         L"bs\\\"quote",
@@ -182,10 +188,10 @@ void testQuoteWindowsArgAndRoundTrip() {
         cmd += island::quoteWindowsArg(vectors[i]);
     }
     const auto parsed = parseWindowsArgs(cmd);
-    CHECK(parsed.size() == vectors.size(), "round-trip arg count matches");
+    CHECK(parsed.size() == vectors.size(), "10. round-trip arg count matches");
     if (parsed.size() == vectors.size()) {
         for (std::size_t i = 0; i < vectors.size(); ++i) {
-            CHECK(parsed[i] == vectors[i], "round-trip arg matches exact original");
+            CHECK(parsed[i] == vectors[i], "10. round-trip arg matches exact original");
         }
     }
 
@@ -195,28 +201,234 @@ void testQuoteWindowsArgAndRoundTrip() {
         L"-C", L"C:\\My Dir\\stage-5.6.2\\",
     });
     const auto tarParsed = parseWindowsArgs(joined);
-    CHECK(tarParsed.size() == 5, "joinWindowsArgs tar arg count");
+    CHECK(tarParsed.size() == 5, "10. joinWindowsArgs tar arg count");
     if (tarParsed.size() == 5) {
-        CHECK(tarParsed[0] == L"C:\\Windows\\System32\\tar.exe", "tar exe");
-        CHECK(tarParsed[1] == L"-xf", "tar -xf");
-        CHECK(tarParsed[2] == L"C:\\My Dir\\pkg.zip", "tar package path");
-        CHECK(tarParsed[3] == L"-C", "tar -C");
-        CHECK(tarParsed[4] == L"C:\\My Dir\\stage-5.6.2\\", "tar stage path with trailing backslash");
+        CHECK(tarParsed[0] == L"C:\\Windows\\System32\\tar.exe", "10. tar exe");
+        CHECK(tarParsed[1] == L"-xf", "10. tar -xf");
+        CHECK(tarParsed[2] == L"C:\\My Dir\\pkg.zip", "10. tar package path");
+        CHECK(tarParsed[3] == L"-C", "10. tar -C");
+        CHECK(tarParsed[4] == L"C:\\My Dir\\stage-5.6.2\\", "10. tar stage path with trailing backslash");
     }
 }
 
 } // namespace
 
 int main() {
+    // 1. Cleartext HTTP rejection in production
+    {
+        CHECK(!isAllowedUpdateUrl(L"http://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip", false),
+              "1. reject http://github.com in production");
+        CHECK(!isAllowedUpdateUrl(L"http://api.gitcode.com/api/v5/repos/Heiamer/Dotisle/releases", false),
+              "1. reject http://api.gitcode.com in production");
+        CHECK(!isAllowedUpdateUrl(L"http://gitee.com/api/v5/repos/heiamer/abc/releases", false),
+              "1. reject http://gitee.com in production");
+        CHECK(!isAllowedUpdateUrl(L"http://127.0.0.1:8080/releases", false),
+              "1. reject http://127.0.0.1 when test endpoint is not configured");
+        CHECK(!isAllowedUpdateUrl(L"https://127.0.0.1:8443/releases", false),
+              "1. reject https://127.0.0.1 when test endpoint is not configured");
+        CHECK(!isAllowedUpdateUrl(L"ftp://github.com/Heiamer/DotIsle/releases", false),
+              "1. reject non-HTTP(S) scheme");
+    }
+
+    // 2. Preserved http://127.0.0.1 loopback support when testEndpoint is active,
+    //    while still blocking cleartext non-loopback hosts.
+    {
+        ParsedUpdateUrl parsed;
+        CHECK(isAllowedUpdateUrl(L"http://127.0.0.1:18080/releases", true, &parsed),
+              "2. allow http://127.0.0.1:<port> in test mode");
+        CHECK(!parsed.isHttps && parsed.host == L"127.0.0.1" && parsed.port == 18080 && parsed.path == L"/releases",
+              "2. parsed loopback components match");
+        CHECK(!isAllowedUpdateUrl(L"http://github.com/Heiamer/DotIsle/releases", true),
+              "2. reject cleartext non-loopback host even in test mode");
+        CHECK(!isAllowedUpdateUrl(L"http://127.0.0.1:18080@evil.example/releases", true),
+              "2. reject userinfo smuggling on loopback URL");
+        CHECK(!isAllowedUpdateUrl(L"http://localhost:18080/releases", true),
+              "2. reject non-127.0.0.1 hostname over HTTP in test mode");
+    }
+
+    // 3. Official mirror and CDN host allowlist
+    {
+        CHECK(isAllowedUpdateUrl(L"https://api.github.com/repos/Heiamer/DotIsle/releases?per_page=10", false),
+              "3. allow api.github.com");
+        CHECK(isAllowedUpdateUrl(L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip", false),
+              "3. allow github.com");
+        CHECK(isAllowedUpdateUrl(L"https://objects.githubusercontent.com/github-production-release-asset-2e65be/test.zip", false),
+              "3. allow objects.githubusercontent.com");
+        CHECK(isAllowedUpdateUrl(L"https://release-assets.githubusercontent.com/github-production-release-asset/test.zip", false),
+              "3. allow release-assets.githubusercontent.com");
+        CHECK(isAllowedUpdateUrl(L"https://api.gitcode.com/api/v5/repos/Heiamer/Dotisle/releases", false),
+              "3. allow api.gitcode.com");
+        CHECK(isAllowedUpdateUrl(L"https://gitcode.com/Heiamer/Dotisle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip", false),
+              "3. allow gitcode.com");
+        CHECK(isAllowedUpdateUrl(L"https://gitee.com/api/v5/repos/heiamer/abc/releases", false),
+              "3. allow gitee.com");
+        CHECK(isAllowedUpdateUrl(L"https://foruda.gitee.com/attach_file/test.zip", false),
+              "3. allow foruda.gitee.com");
+        CHECK(isAllowedUpdateUrl(L"HTTPS://Objects.GitHubUserContent.com./asset.zip", false),
+              "3. normalize uppercase host and trailing dot");
+    }
+
+    // 4. Disallowed download hosts and authority tricks
+    {
+        CHECK(!isAllowedUpdateUrl(L"https://evil.example.com/LyricIsland-5.6.3-Portable.zip", false),
+              "4. reject arbitrary host");
+        CHECK(!isAllowedUpdateUrl(L"https://github.com.evil.example/LyricIsland-5.6.3-Portable.zip", false),
+              "4. reject suffix-spoofed host");
+        CHECK(!isAllowedUpdateUrl(L"https://evil-github.com/LyricIsland-5.6.3-Portable.zip", false),
+              "4. reject prefix-spoofed host");
+        CHECK(!isAllowedUpdateUrl(L"https://github.com@evil.example/LyricIsland-5.6.3-Portable.zip", false),
+              "4. reject userinfo in HTTPS URL");
+        CHECK(!isAllowedUpdateUrl(L"https://github.com\\@evil.example/a", false),
+              "4. reject backslash in authority");
+        CHECK(!isAllowedUpdateUrl(L"https://evil.example.com/LyricIsland-5.6.3-Portable.zip", true),
+              "4. reject arbitrary host even in test mode");
+    }
+
+    // 5. Redirect policy: allow HTTPS->HTTPS to allowlisted CDN, block HTTPS->HTTP downgrade and evil host
+    {
+        CHECK(isAllowedRedirect(
+                  L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip",
+                  L"https://objects.githubusercontent.com/github-production-release-asset/foo",
+                  false),
+              "5. allow HTTPS redirect from github.com to objects.githubusercontent.com");
+        CHECK(!isAllowedRedirect(
+                   L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip",
+                   L"http://objects.githubusercontent.com/github-production-release-asset/foo",
+                   false),
+              "5. reject HTTPS-to-HTTP downgrade redirect in production");
+        CHECK(!isAllowedRedirect(
+                   L"https://127.0.0.1:8443/package",
+                   L"http://127.0.0.1:8080/package",
+                   true),
+              "5. reject HTTPS-to-HTTP downgrade redirect even in test mode");
+        CHECK(!isAllowedRedirect(
+                   L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip",
+                   L"https://attacker.example/payload.zip",
+                   false),
+              "5. reject HTTPS redirect to disallowed host");
+        CHECK(isAllowedRedirect(
+                  L"http://127.0.0.1:18080/package",
+                  L"http://127.0.0.1:18080/package-final",
+                  true),
+              "5. allow loopback-to-loopback redirect in test mode");
+        CHECK(!isAllowedRedirect(
+                   L"http://127.0.0.1:18080/package",
+                   L"http://attacker.example/package",
+                   true),
+              "5. reject loopback redirect to external host in test mode");
+    }
+
+    // 6. Detached signature parsing & key-rotation slot selection
+    const std::string sampleManifest =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  LyricIsland-5.6.3-Portable.zip\n";
+    const std::string primaryHex =
+        "8021c00d05291734b25856d2dbf10ad38731138a7426539dad92815f173118f0"
+        "675a8d327bec404a3dcfad662c70ce0fa75796f234f83ea4fbc605a8671e7e04";
+    const std::string nextHex =
+        "fcd09269fbbd84a943a312bc2c706f82e1b9419b14123829963f5057357628dd"
+        "800f859588775447f8465a9043d718c367fc6362159acdbe1dcb664e3b9ebde2";
+    const std::string sigPrimary =
+        "dotisle-sig-v1\n"
+        "alg=ecdsa-p256-sha256\n"
+        "key=dotisle-test-primary\n"
+        "sig=bpgKAh6DnJrwbkmaUlEohAkCqy0JbmKcrkSTIHrGtZCFFFUS7mHkmXhCznDlkgpT/p4oUQYzaBoScKr1oEyn7w==\n";
+    const std::string sigNext =
+        "dotisle-sig-v1\r\n"
+        "alg=ecdsa-p256-sha256\r\n"
+        "key=dotisle-test-next\r\n"
+        "sig=8uVTKzXZg2NzU8yqOkIYzr1+ys80F8/PdLExkSoqcXyyVoPFsEndWpjDgtagzE1jfETqPJSoIRgGRDU4+gfo8Q==\r\n";
+
+    {
+        DetachedSignature parsed;
+        CHECK(parseDetachedSignature(sigPrimary, parsed), "6. parse valid LF detached signature");
+        CHECK(parsed.keyId == "dotisle-test-primary", "6. keyId matches");
+        CHECK(parseDetachedSignature(sigNext, parsed), "6. parse valid CRLF detached signature");
+        CHECK(parsed.keyId == "dotisle-test-next", "6. rollover keyId matches");
+
+        CHECK(!parseDetachedSignature("", parsed), "6. reject empty signature");
+        CHECK(!parseDetachedSignature("bad-header\nalg=ecdsa-p256-sha256\nkey=k\nsig=AAAA\n", parsed),
+              "6. reject wrong header");
+        CHECK(!parseDetachedSignature("dotisle-sig-v1\nalg=rsa-pkcs1\nkey=k\nsig=AAAA\n", parsed),
+              "6. reject unsupported alg");
+        CHECK(!parseDetachedSignature("dotisle-sig-v1\nalg=ecdsa-p256-sha256\nkey=k\nsig=not-base64!!\n", parsed),
+              "6. reject invalid base64");
+        CHECK(!parseDetachedSignature("dotisle-sig-v1\nalg=ecdsa-p256-sha256\nkey=k\nsig=AAAA\n", parsed),
+              "6. reject non-64-byte signature");
+
+        // Manifest SHA-256 extraction
+        CHECK(extractShaForAssetUtf8(sampleManifest, "LyricIsland-5.6.3-Portable.zip") ==
+                  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "6. extract SHA-256 for matching asset");
+        CHECK(extractShaForAssetUtf8(sampleManifest, "Other.zip").empty(),
+              "6. return empty for missing asset");
+
+        // Key-rotation slot ordering and inactive slot filtering
+        CHECK(isPinnedKeyActive(kPinnedManifestKeys[0]), "6. primary pinned key slot is active");
+        CHECK(!isPinnedKeyActive(kPinnedManifestKeys[1]), "6. default rollover slot is inactive");
+        const auto defaultKeys = selectVerificationKeys("dotisle-ota-2026-primary", kPinnedManifestKeys);
+        CHECK(defaultKeys.size() == 1 && defaultKeys[0].keyId == "dotisle-ota-2026-primary",
+              "6. only active pinned slot returned when rollover slot is zero");
+
+        std::vector<uint8_t> nextBytes;
+        CHECK(decodeHexBytes(nextHex, nextBytes) && nextBytes.size() == 64, "6. decode rollover pubkey hex");
+        std::array<PinnedPublicKey, 2> rolloverPinned = kPinnedManifestKeys;
+        rolloverPinned[0].keyId = "dotisle-test-primary";
+        rolloverPinned[1].keyId = "dotisle-test-next";
+        std::copy_n(nextBytes.begin(), 64, rolloverPinned[1].xy.begin());
+
+        const auto ordered = selectVerificationKeys("dotisle-test-next", rolloverPinned);
+        CHECK(ordered.size() == 2 && ordered[0].keyId == "dotisle-test-next" && ordered[1].keyId == "dotisle-test-primary",
+              "6. matching rollover keyId prioritized first with fallback to primary");
+
+        CHECK(selectVerificationKeys("any", kPinnedManifestKeys, "not-valid-hex").empty(),
+              "6. invalid test public key hex fails closed");
+        const auto testKeys = selectVerificationKeys("any", kPinnedManifestKeys, primaryHex);
+        CHECK(testKeys.size() == 1 && testKeys[0].keyId == "dotisle-test-key",
+              "6. valid test public key override returns only the test key");
+    }
+
+#ifdef _WIN32
+    // 7. Live Windows CNG BCrypt ECDSA P-256 verification (primary, rollover, tampered)
+    {
+        std::vector<uint8_t> nextBytes;
+        CHECK(decodeHexBytes(nextHex, nextBytes) && nextBytes.size() == 64, "7. decode next pubkey");
+        std::array<PinnedPublicKey, 2> rolloverPinned = kPinnedManifestKeys;
+        rolloverPinned[0].keyId = "dotisle-test-primary";
+        rolloverPinned[1].keyId = "dotisle-test-next";
+        std::copy_n(nextBytes.begin(), 64, rolloverPinned[1].xy.begin());
+
+        CHECK(verifyManifestSignature(sampleManifest, sigPrimary, {}, rolloverPinned),
+              "7. BCrypt verifies valid signature with primary pinned key");
+        CHECK(verifyManifestSignature(sampleManifest, sigNext, {}, rolloverPinned),
+              "7. BCrypt verifies valid signature with rollover pinned key");
+        CHECK(verifyManifestSignature(sampleManifest, sigPrimary, primaryHex),
+              "7. BCrypt verifies valid signature with test public key override");
+        CHECK(!verifyManifestSignature(sampleManifest, sigPrimary, nextHex),
+              "7. BCrypt rejects signature signed by different key");
+
+        const std::string tamperedManifest =
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  LyricIsland-5.6.3-Portable.zip\n";
+        CHECK(!verifyManifestSignature(tamperedManifest, sigPrimary, primaryHex),
+              "7. BCrypt rejects tampered manifest");
+
+        std::string tamperedSig = sigPrimary;
+        const size_t sigPos = tamperedSig.find("sig=");
+        tamperedSig[sigPos + 4] = (tamperedSig[sigPos + 4] == 'A') ? 'B' : 'A';
+        CHECK(!verifyManifestSignature(sampleManifest, tamperedSig, primaryHex),
+              "7. BCrypt rejects tampered signature");
+    }
+#endif
+
+    // 8-10. Version tag allowlist, direct-child path containment, and Windows argument escaping
     testValidVersionTags();
     testInvalidVersionTags();
     testDirectChildPathContainment();
     testQuoteWindowsArgAndRoundTrip();
 
-    if (g_failures == 0) {
-        std::puts("[PASS] All updater security checks passed.");
-        return 0;
+    if (g_failures > 0) {
+        std::fprintf(stderr, "updater_security_test FAILED (%d failures)\n", g_failures);
+        return 1;
     }
-    std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);
-    return 1;
+    std::printf("updater_security_test PASSED\n");
+    return 0;
 }
