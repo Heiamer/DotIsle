@@ -169,10 +169,13 @@ struct Renderer::Resources {
         const ID2D1Bitmap1* backdropPtr = nullptr;
         uint64_t backdropRevision = 0;
         bool musicPlayingAnimated = false;
-        std::optional<QuotaRow> quotaRow;
+        std::wstring satelliteLabel;
+        int satellitePercent = -1;
+        bool satellitePaused = false;
+        std::wstring residentQuotaProvider;
+        int residentQuotaPct = -1;
         int residentCpu = -1;
         int residentMem = -1;
-        unsigned secondarySecond = 0;
         bool operator==(const SatelliteCacheKey&) const = default;
     };
     std::optional<SatelliteCacheKey> satelliteKey;
@@ -1804,8 +1807,7 @@ struct Renderer::Resources {
             if (auto* icon = card.displayIcon.empty() ? nullptr : ensureDisplayIcon(card.displayIcon)) {
                 dc->DrawBitmap(icon, RectF(11, cy - 10, 31, cy + 10), alpha, D2D1_INTERPOLATION_MODE_LINEAR);
             } else {
-                drawCachedText(61, builtinIconGlyph(builtinIconName(card.displayIcon)), 16, DWRITE_FONT_WEIGHT_BOLD, 10,
-                               0, 22, h, DWRITE_TEXT_ALIGNMENT_CENTER, mint, alpha);
+                drawBuiltinIcon(builtinIconName(card.displayIcon), 21.f, cy, 14.f, alpha);
             }
         } else {
             drawQuotaArc(21, cy, 9, 2.5f, activityPercent(card), tint, alpha);
@@ -1897,8 +1899,7 @@ struct Renderer::Resources {
                     ink->SetColor(ColorF(mint));
                     ink->SetOpacity(0.12f * headerAlpha);
                     dc->FillEllipse(Ellipse(Point2F(29.f, 20.f), 11.f, 11.f), ink.Get());
-                    drawCachedText(61, builtinIconGlyph(name), 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 9.f, 22.f,
-                                   22.f, DWRITE_TEXT_ALIGNMENT_CENTER, mint, headerAlpha);
+                    drawBuiltinIcon(name, 29.f, 20.f, 14.f, headerAlpha);
                 }
             }
             constexpr float width = w - 36;
@@ -2364,7 +2365,7 @@ struct Renderer::Resources {
                            DWRITE_TEXT_ALIGNMENT_LEADING, dragHover ? 0x38bdf8u : 0x9aa4b2u, headerAlpha);
 
             if (dragHover || card.shelfRows.empty()) {
-                const RectF dropRect(18.f, 40.f, w - 18.f, h - 54.f);
+                const auto dropRect = RectF(18.f, 40.f, w - 18.f, h - 54.f);
                 ink->SetColor(ColorF(dragHover ? 0x38bdf8u : 0xffffffu));
                 ink->SetOpacity((dragHover ? 0.16f : 0.05f) * ea);
                 dc->FillRoundedRectangle(RoundedRect(dropRect, 14.f, 14.f), ink.Get());
@@ -3199,6 +3200,39 @@ struct Renderer::Resources {
     }
 
     void prepareSatellite(const Frame& frame) {
+        const auto& card = *frame.activity;
+        const auto& secondary = card.secondary;
+        const bool musicAnimating =
+            (secondary == L"music") && frame.playing && card.animation && !card.persistent.reducedMotion;
+        const bool updateGlowAnimating = card.updateGlow && card.animation && !card.persistent.reducedMotion;
+        const bool allowContentMonet =
+            (card.colorSource != L"Content") || (card.card == Card::music && lastArt != nullptr);
+        SatelliteCacheKey key{
+            secondary,
+            scale,
+            frame.hover == Control::cycle,
+            frame.pressed == Control::cycle,
+            card.classicMaterial,
+            resolveAccent(card),
+            allowContentMonet && card.coverBackground,
+            card.coverBackground && card.acrylicCapsuleOpacity > 1.f,
+            card.acrylicCapsuleOpacity,
+            card.card == Card::timer && card.timerGlow && card.running,
+            card.updateGlow,
+            backdrop.Get(),
+            backdropRevision,
+            musicAnimating,
+            card.satelliteLabel,
+            card.satellitePercent,
+            card.satellitePaused,
+            card.residentQuotaProvider,
+            card.residentQuotaPct,
+            card.residentCpu,
+            card.residentMem,
+        };
+        if (satellite && !musicAnimating && !updateGlowAnimating && satelliteKey && *satelliteKey == key) {
+            return;
+        }
         constexpr float satCx = 24.f;
         if (!satellite) {
             auto props =
@@ -3213,7 +3247,7 @@ struct Renderer::Resources {
         dc->BeginDraw();
         dc->Clear(ColorF(0, 0.f));
         dc->PushAxisAlignedClip(RectF(0, 0, 48, 48), D2D1_ANTIALIAS_MODE_ALIASED);
-        paintShell(RectF(3, 3, 45, 45), Satellite::radius, *frame.activity, false, false);
+        paintShell(RectF(3, 3, 45, 45), Satellite::radius, card, false, false);
         satelliteMark(frame, satCx, satCx, false, frame.pressed == Control::cycle ? .62f : 1.f);
         ink->SetColor(ColorF(ColorF::White));
         ink->SetOpacity(1);
