@@ -1456,12 +1456,13 @@ func (a *App) dialogField(c *ui.Context, p *Palette, x, y, w float32, label stri
 
 func (a *App) dialogFieldInput(c *ui.Context, p *Palette, x, y, w float32, label string, value *string, max int, password, disabled bool) {
 	t := theme60(p)
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(dialogFieldHeight).
+	shell := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(dialogFieldHeight).
 		Radius(themes.RadiusControl60).Background(Col(t.inset)).
 		Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
 	input := ui.TextInputBase(c, value).Absolute().Left(x+14).Top(y+26).
 		Width(w-28).Height(36).Font(UIFont).FontSize(14).TextColor(Col(t.text)).
-		Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).MaxLength(max).Label(label)
+		Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(max).Label(label)
+	applyRecessedInputFocusRing(&shell, &input, tokens60FocusRingColor(&t), false)
 	if password {
 		input.Password()
 	}

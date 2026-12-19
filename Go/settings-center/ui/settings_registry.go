@@ -389,6 +389,29 @@ func settingLocation(tab uint8) (int, settingSection) {
 	return 0, settingsCategories[0].sections[0]
 }
 
+func settingGroupForTab(tab uint8) (int, settingCategory, settingSection) {
+	for i, category := range settingsCategories {
+		for _, section := range category.sections {
+			if section.tab == tab {
+				return i, category, section
+			}
+		}
+	}
+	for _, section := range islandSearchCategory.sections {
+		if section.tab == tab {
+			return -1, islandSearchCategory, section
+		}
+	}
+	if tab == TabLayoutEditor {
+		return -1, islandSearchCategory, settingSection{
+			tab:    TabLayoutEditor,
+			name:   "布局编辑器",
+			detail: "拖拽与微调灵动岛展开态音乐元素布局。",
+		}
+	}
+	return 0, settingsCategories[0], settingsCategories[0].sections[0]
+}
+
 func (a *App) controlAllowed(ctrl settingControl) bool {
 	if ctrl.extPage != 0 && a != nil && !a.extensionEnabled(ctrl.extPage) {
 		return false

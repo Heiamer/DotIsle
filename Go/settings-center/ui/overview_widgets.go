@@ -268,7 +268,7 @@ func (a *App) overviewWidget(c *ui.Context, r overviewRect) {
 			inputY := y + 24
 			ui.Box(c).Absolute().Left(x).Top(inputY).Width(inputW).Height(inputH).Radius(8).
 				Background(Col(s.High)).Border(1, Col(s.OutlineVariant)).IgnoreInput(true)
-			input := ui.TextInputBase(c, &draft.text).Key("inline-weather-city-input").Absolute().
+			input := ui.TextInputBase(c.Key("inline-weather-city-input"), &draft.text).Absolute().
 				Left(x+10).Top(inputY+6).Width(inputW-20).Height(22).FixedLineHeight(22).
 				Font(textFamily("城市")).FontSize(13).Placeholder("例如 上海 / Beijing").
 				TextColor(Col(s.OnSurface)).Background(ui.Transparent).Border(0, ui.Transparent).

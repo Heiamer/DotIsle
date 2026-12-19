@@ -156,8 +156,7 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 		s.Primary, s.OnPrimary, s.PrimaryContainer = t.blue, t.onBlue, t.rowActive
 	}
 	state := &a.settingsPanel
-	category, section := settingLocation(settingLeaf(a.SettingsTab))
-	group := settingsCategories[category]
+	category, group, section := settingGroupForTab(settingLeaf(a.SettingsTab))
 	ts := textScale(c)
 	navW := min(float32(188)*min(ts, 1.3), max(float32(132), w*.26))
 	if w < 520 {
@@ -221,8 +220,7 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 	p := a.Palette
 	t := theme60(&p)
 	state := &a.settingsPanel
-	category, section := settingLocation(settingLeaf(a.SettingsTab))
-	group := settingsCategories[category]
+	category, group, section := settingGroupForTab(settingLeaf(a.SettingsTab))
 	ts := textScale(c)
 	side := min(sidebarWidth60(c, w), max(float32(148), w*.30))
 	if c.Shortcut(0, ui.KeyEscape) {

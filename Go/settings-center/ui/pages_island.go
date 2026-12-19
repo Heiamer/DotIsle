@@ -361,7 +361,7 @@ func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float3
 	}
 	disclosure.Children(func() {
 		Label(c, "高级物理参数", 20, 12, 14, s.OnSurface, true, w-120)
-		Label(c, "贝塞尔曲线、动效时长、弹簧刚度与阻尼等微调项", 20, 35, 12, s.OnSurfaceVariant, false, w-120)
+		Label(c, "贝塞尔曲线、动效时长与弹性曲线等微调项", 20, 35, 12, s.OnSurfaceVariant, false, w-120)
 		stateText := "展开 ▾"
 		if expanded {
 			stateText = "收起 ▴"

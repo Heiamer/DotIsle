@@ -106,7 +106,10 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 	}
 	if err != nil {
 		ue := mapUIError("请求", err)
-		summary := friendlyTransportError(name, err)
+		summary := ue.Summary
+		if summary == "" {
+			summary = friendlyTransportError(name, err)
+		}
 		logMappedError("指令 "+name, diagnostics.UserError{Summary: summary, Raw: ue.Raw})
 		a.recordErrorDetail("指令 "+name, summary, ue.Raw)
 		a.pushToast(summary)

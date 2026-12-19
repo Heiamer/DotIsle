@@ -18,6 +18,7 @@
 #include <ole2.h>
 #include "render_recovery.h"
 #include "uia_focus.h"
+#include <uiautomation.h>
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
