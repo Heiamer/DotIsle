@@ -546,7 +546,7 @@ struct SideDockHost {
 
 struct Host {
     static constexpr UINT trayMessage = WM_APP + 50;
-    static constexpr UINT textScaleChanged = WM_APP + 51;
+    static constexpr UINT textScaleChanged = WM_APP + 60;
     NOTIFYICONDATAW icon{};
     UINT trayCreated = RegisterWindowMessageW(L"TaskbarCreated");
     bool demoDual = false, hovering = false;

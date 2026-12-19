@@ -185,6 +185,9 @@ func TestIslandMotionPhysicsCollapsedByDefaultAndNoMiniCopy(t *testing.T) {
 	if tt.HasText("Mini") {
 		t.Fatal("retired Mini copy must not appear in motion section")
 	}
+	tt.Frame()
+	tt.Scroll(float32(WindowW60)/2, 500, 0, 360)
+	tt.Frame()
 	if err := tt.Click("高级物理参数"); err != nil {
 		t.Fatal(err)
 	}

@@ -4004,19 +4004,18 @@ void Model::loadShelf() {
     }
     if (!shelfStore.config().persistOnExit || directory.empty()) return;
     try {
-        auto stored = loadJson(directory / L"shelf.json");
-        if (stored && stored.ValueType() == JsonValueType::Object) {
-            auto obj = stored.GetObject();
-            if (obj.HasKey(L"paths") && obj.Lookup(L"paths").ValueType() == JsonValueType::Array) {
-                auto arr = obj.GetNamedArray(L"paths");
-                std::vector<std::wstring> paths;
-                for (unsigned i = arr.Size(); i > 0; --i) {
-                    if (arr.GetAt(i - 1).ValueType() == JsonValueType::String) {
-                        paths.push_back(Text(arr.GetStringAt(i - 1)));
-                    }
+        auto file = directory / L"shelf.json";
+        if (!std::filesystem::exists(file)) return;
+        auto obj = Object::Parse(readJson(file));
+        if (obj.HasKey(L"paths") && obj.Lookup(L"paths").ValueType() == JsonValueType::Array) {
+            auto arr = obj.GetNamedArray(L"paths");
+            std::vector<std::wstring> paths;
+            for (unsigned i = arr.Size(); i > 0; --i) {
+                if (arr.GetAt(i - 1).ValueType() == JsonValueType::String) {
+                    paths.push_back(Text(arr.GetStringAt(i - 1)));
                 }
-                if (!paths.empty()) shelfStore.addPaths(paths, !testPipe());
             }
+            if (!paths.empty()) shelfStore.addPaths(paths, !testPipe());
         }
     } catch (...) {}
 }

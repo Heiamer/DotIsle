@@ -49,10 +49,10 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 			card60(c, &t, x, y, w, 148, themes.RadiusCard60)
 			heading60(c, "还没有摆放桌面组件", x+24, y+24, 15, t.text, w-48)
 			label60(c, "前往组件库挑选喜欢的组件，添加后可在这里统一管理尺寸、材质与显示状态。", x+24, y+52, 12, t.secondary, 400, w-48)
-			Button60(c, &t, "前往组件库添加", x+24, y+92, 148, 36, "前往组件库添加", "", 0, true, func() {
+			Button60(c.Key("wl-goto-gallery"), &t, "前往组件库添加", x+24, y+92, 148, 36, "前往组件库添加", "", 0, true, func() {
 				a.setWidgetLibraryTab(widgetTabGallery)
 				a.Scroll[PageWidgets].Y = 0
-			}).Key("wl-goto-gallery")
+			})
 			return y + 148
 		}
 		return a.widgetRows(c, p, x, y, w)
@@ -157,14 +157,14 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 		heading60(c, entry.label, xx+16, yy+209, 13, t.text, cw-138)
 		label60(c, detail, xx+16, yy+231, 12, t.secondary, 400, cw-138)
 		entryKind, entrySize := entry.kind, size
-		Button60(c, &t, "添加到桌面", xx+cw-116, yy+215, 100, 30, "添加到桌面", "", 0, a.widgetLibraryCanAdd(true), func() {
+		Button60(c.Key("add-"+entryKind+entrySize+"Original"), &t, "添加到桌面", xx+cw-116, yy+215, 100, 30, "添加到桌面", "", 0, a.widgetLibraryCanAdd(true), func() {
 			a.setWidgetLibrarySelection(entryKind)
 			a.setWidgetSize(entryKind, entrySize)
 			a.command("widgetAdd", map[string]any{
 				"kind": entryKind, "size": entrySize, "style": "original",
 				"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
 			})
-		}).Key("add-" + entryKind + entrySize + "Original")
+		})
 	}
 	return y + float32((len(cards)+columns-1)/columns)*(cardH+20) + 12
 }

@@ -286,7 +286,11 @@ func (a *App) mail60Page(c *ui.Context, x, y, w float32) float32 {
 		})
 	}
 	if active == nil || len(active.messages) == 0 {
-		label60(c, "暂无最近收件，点击「立即刷新」或进入收件箱查看历史消息。", x+22, curY+76, 13, t.secondary, 400, w-44)
+		if active != nil && active.refreshing {
+			label60(c, "正在刷新收件箱，请稍候…", x+22, curY+76, 13, t.secondary, 400, w-44)
+		} else {
+			label60(c, "暂无最近收件，点击「立即刷新」或进入收件箱查看历史消息。", x+22, curY+76, 13, t.secondary, 400, w-44)
+		}
 	} else {
 		maxShow := min(4, len(active.messages))
 		for i := 0; i < maxShow; i++ {

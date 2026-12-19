@@ -402,6 +402,13 @@ func settingGroupForTab(tab uint8) (int, settingCategory, settingSection) {
 			return -1, islandSearchCategory, section
 		}
 	}
+	if tab >= TabIslandFirst && tab <= TabIslandLast {
+		return -1, islandSearchCategory, settingSection{
+			tab:    tab,
+			name:   islandSearchCategory.sections[0].name,
+			detail: islandSearchCategory.sections[0].detail,
+		}
+	}
 	if tab == TabLayoutEditor {
 		return -1, islandSearchCategory, settingSection{
 			tab:    TabLayoutEditor,

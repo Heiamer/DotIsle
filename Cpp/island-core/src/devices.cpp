@@ -13,28 +13,28 @@ using enum DeviceKind;
 static constexpr struct {
     DeviceKind kind;
     View key, title, setting;
-} kinds[]{{headphones, L"headphones", L"耳机", L"HeadphoneConnectionRemindersEnabled"},
-          {speaker, L"speaker", L"音响", L"SpeakerConnectionRemindersEnabled"},
-          {gamepad, L"gamepad", L"手柄", L"GamepadConnectionRemindersEnabled"},
-          {mouse, L"mouse", L"鼠标", L"MouseConnectionRemindersEnabled"},
-          {keyboard, L"keyboard", L"键盘", L"KeyboardConnectionRemindersEnabled"},
-          {phone, L"phone", L"手机 / 便携设备", {}},
-          {volume, L"volume", L"移动磁盘", {}},
-          {usb, L"usb", L"USB 设备", {}}};
+} kDeviceKinds[]{{headphones, L"headphones", L"耳机", L"HeadphoneConnectionRemindersEnabled"},
+                 {speaker, L"speaker", L"音响", L"SpeakerConnectionRemindersEnabled"},
+                 {gamepad, L"gamepad", L"手柄", L"GamepadConnectionRemindersEnabled"},
+                 {mouse, L"mouse", L"鼠标", L"MouseConnectionRemindersEnabled"},
+                 {keyboard, L"keyboard", L"键盘", L"KeyboardConnectionRemindersEnabled"},
+                 {phone, L"phone", L"手机 / 便携设备", {}},
+                 {volume, L"volume", L"移动磁盘", {}},
+                 {usb, L"usb", L"USB 设备", {}}};
 
 DeviceConfig DeviceConfig::fromSettings(const Object& settings, bool active) {
     DeviceConfig cfg;
     cfg.active = active;
     cfg.remindersEnabled = settings.GetNamedBoolean(L"DeviceRemindersEnabled");
     cfg.disconnectEnabled = settings.GetNamedBoolean(L"DeviceDisconnectRemindersEnabled");
-    for (auto item : kinds) {
+    for (auto item : kDeviceKinds) {
         cfg.kinds[static_cast<unsigned>(item.kind)] = item.setting.empty() || settings.GetNamedBoolean(item.setting);
     }
     return cfg;
 }
 
 DeviceKind previewKind(View key) {
-    for (auto item : kinds)
+    for (auto item : kDeviceKinds)
         if (item.key == key) return item.kind;
     return usb;
 }
@@ -43,7 +43,7 @@ Activity deviceCard(DeviceKind kind, View label, bool connected) {
     Activity card;
     card.card = Card::notice;
     card.device = kind;
-    for (auto item : kinds)
+    for (auto item : kDeviceKinds)
         if (item.kind == kind) {
             card.title = item.title;
             card.id = item.key;
