@@ -82,18 +82,33 @@ jobs:
           if(-not (Test-Path -LiteralPath $notes)){throw "Missing release notes: $notes"}
           Write-Host "Three-mirror preflight passed for v$env:VERSION"
 
+      - name: Cache Inno Setup 7.1.0
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/inno
+          key: ${{ runner.os }}-inno-setup-7.1.0
+
       - name: Prepare Inno Setup 6/7 and 7-Zip
         run: |
+          $directory=Join-Path $env:RUNNER_TEMP 'inno'
+          $cachedCompiler=Join-Path $directory 'ISCC.exe'
           $compiler='C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           if(-not(Test-Path $compiler)){
-            $download=Join-Path $env:RUNNER_TEMP 'inno-setup.exe'
-            Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_0/innosetup-7.1.0-x64.exe' -OutFile $download
-            if((Get-AuthenticodeSignature $download).Status -ne 'Valid'){throw 'Inno signature verification failed'}
-            $directory=Join-Path $env:RUNNER_TEMP 'inno'
-            $process=Start-Process $download -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/NOICONS',('/DIR="'+$directory+'"')) -WindowStyle Hidden -Wait -PassThru
-            if($process.ExitCode -ne 0){throw 'Inno installation failed'}
-            $compiler=Join-Path $directory 'ISCC.exe'
+            $innoCmd=Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if($innoCmd){
+              $compiler=$innoCmd.Source
+            }elseif(Test-Path $cachedCompiler){
+              $compiler=$cachedCompiler
+            }else{
+              $download=Join-Path $env:RUNNER_TEMP 'inno-setup.exe'
+              Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_0/innosetup-7.1.0-x64.exe' -OutFile $download
+              if((Get-AuthenticodeSignature $download).Status -ne 'Valid'){throw 'Inno signature verification failed'}
+              $process=Start-Process $download -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/NOICONS',('/DIR="'+$directory+'"')) -WindowStyle Hidden -Wait -PassThru
+              if($process.ExitCode -ne 0){throw 'Inno installation failed'}
+              $compiler=$cachedCompiler
+            }
           }
+          if(-not(Test-Path $compiler)){throw "ISCC.exe not found at $compiler"}
           "INNO_SETUP_COMPILER=$compiler" >> $env:GITHUB_ENV
           $sevenZip=(Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
           if(-not $sevenZip -and (Test-Path 'C:\Program Files\7-Zip\7z.exe')){$sevenZip='C:\Program Files\7-Zip\7z.exe'}
@@ -108,29 +123,93 @@ jobs:
             throw "crystal.hlsl checksum mismatch: $hash"
           }
 
+      - name: Cache sccache C++ build objects
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ runner.os }}-sccache-${{ hashFiles('Cpp/island-core/CMakeLists.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-sccache-
+
       - name: Build C++23 native core, desktop bridge, updater and run CTest
         run: |
+          if(-not (Get-Command sccache -ErrorAction SilentlyContinue)){
+            choco install sccache --yes --no-progress
+            if($LASTEXITCODE -ne 0){throw 'sccache installation failed'}
+          }
+          $sccacheCmd=Get-Command sccache -ErrorAction SilentlyContinue
+          if(-not $sccacheCmd -and (Test-Path 'C:\ProgramData\chocolatey\bin\sccache.exe')){
+            $env:PATH="C:\ProgramData\chocolatey\bin;$env:PATH"
+            $sccacheCmd=Get-Command sccache -ErrorAction SilentlyContinue
+          }
+          if(-not $sccacheCmd){throw 'sccache is missing on runner'}
+          $env:SCCACHE_DIR=Join-Path $env:RUNNER_TEMP 'sccache'
+          New-Item -ItemType Directory -Force $env:SCCACHE_DIR | Out-Null
+
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath=& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if(-not $vsPath){throw 'Visual Studio x64 toolchain not found'}
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          if(-not (Get-Command ninja -ErrorAction SilentlyContinue)){
+            $vsNinjaDir=Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
+            if(Test-Path (Join-Path $vsNinjaDir 'ninja.exe')){$env:PATH="$vsNinjaDir;$env:PATH"}
+          }
+          if(-not (Get-Command ninja -ErrorAction SilentlyContinue)){throw 'ninja is missing on runner'}
+
           $cpp=Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core'
           $bld=Join-Path $env:RUNNER_TEMP 'cpp-build'
-          cmake -S $cpp -B $bld -A x64
-          if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
-          cmake --build $bld --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test
-          if($LASTEXITCODE -ne 0){throw 'C++ Release build failed'}
-          ctest --test-dir $bld -C Release --output-on-failure
-          if($LASTEXITCODE -ne 0){throw 'CTest suite failed'}
+          try{
+            cmake -S $cpp -B $bld -G "Ninja Multi-Config" `
+              -DCMAKE_C_COMPILER=cl `
+              -DCMAKE_CXX_COMPILER=cl `
+              -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+              -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+              -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+            if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
+            cmake --build $bld --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test
+            if($LASTEXITCODE -ne 0){throw 'C++ Release build failed'}
+            ctest --test-dir $bld -C Release --output-on-failure
+            if($LASTEXITCODE -ne 0){throw 'CTest suite failed'}
+          }finally{
+            & sccache --show-stats
+            & sccache --stop-server 2>$null | Out-Null
+            $global:LASTEXITCODE=0
+          }
           "CPP_BUILD_DIR=$bld" >> $env:GITHUB_ENV
+
+      - name: Cache Go 1.27.3 toolchain
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/go
+          key: ${{ runner.os }}-go-1.27.3-f26081f4
+
+      - name: Cache Go modules and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/go-mod
+            ${{ runner.temp }}/go-build
+          key: ${{ runner.os }}-go-mod-${{ hashFiles('Go/settings-center/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-mod-
 
       - name: Build Go/MyGo hardware-only control center and run tests
         working-directory: Go/settings-center
         run: |
           $dst=Join-Path $env:RUNNER_TEMP 'center-out/LyricIsland.Center.exe'
           New-Item -ItemType Directory -Force (Split-Path -LiteralPath $dst) | Out-Null
-          $goZip=Join-Path $env:RUNNER_TEMP 'go1.27.3.windows-amd64.zip'
-          Invoke-WebRequest 'https://go.dev/dl/go1.27.3.windows-amd64.zip' -OutFile $goZip
-          if((Get-FileHash $goZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff'){throw 'Go toolchain checksum mismatch'}
-          Expand-Archive $goZip (Join-Path $env:RUNNER_TEMP 'go') -Force
-          $goExe=Join-Path $env:RUNNER_TEMP 'go/go/bin/go.exe'
-          $gofmtExe=Join-Path $env:RUNNER_TEMP 'go/go/bin/gofmt.exe'
+          $goRoot=Join-Path $env:RUNNER_TEMP 'go'
+          $goExe=Join-Path $goRoot 'go/bin/go.exe'
+          $gofmtExe=Join-Path $goRoot 'go/bin/gofmt.exe'
+          if(-not(Test-Path $goExe)){
+            $goZip=Join-Path $env:RUNNER_TEMP 'go1.27.3.windows-amd64.zip'
+            Invoke-WebRequest 'https://go.dev/dl/go1.27.3.windows-amd64.zip' -OutFile $goZip
+            if((Get-FileHash $goZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff'){throw 'Go toolchain checksum mismatch'}
+            Expand-Archive $goZip $goRoot -Force
+          }
+          if(-not(Test-Path $goExe)){throw "go.exe not found at $goExe"}
+          $env:GOMODCACHE=Join-Path $env:RUNNER_TEMP 'go-mod'
           $env:GOCACHE=Join-Path $env:RUNNER_TEMP 'go-build'
           $env:GOTOOLCHAIN='local'
           $unformatted=@(& $gofmtExe -l .)
