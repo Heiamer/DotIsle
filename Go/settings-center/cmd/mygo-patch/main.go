@@ -201,9 +201,11 @@ func RequireHardware() { hardwareOnly.Store(true) }`},
 const idleMaskBytes = 2 << 20`},
 	},
 	"internal/gpu/d3d11/d3d11.go": {
+		{`"errors"`, `"cmp"
+	"errors"`},
 		{`"os"
 	"sync"`, `"os"
-	"sort"
+	"slices"
 	"sync"`},
 		{`if r.frame-r.swept >= sweepEvery {`, `if r.presentObserver != nil && uint32(hr) == 0 && !r.dev.warp { r.presentObserver(time.Now()) }
 	r.trimIdleTextures()
@@ -246,7 +248,7 @@ func (r *Renderer) trimIdleTextures() {
 	for id, tex := range r.canvases {
 		if tex.lastFrame != r.frame { stale = append(stale, entry{id, tex.lastFrame, size(&tex.texture), true}) }
 	}
-	sort.Slice(stale, func(i, j int) bool { return stale[i].frame < stale[j].frame })
+	slices.SortFunc(stale, func(a, b entry) int { return cmp.Compare(a.frame, b.frame) })
 	for _, e := range stale {
 		if bytes <= idleBytes { break }
 		if e.canvas {
@@ -263,6 +265,8 @@ func (r *Renderer) trimIdleTextures() {
 // presentParams returns`},
 	},
 	"internal/text/dwrite_windows.go": {
+		{`"golang.org/x/text/width"`, `"golang.org/x/sys/windows"
+	"golang.org/x/text/width"`},
 		// DotIsle text tuning: after the system's rendering parameters are
 		// read, replace them with a macOS-leaning preset and turn ClearType
 		// off, so glyphs get grayscale antialiasing. The helpers live in the
@@ -425,7 +429,7 @@ func (e *dwrite) registerFileAt(path, family string) error {
 	if e.factory5 == 0 {
 		return errors.New("mygo: adding fonts needs Windows 10 version 1703 or later")
 	}
-	name, err := syscall.UTF16PtrFromString(path)
+	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
 	}

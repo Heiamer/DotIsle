@@ -4,7 +4,7 @@ package lyrics
 
 import (
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -744,7 +744,7 @@ func tbPrepareQuery(r request) tbPreparedQuery {
 		return tbPreparedQuery{}
 	}
 	qa := tbTags(title)
-	sort.Strings(qa)
+	slices.Sort(qa)
 	q := tbPreparedQuery{
 		valid:        true,
 		titleNorm:    titleNorm,
@@ -836,7 +836,7 @@ func (q tbPreparedQuery) score(h hit) int {
 		return 0
 	}
 	ca := tbTags(name)
-	sort.Strings(ca)
+	slices.Sort(ca)
 	if q.tagsKey != strings.Join(ca, "|") {
 		return 0
 	}

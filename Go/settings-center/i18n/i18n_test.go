@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -151,8 +151,8 @@ func TestLocaleCatalogKeyAndPlaceholderParity(t *testing.T) {
 			extraInEn = append(extraInEn, k)
 		}
 	}
-	sort.Strings(missingInEn)
-	sort.Strings(extraInEn)
+	slices.Sort(missingInEn)
+	slices.Sort(extraInEn)
 	if len(missingInEn) > 0 {
 		t.Fatalf("en-US.json missing %d key(s): %v", len(missingInEn), missingInEn)
 	}
@@ -164,7 +164,7 @@ func TestLocaleCatalogKeyAndPlaceholderParity(t *testing.T) {
 	extract := func(s string) string {
 		cleaned := strings.ReplaceAll(s, "%%", "")
 		tokens := re.FindAllString(cleaned, -1)
-		sort.Strings(tokens)
+		slices.Sort(tokens)
 		return strings.Join(tokens, ",")
 	}
 

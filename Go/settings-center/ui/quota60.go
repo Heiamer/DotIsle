@@ -4,9 +4,10 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 
 	"dotisle/settings/themes"
@@ -145,8 +146,8 @@ func (a *App) ensureQuotaFiltered60(state map[string]any) *quotaViewCache60 {
 		}
 		filteredRows = append(filteredRows, row)
 	}
-	sort.SliceStable(filteredRows, func(i, j int) bool {
-		return filteredRows[i].sortKey > filteredRows[j].sortKey
+	slices.SortStableFunc(filteredRows, func(a, b quotaReadingRow60) int {
+		return cmp.Compare(b.sortKey, a.sortKey)
 	})
 	filteredRaw := make([]map[string]any, len(filteredRows))
 	for i, row := range filteredRows {

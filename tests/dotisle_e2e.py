@@ -70,11 +70,11 @@ class Tester:
         else:
             self.fail += 1
             self.failures.append((name, detail))
-            print("FAIL  %s  %s" % (name, detail))
+            print(f"FAIL  {name}  {detail}")
 
     def summary(self):
         print("---")
-        print("PASS=%d FAIL=%d" % (self.pass_, self.fail))
+        print(f"PASS={self.pass_} FAIL={self.fail}")
         return self.fail == 0
 
 
@@ -217,7 +217,9 @@ def main():
         else:
             ok = sent and got == expect
         t.check(
-            "update %s = %r" % (key, expect), ok, "sent=%s got=%r reply=%r" % (sent, got, last_reply.get("message"))
+            f"update {key} = {expect!r}",
+            ok,
+            f"sent={sent} got={got!r} reply={last_reply.get('message')!r}",
         )
         # remember last reply message for diagnostics
 
@@ -228,7 +230,7 @@ def main():
         sent = upd(key, value)
         st = wait_apply(client)
         got = setting(key)
-        t.check("update %s = %r" % (key, value), sent and got == value, "got=%r" % (got,))
+        t.check(f"update {key} = {value!r}", sent and got == value, f"got={got!r}")
 
     # 还原默认值，避免污染下一次测试
     for key, value in [
@@ -264,7 +266,7 @@ def main():
     time.sleep(0.7)
     st = wait_apply(client)
     shown = st.get("islandEnabled")
-    t.check("toggleVisibility 翻转", hidden != shown, "hide=%r show=%r" % (hidden, shown))
+    t.check("toggleVisibility 翻转", hidden != shown, f"hide={hidden!r} show={shown!r}")
 
     # ---- 3. 待办生命周期 ---------------------------------------------------
     r = client.request(
@@ -412,7 +414,7 @@ def main():
     client.close()
     ok = t.summary()
     for name, detail in t.failures:
-        print("  失败项: %s %s" % (name, detail))
+        print(f"  失败项: {name} {detail}")
     if island_proc:
         island_proc.kill()
     sys.exit(0 if ok else 1)
