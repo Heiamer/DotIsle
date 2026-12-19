@@ -1,0 +1,416 @@
+name: Auto-Merge Stitch PRs
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+      - Lint and Format Checks
+      - Locale Catalog Parity Check
+    types:
+      - completed
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  actions: read
+
+concurrency:
+  group: auto-merge-stitch-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    name: Auto-merge Stitch PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    steps:
+      - name: Validate checks and merge Stitch pull request
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const STITCH_BOT_LOGIN = 'google-labs-stitch[bot]';
+            const TARGET_BASE_BRANCH = 'main';
+            const SELF_WORKFLOW_PATH = '.github/workflows/auto-merge-stitch.yml';
+            const SELF_JOB_NAME = 'Auto-merge Stitch PR';
+            const REQUIRED_WORKFLOW_NAMES = ['CI', 'Lint and Format Checks'];
+            const ALLOWED_CONCLUSIONS = new Set(['success', 'skipped', 'neutral']);
+            const MERGEABLE_RETRY_ATTEMPTS = 3;
+            const MERGEABLE_RETRY_DELAY_MS = 5000;
+
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+            const { owner, repo } = context.repo;
+            const currentRepoFullName = `${owner}/${repo}`;
+            const workflowRun = context.payload.workflow_run;
+
+            if (!workflowRun) {
+              core.info('Missing workflow_run payload; skipping.');
+              return;
+            }
+
+            const headSha = workflowRun.head_sha;
+            const headBranch = workflowRun.head_branch;
+            const headRepoFullName = workflowRun.head_repository
+              ? workflowRun.head_repository.full_name
+              : null;
+
+            if (!headSha) {
+              core.info('workflow_run.head_sha is missing; skipping.');
+              return;
+            }
+
+            if (headRepoFullName !== currentRepoFullName) {
+              core.info(
+                `Head repository (${headRepoFullName || 'unknown'}) does not match ` +
+                  `current repository (${currentRepoFullName}); refusing to auto-merge fork PR.`
+              );
+              return;
+            }
+
+            // Resolve candidate PR numbers from workflow_run.pull_requests, falling back to pulls.list.
+            const candidatePrNumbers = new Set();
+            if (Array.isArray(workflowRun.pull_requests)) {
+              for (const prStub of workflowRun.pull_requests) {
+                if (prStub && typeof prStub.number === 'number') {
+                  candidatePrNumbers.add(prStub.number);
+                }
+              }
+            }
+
+            if (candidatePrNumbers.size === 0 && headBranch) {
+              const { data: openPrs } = await github.rest.pulls.list({
+                owner,
+                repo,
+                state: 'open',
+                base: TARGET_BASE_BRANCH,
+                head: `${owner}:${headBranch}`,
+                per_page: 20,
+              });
+              for (const prItem of openPrs) {
+                if (prItem.head && prItem.head.sha === headSha) {
+                  candidatePrNumbers.add(prItem.number);
+                }
+              }
+            }
+
+            if (candidatePrNumbers.size === 0) {
+              core.info(`No open pull requests found for head SHA ${headSha}; skipping.`);
+              return;
+            }
+
+            // Evaluate each candidate PR (typically 1).
+            for (const pullNumber of candidatePrNumbers) {
+              let { data: pr } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: pullNumber,
+              });
+
+              if (pr.merged) {
+                core.info(`PR #${pullNumber} is already merged; skipping.`);
+                continue;
+              }
+
+              if (pr.state !== 'open') {
+                core.info(`PR #${pullNumber} state is "${pr.state}" (not open); skipping.`);
+                continue;
+              }
+
+              if (pr.draft) {
+                core.info(`PR #${pullNumber} is a draft; skipping.`);
+                continue;
+              }
+
+              if (!pr.base || pr.base.ref !== TARGET_BASE_BRANCH) {
+                core.info(
+                  `PR #${pullNumber} targets "${pr.base ? pr.base.ref : 'unknown'}" ` +
+                    `(expected "${TARGET_BASE_BRANCH}"); skipping.`
+                );
+                continue;
+              }
+
+              const authorLogin = pr.user ? pr.user.login : null;
+              if (authorLogin !== STITCH_BOT_LOGIN) {
+                core.info(
+                  `PR #${pullNumber} author is "${authorLogin || 'unknown'}" ` +
+                    `(expected "${STITCH_BOT_LOGIN}"); skipping.`
+                );
+                continue;
+              }
+
+              const prBaseRepo = pr.base.repo ? pr.base.repo.full_name : null;
+              const prHeadRepo = pr.head && pr.head.repo ? pr.head.repo.full_name : null;
+              if (
+                prBaseRepo !== currentRepoFullName ||
+                prHeadRepo !== currentRepoFullName ||
+                prHeadRepo !== prBaseRepo
+              ) {
+                core.info(
+                  `PR #${pullNumber} is not a same-repository PR ` +
+                    `(head=${prHeadRepo || 'unknown'}, base=${prBaseRepo || 'unknown'}); skipping.`
+                );
+                continue;
+              }
+
+              if (!pr.head || pr.head.sha !== headSha) {
+                core.info(
+                  `PR #${pullNumber} head SHA (${pr.head ? pr.head.sha : 'unknown'}) ` +
+                    `has moved past workflow_run SHA (${headSha}); skipping.`
+                );
+                continue;
+              }
+
+              // 1. Verify all pull_request workflow runs for headSha (excluding self).
+              const allWorkflowRuns = await github.paginate(
+                github.rest.actions.listWorkflowRunsForRepo,
+                {
+                  owner,
+                  repo,
+                  head_sha: headSha,
+                  event: 'pull_request',
+                  per_page: 100,
+                }
+              );
+
+              const latestRunsByWorkflow = new Map();
+              for (const run of allWorkflowRuns) {
+                if (
+                  run.id === context.runId ||
+                  run.name === context.workflow ||
+                  run.path === SELF_WORKFLOW_PATH
+                ) {
+                  continue;
+                }
+                const key = String(run.workflow_id || run.name);
+                const existing = latestRunsByWorkflow.get(key);
+                if (!existing || run.id > existing.id) {
+                  latestRunsByWorkflow.set(key, run);
+                }
+              }
+
+              const latestRunsByName = new Map();
+              for (const run of latestRunsByWorkflow.values()) {
+                latestRunsByName.set(run.name, run);
+              }
+
+              let workflowGatePassed = true;
+              for (const requiredName of REQUIRED_WORKFLOW_NAMES) {
+                const reqRun = latestRunsByName.get(requiredName);
+                if (!reqRun) {
+                  core.info(
+                    `PR #${pullNumber}: required workflow "${requiredName}" has not reported yet for ${headSha}; waiting.`
+                  );
+                  workflowGatePassed = false;
+                  break;
+                }
+                if (reqRun.status !== 'completed' || reqRun.conclusion !== 'success') {
+                  core.info(
+                    `PR #${pullNumber}: required workflow "${requiredName}" is not ready ` +
+                      `(status=${reqRun.status}, conclusion=${reqRun.conclusion}); skipping.`
+                  );
+                  workflowGatePassed = false;
+                  break;
+                }
+              }
+              if (!workflowGatePassed) {
+                continue;
+              }
+
+              for (const run of latestRunsByWorkflow.values()) {
+                if (
+                  run.status !== 'completed' ||
+                  !ALLOWED_CONCLUSIONS.has(run.conclusion)
+                ) {
+                  core.info(
+                    `PR #${pullNumber}: workflow "${run.name}" is not ready ` +
+                      `(status=${run.status}, conclusion=${run.conclusion}); skipping.`
+                  );
+                  workflowGatePassed = false;
+                  break;
+                }
+              }
+              if (!workflowGatePassed) {
+                continue;
+              }
+
+              // 2. Verify all check runs for headSha (excluding self).
+              const allCheckRuns = await github.paginate(github.rest.checks.listForRef, {
+                owner,
+                repo,
+                ref: headSha,
+                per_page: 100,
+              });
+
+              const latestCheckRuns = new Map();
+              for (const cr of allCheckRuns) {
+                const isSelfCheck =
+                  cr.name === SELF_JOB_NAME ||
+                  (typeof cr.details_url === 'string' &&
+                    cr.details_url.includes(`/actions/runs/${context.runId}`));
+                if (isSelfCheck) {
+                  continue;
+                }
+                const appKey = cr.app && cr.app.id ? String(cr.app.id) : 'unknown';
+                const key = `${appKey}:${cr.name}`;
+                const existing = latestCheckRuns.get(key);
+                if (!existing || cr.id > existing.id) {
+                  latestCheckRuns.set(key, cr);
+                }
+              }
+
+              if (latestCheckRuns.size === 0) {
+                core.info(`PR #${pullNumber}: no check runs found for ${headSha}; skipping.`);
+                continue;
+              }
+
+              let hasSuccessCheck = false;
+              let checksGatePassed = true;
+              for (const cr of latestCheckRuns.values()) {
+                if (
+                  cr.status !== 'completed' ||
+                  !ALLOWED_CONCLUSIONS.has(cr.conclusion)
+                ) {
+                  core.info(
+                    `PR #${pullNumber}: check run "${cr.name}" is not ready ` +
+                      `(status=${cr.status}, conclusion=${cr.conclusion}); skipping.`
+                  );
+                  checksGatePassed = false;
+                  break;
+                }
+                if (cr.conclusion === 'success') {
+                  hasSuccessCheck = true;
+                }
+              }
+
+              if (!checksGatePassed) {
+                continue;
+              }
+
+              if (!hasSuccessCheck) {
+                core.info(
+                  `PR #${pullNumber}: no check run concluded with "success" for ${headSha}; skipping.`
+                );
+                continue;
+              }
+
+              // 3. Verify legacy commit statuses (if any exist).
+              const { data: combinedStatus } = await github.rest.repos.getCombinedStatusForRef({
+                owner,
+                repo,
+                ref: headSha,
+              });
+              if (combinedStatus.total_count > 0 && combinedStatus.state !== 'success') {
+                core.info(
+                  `PR #${pullNumber}: combined commit status is "${combinedStatus.state}" ` +
+                    `(count=${combinedStatus.total_count}); skipping.`
+                );
+                continue;
+              }
+
+              // 4. Verify mergeability (retry briefly if GitHub is still computing mergeable state).
+              for (let attempt = 1; attempt <= MERGEABLE_RETRY_ATTEMPTS; attempt += 1) {
+                if (pr.mergeable !== null) {
+                  break;
+                }
+                core.info(
+                  `PR #${pullNumber}: mergeable state is still computing (attempt ${attempt}/${MERGEABLE_RETRY_ATTEMPTS}); waiting...`
+                );
+                await sleep(MERGEABLE_RETRY_DELAY_MS);
+                const refreshed = await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number: pullNumber,
+                });
+                pr = refreshed.data;
+              }
+
+              if (pr.merged) {
+                core.info(`PR #${pullNumber} was merged while waiting; skipping.`);
+                continue;
+              }
+
+              if (pr.state !== 'open' || !pr.head || pr.head.sha !== headSha) {
+                core.info(
+                  `PR #${pullNumber} changed while waiting for mergeability; skipping.`
+                );
+                continue;
+              }
+
+              if (pr.mergeable !== true) {
+                core.warning(
+                  `PR #${pullNumber} is not mergeable ` +
+                    `(mergeable=${pr.mergeable}, mergeable_state=${pr.mergeable_state}); skipping.`
+                );
+                continue;
+              }
+
+              // 5. Directly merge with head SHA verification; fall back to GitHub auto-merge on branch protection limits.
+              try {
+                const { data: mergeResult } = await github.rest.pulls.merge({
+                  owner,
+                  repo,
+                  pull_number: pullNumber,
+                  sha: headSha,
+                  merge_method: 'merge',
+                });
+                core.info(
+                  `Successfully merged PR #${pullNumber} (commit ${mergeResult.sha}): ${mergeResult.message}`
+                );
+              } catch (mergeError) {
+                const status = mergeError && mergeError.status ? mergeError.status : 0;
+                const message = mergeError && mergeError.message ? mergeError.message : String(mergeError);
+
+                if (status === 409 && /already merged/i.test(message)) {
+                  core.info(`PR #${pullNumber} was already merged; nothing left to do.`);
+                  continue;
+                }
+
+                if (status === 405 || status === 422) {
+                  core.warning(
+                    `Direct merge of PR #${pullNumber} was blocked (HTTP ${status}: ${message}). ` +
+                      'Attempting to enable GitHub auto-merge as a fallback.'
+                  );
+                  try {
+                    await github.graphql(
+                      `mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID!) {
+                        enablePullRequestAutoMerge(input: {
+                          pullRequestId: $pullRequestId,
+                          mergeMethod: MERGE,
+                          expectedHeadOid: $expectedHeadOid
+                        }) {
+                          pullRequest {
+                            number
+                            autoMergeRequest {
+                              enabledAt
+                            }
+                          }
+                        }
+                      }`,
+                      {
+                        pullRequestId: pr.node_id,
+                        expectedHeadOid: headSha,
+                      }
+                    );
+                    core.info(`Enabled GitHub auto-merge fallback for PR #${pullNumber}.`);
+                  } catch (autoMergeError) {
+                    const fallbackMessage =
+                      autoMergeError && autoMergeError.message
+                        ? autoMergeError.message
+                        : String(autoMergeError);
+                    core.warning(
+                      `Could not enable GitHub auto-merge fallback for PR #${pullNumber}: ${fallbackMessage}. ` +
+                        'Check repository Settings -> General -> Allow auto-merge and branch protection rules for main.'
+                    );
+                  }
+                  continue;
+                }
+
+                core.setFailed(
+                  `Failed to merge PR #${pullNumber} (HTTP ${status}): ${message}`
+                );
+              }
+            }
