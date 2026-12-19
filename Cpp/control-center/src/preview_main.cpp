@@ -444,16 +444,20 @@ int main(int argc, char** argv) {
         writePreview("preview-integrations-dark.svg", st);
     }
 
-    // 10. System, Hotkeys & Updates (Light Theme) — Phase 5 Bento showcase
+    // 10. System, Hotkeys & Updates (Light Theme) — Phase 5 + Step 4 Backup Bento showcase
     {
         ControlCenterState st{};
         st.activePage = PageId::System;
         st.themeMode = ThemeMode::Light;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 1480.0f;
+        st.viewportHeight = 1760.0f;
         st.live.connected = true;
         st.live.version = DOTISLE_VERSION_STR;
         st.live.dataDirectory = R"(C:\Users\DotIsle\AppData\Local\DotIsle\Data)";
+        st.autoBackupCount = 4;
+        st.latestBackupTime = "2026-12-19T04:15:00Z";
+        st.latestBackupName = "pre-import-20261219-041500-0001.json";
+        st.backupStatusMessage = "已导出配置备份 · SHA-256 校验通过（含 settings.json 与桌面小组件）";
         st.live.quickHotkeyActive = true;
         st.live.quickHotkeyActiveKnown = true;
         st.live.islandExpandHotkeyActive = true;
@@ -489,16 +493,21 @@ int main(int argc, char** argv) {
         writePreview("preview-system-light.svg", st);
     }
 
-    // 11. System, Hotkeys & Updates (Dark Theme) — Phase 5 Bento showcase with OTA ready progress
+    // 11. System, Hotkeys & Updates (Dark Theme) — Phase 5 + Step 4 Backup (confirm reset state)
     {
         ControlCenterState st{};
         st.activePage = PageId::System;
         st.themeMode = ThemeMode::Dark;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 1480.0f;
+        st.viewportHeight = 1760.0f;
         st.live.connected = true;
         st.live.version = DOTISLE_VERSION_STR;
         st.live.dataDirectory = R"(D:\Apps\DotIsle\Data)";
+        st.autoBackupCount = 6;
+        st.latestBackupTime = "2026-12-19T04:18:30Z";
+        st.latestBackupName = "pre-reset-20261219-041830-0002.json";
+        st.confirmFactoryResetPending = true;
+        st.backupStatusMessage = "二次确认：再次点击「确认恢复默认？」将重置全部配置（重置前自动生成保护备份）";
         st.live.quickHotkeyActive = true;
         st.live.quickHotkeyActiveKnown = true;
         st.live.islandExpandHotkeyActive = true;

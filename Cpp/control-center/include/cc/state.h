@@ -38,6 +38,13 @@ struct ControlCenterState {
     std::string hotkeyConflictMessage;
     std::string systemStatusBanner;
 
+    // Config Backup, Import/Export & Factory Reset state (Step 4)
+    bool confirmFactoryResetPending = false;
+    int autoBackupCount = 0;
+    std::string latestBackupTime;
+    std::string latestBackupName;
+    std::string backupStatusMessage;
+
     // Interactive UI state
     std::string hoveredId;
     std::string pressedId;

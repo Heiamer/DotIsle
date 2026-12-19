@@ -731,14 +731,21 @@ std::string renderControlCenterSvg(
 
             case LayoutItemKind::HeroActionButton: {
                 const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
-                if (item.active) {
+                if (item.danger && item.active) {
+                    out << "<path d=\"" << p << "\" fill=\"" << Color::fromHex(0xDC2626).toCssRgba() << "\"/>\n";
+                } else if (item.active) {
                     out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\" filter=\"url(#accentShadow)\"/>\n";
                 } else {
                     out << "<path d=\"" << p << "\" fill=\""
                         << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba())
-                        << "\" stroke=\"" << theme.tileOffBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+                        << "\" stroke=\""
+                        << (item.danger ? Color::fromHex(0xDC2626, 0.45f).toCssRgba() : theme.tileOffBorder.toCssRgba())
+                        << "\" stroke-width=\"1\"/>\n";
                 }
-                const Color fg = item.active ? theme.inkOnAccent : theme.inkPrimary;
+                const Color fg = item.active
+                                     ? theme.inkOnAccent
+                                     : (item.danger ? Color::fromHex(0xDC2626)
+                                                    : (item.interactive ? theme.inkPrimary : theme.inkTertiary));
                 emitIcon(out, item.icon, r.x + 14.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f, fg);
                 out << "<text x=\"" << fmtF(r.x + 35.0f) << "\" y=\"" << fmtF(r.y + 22.5f)
                     << "\" font-size=\"12.5\" font-weight=\"600\" fill=\"" << fg.toCssRgba() << "\">"

@@ -73,6 +73,7 @@ private:
         WidgetCategory widgetCategory = WidgetCategory::All;
         InboxFilter inboxFilter = InboxFilter::All;
         bool filterAppsEditingBlacklist = false;
+        bool confirmFactoryResetPending = false;
         std::string selectedWidgetId{};
         std::string recordingHotkeyKey{};
 
