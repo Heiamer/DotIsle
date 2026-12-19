@@ -368,6 +368,50 @@ IconDefinition buildIcon(IconId id) {
                 M(4.2f, 4.2f, false, 1.9f), L(19.8f, 19.8f, false, 1.9f),
             };
             break;
+
+        case IconId::Droplet:
+            // Pure geometric Monet droplet / chroma drop
+            def.commands = {
+                M(12.0f, 3.2f, false, 1.85f),
+                C(12.0f, 3.2f, 5.6f, 10.6f, 5.6f, 14.6f, false, 1.85f),
+                C(5.6f, 18.2f, 8.4f, 20.8f, 12.0f, 20.8f, false, 1.85f),
+                C(15.6f, 20.8f, 18.4f, 18.2f, 18.4f, 14.6f, false, 1.85f),
+                C(18.4f, 10.6f, 12.0f, 3.2f, 12.0f, 3.2f, false, 1.85f),
+                Z(false, 1.85f),
+                Circ(10.0f, 15.0f, 1.3f, true, 0.0f),
+            };
+            break;
+
+        case IconId::Layers:
+            // Translucent stacked optical glass planes
+            def.commands = {
+                M(12.0f, 4.0f, false, 1.8f), L(20.0f, 8.4f, false, 1.8f),
+                L(12.0f, 12.8f, false, 1.8f), L(4.0f, 8.4f, false, 1.8f),
+                Z(false, 1.8f),
+                M(4.5f, 12.8f, false, 1.8f), L(12.0f, 16.9f, false, 1.8f), L(19.5f, 12.8f, false, 1.8f),
+                M(4.5f, 16.6f, false, 1.8f), L(12.0f, 20.4f, false, 1.8f), L(19.5f, 16.6f, false, 1.8f),
+            };
+            break;
+
+        case IconId::TypeFont:
+            // Refined serif-free geometric 'T' + baseline bar
+            def.commands = {
+                M(5.0f, 6.0f, false, 1.9f), L(19.0f, 6.0f, false, 1.9f),
+                M(12.0f, 6.0f, false, 1.9f), L(12.0f, 18.8f, false, 1.9f),
+                M(8.5f, 18.8f, false, 1.9f), L(15.5f, 18.8f, false, 1.9f),
+            };
+            break;
+
+        case IconId::Contrast:
+            // Half-filled contrast ring
+            def.commands = {
+                Circ(12.0f, 12.0f, 8.2f, false, 1.85f),
+                M(12.0f, 4.0f, true, 0.0f),
+                C(16.4f, 4.0f, 20.0f, 7.6f, 20.0f, 12.0f, true, 0.0f),
+                C(20.0f, 16.4f, 16.4f, 20.0f, 12.0f, 20.0f, true, 0.0f),
+                Z(true, 0.0f),
+            };
+            break;
     }
     return def;
 }
@@ -375,7 +419,7 @@ IconDefinition buildIcon(IconId id) {
 } // namespace
 
 const IconDefinition& getIcon(IconId id) {
-    static const std::array<IconDefinition, 32> kIcons = {
+    static const std::array<IconDefinition, 36> kIcons = {
         buildIcon(IconId::BrandMark),
         buildIcon(IconId::Overview),
         buildIcon(IconId::Island),
@@ -408,6 +452,10 @@ const IconDefinition& getIcon(IconId id) {
         buildIcon(IconId::Monitor),
         buildIcon(IconId::Lock),
         buildIcon(IconId::EyeOff),
+        buildIcon(IconId::Droplet),
+        buildIcon(IconId::Layers),
+        buildIcon(IconId::TypeFont),
+        buildIcon(IconId::Contrast),
     };
     return kIcons[static_cast<std::size_t>(id)];
 }

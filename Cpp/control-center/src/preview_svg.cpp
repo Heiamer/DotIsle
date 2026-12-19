@@ -1,4 +1,5 @@
 #include "cc/preview_svg.h"
+#include "cc/appearance_model.h"
 
 #include "squircle.h"
 
@@ -548,8 +549,8 @@ std::string renderControlCenterSvg(
         << "</filter>\n";
 
     out << "<filter id=\"accentShadow\" x=\"-10%\" y=\"-12%\" width=\"120%\" height=\"135%\">\n"
-        << "  <feDropShadow dx=\"0\" dy=\"6\" stdDeviation=\"8\" flood-color=\"#1A73FF\" flood-opacity=\""
-        << (theme.mode == ThemeMode::Light ? "0.26" : "0.34") << "\"/>\n"
+        << "  <feDropShadow dx=\"0\" dy=\"6\" stdDeviation=\"8\" flood-color=\"" << theme.accentSolid.toCssHex()
+        << "\" flood-opacity=\"" << (theme.mode == ThemeMode::Light ? "0.26" : "0.34") << "\"/>\n"
         << "</filter>\n";
 
     out << "<filter id=\"islandShadow\" x=\"-12%\" y=\"-18%\" width=\"124%\" height=\"150%\">\n"
@@ -912,7 +913,7 @@ std::string renderControlCenterSvg(
                     out << "<text x=\"" << fmtF(cx) << "\" y=\"" << fmtF(segRect.y + segRect.h * 0.5f + 4.5f)
                         << "\" text-anchor=\"middle\" font-size=\"12\" font-weight=\""
                         << (sel ? "600" : "500") << "\" fill=\""
-                        << (sel ? theme.accentSolid.toCssRgba() : theme.inkSecondary.toCssRgba()) << "\">"
+                        << (sel ? theme.navPillActiveText.toCssRgba() : theme.inkSecondary.toCssRgba()) << "\">"
                         << xmlEscape(item.options[i]) << "</text>\n";
                 }
                 break;
@@ -1141,6 +1142,285 @@ std::string renderControlCenterSvg(
                         << "\" font-size=\"11\" font-weight=\"600\" fill=\""
                         << theme.inkOnAccent.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
                 }
+                break;
+            }
+
+            case LayoutItemKind::AppearanceHeroCard: {
+                emitCardShell(out, r, item.radius, theme, false);
+                const auto& s = state.store.settings();
+                const uint32_t seedRgb = parseHexColor(s.islandDynamicSeedColor, 0xA9E6CDu);
+                const MonetPalette pal = deriveMonetPalette(seedRgb, theme.mode, s.dynamicColorHighContrast);
+                const auto& fontPreset = resolveFontPreset(s.islandFontFamily);
+
+                // Inner ambient frosted stage
+                const Rect stage{r.x + 14.0f, r.y + 14.0f, r.w - 28.0f, r.h - 74.0f};
+                const float stageRad = dotisle::geometry::concentricInnerRadius(item.radius, 10.0f);
+                const std::string stagePath = squircleSvgPath(stage.x, stage.y, stage.w, stage.h, stageRad);
+                out << "<path d=\"" << stagePath << "\" fill=\"url(#heroStageBg)\"/>\n";
+                out << "<path d=\"" << stagePath << "\" fill=\"url(#heroStageGlow)\"/>\n";
+
+                // Monet radial aura behind island inside stage
+                out << "<ellipse cx=\"" << fmtF(stage.x + stage.w * 0.5f) << "\" cy=\""
+                    << fmtF(stage.y + stage.h * 0.44f) << "\" rx=\"" << fmtF(std::min(220.0f, stage.w * 0.34f))
+                    << "\" ry=\"54\" fill=\"" << pal.seed.withAlpha(theme.mode == ThemeMode::Light ? 0.24f : 0.28f).toCssRgba()
+                    << "\" filter=\"url(#softBlur)\"/>\n";
+                out << "<path d=\"" << stagePath << "\" fill=\"none\" stroke=\""
+                    << theme.heroStageBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+
+                // Live Dynamic Island Preview reacting to material, frost, opacity, Monet, radius & font
+                const float alpha = std::clamp(static_cast<float>(s.islandOpacity) / 100.0f, 0.30f, 1.0f);
+                const bool isLightMat = (s.islandMaterial == "LightField");
+                const bool isAcrylic = (s.islandMaterial == "AcrylicClassic");
+                const std::string fillGrad = isLightMat ? "url(#islandLightField)"
+                                            : isAcrylic ? "url(#islandAcrylic)"
+                                                        : "url(#islandSmoked)";
+                const std::string fgPrimary = isLightMat ? "#111827" : "#F8FAFC";
+                const std::string fgSecondary = isLightMat ? "#4B5563" : "#A6B5CB";
+                const std::string lyricCol = s.lyricColorFromCover
+                                                 ? (isLightMat ? pal.primary.toCssHex() : pal.tertiary.toCssHex())
+                                                 : s.lyricProgressColor;
+                const std::string islandBorder = s.musicGlowEnabled
+                                                     ? pal.primaryEnd.withAlpha(0.62f).toCssRgba()
+                                                     : (isLightMat ? "rgba(15,23,42,0.14)" : "rgba(255,255,255,0.18)");
+                const float frostAlpha = std::clamp(static_cast<float>(s.acrylicCardFrost) / 100.0f, 0.0f, 1.0f) * 0.16f;
+                const float lyricSize = std::clamp(static_cast<float>(s.fontSize) * 0.86f, 10.5f, 15.5f);
+
+                out << "<g opacity=\"" << fmtF(alpha) << "\">\n";
+                if (state.live.expanded) {
+                    const float iw = std::min(stage.w - 48.0f, 444.0f);
+                    const float ih = 114.0f;
+                    const float ix = stage.x + (stage.w - iw) * 0.5f;
+                    const float iy = stage.y + 16.0f;
+                    const float rad = std::clamp(static_cast<float>(s.expandedCornerRadius), 12.0f, 36.0f);
+                    const std::string p = squircleSvgPath(ix, iy, iw, ih, rad);
+
+                    if (s.musicGlowEnabled) {
+                        out << "<path d=\"" << p << "\" fill=\"none\" stroke=\""
+                            << pal.primaryEnd.withAlpha(0.32f).toCssRgba()
+                            << "\" stroke-width=\"6\" filter=\"url(#softBlur)\"/>\n";
+                    }
+                    out << "<path d=\"" << p << "\" fill=\"" << fillGrad << "\" filter=\"url(#islandShadow)\"/>\n";
+                    if (s.expandedMonetEnabled) {
+                        out << "<path d=\"" << p << "\" fill=\""
+                            << pal.seed.withAlpha(isLightMat ? 0.14f : 0.18f).toCssRgba() << "\"/>\n";
+                    }
+                    if (s.expandedCoverOverlay || frostAlpha > 0.01f) {
+                        out << "<path d=\"" << p << "\" fill=\""
+                            << (isLightMat ? Color::fromHex(0xFFFFFF, frostAlpha).toCssRgba()
+                                           : pal.surfaceTint.withAlpha(frostAlpha).toCssRgba())
+                            << "\"/>\n";
+                    }
+                    out << "<path d=\"" << p << "\" fill=\"none\" stroke=\"" << islandBorder
+                        << "\" stroke-width=\"" << (s.musicGlowEnabled ? "1.5" : "1.1") << "\"/>\n";
+
+                    // Album Cover Art with Monet tint
+                    const std::string artP = squircleSvgPath(ix + 15.0f, iy + 15.0f, 56.0f, 56.0f, 14.0f);
+                    out << "<path d=\"" << artP << "\" fill=\"" << pal.primary.toCssHex() << "\"/>\n";
+                    out << "<circle cx=\"" << fmtF(ix + 43.0f) << "\" cy=\"" << fmtF(iy + 43.0f)
+                        << "\" r=\"16\" fill=\"" << pal.tertiary.withAlpha(0.55f).toCssRgba() << "\"/>\n";
+                    out << "<circle cx=\"" << fmtF(ix + 43.0f) << "\" cy=\"" << fmtF(iy + 43.0f)
+                        << "\" r=\"5\" fill=\"rgba(255,255,255,0.92)\"/>\n";
+
+                    // Track title, artist, lyric with selected font family
+                    out << "<text x=\"" << fmtF(ix + 84.0f) << "\" y=\"" << fmtF(iy + 33.0f)
+                        << "\" font-family=\"" << fontPreset.cssFallback
+                        << "\" font-size=\"14.5\" font-weight=\"700\" fill=\"" << fgPrimary << "\">"
+                        << xmlEscape(state.live.title) << "</text>\n";
+                    out << "<text x=\"" << fmtF(ix + 84.0f) << "\" y=\"" << fmtF(iy + 50.0f)
+                        << "\" font-family=\"" << fontPreset.cssFallback
+                        << "\" font-size=\"11.5\" fill=\"" << fgSecondary << "\">"
+                        << xmlEscape(state.live.artist) << "</text>\n";
+                    out << "<text x=\"" << fmtF(ix + 84.0f) << "\" y=\"" << fmtF(iy + 69.0f)
+                        << "\" font-family=\"" << fontPreset.cssFallback
+                        << "\" font-size=\"" << fmtF(lyricSize) << "\" font-weight=\"600\" fill=\"" << lyricCol << "\">"
+                        << xmlEscape(state.live.currentLine) << "</text>\n";
+
+                    // Monet acoustic bars on right
+                    const float eqX = ix + iw - 40.0f;
+                    const float eqH[4] = {9.0f, 17.0f, 12.0f, 7.0f};
+                    for (int i = 0; i < 4; ++i) {
+                        out << "<rect x=\"" << fmtF(eqX + static_cast<float>(i) * 5.2f)
+                            << "\" y=\"" << fmtF(iy + 32.0f - eqH[i] * 0.5f)
+                            << "\" width=\"2.8\" height=\"" << fmtF(eqH[i])
+                            << "\" rx=\"1.4\" fill=\"" << pal.primaryEnd.toCssHex() << "\"/>\n";
+                    }
+
+                    // Progress bar at bottom
+                    const float pbX = ix + 15.0f;
+                    const float pbY = iy + ih - 20.0f;
+                    const float pbW = iw - 30.0f;
+                    out << "<rect x=\"" << fmtF(pbX) << "\" y=\"" << fmtF(pbY)
+                        << "\" width=\"" << fmtF(pbW) << "\" height=\"4.5\" rx=\"2.25\" fill=\""
+                        << (isLightMat ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.15)") << "\"/>\n";
+                    out << "<rect x=\"" << fmtF(pbX) << "\" y=\"" << fmtF(pbY)
+                        << "\" width=\"" << fmtF(pbW * 0.44f) << "\" height=\"4.5\" rx=\"2.25\" fill=\""
+                        << pal.primaryEnd.toCssHex() << "\"/>\n";
+                } else {
+                    const float iw = std::clamp(static_cast<float>(s.compactWidth) * 1.15f, 236.0f, std::min(stage.w - 48.0f, 420.0f));
+                    const float ih = 54.0f;
+                    const float ix = stage.x + (stage.w - iw) * 0.5f;
+                    const float iy = stage.y + 42.0f;
+                    const float rad = std::clamp(static_cast<float>(s.capsuleCornerRadius), 8.0f, ih * 0.5f);
+                    const std::string p = squircleSvgPath(ix, iy, iw, ih, rad);
+
+                    out << "<path d=\"" << p << "\" fill=\"" << fillGrad << "\" filter=\"url(#islandShadow)\"/>\n";
+                    if (s.coverBackground) {
+                        out << "<path d=\"" << p << "\" fill=\""
+                            << pal.seed.withAlpha(isLightMat ? 0.16f : 0.22f).toCssRgba() << "\"/>\n";
+                    }
+                    out << "<path d=\"" << p << "\" fill=\"none\" stroke=\"" << islandBorder << "\" stroke-width=\"1.1\"/>\n";
+                    const std::string artP = squircleSvgPath(ix + 9.0f, iy + 9.0f, 36.0f, 36.0f, std::min(11.0f, rad * 0.55f));
+                    out << "<path d=\"" << artP << "\" fill=\"" << pal.primary.toCssHex() << "\"/>\n";
+                    out << "<text x=\"" << fmtF(ix + 54.0f) << "\" y=\"" << fmtF(iy + 24.5f)
+                        << "\" font-family=\"" << fontPreset.cssFallback
+                        << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << fgPrimary << "\">"
+                        << xmlEscape(state.live.title) << "</text>\n";
+                    out << "<text x=\"" << fmtF(ix + 54.0f) << "\" y=\"" << fmtF(iy + 40.5f)
+                        << "\" font-family=\"" << fontPreset.cssFallback
+                        << "\" font-size=\"11\" fill=\"" << lyricCol << "\">"
+                        << xmlEscape(state.live.currentLine) << "</text>\n";
+                }
+                out << "</g>\n";
+
+                // Centered Live Monet 5-Tone Palette Strip at bottom of stage
+                const float stripW = std::min(stage.w - 36.0f, 380.0f);
+                const float stripH = 30.0f;
+                const float stripX = stage.x + (stage.w - stripW) * 0.5f;
+                const float stripY = stage.bottom() - stripH - 10.0f;
+                out << "<path d=\"" << squircleSvgPath(stripX, stripY, stripW, stripH, 15.0f)
+                    << "\" fill=\"" << theme.cardBg.withAlpha(0.86f).toCssRgba()
+                    << "\" stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+
+                const Color tones[5] = {pal.seed, pal.primary, pal.primaryEnd, pal.secondary, pal.tertiary};
+                for (int i = 0; i < 5; ++i) {
+                    out << "<circle cx=\"" << fmtF(stripX + 18.0f + static_cast<float>(i) * 20.0f)
+                        << "\" cy=\"" << fmtF(stripY + stripH * 0.5f)
+                        << "\" r=\"6.2\" fill=\"" << tones[i].toCssHex()
+                        << "\" stroke=\"" << theme.cardBg.toCssHex() << "\" stroke-width=\"1.4\"/>\n";
+                }
+                out << "<text x=\"" << fmtF(stripX + 122.0f) << "\" y=\"" << fmtF(stripY + 19.0f)
+                    << "\" font-size=\"11\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba()
+                    << "\">Monet 色板 · " << xmlEscape(s.islandDynamicSeedColor) << "</text>\n";
+                out << "<text x=\"" << fmtF(stripX + stripW - 14.0f) << "\" y=\"" << fmtF(stripY + 19.0f)
+                    << "\" text-anchor=\"end\" font-size=\"10.5\" fill=\"" << theme.inkSecondary.toCssRgba()
+                    << "\">磨砂 " << s.acrylicCardFrost << "% · 圆角 " << s.capsuleCornerRadius << "px</text>\n";
+
+                // Bottom-left summary caption aligned with right action buttons
+                const float capY = r.bottom() - 32.0f;
+                out << "<circle cx=\"" << fmtF(r.x + 24.0f) << "\" cy=\"" << fmtF(capY)
+                    << "\" r=\"4.5\" fill=\"" << pal.primary.toCssHex() << "\"/>\n";
+                out << "<text x=\"" << fmtF(r.x + 36.0f) << "\" y=\"" << fmtF(capY + 4.0f)
+                    << "\" font-size=\"12.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.badge) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::ColorSwatch: {
+                const uint32_t swRgb = parseHexColor(item.colorHex, 0x2563EBu);
+                const Color swCol = Color::fromHex(swRgb);
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                out << "<path d=\"" << p << "\" fill=\""
+                    << (item.active ? theme.accentSoftBg.toCssRgba()
+                                    : (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()))
+                    << "\"/>\n";
+                out << "<path d=\"" << p << "\" fill=\"none\" stroke=\""
+                    << (item.active ? theme.accentSolid.toCssRgba() : theme.tileOffBorder.toCssRgba())
+                    << "\" stroke-width=\"" << (item.active ? "1.8" : "1") << "\"/>\n";
+
+                const float cx = r.x + r.w * 0.5f;
+                const float cy = r.y + 21.0f;
+                out << "<circle cx=\"" << fmtF(cx) << "\" cy=\"" << fmtF(cy)
+                    << "\" r=\"11.5\" fill=\"" << swCol.toCssHex()
+                    << "\" stroke=\"" << (theme.mode == ThemeMode::Light ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.20)")
+                    << "\" stroke-width=\"1\"/>\n";
+                if (item.active) {
+                    const Color chkCol = (relativeLuminance(swCol) > 0.52f) ? Color::fromHex(0x111827u) : Color::fromHex(0xFFFFFFu);
+                    emitIcon(out, IconId::Check, cx - 6.0f, cy - 6.0f, 12.0f, chkCol);
+                }
+                out << "<text x=\"" << fmtF(cx) << "\" y=\"" << fmtF(r.y + 47.0f)
+                    << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\""
+                    << (item.active ? "700" : "500") << "\" fill=\""
+                    << (item.active ? theme.accentSolid.toCssRgba() : theme.inkSecondary.toCssRgba()) << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::FontOptionCard: {
+                const auto& fp = resolveFontPreset(item.fontFamily);
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                out << "<path d=\"" << p << "\" fill=\""
+                    << (item.active ? theme.accentSoftBg.toCssRgba()
+                                    : (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()))
+                    << "\"/>\n";
+                out << "<path d=\"" << p << "\" fill=\"none\" stroke=\""
+                    << (item.active ? theme.accentSolid.toCssRgba() : theme.tileOffBorder.toCssRgba())
+                    << "\" stroke-width=\"" << (item.active ? "1.8" : "1") << "\"/>\n";
+
+                // Left specimen tile
+                const Rect specBox{r.x + 11.0f, r.y + (r.h - 46.0f) * 0.5f, 54.0f, 46.0f};
+                out << "<path d=\"" << squircleSvgPath(specBox.x, specBox.y, specBox.w, specBox.h, 11.0f)
+                    << "\" fill=\"" << (item.active ? "url(#accentGrad)" : theme.cardBg.toCssRgba()) << "\"/>\n";
+                out << "<text x=\"" << fmtF(specBox.x + specBox.w * 0.5f) << "\" y=\"" << fmtF(specBox.y + 28.5f)
+                    << "\" text-anchor=\"middle\" font-family=\"" << fp.cssFallback
+                    << "\" font-size=\"13.5\" font-weight=\"700\" fill=\""
+                    << (item.active ? theme.inkOnAccent.toCssRgba() : theme.inkPrimary.toCssRgba()) << "\">"
+                    << xmlEscape(item.badge) << "</text>\n";
+
+                const float tx = specBox.right() + 11.0f;
+                const std::string clipId = "fclip_" + item.id;
+                out << "<clipPath id=\"" << clipId << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 8.0f)
+                    << "\" width=\"" << fmtF(std::max(40.0f, r.right() - tx - 28.0f)) << "\" height=\""
+                    << fmtF(r.h - 16.0f) << "\"/></clipPath>\n";
+                out << "<g clip-path=\"url(#" << clipId << ")\">\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 31.0f)
+                    << "\" font-family=\"" << fp.cssFallback
+                    << "\" font-size=\"13\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 50.0f)
+                    << "\" font-size=\"10.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                out << "</g>\n";
+
+                if (item.active) {
+                    const float cx = r.right() - 18.0f;
+                    const float cy = r.y + 18.0f;
+                    out << "<circle cx=\"" << fmtF(cx) << "\" cy=\"" << fmtF(cy)
+                        << "\" r=\"8.5\" fill=\"url(#accentGrad)\"/>\n";
+                    emitIcon(out, IconId::Check, cx - 5.2f, cy - 5.2f, 10.4f, theme.inkOnAccent);
+                }
+                break;
+            }
+
+            case LayoutItemKind::TypographyPreviewCard: {
+                const auto& fp = resolveFontPreset(item.fontFamily);
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                out << "<path d=\"" << p << "\" fill=\"" << theme.cardElevatedBg.toCssRgba()
+                    << "\" stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+
+                // Left icon badge
+                const Rect ib{r.x + 14.0f, r.y + (r.h - 40.0f) * 0.5f, 40.0f, 40.0f};
+                out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 11.0f)
+                    << "\" fill=\"" << theme.accentSoftBg.toCssRgba() << "\"/>\n";
+                emitIcon(out, IconId::TypeFont, ib.x + 10.0f, ib.y + 10.0f, 20.0f, theme.navPillActiveText);
+
+                const float tx = ib.right() + 14.0f;
+                const float mainSize = std::clamp(item.value, 11.0f, 20.0f);
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 36.0f)
+                    << "\" font-family=\"" << fp.cssFallback << "\" font-size=\"" << fmtF(mainSize)
+                    << "\" font-weight=\"700\" fill=\""
+                    << (item.active ? theme.navPillActiveText.toCssRgba() : theme.inkPrimary.toCssRgba()) << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 59.0f)
+                    << "\" font-family=\"" << fp.cssFallback << "\" font-size=\"12\" fill=\""
+                    << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
+
+                // Right metadata pill + mono timer
+                out << "<text x=\"" << fmtF(r.right() - 16.0f) << "\" y=\"" << fmtF(r.y + 33.0f)
+                    << "\" text-anchor=\"end\" font-size=\"11.5\" font-weight=\"600\" fill=\""
+                    << theme.inkPrimary.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+                out << "<text x=\"" << fmtF(r.right() - 16.0f) << "\" y=\"" << fmtF(r.y + 54.0f)
+                    << "\" text-anchor=\"end\" font-family=\"'Space Mono', monospace\" font-size=\"11\" fill=\""
+                    << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
                 break;
             }
         }

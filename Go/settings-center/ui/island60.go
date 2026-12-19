@@ -705,9 +705,9 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	a.markSettingControl(c, &a.Palette, "IslandDualSatellite", x+12, curY, w-24, 56)
 	label60(c, "双活分离卫星岛", x+22, curY+9, 13, t.text, 500, w-104)
 	label60(c, "同时播放音乐和计时时，拆出独立圆岛", x+22, curY+29, 12, t.secondary, 400, w-104)
-	toggle60(c, t, x+w-22-40, curY+16, native.dualSatellite, func() {
+	toggle60(c, t, "双活分离卫星岛", x+w-22-40, curY+16, native.dualSatellite, func() {
 		a.commitIslandSetting60("IslandDualSatellite", !native.dualSatellite)
-	}).Label("IslandDualSatellite")
+	})
 	curY += 56
 	rule60(c, t, x+22, curY, w-44)
 
@@ -715,9 +715,9 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	a.markSettingControl(c, &a.Palette, "HideIslandWhenFullscreen", x+12, curY, w-24, 56)
 	label60(c, "全屏自动隐藏", x+22, curY+9, 13, t.text, 500, w-104)
 	label60(c, "检测到全屏视频或游戏窗口时自动收起", x+22, curY+29, 12, t.secondary, 400, w-104)
-	toggle60(c, t, x+w-22-40, curY+16, native.hideFullscreen, func() {
+	toggle60(c, t, "全屏应用自动隐藏", x+w-22-40, curY+16, native.hideFullscreen, func() {
 		a.commitIslandSetting60("HideIslandWhenFullscreen", !native.hideFullscreen)
-	}).Label("HideIslandWhenFullscreen")
+	})
 	curY += 56
 	rule60(c, t, x+22, curY, w-44)
 
@@ -839,28 +839,27 @@ func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w float32) float
 			a.moveIslandModule60(from, to)
 			c.AnimationFrame()
 		})
-
 		switch key {
 		case "devices":
 			on := native.devices
-			toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+20, on, func() {
+			toggle60(c.Key("island-module-toggle-"+key), t, label[0], x+w-62, cursor+20, on, func() {
 				a.commitIslandSetting60("DeviceRemindersEnabled", !on)
-			}).Label(label[0])
+			})
 		case "verification":
 			on := native.verification
-			toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+20, on, func() {
+			toggle60(c.Key("island-module-toggle-"+key), t, label[0], x+w-62, cursor+20, on, func() {
 				a.commitIslandSetting60("VerificationCodeEnabled", !on)
-			}).Label(label[0])
+			})
 		case "clipboard":
 			on := native.clipboardEnabled
-			toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+20, on, func() {
+			toggle60(c.Key("island-module-toggle-"+key), t, label[0], x+w-62, cursor+20, on, func() {
 				a.commitIslandSetting60("ClipboardEnabled", !on)
-			}).Label(label[0])
+			})
 		case "quota":
 			on := native.quotaEnabled
-			toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+20, on, func() {
+			toggle60(c.Key("island-module-toggle-"+key), t, label[0], x+w-62, cursor+20, on, func() {
 				a.commitIslandQuota60(!on)
-			}).Label(label[0])
+			})
 		default:
 			// music 与 focus 尚无原生显隐开关 IPC，不渲染伪开关，保留拖拽排序优先级。
 			ui.Box(c).Absolute().Left(x + w - 76).Top(cursor + 21).Width(56).Height(22).Radius(11).

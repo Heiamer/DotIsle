@@ -93,9 +93,9 @@ func Preview(value any) (image.Image, error) {
 }
 
 type Host struct {
-	data    string
-	worker  *hostProcess
-	retryAt time.Time
+	data       string
+	worker     *hostProcess
+	supervisor *Supervisor
 }
 
 type hostProcess struct {
@@ -107,7 +107,31 @@ type hostProcess struct {
 
 const HostFlag = "desktop-widget-host"
 
-func New(data string) *Host { return &Host{data: data} }
+func New(data string) *Host {
+	return &Host{
+		data:       data,
+		supervisor: NewSupervisor(data),
+	}
+}
+
+func (h *Host) sup() *Supervisor {
+	if h.supervisor == nil {
+		h.supervisor = NewSupervisor(h.data)
+	}
+	return h.supervisor
+}
+
+// Status returns the current health, backoff, and circuit-breaker state of the
+// desktop widget host.
+func (h *Host) Status() HostStatus {
+	return h.sup().Status()
+}
+
+// Retry clears a tripped circuit breaker and any pending backoff delay so the
+// next Apply immediately restarts the desktop widget host.
+func (h *Host) Retry() {
+	h.sup().Retry()
+}
 
 // Its winit event loop can only be created once per process. A dedicated owner
 // lets the center discard every widget window and rendering resource on disable,
@@ -117,24 +141,36 @@ func (h *Host) Apply(state map[string]any) error {
 	items, _ := state["desktopWidgets"].([]any)
 	if settings["WidgetSystemEnabled"] == false || len(items) == 0 {
 		h.Stop()
+		h.sup().OnDisabled()
 		return nil
 	}
+	now := time.Now()
+	sup := h.sup()
 	if h.worker != nil {
 		select {
 		case err := <-h.worker.done:
 			h.closeWorker()
-			h.retryAt = time.Now().Add(5 * time.Second)
-			return fmt.Errorf("桌面组件宿主已退出：%v", err)
+			msg := fmt.Sprintf("桌面组件宿主已退出：%v", err)
+			tripped, _ := sup.OnFailure(now, msg)
+			if tripped {
+				return fmt.Errorf("桌面组件宿主连续崩溃已暂停重启：%v", err)
+			}
+			return fmt.Errorf("%s", msg)
 		default:
+			sup.OnHealthyTick(now)
 		}
 	} else {
-		if time.Now().Before(h.retryAt) {
+		if sup.ShouldWait(now) {
 			return nil
 		}
 		if err := h.start(); err != nil {
-			h.retryAt = time.Now().Add(5 * time.Second)
+			tripped, _ := sup.OnFailure(now, err.Error())
+			if tripped {
+				return fmt.Errorf("桌面组件宿主连续启动失败已暂停重启：%w", err)
+			}
 			return err
 		}
+		sup.OnStarted(now)
 	}
 	// A slow renderer must not block the center or queue obsolete snapshots.
 	// Only forward fields consumed by the native cards. The full center snapshot
@@ -239,7 +275,7 @@ func (h *Host) Stop() {
 		h.closeWorker()
 		<-worker.done
 	}
-	h.retryAt = time.Time{}
+	h.sup().OnStopped()
 }
 
 // RunHost runs in the dedicated child. EOF also stops it if its center exits

@@ -141,6 +141,8 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 	case "updateDownload":
 		a.updateNotes = nil
 		a.Refresh()
+	case "renderRetry":
+		a.pushToast("已触发灵动岛渲染重试")
 	}
 	if plugins, ok := reply["plugins"]; ok {
 		if a.State == nil {

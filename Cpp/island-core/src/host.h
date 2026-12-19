@@ -24,6 +24,7 @@ struct Settings {
     static constexpr UINT deviceChanged = WM_APP+54;
     static constexpr UINT quickOpen = WM_APP+55, quickReady = WM_APP+56;
     static constexpr UINT clipboardSummon = WM_APP+57, clipboardWrite = WM_APP+58;
+    static constexpr UINT renderReset = WM_APP+59;
     std::mutex clipboardLock;
     std::deque<CapturedClipboard> clipboardCaptured;
     std::atomic<std::shared_ptr<const ClipboardEntry>> clipboardPendingWrite;

@@ -366,14 +366,14 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 				}
 			}).Label("下移 " + persistentWidgetLabel(wid))
 
-			toggle60(c, t, ix+innerW-52, ry+14, en, func() {
+			toggle60(c, t, "显示 "+persistentWidgetLabel(wid), ix+innerW-52, ry+14, en, func() {
 				item["enabled"] = !en
 				if layoutStyle == "compact_pager" {
 					cfg["idle_content"] = "widget_pager"
 				}
 				cfg["widgets"] = widgets
 				a.commitPersistentConfig(cfg)
-			}).Label("显示 " + persistentWidgetLabel(wid))
+			})
 		}
 		iy += slotH + 10
 
