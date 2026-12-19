@@ -120,6 +120,34 @@ std::string encodeAiQuotaRefreshRequest() {
     return encodeV1Request("aiQuotaRefresh", JsonValue(nullptr));
 }
 
+std::string encodeAiSessionConfigureRequest(const AiSessionMonitorSettings& cfg) {
+    return encodeV1Request("aiSessionConfigure", cfg.toJson());
+}
+
+std::string encodeAiSessionRefreshRequest() {
+    return encodeV1Request("aiSessionRefresh", JsonValue(nullptr));
+}
+
+std::string encodeAiSessionAckRequest(std::string_view sessionId) {
+    JsonValue payload = JsonValue::object();
+    if (sessionId.empty() || sessionId == "*") {
+        payload.set("all", true);
+    } else {
+        payload.set("id", std::string(sessionId));
+    }
+    return encodeV1Request("aiSessionAck", payload);
+}
+
+std::string encodeAiSessionDismissRequest(std::string_view sessionId) {
+    JsonValue payload = JsonValue::object();
+    payload.set("id", std::string(sessionId));
+    return encodeV1Request("aiSessionDismiss", payload);
+}
+
+std::string encodeAiSessionListRequest() {
+    return encodeV1Request("aiSessionList", JsonValue(nullptr));
+}
+
 IpcResponse decodeV1Response(std::string_view line) {
     IpcResponse resp{};
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
@@ -268,6 +296,46 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
                 if (!entry.isObject()) continue;
                 live.aiQuotaReadings.push_back(AiQuotaReading::fromJson(entry));
             }
+        }
+    }
+    if (const auto* aiSess = statePayload.find("aiSessions"); aiSess && aiSess->isObject()) {
+        if (const auto* sSettings = aiSess->find("settings"); sSettings && sSettings->isObject()) {
+            store.settings().aiSessionMonitor =
+                AiSessionMonitorSettings::fromJson(*sSettings, store.settings().aiSessionMonitor);
+            store.syncToRaw();
+        }
+        if (const auto* wp = aiSess->find("watchPath"); wp && wp->isString()) {
+            live.aiSessionWatchPath = wp->asString();
+        }
+        if (const auto* list = aiSess->find("sessions"); list && list->isArray()) {
+            live.aiSessions.clear();
+            for (const auto& entry : list->asArray()) {
+                if (!entry.isObject()) continue;
+                auto item = AiSessionItem::fromJson(entry);
+                if (!item.id.empty()) {
+                    live.aiSessions.push_back(std::move(item));
+                }
+            }
+        }
+        if (const auto* sum = aiSess->find("summary"); sum && sum->isObject()) {
+            if (const auto* v = sum->find("activeCount"); v && v->isNumber()) {
+                live.aiSessionActiveCount = std::max(0, static_cast<int>(v->asNumber()));
+            }
+            if (const auto* v = sum->find("awaitingApprovalCount"); v && v->isNumber()) {
+                live.aiSessionApprovalCount = std::max(0, static_cast<int>(v->asNumber()));
+            }
+            if (const auto* v = sum->find("unreadCount"); v && v->isNumber()) {
+                live.aiSessionUnreadCount = std::max(0, static_cast<int>(v->asNumber()));
+            }
+            std::uint64_t inTok = 0;
+            std::uint64_t outTok = 0;
+            if (const auto* v = sum->find("totalInputTokens"); v && v->isNumber()) {
+                inTok = static_cast<std::uint64_t>(std::max(0.0, v->asNumber()));
+            }
+            if (const auto* v = sum->find("totalOutputTokens"); v && v->isNumber()) {
+                outTok = static_cast<std::uint64_t>(std::max(0.0, v->asNumber()));
+            }
+            live.aiSessionTotalTokens = inTok + outTok;
         }
     }
 }

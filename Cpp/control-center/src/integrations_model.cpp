@@ -181,6 +181,91 @@ AiQuotaReading AiQuotaReading::fromJson(const JsonValue& obj) {
     return out;
 }
 
+void AiSessionMonitorSettings::clamp() {
+    autoHideCompletedSeconds = std::clamp(autoHideCompletedSeconds, 0, 3600);
+    if (watchPath.size() > 512) {
+        watchPath.resize(512);
+    }
+}
+
+JsonValue AiSessionMonitorSettings::toJson() const {
+    AiSessionMonitorSettings copy = *this;
+    copy.clamp();
+    JsonValue obj = JsonValue::object();
+    obj.set("enabled", copy.enabled);
+    obj.set("watchPath", copy.watchPath);
+    obj.set("watchDirectoryEnabled", copy.watchDirectoryEnabled);
+    obj.set("claudeCode", copy.claudeCode);
+    obj.set("codex", copy.codex);
+    obj.set("geminiCli", copy.geminiCli);
+    obj.set("notifyAwaitingApproval", copy.notifyAwaitingApproval);
+    obj.set("notifyCompleted", copy.notifyCompleted);
+    obj.set("notifyFailed", copy.notifyFailed);
+    obj.set("autoHideCompletedSeconds", copy.autoHideCompletedSeconds);
+    return obj;
+}
+
+AiSessionMonitorSettings AiSessionMonitorSettings::fromJson(const JsonValue& obj,
+                                                            const AiSessionMonitorSettings& fallback) {
+    AiSessionMonitorSettings out = fallback;
+    if (!obj.isObject()) {
+        out.clamp();
+        return out;
+    }
+    out.enabled = readBool(obj, "enabled", out.enabled);
+    out.watchPath = trimAscii(readStr(obj, "watchPath", out.watchPath));
+    out.watchDirectoryEnabled = readBool(obj, "watchDirectoryEnabled", out.watchDirectoryEnabled);
+    out.claudeCode = readBool(obj, "claudeCode", out.claudeCode);
+    out.codex = readBool(obj, "codex", out.codex);
+    out.geminiCli = readBool(obj, "geminiCli", out.geminiCli);
+    out.notifyAwaitingApproval = readBool(obj, "notifyAwaitingApproval", out.notifyAwaitingApproval);
+    out.notifyCompleted = readBool(obj, "notifyCompleted", out.notifyCompleted);
+    out.notifyFailed = readBool(obj, "notifyFailed", out.notifyFailed);
+    out.autoHideCompletedSeconds = readInt(obj, "autoHideCompletedSeconds", out.autoHideCompletedSeconds);
+    out.clamp();
+    return out;
+}
+
+AiSessionItem AiSessionItem::fromJson(const JsonValue& obj) {
+    AiSessionItem out{};
+    if (!obj.isObject()) return out;
+    out.id = readStr(obj, "id");
+    out.source = readStr(obj, "source", "custom");
+    out.provider = readStr(obj, "provider");
+    out.model = readStr(obj, "model");
+    out.workspace = readStr(obj, "workspace");
+    out.title = readStr(obj, "title");
+    out.stage = readStr(obj, "stage");
+    out.status = readStr(obj, "status", "running");
+    if (const auto* el = obj.find("elapsedSec"); el && el->isNumber()) {
+        out.elapsedSec = std::max<std::int64_t>(0, static_cast<std::int64_t>(std::llround(el->asNumber())));
+    }
+    if (const auto* prog = obj.find("progress"); prog && prog->isNumber()) {
+        out.progress = std::clamp(static_cast<int>(std::lround(prog->asNumber())), 0, 100);
+    }
+    if (const auto* inT = obj.find("inputTokens"); inT && inT->isNumber()) {
+        out.inputTokens = static_cast<std::uint64_t>(std::max(0.0, inT->asNumber()));
+    }
+    if (const auto* outT = obj.find("outputTokens"); outT && outT->isNumber()) {
+        out.outputTokens = static_cast<std::uint64_t>(std::max(0.0, outT->asNumber()));
+    }
+    out.acknowledged = readBool(obj, "acknowledged", false);
+    if (const auto* pid = obj.find("pid"); pid && pid->isNumber()) {
+        out.pid = static_cast<std::uint32_t>(std::max(0.0, pid->asNumber()));
+    }
+    if (const auto* hwnd = obj.find("hwnd"); hwnd && hwnd->isNumber()) {
+        out.hwnd = static_cast<std::uint64_t>(std::max(0.0, hwnd->asNumber()));
+    }
+    out.approvalId = readStr(obj, "approvalId");
+    if (const auto* q = obj.find("quota"); q && q->isObject()) {
+        if (const auto* rem = q->find("remainingPct"); rem && rem->isNumber()) {
+            out.quotaRemainingPct = std::clamp(static_cast<int>(std::lround(rem->asNumber())), 0, 100);
+        }
+        out.quotaDetail = readStr(*q, "detail");
+    }
+    return out;
+}
+
 void ReminderPluginConfig::clamp() {
     hydrationMinutes = std::clamp(hydrationMinutes, 1, 1440);
     hydrationGoalMl = std::clamp(hydrationGoalMl, 200, 10000);
@@ -392,6 +477,39 @@ int reminderMinutesFromIndex(int index) noexcept {
         case 2: return 60;
         default: return 90;
     }
+}
+
+std::string_view aiSessionStatusLabel(std::string_view status) noexcept {
+    if (status == "awaiting_approval") return "等待确认";
+    if (status == "completed") return "已完成";
+    if (status == "failed") return "失败";
+    if (status == "idle") return "空闲";
+    return "运行中";
+}
+
+std::string formatAiSessionTokens(std::uint64_t inputTokens, std::uint64_t outputTokens) {
+    const std::uint64_t total = inputTokens + outputTokens;
+    if (total == 0) return "0 tok";
+    char buf[64]{};
+    if (total >= 1000000ULL) {
+        std::snprintf(buf, sizeof(buf), "%.1fM tok", static_cast<double>(total) / 1000000.0);
+    } else if (total >= 1000ULL) {
+        std::snprintf(buf, sizeof(buf), "%.1fk tok", static_cast<double>(total) / 1000.0);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%llu tok", static_cast<unsigned long long>(total));
+    }
+    return buf;
+}
+
+std::string formatAiSessionElapsed(std::int64_t seconds) {
+    if (seconds < 0) seconds = 0;
+    if (seconds < 60) return std::to_string(seconds) + "s";
+    const std::int64_t mins = seconds / 60;
+    const std::int64_t secs = seconds % 60;
+    if (mins < 60) {
+        return secs == 0 ? (std::to_string(mins) + "m") : (std::to_string(mins) + "m " + std::to_string(secs) + "s");
+    }
+    return std::to_string(mins / 60) + "h " + std::to_string(mins % 60) + "m";
 }
 
 } // namespace dotisle::cc

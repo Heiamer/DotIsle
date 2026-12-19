@@ -220,6 +220,17 @@ int main(int argc, char** argv) {
             {"q-claude", "claude", "Claude Code", "Max · DPAPI 加密", "剩余 42%", 42, "sk-a••••9f2c · 正常", false},
             {"q-openrouter", "openrouter", "OpenRouter", "API 中转 · DPAPI", "剩余 $18.40", 64, "sk-o••••41e8 · 正常", false},
         };
+        st.live.aiSessions = {
+            {"sess-claude-1", "claude-code", "claude", "claude-sonnet-4-5", "DotIsle", "实现 AI 会话追踪引擎",
+             "等待执行 ctest 审批", "awaiting_approval", 142, 72, 18400, 4200, 42, "5h 剩余 42%", false, 4242, 0, "ap-1"},
+            {"sess-codex-2", "codex", "codex", "gpt-5-codex", "DotIsle", "接入控制中心 IPC",
+             "编写单元测试", "running", 65, 55, 9600, 2100, 78, "5h 剩余 78%", false, 5120, 0, ""},
+        };
+        st.live.aiSessionActiveCount = 2;
+        st.live.aiSessionApprovalCount = 1;
+        st.live.aiSessionUnreadCount = 2;
+        st.live.aiSessionTotalTokens = 34300;
+        st.live.aiSessionWatchPath = "Data/ai-sessions";
         st.live.notificationHistory = {
             {"h-101", "notice", "Mail.OTP", "Mail.OTP", "QQ 邮箱 · 验证码",
              "登录验证码 849206", "点屿已自动提取 6 位验证码，点击灵动岛可直接复制", "2026-12-18", "21:18", "", true},
@@ -280,6 +291,17 @@ int main(int argc, char** argv) {
             {"q-claude", "claude", "Claude Code", "Max · DPAPI 加密", "剩余 16%", 16, "低于 20% 预警阈值", false},
             {"q-relay", "newapi", "New API 中转站", "中转站 · DPAPI", "授权已过期", 0, "请重新验证密钥", true},
         };
+        st.live.aiSessions = {
+            {"sess-claude-dark", "claude-code", "claude", "claude-sonnet-4-5", "DotIsle", "执行数据库迁移脚本",
+             "等待确认 · migrate_v4.sql", "awaiting_approval", 185, 72, 62400, 14800, 16, "剩余 16%", false, 4812, 0, "ap-dark-1"},
+            {"sess-codex-dark", "codex", "codex", "gpt-5-codex", "DotIsle", "重构控制中心主题渲染",
+             "运行单元测试 (9/9)", "running", 96, 54, 51000, 20000, 82, "5h 窗口剩余 82%", false, 5304, 0, ""},
+        };
+        st.live.aiSessionActiveCount = 2;
+        st.live.aiSessionApprovalCount = 1;
+        st.live.aiSessionUnreadCount = 2;
+        st.live.aiSessionTotalTokens = 148200;
+        st.live.aiSessionWatchPath = "Data/ai-sessions";
         st.live.notificationHistory = {
             {"h-201", "notice", "Mail.OTP", "Mail.OTP", "网易 163 邮箱",
              "安全登录验证码 319540", "IMAP 只读提取 · 凭据已由当前 Windows 账户 DPAPI 加密", "2026-12-18", "21:20", "", true},

@@ -10,7 +10,19 @@
 #include <vector>
 
 namespace island {
-enum class Card { music, timer, todo, clock, notice, quota, extension, inbox, clipboard, shelf };
+enum class Card { music, timer, todo, clock, notice, quota, extension, inbox, clipboard, shelf, aiSession };
+struct AiSessionRow {
+    std::wstring id, source, provider, model, workspace, title, stage, status;
+    std::wstring elapsedText, tokenSummary, quotaSummary;
+    float progress = -1.f;
+    float remainingQuotaPct = -1.f;
+    bool unread = false;
+    bool awaitingApproval = false;
+    uint32_t pid = 0;
+    uint64_t hwnd = 0;
+    std::wstring approvalId;
+    bool operator==(const AiSessionRow&) const = default;
+};
 struct ShelfRow {
     std::wstring id, path, displayName, sizeText;
     uint32_t fileCount = 1;
@@ -150,6 +162,9 @@ struct Activity {
     float displayProgress = -1.f;
     bool displayIndeterminate = false;
     std::vector<QuotaRow> quotaRows;
+    std::vector<AiSessionRow> aiSessionRows;
+    unsigned aiSessionActiveCount = 0, aiSessionApprovalCount = 0, aiSessionUnreadCount = 0;
+    std::wstring aiSessionStatus, aiSessionTokenBadge, aiSessionQuotaBadge;
     std::vector<ClipboardRow> clipboardRows;
     bool clipboardPaused = false, clipboardAutoPaste = false;
     unsigned clipboardTotalCount = 0, clipboardPinnedCount = 0;

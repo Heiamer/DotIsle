@@ -36,6 +36,14 @@ struct IslandLiveSnapshot {
     std::vector<NotificationHistoryItem> notificationHistory{};
     int hydrationDrankMl = 0;
     std::vector<AiQuotaReading> aiQuotaReadings{};
+
+    // Live AI Session Monitor snapshot (2A)
+    std::vector<AiSessionItem> aiSessions{};
+    int aiSessionActiveCount = 0;
+    int aiSessionApprovalCount = 0;
+    int aiSessionUnreadCount = 0;
+    std::uint64_t aiSessionTotalTokens = 0;
+    std::string aiSessionWatchPath;
 };
 
 struct IpcResponse {
@@ -71,6 +79,11 @@ struct IpcResponse {
 [[nodiscard]] std::string encodeHydrationRecordRequest();
 [[nodiscard]] std::string encodeAiQuotaConfigureRequest(const AiQuotaMonitorSettings& cfg);
 [[nodiscard]] std::string encodeAiQuotaRefreshRequest();
+[[nodiscard]] std::string encodeAiSessionConfigureRequest(const AiSessionMonitorSettings& cfg);
+[[nodiscard]] std::string encodeAiSessionRefreshRequest();
+[[nodiscard]] std::string encodeAiSessionAckRequest(std::string_view sessionId = {});
+[[nodiscard]] std::string encodeAiSessionDismissRequest(std::string_view sessionId);
+[[nodiscard]] std::string encodeAiSessionListRequest();
 
 // Decodes a v1 newline-delimited JSON response line.
 [[nodiscard]] IpcResponse decodeV1Response(std::string_view line);

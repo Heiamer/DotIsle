@@ -228,6 +228,43 @@ int main() {
     CC_CHECK(remRaw->find("hydration") && remRaw->find("hydration")->find("futureHydrationKey") &&
              remRaw->find("hydration")->find("futureHydrationKey")->asNumber() == 99.0);
 
+    // 8. AiSessionMonitor lossless round-trip + nested unknown key preservation
+    const std::string sessJson = R"json({
+        "AiSessionMonitor": {
+            "enabled": true,
+            "watchDirectoryEnabled": true,
+            "watchPath": "Data/my-sessions",
+            "claudeCode": true,
+            "codex": false,
+            "geminiCli": true,
+            "notifyAwaitingApproval": true,
+            "notifyCompleted": false,
+            "notifyFailed": true,
+            "autoHideCompletedSeconds": 240,
+            "futureSessionKey": "keep-2b-meta"
+        },
+        "FutureTopLevel2B": true
+    })json";
+
+    SettingsStore sessStore;
+    CC_CHECK(sessStore.loadFromJson(sessJson));
+    CC_CHECK(sessStore.settings().aiSessionMonitor.enabled);
+    CC_CHECK(sessStore.settings().aiSessionMonitor.watchPath == "Data/my-sessions");
+    CC_CHECK(!sessStore.settings().aiSessionMonitor.codex);
+    CC_CHECK(sessStore.settings().aiSessionMonitor.autoHideCompletedSeconds == 240);
+
+    sessStore.settings().aiSessionMonitor.codex = true;
+    sessStore.settings().aiSessionMonitor.autoHideCompletedSeconds = 420;
+    const std::string sessSaved = sessStore.toJsonString(false);
+    SettingsStore sessReloaded;
+    CC_CHECK(sessReloaded.loadFromJson(sessSaved));
+    CC_CHECK(sessReloaded.settings().aiSessionMonitor.codex);
+    CC_CHECK(sessReloaded.settings().aiSessionMonitor.autoHideCompletedSeconds == 420);
+    CC_CHECK(sessReloaded.raw().find("FutureTopLevel2B")->asBool() == true);
+    const auto* sessRaw = sessReloaded.raw().find("AiSessionMonitor");
+    CC_CHECK(sessRaw && sessRaw->find("futureSessionKey") &&
+             sessRaw->find("futureSessionKey")->asString() == "keep-2b-meta");
+
     std::cout << "settings_store_test PASSED\n";
     return 0;
 }

@@ -1698,16 +1698,21 @@ void buildIntegrationsPage(
     YGNodeStyleSetFlexDirection(mainRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
     YGNodeStyleSetGap(mainRow, YGGutterAll, 16.0f);
 
-    // --- Left Bento Card: Notification Forwarding & Filter Rules ---
+    // --- Left Bento Column: Notification Rules & Live AI Session Monitor ---
     {
-        YGNodeRef notifCard = yb.addChild(mainRow);
+        YGNodeRef leftCol = yb.addChild(mainRow);
+        YGNodeStyleSetFlexDirection(leftCol, YGFlexDirectionColumn);
+        YGNodeStyleSetGap(leftCol, YGGutterRow, 16.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(leftCol, 1.0f);
+            YGNodeStyleSetFlexBasis(leftCol, 0.0f);
+        }
+
+        // Card 3A-1: Notification Forwarding & Filter Rules
+        YGNodeRef notifCard = yb.addChild(leftCol);
         YGNodeStyleSetFlexDirection(notifCard, YGFlexDirectionColumn);
         setPadding(notifCard, 16.0f, 52.0f, 16.0f, 16.0f);
         YGNodeStyleSetGap(notifCard, YGGutterRow, 10.0f);
-        if (twoCol) {
-            YGNodeStyleSetFlexGrow(notifCard, 1.0f);
-            YGNodeStyleSetFlexBasis(notifCard, 0.0f);
-        }
         {
             LayoutItem card{};
             card.id = "card_notif_rules";
@@ -1800,6 +1805,165 @@ void buildIntegrationsPage(
             YGNodeRef n = yb.addBoundChild(appChips, std::move(chip));
             YGNodeStyleSetWidth(n, 84.0f);
             YGNodeStyleSetHeight(n, 30.0f);
+        }
+
+        // Card 3A-2: Live AI Session Monitor (2A)
+        YGNodeRef sessCard = yb.addChild(leftCol);
+        YGNodeStyleSetFlexDirection(sessCard, YGFlexDirectionColumn);
+        setPadding(sessCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(sessCard, YGGutterRow, 10.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_ai_session_monitor";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "实时 AI 任务与会话追踪";
+            const std::string watchLabel =
+                !state.live.aiSessionWatchPath.empty()
+                    ? state.live.aiSessionWatchPath
+                    : (s.aiSessionMonitor.watchPath.empty() ? "Data/ai-sessions" : s.aiSessionMonitor.watchPath);
+            card.subtitle = "监听路径：" + watchLabel + " · 联动 Token 与 AI 额度";
+            if (!s.aiSessionMonitor.enabled) {
+                card.badge = "已关闭";
+            } else if (state.live.aiSessionActiveCount > 0) {
+                card.badge = std::to_string(state.live.aiSessionActiveCount) + " 活跃 · " +
+                             formatAiSessionTokens(state.live.aiSessionTotalTokens, 0);
+            } else {
+                card.badge = "待命";
+            }
+            card.icon = IconId::Sparkles;
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(sessCard, std::move(card));
+        }
+
+        addSwitch(sessCard, "sw_ai_session_enabled", "启用实时 AI 会话追踪",
+                  "聚合 IPC、本地 JSON 状态目录与 CLI 会话并上岛展示", s.aiSessionMonitor.enabled);
+
+        // Source adapter chips
+        YGNodeRef srcRow = yb.addChild(sessCard);
+        YGNodeStyleSetFlexDirection(srcRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(srcRow, YGWrapWrap);
+        YGNodeStyleSetGap(srcRow, YGGutterAll, 8.0f);
+
+        struct SessionSourceChipMeta {
+            const char* id;
+            const char* label;
+            bool enabled;
+            float w;
+        };
+        const SessionSourceChipMeta sessionSources[] = {
+            {"ai_session_src_watch", "状态目录", s.aiSessionMonitor.watchDirectoryEnabled, 88.0f},
+            {"ai_session_src_claude", "Claude Code", s.aiSessionMonitor.claudeCode, 106.0f},
+            {"ai_session_src_codex", "Codex", s.aiSessionMonitor.codex, 78.0f},
+            {"ai_session_src_gemini", "Gemini CLI", s.aiSessionMonitor.geminiCli, 98.0f},
+        };
+        for (const auto& src : sessionSources) {
+            LayoutItem chip{};
+            chip.id = src.id;
+            chip.kind = LayoutItemKind::FilterChip;
+            chip.interactive = true;
+            chip.active = src.enabled;
+            chip.title = src.label;
+            chip.radius = 15.0f;
+            YGNodeRef n = yb.addBoundChild(srcRow, std::move(chip));
+            YGNodeStyleSetWidth(n, src.w);
+            YGNodeStyleSetHeight(n, 30.0f);
+        }
+
+        addSwitch(sessCard, "sw_ai_session_notify_approval", "等待确认提醒",
+                  "Agent 请求审批或人工确认时立即在灵动岛提醒", s.aiSessionMonitor.notifyAwaitingApproval);
+        addSwitch(sessCard, "sw_ai_session_notify_completed", "任务完成提醒",
+                  "编码或生成任务完成时弹出摘要提醒", s.aiSessionMonitor.notifyCompleted);
+        addSwitch(sessCard, "sw_ai_session_notify_failed", "任务失败提醒",
+                  "会话异常中断或失败时弹出告警提醒", s.aiSessionMonitor.notifyFailed);
+
+        {
+            LayoutItem sl{};
+            sl.id = "slider_ai_session_autohide";
+            sl.kind = LayoutItemKind::ThickSlider;
+            sl.interactive = true;
+            sl.title = "已完成会话自动隐藏";
+            sl.icon = IconId::Clock;
+            sl.value = static_cast<float>(std::min(s.aiSessionMonitor.autoHideCompletedSeconds, 1800));
+            sl.minValue = 0.0f;
+            sl.maxValue = 1800.0f;
+            sl.valueText = s.aiSessionMonitor.autoHideCompletedSeconds <= 0
+                               ? "常驻"
+                               : formatAiSessionElapsed(s.aiSessionMonitor.autoHideCompletedSeconds);
+            sl.radius = theme.radii.sliderTrack;
+            YGNodeRef n = yb.addBoundChild(sessCard, std::move(sl));
+            YGNodeStyleSetHeight(n, 46.0f);
+        }
+
+        // Action buttons row
+        YGNodeRef sessActionRow = yb.addChild(sessCard);
+        YGNodeStyleSetFlexDirection(sessActionRow, YGFlexDirectionRow);
+        YGNodeStyleSetGap(sessActionRow, YGGutterColumn, 8.0f);
+        {
+            LayoutItem btn{};
+            btn.id = "btn_ai_session_refresh";
+            btn.kind = LayoutItemKind::HeroActionButton;
+            btn.interactive = true;
+            btn.title = "刷新会话";
+            btn.icon = IconId::Refresh;
+            btn.radius = 10.0f;
+            YGNodeRef n = yb.addBoundChild(sessActionRow, std::move(btn));
+            YGNodeStyleSetFlexGrow(n, 1.0f);
+            YGNodeStyleSetHeight(n, 34.0f);
+        }
+        {
+            LayoutItem btn{};
+            btn.id = "btn_ai_session_ack_all";
+            btn.kind = LayoutItemKind::HeroActionButton;
+            btn.interactive = true;
+            btn.title = "全部标为已读";
+            btn.icon = IconId::Check;
+            btn.radius = 10.0f;
+            YGNodeRef n = yb.addBoundChild(sessActionRow, std::move(btn));
+            YGNodeStyleSetFlexGrow(n, 1.0f);
+            YGNodeStyleSetHeight(n, 34.0f);
+        }
+
+        // Live AI Session Preview List (up to 4 rows)
+        if (!state.live.aiSessions.empty()) {
+            const std::size_t maxSess = std::min<std::size_t>(state.live.aiSessions.size(), 4);
+            for (std::size_t i = 0; i < maxSess; ++i) {
+                const auto& sess = state.live.aiSessions[i];
+                LayoutItem row{};
+                row.id = "ai_session_row_" + sess.id;
+                row.kind = LayoutItemKind::QuotaSourceRow;
+                row.interactive = true;
+                row.title = (sess.title.empty() ? sess.source : sess.title) +
+                            (sess.workspace.empty() ? "" : (" · " + sess.workspace));
+                std::string sub = sess.model.empty() ? sess.source : sess.model;
+                if (!sess.stage.empty()) sub += " · " + sess.stage;
+                sub += " · " + formatAiSessionTokens(sess.inputTokens, sess.outputTokens);
+                if (sess.quotaRemainingPct >= 0) {
+                    sub += " · 余量 " + std::to_string(sess.quotaRemainingPct) + "%";
+                }
+                row.subtitle = std::move(sub);
+                row.badge = std::string(aiSessionStatusLabel(sess.status));
+                row.value = (sess.progress >= 0) ? static_cast<float>(sess.progress)
+                                                 : (sess.status == "completed" ? 100.0f : 50.0f);
+                row.danger = (sess.status == "failed" || sess.status == "awaiting_approval");
+                row.active = (sess.status == "running" || sess.status == "completed");
+                row.icon = IconId::Sparkles;
+                row.radius = 12.0f;
+                YGNodeRef n = yb.addBoundChild(sessCard, std::move(row));
+                YGNodeStyleSetHeight(n, 54.0f);
+            }
+        } else {
+            LayoutItem row{};
+            row.id = "ai_session_row_empty";
+            row.kind = LayoutItemKind::QuotaSourceRow;
+            row.title = "暂无活跃 AI 编码会话";
+            row.subtitle = "向 Data/ai-sessions/ 写入 JSON 或调用 aiSessionReport IPC 即可实时上岛";
+            row.badge = s.aiSessionMonitor.enabled ? "监听中" : "已关闭";
+            row.value = s.aiSessionMonitor.enabled ? 100.0f : 0.0f;
+            row.active = s.aiSessionMonitor.enabled;
+            row.icon = IconId::Sparkles;
+            row.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(sessCard, std::move(row));
+            YGNodeStyleSetHeight(n, 52.0f);
         }
     }
 

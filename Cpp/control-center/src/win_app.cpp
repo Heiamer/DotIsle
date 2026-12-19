@@ -33,7 +33,8 @@ WinApp::WinApp()
               }
               const auto resp = ipc_.sendCommand(command, JsonValue(nullptr));
               if (resp.success && (command == "historyMarkAllRead" || command == "hydrationRecord" ||
-                                   command == "notificationRecheck" || command == "aiQuotaRefresh")) {
+                                   command == "notificationRecheck" || command == "aiQuotaRefresh" ||
+                                   command == "aiSessionRefresh")) {
                   applyStateSnapshot(resp.payload, state_.live, state_.store);
               }
           },
