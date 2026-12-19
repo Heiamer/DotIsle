@@ -14,6 +14,7 @@ namespace {
 
 void testOverviewControlsAndRoles() {
     ControlCenterState state{};
+    state.store.settings().language = "zh-CN";
     state.activePage = PageId::Overview;
     state.store.settings().alwaysOnTop = true;
     state.store.settings().hideWhenFullscreen = false;
@@ -90,6 +91,7 @@ void testOverviewControlsAndRoles() {
 
 void testSystemPageSwitchesAndStatusBanner() {
     ControlCenterState state{};
+    state.store.settings().language = "zh-CN";
     state.activePage = PageId::System;
     state.store.settings().autoStart = true;
     state.systemStatusBanner = "诊断快照已导出至 Logs 目录";
@@ -165,6 +167,7 @@ void testFocusLookupAndHitTesting() {
 
 void testLiveRegionDiffAndDeduplication() {
     ControlCenterState state{};
+    state.store.settings().language = "zh-CN";
     state.activePage = PageId::System;
     const ThemeTokens theme = makeTheme(state.themeMode);
 

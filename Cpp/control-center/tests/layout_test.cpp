@@ -448,6 +448,7 @@ int main() {
         // 10d. Verify "特大 4×4" only appears when widget kind supportsLarge
         {
             ControlCenterState st{};
+            st.store.settings().language = "zh-CN";
             st.viewportWidth = 1200.0f;
             st.viewportHeight = 820.0f;
             st.activePage = PageId::Widgets;
