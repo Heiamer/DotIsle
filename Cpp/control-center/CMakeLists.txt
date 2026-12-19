@@ -36,6 +36,7 @@ add_library(control_center_core STATIC
   src/integrations_model.cpp
   src/multi_monitor_plugin_model.cpp
   src/productivity_model.cpp
+  src/calendar_sync_model.cpp
   src/system_model.cpp
   src/widget_catalog.cpp
   src/settings_store.cpp
@@ -112,6 +113,7 @@ if(BUILD_TESTING)
       config_backup_test
       multi_monitor_plugin_test
       productivity_model_test
+      calendar_sync_model_test
       i18n_test
       text_input_test)
     add_executable(${test_name} "tests/${test_name}.cpp")
@@ -125,5 +127,5 @@ if(BUILD_TESTING)
     add_test(NAME ${test_name} COMMAND ${test_name} WORKING_DIRECTORY "${DOTISLE_REPO_ROOT}")
   endforeach()
   add_dependencies(controller_test render_cache_test async_bridge_test text_input_test)
-  add_dependencies(runtime_bridge_test config_backup_test multi_monitor_plugin_test productivity_model_test i18n_test)
+  add_dependencies(runtime_bridge_test config_backup_test multi_monitor_plugin_test productivity_model_test calendar_sync_model_test i18n_test)
 endif()

@@ -238,7 +238,7 @@ int main(int argc, char** argv) {
         st.activePage = PageId::Integrations;
         st.themeMode = ThemeMode::Light;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 3280.0f;
+        st.viewportHeight = 3820.0f;
         st.live.connected = true;
         st.live.pluginsDirectory = R"(C:\Users\DotIsle\AppData\Local\DotIsle\Data\plugins)";
         st.live.pluginManifests = {
@@ -365,6 +365,31 @@ int main(int argc, char** argv) {
         st.live.unreadInbox.systemUnread = 2;
         st.live.unreadInbox.mailUnread = 1;
         st.live.unreadInbox.pluginUnread = 1;
+        st.live.calendarSync.enabledSourceCount = 2;
+        st.live.calendarSync.totalEventCount = 4;
+        st.live.calendarSync.pendingTodoCount = 3;
+        st.live.calendarSync.activeReminder = CalendarReminderSummary{
+            .uid = "mtg-arch",
+            .occurrenceId = "mtg-arch@1766064330",
+            .sourceId = "work-ics",
+            .sourceName = "飞书工作日历",
+            .colorHex = "#2563EB",
+            .summary = "DotIsle v5.7 发布评审会",
+            .location = "线上会议",
+            .meetingUrl = "https://vc.feishu.cn/j/88442211",
+            .meetingPlatform = "飞书会议",
+            .startUtcSec = 1766064330,
+            .endUtcSec = 1766066130,
+            .secondsUntilStart = 330,
+            .countdownText = "05:30",
+            .timeRangeText = "14:30 - 15:00",
+        };
+        st.live.calendarSync.sources = {
+            {"work-ics", "飞书工作日历", "IcsUrl", "https://calendar.example.com/work.ics", true, "#2563EB", 30, "", "",
+             1766064000, "", 3, 2},
+            {"icloud-caldav", "个人 iCloud 日历", "CalDav", "https://caldav.icloud.com/home/", true, "#10B981", 30,
+             "alice@example.com", "${CALDAV_PASS}", 1766064000, "", 1, 1},
+        };
 
         auto& s = st.store.settings();
         s.notificationsEnabled = true;
@@ -394,6 +419,12 @@ int main(int argc, char** argv) {
         s.mailExtensionEnabled = true;
         s.verificationCodeEnabled = true;
         s.todoRemindersEnabled = true;
+        s.calendarSync.enabled = true;
+        s.calendarSync.reminderLeadMinutes = 10;
+        s.calendarSync.syncIntervalMinutes = 30;
+        s.calendarSync.showTodos = true;
+        s.calendarSync.oneClickJoinEnabled = true;
+        s.calendarSync.sources = st.live.calendarSync.sources;
         writePreview("preview-integrations-light.svg", st);
     }
 
@@ -403,7 +434,7 @@ int main(int argc, char** argv) {
         st.activePage = PageId::Integrations;
         st.themeMode = ThemeMode::Dark;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 3280.0f;
+        st.viewportHeight = 3820.0f;
         st.live.connected = true;
         st.live.pluginsDirectory = R"(D:\Apps\DotIsle\Data\plugins)";
         st.live.pluginManifests = {
@@ -527,6 +558,31 @@ int main(int argc, char** argv) {
         st.live.unreadInbox.systemUnread = 1;
         st.live.unreadInbox.mailUnread = 1;
         st.live.unreadInbox.pluginUnread = 1;
+        st.live.calendarSync.enabledSourceCount = 2;
+        st.live.calendarSync.totalEventCount = 5;
+        st.live.calendarSync.pendingTodoCount = 2;
+        st.live.calendarSync.activeReminder = CalendarReminderSummary{
+            .uid = "mtg-night",
+            .occurrenceId = "mtg-night@1766065000",
+            .sourceId = "team-ics",
+            .sourceName = "研发团队订阅",
+            .colorHex = "#6EA8FF",
+            .summary = "夜间自动化构建与 UI 验收",
+            .location = "腾讯会议",
+            .meetingUrl = "https://meeting.tencent.com/dm/123456789",
+            .meetingPlatform = "腾讯会议",
+            .startUtcSec = 1766065000,
+            .endUtcSec = 1766066800,
+            .secondsUntilStart = 210,
+            .countdownText = "03:30",
+            .timeRangeText = "21:30 - 22:00",
+        };
+        st.live.calendarSync.sources = {
+            {"team-ics", "研发团队订阅", "IcsUrl", "https://calendar.example.com/team.ics", true, "#6EA8FF", 15, "", "",
+             1766064100, "", 4, 2},
+            {"local-todo", "本地项目计划", "LocalIcsFile", "Data/project-plan.ics", true, "#10B981", 15, "", "",
+             1766064100, "", 1, 0},
+        };
 
         auto& s = st.store.settings();
         s.settingsTheme = "Dark";
@@ -558,6 +614,12 @@ int main(int argc, char** argv) {
         s.mailExtensionEnabled = true;
         s.verificationCodeEnabled = true;
         s.todoRemindersEnabled = true;
+        s.calendarSync.enabled = true;
+        s.calendarSync.reminderLeadMinutes = 15;
+        s.calendarSync.syncIntervalMinutes = 15;
+        s.calendarSync.showTodos = true;
+        s.calendarSync.oneClickJoinEnabled = true;
+        s.calendarSync.sources = st.live.calendarSync.sources;
         writePreview("preview-integrations-dark.svg", st);
     }
 
