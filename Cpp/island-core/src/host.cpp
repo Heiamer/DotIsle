@@ -1,4 +1,5 @@
 #include "host.h"
+#include "startup_signature_win32.h"
 #include "a11y_policy.h"
 #include "i18n.h"
 #include "accessible_palette.h"
@@ -568,6 +569,7 @@ struct Host {
     BottomHint bottom;
     TaskbarHost taskbar;
     SideDockHost sideDock;
+    startup::StartupSignatureOverlay startupSignature;
     int snapPreviewEdge = 0; // -1 左边缘预览, +1 右边缘预览, 0 无
     double snapPreviewYRatio = 0.45;
     bool snapPreviewTop = false; // 从侧边拖回屏幕顶部时显示蓝色预定位轮廓框
@@ -3380,6 +3382,21 @@ struct Host {
             return;
         }
         refreshActivity(false);
+        {
+            startup::LaunchContext launchCtx{};
+            launchCtx.standalone = standalone;
+            launchCtx.isTestPipe = settings.name.starts_with(L"LyricIsland.Settings.test.");
+            launchCtx.skipEnvSet = environment(L"DOTISLE_SKIP_STARTUP") == L"1";
+            int argc = 0;
+            std::unique_ptr<LPWSTR, decltype(&LocalFree)> argv(CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
+            for (int i = 1; argv && i < argc; ++i) {
+                const std::wstring_view opt(argv.get()[i]);
+                if (opt == L"--warm") launchCtx.warmLaunch = true;
+                if (opt == L"--module-check") launchCtx.moduleCheck = true;
+            }
+            const bool motionHint = frame.activity ? frame.activity->animation : true;
+            startupSignature.tryStart(settings.data, launchCtx, motionHint);
+        }
         WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
         if (!settings.name.starts_with(L"LyricIsland.Settings.test.")) {
             clipboardListenerActive = (AddClipboardFormatListener(window) != FALSE);
@@ -3428,6 +3445,7 @@ struct Host {
             icon.hWnd = nullptr;
         }
         quick.close();
+        startupSignature.destroy();
         bottom.clear();
         taskbar.clear(true);
         sideDock.clear(true);
@@ -3461,6 +3479,7 @@ struct Host {
         if (!timer) throw HRESULT_FROM_WIN32(GetLastError());
         auto last = Clock::now(), sample = last, probe = last, next = last;
         auto tbNext = last, sdNext = last, tbLast = last, sdLast = last;
+        auto sigNext = last;
         float cpu = 0, total = 0;
         unsigned frames = 0;
         bool animate = true;
@@ -3488,6 +3507,10 @@ struct Host {
                              SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
             }
             auto now = Clock::now();
+            if (startupSignature.active() && now >= sigNext) {
+                startupSignature.tickAndRender();
+                sigNext = now + std::chrono::nanoseconds(8333333);
+            }
             const auto& pcfgNow = frame.activity->persistent;
             if (hoverEntering &&
                 now - hoverEnterAt >= std::chrono::milliseconds(std::clamp(pcfgNow.hoverExpandDelayMs, 150, 600))) {
@@ -4543,13 +4566,15 @@ struct Host {
             const bool sidePaced = mainHiddenForSide && sideShown && sdAnimate;
             const bool tbPaced = mainHiddenForTaskbar && tbShown && tbAnimate;
             const bool retryPaced = !renderBreaker.isTripped() && renderRetry > now;
-            const bool paced = mainPaced || sidePaced || tbPaced || retryPaced;
+            const bool sigPaced = startupSignature.active();
+            const bool paced = mainPaced || sidePaced || tbPaced || retryPaced || sigPaced;
             if (paced) {
                 Clock::time_point waitDeadline = Clock::time_point::max();
                 if (mainPaced) waitDeadline = std::min(waitDeadline, next);
                 if (sidePaced) waitDeadline = std::min(waitDeadline, sdNext);
                 if (tbPaced) waitDeadline = std::min(waitDeadline, tbNext);
                 if (retryPaced) waitDeadline = std::min(waitDeadline, renderRetry);
+                if (sigPaced) waitDeadline = std::min(waitDeadline, sigNext);
                 LARGE_INTEGER due{};
                 due.QuadPart = -std::max<INT64>(
                     1, std::chrono::duration_cast<std::chrono::nanoseconds>(waitDeadline - Clock::now()).count() / 100);
