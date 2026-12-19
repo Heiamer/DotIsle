@@ -694,6 +694,53 @@ void buildIslandCorePage(
     }
     addSwitch(swCol2, "sw_zh_twoline", "中文双行排版", "长句歌词自动优雅折行显示", s.chineseTwoLine);
     addSwitch(swCol2, "sw_reduce_motion", "减少动态效果", "降低弹性形变幅度以减轻视觉疲劳", s.reduceMotion);
+
+    // 5. Full-Width Bottom Bento Card: System Volume/Brightness HUD & Island Quick Controls
+    YGNodeRef hudCard = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(hudCard, YGFlexDirectionColumn);
+    setPadding(hudCard, 16.0f, 48.0f, 16.0f, 14.0f);
+    YGNodeStyleSetGap(hudCard, YGGutterRow, 12.0f);
+    {
+        LayoutItem card{};
+        card.id = "card_system_hud";
+        card.kind = LayoutItemKind::BentoCard;
+        card.title = "系统 HUD 与快捷控制";
+        card.subtitle = "在灵动岛中接管系统音量/亮度调节，并启用岛内快捷控制面板";
+        card.radius = theme.radii.bentoCard;
+        yb.bindExisting(hudCard, std::move(card));
+    }
+
+    YGNodeRef hudGrid = yb.addChild(hudCard);
+    YGNodeStyleSetFlexDirection(hudGrid, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(hudGrid, YGGutterAll, 14.0f);
+
+    YGNodeRef hudSwitchCol = yb.addChild(hudGrid);
+    YGNodeStyleSetFlexDirection(hudSwitchCol, YGFlexDirectionColumn);
+    YGNodeStyleSetGap(hudSwitchCol, YGGutterRow, 6.0f);
+    if (twoCol) {
+        YGNodeStyleSetFlexGrow(hudSwitchCol, 1.0f);
+        YGNodeStyleSetFlexBasis(hudSwitchCol, 0.0f);
+    }
+    addSwitch(hudSwitchCol, "sw_volume_hud", "音量 HUD 接管", "调节系统音量或静音时在灵动岛弹出交互滑条",
+              s.volumeHudEnabled);
+    addSwitch(hudSwitchCol, "sw_brightness_hud", "亮度 HUD 接管", "支持笔记本 WMI 与外接显示器 DDC/CI 亮度同步",
+              s.brightnessHudEnabled);
+    addSwitch(hudSwitchCol, "sw_quick_controls", "岛内快捷控制面板", "在灵动岛轮播中提供音量、亮度、静音与免打扰控制",
+              s.quickControlsEnabled);
+
+    YGNodeRef hudSliderCol = yb.addChild(hudGrid);
+    YGNodeStyleSetFlexDirection(hudSliderCol, YGFlexDirectionColumn);
+    YGNodeStyleSetGap(hudSliderCol, YGGutterRow, 11.0f);
+    if (twoCol) {
+        YGNodeStyleSetFlexGrow(hudSliderCol, 1.0f);
+        YGNodeStyleSetFlexBasis(hudSliderCol, 0.0f);
+    }
+    addSlider(hudSliderCol, "slider_hud_duration", "HUD 停留时长", IconId::Opacity,
+              static_cast<float>(s.hudDurationMs), 800.0f, 8000.0f,
+              std::to_string(s.hudDurationMs) + " ms");
+    addSlider(hudSliderCol, "slider_hud_step", "滚轮调节步进", IconId::Width,
+              static_cast<float>(s.hudStepPercent), 1.0f, 20.0f,
+              std::to_string(s.hudStepPercent) + "%");
 }
 
 int widgetSizeIndex(std::string_view size) {

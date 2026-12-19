@@ -872,6 +872,22 @@ struct Host {
             return L"extension2";
         case Control::extensionFourth:
             return L"extension3";
+        case Control::hudMute:
+            return L"hudMute";
+        case Control::hudSlider:
+            return L"hudSlider";
+        case Control::quickVolumeMute:
+            return L"quickVolumeMute";
+        case Control::quickVolumeSlider:
+            return L"quickVolumeSlider";
+        case Control::quickBrightnessSlider:
+            return L"quickBrightnessSlider";
+        case Control::quickToggleMute:
+            return L"quickToggleMute";
+        case Control::quickToggleDnd:
+            return L"quickToggleDnd";
+        case Control::quickToggleMic:
+            return L"quickToggleMic";
         default:
             return L"surface";
         }
@@ -917,6 +933,20 @@ struct Host {
             return L"快速添加待办";
         case Control::residentCenter:
             return L"打开控制中心";
+        case Control::hudMute:
+        case Control::quickVolumeMute:
+        case Control::quickToggleMute:
+            return card.systemMuted ? L"取消静音" : L"静音";
+        case Control::hudSlider:
+            return card.hudKind == hud::Kind::Brightness ? L"屏幕亮度" : L"系统音量";
+        case Control::quickVolumeSlider:
+            return L"系统音量";
+        case Control::quickBrightnessSlider:
+            return L"屏幕亮度";
+        case Control::quickToggleDnd:
+            return card.dndEnabled ? L"关闭免打扰" : L"开启免打扰";
+        case Control::quickToggleMic:
+            return card.residentMicMuted ? L"取消麦克风静音" : L"静音麦克风";
         case Control::extensionFirst:
         case Control::extensionSecond:
         case Control::extensionThird:
@@ -1975,6 +2005,26 @@ struct Host {
         wheel %= WHEEL_DELTA;
         if (!steps) return;
         const auto& card = *frame.activity;
+        if (card.card == Card::notice && card.hudKind != hud::Kind::None) {
+            if (card.hudKind == hud::Kind::Volume)
+                settings.send(L"hudAdjustVolume", {}, static_cast<double>(steps));
+            else if (card.hudKind == hud::Kind::Brightness)
+                settings.send(L"hudAdjustBrightness", {}, static_cast<double>(steps));
+            dirty = true;
+            return;
+        }
+        if (settings.tier == 2 && card.card == Card::quickControls) {
+            if (frame.hover == Control::quickVolumeSlider || frame.hover == Control::quickVolumeMute) {
+                settings.send(L"hudAdjustVolume", {}, static_cast<double>(steps));
+                dirty = true;
+                return;
+            }
+            if (frame.hover == Control::quickBrightnessSlider && card.brightnessSupported) {
+                settings.send(L"hudAdjustBrightness", {}, static_cast<double>(steps));
+                dirty = true;
+                return;
+            }
+        }
         if (settings.tier == 2 && card.card == Card::todo && card.todoRows.size() > 3) {
             int maxScroll = static_cast<int>(card.todoRows.size()) - 3;
             frame.todoScroll = std::clamp(frame.todoScroll + (steps > 0 ? -1 : 1), 0, maxScroll);
@@ -2126,7 +2176,9 @@ struct Host {
                      Satellite::contains(frame.width, xpos, ypos);
         if (!inMain && !inSat && frame.pressed == Control::none && !dragging && !frame.hiddenStrip) return;
         auto hit = Control::surface;
-        if (settings.tier == 2 && frame.height > 154) {
+        if (card.card == Card::notice && card.hudKind != hud::Kind::None) {
+            hit = ActivityLayout::hitHud(frame.width, frame.height, xpos, ypos, card.hudKind);
+        } else if (settings.tier == 2 && frame.height > 154) {
             if (!music)
                 hit = ActivityLayout::hit(card, frame.width, frame.height, xpos, ypos);
             else
@@ -2202,6 +2254,22 @@ struct Host {
             grab = down = {GET_X_LPARAM(param), GET_Y_LPARAM(param)};
             ClientToScreen(window, &down);
             frame.pressed = hit;
+            if (hit == Control::hudSlider || hit == Control::quickVolumeSlider ||
+                (hit == Control::quickBrightnessSlider && card.brightnessSupported)) {
+                frame.hudDragging = true;
+                if (hit == Control::hudSlider) settings.send(L"hudInteractStart");
+                const auto track = hit == Control::hudSlider
+                                       ? hud::HudCapsuleMetrics::sliderTrackBox(frame.width, frame.height)
+                                       : (hit == Control::quickVolumeSlider
+                                              ? hud::QuickControlsMetrics::volumeTrackBox(frame.width)
+                                              : hud::QuickControlsMetrics::brightnessTrackBox(frame.width));
+                const int lvl = hud::levelFromSliderX(track, xpos);
+                const bool isBri = (hit == Control::quickBrightnessSlider) ||
+                                   (hit == Control::hudSlider && card.hudKind == hud::Kind::Brightness);
+                frame.hudDisplayLevel = static_cast<float>(lvl);
+                settings.send(isBri ? L"hudSetBrightness" : L"hudSetVolume", std::to_wstring(lvl),
+                              hit == Control::hudSlider ? 1.0 : 0.0);
+            }
             pressedPluginAction = pluginActionKey(card, hit);
             pressedActionMenu = settings.tier == 2 && frame.height > 154 && card.card != Card::notice &&
                                 hit == Control::surface &&
@@ -2426,6 +2494,22 @@ struct Host {
                 hoverEnterAt = Clock::now();
             }
         }
+        if (frame.pressed == Control::hudSlider || frame.pressed == Control::quickVolumeSlider ||
+            (frame.pressed == Control::quickBrightnessSlider && card.brightnessSupported)) {
+            const auto track = frame.pressed == Control::hudSlider
+                                   ? hud::HudCapsuleMetrics::sliderTrackBox(frame.width, frame.height)
+                                   : (frame.pressed == Control::quickVolumeSlider
+                                          ? hud::QuickControlsMetrics::volumeTrackBox(frame.width)
+                                          : hud::QuickControlsMetrics::brightnessTrackBox(frame.width));
+            const int lvl = hud::levelFromSliderX(track, xpos);
+            const bool isBri = (frame.pressed == Control::quickBrightnessSlider) ||
+                               (frame.pressed == Control::hudSlider && card.hudKind == hud::Kind::Brightness);
+            frame.hudDisplayLevel = static_cast<float>(lvl);
+            settings.send(isBri ? L"hudSetBrightness" : L"hudSetVolume", std::to_wstring(lvl),
+                          frame.pressed == Control::hudSlider ? 1.0 : 0.0);
+            dirty = true;
+            if (message != WM_LBUTTONUP) return;
+        }
         if (frame.pressed == Control::seek) {
             float left = card.panel ? card.panel->boxes[6].left + 4 : layout.railLeft;
             float length = card.panel ? card.panel->boxes[6].width - 8 : layout.railWidth;
@@ -2478,6 +2562,12 @@ struct Host {
             return;
         }
         pressedStripExpandable = false;
+        if (pressed == Control::hudSlider || pressed == Control::quickVolumeSlider ||
+            pressed == Control::quickBrightnessSlider) {
+            frame.hudDragging = false;
+            if (pressed == Control::hudSlider) settings.send(L"hudInteractEnd");
+            return;
+        }
         if (pressed == Control::seek) {
             if (media) media->enqueue(pressed, *frame.live, frame.progress * frame.duration);
             SetEvent(settings.wake.get());
@@ -2575,6 +2665,19 @@ struct Host {
                 audio(0, true);
             else
                 action(8);
+            break;
+        case Control::hudMute:
+            settings.send(L"hudToggleMute", {}, 1.0);
+            break;
+        case Control::quickVolumeMute:
+        case Control::quickToggleMute:
+            settings.send(L"hudToggleMute", {}, 0.0);
+            break;
+        case Control::quickToggleDnd:
+            settings.send(L"toggleDnd");
+            break;
+        case Control::quickToggleMic:
+            settings.send(L"toggleMicMute");
             break;
         case Control::surface:
             if (settings.tier == 2 && card.card == Card::extension && card.id.starts_with(L"api:") &&
@@ -3871,9 +3974,22 @@ struct Host {
                     }
                     if (!pending) compact = desired;
                     settings.compactTarget = compact;
-                    const bool isCompactOsd =
-                        card.card == Card::notice && card.device == DeviceKind::none && card.detail == L"系统状态";
-                    const bool isCompactDevice = card.card == Card::notice && card.device != DeviceKind::none;
+                    const bool isInteractiveHud = card.card == Card::notice && card.hudKind != hud::Kind::None;
+                    const bool isCompactOsd = !isInteractiveHud && card.card == Card::notice &&
+                                              card.device == DeviceKind::none && card.detail == L"系统状态";
+                    const bool isCompactDevice =
+                        !isInteractiveHud && card.card == Card::notice && card.device != DeviceKind::none;
+                    if (isInteractiveHud && !frame.hudDragging) {
+                        const float targetLvl = static_cast<float>(std::clamp(card.hudLevel, 0, 100));
+                        const float diff = targetLvl - frame.hudDisplayLevel;
+                        if (std::abs(diff) > 0.08f && dt > 0.f) {
+                            const float alpha = 1.f - std::exp(-std::clamp(dt, 0.f, 0.25f) * 20.f);
+                            frame.hudDisplayLevel += diff * alpha;
+                            dirty = true;
+                        } else {
+                            frame.hudDisplayLevel = targetLvl;
+                        }
+                    }
                     // 常驻模式：在纯待机收起态下应用 InlineStrip 展开长条或 EdgePeekTop 微光条
                     const bool mediaPlayingNow =
                         (card.card == Card::music && frame.playing && frame.live && !frame.live->key.empty());
@@ -3957,16 +4073,19 @@ struct Host {
                     const bool isEdgePeekTop = (frame.persistentShape == persistent::Shape::EdgePeekTop);
                     const bool isInlineThin = (frame.persistentShape == persistent::Shape::TierS_Strip &&
                                                card.persistent.stripStyle == persistent::StripStyle::Inline);
-                    double destination = frame.hiddenStrip ? 56.
-                                                           : (isEdgePeekTop ? 120.
-                                                                            : (isCompactOsd      ? 220.
-                                                                               : isCompactDevice ? 276.
-                                                                               : tier            ? 404.
-                                                                                                 : compact));
+                    double destination = frame.hiddenStrip
+                                             ? 56.
+                                             : (isEdgePeekTop ? 120.
+                                                              : (isInteractiveHud  ? hud::HudCapsuleMetrics::kWidth
+                                                                 : isCompactOsd    ? 220.
+                                                                 : isCompactDevice ? 276.
+                                                                 : tier            ? 404.
+                                                                                   : compact));
                     double depth = frame.hiddenStrip
                                        ? 5.
                                        : (isEdgePeekTop ? 6.
-                                                        : (isCompactOsd                ? 44.
+                                                        : (isInteractiveHud            ? hud::HudCapsuleMetrics::kHeight
+                                                           : isCompactOsd              ? 44.
                                                            : isCompactDevice           ? 48.
                                                            : tier == 2                 ? 168.
                                                            : tier == 1                 ? 92.
@@ -3977,7 +4096,8 @@ struct Host {
                             ? 2.5
                             : (isEdgePeekTop
                                    ? 3.
-                                   : (isCompactOsd      ? 22.
+                                   : (isInteractiveHud  ? hud::HudCapsuleMetrics::kRadius
+                                      : isCompactOsd    ? 22.
                                       : isCompactDevice ? 24.
                                       : tier            ? std::min<double>(card.radius, depth / 2)
                                                         : std::min<double>(isInlineThin ? 17.0

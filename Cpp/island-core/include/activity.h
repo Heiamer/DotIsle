@@ -2,6 +2,7 @@
 #include "persistent.h"
 #include "idle_fallback.h"
 #include "clipboard.h"
+#include "system_hud.h"
 #include <string>
 #include <array>
 #include <cstdint>
@@ -10,7 +11,7 @@
 #include <vector>
 
 namespace island {
-enum class Card { music, timer, todo, clock, notice, quota, extension, inbox, clipboard, shelf };
+enum class Card { music, timer, todo, clock, notice, quota, extension, inbox, clipboard, shelf, quickControls };
 struct ShelfRow {
     std::wstring id, path, displayName, sizeText;
     uint32_t fileCount = 1;
@@ -28,7 +29,7 @@ struct ExtensionBlock {
     float value = 0;
     bool operator==(const ExtensionBlock&) const = default;
 };
-enum class DeviceKind { none, headphones, speaker, gamepad, mouse, keyboard, phone, volume, usb };
+enum class DeviceKind { none, headphones, speaker, gamepad, mouse, keyboard, phone, volume, usb, brightness };
 struct Motion {
     std::optional<std::array<double, 4>> curve;
     double duration = 480, collapse = 440, stiffness = 380, damping = 28, mass = 0.8;
@@ -159,6 +160,17 @@ struct Activity {
     size_t shelfMaxItems = 20;
     bool shelfPersist = false;
     std::wstring shelfStatus;
+    hud::Config hudConfig{};
+    hud::Kind hudKind = hud::Kind::None;
+    int hudLevel = 0;
+    bool hudMuted = false;
+    int systemVolume = -1;
+    bool systemMuted = false;
+    bool volumeSupported = false;
+    int systemBrightness = -1;
+    bool brightnessSupported = false;
+    std::wstring brightnessBackend;
+    bool dndEnabled = false;
     unsigned todoDoneCount = 0, todoTotalCount = 0;
     bool timerIndefinite = false;
     unsigned residentPage = 0;

@@ -228,6 +228,38 @@ int main() {
     CC_CHECK(remRaw->find("hydration") && remRaw->find("hydration")->find("futureHydrationKey") &&
              remRaw->find("hydration")->find("futureHydrationKey")->asNumber() == 99.0);
 
+    // 8. System Volume/Brightness HUD & Quick Controls round-trip and clamping
+    {
+        const std::string hudJson = R"json({
+            "VolumeHudEnabled": false,
+            "BrightnessHudEnabled": true,
+            "HudDurationMs": 3600,
+            "HudStepPercent": 8,
+            "QuickControlsEnabled": false
+        })json";
+        SettingsStore hudStore;
+        CC_CHECK(hudStore.loadFromJson(hudJson));
+        CC_CHECK(!hudStore.settings().volumeHudEnabled);
+        CC_CHECK(hudStore.settings().brightnessHudEnabled);
+        CC_CHECK(hudStore.settings().hudDurationMs == 3600);
+        CC_CHECK(hudStore.settings().hudStepPercent == 8);
+        CC_CHECK(!hudStore.settings().quickControlsEnabled);
+
+        hudStore.settings().hudDurationMs = 99999;
+        hudStore.settings().hudStepPercent = 0;
+        hudStore.syncToRaw();
+        CC_CHECK(hudStore.settings().hudDurationMs == 8000);
+        CC_CHECK(hudStore.settings().hudStepPercent == 1);
+
+        const std::string serialized = hudStore.toJsonString(false);
+        SettingsStore hudReloaded;
+        CC_CHECK(hudReloaded.loadFromJson(serialized));
+        CC_CHECK(hudReloaded.settings().hudDurationMs == 8000);
+        CC_CHECK(hudReloaded.settings().hudStepPercent == 1);
+        CC_CHECK(!hudReloaded.settings().volumeHudEnabled);
+        CC_CHECK(!hudReloaded.settings().quickControlsEnabled);
+    }
+
     std::cout << "settings_store_test PASSED\n";
     return 0;
 }

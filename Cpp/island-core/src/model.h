@@ -15,6 +15,8 @@
 #include "weather.h"
 #include "clipboard.h"
 #include "shelf.h"
+#include "system_hud.h"
+#include "system_hud_win32.h"
 #include <map>
 #include <mutex>
 #include <thread>
@@ -124,6 +126,21 @@ private:
     std::vector<Text> components;
     bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false, updateChecked = false;
     shelf::ShelfStore shelfStore;
+    hud::StateMachine hudState;
+    hud::Win32VolumeController volumeController;
+    hud::Win32BrightnessController brightnessController;
+    struct PendingVolumeEvent {
+        bool dirty = false;
+        int level = 0;
+        bool muted = false;
+        bool fromSelf = false;
+    };
+    std::mutex hudEventLock;
+    PendingVolumeEvent pendingVolumeEvent;
+    ULONGLONG nextBrightnessPoll = 0;
+    hud::Config readHudConfig() const;
+    void syncHudConfig();
+    Object systemControlsSnapshot() const;
     bool shelfDragActive = false;
     Text shelfPrevSelected;
     struct ShelfTransferResult {

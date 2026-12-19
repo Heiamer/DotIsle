@@ -1397,6 +1397,99 @@ struct Renderer::Resources {
             return;
         }
 
+        // 1.5 交互式系统音量/亮度 HUD 胶囊（300×48 DIP：左图标可点静音，中平滑进度滑条可拖拽/滚轮，右百分比）
+        if (card.hudKind != hud::Kind::None) {
+            const bool isVol = (card.hudKind == hud::Kind::Volume);
+            const bool muted = isVol && card.hudMuted;
+            const float level = muted ? 0.f : std::clamp(frame.hudDisplayLevel, 0.f, 1.f);
+            const auto iconR = hud::HudCapsuleMetrics::iconBox(w, h);
+            const auto sliderR = hud::HudCapsuleMetrics::sliderTrack(w, h);
+            const auto valR = hud::HudCapsuleMetrics::valueBox(w, h);
+
+            const bool iconHover = isVol && frame.hover == Control::hudMute;
+            const bool iconPress = isVol && frame.pressed == Control::hudMute;
+            const bool sliderActive =
+                frame.hudDragging || frame.hover == Control::hudSlider || frame.pressed == Control::hudSlider;
+
+            // Left icon tile
+            const unsigned accent = muted ? 0xff453au : (isVol ? 0x30d158u : 0xfbbf24u);
+            ink->SetColor(ColorF(muted ? 0xff453au : 0xffffffu));
+            ink->SetOpacity(iconPress ? 0.28f : (iconHover ? 0.22f : (muted ? 0.18f : 0.12f)));
+            dc->FillRoundedRectangle(
+                RoundedRect(RectF(iconR.left, iconR.top, iconR.right(), iconR.bottom()), 10.f, 10.f), ink.Get());
+
+            const float icx = iconR.left + iconR.width * 0.5f;
+            const float icy = iconR.top + iconR.height * 0.5f;
+            ink->SetColor(ColorF(muted ? 0xff6961u : (isVol ? 0xffffffu : 0xfbbf24u)));
+            ink->SetOpacity(1.f);
+            if (isVol) {
+                // Speaker trapezoid + sound waves / mute cross
+                dc->FillRoundedRectangle(RoundedRect(RectF(icx - 7.f, icy - 3.f, icx - 2.f, icy + 3.f), 1.f, 1.f),
+                                         ink.Get());
+                dc->DrawLine(Point2F(icx - 2.f, icy - 3.f), Point2F(icx + 2.f, icy - 6.f), ink.Get(), 1.6f);
+                dc->DrawLine(Point2F(icx - 2.f, icy + 3.f), Point2F(icx + 2.f, icy + 6.f), ink.Get(), 1.6f);
+                dc->DrawLine(Point2F(icx + 2.f, icy - 6.f), Point2F(icx + 2.f, icy + 6.f), ink.Get(), 1.6f);
+                if (muted) {
+                    dc->DrawLine(Point2F(icx + 4.f, icy - 3.5f), Point2F(icx + 9.f, icy + 3.5f), ink.Get(), 1.6f);
+                    dc->DrawLine(Point2F(icx + 9.f, icy - 3.5f), Point2F(icx + 4.f, icy + 3.5f), ink.Get(), 1.6f);
+                } else {
+                    if (level > 0.05f) {
+                        dc->DrawLine(Point2F(icx + 5.f, icy - 2.5f), Point2F(icx + 5.f, icy + 2.5f), ink.Get(), 1.5f);
+                    }
+                    if (level > 0.45f) {
+                        dc->DrawLine(Point2F(icx + 8.f, icy - 4.5f), Point2F(icx + 8.f, icy + 4.5f), ink.Get(), 1.5f);
+                    }
+                }
+            } else {
+                // Sun core + 8 rays
+                dc->FillEllipse(Ellipse(Point2F(icx, icy), 3.8f, 3.8f), ink.Get());
+                constexpr float kDirs[8][2] = {{1, 0},
+                                               {-1, 0},
+                                               {0, 1},
+                                               {0, -1},
+                                               {0.707f, 0.707f},
+                                               {-0.707f, 0.707f},
+                                               {0.707f, -0.707f},
+                                               {-0.707f, -0.707f}};
+                for (const auto& d : kDirs) {
+                    dc->DrawLine(Point2F(icx + d[0] * 5.6f, icy + d[1] * 5.6f),
+                                 Point2F(icx + d[0] * 8.0f, icy + d[1] * 8.0f), ink.Get(), 1.4f);
+                }
+            }
+
+            // Smooth slider track + fill + optional thumb on hover/drag
+            const float trackH = sliderActive ? 8.f : 6.f;
+            const float trackY = h * 0.5f - trackH * 0.5f;
+            const float r = trackH * 0.5f;
+            ink->SetColor(ColorF(0xffffffu));
+            ink->SetOpacity(0.18f);
+            dc->FillRoundedRectangle(RoundedRect(RectF(sliderR.left, trackY, sliderR.right(), trackY + trackH), r, r),
+                                     ink.Get());
+
+            const float fillW = std::max(0.f, sliderR.width * level);
+            if (fillW > 0.5f) {
+                ink->SetColor(ColorF(accent));
+                ink->SetOpacity(0.96f);
+                dc->FillRoundedRectangle(
+                    RoundedRect(RectF(sliderR.left, trackY, sliderR.left + std::max(trackH, fillW), trackY + trackH), r,
+                                r),
+                    ink.Get());
+            }
+            if (sliderActive) {
+                const float thumbX = std::clamp(sliderR.left + fillW, sliderR.left + 5.f, sliderR.right() - 5.f);
+                ink->SetColor(ColorF(0xffffffu));
+                ink->SetOpacity(1.f);
+                dc->FillEllipse(Ellipse(Point2F(thumbX, h * 0.5f), 5.5f, 5.5f), ink.Get());
+            }
+
+            // Right percentage / muted label
+            std::wstring valText =
+                muted ? L"静音" : (std::to_wstring(static_cast<int>(std::lround(level * 100.f))) + L"%");
+            drawCachedText(21, valText, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, valR.left, valR.top, valR.width,
+                           valR.height, DWRITE_TEXT_ALIGNMENT_TRAILING, muted ? 0xff6961u : 0xffffffu, 0.96f, true);
+            return;
+        }
+
         // 2. ColorOS 17 / A2 顶部弹窗（404×92 DIP）：左槽 46×46 r=14 图标磁贴
         const float tileX = 18.f, tileSize = 46.f, tileY = (h - tileSize) * 0.5f;
         const bool isDevice = card.device != DeviceKind::none;
@@ -1954,6 +2047,25 @@ struct Renderer::Resources {
                 std::wstring countText = std::to_wstring(card.shelfRows.size()) + L" 项";
                 drawCachedText(21, countText, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 68.f, 0.f, 54.f, h,
                                DWRITE_TEXT_ALIGNMENT_TRAILING, accent, ca, true);
+            } else if (card.card == Card::quickControls) {
+                const bool muted = card.systemMuted;
+                const unsigned accent = muted ? 0xff453au : (card.dndEnabled ? 0xf59e0bu : 0x30d158u);
+                ink->SetColor(ColorF(accent));
+                ink->SetOpacity(ca);
+                // Compact control-sliders glyph
+                dc->DrawLine(Point2F(13.f, cy - 3.5f), Point2F(25.f, cy - 3.5f), ink.Get(), 1.5f);
+                dc->FillEllipse(Ellipse(Point2F(17.f, cy - 3.5f), 2.3f, 2.3f), ink.Get());
+                dc->DrawLine(Point2F(13.f, cy + 3.5f), Point2F(25.f, cy + 3.5f), ink.Get(), 1.5f);
+                dc->FillEllipse(Ellipse(Point2F(22.f, cy + 3.5f), 2.3f, 2.3f), ink.Get());
+
+                drawCachedText(18, card.title.empty() ? L"快捷控制" : card.title, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 34.f,
+                               0.f, std::max(20.f, w - 108.f), h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                std::wstring badge = muted ? L"静音"
+                                           : (std::to_wstring(static_cast<int>(
+                                                  std::lround(std::clamp(card.systemVolume, 0.f, 1.f) * 100.f))) +
+                                              L"%");
+                drawCachedText(21, badge, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 70.f, 0.f, 56.f, h,
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, accent, ca, true);
             }
         }
         if (medium <= 0.01f) return;
@@ -2501,6 +2613,126 @@ struct Renderer::Resources {
                                83, large, origin);
                 drawPillButton(btns[2].second, false, frame.hover == Control::shelfClear,
                                frame.pressed == Control::shelfClear, L"清空", 84, large, origin);
+            }
+            return;
+        }
+
+        // ============ 6.5 灵动岛系统快捷控制面板（音量/亮度滑条 + 静音/免打扰/麦克风开关） ============
+        if (card.card == Card::quickControls && ea > 0.05f) {
+            auto toBox = [](hud::Rect r) -> Box { return {r.left, r.top, r.width, r.height}; };
+            std::wstring header = L"系统快捷控制";
+            if (card.dndEnabled) header += L" · 免打扰";
+            drawCachedText(65, header, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, w - 66.f, 20.f,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
+                            ea, origin);
+
+            // Row 1: System Volume
+            const auto volMuteR = hud::QuickControlsMetrics::volumeMuteBox(w, h);
+            const auto volTrackR = hud::QuickControlsMetrics::volumeSliderTrack(w, h);
+            const auto volValR = hud::QuickControlsMetrics::volumeValueBox(w, h);
+            const bool volMuted = card.systemMuted;
+            const float volLvl = volMuted ? 0.f : std::clamp(card.systemVolume, 0.f, 1.f);
+            const bool volMuteHov = frame.hover == Control::quickVolumeMute;
+            const bool volMutePrs = frame.pressed == Control::quickVolumeMute;
+            const bool volSlideAct =
+                frame.hover == Control::quickVolumeSlider || frame.pressed == Control::quickVolumeSlider;
+
+            ink->SetColor(ColorF(volMuted ? 0xff453au : 0xffffffu));
+            ink->SetOpacity((volMutePrs ? 0.28f : (volMuteHov ? 0.20f : (volMuted ? 0.20f : 0.10f))) * ea);
+            dc->FillRoundedRectangle(
+                RoundedRect(RectF(volMuteR.left, volMuteR.top, volMuteR.right(), volMuteR.bottom()), 8.f, 8.f),
+                ink.Get());
+            drawCachedText(67, volMuted ? L"静" : L"音", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, volMuteR.left,
+                           volMuteR.top, volMuteR.width, volMuteR.height, DWRITE_TEXT_ALIGNMENT_CENTER,
+                           volMuted ? 0xff6961u : 0x30d158u, ea, true);
+
+            const float vtH = volSlideAct ? 8.f : 6.f;
+            const float vtY = volTrackR.top + (volTrackR.height - vtH) * 0.5f;
+            ink->SetColor(ColorF(0xffffffu));
+            ink->SetOpacity(0.16f * ea);
+            dc->FillRoundedRectangle(
+                RoundedRect(RectF(volTrackR.left, vtY, volTrackR.right(), vtY + vtH), vtH * 0.5f, vtH * 0.5f),
+                ink.Get());
+            const float vFill = volTrackR.width * volLvl;
+            if (vFill > 0.5f) {
+                ink->SetColor(ColorF(volMuted ? 0xff453au : 0x30d158u));
+                ink->SetOpacity(0.95f * ea);
+                dc->FillRoundedRectangle(
+                    RoundedRect(RectF(volTrackR.left, vtY, volTrackR.left + std::max(vtH, vFill), vtY + vtH),
+                                vtH * 0.5f, vtH * 0.5f),
+                    ink.Get());
+            }
+            if (volSlideAct) {
+                const float tx = std::clamp(volTrackR.left + vFill, volTrackR.left + 5.f, volTrackR.right() - 5.f);
+                ink->SetColor(ColorF(0xffffffu));
+                ink->SetOpacity(ea);
+                dc->FillEllipse(Ellipse(Point2F(tx, vtY + vtH * 0.5f), 5.f, 5.f), ink.Get());
+            }
+            std::wstring volTxt =
+                !card.volumeSupported
+                    ? L"不可用"
+                    : (volMuted ? L"静音" : (std::to_wstring(static_cast<int>(std::lround(volLvl * 100.f))) + L"%"));
+            drawCachedText(68, volTxt, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, volValR.left, volValR.top, volValR.width,
+                           volValR.height, DWRITE_TEXT_ALIGNMENT_TRAILING, volMuted ? 0xff6961u : 0xd0d7e2u, ea, true);
+
+            // Row 2: System Brightness
+            const auto brtIconR = hud::QuickControlsMetrics::brightnessIconBox(w, h);
+            const auto brtTrackR = hud::QuickControlsMetrics::brightnessSliderTrack(w, h);
+            const auto brtValR = hud::QuickControlsMetrics::brightnessValueBox(w, h);
+            const bool brtSup = card.brightnessSupported;
+            const float brtLvl = brtSup ? std::clamp(card.systemBrightness, 0.f, 1.f) : 0.f;
+            const bool brtSlideAct = brtSup && (frame.hover == Control::quickBrightnessSlider ||
+                                                frame.pressed == Control::quickBrightnessSlider);
+
+            ink->SetColor(ColorF(0xffffffu));
+            ink->SetOpacity((brtSup ? 0.10f : 0.05f) * ea);
+            dc->FillRoundedRectangle(
+                RoundedRect(RectF(brtIconR.left, brtIconR.top, brtIconR.right(), brtIconR.bottom()), 8.f, 8.f),
+                ink.Get());
+            drawCachedText(69, L"亮", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, brtIconR.left, brtIconR.top, brtIconR.width,
+                           brtIconR.height, DWRITE_TEXT_ALIGNMENT_CENTER, brtSup ? 0xfbbf24u : 0x6b7280u, ea, true);
+
+            const float btH = brtSlideAct ? 8.f : 6.f;
+            const float btY = brtTrackR.top + (brtTrackR.height - btH) * 0.5f;
+            ink->SetColor(ColorF(0xffffffu));
+            ink->SetOpacity((brtSup ? 0.16f : 0.08f) * ea);
+            dc->FillRoundedRectangle(
+                RoundedRect(RectF(brtTrackR.left, btY, brtTrackR.right(), btY + btH), btH * 0.5f, btH * 0.5f),
+                ink.Get());
+            if (brtSup) {
+                const float bFill = brtTrackR.width * brtLvl;
+                if (bFill > 0.5f) {
+                    ink->SetColor(ColorF(0xfbbf24u));
+                    ink->SetOpacity(0.95f * ea);
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(brtTrackR.left, btY, brtTrackR.left + std::max(btH, bFill), btY + btH),
+                                    btH * 0.5f, btH * 0.5f),
+                        ink.Get());
+                }
+                if (brtSlideAct) {
+                    const float tx = std::clamp(brtTrackR.left + bFill, brtTrackR.left + 5.f, brtTrackR.right() - 5.f);
+                    ink->SetColor(ColorF(0xffffffu));
+                    ink->SetOpacity(ea);
+                    dc->FillEllipse(Ellipse(Point2F(tx, btY + btH * 0.5f), 5.f, 5.f), ink.Get());
+                }
+            }
+            std::wstring brtTxt =
+                brtSup ? (std::to_wstring(static_cast<int>(std::lround(brtLvl * 100.f))) + L"%") : L"不支持";
+            drawCachedText(70, brtTxt, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, brtValR.left, brtValR.top, brtValR.width,
+                           brtValR.height, DWRITE_TEXT_ALIGNMENT_TRAILING, brtSup ? 0xd0d7e2u : 0x6b7280u, ea, true);
+
+            // Row 3: Quick Toggle Pills (Mute / DND / Mic)
+            if (large > 0.05f) {
+                drawPillButton(toBox(hud::QuickControlsMetrics::togglePill(w, h, 0)), card.systemMuted,
+                               frame.hover == Control::quickToggleMute, frame.pressed == Control::quickToggleMute,
+                               card.systemMuted ? L"已静音" : L"静音", 82, large, origin, 11.f);
+                drawPillButton(toBox(hud::QuickControlsMetrics::togglePill(w, h, 1)), card.dndEnabled,
+                               frame.hover == Control::quickToggleDnd, frame.pressed == Control::quickToggleDnd,
+                               card.dndEnabled ? L"免打扰 · 开" : L"免打扰", 83, large, origin, 11.f);
+                drawPillButton(toBox(hud::QuickControlsMetrics::togglePill(w, h, 2)), card.residentMicMuted,
+                               frame.hover == Control::quickToggleMic, frame.pressed == Control::quickToggleMic,
+                               card.residentMicMuted ? L"麦 · 闭" : L"麦克风", 84, large, origin, 11.f);
             }
             return;
         }

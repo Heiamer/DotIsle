@@ -68,6 +68,8 @@ struct Frame {
     bool edgePeekHovered = false;
     bool shelfDragHover = false;
     int shelfHoverChip = -1;
+    float hudDisplayLevel = 0.f;
+    bool hudDragging = false;
     bool focusVisible = false;
     Box focusRect{};
     float focusRadius = 10.f;

@@ -47,6 +47,8 @@ void SettingsStore::clampSettings() {
     settings_.compactWidth = std::clamp(settings_.compactWidth, 180, 420);
     settings_.capsuleCornerRadius = std::clamp(settings_.capsuleCornerRadius, 8, 32);
     settings_.fontSize = std::clamp(settings_.fontSize, 11, 20);
+    settings_.hudDurationMs = std::clamp(settings_.hudDurationMs, 800, 8000);
+    settings_.hudStepPercent = std::clamp(settings_.hudStepPercent, 1, 20);
     settings_.acrylicCardFrost = std::clamp(settings_.acrylicCardFrost, 0, 100);
     settings_.acrylicCardOpacity = std::clamp(settings_.acrylicCardOpacity, 0, 100);
     settings_.acrylicCapsuleFrost = std::clamp(settings_.acrylicCapsuleFrost, 0, 100);
@@ -138,6 +140,11 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     settings_.chineseTwoLine = readBool(raw_, "ChineseTwoLine", settings_.chineseTwoLine);
     settings_.timerMonoDigits = readBool(raw_, "TimerMonoDigits", settings_.timerMonoDigits);
     settings_.reduceMotion = readBool(raw_, "ReduceMotionEnabled", settings_.reduceMotion);
+    settings_.volumeHudEnabled = readBool(raw_, "VolumeHudEnabled", settings_.volumeHudEnabled);
+    settings_.brightnessHudEnabled = readBool(raw_, "BrightnessHudEnabled", settings_.brightnessHudEnabled);
+    settings_.hudDurationMs = readInt(raw_, "HudDurationMs", settings_.hudDurationMs);
+    settings_.hudStepPercent = readInt(raw_, "HudStepPercent", settings_.hudStepPercent);
+    settings_.quickControlsEnabled = readBool(raw_, "QuickControlsEnabled", settings_.quickControlsEnabled);
     settings_.settingsTheme = readStr(raw_, "SettingsTheme", settings_.settingsTheme);
 
     // Phase 3: Appearance, Monet, Frost & Typography
@@ -268,6 +275,11 @@ void SettingsStore::syncToRaw() {
     raw_.set("ChineseTwoLine", settings_.chineseTwoLine);
     raw_.set("TimerMonoDigits", settings_.timerMonoDigits);
     raw_.set("ReduceMotionEnabled", settings_.reduceMotion);
+    raw_.set("VolumeHudEnabled", settings_.volumeHudEnabled);
+    raw_.set("BrightnessHudEnabled", settings_.brightnessHudEnabled);
+    raw_.set("HudDurationMs", settings_.hudDurationMs);
+    raw_.set("HudStepPercent", settings_.hudStepPercent);
+    raw_.set("QuickControlsEnabled", settings_.quickControlsEnabled);
     raw_.set("SettingsTheme", settings_.settingsTheme);
 
     // Phase 3: Appearance, Monet, Frost & Typography

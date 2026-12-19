@@ -297,6 +297,44 @@ int main() {
     CC_CHECK(state.live.notificationHistory.empty());
     CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "historyClear");
 
+    // 11. System Volume/Brightness HUD & Quick Controls on IslandCore page
+    ctrl.setViewport(1200.0f, 1600.0f);
+    clickCenter("nav_island_core");
+    CC_CHECK(state.activePage == PageId::IslandCore);
+    CC_CHECK(state.store.settings().volumeHudEnabled);
+    clickCenter("sw_volume_hud");
+    CC_CHECK(!state.store.settings().volumeHudEnabled);
+    CC_CHECK(!changedKeys.empty() && changedKeys.back() == "VolumeHudEnabled");
+
+    clickCenter("sw_brightness_hud");
+    CC_CHECK(!state.store.settings().brightnessHudEnabled);
+    CC_CHECK(changedKeys.back() == "BrightnessHudEnabled");
+
+    clickCenter("sw_quick_controls");
+    CC_CHECK(!state.store.settings().quickControlsEnabled);
+    CC_CHECK(changedKeys.back() == "QuickControlsEnabled");
+
+    {
+        const auto tree = ctrl.layout();
+        const auto* sl = tree.findById("slider_hud_duration");
+        CC_CHECK(sl != nullptr);
+        const float cy = sl->rect.y + sl->rect.h * 0.5f;
+        ctrl.onPointerDown(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerUp(sl->rect.x + sl->rect.w * 0.5f, cy);
+        CC_CHECK(state.store.settings().hudDurationMs == 4400);
+        CC_CHECK(changedKeys.back() == "HudDurationMs");
+    }
+    {
+        const auto tree = ctrl.layout();
+        const auto* sl = tree.findById("slider_hud_step");
+        CC_CHECK(sl != nullptr);
+        const float cy = sl->rect.y + sl->rect.h * 0.5f;
+        ctrl.onPointerDown(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerUp(sl->rect.x + sl->rect.w * 0.5f, cy);
+        CC_CHECK(state.store.settings().hudStepPercent == 11);
+        CC_CHECK(changedKeys.back() == "HudStepPercent");
+    }
+
     std::cout << "controller_test PASSED\n";
     return 0;
 }

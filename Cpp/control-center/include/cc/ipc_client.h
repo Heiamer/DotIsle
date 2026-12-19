@@ -36,6 +36,16 @@ struct IslandLiveSnapshot {
     std::vector<NotificationHistoryItem> notificationHistory{};
     int hydrationDrankMl = 0;
     std::vector<AiQuotaReading> aiQuotaReadings{};
+
+    // System Volume / Brightness HUD & Quick Controls live runtime snapshot
+    double systemVolume = 0.5;
+    bool systemMuted = false;
+    bool volumeSupported = true;
+    double systemBrightness = 0.7;
+    bool brightnessSupported = false;
+    std::string brightnessBackend = "none";
+    bool hudVisible = false;
+    std::string hudKind = "none";
 };
 
 struct IpcResponse {

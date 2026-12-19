@@ -270,6 +270,32 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
             }
         }
     }
+    if (const auto* sc = statePayload.find("systemControls"); sc && sc->isObject()) {
+        if (const auto* v = sc->find("volume"); v && v->isNumber()) {
+            live.systemVolume = std::clamp(v->asNumber(), 0.0, 1.0);
+        }
+        if (const auto* v = sc->find("muted"); v && v->isBool()) {
+            live.systemMuted = v->asBool();
+        }
+        if (const auto* v = sc->find("volumeSupported"); v && v->isBool()) {
+            live.volumeSupported = v->asBool();
+        }
+        if (const auto* v = sc->find("brightness"); v && v->isNumber()) {
+            live.systemBrightness = std::clamp(v->asNumber(), 0.0, 1.0);
+        }
+        if (const auto* v = sc->find("brightnessSupported"); v && v->isBool()) {
+            live.brightnessSupported = v->asBool();
+        }
+        if (const auto* v = sc->find("brightnessBackend"); v && v->isString()) {
+            live.brightnessBackend = v->asString();
+        }
+        if (const auto* v = sc->find("hudVisible"); v && v->isBool()) {
+            live.hudVisible = v->asBool();
+        }
+        if (const auto* v = sc->find("hudKind"); v && v->isString()) {
+            live.hudKind = v->asString();
+        }
+    }
 }
 
 IpcClient::IpcClient(std::string pipeName)

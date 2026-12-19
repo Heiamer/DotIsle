@@ -60,7 +60,15 @@ enum class Control {
     shelfModeToggle,
     shelfClear,
     shelfDragAll,
-    shelfItemRemove
+    shelfItemRemove,
+    hudMute,
+    hudSlider,
+    quickVolumeMute,
+    quickVolumeSlider,
+    quickBrightnessSlider,
+    quickToggleMute,
+    quickToggleDnd,
+    quickToggleMic
 };
 inline constexpr float kMinHitTargetDip = 24.f;
 
@@ -337,6 +345,24 @@ struct ActivityLayout {
             }
             return Control::surface;
         }
+        if (card == Card::quickControls) {
+            if (hud::QuickControlsMetrics::volumeIconBox().contains(xpos, ypos)) return Control::quickVolumeMute;
+            if (hud::QuickControlsMetrics::volumeHitBox(w).contains(xpos, ypos)) return Control::quickVolumeSlider;
+            if (hud::QuickControlsMetrics::brightnessHitBox(w).contains(xpos, ypos))
+                return Control::quickBrightnessSlider;
+            const auto pills = hud::QuickControlsMetrics::togglePills(w, h);
+            if (pills[0].contains(xpos, ypos)) return Control::quickToggleMute;
+            if (pills[1].contains(xpos, ypos)) return Control::quickToggleDnd;
+            if (pills[2].contains(xpos, ypos)) return Control::quickToggleMic;
+            return Control::surface;
+        }
+        return Control::surface;
+    }
+
+    static Control hitHud(float w, float h, float xpos, float ypos, hud::Kind kind) {
+        if (kind == hud::Kind::Volume && hud::HudCapsuleMetrics::iconBox(w, h).contains(xpos, ypos))
+            return Control::hudMute;
+        if (hud::HudCapsuleMetrics::sliderHitBox(w, h).contains(xpos, ypos)) return Control::hudSlider;
         return Control::surface;
     }
 };

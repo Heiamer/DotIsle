@@ -117,6 +117,24 @@ bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
         emitSetting("FontSize", nextVal);
         return true;
     }
+    if (slider.id == "slider_hud_duration") {
+        const int snapped = std::clamp(static_cast<int>(std::lround(nextVal / 100.0)) * 100, 800, 8000);
+        if (s.hudDurationMs != snapped) {
+            s.hudDurationMs = snapped;
+            emitSetting("HudDurationMs", snapped);
+            return true;
+        }
+        return false;
+    }
+    if (slider.id == "slider_hud_step") {
+        const int clamped = std::clamp(nextVal, 1, 20);
+        if (s.hudStepPercent != clamped) {
+            s.hudStepPercent = clamped;
+            emitSetting("HudStepPercent", clamped);
+            return true;
+        }
+        return false;
+    }
 
     // Phase 3: Appearance frost, expanded radius, and custom accent HSL sliders
     if (slider.id == "slider_card_frost" && s.acrylicCardFrost != nextVal) {
@@ -303,6 +321,21 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     if (item.id == "sw_reduce_motion" || item.id == "sw_app_reduce_motion") {
         s.reduceMotion = !s.reduceMotion;
         emitSetting("ReduceMotionEnabled", s.reduceMotion);
+        return true;
+    }
+    if (item.id == "sw_volume_hud") {
+        s.volumeHudEnabled = !s.volumeHudEnabled;
+        emitSetting("VolumeHudEnabled", s.volumeHudEnabled);
+        return true;
+    }
+    if (item.id == "sw_brightness_hud") {
+        s.brightnessHudEnabled = !s.brightnessHudEnabled;
+        emitSetting("BrightnessHudEnabled", s.brightnessHudEnabled);
+        return true;
+    }
+    if (item.id == "sw_quick_controls") {
+        s.quickControlsEnabled = !s.quickControlsEnabled;
+        emitSetting("QuickControlsEnabled", s.quickControlsEnabled);
         return true;
     }
 

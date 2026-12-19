@@ -92,6 +92,20 @@ int main() {
         CC_CHECK(matCard->rect.y >= std::max(dockCard->rect.bottom(), dimCard->rect.bottom()) + 12.0f);
         CC_CHECK(!rectsOverlap(m1->rect, m2->rect));
         CC_CHECK(!rectsOverlap(m2->rect, m3->rect));
+
+        // Verify System HUD & Quick Controls card sits below matCard with zero overlap
+        const auto* hudCard = tree.findById("card_system_hud");
+        const auto* swVol = tree.findById("sw_volume_hud");
+        const auto* swBrt = tree.findById("sw_brightness_hud");
+        const auto* swQc = tree.findById("sw_quick_controls");
+        const auto* slDur = tree.findById("slider_hud_duration");
+        const auto* slStep = tree.findById("slider_hud_step");
+        CC_CHECK(hudCard && swVol && swBrt && swQc && slDur && slStep);
+        CC_CHECK(hudCard->rect.y >= matCard->rect.bottom() + 12.0f);
+        CC_CHECK(!rectsOverlap(swVol->rect, swBrt->rect));
+        CC_CHECK(!rectsOverlap(swBrt->rect, swQc->rect));
+        CC_CHECK(!rectsOverlap(slDur->rect, slStep->rect));
+        CC_CHECK(!rectsOverlap(swVol->rect, slDur->rect));
     }
 
     // 4. Desktop Widgets page (Phase 2): wide & narrow viewports, zero overlap, zero out-of-bounds

@@ -255,6 +255,7 @@ static Object defaults() {
         "NotificationAllowedApps":["QQNT","QQ"],"NotificationBlockedApps":[],
         "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
         "SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
+        "VolumeHudEnabled":true,"BrightnessHudEnabled":true,"HudDurationMs":2200,"HudStepPercent":5,"QuickControlsEnabled":true,
         "WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
         {"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},
         {"id":"builtin-move","name":"活动一下","minutes":3,"kind":4},{"id":"builtin-custom","name":"自定义","minutes":10,"kind":5}]
@@ -462,7 +463,36 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
     cachedCapabilities = Object::Parse(
-        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true})");
+        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true,"systemHud":true,"quickControls":true})");
+    syncHudConfig();
+    if (!testPipe()) {
+        brightnessController.setTargetWindow(window);
+        volumeController.start([this](int level, bool muted, bool fromSelf) {
+            {
+                std::scoped_lock lock(hudEventLock);
+                pendingVolumeEvent.dirty = true;
+                pendingVolumeEvent.level = level;
+                pendingVolumeEvent.muted = muted;
+                pendingVolumeEvent.fromSelf = fromSelf;
+            }
+            if (server.telemetryReady) SetEvent(server.telemetryReady.get());
+        });
+        hudState.setBackends(&volumeController, &brightnessController);
+        hudState.refreshBaselineFromBackends();
+    } else {
+        hud::SystemSnapshot testBaseline{};
+        testBaseline.volume = 50;
+        testBaseline.muted = false;
+        testBaseline.volumeSupported = true;
+        testBaseline.brightness = 70;
+        testBaseline.brightnessSupported = true;
+        testBaseline.brightnessBackend = hud::BrightnessBackend::Mock;
+        testBaseline.dnd = config.GetNamedBoolean(L"PauseNotifications", false);
+        testBaseline.micMuted = false;
+        hudState.seedBaseline(testBaseline);
+    }
+    hudState.setDnd(config.GetNamedBoolean(L"PauseNotifications", false));
+    hudState.setMicMuted(metrics.micMuted);
     lastTasksRev = tasks.revision();
     lastRulesRev = automation.revision();
     lastFocusRev = focus.revision();
@@ -484,7 +514,50 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
 }
 
 Model::~Model() {
+    volumeController.stop();
+    hudState.setBackends(nullptr, nullptr);
     telemetry.stop();
+}
+
+hud::Config Model::readHudConfig() const {
+    hud::Config cfg{};
+    cfg.volumeHudEnabled = config.GetNamedBoolean(L"VolumeHudEnabled", true);
+    cfg.brightnessHudEnabled = config.GetNamedBoolean(L"BrightnessHudEnabled", true);
+    cfg.quickControlsEnabled = config.GetNamedBoolean(L"QuickControlsEnabled", true);
+    cfg.durationMs = static_cast<int>(std::lround(config.GetNamedNumber(L"HudDurationMs", hud::kDefaultDurationMs)));
+    cfg.stepPercent = static_cast<int>(std::lround(config.GetNamedNumber(L"HudStepPercent", hud::kDefaultStepPercent)));
+    cfg.clamp();
+    return cfg;
+}
+
+void Model::syncHudConfig() {
+    hudState.setConfig(readHudConfig());
+    hudState.setDnd(config.GetNamedBoolean(L"PauseNotifications", false));
+}
+
+Object Model::systemControlsSnapshot() const {
+    const auto& sys = hudState.system();
+    const auto& h = hudState.hud();
+    const auto& cfg = hudState.config();
+    Object obj;
+    obj.SetNamedValue(L"volume", num(sys.volume));
+    obj.SetNamedValue(L"muted", flag(sys.muted));
+    obj.SetNamedValue(L"volumeSupported", flag(sys.volumeSupported));
+    obj.SetNamedValue(L"brightness", num(sys.brightness));
+    obj.SetNamedValue(L"brightnessSupported", flag(sys.brightnessSupported));
+    obj.SetNamedValue(L"brightnessBackend", str(hud::backendToString(sys.brightnessBackend)));
+    obj.SetNamedValue(L"dnd", flag(sys.dnd));
+    obj.SetNamedValue(L"micMuted", flag(sys.micMuted));
+    obj.SetNamedValue(L"hudVisible", flag(h.visible));
+    obj.SetNamedValue(L"hudKind", str(hud::kindToString(h.kind)));
+    obj.SetNamedValue(L"hudLevel", num(h.level));
+    obj.SetNamedValue(L"hudMuted", flag(h.muted));
+    obj.SetNamedValue(L"volumeHudEnabled", flag(cfg.volumeHudEnabled));
+    obj.SetNamedValue(L"brightnessHudEnabled", flag(cfg.brightnessHudEnabled));
+    obj.SetNamedValue(L"quickControlsEnabled", flag(cfg.quickControlsEnabled));
+    obj.SetNamedValue(L"hudDurationMs", num(cfg.durationMs));
+    obj.SetNamedValue(L"hudStepPercent", num(cfg.stepPercent));
+    return obj;
 }
 
 TelemetryConfig Model::buildTelemetryConfig() const {
@@ -718,6 +791,10 @@ bool Model::configure(View command, const Object& value) {
             data = normalizeOrder(data.GetArray());
         } else if (key == L"ClipboardHistoryLimit") {
             integer(value, L"value", 30, 10, 200);
+        } else if (key == L"HudDurationMs") {
+            integer(value, L"value", hud::kDefaultDurationMs, hud::kMinDurationMs, hud::kMaxDurationMs);
+        } else if (key == L"HudStepPercent") {
+            integer(value, L"value", hud::kDefaultStepPercent, hud::kMinStepPercent, hud::kMaxStepPercent);
         } else if (key == L"ClipboardExcludedApps") {
             auto apps = data.GetArray();
             require(apps.Size() <= 64, L"排除应用列表过长");
@@ -1235,6 +1312,7 @@ void Model::publish(bool animate) {
                       quotaSources.Size() > 0);
     if (showQuota) components.push_back(L"quota");
     if (config.GetNamedBoolean(L"ClipboardEnabled", true)) components.push_back(L"clipboard");
+    if (config.GetNamedBoolean(L"QuickControlsEnabled", true)) components.push_back(L"quickControls");
     extensions.appendComponents(components);
     if (shelfDragActive || !shelfStore.empty()) components.push_back(L"shelf");
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
@@ -1361,6 +1439,13 @@ void Model::publish(bool animate) {
         next.title = L"文件暂存台";
         next.value = std::to_wstring(shelfStore.size()) + L" 项";
         next.detail = shelfStore.config().mode == shelf::TransferMode::Move ? L"移动模式" : L"复制模式";
+    } else if (selected == L"quickControls") {
+        const auto& sys = hudState.system();
+        next.card = Card::quickControls;
+        next.id = L"quickControls";
+        next.title = L"快捷控制";
+        next.value = sys.muted ? L"静音" : (sys.volume >= 0 ? (std::to_wstring(sys.volume) + L"%") : L"—");
+        next.detail = sys.dnd ? L"免打扰已开启" : L"音量 · 亮度 · 免打扰";
     } else if (selected == L"clipboard") {
         next.card = Card::clipboard;
         next.id = L"clipboard";
@@ -1467,6 +1552,30 @@ void Model::publish(bool animate) {
     } else {
         server.bottom.store(nullptr);
         if (!noticeKind.empty()) next = notice;
+    }
+    syncHudConfig();
+    const auto& hudSnap = hudState.hud();
+    const auto& sysSnap = hudState.system();
+    next.hudConfig = hudState.config();
+    next.systemVolume = sysSnap.volume;
+    next.systemMuted = sysSnap.muted;
+    next.volumeSupported = sysSnap.volumeSupported;
+    next.systemBrightness = sysSnap.brightness;
+    next.brightnessSupported = sysSnap.brightnessSupported;
+    next.brightnessBackend = hud::backendToString(sysSnap.brightnessBackend);
+    next.dndEnabled = sysSnap.dnd;
+    if (hudSnap.visible && enabled && !server.manual && !server.fullscreen && !server.locked) {
+        next.card = Card::notice;
+        next.id = hudSnap.kind == hud::Kind::Brightness ? L"hud:brightness" : L"hud:volume";
+        next.device = hudSnap.kind == hud::Kind::Brightness ? DeviceKind::brightness : DeviceKind::volume;
+        next.hudKind = hudSnap.kind;
+        next.hudLevel = hudSnap.level;
+        next.hudMuted = hudSnap.muted;
+        next.title = hudSnap.kind == hud::Kind::Brightness ? L"亮度" : L"音量";
+        next.value =
+            (hudSnap.kind == hud::Kind::Volume && hudSnap.muted) ? L"静音" : (std::to_wstring(hudSnap.level) + L"%");
+        next.detail = L"系统调节";
+        next.running = !(hudSnap.kind == hud::Kind::Volume && hudSnap.muted);
     }
     next.enabled = enabled;
     if (!deliveries.empty()) {
@@ -1863,6 +1972,7 @@ uint64_t Model::computeStateFingerprint() const {
     mix(revisions.notifications);
     mix(revisions.settings);
     mix(revisions.widgets);
+    mix(hudState.revision());
 
     // Visible Settings atomics (explicitly excluding server.frames / renderFrames).
     mix(server.visible.load() ? 1 : 0);
@@ -2046,6 +2156,7 @@ void Model::snapshot(const Object& state) {
     osd.SetNamedValue(L"micSupported", flag(micState.has_value()));
     osd.SetNamedValue(L"touchSupported", flag(touchpadState.has_value()));
     state.SetNamedValue(L"systemState", osd);
+    state.SetNamedValue(L"systemControls", systemControlsSnapshot());
     // Keep background metrics fresh while Settings Center polls state without blocking IPC.
     telemetry.requestMetricsRefresh();
     Object systemMetrics;
@@ -2891,6 +3002,69 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         metrics.volumeLevel = desktopVolume.level;
         metrics.volumeMuted = desktopVolume.muted;
         telemetry.requestImmediateMetrics();
+    } else if (command == L"setVolume") {
+        const auto nowMs = GetTickCount64();
+        const bool showHud = value.GetNamedBoolean(L"showHud", true);
+        if (value.GetNamedBoolean(L"toggleMute", false)) {
+            hudState.toggleMute(nowMs, showHud);
+        } else if (value.HasKey(L"mute")) {
+            hudState.setMuted(value.GetNamedBoolean(L"mute", false), nowMs, showHud);
+        } else if (value.HasKey(L"level")) {
+            const int lvl = static_cast<int>(integer(value, L"level", 50, 0, 100));
+            hudState.setVolume(lvl, nowMs, showHud);
+        } else if (value.HasKey(L"delta")) {
+            const int delta = static_cast<int>(integer(value, L"delta", 0, -100, 100));
+            const int cur = hudState.system().volume >= 0 ? hudState.system().volume : 50;
+            hudState.setVolume(std::clamp(cur + delta, 0, 100), nowMs, showHud);
+        } else if (value.HasKey(L"steps")) {
+            const int steps = static_cast<int>(integer(value, L"steps", 0, -20, 20));
+            hudState.adjustVolumeByStep(steps, nowMs, showHud);
+        }
+        metrics.volumeLevel = hudState.system().volume;
+        metrics.volumeMuted = hudState.system().muted;
+        markStateChanged();
+        publish(true);
+        SetEvent(server.wake.get());
+        response.SetNamedValue(L"systemControls", systemControlsSnapshot());
+    } else if (command == L"setBrightness") {
+        const auto nowMs = GetTickCount64();
+        const bool showHud = value.GetNamedBoolean(L"showHud", true);
+        bool ok = false;
+        if (value.HasKey(L"level")) {
+            const int lvl = static_cast<int>(integer(value, L"level", 50, 0, 100));
+            ok = hudState.setBrightness(lvl, nowMs, showHud);
+        } else if (value.HasKey(L"delta")) {
+            const int delta = static_cast<int>(integer(value, L"delta", 0, -100, 100));
+            const int cur = hudState.system().brightness >= 0 ? hudState.system().brightness : 50;
+            ok = hudState.setBrightness(std::clamp(cur + delta, 0, 100), nowMs, showHud);
+        } else if (value.HasKey(L"steps")) {
+            const int steps = static_cast<int>(integer(value, L"steps", 0, -20, 20));
+            ok = hudState.adjustBrightnessByStep(steps, nowMs, showHud);
+        }
+        markStateChanged();
+        publish(ok);
+        SetEvent(server.wake.get());
+        response.SetNamedValue(L"supported", flag(hudState.system().brightnessSupported));
+        response.SetNamedValue(L"systemControls", systemControlsSnapshot());
+    } else if (command == L"toggleDnd") {
+        Object upd;
+        upd.SetNamedValue(L"key", str(L"PauseNotifications"));
+        upd.SetNamedValue(L"value", flag(!config.GetNamedBoolean(L"PauseNotifications", false)));
+        configure(L"update", upd);
+        syncHudConfig();
+        publish(false);
+        SetEvent(server.wake.get());
+        response.SetNamedValue(L"systemControls", systemControlsSnapshot());
+    } else if (command == L"hudPreview") {
+        const auto nowMs = GetTickCount64();
+        const auto kind = hud::kindFromString(field(value, L"kind", L"volume"));
+        const int lvl = static_cast<int>(integer(value, L"level", 60, 0, 100));
+        const bool muted = value.GetNamedBoolean(L"muted", false);
+        hudState.showPreview(kind == hud::Kind::None ? hud::Kind::Volume : kind, lvl, muted, nowMs);
+        markStateChanged();
+        publish(true);
+        SetEvent(server.wake.get());
+        response.SetNamedValue(L"systemControls", systemControlsSnapshot());
     } else if (command == L"hydrationRecord") {
         if (hydrationDate != tasks.today) {
             hydrationDate = tasks.today;
@@ -3502,9 +3676,13 @@ void Model::input() {
                 publish();
             } else if (event.command == L"refresh")
                 publish();
-            else if (event.command == L"displays")
+            else if (event.command == L"displays") {
                 refreshDisplays();
-            else if (event.command == L"placement")
+                if (!testPipe()) {
+                    brightnessController.invalidateProbe();
+                    hudState.refreshBaselineFromBackends();
+                }
+            } else if (event.command == L"placement")
                 rememberPosition();
             else if (event.command == L"caps" || event.command == L"num") {
                 if (!enabled || server.manual || !server.osdEnabled || server.locked || server.fullscreen) continue;
@@ -3732,6 +3910,40 @@ void Model::input() {
                 dispatch(event.command, value, response);
             } else if (event.command == L"clipboardClearUnpinned" || event.command == L"clipboardTogglePause") {
                 dispatch(event.command, value, response);
+            } else if (event.command == L"hudSetVolume") {
+                int lvl = 50;
+                try {
+                    lvl = std::clamp(std::stoi(event.id), 0, 100);
+                } catch (...) {}
+                value.SetNamedValue(L"level", num(lvl));
+                value.SetNamedValue(L"showHud", flag(event.revision >= 0.5));
+                dispatch(L"setVolume", value, response);
+            } else if (event.command == L"hudAdjustVolume") {
+                value.SetNamedValue(L"steps", num(event.revision));
+                value.SetNamedValue(L"showHud", flag(true));
+                dispatch(L"setVolume", value, response);
+            } else if (event.command == L"hudToggleMute") {
+                value.SetNamedValue(L"toggleMute", flag(true));
+                value.SetNamedValue(L"showHud", flag(event.revision >= 0.5));
+                dispatch(L"setVolume", value, response);
+            } else if (event.command == L"hudSetBrightness") {
+                int lvl = 50;
+                try {
+                    lvl = std::clamp(std::stoi(event.id), 0, 100);
+                } catch (...) {}
+                value.SetNamedValue(L"level", num(lvl));
+                value.SetNamedValue(L"showHud", flag(event.revision >= 0.5));
+                dispatch(L"setBrightness", value, response);
+            } else if (event.command == L"hudAdjustBrightness") {
+                value.SetNamedValue(L"steps", num(event.revision));
+                value.SetNamedValue(L"showHud", flag(true));
+                dispatch(L"setBrightness", value, response);
+            } else if (event.command == L"hudInteractStart") {
+                hudState.setInteracting(true, GetTickCount64());
+            } else if (event.command == L"hudInteractEnd") {
+                hudState.setInteracting(false, GetTickCount64());
+            } else if (event.command == L"toggleDnd") {
+                dispatch(L"toggleDnd", value, response);
             } else if (event.command == L"closeTodoIsland") {
                 value.SetNamedValue(L"key", str(L"TodoIslandEnabled"));
                 value.SetNamedValue(L"value", flag(false));
@@ -3904,8 +4116,12 @@ void Model::startShelfTransfer(std::vector<std::wstring> paths, Text targetFolde
 DWORD Model::delay() const {
     const bool activeCountdown = (noticeTimer.active() && noticeTimer.autoDismissEnabled() && !noticeTimer.paused()) ||
                                  (extensionFeedbackTimer.active() && extensionFeedbackTimer.autoDismissEnabled() &&
-                                  !extensionFeedbackTimer.paused());
-    return std::min<DWORD>(sounds.active() ? 50 : running || activeCountdown ? 100 : 1000, notifications.delay());
+                                  !extensionFeedbackTimer.paused()) ||
+                                 hudState.hud().visible;
+    const bool watchBrightness =
+        !testPipe() && hudState.config().brightnessHudEnabled && hudState.system().brightnessSupported;
+    const DWORD baseDelay = sounds.active() ? 50 : (running || activeCountdown ? 100 : (watchBrightness ? 400 : 1000));
+    return std::min<DWORD>(baseDelay, notifications.delay());
 }
 
 void Model::tick() {
@@ -4094,10 +4310,46 @@ void Model::tick() {
     }
     const bool noticeExpired = noticeTimer.tick(now, alertPausedNow);
     if (noticeExpired) noticeKind.clear();
-    if (changed || minute || noticeExpired || (running && now - lastPaint >= 1000)) {
+
+    // System Volume / Brightness HUD real-time event drain & auto-dismiss
+    bool hudChanged = false;
+    {
+        PendingVolumeEvent volEv{};
+        {
+            std::scoped_lock lock(hudEventLock);
+            if (pendingVolumeEvent.dirty) {
+                volEv = pendingVolumeEvent;
+                pendingVolumeEvent.dirty = false;
+            }
+        }
+        if (volEv.dirty) {
+            if (volEv.fromSelf) {
+                if (hudState.system().volume != volEv.level || hudState.system().muted != volEv.muted) {
+                    hudChanged |= hudState.onExternalVolumeChanged(volEv.level, volEv.muted, now);
+                }
+            } else {
+                hudChanged |= hudState.onExternalVolumeChanged(volEv.level, volEv.muted, now);
+            }
+            metrics.volumeLevel = hudState.system().volume;
+            metrics.volumeMuted = hudState.system().muted;
+        }
+    }
+    if (!testPipe() && hudState.config().brightnessHudEnabled && hudState.system().brightnessSupported &&
+        now >= nextBrightnessPoll) {
+        nextBrightnessPoll = now + 400;
+        const auto reading = brightnessController.read();
+        if (reading.supported) {
+            hudChanged |= hudState.onExternalBrightnessChanged(reading.level, now, reading.backend);
+        }
+    }
+    hudChanged |= hudState.setDnd(config.GetNamedBoolean(L"PauseNotifications", false));
+    hudChanged |= hudState.setMicMuted(metrics.micMuted);
+    hudChanged |= hudState.tick(now, 0.05f, alertPausedNow);
+
+    if (changed || hudChanged || minute || noticeExpired || (running && now - lastPaint >= 1000)) {
         lastPaint = now;
-        publish(changed);
-        if (running || phase) SetEvent(server.wake.get());
+        publish(changed || hudChanged);
+        if (running || phase || hudChanged) SetEvent(server.wake.get());
     }
     refreshStateRevision();
 }

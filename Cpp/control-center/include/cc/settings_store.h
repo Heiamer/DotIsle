@@ -35,6 +35,13 @@ struct IslandSettings {
     bool timerMonoDigits = true;
     bool reduceMotion = false;
 
+    // System Volume / Brightness HUD & Island Quick Controls
+    bool volumeHudEnabled = true;
+    bool brightnessHudEnabled = true;
+    int hudDurationMs = 2200;        // 800..8000
+    int hudStepPercent = 5;          // 1..20
+    bool quickControlsEnabled = true;
+
     // Appearance & Monet dynamic color (Phase 3)
     std::string settingsTheme = "Light";              // "Light", "Dark", "System"
     std::string islandColorSource = "Content";        // "Content", "System", "Custom"

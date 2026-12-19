@@ -259,6 +259,47 @@ int main() {
         CC_CHECK(live.aiQuotaReadings[0].percent == 82);
     }
 
+    // 8. System Volume/Brightness HUD & Quick Controls live snapshot parsing
+    {
+        const std::string hudSnap = R"json({
+            "systemControls": {
+                "volume": 0.64,
+                "muted": true,
+                "volumeSupported": true,
+                "brightness": 0.42,
+                "brightnessSupported": true,
+                "brightnessBackend": "ddc",
+                "hudVisible": true,
+                "hudKind": "volume"
+            },
+            "settings": {
+                "VolumeHudEnabled": true,
+                "BrightnessHudEnabled": false,
+                "HudDurationMs": 3000,
+                "HudStepPercent": 4,
+                "QuickControlsEnabled": true
+            }
+        })json";
+        auto snapVal = parseJson(hudSnap);
+        CC_CHECK(snapVal.has_value());
+        IslandLiveSnapshot live{};
+        SettingsStore store{};
+        applyStateSnapshot(*snapVal, live, store);
+        CC_CHECK(live.systemVolume > 0.63 && live.systemVolume < 0.65);
+        CC_CHECK(live.systemMuted);
+        CC_CHECK(live.volumeSupported);
+        CC_CHECK(live.systemBrightness > 0.41 && live.systemBrightness < 0.43);
+        CC_CHECK(live.brightnessSupported);
+        CC_CHECK(live.brightnessBackend == "ddc");
+        CC_CHECK(live.hudVisible);
+        CC_CHECK(live.hudKind == "volume");
+        CC_CHECK(store.settings().volumeHudEnabled);
+        CC_CHECK(!store.settings().brightnessHudEnabled);
+        CC_CHECK(store.settings().hudDurationMs == 3000);
+        CC_CHECK(store.settings().hudStepPercent == 4);
+        CC_CHECK(store.settings().quickControlsEnabled);
+    }
+
     std::cout << "ipc_protocol_test PASSED\n";
     return 0;
 }
