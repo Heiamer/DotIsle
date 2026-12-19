@@ -40,8 +40,10 @@ jobs:
           python-version: "3.12"
 
       - name: Resolve release version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $version='${{ inputs.version }}'
+          $version=$env:INPUT_VERSION
           if($version -notmatch '^\d+\.\d+\.\d+(-rc[1-9]\d*)?$'){throw "Invalid version $version"}
           "VERSION=$version" >> $env:GITHUB_ENV
 
@@ -57,9 +59,19 @@ jobs:
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          INPUT_CHANNELS: ${{ inputs.channels }}
+          INPUT_REPLACE: ${{ inputs.replace }}
         run: |
-          $extra=@('--channels', '${{ inputs.channels }}')
-          if('${{ inputs.replace }}' -eq 'true'){$extra += '--replace'}
+          $allowed=@('gitee', 'gitcode')
+          $rawChannels=[string]$env:INPUT_CHANNELS
+          if([string]::IsNullOrWhiteSpace($rawChannels)){throw 'Invalid channels: value cannot be empty'}
+          $channels=@($rawChannels.Split(',') | ForEach-Object { $_.Trim() })
+          if($channels.Count -eq 0){throw 'Invalid channels: value cannot be empty'}
+          foreach($channel in $channels){
+            if($channel -cnotin $allowed){throw "Invalid channel: $channel"}
+          }
+          $extra=@('--channels', ($channels -join ','))
+          if($env:INPUT_REPLACE -eq 'true'){$extra += '--replace'}
           python build/publish_release_channels.py --version $env:VERSION --assets-dir assets --notes-file "assets/DotIsle-$env:VERSION-Notes.md" @extra
           if($LASTEXITCODE -ne 0){throw 'Mirror publish failed'}
 
