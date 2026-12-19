@@ -29,6 +29,14 @@ std::string readTextFile(const std::filesystem::path& p) {
 }
 
 std::filesystem::path findRepoRoot() {
+#ifdef DOTISLE_REPO_ROOT
+    {
+        std::filesystem::path configured(DOTISLE_REPO_ROOT);
+        if (std::filesystem::is_regular_file(configured / "Assets" / "Locales" / "zh-CN.json")) {
+            return configured;
+        }
+    }
+#endif
     auto cur = std::filesystem::current_path();
     for (int i = 0; i < 6; ++i) {
         if (std::filesystem::is_regular_file(cur / "Assets" / "Locales" / "zh-CN.json")) {

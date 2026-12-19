@@ -44,15 +44,27 @@ int main() {
         // Portable.json selects <exeDir>/Data
         CC_CHECK(resolveDataDirectory(exeDir, {}, {}, root / "appdata") == exeDir / "Data");
 
-        // Installed.json selects configured dataDirectory
+        // Installed.json selects configured dataDirectory (must properly escape Windows backslashes)
         const fs::path installedApp = root / "installed_app";
         fs::create_directories(installedApp, ec);
         const fs::path customDir = root / "custom_installed_data";
         {
-            std::ofstream ofs(installedApp / "Installed.json");
-            ofs << R"({"dataDirectory":")" << customDir.string() << R"("})";
+            JsonValue installed = JsonValue::object();
+            installed.set("dataDirectory", customDir.string());
+            std::ofstream ofs(installedApp / "Installed.json", std::ios::binary);
+            ofs << stringifyJson(installed);
         }
         CC_CHECK(resolveDataDirectory(installedApp, {}, {}, root / "appdata") == customDir);
+        {
+            const std::string winStylePath = R"(C:\Users\DotIsle\AppData\Custom Data)";
+            {
+                JsonValue installed = JsonValue::object();
+                installed.set("dataDirectory", winStylePath);
+                std::ofstream ofs(installedApp / "Installed.json", std::ios::binary | std::ios::trunc);
+                ofs << stringifyJson(installed);
+            }
+            CC_CHECK(resolveDataDirectory(installedApp, {}, {}, root / "appdata") == fs::path(winStylePath));
+        }
 
         // Fallback to <APPDATA>/DotIsle/V3
         const fs::path plainApp = root / "plain_app";
