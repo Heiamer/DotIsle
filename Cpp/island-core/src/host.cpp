@@ -1,4 +1,5 @@
 #include "host.h"
+#include "accessible_palette.h"
 #include <utility>
 #include "handles.h"
 #include "media.h"
@@ -1072,6 +1073,13 @@ struct Host {
         dpi = resolution;
     }
 
+    void refreshHighContrast() {
+        const auto hc = accessible::queryHighContrast();
+        frame.highContrast = hc.active;
+        ++frame.highContrastEpoch;
+        dirty = true;
+    }
+
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM key, LPARAM param) {
         auto host = reinterpret_cast<Host*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
         if (host) {
@@ -1136,7 +1144,10 @@ struct Host {
                     host->position();
                     host->settings.send(L"displays");
                 }
-                host->dirty = true;
+                host->refreshHighContrast();
+                break;
+            case WM_SYSCOLORCHANGE:
+                host->refreshHighContrast();
                 break;
             case WM_HOTKEY: host->action(static_cast<int>(key)); return 0;
             case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
@@ -1262,6 +1273,7 @@ struct Host {
     void open(bool standalone) {
         taskbar.owner = this;
         sideDock.owner = this;
+        refreshHighContrast();
         WNDCLASSW wc{};
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.lpfnWndProc = procedure;
@@ -1975,7 +1987,9 @@ struct Host {
                                     fgMax = (MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST));
                                 }
                             }
-                            frame.stripOpacity = fgMax ? (std::clamp(card.persistent.idleOpacity, 20, 100) / 100.f) : 1.f;
+                            frame.stripOpacity = (fgMax && !frame.highContrast)
+                                ? (std::clamp(card.persistent.idleOpacity, accessible::kMinIdleOpacityPct, 100) / 100.f)
+                                : 1.f;
                         } else {
                             frame.stripOpacity = 1.f;
                         }
@@ -2198,6 +2212,10 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
     switch (message) {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE:
+        host.refreshHighContrast();
+        return 0;
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         if (delta != 0) host.scroll(delta);
@@ -2358,6 +2376,10 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     switch (message) {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE:
+        host.refreshHighContrast();
+        return 0;
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         if (delta != 0) host.scroll(delta);

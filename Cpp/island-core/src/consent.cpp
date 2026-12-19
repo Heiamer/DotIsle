@@ -1,6 +1,7 @@
 // 现代化 Direct2D + DirectWrite 自绘免责声明弹窗：
 // 自适应系统深浅色、DWM 原生圆角、平滑滚动与分段排版，彻底取代传统 Win32 灰框文本框。
 #include "store.h"
+#include "accessible_palette.h"
 #include <bcrypt.h>
 #include <d2d1.h>
 #include <dwmapi.h>
@@ -48,6 +49,7 @@ struct ConsentDialog {
     HWND hwnd = nullptr;
     float dpiScale = 1.f;
     bool light = true;
+    accessible::HighContrastPalette hc{};
     std::wstring content;
     ComPtr<IWICImagingFactory> wic;
     ComPtr<ID2D1Factory> d2d;
@@ -177,30 +179,26 @@ struct ConsentDialog {
     void paint(HDC hdc) {
         initResources();
         if (!rt || !brush || !wicBmp) return;
-        const uint32_t bg = light ? 0xf8f9fcu : 0x16181du;
-        const uint32_t cardBg = light ? 0xffffffu : 0x1e2027u;
-        const uint32_t borderCol = light ? 0xe2e6efu : 0x2f3340u;
-        const uint32_t fg = light ? 0x18191cu : 0xf4f6fau;
-        const uint32_t muted = light ? 0x6b7280u : 0x9aa4b2u;
+        const auto pal = accessible::consentTokens(light, hc);
 
         rt->BeginDraw();
-        rt->Clear(D2D1::ColorF(bg, 1.f));
+        rt->Clear(D2D1::ColorF(pal.bg, 1.f));
 
         // 顶部点屿胶囊微标
-        brush->SetColor(D2D1::ColorF(0x007affu, 0.14f));
+        brush->SetColor(D2D1::ColorF(pal.badgeBg, pal.badgeBgAlpha));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad, 22.f, kPad + 40.f, 62.f), 12.f, 12.f), brush.Get());
-        brush->SetColor(D2D1::ColorF(0x007affu, 0.96f));
+        brush->SetColor(D2D1::ColorF(pal.badgeFg, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad + 8.f, 36.f, kPad + 32.f, 48.f), 6.f, 6.f), brush.Get());
 
         // 标题与副标题
         if (titleFmt) {
-            brush->SetColor(D2D1::ColorF(fg, 0.98f));
+            brush->SetColor(D2D1::ColorF(pal.fg, 1.f));
             static constexpr std::wstring_view kTitle = L"点屿 · 使用声明与免责条款";
             rt->DrawText(kTitle.data(), static_cast<UINT32>(kTitle.size()), titleFmt.Get(),
                          D2D1::RectF(kPad + 52.f, 20.f, kWidth - 60.f, 44.f), brush.Get());
         }
         if (subFmt) {
-            brush->SetColor(D2D1::ColorF(muted, 0.92f));
+            brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
             static constexpr std::wstring_view kSub = L"请完整阅读以下条款并滚动至末尾，再选择是否继续使用";
             rt->DrawText(kSub.data(), static_cast<UINT32>(kSub.size()), subFmt.Get(),
                          D2D1::RectF(kPad + 52.f, 46.f, kWidth - 60.f, 66.f), brush.Get());
@@ -209,24 +207,24 @@ struct ConsentDialog {
         // 右上角关闭按钮
         auto cr = closeRect();
         if (hoverBtn == 1) {
-            brush->SetColor(D2D1::ColorF(light ? 0x000000u : 0xffffffu, 0.08f));
+            brush->SetColor(D2D1::ColorF(pal.closeHoverBg, pal.closeHoverAlpha));
             rt->FillRoundedRectangle(D2D1::RoundedRect(cr, 8.f, 8.f), brush.Get());
         }
-        brush->SetColor(D2D1::ColorF(muted, 0.9f));
+        brush->SetColor(D2D1::ColorF(hoverBtn == 1 && pal.highContrast ? pal.acceptText : pal.muted, 1.f));
         rt->DrawLine(D2D1::Point2F(cr.left + 10.f, cr.top + 10.f), D2D1::Point2F(cr.right - 10.f, cr.bottom - 10.f), brush.Get(), 1.6f);
         rt->DrawLine(D2D1::Point2F(cr.right - 10.f, cr.top + 10.f), D2D1::Point2F(cr.left + 10.f, cr.bottom - 10.f), brush.Get(), 1.6f);
 
         // 中间圆角条款卡片
         auto box = bodyBox();
-        brush->SetColor(D2D1::ColorF(cardBg, 1.f));
+        brush->SetColor(D2D1::ColorF(pal.cardBg, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(box, 16.f, 16.f), brush.Get());
-        brush->SetColor(D2D1::ColorF(borderCol, 1.f));
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 16.f, 16.f), brush.Get(), 1.f);
+        brush->SetColor(D2D1::ColorF(pal.border, 1.f));
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 16.f, 16.f), brush.Get(), pal.highContrast ? 1.5f : 1.f);
 
         // 裁切渲染滚动正文
         rt->PushAxisAlignedClip(D2D1::RectF(box.left + 12.f, box.top + 12.f, box.right - 16.f, box.bottom - 12.f), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         if (bodyLayout) {
-            brush->SetColor(D2D1::ColorF(fg, 0.92f));
+            brush->SetColor(D2D1::ColorF(pal.fg, pal.highContrast ? 1.f : 0.96f));
             rt->DrawTextLayout(D2D1::Point2F(box.left + 18.f, box.top + 16.f - scrollY), bodyLayout.Get(), brush.Get());
         }
         rt->PopAxisAlignedClip();
@@ -234,44 +232,48 @@ struct ConsentDialog {
         // 细圆角滚动条
         auto tr = thumbRect();
         if (tr.bottom > tr.top) {
-            brush->SetColor(D2D1::ColorF(muted, draggingThumb ? 0.65f : 0.36f));
+            brush->SetColor(D2D1::ColorF(pal.muted, pal.highContrast ? 1.f : (draggingThumb ? 0.85f : 0.62f)));
             rt->FillRoundedRectangle(D2D1::RoundedRect(tr, 3.f, 3.f), brush.Get());
         }
 
         // 底部阅读状态提示
         if (hintFmt) {
             std::wstring_view tip = reachedBottom ? L"✓ 已阅读至底部，可以继续" : L"请向下滚动阅读至底部";
-            brush->SetColor(D2D1::ColorF(reachedBottom ? 0x16a34au : muted, 0.95f));
+            brush->SetColor(D2D1::ColorF(reachedBottom ? pal.statusReady : pal.muted, 1.f));
             rt->DrawText(tip.data(), static_cast<UINT32>(tip.size()), hintFmt.Get(),
                          D2D1::RectF(kPad, kHeight - 56.f, cancelRect().left - 12.f, kHeight - 20.f), brush.Get());
         }
 
         // 「不同意并退出」胶囊按钮
         auto canR = cancelRect();
-        brush->SetColor(D2D1::ColorF(light ? 0xeef1f6u : 0x262934u, hoverBtn == 2 ? 1.f : 0.88f));
+        brush->SetColor(D2D1::ColorF(hoverBtn == 2 ? pal.cancelHoverBg : pal.cancelBg, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get());
-        brush->SetColor(D2D1::ColorF(borderCol, 1.f));
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get(), 1.f);
+        brush->SetColor(D2D1::ColorF(pal.border, 1.f));
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get(), pal.highContrast ? 1.5f : 1.f);
         if (btnFmt) {
-            brush->SetColor(D2D1::ColorF(fg, 0.92f));
+            brush->SetColor(D2D1::ColorF(hoverBtn == 2 && pal.highContrast ? pal.acceptText : pal.cancelText, 1.f));
             static constexpr std::wstring_view kNo = L"不同意并退出";
             rt->DrawText(kNo.data(), static_cast<UINT32>(kNo.size()), btnFmt.Get(), canR, brush.Get());
         }
 
         // 「同意并继续」主胶囊按钮
         auto accR = acceptRect();
-        uint32_t accBg = reachedBottom ? (hoverBtn == 3 ? 0x0066d6u : 0x007affu) : (light ? 0xdbe2eeu : 0x2b303cu);
+        const uint32_t accBg = reachedBottom ? (hoverBtn == 3 ? pal.acceptHoverBg : pal.acceptBg) : pal.acceptDisabledBg;
         brush->SetColor(D2D1::ColorF(accBg, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(accR, 18.f, 18.f), brush.Get());
+        if (pal.highContrast) {
+            brush->SetColor(D2D1::ColorF(pal.border, 1.f));
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(accR, 18.f, 18.f), brush.Get(), 1.5f);
+        }
         if (btnFmt) {
-            brush->SetColor(D2D1::ColorF(reachedBottom ? 0xffffffu : muted, reachedBottom ? 1.f : 0.72f));
+            brush->SetColor(D2D1::ColorF(reachedBottom ? pal.acceptText : pal.acceptDisabledText, 1.f));
             static constexpr std::wstring_view kYes = L"同意并继续";
             rt->DrawText(kYes.data(), static_cast<UINT32>(kYes.size()), btnFmt.Get(), accR, brush.Get());
         }
 
         // 窗口外框微描边
-        brush->SetColor(D2D1::ColorF(borderCol, 0.9f));
-        rt->DrawRectangle(D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), brush.Get(), 1.f);
+        brush->SetColor(D2D1::ColorF(pal.border, 1.f));
+        rt->DrawRectangle(D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), brush.Get(), pal.highContrast ? 2.f : 1.f);
 
         if (SUCCEEDED(rt->EndDraw())) {
             pixels.resize(static_cast<size_t>(bmpW) * bmpH * 4);
@@ -387,6 +389,15 @@ struct ConsentDialog {
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
+        case WM_SETTINGCHANGE:
+        case WM_SYSCOLORCHANGE: {
+            self->light = isSystemLightTheme();
+            self->hc = accessible::queryHighContrast();
+            BOOL dark = (self->light && !self->hc.active) ? FALSE : TRUE;
+            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         case WM_CLOSE:
             self->result = IDCANCEL;
             self->done = true;
@@ -399,6 +410,7 @@ struct ConsentDialog {
 
     int show(HINSTANCE inst) {
         light = isSystemLightTheme();
+        hc = accessible::queryHighContrast();
         UINT dpi = GetDpiForSystem();
         dpiScale = std::max(1.f, static_cast<float>(dpi) / 96.f);
         WNDCLASSW wc{};

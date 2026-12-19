@@ -2,6 +2,7 @@
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
 #include <windows.h>
+#include "accessible_palette.h"
 #include <bcrypt.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -52,6 +53,7 @@ struct UiState {
 struct AppCtx {
     std::mutex mu;
     UiState state;
+    island::accessible::HighContrastPalette hc{};
     std::atomic<bool> quit{false};
     ULONGLONG startMs = 0;
     float dpiScale = 1.f;
@@ -59,6 +61,23 @@ struct AppCtx {
     int winX = 0, winY = 0;
     UINT pxW = 448, pxH = 252;
 };
+
+LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    if (msg == WM_SETTINGCHANGE || msg == WM_SYSCOLORCHANGE) {
+        if (auto* ctx = reinterpret_cast<AppCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA))) {
+            auto nextHc = island::accessible::queryHighContrast();
+            std::scoped_lock lock(ctx->mu);
+            ctx->hc = nextHc;
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
 
 ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius) {
     const float w = std::max(1.f, rect.right - rect.left);
@@ -154,10 +173,13 @@ void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<u
 
 void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw, AppCtx& ctx, std::vector<uint8_t>& pixels) {
     UiState s;
+    island::accessible::HighContrastPalette hc{};
     {
         std::scoped_lock lock(ctx.mu);
         s = ctx.state;
+        hc = ctx.hc;
     }
+    const auto pal = island::accessible::updaterTokens(hc);
     const float timeMs = static_cast<float>(GetTickCount64() - ctx.startMs);
     ComPtr<IWICBitmap> bmp;
     if (FAILED(wic->CreateBitmap(ctx.pxW, ctx.pxH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bmp))) return;
@@ -192,71 +214,78 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     const D2D1_RECT_F card{kCardX, kCardY, kCardX + kCardW, kCardY + kCardH};
     auto squircle = makeSquircle(d2d, card, kCardR);
 
-    // 外缘柔和投影
-    for (int i = 0; i < 4; ++i) {
-        float expand = 2.f + i * 3.5f;
-        if (auto sh = makeSquircle(d2d, D2D1::RectF(card.left - expand, card.top - expand * 0.4f + 4.f, card.right + expand, card.bottom + expand + 4.f), kCardR + expand * 0.5f)) {
-            brush->SetColor(D2D1::ColorF(0x000000u, 0.10f * (4 - i) / 4.f));
-            rt->FillGeometry(sh.Get(), brush.Get());
+    if (pal.highContrast) {
+        if (squircle) {
+            brush->SetColor(D2D1::ColorF(pal.cardBg, 1.f));
+            rt->FillGeometry(squircle.Get(), brush.Get());
         }
-    }
-
-    // ColorOS 17 玄墨水晶深色四段垂直渐变底
-    {
-        ComPtr<ID2D1GradientStopCollection> stops;
-        D2D1_GRADIENT_STOP gs[] = {
-            {0.00f, D2D1::ColorF(0x06070au, 0.98f)},
-            {0.35f, D2D1::ColorF(0x0c0e13u, 0.98f)},
-            {0.72f, D2D1::ColorF(0x161922u, 0.98f)},
-            {1.00f, D2D1::ColorF(0x232630u, 0.98f)},
-        };
-        if (squircle && SUCCEEDED(rt->CreateGradientStopCollection(gs, ARRAYSIZE(gs), &stops))) {
-            ComPtr<ID2D1LinearGradientBrush> grad;
-            if (SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, card.top), D2D1::Point2F(0, card.bottom)), stops.Get(), &grad))) {
-                rt->FillGeometry(squircle.Get(), grad.Get());
+    } else {
+        // 外缘柔和投影
+        for (int i = 0; i < 4; ++i) {
+            float expand = 2.f + i * 3.5f;
+            if (auto sh = makeSquircle(d2d, D2D1::RectF(card.left - expand, card.top - expand * 0.4f + 4.f, card.right + expand, card.bottom + expand + 4.f), kCardR + expand * 0.5f)) {
+                brush->SetColor(D2D1::ColorF(0x000000u, 0.10f * (4 - i) / 4.f));
+                rt->FillGeometry(sh.Get(), brush.Get());
             }
         }
-    }
 
-    // 顶部 1px 中性细玻璃丝光（仿 Rust update_card.rs top_filament）
-    brush->SetColor(D2D1::ColorF(0xffffffu, 0.24f));
-    rt->DrawLine(D2D1::Point2F(card.left + 28.f, card.top + 1.2f), D2D1::Point2F(card.right - 28.f, card.top + 1.2f), brush.Get(), 1.f);
+        // ColorOS 17 玄墨水晶深色四段垂直渐变底
+        {
+            ComPtr<ID2D1GradientStopCollection> stops;
+            D2D1_GRADIENT_STOP gs[] = {
+                {0.00f, D2D1::ColorF(0x06070au, 0.98f)},
+                {0.35f, D2D1::ColorF(0x0c0e13u, 0.98f)},
+                {0.72f, D2D1::ColorF(0x161922u, 0.98f)},
+                {1.00f, D2D1::ColorF(0x232630u, 0.98f)},
+            };
+            if (squircle && SUCCEEDED(rt->CreateGradientStopCollection(gs, ARRAYSIZE(gs), &stops))) {
+                ComPtr<ID2D1LinearGradientBrush> grad;
+                if (SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, card.top), D2D1::Point2F(0, card.bottom)), stops.Get(), &grad))) {
+                    rt->FillGeometry(squircle.Get(), grad.Get());
+                }
+            }
+        }
+
+        // 顶部 1px 中性细玻璃丝光（仿 Rust update_card.rs top_filament）
+        brush->SetColor(D2D1::ColorF(0xffffffu, 0.24f));
+        rt->DrawLine(D2D1::Point2F(card.left + 28.f, card.top + 1.2f), D2D1::Point2F(card.right - 28.f, card.top + 1.2f), brush.Get(), 1.f);
+    }
 
     // 左侧 44x44 圆角 14px 中性玻璃图标座 + 灵动岛胶囊微标
     const float pad = 24.f;
     const float tx = card.left + pad, ty = card.top + 20.f, tile = 44.f;
-    brush->SetColor(D2D1::ColorF(0xffffffu, 0.10f));
+    brush->SetColor(D2D1::ColorF(pal.tileBg, pal.tileBgAlpha));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, ty, tx + tile, ty + tile), 14.f, 14.f), brush.Get());
-    brush->SetColor(D2D1::ColorF(0xffffffu, 0.12f));
-    rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 0.5f, ty + 0.5f, tx + tile - 0.5f, ty + tile - 0.5f), 13.5f, 13.5f), brush.Get(), 1.f);
-    brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
+    brush->SetColor(D2D1::ColorF(pal.tileBorder, pal.tileBorderAlpha));
+    rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 0.5f, ty + 0.5f, tx + tile - 0.5f, ty + tile - 0.5f), 13.5f, 13.5f), brush.Get(), pal.highContrast ? 1.5f : 1.f);
+    brush->SetColor(D2D1::ColorF(pal.tileGlyph, pal.highContrast ? 1.f : 0.96f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 10.f, ty + 16.f, tx + 34.f, ty + 28.f), 6.f, 6.f), brush.Get());
 
     // 两级标题与副标题（完全对齐 Rust update_card.rs 像素坐标）
     const float textX = tx + tile + 14.f;
     const float rightEdge = card.right - pad;
     if (fLabel) {
-        brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.95f));
+        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
         static constexpr std::wstring_view kHdr = L"软件更新";
         rt->DrawText(kHdr.data(), static_cast<UINT32>(kHdr.size()), fLabel.Get(), D2D1::RectF(textX, ty + 1.f, rightEdge - 64.f, ty + 18.f), brush.Get());
     }
     if (fTitle) {
-        brush->SetColor(D2D1::ColorF(s.failed ? 0xff6961u : 0xffffffu, 0.98f));
+        brush->SetColor(D2D1::ColorF(s.failed ? pal.titleError : pal.title, 1.f));
         rt->DrawText(s.title.data(), static_cast<UINT32>(s.title.size()), fTitle.Get(), D2D1::RectF(textX, ty + 18.f, rightEdge - 40.f, ty + 40.f), brush.Get());
     }
     if (fSub) {
-        brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.92f));
+        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
         rt->DrawText(s.subtitle.data(), static_cast<UINT32>(s.subtitle.size()), fSub.Get(), D2D1::RectF(textX, ty + 44.f, rightEdge, ty + 82.f), brush.Get());
     }
     if (!s.value.empty() && fRight) {
-        brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
+        brush->SetColor(D2D1::ColorF(pal.title, 1.f));
         rt->DrawText(s.value.data(), static_cast<UINT32>(s.value.size()), fRight.Get(), D2D1::RectF(rightEdge - 72.f, ty + 2.f, rightEdge, ty + 20.f), brush.Get());
     }
     if (s.progress >= 1.f) {
         float cx = rightEdge - 14.f, cy = ty + tile * 0.5f;
-        brush->SetColor(D2D1::ColorF(0xffffffu, 0.16f));
+        brush->SetColor(D2D1::ColorF(pal.tileBg, pal.highContrast ? 1.f : 0.24f));
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 14.f, 14.f), brush.Get());
-        brush->SetColor(D2D1::ColorF(0x30d158u, 0.98f));
+        brush->SetColor(D2D1::ColorF(pal.success, 1.f));
         rt->DrawLine(D2D1::Point2F(cx - 5.f, cy), D2D1::Point2F(cx - 1.f, cy + 4.f), brush.Get(), 2.2f);
         rt->DrawLine(D2D1::Point2F(cx - 1.f, cy + 4.f), D2D1::Point2F(cx + 6.f, cy - 4.f), brush.Get(), 2.2f);
     }
@@ -266,10 +295,11 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     const float barY = card.bottom - 64.f;
     const float barW = kCardW - pad * 2.f;
     const float barH = 4.f;
-    brush->SetColor(D2D1::ColorF(0xffffffu, 0.16f));
+    brush->SetColor(D2D1::ColorF(pal.trackUnfilled, pal.trackUnfilledAlpha));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + barW, barY + barH), 2.f, 2.f), brush.Get());
 
     auto drawFlare = [&](float hx, float cy, float rx, float ry) {
+        if (pal.highContrast) return;
         D2D1_GRADIENT_STOP fs[] = {
             {0.0f, D2D1::ColorF(0xffffffu, 0.85f)},
             {0.5f, D2D1::ColorF(0x90c8ffu, 0.30f)},
@@ -287,7 +317,7 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         float frac = std::clamp(s.progress, 0.f, 1.f);
         if (frac > 0.005f) {
             float fw = barW * frac;
-            brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
+            brush->SetColor(D2D1::ColorF(pal.trackFilled, 1.f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + fw, barY + barH), 2.f, 2.f), brush.Get());
             drawFlare(barX + fw - 4.f, barY + barH * 0.5f, 22.f, 8.f);
         }
@@ -296,26 +326,26 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         float ease = cometTravel(timeMs / 1400.f);
         float hx = barX + (barW - headW) * ease;
         drawFlare(hx + headW * 0.5f, barY + barH * 0.5f, headW * 0.72f, 10.f);
-        brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
+        brush->SetColor(D2D1::ColorF(pal.trackFilled, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f), brush.Get());
     }
 
     // 底部状态栏
     if (fFoot) {
-        brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.85f));
+        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
         static constexpr std::wstring_view kSvc = L"点屿更新服务";
         rt->DrawText(kSvc.data(), static_cast<UINT32>(kSvc.size()), fFoot.Get(), D2D1::RectF(barX, card.bottom - 34.f, barX + 160.f, card.bottom - 14.f), brush.Get());
     }
     if (fFootR) {
-        brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.85f));
+        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
         std::wstring_view hint = s.failed ? L"原程序已保留" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
         rt->DrawText(hint.data(), static_cast<UINT32>(hint.size()), fFootR.Get(), D2D1::RectF(rightEdge - 180.f, card.bottom - 34.f, rightEdge, card.bottom - 14.f), brush.Get());
     }
 
     // 卡片 1px 外缘微光学边
     if (squircle) {
-        brush->SetColor(D2D1::ColorF(0xffffffu, 0.16f));
-        rt->DrawGeometry(squircle.Get(), brush.Get(), 1.f);
+        brush->SetColor(D2D1::ColorF(pal.border, pal.borderAlpha));
+        rt->DrawGeometry(squircle.Get(), brush.Get(), pal.highContrast ? 2.f : 1.f);
     }
 
     if (FAILED(rt->EndDraw())) return;
@@ -894,6 +924,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (!applyMode && !previewMode) previewMode = true;
 
     AppCtx ctx;
+    ctx.hc = island::accessible::queryHighContrast();
     ctx.startMs = GetTickCount64();
     ctx.dpiScale = std::max(1.f, static_cast<float>(GetDpiForSystem()) / 96.f);
     ctx.pxW = static_cast<UINT>(std::lround(kWinW * ctx.dpiScale));
@@ -904,7 +935,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ctx.winY = wa.top - static_cast<int>(std::lround(12.f * ctx.dpiScale));
 
     WNDCLASSW wc{};
-    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpfnWndProc = updaterWndProc;
     wc.hInstance = inst;
     wc.lpszClassName = L"DotIsle.UpdaterOverlay.v1";
     RegisterClassW(&wc);
@@ -913,7 +944,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
         wc.lpszClassName, L"点屿更新服务", WS_POPUP | WS_VISIBLE,
         ctx.winX, ctx.winY, static_cast<int>(ctx.pxW), static_cast<int>(ctx.pxH),
-        nullptr, nullptr, inst, nullptr);
+        nullptr, nullptr, inst, &ctx);
     if (!ctx.hwnd) {
         CoUninitialize();
         return 1;
