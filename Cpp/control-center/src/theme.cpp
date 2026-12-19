@@ -1,4 +1,5 @@
 #include "cc/theme.h"
+#include "cc/appearance_model.h"
 
 #include <algorithm>
 #include <cmath>
@@ -142,6 +143,21 @@ ThemeTokens makeTheme(ThemeMode mode) noexcept {
         t.divider = Color::fromHex(0xFFFFFF, 0.075f);
     }
 
+    return t;
+}
+
+ThemeTokens makeThemeWithAccent(ThemeMode mode, uint32_t seedRgb, bool highContrast) noexcept {
+    ThemeTokens t = makeTheme(mode);
+    const MonetPalette pal = deriveMonetPalette(seedRgb, mode, highContrast);
+    t.accentSolid = pal.primary;
+    t.accentGradient = {pal.primary, pal.primaryEnd};
+    t.accentSoftBg = pal.primarySoft;
+    t.accentBorder = pal.primary.withAlpha(mode == ThemeMode::Light ? 0.30f : 0.42f);
+    t.navPillActiveBg = pal.primary.withAlpha(mode == ThemeMode::Light ? 0.11f : 0.20f);
+    t.navPillActiveText = (mode == ThemeMode::Light) ? pal.primary : pal.primaryEnd;
+    t.heroStageGlow = pal.surfaceTint.withAlpha(mode == ThemeMode::Light ? 0.28f : 0.26f);
+    t.heroStageBorder = pal.primary.withAlpha(mode == ThemeMode::Light ? 0.14f : 0.22f);
+    t.ambientGlowTopLeft = pal.surfaceTint.withAlpha(mode == ThemeMode::Light ? 0.45f : 0.36f);
     return t;
 }
 

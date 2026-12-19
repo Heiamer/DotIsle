@@ -82,6 +82,9 @@ private:
     Object config, centerSettings{nullptr}, pendingAction{nullptr}, resume{nullptr};
     Array monitors;
     Text selected = L"music", preferred, error, pendingPage, noticeKind;
+    bool renderFaulted = false;
+    Text renderFaultReason;
+    unsigned renderFaultCount = 0;
     std::shared_ptr<const Artwork> lastCoverArt;
     Path lastCoverPath;
     unsigned coverSeq = 0;

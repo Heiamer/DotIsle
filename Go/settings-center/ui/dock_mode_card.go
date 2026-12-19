@@ -82,7 +82,7 @@ func (a *App) dockAndIdleCards(c *ui.Context, p *Palette, x, y, w float32) float
 	}
 	floatingOn := a.islandBool("Floating", false)
 	dragSide := !floatingOn && a.islandBool("dragToSideDock", true)
-	const card1H = float32(104 + settingToggleH*2)
+	const card1H = float32(104 + settingToggleH)
 	settingCard(c, x, y, w, card1H, s.Container)
 	Label(c, "显示形态", x+24, y+15, 15, s.OnSurface, true, w-48)
 	SegmentedKeyed(c, p, "dockMode", x+24, y+50, w-48, []string{"灵动岛（顶部 / 贴边自适应）", "任务栏嵌入"}, modeIdx, func(i int) {
@@ -101,13 +101,6 @@ func (a *App) dockAndIdleCards(c *ui.Context, p *Palette, x, y, w float32) float
 	settingToggleRow(c, p, "dragToSideDock", "允许沿屏幕边界拖拽吸附（侧边贴边）",
 		dragDetail, x+16, rowY, w-32, dragSide, func() {
 			a.pushNative("dragToSideDock", !dragSide)
-		})
-	rowY += settingToggleH
-	settingSeparator(c, p, x+16, rowY, w-32)
-	hideFull := a.islandBool("HideIslandWhenFullscreen", true)
-	settingToggleRow(c, p, "HideIslandWhenFullscreen_dock", "全屏应用与游戏时自动隐藏",
-		"进入全屏游戏、电影或演示文稿时自动隐藏，退出后无缝恢复。", x+16, rowY, w-32, hideFull, func() {
-			a.pushNative("HideIslandWhenFullscreen", !hideFull)
 		})
 	y += card1H + 16
 

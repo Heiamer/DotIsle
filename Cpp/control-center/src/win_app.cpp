@@ -1,6 +1,7 @@
 #ifdef _WIN32
 
 #include "cc/win_app.h"
+#include "cc/appearance_model.h"
 
 #include <dwmapi.h>
 #include <windowsx.h>
@@ -26,7 +27,19 @@ WinApp::WinApp()
               }
           },
           .onActionCommand = [this](std::string_view command) {
+              if (command == "reloadWidgets") {
+                  ipc_.fetchState(state_.live, state_.store);
+                  return;
+              }
               ipc_.sendCommand(command, JsonValue(nullptr));
+          },
+          .onWidgetCommand = [this](std::string_view command, const JsonValue& payload) {
+              const auto resp = ipc_.sendCommand(command, payload);
+              if (resp.success) {
+                  if (const auto* widgets = resp.payload.find("desktopWidgets"); widgets && widgets->isArray()) {
+                      applyStateSnapshot(resp.payload, state_.live, state_.store);
+                  }
+              }
           },
       }) {}
 
@@ -41,7 +54,12 @@ void WinApp::applyDwmBackdrop() {
 }
 
 void WinApp::redraw() {
-    const auto theme = makeTheme(state_.themeMode);
+    const auto& s = state_.store.settings();
+    const auto theme = (s.controlCenterMonetEnabled && s.islandColorSource == "Custom")
+                           ? makeThemeWithAccent(state_.themeMode,
+                                                 parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
+                                                 s.dynamicColorHighContrast)
+                           : makeTheme(state_.themeMode);
     const auto tree = computeLayout(state_, theme);
     renderer_.render(state_, tree, theme);
 }

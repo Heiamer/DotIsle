@@ -335,14 +335,8 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));
     telemetry.start(window, server.stop.value, server.telemetryReady.value, buildTelemetryConfig());
     publish();
-    // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程
-    if (server.media && !testPipe() && !config.GetNamedBoolean(L"GesturePracticeSeen", false)) {
-        try {
-            Object target;
-            target.SetNamedValue(L"page", str(L"gestureTutorial"));
-            showCenter(target);
-        } catch (...) {}
-    } else if ((server.media && !testPipe()) || (testPipe() && !environment(L"DOTISLE_TEST_WIDGETS").empty())) {
+    // 首次启动直接展示灵动岛，控制中心以 warm 模式驻留后台，不再强行弹出新手教程拦截用户
+    if ((server.media && !testPipe()) || (testPipe() && !environment(L"DOTISLE_TEST_WIDGETS").empty())) {
         try { startCenter(true); } catch (...) { error=L"无法启动本地 API 和控制中心"; }
     }
 }
@@ -1575,6 +1569,16 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"todoError",tasks.todos.error.empty() ? nil() : str(tasks.todos.error));
     state.SetNamedValue(L"workflowTemplateError",focus.templates.error.empty() ? nil() : str(focus.templates.error));
     state.SetNamedValue(L"lastError",error.empty() ? nil() : str(error));
+    {
+        Object renderHealth;
+        renderHealth.SetNamedValue(L"tripped", flag(renderFaulted));
+        renderHealth.SetNamedValue(L"failures", num(static_cast<double>(renderFaultCount)));
+        renderHealth.SetNamedValue(L"lastError", renderFaultReason.empty() ? nil() : str(renderFaultReason));
+        if (!directory.empty()) {
+            renderHealth.SetNamedValue(L"logPath", str((directory / L"logs" / L"island-render.log").wstring()));
+        }
+        state.SetNamedValue(L"renderHealth", renderHealth);
+    }
     state.SetNamedValue(L"activeComponent",str(components.empty() ? L"" : selected));
     auto activity = server.activity.load();
     Object geometry;
@@ -1621,6 +1625,7 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"compactWidth",num(measured ? server.compactWidth.load() : nominal));
     state.SetNamedValue(L"compactSecondary",str(music && live && !live->line.empty() && activity->compactTranslation && !activity->mini ? View(live->translation) : View{}));
     state.SetNamedValue(L"compactHeight",num(activity->mini ? 14 : 42));
+    state.SetNamedValue(L"compactHitHeight",num(std::max(activity->mini ? 14 : 42, 24)));
     Array list;
     for (auto& component : components) list.Append(str(component));
     state.SetNamedValue(L"components",list);
@@ -2137,6 +2142,15 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         pendingAction = nullptr;
     } else if (command==L"clearError") {
         error.clear();
+    } else if (command==L"renderRetry") {
+        renderFaulted = false;
+        renderFaultReason.clear();
+        renderFaultCount = 0;
+        if (error.starts_with(L"灵动岛渲染已暂停")) error.clear();
+        if (window) PostMessageW(window, Settings::renderReset, 0, 0);
+        response.SetNamedValue(L"retrying", flag(true));
+        SetEvent(server.wake.value);
+        return;
     } else if (command==L"dismissNotice") {
         noticeUntil = 0;
         noticeKind.clear();
@@ -2838,6 +2852,20 @@ void Model::input() {
                 telemetry.notifyDevicesReset();
             }
             else if (event.command==L"devicesChanged") telemetry.notifyDevicesChanged();
+            else if (event.command==L"renderFault") {
+                renderFaulted = true;
+                renderFaultReason = event.id;
+                renderFaultCount = static_cast<unsigned>(event.revision);
+                error = L"灵动岛渲染已暂停：" + (event.id.empty() ? Text(L"连续渲染失败") : event.id);
+                SetEvent(server.wake.value);
+            }
+            else if (event.command==L"renderRecovered") {
+                renderFaulted = false;
+                renderFaultReason.clear();
+                renderFaultCount = 0;
+                if (error.starts_with(L"灵动岛渲染已暂停")) error.clear();
+                SetEvent(server.wake.value);
+            }
             else if (event.command==L"dismissNotice") {
                 if (event.id == L"interacted") {
                     activeNoticeInteracted = true;

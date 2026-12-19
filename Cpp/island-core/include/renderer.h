@@ -68,6 +68,9 @@ struct Frame {
     bool edgePeekHovered = false;
     bool shelfDragHover = false;
     int shelfHoverChip = -1;
+    bool focusVisible = false;
+    Box focusRect{};
+    float focusRadius = 10.f;
     float textScale = 1.f;
     bool highContrast = false;
     uint32_t highContrastEpoch = 0;

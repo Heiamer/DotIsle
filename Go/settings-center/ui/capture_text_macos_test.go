@@ -42,7 +42,6 @@ func TestTextMacOSDPICaptures(t *testing.T) {
 			a.Shell60 = true
 			a.Page = PageOverview60
 			installFixture60(a, cover)
-			a.ensureIslandDraft60()
 			tt := ui.NewTester(a.View, WindowW60, WindowH60)
 			tt.SetScale(sc.scale)
 			tt.Frame()

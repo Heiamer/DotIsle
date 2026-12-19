@@ -293,7 +293,7 @@ func (a *App) colorPickerView(c *ui.Context, w, h float32) {
 					}
 				})
 				if p.err != "" {
-					Label(c, p.err, 26, 446, 11, 0xD33139, false, 258)
+					ErrorAlert(c, p.err, 26, 446, 11, 0xD33139, false, 258)
 				}
 			})
 		})

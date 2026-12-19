@@ -172,61 +172,69 @@ func TestIslandModules60SingleClickAndKeyboardReorder(t *testing.T) {
 	app := newTestApp(t)
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
 	tok := theme60(&app.Palette)
-	app.islandDraft = islandDraft60{
-		order:   []string{"music", "timer", "todo"},
-		modules: map[string]bool{"music": true, "timer": true, "todo": true},
+	var pushedOrder []string
+	app.onCommand = func(name string, value any) {
+		if name != "update" {
+			return
+		}
+		m, _ := value.(map[string]any)
+		if m["key"] == "IslandModuleOrder" {
+			if order, ok := m["value"].([]string); ok {
+				pushedOrder = append([]string(nil), order...)
+			}
+		}
 	}
 
 	view := func(c *ui.Context) {
 		root := ui.Box(c).Fill().Background(Col(tok.canvas))
 		root.Children(func() {
-			app.islandModules60(c, &tok, 20, 20, 520, 260)
+			app.islandModules60(c, &tok, 20, 20, 520)
 		})
 	}
-	tt := ui.NewTester(view, 600, 320)
+	tt := ui.NewTester(view, 600, 520)
 	tt.Frame()
 
-	// Single-click Move Down on "音乐" moves it from index 0 to index 1.
-	downRect, ok := tt.Find("下移音乐")
+	// Single-click Move Down on "音乐与歌词" moves it from index 0 to index 1 immediately.
+	downRect, ok := tt.Find("下移音乐与歌词")
 	if !ok {
-		t.Fatal("missing single-click Move Down button for 音乐")
+		t.Fatal("missing single-click Move Down button for 音乐与歌词")
 	}
 	tt.ClickAt(downRect.X+downRect.W/2, downRect.Y+downRect.H/2)
 	tt.Frame()
-	if got := strings.Join(app.islandDraft.order, ","); got != "timer,music,todo" {
-		t.Fatalf("after clicking 下移音乐, order = %q, want timer,music,todo", got)
+	if got := strings.Join(app.readIslandNative60().order, ","); got != "devices,music,verification,focus,quota,clipboard" {
+		t.Fatalf("after clicking 下移音乐与歌词, order = %q, want devices,music,verification,focus,quota,clipboard", got)
 	}
-	if !app.islandDraft.dirty {
-		t.Fatal("reordering did not mark islandDraft dirty")
+	if len(pushedOrder) == 0 || pushedOrder[0] != "devices" || pushedOrder[1] != "music" {
+		t.Fatalf("reordering did not commit IslandModuleOrder immediately: pushed=%v", pushedOrder)
 	}
 
-	// Single-click Move Up on "音乐" moves it back to index 0.
-	upRect, ok := tt.Find("上移音乐")
+	// Single-click Move Up on "音乐与歌词" moves it back to index 0.
+	upRect, ok := tt.Find("上移音乐与歌词")
 	if !ok {
-		t.Fatal("missing single-click Move Up button for 音乐")
+		t.Fatal("missing single-click Move Up button for 音乐与歌词")
 	}
 	tt.ClickAt(upRect.X+upRect.W/2, upRect.Y+upRect.H/2)
 	tt.Frame()
-	if got := strings.Join(app.islandDraft.order, ","); got != "music,timer,todo" {
-		t.Fatalf("after clicking 上移音乐, order = %q, want music,timer,todo", got)
+	if got := strings.Join(app.readIslandNative60().order, ","); got != "music,devices,verification,focus,quota,clipboard" {
+		t.Fatalf("after clicking 上移音乐与歌词, order = %q, want music,devices,verification,focus,quota,clipboard", got)
 	}
 
 	// Keyboard arrow reordering on focused drag handle preserves order updates.
-	handleRect, ok := tt.Find("拖动调整音乐顺序")
+	handleRect, ok := tt.Find("拖动调整音乐与歌词顺序")
 	if !ok {
-		t.Fatal("missing reorder handle for 音乐")
+		t.Fatal("missing reorder handle for 音乐与歌词")
 	}
 	tt.ClickAt(handleRect.X+handleRect.W/2, handleRect.Y+handleRect.H/2)
 	tt.Frame()
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if got := strings.Join(app.islandDraft.order, ","); got != "timer,music,todo" {
-		t.Fatalf("after KeyDown on focused handle, order = %q, want timer,music,todo", got)
+	if got := strings.Join(app.readIslandNative60().order, ","); got != "devices,music,verification,focus,quota,clipboard" {
+		t.Fatalf("after KeyDown on focused handle, order = %q, want devices,music,verification,focus,quota,clipboard", got)
 	}
 	tt.Key(0, ui.KeyUp)
 	tt.Frame()
-	if got := strings.Join(app.islandDraft.order, ","); got != "music,timer,todo" {
-		t.Fatalf("after KeyUp on focused handle, order = %q, want music,timer,todo", got)
+	if got := strings.Join(app.readIslandNative60().order, ","); got != "music,devices,verification,focus,quota,clipboard" {
+		t.Fatalf("after KeyUp on focused handle, order = %q, want music,devices,verification,focus,quota,clipboard", got)
 	}
 }
 
