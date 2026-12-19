@@ -2893,12 +2893,58 @@ struct Host {
         if (positioning || dragging) return;
         const auto& list = cachedDisplays();
         const auto& card = frame.activity;
-        auto screen = resolveDisplay(list, card ? card->display : L"");
+        const auto plan = settings.multiMonitorPlan.load();
+        const Display* screen = nullptr;
+        const multi_monitor::MonitorIslandInstance* matchedInst = nullptr;
+        if (plan && !list.empty()) {
+            if (plan->mode == multi_monitor::MultiMonitorMode::FollowCursor) {
+                POINT cursor{};
+                if (GetCursorPos(&cursor)) {
+                    HMONITOR cursorMon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+                    for (const auto& candidate : list) {
+                        if (candidate.handle == cursorMon) {
+                            screen = &candidate;
+                            break;
+                        }
+                    }
+                }
+            } else if (plan->mode == multi_monitor::MultiMonitorMode::PrimaryOnly) {
+                for (const auto& candidate : list) {
+                    if (candidate.primary) {
+                        screen = &candidate;
+                        break;
+                    }
+                }
+            } else if (plan->mode == multi_monitor::MultiMonitorMode::IndependentPerMonitor) {
+                if (!plan->activeMonitorId.empty()) {
+                    const std::wstring activeWide(plan->activeMonitorId.begin(), plan->activeMonitorId.end());
+                    screen = resolveDisplay(list, activeWide);
+                }
+            }
+        }
+        if (!screen) {
+            screen = resolveDisplay(list, card ? card->display : L"");
+        }
         if (!screen) return;
+        if (plan) {
+            std::string screenIdUtf8;
+            screenIdUtf8.reserve(screen->id.size());
+            for (wchar_t ch : screen->id) {
+                if (ch >= 0 && ch < 128) screenIdUtf8.push_back(static_cast<char>(ch));
+            }
+            matchedInst = plan->findInstance(screenIdUtf8);
+        }
         // 通知弹窗恒定固定在屏幕顶部居中，绝不随侧边模式或顶边偏移漂移
         const bool isNotice = (card && card->card == Card::notice);
         double effCenter = isNotice ? 0.5 : (snapPreviewTop ? snapPreviewTopX : (card ? card->center : 0.5));
-        bool useCustomX = !isNotice && (snapPreviewTop || (card && (card->floating || card->dragToSideDock)));
+        if (!isNotice && !snapPreviewTop && matchedInst) {
+            if (matchedInst->anchor == multi_monitor::IslandAnchor::TopLeft)
+                effCenter = 0.18;
+            else if (matchedInst->anchor == multi_monitor::IslandAnchor::TopRight)
+                effCenter = 0.82;
+        }
+        bool useCustomX = !isNotice && (snapPreviewTop || (card && (card->floating || card->dragToSideDock)) ||
+                                        (matchedInst && matchedInst->anchor != multi_monitor::IslandAnchor::TopCenter));
         auto bounds = placement(screen->area, screen->dpi, !isNotice && card && card->floating, effCenter,
                                 isNotice ? 0. : (card ? card->topFraction : 0.), card ? card->gap : 3.);
         if (useCustomX && !(card && card->floating)) {
@@ -2909,6 +2955,12 @@ struct Host {
             targetLeft = std::clamp<int>(targetLeft, screen->area.left - winW / 3, screen->area.right - winW * 2 / 3);
             bounds.left = targetLeft;
             bounds.right = targetLeft + winW;
+        }
+        if (!isNotice && matchedInst && (matchedInst->offsetX != 0 || matchedInst->offsetY != 0)) {
+            const double scale = screen->dpi / 96.0;
+            const long dx = std::lround(matchedInst->offsetX * scale);
+            const long dy = std::lround(matchedInst->offsetY * scale);
+            OffsetRect(&bounds, static_cast<int>(dx), static_cast<int>(dy));
         }
         positioning = true;
         SetWindowPos(window, !card || card->topmost ? HWND_TOPMOST : HWND_NOTOPMOST, bounds.left, bounds.top,

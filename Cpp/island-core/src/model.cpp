@@ -441,6 +441,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
         } catch (...) {}
     }
     extensions.load(directory);
+    loadMultiMonitorAndPluginConfig();
     focus.load(directory);
     tasks.load(directory);
     stats.load(directory, tasks.today);
@@ -581,6 +582,10 @@ void Model::stopPractice() {
 
 void Model::refreshDisplays() {
     monitors.Clear();
+    std::vector<multi_monitor::MonitorDescriptor> descriptors;
+    POINT cursor{};
+    HMONITOR cursorMon = GetCursorPos(&cursor) ? MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) : nullptr;
+    const bool fgFs = server.fullscreen.load();
     for (auto& screen : displays()) {
         Object item;
         item.SetNamedValue(L"device", str(screen.device));
@@ -589,7 +594,21 @@ void Model::refreshDisplays() {
         item.SetNamedValue(L"dpi", num(screen.dpi));
         item.SetNamedValue(L"primary", flag(screen.primary));
         monitors.Append(item);
+
+        multi_monitor::MonitorDescriptor desc{};
+        desc.monitorId = wideToUtf8(screen.id);
+        desc.deviceName = wideToUtf8(screen.device);
+        desc.friendlyName = wideToUtf8(screen.label);
+        desc.primary = screen.primary;
+        desc.bounds = {screen.area.left, screen.area.top, screen.area.right, screen.area.bottom};
+        desc.workArea = desc.bounds;
+        desc.dpi = screen.dpi;
+        desc.focused = (cursorMon != nullptr && screen.handle == cursorMon);
+        desc.fullscreenActive = fgFs && (desc.focused || screen.primary);
+        descriptors.push_back(std::move(desc));
     }
+    multiMonitor.updateTopology(std::move(descriptors));
+    publishMultiMonitorPlan();
     markStateChanged();
     SetEvent(server.wake.get());
 }
@@ -1270,6 +1289,9 @@ void Model::publish(bool animate) {
     }
     if (config.GetNamedBoolean(L"ClipboardEnabled", true)) components.push_back(L"clipboard");
     extensions.appendComponents(components);
+    for (const auto& cardItem : pluginCards.activeCards()) {
+        components.push_back(L"pcard:" + utf8ToWide(cardItem.pluginId) + L":" + utf8ToWide(cardItem.cardId));
+    }
     if (shelfDragActive || !shelfStore.empty()) components.push_back(L"shelf");
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
                                              config.GetNamedBoolean(L"IslandResidentShowSystem") ||
@@ -1590,8 +1612,10 @@ void Model::publish(bool animate) {
     const ULONGLONG publishNow = GetTickCount64();
     const bool alertPausedNow = server.alertPaused.load(std::memory_order_acquire);
     extensionFeedbackTimer.setPaused(publishNow, alertPausedNow);
-    if (!practice.active && extensions.present(selected, next) && selected == extensionFeedbackId &&
-        extensionFeedbackTimer.active() && !extensionFeedbackTimer.expired(publishNow))
+    const bool presentedExt =
+        !practice.active && (extensions.present(selected, next) || presentPluginCard(selected, next));
+    if (presentedExt && selected == extensionFeedbackId && extensionFeedbackTimer.active() &&
+        !extensionFeedbackTimer.expired(publishNow))
         next.extensionFeedback = extensionFeedback;
     noticeTimer.setPaused(publishNow, alertPausedNow);
     if (!enabled || server.manual || server.fullscreen || server.locked || !noticeTimer.active() ||
@@ -2201,6 +2225,8 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"clipboardPaused", flag(clipboard.policy().paused));
     if (testPipe()) state.SetNamedValue(L"mutedCueCount", num(mutedCues));
     state.SetNamedValue(L"displays", monitors);
+    state.SetNamedValue(L"multiMonitor", multiMonitorSnapshot());
+    state.SetNamedValue(L"pluginCards", pluginCardsSnapshot());
     state.SetNamedValue(L"islandEnabled", flag(enabled));
     state.SetNamedValue(L"sessionLocked", flag(server.locked));
     auto osd = Object::Parse(LR"({"caps":null,"num":null,"hooked":false})");
@@ -2620,6 +2646,147 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         telemetry.updateConfig(buildTelemetryConfig());
         publish(false);
         SetEvent(server.wake.get());
+        return;
+    }
+    if (command == L"getMultiMonitorState") {
+        refreshDisplays();
+        response.SetNamedValue(L"multiMonitor", multiMonitorSnapshot());
+        return;
+    }
+    if (command == L"setMultiMonitorConfig") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        const std::string rawJson = wideToUtf8(Text(value.Stringify()));
+        auto nextCfg = multi_monitor::parseConfigJson(rawJson, multiMonitor.config());
+        multiMonitor.setConfig(nextCfg);
+        publishMultiMonitorPlan();
+        auto nextSettings = Object::Parse(config.Stringify());
+        nextSettings.SetNamedValue(
+            L"multiMonitor", Object::Parse(utf8ToWide(multi_monitor::serializeConfigJson(multiMonitor.config()))));
+        if (!directory.empty()) saveJson(directory / L"settings.json", nextSettings);
+        config = nextSettings;
+        markSettingsChanged();
+        publish(false);
+        SetEvent(server.wake.get());
+        response.SetNamedValue(L"multiMonitor", multiMonitorSnapshot());
+        return;
+    }
+    if (command == L"setMonitorPolicy") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        multi_monitor::MonitorIslandPolicy policy{};
+        policy.monitorId = wideToUtf8(field(value, L"monitorId"));
+        require(!policy.monitorId.empty(), L"缺少显示器 ID");
+        auto cur = multiMonitor.config().policyFor(policy.monitorId);
+        policy = cur;
+        if (value.HasKey(L"enabled")) policy.enabled = value.GetNamedBoolean(L"enabled", cur.enabled);
+        if (value.HasKey(L"anchor"))
+            policy.anchor = multi_monitor::parseIslandAnchor(wideToUtf8(field(value, L"anchor")), cur.anchor);
+        if (value.HasKey(L"offsetX"))
+            policy.offsetX = static_cast<std::int32_t>(std::llround(value.GetNamedNumber(L"offsetX", cur.offsetX)));
+        if (value.HasKey(L"offsetY"))
+            policy.offsetY = static_cast<std::int32_t>(std::llround(value.GetNamedNumber(L"offsetY", cur.offsetY)));
+        if (value.HasKey(L"visibility"))
+            policy.visibility =
+                multi_monitor::parseVisibilityRule(wideToUtf8(field(value, L"visibility")), cur.visibility);
+        if (value.HasKey(L"syncMode"))
+            policy.syncMode = multi_monitor::parseCardSyncMode(wideToUtf8(field(value, L"syncMode")), cur.syncMode);
+        if (value.HasKey(L"cardWhitelist") && value.Lookup(L"cardWhitelist").ValueType() == JsonValueType::Array) {
+            policy.cardWhitelist.clear();
+            for (auto item : value.GetNamedArray(L"cardWhitelist")) {
+                if (item.ValueType() == JsonValueType::String) {
+                    policy.cardWhitelist.push_back(wideToUtf8(Text(item.GetString())));
+                }
+            }
+        }
+        multiMonitor.upsertPolicy(std::move(policy));
+        publishMultiMonitorPlan();
+        auto nextSettings = Object::Parse(config.Stringify());
+        nextSettings.SetNamedValue(
+            L"multiMonitor", Object::Parse(utf8ToWide(multi_monitor::serializeConfigJson(multiMonitor.config()))));
+        if (!directory.empty()) saveJson(directory / L"settings.json", nextSettings);
+        config = nextSettings;
+        markSettingsChanged();
+        publish(false);
+        SetEvent(server.wake.get());
+        response.SetNamedValue(L"multiMonitor", multiMonitorSnapshot());
+        return;
+    }
+    if (command == L"listPluginCards") {
+        pluginCards.expireCards(static_cast<std::int64_t>(GetTickCount64()));
+        response.SetNamedValue(L"pluginCards", pluginCardsSnapshot());
+        return;
+    }
+    if (command == L"reloadPlugins") {
+        if (!directory.empty()) {
+            pluginCards.discoverFromDirectory(directory);
+        }
+        markStateChanged();
+        publish(false);
+        SetEvent(server.wake.get());
+        response.SetNamedValue(L"pluginCards", pluginCardsSnapshot());
+        return;
+    }
+    if (command == L"setPluginEnabled") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        const std::string pluginId = wideToUtf8(field(value, L"pluginId", field(value, L"id")));
+        const bool enableFlag = value.GetNamedBoolean(L"enabled", true);
+        std::string errMsg;
+        const bool ok = pluginCards.setPluginEnabled(pluginId, enableFlag, &errMsg);
+        const std::wstring errWide = utf8ToWide(errMsg);
+        require(ok, errWide.empty() ? L"更新插件启用状态失败" : errWide.c_str());
+        auto nextSettings = Object::Parse(config.Stringify());
+        nextSettings.SetNamedValue(
+            L"plugins", Object::Parse(utf8ToWide(plugin_cards::serializeSettingsJson(pluginCards.settings()))));
+        if (!directory.empty()) saveJson(directory / L"settings.json", nextSettings);
+        config = nextSettings;
+        markSettingsChanged();
+        publish(false);
+        SetEvent(server.wake.get());
+        response.SetNamedValue(L"pluginCards", pluginCardsSnapshot());
+        return;
+    }
+    if (command == L"pushPluginCard") {
+        plugin_cards::PluginCardPayload cardPayload{};
+        std::string errMsg;
+        const std::string rawJson = wideToUtf8(Text(value.Stringify()));
+        bool ok = plugin_cards::parseCardPayloadJson(rawJson, cardPayload, &errMsg);
+        if (ok) {
+            ok = pluginCards.pushCard(std::move(cardPayload), static_cast<std::int64_t>(GetTickCount64()), &errMsg);
+        }
+        const std::wstring errWide = utf8ToWide(errMsg);
+        require(ok, errWide.empty() ? L"推送插件卡片失败" : errWide.c_str());
+        if (value.GetNamedBoolean(L"activate", false) && !practice.active) {
+            selected = L"pcard:" + field(value, L"pluginId") + L":" + field(value, L"cardId", field(value, L"id"));
+        }
+        markStateChanged();
+        publish(false);
+        SetEvent(server.wake.get());
+        response.SetNamedValue(L"pluginCards", pluginCardsSnapshot());
+        return;
+    }
+    if (command == L"removePluginCard") {
+        const std::string pluginId = wideToUtf8(field(value, L"pluginId"));
+        const std::string cardId = wideToUtf8(field(value, L"cardId", field(value, L"id")));
+        const bool removed = pluginCards.removeCard(pluginId, cardId);
+        markStateChanged();
+        publish(false);
+        SetEvent(server.wake.get());
+        response.SetNamedValue(L"removed", flag(removed));
+        response.SetNamedValue(L"pluginCards", pluginCardsSnapshot());
+        return;
+    }
+    if (command == L"invokePluginCardAction") {
+        const std::string pluginId = wideToUtf8(field(value, L"pluginId"));
+        const std::string cardId = wideToUtf8(field(value, L"cardId"));
+        const std::string actionId = wideToUtf8(field(value, L"actionId"));
+        const std::string payloadStr = wideToUtf8(field(value, L"payload"));
+        std::string errMsg;
+        auto evt = pluginCards.triggerAction(pluginId, cardId, actionId, static_cast<std::int64_t>(GetTickCount64()),
+                                             payloadStr, &errMsg);
+        const std::wstring errWide = utf8ToWide(errMsg);
+        require(evt.has_value(), errWide.empty() ? L"触发插件卡片动作失败" : errWide.c_str());
+        markStateChanged();
+        response.SetNamedValue(L"sequence", num(static_cast<double>(evt->sequence)));
+        response.SetNamedValue(L"pluginCards", pluginCardsSnapshot());
         return;
     }
     if (command == L"overviewWidgetSet" && field(value, L"kind") == L"weather") {
@@ -4032,6 +4199,28 @@ void Model::input() {
                     if (auto live = server.live.load()) favoriteNeteaseTrack(live->title, live->source, true);
                 }
             } else if (event.command == L"pluginCardClick") {
+                if (selected.starts_with(L"pcard:")) {
+                    auto rest = selected.substr(6);
+                    auto colon = rest.find(L':');
+                    auto slash = event.id.find(L'/');
+                    if (colon != Text::npos && slash != Text::npos) {
+                        const auto pId = rest.substr(0, colon);
+                        const auto cId = rest.substr(colon + 1);
+                        const auto aId = event.id.substr(slash + 1);
+                        std::string errMsg;
+                        auto evt = pluginCards.triggerAction(wideToUtf8(pId), wideToUtf8(cId), wideToUtf8(aId),
+                                                             static_cast<std::int64_t>(GetTickCount64()), {}, &errMsg);
+                        extensionFeedback =
+                            evt ? L"插件操作已触发" : (errMsg.empty() ? L"插件操作失败" : utf8ToWide(errMsg));
+                        extensionFeedbackId = selected;
+                        extensionFeedbackTimer.start(GetTickCount64(), 2600, timingConfig(),
+                                                     server.alertPaused.load(std::memory_order_acquire));
+                        markStateChanged();
+                        publish(false);
+                        SetEvent(server.wake.get());
+                    }
+                    continue;
+                }
                 auto separator = event.id.find(L'/');
                 if (separator == Text::npos || selected != L"plugin:" + event.id.substr(0, separator)) continue;
                 value.SetNamedValue(L"pluginId", str(event.id.substr(0, separator)));
@@ -4541,6 +4730,65 @@ void Model::loadImAggregatorConfig() {
     imUiaCapturer.updateConfig(cfg);
 }
 
+void Model::loadMultiMonitorAndPluginConfig() {
+    if (config.HasKey(L"multiMonitor") && config.Lookup(L"multiMonitor").ValueType() == JsonValueType::Object) {
+        const std::string raw = wideToUtf8(Text(config.GetNamedObject(L"multiMonitor").Stringify()));
+        multiMonitor.setConfig(multi_monitor::parseConfigJson(raw));
+    } else {
+        multiMonitor.setConfig(multi_monitor::MultiMonitorConfig{});
+    }
+    if (config.HasKey(L"plugins") && config.Lookup(L"plugins").ValueType() == JsonValueType::Object) {
+        const std::string raw = wideToUtf8(Text(config.GetNamedObject(L"plugins").Stringify()));
+        pluginCards.loadSettings(plugin_cards::parseSettingsJson(raw));
+    } else {
+        pluginCards.loadSettings(plugin_cards::PluginSettingsState{});
+    }
+    if (!directory.empty()) {
+        pluginCards.discoverFromDirectory(directory);
+    }
+    publishMultiMonitorPlan();
+}
+
+void Model::publishMultiMonitorPlan() {
+    server.multiMonitorPlan.store(std::make_shared<multi_monitor::MonitorIslandPlan>(multiMonitor.currentPlan()));
+}
+
+Object Model::multiMonitorSnapshot() const {
+    const std::string json = multi_monitor::serializePlanJson(multiMonitor.currentPlan(), multiMonitor.config());
+    Object out{nullptr};
+    if (Object::TryParse(utf8ToWide(json), out)) return out;
+    return Object{};
+}
+
+Object Model::pluginCardsSnapshot() const {
+    const std::string json = pluginCards.serializeSnapshotJson(static_cast<std::int64_t>(GetTickCount64()));
+    Object out{nullptr};
+    if (Object::TryParse(utf8ToWide(json), out)) return out;
+    return Object{};
+}
+
+bool Model::presentPluginCard(View component, Activity& card) const {
+    if (!component.starts_with(L"pcard:")) return false;
+    auto rest = component.substr(6);
+    auto colon = rest.find(L':');
+    if (colon == View::npos) return false;
+    const std::string pluginId = wideToUtf8(rest.substr(0, colon));
+    const std::string cardId = wideToUtf8(rest.substr(colon + 1));
+    const auto* item = pluginCards.findCard(pluginId, cardId);
+    if (!item) return false;
+    card.id = Text(component);
+    card.card = Card::extension;
+    card.title = utf8ToWide(item->title);
+    card.detail = utf8ToWide(item->subtitle.empty() ? item->badge : item->subtitle);
+    card.displayProgress = item->progress >= 0.0 ? static_cast<float>(item->progress) : -1.f;
+    card.displayIndeterminate = false;
+    card.buttons.clear();
+    for (const auto& act : item->actions) {
+        card.buttons.push_back({utf8ToWide(act.id), utf8ToWide(act.label), act.enabled});
+    }
+    return true;
+}
+
 bool Model::reloadSettingsFromDisk() {
     Object next = defaults();
     if (!directory.empty()) {
@@ -4669,6 +4917,8 @@ bool Model::reloadSettingsFromDisk() {
     refreshWidgetSources();
     loadAiSessionConfig();
     loadImAggregatorConfig();
+    loadMultiMonitorAndPluginConfig();
+    refreshDisplays();
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
 
@@ -4790,6 +5040,9 @@ void Model::tick() {
     telemetry.updateConfig(buildTelemetryConfig());
     auto telemetryEvents = telemetry.drainEvents();
     bool extensionsChanged = extensions.expireDisplays(tickTime);
+    if (pluginCards.expireCards(static_cast<std::int64_t>(tickTime)) > 0) {
+        extensionsChanged = true;
+    }
     if (!telemetryEvents.pluginUpdates.empty()) {
         extensionsChanged |= extensions.applyPollResults(telemetryEvents.pluginUpdates);
     }
