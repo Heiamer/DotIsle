@@ -133,7 +133,9 @@ int main() {
             { "id": "DISPLAY2", "device": "\\\\.\\DISPLAY2", "label": "扩展屏", "primary": false }
         ],
         "desktopWidgets": [
-            { "id": "w-clock-1", "kind": "clock", "size": "small", "material": "solidLight", "opacity": 0.95, "scale": 1.1, "x": 40, "y": 40, "hidden": false }
+            { "id": "w-clock-1", "kind": "clock", "size": "small", "material": "solidLight", "opacity": 0.95, "scale": 1.1, "x": 40, "y": 40, "hidden": false },
+            { "id": "w-music-m3e", "kind": "music", "size": "medium", "material": "m3eLight", "opacity": 1.0, "scale": 1.25, "x": 240, "y": 40, "hidden": false },
+            { "id": "w-sys-m3e", "kind": "system", "size": "large", "material": "m3eDark", "opacity": 1.0, "scale": 1.0, "x": 620, "y": 40, "hidden": false }
         ],
         "settings": { "WidgetSystemEnabled": true }
     })"
@@ -143,9 +145,20 @@ int main() {
     applyStateSnapshot(wResp.payload, live, store);
     CC_CHECK(live.displays.size() == 2);
     CC_CHECK(live.displays[1].label == "扩展屏");
-    CC_CHECK(store.settings().desktopWidgets.size() == 1);
+    CC_CHECK(store.settings().desktopWidgets.size() == 3);
     CC_CHECK(store.settings().desktopWidgets[0].id == "w-clock-1");
     CC_CHECK(store.settings().desktopWidgets[0].material == "solidLight");
+    CC_CHECK(store.settings().desktopWidgets[1].id == "w-music-m3e");
+    CC_CHECK(store.settings().desktopWidgets[1].material == "m3eLight");
+    CC_CHECK(store.settings().desktopWidgets[2].id == "w-sys-m3e");
+    CC_CHECK(store.settings().desktopWidgets[2].material == "m3eDark");
+
+    DesktopWidgetItem m3eUpd = store.settings().desktopWidgets[1];
+    m3eUpd.material = "m3eDark";
+    const auto m3eUpdLine = encodeWidgetUpdateRequest(m3eUpd);
+    auto m3eUpdParsed = parseJson(m3eUpdLine);
+    CC_CHECK(m3eUpdParsed && m3eUpdParsed->find("command")->asString() == "widgetUpdate");
+    CC_CHECK(m3eUpdParsed->find("value")->find("material")->asString() == "m3eDark");
 
     // 6. Phase 3 Appearance IPC encoding & snapshot application
     const auto seedReq = encodeUpdateSettingRequest("IslandDynamicSeedColor", "#6366F1");

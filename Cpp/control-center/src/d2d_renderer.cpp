@@ -1274,12 +1274,26 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             drawSquircleStroke(r, item.radius, item.active ? theme.accentSolid : theme.tileOffBorder,
                                item.active ? 1.8f : 1.0f);
             const Rect thumb{r.x + 12.0f, r.y + (r.h - 48.0f) * 0.5f, 48.0f, 48.0f};
-            if (item.active)
-                drawSquircleGradient(thumb, 12.0f, theme.accentGradient);
-            else
-                drawSquircleFilled(thumb, 12.0f, theme.accentSoftBg);
-            drawIcon(item.icon, thumb.x + 14.0f, thumb.y + 14.0f, 20.0f,
-                     item.active ? theme.inkOnAccent : theme.accentSolid);
+            if (item.materialId == "m3eLight") {
+                drawSquircleFilled(thumb, 14.0f, Color::fromHex(0xFFFFFF, 1.0f));
+                drawSquircleStroke(thumb, 14.0f, Color::fromHex(0xDDE1FF, 1.0f), 1.4f);
+                drawSquircleFilled(Rect{thumb.x + 6.0f, thumb.y + 6.0f, 36.0f, 36.0f}, 10.0f,
+                                   Color::fromHex(0xDDE1FF, 1.0f));
+                drawIcon(item.icon, thumb.x + 14.0f, thumb.y + 14.0f, 20.0f, Color::fromHex(0x2B59FF, 1.0f));
+            } else if (item.materialId == "m3eDark") {
+                drawSquircleFilled(thumb, 14.0f, Color::fromHex(0x1B1D24, 1.0f));
+                drawSquircleStroke(thumb, 14.0f, Color::fromHex(0x283566, 1.0f), 1.4f);
+                drawSquircleFilled(Rect{thumb.x + 6.0f, thumb.y + 6.0f, 36.0f, 36.0f}, 10.0f,
+                                   Color::fromHex(0x283566, 1.0f));
+                drawIcon(item.icon, thumb.x + 14.0f, thumb.y + 14.0f, 20.0f, Color::fromHex(0x6E8BFF, 1.0f));
+            } else {
+                if (item.active)
+                    drawSquircleGradient(thumb, 12.0f, theme.accentGradient);
+                else
+                    drawSquircleFilled(thumb, 12.0f, theme.accentSoftBg);
+                drawIcon(item.icon, thumb.x + 14.0f, thumb.y + 14.0f, 20.0f,
+                         item.active ? theme.inkOnAccent : theme.accentSolid);
+            }
             const float tx = thumb.right() + 12.0f;
             drawText(item.title, Rect{tx, r.y + 14.0f, r.w - 220.0f, 22.0f}, 14.0f, DWRITE_FONT_WEIGHT_BOLD,
                      theme.inkPrimary);

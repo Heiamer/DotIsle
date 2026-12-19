@@ -52,7 +52,7 @@ struct DesktopWidgetItem {
     std::string id;
     std::string kind = "clock";
     std::string size = "medium";        // "small" | "medium" | "large"
-    std::string material = "solidDark"; // "solidDark" | "solidLight"
+    std::string material = "solidDark"; // "solidDark" | "solidLight" | "m3eLight" | "m3eDark"
     double opacity = 1.0;               // 0.05..1.0
     double scale = 1.25;                // 0.75..2.0
     int x = 24;
@@ -110,10 +110,17 @@ struct DesktopWidgetItem {
 // Returns pixel dimensions {width, height} in DIP for the given size.
 [[nodiscard]] std::pair<int, int> widgetSizeDimensions(std::string_view size) noexcept;
 
-// Normalizes material key to "solidDark" or "solidLight" (handles legacy lumen/acrylic).
+// Normalizes material key to "solidDark", "solidLight", "m3eLight", or "m3eDark" (handles legacy lumen/acrylic).
 [[nodiscard]] std::string normalizeWidgetMaterial(std::string_view material, bool darkDefault = true);
 
-// Returns Chinese display label for material ("纯黑曜石" / "纯白极简").
+// Returns true when material is an independent Material 3 Expressive widget theme ("m3eLight" / "m3eDark").
+[[nodiscard]] bool isM3eWidgetMaterial(std::string_view material) noexcept;
+
+// Maps material key <-> segmented control index (0=solidDark, 1=solidLight, 2=m3eLight, 3=m3eDark).
+[[nodiscard]] int widgetMaterialIndex(std::string_view material) noexcept;
+[[nodiscard]] std::string_view widgetMaterialFromIndex(int index) noexcept;
+
+// Returns Chinese display label for material ("纯黑曜石" / "纯白极简" / "M3E 浅色" / "M3E 深色").
 [[nodiscard]] std::string_view widgetMaterialDisplayLabel(std::string_view material) noexcept;
 
 // Resolves human-readable display label for a widget's target displayId.

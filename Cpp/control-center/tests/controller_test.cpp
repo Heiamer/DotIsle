@@ -117,8 +117,17 @@ int main() {
     CC_CHECK(state.store.settings().desktopWidgets[1].size == "large");
     CC_CHECK(widgetCommands.back() == "widgetUpdate");
 
-    clickCenter("seg_widget_material", 0.75f); // solidLight
+    clickCenter("seg_widget_material", 0.375f); // solidLight (index 1 of 4)
     CC_CHECK(state.store.settings().desktopWidgets[1].material == "solidLight");
+    CC_CHECK(widgetCommands.back() == "widgetUpdate");
+
+    clickCenter("seg_widget_material", 0.625f); // m3eLight (index 2 of 4)
+    CC_CHECK(state.store.settings().desktopWidgets[1].material == "m3eLight");
+    CC_CHECK(widgetCommands.back() == "widgetUpdate");
+
+    clickCenter("seg_widget_material", 0.875f); // m3eDark (index 3 of 4)
+    CC_CHECK(state.store.settings().desktopWidgets[1].material == "m3eDark");
+    CC_CHECK(widgetCommands.back() == "widgetUpdate");
 
     clickCenter("seg_widget_display", 0.75f); // DISPLAY2
     CC_CHECK(state.store.settings().desktopWidgets[1].displayId == "DISPLAY2" ||

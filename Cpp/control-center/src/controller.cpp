@@ -1101,7 +1101,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
             return false;
         }
         if (item.id == "seg_widget_material") {
-            const std::string nextMat = (idx == 1) ? "solidLight" : "solidDark";
+            const std::string nextMat(widgetMaterialFromIndex(std::clamp(idx, 0, 3)));
             if (w->material != nextMat) {
                 w->material = nextMat;
                 emitWidgetCommand("widgetUpdate", w->toJson());
