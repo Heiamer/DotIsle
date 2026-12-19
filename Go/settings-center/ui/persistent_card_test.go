@@ -281,7 +281,7 @@ func TestIslandPersistent60CardDirectAccess(t *testing.T) {
 	if err := tt.Click("更多设置"); err != nil {
 		t.Fatalf("click more settings: %v", err)
 	}
-	if app.Page != PageSettings || app.SettingsTab != 130 {
-		t.Fatalf("more settings navigated to page=%d tab=%d, want settings/130", app.Page, app.SettingsTab)
+	if app.Page != PageIsland60 || app.islandSection60 != islandSectionInteraction {
+		t.Fatalf("more settings navigated to page=%d section=%d, want PageIsland60/%d", app.Page, app.islandSection60, islandSectionInteraction)
 	}
 }

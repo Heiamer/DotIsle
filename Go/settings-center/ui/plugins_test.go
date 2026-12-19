@@ -166,6 +166,10 @@ func TestPluginEmptyStateOpensInstalledExamplesFolder(t *testing.T) {
 	if !tt.HasText("内附示例：Examples/hello") {
 		t.Fatal("plugin empty state did not display Examples/hello")
 	}
+	if r, ok := tt.Find("打开示例目录"); ok && r.Y+r.H > 900 {
+		a.Scroll[PagePlugins].Y = max(float32(0), r.Y-400)
+		tt.Frame()
+	}
 	if err := tt.Click("打开示例目录"); err != nil {
 		t.Fatalf("click open examples folder: %v", err)
 	}

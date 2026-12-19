@@ -156,14 +156,14 @@ func TestIslandHeaderHasUndoAndResetWithoutApply(t *testing.T) {
 		}
 	}
 	// Verify music and focus have no preview-only switches.
-	if _, found := tt.Find("音乐与歌词"); found {
+	if _, found := tt.AccessByRole(ui.RoleSwitch, "音乐与歌词"); found {
 		t.Fatal("music must not render a preview-only toggle switch")
 	}
-	if _, found := tt.Find("专注与计时"); found {
+	if _, found := tt.AccessByRole(ui.RoleSwitch, "专注与计时"); found {
 		t.Fatal("focus must not render a preview-only toggle switch")
 	}
 	for _, nativeMod := range []string{"设备连接与电量", "验证码与消息", "AI 额度监控", "剪贴板历史"} {
-		if _, found := tt.Find(nativeMod); !found {
+		if _, found := tt.AccessByRole(ui.RoleSwitch, nativeMod); !found {
 			t.Fatalf("native module toggle %q missing", nativeMod)
 		}
 	}
@@ -185,6 +185,11 @@ func TestIslandMotionPhysicsCollapsedByDefaultAndNoMiniCopy(t *testing.T) {
 	if tt.HasText("Mini") {
 		t.Fatal("retired Mini copy must not appear in motion section")
 	}
+	tt.Frame()
+	tt.Scroll(float32(WindowW60)/2, 500, 0, 800)
+	tt.Frame()
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
 	if err := tt.Click("高级物理参数"); err != nil {
 		t.Fatal(err)
 	}

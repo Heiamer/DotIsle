@@ -127,6 +127,8 @@ func TestTextInputBaseMinHitHeightAndFocus(t *testing.T) {
 			setup: func(a *App) {
 				a.Shell60 = true
 				a.Page = PageOverview60
+				a.layoutLoaded = true
+				a.layout.QuickStartDismissed = true
 			},
 			label: "添加今日待办",
 		},

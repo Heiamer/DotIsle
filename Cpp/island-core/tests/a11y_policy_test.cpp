@@ -169,10 +169,25 @@ int main() {
               "empty JSON yields safe backwards-compatible defaults");
     }
 
+    // 12. App-level motion policy (independent of Windows SPI_GETCLIENTAREAANIMATION)
+    {
+        setSystemClientAreaAnimationForTest(false);
+        CHECK(!systemClientAreaAnimation(),
+              "OS SPI_GETCLIENTAREAANIMATION simulated as false (Best Performance / RDP)");
+        CHECK(isAppMotionAllowed(true, false, false),
+              "app motion stays enabled when SPI_GETCLIENTAREAANIMATION is false");
+        CHECK(!isAppMotionAllowed(false, false, false), "app motion disabled when Animation=false");
+        CHECK(!isAppMotionAllowed(true, true, false), "app motion disabled when ReduceMotionEnabled=true");
+        CHECK(!isAppMotionAllowed(true, false, true), "app motion disabled when persistent.reduced_motion=true");
+        setSystemClientAreaAnimationForTest(true);
+        CHECK(isAppMotionAllowed(true, false, false),
+              "app motion enabled when user enables animation and reduce-motion is off");
+    }
+
     if (g_failures > 0) {
         std::fprintf(stderr, "a11y_policy_test FAILED with %d failure(s)\n", g_failures);
         return 1;
     }
-    std::printf("a11y_policy_test PASSED (all 11 suites)\n");
+    std::printf("a11y_policy_test PASSED (all 12 suites)\n");
     return 0;
 }

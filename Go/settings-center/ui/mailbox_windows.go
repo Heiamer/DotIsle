@@ -185,7 +185,7 @@ func (a *App) mailInbox(c *ui.Context, entry *mailAccountState) {
 	}
 	Button60(c, &t, "刷新收件箱", w-146, 84, 122, 36, refreshText, "", 1, !m.confirming && !entry.refreshing, func() {
 		a.triggerMailRefresh(entry)
-	})
+	}).Label("刷新收件箱")
 	if len(entry.messages) == 0 && entry.loaded {
 		label60(c, "暂时没有最近邮件。", 24, 148, 14, t.secondary, 400, w-48)
 	}

@@ -349,7 +349,7 @@ func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float3
 	y += 36
 	y = a.islandHeading(c, p, "动效曲线与手感", x, y, w)
 	y = a.islandSpringPresets(c, p, x, y, w)
-	y = a.islandHeading(c, p, "高级物理参数", x, y, w)
+	y += 12
 	expanded := a.islandPhysicsExpanded || a.springAdvancedOpen
 	disclosure := ui.ButtonBase(c).Key("island-physics-disclosure").Absolute().Left(x).Top(y).Width(w).Height(64).
 		Radius(14).Background(Col(s.Container)).Border(1, AlphaCol(s.OnSurface, .08)).
@@ -361,7 +361,7 @@ func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float3
 	}
 	disclosure.Children(func() {
 		Label(c, "高级物理参数", 20, 12, 14, s.OnSurface, true, w-120)
-		Label(c, "贝塞尔曲线、动效时长、弹簧刚度与阻尼等微调项", 20, 35, 12, s.OnSurfaceVariant, false, w-120)
+		Label(c, "贝塞尔曲线、动效时长与弹性曲线等微调项", 20, 35, 12, s.OnSurfaceVariant, false, w-120)
 		stateText := "展开 ▾"
 		if expanded {
 			stateText = "收起 ▴"

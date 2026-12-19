@@ -10,21 +10,50 @@ namespace dotisle::cc {
 Controller::Controller(ControlCenterState& state, ControllerCallbacks callbacks)
     : state_(state), callbacks_(std::move(callbacks)) {}
 
-LayoutTree Controller::layout() const {
+void Controller::ensureLayout() const {
+    if (!layoutDirty_ && !cachedLayout_.items.empty()) {
+        return;
+    }
     const auto& s = state_.store.settings();
-    const auto theme = (s.controlCenterMonetEnabled && s.islandColorSource == "Custom")
-                           ? makeThemeWithAccent(state_.themeMode,
-                                                 parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
-                                                 s.dynamicColorHighContrast)
-                           : makeTheme(state_.themeMode);
-    return computeLayout(state_, theme);
+    cachedTheme_ = (s.controlCenterMonetEnabled && s.islandColorSource == "Custom")
+                       ? makeThemeWithAccent(state_.themeMode,
+                                             parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
+                                             s.dynamicColorHighContrast)
+                       : makeTheme(state_.themeMode);
+    cachedLayout_ = computeLayout(state_, cachedTheme_);
+    layoutDirty_ = false;
+    ++layoutBuildCount_;
+}
+
+LayoutTree Controller::layout() const {
+    layoutDirty_ = true;
+    ensureLayout();
+    return cachedLayout_;
+}
+
+const LayoutTree& Controller::cachedLayout() const {
+    ensureLayout();
+    return cachedLayout_;
+}
+
+const ThemeTokens& Controller::cachedTheme() const {
+    ensureLayout();
+    return cachedTheme_;
 }
 
 void Controller::setViewport(float width, float height) {
-    state_.viewportWidth = std::max(640.0f, width);
-    state_.viewportHeight = std::max(480.0f, height);
-    const auto tree = layout();
-    clampScroll(tree);
+    const float nextW = std::max(640.0f, width);
+    const float nextH = std::max(480.0f, height);
+    if (std::abs(state_.viewportWidth - nextW) > 0.01f || std::abs(state_.viewportHeight - nextH) > 0.01f) {
+        state_.viewportWidth = nextW;
+        state_.viewportHeight = nextH;
+        layoutDirty_ = true;
+    }
+    const float prevScroll = state_.scrollOffsetY;
+    clampScroll(cachedLayout());
+    if (std::abs(state_.scrollOffsetY - prevScroll) > 0.01f) {
+        layoutDirty_ = true;
+    }
 }
 
 void Controller::clampScroll(const LayoutTree& tree) {
@@ -42,7 +71,54 @@ const LayoutItem* Controller::hitTest(const LayoutTree& tree, float x, float y) 
     return nullptr;
 }
 
+void Controller::flushPendingDragEmissions(bool force) {
+    if (pendingDragSettings_.empty() && !pendingDragWidgetCmd_ && !pendingDragExtensionCmd_) {
+        return;
+    }
+    const auto now = Clock::now();
+    if (!force && sliderDragThrottle_.count() > 0 && lastDragFlushAt_ != Clock::time_point{} &&
+        (now - lastDragFlushAt_) < sliderDragThrottle_) {
+        return;
+    }
+    lastDragFlushAt_ = now;
+    state_.store.syncToRaw();
+
+    auto settingsBatch = std::move(pendingDragSettings_);
+    pendingDragSettings_.clear();
+    for (const auto& [key, val] : settingsBatch) {
+        if (callbacks_.onSettingChanged) {
+            callbacks_.onSettingChanged(key, val);
+        }
+    }
+
+    if (pendingDragWidgetCmd_) {
+        auto cmd = std::move(*pendingDragWidgetCmd_);
+        pendingDragWidgetCmd_.reset();
+        if (callbacks_.onWidgetCommand) {
+            callbacks_.onWidgetCommand(cmd.first, cmd.second);
+        }
+    }
+
+    if (pendingDragExtensionCmd_) {
+        auto cmd = std::move(*pendingDragExtensionCmd_);
+        pendingDragExtensionCmd_.reset();
+        if (callbacks_.onExtensionCommand) {
+            callbacks_.onExtensionCommand(cmd.first, cmd.second);
+        }
+    }
+}
+
 void Controller::emitSetting(std::string_view key, const JsonValue& value) {
+    if (deferringSliderDrag_) {
+        for (auto& [k, v] : pendingDragSettings_) {
+            if (k == key) {
+                v = value;
+                return;
+            }
+        }
+        pendingDragSettings_.emplace_back(std::string(key), value);
+        return;
+    }
     state_.store.syncToRaw();
     if (callbacks_.onSettingChanged) {
         callbacks_.onSettingChanged(key, value);
@@ -56,6 +132,10 @@ void Controller::emitAction(std::string_view command) {
 }
 
 void Controller::emitWidgetCommand(std::string_view command, const JsonValue& payload) {
+    if (deferringSliderDrag_) {
+        pendingDragWidgetCmd_ = std::make_pair(std::string(command), payload);
+        return;
+    }
     state_.store.syncToRaw();
     if (callbacks_.onWidgetCommand) {
         callbacks_.onWidgetCommand(command, payload);
@@ -63,6 +143,10 @@ void Controller::emitWidgetCommand(std::string_view command, const JsonValue& pa
 }
 
 void Controller::emitExtensionCommand(std::string_view command, const JsonValue& payload) {
+    if (deferringSliderDrag_) {
+        pendingDragExtensionCmd_ = std::make_pair(std::string(command), payload);
+        return;
+    }
     state_.store.syncToRaw();
     if (callbacks_.onExtensionCommand) {
         callbacks_.onExtensionCommand(command, payload);
@@ -1227,10 +1311,18 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
 }
 
 bool Controller::onPointerMove(float x, float y) {
-    const auto tree = layout();
+    const auto& tree = cachedLayout();
     if (!state_.draggingSliderId.empty()) {
         if (const auto* sl = tree.findById(state_.draggingSliderId)) {
-            return updateSliderFromX(*sl, x);
+            const LayoutItem sliderCopy = *sl;
+            deferringSliderDrag_ = true;
+            const bool changed = updateSliderFromX(sliderCopy, x);
+            deferringSliderDrag_ = false;
+            if (changed) {
+                layoutDirty_ = true;
+                flushPendingDragEmissions(false);
+            }
+            return changed;
         }
     }
     const auto* hit = hitTest(tree, x, y);
@@ -1243,7 +1335,7 @@ bool Controller::onPointerMove(float x, float y) {
 }
 
 bool Controller::onPointerDown(float x, float y) {
-    const auto tree = layout();
+    const auto& tree = cachedLayout();
     const auto* hit = hitTest(tree, x, y);
     if (!hit) {
         state_.pressedId.clear();
@@ -1252,19 +1344,37 @@ bool Controller::onPointerDown(float x, float y) {
     state_.pressedId = hit->id;
     state_.focusedId = hit->id;
     if (hit->kind == LayoutItemKind::ThickSlider) {
-        state_.draggingSliderId = hit->id;
-        return updateSliderFromX(*hit, x);
+        const LayoutItem sliderCopy = *hit;
+        state_.draggingSliderId = sliderCopy.id;
+        lastDragFlushAt_ = Clock::now();
+        deferringSliderDrag_ = true;
+        const bool changed = updateSliderFromX(sliderCopy, x);
+        deferringSliderDrag_ = false;
+        if (changed) {
+            layoutDirty_ = true;
+        }
+        return changed;
     }
     return true;
 }
 
 bool Controller::onPointerUp(float x, float y) {
-    const auto tree = layout();
+    const auto& tree = cachedLayout();
     if (!state_.draggingSliderId.empty()) {
         const auto* sl = tree.findById(state_.draggingSliderId);
-        bool changed = sl ? updateSliderFromX(*sl, x) : false;
+        bool changed = false;
+        if (sl) {
+            const LayoutItem sliderCopy = *sl;
+            deferringSliderDrag_ = true;
+            changed = updateSliderFromX(sliderCopy, x);
+            deferringSliderDrag_ = false;
+        }
         state_.draggingSliderId.clear();
         state_.pressedId.clear();
+        flushPendingDragEmissions(true);
+        if (changed) {
+            layoutDirty_ = true;
+        }
         return changed || true;
     }
     const std::string pressed = state_.pressedId;
@@ -1272,17 +1382,26 @@ bool Controller::onPointerUp(float x, float y) {
     if (pressed.empty()) return false;
     const auto* hit = hitTest(tree, x, y);
     if (hit && hit->id == pressed) {
-        return activateItem(*hit, x);
+        const LayoutItem hitCopy = *hit;
+        const bool activated = activateItem(hitCopy, x);
+        if (activated) {
+            layoutDirty_ = true;
+        }
+        return activated;
     }
     return true;
 }
 
 bool Controller::onWheel(float deltaY) {
-    const auto tree = layout();
+    const auto& tree = cachedLayout();
     const float prev = state_.scrollOffsetY;
     state_.scrollOffsetY += deltaY;
     clampScroll(tree);
-    return std::abs(state_.scrollOffsetY - prev) > 0.01f;
+    const bool changed = std::abs(state_.scrollOffsetY - prev) > 0.01f;
+    if (changed) {
+        layoutDirty_ = true;
+    }
+    return changed;
 }
 
 bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
@@ -1293,12 +1412,14 @@ bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
     const auto normalized = normalizeHotkeyCombo(rawCombo);
     if (!normalized) {
         state_.hotkeyConflictMessage = "无效快捷键组合，请包含修饰键（Ctrl / Alt / Shift / Win）与主键";
+        layoutDirty_ = true;
         return true;
     }
 
     const auto conflict = checkHotkeyConflict(s.hotkeys, targetKey, *normalized);
     if (conflict.hasConflict) {
         state_.hotkeyConflictMessage = conflict.message;
+        layoutDirty_ = true;
         return true;
     }
 
@@ -1318,6 +1439,7 @@ bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
     if (!setHotkey(targetKey, *normalized)) return false;
     state_.recordingHotkeyKey.clear();
     state_.hotkeyConflictMessage.clear();
+    layoutDirty_ = true;
     emitSetting(targetKey, *normalized);
     return true;
 }
@@ -1326,12 +1448,13 @@ bool Controller::onKeyDown(KeyCode key) {
     if (key == KeyCode::Escape && !state_.recordingHotkeyKey.empty()) {
         state_.recordingHotkeyKey.clear();
         state_.hotkeyConflictMessage.clear();
+        layoutDirty_ = true;
         return true;
     }
-    const auto tree = layout();
     if (key == KeyCode::PageDown) return onWheel(160.0f);
     if (key == KeyCode::PageUp) return onWheel(-160.0f);
 
+    const auto& tree = cachedLayout();
     std::vector<const LayoutItem*> focusable;
     for (const auto& item : tree.items) {
         if (item.interactive) focusable.push_back(&item);
@@ -1359,34 +1482,47 @@ bool Controller::onKeyDown(KeyCode key) {
         return true;
     }
 
-    const LayoutItem* current = focusable[currentIdx];
+    const LayoutItem currentCopy = *focusable[currentIdx];
     if (key == KeyCode::Left || key == KeyCode::Right) {
         const float dir = (key == KeyCode::Right) ? 1.0f : -1.0f;
-        if (current->kind == LayoutItemKind::ThickSlider) {
-            const float step = std::max(1.0f, (current->maxValue - current->minValue) * 0.05f);
-            const float norm = (std::clamp(current->value + dir * step, current->minValue, current->maxValue) -
-                                current->minValue) /
-                               std::max(1.0f, current->maxValue - current->minValue);
-            return updateSliderFromX(*current, current->rect.x + norm * current->rect.w);
+        if (currentCopy.kind == LayoutItemKind::ThickSlider) {
+            const float step = std::max(1.0f, (currentCopy.maxValue - currentCopy.minValue) * 0.05f);
+            const float norm = (std::clamp(currentCopy.value + dir * step, currentCopy.minValue, currentCopy.maxValue) -
+                                currentCopy.minValue) /
+                               std::max(1.0f, currentCopy.maxValue - currentCopy.minValue);
+            const bool changed = updateSliderFromX(currentCopy, currentCopy.rect.x + norm * currentCopy.rect.w);
+            if (changed) layoutDirty_ = true;
+            return changed;
         }
-        if (current->id == "theme_switcher") {
-            return activateItem(*current, key == KeyCode::Right ? current->rect.right() - 2.0f : current->rect.x + 2.0f);
+        if (currentCopy.id == "theme_switcher") {
+            const bool changed =
+                activateItem(currentCopy, key == KeyCode::Right ? currentCopy.rect.right() - 2.0f
+                                                                : currentCopy.rect.x + 2.0f);
+            if (changed) layoutDirty_ = true;
+            return changed;
         }
-        if (current->kind == LayoutItemKind::SegmentedControl && !current->options.empty()) {
-            const int next = std::clamp(current->selectedIndex + static_cast<int>(dir), 0,
-                                        static_cast<int>(current->options.size()) - 1);
-            const float segW = current->rect.w / static_cast<float>(current->options.size());
-            return activateItem(*current, current->rect.x + segW * (static_cast<float>(next) + 0.5f));
+        if (currentCopy.kind == LayoutItemKind::SegmentedControl && !currentCopy.options.empty()) {
+            const int next = std::clamp(currentCopy.selectedIndex + static_cast<int>(dir), 0,
+                                        static_cast<int>(currentCopy.options.size()) - 1);
+            const float segW = currentCopy.rect.w / static_cast<float>(currentCopy.options.size());
+            const bool changed =
+                activateItem(currentCopy, currentCopy.rect.x + segW * (static_cast<float>(next) + 0.5f));
+            if (changed) layoutDirty_ = true;
+            return changed;
         }
         return false;
     }
 
     if (key == KeyCode::Enter || key == KeyCode::Space) {
-        if (current->id == "theme_switcher") {
+        bool changed = false;
+        if (currentCopy.id == "theme_switcher") {
             const bool toDark = (state_.themeMode == ThemeMode::Light);
-            return activateItem(*current, toDark ? current->rect.right() - 2.0f : current->rect.x + 2.0f);
+            changed = activateItem(currentCopy, toDark ? currentCopy.rect.right() - 2.0f : currentCopy.rect.x + 2.0f);
+        } else {
+            changed = activateItem(currentCopy, currentCopy.rect.x + currentCopy.rect.w * 0.5f);
         }
-        return activateItem(*current, current->rect.x + current->rect.w * 0.5f);
+        if (changed) layoutDirty_ = true;
+        return changed;
     }
 
     return false;

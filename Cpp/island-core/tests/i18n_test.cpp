@@ -137,6 +137,21 @@ void testInitAutoWithoutOverride() {
     EXPECT(island::i18n::currentLocale() == loc);
 }
 
+void testLocaleGenerationAndFastPath() {
+    const uint64_t g0 = island::i18n::localeGeneration();
+    island::i18n::setLanguage("zh-CN");
+    const uint64_t g1 = island::i18n::localeGeneration();
+    EXPECT(g1 > g0);
+    EXPECT(!island::i18n::isEnglish());
+    EXPECT(island::i18n::trText(L"测试文本") == L"测试文本");
+
+    island::i18n::setLanguage("en-US");
+    const uint64_t g2 = island::i18n::localeGeneration();
+    EXPECT(g2 > g1);
+    EXPECT(island::i18n::isEnglish());
+    EXPECT(island::i18n::localeGeneration() == g2);
+}
+
 } // namespace
 
 int main() {
@@ -144,6 +159,7 @@ int main() {
     testFlatJsonParser();
     testInitAutoWithoutOverride();
     testCatalogLoadingAndParity();
+    testLocaleGenerationAndFastPath();
     if (gFailures > 0) {
         std::cerr << gFailures << " test assertion(s) failed.\n";
         return 1;

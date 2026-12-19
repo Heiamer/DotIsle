@@ -6,11 +6,13 @@
 #include "cc/state.h"
 #include "cc/theme.h"
 
+#include <cstdint>
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <dcomp.h>
 #include <dwrite.h>
 #include <dxgi1_2.h>
+#include <unordered_map>
 #include <windows.h>
 #include <wrl/client.h>
 
@@ -38,12 +40,21 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap_;
     Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStroke_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> solidBrush_;
+    std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<IDWriteTextFormat>> textFormatCache_;
+    std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<ID2D1PathGeometry>> squircleCache_;
 
+    HWND hwnd_ = nullptr;
     UINT width_ = 0;
     UINT height_ = 0;
     float dpi_ = 96.0f;
 
+    void clearCaches();
+    void releaseDeviceResources();
     bool bindSwapChainBitmap();
+    ID2D1SolidColorBrush* useSolidBrush(const Color& color);
+    IDWriteTextFormat* cachedTextFormat(float fontSize, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align);
+    ID2D1PathGeometry* cachedSquircle(float width, float height, float radius);
     void drawSquircleFilled(const Rect& r, float radius, const Color& color);
     void drawSquircleGradient(const Rect& r, float radius, const Gradient& grad);
     void drawSquircleStroke(const Rect& r, float radius, const Color& color, float width);

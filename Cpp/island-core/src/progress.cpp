@@ -87,7 +87,7 @@ void ProgressPainter::draw(ID2D1DeviceContext* context, const ProgressStyle& sty
                            const ProgressPreview* preview) {
     const auto& bar = style.bar;
     float unit = preview ? 1.f : 0.62f;
-    const auto hc = preview ? accessible::HighContrastPalette{} : accessible::queryHighContrast();
+    const auto hc = preview ? accessible::HighContrastPalette{} : accessible::cachedHighContrast();
     const auto pal = accessible::islandTokens(hc);
     auto foreground = preview ? ColorF(preview->ink) : ColorF(pal.trackFilled, 1.f);
     auto background = preview ? ColorF(preview->rail) : ColorF(pal.trackUnfilled, pal.trackUnfilledAlpha);

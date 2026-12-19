@@ -1,7 +1,9 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -120,6 +122,37 @@ inline HighContrastPalette queryHighContrast() noexcept {
     return HighContrastPalette{};
 }
 #endif
+
+namespace detail {
+struct HighContrastCache {
+    std::mutex mu;
+    HighContrastPalette value{};
+    std::atomic<bool> initialized{false};
+};
+
+inline HighContrastCache& highContrastCache() noexcept {
+    static HighContrastCache cache;
+    return cache;
+}
+} // namespace detail
+
+inline HighContrastPalette refreshHighContrastCache() noexcept {
+    const auto fresh = queryHighContrast();
+    auto& cache = detail::highContrastCache();
+    std::scoped_lock lock(cache.mu);
+    cache.value = fresh;
+    cache.initialized.store(true, std::memory_order_release);
+    return fresh;
+}
+
+inline HighContrastPalette cachedHighContrast() noexcept {
+    auto& cache = detail::highContrastCache();
+    if (!cache.initialized.load(std::memory_order_acquire)) {
+        return refreshHighContrastCache();
+    }
+    std::scoped_lock lock(cache.mu);
+    return cache.value;
+}
 
 // -----------------------------------------------------------------------------
 // 1. Island Surface Tokens (renderer.cpp, progress.cpp, host.cpp)

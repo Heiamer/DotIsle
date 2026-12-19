@@ -37,12 +37,23 @@ func TestLocalizationLiveSwitchUpdatesNavAndWidgets(t *testing.T) {
 		i18n.SetLanguage(i18n.LangZhCN)
 	})
 
+	if len(Pages) != len(pageNavKeys) {
+		t.Fatalf("len(Pages) = %d, len(pageNavKeys) = %d; must match", len(Pages), len(pageNavKeys))
+	}
+	if len(Pages60) != len(page60NavKeys) || len(Pages60) != len(pages60Routes) {
+		t.Fatalf("len(Pages60) = %d, len(page60NavKeys) = %d, len(pages60Routes) = %d; must match",
+			len(Pages60), len(page60NavKeys), len(pages60Routes))
+	}
+
 	i18n.SetLanguage(i18n.LangEnUS)
 	if Pages[PageHome] != "Overview" {
 		t.Fatalf("Pages[PageHome] in en-US = %q, want Overview", Pages[PageHome])
 	}
 	if Pages[PagePlugins] != "Plugins" {
 		t.Fatalf("Pages[PagePlugins] in en-US = %q, want Plugins", Pages[PagePlugins])
+	}
+	if Pages60[1] != "Dynamic Island" {
+		t.Fatalf("Pages60[1] in en-US = %q, want Dynamic Island", Pages60[1])
 	}
 	if Pages60[4] != "Settings" {
 		t.Fatalf("Pages60[4] in en-US = %q, want Settings", Pages60[4])

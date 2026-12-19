@@ -266,6 +266,16 @@ private:
     bool alive_ = true;
 };
 
+/// Returns cached system FocusRingStyle (refreshed on WM_SETTINGCHANGE / WM_SYSCOLORCHANGE)
+/// to avoid per-frame SystemParametersInfoW / GetSysColor syscalls on the render thread.
+FocusRingStyle cachedSystemFocusRingStyle() noexcept;
+
+/// Re-queries the OS focus ring style and updates the cache.
+FocusRingStyle refreshSystemFocusRingStyle() noexcept;
+
+/// Returns true when a UI Automation client (screen reader, Narrator, etc.) is actively listening.
+bool hasUiaClientsListening() noexcept;
+
 #ifdef _WIN32
 
 /// Translates a Win32 WM_KEYDOWN virtual key + Shift state into a platform-independent KeyAction.
@@ -293,7 +303,8 @@ public:
     SurfaceUiaHost(const SurfaceUiaHost&) = delete;
     SurfaceUiaHost& operator=(const SurfaceUiaHost&) = delete;
 
-    void attach(HWND hwnd);
+    /// Attaches to hwnd; returns true when newly attached (or re-attached after disconnect/HWND change).
+    bool attach(HWND hwnd);
     void syncSnapshot(A11yTreeSnapshot snapshot);
     void setCallbacks(SurfaceAccessibilityState::Callbacks callbacks);
 

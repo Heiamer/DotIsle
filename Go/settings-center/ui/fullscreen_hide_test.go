@@ -29,7 +29,7 @@ func TestFullscreenAutoHideSwitch(t *testing.T) {
 	tt.Frame()
 	tt.Scroll(420, 460, 0, 420)
 	tt.Frame()
-	if err := tt.Click(key); err != nil {
+	if err := tt.Click("全屏应用自动隐藏"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -43,7 +43,7 @@ func TestFullscreenAutoHideSwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := tt.Click(key); err != nil {
+	if err := tt.Click("全屏应用自动隐藏"); err != nil {
 		t.Fatal(err)
 	}
 	if len(values) != 2 || values[0] || !values[1] {

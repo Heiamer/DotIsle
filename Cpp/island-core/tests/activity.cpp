@@ -284,11 +284,12 @@ static void checkLayout() {
     sample.line.clear();
     expect(sample.secondaryLyric(true, true).empty(), "instrumental intro");
     const auto quota = ActivityLayout::quotaButtons(404, 168);
-    expect(ActivityLayout::hit(Card::quota,404,168,quota[0].left+quota[0].width-5,135,true)==Control::primary,
-        "quota refresh inner edge");
-    expect(ActivityLayout::hit(Card::quota,404,168,quota[1].left+5,135,true)==Control::auxiliary,
-        "quota settings inner edge");
-    expect(ActivityLayout::hit(Card::timer,404,168,48,135,true)==Control::primary, "full-width timer actions");
+    expect(ActivityLayout::hit(Card::quota, 404, 168, quota[0].left + quota[0].width - 5, 135, true) ==
+               Control::primary,
+           "quota refresh inner edge");
+    expect(ActivityLayout::hit(Card::quota, 404, 168, quota[1].left + 5, 135, true) == Control::auxiliary,
+           "quota settings inner edge");
+    expect(ActivityLayout::hit(Card::timer, 404, 168, 48, 135, true) == Control::primary, "full-width timer actions");
     auto draft = defaultLayout();
     draft.SetNamedValue(L"enabled", flag(true));
     draft.SetNamedValue(L"elements",
@@ -1068,29 +1069,30 @@ static void checkAiQuotaSourceRemove() {
 
 static void checkSurfaceLayout() {
     std::wstring fixed, moving;
-    surface_layout::clockDigits(L"18:59",L"19:00",.5f,0,10,20,[&](auto ch,float x,float y,float alpha) {
-        if (!y) fixed += ch;
+    surface_layout::clockDigits(L"18:59", L"19:00", .5f, 0, 10, 20, [&](auto ch, float x, float y, float alpha) {
+        if (!y)
+            fixed += ch;
         else {
             moving += ch;
-            expect(x==10 || x==30 || x==40,"clock digit column");
-            expect(std::abs(y)==10 && alpha==.5f,"clock slide midpoint");
+            expect(x == 10 || x == 30 || x == 40, "clock digit column");
+            expect(std::abs(y) == 10 && alpha == .5f, "clock slide midpoint");
         }
     });
-    expect(fixed==L"1:" && moving==L"980509","only changed digits roll");
-    const surface_layout::Axis columns{340,18,18,8};
-    const auto last = columns.span(3,2);
-    expect(std::abs(last.start+last.length-322)<.01f,"grid trailing edge");
-    expect(columns.span(3,0,2).length+26 == last.start,"grid span gutter");
-    expect(surface_layout::Axis{22,18,18,8}.span(4,1).length == 0,"narrow grid");
-    const RECT work{-1920,40,0,1080};
-    const auto first = widget_grid::place(work,{}, {205,205},1.25f,{},true);
+    expect(fixed == L"1:" && moving == L"980509", "only changed digits roll");
+    const surface_layout::Axis columns{340, 18, 18, 8};
+    const auto last = columns.span(3, 2);
+    expect(std::abs(last.start + last.length - 322) < .01f, "grid trailing edge");
+    expect(columns.span(3, 0, 2).length + 26 == last.start, "grid span gutter");
+    expect(surface_layout::Axis{22, 18, 18, 8}.span(4, 1).length == 0, "narrow grid");
+    const RECT work{-1920, 40, 0, 1080};
+    const auto first = widget_grid::place(work, {}, {205, 205}, 1.25f, {}, true);
     const RECT occupied[]{first};
-    const auto next = widget_grid::place(work,{first.left,first.top},{425,205},1.25f,occupied,true);
-    expect(next.left == first.right+15 && next.top == first.top,"mixed-size auto placement");
-    const auto drop = widget_grid::place(work,{next.left+5,next.top+3},{425,205},1.25f,occupied,false);
-    expect(EqualRect(&drop,&next),"drop snaps to the same grid");
-    const auto locked = widget_grid::place(work,{-800,97},{205,205},1.25f,{},false,true);
-    expect(locked.left == -800 && locked.top == 97,"locked position");
+    const auto next = widget_grid::place(work, {first.left, first.top}, {425, 205}, 1.25f, occupied, true);
+    expect(next.left == first.right + 15 && next.top == first.top, "mixed-size auto placement");
+    const auto drop = widget_grid::place(work, {next.left + 5, next.top + 3}, {425, 205}, 1.25f, occupied, false);
+    expect(EqualRect(&drop, &next), "drop snaps to the same grid");
+    const auto locked = widget_grid::place(work, {-800, 97}, {205, 205}, 1.25f, {}, false, true);
+    expect(locked.left == -800 && locked.top == 97, "locked position");
 }
 
 int main() {
