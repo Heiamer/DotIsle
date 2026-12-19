@@ -624,6 +624,54 @@ IconDefinition buildIcon(IconId id) {
             L(17.5f, 9.5f, false, 2.0f),
         };
         break;
+
+    case IconId::Heart:
+        // Rounded M3E heart for health reminders
+        def.commands = {
+            M(12.0f, 19.6f, false, 1.85f),
+            C(6.8f, 15.8f, 4.0f, 12.6f, 4.0f, 8.8f, false, 1.85f),
+            C(4.0f, 6.2f, 6.0f, 4.5f, 8.3f, 4.5f, false, 1.85f),
+            C(9.9f, 4.5f, 11.2f, 5.4f, 12.0f, 6.8f, false, 1.85f),
+            C(12.8f, 5.4f, 14.1f, 4.5f, 15.7f, 4.5f, false, 1.85f),
+            C(18.0f, 4.5f, 20.0f, 6.2f, 20.0f, 8.8f, false, 1.85f),
+            C(20.0f, 12.6f, 17.2f, 15.8f, 12.0f, 19.6f, false, 1.85f),
+            Z(false, 1.85f),
+        };
+        break;
+
+    case IconId::Play:
+        // Play triangle
+        def.commands = {
+            M(7.5f, 5.5f, true, 1.8f),
+            L(18.5f, 12.0f, true, 1.8f),
+            L(7.5f, 18.5f, true, 1.8f),
+            Z(true, 1.8f),
+        };
+        break;
+
+    case IconId::Pause:
+        // Pause bars
+        def.commands = {
+            RRect(6.5f, 5.5f, 3.6f, 13.0f, 1.4f, true, 0.0f),
+            RRect(13.9f, 5.5f, 3.6f, 13.0f, 1.4f, true, 0.0f),
+        };
+        break;
+
+    case IconId::SkipBack:
+        // Previous track
+        def.commands = {
+            M(6.0f, 6.0f, false, 2.0f), L(6.0f, 18.0f, false, 2.0f), M(18.0f, 6.2f, true, 1.8f),
+            L(9.5f, 12.0f, true, 1.8f), L(18.0f, 17.8f, true, 1.8f), Z(true, 1.8f),
+        };
+        break;
+
+    case IconId::SkipForward:
+        // Next track
+        def.commands = {
+            M(18.0f, 6.0f, false, 2.0f), L(18.0f, 18.0f, false, 2.0f), M(6.0f, 6.2f, true, 1.8f),
+            L(14.5f, 12.0f, true, 1.8f), L(6.0f, 17.8f, true, 1.8f),   Z(true, 1.8f),
+        };
+        break;
     }
     return def;
 }
@@ -631,7 +679,7 @@ IconDefinition buildIcon(IconId id) {
 } // namespace
 
 const IconDefinition& getIcon(IconId id) {
-    static const std::array<IconDefinition, 50> kIcons = {
+    static const std::array<IconDefinition, 55> kIcons = {
         buildIcon(IconId::BrandMark),    buildIcon(IconId::Overview),    buildIcon(IconId::Island),
         buildIcon(IconId::Widgets),      buildIcon(IconId::Palette),     buildIcon(IconId::Integrations),
         buildIcon(IconId::System),       buildIcon(IconId::Eye),         buildIcon(IconId::Pin),
@@ -648,7 +696,9 @@ const IconDefinition& getIcon(IconId id) {
         buildIcon(IconId::Shield),       buildIcon(IconId::Inbox),       buildIcon(IconId::SparkGauge),
         buildIcon(IconId::Keyboard),     buildIcon(IconId::Download),    buildIcon(IconId::FolderOpen),
         buildIcon(IconId::RotateCcw),    buildIcon(IconId::Info),        buildIcon(IconId::Terminal),
-        buildIcon(IconId::Search),       buildIcon(IconId::ChevronDown),
+        buildIcon(IconId::Search),       buildIcon(IconId::ChevronDown), buildIcon(IconId::Heart),
+        buildIcon(IconId::Play),         buildIcon(IconId::Pause),       buildIcon(IconId::SkipBack),
+        buildIcon(IconId::SkipForward),
     };
     return kIcons[static_cast<std::size_t>(id)];
 }

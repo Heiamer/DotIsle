@@ -141,7 +141,7 @@ int main() {
     // 7. Layout automatic SegmentPosition grouping & tabularNumerals tagging
     {
         ControlCenterState st;
-        st.activePage = PageId::IslandCore;
+        st.activePage = PageId::Island;
         st.viewportWidth = 1200.0f;
         st.viewportHeight = 900.0f;
         const auto theme = makeTheme(ThemeMode::Light);

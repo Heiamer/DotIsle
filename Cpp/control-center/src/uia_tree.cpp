@@ -161,6 +161,13 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
         break;
 
     case LayoutItemKind::FooterCard:
+        node.role = item.interactive ? UiaRole::Button : UiaRole::StatusBar;
+        node.isEnabled = true;
+        node.isFocusable = item.interactive;
+        node.value = !item.valueText.empty() ? item.valueText : joinNonEmpty(item.title, item.subtitle);
+        node.patterns = item.interactive ? (kUiaPatternInvoke | kUiaPatternValue) : kUiaPatternValue;
+        break;
+
     case LayoutItemKind::StatusMiniCard:
     case LayoutItemKind::CircularProgressRing:
         node.role = UiaRole::StatusBar;

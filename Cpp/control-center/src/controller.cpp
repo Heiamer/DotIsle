@@ -33,6 +33,13 @@ Controller::LayoutSignature Controller::currentLayoutSignature() const {
         .activePage = state_.activePage,
         .themeMode = state_.themeMode,
         .highContrast = state_.highContrast,
+        .islandSubTab = state_.islandSubTab,
+        .focusPresetMinutes = state_.focusPresetMinutes,
+        .reconnecting = state_.reconnecting,
+        .focusRunning = state_.live.focusTimer.running,
+        .focusElapsedSec = static_cast<int>(state_.live.focusTimer.elapsedMs / 1000.0),
+        .focusPhase = state_.live.focusTimer.phase,
+        .hydrationDrankMl = state_.live.hydrationDrankMl,
         .widgetCategory = state_.widgetCategory,
         .inboxFilter = state_.inboxFilter,
         .filterAppsEditingBlacklist = state_.filterAppsEditingBlacklist,
@@ -410,6 +417,26 @@ bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
         emitExtensionCommand("setClipboardConfig", s.clipboard.toConfigPayload());
         return true;
     }
+    if (slider.id == "slider_hydration_goal" && s.reminderPlugins.hydrationGoalMl != nextVal) {
+        s.reminderPlugins.hydrationGoalMl = std::clamp(nextVal, 500, 5000);
+        JsonValue fields = JsonValue::object();
+        fields.set("hydrationGoalMl", s.reminderPlugins.hydrationGoalMl);
+        JsonValue payload = JsonValue::object();
+        payload.set("id", "hydration");
+        payload.set("fields", std::move(fields));
+        emitExtensionCommand("reminderPluginConfigure", payload);
+        return true;
+    }
+    if (slider.id == "slider_hydration_serving" && s.reminderPlugins.hydrationServingMl != nextVal) {
+        s.reminderPlugins.hydrationServingMl = std::clamp(nextVal, 100, 1000);
+        JsonValue fields = JsonValue::object();
+        fields.set("hydrationServingMl", s.reminderPlugins.hydrationServingMl);
+        JsonValue payload = JsonValue::object();
+        payload.set("id", "hydration");
+        payload.set("fields", std::move(fields));
+        emitExtensionCommand("reminderPluginConfigure", payload);
+        return true;
+    }
 
     // Desktop widget parameter sliders
     if (auto* w = resolveSelectedWidget(state_, slider.widgetId)) {
@@ -464,13 +491,26 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     if (item.id.starts_with("search_result_")) {
         const std::string targetId = item.id.substr(14);
         const std::string loc = i18n::resolveLocale(s.language);
-        const auto results = searchSettingsCatalog(state_.searchInput.value, loc, 12);
+        const auto results = searchSettingsCatalog(state_.searchInput.value, loc, 16);
         for (const auto& res : results) {
             if (res.id == targetId) {
                 state_.activePage = res.page;
+                state_.islandSubTab = 0;
+                state_.highlightedCardId = res.targetCardId;
                 state_.scrollOffsetY = 0.0f;
                 state_.searchInput.clear();
                 state_.focusedId.clear();
+                layoutDirty_ = true;
+                if (!res.targetCardId.empty()) {
+                    const auto& tree = cachedLayout();
+                    if (const auto* card = tree.findById(res.targetCardId)) {
+                        if (card->scrollable && card->rect.y > tree.contentViewportRect.y + 24.0f) {
+                            state_.scrollOffsetY = std::max(0.0f, card->rect.y - tree.contentViewportRect.y - 16.0f);
+                            clampScroll(tree);
+                            layoutDirty_ = true;
+                        }
+                    }
+                }
                 return true;
             }
         }
@@ -484,39 +524,149 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         state_.focusedId = item.id;
         return true;
     }
-    if (item.id == "nav_overview") {
-        state_.activePage = PageId::Overview;
-        state_.scrollOffsetY = 0.0f;
-        return true;
-    }
-    if (item.id == "nav_island_core" || item.id == "jump_island_core") {
-        state_.activePage = PageId::IslandCore;
+    auto switchPage = [&](PageId page) {
+        state_.activePage = page;
         state_.confirmFactoryResetPending = false;
+        state_.highlightedCardId.clear();
         state_.scrollOffsetY = 0.0f;
         return true;
+    };
+    if (item.id == "nav_island" || item.id == "nav_overview" || item.id == "nav_island_core" ||
+        item.id == "nav_appearance" || item.id == "jump_island_core") {
+        return switchPage(PageId::Island);
+    }
+    if (item.id == "nav_focus_clipboard") {
+        return switchPage(PageId::FocusClipboard);
     }
     if (item.id == "nav_widgets") {
-        state_.activePage = PageId::Widgets;
-        state_.confirmFactoryResetPending = false;
-        state_.scrollOffsetY = 0.0f;
-        return true;
+        return switchPage(PageId::Widgets);
     }
-    if (item.id == "nav_appearance") {
-        state_.activePage = PageId::Appearance;
-        state_.confirmFactoryResetPending = false;
-        state_.scrollOffsetY = 0.0f;
-        return true;
+    if (item.id == "nav_music_lyrics") {
+        return switchPage(PageId::MusicLyrics);
     }
-    if (item.id == "nav_integrations") {
-        state_.activePage = PageId::Integrations;
-        state_.confirmFactoryResetPending = false;
-        state_.scrollOffsetY = 0.0f;
-        return true;
+    if (item.id == "nav_notifications_devices" || item.id == "nav_integrations") {
+        return switchPage(PageId::NotificationsDevices);
+    }
+    if (item.id == "nav_ai_quota") {
+        return switchPage(PageId::AiQuota);
+    }
+    if (item.id == "nav_mail_verify") {
+        return switchPage(PageId::MailVerify);
+    }
+    if (item.id == "nav_health_reminders") {
+        return switchPage(PageId::HealthReminders);
     }
     if (item.id == "nav_system") {
-        state_.activePage = PageId::System;
-        state_.confirmFactoryResetPending = false;
-        state_.scrollOffsetY = 0.0f;
+        return switchPage(PageId::System);
+    }
+
+    // Bottom connection status pill: click to reconnect / refresh live status
+    if (item.id == "nav_footer") {
+        state_.reconnecting = true;
+        emitAction("reconnect");
+        return true;
+    }
+
+    // Island page Connected Button Group sub-tab filter
+    if (item.id == "seg_island_subtab" && !item.options.empty()) {
+        const int nextTab = connectedSegmentIndexAtX(item.rect, item.options.size(), clickX);
+        if (state_.islandSubTab != nextTab) {
+            state_.islandSubTab = nextTab;
+            state_.scrollOffsetY = 0.0f;
+            return true;
+        }
+        return false;
+    }
+
+    // Focus / Pomodoro timer controls (wired to real island-core timerCreate / timerAction IPC)
+    if (item.id == "seg_focus_preset" && !item.options.empty()) {
+        static constexpr int kPresets[4] = {15, 25, 45, 60};
+        const int idx = std::clamp(connectedSegmentIndexAtX(item.rect, item.options.size(), clickX), 0, 3);
+        const int mins = kPresets[idx];
+        if (state_.focusPresetMinutes != mins) {
+            state_.focusPresetMinutes = mins;
+            if (!state_.live.focusTimer.running) {
+                state_.live.focusTimer.focusSeconds = mins * 60;
+                state_.live.focusTimer.durationSeconds = mins * 60;
+                state_.live.focusTimer.elapsedMs = 0.0;
+                state_.live.focusTimer.finished = false;
+            }
+            return true;
+        }
+        return false;
+    }
+    if (item.id == "btn_focus_start_pause") {
+        auto& ft = state_.live.focusTimer;
+        if (ft.id.empty() || ft.finished) {
+            ft.mode = "pomodoro";
+            ft.phase = "focus";
+            ft.focusSeconds = state_.focusPresetMinutes * 60;
+            ft.durationSeconds = ft.focusSeconds;
+            ft.restSeconds = 300;
+            ft.round = 1;
+            ft.rounds = 4;
+            ft.elapsedMs = 0.0;
+            ft.finished = false;
+            ft.running = true;
+            if (ft.id.empty()) ft.id = "local-pomodoro";
+            JsonValue payload = JsonValue::object();
+            payload.set("mode", "pomodoro");
+            payload.set("name", "番茄钟");
+            payload.set("focus", ft.focusSeconds);
+            payload.set("duration", ft.focusSeconds);
+            payload.set("rest", ft.restSeconds);
+            payload.set("rounds", ft.rounds);
+            emitExtensionCommand("timerCreate", payload);
+        } else {
+            ft.running = !ft.running;
+            JsonValue payload = JsonValue::object();
+            payload.set("id", ft.id);
+            payload.set("action", ft.running ? "resume" : "pause");
+            emitExtensionCommand("timerAction", payload);
+        }
+        return true;
+    }
+    if (item.id == "btn_focus_reset") {
+        auto& ft = state_.live.focusTimer;
+        ft.running = false;
+        ft.finished = false;
+        ft.elapsedMs = 0.0;
+        ft.round = 1;
+        ft.phase = "focus";
+        ft.focusSeconds = state_.focusPresetMinutes * 60;
+        ft.durationSeconds = ft.focusSeconds;
+        if (!ft.id.empty()) {
+            JsonValue payload = JsonValue::object();
+            payload.set("id", ft.id);
+            payload.set("action", "reset");
+            emitExtensionCommand("timerAction", payload);
+        }
+        return true;
+    }
+
+    // Music & Lyrics media playback controls (wired to real island-core `media` IPC)
+    if (item.id == "btn_music_prev" || item.id == "btn_music_play_pause" || item.id == "btn_music_next") {
+        std::string action = "toggle";
+        if (item.id == "btn_music_prev") {
+            action = "previous";
+        } else if (item.id == "btn_music_next") {
+            action = "next";
+        } else {
+            state_.live.isPlaying = !state_.live.isPlaying;
+        }
+        JsonValue payload = JsonValue::object();
+        payload.set("action", action);
+        emitExtensionCommand("media", payload);
+        return true;
+    }
+    if (item.id == "sw_music_lyric_glow") {
+        s.musicLyricGlow = !s.musicLyricGlow;
+        emitSetting("MusicLyricGlow", s.musicLyricGlow);
+        return true;
+    }
+    if (item.id == "sw_ext_weather") {
+        s.weatherAlertsEnabled = !s.weatherAlertsEnabled;
+        emitSetting("WeatherAlertsEnabled", s.weatherAlertsEnabled);
         return true;
     }
 
@@ -2272,19 +2422,46 @@ bool Controller::submitImapAccount() {
     return true;
 }
 
+bool Controller::focusSearch() {
+    state_.focusedId = "input_settings_search";
+    if (!state_.searchInput.value.empty()) {
+        state_.searchInput.selectAllText();
+    } else {
+        state_.searchInput.selectAll = false;
+        state_.searchInput.cursorByte = 0;
+    }
+    layoutDirty_ = true;
+    return true;
+}
+
 bool Controller::submitSearchJump() {
     const std::string loc = i18n::resolveLocale(state_.store.settings().language);
     const auto results = searchSettingsCatalog(state_.searchInput.value, loc, 1);
     if (results.empty()) return false;
     state_.activePage = results.front().page;
+    state_.islandSubTab = 0;
+    state_.highlightedCardId = results.front().targetCardId;
     state_.scrollOffsetY = 0.0f;
     state_.searchInput.clear();
     state_.focusedId.clear();
     layoutDirty_ = true;
+    if (!results.front().targetCardId.empty()) {
+        const auto& tree = cachedLayout();
+        if (const auto* card = tree.findById(results.front().targetCardId)) {
+            if (card->scrollable && card->rect.y > tree.contentViewportRect.y + 24.0f) {
+                state_.scrollOffsetY = std::max(0.0f, card->rect.y - tree.contentViewportRect.y - 16.0f);
+                clampScroll(tree);
+                layoutDirty_ = true;
+            }
+        }
+    }
     return true;
 }
 
 bool Controller::onKeyDown(KeyCode key, bool reverse) {
+    if (key == KeyCode::SearchFocus) {
+        return focusSearch();
+    }
     if (auto* activeInput = resolveTextInput(state_.focusedId)) {
         if (key == KeyCode::Backspace) {
             if (activeInput->backspace()) {

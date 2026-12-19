@@ -168,8 +168,8 @@ void buildCompactTopNav(YogaBuilder& yb, YGNodeRef navBar, const ControlCenterSt
     YGNodeStyleSetWidthPercent(navBar, 100.0f);
     YGNodeStyleSetFlexShrink(navBar, 0.0f);
     YGNodeStyleSetFlexDirection(navBar, YGFlexDirectionColumn);
-    setPadding(navBar, 12.0f, 10.0f, 12.0f, 10.0f);
-    YGNodeStyleSetGap(navBar, YGGutterRow, 8.0f);
+    setPadding(navBar, 10.0f, 10.0f, 10.0f, 10.0f);
+    YGNodeStyleSetGap(navBar, YGGutterRow, 6.0f);
 
     // Compact top row: Brand + Theme Switcher
     YGNodeRef topRow = yb.addChild(navBar);
@@ -183,13 +183,13 @@ void buildCompactTopNav(YogaBuilder& yb, YGNodeRef navBar, const ControlCenterSt
         item.kind = LayoutItemKind::BrandHeader;
         item.scrollable = false;
         item.title = tr(locale, "cc.brand.title", "点屿 DotIsle");
-        item.subtitle = tr(locale, "cc.brand.subtitle", "Control Center");
+        item.subtitle = "v" + state.live.version;
         item.icon = IconId::BrandMark;
-        item.radius = theme.radii.brandCard;
+        item.radius = 16.0f;
         YGNodeRef n = yb.addBoundChild(topRow, std::move(item));
         YGNodeStyleSetFlexGrow(n, 1.0f);
         YGNodeStyleSetFlexBasis(n, 0.0f);
-        YGNodeStyleSetHeight(n, 38.0f);
+        YGNodeStyleSetHeight(n, 36.0f);
     }
     {
         LayoutItem item{};
@@ -199,18 +199,18 @@ void buildCompactTopNav(YogaBuilder& yb, YGNodeRef navBar, const ControlCenterSt
         item.interactive = true;
         item.selectedIndex = (state.themeMode == ThemeMode::Dark) ? 1 : 0;
         item.options = {tr(locale, "cc.theme.light", "浅色"), tr(locale, "cc.theme.dark", "深色")};
-        item.radius = 11.0f;
+        item.radius = theme.radii.fullPill;
         YGNodeRef seg = yb.addBoundChild(topRow, std::move(item));
         YGNodeStyleSetWidth(seg, 104.0f);
         YGNodeStyleSetHeight(seg, 32.0f);
         YGNodeStyleSetFlexShrink(seg, 0.0f);
     }
 
-    // Compact settings search input
+    // Compact Ctrl+K settings search input
     {
-        LayoutItem search =
-            makeTextInputItem("input_settings_search", state.searchInput,
-                              tr(locale, "cc.search.placeholder", "搜索设置…"), IconId::Search, false, false);
+        LayoutItem search = makeTextInputItem("input_settings_search", state.searchInput,
+                                              tr(locale, "cc.search.placeholder_shortcut", "搜索设置… (Ctrl+K)"),
+                                              IconId::Search, false, false);
         YGNodeRef n = yb.addBoundChild(navBar, std::move(search));
         YGNodeStyleSetWidthPercent(n, 100.0f);
         YGNodeStyleSetHeight(n, 34.0f);
@@ -229,26 +229,35 @@ void buildCompactTopNav(YogaBuilder& yb, YGNodeRef navBar, const ControlCenterSt
         YGNodeRef n = yb.addBoundChild(row, std::move(item));
         YGNodeStyleSetFlexGrow(n, 1.0f);
         YGNodeStyleSetFlexBasis(n, 0.0f);
-        YGNodeStyleSetHeight(n, 34.0f);
+        YGNodeStyleSetHeight(n, 32.0f);
     };
 
     YGNodeRef navRow1 = yb.addChild(navBar);
     YGNodeStyleSetFlexDirection(navRow1, YGFlexDirectionRow);
-    YGNodeStyleSetGap(navRow1, YGGutterColumn, 6.0f);
-    addNavToRow(navRow1, "nav_overview", PageId::Overview, tr(locale, "cc.nav.overview_short", "概览"),
-                IconId::Overview);
-    addNavToRow(navRow1, "nav_island_core", PageId::IslandCore, tr(locale, "cc.nav.island_short", "灵动岛"),
-                IconId::Island);
+    YGNodeStyleSetGap(navRow1, YGGutterColumn, 5.0f);
+    addNavToRow(navRow1, "nav_island", PageId::Island, tr(locale, "cc.nav.island_short", "灵动岛"), IconId::Island);
+    addNavToRow(navRow1, "nav_focus_clipboard", PageId::FocusClipboard,
+                tr(locale, "cc.nav.focus_clipboard_short", "专注"), IconId::Clock);
     addNavToRow(navRow1, "nav_widgets", PageId::Widgets, tr(locale, "cc.nav.widgets_short", "组件"), IconId::Widgets);
 
     YGNodeRef navRow2 = yb.addChild(navBar);
     YGNodeStyleSetFlexDirection(navRow2, YGFlexDirectionRow);
-    YGNodeStyleSetGap(navRow2, YGGutterColumn, 6.0f);
-    addNavToRow(navRow2, "nav_appearance", PageId::Appearance, tr(locale, "cc.nav.appearance_short", "外观"),
-                IconId::Palette);
-    addNavToRow(navRow2, "nav_integrations", PageId::Integrations, tr(locale, "cc.nav.integrations_short", "集成"),
-                IconId::Integrations);
-    addNavToRow(navRow2, "nav_system", PageId::System, tr(locale, "cc.nav.system_short", "系统"), IconId::System);
+    YGNodeStyleSetGap(navRow2, YGGutterColumn, 5.0f);
+    addNavToRow(navRow2, "nav_music_lyrics", PageId::MusicLyrics, tr(locale, "cc.nav.music_lyrics_short", "音乐"),
+                IconId::Music);
+    addNavToRow(navRow2, "nav_notifications_devices", PageId::NotificationsDevices,
+                tr(locale, "cc.nav.notifications_devices_short", "通知"), IconId::Bell);
+    addNavToRow(navRow2, "nav_ai_quota", PageId::AiQuota, tr(locale, "cc.nav.ai_quota_short", "AI 额度"),
+                IconId::SparkGauge);
+
+    YGNodeRef navRow3 = yb.addChild(navBar);
+    YGNodeStyleSetFlexDirection(navRow3, YGFlexDirectionRow);
+    YGNodeStyleSetGap(navRow3, YGGutterColumn, 5.0f);
+    addNavToRow(navRow3, "nav_mail_verify", PageId::MailVerify, tr(locale, "cc.nav.mail_verify_short", "邮箱"),
+                IconId::Mail);
+    addNavToRow(navRow3, "nav_health_reminders", PageId::HealthReminders,
+                tr(locale, "cc.nav.health_reminders_short", "健康"), IconId::Heart);
+    addNavToRow(navRow3, "nav_system", PageId::System, tr(locale, "cc.nav.system_short", "系统"), IconId::System);
 }
 
 void buildNavRail(YogaBuilder& yb, YGNodeRef navRail, const ControlCenterState& state, const ThemeTokens& theme,
@@ -256,32 +265,36 @@ void buildNavRail(YogaBuilder& yb, YGNodeRef navRail, const ControlCenterState& 
     YGNodeStyleSetWidth(navRail, 224.0f);
     YGNodeStyleSetFlexShrink(navRail, 0.0f);
     YGNodeStyleSetFlexDirection(navRail, YGFlexDirectionColumn);
-    setPadding(navRail, 14.0f, 18.0f, 14.0f, 16.0f);
-    YGNodeStyleSetGap(navRail, YGGutterRow, 4.0f);
+    setPadding(navRail, 12.0f, 14.0f, 12.0f, 14.0f);
+    YGNodeStyleSetGap(navRail, YGGutterRow, 3.0f);
 
-    // Brand header
+    // Top Brand Status Header Card (primaryFixed, 20px radius)
     {
         LayoutItem item{};
         item.id = "brand_header";
         item.kind = LayoutItemKind::BrandHeader;
         item.scrollable = false;
         item.title = tr(locale, "cc.brand.title", "点屿 DotIsle");
-        item.subtitle = tr(locale, "cc.brand.subtitle", "Control Center");
+        const std::string statusTag = state.reconnecting
+                                          ? tr(locale, "cc.status.reconnecting", "重连中…")
+                                          : (state.live.connected ? tr(locale, "cc.status.running", "运行中")
+                                                                  : tr(locale, "cc.status.offline_short", "未连接"));
+        item.subtitle = "v" + state.live.version + " · " + statusTag;
         item.icon = IconId::BrandMark;
-        item.radius = theme.radii.brandCard;
+        item.radius = theme.radii.brandCard; // 20px
         YGNodeRef n = yb.addBoundChild(navRail, std::move(item));
-        YGNodeStyleSetHeight(n, 54.0f);
+        YGNodeStyleSetHeight(n, 56.0f);
         YGNodeStyleSetMargin(n, YGEdgeBottom, 6.0f);
     }
 
-    // Settings search input
+    // Ctrl+K Realtime Settings Search Box (16px radius)
     {
-        LayoutItem search =
-            makeTextInputItem("input_settings_search", state.searchInput,
-                              tr(locale, "cc.search.placeholder", "搜索设置…"), IconId::Search, false, false);
+        LayoutItem search = makeTextInputItem("input_settings_search", state.searchInput,
+                                              tr(locale, "cc.search.placeholder_shortcut", "搜索设置… (Ctrl+K)"),
+                                              IconId::Search, false, false);
         YGNodeRef n = yb.addBoundChild(navRail, std::move(search));
         YGNodeStyleSetHeight(n, 36.0f);
-        YGNodeStyleSetMargin(n, YGEdgeBottom, 8.0f);
+        YGNodeStyleSetMargin(n, YGEdgeBottom, 6.0f);
     }
 
     auto addSection = [&](std::string id, std::string title, float topMargin) {
@@ -291,7 +304,7 @@ void buildNavRail(YogaBuilder& yb, YGNodeRef navRail, const ControlCenterState& 
         item.scrollable = false;
         item.title = std::move(title);
         YGNodeRef n = yb.addBoundChild(navRail, std::move(item));
-        YGNodeStyleSetHeight(n, 22.0f);
+        YGNodeStyleSetHeight(n, 18.0f);
         if (topMargin > 0.0f) YGNodeStyleSetMargin(n, YGEdgeTop, topMargin);
     };
 
@@ -307,47 +320,37 @@ void buildNavRail(YogaBuilder& yb, YGNodeRef navRail, const ControlCenterState& 
         item.active = (state.activePage == page);
         item.radius = theme.radii.navPill;
         YGNodeRef n = yb.addBoundChild(navRail, std::move(item));
-        YGNodeStyleSetHeight(n, 42.0f);
+        YGNodeStyleSetHeight(n, 34.0f);
     };
 
-    addSection("nav_sec_core", tr(locale, "cc.nav.section_core", "核心控制"), 0.0f);
-    addNav("nav_overview", PageId::Overview, tr(locale, "cc.nav.overview", "概览"), IconId::Overview);
-    addNav("nav_island_core", PageId::IslandCore, tr(locale, "cc.nav.island", "灵动岛"), IconId::Island);
-
-    addSection("nav_sec_ext", tr(locale, "cc.nav.section_ext", "扩展与系统"), 12.0f);
+    // Group 1: 核心 (5 pages)
+    addSection("nav_sec_core", tr(locale, "cc.nav.group_core", "核心"), 0.0f);
+    addNav("nav_island", PageId::Island, tr(locale, "cc.nav.island", "灵动岛"), IconId::Island);
+    addNav("nav_focus_clipboard", PageId::FocusClipboard, tr(locale, "cc.nav.focus_clipboard", "专注与剪贴板"),
+           IconId::Clock);
     addNav("nav_widgets", PageId::Widgets, tr(locale, "cc.nav.widgets", "桌面组件"), IconId::Widgets);
-    addNav("nav_appearance", PageId::Appearance, tr(locale, "cc.nav.appearance", "外观主题"), IconId::Palette);
-    addNav("nav_integrations", PageId::Integrations, tr(locale, "cc.nav.integrations", "集成与邮箱"),
-           IconId::Integrations);
+    addNav("nav_music_lyrics", PageId::MusicLyrics, tr(locale, "cc.nav.music_lyrics", "音乐与歌词"), IconId::Music);
+    const std::string unreadBadge =
+        state.live.unreadInbox.totalUnread > 0 ? std::to_string(state.live.unreadInbox.totalUnread) : std::string{};
+    addNav("nav_notifications_devices", PageId::NotificationsDevices,
+           tr(locale, "cc.nav.notifications_devices", "通知与设备"), IconId::Bell, unreadBadge);
+
+    // Group 2: 智能与效率 (3 pages)
+    addSection("nav_sec_smart", tr(locale, "cc.nav.group_smart", "智能与效率"), 8.0f);
+    addNav("nav_ai_quota", PageId::AiQuota, tr(locale, "cc.nav.ai_quota", "AI 额度"), IconId::SparkGauge);
+    addNav("nav_mail_verify", PageId::MailVerify, tr(locale, "cc.nav.mail_verify", "邮箱验证"), IconId::Mail);
+    addNav("nav_health_reminders", PageId::HealthReminders, tr(locale, "cc.nav.health_reminders", "健康提醒"),
+           IconId::Heart);
+
+    // Group 3: 系统 (1 page)
+    addSection("nav_sec_system", tr(locale, "cc.nav.group_system", "系统"), 8.0f);
     addNav("nav_system", PageId::System, tr(locale, "cc.nav.system", "系统与更新"), IconId::System);
 
-    // Spacer pushing footer to bottom
+    // Spacer pushing bottom controls to bottom
     YGNodeRef spacer = yb.addChild(navRail);
     YGNodeStyleSetFlexGrow(spacer, 1.0f);
 
-    // Bottom status & theme footer card
-    YGNodeRef footer = yb.addChild(navRail);
-    YGNodeStyleSetFlexDirection(footer, YGFlexDirectionColumn);
-    setPaddingAll(footer, 12.0f);
-    YGNodeStyleSetGap(footer, YGGutterRow, 10.0f);
-    {
-        LayoutItem item{};
-        item.id = "nav_footer";
-        item.kind = LayoutItemKind::FooterCard;
-        item.scrollable = false;
-        item.title = state.live.connected ? tr(locale, "cc.nav.footer_connected", "灵动岛已连接")
-                                          : tr(locale, "cc.nav.footer_offline", "离线预览模式");
-        item.subtitle = "v" + state.live.version + " · Native C++23";
-        item.active = state.live.connected;
-        item.radius = 18.0f;
-        yb.bindExisting(footer, std::move(item));
-    }
-
-    // Reserve top space for live status row inside footer
-    YGNodeRef statusSpacer = yb.addChild(footer);
-    YGNodeStyleSetHeight(statusSpacer, 20.0f);
-
-    // Compact Light / Dark theme switcher inside footer
+    // Compact Light / Dark Connected Button Group above connection pill
     {
         LayoutItem item{};
         item.id = "theme_switcher";
@@ -356,14 +359,31 @@ void buildNavRail(YogaBuilder& yb, YGNodeRef navRail, const ControlCenterState& 
         item.interactive = true;
         item.selectedIndex = (state.themeMode == ThemeMode::Dark) ? 1 : 0;
         item.options = {tr(locale, "cc.theme.light", "浅色"), tr(locale, "cc.theme.dark", "深色")};
-        item.radius = 12.0f;
-        YGNodeRef seg = yb.addBoundChild(footer, std::move(item));
-        YGNodeStyleSetHeight(seg, 34.0f);
+        item.radius = theme.radii.fullPill;
+        YGNodeRef seg = yb.addBoundChild(navRail, std::move(item));
+        YGNodeStyleSetHeight(seg, 32.0f);
+        YGNodeStyleSetMargin(seg, YGEdgeBottom, 6.0f);
     }
 
-    // Reserve bottom space for version caption inside footer
-    YGNodeRef verSpacer = yb.addChild(footer);
-    YGNodeStyleSetHeight(verSpacer, 16.0f);
+    // Bottom Clickable Connection Status Pill (Connected / Offline / Reconnecting)
+    {
+        LayoutItem item{};
+        item.id = "nav_footer";
+        item.kind = LayoutItemKind::FooterCard;
+        item.scrollable = false;
+        item.interactive = true;
+        item.active = state.live.connected;
+        item.value = state.reconnecting ? 1.0f : 0.0f;
+        item.title = state.reconnecting
+                         ? tr(locale, "cc.nav.footer_reconnecting", "正在重连核心…")
+                         : (state.live.connected ? tr(locale, "cc.nav.footer_connected", "已连接 island-core")
+                                                 : tr(locale, "cc.nav.footer_offline", "未连接 · 点击重连"));
+        item.subtitle = state.live.connected ? tr(locale, "cc.nav.footer_click_refresh", "点击刷新实时状态")
+                                             : tr(locale, "cc.nav.footer_click_reconnect", "点击尝试重新连接");
+        item.radius = theme.radii.fullPill;
+        YGNodeRef pill = yb.addBoundChild(navRail, std::move(item));
+        YGNodeStyleSetHeight(pill, 40.0f);
+    }
 }
 
 void buildSearchResultsCard(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
@@ -372,13 +392,13 @@ void buildSearchResultsCard(YogaBuilder& yb, YGNodeRef contentCol, const Control
         return;
     }
 
-    const auto results = searchSettingsCatalog(state.searchInput.value, locale, 6);
+    const auto results = searchSettingsCatalog(state.searchInput.value, locale, 8);
     const bool isEn = (locale == "en-US");
 
     YGNodeRef cardNode = yb.addChild(contentCol);
     YGNodeStyleSetFlexDirection(cardNode, YGFlexDirectionColumn);
     setPadding(cardNode, 16.0f, 52.0f, 16.0f, 16.0f);
-    YGNodeStyleSetGap(cardNode, YGGutterRow, 10.0f);
+    YGNodeStyleSetGap(cardNode, YGGutterRow, 8.0f);
     {
         LayoutItem card{};
         card.id = "card_search_results";
@@ -401,11 +421,11 @@ void buildSearchResultsCard(YogaBuilder& yb, YGNodeRef contentCol, const Control
         clr.id = "btn_search_clear";
         clr.kind = LayoutItemKind::HeroActionButton;
         clr.interactive = true;
-        clr.title = tr(locale, "cc.search.clear", "清除搜索");
+        clr.title = tr(locale, "cc.search.clear", "清除搜索 (Esc)");
         clr.icon = IconId::RotateCcw;
         clr.radius = theme.radii.buttonPill;
         YGNodeRef n = yb.addBoundChild(bar, std::move(clr));
-        YGNodeStyleSetWidth(n, 112.0f);
+        YGNodeStyleSetWidth(n, 132.0f);
         YGNodeStyleSetHeight(n, 32.0f);
     }
 
@@ -415,11 +435,12 @@ void buildSearchResultsCard(YogaBuilder& yb, YGNodeRef contentCol, const Control
         empty.kind = LayoutItemKind::JumpCard;
         empty.interactive = false;
         empty.title = tr(locale, "cc.search.no_results", "未找到匹配的设置项");
-        empty.subtitle = tr(locale, "cc.search.no_results_sub", "试试输入：语言、通知、额度、邮箱、快捷键、外观");
+        empty.subtitle =
+            tr(locale, "cc.search.no_results_sub", "试试输入：灵动岛、番茄钟、歌词、通知、额度、邮箱、喝水、快捷键");
         empty.icon = IconId::Search;
         empty.radius = theme.radii.innerTile;
         YGNodeRef n = yb.addBoundChild(cardNode, std::move(empty));
-        YGNodeStyleSetHeight(n, 66.0f);
+        YGNodeStyleSetHeight(n, 56.0f);
     } else {
         for (const auto& r : results) {
             LayoutItem item{};
@@ -429,378 +450,24 @@ void buildSearchResultsCard(YogaBuilder& yb, YGNodeRef contentCol, const Control
             item.title = r.title;
             item.subtitle = r.subtitle;
             item.badge = r.pageLabel;
-            item.icon = IconId::Search;
+            item.icon = IconId::ChevronRight;
             item.radius = theme.radii.innerTile;
             YGNodeRef n = yb.addBoundChild(cardNode, std::move(item));
-            YGNodeStyleSetHeight(n, 66.0f);
+            YGNodeStyleSetHeight(n, 54.0f);
         }
     }
 }
 
-void buildOverviewPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state, const ThemeTokens& theme,
-                       bool twoCol) {
+void appendThemeMonetCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state, const ThemeTokens& theme,
+                          bool twoCol);
+void appendMaterialFrostCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state,
+                             const ThemeTokens& theme, bool twoCol);
+void appendPluginCardsCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state,
+                           const ThemeTokens& theme);
+
+void appendMultiMonitorCard(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                            const ThemeTokens& theme) {
     const auto& s = state.store.settings();
-
-    // 1. Page Header
-    {
-        LayoutItem hdr{};
-        hdr.id = "page_header";
-        hdr.kind = LayoutItemKind::PageHeader;
-        hdr.title = "控制中心概览";
-        hdr.subtitle = state.live.connected ? "实时预览灵动岛状态，一键调节高频参数"
-                                            : "灵动岛未运行 · 当前处于离线配置模式，修改将原子保存至 settings.json";
-        hdr.badge = state.live.connected ? "实时同步中" : "灵动岛未运行";
-        hdr.active = state.live.connected;
-        hdr.danger = !state.live.connected;
-        YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
-        YGNodeStyleSetHeight(n, 48.0f);
-    }
-
-    // 2. Full-width Hero Interactive Island Preview Card
-    YGNodeRef heroCard = yb.addChild(contentCol);
-    YGNodeStyleSetHeight(heroCard, 238.0f);
-    YGNodeStyleSetFlexDirection(heroCard, YGFlexDirectionColumn);
-    setPaddingAll(heroCard, 18.0f);
-    YGNodeStyleSetJustifyContent(heroCard, YGJustifyFlexEnd);
-    {
-        LayoutItem hero{};
-        hero.id = "hero_preview";
-        hero.kind = LayoutItemKind::HeroPreviewCard;
-        hero.radius = theme.radii.heroCard;
-        if (state.live.connected) {
-            hero.title = state.live.title.empty() ? "灵动岛待机中" : state.live.title;
-            if (!state.live.artist.empty() && !state.live.currentLine.empty()) {
-                hero.subtitle = state.live.artist + " · " + state.live.currentLine;
-            } else if (!state.live.currentLine.empty()) {
-                hero.subtitle = state.live.currentLine;
-            } else if (!state.live.artist.empty()) {
-                hero.subtitle = state.live.artist;
-            } else {
-                hero.subtitle = "暂无媒体播放";
-            }
-            hero.badge = std::string(state.live.isPlaying ? "正在播放" : "待机中") + " · " + dockModeLabel(s.dockMode) +
-                         " · " + materialLabel(s.islandMaterial);
-        } else {
-            hero.title = "灵动岛未运行";
-            hero.subtitle = "未检测到 LyricIsland.exe 进程，点击「启动灵动岛」恢复实时联动";
-            hero.badge = "离线模式 · " + dockModeLabel(s.dockMode) + " · " + materialLabel(s.islandMaterial);
-        }
-        hero.active = state.live.expanded;
-        yb.bindExisting(heroCard, std::move(hero));
-    }
-
-    // Bottom action row inside Hero Card
-    const bool narrowStack = (!twoCol && state.viewportWidth < 520.0f);
-    YGNodeRef heroActions = yb.addChild(heroCard);
-    YGNodeStyleSetFlexDirection(heroActions, YGFlexDirectionRow);
-    YGNodeStyleSetFlexWrap(heroActions, YGWrapWrap);
-    YGNodeStyleSetJustifyContent(heroActions, YGJustifyFlexEnd);
-    YGNodeStyleSetAlignItems(heroActions, YGAlignCenter);
-    YGNodeStyleSetGap(heroActions, YGGutterAll, 8.0f);
-    if (!narrowStack) {
-        YGNodeStyleSetHeight(heroActions, 36.0f);
-    }
-    if (!state.live.connected) {
-        LayoutItem launchBtn{};
-        launchBtn.id = "btn_hero_launch_island";
-        launchBtn.kind = LayoutItemKind::HeroActionButton;
-        launchBtn.interactive = true;
-        launchBtn.title = "启动灵动岛";
-        launchBtn.icon = IconId::Island;
-        launchBtn.active = true;
-        launchBtn.radius = theme.radii.buttonPill;
-        YGNodeRef n = yb.addBoundChild(heroActions, std::move(launchBtn));
-        YGNodeStyleSetWidth(n, 124.0f);
-        YGNodeStyleSetHeight(n, 36.0f);
-    }
-    {
-        LayoutItem expandBtn{};
-        expandBtn.id = "hero_toggle_expand";
-        expandBtn.kind = LayoutItemKind::HeroActionButton;
-        expandBtn.interactive = true;
-        expandBtn.title = state.live.expanded ? "收起胶囊" : "展开大卡";
-        expandBtn.icon = IconId::Expand;
-        expandBtn.active = state.live.connected;
-        expandBtn.radius = theme.radii.buttonPill;
-        YGNodeRef n = yb.addBoundChild(heroActions, std::move(expandBtn));
-        YGNodeStyleSetWidth(n, 114.0f);
-        YGNodeStyleSetHeight(n, 36.0f);
-    }
-    {
-        LayoutItem visBtn{};
-        visBtn.id = "hero_toggle_visible";
-        visBtn.kind = LayoutItemKind::HeroActionButton;
-        visBtn.interactive = true;
-        visBtn.title = state.live.islandVisible ? "隐藏岛体" : "显示岛体";
-        visBtn.icon = IconId::Eye;
-        visBtn.active = false;
-        visBtn.radius = theme.radii.buttonPill;
-        YGNodeRef n = yb.addBoundChild(heroActions, std::move(visBtn));
-        YGNodeStyleSetWidth(n, 114.0f);
-        YGNodeStyleSetHeight(n, 36.0f);
-    }
-
-    // 3. Adaptive 2-Column Bento Grid below Hero
-    YGNodeRef bentoRow = yb.addChild(contentCol);
-    YGNodeStyleSetFlexDirection(bentoRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
-    YGNodeStyleSetGap(bentoRow, YGGutterAll, 16.0f);
-
-    // Left Column: Quick Toggles (2x2) + 3 Compact Status Summary Pills
-    YGNodeRef leftCol = yb.addChild(bentoRow);
-    YGNodeStyleSetFlexDirection(leftCol, YGFlexDirectionColumn);
-    YGNodeStyleSetGap(leftCol, YGGutterRow, 16.0f);
-    if (twoCol) {
-        YGNodeStyleSetFlexGrow(leftCol, 1.12f);
-        YGNodeStyleSetFlexBasis(leftCol, 0.0f);
-    }
-
-    // Quick Toggles Card
-    YGNodeRef togglesCard = yb.addChild(leftCol);
-    YGNodeStyleSetFlexDirection(togglesCard, YGFlexDirectionColumn);
-    setPadding(togglesCard, 16.0f, 52.0f, 16.0f, 16.0f);
-    YGNodeStyleSetGap(togglesCard, YGGutterRow, 12.0f);
-    {
-        LayoutItem card{};
-        card.id = "card_quick_toggles";
-        card.kind = LayoutItemKind::BentoCard;
-        card.title = "快捷控制";
-        card.subtitle = "高频开关状态实时联动";
-        card.radius = theme.radii.bentoCard;
-        yb.bindExisting(togglesCard, std::move(card));
-    }
-
-    auto addTileRow = [&](const LayoutItem& a, const LayoutItem& b) {
-        YGNodeRef row = yb.addChild(togglesCard);
-        YGNodeStyleSetFlexDirection(row, narrowStack ? YGFlexDirectionColumn : YGFlexDirectionRow);
-        YGNodeStyleSetGap(row, YGGutterAll, 12.0f);
-        for (const auto& t : {a, b}) {
-            YGNodeRef n = yb.addBoundChild(row, t);
-            if (!narrowStack) {
-                YGNodeStyleSetFlexGrow(n, 1.0f);
-                YGNodeStyleSetFlexBasis(n, 0.0f);
-            }
-            YGNodeStyleSetHeight(n, 84.0f);
-        }
-    };
-
-    LayoutItem tileVisible{};
-    tileVisible.id = "tile_island_visible";
-    tileVisible.kind = LayoutItemKind::QuickToggleTile;
-    tileVisible.interactive = true;
-    tileVisible.title = "灵动岛显示";
-    tileVisible.subtitle = state.live.islandVisible ? "已开启" : "已隐藏";
-    tileVisible.icon = IconId::Eye;
-    tileVisible.active = state.live.islandVisible;
-    tileVisible.radius = theme.radii.innerTile;
-
-    LayoutItem tileTop{};
-    tileTop.id = "tile_always_on_top";
-    tileTop.kind = LayoutItemKind::QuickToggleTile;
-    tileTop.interactive = true;
-    tileTop.title = "窗口置顶";
-    tileTop.subtitle = s.alwaysOnTop ? "始终置顶" : "普通层级";
-    tileTop.icon = IconId::Pin;
-    tileTop.active = s.alwaysOnTop;
-    tileTop.radius = theme.radii.innerTile;
-
-    LayoutItem tileFull{};
-    tileFull.id = "tile_hide_fullscreen";
-    tileFull.kind = LayoutItemKind::QuickToggleTile;
-    tileFull.interactive = true;
-    tileFull.title = "全屏避让";
-    tileFull.subtitle = s.hideWhenFullscreen ? "全屏隐藏" : "保持显示";
-    tileFull.icon = IconId::Fullscreen;
-    tileFull.active = s.hideWhenFullscreen;
-    tileFull.radius = theme.radii.innerTile;
-
-    LayoutItem tileAnim{};
-    tileAnim.id = "tile_animation";
-    tileAnim.kind = LayoutItemKind::QuickToggleTile;
-    tileAnim.interactive = true;
-    tileAnim.title = "弹簧物理动画";
-    tileAnim.subtitle = s.animation ? "8 轴弹簧" : "已关闭";
-    tileAnim.icon = IconId::Sparkles;
-    tileAnim.active = s.animation;
-    tileAnim.radius = theme.radii.innerTile;
-
-    addTileRow(tileVisible, tileTop);
-    addTileRow(tileFull, tileAnim);
-
-    // Compact Status & Mode Summary Row (3 mini cards)
-    YGNodeRef statusRow = yb.addChild(leftCol);
-    YGNodeStyleSetFlexDirection(statusRow, narrowStack ? YGFlexDirectionColumn : YGFlexDirectionRow);
-    YGNodeStyleSetGap(statusRow, YGGutterAll, 12.0f);
-
-    auto addStatusCard = [&](std::string id, std::string title, std::string val, IconId icon) {
-        LayoutItem c{};
-        c.id = std::move(id);
-        c.kind = LayoutItemKind::StatusMiniCard;
-        c.title = std::move(title);
-        c.valueText = std::move(val);
-        c.icon = icon;
-        c.radius = 20.0f;
-        YGNodeRef n = yb.addBoundChild(statusRow, std::move(c));
-        if (!narrowStack) {
-            YGNodeStyleSetFlexGrow(n, 1.0f);
-            YGNodeStyleSetFlexBasis(n, 0.0f);
-        }
-        YGNodeStyleSetHeight(n, 88.0f);
-    };
-    addStatusCard("status_dock", "停靠模式", dockModeLabel(s.dockMode), IconId::Dock);
-    addStatusCard("status_fs", "全屏状态", state.live.foregroundFullscreen ? "全屏避让中" : "桌面正常",
-                  IconId::Fullscreen);
-    addStatusCard("status_mat", "光学材质", materialLabel(s.islandMaterial), IconId::Palette);
-
-    // Right Column: Quick Parameter Sliders Card + Jump to Core Island Settings Card
-    YGNodeRef rightCol = yb.addChild(bentoRow);
-    YGNodeStyleSetFlexDirection(rightCol, YGFlexDirectionColumn);
-    YGNodeStyleSetGap(rightCol, YGGutterRow, 16.0f);
-    if (twoCol) {
-        YGNodeStyleSetFlexGrow(rightCol, 1.0f);
-        YGNodeStyleSetFlexBasis(rightCol, 0.0f);
-    }
-
-    YGNodeRef paramsCard = yb.addChild(rightCol);
-    YGNodeStyleSetFlexDirection(paramsCard, YGFlexDirectionColumn);
-    setPadding(paramsCard, 16.0f, 52.0f, 16.0f, 16.0f);
-    YGNodeStyleSetGap(paramsCard, YGGutterRow, 15.0f);
-    {
-        LayoutItem card{};
-        card.id = "card_quick_params";
-        card.kind = LayoutItemKind::BentoCard;
-        card.title = "快捷参数调节";
-        card.subtitle = "拖动滑块即时预览形态变化";
-        card.radius = theme.radii.bentoCard;
-        yb.bindExisting(paramsCard, std::move(card));
-    }
-
-    auto addSlider = [&](YGNodeRef parent, std::string id, std::string title, IconId icon, float val, float minV,
-                         float maxV, std::string valText) {
-        LayoutItem sl{};
-        sl.id = std::move(id);
-        sl.kind = LayoutItemKind::ThickSlider;
-        sl.interactive = true;
-        sl.title = std::move(title);
-        sl.icon = icon;
-        sl.value = val;
-        sl.minValue = minV;
-        sl.maxValue = maxV;
-        sl.valueText = std::move(valText);
-        sl.radius = theme.radii.sliderTrack;
-        YGNodeRef n = yb.addBoundChild(parent, std::move(sl));
-        YGNodeStyleSetHeight(n, 50.0f);
-    };
-
-    addSlider(paramsCard, "slider_opacity", "岛体不透明度", IconId::Opacity, static_cast<float>(s.islandOpacity), 30.0f,
-              100.0f, std::to_string(s.islandOpacity) + "%");
-    addSlider(paramsCard, "slider_width", "胶囊紧凑宽度", IconId::Width, static_cast<float>(s.compactWidth), 180.0f,
-              420.0f, std::to_string(s.compactWidth) + " px");
-    addSlider(paramsCard, "slider_radius", "胶囊圆角半径", IconId::Radius, static_cast<float>(s.capsuleCornerRadius),
-              8.0f, 32.0f, std::to_string(s.capsuleCornerRadius) + " px");
-
-    // Core Island Settings quick jump card
-    {
-        LayoutItem jump{};
-        jump.id = "jump_island_core";
-        jump.kind = LayoutItemKind::JumpCard;
-        jump.interactive = true;
-        jump.title = "灵动岛核心设置";
-        jump.subtitle = "停靠方式、交互手势、歌词排版与材质精调";
-        jump.icon = IconId::Island;
-        jump.radius = 20.0f;
-        YGNodeRef n = yb.addBoundChild(rightCol, std::move(jump));
-        YGNodeStyleSetHeight(n, 88.0f);
-    }
-}
-
-void buildIslandCorePage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
-                         const ThemeTokens& theme, bool twoCol) {
-    const auto& s = state.store.settings();
-
-    // 1. Page Header
-    {
-        LayoutItem hdr{};
-        hdr.id = "page_header";
-        hdr.kind = LayoutItemKind::PageHeader;
-        hdr.title = "灵动岛核心设置";
-        hdr.subtitle = "停靠交互、几何尺寸、歌词排版与光学材质";
-        hdr.badge = "Phase 1 · 实时生效";
-        hdr.active = true;
-        YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
-        YGNodeStyleSetHeight(n, 48.0f);
-    }
-
-    // 2. Compact Live-Preview Header Strip
-    YGNodeRef strip = yb.addChild(contentCol);
-    YGNodeStyleSetHeight(strip, 72.0f);
-    YGNodeStyleSetFlexDirection(strip, YGFlexDirectionRow);
-    YGNodeStyleSetJustifyContent(strip, YGJustifyFlexEnd);
-    YGNodeStyleSetAlignItems(strip, YGAlignCenter);
-    setPadding(strip, 18.0f, 12.0f, 18.0f, 12.0f);
-    {
-        LayoutItem item{};
-        item.id = "compact_preview_strip";
-        item.kind = LayoutItemKind::CompactPreviewStrip;
-        item.title = state.live.title;
-        item.subtitle = "宽度 " + std::to_string(s.compactWidth) + "px · 圆角 " +
-                        std::to_string(s.capsuleCornerRadius) + "px · 不透明度 " + std::to_string(s.islandOpacity) +
-                        "% · " + materialLabel(s.islandMaterial);
-        item.active = state.live.expanded;
-        item.radius = theme.radii.bentoCard;
-        yb.bindExisting(strip, std::move(item));
-    }
-    {
-        LayoutItem btn{};
-        btn.id = "strip_toggle_expand";
-        btn.kind = LayoutItemKind::HeroActionButton;
-        btn.interactive = true;
-        btn.title = state.live.expanded ? "收起预览" : "展开预览";
-        btn.icon = IconId::Expand;
-        btn.active = true;
-        btn.radius = theme.radii.buttonPill;
-        YGNodeRef n = yb.addBoundChild(strip, std::move(btn));
-        YGNodeStyleSetWidth(n, 110.0f);
-        YGNodeStyleSetHeight(n, 36.0f);
-    }
-
-    // 3. Adaptive 2-Column Bento Row (Docking & Interaction | Dimensions & Typography)
-    YGNodeRef topRow = yb.addChild(contentCol);
-    YGNodeStyleSetFlexDirection(topRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
-    YGNodeStyleSetGap(topRow, YGGutterAll, 14.0f);
-
-    // Card A: Docking & Interaction
-    YGNodeRef dockCard = yb.addChild(topRow);
-    YGNodeStyleSetFlexDirection(dockCard, YGFlexDirectionColumn);
-    setPadding(dockCard, 16.0f, 48.0f, 16.0f, 14.0f);
-    YGNodeStyleSetGap(dockCard, YGGutterRow, 8.0f);
-    if (twoCol) {
-        YGNodeStyleSetFlexGrow(dockCard, 1.0f);
-        YGNodeStyleSetFlexBasis(dockCard, 0.0f);
-    }
-    {
-        LayoutItem card{};
-        card.id = "card_dock_interaction";
-        card.kind = LayoutItemKind::BentoCard;
-        card.title = "停靠与交互";
-        card.subtitle = "停靠位置与展开收起触发策略";
-        card.radius = theme.radii.bentoCard;
-        yb.bindExisting(dockCard, std::move(card));
-    }
-
-    {
-        LayoutItem seg{};
-        seg.id = "seg_dock_mode";
-        seg.kind = LayoutItemKind::SegmentedControl;
-        seg.interactive = true;
-        seg.title = "停靠模式";
-        seg.selectedIndex = dockModeIndex(s.dockMode);
-        seg.options = {"顶部", "侧边", "任务栏"};
-        seg.radius = theme.radii.segmentedOuter;
-        YGNodeRef n = yb.addBoundChild(dockCard, std::move(seg));
-        YGNodeStyleSetHeight(n, 38.0f);
-        YGNodeStyleSetMargin(n, YGEdgeBottom, 2.0f);
-    }
-
     auto addSwitch = [&](YGNodeRef parent, std::string id, std::string title, std::string sub, bool on) {
         LayoutItem sw{};
         sw.id = std::move(id);
@@ -814,123 +481,6 @@ void buildIslandCorePage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCen
         YGNodeStyleSetHeight(n, 39.0f);
     };
 
-    addSwitch(dockCard, "sw_hover_expand", "悬停自动展开", "鼠标移入胶囊时展开卡片", s.hoverExpand);
-    addSwitch(dockCard, "sw_click_expand", "点击任意处展开", "单击岛体空白区域直接展开", s.clickAnywhereExpand);
-    addSwitch(dockCard, "sw_hide_paused", "暂停时自动隐藏", "音乐暂停后自动收敛回待机态", s.hideWhenPaused);
-    addSwitch(dockCard, "sw_hide_fullscreen", "全屏自动隐藏", "检测全屏游戏或视频时避让", s.hideWhenFullscreen);
-
-    // Card B: Dimensions & Typography
-    YGNodeRef dimCard = yb.addChild(topRow);
-    YGNodeStyleSetFlexDirection(dimCard, YGFlexDirectionColumn);
-    setPadding(dimCard, 16.0f, 48.0f, 16.0f, 14.0f);
-    YGNodeStyleSetGap(dimCard, YGGutterRow, 11.0f);
-    if (twoCol) {
-        YGNodeStyleSetFlexGrow(dimCard, 1.0f);
-        YGNodeStyleSetFlexBasis(dimCard, 0.0f);
-    }
-    {
-        LayoutItem card{};
-        card.id = "card_dimensions";
-        card.kind = LayoutItemKind::BentoCard;
-        card.title = "尺寸与排版";
-        card.subtitle = "自由曲率比例、透明度与字号";
-        card.radius = theme.radii.bentoCard;
-        yb.bindExisting(dimCard, std::move(card));
-    }
-
-    auto addSlider = [&](YGNodeRef parent, std::string id, std::string title, IconId icon, float val, float minV,
-                         float maxV, std::string valText) {
-        LayoutItem sl{};
-        sl.id = std::move(id);
-        sl.kind = LayoutItemKind::ThickSlider;
-        sl.interactive = true;
-        sl.title = std::move(title);
-        sl.icon = icon;
-        sl.value = val;
-        sl.minValue = minV;
-        sl.maxValue = maxV;
-        sl.valueText = std::move(valText);
-        sl.radius = theme.radii.sliderTrack;
-        YGNodeRef n = yb.addBoundChild(parent, std::move(sl));
-        YGNodeStyleSetHeight(n, 44.0f);
-    };
-
-    addSlider(dimCard, "slider_opacity", "岛体不透明度", IconId::Opacity, static_cast<float>(s.islandOpacity), 30.0f,
-              100.0f, std::to_string(s.islandOpacity) + "%");
-    addSlider(dimCard, "slider_width", "胶囊紧凑宽度", IconId::Width, static_cast<float>(s.compactWidth), 180.0f,
-              420.0f, std::to_string(s.compactWidth) + " px");
-    addSlider(dimCard, "slider_radius", "胶囊圆角半径", IconId::Radius, static_cast<float>(s.capsuleCornerRadius), 8.0f,
-              32.0f, std::to_string(s.capsuleCornerRadius) + " px");
-    addSlider(dimCard, "slider_fontsize", "歌词字号大小", IconId::FontSize, static_cast<float>(s.fontSize), 11.0f,
-              20.0f, std::to_string(s.fontSize) + " pt");
-
-    // 4. Full-Width Bottom Bento Card: Lyrics & Material
-    YGNodeRef matCard = yb.addChild(contentCol);
-    YGNodeStyleSetFlexDirection(matCard, YGFlexDirectionColumn);
-    setPadding(matCard, 16.0f, 48.0f, 16.0f, 14.0f);
-    YGNodeStyleSetGap(matCard, YGGutterRow, 12.0f);
-    {
-        LayoutItem card{};
-        card.id = "card_lyrics_material";
-        card.kind = LayoutItemKind::BentoCard;
-        card.title = "歌词与光学材质";
-        card.subtitle = "切换岛体光学材质并微调歌词渲染特性";
-        card.radius = theme.radii.bentoCard;
-        yb.bindExisting(matCard, std::move(card));
-    }
-
-    // Visual Material Selector Cards row
-    const bool narrowMat = (!twoCol && state.viewportWidth < 520.0f);
-    YGNodeRef matRow = yb.addChild(matCard);
-    YGNodeStyleSetFlexDirection(matRow, narrowMat ? YGFlexDirectionColumn : YGFlexDirectionRow);
-    YGNodeStyleSetGap(matRow, YGGutterAll, 12.0f);
-    auto addMaterial = [&](std::string id, std::string matId, std::string title, std::string sub) {
-        LayoutItem m{};
-        m.id = std::move(id);
-        m.kind = LayoutItemKind::MaterialCard;
-        m.interactive = true;
-        m.title = std::move(title);
-        m.subtitle = std::move(sub);
-        m.materialId = matId;
-        m.active = (s.islandMaterial == matId);
-        m.radius = theme.radii.innerTile;
-        YGNodeRef n = yb.addBoundChild(matRow, std::move(m));
-        if (!narrowMat) {
-            YGNodeStyleSetFlexGrow(n, 1.0f);
-            YGNodeStyleSetFlexBasis(n, 0.0f);
-        }
-        YGNodeStyleSetHeight(n, 80.0f);
-    };
-    addMaterial("mat_smoked", "SmokedCrystal", "烟熏水晶", "深邃光学折射 · 推荐");
-    addMaterial("mat_light", "LightField", "光场玻璃", "清透柔光高反差");
-    addMaterial("mat_acrylic", "AcrylicClassic", "经典亚克力", "轻盈磨砂半透明");
-
-    // 2-Column lyric switch grid
-    YGNodeRef swGrid = yb.addChild(matCard);
-    YGNodeStyleSetFlexDirection(swGrid, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
-    YGNodeStyleSetGap(swGrid, YGGutterAll, 14.0f);
-
-    YGNodeRef swCol1 = yb.addChild(swGrid);
-    YGNodeStyleSetFlexDirection(swCol1, YGFlexDirectionColumn);
-    YGNodeStyleSetGap(swCol1, YGGutterRow, 6.0f);
-    if (twoCol) {
-        YGNodeStyleSetFlexGrow(swCol1, 1.0f);
-        YGNodeStyleSetFlexBasis(swCol1, 0.0f);
-    }
-    addSwitch(swCol1, "sw_translation", "双语翻译歌词", "展开卡片与胶囊同步展示译文", s.translation);
-    addSwitch(swCol1, "sw_word_hl", "逐字高亮进度", "支持卡拉 OK 逐字流光高亮", s.wordHighlight);
-
-    YGNodeRef swCol2 = yb.addChild(swGrid);
-    YGNodeStyleSetFlexDirection(swCol2, YGFlexDirectionColumn);
-    YGNodeStyleSetGap(swCol2, YGGutterRow, 6.0f);
-    if (twoCol) {
-        YGNodeStyleSetFlexGrow(swCol2, 1.0f);
-        YGNodeStyleSetFlexBasis(swCol2, 0.0f);
-    }
-    addSwitch(swCol2, "sw_zh_twoline", "中文双行排版", "长句歌词自动优雅折行显示", s.chineseTwoLine);
-    addSwitch(swCol2, "sw_reduce_motion", "减少动态效果", "降低弹性形变幅度以减轻视觉疲劳", s.reduceMotion);
-
-    // 5. Full-Width Multi-Monitor Independent Island Bento Card (Step 5)
     YGNodeRef mmCard = yb.addChild(contentCol);
     YGNodeStyleSetFlexDirection(mmCard, YGFlexDirectionColumn);
     setPadding(mmCard, 16.0f, 48.0f, 16.0f, 14.0f);
@@ -1000,202 +550,615 @@ void buildIslandCorePage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCen
             YGNodeStyleSetHeight(sn, 28.0f);
         }
     }
+}
 
-    // 5. Step 6: Clipboard History + Drag-and-Drop File Shelf (2-column Bento row)
-    YGNodeRef prodRow = yb.addChild(contentCol);
-    YGNodeStyleSetFlexDirection(prodRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
-    YGNodeStyleSetGap(prodRow, YGGutterAll, 16.0f);
-
-    // 5A. Clipboard History Bento Card
+void appendClipboardCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state, const ThemeTokens& theme,
+                         bool twoCol) {
+    const auto& s = state.store.settings();
+    YGNodeRef cbCard = yb.addChild(parent);
+    YGNodeStyleSetFlexDirection(cbCard, YGFlexDirectionColumn);
+    if (twoCol) {
+        YGNodeStyleSetFlexGrow(cbCard, 1.0f);
+        YGNodeStyleSetFlexBasis(cbCard, 0.0f);
+    }
+    setPadding(cbCard, 16.0f, 52.0f, 16.0f, 16.0f);
+    YGNodeStyleSetGap(cbCard, YGGutterRow, 10.0f);
     {
-        YGNodeRef cbCard = yb.addChild(prodRow);
-        YGNodeStyleSetFlexDirection(cbCard, YGFlexDirectionColumn);
-        if (twoCol) {
-            YGNodeStyleSetFlexGrow(cbCard, 1.0f);
-            YGNodeStyleSetFlexBasis(cbCard, 0.0f);
-        }
-        setPadding(cbCard, 16.0f, 52.0f, 16.0f, 16.0f);
-        YGNodeStyleSetGap(cbCard, YGGutterRow, 10.0f);
-        {
-            LayoutItem card{};
-            card.id = "card_clipboard_history";
-            card.kind = LayoutItemKind::BentoCard;
-            card.title = "剪贴板历史";
-            card.subtitle = formatClipboardSummary(state.live.clipboard, s.clipboard);
-            card.badge = std::to_string(state.live.clipboard.totalCount) + " 条 · " +
-                         std::to_string(state.live.clipboard.pinnedCount) + " 置顶";
-            card.radius = theme.radii.bentoCard;
-            yb.bindExisting(cbCard, std::move(card));
-        }
-
-        {
-            LayoutItem sw{};
-            sw.id = "sw_clipboard_enabled";
-            sw.kind = LayoutItemKind::SwitchRow;
-            sw.interactive = true;
-            sw.title = "启用剪贴板历史监听";
-            sw.subtitle = "自动捕获文本、图片与文件路径，支持置顶与一键回填";
-            sw.active = s.clipboard.enabled;
-            sw.radius = 12.0f;
-            YGNodeRef n = yb.addBoundChild(cbCard, std::move(sw));
-            YGNodeStyleSetHeight(n, 42.0f);
-        }
-
-        {
-            LayoutItem sl{};
-            sl.id = "slider_clipboard_limit";
-            sl.kind = LayoutItemKind::ThickSlider;
-            sl.interactive = true;
-            sl.title = "历史记录上限";
-            sl.icon = IconId::Clock;
-            sl.minValue = 10.0f;
-            sl.maxValue = 200.0f;
-            sl.value = static_cast<float>(std::clamp(s.clipboard.historyLimit, 10, 200));
-            sl.valueText = std::to_string(std::clamp(s.clipboard.historyLimit, 10, 200)) + " 条";
-            sl.radius = theme.radii.sliderTrack;
-            YGNodeRef n = yb.addBoundChild(cbCard, std::move(sl));
-            YGNodeStyleSetHeight(n, 46.0f);
-        }
-
-        {
-            const bool isRecording = (state.recordingHotkeyKey == "ClipboardHotkey");
-            const std::string displayKey =
-                isRecording ? "请按下快捷键…" : (s.hotkeys.clipboard.empty() ? "未设置" : s.hotkeys.clipboard);
-            LayoutItem hk{};
-            hk.id = "hk_clipboard_quick";
-            hk.kind = LayoutItemKind::HotkeyRow;
-            hk.interactive = true;
-            hk.active = isRecording;
-            hk.widgetId = "ClipboardHotkey";
-            hk.title = "呼出快捷键";
-            hk.subtitle = "点击录制或切换预设";
-            hk.valueText = displayKey;
-            hk.icon = IconId::Keyboard;
-            hk.radius = 12.0f;
-            YGNodeRef n = yb.addBoundChild(cbCard, std::move(hk));
-            YGNodeStyleSetHeight(n, 48.0f);
-        }
-
-        {
-            LayoutItem sw{};
-            sw.id = "sw_clipboard_ignore_sensitive";
-            sw.kind = LayoutItemKind::SwitchRow;
-            sw.interactive = true;
-            sw.title = "忽略敏感内容";
-            sw.subtitle = "自动跳过密码管理器及私钥、API Token 等敏感片段";
-            sw.active = s.clipboard.ignoreSensitive;
-            sw.radius = 12.0f;
-            YGNodeRef n = yb.addBoundChild(cbCard, std::move(sw));
-            YGNodeStyleSetHeight(n, 42.0f);
-        }
-
-        {
-            LayoutItem clearBtn{};
-            clearBtn.id = "btn_clipboard_clear";
-            clearBtn.kind = LayoutItemKind::HeroActionButton;
-            clearBtn.interactive = true;
-            clearBtn.danger = true;
-            clearBtn.title = "一键清空历史（保留置顶）";
-            clearBtn.icon = IconId::Trash;
-            clearBtn.radius = 12.0f;
-            YGNodeRef n = yb.addBoundChild(cbCard, std::move(clearBtn));
-            YGNodeStyleSetHeight(n, 36.0f);
-        }
+        LayoutItem card{};
+        card.id = "card_clipboard_history";
+        card.kind = LayoutItemKind::BentoCard;
+        card.title = "剪贴板历史";
+        card.subtitle = formatClipboardSummary(state.live.clipboard, s.clipboard);
+        card.badge = std::to_string(state.live.clipboard.totalCount) + " 条 · " +
+                     std::to_string(state.live.clipboard.pinnedCount) + " 置顶";
+        card.radius = theme.radii.bentoCard;
+        yb.bindExisting(cbCard, std::move(card));
     }
 
-    // 5B. Drag-and-Drop File Shelf Bento Card
     {
-        YGNodeRef shCard = yb.addChild(prodRow);
-        YGNodeStyleSetFlexDirection(shCard, YGFlexDirectionColumn);
-        if (twoCol) {
-            YGNodeStyleSetFlexGrow(shCard, 1.0f);
-            YGNodeStyleSetFlexBasis(shCard, 0.0f);
+        LayoutItem sw{};
+        sw.id = "sw_clipboard_enabled";
+        sw.kind = LayoutItemKind::SwitchRow;
+        sw.interactive = true;
+        sw.title = "启用剪贴板历史监听";
+        sw.subtitle = "自动捕获文本、图片与文件路径，支持置顶与一键回填";
+        sw.active = s.clipboard.enabled;
+        sw.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(cbCard, std::move(sw));
+        YGNodeStyleSetHeight(n, 42.0f);
+    }
+
+    {
+        LayoutItem sl{};
+        sl.id = "slider_clipboard_limit";
+        sl.kind = LayoutItemKind::ThickSlider;
+        sl.interactive = true;
+        sl.title = "历史记录上限";
+        sl.icon = IconId::Clock;
+        sl.minValue = 10.0f;
+        sl.maxValue = 200.0f;
+        sl.value = static_cast<float>(std::clamp(s.clipboard.historyLimit, 10, 200));
+        sl.valueText = std::to_string(std::clamp(s.clipboard.historyLimit, 10, 200)) + " 条";
+        sl.radius = theme.radii.sliderTrack;
+        YGNodeRef n = yb.addBoundChild(cbCard, std::move(sl));
+        YGNodeStyleSetHeight(n, 46.0f);
+    }
+
+    {
+        const bool isRecording = (state.recordingHotkeyKey == "ClipboardHotkey");
+        const std::string displayKey =
+            isRecording ? "请按下快捷键…" : (s.hotkeys.clipboard.empty() ? "未设置" : s.hotkeys.clipboard);
+        LayoutItem hk{};
+        hk.id = "hk_clipboard_quick";
+        hk.kind = LayoutItemKind::HotkeyRow;
+        hk.interactive = true;
+        hk.active = isRecording;
+        hk.widgetId = "ClipboardHotkey";
+        hk.title = "呼出快捷键";
+        hk.subtitle = "点击录制或切换预设";
+        hk.valueText = displayKey;
+        hk.icon = IconId::Keyboard;
+        hk.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(cbCard, std::move(hk));
+        YGNodeStyleSetHeight(n, 48.0f);
+    }
+
+    {
+        LayoutItem sw{};
+        sw.id = "sw_clipboard_ignore_sensitive";
+        sw.kind = LayoutItemKind::SwitchRow;
+        sw.interactive = true;
+        sw.title = "忽略敏感内容";
+        sw.subtitle = "自动跳过密码管理器及私钥、API Token 等敏感片段";
+        sw.active = s.clipboard.ignoreSensitive;
+        sw.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(cbCard, std::move(sw));
+        YGNodeStyleSetHeight(n, 42.0f);
+    }
+
+    {
+        LayoutItem clearBtn{};
+        clearBtn.id = "btn_clipboard_clear";
+        clearBtn.kind = LayoutItemKind::HeroActionButton;
+        clearBtn.interactive = true;
+        clearBtn.danger = true;
+        clearBtn.title = "一键清空历史（保留置顶）";
+        clearBtn.icon = IconId::Trash;
+        clearBtn.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(cbCard, std::move(clearBtn));
+        YGNodeStyleSetHeight(n, 36.0f);
+    }
+}
+
+void appendFileShelfCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state, const ThemeTokens& theme,
+                         bool twoCol) {
+    const auto& s = state.store.settings();
+    YGNodeRef shCard = yb.addChild(parent);
+    YGNodeStyleSetFlexDirection(shCard, YGFlexDirectionColumn);
+    if (twoCol) {
+        YGNodeStyleSetFlexGrow(shCard, 1.0f);
+        YGNodeStyleSetFlexBasis(shCard, 0.0f);
+    }
+    setPadding(shCard, 16.0f, 52.0f, 16.0f, 16.0f);
+    YGNodeStyleSetGap(shCard, YGGutterRow, 10.0f);
+    {
+        LayoutItem card{};
+        card.id = "card_file_shelf";
+        card.kind = LayoutItemKind::BentoCard;
+        card.title = "拖放文件中转架";
+        card.subtitle = formatFileShelfSummary(state.live.fileShelf, s.fileShelf);
+        card.badge = std::to_string(state.live.fileShelf.count) + " 个文件 · " +
+                     formatByteSizeUtf8(state.live.fileShelf.totalSizeBytes);
+        card.radius = theme.radii.bentoCard;
+        yb.bindExisting(shCard, std::move(card));
+    }
+
+    {
+        LayoutItem sw{};
+        sw.id = "sw_shelf_enabled";
+        sw.kind = LayoutItemKind::SwitchRow;
+        sw.interactive = true;
+        sw.title = "启用拖放文件中转架";
+        sw.subtitle = "将文件拖至灵动岛即可暂存，支持跨应用拖出复制或移动";
+        sw.active = s.fileShelf.enabled;
+        sw.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(shCard, std::move(sw));
+        YGNodeStyleSetHeight(n, 42.0f);
+    }
+
+    {
+        LayoutItem sw{};
+        sw.id = "sw_shelf_auto_expand";
+        sw.kind = LayoutItemKind::SwitchRow;
+        sw.interactive = true;
+        sw.title = "拖入时自动展开";
+        sw.subtitle = "拖拽文件靠近灵动岛边缘时自动展开中转架接收区";
+        sw.active = s.fileShelf.autoExpandOnDrag;
+        sw.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(shCard, std::move(sw));
+        YGNodeStyleSetHeight(n, 42.0f);
+    }
+
+    {
+        LayoutItem sw{};
+        sw.id = "sw_shelf_clear_on_exit";
+        sw.kind = LayoutItemKind::SwitchRow;
+        sw.interactive = true;
+        sw.title = "退出时自动清空";
+        sw.subtitle = "关闭灵动岛时清理暂存列表，不保留跨会话记录";
+        sw.active = s.fileShelf.clearOnExit;
+        sw.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(shCard, std::move(sw));
+        YGNodeStyleSetHeight(n, 42.0f);
+    }
+
+    {
+        LayoutItem summaryRow{};
+        summaryRow.id = "shelf_live_summary";
+        summaryRow.kind = LayoutItemKind::QuotaSourceRow;
+        summaryRow.title = "当前暂存统计";
+        summaryRow.subtitle = formatFileShelfSummary(state.live.fileShelf, s.fileShelf);
+        summaryRow.badge =
+            state.live.fileShelf.oversizedWarning ? "大文件提醒" : (s.fileShelf.enabled ? "接收就绪" : "已关闭");
+        summaryRow.value = s.fileShelf.maxItems > 0 ? std::clamp(static_cast<float>(state.live.fileShelf.count) *
+                                                                     100.0f / static_cast<float>(s.fileShelf.maxItems),
+                                                                 0.0f, 100.0f)
+                                                    : 0.0f;
+        summaryRow.active = s.fileShelf.enabled;
+        summaryRow.icon = IconId::FolderOpen;
+        summaryRow.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(shCard, std::move(summaryRow));
+        YGNodeStyleSetHeight(n, 50.0f);
+    }
+
+    {
+        LayoutItem clearBtn{};
+        clearBtn.id = "btn_shelf_clear";
+        clearBtn.kind = LayoutItemKind::HeroActionButton;
+        clearBtn.interactive = true;
+        clearBtn.danger = true;
+        clearBtn.title = "一键清空中转架";
+        clearBtn.icon = IconId::Trash;
+        clearBtn.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(shCard, std::move(clearBtn));
+        YGNodeStyleSetHeight(n, 36.0f);
+    }
+}
+
+void buildIslandPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state, const ThemeTokens& theme,
+                     bool twoCol, std::string_view locale) {
+    const auto& s = state.store.settings();
+    const bool narrowStack = (!twoCol && state.viewportWidth < 520.0f);
+
+    // 1. Page Header
+    {
+        LayoutItem hdr{};
+        hdr.id = "page_header";
+        hdr.kind = LayoutItemKind::PageHeader;
+        hdr.title = tr(locale, "cc.nav.island", "灵动岛");
+        hdr.subtitle = state.live.connected ? "实时预览灵动岛形态，一站调节交互、光学材质、多屏与插件"
+                                            : "灵动岛未运行 · 当前处于离线配置模式，修改将原子保存至 settings.json";
+        hdr.badge = state.live.connected ? "实时同步中" : "灵动岛未运行";
+        hdr.active = state.live.connected;
+        hdr.danger = !state.live.connected;
+        YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
+        YGNodeStyleSetHeight(n, 46.0f);
+    }
+
+    // 2. Top Connected Button Group Sub-Tabs (M3E Expressive)
+    {
+        LayoutItem seg{};
+        seg.id = "seg_island_subtab";
+        seg.kind = LayoutItemKind::SegmentedControl;
+        seg.interactive = true;
+        seg.selectedIndex = std::clamp(state.islandSubTab, 0, 2);
+        seg.options = {"全部", "外观与材质", "多屏与插件"};
+        seg.radius = theme.radii.segmentedOuter;
+        YGNodeRef n = yb.addBoundChild(contentCol, std::move(seg));
+        YGNodeStyleSetHeight(n, 40.0f);
+    }
+
+    auto addSwitch = [&](YGNodeRef parent, std::string id, std::string title, std::string sub, bool on) {
+        LayoutItem sw{};
+        sw.id = std::move(id);
+        sw.kind = LayoutItemKind::SwitchRow;
+        sw.interactive = true;
+        sw.title = std::move(title);
+        sw.subtitle = std::move(sub);
+        sw.active = on;
+        sw.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(parent, std::move(sw));
+        YGNodeStyleSetHeight(n, 40.0f);
+    };
+
+    auto addSlider = [&](YGNodeRef parent, std::string id, std::string title, IconId icon, float val, float minV,
+                         float maxV, std::string valText) {
+        LayoutItem sl{};
+        sl.id = std::move(id);
+        sl.kind = LayoutItemKind::ThickSlider;
+        sl.interactive = true;
+        sl.title = std::move(title);
+        sl.icon = icon;
+        sl.value = val;
+        sl.minValue = minV;
+        sl.maxValue = maxV;
+        sl.valueText = std::move(valText);
+        sl.radius = theme.radii.sliderTrack;
+        YGNodeRef n = yb.addBoundChild(parent, std::move(sl));
+        YGNodeStyleSetHeight(n, 44.0f);
+    };
+
+    if (state.islandSubTab == 0) {
+        // 3. Full-width Hero Interactive Island Preview Card (compact 16:10 height)
+        YGNodeRef heroCard = yb.addChild(contentCol);
+        YGNodeStyleSetHeight(heroCard, 212.0f);
+        YGNodeStyleSetFlexDirection(heroCard, YGFlexDirectionColumn);
+        setPaddingAll(heroCard, 16.0f);
+        YGNodeStyleSetJustifyContent(heroCard, YGJustifyFlexEnd);
+        {
+            LayoutItem hero{};
+            hero.id = "hero_preview";
+            hero.kind = LayoutItemKind::HeroPreviewCard;
+            hero.radius = theme.radii.heroCard;
+            if (state.live.connected) {
+                hero.title = state.live.title.empty() ? "灵动岛待机中" : state.live.title;
+                if (!state.live.artist.empty() && !state.live.currentLine.empty()) {
+                    hero.subtitle = state.live.artist + " · " + state.live.currentLine;
+                } else if (!state.live.currentLine.empty()) {
+                    hero.subtitle = state.live.currentLine;
+                } else if (!state.live.artist.empty()) {
+                    hero.subtitle = state.live.artist;
+                } else {
+                    hero.subtitle = "暂无媒体播放";
+                }
+                hero.badge = std::string(state.live.isPlaying ? "正在播放" : "待机中") + " · " +
+                             dockModeLabel(s.dockMode) + " · " + materialLabel(s.islandMaterial);
+            } else {
+                hero.title = "灵动岛未运行";
+                hero.subtitle = "未检测到 LyricIsland.exe 进程，点击「启动灵动岛」恢复实时联动";
+                hero.badge = "离线模式 · " + dockModeLabel(s.dockMode) + " · " + materialLabel(s.islandMaterial);
+            }
+            hero.active = state.live.expanded;
+            yb.bindExisting(heroCard, std::move(hero));
         }
-        setPadding(shCard, 16.0f, 52.0f, 16.0f, 16.0f);
-        YGNodeStyleSetGap(shCard, YGGutterRow, 10.0f);
+
+        YGNodeRef heroActions = yb.addChild(heroCard);
+        YGNodeStyleSetFlexDirection(heroActions, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(heroActions, YGWrapWrap);
+        YGNodeStyleSetJustifyContent(heroActions, YGJustifyFlexEnd);
+        YGNodeStyleSetAlignItems(heroActions, YGAlignCenter);
+        YGNodeStyleSetGap(heroActions, YGGutterAll, 8.0f);
+        if (!narrowStack) {
+            YGNodeStyleSetHeight(heroActions, 38.0f);
+        }
+        if (!state.live.connected) {
+            LayoutItem launchBtn{};
+            launchBtn.id = "btn_hero_launch_island";
+            launchBtn.kind = LayoutItemKind::HeroActionButton;
+            launchBtn.interactive = true;
+            launchBtn.title = "启动灵动岛";
+            launchBtn.icon = IconId::Island;
+            launchBtn.active = true;
+            launchBtn.radius = theme.radii.buttonPill;
+            YGNodeRef n = yb.addBoundChild(heroActions, std::move(launchBtn));
+            YGNodeStyleSetWidth(n, 124.0f);
+            YGNodeStyleSetHeight(n, 38.0f);
+        }
+        {
+            // M3E Expressive SplitButton: primary expands/collapses island, secondary toggles visibility
+            LayoutItem splitBtn{};
+            splitBtn.id = "hero_toggle_expand";
+            splitBtn.splitSecondaryId = "hero_toggle_visible";
+            splitBtn.kind = LayoutItemKind::SplitButton;
+            splitBtn.interactive = true;
+            splitBtn.title = state.live.expanded ? "收起胶囊" : "展开大卡";
+            splitBtn.subtitle = state.live.islandVisible ? "隐藏岛体" : "显示岛体";
+            splitBtn.icon = IconId::Expand;
+            splitBtn.active = state.live.connected;
+            splitBtn.radius = theme.radii.buttonPill;
+            YGNodeRef n = yb.addBoundChild(heroActions, std::move(splitBtn));
+            YGNodeStyleSetWidth(n, 178.0f);
+            YGNodeStyleSetHeight(n, 38.0f);
+        }
+
+        // 4. Adaptive 2-Column Bento Row: Quick Toggles + Status | Docking & Dimensions
+        YGNodeRef bentoRow = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(bentoRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+        YGNodeStyleSetGap(bentoRow, YGGutterAll, 14.0f);
+
+        YGNodeRef leftCol = yb.addChild(bentoRow);
+        YGNodeStyleSetFlexDirection(leftCol, YGFlexDirectionColumn);
+        YGNodeStyleSetGap(leftCol, YGGutterRow, 14.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(leftCol, 1.04f);
+            YGNodeStyleSetFlexBasis(leftCol, 0.0f);
+        }
+
+        // Quick Toggles Card (2x2)
+        YGNodeRef togglesCard = yb.addChild(leftCol);
+        YGNodeStyleSetFlexDirection(togglesCard, YGFlexDirectionColumn);
+        setPadding(togglesCard, 16.0f, 50.0f, 16.0f, 14.0f);
+        YGNodeStyleSetGap(togglesCard, YGGutterRow, 10.0f);
         {
             LayoutItem card{};
-            card.id = "card_file_shelf";
+            card.id = "card_quick_toggles";
             card.kind = LayoutItemKind::BentoCard;
-            card.title = "拖放文件中转架";
-            card.subtitle = formatFileShelfSummary(state.live.fileShelf, s.fileShelf);
-            card.badge = std::to_string(state.live.fileShelf.count) + " 个文件 · " +
-                         formatByteSizeUtf8(state.live.fileShelf.totalSizeBytes);
+            card.title = "快捷控制";
+            card.subtitle = "高频开关状态实时联动";
             card.radius = theme.radii.bentoCard;
-            yb.bindExisting(shCard, std::move(card));
+            yb.bindExisting(togglesCard, std::move(card));
         }
 
+        auto addTileRow = [&](const LayoutItem& a, const LayoutItem& b) {
+            YGNodeRef row = yb.addChild(togglesCard);
+            YGNodeStyleSetFlexDirection(row, narrowStack ? YGFlexDirectionColumn : YGFlexDirectionRow);
+            YGNodeStyleSetGap(row, YGGutterAll, 10.0f);
+            for (const auto& t : {a, b}) {
+                YGNodeRef n = yb.addBoundChild(row, t);
+                if (!narrowStack) {
+                    YGNodeStyleSetFlexGrow(n, 1.0f);
+                    YGNodeStyleSetFlexBasis(n, 0.0f);
+                }
+                YGNodeStyleSetHeight(n, 78.0f);
+            }
+        };
+
+        LayoutItem tileVisible{};
+        tileVisible.id = "tile_island_visible";
+        tileVisible.kind = LayoutItemKind::QuickToggleTile;
+        tileVisible.interactive = true;
+        tileVisible.title = "灵动岛显示";
+        tileVisible.subtitle = state.live.islandVisible ? "已开启" : "已隐藏";
+        tileVisible.icon = IconId::Eye;
+        tileVisible.active = state.live.islandVisible;
+        tileVisible.radius = theme.radii.innerTile;
+
+        LayoutItem tileTop{};
+        tileTop.id = "tile_always_on_top";
+        tileTop.kind = LayoutItemKind::QuickToggleTile;
+        tileTop.interactive = true;
+        tileTop.title = "窗口置顶";
+        tileTop.subtitle = s.alwaysOnTop ? "始终置顶" : "普通层级";
+        tileTop.icon = IconId::Pin;
+        tileTop.active = s.alwaysOnTop;
+        tileTop.radius = theme.radii.innerTile;
+
+        LayoutItem tileFull{};
+        tileFull.id = "tile_hide_fullscreen";
+        tileFull.kind = LayoutItemKind::QuickToggleTile;
+        tileFull.interactive = true;
+        tileFull.title = "全屏避让";
+        tileFull.subtitle = s.hideWhenFullscreen ? "全屏隐藏" : "保持显示";
+        tileFull.icon = IconId::Fullscreen;
+        tileFull.active = s.hideWhenFullscreen;
+        tileFull.radius = theme.radii.innerTile;
+
+        LayoutItem tileAnim{};
+        tileAnim.id = "tile_animation";
+        tileAnim.kind = LayoutItemKind::QuickToggleTile;
+        tileAnim.interactive = true;
+        tileAnim.title = "弹簧物理动画";
+        tileAnim.subtitle = s.animation ? "8 轴弹簧" : "已关闭";
+        tileAnim.icon = IconId::Sparkles;
+        tileAnim.active = s.animation;
+        tileAnim.radius = theme.radii.innerTile;
+
+        addTileRow(tileVisible, tileTop);
+        addTileRow(tileFull, tileAnim);
+
+        // Compact Status Summary Row (3 mini cards)
+        YGNodeRef statusRow = yb.addChild(leftCol);
+        YGNodeStyleSetFlexDirection(statusRow, narrowStack ? YGFlexDirectionColumn : YGFlexDirectionRow);
+        YGNodeStyleSetGap(statusRow, YGGutterAll, 10.0f);
+        auto addStatusCard = [&](std::string id, std::string title, std::string val, IconId icon) {
+            LayoutItem c{};
+            c.id = std::move(id);
+            c.kind = LayoutItemKind::StatusMiniCard;
+            c.title = std::move(title);
+            c.valueText = std::move(val);
+            c.icon = icon;
+            c.radius = 20.0f;
+            YGNodeRef n = yb.addBoundChild(statusRow, std::move(c));
+            if (!narrowStack) {
+                YGNodeStyleSetFlexGrow(n, 1.0f);
+                YGNodeStyleSetFlexBasis(n, 0.0f);
+            }
+            YGNodeStyleSetHeight(n, 82.0f);
+        };
+        addStatusCard("status_dock", "停靠模式", dockModeLabel(s.dockMode), IconId::Dock);
+        addStatusCard("status_fs", "全屏状态", state.live.foregroundFullscreen ? "全屏避让中" : "桌面正常",
+                      IconId::Fullscreen);
+        addStatusCard("status_mat", "光学材质", materialLabel(s.islandMaterial), IconId::Palette);
+
+        // Docking & Interaction Card (Left Column Bottom)
+        YGNodeRef dockCard = yb.addChild(leftCol);
+        YGNodeStyleSetFlexDirection(dockCard, YGFlexDirectionColumn);
+        setPadding(dockCard, 16.0f, 48.0f, 16.0f, 14.0f);
+        YGNodeStyleSetGap(dockCard, YGGutterRow, 6.0f);
         {
-            LayoutItem sw{};
-            sw.id = "sw_shelf_enabled";
-            sw.kind = LayoutItemKind::SwitchRow;
-            sw.interactive = true;
-            sw.title = "启用拖放文件中转架";
-            sw.subtitle = "将文件拖至灵动岛即可暂存，支持跨应用拖出复制或移动";
-            sw.active = s.fileShelf.enabled;
-            sw.radius = 12.0f;
-            YGNodeRef n = yb.addBoundChild(shCard, std::move(sw));
-            YGNodeStyleSetHeight(n, 42.0f);
+            LayoutItem card{};
+            card.id = "card_dock_interaction";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "停靠与交互";
+            card.subtitle = "停靠位置与展开收起触发策略";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(dockCard, std::move(card));
+        }
+        {
+            LayoutItem seg{};
+            seg.id = "seg_dock_mode";
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = "停靠模式";
+            seg.selectedIndex = dockModeIndex(s.dockMode);
+            seg.options = {"顶部", "侧边", "任务栏"};
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef n = yb.addBoundChild(dockCard, std::move(seg));
+            YGNodeStyleSetHeight(n, 38.0f);
+            YGNodeStyleSetMargin(n, YGEdgeBottom, 4.0f);
+        }
+        addSwitch(dockCard, "sw_hover_expand", "悬停自动展开", "鼠标移入胶囊时展开卡片", s.hoverExpand);
+        addSwitch(dockCard, "sw_click_expand", "点击任意处展开", "单击岛体空白区域直接展开", s.clickAnywhereExpand);
+        addSwitch(dockCard, "sw_hide_paused", "暂停时自动隐藏", "音乐暂停后自动收敛回待机态", s.hideWhenPaused);
+        addSwitch(dockCard, "sw_hide_fullscreen", "全屏自动隐藏", "检测全屏游戏或视频时避让", s.hideWhenFullscreen);
+
+        // Right Column: Dimensions & Quick Parameters
+        YGNodeRef rightCol = yb.addChild(bentoRow);
+        YGNodeStyleSetFlexDirection(rightCol, YGFlexDirectionColumn);
+        YGNodeStyleSetGap(rightCol, YGGutterRow, 14.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(rightCol, 1.0f);
+            YGNodeStyleSetFlexBasis(rightCol, 0.0f);
         }
 
+        YGNodeRef dimCard = yb.addChild(rightCol);
+        YGNodeStyleSetFlexDirection(dimCard, YGFlexDirectionColumn);
+        setPadding(dimCard, 16.0f, 48.0f, 16.0f, 14.0f);
+        YGNodeStyleSetGap(dimCard, YGGutterRow, 11.0f);
         {
-            LayoutItem sw{};
-            sw.id = "sw_shelf_auto_expand";
-            sw.kind = LayoutItemKind::SwitchRow;
-            sw.interactive = true;
-            sw.title = "拖入时自动展开";
-            sw.subtitle = "拖拽文件靠近灵动岛边缘时自动展开中转架接收区";
-            sw.active = s.fileShelf.autoExpandOnDrag;
-            sw.radius = 12.0f;
-            YGNodeRef n = yb.addBoundChild(shCard, std::move(sw));
-            YGNodeStyleSetHeight(n, 42.0f);
+            LayoutItem card{};
+            card.id = "card_dimensions";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "尺寸与几何曲率";
+            card.subtitle = "拖动滑块即时预览岛体形态变化";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(dimCard, std::move(card));
+        }
+        addSlider(dimCard, "slider_opacity", "岛体不透明度", IconId::Opacity, static_cast<float>(s.islandOpacity),
+                  30.0f, 100.0f, std::to_string(s.islandOpacity) + "%");
+        addSlider(dimCard, "slider_width", "胶囊紧凑宽度", IconId::Width, static_cast<float>(s.compactWidth), 180.0f,
+                  420.0f, std::to_string(s.compactWidth) + " px");
+        addSlider(dimCard, "slider_radius", "胶囊圆角半径", IconId::Radius, static_cast<float>(s.capsuleCornerRadius),
+                  8.0f, 32.0f, std::to_string(s.capsuleCornerRadius) + " px");
+        addSlider(dimCard, "slider_fontsize", "歌词字号大小", IconId::FontSize, static_cast<float>(s.fontSize), 11.0f,
+                  20.0f, std::to_string(s.fontSize) + " pt");
+
+        // Compact Material Preset Picker Card (Right Column Bottom)
+        YGNodeRef quickMatCard = yb.addChild(rightCol);
+        YGNodeStyleSetFlexDirection(quickMatCard, YGFlexDirectionColumn);
+        setPadding(quickMatCard, 16.0f, 48.0f, 16.0f, 14.0f);
+        YGNodeStyleSetGap(quickMatCard, YGGutterRow, 10.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_lyrics_material";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "光学材质预设";
+            card.subtitle = "一键切换灵动岛折射与磨砂质感";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(quickMatCard, std::move(card));
+        }
+        YGNodeRef matRow = yb.addChild(quickMatCard);
+        YGNodeStyleSetFlexDirection(matRow, narrowStack ? YGFlexDirectionColumn : YGFlexDirectionRow);
+        YGNodeStyleSetGap(matRow, YGGutterAll, 10.0f);
+        auto addMaterial = [&](std::string id, std::string matId, std::string title, std::string sub) {
+            LayoutItem m{};
+            m.id = std::move(id);
+            m.kind = LayoutItemKind::MaterialCard;
+            m.interactive = true;
+            m.title = std::move(title);
+            m.subtitle = std::move(sub);
+            m.materialId = matId;
+            m.active = (s.islandMaterial == matId);
+            m.radius = theme.radii.innerTile;
+            YGNodeRef n = yb.addBoundChild(matRow, std::move(m));
+            if (!narrowStack) {
+                YGNodeStyleSetFlexGrow(n, 1.0f);
+                YGNodeStyleSetFlexBasis(n, 0.0f);
+            }
+            YGNodeStyleSetHeight(n, 78.0f);
+        };
+        addMaterial("mat_smoked", "SmokedCrystal", "烟熏水晶", "深邃折射");
+        addMaterial("mat_light", "LightField", "光场玻璃", "清透柔光");
+        addMaterial("mat_acrylic", "AcrylicClassic", "经典亚克力", "轻盈磨砂");
+        addSwitch(quickMatCard, "sw_reduce_motion", "减少动态效果", "降低弹性形变幅度以减轻视觉疲劳", s.reduceMotion);
+    }
+
+    if (state.islandSubTab == 0 || state.islandSubTab == 1) {
+        if (state.islandSubTab == 1) {
+            const auto& activeFont = resolveFontPreset(s.islandFontFamily);
+            YGNodeRef heroCard = yb.addChild(contentCol);
+            YGNodeStyleSetHeight(heroCard, 224.0f);
+            YGNodeStyleSetFlexDirection(heroCard, YGFlexDirectionColumn);
+            setPaddingAll(heroCard, 16.0f);
+            YGNodeStyleSetJustifyContent(heroCard, YGJustifyFlexEnd);
+            {
+                LayoutItem hero{};
+                hero.id = "appearance_hero_preview";
+                hero.kind = LayoutItemKind::AppearanceHeroCard;
+                hero.radius = theme.radii.heroCard;
+                hero.title = state.live.title;
+                hero.subtitle = state.live.artist + " · " + state.live.currentLine;
+                hero.badge = materialLabel(s.islandMaterial) + " · " + std::string(activeFont.displayName) + " " +
+                             std::to_string(s.fontSize) + "pt";
+                hero.colorHex = s.islandDynamicSeedColor;
+                hero.fontFamily = s.islandFontFamily;
+                hero.active = state.live.expanded;
+                yb.bindExisting(heroCard, std::move(hero));
+            }
+            YGNodeRef heroActions = yb.addChild(heroCard);
+            YGNodeStyleSetFlexDirection(heroActions, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(heroActions, YGWrapWrap);
+            YGNodeStyleSetJustifyContent(heroActions, YGJustifyFlexEnd);
+            YGNodeStyleSetAlignItems(heroActions, YGAlignCenter);
+            YGNodeStyleSetGap(heroActions, YGGutterAll, 8.0f);
+            {
+                LayoutItem expandBtn{};
+                expandBtn.id = "appearance_toggle_expand";
+                expandBtn.kind = LayoutItemKind::HeroActionButton;
+                expandBtn.interactive = true;
+                expandBtn.title = state.live.expanded ? "收起胶囊" : "展开大卡";
+                expandBtn.icon = IconId::Expand;
+                expandBtn.active = true;
+                expandBtn.radius = theme.radii.buttonPill;
+                YGNodeRef n = yb.addBoundChild(heroActions, std::move(expandBtn));
+                YGNodeStyleSetWidth(n, 114.0f);
+                YGNodeStyleSetHeight(n, 36.0f);
+            }
+            {
+                LayoutItem resetBtn{};
+                resetBtn.id = "appearance_reset_colors";
+                resetBtn.kind = LayoutItemKind::HeroActionButton;
+                resetBtn.interactive = true;
+                resetBtn.title = "重置配色";
+                resetBtn.icon = IconId::Refresh;
+                resetBtn.active = false;
+                resetBtn.radius = theme.radii.buttonPill;
+                YGNodeRef n = yb.addBoundChild(heroActions, std::move(resetBtn));
+                YGNodeStyleSetWidth(n, 114.0f);
+                YGNodeStyleSetHeight(n, 36.0f);
+            }
         }
 
-        {
-            LayoutItem sw{};
-            sw.id = "sw_shelf_clear_on_exit";
-            sw.kind = LayoutItemKind::SwitchRow;
-            sw.interactive = true;
-            sw.title = "退出时自动清空";
-            sw.subtitle = "关闭灵动岛时清理暂存列表，不保留跨会话记录";
-            sw.active = s.fileShelf.clearOnExit;
-            sw.radius = 12.0f;
-            YGNodeRef n = yb.addBoundChild(shCard, std::move(sw));
-            YGNodeStyleSetHeight(n, 42.0f);
-        }
+        YGNodeRef midRow = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(midRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+        YGNodeStyleSetGap(midRow, YGGutterAll, 14.0f);
+        appendThemeMonetCard(yb, midRow, state, theme, twoCol);
+        appendMaterialFrostCard(yb, midRow, state, theme, twoCol);
+    }
 
-        {
-            LayoutItem summaryRow{};
-            summaryRow.id = "shelf_live_summary";
-            summaryRow.kind = LayoutItemKind::QuotaSourceRow;
-            summaryRow.title = "当前暂存统计";
-            summaryRow.subtitle = formatFileShelfSummary(state.live.fileShelf, s.fileShelf);
-            summaryRow.badge =
-                state.live.fileShelf.oversizedWarning ? "大文件提醒" : (s.fileShelf.enabled ? "接收就绪" : "已关闭");
-            summaryRow.value = s.fileShelf.maxItems > 0
-                                   ? std::clamp(static_cast<float>(state.live.fileShelf.count) * 100.0f /
-                                                    static_cast<float>(s.fileShelf.maxItems),
-                                                0.0f, 100.0f)
-                                   : 0.0f;
-            summaryRow.active = s.fileShelf.enabled;
-            summaryRow.icon = IconId::FolderOpen;
-            summaryRow.radius = 12.0f;
-            YGNodeRef n = yb.addBoundChild(shCard, std::move(summaryRow));
-            YGNodeStyleSetHeight(n, 50.0f);
-        }
-
-        {
-            LayoutItem clearBtn{};
-            clearBtn.id = "btn_shelf_clear";
-            clearBtn.kind = LayoutItemKind::HeroActionButton;
-            clearBtn.interactive = true;
-            clearBtn.danger = true;
-            clearBtn.title = "一键清空中转架";
-            clearBtn.icon = IconId::Trash;
-            clearBtn.radius = 12.0f;
-            YGNodeRef n = yb.addBoundChild(shCard, std::move(clearBtn));
-            YGNodeStyleSetHeight(n, 36.0f);
-        }
+    if (state.islandSubTab == 0 || state.islandSubTab == 2) {
+        appendMultiMonitorCard(yb, contentCol, state, theme);
+        appendPluginCardsCard(yb, contentCol, state, theme);
     }
 }
 
@@ -1641,95 +1604,20 @@ int colorSourceIndex(std::string_view src) {
     return 0;
 }
 
-std::string colorSourceLabel(std::string_view src) {
+[[maybe_unused]] std::string colorSourceLabel(std::string_view src) {
     if (src == "System") return "系统强调色";
     if (src == "Custom") return "自选主色";
     return "专辑封面取色";
 }
 
-void buildAppearancePage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
-                         const ThemeTokens& theme, bool twoCol) {
+void appendThemeMonetCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state, const ThemeTokens& theme,
+                          bool twoCol) {
     const auto& s = state.store.settings();
     const uint32_t seedRgb = parseHexColor(s.islandDynamicSeedColor, 0xA9E6CDu);
     const HslColor seedHsl = rgbToHsl(seedRgb);
-    const auto& activeFont = resolveFontPreset(s.islandFontFamily);
 
-    // 1. Page Header
-    {
-        LayoutItem hdr{};
-        hdr.id = "page_header";
-        hdr.kind = LayoutItemKind::PageHeader;
-        hdr.title = "外观与主题";
-        hdr.subtitle = "主题模式、Monet 专辑动态取色、通透磨砂材质与字体排版";
-        hdr.badge = colorSourceLabel(s.islandColorSource) + " · " + materialLabel(s.islandMaterial);
-        hdr.active = s.expandedMonetEnabled || s.controlCenterMonetEnabled;
-        YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
-        YGNodeStyleSetHeight(n, 48.0f);
-    }
-
-    // 2. Full-Width Live Appearance Preview Hero Card
-    {
-        YGNodeRef heroCard = yb.addChild(contentCol);
-        YGNodeStyleSetHeight(heroCard, 260.0f);
-        YGNodeStyleSetFlexDirection(heroCard, YGFlexDirectionColumn);
-        setPaddingAll(heroCard, 18.0f);
-        YGNodeStyleSetJustifyContent(heroCard, YGJustifyFlexEnd);
-        {
-            LayoutItem hero{};
-            hero.id = "appearance_hero_preview";
-            hero.kind = LayoutItemKind::AppearanceHeroCard;
-            hero.radius = theme.radii.heroCard;
-            hero.title = state.live.title;
-            hero.subtitle = state.live.artist + " · " + state.live.currentLine;
-            hero.badge = materialLabel(s.islandMaterial) + " · " + std::string(activeFont.displayName) + " " +
-                         std::to_string(s.fontSize) + "pt";
-            hero.colorHex = s.islandDynamicSeedColor;
-            hero.fontFamily = s.islandFontFamily;
-            hero.active = state.live.expanded;
-            yb.bindExisting(heroCard, std::move(hero));
-        }
-
-        const bool narrowApp = (!twoCol && state.viewportWidth < 520.0f);
-        YGNodeRef heroActions = yb.addChild(heroCard);
-        YGNodeStyleSetFlexDirection(heroActions, YGFlexDirectionRow);
-        YGNodeStyleSetFlexWrap(heroActions, YGWrapWrap);
-        YGNodeStyleSetJustifyContent(heroActions, YGJustifyFlexEnd);
-        YGNodeStyleSetAlignItems(heroActions, YGAlignCenter);
-        YGNodeStyleSetGap(heroActions, YGGutterAll, 8.0f);
-        if (!narrowApp) {
-            YGNodeStyleSetHeight(heroActions, 36.0f);
-        }
-
-        {
-            LayoutItem expandBtn{};
-            expandBtn.id = "appearance_toggle_expand";
-            expandBtn.kind = LayoutItemKind::HeroActionButton;
-            expandBtn.interactive = true;
-            expandBtn.title = state.live.expanded ? "收起胶囊" : "展开大卡";
-            expandBtn.icon = IconId::Expand;
-            expandBtn.active = true;
-            expandBtn.radius = theme.radii.buttonPill;
-            YGNodeRef n = yb.addBoundChild(heroActions, std::move(expandBtn));
-            YGNodeStyleSetWidth(n, 114.0f);
-            YGNodeStyleSetHeight(n, 36.0f);
-        }
-        {
-            LayoutItem resetBtn{};
-            resetBtn.id = "appearance_reset_colors";
-            resetBtn.kind = LayoutItemKind::HeroActionButton;
-            resetBtn.interactive = true;
-            resetBtn.title = "重置配色";
-            resetBtn.icon = IconId::Refresh;
-            resetBtn.active = false;
-            resetBtn.radius = theme.radii.buttonPill;
-            YGNodeRef n = yb.addBoundChild(heroActions, std::move(resetBtn));
-            YGNodeStyleSetWidth(n, 114.0f);
-            YGNodeStyleSetHeight(n, 36.0f);
-        }
-    }
-
-    auto addSlider = [&](YGNodeRef parent, std::string id, std::string title, IconId icon, float val, float minV,
-                         float maxV, std::string valText) {
+    auto addSlider = [&](YGNodeRef p, std::string id, std::string title, IconId icon, float val, float minV, float maxV,
+                         std::string valText) {
         LayoutItem sl{};
         sl.id = std::move(id);
         sl.kind = LayoutItemKind::ThickSlider;
@@ -1741,11 +1629,11 @@ void buildAppearancePage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCen
         sl.maxValue = maxV;
         sl.valueText = std::move(valText);
         sl.radius = theme.radii.sliderTrack;
-        YGNodeRef n = yb.addBoundChild(parent, std::move(sl));
+        YGNodeRef n = yb.addBoundChild(p, std::move(sl));
         YGNodeStyleSetHeight(n, 44.0f);
     };
 
-    auto addSwitch = [&](YGNodeRef parent, std::string id, std::string title, std::string sub, bool on) {
+    auto addSwitch = [&](YGNodeRef p, std::string id, std::string title, std::string sub, bool on) {
         LayoutItem sw{};
         sw.id = std::move(id);
         sw.kind = LayoutItemKind::SwitchRow;
@@ -1754,305 +1642,455 @@ void buildAppearancePage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCen
         sw.subtitle = std::move(sub);
         sw.active = on;
         sw.radius = 12.0f;
-        YGNodeRef n = yb.addBoundChild(parent, std::move(sw));
+        YGNodeRef n = yb.addBoundChild(p, std::move(sw));
         YGNodeStyleSetHeight(n, 40.0f);
     };
 
-    // 3. Adaptive 2-Column Bento Row: Theme & Monet | Material & Translucent Frost
-    YGNodeRef midRow = yb.addChild(contentCol);
-    YGNodeStyleSetFlexDirection(midRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
-    YGNodeStyleSetGap(midRow, YGGutterAll, 16.0f);
-
-    // Left Column: Theme & Monet Dynamic Color Card
+    YGNodeRef monetCard = yb.addChild(parent);
+    YGNodeStyleSetFlexDirection(monetCard, YGFlexDirectionColumn);
+    setPadding(monetCard, 16.0f, 52.0f, 16.0f, 16.0f);
+    YGNodeStyleSetGap(monetCard, YGGutterRow, 10.0f);
+    if (twoCol) {
+        YGNodeStyleSetFlexGrow(monetCard, 1.0f);
+        YGNodeStyleSetFlexBasis(monetCard, 0.0f);
+    }
     {
-        YGNodeRef monetCard = yb.addChild(midRow);
-        YGNodeStyleSetFlexDirection(monetCard, YGFlexDirectionColumn);
-        setPadding(monetCard, 16.0f, 52.0f, 16.0f, 16.0f);
-        YGNodeStyleSetGap(monetCard, YGGutterRow, 10.0f);
-        if (twoCol) {
-            YGNodeStyleSetFlexGrow(monetCard, 1.0f);
-            YGNodeStyleSetFlexBasis(monetCard, 0.0f);
-        }
-        {
-            LayoutItem card{};
-            card.id = "card_theme_monet";
-            card.kind = LayoutItemKind::BentoCard;
-            card.title = "主题与 Monet 动态取色";
-            card.subtitle = "切换浅深主题、专辑取色策略与 ColorOS 17 清透色板";
-            card.radius = theme.radii.bentoCard;
-            yb.bindExisting(monetCard, std::move(card));
-        }
-
-        // Theme Mode Segmented Control
-        {
-            LayoutItem seg{};
-            seg.id = "seg_settings_theme";
-            seg.kind = LayoutItemKind::SegmentedControl;
-            seg.interactive = true;
-            seg.title = "界面主题模式";
-            seg.selectedIndex = settingsThemeIndex(s.settingsTheme);
-            seg.options = {"浅色", "深色", "跟随系统"};
-            seg.radius = theme.radii.segmentedOuter;
-            YGNodeRef n = yb.addBoundChild(monetCard, std::move(seg));
-            YGNodeStyleSetHeight(n, 58.0f);
-        }
-
-        // Island Color Source Segmented Control
-        {
-            LayoutItem seg{};
-            seg.id = "seg_color_source";
-            seg.kind = LayoutItemKind::SegmentedControl;
-            seg.interactive = true;
-            seg.title = "灵动岛取色来源";
-            seg.selectedIndex = colorSourceIndex(s.islandColorSource);
-            seg.options = {"专辑封面", "系统强调色", "自选主色"};
-            seg.radius = theme.radii.segmentedOuter;
-            YGNodeRef n = yb.addBoundChild(monetCard, std::move(seg));
-            YGNodeStyleSetHeight(n, 58.0f);
-        }
-
-        // 8 Curated ColorOS 17 Translucent Swatches (2x4 wide, 4x2 on narrow viewports)
-        const auto& swatches = colorSwatchPresets();
-        const std::size_t swatchCols = (!twoCol && state.viewportWidth < 460.0f) ? 2 : 4;
-        const std::size_t swatchRows = (swatches.size() + swatchCols - 1) / swatchCols;
-        for (std::size_t rowIdx = 0; rowIdx < swatchRows; ++rowIdx) {
-            YGNodeRef swRow = yb.addChild(monetCard);
-            YGNodeStyleSetFlexDirection(swRow, YGFlexDirectionRow);
-            YGNodeStyleSetGap(swRow, YGGutterColumn, 8.0f);
-            for (std::size_t colIdx = 0; colIdx < swatchCols; ++colIdx) {
-                const auto& preset = swatches[rowIdx * swatchCols + colIdx];
-                LayoutItem sw{};
-                sw.id = std::string(preset.id);
-                sw.kind = LayoutItemKind::ColorSwatch;
-                sw.interactive = true;
-                sw.title = std::string(preset.name);
-                sw.colorHex = std::string(preset.hex);
-                sw.active = (s.islandDynamicSeedColor == preset.hex);
-                sw.radius = 13.0f;
-                YGNodeRef n = yb.addBoundChild(swRow, std::move(sw));
-                YGNodeStyleSetFlexGrow(n, 1.0f);
-                YGNodeStyleSetFlexBasis(n, 0.0f);
-                YGNodeStyleSetHeight(n, 56.0f);
-            }
-        }
-
-        // Custom Accent Hue & Saturation Sliders
-        const int hueInt = static_cast<int>(std::lround(seedHsl.h)) % 360;
-        const int satInt = std::clamp(static_cast<int>(std::lround(seedHsl.s)), 15, 100);
-        addSlider(monetCard, "slider_accent_hue", "自定义色相", IconId::Droplet, static_cast<float>(hueInt), 0.0f,
-                  360.0f, std::to_string(hueInt) + "° · " + s.islandDynamicSeedColor);
-        addSlider(monetCard, "slider_accent_sat", "色彩饱和度", IconId::Contrast, static_cast<float>(satInt), 15.0f,
-                  100.0f, std::to_string(satInt) + "%");
-
-        // Monet Toggles
-        addSwitch(monetCard, "sw_cc_monet", "控制中心 Monet 配色", "界面强调色随自选或专辑主色柔和联动",
-                  s.controlCenterMonetEnabled);
-        addSwitch(monetCard, "sw_expanded_monet", "展开卡片专辑取色", "大卡背景与进度条实时提取专辑主色调",
-                  s.expandedMonetEnabled);
-        addSwitch(monetCard, "sw_cover_bg", "胶囊封面氛围底色", "收起态胶囊同步映射轻柔封面主色", s.coverBackground);
-        addSwitch(monetCard, "sw_lyric_cover_color", "歌词随封面流光高亮", "歌词高亮自动适配当前专辑提取色板",
-                  s.lyricColorFromCover);
+        LayoutItem card{};
+        card.id = "card_theme_monet";
+        card.kind = LayoutItemKind::BentoCard;
+        card.title = "主题与 Monet 动态取色";
+        card.subtitle = "切换浅深主题、专辑取色策略与 ColorOS 17 清透色板";
+        card.radius = theme.radii.bentoCard;
+        yb.bindExisting(monetCard, std::move(card));
     }
 
-    // Right Column: Material & Translucent Frost Card
     {
-        YGNodeRef matCard = yb.addChild(midRow);
-        YGNodeStyleSetFlexDirection(matCard, YGFlexDirectionColumn);
-        setPadding(matCard, 16.0f, 52.0f, 16.0f, 16.0f);
-        YGNodeStyleSetGap(matCard, YGGutterRow, 11.0f);
-        if (twoCol) {
-            YGNodeStyleSetFlexGrow(matCard, 1.0f);
-            YGNodeStyleSetFlexBasis(matCard, 0.0f);
-        }
-        {
-            LayoutItem card{};
-            card.id = "card_material_frost";
-            card.kind = LayoutItemKind::BentoCard;
-            card.title = "材质与通透磨砂";
-            card.subtitle = "灵动岛光学材质预设与磨砂、透明度、圆角精调";
-            card.radius = theme.radii.bentoCard;
-            yb.bindExisting(matCard, std::move(card));
-        }
-
-        // 3 Material Preset Cards
-        const bool narrowAppMat = (!twoCol && state.viewportWidth < 520.0f);
-        YGNodeRef matRow = yb.addChild(matCard);
-        YGNodeStyleSetFlexDirection(matRow, narrowAppMat ? YGFlexDirectionColumn : YGFlexDirectionRow);
-        YGNodeStyleSetGap(matRow, YGGutterAll, 10.0f);
-        auto addMaterial = [&](std::string id, std::string matId, std::string title, std::string sub) {
-            LayoutItem m{};
-            m.id = std::move(id);
-            m.kind = LayoutItemKind::MaterialCard;
-            m.interactive = true;
-            m.title = std::move(title);
-            m.subtitle = std::move(sub);
-            m.materialId = matId;
-            m.active = (s.islandMaterial == matId);
-            m.radius = theme.radii.innerTile;
-            YGNodeRef n = yb.addBoundChild(matRow, std::move(m));
-            if (!narrowAppMat) {
-                YGNodeStyleSetFlexGrow(n, 1.0f);
-                YGNodeStyleSetFlexBasis(n, 0.0f);
-            }
-            YGNodeStyleSetHeight(n, 82.0f);
-        };
-        addMaterial("app_mat_smoked", "SmokedCrystal", "烟熏水晶", "深邃折射");
-        addMaterial("app_mat_light", "LightField", "光场玻璃", "清透柔光");
-        addMaterial("app_mat_acrylic", "AcrylicClassic", "经典亚克力", "轻盈磨砂");
-
-        // 5 Thick Two-Tone Sliders for Opacity, Frost, Acrylic Overlay, Capsule & Expanded Radius
-        addSlider(matCard, "slider_app_opacity", "岛体不透明度", IconId::Opacity, static_cast<float>(s.islandOpacity),
-                  30.0f, 100.0f, std::to_string(s.islandOpacity) + "%");
-        addSlider(matCard, "slider_card_frost", "玻璃磨砂模糊", IconId::Layers, static_cast<float>(s.acrylicCardFrost),
-                  0.0f, 100.0f, std::to_string(s.acrylicCardFrost) + "%");
-        addSlider(matCard, "slider_card_acrylic", "亚克力叠层强度", IconId::Sparkles,
-                  static_cast<float>(s.acrylicCardOpacity), 0.0f, 100.0f, std::to_string(s.acrylicCardOpacity) + "%");
-        addSlider(matCard, "slider_capsule_radius", "胶囊圆角半径", IconId::Radius,
-                  static_cast<float>(s.capsuleCornerRadius), 8.0f, 32.0f,
-                  std::to_string(s.capsuleCornerRadius) + " px");
-        addSlider(matCard, "slider_expanded_radius", "展开卡片圆角", IconId::Radius,
-                  static_cast<float>(s.expandedCornerRadius), 8.0f, 48.0f,
-                  std::to_string(s.expandedCornerRadius) + " px");
-
-        // Highlight & Glow Switches
-        addSwitch(matCard, "sw_cover_overlay", "封面磨砂氛围叠层", "展开卡片叠加柔焦专辑光影与高光层次",
-                  s.expandedCoverOverlay);
-        addSwitch(matCard, "sw_music_glow", "边缘高光与呼吸光晕", "播放音乐时外围呈现柔和流光阴影", s.musicGlowEnabled);
-        addSwitch(matCard, "sw_high_contrast", "高对比度色彩增强", "强化动态取色文字与描边对比度以提升可读性",
-                  s.dynamicColorHighContrast);
+        LayoutItem seg{};
+        seg.id = "seg_settings_theme";
+        seg.kind = LayoutItemKind::SegmentedControl;
+        seg.interactive = true;
+        seg.title = "界面主题模式";
+        seg.selectedIndex = settingsThemeIndex(s.settingsTheme);
+        seg.options = {"浅色", "深色", "跟随系统"};
+        seg.radius = theme.radii.segmentedOuter;
+        YGNodeRef n = yb.addBoundChild(monetCard, std::move(seg));
+        YGNodeStyleSetHeight(n, 58.0f);
     }
 
-    // 4. Full-Width Bottom Bento Card: Font & Lyric Typography
     {
-        YGNodeRef typoCard = yb.addChild(contentCol);
-        YGNodeStyleSetFlexDirection(typoCard, YGFlexDirectionColumn);
-        setPadding(typoCard, 16.0f, 52.0f, 16.0f, 16.0f);
-        YGNodeStyleSetGap(typoCard, YGGutterRow, 12.0f);
-        {
-            LayoutItem card{};
-            card.id = "card_typography";
-            card.kind = LayoutItemKind::BentoCard;
-            card.title = "字体与歌词排版";
-            card.subtitle = "同步灵动岛中英文字体、字号层级、双行中文与减弱动态效果";
-            card.radius = theme.radii.bentoCard;
-            yb.bindExisting(typoCard, std::move(card));
-        }
-
-        // Font Selector Grid (3x2 on wide, 2x3 on narrow)
-        const auto& fonts = fontPresets();
-        const std::size_t cols = twoCol ? 3 : 2;
-        const std::size_t rows = (fonts.size() + cols - 1) / cols;
-        for (std::size_t r = 0; r < rows; ++r) {
-            YGNodeRef fRow = yb.addChild(typoCard);
-            YGNodeStyleSetFlexDirection(fRow, YGFlexDirectionRow);
-            YGNodeStyleSetGap(fRow, YGGutterColumn, 10.0f);
-            for (std::size_t c = 0; c < cols; ++c) {
-                const std::size_t idx = r * cols + c;
-                if (idx >= fonts.size()) {
-                    YGNodeRef spacer = yb.addChild(fRow);
-                    YGNodeStyleSetFlexGrow(spacer, 1.0f);
-                    YGNodeStyleSetFlexBasis(spacer, 0.0f);
-                    continue;
-                }
-                const auto& fp = fonts[idx];
-                const bool isActive =
-                    (fp.familyValue.empty() ? (s.islandFontFamily.empty() || s.islandFontFamily == "Noto Sans SC")
-                                            : (s.islandFontFamily == fp.familyValue));
-                LayoutItem fc{};
-                fc.id = std::string(fp.id);
-                fc.kind = LayoutItemKind::FontOptionCard;
-                fc.interactive = true;
-                fc.title = std::string(fp.displayName);
-                fc.subtitle = std::string(fp.subtitle);
-                fc.badge = std::string(fp.specimen);
-                fc.fontFamily = std::string(fp.familyValue);
-                fc.active = isActive;
-                fc.radius = theme.radii.innerTile;
-                YGNodeRef n = yb.addBoundChild(fRow, std::move(fc));
-                YGNodeStyleSetFlexGrow(n, 1.0f);
-                YGNodeStyleSetFlexBasis(n, 0.0f);
-                YGNodeStyleSetHeight(n, 72.0f);
-            }
-        }
-
-        // Live Lyric Typography Specimen Strip
-        {
-            LayoutItem spec{};
-            spec.id = "typo_preview";
-            spec.kind = LayoutItemKind::TypographyPreviewCard;
-            spec.title = state.live.currentLine;
-            spec.subtitle = s.chineseTwoLine ? "海风拂过群岛，月光落在指尖的旋律之上"
-                                             : "Soft breeze over DotIsle · Native C++23 Typography";
-            spec.badge = std::string(activeFont.displayName) + " · " + std::to_string(s.fontSize) + "pt";
-            spec.valueText = s.timerMonoDigits ? "01:24 / 03:36 · 等宽" : "01:24 / 03:36";
-            spec.fontFamily = s.islandFontFamily;
-            spec.value = static_cast<float>(s.fontSize);
-            spec.active = s.wordHighlight;
-            spec.radius = theme.radii.innerTile;
-            YGNodeRef n = yb.addBoundChild(typoCard, std::move(spec));
-            YGNodeStyleSetHeight(n, 82.0f);
-        }
-
-        // 2-Column Typography Controls Grid
-        YGNodeRef ctrlRow = yb.addChild(typoCard);
-        YGNodeStyleSetFlexDirection(ctrlRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
-        YGNodeStyleSetGap(ctrlRow, YGGutterAll, 14.0f);
-
-        YGNodeRef colL = yb.addChild(ctrlRow);
-        YGNodeStyleSetFlexDirection(colL, YGFlexDirectionColumn);
-        YGNodeStyleSetGap(colL, YGGutterRow, 8.0f);
-        if (twoCol) {
-            YGNodeStyleSetFlexGrow(colL, 1.0f);
-            YGNodeStyleSetFlexBasis(colL, 0.0f);
-        }
-        addSlider(colL, "slider_app_fontsize", "歌词字号大小", IconId::FontSize, static_cast<float>(s.fontSize), 11.0f,
-                  20.0f, std::to_string(s.fontSize) + " pt");
-        addSwitch(colL, "sw_app_zh_twoline", "中文双行排版", "无译文时自动展示下一句歌词", s.chineseTwoLine);
-        addSwitch(colL, "sw_app_word_hl", "逐字流光高亮", "卡拉 OK 逐字推进并附带微光强调", s.wordHighlight);
-
-        YGNodeRef colR = yb.addChild(ctrlRow);
-        YGNodeStyleSetFlexDirection(colR, YGFlexDirectionColumn);
-        YGNodeStyleSetGap(colR, YGGutterRow, 8.0f);
-        if (twoCol) {
-            YGNodeStyleSetFlexGrow(colR, 1.0f);
-            YGNodeStyleSetFlexBasis(colR, 0.0f);
-        }
-        addSwitch(colR, "sw_app_compact_trans", "胶囊显示双语译文", "收起态胶囊在原文下方同步展示译文",
-                  s.compactTranslation);
-        addSwitch(colR, "sw_app_mono_digits", "等宽数字防抖动", "进度条时间与番茄钟跳秒不产生位移", s.timerMonoDigits);
-        addSwitch(colR, "sw_app_reduce_motion", "减弱动态效果", "降低弹性形变幅度以减轻视觉疲劳", s.reduceMotion);
+        LayoutItem seg{};
+        seg.id = "seg_color_source";
+        seg.kind = LayoutItemKind::SegmentedControl;
+        seg.interactive = true;
+        seg.title = "灵动岛取色来源";
+        seg.selectedIndex = colorSourceIndex(s.islandColorSource);
+        seg.options = {"专辑封面", "系统强调色", "自选主色"};
+        seg.radius = theme.radii.segmentedOuter;
+        YGNodeRef n = yb.addBoundChild(monetCard, std::move(seg));
+        YGNodeStyleSetHeight(n, 58.0f);
     }
+
+    const auto& swatches = colorSwatchPresets();
+    const std::size_t swatchCols = (!twoCol && state.viewportWidth < 460.0f) ? 2 : 4;
+    const std::size_t swatchRows = (swatches.size() + swatchCols - 1) / swatchCols;
+    for (std::size_t rowIdx = 0; rowIdx < swatchRows; ++rowIdx) {
+        YGNodeRef swRow = yb.addChild(monetCard);
+        YGNodeStyleSetFlexDirection(swRow, YGFlexDirectionRow);
+        YGNodeStyleSetGap(swRow, YGGutterColumn, 8.0f);
+        for (std::size_t colIdx = 0; colIdx < swatchCols; ++colIdx) {
+            const auto& preset = swatches[rowIdx * swatchCols + colIdx];
+            LayoutItem sw{};
+            sw.id = std::string(preset.id);
+            sw.kind = LayoutItemKind::ColorSwatch;
+            sw.interactive = true;
+            sw.title = std::string(preset.name);
+            sw.colorHex = std::string(preset.hex);
+            sw.active = (s.islandDynamicSeedColor == preset.hex);
+            sw.radius = 13.0f;
+            YGNodeRef n = yb.addBoundChild(swRow, std::move(sw));
+            YGNodeStyleSetFlexGrow(n, 1.0f);
+            YGNodeStyleSetFlexBasis(n, 0.0f);
+            YGNodeStyleSetHeight(n, 54.0f);
+        }
+    }
+
+    const int hueInt = static_cast<int>(std::lround(seedHsl.h)) % 360;
+    const int satInt = std::clamp(static_cast<int>(std::lround(seedHsl.s)), 15, 100);
+    addSlider(monetCard, "slider_accent_hue", "自定义色相", IconId::Droplet, static_cast<float>(hueInt), 0.0f, 360.0f,
+              std::to_string(hueInt) + "° · " + s.islandDynamicSeedColor);
+    addSlider(monetCard, "slider_accent_sat", "色彩饱和度", IconId::Contrast, static_cast<float>(satInt), 15.0f, 100.0f,
+              std::to_string(satInt) + "%");
+
+    addSwitch(monetCard, "sw_cc_monet", "控制中心 Monet 配色", "界面强调色随自选或专辑主色柔和联动",
+              s.controlCenterMonetEnabled);
+    addSwitch(monetCard, "sw_expanded_monet", "展开卡片专辑取色", "大卡背景与进度条实时提取专辑主色调",
+              s.expandedMonetEnabled);
+    addSwitch(monetCard, "sw_cover_bg", "胶囊封面氛围底色", "收起态胶囊同步映射轻柔封面主色", s.coverBackground);
+    addSwitch(monetCard, "sw_lyric_cover_color", "歌词随封面流光高亮", "歌词高亮自动适配当前专辑提取色板",
+              s.lyricColorFromCover);
 }
 
-void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
-                           const ThemeTokens& theme, bool twoCol, std::string_view locale) {
+void appendMaterialFrostCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state,
+                             const ThemeTokens& theme, bool twoCol) {
     const auto& s = state.store.settings();
-    const int unreadCount =
-        std::max(state.live.unreadNotificationCount, countUnreadInboxItems(state.live.notificationHistory));
-    const int activeAgentCount = (s.aiQuotaMonitor.codex ? 1 : 0) + (s.aiQuotaMonitor.claude ? 1 : 0) +
-                                 (s.aiQuotaMonitor.antigravity ? 1 : 0) + (s.aiQuotaMonitor.cursor ? 1 : 0);
+
+    auto addSlider = [&](YGNodeRef p, std::string id, std::string title, IconId icon, float val, float minV, float maxV,
+                         std::string valText) {
+        LayoutItem sl{};
+        sl.id = std::move(id);
+        sl.kind = LayoutItemKind::ThickSlider;
+        sl.interactive = true;
+        sl.title = std::move(title);
+        sl.icon = icon;
+        sl.value = val;
+        sl.minValue = minV;
+        sl.maxValue = maxV;
+        sl.valueText = std::move(valText);
+        sl.radius = theme.radii.sliderTrack;
+        YGNodeRef n = yb.addBoundChild(p, std::move(sl));
+        YGNodeStyleSetHeight(n, 44.0f);
+    };
+
+    auto addSwitch = [&](YGNodeRef p, std::string id, std::string title, std::string sub, bool on) {
+        LayoutItem sw{};
+        sw.id = std::move(id);
+        sw.kind = LayoutItemKind::SwitchRow;
+        sw.interactive = true;
+        sw.title = std::move(title);
+        sw.subtitle = std::move(sub);
+        sw.active = on;
+        sw.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(p, std::move(sw));
+        YGNodeStyleSetHeight(n, 40.0f);
+    };
+
+    YGNodeRef matCard = yb.addChild(parent);
+    YGNodeStyleSetFlexDirection(matCard, YGFlexDirectionColumn);
+    setPadding(matCard, 16.0f, 52.0f, 16.0f, 16.0f);
+    YGNodeStyleSetGap(matCard, YGGutterRow, 10.0f);
+    if (twoCol) {
+        YGNodeStyleSetFlexGrow(matCard, 1.0f);
+        YGNodeStyleSetFlexBasis(matCard, 0.0f);
+    }
+    {
+        LayoutItem card{};
+        card.id = "card_material_frost";
+        card.kind = LayoutItemKind::BentoCard;
+        card.title = "材质与通透磨砂";
+        card.subtitle = "灵动岛光学材质预设与磨砂、透明度、圆角精调";
+        card.radius = theme.radii.bentoCard;
+        yb.bindExisting(matCard, std::move(card));
+    }
+
+    const bool narrowAppMat = (!twoCol && state.viewportWidth < 520.0f);
+    YGNodeRef matRow = yb.addChild(matCard);
+    YGNodeStyleSetFlexDirection(matRow, narrowAppMat ? YGFlexDirectionColumn : YGFlexDirectionRow);
+    YGNodeStyleSetGap(matRow, YGGutterAll, 10.0f);
+    auto addMaterial = [&](std::string id, std::string matId, std::string title, std::string sub) {
+        LayoutItem m{};
+        m.id = std::move(id);
+        m.kind = LayoutItemKind::MaterialCard;
+        m.interactive = true;
+        m.title = std::move(title);
+        m.subtitle = std::move(sub);
+        m.materialId = matId;
+        m.active = (s.islandMaterial == matId);
+        m.radius = theme.radii.innerTile;
+        YGNodeRef n = yb.addBoundChild(matRow, std::move(m));
+        if (!narrowAppMat) {
+            YGNodeStyleSetFlexGrow(n, 1.0f);
+            YGNodeStyleSetFlexBasis(n, 0.0f);
+        }
+        YGNodeStyleSetHeight(n, 80.0f);
+    };
+    addMaterial("app_mat_smoked", "SmokedCrystal", "烟熏水晶", "深邃折射");
+    addMaterial("app_mat_light", "LightField", "光场玻璃", "清透柔光");
+    addMaterial("app_mat_acrylic", "AcrylicClassic", "经典亚克力", "轻盈磨砂");
+
+    addSlider(matCard, "slider_app_opacity", "岛体不透明度", IconId::Opacity, static_cast<float>(s.islandOpacity),
+              30.0f, 100.0f, std::to_string(s.islandOpacity) + "%");
+    addSlider(matCard, "slider_card_frost", "玻璃磨砂模糊", IconId::Layers, static_cast<float>(s.acrylicCardFrost),
+              0.0f, 100.0f, std::to_string(s.acrylicCardFrost) + "%");
+    addSlider(matCard, "slider_card_acrylic", "亚克力叠层强度", IconId::Sparkles,
+              static_cast<float>(s.acrylicCardOpacity), 0.0f, 100.0f, std::to_string(s.acrylicCardOpacity) + "%");
+    addSlider(matCard, "slider_capsule_radius", "胶囊圆角半径", IconId::Radius,
+              static_cast<float>(s.capsuleCornerRadius), 8.0f, 32.0f, std::to_string(s.capsuleCornerRadius) + " px");
+    addSlider(matCard, "slider_expanded_radius", "展开卡片圆角", IconId::Radius,
+              static_cast<float>(s.expandedCornerRadius), 8.0f, 48.0f, std::to_string(s.expandedCornerRadius) + " px");
+
+    addSwitch(matCard, "sw_cover_overlay", "封面磨砂氛围叠层", "展开卡片叠加柔焦专辑光影与高光层次",
+              s.expandedCoverOverlay);
+    addSwitch(matCard, "sw_music_glow", "边缘高光与呼吸光晕", "播放音乐时外围呈现柔和流光阴影", s.musicGlowEnabled);
+    addSwitch(matCard, "sw_high_contrast", "高对比度色彩增强", "强化动态取色文字与描边对比度以提升可读性",
+              s.dynamicColorHighContrast);
+}
+
+void appendTypographyCard(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                          const ThemeTokens& theme, bool twoCol) {
+    const auto& s = state.store.settings();
+    const auto& activeFont = resolveFontPreset(s.islandFontFamily);
+
+    auto addSlider = [&](YGNodeRef p, std::string id, std::string title, IconId icon, float val, float minV, float maxV,
+                         std::string valText) {
+        LayoutItem sl{};
+        sl.id = std::move(id);
+        sl.kind = LayoutItemKind::ThickSlider;
+        sl.interactive = true;
+        sl.title = std::move(title);
+        sl.icon = icon;
+        sl.value = val;
+        sl.minValue = minV;
+        sl.maxValue = maxV;
+        sl.valueText = std::move(valText);
+        sl.radius = theme.radii.sliderTrack;
+        YGNodeRef n = yb.addBoundChild(p, std::move(sl));
+        YGNodeStyleSetHeight(n, 44.0f);
+    };
+
+    auto addSwitch = [&](YGNodeRef p, std::string id, std::string title, std::string sub, bool on) {
+        LayoutItem sw{};
+        sw.id = std::move(id);
+        sw.kind = LayoutItemKind::SwitchRow;
+        sw.interactive = true;
+        sw.title = std::move(title);
+        sw.subtitle = std::move(sub);
+        sw.active = on;
+        sw.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(p, std::move(sw));
+        YGNodeStyleSetHeight(n, 40.0f);
+    };
+
+    YGNodeRef typoCard = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(typoCard, YGFlexDirectionColumn);
+    setPadding(typoCard, 16.0f, 52.0f, 16.0f, 16.0f);
+    YGNodeStyleSetGap(typoCard, YGGutterRow, 12.0f);
+    {
+        LayoutItem card{};
+        card.id = "card_typography";
+        card.kind = LayoutItemKind::BentoCard;
+        card.title = "字体与歌词排版";
+        card.subtitle = "同步灵动岛中英文字体、字号层级、双语译文与逐字高亮";
+        card.radius = theme.radii.bentoCard;
+        yb.bindExisting(typoCard, std::move(card));
+    }
+
+    const auto& fonts = fontPresets();
+    const std::size_t cols = twoCol ? 3 : 2;
+    const std::size_t rows = (fonts.size() + cols - 1) / cols;
+    for (std::size_t r = 0; r < rows; ++r) {
+        YGNodeRef fRow = yb.addChild(typoCard);
+        YGNodeStyleSetFlexDirection(fRow, YGFlexDirectionRow);
+        YGNodeStyleSetGap(fRow, YGGutterColumn, 10.0f);
+        for (std::size_t c = 0; c < cols; ++c) {
+            const std::size_t idx = r * cols + c;
+            if (idx >= fonts.size()) {
+                YGNodeRef spacer = yb.addChild(fRow);
+                YGNodeStyleSetFlexGrow(spacer, 1.0f);
+                YGNodeStyleSetFlexBasis(spacer, 0.0f);
+                continue;
+            }
+            const auto& fp = fonts[idx];
+            const bool isActive =
+                (fp.familyValue.empty() ? (s.islandFontFamily.empty() || s.islandFontFamily == "Noto Sans SC")
+                                        : (s.islandFontFamily == fp.familyValue));
+            LayoutItem fc{};
+            fc.id = std::string(fp.id);
+            fc.kind = LayoutItemKind::FontOptionCard;
+            fc.interactive = true;
+            fc.title = std::string(fp.displayName);
+            fc.subtitle = std::string(fp.subtitle);
+            fc.badge = std::string(fp.specimen);
+            fc.fontFamily = std::string(fp.familyValue);
+            fc.active = isActive;
+            fc.radius = theme.radii.innerTile;
+            YGNodeRef n = yb.addBoundChild(fRow, std::move(fc));
+            YGNodeStyleSetFlexGrow(n, 1.0f);
+            YGNodeStyleSetFlexBasis(n, 0.0f);
+            YGNodeStyleSetHeight(n, 70.0f);
+        }
+    }
+
+    {
+        LayoutItem spec{};
+        spec.id = "typo_preview";
+        spec.kind = LayoutItemKind::TypographyPreviewCard;
+        spec.title = state.live.currentLine;
+        spec.subtitle = s.chineseTwoLine ? "海风拂过群岛，月光落在指尖的旋律之上"
+                                         : "Soft breeze over DotIsle · Native C++23 Typography";
+        spec.badge = std::string(activeFont.displayName) + " · " + std::to_string(s.fontSize) + "pt";
+        spec.valueText = s.timerMonoDigits ? "01:24 / 03:36 · 等宽" : "01:24 / 03:36";
+        spec.fontFamily = s.islandFontFamily;
+        spec.value = static_cast<float>(s.fontSize);
+        spec.active = s.wordHighlight;
+        spec.radius = theme.radii.innerTile;
+        YGNodeRef n = yb.addBoundChild(typoCard, std::move(spec));
+        YGNodeStyleSetHeight(n, 80.0f);
+    }
+
+    YGNodeRef ctrlRow = yb.addChild(typoCard);
+    YGNodeStyleSetFlexDirection(ctrlRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(ctrlRow, YGGutterAll, 14.0f);
+
+    YGNodeRef colL = yb.addChild(ctrlRow);
+    YGNodeStyleSetFlexDirection(colL, YGFlexDirectionColumn);
+    YGNodeStyleSetGap(colL, YGGutterRow, 6.0f);
+    if (twoCol) {
+        YGNodeStyleSetFlexGrow(colL, 1.0f);
+        YGNodeStyleSetFlexBasis(colL, 0.0f);
+    }
+    addSlider(colL, "slider_app_fontsize", "歌词字号大小", IconId::FontSize, static_cast<float>(s.fontSize), 11.0f,
+              20.0f, std::to_string(s.fontSize) + " pt");
+    addSwitch(colL, "sw_translation", "双语翻译歌词", "展开卡片与胶囊同步展示译文", s.translation);
+    addSwitch(colL, "sw_app_zh_twoline", "中文双行排版", "无译文时自动展示下一句歌词", s.chineseTwoLine);
+    addSwitch(colL, "sw_app_word_hl", "逐字流光高亮", "卡拉 OK 逐字推进并附带微光强调", s.wordHighlight);
+
+    YGNodeRef colR = yb.addChild(ctrlRow);
+    YGNodeStyleSetFlexDirection(colR, YGFlexDirectionColumn);
+    YGNodeStyleSetGap(colR, YGGutterRow, 6.0f);
+    if (twoCol) {
+        YGNodeStyleSetFlexGrow(colR, 1.0f);
+        YGNodeStyleSetFlexBasis(colR, 0.0f);
+    }
+    addSwitch(colR, "sw_app_compact_trans", "胶囊显示双语译文", "收起态胶囊在原文下方同步展示译文",
+              s.compactTranslation);
+    addSwitch(colR, "sw_app_mono_digits", "等宽数字防抖动", "进度条时间与番茄钟跳秒不产生位移", s.timerMonoDigits);
+    addSwitch(colR, "sw_app_reduce_motion", "减弱动态效果", "降低弹性形变幅度以减轻视觉疲劳", s.reduceMotion);
+}
+
+void buildMusicLyricsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                          const ThemeTokens& theme, bool twoCol, std::string_view locale) {
+    const auto& s = state.store.settings();
 
     // 1. Page Header
     {
         LayoutItem hdr{};
         hdr.id = "page_header";
         hdr.kind = LayoutItemKind::PageHeader;
-        hdr.title = "扩展、通知与邮箱";
-        hdr.subtitle = "通知转发与过滤规则、AI 额度监控、健康提醒扩展及本地消息收件箱";
-        if (s.pauseNotifications) {
-            hdr.badge = "免打扰已开启";
-            hdr.active = false;
-        } else if (!s.notificationsEnabled) {
-            hdr.badge = "通知接管已暂停";
-            hdr.active = false;
-        } else {
-            hdr.badge =
-                unreadCount > 0 ? ("实时监听 · " + std::to_string(unreadCount) + " 条未读") : "实时监听 · 全部已读";
-            hdr.active = true;
-        }
+        hdr.title = tr(locale, "cc.nav.music_lyrics", "音乐与歌词");
+        hdr.subtitle = "实时媒体控制、专辑封面氛围光效与桌面歌词字体排版";
+        hdr.badge = state.live.isPlaying ? "正在播放" : "媒体待机";
+        hdr.active = state.live.isPlaying;
         YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
-        YGNodeStyleSetHeight(n, 48.0f);
+        YGNodeStyleSetHeight(n, 46.0f);
     }
+
+    auto addSwitch = [&](YGNodeRef p, std::string id, std::string title, std::string sub, bool on) {
+        LayoutItem sw{};
+        sw.id = std::move(id);
+        sw.kind = LayoutItemKind::SwitchRow;
+        sw.interactive = true;
+        sw.title = std::move(title);
+        sw.subtitle = std::move(sub);
+        sw.active = on;
+        sw.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(p, std::move(sw));
+        YGNodeStyleSetHeight(n, 40.0f);
+    };
+
+    // 2. Top 2-Column Row: Now Playing Controls | Album Cover & Glow Visuals
+    YGNodeRef topRow = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(topRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(topRow, YGGutterAll, 14.0f);
+
+    // Left: Now Playing & Media Transport Controls
+    {
+        YGNodeRef npCard = yb.addChild(topRow);
+        YGNodeStyleSetFlexDirection(npCard, YGFlexDirectionColumn);
+        setPadding(npCard, 16.0f, 50.0f, 16.0f, 14.0f);
+        YGNodeStyleSetGap(npCard, YGGutterRow, 10.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(npCard, 1.0f);
+            YGNodeStyleSetFlexBasis(npCard, 0.0f);
+        }
+        {
+            LayoutItem card{};
+            card.id = "card_music_now_playing";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "正在播放与媒体控制";
+            card.subtitle = "通过 SMTC 管道与灵动岛同步切歌与播放状态";
+            card.badge = state.live.isPlaying ? "播放中" : "已暂停";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(npCard, std::move(card));
+        }
+        {
+            LayoutItem strip{};
+            strip.id = "music_live_strip";
+            strip.kind = LayoutItemKind::CompactPreviewStrip;
+            strip.title = state.live.title.empty() ? "暂无播放曲目" : state.live.title;
+            strip.subtitle = (state.live.artist.empty() ? "未知艺术家" : state.live.artist) +
+                             (state.live.currentLine.empty() ? "" : (" · " + state.live.currentLine));
+            strip.active = state.live.isPlaying;
+            strip.radius = theme.radii.innerTile;
+            YGNodeRef n = yb.addBoundChild(npCard, std::move(strip));
+            YGNodeStyleSetHeight(n, 66.0f);
+        }
+
+        YGNodeRef transportRow = yb.addChild(npCard);
+        YGNodeStyleSetFlexDirection(transportRow, YGFlexDirectionRow);
+        YGNodeStyleSetGap(transportRow, YGGutterColumn, 8.0f);
+        auto addTransportBtn = [&](std::string id, std::string title, IconId icon, bool primary) {
+            LayoutItem btn{};
+            btn.id = std::move(id);
+            btn.kind = LayoutItemKind::HeroActionButton;
+            btn.interactive = true;
+            btn.title = std::move(title);
+            btn.icon = icon;
+            btn.active = primary;
+            btn.radius = theme.radii.buttonPill;
+            YGNodeRef n = yb.addBoundChild(transportRow, std::move(btn));
+            YGNodeStyleSetFlexGrow(n, primary ? 1.25f : 1.0f);
+            YGNodeStyleSetFlexBasis(n, 0.0f);
+            YGNodeStyleSetHeight(n, 38.0f);
+        };
+        addTransportBtn("btn_music_prev", "上一曲", IconId::SkipBack, false);
+        addTransportBtn("btn_music_play_pause", state.live.isPlaying ? "暂停播放" : "继续播放",
+                        state.live.isPlaying ? IconId::Pause : IconId::Play, true);
+        addTransportBtn("btn_music_next", "下一曲", IconId::SkipForward, false);
+
+        addSwitch(npCard, "sw_hide_paused", "暂停时自动隐藏胶囊", "音乐暂停后自动收敛回待机态", s.hideWhenPaused);
+    }
+
+    // Right: Cover Atmosphere & Lyric Glow Visuals
+    {
+        YGNodeRef visCard = yb.addChild(topRow);
+        YGNodeStyleSetFlexDirection(visCard, YGFlexDirectionColumn);
+        setPadding(visCard, 16.0f, 50.0f, 16.0f, 14.0f);
+        YGNodeStyleSetGap(visCard, YGGutterRow, 6.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(visCard, 1.0f);
+            YGNodeStyleSetFlexBasis(visCard, 0.0f);
+        }
+        {
+            LayoutItem card{};
+            card.id = "card_music_visuals";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "封面氛围与边缘光效";
+            card.subtitle = "专辑取色、柔焦叠层与歌词流光动态联动";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(visCard, std::move(card));
+        }
+        addSwitch(visCard, "sw_cover_bg", "胶囊封面氛围底色", "收起态胶囊同步映射轻柔封面主色", s.coverBackground);
+        addSwitch(visCard, "sw_expanded_monet", "展开卡片专辑取色", "大卡背景与进度条实时提取专辑主色调",
+                  s.expandedMonetEnabled);
+        addSwitch(visCard, "sw_lyric_cover_color", "歌词随封面流光高亮", "歌词高亮自动适配当前专辑提取色板",
+                  s.lyricColorFromCover);
+        addSwitch(visCard, "sw_cover_overlay", "封面磨砂氛围叠层", "展开卡片叠加柔焦专辑光影与高光层次",
+                  s.expandedCoverOverlay);
+        addSwitch(visCard, "sw_music_glow", "边缘高光与呼吸光晕", "播放音乐时外围呈现柔和流光阴影", s.musicGlowEnabled);
+        addSwitch(visCard, "sw_music_lyric_glow", "歌词微光跟随节奏", "当前高亮歌词附带轻柔光学辉光", s.musicLyricGlow);
+    }
+
+    // 3. Full-Width Typography & Lyric Rendering Card
+    appendTypographyCard(yb, contentCol, state, theme, twoCol);
+}
+
+void appendNotifOverviewCard(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                             const ThemeTokens& theme, bool twoCol) {
+    const auto& s = state.store.settings();
+    const int unreadCount =
+        std::max(state.live.unreadNotificationCount, countUnreadInboxItems(state.live.notificationHistory));
+    const int activeAgentCount = (s.aiQuotaMonitor.codex ? 1 : 0) + (s.aiQuotaMonitor.claude ? 1 : 0) +
+                                 (s.aiQuotaMonitor.antigravity ? 1 : 0) + (s.aiQuotaMonitor.cursor ? 1 : 0);
 
     // 2. Top Status & Quick Action Overview Bento Card
     {
@@ -2175,27 +2213,20 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
         addActionPill("btn_int_mark_all_read", "全部标为已读", IconId::Check, false, 134.0f);
         addActionPill("btn_int_preview_notice", "测试通知上岛", IconId::Sparkles, false, 134.0f);
     }
+}
 
-    // 3. Main 2-Column Bento Row: Left = Notification Rules, Right = AI Quota & Reminders
-    YGNodeRef mainRow = yb.addChild(contentCol);
-    YGNodeStyleSetFlexDirection(mainRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
-    YGNodeStyleSetGap(mainRow, YGGutterAll, 16.0f);
-
-    // --- Left Bento Column: Notification Rules & Live AI Session Monitor ---
+void appendNotifRulesCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state, const ThemeTokens& theme,
+                          bool twoCol, std::string_view locale) {
+    const auto& s = state.store.settings();
     {
-        YGNodeRef leftCol = yb.addChild(mainRow);
-        YGNodeStyleSetFlexDirection(leftCol, YGFlexDirectionColumn);
-        YGNodeStyleSetGap(leftCol, YGGutterRow, 16.0f);
-        if (twoCol) {
-            YGNodeStyleSetFlexGrow(leftCol, 1.0f);
-            YGNodeStyleSetFlexBasis(leftCol, 0.0f);
-        }
-
-        // Card 3A-1: Notification Forwarding & Filter Rules
-        YGNodeRef notifCard = yb.addChild(leftCol);
+        YGNodeRef notifCard = yb.addChild(parent);
         YGNodeStyleSetFlexDirection(notifCard, YGFlexDirectionColumn);
         setPadding(notifCard, 16.0f, 52.0f, 16.0f, 16.0f);
         YGNodeStyleSetGap(notifCard, YGGutterRow, 10.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(notifCard, 1.0f);
+            YGNodeStyleSetFlexBasis(notifCard, 0.0f);
+        }
         {
             LayoutItem card{};
             card.id = "card_notif_rules";
@@ -2343,9 +2374,27 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             YGNodeStyleSetHeight(bn, 36.0f);
             YGNodeStyleSetFlexShrink(bn, 0.0f);
         }
+    }
+}
 
+void appendAiSessionMonitorCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state,
+                                const ThemeTokens& theme) {
+    const auto& s = state.store.settings();
+    auto addSwitch = [&](YGNodeRef p, std::string id, std::string title, std::string sub, bool active) {
+        LayoutItem sw{};
+        sw.id = std::move(id);
+        sw.kind = LayoutItemKind::SwitchRow;
+        sw.interactive = true;
+        sw.title = std::move(title);
+        sw.subtitle = std::move(sub);
+        sw.active = active;
+        sw.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(p, std::move(sw));
+        YGNodeStyleSetHeight(n, 40.0f);
+    };
+    {
         // Card 3A-2: Live AI Session Monitor (2A)
-        YGNodeRef sessCard = yb.addChild(leftCol);
+        YGNodeRef sessCard = yb.addChild(parent);
         YGNodeStyleSetFlexDirection(sessCard, YGFlexDirectionColumn);
         setPadding(sessCard, 16.0f, 52.0f, 16.0f, 16.0f);
         YGNodeStyleSetGap(sessCard, YGGutterRow, 10.0f);
@@ -2560,19 +2609,13 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             YGNodeStyleSetHeight(n, 52.0f);
         }
     }
+}
 
-    // --- Right Bento Card: AI Quota Monitor & Reminder Extensions ---
+void appendAiQuotaCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state, const ThemeTokens& theme) {
+    const auto& s = state.store.settings();
     {
-        YGNodeRef rightCol = yb.addChild(mainRow);
-        YGNodeStyleSetFlexDirection(rightCol, YGFlexDirectionColumn);
-        YGNodeStyleSetGap(rightCol, YGGutterRow, 16.0f);
-        if (twoCol) {
-            YGNodeStyleSetFlexGrow(rightCol, 1.0f);
-            YGNodeStyleSetFlexBasis(rightCol, 0.0f);
-        }
-
-        // Card 3B-1: AI Quota Monitor
-        YGNodeRef quotaCard = yb.addChild(rightCol);
+        // Card 3B-1: AI Quota Monitor (ALL 28 providers + SplitButton)
+        YGNodeRef quotaCard = yb.addChild(parent);
         YGNodeStyleSetFlexDirection(quotaCard, YGFlexDirectionColumn);
         setPadding(quotaCard, 16.0f, 52.0f, 16.0f, 16.0f);
         YGNodeStyleSetGap(quotaCard, YGGutterRow, 10.0f);
@@ -2587,7 +2630,7 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             yb.bindExisting(quotaCard, std::move(card));
         }
 
-        auto addSwitch = [&](YGNodeRef parent, std::string id, std::string title, std::string sub, bool active) {
+        auto addSwitch = [&](YGNodeRef p, std::string id, std::string title, std::string sub, bool active) {
             LayoutItem sw{};
             sw.id = std::move(id);
             sw.kind = LayoutItemKind::SwitchRow;
@@ -2596,7 +2639,7 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             sw.subtitle = std::move(sub);
             sw.active = active;
             sw.radius = 12.0f;
-            YGNodeRef n = yb.addBoundChild(parent, std::move(sw));
+            YGNodeRef n = yb.addBoundChild(p, std::move(sw));
             YGNodeStyleSetHeight(n, 40.0f);
         };
 
@@ -2605,14 +2648,35 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
         addSwitch(quotaCard, "sw_quota_questions", "Agent 交互问答上岛", "接收 Codex 等本地 Agent 的待确认请求",
                   s.aiQuotaMonitor.codexQuestions);
 
-        // Local Agent chips driven by quotaProviderCatalog()
+        // M3E SplitButton: Primary refreshes AI quota, Secondary refreshes AI sessions
+        {
+            YGNodeRef actRow = yb.addChild(quotaCard);
+            YGNodeStyleSetFlexDirection(actRow, YGFlexDirectionRow);
+            YGNodeStyleSetAlignItems(actRow, YGAlignCenter);
+            YGNodeStyleSetGap(actRow, YGGutterColumn, 8.0f);
+
+            LayoutItem splitBtn{};
+            splitBtn.id = "btn_int_refresh";
+            splitBtn.splitSecondaryId = "btn_ai_sess_refresh";
+            splitBtn.kind = LayoutItemKind::SplitButton;
+            splitBtn.interactive = true;
+            splitBtn.title = "立即刷新全部额度";
+            splitBtn.subtitle = "刷新会话";
+            splitBtn.icon = IconId::Refresh;
+            splitBtn.active = true;
+            splitBtn.radius = theme.radii.buttonPill;
+            YGNodeRef sn = yb.addBoundChild(actRow, std::move(splitBtn));
+            YGNodeStyleSetWidth(sn, 196.0f);
+            YGNodeStyleSetHeight(sn, 36.0f);
+        }
+
+        // All 28 AI Quota Providers from quotaProviderCatalog()
         YGNodeRef agentRow = yb.addChild(quotaCard);
         YGNodeStyleSetFlexDirection(agentRow, YGFlexDirectionRow);
         YGNodeStyleSetFlexWrap(agentRow, YGWrapWrap);
-        YGNodeStyleSetGap(agentRow, YGGutterAll, 8.0f);
+        YGNodeStyleSetGap(agentRow, YGGutterAll, 7.0f);
 
         for (const auto& provider : quotaProviderCatalog()) {
-            if (!provider.localAgentDefault) continue;
             LayoutItem chip{};
             chip.id = "quota_agent_" + std::string(provider.id);
             chip.kind = LayoutItemKind::FilterChip;
@@ -2622,14 +2686,14 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
                                      : provider.id == "claude" ? "Claude"
                                                                : provider.displayName);
             chip.radius = 15.0f;
-            const float chipW = (provider.id == "antigravity") ? 104.0f : 84.0f;
+            const float chipW = std::clamp(static_cast<float>(chip.title.size()) * 7.2f + 26.0f, 76.0f, 152.0f);
             YGNodeRef n = yb.addBoundChild(agentRow, std::move(chip));
             YGNodeStyleSetWidth(n, chipW);
             YGNodeStyleSetHeight(n, 30.0f);
         }
 
         // Threshold sliders + Currency
-        auto addSlider = [&](YGNodeRef parent, std::string id, std::string title, IconId icon, float val, float minV,
+        auto addSlider = [&](YGNodeRef p, std::string id, std::string title, IconId icon, float val, float minV,
                              float maxV, std::string valText) {
             LayoutItem sl{};
             sl.id = std::move(id);
@@ -2642,7 +2706,7 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             sl.maxValue = maxV;
             sl.valueText = std::move(valText);
             sl.radius = theme.radii.sliderTrack;
-            YGNodeRef n = yb.addBoundChild(parent, std::move(sl));
+            YGNodeRef n = yb.addBoundChild(p, std::move(sl));
             YGNodeStyleSetHeight(n, 44.0f);
         };
 
@@ -2666,9 +2730,9 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             YGNodeStyleSetHeight(n, 56.0f);
         }
 
-        // Active Quota Readings / Masked Sources (up to 3 rows)
+        // Active Quota Readings / Masked Sources (up to 4 rows)
         if (!state.live.aiQuotaReadings.empty()) {
-            const std::size_t maxRows = std::min<std::size_t>(state.live.aiQuotaReadings.size(), 3);
+            const std::size_t maxRows = std::min<std::size_t>(state.live.aiQuotaReadings.size(), 4);
             for (std::size_t i = 0; i < maxRows; ++i) {
                 const auto& r = state.live.aiQuotaReadings[i];
                 LayoutItem row{};
@@ -2699,83 +2763,14 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             YGNodeRef n = yb.addBoundChild(quotaCard, std::move(row));
             YGNodeStyleSetHeight(n, 52.0f);
         }
-
-        // Card 3B-2: Reminder Plugins & Mailbox Extensions
-        YGNodeRef remCard = yb.addChild(rightCol);
-        YGNodeStyleSetFlexDirection(remCard, YGFlexDirectionColumn);
-        setPadding(remCard, 16.0f, 52.0f, 16.0f, 16.0f);
-        YGNodeStyleSetGap(remCard, YGGutterRow, 10.0f);
-        {
-            LayoutItem card{};
-            card.id = "card_reminders_ext";
-            card.kind = LayoutItemKind::BentoCard;
-            card.title = "提醒插件与邮箱扩展";
-            card.subtitle = "喝水打卡、久坐提醒、邮箱验证码与待办联动";
-            card.radius = theme.radii.bentoCard;
-            yb.bindExisting(remCard, std::move(card));
-        }
-
-        addSwitch(remCard, "sw_rem_hydration", "喝水提醒",
-                  "今日已饮 " + std::to_string(state.live.hydrationDrankMl) + " / " +
-                      std::to_string(s.reminderPlugins.hydrationGoalMl) + " mL",
-                  s.reminderPlugins.hydrationEnabled);
-
-        {
-            YGNodeRef hydRow = yb.addChild(remCard);
-            YGNodeStyleSetFlexDirection(hydRow, YGFlexDirectionRow);
-            YGNodeStyleSetAlignItems(hydRow, YGAlignFlexEnd);
-            YGNodeStyleSetGap(hydRow, YGGutterColumn, 10.0f);
-
-            LayoutItem seg{};
-            seg.id = "seg_rem_hydration_min";
-            seg.kind = LayoutItemKind::SegmentedControl;
-            seg.interactive = true;
-            seg.title = "喝水提醒周期";
-            seg.options = {"30分", "45分", "60分", "90分"};
-            seg.selectedIndex = reminderMinutesIndex(s.reminderPlugins.hydrationMinutes);
-            seg.radius = theme.radii.segmentedOuter;
-            YGNodeRef sn = yb.addBoundChild(hydRow, std::move(seg));
-            YGNodeStyleSetFlexGrow(sn, 1.0f);
-            YGNodeStyleSetFlexBasis(sn, 0.0f);
-            YGNodeStyleSetHeight(sn, 56.0f);
-
-            LayoutItem drinkBtn{};
-            drinkBtn.id = "btn_hydration_drink";
-            drinkBtn.kind = LayoutItemKind::HeroActionButton;
-            drinkBtn.interactive = true;
-            drinkBtn.title = "+" + std::to_string(s.reminderPlugins.hydrationServingMl) + "mL";
-            drinkBtn.icon = IconId::Droplet;
-            drinkBtn.active = true;
-            drinkBtn.radius = theme.radii.buttonPill;
-            YGNodeRef bn = yb.addBoundChild(hydRow, std::move(drinkBtn));
-            YGNodeStyleSetWidth(bn, 102.0f);
-            YGNodeStyleSetHeight(bn, 36.0f);
-        }
-
-        addSwitch(remCard, "sw_rem_sedentary", "久坐提醒", "连续办公达到设定时长后弹出活动拉伸提示",
-                  s.reminderPlugins.sedentaryEnabled);
-
-        {
-            LayoutItem seg{};
-            seg.id = "seg_rem_sedentary_min";
-            seg.kind = LayoutItemKind::SegmentedControl;
-            seg.interactive = true;
-            seg.title = "久坐提醒周期";
-            seg.options = {"30分", "45分", "60分", "90分"};
-            seg.selectedIndex = reminderMinutesIndex(s.reminderPlugins.sedentaryMinutes);
-            seg.radius = theme.radii.segmentedOuter;
-            YGNodeRef n = yb.addBoundChild(remCard, std::move(seg));
-            YGNodeStyleSetHeight(n, 56.0f);
-        }
-
-        addSwitch(remCard, "sw_ext_mail", "本地邮箱扩展", "只读连接已加密 IMAP 账户，凭据永不以明文暴露",
-                  s.mailExtensionEnabled);
-        addSwitch(remCard, "sw_ext_otp", "验证码自动提取上岛", "识别新邮件与通知中的验证码并一键复制",
-                  s.verificationCodeEnabled);
-        addSwitch(remCard, "sw_ext_todo", "待办日程提醒", "到期任务自动上岛并同步记录到本地收件箱",
-                  s.todoRemindersEnabled);
     }
+}
 
+void appendMailboxInboxCard(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                            const ThemeTokens& theme, std::string_view locale) {
+    (void)locale;
+    const int unreadCount =
+        std::max(state.live.unreadNotificationCount, countUnreadInboxItems(state.live.notificationHistory));
     // 4. Full-Width Bento Card: Local Mailbox & Notification Inbox
     {
         YGNodeRef inboxCard = yb.addChild(contentCol);
@@ -2938,15 +2933,14 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             }
         }
     }
+}
 
-    // 4.5. Custom AI Quota API Source & IMAP Account Credentials (2-Column Bento Row)
+void appendQuotaCustomSourceCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state,
+                                 const ThemeTokens& theme, bool twoCol, std::string_view locale) {
+    const auto& s = state.store.settings();
     {
-        YGNodeRef credRow = yb.addChild(contentCol);
-        YGNodeStyleSetFlexDirection(credRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
-        YGNodeStyleSetGap(credRow, YGGutterAll, 16.0f);
-
-        // Left Card: Custom AI Quota API Source
-        YGNodeRef customQuotaCard = yb.addChild(credRow);
+        // Custom AI Quota API Source
+        YGNodeRef customQuotaCard = yb.addChild(parent);
         YGNodeStyleSetFlexDirection(customQuotaCard, YGFlexDirectionColumn);
         setPadding(customQuotaCard, 16.0f, 52.0f, 16.0f, 16.0f);
         YGNodeStyleSetGap(customQuotaCard, YGGutterRow, 10.0f);
@@ -3048,9 +3042,15 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             YGNodeStyleSetHeight(bn, 36.0f);
             YGNodeStyleSetFlexShrink(bn, 0.0f);
         }
+    }
+}
 
-        // Right Card: IMAP Mailbox Account Credentials
-        YGNodeRef imapCard = yb.addChild(credRow);
+void appendImapCredentialsCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state,
+                               const ThemeTokens& theme, bool twoCol, std::string_view locale) {
+    const auto& s = state.store.settings();
+    {
+        // IMAP Mailbox Account Credentials
+        YGNodeRef imapCard = yb.addChild(parent);
         YGNodeStyleSetFlexDirection(imapCard, YGFlexDirectionColumn);
         setPadding(imapCard, 16.0f, 52.0f, 16.0f, 16.0f);
         YGNodeStyleSetGap(imapCard, YGGutterRow, 10.0f);
@@ -3115,7 +3115,12 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             YGNodeStyleSetFlexShrink(bn, 0.0f);
         }
     }
+}
 
+void appendImAggregatorCard(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                            const ThemeTokens& theme, std::string_view locale) {
+    (void)locale;
+    const auto& s = state.store.settings();
     // 5. Full-Width Bento Card: IM Message Aggregator (WeChat / QQ / Discord / Telegram)
     {
         YGNodeRef imCard = yb.addChild(contentCol);
@@ -3312,7 +3317,11 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             YGNodeStyleSetHeight(n, 52.0f);
         }
     }
+}
 
+void appendPluginCardsCard(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                           const ThemeTokens& theme) {
+    const auto& s = state.store.settings();
     // 7. Full-Width Bento Card: Lightweight Plugins & Custom Cards (Step 5)
     {
         YGNodeRef plCard = yb.addChild(contentCol);
@@ -3428,7 +3437,11 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             }
         }
     }
+}
 
+void appendUnreadInboxCard(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                           const ThemeTokens& theme) {
+    const auto& s = state.store.settings();
     // 8. Full-Width Bento Card: Unified Unread Inbox (Step 6)
     {
         YGNodeRef uiCard = yb.addChild(contentCol);
@@ -3527,11 +3540,19 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             YGNodeStyleSetHeight(cn, 34.0f);
         }
     }
+}
 
-    // 9. Full-Width Bento Card: External Calendar & Todo Sync (Step 7)
+void appendCalendarSyncCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state,
+                            const ThemeTokens& theme, bool twoCol) {
+    const auto& s = state.store.settings();
+    // 9. Bento Card: External Calendar & Todo Sync (Step 7)
     {
-        YGNodeRef calCard = yb.addChild(contentCol);
+        YGNodeRef calCard = yb.addChild(parent);
         YGNodeStyleSetFlexDirection(calCard, YGFlexDirectionColumn);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(calCard, 1.0f);
+            YGNodeStyleSetFlexBasis(calCard, 0.0f);
+        }
         setPadding(calCard, 16.0f, 52.0f, 16.0f, 16.0f);
         YGNodeStyleSetGap(calCard, YGGutterRow, 10.0f);
         {
@@ -3559,7 +3580,7 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
             sw.kind = LayoutItemKind::SwitchRow;
             sw.interactive = true;
             sw.title = "启用外部日历与会前倒计时提醒";
-            sw.subtitle = "自动解析 ICS / CalDAV / 本地 .ics 日程，会议临近时在灵动岛弹出倒计时与一键入会";
+            sw.subtitle = "解析 ICS / CalDAV 日程，会前弹出倒计时与一键入会";
             sw.active = s.calendarSync.enabled;
             sw.radius = 12.0f;
             YGNodeRef n = yb.addBoundChild(calCard, std::move(sw));
@@ -3753,6 +3774,614 @@ void buildIntegrationsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlC
     }
 }
 
+std::string formatCountdownMmSs(int totalSec) {
+    const int clamped = std::max(0, totalSec);
+    const int mm = clamped / 60;
+    const int ss = clamped % 60;
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", mm, ss);
+    return std::string(buf);
+}
+
+void buildFocusClipboardPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                             const ThemeTokens& theme, bool twoCol, std::string_view locale) {
+    const auto& s = state.store.settings();
+    const auto& ft = state.live.focusTimer;
+    const int todayFocusMin = static_cast<int>(ft.todayFocusMs / 60000.0);
+
+    // 1. Page Header
+    {
+        LayoutItem hdr{};
+        hdr.id = "page_header";
+        hdr.kind = LayoutItemKind::PageHeader;
+        hdr.title = tr(locale, "cc.nav.focus_clipboard", "专注与剪贴板");
+        hdr.subtitle = "番茄钟专注节律、剪贴板历史、拖放文件中转架与日历待办同步";
+        hdr.badge = ft.running ? "专注计时中" : ("今日专注 " + std::to_string(todayFocusMin) + " 分钟");
+        hdr.active = ft.running;
+        YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
+        YGNodeStyleSetHeight(n, 46.0f);
+    }
+
+    // 2. Top 2-Column Row: Pomodoro Focus Timer (with 12px CircularProgressRing) | Clipboard History
+    YGNodeRef topRow = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(topRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(topRow, YGGutterAll, 14.0f);
+
+    // Left: Pomodoro Focus Timer Card
+    {
+        YGNodeRef focusCard = yb.addChild(topRow);
+        YGNodeStyleSetFlexDirection(focusCard, YGFlexDirectionColumn);
+        setPadding(focusCard, 16.0f, 50.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(focusCard, YGGutterRow, 10.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(focusCard, 1.0f);
+            YGNodeStyleSetFlexBasis(focusCard, 0.0f);
+        }
+        {
+            LayoutItem card{};
+            card.id = "card_focus_timer";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "番茄钟与专注统计";
+            card.subtitle = "与 island-core 实时同步专注周期、倒计时与今日专注时长";
+            card.badge = ft.running ? ("第 " + std::to_string(std::max(1, ft.round)) + "/" +
+                                       std::to_string(std::max(1, ft.rounds)) + " 轮")
+                                    : (std::to_string(state.focusPresetMinutes) + " 分钟预设");
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(focusCard, std::move(card));
+        }
+
+        const int totalSec =
+            (ft.durationSeconds > 0) ? ft.durationSeconds : std::max(60, state.focusPresetMinutes * 60);
+        const int elapsedSec = std::clamp(static_cast<int>(ft.elapsedMs / 1000.0), 0, totalSec);
+        const int remainSec = std::max(0, totalSec - elapsedSec);
+        const float progressPct =
+            totalSec > 0
+                ? std::clamp(static_cast<float>(elapsedSec) * 100.0f / static_cast<float>(totalSec), 0.0f, 100.0f)
+                : 0.0f;
+
+        // Centered 12px M3E CircularProgressRing
+        YGNodeRef ringRow = yb.addChild(focusCard);
+        YGNodeStyleSetFlexDirection(ringRow, YGFlexDirectionRow);
+        YGNodeStyleSetJustifyContent(ringRow, YGJustifyCenter);
+        YGNodeStyleSetAlignItems(ringRow, YGAlignCenter);
+        {
+            LayoutItem ring{};
+            ring.id = "ring_focus_progress";
+            ring.kind = LayoutItemKind::CircularProgressRing;
+            ring.title = "番茄钟进度";
+            ring.value = progressPct;
+            ring.minValue = 0.0f;
+            ring.maxValue = 100.0f;
+            ring.valueText = formatCountdownMmSs(remainSec);
+            ring.subtitle = ft.running ? (ft.phase == "rest" ? "休息中" : "专注中")
+                                       : (ft.finished ? "本轮已完成" : "就绪 · 点击开始");
+            ring.active = ft.running;
+            ring.tabularNumerals = true;
+            YGNodeRef rn = yb.addBoundChild(ringRow, std::move(ring));
+            YGNodeStyleSetWidth(rn, 152.0f);
+            YGNodeStyleSetHeight(rn, 152.0f);
+        }
+
+        // Preset selector (15 / 25 / 45 / 60 min)
+        {
+            int presetIdx = 1;
+            if (state.focusPresetMinutes <= 15)
+                presetIdx = 0;
+            else if (state.focusPresetMinutes <= 25)
+                presetIdx = 1;
+            else if (state.focusPresetMinutes <= 45)
+                presetIdx = 2;
+            else
+                presetIdx = 3;
+
+            LayoutItem seg{};
+            seg.id = "seg_focus_preset";
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = "专注时长预设";
+            seg.options = {"15 分", "25 分", "45 分", "60 分"};
+            seg.selectedIndex = presetIdx;
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef n = yb.addBoundChild(focusCard, std::move(seg));
+            YGNodeStyleSetHeight(n, 54.0f);
+        }
+
+        // M3E SplitButton: Primary Start/Pause, Secondary Reset
+        {
+            YGNodeRef actRow = yb.addChild(focusCard);
+            YGNodeStyleSetFlexDirection(actRow, YGFlexDirectionRow);
+            YGNodeStyleSetJustifyContent(actRow, YGJustifyCenter);
+            LayoutItem splitBtn{};
+            splitBtn.id = "btn_focus_start_pause";
+            splitBtn.splitSecondaryId = "btn_focus_reset";
+            splitBtn.kind = LayoutItemKind::SplitButton;
+            splitBtn.interactive = true;
+            splitBtn.title = ft.running ? "暂停专注" : "开始专注";
+            splitBtn.subtitle = "重置";
+            splitBtn.icon = ft.running ? IconId::Pause : IconId::Play;
+            splitBtn.active = true;
+            splitBtn.radius = theme.radii.buttonPill;
+            YGNodeRef bn = yb.addBoundChild(actRow, std::move(splitBtn));
+            YGNodeStyleSetWidth(bn, 196.0f);
+            YGNodeStyleSetHeight(bn, 38.0f);
+        }
+
+        // Compact stats mini row
+        YGNodeRef statsRow = yb.addChild(focusCard);
+        YGNodeStyleSetFlexDirection(statsRow, YGFlexDirectionRow);
+        YGNodeStyleSetGap(statsRow, YGGutterColumn, 10.0f);
+        {
+            LayoutItem c1{};
+            c1.id = "stat_focus_today";
+            c1.kind = LayoutItemKind::StatusMiniCard;
+            c1.title = "今日专注";
+            c1.valueText = std::to_string(todayFocusMin) + " 分钟";
+            c1.icon = IconId::Clock;
+            c1.active = todayFocusMin > 0;
+            c1.radius = theme.radii.innerTile;
+            YGNodeRef n1 = yb.addBoundChild(statsRow, std::move(c1));
+            YGNodeStyleSetFlexGrow(n1, 1.0f);
+            YGNodeStyleSetFlexBasis(n1, 0.0f);
+            YGNodeStyleSetHeight(n1, 74.0f);
+
+            LayoutItem c2{};
+            c2.id = "stat_focus_round";
+            c2.kind = LayoutItemKind::StatusMiniCard;
+            c2.title = "当前轮次";
+            c2.valueText = std::to_string(std::max(1, ft.round)) + " / " + std::to_string(std::max(1, ft.rounds));
+            c2.icon = IconId::Sparkles;
+            c2.active = ft.running;
+            c2.radius = theme.radii.innerTile;
+            YGNodeRef n2 = yb.addBoundChild(statsRow, std::move(c2));
+            YGNodeStyleSetFlexGrow(n2, 1.0f);
+            YGNodeStyleSetFlexBasis(n2, 0.0f);
+            YGNodeStyleSetHeight(n2, 74.0f);
+        }
+
+        {
+            LayoutItem sw{};
+            sw.id = "sw_app_mono_digits";
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = "等宽数字防抖动";
+            sw.subtitle = "倒计时与番茄钟跳秒时保持数字对齐";
+            sw.active = s.timerMonoDigits;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(focusCard, std::move(sw));
+            YGNodeStyleSetHeight(n, 40.0f);
+        }
+        {
+            LayoutItem sw{};
+            sw.id = "sw_ext_todo";
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = "待办日程提醒";
+            sw.subtitle = "到期任务自动上岛并同步记录到本地收件箱";
+            sw.active = s.todoRemindersEnabled;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(focusCard, std::move(sw));
+            YGNodeStyleSetHeight(n, 40.0f);
+        }
+    }
+
+    // Right: Clipboard History Card
+    appendClipboardCard(yb, topRow, state, theme, twoCol);
+
+    // 3. Bottom 2-Column Row: File Shelf | External Calendar & Todo Sync
+    YGNodeRef botRow = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(botRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(botRow, YGGutterAll, 14.0f);
+    appendFileShelfCard(yb, botRow, state, theme, twoCol);
+    appendCalendarSyncCard(yb, botRow, state, theme, twoCol);
+}
+
+void buildNotificationsDevicesPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                                   const ThemeTokens& theme, bool twoCol, std::string_view locale) {
+    const auto& s = state.store.settings();
+    const int unreadCount =
+        std::max(state.live.unreadNotificationCount, countUnreadInboxItems(state.live.notificationHistory));
+
+    // 1. Page Header
+    {
+        LayoutItem hdr{};
+        hdr.id = "page_header";
+        hdr.kind = LayoutItemKind::PageHeader;
+        hdr.title = tr(locale, "cc.nav.notifications_devices", "通知与设备");
+        hdr.subtitle = "通知转发与过滤规则、蓝牙与外设提醒、IM 消息聚合及统一未读收件箱";
+        if (s.pauseNotifications) {
+            hdr.badge = "免打扰已开启";
+            hdr.active = false;
+        } else if (!s.notificationsEnabled) {
+            hdr.badge = "通知接管已暂停";
+            hdr.active = false;
+        } else {
+            hdr.badge =
+                unreadCount > 0 ? ("实时监听 · " + std::to_string(unreadCount) + " 条未读") : "实时监听 · 全部已读";
+            hdr.active = true;
+        }
+        YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
+        YGNodeStyleSetHeight(n, 46.0f);
+    }
+
+    // 2. Top Status Overview Card
+    appendNotifOverviewCard(yb, contentCol, state, theme, twoCol);
+
+    // 3. 2-Column Row: Notification Rules | Devices & System Hints
+    YGNodeRef midRow = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(midRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(midRow, YGGutterAll, 14.0f);
+    appendNotifRulesCard(yb, midRow, state, theme, twoCol, locale);
+
+    {
+        YGNodeRef devCard = yb.addChild(midRow);
+        YGNodeStyleSetFlexDirection(devCard, YGFlexDirectionColumn);
+        setPadding(devCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(devCard, YGGutterRow, 8.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(devCard, 1.0f);
+            YGNodeStyleSetFlexBasis(devCard, 0.0f);
+        }
+        {
+            LayoutItem card{};
+            card.id = "card_devices_reminders";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "设备连接与系统提示";
+            card.subtitle = "蓝牙音频、电源充电、天气与系统提示上岛策略";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(devCard, std::move(card));
+        }
+        auto addSwitch = [&](std::string id, std::string title, std::string sub, bool active) {
+            LayoutItem sw{};
+            sw.id = std::move(id);
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = std::move(title);
+            sw.subtitle = std::move(sub);
+            sw.active = active;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(devCard, std::move(sw));
+            YGNodeStyleSetHeight(n, 42.0f);
+        };
+        addSwitch("sw_device_reminders", "外设与蓝牙连接提醒", "耳机、键鼠电量变化与蓝牙接入时在灵动岛提示",
+                  s.deviceRemindersEnabled);
+        addSwitch("sw_system_hints", "系统状态快捷提示", "音量、亮度、大小写切换与电源接入轻提示",
+                  s.systemStateHintsEnabled);
+        addSwitch("sw_ext_weather", "天气预警与早晚摘要", "灵动岛同步展示实时天气变化与极端天气提醒",
+                  s.weatherAlertsEnabled);
+        addSwitch("sw_sys_alert_autodismiss", "提醒自动收起", "通知与设备提示到期后自动折叠回胶囊",
+                  s.alertAutoDismissEnabled);
+    }
+
+    // 4. IM Aggregator + Unread Inbox + Mailbox/Notification History
+    appendImAggregatorCard(yb, contentCol, state, theme, locale);
+    appendUnreadInboxCard(yb, contentCol, state, theme);
+    appendMailboxInboxCard(yb, contentCol, state, theme, locale);
+}
+
+void buildAiQuotaPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state, const ThemeTokens& theme,
+                      bool twoCol, std::string_view locale) {
+    const auto& s = state.store.settings();
+
+    // 1. Page Header
+    {
+        LayoutItem hdr{};
+        hdr.id = "page_header";
+        hdr.kind = LayoutItemKind::PageHeader;
+        hdr.title = tr(locale, "cc.nav.ai_quota", "AI 额度");
+        hdr.subtitle = "覆盖全部 28 个 AI 提供商与本地编码 Agent 会话追踪 · 凭据经 DPAPI 加密保护";
+        hdr.badge =
+            s.aiQuotaMonitor.enabled ? ("监控中 · " + std::to_string(quotaProviderCatalog().size()) + " 源") : "已待机";
+        hdr.active = s.aiQuotaMonitor.enabled;
+        YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
+        YGNodeStyleSetHeight(n, 46.0f);
+    }
+
+    // 2. 2-Column Bento Grid: Left = AI Quota Monitor (28 providers), Right = Custom Source + Live AI Session Monitor
+    YGNodeRef mainRow = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(mainRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(mainRow, YGGutterAll, 14.0f);
+
+    YGNodeRef leftCol = yb.addChild(mainRow);
+    YGNodeStyleSetFlexDirection(leftCol, YGFlexDirectionColumn);
+    YGNodeStyleSetGap(leftCol, YGGutterRow, 14.0f);
+    if (twoCol) {
+        YGNodeStyleSetFlexGrow(leftCol, 1.08f);
+        YGNodeStyleSetFlexBasis(leftCol, 0.0f);
+    }
+    appendAiQuotaCard(yb, leftCol, state, theme);
+
+    YGNodeRef rightCol = yb.addChild(mainRow);
+    YGNodeStyleSetFlexDirection(rightCol, YGFlexDirectionColumn);
+    YGNodeStyleSetGap(rightCol, YGGutterRow, 14.0f);
+    if (twoCol) {
+        YGNodeStyleSetFlexGrow(rightCol, 1.0f);
+        YGNodeStyleSetFlexBasis(rightCol, 0.0f);
+    }
+    appendQuotaCustomSourceCard(yb, rightCol, state, theme, false, locale);
+    appendAiSessionMonitorCard(yb, rightCol, state, theme);
+}
+
+void buildMailVerifyPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                         const ThemeTokens& theme, bool twoCol, std::string_view locale) {
+    const auto& s = state.store.settings();
+
+    // 1. Page Header
+    {
+        LayoutItem hdr{};
+        hdr.id = "page_header";
+        hdr.kind = LayoutItemKind::PageHeader;
+        hdr.title = tr(locale, "cc.nav.mail_verify", "邮箱验证");
+        hdr.subtitle = "只读 IMAP 邮箱监听、验证码自动提取与一键复制上岛";
+        hdr.badge = s.verificationCodeEnabled ? "验证码提取已开启" : "已关闭";
+        hdr.active = s.verificationCodeEnabled || s.mailExtensionEnabled;
+        YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
+        YGNodeStyleSetHeight(n, 46.0f);
+    }
+
+    // 2. 2-Column Row: OTP & Mail Extension Controls | IMAP Account Credentials
+    YGNodeRef mainRow = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(mainRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(mainRow, YGGutterAll, 14.0f);
+
+    {
+        YGNodeRef otpCard = yb.addChild(mainRow);
+        YGNodeStyleSetFlexDirection(otpCard, YGFlexDirectionColumn);
+        setPadding(otpCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(otpCard, YGGutterRow, 10.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(otpCard, 1.0f);
+            YGNodeStyleSetFlexBasis(otpCard, 0.0f);
+        }
+        {
+            LayoutItem card{};
+            card.id = "card_mail_otp";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "邮箱扩展与验证码提取";
+            card.subtitle = "自动识别新邮件与通知中的 4-8 位验证码并一键复制";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(otpCard, std::move(card));
+        }
+
+        auto addSwitch = [&](std::string id, std::string title, std::string sub, bool active) {
+            LayoutItem sw{};
+            sw.id = std::move(id);
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = std::move(title);
+            sw.subtitle = std::move(sub);
+            sw.active = active;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(otpCard, std::move(sw));
+            YGNodeStyleSetHeight(n, 42.0f);
+        };
+        addSwitch("sw_ext_mail", "本地邮箱扩展", "只读连接已加密 IMAP 账户，凭据永不以明文暴露",
+                  s.mailExtensionEnabled);
+        addSwitch("sw_ext_otp", "验证码自动提取上岛", "识别新邮件与通知中的验证码并一键复制",
+                  s.verificationCodeEnabled);
+
+        // Recent OTP / Mail messages preview
+        int shown = 0;
+        for (const auto& m : state.live.notificationHistory) {
+            const bool isMailOrOtp =
+                (m.kind == "notice" || m.appId.find("mail") != std::string::npos ||
+                 m.title.find("验证") != std::string::npos || m.body.find("验证") != std::string::npos ||
+                 m.title.find("OTP") != std::string::npos || m.title.find("Code") != std::string::npos);
+            if (!isMailOrOtp) continue;
+            LayoutItem row{};
+            row.id = "inbox_item_" + m.id;
+            row.kind = LayoutItemKind::InboxMessageRow;
+            row.interactive = true;
+            row.title = m.title.empty() ? m.appName : m.title;
+            row.subtitle = m.body;
+            row.badge = m.clock.empty() ? "邮件" : m.clock;
+            row.active = m.unread;
+            row.icon = IconId::Mail;
+            row.radius = 12.0f;
+            YGNodeRef rn = yb.addBoundChild(otpCard, std::move(row));
+            YGNodeStyleSetHeight(rn, 54.0f);
+            if (++shown >= 4) break;
+        }
+        if (shown == 0) {
+            LayoutItem emptyRow{};
+            emptyRow.id = "mail_otp_empty";
+            emptyRow.kind = LayoutItemKind::QuotaSourceRow;
+            emptyRow.title = "暂无近期验证码记录";
+            emptyRow.subtitle = "配置右侧 IMAP 账户并开启开关后，新验证码将自动提取上岛";
+            emptyRow.badge = s.verificationCodeEnabled ? "监听中" : "待启用";
+            emptyRow.value = s.verificationCodeEnabled ? 100.0f : 0.0f;
+            emptyRow.active = s.verificationCodeEnabled;
+            emptyRow.icon = IconId::Mail;
+            emptyRow.radius = 12.0f;
+            YGNodeRef en = yb.addBoundChild(otpCard, std::move(emptyRow));
+            YGNodeStyleSetHeight(en, 52.0f);
+        }
+    }
+
+    appendImapCredentialsCard(yb, mainRow, state, theme, twoCol, locale);
+}
+
+void buildHealthRemindersPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
+                              const ThemeTokens& theme, bool twoCol, std::string_view locale) {
+    const auto& s = state.store.settings();
+    const int goalMl = std::max(500, s.reminderPlugins.hydrationGoalMl);
+    const int drankMl = std::max(0, state.live.hydrationDrankMl);
+    const float hydrationPct =
+        std::clamp(static_cast<float>(drankMl) * 100.0f / static_cast<float>(goalMl), 0.0f, 100.0f);
+
+    // 1. Page Header
+    {
+        LayoutItem hdr{};
+        hdr.id = "page_header";
+        hdr.kind = LayoutItemKind::PageHeader;
+        hdr.title = tr(locale, "cc.nav.health_reminders", "健康提醒");
+        hdr.subtitle = "喝水打卡进度环、饮水目标调节与久坐活动拉伸提醒";
+        hdr.badge = std::to_string(drankMl) + " / " + std::to_string(goalMl) + " mL";
+        hdr.active = s.reminderPlugins.hydrationEnabled || s.reminderPlugins.sedentaryEnabled;
+        YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
+        YGNodeStyleSetHeight(n, 46.0f);
+    }
+
+    auto addSwitch = [&](YGNodeRef p, std::string id, std::string title, std::string sub, bool active) {
+        LayoutItem sw{};
+        sw.id = std::move(id);
+        sw.kind = LayoutItemKind::SwitchRow;
+        sw.interactive = true;
+        sw.title = std::move(title);
+        sw.subtitle = std::move(sub);
+        sw.active = active;
+        sw.radius = 12.0f;
+        YGNodeRef n = yb.addBoundChild(p, std::move(sw));
+        YGNodeStyleSetHeight(n, 42.0f);
+    };
+
+    auto addSlider = [&](YGNodeRef p, std::string id, std::string title, IconId icon, float val, float minV, float maxV,
+                         std::string valText) {
+        LayoutItem sl{};
+        sl.id = std::move(id);
+        sl.kind = LayoutItemKind::ThickSlider;
+        sl.interactive = true;
+        sl.title = std::move(title);
+        sl.icon = icon;
+        sl.value = val;
+        sl.minValue = minV;
+        sl.maxValue = maxV;
+        sl.valueText = std::move(valText);
+        sl.radius = theme.radii.sliderTrack;
+        YGNodeRef n = yb.addBoundChild(p, std::move(sl));
+        YGNodeStyleSetHeight(n, 46.0f);
+    };
+
+    // 2. 2-Column Bento Row: Hydration Card (with 12px CircularProgressRing) | Sedentary Card
+    YGNodeRef mainRow = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(mainRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(mainRow, YGGutterAll, 14.0f);
+
+    // Left: Hydration Card
+    {
+        YGNodeRef hydCard = yb.addChild(mainRow);
+        YGNodeStyleSetFlexDirection(hydCard, YGFlexDirectionColumn);
+        setPadding(hydCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(hydCard, YGGutterRow, 10.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(hydCard, 1.0f);
+            YGNodeStyleSetFlexBasis(hydCard, 0.0f);
+        }
+        {
+            LayoutItem card{};
+            card.id = "card_health_hydration";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "喝水打卡与目标进度";
+            card.subtitle = "点击打卡即时记录饮水量，并与灵动岛提醒周期联动";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(hydCard, std::move(card));
+        }
+
+        // Centered 12px CircularProgressRing for hydration progress
+        YGNodeRef ringRow = yb.addChild(hydCard);
+        YGNodeStyleSetFlexDirection(ringRow, YGFlexDirectionRow);
+        YGNodeStyleSetJustifyContent(ringRow, YGJustifyCenter);
+        YGNodeStyleSetAlignItems(ringRow, YGAlignCenter);
+        {
+            LayoutItem ring{};
+            ring.id = "ring_hydration_progress";
+            ring.kind = LayoutItemKind::CircularProgressRing;
+            ring.title = "今日饮水进度";
+            ring.value = hydrationPct;
+            ring.minValue = 0.0f;
+            ring.maxValue = 100.0f;
+            ring.valueText = std::to_string(drankMl) + " mL";
+            ring.subtitle = "目标 " + std::to_string(goalMl) + " mL";
+            ring.active = s.reminderPlugins.hydrationEnabled;
+            ring.tabularNumerals = true;
+            YGNodeRef rn = yb.addBoundChild(ringRow, std::move(ring));
+            YGNodeStyleSetWidth(rn, 148.0f);
+            YGNodeStyleSetHeight(rn, 148.0f);
+        }
+
+        addSwitch(hydCard, "sw_rem_hydration", "启用喝水提醒",
+                  "今日已饮 " + std::to_string(drankMl) + " / " + std::to_string(goalMl) + " mL",
+                  s.reminderPlugins.hydrationEnabled);
+
+        {
+            YGNodeRef actRow = yb.addChild(hydCard);
+            YGNodeStyleSetFlexDirection(actRow, YGFlexDirectionRow);
+            YGNodeStyleSetAlignItems(actRow, YGAlignFlexEnd);
+            YGNodeStyleSetGap(actRow, YGGutterColumn, 10.0f);
+
+            LayoutItem seg{};
+            seg.id = "seg_rem_hydration_min";
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = "喝水提醒周期";
+            seg.options = {"30分", "45分", "60分", "90分"};
+            seg.selectedIndex = reminderMinutesIndex(s.reminderPlugins.hydrationMinutes);
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef sn = yb.addBoundChild(actRow, std::move(seg));
+            YGNodeStyleSetFlexGrow(sn, 1.0f);
+            YGNodeStyleSetFlexBasis(sn, 0.0f);
+            YGNodeStyleSetHeight(sn, 54.0f);
+
+            LayoutItem drinkBtn{};
+            drinkBtn.id = "btn_hydration_drink";
+            drinkBtn.kind = LayoutItemKind::HeroActionButton;
+            drinkBtn.interactive = true;
+            drinkBtn.title = "+" + std::to_string(s.reminderPlugins.hydrationServingMl) + "mL";
+            drinkBtn.icon = IconId::Droplet;
+            drinkBtn.active = true;
+            drinkBtn.radius = theme.radii.buttonPill;
+            YGNodeRef bn = yb.addBoundChild(actRow, std::move(drinkBtn));
+            YGNodeStyleSetWidth(bn, 106.0f);
+            YGNodeStyleSetHeight(bn, 38.0f);
+        }
+
+        addSlider(hydCard, "slider_hydration_goal", "每日饮水目标", IconId::Droplet, static_cast<float>(goalMl), 500.0f,
+                  4000.0f, std::to_string(goalMl) + " mL");
+        addSlider(hydCard, "slider_hydration_serving", "单次打卡水量", IconId::Heart,
+                  static_cast<float>(s.reminderPlugins.hydrationServingMl), 50.0f, 500.0f,
+                  std::to_string(s.reminderPlugins.hydrationServingMl) + " mL");
+    }
+
+    // Right: Sedentary Reminder Card
+    {
+        YGNodeRef sedCard = yb.addChild(mainRow);
+        YGNodeStyleSetFlexDirection(sedCard, YGFlexDirectionColumn);
+        setPadding(sedCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(sedCard, YGGutterRow, 10.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(sedCard, 1.0f);
+            YGNodeStyleSetFlexBasis(sedCard, 0.0f);
+        }
+        {
+            LayoutItem card{};
+            card.id = "card_health_sedentary";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "久坐提醒与护眼节律";
+            card.subtitle = "连续办公达到设定时长后在灵动岛弹出轻柔活动提示";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(sedCard, std::move(card));
+        }
+
+        addSwitch(sedCard, "sw_rem_sedentary", "启用久坐提醒", "定时提醒起身活动、拉伸肩颈并远眺护眼",
+                  s.reminderPlugins.sedentaryEnabled);
+
+        {
+            LayoutItem seg{};
+            seg.id = "seg_rem_sedentary_min";
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = "久坐提醒周期";
+            seg.options = {"30分", "45分", "60分", "90分"};
+            seg.selectedIndex = reminderMinutesIndex(s.reminderPlugins.sedentaryMinutes);
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef n = yb.addBoundChild(sedCard, std::move(seg));
+            YGNodeStyleSetHeight(n, 54.0f);
+        }
+
+        addSwitch(sedCard, "sw_sys_alert_autodismiss", "提醒自动收起", "健康提醒到期后自动折叠，不遮挡工作区",
+                  s.alertAutoDismissEnabled);
+    }
+}
+
 void buildSystemPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state, const ThemeTokens& theme,
                      bool twoCol, std::string_view locale) {
     const auto& s = state.store.settings();
@@ -3897,6 +4526,22 @@ void buildSystemPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
         addSwitch("sw_sys_reduce_motion", "减少动态效果", "保留状态反馈，减弱弹性与位移动画", s.reduceMotion);
         addSwitch("sw_sys_alert_autodismiss", "提醒自动收起", "通知与系统提示到期后自动折叠",
                   s.alertAutoDismissEnabled);
+        addSwitch("sw_high_contrast", "高对比度色彩增强", "强化动态取色文字与描边对比度以提升可读性",
+                  s.dynamicColorHighContrast);
+
+        {
+            LayoutItem seg{};
+            seg.id = "seg_settings_theme";
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = "界面主题模式";
+            seg.options = {"浅色", "深色", "跟随系统"};
+            seg.selectedIndex = settingsThemeIndex(s.settingsTheme);
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef n = yb.addBoundChild(col, std::move(seg));
+            YGNodeStyleSetHeight(n, 58.0f);
+            YGNodeStyleSetMargin(n, YGEdgeTop, 4.0f);
+        }
 
         {
             LayoutItem seg{};
@@ -4460,6 +5105,20 @@ void localizeStringForEnglish(std::string& s) {
 
     // 3. Common dynamic pattern replacements (units, counts, prefixes) for English locale
     static const std::pair<std::string_view, std::string_view> kReplacements[] = {
+        {"实时预览灵动岛形态，一站调节交互、光学材质、多屏与插件",
+         "Live island preview with interaction, optical material, multi-monitor & plugin controls"},
+        {"番茄钟专注节律、剪贴板历史、拖放文件中转架与日历待办同步",
+         "Pomodoro focus rhythm, clipboard history, drag-drop file shelf & calendar sync"},
+        {"实时媒体控制、专辑封面氛围光效与桌面歌词字体排版",
+         "Live media transport, album ambient glow & desktop lyrics typography"},
+        {"通知转发与过滤规则、蓝牙与外设提醒、IM 消息聚合及统一未读收件箱",
+         "Notification rules, Bluetooth/device alerts, IM aggregator & unified unread inbox"},
+        {"覆盖全部 28 个 AI 提供商与本地编码 Agent 会话追踪 · 凭据经 DPAPI 加密保护",
+         "Covers all 28 AI providers & local coding agent sessions · DPAPI-encrypted credentials"},
+        {"只读 IMAP 邮箱监听、验证码自动提取与一键复制上岛",
+         "Read-only IMAP watcher, automatic OTP extraction & one-click island copy"},
+        {"喝水打卡进度环、饮水目标调节与久坐活动拉伸提醒",
+         "Hydration check-in ring, daily intake goal & sedentary stretch reminders"},
         {"当前桌面共 ", "Desktop has "},
         {" 个组件（", " widgets ("},
         {" 个显示中）· 点击卡片选中编辑参数", " visible) · Click a card to edit"},
@@ -4589,10 +5248,10 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
     const std::string locale = i18n::resolveLocale(state.store.settings().language);
     const bool compactNav = (vw < 640.0f);
     constexpr float kNavWidth = 224.0f;
-    const float padX = compactNav ? 12.0f : 28.0f;
+    const float padX = compactNav ? 12.0f : 22.0f;
     const float contentInnerWidth =
         compactNav ? std::max(280.0f, vw - padX * 2.0f) : std::max(320.0f, vw - kNavWidth - padX * 2.0f);
-    const bool twoCol = !compactNav && (contentInnerWidth >= 680.0f);
+    const bool twoCol = !compactNav && (contentInnerWidth >= 660.0f);
 
     YogaBuilder yb;
     YGNodeRef root = yb.createRoot(vw, vh, compactNav);
@@ -4616,13 +5275,13 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
         YGNodeStyleSetHeight(contentViewport, vh);
     }
 
-    // Inner scrollable content column
+    // Inner scrollable content column (compact 16:10 spacing)
     YGNodeRef contentCol = yb.addChild(contentViewport);
     YGNodeStyleSetFlexDirection(contentCol, YGFlexDirectionColumn);
     YGNodeStyleSetWidthPercent(contentCol, 100.0f);
-    const float padTop = (state.activePage == PageId::IslandCore) ? 18.0f : 22.0f;
-    const float padBot = (state.activePage == PageId::IslandCore) ? 18.0f : 24.0f;
-    const float colGap = (state.activePage == PageId::IslandCore) ? 13.0f : 16.0f;
+    const float padTop = 16.0f;
+    const float padBot = 18.0f;
+    const float colGap = 14.0f;
     setPadding(contentCol, padX, padTop, padX, padBot);
     YGNodeStyleSetGap(contentCol, YGGutterRow, colGap);
 
@@ -4630,20 +5289,29 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
     buildSearchResultsCard(yb, contentCol, state, theme, locale);
 
     switch (state.activePage) {
-    case PageId::Overview:
-        buildOverviewPage(yb, contentCol, state, theme, twoCol);
+    case PageId::Island:
+        buildIslandPage(yb, contentCol, state, theme, twoCol, locale);
         break;
-    case PageId::IslandCore:
-        buildIslandCorePage(yb, contentCol, state, theme, twoCol);
+    case PageId::FocusClipboard:
+        buildFocusClipboardPage(yb, contentCol, state, theme, twoCol, locale);
         break;
     case PageId::Widgets:
         buildWidgetsPage(yb, contentCol, state, theme, twoCol);
         break;
-    case PageId::Appearance:
-        buildAppearancePage(yb, contentCol, state, theme, twoCol);
+    case PageId::MusicLyrics:
+        buildMusicLyricsPage(yb, contentCol, state, theme, twoCol, locale);
         break;
-    case PageId::Integrations:
-        buildIntegrationsPage(yb, contentCol, state, theme, twoCol, locale);
+    case PageId::NotificationsDevices:
+        buildNotificationsDevicesPage(yb, contentCol, state, theme, twoCol, locale);
+        break;
+    case PageId::AiQuota:
+        buildAiQuotaPage(yb, contentCol, state, theme, twoCol, locale);
+        break;
+    case PageId::MailVerify:
+        buildMailVerifyPage(yb, contentCol, state, theme, twoCol, locale);
+        break;
+    case PageId::HealthReminders:
+        buildHealthRemindersPage(yb, contentCol, state, theme, twoCol, locale);
         break;
     case PageId::System:
         buildSystemPage(yb, contentCol, state, theme, twoCol, locale);

@@ -31,6 +31,7 @@ enum class KeyCode {
     Home,
     End,
     SelectAll,
+    SearchFocus,
 };
 
 struct ControllerCallbacks {
@@ -62,6 +63,7 @@ public:
     bool onKeyDown(KeyCode key, bool reverse = false);
     bool onTextInput(std::string_view utf8);
     [[nodiscard]] bool isTextInputFocused() const noexcept;
+    bool focusSearch();
     bool onHotkeyCaptured(std::string_view rawCombo);
 
     void setViewport(float width, float height);
@@ -76,9 +78,16 @@ private:
         std::int32_t viewportHeightQ = 0;
         std::int32_t scrollOffsetYQ = 0;
         std::int32_t textScaleFactorQ = 100;
-        PageId activePage = PageId::Overview;
+        PageId activePage = PageId::Island;
         ThemeMode themeMode = ThemeMode::Light;
         bool highContrast = false;
+        int islandSubTab = 0;
+        int focusPresetMinutes = 25;
+        bool reconnecting = false;
+        bool focusRunning = false;
+        int focusElapsedSec = 0;
+        std::string focusPhase{};
+        int hydrationDrankMl = 0;
         WidgetCategory widgetCategory = WidgetCategory::All;
         InboxFilter inboxFilter = InboxFilter::All;
         bool filterAppsEditingBlacklist = false;

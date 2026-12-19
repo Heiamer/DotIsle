@@ -11,19 +11,28 @@
 namespace dotisle::cc {
 
 enum class PageId {
-    Overview = 0,
-    IslandCore = 1,
-    Widgets = 2,
-    Appearance = 3,
-    Integrations = 4,
-    System = 5,
+    Island = 0,               // 核心: 灵动岛
+    FocusClipboard = 1,       // 核心: 专注与剪贴板
+    Widgets = 2,              // 核心: 桌面组件
+    MusicLyrics = 3,          // 核心: 音乐与歌词
+    NotificationsDevices = 4, // 核心: 通知与设备
+    AiQuota = 5,              // 智能与效率: AI 额度
+    MailVerify = 6,           // 智能与效率: 邮箱验证
+    HealthReminders = 7,      // 智能与效率: 健康提醒
+    System = 8,               // 系统: 系统与更新
 };
 
 struct ControlCenterState {
-    PageId activePage = PageId::Overview;
+    PageId activePage = PageId::Island;
     ThemeMode themeMode = ThemeMode::Light;
     SettingsStore store{};
     IslandLiveSnapshot live{};
+
+    // M3E 9-page sub-view & live interaction state
+    int islandSubTab = 0;        // 0 = 全部, 1 = 外观与材质, 2 = 多屏与插件
+    int focusPresetMinutes = 25; // 15 / 25 / 45 / 60
+    bool reconnecting = false;
+    std::string highlightedCardId;
 
     // Desktop Widgets page state (Phase 2)
     WidgetCategory widgetCategory = WidgetCategory::All;
@@ -54,7 +63,7 @@ struct ControlCenterState {
     float scrollOffsetY = 0.0f;
     float maxScrollY = 0.0f;
     float viewportWidth = 1200.0f;
-    float viewportHeight = 780.0f;
+    float viewportHeight = 760.0f;
 
     // Accessibility state (Windows High Contrast & TextScaleFactor)
     bool highContrast = false;

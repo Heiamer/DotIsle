@@ -161,10 +161,11 @@ int main() {
         CC_CHECK(verifyStore.loadFromFile(settingsPath));
         CC_CHECK(verifyStore.settings().language == "en-US");
 
-        // Verify all 6 pages render English nav & page headers without CJK
+        // Verify all 9 pages render English nav & page headers without CJK
         const PageId allPages[] = {
-            PageId::Overview,   PageId::IslandCore,   PageId::Widgets,
-            PageId::Appearance, PageId::Integrations, PageId::System,
+            PageId::Island,      PageId::FocusClipboard,       PageId::Widgets,
+            PageId::MusicLyrics, PageId::NotificationsDevices, PageId::AiQuota,
+            PageId::MailVerify,  PageId::HealthReminders,      PageId::System,
         };
         for (PageId p : allPages) {
             state.activePage = p;

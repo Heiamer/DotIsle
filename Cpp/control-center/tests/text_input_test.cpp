@@ -96,7 +96,7 @@ int main() {
     ControlCenterState state{};
     state.viewportWidth = 1200.0f;
     state.viewportHeight = 2400.0f;
-    state.activePage = PageId::Overview;
+    state.activePage = PageId::Island;
 
     RuntimeBridge bridge(
         state,
@@ -137,8 +137,8 @@ int main() {
     CC_CHECK(ctrl.onKeyDown(KeyCode::Escape));
     CC_CHECK(state.searchInput.value.empty());
 
-    // 3B. Custom Notification Filter App workflow on Integrations page
-    state.activePage = PageId::Integrations;
+    // 3B. Custom Notification Filter App workflow on NotificationsDevices page
+    state.activePage = PageId::NotificationsDevices;
     CC_CHECK(clickItem("input_notif_custom_app"));
     CC_CHECK(ctrl.onTextInput("Slack.exe"));
     CC_CHECK(ctrl.onKeyDown(KeyCode::Enter));
@@ -150,6 +150,7 @@ int main() {
     }
 
     // 3C. Custom AI Quota API Source workflow (no plaintext API key persisted on disk!)
+    state.activePage = PageId::AiQuota;
     CC_CHECK(clickItem("input_quota_source_name"));
     CC_CHECK(ctrl.onTextInput("My Relay"));
     CC_CHECK(clickItem("input_quota_source_endpoint"));
@@ -165,6 +166,7 @@ int main() {
     CC_CHECK(!state.store.settings().aiQuotaSources[0].maskedCredential.empty());
 
     // 3D. IMAP Account Credentials workflow (no plaintext password persisted on disk!)
+    state.activePage = PageId::MailVerify;
     CC_CHECK(clickItem("input_imap_server"));
     CC_CHECK(ctrl.onTextInput("imap.example.com:993"));
     CC_CHECK(clickItem("input_imap_address"));
@@ -187,6 +189,7 @@ int main() {
     CC_CHECK(rawDisk.find("Slack.exe") != std::string::npos);
 
     // Verify remove button deletes custom quota source
+    state.activePage = PageId::AiQuota;
     const std::string customSrcId = state.store.settings().aiQuotaSources[0].id;
     CC_CHECK(clickItem("btn_quota_remove_" + customSrcId));
     CC_CHECK(state.store.settings().aiQuotaSources.empty());
@@ -195,7 +198,7 @@ int main() {
     state.viewportWidth = 320.0f;
     state.viewportHeight = 640.0f;
     state.searchInput.setText("quota");
-    for (PageId p : {PageId::Integrations, PageId::System}) {
+    for (PageId p : {PageId::NotificationsDevices, PageId::AiQuota, PageId::MailVerify, PageId::System}) {
         state.activePage = p;
         const auto narrowTree = computeLayout(state, makeTheme(ThemeMode::Light));
         for (const auto& item : narrowTree.items) {

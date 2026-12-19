@@ -206,7 +206,7 @@ void testControllerAndLayoutSignature() {
     using namespace dotisle::cc;
 
     ControlCenterState state{};
-    state.activePage = PageId::IslandCore;
+    state.activePage = PageId::FocusClipboard;
     state.viewportWidth = 1200.0f;
     state.viewportHeight = 1600.0f;
     state.live.clipboard.totalCount = 5;
@@ -248,8 +248,8 @@ void testControllerAndLayoutSignature() {
     require(state.live.fileShelf.count == 0, "btn_shelf_clear zeroed count");
     require(emittedCmds.back() == "shelfClear", "btn_shelf_clear emitted shelfClear");
 
-    // Switch to Integrations page and verify Unread Inbox card
-    state.activePage = PageId::Integrations;
+    // Switch to NotificationsDevices page and verify Unread Inbox card
+    state.activePage = PageId::NotificationsDevices;
     state.viewportHeight = 3300.0f;
     state.live.unreadInbox.totalUnread = 4;
     state.live.unreadInbox.imUnread = 2;

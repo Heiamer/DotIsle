@@ -463,7 +463,9 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
         const bool textFocused = controller_->isTextInputFocused();
-        if (textFocused && ctrlDown && !altDown && wParam == 'A') {
+        if (ctrlDown && !altDown && wParam == 'K') {
+            handled = controller_->onKeyDown(KeyCode::SearchFocus);
+        } else if (textFocused && ctrlDown && !altDown && wParam == 'A') {
             handled = controller_->onKeyDown(KeyCode::SelectAll);
         } else if (textFocused && ctrlDown && !altDown && wParam == 'V') {
             const std::string pasted = readClipboardUtf8(hwnd_);

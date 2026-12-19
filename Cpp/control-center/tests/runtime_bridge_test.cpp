@@ -139,11 +139,16 @@ int main() {
 
     // 2. resolveStartPageId & formatWin32HotkeyCombo (aligned with island-core Shortcut::parse)
     {
-        CC_CHECK(resolveStartPageId("overview") == PageId::Overview);
-        CC_CHECK(resolveStartPageId("island") == PageId::IslandCore);
+        CC_CHECK(resolveStartPageId("overview") == PageId::Island);
+        CC_CHECK(resolveStartPageId("island") == PageId::Island);
+        CC_CHECK(resolveStartPageId("focus") == PageId::FocusClipboard);
         CC_CHECK(resolveStartPageId("widgets") == PageId::Widgets);
-        CC_CHECK(resolveStartPageId("appearance") == PageId::Appearance);
-        CC_CHECK(resolveStartPageId("notifications") == PageId::Integrations);
+        CC_CHECK(resolveStartPageId("music") == PageId::MusicLyrics);
+        CC_CHECK(resolveStartPageId("appearance") == PageId::Island);
+        CC_CHECK(resolveStartPageId("notifications") == PageId::NotificationsDevices);
+        CC_CHECK(resolveStartPageId("ai_quota") == PageId::AiQuota);
+        CC_CHECK(resolveStartPageId("mail") == PageId::MailVerify);
+        CC_CHECK(resolveStartPageId("health") == PageId::HealthReminders);
         CC_CHECK(resolveStartPageId("settings") == PageId::System);
         CC_CHECK(resolveStartPageId("system") == PageId::System);
 
@@ -380,7 +385,7 @@ int main() {
 
         CC_CHECK(state.live.connected);
         CC_CHECK(state.themeMode == ThemeMode::Dark); // SettingsTheme=System + settingsDark=true
-        CC_CHECK(state.activePage == PageId::IslandCore);
+        CC_CHECK(state.activePage == PageId::Island);
         CC_CHECK(state.live.clipboardHotkeyActiveKnown && state.live.clipboardHotkeyActive);
 
         // Server rejects hotkey conflict -> surfaces error into hotkeyConflictMessage
@@ -472,23 +477,31 @@ int main() {
         // 7b. resolvePendingPageRoute covers canonical and legacy deep-link routes
         {
             const auto rTodos = resolvePendingPageRoute("todos");
-            CC_CHECK(rTodos.page == PageId::Integrations && rTodos.inboxFilter == InboxFilter::Todo);
+            CC_CHECK(rTodos.page == PageId::FocusClipboard && rTodos.inboxFilter == InboxFilter::Todo);
             const auto rNotif = resolvePendingPageRoute("notifications");
-            CC_CHECK(rNotif.page == PageId::Integrations && rNotif.inboxFilter == InboxFilter::Notice);
+            CC_CHECK(rNotif.page == PageId::NotificationsDevices && rNotif.inboxFilter == InboxFilter::Notice);
             const auto rFocus = resolvePendingPageRoute("focus");
-            CC_CHECK(rFocus.page == PageId::Integrations && rFocus.inboxFilter == InboxFilter::Timer);
+            CC_CHECK(rFocus.page == PageId::FocusClipboard && rFocus.inboxFilter == InboxFilter::Timer);
             const auto rTimers = resolvePendingPageRoute("timers");
-            CC_CHECK(rTimers.page == PageId::Integrations && rTimers.inboxFilter == InboxFilter::Timer);
+            CC_CHECK(rTimers.page == PageId::FocusClipboard && rTimers.inboxFilter == InboxFilter::Timer);
             const auto rSettings = resolvePendingPageRoute("settings");
             CC_CHECK(rSettings.page == PageId::System && !rSettings.inboxFilter.has_value());
             const auto rIsland = resolvePendingPageRoute("island");
-            CC_CHECK(rIsland.page == PageId::IslandCore);
+            CC_CHECK(rIsland.page == PageId::Island);
             const auto rWidgets = resolvePendingPageRoute("widgets");
             CC_CHECK(rWidgets.page == PageId::Widgets);
+            const auto rMusic = resolvePendingPageRoute("music");
+            CC_CHECK(rMusic.page == PageId::MusicLyrics);
             const auto rAppear = resolvePendingPageRoute("appearance");
-            CC_CHECK(rAppear.page == PageId::Appearance);
+            CC_CHECK(rAppear.page == PageId::Island);
+            const auto rAi = resolvePendingPageRoute("ai");
+            CC_CHECK(rAi.page == PageId::AiQuota);
+            const auto rMail = resolvePendingPageRoute("mail");
+            CC_CHECK(rMail.page == PageId::MailVerify);
+            const auto rHealth = resolvePendingPageRoute("health");
+            CC_CHECK(rHealth.page == PageId::HealthReminders);
             const auto rEmpty = resolvePendingPageRoute("");
-            CC_CHECK(rEmpty.page == PageId::Overview && !rEmpty.inboxFilter.has_value());
+            CC_CHECK(rEmpty.page == PageId::Island && !rEmpty.inboxFilter.has_value());
         }
 
         // 7c. pendingPage consumption -> routes page, invokes showWindow, sends pageSeen, deduplicates requestId
@@ -537,7 +550,7 @@ int main() {
         bool changed = false;
         CC_CHECK(bridge.applyPolledResponse(IpcResponse{true, {}, *deepLinkPayload, false}, &changed));
         CC_CHECK(changed);
-        CC_CHECK(state.activePage == PageId::Integrations);
+        CC_CHECK(state.activePage == PageId::FocusClipboard);
         CC_CHECK(state.inboxFilter == InboxFilter::Todo);
         CC_CHECK(showWindowCalls == 1);
         CC_CHECK(seenAckIds.size() == 1 && seenAckIds[0] == 1001);

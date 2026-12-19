@@ -390,15 +390,46 @@ ControlCenterLaunchOptions parseControlCenterArgs(const std::vector<std::string>
 
 PendingPageRoute resolvePendingPageRoute(std::string_view pendingPage) noexcept {
     const std::string lower = toLowerAscii(pendingPage);
-    if (lower == "island" || lower == "island_core") return {PageId::IslandCore, std::nullopt};
-    if (lower == "widgets") return {PageId::Widgets, std::nullopt};
-    if (lower == "appearance") return {PageId::Appearance, std::nullopt};
-    if (lower == "notifications") return {PageId::Integrations, InboxFilter::Notice};
-    if (lower == "todos") return {PageId::Integrations, InboxFilter::Todo};
-    if (lower == "focus" || lower == "timers") return {PageId::Integrations, InboxFilter::Timer};
-    if (lower == "integrations" || lower == "mailbox") return {PageId::Integrations, InboxFilter::All};
-    if (lower == "settings" || lower == "system") return {PageId::System, std::nullopt};
-    return {PageId::Overview, std::nullopt};
+    if (lower == "overview" || lower == "island" || lower == "island_core" || lower == "appearance" ||
+        lower == "plugins" || lower == "multimonitor") {
+        return {PageId::Island, std::nullopt};
+    }
+    if (lower == "todos") {
+        return {PageId::FocusClipboard, InboxFilter::Todo};
+    }
+    if (lower == "focus" || lower == "timers" || lower == "pomodoro") {
+        return {PageId::FocusClipboard, InboxFilter::Timer};
+    }
+    if (lower == "clipboard" || lower == "shelf" || lower == "calendar" || lower == "focus_clipboard") {
+        return {PageId::FocusClipboard, std::nullopt};
+    }
+    if (lower == "widgets") {
+        return {PageId::Widgets, std::nullopt};
+    }
+    if (lower == "music" || lower == "lyrics" || lower == "music_lyrics") {
+        return {PageId::MusicLyrics, std::nullopt};
+    }
+    if (lower == "notifications") {
+        return {PageId::NotificationsDevices, InboxFilter::Notice};
+    }
+    if (lower == "devices" || lower == "inbox" || lower == "im" || lower == "integrations" ||
+        lower == "notifications_devices") {
+        return {PageId::NotificationsDevices, InboxFilter::All};
+    }
+    if (lower == "ai" || lower == "quota" || lower == "ai_quota" || lower == "ai_sessions") {
+        return {PageId::AiQuota, std::nullopt};
+    }
+    if (lower == "mail" || lower == "mailbox" || lower == "mail_verify" || lower == "otp") {
+        return {PageId::MailVerify, std::nullopt};
+    }
+    if (lower == "health" || lower == "reminders" || lower == "hydration" || lower == "sedentary" ||
+        lower == "health_reminders") {
+        return {PageId::HealthReminders, std::nullopt};
+    }
+    if (lower == "settings" || lower == "system" || lower == "updates" || lower == "hotkeys") {
+        return {PageId::System, std::nullopt};
+    }
+    return {PageId::Island, std::nullopt};
 }
 
 PageId resolveStartPageId(std::string_view startPage) noexcept {
@@ -787,6 +818,18 @@ void RuntimeBridge::handleSettingChanged(std::string_view key, const JsonValue& 
 }
 
 void RuntimeBridge::handleActionCommand(std::string_view command) {
+    if (command == "reconnect") {
+        state_.reconnecting = true;
+        const bool ok = refreshFromServer();
+        state_.reconnecting = false;
+        if (ok) {
+            state_.systemStatusBanner = "已重新连接到灵动岛核心服务";
+        } else {
+            state_.live.connected = false;
+            state_.systemStatusBanner = "未能连接到灵动岛主程序，请确认 LyricIsland.exe 已运行";
+        }
+        return;
+    }
     if (command == "reloadWidgets" || command == "reloadState") {
         if (!refreshFromServer() && !dataDir_.empty()) {
             state_.store.loadFromFile(settingsFilePath());
