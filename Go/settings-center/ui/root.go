@@ -598,9 +598,9 @@ func (a *App) View(c *ui.Context) {
 	t.Accent, t.AccentText = Col(s.Primary), Col(s.OnPrimary)
 	t.AccentHover, t.AccentPressed, t.InactiveAccent = Col(mix(s.Primary, s.OnPrimary, .1)), Col(mix(s.Primary, s.OnPrimary, .1)), Col(s.Primary)
 	t.Border, t.Focus = ui.Transparent, Col(s.Primary)
-	t.Radius, t.Spacing = FieldRadius, 4
+	t.Radius, t.Spacing = FieldRadius, scaledMetric(c, 4)
 	t.DisableAutoDimming = true
-	t.FontSize = 14
+	t.FontSize = scaledSize(c, 14)
 	c.SetTheme(&t)
 
 	// Frame trace: w/h per build, page markers on navigation (debug aid).

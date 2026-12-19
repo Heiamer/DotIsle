@@ -144,10 +144,14 @@ func (a *App) dismissQuickStart60() {
 }
 
 func (a *App) quickStartBanner60(c *ui.Context, t *tokens60, x, y, w float32) float32 {
-	compact := w < 960
+	ts := textScale(c)
+	compact := w/ts < 960
 	h := float32(64)
 	if compact {
 		h = 104
+	}
+	if ts > 1.01 {
+		h = h * (1 + (ts-1)*0.45)
 	}
 	fillAlpha := 0.08
 	borderAlpha := 0.20
@@ -155,15 +159,15 @@ func (a *App) quickStartBanner60(c *ui.Context, t *tokens60, x, y, w float32) fl
 		fillAlpha = 0.16
 		borderAlpha = 0.28
 	}
-	box := ui.Box(c).Key("overview-quick-start-banner").Absolute().Left(x).Top(y).Width(w).Height(h).Radius(12).
+	box := ui.Box(c).Key("overview-quick-start-banner").Absolute().Left(x).Top(y).Width(w).Height(h).Radius(12).Clip().
 		Background(AlphaCol(t.blue, fillAlpha)).Border(1, AlphaCol(t.blue, borderAlpha))
 	box.Children(func() {
 		// Accent dot + title
 		ui.Box(c).Absolute().Left(18).Top(22).Width(8).Height(8).Radius(4).Background(Col(t.blue)).IgnoreInput(true)
-		heading60(c, "快速上手", 32, 16, 14, t.text, 76)
+		heading60(c, "快速上手", 32, 16, 14, t.text, max(float32(60), min(float32(76)*ts, w-48)))
 
 		// Action controls on the right
-		closeX := w - 36
+		closeX := max(float32(0), w-36)
 		closeBtn := ui.ButtonBase(c).Key("quick-start-close").Absolute().Left(closeX).Top(16).Width(26).Height(26).
 			Radius(6).Label("关闭快速上手").Cursor(ui.CursorPointer)
 		if closeBtn.Hovered() {
@@ -176,8 +180,8 @@ func (a *App) quickStartBanner60(c *ui.Context, t *tokens60, x, y, w float32) fl
 
 		dismissW := float32(72)
 		practiceW := float32(84)
-		dismissX := closeX - dismissW - 8
-		practiceX := dismissX - practiceW - 8
+		dismissX := max(float32(0), closeX-dismissW-8)
+		practiceX := max(float32(0), dismissX-practiceW-8)
 		btnTop := float32(16)
 		Button60(c, t, "不再提示", dismissX, btnTop, dismissW, 30, "不再提示", "", 3, true, a.dismissQuickStart60)
 		Button60(c, t, "练习手势", practiceX, btnTop, practiceW, 30, "练习手势", "", 0, true, a.startGestureTutorial)
@@ -196,32 +200,59 @@ func (a *App) quickStartBanner60(c *ui.Context, t *tokens60, x, y, w float32) fl
 			tx := float32(116)
 			avail := practiceX - tx - 12
 			for _, tip := range tips {
-				if tx+tip.w > 116+avail {
+				tipW := tip.w * ts
+				if tx+tipW > 116+avail {
 					break
 				}
 				icon60(c, tip.icon, tx, 24, 15, t.blue)
-				label60(c, tip.text, tx+20, 22, 12.5, t.secondary, 400, tip.w-22)
-				tx += tip.w + 10
+				label60(c, tip.text, tx+20, 22, 12.5, t.secondary, 400, max(float32(20), tipW-22))
+				tx += tipW + 10
 			}
 		} else {
 			tx := float32(18)
 			rowY := float32(58)
+			if ts > 1.01 {
+				rowY = 58 * (1 + (ts-1)*0.35)
+			}
 			for _, tip := range tips {
-				if tx+tip.w > w-16 && tx > 18 {
+				availTipW := w - 16 - tx
+				if availTipW < 60 {
+					break
+				}
+				tipW := min(tip.w*ts, availTipW)
+				if tx+tipW > w-16 && tx > 18 {
 					break
 				}
 				icon60(c, tip.icon, tx, rowY+2, 14, t.blue)
-				label60(c, tip.text, tx+18, rowY, 12, t.secondary, 400, tip.w-20)
-				tx += tip.w + 8
+				label60(c, tip.text, tx+18, rowY, 12, t.secondary, 400, max(float32(20), tipW-20))
+				tx += tipW + 8
 			}
 		}
 	})
 	return h
 }
 
+func overview60Columns(w, ts float32, preferred int) int {
+	if ts < 1 {
+		ts = 1
+	}
+	effW := w / ts
+	cols := preferred
+	if effW < 540 {
+		cols = 1
+	} else if effW < 860 && cols > 2 {
+		cols = 2
+	}
+	if cols < 1 {
+		cols = 1
+	}
+	return cols
+}
+
 func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
+	ts := textScale(c)
 	const gap float32 = 16
 	cursor := y
 	if !a.layout.QuickStartDismissed {
@@ -230,7 +261,13 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 	visible := a.visibleCards60()
 	if len(visible) == 0 {
 		label60(c, "没有显示的概览卡片", x, cursor+18, 14, t.secondary, 400, w)
-		return cursor + 54
+		return cursor + 54*ts
+	}
+	scaleCardH := func(base float32) float32 {
+		if ts <= 1.01 {
+			return base
+		}
+		return base * (1 + (ts-1)*0.45)
 	}
 	if a.homeView60 == 1 {
 		for _, key := range visible {
@@ -238,6 +275,7 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 			if key == "todos" || key == "focus" || key == "calendar" {
 				height = 409
 			}
+			height = scaleCardH(height)
 			a.overviewItem60(c, &t, key, x, cursor, w, height)
 			cursor += height + gap
 		}
@@ -258,18 +296,16 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 				keys = append(keys, key)
 			}
 		}
-		columns := group.columns
-		if w < 760 && columns > 2 {
-			columns = 2
-		}
+		columns := overview60Columns(w, ts, group.columns)
+		rowH := scaleCardH(group.height)
 		for start := 0; start < len(keys); start += columns {
 			end := min(start+columns, len(keys))
 			count := end - start
 			width := (w - float32(count-1)*gap) / float32(count)
 			for index, key := range keys[start:end] {
-				a.overviewItem60(c, &t, key, x+float32(index)*(width+gap), cursor, width, group.height)
+				a.overviewItem60(c, &t, key, x+float32(index)*(width+gap), cursor, width, rowH)
 			}
-			cursor += group.height + gap
+			cursor += rowH + gap
 		}
 	}
 	return cursor - gap
