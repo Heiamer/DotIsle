@@ -180,6 +180,10 @@ type App struct {
 	lastRecordedConnErr        string
 	lastRecordedBackendErr     string
 	diagnosticsExporting       bool
+	islandRecovering           bool
+	islandRecoveryAction       string
+	onLaunchIsland             func(data string) error
+	onWakeIsland               func()
 	DesktopHostHealth          HostHealth
 	OnRetryDesktopHost         func()
 	lastRecordedDesktopTripped bool
