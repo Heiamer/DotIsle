@@ -344,7 +344,7 @@ func (a *App) syncIslandNative60(d *islandDraft60) {
 }
 
 func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
-	Button60(c, t, "重置默认", right-210, 16, 96, 32, "重置默认", "", 1, true, func() {
+	Button60(c, t, "重置默认", right-210, 16, 96, 32, "重置默认", "", 1, !a.islandApplying, func() {
 		d := a.islandDraft
 		d.sizeMode = "classic"
 		d.topGap = 3
@@ -356,7 +356,11 @@ func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
 		d.dirty = true
 		a.islandDraft = d
 	})
-	Button60(c, t, "应用更改", right-106, 16, 106, 32, "应用更改", "", 0, true, a.applyIsland60)
+	applyLabel := "应用更改"
+	if a.islandApplying {
+		applyLabel = "应用中…"
+	}
+	Button60(c, t, "应用更改", right-106, 16, 106, 32, applyLabel, "", 0, a.Connected && !a.islandApplying, a.applyIsland60)
 }
 
 func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
@@ -676,6 +680,9 @@ func (a *App) moveIslandModule60(from, to int) {
 // Apply / reset
 
 func (a *App) applyIsland60() {
+	if a.islandApplying {
+		return
+	}
 	a.ensureIslandDraft60()
 	// An unrelated Apply must not push stale values over a native edit that
 	// arrived since the page opened. Untouched fields follow the latest snapshot;
@@ -715,7 +722,8 @@ func (a *App) applyIsland60() {
 		}
 		localErr = prefs.SaveIslandEditor(filepath.Join(a.Data, "island-editor.json"), saved)
 	}
-	a.islandDraft.dirty = false
+	a.islandApplying = true
+	a.Refresh()
 
 	if a.onRequest != nil {
 		failures, applied := a.sendIslandApply60(updates, quotaSettings, sendQuota, preFailures)
@@ -731,6 +739,7 @@ func (a *App) applyIsland60() {
 		if sendQuota {
 			a.onCommand("aiQuotaConfigure", quotaSettings)
 		}
+		a.islandApplying = false
 		toast := "设置请求已发送；音乐和专注可见性保存在控制中心"
 		if quotaFailure != "" {
 			toast = "设置请求已发送；" + quotaFailure + "；音乐和专注可见性保存在控制中心"
@@ -790,7 +799,7 @@ func (a *App) sendIslandApply60(updates []islandNativeUpdate60, quotaSettings ma
 	for _, update := range updates {
 		reply, err := a.requestIsland60("update", map[string]any{"key": update.key, "value": update.value})
 		if err != nil {
-			failures = append(failures, update.label+"（"+err.Error()+"）")
+			failures = append(failures, update.label+"（"+friendlyTransportReason(err)+"）")
 		} else if reply["success"] != true {
 			failures = append(failures, update.label)
 		} else {
@@ -802,7 +811,7 @@ func (a *App) sendIslandApply60(updates []islandNativeUpdate60, quotaSettings ma
 	}
 	reply, err := a.requestIsland60("aiQuotaConfigure", quotaSettings)
 	if err != nil {
-		failures = append(failures, "AI 额度（"+err.Error()+"）")
+		failures = append(failures, "AI 额度（"+friendlyTransportReason(err)+"）")
 	} else if reply["success"] != true {
 		failures = append(failures, "AI 额度")
 	} else {
@@ -850,9 +859,22 @@ func (a *App) confirmIslandNative60(applied map[string]bool, sent islandDraft60)
 	a.islandDraft = d
 }
 
+func islandDraftMatchesSent60(cur, sent islandDraft60) bool {
+	return cur.sizeMode == sent.sizeMode &&
+		cur.topGap == sent.topGap &&
+		cur.cornerRadius == sent.cornerRadius &&
+		cur.dualSatellite == sent.dualSatellite &&
+		cur.hideFullscreen == sent.hideFullscreen &&
+		maps.Equal(cur.modules, sent.modules) &&
+		slices.Equal(cur.order, sent.order)
+}
+
 func (a *App) finishIslandApply60(failures []string, applied map[string]bool, sent islandDraft60, localErr error) {
+	a.islandApplying = false
 	a.confirmIslandNative60(applied, sent)
-	if len(failures) > 0 || localErr != nil {
+	if len(failures) == 0 && localErr == nil && islandDraftMatchesSent60(a.islandDraft, sent) {
+		a.islandDraft.dirty = false
+	} else {
 		a.islandDraft.dirty = true
 	}
 	const previewOnly = "音乐和专注可见性保存在控制中心"
@@ -860,10 +882,11 @@ func (a *App) finishIslandApply60(failures []string, applied map[string]bool, se
 	case len(failures) == 0 && localErr == nil:
 		a.pushToast("原生设置已应用；" + previewOnly)
 	case len(failures) == 0:
-		a.pushToast("原生设置已应用；本地预览保存失败：" + localErr.Error())
+		a.pushToast("原生设置已应用；本地预览保存失败，请稍后重试")
 	case localErr == nil:
 		a.pushToast("部分原生设置未应用：" + strings.Join(failures, "、") + "；本地预览已保存")
 	default:
-		a.pushToast("部分原生设置未应用：" + strings.Join(failures, "、") + "；本地预览保存失败：" + localErr.Error())
+		a.pushToast("部分原生设置未应用：" + strings.Join(failures, "、") + "；本地预览保存失败")
 	}
+	a.Refresh()
 }
