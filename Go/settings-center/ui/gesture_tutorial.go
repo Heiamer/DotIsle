@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"github.com/egoist/mygo/ui"
 )
@@ -129,7 +130,7 @@ func (a *App) syncGesturePractice(state map[string]any) {
 	} else if t.observed && !t.pending {
 		// A native timeout or desktop lock ended the temporary lesson.
 		t.step, t.index, t.total, t.observed = "", 0, 0, false
-		t.error = "练习已结束，灵动岛已恢复。可以重新开始。"
+		t.error = i18n.Tr("练习已结束，灵动岛已恢复。可以重新开始。")
 	}
 }
 
@@ -150,7 +151,7 @@ func (a *App) gesturePracticeAction(action string) {
 		return
 	}
 	if a.Win == nil || !a.Connected {
-		t.error = "尚未连接到灵动岛，请稍后重试。"
+		t.error = i18n.Tr("尚未连接到灵动岛，请稍后重试。")
 		return
 	}
 	t.pending, t.error = true, ""
@@ -166,9 +167,9 @@ func (a *App) gesturePracticeAction(action string) {
 			}
 			t.pending = false
 			if err != nil {
-				t.error = "未能连接灵动岛，请重试。"
+				t.error = i18n.Tr("未能连接灵动岛，请重试。")
 			} else if reply["success"] != true {
-				t.error = stateString(reply, "操作未成功，请重试。", "message")
+				t.error = i18n.Tr(stateString(reply, "操作未成功，请重试。", "message"))
 			} else if action == "start" {
 				t.applyPractice(reply["practice"])
 			} else {
@@ -220,13 +221,19 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 			panel := ui.Box(c).Absolute().Left((w - pw) / 2).Top(max(float32(16), (h-ph)/2)).Width(pw).Height(ph)
 			modalSurface60(&panel, &colors)
 			panel.Children(func() {
-				heading := "点屿 DotIsle · 灵动岛实操教程"
-				if t.step != "" && t.step != "done" {
-					heading = fmt.Sprintf("点屿实操教程 · 第 %d / %d 步", t.index+1, t.total)
+				heading := i18n.Tr("点屿 DotIsle · 灵动岛实操教程")
+				if t.mandatory && t.step == "" {
+					heading = i18n.Tr("欢迎使用点屿 DotIsle · 首次新手引导（仅提示一次）")
 				}
+				if t.step != "" && t.step != "done" {
+					heading = i18n.Trf("点屿实操教程 · 第 %d / %d 步", t.index+1, t.total)
+				}
+				detailText := i18n.Tr(copy.detail)
+				actionHintText := i18n.Tr(copy.actionHint)
+				proTipText := i18n.Tr(copy.proTip)
 				label60(c, heading, 24, 22, 13, colors.blue, 600, pw-84)
 				closeBtn := ui.ButtonBase(c).Key("gesture-tutorial-close").Absolute().Left(pw - 52).Top(16).Width(28).Height(28).
-					Radius(8).Background(Col(colors.inset)).Label("关闭手势教程").Cursor(ui.CursorPointer)
+					Radius(8).Background(Col(colors.inset)).Label(i18n.Tr("关闭手势教程")).Cursor(ui.CursorPointer)
 				if closeBtn.Hovered() {
 					closeBtn.Background(Col(colors.control))
 				}
@@ -236,7 +243,7 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 				closeBtn.Children(func() { icon60(c, "close", 7, 7, 14, colors.secondary).IgnoreInput(true) })
 				heading60(c, copy.title, 24, 52, 21, colors.text, pw-48)
 				ui.Box(c).Absolute().Left(24).Top(88).Width(pw - 48).Children(func() {
-					ui.Text(c, copy.detail).Font(textFamily60(copy.detail)).FontSize(13).FixedLineHeight(20).TextColor(Col(colors.secondary))
+					ui.Text(c, detailText).Font(textFamily60(detailText)).FontSize(13).FixedLineHeight(20).TextColor(Col(colors.secondary))
 				})
 
 				// 步骤进度条（实操进行中与完成态显示）
@@ -254,22 +261,22 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 				}
 
 				// 卡片 1：核心操作要点
-				if copy.actionHint != "" {
+				if actionHintText != "" {
 					ui.Box(c).Absolute().Left(24).Top(cardTop).Width(pw - 48).Height(68).Radius(12).Background(Col(colors.control)).Children(func() {
 						label60(c, "操作要点", 14, 10, 11.5, colors.blue, 600, pw-76)
 						ui.Box(c).Absolute().Left(14).Top(28).Width(pw - 76).Children(func() {
-							ui.Text(c, copy.actionHint).Font(textFamily60(copy.actionHint)).FontSize(12.5).FixedLineHeight(18).TextColor(Col(colors.text))
+							ui.Text(c, actionHintText).Font(textFamily60(actionHintText)).FontSize(12.5).FixedLineHeight(18).TextColor(Col(colors.text))
 						})
 					})
 					cardTop += 78
 				}
 
 				// 卡片 2：进阶技巧与功能提示
-				if copy.proTip != "" {
+				if proTipText != "" {
 					ui.Box(c).Absolute().Left(24).Top(cardTop).Width(pw - 48).Height(68).Radius(12).Background(AlphaCol(colors.blue, .08)).Children(func() {
 						label60(c, "实用技巧", 14, 10, 11.5, colors.blue, 600, pw-76)
 						ui.Box(c).Absolute().Left(14).Top(28).Width(pw - 76).Children(func() {
-							ui.Text(c, copy.proTip).Font(textFamily60(copy.proTip)).FontSize(12.5).FixedLineHeight(18).TextColor(Col(colors.secondary))
+							ui.Text(c, proTipText).Font(textFamily60(proTipText)).FontSize(12.5).FixedLineHeight(18).TextColor(Col(colors.secondary))
 						})
 					})
 				}

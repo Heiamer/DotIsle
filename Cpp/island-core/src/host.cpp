@@ -1,5 +1,6 @@
 #include "host.h"
 #include "a11y_policy.h"
+#include "i18n.h"
 #include "accessible_palette.h"
 #include <utility>
 #include "handles.h"
@@ -1713,17 +1714,25 @@ struct Host {
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
         const auto& card = *frame.activity;
-        AppendMenuW(menu, MF_STRING, 1, L"展开灵动岛");
-        AppendMenuW(menu, MF_STRING, 2, L"显示 / 隐藏灵动岛");
-        AppendMenuW(menu, MF_STRING, 3, L"设置");
-        AppendMenuW(menu, MF_STRING | (card.autoStart ? MF_CHECKED : MF_UNCHECKED), 7, L"开机启动");
+        const bool en = i18n::isEnglish();
+        AppendMenuW(menu, MF_STRING, 1, i18n::tr("tray.expand", en ? L"Expand Dynamic Island" : L"展开灵动岛").c_str());
+        AppendMenuW(
+            menu, MF_STRING, 2,
+            i18n::tr("tray.toggle_visibility", en ? L"Show / Hide Dynamic Island" : L"显示 / 隐藏灵动岛").c_str());
+        AppendMenuW(menu, MF_STRING, 3, i18n::tr("tray.settings", en ? L"Settings" : L"设置").c_str());
+        AppendMenuW(menu, MF_STRING | (card.autoStart ? MF_CHECKED : MF_UNCHECKED), 7,
+                    i18n::tr("tray.auto_start", en ? L"Launch at Startup" : L"开机启动").c_str());
         const bool notifActive = card.notificationsEnabled && !card.pauseNotifications;
-        const wchar_t* notifLabel = !card.notificationsEnabled
-                                        ? L"开启通知"
-                                        : (card.pauseNotifications ? L"恢复通知（已暂停）" : L"暂停通知（已开启）");
-        AppendMenuW(menu, MF_STRING | (notifActive ? MF_CHECKED : MF_UNCHECKED), 6, notifLabel);
-        AppendMenuW(menu, MF_STRING, 5, L"重启点屿");
-        AppendMenuW(menu, MF_STRING, 4, L"退出");
+        std::wstring notifLabel =
+            !card.notificationsEnabled
+                ? i18n::tr("tray.enable_notifications", en ? L"Enable Notifications" : L"开启通知")
+                : (card.pauseNotifications ? i18n::tr("tray.resume_notifications",
+                                                      en ? L"Resume Notifications (Paused)" : L"恢复通知（已暂停）")
+                                           : i18n::tr("tray.pause_notifications",
+                                                      en ? L"Pause Notifications (Active)" : L"暂停通知（已开启）"));
+        AppendMenuW(menu, MF_STRING | (notifActive ? MF_CHECKED : MF_UNCHECKED), 6, notifLabel.c_str());
+        AppendMenuW(menu, MF_STRING, 5, i18n::tr("tray.restart", en ? L"Restart DotIsle" : L"重启点屿").c_str());
+        AppendMenuW(menu, MF_STRING, 4, i18n::tr("tray.exit", en ? L"Exit" : L"退出").c_str());
         SetForegroundWindow(window);
         auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window, nullptr);
         DestroyMenu(menu);

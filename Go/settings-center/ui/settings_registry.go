@@ -5,6 +5,8 @@ package ui
 import (
 	"slices"
 	"strings"
+
+	"dotisle/settings/i18n"
 )
 
 const (
@@ -94,6 +96,7 @@ var settingsCategories = []settingCategory{
 				{4, "StartupSignatureEnabled", "设置开场动画", "字标 落墨 开场 动画 signature", "StartupSignatureEnabled", 0},
 				{4, "StartupGreetingEnabled", "开机问候", "昨日用机时长 今日天气 问候 greeting", "StartupGreetingEnabled", 0},
 				{4, "ControlCenterStartPage", "控制中心打开页面", "启动页 默认页面 start page", "ControlCenterStartPage", 0},
+				{4, "Language", "界面语言", "语言 language english 中文 简体中文 locale", "Language", 0},
 			},
 		},
 		{
@@ -394,12 +397,14 @@ func (a *App) controlAllowed(ctrl settingControl) bool {
 }
 
 func controlMatchesQuery(category settingCategory, section settingSection, ctrl settingControl, query string) bool {
-	haystack := ctrl.label + " " + ctrl.key + " " + ctrl.keywords + " " + section.name + " " + category.name
+	haystack := ctrl.label + " " + i18n.Tr(ctrl.label) + " " + ctrl.key + " " + ctrl.keywords + " " +
+		section.name + " " + i18n.Tr(section.name) + " " + category.name + " " + i18n.Tr(category.name)
 	return containsFold(haystack, query)
 }
 
 func sectionMatchesQuery(category settingCategory, section settingSection, query string) bool {
-	haystack := category.name + " " + section.name + " " + section.detail + " " + section.tags
+	haystack := category.name + " " + i18n.Tr(category.name) + " " + section.name + " " + i18n.Tr(section.name) + " " +
+		section.detail + " " + i18n.Tr(section.detail) + " " + section.tags
 	return containsFold(haystack, query)
 }
 

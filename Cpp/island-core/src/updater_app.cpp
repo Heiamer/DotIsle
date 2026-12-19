@@ -4,6 +4,7 @@
 #include "a11y_policy.h"
 #include "uia_focus.h"
 #include <windows.h>
+#include "i18n.h"
 #include <windowsx.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include "text_scale.h"
@@ -69,8 +70,8 @@ enum class RecoveryAction {
 };
 
 struct UiState {
-    std::wstring title = L"正在准备更新";
-    std::wstring subtitle = L"请保持点屿运行，完成后将自动重启";
+    std::wstring title;
+    std::wstring subtitle;
     std::wstring value;
     float progress = -1.f; // <0 表示不确定往复彗星，0..1 表示确定进度
     bool done = false;
@@ -519,13 +520,14 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
 
     const bool light = isSystemLightTheme();
     const auto& tok = dotisle::tokens60::palette(!light);
-    const wchar_t* uiFont = dotisle::tokens60::resolveFontFamily(dw);
+    const wchar_t* uiFont =
+        island::i18n::isEnglish() ? island::i18n::uiFontFamily() : dotisle::tokens60::resolveFontFamily(dw);
 
     auto makeFmt = [&](float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT al = DWRITE_TEXT_ALIGNMENT_LEADING,
                        bool wrap = false) {
         ComPtr<IDWriteTextFormat> f;
         dw->CreateTextFormat(uiFont, nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                             dotisle::tokens60::clampFontSize(sz) * ts, L"zh-CN", &f);
+                             dotisle::tokens60::clampFontSize(sz) * ts, island::i18n::dwriteLocale(), &f);
         if (f) {
             f->SetTextAlignment(al);
             f->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -565,12 +567,20 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     const float textRelX = pad + tile + 14.f;
     const float rightRelX = cardW - pad;
 
-    static constexpr std::wstring_view kHdr = L"软件更新";
-    static constexpr std::wstring_view kSvc = L"点屿更新服务";
-    std::wstring_view hint =
-        s.failed ? L"原程序已保留 · 按 Esc 重启点屿"
-                 : (s.progress >= 1.f ? (ctx.timing.autoDismiss ? L"已完成，可继续使用" : L"已完成 · 按 Esc 关闭")
-                                      : L"请保持点屿运行");
+    const bool en = island::i18n::isEnglish();
+    const std::wstring kHdr = island::i18n::tr("updater.header", en ? L"Software Update" : L"软件更新");
+    const std::wstring kSvc = island::i18n::tr("updater.service_name", en ? L"DotIsle Updater" : L"点屿更新服务");
+    const std::wstring hint =
+        s.failed
+            ? island::i18n::tr("updater.footer_preserved",
+                               en ? L"Original app preserved · Press Esc to relaunch DotIsle"
+                                  : L"原程序已保留 · 按 Esc 重启点屿")
+            : (s.progress >= 1.f
+                   ? (ctx.timing.autoDismiss
+                          ? island::i18n::tr("updater.footer_done", en ? L"Done — ready to use" : L"已完成，可继续使用")
+                          : island::i18n::tr("updater.footer_done_manual",
+                                             en ? L"Done · Press Esc to close" : L"已完成 · 按 Esc 关闭"))
+                   : island::i18n::tr("updater.footer_keep_running", en ? L"Keep DotIsle running" : L"请保持点屿运行"));
 
     DWRITE_TEXT_METRICS mVal{}, mHdr{}, mTitle{}, mSub{}, mFootL{}, mFootR{};
     const float valReserve = (!s.failed && !s.value.empty()) ? (72.f * ts) : 0.f;
@@ -1675,7 +1685,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool applyMode = false;
     DWORD parentPid = 0;
     fs::path targetDir, packageFile, manifestFile, manifestSigFile;
-    std::wstring version = L"5.6.2", expectedSha, displayId;
+    std::wstring version = L"5.6.2", expectedSha, langArg, displayId;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
@@ -1695,6 +1705,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             version = argv[++i];
         else if (a == L"--sha256" && i + 1 < argc)
             expectedSha = argv[++i];
+        else if (a == L"--lang" && i + 1 < argc)
+            langArg = argv[++i];
         else if (a == L"--manifest" && i + 1 < argc)
             manifestFile = argv[++i];
         else if (a == L"--manifest-sig" && i + 1 < argc)
@@ -1711,8 +1723,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     if (!applyMode && !previewMode && !previewErrorMode) previewMode = true;
 
+    island::i18n::init(targetDir, langArg.empty() ? std::string("auto") : island::i18n::wideToUtf8(langArg));
+    const bool en = island::i18n::isEnglish();
+    auto trU = [&](const char* key, const wchar_t* enFb, const wchar_t* zhFb) {
+        return island::i18n::tr(key, en ? enFb : zhFb);
+    };
+
     AppCtx ctx;
     ctx.hc = island::accessible::queryHighContrast();
+    ctx.state.title = trU("updater.preparing", L"Preparing update", L"正在准备更新");
+    ctx.state.subtitle = trU("updater.preparing_sub", L"Please keep DotIsle running; it will restart automatically",
+                             L"请保持点屿运行，完成后将自动重启");
     island::a11y::refreshSystemClientAreaAnimation();
     {
         const auto parsed = loadUpdaterSettings(targetDir);
@@ -1737,8 +1758,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wc.lpszClassName = L"DotIsle.UpdaterOverlay.v1";
     RegisterClassW(&wc);
 
+    auto svcTitle = trU("updater.service_name", L"DotIsle Updater", L"点屿更新服务");
     ctx.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-                               wc.lpszClassName, L"点屿更新服务", WS_POPUP | WS_VISIBLE, ctx.winX, ctx.winY,
+                               wc.lpszClassName, svcTitle.c_str(), WS_POPUP | WS_VISIBLE, ctx.winX, ctx.winY,
                                static_cast<int>(ctx.pxW), static_cast<int>(ctx.pxH), nullptr, nullptr, inst, &ctx);
     if (!ctx.hwnd) {
         CoUninitialize();
@@ -1786,11 +1808,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             return;
         }
         if (previewMode) {
-            setUi(L"正在下载更新 v" + version, L"已下载 14.2 MB / 24.8 MB · 来源 GitCode", L"57%", 0.57f);
+            setUi(trU("updater.downloading_prefix", L"Downloading update v", L"正在下载更新 v") + version,
+                  trU("updater.preview_download_sub", L"Downloaded 14.2 MB / 24.8 MB · GitHub",
+                      L"已下载 14.2 MB / 24.8 MB · 来源 GitCode"),
+                  L"57%", 0.57f);
             Sleep(1800);
-            setUi(L"正在安装更新 v" + version, L"正在校验并替换文件，请勿关闭…", L"", -1.f);
+            setUi(trU("updater.installing_prefix", L"Installing update v", L"正在安装更新 v") + version,
+                  trU("updater.preview_install_sub", L"Verifying and replacing files, please do not close…",
+                      L"正在校验并替换文件，请勿关闭…"),
+                  L"", -1.f);
             Sleep(1800);
-            setUi(L"更新已完成 v" + version, L"点屿已就绪，即将重新启动", L"100%", 1.f);
+            setUi(
+                trU("updater.completed_prefix", L"Update complete v", L"更新已完成 v") + version,
+                trU("updater.completed_sub", L"DotIsle is ready and will restart shortly", L"点屿已就绪，即将重新启动"),
+                L"100%", 1.f);
             Sleep(1200);
             ctx.quit.store(true, std::memory_order_release);
             return;
@@ -1853,7 +1884,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         for (int attempt = 1; !ctx.quit.load(std::memory_order_acquire); ++attempt) {
             try {
                 // 1. 等待原主进程退出释放文件锁（首次尝试时等待 parentPid）
-                setUi(L"正在准备安装 v" + version, L"等待点屿主程序保存数据并退出…", L"", -1.f);
+                setUi(trU("updater.preparing_install_prefix", L"Preparing installation v", L"正在准备安装 v") + version,
+                      trU("updater.waiting_exit_sub", L"Waiting for DotIsle to save data and exit…",
+                          L"等待点屿主程序保存数据并退出…"),
+                      L"", -1.f);
                 if (attempt == 1 && parentPid != 0) {
                     if (HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parentPid)) {
                         if (WaitForSingleObject(hp, 15000) == WAIT_TIMEOUT)
@@ -1864,22 +1898,32 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 Sleep(300);
 
                 // 2. 校验已签名清单与更新包 SHA-256
-                setUi(L"正在校验更新包 v" + version, L"校验签名清单与下载文件完整性，确保安全替换", L"20%", 0.20f);
+                setUi(trU("updater.verifying_prefix", L"Verifying package v", L"正在校验更新包 v") + version,
+                      trU("updater.verifying_sub", L"Checking signed manifest and package integrity for a safe update",
+                          L"校验签名清单与下载文件完整性，确保安全替换"),
+                      L"20%", 0.20f);
                 std::string manifestData;
                 std::string manifestSigData;
                 if (!readSmallFile(manifestFile, 256 * 1024, manifestData) ||
                     !readSmallFile(manifestSigFile, 4 * 1024, manifestSigData)) {
-                    if (failAndWait(ui::FailureKind::sha256, L"校验失败 · v" + version,
-                                    L"缺少已签名的更新清单文件，无法重试当前安装包。请重新启动点屿后重新下载更新。",
-                                    L"更新清单或签名文件缺失")) {
+                    if (failAndWait(
+                            ui::FailureKind::sha256,
+                            trU("updater.err_verify_title", L"Verification Failed", L"校验失败") + L" · v" + version,
+                            trU("updater.err_missing_sha", L"Missing signed update manifest; original app preserved",
+                                L"缺少已签名的更新清单文件，无法重试当前安装包。请重新启动点屿后重新下载更新。"),
+                            L"更新清单或签名文件缺失")) {
                         continue;
                     }
                     return;
                 }
                 if (!island::updater_sec::verifyManifestSignature(manifestData, manifestSigData,
                                                                   testPublicKeyFromEnv())) {
-                    if (failAndWait(ui::FailureKind::sha256, L"校验失败 · v" + version,
-                                    L"更新清单签名校验失败，无法重试当前安装包。请重新启动点屿后重新下载更新。",
+                    if (failAndWait(ui::FailureKind::sha256,
+                                    trU("updater.err_verify_title", L"Verification Failed", L"校验失败") + L" · v" +
+                                        version,
+                                    trU("updater.err_sha_mismatch",
+                                        L"Manifest signature verification failed; original app preserved",
+                                        L"更新清单签名校验失败，无法重试当前安装包。请重新启动点屿后重新下载更新。"),
                                     L"更新清单签名校验失败")) {
                         continue;
                     }
@@ -1893,18 +1937,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 if (manifestSha.size() != 64 || expectedSha.size() != 64 ||
                     expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos ||
                     _wcsicmp(manifestSha.c_str(), expectedSha.c_str()) != 0) {
-                    if (failAndWait(ui::FailureKind::sha256, L"校验失败 · v" + version,
-                                    L"更新包摘要与已签名清单不符，无法重试当前安装包。请重新启动点屿后重新下载更新。",
-                                    L"更新包摘要与签名清单不符")) {
+                    if (failAndWait(
+                            ui::FailureKind::sha256,
+                            trU("updater.err_verify_title", L"Verification Failed", L"校验失败") + L" · v" + version,
+                            trU("updater.err_sha_mismatch",
+                                L"Package checksum does not match signed manifest; original app preserved",
+                                L"更新包摘要与已签名清单不符，无法重试当前安装包。请重新启动点屿后重新下载更新。"),
+                            L"更新包摘要与签名清单不符")) {
                         continue;
                     }
                     return;
                 }
                 const std::wstring actualSha = sha256File(packageFile);
                 if (actualSha.empty() || _wcsicmp(actualSha.c_str(), manifestSha.c_str()) != 0) {
-                    if (failAndWait(ui::FailureKind::sha256, L"校验失败 · v" + version,
-                                    L"更新包摘要不匹配，无法重试当前安装包。请重新启动点屿后重新下载更新。",
-                                    L"更新包 SHA-256 校验失败")) {
+                    if (failAndWait(
+                            ui::FailureKind::sha256,
+                            trU("updater.err_verify_title", L"Verification Failed", L"校验失败") + L" · v" + version,
+                            trU("updater.err_sha_mismatch", L"Package checksum mismatch; original app preserved",
+                                L"更新包摘要不匹配，无法重试当前安装包。请重新启动点屿后重新下载更新。"),
+                            L"更新包 SHA-256 校验失败")) {
                         continue;
                     }
                     return;
@@ -1912,23 +1963,38 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 log.write(L"更新包 SHA-256 校验通过");
 
                 // 3. 关闭同安装目录下的点屿进程（不影响其他目录的便携副本）
-                setUi(L"正在准备安装 v" + version, L"正在关闭同目录的点屿进程…", L"", -1.f);
+                setUi(trU("updater.preparing_install_prefix", L"Preparing installation v", L"正在准备安装 v") + version,
+                      trU("updater.closing_procs_sub", L"Closing DotIsle processes in the target folder…",
+                          L"正在关闭同目录的点屿进程…"),
+                      L"", -1.f);
                 std::wstring stopError;
                 if (!stopDirectoryProcesses(targetDir, log, stopError)) {
-                    if (failAndWait(ui::FailureKind::processStop, L"无法关闭占用程序 · v" + version,
-                                    L"请手动退出点屿相关进程后点击重试安装，或重新启动原版点屿。", stopError)) {
+                    if (failAndWait(
+                            ui::FailureKind::processStop,
+                            trU("updater.err_close_title", L"Unable to Close Running App", L"无法关闭占用程序") +
+                                L" · v" + version,
+                            trU("updater.err_close_sub",
+                                L"Please close DotIsle manually and retry; original app preserved",
+                                L"请手动退出点屿相关进程后点击重试安装，或重新启动原版点屿。"),
+                            stopError)) {
                         continue;
                     }
                     return;
                 }
 
                 // 4. 解压更新包到临时目录
-                setUi(L"正在解压更新 v" + version, L"正在展开新版运行文件…", L"48%", 0.48f);
+                setUi(trU("updater.extracting_prefix", L"Extracting update v", L"正在解压更新 v") + version,
+                      trU("updater.extracting_sub", L"Unpacking new runtime files…", L"正在展开新版运行文件…"), L"48%",
+                      0.48f);
                 const fs::path workBaseDir = packageFile.parent_path();
                 const fs::path stageDir = workBaseDir / (L"stage-" + version);
                 if (!island::isDirectChildPath(workBaseDir, stageDir)) {
-                    if (failAndWait(ui::FailureKind::extract, L"路径校验失败 · v" + version,
-                                    L"临时解压目录无效，原程序已保留。您可以重试安装、重新启动点屿或查看日志。",
+                    if (failAndWait(ui::FailureKind::extract,
+                                    trU("updater.err_path_title", L"Path Validation Failed", L"路径校验失败") +
+                                        L" · v" + version,
+                                    trU("updater.err_stage_path_sub",
+                                        L"Invalid staging directory; original app preserved",
+                                        L"临时解压目录无效，原程序已保留。您可以重试安装、重新启动点屿或查看日志。"),
                                     L"临时解压目录超出预期范围")) {
                         continue;
                     }
@@ -1951,8 +2017,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 });
                 if (!runCommandWait(extractCmd, tarAppName)) {
                     fs::remove_all(stageDir, ec);
-                    if (failAndWait(ui::FailureKind::extract, L"解压更新包失败 · v" + version,
-                                    L"无法展开更新归档，原程序已保留。您可以重试安装、重新启动点屿或查看日志。",
+                    if (failAndWait(ui::FailureKind::extract,
+                                    trU("updater.err_extract_title", L"Extraction Failed", L"解压更新包失败") +
+                                        L" · v" + version,
+                                    trU("updater.err_extract_sub",
+                                        L"Could not extract update archive; original app preserved",
+                                        L"无法展开更新归档，原程序已保留。您可以重试安装、重新启动点屿或查看日志。"),
                                     L"解压更新包失败")) {
                         continue;
                     }
@@ -1963,7 +2033,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 std::wstring validateError;
                 if (!validatePayload(srcRoot, version, log, newFiles, validateError)) {
                     fs::remove_all(stageDir, ec);
-                    if (failAndWait(ui::FailureKind::payloadValidate, L"更新包校验失败 · v" + version, validateError,
+                    if (failAndWait(ui::FailureKind::payloadValidate,
+                                    trU("updater.err_payload_title", L"Invalid Update Package", L"更新包校验失败") +
+                                        L" · v" + version,
+                                    validateError.empty()
+                                        ? trU("updater.err_payload_sub",
+                                              L"Package contents are incomplete or mismatched; original app preserved",
+                                              L"更新包内容不完整或与版本不符，原程序保持不变")
+                                        : validateError,
                                     L"更新包校验未通过：" + validateError)) {
                         continue;
                     }
@@ -1981,12 +2058,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 }
 
                 // 5. 备份并替换文件（保留用户 Data/ 目录）
-                setUi(L"正在安装更新 v" + version, L"正在替换程序文件，请勿断电或关闭…", L"78%", 0.78f);
+                setUi(trU("updater.installing_prefix", L"Installing update v", L"正在安装更新 v") + version,
+                      trU("updater.replacing_sub", L"Replacing application files, please do not power off or close…",
+                          L"正在替换程序文件，请勿断电或关闭…"),
+                      L"78%", 0.78f);
                 const fs::path backupDir = workBaseDir / (L"backup-" + version);
                 if (!island::isDirectChildPath(workBaseDir, backupDir)) {
                     fs::remove_all(stageDir, ec);
-                    if (failAndWait(ui::FailureKind::fileReplace, L"路径校验失败 · v" + version,
-                                    L"备份目录无效，原程序已保留。您可以重试安装、重新启动点屿或查看日志。",
+                    if (failAndWait(ui::FailureKind::fileReplace,
+                                    trU("updater.err_path_title", L"Path Validation Failed", L"路径校验失败") +
+                                        L" · v" + version,
+                                    trU("updater.err_backup_path_sub",
+                                        L"Invalid backup directory; original app preserved",
+                                        L"备份目录无效，原程序已保留。您可以重试安装、重新启动点屿或查看日志。"),
                                     L"备份目录超出预期范围")) {
                         continue;
                     }
@@ -2000,8 +2084,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                     log.write(L"文件替换失败：" + copyError);
                     rollbackFiles(targetDir, backupDir, changed, log);
                     fs::remove_all(stageDir, ec);
-                    if (failAndWait(ui::FailureKind::fileReplace, L"文件替换失败 · v" + version,
-                                    L"已恢复到原版本，诊断日志已保存。点屿将保持暂停，直到您选择下一步操作。",
+                    if (failAndWait(ui::FailureKind::fileReplace,
+                                    trU("updater.err_replace_title", L"File Replacement Failed", L"文件替换失败") +
+                                        L" · v" + version,
+                                    trU("updater.err_rolled_back", L"Restored original version; diagnostic log saved",
+                                        L"已恢复到原版本，诊断日志已保存。点屿将保持暂停，直到您选择下一步操作。"),
                                     copyError)) {
                         continue;
                     }
@@ -2009,13 +2096,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 }
 
                 // 6. 启动并确认新版，失败则回滚并等待用户选择操作
-                setUi(L"正在启动新版点屿 v" + version, L"正在启动并确认新版运行…", L"88%", 0.88f);
+                setUi(trU("updater.launching_prefix", L"Starting DotIsle v", L"正在启动新版点屿 v") + version,
+                      trU("updater.launching_sub", L"Launching and verifying the new version…",
+                          L"正在启动并确认新版运行…"),
+                      L"88%", 0.88f);
                 std::wstring launchError;
                 if (!launchApp(targetDir / L"LyricIsland.exe", targetDir, log, true, launchError)) {
                     rollbackFiles(targetDir, backupDir, changed, log);
                     fs::remove_all(stageDir, ec);
-                    if (failAndWait(ui::FailureKind::launch, L"新版启动失败 · v" + version,
-                                    launchError + L" 已自动恢复到原版本。", L"新版启动失败：" + launchError)) {
+                    if (failAndWait(
+                            ui::FailureKind::launch,
+                            trU("updater.err_launch_title", L"Launch Failed", L"新版启动失败") + L" · v" + version,
+                            launchError + L" " +
+                                trU("updater.err_rolled_back", L"Restored original version; diagnostic log saved",
+                                    L"已自动恢复到原版本。"),
+                            L"新版启动失败：" + launchError)) {
                         continue;
                     }
                     return;
@@ -2028,21 +2123,30 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
                 // 8. 完成
                 log.write(L"更新完成 v" + version);
-                setUi(L"更新已完成 v" + version, L"点屿已就绪，正在重新启动", L"100%", 1.f);
+                setUi(
+                    trU("updater.completed_prefix", L"Update complete v", L"更新已完成 v") + version,
+                    trU("updater.restarting_sub", L"DotIsle is ready and restarting now", L"点屿已就绪，正在重新启动"),
+                    L"100%", 1.f);
                 if (sleepPolicy(1400)) {
                     ctx.quit.store(true, std::memory_order_release);
                 }
                 return;
             } catch (const std::exception& error) {
-                if (failAndWait(ui::FailureKind::exception, L"更新失败 · v" + version,
-                                L"更新过程出现异常，原程序已保留。您可以重试安装、重新启动点屿或查看日志。",
+                if (failAndWait(ui::FailureKind::exception,
+                                trU("updater.err_failed_title", L"Update Failed", L"更新失败") + L" · v" + version,
+                                trU("updater.err_exception_sub",
+                                    L"An error occurred during update; original app preserved",
+                                    L"更新过程出现异常，原程序已保留。您可以重试安装、重新启动点屿或查看日志。"),
                                 L"更新异常：" + utf8ToWide(error.what()))) {
                     continue;
                 }
                 return;
             } catch (...) {
-                if (failAndWait(ui::FailureKind::exception, L"更新失败 · v" + version,
-                                L"更新过程出现异常，原程序已保留。您可以重试安装、重新启动点屿或查看日志。",
+                if (failAndWait(ui::FailureKind::exception,
+                                trU("updater.err_failed_title", L"Update Failed", L"更新失败") + L" · v" + version,
+                                trU("updater.err_exception_sub",
+                                    L"An error occurred during update; original app preserved",
+                                    L"更新过程出现异常，原程序已保留。您可以重试安装、重新启动点屿或查看日志。"),
                                 L"更新过程发生未知异常")) {
                     continue;
                 }

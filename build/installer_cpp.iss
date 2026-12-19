@@ -36,20 +36,32 @@ CloseApplications=yes
 CloseApplicationsFilter=LyricIsland.exe,LyricIsland.Center.exe,DotIsle.Updater.exe,LyricIsland.Updater.exe,LyricIsland.Settings.exe
 RestartApplications=no
 SetupLogging=yes
+LanguageDetectionMethod=uilanguage
 
 [Languages]
+Name: english; MessagesFile: "compiler:Default.isl"
 Name: chinese; MessagesFile: "ChineseSimplified.isl"
 
+[CustomMessages]
+english.CreateDesktopIcon=Create a desktop shortcut
+chinese.CreateDesktopIcon=创建桌面快捷方式
+english.ShortcutName=DotIsle
+chinese.ShortcutName=点屿
+english.UninstallShortcutName=Uninstall DotIsle
+chinese.UninstallShortcutName=卸载点屿
+english.LaunchApp=Launch DotIsle
+chinese.LaunchApp=启动点屿
+
 [Tasks]
-Name: desktopicon; Description: "创建桌面快捷方式"; Flags: unchecked
+Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "Portable.json,Installed.json,Data\*,Logs\*,unins000.*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\点屿"; Filename: "{app}\LyricIsland.exe"
-Name: "{group}\卸载点屿"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\点屿"; Filename: "{app}\LyricIsland.exe"; Tasks: desktopicon
+Name: "{group}\{cm:ShortcutName}"; Filename: "{app}\LyricIsland.exe"
+Name: "{group}\{cm:UninstallShortcutName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{cm:ShortcutName}"; Filename: "{app}\LyricIsland.exe"; Tasks: desktopicon
 
 [InstallDelete]
 ; 清理旧版残留二进制，避免跨架构升级冲突（保留用户 Data 数据目录）
@@ -61,7 +73,7 @@ Type: files; Name: "{app}\e_sqlite3.dll"
 Type: files; Name: "{app}\island_poc.exe"
 
 [Run]
-Filename: "{app}\LyricIsland.exe"; Description: "启动点屿"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\LyricIsland.exe"; Description: "{cm:LaunchApp}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: files; Name: "{app}\Installed.json"

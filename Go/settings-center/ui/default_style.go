@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"dotisle/settings/i18n"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -168,7 +169,8 @@ func SegmentedKeyed(c *ui.Context, p *Palette, id string, x, y, w float32, label
 			}
 			marker.Translate(appSpringValue(c, marker, "segment-x", float32(selected)*tw, motionSettle, p.ReducedMotion), 0)
 		}
-		for i, label := range labels {
+		for i, rawLabel := range labels {
+			label := i18n.Tr(rawLabel)
 			bg, fg := ui.Transparent, s.OnSurfaceVariant
 			if i == selected {
 				fg = s.OnSurface

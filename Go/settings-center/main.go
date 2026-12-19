@@ -15,6 +15,7 @@ import (
 	"dotisle/settings/applog"
 	"dotisle/settings/consent"
 	"dotisle/settings/desktop"
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"dotisle/settings/localapi"
 	"dotisle/settings/lyrics"
@@ -87,6 +88,7 @@ func main() {
 		signalCenterShow(data)
 		return
 	}
+	i18n.Init("", i18n.LangAuto)
 	if !consent.Ensure(data) {
 		return
 	}
@@ -96,6 +98,7 @@ func main() {
 		log.Printf("preferences: %v", err)
 		p = prefs.Default()
 	}
+	i18n.SetLanguage(p.Language)
 
 	app := &ui.App{Prefs: p, Data: data, Shell60: true, Page: ui.PageOverview60, SettingsTab: ui.TabRoot, EnableCityPrompt: true}
 	app.LoadStartupSettings()

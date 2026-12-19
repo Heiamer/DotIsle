@@ -6,6 +6,7 @@
 // - Rule 5: 6 大空间原型（Corner-Anchored / Perimeter-Framed / Split Hero + Micro-Grid / Equal-Slot Rings / Split-Art Media / Full-Bleed Clipped Fill）
 // - Rule 6: 零杂音微可视化（Squircle 60 刻度周长表盘 / 28° 缺口进度环 / 双裁切地平线波 / 行内面积 Sparkline / 比例范围条）
 #include "store.h"
+#include "i18n.h"
 #include "uia_focus.h"
 #include "accessible_palette.h"
 #include "ole_dnd.h"
@@ -73,6 +74,46 @@ std::string g_lastSnapshot;
 std::atomic<uint64_t> g_snapVersion{0};
 std::mutex g_wakeMutex;
 HANDLE g_wakeEvent = nullptr;
+std::once_flag g_i18nInitOnce;
+
+void ensureI18nInitialized() {
+    std::call_once(g_i18nInitOnce, []() {
+        std::filesystem::path baseDir;
+        HMODULE mod = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&ensureI18nInitialized), &mod) &&
+            mod) {
+            wchar_t dllPath[32768]{};
+            if (GetModuleFileNameW(mod, dllPath, ARRAYSIZE(dllPath)) > 0) {
+                baseDir = std::filesystem::path(dllPath).parent_path();
+            }
+        }
+        island::i18n::init(baseDir, "auto");
+    });
+}
+
+bool syncLocaleFromSnapshot(const Object& snap) {
+    ensureI18nInitialized();
+    if (!snap) return false;
+    std::wstring lang;
+    if (snap.HasKey(L"language") && snap.Lookup(L"language").ValueType() == JsonValueType::String) {
+        lang = std::wstring(snap.GetNamedString(L"language"));
+    }
+    if (lang.empty() && snap.HasKey(L"settings") && snap.Lookup(L"settings").ValueType() == JsonValueType::Object) {
+        auto settings = snap.GetNamedObject(L"settings");
+        if (settings.HasKey(L"Language") && settings.Lookup(L"Language").ValueType() == JsonValueType::String) {
+            lang = std::wstring(settings.GetNamedString(L"Language"));
+        }
+    }
+    if (lang.empty() && snap.HasKey(L"resolvedLanguage") &&
+        snap.Lookup(L"resolvedLanguage").ValueType() == JsonValueType::String) {
+        lang = std::wstring(snap.GetNamedString(L"resolvedLanguage"));
+    }
+    if (lang.empty()) return false;
+    const std::string before = island::i18n::currentLocale();
+    island::i18n::setLanguage(island::i18n::wideToUtf8(lang));
+    return island::i18n::currentLocale() != before;
+}
 
 #include <roapi.h>
 #pragma comment(lib, "runtimeobject.lib")
@@ -914,7 +955,7 @@ struct TextKit {
                                    bool numericHero = false) const {
         ComPtr<IDWriteTextFormat> fmt;
         const auto adjusted = std::min(weight, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        if (customFonts && numericHero && hasGoogleSans) {
+        if (customFonts && (numericHero || i18n::isEnglish()) && hasGoogleSans) {
             dw->CreateTextFormat(L"Google Sans Flex", customFonts.Get(), adjusted, DWRITE_FONT_STYLE_NORMAL,
                                  DWRITE_FONT_STRETCH_NORMAL, size, L"en-US", &fmt);
         } else if (customFonts && hasNotoSC) {
@@ -922,14 +963,15 @@ struct TextKit {
             ComPtr<IDWriteTextFormat3> variable;
             DWRITE_FONT_AXIS_VALUE axis{DWRITE_FONT_AXIS_TAG_WEIGHT, weight >= 500 ? 560.f : 420.f};
             if (SUCCEEDED(dw->QueryInterface(IID_PPV_ARGS(&factory))) &&
-                SUCCEEDED(factory->CreateTextFormat(L"Noto Sans SC", customFonts.Get(), &axis, 1, size, L"zh-CN",
-                                                    &variable))) {
+                SUCCEEDED(factory->CreateTextFormat(L"Noto Sans SC", customFonts.Get(), &axis, 1, size,
+                                                    i18n::dwriteLocale(), &variable))) {
                 fmt = variable;
             }
         }
         if (!fmt) {
-            dw->CreateTextFormat(numericHero ? L"Segoe UI" : L"Microsoft YaHei UI", nullptr, adjusted,
-                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &fmt);
+            dw->CreateTextFormat(numericHero ? L"Segoe UI" : i18n::uiFontFamily(), nullptr, adjusted,
+                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, i18n::dwriteLocale(),
+                                 &fmt);
         }
         if (fmt) {
             fmt->SetTextAlignment(align);
@@ -949,9 +991,11 @@ struct TextKit {
     }
 };
 
-void drawText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, IDWriteTextFormat* fmt, std::wstring_view text,
+void drawText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, IDWriteTextFormat* fmt, std::wstring_view rawText,
               D2D1_RECT_F rc, uint32_t rgb, float alpha = 1.f) {
-    if (!fmt || text.empty() || rc.right <= rc.left) return;
+    if (!fmt || rawText.empty() || rc.right <= rc.left) return;
+    std::wstring translated = i18n::trText(rawText);
+    std::wstring_view text = translated;
     // Single-line boxes specify the visual center. Leave room for the complete
     // ascent and descent of CJK fonts, even at fractional desktop scale.
     if (fmt->GetWordWrapping() == DWRITE_WORD_WRAPPING_NO_WRAP) {
@@ -4080,6 +4124,7 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_layout(const uint8_t* data, size
 __declspec(dllexport) ptrdiff_t dotisle_desktop_preview(const uint8_t* data, size_t len, uint8_t* out,
                                                         size_t capacity) {
     try {
+        ensureI18nInitialized();
         refreshWidgetHighContrast();
         std::wstring text = utf8ToWide(data, len);
         UINT w = 164, h = 164;
@@ -4090,6 +4135,7 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_preview(const uint8_t* data, siz
         if (!text.empty()) {
             auto root = Object::Parse(text);
             rd.snapshot = namedObj(root, L"snapshot");
+            syncLocaleFromSnapshot(rd.snapshot);
             if (auto p = namedObj(root, L"placement")) {
                 rd.size = field(p, L"size", L"small");
                 auto [pw, ph] = widgetDimensions(rd.size);
@@ -4145,6 +4191,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
     try {
         // CoScopeGuard 必须最先构造，确保所有 COM / WinRT / OLE 对象都在清理前析构！
         CoScopeGuard coGuard(COINIT_APARTMENTTHREADED, true);
+        ensureI18nInitialized();
         HANDLE localWake = CreateEventW(nullptr, FALSE, TRUE, nullptr);
         {
             std::lock_guard wlk(g_wakeMutex);
@@ -4203,6 +4250,9 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     try {
                         parsedRoot =
                             Object::Parse(utf8ToWide(reinterpret_cast<const uint8_t*>(raw.data()), raw.size()));
+                        if (syncLocaleFromSnapshot(parsedRoot)) {
+                            forceRepaint = true;
+                        }
                     } catch (...) {}
                 }
             }
@@ -4391,6 +4441,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 
 __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t len) {
     try {
+        ensureI18nInitialized();
         std::wstring dir = utf8ToWide(path, len);
         if (dir.empty()) return 1;
         std::filesystem::create_directories(dir);
