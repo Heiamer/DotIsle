@@ -2796,8 +2796,18 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         } else if (command==L"updateInstall") {
             wchar_t selfPath[32768]{};
             GetModuleFileNameW(nullptr, selfPath, ARRAYSIZE(selfPath));
+            std::wstring displayId = field(config, L"Display");
+            if (window) {
+                HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+                for (const auto& screen : displays()) {
+                    if (screen.handle == monitor) {
+                        displayId = screen.id;
+                        break;
+                    }
+                }
+            }
             std::wstring msg;
-            bool started = updater.launchInstall(Path(selfPath).parent_path(), msg);
+            bool started = updater.launchInstall(Path(selfPath).parent_path(), msg, displayId);
             response.SetNamedValue(L"softwareUpdate",updater.snapshot());
             response.SetNamedValue(L"message",str(msg));
             if (started && window) PostMessageW(window, WM_CLOSE, 0, 0);
