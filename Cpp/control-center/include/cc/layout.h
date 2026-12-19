@@ -51,6 +51,10 @@ enum class LayoutItemKind {
     TypographyPreviewCard,
     QuotaSourceRow,
     InboxMessageRow,
+    SystemHeroCard,
+    HotkeyRow,
+    UpdateStatusCard,
+    AboutCard,
 };
 
 struct LayoutItem {

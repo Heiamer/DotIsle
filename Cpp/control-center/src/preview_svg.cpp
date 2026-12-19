@@ -1543,6 +1543,231 @@ std::string renderControlCenterSvg(
                 }
                 break;
             }
+
+            case LayoutItemKind::SystemHeroCard: {
+                emitCardShell(out, r, item.radius, theme, true);
+                // Soft ambient accent gradient wash on the right edge
+                const std::string heroClip = "shclip_" + item.id;
+                out << "<clipPath id=\"" << heroClip << "\"><path d=\""
+                    << squircleSvgPath(r.x, r.y, r.w, r.h, item.radius) << "\"/></clipPath>\n";
+                out << "<g clip-path=\"url(#" << heroClip << ")\">\n";
+                out << "<circle cx=\"" << fmtF(r.right() - 48.0f) << "\" cy=\"" << fmtF(r.y + 34.0f)
+                    << "\" r=\"132\" fill=\"" << theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.08f : 0.14f).toCssRgba()
+                    << "\"/>\n";
+                out << "</g>\n";
+
+                // Brand icon badge
+                const float ibSize = 46.0f;
+                const Rect ib{r.x + 22.0f, r.y + 20.0f, ibSize, ibSize};
+                out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 14.0f)
+                    << "\" fill=\"url(#accentGrad)\"/>\n";
+                emitIcon(out, item.icon, ib.x + 11.0f, ib.y + 11.0f, 24.0f, theme.inkOnAccent);
+
+                // Status pill top-right
+                if (!item.badge.empty()) {
+                    const float pw = 166.0f;
+                    const float ph = 24.0f;
+                    const float px = r.right() - pw - 22.0f;
+                    const float py = r.y + 22.0f;
+                    out << "<path d=\"" << squircleSvgPath(px, py, pw, ph, 12.0f)
+                        << "\" fill=\"" << (item.active ? theme.successSoftBg.toCssRgba() : theme.warningSoftBg.toCssRgba())
+                        << "\"/>\n";
+                    out << "<circle cx=\"" << fmtF(px + 12.0f) << "\" cy=\"" << fmtF(py + ph * 0.5f)
+                        << "\" r=\"3.5\" fill=\"" << (item.active ? theme.success.toCssRgba() : theme.warning.toCssRgba())
+                        << "\"/>\n";
+                    out << "<text x=\"" << fmtF(px + 22.0f) << "\" y=\"" << fmtF(py + 15.5f)
+                        << "\" font-size=\"11\" font-weight=\"600\" fill=\""
+                        << (item.active ? theme.success.toCssRgba() : theme.warning.toCssRgba()) << "\">"
+                        << xmlEscape(item.badge) << "</text>\n";
+                }
+
+                // Title, Engine stack & IPC/Data dir lines
+                const float tx = ib.right() + 16.0f;
+                const float maxTitleW = std::max(140.0f, r.right() - 200.0f - tx);
+                const std::string tClip = "shtclip_" + item.id;
+                out << "<clipPath id=\"" << tClip << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 14.0f)
+                    << "\" width=\"" << fmtF(r.right() - 24.0f - tx) << "\" height=\"84\"/></clipPath>\n";
+                out << "<g clip-path=\"url(#" << tClip << ")\">\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 39.0f)
+                    << "\" font-size=\"18\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 60.0f)
+                    << "\" font-size=\"12\" font-weight=\"500\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 79.0f)
+                    << "\" font-size=\"11\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                    << xmlEscape(item.valueText) << "</text>\n";
+                out << "</g>\n";
+                (void)maxTitleW;
+                break;
+            }
+
+            case LayoutItemKind::UpdateStatusCard: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                const Color bg = item.danger ? Color::fromHex(0xEF4444, 0.08f)
+                                             : (item.active ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.07f : 0.14f)
+                                                            : theme.tileOffBg);
+                const Color border = item.danger ? Color::fromHex(0xEF4444, 0.45f)
+                                                 : (item.active ? theme.accentBorder : theme.tileOffBorder);
+                out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba()
+                    << "\" stroke=\"" << border.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+
+                // Channel badge top-right
+                if (!item.badge.empty()) {
+                    const float bw = 54.0f;
+                    const float bh = 22.0f;
+                    const float bx = r.right() - bw - 14.0f;
+                    const float by = r.y + 12.0f;
+                    out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 11.0f)
+                        << "\" fill=\"" << theme.accentSoftBg.toCssRgba() << "\"/>\n";
+                    out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 14.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                        << theme.accentSolid.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+                }
+
+                // Title & subtitle
+                const float tx = r.x + 14.0f;
+                const float maxTextW = std::max(100.0f, r.w - 86.0f);
+                const std::string uClip = "uclip_" + item.id;
+                out << "<clipPath id=\"" << uClip << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 8.0f)
+                    << "\" width=\"" << fmtF(maxTextW) << "\" height=\"48\"/></clipPath>\n";
+                out << "<g clip-path=\"url(#" << uClip << ")\">\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 27.0f)
+                    << "\" font-size=\"13.5\" font-weight=\"700\" fill=\""
+                    << (item.danger ? Color::fromHex(0xDC2626, 1.0f).toCssRgba() : theme.inkPrimary.toCssRgba())
+                    << "\">" << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 46.0f)
+                    << "\" font-size=\"11\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                out << "</g>\n";
+
+                // Progress bar above action button
+                const float barX = r.x + 14.0f;
+                const float barY = r.y + 62.0f;
+                const float barW = std::max(40.0f, r.w - 28.0f);
+                const float pct = std::clamp(item.value, 0.0f, 1.0f);
+                out << "<rect x=\"" << fmtF(barX) << "\" y=\"" << fmtF(barY)
+                    << "\" width=\"" << fmtF(barW) << "\" height=\"5\" rx=\"2.5\" fill=\""
+                    << theme.sliderTrackBg.toCssRgba() << "\"/>\n";
+                if (pct > 0.01f) {
+                    out << "<rect x=\"" << fmtF(barX) << "\" y=\"" << fmtF(barY)
+                        << "\" width=\"" << fmtF(barW * pct) << "\" height=\"5\" rx=\"2.5\" fill=\"url(#accentGrad)\"/>\n";
+                }
+                break;
+            }
+
+            case LayoutItemKind::AboutCard: {
+                emitCardShell(out, r, item.radius, theme, false);
+                const Rect ib{r.x + 18.0f, r.y + 20.0f, 38.0f, 38.0f};
+                out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 11.0f)
+                    << "\" fill=\"" << theme.accentSoftBg.toCssRgba() << "\"/>\n";
+                emitIcon(out, item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f, theme.accentSolid);
+
+                if (!item.badge.empty()) {
+                    const float bw = 58.0f;
+                    const float bh = 22.0f;
+                    const float bx = r.right() - bw - 18.0f;
+                    const float by = r.y + 20.0f;
+                    out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 11.0f)
+                        << "\" fill=\"" << theme.accentSoftBg.toCssRgba() << "\"/>\n";
+                    out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 14.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                        << theme.accentSolid.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+                }
+
+                const float tx = ib.right() + 12.0f;
+                const float maxTextW = std::max(100.0f, r.right() - 20.0f - tx);
+                const std::string aClip = "aclip_" + item.id;
+                out << "<clipPath id=\"" << aClip << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 12.0f)
+                    << "\" width=\"" << fmtF(maxTextW) << "\" height=\"" << fmtF(r.h - 20.0f) << "\"/></clipPath>\n";
+                out << "<g clip-path=\"url(#" << aClip << ")\">\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 36.0f)
+                    << "\" font-size=\"14.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 62.0f)
+                    << "\" font-size=\"11.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 84.0f)
+                    << "\" font-size=\"10.5\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                    << xmlEscape(item.valueText) << "</text>\n";
+                out << "</g>\n";
+                break;
+            }
+
+            case LayoutItemKind::HotkeyRow: {
+                const bool isRecording = (state.recordingHotkeyKey == item.widgetId);
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                const Color bg = isRecording
+                                     ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.10f : 0.18f)
+                                     : (item.danger ? Color::fromHex(0xEF4444, 0.08f)
+                                                    : (isHovered ? theme.navPillHoverBg : theme.tileOffBg));
+                const Color stroke = isRecording
+                                         ? theme.accentSolid
+                                         : (item.danger ? Color::fromHex(0xEF4444, 0.45f) : theme.tileOffBorder);
+                out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba()
+                    << "\" stroke=\"" << stroke.toCssRgba() << "\" stroke-width=\""
+                    << (isRecording ? "1.6" : "1") << "\"/>\n";
+
+                // Left keyboard icon badge
+                const Rect ib{r.x + 12.0f, r.y + (r.h - 36.0f) * 0.5f, 36.0f, 36.0f};
+                out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 10.0f)
+                    << "\" fill=\"" << (isRecording ? theme.accentSolid.toCssRgba() : theme.accentSoftBg.toCssRgba())
+                    << "\"/>\n";
+                emitIcon(out, item.icon, ib.x + 9.0f, ib.y + 9.0f, 18.0f,
+                         isRecording ? theme.inkOnAccent : theme.accentSolid);
+
+                // Right-side layout: [keycap pill] [status badge] [optional clear btn 32px]
+                const bool hasClear = (item.valueText != "尚未设置" && !isRecording);
+                const float clearReserve = hasClear ? 44.0f : 12.0f;
+                const float statusW = 54.0f;
+                const float statusH = 22.0f;
+                const float statusX = r.right() - clearReserve - statusW - 8.0f;
+                const float statusY = r.y + (r.h - statusH) * 0.5f;
+
+                const float capW = 122.0f;
+                const float capH = 28.0f;
+                const float capX = statusX - capW - 10.0f;
+                const float capY = r.y + (r.h - capH) * 0.5f;
+
+                // Keycap pill
+                out << "<path d=\"" << squircleSvgPath(capX, capY, capW, capH, 9.0f)
+                    << "\" fill=\"" << (isRecording ? theme.accentSoftBg.toCssRgba() : theme.cardElevatedBg.toCssRgba())
+                    << "\" stroke=\"" << (isRecording ? theme.accentSolid.toCssRgba() : theme.cardBorder.toCssRgba())
+                    << "\" stroke-width=\"1\"/>\n";
+                out << "<text x=\"" << fmtF(capX + capW * 0.5f) << "\" y=\"" << fmtF(capY + 18.0f)
+                    << "\" text-anchor=\"middle\" font-size=\"11.5\" font-weight=\"600\" fill=\""
+                    << (isRecording ? theme.accentSolid.toCssRgba() : theme.inkPrimary.toCssRgba()) << "\">"
+                    << xmlEscape(item.valueText) << "</text>\n";
+
+                // Status badge
+                const Color bBg = item.danger ? Color::fromHex(0xEF4444, 0.14f)
+                                              : (isRecording ? theme.accentSoftBg
+                                                             : (item.active ? theme.successSoftBg : theme.cardElevatedBg));
+                const Color bFg = item.danger ? Color::fromHex(0xDC2626, 1.0f)
+                                              : (isRecording ? theme.accentSolid
+                                                             : (item.active ? theme.success : theme.inkTertiary));
+                out << "<path d=\"" << squircleSvgPath(statusX, statusY, statusW, statusH, 11.0f)
+                    << "\" fill=\"" << bBg.toCssRgba() << "\"/>\n";
+                out << "<text x=\"" << fmtF(statusX + statusW * 0.5f) << "\" y=\"" << fmtF(statusY + 14.5f)
+                    << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                    << bFg.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+
+                // Title & subtitle clipped cleanly before keycap pill
+                const float tx = ib.right() + 12.0f;
+                const float maxTextW = std::max(80.0f, capX - tx - 12.0f);
+                const std::string hkClip = "hkclip_" + item.id;
+                out << "<clipPath id=\"" << hkClip << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 4.0f)
+                    << "\" width=\"" << fmtF(maxTextW) << "\" height=\"" << fmtF(r.h - 8.0f) << "\"/></clipPath>\n";
+                out << "<g clip-path=\"url(#" << hkClip << ")\">\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 25.0f)
+                    << "\" font-size=\"13\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 44.0f)
+                    << "\" font-size=\"11\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                out << "</g>\n";
+                break;
+            }
         }
     };
 

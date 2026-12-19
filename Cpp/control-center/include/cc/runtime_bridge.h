@@ -1,0 +1,94 @@
+#pragma once
+
+#include "cc/controller.h"
+#include "cc/ipc_client.h"
+#include "cc/state.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace dotisle::cc {
+
+// Platform/OS capability hooks decoupled from UI & rendering layers.
+// On Windows, makeNativePlatformOps() wires real ShellExecuteW, Registry Run key,
+// and DotIsle.Updater.exe process launch; tests can inject lightweight stubs.
+struct PlatformOps {
+    std::function<bool(const std::filesystem::path& dir)> openDirectory;
+    std::function<bool(bool enabled)> writeAutoStart;
+    std::function<std::optional<bool>()> readAutoStart;
+    std::function<bool(std::string& outMessage)> launchUpdater;
+    std::function<void()> onThemeChanged;
+};
+
+using IpcSendFn = std::function<IpcResponse(std::string_view command, const JsonValue& value)>;
+
+// Resolves the DotIsle Data directory using the exact same priority order as
+// Cpp/island-core/src/settings.cpp::dataDirectory():
+//   1. cliDataDir (--data-dir)
+//   2. envDataDir (LYRICISLAND_NATIVE_DATA)
+//   3. <exeDir>/Portable.json exists -> <exeDir>/Data
+//   4. <exeDir>/Installed.json contains "dataDirectory" -> that path
+//   5. <appDataDir>/DotIsle/V3 (fallback <exeDir>/Data if appDataDir is empty)
+[[nodiscard]] std::filesystem::path resolveDataDirectory(const std::filesystem::path& exeDir,
+                                                         const std::filesystem::path& cliDataDir = {},
+                                                         const std::filesystem::path& envDataDir = {},
+                                                         const std::filesystem::path& appDataDir = {});
+
+// Maps Data/settings.json ControlCenterStartPage to native Control Center PageId.
+[[nodiscard]] PageId resolveStartPageId(std::string_view startPage) noexcept;
+
+// Converts a Win32 virtual key code + modifier states into a canonical hotkey string
+// strictly compatible with Cpp/island-core/src/quick.cpp::Shortcut::parse
+// (requires at least one modifier + A-Z / 0-9 / F1-F24).
+[[nodiscard]] std::optional<std::string> formatWin32HotkeyCombo(std::uint32_t vkCode, bool ctrl, bool alt, bool shift,
+                                                                bool win);
+
+// Writes an offline diagnostics snapshot JSON atomically to <dataDir>/dotisle-diagnostics.json.
+[[nodiscard]] std::optional<std::filesystem::path> writeOfflineDiagnosticsFile(const ControlCenterState& state,
+                                                                               const std::filesystem::path& dataDir);
+
+// Builds default native PlatformOps (real Win32 APIs on Windows; portable no-ops elsewhere).
+// `windowHandle` is an opaque HWND on Windows (may be nullptr).
+[[nodiscard]] PlatformOps makeNativePlatformOps(const std::filesystem::path& exeDir, void* windowHandle = nullptr);
+
+// Bridges Controller actions to island-core Named Pipe IPC (when online) and
+// lossless atomic Data/settings.json + native OS fallback (when offline).
+// Keeping this bridge independent of layout/renderer allows replacing the UI layer freely.
+class RuntimeBridge {
+public:
+    RuntimeBridge(ControlCenterState& state, IpcSendFn ipcSend, std::filesystem::path dataDir, PlatformOps ops = {});
+
+    // Loads local Data/settings.json, queries live island-core snapshot if reachable,
+    // and initializes activePage + themeMode.
+    void bootstrap();
+
+    // Polls island-core for live state updates (e.g. from WM_TIMER).
+    bool pollState();
+
+    // Produces the complete ControllerCallbacks wired to IPC + offline persistence + OS ops.
+    [[nodiscard]] ControllerCallbacks makeCallbacks();
+
+    [[nodiscard]] std::filesystem::path activeDataDir() const;
+    [[nodiscard]] std::filesystem::path settingsFilePath() const;
+
+private:
+    ControlCenterState& state_;
+    IpcSendFn ipcSend_;
+    std::filesystem::path dataDir_;
+    PlatformOps ops_;
+
+    void applyThemeFromSettings(bool notifyPlatform);
+    void persistOffline(std::string_view contextNotice);
+    bool refreshFromServer();
+    void handleSettingChanged(std::string_view key, const JsonValue& value);
+    void handleActionCommand(std::string_view command);
+    void handleWidgetCommand(std::string_view command, const JsonValue& payload);
+    void handleExtensionCommand(std::string_view command, const JsonValue& payload);
+    void handleSystemCommand(std::string_view command, const JsonValue& payload);
+};
+
+} // namespace dotisle::cc

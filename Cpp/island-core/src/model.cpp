@@ -1,4 +1,5 @@
 #include "model.h"
+#include "center_launch.h"
 #include "i18n.h"
 #include "display_link.h"
 #include <shellapi.h>
@@ -292,15 +293,9 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
     const auto baseDir = Path(exe).parent_path();
     i18n::init(baseDir, "auto");
-    center = baseDir / L"LyricIsland.Center.exe";
-    const auto nativeCenterFlag = environment(L"DOTISLE_NATIVE_CENTER");
-    if (nativeCenterFlag == L"1" || _wcsicmp(nativeCenterFlag.c_str(), L"true") == 0 ||
-        _wcsicmp(nativeCenterFlag.c_str(), L"yes") == 0) {
-        const auto nativeCenter = baseDir / L"DotIsle.Center.Native.exe";
-        if (std::filesystem::is_regular_file(nativeCenter)) {
-            center = nativeCenter;
-        }
-    }
+    const auto launchPlan =
+        dotisle::launch::resolveControlCenterExecutable(baseDir, environment(L"DOTISLE_LEGACY_CENTER"));
+    center = launchPlan.executable;
     if (server.media ||
         (server.name.starts_with(L"LyricIsland.Settings.test.cpp.") && !environment(L"DOTISLE_TEST_STORE").empty()))
         directory = server.data;
@@ -1040,7 +1035,14 @@ void Model::showCenter(const Object& target) {
 
 void Model::startCenter(bool warm) {
     if (!child || WaitForSingleObject(child.get(), 0) != WAIT_TIMEOUT) {
-        require(std::filesystem::is_regular_file(center), L"缺少 LyricIsland.Center.exe");
+        if (!std::filesystem::is_regular_file(center)) {
+            const auto fallback = center.parent_path() / dotisle::launch::kLegacyControlCenterExeW;
+            if (std::filesystem::is_regular_file(fallback)) {
+                center = fallback;
+            }
+        }
+        require(std::filesystem::is_regular_file(center),
+                L"缺少控制中心程序（DotIsle.Center.Native.exe / LyricIsland.Center.exe）");
         child.reset();
         STARTUPINFOW startup{sizeof(startup)};
         PROCESS_INFORMATION info{};

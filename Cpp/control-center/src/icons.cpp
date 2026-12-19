@@ -492,6 +492,93 @@ IconDefinition buildIcon(IconId id) {
                 Circ(12.0f, 15.6f, 1.9f, true, 0.0f),
             };
             break;
+
+        case IconId::Keyboard:
+            // Rounded geometric keyboard frame + keycap grid + spacebar
+            def.commands = {
+                RRect(3.0f, 5.5f, 18.0f, 13.0f, 3.0f, false, 1.85f),
+                Circ(7.2f, 9.6f, 0.9f, true, 0.0f),
+                Circ(10.4f, 9.6f, 0.9f, true, 0.0f),
+                Circ(13.6f, 9.6f, 0.9f, true, 0.0f),
+                Circ(16.8f, 9.6f, 0.9f, true, 0.0f),
+                Circ(7.2f, 12.6f, 0.9f, true, 0.0f),
+                Circ(10.4f, 12.6f, 0.9f, true, 0.0f),
+                Circ(13.6f, 12.6f, 0.9f, true, 0.0f),
+                Circ(16.8f, 12.6f, 0.9f, true, 0.0f),
+                M(8.0f, 15.6f, false, 1.85f),
+                L(16.0f, 15.6f, false, 1.85f),
+            };
+            break;
+
+        case IconId::Download:
+            // Downward OTA arrow + clean tray
+            def.commands = {
+                M(12.0f, 4.2f, false, 1.9f),
+                L(12.0f, 14.6f, false, 1.9f),
+                M(7.8f, 10.8f, false, 1.9f),
+                L(12.0f, 15.0f, false, 1.9f),
+                L(16.2f, 10.8f, false, 1.9f),
+                M(4.5f, 16.5f, false, 1.85f),
+                L(4.5f, 18.6f, false, 1.85f),
+                C(4.5f, 19.4f, 5.1f, 20.0f, 5.9f, 20.0f, false, 1.85f),
+                L(18.1f, 20.0f, false, 1.85f),
+                C(18.9f, 20.0f, 19.5f, 19.4f, 19.5f, 18.6f, false, 1.85f),
+                L(19.5f, 16.5f, false, 1.85f),
+            };
+            break;
+
+        case IconId::FolderOpen:
+            // Minimal geometric folder outline with top tab
+            def.commands = {
+                M(3.5f, 7.2f, false, 1.85f),
+                C(3.5f, 6.0f, 4.4f, 5.2f, 5.6f, 5.2f, false, 1.85f),
+                L(9.4f, 5.2f, false, 1.85f),
+                L(11.4f, 7.4f, false, 1.85f),
+                L(18.4f, 7.4f, false, 1.85f),
+                C(19.6f, 7.4f, 20.5f, 8.3f, 20.5f, 9.5f, false, 1.85f),
+                L(20.5f, 17.0f, false, 1.85f),
+                C(20.5f, 18.2f, 19.6f, 19.0f, 18.4f, 19.0f, false, 1.85f),
+                L(5.6f, 19.0f, false, 1.85f),
+                C(4.4f, 19.0f, 3.5f, 18.2f, 3.5f, 17.0f, false, 1.85f),
+                Z(false, 1.85f),
+            };
+            break;
+
+        case IconId::RotateCcw:
+            // Counter-clockwise reset arrow arc
+            def.commands = {
+                M(4.8f, 11.5f, false, 1.85f),
+                C(5.0f, 7.5f, 8.2f, 4.5f, 12.2f, 4.5f, false, 1.85f),
+                C(16.3f, 4.5f, 19.5f, 7.8f, 19.5f, 12.0f, false, 1.85f),
+                C(19.5f, 16.2f, 16.3f, 19.5f, 12.2f, 19.5f, false, 1.85f),
+                C(9.3f, 19.5f, 6.8f, 17.9f, 5.6f, 15.5f, false, 1.85f),
+                M(7.8f, 11.5f, false, 1.85f),
+                L(4.7f, 11.8f, false, 1.85f),
+                L(4.4f, 8.6f, false, 1.85f),
+            };
+            break;
+
+        case IconId::Info:
+            // Geometric info circle
+            def.commands = {
+                Circ(12.0f, 12.0f, 8.5f, false, 1.85f),
+                Circ(12.0f, 8.4f, 1.0f, true, 0.0f),
+                M(12.0f, 11.4f, false, 1.9f),
+                L(12.0f, 16.4f, false, 1.9f),
+            };
+            break;
+
+        case IconId::Terminal:
+            // Rounded diagnostics console window with >_ prompt
+            def.commands = {
+                RRect(3.2f, 4.6f, 17.6f, 14.8f, 3.0f, false, 1.85f),
+                M(7.2f, 9.4f, false, 1.85f),
+                L(10.4f, 12.2f, false, 1.85f),
+                L(7.2f, 15.0f, false, 1.85f),
+                M(12.4f, 15.0f, false, 1.85f),
+                L(16.8f, 15.0f, false, 1.85f),
+            };
+            break;
     }
     return def;
 }
@@ -499,7 +586,7 @@ IconDefinition buildIcon(IconId id) {
 } // namespace
 
 const IconDefinition& getIcon(IconId id) {
-    static const std::array<IconDefinition, 42> kIcons = {
+    static const std::array<IconDefinition, 48> kIcons = {
         buildIcon(IconId::BrandMark),
         buildIcon(IconId::Overview),
         buildIcon(IconId::Island),
@@ -542,6 +629,12 @@ const IconDefinition& getIcon(IconId id) {
         buildIcon(IconId::Shield),
         buildIcon(IconId::Inbox),
         buildIcon(IconId::SparkGauge),
+        buildIcon(IconId::Keyboard),
+        buildIcon(IconId::Download),
+        buildIcon(IconId::FolderOpen),
+        buildIcon(IconId::RotateCcw),
+        buildIcon(IconId::Info),
+        buildIcon(IconId::Terminal),
     };
     return kIcons[static_cast<std::size_t>(id)];
 }
