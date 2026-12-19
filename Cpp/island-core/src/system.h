@@ -8,6 +8,12 @@ struct SystemState {
     std::optional<bool> microphone, touchpad;
     std::wstring inputDevice;
     ULONGLONG next = 0;
+    void* audioEnumerator = nullptr;
+    SystemState() = default;
+    ~SystemState();
+    SystemState(const SystemState&) = delete;
+    SystemState& operator=(const SystemState&) = delete;
+    void releaseAudioCache();
     std::wstring poll(bool enabled);
 };
 
@@ -42,10 +48,15 @@ struct SystemMetrics {
     void* pdhIdle = nullptr;
     void* pdhDiskRead = nullptr;
     void* pdhDiskWrite = nullptr;
+    void* audioEnumerator = nullptr;
     bool pdhInitTried = false;
     bool pdhDiskAttached = false;
 
+    SystemMetrics() = default;
     ~SystemMetrics();
+    SystemMetrics(const SystemMetrics&) = delete;
+    SystemMetrics& operator=(const SystemMetrics&) = delete;
+    void releaseAudioCache();
     void sample(ULONGLONG now, bool collectGpu = false, bool collectNet = false, bool collectDisk = false, bool collectMic = false);
     bool toggleMicMute();
 };
@@ -54,5 +65,6 @@ struct Volume {
     int level = -1;
     bool muted = false;
     void apply(int delta = 0, bool toggle = false);
+    void sample(void*& cachedEnumerator);
 };
 }

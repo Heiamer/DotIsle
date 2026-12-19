@@ -7,8 +7,16 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// ReportError displays an error from an embedded native module on the UI thread.
-func (a *App) ReportError(message string) { a.pushToast(message) }
+// ReportError displays an error from an embedded native module on the UI thread
+// and records it in the persistent error drawer.
+func (a *App) ReportError(message string) { a.ReportErrorFrom("运行错误", message) }
+
+// ReportErrorFrom records a categorized error in the persistent error drawer
+// and surfaces a transient toast notification.
+func (a *App) ReportErrorFrom(source, message string) {
+	a.recordError(source, message)
+	a.pushToast(message)
+}
 
 // command returns pipe and application failures to the main thread. An accepted
 // moduleApply must close this process so the updater can release its loaded DLLs.
@@ -40,12 +48,16 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		a.updateDownloading = false
 	}
 	if err != nil {
-		a.pushToast("请求失败：" + err.Error())
+		msg := "请求失败：" + err.Error()
+		a.recordError("指令 "+name, msg)
+		a.pushToast(msg)
 		return false
 	}
 	if reply["success"] != true {
 		message := stateString(reply, "操作未成功，请重试。", "message")
-		a.pushToast(fmt.Sprintf("操作失败：%s", message))
+		msg := fmt.Sprintf("操作失败：%s", message)
+		a.recordError("指令 "+name, msg)
+		a.pushToast(msg)
 		return false
 	}
 	switch name {
