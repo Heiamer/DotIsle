@@ -159,7 +159,9 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 			}
 			status, interval := "已连接 · 只读收件箱", 45*time.Second
 			if err != nil {
-				status, interval = err.Error(), 90*time.Second
+				ue := mapUIError("邮箱同步", err)
+				logMappedError("邮箱验证", ue)
+				status, interval = ue.Summary, 90*time.Second
 			}
 			mygo.RunOnMain(func() {
 				if ctx.Err() != nil || a.mail.account(account.ID()) != entry {
@@ -219,7 +221,7 @@ func (a *App) connectMail() {
 	}
 	account, err := mailbox.Validate(mailbox.Account{Address: m.address, Server: m.server, Secret: m.secret})
 	if err != nil {
-		m.status = err.Error()
+		m.status = a.inlineMappedError("邮箱验证", "验证邮箱配置", err)
 		a.Refresh()
 		return
 	}
@@ -241,7 +243,7 @@ func (a *App) connectMail() {
 			}
 			m.working = false
 			if err != nil {
-				m.status = err.Error()
+				m.status = a.inlineMappedError("邮箱验证", "连接邮箱", err)
 				return
 			}
 			if err := mailbox.SaveAccounts(a.Data, accounts); err != nil {
