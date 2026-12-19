@@ -87,7 +87,7 @@ static std::wstring toUpperCopy(std::wstring_view s) {
 
 static bool matchesAnyConnectedMac(const std::wstring& upperInstance, const std::unordered_set<std::wstring>& macs) {
     for (const auto& mac : macs) {
-        if (!mac.empty() && upperInstance.find(mac) != std::wstring::npos) {
+        if (!mac.empty() && upperInstance.contains(mac)) {
             return true;
         }
     }

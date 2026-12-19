@@ -441,7 +441,7 @@ std::optional<Session> parseSessionObject(const JVal& obj, SessionOrigin origin,
         s.provider = toLowerAscii(s.provider);
     }
     s.workspace = trimAscii(getStr(obj, {"workspace", "project", "repo", "cwd"}));
-    if (s.workspace.find('/') != std::string::npos || s.workspace.find('\\') != std::string::npos) {
+    if (s.workspace.contains('/') || s.workspace.contains('\\')) {
         s.workspace = basenameFromPath(s.workspace);
     }
     s.title = truncateUtf8(trimAscii(getStr(obj, {"title", "task", "summary", "prompt"})), 160);
@@ -622,7 +622,7 @@ bool containsCaseInsensitive(std::string_view haystack, std::string_view needle)
     if (needle.empty() || haystack.size() < needle.size()) return false;
     std::string h = toLowerAscii(haystack);
     std::string n = toLowerAscii(needle);
-    return h.find(n) != std::string::npos;
+    return h.contains(n);
 }
 
 bool isKnownTerminalOrIdeHost(std::string_view processName, std::string_view title) {
@@ -634,7 +634,7 @@ bool isKnownTerminalOrIdeHost(std::string_view processName, std::string_view tit
         "rider64",         "webstorm64", "devenv",    "zed",    "trae",     "antigravity",
     };
     for (auto kw : kKnownHosts) {
-        if (!p.empty() && p.find(kw) != std::string::npos) return true;
+        if (!p.empty() && p.contains(kw)) return true;
     }
     constexpr std::string_view kTitleHints[] = {
         "visual studio code",
@@ -654,7 +654,7 @@ bool isKnownTerminalOrIdeHost(std::string_view processName, std::string_view tit
         "jetbrains",
     };
     for (auto kw : kTitleHints) {
-        if (!t.empty() && t.find(kw) != std::string::npos) return true;
+        if (!t.empty() && t.contains(kw)) return true;
     }
     return false;
 }
@@ -948,25 +948,22 @@ WindowFocusResult CascadingWindowFocusAdapter::focusWindow(const WindowFocusRequ
 std::string inferProvider(std::string_view source, std::string_view model) {
     std::string s = toLowerAscii(source);
     std::string m = toLowerAscii(model);
-    if (s.find("claude") != std::string::npos || m.find("claude") != std::string::npos ||
-        m.find("sonnet") != std::string::npos || m.find("opus") != std::string::npos ||
-        m.find("haiku") != std::string::npos) {
+    if (s.contains("claude") || m.contains("claude") || m.contains("sonnet") || m.contains("opus") ||
+        m.contains("haiku")) {
         return "claude";
     }
-    if (s.find("codex") != std::string::npos || s.find("openai") != std::string::npos ||
-        m.find("codex") != std::string::npos || m.find("gpt-") != std::string::npos || m.starts_with("o1") ||
-        m.starts_with("o3") || m.starts_with("o4")) {
+    if (s.contains("codex") || s.contains("openai") || m.contains("codex") || m.contains("gpt-") ||
+        m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4")) {
         return "codex";
     }
-    if (s.find("gemini") != std::string::npos || s.find("antigravity") != std::string::npos ||
-        m.find("gemini") != std::string::npos) {
+    if (s.contains("gemini") || s.contains("antigravity") || m.contains("gemini")) {
         return "antigravity";
     }
-    if (s.find("cursor") != std::string::npos) return "cursor";
-    if (s.find("deepseek") != std::string::npos || m.find("deepseek") != std::string::npos) return "deepseek";
-    if (s.find("openrouter") != std::string::npos) return "openrouter";
-    if (s.find("kimi") != std::string::npos || m.find("kimi") != std::string::npos) return "kimi-api";
-    if (s.find("glm") != std::string::npos || m.find("glm") != std::string::npos) return "glm-cn";
+    if (s.contains("cursor")) return "cursor";
+    if (s.contains("deepseek") || m.contains("deepseek")) return "deepseek";
+    if (s.contains("openrouter")) return "openrouter";
+    if (s.contains("kimi") || m.contains("kimi")) return "kimi-api";
+    if (s.contains("glm") || m.contains("glm")) return "glm-cn";
     return s.empty() ? "custom" : s;
 }
 
@@ -1048,7 +1045,7 @@ std::optional<Session> parseClaudeCodeSessionContent(std::string_view content, s
     if (trimmed.empty()) return std::nullopt;
 
     // 优先尝试单 JSON 对象（Claude Code hooks / status JSON）
-    if (trimmed.front() == '{' && trimmed.find('\n') == std::string::npos) {
+    if (trimmed.front() == '{' && !trimmed.contains('\n')) {
         auto parsed = parseGenericSessionJson(trimmed, SessionOrigin::ClaudeCode, fallbackNowSec);
         if (!parsed.empty()) {
             auto s = std::move(parsed.front());

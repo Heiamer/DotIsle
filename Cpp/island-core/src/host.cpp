@@ -2477,7 +2477,7 @@ struct Host {
         auto isNeteaseSource = [](std::wstring_view src) {
             std::wstring s(src);
             std::ranges::transform(s, s.begin(), towlower);
-            return s.find(L"netease") != std::wstring::npos || s.find(L"cloudmusic") != std::wstring::npos;
+            return s.contains(L"netease") || s.contains(L"cloudmusic");
         };
         bool likeAllowed = !media || (frame.live && isNeteaseSource(frame.live->source));
         bool seekAllowed = !media || (frame.live && (frame.live->canSeek || frame.duration > 0.f));

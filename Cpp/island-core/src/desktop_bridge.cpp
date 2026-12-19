@@ -813,18 +813,12 @@ void drawGlyph(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* b
 const wchar_t* deviceGlyphForName(std::wstring_view name) {
     std::wstring low(name);
     std::ranges::transform(low, low.begin(), [](wchar_t ch) { return std::towlower(ch); });
-    if (low.find(L"airpod") != std::wstring::npos || low.find(L"bud") != std::wstring::npos ||
-        low.find(L"head") != std::wstring::npos || low.find(L"ear") != std::wstring::npos ||
-        low.find(L"耳机") != std::wstring::npos || low.find(L"音频") != std::wstring::npos)
+    if (low.contains(L"airpod") || low.contains(L"bud") || low.contains(L"head") || low.contains(L"ear") ||
+        low.contains(L"耳机") || low.contains(L"音频"))
         return L"headphones";
-    if (low.find(L"mouse") != std::wstring::npos || low.find(L"master") != std::wstring::npos ||
-        low.find(L"鼠标") != std::wstring::npos)
-        return L"mouse";
-    if (low.find(L"key") != std::wstring::npos || low.find(L"hhkb") != std::wstring::npos ||
-        low.find(L"键盘") != std::wstring::npos)
-        return L"keyboard";
-    if (low.find(L"book") != std::wstring::npos || low.find(L"laptop") != std::wstring::npos ||
-        low.find(L"pc") != std::wstring::npos || low.find(L"本机") != std::wstring::npos)
+    if (low.contains(L"mouse") || low.contains(L"master") || low.contains(L"鼠标")) return L"mouse";
+    if (low.contains(L"key") || low.contains(L"hhkb") || low.contains(L"键盘")) return L"keyboard";
+    if (low.contains(L"book") || low.contains(L"laptop") || low.contains(L"pc") || low.contains(L"本机"))
         return L"laptop";
     return L"dev";
 }

@@ -15,7 +15,7 @@ inline constexpr std::size_t kMaxPipeNameLength = 128;
 [[nodiscard]] inline bool isValidPipeName(std::wstring_view pipeName) noexcept {
     if (pipeName.empty() || pipeName.size() > kMaxPipeNameLength) return false;
     if (pipeName == L".") return false;
-    if (pipeName.find(L"..") != std::wstring_view::npos) return false;
+    if (pipeName.contains(L"..")) return false;
     for (wchar_t ch : pipeName) {
         if (ch <= 0x20 || ch >= 0x7f) return false;
         if (ch == L'\\' || ch == L'/') return false;

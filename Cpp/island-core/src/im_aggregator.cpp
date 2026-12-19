@@ -34,11 +34,11 @@ bool containsCI(std::string_view hay, std::string_view needle) {
     if (hay.empty() || needle.empty() || hay.size() < needle.size()) return false;
     const std::string lowHay = toLowerAscii(hay);
     const std::string lowNeedle = toLowerAscii(needle);
-    return lowHay.find(lowNeedle) != std::string::npos;
+    return lowHay.contains(lowNeedle);
 }
 
 bool containsExactUtf8(std::string_view hay, std::string_view needle) {
-    return !hay.empty() && !needle.empty() && hay.find(needle) != std::string_view::npos;
+    return !hay.empty() && !needle.empty() && hay.contains(needle);
 }
 
 std::string stripExeSuffix(std::string_view token) {

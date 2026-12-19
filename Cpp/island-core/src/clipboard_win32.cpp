@@ -3,8 +3,8 @@
 #include <shlobj.h>
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
+#include <format>
 
 namespace island {
 namespace {
@@ -53,9 +53,7 @@ std::wstring resolveSourceProcessName() {
 std::wstring currentTimeLabel() {
     SYSTEMTIME st{};
     GetLocalTime(&st);
-    wchar_t buf[16]{};
-    std::swprintf(buf, std::size(buf), L"%02u:%02u", st.wHour, st.wMinute);
-    return buf;
+    return std::format(L"{:02}:{:02}", st.wHour, st.wMinute);
 }
 
 uint64_t currentEpochMs() {

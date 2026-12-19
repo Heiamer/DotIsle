@@ -260,7 +260,7 @@ std::string parseAppleTtmlToLrc(std::string_view jsonBytes, double durationSecon
     if (jsonBytes.starts_with("\xef\xbb\xbf")) jsonBytes.remove_prefix(3);
     if (jsonUnescapeField(jsonBytes, "status") != "success") return {};
     std::string ttml = jsonUnescapeField(jsonBytes, "ttml");
-    if (ttml.empty() || ttml.find("<tt") == std::string::npos) return {};
+    if (ttml.empty() || !ttml.contains("<tt")) return {};
     auto bodyPos = ttml.find("<body");
     if (bodyPos == std::string::npos) return {};
     auto bodyEnd = ttml.find('>', bodyPos);
@@ -400,9 +400,8 @@ void Lyrics::loadPlayerCache(const std::wstring& artist, const std::wstring& tit
     std::wstring lowSource = source;
     for (auto& c : lowSource)
         c = static_cast<wchar_t>(std::towlower(c));
-    const bool isApple =
-        lowSource.find(L"applemusic") != std::wstring::npos || lowSource.find(L"appleinc") != std::wstring::npos;
-    const bool isKugou = lowSource.find(L"kugou") != std::wstring::npos;
+    const bool isApple = lowSource.contains(L"applemusic") || lowSource.contains(L"appleinc");
+    const bool isKugou = lowSource.contains(L"kugou");
 
     // 1. Apple Music 本地 TTML 缓存（对照原版 player_cache.rs）
     if ((isApple || source.empty()) && !localAppData.empty() && durationSeconds > 0.0) {

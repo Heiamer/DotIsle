@@ -1120,7 +1120,7 @@ void Model::track(View kind, const Activity& card, bool unread) {
     const bool alertsAllowed = allowAlerts();
     {
         unread_inbox::InboxItemInput in{};
-        if (kind == L"mail" || card.detail.find(L"邮箱") != std::wstring::npos) {
+        if (kind == L"mail" || card.detail.contains(L"邮箱")) {
             in.source = unread_inbox::InboxSource::Mail;
         } else if (kind == L"plugin" || kind == L"extension") {
             in.source = unread_inbox::InboxSource::Plugin;

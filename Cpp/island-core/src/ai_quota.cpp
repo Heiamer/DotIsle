@@ -468,7 +468,7 @@ LocalReading sampleCodex(std::stop_token stop, int64_t nowSec) {
                 std::string_view line = (nl == std::string::npos) ? std::string_view(buf).substr(pos)
                                                                   : std::string_view(buf).substr(pos, nl - pos);
                 pos = (nl == std::string::npos) ? buf.size() : nl + 1;
-                if (line.find("rate_limits") == std::string_view::npos) continue;
+                if (!line.contains("rate_limits")) continue;
                 JsonObject ev{nullptr};
                 if (!JsonObject::TryParse(utf8ToWide(line), ev) || !ev) continue;
                 if (jsonStr(ev, L"type") != L"event_msg") continue;

@@ -96,7 +96,7 @@ bool readCapStoreInUse(HKEY root, const wchar_t* subkey) {
             continue;
         }
         // 排除点屿自身
-        if (child.find(L"LyricIsland") != std::wstring::npos || child.find(L"DotIsle") != std::wstring::npos) continue;
+        if (child.contains(L"LyricIsland") || child.contains(L"DotIsle")) continue;
         UniqueRegKey hChild;
         if (RegOpenKeyExW(hKey.get(), name, 0, KEY_READ, hChild.put()) == ERROR_SUCCESS) {
             ULONGLONG start = 0, stop = 0;
