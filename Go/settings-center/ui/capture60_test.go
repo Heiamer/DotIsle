@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -219,6 +220,7 @@ func installFixture60(a *App, cover string) {
 	a.State["hydrationToday"] = map[string]any{"drankMl": float64(750)}
 	a.State["reminderPlugins"] = map[string]any{"hydration": map[string]any{"goalMl": float64(2000), "servingMl": float64(250)}}
 	a.State["aiQuota"] = quotaFixture60()
+	a.packetAt = time.Now()
 }
 
 func quotaFixture60() map[string]any {

@@ -1,11 +1,14 @@
 package ui
 
 import (
+	"errors"
 	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
@@ -335,4 +338,139 @@ func TestZCodeQuotaOverviewRendersOnlySelectedUnit(t *testing.T) {
 	check("剩余 0 / 2000000 TOKEN", "5 小时剩余", "zcode-overview-token")
 	delete(row, "metrics")
 	check("—", "TOKEN", "zcode-overview-unknown")
+}
+
+func TestQuotaSourcesCard60States(t *testing.T) {
+	RegisterFonts()
+	cases := []struct {
+		name      string
+		connected bool
+		packetAt  time.Time
+		connErr   string
+		aiQuota   map[string]any
+		wantText  string
+		reject    string
+	}{
+		{
+			name:      "disconnected",
+			connected: false,
+			wantText:  "正在连接灵动岛…",
+			reject:    "还没有已接入的额度来源",
+		},
+		{
+			name:      "loading zero packetAt",
+			connected: true,
+			aiQuota:   map[string]any{"settings": map[string]any{"enabled": false}, "readings": []any{}},
+			wantText:  "正在加载额度来源…",
+			reject:    "还没有已接入的额度来源",
+		},
+		{
+			name:      "loading nil aiQuota",
+			connected: true,
+			packetAt:  time.Now(),
+			aiQuota:   nil,
+			wantText:  "正在加载额度来源…",
+			reject:    "还没有已接入的额度来源",
+		},
+		{
+			name:      "connection error",
+			connected: true,
+			packetAt:  time.Now(),
+			connErr:   "named pipe closed",
+			aiQuota:   map[string]any{"settings": map[string]any{"enabled": false}, "readings": []any{}},
+			wantText:  "额度数据连接异常",
+			reject:    "还没有已接入的额度来源",
+		},
+		{
+			name:      "empty after loaded snapshot",
+			connected: true,
+			packetAt:  time.Now(),
+			aiQuota:   map[string]any{"settings": map[string]any{"enabled": false}, "readings": []any{}},
+			wantText:  "还没有已接入的额度来源",
+			reject:    "正在加载额度来源…",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t)
+			a.Shell60 = true
+			a.Page = PageQuota60
+			a.State["pendingPage"] = ""
+			a.Connected = tc.connected
+			a.packetAt = tc.packetAt
+			a.ConnErr = tc.connErr
+			if tc.aiQuota == nil {
+				delete(a.State, "aiQuota")
+			} else {
+				a.State["aiQuota"] = tc.aiQuota
+			}
+			tt := ui.NewTester(a.View, WindowW60, WindowH60)
+			tt.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
+			tt.Frame()
+			if !tt.HasText(tc.wantText) {
+				t.Fatalf("missing %q in %v", tc.wantText, tt.Texts())
+			}
+			if tc.reject != "" && tt.HasText(tc.reject) {
+				t.Fatalf("unexpected %q in %v", tc.reject, tt.Texts())
+			}
+		})
+	}
+}
+
+func TestQuotaRefresh60GuardAndReplyFeedback(t *testing.T) {
+	RegisterFonts()
+	a := newTestApp(t)
+	a.Shell60 = true
+	a.Page = PageQuota60
+	a.State["pendingPage"] = ""
+	a.Connected = true
+	a.packetAt = time.Now()
+	a.State["aiQuota"] = map[string]any{
+		"settings": map[string]any{"enabled": true},
+		"readings": []any{},
+	}
+	calls := 0
+	a.onCommand = func(name string, _ any) {
+		if name == "aiQuotaRefresh" {
+			calls++
+		}
+	}
+	tt := ui.NewTester(a.View, WindowW60, WindowH60)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
+	tt.Frame()
+	if err := tt.Click("立即刷新全部"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.quotaRefreshing || calls != 1 {
+		t.Fatalf("quotaRefreshing=%v calls=%d, want true and 1", a.quotaRefreshing, calls)
+	}
+	// Second invocation while in flight must be ignored.
+	a.refreshQuota60()
+	if calls != 1 {
+		t.Fatalf("overlapping refresh sent %d commands, want 1", calls)
+	}
+	tt.Frame()
+	if !tt.HasText("刷新中…") || tt.HasText("立即刷新全部") {
+		t.Fatalf("expected busy label 刷新中… while quotaRefreshing is true, got %v", tt.Texts())
+	}
+	a.applyCommandReply("aiQuotaRefresh", map[string]any{"success": true}, nil)
+	if a.quotaRefreshing {
+		t.Fatal("quotaRefreshing must clear on reply")
+	}
+	if a.toast != "AI 额度已刷新" {
+		t.Fatalf("toast = %q, want AI 额度已刷新", a.toast)
+	}
+
+	// Transport error clears busy state and shows localized copy without raw Go error text.
+	a.refreshQuota60()
+	a.applyCommandReply("aiQuotaRefresh", nil, errors.New("read pipe: EOF"))
+	if a.quotaRefreshing {
+		t.Fatal("quotaRefreshing must clear on transport error")
+	}
+	if strings.Contains(a.toast, "EOF") || strings.Contains(a.toast, "read pipe") {
+		t.Fatalf("toast leaked raw transport error: %q", a.toast)
+	}
+	if !strings.Contains(a.toast, "刷新失败") {
+		t.Fatalf("toast = %q, want localized refresh failure", a.toast)
+	}
 }

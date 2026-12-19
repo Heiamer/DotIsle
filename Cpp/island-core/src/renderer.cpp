@@ -21,6 +21,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <numbers>
 
 namespace island {
@@ -947,10 +948,10 @@ struct Renderer::Resources {
         prepare(4,secondary,13.5f);
         prepare(5,frame.playing ? L"播放中" : L"已暂停",12);
         auto timestamp = [&](unsigned id,int seconds) {
-            wchar_t buffer[24]{};
-            if (seconds < 0) wcscpy_s(buffer, L"--:--");
-            else if (seconds>=3600) swprintf_s(buffer,L"%d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60);
-            else swprintf_s(buffer,L"%02d:%02d",seconds/60,seconds%60);
+            std::wstring buffer;
+            if (seconds < 0) buffer = L"--:--";
+            else if (seconds>=3600) buffer = std::format(L"{}:{:02}:{:02}",seconds/3600,seconds/60%60,seconds%60);
+            else buffer = std::format(L"{:02}:{:02}",seconds/60,seconds%60);
             prepare(id,buffer,12);
         };
         const bool hasDur = frame.duration > 0.0;
@@ -1490,9 +1491,7 @@ struct Renderer::Resources {
 
     static std::wstring formatQuotaPct(float v) {
         if (v < 0.f) return L"—";
-        wchar_t buf[16]{};
-        std::swprintf(buf, ARRAYSIZE(buf), L"%.0f%%", v);
-        return buf;
+        return std::format(L"{:.0f}%", v);
     }
 
     void paintActivity(const Frame& frame, float medium, float large) {
@@ -2957,10 +2956,8 @@ struct Renderer::Resources {
                 SYSTEMTIME st{};
                 GetLocalTime(&st);
                 if (frame.stripTiles.empty()) {
-                    wchar_t hmBuf[16]{};
-                    swprintf_s(hmBuf, L"%02u:%02u", st.wHour, st.wMinute);
-                    wchar_t mdBuf[16]{};
-                    swprintf_s(mdBuf, L"%02u/%02u", st.wMonth, st.wDay);
+                    const auto hmBuf = std::format(L"{:02}:{:02}", st.wHour, st.wMinute);
+                    const auto mdBuf = std::format(L"{:02}/{:02}", st.wMonth, st.wDay);
                     drawSideText(hmBuf, c.left + 1.f, c.top + 12.f, w - 2.f, 18.f, 11.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.96f);
                     drawSideText(mdBuf, c.left + 1.f, c.top + 30.f, w - 2.f, 14.f, 8.5f, DWRITE_FONT_WEIGHT_NORMAL, 0x94a3b8u, 0.85f);
                 }
@@ -2978,10 +2975,8 @@ struct Renderer::Resources {
                         std::wstring badge = L"+" + std::to_wstring(std::max(1, frame.stripOverflowCount));
                         drawSideText(badge, c.left + 1.f, ty, w - 2.f, th, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x94a3b8u, 0.90f);
                     } else if (tile.id == L"clock") {
-                        wchar_t hmBuf[16]{};
-                        swprintf_s(hmBuf, L"%02u:%02u", st.wHour, st.wMinute);
-                        wchar_t mdBuf[16]{};
-                        swprintf_s(mdBuf, L"%02u/%02u", st.wMonth, st.wDay);
+                        const auto hmBuf = std::format(L"{:02}:{:02}", st.wHour, st.wMinute);
+                        const auto mdBuf = std::format(L"{:02}/{:02}", st.wMonth, st.wDay);
                         drawSideText(hmBuf, c.left + 1.f, ty, w - 2.f, 17.f, 11.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.96f);
                         drawSideText(mdBuf, c.left + 1.f, ty + 16.f, w - 2.f, 13.f, 8.5f, DWRITE_FONT_WEIGHT_NORMAL, 0x94a3b8u, 0.85f);
                     } else if (tile.id == L"weather") {
@@ -3359,9 +3354,7 @@ struct Renderer::Resources {
             drawIdleSourceGlyph(card.idleState.activeSource, cc.x, cc.y, badgeSize * 0.44f, frame, light);
             SYSTEMTIME st{};
             GetLocalTime(&st);
-            wchar_t hm[16]{};
-            swprintf_s(hm, L"%02u:%02u", st.wHour, st.wMinute);
-            std::wstring fullTitle = std::wstring(hm) + L" · " + card.idleState.title;
+            const auto fullTitle = std::format(L"{:02}:{:02} · {}", st.wHour, st.wMinute, card.idleState.title);
             float tx = badgeX + badgeSize + 9.f;
             float tw = std::max(60.f, c.left + c.width - tx - 10.f);
             prepLabel(36, fullTitle, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, tw);
@@ -3389,8 +3382,7 @@ struct Renderer::Resources {
             SYSTEMTIME st{};
             GetLocalTime(&st);
             constexpr const wchar_t* weeks[]{L"周日",L"周一",L"周二",L"周三",L"周四",L"周五",L"周六"};
-            wchar_t topBuf[64]{};
-            swprintf_s(topBuf, L"%02u:%02u · %u月%u日 %ls", st.wHour, st.wMinute, st.wMonth, st.wDay, weeks[st.wDayOfWeek % 7]);
+            const auto topBuf = std::format(L"{:02}:{:02} · {}月{}日 {}", st.wHour, st.wMinute, st.wMonth, st.wDay, weeks[st.wDayOfWeek % 7]);
             float tx = badgeX + badgeSize + 9.f;
             float tw = std::max(48.f, c.left + c.width - tx - 12.f);
             prepLabel(36, topBuf, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, tw);
@@ -3823,20 +3815,19 @@ struct Renderer::Resources {
                 std::wstring badge = L"+" + std::to_wstring(std::max(1, frame.stripOverflowCount));
                 drawFixedText(badge, tile.x, 0.f, tile.width, stripH, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.85f);
             } else if (tile.id == L"clock") {
-                wchar_t buf[32]{};
                 if (!inl && card.persistent.idleClockFormat == persistent::ClockFormat::DateHm) {
-                    swprintf_s(buf, L"%02u:%02u", st.wHour, st.wMinute);
+                    const auto buf = std::format(L"{:02}:{:02}", st.wHour, st.wMinute);
                     drawFixedText(buf, tile.x, 4.f, tile.width, 18.f, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.96f);
-                    wchar_t dbuf[32]{};
-                    swprintf_s(dbuf, L"%02u/%02u %s", st.wMonth, st.wDay, kWeekdays[std::min<unsigned>(st.wDayOfWeek, 6)]);
+                    const auto dbuf = std::format(L"{:02}/{:02} {}", st.wMonth, st.wDay, kWeekdays[std::min<unsigned>(st.wDayOfWeek, 6)]);
                     drawFixedText(dbuf, tile.x, 22.f, tile.width, 15.f, 9.5f, DWRITE_FONT_WEIGHT_NORMAL, 0xffffffu, 0.58f);
                 } else {
+                    std::wstring buf;
                     if (card.persistent.idleClockFormat == persistent::ClockFormat::Hm24) {
-                        swprintf_s(buf, L"%02u:%02u", st.wHour, st.wMinute);
+                        buf = std::format(L"{:02}:{:02}", st.wHour, st.wMinute);
                     } else if (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24) {
-                        swprintf_s(buf, L"%02u:%02u:%02u", st.wHour, st.wMinute, st.wSecond);
+                        buf = std::format(L"{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond);
                     } else {
-                        swprintf_s(buf, L"%02u/%02u %02u:%02u", st.wMonth, st.wDay, st.wHour, st.wMinute);
+                        buf = std::format(L"{:02}/{:02} {:02}:{:02}", st.wMonth, st.wDay, st.wHour, st.wMinute);
                     }
                     drawFixedText(buf, tile.x, 0.f, tile.width, stripH, inl ? 12.f : 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.96f);
                 }

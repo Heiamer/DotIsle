@@ -6,7 +6,7 @@
 #include <bluetoothapis.h>
 #include <algorithm>
 #include <cwctype>
-#include <cstdio>
+#include <format>
 #include <unordered_set>
 
 namespace island {
@@ -69,11 +69,9 @@ static std::unordered_set<std::wstring> queryConnectedBluetoothMacs() {
     if (!hFind) return macs;
     do {
         if (info.fConnected) {
-            wchar_t mac[16]{};
-            std::swprintf(mac, ARRAYSIZE(mac), L"%02X%02X%02X%02X%02X%02X",
-                          info.Address.rgBytes[5], info.Address.rgBytes[4], info.Address.rgBytes[3],
-                          info.Address.rgBytes[2], info.Address.rgBytes[1], info.Address.rgBytes[0]);
-            macs.emplace(mac);
+            macs.emplace(std::format(L"{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+                                     info.Address.rgBytes[5], info.Address.rgBytes[4], info.Address.rgBytes[3],
+                                     info.Address.rgBytes[2], info.Address.rgBytes[1], info.Address.rgBytes[0]));
         }
     } while (BluetoothFindNextDevice(hFind, &info));
     BluetoothFindDeviceClose(hFind);

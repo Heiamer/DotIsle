@@ -6,15 +6,16 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-var tbMap = syscall.NewLazyDLL("kernel32.dll").NewProc("LCMapStringEx")
-var tbLocaleZH, _ = syscall.UTF16PtrFromString("zh-CN")
+var tbMap = windows.NewLazySystemDLL("kernel32.dll").NewProc("LCMapStringEx")
+var tbLocaleZH, _ = windows.UTF16PtrFromString("zh-CN")
 
 func tbRune(n uintptr) rune {
 	if n >= 0xd800 && n <= 0xdfff {

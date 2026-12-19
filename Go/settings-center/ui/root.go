@@ -152,6 +152,8 @@ type App struct {
 	notesCheckedVersion string
 	updateReviewLoading bool
 	updateDownloading   bool
+	islandApplying      bool
+	quotaRefreshing     bool
 
 	// Command palette (Ctrl+K).
 	paletteOpen     bool

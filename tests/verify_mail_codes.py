@@ -7,6 +7,7 @@ import sqlite3
 import time
 import traceback
 import uuid
+from _harness import poll_until
 from verify_pomodoro import Runtime
 
 
@@ -23,13 +24,19 @@ def run(args):
     os.environ['LYRICISLAND_NOTIFICATION_DB'] = str(database.resolve())
     app = Runtime(args.binary_dir, root / 'data')
     def wait(predicate, timeout=8):
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
+        state = {}
+
+        def check():
+            nonlocal state
             state = app.request('state')
-            if predicate(state):
-                return state
-            time.sleep(.1)
-        raise AssertionError({k: state.get(k) for k in ('notificationState','verificationAlertVisible','verificationCodeLength','lastError')})
+            return state if predicate(state) else None
+
+        return poll_until(
+            check,
+            timeout=timeout,
+            interval=.1,
+            on_timeout=lambda _: AssertionError({k: state.get(k) for k in ('notificationState','verificationAlertVisible','verificationCodeLength','lastError')}),
+        )
     try:
         app.data.mkdir()
         app.write_settings()

@@ -356,6 +356,83 @@ func computeQuotaCols60(innerW float32, switches bool) quotaCols60 {
 	return quotaCols60{c1: c1, c2: c2, c3: c3, c4: c4, c5: c5}
 }
 
+type quotaCardState int
+
+const (
+	quotaCardReady quotaCardState = iota
+	quotaCardDisconnected
+	quotaCardLoading
+	quotaCardError
+	quotaCardEmpty
+)
+
+func (a *App) quotaSourcesState60(state map[string]any, readings []map[string]any) quotaCardState {
+	switch {
+	case !a.Connected:
+		return quotaCardDisconnected
+	case a.packetAt.IsZero() || state == nil:
+		return quotaCardLoading
+	case strings.TrimSpace(a.ConnErr) != "":
+		return quotaCardError
+	case len(readings) == 0:
+		return quotaCardEmpty
+	default:
+		return quotaCardReady
+	}
+}
+
+func (a *App) refreshQuota60() {
+	if !a.Connected || a.quotaRefreshing {
+		return
+	}
+	if a.onCommand == nil && a.Win == nil {
+		return
+	}
+	a.quotaRefreshing = true
+	a.Refresh()
+	a.command("aiQuotaRefresh", nil)
+}
+
+func spinner60(c *ui.Context, t *tokens60, x, y, size float32) {
+	reduced := t.reducedMotion || c.Preferences().ReduceMotion
+	angle := -math.Pi / 2
+	if !reduced {
+		elapsed := float64(c.Now().UnixMilli()%1000) / 1000.0
+		angle = -math.Pi/2 + elapsed*2*math.Pi
+		c.AnimationFrame()
+	}
+	stroke := max(float32(2), size*0.075)
+	ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		radius := (min(r.W, r.H) - stroke) / 2
+		if radius <= 0 {
+			return
+		}
+		var track ui.Path
+		track.Circle(cx, cy, radius)
+		pc.StrokePath(&track, stroke, AlphaCol(t.blue, .20))
+
+		var arc ui.Path
+		const sweep = math.Pi * 0.65
+		const segs = 2
+		arc.MoveTo(cx+float32(math.Cos(angle))*radius, cy+float32(math.Sin(angle))*radius)
+		for i := 0; i < segs; i++ {
+			a0 := angle + sweep*float64(i)/float64(segs)
+			a1 := angle + sweep*float64(i+1)/float64(segs)
+			delta := a1 - a0
+			k := float64(radius) * (4.0 / 3.0) * math.Tan(delta/4.0)
+			c0, s0 := math.Cos(a0), math.Sin(a0)
+			c1, s1 := math.Cos(a1), math.Sin(a1)
+			arc.CubeTo(
+				cx+float32(float64(radius)*c0-k*s0), cy+float32(float64(radius)*s0+k*c0),
+				cx+float32(float64(radius)*c1+k*s1), cy+float32(float64(radius)*s1-k*c1),
+				cx+float32(float64(radius)*c1), cy+float32(float64(radius)*s1),
+			)
+		}
+		pc.StrokePath(&arc, stroke, Col(t.blue))
+	})
+}
+
 func (a *App) quotaSourcesCard60(c *ui.Context, t *tokens60, x, y, w, h float32, state, settings map[string]any, readings []map[string]any, switches bool) {
 	card60(c, t, x, y, w, h, themes.RadiusCard60)
 	catalog := quotaList60(state, "catalog")
@@ -367,7 +444,10 @@ func (a *App) quotaSourcesCard60(c *ui.Context, t *tokens60, x, y, w, h float32,
 	// 顶栏（高 52）：标题与排序文字，若未启用且已有读数则附小启用按钮
 	heading60(c, fmt.Sprintf("已接入来源 (%d / %d)", len(readings), total), x+padX, y+17, 15, t.text, 280)
 	if settings["enabled"] != true && len(readings) > 0 {
-		Button60(c, t, "启用监控", x+w-padX-216, y+12, 80, 28, "启用监控", "", 0, true, func() {
+		Button60(c, t, "启用监控", x+w-padX-216, y+12, 80, 28, "启用监控", "", 0, a.Connected, func() {
+			if !a.Connected {
+				return
+			}
 			a.sendQuotaConfig60(settings, map[string]any{"enabled": true})
 		})
 	}
@@ -386,17 +466,36 @@ func (a *App) quotaSourcesCard60(c *ui.Context, t *tokens60, x, y, w, h float32,
 
 	// 数据行区（每行高 56，默认 8 行 448px 完整落于 481px 内）
 	listTop := y + 66
+	footerY := y + h - 48
+	listH := footerY - listTop
 	rowH := float32(52)
-	if len(readings) == 0 {
+	switch a.quotaSourcesState60(state, readings) {
+	case quotaCardDisconnected:
+		midY := listTop + max(float32(40), (listH-48)/2)
+		centered60(c, "正在连接灵动岛…", colX, midY, innerW, 22, 14, t.text, 600).IgnoreInput(true)
+		centered60(c, "请确认灵动岛主程序正在运行，连接建立后将自动同步额度", colX, midY+26, innerW, 20, 12, t.secondary, 400).IgnoreInput(true)
+	case quotaCardLoading:
+		midY := listTop + max(float32(36), (listH-92)/2)
+		spinner60(c, t, colX+(innerW-32)/2, midY, 32)
+		centered60(c, "正在加载额度来源…", colX, midY+44, innerW, 22, 14, t.text, 600).IgnoreInput(true)
+		centered60(c, "正在从灵动岛同步最新额度快照，请稍候", colX, midY+70, innerW, 20, 12, t.secondary, 400).IgnoreInput(true)
+	case quotaCardError:
+		midY := listTop + max(float32(40), (listH-48)/2)
+		centered60(c, "额度数据连接异常", colX, midY, innerW, 22, 14, t.red, 600).IgnoreInput(true)
+		centered60(c, "与灵动岛通信出现异常，请稍后重试或点击下方刷新", colX, midY+26, innerW, 20, 12, t.secondary, 400).IgnoreInput(true)
+	case quotaCardEmpty:
 		// 空状态文案及启用按钮放在卡片上部，彻底远离底部非交互区间
 		label60(c, "还没有已接入的额度来源", colX+4, listTop+28, 14, t.text, 600, innerW-16)
 		label60(c, "AI 额度是可选扩展，默认关闭；点击右上角「添加来源」或下方按钮启用。", colX+4, listTop+54, 12, t.secondary, 400, innerW-16)
 		if settings["enabled"] != true {
-			Button60(c, t, "启用监控", colX+4, listTop+86, 108, 32, "启用监控", "", 0, true, func() {
+			Button60(c, t, "启用监控", colX+4, listTop+86, 108, 32, "启用监控", "", 0, a.Connected, func() {
+				if !a.Connected {
+					return
+				}
 				a.sendQuotaConfig60(settings, map[string]any{"enabled": true})
 			})
 		}
-	} else {
+	default:
 		for i, row := range readings {
 			rowY := listTop + float32(i)*rowH
 			if i > 0 {
@@ -407,16 +506,17 @@ func (a *App) quotaSourcesCard60(c *ui.Context, t *tokens60, x, y, w, h float32,
 	}
 
 	// 页脚（高 48，y+h-48 .. y+h）
-	footerY := y + h - 48
 	rule60(c, t, x+padX, footerY, innerW)
 	remaining := total - len(readings)
 	if remaining < 0 {
 		remaining = 0
 	}
 	label60(c, fmt.Sprintf("其余 %d 个来源模板可在「添加来源」中启用", remaining), x+padX, footerY+16, 12, t.secondary, 400, w-190)
-	Button60(c, t, "立即刷新全部", x+w-padX-96, footerY+8, 96, 32, "立即刷新全部", "", 2, true, func() {
-		a.command("aiQuotaRefresh", nil)
-	})
+	refreshLabel := "立即刷新全部"
+	if a.quotaRefreshing {
+		refreshLabel = "刷新中…"
+	}
+	Button60(c, t, "立即刷新全部", x+w-padX-96, footerY+8, 96, 32, refreshLabel, "", 2, a.Connected && !a.quotaRefreshing, a.refreshQuota60)
 }
 
 func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[string]any, rx, rowY, rowH float32, cols quotaCols60) {
