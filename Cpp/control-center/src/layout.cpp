@@ -900,7 +900,8 @@ void buildWidgetsPage(
 
     // 3. Middle Section: Selected Widget Parameter & Multi-Monitor Layout Editor Card
     if (selected != nullptr) {
-        const auto [bw, bh] = widgetSizeDimensions(selected->size);
+        const std::string effectiveSize = resolveWidgetSizeForKind(selected->kind, selected->size);
+        const auto [bw, bh] = widgetSizeDimensions(effectiveSize);
         const std::string dispLabel = resolveWidgetDisplayLabel(state.live.displays, selected->displayId);
 
         YGNodeRef editorCard = yb.addChild(contentCol);
@@ -945,8 +946,12 @@ void buildWidgetsPage(
             YGNodeStyleSetHeight(n, 58.0f);
         };
 
-        addLabeledSeg("seg_widget_size", "尺寸规格", {"小 2×2", "大 4×2", "特大 4×4"},
-                      widgetSizeIndex(selected->size));
+        std::vector<std::string> sizeOpts = {"小 2×2", "大 4×2"};
+        if (widgetSupportsLargeSize(selected->kind)) {
+            sizeOpts.push_back("特大 4×4");
+        }
+        addLabeledSeg("seg_widget_size", "尺寸规格", std::move(sizeOpts),
+                      std::min(widgetSizeIndex(effectiveSize), widgetSizeOptionCount(selected->kind) - 1));
         addLabeledSeg("seg_widget_material", "外观材质", {"纯黑曜石", "纯白极简"},
                       widgetMaterialIndex(selected->material));
 
@@ -2045,7 +2050,8 @@ void buildIntegrationsPage(
             card.id = "card_ai_quota";
             card.kind = LayoutItemKind::BentoCard;
             card.title = "AI 额度监控与来源";
-            card.subtitle = "凭据由 Windows DPAPI 加密保护 · 全程脱敏展示";
+            card.subtitle =
+                "支持 " + std::to_string(quotaProviderCatalog().size()) + " 个提供商 · 凭据由 Windows DPAPI 加密保护";
             card.radius = theme.radii.bentoCard;
             yb.bindExisting(quotaCard, std::move(card));
         }
@@ -2069,34 +2075,26 @@ void buildIntegrationsPage(
         addSwitch(quotaCard, "sw_quota_questions", "Agent 交互问答上岛",
                   "接收 Codex 等本地 Agent 的待确认请求", s.aiQuotaMonitor.codexQuestions);
 
-        // Local Agent chips
+        // Local Agent chips driven by quotaProviderCatalog()
         YGNodeRef agentRow = yb.addChild(quotaCard);
         YGNodeStyleSetFlexDirection(agentRow, YGFlexDirectionRow);
         YGNodeStyleSetFlexWrap(agentRow, YGWrapWrap);
         YGNodeStyleSetGap(agentRow, YGGutterAll, 8.0f);
 
-        struct AgentChipMeta {
-            const char* id;
-            const char* label;
-            bool enabled;
-            float w;
-        };
-        const AgentChipMeta agents[] = {
-            {"quota_agent_codex", "Codex", s.aiQuotaMonitor.codex, 84.0f},
-            {"quota_agent_claude", "Claude", s.aiQuotaMonitor.claude, 84.0f},
-            {"quota_agent_antigravity", "Antigravity", s.aiQuotaMonitor.antigravity, 104.0f},
-            {"quota_agent_cursor", "Cursor", s.aiQuotaMonitor.cursor, 84.0f},
-        };
-        for (const auto& ag : agents) {
+        for (const auto& provider : quotaProviderCatalog()) {
+            if (!provider.localAgentDefault) continue;
             LayoutItem chip{};
-            chip.id = ag.id;
+            chip.id = "quota_agent_" + std::string(provider.id);
             chip.kind = LayoutItemKind::FilterChip;
             chip.interactive = true;
-            chip.active = ag.enabled;
-            chip.title = ag.label;
+            chip.active = s.aiQuotaMonitor.isProviderEnabled(provider.id);
+            chip.title = std::string(provider.id == "codex"    ? "Codex"
+                                     : provider.id == "claude" ? "Claude"
+                                                               : provider.displayName);
             chip.radius = 15.0f;
+            const float chipW = (provider.id == "antigravity") ? 104.0f : 84.0f;
             YGNodeRef n = yb.addBoundChild(agentRow, std::move(chip));
-            YGNodeStyleSetWidth(n, ag.w);
+            YGNodeStyleSetWidth(n, chipW);
             YGNodeStyleSetHeight(n, 30.0f);
         }
 

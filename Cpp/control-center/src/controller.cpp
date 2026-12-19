@@ -627,7 +627,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
 
         if (item.id == "seg_widget_size") {
             const char* sizes[] = {"small", "medium", "large"};
-            const std::string nextSize = sizes[std::clamp(idx, 0, 2)];
+            const int maxIdx = std::max(0, widgetSizeOptionCount(w->kind) - 1);
+            const std::string nextSize = resolveWidgetSizeForKind(w->kind, sizes[std::clamp(idx, 0, maxIdx)]);
             if (w->size != nextSize) {
                 w->size = nextSize;
                 emitWidgetCommand("widgetUpdate", w->toJson());
@@ -843,25 +844,14 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         }
         return false;
     }
-    if (item.id == "quota_agent_codex") {
-        s.aiQuotaMonitor.codex = !s.aiQuotaMonitor.codex;
-        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
-        return true;
-    }
-    if (item.id == "quota_agent_claude") {
-        s.aiQuotaMonitor.claude = !s.aiQuotaMonitor.claude;
-        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
-        return true;
-    }
-    if (item.id == "quota_agent_antigravity") {
-        s.aiQuotaMonitor.antigravity = !s.aiQuotaMonitor.antigravity;
-        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
-        return true;
-    }
-    if (item.id == "quota_agent_cursor") {
-        s.aiQuotaMonitor.cursor = !s.aiQuotaMonitor.cursor;
-        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
-        return true;
+    if (item.id.starts_with("quota_agent_")) {
+        const std::string_view providerId = std::string_view(item.id).substr(12);
+        const bool nextEnabled = !s.aiQuotaMonitor.isProviderEnabled(providerId);
+        if (s.aiQuotaMonitor.setProviderEnabled(providerId, nextEnabled)) {
+            emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
+            return true;
+        }
+        return false;
     }
 
     // Live AI Session Monitor controls (2A)

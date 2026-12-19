@@ -45,12 +45,83 @@ std::string trimAscii(std::string_view s) {
     return std::string(s.substr(start, end - start));
 }
 
+std::string toLowerTrimmedAscii(std::string_view s) {
+    std::string out = trimAscii(s);
+    for (char& ch : out) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
+struct QuotaProviderAlias {
+    std::string_view alias;
+    std::string_view displayName;
+    std::uint16_t logoAtlasRow;
+};
+
+// Matches all alias tokens in Go/settings-center/ui/quota_logos/providers.txt and Cpp/island-core/src/ai_quota.cpp.
+constexpr QuotaProviderAlias kQuotaProviderAliases[] = {
+    {"dsh", "DeepSeek Harness", 6},
+    {"kimi-api", "Kimi Code API", 7},
+    {"kimi-platform", "Kimi 开放平台", 7},
+    {"opencode-go", "OpenCode Go", 8},
+    {"commandcode-api", "Command Code API", 10},
+    {"workbuddy-ai", "WorkBuddy AI", 11},
+    {"mimo-api", "Xiaomi MiMo API", 12},
+    {"mimo-linked", "Xiaomi MiMo 已关联套餐", 12},
+    {"mimo-token-plan", "Xiaomi MiMo Token Plan", 12},
+    {"qoder-cn", "Qoder CN", 13},
+    {"qwen", "千问", 14},
+    {"qwenwork", "QwenWork", 14},
+    {"qwenwork-cn", "千问办公", 14},
+    {"qwencloud", "QwenCloud", 14},
+    {"trae-cn", "TRAE CN", 15},
+    {"zhipu", "智谱 GLM", 18},
+    {"zai", "Z.ai GLM", 19},
+};
+
 } // namespace
+
+bool AiQuotaMonitorSettings::isProviderEnabled(std::string_view providerId) const noexcept {
+    const std::string key = toLowerTrimmedAscii(providerId);
+    if (key == "codex") return codex;
+    if (key == "claude") return claude;
+    if (key == "antigravity") return antigravity;
+    if (key == "cursor") return cursor;
+    if (const auto it = providerToggles.find(key); it != providerToggles.end()) {
+        return it->second;
+    }
+    return false;
+}
+
+bool AiQuotaMonitorSettings::setProviderEnabled(std::string_view providerId, bool isEnabled) {
+    const std::string key = toLowerTrimmedAscii(providerId);
+    if (key.empty()) return false;
+    if (key == "codex") {
+        codex = isEnabled;
+        return true;
+    }
+    if (key == "claude") {
+        claude = isEnabled;
+        return true;
+    }
+    if (key == "antigravity") {
+        antigravity = isEnabled;
+        return true;
+    }
+    if (key == "cursor") {
+        cursor = isEnabled;
+        return true;
+    }
+    if (!findQuotaProviderMeta(key)) return false;
+    providerToggles[key] = isEnabled;
+    return true;
+}
 
 void AiQuotaMonitorSettings::clamp() {
     fiveHourThreshold = std::clamp(fiveHourThreshold, 5, 95);
     weeklyThreshold = std::clamp(weeklyThreshold, 5, 95);
-    if (relayCurrency != "USD" && relayCurrency != "CNY") {
+    if (relayCurrency != "USD" && relayCurrency != "CNY" && relayCurrency != "POINTS") {
         relayCurrency = "USD";
     }
 }
@@ -68,6 +139,13 @@ JsonValue AiQuotaMonitorSettings::toJson() const {
     obj.set("fiveHour", copy.fiveHourThreshold);
     obj.set("weekly", copy.weeklyThreshold);
     obj.set("relayCurrency", copy.relayCurrency);
+    if (!copy.providerToggles.empty()) {
+        JsonValue toggles = JsonValue::object();
+        for (const auto& [k, v] : copy.providerToggles) {
+            toggles.set(k, v);
+        }
+        obj.set("providerToggles", std::move(toggles));
+    }
     return obj;
 }
 
@@ -86,6 +164,13 @@ AiQuotaMonitorSettings AiQuotaMonitorSettings::fromJson(const JsonValue& obj, co
     out.fiveHourThreshold = readInt(obj, "fiveHour", out.fiveHourThreshold);
     out.weeklyThreshold = readInt(obj, "weekly", out.weeklyThreshold);
     out.relayCurrency = readStr(obj, "relayCurrency", out.relayCurrency);
+    if (const auto* toggles = obj.find("providerToggles"); toggles && toggles->isObject()) {
+        for (const auto& [k, v] : toggles->asObject()) {
+            if (v.isBool()) {
+                out.setProviderEnabled(k, v.asBool());
+            }
+        }
+    }
     out.clamp();
     return out;
 }
@@ -126,6 +211,7 @@ AiQuotaReading AiQuotaReading::fromJson(const JsonValue& obj) {
     if (!obj.isObject()) return out;
     out.id = readStr(obj, "id");
     out.provider = readStr(obj, "provider");
+    out.logoAtlasRow = quotaProviderLogoRow(out.provider);
     out.name = readStr(obj, "name");
     if (out.name.empty()) {
         out.name = std::string(quotaProviderDisplayName(out.provider));
@@ -458,18 +544,80 @@ std::string_view inboxFilterKindKey(InboxFilter filter) noexcept {
     }
 }
 
+const std::array<AiQuotaProviderMeta, kQuotaBrandAtlasRowCount>& quotaProviderCatalog() noexcept {
+    // Row order 0..27 matches Go/settings-center/ui/quota_logos/providers.txt and brands.png exactly.
+    static constexpr std::array<AiQuotaProviderMeta, kQuotaBrandAtlasRowCount> kCatalog = {{
+        {"codex", "Codex CLI", "local", "codex", 0x1C1C1Eu, 0, "codex", true, false},
+        {"claude", "Claude Code", "local", "claude", 0xD97757u, 1, "claude", true, false},
+        {"antigravity", "Antigravity", "local", "antigravity", 0x1E88E5u, 2, "antigravity", true, false},
+        {"cursor", "Cursor", "profile", "cursor", 0x5B5B60u, 3, "cursor", true, false},
+        {"grokbot", "Grok Bot", "profile", "", 0x1C1C1Eu, 4, "grokbot", false, false},
+        {"zcode", "ZCode", "profile", "", 0x0A84FFu, 5, "zcode", false, false},
+        {"deepseek", "DeepSeek", "key", "", 0x4D6BFEu, 6, "deepseek", false, false},
+        {"kimi", "Kimi Code", "profile", "", 0x1F2937u, 7, "kimi", false, false},
+        {"opencode", "OpenCode", "profile", "", 0x2563EBu, 8, "opencode", false, false},
+        {"codeagent", "CodeAgent", "profile", "", 0x30B0C7u, 9, "codeagent", false, false},
+        {"commandcode", "Command Code", "profile", "", 0x0A84FFu, 10, "commandcode", false, false},
+        {"workbuddy", "WorkBuddy", "browser", "", 0x34C759u, 11, "workbuddy", false, false},
+        {"mimo", "Xiaomi MiMo 桌面订阅", "browser", "", 0xFF6900u, 12, "mimo", false, false},
+        {"qoder", "Qoder", "profile", "", 0x7C4DFFu, 13, "qoder", false, false},
+        {"qianwen", "千问", "browser", "", 0x615CEDu, 14, "qianwen", false, false},
+        {"trae", "TRAE", "profile", "trae", 0x32F08Cu, 15, "trae", false, false},
+        {"doubao", "豆包", "browser", "", 0x3B82F6u, 16, "doubao", false, false},
+        {"dola", "Dola", "browser", "", 0x6366F1u, 17, "dola", false, false},
+        {"glm-cn", "智谱 GLM", "key", "", 0x3B5BFFu, 18, "glm-cn", false, false},
+        {"glm-global", "Z.ai GLM", "key", "", 0x2563EBu, 19, "glm-global", false, false},
+        {"openrouter", "OpenRouter", "key", "", 0x2F8F6Bu, 20, "openrouter", false, false},
+        {"newapi", "New API 中转站", "relay", "", 0x7C4DFFu, 21, "newapi", false, false},
+        {"sub2api", "Sub2API 中转站", "relay", "", 0xAF52DEu, 22, "sub2api", false, false},
+        {"volcengine-ark", "火山方舟", "cloud-ak", "", 0x2468F2u, 23, "volcengine-ark", false, false},
+        {"byteplus-ark", "BytePlus ModelArk", "cloud-ak", "", 0x1664FFu, 24, "byteplus-ark", false, false},
+        {"aliyun-bss", "阿里云账户余额", "cloud-ak", "", 0xFF6A00u, 25, "aliyun-bss", false, false},
+        {"gemini", "Gemini", "key", "", 0x4285F4u, 26, "gemini", false, false},
+        {"custom", "自定义 JavaScript", "custom", "", 0xFF9F0Au, 27, "custom", false, false},
+    }};
+    return kCatalog;
+}
+
+const AiQuotaProviderMeta* findQuotaProviderMeta(std::string_view providerId) noexcept {
+    const std::string key = toLowerTrimmedAscii(providerId);
+    if (key.empty()) return nullptr;
+    const auto& catalog = quotaProviderCatalog();
+    for (const auto& entry : catalog) {
+        if (entry.id == key) return &entry;
+    }
+    for (const auto& alias : kQuotaProviderAliases) {
+        if (alias.alias == key && alias.logoAtlasRow < catalog.size()) {
+            return &catalog[alias.logoAtlasRow];
+        }
+    }
+    return nullptr;
+}
+
+std::uint16_t quotaProviderLogoRow(std::string_view providerId) noexcept {
+    if (const auto* meta = findQuotaProviderMeta(providerId)) {
+        return meta->logoAtlasRow;
+    }
+    return kQuotaCustomLogoRow;
+}
+
+std::uint32_t quotaProviderBrandColor(std::string_view providerId) noexcept {
+    if (const auto* meta = findQuotaProviderMeta(providerId)) {
+        return meta->brandColorRgb;
+    }
+    return quotaProviderCatalog()[kQuotaCustomLogoRow].brandColorRgb;
+}
+
 std::string_view quotaProviderDisplayName(std::string_view providerId) noexcept {
-    if (providerId == "codex") return "Codex CLI";
-    if (providerId == "claude") return "Claude Code";
-    if (providerId == "antigravity") return "Antigravity";
-    if (providerId == "cursor") return "Cursor";
-    if (providerId == "openrouter") return "OpenRouter";
-    if (providerId == "deepseek") return "DeepSeek";
-    if (providerId == "glm-cn") return "智谱 GLM";
-    if (providerId == "newapi") return "New API 中转站";
-    if (providerId == "sub2api") return "Sub2API 中转站";
-    if (providerId == "kimi-api") return "Kimi Code API";
-    return providerId.empty() ? "AI 额度来源" : providerId;
+    const std::string key = toLowerTrimmedAscii(providerId);
+    if (key.empty()) return "AI 额度来源";
+    for (const auto& entry : quotaProviderCatalog()) {
+        if (entry.id == key) return entry.displayName;
+    }
+    for (const auto& alias : kQuotaProviderAliases) {
+        if (alias.alias == key) return alias.displayName;
+    }
+    return providerId;
 }
 
 bool quotaStatusNeedsAuth(std::string_view status) noexcept {
