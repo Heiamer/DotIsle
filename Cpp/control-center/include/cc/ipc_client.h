@@ -2,10 +2,12 @@
 
 #include "cc/json.h"
 #include "cc/settings_store.h"
+#include "cc/widget_catalog.h"
 
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace dotisle::cc {
 
@@ -24,6 +26,7 @@ struct IslandLiveSnapshot {
     double position = 84.0;
     double duration = 216.0;
     std::string dataDirectory;
+    std::vector<DisplayInfo> displays{};
 };
 
 struct IpcResponse {
@@ -44,6 +47,11 @@ struct IpcResponse {
 // Encodes an `update` setting mutation request: {"version":1,"command":"update","value":{"key":...,"value":...}}\n
 [[nodiscard]] std::string encodeUpdateSettingRequest(std::string_view key, const JsonValue& value);
 
+// Encodes desktop widget IPC mutation requests matching island-core/src/model.cpp.
+[[nodiscard]] std::string encodeWidgetAddRequest(const DesktopWidgetItem& widget);
+[[nodiscard]] std::string encodeWidgetUpdateRequest(const DesktopWidgetItem& widget);
+[[nodiscard]] std::string encodeWidgetRemoveRequest(std::string_view widgetId);
+
 // Decodes a v1 newline-delimited JSON response line.
 [[nodiscard]] IpcResponse decodeV1Response(std::string_view line);
 
@@ -62,6 +70,9 @@ public:
 
     [[nodiscard]] IpcResponse fetchState(IslandLiveSnapshot& live, SettingsStore& store) const;
     [[nodiscard]] IpcResponse updateSetting(std::string_view key, const JsonValue& value) const;
+    [[nodiscard]] IpcResponse addWidget(const DesktopWidgetItem& widget) const;
+    [[nodiscard]] IpcResponse updateWidget(const DesktopWidgetItem& widget) const;
+    [[nodiscard]] IpcResponse removeWidget(std::string_view widgetId) const;
 
 private:
     std::string pipeName_;

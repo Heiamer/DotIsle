@@ -1,5 +1,6 @@
 // DotIsle 常驻模式全面自动化验收测试（严格对应 dotisle_persistent_mode_spec.md 第 9 章 12 条验收清单）
 #include "persistent.h"
+#include "music.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -247,8 +248,106 @@ int main() {
         CHECK(formatUnreadBadge(100) == L"99+", "15. unread badge 100 caps at 99+");
     }
 
+    // 验收 16：系统文本缩放（100% / 150% / 200%）下长条微件按比例扩展并自动折叠溢出至 +N，且零宽度抖动
+    {
+        auto cfg = Config::defaults();
+        cfg.layoutStyle = LayoutStyle::InlineStrip;
+        cfg.stripMaxTiles = 4;
+        for (auto& w : cfg.widgets) w.enabled = true;
+
+        const float w100 = tileFixedWidthDip(L"clock", ClockFormat::Hms24, StripStyle::Stacked, 1.0f);
+        const float w150 = tileFixedWidthDip(L"clock", ClockFormat::Hms24, StripStyle::Stacked, 1.5f);
+        const float w200 = tileFixedWidthDip(L"clock", ClockFormat::Hms24, StripStyle::Stacked, 2.0f);
+        const float w300 = tileFixedWidthDip(L"clock", ClockFormat::Hms24, StripStyle::Stacked, 3.0f);
+        CHECK(w150 > w100 && w200 > w150, "16. tile width scales monotonically with textScale");
+        CHECK(std::abs(w300 - w200) < 1e-5f, "16. textScale clamped at 2.0x");
+
+        auto s100 = buildStripTiles(cfg, 1920.f, 1.0f);
+        auto s200 = buildStripTiles(cfg, 1920.f, 2.0f);
+        CHECK(s200.totalWidthDip <= 520.f + 0.01f, "16. 200% textScale strip still respects max width cap");
+        CHECK(s200.overflowCount >= s100.overflowCount, "16. 200% textScale folds excess tiles into +N");
+        CHECK(!s200.tiles.empty() && s200.tiles.back().isOverflow, "16. 200% textScale keeps overflow badge at tail");
+    }
+
+    // 验收 17：WCAG 2.2 2.5.8 (24x24 DIP 最小命中目标) 与相邻控件防重叠
+    {
+        using island::ActivityLayout;
+        using island::Box;
+        using island::Card;
+        using island::Control;
+        using island::MusicLayout;
+        using island::inflateEdgeHitBox;
+        using island::inflateHitBox;
+        using island::inflateHitBoxClamped;
+
+        auto boxesOverlap = [](Box a, Box b) {
+            return a.left < b.left + b.width && a.left + a.width > b.left &&
+                   a.top < b.top + b.height && a.top + a.height > b.top;
+        };
+
+        // 17a. ActivityLayout: closeBox, todoNewBox, todoFooterBox >= 24x24 DIP, zero overlap
+        const float cardW = 404.f, cardH = 168.f;
+        const Box closeHit = ActivityLayout::closeHitBox(cardW);
+        const Box todoNewHit = ActivityLayout::todoNewHitBox(cardW);
+        const Box todoFooterHit = ActivityLayout::todoFooterHitBox(cardW, cardH);
+        CHECK(closeHit.width >= 24.f && closeHit.height >= 24.f, "17. closeHitBox >= 24x24");
+        CHECK(todoNewHit.width >= 24.f && todoNewHit.height >= 24.f, "17. todoNewHitBox >= 24x24");
+        CHECK(todoFooterHit.width >= 24.f && todoFooterHit.height >= 24.f, "17. todoFooterHitBox >= 24x24");
+        CHECK(!boxesOverlap(closeHit, todoNewHit), "17. closeHitBox and todoNewHitBox do not overlap");
+
+        // Verify ActivityLayout::hit recognizes clicks in inflated padding outside visual bounds
+        CHECK(ActivityLayout::hit(Card::todo, cardW, cardH, closeHit.left + 0.5f, closeHit.top + 0.5f, true) == Control::close,
+              "17. closeHitBox top-left padding hits close");
+        CHECK(ActivityLayout::hit(Card::todo, cardW, cardH, todoNewHit.left + 1.f, todoNewHit.top + 0.5f, true) == Control::todoNew,
+              "17. todoNewHitBox top padding hits todoNew");
+        CHECK(ActivityLayout::hit(Card::todo, cardW, cardH, todoFooterHit.left + 1.f, todoFooterHit.top + 0.5f, true) == Control::todoManage,
+              "17. todoFooterHitBox top padding hits todoManage");
+
+        // 17b. Tightly-spaced siblings clamp cleanly at midpoint with zero overlap
+        const Box tightLeft{10.f, 10.f, 16.f, 16.f};
+        const Box tightRight{28.f, 10.f, 16.f, 16.f};
+        const Box clampedLeft = inflateHitBoxClamped(tightLeft, tightRight);
+        const Box clampedRight = inflateHitBoxClamped(tightRight, tightLeft);
+        CHECK(!boxesOverlap(clampedLeft, clampedRight), "17. tightly-spaced siblings never overlap after clamping");
+
+        // 17c. MusicLayout: sessionBox >= 24 DIP tall and recognized by MusicLayout::hit
+        const MusicLayout musicLayout(cardW, 1.5f);
+        const Box sessHit = MusicLayout::sessionHitBox(cardW);
+        CHECK(sessHit.width >= 24.f && sessHit.height >= 24.f, "17. sessionHitBox >= 24x24");
+        CHECK(musicLayout.hit(sessHit.left + 2.f, sessHit.top + 0.5f) == Control::sessionSwitch,
+              "17. sessionHitBox top padding hits sessionSwitch");
+        CHECK(musicLayout.hit(sessHit.left + 2.f, sessHit.top + sessHit.height - 0.5f) == Control::sessionSwitch,
+              "17. sessionHitBox bottom padding hits sessionSwitch");
+
+        // 17d. Edge strips (top 72x13, side 6x72, EdgePeekTop 120x6), mini capsule (14 DIP), and narrow thumb (6x34)
+        const Box topStrip = inflateEdgeHitBox(Box{244.f, 0.f, 72.f, 13.f}, 560.f, 220.f);
+        CHECK(topStrip.width >= 24.f && topStrip.height >= 24.f && topStrip.top >= 0.f, "17. top hidden strip >= 24 DIP tall");
+        const Box leftSideStrip = inflateEdgeHitBox(Box{0.f, 60.f, 6.f, 72.f}, 420.f, 200.f);
+        CHECK(leftSideStrip.width >= 24.f && leftSideStrip.height >= 24.f && leftSideStrip.left == 0.f, "17. left side strip >= 24 DIP wide");
+        const Box rightSideStrip = inflateEdgeHitBox(Box{414.f, 60.f, 6.f, 72.f}, 420.f, 200.f);
+        CHECK(rightSideStrip.width >= 24.f && rightSideStrip.left + rightSideStrip.width <= 420.f, "17. right side strip >= 24 DIP wide inside canvas");
+        const Box miniCapsule = inflateEdgeHitBox(Box{155.f, 14.f, 250.f, 14.f}, 560.f, 220.f);
+        CHECK(miniCapsule.width >= 24.f && miniCapsule.height >= 24.f, "17. mini capsule >= 24 DIP tall");
+        const Box narrowThumb = inflateHitBox(Box{546.f, 100.f, 6.f, 34.f});
+        CHECK(narrowThumb.width >= 24.f && narrowThumb.height >= 34.f, "17. narrow scrollbar thumb >= 24 DIP wide");
+
+        // 17e. Persistent EdgePeekTop exposes >= 24 DIP hitHeightDip while preserving 120x6 visual and fullscreen suppression
+        auto edgeCfg = Config::defaults();
+        edgeCfg.mode = Mode::EdgePeek;
+        edgeCfg.edgePeekAnchor = EdgeAnchor::Top;
+        RuntimeInputs edgeIn;
+        auto edgeFp = resolveIslandFrameState(1000, edgeIn, edgeCfg);
+        CHECK(edgeFp.shape == Shape::EdgePeekTop && edgeFp.targetWidthDip == 120.f && edgeFp.targetHeightDip == 6.f,
+              "17. EdgePeekTop visual dimensions preserved");
+        CHECK(edgeFp.hitWidthDip >= 24.f && edgeFp.hitHeightDip >= 24.f, "17. EdgePeekTop hit dimensions >= 24x24");
+        edgeIn.fullscreenSuppressed = true;
+        auto edgeFs = resolveIslandFrameState(1000, edgeIn, edgeCfg);
+        CHECK(edgeFs.shape == Shape::Hidden && edgeFs.hitWidthDip == 0.f && edgeFs.hitHeightDip == 0.f,
+              "17. EdgePeekTop fullscreen suppression clears hit band");
+    }
+
     if (g_failures == 0) {
-        std::puts("[PASS] All 15 DotIsle persistent mode acceptance checks passed.");
+        std::puts("[PASS] All 17 DotIsle persistent mode and 24 DIP hit-target acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);

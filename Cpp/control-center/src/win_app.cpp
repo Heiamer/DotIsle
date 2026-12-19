@@ -26,7 +26,19 @@ WinApp::WinApp()
               }
           },
           .onActionCommand = [this](std::string_view command) {
+              if (command == "reloadWidgets") {
+                  ipc_.fetchState(state_.live, state_.store);
+                  return;
+              }
               ipc_.sendCommand(command, JsonValue(nullptr));
+          },
+          .onWidgetCommand = [this](std::string_view command, const JsonValue& payload) {
+              const auto resp = ipc_.sendCommand(command, payload);
+              if (resp.success) {
+                  if (const auto* widgets = resp.payload.find("desktopWidgets"); widgets && widgets->isArray()) {
+                      applyStateSnapshot(resp.payload, state_.live, state_.store);
+                  }
+              }
           },
       }) {}
 
