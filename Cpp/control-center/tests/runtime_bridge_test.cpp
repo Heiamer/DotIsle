@@ -215,6 +215,25 @@ int main() {
         focusPayload.set("sessionId", "sess-offline-1");
         offlineCallbacks.onExtensionCommand("aiSessionFocusWindow", focusPayload);
         CC_CHECK(state.live.aiSessionFeedback.find("离线") != std::string::npos);
+
+        // imAggregatorConfigure offline -> persists ImAggregator to settings.json
+        state.store.settings().imAggregator.mergeWindowSeconds = 20;
+        state.store.settings().imAggregator.privacyMode = true;
+        state.store.syncToRaw();
+        offlineCallbacks.onExtensionCommand("imAggregatorConfigure", state.store.settings().imAggregator.toJson());
+        const auto afterImParsed = parseJson(readFileText(offlineData / "settings.json"));
+        CC_CHECK(afterImParsed.has_value() && afterImParsed->isObject());
+        const auto* savedIm = afterImParsed->find("ImAggregator");
+        CC_CHECK(savedIm && savedIm->isObject() && savedIm->find("mergeWindowSeconds") &&
+                 savedIm->find("mergeWindowSeconds")->asNumber() == 20.0);
+        CC_CHECK(savedIm->find("privacyMode") && savedIm->find("privacyMode")->asBool() == true);
+
+        // imAggregatorFocusWindow offline -> explicit offline hint
+        JsonValue imFocusOffline = JsonValue::object();
+        imFocusOffline.set("id", "wechat:alice");
+        imFocusOffline.set("source", "wechat");
+        offlineCallbacks.onExtensionCommand("imAggregatorFocusWindow", imFocusOffline);
+        CC_CHECK(state.live.imFeedback.find("离线") != std::string::npos);
     }
 
     // 4. Online end-to-end flow: IPC dispatch, snapshot sync (settingsDark & clipboardHotkeyActive), server rejection
@@ -259,6 +278,13 @@ int main() {
                 resp.set("success", true);
                 resp.set("matchedBy", "pid");
                 resp.set("message", "已回跳至目标窗口");
+                return {true, {}, std::move(resp), false};
+            }
+            if (cmd == "imAggregatorFocusWindow") {
+                JsonValue resp = JsonValue::object();
+                resp.set("success", true);
+                resp.set("matchedBy", "process_name");
+                resp.set("message", "已置顶微信窗口");
                 return {true, {}, std::move(resp), false};
             }
             if (cmd == "aiSessionApprovalDecision") {
@@ -357,6 +383,13 @@ int main() {
         onlineFocus.set("sessionId", "sess-1");
         callbacks.onExtensionCommand("aiSessionFocusWindow", onlineFocus);
         CC_CHECK(state.live.aiSessionFeedback.find("pid") != std::string::npos);
+
+        // imAggregatorFocusWindow online -> updates imFeedback with matchedBy
+        JsonValue onlineImFocus = JsonValue::object();
+        onlineImFocus.set("id", "wechat:alice");
+        onlineImFocus.set("source", "wechat");
+        callbacks.onExtensionCommand("imAggregatorFocusWindow", onlineImFocus);
+        CC_CHECK(state.live.imFeedback == "已置顶微信窗口");
     }
 
     fs::remove_all(root, ec);

@@ -542,6 +542,21 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
             }
             state_.live.aiSessionFeedback = msg;
             state_.systemStatusBanner = msg;
+        } else if (command == "imAggregatorConfigure" || command == "imAggregatorMarkRead" ||
+                   command == "imAggregatorMarkAllRead" || command == "imAggregatorClearRead" ||
+                   command == "imAggregatorFocusWindow") {
+            std::string msg;
+            if (const auto* m = resp.payload.find("message"); m && m->isString() && !m->asString().empty()) {
+                msg = m->asString();
+            } else if (command == "imAggregatorFocusWindow") {
+                msg = "已回跳至目标 IM 窗口";
+            } else if (command == "imAggregatorConfigure") {
+                msg = "IM 消息聚合设置已同步";
+            } else {
+                msg = "IM 会话状态已更新";
+            }
+            state_.live.imFeedback = msg;
+            state_.systemStatusBanner = msg;
         }
         return;
     }
@@ -551,6 +566,18 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
         if (command == "aiQuotaConfigure" || command == "aiSessionConfigure" || command == "reminderPluginConfigure" ||
             command == "extensionSetEnabled") {
             persistOffline("离线模式：扩展与提醒设置已写入 settings.json");
+        } else if (command == "imAggregatorConfigure") {
+            persistOffline("离线模式：IM 消息聚合设置已写入 settings.json");
+            state_.live.imFeedback = "离线模式：IM 消息聚合设置已写入 settings.json";
+        } else if (command == "imAggregatorFocusWindow") {
+            const std::string note = "离线模式：灵动岛未运行，无法回跳 IM 窗口";
+            state_.live.imFeedback = note;
+            state_.systemStatusBanner = note;
+        } else if (command == "imAggregatorMarkRead" || command == "imAggregatorMarkAllRead" ||
+                   command == "imAggregatorClearRead") {
+            const std::string note = "离线模式：已更新本地 IM 会话状态，灵动岛启动后将自动同步";
+            state_.live.imFeedback = note;
+            state_.systemStatusBanner = note;
         } else if (command == "aiSessionApprovalDecision") {
             std::string sid;
             std::string apprId;
@@ -600,6 +627,10 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
     if (!resp.error.empty()) {
         if (command == "aiSessionApprovalDecision" || command == "aiSessionFocusWindow") {
             state_.live.aiSessionFeedback = resp.error;
+        } else if (command == "imAggregatorConfigure" || command == "imAggregatorMarkRead" ||
+                   command == "imAggregatorMarkAllRead" || command == "imAggregatorClearRead" ||
+                   command == "imAggregatorFocusWindow") {
+            state_.live.imFeedback = resp.error;
         }
         state_.systemStatusBanner = resp.error;
     }

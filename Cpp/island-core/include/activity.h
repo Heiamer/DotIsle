@@ -10,7 +10,13 @@
 #include <vector>
 
 namespace island {
-enum class Card { music, timer, todo, clock, notice, quota, extension, inbox, clipboard, shelf, aiSession };
+enum class Card { music, timer, todo, clock, notice, quota, extension, inbox, clipboard, shelf, aiSession, im };
+struct ImConversationRow {
+    std::wstring id, sourceKey, sourceLabel, conversation, preview, timeLabel;
+    unsigned unreadCount = 0;
+    bool privacyMasked = false;
+    bool operator==(const ImConversationRow&) const = default;
+};
 struct AiSessionRow {
     std::wstring id, source, provider, model, workspace, title, stage, status;
     std::wstring elapsedText, tokenSummary, quotaSummary;
@@ -168,6 +174,10 @@ struct Activity {
     std::vector<AiSessionRow> aiSessionRows;
     unsigned aiSessionActiveCount = 0, aiSessionApprovalCount = 0, aiSessionUnreadCount = 0;
     std::wstring aiSessionStatus, aiSessionTokenBadge, aiSessionQuotaBadge, aiSessionFeedback;
+    std::vector<ImConversationRow> imRows;
+    unsigned imTotalUnread = 0, imConversationCount = 0;
+    bool imPrivacyMode = false;
+    std::wstring imSummary, imFeedback;
     std::vector<ClipboardRow> clipboardRows;
     bool clipboardPaused = false, clipboardAutoPaste = false;
     unsigned clipboardTotalCount = 0, clipboardPinnedCount = 0;

@@ -2405,6 +2405,198 @@ void buildIntegrationsPage(
             }
         }
     }
+
+    // 5. Full-Width Bento Card: IM Message Aggregator (WeChat / QQ / Discord / Telegram)
+    {
+        YGNodeRef imCard = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(imCard, YGFlexDirectionColumn);
+        setPadding(imCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(imCard, YGGutterRow, 10.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_im_aggregator";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "IM 消息聚合（微信 / QQ / Discord / Telegram）";
+            if (!state.live.imFeedback.empty()) {
+                card.subtitle = state.live.imFeedback;
+            } else {
+                card.subtitle = "按来源与会话聚合高频消息 · 支持防刷屏合并、隐私隐藏正文与一键回跳窗口";
+            }
+            if (!s.imAggregator.enabled) {
+                card.badge = "已关闭";
+            } else if (state.live.imTotalUnread > 0) {
+                card.badge = std::to_string(state.live.imTotalUnread) + " 条未读";
+            } else {
+                card.badge = "监听中";
+            }
+            card.icon = IconId::Bell;
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(imCard, std::move(card));
+        }
+
+        auto addSwitch = [&](YGNodeRef parent, std::string id, std::string title, std::string sub, bool active) {
+            LayoutItem sw{};
+            sw.id = std::move(id);
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = std::move(title);
+            sw.subtitle = std::move(sub);
+            sw.active = active;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(parent, std::move(sw));
+            YGNodeStyleSetHeight(n, 42.0f);
+        };
+
+        addSwitch(imCard, "sw_im_agg_enabled", "启用 IM 消息聚合",
+                  "匹配微信 / QQ / Discord / Telegram 通知并自动聚合至灵动岛", s.imAggregator.enabled);
+
+        YGNodeRef imSrcRow = yb.addChild(imCard);
+        YGNodeStyleSetFlexDirection(imSrcRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(imSrcRow, YGWrapWrap);
+        YGNodeStyleSetGap(imSrcRow, YGGutterColumn, 8.0f);
+        YGNodeStyleSetGap(imSrcRow, YGGutterRow, 8.0f);
+        struct ImSrcChip {
+            const char* id;
+            const char* label;
+            bool active;
+            float width;
+        };
+        const ImSrcChip imChips[] = {
+            {"im_agg_src_wechat", "微信", s.imAggregator.wechat, 78.0f},
+            {"im_agg_src_qq", "QQ", s.imAggregator.qq, 72.0f},
+            {"im_agg_src_discord", "Discord", s.imAggregator.discord, 92.0f},
+            {"im_agg_src_telegram", "Telegram", s.imAggregator.telegram, 96.0f},
+        };
+        for (const auto& sc : imChips) {
+            LayoutItem chip{};
+            chip.id = sc.id;
+            chip.kind = LayoutItemKind::FilterChip;
+            chip.interactive = true;
+            chip.active = sc.active;
+            chip.title = sc.label;
+            chip.radius = 15.0f;
+            YGNodeRef n = yb.addBoundChild(imSrcRow, std::move(chip));
+            YGNodeStyleSetWidth(n, sc.width);
+            YGNodeStyleSetHeight(n, 30.0f);
+        }
+
+        addSwitch(imCard, "sw_im_agg_privacy", "隐私模式（隐藏消息正文）",
+                  "开启后灵动岛胶囊与卡片仅显示来源与未读数，隐藏具体聊天正文", s.imAggregator.privacyMode);
+
+        {
+            LayoutItem sl{};
+            sl.id = "slider_im_agg_merge_window";
+            sl.kind = LayoutItemKind::ThickSlider;
+            sl.interactive = true;
+            sl.title = "同会话防刷屏合并窗口";
+            sl.icon = IconId::Clock;
+            sl.minValue = 0.0f;
+            sl.maxValue = 60.0f;
+            sl.value = static_cast<float>(std::min(s.imAggregator.mergeWindowSeconds, 60));
+            sl.valueText = formatImMergeWindow(s.imAggregator.mergeWindowSeconds);
+            sl.radius = theme.radii.sliderTrack;
+            YGNodeRef n = yb.addBoundChild(imCard, std::move(sl));
+            YGNodeStyleSetHeight(n, 46.0f);
+        }
+
+        // Action row: Mark all read + Clear read
+        YGNodeRef imActRow = yb.addChild(imCard);
+        YGNodeStyleSetFlexDirection(imActRow, YGFlexDirectionRow);
+        YGNodeStyleSetGap(imActRow, YGGutterColumn, 8.0f);
+        {
+            LayoutItem markAllBtn{};
+            markAllBtn.id = "btn_im_agg_mark_all_read";
+            markAllBtn.kind = LayoutItemKind::HeroActionButton;
+            markAllBtn.interactive = true;
+            markAllBtn.active = state.live.imTotalUnread > 0;
+            markAllBtn.title = "全部已读";
+            markAllBtn.icon = IconId::Check;
+            markAllBtn.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(imActRow, std::move(markAllBtn));
+            YGNodeStyleSetFlexGrow(n, 1.0f);
+            YGNodeStyleSetHeight(n, 34.0f);
+
+            LayoutItem clearBtn{};
+            clearBtn.id = "btn_im_agg_clear_read";
+            clearBtn.kind = LayoutItemKind::HeroActionButton;
+            clearBtn.interactive = true;
+            clearBtn.title = "清理已读";
+            clearBtn.icon = IconId::Trash;
+            clearBtn.radius = 12.0f;
+            YGNodeRef cn = yb.addBoundChild(imActRow, std::move(clearBtn));
+            YGNodeStyleSetFlexGrow(cn, 1.0f);
+            YGNodeStyleSetHeight(cn, 34.0f);
+        }
+
+        // Aggregated conversations list (up to 4 items)
+        if (!state.live.imConversations.empty()) {
+            const std::size_t maxIm = std::min<std::size_t>(state.live.imConversations.size(), 4);
+            for (std::size_t i = 0; i < maxIm; ++i) {
+                const auto& conv = state.live.imConversations[i];
+                LayoutItem row{};
+                row.id = "im_agg_row_" + conv.id;
+                row.kind = LayoutItemKind::QuotaSourceRow;
+                row.interactive = true;
+                row.title = "[" + conv.sourceLabel + "] " + conv.conversation;
+                if (s.imAggregator.privacyMode) {
+                    row.subtitle = conv.unreadCount > 0 ? (std::to_string(conv.unreadCount) + " 条未读消息（隐私保护）")
+                                                        : "已读会话（隐私保护）";
+                } else {
+                    row.subtitle = conv.displayPreview.empty() ? conv.preview : conv.displayPreview;
+                }
+                row.badge = conv.unreadCount > 0 ? (std::to_string(conv.unreadCount) + " 未读") : "已读";
+                row.value = conv.unreadCount > 0 ? 100.0f : 0.0f;
+                row.active = conv.unreadCount > 0;
+                row.icon = IconId::Bell;
+                row.radius = 12.0f;
+                YGNodeRef n = yb.addBoundChild(imCard, std::move(row));
+                YGNodeStyleSetHeight(n, 52.0f);
+
+                YGNodeRef convActRow = yb.addChild(imCard);
+                YGNodeStyleSetFlexDirection(convActRow, YGFlexDirectionRow);
+                YGNodeStyleSetGap(convActRow, YGGutterColumn, 8.0f);
+                {
+                    LayoutItem focusBtn{};
+                    focusBtn.id = "btn_im_agg_focus_" + conv.id;
+                    focusBtn.kind = LayoutItemKind::HeroActionButton;
+                    focusBtn.interactive = true;
+                    focusBtn.title = "回跳窗口";
+                    focusBtn.icon = IconId::Terminal;
+                    focusBtn.radius = 10.0f;
+                    YGNodeRef fn = yb.addBoundChild(convActRow, std::move(focusBtn));
+                    YGNodeStyleSetFlexGrow(fn, 1.0f);
+                    YGNodeStyleSetHeight(fn, 30.0f);
+
+                    if (conv.unreadCount > 0) {
+                        LayoutItem readBtn{};
+                        readBtn.id = "btn_im_agg_read_" + conv.id;
+                        readBtn.kind = LayoutItemKind::HeroActionButton;
+                        readBtn.interactive = true;
+                        readBtn.active = true;
+                        readBtn.title = "标记已读";
+                        readBtn.icon = IconId::Check;
+                        readBtn.radius = 10.0f;
+                        YGNodeRef rn = yb.addBoundChild(convActRow, std::move(readBtn));
+                        YGNodeStyleSetFlexGrow(rn, 1.0f);
+                        YGNodeStyleSetHeight(rn, 30.0f);
+                    }
+                }
+            }
+        } else {
+            LayoutItem row{};
+            row.id = "im_agg_row_empty";
+            row.kind = LayoutItemKind::QuotaSourceRow;
+            row.title = "暂无聚合的 IM 消息";
+            row.subtitle = "收到微信 / QQ / Discord / Telegram 新消息时将自动聚合展示";
+            row.badge = s.imAggregator.enabled ? "监听中" : "已关闭";
+            row.value = s.imAggregator.enabled ? 100.0f : 0.0f;
+            row.active = s.imAggregator.enabled;
+            row.icon = IconId::Bell;
+            row.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(imCard, std::move(row));
+            YGNodeStyleSetHeight(n, 52.0f);
+        }
+    }
 }
 
 void buildSystemPage(

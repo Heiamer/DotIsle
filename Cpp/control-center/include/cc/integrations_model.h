@@ -115,6 +115,37 @@ struct AiApprovalRecord {
     static AiApprovalRecord fromJson(const JsonValue& obj);
 };
 
+struct ImAggregatorSettings {
+    bool enabled = true;
+    bool wechat = true;
+    bool qq = true;
+    bool discord = true;
+    bool telegram = true;
+    int mergeWindowSeconds = 8; // 0..300
+    bool privacyMode = false;
+
+    void clamp();
+    [[nodiscard]] JsonValue toJson() const;
+    static ImAggregatorSettings fromJson(const JsonValue& obj, const ImAggregatorSettings& fallback);
+    static ImAggregatorSettings fromJson(const JsonValue& obj) { return fromJson(obj, ImAggregatorSettings{}); }
+};
+
+struct ImConversationItem {
+    std::string id;
+    std::string source; // "wechat" | "qq" | "discord" | "telegram"
+    std::string sourceLabel;
+    std::string conversation;
+    std::string preview;
+    std::string displayPreview;
+    int unreadCount = 0;
+    int burstMergedCount = 0;
+    std::int64_t latestTimestampSec = 0;
+    std::uint32_t pid = 0;
+    std::uint64_t hwnd = 0;
+
+    static ImConversationItem fromJson(const JsonValue& obj);
+};
+
 struct ReminderPluginConfig {
     bool hydrationEnabled = false;
     int hydrationMinutes = 60;    // 1..1440
@@ -192,5 +223,9 @@ bool toggleFilterApp(std::vector<std::string>& list, std::string_view appName);
 [[nodiscard]] std::string_view aiSessionStatusLabel(std::string_view status) noexcept;
 [[nodiscard]] std::string formatAiSessionTokens(std::uint64_t inputTokens, std::uint64_t outputTokens);
 [[nodiscard]] std::string formatAiSessionElapsed(std::int64_t seconds);
+
+// Localized labels and formatting helpers for IM message aggregator.
+[[nodiscard]] std::string_view imSourceDisplayName(std::string_view source) noexcept;
+[[nodiscard]] std::string formatImMergeWindow(int seconds);
 
 } // namespace dotisle::cc

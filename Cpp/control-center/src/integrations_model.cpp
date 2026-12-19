@@ -529,4 +529,78 @@ std::string formatAiSessionElapsed(std::int64_t seconds) {
     return std::to_string(mins / 60) + "h " + std::to_string(mins % 60) + "m";
 }
 
+void ImAggregatorSettings::clamp() {
+    mergeWindowSeconds = std::clamp(mergeWindowSeconds, 0, 300);
+}
+
+JsonValue ImAggregatorSettings::toJson() const {
+    ImAggregatorSettings copy = *this;
+    copy.clamp();
+    JsonValue obj = JsonValue::object();
+    obj.set("enabled", copy.enabled);
+    obj.set("wechat", copy.wechat);
+    obj.set("qq", copy.qq);
+    obj.set("discord", copy.discord);
+    obj.set("telegram", copy.telegram);
+    obj.set("mergeWindowSeconds", copy.mergeWindowSeconds);
+    obj.set("privacyMode", copy.privacyMode);
+    return obj;
+}
+
+ImAggregatorSettings ImAggregatorSettings::fromJson(const JsonValue& obj, const ImAggregatorSettings& fallback) {
+    ImAggregatorSettings out = fallback;
+    if (!obj.isObject()) {
+        out.clamp();
+        return out;
+    }
+    out.enabled = readBool(obj, "enabled", out.enabled);
+    out.wechat = readBool(obj, "wechat", out.wechat);
+    out.qq = readBool(obj, "qq", out.qq);
+    out.discord = readBool(obj, "discord", out.discord);
+    out.telegram = readBool(obj, "telegram", out.telegram);
+    out.mergeWindowSeconds = readInt(obj, "mergeWindowSeconds", out.mergeWindowSeconds);
+    out.privacyMode = readBool(obj, "privacyMode", out.privacyMode);
+    out.clamp();
+    return out;
+}
+
+ImConversationItem ImConversationItem::fromJson(const JsonValue& obj) {
+    ImConversationItem out{};
+    if (!obj.isObject()) return out;
+    out.id = readStr(obj, "id");
+    out.source = readStr(obj, "source");
+    out.sourceLabel = readStr(obj, "sourceLabel");
+    if (out.sourceLabel.empty()) {
+        out.sourceLabel = std::string(imSourceDisplayName(out.source));
+    }
+    out.conversation = readStr(obj, "conversation");
+    out.preview = readStr(obj, "preview");
+    out.displayPreview = readStr(obj, "displayPreview", out.preview);
+    out.unreadCount = std::max(0, readInt(obj, "unreadCount", 0));
+    out.burstMergedCount = std::max(0, readInt(obj, "burstMergedCount", 0));
+    if (const auto* ts = obj.find("latestTimestampSec"); ts && ts->isNumber()) {
+        out.latestTimestampSec = static_cast<std::int64_t>(std::llround(ts->asNumber()));
+    }
+    if (const auto* p = obj.find("pid"); p && p->isNumber() && p->asNumber() > 0.0) {
+        out.pid = static_cast<std::uint32_t>(p->asNumber());
+    }
+    if (const auto* h = obj.find("hwnd"); h && h->isNumber() && h->asNumber() > 0.0) {
+        out.hwnd = static_cast<std::uint64_t>(h->asNumber());
+    }
+    return out;
+}
+
+std::string_view imSourceDisplayName(std::string_view source) noexcept {
+    if (source == "wechat" || source == "WeChat") return "微信";
+    if (source == "qq" || source == "QQ" || source == "QQNT") return "QQ";
+    if (source == "discord" || source == "Discord") return "Discord";
+    if (source == "telegram" || source == "Telegram") return "Telegram";
+    return "IM";
+}
+
+std::string formatImMergeWindow(int seconds) {
+    if (seconds <= 0) return "关闭";
+    return std::to_string(seconds) + " 秒";
+}
+
 } // namespace dotisle::cc

@@ -164,6 +164,35 @@ std::string encodeAiSessionFocusWindowRequest(std::string_view sessionId) {
     return encodeV1Request("aiSessionFocusWindow", payload);
 }
 
+std::string encodeImAggregatorConfigureRequest(const ImAggregatorSettings& cfg) {
+    return encodeV1Request("imAggregatorConfigure", cfg.toJson());
+}
+
+std::string encodeImAggregatorSnapshotRequest() {
+    return encodeV1Request("imAggregatorSnapshot", JsonValue(nullptr));
+}
+
+std::string encodeImAggregatorMarkReadRequest(std::string_view conversationId) {
+    JsonValue payload = JsonValue::object();
+    payload.set("conversationId", std::string(conversationId));
+    return encodeV1Request("imAggregatorMarkRead", payload);
+}
+
+std::string encodeImAggregatorMarkAllReadRequest() {
+    return encodeV1Request("imAggregatorMarkAllRead", JsonValue::object());
+}
+
+std::string encodeImAggregatorClearReadRequest() {
+    return encodeV1Request("imAggregatorClearRead", JsonValue::object());
+}
+
+std::string encodeImAggregatorFocusWindowRequest(std::string_view conversationId, std::string_view source) {
+    JsonValue payload = JsonValue::object();
+    if (!conversationId.empty()) payload.set("conversationId", std::string(conversationId));
+    if (!source.empty()) payload.set("source", std::string(source));
+    return encodeV1Request("imAggregatorFocusWindow", payload);
+}
+
 std::string encodeUpdateChannelRequest(std::string_view channel) {
     return encodeV1Request("updateChannel", JsonValue(normalizeUpdateChannel(channel)));
 }
@@ -410,6 +439,40 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
                 outTok = static_cast<std::uint64_t>(std::max(0.0, v->asNumber()));
             }
             live.aiSessionTotalTokens = inTok + outTok;
+        }
+    }
+
+    if (const auto* imAgg = statePayload.find("imAggregator"); imAgg && imAgg->isObject()) {
+        if (const auto* imCfg = imAgg->find("settings"); imCfg && imCfg->isObject()) {
+            store.settings().imAggregator = ImAggregatorSettings::fromJson(*imCfg, store.settings().imAggregator);
+            store.syncToRaw();
+        }
+        if (const auto* convs = imAgg->find("conversations"); convs && convs->isArray()) {
+            live.imConversations.clear();
+            for (const auto& entry : convs->asArray()) {
+                if (!entry.isObject()) continue;
+                auto item = ImConversationItem::fromJson(entry);
+                if (!item.id.empty()) {
+                    live.imConversations.push_back(std::move(item));
+                }
+            }
+        }
+        if (const auto* sum = imAgg->find("summary"); sum && sum->isObject()) {
+            if (const auto* v = sum->find("totalUnread"); v && v->isNumber()) {
+                live.imTotalUnread = std::max(0, static_cast<int>(v->asNumber()));
+            }
+            if (const auto* v = sum->find("wechatUnread"); v && v->isNumber()) {
+                live.imWechatUnread = std::max(0, static_cast<int>(v->asNumber()));
+            }
+            if (const auto* v = sum->find("qqUnread"); v && v->isNumber()) {
+                live.imQqUnread = std::max(0, static_cast<int>(v->asNumber()));
+            }
+            if (const auto* v = sum->find("discordUnread"); v && v->isNumber()) {
+                live.imDiscordUnread = std::max(0, static_cast<int>(v->asNumber()));
+            }
+            if (const auto* v = sum->find("telegramUnread"); v && v->isNumber()) {
+                live.imTelegramUnread = std::max(0, static_cast<int>(v->asNumber()));
+            }
         }
     }
 

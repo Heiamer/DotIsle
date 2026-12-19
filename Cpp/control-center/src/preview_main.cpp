@@ -209,7 +209,7 @@ int main(int argc, char** argv) {
         st.activePage = PageId::Integrations;
         st.themeMode = ThemeMode::Light;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 1840.0f;
+        st.viewportHeight = 2640.0f;
         st.live.connected = true;
         st.live.notificationAccess = "granted";
         st.live.notificationListening = true;
@@ -269,6 +269,18 @@ int main(int argc, char** argv) {
         st.live.aiSessionUnreadCount = 2;
         st.live.aiSessionTotalTokens = 34300;
         st.live.aiSessionWatchPath = "Data/ai-sessions";
+        st.live.imConversations = {
+            {"wechat:林清", "wechat", "微信", "林清", "晚上 8 点发版前再核对一下灵动岛 IM 卡片间距",
+             "晚上 8 点发版前再核对一下灵动岛 IM 卡片间距", 3, 2, 1766064000, 0, 0},
+            {"discord:#dotisle-dev", "discord", "Discord", "#dotisle-dev", "CI windows-latest all green!",
+             "CI windows-latest all green!", 2, 0, 1766063880, 0, 0},
+            {"qq:点屿内测群", "qq", "QQ", "点屿内测群", "收到！隐私模式非常实用", "收到！隐私模式非常实用", 1, 0,
+             1766063700, 0, 0},
+        };
+        st.live.imTotalUnread = 6;
+        st.live.imWechatUnread = 3;
+        st.live.imDiscordUnread = 2;
+        st.live.imQqUnread = 1;
         st.live.notificationHistory = {
             {"h-101", "notice", "Mail.OTP", "Mail.OTP", "QQ 邮箱 · 验证码",
              "登录验证码 849206", "点屿已自动提取 6 位验证码，点击灵动岛可直接复制", "2026-12-18", "21:18", "", true},
@@ -318,7 +330,7 @@ int main(int argc, char** argv) {
         st.activePage = PageId::Integrations;
         st.themeMode = ThemeMode::Dark;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 1840.0f;
+        st.viewportHeight = 2640.0f;
         st.live.connected = true;
         st.live.notificationAccess = "granted";
         st.live.notificationListening = true;
@@ -378,6 +390,15 @@ int main(int argc, char** argv) {
         st.live.aiSessionUnreadCount = 2;
         st.live.aiSessionTotalTokens = 148200;
         st.live.aiSessionWatchPath = "Data/ai-sessions";
+        st.live.imConversations = {
+            {"telegram:DotIsle Bot", "telegram", "Telegram", "DotIsle Bot", "Release v5.6.3 checksum verified",
+             "Release v5.6.3 checksum verified", 2, 1, 1766064100, 0, 0},
+            {"wechat:产品研发群", "wechat", "微信", "产品研发群", "已开启防刷屏 8 秒合并窗口",
+             "已开启防刷屏 8 秒合并窗口", 4, 3, 1766063950, 0, 0},
+        };
+        st.live.imTotalUnread = 6;
+        st.live.imTelegramUnread = 2;
+        st.live.imWechatUnread = 4;
         st.live.notificationHistory = {
             {"h-201", "notice", "Mail.OTP", "Mail.OTP", "网易 163 邮箱",
              "安全登录验证码 319540", "IMAP 只读提取 · 凭据已由当前 Windows 账户 DPAPI 加密", "2026-12-18", "21:20", "", true},

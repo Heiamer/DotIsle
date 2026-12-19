@@ -1790,6 +1790,23 @@ struct Renderer::Resources {
                            DWRITE_TEXT_ALIGNMENT_TRAILING, dotColor, alpha, true);
             return;
         }
+        if (card.card == Card::im) {
+            unsigned dotColor = card.imTotalUnread > 0 ? 0x22c55eu : 0x38bdf8u;
+            ink->SetColor(ColorF(dotColor));
+            ink->SetOpacity(0.24f * alpha);
+            dc->FillEllipse(Ellipse(Point2F(21.f, cy), 8.f, 8.f), ink.Get());
+            ink->SetOpacity(alpha);
+            dc->FillEllipse(Ellipse(Point2F(21.f, cy), 4.2f, 4.2f), ink.Get());
+            std::wstring_view titleSrc =
+                card.title.empty() ? std::wstring_view(L"IM 消息聚合") : std::wstring_view(card.title);
+            drawCachedText(18, titleSrc, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 35.f, 0.f, std::max(24.f, w - 122.f), h,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+            std::wstring_view badgeSrc =
+                card.value.empty() ? std::wstring_view(L"0 未读") : std::wstring_view(card.value);
+            drawCachedText(21, badgeSrc, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, w - 84.f, 0.f, 70.f, h,
+                           DWRITE_TEXT_ALIGNMENT_TRAILING, dotColor, alpha, true);
+            return;
+        }
         std::wstring title = card.title, value = card.value;
         if (card.card == Card::clock && card.residentPage == 0) {
             title = card.residentDate;
@@ -2382,6 +2399,97 @@ struct Renderer::Resources {
                                frame.pressed == Control::auxiliary, L"刷新会话", 82, ea, origin);
                 drawPillButton(btns[2].second, false, frame.hover == Control::settings,
                                frame.pressed == Control::settings, L"控制中心", 83, ea, origin);
+            }
+            return;
+        }
+
+        // ============ 5C. IM 消息聚合展开卡（微信 / QQ / Discord / Telegram） ============
+        if (card.card == Card::im) {
+            if (ea > 0.05f) {
+                std::wstring hdr = L"IM 消息聚合 · " + std::to_wstring(card.imTotalUnread) + L" 未读";
+                if (card.imPrivacyMode) hdr += L" · 隐私模式";
+                if (!card.imFeedback.empty()) hdr += L" · " + card.imFeedback;
+                drawCachedText(65, hdr, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, w - 64.f, 20.f,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, headerAlpha);
+
+                if (card.imRows.empty()) {
+                    drawCachedText(67, L"暂无未读 IM 消息 · 支持微信 / QQ / Discord / Telegram 自动聚合", 12.f,
+                                   DWRITE_FONT_WEIGHT_NORMAL, 20.f, 64.f, w - 40.f, 24.f, DWRITE_TEXT_ALIGNMENT_CENTER,
+                                   pal.textMuted, ea);
+                } else {
+                    int total = static_cast<int>(card.imRows.size());
+                    int maxScroll = std::max(0, total - 3);
+                    int start = std::clamp(frame.imScroll, 0, maxScroll);
+                    int visible = std::min(3, total - start);
+                    for (int row = 0; row < visible; ++row) {
+                        const auto& item = card.imRows[static_cast<size_t>(start + row)];
+                        const auto geom = ActivityLayout::imRowGeometry(w, row, item.unreadCount > 0);
+                        const float ry = geom.rowBox.top;
+                        const bool hot = frame.imHoverRow == row;
+                        const auto hotAction = hot ? frame.imHoverAction : ActivityLayout::ImRowAction::none;
+
+                        unsigned srcColor = 0x22c55eu; // WeChat green
+                        if (item.sourceKey == L"qq")
+                            srcColor = 0x38bdf8u;
+                        else if (item.sourceKey == L"discord")
+                            srcColor = 0x818cf8u;
+                        else if (item.sourceKey == L"telegram")
+                            srcColor = 0x0ea5e9u;
+
+                        ink->SetColor(ColorF(item.unreadCount > 0 ? srcColor : 0xffffffu));
+                        ink->SetOpacity((item.unreadCount > 0 ? (hot ? 0.16f : 0.10f) : (hot ? 0.12f : 0.06f)) * ea);
+                        dc->FillRoundedRectangle(
+                            RoundedRect(RectF(geom.rowBox.left, geom.rowBox.top, geom.rowBox.left + geom.rowBox.width,
+                                              geom.rowBox.top + geom.rowBox.height),
+                                        9.f, 9.f),
+                            ink.Get());
+
+                        ink->SetColor(ColorF(srcColor));
+                        ink->SetOpacity(ea);
+                        dc->FillEllipse(Ellipse(Point2F(29.f, ry + 14.5f), 3.8f, 3.8f), ink.Get());
+
+                        std::wstring leftTitle = L"[" + item.sourceLabel + L"] " + item.conversation;
+                        if (item.unreadCount > 0) {
+                            leftTitle += L" (" + std::to_wstring(item.unreadCount) + L")";
+                        }
+                        drawCachedText(67u + static_cast<unsigned>(row) * 2u, leftTitle, 11.2f,
+                                       item.unreadCount > 0 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+                                       40.f, ry + 2.f, geom.textMaxWidth, 14.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                       0xffffffu, ea);
+
+                        drawCachedText(68u + static_cast<unsigned>(row) * 2u, item.preview, 9.3f,
+                                       DWRITE_FONT_WEIGHT_NORMAL, 40.f, ry + 16.f, geom.textMaxWidth, 12.f,
+                                       DWRITE_TEXT_ALIGNMENT_LEADING, item.privacyMasked ? 0xfde68au : pal.textMuted,
+                                       ea);
+
+                        auto drawImBtn = [&](const Box& b, unsigned slot, const wchar_t* lbl, unsigned baseRgb,
+                                             bool isHot) {
+                            if (b.width <= 0.f || b.height <= 0.f) return;
+                            ink->SetColor(ColorF(baseRgb));
+                            ink->SetOpacity((isHot ? 0.42f : 0.22f) * ea);
+                            dc->FillRoundedRectangle(
+                                RoundedRect(RectF(b.left, b.top, b.left + b.width, b.top + b.height), 6.f, 6.f),
+                                ink.Get());
+                            drawCachedText(slot, lbl, 9.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD, b.left, b.top, b.width,
+                                           b.height, DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, ea);
+                        };
+
+                        drawImBtn(geom.focusBox, 84u + static_cast<unsigned>(row), L"回跳", 0x38bdf8u,
+                                  hotAction == ActivityLayout::ImRowAction::focus);
+                        if (geom.readBox.width > 0.f) {
+                            drawImBtn(geom.readBox, 87u + static_cast<unsigned>(row), L"已读", 0x22c55eu,
+                                      hotAction == ActivityLayout::ImRowAction::markRead);
+                        }
+                    }
+                }
+
+                auto btns = ActivityLayout::residentButtons(w, h);
+                drawPillButton(btns[0].second, true, frame.hover == Control::primary, frame.pressed == Control::primary,
+                               L"全部已读", 81, ea, origin);
+                drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary,
+                               frame.pressed == Control::auxiliary, L"清理已读", 82, ea, origin);
+                drawPillButton(btns[2].second, false, frame.hover == Control::settings,
+                               frame.pressed == Control::settings, L"聚合设置", 83, ea, origin);
             }
             return;
         }

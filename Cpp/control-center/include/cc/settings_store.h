@@ -85,6 +85,7 @@ struct IslandSettings {
     AiQuotaMonitorSettings aiQuotaMonitor{};
     std::vector<AiQuotaSourceItem> aiQuotaSources{};
     AiSessionMonitorSettings aiSessionMonitor{};
+    ImAggregatorSettings imAggregator{};
     ReminderPluginConfig reminderPlugins{};
     bool mailExtensionEnabled = true;
     bool verificationCodeEnabled = true;
