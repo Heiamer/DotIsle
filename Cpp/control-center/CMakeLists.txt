@@ -30,6 +30,7 @@ set(ISLAND_CORE_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../island-core/include")
 
 add_library(control_center_core STATIC
   src/json.cpp
+  src/appearance_model.cpp
   src/widget_catalog.cpp
   src/settings_store.cpp
   src/ipc_client.cpp
@@ -89,7 +90,8 @@ if(BUILD_TESTING)
       settings_store_test
       ipc_protocol_test
       controller_test
-      widget_catalog_test)
+      widget_catalog_test
+      appearance_model_test)
     add_executable(${test_name} "tests/${test_name}.cpp")
     target_link_libraries(${test_name} PRIVATE control_center_core)
     if(MSVC)
