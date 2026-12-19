@@ -9,6 +9,14 @@
 #include <wrl/client.h>
 
 namespace island {
+#ifdef DOTISLE_VERSION_STR
+#define DOTISLE_WIDEN2(x) L##x
+#define DOTISLE_WIDEN(x) DOTISLE_WIDEN2(x)
+static constexpr const wchar_t* kActiveBuildVersion = DOTISLE_WIDEN(DOTISLE_VERSION_STR);
+#else
+static constexpr const wchar_t* kActiveBuildVersion = UpdaterService::kCurrentVersion;
+#endif
+
 static bool saveCoverPreviewPng(const Artwork& art, const Path& target) {
     if (art.pixels.size() < static_cast<size_t>(Artwork::side) * Artwork::side * 4) return false;
     Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
@@ -1374,8 +1382,8 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
-    state.SetNamedValue(L"version",str(L"5.6.2"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.6.2"));
+    state.SetNamedValue(L"version",str(kActiveBuildVersion));
+    state.SetNamedValue(L"bundleVersion",str(kActiveBuildVersion));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -1733,7 +1741,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"synchronized",flag(true));
     } else if (command==L"collectLogs") {
         Object diag;
-        diag.SetNamedValue(L"version",str(L"5.6.2"));
+        diag.SetNamedValue(L"version",str(kActiveBuildVersion));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"dataDirectory",str(server.data));
         diag.SetNamedValue(L"displays",monitors);

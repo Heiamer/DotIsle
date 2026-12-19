@@ -1,0 +1,451 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"dotisle/settings/diagnostics"
+	"dotisle/settings/island"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	maxErrorHistory      = 50
+	healthBannerHeight60 = float32(42)
+	healthBannerGap60    = float32(10)
+
+	dotisleIssuesURL = "https://github.com/Heiamer/DotIsle/issues"
+	dotisleDocsURL   = "https://github.com/Heiamer/DotIsle#readme"
+)
+
+type healthLevel int
+
+const (
+	healthHealthy healthLevel = iota
+	healthDegraded
+	healthDisconnected
+)
+
+type healthStatus struct {
+	level     healthLevel
+	label     string
+	title     string
+	detail    string
+	lastError string
+	key       string
+}
+
+func (a *App) backendLastError() string {
+	return strings.TrimSpace(stateString(a.State, "", "lastError"))
+}
+
+// healthStatus60 derives the live Control Center health from a.Connected,
+// a.ConnErr, and a.State["lastError"].
+func (a *App) healthStatus60() healthStatus {
+	connErr := strings.TrimSpace(a.ConnErr)
+	lastErr := a.backendLastError()
+
+	if !a.Connected {
+		detail := connErr
+		if detail == "" {
+			detail = lastErr
+		}
+		if detail == "" {
+			detail = "等待连接到灵动岛核心服务"
+		}
+		return healthStatus{
+			level:     healthDisconnected,
+			label:     "灵动岛未连接",
+			title:     "灵动岛连接已断开",
+			detail:    detail,
+			lastError: lastErr,
+			key:       "disconnected|" + connErr + "|" + lastErr,
+		}
+	}
+	if connErr != "" || lastErr != "" {
+		detail := lastErr
+		if detail == "" {
+			detail = connErr
+		}
+		return healthStatus{
+			level:     healthDegraded,
+			label:     "运行异常",
+			title:     "灵动岛报告运行异常",
+			detail:    detail,
+			lastError: lastErr,
+			key:       "degraded|" + connErr + "|" + lastErr,
+		}
+	}
+	return healthStatus{
+		level: healthHealthy,
+		label: "灵动岛运行中",
+		title: "运行正常",
+	}
+}
+
+func (s healthStatus) semanticColor(t *tokens60) uint32 {
+	switch s.level {
+	case healthDisconnected:
+		return t.red
+	case healthDegraded:
+		return t.orange
+	default:
+		return t.green
+	}
+}
+
+func (a *App) healthBannerVisible60() (healthStatus, bool) {
+	st := a.healthStatus60()
+	if st.level == healthHealthy {
+		return st, false
+	}
+	if a.healthBannerDismissedKey != "" && a.healthBannerDismissedKey == st.key {
+		return st, false
+	}
+	return st, true
+}
+
+func (a *App) dismissOrClearHealthBanner() {
+	st := a.healthStatus60()
+	a.healthBannerDismissedKey = st.key
+	if st.lastError != "" {
+		a.command("clearError", nil)
+	}
+	a.Refresh()
+}
+
+// recordError appends an entry to the bounded error history buffer (newest first).
+func (a *App) recordError(source, message string) {
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		return
+	}
+	src := strings.TrimSpace(source)
+	if src == "" {
+		src = "运行错误"
+	}
+	a.errorNextID++
+	entry := diagnostics.ErrorEntry{
+		ID:        a.errorNextID,
+		Timestamp: time.Now(),
+		Source:    src,
+		Message:   msg,
+	}
+	next := make([]diagnostics.ErrorEntry, 0, min(len(a.errorHistory)+1, maxErrorHistory))
+	next = append(next, entry)
+	limit := maxErrorHistory - 1
+	if len(a.errorHistory) < limit {
+		limit = len(a.errorHistory)
+	}
+	next = append(next, a.errorHistory[:limit]...)
+	a.errorHistory = next
+}
+
+func (a *App) clearErrorHistory() {
+	a.errorHistory = nil
+	a.errorDrawerScroll = ui.ScrollState{}
+	if a.backendLastError() != "" {
+		a.command("clearError", nil)
+	}
+	a.Refresh()
+}
+
+func (a *App) openErrorDrawer() {
+	a.errorDrawerOpen = true
+	a.paletteOpen = false
+	a.Refresh()
+}
+
+func (a *App) closeErrorDrawer() {
+	a.errorDrawerOpen = false
+	a.Refresh()
+}
+
+func formatErrorEntry(e diagnostics.ErrorEntry) string {
+	return fmt.Sprintf("[%s] [%s] %s", e.Timestamp.Format("2006-01-02 15:04:05"), e.Source, e.Message)
+}
+
+func (a *App) copyErrorEntry(e diagnostics.ErrorEntry) {
+	if err := copyClipboardFn(formatErrorEntry(e)); err != nil {
+		a.pushToast("复制失败：" + err.Error())
+		return
+	}
+	a.pushToast("已复制错误信息")
+}
+
+func (a *App) copyAllErrors() {
+	if len(a.errorHistory) == 0 {
+		a.pushToast("暂无可复制的错误记录")
+		return
+	}
+	lines := make([]string, 0, len(a.errorHistory))
+	for _, e := range a.errorHistory {
+		lines = append(lines, formatErrorEntry(e))
+	}
+	if err := copyClipboardFn(strings.Join(lines, "\n")); err != nil {
+		a.pushToast("复制失败：" + err.Error())
+		return
+	}
+	a.pushToast(fmt.Sprintf("已复制 %d 条错误记录", len(lines)))
+}
+
+func (a *App) resolvedDataDir() string {
+	if a.Data != "" {
+		return a.Data
+	}
+	return island.DataDir("")
+}
+
+func (a *App) openDataFolder() {
+	dir := a.resolvedDataDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		msg := "无法创建数据目录：" + err.Error()
+		a.recordError("数据目录", msg)
+		a.pushToast(msg)
+		return
+	}
+	if err := openExternalFn(dir); err != nil {
+		msg := "无法打开数据目录：" + err.Error()
+		a.recordError("数据目录", msg)
+		a.pushToast(msg)
+	}
+}
+
+func (a *App) openSupportLink(source, target string) {
+	if err := openExternalFn(target); err != nil {
+		msg := "无法打开链接：" + err.Error()
+		a.recordError(source, msg)
+		a.pushToast(msg)
+	}
+}
+
+// exportDiagnosticsBundle runs collectLogs and writes a sanitized zip archive
+// off the UI thread so MyGo frames stay responsive.
+func (a *App) exportDiagnosticsBundle() {
+	if a.diagnosticsExporting {
+		return
+	}
+	a.diagnosticsExporting = true
+	a.Refresh()
+
+	dataDir := a.resolvedDataDir()
+	tempDir := os.Getenv("TEMP")
+	if tempDir == "" {
+		tempDir = os.TempDir()
+	}
+	version := stateString(a.State, stateString(a.State, "1.0.0", "version"), "bundleVersion")
+	connected := a.Connected
+	connErr := a.ConnErr
+	lastErr := a.backendLastError()
+	drawerCopy := append([]diagnostics.ErrorEntry(nil), a.errorHistory...)
+	requestFn := a.onRequest
+	if requestFn == nil {
+		requestFn = island.Request
+	}
+
+	finish := func(zipPath string, err error) {
+		a.diagnosticsExporting = false
+		if err != nil {
+			msg := "导出诊断包失败：" + err.Error()
+			a.recordError("诊断导出", msg)
+			a.pushToast(msg)
+			return
+		}
+		if revealErr := revealExplorerFn(zipPath); revealErr != nil {
+			msg := fmt.Sprintf("诊断包已导出至 %s，但无法打开资源管理器：%v", zipPath, revealErr)
+			a.recordError("诊断导出", msg)
+			a.pushToast(msg)
+			return
+		}
+		a.pushToast("诊断包已导出：" + filepath.Base(zipPath))
+	}
+
+	run := func() (string, error) {
+		reply, collectErr := requestFn("collectLogs", nil)
+		return diagnostics.ExportBundle(diagnostics.BundleInput{
+			DataDir:          dataDir,
+			TempDir:          tempDir,
+			AppVersion:       version,
+			Connected:        connected,
+			ConnErr:          connErr,
+			LastError:        lastErr,
+			CollectLogsReply: reply,
+			CollectLogsErr:   collectErr,
+			DrawerErrors:     drawerCopy,
+		})
+	}
+
+	// In headless unit tests without a native window, complete synchronously so
+	// tests don't depend on mygo's main event loop.
+	if a.Win == nil {
+		zipPath, err := run()
+		finish(zipPath, err)
+		return
+	}
+	a.startAsync(func() {
+		zipPath, err := run()
+		a.applyAsync(func() {
+			finish(zipPath, err)
+		})
+	})
+}
+
+// healthBanner60 draws the compact top health banner in view60 when disconnected
+// or reporting lastError / ConnErr.
+func (a *App) healthBanner60(c *ui.Context, t *tokens60, x, y, w float32, st healthStatus) {
+	sem := st.semanticColor(t)
+	bgAlpha := 0.11
+	borderAlpha := 0.34
+	if t.dark {
+		bgAlpha = 0.18
+		borderAlpha = 0.42
+	}
+	banner := ui.Box(c).Key("health-banner-60").Absolute().Left(x).Top(y).Width(w).Height(healthBannerHeight60).
+		Radius(12).Background(AlphaCol(sem, bgAlpha)).Border(1, AlphaCol(sem, borderAlpha)).Label("连接与运行状态横幅")
+	banner.Children(func() {
+		ui.Box(c).Absolute().Left(14).Top((healthBannerHeight60-8)/2).Width(8).Height(8).Radius(4).
+			Background(Col(sem)).IgnoreInput(true)
+
+		actionLabel := "忽略"
+		if st.lastError != "" {
+			actionLabel = "清除"
+		}
+		clearW := float32(60)
+		detailsW := float32(82)
+		gap := float32(8)
+		rightPad := float32(10)
+		clearX := w - rightPad - clearW
+		detailsX := clearX - gap - detailsW
+
+		textMaxW := max(80, detailsX-32-12)
+		summary := st.title
+		if st.detail != "" {
+			summary += " · " + st.detail
+		}
+		label60(c, summary, 30, (healthBannerHeight60-LineHeight(12))/2, 12, t.text, 500, textMaxW).Clip()
+
+		Button60(c, t, "查看详情", detailsX, (healthBannerHeight60-26)/2, detailsW, 26, "查看详情", "", 1, true, a.openErrorDrawer).
+			Radius(8).Label("查看详情")
+		Button60(c, t, actionLabel, clearX, (healthBannerHeight60-26)/2, clearW, 26, actionLabel, "", 3, true, a.dismissOrClearHealthBanner).
+			Radius(8).Label(actionLabel)
+	})
+}
+
+// errorDrawerView renders the persistent right-side error history drawer.
+func (a *App) errorDrawerView(c *ui.Context, w, h float32) {
+	if !a.errorDrawerOpen {
+		return
+	}
+	t := theme60(&a.Palette)
+	st := a.healthStatus60()
+	sem := st.semanticColor(&t)
+
+	ui.Overlay(c, func() {
+		overlay := ui.Box(c).Key("error-drawer-overlay").Absolute().Left(0).Top(0).Width(w).Height(h).
+			Modal().Role(ui.RoleDialog).Label("运行状态与错误记录")
+		if overlay.OverlayShortcut(0, ui.KeyEscape) {
+			a.closeErrorDrawer()
+			c.AnimationFrame()
+			return
+		}
+		overlay.Children(func() {
+			drawerW := min(float32(430), max(float32(300), w*0.46))
+			drawerX := w - drawerW
+
+			backdrop := ui.ButtonBase(c).Absolute().Left(0).Top(0).Width(drawerX).Height(h).
+				Background(AlphaCol(0x000000, 0.24)).Label("关闭错误抽屉")
+			if backdrop.Clicked() {
+				a.closeErrorDrawer()
+			}
+
+			panel := ui.Box(c).Key("error-drawer-panel").Absolute().Left(drawerX).Top(0).Width(drawerW).Height(h).
+				Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
+				Shadow(-8, 0, 28, 0, AlphaCol(0x000000, 0.22)).Clip()
+			panel.Children(func() {
+				// Header
+				heading60(c, "运行状态与错误记录", 20, 20, 16, t.text, drawerW-100)
+				Button60(c, &t, "关闭抽屉", drawerW-76, 16, 56, 28, "关闭", "", 3, true, a.closeErrorDrawer).
+					Radius(8).Label("关闭抽屉")
+
+				// Live health summary pill
+				statusCardY := float32(58)
+				statusCardH := float32(58)
+				ui.Box(c).Absolute().Left(20).Top(statusCardY).Width(drawerW-40).Height(statusCardH).
+					Radius(12).Background(AlphaCol(sem, 0.11)).Border(1, AlphaCol(sem, 0.30)).IgnoreInput(true)
+				ui.Box(c).Absolute().Left(34).Top(statusCardY+16).Width(8).Height(8).Radius(4).
+					Background(Col(sem)).IgnoreInput(true)
+				label60(c, st.label, 50, statusCardY+11, 13, t.text, 600, drawerW-90)
+				detailText := st.detail
+				if detailText == "" {
+					detailText = "当前与灵动岛核心服务连接正常"
+				}
+				label60(c, detailText, 34, statusCardY+33, 12, t.secondary, 400, drawerW-68).Clip()
+
+				// Toolbar
+				barY := statusCardY + statusCardH + 14
+				Button60(c, &t, "复制全部错误", 20, barY, 88, 30, "复制全部", "", 1, len(a.errorHistory) > 0, a.copyAllErrors).
+					Radius(8).Label("复制全部")
+				Button60(c, &t, "清空错误记录", 116, barY, 88, 30, "清空记录", "", 3, len(a.errorHistory) > 0 || st.lastError != "", a.clearErrorHistory).
+					Radius(8).Label("清空记录")
+				exportLabel := "导出诊断包"
+				if a.diagnosticsExporting {
+					exportLabel = "导出中…"
+				}
+				Button60(c, &t, "抽屉导出诊断包", drawerW-116, barY, 96, 30, exportLabel, "", 0, !a.diagnosticsExporting, a.exportDiagnosticsBundle).
+					Radius(8).Label("导出诊断包")
+
+				listTop := barY + 42
+				listH := max(float32(80), h-listTop-16)
+				if len(a.errorHistory) == 0 {
+					centered60(c, "暂无错误记录", 20, listTop+24, drawerW-40, 28, 13, t.secondary, 400)
+					return
+				}
+
+				const itemGap = float32(10)
+				itemW := drawerW - 40
+				totalH := float32(0)
+				heights := make([]float32, len(a.errorHistory))
+				for i, entry := range a.errorHistory {
+					lines := max(1, (len([]rune(entry.Message))+24)/25)
+					if lines > 5 {
+						lines = 5
+					}
+					heights[i] = float32(46 + lines*18)
+					totalH += heights[i] + itemGap
+				}
+
+				scroller := ui.Scroll(c).Key("error-drawer-list").Absolute().Left(20).Top(listTop).
+					Width(itemW).Height(listH).Scrollbars(false).TrackScroll(&a.errorDrawerScroll)
+				scroller.Children(func() {
+					ui.Box(c).Width(itemW).Height(totalH).Children(func() {
+						curY := float32(0)
+						for i, entry := range a.errorHistory {
+							cardH := heights[i]
+							e := entry
+							card := ui.Box(c).Key(fmt.Sprintf("err-entry-%d", e.ID)).Absolute().
+								Left(0).Top(curY).Width(itemW).Height(cardH).Radius(12).
+								Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+							card.Children(func() {
+								label60(c, e.Source, 12, 10, 12, t.orange, 600, itemW-150).Clip()
+								label60(c, e.Timestamp.Format("15:04:05"), itemW-132, 10, 11, t.muted, 400, 62)
+								Button60(c, &t, fmt.Sprintf("复制错误 %d", e.ID), itemW-64, 7, 52, 24, "复制", "", 1, true, func() {
+									a.copyErrorEntry(e)
+								}).Radius(6).Label("复制")
+
+								msgBox := ui.Box(c).Absolute().Left(12).Top(34).Width(itemW - 24).Height(cardH - 42).Clip()
+								msgBox.Children(func() {
+									ui.Text(c, e.Message).Font(UIFont).FontSize(12).FixedLineHeight(17).
+										TextColor(Col(t.text)).FillWidth()
+								})
+							})
+							curY += cardH + itemGap
+						}
+					})
+				})
+			})
+		})
+	})
+}

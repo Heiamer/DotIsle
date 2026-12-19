@@ -142,7 +142,13 @@ func (a *App) view60(c *ui.Context) {
 				if a.Page != PageSettings {
 					a.sidebar60(c, &t, w, h)
 					a.header60(c, &t, w, h)
-					a.content60(c, &t, w, h)
+					bannerOffset := float32(0)
+					if st, showBanner := a.healthBannerVisible60(); showBanner {
+						bannerW := w - contentX60 - contentEnd60
+						a.healthBanner60(c, &t, contentX60, contentTop60, bannerW, st)
+						bannerOffset = healthBannerHeight60 + healthBannerGap60
+					}
+					a.content60(c, &t, w, h, bannerOffset)
 				}
 			})
 		}
@@ -152,6 +158,7 @@ func (a *App) view60(c *ui.Context) {
 			if a.Page == PageFocus60 || a.Page == PageFocus || a.Page == PageTodos {
 				a.focusDialogs(c)
 			}
+			a.errorDrawerView(c, w, h)
 			a.toastView(c, pal)
 			if a.Page != PageSettings {
 				a.paletteView(c, w, h)
@@ -248,9 +255,38 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 		})
 	})
 
-	// Resident island status, bottom-left.
-	ui.Box(c).Absolute().Left(22).Top(dotY).Width(7).Height(7).Radius(3.5).Background(Col(t.green)).IgnoreInput(true)
-	label60(c, "灵动岛运行中", 36, dotY-5, 12, t.secondary, 400, 150)
+	// Resident island status, bottom-left (live health badge, opens error drawer).
+	st := a.healthStatus60()
+	dotColor := st.semanticColor(t)
+	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY-10).Width(174).Height(28).
+		Radius(8).Label(st.label).Cursor(ui.CursorPointer)
+	if statusBtn.Hovered() {
+		statusBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+	} else if st.level != healthHealthy {
+		statusBtn.Background(AlphaCol(dotColor, 0.10))
+	}
+	if statusBtn.Clicked() {
+		a.openErrorDrawer()
+	}
+	statusBtn.Children(func() {
+		ui.Box(c).Absolute().Left(9).Top(10.5).Width(7).Height(7).Radius(3.5).Background(Col(dotColor)).IgnoreInput(true)
+		labelInk := t.secondary
+		if st.level != healthHealthy {
+			labelInk = t.text
+		}
+		label60(c, st.label, 23, 5, 12, labelInk, 400, 114).IgnoreInput(true)
+		if count := len(a.errorHistory); count > 0 {
+			badgeText := fmt.Sprintf("%d", count)
+			badgeBg := t.inset
+			badgeInk := t.secondary
+			if st.level != healthHealthy {
+				badgeBg = dotColor
+				badgeInk = 0xFFFFFF
+			}
+			ui.Box(c).Absolute().Left(140).Top(5).Width(26).Height(18).Radius(9).Background(Col(badgeBg)).IgnoreInput(true)
+			centered60(c, badgeText, 140, 5, 26, 18, 11, badgeInk, 600).IgnoreInput(true)
+		}
+	})
 }
 
 func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y float32) {
@@ -459,10 +495,10 @@ func caption60(c *ui.Context, t *tokens60, x, y float32, kind string, close bool
 // ---------------------------------------------------------------------------
 // Scrolling content
 
-func (a *App) content60(c *ui.Context, t *tokens60, w, h float32) {
+func (a *App) content60(c *ui.Context, t *tokens60, w, h, bannerOffset float32) {
 	base := a.centerPage()
-	clipTop, clipBottom := contentTop60, h-22
-	if base == PageIsland60 || base == PageQuota60 {
+	clipTop, clipBottom := contentTop60+bannerOffset, h-22
+	if (base == PageIsland60 || base == PageQuota60) && bannerOffset == 0 {
 		clipTop = 63
 	}
 	clipH = float64(clipBottom - clipTop)
