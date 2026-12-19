@@ -121,11 +121,28 @@ void testCatalogLoadingAndParity() {
     island::i18n::setSystemLocaleOverrideForTest("");
 }
 
+void testInitAutoWithoutOverride() {
+    auto root = findRepoRoot();
+    EXPECT(!root.empty());
+    if (root.empty()) return;
+
+    // Must not deadlock when systemLocaleOverride is empty (acquires unique_lock in init/setLanguage).
+    island::i18n::setSystemLocaleOverrideForTest("");
+    island::i18n::init(root, "auto");
+    EXPECT(island::i18n::languageSetting() == "auto");
+    std::string loc = island::i18n::currentLocale();
+    EXPECT(loc == "en-US" || loc == "zh-CN");
+
+    island::i18n::setLanguage("auto");
+    EXPECT(island::i18n::currentLocale() == loc);
+}
+
 } // namespace
 
 int main() {
     testLocaleNormalization();
     testFlatJsonParser();
+    testInitAutoWithoutOverride();
     testCatalogLoadingAndParity();
     if (gFailures > 0) {
         std::cerr << gFailures << " test assertion(s) failed.\n";

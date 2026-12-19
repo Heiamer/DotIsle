@@ -173,6 +173,7 @@ struct Renderer::Resources {
     TransportPainter transport;
     std::array<ComPtr<IDWriteTextLayout>, 96> labels;
     std::array<std::wstring,96> cached;
+    std::string cachedLocale;
     ComPtr<IDWriteTextLayout> prevCompactLine, prevCompactSub, prevExpandedLine;
     std::chrono::steady_clock::time_point lyricSwapAt{};
     bool lyricSwapping = false;
@@ -343,6 +344,7 @@ struct Renderer::Resources {
             write = retained->write;
             collection = retained->collection;
         }
+        cachedLocale = i18n::currentLocale();
         seedLabels();
         demoCover = assets / L"DemoCover.png";
         props.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
@@ -630,11 +632,30 @@ struct Renderer::Resources {
         }
     }
 
+    void invalidateLocaleCacheIfNeeded() {
+        std::string loc = i18n::currentLocale();
+        if (cachedLocale == loc) return;
+        cachedLocale = std::move(loc);
+        for (auto& c : cached) c.clear();
+        for (size_t i = 0; i < labels.size(); ++i) {
+            if (i >= 7 && i <= 17) continue;
+            labels[i].Reset();
+        }
+        primary.clear();
+        lastTitle.clear();
+        lastArtist.clear();
+        lastTranslation.clear();
+        liveLabels = false;
+        cachedPanel.reset();
+        seedLabels();
+    }
+
     void label(size_t index, std::wstring_view rawText, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, float width = 230) {
         std::wstring translated = i18n::trText(rawText);
         std::wstring_view text = translated;
+        const wchar_t* resolvedFamily = (translated != rawText) ? familyOf(text) : family;
         ComPtr<IDWriteTextFormat> format;
-        check(write->CreateTextFormat(family,collection.Get(),weight,DWRITE_FONT_STYLE_NORMAL,
+        check(write->CreateTextFormat(resolvedFamily,collection.Get(),weight,DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,size,i18n::dwriteLocale(),&format));
         check(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
         if (index<=6 || index>=18) {
@@ -726,6 +747,7 @@ struct Renderer::Resources {
     }
 
     float compactWidth(const Frame& frame) {
+        invalidateLocaleCacheIfNeeded();
         const auto& card = *frame.activity;
         float limit = frame.dual ? 376.f : 476.f;
         float baseWidth = std::min(limit, std::clamp(card.compactWidth, 140.f, 480.f));
@@ -1309,8 +1331,10 @@ struct Renderer::Resources {
     void drawCachedText(unsigned slot, std::wstring_view content, float size, DWRITE_FONT_WEIGHT weight,
         float x, float y, float w, float h, DWRITE_TEXT_ALIGNMENT align, unsigned rgb, float alpha, bool monoDigits = false) {
         if (content.empty() || alpha <= 0.01f) return;
+        invalidateLocaleCacheIfNeeded();
         std::wstring key = std::wstring(content) + L"|" + std::to_wstring(static_cast<int>(size * 10)) + L"|" +
-            std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align));
+            std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align)) + L"|" +
+            i18n::currentLocaleW();
         if (!labels[slot] || cached[slot] != key) {
             cached[slot] = key;
             const wchar_t* fam = monoDigits || content.find_first_not_of(L"0123456789:.-/% ") == std::wstring_view::npos
@@ -3565,6 +3589,7 @@ struct Renderer::Resources {
     }
 
     void render(const Frame& frame) {
+        invalidateLocaleCacheIfNeeded();
         prepareActivity(frame);
         if (!frame.bottom) {
             updateCover(frame);

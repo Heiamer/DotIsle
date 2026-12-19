@@ -64,6 +64,46 @@ std::string g_lastSnapshot;
 std::atomic<uint64_t> g_snapVersion{0};
 std::mutex g_wakeMutex;
 HANDLE g_wakeEvent = nullptr;
+std::once_flag g_i18nInitOnce;
+
+void ensureI18nInitialized() {
+    std::call_once(g_i18nInitOnce, []() {
+        std::filesystem::path baseDir;
+        HMODULE mod = nullptr;
+        if (GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(&ensureI18nInitialized),
+                &mod) && mod) {
+            wchar_t dllPath[32768]{};
+            if (GetModuleFileNameW(mod, dllPath, ARRAYSIZE(dllPath)) > 0) {
+                baseDir = std::filesystem::path(dllPath).parent_path();
+            }
+        }
+        island::i18n::init(baseDir, "auto");
+    });
+}
+
+bool syncLocaleFromSnapshot(const Object& snap) {
+    ensureI18nInitialized();
+    if (!snap) return false;
+    std::wstring lang;
+    if (snap.HasKey(L"language") && snap.Lookup(L"language").ValueType() == JsonValueType::String) {
+        lang = std::wstring(snap.GetNamedString(L"language"));
+    }
+    if (lang.empty() && snap.HasKey(L"settings") && snap.Lookup(L"settings").ValueType() == JsonValueType::Object) {
+        auto settings = snap.GetNamedObject(L"settings");
+        if (settings.HasKey(L"Language") && settings.Lookup(L"Language").ValueType() == JsonValueType::String) {
+            lang = std::wstring(settings.GetNamedString(L"Language"));
+        }
+    }
+    if (lang.empty() && snap.HasKey(L"resolvedLanguage") && snap.Lookup(L"resolvedLanguage").ValueType() == JsonValueType::String) {
+        lang = std::wstring(snap.GetNamedString(L"resolvedLanguage"));
+    }
+    if (lang.empty()) return false;
+    const std::string before = island::i18n::currentLocale();
+    island::i18n::setLanguage(island::i18n::wideToUtf8(lang));
+    return island::i18n::currentLocale() != before;
+}
 
 #include <roapi.h>
 #pragma comment(lib, "runtimeobject.lib")
@@ -3249,6 +3289,7 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_layout(const uint8_t* data, size
 
 __declspec(dllexport) ptrdiff_t dotisle_desktop_preview(const uint8_t* data, size_t len, uint8_t* out, size_t capacity) {
     try {
+        ensureI18nInitialized();
         std::wstring text = utf8ToWide(data, len);
         UINT w = 164, h = 164;
         WidgetRenderData rd;
@@ -3258,6 +3299,7 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_preview(const uint8_t* data, siz
         if (!text.empty()) {
             auto root = Object::Parse(text);
             rd.snapshot = namedObj(root, L"snapshot");
+            syncLocaleFromSnapshot(rd.snapshot);
             if (auto p = namedObj(root, L"placement")) {
                 rd.size = field(p, L"size", L"small");
                 auto [pw, ph] = widgetDimensions(rd.size);
@@ -3313,6 +3355,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
     try {
         // CoScopeGuard 必须最先构造，确保所有 COM / WinRT 对象都在 CoUninitialize() 之前析构！
         CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
+        ensureI18nInitialized();
         HANDLE localWake = CreateEventW(nullptr, FALSE, TRUE, nullptr);
         {
             std::lock_guard wlk(g_wakeMutex);
@@ -3365,6 +3408,9 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 if (!raw.empty()) {
                     try {
                         parsedRoot = Object::Parse(utf8ToWide(reinterpret_cast<const uint8_t*>(raw.data()), raw.size()));
+                        if (syncLocaleFromSnapshot(parsedRoot)) {
+                            forceRepaint = true;
+                        }
                     } catch (...) {}
                 }
             }
@@ -3534,6 +3580,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 
 __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t len) {
     try {
+        ensureI18nInitialized();
         std::wstring dir = utf8ToWide(path, len);
         if (dir.empty()) return 1;
         std::filesystem::create_directories(dir);

@@ -168,11 +168,34 @@ std::filesystem::path findLocalesDir(const std::filesystem::path& appDir) {
     return {};
 }
 
+std::string detectSystemLocaleOS() {
+#ifdef _WIN32
+    // Primary check: Windows UI language (GetUserDefaultUILanguage).
+    LANGID uiLang = GetUserDefaultUILanguage();
+    if (PRIMARYLANGID(uiLang) == LANG_CHINESE) {
+        WORD sub = SUBLANGID(uiLang);
+        if (sub == SUBLANG_CHINESE_SIMPLIFIED || sub == SUBLANG_CHINESE_SINGAPORE) {
+            return "zh-CN";
+        }
+    }
+    // Secondary check: BCP-47 locale name (GetUserDefaultLocaleName) for zh-Hans / zh-CN.
+    wchar_t localeName[LOCALE_NAME_MAX_LENGTH]{};
+    if (GetUserDefaultLocaleName(localeName, LOCALE_NAME_MAX_LENGTH) > 0) {
+        if (PRIMARYLANGID(uiLang) == LANG_CHINESE) {
+            return normalizeLocaleTag(wideToUtf8(localeName));
+        }
+    }
+    return "en-US";
+#else
+    return "en-US";
+#endif
+}
+
 std::string resolveActiveLocked(const CatalogState& s) {
     if (s.setting == "zh-CN") return "zh-CN";
     if (s.setting == "en-US") return "en-US";
     if (!s.systemLocaleOverride.empty()) return normalizeLocaleTag(s.systemLocaleOverride);
-    return detectSystemLocale();
+    return detectSystemLocaleOS();
 }
 
 void loadCatalogsLocked(CatalogState& s, const std::filesystem::path& appDir) {
@@ -314,26 +337,7 @@ std::string detectSystemLocale() {
             return normalizeLocaleTag(s.systemLocaleOverride);
         }
     }
-#ifdef _WIN32
-    // Primary check: Windows UI language (GetUserDefaultUILanguage).
-    LANGID uiLang = GetUserDefaultUILanguage();
-    if (PRIMARYLANGID(uiLang) == LANG_CHINESE) {
-        WORD sub = SUBLANGID(uiLang);
-        if (sub == SUBLANG_CHINESE_SIMPLIFIED || sub == SUBLANG_CHINESE_SINGAPORE) {
-            return "zh-CN";
-        }
-    }
-    // Secondary check: BCP-47 locale name (GetUserDefaultLocaleName) for zh-Hans / zh-CN.
-    wchar_t localeName[LOCALE_NAME_MAX_LENGTH]{};
-    if (GetUserDefaultLocaleName(localeName, LOCALE_NAME_MAX_LENGTH) > 0) {
-        if (PRIMARYLANGID(uiLang) == LANG_CHINESE) {
-            return normalizeLocaleTag(wideToUtf8(localeName));
-        }
-    }
-    return "en-US";
-#else
-    return "en-US";
-#endif
+    return detectSystemLocaleOS();
 }
 
 void init(const std::filesystem::path& appDir, std::string_view languageSetting) {

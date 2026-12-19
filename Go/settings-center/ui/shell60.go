@@ -681,6 +681,7 @@ func centeredWeight60(c *ui.Context, text string, x, y, w, h, size float32, rgb 
 }
 
 func textWidth60(text string, size float32) float32 {
+	text = i18n.Tr(text)
 	n := 0
 	for _, r := range text {
 		if r > 0x2E80 {

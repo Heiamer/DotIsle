@@ -60,6 +60,11 @@ func TestLocalizationLiveSwitchUpdatesNavAndWidgets(t *testing.T) {
 		t.Fatal("searchSettings(\"language\", nil) returned no results")
 	}
 
+	// textWidth60 should measure the translated English string, not the raw Chinese key.
+	if got, want := textWidth60("设置", 14), textWidth60("Settings", 14); got != want {
+		t.Fatalf("textWidth60(\"设置\", 14) in en-US = %v, want %v (\"Settings\")", got, want)
+	}
+
 	i18n.SetLanguage(i18n.LangZhCN)
 	if Pages[PageHome] != "概览" {
 		t.Fatalf("Pages[PageHome] after restoring zh-CN = %q, want 概览", Pages[PageHome])
