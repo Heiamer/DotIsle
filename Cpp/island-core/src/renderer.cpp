@@ -216,6 +216,9 @@ struct Renderer::Resources {
     std::array<ComPtr<IDWriteTextLayout>, 96> labels;
     std::array<std::wstring, 96> cached;
     std::string cachedLocale;
+    std::wstring cachedLocaleW;
+    uint64_t cachedLocaleGen = 0;
+    bool cachedIsEnglish = false;
     ComPtr<IDWriteTextLayout> prevCompactLine, prevCompactSub, prevExpandedLine;
     std::chrono::steady_clock::time_point lyricSwapAt{};
     bool lyricSwapping = false;
@@ -273,12 +276,17 @@ struct Renderer::Resources {
                           DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha,
                           DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
         if (!write || !dc || rawText.empty() || w <= 0.f || h <= 0.f) return;
-        std::wstring translated = i18n::trText(rawText);
-        std::wstring_view s = translated;
+        invalidateLocaleCacheIfNeeded();
+        std::wstring translated;
+        std::wstring_view s = rawText;
+        if (cachedIsEnglish) {
+            translated = i18n::trText(rawText);
+            s = translated;
+        }
         const float ts = clampTextScale(activeTextScale);
         const float scaledSz = sz * ts;
         const uint64_t scaleKey = static_cast<uint64_t>(std::lround(ts * 100.f));
-        const uint64_t fmtKey = (static_cast<uint64_t>(i18n::isEnglish() ? 1 : 0) << 56) | (scaleKey << 40) |
+        const uint64_t fmtKey = (static_cast<uint64_t>(cachedIsEnglish ? 1 : 0) << 56) | (scaleKey << 40) |
                                 (static_cast<uint64_t>(std::lround(scaledSz * 10.f)) << 20) |
                                 (static_cast<uint64_t>(wt) << 8) | static_cast<uint64_t>(align);
         IDWriteTextFormat* fmtPtr = nullptr;
@@ -414,7 +422,10 @@ struct Renderer::Resources {
             write = retained->write;
             collection = retained->collection;
         }
+        cachedLocaleGen = i18n::localeGeneration();
         cachedLocale = i18n::currentLocale();
+        cachedLocaleW = i18n::currentLocaleW();
+        cachedIsEnglish = i18n::isEnglish();
         seedLabels();
         demoCover = assets / L"DemoCover.png";
         props.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
@@ -789,9 +800,14 @@ struct Renderer::Resources {
     }
 
     void invalidateLocaleCacheIfNeeded() {
+        const uint64_t gen = i18n::localeGeneration();
+        if (cachedLocaleGen == gen) return;
+        cachedLocaleGen = gen;
+        cachedIsEnglish = i18n::isEnglish();
         std::string loc = i18n::currentLocale();
         if (cachedLocale == loc) return;
         cachedLocale = std::move(loc);
+        cachedLocaleW = i18n::currentLocaleW();
         for (auto& c : cached)
             c.clear();
         for (size_t i = 0; i < labels.size(); ++i) {
@@ -1563,7 +1579,7 @@ struct Renderer::Resources {
         invalidateLocaleCacheIfNeeded();
         std::wstring key = std::wstring(content) + L"|" + std::to_wstring(static_cast<int>(size * 10)) + L"|" +
                            std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align)) +
-                           L"|" + i18n::currentLocaleW();
+                           L"|" + cachedLocaleW;
         if (!labels[slot] || cached[slot] != key) {
             cached[slot] = key;
             const wchar_t* fam = monoDigits || content.find_first_not_of(L"0123456789:.-/% ") == std::wstring_view::npos
@@ -4503,7 +4519,7 @@ struct Renderer::Resources {
                 a11y::drawFocusRing(dc.Get(), ink.Get(),
                                     a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width,
                                                   frame.focusRect.height},
-                                    frame.focusRadius, a11y::querySystemFocusRingStyle());
+                                    frame.focusRadius, a11y::cachedSystemFocusRingStyle());
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(1.f);
             }
@@ -4552,7 +4568,7 @@ struct Renderer::Resources {
                 a11y::drawFocusRing(dc.Get(), ink.Get(),
                                     a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width,
                                                   frame.focusRect.height},
-                                    frame.focusRadius, a11y::querySystemFocusRingStyle());
+                                    frame.focusRadius, a11y::cachedSystemFocusRingStyle());
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(1.f);
             }
@@ -4732,7 +4748,7 @@ struct Renderer::Resources {
             a11y::drawFocusRing(
                 dc.Get(), ink.Get(),
                 a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width, frame.focusRect.height},
-                frame.focusRadius, a11y::querySystemFocusRingStyle());
+                frame.focusRadius, a11y::cachedSystemFocusRingStyle());
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(1.f);
         }

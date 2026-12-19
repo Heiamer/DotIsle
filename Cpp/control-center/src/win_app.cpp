@@ -53,6 +53,47 @@ WinApp::WinApp()
           },
       }) {}
 
+WinApp::~WinApp() {
+    stopRefreshWorker();
+}
+
+void WinApp::stopRefreshWorker() {
+    shuttingDown_.store(true, std::memory_order_release);
+    if (refreshWorker_.joinable()) {
+        refreshWorker_.join();
+    }
+}
+
+void WinApp::requestAsyncRefresh() {
+    if (shuttingDown_.load(std::memory_order_acquire)) return;
+    bool expected = false;
+    if (!refreshInFlight_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return;
+    }
+    if (refreshWorker_.joinable()) {
+        refreshWorker_.join();
+    }
+    HWND targetHwnd = hwnd_;
+    refreshWorker_ = std::thread([this, targetHwnd]() {
+        IpcClient bgIpc{};
+        LiveIslandSnapshot live{};
+        SettingsStore store{};
+        bgIpc.fetchState(live, store);
+        if (!shuttingDown_.load(std::memory_order_acquire)) {
+            {
+                std::scoped_lock lock(pendingMu_);
+                pendingLive_ = std::move(live);
+                pendingStore_ = std::move(store);
+                hasPendingState_ = true;
+            }
+            if (targetHwnd && IsWindow(targetHwnd)) {
+                PostMessageW(targetHwnd, kMsgStateReady, 0, 0);
+            }
+        }
+        refreshInFlight_.store(false, std::memory_order_release);
+    });
+}
+
 void WinApp::applyDwmBackdrop() {
     if (!hwnd_) return;
     const BOOL darkMode = (state_.themeMode == ThemeMode::Dark) ? TRUE : FALSE;
@@ -196,10 +237,25 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         case WM_TIMER:
             if (wParam == 1) {
-                ipc_.fetchState(state_.live, state_.store);
+                requestAsyncRefresh();
+            }
+            return 0;
+        case kMsgStateReady: {
+            bool updated = false;
+            {
+                std::scoped_lock lock(pendingMu_);
+                if (hasPendingState_) {
+                    state_.live = std::move(pendingLive_);
+                    state_.store = std::move(pendingStore_);
+                    hasPendingState_ = false;
+                    updated = true;
+                }
+            }
+            if (updated) {
                 redraw();
             }
             return 0;
+        }
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             BeginPaint(hwnd_, &ps);
@@ -209,6 +265,7 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         case WM_DESTROY:
             KillTimer(hwnd_, 1);
+            stopRefreshWorker();
             PostQuitMessage(0);
             return 0;
         default:

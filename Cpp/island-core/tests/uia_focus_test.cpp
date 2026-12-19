@@ -301,6 +301,15 @@ void testWin32UiaProviderPropertiesAndDisconnect() {
 }
 #endif
 
+void testCachedFocusRingStyle() {
+    const auto refreshed = refreshSystemFocusRingStyle();
+    const auto cached = cachedSystemFocusRingStyle();
+    CHECK(cached.outerColorRgb == refreshed.outerColorRgb && cached.innerColorRgb == refreshed.innerColorRgb &&
+              cached.highContrast == refreshed.highContrast && cached.outerStrokeDip >= 2.0f &&
+              cached.innerStrokeDip >= 2.0f,
+          "cachedSystemFocusRingStyle matches refreshed system style with >= 2dp strokes");
+}
+
 } // namespace
 
 int main() {
@@ -308,6 +317,7 @@ int main() {
     testSliderKeyboardStepping();
     testHotkeyFocusHandoffCoordinator();
     testDpiScreenRectAndStateCallbacksAndTeardown();
+    testCachedFocusRingStyle();
 #ifdef _WIN32
     testWin32UiaProviderPropertiesAndDisconnect();
 #endif

@@ -3001,7 +3001,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
 
     if (focusedNode && !focusedNode->bounds.empty()) {
         island::a11y::drawFocusRing(rt.Get(), brush.Get(), focusedNode->bounds, focusedNode->cornerRadius,
-                                    island::a11y::querySystemFocusRingStyle());
+                                    island::a11y::cachedSystemFocusRingStyle());
     }
 
     if (FAILED(rt->EndDraw())) return false;

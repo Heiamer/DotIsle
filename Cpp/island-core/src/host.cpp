@@ -253,11 +253,13 @@ struct TaskbarHost {
     std::wstring pressedPluginAction;
     a11y::SurfaceUiaHost uia;
     bool keyboardFocused = false;
+    uint64_t lastA11yHash = 0;
     Host* owner{};
 
     void clear(bool destroy = false) {
         uia.disconnect();
         keyboardFocused = false;
+        lastA11yHash = 0;
         if (window) {
             if (IsWindowVisible(window)) {
                 if (GetCapture() == window) ReleaseCapture();
@@ -428,11 +430,13 @@ struct SideDockHost {
     std::wstring pressedPluginAction;
     a11y::SurfaceUiaHost uia;
     bool keyboardFocused = false;
+    uint64_t lastA11yHash = 0;
     Host* owner{};
 
     void clear(bool destroy = false) {
         uia.disconnect();
         keyboardFocused = false;
+        lastA11yHash = 0;
         if (window) {
             if (IsWindowVisible(window)) {
                 if (GetCapture() == window) ReleaseCapture();
@@ -819,6 +823,7 @@ struct Host {
     UINT focusWidgetMsg = RegisterWindowMessageW(a11y::kFocusWidgetMessageName);
     bool keyboardFocused = false;
     bool focusHotkeyRegistered = false;
+    uint64_t lastMainA11yHash = 0;
 
     static a11y::DipRect offsetBox(const Box& b, float dx, float dy) noexcept {
         return a11y::DipRect{b.left + dx, b.top + dy, b.width, b.height};
@@ -1229,14 +1234,61 @@ struct Host {
                  }});
     }
 
-    void syncMainA11y() {
+    void syncMainA11y(bool force = false) {
         if (!window || !frame.activity) return;
         const auto& card = *frame.activity;
+        if (uia.attach(window)) {
+            bindA11yCallbacks(uia, window, keyboardFocused);
+            lastMainA11yHash = 0;
+        }
+        const bool isLiveNotice = (card.card == Card::notice);
+        if (!force && !keyboardFocused && !isLiveNotice && !a11y::hasUiaClientsListening()) {
+            frame.focusVisible = false;
+            return;
+        }
+
         const float scale = dpi / 96.f;
         const float originX = (canvasWidth - frame.width) * 0.5f;
         const float originY = frame.posY;
-        uia.attach(window);
-        bindA11yCallbacks(uia, window, keyboardFocused);
+
+        uint64_t sig = 14695981039346656037ULL;
+        auto mix = [&](uint64_t v) {
+            sig ^= v;
+            sig *= 1099511628211ULL;
+        };
+        mix(static_cast<uint64_t>(card.card));
+        mix(static_cast<uint64_t>(card.revision));
+        mix(static_cast<uint64_t>(settings.tier));
+        mix(static_cast<uint64_t>(dpi));
+        mix(static_cast<uint64_t>(std::llround(frame.width * 2.f)));
+        mix(static_cast<uint64_t>(std::llround(frame.height * 2.f)));
+        mix(static_cast<uint64_t>(std::llround(frame.posY * 2.f)));
+        mix(static_cast<uint64_t>(frame.persistentShape));
+        mix(static_cast<uint64_t>(frame.stripTiles.size()));
+        mix(static_cast<uint64_t>(frame.todoScroll));
+        mix(static_cast<uint64_t>(frame.volume));
+        mix(static_cast<uint64_t>(std::llround(frame.progress * 100.f)));
+        mix((frame.playing ? 1ULL : 0ULL) | (frame.liked ? 2ULL : 0ULL) | (frame.muted ? 4ULL : 0ULL) |
+            (frame.dual ? 8ULL : 0ULL) | (frame.hiddenStrip ? 16ULL : 0ULL) | (card.running ? 32ULL : 0ULL) |
+            (card.translation ? 64ULL : 0ULL) | (keyboardFocused ? 128ULL : 0ULL));
+        if (sig == 0) sig = 1;
+
+        if (!force && sig == lastMainA11yHash) {
+            if (keyboardFocused) {
+                if (auto focused = uia.state().focusedNode()) {
+                    frame.focusVisible = true;
+                    frame.focusRect =
+                        Box{focused->bounds.left, focused->bounds.top, focused->bounds.width, focused->bounds.height};
+                    frame.focusRadius = focused->cornerRadius;
+                } else {
+                    frame.focusVisible = false;
+                }
+            } else {
+                frame.focusVisible = false;
+            }
+            return;
+        }
+        lastMainA11yHash = sig;
 
         a11y::A11yTreeSnapshot snap{};
         snap.surface = a11y::SurfaceKind::MainIsland;
@@ -1323,12 +1375,47 @@ struct Host {
         }
     }
 
-    void syncTaskbarA11y(Frame& tbFrame) {
+    void syncTaskbarA11y(Frame& tbFrame, bool force = false) {
         if (!taskbar.window || !tbFrame.activity) return;
         const auto& card = *tbFrame.activity;
+        if (taskbar.uia.attach(taskbar.window)) {
+            bindA11yCallbacks(taskbar.uia, taskbar.window, taskbar.keyboardFocused);
+            taskbar.lastA11yHash = 0;
+        }
+        if (!force && !taskbar.keyboardFocused && !a11y::hasUiaClientsListening()) {
+            tbFrame.focusVisible = false;
+            return;
+        }
         const float scale = taskbar.dpi / 96.f;
-        taskbar.uia.attach(taskbar.window);
-        bindA11yCallbacks(taskbar.uia, taskbar.window, taskbar.keyboardFocused);
+        uint64_t sig = 14695981039346656037ULL;
+        auto mix = [&](uint64_t v) {
+            sig ^= v;
+            sig *= 1099511628211ULL;
+        };
+        mix(static_cast<uint64_t>(card.card));
+        mix(static_cast<uint64_t>(card.revision));
+        mix(static_cast<uint64_t>(taskbar.dpi));
+        mix(static_cast<uint64_t>(std::llround(taskbar.geom.capsule.width * 2.f)));
+        mix(static_cast<uint64_t>(std::llround(taskbar.geom.card.width * 2.f)));
+        mix((taskbar.expanded ? 1ULL : 0ULL) | (taskbar.geom.showControls ? 2ULL : 0ULL) |
+            (frame.playing ? 4ULL : 0ULL) | (taskbar.keyboardFocused ? 8ULL : 0ULL));
+        if (sig == 0) sig = 1;
+        if (!force && sig == taskbar.lastA11yHash) {
+            if (taskbar.keyboardFocused) {
+                if (auto focused = taskbar.uia.state().focusedNode()) {
+                    tbFrame.focusVisible = true;
+                    tbFrame.focusRect =
+                        Box{focused->bounds.left, focused->bounds.top, focused->bounds.width, focused->bounds.height};
+                    tbFrame.focusRadius = focused->cornerRadius;
+                } else {
+                    tbFrame.focusVisible = false;
+                }
+            } else {
+                tbFrame.focusVisible = false;
+            }
+            return;
+        }
+        taskbar.lastA11yHash = sig;
 
         a11y::A11yTreeSnapshot snap{};
         snap.surface = a11y::SurfaceKind::TaskbarStrip;
@@ -1385,12 +1472,47 @@ struct Host {
         }
     }
 
-    void syncSideDockA11y(Frame& sdFrame) {
+    void syncSideDockA11y(Frame& sdFrame, bool force = false) {
         if (!sideDock.window || !sdFrame.activity) return;
         const auto& card = *sdFrame.activity;
+        if (sideDock.uia.attach(sideDock.window)) {
+            bindA11yCallbacks(sideDock.uia, sideDock.window, sideDock.keyboardFocused);
+            sideDock.lastA11yHash = 0;
+        }
+        if (!force && !sideDock.keyboardFocused && !a11y::hasUiaClientsListening()) {
+            sdFrame.focusVisible = false;
+            return;
+        }
         const float scale = sideDock.dpi / 96.f;
-        sideDock.uia.attach(sideDock.window);
-        bindA11yCallbacks(sideDock.uia, sideDock.window, sideDock.keyboardFocused);
+        uint64_t sig = 14695981039346656037ULL;
+        auto mix = [&](uint64_t v) {
+            sig ^= v;
+            sig *= 1099511628211ULL;
+        };
+        mix(static_cast<uint64_t>(card.card));
+        mix(static_cast<uint64_t>(card.revision));
+        mix(static_cast<uint64_t>(sideDock.dpi));
+        mix(static_cast<uint64_t>(std::llround(sideDock.place.capsule.height * 2.f)));
+        mix(static_cast<uint64_t>(std::llround(sideDock.place.card.height * 2.f)));
+        mix((sideDock.expanded ? 1ULL : 0ULL) | (card.hasSatellite() ? 2ULL : 0ULL) | (frame.playing ? 4ULL : 0ULL) |
+            (sideDock.keyboardFocused ? 8ULL : 0ULL));
+        if (sig == 0) sig = 1;
+        if (!force && sig == sideDock.lastA11yHash) {
+            if (sideDock.keyboardFocused) {
+                if (auto focused = sideDock.uia.state().focusedNode()) {
+                    sdFrame.focusVisible = true;
+                    sdFrame.focusRect =
+                        Box{focused->bounds.left, focused->bounds.top, focused->bounds.width, focused->bounds.height};
+                    sdFrame.focusRadius = focused->cornerRadius;
+                } else {
+                    sdFrame.focusVisible = false;
+                }
+            } else {
+                sdFrame.focusVisible = false;
+            }
+            return;
+        }
+        sideDock.lastA11yHash = sig;
 
         a11y::A11yTreeSnapshot snap{};
         snap.surface = a11y::SurfaceKind::SideDock;
@@ -1477,7 +1599,7 @@ struct Host {
         }
         if (target == window) {
             keyboardFocused = true;
-            syncMainA11y();
+            syncMainA11y(true);
             a11y::activateForKeyboardFocus(window);
             uia.state().enterFocusMode();
             uia.notifyFocusChanged();
@@ -2692,7 +2814,8 @@ struct Host {
     }
 
     void refreshHighContrast() {
-        const auto hc = accessible::queryHighContrast();
+        const auto hc = accessible::refreshHighContrastCache();
+        a11y::refreshSystemFocusRingStyle();
         frame.highContrast = hc.active;
         ++frame.highContrastEpoch;
         dirty = true;
@@ -2852,6 +2975,9 @@ struct Host {
                 host->refreshHighContrast();
                 break;
             case WM_GETOBJECT: {
+                if (static_cast<long>(param) == UiaRootObjectId) {
+                    host->syncMainA11y(true);
+                }
                 LRESULT uiaRes = 0;
                 if (host->uia.handleGetObject(hwnd, key, param, uiaRes)) return uiaRes;
                 break;
@@ -2865,7 +2991,7 @@ struct Host {
                 host->alertFocused = true;
                 if (!host->frame.clipboardSearchActive) {
                     host->keyboardFocused = true;
-                    host->syncMainA11y();
+                    host->syncMainA11y(true);
                     host->uia.state().enterFocusMode();
                     host->uia.notifyFocusChanged();
                 }

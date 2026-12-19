@@ -1576,12 +1576,8 @@ void Model::publish(bool animate) {
     next.floating = config.GetNamedBoolean(L"Floating");
     next.swipe = config.GetNamedBoolean(L"SwipeActivities");
     next.topFraction = std::clamp(config.GetNamedNumber(L"TopFraction"), 0., 1.);
-    next.animation = a11y::isMotionAllowed(a11y::MotionInputs{
-        .animationEnabled = config.GetNamedBoolean(L"Animation", true),
-        .reduceMotionEnabled = config.GetNamedBoolean(L"ReduceMotionEnabled", false),
-        .persistentReducedMotion = next.persistent.reducedMotion,
-        .systemClientAreaAnimation = a11y::systemClientAreaAnimation(),
-    });
+    const bool configAnimationEnabled = config.GetNamedBoolean(L"Animation", true);
+    const bool configReduceMotionEnabled = config.GetNamedBoolean(L"ReduceMotionEnabled", false);
     next.hideFullscreen = config.GetNamedBoolean(L"HideIslandWhenFullscreen");
     next.hoverExpand = config.GetNamedBoolean(L"HoverExpand");
     next.clickAnywhere = config.GetNamedBoolean(L"ClickAnywhereExpand");
@@ -1700,6 +1696,14 @@ void Model::publish(bool animate) {
         }
         pcfg.clamp();
         next.persistent = std::move(pcfg);
+        // 仅由点屿自身设置（Animation / ReduceMotionEnabled / persistent.reduced_motion）控制动效，
+        // 不被 Windows 性能选项 SPI_GETCLIENTAREAANIMATION 静默杀死（与 host.cpp / app_motion.go 一致）。
+        next.animation = a11y::isMotionAllowed(a11y::MotionInputs{
+            .animationEnabled = configAnimationEnabled,
+            .reduceMotionEnabled = configReduceMotionEnabled,
+            .persistentReducedMotion = next.persistent.reducedMotion,
+            .systemClientAreaAnimation = true,
+        });
         // 统一同步硬件遥测、麦克风、电池与 AI 额度快照供常驻拼接长条直接读取
         next.residentCpu = metrics.cpuPercent;
         next.residentCpuFreqGhz = metrics.cpuFreqGhz;

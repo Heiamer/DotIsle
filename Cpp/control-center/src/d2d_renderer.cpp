@@ -100,8 +100,46 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
     const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
         D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
     d2dFactory_->CreateStrokeStyle(sp, nullptr, 0, &roundStroke_);
+    dc_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &solidBrush_);
 
     return bindSwapChainBitmap();
+}
+
+ID2D1SolidColorBrush* D2DRenderer::useSolidBrush(const Color& color) {
+    if (!dc_) return nullptr;
+    if (!solidBrush_ && FAILED(dc_->CreateSolidColorBrush(toD2D(color), &solidBrush_))) {
+        return nullptr;
+    }
+    solidBrush_->SetColor(toD2D(color));
+    return solidBrush_.Get();
+}
+
+IDWriteTextFormat* D2DRenderer::cachedTextFormat(float fontSize, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align) {
+    if (!dwrite_) return nullptr;
+    const uint64_t key = (static_cast<uint64_t>(std::lround(fontSize * 10.0f)) << 24) |
+                         (static_cast<uint64_t>(weight) << 8) | static_cast<uint64_t>(align);
+    if (auto it = textFormatCache_.find(key); it != textFormatCache_.end()) {
+        return it->second.Get();
+    }
+    if (textFormatCache_.size() >= 64) {
+        textFormatCache_.clear();
+    }
+    ComPtr<IDWriteTextFormat> fmt;
+    if (FAILED(dwrite_->CreateTextFormat(
+            L"Segoe UI Variable", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
+        if (FAILED(dwrite_->CreateTextFormat(
+                L"Microsoft YaHei UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
+            return nullptr;
+        }
+    }
+    fmt->SetTextAlignment(align);
+    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    IDWriteTextFormat* ptr = fmt.Get();
+    textFormatCache_.emplace(key, std::move(fmt));
+    return ptr;
 }
 
 bool D2DRenderer::bindSwapChainBitmap() {
@@ -139,9 +177,8 @@ bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
 void D2DRenderer::drawSquircleFilled(const Rect& r, float radius, const Color& color) {
     auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
         d2dFactory_.Get(), toD2DRect(r), radius);
-    ComPtr<ID2D1SolidColorBrush> brush;
-    if (geo && SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(color), &brush))) {
-        dc_->FillGeometry(geo.Get(), brush.Get());
+    if (auto* brush = geo ? useSolidBrush(color) : nullptr) {
+        dc_->FillGeometry(geo.Get(), brush);
     }
 }
 
@@ -166,9 +203,8 @@ void D2DRenderer::drawSquircleGradient(const Rect& r, float radius, const Gradie
 void D2DRenderer::drawSquircleStroke(const Rect& r, float radius, const Color& color, float width) {
     auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
         d2dFactory_.Get(), toD2DRect(r), radius);
-    ComPtr<ID2D1SolidColorBrush> brush;
-    if (geo && SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(color), &brush))) {
-        dc_->DrawGeometry(geo.Get(), brush.Get(), width);
+    if (auto* brush = geo ? useSolidBrush(color) : nullptr) {
+        dc_->DrawGeometry(geo.Get(), brush, width);
     }
 }
 
@@ -195,8 +231,8 @@ void D2DRenderer::drawCardShell(const Rect& r, float radius, const ThemeTokens& 
 void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color& color) {
     const auto& def = getIcon(id);
     const float scale = size / def.viewBox;
-    ComPtr<ID2D1SolidColorBrush> brush;
-    if (FAILED(dc_->CreateSolidColorBrush(toD2D(color), &brush))) return;
+    auto* brush = useSolidBrush(color);
+    if (!brush) return;
 
     D2D1_MATRIX_3X2_F prevTransform{};
     dc_->GetTransform(&prevTransform);
@@ -218,8 +254,8 @@ void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color&
             sink->Close();
             sink.Reset();
         }
-        if (currentFilled) dc_->FillGeometry(geo.Get(), brush.Get());
-        else dc_->DrawGeometry(geo.Get(), brush.Get(), currentSw, roundStroke_.Get());
+        if (currentFilled) dc_->FillGeometry(geo.Get(), brush);
+        else dc_->DrawGeometry(geo.Get(), brush, currentSw, roundStroke_.Get());
         geo.Reset();
     };
 
@@ -261,10 +297,10 @@ void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color&
             case VectorCmdType::Circle:
                 flushGeo();
                 if (cmd.filled) {
-                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2), brush.Get());
+                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2), brush);
                 } else {
                     dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2),
-                                     brush.Get(), cmd.strokeWidth, roundStroke_.Get());
+                                     brush, cmd.strokeWidth, roundStroke_.Get());
                 }
                 break;
             case VectorCmdType::RoundedRect:
@@ -275,8 +311,8 @@ void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color&
                     const D2D1_ROUNDED_RECT fixedRr = D2D1::RoundedRect(
                         D2D1::RectF(cmd.x1, cmd.y1, cmd.x1 + cmd.x2, cmd.y1 + cmd.y2), cmd.x3, cmd.x3);
                     (void)rr;
-                    if (cmd.filled) dc_->FillRoundedRectangle(fixedRr, brush.Get());
-                    else dc_->DrawRoundedRectangle(fixedRr, brush.Get(), cmd.strokeWidth, roundStroke_.Get());
+                    if (cmd.filled) dc_->FillRoundedRectangle(fixedRr, brush);
+                    else dc_->DrawRoundedRectangle(fixedRr, brush, cmd.strokeWidth, roundStroke_.Get());
                 }
                 break;
         }
@@ -293,26 +329,12 @@ void D2DRenderer::drawText(
     const Color& color,
     DWRITE_TEXT_ALIGNMENT align) {
     if (!dwrite_ || utf8.empty()) return;
+    auto* fmt = cachedTextFormat(fontSize, weight, align);
+    auto* brush = fmt ? useSolidBrush(color) : nullptr;
+    if (!fmt || !brush) return;
     const std::wstring wide = utf8ToWide(utf8);
-    ComPtr<IDWriteTextFormat> fmt;
-    if (FAILED(dwrite_->CreateTextFormat(
-            L"Segoe UI Variable", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
-        if (FAILED(dwrite_->CreateTextFormat(
-                L"Microsoft YaHei UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
-            return;
-        }
-    }
-    fmt->SetTextAlignment(align);
-    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-
-    ComPtr<ID2D1SolidColorBrush> brush;
-    if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(color), &brush))) {
-        dc_->DrawTextW(wide.c_str(), static_cast<UINT32>(wide.size()), fmt.Get(), toD2DRect(r), brush.Get(),
-                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    }
+    dc_->DrawTextW(wide.c_str(), static_cast<UINT32>(wide.size()), fmt, toD2DRect(r), brush,
+                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 void D2DRenderer::drawLiveIsland(
@@ -392,9 +414,8 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
     dc_->Clear(toD2D(theme.canvasBg.withAlpha(0.94f)));
 
     // Frosted left navigation rail
-    ComPtr<ID2D1SolidColorBrush> railBrush;
-    if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(theme.navRailBg), &railBrush))) {
-        dc_->FillRectangle(toD2DRect(tree.navRailRect), railBrush.Get());
+    if (auto* railBrush = useSolidBrush(theme.navRailBg)) {
+        dc_->FillRectangle(toD2DRect(tree.navRailRect), railBrush);
     }
 
     auto renderItem = [&](const LayoutItem& item) {
@@ -561,10 +582,9 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                 const Rect sw{r.right() - 46.0f, r.y + (r.h - 26.0f) * 0.5f, 46.0f, 26.0f};
                 if (item.active) drawSquircleGradient(sw, 13.0f, theme.accentGradient);
                 else drawSquircleFilled(sw, 13.0f, theme.switchTrackOff);
-                ComPtr<ID2D1SolidColorBrush> thumbBrush;
-                if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(theme.switchThumb), &thumbBrush))) {
+                if (auto* thumbBrush = useSolidBrush(theme.switchThumb)) {
                     const float cx = item.active ? (sw.right() - 13.0f) : (sw.x + 13.0f);
-                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, sw.y + 13.0f), 10.0f, 10.0f), thumbBrush.Get());
+                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, sw.y + 13.0f), 10.0f, 10.0f), thumbBrush);
                 }
                 break;
             }
@@ -693,13 +713,12 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
 
                 const Color tones[5] = {pal.seed, pal.primary, pal.primaryEnd, pal.secondary, pal.tertiary};
                 for (int i = 0; i < 5; ++i) {
-                    ComPtr<ID2D1SolidColorBrush> dotBrush;
-                    if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(tones[i]), &dotBrush))) {
+                    if (auto* dotBrush = useSolidBrush(tones[i])) {
                         dc_->FillEllipse(
                             D2D1::Ellipse(D2D1::Point2F(strip.x + 18.0f + static_cast<float>(i) * 20.0f,
                                                         strip.y + strip.h * 0.5f),
                                           6.0f, 6.0f),
-                            dotBrush.Get());
+                            dotBrush);
                     }
                 }
                 drawText("Monet · " + s.islandDynamicSeedColor,
@@ -718,9 +737,8 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                                    item.active ? 1.8f : 1.0f);
                 const float cx = r.x + r.w * 0.5f;
                 const float cy = r.y + 21.0f;
-                ComPtr<ID2D1SolidColorBrush> swBrush;
-                if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(swCol), &swBrush))) {
-                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 11.5f, 11.5f), swBrush.Get());
+                if (auto* swBrush = useSolidBrush(swCol)) {
+                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 11.5f, 11.5f), swBrush);
                 }
                 if (item.active) {
                     const Color chkCol = (relativeLuminance(swCol) > 0.52f) ? Color::fromHex(0x111827u) : Color::fromHex(0xFFFFFFu);
@@ -819,10 +837,9 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                 drawSquircleStroke(r, item.radius, item.active ? theme.accentBorder : theme.tileOffBorder,
                                    item.active ? 1.2f : 1.0f);
                 if (item.active) {
-                    ComPtr<ID2D1SolidColorBrush> dotBrush;
-                    if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(theme.accentSolid), &dotBrush))) {
+                    if (auto* dotBrush = useSolidBrush(theme.accentSolid)) {
                         dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(r.x + 12.0f, r.y + r.h * 0.5f), 3.5f, 3.5f),
-                                         dotBrush.Get());
+                                         dotBrush);
                     }
                 }
                 const Rect ib{r.x + 22.0f, r.y + (r.h - 38.0f) * 0.5f, 38.0f, 38.0f};

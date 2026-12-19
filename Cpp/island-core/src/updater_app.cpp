@@ -942,7 +942,7 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
             .animationEnabled = ctx.animationEnabled,
             .reduceMotionEnabled = ctx.reduceMotionEnabled,
             .persistentReducedMotion = false,
-            .systemClientAreaAnimation = island::a11y::systemClientAreaAnimation(),
+            .systemClientAreaAnimation = true,
         });
 
         if (s.progress >= 0.f) {

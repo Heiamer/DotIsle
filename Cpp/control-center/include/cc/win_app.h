@@ -7,6 +7,9 @@
 #include "cc/ipc_client.h"
 #include "cc/state.h"
 
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <windows.h>
 
 namespace dotisle::cc {
@@ -14,9 +17,12 @@ namespace dotisle::cc {
 class WinApp {
 public:
     WinApp();
+    ~WinApp();
     int run(HINSTANCE instance, int showCmd);
 
 private:
+    static constexpr UINT kMsgStateReady = WM_APP + 1;
+
     HWND hwnd_ = nullptr;
     float dpi_ = 96.0f;
     ControlCenterState state_{};
@@ -24,6 +30,16 @@ private:
     Controller controller_;
     D2DRenderer renderer_{};
 
+    std::atomic<bool> refreshInFlight_{false};
+    std::atomic<bool> shuttingDown_{false};
+    std::mutex pendingMu_;
+    std::thread refreshWorker_;
+    bool hasPendingState_ = false;
+    LiveIslandSnapshot pendingLive_{};
+    SettingsStore pendingStore_{};
+
+    void requestAsyncRefresh();
+    void stopRefreshWorker();
     void applyDwmBackdrop();
     void redraw();
     LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam);

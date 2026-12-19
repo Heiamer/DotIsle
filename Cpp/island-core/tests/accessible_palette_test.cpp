@@ -190,6 +190,11 @@ int main() {
     CHECK(hcUpdater.trackUnfilledAlpha == 1.0f && hcUpdater.borderAlpha == 1.0f,
           "Updater disables translucency in High Contrast");
 
+    // Verify cachedHighContrast() and refreshHighContrastCache() stay consistent without throwing.
+    const auto refreshedHc = refreshHighContrastCache();
+    const auto cachedHc = cachedHighContrast();
+    CHECK(refreshedHc == cachedHc, "cachedHighContrast returns the refreshed HighContrastPalette");
+
     if (g_failures > 0) {
         std::fprintf(stderr, "accessible_palette_test FAILED with %d error(s)\n", g_failures);
         return 1;
