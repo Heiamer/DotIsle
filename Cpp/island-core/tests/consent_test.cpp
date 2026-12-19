@@ -77,6 +77,26 @@ void checkLineEndingNormalization() {
     expect(normalizeConsentLineEndings(L"plain") == L"plain", "plain text unchanged");
 }
 
+HWND waitForFocus(DWORD threadId, HWND expected, DWORD timeoutMs = 2000) {
+    const ULONGLONG start = GetTickCount64();
+    const ULONGLONG deadline = start + timeoutMs;
+    HWND lastFocus = nullptr;
+    while (GetTickCount64() < deadline) {
+        GUITHREADINFO gti{};
+        gti.cbSize = sizeof(gti);
+        if (!GetGUIThreadInfo(threadId, &gti)) {
+            return nullptr;
+        }
+        lastFocus = gti.hwndFocus;
+        if (lastFocus == expected) return lastFocus;
+        if (lastFocus == nullptr && GetTickCount64() - start >= 50) {
+            return nullptr;
+        }
+        Sleep(10);
+    }
+    return lastFocus;
+}
+
 void checkDialogTabOrderAndEnterAcceptance() {
     const DWORD mainThreadId = GetCurrentThreadId();
     std::string driverError;
@@ -93,18 +113,16 @@ void checkDialogTabOrderAndEnterAcceptance() {
         expect(GetNextDlgTabItem(dlg, ok, FALSE) == edit, "tab order: ok -> edit");
         expect(GetNextDlgTabItem(dlg, edit, TRUE) == ok, "shift-tab order: edit -> ok");
 
+        waitForFocus(mainThreadId, edit, 200);
+
         PostMessageW(edit, WM_KEYDOWN, VK_TAB, 1);
-        SendMessageW(dlg, WM_NULL, 0, 0);
-        GUITHREADINFO gti{};
-        gti.cbSize = sizeof(gti);
-        if (GetGUIThreadInfo(mainThreadId, &gti) && gti.hwndFocus != nullptr) {
-            expect(gti.hwndFocus == cancel, "first Tab should move focus to IDCANCEL");
+        if (HWND focused = waitForFocus(mainThreadId, cancel, 2000); focused != nullptr) {
+            expect(focused == cancel, "first Tab should move focus to IDCANCEL");
         }
 
         PostMessageW(cancel, WM_KEYDOWN, VK_TAB, 1);
-        SendMessageW(dlg, WM_NULL, 0, 0);
-        if (GetGUIThreadInfo(mainThreadId, &gti) && gti.hwndFocus != nullptr) {
-            expect(gti.hwndFocus == ok, "second Tab should move focus to IDOK");
+        if (HWND focused = waitForFocus(mainThreadId, ok, 2000); focused != nullptr) {
+            expect(focused == ok, "second Tab should move focus to IDOK");
         }
 
         PostMessageW(ok, WM_KEYDOWN, VK_RETURN, 1);
@@ -130,7 +148,7 @@ void checkLongDisclaimerScrollSpaceAcceptanceAndReceipt() {
 
     const DWORD mainThreadId = GetCurrentThreadId();
     std::string driverError;
-    auto driver = spawnDialogDriver(mainThreadId, driverError, [](HWND dlg) {
+    auto driver = spawnDialogDriver(mainThreadId, driverError, [mainThreadId](HWND dlg) {
         HWND edit = GetDlgItem(dlg, kConsentEditId);
         HWND cancel = GetDlgItem(dlg, IDCANCEL);
         HWND ok = GetDlgItem(dlg, IDOK);
@@ -148,12 +166,13 @@ void checkLongDisclaimerScrollSpaceAcceptanceAndReceipt() {
         expect(IsWindowEnabled(ok) != FALSE, "IDOK remains enabled after scrolling");
 
         // Navigate via Tab -> Tab -> Space
+        waitForFocus(mainThreadId, edit, 200);
         PostMessageW(edit, WM_KEYDOWN, VK_TAB, 1);
-        SendMessageW(dlg, WM_NULL, 0, 0);
+        waitForFocus(mainThreadId, cancel, 2000);
         PostMessageW(cancel, WM_KEYDOWN, VK_TAB, 1);
-        SendMessageW(dlg, WM_NULL, 0, 0);
+        waitForFocus(mainThreadId, ok, 2000);
         PostMessageW(ok, WM_KEYDOWN, VK_SPACE, 1);
-        SendMessageW(dlg, WM_NULL, 0, 0);
+        Sleep(10);
         PostMessageW(ok, WM_KEYUP, VK_SPACE, static_cast<LPARAM>(0xC0000001u));
     });
 

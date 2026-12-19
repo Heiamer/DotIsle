@@ -521,8 +521,9 @@ std::wstring_view Lyrics::line(double seconds) const {
 }
 
 Lyrics::Cue Lyrics::at(double seconds) const {
-    double now = seconds * 1000 + offset;
-    auto next = std::ranges::upper_bound(lines, now, {}, &Entry::time);
+    constexpr double kTimeEpsilonMs = 1e-6;
+    double now = seconds * 1000.0 + offset;
+    auto next = std::ranges::upper_bound(lines, now + kTimeEpsilonMs, {}, &Entry::time);
     Cue cue;
     if (next != lines.end()) cue.next = next->text;
     if (next == lines.begin()) return cue;
@@ -531,7 +532,7 @@ Lyrics::Cue Lyrics::at(double seconds) const {
     cue.translation = row.translation;
     if (row.marks.empty()) return cue;
     double elapsed = now - row.time;
-    auto mark = std::ranges::upper_bound(row.marks, elapsed, {}, &Mark::time);
+    auto mark = std::ranges::upper_bound(row.marks, elapsed + kTimeEpsilonMs, {}, &Mark::time);
     if (mark == row.marks.begin()) return cue;
     auto& previous = *std::prev(mark);
     cue.start = previous.position;
