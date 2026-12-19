@@ -66,6 +66,7 @@ struct Frame {
     int pagerIndex = 0, pagerTotal = 0;
     float pagerDotsAlpha = 0.f;
     bool edgePeekHovered = false;
+    float textScale = 1.f;
     bool highContrast = false;
     uint32_t highContrastEpoch = 0;
     Control hover = Control::none, pressed = Control::none;
