@@ -4121,7 +4121,8 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         shelf::ShelfConfig nextCfg = shelfStore.config();
         if (value.HasKey(L"enabled") && value.Lookup(L"enabled").ValueType() == JsonValueType::Boolean)
             nextCfg.enabled = value.GetNamedBoolean(L"enabled");
-        if (value.HasKey(L"autoExpandOnDrag") && value.Lookup(L"autoExpandOnDrag").ValueType() == JsonValueType::Boolean)
+        if (value.HasKey(L"autoExpandOnDrag") &&
+            value.Lookup(L"autoExpandOnDrag").ValueType() == JsonValueType::Boolean)
             nextCfg.autoExpandOnDrag = value.GetNamedBoolean(L"autoExpandOnDrag");
         if (auto modeStr = field(value, L"mode"); !modeStr.empty())
             nextCfg.mode = shelf::modeFromString(modeStr, nextCfg.mode);
@@ -4180,7 +4181,8 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             PostMessageW(window, Settings::clipboardWrite, 0, 0);
         }
         Array copiedArr;
-        for (const auto& p : paths) copiedArr.Append(str(p));
+        for (const auto& p : paths)
+            copiedArr.Append(str(p));
         response.SetNamedValue(L"copiedPaths", copiedArr);
         response.SetNamedValue(L"shelf", shelfSnapshot());
     } else if (command == L"getUnreadInboxState") {
@@ -4194,8 +4196,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             nextCfg.enabled = value.GetNamedBoolean(L"enabled");
         if (value.HasKey(L"maxItems") && value.Lookup(L"maxItems").ValueType() == JsonValueType::Number)
             nextCfg.maxItems = static_cast<size_t>(std::clamp(
-                value.GetNamedNumber(L"maxItems"),
-                static_cast<double>(unread_inbox::UnreadInboxConfig::kMinMaxItems),
+                value.GetNamedNumber(L"maxItems"), static_cast<double>(unread_inbox::UnreadInboxConfig::kMinMaxItems),
                 static_cast<double>(unread_inbox::UnreadInboxConfig::kMaxMaxItems)));
         if (value.HasKey(L"includeIm") && value.Lookup(L"includeIm").ValueType() == JsonValueType::Boolean)
             nextCfg.includeIm = value.GetNamedBoolean(L"includeIm");
@@ -4205,7 +4206,8 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             nextCfg.includeMail = value.GetNamedBoolean(L"includeMail");
         if (value.HasKey(L"includePlugin") && value.Lookup(L"includePlugin").ValueType() == JsonValueType::Boolean)
             nextCfg.includePlugin = value.GetNamedBoolean(L"includePlugin");
-        if (value.HasKey(L"collectDuringDnd") && value.Lookup(L"collectDuringDnd").ValueType() == JsonValueType::Boolean)
+        if (value.HasKey(L"collectDuringDnd") &&
+            value.Lookup(L"collectDuringDnd").ValueType() == JsonValueType::Boolean)
             nextCfg.collectDuringDnd = value.GetNamedBoolean(L"collectDuringDnd");
         if (value.HasKey(L"mutedSources") && value.Lookup(L"mutedSources").ValueType() == JsonValueType::Array) {
             nextCfg.mutedSources.clear();
@@ -4228,7 +4230,8 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         icfg.SetNamedValue(L"includePlugin", flag(nextCfg.includePlugin));
         icfg.SetNamedValue(L"collectDuringDnd", flag(nextCfg.collectDuringDnd));
         Array mutedArr;
-        for (const auto& m : nextCfg.mutedSources) mutedArr.Append(str(utf8ToWide(m)));
+        for (const auto& m : nextCfg.mutedSources)
+            mutedArr.Append(str(utf8ToWide(m)));
         icfg.SetNamedValue(L"mutedSources", mutedArr);
         next.SetNamedValue(L"UnreadInbox", icfg);
         if (!directory.empty()) saveJson(directory / L"settings.json", next);
@@ -4571,10 +4574,10 @@ void Model::input() {
             } else if (event.command == L"shelfDropPaths") {
                 shelfDragActive = false;
                 if (!event.paths.empty() && shelfStore.config().enabled) {
-                    const uint64_t nowUnixSec = static_cast<uint64_t>(
-                        std::chrono::duration_cast<std::chrono::seconds>(
-                            std::chrono::system_clock::now().time_since_epoch())
-                            .count());
+                    const uint64_t nowUnixSec =
+                        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+                                                  std::chrono::system_clock::now().time_since_epoch())
+                                                  .count());
                     shelfStore.addPaths(event.paths, !testPipe(), nowUnixSec);
                     shelfStore.setTransferStatus({});
                     selected = L"shelf";
@@ -4734,7 +4737,8 @@ Object Model::clipboardSnapshot(std::wstring_view query) const {
     out.SetNamedValue(L"pinnedCount", num(static_cast<double>(clipboard.pinnedCount())));
     out.SetNamedValue(L"unpinnedCount", num(static_cast<double>(clipboard.unpinnedCount())));
     Array excluded;
-    for (const auto& app : p.excludedApps) excluded.Append(str(app));
+    for (const auto& app : p.excludedApps)
+        excluded.Append(str(app));
     out.SetNamedValue(L"excludedApps", excluded);
     Array items;
     const auto list = query.empty() ? clipboard.entries() : clipboard.query(query);
@@ -4764,10 +4768,9 @@ void Model::loadUnreadInboxConfig() {
     if (config.HasKey(L"UnreadInbox") && config.Lookup(L"UnreadInbox").ValueType() == JsonValueType::Object) {
         auto obj = config.GetNamedObject(L"UnreadInbox");
         cfg.enabled = obj.GetNamedBoolean(L"enabled", true);
-        cfg.maxItems = static_cast<size_t>(
-            std::clamp(obj.GetNamedNumber(L"maxItems", 100.),
-                       static_cast<double>(unread_inbox::UnreadInboxConfig::kMinMaxItems),
-                       static_cast<double>(unread_inbox::UnreadInboxConfig::kMaxMaxItems)));
+        cfg.maxItems = static_cast<size_t>(std::clamp(
+            obj.GetNamedNumber(L"maxItems", 100.), static_cast<double>(unread_inbox::UnreadInboxConfig::kMinMaxItems),
+            static_cast<double>(unread_inbox::UnreadInboxConfig::kMaxMaxItems)));
         cfg.includeIm = obj.GetNamedBoolean(L"includeIm", true);
         cfg.includeSystem = obj.GetNamedBoolean(L"includeSystem", true);
         cfg.includeMail = obj.GetNamedBoolean(L"includeMail", true);
@@ -4798,7 +4801,8 @@ Object Model::unreadInboxSnapshot(unread_inbox::InboxSource filter) const {
     out.SetNamedValue(L"includePlugin", flag(cfg.includePlugin));
     out.SetNamedValue(L"collectDuringDnd", flag(cfg.collectDuringDnd));
     Array muted;
-    for (const auto& m : cfg.mutedSources) muted.Append(str(utf8ToWide(m)));
+    for (const auto& m : cfg.mutedSources)
+        muted.Append(str(utf8ToWide(m)));
     out.SetNamedValue(L"mutedSources", muted);
     out.SetNamedValue(L"totalUnread", num(static_cast<double>(snap.totalUnread)));
     out.SetNamedValue(L"imUnread", num(static_cast<double>(snap.imUnread)));

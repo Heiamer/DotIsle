@@ -878,7 +878,8 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
                     std::erase_if(state_.live.fileShelf.items,
                                   [&](const ShelfFileSummary& item) { return item.id == targetId; });
                     std::uint64_t total = 0;
-                    for (const auto& item : state_.live.fileShelf.items) total += item.sizeBytes;
+                    for (const auto& item : state_.live.fileShelf.items)
+                        total += item.sizeBytes;
                     state_.live.fileShelf.count = static_cast<int>(state_.live.fileShelf.items.size());
                     state_.live.fileShelf.totalSizeBytes = total;
                     state_.live.fileShelf.totalSizeText = formatByteSizeUtf8(total);

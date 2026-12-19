@@ -81,7 +81,8 @@ bool isSafeShelfPath(std::wstring_view raw) noexcept {
     size_t pos = 0;
     while (pos < trimmed.size()) {
         size_t sep = trimmed.find_first_of(L"\\/", pos);
-        const std::wstring_view seg = (sep == std::wstring_view::npos) ? trimmed.substr(pos) : trimmed.substr(pos, sep - pos);
+        const std::wstring_view seg =
+            (sep == std::wstring_view::npos) ? trimmed.substr(pos) : trimmed.substr(pos, sep - pos);
         if (seg == L"..") return false;
         if (sep == std::wstring_view::npos) break;
         pos = sep + 1;

@@ -449,12 +449,12 @@ bool clipboardMatchesQuery(const ClipboardEntry& entry, std::wstring_view query)
 }
 
 bool clipboardLooksSensitive(std::wstring_view text) {
-    while (!text.empty() && (text.front() == L' ' || text.front() == L'\t' || text.front() == L'\r' ||
-                             text.front() == L'\n')) {
+    while (!text.empty() &&
+           (text.front() == L' ' || text.front() == L'\t' || text.front() == L'\r' || text.front() == L'\n')) {
         text.remove_prefix(1);
     }
-    while (!text.empty() && (text.back() == L' ' || text.back() == L'\t' || text.back() == L'\r' ||
-                             text.back() == L'\n')) {
+    while (!text.empty() &&
+           (text.back() == L' ' || text.back() == L'\t' || text.back() == L'\r' || text.back() == L'\n')) {
         text.remove_suffix(1);
     }
     if (text.empty()) return false;

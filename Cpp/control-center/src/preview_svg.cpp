@@ -789,7 +789,7 @@ std::string renderControlCenterSvg(
                          item.active ? theme.inkOnAccent : theme.accentSolid);
 
                 const Color titleCol = item.active ? theme.inkOnAccent : theme.inkPrimary;
-                const Color subCol = item.active ? Color::fromHex(0xFFFFFF, 0.82f) : theme.inkSecondary;
+                const Color subCol = item.active ? theme.inkOnAccent.withAlpha(0.88f) : theme.inkSecondary;
                 out << "<text x=\"" << fmtF(bx + badgeSize + 12.0f) << "\" y=\"" << fmtF(r.y + 37.0f)
                     << "\" font-size=\"13.5\" font-weight=\"600\" fill=\"" << titleCol.toCssRgba() << "\">"
                     << xmlEscape(item.title) << "</text>\n";
@@ -1775,6 +1775,23 @@ std::string renderControlCenterSvg(
                 out << "</g>\n";
                 break;
             }
+        }
+
+        if (!state.focusedId.empty() && state.focusedId == item.id && item.interactive) {
+            const float baseRad = (item.radius > 0.0f) ? item.radius : 8.0f;
+            const float outset = theme.highContrast ? 3.0f : 2.0f;
+            const float strokeW = theme.highContrast ? 3.0f : 2.2f;
+            if (theme.highContrast) {
+                out << "<path d=\""
+                    << squircleSvgPath(r.x - 1.0f, r.y - 1.0f, r.w + 2.0f, r.h + 2.0f, baseRad + 1.0f)
+                    << "\" fill=\"none\" stroke=\"" << theme.canvasBg.toCssRgba()
+                    << "\" stroke-width=\"1.5\"/>\n";
+            }
+            out << "<path d=\""
+                << squircleSvgPath(r.x - outset, r.y - outset, r.w + outset * 2.0f, r.h + outset * 2.0f,
+                                   baseRad + outset)
+                << "\" fill=\"none\" stroke=\"" << theme.focusRing.toCssRgba()
+                << "\" stroke-width=\"" << fmtF(strokeW) << "\"/>\n";
         }
     };
 

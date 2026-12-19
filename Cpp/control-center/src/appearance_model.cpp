@@ -115,20 +115,24 @@ MonetPalette deriveMonetPalette(uint32_t seedRgb, ThemeMode mode, bool highContr
     const HslColor hsl = rgbToHsl(seedRgb);
     const float sat = std::clamp(hsl.s, 18.0f, 90.0f);
 
-    // Ensure WCAG AA (>= 4.5:1) contrast of white text over primary accent solid
+    // Ensure WCAG 2.2 AA (>= 4.5:1) contrast of white text over both primary and primaryEnd gradient stops
     const Color white = Color::fromHex(0xFFFFFFu);
-    float primaryL = (mode == ThemeMode::Light) ? 44.0f : 48.0f;
+    float primaryL = (mode == ThemeMode::Light) ? 42.0f : 44.0f;
     if (highContrast) {
-        primaryL = std::min(primaryL, 38.0f);
+        primaryL = std::min(primaryL, 34.0f);
     }
     Color primary = Color::fromHex(hslToRgb(hsl.h, sat, primaryL));
-    while (contrastRatio(white, primary) < 4.65f && primaryL > 18.0f) {
-        primaryL -= 2.5f;
+    while (contrastRatio(white, primary) < 4.65f && primaryL > 16.0f) {
+        primaryL -= 2.0f;
         primary = Color::fromHex(hslToRgb(hsl.h, sat, primaryL));
     }
 
-    const float endL = std::clamp(primaryL + 11.0f, 24.0f, 64.0f);
-    const Color primaryEnd = Color::fromHex(hslToRgb(wrapHue(hsl.h + 10.0f), std::min(95.0f, sat + 6.0f), endL));
+    float endL = std::clamp(primaryL + 5.0f, 18.0f, 54.0f);
+    Color primaryEnd = Color::fromHex(hslToRgb(wrapHue(hsl.h + 10.0f), std::min(95.0f, sat + 6.0f), endL));
+    while (contrastRatio(white, primaryEnd) < 4.55f && endL > 16.0f) {
+        endL -= 2.0f;
+        primaryEnd = Color::fromHex(hslToRgb(wrapHue(hsl.h + 10.0f), std::min(95.0f, sat + 6.0f), endL));
+    }
     const Color primarySoft = Color::fromHex(
         hslToRgb(hsl.h, sat, mode == ThemeMode::Light ? 52.0f : 60.0f),
         mode == ThemeMode::Light ? 0.12f : 0.20f);

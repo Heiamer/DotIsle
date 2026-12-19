@@ -333,6 +333,75 @@ int main() {
         CC_CHECK(!rectsOverlap(nAbt->rect, nHk->rect));
     }
 
+    // 8. WCAG 2.2 SC 1.4.4: TextScaleFactor 1.5x and 2.0x scale row heights and total height with zero overlap
+    {
+        ControlCenterState st{};
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 780.0f;
+        st.activePage = PageId::Overview;
+
+        st.textScaleFactor = 1.0f;
+        const auto tree10 = computeLayout(st, theme);
+
+        st.textScaleFactor = 1.5f;
+        const auto tree15 = computeLayout(st, theme);
+
+        st.textScaleFactor = 2.0f;
+        const auto tree20 = computeLayout(st, theme);
+
+        CC_CHECK(tree15.contentTotalHeight > tree10.contentTotalHeight * 1.25f);
+        CC_CHECK(tree20.contentTotalHeight > tree15.contentTotalHeight * 1.15f);
+
+        const auto* hdr10 = tree10.findById("page_header");
+        const auto* hdr15 = tree15.findById("page_header");
+        const auto* hdr20 = tree20.findById("page_header");
+        CC_CHECK(hdr10 && hdr15 && hdr20);
+        CC_CHECK(hdr15->rect.h >= hdr10->rect.h * 1.45f);
+        CC_CHECK(hdr20->rect.h >= hdr10->rect.h * 1.95f);
+
+        const auto* sl10 = tree10.findById("slider_opacity");
+        const auto* sl20 = tree20.findById("slider_opacity");
+        CC_CHECK(sl10 && sl20);
+        CC_CHECK(sl20->rect.h >= sl10->rect.h * 1.95f);
+
+        // Zero overlap between stacked Bento cards at 200% text scale
+        const auto* toggles20 = tree20.findById("card_quick_toggles");
+        const auto* params20 = tree20.findById("card_quick_params");
+        const auto* hero20 = tree20.findById("hero_preview");
+        CC_CHECK(toggles20 && params20 && hero20);
+        CC_CHECK(!rectsOverlap(hero20->rect, toggles20->rect));
+        CC_CHECK(!rectsOverlap(toggles20->rect, params20->rect));
+    }
+
+    // 9. WCAG 2.2 SC 1.4.10: Narrow viewport reflow (320px / 360px / 480px) with compact top nav and zero horizontal overflow
+    {
+        for (float narrowW : {320.0f, 360.0f, 480.0f}) {
+            for (PageId page : {PageId::Overview, PageId::IslandCore, PageId::Widgets,
+                                PageId::Appearance, PageId::Integrations, PageId::System}) {
+                ControlCenterState st{};
+                st.viewportWidth = narrowW;
+                st.viewportHeight = 640.0f;
+                st.activePage = page;
+
+                const auto tree = computeLayout(st, theme);
+                CC_CHECK(std::abs(tree.viewportWidth - narrowW) < 0.5f);
+                CC_CHECK(!tree.twoColumnBento);
+
+                // Compact top navigation bar spans full viewport width above content viewport
+                CC_CHECK(std::abs(tree.navRailRect.w - narrowW) < 0.5f);
+                CC_CHECK(tree.contentViewportRect.x < 0.5f);
+                CC_CHECK(tree.contentViewportRect.y >= tree.navRailRect.bottom() - 0.5f);
+                CC_CHECK(std::abs(tree.contentViewportRect.w - narrowW) < 0.5f);
+
+                // Every layout item must fit horizontally within [0, narrowW] without overflow
+                for (const auto& item : tree.items) {
+                    CC_CHECK(item.rect.x >= -0.5f);
+                    CC_CHECK(item.rect.right() <= narrowW + 0.5f);
+                }
+            }
+        }
+    }
+
     std::cout << "layout_test PASSED\n";
     return 0;
 }

@@ -45,6 +45,7 @@ private:
 
     void enqueueAsyncMutation(std::string coalesceKey, std::string command, JsonValue payload);
     void applyDwmBackdrop();
+    bool syncSystemAccessibility();
     void redraw();
     LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

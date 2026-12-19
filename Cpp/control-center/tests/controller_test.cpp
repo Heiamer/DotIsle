@@ -625,6 +625,92 @@ int main() {
         CC_CHECK(changedKeys.size() == keysBeforeDrag + 3);
     }
 
+    // 13. WCAG 2.2 keyboard accessibility: Tab / Shift+Tab wrap-around, auto scroll-into-view,
+    //     SegmentedControl cycling (Enter / Space / Left / Right), and HighContrast / TextScaleFactor
+    {
+        clickCenter("nav_island_core");
+        CC_CHECK(state.activePage == PageId::IslandCore);
+        ctrl.setViewport(1200.0f, 420.0f);
+        state.scrollOffsetY = 0.0f;
+        state.focusedId.clear();
+        ctrl.markLayoutDirty();
+
+        // Collect all focusable item IDs on IslandCore page
+        const auto initialTree = ctrl.cachedLayout();
+        std::vector<std::string> focusIds;
+        for (const auto& item : initialTree.items) {
+            if (item.interactive) focusIds.push_back(item.id);
+        }
+        CC_CHECK(focusIds.size() >= 6);
+
+        // First Tab focuses the first interactive item
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Tab, false));
+        CC_CHECK(state.focusedId == focusIds.front());
+
+        // Shift+Tab from first item wraps around to the last interactive item and scrolls it into view
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Tab, true));
+        CC_CHECK(state.focusedId == focusIds.back());
+        CC_CHECK(state.scrollOffsetY > 0.0f);
+        {
+            const auto& scrolledTree = ctrl.cachedLayout();
+            const auto* focused = scrolledTree.findById(state.focusedId);
+            CC_CHECK(focused != nullptr);
+            if (focused->scrollable) {
+                CC_CHECK(focused->rect.y >= scrolledTree.contentViewportRect.y - 0.5f);
+                CC_CHECK(focused->rect.bottom() <= scrolledTree.contentViewportRect.bottom() + 0.5f);
+            }
+        }
+
+        // Shift+Tab again moves backward to penultimate item
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Tab, true));
+        CC_CHECK(state.focusedId == focusIds[focusIds.size() - 2]);
+
+        // Tab forward returns to last item, then wraps back to first item
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Tab, false));
+        CC_CHECK(state.focusedId == focusIds.back());
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Tab, false));
+        CC_CHECK(state.focusedId == focusIds.front());
+
+        // Focus seg_dock_mode (3 options: Top -> Side -> Taskbar) and cycle with Enter / Space / Right / Left
+        state.store.settings().dockMode = "Top";
+        state.focusedId = "seg_dock_mode";
+        ctrl.markLayoutDirty();
+        (void)ctrl.cachedLayout();
+
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Enter));
+        CC_CHECK(state.store.settings().dockMode == "Side");
+
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Space));
+        CC_CHECK(state.store.settings().dockMode == "Taskbar");
+
+        // Wrap-around from last option back to first via Enter
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Enter));
+        CC_CHECK(state.store.settings().dockMode == "Top");
+
+        // Left arrow wraps backward from Top -> Taskbar
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Left));
+        CC_CHECK(state.store.settings().dockMode == "Taskbar");
+
+        // Right arrow wraps forward from Taskbar -> Top
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Right));
+        CC_CHECK(state.store.settings().dockMode == "Top");
+
+        // HighContrast & TextScaleFactor clamp and invalidate cached theme/layout
+        CC_CHECK(ctrl.setHighContrast(true));
+        CC_CHECK(ctrl.cachedTheme().highContrast);
+        CC_CHECK(!ctrl.setHighContrast(true)); // no-op
+
+        const float heightAt1x = ctrl.cachedLayout().contentTotalHeight;
+        CC_CHECK(ctrl.setTextScaleFactor(2.5f)); // clamped to 2.0f
+        CC_CHECK(state.textScaleFactor == 2.0f);
+        CC_CHECK(ctrl.cachedLayout().contentTotalHeight > heightAt1x * 1.4f);
+
+        // Narrow viewport (360px) accepted without 640px clamp
+        ctrl.setViewport(360.0f, 640.0f);
+        CC_CHECK(std::abs(state.viewportWidth - 360.0f) < 0.5f);
+        CC_CHECK(std::abs(ctrl.cachedLayout().viewportWidth - 360.0f) < 0.5f);
+    }
+
     std::cout << "controller_test PASSED\n";
     return 0;
 }
