@@ -198,6 +198,23 @@ static void runUnitTests(Settings& server, Model& model) {
         expect(afterStats.timersRebuilds == beforeStats.timersRebuilds, "Notifications::record unexpectedly rebuilt timers cache");
         auto hist = nextState.GetNamedArray(L"notificationHistory");
         expect(hist.Size() == 200 && field(hist.GetObjectAt(0), L"title") == L"最新通知", "latest notification missing at index 0");
+
+        // historyDismiss must also invalidate notifications cache and advance stateRevision.
+        const auto dismissedId = field(hist.GetObjectAt(0), L"id");
+        expect(!dismissedId.empty(), "recorded notification missing id");
+        const auto beforeDismissStats = model.cacheStats();
+        const auto beforeDismissRev = model.domainRevisions();
+        Object dismissPayload, dismissResponse;
+        dismissPayload.SetNamedValue(L"id", str(dismissedId));
+        model.dispatch(L"historyDismiss", dismissPayload, dismissResponse);
+        const auto afterDismissRev = model.domainRevisions();
+        expect(afterDismissRev.notifications > beforeDismissRev.notifications, "historyDismiss failed to advance notifications revision");
+        expect(afterDismissRev.state > beforeDismissRev.state, "historyDismiss failed to advance stateRevision");
+        Object afterDismissState;
+        model.snapshot(afterDismissState);
+        const auto afterDismissStats = model.cacheStats();
+        expect(afterDismissStats.notificationsRebuilds == beforeDismissStats.notificationsRebuilds + 1, "historyDismiss should rebuild notifications cache once");
+        expect(afterDismissState.GetNamedArray(L"notificationHistory").Size() == 199, "historyDismiss not reflected in snapshot");
     }
 
     // 5. Settings and widgets mutations advance their respective revisions and stateRevision.

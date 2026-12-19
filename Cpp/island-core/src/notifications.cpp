@@ -59,13 +59,14 @@ Array Notifications::list() const {
     return cachedList_;
 }
 
-void Notifications::record(View kind,const Activity& card,const Tasks& clock) {
-    if (!history.error.empty() || !known(kind)) return;
+Text Notifications::record(View kind,const Activity& card,const Tasks& clock,bool unread) {
+    if (!history.error.empty() || !known(kind)) return {};
     auto app = kind==L"timer" ? L"计时" : kind==L"todo" ? L"待办" : kind==L"device" ? L"设备" : card.title.c_str();
     auto id = kind==L"timer" ? L"LyricIsland.Timer" : kind==L"todo" ? L"LyricIsland.Todo" : kind==L"device" ? L"LyricIsland.Device" :
         kind==L"automation" ? L"LyricIsland.AppRule" : card.id.c_str();
+    auto recordId = uniqueId(L"h-");
     Object event;
-    event.SetNamedValue(L"id",str(uniqueId(L"h-")));
+    event.SetNamedValue(L"id",str(recordId));
     event.SetNamedValue(L"kind",str(kind));
     event.SetNamedValue(L"appId",str(id));
     event.SetNamedValue(L"appName",str(app));
@@ -75,12 +76,76 @@ void Notifications::record(View kind,const Activity& card,const Tasks& clock) {
     event.SetNamedValue(L"clock",str(clock.now));
     event.SetNamedValue(L"t",num(epoch()));
     event.SetNamedValue(L"todoId",kind==L"todo" || kind==L"automation" ? str(card.id) : nil());
+    event.SetNamedValue(L"unread",flag(unread));
     if (kind==L"notice") event.SetNamedValue(L"sourceId",str(card.id));
     Array next;
     for (unsigned index=history.items.Size()>=200 ? history.items.Size()-199 : 0; index<history.items.Size(); ++index) next.Append(history.items.GetAt(index));
     next.Append(event);
-    try { history.commit(next); invalidate(); failure.clear(); }
-    catch (...) { failure = L"通知历史保存失败"; }
+    try { history.commit(next); invalidate(); failure.clear(); return recordId; }
+    catch (...) { failure = L"通知历史保存失败"; return {}; }
+}
+
+unsigned Notifications::unreadCount() const {
+    if (!history.error.empty()) return 0;
+    unsigned count = 0;
+    for (auto entry : history.items) {
+        auto obj = entry.GetObject();
+        if (obj.HasKey(L"unread") && obj.Lookup(L"unread").ValueType()==JsonValueType::Boolean && obj.GetNamedBoolean(L"unread")) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool Notifications::markRead(View id) {
+    if (!history.error.empty() || id.empty()) return false;
+    auto next = Array::Parse(history.items.Stringify());
+    bool changed = false;
+    for (auto entry : next) {
+        auto obj = entry.GetObject();
+        if (field(obj,L"id")==id) {
+            if (obj.HasKey(L"unread") && obj.Lookup(L"unread").ValueType()==JsonValueType::Boolean && obj.GetNamedBoolean(L"unread")) {
+                obj.SetNamedValue(L"unread",flag(false));
+                changed = true;
+            }
+            break;
+        }
+    }
+    if (!changed) return false;
+    try { history.commit(next); invalidate(); failure.clear(); return true; }
+    catch (...) { failure = L"通知历史保存失败"; return false; }
+}
+
+bool Notifications::markAllRead() {
+    if (!history.error.empty()) return false;
+    auto next = Array::Parse(history.items.Stringify());
+    bool changed = false;
+    for (auto entry : next) {
+        auto obj = entry.GetObject();
+        if (obj.HasKey(L"unread") && obj.Lookup(L"unread").ValueType()==JsonValueType::Boolean && obj.GetNamedBoolean(L"unread")) {
+            obj.SetNamedValue(L"unread",flag(false));
+            changed = true;
+        }
+    }
+    if (!changed) return false;
+    try { history.commit(next); invalidate(); failure.clear(); return true; }
+    catch (...) { failure = L"通知历史保存失败"; return false; }
+}
+
+bool Notifications::dismiss(View id) {
+    if (!history.error.empty() || id.empty()) return false;
+    Array next;
+    bool removed = false;
+    for (auto entry : history.items) {
+        if (field(entry.GetObject(),L"id")==id) {
+            removed = true;
+            continue;
+        }
+        next.Append(entry);
+    }
+    if (!removed) return false;
+    try { history.commit(next); invalidate(); failure.clear(); return true; }
+    catch (...) { failure = L"通知历史保存失败"; return false; }
 }
 
 struct Notifications::Listener {

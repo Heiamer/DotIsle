@@ -96,7 +96,7 @@ func (a *App) requestLayoutPreview(e *musicEditor) {
 				return
 			}
 			if err != nil {
-				e.Preview, e.PreviewError = nil, err.Error()
+				e.Preview, e.PreviewError = nil, a.inlineMappedError("布局预览", "加载布局预览", err)
 				return
 			}
 			if e.Preview != nil {
@@ -180,7 +180,8 @@ func (a *App) drawLayoutPreview(c *ui.Context, p *Palette, e *musicEditor, x, y,
 		for _, element := range frame.Elements {
 			node := ui.ButtonBase(c).Key(fmt.Sprintf("music-layout-%d", element.ID)).Absolute().
 				Left(pad + float32(element.X)).Top(pad + float32(element.Y)).Width(float32(element.W)).Height(float32(element.H)).
-				Label("布局元素" + element.Label).Radius(5).FocusRing(false)
+				Label("布局元素" + element.Label).Radius(5)
+			applyFocusRing(&node, paletteFocusRingColor(p), 2)
 			if e.Selected == element.ID {
 				node.Border(1.5, Col(p.Scheme.Primary))
 			}

@@ -1,0 +1,70 @@
+#pragma once
+
+#include "cc/json.h"
+#include "cc/settings_store.h"
+
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace dotisle::cc {
+
+inline constexpr std::string_view kDefaultSettingsPipeName = "LyricIsland.Native.Settings.v1";
+
+struct IslandLiveSnapshot {
+    bool connected = false;
+    std::string version = DOTISLE_VERSION_STR;
+    bool islandVisible = true;
+    bool expanded = false;
+    bool foregroundFullscreen = false;
+    bool isPlaying = true;
+    std::string title = "Afterglow";
+    std::string artist = "DotIsle Studio";
+    std::string currentLine = "晚风经过海岸 · 轻落桌面之上";
+    double position = 84.0;
+    double duration = 216.0;
+    std::string dataDirectory;
+};
+
+struct IpcResponse {
+    bool success = false;
+    std::string error;
+    JsonValue payload;
+};
+
+// Resolves pipe name honoring LYRICISLAND_TEST_PIPE environment override.
+[[nodiscard]] std::string resolvePipeName(std::string_view envOverride = {});
+
+// Builds the full Windows Named Pipe path (\\.\pipe\<name>).
+[[nodiscard]] std::string buildWindowsPipePath(std::string_view pipeName);
+
+// Encodes a v1 newline-delimited JSON IPC request.
+[[nodiscard]] std::string encodeV1Request(std::string_view command, const JsonValue& value = JsonValue(nullptr));
+
+// Encodes an `update` setting mutation request: {"version":1,"command":"update","value":{"key":...,"value":...}}\n
+[[nodiscard]] std::string encodeUpdateSettingRequest(std::string_view key, const JsonValue& value);
+
+// Decodes a v1 newline-delimited JSON response line.
+[[nodiscard]] IpcResponse decodeV1Response(std::string_view line);
+
+// Applies a decoded `state` snapshot response into IslandLiveSnapshot and SettingsStore.
+void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live, SettingsStore& store);
+
+class IpcClient {
+public:
+    explicit IpcClient(std::string pipeName = {});
+
+    [[nodiscard]] const std::string& pipeName() const noexcept { return pipeName_; }
+    [[nodiscard]] std::string pipePath() const { return buildWindowsPipePath(pipeName_); }
+
+    // Sends a v1 request over the Windows Named Pipe (no-op returning offline error on non-Windows).
+    [[nodiscard]] IpcResponse sendCommand(std::string_view command, const JsonValue& value = JsonValue(nullptr)) const;
+
+    [[nodiscard]] IpcResponse fetchState(IslandLiveSnapshot& live, SettingsStore& store) const;
+    [[nodiscard]] IpcResponse updateSetting(std::string_view key, const JsonValue& value) const;
+
+private:
+    std::string pipeName_;
+};
+
+} // namespace dotisle::cc

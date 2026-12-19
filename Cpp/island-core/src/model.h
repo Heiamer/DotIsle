@@ -67,11 +67,13 @@ private:
     bool dirtyClipboardPins = false;
     AiQuotaMonitor quotaMonitor;
     UpdaterService updater;
-    struct Delivery { unsigned sequence; Text kind; Activity card; bool record; };
+    struct Delivery { unsigned sequence; Text kind; Activity card; bool record; bool unread = false; };
     std::deque<Delivery> deliveries;
-    unsigned sequence = 0, presenting = 0, mutedCues = 0;
+    unsigned sequence = 0, presenting = 0, mutedCues = 0, activeNoticeDeliverySeq = 0;
+    Text activeNoticeHistoryId;
+    bool activeNoticeInteracted = false;
     ULONGLONG nextPrune = 0;
-    void track(View kind,const Activity& card);
+    void track(View kind,const Activity& card,bool unread = false);
     bool allowAlerts() const;
     bool testPipe() const;
     MetricsSnapshot metrics;

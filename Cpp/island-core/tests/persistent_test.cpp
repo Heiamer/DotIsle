@@ -223,8 +223,53 @@ int main() {
         CHECK(fmtGib(16.46) == L"16.5G", "14. GiB one decimal up");
     }
 
+    // 验收 15：通知收件箱微件（notifications）宽度、可见位、Tier L 展开尺寸与未读角标格式化（0 / 1..99 / 99+）
+    {
+        auto cfg = Config::defaults();
+        cfg.layoutStyle = LayoutStyle::InlineStrip;
+        for (auto& w : cfg.widgets) w.enabled = (w.id == L"clock" || w.id == L"notifications");
+        auto strip = buildStripTiles(cfg, 1920.f);
+        CHECK((strip.visibleMask & kVisNotifications) != 0, "15. notifications visible bit set");
+        CHECK(canTargetExpand(L"notifications", cfg), "15. notifications tile is expandable");
+        CHECK(tileFixedWidthDip(L"notifications", ClockFormat::DateHm, StripStyle::Stacked) == 56.f, "15. stacked notifications tile width");
+        CHECK(tileFixedWidthDip(L"notifications", ClockFormat::DateHm, StripStyle::Inline) == 52.f, "15. inline notifications tile width");
+
+        RuntimeInputs in;
+        in.isExpanded = true;
+        in.expandedTarget = L"notifications";
+        auto fp = resolveIslandFrameState(1000, in, cfg);
+        CHECK(fp.shape == Shape::TierL && fp.targetWidthDip == 404.f && fp.targetHeightDip == 168.f,
+              "15. expanding notifications targets TierL 404x168");
+
+        CHECK(formatUnreadBadge(0).empty(), "15. unread badge 0 is quiet");
+        CHECK(formatUnreadBadge(1) == L"1", "15. unread badge 1");
+        CHECK(formatUnreadBadge(99) == L"99", "15. unread badge 99");
+        CHECK(formatUnreadBadge(100) == L"99+", "15. unread badge 100 caps at 99+");
+    }
+
+    // 验收 16：系统文本缩放（100% / 150% / 200%）下长条微件按比例扩展并自动折叠溢出至 +N，且零宽度抖动
+    {
+        auto cfg = Config::defaults();
+        cfg.layoutStyle = LayoutStyle::InlineStrip;
+        cfg.stripMaxTiles = 4;
+        for (auto& w : cfg.widgets) w.enabled = true;
+
+        const float w100 = tileFixedWidthDip(L"clock", ClockFormat::Hms24, StripStyle::Stacked, 1.0f);
+        const float w150 = tileFixedWidthDip(L"clock", ClockFormat::Hms24, StripStyle::Stacked, 1.5f);
+        const float w200 = tileFixedWidthDip(L"clock", ClockFormat::Hms24, StripStyle::Stacked, 2.0f);
+        const float w300 = tileFixedWidthDip(L"clock", ClockFormat::Hms24, StripStyle::Stacked, 3.0f);
+        CHECK(w150 > w100 && w200 > w150, "16. tile width scales monotonically with textScale");
+        CHECK(std::abs(w300 - w200) < 1e-5f, "16. textScale clamped at 2.0x");
+
+        auto s100 = buildStripTiles(cfg, 1920.f, 1.0f);
+        auto s200 = buildStripTiles(cfg, 1920.f, 2.0f);
+        CHECK(s200.totalWidthDip <= 520.f + 0.01f, "16. 200% textScale strip still respects max width cap");
+        CHECK(s200.overflowCount >= s100.overflowCount, "16. 200% textScale folds excess tiles into +N");
+        CHECK(!s200.tiles.empty() && s200.tiles.back().isOverflow, "16. 200% textScale keeps overflow badge at tail");
+    }
+
     if (g_failures == 0) {
-        std::puts("[PASS] All 14 DotIsle persistent mode acceptance checks passed.");
+        std::puts("[PASS] All 16 DotIsle persistent mode acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);

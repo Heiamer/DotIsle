@@ -40,7 +40,8 @@ func LineHeight(size float32) float32 { return size * 1.35 }
 
 // textLine uses the embedded Noto Sans SC family for Latin and Chinese content.
 func textLine(c *ui.Context, text string, size float32, rgb uint32, bold bool) ui.Element {
-	t := ui.Text(c, text).Font(textFamily(text)).FontSize(size).FixedLineHeight(LineHeight(size)).TextColor(Col(rgb))
+	sz := scaledSize(c, size)
+	t := ui.Text(c, text).Font(textFamily(text)).FontSize(sz).FixedLineHeight(LineHeight(sz)).TextColor(Col(rgb))
 	if bold {
 		t = t.FontWeight(500)
 	}
@@ -48,12 +49,17 @@ func textLine(c *ui.Context, text string, size float32, rgb uint32, bold bool) u
 }
 
 // Label places one text line at (x, y) with the Vello label semantics; maxw cuts the
-// line with an ellipsis like the Vello clip.
+// line with an ellipsis at 100% scale and wraps cleanly when text scaling is active.
 func Label(c *ui.Context, text string, x, y, size float32, rgb uint32, bold bool, maxw float32) *ui.Element {
+	ts := textScale(c)
+	sz := size * ts
 	e := ui.Box(c).Absolute().Left(x).Top(y).Width(maxw)
 	e.Children(func() {
-		line := ui.Text(c, text).Font(textFamily(text)).FontSize(size).FixedLineHeight(LineHeight(size)).
-			TextColor(Col(rgb)).SingleLine()
+		line := ui.Text(c, text).Font(textFamily(text)).FontSize(sz).FixedLineHeight(LineHeight(sz)).
+			TextColor(Col(rgb))
+		if ts <= 1.01 {
+			line.SingleLine()
+		}
 		if bold {
 			line.FontWeight(500)
 		}
@@ -63,10 +69,18 @@ func Label(c *ui.Context, text string, x, y, size float32, rgb uint32, bold bool
 
 // CenteredText centers one line in a rect (widgets::Ui::center).
 func CenteredText(c *ui.Context, text string, x, y, w, h, size float32, rgb uint32, bold bool) *ui.Element {
+	ts := textScale(c)
+	sz := size * ts
+	if ts > 1.01 {
+		h = max(h, sz*1.25)
+	}
 	e := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center)
 	e.Children(func() {
-		line := ui.Text(c, text).Font(textFamily(text)).FontSize(size).FixedLineHeight(size * 1.18).TextColor(Col(rgb)).SingleLine()
+		line := ui.Text(c, text).Font(textFamily(text)).FontSize(sz).FixedLineHeight(sz * 1.18).TextColor(Col(rgb))
+		if ts <= 1.01 {
+			line.SingleLine()
+		}
 		if bold {
 			line.FontWeight(500)
 		}
@@ -163,6 +177,11 @@ func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, i
 			bgRGB, fgRGB = s.Primary, s.OnPrimary
 		}
 	}
+	ts := textScale(c)
+	fontSz := 14 * ts
+	if ts > 1.01 {
+		h = max(h, LineHeight(fontSz)+12)
+	}
 	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center).Gap(8).
 		Radius(ButtonRadius).Label(label).Cursor(ui.CursorPointer)
@@ -218,9 +237,12 @@ func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, i
 	}
 	e.Children(func() {
 		if iconName != "" {
-			ui.Icon(c, Symbol(iconName)).FontSize(16).TextColor(Col(fgRGB))
+			ui.Icon(c, Symbol(iconName)).FontSize(16 * (1 + (ts-1)*0.5)).TextColor(Col(fgRGB))
 		}
-		ui.Text(c, text).Font(textFamily(text)).FontSize(14).FixedLineHeight(LineHeight(14)).TextColor(Col(fgRGB)).FontWeight(500).SingleLine()
+		line := ui.Text(c, text).Font(textFamily(text)).FontSize(fontSz).FixedLineHeight(LineHeight(fontSz)).TextColor(Col(fgRGB)).FontWeight(500)
+		if ts <= 1.01 {
+			line.SingleLine()
+		}
 	})
 	return &e
 }
@@ -293,6 +315,11 @@ func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text stri
 	if selected {
 		bg, fg = Col(s.Container), Col(s.OnSurface)
 	}
+	ts := textScale(c)
+	fontSz := 14 * ts
+	if ts > 1.01 {
+		h = max(h, LineHeight(fontSz)+10)
+	}
 	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center).
 		Radius(radius).Background(bg).
@@ -310,7 +337,10 @@ func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text stri
 		onClick()
 	}
 	e.Children(func() {
-		t := ui.Text(c, text).Font(textFamily(text)).FontSize(14).FixedLineHeight(LineHeight(14)).TextColor(fg).SingleLine()
+		t := ui.Text(c, text).Font(textFamily(text)).FontSize(fontSz).FixedLineHeight(LineHeight(fontSz)).TextColor(fg)
+		if ts <= 1.01 {
+			t.SingleLine()
+		}
 		if selected {
 			t.FontWeight(500)
 		}
@@ -386,10 +416,15 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 	return &e
 }
 
-// ToggleRow is a settings row: title 16 at y+9, detail 12 at y+36, switch right.
+// ToggleRow is a settings row: title 14 at y+9, detail 12 below it, switch right.
 func ToggleRow(c *ui.Context, p *Palette, label string, x, y, w float32, title, detail string, on bool, onClick func()) *ui.Element {
-	Label(c, title, x, y+9, 14, p.Scheme.OnSurface, false, w-100)
-	Label(c, detail, x, y+32, 12, p.Scheme.OnSurfaceVariant, false, w-100)
+	ts := textScale(c)
+	detailY := y + 32
+	if ts > 1.01 {
+		detailY = y + 9 + LineHeight(14*ts) + 4
+	}
+	Label(c, title, x, y+9, 14, p.Scheme.OnSurface, false, max(80, w-100))
+	Label(c, detail, x, detailY, 12, p.Scheme.OnSurfaceVariant, false, max(80, w-100))
 	return Switch(c, p, label, x+w-52, y+8, on, onClick)
 }
 
@@ -420,56 +455,18 @@ func Seekbar(c *ui.Context, p *Palette, label string, x, y, w, h float32, commit
 func sliderControl(c *ui.Context, p *Palette, label string, x, y, w, h float32, committed float64, enabled bool, onCommit func(float64), visual func(*ui.Context, *Palette, float32, float32, float64, bool, bool)) *ui.Element {
 	st := sliderDrags[label]
 	if st == nil {
-		st = &sliderDrag{frac: clamp01(committed), commit: committed, saw: true}
+		st = &sliderDrag{frac: clamp01(committed), commit: clamp01(committed), saw: true}
 		sliderDrags[label] = st
 	}
 	var e ui.Element
 	if enabled {
-		knob := ui.SliderBase(c, &st.frac, 0, 1).Absolute().Left(x).Top(y).Width(w).Height(h).
-			Label(label).FocusRing(false)
-		// Capture-aware: Pressed() drops the press outside the track rect and
-		// would end the gesture (and commit) while the pointer is still down.
-		btn, down := knob.PressedButton()
-		pressed := down && btn == 0
-		frac := st.frac
-		prev, hadPrev := st.prev, st.hadPrev
-		if pressed {
-			// While the pointer is down the slot is the live preview; the snapshot
-			// only matters for a rejected-commit snap-back after release.
-			st.held = true
-			st.commit = clamp01(committed)
-			st.saw = true
-		} else if st.held {
-			// Pointer-up ends the gesture: commit the final slot exactly once,
-			// even when the last move was already built before the up arrived
-			// (a paused real release, or every PostMessage-driven drag). Requiring
-			// frac != prev here missed those releases and snapped the knob back.
-			st.held = false
+		knob := accessibleSliderBase(c, &st.frac, 0, 1, x, y, w, h, label, paletteFocusRingColor(p))
+		pressed := accessibleSliderSync(st, knob, committed, func(frac float64, _ sliderCommitKind) {
 			if onCommit != nil {
-				onCommit(clamp01(st.frac))
+				onCommit(frac)
 			}
-			st.commit = clamp01(st.frac)
-			st.saw = true
-		} else if hadPrev && frac != prev && knob.Focused() && onCommit != nil {
-			// Keyboard moved the slot between builds (arrows need focus). Without
-			// the focus gate, any spurious slot write - e.g. an automation nudge -
-			// would commit a value the user never touched.
-			onCommit(clamp01(frac))
-			st.commit = clamp01(frac)
-			st.saw = true
-		} else {
-			// Idle: follow the committed value when it changed elsewhere.
-			if !st.saw || st.commit != clamp01(committed) {
-				st.commit = clamp01(committed)
-				st.saw = true
-				if !hadPrev || frac == prev {
-					st.frac = clamp01(committed)
-				}
-			}
-		}
+		})
 		knob.Children(func() { visual(c, p, w, h, st.frac, true, pressed) })
-		st.prev = st.frac
-		st.hadPrev = true
 		e = knob
 	} else {
 		box := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Label(label)
