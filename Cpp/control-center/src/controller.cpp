@@ -1,4 +1,5 @@
 #include "cc/controller.h"
+#include "cc/appearance_model.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,7 +10,12 @@ Controller::Controller(ControlCenterState& state, ControllerCallbacks callbacks)
     : state_(state), callbacks_(std::move(callbacks)) {}
 
 LayoutTree Controller::layout() const {
-    const auto theme = makeTheme(state_.themeMode);
+    const auto& s = state_.store.settings();
+    const auto theme = (s.controlCenterMonetEnabled && s.islandColorSource == "Custom")
+                           ? makeThemeWithAccent(state_.themeMode,
+                                                 parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
+                                                 s.dynamicColorHighContrast)
+                           : makeTheme(state_.themeMode);
     return computeLayout(state_, theme);
 }
 
@@ -84,7 +90,7 @@ bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
     const int nextVal = static_cast<int>(std::lround(slider.minValue + t * (slider.maxValue - slider.minValue)));
     auto& s = state_.store.settings();
 
-    if (slider.id == "slider_opacity" && s.islandOpacity != nextVal) {
+    if ((slider.id == "slider_opacity" || slider.id == "slider_app_opacity") && s.islandOpacity != nextVal) {
         s.islandOpacity = nextVal;
         emitSetting("IslandOpacity", nextVal);
         return true;
@@ -94,15 +100,53 @@ bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
         emitSetting("CompactWidth", nextVal);
         return true;
     }
-    if (slider.id == "slider_radius" && s.capsuleCornerRadius != nextVal) {
+    if ((slider.id == "slider_radius" || slider.id == "slider_capsule_radius") && s.capsuleCornerRadius != nextVal) {
         s.capsuleCornerRadius = nextVal;
         emitSetting("CapsuleCornerRadius", nextVal);
         return true;
     }
-    if (slider.id == "slider_fontsize" && s.fontSize != nextVal) {
+    if ((slider.id == "slider_fontsize" || slider.id == "slider_app_fontsize") && s.fontSize != nextVal) {
         s.fontSize = nextVal;
         emitSetting("FontSize", nextVal);
         return true;
+    }
+
+    // Phase 3: Appearance frost, expanded radius, and custom accent HSL sliders
+    if (slider.id == "slider_card_frost" && s.acrylicCardFrost != nextVal) {
+        s.acrylicCardFrost = nextVal;
+        emitSetting("AcrylicCardFrost", nextVal);
+        return true;
+    }
+    if (slider.id == "slider_card_acrylic" && s.acrylicCardOpacity != nextVal) {
+        s.acrylicCardOpacity = nextVal;
+        emitSetting("AcrylicCardOpacity", nextVal);
+        return true;
+    }
+    if (slider.id == "slider_expanded_radius" && s.expandedCornerRadius != nextVal) {
+        s.expandedCornerRadius = nextVal;
+        emitSetting("MotionRadius", nextVal);
+        return true;
+    }
+    if (slider.id == "slider_accent_hue" || slider.id == "slider_accent_sat") {
+        HslColor hsl = rgbToHsl(parseHexColor(s.islandDynamicSeedColor, 0xA9E6CDu));
+        if (slider.id == "slider_accent_hue") {
+            hsl.h = static_cast<float>(std::clamp(nextVal, 0, 360));
+            if (hsl.s < 20.0f) hsl.s = 68.0f;
+        } else {
+            hsl.s = static_cast<float>(std::clamp(nextVal, 15, 100));
+        }
+        const float l = std::clamp(hsl.l, 38.0f, 64.0f);
+        const std::string nextHex = formatHexColor(hslToRgb(hsl.h, hsl.s, l));
+        if (s.islandDynamicSeedColor != nextHex || s.islandColorSource != "Custom") {
+            s.islandDynamicSeedColor = nextHex;
+            s.controlCenterCustomColor = nextHex;
+            s.islandColorSource = "Custom";
+            emitSetting("IslandColorSource", s.islandColorSource);
+            emitSetting("IslandDynamicSeedColor", s.islandDynamicSeedColor);
+            emitSetting("ControlCenterCustomColor", s.controlCenterCustomColor);
+            return true;
+        }
+        return false;
     }
 
     // Desktop widget parameter sliders
@@ -163,9 +207,21 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     }
 
     // Hero / preview actions
-    if (item.id == "hero_toggle_expand" || item.id == "strip_toggle_expand") {
+    if (item.id == "hero_toggle_expand" || item.id == "strip_toggle_expand" || item.id == "appearance_toggle_expand") {
         state_.live.expanded = !state_.live.expanded;
         emitAction(state_.live.expanded ? "expand" : "collapse");
+        return true;
+    }
+    if (item.id == "appearance_reset_colors") {
+        s.islandColorSource = "Content";
+        s.islandDynamicSeedColor = "#A9E6CD";
+        s.controlCenterCustomColor = "#9ABFE8";
+        s.settingsLightAccentColor = "#2563EB";
+        s.settingsDarkAccentColor = "#6EA8FF";
+        s.dynamicColorHighContrast = false;
+        emitSetting("IslandColorSource", s.islandColorSource);
+        emitSetting("IslandDynamicSeedColor", s.islandDynamicSeedColor);
+        emitAction("resetSettingsColors");
         return true;
     }
     if (item.id == "hero_toggle_visible" || item.id == "tile_island_visible") {
@@ -210,20 +266,126 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         emitSetting("Translation", s.translation);
         return true;
     }
-    if (item.id == "sw_word_hl") {
+    if (item.id == "sw_word_hl" || item.id == "sw_app_word_hl") {
         s.wordHighlight = !s.wordHighlight;
         emitSetting("WordHighlight", s.wordHighlight);
         return true;
     }
-    if (item.id == "sw_zh_twoline") {
+    if (item.id == "sw_zh_twoline" || item.id == "sw_app_zh_twoline") {
         s.chineseTwoLine = !s.chineseTwoLine;
         emitSetting("ChineseTwoLine", s.chineseTwoLine);
         return true;
     }
-    if (item.id == "sw_reduce_motion") {
+    if (item.id == "sw_reduce_motion" || item.id == "sw_app_reduce_motion") {
         s.reduceMotion = !s.reduceMotion;
         emitSetting("ReduceMotionEnabled", s.reduceMotion);
         return true;
+    }
+
+    // Phase 3: Appearance & Monet switches
+    if (item.id == "sw_cc_monet") {
+        s.controlCenterMonetEnabled = !s.controlCenterMonetEnabled;
+        emitSetting("ControlCenterMonetEnabled", s.controlCenterMonetEnabled);
+        return true;
+    }
+    if (item.id == "sw_expanded_monet") {
+        s.expandedMonetEnabled = !s.expandedMonetEnabled;
+        emitSetting("ExpandedMonetEnabled", s.expandedMonetEnabled);
+        return true;
+    }
+    if (item.id == "sw_cover_bg") {
+        s.coverBackground = !s.coverBackground;
+        emitSetting("CoverBackground", s.coverBackground);
+        return true;
+    }
+    if (item.id == "sw_lyric_cover_color") {
+        s.lyricColorFromCover = !s.lyricColorFromCover;
+        emitSetting("LyricColorFromCover", s.lyricColorFromCover);
+        return true;
+    }
+    if (item.id == "sw_cover_overlay") {
+        s.expandedCoverOverlay = !s.expandedCoverOverlay;
+        emitSetting("ExpandedCoverOverlay", s.expandedCoverOverlay);
+        return true;
+    }
+    if (item.id == "sw_music_glow") {
+        s.musicGlowEnabled = !s.musicGlowEnabled;
+        emitSetting("MusicGlowEnabled", s.musicGlowEnabled);
+        return true;
+    }
+    if (item.id == "sw_high_contrast") {
+        s.dynamicColorHighContrast = !s.dynamicColorHighContrast;
+        emitSetting("DynamicColorHighContrast", s.dynamicColorHighContrast);
+        return true;
+    }
+    if (item.id == "sw_app_compact_trans") {
+        s.compactTranslation = !s.compactTranslation;
+        emitSetting("CompactTranslation", s.compactTranslation);
+        return true;
+    }
+    if (item.id == "sw_app_mono_digits") {
+        s.timerMonoDigits = !s.timerMonoDigits;
+        emitSetting("TimerMonoDigits", s.timerMonoDigits);
+        return true;
+    }
+
+    // Phase 3: Appearance segmented controls (Theme Mode & Island Color Source)
+    if (item.id == "seg_settings_theme" && !item.options.empty()) {
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = std::clamp(static_cast<int>(rel * static_cast<float>(item.options.size())), 0, 2);
+        const char* themes[] = {"Light", "Dark", "System"};
+        const std::string nextTheme = themes[idx];
+        bool changed = (s.settingsTheme != nextTheme);
+        s.settingsTheme = nextTheme;
+        if (idx == 0 && state_.themeMode != ThemeMode::Light) {
+            state_.themeMode = ThemeMode::Light;
+            changed = true;
+        } else if (idx == 1 && state_.themeMode != ThemeMode::Dark) {
+            state_.themeMode = ThemeMode::Dark;
+            changed = true;
+        }
+        if (changed) {
+            emitSetting("SettingsTheme", s.settingsTheme);
+            return true;
+        }
+        return false;
+    }
+    if (item.id == "seg_color_source" && !item.options.empty()) {
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = std::clamp(static_cast<int>(rel * static_cast<float>(item.options.size())), 0, 2);
+        const char* sources[] = {"Content", "System", "Custom"};
+        const std::string nextSrc = sources[idx];
+        if (s.islandColorSource != nextSrc) {
+            s.islandColorSource = nextSrc;
+            emitSetting("IslandColorSource", s.islandColorSource);
+            return true;
+        }
+        return false;
+    }
+
+    // Phase 3: ColorOS 17 curated swatch click
+    if (item.kind == LayoutItemKind::ColorSwatch && isValidHexColor(item.colorHex)) {
+        const std::string norm = normalizeHexColor(item.colorHex);
+        if (s.islandDynamicSeedColor != norm || s.islandColorSource != "Custom") {
+            s.islandDynamicSeedColor = norm;
+            s.controlCenterCustomColor = norm;
+            s.islandColorSource = "Custom";
+            emitSetting("IslandColorSource", s.islandColorSource);
+            emitSetting("IslandDynamicSeedColor", s.islandDynamicSeedColor);
+            emitSetting("ControlCenterCustomColor", s.controlCenterCustomColor);
+            return true;
+        }
+        return false;
+    }
+
+    // Phase 3: Font preset card click
+    if (item.kind == LayoutItemKind::FontOptionCard) {
+        if (s.islandFontFamily != item.fontFamily) {
+            s.islandFontFamily = item.fontFamily;
+            emitSetting("IslandFontFamily", s.islandFontFamily);
+            return true;
+        }
+        return false;
     }
 
     // Segmented dock selector
