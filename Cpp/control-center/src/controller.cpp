@@ -10,8 +10,24 @@ namespace dotisle::cc {
 Controller::Controller(ControlCenterState& state, ControllerCallbacks callbacks)
     : state_(state), callbacks_(std::move(callbacks)) {}
 
+Controller::LayoutSignature Controller::currentLayoutSignature() const {
+    return LayoutSignature{
+        .viewportWidthQ = static_cast<std::int32_t>(std::lround(state_.viewportWidth * 100.0f)),
+        .viewportHeightQ = static_cast<std::int32_t>(std::lround(state_.viewportHeight * 100.0f)),
+        .scrollOffsetYQ = static_cast<std::int32_t>(std::lround(state_.scrollOffsetY * 100.0f)),
+        .activePage = state_.activePage,
+        .themeMode = state_.themeMode,
+        .widgetCategory = state_.widgetCategory,
+        .inboxFilter = state_.inboxFilter,
+        .filterAppsEditingBlacklist = state_.filterAppsEditingBlacklist,
+        .selectedWidgetId = state_.selectedWidgetId,
+        .recordingHotkeyKey = state_.recordingHotkeyKey,
+    };
+}
+
 void Controller::ensureLayout() const {
-    if (!layoutDirty_ && !cachedLayout_.items.empty()) {
+    const LayoutSignature sig = currentLayoutSignature();
+    if (!layoutDirty_ && !cachedLayout_.items.empty() && sig == cachedSignature_) {
         return;
     }
     const auto& s = state_.store.settings();
@@ -21,6 +37,7 @@ void Controller::ensureLayout() const {
                                              s.dynamicColorHighContrast)
                        : makeTheme(state_.themeMode);
     cachedLayout_ = computeLayout(state_, cachedTheme_);
+    cachedSignature_ = sig;
     layoutDirty_ = false;
     ++layoutBuildCount_;
 }

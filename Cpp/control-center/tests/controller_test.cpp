@@ -574,12 +574,37 @@ int main() {
         const auto& cachedBefore = ctrl.cachedLayout();
         const auto buildsBeforeHover = ctrl.layoutBuildCount();
 
-        // Repeated hover moves across interactive and empty areas must NOT rebuild layout.
+        // Repeated hover moves + simulated redraws (cachedLayout + cachedTheme) must NOT rebuild layout.
         for (int i = 0; i < 20; ++i) {
             ctrl.onPointerMove(120.0f + static_cast<float>(i * 15), 220.0f + static_cast<float>(i * 10));
+            const auto& redrawTree = ctrl.cachedLayout();
+            const auto& redrawTheme = ctrl.cachedTheme();
+            (void)redrawTheme;
+            CC_CHECK(&redrawTree == &cachedBefore);
         }
         CC_CHECK(ctrl.layoutBuildCount() == buildsBeforeHover);
-        CC_CHECK(&ctrl.cachedLayout() == &cachedBefore);
+
+        // No-op setViewport with identical dimensions must NOT trigger a rebuild.
+        ctrl.setViewport(1200.0f, 1600.0f);
+        (void)ctrl.cachedLayout();
+        CC_CHECK(ctrl.layoutBuildCount() == buildsBeforeHover);
+
+        // Viewport resize immediately invalidates and rebuilds layout.
+        ctrl.setViewport(1024.0f, 768.0f);
+        (void)ctrl.cachedLayout();
+        const auto buildsAfterResize = ctrl.layoutBuildCount();
+        CC_CHECK(buildsAfterResize > buildsBeforeHover);
+
+        // Direct state signature change (e.g. activePage switched externally) also triggers rebuild.
+        state.activePage = PageId::Overview;
+        (void)ctrl.cachedLayout();
+        const auto buildsAfterPageSwitch = ctrl.layoutBuildCount();
+        CC_CHECK(buildsAfterPageSwitch == buildsAfterResize + 1);
+
+        // Restore Appearance page and viewport for slider drag test.
+        clickCenter("nav_appearance");
+        ctrl.setViewport(1200.0f, 1600.0f);
+        CC_CHECK(state.activePage == PageId::Appearance);
 
         // Rapid slider drag on slider_accent_hue coalesces 3-key updates during drag and flushes final values on up.
         const auto* hueSlider = ctrl.cachedLayout().findById("slider_accent_hue");
