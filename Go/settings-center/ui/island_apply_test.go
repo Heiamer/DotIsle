@@ -1,14 +1,11 @@
 package ui
 
 import (
-	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -20,259 +17,196 @@ func applyTestApp60(t *testing.T) *App {
 	a.State["aiQuota"] = map[string]any{
 		"settings": map[string]any{"enabled": false, "fiveHour": float64(20), "weekly": float64(10), "relayCurrency": "USD"},
 	}
-	a.ensureIslandDraft60()
 	return a
 }
 
-func TestIslandApply60NativeAcknowledged(t *testing.T) {
+func TestIslandInstantApplyAndOneStepUndo(t *testing.T) {
 	a := applyTestApp60(t)
-	sent := map[string]any{}
-	a.onRequest = func(name string, value any) (map[string]any, error) {
-		if name == "update" {
-			payload := value.(map[string]any)
-			sent[payload["key"].(string)] = payload["value"]
-		}
-		if name == "aiQuotaConfigure" {
-			sent["aiQuotaConfigure"] = value
-		}
-		return map[string]any{"success": true}, nil
-	}
-	a.applyIsland60()
-	if _, ok := sent["TodoIslandEnabled"]; ok {
-		t.Fatal("focus/hydration row must not write TodoIslandEnabled")
-	}
-	if _, ok := sent["MotionGap"]; ok {
-		t.Fatal("top-gap setting must not write the morph gap")
-	}
-	if sent["IslandTopGap"] != 12.0 || sent["IslandDualSatellite"] != true || len(sent["IslandModuleOrder"].([]string)) != 5 {
-		t.Fatalf("native top gap, dual mode or order was not submitted: %#v", sent)
-	}
-	if sent["MotionRadius"] != float64(38) {
-		t.Fatalf("MotionRadius = %#v, want 38", sent["MotionRadius"])
-	}
-	if sent["IslandSizeMode"] != "Classic" {
-		t.Fatalf("IslandSizeMode = %#v", sent["IslandSizeMode"])
-	}
-	if _, ok := sent["aiQuotaConfigure"]; ok {
-		t.Fatal("unchanged AI quota row must not be sent")
-	}
-	if want := "原生设置已应用；音乐和专注可见性保存在控制中心"; a.toast != want {
-		t.Fatalf("toast = %q, want %q", a.toast, want)
-	}
-	raw, err := os.ReadFile(filepath.Join(a.Data, "island-editor.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var saved prefs.IslandEditor
-	if err := json.Unmarshal(raw, &saved); err != nil {
-		t.Fatal(err)
-	}
-	if saved.TopGap != 12 || saved.ExpandedCornerRadius != 38 || !saved.DualSatellite {
-		t.Fatalf("saved preview draft = %+v", saved)
-	}
-}
-
-func TestIslandApply60PreviewOnly(t *testing.T) {
-	a := applyTestApp60(t)
-	commands := []string{}
+	var writes []islandNativeUpdate60
 	a.onCommand = func(name string, value any) {
-		key := ""
-		if payload, ok := value.(map[string]any); ok {
-			key, _ = payload["key"].(string)
-		}
-		commands = append(commands, name+":"+key)
-	}
-	a.applyIsland60()
-	for _, command := range commands {
-		if strings.Contains(command, "TodoIslandEnabled") {
-			t.Fatalf("focus/hydration row wrote %s", command)
-		}
-		if strings.Contains(command, "MotionGap") {
-			t.Fatalf("top-gap preview wrote %s", command)
-		}
-		if strings.Contains(command, "aiQuotaConfigure") {
-			t.Fatalf("unchanged AI quota row wrote %s", command)
+		if name == "update" {
+			p := value.(map[string]any)
+			writes = append(writes, islandNativeUpdate60{key: p["key"].(string), value: p["value"]})
 		}
 	}
-	if !strings.Contains(a.toast, "设置请求已发送") || strings.Contains(a.toast, "原生设置已应用") {
-		t.Fatalf("preview-only toast must not claim application: %q", a.toast)
+
+	a.commitIslandSetting60("HideIslandWhenFullscreen", false)
+	if len(writes) != 1 || writes[0].key != "HideIslandWhenFullscreen" || writes[0].value != false {
+		t.Fatalf("expected immediate pushNative for HideIslandWhenFullscreen=false, got %#v", writes)
+	}
+	if a.readIslandNative60().hideFullscreen {
+		t.Fatal("optimistic live state did not update immediately")
+	}
+	if a.islandUndo60 == nil {
+		t.Fatal("undo snapshot must be recorded after commit")
+	}
+
+	a.undoIsland60()
+	if len(writes) != 2 || writes[1].key != "HideIslandWhenFullscreen" || writes[1].value != true {
+		t.Fatalf("undo did not restore previous value: %#v", writes)
+	}
+	if !a.readIslandNative60().hideFullscreen {
+		t.Fatal("optimistic state not restored after undo")
+	}
+	if a.islandUndo60 != nil {
+		t.Fatal("one-step undo must clear after executing")
 	}
 }
 
-func TestIslandApply60PersistenceFailure(t *testing.T) {
+func TestIslandSliderDebounceCoalescesDragAndFlushesOnRelease(t *testing.T) {
 	a := applyTestApp60(t)
-	if err := os.Mkdir(filepath.Join(a.Data, "island-editor.json"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	a.onRequest = func(name string, value any) (map[string]any, error) {
-		return map[string]any{"success": true}, nil
-	}
-	a.applyIsland60()
-	if !strings.Contains(a.toast, "原生设置已应用") || !strings.Contains(a.toast, "本地预览保存失败") {
-		t.Fatalf("persistence failure toast = %q", a.toast)
-	}
-}
-
-func TestIslandApply60NativeFailure(t *testing.T) {
-	a := applyTestApp60(t)
-	a.onRequest = func(name string, value any) (map[string]any, error) {
-		if payload, ok := value.(map[string]any); ok && payload["key"] == "MotionRadius" {
-			return map[string]any{"success": false}, nil
+	var writes []float64
+	a.onCommand = func(name string, value any) {
+		if name == "update" {
+			p := value.(map[string]any)
+			if p["key"] == "IslandTopGap" {
+				writes = append(writes, p["value"].(float64))
+			}
 		}
-		return map[string]any{"success": true}, nil
 	}
-	a.applyIsland60()
-	if !strings.Contains(a.toast, "展开圆角") || !strings.Contains(a.toast, "本地预览已保存") {
-		t.Fatalf("native failure toast = %q", a.toast)
+
+	a.commitIslandSlider60("IslandTopGap", 8, false)
+	a.commitIslandSlider60("IslandTopGap", 14, false)
+	a.commitIslandSlider60("IslandTopGap", 20, false)
+	if len(writes) != 0 {
+		t.Fatalf("rapid drag ticks should be debounced, got immediate writes %v", writes)
 	}
-	if strings.Contains(a.toast, "原生设置已应用") {
-		t.Fatalf("failure toast claims success: %q", a.toast)
+	a.commitIslandSlider60("IslandTopGap", 20, true)
+	if len(writes) != 1 || writes[0] != 20 {
+		t.Fatalf("release must flush final value immediately, got %v", writes)
+	}
+	time.Sleep(islandSliderDebounceDelay + 30*time.Millisecond)
+	if len(writes) != 1 {
+		t.Fatalf("cancelled debounce timer should not fire after release, got %v", writes)
+	}
+
+	// Undo restores the pre-drag baseline (3), not an intermediate drag value.
+	a.undoIsland60()
+	if len(writes) != 2 || writes[1] != 3 {
+		t.Fatalf("undo after drag should restore baseline 3, got %v", writes)
 	}
 }
 
-func TestIslandApply60QuotaChangePreservesSnapshot(t *testing.T) {
+func TestIslandQuotaInstantCommitAndSnapshotGuard(t *testing.T) {
 	a := applyTestApp60(t)
 	a.State["aiQuota"] = map[string]any{
 		"settings": map[string]any{"enabled": false, "fiveHour": float64(42), "weekly": float64(17), "relayCurrency": "CNY"},
 	}
-	d := a.islandDraft
-	d.modules["quota"] = true
-	d.dirty = true
-	a.islandDraft = d
 	var configured map[string]any
-	a.onRequest = func(name string, value any) (map[string]any, error) {
+	a.onCommand = func(name string, value any) {
 		if name == "aiQuotaConfigure" {
 			configured = value.(map[string]any)
 		}
-		return map[string]any{"success": true}, nil
 	}
-	a.applyIsland60()
-	if configured == nil {
-		t.Fatal("changed AI quota row was not sent")
+	a.commitIslandQuota60(true)
+	if configured == nil || configured["enabled"] != true || configured["fiveHour"] != 42 || configured["weekly"] != 17 || configured["relayCurrency"] != "CNY" {
+		t.Fatalf("quota commit did not preserve thresholds/currency: %#v", configured)
 	}
-	if configured["enabled"] != true {
-		t.Fatalf("enabled = %#v, want true", configured["enabled"])
+	a.undoIsland60()
+	if configured["enabled"] != false {
+		t.Fatalf("undo did not restore quota enabled=false: %#v", configured)
 	}
-	if configured["fiveHour"] != 42 || configured["weekly"] != 17 || configured["relayCurrency"] != "CNY" {
-		t.Fatalf("thresholds/currency were not preserved: %#v", configured)
+
+	// Missing snapshot must block commit without sending.
+	delete(a.State, "aiQuota")
+	configured = nil
+	a.commitIslandQuota60(true)
+	if configured != nil {
+		t.Fatal("quota commit without snapshot must be blocked")
+	}
+	if !strings.Contains(a.toast, "缺少当前设置快照") {
+		t.Fatalf("unexpected toast: %q", a.toast)
 	}
 }
 
-func TestIslandApply60QuotaChangeBlockedWithoutSnapshot(t *testing.T) {
-	cases := []struct {
-		name  string
-		state any
-		want  string
-	}{
-		{"missing", nil, "缺少当前设置快照"},
-		{"incomplete", map[string]any{"settings": map[string]any{"enabled": false}}, "当前设置快照不完整"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			a := applyTestApp60(t)
-			if tc.state == nil {
-				delete(a.State, "aiQuota")
-			} else {
-				a.State["aiQuota"] = tc.state
-			}
-			a.islandDraft = islandDraft60{}
-			a.ensureIslandDraft60()
-			d := a.islandDraft
-			d.modules["quota"] = true
-			d.dirty = true
-			a.islandDraft = d
-			configured := false
-			a.onRequest = func(name string, value any) (map[string]any, error) {
-				if name == "aiQuotaConfigure" {
-					configured = true
-				}
-				return map[string]any{"success": true}, nil
-			}
-			a.applyIsland60()
-			if configured {
-				t.Fatal("quota change without a usable snapshot must not be sent")
-			}
-			if !strings.Contains(a.toast, tc.want) || !strings.Contains(a.toast, "未提交") {
-				t.Fatalf("toast = %q, want %q and unsubmitted", a.toast, tc.want)
-			}
-			if strings.Contains(a.toast, "原生设置已应用") {
-				t.Fatalf("blocked quota change claims success: %q", a.toast)
-			}
-		})
-	}
-}
-
-func TestIslandApply60InFlightGuardAndDirtyRetention(t *testing.T) {
+func TestIslandResetDefaultsCanBeUndone(t *testing.T) {
 	a := applyTestApp60(t)
-	a.islandDraft.dirty = true
-	requestCount := 0
-	nestedAttempted := false
-	a.onRequest = func(name string, value any) (map[string]any, error) {
-		requestCount++
-		if !a.islandApplying {
-			t.Fatal("islandApplying must be true while IPC requests are in flight")
+	a.settings()["IslandTopGap"] = 18.0
+	a.settings()["HideIslandWhenFullscreen"] = false
+	sent := map[string]any{}
+	a.onCommand = func(name string, value any) {
+		if name == "update" {
+			p := value.(map[string]any)
+			sent[p["key"].(string)] = p["value"]
 		}
-		if !a.islandDraft.dirty {
-			t.Fatal("islandDraft.dirty must remain true while IPC requests are in flight")
-		}
-		if !nestedAttempted {
-			nestedAttempted = true
-			// Re-entrant apply call while in flight must be ignored.
-			a.applyIsland60()
-		}
-		return map[string]any{"success": true}, nil
 	}
-	a.applyIsland60()
-	if requestCount != 8 {
-		t.Fatalf("expected 8 IPC requests from single apply sequence, got %d", requestCount)
+	a.resetIslandDefaults60()
+	if sent["IslandTopGap"] != 3.0 || sent["HideIslandWhenFullscreen"] != true || sent["MotionRadius"] != 38.0 {
+		t.Fatalf("reset defaults did not commit expected values: %#v", sent)
 	}
-	if a.islandApplying {
-		t.Fatal("islandApplying must clear after completion")
-	}
-	if a.islandDraft.dirty {
-		t.Fatal("islandDraft.dirty must clear after full success with no newer edit")
+	a.undoIsland60()
+	if sent["IslandTopGap"] != 18.0 || sent["HideIslandWhenFullscreen"] != false {
+		t.Fatalf("undo after reset did not restore previous values: %#v", sent)
 	}
 }
 
-func TestIslandApply60TransportErrorLocalizedAndKeepsDirty(t *testing.T) {
-	a := applyTestApp60(t)
-	a.islandDraft.dirty = true
-	a.onRequest = func(name string, value any) (map[string]any, error) {
-		if payload, ok := value.(map[string]any); ok && payload["key"] == "MotionRadius" {
-			return nil, errors.New("write \\\\.\\pipe\\LyricIsland: i/o timeout")
-		}
-		return map[string]any{"success": true}, nil
-	}
-	a.applyIsland60()
-	if a.islandApplying {
-		t.Fatal("islandApplying must clear after failure")
-	}
-	if !a.islandDraft.dirty {
-		t.Fatal("islandDraft.dirty must remain true after transport failure")
-	}
-	if strings.Contains(a.toast, "i/o timeout") || strings.Contains(a.toast, `\\.\pipe\`) {
-		t.Fatalf("toast leaked raw transport error: %q", a.toast)
-	}
-	if !strings.Contains(a.toast, "展开圆角（请求超时）") {
-		t.Fatalf("toast = %q, want localized timeout failure", a.toast)
-	}
-}
-
-func TestIslandHeader60ApplyingDisablesActions(t *testing.T) {
+func TestIslandHeaderHasUndoAndResetWithoutApply(t *testing.T) {
 	RegisterFonts()
 	a := applyTestApp60(t)
 	a.State["pendingPage"] = ""
-	a.islandApplying = true
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
-	if !tt.HasText("应用中…") {
-		t.Fatalf("expected busy label 应用中… while islandApplying is true, got %v", tt.Texts())
+	if tt.HasText("应用更改") || tt.HasText("应用中…") {
+		t.Fatalf("PageIsland60 must not render 应用更改 button: %v", tt.Texts())
 	}
-	if tt.HasText("应用更改") {
-		t.Fatal("idle label 应用更改 should not render while islandApplying is true")
+	for _, want := range []string{"灵动岛实时预览", "撤销", "重置默认", "概览与模块", "外观与材质", "交互与常驻", "动效与高级"} {
+		if !tt.HasText(want) {
+			t.Fatalf("PageIsland60 missing %q in %v", want, tt.Texts())
+		}
 	}
-	a.islandDraft.topGap = 20
-	if err := tt.Click("重置默认"); err == nil && a.islandDraft.topGap != 20 {
-		t.Fatal("重置默认 must be disabled while islandApplying is true")
+	// Verify music and focus have no preview-only switches.
+	if _, found := tt.Find("音乐与歌词"); found {
+		t.Fatal("music must not render a preview-only toggle switch")
+	}
+	if _, found := tt.Find("专注与计时"); found {
+		t.Fatal("focus must not render a preview-only toggle switch")
+	}
+	for _, nativeMod := range []string{"设备连接与电量", "验证码与消息", "AI 额度监控"} {
+		if _, found := tt.Find(nativeMod); !found {
+			t.Fatalf("native module toggle %q missing", nativeMod)
+		}
+	}
+}
+
+func TestIslandMotionPhysicsCollapsedByDefaultAndNoMiniCopy(t *testing.T) {
+	RegisterFonts()
+	a := applyTestApp60(t)
+	a.State["pendingPage"] = ""
+	a.openIslandSection60(islandSectionMotion)
+	tt := ui.NewTester(a.View, WindowW60, WindowH60)
+	tt.Frame()
+	if !tt.HasText("高级物理参数") {
+		t.Fatal("motion section missing 高级物理参数 disclosure")
+	}
+	if tt.HasText("弹簧刚度") || tt.HasText("弹簧阻尼") {
+		t.Fatal("raw physics knobs must be collapsed by default")
+	}
+	if tt.HasText("Mini") {
+		t.Fatal("retired Mini copy must not appear in motion section")
+	}
+	if err := tt.Click("高级物理参数"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.islandPhysicsExpanded {
+		t.Fatal("clicking 高级物理参数 did not expand disclosure")
+	}
+}
+
+func TestIslandMoveModuleCommitsImmediately(t *testing.T) {
+	a := applyTestApp60(t)
+	var committed []string
+	a.onCommand = func(name string, value any) {
+		if name == "update" {
+			p := value.(map[string]any)
+			if p["key"] == "IslandModuleOrder" {
+				committed, _ = p["value"].([]string)
+			}
+		}
+	}
+	a.moveIslandModule60(0, 2)
+	want := []string{"devices", "verification", "music", "focus", "quota"}
+	if !slices.Equal(committed, want) {
+		t.Fatalf("IslandModuleOrder = %v, want %v", committed, want)
 	}
 }

@@ -277,9 +277,9 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 	innerW := w - pad*2
 	ix := x + pad
 	iy := y + 18
-	heading60(c, "屏幕小条", ix, iy, 15, t.text, innerW-120)
+	heading60(c, "屏幕小条与常驻", ix, iy, 15, t.text, innerW-120)
 	Button60(c, t, "更多设置", x+w-pad-84, iy-4, 84, 26, "更多设置", "", 2, true, func() {
-		a.openSettings(130)
+		a.openIslandSection60(islandSectionInteraction)
 	})
 	iy += 24
 	label60(c, "把一排常用信息放在屏幕上，随时都能看到。", ix, iy, 12, t.secondary, 400, innerW)

@@ -20,21 +20,20 @@ type settingCategory struct {
 	sections   []settingSection
 }
 
-const tabExtensions = 10
+const (
+	tabExtensions       = 10
+	tabWeatherDaily     = 11
+	tabHotkeysReminders = 12
+)
 
 var settingsCategories = []settingCategory{
 	{"通用与窗口", "settings", []settingSection{
-		{4, "启动与窗口", "启动行为、所在城市、快捷键和字体加载。", "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体"},
+		{4, "启动与窗口", "启动行为、开场动画、默认启动页与紧凑尺寸。", "开机 开机启动 问候 开场动画 托盘 关闭 隐藏 启动页 紧凑"},
+		{tabWeatherDaily, "天气与日常", "所在城市、降水降雪提醒与本机用机时长。", "所在城市 城市 天气 降水 降雪 用机时长"},
+		{tabHotkeysReminders, "快捷键与提醒", "一句话快速提醒与全局快捷键设置。", "提醒 快捷键 全局 展开 隐藏 切换"},
 	}},
 	{"控制中心外观", "light_mode", []settingSection{
-		{0, "主题与背景", "选择明暗主题、动态取色与窗口背景。", "颜色 深色 壁纸 背景 莫奈"},
-	}},
-	{"灵动岛", "dialpad", []settingSection{
-		{128, "尺寸与排版", "调整胶囊大小、歌词字号和音乐卡片排版。", "宽度 歌词 迷你 mini 胶囊"},
-		{129, "材质与取色", "设置胶囊和展开卡片的材质与颜色。", "耀光玻璃 亚克力 莫奈 动态取色 透明度"},
-		{130, "交互与提示", "调整常驻、悬停、拖动、手势和系统状态提示。", "托盘 位置 教程 cpu 时间 电量 滑动 全屏 自动隐藏 游戏"},
-		{131, "光效与动效", "调整光效、形变曲线和圆角。", "动画 高光 过渡"},
-		{135, "布局编辑器", "编辑音乐卡片元素，并预览应用到灵动岛的效果。", "播放按钮 自定义 控件 进度条 滑块"},
+		{0, "主题与背景", "选择明暗主题、动态取色与窗口背景。", "颜色 深色 浅色 壁纸 背景 莫奈"},
 	}},
 	{"音乐与歌词", "music_note", []settingSection{
 		{132, "播放器与同步", "选择媒体来源，调整同步偏移。", "浏览器 媒体源 播放器 歌词延时"},
@@ -57,6 +56,22 @@ var settingsCategories = []settingCategory{
 	}},
 }
 
+// islandSectionForTab maps legacy IPC island settings tabs to their new
+// top-level PageIsland60 section index.
+func islandSectionForTab(tab uint8) (int, bool) {
+	switch tab {
+	case 240:
+		return islandSectionOverview, true
+	case 128, 129, TabLayoutEditor:
+		return islandSectionAppearance, true
+	case 130:
+		return islandSectionInteraction, true
+	case 131:
+		return islandSectionMotion, true
+	}
+	return 0, false
+}
+
 func settingLeaf(tab uint8) uint8 {
 	switch tab {
 	case TabRoot, 244:
@@ -71,8 +86,6 @@ func settingLeaf(tab uint8) uint8 {
 		return 8
 	case 245:
 		return 3
-	case 246:
-		return 9
 	}
 	return tab
 }
@@ -117,9 +130,120 @@ type settingsPanelState struct {
 
 func (a *App) centerPage() int {
 	if a.Page == PageSettings {
+		if a.Shell60 {
+			return PageSettings
+		}
 		return a.settingsPanel.returnPage
 	}
 	return a.Page
+}
+
+func (a *App) settingsPalette60() Palette {
+	p := a.Palette
+	t := theme60(&p)
+	s := &p.Scheme
+	if !p.HighContrast {
+		s.Surface, s.Container, s.High, s.SecondaryContainer = t.canvas, t.surface, t.inset, t.control
+		s.OnSurface, s.OnSurfaceVariant, s.OutlineVariant = t.text, t.secondary, t.border
+		s.Primary, s.OnPrimary, s.PrimaryContainer = t.blue, t.onBlue, t.rowActive
+	}
+	return p
+}
+
+// settingsInline60 renders System Settings directly inside content60 so the
+// primary sidebar60 remains visible without a full-screen dialog overlay.
+func (a *App) settingsInline60(c *ui.Context, t *tokens60, w, h float32) {
+	p := a.settingsPalette60()
+	state := &a.settingsPanel
+	category, section := settingLocation(settingLeaf(a.SettingsTab))
+	group := settingsCategories[category]
+
+	navW := min(float32(196), max(float32(160), w*0.24))
+	card60(c, t, 0, 0, navW, h, 14)
+	a.settingsInlineNav60(c, t, navW, h, category)
+
+	x := navW + 20
+	bodyW := max(float32(240), w-x)
+	top := float32(4)
+	heading60(c, group.name, x, top, 16, t.text, bodyW)
+	label60(c, section.detail, x, top+26, 12, t.secondary, 400, bodyW)
+	top += 50
+	if len(group.sections) > 1 {
+		top = a.settingsSubcategories(c, t, group.sections, section.tab, x, top, bodyW) + 12
+	}
+	bodyBottom := h
+	if section.tab == tabExtensions {
+		bodyBottom = h - extensionFooterHeight
+	}
+	ui.Scroll(c).Key("settings-body-" + strconv.Itoa(int(section.tab))).Absolute().Left(x - 3).Top(top).
+		Width(bodyW + 6).Height(max(0, bodyBottom-top)).Scrollbars(false).TrackScroll(&state.scroll).
+		Label("设置选项").Children(func() {
+		ui.Box(c).Width(bodyW + 6).Height(state.bodyHeight).Children(func() {
+			height := a.settingsBody(c, &p, section.tab, 3, 4, bodyW-6) + 16
+			if state.bodyHeight != height {
+				state.bodyHeight = height
+				c.AnimationFrame()
+			}
+		})
+	})
+	if section.tab == tabExtensions {
+		a.extensionFooter(c, t, x, bodyBottom, bodyW)
+	}
+}
+
+func (a *App) settingsInlineNav60(c *ui.Context, t *tokens60, w, h float32, active int) {
+	state := &a.settingsPanel
+	ui.Box(c).Absolute().Left(10).Top(12).Width(w-20).Height(32).Radius(8).
+		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
+	icon60(c, "search", 19, 20, 15, t.secondary).IgnoreInput(true)
+	old := state.query
+	ui.TextInputBase(c, &state.query).Absolute().Left(40).Top(19).Width(w-56).Height(19).FixedLineHeight(19).
+		Placeholder("搜索设置").Font(textFamily60("搜索设置")).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).
+		Border(0, ui.Transparent).Label("搜索设置").OnTextKey(func(k ui.TextKey) bool {
+		if k.Mods != 0 || k.Key != ui.KeyEnter {
+			return false
+		}
+		query := strings.TrimSpace(k.Text())
+		if matches := a.searchSettings(query, nil); query != "" && len(matches) != 0 {
+			a.openSettings(matches[0])
+			return true
+		}
+		return false
+	})
+	if old != state.query {
+		state.navScroll = ui.ScrollState{}
+	}
+	query := strings.TrimSpace(state.query)
+	const top = float32(56)
+	ui.Scroll(c).Key("settings-navigation").Absolute().Left(10).Top(top).Width(w - 20).Height(max(0, h-top-10)).
+		Scrollbars(false).TrackScroll(&state.navScroll).Label("设置分类").Children(func() {
+		if query == "" {
+			ui.Box(c).Width(w - 20).Height(float32(len(settingsCategories)) * sidebarPitch60).Children(func() {
+				for i, category := range settingsCategories {
+					tab := category.sections[0].tab
+					a.settingsNavItem(c, t, "设置分类 "+category.name, category.name, category.icon, w-20, float32(i)*sidebarPitch60, i == active, func() {
+						if i != active {
+							a.openSettings(tab)
+						}
+					})
+				}
+			})
+			return
+		}
+		var buffer [24]uint8
+		matches := a.searchSettings(query, buffer[:0])
+		if len(matches) == 0 {
+			label60(c, "没有匹配的设置", 6, 6, 13, t.secondary, 400, w-32)
+			return
+		}
+		ui.Box(c).Width(w - 20).Height(float32(len(matches)) * sidebarPitch60).Children(func() {
+			for i, tab := range matches {
+				category, section := settingLocation(tab)
+				a.settingsNavItem(c, t, "设置搜索结果 "+section.name, section.name, settingsCategories[category].icon,
+					w-20, float32(i)*sidebarPitch60, false, func() { a.openSettings(tab) })
+			}
+		})
+	})
 }
 
 func (a *App) closeSettings() {

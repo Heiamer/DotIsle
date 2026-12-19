@@ -26,7 +26,8 @@ type layoutPreviewKey struct {
 }
 
 func (a *App) onLayoutEditor() bool {
-	return a.Page == PageSettings && a.SettingsTab == TabLayoutEditor
+	return (a.Page == PageIsland60 && a.islandSection60 == islandSectionAppearance) ||
+		(a.Page == PageSettings && a.SettingsTab == TabLayoutEditor)
 }
 
 func (a *App) releaseLayoutPreview() {

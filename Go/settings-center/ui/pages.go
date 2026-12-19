@@ -2,8 +2,6 @@ package ui
 
 func settingsHubName(tab uint8) string {
 	switch tab {
-	case 9:
-		return "模块管理"
 	case 135:
 		return "灵动岛布局编辑器"
 	case 0:
@@ -15,7 +13,7 @@ func settingsHubName(tab uint8) string {
 	case 3:
 		return "关于与更新"
 	case 4:
-		return "启动、窗口与字体"
+		return "启动与窗口"
 	case 5:
 		return "设备连接提醒"
 	case 6:
@@ -24,6 +22,10 @@ func settingsHubName(tab uint8) string {
 		return "按应用提醒"
 	case 8:
 		return "计时与待办偏好"
+	case tabWeatherDaily:
+		return "天气与日常"
+	case tabHotkeysReminders:
+		return "快捷键与提醒"
 	case 128:
 		return "灵动岛尺寸与排版"
 	case 129:
@@ -34,10 +36,6 @@ func settingsHubName(tab uint8) string {
 		return "光效、动效与圆角"
 	case 132:
 		return "播放器与同步"
-	case 133:
-		return "播放进度条"
-	case 134:
-		return "播放按钮主题"
 	}
 	return "设置"
 }

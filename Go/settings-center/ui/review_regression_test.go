@@ -65,7 +65,7 @@ func TestRepeatedPendingPageAfterAcknowledgement(t *testing.T) {
 	a.Page = PageTodos
 	a.ApplyPacket(map[string]any{"pendingPage": nil}, true, "")
 	a.ApplyPacket(map[string]any{"pendingPage": "island"}, true, "")
-	if a.Page != PageSettings || a.SettingsTab != TabIslandFirst {
+	if a.Page != PageIsland60 || a.islandSection60 != islandSectionOverview {
 		t.Fatal("a repeated tray request must reopen its destination after pageSeen")
 	}
 }

@@ -37,24 +37,45 @@ func TestSettingsSingletonSearchAndTwoLevels(t *testing.T) {
 	if a.SettingsTab != 1 || !tt.HasText("当前歌词柔光") {
 		t.Fatal("search did not open the leaf")
 	}
+	// Legacy island tab 130 redirects directly to PageIsland60 interaction section.
 	a.openSettings(130)
 	tt.Frame()
-	if a.SettingsTab != 130 || a.centerPage() != PageNotifications {
-		t.Fatal("deep link did not reuse the panel")
+	if a.Page != PageIsland60 || a.islandSection60 != islandSectionInteraction {
+		t.Fatalf("legacy tab 130 routed to page=%d section=%d, want PageIsland60 interaction", a.Page, a.islandSection60)
 	}
-	tt.Key(0, ui.KeyEscape)
+}
+
+func TestSettingsInlineInShell60KeepsSidebarVisible(t *testing.T) {
+	RegisterFonts()
+	a := newTestApp(t)
+	a.Shell60 = true
+	a.State["pendingPage"] = ""
+	a.openSettings(TabRoot)
+	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
-	if a.Page != PageNotifications {
-		t.Fatal("Escape closed a nested panel instead of returning")
+	if !tt.HasText("灵动岛") || !tt.HasText("概览") || !tt.HasText("系统设置") {
+		t.Fatalf("primary sidebar60 must remain visible on PageSettings: %v", tt.Texts())
 	}
 	if _, found := tt.Find("关闭设置"); found {
-		t.Fatal("another settings panel remained open")
+		t.Fatal("Shell60 PageSettings must render inline without modal close button")
+	}
+	if _, found := tt.Find("设置分类 灵动岛"); found {
+		t.Fatal("灵动岛 category must not appear in System Settings")
+	}
+	if !tt.HasText("启动与窗口") || !tt.HasText("天气与日常") || !tt.HasText("快捷键与提醒") {
+		t.Fatalf("General & Window must expose focused subcategories: %v", tt.Texts())
+	}
+	if tt.HasText("Rossela") || tt.HasText("界面主题") || tt.HasText("字体作用范围") {
+		t.Fatalf("启动与窗口 must not contain Rossela copy or duplicate theme/font controls: %v", tt.Texts())
 	}
 }
 
 func TestSettingsRoutesAreUniqueAndReachable(t *testing.T) {
 	seen := map[uint8]bool{}
 	for _, category := range settingsCategories {
+		if category.name == "灵动岛" {
+			t.Fatal("灵动岛 category must be removed from settingsCategories")
+		}
 		for _, section := range category.sections {
 			if seen[section.tab] {
 				t.Fatalf("tab %d belongs to multiple categories", section.tab)
@@ -62,17 +83,31 @@ func TestSettingsRoutesAreUniqueAndReachable(t *testing.T) {
 			seen[section.tab] = true
 		}
 	}
-	for tab := uint8(0); tab <= 8; tab++ {
+	for _, tab := range []uint8{0, 1, 2, 3, 4, 5, 6, 7, 8, tabExtensions, tabWeatherDaily, tabHotkeysReminders, 132} {
 		if !seen[tab] {
 			t.Fatalf("missing settings tab %d", tab)
 		}
 	}
-	if seen[9] {
-		t.Fatal("module management tab must stay hidden")
+	for _, removed := range []uint8{9, 128, 129, 130, 131, 133, 134, 135} {
+		if seen[removed] {
+			t.Fatalf("removed or relocated tab %d must not remain in settingsCategories", removed)
+		}
 	}
-	for _, tab := range []uint8{128, 129, 130, 131, 132, 135} {
-		if !seen[tab] {
-			t.Fatalf("missing island tab %d", tab)
+	// Verify all legacy IPC island tab routes redirect to PageIsland60 sections.
+	legacy := map[uint8]int{
+		240: islandSectionOverview,
+		128: islandSectionAppearance,
+		129: islandSectionAppearance,
+		130: islandSectionInteraction,
+		131: islandSectionMotion,
+		135: islandSectionAppearance,
+	}
+	for tab, wantSection := range legacy {
+		a := newTestApp(t)
+		a.Shell60 = true
+		a.openSettings(tab)
+		if a.Page != PageIsland60 || a.islandSection60 != wantSection {
+			t.Fatalf("openSettings(%d) -> page=%d section=%d, want PageIsland60/%d", tab, a.Page, a.islandSection60, wantSection)
 		}
 	}
 }

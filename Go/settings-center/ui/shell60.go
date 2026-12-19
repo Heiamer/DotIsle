@@ -134,26 +134,20 @@ func (a *App) view60(c *ui.Context) {
 		opaqueOpening := a.prepareOpening(c)
 		if !opaqueOpening {
 			page := ui.Box(c).Key("page-surface-60").Absolute().Left(0).Top(0).Width(w).Height(h)
-			if a.Page == PageSettings {
-				page.IgnoreInput(true).AccessHidden(true).Disabled(true).DimDisabled(false)
-			}
 			page.Children(func() {
 				ui.Box(c).Fill().Background(Col(t.canvas)).IgnoreInput(true)
-				if a.Page != PageSettings {
-					a.sidebar60(c, &t, w, h)
-					a.header60(c, &t, w, h)
-					bannerOffset := float32(0)
-					if st, showBanner := a.healthBannerVisible60(); showBanner {
-						bannerW := w - contentX60 - contentEnd60
-						a.healthBanner60(c, &t, contentX60, contentTop60, bannerW, st)
-						bannerOffset = healthBannerHeight60 + healthBannerGap60
-					}
-					a.content60(c, &t, w, h, bannerOffset)
+				a.sidebar60(c, &t, w, h)
+				a.header60(c, &t, w, h)
+				bannerOffset := float32(0)
+				if st, showBanner := a.healthBannerVisible60(); showBanner {
+					bannerW := w - contentX60 - contentEnd60
+					a.healthBanner60(c, &t, contentX60, contentTop60, bannerW, st)
+					bannerOffset = healthBannerHeight60 + healthBannerGap60
 				}
+				a.content60(c, &t, w, h, bannerOffset)
 			})
 		}
 		if !opaqueOpening {
-			a.settingsPanelView(c, w, h)
 			a.dialogViews(c, w, h)
 			if a.Page == PageFocus60 || a.Page == PageFocus || a.Page == PageTodos {
 				a.focusDialogs(c)
@@ -258,7 +252,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	// Resident island status, bottom-left (live health badge, opens error drawer).
 	st := a.healthStatus60()
 	dotColor := st.semanticColor(t)
-	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY-10).Width(174).Height(28).
+	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY - 10).Width(174).Height(28).
 		Radius(8).Label(st.label).Cursor(ui.CursorPointer)
 	if statusBtn.Hovered() {
 		statusBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
@@ -347,9 +341,7 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y float3
 func (a *App) header60(c *ui.Context, t *tokens60, w, h float32) {
 	// Drag strip sits under the controls; later children win input.
 	dragY := float32(0)
-	if a.Page != PageSettings {
-		ui.Box(c).Absolute().Left(sidebarW60).Top(dragY).Width(w - sidebarW60).Height(62).DragWindow()
-	}
+	ui.Box(c).Absolute().Left(sidebarW60).Top(dragY).Width(w - sidebarW60).Height(62).DragWindow()
 	page := a.Page
 	title, subtitle := a.title60(page)
 	heading60(c, title, contentX60, 23, 17, t.text, 360)
@@ -384,7 +376,7 @@ func (a *App) title60(page int) (string, string) {
 	case PageHome, PageOverview60:
 		return "概览", date
 	case PageIsland60:
-		return "灵动岛", "独立悬浮形态与模块编排"
+		return "灵动岛", "所有更改即时生效"
 	case PageFocus60, PageFocus, PageTodos:
 		total := len(a.todayTodos60())
 		return "专注与待办", fmt.Sprintf("今日 %d 项任务待推进", total)
@@ -516,6 +508,14 @@ func (a *App) content60(c *ui.Context, t *tokens60, w, h, bannerOffset float32) 
 	a.contentMounted = true
 	body.Clip()
 	body.Children(func() {
+		if base == PageSettings {
+			a.settingsInline60(c, t, bodyW, clipBottom-clipTop)
+			return
+		}
+		if base == PageIsland60 {
+			a.island60Workspace(c, t, bodyW, clipBottom-clipTop)
+			return
+		}
 		scroller := ui.Scroll(c).Scrollbars(false).Fill().TrackScroll(&a.Scroll[base])
 		scroller.Children(func() {
 			page := ui.Box(c).FillWidth().Height(a.contentH[base])
