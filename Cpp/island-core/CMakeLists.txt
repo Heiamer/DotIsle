@@ -62,8 +62,12 @@ if(BUILD_TESTING)
   target_link_libraries(activity_test PRIVATE island_host)
   add_dependencies(activity_test dotisle_core)
   add_test(NAME activities COMMAND activity_test)
+  add_executable(accessible_palette_test tests/accessible_palette_test.cpp)
+  target_include_directories(accessible_palette_test PRIVATE src)
+  add_test(NAME accessible_palette COMMAND accessible_palette_test)
   add_executable(persistent_test tests/persistent_test.cpp src/persistent.cpp)
   target_include_directories(persistent_test PRIVATE include)
+  add_dependencies(persistent_test accessible_palette_test)
   add_test(NAME persistent COMMAND persistent_test)
   add_executable(clipboard_test tests/clipboard_test.cpp src/clipboard.cpp)
   target_include_directories(clipboard_test PRIVATE include)
@@ -72,10 +76,50 @@ if(BUILD_TESTING)
   target_include_directories(idle_and_taskbar_test PRIVATE include src)
   target_link_libraries(idle_and_taskbar_test PRIVATE dwmapi shell32 user32 gdi32 psapi)
   add_test(NAME idle_and_taskbar COMMAND idle_and_taskbar_test)
+  add_executable(updater_security_test tests/updater_security_test.cpp)
+  target_include_directories(updater_security_test PRIVATE src)
+  target_link_libraries(updater_security_test PRIVATE bcrypt)
+  add_test(NAME updater_security COMMAND updater_security_test)
+  add_executable(consent_test tests/consent_test.cpp "${resources}")
+  target_include_directories(consent_test PRIVATE src)
+  target_link_libraries(consent_test PRIVATE island_host)
+  add_test(NAME consent COMMAND consent_test)
 endif()
 
 file(GLOB fonts CONFIGURE_DEPENDS "${assets}/Fonts/GoogleSansFlex-*.ttf")
-set(symbols "${assets}/MaterialSymbols/play_arrow.svg" "${assets}/MaterialSymbols/pause.svg" "${assets}/MaterialSymbols/skip_previous.svg" "${assets}/MaterialSymbols/skip_next.svg")
+set(symbols
+  "${assets}/MaterialSymbols/play_arrow.svg"
+  "${assets}/MaterialSymbols/pause.svg"
+  "${assets}/MaterialSymbols/skip_previous.svg"
+  "${assets}/MaterialSymbols/skip_next.svg"
+  "${assets}/MaterialSymbols/battery_full.svg"
+  "${assets}/MaterialSymbols/calendar_today.svg"
+  "${assets}/MaterialSymbols/chat_bubble.svg"
+  "${assets}/MaterialSymbols/check.svg"
+  "${assets}/MaterialSymbols/code.svg"
+  "${assets}/MaterialSymbols/description.svg"
+  "${assets}/MaterialSymbols/download.svg"
+  "${assets}/MaterialSymbols/error.svg"
+  "${assets}/MaterialSymbols/favorite.svg"
+  "${assets}/MaterialSymbols/folder.svg"
+  "${assets}/MaterialSymbols/home.svg"
+  "${assets}/MaterialSymbols/info.svg"
+  "${assets}/MaterialSymbols/link.svg"
+  "${assets}/MaterialSymbols/lock.svg"
+  "${assets}/MaterialSymbols/mail.svg"
+  "${assets}/MaterialSymbols/music_note.svg"
+  "${assets}/MaterialSymbols/notifications.svg"
+  "${assets}/MaterialSymbols/partly_cloudy_day.svg"
+  "${assets}/MaterialSymbols/progress_activity.svg"
+  "${assets}/MaterialSymbols/refresh.svg"
+  "${assets}/MaterialSymbols/rocket_launch.svg"
+  "${assets}/MaterialSymbols/settings.svg"
+  "${assets}/MaterialSymbols/star.svg"
+  "${assets}/MaterialSymbols/stop.svg"
+  "${assets}/MaterialSymbols/sync.svg"
+  "${assets}/MaterialSymbols/timer.svg"
+  "${assets}/MaterialSymbols/upload.svg"
+  "${assets}/MaterialSymbols/warning.svg")
 add_custom_target(island_assets
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Fonts"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${fonts} "${assets}/Fonts/NotoSansSC.ttf" "${assets}/Fonts/NotoSansJP.ttf" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Fonts"

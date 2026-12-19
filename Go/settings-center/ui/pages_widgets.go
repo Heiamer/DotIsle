@@ -16,13 +16,20 @@ import (
 // names; kind is the serde camelCase value used in the widgetAdd payload.
 type widgetLibraryEntry struct{ kind, label string }
 
-// widgetLibraryState holds page-local search and selection state. It lives outside
+const (
+	widgetTabActive  = 0 // 已摆放组件
+	widgetTabGallery = 1 // 组件库
+)
+
+// widgetLibraryState holds page-local search, tab, and selection state. It lives outside
 // App.State because TextInput needs a stable string pointer across state packets.
 type widgetLibraryState struct {
-	query    string
-	selected string
-	previews map[widgetPreviewKey]widgetPreviewResult
-	pending  bool
+	query     string
+	selected  string
+	previews  map[widgetPreviewKey]widgetPreviewResult
+	pending   bool
+	tab       int
+	tabChosen bool
 }
 
 func (a *App) widgetLibraryState() *widgetLibraryState {
@@ -30,6 +37,30 @@ func (a *App) widgetLibraryState() *widgetLibraryState {
 		a.widgetLibrary = &widgetLibraryState{}
 	}
 	return a.widgetLibrary
+}
+
+// widgetLibraryTab resolves the active Desktop Widgets tab. On first visit it
+// defaults to Active when at least one widget is placed, or Gallery when empty.
+func (a *App) widgetLibraryTab() int {
+	state := a.widgetLibraryState()
+	if !state.tabChosen {
+		if a.widgetCount() > 0 {
+			state.tab = widgetTabActive
+		} else {
+			state.tab = widgetTabGallery
+		}
+		state.tabChosen = true
+	}
+	return state.tab
+}
+
+func (a *App) setWidgetLibraryTab(tab int) {
+	if tab != widgetTabActive && tab != widgetTabGallery {
+		tab = widgetTabGallery
+	}
+	state := a.widgetLibraryState()
+	state.tab = tab
+	state.tabChosen = true
 }
 
 // widgetKindLabel returns the Chinese display name for a kind key.
@@ -162,7 +193,7 @@ func widgetLibraryOpacityValue(fraction float64) float64 {
 	return 0.05 + clamp01(fraction)*0.95
 }
 
-// widgetCategoryOf 将 26 种组件归入 A4 小组件库的四个筛选胶囊。
+// widgetCategoryOf 将所有桌面组件归入小组件库的三个分类。
 func widgetCategoryOf(kind string) string {
 	switch kind {
 	case "calendar", "todos", "focus", "today", "schedule", "anniversary", "focusStats", "screenTime", "clock", "worldClock", "weather", "yearProgress", "pomodoro", "habitTracker", "countdown", "waterGoal", "clipboard", "miniCalendar":
@@ -173,6 +204,20 @@ func widgetCategoryOf(kind string) string {
 		return "硬件与性能"
 	}
 	return "全部"
+}
+
+// widgetCategoryCount returns the live count of widget kinds in the given category.
+func widgetCategoryCount(category string) int {
+	if category == "全部" {
+		return len(widgetKindLabels)
+	}
+	n := 0
+	for _, entry := range widgetKindLabels {
+		if widgetCategoryOf(entry.kind) == category {
+			n++
+		}
+	}
+	return n
 }
 
 func (a *App) widgetLibraryCategory() string { return a.widgetLibraryValue("_category", "全部") }
@@ -304,32 +349,36 @@ func widgetSizeGrid(size string) string {
 	return "4×2"
 }
 
-// widgetLibraryPanel 复刻 A4「控制中心 · 桌面小组件库」顶部控制区：
-// 分类胶囊、Apple 16px 尺寸规格、两档材质与透明度滑杆、添加到桌面。
+// widgetLibraryPanel renders the compact 136px gallery toolbar:
+// Row 1: dynamic category chips + search input.
+// Row 2: compact size pills + single inline material toggle + opacity slider.
 func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	t := theme60(p)
-	const panelH float32 = 312
+	const panelH float32 = 136
+	const pad float32 = 24
 	card60(c, &t, x, y, w, panelH, themes.RadiusCard60)
-	heading60(c, "桌面小组件库", x+24, y+18, 17, t.text, w-340)
-	// 真实搜索：中文名称与 kind 键都参与匹配；字段固定在卡片右缘内，窄宽度时收缩。
-	searchW := widgetLibrarySearchWidth(w)
-	searchX := x + w - 24 - searchW
-	ui.Box(c).Absolute().Left(searchX).Top(y+16).Width(searchW).Height(34).Radius(themes.RadiusControl60).
-		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
-	c.Key("wl-search")
-	ui.TextInputBase(c, &a.widgetLibraryState().query).
-		Absolute().Left(searchX+14).Top(y+24).Width(searchW-28).Height(18).FixedLineHeight(18).
-		Label("搜索组件").Font(UIFont).FontSize(12).TextColor(Col(t.text)).
-		Placeholder("搜索组件名称或 kind").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
 
+	innerW := max(float32(0), w-pad*2)
+
+	// Row 1: dynamic category chips on the left, search field anchored on the right.
 	categories := []struct {
 		key, label string
 	}{
-		{"全部", "全部 (26)"},
-		{"效率与日程", "效率与日程"},
-		{"音乐与桌搭", "音乐与桌搭"},
-		{"硬件与性能", "硬件与性能"},
+		{"全部", fmt.Sprintf("全部 (%d)", widgetCategoryCount("全部"))},
+		{"效率与日程", fmt.Sprintf("效率与日程 (%d)", widgetCategoryCount("效率与日程"))},
+		{"音乐与桌搭", fmt.Sprintf("音乐与桌搭 (%d)", widgetCategoryCount("音乐与桌搭"))},
+		{"硬件与性能", fmt.Sprintf("硬件与性能 (%d)", widgetCategoryCount("硬件与性能"))},
 	}
+	searchW := widgetLibrarySearchWidth(w)
+	const chipBase float32 = 98 + 136*3
+	const chipGaps float32 = 8 * 3
+	const row1Gap float32 = 12
+	if innerW < chipBase+chipGaps+row1Gap+searchW {
+		if capW := innerW * 0.28; capW < searchW {
+			searchW = max(float32(140), capW)
+		}
+	}
+	catW := min(chipBase+chipGaps, max(float32(0), innerW-searchW-row1Gap))
 	catLabels := make([]string, len(categories))
 	catSelected := 0
 	currentCat := a.widgetLibraryCategory()
@@ -339,107 +388,98 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 			catSelected = i
 		}
 	}
-	catW := min(w-48, (108+126*3)*widgetLibraryCategoryScale(w)+24)
-	segmented60(c, &t, catLabels, x+24, y+62, catW, 32, catSelected, func(i int) {
+	segmented60(c, &t, catLabels, x+pad, y+17, catW, 32, catSelected, func(i int) {
 		a.setWidgetLibraryValue("_category", categories[i].key)
 	})
 
-	// Resolve the explicit selection against what is visible after the category
-	// and query filters; an empty result clears it so Add cannot add a hidden kind.
-	entries := a.widgetLibraryEntries()
-	selectedKind, hasSelection := a.widgetLibrarySelectedKind(entries)
-	selectedLabel := "未选择组件"
-	if hasSelection {
-		selectedLabel = "已选：" + widgetKindLabel(selectedKind)
+	searchX := x + w - pad - searchW
+	searchShell := ui.Box(c).Key("wl-search-shell").Absolute().Left(searchX).Top(y+16).Width(searchW).Height(34).Radius(themes.RadiusControl60).
+		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
+	c.Key("wl-search")
+	searchInput := ui.TextInputBase(c, &a.widgetLibraryState().query).
+		Absolute().Left(searchX+14).Top(y+24).Width(searchW-28).Height(18).FixedLineHeight(18).
+		Label("搜索组件").Font(UIFont).FontSize(12).TextColor(Col(t.text)).
+		Placeholder("搜索组件名称").Background(ui.Transparent).Border(0, ui.Transparent)
+	applyRecessedInputFocusRing(&searchShell, &searchInput, tokens60FocusRingColor(&t), false)
+
+	// Hairline divider between Row 1 and Row 2.
+	rule60(c, &t, x+pad, y+64, innerW)
+
+	// Row 2: compact size pills, single inline material toggle, and opacity slider.
+	narrow := w < 760
+	rx := x + pad
+	if !narrow {
+		label60(c, "尺寸", rx, y+90, 12, t.secondary, 600, 32)
+		rx += 38
 	}
-
-	colGap := float32(26)
-	leftW := (w - 48 - colGap) / 2
-	rightX := x + 24 + leftW + colGap
-	rightW := w - 24 - (rightX - x)
-
-	heading60(c, "尺寸规格（Apple 半格网格 · R38）", x+24, y+106, 12, t.text, leftW)
-	cardW := (leftW - 20) / 3
+	sizeWidths := [3]float32{64, 64, 80}
+	sizeGap := float32(6)
+	if narrow {
+		sizeWidths = [3]float32{52, 52, 64}
+		sizeGap = 4
+	}
+	sizeLabels := make([]string, len(widgetSizes))
+	sizeSel := 0
+	curSize := a.widgetLibrarySize()
 	for i, sz := range widgetSizes {
-		sz := sz
-		bx := x + 24 + float32(i)*(cardW+10)
-		by := y + 128
-		selected := a.widgetLibrarySize() == sz.key
-		cardBg := t.inset
-		if selected {
-			cardBg = t.rowActive
+		sizeLabels[i] = sz.label + " " + widgetSizeGrid(sz.key)
+		if curSize == sz.key {
+			sizeSel = i
 		}
-		card := ui.ButtonBase(c).Key("wl-size-" + sz.key).Absolute().Left(bx).Top(by).Width(cardW).Height(80).
-			Radius(themes.RadiusControl60).Background(Col(cardBg)).Label(sz.label + " " + widgetSizeGrid(sz.key)).Cursor(ui.CursorPointer)
-		if selected {
-			card.Border(1.5, Col(t.blue))
-		} else {
-			card.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
-		}
-		if card.Clicked() {
-			a.setWidgetLibraryValue("_defaultSize", sz.key)
-			a.setWidgetLibraryValue("_sizeOverride", "1")
-		}
-		card.Children(func() {
-			pw, ph := float32(34), float32(34)
-			if sz.key == "medium" {
-				pw, ph = 62, 30
-			} else if sz.key == "large" {
-				pw, ph = 44, 44
-			}
-			previewBorder := AlphaCol(t.spec.BorderSurface.RGB, max(t.spec.BorderSurface.Alpha, 0.16))
-			if selected {
-				previewBorder = AlphaCol(t.blue, 0.45)
-			}
-			ui.Box(c).Absolute().Left((cardW-pw)/2).Top(12).Width(pw).Height(ph).Radius(themes.RadiusTag60).
-				Background(Col(t.surface)).Border(1, previewBorder).IgnoreInput(true)
-			weight := 400
-			if selected {
-				weight = 500
-			}
-			centered60(c, sz.label+" "+widgetSizeGrid(sz.key), 0, 54, cardW, 20, 12,
-				boolColor(selected, t.blue, t.secondary), weight).IgnoreInput(true)
-		})
 	}
+	sizeTotalW := sizeWidths[0] + sizeWidths[1] + sizeWidths[2] + sizeGap*2
+	segmented60(c, &t, sizeLabels, rx, y+82, sizeTotalW, 32, sizeSel, func(i int) {
+		a.setWidgetLibraryValue("_defaultSize", widgetSizes[i].key)
+		a.setWidgetLibraryValue("_sizeOverride", "1")
+	})
+	rx += sizeTotalW
 
-	opacity := a.widgetLibraryOpacity()
-	heading60(c, fmt.Sprintf("材质与透明度 (%d%%)", int(math.Round(opacity*100))), rightX, y+106, 12, t.text, rightW)
+	matGap := float32(16)
+	matW := float32(196)
+	if narrow {
+		matGap = 8
+		matW = 160
+	}
+	rx += matGap
 	matLabels := make([]string, len(widgetMaterials))
-	matSelected := 0
-	currentMat := a.widgetLibraryMaterial()
+	matIdx := 0
+	curMat := a.widgetLibraryMaterial()
 	for i, mat := range widgetMaterials {
 		matLabels[i] = mat.label
-		if currentMat == mat.key {
-			matSelected = i
+		if mat.key == curMat {
+			matIdx = i
 		}
 	}
-	segmented60(c, &t, matLabels, rightX, y+128, rightW, 34, matSelected, func(i int) {
-		a.setWidgetLibraryValue("_material", widgetMaterials[i].key)
+	segmented60(c, &t, matLabels, rx, y+82, matW, 32, matIdx, func(idx int) {
+		if idx >= 0 && idx < len(widgetMaterials) {
+			a.setWidgetLibraryValue("_material", widgetMaterials[idx].key)
+		}
 	})
+	rx += matW + matGap
+
+	opacity := a.widgetLibraryOpacity()
+	opacityText := fmt.Sprintf("透明度 %d%%", int(math.Round(opacity*100)))
+	labelW := float32(82)
+	if narrow {
+		labelW = 72
+	}
+	availOpacity := (x + w - pad) - rx
+	sliderW := min(float32(180), max(float32(64), availOpacity-labelW-8))
+	sliderX := x + w - pad - sliderW
+	labelX := sliderX - labelW - 8
+	if labelX < rx {
+		labelX = rx
+		sliderX = labelX + labelW + 6
+		sliderW = max(float32(56), (x+w-pad)-sliderX)
+	}
+	label60(c, opacityText, labelX, y+90, 12, t.secondary, 600, labelW)
 	// The Slider works in 0..1 fractions; the committed 5..100% value and this
 	// callback are exact inverse mappings so the thumb does not move next frame.
-	slider60(c, &t, "WidgetLibraryOpacity", rightX, y+172, rightW-48, 26,
+	slider60(c, &t, "WidgetLibraryOpacity", sliderX, y+85, sliderW, 26,
 		widgetLibraryOpacityFraction(opacity), 0, 1, func(fraction float64) {
 			a.setWidgetLibraryValue("_opacity", fmt.Sprintf("%.2f", widgetLibraryOpacityValue(fraction)))
 		})
-	rightLabel60(c, fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rightX+rightW-44, y+176, 44, 12, t.secondary, true)
 
-	rule60(c, &t, x+24, y+panelH-66, w-48)
-	label60(c, "右键编辑数值与外观，拖动可调整位置", x+24, y+panelH-38, 12, t.secondary, 400, w-260)
-	if w >= 560 {
-		label60(c, selectedLabel, x+w-24-132-12-160, y+panelH-38, 12, t.secondary, 400, 160)
-	}
-	Button60(c, &t, "+ 添加到桌面", x+w-24-132, y+panelH-50, 132, 34, "+ 添加到桌面", "", 0,
-		a.widgetLibraryCanAdd(hasSelection), func() {
-			kind, ok := a.widgetLibrarySelectedKind(a.widgetLibraryEntries())
-			if !ok {
-				return
-			}
-			a.command("widgetAdd", map[string]any{
-				"kind": kind, "size": a.widgetLibrarySize(), "style": "original",
-				"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
-			})
-		})
 	return y + panelH
 }
 
@@ -449,65 +489,6 @@ func boolColor(flag bool, a, b uint32) uint32 {
 		return a
 	}
 	return b
-}
-
-func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	t := theme60(p)
-	heading60(c, "两档材质对比", x, y, 14, t.text, w)
-	label60(c, "切换下方组件的预览外观。", x, y+24, 12, t.secondary, 400, w)
-	top := y + 44
-	stageH := float32(122)
-	pad := float32(0)
-	cardW := (w - pad*2 - 12) / 2
-	cardTop := top + 10
-	cardH := float32(102)
-	darkSpec := themes.Tokens60(true)
-	lightSpec := themes.Tokens60(false)
-	type swatch struct {
-		mat      string
-		bg, line ui.Color
-		ink, sub uint32
-	}
-	swatches := []swatch{
-		{"solidDark", Col(darkSpec.BgSurface), AlphaCol(darkSpec.BorderSurface.RGB, 0.12), darkSpec.TextPrimary, darkSpec.TextSecondary},
-		{"solidLight", Col(lightSpec.BgSurface), AlphaCol(lightSpec.BorderSurface.RGB, 0.10), lightSpec.TextPrimary, lightSpec.TextSecondary},
-	}
-	for i, sw := range swatches {
-		sw := sw
-		bx := x + pad + float32(i)*(cardW+12)
-		on := a.widgetLibraryMaterial() == sw.mat
-		btn := ui.ButtonBase(c).Key("wl-showcase-" + sw.mat).Absolute().Left(bx).Top(cardTop).Width(cardW).Height(cardH).
-			Radius(14).Background(sw.bg).Cursor(ui.CursorPointer).Label("切换材质 " + widgetMaterialLabel(sw.mat))
-		if on {
-			btn.Border(2, Col(t.blue))
-		} else {
-			btn.Border(1, sw.line)
-		}
-		if btn.Clicked() {
-			a.setWidgetLibraryValue("_material", sw.mat)
-		}
-		btn.Children(func() {
-			heading60(c, a.now60().Format("15:04"), 16, 10, 27, sw.ink, cardW-44).IgnoreInput(true)
-			heading60(c, widgetMaterialLabel(sw.mat), 16, 51, 13, sw.ink, cardW-32).IgnoreInput(true)
-			label60(c, widgetMaterialEnglish(sw.mat), 16, 73, 12, sw.sub, 400, cardW-32).IgnoreInput(true)
-			if on {
-				ui.Box(c).Absolute().Left(cardW - 28).Top(10).Width(18).Height(18).Radius(9).
-					Background(Col(t.blue)).IgnoreInput(true)
-				centered60(c, "✓", cardW-28, 10, 18, 18, 12, t.onBlue, 600).IgnoreInput(true)
-			}
-		})
-	}
-	return top + stageH
-}
-
-// widgetMaterialEnglish 返回材质英文副标题。
-func widgetMaterialEnglish(key string) string {
-	for _, m := range widgetMaterials {
-		if m.key == key {
-			return m.en
-		}
-	}
-	return ""
 }
 
 // Missing telemetry stays unknown; preview defaults must never become live data.
@@ -593,7 +574,7 @@ func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		stackID := stateString(widget, "", "stackId")
 		t := theme60(p)
 		card60(c, &t, x, y, w, 132, themes.RadiusCard60)
-		heading60(c, fmt.Sprintf("%s %s · %s · %s", kindLabel(kind), kind, widgetSizeGrid(size), widgetMaterialLabel(curMat)),
+		heading60(c, fmt.Sprintf("%s · %s · %s", kindLabel(kind), widgetSizeGrid(size), widgetMaterialLabel(curMat)),
 			x+22, y+16, 15, t.text, w-300)
 		label60(c, fmt.Sprintf("%s · 透明度 %d%% · 拖动调整位置", widgetDisplayLabel(displays, widget), int(math.Round(opacity*100))),
 			x+22, y+42, 12, t.secondary, 400, w-300)

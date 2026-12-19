@@ -80,16 +80,23 @@ class DesignTokensUnificationTests(unittest.TestCase):
         self.assertIn("themes.Tokens60(dark)", fb_match.group(0))
 
     def test_native_cpp_dialogs_use_tokens60_and_no_yahei(self) -> None:
-        for rel in ("Cpp/island-core/src/consent.cpp", "Cpp/island-core/src/updater_app.cpp"):
-            src = (REPO_ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn('#include "tokens60.h"', src, msg=f"{rel} missing tokens60.h include")
-            self.assertIn("dotisle::tokens60::palette", src, msg=f"{rel} not using Tokens60 palette")
-            self.assertIn("resolveFontFamily", src, msg=f"{rel} not using shared font fallback stack")
-            self.assertIn("clampFontSize", src, msg=f"{rel} not clamping font size")
-            self.assertIn("isSystemLightTheme", src, msg=f"{rel} missing system theme check")
-            self.assertNotIn("Microsoft YaHei UI", src, msg=f"{rel} still hardcodes Microsoft YaHei UI")
-            hex_colors = re.findall(r"D2D1::ColorF\(\s*0x[0-9a-fA-F]+u?", src)
-            self.assertEqual(hex_colors, [], msg=f"{rel} still has hardcoded hex ColorF literals: {hex_colors}")
+        updater_src = (REPO_ROOT / "Cpp/island-core/src/updater_app.cpp").read_text(encoding="utf-8")
+        self.assertIn('#include "tokens60.h"', updater_src, msg="updater_app.cpp missing tokens60.h include")
+        self.assertIn("dotisle::tokens60::palette", updater_src, msg="updater_app.cpp not using Tokens60 palette")
+        self.assertIn("resolveFontFamily", updater_src, msg="updater_app.cpp not using shared font fallback stack")
+        self.assertIn("clampFontSize", updater_src, msg="updater_app.cpp not clamping font size")
+        self.assertIn("isSystemLightTheme", updater_src, msg="updater_app.cpp missing system theme check")
+        self.assertIn("pal.highContrast", updater_src, msg="updater_app.cpp missing High Contrast support")
+        self.assertNotIn("Microsoft YaHei UI", updater_src, msg="updater_app.cpp still hardcodes Microsoft YaHei UI")
+        hex_colors = re.findall(r"D2D1::ColorF\(\s*0x[0-9a-fA-F]+u?", updater_src)
+        self.assertEqual(hex_colors, [], msg=f"updater_app.cpp still has hardcoded hex ColorF literals: {hex_colors}")
+
+        consent_src = (REPO_ROOT / "Cpp/island-core/src/consent.cpp").read_text(encoding="utf-8")
+        self.assertIn("isSystemLightTheme", consent_src, msg="consent.cpp missing system theme check")
+        self.assertIn("DWMWA_USE_IMMERSIVE_DARK_MODE", consent_src, msg="consent.cpp missing immersive dark mode")
+        self.assertNotIn("Microsoft YaHei UI", consent_src, msg="consent.cpp still hardcodes Microsoft YaHei UI")
+        consent_hex = re.findall(r"D2D1::ColorF\(\s*0x[0-9a-fA-F]+u?", consent_src)
+        self.assertEqual(consent_hex, [], msg=f"consent.cpp still has hardcoded hex ColorF literals: {consent_hex}")
 
     def test_migrated_go_views_use_shell60_primitives(self) -> None:
         migrated_files = (

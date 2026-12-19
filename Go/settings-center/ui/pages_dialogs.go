@@ -193,7 +193,7 @@ func (a *App) sendQuickPreview() {
 			dialogUI.quickToken = ""
 			switch {
 			case err != nil:
-				dialogUI.quickErr = err.Error()
+				dialogUI.quickErr = a.inlineMappedError("快速提醒", "解析提醒", err)
 			case reply["success"] == true:
 				dialogUI.quickToken, _ = reply["previewToken"].(string)
 				dialogUI.quickDate, _ = reply["date"].(string)
@@ -201,7 +201,7 @@ func (a *App) sendQuickPreview() {
 				dialogUI.quickTitle, _ = reply["title"].(string)
 				dialogUI.quickErr = ""
 			default:
-				dialogUI.quickErr = leafStr(reply["message"], "操作失败")
+				dialogUI.quickErr = a.inlineBackendError("快速提醒", "解析提醒", leafStr(reply["message"], "操作失败"))
 			}
 			a.Refresh()
 		})
@@ -224,9 +224,9 @@ func (a *App) sendQuickCommit() {
 		a.applyAsync(func() {
 			switch {
 			case err != nil:
-				dialogUI.quickErr = err.Error()
+				dialogUI.quickErr = a.inlineMappedError("快速提醒", "创建提醒", err)
 			case reply["success"] == false:
-				dialogUI.quickErr = leafStr(reply["message"], "操作失败")
+				dialogUI.quickErr = a.inlineBackendError("快速提醒", "创建提醒", leafStr(reply["message"], "操作失败"))
 			default:
 				a.showQuickReminder = false
 				dialogUI.quickShown = false
@@ -330,9 +330,9 @@ func (a *App) sendRuleSave() {
 		a.applyAsync(func() {
 			switch {
 			case err != nil:
-				dialogUI.ruleErr = err.Error()
+				dialogUI.ruleErr = a.inlineMappedError("通知规则", "保存通知规则", err)
 			case reply["success"] == false:
-				dialogUI.ruleErr = leafStr(reply["message"], "操作失败")
+				dialogUI.ruleErr = a.inlineBackendError("通知规则", "保存通知规则", leafStr(reply["message"], "操作失败"))
 			default:
 				// native_sync.rs: appRuleSave success closes the dialog without
 				// a toast; the refreshed rules list comes with the snapshot.
@@ -379,9 +379,9 @@ func (a *App) sendRuleDelete() {
 		a.applyAsync(func() {
 			switch {
 			case err != nil:
-				dialogUI.ruleErr = err.Error()
+				dialogUI.ruleErr = a.inlineMappedError("通知规则", "删除通知规则", err)
 			case reply["success"] == false:
-				dialogUI.ruleErr = leafStr(reply["message"], "操作失败")
+				dialogUI.ruleErr = a.inlineBackendError("通知规则", "删除通知规则", leafStr(reply["message"], "操作失败"))
 			default:
 				a.showRuleDialog = false
 				dialogUI.ruleShown = false

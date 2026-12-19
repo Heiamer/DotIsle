@@ -1,0 +1,248 @@
+#include "cc/ipc_client.h"
+
+#include <algorithm>
+#include <cstdlib>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+namespace dotisle::cc {
+
+namespace {
+
+std::string readEnvPipeOverride() {
+#ifdef _WIN32
+    wchar_t buf[512]{};
+    const DWORD len = GetEnvironmentVariableW(L"LYRICISLAND_TEST_PIPE", buf, 512);
+    if (len == 0 || len >= 512) return {};
+    int needed = WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(len), out.data(), needed, nullptr, nullptr);
+    return out;
+#else
+    if (const char* v = std::getenv("LYRICISLAND_TEST_PIPE"); v && *v != '\0') {
+        return std::string(v);
+    }
+    return {};
+#endif
+}
+
+} // namespace
+
+std::string resolvePipeName(std::string_view envOverride) {
+    if (!envOverride.empty()) return std::string(envOverride);
+    const auto env = readEnvPipeOverride();
+    if (!env.empty()) return env;
+    return std::string(kDefaultSettingsPipeName);
+}
+
+std::string buildWindowsPipePath(std::string_view pipeName) {
+    return std::string(R"(\\.\pipe\)") + std::string(pipeName);
+}
+
+std::string encodeV1Request(std::string_view command, const JsonValue& value) {
+    JsonValue req = JsonValue::object();
+    req.set("version", 1);
+    req.set("command", std::string(command));
+    req.set("value", value);
+    return stringifyJson(req, false) + "\n";
+}
+
+std::string encodeUpdateSettingRequest(std::string_view key, const JsonValue& value) {
+    JsonValue payload = JsonValue::object();
+    payload.set("key", std::string(key));
+    payload.set("value", value);
+    return encodeV1Request("update", payload);
+}
+
+IpcResponse decodeV1Response(std::string_view line) {
+    IpcResponse resp{};
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+        line.remove_suffix(1);
+    }
+    auto parsed = parseJson(line);
+    if (!parsed || !parsed->isObject()) {
+        resp.success = false;
+        resp.error = "Invalid JSON response";
+        return resp;
+    }
+    resp.payload = std::move(*parsed);
+    if (const auto* ok = resp.payload.find("success"); ok && ok->isBool()) {
+        resp.success = ok->asBool();
+    }
+    if (!resp.success) {
+        if (const auto* msg = resp.payload.find("message"); msg && msg->isString()) {
+            resp.error = msg->asString();
+        } else if (const auto* err = resp.payload.find("error"); err && err->isString()) {
+            resp.error = err->asString();
+        } else {
+            resp.error = "Request rejected by island core";
+        }
+    }
+    return resp;
+}
+
+void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live, SettingsStore& store) {
+    if (!statePayload.isObject()) return;
+    live.connected = true;
+    if (const auto* v = statePayload.find("version"); v && v->isString() && !v->asString().empty()) {
+        live.version = v->asString();
+    }
+    if (const auto* v = statePayload.find("islandVisible"); v && v->isBool()) {
+        live.islandVisible = v->asBool();
+    }
+    if (const auto* v = statePayload.find("expanded"); v && v->isBool()) {
+        live.expanded = v->asBool();
+    }
+    if (const auto* v = statePayload.find("foregroundFullscreen"); v && v->isBool()) {
+        live.foregroundFullscreen = v->asBool();
+    }
+    if (const auto* v = statePayload.find("isPlaying"); v && v->isBool()) {
+        live.isPlaying = v->asBool();
+    }
+    if (const auto* v = statePayload.find("title"); v && v->isString() && !v->asString().empty()) {
+        live.title = v->asString();
+    }
+    if (const auto* v = statePayload.find("artist"); v && v->isString() && !v->asString().empty()) {
+        live.artist = v->asString();
+    }
+    if (const auto* v = statePayload.find("currentLine"); v && v->isString() && !v->asString().empty()) {
+        live.currentLine = v->asString();
+    }
+    if (const auto* v = statePayload.find("position"); v && v->isNumber()) {
+        live.position = std::max(0.0, v->asNumber());
+    }
+    if (const auto* v = statePayload.find("duration"); v && v->isNumber()) {
+        live.duration = std::max(1.0, v->asNumber());
+    }
+    if (const auto* v = statePayload.find("dataDirectory"); v && v->isString()) {
+        live.dataDirectory = v->asString();
+    }
+    if (const auto* settings = statePayload.find("settings"); settings && settings->isObject()) {
+        store.applyFromJsonObject(*settings);
+    }
+}
+
+IpcClient::IpcClient(std::string pipeName)
+    : pipeName_(pipeName.empty() ? resolvePipeName() : std::move(pipeName)) {}
+
+IpcResponse IpcClient::sendCommand(std::string_view command, const JsonValue& value) const {
+#ifdef _WIN32
+    const auto fullPathUtf8 = pipePath();
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, fullPathUtf8.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) {
+        return {false, "Failed to convert pipe path", JsonValue::object()};
+    }
+    std::wstring fullPath(static_cast<std::size_t>(wlen - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, fullPathUtf8.c_str(), -1, fullPath.data(), wlen);
+
+    const bool readOnly = (command == "state" || command == "ping");
+    const int attempts = readOnly ? 3 : 1;
+    const std::string requestLine = encodeV1Request(command, value);
+
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+        if (attempt > 0) Sleep(80);
+        if (!WaitNamedPipeW(fullPath.c_str(), 120)) {
+            continue;
+        }
+        HANDLE pipe = CreateFileW(
+            fullPath.c_str(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED,
+            nullptr);
+        if (pipe == INVALID_HANDLE_VALUE) {
+            continue;
+        }
+
+        auto closePipe = [&]() {
+            if (pipe != INVALID_HANDLE_VALUE) {
+                CloseHandle(pipe);
+                pipe = INVALID_HANDLE_VALUE;
+            }
+        };
+
+        HANDLE evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!evt) {
+            closePipe();
+            continue;
+        }
+
+        auto waitIo = [&](OVERLAPPED& ov, DWORD timeoutMs, DWORD& transferred) -> bool {
+            const DWORD waitRes = WaitForSingleObject(evt, timeoutMs);
+            if (waitRes != WAIT_OBJECT_0) {
+                CancelIoEx(pipe, &ov);
+                GetOverlappedResult(pipe, &ov, &transferred, TRUE);
+                return false;
+            }
+            return GetOverlappedResult(pipe, &ov, &transferred, FALSE) != FALSE;
+        };
+
+        OVERLAPPED ovWrite{};
+        ovWrite.hEvent = evt;
+        DWORD written = 0;
+        BOOL writeOk = WriteFile(pipe, requestLine.data(), static_cast<DWORD>(requestLine.size()), &written, &ovWrite);
+        if (!writeOk && GetLastError() == ERROR_IO_PENDING) {
+            writeOk = waitIo(ovWrite, 2000, written);
+        }
+        if (!writeOk || written != requestLine.size()) {
+            CloseHandle(evt);
+            closePipe();
+            continue;
+        }
+
+        std::string reply;
+        char chunk[4096];
+        const ULONGLONG deadline = GetTickCount64() + 3000;
+        while (reply.size() < 262144 && GetTickCount64() < deadline) {
+            ResetEvent(evt);
+            OVERLAPPED ovRead{};
+            ovRead.hEvent = evt;
+            DWORD readBytes = 0;
+            BOOL readOk = ReadFile(pipe, chunk, sizeof(chunk), &readBytes, &ovRead);
+            if (!readOk && GetLastError() == ERROR_IO_PENDING) {
+                const ULONGLONG now = GetTickCount64();
+                const DWORD rem = (deadline > now) ? static_cast<DWORD>(deadline - now) : 0;
+                readOk = waitIo(ovRead, rem, readBytes);
+            }
+            if (!readOk || readBytes == 0) break;
+            reply.append(chunk, readBytes);
+            if (reply.find('\n') != std::string::npos) break;
+        }
+
+        CloseHandle(evt);
+        closePipe();
+        if (!reply.empty()) {
+            return decodeV1Response(reply);
+        }
+    }
+    return {false, "灵动岛未连接，当前处于离线预览模式", JsonValue::object()};
+#else
+    (void)command;
+    (void)value;
+    return {false, "Named pipe IPC is only available on Windows", JsonValue::object()};
+#endif
+}
+
+IpcResponse IpcClient::fetchState(IslandLiveSnapshot& live, SettingsStore& store) const {
+    auto resp = sendCommand("state", JsonValue(nullptr));
+    if (resp.success) {
+        applyStateSnapshot(resp.payload, live, store);
+    } else {
+        live.connected = false;
+    }
+    return resp;
+}
+
+IpcResponse IpcClient::updateSetting(std::string_view key, const JsonValue& value) const {
+    JsonValue payload = JsonValue::object();
+    payload.set("key", std::string(key));
+    payload.set("value", value);
+    return sendCommand("update", payload);
+}
+
+} // namespace dotisle::cc

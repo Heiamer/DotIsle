@@ -121,37 +121,29 @@ func (a *App) view60(c *ui.Context) {
 		opaqueOpening := a.prepareOpening(c)
 		if !opaqueOpening {
 			page := ui.Box(c).Key("page-surface-60").Absolute().Left(0).Top(0).Width(w).Height(h)
-			if a.Page == PageSettings {
-				page.IgnoreInput(true).AccessHidden(true).Disabled(true).DimDisabled(false)
-			}
 			page.Children(func() {
 				ui.Box(c).Fill().Background(Col(t.canvas)).IgnoreInput(true)
-				if a.Page != PageSettings {
-					a.sidebar60(c, &t, w, h)
-					a.header60(c, &t, w, h)
-					bannerOffset := float32(0)
-					if st, showBanner := a.healthBannerVisible60(); showBanner {
-						bannerW := w - contentX60 - contentEnd60
-						a.healthBanner60(c, &t, contentX60, contentTop60, bannerW, st)
-						bannerOffset = healthBannerHeight60 + healthBannerGap60
-					}
-					a.content60(c, &t, w, h, bannerOffset)
+				a.sidebar60(c, &t, w, h)
+				a.header60(c, &t, w, h)
+				bannerOffset := float32(0)
+				if st, showBanner := a.healthBannerVisible60(); showBanner {
+					bannerW := w - contentX60 - contentEnd60
+					a.healthBanner60(c, &t, contentX60, contentTop60, bannerW, st)
+					bannerOffset = healthBannerHeight60 + healthBannerGap60
 				}
+				a.content60(c, &t, w, h, bannerOffset)
 			})
 		}
 		if !opaqueOpening {
-			a.settingsPanelView(c, w, h)
 			a.dialogViews(c, w, h)
 			if a.Page == PageFocus60 || a.Page == PageFocus || a.Page == PageTodos {
 				a.focusDialogs(c)
 			}
 			a.errorDrawerView(c, w, h)
 			a.toastView(c, pal)
-			if a.Page != PageSettings {
-				a.paletteView(c, w, h)
-				if (a.Page == PageOverview60 || a.Page == PageHome) && a.layoutEdit60 {
-					a.layoutEditor60(c, &t, w, h)
-				}
+			a.paletteView(c, w, h)
+			if (a.Page == PageOverview60 || a.Page == PageHome) && a.layoutEdit60 {
+				a.layoutEditor60(c, &t, w, h)
 			}
 		}
 		a.opening(c, w, h)
@@ -189,7 +181,6 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 
 	items := []navItem60{
 		{PageOverview60, "概览", "overview", ""},
-		{PageIsland60, "灵动岛", "island", ""},
 		{PageFocus60, "专注与待办", "timer", ""},
 	}
 	if a.extensionEnabled(PageWidgets) {
@@ -333,15 +324,12 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y float3
 
 func (a *App) header60(c *ui.Context, t *tokens60, w, h float32) {
 	// Drag strip sits under the controls; later children win input.
-	dragY := float32(0)
-	if a.Page != PageSettings {
-		ui.Box(c).Absolute().Left(sidebarW60).Top(dragY).Width(w - sidebarW60).Height(62).DragWindow()
-	}
+	ui.Box(c).Absolute().Left(sidebarW60).Top(0).Width(w - sidebarW60).Height(62).DragWindow()
 	page := a.Page
 	title, subtitle := a.title60(page)
 	heading60(c, title, contentX60, 23, 17, t.text, 360)
 	titleW := textWidth60(title, 17)
-	label60(c, subtitle, contentX60+titleW+12, 27, 12, t.secondary, 400, max(80, w-contentX60-titleW-450)).Clip()
+	label60(c, subtitle, contentX60+titleW+12, 27, 12, t.secondary, 400, max(80, w-contentX60-titleW-480)).Clip()
 
 	a.headerActions60(c, t, w)
 	a.captionButtons60(c, t, w)
@@ -399,45 +387,78 @@ func (a *App) title60(page int) (string, string) {
 	case PagePlugins:
 		return "插件", pageDescription(PagePlugins)
 	case PageSettings:
-		return "系统设置", pageDescription(PageSettings)
+		catIdx, section := settingLocation(settingLeaf(a.SettingsTab))
+		return "系统设置", settingsCategories[catIdx].name + " · " + section.name
 	}
 	return Pages[page%len(Pages)], date
 }
 
 func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32) {
 	right := w - 108
+	const searchW float32 = 136
+	a.headerSearchButton60(c, t, right-searchW, 17, searchW, 30)
+	actionsRight := right - searchW - 10
 	switch a.Page {
 	case PageHome, PageOverview60:
-		a.overviewHeader60(c, t, right)
+		a.overviewHeader60(c, t, actionsRight)
 	case PageIsland60:
-		a.islandHeader60(c, t, right)
+		a.islandHeader60(c, t, actionsRight)
+	case PageSettings:
+		if settingLeaf(a.SettingsTab) == tabIslandOverview {
+			a.islandHeader60(c, t, actionsRight)
+		}
 	case PageQuota60:
-		a.quotaHeader60(c, t, right)
+		a.quotaHeader60(c, t, actionsRight)
 	case PageMail60:
-		a.mailHeader60(c, t, right)
+		a.mailHeader60(c, t, actionsRight)
 	case PageHydration60:
-		a.hydrationHeader60(c, t, right)
+		a.hydrationHeader60(c, t, actionsRight)
 	case PageFocus60, PageFocus, PageTodos:
-		a.focusTodosHeader60(c, t, right)
+		a.focusTodosHeader60(c, t, actionsRight)
 	}
 }
 
+func (a *App) headerSearchButton60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	btn := ui.ButtonBase(c).Key("header-search-60").Absolute().Left(x).Top(y).Width(w).Height(h).
+		Radius(themes.RadiusControl60).Label("搜索与跳转").Cursor(ui.CursorPointer)
+	bg := Col(t.surface)
+	if t.dark {
+		bg = Col(t.inset)
+	}
+	if btn.Hovered() {
+		bg = Col(t.hover)
+	}
+	btn.Background(bg).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+	if btn.Clicked() {
+		a.togglePalette()
+	}
+	btn.Children(func() {
+		icon60(c, "search", 10, (h-14)/2, 14, t.secondary).IgnoreInput(true)
+		label60(c, "搜索", 28, (h-LineHeight(12))/2, 12, t.secondary, 500, 44).IgnoreInput(true)
+		badgeW := float32(48)
+		badgeX := w - badgeW - 6
+		badgeY := (h - 20) / 2
+		ui.Box(c).Absolute().Left(badgeX).Top(badgeY).Width(badgeW).Height(20).Radius(5).
+			Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
+		centered60(c, "Ctrl+K", badgeX, badgeY, badgeW, 20, 12, t.muted, 500).IgnoreInput(true)
+	})
+}
+
 func (a *App) captionButtons60(c *ui.Context, t *tokens60, w float32) {
-	caption60(c, t, w-93, 18, "minimize", false, func() {
+	caption60(c, t, w-69, 18, "minimize", "最小化", false, func() {
 		if a.Win != nil {
 			a.Win.Minimize()
 		}
 	})
-	caption60(c, t, w-69, 18, "maximize", false, func() {})
-	caption60(c, t, w-45, 18, "close", true, func() {
+	caption60(c, t, w-45, 18, "close", "关闭", true, func() {
 		if a.Win != nil {
 			a.Win.Hide()
 		}
 	})
 }
 
-func caption60(c *ui.Context, t *tokens60, x, y float32, kind string, close bool, onClick func()) {
-	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(22).Height(28).Radius(7).Label(kind)
+func caption60(c *ui.Context, t *tokens60, x, y float32, kind, label string, close bool, onClick func()) {
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(22).Height(28).Radius(7).Label(label)
 	if close && btn.Hovered() {
 		btn.Background(AlphaCol(0xE11D48, .9))
 	} else if btn.Hovered() {
@@ -483,6 +504,16 @@ func caption60(c *ui.Context, t *tokens60, x, y float32, kind string, close bool
 // Scrolling content
 
 func (a *App) content60(c *ui.Context, t *tokens60, w, h, bannerOffset float32) {
+	if a.Page == PageSettings {
+		clipTop, clipBottom := contentTop60+bannerOffset, h-20
+		clipH = float64(clipBottom - clipTop)
+		bodyW := w - contentX60 - contentEnd60
+		body := ui.Box(c).Key("content60-settings").Absolute().Left(contentX60).Top(clipTop).Width(bodyW).Height(clipBottom - clipTop)
+		body.Children(func() {
+			a.settingsInShellView(c, t, bodyW, clipBottom-clipTop)
+		})
+		return
+	}
 	base := a.centerPage()
 	clipTop, clipBottom := contentTop60+bannerOffset, h-22
 	if (base == PageIsland60 || base == PageQuota60) && bannerOffset == 0 {
@@ -503,7 +534,7 @@ func (a *App) content60(c *ui.Context, t *tokens60, w, h, bannerOffset float32) 
 	a.contentMounted = true
 	body.Clip()
 	body.Children(func() {
-		scroller := ui.Scroll(c).Scrollbars(false).Fill().TrackScroll(&a.Scroll[base])
+		scroller := ui.Scroll(c).Scrollbars(true).Fill().TrackScroll(&a.Scroll[base])
 		scroller.Children(func() {
 			page := ui.Box(c).FillWidth().Height(a.contentH[base])
 			page.Children(func() {
