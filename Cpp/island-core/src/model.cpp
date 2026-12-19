@@ -7,6 +7,7 @@
 #include "activation.h"
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <format>
 
 namespace island {
 #ifdef DOTISLE_VERSION_STR
@@ -877,9 +878,7 @@ void Model::publish(bool animate) {
             float pct = row.hourPct >= 0.f ? row.hourPct : row.weekPct;
             if (pct >= 0.f) {
                 row.percent = pct;
-                wchar_t buf[32]{};
-                std::swprintf(buf, ARRAYSIZE(buf), L"%.0f%%", row.percent);
-                row.detail = buf;
+                row.detail = std::format(L"{:.0f}%", row.percent);
                 if (row.percent < lowestPct) {
                     lowestPct = row.percent;
                     next.title = row.name;

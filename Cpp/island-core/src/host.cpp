@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <format>
 #include <winrt/base.h>
 
 namespace island {
@@ -49,18 +50,18 @@ static void report(float cpu, float total, unsigned frames, float seconds) {
     static ULONGLONG lastHandleLogMs = 0;
     const ULONGLONG nowMs = GetTickCount64();
     auto snap = captureResourceSnapshot();
-    char line[320];
+    std::string line;
     if (lastHandleLogMs == 0 || nowMs - lastHandleLogMs >= 60000) {
         lastHandleLogMs = nowMs;
-        sprintf_s(line,"[DotIsle] %.1f fps, mean submit %.3f ms, mean interval %.3f ms, private WS %.2f MiB, handles=%lu gdi=%lu user=%lu\n",
-            frames/seconds,frames ? cpu/frames : 0, frames ? total/frames : 0, snap.privateWorkingSetMiB,
+        line = std::format("[DotIsle] {:.1f} fps, mean submit {:.3f} ms, mean interval {:.3f} ms, private WS {:.2f} MiB, handles={} gdi={} user={}\n",
+            frames/seconds,frames ? cpu/frames : 0.f, frames ? total/frames : 0.f, snap.privateWorkingSetMiB,
             snap.kernelHandles, snap.gdiObjects, snap.userObjects);
     } else {
-        sprintf_s(line,"[DotIsle] %.1f fps, mean submit %.3f ms, mean interval %.3f ms, private WS %.2f MiB\n",
-            frames/seconds,frames ? cpu/frames : 0, frames ? total/frames : 0, snap.privateWorkingSetMiB);
+        line = std::format("[DotIsle] {:.1f} fps, mean submit {:.3f} ms, mean interval {:.3f} ms, private WS {:.2f} MiB\n",
+            frames/seconds,frames ? cpu/frames : 0.f, frames ? total/frames : 0.f, snap.privateWorkingSetMiB);
     }
-    OutputDebugStringA(line);
-    std::fputs(line,stdout);
+    OutputDebugStringA(line.c_str());
+    std::fputs(line.c_str(),stdout);
     std::fflush(stdout);
 }
 
@@ -2609,10 +2610,9 @@ int run(bool standalone) noexcept {
     if (SUCCEEDED(init)) CoUninitialize();
     if (previous) SetThreadDpiAwarenessContext(previous);
     if (FAILED(error)) {
-        char line[128];
-        sprintf_s(line,"DotIsle POC failed: 0x%08lX\n",static_cast<unsigned long>(error));
-        OutputDebugStringA(line);
-        std::fputs(line,stderr);
+        const auto line = std::format("DotIsle POC failed: 0x{:08X}\n",static_cast<unsigned long>(error));
+        OutputDebugStringA(line.c_str());
+        std::fputs(line.c_str(),stderr);
         return 1;
     }
     return 0;
