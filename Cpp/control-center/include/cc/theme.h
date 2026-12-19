@@ -129,6 +129,7 @@ struct ThemeTokens {
     Color warning;
     Color warningSoftBg;
     Color danger;
+    Color onDanger;
     Color dangerSoftBg;
     Color indigo;
     Color indigoSoftBg;

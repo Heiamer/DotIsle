@@ -84,6 +84,9 @@ private:
     // Factory-level resource caches (bounded LRU, cleared when factories are released).
     BoundedLruCache<TextFormatKey, Microsoft::WRL::ComPtr<IDWriteTextFormat>, TextFormatKeyHash> textFormatCache_{64};
     BoundedLruCache<SquircleKey, Microsoft::WRL::ComPtr<ID2D1PathGeometry>, SquircleKeyHash> squircleCache_{256};
+    BoundedLruCache<AsymmetricRectKey, Microsoft::WRL::ComPtr<ID2D1PathGeometry>, AsymmetricRectKeyHash>
+        asymmetricRectCache_{256};
+    BoundedLruCache<ArcGaugeKey, Microsoft::WRL::ComPtr<ID2D1PathGeometry>, ArcGaugeKeyHash> arcGaugeCache_{128};
     BoundedLruCache<IconGeometryKey, CachedIconGeometry, IconGeometryKeyHash> iconCache_{64};
 
     HWND hwnd_ = nullptr;
@@ -100,6 +103,8 @@ private:
     ID2D1LinearGradientBrush* cachedGradientBrush(const Gradient& grad, float width, float height);
     IDWriteTextFormat* cachedTextFormat(float fontSize, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align);
     ID2D1PathGeometry* cachedSquircle(float width, float height, float radius);
+    ID2D1PathGeometry* cachedAsymmetricRect(float width, float height, const CornerRadii& corners);
+    ID2D1PathGeometry* cachedArcGauge(float radius, float sweepDeg);
     const CachedIconGeometry* cachedIcon(IconId id);
     void drawSquircleFilled(const Rect& r, float radius, const Color& color);
     void drawSquircleGradient(const Rect& r, float radius, const Gradient& grad);

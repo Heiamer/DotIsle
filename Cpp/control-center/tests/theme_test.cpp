@@ -28,6 +28,9 @@ int main() {
         CC_CHECK(contrastRatioOnSurface(t.success, t.successSoftBg, t.cardBg) >= minText);
         CC_CHECK(contrastRatioOnSurface(t.warning, t.warningSoftBg, t.cardBg) >= minText);
         CC_CHECK(contrastRatioOnSurface(t.danger, t.dangerSoftBg, t.cardBg) >= minText);
+        CC_CHECK(contrastRatio(t.danger, t.dangerSoftBg) >= minText);
+        CC_CHECK(contrastRatio(t.onDanger, t.danger) >= minText);
+        CC_CHECK(contrastRatioOnSurface(t.onDanger, t.danger.withAlpha(0.88f), t.cardBg) >= minText);
         CC_CHECK(contrastRatioOnSurface(t.indigo, t.indigoSoftBg, t.cardBg) >= minText);
 
         // Non-text UI component & state pairs (SC 1.4.11: >= 3.0:1)
@@ -52,6 +55,8 @@ int main() {
         CC_CHECK(contrastRatio(t.onPrimaryFixed, t.primaryFixed) >= minText);
         CC_CHECK(contrastRatio(t.onSecondaryContainer, t.secondaryContainer) >= minText);
         CC_CHECK(contrastRatio(t.outline, t.surfaceContainerLowest) >= 3.0f);
+        CC_CHECK(contrastRatio(t.outline, t.surfaceContainer) >= 3.0f);
+        CC_CHECK(contrastRatio(t.outline, t.cardBg) >= 3.0f);
 
         // Concentric radii hierarchy & M3E radii tokens
         CC_CHECK(t.radii.heroCard == 28.0f);
@@ -128,6 +133,9 @@ int main() {
                 CC_CHECK(contrastRatio(t.inkOnAccent, t.accentGradient.end) >= 4.5f);
                 CC_CHECK(contrastRatio(t.inkPrimary, t.cardBg) >= 7.0f);
                 CC_CHECK(contrastRatio(t.inkSecondary, t.cardBg) >= 4.5f);
+                CC_CHECK(contrastRatio(t.onDanger, t.danger) >= (hc ? 7.0f : 4.5f));
+                CC_CHECK(contrastRatio(t.danger, t.dangerSoftBg) >= (hc ? 7.0f : 4.5f));
+                CC_CHECK(contrastRatio(t.outline, t.cardBg) >= 3.0f);
             }
         }
     }

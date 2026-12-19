@@ -27,19 +27,19 @@ D2D1_RECT_F toD2DRect(const Rect& r) noexcept {
 
 using island::utf8ToWide;
 
-ComPtr<ID2D1PathGeometry> createAsymmetricRoundedRectGeometry(ID2D1Factory* factory, const Rect& r,
+ComPtr<ID2D1PathGeometry> createAsymmetricRoundedRectGeometry(ID2D1Factory* factory, float width, float height,
                                                               const CornerRadii& rawCorners) {
     ComPtr<ID2D1PathGeometry> geo;
-    if (!factory || r.w <= 0.5f || r.h <= 0.5f) return geo;
-    const CornerRadii c = rawCorners.clamped(r.w, r.h);
+    if (!factory || width <= 0.5f || height <= 0.5f) return geo;
+    const CornerRadii c = rawCorners.clamped(width, height);
     ComPtr<ID2D1GeometrySink> sink;
     if (FAILED(factory->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) {
         return {};
     }
-    const float x0 = r.x;
-    const float y0 = r.y;
-    const float x1 = r.right();
-    const float y1 = r.bottom();
+    const float x0 = 0.0f;
+    const float y0 = 0.0f;
+    const float x1 = width;
+    const float y1 = height;
 
     sink->BeginFigure(D2D1::Point2F(x0 + c.tl, y0), D2D1_FIGURE_BEGIN_FILLED);
     sink->AddLine(D2D1::Point2F(x1 - c.tr, y0));
@@ -78,6 +78,8 @@ D2DRenderer::~D2DRenderer() {
 void D2DRenderer::discardDeviceResources() {
     solidBrush_.Reset();
     gradientBrushCache_.clear();
+    asymmetricRectCache_.clear();
+    arcGaugeCache_.clear();
     if (dc_) {
         dc_->SetTarget(nullptr);
     }
@@ -97,6 +99,8 @@ void D2DRenderer::clearFactoryCaches() {
     tabularTypography_.Reset();
     textFormatCache_.clear();
     squircleCache_.clear();
+    asymmetricRectCache_.clear();
+    arcGaugeCache_.clear();
     iconCache_.clear();
 }
 
@@ -283,6 +287,51 @@ ID2D1PathGeometry* D2DRenderer::cachedSquircle(float width, float height, float 
     return ptr;
 }
 
+ID2D1PathGeometry* D2DRenderer::cachedAsymmetricRect(float width, float height, const CornerRadii& corners) {
+    if (!d2dFactory_ || width <= 0.5f || height <= 0.5f) return nullptr;
+    const CornerRadii c = corners.clamped(width, height);
+    const AsymmetricRectKey key = makeAsymmetricRectKey(width, height, c.tl, c.tr, c.br, c.bl);
+    if (auto* cached = asymmetricRectCache_.find(key)) {
+        return cached->Get();
+    }
+    auto geo = createAsymmetricRoundedRectGeometry(d2dFactory_.Get(), width, height, c);
+    if (!geo) return nullptr;
+    ID2D1PathGeometry* ptr = geo.Get();
+    asymmetricRectCache_.put(key, std::move(geo));
+    return ptr;
+}
+
+ID2D1PathGeometry* D2DRenderer::cachedArcGauge(float radius, float sweepDeg) {
+    if (!d2dFactory_ || radius <= 0.5f || sweepDeg <= 0.05f || sweepDeg >= 359.95f) return nullptr;
+    const ArcGaugeKey key = makeArcGaugeKey(radius, sweepDeg);
+    if (auto* cached = arcGaugeCache_.find(key)) {
+        return cached->Get();
+    }
+    const float qRadius = static_cast<float>(key.radiusQuarterPx) * 0.25f;
+    const float qSweepDeg = static_cast<float>(key.sweepTenthsDeg) * 0.1f;
+    const float endAngle = -kM3EPi * 0.5f + qSweepDeg * (kM3EPi / 180.0f);
+    const float endX = qRadius * std::cos(endAngle);
+    const float endY = qRadius * std::sin(endAngle);
+    const bool largeArc = (qSweepDeg > 180.0f);
+
+    ComPtr<ID2D1PathGeometry> arcGeo;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(d2dFactory_->CreatePathGeometry(&arcGeo)) || FAILED(arcGeo->Open(&sink))) {
+        return nullptr;
+    }
+    sink->BeginFigure(D2D1::Point2F(0.0f, -qRadius), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(endX, endY), D2D1::SizeF(qRadius, qRadius), 0.0f,
+                                  D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                  largeArc ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (FAILED(sink->Close())) {
+        return nullptr;
+    }
+    ID2D1PathGeometry* ptr = arcGeo.Get();
+    arcGaugeCache_.put(key, std::move(arcGeo));
+    return ptr;
+}
+
 const D2DRenderer::CachedIconGeometry* D2DRenderer::cachedIcon(IconId id) {
     if (!d2dFactory_) return nullptr;
     const IconGeometryKey key = makeIconGeometryKey(id);
@@ -416,10 +465,14 @@ void D2DRenderer::drawAsymmetricRoundedRectFilled(const Rect& r, const CornerRad
         drawSquircleFilled(r, corners.tl, color);
         return;
     }
-    auto geo = createAsymmetricRoundedRectGeometry(d2dFactory_.Get(), r, corners);
+    auto* geo = cachedAsymmetricRect(r.w, r.h, corners);
     auto* brush = geo ? useSolidBrush(color) : nullptr;
     if (!geo || !brush) return;
-    dc_->FillGeometry(geo.Get(), brush);
+    D2D1_MATRIX_3X2_F prevTransform{};
+    dc_->GetTransform(&prevTransform);
+    dc_->SetTransform(D2D1::Matrix3x2F::Translation(r.x, r.y) * prevTransform);
+    dc_->FillGeometry(geo, brush);
+    dc_->SetTransform(prevTransform);
 }
 
 void D2DRenderer::drawAsymmetricRoundedRectStroke(const Rect& r, const CornerRadii& corners, const Color& color,
@@ -428,10 +481,14 @@ void D2DRenderer::drawAsymmetricRoundedRectStroke(const Rect& r, const CornerRad
         drawSquircleStroke(r, corners.tl, color, width);
         return;
     }
-    auto geo = createAsymmetricRoundedRectGeometry(d2dFactory_.Get(), r, corners);
+    auto* geo = cachedAsymmetricRect(r.w, r.h, corners);
     auto* brush = geo ? useSolidBrush(color) : nullptr;
     if (!geo || !brush) return;
-    dc_->DrawGeometry(geo.Get(), brush, width);
+    D2D1_MATRIX_3X2_F prevTransform{};
+    dc_->GetTransform(&prevTransform);
+    dc_->SetTransform(D2D1::Matrix3x2F::Translation(r.x, r.y) * prevTransform);
+    dc_->DrawGeometry(geo, brush, width);
+    dc_->SetTransform(prevTransform);
 }
 
 void D2DRenderer::drawCheckmarkSwitch(const Rect& rowRect, bool checked, bool hovered, const ThemeTokens& theme) {
@@ -572,12 +629,14 @@ void D2DRenderer::drawSplitButton(const LayoutItem& item, bool hovered, const Th
                                   ? theme.danger.withAlpha(0.88f)
                                   : (item.active ? (theme.highContrast ? theme.accentSolid : theme.primaryContainer)
                                                  : (hovered ? theme.surfaceContainerHigh : theme.surfaceContainerLow));
-    const Color fg = (item.active || item.danger) ? theme.onPrimaryContainer : theme.inkPrimary;
+    const Color fg = item.danger ? theme.onDanger
+                                 : (item.active ? (theme.highContrast ? theme.inkOnAccent : theme.onPrimaryContainer)
+                                                : theme.inkPrimary);
 
     drawAsymmetricRoundedRectFilled(g.primaryRect, g.primaryCorners, primaryBg);
     drawAsymmetricRoundedRectFilled(g.secondaryRect, g.secondaryCorners, secondaryBg);
     if (theme.highContrast || (!item.active && !item.danger)) {
-        const Color strokeCol = theme.highContrast ? theme.borderStrong : theme.outlineVariant;
+        const Color strokeCol = theme.highContrast ? theme.borderStrong : theme.outline;
         const float sw = theme.highContrast ? 1.5f : 1.0f;
         drawAsymmetricRoundedRectStroke(g.primaryRect, g.primaryCorners, strokeCol, sw);
         drawAsymmetricRoundedRectStroke(g.secondaryRect, g.secondaryCorners, strokeCol, sw);
@@ -630,18 +689,13 @@ void D2DRenderer::drawCircularProgressRing(const Rect& bounds, float progress, s
             dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(g.cx, g.cy), g.radius, g.radius), arcBrush, g.strokeWidth);
         }
     } else if (g.hasProgressArc) {
-        ComPtr<ID2D1PathGeometry> arcGeo;
-        ComPtr<ID2D1GeometrySink> sink;
-        if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&arcGeo)) && SUCCEEDED(arcGeo->Open(&sink))) {
-            sink->BeginFigure(D2D1::Point2F(g.startX, g.startY), D2D1_FIGURE_BEGIN_HOLLOW);
-            sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(g.endX, g.endY), D2D1::SizeF(g.radius, g.radius), 0.0f,
-                                          D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                                          g.largeArc ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
-            sink->EndFigure(D2D1_FIGURE_END_OPEN);
-            if (SUCCEEDED(sink->Close())) {
-                if (auto* arcBrush = useSolidBrush(arcCol)) {
-                    dc_->DrawGeometry(arcGeo.Get(), arcBrush, g.strokeWidth, roundStroke_.Get());
-                }
+        if (auto* arcGeo = cachedArcGauge(g.radius, g.progress * 360.0f)) {
+            if (auto* arcBrush = useSolidBrush(arcCol)) {
+                D2D1_MATRIX_3X2_F prevTransform{};
+                dc_->GetTransform(&prevTransform);
+                dc_->SetTransform(D2D1::Matrix3x2F::Translation(g.cx, g.cy) * prevTransform);
+                dc_->DrawGeometry(arcGeo, arcBrush, g.strokeWidth, roundStroke_.Get());
+                dc_->SetTransform(prevTransform);
             }
         }
     }
@@ -1150,8 +1204,11 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                 drawSquircleStroke(r, item.radius, item.danger ? theme.danger : theme.tileOffBorder, 1.0f);
             }
             const Color fg =
-                item.active ? theme.inkOnAccent
-                            : (item.danger ? theme.danger : (item.interactive ? theme.inkPrimary : theme.inkTertiary));
+                (item.danger && item.active)
+                    ? theme.onDanger
+                    : (item.active
+                           ? theme.inkOnAccent
+                           : (item.danger ? theme.danger : (item.interactive ? theme.inkPrimary : theme.inkTertiary)));
             drawIcon(item.icon, r.x + 14.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f, fg);
             drawText(item.title, Rect{r.x + 34.0f, r.y, std::max(24.0f, r.w - 40.0f), r.h}, 12.5f,
                      DWRITE_FONT_WEIGHT_SEMI_BOLD, fg);
@@ -1479,10 +1536,9 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
         case LayoutItemKind::QuotaSourceRow: {
             drawSegmentedListTileBg(r, item.segmentPosition, item.active, hovered, item.danger, theme);
             const Rect ib{r.x + 10.0f, r.y + (r.h - 32.0f) * 0.5f, 32.0f, 32.0f};
-            const Color ibBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
-                                           : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
-            const Color ibFg =
-                item.danger ? Color::fromHex(0xDC2626u, 1.0f) : (item.active ? theme.accentSolid : theme.inkSecondary);
+            const Color ibBg =
+                item.danger ? theme.dangerSoftBg : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+            const Color ibFg = item.danger ? theme.danger : (item.active ? theme.accentSolid : theme.inkSecondary);
             drawSquircleFilled(ib, 9.0f, ibBg);
             drawIcon(item.icon, ib.x + 7.5f, ib.y + 7.5f, 17.0f, ibFg);
 
@@ -1490,10 +1546,9 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             const float badgeH = 22.0f;
             const float bx = r.right() - badgeW - 12.0f;
             const float by = r.y + 9.0f;
-            const Color bBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
-                                          : (item.active ? theme.successSoftBg : theme.warningSoftBg);
-            const Color bFg =
-                item.danger ? Color::fromHex(0xDC2626u, 1.0f) : (item.active ? theme.success : theme.warning);
+            const Color bBg =
+                item.danger ? theme.dangerSoftBg : (item.active ? theme.successSoftBg : theme.warningSoftBg);
+            const Color bFg = item.danger ? theme.danger : (item.active ? theme.success : theme.warning);
             drawSquircleFilled(Rect{bx, by, badgeW, badgeH}, 11.0f, bBg);
             drawText(item.badge, Rect{bx, by, badgeW, badgeH}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, bFg,
                      DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -1579,11 +1634,10 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
         }
         case LayoutItemKind::UpdateStatusCard: {
             const Color bg =
-                item.danger ? Color::fromHex(0xEF4444u, 0.08f)
+                item.danger ? theme.dangerSoftBg
                             : (item.active ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.07f : 0.14f)
                                            : theme.tileOffBg);
-            const Color border = item.danger ? Color::fromHex(0xEF4444u, 0.45f)
-                                             : (item.active ? theme.accentBorder : theme.tileOffBorder);
+            const Color border = item.danger ? theme.danger : (item.active ? theme.accentBorder : theme.tileOffBorder);
             drawSquircleFilled(r, item.radius, bg);
             drawSquircleStroke(r, item.radius, border, 1.0f);
 
@@ -1600,7 +1654,7 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             const float tx = r.x + 14.0f;
             const float maxTextW = std::max(100.0f, r.w - 86.0f);
             drawText(item.title, Rect{tx, r.y + 12.0f, maxTextW, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_BOLD,
-                     item.danger ? Color::fromHex(0xDC2626u, 1.0f) : theme.inkPrimary);
+                     item.danger ? theme.danger : theme.inkPrimary);
             drawText(item.subtitle, Rect{tx, r.y + 33.0f, maxTextW, 18.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR,
                      theme.inkSecondary);
 
@@ -1681,11 +1735,11 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             drawText(item.valueText, Rect{capX, capY, capW, capH}, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                      isRecording ? theme.accentSolid : theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-            const Color bBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
+            const Color bBg = item.danger ? theme.dangerSoftBg
                                           : (isRecording ? theme.accentSoftBg
                                                          : (item.active ? theme.successSoftBg : theme.cardElevatedBg));
             const Color bFg =
-                item.danger ? Color::fromHex(0xDC2626u, 1.0f)
+                item.danger ? theme.danger
                             : (isRecording ? theme.accentSolid : (item.active ? theme.success : theme.inkTertiary));
             drawSquircleFilled(Rect{statusX, statusY, statusW, statusH}, 11.0f, bBg);
             drawText(item.badge, Rect{statusX, statusY, statusW, statusH}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, bFg,
@@ -1706,8 +1760,7 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                                             : (hovered ? theme.surfaceContainerHigh
                                                        : (theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest
                                                                                          : theme.surfaceContainer)));
-            const Color border =
-                focused ? theme.focusRing : (theme.highContrast ? theme.borderStrong : theme.outlineVariant);
+            const Color border = focused ? theme.focusRing : (theme.highContrast ? theme.borderStrong : theme.outline);
             drawSquircleFilled(r, item.radius, bg);
             drawSquircleStroke(r, item.radius, border, focused ? 1.8f : (theme.highContrast ? 1.5f : 1.0f));
 

@@ -165,6 +165,83 @@ int main() {
         CC_CHECK(!(gk1 == gk3));
     }
 
+    // 7. AsymmetricRectKey quantization, clamping, cache hit, eviction, and clear().
+    {
+        const AsymmetricRectKey a1 = makeAsymmetricRectKey(220.0f, 44.0f, 22.0f, 6.0f, 6.0f, 22.0f);
+        const AsymmetricRectKey a1Near = makeAsymmetricRectKey(220.04f, 43.97f, 22.02f, 6.01f, 5.99f, 21.98f);
+        const AsymmetricRectKey a1PillClamped = makeAsymmetricRectKey(220.0f, 44.0f, 9999.0f, 6.0f, 6.0f, 9999.0f);
+        const AsymmetricRectKey aDiffCorner = makeAsymmetricRectKey(220.0f, 44.0f, 6.0f, 22.0f, 22.0f, 6.0f);
+        const AsymmetricRectKey aDiffSize = makeAsymmetricRectKey(240.0f, 44.0f, 22.0f, 6.0f, 6.0f, 22.0f);
+        const AsymmetricRectKey aClampedNeg = makeAsymmetricRectKey(-4.0f, 0.0f, -2.0f, 10.0f, 5.0f, -1.0f);
+
+        AsymmetricRectKeyHash hasher{};
+        CC_CHECK(a1 == a1Near);
+        CC_CHECK(a1 == a1PillClamped);
+        CC_CHECK(hasher(a1) == hasher(a1Near));
+        CC_CHECK(hasher(a1) == hasher(a1PillClamped));
+        CC_CHECK(!(a1 == aDiffCorner));
+        CC_CHECK(!(a1 == aDiffSize));
+        CC_CHECK(aClampedNeg.widthQuarterPx == 1);
+        CC_CHECK(aClampedNeg.heightQuarterPx == 1);
+        CC_CHECK(aClampedNeg.tlQuarterPx == 0);
+        CC_CHECK(aClampedNeg.trQuarterPx == 0);
+
+        BoundedLruCache<AsymmetricRectKey, int, AsymmetricRectKeyHash> asymCache(2);
+        asymCache.put(a1, 101);
+        asymCache.put(aDiffCorner, 102);
+        CC_CHECK(asymCache.find(a1Near) != nullptr && *asymCache.find(a1Near) == 101);
+        CC_CHECK(asymCache.hits() == 2);
+
+        // Inserting a third key must evict aDiffCorner (LRU) while keeping a1 and aDiffSize.
+        asymCache.put(aDiffSize, 103);
+        CC_CHECK(asymCache.size() == 2);
+        CC_CHECK(asymCache.evictions() == 1);
+        CC_CHECK(asymCache.find(aDiffCorner) == nullptr);
+        CC_CHECK(asymCache.find(a1) != nullptr && *asymCache.find(a1) == 101);
+        CC_CHECK(asymCache.find(aDiffSize) != nullptr && *asymCache.find(aDiffSize) == 103);
+
+        asymCache.clear();
+        CC_CHECK(asymCache.empty());
+        CC_CHECK(asymCache.find(a1) == nullptr);
+    }
+
+    // 8. ArcGaugeKey quantization, clamping, cache hit, eviction, and clear().
+    {
+        const ArcGaugeKey g1 = makeArcGaugeKey(48.0f, 135.0f);
+        const ArcGaugeKey g1Near = makeArcGaugeKey(48.04f, 135.02f);
+        const ArcGaugeKey gDiffRadius = makeArcGaugeKey(52.0f, 135.0f);
+        const ArcGaugeKey gDiffSweep = makeArcGaugeKey(48.0f, 270.0f);
+        const ArcGaugeKey gClampedLow = makeArcGaugeKey(-3.0f, -20.0f);
+        const ArcGaugeKey gClampedHigh = makeArcGaugeKey(48.0f, 420.0f);
+
+        ArcGaugeKeyHash hasher{};
+        CC_CHECK(g1 == g1Near);
+        CC_CHECK(hasher(g1) == hasher(g1Near));
+        CC_CHECK(!(g1 == gDiffRadius));
+        CC_CHECK(!(g1 == gDiffSweep));
+        CC_CHECK(gClampedLow.radiusQuarterPx == 1);
+        CC_CHECK(gClampedLow.sweepTenthsDeg == 0);
+        CC_CHECK(gClampedHigh.sweepTenthsDeg == 3600);
+
+        BoundedLruCache<ArcGaugeKey, int, ArcGaugeKeyHash> arcCache(2);
+        arcCache.put(g1, 201);
+        arcCache.put(gDiffRadius, 202);
+        CC_CHECK(arcCache.find(g1Near) != nullptr && *arcCache.find(g1Near) == 201);
+        CC_CHECK(arcCache.hits() == 2);
+
+        // Inserting a third key must evict gDiffRadius (LRU) while keeping g1 and gDiffSweep.
+        arcCache.put(gDiffSweep, 203);
+        CC_CHECK(arcCache.size() == 2);
+        CC_CHECK(arcCache.evictions() == 1);
+        CC_CHECK(arcCache.find(gDiffRadius) == nullptr);
+        CC_CHECK(arcCache.find(g1) != nullptr && *arcCache.find(g1) == 201);
+        CC_CHECK(arcCache.find(gDiffSweep) != nullptr && *arcCache.find(gDiffSweep) == 203);
+
+        arcCache.clear();
+        CC_CHECK(arcCache.empty());
+        CC_CHECK(arcCache.find(g1) == nullptr);
+    }
+
     std::cout << "render_cache_test PASSED\n";
     return 0;
 }
