@@ -368,12 +368,14 @@ void emitSplitButton(std::ostringstream& out, const LayoutItem& item, bool hover
                                   ? theme.danger.withAlpha(0.88f)
                                   : (item.active ? (theme.highContrast ? theme.accentSolid : theme.primaryContainer)
                                                  : (hovered ? theme.surfaceContainerHigh : theme.surfaceContainerLow));
-    const Color fg = (item.active || item.danger) ? theme.onPrimaryContainer : theme.inkPrimary;
+    const Color fg = item.danger ? theme.onDanger
+                                 : (item.active ? (theme.highContrast ? theme.inkOnAccent : theme.onPrimaryContainer)
+                                                : theme.inkPrimary);
 
     const std::string pPri = asymmetricRoundedRectSvgPath(g.primaryRect, g.primaryCorners);
     const std::string pSec = asymmetricRoundedRectSvgPath(g.secondaryRect, g.secondaryCorners);
     const bool drawBorder = theme.highContrast || (!item.active && !item.danger);
-    const Color strokeCol = theme.highContrast ? theme.borderStrong : theme.outlineVariant;
+    const Color strokeCol = theme.highContrast ? theme.borderStrong : theme.outline;
     const std::string sw = theme.highContrast ? "1.5" : "1";
 
     out << "<path d=\"" << pPri << "\" fill=\"" << primaryBg.toCssRgba() << "\"";
@@ -1261,18 +1263,21 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         case LayoutItemKind::HeroActionButton: {
             const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
             if (item.danger && item.active) {
-                out << "<path d=\"" << p << "\" fill=\"" << Color::fromHex(0xDC2626).toCssRgba() << "\"/>\n";
+                out << "<path d=\"" << p << "\" fill=\"" << theme.danger.toCssRgba() << "\"/>\n";
             } else if (item.active) {
                 out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\" filter=\"url(#accentShadow)\"/>\n";
             } else {
                 out << "<path d=\"" << p << "\" fill=\""
                     << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()) << "\" stroke=\""
-                    << (item.danger ? Color::fromHex(0xDC2626, 0.45f).toCssRgba() : theme.tileOffBorder.toCssRgba())
+                    << (item.danger ? theme.danger.toCssRgba() : theme.tileOffBorder.toCssRgba())
                     << "\" stroke-width=\"1\"/>\n";
             }
-            const Color fg = item.active ? theme.inkOnAccent
-                                         : (item.danger ? Color::fromHex(0xDC2626)
-                                                        : (item.interactive ? theme.inkPrimary : theme.inkTertiary));
+            const Color fg =
+                (item.danger && item.active)
+                    ? theme.onDanger
+                    : (item.active
+                           ? theme.inkOnAccent
+                           : (item.danger ? theme.danger : (item.interactive ? theme.inkPrimary : theme.inkTertiary)));
             emitIcon(out, item.icon, r.x + 14.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f, fg);
             out << "<text x=\"" << fmtF(r.x + 35.0f) << "\" y=\"" << fmtF(r.y + 22.5f)
                 << "\" font-size=\"12.5\" font-weight=\"600\" fill=\"" << fg.toCssRgba() << "\">"
@@ -1522,12 +1527,15 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
 
         case LayoutItemKind::WidgetIconButton: {
             const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
-            const Color bg = item.danger
-                                 ? (isHovered ? Color::fromHex(0xEF4444, 0.18f) : Color::fromHex(0xEF4444, 0.10f))
-                                 : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
-            const Color fg =
-                item.danger ? Color::fromHex(0xDC2626, 1.0f) : (item.active ? theme.accentSolid : theme.inkSecondary);
-            out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba() << "\"/>\n";
+            const Color bg =
+                item.danger ? theme.dangerSoftBg : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+            const Color fg = item.danger ? theme.danger : (item.active ? theme.accentSolid : theme.inkSecondary);
+            out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba() << "\"";
+            if (theme.highContrast) {
+                out << " stroke=\"" << (item.danger ? theme.danger.toCssRgba() : theme.borderStrong.toCssRgba())
+                    << "\" stroke-width=\"1.2\"";
+            }
+            out << "/>\n";
             emitIcon(out, item.icon, r.x + (r.w - 16.0f) * 0.5f, r.y + (r.h - 16.0f) * 0.5f, 16.0f, fg);
             break;
         }
@@ -1891,10 +1899,9 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             emitSegmentedListTileBg(out, r, item.segmentPosition, item.active, isHovered, item.danger, theme);
 
             const Rect ib{r.x + 10.0f, r.y + (r.h - 32.0f) * 0.5f, 32.0f, 32.0f};
-            const Color ibBg = item.danger ? Color::fromHex(0xEF4444, 0.14f)
-                                           : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
-            const Color ibFg =
-                item.danger ? Color::fromHex(0xDC2626, 1.0f) : (item.active ? theme.accentSolid : theme.inkSecondary);
+            const Color ibBg =
+                item.danger ? theme.dangerSoftBg : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+            const Color ibFg = item.danger ? theme.danger : (item.active ? theme.accentSolid : theme.inkSecondary);
             out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 9.0f) << "\" fill=\"" << ibBg.toCssRgba()
                 << "\"/>\n";
             emitIcon(out, item.icon, ib.x + 7.5f, ib.y + 7.5f, 17.0f, ibFg);
@@ -1903,10 +1910,9 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             const float badgeH = 22.0f;
             const float bx = r.right() - badgeW - 12.0f;
             const float by = r.y + 9.0f;
-            const Color bBg = item.danger ? Color::fromHex(0xEF4444, 0.14f)
-                                          : (item.active ? theme.successSoftBg : theme.warningSoftBg);
-            const Color bFg =
-                item.danger ? Color::fromHex(0xDC2626, 1.0f) : (item.active ? theme.success : theme.warning);
+            const Color bBg =
+                item.danger ? theme.dangerSoftBg : (item.active ? theme.successSoftBg : theme.warningSoftBg);
+            const Color bFg = item.danger ? theme.danger : (item.active ? theme.success : theme.warning);
             out << "<path d=\"" << squircleSvgPath(bx, by, badgeW, badgeH, 11.0f) << "\" fill=\"" << bBg.toCssRgba()
                 << "\"/>\n";
             out << "<text x=\"" << fmtF(bx + badgeW * 0.5f) << "\" y=\"" << fmtF(by + 14.5f)
@@ -2049,11 +2055,10 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         case LayoutItemKind::UpdateStatusCard: {
             const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
             const Color bg =
-                item.danger ? Color::fromHex(0xEF4444, 0.08f)
+                item.danger ? theme.dangerSoftBg
                             : (item.active ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.07f : 0.14f)
                                            : theme.tileOffBg);
-            const Color border = item.danger ? Color::fromHex(0xEF4444, 0.45f)
-                                             : (item.active ? theme.accentBorder : theme.tileOffBorder);
+            const Color border = item.danger ? theme.danger : (item.active ? theme.accentBorder : theme.tileOffBorder);
             out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba() << "\" stroke=\"" << border.toCssRgba()
                 << "\" stroke-width=\"1\"/>\n";
 
@@ -2079,7 +2084,7 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             out << "<g clip-path=\"url(#" << uClip << ")\">\n";
             out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 27.0f)
                 << "\" font-size=\"13.5\" font-weight=\"700\" fill=\""
-                << (item.danger ? Color::fromHex(0xDC2626, 1.0f).toCssRgba() : theme.inkPrimary.toCssRgba()) << "\">"
+                << (item.danger ? theme.danger.toCssRgba() : theme.inkPrimary.toCssRgba()) << "\">"
                 << xmlEscape(item.title) << "</text>\n";
             out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 46.0f) << "\" font-size=\"11\" fill=\""
                 << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
@@ -2186,11 +2191,11 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                 << xmlEscape(item.valueText) << "</text>\n";
 
             // Status badge
-            const Color bBg = item.danger ? Color::fromHex(0xEF4444, 0.14f)
+            const Color bBg = item.danger ? theme.dangerSoftBg
                                           : (isRecording ? theme.accentSoftBg
                                                          : (item.active ? theme.successSoftBg : theme.cardElevatedBg));
             const Color bFg =
-                item.danger ? Color::fromHex(0xDC2626, 1.0f)
+                item.danger ? theme.danger
                             : (isRecording ? theme.accentSolid : (item.active ? theme.success : theme.inkTertiary));
             out << "<path d=\"" << squircleSvgPath(statusX, statusY, statusW, statusH, 11.0f) << "\" fill=\""
                 << bBg.toCssRgba() << "\"/>\n";
@@ -2225,7 +2230,7 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                                               : (theme.mode == ThemeMode::Light ? theme.surfaceContainerLowest
                                                                                 : theme.surfaceContainer)));
             const Color border =
-                isFocused ? theme.focusRing : (theme.highContrast ? theme.borderStrong : theme.outlineVariant);
+                isFocused ? theme.focusRing : (theme.highContrast ? theme.borderStrong : theme.outline);
             out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba() << "\" stroke=\"" << border.toCssRgba()
                 << "\" stroke-width=\"" << (isFocused ? "1.8" : (theme.highContrast ? "1.5" : "1")) << "\"/>\n";
 

@@ -104,6 +104,70 @@ inline SquircleKey makeSquircleKey(float width, float height, float cornerRadius
     };
 }
 
+struct AsymmetricRectKey {
+    std::int32_t widthQuarterPx = 1;
+    std::int32_t heightQuarterPx = 1;
+    std::int32_t tlQuarterPx = 0;
+    std::int32_t trQuarterPx = 0;
+    std::int32_t brQuarterPx = 0;
+    std::int32_t blQuarterPx = 0;
+
+    bool operator==(const AsymmetricRectKey&) const noexcept = default;
+};
+
+struct AsymmetricRectKeyHash {
+    std::size_t operator()(const AsymmetricRectKey& k) const noexcept {
+        std::size_t h = 0;
+        h = combineHash(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.widthQuarterPx)));
+        h = combineHash(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.heightQuarterPx)));
+        h = combineHash(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.tlQuarterPx)));
+        h = combineHash(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.trQuarterPx)));
+        h = combineHash(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.brQuarterPx)));
+        h = combineHash(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.blQuarterPx)));
+        return h;
+    }
+};
+
+inline AsymmetricRectKey makeAsymmetricRectKey(float width, float height, float tl, float tr, float br,
+                                               float bl) noexcept {
+    const float maxR = std::max(0.0f, std::min(width, height) * 0.5f);
+    auto quantR = [maxR](float r) noexcept -> std::int32_t {
+        return std::max<std::int32_t>(0, static_cast<std::int32_t>(std::lround(std::clamp(r, 0.0f, maxR) * 4.0f)));
+    };
+    return AsymmetricRectKey{
+        .widthQuarterPx = std::max<std::int32_t>(1, static_cast<std::int32_t>(std::lround(width * 4.0f))),
+        .heightQuarterPx = std::max<std::int32_t>(1, static_cast<std::int32_t>(std::lround(height * 4.0f))),
+        .tlQuarterPx = quantR(tl),
+        .trQuarterPx = quantR(tr),
+        .brQuarterPx = quantR(br),
+        .blQuarterPx = quantR(bl),
+    };
+}
+
+struct ArcGaugeKey {
+    std::int32_t radiusQuarterPx = 1;
+    std::int32_t sweepTenthsDeg = 0;
+
+    bool operator==(const ArcGaugeKey&) const noexcept = default;
+};
+
+struct ArcGaugeKeyHash {
+    std::size_t operator()(const ArcGaugeKey& k) const noexcept {
+        std::size_t h = 0;
+        h = combineHash(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.radiusQuarterPx)));
+        h = combineHash(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.sweepTenthsDeg)));
+        return h;
+    }
+};
+
+inline ArcGaugeKey makeArcGaugeKey(float radius, float sweepDeg) noexcept {
+    const float clampedSweep = std::clamp(sweepDeg, 0.0f, 360.0f);
+    return ArcGaugeKey{
+        .radiusQuarterPx = std::max<std::int32_t>(1, static_cast<std::int32_t>(std::lround(radius * 4.0f))),
+        .sweepTenthsDeg = std::max<std::int32_t>(0, static_cast<std::int32_t>(std::lround(clampedSweep * 10.0f))),
+    };
+}
+
 struct IconGeometryKey {
     std::uint16_t iconId = 0;
 
