@@ -130,9 +130,7 @@ func (a *App) saveCenterLayout60() {
 		return
 	}
 	if err := prefs.SaveCenterLayout(filepath.Join(a.Data, "center-layout.json"), a.layout); err != nil {
-		msg := "布局保存失败：" + err.Error()
-		a.recordError("布局", msg)
-		a.pushToast(msg)
+		a.reportMappedError("布局", "布局保存", err)
 	}
 }
 
@@ -235,16 +233,24 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	playing := hasTrack && a.playing()
 	status, pillText := a.musicStatus60()
 	statusInk := t.secondary
-	if !hasTrack {
+	if a.ConnErr != "" {
+		statusInk = t.red
+	} else if !hasTrack {
 		statusInk = t.muted
 	}
 	dot := t.muted
-	if playing && hasTrack {
+	if a.ConnErr != "" {
+		dot = t.red
+	} else if playing && hasTrack {
 		dot = t.green
 	}
 	// §6.1 删除右上黑色胶囊，改用纯文字（sem.health 圆点 + 12 secondary “● 岛上播放中”）
-	label60(c, status, rightX, y+20, 12, statusInk, 400, 100)
 	pillTw := textWidth60(pillText, 12) + 4
+	statusW := rightW - pillTw - 24
+	if statusW < 100 {
+		statusW = 100
+	}
+	label60(c, status, rightX, y+20, 12, statusInk, 400, statusW)
 	dotX := rightX + rightW - pillTw - 12
 	ui.Box(c).Absolute().Left(dotX).Top(y + 26).Width(6).Height(6).Radius(3).Background(Col(dot)).IgnoreInput(true)
 	rightLabel60(c, pillText, rightX+rightW-pillTw, y+20, pillTw, 12, t.secondary, false)
@@ -366,6 +372,9 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 }
 
 func (a *App) musicStatus60() (string, string) {
+	if a.ConnErr != "" {
+		return "连接异常 · " + a.ConnErr, "岛上未连接"
+	}
 	if !a.hasTrack() {
 		return "等待播放器", "岛上无歌曲"
 	}

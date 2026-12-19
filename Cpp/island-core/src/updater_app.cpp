@@ -591,38 +591,68 @@ bool collectFiles(const fs::path& root, std::vector<fs::path>& files, std::wstri
     return true;
 }
 
-bool validatePayload(const fs::path& root, const std::wstring& version, std::vector<fs::path>& files, std::wstring& err) {
+bool validatePayload(const fs::path& root, const std::wstring& version, UpdateLog& log, std::vector<fs::path>& files, std::wstring& err) {
     std::error_code ec;
-    if (!fs::is_regular_file(root / L"LyricIsland.exe", ec)) { err = L"更新包缺少 LyricIsland.exe"; return false; }
-    if (!collectFiles(root, files, err)) return false;
+    if (!fs::is_regular_file(root / L"LyricIsland.exe", ec)) {
+        log.write(L"更新包校验失败：缺少主程序文件 LyricIsland.exe");
+        err = L"更新包缺少主程序文件，请重新下载更新包。";
+        return false;
+    }
+    if (!collectFiles(root, files, err)) {
+        log.write(L"更新包文件遍历失败：" + err);
+        return false;
+    }
     std::ifstream ifs(root / L"Assets" / L"RuntimeFiles.json", std::ios::binary);
-    if (!ifs) { err = L"更新包缺少 Assets/RuntimeFiles.json 校验清单"; return false; }
+    if (!ifs) {
+        log.write(L"更新包校验失败：缺少校验清单 Assets/RuntimeFiles.json");
+        err = L"更新包缺少完整性校验清单，请重新下载更新包。";
+        return false;
+    }
     const std::string raw((std::istreambuf_iterator<char>(ifs)), {});
     const RuntimeInventory inv = parseInventory(raw);
     if (!inv.present || inv.schema != 1 || inv.product != L"DotIsle" || inv.version != version) {
-        err = L"更新包文件清单与目标版本不符";
+        log.write(L"更新包校验失败：清单版本或产品标识与目标版本不符");
+        err = L"更新包文件清单与目标版本不符，请重新下载更新包。";
         return false;
     }
     std::map<std::wstring, std::wstring> declared;
     for (const auto& [name, hash] : inv.files) {
         if (hash.size() != 64 || hash.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
-            err = L"更新包清单包含无效摘要";
+            log.write(L"更新包校验失败：清单包含无效摘要：" + name);
+            err = L"更新包校验信息已损坏，请重新下载更新包。";
             return false;
         }
         const fs::path rel(name);
-        if (!safeRelative(rel)) { err = L"更新包清单包含无效路径"; return false; }
+        if (!safeRelative(rel)) {
+            log.write(L"更新包校验失败：清单包含无效路径：" + name);
+            err = L"更新包内容异常，请重新下载更新包。";
+            return false;
+        }
         declared[lowerCopy(normalizeRelative(name))] = hash;
     }
-    if (declared.find(L"lyricisland.exe") == declared.end()) { err = L"更新包清单缺少 LyricIsland.exe"; return false; }
-    if (declared.size() + 1 != files.size()) { err = L"更新包文件与清单不符"; return false; }
+    if (declared.find(L"lyricisland.exe") == declared.end()) {
+        log.write(L"更新包校验失败：清单缺少主程序条目 LyricIsland.exe");
+        err = L"更新包校验清单不完整，请重新下载更新包。";
+        return false;
+    }
+    if (declared.size() + 1 != files.size()) {
+        log.write(L"更新包校验失败：文件数量与清单不一致");
+        err = L"更新包内容不完整，请重新下载更新包。";
+        return false;
+    }
     for (const auto& rel : files) {
         const std::wstring key = lowerCopy(rel.wstring());
         if (key == L"assets\\runtimefiles.json") continue;
         const auto it = declared.find(key);
-        if (it == declared.end()) { err = L"更新包包含清单外文件：" + rel.wstring(); return false; }
+        if (it == declared.end()) {
+            log.write(L"更新包校验失败：包含清单外文件：" + rel.wstring());
+            err = L"更新包内容异常，请重新下载更新包。";
+            return false;
+        }
         const std::wstring actual = sha256File(root / rel);
         if (actual.empty() || _wcsicmp(actual.c_str(), it->second.c_str()) != 0) {
-            err = L"更新文件摘要不符：" + rel.wstring();
+            log.write(L"更新包校验失败：文件摘要不符：" + rel.wstring());
+            err = L"更新包部分文件已损坏，请重新下载更新包。";
             return false;
         }
     }
@@ -847,8 +877,9 @@ bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool co
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(exe.c_str(), buffer.data(), nullptr, nullptr, FALSE, 0, nullptr, cwd.c_str(), &si, &pi)) {
-        err = L"无法启动程序：" + std::to_wstring(GetLastError());
-        log.write(err);
+        const DWORD lastErr = GetLastError();
+        log.write(L"无法启动程序 (" + exe.wstring() + L")，Win32 错误码：" + std::to_wstring(lastErr));
+        err = L"无法启动新版点屿，请检查安全软件拦截设置或手动重新启动。";
         return false;
     }
     bool ok = true;
@@ -997,9 +1028,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             const fs::path srcRoot = resolvePayloadRoot(stageDir);
             std::vector<fs::path> newFiles;
             std::wstring validateError;
-            if (!validatePayload(srcRoot, version, newFiles, validateError)) {
+            if (!validatePayload(srcRoot, version, log, newFiles, validateError)) {
                 fs::remove_all(stageDir, ec);
-                fail(L"更新包校验失败", L"更新包内容不完整或与版本不符，原程序保持不变", validateError, 3500);
+                fail(L"更新包校验失败", validateError, L"更新包校验未通过：" + validateError, 3500);
                 return;
             }
             log.write(L"更新包内容校验通过，共 " + std::to_wstring(newFiles.size()) + L" 个文件");
@@ -1036,7 +1067,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 std::wstring restartError;
                 launchApp(targetDir / L"LyricIsland.exe", targetDir, log, false, restartError);
                 fs::remove_all(stageDir, ec);
-                fail(L"新版启动失败", L"已恢复到原版本，诊断日志已保留", L"新版启动失败：" + launchError, 3500);
+                fail(L"新版启动失败", launchError + L" 已自动恢复到原版本。", L"新版启动失败：" + launchError, 3500);
                 return;
             }
 
