@@ -123,8 +123,10 @@ type App struct {
 	picker         *pickerState
 	toast          string
 	toastAt        time.Time
-	onCommand      func(name string, value any)                         // 仅用于无窗口单元测试拦截设置变更指令
-	onRequest      func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
+	onCommand       func(name string, value any)                         // 仅用于无窗口单元测试拦截设置变更指令
+	onRequest       func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
+	openExternal    func(target string) error                            // 可注入的外部链接/目录打开器
+	examplesBaseDir string                                               // 可注入的安装根目录（用于定位 Examples）
 	frameNow       time.Time
 	contentMounted bool
 
