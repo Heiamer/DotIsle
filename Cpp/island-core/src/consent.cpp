@@ -30,64 +30,7 @@ bool isSystemLightTheme() {
 
 struct ConsentDialogState {
     const Text* text = nullptr;
-    HWND dialog = nullptr;
-    WNDPROC prevEditProc = nullptr;
-    bool reachedBottom = false;
 };
-
-bool isEditScrolledToBottom(HWND edit, bool tracking) {
-    if (!edit) return false;
-    SCROLLINFO si{};
-    si.cbSize = sizeof(si);
-    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS | (tracking ? SIF_TRACKPOS : 0u);
-    if (!GetScrollInfo(edit, SB_VERT, &si)) return true;
-    if (si.nMax <= si.nMin) return true;
-    int pos = tracking ? si.nTrackPos : si.nPos;
-    if (si.nPage == 0) return pos >= si.nMax;
-    return pos + static_cast<int>(si.nPage) > si.nMax;
-}
-
-void updateScrollState(HWND hwnd, ConsentDialogState* state, bool tracking) {
-    if (!state || state->reachedBottom) return;
-    HWND edit = GetDlgItem(hwnd, kConsentEditId);
-    if (!isEditScrolledToBottom(edit, tracking)) return;
-    state->reachedBottom = true;
-    EnableWindow(GetDlgItem(hwnd, IDOK), TRUE);
-    SetDlgItemTextW(hwnd, kConsentStatusId, kConsentReadyHint);
-}
-
-LRESULT CALLBACK editSubclassProc(HWND edit, UINT msg, WPARAM wp, LPARAM lp) {
-    auto* state = reinterpret_cast<ConsentDialogState*>(GetWindowLongPtrW(edit, GWLP_USERDATA));
-    WNDPROC prev = state ? state->prevEditProc : nullptr;
-    if (!prev) return DefWindowProcW(edit, msg, wp, lp);
-
-    if (msg == WM_NCDESTROY) {
-        SetWindowLongPtrW(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(prev));
-        SetWindowLongPtrW(edit, GWLP_USERDATA, 0);
-        state->prevEditProc = nullptr;
-        return CallWindowProcW(prev, edit, msg, wp, lp);
-    }
-
-    LRESULT result = CallWindowProcW(prev, edit, msg, wp, lp);
-
-    switch (msg) {
-    case WM_VSCROLL:
-        updateScrollState(state->dialog, state, LOWORD(wp) == SB_THUMBTRACK);
-        break;
-    case WM_MOUSEWHEEL:
-    case WM_KEYDOWN:
-    case WM_KEYUP:
-    case WM_LBUTTONUP:
-    case EM_SCROLL:
-    case EM_LINESCROLL:
-    case EM_SCROLLCARET:
-        updateScrollState(state->dialog, state, false);
-        break;
-    default:
-        break;
-    }
-    return result;
-}
 
 INT_PTR CALLBACK consentDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_INITDIALOG) {
@@ -98,19 +41,11 @@ INT_PTR CALLBACK consentDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         BOOL dark = isSystemLightTheme() ? FALSE : TRUE;
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 
-        SetDlgItemTextW(hwnd, kConsentStatusId, kConsentScrollHint);
+        SetDlgItemTextW(hwnd, kConsentSummaryId, kConsentSummaryText);
+        SetDlgItemTextW(hwnd, kConsentStatusId, kConsentStatusHint);
         HWND edit = GetDlgItem(hwnd, kConsentEditId);
-        if (state) {
-            state->dialog = hwnd;
-            if (state->text) {
-                SetDlgItemTextW(hwnd, kConsentEditId, state->text->c_str());
-            }
-            if (edit) {
-                SetWindowLongPtrW(edit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
-                state->prevEditProc = reinterpret_cast<WNDPROC>(
-                    SetWindowLongPtrW(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&editSubclassProc)));
-            }
-            updateScrollState(hwnd, state, false);
+        if (state && state->text) {
+            SetDlgItemTextW(hwnd, kConsentEditId, state->text->c_str());
         }
         if (edit) {
             SendMessageW(edit, EM_SETSEL, 0, 0);
@@ -120,19 +55,13 @@ INT_PTR CALLBACK consentDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     }
 
-    auto* state = reinterpret_cast<ConsentDialogState*>(GetWindowLongPtrW(hwnd, DWLP_USER));
     if (msg == WM_COMMAND) {
         const WORD id = LOWORD(wp);
-        const WORD code = HIWORD(wp);
-        if (id == kConsentEditId && code == EN_VSCROLL) {
-            updateScrollState(hwnd, state, false);
-            return TRUE;
-        }
         if (id == IDCANCEL) {
             EndDialog(hwnd, IDCANCEL);
             return TRUE;
         }
-        if (id == IDOK && IsWindowEnabled(GetDlgItem(hwnd, IDOK))) {
+        if (id == IDOK) {
             EndDialog(hwnd, IDOK);
             return TRUE;
         }

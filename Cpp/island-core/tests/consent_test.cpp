@@ -37,6 +37,7 @@ HWND findConsentDialog(DWORD threadId, DWORD timeoutMs = 5000) {
             [](HWND hwnd, LPARAM lp) -> BOOL {
                 auto* s = reinterpret_cast<Search*>(lp);
                 if (IsWindowVisible(hwnd) &&
+                    GetDlgItem(hwnd, kConsentSummaryId) != nullptr &&
                     GetDlgItem(hwnd, kConsentEditId) != nullptr &&
                     GetDlgItem(hwnd, kConsentStatusId) != nullptr &&
                     GetDlgItem(hwnd, IDOK) != nullptr &&
@@ -79,7 +80,7 @@ void checkLineEndingNormalization() {
     expect(normalizeConsentLineEndings(L"plain") == L"plain", "plain text unchanged");
 }
 
-void checkShortTextAutoEnableAndEnterAcceptance() {
+void checkDialogTabOrderAndEnterAcceptance() {
     const DWORD mainThreadId = GetCurrentThreadId();
     std::string driverError;
     auto driver = spawnDialogDriver(mainThreadId, driverError, [mainThreadId](HWND dlg) {
@@ -87,8 +88,9 @@ void checkShortTextAutoEnableAndEnterAcceptance() {
         HWND cancel = GetDlgItem(dlg, IDCANCEL);
         HWND ok = GetDlgItem(dlg, IDOK);
 
-        expect(IsWindowEnabled(ok) != FALSE, "short text should enable IDOK immediately");
-        expect(readControlText(dlg, kConsentStatusId) == kConsentReadyHint, "short text status hint");
+        expect(IsWindowEnabled(ok) != FALSE, "IDOK should be enabled immediately on open");
+        expect(readControlText(dlg, kConsentSummaryId) == kConsentSummaryText, "summary text displayed");
+        expect(readControlText(dlg, kConsentStatusId) == kConsentStatusHint, "status hint displayed");
         expect(GetNextDlgTabItem(dlg, edit, FALSE) == cancel, "tab order: edit -> cancel");
         expect(GetNextDlgTabItem(dlg, cancel, FALSE) == ok, "tab order: cancel -> ok");
         expect(GetNextDlgTabItem(dlg, ok, FALSE) == edit, "tab order: ok -> edit");
@@ -118,7 +120,7 @@ void checkShortTextAutoEnableAndEnterAcceptance() {
     expect(result == IDOK, "Tab + Enter should accept consent dialog");
 }
 
-void checkScrollToBottomSpaceAcceptanceAndReceipt() {
+void checkLongDisclaimerScrollSpaceAcceptanceAndReceipt() {
     auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-consent-accept-");
     std::filesystem::create_directories(root);
     struct Cleanup {
@@ -138,20 +140,15 @@ void checkScrollToBottomSpaceAcceptanceAndReceipt() {
 
         Text editText = readControlText(dlg, kConsentEditId);
         expect(editText.find(L"\r\n") != Text::npos, "disclaimer text must use CRLF line endings");
-        expect(IsWindowEnabled(ok) == FALSE, "IDOK must start disabled for long disclaimer");
-        expect(readControlText(dlg, kConsentStatusId) == kConsentScrollHint, "initial scroll status hint");
-        expect(GetNextDlgTabItem(dlg, edit, FALSE) == cancel, "initial tab order: edit -> cancel");
-        expect(GetNextDlgTabItem(dlg, cancel, FALSE) == edit, "disabled IDOK skipped in tab order");
+        expect(IsWindowEnabled(ok) != FALSE, "IDOK must be enabled immediately for non-blocking consent");
+        expect(readControlText(dlg, kConsentSummaryId) == kConsentSummaryText, "summary text on full disclaimer");
+        expect(readControlText(dlg, kConsentStatusId) == kConsentStatusHint, "status hint on full disclaimer");
+        expect(GetNextDlgTabItem(dlg, edit, FALSE) == cancel, "tab order: edit -> cancel");
+        expect(GetNextDlgTabItem(dlg, cancel, FALSE) == ok, "tab order: cancel -> ok");
 
-        // Premature IDOK command must be ignored while disabled
-        SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), reinterpret_cast<LPARAM>(ok));
-        expect(IsWindow(dlg) != FALSE, "disabled IDOK must not close dialog");
-
-        // Scroll to bottom via WM_VSCROLL
+        // Scrolling remains available for reviewing full terms
         SendMessageW(edit, WM_VSCROLL, SB_BOTTOM, 0);
-        expect(IsWindowEnabled(ok) != FALSE, "scrolling to bottom must enable IDOK");
-        expect(readControlText(dlg, kConsentStatusId) == kConsentReadyHint, "ready status hint after scroll");
-        expect(GetNextDlgTabItem(dlg, cancel, FALSE) == ok, "enabled IDOK enters tab order after IDCANCEL");
+        expect(IsWindowEnabled(ok) != FALSE, "IDOK remains enabled after scrolling");
 
         // Navigate via Tab -> Tab -> Space
         PostMessageW(edit, WM_KEYDOWN, VK_TAB, 1);
@@ -166,7 +163,7 @@ void checkScrollToBottomSpaceAcceptanceAndReceipt() {
     bool accepted = consent(root);
     driver.join();
     expect(driverError.empty(), driverError.c_str());
-    expect(accepted, "consent() should return true after scrolling and Space acceptance");
+    expect(accepted, "consent() should return true after Space acceptance");
 
     auto receiptPath = root / L"consent.json";
     expect(std::filesystem::exists(receiptPath), "consent.json receipt must be written");
@@ -212,8 +209,8 @@ int main() {
     winrt::init_apartment();
     try {
         checkLineEndingNormalization();
-        checkShortTextAutoEnableAndEnterAcceptance();
-        checkScrollToBottomSpaceAcceptanceAndReceipt();
+        checkDialogTabOrderAndEnterAcceptance();
+        checkLongDisclaimerScrollSpaceAcceptanceAndReceipt();
         checkEscapeCancelsWithoutReceipt();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

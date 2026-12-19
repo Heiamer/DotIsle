@@ -16,6 +16,7 @@ struct Notifications {
     static bool allows(const Object& config,View id,View name);
     static Text extractVerificationCode(View text);
     void stop();
+    void recheck();
     void poll(const Object& config,ULONGLONG now);
     std::deque<Activity> queue;
     DWORD delay() const;
