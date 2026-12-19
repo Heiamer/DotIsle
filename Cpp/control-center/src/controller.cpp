@@ -1,4 +1,5 @@
 #include "cc/controller.h"
+#include "cc/appearance_model.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,7 +10,12 @@ Controller::Controller(ControlCenterState& state, ControllerCallbacks callbacks)
     : state_(state), callbacks_(std::move(callbacks)) {}
 
 LayoutTree Controller::layout() const {
-    const auto theme = makeTheme(state_.themeMode);
+    const auto& s = state_.store.settings();
+    const auto theme = (s.controlCenterMonetEnabled && s.islandColorSource == "Custom")
+                           ? makeThemeWithAccent(state_.themeMode,
+                                                 parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
+                                                 s.dynamicColorHighContrast)
+                           : makeTheme(state_.themeMode);
     return computeLayout(state_, theme);
 }
 
@@ -48,13 +54,43 @@ void Controller::emitAction(std::string_view command) {
     }
 }
 
+void Controller::emitWidgetCommand(std::string_view command, const JsonValue& payload) {
+    state_.store.syncToRaw();
+    if (callbacks_.onWidgetCommand) {
+        callbacks_.onWidgetCommand(command, payload);
+    }
+}
+
+namespace {
+
+DesktopWidgetItem* findWidgetById(ControlCenterState& state, std::string_view id) {
+    auto& list = state.store.settings().desktopWidgets;
+    for (auto& w : list) {
+        if (w.id == id) return &w;
+    }
+    return nullptr;
+}
+
+DesktopWidgetItem* resolveSelectedWidget(ControlCenterState& state, std::string_view hintId) {
+    if (!hintId.empty()) {
+        if (auto* w = findWidgetById(state, hintId)) return w;
+    }
+    if (!state.selectedWidgetId.empty()) {
+        if (auto* w = findWidgetById(state, state.selectedWidgetId)) return w;
+    }
+    auto& list = state.store.settings().desktopWidgets;
+    return list.empty() ? nullptr : &list.front();
+}
+
+} // namespace
+
 bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
     if (slider.rect.w <= 1.0f) return false;
     const float t = std::clamp((x - slider.rect.x) / slider.rect.w, 0.0f, 1.0f);
     const int nextVal = static_cast<int>(std::lround(slider.minValue + t * (slider.maxValue - slider.minValue)));
     auto& s = state_.store.settings();
 
-    if (slider.id == "slider_opacity" && s.islandOpacity != nextVal) {
+    if ((slider.id == "slider_opacity" || slider.id == "slider_app_opacity") && s.islandOpacity != nextVal) {
         s.islandOpacity = nextVal;
         emitSetting("IslandOpacity", nextVal);
         return true;
@@ -64,15 +100,80 @@ bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
         emitSetting("CompactWidth", nextVal);
         return true;
     }
-    if (slider.id == "slider_radius" && s.capsuleCornerRadius != nextVal) {
+    if ((slider.id == "slider_radius" || slider.id == "slider_capsule_radius") && s.capsuleCornerRadius != nextVal) {
         s.capsuleCornerRadius = nextVal;
         emitSetting("CapsuleCornerRadius", nextVal);
         return true;
     }
-    if (slider.id == "slider_fontsize" && s.fontSize != nextVal) {
+    if ((slider.id == "slider_fontsize" || slider.id == "slider_app_fontsize") && s.fontSize != nextVal) {
         s.fontSize = nextVal;
         emitSetting("FontSize", nextVal);
         return true;
+    }
+
+    // Phase 3: Appearance frost, expanded radius, and custom accent HSL sliders
+    if (slider.id == "slider_card_frost" && s.acrylicCardFrost != nextVal) {
+        s.acrylicCardFrost = nextVal;
+        emitSetting("AcrylicCardFrost", nextVal);
+        return true;
+    }
+    if (slider.id == "slider_card_acrylic" && s.acrylicCardOpacity != nextVal) {
+        s.acrylicCardOpacity = nextVal;
+        emitSetting("AcrylicCardOpacity", nextVal);
+        return true;
+    }
+    if (slider.id == "slider_expanded_radius" && s.expandedCornerRadius != nextVal) {
+        s.expandedCornerRadius = nextVal;
+        emitSetting("MotionRadius", nextVal);
+        return true;
+    }
+    if (slider.id == "slider_accent_hue" || slider.id == "slider_accent_sat") {
+        HslColor hsl = rgbToHsl(parseHexColor(s.islandDynamicSeedColor, 0xA9E6CDu));
+        if (slider.id == "slider_accent_hue") {
+            hsl.h = static_cast<float>(std::clamp(nextVal, 0, 360));
+            if (hsl.s < 20.0f) hsl.s = 68.0f;
+        } else {
+            hsl.s = static_cast<float>(std::clamp(nextVal, 15, 100));
+        }
+        const float l = std::clamp(hsl.l, 38.0f, 64.0f);
+        const std::string nextHex = formatHexColor(hslToRgb(hsl.h, hsl.s, l));
+        if (s.islandDynamicSeedColor != nextHex || s.islandColorSource != "Custom") {
+            s.islandDynamicSeedColor = nextHex;
+            s.controlCenterCustomColor = nextHex;
+            s.islandColorSource = "Custom";
+            emitSetting("IslandColorSource", s.islandColorSource);
+            emitSetting("IslandDynamicSeedColor", s.islandDynamicSeedColor);
+            emitSetting("ControlCenterCustomColor", s.controlCenterCustomColor);
+            return true;
+        }
+        return false;
+    }
+
+    // Desktop widget parameter sliders
+    if (auto* w = resolveSelectedWidget(state_, slider.widgetId)) {
+        if (slider.id == "slider_widget_opacity") {
+            const double nextOp = std::clamp(static_cast<double>(nextVal) / 100.0, 0.05, 1.0);
+            if (std::abs(w->opacity - nextOp) > 0.004) {
+                w->opacity = nextOp;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+        } else if (slider.id == "slider_widget_scale") {
+            const double nextScale = std::clamp(static_cast<double>(nextVal) / 100.0, 0.75, 2.0);
+            if (std::abs(w->scale - nextScale) > 0.004) {
+                w->scale = nextScale;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+        } else if (slider.id == "slider_widget_x" && w->x != nextVal) {
+            w->x = nextVal;
+            emitWidgetCommand("widgetUpdate", w->toJson());
+            return true;
+        } else if (slider.id == "slider_widget_y" && w->y != nextVal) {
+            w->y = nextVal;
+            emitWidgetCommand("widgetUpdate", w->toJson());
+            return true;
+        }
     }
     return false;
 }
@@ -106,9 +207,21 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     }
 
     // Hero / preview actions
-    if (item.id == "hero_toggle_expand" || item.id == "strip_toggle_expand") {
+    if (item.id == "hero_toggle_expand" || item.id == "strip_toggle_expand" || item.id == "appearance_toggle_expand") {
         state_.live.expanded = !state_.live.expanded;
         emitAction(state_.live.expanded ? "expand" : "collapse");
+        return true;
+    }
+    if (item.id == "appearance_reset_colors") {
+        s.islandColorSource = "Content";
+        s.islandDynamicSeedColor = "#A9E6CD";
+        s.controlCenterCustomColor = "#9ABFE8";
+        s.settingsLightAccentColor = "#2563EB";
+        s.settingsDarkAccentColor = "#6EA8FF";
+        s.dynamicColorHighContrast = false;
+        emitSetting("IslandColorSource", s.islandColorSource);
+        emitSetting("IslandDynamicSeedColor", s.islandDynamicSeedColor);
+        emitAction("resetSettingsColors");
         return true;
     }
     if (item.id == "hero_toggle_visible" || item.id == "tile_island_visible") {
@@ -153,20 +266,126 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         emitSetting("Translation", s.translation);
         return true;
     }
-    if (item.id == "sw_word_hl") {
+    if (item.id == "sw_word_hl" || item.id == "sw_app_word_hl") {
         s.wordHighlight = !s.wordHighlight;
         emitSetting("WordHighlight", s.wordHighlight);
         return true;
     }
-    if (item.id == "sw_zh_twoline") {
+    if (item.id == "sw_zh_twoline" || item.id == "sw_app_zh_twoline") {
         s.chineseTwoLine = !s.chineseTwoLine;
         emitSetting("ChineseTwoLine", s.chineseTwoLine);
         return true;
     }
-    if (item.id == "sw_reduce_motion") {
+    if (item.id == "sw_reduce_motion" || item.id == "sw_app_reduce_motion") {
         s.reduceMotion = !s.reduceMotion;
         emitSetting("ReduceMotionEnabled", s.reduceMotion);
         return true;
+    }
+
+    // Phase 3: Appearance & Monet switches
+    if (item.id == "sw_cc_monet") {
+        s.controlCenterMonetEnabled = !s.controlCenterMonetEnabled;
+        emitSetting("ControlCenterMonetEnabled", s.controlCenterMonetEnabled);
+        return true;
+    }
+    if (item.id == "sw_expanded_monet") {
+        s.expandedMonetEnabled = !s.expandedMonetEnabled;
+        emitSetting("ExpandedMonetEnabled", s.expandedMonetEnabled);
+        return true;
+    }
+    if (item.id == "sw_cover_bg") {
+        s.coverBackground = !s.coverBackground;
+        emitSetting("CoverBackground", s.coverBackground);
+        return true;
+    }
+    if (item.id == "sw_lyric_cover_color") {
+        s.lyricColorFromCover = !s.lyricColorFromCover;
+        emitSetting("LyricColorFromCover", s.lyricColorFromCover);
+        return true;
+    }
+    if (item.id == "sw_cover_overlay") {
+        s.expandedCoverOverlay = !s.expandedCoverOverlay;
+        emitSetting("ExpandedCoverOverlay", s.expandedCoverOverlay);
+        return true;
+    }
+    if (item.id == "sw_music_glow") {
+        s.musicGlowEnabled = !s.musicGlowEnabled;
+        emitSetting("MusicGlowEnabled", s.musicGlowEnabled);
+        return true;
+    }
+    if (item.id == "sw_high_contrast") {
+        s.dynamicColorHighContrast = !s.dynamicColorHighContrast;
+        emitSetting("DynamicColorHighContrast", s.dynamicColorHighContrast);
+        return true;
+    }
+    if (item.id == "sw_app_compact_trans") {
+        s.compactTranslation = !s.compactTranslation;
+        emitSetting("CompactTranslation", s.compactTranslation);
+        return true;
+    }
+    if (item.id == "sw_app_mono_digits") {
+        s.timerMonoDigits = !s.timerMonoDigits;
+        emitSetting("TimerMonoDigits", s.timerMonoDigits);
+        return true;
+    }
+
+    // Phase 3: Appearance segmented controls (Theme Mode & Island Color Source)
+    if (item.id == "seg_settings_theme" && !item.options.empty()) {
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = std::clamp(static_cast<int>(rel * static_cast<float>(item.options.size())), 0, 2);
+        const char* themes[] = {"Light", "Dark", "System"};
+        const std::string nextTheme = themes[idx];
+        bool changed = (s.settingsTheme != nextTheme);
+        s.settingsTheme = nextTheme;
+        if (idx == 0 && state_.themeMode != ThemeMode::Light) {
+            state_.themeMode = ThemeMode::Light;
+            changed = true;
+        } else if (idx == 1 && state_.themeMode != ThemeMode::Dark) {
+            state_.themeMode = ThemeMode::Dark;
+            changed = true;
+        }
+        if (changed) {
+            emitSetting("SettingsTheme", s.settingsTheme);
+            return true;
+        }
+        return false;
+    }
+    if (item.id == "seg_color_source" && !item.options.empty()) {
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = std::clamp(static_cast<int>(rel * static_cast<float>(item.options.size())), 0, 2);
+        const char* sources[] = {"Content", "System", "Custom"};
+        const std::string nextSrc = sources[idx];
+        if (s.islandColorSource != nextSrc) {
+            s.islandColorSource = nextSrc;
+            emitSetting("IslandColorSource", s.islandColorSource);
+            return true;
+        }
+        return false;
+    }
+
+    // Phase 3: ColorOS 17 curated swatch click
+    if (item.kind == LayoutItemKind::ColorSwatch && isValidHexColor(item.colorHex)) {
+        const std::string norm = normalizeHexColor(item.colorHex);
+        if (s.islandDynamicSeedColor != norm || s.islandColorSource != "Custom") {
+            s.islandDynamicSeedColor = norm;
+            s.controlCenterCustomColor = norm;
+            s.islandColorSource = "Custom";
+            emitSetting("IslandColorSource", s.islandColorSource);
+            emitSetting("IslandDynamicSeedColor", s.islandDynamicSeedColor);
+            emitSetting("ControlCenterCustomColor", s.controlCenterCustomColor);
+            return true;
+        }
+        return false;
+    }
+
+    // Phase 3: Font preset card click
+    if (item.kind == LayoutItemKind::FontOptionCard) {
+        if (s.islandFontFamily != item.fontFamily) {
+            s.islandFontFamily = item.fontFamily;
+            emitSetting("IslandFontFamily", s.islandFontFamily);
+            return true;
+        }
+        return false;
     }
 
     // Segmented dock selector
@@ -191,6 +410,190 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
             return true;
         }
         return false;
+    }
+
+    // --- Desktop Widgets Page (Phase 2) ---
+
+    // Global widget system switch
+    if (item.id == "btn_widgets_system") {
+        s.widgetSystemEnabled = !s.widgetSystemEnabled;
+        emitSetting("WidgetSystemEnabled", s.widgetSystemEnabled);
+        return true;
+    }
+
+    // Hide all / Show all active widgets
+    if (item.id == "btn_widgets_toggle_all") {
+        if (s.desktopWidgets.empty()) return false;
+        bool anyVisible = false;
+        for (const auto& w : s.desktopWidgets) {
+            if (!w.hidden) {
+                anyVisible = true;
+                break;
+            }
+        }
+        const bool nextHidden = anyVisible;
+        bool changed = false;
+        for (auto& w : s.desktopWidgets) {
+            if (w.hidden != nextHidden) {
+                w.hidden = nextHidden;
+                emitWidgetCommand("widgetUpdate", w.toJson());
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    // Reload desktop widgets host / state
+    if (item.id == "btn_widgets_reload") {
+        emitAction("reloadWidgets");
+        return true;
+    }
+
+    // Select active widget card
+    if (item.kind == LayoutItemKind::ActiveWidgetCard && !item.widgetId.empty()) {
+        if (state_.selectedWidgetId != item.widgetId) {
+            state_.selectedWidgetId = item.widgetId;
+            return true;
+        }
+        return false;
+    }
+
+    // Active widget icon buttons (visibility toggle & remove)
+    if (item.kind == LayoutItemKind::WidgetIconButton && !item.widgetId.empty()) {
+        if (item.id.starts_with("wcard_vis_")) {
+            if (auto* w = findWidgetById(state_, item.widgetId)) {
+                w->hidden = !w->hidden;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+        } else if (item.id.starts_with("wcard_rm_")) {
+            auto& list = s.desktopWidgets;
+            const auto it = std::find_if(list.begin(), list.end(),
+                                         [&](const DesktopWidgetItem& w) { return w.id == item.widgetId; });
+            if (it != list.end()) {
+                const std::string removedId = it->id;
+                list.erase(it);
+                if (state_.selectedWidgetId == removedId) {
+                    state_.selectedWidgetId = list.empty() ? std::string{} : list.front().id;
+                }
+                JsonValue payload = JsonValue::object();
+                payload.set("id", removedId);
+                emitWidgetCommand("widgetRemove", payload);
+                clampScroll(layout());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Selected widget segmented controls (size, material, display, corner snap)
+    if (item.kind == LayoutItemKind::SegmentedControl && !item.options.empty() &&
+        (item.id == "seg_widget_size" || item.id == "seg_widget_material" ||
+         item.id == "seg_widget_display" || item.id == "seg_widget_anchor")) {
+        auto* w = resolveSelectedWidget(state_, item.widgetId);
+        if (!w) return false;
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = static_cast<int>(rel * static_cast<float>(item.options.size()));
+
+        if (item.id == "seg_widget_size") {
+            const char* sizes[] = {"small", "medium", "large"};
+            const std::string nextSize = sizes[std::clamp(idx, 0, 2)];
+            if (w->size != nextSize) {
+                w->size = nextSize;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+            return false;
+        }
+        if (item.id == "seg_widget_material") {
+            const std::string nextMat = (idx == 1) ? "solidLight" : "solidDark";
+            if (w->material != nextMat) {
+                w->material = nextMat;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+            return false;
+        }
+        if (item.id == "seg_widget_display") {
+            if (idx >= 0 && static_cast<std::size_t>(idx) < state_.live.displays.size()) {
+                const auto& disp = state_.live.displays[static_cast<std::size_t>(idx)];
+                const std::string nextDisp = disp.primary ? std::string{} : disp.id;
+                if (w->displayId != nextDisp) {
+                    w->displayId = nextDisp;
+                    emitWidgetCommand("widgetUpdate", w->toJson());
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (item.id == "seg_widget_anchor") {
+            const auto [nx, ny] = computeSnapPosition(std::clamp(idx, 0, 3), w->size, w->scale);
+            if (w->x != nx || w->y != ny) {
+                w->x = nx;
+                w->y = ny;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+            return false;
+        }
+    }
+
+    // Selected widget lock switch
+    if (item.id == "sw_widget_locked") {
+        if (auto* w = resolveSelectedWidget(state_, item.widgetId)) {
+            w->locked = !w->locked;
+            emitWidgetCommand("widgetUpdate", w->toJson());
+            return true;
+        }
+        return false;
+    }
+
+    // Category filter chips
+    if (item.kind == LayoutItemKind::FilterChip) {
+        WidgetCategory nextCat = state_.widgetCategory;
+        if (item.id == "cat_all") nextCat = WidgetCategory::All;
+        else if (item.id == "cat_clock") nextCat = WidgetCategory::ClockCalendar;
+        else if (item.id == "cat_music") nextCat = WidgetCategory::MusicDesktop;
+        else if (item.id == "cat_system") nextCat = WidgetCategory::SystemMonitor;
+        else if (item.id == "cat_weather") nextCat = WidgetCategory::WeatherTools;
+
+        if (state_.widgetCategory != nextCat) {
+            state_.widgetCategory = nextCat;
+            clampScroll(layout());
+            return true;
+        }
+        return false;
+    }
+
+    // Gallery card: one-click add desktop widget
+    if (item.kind == LayoutItemKind::WidgetGalleryCard && !item.widgetKind.empty()) {
+        if (s.desktopWidgets.size() >= kMaxDesktopWidgets) return false;
+        const auto* entry = findWidgetCatalogEntry(item.widgetKind);
+
+        DesktopWidgetItem added{};
+        // Generate unique widget ID
+        std::string candidate;
+        do {
+            candidate = "w-" + item.widgetKind + "-" + std::to_string(state_.widgetIdCounter++);
+        } while (findWidgetById(state_, candidate) != nullptr);
+
+        added.id = candidate;
+        added.kind = item.widgetKind;
+        added.size = entry ? std::string(entry->defaultSize) : "medium";
+        added.material = (state_.themeMode == ThemeMode::Dark) ? "solidDark" : "solidLight";
+        added.opacity = 1.0;
+        added.scale = 1.25;
+        const int offset = static_cast<int>(s.desktopWidgets.size()) * 28;
+        added.x = 32 + (offset % 420);
+        added.y = 32 + ((offset / 3) * 28) % 320;
+        added.hidden = false;
+        added.locked = false;
+        added.clamp();
+
+        s.desktopWidgets.push_back(added);
+        state_.selectedWidgetId = added.id;
+        emitWidgetCommand("widgetAdd", added.toJson());
+        return true;
     }
 
     return false;
@@ -300,7 +703,7 @@ bool Controller::onKeyDown(KeyCode key) {
         if (current->id == "theme_switcher") {
             return activateItem(*current, key == KeyCode::Right ? current->rect.right() - 2.0f : current->rect.x + 2.0f);
         }
-        if (current->id == "seg_dock_mode" && !current->options.empty()) {
+        if (current->kind == LayoutItemKind::SegmentedControl && !current->options.empty()) {
             const int next = std::clamp(current->selectedIndex + static_cast<int>(dir), 0,
                                         static_cast<int>(current->options.size()) - 1);
             const float segW = current->rect.w / static_cast<float>(current->options.size());

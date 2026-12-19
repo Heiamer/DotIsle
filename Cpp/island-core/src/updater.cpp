@@ -397,9 +397,7 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
             !resolved.starts_with(prefix))
             return false;
         auto version = resolved.substr(prefix.size());
-        if (version.empty() || version.size() > 24 || version.find_first_not_of(L"0123456789.") != std::wstring::npos ||
-            std::count(version.begin(), version.end(), L'.') != 2)
-            return false;
+        if (!isValidVersionTag(version) || version.find(L'-') != std::wstring::npos) return false;
         auto base = repo + L"/releases/download/v" + version + L"/";
         auto stem = L"LyricIsland-" + version;
         auto package = stem + L"-Portable.zip";
@@ -430,7 +428,7 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
         if (rel.GetNamedBoolean(L"draft", false)) continue;
         bool pre = rel.GetNamedBoolean(L"prerelease", false);
         auto tag = normalizeVersion(field(rel, L"tag_name"));
-        if (tag.empty()) continue;
+        if (!isValidVersionTag(tag)) continue;
         if (!allowBeta && (pre || tag.find(L'-') != std::wstring::npos)) continue;
 
         ReleaseInfo info;
@@ -579,6 +577,15 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
         checkAsync(std::move(channel), std::move(source));
         return;
     }
+    if (!isValidVersionTag(ver)) {
+        {
+            std::scoped_lock lock(mu);
+            st.phase = L"failed";
+            st.message = L"更新版本号格式无效，已拒绝下载";
+        }
+        notify();
+        return;
+    }
 
     cancelFlag.store(true, std::memory_order_release);
     if (worker.joinable()) worker.join();
@@ -630,6 +637,16 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
             }
 
             Path dest = cacheDir / (L"DotIsle-" + ver + L"-update.zip");
+            if (!isDirectChildPath(cacheDir, dest)) {
+                {
+                    std::scoped_lock lock(mu);
+                    if (generation.load(std::memory_order_acquire) != gen) return;
+                    st.phase = L"failed";
+                    st.message = L"更新缓存路径无效，已拒绝下载";
+                }
+                notify();
+                return;
+            }
             ULONGLONG lastNotify = 0;
             std::string unused;
             bool dlOk = httpGetBytes(
@@ -680,6 +697,12 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
 
             const Path destManifest = cacheDir / (L"DotIsle-" + ver + L"-SHA256.txt");
             const Path destManifestSig = cacheDir / (L"DotIsle-" + ver + L"-SHA256.txt.sig");
+            if (!isDirectChildPath(cacheDir, destManifest) || !isDirectChildPath(cacheDir, destManifestSig)) {
+                std::error_code ec;
+                std::filesystem::remove(dest, ec);
+                failDownload(L"更新清单缓存路径无效，已拒绝保存");
+                return;
+            }
             auto writeFileBytes = [](const Path& p, const std::string& content) -> bool {
                 std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
                 if (!ofs) return false;
@@ -738,25 +761,51 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage)
         ver = st.version;
         sha = st.expectedSha256;
     }
+    if (!isValidVersionTag(ver)) {
+        outMessage = L"更新版本号格式无效，已拒绝安装";
+        return false;
+    }
     Path updaterExe = appDir / L"DotIsle.Updater.exe";
     if (!std::filesystem::exists(updaterExe)) {
         outMessage = L"缺少更新程序 DotIsle.Updater.exe";
         return false;
     }
     // 将更新器复制到临时目录运行，避免热替换自身文件被占用
-    Path tempExe = Path(staged).parent_path() / L"DotIsle.Updater.run.exe";
+    const Path stagedDir = Path(staged).parent_path();
+    Path tempExe = stagedDir / L"DotIsle.Updater.run.exe";
     std::error_code ec;
-    std::filesystem::copy_file(updaterExe, tempExe, std::filesystem::copy_options::overwrite_existing, ec);
-    const Path& runExe = ec ? updaterExe : tempExe;
+    bool copiedTemp = false;
+    if (isDirectChildPath(stagedDir, tempExe)) {
+        std::filesystem::copy_file(updaterExe, tempExe, std::filesystem::copy_options::overwrite_existing, ec);
+        copiedTemp = !ec;
+    }
+    const Path& runExe = copiedTemp ? tempExe : updaterExe;
 
-    std::wstring cmd = std::format(L"\"{}\" --apply --pid {} --target \"{}\" --package \"{}\" --version \"{}\" "
-                                   L"--sha256 \"{}\" --manifest \"{}\" --manifest-sig \"{}\"",
-                                   runExe.wstring(), GetCurrentProcessId(), appDir.wstring(), staged, ver, sha,
-                                   stagedManifest, stagedManifestSig);
+    const std::wstring runExeStr = runExe.wstring();
+    const std::wstring appDirStr = appDir.wstring();
+    const std::wstring pidStr = std::to_wstring(GetCurrentProcessId());
+    std::wstring cmd = joinWindowsArgs({
+        runExeStr,
+        L"--apply",
+        L"--pid",
+        pidStr,
+        L"--target",
+        appDirStr,
+        L"--package",
+        staged,
+        L"--version",
+        ver,
+        L"--sha256",
+        sha,
+        L"--manifest",
+        stagedManifest,
+        L"--manifest-sig",
+        stagedManifestSig,
+    });
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, appDir.c_str(), &si, &pi)) {
+    if (!CreateProcessW(runExe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, appDir.c_str(), &si, &pi)) {
         outMessage = L"无法启动点屿更新器";
         return false;
     }

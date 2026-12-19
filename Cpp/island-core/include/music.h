@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <initializer_list>
 #include <memory>
+#include <span>
 #include <string>
 
 namespace island {
@@ -56,6 +58,95 @@ enum class Control {
     extensionThird,
     extensionFourth
 };
+inline constexpr float kMinHitTargetDip = 24.f;
+
+// Expands any non-empty visual Box symmetrically around its center so its interactive
+// pointer target meets at least minWidth x minHeight DIP (WCAG 2.2 2.5.8 Level AA).
+inline constexpr Box inflateHitBox(Box box, float minWidth = kMinHitTargetDip, float minHeight = kMinHitTargetDip) {
+    if (box.width <= 0.f || box.height <= 0.f) return {};
+    if (box.width < minWidth) {
+        const float dw = minWidth - box.width;
+        box.left -= dw * 0.5f;
+        box.width = minWidth;
+    }
+    if (box.height < minHeight) {
+        const float dh = minHeight - box.height;
+        box.top -= dh * 0.5f;
+        box.height = minHeight;
+    }
+    return box;
+}
+
+// Inflates visual to at least minWidth x minHeight DIP while clamping against adjacent
+// sibling boxes at the midpoint between their visual boundaries so targets never overlap.
+inline constexpr Box inflateHitBoxClamped(Box visual, std::span<const Box> siblings, float minWidth = kMinHitTargetDip,
+                                          float minHeight = kMinHitTargetDip) {
+    Box target = inflateHitBox(visual, minWidth, minHeight);
+    if (target.width <= 0.f || target.height <= 0.f) return {};
+    for (const Box& sibVisual : siblings) {
+        const Box sib = inflateHitBox(sibVisual, minWidth, minHeight);
+        if (sib.width <= 0.f || sib.height <= 0.f) continue;
+        const float tRight = target.left + target.width;
+        const float tBottom = target.top + target.height;
+        const float sRight = sib.left + sib.width;
+        const float sBottom = sib.top + sib.height;
+        if (!(target.left < sRight && tRight > sib.left && target.top < sBottom && tBottom > sib.top)) continue;
+
+        const float vRight = visual.left + visual.width;
+        const float vBottom = visual.top + visual.height;
+        const float svRight = sibVisual.left + sibVisual.width;
+        const float svBottom = sibVisual.top + sibVisual.height;
+        const bool horizSeparated = (vRight <= sibVisual.left) || (svRight <= visual.left);
+        const bool vertSeparated = (vBottom <= sibVisual.top) || (svBottom <= visual.top);
+
+        if (horizSeparated) {
+            if (vRight <= sibVisual.left) {
+                const float midX = 0.5f * (vRight + sibVisual.left);
+                target.width = std::max(0.f, std::min(tRight, midX) - target.left);
+            } else {
+                const float midX = 0.5f * (svRight + visual.left);
+                const float newLeft = std::max(target.left, midX);
+                target.width = std::max(0.f, tRight - newLeft);
+                target.left = newLeft;
+            }
+        } else if (vertSeparated) {
+            if (vBottom <= sibVisual.top) {
+                const float midY = 0.5f * (vBottom + sibVisual.top);
+                target.height = std::max(0.f, std::min(tBottom, midY) - target.top);
+            } else {
+                const float midY = 0.5f * (svBottom + visual.top);
+                const float newTop = std::max(target.top, midY);
+                target.height = std::max(0.f, tBottom - newTop);
+                target.top = newTop;
+            }
+        }
+    }
+    return target;
+}
+
+inline constexpr Box inflateHitBoxClamped(Box visual, Box sibling, float minWidth = kMinHitTargetDip,
+                                          float minHeight = kMinHitTargetDip) {
+    const std::array<Box, 1> siblings{sibling};
+    return inflateHitBoxClamped(visual, std::span<const Box>{siblings}, minWidth, minHeight);
+}
+
+// Inflates an edge-anchored strip or compact capsule to at least minWidth x minHeight DIP
+// while keeping the resulting hit box clamped within [0, canvasW] x [0, canvasH].
+inline constexpr Box inflateEdgeHitBox(Box visual, float canvasW, float canvasH, float minWidth = kMinHitTargetDip,
+                                       float minHeight = kMinHitTargetDip) {
+    Box hit = inflateHitBox(visual, minWidth, minHeight);
+    if (hit.width <= 0.f || hit.height <= 0.f) return {};
+    if (canvasW > 0.f) {
+        if (hit.left < 0.f) hit.left = 0.f;
+        if (hit.left + hit.width > canvasW) hit.left = std::max(0.f, canvasW - hit.width);
+    }
+    if (canvasH > 0.f) {
+        if (hit.top < 0.f) hit.top = 0.f;
+        if (hit.top + hit.height > canvasH) hit.top = std::max(0.f, canvasH - hit.height);
+    }
+    return hit;
+}
+
 inline constexpr std::pair<unsigned, Control> panelButtons[]{
     {35, Control::previous}, {36, Control::play}, {37, Control::next}, {38, Control::translation},
     {39, Control::settings}, {41, Control::like}, {48, Control::audio}};
@@ -122,6 +213,9 @@ struct ActivityLayout {
     static Box closeBox(float w) { return {w - 40.f, 12.f, 22.f, 22.f}; }
     static Box todoNewBox(float w) { return {w - 98.f, 12.f, 52.f, 22.f}; }
     static Box todoFooterBox(float w, float h) { return {w - 98.f, h - 28.f, 80.f, 20.f}; }
+    static Box closeHitBox(float w) { return inflateHitBoxClamped(closeBox(w), todoNewBox(w)); }
+    static Box todoNewHitBox(float w) { return inflateHitBoxClamped(todoNewBox(w), closeBox(w)); }
+    static Box todoFooterHitBox(float w, float h) { return inflateHitBox(todoFooterBox(w, h)); }
     static Box todoViewport(float w, float h) {
         return {18.f, 40.f, std::max(80.f, w - 36.f), std::max(64.f, h - 72.f)};
     }
@@ -167,7 +261,7 @@ struct ActivityLayout {
     }
 
     static Control hit(Card card, float w, float h, float xpos, float ypos, bool interactive) {
-        if (closeBox(w).contains(xpos, ypos)) return Control::close;
+        if (closeHitBox(w).contains(xpos, ypos)) return Control::close;
         if (card == Card::timer) {
             if (interactive) {
                 for (const auto& [ctrl, box] : timerButtons(w, h)) {
@@ -177,8 +271,8 @@ struct ActivityLayout {
             return Control::surface;
         }
         if (card == Card::todo) {
-            if (todoNewBox(w).contains(xpos, ypos)) return Control::todoNew;
-            if (todoFooterBox(w, h).contains(xpos, ypos)) return Control::todoManage;
+            if (todoNewHitBox(w).contains(xpos, ypos)) return Control::todoNew;
+            if (todoFooterHitBox(w, h).contains(xpos, ypos)) return Control::todoManage;
             return Control::surface;
         }
         if (card == Card::inbox) {
@@ -193,7 +287,7 @@ struct ActivityLayout {
             return Control::surface;
         }
         if (card == Card::quota) {
-            if (closeBox(w).contains(xpos, ypos)) return Control::close;
+            if (closeHitBox(w).contains(xpos, ypos)) return Control::close;
             auto btns = residentButtons(w, h);
             if (btns[0].second.contains(xpos, ypos)) return Control::primary;
             if (btns[2].second.contains(xpos, ypos)) return Control::auxiliary;
@@ -230,9 +324,10 @@ struct MusicLayout {
     }
 
     static Box sessionBox(float width) { return {width - 122.f, 20.f, 70.f, 20.f}; }
+    static Box sessionHitBox(float width) { return inflateHitBox(sessionBox(width)); }
 
     Control hit(float xpos, float ypos) const {
-        if (sessionBox(railWidth + railLeft * 2.f).contains(xpos, ypos)) return Control::sessionSwitch;
+        if (sessionHitBox(railWidth + railLeft * 2.f).contains(xpos, ypos)) return Control::sessionSwitch;
         if (std::abs(ypos - railY) < 14 && xpos >= railLeft - 4 && xpos < railLeft + railWidth + 4)
             return Control::seek;
         for (const auto& button : buttons) {

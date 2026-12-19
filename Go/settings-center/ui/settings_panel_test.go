@@ -38,18 +38,36 @@ func TestSettingsSingletonSearchAndTwoLevels(t *testing.T) {
 	if a.SettingsTab != 1 || !tt.HasText("当前歌词柔光") {
 		t.Fatal("search did not open the leaf")
 	}
+	// Legacy island tab 130 redirects directly to PageIsland60 interaction section.
 	a.openSettings(130)
 	tt.Frame()
-	if a.SettingsTab != 130 || a.centerPage() != PageNotifications {
-		t.Fatal("deep link did not reuse the panel")
+	if a.Page != PageIsland60 || a.islandSection60 != islandSectionInteraction {
+		t.Fatalf("legacy tab 130 routed to page=%d section=%d, want PageIsland60 interaction", a.Page, a.islandSection60)
 	}
-	tt.Key(0, ui.KeyEscape)
+}
+
+func TestSettingsInlineInShell60KeepsSidebarVisible(t *testing.T) {
+	RegisterFonts()
+	a := newTestApp(t)
+	a.Shell60 = true
+	a.State["pendingPage"] = ""
+	a.openSettings(TabRoot)
+	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
-	if a.Page != PageNotifications {
-		t.Fatal("Escape closed a nested panel instead of returning")
+	if !tt.HasText("灵动岛") || !tt.HasText("概览") || !tt.HasText("系统设置") {
+		t.Fatalf("primary sidebar60 must remain visible on PageSettings: %v", tt.Texts())
 	}
 	if _, found := tt.Find("关闭设置"); found {
-		t.Fatal("another settings panel remained open")
+		t.Fatal("Shell60 PageSettings must render inline without modal close button")
+	}
+	if _, found := tt.Find("设置分类 灵动岛"); found {
+		t.Fatal("灵动岛 category must not appear in System Settings")
+	}
+	if !tt.HasText("启动与窗口") || !tt.HasText("天气与日常") || !tt.HasText("快捷键与提醒") {
+		t.Fatalf("General & Window must expose focused subcategories: %v", tt.Texts())
+	}
+	if tt.HasText("Rossela") || tt.HasText("界面主题") || tt.HasText("字体作用范围") {
+		t.Fatalf("启动与窗口 must not contain Rossela copy or duplicate theme/font controls: %v", tt.Texts())
 	}
 }
 
@@ -58,6 +76,9 @@ func TestSettingsRoutesAreUniqueAndReachable(t *testing.T) {
 	seenKeys := map[string]uint8{}
 	seenTargets := map[string]uint8{}
 	for _, category := range settingsCategories {
+		if category.name == "灵动岛" {
+			t.Fatal("灵动岛 category must be removed from settingsCategories")
+		}
 		for _, section := range category.sections {
 			if seen[section.tab] {
 				t.Fatalf("tab %d belongs to multiple categories", section.tab)
@@ -78,19 +99,37 @@ func TestSettingsRoutesAreUniqueAndReachable(t *testing.T) {
 			}
 		}
 	}
-	for tab := uint8(0); tab <= 10; tab++ {
+	for _, tab := range []uint8{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, tabExtensions, tabWeatherDaily, tabHotkeysReminders, 132} {
 		if !seen[tab] {
 			t.Fatalf("missing settings tab %d", tab)
 		}
 	}
-	for tab := uint8(128); tab <= tabIslandOverview; tab++ {
-		if !seen[tab] {
-			t.Fatalf("missing island tab %d", tab)
+	for _, removed := range []uint8{128, 129, 130, 131, 133, 134, 135, tabIslandOverview} {
+		if seen[removed] {
+			t.Fatalf("relocated island tab %d must not remain in settingsCategories", removed)
+		}
+	}
+	// Verify all legacy IPC island tab routes redirect to PageIsland60 sections.
+	legacy := map[uint8]int{
+		240:               islandSectionOverview,
+		tabIslandOverview: islandSectionOverview,
+		128:               islandSectionAppearance,
+		129:               islandSectionAppearance,
+		130:               islandSectionInteraction,
+		131:               islandSectionMotion,
+		135:               islandSectionAppearance,
+	}
+	for tab, wantSection := range legacy {
+		a := newTestApp(t)
+		a.Shell60 = true
+		a.openSettings(tab)
+		if a.Page != PageIsland60 || a.islandSection60 != wantSection {
+			t.Fatalf("openSettings(%d) -> page=%d section=%d, want PageIsland60/%d", tab, a.Page, a.islandSection60, wantSection)
 		}
 	}
 }
 
-func TestOrphanedTabsRouteDirectlyWithoutFallback(t *testing.T) {
+func TestModuleManagerTabRoutesDirectlyWithoutFallback(t *testing.T) {
 	a := newTestApp(t)
 	a.Shell60 = true
 	a.Page = PageOverview60
@@ -100,9 +139,6 @@ func TestOrphanedTabsRouteDirectlyWithoutFallback(t *testing.T) {
 	}{
 		{9, 9},
 		{246, 9},
-		{133, 133},
-		{134, 134},
-		{tabIslandOverview, tabIslandOverview},
 	} {
 		a.openSettings(tc.req)
 		if a.Page != PageSettings || a.SettingsTab != tc.want {
@@ -114,17 +150,17 @@ func TestOrphanedTabsRouteDirectlyWithoutFallback(t *testing.T) {
 func TestCanonicalPreferenceKeysHaveSingleOwner(t *testing.T) {
 	wantOwner := map[string]uint8{
 		"SettingsTheme":    0,
-		"IslandFontFamily": 4,
+		"IslandFontFamily": 128,
 		"WordHighlight":    1,
 		"Translation":      1,
 		"OnlineSongInfo":   1,
 	}
 	found := map[string][]uint8{}
-	for _, cat := range settingsCategories {
+	for _, cat := range allSearchableCategories() {
 		for _, sec := range cat.sections {
 			for _, ctrl := range sec.controls {
 				if _, tracked := wantOwner[ctrl.key]; tracked {
-					found[ctrl.key] = append(found[ctrl.key], sec.tab)
+					found[ctrl.key] = append(found[ctrl.key], ctrl.tab)
 				}
 			}
 		}
@@ -137,16 +173,16 @@ func TestCanonicalPreferenceKeysHaveSingleOwner(t *testing.T) {
 	}
 }
 
-func TestShell60SettingsInShellNoDuplicateIslandAndControlSearch(t *testing.T) {
+func TestShell60SettingsInShellAndControlSearch(t *testing.T) {
 	a := newTestApp(t)
 	a.Shell60 = true
 	a.Page = PageOverview60
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
 
-	// Sidebar must not have a competing top-level Island route.
-	if _, ok := tt.Find("灵动岛"); ok {
-		t.Fatal("sidebar still duplicates top-level Island navigation")
+	// Sidebar exposes top-level Island hub.
+	if _, ok := tt.Find("灵动岛"); !ok {
+		t.Fatal("sidebar missing top-level Island hub navigation")
 	}
 	// Header exposes a visible search button with Ctrl+K hint.
 	if _, ok := tt.Find("搜索与跳转"); !ok || !tt.HasText("Ctrl+K") {
@@ -163,7 +199,7 @@ func TestShell60SettingsInShellNoDuplicateIslandAndControlSearch(t *testing.T) {
 		t.Fatal("main sidebar disappeared when opening System Settings")
 	}
 
-	// Palette searches Pages60 routes, settings sections, and individual controls.
+	// Palette searches Pages60 routes, settings sections, and individual controls (including Island controls).
 	a.paletteQuery = "IslandFontFamily"
 	matches := a.paletteMatches()
 	var fontMatch *paletteMatch
@@ -179,14 +215,14 @@ func TestShell60SettingsInShellNoDuplicateIslandAndControlSearch(t *testing.T) {
 	a.activatePaletteMatch(*fontMatch)
 	tt.Frame()
 	tt.Frame()
-	if a.Page != PageSettings || a.SettingsTab != 4 {
-		t.Fatalf("activating IslandFontFamily routed to page=%d tab=%d", a.Page, a.SettingsTab)
+	if a.Page != PageIsland60 || a.islandSection60 != islandSectionAppearance {
+		t.Fatalf("activating IslandFontFamily routed to page=%d section=%d", a.Page, a.islandSection60)
 	}
 	if a.settingsPanel.highlightTarget != "IslandFontFamily" {
 		t.Fatalf("expected highlightTarget=IslandFontFamily, got %q", a.settingsPanel.highlightTarget)
 	}
-	if a.settingsPanel.scroll.Y <= 0 {
-		t.Fatalf("expected scroll-to-control to scroll down to IslandFontFamily, got scroll.Y=%v", a.settingsPanel.scroll.Y)
+	if a.islandSectionScroll60[islandSectionAppearance].Y <= 0 {
+		t.Fatalf("expected scroll-to-control to scroll down to IslandFontFamily, got scroll.Y=%v", a.islandSectionScroll60[islandSectionAppearance].Y)
 	}
 	// Highlight clears after duration elapses.
 	tt.Advance(settingHighlightDuration + 100*time.Millisecond)

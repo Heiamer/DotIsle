@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -88,9 +89,16 @@ type App struct {
 	quotaSearch60         string
 	quotaTab60            int
 	islandPreview60       int
+	islandSection60       int
+	islandSectionScroll60 [4]ui.ScrollState
+	islandSectionH60      [4]float32
+	islandUndo60          *islandUndoEntry60
+	islandPhysicsExpanded bool
+	islandDebounceMu      sync.Mutex
+	islandSliderTimers    map[string]*time.Timer
+	islandSliderStart     map[string]any
 	nativeIslandPreview60 nativeIslandPreview60
 	islandModuleDrag60    islandModuleDrag60
-	islandDraft           islandDraft60
 	usage60               usageTracker60
 	workflowEdit60        workflowEdit60
 	layoutEdit60          bool
@@ -127,16 +135,19 @@ type App struct {
 	contentMounted  bool
 
 	// Persistent error history drawer, live health banner, and diagnostics export.
-	errorHistory             []diagnostics.ErrorEntry
-	errorNextID              int
-	errorDrawerOpen          bool
-	errorDrawerScroll        ui.ScrollState
-	errorExpanded            map[int]bool
-	springAdvancedOpen       bool
-	healthBannerDismissedKey string
-	lastRecordedConnErr      string
-	lastRecordedBackendErr   string
-	diagnosticsExporting     bool
+	errorHistory               []diagnostics.ErrorEntry
+	errorNextID                int
+	errorDrawerOpen            bool
+	errorDrawerScroll          ui.ScrollState
+	errorExpanded              map[int]bool
+	springAdvancedOpen         bool
+	healthBannerDismissedKey   string
+	lastRecordedConnErr        string
+	lastRecordedBackendErr     string
+	diagnosticsExporting       bool
+	DesktopHostHealth          HostHealth
+	OnRetryDesktopHost         func()
+	lastRecordedDesktopTripped bool
 
 	// Dialog switches owned by the page layer.
 	showQuickReminder   bool
@@ -147,12 +158,12 @@ type App struct {
 	centerVisible       bool
 	cityPromptAsked     bool
 	cityPrompt          *cityPromptState
+	inlineWeather       cityPromptState
 	wechatWarning       *wechatWarning
 	updateNotes         *updateNotes
 	notesCheckedVersion string
 	updateReviewLoading bool
 	updateDownloading   bool
-	islandApplying      bool
 	quotaRefreshing     bool
 
 	// Command palette (Ctrl+K).
@@ -294,13 +305,9 @@ func (a *App) applyPendingPage() {
 	case "notifications":
 		a.navigate(PageNotifications)
 	case "island":
-		if a.Shell60 {
-			a.openSettings(tabIslandOverview)
-		} else {
-			a.openSettings(TabIslandFirst)
-		}
+		a.openIslandSection60(islandSectionOverview)
 	case "layout":
-		a.openSettings(TabLayoutEditor)
+		a.openIslandSection60(islandSectionAppearance)
 	case "music", "lyrics":
 		a.openSettings(241)
 	case "about", "updates", "update":
@@ -338,11 +345,6 @@ func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) 
 	if state != nil {
 		a.State = state
 		a.usage60.observe(state, time.Now())
-		// Keep native-backed E draft fields on the live snapshot unless the user
-		// edited them; this covers external settings edits and reconnects.
-		if a.islandDraft.loaded {
-			a.syncIslandNative60(&a.islandDraft)
-		}
 		// native_sync.rs routes pendingPage on every snapshot; without this call the
 		// island's "open this page" request (main.rs:1152, published as pendingPage and
 		// cleared after the reply) never navigates, so the tray/CLI wake-up was a no-op.
@@ -479,9 +481,33 @@ func (a *App) dismissPageDialogs60() {
 	fdClose()
 }
 
+func (a *App) openIslandSection60(section int) {
+	if section < islandSectionOverview || section > islandSectionMotion {
+		section = islandSectionOverview
+	}
+	a.navigationOpen, a.paletteOpen = false, false
+	a.cancelOverviewGesture()
+	if a.Page != PageIsland60 {
+		a.dismissPageDialogs60()
+	}
+	if a.Page == PageSettings {
+		a.settingsPanel = settingsPanelState{}
+	}
+	if a.Page != PageIsland60 || a.islandSection60 != section {
+		a.islandSectionScroll60[section] = ui.ScrollState{}
+		a.islandSectionH60[section] = 0
+	}
+	a.Page = PageIsland60
+	a.islandSection60 = section
+}
+
 // The main window owns a single settings panel. Generic open requests bring
 // the existing panel back without losing its route, search or scroll position.
 func (a *App) openSettings(tab uint8) {
+	if section, ok := islandSectionForTab(settingLeaf(tab)); ok {
+		a.openIslandSection60(section)
+		return
+	}
 	a.navigationOpen, a.paletteOpen = false, false
 	a.cancelOverviewGesture()
 	if a.Page == PageSettings && tab == TabRoot {
@@ -575,7 +601,7 @@ func (a *App) View(c *ui.Context) {
 	} else if !a.overview.edit {
 		a.finishOverviewResize(false)
 	}
-	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State, c.Preferences().HighContrast)
 	a.syncBackdropTheme()
 	s := &a.Palette.Scheme
 	w32, h32 := c.Size()
@@ -875,6 +901,8 @@ func (a *App) pageBody(c *ui.Context, w float32, page int) float32 {
 		return a.todosPage(c, x, y, w-72)
 	case PageNotifications:
 		return a.notificationsPage(c, x, y, w-72)
+	case PageIsland60:
+		return a.island60Page(c, x, y, w-72)
 	}
 	return 0
 }
