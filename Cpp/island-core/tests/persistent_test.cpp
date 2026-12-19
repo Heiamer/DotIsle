@@ -196,8 +196,35 @@ int main() {
         CHECK(!hasRemoved, "13. mic and pin widgets stripped by clamp()");
     }
 
+    // 验收 14：std::format 硬件遥测格式化（速率 compact/full、频率、容量及边界值）
+    {
+        CHECK(fmtBytesRate(-1.0, false) == L"—", "14. negative rate fallback");
+        CHECK(fmtBytesRate(NAN, true) == L"—", "14. NaN rate fallback");
+        CHECK(fmtBytesRate(INFINITY, false) == L"—", "14. Inf rate fallback");
+        CHECK(fmtBytesRate(0.0, false) == L"0 B/s", "14. zero rate full");
+        CHECK(fmtBytesRate(0.0, true) == L"0B", "14. zero rate compact");
+        CHECK(fmtBytesRate(0.5, false) == L"512 B/s", "14. sub-KB rate full");
+        CHECK(fmtBytesRate(0.5, true) == L"512B", "14. sub-KB rate compact");
+        CHECK(fmtBytesRate(12.34, false) == L"12.3 KB/s", "14. mid-KB rate full");
+        CHECK(fmtBytesRate(12.34, true) == L"12.3K", "14. mid-KB rate compact");
+        CHECK(fmtBytesRate(512.0, false) == L"512 KB/s", "14. high-KB rate full");
+        CHECK(fmtBytesRate(512.0, true) == L"512K", "14. high-KB rate compact");
+        CHECK(fmtBytesRate(2560.0, false) == L"2.5 MB/s", "14. MB rate full");
+        CHECK(fmtBytesRate(2560.0, true) == L"2.5M", "14. MB rate compact");
+
+        CHECK(fmtGhz(0.0).empty(), "14. zero GHz empty");
+        CHECK(fmtGhz(-2.0).empty(), "14. negative GHz empty");
+        CHECK(fmtGhz(3.21) == L"3.2GHz", "14. GHz one decimal down");
+        CHECK(fmtGhz(4.26) == L"4.3GHz", "14. GHz one decimal up");
+
+        CHECK(fmtGib(-0.5).empty(), "14. negative GiB empty");
+        CHECK(fmtGib(0.0) == L"0.0G", "14. zero GiB");
+        CHECK(fmtGib(16.44) == L"16.4G", "14. GiB one decimal down");
+        CHECK(fmtGib(16.46) == L"16.5G", "14. GiB one decimal up");
+    }
+
     if (g_failures == 0) {
-        std::puts("[PASS] All 13 DotIsle persistent mode acceptance checks passed.");
+        std::puts("[PASS] All 14 DotIsle persistent mode acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);

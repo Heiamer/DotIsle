@@ -9,8 +9,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <ctime>
+#include <format>
 #include <fstream>
 #include <optional>
 #include <sstream>
@@ -110,17 +110,13 @@ std::string wideToUtf8(std::wstring_view w) {
 }
 
 std::wstring formatPercentLeft(double left) {
-    wchar_t buf[64]{};
-    std::swprintf(buf, ARRAYSIZE(buf), L"剩余 %.1f%%", std::clamp(left, 0.0, 100.0));
-    return buf;
+    return std::format(L"剩余 {:.1f}%", std::clamp(left, 0.0, 100.0));
 }
 
 std::wstring formatMoney(double amount, const std::wstring& currency) {
-    wchar_t buf[64]{};
-    if (currency == L"USD") std::swprintf(buf, ARRAYSIZE(buf), L"$%.2f", amount);
-    else if (currency == L"CNY") std::swprintf(buf, ARRAYSIZE(buf), L"¥%.2f", amount);
-    else std::swprintf(buf, ARRAYSIZE(buf), L"%.2f %ls", amount, currency.c_str());
-    return buf;
+    if (currency == L"USD") return std::format(L"${:.2f}", amount);
+    if (currency == L"CNY") return std::format(L"¥{:.2f}", amount);
+    return std::format(L"{:.2f} {}", amount, currency);
 }
 
 std::optional<int64_t> parseStampSec(const IJsonValue& v) {
@@ -446,8 +442,7 @@ LocalReading sampleCodex(std::stop_token stop, int64_t nowSec) {
             time_t t = static_cast<time_t>(nowSec + dayOffset * 86400);
             std::tm lt{};
             localtime_s(&lt, &t);
-            wchar_t sub[64]{};
-            std::swprintf(sub, ARRAYSIZE(sub), L"%04d\\%02d\\%02d", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+            const auto sub = std::format(L"{:04}\\{:02}\\{:02}", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
             auto dir = home / L"sessions" / sub;
             if (!std::filesystem::is_directory(dir, ec)) continue;
             int cnt = 0;
