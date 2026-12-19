@@ -18,6 +18,7 @@
 #include <wrl/client.h>
 
 #include "cc/layout.h"
+#include "cc/m3e_primitives.h"
 #include "cc/render_cache.h"
 #include "cc/state.h"
 #include "cc/theme.h"
@@ -36,6 +37,10 @@ public:
     bool initialize(HWND hwnd, UINT width, UINT height, float dpi);
     bool resize(UINT width, UINT height, float dpi);
     void render(const ControlCenterState& state, const LayoutTree& tree, const ThemeTokens& theme);
+
+    // Reusable M3E Expressive primitive (12px round-cap circular progress ring with tabular numerals).
+    void drawCircularProgressRing(const Rect& bounds, float progress, std::string_view valueText,
+                                  std::string_view label, const ThemeTokens& theme, float strokeWidth = 12.0f);
 
 private:
     struct CachedIconPrimitive {
@@ -68,6 +73,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap_;
     Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
+    Microsoft::WRL::ComPtr<IDWriteTypography> tabularTypography_;
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStroke_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> solidBrush_;
 
@@ -98,11 +104,19 @@ private:
     void drawSquircleFilled(const Rect& r, float radius, const Color& color);
     void drawSquircleGradient(const Rect& r, float radius, const Gradient& grad);
     void drawSquircleStroke(const Rect& r, float radius, const Color& color, float width);
+    void drawAsymmetricRoundedRectFilled(const Rect& r, const CornerRadii& corners, const Color& color);
+    void drawAsymmetricRoundedRectStroke(const Rect& r, const CornerRadii& corners, const Color& color, float width);
+    void drawCheckmarkSwitch(const Rect& rowRect, bool checked, bool hovered, const ThemeTokens& theme);
+    void drawExpressiveSlider(const LayoutItem& item, bool hovered, bool focused, const ThemeTokens& theme);
+    void drawConnectedButtonGroup(const LayoutItem& item, bool hovered, const ThemeTokens& theme);
+    void drawSplitButton(const LayoutItem& item, bool hovered, const ThemeTokens& theme);
+    void drawSegmentedListTileBg(const Rect& r, SegmentPosition pos, bool active, bool hovered, bool danger,
+                                 const ThemeTokens& theme);
     void drawFocusRing(const Rect& r, float radius, const ThemeTokens& theme);
     void drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated);
     void drawIcon(IconId id, float x, float y, float size, const Color& color);
     void drawText(std::string_view utf8, const Rect& r, float fontSize, DWRITE_FONT_WEIGHT weight, const Color& color,
-                  DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
+                  DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING, bool tabularNumerals = false);
     void drawLiveIsland(const Rect& stage, const ControlCenterState& state, const ThemeTokens& theme, bool compact);
 };
 

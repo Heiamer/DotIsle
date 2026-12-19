@@ -1,6 +1,7 @@
 #include "cc/controller.h"
 #include "cc/appearance_model.h"
 #include "cc/i18n.h"
+#include "cc/m3e_primitives.h"
 #include "cc/system_model.h"
 
 #include <algorithm>
@@ -441,6 +442,17 @@ bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
 
 bool Controller::activateItem(const LayoutItem& item, float clickX) {
     auto& s = state_.store.settings();
+
+    if (item.kind == LayoutItemKind::SplitButton && !item.splitSecondaryId.empty()) {
+        const float midY = item.rect.y + item.rect.h * 0.5f;
+        if (hitTestSplitButton(item.rect, clickX, midY) == SplitButtonPart::Secondary) {
+            LayoutItem secondaryCopy = item;
+            secondaryCopy.id = item.splitSecondaryId;
+            secondaryCopy.kind = LayoutItemKind::HeroActionButton;
+            secondaryCopy.splitSecondaryId.clear();
+            return activateItem(secondaryCopy, clickX);
+        }
+    }
 
     // Navigation items
     if (item.id == "btn_search_clear") {

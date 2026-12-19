@@ -52,7 +52,7 @@ LayoutItem makeTextInputItem(std::string id, const TextInputState& input, std::s
     item.password = password;
     item.cursorByte = input.cursorByte;
     item.textSelected = input.selectAll;
-    item.radius = 12.0f;
+    item.radius = 16.0f;
     return item;
 }
 
@@ -185,7 +185,7 @@ void buildCompactTopNav(YogaBuilder& yb, YGNodeRef navBar, const ControlCenterSt
         item.title = tr(locale, "cc.brand.title", "点屿 DotIsle");
         item.subtitle = tr(locale, "cc.brand.subtitle", "Control Center");
         item.icon = IconId::BrandMark;
-        item.radius = theme.radii.iconBadge;
+        item.radius = theme.radii.brandCard;
         YGNodeRef n = yb.addBoundChild(topRow, std::move(item));
         YGNodeStyleSetFlexGrow(n, 1.0f);
         YGNodeStyleSetFlexBasis(n, 0.0f);
@@ -268,7 +268,7 @@ void buildNavRail(YogaBuilder& yb, YGNodeRef navRail, const ControlCenterState& 
         item.title = tr(locale, "cc.brand.title", "点屿 DotIsle");
         item.subtitle = tr(locale, "cc.brand.subtitle", "Control Center");
         item.icon = IconId::BrandMark;
-        item.radius = theme.radii.iconBadge;
+        item.radius = theme.radii.brandCard;
         YGNodeRef n = yb.addBoundChild(navRail, std::move(item));
         YGNodeStyleSetHeight(n, 54.0f);
         YGNodeStyleSetMargin(n, YGEdgeBottom, 6.0f);
@@ -4670,6 +4670,52 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
     const float clampedScroll = std::clamp(state.scrollOffsetY, 0.0f, maxScroll);
     tree.items = yb.extractItems(clampedScroll);
     localizeTreeItems(tree.items, locale);
+
+    // M3E post-pass: tag numeric/telemetry items for tabular numerals and assign
+    // Segmented List Tile group positions (First / Middle / Last) to stacked rows.
+    auto isSegmentedListRow = [](LayoutItemKind kind) noexcept {
+        return kind == LayoutItemKind::SwitchRow || kind == LayoutItemKind::HotkeyRow ||
+               kind == LayoutItemKind::QuotaSourceRow || kind == LayoutItemKind::InboxMessageRow;
+    };
+    for (auto& item : tree.items) {
+        if (item.kind == LayoutItemKind::ThickSlider || item.kind == LayoutItemKind::StatusMiniCard ||
+            item.kind == LayoutItemKind::QuotaSourceRow || item.kind == LayoutItemKind::CircularProgressRing ||
+            item.kind == LayoutItemKind::UpdateStatusCard) {
+            item.tabularNumerals = true;
+        }
+    }
+    for (std::size_t i = 0; i < tree.items.size();) {
+        if (!isSegmentedListRow(tree.items[i].kind)) {
+            ++i;
+            continue;
+        }
+        std::size_t j = i + 1;
+        while (j < tree.items.size() && tree.items[j].kind == tree.items[i].kind) {
+            const Rect& prev = tree.items[j - 1].rect;
+            const Rect& curr = tree.items[j].rect;
+            const float gap = curr.y - prev.bottom();
+            if (std::abs(curr.x - prev.x) <= 2.0f && std::abs(curr.w - prev.w) <= 2.0f && gap >= -0.5f &&
+                gap <= 18.0f) {
+                ++j;
+            } else {
+                break;
+            }
+        }
+        const std::size_t runLen = j - i;
+        if (runLen >= 2) {
+            for (std::size_t k = i; k < j; ++k) {
+                if (k == i) {
+                    tree.items[k].segmentPosition = SegmentPosition::First;
+                } else if (k + 1 == j) {
+                    tree.items[k].segmentPosition = SegmentPosition::Last;
+                } else {
+                    tree.items[k].segmentPosition = SegmentPosition::Middle;
+                }
+            }
+        }
+        i = j;
+    }
+
     return tree;
 }
 

@@ -120,7 +120,8 @@ if(BUILD_TESTING)
       productivity_model_test
       calendar_sync_model_test
       i18n_test
-      text_input_test)
+      text_input_test
+      m3e_primitives_test)
     add_executable(${test_name} "tests/${test_name}.cpp")
     target_link_libraries(${test_name} PRIVATE control_center_core)
     target_compile_definitions(${test_name} PRIVATE DOTISLE_REPO_ROOT="${DOTISLE_REPO_ROOT}")
@@ -131,6 +132,6 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ${test_name} COMMAND ${test_name} WORKING_DIRECTORY "${DOTISLE_REPO_ROOT}")
   endforeach()
-  add_dependencies(controller_test render_cache_test async_bridge_test uia_tree_test text_input_test)
+  add_dependencies(controller_test render_cache_test async_bridge_test uia_tree_test text_input_test m3e_primitives_test)
   add_dependencies(runtime_bridge_test config_backup_test multi_monitor_plugin_test productivity_model_test calendar_sync_model_test i18n_test)
 endif()
