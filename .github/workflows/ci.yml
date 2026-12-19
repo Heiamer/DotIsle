@@ -82,8 +82,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     env:
-      GOMODCACHE: ${{ runner.temp }}\go-mod-cache
-      GOCACHE: ${{ runner.temp }}\go-build-cache
       GOTOOLCHAIN: local
     defaults:
       run:
@@ -91,6 +89,11 @@ jobs:
         working-directory: Go/settings-center
     steps:
       - uses: actions/checkout@v4
+
+      - name: Configure Go cache paths
+        run: |
+          "GOMODCACHE=$(Join-Path $env:RUNNER_TEMP 'go-mod-cache')" >> $env:GITHUB_ENV
+          "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build-cache')" >> $env:GITHUB_ENV
 
       - name: Cache Go modules and build cache
         uses: actions/cache@v4
