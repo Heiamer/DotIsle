@@ -70,7 +70,9 @@ func (a *App) wallpaper() (*ui.Bitmap, string) {
 	bmp, err := loadWallpaper(bg.Path, bg.Blur, maxW, maxH)
 	msg := ""
 	if err != nil {
-		msg = err.Error()
+		ue := mapUIError("壁纸加载", err)
+		logMappedError("壁纸", ue)
+		msg = ue.Summary
 	}
 	wallpaperCache.key, wallpaperCache.bmp, wallpaperCache.err = key, bmp, msg
 	wallpaperCache.when = time.Now()

@@ -2,10 +2,10 @@ package ui
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 
+	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
 	"github.com/egoist/mygo"
 )
@@ -14,7 +14,7 @@ func friendlyTransportReason(err error) string {
 	if err == nil {
 		return ""
 	}
-	raw := err.Error()
+	raw := mapUIError("请求", err).Raw
 	lower := strings.ToLower(raw)
 	switch {
 	case strings.Contains(raw, "未连接") || strings.Contains(lower, "not connected") || strings.Contains(lower, "offline"):
@@ -50,15 +50,26 @@ func friendlyTransportError(name string, err error) string {
 	}
 }
 
+func (a *App) inlineTransportError(source, action string, err error) string {
+	ue := mapUIError(action, err)
+	reason := friendlyTransportReason(err)
+	summary := reason
+	if action != "" && reason != "" {
+		summary = action + "：" + reason
+	}
+	logMappedError(source, diagnostics.UserError{Summary: summary, Raw: ue.Raw})
+	a.recordErrorDetail(source, summary, ue.Raw)
+	return reason
+}
+
 // ReportError displays an error from an embedded native module on the UI thread
 // and records it in the persistent error drawer.
 func (a *App) ReportError(message string) { a.ReportErrorFrom("运行错误", message) }
 
 // ReportErrorFrom records a categorized error in the persistent error drawer
-// and surfaces a transient toast notification.
+// and surfaces a plain Chinese transient toast notification.
 func (a *App) ReportErrorFrom(source, message string) {
-	a.recordError(source, message)
-	a.pushToast(message)
+	a.reportBackendError(source, "运行", message)
 }
 
 // command returns pipe and application failures to the main thread. An accepted
@@ -94,15 +105,19 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		a.quotaRefreshing = false
 	}
 	if err != nil {
-		a.recordError("指令 "+name, "请求失败："+err.Error())
-		a.pushToast(friendlyTransportError(name, err))
+		ue := mapUIError("请求", err)
+		summary := friendlyTransportError(name, err)
+		logMappedError("指令 "+name, diagnostics.UserError{Summary: summary, Raw: ue.Raw})
+		a.recordErrorDetail("指令 "+name, summary, ue.Raw)
+		a.pushToast(summary)
 		return false
 	}
 	if reply["success"] != true {
-		message := stateString(reply, "操作未成功，请重试。", "message")
-		msg := fmt.Sprintf("操作失败：%s", message)
-		a.recordError("指令 "+name, msg)
-		a.pushToast(msg)
+		rawMsg := stateString(reply, "", "message")
+		if rawMsg == "" {
+			rawMsg = "操作未成功，请重试。"
+		}
+		a.reportBackendError("指令 "+name, "操作", rawMsg)
 		return false
 	}
 	switch name {

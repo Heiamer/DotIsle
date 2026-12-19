@@ -10,6 +10,7 @@ func (a *App) appearanceBody(c *ui.Context, p *Palette, x, y, w float32) float32
 	s := &p.Scheme
 	Label(c, "外观模式", x+4, y, 14, s.OnSurface, true, w-8)
 	y += 34
+	a.markSettingControl(c, p, "SettingsTheme", x, y, w, 160)
 	current := a.leafString("SettingsTheme", "System")
 	tw := (w - 24) / 3
 	for i, item := range [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}} {
@@ -61,12 +62,14 @@ func (a *App) appearanceBody(c *ui.Context, p *Palette, x, y, w float32) float32
 	settingCard(c, x, y, w, 164, s.Container)
 	contrast := a.leafBool("DynamicColorHighContrast", false)
 	appearanceToggleRow(c, p, "增强颜色对比", x, y, w, 82, "增强颜色对比", "提高文字和边界的辨识度", contrast, func() { a.pushNative("DynamicColorHighContrast", !contrast) })
+	a.markSettingControl(c, p, "DynamicColorHighContrast", x, y, w, 82)
 	animationOn := a.leafBool("Animation", !a.Prefs.ReducedMotion)
 	appearanceToggleRow(c, p, "减少动态效果", x, y+82, w, 82, "减少动态效果", "减少弹性与过渡，保留状态反馈", !animationOn, func() {
 		a.Prefs.ReducedMotion = animationOn
 		a.savePrefs()
 		a.pushNative("Animation", !animationOn)
 	})
+	a.markSettingControl(c, p, "Animation", x, y+82, w, 82)
 	y += 184
 	return a.backgroundSettingsBody(c, p, x, y, w)
 }
@@ -103,6 +106,7 @@ func (a *App) aboutBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	Button(c, p, "查看本版更新内容", x+w-142, y+184, 118, 34, "本次更新", "", true, a.releaseVersion() != "", a.openInstalledNotes)
 	y += 252
 	settingCard(c, x, y, w, 140, s.Container)
+	a.markSettingControl(c, p, "UpdateChannel", x, y, w, 140)
 	Label(c, "更新渠道", x+24, y+17, 14, s.OnSurface, true, w-48)
 	options := []struct{ title, value string }{{"正式版", "stable"}, {"测试版", "beta"}}
 	for i, option := range options {
@@ -132,6 +136,7 @@ func (a *App) aboutBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	Label(c, detail, x+24, y+106, 12, s.OnSurfaceVariant, false, w-48)
 	y += 156
 	settingCard(c, x, y, w, 132, s.Container)
+	a.markSettingControl(c, p, "UpdateSource", x, y, w, 132)
 	Label(c, "更新源", x+24, y+17, 14, s.OnSurface, true, w-48)
 	source := stateString(a.State, "gitcode", "updateSource")
 	// 仅公开展示 GitCode 与 GitHub；Gitee 保留在后端作为内置测试源，不在 UI 中显示。
@@ -200,12 +205,14 @@ func (a *App) aboutBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	}
 	y += 220
 	settingCard(c, x, y, w, 88, s.Container)
+	a.markSettingControl(c, p, "AutoCheckUpdatesEnabled", x, y, w, 88)
 	on := a.leafBool("AutoCheckUpdatesEnabled", true)
 	ToggleRow(c, p, "自动检查更新", x+24, y+8, w-48, "自动检查更新", "后台检查，下载和安装由你确认", on, func() { a.pushNative("AutoCheckUpdatesEnabled", !on) })
 	y += 104
 
 	// Diagnostics and Support card (local-only bundle export, data folder, GitHub Issues, docs).
 	settingCard(c, x, y, w, 196, s.Container).Label("诊断与支持卡片")
+	a.markSettingControl(c, p, "DiagnosticsSupport", x, y, w, 196)
 	Label(c, "诊断与支持", x+24, y+18, 14, s.OnSurface, true, w-48)
 	Label(c, "所有诊断信息仅保存在本机并自动剔除敏感凭据，导出后可附加到问题反馈中", x+24, y+44, 12, s.OnSurfaceVariant, false, w-48)
 	btnGap := float32(12)
