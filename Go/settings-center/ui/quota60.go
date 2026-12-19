@@ -13,6 +13,169 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type quotaCatalogMeta60 struct {
+	mode      string
+	suggested bool
+}
+
+type quotaReadingRow60 struct {
+	raw       map[string]any
+	provider  string
+	name      string
+	plan      string
+	status    string
+	statusBad bool
+	percent   int
+	known     bool
+	sortKey   int
+	detail    string
+}
+
+type quotaViewCache60 struct {
+	baseValid    bool
+	baseRev      uint64
+	catalogCount int
+	catalogIndex map[string]quotaCatalogMeta60
+	allRaw       []map[string]any
+	allRows      []quotaReadingRow60
+	needsAuth    int
+	baseBuilds   int
+
+	filterValid  bool
+	filterRev    uint64
+	filterQuery  string
+	filterTab    int
+	filteredRows []quotaReadingRow60
+	filteredRaw  []map[string]any
+	filterBuilds int
+}
+
+var providerBadgeColors60 = map[string]uint32{
+	"antigravity": 0x1E88E5, "codex": 0x1C1C1E, "claude": 0xD97757, "cursor": 0x5B5B60,
+	"gemini": 0x4285F4, "openrouter": 0x2F8F6B, "newapi": 0x7C4DFF, "deepseek": 0x4D6BFE,
+}
+
+var providerBadgePalette60 = [6]uint32{0x0A84FF, 0x30B0C7, 0xAF52DE, 0xFF9F0A, 0x34C759, 0xFF375F}
+
+var providerBadgeLabels60 = map[string]string{
+	"antigravity": "A", "claude": "C", "gemini": "G", "openrouter": "R",
+	"newapi": "N", "deepseek": "D",
+}
+
+func (a *App) ensureQuotaBase60(state map[string]any) *quotaViewCache60 {
+	if a.quotaCache60.baseValid && a.quotaCache60.baseRev == a.aiQuotaRev {
+		return &a.quotaCache60
+	}
+	catalog := quotaList60(state, "catalog")
+	catalogIndex := make(map[string]quotaCatalogMeta60, len(catalog))
+	for _, entry := range catalog {
+		id := stateString(entry, "", "id")
+		if id == "" {
+			continue
+		}
+		if _, exists := catalogIndex[id]; exists {
+			continue
+		}
+		_, hasSuggested := entry["suggestedAgent"]
+		suggested := hasSuggested && entry["suggestedAgent"] != nil
+		catalogIndex[id] = quotaCatalogMeta60{
+			mode:      stateString(entry, "", "mode"),
+			suggested: suggested,
+		}
+	}
+	allRaw := quotaReadings60(state)
+	allRows := make([]quotaReadingRow60, len(allRaw))
+	needsAuth := 0
+	for i, row := range allRaw {
+		status := stateString(row, "等待更新", "status")
+		statusBad := quotaNeedsAuth60(stateString(row, "", "status"))
+		if statusBad {
+			needsAuth++
+		}
+		percent, known := quotaPercentValue60(row)
+		sortKey := -1
+		if known {
+			sortKey = percent
+		}
+		allRows[i] = quotaReadingRow60{
+			raw:       row,
+			provider:  stateString(row, "", "provider"),
+			name:      stateString(row, "未命名来源", "name"),
+			plan:      stateString(row, "", "plan"),
+			status:    status,
+			statusBad: statusBad,
+			percent:   percent,
+			known:     known,
+			sortKey:   sortKey,
+			detail:    quotaDetailText60(row),
+		}
+	}
+	a.quotaCache60.baseValid = true
+	a.quotaCache60.baseRev = a.aiQuotaRev
+	a.quotaCache60.catalogCount = len(catalog)
+	a.quotaCache60.catalogIndex = catalogIndex
+	a.quotaCache60.allRaw = allRaw
+	a.quotaCache60.allRows = allRows
+	a.quotaCache60.needsAuth = needsAuth
+	a.quotaCache60.baseBuilds++
+	a.quotaCache60.filterValid = false
+	return &a.quotaCache60
+}
+
+func (a *App) ensureQuotaFiltered60(state map[string]any) *quotaViewCache60 {
+	cache := a.ensureQuotaBase60(state)
+	if cache.filterValid &&
+		cache.filterRev == a.aiQuotaRev &&
+		cache.filterQuery == a.quotaSearch60 &&
+		cache.filterTab == a.quotaTab60 {
+		return cache
+	}
+	query := strings.ToLower(strings.TrimSpace(a.quotaSearch60))
+	filteredRows := make([]quotaReadingRow60, 0, len(cache.allRows))
+	for _, row := range cache.allRows {
+		if query != "" {
+			name := strings.ToLower(stateString(row.raw, "", "name"))
+			provider := strings.ToLower(row.provider)
+			if !strings.Contains(name, query) && !strings.Contains(provider, query) {
+				continue
+			}
+		}
+		if !quotaTabMatchesMeta60(a.quotaTab60, cache.catalogIndex[row.provider]) {
+			continue
+		}
+		filteredRows = append(filteredRows, row)
+	}
+	sort.SliceStable(filteredRows, func(i, j int) bool {
+		return filteredRows[i].sortKey > filteredRows[j].sortKey
+	})
+	filteredRaw := make([]map[string]any, len(filteredRows))
+	for i, row := range filteredRows {
+		filteredRaw[i] = row.raw
+	}
+	cache.filterValid = true
+	cache.filterRev = a.aiQuotaRev
+	cache.filterQuery = a.quotaSearch60
+	cache.filterTab = a.quotaTab60
+	cache.filteredRows = filteredRows
+	cache.filteredRaw = filteredRaw
+	cache.filterBuilds++
+	return cache
+}
+
+func quotaTabMatchesMeta60(tab int, meta quotaCatalogMeta60) bool {
+	switch tab {
+	case 0:
+		return true
+	case 1:
+		return meta.mode == "local" || meta.suggested
+	case 2:
+		return meta.mode == "relay"
+	case 3:
+		return meta.mode == "key" || meta.mode == "cloud-ak" || meta.mode == "browser" || meta.mode == "custom"
+	}
+	return true
+}
+
 func (a *App) quotaState60() (map[string]any, map[string]any) {
 	state, _ := a.State["aiQuota"].(map[string]any)
 	settings, _ := state["settings"].(map[string]any)
@@ -22,6 +185,7 @@ func (a *App) quotaState60() (map[string]any, map[string]any) {
 // quotaHeader60 保持空置，将搜索框与“添加来源”按钮下沉至工具栏行以避开窗口三键。
 func (a *App) quotaHeader60(c *ui.Context, t *tokens60, right float32) {
 	state, _ := a.quotaState60()
+	base := a.ensureQuotaBase60(state)
 	const addW, searchW = 95, 210
 	sy := float32(19)
 	sx := right - addW - 12 - searchW
@@ -29,7 +193,7 @@ func (a *App) quotaHeader60(c *ui.Context, t *tokens60, right float32) {
 		Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
 		Children(func() {
 			icon60(c, "search", 11, 7.5, 15, t.muted)
-			placeholder := fmt.Sprintf("搜索 %d 个来源…", len(quotaList60(state, "catalog")))
+			placeholder := fmt.Sprintf("搜索 %d 个来源…", base.catalogCount)
 			MinHitTarget(ui.TextInputBase(c, &a.quotaSearch60).Absolute().Left(32).Top(0).Width(searchW-42).Height(30).FixedLineHeight(18).
 				Font(UIFont).FontSize(12).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).
 				Placeholder(placeholder).Label("搜索 AI 额度来源"))
@@ -43,9 +207,9 @@ func (a *App) quotaHeader60(c *ui.Context, t *tokens60, right float32) {
 func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	t := theme60(&a.Palette)
 	state, settings := a.quotaState60()
-	catalog := quotaList60(state, "catalog")
-	readings := a.filteredQuotaReadings60(state)
-	total := len(catalog)
+	cache := a.ensureQuotaFiltered60(state)
+	readings := cache.filteredRows
+	total := cache.catalogCount
 
 	filters := []string{
 		fmt.Sprintf("全部 %d", total),
@@ -62,19 +226,13 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	segmented60(c, &t, filters, x, y, segW, segH, a.quotaTab60, func(i int) {
 		a.quotaTab60 = i
 	})
-	all := quotaReadings60(state)
-	needsAuth := 0
-	for _, row := range all {
-		if quotaNeedsAuth60(stateString(row, "", "status")) {
-			needsAuth++
-		}
-	}
+	all := cache.allRaw
 	tableY := y + segH + 14
-	if needsAuth > 0 {
+	if cache.needsAuth > 0 {
 		if w-segW >= 188*ts {
-			rightLabel60(c, fmt.Sprintf("%d 个来源需重新授权", needsAuth), x+w-176*ts, y+8, 176*ts, 12, t.red, false)
+			rightLabel60(c, fmt.Sprintf("%d 个来源需重新授权", cache.needsAuth), x+w-176*ts, y+8, 176*ts, 12, t.red, false)
 		} else {
-			label60(c, fmt.Sprintf("%d 个来源需重新授权", needsAuth), x, tableY, 12, t.red, 500, w)
+			label60(c, fmt.Sprintf("%d 个来源需重新授权", cache.needsAuth), x, tableY, 12, t.red, 500, w)
 			tableY += LineHeight(12*ts) + 8
 		}
 	}
@@ -87,7 +245,7 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 		a.quotaAgents60(c, &t, x, tableY, leftW, settings, all)
 		a.quotaRules60(c, &t, x, tableY+299, leftW, settings)
 		x, w = x+leftW+16, w-leftW-16
-		a.quotaSourcesCard60(c, &t, x, tableY, w, tableH, state, settings, readings, false)
+		a.quotaSourcesCard60(c, &t, x, tableY, w, tableH, state, total, settings, readings, false)
 		return tableY + tableH
 	}
 	// Narrow or zoomed viewport: stack cards in a single vertical scroll flow.
@@ -95,7 +253,7 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	rulesY := tableY + 299
 	a.quotaRules60(c, &t, x, rulesY, w, settings)
 	sourcesY := rulesY + 264
-	a.quotaSourcesCard60(c, &t, x, sourcesY, w, tableH, state, settings, readings, true)
+	a.quotaSourcesCard60(c, &t, x, sourcesY, w, tableH, state, total, settings, readings, true)
 	return sourcesY + tableH
 }
 
@@ -288,58 +446,16 @@ func quotaCompactNumber60(value float64) string {
 }
 
 func (a *App) filteredQuotaReadings60(state map[string]any) []map[string]any {
-	readings := quotaReadings60(state)
-	query := strings.ToLower(strings.TrimSpace(a.quotaSearch60))
-	filtered := []map[string]any{}
-	for _, row := range readings {
-		name := strings.ToLower(stateString(row, "", "name"))
-		provider := strings.ToLower(stateString(row, "", "provider"))
-		if query != "" && !strings.Contains(name, query) && !strings.Contains(provider, query) {
-			continue
-		}
-		if !a.quotaTabMatches60(state, row) {
-			continue
-		}
-		filtered = append(filtered, row)
-	}
-	sort.SliceStable(filtered, func(i, j int) bool {
-		pi, oki := quotaPercentValue60(filtered[i])
-		pj, okj := quotaPercentValue60(filtered[j])
-		if !oki {
-			pi = -1
-		}
-		if !okj {
-			pj = -1
-		}
-		return pi > pj
-	})
-	return filtered
+	return a.ensureQuotaFiltered60(state).filteredRaw
 }
 
 func (a *App) quotaTabMatches60(state map[string]any, row map[string]any) bool {
 	if a.quotaTab60 == 0 {
 		return true
 	}
+	base := a.ensureQuotaBase60(state)
 	provider := stateString(row, "", "provider")
-	mode, suggested := "", false
-	for _, entry := range quotaList60(state, "catalog") {
-		if stateString(entry, "", "id") == provider {
-			mode = stateString(entry, "", "mode")
-			if _, ok := entry["suggestedAgent"]; ok && entry["suggestedAgent"] != nil {
-				suggested = true
-			}
-			break
-		}
-	}
-	switch a.quotaTab60 {
-	case 1:
-		return mode == "local" || suggested
-	case 2:
-		return mode == "relay"
-	case 3:
-		return mode == "key" || mode == "cloud-ak" || mode == "browser" || mode == "custom"
-	}
-	return true
+	return quotaTabMatchesMeta60(a.quotaTab60, base.catalogIndex[provider])
 }
 
 // quotaIslandSettingKey60 仅 4 个本机 Agent 返回上岛开关配置键，绑定原左卡同一设置项。
@@ -385,7 +501,7 @@ const (
 	quotaCardEmpty
 )
 
-func (a *App) quotaSourcesState60(state map[string]any, readings []map[string]any) quotaCardState {
+func (a *App) quotaSourcesState60(state map[string]any, readingCount int) quotaCardState {
 	switch {
 	case !a.Connected:
 		return quotaCardDisconnected
@@ -393,7 +509,7 @@ func (a *App) quotaSourcesState60(state map[string]any, readings []map[string]an
 		return quotaCardLoading
 	case strings.TrimSpace(a.ConnErr) != "":
 		return quotaCardError
-	case len(readings) == 0:
+	case readingCount == 0:
 		return quotaCardEmpty
 	default:
 		return quotaCardReady
@@ -452,10 +568,8 @@ func spinner60(c *ui.Context, t *tokens60, x, y, size float32) {
 	})
 }
 
-func (a *App) quotaSourcesCard60(c *ui.Context, t *tokens60, x, y, w, h float32, state, settings map[string]any, readings []map[string]any, switches bool) {
+func (a *App) quotaSourcesCard60(c *ui.Context, t *tokens60, x, y, w, h float32, state map[string]any, total int, settings map[string]any, readings []quotaReadingRow60, switches bool) {
 	card60(c, t, x, y, w, h, themes.RadiusCard60)
-	catalog := quotaList60(state, "catalog")
-	total := len(catalog)
 	padX := float32(20)
 	innerW := w - padX*2
 	cols := computeQuotaCols60(innerW, switches)
@@ -488,7 +602,7 @@ func (a *App) quotaSourcesCard60(c *ui.Context, t *tokens60, x, y, w, h float32,
 	footerY := y + h - 48
 	listH := footerY - listTop
 	rowH := float32(52)
-	switch a.quotaSourcesState60(state, readings) {
+	switch a.quotaSourcesState60(state, len(readings)) {
 	case quotaCardDisconnected:
 		midY := listTop + max(float32(40), (listH-48)/2)
 		centered60(c, "正在连接灵动岛…", colX, midY, innerW, 22, 14, t.text, 600).IgnoreInput(true)
@@ -515,8 +629,13 @@ func (a *App) quotaSourcesCard60(c *ui.Context, t *tokens60, x, y, w, h float32,
 			})
 		}
 	default:
+		visTop := a.scrollY() - rowH
+		visBot := a.scrollY() + float32(clipH) + rowH
 		for i, row := range readings {
 			rowY := listTop + float32(i)*rowH
+			if rowY+rowH < visTop || rowY > visBot {
+				continue
+			}
 			if i > 0 {
 				rule60(c, t, x+padX, rowY, innerW)
 			}
@@ -538,12 +657,12 @@ func (a *App) quotaSourcesCard60(c *ui.Context, t *tokens60, x, y, w, h float32,
 	Button60(c, t, "立即刷新全部", x+w-padX-96, footerY+8, 96, 32, refreshLabel, "", 2, a.Connected && !a.quotaRefreshing, a.refreshQuota60)
 }
 
-func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[string]any, rx, rowY, rowH float32, cols quotaCols60) {
-	provider := stateString(row, "", "provider")
-	name := stateString(row, "未命名来源", "name")
-	plan := stateString(row, "", "plan")
-	status := stateString(row, "等待更新", "status")
-	statusBad := quotaNeedsAuth60(status)
+func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row quotaReadingRow60, settings map[string]any, rx, rowY, rowH float32, cols quotaCols60) {
+	provider := row.provider
+	name := row.name
+	plan := row.plan
+	status := row.status
+	statusBad := row.statusBad
 
 	// 点击列 1-3 整行区域亦可进入来源配置弹窗
 	rowHit := ui.ButtonBase(c).Absolute().Left(rx - 8).Top(rowY + 2).Width(cols.c1 + cols.c2 + cols.c3 - 4).Height(rowH - 4).
@@ -574,7 +693,7 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[str
 	label60(c, sub, rx+40, rowY+30, 12, subColor, 400, cols.c1-52).Clip().IgnoreInput(true)
 
 	// 列 2：当前余量（>=30% text+accent，10-30% warning，<10% 或失效 critical；进度条宽 240）
-	percent, known := quotaPercentValue60(row)
+	percent, known := row.percent, row.known
 	if statusBad {
 		percent, known = 0, false
 	}
@@ -611,7 +730,7 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[str
 
 	// 列 3：明细（12 secondary tnum 右对齐）
 	col3X := col2X + cols.c2
-	detailText := quotaDetailText60(row)
+	detailText := row.detail
 	if statusBad {
 		detailText = "已暂停同步"
 	}
@@ -670,18 +789,13 @@ func (a *App) quotaIslandToggle60(c *ui.Context, t *tokens60, provider, name str
 }
 
 func providerBadge60(c *ui.Context, t *tokens60, x, y, size float32, provider, name string) {
-	colors := map[string]uint32{
-		"antigravity": 0x1E88E5, "codex": 0x1C1C1E, "claude": 0xD97757, "cursor": 0x5B5B60,
-		"gemini": 0x4285F4, "openrouter": 0x2F8F6B, "newapi": 0x7C4DFF, "deepseek": 0x4D6BFE,
-	}
-	color := colors[provider]
+	color := providerBadgeColors60[provider]
 	if color == 0 {
 		hash := uint32(0)
 		for _, r := range provider {
 			hash = hash*31 + uint32(r)
 		}
-		palette := []uint32{0x0A84FF, 0x30B0C7, 0xAF52DE, 0xFF9F0A, 0x34C759, 0xFF375F}
-		color = palette[int(hash)%len(palette)]
+		color = providerBadgePalette60[int(hash)%len(providerBadgePalette60)]
 	}
 	// P0-2：暗色模式下 Codex 徽标使用 #2C2C2E 并统一加 1px 内描边防止与背景融合
 	if t.dark && provider == "codex" {
@@ -722,11 +836,7 @@ func providerBadge60(c *ui.Context, t *tokens60, x, y, size float32, provider, n
 			})
 		})
 	default:
-		labels := map[string]string{
-			"antigravity": "A", "claude": "C", "gemini": "G", "openrouter": "R",
-			"newapi": "N", "deepseek": "D",
-		}
-		initial := labels[provider]
+		initial := providerBadgeLabels60[provider]
 		if initial == "" {
 			for _, r := range name {
 				initial = strings.ToUpper(string(r))

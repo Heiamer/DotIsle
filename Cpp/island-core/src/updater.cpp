@@ -709,7 +709,7 @@ void UpdaterService::cancel() {
     notify();
 }
 
-bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage) {
+bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage, const std::wstring& displayId) {
     std::wstring staged, stagedManifest, stagedManifestSig, ver, sha;
     const bool en = i18n::isEnglish();
     {
@@ -761,6 +761,16 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage)
         L"--manifest-sig", stagedManifestSig,
         L"--lang", langStr,
     });
+    std::wstring cleanDisplay;
+    cleanDisplay.reserve(displayId.size());
+    for (wchar_t ch : displayId) {
+        if (ch != L'"' && ch != L'\r' && ch != L'\n') cleanDisplay.push_back(ch);
+    }
+    while (!cleanDisplay.empty() && cleanDisplay.back() == L'\\') cleanDisplay.pop_back();
+    if (!cleanDisplay.empty()) {
+        cmd += L" ";
+        cmd += joinWindowsArgs({L"--display", cleanDisplay});
+    }
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
