@@ -14,10 +14,8 @@ namespace {
 class Parser {
 public:
     explicit Parser(std::string_view src) : src_(src) {
-        if (src_.size() >= 3 &&
-            static_cast<unsigned char>(src_[0]) == 0xEF &&
-            static_cast<unsigned char>(src_[1]) == 0xBB &&
-            static_cast<unsigned char>(src_[2]) == 0xBF) {
+        if (src_.size() >= 3 && static_cast<unsigned char>(src_[0]) == 0xEF &&
+            static_cast<unsigned char>(src_[1]) == 0xBB && static_cast<unsigned char>(src_[2]) == 0xBF) {
             pos_ = 3;
         }
     }
@@ -108,10 +106,14 @@ private:
         for (int i = 0; i < 4; ++i) {
             const char c = src_[pos_++];
             value <<= 4;
-            if (c >= '0' && c <= '9') value |= static_cast<uint32_t>(c - '0');
-            else if (c >= 'a' && c <= 'f') value |= static_cast<uint32_t>(10 + (c - 'a'));
-            else if (c >= 'A' && c <= 'F') value |= static_cast<uint32_t>(10 + (c - 'A'));
-            else return std::nullopt;
+            if (c >= '0' && c <= '9')
+                value |= static_cast<uint32_t>(c - '0');
+            else if (c >= 'a' && c <= 'f')
+                value |= static_cast<uint32_t>(10 + (c - 'a'));
+            else if (c >= 'A' && c <= 'F')
+                value |= static_cast<uint32_t>(10 + (c - 'A'));
+            else
+                return std::nullopt;
         }
         return value;
     }
@@ -126,33 +128,49 @@ private:
                 if (pos_ >= src_.size()) return std::nullopt;
                 const char esc = src_[pos_++];
                 switch (esc) {
-                    case '"': out.push_back('"'); break;
-                    case '\\': out.push_back('\\'); break;
-                    case '/': out.push_back('/'); break;
-                    case 'b': out.push_back('\b'); break;
-                    case 'f': out.push_back('\f'); break;
-                    case 'n': out.push_back('\n'); break;
-                    case 'r': out.push_back('\r'); break;
-                    case 't': out.push_back('\t'); break;
-                    case 'u': {
-                        auto u1 = parseHex4();
-                        if (!u1) return std::nullopt;
-                        uint32_t cp = *u1;
-                        if (cp >= 0xD800 && cp <= 0xDBFF) {
-                            if (pos_ + 2 <= src_.size() && src_[pos_] == '\\' && src_[pos_ + 1] == 'u') {
-                                pos_ += 2;
-                                auto u2 = parseHex4();
-                                if (!u2 || *u2 < 0xDC00 || *u2 > 0xDFFF) return std::nullopt;
-                                cp = 0x10000 + (((cp - 0xD800) << 10) | (*u2 - 0xDC00));
-                            } else {
-                                return std::nullopt;
-                            }
+                case '"':
+                    out.push_back('"');
+                    break;
+                case '\\':
+                    out.push_back('\\');
+                    break;
+                case '/':
+                    out.push_back('/');
+                    break;
+                case 'b':
+                    out.push_back('\b');
+                    break;
+                case 'f':
+                    out.push_back('\f');
+                    break;
+                case 'n':
+                    out.push_back('\n');
+                    break;
+                case 'r':
+                    out.push_back('\r');
+                    break;
+                case 't':
+                    out.push_back('\t');
+                    break;
+                case 'u': {
+                    auto u1 = parseHex4();
+                    if (!u1) return std::nullopt;
+                    uint32_t cp = *u1;
+                    if (cp >= 0xD800 && cp <= 0xDBFF) {
+                        if (pos_ + 2 <= src_.size() && src_[pos_] == '\\' && src_[pos_ + 1] == 'u') {
+                            pos_ += 2;
+                            auto u2 = parseHex4();
+                            if (!u2 || *u2 < 0xDC00 || *u2 > 0xDFFF) return std::nullopt;
+                            cp = 0x10000 + (((cp - 0xD800) << 10) | (*u2 - 0xDC00));
+                        } else {
+                            return std::nullopt;
                         }
-                        appendUtf8(out, cp);
-                        break;
                     }
-                    default:
-                        return std::nullopt;
+                    appendUtf8(out, cp);
+                    break;
+                }
+                default:
+                    return std::nullopt;
                 }
             } else if (static_cast<unsigned char>(c) < 0x20) {
                 return std::nullopt;
@@ -170,20 +188,23 @@ private:
         if (src_[pos_] == '0') {
             ++pos_;
         } else if (src_[pos_] >= '1' && src_[pos_] <= '9') {
-            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9')
+                ++pos_;
         } else {
             return std::nullopt;
         }
         if (pos_ < src_.size() && src_[pos_] == '.') {
             ++pos_;
             if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') return std::nullopt;
-            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9')
+                ++pos_;
         }
         if (pos_ < src_.size() && (src_[pos_] == 'e' || src_[pos_] == 'E')) {
             ++pos_;
             if (pos_ < src_.size() && (src_[pos_] == '+' || src_[pos_] == '-')) ++pos_;
             if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') return std::nullopt;
-            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9')
+                ++pos_;
         }
         const std::string token(src_.substr(start, pos_ - start));
         char* endPtr = nullptr;
@@ -250,22 +271,36 @@ void escapeString(std::string& out, std::string_view text) {
     out.push_back('"');
     for (unsigned char c : text) {
         switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (c < 0x20) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
-                    out += buf;
-                } else {
-                    out.push_back(static_cast<char>(c));
-                }
-                break;
+        case '"':
+            out += "\\\"";
+            break;
+        case '\\':
+            out += "\\\\";
+            break;
+        case '\b':
+            out += "\\b";
+            break;
+        case '\f':
+            out += "\\f";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            if (c < 0x20) {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+                out += buf;
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+            break;
         }
     }
     out.push_back('"');

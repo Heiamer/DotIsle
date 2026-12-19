@@ -226,7 +226,7 @@ def startup_zip(release, rig):
 @case('updater-offline-rollback', 'updater packaging', 'Shipped updater self-test, rollback and user-data preservation')
 def updater(_, rig):
     report = rig.evidence / 'updater.json'
-    process = rig.spawn('LyricIsland.Updater.exe', ['--self-test', report], 'updater.log')
+    process = rig.spawn('DotIsle.Updater.exe', ['--self-test', report], 'updater.log')
     require(process.wait(timeout=45) == 0, f'Updater self-test exited {process.returncode}')
     data = read(report)
     keys = (

@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include "utf8_util.h"
 #endif
 
 #include <algorithm>
@@ -252,11 +253,7 @@ void loadCatalogsLocked(CatalogState& s, const std::filesystem::path& appDir) {
 std::wstring utf8ToWide(std::string_view utf8) {
     if (utf8.empty()) return {};
 #ifdef _WIN32
-    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (len <= 0) return {};
-    std::wstring wide(static_cast<size_t>(len), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), len);
-    return wide;
+    return ::island::utf8ToWide(utf8);
 #else
     std::wstring out;
     size_t i = 0;
@@ -291,11 +288,7 @@ std::wstring utf8ToWide(std::string_view utf8) {
 std::string wideToUtf8(std::wstring_view wide) {
     if (wide.empty()) return {};
 #ifdef _WIN32
-    int len = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return {};
-    std::string utf8(static_cast<size_t>(len), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), utf8.data(), len, nullptr, nullptr);
-    return utf8;
+    return ::island::wideToUtf8(wide);
 #else
     std::string out;
     for (wchar_t wc : wide)

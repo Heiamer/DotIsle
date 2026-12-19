@@ -4,6 +4,7 @@
 
 #include <windows.h>
 #include <tlhelp32.h>
+#include "utf8_util.h"
 
 #include <filesystem>
 #include <string>
@@ -14,13 +15,7 @@ namespace island::ai_session {
 namespace {
 
 std::string wideToUtf8Local(std::wstring_view text) {
-    if (text.empty()) return {};
-    const int needed =
-        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), needed, nullptr, nullptr);
-    return out;
+    return ::island::wideToUtf8(text);
 }
 
 std::string readWindowTitleUtf8(HWND hwnd) {

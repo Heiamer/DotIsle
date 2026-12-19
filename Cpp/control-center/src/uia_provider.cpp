@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include "cc/uia_provider.h"
+#include "utf8_util.h"
 
 #include <algorithm>
 #include <atomic>
@@ -28,17 +29,7 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-std::wstring utf8ToWide(std::string_view utf8) {
-    if (utf8.empty()) return {};
-    const int needed = ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (needed <= 0) return {};
-    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
-    const int written =
-        ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), needed);
-    if (written <= 0) return {};
-    wide.resize(static_cast<std::size_t>(written));
-    return wide;
-}
+using island::utf8ToWide;
 
 CONTROLTYPEID toUiaControlType(UiaRole role) noexcept {
     switch (role) {

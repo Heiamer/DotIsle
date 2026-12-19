@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """DotIsle 控制中心全功能快测脚本。
 
 对运行中的 island（LyricIsland.exe）逐项验证控制中心依赖的全部管道命令契约。

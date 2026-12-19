@@ -19,6 +19,7 @@
 
 #include <commdlg.h>
 #include <shellapi.h>
+#include "utf8_util.h"
 #endif
 
 namespace dotisle::cc {
@@ -139,15 +140,8 @@ bool saveJsonAtomically(const std::filesystem::path& path, const JsonValue& doc)
 }
 
 #ifdef _WIN32
-std::string wideToUtf8(std::wstring_view ws) {
-    if (ws.empty()) return {};
-    const int needed =
-        WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<std::size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), needed, nullptr, nullptr);
-    return out;
-}
+using island::utf8ToWide;
+using island::wideToUtf8;
 
 bool readWindowsAutoStartImpl() {
     wchar_t buf[512]{};
@@ -267,15 +261,6 @@ bool launchIslandCoreImpl(const std::filesystem::path& exeDir, std::string& outM
     CloseHandle(pi.hProcess);
     outMessage = "正在启动灵动岛主程序 LyricIsland.exe…";
     return true;
-}
-
-std::wstring utf8ToWide(std::string_view utf8) {
-    if (utf8.empty()) return {};
-    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (needed <= 0) return {};
-    std::wstring out(static_cast<std::size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
-    return out;
 }
 
 std::optional<std::filesystem::path> pickBackupSavePathImpl(const std::filesystem::path& defaultDir,
@@ -646,9 +631,8 @@ bool RuntimeBridge::applyPolledResponse(const IpcResponse& resp, bool* outChange
             lastConsumedPendingPage_.clear();
         } else {
             const std::uint64_t reqId = state_.live.pendingRequestId;
-            const bool isNewPending =
-                (reqId != 0) ? (reqId != lastConsumedPendingRequestId_)
-                             : (state_.live.pendingPage != lastConsumedPendingPage_);
+            const bool isNewPending = (reqId != 0) ? (reqId != lastConsumedPendingRequestId_)
+                                                   : (state_.live.pendingPage != lastConsumedPendingPage_);
             if (isNewPending) {
                 const auto route = resolvePendingPageRoute(state_.live.pendingPage);
                 state_.activePage = route.page;

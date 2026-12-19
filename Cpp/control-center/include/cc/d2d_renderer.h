@@ -101,8 +101,8 @@ private:
     void drawFocusRing(const Rect& r, float radius, const ThemeTokens& theme);
     void drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated);
     void drawIcon(IconId id, float x, float y, float size, const Color& color);
-    void drawText(std::string_view utf8, const Rect& r, float fontSize, DWRITE_FONT_WEIGHT weight,
-                  const Color& color, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
+    void drawText(std::string_view utf8, const Rect& r, float fontSize, DWRITE_FONT_WEIGHT weight, const Color& color,
+                  DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
     void drawLiveIsland(const Rect& stage, const ControlCenterState& state, const ThemeTokens& theme, bool compact);
 };
 

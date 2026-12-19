@@ -14,29 +14,29 @@ int main(int argc, char** argv) {
     std::string fontDirUri;
     for (int i = 1; i + 1 < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--out-dir") outDir = argv[++i];
-        else if (arg == "--font-dir-uri") fontDirUri = argv[++i];
+        if (arg == "--out-dir")
+            outDir = argv[++i];
+        else if (arg == "--font-dir-uri")
+            fontDirUri = argv[++i];
     }
 
     std::filesystem::create_directories(outDir);
 
     auto writePreview = [&](const std::string& filename, const ControlCenterState& state) {
         const auto& s = state.store.settings();
-        const auto theme = (s.controlCenterMonetEnabled && s.islandColorSource == "Custom")
-                               ? makeThemeWithAccent(state.themeMode,
-                                                     parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
-                                                     s.dynamicColorHighContrast)
-                               : makeTheme(state.themeMode);
+        const auto theme =
+            (s.controlCenterMonetEnabled && s.islandColorSource == "Custom")
+                ? makeThemeWithAccent(state.themeMode, parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
+                                      s.dynamicColorHighContrast)
+                : makeTheme(state.themeMode);
         const auto tree = computeLayout(state, theme);
         const auto svg = renderControlCenterSvg(state, tree, theme, fontDirUri);
         const auto outPath = std::filesystem::path(outDir) / filename;
         std::ofstream ofs(outPath, std::ios::binary | std::ios::trunc);
         ofs << svg;
         ofs.close();
-        std::cout << "Generated " << outPath.string()
-                  << " (" << tree.viewportWidth << "x" << tree.viewportHeight
-                  << ", items=" << tree.items.size()
-                  << ", contentH=" << tree.contentTotalHeight << ")\n";
+        std::cout << "Generated " << outPath.string() << " (" << tree.viewportWidth << "x" << tree.viewportHeight
+                  << ", items=" << tree.items.size() << ", contentH=" << tree.contentTotalHeight << ")\n";
     };
 
     // 1. Overview (Light Theme) — live connected state, expanded hero preview option
@@ -131,10 +131,14 @@ int main(int argc, char** argv) {
         };
         st.store.settings().widgetSystemEnabled = true;
         st.store.settings().desktopWidgets = {
-            {"w-music-1", "music", "medium", "solidLight", 0.86, 1.25, 36, 40, "", false, false, "", 0, JsonValue::object()},
-            {"w-clock-1", "clock", "small", "solidDark", 1.00, 1.25, 1680, 40, "", false, true, "", 0, JsonValue::object()},
-            {"w-system-1", "system", "medium", "solidLight", 0.84, 1.15, 36, 260, "DISPLAY2", false, false, "", 0, JsonValue::object()},
-            {"w-weather-1", "weather", "medium", "solidLight", 0.88, 1.20, 1460, 260, "", true, false, "", 0, JsonValue::object()},
+            {"w-music-1", "music", "medium", "solidLight", 0.86, 1.25, 36, 40, "", false, false, "", 0,
+             JsonValue::object()},
+            {"w-clock-1", "clock", "small", "solidDark", 1.00, 1.25, 1680, 40, "", false, true, "", 0,
+             JsonValue::object()},
+            {"w-system-1", "system", "medium", "solidLight", 0.84, 1.15, 36, 260, "DISPLAY2", false, false, "", 0,
+             JsonValue::object()},
+            {"w-weather-1", "weather", "medium", "solidLight", 0.88, 1.20, 1460, 260, "", true, false, "", 0,
+             JsonValue::object()},
         };
         st.selectedWidgetId = "w-music-1";
         st.widgetCategory = WidgetCategory::All;
@@ -155,10 +159,14 @@ int main(int argc, char** argv) {
         };
         st.store.settings().widgetSystemEnabled = true;
         st.store.settings().desktopWidgets = {
-            {"w-music-1", "music", "medium", "solidDark", 0.86, 1.25, 36, 40, "", false, false, "", 0, JsonValue::object()},
-            {"w-clock-1", "clock", "small", "solidDark", 1.00, 1.25, 1680, 40, "", false, true, "", 0, JsonValue::object()},
-            {"w-system-1", "system", "medium", "solidDark", 0.84, 1.15, 480, 260, "DISPLAY2", false, false, "", 0, JsonValue::object()},
-            {"w-weather-1", "weather", "medium", "solidLight", 0.88, 1.20, 1460, 260, "", true, false, "", 0, JsonValue::object()},
+            {"w-music-1", "music", "medium", "solidDark", 0.86, 1.25, 36, 40, "", false, false, "", 0,
+             JsonValue::object()},
+            {"w-clock-1", "clock", "small", "solidDark", 1.00, 1.25, 1680, 40, "", false, true, "", 0,
+             JsonValue::object()},
+            {"w-system-1", "system", "medium", "solidDark", 0.84, 1.15, 480, 260, "DISPLAY2", false, false, "", 0,
+             JsonValue::object()},
+            {"w-weather-1", "weather", "medium", "solidLight", 0.88, 1.20, 1460, 260, "", true, false, "", 0,
+             JsonValue::object()},
         };
         st.selectedWidgetId = "w-system-1";
         st.widgetCategory = WidgetCategory::SystemMonitor;
@@ -286,7 +294,8 @@ int main(int argc, char** argv) {
         st.live.aiQuotaReadings = {
             {"q-codex", "codex", "Codex CLI", "Pro Plan · 本机零配置", "剩余 78%", 78, "5h 窗口剩余 78%", false},
             {"q-claude", "claude", "Claude Code", "Max · DPAPI 加密", "剩余 42%", 42, "sk-a••••9f2c · 正常", false},
-            {"q-openrouter", "openrouter", "OpenRouter", "API 中转 · DPAPI", "剩余 $18.40", 64, "sk-o••••41e8 · 正常", false},
+            {"q-openrouter", "openrouter", "OpenRouter", "API 中转 · DPAPI", "剩余 $18.40", 64, "sk-o••••41e8 · 正常",
+             false},
         };
         st.live.aiSessions = {
             {"sess-claude-1",
@@ -350,14 +359,14 @@ int main(int argc, char** argv) {
         st.live.imFeishuUnread = 2;
         st.live.imDingTalkUnread = 1;
         st.live.notificationHistory = {
-            {"h-101", "notice", "Mail.OTP", "Mail.OTP", "QQ 邮箱 · 验证码",
-             "登录验证码 849206", "点屿已自动提取 6 位验证码，点击灵动岛可直接复制", "2026-12-18", "21:18", "", true},
-            {"h-102", "notice", "Tencent.QQNT", "Tencent.QQNT", "QQNT",
-             "设计评审群 · 林清", "ColorOS 17 第四阶段原型已上传，请确认 Bento 卡片间距", "2026-12-18", "20:54", "", true},
-            {"h-103", "todo", "LyricIsland.Todo", "LyricIsland.Todo", "待办提醒",
-             "提交 C++23 单元测试与预览图", "晚上 22:00 前完成 GCC / Clang 双编译回归验证", "2026-12-18", "19:30", "todo-9", false},
-            {"h-104", "device", "LyricIsland.Device", "LyricIsland.Device", "蓝牙设备",
-             "AirPods Pro 已连接", "左耳 92% · 右耳 88% · 充电盒 76%", "2026-12-18", "18:45", "", false},
+            {"h-101", "notice", "Mail.OTP", "Mail.OTP", "QQ 邮箱 · 验证码", "登录验证码 849206",
+             "点屿已自动提取 6 位验证码，点击灵动岛可直接复制", "2026-12-18", "21:18", "", true},
+            {"h-102", "notice", "Tencent.QQNT", "Tencent.QQNT", "QQNT", "设计评审群 · 林清",
+             "ColorOS 17 第四阶段原型已上传，请确认 Bento 卡片间距", "2026-12-18", "20:54", "", true},
+            {"h-103", "todo", "LyricIsland.Todo", "LyricIsland.Todo", "待办提醒", "提交 C++23 单元测试与预览图",
+             "晚上 22:00 前完成 GCC / Clang 双编译回归验证", "2026-12-18", "19:30", "todo-9", false},
+            {"h-104", "device", "LyricIsland.Device", "LyricIsland.Device", "蓝牙设备", "AirPods Pro 已连接",
+             "左耳 92% · 右耳 88% · 充电盒 76%", "2026-12-18", "18:45", "", false},
         };
         st.live.unreadNotificationCount = 2;
         st.live.unreadInbox.totalUnread = 10;
@@ -543,14 +552,14 @@ int main(int argc, char** argv) {
         st.live.imDingTalkUnread = 2;
         st.live.imFeishuUnread = 4;
         st.live.notificationHistory = {
-            {"h-201", "notice", "Mail.OTP", "Mail.OTP", "网易 163 邮箱",
-             "安全登录验证码 319540", "IMAP 只读提取 · 凭据已由当前 Windows 账户 DPAPI 加密", "2026-12-18", "21:20", "", true},
-            {"h-202", "timer", "LyricIsland.Timer", "LyricIsland.Timer", "专注计时",
-             "番茄钟 25 分钟已完成", "建议起身活动 5 分钟并补充水分", "2026-12-18", "21:00", "", true},
-            {"h-203", "notice", "Feishu", "Feishu", "飞书",
-             "CI 流水线通知", "DotIsle cpp-build-test 全部单元测试已通过", "2026-12-18", "20:15", "", false},
-            {"h-204", "device", "LyricIsland.Device", "LyricIsland.Device", "无线外设",
-             "MX Master 3S 电量偏低", "当前剩余电量 15%，建议连接充电", "2026-12-18", "19:40", "", false},
+            {"h-201", "notice", "Mail.OTP", "Mail.OTP", "网易 163 邮箱", "安全登录验证码 319540",
+             "IMAP 只读提取 · 凭据已由当前 Windows 账户 DPAPI 加密", "2026-12-18", "21:20", "", true},
+            {"h-202", "timer", "LyricIsland.Timer", "LyricIsland.Timer", "专注计时", "番茄钟 25 分钟已完成",
+             "建议起身活动 5 分钟并补充水分", "2026-12-18", "21:00", "", true},
+            {"h-203", "notice", "Feishu", "Feishu", "飞书", "CI 流水线通知",
+             "DotIsle cpp-build-test 全部单元测试已通过", "2026-12-18", "20:15", "", false},
+            {"h-204", "device", "LyricIsland.Device", "LyricIsland.Device", "无线外设", "MX Master 3S 电量偏低",
+             "当前剩余电量 15%，建议连接充电", "2026-12-18", "19:40", "", false},
         };
         st.live.unreadNotificationCount = 2;
         st.live.unreadInbox.totalUnread = 9;

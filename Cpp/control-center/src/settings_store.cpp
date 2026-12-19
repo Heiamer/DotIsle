@@ -91,18 +91,15 @@ void SettingsStore::clampSettings() {
     if (settings_.dockMode != "Top" && settings_.dockMode != "Side" && settings_.dockMode != "Taskbar") {
         settings_.dockMode = "Top";
     }
-    if (settings_.islandMaterial != "SmokedCrystal" &&
-        settings_.islandMaterial != "LightField" &&
+    if (settings_.islandMaterial != "SmokedCrystal" && settings_.islandMaterial != "LightField" &&
         settings_.islandMaterial != "AcrylicClassic") {
         settings_.islandMaterial = "SmokedCrystal";
     }
-    if (settings_.settingsTheme != "Light" &&
-        settings_.settingsTheme != "Dark" &&
+    if (settings_.settingsTheme != "Light" && settings_.settingsTheme != "Dark" &&
         settings_.settingsTheme != "System") {
         settings_.settingsTheme = "Light";
     }
-    if (settings_.islandColorSource != "Content" &&
-        settings_.islandColorSource != "System" &&
+    if (settings_.islandColorSource != "Content" && settings_.islandColorSource != "System" &&
         settings_.islandColorSource != "Custom") {
         settings_.islandColorSource = "Content";
     }
@@ -219,7 +216,8 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     // Phase 3: Appearance, Monet, Frost & Typography
     settings_.islandColorSource = readStr(raw_, "IslandColorSource", settings_.islandColorSource);
     settings_.islandDynamicSeedColor = readStr(raw_, "IslandDynamicSeedColor", settings_.islandDynamicSeedColor);
-    settings_.controlCenterMonetEnabled = readBool(raw_, "ControlCenterMonetEnabled", settings_.controlCenterMonetEnabled);
+    settings_.controlCenterMonetEnabled =
+        readBool(raw_, "ControlCenterMonetEnabled", settings_.controlCenterMonetEnabled);
     settings_.controlCenterCustomColor = readStr(raw_, "ControlCenterCustomColor", settings_.controlCenterCustomColor);
     settings_.settingsLightAccentColor = readStr(raw_, "SettingsLightAccentColor", settings_.settingsLightAccentColor);
     settings_.settingsDarkAccentColor = readStr(raw_, "SettingsDarkAccentColor", settings_.settingsDarkAccentColor);
@@ -259,10 +257,13 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     settings_.notificationsEnabled = readBool(raw_, "NotificationsEnabled", settings_.notificationsEnabled);
     settings_.pauseNotifications = readBool(raw_, "PauseNotifications", settings_.pauseNotifications);
     settings_.notificationClickOpenApp = readBool(raw_, "NotificationClickOpenApp", settings_.notificationClickOpenApp);
-    settings_.notificationHistoryEnabled = readBool(raw_, "NotificationHistoryEnabled", settings_.notificationHistoryEnabled);
+    settings_.notificationHistoryEnabled =
+        readBool(raw_, "NotificationHistoryEnabled", settings_.notificationHistoryEnabled);
     settings_.notificationHistoryDays = readInt(raw_, "NotificationHistoryDays", settings_.notificationHistoryDays);
-    settings_.notificationWhitelistEnabled = readBool(raw_, "NotificationWhitelistEnabled", settings_.notificationWhitelistEnabled);
-    settings_.notificationBlacklistEnabled = readBool(raw_, "NotificationBlacklistEnabled", settings_.notificationBlacklistEnabled);
+    settings_.notificationWhitelistEnabled =
+        readBool(raw_, "NotificationWhitelistEnabled", settings_.notificationWhitelistEnabled);
+    settings_.notificationBlacklistEnabled =
+        readBool(raw_, "NotificationBlacklistEnabled", settings_.notificationBlacklistEnabled);
     if (const auto* allowed = obj.find("NotificationAllowedApps"); allowed && allowed->isArray()) {
         settings_.notificationAllowedApps.clear();
         for (const auto& entry : allowed->asArray()) {

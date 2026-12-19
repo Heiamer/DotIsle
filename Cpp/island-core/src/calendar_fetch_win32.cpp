@@ -9,6 +9,7 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#include "utf8_util.h"
 #endif
 
 #include <algorithm>
@@ -21,12 +22,7 @@ namespace {
 
 #ifdef _WIN32
 std::wstring utf8ToWideLocal(std::string_view s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
+    return ::island::utf8ToWide(s);
 }
 
 std::string resolveEnvPlaceholder(std::string_view ref) {
@@ -37,12 +33,7 @@ std::string resolveEnvPlaceholder(std::string_view ref) {
         wchar_t buf[512]{};
         const DWORD len = GetEnvironmentVariableW(wName.c_str(), buf, static_cast<DWORD>(std::size(buf)));
         if (len > 0 && len < std::size(buf)) {
-            const int n = WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
-            if (n > 0) {
-                std::string out(static_cast<size_t>(n), '\0');
-                WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(len), out.data(), n, nullptr, nullptr);
-                return out;
-            }
+            return ::island::wideToUtf8(std::wstring_view(buf, len));
         }
     }
     return {};

@@ -20,6 +20,7 @@
 #include <psapi.h>
 #include <UIAutomation.h>
 #include <wrl/client.h>
+#include "utf8_util.h"
 #endif
 
 namespace island::im_aggregator {
@@ -478,14 +479,9 @@ struct ScopedBstr {
 
 std::string wideToUtf8Win32(const wchar_t* wstr, int wlen = -1) {
     if (!wstr || wlen == 0) return {};
-    const int needed = WideCharToMultiByte(CP_UTF8, 0, wstr, wlen, nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wstr, wlen, out.data(), needed, nullptr, nullptr);
-    if (wlen < 0 && !out.empty() && out.back() == '\0') {
-        out.pop_back();
-    }
-    return out;
+    const std::wstring_view view =
+        (wlen < 0) ? std::wstring_view(wstr) : std::wstring_view(wstr, static_cast<size_t>(wlen));
+    return ::island::wideToUtf8(view);
 }
 
 std::string bstrToUtf8(BSTR bstr) {

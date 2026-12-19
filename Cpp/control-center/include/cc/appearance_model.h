@@ -17,12 +17,12 @@ struct HslColor {
 
 struct MonetPalette {
     Color seed;
-    Color primary;       // WCAG AA (>= 4.5:1) against white/onAccent
-    Color primaryEnd;    // Gradient companion stop
-    Color primarySoft;   // Soft translucent container fill
-    Color secondary;     // Harmonic analogous tone
-    Color tertiary;      // Complementary luminous highlight
-    Color surfaceTint;   // Ambient frosted glow tint
+    Color primary;     // WCAG AA (>= 4.5:1) against white/onAccent
+    Color primaryEnd;  // Gradient companion stop
+    Color primarySoft; // Soft translucent container fill
+    Color secondary;   // Harmonic analogous tone
+    Color tertiary;    // Complementary luminous highlight
+    Color surfaceTint; // Ambient frosted glow tint
 };
 
 struct ColorSwatchPreset {
@@ -34,11 +34,11 @@ struct ColorSwatchPreset {
 
 struct FontPreset {
     std::string_view id;
-    std::string_view familyValue;  // Stored in IslandFontFamily ("" = default Noto Sans SC)
+    std::string_view familyValue; // Stored in IslandFontFamily ("" = default Noto Sans SC)
     std::string_view displayName;
     std::string_view subtitle;
-    std::string_view specimen;     // Short typographic specimen e.g. "Aa 永"
-    std::string_view cssFallback;  // CSS font-family stack for SVG preview
+    std::string_view specimen;    // Short typographic specimen e.g. "Aa 永"
+    std::string_view cssFallback; // CSS font-family stack for SVG preview
 };
 
 inline constexpr std::size_t kColorSwatchCount = 8;

@@ -133,19 +133,15 @@ MonetPalette deriveMonetPalette(uint32_t seedRgb, ThemeMode mode, bool highContr
         endL -= 2.0f;
         primaryEnd = Color::fromHex(hslToRgb(wrapHue(hsl.h + 10.0f), std::min(95.0f, sat + 6.0f), endL));
     }
-    const Color primarySoft = Color::fromHex(
-        hslToRgb(hsl.h, sat, mode == ThemeMode::Light ? 52.0f : 60.0f),
-        mode == ThemeMode::Light ? 0.12f : 0.20f);
-    const Color secondary = Color::fromHex(
-        hslToRgb(wrapHue(hsl.h + 28.0f), std::clamp(sat * 0.85f, 20.0f, 82.0f),
-                 mode == ThemeMode::Light ? 52.0f : 64.0f));
-    const Color tertiary = Color::fromHex(
-        hslToRgb(wrapHue(hsl.h - 32.0f), std::clamp(sat * 0.90f, 22.0f, 86.0f),
-                 mode == ThemeMode::Light ? 56.0f : 68.0f));
-    const Color surfaceTint = Color::fromHex(
-        hslToRgb(hsl.h, std::clamp(sat * 0.72f, 16.0f, 76.0f),
-                 mode == ThemeMode::Light ? 84.0f : 32.0f),
-        mode == ThemeMode::Light ? 0.45f : 0.36f);
+    const Color primarySoft = Color::fromHex(hslToRgb(hsl.h, sat, mode == ThemeMode::Light ? 52.0f : 60.0f),
+                                             mode == ThemeMode::Light ? 0.12f : 0.20f);
+    const Color secondary = Color::fromHex(hslToRgb(wrapHue(hsl.h + 28.0f), std::clamp(sat * 0.85f, 20.0f, 82.0f),
+                                                    mode == ThemeMode::Light ? 52.0f : 64.0f));
+    const Color tertiary = Color::fromHex(hslToRgb(wrapHue(hsl.h - 32.0f), std::clamp(sat * 0.90f, 22.0f, 86.0f),
+                                                   mode == ThemeMode::Light ? 56.0f : 68.0f));
+    const Color surfaceTint =
+        Color::fromHex(hslToRgb(hsl.h, std::clamp(sat * 0.72f, 16.0f, 76.0f), mode == ThemeMode::Light ? 84.0f : 32.0f),
+                       mode == ThemeMode::Light ? 0.45f : 0.36f);
 
     return MonetPalette{
         .seed = Color::fromHex(seedRgb),

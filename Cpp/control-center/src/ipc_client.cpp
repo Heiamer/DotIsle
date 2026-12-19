@@ -12,6 +12,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "utf8_util.h"
 #endif
 
 namespace dotisle::cc {
@@ -23,11 +24,7 @@ std::string readEnvPipeOverride() {
     wchar_t buf[512]{};
     const DWORD len = GetEnvironmentVariableW(L"LYRICISLAND_TEST_PIPE", buf, 512);
     if (len == 0 || len >= 512) return {};
-    int needed = WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<std::size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(len), out.data(), needed, nullptr, nullptr);
-    return out;
+    return island::wideToUtf8(std::wstring_view(buf, len));
 #else
     if (const char* v = std::getenv("LYRICISLAND_TEST_PIPE"); v && *v != '\0') {
         return std::string(v);
@@ -41,7 +38,7 @@ std::string readEnvPipeOverride() {
 bool isValidPipeName(std::string_view pipeName) noexcept {
     if (pipeName.empty() || pipeName.size() > kMaxPipeNameLength) return false;
     if (pipeName == ".") return false;
-    if (pipeName.find("..") != std::string_view::npos) return false;
+    if (pipeName.contains("..")) return false;
     for (char ch : pipeName) {
         const auto uc = static_cast<unsigned char>(ch);
         if (uc <= 0x20 || uc >= 0x7f) return false;
@@ -441,7 +438,8 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
     }
     if (const auto* quota = statePayload.find("aiQuota"); quota && quota->isObject()) {
         if (const auto* qSettings = quota->find("settings"); qSettings && qSettings->isObject()) {
-            store.settings().aiQuotaMonitor = AiQuotaMonitorSettings::fromJson(*qSettings, store.settings().aiQuotaMonitor);
+            store.settings().aiQuotaMonitor =
+                AiQuotaMonitorSettings::fromJson(*qSettings, store.settings().aiQuotaMonitor);
             store.syncToRaw();
         }
         const auto* readings = quota->find("readings");
@@ -894,12 +892,10 @@ IpcResponse IpcClient::sendCommandWithOptions(std::string_view command, const Js
                                               int waitTimeoutMs) const {
 #ifdef _WIN32
     const auto fullPathUtf8 = pipePath();
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, fullPathUtf8.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) {
+    const std::wstring fullPath = island::utf8ToWide(fullPathUtf8);
+    if (fullPath.empty()) {
         return {false, "Failed to convert pipe path", JsonValue::object()};
     }
-    std::wstring fullPath(static_cast<std::size_t>(wlen - 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, fullPathUtf8.c_str(), -1, fullPath.data(), wlen);
 
     const int attempts = std::max(1, maxAttempts);
     const DWORD waitMs = static_cast<DWORD>(std::max(1, waitTimeoutMs));
@@ -910,14 +906,8 @@ IpcResponse IpcClient::sendCommandWithOptions(std::string_view command, const Js
         if (!WaitNamedPipeW(fullPath.c_str(), waitMs)) {
             continue;
         }
-        HANDLE pipe = CreateFileW(
-            fullPath.c_str(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            nullptr,
-            OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-            nullptr);
+        HANDLE pipe = CreateFileW(fullPath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                  FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (pipe == INVALID_HANDLE_VALUE) {
             continue;
         }
@@ -974,7 +964,7 @@ IpcResponse IpcClient::sendCommandWithOptions(std::string_view command, const Js
             }
             if (!readOk || readBytes == 0) break;
             reply.append(chunk, readBytes);
-            if (reply.find('\n') != std::string::npos) break;
+            if (reply.contains('\n')) break;
         }
 
         CloseHandle(evt);
