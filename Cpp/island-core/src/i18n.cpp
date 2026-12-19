@@ -65,10 +65,14 @@ bool parseHex4(std::string_view s, size_t pos, uint32_t& out) {
     for (size_t i = 0; i < 4; ++i) {
         char c = s[pos + i];
         v <<= 4;
-        if (c >= '0' && c <= '9') v |= static_cast<uint32_t>(c - '0');
-        else if (c >= 'a' && c <= 'f') v |= static_cast<uint32_t>(c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F') v |= static_cast<uint32_t>(c - 'A' + 10);
-        else return false;
+        if (c >= '0' && c <= '9')
+            v |= static_cast<uint32_t>(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            v |= static_cast<uint32_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            v |= static_cast<uint32_t>(c - 'A' + 10);
+        else
+            return false;
     }
     out = v;
     return true;
@@ -85,14 +89,30 @@ bool parseJsonString(std::string_view s, size_t& i, std::string& out) {
             if (i >= s.size()) return false;
             char esc = s[i++];
             switch (esc) {
-            case '"': out.push_back('"'); break;
-            case '\\': out.push_back('\\'); break;
-            case '/': out.push_back('/'); break;
-            case 'b': out.push_back('\b'); break;
-            case 'f': out.push_back('\f'); break;
-            case 'n': out.push_back('\n'); break;
-            case 'r': out.push_back('\r'); break;
-            case 't': out.push_back('\t'); break;
+            case '"':
+                out.push_back('"');
+                break;
+            case '\\':
+                out.push_back('\\');
+                break;
+            case '/':
+                out.push_back('/');
+                break;
+            case 'b':
+                out.push_back('\b');
+                break;
+            case 'f':
+                out.push_back('\f');
+                break;
+            case 'n':
+                out.push_back('\n');
+                break;
+            case 'r':
+                out.push_back('\r');
+                break;
+            case 't':
+                out.push_back('\t');
+                break;
             case 'u': {
                 uint32_t cp = 0;
                 if (!parseHex4(s, i, cp)) return false;
@@ -118,7 +138,8 @@ bool parseJsonString(std::string_view s, size_t& i, std::string& out) {
 }
 
 void skipWs(std::string_view s, size_t& i) {
-    while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n'))
+        ++i;
 }
 
 std::string readFileUtf8(const std::filesystem::path& p) {
@@ -239,8 +260,10 @@ std::wstring utf8ToWide(std::string_view utf8) {
     while (i < utf8.size()) {
         unsigned char c = static_cast<unsigned char>(utf8[i]);
         uint32_t cp = 0;
-        if (c < 0x80) { cp = c; i += 1; }
-        else if ((c & 0xE0) == 0xC0 && i + 1 < utf8.size()) {
+        if (c < 0x80) {
+            cp = c;
+            i += 1;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < utf8.size()) {
             cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(utf8[i + 1]) & 0x3F);
             i += 2;
         } else if ((c & 0xF0) == 0xE0 && i + 2 < utf8.size()) {
@@ -272,7 +295,8 @@ std::string wideToUtf8(std::wstring_view wide) {
     return utf8;
 #else
     std::string out;
-    for (wchar_t wc : wide) appendUtf8(out, static_cast<uint32_t>(wc));
+    for (wchar_t wc : wide)
+        appendUtf8(out, static_cast<uint32_t>(wc));
     return out;
 #endif
 }
@@ -313,8 +337,8 @@ bool parseFlatJson(std::string_view jsonText, std::unordered_map<std::string, st
 std::string normalizeLocaleTag(std::string_view tag) {
     std::string low = toLowerAscii(tag);
     std::replace(low.begin(), low.end(), '_', '-');
-    if (low == "zh" || low == "zh-cn" || low == "zh-sg" ||
-        low.starts_with("zh-hans") || low.starts_with("zh-cn-") || low.starts_with("zh-sg-")) {
+    if (low == "zh" || low == "zh-cn" || low == "zh-sg" || low.starts_with("zh-hans") || low.starts_with("zh-cn-") ||
+        low.starts_with("zh-sg-")) {
         return "zh-CN";
     }
     return "en-US";

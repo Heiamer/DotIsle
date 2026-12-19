@@ -18,8 +18,8 @@ inline float clampTextScale(float scale) {
 inline float querySystemTextScaleRegistry() {
     DWORD pct = 100;
     DWORD sz = sizeof(pct);
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Accessibility",
-                     L"TextScaleFactor", RRF_RT_REG_DWORD, nullptr, &pct, &sz) == ERROR_SUCCESS &&
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Accessibility", L"TextScaleFactor", RRF_RT_REG_DWORD,
+                     nullptr, &pct, &sz) == ERROR_SUCCESS &&
         pct >= 100 && pct <= 225) {
         return clampTextScale(static_cast<float>(pct) / 100.f);
     }
@@ -98,8 +98,7 @@ struct TextScaleSubscription {
         if (settings) {
             try {
                 return clampTextScale(static_cast<float>(settings->TextScaleFactor()));
-            } catch (...) {
-            }
+            } catch (...) {}
         }
         return querySystemTextScaleRegistry();
     }
@@ -108,8 +107,7 @@ struct TextScaleSubscription {
         if (settings && active) {
             try {
                 settings->TextScaleFactorChanged(token);
-            } catch (...) {
-            }
+            } catch (...) {}
         }
         active = false;
         settings.reset();

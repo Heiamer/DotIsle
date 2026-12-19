@@ -1,4 +1,5 @@
 """Regressions for the 5.0.8 follow-up: no-jump custom layout, capsule width, thumb keys."""
+
 import argparse
 import base64
 import io
@@ -8,7 +9,6 @@ import uuid
 from pathlib import Path
 
 from PIL import Image, ImageChops
-
 from verify_pomodoro import Runtime
 
 
@@ -19,10 +19,20 @@ def run(runtime, out):
     app.write_settings()
     config = app.data / 'settings.json'
     settings = json.loads(config.read_text(encoding='utf-8'))
-    settings.update(Animation=False, AutoCheckUpdatesEnabled=False, StartupSignatureEnabled=False,
-                    StartupGreetingEnabled=False, IslandSizeMode='Classic', FontSize=14,
-                    AutoCompactWidth=True, AutoCompactMaxWidth=420, CompactWidth=260,
-                    ProgressBarGlow=True, MusicLyricGlow=True, WeatherAlertsEnabled=False)
+    settings.update(
+        Animation=False,
+        AutoCheckUpdatesEnabled=False,
+        StartupSignatureEnabled=False,
+        StartupGreetingEnabled=False,
+        IslandSizeMode='Classic',
+        FontSize=14,
+        AutoCompactWidth=True,
+        AutoCompactMaxWidth=420,
+        CompactWidth=260,
+        ProgressBarGlow=True,
+        MusicLyricGlow=True,
+        WeatherAlertsEnabled=False,
+    )
     config.write_text(json.dumps(settings), encoding='utf-8')
 
     def preview(value):
@@ -46,7 +56,7 @@ def run(runtime, out):
         assert on['elements'] == off['elements'], 'custom layout reflowed its elements'
         assert (on['width'], on['height']) == (off['width'], off['height'])
         width = image(off_png).width
-        top = int(image(off_png).height * .6)
+        top = int(image(off_png).height * 0.6)
         changed = ImageChops.difference(
             image(off_png).crop((0, 0, width, top)), image(on_png).crop((0, 0, width, top))
         ).getbbox()
@@ -56,9 +66,15 @@ def run(runtime, out):
 
         # 2. A long lyric must widen the capsule instead of staying at CompactWidth.
         line = 'to know other side of the story before dawn'
-        assert app.request('testCompactFrame', {
-            'line': line, 'translation': '', 'index': 1, 'position': 60,
-        })['success']
+        assert app.request(
+            'testCompactFrame',
+            {
+                'line': line,
+                'translation': '',
+                'index': 1,
+                'position': 60,
+            },
+        )['success']
         time.sleep(2)
         live = app.request('state')
         auto = live['settings']['AutoCompactWidth']
@@ -79,10 +95,17 @@ def run(runtime, out):
         assert legacy['success'] is False, 'the retired Dot key must be rejected'
         assert app.request('update', {'key': 'ProgressBarThumb', 'value': 'Pill'})['success']
 
-        return {'success': True, 'layoutNoJump': True, 'layoutWidth': off['width'],
-                'layoutHeight': off['height'], 'compactWidth': live['compactWidth'],
-                'compactLimit': limit, 'lyric': live['title'], 'thumbKeys': 8,
-                'legacyThumbRejected': True}
+        return {
+            'success': True,
+            'layoutNoJump': True,
+            'layoutWidth': off['width'],
+            'layoutHeight': off['height'],
+            'compactWidth': live['compactWidth'],
+            'compactLimit': limit,
+            'lyric': live['title'],
+            'thumbKeys': 8,
+            'legacyThumbRejected': True,
+        }
     finally:
         app.stop()
 

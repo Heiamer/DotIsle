@@ -6,13 +6,14 @@ Provides:
 - ``poll_until``: monotonic-clock polling loop with optional exception catching
   and custom timeout callbacks.
 """
+
 from __future__ import annotations
 
 import ctypes
 import hashlib
 import json
-from pathlib import Path
 import time
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONSENT_DISCLAIMER = REPO_ROOT / "Go" / "settings-center" / "consent" / "disclaimer.zh-CN.txt"
@@ -104,10 +105,13 @@ def pipe_request(
 
     with stream:
         # Retry only connection establishment; never replay a mutation.
-        packet = json.dumps(
-            {"version": 1, "command": command, "value": value},
-            ensure_ascii=ensure_ascii,
-        ) + "\n"
+        packet = (
+            json.dumps(
+                {"version": 1, "command": command, "value": value},
+                ensure_ascii=ensure_ascii,
+            )
+            + "\n"
+        )
         try:
             stream.write(packet.encode("utf-8"))
         except OSError:

@@ -13,8 +13,8 @@ bool rectsOverlap(const ui::RectF& a, const ui::RectF& b) {
 }
 
 bool rectInside(const ui::RectF& inner, const ui::RectF& outer) {
-    return inner.left >= outer.left && inner.right <= outer.right &&
-           inner.top >= outer.top && inner.bottom <= outer.bottom;
+    return inner.left >= outer.left && inner.right <= outer.right && inner.top >= outer.top &&
+           inner.bottom <= outer.bottom;
 }
 
 void testLayoutGeometry() {
@@ -62,20 +62,30 @@ void testHitTestingAcrossDpi() {
         auto [cx, cy] = centerPx(layout.closeBtn);
 
         // Normal progress mode is click-through (no hit targets).
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), false, true) == ui::ControlId::none);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), false, true) == ui::ControlId::none);
+        assert(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), false, true) ==
+               ui::ControlId::none);
+        assert(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), false, true) ==
+               ui::ControlId::none);
 
         // Interactive failure mode with retry enabled.
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), true, true) == ui::ControlId::retry);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(lx, scale), ui::clientPxToDip(ly, scale), true, true) == ui::ControlId::relaunch);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(vx, scale), ui::clientPxToDip(vy, scale), true, true) == ui::ControlId::viewLog);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), true, true) == ui::ControlId::close);
+        assert(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), true, true) ==
+               ui::ControlId::retry);
+        assert(ui::hitTestControl(layout, ui::clientPxToDip(lx, scale), ui::clientPxToDip(ly, scale), true, true) ==
+               ui::ControlId::relaunch);
+        assert(ui::hitTestControl(layout, ui::clientPxToDip(vx, scale), ui::clientPxToDip(vy, scale), true, true) ==
+               ui::ControlId::viewLog);
+        assert(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), true, true) ==
+               ui::ControlId::close);
 
         // SHA-256 failure disables Retry Install hit target while keeping Relaunch/Log/Close active.
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), true, false) == ui::ControlId::none);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(lx, scale), ui::clientPxToDip(ly, scale), true, false) == ui::ControlId::relaunch);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(vx, scale), ui::clientPxToDip(vy, scale), true, false) == ui::ControlId::viewLog);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), true, false) == ui::ControlId::close);
+        assert(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), true, false) ==
+               ui::ControlId::none);
+        assert(ui::hitTestControl(layout, ui::clientPxToDip(lx, scale), ui::clientPxToDip(ly, scale), true, false) ==
+               ui::ControlId::relaunch);
+        assert(ui::hitTestControl(layout, ui::clientPxToDip(vx, scale), ui::clientPxToDip(vy, scale), true, false) ==
+               ui::ControlId::viewLog);
+        assert(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), true, false) ==
+               ui::ControlId::close);
     }
 }
 

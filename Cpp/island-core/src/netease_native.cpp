@@ -64,19 +64,24 @@ std::wstring queryProcessPath(DWORD pid) {
 }
 
 bool hasOrpheusWindow(DWORD pid) {
-    struct Ctx { DWORD pid; bool found = false; } ctx{pid, false};
-    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
-        auto* c = reinterpret_cast<Ctx*>(lp);
-        DWORD owner = 0;
-        GetWindowThreadProcessId(hwnd, &owner);
-        if (owner != c->pid) return TRUE;
-        wchar_t cls[128]{};
-        if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) > 0 && std::wcscmp(cls, L"OrpheusBrowserHost") == 0) {
-            c->found = true;
-            return FALSE;
-        }
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&ctx));
+    struct Ctx {
+        DWORD pid;
+        bool found = false;
+    } ctx{pid, false};
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<Ctx*>(lp);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(hwnd, &owner);
+            if (owner != c->pid) return TRUE;
+            wchar_t cls[128]{};
+            if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) > 0 && std::wcscmp(cls, L"OrpheusBrowserHost") == 0) {
+                c->found = true;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
     return ctx.found;
 }
 
@@ -84,19 +89,69 @@ bool hasOrpheusWindow(DWORD pid) {
 
 enum class Reg : uint8_t {
     None = 0,
-    RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI,
-    R8, R9, R10, R11, R12, R13, R14, R15,
-    XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7,
-    XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14, XMM15
+    RAX,
+    RCX,
+    RDX,
+    RBX,
+    RSP,
+    RBP,
+    RSI,
+    RDI,
+    R8,
+    R9,
+    R10,
+    R11,
+    R12,
+    R13,
+    R14,
+    R15,
+    XMM0,
+    XMM1,
+    XMM2,
+    XMM3,
+    XMM4,
+    XMM5,
+    XMM6,
+    XMM7,
+    XMM8,
+    XMM9,
+    XMM10,
+    XMM11,
+    XMM12,
+    XMM13,
+    XMM14,
+    XMM15
 };
 
-Reg gpr(int idx) { return static_cast<Reg>(static_cast<int>(Reg::RAX) + (idx & 15)); }
-Reg xmm(int idx) { return static_cast<Reg>(static_cast<int>(Reg::XMM0) + (idx & 15)); }
+Reg gpr(int idx) {
+    return static_cast<Reg>(static_cast<int>(Reg::RAX) + (idx & 15));
+}
+Reg xmm(int idx) {
+    return static_cast<Reg>(static_cast<int>(Reg::XMM0) + (idx & 15));
+}
 
 enum class Mnemonic : uint8_t {
     Other = 0,
-    Ret, Push, Pop, Mov, Movsd, Movaps, Movapd, Movq,
-    Subsd, Ucomisd, Comisd, Lea, Cmp, Add, Sub, And, Xor, Xorps, Xorpd, Call
+    Ret,
+    Push,
+    Pop,
+    Mov,
+    Movsd,
+    Movaps,
+    Movapd,
+    Movq,
+    Subsd,
+    Ucomisd,
+    Comisd,
+    Lea,
+    Cmp,
+    Add,
+    Sub,
+    And,
+    Xor,
+    Xorps,
+    Xorpd,
+    Call
 };
 
 enum class OpKind : uint8_t { None = 0, Reg, Mem, Imm, Branch };
@@ -201,13 +256,25 @@ DecodedInsn decodeOne(std::span<const uint8_t> code, uint64_t ip, uint32_t bits)
     // 1. Legacy prefixes
     while (p < code.size() && p < 15) {
         uint8_t b = code[p];
-        if (b == 0x66) { p66 = true; ++p; }
-        else if (b == 0x67) { p67 = true; ++p; }
-        else if (b == 0xF2) { pF2 = true; ++p; }
-        else if (b == 0xF3) { pF3 = true; ++p; }
-        else if (b == 0xF0 || b == 0x26 || b == 0x2E || b == 0x36 || b == 0x3E) { ++p; }
-        else if (b == 0x64 || b == 0x65) { fsGs = true; ++p; }
-        else break;
+        if (b == 0x66) {
+            p66 = true;
+            ++p;
+        } else if (b == 0x67) {
+            p67 = true;
+            ++p;
+        } else if (b == 0xF2) {
+            pF2 = true;
+            ++p;
+        } else if (b == 0xF3) {
+            pF3 = true;
+            ++p;
+        } else if (b == 0xF0 || b == 0x26 || b == 0x2E || b == 0x36 || b == 0x3E) {
+            ++p;
+        } else if (b == 0x64 || b == 0x65) {
+            fsGs = true;
+            ++p;
+        } else
+            break;
     }
     if (p >= code.size()) return ins;
 
@@ -228,7 +295,8 @@ DecodedInsn decodeOne(std::span<const uint8_t> code, uint64_t ip, uint32_t bits)
         auto m = decodeModRm(code, p, bits, 0);
         if (!m.ok) return ins;
         p += m.consumed;
-        if (map == 3 || op == 0xC2 || op == 0xC4 || op == 0xC5 || op == 0xC6 || op == 0x70 || op == 0x71 || op == 0x72 || op == 0x73) {
+        if (map == 3 || op == 0xC2 || op == 0xC4 || op == 0xC5 || op == 0xC6 || op == 0x70 || op == 0x71 ||
+            op == 0x72 || op == 0x73) {
             if (p >= code.size()) return ins;
             ++p;
         }
@@ -285,8 +353,8 @@ DecodedInsn decodeOne(std::span<const uint8_t> code, uint64_t ip, uint32_t bits)
             return ins;
         }
         // 0F 05 syscall, 0F 0B ud2, 0F 31 rdtsc, 0F A2 cpuid, 0F C8..CF bswap
-        if (op2 == 0x05 || op2 == 0x0B || op2 == 0x31 || op2 == 0x77 || op2 == 0xA2 ||
-            op2 == 0xA0 || op2 == 0xA1 || op2 == 0xA8 || op2 == 0xA9 || (op2 >= 0xC8 && op2 <= 0xCF)) {
+        if (op2 == 0x05 || op2 == 0x0B || op2 == 0x31 || op2 == 0x77 || op2 == 0xA2 || op2 == 0xA0 || op2 == 0xA1 ||
+            op2 == 0xA8 || op2 == 0xA9 || (op2 >= 0xC8 && op2 <= 0xCF)) {
             ins.length = p;
             ins.valid = true;
             return ins;
@@ -295,8 +363,8 @@ DecodedInsn decodeOne(std::span<const uint8_t> code, uint64_t ip, uint32_t bits)
         auto m = decodeModRm(code, p, bits, rex);
         if (!m.ok) return ins;
         p += m.consumed;
-        bool hasImm8 = (op2 == 0x70 || op2 == 0x71 || op2 == 0x72 || op2 == 0x73 || op2 == 0xA4 ||
-                        op2 == 0xAC || op2 == 0xBA || op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6);
+        bool hasImm8 = (op2 == 0x70 || op2 == 0x71 || op2 == 0x72 || op2 == 0x73 || op2 == 0xA4 || op2 == 0xAC ||
+                        op2 == 0xBA || op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6);
         if (hasImm8) {
             if (p >= code.size()) return ins;
             ++p;
@@ -307,158 +375,324 @@ DecodedInsn decodeOne(std::span<const uint8_t> code, uint64_t ip, uint32_t bits)
         // 识别核心 SSE/SSE2 浮点与数据移动指令
         if (pF2 && op2 == 0x10) { // movsd xmm, xmm/m64
             ins.mnem = Mnemonic::Movsd;
-            ins.op0 = OpKind::Reg; ins.reg0 = xmm(m.reg);
-            if (m.isMem) { ins.op1 = OpKind::Mem; applyMem(m, 8, p); }
-            else { ins.op1 = OpKind::Reg; ins.reg1 = xmm(m.rm); }
+            ins.op0 = OpKind::Reg;
+            ins.reg0 = xmm(m.reg);
+            if (m.isMem) {
+                ins.op1 = OpKind::Mem;
+                applyMem(m, 8, p);
+            } else {
+                ins.op1 = OpKind::Reg;
+                ins.reg1 = xmm(m.rm);
+            }
         } else if (pF2 && op2 == 0x11) { // movsd xmm/m64, xmm
             ins.mnem = Mnemonic::Movsd;
-            ins.op1 = OpKind::Reg; ins.reg1 = xmm(m.reg);
-            if (m.isMem) { ins.op0 = OpKind::Mem; applyMem(m, 8, p); }
-            else { ins.op0 = OpKind::Reg; ins.reg0 = xmm(m.rm); }
+            ins.op1 = OpKind::Reg;
+            ins.reg1 = xmm(m.reg);
+            if (m.isMem) {
+                ins.op0 = OpKind::Mem;
+                applyMem(m, 8, p);
+            } else {
+                ins.op0 = OpKind::Reg;
+                ins.reg0 = xmm(m.rm);
+            }
         } else if (pF2 && op2 == 0x5C) { // subsd xmm, xmm/m64
             ins.mnem = Mnemonic::Subsd;
-            ins.op0 = OpKind::Reg; ins.reg0 = xmm(m.reg);
-            if (m.isMem) { ins.op1 = OpKind::Mem; applyMem(m, 8, p); }
-            else { ins.op1 = OpKind::Reg; ins.reg1 = xmm(m.rm); }
+            ins.op0 = OpKind::Reg;
+            ins.reg0 = xmm(m.reg);
+            if (m.isMem) {
+                ins.op1 = OpKind::Mem;
+                applyMem(m, 8, p);
+            } else {
+                ins.op1 = OpKind::Reg;
+                ins.reg1 = xmm(m.rm);
+            }
         } else if (p66 && (op2 == 0x2E || op2 == 0x2F)) { // ucomisd / comisd xmm, xmm/m64
             ins.mnem = (op2 == 0x2E) ? Mnemonic::Ucomisd : Mnemonic::Comisd;
-            ins.op0 = OpKind::Reg; ins.reg0 = xmm(m.reg);
-            if (m.isMem) { ins.op1 = OpKind::Mem; applyMem(m, 8, p); }
-            else { ins.op1 = OpKind::Reg; ins.reg1 = xmm(m.rm); }
+            ins.op0 = OpKind::Reg;
+            ins.reg0 = xmm(m.reg);
+            if (m.isMem) {
+                ins.op1 = OpKind::Mem;
+                applyMem(m, 8, p);
+            } else {
+                ins.op1 = OpKind::Reg;
+                ins.reg1 = xmm(m.rm);
+            }
         } else if (!pF2 && !pF3 && (op2 == 0x28 || op2 == 0x29)) { // movaps / movapd
             ins.mnem = p66 ? Mnemonic::Movapd : Mnemonic::Movaps;
             if (op2 == 0x28) {
-                ins.op0 = OpKind::Reg; ins.reg0 = xmm(m.reg);
-                if (m.isMem) { ins.op1 = OpKind::Mem; applyMem(m, 16, p); }
-                else { ins.op1 = OpKind::Reg; ins.reg1 = xmm(m.rm); }
+                ins.op0 = OpKind::Reg;
+                ins.reg0 = xmm(m.reg);
+                if (m.isMem) {
+                    ins.op1 = OpKind::Mem;
+                    applyMem(m, 16, p);
+                } else {
+                    ins.op1 = OpKind::Reg;
+                    ins.reg1 = xmm(m.rm);
+                }
             } else {
-                ins.op1 = OpKind::Reg; ins.reg1 = xmm(m.reg);
-                if (m.isMem) { ins.op0 = OpKind::Mem; applyMem(m, 16, p); }
-                else { ins.op0 = OpKind::Reg; ins.reg0 = xmm(m.rm); }
+                ins.op1 = OpKind::Reg;
+                ins.reg1 = xmm(m.reg);
+                if (m.isMem) {
+                    ins.op0 = OpKind::Mem;
+                    applyMem(m, 16, p);
+                } else {
+                    ins.op0 = OpKind::Reg;
+                    ins.reg0 = xmm(m.rm);
+                }
             }
         } else if ((pF3 && op2 == 0x7E) || (p66 && op2 == 0xD6) || (p66 && (op2 == 0x6E || op2 == 0x7E))) { // movq
             ins.mnem = Mnemonic::Movq;
             if (op2 == 0x7E && pF3) {
-                ins.op0 = OpKind::Reg; ins.reg0 = xmm(m.reg);
-                if (m.isMem) { ins.op1 = OpKind::Mem; applyMem(m, 8, p); }
-                else { ins.op1 = OpKind::Reg; ins.reg1 = xmm(m.rm); }
+                ins.op0 = OpKind::Reg;
+                ins.reg0 = xmm(m.reg);
+                if (m.isMem) {
+                    ins.op1 = OpKind::Mem;
+                    applyMem(m, 8, p);
+                } else {
+                    ins.op1 = OpKind::Reg;
+                    ins.reg1 = xmm(m.rm);
+                }
             } else if (op2 == 0xD6 && p66) {
-                ins.op1 = OpKind::Reg; ins.reg1 = xmm(m.reg);
-                if (m.isMem) { ins.op0 = OpKind::Mem; applyMem(m, 8, p); }
-                else { ins.op0 = OpKind::Reg; ins.reg0 = xmm(m.rm); }
+                ins.op1 = OpKind::Reg;
+                ins.reg1 = xmm(m.reg);
+                if (m.isMem) {
+                    ins.op0 = OpKind::Mem;
+                    applyMem(m, 8, p);
+                } else {
+                    ins.op0 = OpKind::Reg;
+                    ins.reg0 = xmm(m.rm);
+                }
             } else if (op2 == 0x6E) {
-                ins.op0 = OpKind::Reg; ins.reg0 = xmm(m.reg);
-                if (m.isMem) { ins.op1 = OpKind::Mem; applyMem(m, rexW ? 8 : 4, p); }
-                else { ins.op1 = OpKind::Reg; ins.reg1 = gpr(m.rm); }
+                ins.op0 = OpKind::Reg;
+                ins.reg0 = xmm(m.reg);
+                if (m.isMem) {
+                    ins.op1 = OpKind::Mem;
+                    applyMem(m, rexW ? 8 : 4, p);
+                } else {
+                    ins.op1 = OpKind::Reg;
+                    ins.reg1 = gpr(m.rm);
+                }
             } else {
-                ins.op1 = OpKind::Reg; ins.reg1 = xmm(m.reg);
-                if (m.isMem) { ins.op0 = OpKind::Mem; applyMem(m, rexW ? 8 : 4, p); }
-                else { ins.op0 = OpKind::Reg; ins.reg0 = gpr(m.rm); }
+                ins.op1 = OpKind::Reg;
+                ins.reg1 = xmm(m.reg);
+                if (m.isMem) {
+                    ins.op0 = OpKind::Mem;
+                    applyMem(m, rexW ? 8 : 4, p);
+                } else {
+                    ins.op0 = OpKind::Reg;
+                    ins.reg0 = gpr(m.rm);
+                }
             }
         } else if (!pF2 && !pF3 && op2 == 0x57) { // xorps / xorpd
             ins.mnem = p66 ? Mnemonic::Xorpd : Mnemonic::Xorps;
-            ins.op0 = OpKind::Reg; ins.reg0 = xmm(m.reg);
-            if (m.isMem) { ins.op1 = OpKind::Mem; applyMem(m, 16, p); }
-            else { ins.op1 = OpKind::Reg; ins.reg1 = xmm(m.rm); }
+            ins.op0 = OpKind::Reg;
+            ins.reg0 = xmm(m.reg);
+            if (m.isMem) {
+                ins.op1 = OpKind::Mem;
+                applyMem(m, 16, p);
+            } else {
+                ins.op1 = OpKind::Reg;
+                ins.reg1 = xmm(m.rm);
+            }
         }
         return ins;
     }
 
     // One-byte opcodes
     // RET
-    if (op == 0xC3) { ins.mnem = Mnemonic::Ret; ins.length = p; ins.valid = true; return ins; }
-    if (op == 0xC2) { if (p + 2 > code.size()) return ins; ins.mnem = Mnemonic::Ret; ins.length = p + 2; ins.valid = true; return ins; }
+    if (op == 0xC3) {
+        ins.mnem = Mnemonic::Ret;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
+    }
+    if (op == 0xC2) {
+        if (p + 2 > code.size()) return ins;
+        ins.mnem = Mnemonic::Ret;
+        ins.length = p + 2;
+        ins.valid = true;
+        return ins;
+    }
     // PUSH r / POP r
     if (op >= 0x50 && op <= 0x57) {
-        ins.mnem = Mnemonic::Push; ins.op0 = OpKind::Reg; ins.reg0 = gpr((op - 0x50) | ((rex & 1) ? 8 : 0));
-        ins.length = p; ins.valid = true; return ins;
+        ins.mnem = Mnemonic::Push;
+        ins.op0 = OpKind::Reg;
+        ins.reg0 = gpr((op - 0x50) | ((rex & 1) ? 8 : 0));
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     if (op >= 0x58 && op <= 0x5F) {
-        ins.mnem = Mnemonic::Pop; ins.op0 = OpKind::Reg; ins.reg0 = gpr((op - 0x58) | ((rex & 1) ? 8 : 0));
-        ins.length = p; ins.valid = true; return ins;
+        ins.mnem = Mnemonic::Pop;
+        ins.op0 = OpKind::Reg;
+        ins.reg0 = gpr((op - 0x58) | ((rex & 1) ? 8 : 0));
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // PUSH imm8 / imm32
     if (op == 0x6A) {
         if (p >= code.size()) return ins;
-        ins.mnem = Mnemonic::Push; ins.op0 = OpKind::Imm; ins.hasImm = true; ins.imm = static_cast<int8_t>(code[p++]);
-        ins.length = p; ins.valid = true; return ins;
+        ins.mnem = Mnemonic::Push;
+        ins.op0 = OpKind::Imm;
+        ins.hasImm = true;
+        ins.imm = static_cast<int8_t>(code[p++]);
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     if (op == 0x68) {
         if (p + immSize > code.size()) return ins;
-        uint32_t v = 0; if (immSize == 4) readU32(code, p, v); else { uint16_t w = 0; readU16(code, p, w); v = w; }
+        uint32_t v = 0;
+        if (immSize == 4)
+            readU32(code, p, v);
+        else {
+            uint16_t w = 0;
+            readU16(code, p, w);
+            v = w;
+        }
         p += immSize;
-        ins.mnem = Mnemonic::Push; ins.op0 = OpKind::Imm; ins.hasImm = true; ins.imm = static_cast<int32_t>(v);
-        ins.length = p; ins.valid = true; return ins;
+        ins.mnem = Mnemonic::Push;
+        ins.op0 = OpKind::Imm;
+        ins.hasImm = true;
+        ins.imm = static_cast<int32_t>(v);
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // CALL rel32
     if (op == 0xE8) {
         uint32_t rel = 0;
         if (!readU32(code, p, rel)) return ins;
         p += 4;
-        ins.mnem = Mnemonic::Call; ins.op0 = OpKind::Branch;
+        ins.mnem = Mnemonic::Call;
+        ins.op0 = OpKind::Branch;
         ins.branchTarget = static_cast<uint64_t>(static_cast<int64_t>(ip + p) + static_cast<int32_t>(rel));
-        ins.length = p; ins.valid = true; return ins;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // JMP rel32 / rel8 / Jcc rel8
-    if (op == 0xE9) { if (p + 4 > code.size()) return ins; ins.length = p + 4; ins.valid = true; return ins; }
+    if (op == 0xE9) {
+        if (p + 4 > code.size()) return ins;
+        ins.length = p + 4;
+        ins.valid = true;
+        return ins;
+    }
     if (op == 0xEB || (op >= 0x70 && op <= 0x7F) || (op >= 0xE0 && op <= 0xE3)) {
-        if (p >= code.size()) return ins; ins.length = p + 1; ins.valid = true; return ins;
+        if (p >= code.size()) return ins;
+        ins.length = p + 1;
+        ins.valid = true;
+        return ins;
     }
     // Single-byte no-operand ops: NOP/XCHG EAX,r (90-97), CBW/CDQ (98-99), PUSHF/POPF (9C-9D), LEAVE (C9), INT3 (CC), etc.
     if ((op >= 0x90 && op <= 0x99) || op == 0x9B || op == 0x9C || op == 0x9D || op == 0x9E || op == 0x9F ||
         op == 0xA4 || op == 0xA5 || op == 0xA6 || op == 0xA7 || op == 0xAA || op == 0xAB || op == 0xAC || op == 0xAD ||
-        op == 0xAE || op == 0xAF || op == 0xC9 || op == 0xCB || op == 0xCC || op == 0xCE || op == 0xCF ||
-        op == 0xF4 || op == 0xF5 || op == 0xF8 || op == 0xF9 || op == 0xFA || op == 0xFB || op == 0xFC || op == 0xFD ||
-        op == 0x06 || op == 0x07 || op == 0x0E || op == 0x16 || op == 0x17 || op == 0x1E || op == 0x1F) {
-        ins.length = p; ins.valid = true; return ins;
+        op == 0xAE || op == 0xAF || op == 0xC9 || op == 0xCB || op == 0xCC || op == 0xCE || op == 0xCF || op == 0xF4 ||
+        op == 0xF5 || op == 0xF8 || op == 0xF9 || op == 0xFA || op == 0xFB || op == 0xFC || op == 0xFD || op == 0x06 ||
+        op == 0x07 || op == 0x0E || op == 0x16 || op == 0x17 || op == 0x1E || op == 0x1F) {
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // MOV r8, imm8 (B0..B7)
     if (op >= 0xB0 && op <= 0xB7) {
         if (p >= code.size()) return ins;
-        ins.mnem = Mnemonic::Mov; ins.op0 = OpKind::Reg; ins.reg0 = gpr((op - 0xB0) | ((rex & 1) ? 8 : 0));
-        ins.op1 = OpKind::Imm; ins.hasImm = true; ins.imm = code[p++];
-        ins.length = p; ins.valid = true; return ins;
+        ins.mnem = Mnemonic::Mov;
+        ins.op0 = OpKind::Reg;
+        ins.reg0 = gpr((op - 0xB0) | ((rex & 1) ? 8 : 0));
+        ins.op1 = OpKind::Imm;
+        ins.hasImm = true;
+        ins.imm = code[p++];
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // MOV r, imm (B8..BF)
     if (op >= 0xB8 && op <= 0xBF) {
         size_t sz = rexW ? 8 : immSize;
         if (p + sz > code.size()) return ins;
         int64_t val = 0;
-        if (sz == 8) { uint64_t v = 0; readU64(code, p, v); val = static_cast<int64_t>(v); }
-        else if (sz == 4) { uint32_t v = 0; readU32(code, p, v); val = static_cast<int64_t>(v); }
-        else { uint16_t v = 0; readU16(code, p, v); val = static_cast<int64_t>(v); }
+        if (sz == 8) {
+            uint64_t v = 0;
+            readU64(code, p, v);
+            val = static_cast<int64_t>(v);
+        } else if (sz == 4) {
+            uint32_t v = 0;
+            readU32(code, p, v);
+            val = static_cast<int64_t>(v);
+        } else {
+            uint16_t v = 0;
+            readU16(code, p, v);
+            val = static_cast<int64_t>(v);
+        }
         p += sz;
-        ins.mnem = Mnemonic::Mov; ins.op0 = OpKind::Reg; ins.reg0 = gpr((op - 0xB8) | ((rex & 1) ? 8 : 0));
-        ins.op1 = OpKind::Imm; ins.hasImm = true; ins.imm = val;
-        ins.length = p; ins.valid = true; return ins;
+        ins.mnem = Mnemonic::Mov;
+        ins.op0 = OpKind::Reg;
+        ins.reg0 = gpr((op - 0xB8) | ((rex & 1) ? 8 : 0));
+        ins.op1 = OpKind::Imm;
+        ins.hasImm = true;
+        ins.imm = val;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // MOV AL/AX/EAX/RAX, moffs (A0..A3)
     if (op >= 0xA0 && op <= 0xA3) {
         size_t sz = (bits == 64 && !p67) ? 8 : 4;
         if (p + sz > code.size()) return ins;
         p += sz;
-        ins.length = p; ins.valid = true; return ins;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // ALU AL, imm8 / EAX, imm32 (04/05, 0C/0D, 14/15, 1C/1D, 24/25, 2C/2D, 34/35, 3C/3D, A8/A9)
-    if (op == 0x04 || op == 0x0C || op == 0x14 || op == 0x1C || op == 0x24 || op == 0x2C || op == 0x34 || op == 0x3C || op == 0xA8 || op == 0xCD || op == 0xE4 || op == 0xE5 || op == 0xE6 || op == 0xE7) {
+    if (op == 0x04 || op == 0x0C || op == 0x14 || op == 0x1C || op == 0x24 || op == 0x2C || op == 0x34 || op == 0x3C ||
+        op == 0xA8 || op == 0xCD || op == 0xE4 || op == 0xE5 || op == 0xE6 || op == 0xE7) {
         if (p >= code.size()) return ins;
-        p += 1; ins.length = p; ins.valid = true; return ins;
+        p += 1;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
-    if (op == 0x05 || op == 0x0D || op == 0x15 || op == 0x1D || op == 0x25 || op == 0x2D || op == 0x35 || op == 0x3D || op == 0xA9) {
+    if (op == 0x05 || op == 0x0D || op == 0x15 || op == 0x1D || op == 0x25 || op == 0x2D || op == 0x35 || op == 0x3D ||
+        op == 0xA9) {
         if (p + immSize > code.size()) return ins;
-        uint32_t v = 0; if (immSize == 4) readU32(code, p, v); else { uint16_t w = 0; readU16(code, p, w); v = w; }
+        uint32_t v = 0;
+        if (immSize == 4)
+            readU32(code, p, v);
+        else {
+            uint16_t w = 0;
+            readU16(code, p, w);
+            v = w;
+        }
         p += immSize;
-        if (op == 0x05) ins.mnem = Mnemonic::Add;
-        else if (op == 0x25) ins.mnem = Mnemonic::And;
-        else if (op == 0x2D) ins.mnem = Mnemonic::Sub;
-        else if (op == 0x35) ins.mnem = Mnemonic::Xor;
-        else if (op == 0x3D) ins.mnem = Mnemonic::Cmp;
-        ins.op0 = OpKind::Reg; ins.reg0 = Reg::RAX;
-        ins.op1 = OpKind::Imm; ins.hasImm = true; ins.imm = static_cast<int32_t>(v);
-        ins.length = p; ins.valid = true; return ins;
+        if (op == 0x05)
+            ins.mnem = Mnemonic::Add;
+        else if (op == 0x25)
+            ins.mnem = Mnemonic::And;
+        else if (op == 0x2D)
+            ins.mnem = Mnemonic::Sub;
+        else if (op == 0x35)
+            ins.mnem = Mnemonic::Xor;
+        else if (op == 0x3D)
+            ins.mnem = Mnemonic::Cmp;
+        ins.op0 = OpKind::Reg;
+        ins.reg0 = Reg::RAX;
+        ins.op1 = OpKind::Imm;
+        ins.hasImm = true;
+        ins.imm = static_cast<int32_t>(v);
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // ENTER iw, ib
-    if (op == 0xC8) { if (p + 3 > code.size()) return ins; ins.length = p + 3; ins.valid = true; return ins; }
+    if (op == 0xC8) {
+        if (p + 3 > code.size()) return ins;
+        ins.length = p + 3;
+        ins.valid = true;
+        return ins;
+    }
 
     // ModRM one-byte opcodes
     auto m = decodeModRm(code, p, bits, rex);
@@ -470,75 +704,147 @@ DecodedInsn decodeOne(std::span<const uint8_t> code, uint64_t ip, uint32_t bits)
         int64_t iv = 0;
         if (op == 0x81) {
             if (p + immSize > code.size()) return ins;
-            if (immSize == 4) { uint32_t v = 0; readU32(code, p, v); iv = static_cast<int32_t>(v); }
-            else { uint16_t v = 0; readU16(code, p, v); iv = static_cast<int16_t>(v); }
+            if (immSize == 4) {
+                uint32_t v = 0;
+                readU32(code, p, v);
+                iv = static_cast<int32_t>(v);
+            } else {
+                uint16_t v = 0;
+                readU16(code, p, v);
+                iv = static_cast<int16_t>(v);
+            }
             p += immSize;
         } else {
             if (p >= code.size()) return ins;
             iv = static_cast<int8_t>(code[p++]);
         }
         const uint8_t sub = m.reg & 7;
-        if (sub == 0) ins.mnem = Mnemonic::Add;
-        else if (sub == 4) ins.mnem = Mnemonic::And;
-        else if (sub == 5) ins.mnem = Mnemonic::Sub;
-        else if (sub == 6) ins.mnem = Mnemonic::Xor;
-        else if (sub == 7) ins.mnem = Mnemonic::Cmp;
+        if (sub == 0)
+            ins.mnem = Mnemonic::Add;
+        else if (sub == 4)
+            ins.mnem = Mnemonic::And;
+        else if (sub == 5)
+            ins.mnem = Mnemonic::Sub;
+        else if (sub == 6)
+            ins.mnem = Mnemonic::Xor;
+        else if (sub == 7)
+            ins.mnem = Mnemonic::Cmp;
         const uint32_t sz = (op == 0x80 || op == 0x82) ? 1u : opSize;
-        if (m.isMem) { ins.op0 = OpKind::Mem; applyMem(m, sz, p); }
-        else { ins.op0 = OpKind::Reg; ins.reg0 = gpr(m.rm); }
-        ins.op1 = OpKind::Imm; ins.hasImm = true; ins.imm = iv;
-        ins.length = p; ins.valid = true; return ins;
+        if (m.isMem) {
+            ins.op0 = OpKind::Mem;
+            applyMem(m, sz, p);
+        } else {
+            ins.op0 = OpKind::Reg;
+            ins.reg0 = gpr(m.rm);
+        }
+        ins.op1 = OpKind::Imm;
+        ins.hasImm = true;
+        ins.imm = iv;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // MOV r/m, imm (C6 /0, C7 /0)
     if (op == 0xC6 || op == 0xC7) {
         size_t sz = (op == 0xC6) ? 1 : immSize;
         if (p + sz > code.size()) return ins;
         int64_t iv = 0;
-        if (sz == 1) iv = static_cast<int8_t>(code[p]);
-        else if (sz == 2) { uint16_t v = 0; readU16(code, p, v); iv = static_cast<int16_t>(v); }
-        else { uint32_t v = 0; readU32(code, p, v); iv = static_cast<int32_t>(v); }
+        if (sz == 1)
+            iv = static_cast<int8_t>(code[p]);
+        else if (sz == 2) {
+            uint16_t v = 0;
+            readU16(code, p, v);
+            iv = static_cast<int16_t>(v);
+        } else {
+            uint32_t v = 0;
+            readU32(code, p, v);
+            iv = static_cast<int32_t>(v);
+        }
         p += sz;
         if ((m.reg & 7) == 0) {
             ins.mnem = Mnemonic::Mov;
-            if (m.isMem) { ins.op0 = OpKind::Mem; applyMem(m, (op == 0xC6) ? 1u : opSize, p); }
-            else { ins.op0 = OpKind::Reg; ins.reg0 = gpr(m.rm); }
-            ins.op1 = OpKind::Imm; ins.hasImm = true; ins.imm = iv;
+            if (m.isMem) {
+                ins.op0 = OpKind::Mem;
+                applyMem(m, (op == 0xC6) ? 1u : opSize, p);
+            } else {
+                ins.op0 = OpKind::Reg;
+                ins.reg0 = gpr(m.rm);
+            }
+            ins.op1 = OpKind::Imm;
+            ins.hasImm = true;
+            ins.imm = iv;
         }
-        ins.length = p; ins.valid = true; return ins;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // MOV r/m, r (88, 89) / MOV r, r/m (8A, 8B) / LEA (8D)
     if (op == 0x88 || op == 0x89 || op == 0x8A || op == 0x8B || op == 0x8D) {
         ins.mnem = (op == 0x8D) ? Mnemonic::Lea : Mnemonic::Mov;
         uint32_t sz = (op == 0x88 || op == 0x8A) ? 1u : opSize;
         if (op == 0x88 || op == 0x89) {
-            if (m.isMem) { ins.op0 = OpKind::Mem; applyMem(m, sz, p); }
-            else { ins.op0 = OpKind::Reg; ins.reg0 = gpr(m.rm); }
-            ins.op1 = OpKind::Reg; ins.reg1 = gpr(m.reg);
+            if (m.isMem) {
+                ins.op0 = OpKind::Mem;
+                applyMem(m, sz, p);
+            } else {
+                ins.op0 = OpKind::Reg;
+                ins.reg0 = gpr(m.rm);
+            }
+            ins.op1 = OpKind::Reg;
+            ins.reg1 = gpr(m.reg);
         } else {
-            ins.op0 = OpKind::Reg; ins.reg0 = gpr(m.reg);
-            if (m.isMem) { ins.op1 = OpKind::Mem; applyMem(m, sz, p); }
-            else { ins.op1 = OpKind::Reg; ins.reg1 = gpr(m.rm); }
+            ins.op0 = OpKind::Reg;
+            ins.reg0 = gpr(m.reg);
+            if (m.isMem) {
+                ins.op1 = OpKind::Mem;
+                applyMem(m, sz, p);
+            } else {
+                ins.op1 = OpKind::Reg;
+                ins.reg1 = gpr(m.rm);
+            }
         }
-        ins.length = p; ins.valid = true; return ins;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // ALU r/m, r and r, r/m: ADD (00..03), AND (20..23), SUB (28..2B), XOR (30..33), CMP (38..3B)
-    if ((op <= 0x03) || (op >= 0x20 && op <= 0x23) || (op >= 0x28 && op <= 0x2B) || (op >= 0x30 && op <= 0x33) || (op >= 0x38 && op <= 0x3B)) {
-        if (op <= 0x03) ins.mnem = Mnemonic::Add;
-        else if (op <= 0x23) ins.mnem = Mnemonic::And;
-        else if (op <= 0x2B) ins.mnem = Mnemonic::Sub;
-        else if (op <= 0x33) ins.mnem = Mnemonic::Xor;
-        else ins.mnem = Mnemonic::Cmp;
+    if ((op <= 0x03) || (op >= 0x20 && op <= 0x23) || (op >= 0x28 && op <= 0x2B) || (op >= 0x30 && op <= 0x33) ||
+        (op >= 0x38 && op <= 0x3B)) {
+        if (op <= 0x03)
+            ins.mnem = Mnemonic::Add;
+        else if (op <= 0x23)
+            ins.mnem = Mnemonic::And;
+        else if (op <= 0x2B)
+            ins.mnem = Mnemonic::Sub;
+        else if (op <= 0x33)
+            ins.mnem = Mnemonic::Xor;
+        else
+            ins.mnem = Mnemonic::Cmp;
         uint32_t sz = (op & 1) ? opSize : 1u;
         if ((op & 2) == 0) {
-            if (m.isMem) { ins.op0 = OpKind::Mem; applyMem(m, sz, p); }
-            else { ins.op0 = OpKind::Reg; ins.reg0 = gpr(m.rm); }
-            ins.op1 = OpKind::Reg; ins.reg1 = gpr(m.reg);
+            if (m.isMem) {
+                ins.op0 = OpKind::Mem;
+                applyMem(m, sz, p);
+            } else {
+                ins.op0 = OpKind::Reg;
+                ins.reg0 = gpr(m.rm);
+            }
+            ins.op1 = OpKind::Reg;
+            ins.reg1 = gpr(m.reg);
         } else {
-            ins.op0 = OpKind::Reg; ins.reg0 = gpr(m.reg);
-            if (m.isMem) { ins.op1 = OpKind::Mem; applyMem(m, sz, p); }
-            else { ins.op1 = OpKind::Reg; ins.reg1 = gpr(m.rm); }
+            ins.op0 = OpKind::Reg;
+            ins.reg0 = gpr(m.reg);
+            if (m.isMem) {
+                ins.op1 = OpKind::Mem;
+                applyMem(m, sz, p);
+            } else {
+                ins.op1 = OpKind::Reg;
+                ins.reg1 = gpr(m.rm);
+            }
         }
-        ins.length = p; ins.valid = true; return ins;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // F6 / F7 (TEST r/m, imm has imm; NOT/NEG/MUL/DIV no imm)
     if (op == 0xF6 || op == 0xF7) {
@@ -547,35 +853,57 @@ DecodedInsn decodeOne(std::span<const uint8_t> code, uint64_t ip, uint32_t bits)
             if (p + sz > code.size()) return ins;
             p += sz;
         }
-        ins.length = p; ins.valid = true; return ins;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // IMUL r, r/m, imm8 (6B) / imm32 (69)
     if (op == 0x6B || op == 0xC0 || op == 0xC1) {
         if (p >= code.size()) return ins;
-        p += 1; ins.length = p; ins.valid = true; return ins;
+        p += 1;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     if (op == 0x69) {
         if (p + immSize > code.size()) return ins;
-        p += immSize; ins.length = p; ins.valid = true; return ins;
+        p += immSize;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // FF /6 PUSH r/m, FF /2 CALL r/m
     if (op == 0xFF) {
         const uint8_t sub = m.reg & 7;
         if (sub == 6) {
             ins.mnem = Mnemonic::Push;
-            if (m.isMem) { ins.op0 = OpKind::Mem; applyMem(m, bits / 8, p); }
-            else { ins.op0 = OpKind::Reg; ins.reg0 = gpr(m.rm); }
+            if (m.isMem) {
+                ins.op0 = OpKind::Mem;
+                applyMem(m, bits / 8, p);
+            } else {
+                ins.op0 = OpKind::Reg;
+                ins.reg0 = gpr(m.rm);
+            }
         } else if (sub == 2) {
             ins.mnem = Mnemonic::Call;
         }
-        ins.length = p; ins.valid = true; return ins;
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // 8F /0 POP r/m
     if (op == 0x8F && (m.reg & 7) == 0) {
         ins.mnem = Mnemonic::Pop;
-        if (m.isMem) { ins.op0 = OpKind::Mem; applyMem(m, bits / 8, p); }
-        else { ins.op0 = OpKind::Reg; ins.reg0 = gpr(m.rm); }
-        ins.length = p; ins.valid = true; return ins;
+        if (m.isMem) {
+            ins.op0 = OpKind::Mem;
+            applyMem(m, bits / 8, p);
+        } else {
+            ins.op0 = OpKind::Reg;
+            ins.reg0 = gpr(m.rm);
+        }
+        ins.length = p;
+        ins.valid = true;
+        return ins;
     }
     // 其余 ModRM 单字节指令（08..1B, 63 movsxd, 84..87 test/xchg, 8C/8E, D0..D3, D8..DF x87, FE）
     ins.length = p;
@@ -591,9 +919,7 @@ struct Section {
     size_t raw = 0;
     size_t rawSize = 0;
     uint32_t flags = 0;
-    bool contains(size_t a, size_t n) const {
-        return a >= rva && n <= virtualSize && a - rva <= virtualSize - n;
-    }
+    bool contains(size_t a, size_t n) const { return a >= rva && n <= virtualSize && a - rva <= virtualSize - n; }
 };
 
 struct Layout {
@@ -616,7 +942,10 @@ struct Vtable {
 };
 
 enum class Origin : uint8_t { This, Member, Stack, Global, Constant, Position, Buffered };
-struct Val { Origin origin; int64_t val; };
+struct Val {
+    Origin origin;
+    int64_t val;
+};
 
 struct Analysis {
     std::set<size_t> states;
@@ -687,12 +1016,18 @@ struct Image {
         if (pe > f.size() || f.size() - pe < 26) return std::nullopt;
         if (f[pe] != 'P' || f[pe + 1] != 'E' || f[pe + 2] != 0 || f[pe + 3] != 0) return std::nullopt;
         uint16_t machine = 0, magic = 0, count = 0, optional = 0;
-        if (!readU16(f, pe + 4, machine) || !readU16(f, pe + 6, count) ||
-            !readU16(f, pe + 20, optional) || !readU16(f, pe + 24, magic)) return std::nullopt;
+        if (!readU16(f, pe + 4, machine) || !readU16(f, pe + 6, count) || !readU16(f, pe + 20, optional) ||
+            !readU16(f, pe + 24, magic))
+            return std::nullopt;
         uint32_t bits = 0, minimum = 0;
-        if (machine == 0x8664 && magic == 0x20b) { bits = 64; minimum = 240; }
-        else if (machine == 0x14c && magic == 0x10b) { bits = 32; minimum = 224; }
-        else return std::nullopt;
+        if (machine == 0x8664 && magic == 0x20b) {
+            bits = 64;
+            minimum = 240;
+        } else if (machine == 0x14c && magic == 0x10b) {
+            bits = 32;
+            minimum = 224;
+        } else
+            return std::nullopt;
         if (count == 0 || count > 96 || optional < minimum) return std::nullopt;
         uint32_t imgSize = 0, ts = 0;
         if (!readU32(f, pe + 8, ts) || !readU32(f, pe + 24 + 56, imgSize)) return std::nullopt;
@@ -713,9 +1048,9 @@ struct Image {
         for (uint16_t i = 0; i < count; ++i) {
             size_t off = static_cast<size_t>(pe) + 24 + optional + static_cast<size_t>(i) * 40;
             uint32_t vs = 0, rv = 0, rs = 0, rw = 0, fl = 0;
-            if (!readU32(f, off + 8, vs) || !readU32(f, off + 12, rv) ||
-                !readU32(f, off + 16, rs) || !readU32(f, off + 20, rw) ||
-                !readU32(f, off + 36, fl)) return std::nullopt;
+            if (!readU32(f, off + 8, vs) || !readU32(f, off + 12, rv) || !readU32(f, off + 16, rs) ||
+                !readU32(f, off + 20, rw) || !readU32(f, off + 36, fl))
+                return std::nullopt;
             Section s{rv, vs, rw, rs, fl};
             if (s.rva + s.virtualSize > img.size || s.raw + s.rawSize > f.size()) return std::nullopt;
             for (const auto& o : img.sections) {
@@ -726,8 +1061,8 @@ struct Image {
         img.file = std::move(data);
         if (bits == 64) {
             uint32_t table = 0, tsize = 0;
-            if (!readU32(img.file, pe + 24 + 112 + 3 * 8, table) ||
-                !readU32(img.file, pe + 24 + 116 + 3 * 8, tsize)) return std::nullopt;
+            if (!readU32(img.file, pe + 24 + 112 + 3 * 8, table) || !readU32(img.file, pe + 24 + 116 + 3 * 8, tsize))
+                return std::nullopt;
             if (tsize > 8u * 1024u * 1024u || (tsize % 12) != 0) return std::nullopt;
             if (tsize > 0) {
                 auto slice = img.at(table, tsize);
@@ -853,8 +1188,10 @@ struct Image {
         };
         auto setReg = [&](Reg r, std::optional<Val> v) {
             if (r == Reg::None) return;
-            if (v) regs[r] = *v;
-            else regs.erase(r);
+            if (v)
+                regs[r] = *v;
+            else
+                regs.erase(r);
         };
         auto addressOf = [&](const DecodedInsn& ins) -> std::optional<Val> {
             if (ins.memIndex != Reg::None || ins.memFsGs) return std::nullopt;
@@ -892,7 +1229,8 @@ struct Image {
         auto writeOp = [&](const DecodedInsn& ins, int opIdx, std::optional<Val> v) {
             const OpKind kind = (opIdx == 0) ? ins.op0 : ins.op1;
             const Reg reg = (opIdx == 0) ? ins.reg0 : ins.reg1;
-            if (kind == OpKind::Reg) setReg(reg, v);
+            if (kind == OpKind::Reg)
+                setReg(reg, v);
             else if (kind == OpKind::Mem) {
                 auto addr = addressOf(ins);
                 if (addr && addr->origin == Origin::Stack) stack[addr->val] = v;
@@ -900,13 +1238,18 @@ struct Image {
         };
 
         std::set<std::pair<Origin, size_t>> compared;
-        struct LoadInfo { Reg r = Reg::None; size_t field = 0; size_t at = 0; };
+        struct LoadInfo {
+            Reg r = Reg::None;
+            size_t field = 0;
+            size_t at = 0;
+        };
         std::optional<LoadInfo> lastLoad;
 
         for (size_t idx = 0; idx < insns.size(); ++idx) {
             const auto& i = insns[idx];
             if (i.mnem == Mnemonic::Cmp && i.op0 == OpKind::Mem && i.memSize == 4 && i.hasImm && i.imm == 1) {
-                if (auto addr = addressOf(i); addr && addr->origin == Origin::This && addr->val >= 1 && addr->val < 1024) {
+                if (auto addr = addressOf(i);
+                    addr && addr->origin == Origin::This && addr->val >= 1 && addr->val < 1024) {
                     a.states.insert(static_cast<size_t>(addr->val));
                 }
             }
@@ -916,7 +1259,8 @@ struct Image {
                 }
             }
             if (i.mnem == Mnemonic::Movsd && i.op0 == OpKind::Reg && i.op1 == OpKind::Mem) {
-                if (auto addr = addressOf(i); addr && addr->origin == Origin::This && addr->val >= 1 && addr->val < 1024) {
+                if (auto addr = addressOf(i);
+                    addr && addr->origin == Origin::This && addr->val >= 1 && addr->val < 1024) {
                     lastLoad = LoadInfo{i.reg0, static_cast<size_t>(addr->val), idx};
                 } else {
                     lastLoad.reset();
@@ -931,8 +1275,8 @@ struct Image {
                 auto v = valueOf(i, 0);
                 auto addr = addressOf(i);
                 if (v && addr && addr->origin == Origin::Global &&
-                    (v->origin == Origin::Position || v->origin == Origin::Buffered) &&
-                    addr->val >= 0 && writable(static_cast<size_t>(addr->val), 8)) {
+                    (v->origin == Origin::Position || v->origin == Origin::Buffered) && addr->val >= 0 &&
+                    writable(static_cast<size_t>(addr->val), 8)) {
                     compared.emplace(v->origin, static_cast<size_t>(addr->val));
                 }
             }
@@ -1012,7 +1356,8 @@ struct Image {
                     setReg(Reg::R10, std::nullopt);
                     setReg(Reg::R11, std::nullopt);
                 }
-                for (int n = 0; n < (bits == 64 ? 6 : 8); ++n) setReg(xmm(n), std::nullopt);
+                for (int n = 0; n < (bits == 64 ? 6 : 8); ++n)
+                    setReg(xmm(n), std::nullopt);
                 break;
             case Mnemonic::Xor:
             case Mnemonic::Xorps:
@@ -1038,7 +1383,8 @@ struct Image {
     std::optional<Layout> discover(std::string* err = nullptr) const {
         auto audioTables = vtables(kRttiAudio);
         std::vector<Vtable> primAudio;
-        for (auto& t : audioTables) if (t.offset == 0) primAudio.push_back(t);
+        for (auto& t : audioTables)
+            if (t.offset == 0) primAudio.push_back(t);
         if (primAudio.size() != 1) {
             if (err) *err = "AudioPlayer RTTI missing or ambiguous";
             return std::nullopt;
@@ -1102,7 +1448,8 @@ struct Image {
         for (std::string_view infoName : {kRttiInfo1, kRttiInfo2}) {
             auto tables = vtables(infoName);
             std::vector<const Vtable*> prims;
-            for (const auto& t : tables) if (t.offset == 0) prims.push_back(&t);
+            for (const auto& t : tables)
+                if (t.offset == 0) prims.push_back(&t);
             if (prims.size() != 1) continue;
             const auto* prim = prims[0];
             std::set<size_t> fields;
@@ -1123,14 +1470,14 @@ struct Image {
                         if (!ta) continue;
                         std::vector<size_t> posList, bufList;
                         for (auto [orig, rva] : ta->stores) {
-                            if (orig == Origin::Position) posList.push_back(rva);
-                            else if (orig == Origin::Buffered) bufList.push_back(rva);
+                            if (orig == Origin::Position)
+                                posList.push_back(rva);
+                            else if (orig == Origin::Buffered)
+                                bufList.push_back(rva);
                         }
                         if (posList.size() == 1 && bufList.size() == 1 && posList[0] != bufList[0]) {
-                            layouts.push_back(Layout{
-                                audio.rva, prim->rva, t.rva, t.offset,
-                                stateOff, idFields, posList[0], bufList[0], durationOff
-                            });
+                            layouts.push_back(Layout{audio.rva, prim->rva, t.rva, t.offset, stateOff, idFields,
+                                                     posList[0], bufList[0], durationOff});
                         }
                     }
                 }
@@ -1154,12 +1501,18 @@ struct ProcessHandle {
     HANDLE h = nullptr;
     ProcessHandle() = default;
     explicit ProcessHandle(HANDLE handle) : h(handle) {}
-    ~ProcessHandle() { if (h) CloseHandle(h); }
+    ~ProcessHandle() {
+        if (h) CloseHandle(h);
+    }
     ProcessHandle(const ProcessHandle&) = delete;
     ProcessHandle& operator=(const ProcessHandle&) = delete;
     ProcessHandle(ProcessHandle&& o) noexcept : h(o.h) { o.h = nullptr; }
     ProcessHandle& operator=(ProcessHandle&& o) noexcept {
-        if (this != &o) { if (h) CloseHandle(h); h = o.h; o.h = nullptr; }
+        if (this != &o) {
+            if (h) CloseHandle(h);
+            h = o.h;
+            o.h = nullptr;
+        }
         return *this;
     }
 
@@ -1197,11 +1550,8 @@ std::optional<ModuleInfo> findCloudMusicDll(const NeteaseTarget& target) {
             if (_wcsicmp(me.szModule, L"cloudmusic.dll") == 0) {
                 std::filesystem::path p(me.szExePath);
                 if (p.parent_path() == target.executable.parent_path()) {
-                    found.push_back(ModuleInfo{
-                        reinterpret_cast<uint64_t>(me.modBaseAddr),
-                        static_cast<size_t>(me.modBaseSize),
-                        std::move(p)
-                    });
+                    found.push_back(ModuleInfo{reinterpret_cast<uint64_t>(me.modBaseAddr),
+                                               static_cast<size_t>(me.modBaseSize), std::move(p)});
                 }
             }
         } while (Module32NextW(snap.get(), &me));
@@ -1269,9 +1619,15 @@ struct Reader {
 
     static std::optional<Reader> connect(const NeteaseTarget& t, std::string* err) {
         auto mod = findCloudMusicDll(t);
-        if (!mod) { if (err) *err = "cloudmusic.dll module not found"; return std::nullopt; }
+        if (!mod) {
+            if (err) *err = "cloudmusic.dll module not found";
+            return std::nullopt;
+        }
         std::ifstream f(mod->path, std::ios::binary | std::ios::ate);
-        if (!f) { if (err) *err = "failed to open cloudmusic.dll"; return std::nullopt; }
+        if (!f) {
+            if (err) *err = "failed to open cloudmusic.dll";
+            return std::nullopt;
+        }
         auto fsize = f.tellg();
         if (fsize <= 0 || fsize > 256 * 1024 * 1024) return std::nullopt;
         std::vector<uint8_t> bytes(static_cast<size_t>(fsize));
@@ -1279,15 +1635,25 @@ struct Reader {
         if (!f.read(reinterpret_cast<char*>(bytes.data()), fsize)) return std::nullopt;
 
         auto img = Image::parse(std::move(bytes));
-        if (!img || img->size != mod->size) { if (err) *err = "PE parse or size mismatch"; return std::nullopt; }
+        if (!img || img->size != mod->size) {
+            if (err) *err = "PE parse or size mismatch";
+            return std::nullopt;
+        }
         HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, t.pid);
-        if (!h) { if (err) *err = "OpenProcess read-only denied"; return std::nullopt; }
+        if (!h) {
+            if (err) *err = "OpenProcess read-only denied";
+            return std::nullopt;
+        }
         ProcessHandle proc(h);
         auto hdr = proc.read(mod->base, 4096);
         if (!hdr) return std::nullopt;
         uint32_t pe = 0, ts = 0, sz = 0;
-        if (!readU32(*hdr, 0x3c, pe) || !readU32(*hdr, pe + 8, ts) || !readU32(*hdr, pe + 24 + 56, sz)) return std::nullopt;
-        if (ts != img->timestamp || sz != img->size) { if (err) *err = "loaded DLL header mismatch"; return std::nullopt; }
+        if (!readU32(*hdr, 0x3c, pe) || !readU32(*hdr, pe + 8, ts) || !readU32(*hdr, pe + 24 + 56, sz))
+            return std::nullopt;
+        if (ts != img->timestamp || sz != img->size) {
+            if (err) *err = "loaded DLL header mismatch";
+            return std::nullopt;
+        }
         auto lay = img->discover(err);
         if (!lay) return std::nullopt;
 
@@ -1305,7 +1671,8 @@ struct Reader {
         const uint64_t needle = base + layout.audio;
         std::vector<uint64_t> found;
         for (const auto& s : image.sections) {
-            if ((s.flags & kSecWrite) == 0 || (s.flags & kSecExec) != 0 || s.virtualSize > 16u * 1024u * 1024u) continue;
+            if ((s.flags & kSecWrite) == 0 || (s.flags & kSecExec) != 0 || s.virtualSize > 16u * 1024u * 1024u)
+                continue;
             auto data = process.read(base + s.rva, s.virtualSize);
             if (!data) continue;
             for (size_t off = 0; off + p <= data->size(); off += p) {
@@ -1334,7 +1701,11 @@ struct Reader {
         if (!image.word(objBytes, 0, vtbl) || vtbl != base + layout.audio) return std::nullopt;
         const size_t ptrSize = image.ptr();
         if (!link) {
-            struct Cand { uint64_t p; size_t at; size_t adj; };
+            struct Cand {
+                uint64_t p;
+                size_t at;
+                size_t adj;
+            };
             std::vector<Cand> cands;
             const size_t limit = std::min<size_t>(objBytes.size(), 512);
             for (size_t off = ptrSize; off + ptrSize <= limit; off += ptrSize) {
@@ -1348,7 +1719,9 @@ struct Reader {
                 }
             }
             std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.p < b.p; });
-            cands.erase(std::unique(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.p == b.p; }), cands.end());
+            cands.erase(
+                std::unique(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.p == b.p; }),
+                cands.end());
             if (cands.size() != 1) return std::nullopt;
             link = std::make_pair(cands[0].at, cands[0].adj);
         }
@@ -1379,10 +1752,16 @@ struct Reader {
     }
 
     std::optional<NeteaseNativeSample> sample(std::string* err) {
-        if (!process.alive()) { if (err) *err = "process exited"; return std::nullopt; }
+        if (!process.alive()) {
+            if (err) *err = "process exited";
+            return std::nullopt;
+        }
         if (!object) {
             object = locate();
-            if (!object) { if (err) *err = "AudioPlayer instance not found"; return std::nullopt; }
+            if (!object) {
+                if (err) *err = "AudioPlayer instance not found";
+                return std::nullopt;
+            }
         }
         const size_t sz = std::max<size_t>({layout.state + 4, layout.duration + 8, 512});
         auto before = process.read(*object, sz);
@@ -1472,24 +1851,30 @@ std::optional<NeteaseNativeSample> NeteaseNative::read(const NeteaseTarget& targ
 
 bool NeteaseNative::inspectImage(const std::filesystem::path& dllPath, std::string* summaryOut) {
     std::ifstream f(dllPath, std::ios::binary | std::ios::ate);
-    if (!f) { if (summaryOut) *summaryOut = "open failed"; return false; }
+    if (!f) {
+        if (summaryOut) *summaryOut = "open failed";
+        return false;
+    }
     auto fsize = f.tellg();
     if (fsize <= 0 || fsize > 256 * 1024 * 1024) return false;
     std::vector<uint8_t> bytes(static_cast<size_t>(fsize));
     f.seekg(0);
     if (!f.read(reinterpret_cast<char*>(bytes.data()), fsize)) return false;
     auto img = Image::parse(std::move(bytes));
-    if (!img) { if (summaryOut) *summaryOut = "PE parse failed"; return false; }
+    if (!img) {
+        if (summaryOut) *summaryOut = "PE parse failed";
+        return false;
+    }
     std::string err;
     auto lay = img->discover(&err);
-    if (!lay) { if (summaryOut) *summaryOut = err; return false; }
+    if (!lay) {
+        if (summaryOut) *summaryOut = err;
+        return false;
+    }
     if (summaryOut) {
-        *summaryOut = "bits=" + std::to_string(img->bits) +
-                      " audio=" + std::to_string(lay->audio) +
-                      " info=" + std::to_string(lay->info) +
-                      " state=" + std::to_string(lay->state) +
-                      " duration=" + std::to_string(lay->duration) +
-                      " position=" + std::to_string(lay->position) +
+        *summaryOut = "bits=" + std::to_string(img->bits) + " audio=" + std::to_string(lay->audio) +
+                      " info=" + std::to_string(lay->info) + " state=" + std::to_string(lay->state) +
+                      " duration=" + std::to_string(lay->duration) + " position=" + std::to_string(lay->position) +
                       " idFields=" + std::to_string(lay->idFields.size());
     }
     return true;

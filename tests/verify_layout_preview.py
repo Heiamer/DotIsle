@@ -1,4 +1,5 @@
 """Compare the editor's native preview against the real expanded island."""
+
 import argparse
 import base64
 import io
@@ -7,9 +8,8 @@ import time
 import uuid
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageGrab, ImageStat
-
 from benchmark_center import center_window
+from PIL import Image, ImageChops, ImageGrab, ImageStat
 from verify_pomodoro import Runtime
 from verify_unified_center import children, stop, wait
 
@@ -39,8 +39,8 @@ def run(runtime, output):
         assert state['expanded'] and state['islandVisible'], state['islandGeometry']
         assert not state['lastError'], state['lastError']
         card = state['islandGeometry']['card']
-        assert abs(card['h'] - geometry['height']) < .01, (card, geometry)
-        assert abs(card['w'] - geometry['width']) < .01, (card, geometry)
+        assert abs(card['h'] - geometry['height']) < 0.01, (card, geometry)
+        assert abs(card['w'] - geometry['width']) < 0.01, (card, geometry)
         file = output / f'{name}-host.png'
         assert app.request('debugSnapshot', str(file.resolve()))['success']
         actual = Image.open(file).convert('RGBA')
@@ -53,10 +53,17 @@ def run(runtime, output):
         app.write_settings()
         config = app.data / 'settings.json'
         settings = json.loads(config.read_text(encoding='utf-8'))
-        settings.update(StartupSignatureEnabled=False, StartupGreetingEnabled=False,
-                        IslandMaterial='Acrylic', IslandSizeMode='Classic',
-                        CompactWidth=352, AutoCompactMaxWidth=420, FontSize=19,
-                        Animation=False, WeatherAlertsEnabled=False)
+        settings.update(
+            StartupSignatureEnabled=False,
+            StartupGreetingEnabled=False,
+            IslandMaterial='Acrylic',
+            IslandSizeMode='Classic',
+            CompactWidth=352,
+            AutoCompactMaxWidth=420,
+            FontSize=19,
+            Animation=False,
+            WeatherAlertsEnabled=False,
+        )
         config.write_text(json.dumps(settings), encoding='utf-8')
         version = json.loads((app.runtime / 'Assets/RuntimeFiles.json').read_text(encoding='utf-8'))['version']
         (app.data / 'center-release-notes.json').write_text(json.dumps(dict(version=version)), encoding='utf-8')
@@ -73,7 +80,10 @@ def run(runtime, output):
         assert pristine['elements'] == builtin['elements'], 'enabling custom layout reflowed the card'
         assert (pristine['width'], pristine['height']) == (builtin['width'], builtin['height'])
         assert app.request('settings', {'page': 'layout'})['success']
-        pid = wait(lambda: next((p['pid'] for p in children(app) if p['name'] == 'LyricIsland.Center.exe'), None), 'center child')
+        pid = wait(
+            lambda: next((p['pid'] for p in children(app) if p['name'] == 'LyricIsland.Center.exe'), None),
+            'center child',
+        )
         hwnd = wait(lambda: center_window(pid), 'layout editor window')
         wait(lambda: not app.request('state')['pendingPage'], 'layout editor route acknowledgment')
         time.sleep(2)
@@ -87,28 +97,34 @@ def run(runtime, output):
         # Move title and progress, including a previously out-of-bounds placement.
         # Applying must keep the preset frame and still affect the actual
         # HWND's presentation, not just save a JSON field or resize the preview.
-        draft.update(enabled=True, gap=12, elements=[dict(element=1, x=100, y=128, width=180),
-                                                     dict(element=6, x=24, y=288, width=340)])
+        draft.update(
+            enabled=True,
+            gap=12,
+            elements=[dict(element=1, x=100, y=128, width=180), dict(element=6, x=24, y=288, width=340)],
+        )
         draft_geo, offscreen = capture(draft, 'draft-preview')
         assert (draft_geo['width'], draft_geo['height']) == (builtin['width'], builtin['height']), (builtin, draft_geo)
         seek = next(e for e in draft_geo['elements'] if e['id'] == 6)
         assert seek['y'] < 288 and seek['y'] + seek['h'] < draft_geo['height'], seek
         title = next(e for e in draft_geo['elements'] if e['id'] == 1)
-        assert abs(title['x'] - 100 * draft_geo['width'] / 400) < .01 and title['y'] == 128, title
+        assert abs(title['x'] - 100 * draft_geo['width'] / 400) < 0.01 and title['y'] == 128, title
         assert app.request('state')['settings']['MusicCustomLayout']['enabled'] is False
         update('MusicCustomLayout', draft)
         time.sleep(1)
         actual = present('applied', draft_geo)
         actual.save(output / 'applied-island.png')
         scale = offscreen.width / (draft_geo['width'] + 2 * draft_geo['padding'])
-        expected = card_pixels(offscreen, draft_geo['padding'], draft_geo['padding'],
-                               draft_geo['width'], draft_geo['height'], scale)
+        expected = card_pixels(
+            offscreen, draft_geo['padding'], draft_geo['padding'], draft_geo['width'], draft_geo['height'], scale
+        )
         expected = expected.resize(actual.size)
         expected.save(output / 'preview-card.png')
         # Time/progress may advance between captures. Compare the relocated title
         # where the preview and presented island should share stable pixels.
-        title_mask = tuple(round(v * actual.width / draft_geo['width']) for v in
-                           (title['x'], title['y'], title['x'] + title['w'], title['y'] + title['h']))
+        title_mask = tuple(
+            round(v * actual.width / draft_geo['width'])
+            for v in (title['x'], title['y'], title['x'] + title['w'], title['y'] + title['h'])
+        )
         diff = ImageChops.difference(expected.crop(title_mask), actual.crop(title_mask))
         rgb_delta = ImageStat.Stat(diff).mean[:3]
         assert max(rgb_delta) < 12, rgb_delta
@@ -130,9 +146,16 @@ def run(runtime, output):
             assert restarted[key] is True
             update(key, False)
         assert not any(app.request('state')['settings'][key] for key in ('ProgressBarGlow', 'MusicLyricGlow'))
-        return dict(success=True, defaultBar='Normal', width=draft_geo['width'], height=draft_geo['height'],
-                    appliedTitle=title, relocatedTitleMeanRgbDelta=rgb_delta, persistedAfterRestart=True,
-                    editorWindowCapture=editor_capture)
+        return dict(
+            success=True,
+            defaultBar='Normal',
+            width=draft_geo['width'],
+            height=draft_geo['height'],
+            appliedTitle=title,
+            relocatedTitleMeanRgbDelta=rgb_delta,
+            persistedAfterRestart=True,
+            editorWindowCapture=editor_capture,
+        )
     finally:
         stop(app)
 

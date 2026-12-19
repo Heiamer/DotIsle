@@ -18,7 +18,8 @@ public:
     UpdaterService() = default;
     ~UpdaterService();
 
-    void configure(const Path& dataDir, std::function<void()> onStateChanged, std::wstring testEndpoint = {}, std::wstring testPublicKeyHex = {});
+    void configure(const Path& dataDir, std::function<void()> onStateChanged, std::wstring testEndpoint = {},
+                   std::wstring testPublicKeyHex = {});
     Object snapshot() const;
     bool transferring() const;
     Object releaseNotesReply() const;
@@ -30,7 +31,8 @@ public:
 
 private:
     struct State {
-        std::wstring phase = L"idle"; // idle | checking | upToDate | available | downloading | verifying | ready | applying | failed
+        std::wstring phase =
+            L"idle"; // idle | checking | upToDate | available | downloading | verifying | ready | applying | failed
         std::wstring version = kCurrentVersion;
         std::wstring channel = L"stable";
         std::wstring source = L"gitcode";
@@ -58,7 +60,8 @@ private:
         std::wstring packageName;
     };
 
-    bool querySource(const std::wstring& source, const std::wstring& channel, ReleaseInfo& out, std::wstring& err) const;
+    bool querySource(const std::wstring& source, const std::wstring& channel, ReleaseInfo& out,
+                     std::wstring& err) const;
     void notify();
 
     mutable std::mutex mu;

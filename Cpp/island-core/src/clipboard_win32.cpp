@@ -69,14 +69,8 @@ uint64_t currentEpochMs() {
     return uli.QuadPart > kEpochDiff ? (uli.QuadPart - kEpochDiff) / 10000ull : 0ull;
 }
 
-void buildDibThumbnail(
-    const uint8_t* dib,
-    size_t dibSize,
-    uint32_t& outW,
-    uint32_t& outH,
-    uint32_t& outThumbW,
-    uint32_t& outThumbH,
-    std::shared_ptr<const std::vector<uint8_t>>& outThumbBgra) {
+void buildDibThumbnail(const uint8_t* dib, size_t dibSize, uint32_t& outW, uint32_t& outH, uint32_t& outThumbW,
+                       uint32_t& outThumbH, std::shared_ptr<const std::vector<uint8_t>>& outThumbBgra) {
     if (!dib || dibSize < sizeof(BITMAPINFOHEADER)) return;
     BITMAPINFOHEADER bih{};
     std::memcpy(&bih, dib, sizeof(bih));
@@ -143,11 +137,7 @@ void buildDibThumbnail(
 
 } // namespace
 
-CapturedClipboard captureWin32Clipboard(
-    HWND ownerWindow,
-    size_t maxTextChars,
-    size_t maxFiles,
-    size_t maxImageBytes) {
+CapturedClipboard captureWin32Clipboard(HWND ownerWindow, size_t maxTextChars, size_t maxFiles, size_t maxImageBytes) {
     CapturedClipboard out;
     ClipboardGuard guard(ownerWindow);
     if (!guard.open) {
@@ -209,7 +199,8 @@ CapturedClipboard captureWin32Clipboard(
             const SIZE_T sz = GlobalSize(h);
             if (const auto* ptr = static_cast<const uint8_t*>(GlobalLock(h))) {
                 out.byteSize = static_cast<uint64_t>(sz);
-                buildDibThumbnail(ptr, static_cast<size_t>(sz), out.imageWidth, out.imageHeight, out.thumbWidth, out.thumbHeight, out.thumbBgra);
+                buildDibThumbnail(ptr, static_cast<size_t>(sz), out.imageWidth, out.imageHeight, out.thumbWidth,
+                                  out.thumbHeight, out.thumbBgra);
                 if (sz > 0 && sz <= maxImageBytes) {
                     auto copy = std::make_shared<std::vector<uint8_t>>(ptr, ptr + sz);
                     out.dibBytes = std::move(copy);
@@ -231,7 +222,8 @@ CapturedClipboard captureWin32Clipboard(
                 const size_t maxWchars = bytes / sizeof(wchar_t);
                 const size_t scanLimit = std::min(maxWchars, maxTextChars + 1);
                 size_t len = 0;
-                while (len < scanLimit && ptr[len] != L'\0') ++len;
+                while (len < scanLimit && ptr[len] != L'\0')
+                    ++len;
                 out.text.assign(ptr, len);
                 out.byteSize = static_cast<uint64_t>(len * sizeof(wchar_t));
                 GlobalUnlock(h);
@@ -273,7 +265,8 @@ bool writeWin32Clipboard(HWND ownerWindow, const ClipboardEntry& entry, DWORD& o
             }
         } else if (entry.kind == ClipboardKind::files && !entry.files.empty()) {
             size_t chars = 1; // final double-NUL terminator
-            for (const auto& f : entry.files) chars += f.size() + 1;
+            for (const auto& f : entry.files)
+                chars += f.size() + 1;
             const size_t bytes = sizeof(DROPFILES) + chars * sizeof(wchar_t);
             if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes)) {
                 if (auto* base = static_cast<uint8_t*>(GlobalLock(mem))) {

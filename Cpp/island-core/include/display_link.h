@@ -33,15 +33,14 @@ constexpr wchar_t asciiLower(wchar_t ch) noexcept {
 inline std::wstring toAsciiLower(std::wstring_view text) {
     std::wstring out;
     out.reserve(text.size());
-    for (wchar_t ch : text) out.push_back(asciiLower(ch));
+    for (wchar_t ch : text)
+        out.push_back(asciiLower(ch));
     return out;
 }
 
 inline bool hasInvalidLinkChars(std::wstring_view link) noexcept {
     if (link.size() > 2048) return true;
-    return std::ranges::any_of(link, [](wchar_t ch) {
-        return ch < 0x20 || ch == 0x7f;
-    });
+    return std::ranges::any_of(link, [](wchar_t ch) { return ch < 0x20 || ch == 0x7f; });
 }
 
 inline bool isSafeCanonicalWindowsPath(std::wstring_view resolved) noexcept {
@@ -97,12 +96,10 @@ inline bool isAllowedLocalFileExtension(std::wstring_view extension) {
     // Strict allowlist of non-executable document, text, data, image, and media files.
     // Never allows .exe, .bat, .cmd, .com, .ps1, .vbs, .hta, .lnk, .scr, .msi, .js, .wsf, .msc, .cpl, .reg, etc.
     static constexpr std::array<std::wstring_view, 40> allowed{
-        L".txt", L".md", L".markdown", L".log", L".csv", L".tsv",
-        L".json", L".yaml", L".yml", L".xml", L".ini", L".toml",
-        L".pdf", L".rtf", L".doc", L".docx", L".xls", L".xlsx", L".ppt", L".pptx",
-        L".odt", L".ods", L".odp",
-        L".png", L".jpg", L".jpeg", L".gif", L".bmp", L".webp", L".ico", L".tif", L".tiff",
-        L".mp3", L".flac", L".wav", L".ogg", L".m4a", L".aac", L".mp4", L".mkv",
+        L".txt", L".md",   L".markdown", L".log",  L".csv", L".tsv",  L".json", L".yaml", L".yml",  L".xml",
+        L".ini", L".toml", L".pdf",      L".rtf",  L".doc", L".docx", L".xls",  L".xlsx", L".ppt",  L".pptx",
+        L".odt", L".ods",  L".odp",      L".png",  L".jpg", L".jpeg", L".gif",  L".bmp",  L".webp", L".ico",
+        L".tif", L".tiff", L".mp3",      L".flac", L".wav", L".ogg",  L".m4a",  L".aac",  L".mp4",  L".mkv",
     };
     return std::ranges::find(allowed, lower) != allowed.end();
 }
@@ -118,8 +115,7 @@ inline DisplayLinkInfo classifyResolvedLocalPath(const std::filesystem::path& ra
         return {DisplayLinkKind::Invalid, {}};
     }
 #else
-    if (resolvedW.empty() || detail::hasInvalidLinkChars(resolvedW) ||
-        resolvedW.find(L':') != std::wstring::npos) {
+    if (resolvedW.empty() || detail::hasInvalidLinkChars(resolvedW) || resolvedW.find(L':') != std::wstring::npos) {
         return {DisplayLinkKind::Invalid, {}};
     }
 #endif

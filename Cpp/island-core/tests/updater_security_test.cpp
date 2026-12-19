@@ -12,12 +12,12 @@ using namespace island::updater_sec;
 
 static int g_failures = 0;
 
-#define CHECK(cond, msg)                                                           \
-    do {                                                                           \
-        if (!(cond)) {                                                             \
-            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);           \
-            ++g_failures;                                                          \
-        }                                                                          \
+#define CHECK(cond, msg)                                                                                               \
+    do {                                                                                                               \
+        if (!(cond)) {                                                                                                 \
+            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);                                               \
+            ++g_failures;                                                                                              \
+        }                                                                                                              \
     } while (0)
 
 namespace {
@@ -30,7 +30,8 @@ std::vector<std::wstring> parseWindowsArgs(std::wstring_view cmdLine) {
     const std::size_t n = cmdLine.size();
 
     while (i < n) {
-        while (i < n && (cmdLine[i] == L' ' || cmdLine[i] == L'\t')) ++i;
+        while (i < n && (cmdLine[i] == L' ' || cmdLine[i] == L'\t'))
+            ++i;
         if (i >= n) break;
 
         std::wstring arg;
@@ -129,7 +130,8 @@ void testDirectChildPathContainment() {
     const fs::path baseSlash = fs::path(L"/tmp/dotisle/cache/");
 
     CHECK(island::isDirectChildPath(base, base / L"DotIsle-5.6.2-update.zip"), "9. valid direct child file");
-    CHECK(island::isDirectChildPath(baseSlash, baseSlash / L"stage-5.7.0-rc1"), "9. valid direct child with trailing slash on base");
+    CHECK(island::isDirectChildPath(baseSlash, baseSlash / L"stage-5.7.0-rc1"),
+          "9. valid direct child with trailing slash on base");
     CHECK(!island::isDirectChildPath(base, base / L"../evil.zip"), "9. parent traversal rejected");
     CHECK(!island::isDirectChildPath(base, base / L"sub" / L"nested.zip"), "9. nested grandchild rejected");
     CHECK(!island::isDirectChildPath(base, base), "9. same directory rejected");
@@ -146,14 +148,17 @@ void testQuoteWindowsArgAndRoundTrip() {
     CHECK(island::quoteWindowsArg(L"5.6.2") == L"5.6.2", "10. simple version unquoted");
     CHECK(island::quoteWindowsArg(L"--apply") == L"--apply", "10. simple flag unquoted");
     CHECK(island::quoteWindowsArg(L"") == L"\"\"", "10. empty arg quoted");
-    CHECK(island::quoteWindowsArg(L"C:\\DotIsle\\") == L"C:\\DotIsle\\", "10. simple Windows dir with trailing backslash preserved");
+    CHECK(island::quoteWindowsArg(L"C:\\DotIsle\\") == L"C:\\DotIsle\\",
+          "10. simple Windows dir with trailing backslash preserved");
     CHECK(island::quoteWindowsArg(L"C:\\Program Files\\DotIsle\\") == L"\"C:\\Program Files\\DotIsle\\\\\"",
           "10. spaced Windows dir with trailing backslash doubled");
     CHECK(island::quoteWindowsArg(L"C:\\Program Files\\DotIsle\\\\") == L"\"C:\\Program Files\\DotIsle\\\\\\\\\"",
           "10. spaced Windows dir with double trailing backslash quadrupled");
     CHECK(island::quoteWindowsArg(L"a\"b") == L"\"a\\\"b\"", "10. embedded quote escaped");
-    CHECK(island::quoteWindowsArg(L"a\\\"b") == L"\"a\\\\\\\"b\"", "10. backslash before quote doubled and quote escaped");
-    CHECK(island::quoteWindowsArg(L"a\\\\\"b") == L"\"a\\\\\\\\\\\"b\"", "10. two backslashes before quote quadrupled and quote escaped");
+    CHECK(island::quoteWindowsArg(L"a\\\"b") == L"\"a\\\\\\\"b\"",
+          "10. backslash before quote doubled and quote escaped");
+    CHECK(island::quoteWindowsArg(L"a\\\\\"b") == L"\"a\\\\\\\\\\\"b\"",
+          "10. two backslashes before quote quadrupled and quote escaped");
     CHECK(island::quoteWindowsArg(L"hello\\ \"world\"") == L"\"hello\\ \\\"world\\\"\"",
           "10. backslash not before quote stays single");
 
@@ -197,8 +202,10 @@ void testQuoteWindowsArgAndRoundTrip() {
 
     const std::wstring joined = island::joinWindowsArgs({
         L"C:\\Windows\\System32\\tar.exe",
-        L"-xf", L"C:\\My Dir\\pkg.zip",
-        L"-C", L"C:\\My Dir\\stage-5.6.2\\",
+        L"-xf",
+        L"C:\\My Dir\\pkg.zip",
+        L"-C",
+        L"C:\\My Dir\\stage-5.6.2\\",
     });
     const auto tarParsed = parseWindowsArgs(joined);
     CHECK(tarParsed.size() == 5, "10. joinWindowsArgs tar arg count");
@@ -216,7 +223,8 @@ void testQuoteWindowsArgAndRoundTrip() {
 int main() {
     // 1. Cleartext HTTP rejection in production
     {
-        CHECK(!isAllowedUpdateUrl(L"http://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip", false),
+        CHECK(!isAllowedUpdateUrl(
+                  L"http://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip", false),
               "1. reject http://github.com in production");
         CHECK(!isAllowedUpdateUrl(L"http://api.gitcode.com/api/v5/repos/Heiamer/Dotisle/releases", false),
               "1. reject http://api.gitcode.com in production");
@@ -226,8 +234,7 @@ int main() {
               "1. reject http://127.0.0.1 when test endpoint is not configured");
         CHECK(!isAllowedUpdateUrl(L"https://127.0.0.1:8443/releases", false),
               "1. reject https://127.0.0.1 when test endpoint is not configured");
-        CHECK(!isAllowedUpdateUrl(L"ftp://github.com/Heiamer/DotIsle/releases", false),
-              "1. reject non-HTTP(S) scheme");
+        CHECK(!isAllowedUpdateUrl(L"ftp://github.com/Heiamer/DotIsle/releases", false), "1. reject non-HTTP(S) scheme");
     }
 
     // 2. Preserved http://127.0.0.1 loopback support when testEndpoint is active,
@@ -250,20 +257,23 @@ int main() {
     {
         CHECK(isAllowedUpdateUrl(L"https://api.github.com/repos/Heiamer/DotIsle/releases?per_page=10", false),
               "3. allow api.github.com");
-        CHECK(isAllowedUpdateUrl(L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip", false),
+        CHECK(isAllowedUpdateUrl(
+                  L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip", false),
               "3. allow github.com");
-        CHECK(isAllowedUpdateUrl(L"https://objects.githubusercontent.com/github-production-release-asset-2e65be/test.zip", false),
+        CHECK(isAllowedUpdateUrl(
+                  L"https://objects.githubusercontent.com/github-production-release-asset-2e65be/test.zip", false),
               "3. allow objects.githubusercontent.com");
-        CHECK(isAllowedUpdateUrl(L"https://release-assets.githubusercontent.com/github-production-release-asset/test.zip", false),
+        CHECK(isAllowedUpdateUrl(
+                  L"https://release-assets.githubusercontent.com/github-production-release-asset/test.zip", false),
               "3. allow release-assets.githubusercontent.com");
         CHECK(isAllowedUpdateUrl(L"https://api.gitcode.com/api/v5/repos/Heiamer/Dotisle/releases", false),
               "3. allow api.gitcode.com");
-        CHECK(isAllowedUpdateUrl(L"https://gitcode.com/Heiamer/Dotisle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip", false),
-              "3. allow gitcode.com");
-        CHECK(isAllowedUpdateUrl(L"https://gitee.com/api/v5/repos/heiamer/abc/releases", false),
-              "3. allow gitee.com");
-        CHECK(isAllowedUpdateUrl(L"https://foruda.gitee.com/attach_file/test.zip", false),
-              "3. allow foruda.gitee.com");
+        CHECK(
+            isAllowedUpdateUrl(
+                L"https://gitcode.com/Heiamer/Dotisle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip", false),
+            "3. allow gitcode.com");
+        CHECK(isAllowedUpdateUrl(L"https://gitee.com/api/v5/repos/heiamer/abc/releases", false), "3. allow gitee.com");
+        CHECK(isAllowedUpdateUrl(L"https://foruda.gitee.com/attach_file/test.zip", false), "3. allow foruda.gitee.com");
         CHECK(isAllowedUpdateUrl(L"HTTPS://Objects.GitHubUserContent.com./asset.zip", false),
               "3. normalize uppercase host and trailing dot");
     }
@@ -278,8 +288,7 @@ int main() {
               "4. reject prefix-spoofed host");
         CHECK(!isAllowedUpdateUrl(L"https://github.com@evil.example/LyricIsland-5.6.3-Portable.zip", false),
               "4. reject userinfo in HTTPS URL");
-        CHECK(!isAllowedUpdateUrl(L"https://github.com\\@evil.example/a", false),
-              "4. reject backslash in authority");
+        CHECK(!isAllowedUpdateUrl(L"https://github.com\\@evil.example/a", false), "4. reject backslash in authority");
         CHECK(!isAllowedUpdateUrl(L"https://evil.example.com/LyricIsland-5.6.3-Portable.zip", true),
               "4. reject arbitrary host even in test mode");
     }
@@ -288,45 +297,31 @@ int main() {
     {
         CHECK(isAllowedRedirect(
                   L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip",
-                  L"https://objects.githubusercontent.com/github-production-release-asset/foo",
-                  false),
+                  L"https://objects.githubusercontent.com/github-production-release-asset/foo", false),
               "5. allow HTTPS redirect from github.com to objects.githubusercontent.com");
         CHECK(!isAllowedRedirect(
-                   L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip",
-                   L"http://objects.githubusercontent.com/github-production-release-asset/foo",
-                   false),
+                  L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip",
+                  L"http://objects.githubusercontent.com/github-production-release-asset/foo", false),
               "5. reject HTTPS-to-HTTP downgrade redirect in production");
-        CHECK(!isAllowedRedirect(
-                   L"https://127.0.0.1:8443/package",
-                   L"http://127.0.0.1:8080/package",
-                   true),
+        CHECK(!isAllowedRedirect(L"https://127.0.0.1:8443/package", L"http://127.0.0.1:8080/package", true),
               "5. reject HTTPS-to-HTTP downgrade redirect even in test mode");
         CHECK(!isAllowedRedirect(
-                   L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip",
-                   L"https://attacker.example/payload.zip",
-                   false),
+                  L"https://github.com/Heiamer/DotIsle/releases/download/v5.6.3/LyricIsland-5.6.3-Portable.zip",
+                  L"https://attacker.example/payload.zip", false),
               "5. reject HTTPS redirect to disallowed host");
-        CHECK(isAllowedRedirect(
-                  L"http://127.0.0.1:18080/package",
-                  L"http://127.0.0.1:18080/package-final",
-                  true),
+        CHECK(isAllowedRedirect(L"http://127.0.0.1:18080/package", L"http://127.0.0.1:18080/package-final", true),
               "5. allow loopback-to-loopback redirect in test mode");
-        CHECK(!isAllowedRedirect(
-                   L"http://127.0.0.1:18080/package",
-                   L"http://attacker.example/package",
-                   true),
+        CHECK(!isAllowedRedirect(L"http://127.0.0.1:18080/package", L"http://attacker.example/package", true),
               "5. reject loopback redirect to external host in test mode");
     }
 
     // 6. Detached signature parsing & key-rotation slot selection
     const std::string sampleManifest =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  LyricIsland-5.6.3-Portable.zip\n";
-    const std::string primaryHex =
-        "8021c00d05291734b25856d2dbf10ad38731138a7426539dad92815f173118f0"
-        "675a8d327bec404a3dcfad662c70ce0fa75796f234f83ea4fbc605a8671e7e04";
-    const std::string nextHex =
-        "fcd09269fbbd84a943a312bc2c706f82e1b9419b14123829963f5057357628dd"
-        "800f859588775447f8465a9043d718c367fc6362159acdbe1dcb664e3b9ebde2";
+    const std::string primaryHex = "8021c00d05291734b25856d2dbf10ad38731138a7426539dad92815f173118f0"
+                                   "675a8d327bec404a3dcfad662c70ce0fa75796f234f83ea4fbc605a8671e7e04";
+    const std::string nextHex = "fcd09269fbbd84a943a312bc2c706f82e1b9419b14123829963f5057357628dd"
+                                "800f859588775447f8465a9043d718c367fc6362159acdbe1dcb664e3b9ebde2";
     const std::string sigPrimary =
         "dotisle-sig-v1\n"
         "alg=ecdsa-p256-sha256\n"
@@ -359,8 +354,7 @@ int main() {
         CHECK(extractShaForAssetUtf8(sampleManifest, "LyricIsland-5.6.3-Portable.zip") ==
                   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
               "6. extract SHA-256 for matching asset");
-        CHECK(extractShaForAssetUtf8(sampleManifest, "Other.zip").empty(),
-              "6. return empty for missing asset");
+        CHECK(extractShaForAssetUtf8(sampleManifest, "Other.zip").empty(), "6. return empty for missing asset");
 
         // Key-rotation slot ordering and inactive slot filtering
         CHECK(isPinnedKeyActive(kPinnedManifestKeys[0]), "6. primary pinned key slot is active");
@@ -377,7 +371,8 @@ int main() {
         std::copy_n(nextBytes.begin(), 64, rolloverPinned[1].xy.begin());
 
         const auto ordered = selectVerificationKeys("dotisle-test-next", rolloverPinned);
-        CHECK(ordered.size() == 2 && ordered[0].keyId == "dotisle-test-next" && ordered[1].keyId == "dotisle-test-primary",
+        CHECK(ordered.size() == 2 && ordered[0].keyId == "dotisle-test-next" &&
+                  ordered[1].keyId == "dotisle-test-primary",
               "6. matching rollover keyId prioritized first with fallback to primary");
 
         CHECK(selectVerificationKeys("any", kPinnedManifestKeys, "not-valid-hex").empty(),

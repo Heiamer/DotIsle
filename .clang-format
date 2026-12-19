@@ -1,0 +1,18 @@
+Language: Cpp
+BasedOnStyle: LLVM
+# Targets C++23 ("Latest" enables C++23 syntax support in clang-format 18+).
+Standard: Latest
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 120
+BreakBeforeBraces: Attach
+PointerAlignment: Left
+ReferenceAlignment: Left
+NamespaceIndentation: None
+AccessModifierOffset: -4
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortBlocksOnASingleLine: Empty
+SortIncludes: Never
+ReflowComments: false

@@ -109,8 +109,7 @@ def main() -> int:
             p_other = extract_placeholders(cat[key])
             if p_base != p_other:
                 errors.append(
-                    f"Placeholder mismatch for key {key!r}: "
-                    f"{base_name}={dict(p_base)} vs {name}={dict(p_other)}"
+                    f"Placeholder mismatch for key {key!r}: {base_name}={dict(p_base)} vs {name}={dict(p_other)}"
                 )
 
     if errors:

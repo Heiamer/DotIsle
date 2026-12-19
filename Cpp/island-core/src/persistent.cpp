@@ -25,14 +25,14 @@ uint32_t visibleBitFor(const std::wstring& id) {
 }
 
 bool tileNeeds1Hz(const std::wstring& id, ClockFormat fmt) {
-    if (id == L"system_load" || id == L"cpu" || id == L"gpu" || id == L"memory" || id == L"network" || id == L"disk") return true;
+    if (id == L"system_load" || id == L"cpu" || id == L"gpu" || id == L"memory" || id == L"network" || id == L"disk")
+        return true;
     if (id == L"clock" && fmt == ClockFormat::Hms24) return true;
     return false;
 }
 
 bool isExtendedStripTile(const std::wstring& id) {
-    return id == L"cpu" || id == L"gpu" || id == L"memory" || id == L"network"
-        || id == L"disk" || id == L"devices";
+    return id == L"cpu" || id == L"gpu" || id == L"memory" || id == L"network" || id == L"disk" || id == L"devices";
 }
 
 std::vector<LiveActivity> collectActiveLiveActivities(const std::vector<LiveActivity>& all, uint64_t nowMs) {
@@ -48,9 +48,8 @@ std::vector<LiveActivity> collectActiveLiveActivities(const std::vector<LiveActi
         out.push_back(item);
     }
     // 优先级：倒计时/番茄钟 > 播放中音乐 > 秒表
-    std::stable_sort(out.begin(), out.end(), [](const LiveActivity& a, const LiveActivity& b) {
-        return a.priority > b.priority;
-    });
+    std::stable_sort(out.begin(), out.end(),
+                     [](const LiveActivity& a, const LiveActivity& b) { return a.priority > b.priority; });
     return out;
 }
 
@@ -85,12 +84,9 @@ Config Config::defaults() {
     c.globalClickThrough = false;
     c.reducedMotion = false;
     c.widgets = {
-        {L"clock",       true,  InteractMode::PageOnly},
-        {L"weather",     true,  InteractMode::Expandable},
-        {L"battery",     true,  InteractMode::DisplayOnly},
-        {L"ai_quota",    false, InteractMode::Expandable},
-        {L"todo",        false, InteractMode::Expandable},
-        {L"notifications", false, InteractMode::Expandable},
+        {L"clock", true, InteractMode::PageOnly},           {L"weather", true, InteractMode::Expandable},
+        {L"battery", true, InteractMode::DisplayOnly},      {L"ai_quota", false, InteractMode::Expandable},
+        {L"todo", false, InteractMode::Expandable},         {L"notifications", false, InteractMode::Expandable},
         {L"system_load", false, InteractMode::DisplayOnly},
     };
     return c;
@@ -102,9 +98,7 @@ void Config::clamp() {
     idleOpacity = std::clamp(idleOpacity, 20, 100);
     hoverExpandDelayMs = std::clamp(hoverExpandDelayMs, 150, 600);
     collapseDelayMs = std::clamp(collapseDelayMs, 200, 1500);
-    std::erase_if(widgets, [](const WidgetEntry& w) {
-        return w.id == L"mic" || w.id == L"pin";
-    });
+    std::erase_if(widgets, [](const WidgetEntry& w) { return w.id == L"mic" || w.id == L"pin"; });
     if (widgets.empty()) {
         widgets = defaults().widgets;
     }
@@ -115,20 +109,34 @@ float tileFixedWidthDip(const std::wstring& id, ClockFormat clockFmt, StripStyle
     const bool inl = (style == StripStyle::Inline);
     float base = 58.f;
     if (id == L"clock") {
-        if (inl) base = clockFmt == ClockFormat::Hm24 ? 62.f : 98.f;
-        else base = clockFmt == ClockFormat::Hm24 ? 68.f : 96.f;
-    } else if (id == L"weather") base = inl ? 46.f : 58.f;
-    else if (id == L"battery") base = inl ? 56.f : 52.f;
-    else if (id == L"ai_quota") base = inl ? 54.f : 60.f;
-    else if (id == L"todo") base = 58.f;
-    else if (id == L"system_load") base = 86.f;
-    else if (id == L"cpu") base = inl ? 74.f : 68.f;
-    else if (id == L"gpu") base = inl ? 74.f : 68.f;
-    else if (id == L"memory") base = inl ? 76.f : 70.f;
-    else if (id == L"network") base = inl ? 88.f : 84.f;
-    else if (id == L"disk") base = inl ? 88.f : 86.f;
-    else if (id == L"devices") base = inl ? 48.f : 52.f;
-    else if (id == L"notifications") base = inl ? 52.f : 56.f;
+        if (inl)
+            base = clockFmt == ClockFormat::Hm24 ? 62.f : 98.f;
+        else
+            base = clockFmt == ClockFormat::Hm24 ? 68.f : 96.f;
+    } else if (id == L"weather")
+        base = inl ? 46.f : 58.f;
+    else if (id == L"battery")
+        base = inl ? 56.f : 52.f;
+    else if (id == L"ai_quota")
+        base = inl ? 54.f : 60.f;
+    else if (id == L"todo")
+        base = 58.f;
+    else if (id == L"system_load")
+        base = 86.f;
+    else if (id == L"cpu")
+        base = inl ? 74.f : 68.f;
+    else if (id == L"gpu")
+        base = inl ? 74.f : 68.f;
+    else if (id == L"memory")
+        base = inl ? 76.f : 70.f;
+    else if (id == L"network")
+        base = inl ? 88.f : 84.f;
+    else if (id == L"disk")
+        base = inl ? 88.f : 86.f;
+    else if (id == L"devices")
+        base = inl ? 48.f : 52.f;
+    else if (id == L"notifications")
+        base = inl ? 52.f : 56.f;
     return base * ts;
 }
 
@@ -188,9 +196,9 @@ StripLayout buildStripTiles(const Config& cfg, float monitorWidthDip, float text
     }
 
     const bool useExtendedCap = hasExtended || cfg.stripMaxTiles > 4;
-    const float maxAllowed = useExtendedCap
-        ? std::min(static_cast<float>(std::clamp(cfg.stripMaxWidth, 480, 1600)), std::max(220.f, monitorWidthDip - 64.f))
-        : std::min(520.f, std::max(140.f, monitorWidthDip * 0.38f));
+    const float maxAllowed = useExtendedCap ? std::min(static_cast<float>(std::clamp(cfg.stripMaxWidth, 480, 1600)),
+                                                       std::max(220.f, monitorWidthDip - 64.f))
+                                            : std::min(520.f, std::max(140.f, monitorWidthDip * 0.38f));
     // 启用自由拼接扩展模块时，优先展示用户勾选的全部模块（仅当超出 maxAllowed 宽度时再折入 +N）
     const int maxTiles = useExtendedCap ? static_cast<int>(enabled.size()) : std::clamp(cfg.stripMaxTiles, 2, 4);
     const float kSidePad = (cfg.stripStyle == StripStyle::Inline ? 12.f : 14.f) * (1.f + (ts - 1.f) * 0.25f);
@@ -252,19 +260,20 @@ void pruneRecoveredSuppressions(SuppressionMap& map, const std::vector<AlertEven
     }
 }
 
-std::vector<AlertEvent> filterUnsuppressedAlerts(const std::vector<AlertEvent>& alerts, const SuppressionMap& map, uint64_t nowMs) {
+std::vector<AlertEvent> filterUnsuppressedAlerts(const std::vector<AlertEvent>& alerts, const SuppressionMap& map,
+                                                 uint64_t nowMs) {
     std::vector<AlertEvent> out;
     for (const auto& a : alerts) {
         if (!a.conditionActive) continue;
         auto it = map.find(suppressionKey(a.kind, a.sourceId));
-        if (it != map.end() && nowMs >= it->second.dismissedAtMs && (nowMs - it->second.dismissedAtMs) < it->second.cooldownMs) {
+        if (it != map.end() && nowMs >= it->second.dismissedAtMs &&
+            (nowMs - it->second.dismissedAtMs) < it->second.cooldownMs) {
             continue;
         }
         out.push_back(a);
     }
-    std::stable_sort(out.begin(), out.end(), [](const AlertEvent& a, const AlertEvent& b) {
-        return a.urgency > b.urgency;
-    });
+    std::stable_sort(out.begin(), out.end(),
+                     [](const AlertEvent& a, const AlertEvent& b) { return a.urgency > b.urgency; });
     return out;
 }
 
@@ -323,8 +332,14 @@ FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const
         fp.targetWidthDip = 250.f;
         fp.targetHeightDip = 42.f;
         fp.targetRadiusDip = 21.f;
-        fp.primary = SlotItem{in.activeTransient->kind, L"transient", in.activeTransient->title, in.activeTransient->detail,
-                              InteractMode::PageOnly, false, false, in.activeTransient->progress};
+        fp.primary = SlotItem{in.activeTransient->kind,
+                              L"transient",
+                              in.activeTransient->title,
+                              in.activeTransient->detail,
+                              InteractMode::PageOnly,
+                              false,
+                              false,
+                              in.activeTransient->progress};
         return fp;
     }
 
@@ -337,12 +352,14 @@ FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const
     // 4. 展开态判定
     if (in.isExpanded && canTargetExpand(in.expandedTarget, cfg)) {
         FramePlan fp;
-        const bool isLarge = (in.expandedTarget == L"music" || in.expandedTarget == L"timer" || in.expandedTarget == L"todo" || in.expandedTarget == L"notifications");
+        const bool isLarge = (in.expandedTarget == L"music" || in.expandedTarget == L"timer" ||
+                              in.expandedTarget == L"todo" || in.expandedTarget == L"notifications");
         fp.shape = isLarge ? Shape::TierL : Shape::TierM;
         fp.targetWidthDip = 404.f;
         fp.targetHeightDip = isLarge ? 168.f : 92.f;
         fp.targetRadiusDip = 30.f;
-        fp.primary = SlotItem{in.expandedTarget, L"expanded", in.expandedTarget, L"", InteractMode::Expandable, false, false, 0.f};
+        fp.primary = SlotItem{
+            in.expandedTarget, L"expanded", in.expandedTarget, L"", InteractMode::Expandable, false, false, 0.f};
         fp.pacing = paceWithAnim(Pacing::Event1Hz);
         fp.activeVisibleMask = visibleBitFor(in.expandedTarget);
         return fp;
@@ -356,8 +373,11 @@ FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const
         fp.targetWidthDip = 288.f;
         fp.targetHeightDip = 42.f;
         fp.targetRadiusDip = 21.f;
-        fp.primary = SlotItem{lives[0].id, L"live", lives[0].title, lives[0].subtitle, InteractMode::Expandable, false, false, lives[0].progress};
-        fp.secondary = SlotItem{lives[1].id, L"live_ring", lives[1].title, lives[1].subtitle, InteractMode::Expandable, false, false, lives[1].progress};
+        fp.primary = SlotItem{lives[0].id, L"live", lives[0].title,   lives[0].subtitle, InteractMode::Expandable,
+                              false,       false,   lives[0].progress};
+        fp.secondary =
+            SlotItem{lives[1].id, L"live_ring", lives[1].title,   lives[1].subtitle, InteractMode::Expandable,
+                     false,       false,        lives[1].progress};
         const bool hi = lives[0].hasSpectrumOrStopwatch || lives[1].hasSpectrumOrStopwatch;
         fp.pacing = paceWithAnim(hi ? Pacing::Active120Hz : Pacing::Event1Hz);
         return fp;
@@ -366,14 +386,15 @@ FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const
         FramePlan fp;
         const bool hi = lives[0].hasSpectrumOrStopwatch;
         fp.pacing = paceWithAnim(hi ? Pacing::Active120Hz : Pacing::Event1Hz);
-        fp.primary = SlotItem{lives[0].id, L"live", lives[0].title, lives[0].subtitle, InteractMode::Expandable, false, false, lives[0].progress};
+        fp.primary = SlotItem{lives[0].id, L"live", lives[0].title,   lives[0].subtitle, InteractMode::Expandable,
+                              false,       false,   lives[0].progress};
         if (!alerts.empty()) {
             fp.shape = Shape::TierS_Dual;
             fp.targetWidthDip = 288.f;
             fp.targetHeightDip = 42.f;
             fp.targetRadiusDip = 21.f;
-            fp.secondary = SlotItem{alerts[0].sourceId, L"alert_ring", alerts[0].title, alerts[0].valueText,
-                                    InteractMode::Expandable, alerts[0].critical, false, alerts[0].ratio};
+            fp.secondary = SlotItem{alerts[0].sourceId,       L"alert_ring",      alerts[0].title, alerts[0].valueText,
+                                    InteractMode::Expandable, alerts[0].critical, false,           alerts[0].ratio};
         } else {
             fp.shape = Shape::TierS_Single;
             fp.targetWidthDip = 250.f;
@@ -390,8 +411,8 @@ FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const
         fp.targetWidthDip = 250.f;
         fp.targetHeightDip = 42.f;
         fp.targetRadiusDip = 21.f;
-        fp.primary = SlotItem{alerts[0].sourceId, L"alert", alerts[0].title, alerts[0].valueText,
-                              InteractMode::Expandable, alerts[0].critical, false, alerts[0].ratio};
+        fp.primary = SlotItem{alerts[0].sourceId,       L"alert",           alerts[0].title, alerts[0].valueText,
+                              InteractMode::Expandable, alerts[0].critical, false,           alerts[0].ratio};
         fp.pacing = paceWithAnim(Pacing::EventDriven);
         return fp;
     }
@@ -430,8 +451,14 @@ FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const
             fp.targetWidthDip = 250.f;
             fp.targetHeightDip = 42.f;
             fp.targetRadiusDip = 21.f;
-            fp.primary = SlotItem{L"clock", cfg.idleContent == IdleContent::Blank ? L"blank" : L"clock", L"", L"",
-                                  InteractMode::PageOnly, false, cfg.idleClockFormat == ClockFormat::Hms24, 0.f};
+            fp.primary = SlotItem{L"clock",
+                                  cfg.idleContent == IdleContent::Blank ? L"blank" : L"clock",
+                                  L"",
+                                  L"",
+                                  InteractMode::PageOnly,
+                                  false,
+                                  cfg.idleClockFormat == ClockFormat::Hms24,
+                                  0.f};
             fp.pacing = paceWithAnim(fp.primary.needsSecondTick ? Pacing::Event1Hz : Pacing::EventDriven);
             fp.activeVisibleMask = cfg.idleContent == IdleContent::Blank ? kVisNone : kVisClock;
             return fp;

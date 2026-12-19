@@ -9,11 +9,7 @@
 
 namespace island {
 
-enum class ClipboardKind : uint8_t {
-    text = 0,
-    image = 1,
-    files = 2
-};
+enum class ClipboardKind : uint8_t { text = 0, image = 1, files = 2 };
 
 struct ClipboardEntry {
     std::wstring id;
@@ -47,12 +43,7 @@ struct ClipboardPolicy {
     size_t maxTextChars = 16384;
     size_t maxFiles = 64;
     size_t maxImageBytes = 4u * 1024u * 1024u;
-    std::vector<std::wstring> excludedApps{
-        L"KeePass.exe",
-        L"KeePassXC.exe",
-        L"1Password.exe",
-        L"Bitwarden.exe"
-    };
+    std::vector<std::wstring> excludedApps{L"KeePass.exe", L"KeePassXC.exe", L"1Password.exe", L"Bitwarden.exe"};
 
     static size_t clampHistoryLimit(size_t value) {
         if (value < 10) return 10;
@@ -89,29 +80,17 @@ public:
     bool shouldIgnore(const ClipboardPrivacyFlags& flags) const;
 
     // Returns pointer to inserted/updated entry, or nullptr if ignored/empty.
-    const ClipboardEntry* recordText(
-        std::wstring_view text,
-        const ClipboardPrivacyFlags& privacy,
-        uint64_t timestampMs,
-        std::wstring_view timeLabel);
+    const ClipboardEntry* recordText(std::wstring_view text, const ClipboardPrivacyFlags& privacy, uint64_t timestampMs,
+                                     std::wstring_view timeLabel);
 
-    const ClipboardEntry* recordFiles(
-        const std::vector<std::wstring>& files,
-        const ClipboardPrivacyFlags& privacy,
-        uint64_t timestampMs,
-        std::wstring_view timeLabel);
+    const ClipboardEntry* recordFiles(const std::vector<std::wstring>& files, const ClipboardPrivacyFlags& privacy,
+                                      uint64_t timestampMs, std::wstring_view timeLabel);
 
-    const ClipboardEntry* recordImage(
-        uint32_t width,
-        uint32_t height,
-        uint64_t byteSize,
-        uint32_t thumbW,
-        uint32_t thumbH,
-        std::shared_ptr<const std::vector<uint8_t>> thumbBgra,
-        std::shared_ptr<const std::vector<uint8_t>> dibBytes,
-        const ClipboardPrivacyFlags& privacy,
-        uint64_t timestampMs,
-        std::wstring_view timeLabel);
+    const ClipboardEntry* recordImage(uint32_t width, uint32_t height, uint64_t byteSize, uint32_t thumbW,
+                                      uint32_t thumbH, std::shared_ptr<const std::vector<uint8_t>> thumbBgra,
+                                      std::shared_ptr<const std::vector<uint8_t>> dibBytes,
+                                      const ClipboardPrivacyFlags& privacy, uint64_t timestampMs,
+                                      std::wstring_view timeLabel);
 
     bool togglePin(std::wstring_view id);
     bool remove(std::wstring_view id);

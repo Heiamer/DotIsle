@@ -148,11 +148,7 @@ def check_runtime_gate(runtime: Path) -> dict[str, Any]:
     if not runtime.is_dir():
         return {"ok": False, "errors": [f"运行时目录不存在: {runtime}"]}
 
-    found_bins = {
-        p.name
-        for p in runtime.iterdir()
-        if p.is_file() and p.suffix.lower() in {".exe", ".dll"}
-    }
+    found_bins = {p.name for p in runtime.iterdir() if p.is_file() and p.suffix.lower() in {".exe", ".dll"}}
     missing = sorted(REQUIRED_BINARIES - found_bins)
     extra = sorted(found_bins - REQUIRED_BINARIES)
     forbidden = sorted(b for b in found_bins if b.lower() in FORBIDDEN_BINARIES)
@@ -196,7 +192,9 @@ def check_runtime_gate(runtime: Path) -> dict[str, Any]:
     # 校验 --module-check
     launcher = runtime / "LyricIsland.exe"
     if launcher.is_file():
-        proc = subprocess.run([str(launcher), "--module-check"], cwd=runtime, capture_output=True, text=True, timeout=20)
+        proc = subprocess.run(
+            [str(launcher), "--module-check"], cwd=runtime, capture_output=True, text=True, timeout=20
+        )
         res["module_check_exit"] = proc.returncode
         if proc.returncode != 0:
             res["ok"] = False
@@ -305,7 +303,9 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
             root_files = [n for n in file_entries if "/" not in n]
             if root_files or len(top_dirs) != 1:
                 res["ok"] = False
-                res["errors"].append(f"{compat_zip.name} 必须包含唯一顶层目录（兼容旧版 5.5.6 OTA），实际 top_dirs={sorted(top_dirs)}, root_files={root_files[:3]}")
+                res["errors"].append(
+                    f"{compat_zip.name} 必须包含唯一顶层目录（兼容旧版 5.5.6 OTA），实际 top_dirs={sorted(top_dirs)}, root_files={root_files[:3]}"
+                )
             else:
                 prefix = next(iter(top_dirs)) + "/"
                 inv_entry = prefix + "Assets/RuntimeFiles.json"
@@ -314,11 +314,15 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
                     res["errors"].append(f"{compat_zip.name} 缺少 {inv_entry}（旧版 5.5.6 OTA 必检清单）")
                 else:
                     inv = json.loads(zf.read(inv_entry).decode("utf-8"))
-                    if inv.get("schemaVersion") != 1 or inv.get("product") != "DotIsle" or inv.get("version") != version:
+                    if (
+                        inv.get("schemaVersion") != 1
+                        or inv.get("product") != "DotIsle"
+                        or inv.get("version") != version
+                    ):
                         res["ok"] = False
                         res["errors"].append(f"{compat_zip.name} 的 RuntimeFiles.json 元数据不匹配")
                     declared = inv.get("files", {})
-                    actual_rels = {n[len(prefix):] for n in file_entries if n.startswith(prefix) and n != inv_entry}
+                    actual_rels = {n[len(prefix) :] for n in file_entries if n.startswith(prefix) and n != inv_entry}
                     if set(declared.keys()) != actual_rels:
                         res["ok"] = False
                         res["errors"].append(f"{compat_zip.name} 文件列表与 RuntimeFiles.json 不一致")
@@ -426,7 +430,11 @@ def main() -> int:
     ap.add_argument("--runtime", help="已组装的运行时目录（含 5 个正式二进制）")
     ap.add_argument("--assets", help="发布归档输出目录（含 Portable/Setup/SHA256）")
     ap.add_argument("--live-smoke", action="store_true", help="在隔离临时目录实际冷启动 LyricIsland.exe 验证不崩溃")
-    ap.add_argument("--generate-inventory", action="store_true", help="为运行时目录生成兼容旧版 5.5.6 OTA 的 Assets/RuntimeFiles.json")
+    ap.add_argument(
+        "--generate-inventory",
+        action="store_true",
+        help="为运行时目录生成兼容旧版 5.5.6 OTA 的 Assets/RuntimeFiles.json",
+    )
     ap.add_argument("--public", nargs="*", choices=["github", "gitcode", "gitee"], help="匿名回验已发布的公开镜像源")
     ap.add_argument("--report", help="JSON 报告输出路径")
     args = ap.parse_args()

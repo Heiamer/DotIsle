@@ -1,10 +1,11 @@
 """Separate user downloads from local acceptance and component-pack artifacts."""
+
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import re
 import shutil
+from pathlib import Path
 
 from portable_archive import require_smaller
 
@@ -31,10 +32,16 @@ def prepare(directory, output, version, gitee_output=None):
         if entries.get(name) != digest(directory / name):
             raise ValueError('Unverified public asset: ' + name)
     notes = (directory / notes_name).read_text(encoding='utf-8-sig').strip()
-    if not notes or len(notes) > 6000 or not any(line.startswith('- ') and line[2:].strip() for line in notes.splitlines()):
+    if (
+        not notes
+        or len(notes) > 6000
+        or not any(line.startswith('- ') and line[2:].strip() for line in notes.splitlines())
+    ):
         raise ValueError('Release notes must include a non-empty change list readable by old updaters')
     require_smaller(directory / public[1], directory / public[0])
-    if output.exists() or (gitee_output is not None and (gitee_output.exists() or gitee_output.resolve() == output.resolve())):
+    if output.exists() or (
+        gitee_output is not None and (gitee_output.exists() or gitee_output.resolve() == output.resolve())
+    ):
         raise ValueError('Use a new public asset directory')
     legacy_checksum = f'LyricIsland-{version}-SHA256.txt'
     legacy_zip = f'LyricIsland-{version}-Portable.zip'
@@ -47,12 +54,20 @@ def prepare(directory, output, version, gitee_output=None):
         gitee_output.mkdir(parents=True)
         shutil.copy2(output / legacy_zip, gitee_output / legacy_zip)
         (gitee_output / legacy_checksum).write_text(full_line, encoding='ascii')
-    (output / manifest_name).write_text(''.join(f'{digest(output / name)}  {name}\n' for name in sorted(public)), encoding='ascii')
+    (output / manifest_name).write_text(
+        ''.join(f'{digest(output / name)}  {name}\n' for name in sorted(public)), encoding='ascii'
+    )
     keep = sorted(public + [manifest_name])
-    return dict(success=True, version=version, keep=keep,
-                remove=sorted(p.name for p in directory.iterdir() if p.is_file() and p.name not in keep),
-                fullBundleOta=True, componentOta=False, giteeKeep=[legacy_checksum, legacy_zip],
-                manifestSha256=digest(output / manifest_name))
+    return dict(
+        success=True,
+        version=version,
+        keep=keep,
+        remove=sorted(p.name for p in directory.iterdir() if p.is_file() and p.name not in keep),
+        fullBundleOta=True,
+        componentOta=False,
+        giteeKeep=[legacy_checksum, legacy_zip],
+        manifestSha256=digest(output / manifest_name),
+    )
 
 
 if __name__ == '__main__':

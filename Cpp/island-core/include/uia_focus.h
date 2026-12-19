@@ -54,25 +54,9 @@ enum A11yPattern : uint32_t {
     kPatternValue = 1u << 3
 };
 
-enum class ToggleValue : uint8_t {
-    Off = 0,
-    On = 1,
-    Indeterminate = 2
-};
+enum class ToggleValue : uint8_t { Off = 0, On = 1, Indeterminate = 2 };
 
-enum class KeyAction : uint8_t {
-    None,
-    Tab,
-    ShiftTab,
-    Next,
-    Prev,
-    Home,
-    End,
-    Activate,
-    Increment,
-    Decrement,
-    Escape
-};
+enum class KeyAction : uint8_t { None, Tab, ShiftTab, Next, Prev, Home, End, Activate, Increment, Decrement, Escape };
 
 struct DipRect {
     float left = 0.f;
@@ -166,11 +150,9 @@ std::wstring localizedControlTypeForRole(A11yRole role);
 ScreenRect dipRectToScreen(const DipRect& dip, float dpiScale, int screenOriginX, int screenOriginY) noexcept;
 
 /// Resolves the two-color high-contrast focus ring style respecting system high-contrast and reduced motion.
-FocusRingStyle resolveFocusRingStyle(
-    bool highContrast,
-    bool reducedMotion,
-    uint32_t highContrastHighlightRgb = 0xFFFF00u,
-    uint32_t highContrastWindowRgb = 0x000000u) noexcept;
+FocusRingStyle resolveFocusRingStyle(bool highContrast, bool reducedMotion,
+                                     uint32_t highContrastHighlightRgb = 0xFFFF00u,
+                                     uint32_t highContrastWindowRgb = 0x000000u) noexcept;
 
 /// Tracks keyboard focus state and traversal order for a single interactive surface.
 class FocusManager {
@@ -214,9 +196,7 @@ public:
     };
 
     /// Computes the next interactive surface to focus when the global focus-cycle hotkey fires.
-    HandoffDecision cycleNext(
-        const std::vector<CandidateSurface>& candidates,
-        uintptr_t currentForegroundWindow);
+    HandoffDecision cycleNext(const std::vector<CandidateSurface>& candidates, uintptr_t currentForegroundWindow);
 
     /// Records that keyboard focus mode has ended; returns the prior foreground window to restore if requested.
     uintptr_t exitFocusMode(bool restorePrevious) noexcept;
@@ -237,7 +217,8 @@ private:
 /// Deduplicates live status announcements so screen readers are notified only on meaningful changes.
 class NotificationTracker {
 public:
-    std::optional<std::wstring> nextAnnouncement(std::wstring_view title, std::wstring_view detail, std::wstring_view value = {});
+    std::optional<std::wstring> nextAnnouncement(std::wstring_view title, std::wstring_view detail,
+                                                 std::wstring_view value = {});
     void reset() noexcept { lastAnnouncement_.clear(); }
 
 private:
@@ -294,12 +275,8 @@ KeyAction translateWin32Key(WPARAM vk, bool shiftDown, bool focusedIsSlider = fa
 FocusRingStyle querySystemFocusRingStyle() noexcept;
 
 /// Renders a shared WCAG 2.2 2.4.7 two-color high-contrast focus ring in Direct2D.
-void drawFocusRing(
-    ID2D1RenderTarget* rt,
-    ID2D1SolidColorBrush* brush,
-    const DipRect& rect,
-    float cornerRadius,
-    const FocusRingStyle& style) noexcept;
+void drawFocusRing(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const DipRect& rect, float cornerRadius,
+                   const FocusRingStyle& style) noexcept;
 
 /// Temporarily clears WS_EX_NOACTIVATE and activates the window for explicit keyboard focus mode.
 void activateForKeyboardFocus(HWND hwnd) noexcept;

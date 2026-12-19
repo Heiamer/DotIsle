@@ -3,10 +3,10 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
 import publish_release_channels as channels
@@ -19,8 +19,7 @@ class ManifestSigningTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.manifest_bytes = (
-            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-            "  LyricIsland-5.6.3-Portable.zip\n"
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  LyricIsland-5.6.3-Portable.zip\n"
         ).encode("ascii")
 
     def test_sign_and_verify_roundtrip_and_tamper_rejection(self):
@@ -64,23 +63,34 @@ class ManifestSigningTests(unittest.TestCase):
         self.addCleanup(os.environ.pop, env_name, None)
 
         self.assertEqual(
-            sm.main([
-                "sign",
-                "--manifest", str(manifest_path),
-                "--output", str(sig_path),
-                "--key-env", env_name,
-                "--key-id", "dotisle-ota-2026-next",
-            ]),
+            sm.main(
+                [
+                    "sign",
+                    "--manifest",
+                    str(manifest_path),
+                    "--output",
+                    str(sig_path),
+                    "--key-env",
+                    env_name,
+                    "--key-id",
+                    "dotisle-ota-2026-next",
+                ]
+            ),
             0,
         )
         self.assertTrue(sig_path.is_file())
         self.assertEqual(
-            sm.main([
-                "verify",
-                "--manifest", str(manifest_path),
-                "--signature", str(sig_path),
-                "--pubkey-hex", pub_hex,
-            ]),
+            sm.main(
+                [
+                    "verify",
+                    "--manifest",
+                    str(manifest_path),
+                    "--signature",
+                    str(sig_path),
+                    "--pubkey-hex",
+                    pub_hex,
+                ]
+            ),
             0,
         )
 
@@ -88,12 +98,17 @@ class ManifestSigningTests(unittest.TestCase):
         manifest_path.write_bytes(self.manifest_bytes.replace(b"5.6.3", b"5.6.4"))
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            rc_fail = sm.main([
-                "verify",
-                "--manifest", str(manifest_path),
-                "--signature", str(sig_path),
-                "--public-file", str(pub_path),
-            ])
+            rc_fail = sm.main(
+                [
+                    "verify",
+                    "--manifest",
+                    str(manifest_path),
+                    "--signature",
+                    str(sig_path),
+                    "--public-file",
+                    str(pub_path),
+                ]
+            )
         self.assertEqual(rc_fail, 1)
 
     def test_publish_release_channels_includes_detached_signature_when_present(self):
@@ -114,23 +129,34 @@ class ManifestSigningTests(unittest.TestCase):
         notes = self.root / f"DotIsle-{version}-Notes.md"
         notes.write_text("# Notes\n", encoding="utf-8")
         sources = self.root / "UpdateSources.json"
-        sources.write_text(json.dumps({
-            "giteeRepository": "https://gitee.com/heiamer/DotIsle",
-            "gitcodeRepository": "https://gitcode.com/Heiamer/DotIsle",
-        }), encoding="utf-8")
+        sources.write_text(
+            json.dumps(
+                {
+                    "giteeRepository": "https://gitee.com/heiamer/DotIsle",
+                    "gitcodeRepository": "https://gitcode.com/Heiamer/DotIsle",
+                }
+            ),
+            encoding="utf-8",
+        )
 
         upload_assets = channels.mirror_upload_assets(archive, checksum)
         self.assertEqual([p.name for p in upload_assets], [archive.name, checksum.name, sig.name])
 
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            rc = channels.main([
-                "--version", version,
-                "--assets-dir", str(assets),
-                "--notes-file", str(notes),
-                "--sources", str(sources),
-                "--dry-run",
-            ])
+            rc = channels.main(
+                [
+                    "--version",
+                    version,
+                    "--assets-dir",
+                    str(assets),
+                    "--notes-file",
+                    str(notes),
+                    "--sources",
+                    str(sources),
+                    "--dry-run",
+                ]
+            )
         self.assertEqual(rc, 0)
         self.assertIn(sig.name, output.getvalue())
 

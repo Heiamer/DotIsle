@@ -37,12 +37,9 @@ HWND findConsentDialog(DWORD threadId, DWORD timeoutMs = 5000) {
             threadId,
             [](HWND hwnd, LPARAM lp) -> BOOL {
                 auto* s = reinterpret_cast<Search*>(lp);
-                if (IsWindowVisible(hwnd) &&
-                    GetDlgItem(hwnd, kConsentSummaryId) != nullptr &&
-                    GetDlgItem(hwnd, kConsentEditId) != nullptr &&
-                    GetDlgItem(hwnd, kConsentStatusId) != nullptr &&
-                    GetDlgItem(hwnd, IDOK) != nullptr &&
-                    GetDlgItem(hwnd, IDCANCEL) != nullptr) {
+                if (IsWindowVisible(hwnd) && GetDlgItem(hwnd, kConsentSummaryId) != nullptr &&
+                    GetDlgItem(hwnd, kConsentEditId) != nullptr && GetDlgItem(hwnd, kConsentStatusId) != nullptr &&
+                    GetDlgItem(hwnd, IDOK) != nullptr && GetDlgItem(hwnd, IDCANCEL) != nullptr) {
                     s->found = hwnd;
                     return FALSE;
                 }
@@ -55,8 +52,7 @@ HWND findConsentDialog(DWORD threadId, DWORD timeoutMs = 5000) {
     return nullptr;
 }
 
-template <typename Fn>
-std::thread spawnDialogDriver(DWORD mainThreadId, std::string& driverError, Fn&& fn) {
+template <typename Fn> std::thread spawnDialogDriver(DWORD mainThreadId, std::string& driverError, Fn&& fn) {
     return std::thread([mainThreadId, &driverError, action = std::forward<Fn>(fn)]() mutable {
         HWND dlg = findConsentDialog(mainThreadId);
         if (!dlg) {
