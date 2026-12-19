@@ -294,7 +294,7 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 	Button(c, p, "练习手势", x+w-174, y+29, 150, 46, "练习手势", "play_arrow", false, true, a.startGestureTutorial)
 	y += 128
 	y = a.islandHeading(c, p, "出现与退场", x, y, w)
-	on := a.islandBool("IslandKeepVisibleEnabled", false)
+	on := a.islandBool("IslandKeepVisibleEnabled", true)
 	settingCard(c, x, y, w, 88, s.Container)
 	ToggleRow(c, p, "IslandKeepVisibleEnabled", x+24, y+12, w-48, "灵动岛常驻", "空闲时循环显示你选择的内容。", on, func() {
 		a.pushNative("IslandKeepVisibleEnabled", !on)
@@ -430,7 +430,7 @@ func (a *App) islandTabPlayers(c *ui.Context, p *Palette, x, y, w float32) float
 		}
 	}
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
-		{"浏览器媒体", "在浏览器中播放的音频也唤出灵动岛。", "BrowserMediaEnabled", false},
+		{"浏览器媒体", "在浏览器中播放的音频也唤出灵动岛。", "BrowserMediaEnabled", true},
 	})
 	y = a.islandHeading(c, p, "歌词同步", x, y, w)
 	y = a.islandRange(c, p, x, y, w, "同步偏移", "OffsetMilliseconds", 0, -5000, 5000, "ms")
