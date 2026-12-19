@@ -1345,13 +1345,13 @@ func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
 						label := overviewLabel60(key)
 						label60(c, label, 6, rowY+10, 13, t.text, 400, 322)
 						on := containsString(a.layoutDraft60, key)
-						toggle60(c.Key("overview-visibility-"+key), t, width-104, rowY+6, on, func() {
+						toggle60(c.Key("overview-visibility-"+key), t, "显示"+label, width-104, rowY+6, on, func() {
 							if on {
 								a.layoutDraft60 = removeString(a.layoutDraft60, key)
 							} else {
 								a.layoutDraft60 = append(a.layoutDraft60, key)
 							}
-						}).Label("显示" + label).Role(ui.RoleCheckBox).Checked(on)
+						}).Role(ui.RoleCheckBox)
 					}
 				})
 			})

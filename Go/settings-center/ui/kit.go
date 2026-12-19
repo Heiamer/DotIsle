@@ -67,6 +67,14 @@ func Label(c *ui.Context, text string, x, y, size float32, rgb uint32, bold bool
 	return &e
 }
 
+// ErrorAlert renders an inline validation error message with RoleAlert so screen readers
+// announce it via MyGo's live-region alert channel without moving keyboard focus.
+func ErrorAlert(c *ui.Context, text string, x, y, size float32, rgb uint32, bold bool, maxw float32) *ui.Element {
+	e := Label(c, text, x, y, size, rgb, bold, maxw)
+	e.Role(ui.RoleAlert).Label(text)
+	return e
+}
+
 // CenteredText centers one line in a rect (widgets::Ui::center).
 func CenteredText(c *ui.Context, text string, x, y, w, h, size float32, rgb uint32, bold bool) *ui.Element {
 	ts := textScale(c)
@@ -354,6 +362,7 @@ func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text stri
 	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center).
 		Radius(radius).Background(bg).
+		Role(ui.RoleToggleButton).Checked(selected).
 		Label(label).Cursor(ui.CursorPointer)
 	if selected {
 		surfaceStyle(&e, p, s.Container, radius)
@@ -390,7 +399,7 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 	keyBase := fmt.Sprintf("%.0f-%.0f-%s", x, y, label)
 	hitX, hitY, hitW, hitH, padX, padY := MinHitBounds(x, y+2, 42, 22)
 	e := MinHitTarget(ui.ButtonBase(c).Key("switch-" + keyBase).Absolute().Left(hitX).Top(hitY).Width(hitW).Height(hitH).
-		Radius(hitH / 2).Label(label).Cursor(ui.CursorPointer))
+		Radius(hitH / 2).Role(ui.RoleSwitch).Checked(on).Label(label).Cursor(ui.CursorPointer))
 	thumbCol := uint32(0xFFFFFF)
 	var borderCol ui.Color
 	hasBorder := false

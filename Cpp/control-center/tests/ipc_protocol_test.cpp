@@ -116,6 +116,27 @@ int main() {
     CC_CHECK(store.settings().desktopWidgets[0].id == "w-clock-1");
     CC_CHECK(store.settings().desktopWidgets[0].material == "solidLight");
 
+    // 6. Phase 3 Appearance IPC encoding & snapshot application
+    const auto seedReq = encodeUpdateSettingRequest("IslandDynamicSeedColor", "#6366F1");
+    auto seedParsed = parseJson(seedReq);
+    CC_CHECK(seedParsed && seedParsed->find("command")->asString() == "update");
+    CC_CHECK(seedParsed->find("value")->find("key")->asString() == "IslandDynamicSeedColor");
+    CC_CHECK(seedParsed->find("value")->find("value")->asString() == "#6366F1");
+
+    const auto radiusReq = encodeUpdateSettingRequest("MotionRadius", 36);
+    auto radiusParsed = parseJson(radiusReq);
+    CC_CHECK(radiusParsed && radiusParsed->find("value")->find("key")->asString() == "MotionRadius");
+    CC_CHECK(radiusParsed->find("value")->find("value")->asNumber() == 36.0);
+
+    const auto fontReq = encodeUpdateSettingRequest("IslandFontFamily", "Space Mono");
+    auto fontParsed = parseJson(fontReq);
+    CC_CHECK(fontParsed && fontParsed->find("value")->find("key")->asString() == "IslandFontFamily");
+    CC_CHECK(fontParsed->find("value")->find("value")->asString() == "Space Mono");
+
+    const auto resetReq = encodeV1Request("resetSettingsColors");
+    auto resetParsed = parseJson(resetReq);
+    CC_CHECK(resetParsed && resetParsed->find("command")->asString() == "resetSettingsColors");
+
     std::cout << "ipc_protocol_test PASSED\n";
     return 0;
 }

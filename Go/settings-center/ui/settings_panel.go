@@ -330,7 +330,8 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 	ui.Scroll(c).Key("settings-navigation").Absolute().Left(10).Top(navTop).Width(w - 20).Height(max(float32(40), h-navTop-12)).
 		Scrollbars(true).TrackScroll(&state.navScroll).Label("设置分类").Children(func() {
 		if query == "" {
-			ui.Box(c).Width(w - 20).Height(float32(len(settingsCategories)) * pitch).Children(func() {
+			ui.Box(c).Width(w - 20).Height(float32(len(settingsCategories)) * pitch).
+				Role(ui.RoleNavigation).Label("设置分类").Children(func() {
 				for i, category := range settingsCategories {
 					tab := category.sections[0].tab
 					a.settingsNavItemKeyed(c, t, "settings-cat-"+strconv.Itoa(i), "设置分类 "+category.name, category.name, category.icon, w-20, float32(i)*pitch, i == active, func() {
@@ -347,7 +348,8 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 			label60(c, "没有匹配的设置", 6, 6, 13, t.secondary, 400, max(float32(60), w-32))
 			return
 		}
-		ui.Box(c).Width(w - 20).Height(float32(len(items)) * pitch).Children(func() {
+		ui.Box(c).Width(w - 20).Height(float32(len(items)) * pitch).
+			Role(ui.RoleNavigation).Label("设置搜索结果").Children(func() {
 			for i, item := range items {
 				item := item
 				key := "settings-search-sec-" + strconv.Itoa(int(item.tab))
@@ -376,8 +378,9 @@ func (a *App) settingsNavItemKeyed(c *ui.Context, t *tokens60, key, label, name,
 	itemH := sidebarItemHeight60(c)
 	ink, weight := t.text, 500
 	e := ui.ButtonBase(c).Key(key).Absolute().Left(0).Top(y).Width(w).Height(itemH).Radius(8).
-		Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
+		Role(ui.RoleTab).Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
 	if selected {
+		e.Current(ui.CurrentPage)
 		ink, weight = t.blue, 600
 		if t.dark {
 			e.Background(Col(t.control))
@@ -477,5 +480,5 @@ func settingToggleRow(c *ui.Context, p *Palette, label, title, detail string, x,
 		Label(c, detail, x, detailY, 12, p.Scheme.OnSurfaceVariant, false, max(80, w-66))
 	}
 	t := theme60(p)
-	toggle60(c, &t, x+w-51, y+(rowH-24)/2, on, toggle).Label(label)
+	toggle60(c, &t, label, x+w-51, y+(rowH-24)/2, on, toggle)
 }
