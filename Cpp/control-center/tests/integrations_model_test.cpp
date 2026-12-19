@@ -1,7 +1,14 @@
 #include "cc/integrations_model.h"
 
 #include "test_check.h"
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
 
 int main() {
     using namespace dotisle::cc;
@@ -256,6 +263,122 @@ int main() {
         CC_CHECK(formatImMergeWindow(0) == "关闭");
         CC_CHECK(formatImMergeWindow(15) == "15 秒");
         CC_CHECK(formatImMergeWindow(60) == "60 秒");
+    }
+
+    // 11. DotIsle 5.6.3 AI quota 28-provider catalog, uniqueness, and providers.txt / brands.png parity
+    {
+        const auto& catalog = quotaProviderCatalog();
+        CC_CHECK(catalog.size() == 28);
+        CC_CHECK(catalog.size() == kQuotaBrandAtlasRowCount);
+
+        std::set<std::string> ids;
+        std::set<std::string> names;
+        int localAgentCount = 0;
+        for (std::size_t i = 0; i < catalog.size(); ++i) {
+            const auto& entry = catalog[i];
+            CC_CHECK(!entry.id.empty());
+            CC_CHECK(!entry.displayName.empty());
+            CC_CHECK(!entry.mode.empty());
+            CC_CHECK(!entry.logoKey.empty());
+            CC_CHECK(entry.logoAtlasRow == static_cast<std::uint16_t>(i));
+            CC_CHECK(entry.brandColorRgb != 0u);
+            CC_CHECK(ids.emplace(entry.id).second);
+            CC_CHECK(names.emplace(entry.displayName).second);
+            CC_CHECK(findQuotaProviderMeta(entry.id) == &entry);
+            CC_CHECK(quotaProviderLogoRow(entry.id) == entry.logoAtlasRow);
+            CC_CHECK(quotaProviderDisplayName(entry.id) == entry.displayName);
+            CC_CHECK(quotaProviderBrandColor(entry.id) == entry.brandColorRgb);
+            if (entry.localAgentDefault) ++localAgentCount;
+        }
+        CC_CHECK(ids.size() == 28);
+        CC_CHECK(names.size() == 28);
+        CC_CHECK(localAgentCount == 4);
+
+        // Case-insensitive & trimmed lookup + unknown fallback to custom row (27)
+        CC_CHECK(quotaProviderLogoRow("  Codex ") == 0);
+        CC_CHECK(quotaProviderLogoRow("DEEPSEEK") == 6);
+        CC_CHECK(quotaProviderDisplayName("dsh") == "DeepSeek Harness");
+        CC_CHECK(quotaProviderDisplayName("qwenwork-cn") == "千问办公");
+        CC_CHECK(quotaProviderDisplayName("volcengine-ark") == "火山方舟");
+        CC_CHECK(quotaProviderLogoRow("unknown-future-provider") == kQuotaCustomLogoRow);
+        CC_CHECK(quotaProviderDisplayName("") == "AI 额度来源");
+
+        // Verify exact row-by-row parity with Go/settings-center/ui/quota_logos/providers.txt
+#ifdef DOTISLE_REPO_ROOT
+        const std::filesystem::path repoRoot(DOTISLE_REPO_ROOT);
+#else
+        const std::filesystem::path repoRoot = std::filesystem::current_path();
+#endif
+        const std::filesystem::path providersPath = repoRoot / std::filesystem::path(kQuotaLogoProvidersAssetPath);
+        std::ifstream pfs(providersPath);
+        CC_CHECK(pfs.is_open());
+        std::vector<std::vector<std::string>> rows;
+        std::string line;
+        while (std::getline(pfs, line)) {
+            std::istringstream iss(line);
+            std::vector<std::string> tokens;
+            std::string tok;
+            while (iss >> tok) {
+                tokens.push_back(tok);
+            }
+            if (!tokens.empty()) {
+                rows.push_back(std::move(tokens));
+            }
+        }
+        CC_CHECK(rows.size() == kQuotaBrandAtlasRowCount);
+        for (std::size_t row = 0; row < rows.size(); ++row) {
+            CC_CHECK(catalog[row].id == rows[row][0]);
+            CC_CHECK(catalog[row].logoKey == rows[row][0]);
+            for (const auto& token : rows[row]) {
+                const auto* meta = findQuotaProviderMeta(token);
+                CC_CHECK(meta != nullptr);
+                CC_CHECK(meta->logoAtlasRow == static_cast<std::uint16_t>(row));
+                CC_CHECK(quotaProviderLogoRow(token) == static_cast<std::uint16_t>(row));
+                CC_CHECK(!quotaProviderDisplayName(token).empty());
+            }
+        }
+
+        // Verify brands.png PNG header & 2-column x 28-row sprite atlas geometry
+        const std::filesystem::path atlasPath = repoRoot / std::filesystem::path(kQuotaLogoAtlasAssetPath);
+        std::ifstream afs(atlasPath, std::ios::binary);
+        CC_CHECK(afs.is_open());
+        unsigned char header[24]{};
+        afs.read(reinterpret_cast<char*>(header), sizeof(header));
+        CC_CHECK(afs.gcount() == 24);
+        CC_CHECK(header[0] == 0x89 && header[1] == 'P' && header[2] == 'N' && header[3] == 'G');
+        const auto readBe32 = [](const unsigned char* p) -> std::uint32_t {
+            return (static_cast<std::uint32_t>(p[0]) << 24) | (static_cast<std::uint32_t>(p[1]) << 16) |
+                   (static_cast<std::uint32_t>(p[2]) << 8) | static_cast<std::uint32_t>(p[3]);
+        };
+        const std::uint32_t atlasW = readBe32(header + 16);
+        const std::uint32_t atlasH = readBe32(header + 20);
+        CC_CHECK(atlasW >= 2 && (atlasW % 2) == 0);
+        CC_CHECK(atlasH == (atlasW / 2) * static_cast<std::uint32_t>(kQuotaBrandAtlasRowCount));
+
+        // AiQuotaMonitorSettings POINTS currency + generic provider toggle helpers + backward-compatible JSON
+        AiQuotaMonitorSettings qCfg{};
+        qCfg.relayCurrency = "POINTS";
+        CC_CHECK(qCfg.setProviderEnabled("codex", true));
+        CC_CHECK(qCfg.isProviderEnabled("codex"));
+        CC_CHECK(qCfg.codex);
+        // When no extra providerToggles are set, providerToggles key is omitted from JSON
+        CC_CHECK(qCfg.toJson().find("providerToggles") == nullptr);
+        CC_CHECK(qCfg.setProviderEnabled("deepseek", true));
+        CC_CHECK(qCfg.isProviderEnabled("deepseek"));
+        CC_CHECK(!qCfg.setProviderEnabled("nonexistent-provider", true));
+        const auto qRoundTrip = AiQuotaMonitorSettings::fromJson(qCfg.toJson());
+        CC_CHECK(qRoundTrip.relayCurrency == "POINTS");
+        CC_CHECK(qRoundTrip.isProviderEnabled("codex"));
+        CC_CHECK(qRoundTrip.isProviderEnabled("deepseek"));
+
+        // AiQuotaReading resolves logoAtlasRow and localized name from provider ID
+        JsonValue readingRaw = JsonValue::object();
+        readingRaw.set("id", "r-ark");
+        readingRaw.set("provider", "volcengine-ark");
+        readingRaw.set("percent", 64.0);
+        const auto reading = AiQuotaReading::fromJson(readingRaw);
+        CC_CHECK(reading.name == "火山方舟");
+        CC_CHECK(reading.logoAtlasRow == 23);
     }
 
     std::cout << "integrations_model_test PASSED\n";

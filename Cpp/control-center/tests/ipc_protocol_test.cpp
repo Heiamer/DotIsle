@@ -6,8 +6,37 @@
 int main() {
     using namespace dotisle::cc;
 
-    // 1. Pipe name resolution & Windows path formatting
+    // 1. Pipe name resolution, validation & Windows path formatting
+    CC_CHECK(isValidPipeName(kDefaultSettingsPipeName));
+    CC_CHECK(isValidPipeName("LyricIsland.Settings.test.42"));
+    CC_CHECK(isValidPipeName(std::string(kMaxPipeNameLength, 'a')));
+    CC_CHECK(!isValidPipeName(""));
+    CC_CHECK(!isValidPipeName("."));
+    CC_CHECK(!isValidPipeName(".."));
+    CC_CHECK(!isValidPipeName("LyricIsland..evil"));
+    CC_CHECK(!isValidPipeName(R"(foo\bar)"));
+    CC_CHECK(!isValidPipeName("foo/bar"));
+    CC_CHECK(!isValidPipeName(R"(..\evil)"));
+    CC_CHECK(!isValidPipeName("../evil"));
+    CC_CHECK(!isValidPipeName("pipe with space"));
+    CC_CHECK(!isValidPipeName("pipe\nname"));
+    CC_CHECK(!isValidPipeName("pipe\rname"));
+    CC_CHECK(!isValidPipeName("pipe\tname"));
+    CC_CHECK(!isValidPipeName(std::string("pipe\0evil", 9)));
+    CC_CHECK(!isValidPipeName("pipe\x1fname"));
+    CC_CHECK(!isValidPipeName("pipe\x7fname"));
+    CC_CHECK(!isValidPipeName(std::string(kMaxPipeNameLength + 1, 'a')));
+
     CC_CHECK(resolvePipeName("LyricIsland.Settings.test.42") == "LyricIsland.Settings.test.42");
+    CC_CHECK(resolvePipeName(R"(..\evil)") == kDefaultSettingsPipeName);
+    CC_CHECK(resolvePipeName("../evil") == kDefaultSettingsPipeName);
+    CC_CHECK(resolvePipeName("foo\\bar") == kDefaultSettingsPipeName);
+    CC_CHECK(resolvePipeName("foo/bar") == kDefaultSettingsPipeName);
+    CC_CHECK(resolvePipeName("a..b") == kDefaultSettingsPipeName);
+    CC_CHECK(resolvePipeName("bad\npipe") == kDefaultSettingsPipeName);
+    CC_CHECK(resolvePipeName(std::string(kMaxPipeNameLength + 1, 'x')) == kDefaultSettingsPipeName);
+    CC_CHECK(IpcClient(R"(..\evil)").pipeName() == kDefaultSettingsPipeName);
+    CC_CHECK(IpcClient("LyricIsland.Settings.test.77").pipeName() == "LyricIsland.Settings.test.77");
     CC_CHECK(buildWindowsPipePath("LyricIsland.Native.Settings.v1") == R"(\\.\pipe\LyricIsland.Native.Settings.v1)");
 
     // 2. v1 request encoding (newline-delimited JSON)

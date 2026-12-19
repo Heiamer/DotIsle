@@ -1,12 +1,16 @@
 #include "host.h"
 #include "media.h"
 #include "model.h"
+#include "pipe_name.h"
 #include <shellapi.h>
+#include <sddl.h>
 #include <roapi.h>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <memory>
+#include <vector>
 #include <winrt/Windows.Data.Json.h>
 
 namespace island {
@@ -176,11 +180,63 @@ std::string handleSettingsRequest(const Settings& server, Model& model, std::str
     return winrt::to_string(state.Stringify()) + "\n";
 }
 
+struct LocalFreeDeleter {
+    void operator()(void* ptr) const noexcept {
+        if (ptr) LocalFree(ptr);
+    }
+};
+
+struct OwnerOnlySecurityAttributes {
+    SECURITY_ATTRIBUTES attributes{};
+    std::unique_ptr<void, LocalFreeDeleter> descriptor;
+
+    SECURITY_ATTRIBUTES* get() noexcept { return descriptor ? &attributes : nullptr; }
+};
+
+static bool buildOwnerOnlyPipeSecurity(OwnerOnlySecurityAttributes& out) {
+    UniqueHandle token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, token.put())) return false;
+
+    DWORD needed = 0;
+    GetTokenInformation(token.get(), TokenUser, nullptr, 0, &needed);
+    if (needed == 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER) return false;
+
+    std::vector<BYTE> buffer(needed);
+    if (!GetTokenInformation(token.get(), TokenUser, buffer.data(), needed, &needed)) return false;
+
+    const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(buffer.data());
+    if (!tokenUser || !tokenUser->User.Sid) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return false;
+    }
+
+    LPWSTR rawSid = nullptr;
+    if (!ConvertSidToStringSidW(tokenUser->User.Sid, &rawSid) || !rawSid) return false;
+    std::unique_ptr<wchar_t, LocalFreeDeleter> sidString(rawSid);
+
+    // Protected DACL granting GENERIC_READ | GENERIC_WRITE exclusively to the current user SID.
+    const std::wstring sddl = std::wstring(L"D:P(A;;GRGW;;;") + sidString.get() + L")";
+    PSECURITY_DESCRIPTOR rawSd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &rawSd, nullptr) ||
+        !rawSd) {
+        return false;
+    }
+
+    out.descriptor.reset(rawSd);
+    out.attributes.nLength = sizeof(SECURITY_ATTRIBUTES);
+    out.attributes.lpSecurityDescriptor = out.descriptor.get();
+    out.attributes.bInheritHandle = FALSE;
+    return true;
+}
+
 static void serve(Settings& server, HWND window, std::promise<void>& started) {
     const auto path = L"\\\\.\\pipe\\" + server.name;
-    UniqueHandle pipe(CreateNamedPipeW(
-        path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, nullptr));
+    OwnerOnlySecurityAttributes pipeSecurity;
+    if (!buildOwnerOnlyPipeSecurity(pipeSecurity)) winrt::throw_last_error();
+    UniqueHandle pipe(CreateNamedPipeW(path.c_str(),
+                                       PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                       PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
+                                       65536, 65536, 0, pipeSecurity.get()));
     if (!pipe) winrt::throw_last_error();
     UniqueHandle ready(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     if (!ready) winrt::throw_last_error();
@@ -314,10 +370,10 @@ bool Settings::sendPaths(std::wstring command, std::vector<std::wstring> paths, 
 bool consent(const Path& data);
 
 bool Settings::start(HWND window, bool standalone) {
-    name = environment(L"LYRICISLAND_TEST_PIPE");
-    if (name.empty())
-        name = standalone ? L"LyricIsland.Settings.test.cpp." + std::to_wstring(GetCurrentProcessId())
-                          : L"LyricIsland.Native.Settings.v1";
+    const std::wstring defaultName = standalone
+                                         ? L"LyricIsland.Settings.test.cpp." + std::to_wstring(GetCurrentProcessId())
+                                         : std::wstring(kDefaultSettingsPipeName);
+    name = resolvePipeName(environment(L"LYRICISLAND_TEST_PIPE"), defaultName);
     std::wstring key = name.starts_with(L"LyricIsland.Settings.test.") ? L"Local.LyricIsland.Native.Test." + name
                                                                        : L"Local.LyricIsland.Native.Vello.v3";
     HANDLE createdMutex = CreateMutexW(nullptr, FALSE, key.c_str());

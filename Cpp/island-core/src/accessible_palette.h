@@ -199,52 +199,95 @@ struct IslandTokens {
     uint32_t metricCpu = 0x5ce1f5u; // 5.39:1 even dimmed 75% on LightField-on-white
     uint32_t metricGpu = 0xb4c2ffu; // Replaces #6366f1 (4.90:1 even dimmed 75% on LightField-on-white)
     uint32_t metricRam = 0x93c5fdu; // 4.74:1 even dimmed 75% on LightField-on-white
+
+    // Semantic activity & quota accent tokens (dark #0C0C0E / LightField / light #F5F5F7 / High Contrast).
+    uint32_t accentAmber = 0xffb340u;       // 10.96:1 on #0C0C0E, 6.77:1 on LightField-over-white
+    uint32_t accentSky = 0x64caffu;         // 10.64:1 on #0C0C0E, 6.58:1 on LightField-over-white
+    uint32_t accentMint = 0x52e5afu;        // 12.27:1 on #0C0C0E, 7.59:1 on LightField-over-white
+    uint32_t accentLilac = 0xc3a6ffu;       // 9.51:1 on #0C0C0E, 5.88:1 on LightField-over-white
+    uint32_t quotaHour = 0x4da3ffu;         // 7.44:1 on #0C0C0E, 4.60:1 on LightField-over-white
+    uint32_t quotaWeek = 0xc084fcu;         // 7.40:1 on #0C0C0E, 4.57:1 on LightField-over-white
+    uint32_t accentMuted = 0xcbd5e1u;       // 13.16:1 on #0C0C0E, 8.14:1 on LightField-over-white
+    uint32_t quotaFallbackText = 0xd3c6ffu; // 10.89:1 on #0C0C0E, 6.73:1 on LightField-over-white
 };
 
-inline IslandTokens islandTokens(const HighContrastPalette& hc) noexcept {
+inline IslandTokens islandTokens(const HighContrastPalette& hc, bool light = false) noexcept {
     IslandTokens t{};
-    if (!hc.active) return t;
-    t.highContrast = true;
-    t.surfaceBg = hc.windowBg;
-    t.surfaceBorder = hc.border;
-    t.surfaceBorderAlpha = 1.0f;
+    if (hc.active) {
+        t.highContrast = true;
+        t.surfaceBg = hc.windowBg;
+        t.surfaceBorder = hc.border;
+        t.surfaceBorderAlpha = 1.0f;
 
-    t.textPrimary = hc.windowText;
-    t.textSecondary = hc.windowText;
-    t.textMuted = hc.windowText;
-    t.artistTextAlpha = 1.0f;
-    t.timestampAlpha = 1.0f;
-    t.stripSecondaryAlpha = 1.0f;
+        t.textPrimary = hc.windowText;
+        t.textSecondary = hc.windowText;
+        t.textMuted = hc.windowText;
+        t.artistTextAlpha = 1.0f;
+        t.timestampAlpha = 1.0f;
+        t.stripSecondaryAlpha = 1.0f;
 
-    t.primaryBtnBg = hc.highlightBg;
-    t.primaryBtnHoverBg = hc.highlightBg;
-    t.primaryBtnPressedBg = hc.highlightBg;
-    t.primaryBtnText = hc.highlightText;
+        t.primaryBtnBg = hc.highlightBg;
+        t.primaryBtnHoverBg = hc.highlightBg;
+        t.primaryBtnPressedBg = hc.highlightBg;
+        t.primaryBtnText = hc.highlightText;
 
-    t.secondaryBtnBg = hc.buttonBg;
-    t.secondaryBtnAlpha = 1.0f;
-    t.secondaryBtnHoverAlpha = 1.0f;
-    t.secondaryBtnPressedAlpha = 1.0f;
-    t.secondaryBtnText = hc.buttonText;
-    t.secondaryBtnBorder = hc.border;
-    t.secondaryBtnBorderAlpha = 1.0f;
+        t.secondaryBtnBg = hc.buttonBg;
+        t.secondaryBtnAlpha = 1.0f;
+        t.secondaryBtnHoverAlpha = 1.0f;
+        t.secondaryBtnPressedAlpha = 1.0f;
+        t.secondaryBtnText = hc.buttonText;
+        t.secondaryBtnBorder = hc.border;
+        t.secondaryBtnBorderAlpha = 1.0f;
 
-    t.trackUnfilled = hc.border;
-    t.trackUnfilledAlpha = 1.0f;
-    t.trackUnfilledHoverAlpha = 1.0f;
-    t.trackFilled = hc.highlightBg;
+        t.trackUnfilled = hc.border;
+        t.trackUnfilledAlpha = 1.0f;
+        t.trackUnfilledHoverAlpha = 1.0f;
+        t.trackFilled = hc.highlightBg;
 
-    t.sessionPillBg = hc.buttonBg;
-    t.sessionPillBgAlpha = 1.0f;
-    t.sessionPillBgHoverAlpha = 1.0f;
-    t.sessionPillBorder = hc.border;
-    t.sessionPillBorderAlpha = 1.0f;
-    t.sessionPillBorderHoverAlpha = 1.0f;
-    t.sessionPillText = hc.buttonText;
+        t.sessionPillBg = hc.buttonBg;
+        t.sessionPillBgAlpha = 1.0f;
+        t.sessionPillBgHoverAlpha = 1.0f;
+        t.sessionPillBorder = hc.border;
+        t.sessionPillBorderAlpha = 1.0f;
+        t.sessionPillBorderHoverAlpha = 1.0f;
+        t.sessionPillText = hc.buttonText;
 
-    t.metricCpu = hc.highlightBg;
-    t.metricGpu = hc.highlightBg;
-    t.metricRam = hc.highlightBg;
+        t.metricCpu = hc.highlightBg;
+        t.metricGpu = hc.highlightBg;
+        t.metricRam = hc.highlightBg;
+
+        t.accentAmber = hc.highlightBg;
+        t.accentSky = hc.highlightBg;
+        t.accentMint = hc.highlightBg;
+        t.accentLilac = hc.highlightBg;
+        t.quotaHour = hc.highlightBg;
+        t.quotaWeek = hc.highlightBg;
+        t.accentMuted = hc.windowText;
+        t.quotaFallbackText = hc.windowText;
+        return t;
+    }
+
+    if (light) {
+        t.surfaceBg = 0xf5f5f7u;
+        t.surfaceBorder = 0x4b5563u;
+        t.surfaceBorderAlpha = 0.72f;
+        t.textPrimary = 0x0f172au;
+        t.textSecondary = 0x334155u;
+        t.textMuted = 0x4b5563u;
+        t.trackUnfilled = 0x4b5563u;
+        t.trackUnfilledAlpha = 0.72f; // 3.56:1 on #F5F5F7, 3.73:1 on #FFFFFF
+        t.trackUnfilledHoverAlpha = 0.85f;
+        t.trackFilled = 0x0062ccu;
+
+        t.accentAmber = 0xb45309u;       // 4.61:1 on #F5F5F7, 5.02:1 on #FFFFFF
+        t.accentSky = 0x0369a1u;         // 5.45:1 on #F5F5F7, 5.93:1 on #FFFFFF
+        t.accentMint = 0x157f3du;        // 4.66:1 on #F5F5F7, 5.08:1 on #FFFFFF
+        t.accentLilac = 0x7e22ceu;       // 6.41:1 on #F5F5F7, 6.98:1 on #FFFFFF
+        t.quotaHour = 0x0062ccu;         // 5.33:1 on #F5F5F7, 5.80:1 on #FFFFFF
+        t.quotaWeek = 0x7e22ceu;         // 6.41:1 on #F5F5F7, 6.98:1 on #FFFFFF
+        t.accentMuted = 0x4b5563u;       // 6.94:1 on #F5F5F7, 7.56:1 on #FFFFFF
+        t.quotaFallbackText = 0x323441u; // 11.41:1 on #F5F5F7, 12.42:1 on #FFFFFF
+    }
     return t;
 }
 

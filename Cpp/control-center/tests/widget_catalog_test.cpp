@@ -102,6 +102,70 @@ int main() {
     const auto [brx, bry] = computeSnapPosition(3, "small", 1.0, 1920, 1080);
     CC_CHECK(tlx < brx && tly < bry);
 
+    // 7. DotIsle 5.6.3 per-kind large-size capability & size resolution parity
+    {
+        const std::set<std::string> expectedLarge = {
+            "clock", "calendar", "weather",    "music",   "system",     "systemPro",
+            "todos", "note",     "worldClock", "aiQuota", "photoFrame", "appFolder",
+        };
+        const std::set<std::string> expectedSmallDefault = {
+            "clock", "calendar", "photoFrame", "analogClock", "activityRings", "appFolder", "volumeSlider",
+        };
+        std::size_t largeCount = 0;
+        std::size_t smallDefaultCount = 0;
+        for (const auto& entry : all) {
+            const bool shouldSupportLarge = expectedLarge.count(std::string(entry.kind)) > 0;
+            CC_CHECK(entry.supportsLarge == shouldSupportLarge);
+            CC_CHECK(widgetSupportsLargeSize(entry.kind) == shouldSupportLarge);
+            CC_CHECK(widgetSizeOptionCount(entry.kind) == (shouldSupportLarge ? 3 : 2));
+            if (shouldSupportLarge) {
+                ++largeCount;
+                CC_CHECK(resolveWidgetSizeForKind(entry.kind, "large") == "large");
+                CC_CHECK(resolveWidgetSizeForKind(entry.kind, "4x4") == "large");
+            } else {
+                CC_CHECK(resolveWidgetSizeForKind(entry.kind, "large") == "medium");
+                CC_CHECK(resolveWidgetSizeForKind(entry.kind, "4x4") == "medium");
+            }
+            const bool shouldBeSmall = expectedSmallDefault.count(std::string(entry.kind)) > 0;
+            CC_CHECK((entry.defaultSize == "small") == shouldBeSmall);
+            if (shouldBeSmall) ++smallDefaultCount;
+        }
+        CC_CHECK(largeCount == 12);
+        CC_CHECK(smallDefaultCount == 7);
+
+        // Plugin widgets also support large size (matches desktop_bridge.cpp & pages_widgets.go)
+        CC_CHECK(widgetSupportsLargeSize("plugin"));
+        CC_CHECK(widgetSizeOptionCount("plugin") == 3);
+        CC_CHECK(resolveWidgetSizeForKind("plugin", "large") == "large");
+        CC_CHECK(!widgetSupportsLargeSize("nonexistent_kind"));
+
+        // DesktopWidgetItem resolves unsupported "large" -> "medium" while keeping large-capable kinds
+        JsonValue focusLarge = JsonValue::object();
+        focusLarge.set("id", "w-focus-1");
+        focusLarge.set("kind", "focus");
+        focusLarge.set("size", "large");
+        const auto focusItem = DesktopWidgetItem::fromJson(focusLarge, true);
+        CC_CHECK(focusItem.size == "medium");
+        CC_CHECK(focusItem.toJson().find("size")->asString() == "medium");
+
+        JsonValue clockLarge = JsonValue::object();
+        clockLarge.set("id", "w-clock-1");
+        clockLarge.set("kind", "clock");
+        clockLarge.set("size", "4x4");
+        const auto clockItem = DesktopWidgetItem::fromJson(clockLarge, true);
+        CC_CHECK(clockItem.size == "large");
+        CC_CHECK(clockItem.toJson().find("size")->asString() == "large");
+
+        // Dimensions match island::surface_layout (pitch=88, gap=12)
+        CC_CHECK((widgetSizeDimensions("1x1") == std::pair<int, int>{76, 76}));
+        CC_CHECK((widgetSizeDimensions("2x1") == std::pair<int, int>{164, 76}));
+        CC_CHECK((widgetSizeDimensions("1x2") == std::pair<int, int>{76, 164}));
+        CC_CHECK((widgetSizeDimensions("4x1") == std::pair<int, int>{340, 76}));
+        CC_CHECK((widgetSizeDimensions("small") == std::pair<int, int>{164, 164}));
+        CC_CHECK((widgetSizeDimensions("medium") == std::pair<int, int>{340, 164}));
+        CC_CHECK((widgetSizeDimensions("large") == std::pair<int, int>{340, 340}));
+    }
+
     std::cout << "widget_catalog_test PASSED\n";
     return 0;
 }

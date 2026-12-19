@@ -300,10 +300,15 @@ void UpdaterService::configure(const Path& dir, std::function<void()> onStateCha
     dataDir = dir;
     testEndpoint.clear();
     testPublicKeyHex.clear();
+#if defined(DOTISLE_ENABLE_TEST_HOOKS) && DOTISLE_ENABLE_TEST_HOOKS
     if (endpoint.starts_with(L"http://127.0.0.1:") && updater_sec::isAllowedUpdateUrl(endpoint, true)) {
         testEndpoint = std::move(endpoint);
         if (!pubKeyHex.empty()) testPublicKeyHex = std::move(pubKeyHex);
     }
+#else
+    (void)endpoint;
+    (void)pubKeyHex;
+#endif
     onChanged = std::move(onStateChanged);
 }
 
@@ -350,8 +355,13 @@ Object UpdaterService::releaseNotesReply() const {
 bool UpdaterService::querySource(const std::wstring& source, const std::wstring& channel, ReleaseInfo& out,
                                  std::wstring& err) const {
     std::string body;
+#if defined(DOTISLE_ENABLE_TEST_HOOKS) && DOTISLE_ENABLE_TEST_HOOKS
     const bool allowLocalTestHttp = !testEndpoint.empty();
     auto endpoint = allowLocalTestHttp ? testEndpoint : repoEndpointFor(source, executableDir());
+#else
+    const bool allowLocalTestHttp = false;
+    auto endpoint = repoEndpointFor(source, executableDir());
+#endif
     if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag, nullptr, nullptr, nullptr,
                       allowLocalTestHttp)) {
         // GitHub's anonymous API quota is shared across a public IP. The public
@@ -547,10 +557,12 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
         shaSigUrl = st.shaSigUrl;
         pkgName = st.packageName;
         ver = st.version;
+#if defined(DOTISLE_ENABLE_TEST_HOOKS) && DOTISLE_ENABLE_TEST_HOOKS
         allowLocalTestHttp = !testEndpoint.empty();
         if (allowLocalTestHttp && !testPublicKeyHex.empty()) {
             testPubKeyAscii = updater_sec::wideToAscii(testPublicKeyHex);
         }
+#endif
         cacheDir = dataDir.empty() ? (executableDir() / L"Data" / L"UpdateCache") : (dataDir / L"Cache" / L"Updates");
     }
     if (pkgUrl.empty()) {

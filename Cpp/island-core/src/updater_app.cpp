@@ -1625,6 +1625,7 @@ bool readSmallFile(const fs::path& file, size_t maxBytes, std::string& out) {
 }
 
 std::string testPublicKeyFromEnv() {
+#if defined(DOTISLE_ENABLE_TEST_HOOKS) && DOTISLE_ENABLE_TEST_HOOKS
     wchar_t pipeBuf[256]{};
     const DWORD pipeLen = GetEnvironmentVariableW(L"LYRICISLAND_TEST_PIPE", pipeBuf, ARRAYSIZE(pipeBuf));
     if (pipeLen == 0 || pipeLen >= ARRAYSIZE(pipeBuf)) return {};
@@ -1634,6 +1635,9 @@ std::string testPublicKeyFromEnv() {
     const DWORD keyLen = GetEnvironmentVariableW(L"DOTISLE_TEST_UPDATE_PUBKEY", keyBuf, ARRAYSIZE(keyBuf));
     if (keyLen == 0 || keyLen >= ARRAYSIZE(keyBuf)) return {};
     return island::updater_sec::wideToAscii(std::wstring_view(keyBuf, keyLen));
+#else
+    return {};
+#endif
 }
 
 bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err) {

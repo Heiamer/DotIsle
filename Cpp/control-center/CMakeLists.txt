@@ -89,6 +89,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+  get_filename_component(DOTISLE_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
   foreach(test_name IN ITEMS
       squircle_test
       theme_test
@@ -104,11 +105,12 @@ if(BUILD_TESTING)
       config_backup_test)
     add_executable(${test_name} "tests/${test_name}.cpp")
     target_link_libraries(${test_name} PRIVATE control_center_core)
+    target_compile_definitions(${test_name} PRIVATE DOTISLE_REPO_ROOT="${DOTISLE_REPO_ROOT}")
     if(MSVC)
       target_compile_options(${test_name} PRIVATE /W4)
     else()
       target_compile_options(${test_name} PRIVATE -Wall -Wextra -Wpedantic)
     endif()
-    add_test(NAME ${test_name} COMMAND ${test_name})
+    add_test(NAME ${test_name} COMMAND ${test_name} WORKING_DIRECTORY "${DOTISLE_REPO_ROOT}")
   endforeach()
 endif()
