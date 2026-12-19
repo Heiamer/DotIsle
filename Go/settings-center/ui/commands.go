@@ -1,9 +1,66 @@
 package ui
 
 import (
+	"errors"
+	"os"
+	"strings"
+
+	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
 	"github.com/egoist/mygo"
 )
+
+func friendlyTransportReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	raw := mapUIError("请求", err).Raw
+	lower := strings.ToLower(raw)
+	switch {
+	case strings.Contains(raw, "未连接") || strings.Contains(lower, "not connected") || strings.Contains(lower, "offline"):
+		return "灵动岛未连接"
+	case errors.Is(err, os.ErrDeadlineExceeded) || strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline"):
+		return "请求超时"
+	case strings.Contains(lower, "pipe") || strings.Contains(lower, "eof") || strings.Contains(lower, "closed"):
+		return "连接已中断"
+	default:
+		return "通信异常"
+	}
+}
+
+func friendlyTransportError(name string, err error) string {
+	reason := friendlyTransportReason(err)
+	if name == "aiQuotaRefresh" {
+		switch reason {
+		case "灵动岛未连接":
+			return "刷新失败：灵动岛未连接，请先启动主程序后重试"
+		case "请求超时":
+			return "刷新超时，请稍后重试"
+		default:
+			return "刷新失败，请检查灵动岛连接后重试"
+		}
+	}
+	switch reason {
+	case "灵动岛未连接":
+		return "灵动岛未连接，请先启动主程序后重试"
+	case "请求超时":
+		return "请求超时，请稍后重试"
+	default:
+		return "连接灵动岛失败，请稍后重试"
+	}
+}
+
+func (a *App) inlineTransportError(source, action string, err error) string {
+	ue := mapUIError(action, err)
+	reason := friendlyTransportReason(err)
+	summary := reason
+	if action != "" && reason != "" {
+		summary = action + "：" + reason
+	}
+	logMappedError(source, diagnostics.UserError{Summary: summary, Raw: ue.Raw})
+	a.recordErrorDetail(source, summary, ue.Raw)
+	return reason
+}
 
 // ReportError displays an error from an embedded native module on the UI thread
 // and records it in the persistent error drawer.
@@ -44,8 +101,15 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 	if name == "updateDownload" {
 		a.updateDownloading = false
 	}
+	if name == "aiQuotaRefresh" {
+		a.quotaRefreshing = false
+	}
 	if err != nil {
-		a.reportMappedError("指令 "+name, "请求", err)
+		ue := mapUIError("请求", err)
+		summary := friendlyTransportError(name, err)
+		logMappedError("指令 "+name, diagnostics.UserError{Summary: summary, Raw: ue.Raw})
+		a.recordErrorDetail("指令 "+name, summary, ue.Raw)
+		a.pushToast(summary)
 		return false
 	}
 	if reply["success"] != true {
@@ -61,6 +125,8 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		a.pushToast(stateString(reply, "插件操作已提交", "message"))
 	case "pluginInstall":
 		a.pushToast("插件已导入")
+	case "aiQuotaRefresh":
+		a.pushToast("AI 额度已刷新")
 	case "aiQuotaSourceTrigger":
 		a.pushToast(stateString(reply, "余额检测方式已保存", "message"))
 	case "updateReview":
