@@ -40,7 +40,7 @@ struct Frame {
     int inboxScroll = 0, inboxHoverRow = -1;
     bool inboxHoverDismiss = false;
     int aiSessionScroll = 0, aiSessionHoverRow = -1;
-    bool aiSessionHoverDismiss = false;
+    ActivityLayout::AiSessionRowAction aiSessionHoverAction = ActivityLayout::AiSessionRowAction::none;
     int clipboardScroll = 0, clipboardHoverRow = -1, clipboardSelectedRow = -1;
     bool clipboardSearchActive = false;
     std::wstring clipboardQuery;

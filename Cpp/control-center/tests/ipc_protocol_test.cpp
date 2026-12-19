@@ -222,6 +222,20 @@ int main() {
 
         parsed = parseJson(encodeAiSessionListRequest());
         CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiSessionList");
+
+        parsed = parseJson(encodeAiSessionApprovalDecisionRequest("sess-1", "ap-9", "approve", "ok-from-cc"));
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiSessionApprovalDecision");
+        CC_CHECK(parsed->find("value")->find("sessionId")->asString() == "sess-1");
+        CC_CHECK(parsed->find("value")->find("approvalId")->asString() == "ap-9");
+        CC_CHECK(parsed->find("value")->find("decision")->asString() == "approve");
+        CC_CHECK(parsed->find("value")->find("reason")->asString() == "ok-from-cc");
+
+        parsed = parseJson(encodeAiSessionApprovalDecisionRequest("sess-2", "ap-10", "reject"));
+        CC_CHECK(parsed.has_value() && parsed->find("value")->find("decision")->asString() == "reject");
+
+        parsed = parseJson(encodeAiSessionFocusWindowRequest("sess-1"));
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiSessionFocusWindow");
+        CC_CHECK(parsed->find("value")->find("sessionId")->asString() == "sess-1");
     }
 
     // 7. Phase 4 state snapshot parsing (notifications, inbox, hydration, aiQuota, aiSessions)
@@ -302,7 +316,19 @@ int main() {
                         },
                         "acknowledged": false,
                         "pid": 1234,
-                        "approvalId": "ap-9"
+                        "approvalId": "ap-9",
+                        "approvalPrompt": "允许执行测试？",
+                        "approvalCommand": "ctest --output-on-failure",
+                        "workingDir": "D:\\Projects\\DotIsle"
+                    }
+                ],
+                "recentApprovals": [
+                    {
+                        "sessionId": "sess-ipc-0",
+                        "approvalId": "ap-8",
+                        "decision": "approve",
+                        "reason": "ok",
+                        "decidedAtMs": 1700009000100
                     }
                 ]
             }
@@ -331,6 +357,11 @@ int main() {
         CC_CHECK(live.aiSessions[0].id == "sess-ipc-1");
         CC_CHECK(live.aiSessions[0].quotaRemainingPct == 42);
         CC_CHECK(live.aiSessions[0].approvalId == "ap-9");
+        CC_CHECK(live.aiSessions[0].approvalCommand == "ctest --output-on-failure");
+        CC_CHECK(live.aiSessions[0].workingDir == "D:\\Projects\\DotIsle");
+        CC_CHECK(live.aiSessionRecentApprovals.size() == 1);
+        CC_CHECK(live.aiSessionRecentApprovals[0].approvalId == "ap-8");
+        CC_CHECK(live.aiSessionRecentApprovals[0].decision == "approve");
     }
 
     // 8. Phase 5 System, Hotkeys & Software Update IPC encoders and state snapshot parsing

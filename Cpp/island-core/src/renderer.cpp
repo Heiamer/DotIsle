@@ -2183,14 +2183,16 @@ struct Renderer::Resources {
             return;
         }
 
-        // ============ 5B. 实时 AI 会话追踪展开卡（含 Token/额度联动与已读/忽略） ============
+        // ============ 5B. 实时 AI 会话追踪展开卡（含交互式审批回写、一键回跳窗口与额度联动） ============
         if (card.card == Card::aiSession) {
             if (ea > 0.05f) {
                 std::wstring hdr = L"AI 会话 · " + std::to_wstring(card.aiSessionActiveCount) + L" 活跃";
                 if (card.aiSessionApprovalCount > 0) {
                     hdr += L" · " + std::to_wstring(card.aiSessionApprovalCount) + L" 待确认";
                 }
-                if (!card.aiSessionTokenBadge.empty() && card.aiSessionTokenBadge != L"0 tok") {
+                if (!card.aiSessionFeedback.empty()) {
+                    hdr += L" · " + card.aiSessionFeedback;
+                } else if (!card.aiSessionTokenBadge.empty() && card.aiSessionTokenBadge != L"0 tok") {
                     hdr += L" · " + card.aiSessionTokenBadge;
                 }
                 drawCachedText(65, hdr, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, w - 64.f, 20.f,
@@ -2209,12 +2211,20 @@ struct Renderer::Resources {
                     int visible = std::min(3, total - start);
                     for (int row = 0; row < visible; ++row) {
                         const auto& item = card.aiSessionRows[static_cast<size_t>(start + row)];
-                        float ry = 38.f + static_cast<float>(row) * 32.f;
-                        bool hot = frame.aiSessionHoverRow == row;
-                        ink->SetColor(ColorF(0xffffffu));
-                        ink->SetOpacity((hot ? 0.13f : 0.065f) * ea);
-                        dc->FillRoundedRectangle(RoundedRect(RectF(18.f, ry, w - 18.f, ry + 29.f), 9.f, 9.f),
-                                                 ink.Get());
+                        const auto geom =
+                            ActivityLayout::aiSessionRowGeometry(w, row, item.awaitingApproval, item.canFocus);
+                        const float ry = geom.rowBox.top;
+                        const bool hot = frame.aiSessionHoverRow == row;
+                        const auto hotAction =
+                            hot ? frame.aiSessionHoverAction : ActivityLayout::AiSessionRowAction::none;
+
+                        ink->SetColor(ColorF(item.awaitingApproval ? 0xf59e0bu : 0xffffffu));
+                        ink->SetOpacity((item.awaitingApproval ? (hot ? 0.16f : 0.10f) : (hot ? 0.13f : 0.065f)) * ea);
+                        dc->FillRoundedRectangle(
+                            RoundedRect(RectF(geom.rowBox.left, geom.rowBox.top, geom.rowBox.left + geom.rowBox.width,
+                                              geom.rowBox.top + geom.rowBox.height),
+                                        9.f, 9.f),
+                            ink.Get());
 
                         unsigned stColor = 0x38bdf8u;
                         if (item.status == L"awaiting_approval")
@@ -2230,39 +2240,61 @@ struct Renderer::Resources {
                         dc->FillEllipse(Ellipse(Point2F(29.f, ry + 14.5f), 3.8f, 3.8f), ink.Get());
 
                         std::wstring leftTitle = item.title.empty() ? item.source : item.title;
-                        if (!item.stage.empty()) leftTitle += L" · " + item.stage;
-                        drawCachedText(67u + static_cast<unsigned>(row) * 3u, leftTitle, 11.5f,
+                        if (!item.awaitingApproval && !item.stage.empty()) leftTitle += L" · " + item.stage;
+                        drawCachedText(67u + static_cast<unsigned>(row) * 2u, leftTitle, 11.2f,
                                        item.unread ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, 40.f,
-                                       ry + 2.f, std::max(40.f, w - 178.f), 15.f, DWRITE_TEXT_ALIGNMENT_LEADING,
-                                       0xffffffu, ea);
+                                       ry + 2.f, geom.textMaxWidth, 14.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
 
-                        std::wstring sub = item.source;
-                        if (!item.model.empty()) sub += L" · " + item.model;
-                        if (!item.tokenSummary.empty() && item.tokenSummary != L"0 tok")
-                            sub += L" · " + item.tokenSummary;
-                        if (!item.quotaSummary.empty()) sub += L" · " + item.quotaSummary;
-                        drawCachedText(68u + static_cast<unsigned>(row) * 3u, sub, 9.5f, DWRITE_FONT_WEIGHT_NORMAL,
-                                       40.f, ry + 16.f, std::max(40.f, w - 178.f), 12.f, DWRITE_TEXT_ALIGNMENT_LEADING,
-                                       pal.textMuted, ea);
-
-                        std::wstring rightMeta = item.elapsedText;
-                        if (item.progress >= 0.f) {
-                            rightMeta = std::format(L"{:.0f}% · {}", item.progress, item.elapsedText);
+                        std::wstring sub;
+                        if (item.awaitingApproval) {
+                            if (!item.approvalCommand.empty()) {
+                                sub = L"待审批: " + item.approvalCommand;
+                            } else if (!item.approvalPrompt.empty()) {
+                                sub = item.approvalPrompt;
+                            } else if (!item.stage.empty()) {
+                                sub = item.stage;
+                            } else {
+                                sub = item.source + L" · 等待确认";
+                            }
+                        } else {
+                            sub = item.source;
+                            if (!item.model.empty()) sub += L" · " + item.model;
+                            if (!item.elapsedText.empty()) sub += L" · " + item.elapsedText;
+                            if (!item.tokenSummary.empty() && item.tokenSummary != L"0 tok")
+                                sub += L" · " + item.tokenSummary;
+                            if (!item.quotaSummary.empty()) sub += L" · " + item.quotaSummary;
                         }
-                        drawCachedText(69u + static_cast<unsigned>(row) * 3u, rightMeta, 10.5f,
-                                       DWRITE_FONT_WEIGHT_MEDIUM, w - 134.f, ry + 6.f, 88.f, 16.f,
-                                       DWRITE_TEXT_ALIGNMENT_TRAILING, stColor, ea, true);
+                        drawCachedText(68u + static_cast<unsigned>(row) * 2u, sub, 9.3f, DWRITE_FONT_WEIGHT_NORMAL,
+                                       40.f, ry + 16.f, geom.textMaxWidth, 12.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                       item.awaitingApproval ? 0xfde68au : pal.textMuted, ea);
 
-                        auto dbox = ActivityLayout::aiSessionRowDismissBox(w, row);
-                        ink->SetColor(ColorF(hot && frame.aiSessionHoverDismiss ? 0xef4444u : 0xffffffu));
-                        ink->SetOpacity((hot && frame.aiSessionHoverDismiss ? 0.30f : 0.12f) * ea);
-                        dc->FillRoundedRectangle(
-                            RoundedRect(RectF(dbox.left, dbox.top, dbox.left + dbox.width, dbox.top + dbox.height), 6.f,
-                                        6.f),
-                            ink.Get());
-                        drawCachedText(76u + static_cast<unsigned>(row), L"×", 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                       dbox.left, dbox.top, dbox.width, dbox.height, DWRITE_TEXT_ALIGNMENT_CENTER,
-                                       0xffffffu, ea);
+                        auto drawRowBtn = [&](const Box& b, unsigned slot, const wchar_t* lbl, unsigned baseRgb,
+                                              bool isHot) {
+                            if (b.width <= 0.f || b.height <= 0.f) return;
+                            ink->SetColor(ColorF(baseRgb));
+                            ink->SetOpacity((isHot ? 0.42f : 0.22f) * ea);
+                            dc->FillRoundedRectangle(
+                                RoundedRect(RectF(b.left, b.top, b.left + b.width, b.top + b.height), 6.f, 6.f),
+                                ink.Get());
+                            drawCachedText(slot, lbl, 9.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD, b.left, b.top, b.width,
+                                           b.height, DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, ea);
+                        };
+
+                        if (item.awaitingApproval) {
+                            drawRowBtn(geom.approveBox, 73u + static_cast<unsigned>(row), L"批准", 0x22c55eu,
+                                       hotAction == ActivityLayout::AiSessionRowAction::approve);
+                            drawRowBtn(geom.rejectBox, 76u + static_cast<unsigned>(row), L"拒绝", 0xef4444u,
+                                       hotAction == ActivityLayout::AiSessionRowAction::reject);
+                        }
+                        if (item.canFocus) {
+                            drawRowBtn(geom.focusBox, 84u + static_cast<unsigned>(row), L"回跳", 0x38bdf8u,
+                                       hotAction == ActivityLayout::AiSessionRowAction::focus);
+                        }
+                        if (geom.dismissBox.width > 0.f) {
+                            drawRowBtn(geom.dismissBox, 87u + static_cast<unsigned>(row), L"×",
+                                       hotAction == ActivityLayout::AiSessionRowAction::dismiss ? 0xef4444u : 0xffffffu,
+                                       hotAction == ActivityLayout::AiSessionRowAction::dismiss);
+                        }
                     }
                 }
 

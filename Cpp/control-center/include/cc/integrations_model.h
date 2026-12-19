@@ -93,8 +93,26 @@ struct AiSessionItem {
     std::uint32_t pid = 0;
     std::uint64_t hwnd = 0;
     std::string approvalId;
+    std::string approvalPrompt;
+    std::string approvalCommand;
+    std::string workingDir;
+
+    [[nodiscard]] bool canFocusWindow() const noexcept {
+        return hwnd != 0 || pid != 0 || !workingDir.empty() || !workspace.empty() || !title.empty();
+    }
 
     static AiSessionItem fromJson(const JsonValue& obj);
+};
+
+struct AiApprovalRecord {
+    std::string sessionId;
+    std::string approvalId;
+    std::string decision; // "approve" | "reject"
+    std::string reason;
+    std::int64_t decidedAtMs = 0;
+    std::string decisionFile;
+
+    static AiApprovalRecord fromJson(const JsonValue& obj);
 };
 
 struct ReminderPluginConfig {

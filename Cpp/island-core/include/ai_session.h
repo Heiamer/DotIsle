@@ -4,7 +4,9 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -130,6 +132,92 @@ struct ProviderUsageSummary {
     LinkedQuota quota{};
 };
 
+/// 审批决策记录（用于回写落盘与快照展示）。
+struct ApprovalRecord {
+    std::string sessionId;
+    std::string approvalId;
+    std::string decision; // "approve" | "reject"
+    std::string reason;
+    int64_t decidedAtMs = 0;
+    std::string decisionFilePath;
+
+    bool operator==(const ApprovalRecord&) const = default;
+};
+
+/// 审批决策提交结果。
+struct ApprovalDecisionResult {
+    bool success = false;
+    std::string error;
+    std::string decisionFilePath;
+    ApprovalRecord record{};
+};
+
+/// 窗口回跳匹配策略。
+enum class WindowFocusMatch {
+    None = 0,
+    Hwnd = 1,
+    Pid = 2,
+    ParentPid = 3,
+    Title = 4,
+};
+
+/// 窗口回跳请求（解耦平台 HWND/PID 实现）。
+struct WindowFocusRequest {
+    std::string sessionId;
+    uint32_t pid = 0;
+    uint64_t hwnd = 0;
+    std::string workingDir;
+    std::string workspace;
+    std::string title;
+    std::string source;
+};
+
+/// 窗口回跳结构化结果。
+struct WindowFocusResult {
+    bool success = false;
+    WindowFocusMatch matchedBy = WindowFocusMatch::None;
+    uint64_t focusedHwnd = 0;
+    uint32_t focusedPid = 0;
+    std::string matchedTitle;
+    std::string error;
+};
+
+/// 纯虚窗口回跳适配器接口（供 Windows Win32 宿主实现与跨平台单测 mock）。
+class IWindowFocusAdapter {
+public:
+    virtual ~IWindowFocusAdapter() = default;
+    [[nodiscard]] virtual WindowFocusResult focusWindow(const WindowFocusRequest& request) = 0;
+};
+
+/// 供多级回溯聚焦适配器消费的系统窗口探针接口（便于跨平台单测完整验证回溯顺序）。
+struct WindowCandidateInfo {
+    uint64_t hwnd = 0;
+    uint32_t pid = 0;
+    bool visible = false;
+    bool minimized = false;
+    std::string title;
+    std::string processName;
+};
+
+class IWindowSystemProbe {
+public:
+    virtual ~IWindowSystemProbe() = default;
+    [[nodiscard]] virtual std::optional<WindowCandidateInfo> inspectHwnd(uint64_t hwnd) const = 0;
+    [[nodiscard]] virtual std::vector<WindowCandidateInfo> enumerateTopLevelWindows() const = 0;
+    [[nodiscard]] virtual uint32_t queryParentPid(uint32_t pid) const = 0;
+    [[nodiscard]] virtual bool activateWindow(uint64_t hwnd, bool restoreIfMinimized, std::string& outError) = 0;
+};
+
+/// 多级精准匹配窗口聚焦适配器（hwnd -> pid -> parent_pid 链 -> workingDir/title 标题匹配）。
+class CascadingWindowFocusAdapter final : public IWindowFocusAdapter {
+public:
+    explicit CascadingWindowFocusAdapter(std::shared_ptr<IWindowSystemProbe> probe);
+    [[nodiscard]] WindowFocusResult focusWindow(const WindowFocusRequest& request) override;
+
+private:
+    std::shared_ptr<IWindowSystemProbe> probe_;
+};
+
 /// 统一的 AI 会话 + 额度联动快照。
 struct UnifiedSnapshot {
     std::vector<Session> sessions; // 已按优先级排序的可见会话
@@ -139,6 +227,7 @@ struct UnifiedSnapshot {
     uint64_t totalInputTokens = 0;
     uint64_t totalOutputTokens = 0;
     std::vector<ProviderUsageSummary> providerUsage;
+    std::vector<ApprovalRecord> recentApprovals;
 };
 
 /// 多源本地目录扫描路径（由宿主层注入，避免核心引擎直接依赖环境变量）。
@@ -149,7 +238,7 @@ struct ScanPaths {
     std::filesystem::path geminiDir; // 如 %USERPROFILE%/.gemini
 };
 
-/// 预留给 2B 的事件与交互回调接口。
+/// 2B 事件与交互回调接口。
 struct SessionCallbacks {
     std::function<void(const StatusTransitionEvent&)> onTransition;
     std::function<bool(std::string_view sessionId, std::string_view approvalId, bool approved, std::string_view note)>
@@ -164,10 +253,14 @@ struct SessionCallbacks {
 [[nodiscard]] SessionStatus statusFromString(std::string_view text) noexcept;
 [[nodiscard]] std::string_view statusLabelZh(SessionStatus status) noexcept;
 [[nodiscard]] std::string_view originToString(SessionOrigin origin) noexcept;
+[[nodiscard]] std::string_view windowFocusMatchToString(WindowFocusMatch match) noexcept;
+[[nodiscard]] std::string sanitizeApprovalId(std::string_view approvalId);
+[[nodiscard]] std::string formatApprovalDecisionJson(const ApprovalRecord& record);
 [[nodiscard]] std::string inferProvider(std::string_view source, std::string_view model);
 [[nodiscard]] std::string formatDurationShort(int64_t seconds);
 [[nodiscard]] std::string formatTokenCount(uint64_t inputTokens, uint64_t outputTokens);
 [[nodiscard]] int statusPriority(SessionStatus status, bool acknowledged) noexcept;
+[[nodiscard]] bool canSessionFocusWindow(const Session& session) noexcept;
 
 // ---------- 多源解析器（纯函数，可直接单元测试） ----------
 
@@ -199,6 +292,13 @@ public:
 
     void setCallbacks(SessionCallbacks callbacks);
 
+    /// 设置审批决策原子落盘目录（如 <Data>/ai-sessions/decisions）。
+    void setDecisionDirectory(std::filesystem::path dir);
+    [[nodiscard]] const std::filesystem::path& decisionDirectory() const noexcept { return decisionDir_; }
+
+    /// 注入平台窗口聚焦适配器（Windows 宿主页使用 Win32 实现，单测可注入 mock）。
+    void setWindowFocusAdapter(std::shared_ptr<IWindowFocusAdapter> adapter);
+
     /// 插入或更新会话（用于 IPC 上报与各源采集）。返回是否产生实质变化。
     bool upsert(Session session, int64_t nowSec);
 
@@ -223,11 +323,23 @@ public:
     /// 取出并清空待发送的状态变更提醒事件。
     [[nodiscard]] std::vector<StatusTransitionEvent> drainTransitions();
 
-    /// 2B 预留：触发审批回写回调。
+    /// 2B：提交审批决策（校验状态/防重放、原子写入决策文件、触发回调并更新会话状态）。
+    [[nodiscard]] ApprovalDecisionResult submitApprovalDecisionDetailed(std::string_view sessionId,
+                                                                        std::string_view approvalId, bool approved,
+                                                                        std::string_view reason = {},
+                                                                        int64_t nowMs = 0);
+
+    /// 2B 兼容简写：提交审批决策。
     bool submitApprovalDecision(std::string_view sessionId, bool approved, std::string_view note = {});
 
-    /// 2B 预留：请求回跳至会话所属终端/IDE 窗口。
+    /// 2B：请求回跳至会话所属终端/IDE 窗口，返回结构化命中策略与错误原因。
+    [[nodiscard]] WindowFocusResult requestFocusWindowDetailed(std::string_view sessionId) const;
+
+    /// 2B 兼容简写：请求回跳至会话所属终端/IDE 窗口。
     bool requestFocusWindow(std::string_view sessionId) const;
+
+    /// 最近审批记录（按时间倒序，最多保留 20 条）。
+    [[nodiscard]] const std::vector<ApprovalRecord>& recentApprovals() const noexcept { return recentApprovals_; }
 
     /// 构建融合 AI 额度与 Token 用量的统一快照。
     [[nodiscard]] UnifiedSnapshot buildUnifiedSnapshot(const std::vector<QuotaSummaryInput>& quotaInputs,
@@ -246,8 +358,12 @@ private:
 
     MonitorConfig config_{};
     SessionCallbacks callbacks_{};
+    std::filesystem::path decisionDir_;
+    std::shared_ptr<IWindowFocusAdapter> windowFocusAdapter_;
     std::map<std::string, Session, std::less<>> sessions_;
     std::vector<StatusTransitionEvent> pendingTransitions_;
+    std::vector<ApprovalRecord> recentApprovals_;
+    std::set<std::string, std::less<>> consumedApprovalIds_;
     std::map<std::string, FileStamp, std::less<>> fileStamps_;
     std::map<std::string, std::vector<std::string>, std::less<>> fileSessionIds_;
     uint64_t revision_ = 1;

@@ -830,6 +830,62 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         emitExtensionCommand("aiSessionAck", payload);
         return true;
     }
+    if (item.id.starts_with("btn_ai_session_approve_")) {
+        const std::string sid = item.id.substr(std::string_view("btn_ai_session_approve_").size());
+        std::string apprId;
+        for (auto& sess : state_.live.aiSessions) {
+            if (sess.id == sid) {
+                apprId = sess.approvalId;
+                sess.status = "running";
+                sess.stage = "已批准继续执行";
+                sess.acknowledged = true;
+                sess.approvalId.clear();
+                sess.approvalCommand.clear();
+                sess.approvalPrompt.clear();
+                break;
+            }
+        }
+        state_.live.aiSessionApprovalCount = std::max(0, state_.live.aiSessionApprovalCount - 1);
+        state_.live.aiSessionFeedback = "已提交批准决策 · " + sid;
+        JsonValue payload = JsonValue::object();
+        payload.set("sessionId", sid);
+        if (!apprId.empty()) payload.set("approvalId", apprId);
+        payload.set("decision", "approve");
+        emitExtensionCommand("aiSessionApprovalDecision", payload);
+        return true;
+    }
+    if (item.id.starts_with("btn_ai_session_reject_")) {
+        const std::string sid = item.id.substr(std::string_view("btn_ai_session_reject_").size());
+        std::string apprId;
+        for (auto& sess : state_.live.aiSessions) {
+            if (sess.id == sid) {
+                apprId = sess.approvalId;
+                sess.status = "failed";
+                sess.stage = "已拒绝审批";
+                sess.acknowledged = true;
+                sess.approvalId.clear();
+                sess.approvalCommand.clear();
+                sess.approvalPrompt.clear();
+                break;
+            }
+        }
+        state_.live.aiSessionApprovalCount = std::max(0, state_.live.aiSessionApprovalCount - 1);
+        state_.live.aiSessionFeedback = "已提交拒绝决策 · " + sid;
+        JsonValue payload = JsonValue::object();
+        payload.set("sessionId", sid);
+        if (!apprId.empty()) payload.set("approvalId", apprId);
+        payload.set("decision", "reject");
+        emitExtensionCommand("aiSessionApprovalDecision", payload);
+        return true;
+    }
+    if (item.id.starts_with("btn_ai_session_focus_")) {
+        const std::string sid = item.id.substr(std::string_view("btn_ai_session_focus_").size());
+        state_.live.aiSessionFeedback = "正在回跳至会话窗口 · " + sid;
+        JsonValue payload = JsonValue::object();
+        payload.set("sessionId", sid);
+        emitExtensionCommand("aiSessionFocusWindow", payload);
+        return true;
+    }
     if (item.id.starts_with("ai_session_row_") && item.id != "ai_session_row_empty") {
         const std::string sid = item.id.substr(std::string_view("ai_session_row_").size());
         for (auto& sess : state_.live.aiSessions) {

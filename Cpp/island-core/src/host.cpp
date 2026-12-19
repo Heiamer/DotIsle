@@ -2312,20 +2312,26 @@ struct Host {
             dirty = true;
         }
         int aiSessionRowHit = -1;
-        bool aiSessionDismissHit = false;
-        if (settings.tier == 2 && frame.height > 154 && card.card == Card::aiSession && !card.aiSessionRows.empty() &&
-            xpos >= 18 && xpos <= frame.width - 18 && ypos >= 38 && ypos < 134) {
-            int row = static_cast<int>((ypos - 38.f) / 32.f);
+        auto aiSessionActionHit = ActivityLayout::AiSessionRowAction::none;
+        if (settings.tier == 2 && frame.height > 154 && card.card == Card::aiSession && !card.aiSessionRows.empty()) {
             int maxScroll = std::max(0, static_cast<int>(card.aiSessionRows.size()) - 3);
             int start = std::clamp(frame.aiSessionScroll, 0, maxScroll);
-            if (row >= 0 && row < 3 && start + row < static_cast<int>(card.aiSessionRows.size())) {
-                aiSessionRowHit = row;
-                aiSessionDismissHit = ActivityLayout::aiSessionRowDismissBox(frame.width, row).contains(xpos, ypos);
+            int visible = std::min(3, static_cast<int>(card.aiSessionRows.size()) - start);
+            for (int row = 0; row < visible; ++row) {
+                const auto& item = card.aiSessionRows[static_cast<size_t>(start + row)];
+                const auto geom =
+                    ActivityLayout::aiSessionRowGeometry(frame.width, row, item.awaitingApproval, item.canFocus);
+                const auto act = geom.hitTest(xpos, ypos);
+                if (act != ActivityLayout::AiSessionRowAction::none) {
+                    aiSessionRowHit = row;
+                    aiSessionActionHit = act;
+                    break;
+                }
             }
         }
-        if (frame.aiSessionHoverRow != aiSessionRowHit || frame.aiSessionHoverDismiss != aiSessionDismissHit) {
+        if (frame.aiSessionHoverRow != aiSessionRowHit || frame.aiSessionHoverAction != aiSessionActionHit) {
             frame.aiSessionHoverRow = aiSessionRowHit;
-            frame.aiSessionHoverDismiss = aiSessionDismissHit;
+            frame.aiSessionHoverAction = aiSessionActionHit;
             dirty = true;
         }
         int clipRowHit = -1;
@@ -2639,7 +2645,17 @@ struct Host {
                 int start = std::clamp(frame.aiSessionScroll, 0, maxScroll);
                 if (start + aiSessionRowHit < static_cast<int>(card.aiSessionRows.size())) {
                     const auto& row = card.aiSessionRows[static_cast<size_t>(start + aiSessionRowHit)];
-                    settings.send(aiSessionDismissHit ? L"aiSessionDismiss" : L"aiSessionAck", row.id);
+                    if (aiSessionActionHit == ActivityLayout::AiSessionRowAction::approve) {
+                        settings.send(L"aiSessionApprove", row.id);
+                    } else if (aiSessionActionHit == ActivityLayout::AiSessionRowAction::reject) {
+                        settings.send(L"aiSessionReject", row.id);
+                    } else if (aiSessionActionHit == ActivityLayout::AiSessionRowAction::focus) {
+                        settings.send(L"aiSessionFocus", row.id);
+                    } else if (aiSessionActionHit == ActivityLayout::AiSessionRowAction::dismiss) {
+                        settings.send(L"aiSessionDismiss", row.id);
+                    } else {
+                        settings.send(L"aiSessionAck", row.id);
+                    }
                     break;
                 }
             }
@@ -2979,7 +2995,7 @@ struct Host {
                 host->frame.inboxHoverRow = -1;
                 host->frame.inboxHoverDismiss = false;
                 host->frame.aiSessionHoverRow = -1;
-                host->frame.aiSessionHoverDismiss = false;
+                host->frame.aiSessionHoverAction = ActivityLayout::AiSessionRowAction::none;
                 host->frame.clipboardHoverRow = -1;
                 host->frame.clipboardHoverAction = Control::none;
                 host->frame.stripHoverTile = -1;

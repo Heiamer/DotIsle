@@ -241,8 +241,53 @@ struct ActivityLayout {
     static Box inboxRowDismissBox(float w, int visibleRow) {
         return {w - 40.f, 40.f + visibleRow * 32.f + 5.f, 22.f, 22.f};
     }
+    enum class AiSessionRowAction { none, ack, approve, reject, focus, dismiss };
+    struct AiSessionRowGeometry {
+        Box rowBox{};
+        Box approveBox{};
+        Box rejectBox{};
+        Box focusBox{};
+        Box dismissBox{};
+        float textMaxWidth = 160.f;
+
+        AiSessionRowAction hitTest(float x, float y) const {
+            if (!rowBox.contains(x, y)) return AiSessionRowAction::none;
+            if (approveBox.width > 0.f && approveBox.contains(x, y)) return AiSessionRowAction::approve;
+            if (rejectBox.width > 0.f && rejectBox.contains(x, y)) return AiSessionRowAction::reject;
+            if (focusBox.width > 0.f && focusBox.contains(x, y)) return AiSessionRowAction::focus;
+            if (dismissBox.width > 0.f && dismissBox.contains(x, y)) return AiSessionRowAction::dismiss;
+            return AiSessionRowAction::ack;
+        }
+    };
     static Box aiSessionRowDismissBox(float w, int visibleRow) {
         return {w - 40.f, 38.f + visibleRow * 32.f + 5.f, 22.f, 22.f};
+    }
+    static AiSessionRowGeometry aiSessionRowGeometry(float w, int visibleRow, bool awaitingApproval, bool canFocus) {
+        AiSessionRowGeometry g{};
+        const float ry = 38.f + static_cast<float>(visibleRow) * 32.f;
+        g.rowBox = {18.f, ry, std::max(80.f, w - 36.f), 29.f};
+        const float btnY = ry + 4.5f;
+        const float btnH = 20.f;
+        float cursorRight = w - 22.f;
+
+        if (!awaitingApproval) {
+            g.dismissBox = {cursorRight - 20.f, btnY, 20.f, btnH};
+            cursorRight = g.dismissBox.left - 4.f;
+        }
+        if (canFocus) {
+            g.focusBox = {cursorRight - 36.f, btnY, 36.f, btnH};
+            cursorRight = g.focusBox.left - 4.f;
+        }
+        if (awaitingApproval) {
+            g.rejectBox = {cursorRight - 36.f, btnY, 36.f, btnH};
+            cursorRight = g.rejectBox.left - 4.f;
+            g.approveBox = {cursorRight - 36.f, btnY, 36.f, btnH};
+            cursorRight = g.approveBox.left - 6.f;
+        } else {
+            cursorRight -= 4.f;
+        }
+        g.textMaxWidth = std::max(44.f, cursorRight - 40.f);
+        return g;
     }
     static Box clipboardPauseBox(float w) { return {w - 146.f, 12.f, 48.f, 22.f}; }
     static Box clipboardClearBox(float w) { return {w - 94.f, 12.f, 48.f, 22.f}; }

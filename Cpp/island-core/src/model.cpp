@@ -1,4 +1,5 @@
 #include "model.h"
+#include "ai_window_focus.h"
 #include "center_launch.h"
 #include "i18n.h"
 #include "display_link.h"
@@ -457,6 +458,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
         testPipe() ? environment(L"DOTISLE_TEST_UPDATE_PUBKEY") : Text{});
     refreshWidgetSources();
     loadShelf();
+    aiSessions.setWindowFocusAdapter(ai_session::createWin32WindowFocusAdapter());
     loadAiSessionConfig();
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
@@ -1406,10 +1408,19 @@ void Model::publish(bool animate) {
             row.progress = static_cast<float>(s.progress);
             row.unread = !s.acknowledged;
             row.awaitingApproval = (s.status == ai_session::SessionStatus::AwaitingApproval);
+            row.canFocus = ai_session::canSessionFocusWindow(s);
             row.pid = s.approval.pid;
             row.hwnd = s.approval.hwnd;
             row.approvalId = utf8ToWide(s.approval.approvalId);
+            row.approvalPrompt = utf8ToWide(s.approval.prompt);
+            row.approvalCommand = utf8ToWide(s.approval.command);
+            row.workingDir = utf8ToWide(s.approval.workingDir);
             next.aiSessionRows.push_back(std::move(row));
+        }
+        if (aiSessionFeedbackUntil > 0 && GetTickCount64() <= aiSessionFeedbackUntil) {
+            next.aiSessionFeedback = aiSessionFeedback;
+        } else {
+            next.aiSessionFeedback.clear();
         }
         if (!next.aiSessionRows.empty()) {
             const auto& topSess = next.aiSessionRows.front();
@@ -3099,10 +3110,14 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         response.SetNamedValue(L"message", str(replyMsg));
     } else if (command == L"aiSessionConfigure" || command == L"aiSessionRefresh" || command == L"aiSessionReport" ||
                command == L"aiSessionRemove" || command == L"aiSessionAck" || command == L"aiSessionDismiss" ||
-               command == L"aiSessionList") {
+               command == L"aiSessionList" || command == L"aiSessionApprovalDecision" ||
+               command == L"aiSessionFocusWindow") {
         std::wstring replyMsg = L"已更新 AI 会话状态";
         const auto nowUnixSec =
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        const auto nowUnixMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
                 .count();
         if (command == L"aiSessionConfigure") {
             require(!invalidSettings, L"设置文件异常，原文件已保留");
@@ -3164,6 +3179,78 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             publish(false);
             SetEvent(server.wake.get());
             replyMsg = L"已忽略该 AI 会话";
+        } else if (command == L"aiSessionApprovalDecision") {
+            auto sid = field(value, L"sessionId");
+            if (sid.empty()) sid = field(value, L"id");
+            require(!sid.empty(), L"缺少会话 ID");
+            auto apprId = field(value, L"approvalId");
+            auto decisionStr = field(value, L"decision");
+            auto reason = field(value, L"reason");
+            if (reason.empty()) reason = field(value, L"note");
+
+            bool approved = false;
+            if (!decisionStr.empty()) {
+                if (decisionStr == L"approve" || decisionStr == L"approved" || decisionStr == L"allow") {
+                    approved = true;
+                } else if (decisionStr == L"reject" || decisionStr == L"rejected" || decisionStr == L"deny") {
+                    approved = false;
+                } else {
+                    require(false, L"无效的审批决策，必须为 approve 或 reject");
+                }
+            } else if (value.HasKey(L"approved")) {
+                approved = value.GetNamedBoolean(L"approved", false);
+            } else {
+                require(false, L"缺少审批决策字段 decision");
+            }
+
+            const auto res = aiSessions.submitApprovalDecisionDetailed(wideToUtf8(sid), wideToUtf8(apprId), approved,
+                                                                       wideToUtf8(reason), nowUnixMs);
+            require(res.success, utf8ToWide(res.error.empty() ? "审批决策提交失败" : res.error));
+            replyMsg = approved ? L"已批准该 AI 会话审批请求" : L"已拒绝该 AI 会话审批请求";
+            aiSessionFeedback = replyMsg;
+            aiSessionFeedbackUntil = GetTickCount64() + 4500;
+            response.SetNamedValue(L"sessionId", str(utf8ToWide(res.record.sessionId)));
+            response.SetNamedValue(L"approvalId", str(utf8ToWide(res.record.approvalId)));
+            response.SetNamedValue(L"decision", str(utf8ToWide(res.record.decision)));
+            if (!res.decisionFilePath.empty()) {
+                response.SetNamedValue(L"decisionFile", str(utf8ToWide(res.decisionFilePath)));
+            }
+            markStateChanged();
+            publish(false);
+            SetEvent(server.wake.get());
+        } else if (command == L"aiSessionFocusWindow") {
+            auto sid = field(value, L"sessionId");
+            if (sid.empty()) sid = field(value, L"id");
+            require(!sid.empty(), L"缺少会话 ID");
+            const auto focusRes = aiSessions.requestFocusWindowDetailed(wideToUtf8(sid));
+            const std::wstring matchedByW = utf8ToWide(ai_session::windowFocusMatchToString(focusRes.matchedBy));
+            response.SetNamedValue(L"matchedBy", str(matchedByW));
+            if (focusRes.focusedHwnd > 0)
+                response.SetNamedValue(L"hwnd", num(static_cast<double>(focusRes.focusedHwnd)));
+            if (focusRes.focusedPid > 0) response.SetNamedValue(L"pid", num(static_cast<double>(focusRes.focusedPid)));
+            if (!focusRes.matchedTitle.empty()) {
+                response.SetNamedValue(L"matchedTitle", str(utf8ToWide(focusRes.matchedTitle)));
+            }
+            if (!focusRes.success) {
+                const std::wstring errW =
+                    utf8ToWide(focusRes.error.empty() ? "未能激活目标终端或 IDE 窗口" : focusRes.error);
+                aiSessionFeedback = errW;
+                aiSessionFeedbackUntil = GetTickCount64() + 4500;
+                response.SetNamedValue(L"success", flag(false));
+                response.SetNamedValue(L"error", str(errW));
+                response.SetNamedValue(L"message", str(errW));
+                response.SetNamedValue(L"aiSessions", aiSessionSnapshot());
+                markStateChanged();
+                publish(false);
+                SetEvent(server.wake.get());
+                return;
+            }
+            replyMsg = L"已回跳至目标窗口 (" + matchedByW + L")";
+            aiSessionFeedback = replyMsg;
+            aiSessionFeedbackUntil = GetTickCount64() + 3500;
+            markStateChanged();
+            publish(false);
+            SetEvent(server.wake.get());
         }
         response.SetNamedValue(L"aiSessions", aiSessionSnapshot());
         response.SetNamedValue(L"message", str(replyMsg));
@@ -3901,8 +3988,17 @@ void Model::input() {
                 dispatch(L"aiSessionDismiss", value, response);
             } else if (event.command == L"aiSessionRefresh") {
                 dispatch(L"aiSessionRefresh", value, response);
+            } else if (event.command == L"aiSessionApprove") {
+                value.SetNamedValue(L"sessionId", str(event.id));
+                value.SetNamedValue(L"decision", str(L"approve"));
+                dispatch(L"aiSessionApprovalDecision", value, response);
+            } else if (event.command == L"aiSessionReject") {
+                value.SetNamedValue(L"sessionId", str(event.id));
+                value.SetNamedValue(L"decision", str(L"reject"));
+                dispatch(L"aiSessionApprovalDecision", value, response);
             } else if (event.command == L"aiSessionFocus") {
-                aiSessions.requestFocusWindow(wideToUtf8(event.id));
+                value.SetNamedValue(L"sessionId", str(event.id));
+                dispatch(L"aiSessionFocusWindow", value, response);
             } else if (event.command == L"closeTodoIsland") {
                 value.SetNamedValue(L"key", str(L"TodoIslandEnabled"));
                 value.SetNamedValue(L"value", flag(false));
@@ -4087,6 +4183,10 @@ void Model::loadAiSessionConfig() {
     cfg.autoHideCompletedSeconds =
         static_cast<int>(std::lround(obj.GetNamedNumber(L"autoHideCompletedSeconds", 300.0)));
     aiSessions.setConfig(cfg);
+    auto paths = aiSessionScanPaths();
+    if (!paths.watchDir.empty()) {
+        aiSessions.setDecisionDirectory(paths.watchDir / L"decisions");
+    }
 }
 
 ai_session::ScanPaths Model::aiSessionScanPaths() const {
@@ -4153,6 +4253,9 @@ Object Model::aiSessionSnapshot() const {
         if (s.approval.hwnd > 0) row.SetNamedValue(L"hwnd", num(static_cast<double>(s.approval.hwnd)));
         if (!s.approval.approvalId.empty()) row.SetNamedValue(L"approvalId", str(utf8ToWide(s.approval.approvalId)));
         if (!s.approval.prompt.empty()) row.SetNamedValue(L"approvalPrompt", str(utf8ToWide(s.approval.prompt)));
+        if (!s.approval.command.empty()) row.SetNamedValue(L"approvalCommand", str(utf8ToWide(s.approval.command)));
+        if (!s.approval.workingDir.empty()) row.SetNamedValue(L"workingDir", str(utf8ToWide(s.approval.workingDir)));
+        row.SetNamedValue(L"canFocusWindow", flag(ai_session::canSessionFocusWindow(s)));
         if (s.quota.available) {
             Object qObj;
             qObj.SetNamedValue(L"provider", str(utf8ToWide(s.quota.provider)));
@@ -4188,12 +4291,27 @@ Object Model::aiSessionSnapshot() const {
     summaryObj.SetNamedValue(L"totalInputTokens", num(static_cast<double>(snap.totalInputTokens)));
     summaryObj.SetNamedValue(L"totalOutputTokens", num(static_cast<double>(snap.totalOutputTokens)));
 
+    Array recentApprArr;
+    for (const auto& rec : snap.recentApprovals) {
+        Object aObj;
+        aObj.SetNamedValue(L"sessionId", str(utf8ToWide(rec.sessionId)));
+        aObj.SetNamedValue(L"approvalId", str(utf8ToWide(rec.approvalId)));
+        aObj.SetNamedValue(L"decision", str(utf8ToWide(rec.decision)));
+        if (!rec.reason.empty()) aObj.SetNamedValue(L"reason", str(utf8ToWide(rec.reason)));
+        aObj.SetNamedValue(L"decidedAtMs", num(static_cast<double>(rec.decidedAtMs)));
+        if (!rec.decisionFilePath.empty()) {
+            aObj.SetNamedValue(L"decisionFile", str(utf8ToWide(rec.decisionFilePath)));
+        }
+        recentApprArr.Append(aObj);
+    }
+
     auto paths = aiSessionScanPaths();
     Object out;
     out.SetNamedValue(L"settings", settingsObj);
     out.SetNamedValue(L"sessions", sessArr);
     out.SetNamedValue(L"summary", summaryObj);
     out.SetNamedValue(L"quotaLinkage", usageArr);
+    out.SetNamedValue(L"recentApprovals", recentApprArr);
     out.SetNamedValue(L"watchPath", str(paths.watchDir.wstring()));
     out.SetNamedValue(L"status", str(!cfg.enabled ? L"未启用" : (snap.activeCount > 0 ? L"追踪中" : L"待命")));
     return out;
