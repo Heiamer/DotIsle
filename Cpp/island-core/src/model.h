@@ -20,6 +20,7 @@
 #include "weather.h"
 #include "clipboard.h"
 #include "shelf.h"
+#include "unread_inbox.h"
 #include <map>
 #include <mutex>
 #include <thread>
@@ -96,6 +97,10 @@ private:
     void publishMultiMonitorPlan();
     Object multiMonitorSnapshot() const;
     Object pluginCardsSnapshot() const;
+    Object clipboardSnapshot(std::wstring_view query = {}) const;
+    unread_inbox::UnreadInbox unreadInbox;
+    void loadUnreadInboxConfig();
+    Object unreadInboxSnapshot(unread_inbox::InboxSource filter = unread_inbox::InboxSource::All) const;
     bool presentPluginCard(View component, Activity& card) const;
     bool reloadSettingsFromDisk();
     UpdaterService updater;

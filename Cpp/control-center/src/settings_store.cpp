@@ -160,6 +160,23 @@ void SettingsStore::clampSettings() {
 
     settings_.multiMonitor.clamp();
     settings_.plugins.clamp();
+
+    // Step 6: Clipboard, FileShelf & UnreadInbox normalization
+    settings_.clipboard.clamp();
+    if (!settings_.clipboard.hotkey.empty()) {
+        cleanHotkey(settings_.clipboard.hotkey);
+    }
+    if (settings_.clipboard.hotkey != settings_.hotkeys.clipboard) {
+        if (!settings_.hotkeys.clipboard.empty()) {
+            settings_.clipboard.hotkey = settings_.hotkeys.clipboard;
+        } else {
+            settings_.hotkeys.clipboard = settings_.clipboard.hotkey;
+        }
+    }
+    cleanAppList(settings_.clipboard.excludedApps);
+    settings_.fileShelf.clamp();
+    settings_.unreadInbox.clamp();
+    cleanAppList(settings_.unreadInbox.mutedSources);
 }
 
 void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
@@ -309,6 +326,29 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     }
     if (const auto* pl = raw_.find("plugins"); pl && pl->isObject()) {
         settings_.plugins = PluginSettings::fromJson(*pl, settings_.plugins);
+    }
+
+    // Step 6: Clipboard history, File Shelf & Unified Unread Inbox
+    settings_.clipboard.enabled = readBool(raw_, "ClipboardEnabled", settings_.clipboard.enabled);
+    settings_.clipboard.paused = readBool(raw_, "ClipboardPaused", settings_.clipboard.paused);
+    settings_.clipboard.autoPaste = readBool(raw_, "ClipboardAutoPaste", settings_.clipboard.autoPaste);
+    settings_.clipboard.ignoreSensitive =
+        readBool(raw_, "ClipboardIgnoreSensitive", settings_.clipboard.ignoreSensitive);
+    settings_.clipboard.historyLimit = readInt(raw_, "ClipboardHistoryLimit", settings_.clipboard.historyLimit);
+    settings_.clipboard.hotkey = settings_.hotkeys.clipboard;
+    if (const auto* excl = obj.find("ClipboardExcludedApps"); excl && excl->isArray()) {
+        settings_.clipboard.excludedApps.clear();
+        for (const auto& entry : excl->asArray()) {
+            if (entry.isString() && !entry.asString().empty()) {
+                settings_.clipboard.excludedApps.push_back(entry.asString());
+            }
+        }
+    }
+    if (const auto* fsObj = raw_.find("FileShelf"); fsObj && fsObj->isObject()) {
+        settings_.fileShelf = FileShelfSettings::fromJson(*fsObj, settings_.fileShelf);
+    }
+    if (const auto* inboxObj = raw_.find("UnreadInbox"); inboxObj && inboxObj->isObject()) {
+        settings_.unreadInbox = UnreadInboxSettings::fromJson(*inboxObj, settings_.unreadInbox);
     }
 
     clampSettings();
@@ -498,6 +538,41 @@ void SettingsStore::syncToRaw() {
     raw_.set("IslandToggleVisibleHotkey", settings_.hotkeys.islandToggleVisible);
     raw_.set("IslandCycleHotkey", settings_.hotkeys.islandCycle);
     raw_.set("ClipboardHotkey", settings_.hotkeys.clipboard);
+    raw_.set("ClipboardEnabled", settings_.clipboard.enabled);
+    raw_.set("ClipboardPaused", settings_.clipboard.paused);
+    raw_.set("ClipboardAutoPaste", settings_.clipboard.autoPaste);
+    raw_.set("ClipboardIgnoreSensitive", settings_.clipboard.ignoreSensitive);
+    raw_.set("ClipboardHistoryLimit", settings_.clipboard.historyLimit);
+    {
+        JsonArray exclArr;
+        exclArr.reserve(settings_.clipboard.excludedApps.size());
+        for (const auto& app : settings_.clipboard.excludedApps) {
+            exclArr.push_back(JsonValue(app));
+        }
+        raw_.set("ClipboardExcludedApps", JsonValue(std::move(exclArr)));
+    }
+    {
+        JsonValue fsObj = JsonValue::object();
+        if (const auto* existing = raw_.find("FileShelf"); existing && existing->isObject()) {
+            fsObj = *existing;
+        }
+        const JsonValue fresh = settings_.fileShelf.toJson();
+        for (const auto& [k, v] : fresh.asObject()) {
+            fsObj.set(k, v);
+        }
+        raw_.set("FileShelf", std::move(fsObj));
+    }
+    {
+        JsonValue inboxObj = JsonValue::object();
+        if (const auto* existing = raw_.find("UnreadInbox"); existing && existing->isObject()) {
+            inboxObj = *existing;
+        }
+        const JsonValue fresh = settings_.unreadInbox.toJson();
+        for (const auto& [k, v] : fresh.asObject()) {
+            inboxObj.set(k, v);
+        }
+        raw_.set("UnreadInbox", std::move(inboxObj));
+    }
 
     raw_.set("AutoCheckUpdatesEnabled", settings_.autoCheckUpdatesEnabled);
     raw_.set("UpdateChannel", settings_.updateChannel);

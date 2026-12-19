@@ -78,7 +78,7 @@ int main(int argc, char** argv) {
         st.activePage = PageId::IslandCore;
         st.themeMode = ThemeMode::Light;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 1180.0f;
+        st.viewportHeight = 1400.0f;
         st.live.connected = true;
         st.live.title = "Afterglow";
         st.live.artist = "DotIsle Studio";
@@ -86,12 +86,26 @@ int main(int argc, char** argv) {
             {"DISPLAY1", R"(\\.\DISPLAY1)", "显示器 1 · 主屏 (3840×2160)", true},
             {"DISPLAY2", R"(\\.\DISPLAY2)", "显示器 2 · 副屏 (2560×1440)", false},
         };
+        st.live.clipboard.totalCount = 18;
+        st.live.clipboard.pinnedCount = 3;
+        st.live.clipboard.unpinnedCount = 15;
+        st.live.fileShelf.count = 3;
+        st.live.fileShelf.totalSizeBytes = 14820480u;
+        st.live.fileShelf.totalSizeText = "14.1 MB";
         auto& s = st.store.settings();
         s.islandOpacity = 92;
         s.compactWidth = 286;
         s.capsuleCornerRadius = 22;
         s.fontSize = 15;
         s.hoverExpand = true;
+        s.clipboard.enabled = true;
+        s.clipboard.historyLimit = 50;
+        s.clipboard.ignoreSensitive = true;
+        s.clipboard.hotkey = "Ctrl+Shift+V";
+        s.hotkeys.clipboard = "Ctrl+Shift+V";
+        s.fileShelf.enabled = true;
+        s.fileShelf.autoExpandOnDrag = true;
+        s.fileShelf.clearOnExit = true;
         s.multiMonitor.mode = "IndependentPerMonitor";
         s.multiMonitor.upsertPolicy(
             MonitorIslandPolicyItem{"DISPLAY1", true, "TopCenter", 0, 0, "HideOnFullscreen", "MirrorPrimary", {}});
@@ -224,7 +238,7 @@ int main(int argc, char** argv) {
         st.activePage = PageId::Integrations;
         st.themeMode = ThemeMode::Light;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 3040.0f;
+        st.viewportHeight = 3280.0f;
         st.live.connected = true;
         st.live.pluginsDirectory = R"(C:\Users\DotIsle\AppData\Local\DotIsle\Data\plugins)";
         st.live.pluginManifests = {
@@ -346,6 +360,11 @@ int main(int argc, char** argv) {
              "AirPods Pro 已连接", "左耳 92% · 右耳 88% · 充电盒 76%", "2026-12-18", "18:45", "", false},
         };
         st.live.unreadNotificationCount = 2;
+        st.live.unreadInbox.totalUnread = 10;
+        st.live.unreadInbox.imUnread = 6;
+        st.live.unreadInbox.systemUnread = 2;
+        st.live.unreadInbox.mailUnread = 1;
+        st.live.unreadInbox.pluginUnread = 1;
 
         auto& s = st.store.settings();
         s.notificationsEnabled = true;
@@ -384,7 +403,7 @@ int main(int argc, char** argv) {
         st.activePage = PageId::Integrations;
         st.themeMode = ThemeMode::Dark;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 3040.0f;
+        st.viewportHeight = 3280.0f;
         st.live.connected = true;
         st.live.pluginsDirectory = R"(D:\Apps\DotIsle\Data\plugins)";
         st.live.pluginManifests = {
@@ -503,6 +522,11 @@ int main(int argc, char** argv) {
              "MX Master 3S 电量偏低", "当前剩余电量 15%，建议连接充电", "2026-12-18", "19:40", "", false},
         };
         st.live.unreadNotificationCount = 2;
+        st.live.unreadInbox.totalUnread = 9;
+        st.live.unreadInbox.imUnread = 6;
+        st.live.unreadInbox.systemUnread = 1;
+        st.live.unreadInbox.mailUnread = 1;
+        st.live.unreadInbox.pluginUnread = 1;
 
         auto& s = st.store.settings();
         s.settingsTheme = "Dark";

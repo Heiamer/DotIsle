@@ -877,6 +877,203 @@ void buildIslandCorePage(
             YGNodeStyleSetHeight(sn, 28.0f);
         }
     }
+
+    // 5. Step 6: Clipboard History + Drag-and-Drop File Shelf (2-column Bento row)
+    YGNodeRef prodRow = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(prodRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(prodRow, YGGutterAll, 16.0f);
+
+    // 5A. Clipboard History Bento Card
+    {
+        YGNodeRef cbCard = yb.addChild(prodRow);
+        YGNodeStyleSetFlexDirection(cbCard, YGFlexDirectionColumn);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(cbCard, 1.0f);
+            YGNodeStyleSetFlexBasis(cbCard, 0.0f);
+        }
+        setPadding(cbCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(cbCard, YGGutterRow, 10.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_clipboard_history";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "剪贴板历史";
+            card.subtitle = formatClipboardSummary(state.live.clipboard, s.clipboard);
+            card.badge = std::to_string(state.live.clipboard.totalCount) + " 条 · " +
+                         std::to_string(state.live.clipboard.pinnedCount) + " 置顶";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(cbCard, std::move(card));
+        }
+
+        {
+            LayoutItem sw{};
+            sw.id = "sw_clipboard_enabled";
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = "启用剪贴板历史监听";
+            sw.subtitle = "自动捕获文本、图片与文件路径，支持置顶与一键回填";
+            sw.active = s.clipboard.enabled;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(cbCard, std::move(sw));
+            YGNodeStyleSetHeight(n, 42.0f);
+        }
+
+        {
+            LayoutItem sl{};
+            sl.id = "slider_clipboard_limit";
+            sl.kind = LayoutItemKind::ThickSlider;
+            sl.interactive = true;
+            sl.title = "历史记录上限";
+            sl.icon = IconId::Clock;
+            sl.minValue = 10.0f;
+            sl.maxValue = 200.0f;
+            sl.value = static_cast<float>(std::clamp(s.clipboard.historyLimit, 10, 200));
+            sl.valueText = std::to_string(std::clamp(s.clipboard.historyLimit, 10, 200)) + " 条";
+            sl.radius = theme.radii.sliderTrack;
+            YGNodeRef n = yb.addBoundChild(cbCard, std::move(sl));
+            YGNodeStyleSetHeight(n, 46.0f);
+        }
+
+        {
+            const bool isRecording = (state.recordingHotkeyKey == "ClipboardHotkey");
+            const std::string displayKey =
+                isRecording ? "请按下快捷键…" : (s.hotkeys.clipboard.empty() ? "未设置" : s.hotkeys.clipboard);
+            LayoutItem hk{};
+            hk.id = "hk_clipboard_quick";
+            hk.kind = LayoutItemKind::HotkeyRow;
+            hk.interactive = true;
+            hk.active = isRecording;
+            hk.widgetId = "ClipboardHotkey";
+            hk.title = "呼出快捷键";
+            hk.subtitle = "点击录制或切换预设";
+            hk.valueText = displayKey;
+            hk.icon = IconId::Keyboard;
+            hk.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(cbCard, std::move(hk));
+            YGNodeStyleSetHeight(n, 48.0f);
+        }
+
+        {
+            LayoutItem sw{};
+            sw.id = "sw_clipboard_ignore_sensitive";
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = "忽略敏感内容";
+            sw.subtitle = "自动跳过密码管理器及私钥、API Token 等敏感片段";
+            sw.active = s.clipboard.ignoreSensitive;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(cbCard, std::move(sw));
+            YGNodeStyleSetHeight(n, 42.0f);
+        }
+
+        {
+            LayoutItem clearBtn{};
+            clearBtn.id = "btn_clipboard_clear";
+            clearBtn.kind = LayoutItemKind::HeroActionButton;
+            clearBtn.interactive = true;
+            clearBtn.danger = true;
+            clearBtn.title = "一键清空历史（保留置顶）";
+            clearBtn.icon = IconId::Trash;
+            clearBtn.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(cbCard, std::move(clearBtn));
+            YGNodeStyleSetHeight(n, 36.0f);
+        }
+    }
+
+    // 5B. Drag-and-Drop File Shelf Bento Card
+    {
+        YGNodeRef shCard = yb.addChild(prodRow);
+        YGNodeStyleSetFlexDirection(shCard, YGFlexDirectionColumn);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(shCard, 1.0f);
+            YGNodeStyleSetFlexBasis(shCard, 0.0f);
+        }
+        setPadding(shCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(shCard, YGGutterRow, 10.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_file_shelf";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "拖放文件中转架";
+            card.subtitle = formatFileShelfSummary(state.live.fileShelf, s.fileShelf);
+            card.badge = std::to_string(state.live.fileShelf.count) + " 个文件 · " +
+                         formatByteSizeUtf8(state.live.fileShelf.totalSizeBytes);
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(shCard, std::move(card));
+        }
+
+        {
+            LayoutItem sw{};
+            sw.id = "sw_shelf_enabled";
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = "启用拖放文件中转架";
+            sw.subtitle = "将文件拖至灵动岛即可暂存，支持跨应用拖出复制或移动";
+            sw.active = s.fileShelf.enabled;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(shCard, std::move(sw));
+            YGNodeStyleSetHeight(n, 42.0f);
+        }
+
+        {
+            LayoutItem sw{};
+            sw.id = "sw_shelf_auto_expand";
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = "拖入时自动展开";
+            sw.subtitle = "拖拽文件靠近灵动岛边缘时自动展开中转架接收区";
+            sw.active = s.fileShelf.autoExpandOnDrag;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(shCard, std::move(sw));
+            YGNodeStyleSetHeight(n, 42.0f);
+        }
+
+        {
+            LayoutItem sw{};
+            sw.id = "sw_shelf_clear_on_exit";
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = "退出时自动清空";
+            sw.subtitle = "关闭灵动岛时清理暂存列表，不保留跨会话记录";
+            sw.active = s.fileShelf.clearOnExit;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(shCard, std::move(sw));
+            YGNodeStyleSetHeight(n, 42.0f);
+        }
+
+        {
+            LayoutItem summaryRow{};
+            summaryRow.id = "shelf_live_summary";
+            summaryRow.kind = LayoutItemKind::QuotaSourceRow;
+            summaryRow.title = "当前暂存统计";
+            summaryRow.subtitle = formatFileShelfSummary(state.live.fileShelf, s.fileShelf);
+            summaryRow.badge =
+                state.live.fileShelf.oversizedWarning ? "大文件提醒" : (s.fileShelf.enabled ? "接收就绪" : "已关闭");
+            summaryRow.value = s.fileShelf.maxItems > 0
+                                   ? std::clamp(static_cast<float>(state.live.fileShelf.count) * 100.0f /
+                                                    static_cast<float>(s.fileShelf.maxItems),
+                                                0.0f, 100.0f)
+                                   : 0.0f;
+            summaryRow.active = s.fileShelf.enabled;
+            summaryRow.icon = IconId::FolderOpen;
+            summaryRow.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(shCard, std::move(summaryRow));
+            YGNodeStyleSetHeight(n, 50.0f);
+        }
+
+        {
+            LayoutItem clearBtn{};
+            clearBtn.id = "btn_shelf_clear";
+            clearBtn.kind = LayoutItemKind::HeroActionButton;
+            clearBtn.interactive = true;
+            clearBtn.danger = true;
+            clearBtn.title = "一键清空中转架";
+            clearBtn.icon = IconId::Trash;
+            clearBtn.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(shCard, std::move(clearBtn));
+            YGNodeStyleSetHeight(n, 36.0f);
+        }
+    }
 }
 
 int widgetSizeIndex(std::string_view size) {
@@ -2905,6 +3102,105 @@ void buildIntegrationsPage(
                 YGNodeRef cn = yb.addBoundChild(plCard, std::move(crow));
                 YGNodeStyleSetHeight(cn, 50.0f);
             }
+        }
+    }
+
+    // 8. Full-Width Bento Card: Unified Unread Inbox (Step 6)
+    {
+        YGNodeRef uiCard = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(uiCard, YGFlexDirectionColumn);
+        setPadding(uiCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(uiCard, YGGutterRow, 10.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_unread_inbox";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "未读收件箱";
+            card.subtitle = formatUnreadInboxSummary(state.live.unreadInbox, s.unreadInbox);
+            card.badge = state.live.unreadInbox.totalUnread > 0
+                             ? (std::to_string(state.live.unreadInbox.totalUnread) + " 条未读")
+                             : "全部已读";
+            card.icon = IconId::Mail;
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(uiCard, std::move(card));
+        }
+
+        {
+            LayoutItem sw{};
+            sw.id = "sw_unread_inbox_enabled";
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = "启用统一未读收件箱";
+            sw.subtitle = "汇总 IM、系统通知、邮件与插件卡片未读条目，勿扰期间静默收集并在退出后统一浏览";
+            sw.active = s.unreadInbox.enabled;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(uiCard, std::move(sw));
+            YGNodeStyleSetHeight(n, 42.0f);
+        }
+
+        // Per-source filter chips with live unread counts
+        YGNodeRef srcRow = yb.addChild(uiCard);
+        YGNodeStyleSetFlexDirection(srcRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(srcRow, YGWrapWrap);
+        YGNodeStyleSetGap(srcRow, YGGutterColumn, 8.0f);
+        YGNodeStyleSetGap(srcRow, YGGutterRow, 8.0f);
+
+        struct InboxSrcChip {
+            const char* id;
+            std::string label;
+            bool active;
+            float width;
+        };
+        const InboxSrcChip srcChips[] = {
+            {"unread_inbox_src_im", "IM 消息 (" + std::to_string(state.live.unreadInbox.imUnread) + ")",
+             s.unreadInbox.includeIm, 118.0f},
+            {"unread_inbox_src_system", "系统通知 (" + std::to_string(state.live.unreadInbox.systemUnread) + ")",
+             s.unreadInbox.includeSystem, 126.0f},
+            {"unread_inbox_src_mail", "邮件提醒 (" + std::to_string(state.live.unreadInbox.mailUnread) + ")",
+             s.unreadInbox.includeMail, 126.0f},
+            {"unread_inbox_src_plugin", "插件卡片 (" + std::to_string(state.live.unreadInbox.pluginUnread) + ")",
+             s.unreadInbox.includePlugin, 126.0f},
+        };
+        for (const auto& sc : srcChips) {
+            LayoutItem chip{};
+            chip.id = sc.id;
+            chip.kind = LayoutItemKind::FilterChip;
+            chip.interactive = true;
+            chip.active = sc.active;
+            chip.title = sc.label;
+            chip.radius = 15.0f;
+            YGNodeRef n = yb.addBoundChild(srcRow, std::move(chip));
+            YGNodeStyleSetWidth(n, sc.width);
+            YGNodeStyleSetHeight(n, 30.0f);
+        }
+
+        // Action row: Mark all read + Clear read
+        YGNodeRef uiActRow = yb.addChild(uiCard);
+        YGNodeStyleSetFlexDirection(uiActRow, YGFlexDirectionRow);
+        YGNodeStyleSetGap(uiActRow, YGGutterColumn, 8.0f);
+        {
+            LayoutItem markAllBtn{};
+            markAllBtn.id = "btn_unread_inbox_mark_all_read";
+            markAllBtn.kind = LayoutItemKind::HeroActionButton;
+            markAllBtn.interactive = true;
+            markAllBtn.active = state.live.unreadInbox.totalUnread > 0;
+            markAllBtn.title = "一键全部已读";
+            markAllBtn.icon = IconId::Check;
+            markAllBtn.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(uiActRow, std::move(markAllBtn));
+            YGNodeStyleSetFlexGrow(n, 1.0f);
+            YGNodeStyleSetHeight(n, 34.0f);
+
+            LayoutItem clearBtn{};
+            clearBtn.id = "btn_unread_inbox_clear_read";
+            clearBtn.kind = LayoutItemKind::HeroActionButton;
+            clearBtn.interactive = true;
+            clearBtn.title = "清理已读条目";
+            clearBtn.icon = IconId::Trash;
+            clearBtn.radius = 12.0f;
+            YGNodeRef cn = yb.addBoundChild(uiActRow, std::move(clearBtn));
+            YGNodeStyleSetFlexGrow(cn, 1.0f);
+            YGNodeStyleSetHeight(cn, 34.0f);
         }
     }
 }

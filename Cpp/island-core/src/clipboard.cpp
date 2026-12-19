@@ -448,6 +448,34 @@ bool clipboardMatchesQuery(const ClipboardEntry& entry, std::wstring_view query)
     return false;
 }
 
+bool clipboardLooksSensitive(std::wstring_view text) {
+    while (!text.empty() &&
+           (text.front() == L' ' || text.front() == L'\t' || text.front() == L'\r' || text.front() == L'\n')) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() &&
+           (text.back() == L' ' || text.back() == L'\t' || text.back() == L'\r' || text.back() == L'\n')) {
+        text.remove_suffix(1);
+    }
+    if (text.empty()) return false;
+    if (text.find(L"-----BEGIN ") != std::wstring_view::npos &&
+        text.find(L"PRIVATE KEY-----") != std::wstring_view::npos) {
+        return true;
+    }
+    auto hasTokenPrefix = [&](std::wstring_view prefix, size_t minLen) {
+        if (text.size() < minLen || !text.starts_with(prefix)) return false;
+        for (wchar_t c : text) {
+            if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n') return false;
+        }
+        return true;
+    };
+    if (hasTokenPrefix(L"ghp_", 24) || hasTokenPrefix(L"github_pat_", 24) || hasTokenPrefix(L"sk-", 24) ||
+        hasTokenPrefix(L"AKIA", 20) || hasTokenPrefix(L"xoxb-", 20) || hasTokenPrefix(L"xoxp-", 20)) {
+        return true;
+    }
+    return false;
+}
+
 void ClipboardHistory::setPolicy(const ClipboardPolicy& next) {
     policy_ = next;
     policy_.historyLimit = ClipboardPolicy::clampHistoryLimit(policy_.historyLimit);
@@ -459,8 +487,10 @@ void ClipboardHistory::setPolicy(const ClipboardPolicy& next) {
 
 bool ClipboardHistory::shouldIgnore(const ClipboardPrivacyFlags& flags) const {
     if (!policy_.enabled || policy_.paused) return true;
-    if (flags.excludeFromMonitor) return true;
-    if (flags.canIncludeInHistory.has_value() && !(*flags.canIncludeInHistory)) return true;
+    if (policy_.ignoreSensitive) {
+        if (flags.excludeFromMonitor) return true;
+        if (flags.canIncludeInHistory.has_value() && !(*flags.canIncludeInHistory)) return true;
+    }
     if (!flags.sourceProcess.empty() && !policy_.excludedApps.empty()) {
         std::wstring normSource = clipboardNormalizeAppName(flags.sourceProcess);
         if (!normSource.empty()) {
@@ -485,6 +515,7 @@ const ClipboardEntry* ClipboardHistory::recordText(std::wstring_view text, const
     bool allSpace = std::all_of(text.begin(), text.end(),
                                 [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; });
     if (allSpace) return nullptr;
+    if (policy_.ignoreSensitive && clipboardLooksSensitive(text)) return nullptr;
 
     ClipboardEntry entry;
     entry.kind = ClipboardKind::text;
@@ -636,17 +667,17 @@ void ClipboardHistory::enforceLimits() {
     }
 }
 
-bool ClipboardHistory::togglePin(std::wstring_view id) {
+bool ClipboardHistory::setPinned(std::wstring_view id, bool pinned) {
     auto it = std::find_if(entries_.begin(), entries_.end(), [&](const ClipboardEntry& e) { return e.id == id; });
     if (it == entries_.end()) return false;
-    bool nextPinned = !it->pinned;
-    if (nextPinned && pinnedCount() >= policy_.maxPinned) {
+    if (it->pinned == pinned) return true;
+    if (pinned && pinnedCount() >= policy_.maxPinned) {
         return false;
     }
     ClipboardEntry item = std::move(*it);
     entries_.erase(it);
-    item.pinned = nextPinned;
-    if (nextPinned) {
+    item.pinned = pinned;
+    if (pinned) {
         entries_.insert(entries_.begin(), std::move(item));
     } else {
         size_t firstUnpinned = pinnedCount();
@@ -654,6 +685,12 @@ bool ClipboardHistory::togglePin(std::wstring_view id) {
         enforceLimits();
     }
     return true;
+}
+
+bool ClipboardHistory::togglePin(std::wstring_view id) {
+    auto it = std::find_if(entries_.begin(), entries_.end(), [&](const ClipboardEntry& e) { return e.id == id; });
+    if (it == entries_.end()) return false;
+    return setPinned(id, !it->pinned);
 }
 
 bool ClipboardHistory::remove(std::wstring_view id) {

@@ -250,8 +250,10 @@ static Object defaults() {
         "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
         "QuickReminderHotkey":"","IslandExpandHotkey":"","IslandToggleVisibleHotkey":"","IslandCycleHotkey":"",
         "ClipboardEnabled":true,"ClipboardHotkey":"Ctrl+Shift+V","ClipboardHistoryLimit":30,
-        "ClipboardPaused":false,"ClipboardAutoPaste":false,
+        "ClipboardPaused":false,"ClipboardAutoPaste":false,"ClipboardIgnoreSensitive":true,
         "ClipboardExcludedApps":["KeePass.exe","KeePassXC.exe","1Password.exe","Bitwarden.exe"],
+        "FileShelf":{"enabled":true,"autoExpandOnDrag":true,"mode":"copy","maxItems":20,"ttlMinutes":0,"clearOnExit":true,"persist":false},
+        "UnreadInbox":{"enabled":true,"maxItems":100,"includeIm":true,"includeSystem":true,"includeMail":true,"includePlugin":true,"collectDuringDnd":true,"mutedSources":[]},
         "FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
         "SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
         "ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
@@ -472,6 +474,8 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     loadAiSessionConfig();
     imAggregator.setWindowFocusAdapter(ai_session::createWin32WindowFocusAdapter());
     loadImAggregatorConfig();
+    loadUnreadInboxConfig();
+    unreadInbox.syncFromImAggregator(imAggregator);
     if (server.media && !testPipe()) {
         imUiaCapturer.start(imAggregator.config());
     }
@@ -1108,7 +1112,26 @@ bool Model::testPipe() const {
 }
 
 void Model::track(View kind, const Activity& card, bool unread) {
-    if (!allowAlerts()) return;
+    const bool alertsAllowed = allowAlerts();
+    {
+        unread_inbox::InboxItemInput in{};
+        if (kind == L"mail" || card.detail.find(L"邮箱") != std::wstring::npos) {
+            in.source = unread_inbox::InboxSource::Mail;
+        } else if (kind == L"plugin" || kind == L"extension") {
+            in.source = unread_inbox::InboxSource::Plugin;
+        } else {
+            in.source = unread_inbox::InboxSource::System;
+        }
+        in.appName = wideToUtf8(card.title.empty() ? Text(kind) : card.title);
+        in.title = wideToUtf8(card.title);
+        in.body = wideToUtf8(card.detail.empty() ? card.value : card.detail);
+        in.timestampSec = static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count());
+        in.unread = unread || !alertsAllowed;
+        (void)unreadInbox.ingest(in, !alertsAllowed);
+    }
+    if (!alertsAllowed) return;
     if (deliveries.size() >= 16) deliveries.pop_front();
     presenting = ++sequence;
     deliveries.push_back({presenting, Text(kind), card, config.GetNamedBoolean(L"NotificationHistoryEnabled"), unread});
@@ -1172,6 +1195,7 @@ void Model::applyClipboardPolicy() {
     policy.enabled = config.GetNamedBoolean(L"ClipboardEnabled", true);
     policy.paused = config.GetNamedBoolean(L"ClipboardPaused", false);
     policy.autoPaste = config.GetNamedBoolean(L"ClipboardAutoPaste", false);
+    policy.ignoreSensitive = config.GetNamedBoolean(L"ClipboardIgnoreSensitive", true);
     policy.historyLimit = ClipboardPolicy::clampHistoryLimit(
         static_cast<size_t>(std::clamp(config.GetNamedNumber(L"ClipboardHistoryLimit", 30.), 10., 200.)));
     policy.excludedApps.clear();
@@ -2223,6 +2247,8 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"clipboardCount", num(static_cast<double>(clipboard.totalCount())));
     state.SetNamedValue(L"clipboardPinnedCount", num(static_cast<double>(clipboard.pinnedCount())));
     state.SetNamedValue(L"clipboardPaused", flag(clipboard.policy().paused));
+    state.SetNamedValue(L"clipboard", clipboardSnapshot());
+    state.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
     if (testPipe()) state.SetNamedValue(L"mutedCueCount", num(mutedCues));
     state.SetNamedValue(L"displays", monitors);
     state.SetNamedValue(L"multiMonitor", multiMonitorSnapshot());
@@ -2900,8 +2926,10 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
     }
     if (command == L"historyMarkAllRead") {
         notifications.markAllRead();
+        unreadInbox.markAllRead(&imAggregator);
         response.SetNamedValue(L"history", notifications.list());
         response.SetNamedValue(L"unreadCount", num(notifications.unreadCount()));
+        response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
         publish(false);
         refreshStateRevision();
         SetEvent(server.wake.get());
@@ -3997,6 +4025,247 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             publish(true);
             PostMessageW(window, Settings::clipboardSummon, 0, 0);
         }
+    } else if (command == L"getClipboardState") {
+        auto query = field(value, L"query");
+        response.SetNamedValue(L"clipboard", clipboardSnapshot(query));
+    } else if (command == L"setClipboardConfig") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        auto next = Object::Parse(config.Stringify());
+        if (value.HasKey(L"enabled") && value.Lookup(L"enabled").ValueType() == JsonValueType::Boolean)
+            next.SetNamedValue(L"ClipboardEnabled", flag(value.GetNamedBoolean(L"enabled")));
+        if (value.HasKey(L"paused") && value.Lookup(L"paused").ValueType() == JsonValueType::Boolean)
+            next.SetNamedValue(L"ClipboardPaused", flag(value.GetNamedBoolean(L"paused")));
+        if (value.HasKey(L"autoPaste") && value.Lookup(L"autoPaste").ValueType() == JsonValueType::Boolean)
+            next.SetNamedValue(L"ClipboardAutoPaste", flag(value.GetNamedBoolean(L"autoPaste")));
+        if (value.HasKey(L"ignoreSensitive") && value.Lookup(L"ignoreSensitive").ValueType() == JsonValueType::Boolean)
+            next.SetNamedValue(L"ClipboardIgnoreSensitive", flag(value.GetNamedBoolean(L"ignoreSensitive")));
+        if (value.HasKey(L"historyLimit") && value.Lookup(L"historyLimit").ValueType() == JsonValueType::Number) {
+            const double lim = std::clamp(value.GetNamedNumber(L"historyLimit"), 10., 200.);
+            next.SetNamedValue(L"ClipboardHistoryLimit", num(lim));
+        }
+        if (value.HasKey(L"excludedApps") && value.Lookup(L"excludedApps").ValueType() == JsonValueType::Array) {
+            Array apps;
+            for (auto entry : value.GetNamedArray(L"excludedApps")) {
+                if (entry.ValueType() == JsonValueType::String) {
+                    Text app(entry.GetString());
+                    if (!app.empty()) apps.Append(str(app));
+                }
+            }
+            next.SetNamedValue(L"ClipboardExcludedApps", apps);
+        }
+        if (value.HasKey(L"hotkey") && value.Lookup(L"hotkey").ValueType() == JsonValueType::String) {
+            Text hk(value.GetNamedString(L"hotkey", L""));
+            next.SetNamedValue(L"ClipboardHotkey", str(hk));
+            if (server.media && !testPipe()) {
+                try {
+                    binding.change(HotkeySlot::clipboard, Shortcut::parse(hk));
+                    clipboardHotkeyError.clear();
+                } catch (const wchar_t* message) {
+                    clipboardHotkeyError = message;
+                }
+            }
+        }
+        if (!directory.empty()) saveJson(directory / L"settings.json", next);
+        config = next;
+        applyClipboardPolicy();
+        markSettingsChanged();
+        response.SetNamedValue(L"clipboard", clipboardSnapshot());
+    } else if (command == L"pinClipboardItem") {
+        auto id = field(value, L"id");
+        require(!id.empty(), L"缺少剪贴板条目 ID");
+        bool ok = false;
+        if (value.HasKey(L"pinned") && value.Lookup(L"pinned").ValueType() == JsonValueType::Boolean) {
+            ok = clipboard.setPinned(id, value.GetNamedBoolean(L"pinned"));
+        } else {
+            ok = clipboard.togglePin(id);
+        }
+        require(ok, L"剪贴板条目不存在或置顶数量已满");
+        dirtyClipboardPins = true;
+        saveClipboardPins();
+        response.SetNamedValue(L"clipboard", clipboardSnapshot());
+    } else if (command == L"deleteClipboardItem") {
+        auto id = field(value, L"id");
+        auto existing = clipboard.find(id);
+        require(existing.has_value() && clipboard.remove(id), L"剪贴板条目不存在");
+        if (existing->pinned) {
+            dirtyClipboardPins = true;
+            saveClipboardPins();
+        }
+        response.SetNamedValue(L"clipboard", clipboardSnapshot());
+    } else if (command == L"clearClipboardHistory") {
+        const bool includePinned = value.GetNamedBoolean(L"includePinned", false);
+        size_t cleared = 0;
+        if (includePinned) {
+            cleared = clipboard.totalCount();
+            clipboard.clearAll();
+            dirtyClipboardPins = true;
+            saveClipboardPins();
+        } else {
+            cleared = clipboard.clearUnpinned();
+        }
+        response.SetNamedValue(L"cleared", num(static_cast<double>(cleared)));
+        response.SetNamedValue(L"clipboard", clipboardSnapshot());
+    } else if (command == L"pasteClipboardItem") {
+        auto id = field(value, L"id");
+        auto existing = clipboard.find(id);
+        require(existing.has_value(), L"剪贴板条目不存在");
+        auto copy = std::make_shared<ClipboardEntry>(*existing);
+        server.clipboardPendingWrite.store(std::move(copy));
+        server.clipboardPendingAutoPaste.store(value.GetNamedBoolean(L"autoPaste", true));
+        PostMessageW(window, Settings::clipboardWrite, 0, 0);
+        response.SetNamedValue(L"clipboard", clipboardSnapshot());
+    } else if (command == L"getShelfState") {
+        response.SetNamedValue(L"shelf", shelfSnapshot());
+    } else if (command == L"setShelfConfig") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        shelf::ShelfConfig nextCfg = shelfStore.config();
+        if (value.HasKey(L"enabled") && value.Lookup(L"enabled").ValueType() == JsonValueType::Boolean)
+            nextCfg.enabled = value.GetNamedBoolean(L"enabled");
+        if (value.HasKey(L"autoExpandOnDrag") &&
+            value.Lookup(L"autoExpandOnDrag").ValueType() == JsonValueType::Boolean)
+            nextCfg.autoExpandOnDrag = value.GetNamedBoolean(L"autoExpandOnDrag");
+        if (auto modeStr = field(value, L"mode"); !modeStr.empty())
+            nextCfg.mode = shelf::modeFromString(modeStr, nextCfg.mode);
+        if (value.HasKey(L"maxItems") && value.Lookup(L"maxItems").ValueType() == JsonValueType::Number) {
+            nextCfg.maxItems = static_cast<size_t>(std::clamp(value.GetNamedNumber(L"maxItems"),
+                                                              static_cast<double>(shelf::kMinMaxItems),
+                                                              static_cast<double>(shelf::kMaxMaxItems)));
+        }
+        if (value.HasKey(L"ttlMinutes") && value.Lookup(L"ttlMinutes").ValueType() == JsonValueType::Number) {
+            nextCfg.ttlMinutes = static_cast<uint32_t>(
+                std::clamp(value.GetNamedNumber(L"ttlMinutes"), 0., static_cast<double>(shelf::kMaxTtlMinutes)));
+        }
+        if (value.HasKey(L"clearOnExit") && value.Lookup(L"clearOnExit").ValueType() == JsonValueType::Boolean) {
+            nextCfg.clearOnExit = value.GetNamedBoolean(L"clearOnExit");
+            nextCfg.persistOnExit = !nextCfg.clearOnExit;
+        } else if (value.HasKey(L"persist") && value.Lookup(L"persist").ValueType() == JsonValueType::Boolean) {
+            nextCfg.persistOnExit = value.GetNamedBoolean(L"persist");
+            nextCfg.clearOnExit = !nextCfg.persistOnExit;
+        }
+        shelfStore.setConfig(nextCfg);
+        auto next = Object::Parse(config.Stringify());
+        Object scfg;
+        scfg.SetNamedValue(L"enabled", flag(shelfStore.config().enabled));
+        scfg.SetNamedValue(L"autoExpandOnDrag", flag(shelfStore.config().autoExpandOnDrag));
+        scfg.SetNamedValue(L"mode", str(shelf::modeToString(shelfStore.config().mode)));
+        scfg.SetNamedValue(L"maxItems", num(static_cast<double>(shelfStore.config().maxItems)));
+        scfg.SetNamedValue(L"ttlMinutes", num(static_cast<double>(shelfStore.config().ttlMinutes)));
+        scfg.SetNamedValue(L"clearOnExit", flag(shelfStore.config().clearOnExit));
+        scfg.SetNamedValue(L"persist", flag(shelfStore.config().persistOnExit));
+        next.SetNamedValue(L"FileShelf", scfg);
+        if (!directory.empty()) saveJson(directory / L"settings.json", next);
+        config = next;
+        markSettingsChanged();
+        if (shelfStore.config().persistOnExit) saveShelf();
+        response.SetNamedValue(L"shelf", shelfSnapshot());
+    } else if (command == L"shelfOpenFolder") {
+        auto id = field(value, L"id");
+        const auto* item = shelfStore.findById(id);
+        require(item != nullptr, L"未找到指定的暂存项");
+        if (!testPipe()) {
+            const std::wstring arg = L"/select,\"" + item->path + L"\"";
+            ShellExecuteW(window, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+        }
+        response.SetNamedValue(L"path", str(item->path));
+        response.SetNamedValue(L"shelf", shelfSnapshot());
+    } else if (command == L"shelfCopyPaths") {
+        auto id = field(value, L"id");
+        auto paths = shelfStore.copyPaths(id);
+        require(!paths.empty(), L"当前没有可复制的有效文件路径");
+        if (!testPipe()) {
+            auto copy = std::make_shared<ClipboardEntry>();
+            copy->kind = ClipboardKind::files;
+            copy->files = paths;
+            server.clipboardPendingWrite.store(std::move(copy));
+            server.clipboardPendingAutoPaste.store(false);
+            PostMessageW(window, Settings::clipboardWrite, 0, 0);
+        }
+        Array copiedArr;
+        for (const auto& p : paths)
+            copiedArr.Append(str(p));
+        response.SetNamedValue(L"copiedPaths", copiedArr);
+        response.SetNamedValue(L"shelf", shelfSnapshot());
+    } else if (command == L"getUnreadInboxState") {
+        unreadInbox.syncFromImAggregator(imAggregator);
+        const auto filter = unread_inbox::sourceFromString(wideToUtf8(field(value, L"source", L"all")));
+        response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot(filter));
+    } else if (command == L"setUnreadInboxConfig") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        unread_inbox::UnreadInboxConfig nextCfg = unreadInbox.config();
+        if (value.HasKey(L"enabled") && value.Lookup(L"enabled").ValueType() == JsonValueType::Boolean)
+            nextCfg.enabled = value.GetNamedBoolean(L"enabled");
+        if (value.HasKey(L"maxItems") && value.Lookup(L"maxItems").ValueType() == JsonValueType::Number)
+            nextCfg.maxItems = static_cast<size_t>(std::clamp(
+                value.GetNamedNumber(L"maxItems"), static_cast<double>(unread_inbox::UnreadInboxConfig::kMinMaxItems),
+                static_cast<double>(unread_inbox::UnreadInboxConfig::kMaxMaxItems)));
+        if (value.HasKey(L"includeIm") && value.Lookup(L"includeIm").ValueType() == JsonValueType::Boolean)
+            nextCfg.includeIm = value.GetNamedBoolean(L"includeIm");
+        if (value.HasKey(L"includeSystem") && value.Lookup(L"includeSystem").ValueType() == JsonValueType::Boolean)
+            nextCfg.includeSystem = value.GetNamedBoolean(L"includeSystem");
+        if (value.HasKey(L"includeMail") && value.Lookup(L"includeMail").ValueType() == JsonValueType::Boolean)
+            nextCfg.includeMail = value.GetNamedBoolean(L"includeMail");
+        if (value.HasKey(L"includePlugin") && value.Lookup(L"includePlugin").ValueType() == JsonValueType::Boolean)
+            nextCfg.includePlugin = value.GetNamedBoolean(L"includePlugin");
+        if (value.HasKey(L"collectDuringDnd") &&
+            value.Lookup(L"collectDuringDnd").ValueType() == JsonValueType::Boolean)
+            nextCfg.collectDuringDnd = value.GetNamedBoolean(L"collectDuringDnd");
+        if (value.HasKey(L"mutedSources") && value.Lookup(L"mutedSources").ValueType() == JsonValueType::Array) {
+            nextCfg.mutedSources.clear();
+            for (auto entry : value.GetNamedArray(L"mutedSources")) {
+                if (entry.ValueType() == JsonValueType::String) {
+                    std::string s = wideToUtf8(Text(entry.GetString()));
+                    if (!s.empty()) nextCfg.mutedSources.push_back(std::move(s));
+                }
+            }
+        }
+        nextCfg.clamp();
+        unreadInbox.setConfig(nextCfg);
+        auto next = Object::Parse(config.Stringify());
+        Object icfg;
+        icfg.SetNamedValue(L"enabled", flag(nextCfg.enabled));
+        icfg.SetNamedValue(L"maxItems", num(static_cast<double>(nextCfg.maxItems)));
+        icfg.SetNamedValue(L"includeIm", flag(nextCfg.includeIm));
+        icfg.SetNamedValue(L"includeSystem", flag(nextCfg.includeSystem));
+        icfg.SetNamedValue(L"includeMail", flag(nextCfg.includeMail));
+        icfg.SetNamedValue(L"includePlugin", flag(nextCfg.includePlugin));
+        icfg.SetNamedValue(L"collectDuringDnd", flag(nextCfg.collectDuringDnd));
+        Array mutedArr;
+        for (const auto& m : nextCfg.mutedSources)
+            mutedArr.Append(str(utf8ToWide(m)));
+        icfg.SetNamedValue(L"mutedSources", mutedArr);
+        next.SetNamedValue(L"UnreadInbox", icfg);
+        if (!directory.empty()) saveJson(directory / L"settings.json", next);
+        config = next;
+        markSettingsChanged();
+        response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
+    } else if (command == L"inboxMarkRead") {
+        auto id = field(value, L"id");
+        require(!id.empty(), L"缺少收件箱条目 ID");
+        unreadInbox.markRead(wideToUtf8(id), &imAggregator);
+        response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
+        response.SetNamedValue(L"imAggregator", imAggregatorSnapshot());
+    } else if (command == L"inboxMarkSourceRead") {
+        const auto src = unread_inbox::sourceFromString(wideToUtf8(field(value, L"source", L"all")));
+        unreadInbox.markSourceRead(src, &imAggregator);
+        if (src == unread_inbox::InboxSource::All || src == unread_inbox::InboxSource::System) {
+            notifications.markAllRead();
+        }
+        response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
+        response.SetNamedValue(L"imAggregator", imAggregatorSnapshot());
+    } else if (command == L"inboxMarkAllRead") {
+        unreadInbox.markAllRead(&imAggregator);
+        notifications.markAllRead();
+        response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
+        response.SetNamedValue(L"imAggregator", imAggregatorSnapshot());
+    } else if (command == L"inboxClearRead") {
+        const size_t cleared = unreadInbox.clearRead();
+        response.SetNamedValue(L"cleared", num(static_cast<double>(cleared)));
+        response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
+    } else if (command == L"inboxClearAll") {
+        const size_t cleared = unreadInbox.clearAll(&imAggregator);
+        notifications.clear(L"");
+        response.SetNamedValue(L"cleared", num(static_cast<double>(cleared)));
+        response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
     } else if (command == L"focusResume")
         session(false, value, response);
     else if (command == L"focusResumeDismiss")
@@ -4284,15 +4553,17 @@ void Model::input() {
                     if (!link.empty()) openSafeDisplayLink(link);
                 }
             } else if (event.command == L"shelfDragEnter") {
-                if (!shelfDragActive) {
-                    if (selected != L"shelf") shelfPrevSelected = selected;
-                    shelfDragActive = true;
+                if (shelfStore.config().enabled) {
+                    if (!shelfDragActive) {
+                        if (selected != L"shelf") shelfPrevSelected = selected;
+                        shelfDragActive = true;
+                    }
+                    selected = L"shelf";
+                    enabled = true;
+                    if (shelfStore.config().autoExpandOnDrag) server.tier = 2;
+                    publish(true);
+                    SetEvent(server.wake.get());
                 }
-                selected = L"shelf";
-                enabled = true;
-                server.tier = 2;
-                publish(true);
-                SetEvent(server.wake.get());
             } else if (event.command == L"shelfDragLeave") {
                 shelfDragActive = false;
                 if (shelfStore.empty() && selected == L"shelf") {
@@ -4302,8 +4573,12 @@ void Model::input() {
                 SetEvent(server.wake.get());
             } else if (event.command == L"shelfDropPaths") {
                 shelfDragActive = false;
-                if (!event.paths.empty()) {
-                    shelfStore.addPaths(event.paths, !testPipe());
+                if (!event.paths.empty() && shelfStore.config().enabled) {
+                    const uint64_t nowUnixSec =
+                        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+                                                  std::chrono::system_clock::now().time_since_epoch())
+                                                  .count());
+                    shelfStore.addPaths(event.paths, !testPipe(), nowUnixSec);
                     shelfStore.setTransferStatus({});
                     selected = L"shelf";
                     enabled = true;
@@ -4447,12 +4722,129 @@ void Model::flush() {
     automation.flush();
 }
 
-Object Model::shelfSnapshot() const {
+Object Model::clipboardSnapshot(std::wstring_view query) const {
+    const auto& p = clipboard.policy();
     Object out;
-    out.SetNamedValue(L"mode", str(shelf::modeToString(shelfStore.config().mode)));
-    out.SetNamedValue(L"maxItems", num(static_cast<double>(shelfStore.config().maxItems)));
-    out.SetNamedValue(L"persist", flag(shelfStore.config().persistOnExit));
+    out.SetNamedValue(L"enabled", flag(p.enabled));
+    out.SetNamedValue(L"paused", flag(p.paused));
+    out.SetNamedValue(L"autoPaste", flag(p.autoPaste));
+    out.SetNamedValue(L"ignoreSensitive", flag(p.ignoreSensitive));
+    out.SetNamedValue(L"historyLimit", num(static_cast<double>(p.historyLimit)));
+    out.SetNamedValue(L"hotkey", str(field(config, L"ClipboardHotkey", L"Ctrl+Shift+V")));
+    out.SetNamedValue(L"hotkeyActive", flag(binding.active(HotkeySlot::clipboard)));
+    out.SetNamedValue(L"hotkeyError", clipboardHotkeyError.empty() ? nil() : str(clipboardHotkeyError));
+    out.SetNamedValue(L"totalCount", num(static_cast<double>(clipboard.totalCount())));
+    out.SetNamedValue(L"pinnedCount", num(static_cast<double>(clipboard.pinnedCount())));
+    out.SetNamedValue(L"unpinnedCount", num(static_cast<double>(clipboard.unpinnedCount())));
+    Array excluded;
+    for (const auto& app : p.excludedApps)
+        excluded.Append(str(app));
+    out.SetNamedValue(L"excludedApps", excluded);
+    Array items;
+    const auto list = query.empty() ? clipboard.entries() : clipboard.query(query);
+    const size_t limit = std::min<size_t>(list.size(), 30u);
+    for (size_t i = 0; i < limit; ++i) {
+        const auto& e = list[i];
+        Object row;
+        row.SetNamedValue(L"id", str(e.id));
+        const wchar_t* kindStr =
+            e.kind == ClipboardKind::files ? L"files" : (e.kind == ClipboardKind::image ? L"image" : L"text");
+        row.SetNamedValue(L"kind", str(kindStr));
+        row.SetNamedValue(L"preview", str(e.preview));
+        row.SetNamedValue(L"sourceApp", str(e.sourceApp));
+        row.SetNamedValue(L"timeLabel", str(e.timeLabel));
+        row.SetNamedValue(L"byteSize", num(static_cast<double>(e.byteSize)));
+        row.SetNamedValue(L"timestampMs", num(static_cast<double>(e.timestampMs)));
+        row.SetNamedValue(L"pinned", flag(e.pinned));
+        row.SetNamedValue(L"truncated", flag(e.truncated));
+        items.Append(row);
+    }
+    out.SetNamedValue(L"items", items);
+    return out;
+}
+
+void Model::loadUnreadInboxConfig() {
+    unread_inbox::UnreadInboxConfig cfg{};
+    if (config.HasKey(L"UnreadInbox") && config.Lookup(L"UnreadInbox").ValueType() == JsonValueType::Object) {
+        auto obj = config.GetNamedObject(L"UnreadInbox");
+        cfg.enabled = obj.GetNamedBoolean(L"enabled", true);
+        cfg.maxItems = static_cast<size_t>(std::clamp(
+            obj.GetNamedNumber(L"maxItems", 100.), static_cast<double>(unread_inbox::UnreadInboxConfig::kMinMaxItems),
+            static_cast<double>(unread_inbox::UnreadInboxConfig::kMaxMaxItems)));
+        cfg.includeIm = obj.GetNamedBoolean(L"includeIm", true);
+        cfg.includeSystem = obj.GetNamedBoolean(L"includeSystem", true);
+        cfg.includeMail = obj.GetNamedBoolean(L"includeMail", true);
+        cfg.includePlugin = obj.GetNamedBoolean(L"includePlugin", true);
+        cfg.collectDuringDnd = obj.GetNamedBoolean(L"collectDuringDnd", true);
+        if (obj.HasKey(L"mutedSources") && obj.Lookup(L"mutedSources").ValueType() == JsonValueType::Array) {
+            for (auto entry : obj.GetNamedArray(L"mutedSources")) {
+                if (entry.ValueType() == JsonValueType::String) {
+                    std::string s = wideToUtf8(Text(entry.GetString()));
+                    if (!s.empty()) cfg.mutedSources.push_back(std::move(s));
+                }
+            }
+        }
+    }
+    cfg.clamp();
+    unreadInbox.setConfig(cfg);
+}
+
+Object Model::unreadInboxSnapshot(unread_inbox::InboxSource filter) const {
+    const auto snap = unreadInbox.buildSnapshot(filter);
+    const auto& cfg = snap.config;
+    Object out;
+    out.SetNamedValue(L"enabled", flag(cfg.enabled));
+    out.SetNamedValue(L"maxItems", num(static_cast<double>(cfg.maxItems)));
+    out.SetNamedValue(L"includeIm", flag(cfg.includeIm));
+    out.SetNamedValue(L"includeSystem", flag(cfg.includeSystem));
+    out.SetNamedValue(L"includeMail", flag(cfg.includeMail));
+    out.SetNamedValue(L"includePlugin", flag(cfg.includePlugin));
+    out.SetNamedValue(L"collectDuringDnd", flag(cfg.collectDuringDnd));
+    Array muted;
+    for (const auto& m : cfg.mutedSources)
+        muted.Append(str(utf8ToWide(m)));
+    out.SetNamedValue(L"mutedSources", muted);
+    out.SetNamedValue(L"totalUnread", num(static_cast<double>(snap.totalUnread)));
+    out.SetNamedValue(L"imUnread", num(static_cast<double>(snap.imUnread)));
+    out.SetNamedValue(L"systemUnread", num(static_cast<double>(snap.systemUnread)));
+    out.SetNamedValue(L"mailUnread", num(static_cast<double>(snap.mailUnread)));
+    out.SetNamedValue(L"pluginUnread", num(static_cast<double>(snap.pluginUnread)));
+    Array items;
+    const size_t limit = std::min<size_t>(snap.items.size(), 50u);
+    for (size_t i = 0; i < limit; ++i) {
+        const auto& it = snap.items[i];
+        Object row;
+        row.SetNamedValue(L"id", str(utf8ToWide(it.id)));
+        row.SetNamedValue(L"source", str(utf8ToWide(it.sourceKey)));
+        row.SetNamedValue(L"appName", str(utf8ToWide(it.appName)));
+        row.SetNamedValue(L"title", str(utf8ToWide(it.title)));
+        row.SetNamedValue(L"body", str(utf8ToWide(it.body)));
+        row.SetNamedValue(L"imConversationId", str(utf8ToWide(it.imConversationId)));
+        row.SetNamedValue(L"timestampSec", num(static_cast<double>(it.timestampSec)));
+        row.SetNamedValue(L"duplicateCount", num(static_cast<double>(it.duplicateCount)));
+        row.SetNamedValue(L"unread", flag(it.unread));
+        row.SetNamedValue(L"collectedSilently", flag(it.collectedSilently));
+        items.Append(row);
+    }
+    out.SetNamedValue(L"items", items);
+    return out;
+}
+
+Object Model::shelfSnapshot() const {
+    const auto& cfg = shelfStore.config();
+    Object out;
+    out.SetNamedValue(L"enabled", flag(cfg.enabled));
+    out.SetNamedValue(L"autoExpandOnDrag", flag(cfg.autoExpandOnDrag));
+    out.SetNamedValue(L"mode", str(shelf::modeToString(cfg.mode)));
+    out.SetNamedValue(L"maxItems", num(static_cast<double>(cfg.maxItems)));
+    out.SetNamedValue(L"ttlMinutes", num(static_cast<double>(cfg.ttlMinutes)));
+    out.SetNamedValue(L"clearOnExit", flag(cfg.clearOnExit));
+    out.SetNamedValue(L"persist", flag(cfg.persistOnExit));
     out.SetNamedValue(L"count", num(static_cast<double>(shelfStore.size())));
+    const uint64_t totalBytes = shelfStore.totalSizeBytes();
+    out.SetNamedValue(L"totalSizeBytes", num(static_cast<double>(totalBytes)));
+    out.SetNamedValue(L"totalSizeText", str(shelf::formatByteSize(totalBytes)));
+    out.SetNamedValue(L"oversizedWarning", flag(shelfStore.exceedsTotalSizeLimit()));
     out.SetNamedValue(L"revision", num(static_cast<double>(shelfStore.revision())));
     out.SetNamedValue(L"busy", flag(shelfStore.status().busy));
     out.SetNamedValue(L"status", str(shelfStore.status().message));
@@ -4463,10 +4855,13 @@ Object Model::shelfSnapshot() const {
         row.SetNamedValue(L"id", str(item.id));
         row.SetNamedValue(L"path", str(item.path));
         row.SetNamedValue(L"name", str(item.displayName));
+        row.SetNamedValue(L"fileType", str(item.fileType));
         row.SetNamedValue(L"size", num(static_cast<double>(item.sizeBytes)));
         row.SetNamedValue(L"sizeText", str(item.isDirectory ? (std::to_wstring(item.fileCount) + L" 项 · " +
                                                                shelf::formatByteSize(item.sizeBytes))
                                                             : shelf::formatByteSize(item.sizeBytes)));
+        row.SetNamedValue(L"stagedAtSec", num(static_cast<double>(item.stagedAtSec)));
+        row.SetNamedValue(L"oversized", flag(shelfStore.exceedsSingleFileLimit(item)));
         row.SetNamedValue(L"fileCount", num(static_cast<double>(item.fileCount)));
         row.SetNamedValue(L"isDirectory", flag(item.isDirectory));
         row.SetNamedValue(L"missing", flag(item.missing));
@@ -4479,11 +4874,23 @@ Object Model::shelfSnapshot() const {
 void Model::loadShelf() {
     if (config.HasKey(L"FileShelf") && config.Lookup(L"FileShelf").ValueType() == JsonValueType::Object) {
         auto scfg = config.GetNamedObject(L"FileShelf");
-        shelfStore.setMode(shelf::modeFromString(field(scfg, L"mode", L"copy")));
-        shelfStore.setMaxItems(static_cast<size_t>(
+        shelf::ShelfConfig nextCfg = shelfStore.config();
+        nextCfg.enabled = scfg.GetNamedBoolean(L"enabled", true);
+        nextCfg.autoExpandOnDrag = scfg.GetNamedBoolean(L"autoExpandOnDrag", true);
+        nextCfg.mode = shelf::modeFromString(field(scfg, L"mode", L"copy"));
+        nextCfg.maxItems = static_cast<size_t>(
             std::clamp(scfg.GetNamedNumber(L"maxItems", static_cast<double>(shelf::kDefaultMaxItems)),
-                       static_cast<double>(shelf::kMinMaxItems), static_cast<double>(shelf::kMaxMaxItems))));
-        shelfStore.setPersistOnExit(scfg.GetNamedBoolean(L"persist", false));
+                       static_cast<double>(shelf::kMinMaxItems), static_cast<double>(shelf::kMaxMaxItems)));
+        nextCfg.ttlMinutes = static_cast<uint32_t>(
+            std::clamp(scfg.GetNamedNumber(L"ttlMinutes", 0.), 0., static_cast<double>(shelf::kMaxTtlMinutes)));
+        if (scfg.HasKey(L"clearOnExit") && scfg.Lookup(L"clearOnExit").ValueType() == JsonValueType::Boolean) {
+            nextCfg.clearOnExit = scfg.GetNamedBoolean(L"clearOnExit", true);
+            nextCfg.persistOnExit = !nextCfg.clearOnExit;
+        } else {
+            nextCfg.persistOnExit = scfg.GetNamedBoolean(L"persist", false);
+            nextCfg.clearOnExit = !nextCfg.persistOnExit;
+        }
+        shelfStore.setConfig(nextCfg);
     }
     if (!shelfStore.config().persistOnExit || directory.empty()) return;
     try {
@@ -4914,9 +5321,12 @@ bool Model::reloadSettingsFromDisk() {
         }
     }
     applyClipboardPolicy();
+    loadShelf();
     refreshWidgetSources();
     loadAiSessionConfig();
     loadImAggregatorConfig();
+    loadUnreadInboxConfig();
+    unreadInbox.syncFromImAggregator(imAggregator);
     loadMultiMonitorAndPluginConfig();
     refreshDisplays();
     hydrationDate = field(config, L"WaterDate");
@@ -5031,6 +5441,16 @@ DWORD Model::delay() const {
 
 void Model::tick() {
     pollShelfTransfer();
+    if (shelfStore.config().ttlMinutes > 0 && !shelfStore.empty()) {
+        const uint64_t nowUnixSec = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count());
+        if (shelfStore.pruneExpired(nowUnixSec) > 0) {
+            if (shelfStore.config().persistOnExit) saveShelf();
+            markStateChanged();
+            publish(false);
+        }
+    }
     auto tickTime = GetTickCount64();
     const bool aiSessionsChanged = pollAiSessions(tickTime, false);
     const bool alertPausedNow = server.alertPaused.load(std::memory_order_acquire);

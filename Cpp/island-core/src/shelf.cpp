@@ -54,6 +54,46 @@ DropAction dropActionFromString(std::wstring_view text, DropAction fallback) {
     return fallback;
 }
 
+bool isSafeShelfPath(std::wstring_view raw) noexcept {
+    size_t start = 0;
+    size_t end = raw.size();
+    while (start < end && (raw[start] == L' ' || raw[start] == L'\t' || raw[start] == L'\r' || raw[start] == L'\n'))
+        ++start;
+    while (end > start &&
+           (raw[end - 1] == L' ' || raw[end - 1] == L'\t' || raw[end - 1] == L'\r' || raw[end - 1] == L'\n'))
+        --end;
+    if (end - start >= 2 && raw[start] == L'"' && raw[end - 1] == L'"') {
+        ++start;
+        --end;
+    }
+    if (start >= end || (end - start) > 4096) return false;
+
+    const std::wstring_view trimmed = raw.substr(start, end - start);
+    for (wchar_t ch : trimmed) {
+        if (ch == L'\0' || static_cast<uint32_t>(ch) < 0x20u) return false;
+    }
+    // Reject Windows device/extended namespaces and UNC paths.
+    if (trimmed.starts_with(L"\\\\.\\") || trimmed.starts_with(L"\\\\?\\") || trimmed.starts_with(L"\\\\") ||
+        trimmed.starts_with(L"//")) {
+        return false;
+    }
+    // Reject path traversal segments ("..").
+    size_t pos = 0;
+    while (pos < trimmed.size()) {
+        size_t sep = trimmed.find_first_of(L"\\/", pos);
+        const std::wstring_view seg =
+            (sep == std::wstring_view::npos) ? trimmed.substr(pos) : trimmed.substr(pos, sep - pos);
+        if (seg == L"..") return false;
+        if (sep == std::wstring_view::npos) break;
+        pos = sep + 1;
+    }
+    // Require either Windows drive path (e.g. C:\...) or POSIX absolute path (/...).
+    const bool isWinDrive = trimmed.size() >= 3 && std::iswalpha(static_cast<wint_t>(trimmed[0])) &&
+                            trimmed[1] == L':' && (trimmed[2] == L'\\' || trimmed[2] == L'/');
+    const bool isPosixAbs = trimmed[0] == L'/';
+    return isWinDrive || isPosixAbs;
+}
+
 std::wstring normalizePath(std::wstring_view raw) {
     size_t start = 0;
     size_t end = raw.size();
@@ -91,6 +131,18 @@ std::wstring extractDisplayName(std::wstring_view normalizedPath) {
     auto name = p.filename().wstring();
     if (!name.empty() && name != L"." && name != L"\\") return name;
     return std::wstring(normalizedPath);
+}
+
+std::wstring extractFileType(std::wstring_view normalizedPath, bool isDirectory) {
+    if (isDirectory) return L"文件夹";
+    fs::path p(normalizedPath);
+    auto ext = p.extension().wstring();
+    if (ext.size() <= 1) return L"文件";
+    ext.erase(ext.begin());
+    for (auto& ch : ext) {
+        ch = static_cast<wchar_t>(std::towupper(static_cast<wint_t>(ch)));
+    }
+    return ext;
 }
 
 std::wstring formatByteSize(uint64_t bytes) {
@@ -152,6 +204,7 @@ void ShelfStore::populateMetadata(ShelfItem& item, bool checkFilesystem) {
     item.displayName = extractDisplayName(item.path);
     if (!checkFilesystem) {
         item.missing = false;
+        item.fileType = extractFileType(item.path, item.isDirectory);
         item.iconCacheKey = computeIconCacheKey(item.path, item.isDirectory);
         return;
     }
@@ -162,6 +215,7 @@ void ShelfStore::populateMetadata(ShelfItem& item, bool checkFilesystem) {
         item.sizeBytes = 0;
         item.fileCount = 1;
         item.isDirectory = false;
+        item.fileType = extractFileType(item.path, false);
         item.iconCacheKey = computeIconCacheKey(item.path, false);
         return;
     }
@@ -190,12 +244,15 @@ void ShelfStore::populateMetadata(ShelfItem& item, bool checkFilesystem) {
         item.sizeBytes = ec ? 0u : static_cast<uint64_t>(sz);
         item.fileCount = 1u;
     }
+    item.fileType = extractFileType(item.path, item.isDirectory);
     item.iconCacheKey = computeIconCacheKey(item.path, item.isDirectory);
 }
 
-size_t ShelfStore::addPaths(const std::vector<std::wstring>& rawPaths, bool checkFilesystem) {
+size_t ShelfStore::addPaths(const std::vector<std::wstring>& rawPaths, bool checkFilesystem, uint64_t nowSec) {
+    if (!config_.enabled) return 0;
     size_t changed = 0;
     for (const auto& raw : rawPaths) {
+        if (!isSafeShelfPath(raw)) continue;
         auto norm = normalizePath(raw);
         if (norm.empty()) continue;
         auto folded = foldCase(norm);
@@ -206,6 +263,7 @@ size_t ShelfStore::addPaths(const std::vector<std::wstring>& rawPaths, bool chec
             ShelfItem updated = std::move(*it);
             items_.erase(it);
             updated.path = norm;
+            if (nowSec > 0) updated.stagedAtSec = nowSec;
             populateMetadata(updated, checkFilesystem);
             items_.insert(items_.begin(), std::move(updated));
             ++changed;
@@ -215,6 +273,7 @@ size_t ShelfStore::addPaths(const std::vector<std::wstring>& rawPaths, bool chec
         ShelfItem item;
         item.id = L"shelf-" + std::to_wstring(nextSeq_++);
         item.path = std::move(norm);
+        item.stagedAtSec = nowSec;
         populateMetadata(item, checkFilesystem);
         items_.insert(items_.begin(), std::move(item));
         ++changed;
@@ -254,6 +313,31 @@ size_t ShelfStore::clear() {
     return n;
 }
 
+void ShelfStore::setConfig(const ShelfConfig& next) {
+    ShelfConfig normalized = next;
+    normalized.maxItems = std::clamp(normalized.maxItems, kMinMaxItems, kMaxMaxItems);
+    normalized.ttlMinutes = std::min(normalized.ttlMinutes, kMaxTtlMinutes);
+    normalized.persistOnExit = !normalized.clearOnExit;
+    if (normalized.maxSingleFileBytes == 0) normalized.maxSingleFileBytes = kDefaultMaxSingleFileBytes;
+    if (normalized.maxTotalBytes == 0) normalized.maxTotalBytes = kDefaultMaxTotalBytes;
+    if (config_ == normalized && items_.size() <= normalized.maxItems) return;
+    config_ = normalized;
+    enforceCapacity();
+    ++revision_;
+}
+
+void ShelfStore::setEnabled(bool enabled) {
+    if (config_.enabled == enabled) return;
+    config_.enabled = enabled;
+    ++revision_;
+}
+
+void ShelfStore::setAutoExpandOnDrag(bool autoExpand) {
+    if (config_.autoExpandOnDrag == autoExpand) return;
+    config_.autoExpandOnDrag = autoExpand;
+    ++revision_;
+}
+
 void ShelfStore::setMode(TransferMode mode) {
     if (config_.mode == mode) return;
     config_.mode = mode;
@@ -268,16 +352,84 @@ void ShelfStore::setMaxItems(size_t maxItems) {
     ++revision_;
 }
 
-void ShelfStore::setPersistOnExit(bool persist) {
-    if (config_.persistOnExit == persist) return;
-    config_.persistOnExit = persist;
+void ShelfStore::setTtlMinutes(uint32_t ttlMinutes) {
+    uint32_t clamped = std::min(ttlMinutes, kMaxTtlMinutes);
+    if (config_.ttlMinutes == clamped) return;
+    config_.ttlMinutes = clamped;
     ++revision_;
+}
+
+void ShelfStore::setPersistOnExit(bool persist) {
+    if (config_.persistOnExit == persist && config_.clearOnExit == !persist) return;
+    config_.persistOnExit = persist;
+    config_.clearOnExit = !persist;
+    ++revision_;
+}
+
+void ShelfStore::setClearOnExit(bool clearOnExit) {
+    setPersistOnExit(!clearOnExit);
 }
 
 void ShelfStore::setTransferStatus(TransferStatus status) {
     if (status_ == status) return;
     status_ = std::move(status);
     ++revision_;
+}
+
+void ShelfStore::setActionAdapter(std::shared_ptr<IShelfActionAdapter> adapter) {
+    actionAdapter_ = std::move(adapter);
+}
+
+bool ShelfStore::openContainingFolder(std::wstring_view itemId) const {
+    const auto* item = findById(itemId);
+    if (!item || !actionAdapter_) return false;
+    return actionAdapter_->openContainingFolder(item->path);
+}
+
+std::vector<std::wstring> ShelfStore::copyPaths(std::wstring_view itemId) const {
+    std::vector<std::wstring> paths;
+    if (!itemId.empty()) {
+        if (const auto* item = findById(itemId)) {
+            paths.push_back(item->path);
+        }
+    } else {
+        paths.reserve(items_.size());
+        for (const auto& item : items_) {
+            if (!item.missing) paths.push_back(item.path);
+        }
+    }
+    if (!paths.empty() && actionAdapter_) {
+        actionAdapter_->copyPathsToClipboard(paths);
+    }
+    return paths;
+}
+
+uint64_t ShelfStore::totalSizeBytes() const noexcept {
+    uint64_t total = 0;
+    for (const auto& item : items_) {
+        total += item.sizeBytes;
+    }
+    return total;
+}
+
+bool ShelfStore::exceedsSingleFileLimit(const ShelfItem& item) const noexcept {
+    return config_.maxSingleFileBytes > 0 && item.sizeBytes > config_.maxSingleFileBytes;
+}
+
+bool ShelfStore::exceedsTotalSizeLimit() const noexcept {
+    return config_.maxTotalBytes > 0 && totalSizeBytes() > config_.maxTotalBytes;
+}
+
+size_t ShelfStore::pruneExpired(uint64_t nowSec) {
+    if (config_.ttlMinutes == 0 || nowSec == 0) return 0;
+    const uint64_t ttlSec = static_cast<uint64_t>(config_.ttlMinutes) * 60ull;
+    const size_t before = items_.size();
+    std::erase_if(items_, [&](const ShelfItem& item) {
+        return item.stagedAtSec > 0 && nowSec > item.stagedAtSec && (nowSec - item.stagedAtSec) >= ttlSec;
+    });
+    const size_t removed = before - items_.size();
+    if (removed > 0) ++revision_;
+    return removed;
 }
 
 size_t ShelfStore::validateAll() {
