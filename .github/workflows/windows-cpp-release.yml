@@ -26,16 +26,19 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: windows-cpp-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
+  build-and-verify:
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     defaults:
       run:
         shell: pwsh
@@ -48,32 +51,27 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Resolve release version and mirror availability
+      - name: Resolve release version
         id: version
         env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $version='${{ inputs.version }}'
-          if(-not $version){$version='${{ github.ref_name }}'.TrimStart('v')}
+          $version=$env:INPUT_VERSION
+          if(-not $version){$version=$env:REF_NAME.TrimStart('v')}
           if($version -notmatch '^\d+\.\d+\.\d+(-rc[1-9]\d*)?$'){throw "Invalid version $version"}
+          $prerelease=$version.Contains('-rc').ToString().ToLowerInvariant()
           "VERSION=$version" >> $env:GITHUB_ENV
-          "PRERELEASE=$($version.Contains('-rc').ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
-          if($env:GITEE_TOKEN -or $env:GITCODE_TOKEN){"MIRROR=yes" >> $env:GITHUB_OUTPUT}else{"MIRROR=no" >> $env:GITHUB_OUTPUT}
+          "PRERELEASE=$prerelease" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
 
-      - name: Preflight three-mirror secrets and release notes
+      - name: Preflight release notes
         if: ${{ !inputs.verify_only && startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc') }}
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
         run: |
-          $missing=@()
-          if(-not $env:GITEE_TOKEN){$missing += 'GITEE_TOKEN'}
-          if(-not $env:GITCODE_TOKEN){$missing += 'GITCODE_TOKEN'}
-          if($missing.Count -gt 0){throw "Missing repository secrets: $($missing -join ', ')"}
           $notes="release-notes/DotIsle-$env:VERSION-Notes.md"
           if(-not (Test-Path -LiteralPath $notes)){throw "Missing release notes: $notes"}
-          Write-Host "Three-mirror preflight passed for v$env:VERSION"
+          Write-Host "Release notes preflight passed for v$env:VERSION"
 
       - name: Cache Inno Setup 7.1.0
         uses: actions/cache@v4
@@ -299,75 +297,226 @@ jobs:
             --report "validation/e2e-cpp-report.json"
           if($LASTEXITCODE -ne 0){throw 'C++ 3.0 E2E acceptance gate failed'}
 
-      - name: Create or refresh GitHub draft release and upload public assets
-        if: ${{ !inputs.verify_only }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag="v$env:VERSION"
-          $notes="publish/public-release/DotIsle-$env:VERSION-Notes.md"
-          $existing=gh release view $tag --json isDraft,isPrerelease 2>$null
-          if($LASTEXITCODE -eq 0 -and $existing){
-            $state=$existing | ConvertFrom-Json
-            if(-not $state.isDraft -and '${{ inputs.replace_existing }}' -ne 'true'){throw "Release $tag is already published; refusing to overwrite it"}
-            gh release edit $tag --notes-file $notes
-            if($LASTEXITCODE -ne 0){throw 'Release notes update failed'}
-          }else{
-            $releaseArgs=@('release','create',$tag,'--target',$env:GITHUB_SHA,'--draft','--title',"点屿 DotIsle V$env:VERSION",'--notes-file',$notes)
-            if($env:PRERELEASE -eq 'true'){$releaseArgs+='--prerelease'}
-            gh @releaseArgs
-            if($LASTEXITCODE -ne 0){throw 'Draft release creation failed'}
-          }
-          $files=@(Get-ChildItem 'publish/public-release' -File | ForEach-Object FullName)
-          gh release upload $tag @files --clobber
-          if($LASTEXITCODE -ne 0){throw 'GitHub asset upload failed'}
+      - name: Upload public release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-release-${{ steps.version.outputs.version }}
+          retention-days: 7
+          if-no-files-found: error
+          path: publish/public-release
 
-      - name: Publish to GitCode and Gitee mirrors (Three-Mirror Convention)
-        if: ${{ !inputs.verify_only && steps.version.outputs.MIRROR == 'yes' }}
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
-        run: |
-          if($env:VERSION -match '-rc'){
-            Write-Host "rc build $env:VERSION: mirror publish skipped"
-          }else{
-            $extra=@()
-            if('${{ inputs.replace_existing }}' -eq 'true'){$extra += '--replace'}
-            python build/publish_release_channels.py --version $env:VERSION --assets-dir publish/mirror-ota --notes-file "publish/public-release/DotIsle-$env:VERSION-Notes.md" @extra
-            if($LASTEXITCODE -ne 0){throw 'GitCode/Gitee mirror publish failed'}
-          }
+      - name: Upload mirror OTA assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: mirror-ota-${{ steps.version.outputs.version }}
+          retention-days: 7
+          if-no-files-found: error
+          path: publish/mirror-ota
 
-      - name: Publish GitHub release (tag or explicit dispatch)
-        if: ${{ !inputs.verify_only && ((startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc')) || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag="v$env:VERSION"
-          if($env:PRERELEASE -eq 'true'){
-            gh release edit $tag --draft=false --prerelease=true --latest=false
-          }else{
-            gh release edit $tag --draft=false --prerelease=false --latest
-          }
-          if($LASTEXITCODE -ne 0){throw 'GitHub release publish failed'}
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes-${{ steps.version.outputs.version }}
+          retention-days: 7
+          if-no-files-found: error
+          path: publish/public-release/DotIsle-${{ steps.version.outputs.version }}-Notes.md
 
-      - name: Anonymous three-mirror post-publish verification
-        if: ${{ !inputs.verify_only && ((startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc')) || (github.event_name == 'workflow_dispatch' && inputs.publish && !contains(inputs.version, '-rc'))) }}
-        run: |
-          python build/e2e_cpp_release.py `
-            --repo $env:GITHUB_WORKSPACE `
-            --version $env:VERSION `
-            --assets "publish/public-release" `
-            --public github gitcode gitee `
-            --report "validation/public-mirrors-e2e.json"
-          if($LASTEXITCODE -ne 0){throw 'Public three-mirror anonymous verification failed'}
-
-      - name: Upload release artifacts and E2E reports
+      - name: Upload build validation reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-cpp-release-${{ env.VERSION }}
+          name: validation-build-${{ steps.version.outputs.version || github.run_id }}
           retention-days: 7
-          path: |
-            publish/public-release/**
-            publish/mirror-ota/**
-            validation/**
+          if-no-files-found: ignore
+          path: validation
+
+  publish-github:
+    needs: [build-and-verify]
+    if: ${{ !inputs.verify_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download public release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: public-release-${{ needs.build-and-verify.outputs.version }}
+          path: publish/public-release
+
+      - name: Create or refresh GitHub draft release and upload public assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-and-verify.outputs.version }}
+          PRERELEASE: ${{ needs.build-and-verify.outputs.prerelease }}
+          REPLACE_EXISTING: ${{ inputs.replace_existing }}
+        run: |
+          tag="v${VERSION}"
+          notes="publish/public-release/DotIsle-${VERSION}-Notes.md"
+          if existing="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease 2>/dev/null)"; then
+            is_draft="$(jq -r '.isDraft' <<<"$existing")"
+            if [[ "$is_draft" != "true" && "$REPLACE_EXISTING" != "true" ]]; then
+              echo "::error::Release ${tag} is already published; refusing to overwrite it"
+              exit 1
+            fi
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
+          else
+            release_args=(release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "点屿 DotIsle V${VERSION}" --notes-file "$notes")
+            if [[ "$PRERELEASE" == "true" ]]; then
+              release_args+=(--prerelease)
+            fi
+            gh "${release_args[@]}"
+          fi
+          files=()
+          for f in publish/public-release/*; do
+            [[ -f "$f" ]] && files+=("$f")
+          done
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::No public release assets found in publish/public-release"
+            exit 1
+          fi
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" "${files[@]}" --clobber
+
+      - name: Publish GitHub release (tag or explicit dispatch)
+        if: ${{ (startsWith(github.ref, 'refs/tags/') && needs.build-and-verify.outputs.prerelease != 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-and-verify.outputs.version }}
+          PRERELEASE: ${{ needs.build-and-verify.outputs.prerelease }}
+        run: |
+          tag="v${VERSION}"
+          if [[ "$PRERELEASE" == "true" ]]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=true --latest=false
+          else
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
+          fi
+
+  publish-mirrors:
+    needs: [build-and-verify]
+    if: ${{ !inputs.verify_only && needs.build-and-verify.outputs.prerelease != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [gitee, gitcode]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download mirror OTA assets
+        uses: actions/download-artifact@v4
+        with:
+          name: mirror-ota-${{ needs.build-and-verify.outputs.version }}
+          path: publish/mirror-ota
+
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes-${{ needs.build-and-verify.outputs.version }}
+          path: publish/release-notes
+
+      - name: Check mirror channel token
+        id: token_check
+        env:
+          CHANNEL: ${{ matrix.channel }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          REQUIRE_TOKEN: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+        run: |
+          case "$CHANNEL" in
+            gitee)
+              token_name="GITEE_TOKEN"
+              token_value="${GITEE_TOKEN:-}"
+              ;;
+            gitcode)
+              token_name="GITCODE_TOKEN"
+              token_value="${GITCODE_TOKEN:-}"
+              ;;
+            *)
+              echo "::error::Unsupported mirror channel: ${CHANNEL}"
+              exit 1
+              ;;
+          esac
+          if [[ -z "$token_value" ]]; then
+            if [[ "$REQUIRE_TOKEN" == "true" ]]; then
+              echo "::error::Missing repository secret: ${token_name}"
+              exit 1
+            fi
+            echo "Secret ${token_name} is not configured; skipping ${CHANNEL} mirror publish for draft dispatch."
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish to ${{ matrix.channel }} mirror
+        if: ${{ steps.token_check.outputs.has_token == 'true' }}
+        env:
+          CHANNEL: ${{ matrix.channel }}
+          VERSION: ${{ needs.build-and-verify.outputs.version }}
+          REPLACE_EXISTING: ${{ inputs.replace_existing }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+        run: |
+          extra_args=(--channels "$CHANNEL")
+          if [[ "$REPLACE_EXISTING" == "true" ]]; then
+            extra_args+=(--replace)
+          fi
+          python3 build/publish_release_channels.py \
+            --version "$VERSION" \
+            --assets-dir publish/mirror-ota \
+            --notes-file "publish/release-notes/DotIsle-${VERSION}-Notes.md" \
+            "${extra_args[@]}"
+
+  verify-public-mirrors:
+    needs: [build-and-verify, publish-github, publish-mirrors]
+    if: ${{ !inputs.verify_only && needs.build-and-verify.outputs.prerelease != 'true' && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download public release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: public-release-${{ needs.build-and-verify.outputs.version }}
+          path: publish/public-release
+
+      - name: Anonymous three-mirror post-publish verification
+        env:
+          VERSION: ${{ needs.build-and-verify.outputs.version }}
+        run: |
+          mkdir -p validation
+          python3 build/e2e_cpp_release.py \
+            --repo "$GITHUB_WORKSPACE" \
+            --version "$VERSION" \
+            --assets "publish/public-release" \
+            --public github gitcode gitee \
+            --report "validation/public-mirrors-e2e.json"
+
+      - name: Upload public mirror verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-public-mirrors-${{ needs.build-and-verify.outputs.version }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: validation/public-mirrors-e2e.json
