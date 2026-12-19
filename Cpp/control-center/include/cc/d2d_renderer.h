@@ -84,6 +84,7 @@ private:
     UINT width_ = 0;
     UINT height_ = 0;
     float dpi_ = 96.0f;
+    float currentTextScale_ = 1.0f;
 
     void discardDeviceResources();
     void clearFactoryCaches();
@@ -97,6 +98,7 @@ private:
     void drawSquircleFilled(const Rect& r, float radius, const Color& color);
     void drawSquircleGradient(const Rect& r, float radius, const Gradient& grad);
     void drawSquircleStroke(const Rect& r, float radius, const Color& color, float width);
+    void drawFocusRing(const Rect& r, float radius, const ThemeTokens& theme);
     void drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated);
     void drawIcon(IconId id, float x, float y, float size, const Color& color);
     void drawText(std::string_view utf8, const Rect& r, float fontSize, DWRITE_FONT_WEIGHT weight,

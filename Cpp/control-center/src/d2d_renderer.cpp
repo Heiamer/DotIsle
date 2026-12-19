@@ -378,19 +378,37 @@ void D2DRenderer::drawSquircleStroke(const Rect& r, float radius, const Color& c
     dc_->SetTransform(prevTransform);
 }
 
+void D2DRenderer::drawFocusRing(const Rect& r, float radius, const ThemeTokens& theme) {
+    if (r.w <= 1.0f || r.h <= 1.0f) return;
+    const float baseRadius = (radius > 0.0f) ? radius : 8.0f;
+    const float outset = theme.highContrast ? 3.0f : 2.0f;
+    const float strokeW = theme.highContrast ? 3.0f : 2.2f;
+    if (theme.highContrast) {
+        drawSquircleStroke(Rect{r.x - 1.0f, r.y - 1.0f, r.w + 2.0f, r.h + 2.0f}, baseRadius + 1.0f, theme.canvasBg,
+                           1.5f);
+    }
+    drawSquircleStroke(Rect{r.x - outset, r.y - outset, r.w + outset * 2.0f, r.h + outset * 2.0f}, baseRadius + outset,
+                       theme.focusRing, strokeW);
+}
+
 void D2DRenderer::drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated) {
-    // Soft multi-pass ambient shadow
-    for (int pass = 0; pass < 3; ++pass) {
-        const float expand = static_cast<float>(pass + 1) * 3.0f;
-        const float dy = 2.0f + static_cast<float>(pass) * 3.0f;
-        const float alpha = theme.cardShadowFar.a * (0.45f - static_cast<float>(pass) * 0.12f);
-        drawSquircleFilled(Rect{r.x - expand * 0.4f, r.y + dy, r.w + expand * 0.8f, r.h + expand * 0.4f},
-                           radius + expand * 0.35f, theme.cardShadowFar.withAlpha(std::max(0.01f, alpha)));
+    // Soft multi-pass ambient shadow (disabled in High Contrast mode for crisp edges)
+    if (!theme.highContrast) {
+        for (int pass = 0; pass < 3; ++pass) {
+            const float expand = static_cast<float>(pass + 1) * 3.0f;
+            const float dy = 2.0f + static_cast<float>(pass) * 3.0f;
+            const float alpha = theme.cardShadowFar.a * (0.45f - static_cast<float>(pass) * 0.12f);
+            drawSquircleFilled(Rect{r.x - expand * 0.4f, r.y + dy, r.w + expand * 0.8f, r.h + expand * 0.4f},
+                               radius + expand * 0.35f, theme.cardShadowFar.withAlpha(std::max(0.01f, alpha)));
+        }
     }
     drawSquircleFilled(r, radius, elevated ? theme.cardElevatedBg : theme.cardBg);
-    drawSquircleStroke(r, radius, theme.cardBorder, 1.0f);
-    drawSquircleStroke(Rect{r.x + 0.75f, r.y + 0.75f, r.w - 1.5f, r.h - 1.5f}, std::max(0.0f, radius - 0.75f),
-                       theme.cardSpecularTop.withAlpha(theme.cardSpecularTop.a * 0.35f), 1.0f);
+    drawSquircleStroke(r, radius, theme.highContrast ? theme.borderStrong : theme.cardBorder,
+                       theme.highContrast ? 1.5f : 1.0f);
+    if (!theme.highContrast) {
+        drawSquircleStroke(Rect{r.x + 0.75f, r.y + 0.75f, r.w - 1.5f, r.h - 1.5f}, std::max(0.0f, radius - 0.75f),
+                           theme.cardSpecularTop.withAlpha(theme.cardSpecularTop.a * 0.35f), 1.0f);
+    }
 }
 
 void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color& color) {
@@ -437,7 +455,8 @@ void D2DRenderer::drawText(
     const Color& color,
     DWRITE_TEXT_ALIGNMENT align) {
     if (!dwrite_ || utf8.empty()) return;
-    auto* fmt = cachedTextFormat(fontSize, weight, align);
+    const float scaledFontSize = fontSize * std::clamp(currentTextScale_, 1.0f, 2.0f);
+    auto* fmt = cachedTextFormat(scaledFontSize, weight, align);
     auto* brush = fmt ? useSolidBrush(color) : nullptr;
     if (!fmt || !brush) return;
     const std::wstring wide = utf8ToWide(utf8);
@@ -518,17 +537,33 @@ void D2DRenderer::drawLiveIsland(
 void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree, const ThemeTokens& theme) {
     if (!dc_ || !swapChain_) return;
 
-    dc_->BeginDraw();
-    dc_->Clear(toD2D(theme.canvasBg.withAlpha(0.94f)));
+    currentTextScale_ = std::clamp(state.textScaleFactor, 1.0f, 2.0f);
 
-    // Frosted left navigation rail
+    dc_->BeginDraw();
+    dc_->Clear(toD2D(theme.highContrast ? theme.canvasBg : theme.canvasBg.withAlpha(0.94f)));
+
+    // Frosted left navigation rail or compact top navigation bar
     if (auto* railBrush = useSolidBrush(theme.navRailBg)) {
         dc_->FillRectangle(toD2DRect(tree.navRailRect), railBrush);
+    }
+    if (auto* railBorderBrush = useSolidBrush(theme.navRailBorder)) {
+        const bool isTopNav = (tree.navRailRect.w > tree.navRailRect.h);
+        if (isTopNav) {
+            dc_->DrawLine(D2D1::Point2F(tree.navRailRect.x, tree.navRailRect.bottom() - 0.5f),
+                          D2D1::Point2F(tree.navRailRect.right(), tree.navRailRect.bottom() - 0.5f), railBorderBrush,
+                          theme.highContrast ? 1.5f : 1.0f);
+        } else {
+            dc_->DrawLine(D2D1::Point2F(tree.navRailRect.right() - 0.5f, tree.navRailRect.y),
+                          D2D1::Point2F(tree.navRailRect.right() - 0.5f, tree.navRailRect.bottom()), railBorderBrush,
+                          theme.highContrast ? 1.5f : 1.0f);
+        }
     }
 
     auto renderItem = [&](const LayoutItem& item) {
         const Rect& r = item.rect;
         const bool hovered = (state.hoveredId == item.id);
+        const bool focused = (!state.focusedId.empty() && state.focusedId == item.id);
+        const float ts = currentTextScale_;
 
         switch (item.kind) {
             case LayoutItemKind::BrandHeader: {
@@ -546,17 +581,32 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                          11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkTertiary);
                 break;
             case LayoutItemKind::NavItem: {
+                const bool compactPill = (r.w < 140.0f);
                 if (item.active) {
                     drawSquircleFilled(r, item.radius, theme.navPillActiveBg);
-                    drawSquircleGradient(Rect{r.x + 4.0f, r.y + 11.0f, 3.2f, 20.0f}, 1.6f, theme.accentGradient);
+                    if (!compactPill) {
+                        drawSquircleGradient(Rect{r.x + 4.0f, r.y + (r.h - 20.0f) * 0.5f, 3.2f, 20.0f}, 1.6f,
+                                             theme.accentGradient);
+                    }
+                    if (theme.highContrast) {
+                        drawSquircleStroke(r, item.radius, theme.accentBorder, 1.5f);
+                    }
                 } else if (hovered) {
                     drawSquircleFilled(r, item.radius, theme.navPillHoverBg);
                 }
-                drawIcon(item.icon, r.x + 15.0f, r.y + (r.h - 18.0f) * 0.5f, 18.0f,
-                         item.active ? theme.accentSolid : theme.inkSecondary);
-                drawText(item.title, Rect{r.x + 42.0f, r.y, r.w - 76.0f, r.h}, 13.5f,
-                         item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
-                         item.active ? theme.navPillActiveText : theme.inkPrimary);
+                if (compactPill) {
+                    drawIcon(item.icon, r.x + 8.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f,
+                             item.active ? theme.accentSolid : theme.inkSecondary);
+                    drawText(item.title, Rect{r.x + 26.0f, r.y, std::max(24.0f, r.w - 30.0f), r.h}, 12.0f,
+                             item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                             item.active ? theme.navPillActiveText : theme.inkPrimary);
+                } else {
+                    drawIcon(item.icon, r.x + 15.0f, r.y + (r.h - 18.0f) * 0.5f, 18.0f,
+                             item.active ? theme.accentSolid : theme.inkSecondary);
+                    drawText(item.title, Rect{r.x + 42.0f, r.y, std::max(30.0f, r.w - 76.0f), r.h}, 13.5f,
+                             item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                             item.active ? theme.navPillActiveText : theme.inkPrimary);
+                }
                 break;
             }
             case LayoutItemKind::FooterCard: {
@@ -583,10 +633,15 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                 }
                 break;
             }
-            case LayoutItemKind::PageHeader:
-                drawText(item.title, Rect{r.x, r.y, r.w - 150.0f, 28.0f}, 23.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{r.x, r.y + 28.0f, r.w - 150.0f, 20.0f}, 12.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+            case LayoutItemKind::PageHeader: {
+                const float titleH = std::max(28.0f, r.h * 0.58f);
+                const float subH = std::max(18.0f, r.h - titleH);
+                const float textW = std::max(120.0f, r.w - (r.w >= 520.0f ? 150.0f : 0.0f));
+                drawText(item.title, Rect{r.x, r.y, textW, titleH}, 23.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{r.x, r.y + titleH, textW, subH}, 12.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                         theme.inkSecondary);
                 break;
+            }
             case LayoutItemKind::HeroPreviewCard: {
                 drawCardShell(r, item.radius, theme, false);
                 drawLiveIsland(Rect{r.x + 14.0f, r.y + 14.0f, r.w - 28.0f, r.h - 74.0f}, state, theme, false);
@@ -596,26 +651,32 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             }
             case LayoutItemKind::HeroActionButton: {
                 if (item.danger && item.active)
-                    drawSquircleFilled(r, item.radius, Color::fromHex(0xDC2626));
+                    drawSquircleFilled(r, item.radius, theme.danger);
                 else if (item.active)
                     drawSquircleGradient(r, item.radius, theme.accentGradient);
                 else {
                     drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
-                    if (item.danger) drawSquircleStroke(r, item.radius, Color::fromHex(0xDC2626, 0.45f), 1.0f);
+                    drawSquircleStroke(r, item.radius, item.danger ? theme.danger : theme.tileOffBorder, 1.0f);
                 }
                 const Color fg = item.active
                                      ? theme.inkOnAccent
-                                     : (item.danger ? Color::fromHex(0xDC2626)
+                                     : (item.danger ? theme.danger
                                                     : (item.interactive ? theme.inkPrimary : theme.inkTertiary));
                 drawIcon(item.icon, r.x + 14.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f, fg);
-                drawText(item.title, Rect{r.x + 34.0f, r.y, r.w - 40.0f, r.h}, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fg);
+                drawText(item.title, Rect{r.x + 34.0f, r.y, std::max(24.0f, r.w - 40.0f), r.h}, 12.5f,
+                         DWRITE_FONT_WEIGHT_SEMI_BOLD, fg);
                 break;
             }
-            case LayoutItemKind::BentoCard:
+            case LayoutItemKind::BentoCard: {
                 drawCardShell(r, item.radius, theme, false);
-                drawText(item.title, Rect{r.x + 18.0f, r.y + 12.0f, r.w - 36.0f, 22.0f}, 15.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{r.x + 18.0f, r.y + 32.0f, r.w - 36.0f, 16.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
+                const float titleH = 22.0f * ts;
+                const float subH = 16.0f * ts;
+                drawText(item.title, Rect{r.x + 18.0f, r.y + 10.0f, std::max(40.0f, r.w - 36.0f), titleH}, 15.0f,
+                         DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{r.x + 18.0f, r.y + 10.0f + titleH, std::max(40.0f, r.w - 36.0f), subH},
+                         11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
                 break;
+            }
             case LayoutItemKind::QuickToggleTile: {
                 if (item.active) drawSquircleGradient(r, item.radius, theme.accentGradient);
                 else {
@@ -623,13 +684,19 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                     drawSquircleStroke(r, item.radius, theme.tileOffBorder, 1.0f);
                 }
                 const Rect badge{r.x + 14.0f, r.y + (r.h - 36.0f) * 0.5f, 36.0f, 36.0f};
-                drawSquircleFilled(badge, 11.0f, item.active ? Color::fromHex(0xFFFFFF, 0.20f) : theme.tileIconBadgeOffBg);
+                drawSquircleFilled(badge, 11.0f,
+                                   item.active ? theme.inkOnAccent.withAlpha(0.18f) : theme.tileIconBadgeOffBg);
                 drawIcon(item.icon, badge.x + 9.0f, badge.y + 9.0f, 18.0f,
                          item.active ? theme.inkOnAccent : theme.accentSolid);
-                drawText(item.title, Rect{badge.right() + 12.0f, r.y + 18.0f, r.w - 72.0f, 22.0f}, 13.5f,
-                         DWRITE_FONT_WEIGHT_SEMI_BOLD, item.active ? theme.inkOnAccent : theme.inkPrimary);
-                drawText(item.subtitle, Rect{badge.right() + 12.0f, r.y + 40.0f, r.w - 72.0f, 18.0f}, 11.5f,
-                         DWRITE_FONT_WEIGHT_REGULAR, item.active ? Color::fromHex(0xFFFFFF, 0.82f) : theme.inkSecondary);
+                const float titleH = std::max(22.0f, r.h * 0.42f);
+                const float subH = std::max(18.0f, r.h * 0.34f);
+                const float topOff = std::max(8.0f, (r.h - titleH - subH) * 0.5f);
+                drawText(item.title, Rect{badge.right() + 12.0f, r.y + topOff, std::max(40.0f, r.w - 72.0f), titleH},
+                         13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, item.active ? theme.inkOnAccent : theme.inkPrimary);
+                drawText(item.subtitle,
+                         Rect{badge.right() + 12.0f, r.y + topOff + titleH, std::max(40.0f, r.w - 72.0f), subH}, 11.5f,
+                         DWRITE_FONT_WEIGHT_REGULAR,
+                         item.active ? theme.inkOnAccent.withAlpha(0.88f) : theme.inkSecondary);
                 break;
             }
             case LayoutItemKind::StatusMiniCard: {
@@ -694,11 +761,18 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                 break;
             }
             case LayoutItemKind::SwitchRow: {
-                drawText(item.title, Rect{r.x + 2.0f, r.y + 2.0f, r.w - 64.0f, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{r.x + 2.0f, r.y + 22.0f, r.w - 64.0f, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
+                const float titleH = std::max(20.0f, r.h * 0.52f);
+                const float subH = std::max(16.0f, r.h - titleH);
+                drawText(item.title, Rect{r.x + 2.0f, r.y, std::max(40.0f, r.w - 64.0f), titleH}, 13.5f,
+                         DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{r.x + 2.0f, r.y + titleH, std::max(40.0f, r.w - 64.0f), subH}, 11.5f,
+                         DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
                 const Rect sw{r.right() - 46.0f, r.y + (r.h - 26.0f) * 0.5f, 46.0f, 26.0f};
                 if (item.active) drawSquircleGradient(sw, 13.0f, theme.accentGradient);
                 else drawSquircleFilled(sw, 13.0f, theme.switchTrackOff);
+                if (theme.highContrast) {
+                    drawSquircleStroke(sw, 13.0f, theme.borderStrong, 1.2f);
+                }
                 if (auto* thumbBrush = useSolidBrush(theme.switchThumb)) {
                     const float cx = item.active ? (sw.right() - 13.0f) : (sw.x + 13.0f);
                     dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, sw.y + 13.0f), 10.0f, 10.0f), thumbBrush);
@@ -744,12 +818,12 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                 break;
             }
             case LayoutItemKind::WidgetIconButton: {
-                const Color bg = item.danger
-                                     ? (hovered ? Color::fromHex(0xEF4444, 0.18f) : Color::fromHex(0xEF4444, 0.10f))
-                                     : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
-                const Color fg = item.danger ? Color::fromHex(0xDC2626, 1.0f)
-                                             : (item.active ? theme.accentSolid : theme.inkSecondary);
+                const Color bg = item.danger ? theme.dangerSoftBg : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+                const Color fg = item.danger ? theme.danger : (item.active ? theme.accentSolid : theme.inkSecondary);
                 drawSquircleFilled(r, item.radius, bg);
+                if (theme.highContrast) {
+                    drawSquircleStroke(r, item.radius, item.danger ? theme.danger : theme.borderStrong, 1.2f);
+                }
                 drawIcon(item.icon, r.x + (r.w - 16.0f) * 0.5f, r.y + (r.h - 16.0f) * 0.5f, 16.0f, fg);
                 break;
             }
@@ -1135,6 +1209,10 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                          11.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
                 break;
             }
+        }
+
+        if (focused && item.interactive) {
+            drawFocusRing(r, item.radius, theme);
         }
     };
 

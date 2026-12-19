@@ -11,18 +11,22 @@ Controller::Controller(ControlCenterState& state, ControllerCallbacks callbacks)
     : state_(state), callbacks_(std::move(callbacks)) {}
 
 Controller::LayoutSignature Controller::currentLayoutSignature() const {
+    const float clampedTextScale = std::clamp(state_.textScaleFactor, 1.0f, 2.0f);
     return LayoutSignature{
         .viewportWidthQ = static_cast<std::int32_t>(std::lround(state_.viewportWidth * 100.0f)),
         .viewportHeightQ = static_cast<std::int32_t>(std::lround(state_.viewportHeight * 100.0f)),
         .scrollOffsetYQ = static_cast<std::int32_t>(std::lround(state_.scrollOffsetY * 100.0f)),
+        .textScaleFactorQ = static_cast<std::int32_t>(std::lround(clampedTextScale * 100.0f)),
         .activePage = state_.activePage,
         .themeMode = state_.themeMode,
+        .highContrast = state_.highContrast,
         .widgetCategory = state_.widgetCategory,
         .inboxFilter = state_.inboxFilter,
         .filterAppsEditingBlacklist = state_.filterAppsEditingBlacklist,
         .confirmFactoryResetPending = state_.confirmFactoryResetPending,
         .selectedWidgetId = state_.selectedWidgetId,
         .recordingHotkeyKey = state_.recordingHotkeyKey,
+        .focusedId = state_.focusedId,
     };
 }
 
@@ -32,11 +36,15 @@ void Controller::ensureLayout() const {
         return;
     }
     const auto& s = state_.store.settings();
-    cachedTheme_ = (s.controlCenterMonetEnabled && s.islandColorSource == "Custom")
-                       ? makeThemeWithAccent(state_.themeMode,
-                                             parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
-                                             s.dynamicColorHighContrast)
-                       : makeTheme(state_.themeMode);
+    if (state_.highContrast) {
+        cachedTheme_ = makeTheme(state_.themeMode, true);
+    } else if (s.controlCenterMonetEnabled && s.islandColorSource == "Custom") {
+        cachedTheme_ = makeThemeWithAccent(state_.themeMode,
+                                           parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
+                                           s.dynamicColorHighContrast);
+    } else {
+        cachedTheme_ = makeTheme(state_.themeMode, false);
+    }
     cachedLayout_ = computeLayout(state_, cachedTheme_);
     cachedSignature_ = sig;
     layoutDirty_ = false;
@@ -60,8 +68,8 @@ const ThemeTokens& Controller::cachedTheme() const {
 }
 
 void Controller::setViewport(float width, float height) {
-    const float nextW = std::max(640.0f, width);
-    const float nextH = std::max(480.0f, height);
+    const float nextW = std::max(320.0f, width);
+    const float nextH = std::max(320.0f, height);
     if (std::abs(state_.viewportWidth - nextW) > 0.01f || std::abs(state_.viewportHeight - nextH) > 0.01f) {
         state_.viewportWidth = nextW;
         state_.viewportHeight = nextH;
@@ -74,8 +82,25 @@ void Controller::setViewport(float width, float height) {
     }
 }
 
+bool Controller::setHighContrast(bool enabled) {
+    if (state_.highContrast == enabled) return false;
+    state_.highContrast = enabled;
+    layoutDirty_ = true;
+    return true;
+}
+
+bool Controller::setTextScaleFactor(float scale) {
+    const float clamped = std::clamp(scale, 1.0f, 2.0f);
+    if (std::abs(state_.textScaleFactor - clamped) <= 0.005f) return false;
+    state_.textScaleFactor = clamped;
+    layoutDirty_ = true;
+    clampScroll(cachedLayout());
+    return true;
+}
+
 void Controller::clampScroll(const LayoutTree& tree) {
-    state_.maxScrollY = std::max(0.0f, tree.contentTotalHeight - tree.viewportHeight);
+    const float visibleH = (tree.contentViewportRect.h > 1.0f) ? tree.contentViewportRect.h : tree.viewportHeight;
+    state_.maxScrollY = std::max(0.0f, tree.contentTotalHeight - visibleH);
     state_.scrollOffsetY = std::clamp(state_.scrollOffsetY, 0.0f, state_.maxScrollY);
 }
 
@@ -1611,7 +1636,7 @@ bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
     return true;
 }
 
-bool Controller::onKeyDown(KeyCode key) {
+bool Controller::onKeyDown(KeyCode key, bool reverse) {
     if (key == KeyCode::Escape && state_.confirmFactoryResetPending) {
         state_.confirmFactoryResetPending = false;
         state_.backupStatusMessage = "已取消恢复默认操作";
@@ -1644,14 +1669,36 @@ bool Controller::onKeyDown(KeyCode key) {
         }
     }
 
-    if (key == KeyCode::Tab || key == KeyCode::Down) {
+    auto scrollFocusedIntoView = [&](const LayoutItem& target) {
+        if (!target.scrollable) return;
+        const float visibleH = (tree.contentViewportRect.h > 1.0f) ? tree.contentViewportRect.h : tree.viewportHeight;
+        const float margin = std::min(20.0f, std::max(4.0f, (visibleH - target.rect.h) * 0.25f));
+        const float viewTop = tree.contentViewportRect.y + margin;
+        const float viewBottom = tree.contentViewportRect.bottom() - margin;
+        const float prevScroll = state_.scrollOffsetY;
+        if (target.rect.y < viewTop) {
+            state_.scrollOffsetY += (target.rect.y - viewTop);
+        } else if (target.rect.bottom() > viewBottom) {
+            state_.scrollOffsetY += (target.rect.bottom() - viewBottom);
+        }
+        clampScroll(tree);
+        if (std::abs(state_.scrollOffsetY - prevScroll) > 0.01f) {
+            layoutDirty_ = true;
+        }
+    };
+
+    if ((key == KeyCode::Tab && !reverse) || key == KeyCode::Down) {
         currentIdx = found ? ((currentIdx + 1) % focusable.size()) : 0;
-        state_.focusedId = focusable[currentIdx]->id;
+        const LayoutItem targetCopy = *focusable[currentIdx];
+        state_.focusedId = targetCopy.id;
+        scrollFocusedIntoView(targetCopy);
         return true;
     }
-    if (key == KeyCode::Up) {
-        currentIdx = found ? ((currentIdx + focusable.size() - 1) % focusable.size()) : 0;
-        state_.focusedId = focusable[currentIdx]->id;
+    if ((key == KeyCode::Tab && reverse) || key == KeyCode::Up) {
+        currentIdx = found ? ((currentIdx + focusable.size() - 1) % focusable.size()) : (focusable.size() - 1);
+        const LayoutItem targetCopy = *focusable[currentIdx];
+        state_.focusedId = targetCopy.id;
+        scrollFocusedIntoView(targetCopy);
         return true;
     }
 
@@ -1675,9 +1722,10 @@ bool Controller::onKeyDown(KeyCode key) {
             return changed;
         }
         if (currentCopy.kind == LayoutItemKind::SegmentedControl && !currentCopy.options.empty()) {
-            const int next = std::clamp(currentCopy.selectedIndex + static_cast<int>(dir), 0,
-                                        static_cast<int>(currentCopy.options.size()) - 1);
-            const float segW = currentCopy.rect.w / static_cast<float>(currentCopy.options.size());
+            const int count = static_cast<int>(currentCopy.options.size());
+            const int cur = std::clamp(currentCopy.selectedIndex, 0, count - 1);
+            const int next = (cur + static_cast<int>(dir) + count) % count;
+            const float segW = currentCopy.rect.w / static_cast<float>(count);
             const bool changed =
                 activateItem(currentCopy, currentCopy.rect.x + segW * (static_cast<float>(next) + 0.5f));
             if (changed) layoutDirty_ = true;
@@ -1691,6 +1739,12 @@ bool Controller::onKeyDown(KeyCode key) {
         if (currentCopy.id == "theme_switcher") {
             const bool toDark = (state_.themeMode == ThemeMode::Light);
             changed = activateItem(currentCopy, toDark ? currentCopy.rect.right() - 2.0f : currentCopy.rect.x + 2.0f);
+        } else if (currentCopy.kind == LayoutItemKind::SegmentedControl && !currentCopy.options.empty()) {
+            const int count = static_cast<int>(currentCopy.options.size());
+            const int cur = std::clamp(currentCopy.selectedIndex, 0, count - 1);
+            const int next = (cur + 1) % count;
+            const float segW = currentCopy.rect.w / static_cast<float>(count);
+            changed = activateItem(currentCopy, currentCopy.rect.x + segW * (static_cast<float>(next) + 0.5f));
         } else {
             changed = activateItem(currentCopy, currentCopy.rect.x + currentCopy.rect.w * 0.5f);
         }

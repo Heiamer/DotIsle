@@ -56,10 +56,12 @@ public:
     bool onPointerDown(float x, float y);
     bool onPointerUp(float x, float y);
     bool onWheel(float deltaY);
-    bool onKeyDown(KeyCode key);
+    bool onKeyDown(KeyCode key, bool reverse = false);
     bool onHotkeyCaptured(std::string_view rawCombo);
 
     void setViewport(float width, float height);
+    bool setHighContrast(bool enabled);
+    bool setTextScaleFactor(float scale);
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -68,14 +70,17 @@ private:
         std::int32_t viewportWidthQ = 0;
         std::int32_t viewportHeightQ = 0;
         std::int32_t scrollOffsetYQ = 0;
+        std::int32_t textScaleFactorQ = 100;
         PageId activePage = PageId::Overview;
         ThemeMode themeMode = ThemeMode::Light;
+        bool highContrast = false;
         WidgetCategory widgetCategory = WidgetCategory::All;
         InboxFilter inboxFilter = InboxFilter::All;
         bool filterAppsEditingBlacklist = false;
         bool confirmFactoryResetPending = false;
         std::string selectedWidgetId{};
         std::string recordingHotkeyKey{};
+        std::string focusedId{};
 
         bool operator==(const LayoutSignature&) const = default;
     };
