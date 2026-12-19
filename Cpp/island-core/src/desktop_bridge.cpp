@@ -3008,7 +3008,7 @@ void paintWidgetRim(ID2D1RenderTarget* rt, ID2D1Geometry* shell, float h, const 
 
 bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKit& tk, UINT dipW, UINT dipH,
                         const WidgetRenderData& d, std::vector<uint8_t>& bgraOut, ComPtr<IWICBitmap>* wicOut = nullptr,
-                        float dpiScale = 1.f) {
+                        float dpiScale = 1.f, const island::a11y::A11yNode* focusedNode = nullptr) {
     const UINT pxW = std::max<UINT>(1, static_cast<UINT>(std::lround(dipW * dpiScale)));
     const UINT pxH = std::max<UINT>(1, static_cast<UINT>(std::lround(dipH * dpiScale)));
     ComPtr<IWICBitmap> bmp;
@@ -4697,8 +4697,10 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     rd.dropHover = ww->dropHover;
                     if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
                     GetLocalTime(&rd.now);
+                    syncWidgetA11y(*ww);
+                    auto focusedOpt = ww->keyboardFocused ? ww->uia.state().focusedNode() : std::nullopt;
                     if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr,
-                                           ww->scale)) {
+                                           ww->scale, focusedOpt ? &*focusedOpt : nullptr)) {
                         ww->todoTargets = std::move(targets);
                         ww->pluginButtons =
                             kind == L"plugin"

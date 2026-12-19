@@ -663,13 +663,13 @@ func (a *App) content60(c *ui.Context, t *tokens60, contentLeft, contentTop, w, 
 		return
 	}
 	base := a.centerPage()
-	clipTop := contentTop60
-	if base == PageIsland60 || base == PageQuota60 {
+	clipTop := contentTop + bannerOffset
+	if (base == PageIsland60 || base == PageQuota60) && bannerOffset == 0 && textScale(c) <= 1.01 {
 		clipTop = 63
 	}
-	frame := desktop.Grid{Width: w, Height: h, Left: contentX60, Right: contentEnd60, Top: clipTop, Bottom: 22}.Resolve()
+	frame := desktop.Grid{Width: w, Height: h, Left: contentLeft, Right: contentEnd60, Top: clipTop, Bottom: 22}.Resolve()
 	clipH = float64(frame.Height)
-	bodyW := frame.Width
+	bodyW := max(float32(200), frame.Width)
 	route := fmt.Sprintf("content60-%d", base)
 	if base == PageHome || base == PageOverview60 {
 		route += fmt.Sprintf("-%d", a.homeView60)
