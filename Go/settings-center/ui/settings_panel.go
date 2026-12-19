@@ -217,7 +217,8 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 	ui.Scroll(c).Key("settings-navigation").Absolute().Left(12).Top(top).Width(w - 24).Height(h - top - 19).
 		Scrollbars(false).TrackScroll(&state.navScroll).Label("设置分类").Children(func() {
 		if query == "" {
-			ui.Box(c).Width(w - 24).Height(float32(len(settingsCategories)) * sidebarPitch60).Children(func() {
+			ui.Box(c).Width(w - 24).Height(float32(len(settingsCategories)) * sidebarPitch60).
+				Role(ui.RoleNavigation).Label("设置分类").Children(func() {
 				for i, category := range settingsCategories {
 					tab := category.sections[0].tab
 					a.settingsNavItem(c, t, "设置分类 "+category.name, category.name, category.icon, w-24, float32(i)*sidebarPitch60, i == active, func() {
@@ -235,7 +236,8 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 			label60(c, "没有匹配的设置", 6, 6, 13, t.secondary, 400, w-36)
 			return
 		}
-		ui.Box(c).Width(w - 24).Height(float32(len(matches)) * sidebarPitch60).Children(func() {
+		ui.Box(c).Width(w - 24).Height(float32(len(matches)) * sidebarPitch60).
+			Role(ui.RoleNavigation).Label("设置搜索结果").Children(func() {
 			for i, tab := range matches {
 				category, section := settingLocation(tab)
 				a.settingsNavItem(c, t, "设置搜索结果 "+section.name, section.name, settingsCategories[category].icon,
@@ -248,8 +250,9 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 func (a *App) settingsNavItem(c *ui.Context, t *tokens60, label, name, icon string, w, y float32, selected bool, action func()) {
 	ink, weight := t.text, 500
 	e := ui.ButtonBase(c).Key(label).Absolute().Left(0).Top(y).Width(w).Height(sidebarItemH60).Radius(8).
-		Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
+		Role(ui.RoleTab).Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
 	if selected {
+		e.Current(ui.CurrentPage)
 		ink, weight = t.blue, 600
 		if t.dark {
 			e.Background(Col(t.control))
@@ -334,5 +337,5 @@ func settingToggleRow(c *ui.Context, p *Palette, label, title, detail string, x,
 		Label(c, detail, x, y+31, 12, p.Scheme.OnSurfaceVariant, false, w-66)
 	}
 	t := theme60(p)
-	toggle60(c, &t, x+w-51, y+(settingToggleH-24)/2, on, toggle).Label(label)
+	toggle60(c, &t, label, x+w-51, y+(settingToggleH-24)/2, on, toggle)
 }

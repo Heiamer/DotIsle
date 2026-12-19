@@ -522,7 +522,7 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	// 行 4：双活分离卫星岛开关（高 56）
 	label60(c, "双活分离卫星岛", x+22, curY+9, 13, t.text, 500, w-104)
 	label60(c, "同时播放音乐和计时时，拆出独立圆岛", x+22, curY+29, 12, t.secondary, 400, w-104)
-	toggle60(c, t, x+w-22-40, curY+16, d.dualSatellite, func() {
+	toggle60(c, t, "双活分离卫星岛", x+w-22-40, curY+16, d.dualSatellite, func() {
 		d := a.islandDraft
 		d.dualSatellite = !d.dualSatellite
 		d.dirty = true
@@ -534,7 +534,7 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	// 行 5：全屏应用自动隐藏开关（高 56）
 	label60(c, "全屏应用自动隐藏", x+22, curY+9, 13, t.text, 500, w-104)
 	label60(c, "检测到全屏视频或游戏窗口时自动收起", x+22, curY+29, 12, t.secondary, 400, w-104)
-	toggle60(c, t, x+w-22-40, curY+16, d.hideFullscreen, func() {
+	toggle60(c, t, "全屏应用自动隐藏", x+w-22-40, curY+16, d.hideFullscreen, func() {
 		d := a.islandDraft
 		d.hideFullscreen = !d.hideFullscreen
 		d.dirty = true
@@ -646,10 +646,10 @@ func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		label60(c, label[0], x+46, cursor+10, 13, t.text, 500, w-118)
 		label60(c, label[1], x+46, cursor+31, 12, t.secondary, 400, w-118)
 		on := a.islandDraft.modules[key]
-		toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+18, on, func() {
+		toggle60(c.Key("island-module-toggle-"+key), t, label[0], x+w-62, cursor+18, on, func() {
 			a.islandDraft.modules[key] = !on
 			a.islandDraft.dirty = true
-		}).Label(label[0])
+		})
 	}
 }
 

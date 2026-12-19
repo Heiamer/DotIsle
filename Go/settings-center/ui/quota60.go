@@ -101,7 +101,7 @@ func (a *App) quotaAgents60(c *ui.Context, t *tokens60, x, y, w float32, setting
 			break
 		}
 		label60(c, detail, x+58, rowY+25, 12, ink, 400, w-130).Clip()
-		a.quotaIslandToggle60(c, t, agent[0], settings, x+w-60, rowY+12)
+		a.quotaIslandToggle60(c, t, agent[0], agent[1], settings, x+w-60, rowY+12)
 		if i < len(agents)-1 {
 			rule60(c, t, x+20, rowY+50, w-40)
 		}
@@ -121,7 +121,7 @@ func (a *App) quotaRules60(c *ui.Context, t *tokens60, x, y, w float32, settings
 		label60(c, rule.detail, x+20, rowY+22, 12, t.secondary, 400, w-88)
 		on := settings[rule.key] == true
 		key := rule.key
-		toggle60(c, t, x+w-60, rowY+8, on, func() {
+		toggle60(c, t, rule.title, x+w-60, rowY+8, on, func() {
 			if !a.Connected {
 				return
 			}
@@ -601,7 +601,7 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[str
 	// 列 4：上岛（仅本机 Agent 显示开关，复用原设置键，其余来源留空）
 	col4X := col3X + cols.c3
 	if cols.c4 != 0 {
-		a.quotaIslandToggle60(c, t, provider, settings, col4X+(cols.c4-40)/2, rowY+14)
+		a.quotaIslandToggle60(c, t, provider, name, settings, col4X+(cols.c4-40)/2, rowY+14)
 	}
 
 	// 列 5：操作（失效行高 28 主按钮“重新授权”，正常行 `···` 图标按钮）
@@ -631,13 +631,17 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[str
 	}
 }
 
-func (a *App) quotaIslandToggle60(c *ui.Context, t *tokens60, provider string, settings map[string]any, x, y float32) {
+func (a *App) quotaIslandToggle60(c *ui.Context, t *tokens60, provider, name string, settings map[string]any, x, y float32) {
 	settingKey, supported := quotaIslandSettingKey60(provider)
 	if !supported {
 		return
 	}
 	on := settingKey != "" && settings[settingKey] == true
-	toggle60(c, t, x, y, on, func() {
+	label := name
+	if label == "" {
+		label = provider
+	}
+	toggle60(c, t, label+" 自动上岛", x, y, on, func() {
 		if settingKey == "" {
 			a.pushToast("Cursor 需要在「添加来源」中完成授权")
 			return
