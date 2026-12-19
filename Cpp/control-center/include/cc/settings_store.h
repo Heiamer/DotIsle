@@ -21,11 +21,11 @@ struct IslandSettings {
     bool hideWhenPaused = true;
 
     // Docking & dimensions
-    std::string dockMode = "Top";              // "Top", "Side", "Taskbar"
-    int islandOpacity = 100;                   // 30..100
-    int compactWidth = 260;                    // 180..420
-    int capsuleCornerRadius = 21;              // 8..32
-    int fontSize = 14;                         // 12..22
+    std::string dockMode = "Top"; // "Top", "Side", "Taskbar"
+    int islandOpacity = 100;      // 30..100
+    int compactWidth = 260;       // 180..420
+    int capsuleCornerRadius = 21; // 8..32
+    int fontSize = 14;            // 12..22
 
     // Lyrics & material
     std::string islandMaterial = "SmokedCrystal"; // "SmokedCrystal", "LightField", "AcrylicClassic"
@@ -37,9 +37,9 @@ struct IslandSettings {
     bool reduceMotion = false;
 
     // Appearance & Monet dynamic color (Phase 3)
-    std::string settingsTheme = "Light";              // "Light", "Dark", "System"
-    std::string islandColorSource = "Content";        // "Content", "System", "Custom"
-    std::string islandDynamicSeedColor = "#A9E6CD";   // #RRGGBB
+    std::string settingsTheme = "Light";            // "Light", "Dark", "System"
+    std::string islandColorSource = "Content";      // "Content", "System", "Custom"
+    std::string islandDynamicSeedColor = "#A9E6CD"; // #RRGGBB
     bool controlCenterMonetEnabled = true;
     std::string controlCenterCustomColor = "#9ABFE8"; // #RRGGBB
     std::string settingsLightAccentColor = "#2563EB"; // #RRGGBB
@@ -54,16 +54,16 @@ struct IslandSettings {
     std::string lyricProgressColor = "#DDF6FF";
 
     // Material frost, opacity, glow & expanded radius (Phase 3)
-    int acrylicCardFrost = 40;      // 0..100
-    int acrylicCardOpacity = 60;    // 0..100
-    int acrylicCapsuleFrost = 40;   // 0..100
-    int acrylicCapsuleOpacity = 0;  // 0..100
-    int expandedCornerRadius = 30;  // Motion.Radius: 8..48
+    int acrylicCardFrost = 40;     // 0..100
+    int acrylicCardOpacity = 60;   // 0..100
+    int acrylicCapsuleFrost = 40;  // 0..100
+    int acrylicCapsuleOpacity = 0; // 0..100
+    int expandedCornerRadius = 30; // Motion.Radius: 8..48
     bool musicGlowEnabled = false;
     bool musicLyricGlow = true;
 
     // Font family (Phase 3)
-    std::string islandFontFamily;   // "" = default Noto Sans SC
+    std::string islandFontFamily; // "" = default Noto Sans SC
 
     // Desktop Widgets (Phase 2)
     bool widgetSystemEnabled = true;

@@ -24,12 +24,10 @@ D2D1_RECT_F toD2DRect(const Rect& r) noexcept {
 
 std::wstring utf8ToWide(std::string_view utf8) {
     if (utf8.empty()) return {};
-    const int needed = MultiByteToWideChar(
-        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
     if (needed <= 0) return {};
     std::wstring out(static_cast<std::size_t>(needed), L'\0');
-    MultiByteToWideChar(
-        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
     return out;
 }
 
@@ -42,13 +40,11 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
 
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-    HRESULT hr = D3D11CreateDevice(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, ARRAYSIZE(levels),
-        D3D11_SDK_VERSION, &d3dDevice_, nullptr, nullptr);
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, ARRAYSIZE(levels),
+                                   D3D11_SDK_VERSION, &d3dDevice_, nullptr, nullptr);
     if (FAILED(hr)) {
-        hr = D3D11CreateDevice(
-            nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, ARRAYSIZE(levels),
-            D3D11_SDK_VERSION, &d3dDevice_, nullptr, nullptr);
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, ARRAYSIZE(levels),
+                               D3D11_SDK_VERSION, &d3dDevice_, nullptr, nullptr);
     }
     if (FAILED(hr)) return false;
 
@@ -56,8 +52,7 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
 
     ComPtr<IDXGIAdapter> adapter;
     ComPtr<IDXGIFactory2> dxgiFactory;
-    if (FAILED(dxgiDevice_->GetAdapter(&adapter)) ||
-        FAILED(adapter->GetParent(IID_PPV_ARGS(&dxgiFactory)))) {
+    if (FAILED(dxgiDevice_->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&dxgiFactory)))) {
         return false;
     }
 
@@ -78,10 +73,8 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
 
     if (FAILED(DCompositionCreateDevice(dxgiDevice_.Get(), IID_PPV_ARGS(&dcompDevice_))) ||
         FAILED(dcompDevice_->CreateTargetForHwnd(hwnd, TRUE, &dcompTarget_)) ||
-        FAILED(dcompDevice_->CreateVisual(&dcompVisual_)) ||
-        FAILED(dcompVisual_->SetContent(swapChain_.Get())) ||
-        FAILED(dcompTarget_->SetRoot(dcompVisual_.Get())) ||
-        FAILED(dcompDevice_->Commit())) {
+        FAILED(dcompDevice_->CreateVisual(&dcompVisual_)) || FAILED(dcompVisual_->SetContent(swapChain_.Get())) ||
+        FAILED(dcompTarget_->SetRoot(dcompVisual_.Get())) || FAILED(dcompDevice_->Commit())) {
         return false;
     }
 
@@ -97,8 +90,8 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
         return false;
     }
 
-    const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
-        D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+    const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                                        D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
     d2dFactory_->CreateStrokeStyle(sp, nullptr, 0, &roundStroke_);
 
     return bindSwapChainBitmap();
@@ -114,8 +107,7 @@ bool D2DRenderer::bindSwapChainBitmap() {
 
     const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-        dpi_, dpi_);
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi_, dpi_);
     if (FAILED(dc_->CreateBitmapFromDxgiSurface(surface.Get(), &props, &targetBitmap_))) return false;
     dc_->SetTarget(targetBitmap_.Get());
     dc_->SetDpi(dpi_, dpi_);
@@ -137,8 +129,7 @@ bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
 }
 
 void D2DRenderer::drawSquircleFilled(const Rect& r, float radius, const Color& color) {
-    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
-        d2dFactory_.Get(), toD2DRect(r), radius);
+    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(d2dFactory_.Get(), toD2DRect(r), radius);
     ComPtr<ID2D1SolidColorBrush> brush;
     if (geo && SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(color), &brush))) {
         dc_->FillGeometry(geo.Get(), brush.Get());
@@ -146,8 +137,7 @@ void D2DRenderer::drawSquircleFilled(const Rect& r, float radius, const Color& c
 }
 
 void D2DRenderer::drawSquircleGradient(const Rect& r, float radius, const Gradient& grad) {
-    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
-        d2dFactory_.Get(), toD2DRect(r), radius);
+    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(d2dFactory_.Get(), toD2DRect(r), radius);
     if (!geo) return;
     D2D1_GRADIENT_STOP stops[2] = {
         {0.0f, toD2D(grad.start)},
@@ -164,8 +154,7 @@ void D2DRenderer::drawSquircleGradient(const Rect& r, float radius, const Gradie
 }
 
 void D2DRenderer::drawSquircleStroke(const Rect& r, float radius, const Color& color, float width) {
-    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
-        d2dFactory_.Get(), toD2DRect(r), radius);
+    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(d2dFactory_.Get(), toD2DRect(r), radius);
     ComPtr<ID2D1SolidColorBrush> brush;
     if (geo && SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(color), &brush))) {
         dc_->DrawGeometry(geo.Get(), brush.Get(), width);
@@ -178,18 +167,13 @@ void D2DRenderer::drawCardShell(const Rect& r, float radius, const ThemeTokens& 
         const float expand = static_cast<float>(pass + 1) * 3.0f;
         const float dy = 2.0f + static_cast<float>(pass) * 3.0f;
         const float alpha = theme.cardShadowFar.a * (0.45f - static_cast<float>(pass) * 0.12f);
-        drawSquircleFilled(
-            Rect{r.x - expand * 0.4f, r.y + dy, r.w + expand * 0.8f, r.h + expand * 0.4f},
-            radius + expand * 0.35f,
-            theme.cardShadowFar.withAlpha(std::max(0.01f, alpha)));
+        drawSquircleFilled(Rect{r.x - expand * 0.4f, r.y + dy, r.w + expand * 0.8f, r.h + expand * 0.4f},
+                           radius + expand * 0.35f, theme.cardShadowFar.withAlpha(std::max(0.01f, alpha)));
     }
     drawSquircleFilled(r, radius, elevated ? theme.cardElevatedBg : theme.cardBg);
     drawSquircleStroke(r, radius, theme.cardBorder, 1.0f);
-    drawSquircleStroke(
-        Rect{r.x + 0.75f, r.y + 0.75f, r.w - 1.5f, r.h - 1.5f},
-        std::max(0.0f, radius - 0.75f),
-        theme.cardSpecularTop.withAlpha(theme.cardSpecularTop.a * 0.35f),
-        1.0f);
+    drawSquircleStroke(Rect{r.x + 0.75f, r.y + 0.75f, r.w - 1.5f, r.h - 1.5f}, std::max(0.0f, radius - 0.75f),
+                       theme.cardSpecularTop.withAlpha(theme.cardSpecularTop.a * 0.35f), 1.0f);
 }
 
 void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color& color) {
@@ -218,89 +202,84 @@ void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color&
             sink->Close();
             sink.Reset();
         }
-        if (currentFilled) dc_->FillGeometry(geo.Get(), brush.Get());
-        else dc_->DrawGeometry(geo.Get(), brush.Get(), currentSw, roundStroke_.Get());
+        if (currentFilled)
+            dc_->FillGeometry(geo.Get(), brush.Get());
+        else
+            dc_->DrawGeometry(geo.Get(), brush.Get(), currentSw, roundStroke_.Get());
         geo.Reset();
     };
 
     for (const auto& cmd : def.commands) {
         switch (cmd.type) {
-            case VectorCmdType::MoveTo:
-                if (geo && (cmd.filled != currentFilled || std::abs(cmd.strokeWidth - currentSw) > 0.05f)) {
-                    flushGeo();
-                }
-                if (!geo) {
-                    if (FAILED(d2dFactory_->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) break;
-                    currentFilled = cmd.filled;
-                    currentSw = cmd.strokeWidth;
-                } else if (openFigure) {
-                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                }
-                sink->BeginFigure(D2D1::Point2F(cmd.x1, cmd.y1),
-                                  cmd.filled ? D2D1_FIGURE_BEGIN_FILLED : D2D1_FIGURE_BEGIN_HOLLOW);
-                openFigure = true;
-                break;
-            case VectorCmdType::LineTo:
-                if (sink && openFigure) sink->AddLine(D2D1::Point2F(cmd.x1, cmd.y1));
-                break;
-            case VectorCmdType::CubicTo:
-                if (sink && openFigure) {
-                    sink->AddBezier(D2D1::BezierSegment(
-                        D2D1::Point2F(cmd.x1, cmd.y1),
-                        D2D1::Point2F(cmd.x2, cmd.y2),
-                        D2D1::Point2F(cmd.x3, cmd.y3)));
-                }
-                break;
-            case VectorCmdType::Close:
-                if (sink && openFigure) {
-                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-                    openFigure = false;
-                }
+        case VectorCmdType::MoveTo:
+            if (geo && (cmd.filled != currentFilled || std::abs(cmd.strokeWidth - currentSw) > 0.05f)) {
                 flushGeo();
-                break;
-            case VectorCmdType::Circle:
-                flushGeo();
-                if (cmd.filled) {
-                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2), brush.Get());
-                } else {
-                    dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2),
-                                     brush.Get(), cmd.strokeWidth, roundStroke_.Get());
-                }
-                break;
-            case VectorCmdType::RoundedRect:
-                flushGeo();
-                {
-                    const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-                        D2D1::RectF(cmd.x1, cmd.y1, cmd.x1 + cmd.x2, cmd.y1 + cmd.y3), cmd.x3, cmd.x3);
-                    const D2D1_ROUNDED_RECT fixedRr = D2D1::RoundedRect(
-                        D2D1::RectF(cmd.x1, cmd.y1, cmd.x1 + cmd.x2, cmd.y1 + cmd.y2), cmd.x3, cmd.x3);
-                    (void)rr;
-                    if (cmd.filled) dc_->FillRoundedRectangle(fixedRr, brush.Get());
-                    else dc_->DrawRoundedRectangle(fixedRr, brush.Get(), cmd.strokeWidth, roundStroke_.Get());
-                }
-                break;
+            }
+            if (!geo) {
+                if (FAILED(d2dFactory_->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) break;
+                currentFilled = cmd.filled;
+                currentSw = cmd.strokeWidth;
+            } else if (openFigure) {
+                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+            sink->BeginFigure(D2D1::Point2F(cmd.x1, cmd.y1),
+                              cmd.filled ? D2D1_FIGURE_BEGIN_FILLED : D2D1_FIGURE_BEGIN_HOLLOW);
+            openFigure = true;
+            break;
+        case VectorCmdType::LineTo:
+            if (sink && openFigure) sink->AddLine(D2D1::Point2F(cmd.x1, cmd.y1));
+            break;
+        case VectorCmdType::CubicTo:
+            if (sink && openFigure) {
+                sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(cmd.x1, cmd.y1), D2D1::Point2F(cmd.x2, cmd.y2),
+                                                    D2D1::Point2F(cmd.x3, cmd.y3)));
+            }
+            break;
+        case VectorCmdType::Close:
+            if (sink && openFigure) {
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                openFigure = false;
+            }
+            flushGeo();
+            break;
+        case VectorCmdType::Circle:
+            flushGeo();
+            if (cmd.filled) {
+                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2), brush.Get());
+            } else {
+                dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2), brush.Get(),
+                                 cmd.strokeWidth, roundStroke_.Get());
+            }
+            break;
+        case VectorCmdType::RoundedRect:
+            flushGeo();
+            {
+                const D2D1_ROUNDED_RECT rr =
+                    D2D1::RoundedRect(D2D1::RectF(cmd.x1, cmd.y1, cmd.x1 + cmd.x2, cmd.y1 + cmd.y3), cmd.x3, cmd.x3);
+                const D2D1_ROUNDED_RECT fixedRr =
+                    D2D1::RoundedRect(D2D1::RectF(cmd.x1, cmd.y1, cmd.x1 + cmd.x2, cmd.y1 + cmd.y2), cmd.x3, cmd.x3);
+                (void)rr;
+                if (cmd.filled)
+                    dc_->FillRoundedRectangle(fixedRr, brush.Get());
+                else
+                    dc_->DrawRoundedRectangle(fixedRr, brush.Get(), cmd.strokeWidth, roundStroke_.Get());
+            }
+            break;
         }
     }
     flushGeo();
     dc_->SetTransform(prevTransform);
 }
 
-void D2DRenderer::drawText(
-    std::string_view utf8,
-    const Rect& r,
-    float fontSize,
-    DWRITE_FONT_WEIGHT weight,
-    const Color& color,
-    DWRITE_TEXT_ALIGNMENT align) {
+void D2DRenderer::drawText(std::string_view utf8, const Rect& r, float fontSize, DWRITE_FONT_WEIGHT weight,
+                           const Color& color, DWRITE_TEXT_ALIGNMENT align) {
     if (!dwrite_ || utf8.empty()) return;
     const std::wstring wide = utf8ToWide(utf8);
     ComPtr<IDWriteTextFormat> fmt;
-    if (FAILED(dwrite_->CreateTextFormat(
-            L"Segoe UI Variable", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
-        if (FAILED(dwrite_->CreateTextFormat(
-                L"Microsoft YaHei UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
+    if (FAILED(dwrite_->CreateTextFormat(L"Segoe UI Variable", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                         DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
+        if (FAILED(dwrite_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                             DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
             return;
         }
     }
@@ -315,26 +294,21 @@ void D2DRenderer::drawText(
     }
 }
 
-void D2DRenderer::drawLiveIsland(
-    const Rect& stage,
-    const ControlCenterState& state,
-    const ThemeTokens& theme,
-    bool compact) {
+void D2DRenderer::drawLiveIsland(const Rect& stage, const ControlCenterState& state, const ThemeTokens& theme,
+                                 bool compact) {
     const auto& s = state.store.settings();
     const bool isLightMat = (s.islandMaterial == "LightField");
     const bool isAcrylic = (s.islandMaterial == "AcrylicClassic");
-    const float opacity = state.live.islandVisible
-                              ? std::clamp(static_cast<float>(s.islandOpacity) / 100.0f, 0.30f, 1.0f)
-                              : 0.28f;
-    const Gradient islandGrad = isLightMat
-                                    ? Gradient{Color::fromHex(0xFFFFFF, opacity), Color::fromHex(0xEAF1FC, opacity)}
-                                : isAcrylic
-                                    ? Gradient{Color::fromHex(0x2B3548, opacity), Color::fromHex(0x1E2636, opacity)}
-                                    : Gradient{Color::fromHex(0x151923, opacity), Color::fromHex(0x0E121A, opacity)};
+    const float opacity =
+        state.live.islandVisible ? std::clamp(static_cast<float>(s.islandOpacity) / 100.0f, 0.30f, 1.0f) : 0.28f;
+    const Gradient islandGrad =
+        isLightMat  ? Gradient{Color::fromHex(0xFFFFFF, opacity), Color::fromHex(0xEAF1FC, opacity)}
+        : isAcrylic ? Gradient{Color::fromHex(0x2B3548, opacity), Color::fromHex(0x1E2636, opacity)}
+                    : Gradient{Color::fromHex(0x151923, opacity), Color::fromHex(0x0E121A, opacity)};
     const Color fgPrimary = isLightMat ? Color::fromHex(0x111827, opacity) : Color::fromHex(0xF8FAFC, opacity);
     const Color fgSecondary = isLightMat ? Color::fromHex(0x4B5563, opacity) : Color::fromHex(0xA6B5CB, opacity);
-    const Color border = isLightMat ? Color::fromHex(0x0F172A, 0.12f * opacity)
-                                    : Color::fromHex(0xFFFFFF, 0.16f * opacity);
+    const Color border =
+        isLightMat ? Color::fromHex(0x0F172A, 0.12f * opacity) : Color::fromHex(0xFFFFFF, 0.16f * opacity);
 
     if (compact) {
         const float w = std::clamp(static_cast<float>(s.compactWidth) * 0.78f, 172.0f, 240.0f);
@@ -371,7 +345,8 @@ void D2DRenderer::drawLiveIsland(
         drawText(state.live.currentLine, Rect{ir.x + 92.0f, ir.y + 58.0f, iw - 120.0f, 20.0f}, 12.5f,
                  DWRITE_FONT_WEIGHT_MEDIUM, Color::fromHex(0x7CC2FF, opacity));
     } else {
-        const float iw = std::clamp(static_cast<float>(s.compactWidth) * 1.18f, 240.0f, std::min(stage.w - 64.0f, 440.0f));
+        const float iw =
+            std::clamp(static_cast<float>(s.compactWidth) * 1.18f, 240.0f, std::min(stage.w - 64.0f, 440.0f));
         const float ih = 56.0f;
         const Rect ir{stage.x + (stage.w - iw) * 0.5f, stage.y + (stage.h - ih) * 0.5f, iw, ih};
         const float rad = std::clamp(static_cast<float>(s.capsuleCornerRadius), 8.0f, ih * 0.5f);
@@ -402,605 +377,627 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
         const bool hovered = (state.hoveredId == item.id);
 
         switch (item.kind) {
-            case LayoutItemKind::BrandHeader: {
-                const Rect badge{r.x + 2.0f, r.y + (r.h - 38.0f) * 0.5f, 38.0f, 38.0f};
-                drawSquircleGradient(badge, 12.0f, theme.accentGradient);
-                drawIcon(item.icon, badge.x + 8.0f, badge.y + 8.0f, 22.0f, theme.inkOnAccent);
-                drawText(item.title, Rect{badge.right() + 12.0f, badge.y, r.w - 54.0f, 20.0f},
-                         15.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{badge.right() + 12.0f, badge.y + 19.0f, r.w - 54.0f, 16.0f},
-                         11.0f, DWRITE_FONT_WEIGHT_MEDIUM, theme.inkTertiary);
-                break;
+        case LayoutItemKind::BrandHeader: {
+            const Rect badge{r.x + 2.0f, r.y + (r.h - 38.0f) * 0.5f, 38.0f, 38.0f};
+            drawSquircleGradient(badge, 12.0f, theme.accentGradient);
+            drawIcon(item.icon, badge.x + 8.0f, badge.y + 8.0f, 22.0f, theme.inkOnAccent);
+            drawText(item.title, Rect{badge.right() + 12.0f, badge.y, r.w - 54.0f, 20.0f}, 15.5f,
+                     DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+            drawText(item.subtitle, Rect{badge.right() + 12.0f, badge.y + 19.0f, r.w - 54.0f, 16.0f}, 11.0f,
+                     DWRITE_FONT_WEIGHT_MEDIUM, theme.inkTertiary);
+            break;
+        }
+        case LayoutItemKind::NavSectionLabel:
+            drawText(item.title, Rect{r.x + 10.0f, r.y, r.w - 10.0f, r.h}, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                     theme.inkTertiary);
+            break;
+        case LayoutItemKind::NavItem: {
+            if (item.active) {
+                drawSquircleFilled(r, item.radius, theme.navPillActiveBg);
+                drawSquircleGradient(Rect{r.x + 4.0f, r.y + 11.0f, 3.2f, 20.0f}, 1.6f, theme.accentGradient);
+            } else if (hovered) {
+                drawSquircleFilled(r, item.radius, theme.navPillHoverBg);
             }
-            case LayoutItemKind::NavSectionLabel:
-                drawText(item.title, Rect{r.x + 10.0f, r.y, r.w - 10.0f, r.h},
-                         11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkTertiary);
-                break;
-            case LayoutItemKind::NavItem: {
-                if (item.active) {
-                    drawSquircleFilled(r, item.radius, theme.navPillActiveBg);
-                    drawSquircleGradient(Rect{r.x + 4.0f, r.y + 11.0f, 3.2f, 20.0f}, 1.6f, theme.accentGradient);
-                } else if (hovered) {
-                    drawSquircleFilled(r, item.radius, theme.navPillHoverBg);
-                }
-                drawIcon(item.icon, r.x + 15.0f, r.y + (r.h - 18.0f) * 0.5f, 18.0f,
-                         item.active ? theme.accentSolid : theme.inkSecondary);
-                drawText(item.title, Rect{r.x + 42.0f, r.y, r.w - 76.0f, r.h}, 13.5f,
-                         item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
-                         item.active ? theme.navPillActiveText : theme.inkPrimary);
-                break;
+            drawIcon(item.icon, r.x + 15.0f, r.y + (r.h - 18.0f) * 0.5f, 18.0f,
+                     item.active ? theme.accentSolid : theme.inkSecondary);
+            drawText(item.title, Rect{r.x + 42.0f, r.y, r.w - 76.0f, r.h}, 13.5f,
+                     item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                     item.active ? theme.navPillActiveText : theme.inkPrimary);
+            break;
+        }
+        case LayoutItemKind::FooterCard: {
+            drawCardShell(r, item.radius, theme, true);
+            drawText(item.title, Rect{r.x + 28.0f, r.y + 12.0f, r.w - 36.0f, 20.0f}, 12.0f,
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+            drawText(item.subtitle, Rect{r.x + 8.0f, r.bottom() - 24.0f, r.w - 16.0f, 16.0f}, 10.5f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary, DWRITE_TEXT_ALIGNMENT_CENTER);
+            break;
+        }
+        case LayoutItemKind::ThemeSegment: {
+            drawSquircleFilled(r, item.radius, theme.segmentedBg);
+            const float pad = 3.0f;
+            const float halfW = (r.w - pad * 2.0f) * 0.5f;
+            const float thumbX = r.x + pad + (item.selectedIndex == 1 ? halfW : 0.0f);
+            drawSquircleFilled(Rect{thumbX, r.y + pad, halfW, r.h - pad * 2.0f},
+                               dotisle::geometry::concentricInnerRadius(item.radius, pad), theme.segmentedThumbBg);
+            for (int i = 0; i < 2; ++i) {
+                drawText(item.options[i], Rect{r.x + pad + halfW * static_cast<float>(i), r.y, halfW, r.h}, 11.5f,
+                         item.selectedIndex == i ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                         item.selectedIndex == i ? theme.inkPrimary : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
             }
-            case LayoutItemKind::FooterCard: {
-                drawCardShell(r, item.radius, theme, true);
-                drawText(item.title, Rect{r.x + 28.0f, r.y + 12.0f, r.w - 36.0f, 20.0f},
-                         12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{r.x + 8.0f, r.bottom() - 24.0f, r.w - 16.0f, 16.0f},
-                         10.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary, DWRITE_TEXT_ALIGNMENT_CENTER);
-                break;
-            }
-            case LayoutItemKind::ThemeSegment: {
-                drawSquircleFilled(r, item.radius, theme.segmentedBg);
-                const float pad = 3.0f;
-                const float halfW = (r.w - pad * 2.0f) * 0.5f;
-                const float thumbX = r.x + pad + (item.selectedIndex == 1 ? halfW : 0.0f);
-                drawSquircleFilled(Rect{thumbX, r.y + pad, halfW, r.h - pad * 2.0f},
-                                   dotisle::geometry::concentricInnerRadius(item.radius, pad),
-                                   theme.segmentedThumbBg);
-                for (int i = 0; i < 2; ++i) {
-                    drawText(item.options[i], Rect{r.x + pad + halfW * static_cast<float>(i), r.y, halfW, r.h},
-                             11.5f, item.selectedIndex == i ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
-                             item.selectedIndex == i ? theme.inkPrimary : theme.inkSecondary,
-                             DWRITE_TEXT_ALIGNMENT_CENTER);
-                }
-                break;
-            }
-            case LayoutItemKind::PageHeader:
-                drawText(item.title, Rect{r.x, r.y, r.w - 150.0f, 28.0f}, 23.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{r.x, r.y + 28.0f, r.w - 150.0f, 20.0f}, 12.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                break;
-            case LayoutItemKind::HeroPreviewCard: {
-                drawCardShell(r, item.radius, theme, false);
-                drawLiveIsland(Rect{r.x + 14.0f, r.y + 14.0f, r.w - 28.0f, r.h - 74.0f}, state, theme, false);
-                drawText(item.badge, Rect{r.x + 24.0f, r.bottom() - 48.0f, r.w - 270.0f, 36.0f},
-                         12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
-                break;
-            }
-            case LayoutItemKind::HeroActionButton: {
-                if (item.active) drawSquircleGradient(r, item.radius, theme.accentGradient);
-                else drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
-                const Color fg = item.active ? theme.inkOnAccent : theme.inkPrimary;
-                drawIcon(item.icon, r.x + 14.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f, fg);
-                drawText(item.title, Rect{r.x + 34.0f, r.y, r.w - 40.0f, r.h}, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fg);
-                break;
-            }
-            case LayoutItemKind::BentoCard:
-                drawCardShell(r, item.radius, theme, false);
-                drawText(item.title, Rect{r.x + 18.0f, r.y + 12.0f, r.w - 36.0f, 22.0f}, 15.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{r.x + 18.0f, r.y + 32.0f, r.w - 36.0f, 16.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
-                break;
-            case LayoutItemKind::QuickToggleTile: {
-                if (item.active) drawSquircleGradient(r, item.radius, theme.accentGradient);
-                else {
-                    drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
-                    drawSquircleStroke(r, item.radius, theme.tileOffBorder, 1.0f);
-                }
-                const Rect badge{r.x + 14.0f, r.y + (r.h - 36.0f) * 0.5f, 36.0f, 36.0f};
-                drawSquircleFilled(badge, 11.0f, item.active ? Color::fromHex(0xFFFFFF, 0.20f) : theme.tileIconBadgeOffBg);
-                drawIcon(item.icon, badge.x + 9.0f, badge.y + 9.0f, 18.0f,
-                         item.active ? theme.inkOnAccent : theme.accentSolid);
-                drawText(item.title, Rect{badge.right() + 12.0f, r.y + 18.0f, r.w - 72.0f, 22.0f}, 13.5f,
-                         DWRITE_FONT_WEIGHT_SEMI_BOLD, item.active ? theme.inkOnAccent : theme.inkPrimary);
-                drawText(item.subtitle, Rect{badge.right() + 12.0f, r.y + 40.0f, r.w - 72.0f, 18.0f}, 11.5f,
-                         DWRITE_FONT_WEIGHT_REGULAR, item.active ? Color::fromHex(0xFFFFFF, 0.82f) : theme.inkSecondary);
-                break;
-            }
-            case LayoutItemKind::StatusMiniCard: {
-                drawCardShell(r, item.radius, theme, false);
-                drawSquircleFilled(Rect{r.x + 14.0f, r.y + 13.0f, 30.0f, 30.0f}, 9.0f, theme.accentSoftBg);
-                drawIcon(item.icon, r.x + 21.0f, r.y + 20.0f, 16.0f, theme.accentSolid);
-                drawText(item.title, Rect{r.x + 14.0f, r.y + 46.0f, r.w - 28.0f, 16.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
-                drawText(item.valueText, Rect{r.x + 14.0f, r.y + 62.0f, r.w - 28.0f, 20.0f}, 14.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                break;
-            }
-            case LayoutItemKind::ThickSlider: {
-                const float norm = std::clamp((item.value - item.minValue) / std::max(1.0f, item.maxValue - item.minValue), 0.0f, 1.0f);
-                const float fillW = std::max(r.h * 0.9f, r.w * norm);
-                drawSquircleFilled(r, item.radius, theme.sliderTrackBg);
-                drawSquircleGradient(Rect{r.x, r.y, fillW, r.h}, item.radius, theme.accentGradient);
-                drawSquircleStroke(r, item.radius, theme.cardBorder, 1.0f);
-                drawIcon(item.icon, r.x + 14.0f, r.y + (r.h - 17.0f) * 0.5f, 17.0f,
-                         (fillW >= 34.0f) ? theme.inkOnAccent : theme.inkSecondary);
-                drawText(item.title, Rect{r.x + 43.0f, r.y, r.w - 114.0f, r.h}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                         (fillW >= 120.0f) ? theme.inkOnAccent : theme.inkPrimary);
-                drawText(item.valueText, Rect{r.x + 12.0f, r.y, r.w - 28.0f, r.h}, 13.0f, DWRITE_FONT_WEIGHT_BOLD,
-                         (fillW >= r.w - 14.0f) ? theme.inkOnAccent : theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_TRAILING);
-                break;
-            }
-            case LayoutItemKind::JumpCard: {
-                drawCardShell(r, item.radius, theme, false);
-                const Rect badge{r.x + 16.0f, r.y + (r.h - 42.0f) * 0.5f, 42.0f, 42.0f};
-                drawSquircleFilled(badge, 13.0f, theme.accentSoftBg);
-                drawIcon(item.icon, badge.x + 11.0f, badge.y + 11.0f, 20.0f, theme.accentSolid);
-                drawText(item.title, Rect{badge.right() + 14.0f, r.y + 20.0f, r.w - 110.0f, 22.0f}, 14.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{badge.right() + 14.0f, r.y + 44.0f, r.w - 110.0f, 18.0f}, 12.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                drawIcon(IconId::ChevronRight, r.right() - 34.0f, r.y + (r.h - 18.0f) * 0.5f, 18.0f, theme.inkTertiary);
-                break;
-            }
-            case LayoutItemKind::CompactPreviewStrip:
-                drawCardShell(r, item.radius, theme, false);
-                drawLiveIsland(Rect{r.x + 16.0f, r.y + 12.0f, 240.0f, r.h - 24.0f}, state, theme, true);
-                drawText("实时胶囊形态预览", Rect{r.x + 258.0f, r.y + 18.0f, r.w - 390.0f, 22.0f}, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{r.x + 258.0f, r.y + 42.0f, r.w - 390.0f, 20.0f}, 12.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                break;
-            case LayoutItemKind::SegmentedControl: {
-                const bool hasTopLabel = (r.h >= 54.0f && !item.title.empty());
-                const Rect segRect = hasTopLabel ? Rect{r.x, r.y + 20.0f, r.w, r.h - 20.0f} : r;
-                if (hasTopLabel) {
-                    drawText(item.title, Rect{r.x + 2.0f, r.y, r.w - 4.0f, 18.0f}, 11.5f,
-                             DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkSecondary);
-                }
-                drawSquircleFilled(segRect, item.radius, theme.segmentedBg);
-                const std::size_t count = std::max<std::size_t>(1, item.options.size());
-                const float pad = 4.0f;
-                const float segW = (segRect.w - pad * 2.0f) / static_cast<float>(count);
-                const float thumbX = segRect.x + pad + segW * static_cast<float>(std::clamp(item.selectedIndex, 0, static_cast<int>(count) - 1));
-                drawSquircleFilled(Rect{thumbX, segRect.y + pad, segW, segRect.h - pad * 2.0f},
-                                   dotisle::geometry::concentricInnerRadius(item.radius, pad),
-                                   theme.segmentedThumbBg);
-                for (std::size_t i = 0; i < count; ++i) {
-                    const bool sel = (static_cast<int>(i) == item.selectedIndex);
-                    drawText(item.options[i], Rect{segRect.x + pad + segW * static_cast<float>(i), segRect.y, segW, segRect.h},
-                             12.0f, sel ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
-                             sel ? theme.navPillActiveText : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
-                }
-                break;
-            }
-            case LayoutItemKind::SwitchRow: {
-                drawText(item.title, Rect{r.x + 2.0f, r.y + 2.0f, r.w - 64.0f, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{r.x + 2.0f, r.y + 22.0f, r.w - 64.0f, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
-                const Rect sw{r.right() - 46.0f, r.y + (r.h - 26.0f) * 0.5f, 46.0f, 26.0f};
-                if (item.active) drawSquircleGradient(sw, 13.0f, theme.accentGradient);
-                else drawSquircleFilled(sw, 13.0f, theme.switchTrackOff);
-                ComPtr<ID2D1SolidColorBrush> thumbBrush;
-                if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(theme.switchThumb), &thumbBrush))) {
-                    const float cx = item.active ? (sw.right() - 13.0f) : (sw.x + 13.0f);
-                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, sw.y + 13.0f), 10.0f, 10.0f), thumbBrush.Get());
-                }
-                break;
-            }
-            case LayoutItemKind::MaterialCard: {
-                drawSquircleFilled(r, item.radius, item.active ? theme.accentSoftBg : theme.tileOffBg);
-                drawSquircleStroke(r, item.radius, item.active ? theme.accentSolid : theme.tileOffBorder,
-                                   item.active ? 1.8f : 1.0f);
-                drawText(item.title, Rect{r.x + 14.0f, r.y + 46.0f, r.w - 28.0f, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{r.x + 14.0f, r.y + 65.0f, r.w - 28.0f, 16.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                break;
-            }
-            case LayoutItemKind::RoadmapCard: {
-                drawCardShell(r, item.radius, theme, false);
-                drawSquircleFilled(Rect{r.x + 20.0f, r.y + 20.0f, 44.0f, 44.0f}, 13.0f, theme.accentSoftBg);
-                drawIcon(item.icon, r.x + 31.0f, r.y + 31.0f, 22.0f, theme.accentSolid);
-                drawText(item.title, Rect{r.x + 20.0f, r.y + 82.0f, r.w - 40.0f, 24.0f}, 16.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{r.x + 20.0f, r.y + 110.0f, r.w - 40.0f, 22.0f}, 12.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                break;
-            }
-            case LayoutItemKind::ActiveWidgetCard: {
-                drawSquircleFilled(r, item.radius,
-                                   item.active ? theme.accentSoftBg : (hovered ? theme.tileOffHoverBg : theme.tileOffBg));
-                drawSquircleStroke(r, item.radius, item.active ? theme.accentSolid : theme.tileOffBorder,
-                                   item.active ? 1.8f : 1.0f);
-                const Rect thumb{r.x + 12.0f, r.y + (r.h - 48.0f) * 0.5f, 48.0f, 48.0f};
-                if (item.active) drawSquircleGradient(thumb, 12.0f, theme.accentGradient);
-                else drawSquircleFilled(thumb, 12.0f, theme.accentSoftBg);
-                drawIcon(item.icon, thumb.x + 14.0f, thumb.y + 14.0f, 20.0f,
-                         item.active ? theme.inkOnAccent : theme.accentSolid);
-                const float tx = thumb.right() + 12.0f;
-                drawText(item.title, Rect{tx, r.y + 14.0f, r.w - 220.0f, 22.0f}, 14.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{tx, r.y + 38.0f, r.w - 170.0f, 20.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                if (!item.badge.empty()) {
-                    const bool hidden = (item.badge == "已隐藏");
-                    const Rect pill{r.right() - 146.0f, r.y + 14.0f, 50.0f, 22.0f};
-                    drawSquircleFilled(pill, 11.0f, hidden ? theme.warningSoftBg : theme.successSoftBg);
-                    drawText(item.badge, pill, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                             hidden ? theme.warning : theme.success, DWRITE_TEXT_ALIGNMENT_CENTER);
-                }
-                break;
-            }
-            case LayoutItemKind::WidgetIconButton: {
-                const Color bg = item.danger
-                                     ? (hovered ? Color::fromHex(0xEF4444, 0.18f) : Color::fromHex(0xEF4444, 0.10f))
-                                     : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
-                const Color fg = item.danger ? Color::fromHex(0xDC2626, 1.0f)
-                                             : (item.active ? theme.accentSolid : theme.inkSecondary);
-                drawSquircleFilled(r, item.radius, bg);
-                drawIcon(item.icon, r.x + (r.w - 16.0f) * 0.5f, r.y + (r.h - 16.0f) * 0.5f, 16.0f, fg);
-                break;
-            }
-            case LayoutItemKind::FilterChip: {
-                if (item.active) drawSquircleGradient(r, item.radius, theme.accentGradient);
-                else {
-                    drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
-                    drawSquircleStroke(r, item.radius, theme.tileOffBorder, 1.0f);
-                }
-                drawText(item.title, r, 12.0f,
-                         item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
-                         item.active ? theme.inkOnAccent : theme.inkPrimary,
-                         DWRITE_TEXT_ALIGNMENT_CENTER);
-                break;
-            }
-            case LayoutItemKind::WidgetGalleryCard: {
+            break;
+        }
+        case LayoutItemKind::PageHeader:
+            drawText(item.title, Rect{r.x, r.y, r.w - 150.0f, 28.0f}, 23.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+            drawText(item.subtitle, Rect{r.x, r.y + 28.0f, r.w - 150.0f, 20.0f}, 12.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkSecondary);
+            break;
+        case LayoutItemKind::HeroPreviewCard: {
+            drawCardShell(r, item.radius, theme, false);
+            drawLiveIsland(Rect{r.x + 14.0f, r.y + 14.0f, r.w - 28.0f, r.h - 74.0f}, state, theme, false);
+            drawText(item.badge, Rect{r.x + 24.0f, r.bottom() - 48.0f, r.w - 270.0f, 36.0f}, 12.5f,
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+            break;
+        }
+        case LayoutItemKind::HeroActionButton: {
+            if (item.active)
+                drawSquircleGradient(r, item.radius, theme.accentGradient);
+            else
                 drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
-                drawSquircleStroke(r, item.radius, item.active ? theme.accentBorder : theme.tileOffBorder,
-                                   item.active ? 1.3f : 1.0f);
-                const Rect thumb{r.x + 12.0f, r.y + 14.0f, 44.0f, 44.0f};
-                if (item.active) drawSquircleGradient(thumb, 12.0f, theme.accentGradient);
-                else drawSquircleFilled(thumb, 12.0f, theme.accentSoftBg);
-                drawIcon(item.icon, thumb.x + 12.0f, thumb.y + 12.0f, 20.0f,
-                         item.active ? theme.inkOnAccent : theme.accentSolid);
-                if (!item.badge.empty()) {
-                    const Rect bRect{r.right() - 50.0f, r.y + 14.0f, 38.0f, 20.0f};
-                    drawSquircleFilled(bRect, 8.0f, theme.cardElevatedBg);
-                    drawSquircleStroke(bRect, 8.0f, theme.cardBorder, 0.8f);
-                    drawText(item.badge, bRect, 10.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                             theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
-                }
-                drawText(item.title, Rect{thumb.right() + 10.0f, r.y + 16.0f, r.w - 122.0f, 20.0f},
-                         13.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                const std::string_view catLabel = item.options.empty() ? std::string_view("桌面组件") : std::string_view(item.options[0]);
-                drawText(catLabel, Rect{thumb.right() + 10.0f, r.y + 36.0f, r.w - 122.0f, 16.0f},
-                         10.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
-                drawText(item.subtitle, Rect{r.x + 12.0f, r.y + 62.0f, r.w - 24.0f, 20.0f},
-                         11.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                const float pw = item.active ? 76.0f : 64.0f;
-                const Rect pill{r.right() - pw - 12.0f, r.bottom() - 34.0f, pw, 24.0f};
-                if (!item.interactive) {
-                    drawSquircleFilled(pill, 12.0f, theme.segmentedBg);
-                    drawText(item.valueText, pill, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                             theme.inkTertiary, DWRITE_TEXT_ALIGNMENT_CENTER);
-                } else if (item.active) {
-                    drawSquircleFilled(pill, 12.0f, theme.accentSoftBg);
-                    drawSquircleStroke(pill, 12.0f, theme.accentBorder, 0.9f);
-                    drawText(item.valueText, pill, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                             theme.accentSolid, DWRITE_TEXT_ALIGNMENT_CENTER);
-                } else {
-                    drawSquircleGradient(pill, 12.0f, theme.accentGradient);
-                    drawIcon(IconId::Plus, pill.x + 10.0f, pill.y + 6.0f, 12.0f, theme.inkOnAccent);
-                    drawText(item.valueText, Rect{pill.x + 24.0f, pill.y, pill.w - 26.0f, pill.h},
-                             11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkOnAccent);
-                }
-                break;
+            const Color fg = item.active ? theme.inkOnAccent : theme.inkPrimary;
+            drawIcon(item.icon, r.x + 14.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f, fg);
+            drawText(item.title, Rect{r.x + 34.0f, r.y, r.w - 40.0f, r.h}, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fg);
+            break;
+        }
+        case LayoutItemKind::BentoCard:
+            drawCardShell(r, item.radius, theme, false);
+            drawText(item.title, Rect{r.x + 18.0f, r.y + 12.0f, r.w - 36.0f, 22.0f}, 15.0f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{r.x + 18.0f, r.y + 32.0f, r.w - 36.0f, 16.0f}, 11.5f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
+            break;
+        case LayoutItemKind::QuickToggleTile: {
+            if (item.active)
+                drawSquircleGradient(r, item.radius, theme.accentGradient);
+            else {
+                drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
+                drawSquircleStroke(r, item.radius, theme.tileOffBorder, 1.0f);
             }
-            case LayoutItemKind::AppearanceHeroCard: {
-                drawCardShell(r, item.radius, theme, false);
-                const auto& s = state.store.settings();
-                const uint32_t seedRgb = parseHexColor(s.islandDynamicSeedColor, 0xA9E6CDu);
-                const MonetPalette pal = deriveMonetPalette(seedRgb, theme.mode, s.dynamicColorHighContrast);
-
-                const Rect stage{r.x + 14.0f, r.y + 14.0f, r.w - 28.0f, r.h - 74.0f};
-                const float stageRad = dotisle::geometry::concentricInnerRadius(item.radius, 10.0f);
-                drawSquircleGradient(stage, stageRad, Gradient{theme.heroStageTop, theme.heroStageBottom});
-                drawSquircleStroke(stage, stageRad, theme.heroStageBorder, 1.0f);
-
-                // Live Island inside stage
-                drawLiveIsland(Rect{stage.x, stage.y + 4.0f, stage.w, stage.h - 42.0f}, state, theme, false);
-
-                // Monet 5-tone palette strip at bottom of stage
-                const float stripW = std::min(stage.w - 36.0f, 380.0f);
-                const float stripH = 30.0f;
-                const Rect strip{stage.x + (stage.w - stripW) * 0.5f, stage.bottom() - stripH - 8.0f, stripW, stripH};
-                drawSquircleFilled(strip, 15.0f, theme.cardBg.withAlpha(0.88f));
-                drawSquircleStroke(strip, 15.0f, theme.cardBorder, 1.0f);
-
-                const Color tones[5] = {pal.seed, pal.primary, pal.primaryEnd, pal.secondary, pal.tertiary};
-                for (int i = 0; i < 5; ++i) {
-                    ComPtr<ID2D1SolidColorBrush> dotBrush;
-                    if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(tones[i]), &dotBrush))) {
-                        dc_->FillEllipse(
-                            D2D1::Ellipse(D2D1::Point2F(strip.x + 18.0f + static_cast<float>(i) * 20.0f,
-                                                        strip.y + strip.h * 0.5f),
-                                          6.0f, 6.0f),
-                            dotBrush.Get());
-                    }
-                }
-                drawText("Monet · " + s.islandDynamicSeedColor,
-                         Rect{strip.x + 118.0f, strip.y, strip.w - 130.0f, strip.h},
-                         11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
-                drawText(item.badge, Rect{r.x + 24.0f, r.bottom() - 48.0f, r.w - 270.0f, 36.0f},
-                         12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
-                break;
-            }
-            case LayoutItemKind::ColorSwatch: {
-                const uint32_t swRgb = parseHexColor(item.colorHex, 0x2563EBu);
-                const Color swCol = Color::fromHex(swRgb);
-                drawSquircleFilled(r, item.radius,
-                                   item.active ? theme.accentSoftBg : (hovered ? theme.tileOffHoverBg : theme.tileOffBg));
-                drawSquircleStroke(r, item.radius, item.active ? theme.accentSolid : theme.tileOffBorder,
-                                   item.active ? 1.8f : 1.0f);
-                const float cx = r.x + r.w * 0.5f;
-                const float cy = r.y + 21.0f;
-                ComPtr<ID2D1SolidColorBrush> swBrush;
-                if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(swCol), &swBrush))) {
-                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 11.5f, 11.5f), swBrush.Get());
-                }
-                if (item.active) {
-                    const Color chkCol = (relativeLuminance(swCol) > 0.52f) ? Color::fromHex(0x111827u) : Color::fromHex(0xFFFFFFu);
-                    drawIcon(IconId::Check, cx - 6.0f, cy - 6.0f, 12.0f, chkCol);
-                }
-                drawText(item.title, Rect{r.x + 4.0f, r.y + 35.0f, r.w - 8.0f, 18.0f},
-                         10.5f, item.active ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
-                         item.active ? theme.accentSolid : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
-                break;
-            }
-            case LayoutItemKind::FontOptionCard: {
-                drawSquircleFilled(r, item.radius,
-                                   item.active ? theme.accentSoftBg : (hovered ? theme.tileOffHoverBg : theme.tileOffBg));
-                drawSquircleStroke(r, item.radius, item.active ? theme.accentSolid : theme.tileOffBorder,
-                                   item.active ? 1.8f : 1.0f);
-                const Rect specBox{r.x + 11.0f, r.y + (r.h - 46.0f) * 0.5f, 54.0f, 46.0f};
-                if (item.active) drawSquircleGradient(specBox, 11.0f, theme.accentGradient);
-                else drawSquircleFilled(specBox, 11.0f, theme.cardBg);
-                drawText(item.badge, specBox, 13.5f, DWRITE_FONT_WEIGHT_BOLD,
-                         item.active ? theme.inkOnAccent : theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
-                const float tx = specBox.right() + 11.0f;
-                drawText(item.title, Rect{tx, r.y + 14.0f, r.right() - tx - 28.0f, 22.0f},
-                         13.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{tx, r.y + 37.0f, r.right() - tx - 14.0f, 18.0f},
-                         10.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                if (item.active) {
-                    const float cx = r.right() - 18.0f;
-                    const float cy = r.y + 18.0f;
-                    drawSquircleGradient(Rect{cx - 8.5f, cy - 8.5f, 17.0f, 17.0f}, 8.5f, theme.accentGradient);
-                    drawIcon(IconId::Check, cx - 5.2f, cy - 5.2f, 10.4f, theme.inkOnAccent);
-                }
-                break;
-            }
-            case LayoutItemKind::TypographyPreviewCard: {
-                drawSquircleFilled(r, item.radius, theme.cardElevatedBg);
-                drawSquircleStroke(r, item.radius, theme.cardBorder, 1.0f);
-                const Rect ib{r.x + 14.0f, r.y + (r.h - 40.0f) * 0.5f, 40.0f, 40.0f};
-                drawSquircleFilled(ib, 11.0f, theme.accentSoftBg);
-                drawIcon(IconId::TypeFont, ib.x + 10.0f, ib.y + 10.0f, 20.0f, theme.navPillActiveText);
-                const float tx = ib.right() + 14.0f;
-                const float mainSize = std::clamp(item.value, 11.0f, 20.0f);
-                drawText(item.title, Rect{tx, r.y + 14.0f, r.w - 220.0f, 28.0f},
-                         mainSize, DWRITE_FONT_WEIGHT_BOLD, item.active ? theme.navPillActiveText : theme.inkPrimary);
-                drawText(item.subtitle, Rect{tx, r.y + 46.0f, r.w - 220.0f, 22.0f},
-                         12.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                drawText(item.badge, Rect{r.right() - 180.0f, r.y + 16.0f, 164.0f, 22.0f},
-                         11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_TRAILING);
-                drawText(item.valueText, Rect{r.right() - 180.0f, r.y + 42.0f, 164.0f, 20.0f},
-                         11.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary, DWRITE_TEXT_ALIGNMENT_TRAILING);
-                break;
-            }
-            case LayoutItemKind::QuotaSourceRow: {
-                drawSquircleFilled(r, item.radius, theme.tileOffBg);
-                drawSquircleStroke(r, item.radius,
-                                   item.danger ? Color::fromHex(0xEF4444u, 0.45f) : theme.tileOffBorder, 1.0f);
-                const Rect ib{r.x + 10.0f, r.y + (r.h - 32.0f) * 0.5f, 32.0f, 32.0f};
-                const Color ibBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
-                                               : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
-                const Color ibFg = item.danger ? Color::fromHex(0xDC2626u, 1.0f)
-                                               : (item.active ? theme.accentSolid : theme.inkSecondary);
-                drawSquircleFilled(ib, 9.0f, ibBg);
-                drawIcon(item.icon, ib.x + 7.5f, ib.y + 7.5f, 17.0f, ibFg);
-
-                const float badgeW = 58.0f;
-                const float badgeH = 22.0f;
-                const float bx = r.right() - badgeW - 12.0f;
-                const float by = r.y + 9.0f;
-                const Color bBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
-                                              : (item.active ? theme.successSoftBg : theme.warningSoftBg);
-                const Color bFg = item.danger ? Color::fromHex(0xDC2626u, 1.0f)
-                                              : (item.active ? theme.success : theme.warning);
-                drawSquircleFilled(Rect{bx, by, badgeW, badgeH}, 11.0f, bBg);
-                drawText(item.badge, Rect{bx, by, badgeW, badgeH}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                         bFg, DWRITE_TEXT_ALIGNMENT_CENTER);
-
-                const float barY = by + badgeH + 6.0f;
-                const float pct = std::clamp(item.value / 100.0f, 0.0f, 1.0f);
-                drawSquircleFilled(Rect{bx, barY, badgeW, 4.0f}, 2.0f, theme.sliderTrackBg);
-                if (pct > 0.01f) {
-                    drawSquircleFilled(Rect{bx, barY, badgeW * pct, 4.0f}, 2.0f, bFg);
-                }
-
-                const float tx = ib.right() + 10.0f;
-                const float maxTextW = std::max(60.0f, bx - tx - 10.0f);
-                drawText(item.title, Rect{tx, r.y + 7.0f, maxTextW, 20.0f},
-                         12.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{tx, r.y + 27.0f, maxTextW, 18.0f},
-                         10.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                break;
-            }
-            case LayoutItemKind::InboxMessageRow: {
-                const Color bg = item.active
-                                     ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.07f : 0.14f)
-                                     : theme.tileOffBg;
-                drawSquircleFilled(r, item.radius, bg);
-                drawSquircleStroke(r, item.radius, item.active ? theme.accentBorder : theme.tileOffBorder,
-                                   item.active ? 1.2f : 1.0f);
-                if (item.active) {
-                    ComPtr<ID2D1SolidColorBrush> dotBrush;
-                    if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(theme.accentSolid), &dotBrush))) {
-                        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(r.x + 12.0f, r.y + r.h * 0.5f), 3.5f, 3.5f),
-                                         dotBrush.Get());
-                    }
-                }
-                const Rect ib{r.x + 22.0f, r.y + (r.h - 38.0f) * 0.5f, 38.0f, 38.0f};
-                drawSquircleFilled(ib, 11.0f, item.active ? theme.accentSoftBg : theme.cardElevatedBg);
-                drawIcon(item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f,
-                         item.active ? theme.accentSolid : theme.inkSecondary);
-
-                const float rightReserve = item.widgetId.empty() ? 86.0f : (item.active ? 160.0f : 120.0f);
-                const float tx = ib.right() + 12.0f;
-                const float maxTextW = std::max(100.0f, r.right() - rightReserve - tx);
-                drawText(item.title, Rect{tx, r.y + 8.0f, maxTextW, 20.0f},
-                         13.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{tx, r.y + 28.0f, maxTextW, 18.0f},
-                         11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                if (!item.valueText.empty()) {
-                    drawText(item.valueText, Rect{tx, r.y + 46.0f, maxTextW, 16.0f},
-                             10.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
-                }
-                if (!item.badge.empty()) {
-                    const float bw = 56.0f;
-                    const float bh = 22.0f;
-                    const float bx = r.right() - (item.widgetId.empty() ? 14.0f : (item.active ? 92.0f : 52.0f)) - bw;
-                    const float by = r.y + (r.h - bh) * 0.5f;
-                    drawSquircleFilled(Rect{bx, by, bw, bh}, 11.0f,
-                                       item.active ? theme.accentSoftBg : theme.cardElevatedBg);
-                    drawText(item.badge, Rect{bx, by, bw, bh}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                             item.active ? theme.accentSolid : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
-                }
-                break;
-            }
-            case LayoutItemKind::SystemHeroCard: {
-                drawSquircleFilled(r, item.radius, theme.cardBg);
-                drawSquircleStroke(r, item.radius, theme.cardBorder, 1.0f);
-                const Rect ib{r.x + 22.0f, r.y + 20.0f, 46.0f, 46.0f};
-                drawSquircleFilled(ib, 14.0f, theme.accentSolid);
-                drawIcon(item.icon, ib.x + 11.0f, ib.y + 11.0f, 24.0f, theme.inkOnAccent);
-
-                if (!item.badge.empty()) {
-                    const float pw = 166.0f;
-                    const float ph = 24.0f;
-                    const float px = r.right() - pw - 22.0f;
-                    const float py = r.y + 22.0f;
-                    const Color pBg = item.active ? theme.successSoftBg : theme.warningSoftBg;
-                    const Color pFg = item.active ? theme.success : theme.warning;
-                    drawSquircleFilled(Rect{px, py, pw, ph}, 12.0f, pBg);
-                    drawText(item.badge, Rect{px + 8.0f, py, pw - 16.0f, ph}, 11.0f,
-                             DWRITE_FONT_WEIGHT_SEMI_BOLD, pFg, DWRITE_TEXT_ALIGNMENT_CENTER);
-                }
-
-                const float tx = ib.right() + 16.0f;
-                const float maxW = std::max(140.0f, r.right() - 24.0f - tx);
-                drawText(item.title, Rect{tx, r.y + 20.0f, std::max(120.0f, r.right() - 200.0f - tx), 24.0f},
-                         18.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{tx, r.y + 46.0f, maxW, 18.0f},
-                         12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkSecondary);
-                drawText(item.valueText, Rect{tx, r.y + 66.0f, maxW, 18.0f},
-                         11.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
-                break;
-            }
-            case LayoutItemKind::UpdateStatusCard: {
-                const Color bg = item.danger
-                                     ? Color::fromHex(0xEF4444u, 0.08f)
-                                     : (item.active
-                                            ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.07f : 0.14f)
-                                            : theme.tileOffBg);
-                const Color border = item.danger ? Color::fromHex(0xEF4444u, 0.45f)
-                                                 : (item.active ? theme.accentBorder : theme.tileOffBorder);
-                drawSquircleFilled(r, item.radius, bg);
-                drawSquircleStroke(r, item.radius, border, 1.0f);
-
-                if (!item.badge.empty()) {
-                    const float bw = 54.0f;
-                    const float bh = 22.0f;
-                    const float bx = r.right() - bw - 14.0f;
-                    const float by = r.y + 12.0f;
-                    drawSquircleFilled(Rect{bx, by, bw, bh}, 11.0f, theme.accentSoftBg);
-                    drawText(item.badge, Rect{bx, by, bw, bh}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                             theme.accentSolid, DWRITE_TEXT_ALIGNMENT_CENTER);
-                }
-
-                const float tx = r.x + 14.0f;
-                const float maxTextW = std::max(100.0f, r.w - 86.0f);
-                drawText(item.title, Rect{tx, r.y + 12.0f, maxTextW, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_BOLD,
-                         item.danger ? Color::fromHex(0xDC2626u, 1.0f) : theme.inkPrimary);
-                drawText(item.subtitle, Rect{tx, r.y + 33.0f, maxTextW, 18.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR,
+            const Rect badge{r.x + 14.0f, r.y + (r.h - 36.0f) * 0.5f, 36.0f, 36.0f};
+            drawSquircleFilled(badge, 11.0f, item.active ? Color::fromHex(0xFFFFFF, 0.20f) : theme.tileIconBadgeOffBg);
+            drawIcon(item.icon, badge.x + 9.0f, badge.y + 9.0f, 18.0f,
+                     item.active ? theme.inkOnAccent : theme.accentSolid);
+            drawText(item.title, Rect{badge.right() + 12.0f, r.y + 18.0f, r.w - 72.0f, 22.0f}, 13.5f,
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, item.active ? theme.inkOnAccent : theme.inkPrimary);
+            drawText(item.subtitle, Rect{badge.right() + 12.0f, r.y + 40.0f, r.w - 72.0f, 18.0f}, 11.5f,
+                     DWRITE_FONT_WEIGHT_REGULAR, item.active ? Color::fromHex(0xFFFFFF, 0.82f) : theme.inkSecondary);
+            break;
+        }
+        case LayoutItemKind::StatusMiniCard: {
+            drawCardShell(r, item.radius, theme, false);
+            drawSquircleFilled(Rect{r.x + 14.0f, r.y + 13.0f, 30.0f, 30.0f}, 9.0f, theme.accentSoftBg);
+            drawIcon(item.icon, r.x + 21.0f, r.y + 20.0f, 16.0f, theme.accentSolid);
+            drawText(item.title, Rect{r.x + 14.0f, r.y + 46.0f, r.w - 28.0f, 16.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkTertiary);
+            drawText(item.valueText, Rect{r.x + 14.0f, r.y + 62.0f, r.w - 28.0f, 20.0f}, 14.0f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary);
+            break;
+        }
+        case LayoutItemKind::ThickSlider: {
+            const float norm =
+                std::clamp((item.value - item.minValue) / std::max(1.0f, item.maxValue - item.minValue), 0.0f, 1.0f);
+            const float fillW = std::max(r.h * 0.9f, r.w * norm);
+            drawSquircleFilled(r, item.radius, theme.sliderTrackBg);
+            drawSquircleGradient(Rect{r.x, r.y, fillW, r.h}, item.radius, theme.accentGradient);
+            drawSquircleStroke(r, item.radius, theme.cardBorder, 1.0f);
+            drawIcon(item.icon, r.x + 14.0f, r.y + (r.h - 17.0f) * 0.5f, 17.0f,
+                     (fillW >= 34.0f) ? theme.inkOnAccent : theme.inkSecondary);
+            drawText(item.title, Rect{r.x + 43.0f, r.y, r.w - 114.0f, r.h}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                     (fillW >= 120.0f) ? theme.inkOnAccent : theme.inkPrimary);
+            drawText(item.valueText, Rect{r.x + 12.0f, r.y, r.w - 28.0f, r.h}, 13.0f, DWRITE_FONT_WEIGHT_BOLD,
+                     (fillW >= r.w - 14.0f) ? theme.inkOnAccent : theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            break;
+        }
+        case LayoutItemKind::JumpCard: {
+            drawCardShell(r, item.radius, theme, false);
+            const Rect badge{r.x + 16.0f, r.y + (r.h - 42.0f) * 0.5f, 42.0f, 42.0f};
+            drawSquircleFilled(badge, 13.0f, theme.accentSoftBg);
+            drawIcon(item.icon, badge.x + 11.0f, badge.y + 11.0f, 20.0f, theme.accentSolid);
+            drawText(item.title, Rect{badge.right() + 14.0f, r.y + 20.0f, r.w - 110.0f, 22.0f}, 14.5f,
+                     DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+            drawText(item.subtitle, Rect{badge.right() + 14.0f, r.y + 44.0f, r.w - 110.0f, 18.0f}, 12.0f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+            drawIcon(IconId::ChevronRight, r.right() - 34.0f, r.y + (r.h - 18.0f) * 0.5f, 18.0f, theme.inkTertiary);
+            break;
+        }
+        case LayoutItemKind::CompactPreviewStrip:
+            drawCardShell(r, item.radius, theme, false);
+            drawLiveIsland(Rect{r.x + 16.0f, r.y + 12.0f, 240.0f, r.h - 24.0f}, state, theme, true);
+            drawText("实时胶囊形态预览", Rect{r.x + 258.0f, r.y + 18.0f, r.w - 390.0f, 22.0f}, 13.5f,
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+            drawText(item.subtitle, Rect{r.x + 258.0f, r.y + 42.0f, r.w - 390.0f, 20.0f}, 12.0f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+            break;
+        case LayoutItemKind::SegmentedControl: {
+            const bool hasTopLabel = (r.h >= 54.0f && !item.title.empty());
+            const Rect segRect = hasTopLabel ? Rect{r.x, r.y + 20.0f, r.w, r.h - 20.0f} : r;
+            if (hasTopLabel) {
+                drawText(item.title, Rect{r.x + 2.0f, r.y, r.w - 4.0f, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                          theme.inkSecondary);
+            }
+            drawSquircleFilled(segRect, item.radius, theme.segmentedBg);
+            const std::size_t count = std::max<std::size_t>(1, item.options.size());
+            const float pad = 4.0f;
+            const float segW = (segRect.w - pad * 2.0f) / static_cast<float>(count);
+            const float thumbX =
+                segRect.x + pad +
+                segW * static_cast<float>(std::clamp(item.selectedIndex, 0, static_cast<int>(count) - 1));
+            drawSquircleFilled(Rect{thumbX, segRect.y + pad, segW, segRect.h - pad * 2.0f},
+                               dotisle::geometry::concentricInnerRadius(item.radius, pad), theme.segmentedThumbBg);
+            for (std::size_t i = 0; i < count; ++i) {
+                const bool sel = (static_cast<int>(i) == item.selectedIndex);
+                drawText(item.options[i],
+                         Rect{segRect.x + pad + segW * static_cast<float>(i), segRect.y, segW, segRect.h}, 12.0f,
+                         sel ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                         sel ? theme.navPillActiveText : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+            break;
+        }
+        case LayoutItemKind::SwitchRow: {
+            drawText(item.title, Rect{r.x + 2.0f, r.y + 2.0f, r.w - 64.0f, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{r.x + 2.0f, r.y + 22.0f, r.w - 64.0f, 18.0f}, 11.5f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
+            const Rect sw{r.right() - 46.0f, r.y + (r.h - 26.0f) * 0.5f, 46.0f, 26.0f};
+            if (item.active)
+                drawSquircleGradient(sw, 13.0f, theme.accentGradient);
+            else
+                drawSquircleFilled(sw, 13.0f, theme.switchTrackOff);
+            ComPtr<ID2D1SolidColorBrush> thumbBrush;
+            if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(theme.switchThumb), &thumbBrush))) {
+                const float cx = item.active ? (sw.right() - 13.0f) : (sw.x + 13.0f);
+                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, sw.y + 13.0f), 10.0f, 10.0f), thumbBrush.Get());
+            }
+            break;
+        }
+        case LayoutItemKind::MaterialCard: {
+            drawSquircleFilled(r, item.radius, item.active ? theme.accentSoftBg : theme.tileOffBg);
+            drawSquircleStroke(r, item.radius, item.active ? theme.accentSolid : theme.tileOffBorder,
+                               item.active ? 1.8f : 1.0f);
+            drawText(item.title, Rect{r.x + 14.0f, r.y + 46.0f, r.w - 28.0f, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{r.x + 14.0f, r.y + 65.0f, r.w - 28.0f, 16.0f}, 11.0f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+            break;
+        }
+        case LayoutItemKind::RoadmapCard: {
+            drawCardShell(r, item.radius, theme, false);
+            drawSquircleFilled(Rect{r.x + 20.0f, r.y + 20.0f, 44.0f, 44.0f}, 13.0f, theme.accentSoftBg);
+            drawIcon(item.icon, r.x + 31.0f, r.y + 31.0f, 22.0f, theme.accentSolid);
+            drawText(item.title, Rect{r.x + 20.0f, r.y + 82.0f, r.w - 40.0f, 24.0f}, 16.0f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{r.x + 20.0f, r.y + 110.0f, r.w - 40.0f, 22.0f}, 12.5f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+            break;
+        }
+        case LayoutItemKind::ActiveWidgetCard: {
+            drawSquircleFilled(r, item.radius,
+                               item.active ? theme.accentSoftBg : (hovered ? theme.tileOffHoverBg : theme.tileOffBg));
+            drawSquircleStroke(r, item.radius, item.active ? theme.accentSolid : theme.tileOffBorder,
+                               item.active ? 1.8f : 1.0f);
+            const Rect thumb{r.x + 12.0f, r.y + (r.h - 48.0f) * 0.5f, 48.0f, 48.0f};
+            if (item.active)
+                drawSquircleGradient(thumb, 12.0f, theme.accentGradient);
+            else
+                drawSquircleFilled(thumb, 12.0f, theme.accentSoftBg);
+            drawIcon(item.icon, thumb.x + 14.0f, thumb.y + 14.0f, 20.0f,
+                     item.active ? theme.inkOnAccent : theme.accentSolid);
+            const float tx = thumb.right() + 12.0f;
+            drawText(item.title, Rect{tx, r.y + 14.0f, r.w - 220.0f, 22.0f}, 14.0f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{tx, r.y + 38.0f, r.w - 170.0f, 20.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkSecondary);
+            if (!item.badge.empty()) {
+                const bool hidden = (item.badge == "已隐藏");
+                const Rect pill{r.right() - 146.0f, r.y + 14.0f, 50.0f, 22.0f};
+                drawSquircleFilled(pill, 11.0f, hidden ? theme.warningSoftBg : theme.successSoftBg);
+                drawText(item.badge, pill, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, hidden ? theme.warning : theme.success,
+                         DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+            break;
+        }
+        case LayoutItemKind::WidgetIconButton: {
+            const Color bg = item.danger ? (hovered ? Color::fromHex(0xEF4444, 0.18f) : Color::fromHex(0xEF4444, 0.10f))
+                                         : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+            const Color fg =
+                item.danger ? Color::fromHex(0xDC2626, 1.0f) : (item.active ? theme.accentSolid : theme.inkSecondary);
+            drawSquircleFilled(r, item.radius, bg);
+            drawIcon(item.icon, r.x + (r.w - 16.0f) * 0.5f, r.y + (r.h - 16.0f) * 0.5f, 16.0f, fg);
+            break;
+        }
+        case LayoutItemKind::FilterChip: {
+            if (item.active)
+                drawSquircleGradient(r, item.radius, theme.accentGradient);
+            else {
+                drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
+                drawSquircleStroke(r, item.radius, theme.tileOffBorder, 1.0f);
+            }
+            drawText(item.title, r, 12.0f, item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                     item.active ? theme.inkOnAccent : theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
+            break;
+        }
+        case LayoutItemKind::WidgetGalleryCard: {
+            drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
+            drawSquircleStroke(r, item.radius, item.active ? theme.accentBorder : theme.tileOffBorder,
+                               item.active ? 1.3f : 1.0f);
+            const Rect thumb{r.x + 12.0f, r.y + 14.0f, 44.0f, 44.0f};
+            if (item.active)
+                drawSquircleGradient(thumb, 12.0f, theme.accentGradient);
+            else
+                drawSquircleFilled(thumb, 12.0f, theme.accentSoftBg);
+            drawIcon(item.icon, thumb.x + 12.0f, thumb.y + 12.0f, 20.0f,
+                     item.active ? theme.inkOnAccent : theme.accentSolid);
+            if (!item.badge.empty()) {
+                const Rect bRect{r.right() - 50.0f, r.y + 14.0f, 38.0f, 20.0f};
+                drawSquircleFilled(bRect, 8.0f, theme.cardElevatedBg);
+                drawSquircleStroke(bRect, 8.0f, theme.cardBorder, 0.8f);
+                drawText(item.badge, bRect, 10.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkSecondary,
+                         DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+            drawText(item.title, Rect{thumb.right() + 10.0f, r.y + 16.0f, r.w - 122.0f, 20.0f}, 13.5f,
+                     DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+            const std::string_view catLabel =
+                item.options.empty() ? std::string_view("桌面组件") : std::string_view(item.options[0]);
+            drawText(catLabel, Rect{thumb.right() + 10.0f, r.y + 36.0f, r.w - 122.0f, 16.0f}, 10.5f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
+            drawText(item.subtitle, Rect{r.x + 12.0f, r.y + 62.0f, r.w - 24.0f, 20.0f}, 11.0f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+            const float pw = item.active ? 76.0f : 64.0f;
+            const Rect pill{r.right() - pw - 12.0f, r.bottom() - 34.0f, pw, 24.0f};
+            if (!item.interactive) {
+                drawSquircleFilled(pill, 12.0f, theme.segmentedBg);
+                drawText(item.valueText, pill, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkTertiary,
+                         DWRITE_TEXT_ALIGNMENT_CENTER);
+            } else if (item.active) {
+                drawSquircleFilled(pill, 12.0f, theme.accentSoftBg);
+                drawSquircleStroke(pill, 12.0f, theme.accentBorder, 0.9f);
+                drawText(item.valueText, pill, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.accentSolid,
+                         DWRITE_TEXT_ALIGNMENT_CENTER);
+            } else {
+                drawSquircleGradient(pill, 12.0f, theme.accentGradient);
+                drawIcon(IconId::Plus, pill.x + 10.0f, pill.y + 6.0f, 12.0f, theme.inkOnAccent);
+                drawText(item.valueText, Rect{pill.x + 24.0f, pill.y, pill.w - 26.0f, pill.h}, 11.0f,
+                         DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkOnAccent);
+            }
+            break;
+        }
+        case LayoutItemKind::AppearanceHeroCard: {
+            drawCardShell(r, item.radius, theme, false);
+            const auto& s = state.store.settings();
+            const uint32_t seedRgb = parseHexColor(s.islandDynamicSeedColor, 0xA9E6CDu);
+            const MonetPalette pal = deriveMonetPalette(seedRgb, theme.mode, s.dynamicColorHighContrast);
 
-                const float barX = r.x + 14.0f;
-                const float barY = r.y + 62.0f;
-                const float barW = std::max(40.0f, r.w - 28.0f);
-                const float pct = std::clamp(item.value, 0.0f, 1.0f);
-                drawSquircleFilled(Rect{barX, barY, barW, 5.0f}, 2.5f, theme.sliderTrackBg);
-                if (pct > 0.01f) {
-                    drawSquircleFilled(Rect{barX, barY, barW * pct, 5.0f}, 2.5f, theme.accentSolid);
+            const Rect stage{r.x + 14.0f, r.y + 14.0f, r.w - 28.0f, r.h - 74.0f};
+            const float stageRad = dotisle::geometry::concentricInnerRadius(item.radius, 10.0f);
+            drawSquircleGradient(stage, stageRad, Gradient{theme.heroStageTop, theme.heroStageBottom});
+            drawSquircleStroke(stage, stageRad, theme.heroStageBorder, 1.0f);
+
+            // Live Island inside stage
+            drawLiveIsland(Rect{stage.x, stage.y + 4.0f, stage.w, stage.h - 42.0f}, state, theme, false);
+
+            // Monet 5-tone palette strip at bottom of stage
+            const float stripW = std::min(stage.w - 36.0f, 380.0f);
+            const float stripH = 30.0f;
+            const Rect strip{stage.x + (stage.w - stripW) * 0.5f, stage.bottom() - stripH - 8.0f, stripW, stripH};
+            drawSquircleFilled(strip, 15.0f, theme.cardBg.withAlpha(0.88f));
+            drawSquircleStroke(strip, 15.0f, theme.cardBorder, 1.0f);
+
+            const Color tones[5] = {pal.seed, pal.primary, pal.primaryEnd, pal.secondary, pal.tertiary};
+            for (int i = 0; i < 5; ++i) {
+                ComPtr<ID2D1SolidColorBrush> dotBrush;
+                if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(tones[i]), &dotBrush))) {
+                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(strip.x + 18.0f + static_cast<float>(i) * 20.0f,
+                                                                 strip.y + strip.h * 0.5f),
+                                                   6.0f, 6.0f),
+                                     dotBrush.Get());
                 }
-                break;
             }
-            case LayoutItemKind::AboutCard: {
-                drawSquircleFilled(r, item.radius, theme.cardBg);
-                drawSquircleStroke(r, item.radius, theme.cardBorder, 1.0f);
-                const Rect ib{r.x + 18.0f, r.y + 20.0f, 38.0f, 38.0f};
-                drawSquircleFilled(ib, 11.0f, theme.accentSoftBg);
-                drawIcon(item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f, theme.accentSolid);
+            drawText("Monet · " + s.islandDynamicSeedColor, Rect{strip.x + 118.0f, strip.y, strip.w - 130.0f, strip.h},
+                     11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+            drawText(item.badge, Rect{r.x + 24.0f, r.bottom() - 48.0f, r.w - 270.0f, 36.0f}, 12.5f,
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+            break;
+        }
+        case LayoutItemKind::ColorSwatch: {
+            const uint32_t swRgb = parseHexColor(item.colorHex, 0x2563EBu);
+            const Color swCol = Color::fromHex(swRgb);
+            drawSquircleFilled(r, item.radius,
+                               item.active ? theme.accentSoftBg : (hovered ? theme.tileOffHoverBg : theme.tileOffBg));
+            drawSquircleStroke(r, item.radius, item.active ? theme.accentSolid : theme.tileOffBorder,
+                               item.active ? 1.8f : 1.0f);
+            const float cx = r.x + r.w * 0.5f;
+            const float cy = r.y + 21.0f;
+            ComPtr<ID2D1SolidColorBrush> swBrush;
+            if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(swCol), &swBrush))) {
+                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 11.5f, 11.5f), swBrush.Get());
+            }
+            if (item.active) {
+                const Color chkCol =
+                    (relativeLuminance(swCol) > 0.52f) ? Color::fromHex(0x111827u) : Color::fromHex(0xFFFFFFu);
+                drawIcon(IconId::Check, cx - 6.0f, cy - 6.0f, 12.0f, chkCol);
+            }
+            drawText(item.title, Rect{r.x + 4.0f, r.y + 35.0f, r.w - 8.0f, 18.0f}, 10.5f,
+                     item.active ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                     item.active ? theme.accentSolid : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+            break;
+        }
+        case LayoutItemKind::FontOptionCard: {
+            drawSquircleFilled(r, item.radius,
+                               item.active ? theme.accentSoftBg : (hovered ? theme.tileOffHoverBg : theme.tileOffBg));
+            drawSquircleStroke(r, item.radius, item.active ? theme.accentSolid : theme.tileOffBorder,
+                               item.active ? 1.8f : 1.0f);
+            const Rect specBox{r.x + 11.0f, r.y + (r.h - 46.0f) * 0.5f, 54.0f, 46.0f};
+            if (item.active)
+                drawSquircleGradient(specBox, 11.0f, theme.accentGradient);
+            else
+                drawSquircleFilled(specBox, 11.0f, theme.cardBg);
+            drawText(item.badge, specBox, 13.5f, DWRITE_FONT_WEIGHT_BOLD,
+                     item.active ? theme.inkOnAccent : theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
+            const float tx = specBox.right() + 11.0f;
+            drawText(item.title, Rect{tx, r.y + 14.0f, r.right() - tx - 28.0f, 22.0f}, 13.0f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{tx, r.y + 37.0f, r.right() - tx - 14.0f, 18.0f}, 10.5f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+            if (item.active) {
+                const float cx = r.right() - 18.0f;
+                const float cy = r.y + 18.0f;
+                drawSquircleGradient(Rect{cx - 8.5f, cy - 8.5f, 17.0f, 17.0f}, 8.5f, theme.accentGradient);
+                drawIcon(IconId::Check, cx - 5.2f, cy - 5.2f, 10.4f, theme.inkOnAccent);
+            }
+            break;
+        }
+        case LayoutItemKind::TypographyPreviewCard: {
+            drawSquircleFilled(r, item.radius, theme.cardElevatedBg);
+            drawSquircleStroke(r, item.radius, theme.cardBorder, 1.0f);
+            const Rect ib{r.x + 14.0f, r.y + (r.h - 40.0f) * 0.5f, 40.0f, 40.0f};
+            drawSquircleFilled(ib, 11.0f, theme.accentSoftBg);
+            drawIcon(IconId::TypeFont, ib.x + 10.0f, ib.y + 10.0f, 20.0f, theme.navPillActiveText);
+            const float tx = ib.right() + 14.0f;
+            const float mainSize = std::clamp(item.value, 11.0f, 20.0f);
+            drawText(item.title, Rect{tx, r.y + 14.0f, r.w - 220.0f, 28.0f}, mainSize, DWRITE_FONT_WEIGHT_BOLD,
+                     item.active ? theme.navPillActiveText : theme.inkPrimary);
+            drawText(item.subtitle, Rect{tx, r.y + 46.0f, r.w - 220.0f, 22.0f}, 12.0f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkSecondary);
+            drawText(item.badge, Rect{r.right() - 180.0f, r.y + 16.0f, 164.0f, 22.0f}, 11.5f,
+                     DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            drawText(item.valueText, Rect{r.right() - 180.0f, r.y + 42.0f, 164.0f, 20.0f}, 11.0f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            break;
+        }
+        case LayoutItemKind::QuotaSourceRow: {
+            drawSquircleFilled(r, item.radius, theme.tileOffBg);
+            drawSquircleStroke(r, item.radius, item.danger ? Color::fromHex(0xEF4444u, 0.45f) : theme.tileOffBorder,
+                               1.0f);
+            const Rect ib{r.x + 10.0f, r.y + (r.h - 32.0f) * 0.5f, 32.0f, 32.0f};
+            const Color ibBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
+                                           : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+            const Color ibFg =
+                item.danger ? Color::fromHex(0xDC2626u, 1.0f) : (item.active ? theme.accentSolid : theme.inkSecondary);
+            drawSquircleFilled(ib, 9.0f, ibBg);
+            drawIcon(item.icon, ib.x + 7.5f, ib.y + 7.5f, 17.0f, ibFg);
 
-                if (!item.badge.empty()) {
-                    const float bw = 58.0f;
-                    const float bh = 22.0f;
-                    const float bx = r.right() - bw - 18.0f;
-                    const float by = r.y + 20.0f;
-                    drawSquircleFilled(Rect{bx, by, bw, bh}, 11.0f, theme.accentSoftBg);
-                    drawText(item.badge, Rect{bx, by, bw, bh}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                             theme.accentSolid, DWRITE_TEXT_ALIGNMENT_CENTER);
+            const float badgeW = 58.0f;
+            const float badgeH = 22.0f;
+            const float bx = r.right() - badgeW - 12.0f;
+            const float by = r.y + 9.0f;
+            const Color bBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
+                                          : (item.active ? theme.successSoftBg : theme.warningSoftBg);
+            const Color bFg =
+                item.danger ? Color::fromHex(0xDC2626u, 1.0f) : (item.active ? theme.success : theme.warning);
+            drawSquircleFilled(Rect{bx, by, badgeW, badgeH}, 11.0f, bBg);
+            drawText(item.badge, Rect{bx, by, badgeW, badgeH}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, bFg,
+                     DWRITE_TEXT_ALIGNMENT_CENTER);
+
+            const float barY = by + badgeH + 6.0f;
+            const float pct = std::clamp(item.value / 100.0f, 0.0f, 1.0f);
+            drawSquircleFilled(Rect{bx, barY, badgeW, 4.0f}, 2.0f, theme.sliderTrackBg);
+            if (pct > 0.01f) {
+                drawSquircleFilled(Rect{bx, barY, badgeW * pct, 4.0f}, 2.0f, bFg);
+            }
+
+            const float tx = ib.right() + 10.0f;
+            const float maxTextW = std::max(60.0f, bx - tx - 10.0f);
+            drawText(item.title, Rect{tx, r.y + 7.0f, maxTextW, 20.0f}, 12.5f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{tx, r.y + 27.0f, maxTextW, 18.0f}, 10.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkSecondary);
+            break;
+        }
+        case LayoutItemKind::InboxMessageRow: {
+            const Color bg = item.active ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.07f : 0.14f)
+                                         : theme.tileOffBg;
+            drawSquircleFilled(r, item.radius, bg);
+            drawSquircleStroke(r, item.radius, item.active ? theme.accentBorder : theme.tileOffBorder,
+                               item.active ? 1.2f : 1.0f);
+            if (item.active) {
+                ComPtr<ID2D1SolidColorBrush> dotBrush;
+                if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(theme.accentSolid), &dotBrush))) {
+                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(r.x + 12.0f, r.y + r.h * 0.5f), 3.5f, 3.5f),
+                                     dotBrush.Get());
                 }
-
-                const float tx = ib.right() + 12.0f;
-                const float maxTextW = std::max(100.0f, r.right() - 20.0f - tx);
-                drawText(item.title, Rect{tx, r.y + 20.0f, std::max(80.0f, maxTextW - 64.0f), 22.0f},
-                         14.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{tx, r.y + 48.0f, maxTextW, 18.0f},
-                         11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                drawText(item.valueText, Rect{tx, r.y + 70.0f, maxTextW, 18.0f},
-                         10.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
-                break;
             }
-            case LayoutItemKind::HotkeyRow: {
-                const bool isRecording = (state.recordingHotkeyKey == item.widgetId);
-                const Color bg = isRecording
-                                     ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.10f : 0.18f)
-                                     : (item.danger ? Color::fromHex(0xEF4444u, 0.08f)
-                                                    : (isHovered ? theme.navPillHoverBg : theme.tileOffBg));
-                const Color stroke = isRecording
-                                         ? theme.accentSolid
-                                         : (item.danger ? Color::fromHex(0xEF4444u, 0.45f) : theme.tileOffBorder);
-                drawSquircleFilled(r, item.radius, bg);
-                drawSquircleStroke(r, item.radius, stroke, isRecording ? 1.6f : 1.0f);
+            const Rect ib{r.x + 22.0f, r.y + (r.h - 38.0f) * 0.5f, 38.0f, 38.0f};
+            drawSquircleFilled(ib, 11.0f, item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+            drawIcon(item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f,
+                     item.active ? theme.accentSolid : theme.inkSecondary);
 
-                const Rect ib{r.x + 12.0f, r.y + (r.h - 36.0f) * 0.5f, 36.0f, 36.0f};
-                drawSquircleFilled(ib, 10.0f, isRecording ? theme.accentSolid : theme.accentSoftBg);
-                drawIcon(item.icon, ib.x + 9.0f, ib.y + 9.0f, 18.0f,
-                         isRecording ? theme.inkOnAccent : theme.accentSolid);
-
-                const bool hasClear = (item.valueText != "尚未设置" && !isRecording);
-                const float clearReserve = hasClear ? 44.0f : 12.0f;
-                const float statusW = 54.0f;
-                const float statusH = 22.0f;
-                const float statusX = r.right() - clearReserve - statusW - 8.0f;
-                const float statusY = r.y + (r.h - statusH) * 0.5f;
-
-                const float capW = 122.0f;
-                const float capH = 28.0f;
-                const float capX = statusX - capW - 10.0f;
-                const float capY = r.y + (r.h - capH) * 0.5f;
-
-                drawSquircleFilled(Rect{capX, capY, capW, capH}, 9.0f,
-                                   isRecording ? theme.accentSoftBg : theme.cardElevatedBg);
-                drawSquircleStroke(Rect{capX, capY, capW, capH}, 9.0f,
-                                   isRecording ? theme.accentSolid : theme.cardBorder, 1.0f);
-                drawText(item.valueText, Rect{capX, capY, capW, capH}, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                         isRecording ? theme.accentSolid : theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
-
-                const Color bBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
-                                              : (isRecording ? theme.accentSoftBg
-                                                             : (item.active ? theme.successSoftBg : theme.cardElevatedBg));
-                const Color bFg = item.danger ? Color::fromHex(0xDC2626u, 1.0f)
-                                              : (isRecording ? theme.accentSolid
-                                                             : (item.active ? theme.success : theme.inkTertiary));
-                drawSquircleFilled(Rect{statusX, statusY, statusW, statusH}, 11.0f, bBg);
-                drawText(item.badge, Rect{statusX, statusY, statusW, statusH}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                         bFg, DWRITE_TEXT_ALIGNMENT_CENTER);
-
-                const float tx = ib.right() + 12.0f;
-                const float maxTextW = std::max(80.0f, capX - tx - 12.0f);
-                drawText(item.title, Rect{tx, r.y + 10.0f, maxTextW, 20.0f},
-                         13.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-                drawText(item.subtitle, Rect{tx, r.y + 31.0f, maxTextW, 18.0f},
-                         11.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-                break;
+            const float rightReserve = item.widgetId.empty() ? 86.0f : (item.active ? 160.0f : 120.0f);
+            const float tx = ib.right() + 12.0f;
+            const float maxTextW = std::max(100.0f, r.right() - rightReserve - tx);
+            drawText(item.title, Rect{tx, r.y + 8.0f, maxTextW, 20.0f}, 13.0f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{tx, r.y + 28.0f, maxTextW, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkSecondary);
+            if (!item.valueText.empty()) {
+                drawText(item.valueText, Rect{tx, r.y + 46.0f, maxTextW, 16.0f}, 10.0f, DWRITE_FONT_WEIGHT_REGULAR,
+                         theme.inkTertiary);
             }
+            if (!item.badge.empty()) {
+                const float bw = 56.0f;
+                const float bh = 22.0f;
+                const float bx = r.right() - (item.widgetId.empty() ? 14.0f : (item.active ? 92.0f : 52.0f)) - bw;
+                const float by = r.y + (r.h - bh) * 0.5f;
+                drawSquircleFilled(Rect{bx, by, bw, bh}, 11.0f,
+                                   item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+                drawText(item.badge, Rect{bx, by, bw, bh}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                         item.active ? theme.accentSolid : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+            break;
+        }
+        case LayoutItemKind::SystemHeroCard: {
+            drawSquircleFilled(r, item.radius, theme.cardBg);
+            drawSquircleStroke(r, item.radius, theme.cardBorder, 1.0f);
+            const Rect ib{r.x + 22.0f, r.y + 20.0f, 46.0f, 46.0f};
+            drawSquircleFilled(ib, 14.0f, theme.accentSolid);
+            drawIcon(item.icon, ib.x + 11.0f, ib.y + 11.0f, 24.0f, theme.inkOnAccent);
+
+            if (!item.badge.empty()) {
+                const float pw = 166.0f;
+                const float ph = 24.0f;
+                const float px = r.right() - pw - 22.0f;
+                const float py = r.y + 22.0f;
+                const Color pBg = item.active ? theme.successSoftBg : theme.warningSoftBg;
+                const Color pFg = item.active ? theme.success : theme.warning;
+                drawSquircleFilled(Rect{px, py, pw, ph}, 12.0f, pBg);
+                drawText(item.badge, Rect{px + 8.0f, py, pw - 16.0f, ph}, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pFg,
+                         DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+
+            const float tx = ib.right() + 16.0f;
+            const float maxW = std::max(140.0f, r.right() - 24.0f - tx);
+            drawText(item.title, Rect{tx, r.y + 20.0f, std::max(120.0f, r.right() - 200.0f - tx), 24.0f}, 18.0f,
+                     DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+            drawText(item.subtitle, Rect{tx, r.y + 46.0f, maxW, 18.0f}, 12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                     theme.inkSecondary);
+            drawText(item.valueText, Rect{tx, r.y + 66.0f, maxW, 18.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkTertiary);
+            break;
+        }
+        case LayoutItemKind::UpdateStatusCard: {
+            const Color bg =
+                item.danger ? Color::fromHex(0xEF4444u, 0.08f)
+                            : (item.active ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.07f : 0.14f)
+                                           : theme.tileOffBg);
+            const Color border = item.danger ? Color::fromHex(0xEF4444u, 0.45f)
+                                             : (item.active ? theme.accentBorder : theme.tileOffBorder);
+            drawSquircleFilled(r, item.radius, bg);
+            drawSquircleStroke(r, item.radius, border, 1.0f);
+
+            if (!item.badge.empty()) {
+                const float bw = 54.0f;
+                const float bh = 22.0f;
+                const float bx = r.right() - bw - 14.0f;
+                const float by = r.y + 12.0f;
+                drawSquircleFilled(Rect{bx, by, bw, bh}, 11.0f, theme.accentSoftBg);
+                drawText(item.badge, Rect{bx, by, bw, bh}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.accentSolid,
+                         DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+
+            const float tx = r.x + 14.0f;
+            const float maxTextW = std::max(100.0f, r.w - 86.0f);
+            drawText(item.title, Rect{tx, r.y + 12.0f, maxTextW, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_BOLD,
+                     item.danger ? Color::fromHex(0xDC2626u, 1.0f) : theme.inkPrimary);
+            drawText(item.subtitle, Rect{tx, r.y + 33.0f, maxTextW, 18.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkSecondary);
+
+            const float barX = r.x + 14.0f;
+            const float barY = r.y + 62.0f;
+            const float barW = std::max(40.0f, r.w - 28.0f);
+            const float pct = std::clamp(item.value, 0.0f, 1.0f);
+            drawSquircleFilled(Rect{barX, barY, barW, 5.0f}, 2.5f, theme.sliderTrackBg);
+            if (pct > 0.01f) {
+                drawSquircleFilled(Rect{barX, barY, barW * pct, 5.0f}, 2.5f, theme.accentSolid);
+            }
+            break;
+        }
+        case LayoutItemKind::AboutCard: {
+            drawSquircleFilled(r, item.radius, theme.cardBg);
+            drawSquircleStroke(r, item.radius, theme.cardBorder, 1.0f);
+            const Rect ib{r.x + 18.0f, r.y + 20.0f, 38.0f, 38.0f};
+            drawSquircleFilled(ib, 11.0f, theme.accentSoftBg);
+            drawIcon(item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f, theme.accentSolid);
+
+            if (!item.badge.empty()) {
+                const float bw = 58.0f;
+                const float bh = 22.0f;
+                const float bx = r.right() - bw - 18.0f;
+                const float by = r.y + 20.0f;
+                drawSquircleFilled(Rect{bx, by, bw, bh}, 11.0f, theme.accentSoftBg);
+                drawText(item.badge, Rect{bx, by, bw, bh}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.accentSolid,
+                         DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+
+            const float tx = ib.right() + 12.0f;
+            const float maxTextW = std::max(100.0f, r.right() - 20.0f - tx);
+            drawText(item.title, Rect{tx, r.y + 20.0f, std::max(80.0f, maxTextW - 64.0f), 22.0f}, 14.5f,
+                     DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+            drawText(item.subtitle, Rect{tx, r.y + 48.0f, maxTextW, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkSecondary);
+            drawText(item.valueText, Rect{tx, r.y + 70.0f, maxTextW, 18.0f}, 10.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkTertiary);
+            break;
+        }
+        case LayoutItemKind::HotkeyRow: {
+            const bool isRecording = (state.recordingHotkeyKey == item.widgetId);
+            const Color bg = isRecording ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.10f : 0.18f)
+                                         : (item.danger ? Color::fromHex(0xEF4444u, 0.08f)
+                                                        : (isHovered ? theme.navPillHoverBg : theme.tileOffBg));
+            const Color stroke = isRecording ? theme.accentSolid
+                                             : (item.danger ? Color::fromHex(0xEF4444u, 0.45f) : theme.tileOffBorder);
+            drawSquircleFilled(r, item.radius, bg);
+            drawSquircleStroke(r, item.radius, stroke, isRecording ? 1.6f : 1.0f);
+
+            const Rect ib{r.x + 12.0f, r.y + (r.h - 36.0f) * 0.5f, 36.0f, 36.0f};
+            drawSquircleFilled(ib, 10.0f, isRecording ? theme.accentSolid : theme.accentSoftBg);
+            drawIcon(item.icon, ib.x + 9.0f, ib.y + 9.0f, 18.0f, isRecording ? theme.inkOnAccent : theme.accentSolid);
+
+            const bool hasClear = (item.valueText != "尚未设置" && !isRecording);
+            const float clearReserve = hasClear ? 44.0f : 12.0f;
+            const float statusW = 54.0f;
+            const float statusH = 22.0f;
+            const float statusX = r.right() - clearReserve - statusW - 8.0f;
+            const float statusY = r.y + (r.h - statusH) * 0.5f;
+
+            const float capW = 122.0f;
+            const float capH = 28.0f;
+            const float capX = statusX - capW - 10.0f;
+            const float capY = r.y + (r.h - capH) * 0.5f;
+
+            drawSquircleFilled(Rect{capX, capY, capW, capH}, 9.0f,
+                               isRecording ? theme.accentSoftBg : theme.cardElevatedBg);
+            drawSquircleStroke(Rect{capX, capY, capW, capH}, 9.0f, isRecording ? theme.accentSolid : theme.cardBorder,
+                               1.0f);
+            drawText(item.valueText, Rect{capX, capY, capW, capH}, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                     isRecording ? theme.accentSolid : theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
+
+            const Color bBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
+                                          : (isRecording ? theme.accentSoftBg
+                                                         : (item.active ? theme.successSoftBg : theme.cardElevatedBg));
+            const Color bFg =
+                item.danger ? Color::fromHex(0xDC2626u, 1.0f)
+                            : (isRecording ? theme.accentSolid : (item.active ? theme.success : theme.inkTertiary));
+            drawSquircleFilled(Rect{statusX, statusY, statusW, statusH}, 11.0f, bBg);
+            drawText(item.badge, Rect{statusX, statusY, statusW, statusH}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, bFg,
+                     DWRITE_TEXT_ALIGNMENT_CENTER);
+
+            const float tx = ib.right() + 12.0f;
+            const float maxTextW = std::max(80.0f, capX - tx - 12.0f);
+            drawText(item.title, Rect{tx, r.y + 10.0f, maxTextW, 20.0f}, 13.0f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{tx, r.y + 31.0f, maxTextW, 18.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR,
+                     theme.inkSecondary);
+            break;
+        }
         }
     };
 

@@ -8,8 +8,7 @@ namespace {
 
 bool rectsOverlap(const dotisle::cc::Rect& a, const dotisle::cc::Rect& b) {
     constexpr float eps = 0.5f;
-    return (a.x + eps < b.right()) && (a.right() - eps > b.x) &&
-           (a.y + eps < b.bottom()) && (a.bottom() - eps > b.y);
+    return (a.x + eps < b.right()) && (a.right() - eps > b.x) && (a.y + eps < b.bottom()) && (a.bottom() - eps > b.y);
 }
 
 } // namespace
@@ -105,8 +104,10 @@ int main() {
             {"DISPLAY2", R"(\\.\DISPLAY2)", "副屏", false},
         };
         st.store.settings().desktopWidgets = {
-            {"w-music-1", "music", "medium", "solidDark", 0.95, 1.25, 32, 32, "", false, false, "", 0, JsonValue::object()},
-            {"w-clock-1", "clock", "small", "solidLight", 1.0, 1.25, 420, 32, "DISPLAY2", false, true, "", 0, JsonValue::object()},
+            {"w-music-1", "music", "medium", "solidDark", 0.95, 1.25, 32, 32, "", false, false, "", 0,
+             JsonValue::object()},
+            {"w-clock-1", "clock", "small", "solidLight", 1.0, 1.25, 420, 32, "DISPLAY2", false, true, "", 0,
+             JsonValue::object()},
         };
         st.selectedWidgetId = "w-music-1";
 
@@ -214,19 +215,38 @@ int main() {
         st.viewportHeight = 1660.0f;
         st.live.unreadNotificationCount = 2;
         st.live.notificationHistory = {
-            NotificationHistoryItem{
-                .id = "m1", .kind = "notice", .appId = "", .sourceId = "", .appName = "Feishu",
-                .title = "评审会议", .body = "15:00 开始", .date = "2026-12-18", .clock = "14:55",
-                .todoId = "", .unread = true},
-            NotificationHistoryItem{
-                .id = "m2", .kind = "todo", .appId = "", .sourceId = "", .appName = "DotIsle",
-                .title = "版本发布", .body = "检查测试结果", .date = "2026-12-18", .clock = "13:20",
-                .todoId = "", .unread = false},
+            NotificationHistoryItem{.id = "m1",
+                                    .kind = "notice",
+                                    .appId = "",
+                                    .sourceId = "",
+                                    .appName = "Feishu",
+                                    .title = "评审会议",
+                                    .body = "15:00 开始",
+                                    .date = "2026-12-18",
+                                    .clock = "14:55",
+                                    .todoId = "",
+                                    .unread = true},
+            NotificationHistoryItem{.id = "m2",
+                                    .kind = "todo",
+                                    .appId = "",
+                                    .sourceId = "",
+                                    .appName = "DotIsle",
+                                    .title = "版本发布",
+                                    .body = "检查测试结果",
+                                    .date = "2026-12-18",
+                                    .clock = "13:20",
+                                    .todoId = "",
+                                    .unread = false},
         };
         st.live.aiQuotaReadings = {
-            AiQuotaReading{
-                .id = "q1", .provider = "codex", .name = "Codex",
-                .plan = "Pro", .status = "ok", .percent = 80, .detail = "5h 80%", .needsAuth = false},
+            AiQuotaReading{.id = "q1",
+                           .provider = "codex",
+                           .name = "Codex",
+                           .plan = "Pro",
+                           .status = "ok",
+                           .percent = 80,
+                           .detail = "5h 80%",
+                           .needsAuth = false},
         };
 
         const auto wideTree = computeLayout(st, theme);

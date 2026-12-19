@@ -18,23 +18,15 @@ int main() {
     std::vector<std::string> extensionCommands;
     std::vector<std::string> systemCommands;
 
-    Controller ctrl(state, ControllerCallbacks{
-        .onSettingChanged = [&](std::string_view key, const JsonValue&) {
-            changedKeys.emplace_back(key);
-        },
-        .onActionCommand = [&](std::string_view cmd) {
-            actions.emplace_back(cmd);
-        },
-        .onWidgetCommand = [&](std::string_view cmd, const JsonValue&) {
-            widgetCommands.emplace_back(cmd);
-        },
-        .onExtensionCommand = [&](std::string_view cmd, const JsonValue&) {
-            extensionCommands.emplace_back(cmd);
-        },
-        .onSystemCommand = [&](std::string_view cmd, const JsonValue&) {
-            systemCommands.emplace_back(cmd);
-        },
-    });
+    Controller ctrl(
+        state,
+        ControllerCallbacks{
+            .onSettingChanged = [&](std::string_view key, const JsonValue&) { changedKeys.emplace_back(key); },
+            .onActionCommand = [&](std::string_view cmd) { actions.emplace_back(cmd); },
+            .onWidgetCommand = [&](std::string_view cmd, const JsonValue&) { widgetCommands.emplace_back(cmd); },
+            .onExtensionCommand = [&](std::string_view cmd, const JsonValue&) { extensionCommands.emplace_back(cmd); },
+            .onSystemCommand = [&](std::string_view cmd, const JsonValue&) { systemCommands.emplace_back(cmd); },
+        });
 
     auto clickCenter = [&](std::string_view id, float xFrac = 0.5f) {
         const auto tree = ctrl.layout();
@@ -232,14 +224,28 @@ int main() {
     state.viewportHeight = 1660.0f;
     state.live.unreadNotificationCount = 2;
     state.live.notificationHistory = {
-        NotificationHistoryItem{
-            .id = "msg-1", .kind = "notice", .appId = "", .sourceId = "", .appName = "Feishu",
-            .title = "设计评审", .body = "15:00 开始", .date = "2026-12-18", .clock = "14:50",
-            .todoId = "", .unread = true},
-        NotificationHistoryItem{
-            .id = "msg-2", .kind = "todo", .appId = "", .sourceId = "", .appName = "DotIsle",
-            .title = "版本校验", .body = "检查单测", .date = "2026-12-18", .clock = "13:10",
-            .todoId = "", .unread = true},
+        NotificationHistoryItem{.id = "msg-1",
+                                .kind = "notice",
+                                .appId = "",
+                                .sourceId = "",
+                                .appName = "Feishu",
+                                .title = "设计评审",
+                                .body = "15:00 开始",
+                                .date = "2026-12-18",
+                                .clock = "14:50",
+                                .todoId = "",
+                                .unread = true},
+        NotificationHistoryItem{.id = "msg-2",
+                                .kind = "todo",
+                                .appId = "",
+                                .sourceId = "",
+                                .appName = "DotIsle",
+                                .title = "版本校验",
+                                .body = "检查单测",
+                                .date = "2026-12-18",
+                                .clock = "13:10",
+                                .todoId = "",
+                                .unread = true},
     };
     clickCenter("nav_integrations");
     CC_CHECK(state.activePage == PageId::Integrations);

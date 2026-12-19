@@ -303,7 +303,8 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
     }
     if (const auto* quota = statePayload.find("aiQuota"); quota && quota->isObject()) {
         if (const auto* qSettings = quota->find("settings"); qSettings && qSettings->isObject()) {
-            store.settings().aiQuotaMonitor = AiQuotaMonitorSettings::fromJson(*qSettings, store.settings().aiQuotaMonitor);
+            store.settings().aiQuotaMonitor =
+                AiQuotaMonitorSettings::fromJson(*qSettings, store.settings().aiQuotaMonitor);
             store.syncToRaw();
         }
         const auto* readings = quota->find("readings");
@@ -368,8 +369,7 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
     }
 }
 
-IpcClient::IpcClient(std::string pipeName)
-    : pipeName_(pipeName.empty() ? resolvePipeName() : std::move(pipeName)) {}
+IpcClient::IpcClient(std::string pipeName) : pipeName_(pipeName.empty() ? resolvePipeName() : std::move(pipeName)) {}
 
 IpcResponse IpcClient::sendCommand(std::string_view command, const JsonValue& value) const {
 #ifdef _WIN32
@@ -390,14 +390,8 @@ IpcResponse IpcClient::sendCommand(std::string_view command, const JsonValue& va
         if (!WaitNamedPipeW(fullPath.c_str(), 120)) {
             continue;
         }
-        HANDLE pipe = CreateFileW(
-            fullPath.c_str(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            nullptr,
-            OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED,
-            nullptr);
+        HANDLE pipe = CreateFileW(fullPath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                  FILE_FLAG_OVERLAPPED, nullptr);
         if (pipe == INVALID_HANDLE_VALUE) {
             continue;
         }

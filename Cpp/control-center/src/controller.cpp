@@ -13,8 +13,7 @@ Controller::Controller(ControlCenterState& state, ControllerCallbacks callbacks)
 LayoutTree Controller::layout() const {
     const auto& s = state_.store.settings();
     const auto theme = (s.controlCenterMonetEnabled && s.islandColorSource == "Custom")
-                           ? makeThemeWithAccent(state_.themeMode,
-                                                 parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
+                           ? makeThemeWithAccent(state_.themeMode, parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
                                                  s.dynamicColorHighContrast)
                            : makeTheme(state_.themeMode);
     return computeLayout(state_, theme);
@@ -216,16 +215,36 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     auto& s = state_.store.settings();
 
     // Navigation items
-    if (item.id == "nav_overview") { state_.activePage = PageId::Overview; state_.scrollOffsetY = 0.0f; return true; }
+    if (item.id == "nav_overview") {
+        state_.activePage = PageId::Overview;
+        state_.scrollOffsetY = 0.0f;
+        return true;
+    }
     if (item.id == "nav_island_core" || item.id == "jump_island_core") {
         state_.activePage = PageId::IslandCore;
         state_.scrollOffsetY = 0.0f;
         return true;
     }
-    if (item.id == "nav_widgets") { state_.activePage = PageId::Widgets; state_.scrollOffsetY = 0.0f; return true; }
-    if (item.id == "nav_appearance") { state_.activePage = PageId::Appearance; state_.scrollOffsetY = 0.0f; return true; }
-    if (item.id == "nav_integrations") { state_.activePage = PageId::Integrations; state_.scrollOffsetY = 0.0f; return true; }
-    if (item.id == "nav_system") { state_.activePage = PageId::System; state_.scrollOffsetY = 0.0f; return true; }
+    if (item.id == "nav_widgets") {
+        state_.activePage = PageId::Widgets;
+        state_.scrollOffsetY = 0.0f;
+        return true;
+    }
+    if (item.id == "nav_appearance") {
+        state_.activePage = PageId::Appearance;
+        state_.scrollOffsetY = 0.0f;
+        return true;
+    }
+    if (item.id == "nav_integrations") {
+        state_.activePage = PageId::Integrations;
+        state_.scrollOffsetY = 0.0f;
+        return true;
+    }
+    if (item.id == "nav_system") {
+        state_.activePage = PageId::System;
+        state_.scrollOffsetY = 0.0f;
+        return true;
+    }
 
     // Theme switcher
     if (item.id == "theme_switcher") {
@@ -524,8 +543,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
 
     // Selected widget segmented controls (size, material, display, corner snap)
     if (item.kind == LayoutItemKind::SegmentedControl && !item.options.empty() &&
-        (item.id == "seg_widget_size" || item.id == "seg_widget_material" ||
-         item.id == "seg_widget_display" || item.id == "seg_widget_anchor")) {
+        (item.id == "seg_widget_size" || item.id == "seg_widget_material" || item.id == "seg_widget_display" ||
+         item.id == "seg_widget_anchor")) {
         auto* w = resolveSelectedWidget(state_, item.widgetId);
         if (!w) return false;
         const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
@@ -587,11 +606,16 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     // Category filter chips (Desktop Widgets gallery)
     if (item.kind == LayoutItemKind::FilterChip && item.id.starts_with("cat_")) {
         WidgetCategory nextCat = state_.widgetCategory;
-        if (item.id == "cat_all") nextCat = WidgetCategory::All;
-        else if (item.id == "cat_clock") nextCat = WidgetCategory::ClockCalendar;
-        else if (item.id == "cat_music") nextCat = WidgetCategory::MusicDesktop;
-        else if (item.id == "cat_system") nextCat = WidgetCategory::SystemMonitor;
-        else if (item.id == "cat_weather") nextCat = WidgetCategory::WeatherTools;
+        if (item.id == "cat_all")
+            nextCat = WidgetCategory::All;
+        else if (item.id == "cat_clock")
+            nextCat = WidgetCategory::ClockCalendar;
+        else if (item.id == "cat_music")
+            nextCat = WidgetCategory::MusicDesktop;
+        else if (item.id == "cat_system")
+            nextCat = WidgetCategory::SystemMonitor;
+        else if (item.id == "cat_weather")
+            nextCat = WidgetCategory::WeatherTools;
 
         if (state_.widgetCategory != nextCat) {
             state_.widgetCategory = nextCat;
@@ -714,8 +738,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         return false;
     }
     if (item.id.starts_with("app_chip_") && !item.widgetKind.empty()) {
-        auto& targetList = state_.filterAppsEditingBlacklist ? s.notificationBlockedApps
-                                                             : s.notificationAllowedApps;
+        auto& targetList = state_.filterAppsEditingBlacklist ? s.notificationBlockedApps : s.notificationAllowedApps;
         toggleFilterApp(targetList, item.widgetKind);
         JsonArray arr;
         arr.reserve(targetList.size());
@@ -842,12 +865,30 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     }
 
     // Inbox category filters & per-message actions
-    if (item.id == "inbox_cat_all") { state_.inboxFilter = InboxFilter::All; return true; }
-    if (item.id == "inbox_cat_unread") { state_.inboxFilter = InboxFilter::Unread; return true; }
-    if (item.id == "inbox_cat_notice") { state_.inboxFilter = InboxFilter::Notice; return true; }
-    if (item.id == "inbox_cat_todo") { state_.inboxFilter = InboxFilter::Todo; return true; }
-    if (item.id == "inbox_cat_timer") { state_.inboxFilter = InboxFilter::Timer; return true; }
-    if (item.id == "inbox_cat_device") { state_.inboxFilter = InboxFilter::Device; return true; }
+    if (item.id == "inbox_cat_all") {
+        state_.inboxFilter = InboxFilter::All;
+        return true;
+    }
+    if (item.id == "inbox_cat_unread") {
+        state_.inboxFilter = InboxFilter::Unread;
+        return true;
+    }
+    if (item.id == "inbox_cat_notice") {
+        state_.inboxFilter = InboxFilter::Notice;
+        return true;
+    }
+    if (item.id == "inbox_cat_todo") {
+        state_.inboxFilter = InboxFilter::Todo;
+        return true;
+    }
+    if (item.id == "inbox_cat_timer") {
+        state_.inboxFilter = InboxFilter::Timer;
+        return true;
+    }
+    if (item.id == "inbox_cat_device") {
+        state_.inboxFilter = InboxFilter::Device;
+        return true;
+    }
 
     if (item.id.starts_with("inbox_read_") && !item.widgetId.empty()) {
         for (auto& msg : state_.live.notificationHistory) {
@@ -1173,10 +1214,22 @@ bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
     }
 
     auto setHotkey = [&](std::string_view key, const std::string& val) -> bool {
-        if (key == "QuickReminderHotkey") { s.hotkeys.quickReminder = val; return true; }
-        if (key == "IslandExpandHotkey") { s.hotkeys.islandExpand = val; return true; }
-        if (key == "IslandToggleVisibleHotkey") { s.hotkeys.islandToggleVisible = val; return true; }
-        if (key == "IslandCycleHotkey") { s.hotkeys.islandCycle = val; return true; }
+        if (key == "QuickReminderHotkey") {
+            s.hotkeys.quickReminder = val;
+            return true;
+        }
+        if (key == "IslandExpandHotkey") {
+            s.hotkeys.islandExpand = val;
+            return true;
+        }
+        if (key == "IslandToggleVisibleHotkey") {
+            s.hotkeys.islandToggleVisible = val;
+            return true;
+        }
+        if (key == "IslandCycleHotkey") {
+            s.hotkeys.islandCycle = val;
+            return true;
+        }
         if (key == "ClipboardHotkey") {
             s.hotkeys.clipboard = val;
             state_.live.clipboardHotkeyError.clear();
@@ -1234,13 +1287,14 @@ bool Controller::onKeyDown(KeyCode key) {
         const float dir = (key == KeyCode::Right) ? 1.0f : -1.0f;
         if (current->kind == LayoutItemKind::ThickSlider) {
             const float step = std::max(1.0f, (current->maxValue - current->minValue) * 0.05f);
-            const float norm = (std::clamp(current->value + dir * step, current->minValue, current->maxValue) -
-                                current->minValue) /
-                               std::max(1.0f, current->maxValue - current->minValue);
+            const float norm =
+                (std::clamp(current->value + dir * step, current->minValue, current->maxValue) - current->minValue) /
+                std::max(1.0f, current->maxValue - current->minValue);
             return updateSliderFromX(*current, current->rect.x + norm * current->rect.w);
         }
         if (current->id == "theme_switcher") {
-            return activateItem(*current, key == KeyCode::Right ? current->rect.right() - 2.0f : current->rect.x + 2.0f);
+            return activateItem(*current,
+                                key == KeyCode::Right ? current->rect.right() - 2.0f : current->rect.x + 2.0f);
         }
         if (current->kind == LayoutItemKind::SegmentedControl && !current->options.empty()) {
             const int next = std::clamp(current->selectedIndex + static_cast<int>(dir), 0,

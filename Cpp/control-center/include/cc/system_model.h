@@ -34,7 +34,8 @@ struct HotkeyConflictResult {
 };
 
 struct SoftwareUpdateState {
-    std::string phase = "idle"; // idle, checking, available, downloading, switching, verifying, ready, applying, restarting, completed, failed, cancelled, skipped
+    std::string phase =
+        "idle"; // idle, checking, available, downloading, switching, verifying, ready, applying, restarting, completed, failed, cancelled, skipped
     std::string version;
     std::string message;
     std::uint64_t receivedBytes = 0;
@@ -60,12 +61,12 @@ struct UpdateActionSpec {
 [[nodiscard]] std::optional<std::string> normalizeHotkeyCombo(std::string_view raw);
 
 // Checks whether assigning `normalizedCombo` to `targetKey` conflicts with another slot.
-[[nodiscard]] HotkeyConflictResult checkHotkeyConflict(
-    const HotkeyConfig& config, std::string_view targetKey, std::string_view normalizedCombo);
+[[nodiscard]] HotkeyConflictResult checkHotkeyConflict(const HotkeyConfig& config, std::string_view targetKey,
+                                                       std::string_view normalizedCombo);
 
 // Returns a user-facing status label for a hotkey row.
-[[nodiscard]] std::string formatHotkeyStatusBadge(
-    std::string_view combo, bool active, bool knownActiveState, std::string_view errorText = {});
+[[nodiscard]] std::string formatHotkeyStatusBadge(std::string_view combo, bool active, bool knownActiveState,
+                                                  std::string_view errorText = {});
 
 // Returns the default value for a hotkey key.
 [[nodiscard]] std::string defaultHotkeyForKey(std::string_view key);

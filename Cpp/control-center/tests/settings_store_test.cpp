@@ -221,8 +221,7 @@ int main() {
     CC_CHECK(p4Reloaded.settings().reminderPlugins.sedentaryMinutes == 90);
     CC_CHECK(p4Reloaded.raw().find("FuturePhase4Unknown")->asString() == "still-preserved");
     const auto* aqRaw = p4Reloaded.raw().find("AiQuotaMonitor");
-    CC_CHECK(aqRaw && aqRaw->find("futureQuotaField") &&
-             aqRaw->find("futureQuotaField")->asString() == "keep-nested");
+    CC_CHECK(aqRaw && aqRaw->find("futureQuotaField") && aqRaw->find("futureQuotaField")->asString() == "keep-nested");
     const auto* remRaw = p4Reloaded.raw().find("ReminderPlugins");
     CC_CHECK(remRaw && remRaw->find("futurePlugin") && remRaw->find("futurePlugin")->isObject());
     CC_CHECK(remRaw->find("hydration") && remRaw->find("hydration")->find("futureHydrationKey") &&
