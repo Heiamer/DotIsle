@@ -3523,6 +3523,7 @@ void editBesideWidget(WidgetWindow& widget, WidgetField field, POINT cursor) {
         editor = {};
 }
 
+RECT availableSpace(int x, int y);
 void arrangeWidgets(WidgetWindow& owner);
 
 void runWidgetAction(WidgetWindow& widget, int choice) {
@@ -3622,6 +3623,20 @@ void showWidgetMenu(WidgetWindow& widget, POINT cursor) {
     auto target = safeField(widget.config, kind == L"launcher" ? L"target" : L"folder");
     if (kind == L"storage") target = safeField(widget.config, L"drive", L"C:").substr(0, 1) + L":\\";
     if (!target.empty()) add(24, L"打开  " + target);
+    if (kind == L"dropzone") {
+        const bool isMove = (widget.shelfMode == L"move");
+        add(60, isMove ? L"切换为复制模式" : L"切换为移动模式");
+        if (!widget.shelfItems.empty()) {
+            add(61, L"清空暂存台");
+            separator();
+            const size_t maxMenu = std::min<size_t>(widget.shelfItems.size(), 5u);
+            for (size_t i = 0; i < maxMenu; ++i) {
+                const auto& si = widget.shelfItems[i];
+                add(static_cast<UINT>(120 + i), L"打开  " + si.displayName);
+                add(static_cast<UINT>(130 + i), L"显示位置  " + si.displayName);
+            }
+        }
+    }
     auto items = namedArr(widget.config, L"items");
     if (kind == L"appFolder" && items) {
         for (unsigned i = 0; i < std::min(9u, items.Size()); ++i)
@@ -3639,47 +3654,6 @@ void showWidgetMenu(WidgetWindow& widget, POINT cursor) {
     add(35, L"完全不透明", widget.opacity >= .999f);
     add(36, L"锁定位置", widget.locked);
     add(43, L"整理此屏幕的小组件");
-    separator();
-    add(37, L"管理小组件");
-    add(38, L"删除小组件");
-    UINT choice = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, widget.hwnd, nullptr);
-    if (!choice) return;
-    if (choice == 43) return arrangeWidgets(widget);
-    if (choice == 40) return editBesideWidget(widget, primary, cursor);
-    if (choice == 41)
-        return editBesideWidget(widget, {L"scale", L"缩放比例（%）", 75, 200, int(std::lround(widget.scale * 100))},
-                                cursor);
-    if (choice == 42)
-        return editBesideWidget(widget, {L"opacity", L"不透明度（%）", 5, 100, int(std::lround(widget.opacity * 100))},
-                                cursor);
-    Object value;
-    value.SetNamedValue(L"id", str(widget.id));
-    if (choice == 1 || choice == 37 || choice == 7 || choice == 8 || choice == 9) {
-        value.SetNamedValue(L"page", str(choice == 7                    ? L"timers"
-                                         : (choice == 8 || choice == 9) ? L"todos"
-                                                                        : L"widgets"));
-        if (choice == 1) value.SetNamedValue(L"action", str(L"widgetConfigure"));
-        if (choice == 8) {
-            value.SetNamedValue(L"action", str(L"todoEdit"));
-            value.SetNamedValue(L"id", str(L""));
-        }
-    }
-    auto items = namedArr(widget.config, L"items");
-    if (kind == L"appFolder" && items) {
-        for (unsigned i = 0; i < std::min(9u, items.Size()); ++i)
-            add(100 + i, Path(Text(items.GetStringAt(i))).filename().wstring());
-    }
-    separator();
-    add(30, L"小号", widget.size == L"small");
-    add(31, L"中号", widget.size == L"medium");
-    add(32, L"大号", widget.size == L"large");
-    for (int scale : {100, 125, 150, 175, 200})
-        add(200 + scale, std::format(L"缩放  {}%", scale), std::lround(widget.scale * 100) == scale);
-    separator();
-    add(33, L"浅色", widget.material == L"solidLight");
-    add(34, L"深色", widget.material == L"solidDark");
-    add(35, L"完全不透明", widget.opacity >= .999f);
-    add(36, L"锁定位置", widget.locked);
     if (HMENU moveMenu = CreatePopupMenu()) {
         const UINT moveFlags = MF_STRING | (widget.locked ? MF_GRAYED : MF_ENABLED);
         AppendMenuW(moveMenu, moveFlags, 50, L"向上微调");
@@ -3700,6 +3674,7 @@ void showWidgetMenu(WidgetWindow& widget, POINT cursor) {
     UINT choice = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_RIGHTBUTTON, cursor.x, cursor.y,
                                    widget.hwnd, nullptr);
     if (!choice) return;
+    if (choice == 43) return arrangeWidgets(widget);
     if (choice == 40) return editBesideWidget(widget, primary, cursor);
     if (choice == 41)
         return editBesideWidget(widget, {L"scale", L"缩放比例（%）", 75, 200, int(std::lround(widget.scale * 100))},
@@ -3744,20 +3719,10 @@ void showWidgetMenu(WidgetWindow& widget, POINT cursor) {
         ShellExecuteW(widget.hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
-    if (choice >= 30 && choice <= 32)
-        value.SetNamedValue(L"size", str(choice == 30 ? L"small" : choice == 31 ? L"medium" : L"large"));
-    if (choice == 33 || choice == 34)
-        value.SetNamedValue(L"material", str(choice == 33 ? L"solidLight" : L"solidDark"));
-    if (choice == 35) value.SetNamedValue(L"opacity", num(1));
-    if (choice == 36) {
-        value.SetNamedValue(L"locked", flag(!widget.locked));
-        value.SetNamedValue(L"x", num(widget.x));
-        value.SetNamedValue(L"y", num(widget.y));
-    }
-    if (choice == 38) return sendWidgetCommand(L"widgetRemove", value);
-    if (choice >= 300) {
-        value.SetNamedValue(L"scale", num((choice - 200) / 100.));
-        value.SetNamedValue(L"opacity", num(widget.opacity));
+    if (choice == 60) {
+        Object modeVal;
+        modeVal.SetNamedValue(L"mode", str(widget.shelfMode == L"move" ? L"copy" : L"move"));
+        return sendWidgetCommand(L"shelfSetMode", modeVal);
     }
     if (choice == 61) {
         return sendWidgetCommand(L"shelfClear", Object{});
@@ -3777,7 +3742,11 @@ void showWidgetMenu(WidgetWindow& widget, POINT cursor) {
     if (choice == 33 || choice == 34)
         value.SetNamedValue(L"material", str(choice == 33 ? L"solidLight" : L"solidDark"));
     if (choice == 35) value.SetNamedValue(L"opacity", num(1));
-    if (choice == 36) value.SetNamedValue(L"locked", flag(!widget.locked));
+    if (choice == 36) {
+        value.SetNamedValue(L"locked", flag(!widget.locked));
+        value.SetNamedValue(L"x", num(widget.x));
+        value.SetNamedValue(L"y", num(widget.y));
+    }
     if (choice == 38) return sendWidgetCommand(L"widgetRemove", value);
     if (choice >= 50 && choice <= 57) {
         if (widget.locked) return;
