@@ -1,6 +1,7 @@
 // 独立纯 C++23 点屿更新器（DotIsle.Updater.exe）：
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
+#include "a11y_policy.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <d2d1.h>
@@ -53,12 +54,74 @@ struct AppCtx {
     std::mutex mu;
     UiState state;
     std::atomic<bool> quit{false};
+    std::atomic<bool> interactiveDismiss{false};
+    bool animationEnabled = true;
+    bool reduceMotionEnabled = false;
+    island::a11y::TimingConfig timing{};
     ULONGLONG startMs = 0;
     float dpiScale = 1.f;
     HWND hwnd = nullptr;
     int winX = 0, winY = 0;
     UINT pxW = 448, pxH = 252;
 };
+
+island::a11y::ParsedSettings loadUpdaterSettings(const fs::path& targetDir) {
+    std::vector<fs::path> candidates;
+    if (!targetDir.empty()) {
+        if (fs::exists(targetDir / L"Portable.json")) {
+            candidates.push_back(targetDir / L"Data" / L"settings.json");
+        }
+        candidates.push_back(targetDir / L"Data" / L"settings.json");
+    }
+    wchar_t appData[32768]{};
+    const DWORD appDataLen = GetEnvironmentVariableW(L"APPDATA", appData, ARRAYSIZE(appData));
+    if (appDataLen > 0 && appDataLen < ARRAYSIZE(appData)) {
+        candidates.push_back(fs::path(appData) / L"DotIsle" / L"V3" / L"settings.json");
+    }
+    for (const auto& path : candidates) {
+        std::error_code ec;
+        if (!fs::exists(path, ec)) continue;
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs) continue;
+        std::string raw((std::istreambuf_iterator<char>(ifs)), {});
+        return island::a11y::parseSettingsJson(raw);
+    }
+    return {};
+}
+
+LRESULT CALLBACK UpdaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* ctx = reinterpret_cast<AppCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+    case WM_SETTINGCHANGE:
+        island::a11y::refreshSystemClientAreaAnimation();
+        return 0;
+    case WM_KEYDOWN:
+        if (ctx && ctx->interactiveDismiss.load(std::memory_order_acquire) &&
+            (wParam == VK_ESCAPE || wParam == VK_RETURN)) {
+            ctx->quit.store(true, std::memory_order_release);
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    case WM_LBUTTONUP:
+        if (ctx && ctx->interactiveDismiss.load(std::memory_order_acquire)) {
+            ctx->quit.store(true, std::memory_order_release);
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        if (ctx) ctx->quit.store(true, std::memory_order_release);
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    default:
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
 
 ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius) {
     const float w = std::max(1.f, rect.right - rect.left);
@@ -283,21 +346,35 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         }
     };
 
+    const bool motionAllowed = island::a11y::isMotionAllowed(island::a11y::MotionInputs{
+        .animationEnabled = ctx.animationEnabled,
+        .reduceMotionEnabled = ctx.reduceMotionEnabled,
+        .persistentReducedMotion = false,
+        .systemClientAreaAnimation = island::a11y::systemClientAreaAnimation(),
+    });
+
     if (s.progress >= 0.f) {
         float frac = std::clamp(s.progress, 0.f, 1.f);
         if (frac > 0.005f) {
             float fw = barW * frac;
             brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + fw, barY + barH), 2.f, 2.f), brush.Get());
-            drawFlare(barX + fw - 4.f, barY + barH * 0.5f, 22.f, 8.f);
+            if (motionAllowed) drawFlare(barX + fw - 4.f, barY + barH * 0.5f, 22.f, 8.f);
         }
     } else {
         float headW = std::clamp(barW * 0.26f, 44.f, barW);
-        float ease = cometTravel(timeMs / 1400.f);
-        float hx = barX + (barW - headW) * ease;
-        drawFlare(hx + headW * 0.5f, barY + barH * 0.5f, headW * 0.72f, 10.f);
-        brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f), brush.Get());
+        if (motionAllowed) {
+            float ease = cometTravel(timeMs / 1400.f);
+            float hx = barX + (barW - headW) * ease;
+            drawFlare(hx + headW * 0.5f, barY + barH * 0.5f, headW * 0.72f, 10.f);
+            brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f), brush.Get());
+        } else {
+            // Reduced-motion static indeterminate indicator (WCAG 2.2 SC 2.2.2 / 2.3.3)
+            float hx = barX + (barW - headW) * 0.5f;
+            brush->SetColor(D2D1::ColorF(0xffffffu, 0.85f));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f), brush.Get());
+        }
     }
 
     // 底部状态栏
@@ -308,7 +385,11 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     }
     if (fFootR) {
         brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.85f));
-        std::wstring_view hint = s.failed ? L"原程序已保留" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
+        std::wstring_view hint = s.failed
+            ? L"按 Esc / Enter 关闭"
+            : (s.progress >= 1.f
+                ? (ctx.timing.autoDismiss ? L"已完成，可继续使用" : L"已完成 · 按 Esc 关闭")
+                : L"请保持点屿运行");
         rt->DrawText(hint.data(), static_cast<UINT32>(hint.size()), fFootR.Get(), D2D1::RectF(rightEdge - 180.f, card.bottom - 34.f, rightEdge, card.bottom - 14.f), brush.Get());
     }
 
@@ -894,6 +975,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (!applyMode && !previewMode) previewMode = true;
 
     AppCtx ctx;
+    island::a11y::refreshSystemClientAreaAnimation();
+    {
+        const auto parsed = loadUpdaterSettings(targetDir);
+        ctx.animationEnabled = parsed.animationEnabled;
+        ctx.reduceMotionEnabled = parsed.reduceMotionEnabled;
+        ctx.timing = parsed.timing;
+    }
     ctx.startMs = GetTickCount64();
     ctx.dpiScale = std::max(1.f, static_cast<float>(GetDpiForSystem()) / 96.f);
     ctx.pxW = static_cast<UINT>(std::lround(kWinW * ctx.dpiScale));
@@ -904,7 +992,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ctx.winY = wa.top - static_cast<int>(std::lround(12.f * ctx.dpiScale));
 
     WNDCLASSW wc{};
-    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpfnWndProc = UpdaterWndProc;
     wc.hInstance = inst;
     wc.lpszClassName = L"DotIsle.UpdaterOverlay.v1";
     RegisterClassW(&wc);
@@ -918,6 +1006,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         CoUninitialize();
         return 1;
     }
+    SetWindowLongPtrW(ctx.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&ctx));
 
     auto setUi = [&](std::wstring title, std::wstring sub, std::wstring val, float prog, bool failed = false) {
         std::scoped_lock lock(ctx.mu);
@@ -943,11 +1032,30 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         UpdateLog log;
         log.open(targetDir, version);
         log.write(L"开始安装 v" + version + L"，目标目录：" + targetDir.wstring() + L"，安装包：" + packageFile.wstring());
+        auto sleepPolicy = [&](uint64_t baseMs) {
+            auto scaled = island::a11y::scaledDurationMs(baseMs, ctx.timing);
+            if (!scaled) {
+                ctx.interactiveDismiss.store(true, std::memory_order_release);
+                return false;
+            }
+            const ULONGLONG deadline = GetTickCount64() + *scaled;
+            while (!ctx.quit.load(std::memory_order_acquire) && GetTickCount64() < deadline) {
+                Sleep(50);
+            }
+            return true;
+        };
+
         auto fail = [&](const std::wstring& title, const std::wstring& detail, const std::wstring& logMessage, int waitMs) {
             log.write(logMessage);
             setUi(title, detail, L"", 0.f, true);
-            Sleep(waitMs);
-            ctx.quit.store(true, std::memory_order_release);
+            if (!island::a11y::updaterShouldAutoDismissFailure()) {
+                // Keep failure card open until the user presses Escape, Enter, or closes the window.
+                ctx.interactiveDismiss.store(true, std::memory_order_release);
+                return;
+            }
+            if (sleepPolicy(static_cast<uint64_t>(std::max(0, waitMs)))) {
+                ctx.quit.store(true, std::memory_order_release);
+            }
         };
 
         try {
@@ -1048,8 +1156,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             // 8. 完成
             log.write(L"更新完成 v" + version);
             setUi(L"更新已完成 v" + version, L"点屿已就绪，正在重新启动", L"100%", 1.f);
-            Sleep(1400);
-            ctx.quit.store(true, std::memory_order_release);
+            if (sleepPolicy(1400)) {
+                ctx.quit.store(true, std::memory_order_release);
+            }
         } catch (const std::exception& error) {
             fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新异常：" + fromUtf8(error.what()), 3500);
         } catch (...) {
@@ -1065,8 +1174,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
 
     std::vector<uint8_t> pixels;
+    bool interactiveEnabled = false;
     MSG msg{};
     while (!ctx.quit.load(std::memory_order_acquire)) {
+        if (!interactiveEnabled && ctx.interactiveDismiss.load(std::memory_order_acquire) && ctx.hwnd) {
+            interactiveEnabled = true;
+            const LONG_PTR exStyle = GetWindowLongPtrW(ctx.hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(ctx.hwnd, GWL_EXSTYLE, exStyle & ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE));
+            SetWindowPos(ctx.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            SetForegroundWindow(ctx.hwnd);
+            SetFocus(ctx.hwnd);
+        }
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) ctx.quit.store(true, std::memory_order_release);
             TranslateMessage(&msg);
