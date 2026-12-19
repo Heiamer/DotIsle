@@ -831,12 +831,19 @@ void buildIslandPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
                 } else {
                     hero.subtitle = "暂无媒体播放";
                 }
-                hero.badge = std::string(state.live.isPlaying ? "正在播放" : "待机中") + " · " +
-                             dockModeLabel(s.dockMode) + " · " + materialLabel(s.islandMaterial);
+                hero.badge =
+                    std::string(state.live.isPlaying ? "正在播放" : "待机中") + " · " +
+                    (s.persistent.enabled && s.persistent.stripStyle == "pill_grouped" ? std::string("常驻药丸 A")
+                                                                                       : dockModeLabel(s.dockMode)) +
+                    " · " + materialLabel(s.islandMaterial);
             } else {
                 hero.title = "灵动岛未运行";
                 hero.subtitle = "未检测到 LyricIsland.exe 进程，点击「启动灵动岛」恢复实时联动";
-                hero.badge = "离线模式 · " + dockModeLabel(s.dockMode) + " · " + materialLabel(s.islandMaterial);
+                hero.badge =
+                    "离线模式 · " +
+                    (s.persistent.enabled && s.persistent.stripStyle == "pill_grouped" ? std::string("常驻药丸 A")
+                                                                                       : dockModeLabel(s.dockMode)) +
+                    " · " + materialLabel(s.islandMaterial);
             }
             hero.active = state.live.expanded;
             yb.bindExisting(heroCard, std::move(hero));
@@ -1091,6 +1098,144 @@ void buildIslandPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
         addMaterial("mat_light", "LightField", "光场玻璃", "清透柔光");
         addMaterial("mat_acrylic", "AcrylicClassic", "经典亚克力", "轻盈磨砂");
         addSwitch(quickMatCard, "sw_reduce_motion", "减少动态效果", "降低弹性形变幅度以减轻视觉疲劳", s.reduceMotion);
+
+        // 5. Stage 2: Persistent Mode Plan A (M3E Pill-Capsule Grouped Bar) Bento Card
+        {
+            const auto& pb = s.persistent;
+            const int styleIdx = (pb.stripStyle == "stacked") ? 1 : (pb.stripStyle == "compact_line" ? 2 : 0);
+            const int themeIdx = (pb.pillTheme == "dark") ? 1 : (pb.pillTheme == "light" ? 2 : 0);
+            int orderIdx = 0;
+            if (!pb.groupOrder.empty()) {
+                if (pb.groupOrder.front() == "telemetry")
+                    orderIdx = 1;
+                else if (pb.groupOrder.front() == "env")
+                    orderIdx = 2;
+            }
+
+            YGNodeRef perCard = yb.addChild(contentCol);
+            YGNodeStyleSetFlexDirection(perCard, YGFlexDirectionColumn);
+            setPadding(perCard, 16.0f, 52.0f, 16.0f, 16.0f);
+            YGNodeStyleSetGap(perCard, YGGutterRow, 10.0f);
+            {
+                LayoutItem card{};
+                card.id = "card_persistent_pill_bar";
+                card.kind = LayoutItemKind::BentoCard;
+                card.title = tr(locale, "cc.persistent.title", "常驻模式 · 药丸胶囊长条");
+                card.subtitle = tr(locale, "cc.persistent.subtitle",
+                                   "42px 外胶囊容纳三组独立圆角子胶囊，支持 Monet 动态取色、模块显隐与顺序编排");
+                card.badge = pb.enabled ? tr(locale, "cc.persistent.badge_on", "方案 A 已启用")
+                                        : tr(locale, "cc.persistent.badge_off", "仅活动时显示");
+                card.radius = theme.radii.bentoCard;
+                yb.bindExisting(perCard, std::move(card));
+            }
+
+            addSwitch(
+                perCard, "sw_persistent_enabled", tr(locale, "cc.persistent.enabled", "启用常驻药丸胶囊长条"),
+                tr(locale, "cc.persistent.enabled_sub", "桌面空闲时保持 42px 药丸长条常驻显示（与常驻状态强联动）"),
+                pb.enabled);
+
+            {
+                LayoutItem seg{};
+                seg.id = "seg_persistent_style";
+                seg.kind = LayoutItemKind::SegmentedControl;
+                seg.interactive = true;
+                seg.title = tr(locale, "cc.persistent.style", "常驻长条样式");
+                seg.selectedIndex = styleIdx;
+                seg.options = {tr(locale, "cc.persistent.style_pill", "药丸胶囊 A"),
+                               tr(locale, "cc.persistent.style_stacked", "双行拼接"),
+                               tr(locale, "cc.persistent.style_compact", "单行极简")};
+                seg.radius = theme.radii.segmentedOuter;
+                YGNodeRef n = yb.addBoundChild(perCard, std::move(seg));
+                YGNodeStyleSetHeight(n, 38.0f);
+            }
+
+            YGNodeRef segRow = yb.addChild(perCard);
+            YGNodeStyleSetFlexDirection(segRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+            YGNodeStyleSetGap(segRow, YGGutterAll, 10.0f);
+            {
+                LayoutItem segTheme{};
+                segTheme.id = "seg_persistent_theme";
+                segTheme.kind = LayoutItemKind::SegmentedControl;
+                segTheme.interactive = true;
+                segTheme.title = tr(locale, "cc.persistent.theme", "外胶囊明暗主题");
+                segTheme.selectedIndex = themeIdx;
+                segTheme.options = {tr(locale, "cc.persistent.theme_auto", "自适应"),
+                                    tr(locale, "cc.persistent.theme_dark", "深色烟熏"),
+                                    tr(locale, "cc.persistent.theme_light", "浅色毛玻璃")};
+                segTheme.radius = theme.radii.segmentedOuter;
+                YGNodeRef n = yb.addBoundChild(segRow, std::move(segTheme));
+                if (twoCol) {
+                    YGNodeStyleSetFlexGrow(n, 1.0f);
+                    YGNodeStyleSetFlexBasis(n, 0.0f);
+                }
+                YGNodeStyleSetHeight(n, 38.0f);
+            }
+            {
+                LayoutItem segOrder{};
+                segOrder.id = "seg_pill_order";
+                segOrder.kind = LayoutItemKind::SegmentedControl;
+                segOrder.interactive = true;
+                segOrder.title = tr(locale, "cc.persistent.order", "子胶囊排列顺序");
+                segOrder.selectedIndex = orderIdx;
+                segOrder.options = {tr(locale, "cc.persistent.order_mte", "媒体·遥测·环境"),
+                                    tr(locale, "cc.persistent.order_tme", "遥测·媒体·环境"),
+                                    tr(locale, "cc.persistent.order_etm", "环境·遥测·媒体")};
+                segOrder.radius = theme.radii.segmentedOuter;
+                YGNodeRef n = yb.addBoundChild(segRow, std::move(segOrder));
+                if (twoCol) {
+                    YGNodeStyleSetFlexGrow(n, 1.0f);
+                    YGNodeStyleSetFlexBasis(n, 0.0f);
+                }
+                YGNodeStyleSetHeight(n, 38.0f);
+            }
+
+            YGNodeRef modGrid = yb.addChild(perCard);
+            YGNodeStyleSetFlexDirection(modGrid, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+            YGNodeStyleSetGap(modGrid, YGGutterAll, 10.0f);
+
+            YGNodeRef modLeft = yb.addChild(modGrid);
+            YGNodeStyleSetFlexDirection(modLeft, YGFlexDirectionColumn);
+            YGNodeStyleSetGap(modLeft, YGGutterRow, 6.0f);
+            if (twoCol) {
+                YGNodeStyleSetFlexGrow(modLeft, 1.0f);
+                YGNodeStyleSetFlexBasis(modLeft, 0.0f);
+            }
+            addSwitch(modLeft, "sw_pill_media", tr(locale, "cc.persistent.media", "媒体律动子胶囊"),
+                      tr(locale, "cc.persistent.media_sub", "专辑封面、歌名/歌词与 4 条律动均衡器"), pb.showMedia);
+            addSwitch(modLeft, "sw_pill_monet", tr(locale, "cc.persistent.monet", "Monet 专辑动态取色"),
+                      tr(locale, "cc.persistent.monet_sub", "媒体子胶囊自动提取封面色调作为底色"), pb.monetTint);
+            addSwitch(modLeft, "sw_pill_media_play_click",
+                      tr(locale, "cc.persistent.media_play_click", "单击媒体胶囊切换播放"),
+                      tr(locale, "cc.persistent.media_play_click_sub", "关闭时单击展开大卡，开启时直接播放/暂停"),
+                      pb.mediaClickTogglePlay);
+            addSwitch(modLeft, "sw_pill_clock", tr(locale, "cc.persistent.clock", "环境时钟"),
+                      tr(locale, "cc.persistent.clock_sub", "右侧环境胶囊显示当前时间"), pb.showClock);
+            addSwitch(modLeft, "sw_pill_weather", tr(locale, "cc.persistent.weather", "实时天气温度"),
+                      tr(locale, "cc.persistent.weather_sub", "右侧环境胶囊显示天气与温度"), pb.showWeather);
+            addSwitch(modLeft, "sw_pill_mic", tr(locale, "cc.persistent.mic", "麦克风一键静音按钮"),
+                      tr(locale, "cc.persistent.mic_sub", "24×24 圆形按钮直接切换系统麦克风静音"), pb.showMic);
+
+            YGNodeRef modRight = yb.addChild(modGrid);
+            YGNodeStyleSetFlexDirection(modRight, YGFlexDirectionColumn);
+            YGNodeStyleSetGap(modRight, YGGutterRow, 6.0f);
+            if (twoCol) {
+                YGNodeStyleSetFlexGrow(modRight, 1.0f);
+                YGNodeStyleSetFlexBasis(modRight, 0.0f);
+            }
+            addSwitch(modRight, "sw_pill_cpu", tr(locale, "cc.persistent.cpu", "CPU 环形进度与主频"),
+                      tr(locale, "cc.persistent.cpu_sub", "18×18 青色环形进度 + 占用率与频率"), pb.showCpu);
+            addSwitch(modRight, "sw_pill_gpu", tr(locale, "cc.persistent.gpu", "GPU 环形进度与显存"),
+                      tr(locale, "cc.persistent.gpu_sub", "18×18 靛蓝环形进度 + 占用率与显存"), pb.showGpu);
+            addSwitch(modRight, "sw_pill_memory", tr(locale, "cc.persistent.memory", "内存环形进度与用量"),
+                      tr(locale, "cc.persistent.memory_sub", "18×18 蔚蓝环形进度 + 占比与已用容量"), pb.showMemory);
+            addSwitch(modRight, "sw_pill_network", tr(locale, "cc.persistent.network", "实时上下行网速"),
+                      tr(locale, "cc.persistent.network_sub", "双行 ↑/↓ 实时网络吞吐速率"), pb.showNetwork);
+            addSwitch(modRight, "sw_pill_pin", tr(locale, "cc.persistent.pin", "常驻锁定（Pin）按钮"),
+                      tr(locale, "cc.persistent.pin_sub", "24×24 圆形按钮一键锁定防误收起"), pb.showPin);
+            addSwitch(modRight, "sw_pill_avoid_max", tr(locale, "cc.persistent.avoid_max", "最大化窗口自动避让"),
+                      tr(locale, "cc.persistent.avoid_max_sub", "前景窗口最大化时自动收敛避免遮挡标题栏"),
+                      pb.avoidMaximized);
+        }
     }
 
     if (state.islandSubTab == 0 || state.islandSubTab == 1) {

@@ -4715,7 +4715,8 @@ struct Renderer::Resources {
         dc->PushAxisAlignedClip(RectF(0, 0, frame.width, frame.height), D2D1_ANTIALIAS_MODE_ALIASED);
         auto origin = Matrix3x2F::Translation(left + frame.switchOffset, shellTop);
         dc->SetTransform(origin);
-        const bool inlineStrip = frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty();
+        const bool inlineStrip = frame.persistentShape == persistent::Shape::TierS_Strip &&
+                                 (!frame.stripTiles.empty() || !frame.pillBarLayout.groups.empty());
         const bool mini = !inlineStrip && frame.height < 36.f;
         const float miniContentAlpha = frame.morphActive ? frame.miniAlpha : (mini ? 1.f - effectiveStrip : 0.f);
         const float morphAlpha = frame.activity->card == Card::music
@@ -4795,9 +4796,263 @@ struct Renderer::Resources {
         check(dc->EndDraw());
     }
 
+    // 常驻模式方案 A（M3E 药丸胶囊分组风）：外层 42px 深浅自适应胶囊 + 3 个 34px Tonal 子药丸
+    void paintPillGroupedStrip(const Frame& frame, float opacity = 1.f) {
+        const auto& card = *frame.activity;
+        const auto& layout = frame.pillBarLayout;
+        const float ts = clampTextScale(activeTextScale);
+        const float stripH = 42.f;
+        const float cy = stripH * 0.5f;
+        const float opMul = opacity * std::clamp(frame.stripOpacity, 0.2f, 1.f);
+
+        const bool isLight =
+            (card.persistent.pillBar.theme == persistent::PillBarTheme::Light) ||
+            (card.persistent.pillBar.theme == persistent::PillBarTheme::Auto && card.islandMaterial == L"LightField");
+        const unsigned textPrimary = isLight ? 0x191C20u : 0xE2E2ECu;
+        const unsigned textSecondary = isLight ? 0x64748Bu : 0x94A3B8u;
+        const unsigned subPillBg = isLight ? 0xF1F3FCu : 0xFFFFFFu;
+        const float subPillAlpha = isLight ? 0.96f : 0.08f;
+        const unsigned hoverTint = isLight ? 0x191C20u : 0xFFFFFFu;
+        const float hoverAlpha = isLight ? 0.08f : 0.12f;
+
+        // 外层 42px 深浅自适应胶囊表面覆盖层
+        {
+            const D2D1_RECT_F outerR = RectF(0.f, 0.f, frame.width, stripH);
+            ink->SetColor(ColorF(isLight ? 0xFFFFFFu : 0x1B1D24u));
+            ink->SetOpacity((isLight ? 0.86f : 0.88f) * opMul);
+            dc->FillRoundedRectangle(RoundedRect(outerR, 21.f, 21.f), ink.Get());
+            ink->SetColor(ColorF(isLight ? 0x191C20u : 0xFFFFFFu));
+            ink->SetOpacity((isLight ? 0.10f : 0.14f) * opMul);
+            dc->DrawRoundedRectangle(RoundedRect(RectF(0.5f, 0.5f, frame.width - 0.5f, stripH - 0.5f), 20.5f, 20.5f),
+                                     ink.Get(), 1.f);
+        }
+
+        auto drawFixedText = [&](std::wstring_view s, float x, float y, float w, float h, float sz,
+                                 DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha,
+                                 DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
+            drawCachedUiText(s, x, y, w, h, sz, wt, pal.highContrast ? pal.textPrimary : rgb, alpha * opMul, align);
+        };
+
+        auto isZoneHovered = [&](std::wstring_view zoneId) -> bool {
+            if (frame.pillHoverZone < 0 || static_cast<size_t>(frame.pillHoverZone) >= layout.hitZones.size())
+                return false;
+            return layout.hitZones[static_cast<size_t>(frame.pillHoverZone)].id == zoneId;
+        };
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+
+        for (size_t gi = 0; gi < layout.groups.size(); ++gi) {
+            const auto& g = layout.groups[gi];
+            const D2D1_RECT_F gRect = RectF(g.rect.left, g.rect.top, g.rect.right, g.rect.bottom);
+            const float gW = g.rect.width();
+
+            if (g.kind == persistent::PillGroupKind::Media) {
+                const auto mp =
+                    persistent::derivePillMonetPalette(resolveAccent(card), isLight, card.persistent.pillBar.monetTint);
+                ink->SetColor(ColorF(mp.pillBgRgb));
+                ink->SetOpacity(mp.pillBgAlpha * opMul);
+                dc->FillRoundedRectangle(RoundedRect(gRect, g.radius, g.radius), ink.Get());
+                if (isZoneHovered(L"media")) {
+                    ink->SetColor(ColorF(mp.hoverRgb));
+                    ink->SetOpacity(mp.hoverAlpha * opMul);
+                    dc->FillRoundedRectangle(RoundedRect(gRect, g.radius, g.radius), ink.Get());
+                }
+
+                // 24x24 专辑缩略封面（圆角 8px）
+                const float coverSize = 24.f;
+                const float coverX = g.rect.left + 10.f;
+                const float coverY = g.rect.top + 5.f;
+                const D2D1_RECT_F coverR = RectF(coverX, coverY, coverX + coverSize, coverY + coverSize);
+                if (cover) {
+                    coverBrush->SetTransform(
+                        Matrix3x2F::Scale(coverSize / cover->GetSize().width, coverSize / cover->GetSize().height) *
+                        Matrix3x2F::Translation(coverX, coverY));
+                    coverBrush->SetOpacity(opMul);
+                    dc->FillRoundedRectangle(RoundedRect(coverR, 8.f, 8.f), coverBrush.Get());
+                    coverBrush->SetOpacity(1.f);
+                } else {
+                    ink->SetColor(ColorF(mp.accentRgb));
+                    ink->SetOpacity(0.26f * opMul);
+                    dc->FillRoundedRectangle(RoundedRect(coverR, 8.f, 8.f), ink.Get());
+                    ink->SetColor(ColorF(mp.accentRgb));
+                    ink->SetOpacity(0.95f * opMul);
+                    dc->FillEllipse(Ellipse(Point2F(coverX + 12.f, coverY + 12.f), 4.5f, 4.5f), ink.Get());
+                }
+
+                // 曲名 / 实时歌词
+                std::wstring mediaLabel = L"DotIsle 待机中";
+                if (frame.live && !frame.live->title.empty()) {
+                    mediaLabel = !frame.live->line.empty()
+                                     ? frame.live->line
+                                     : (frame.live->artist.empty() ? frame.live->title
+                                                                   : (frame.live->title + L" · " + frame.live->artist));
+                } else if (!card.title.empty() && card.card == Card::music) {
+                    mediaLabel = card.title;
+                }
+                const float textX = coverX + coverSize + 8.f;
+                const float textW = std::max(28.f, gW - 76.f);
+                drawFixedText(mediaLabel, textX, g.rect.top, textW, g.rect.height(), 12.f, DWRITE_FONT_WEIGHT_MEDIUM,
+                              mp.textPrimaryRgb, 0.96f, DWRITE_TEXT_ALIGNMENT_LEADING);
+
+                // 4 根律动波形条
+                const float eqX = g.rect.right - 28.f;
+                const float eqBaseY = g.rect.bottom - 10.f;
+                const bool animEq = frame.playing && card.animation && !card.persistent.reducedMotion;
+                static constexpr float kPhase[4]{0.0f, 1.3f, 2.6f, 0.8f};
+                static constexpr float kStaticH[4]{6.f, 12.f, 9.f, 7.f};
+                ink->SetColor(ColorF(mp.accentRgb));
+                ink->SetOpacity(0.94f * opMul);
+                for (int b = 0; b < 4; ++b) {
+                    const float bh =
+                        animEq ? (4.5f + 9.5f * (0.5f + 0.5f * std::sin(frame.age * (5.2f + b * 1.1f) + kPhase[b])))
+                               : kStaticH[b];
+                    const float bx = eqX + static_cast<float>(b) * 4.5f;
+                    dc->FillRoundedRectangle(RoundedRect(RectF(bx, eqBaseY - bh, bx + 2.5f, eqBaseY), 1.25f, 1.25f),
+                                             ink.Get());
+                }
+            } else if (g.kind == persistent::PillGroupKind::Telemetry) {
+                ink->SetColor(ColorF(subPillBg));
+                ink->SetOpacity(subPillAlpha * opMul);
+                dc->FillRoundedRectangle(RoundedRect(gRect, g.radius, g.radius), ink.Get());
+                if (isZoneHovered(L"telemetry")) {
+                    ink->SetColor(ColorF(hoverTint));
+                    ink->SetOpacity(hoverAlpha * opMul);
+                    dc->FillRoundedRectangle(RoundedRect(gRect, g.radius, g.radius), ink.Get());
+                }
+
+                float cursor = g.rect.left + 12.f;
+                bool drewRing = false;
+                auto drawRingItem = [&](const wchar_t* prefix, int pct, const std::wstring& subText, unsigned ringCol) {
+                    if (drewRing) cursor += 12.f;
+                    const bool valid = pct >= 0;
+                    const float pctVal = valid ? static_cast<float>(std::clamp(pct, 0, 100)) : 0.f;
+                    drawQuotaArc(cursor + 9.f, cy, 7.5f, 2.5f, pctVal, ringCol, (valid ? 0.96f : 0.42f) * opMul,
+                                 isLight);
+                    const std::wstring mainStr =
+                        std::wstring(prefix) + L" " + (valid ? (std::to_wstring(pct) + L"%") : L"—");
+                    drawFixedText(mainStr, cursor + 22.f, g.rect.top, 42.f * ts, g.rect.height(), 11.5f,
+                                  DWRITE_FONT_WEIGHT_SEMI_BOLD, textPrimary, valid ? 0.96f : 0.48f,
+                                  DWRITE_TEXT_ALIGNMENT_LEADING);
+                    if (!subText.empty()) {
+                        drawFixedText(subText, cursor + 63.f * ts, g.rect.top + 1.f, 34.f * ts, g.rect.height(), 10.f,
+                                      DWRITE_FONT_WEIGHT_NORMAL, textSecondary, 0.88f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                    }
+                    cursor += 96.f * ts;
+                    drewRing = true;
+                };
+
+                if (g.hasCpu) {
+                    drawRingItem(L"C", card.residentCpu, persistent::fmtGhz(card.residentCpuFreqGhz),
+                                 isLight ? 0x0891B2u : 0x22D3EEu);
+                }
+                if (g.hasGpu) {
+                    drawRingItem(L"G", card.residentGpu, persistent::fmtGib(card.residentGpuVramGib),
+                                 isLight ? 0x4F46E5u : 0x818CF8u);
+                }
+                if (g.hasMemory) {
+                    drawRingItem(L"M", card.residentMem, persistent::fmtGib(card.residentMemUsedGib),
+                                 isLight ? 0x3B5BA9u : 0x60A5FAu);
+                }
+                if (g.hasNetwork) {
+                    if (drewRing) {
+                        ink->SetColor(ColorF(isLight ? 0x191C20u : 0xFFFFFFu));
+                        ink->SetOpacity(0.10f * opMul);
+                        dc->DrawLine(Point2F(cursor + 2.f, g.rect.top + 7.f),
+                                     Point2F(cursor + 2.f, g.rect.bottom - 7.f), ink.Get(), 1.f);
+                        cursor += 10.f;
+                    }
+                    const std::wstring up = L"↑ " + persistent::fmtBytesRate(card.residentNetTxKbps, true);
+                    const std::wstring dn = L"↓ " + persistent::fmtBytesRate(card.residentNetRxKbps, true);
+                    drawFixedText(up, cursor, g.rect.top + 3.f, 60.f * ts, 14.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                  isLight ? 0x059669u : 0x34D399u, 0.95f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                    drawFixedText(dn, cursor, g.rect.top + 17.f, 60.f * ts, 14.f, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                  isLight ? 0x3B5BA9u : 0x8AB4F8u, 0.95f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                }
+            } else if (g.kind == persistent::PillGroupKind::Environment) {
+                ink->SetColor(ColorF(subPillBg));
+                ink->SetOpacity(subPillAlpha * opMul);
+                dc->FillRoundedRectangle(RoundedRect(gRect, g.radius, g.radius), ink.Get());
+
+                if ((g.hasClock || g.hasWeather) && isZoneHovered(L"env_clock_weather")) {
+                    const D2D1_RECT_F cwR = RectF(g.clockWeatherRect.left, g.clockWeatherRect.top,
+                                                  g.clockWeatherRect.right, g.clockWeatherRect.bottom);
+                    ink->SetColor(ColorF(hoverTint));
+                    ink->SetOpacity(hoverAlpha * opMul);
+                    dc->FillRoundedRectangle(RoundedRect(cwR, g.radius, g.radius), ink.Get());
+                }
+
+                float cursor = g.rect.left + ((g.hasClock || g.hasWeather) ? 12.f : 6.f);
+                if (g.hasClock) {
+                    const std::wstring clockStr =
+                        (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24)
+                            ? std::format(L"{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
+                            : std::format(L"{:02}:{:02}", st.wHour, st.wMinute);
+                    const float cw =
+                        (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24 ? 60.f : 44.f) * ts;
+                    drawFixedText(clockStr, cursor, g.rect.top, cw, g.rect.height(), 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                  textPrimary, 0.96f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                    cursor += cw + 8.f;
+                }
+                if (g.hasWeather) {
+                    const std::wstring weatherStr =
+                        card.residentWeatherTemp > -900 ? (std::to_wstring(card.residentWeatherTemp) + L"°") : L"—°";
+                    drawFixedText(weatherStr, cursor, g.rect.top, 48.f * ts, g.rect.height(), 12.f,
+                                  DWRITE_FONT_WEIGHT_MEDIUM, isLight ? 0x475569u : 0xC3C6D0u, 0.92f,
+                                  DWRITE_TEXT_ALIGNMENT_LEADING);
+                }
+
+                // 麦克风一键静音/占用状态按钮（24x24）
+                if (g.hasMic) {
+                    const float mcx = (g.micRect.left + g.micRect.right) * 0.5f;
+                    const float mcy = (g.micRect.top + g.micRect.bottom) * 0.5f;
+                    const unsigned micBg =
+                        card.residentMicMuted ? 0xEF4444u
+                                              : (card.residentMicInUse ? 0xFFB74Du : (isLight ? 0xE2E8F0u : 0x333846u));
+                    const unsigned micFg =
+                        card.residentMicMuted ? 0xFFFFFFu : (card.residentMicInUse ? 0x1B1D24u : textPrimary);
+                    ink->SetColor(ColorF(micBg));
+                    ink->SetOpacity((isZoneHovered(L"env_mic") ? 1.0f : 0.92f) * opMul);
+                    dc->FillEllipse(Ellipse(Point2F(mcx, mcy), 12.f, 12.f), ink.Get());
+                    ink->SetColor(ColorF(micFg));
+                    ink->SetOpacity(0.95f * opMul);
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(mcx - 2.3f, mcy - 5.5f, mcx + 2.3f, mcy + 1.0f), 2.3f, 2.3f), ink.Get());
+                    dc->DrawLine(Point2F(mcx, mcy + 2.5f), Point2F(mcx, mcy + 5.5f), ink.Get(), 1.4f);
+                    dc->DrawLine(Point2F(mcx - 3.f, mcy + 5.5f), Point2F(mcx + 3.f, mcy + 5.5f), ink.Get(), 1.4f);
+                    if (card.residentMicMuted) {
+                        dc->DrawLine(Point2F(mcx - 5.f, mcy - 5.f), Point2F(mcx + 5.f, mcy + 5.f), ink.Get(), 1.6f);
+                    }
+                }
+
+                // 置顶防降透明图钉按钮（24x24）
+                if (g.hasPin) {
+                    const float pcx = (g.pinRect.left + g.pinRect.right) * 0.5f;
+                    const float pcy = (g.pinRect.top + g.pinRect.bottom) * 0.5f;
+                    const unsigned pinBg =
+                        frame.stripPinned ? (isLight ? 0x3B5BA9u : 0xA8C7FAu) : (isLight ? 0xE2E8F0u : 0x333846u);
+                    const unsigned pinFg = frame.stripPinned ? (isLight ? 0xFFFFFFu : 0x0A315Bu) : textPrimary;
+                    ink->SetColor(ColorF(pinBg));
+                    ink->SetOpacity((isZoneHovered(L"env_pin") ? 1.0f : 0.92f) * opMul);
+                    dc->FillEllipse(Ellipse(Point2F(pcx, pcy), 12.f, 12.f), ink.Get());
+                    ink->SetColor(ColorF(pinFg));
+                    ink->SetOpacity(0.95f * opMul);
+                    dc->FillEllipse(Ellipse(Point2F(pcx, pcy - 2.2f), 3.0f, 3.0f), ink.Get());
+                    dc->DrawLine(Point2F(pcx, pcy + 0.8f), Point2F(pcx, pcy + 5.6f), ink.Get(), 1.6f);
+                }
+            }
+        }
+        ink->SetColor(ColorF(ColorF::White));
+        ink->SetOpacity(1.f);
+    }
+
     // 常驻自由拼接长条（TierS_Strip）渲染：支持 Stacked 双行精致风（高 42）与 Inline 单行极简风（高 34）
     void paintInlineStrip(const Frame& frame, float opacity = 1.f) {
         const auto& card = *frame.activity;
+        if (card.persistent.stripStyle == persistent::StripStyle::PillGrouped && !frame.pillBarLayout.groups.empty()) {
+            paintPillGroupedStrip(frame, opacity);
+            return;
+        }
         const bool inl = (card.persistent.stripStyle == persistent::StripStyle::Inline);
         const float ts = clampTextScale(activeTextScale);
         const float stripH = inl ? 34.f : 42.f;

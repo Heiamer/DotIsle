@@ -1872,6 +1872,31 @@ void Model::publish(bool animate) {
             pcfg.wheelPagingEnabled = po.GetNamedBoolean(L"wheel_paging_enabled", true);
             pcfg.globalClickThrough = po.GetNamedBoolean(L"global_click_through", false);
             pcfg.reducedMotion = po.GetNamedBoolean(L"reduced_motion", false);
+            if (po.HasKey(L"pill_bar") && po.Lookup(L"pill_bar").ValueType() == JsonValueType::Object) {
+                auto pb = po.GetNamedObject(L"pill_bar");
+                pcfg.pillBar.theme = persistent::parsePillBarTheme(field(pb, L"theme", L"auto"));
+                pcfg.pillBar.showMedia = pb.GetNamedBoolean(L"show_media", true);
+                pcfg.pillBar.monetTint = pb.GetNamedBoolean(L"monet_tint", true);
+                pcfg.pillBar.mediaClickTogglePlay = pb.GetNamedBoolean(L"media_click_toggle_play", false);
+                pcfg.pillBar.showCpu = pb.GetNamedBoolean(L"show_cpu", true);
+                pcfg.pillBar.showGpu = pb.GetNamedBoolean(L"show_gpu", true);
+                pcfg.pillBar.showMemory = pb.GetNamedBoolean(L"show_memory", true);
+                pcfg.pillBar.showNetwork = pb.GetNamedBoolean(L"show_network", true);
+                pcfg.pillBar.showClock = pb.GetNamedBoolean(L"show_clock", true);
+                pcfg.pillBar.showWeather = pb.GetNamedBoolean(L"show_weather", true);
+                pcfg.pillBar.showMic = pb.GetNamedBoolean(L"show_mic", true);
+                pcfg.pillBar.showPin = pb.GetNamedBoolean(L"show_pin", true);
+                if (pb.HasKey(L"group_order") && pb.Lookup(L"group_order").ValueType() == JsonValueType::Array) {
+                    auto garr = pb.GetNamedArray(L"group_order");
+                    std::vector<persistent::PillGroupKind> order;
+                    for (uint32_t i = 0; i < garr.Size(); ++i) {
+                        if (garr.GetAt(i).ValueType() == JsonValueType::String) {
+                            order.push_back(persistent::parsePillGroupKind(Text(garr.GetStringAt(i))));
+                        }
+                    }
+                    if (!order.empty()) pcfg.pillBar.groupOrder = std::move(order);
+                }
+            }
             if (po.HasKey(L"widgets") && po.Lookup(L"widgets").ValueType() == JsonValueType::Array) {
                 auto warr = po.GetNamedArray(L"widgets");
                 std::vector<persistent::WidgetEntry> parsed;
@@ -2502,17 +2527,52 @@ void Model::snapshot(const Object& state) {
         Object po;
         po.SetNamedValue(L"mode", str(persistent::modeToString(pc.mode)));
         po.SetNamedValue(L"layout_style", str(persistent::layoutStyleToString(pc.layoutStyle)));
+        po.SetNamedValue(L"strip_style", str(persistent::stripStyleToString(pc.stripStyle)));
         po.SetNamedValue(L"edge_peek_anchor", str(persistent::edgeAnchorToString(pc.edgePeekAnchor)));
         po.SetNamedValue(L"idle_content", str(persistent::idleContentToString(pc.idleContent)));
         po.SetNamedValue(L"idle_clock_format", str(persistent::clockFormatToString(pc.idleClockFormat)));
         po.SetNamedValue(L"strip_max_tiles", num(pc.stripMaxTiles));
         po.SetNamedValue(L"strip_compress_on_media", flag(pc.stripCompressOnMedia));
+        po.SetNamedValue(L"avoid_maximized", flag(pc.avoidMaximized));
+        po.SetNamedValue(L"idle_opacity", num(pc.idleOpacity));
         po.SetNamedValue(L"expand_trigger", str(persistent::expandTriggerToString(pc.expandTrigger)));
         po.SetNamedValue(L"hover_expand_delay_ms", num(pc.hoverExpandDelayMs));
         po.SetNamedValue(L"collapse_delay_ms", num(pc.collapseDelayMs));
         po.SetNamedValue(L"wheel_paging_enabled", flag(pc.wheelPagingEnabled));
         po.SetNamedValue(L"global_click_through", flag(pc.globalClickThrough));
         po.SetNamedValue(L"reduced_motion", flag(pc.reducedMotion));
+        {
+            Object pb;
+            pb.SetNamedValue(L"theme", str(persistent::pillBarThemeToString(pc.pillBar.theme)));
+            pb.SetNamedValue(L"show_media", flag(pc.pillBar.showMedia));
+            pb.SetNamedValue(L"monet_tint", flag(pc.pillBar.monetTint));
+            pb.SetNamedValue(L"media_click_toggle_play", flag(pc.pillBar.mediaClickTogglePlay));
+            pb.SetNamedValue(L"show_cpu", flag(pc.pillBar.showCpu));
+            pb.SetNamedValue(L"show_gpu", flag(pc.pillBar.showGpu));
+            pb.SetNamedValue(L"show_memory", flag(pc.pillBar.showMemory));
+            pb.SetNamedValue(L"show_network", flag(pc.pillBar.showNetwork));
+            pb.SetNamedValue(L"show_clock", flag(pc.pillBar.showClock));
+            pb.SetNamedValue(L"show_weather", flag(pc.pillBar.showWeather));
+            pb.SetNamedValue(L"show_mic", flag(pc.pillBar.showMic));
+            pb.SetNamedValue(L"show_pin", flag(pc.pillBar.showPin));
+            Array ga;
+            for (auto g : pc.pillBar.groupOrder) {
+                ga.Append(str(persistent::pillGroupKindToString(g)));
+            }
+            pb.SetNamedValue(L"group_order", ga);
+            po.SetNamedValue(L"pill_bar", pb);
+        }
+        state.SetNamedValue(L"residentCpu", num(activity->residentCpu));
+        state.SetNamedValue(L"residentCpuFreqGhz", num(activity->residentCpuFreqGhz));
+        state.SetNamedValue(L"residentGpu", num(activity->residentGpu));
+        state.SetNamedValue(L"residentGpuVramGib", num(activity->residentGpuVramGib));
+        state.SetNamedValue(L"residentMem", num(activity->residentMem));
+        state.SetNamedValue(L"residentMemUsedGib", num(activity->residentMemUsedGib));
+        state.SetNamedValue(L"residentNetTxKbps", num(activity->residentNetTxKbps));
+        state.SetNamedValue(L"residentNetRxKbps", num(activity->residentNetRxKbps));
+        state.SetNamedValue(L"residentWeatherTemp", num(activity->residentWeatherTemp));
+        state.SetNamedValue(L"residentMicMuted", flag(activity->residentMicMuted));
+        state.SetNamedValue(L"residentMicInUse", flag(activity->residentMicInUse));
         Array wa;
         for (const auto& w : pc.widgets) {
             Object wi;
@@ -4695,8 +4755,7 @@ void Model::input() {
             } else if (event.command == L"islandCycle")
                 dispatch(event.command, num(event.revision), response);
             else if (event.command == L"stripExpand") {
-                // 常驻长条按格展开：只有带详情卡片的微件（待办提醒 / AI 额度环 / 通知收件箱）会响应；
-                // 其余微件仅作展示，不展开也不劫持当前活动。
+                // 常驻长条按格/子药丸展开：支持方案 A 媒体/遥测/天气时钟及待办/AI 额度/通知收件箱
                 Text target;
                 if (event.id == L"todo")
                     target = L"todos";
@@ -4704,11 +4763,35 @@ void Model::input() {
                     target = L"quota";
                 else if (event.id == L"notifications")
                     target = L"inbox";
+                else if (event.id == L"music" || event.id == L"media")
+                    target = L"music";
+                else if (event.id == L"weather" || event.id == L"clock" || event.id == L"env_clock_weather")
+                    target = L"weather";
+                else if (event.id == L"telemetry" || event.id == L"system_load")
+                    target = L"system";
                 if (target.empty()) continue;
-                if (target != L"inbox" && std::ranges::find(components, target) == components.end()) continue;
+                if (target == L"system") {
+                    if (std::ranges::find(components, L"weather") != components.end()) {
+                        selected = L"weather";
+                    }
+                    enabled = true;
+                    server.tier = 2;
+                    publish(false);
+                    SetEvent(server.wake.get());
+                    continue;
+                }
+                if (target != L"inbox" && target != L"music" &&
+                    std::ranges::find(components, target) == components.end())
+                    continue;
                 selected = target;
                 enabled = true;
                 server.tier = 2;
+                publish(false);
+                SetEvent(server.wake.get());
+            } else if (event.command == L"toggleMicMute") {
+                SystemMetrics mic;
+                if (mic.toggleMicMute()) metrics.micMuted = mic.micMuted;
+                telemetry.requestImmediateMetrics();
                 publish(false);
                 SetEvent(server.wake.get());
             } else if (event.command == L"apiDisplayChoice") {

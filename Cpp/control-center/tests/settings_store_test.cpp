@@ -443,6 +443,68 @@ int main() {
         std::filesystem::remove(oversizedPath, ec);
     }
 
+    // 14. Stage 2 Persistent Mode Plan A lossless persistence & clamping
+    {
+        const std::string perJson = R"json({
+            "IslandKeepVisibleEnabled": true,
+            "persistent": {
+                "mode": "strip",
+                "strip_style": "pill_grouped",
+                "avoid_maximized": true,
+                "idle_opacity": 120,
+                "unknown_persistent_flag": 42,
+                "widgets": [{"id": "clock", "enabled": true}],
+                "pill_bar": {
+                    "theme": "light",
+                    "show_media": true,
+                    "monet_tint": false,
+                    "media_click_toggle_play": true,
+                    "show_cpu": true,
+                    "show_gpu": false,
+                    "show_memory": true,
+                    "show_network": false,
+                    "show_clock": true,
+                    "show_weather": true,
+                    "show_mic": true,
+                    "show_pin": false,
+                    "group_order": ["env", "env", "media"],
+                    "future_pill_field": "preserve-me"
+                }
+            }
+        })json";
+        SettingsStore perStore;
+        CC_CHECK(perStore.loadFromJson(perJson));
+        const auto& p = perStore.settings().persistent;
+        CC_CHECK(p.enabled);
+        CC_CHECK(p.stripStyle == "pill_grouped");
+        CC_CHECK(p.pillTheme == "light");
+        CC_CHECK(p.avoidMaximized);
+        CC_CHECK(p.idleOpacity == 100); // clamped from 120
+        CC_CHECK(!p.monetTint);
+        CC_CHECK(p.mediaClickTogglePlay);
+        CC_CHECK(!p.showGpu);
+        CC_CHECK(!p.showNetwork);
+        CC_CHECK(!p.showPin);
+        CC_CHECK(p.groupOrder.size() == 3);
+        CC_CHECK(p.groupOrder[0] == "env");
+        CC_CHECK(p.groupOrder[1] == "media");
+        CC_CHECK(p.groupOrder[2] == "telemetry");
+
+        // Mutate & round-trip: unknown keys and legacy widgets array must survive
+        perStore.settings().persistent.showGpu = true;
+        const std::string dumped = perStore.toJsonString(false);
+        auto reparsed = parseJson(dumped);
+        CC_CHECK(reparsed.has_value());
+        const auto* po = reparsed->find("persistent");
+        CC_CHECK(po && po->isObject());
+        CC_CHECK(po->find("unknown_persistent_flag")->asNumber() == 42.0);
+        CC_CHECK(po->find("widgets") && po->find("widgets")->isArray() && po->find("widgets")->asArray().size() == 1);
+        const auto* pb = po->find("pill_bar");
+        CC_CHECK(pb && pb->isObject());
+        CC_CHECK(pb->find("show_gpu")->asBool());
+        CC_CHECK(pb->find("future_pill_field")->asString() == "preserve-me");
+    }
+
     std::cout << "settings_store_test PASSED\n";
     return 0;
 }

@@ -758,6 +758,102 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         emitSetting("HideWhenPaused", s.hideWhenPaused);
         return true;
     }
+
+    // Stage 2: Persistent Mode Plan A (M3E Pill-Capsule Grouped Bar) controls
+    auto commitPersistent = [&]() {
+        s.persistent.clamp();
+        state_.store.syncToRaw();
+        emitExtensionCommand("updatePersistent", s.persistent.toJson());
+        return true;
+    };
+    if (item.id == "sw_persistent_enabled") {
+        s.persistent.enabled = !s.persistent.enabled;
+        s.persistent.mode = s.persistent.enabled ? "strip" : "active_only";
+        return commitPersistent();
+    }
+    if (item.id == "seg_persistent_style" && !item.options.empty()) {
+        static constexpr std::string_view kStyles[3] = {"pill_grouped", "stacked", "compact_line"};
+        const int idx = std::clamp(connectedSegmentIndexAtX(item.rect, item.options.size(), clickX), 0, 2);
+        const std::string next(kStyles[idx]);
+        if (s.persistent.stripStyle != next) {
+            s.persistent.stripStyle = next;
+            return commitPersistent();
+        }
+        return false;
+    }
+    if (item.id == "seg_persistent_theme" && !item.options.empty()) {
+        static constexpr std::string_view kThemes[3] = {"auto", "dark", "light"};
+        const int idx = std::clamp(connectedSegmentIndexAtX(item.rect, item.options.size(), clickX), 0, 2);
+        const std::string next(kThemes[idx]);
+        if (s.persistent.pillTheme != next) {
+            s.persistent.pillTheme = next;
+            return commitPersistent();
+        }
+        return false;
+    }
+    if (item.id == "seg_pill_order" && !item.options.empty()) {
+        const int idx = std::clamp(connectedSegmentIndexAtX(item.rect, item.options.size(), clickX), 0, 2);
+        std::vector<std::string> nextOrder;
+        if (idx == 0)
+            nextOrder = {"media", "telemetry", "env"};
+        else if (idx == 1)
+            nextOrder = {"telemetry", "media", "env"};
+        else
+            nextOrder = {"env", "telemetry", "media"};
+        if (s.persistent.groupOrder != nextOrder) {
+            s.persistent.groupOrder = std::move(nextOrder);
+            return commitPersistent();
+        }
+        return false;
+    }
+    if (item.id == "sw_pill_media") {
+        s.persistent.showMedia = !s.persistent.showMedia;
+        return commitPersistent();
+    }
+    if (item.id == "sw_pill_monet") {
+        s.persistent.monetTint = !s.persistent.monetTint;
+        return commitPersistent();
+    }
+    if (item.id == "sw_pill_media_play_click") {
+        s.persistent.mediaClickTogglePlay = !s.persistent.mediaClickTogglePlay;
+        return commitPersistent();
+    }
+    if (item.id == "sw_pill_cpu") {
+        s.persistent.showCpu = !s.persistent.showCpu;
+        return commitPersistent();
+    }
+    if (item.id == "sw_pill_gpu") {
+        s.persistent.showGpu = !s.persistent.showGpu;
+        return commitPersistent();
+    }
+    if (item.id == "sw_pill_memory") {
+        s.persistent.showMemory = !s.persistent.showMemory;
+        return commitPersistent();
+    }
+    if (item.id == "sw_pill_network") {
+        s.persistent.showNetwork = !s.persistent.showNetwork;
+        return commitPersistent();
+    }
+    if (item.id == "sw_pill_clock") {
+        s.persistent.showClock = !s.persistent.showClock;
+        return commitPersistent();
+    }
+    if (item.id == "sw_pill_weather") {
+        s.persistent.showWeather = !s.persistent.showWeather;
+        return commitPersistent();
+    }
+    if (item.id == "sw_pill_mic") {
+        s.persistent.showMic = !s.persistent.showMic;
+        return commitPersistent();
+    }
+    if (item.id == "sw_pill_pin") {
+        s.persistent.showPin = !s.persistent.showPin;
+        return commitPersistent();
+    }
+    if (item.id == "sw_pill_avoid_max") {
+        s.persistent.avoidMaximized = !s.persistent.avoidMaximized;
+        return commitPersistent();
+    }
     if (item.id == "sw_translation") {
         s.translation = !s.translation;
         emitSetting("Translation", s.translation);

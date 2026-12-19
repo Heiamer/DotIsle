@@ -651,6 +651,68 @@ int main() {
         CC_CHECK(fresh.renderHealth.logPath == R"(C:\Users\DotIsle\render.log)");
     }
 
+    // Stage 2: Persistent Mode Plan A IPC encoding & live telemetry snapshot parsing
+    {
+        PersistentBarSettings cfg{};
+        cfg.enabled = true;
+        cfg.stripStyle = "pill_grouped";
+        cfg.pillTheme = "dark";
+        cfg.monetTint = true;
+        cfg.showGpu = false;
+        cfg.groupOrder = {"telemetry", "media", "env"};
+
+        const std::string req = encodeUpdatePersistentRequest(cfg);
+        auto parsed = parseJson(req);
+        CC_CHECK(parsed && parsed->isObject());
+        CC_CHECK(parsed->find("version")->asNumber() == 1.0);
+        CC_CHECK(parsed->find("command")->asString() == "updatePersistent");
+        const auto* val = parsed->find("value");
+        CC_CHECK(val && val->isObject());
+        CC_CHECK(val->find("mode")->asString() == "strip");
+        CC_CHECK(val->find("strip_style")->asString() == "pill_grouped");
+        const auto* pb = val->find("pill_bar");
+        CC_CHECK(pb && pb->isObject());
+        CC_CHECK(pb->find("theme")->asString() == "dark");
+        CC_CHECK(!pb->find("show_gpu")->asBool());
+
+        const std::string snapJson = R"json({
+            "success": true,
+            "residentCpu": 48.5,
+            "residentCpuFreqGhz": 4.2,
+            "residentGpu": 62.0,
+            "residentGpuVramGib": 7.1,
+            "residentMem": 71.0,
+            "residentMemUsedGib": 22.8,
+            "residentNetTxKbps": 256.0,
+            "residentNetRxKbps": 2048.0,
+            "residentWeatherTemp": 26.0,
+            "residentMicMuted": true,
+            "residentMicInUse": true,
+            "persistent": {
+                "mode": "strip",
+                "strip_style": "pill_grouped",
+                "pill_bar": {
+                    "theme": "light",
+                    "show_mic": true,
+                    "group_order": ["env", "telemetry", "media"]
+                }
+            }
+        })json";
+        auto snapVal = parseJson(snapJson);
+        CC_CHECK(snapVal.has_value());
+        IslandLiveSnapshot live{};
+        SettingsStore store{};
+        applyStateSnapshot(*snapVal, live, store);
+        CC_CHECK(live.residentCpu == 48.5);
+        CC_CHECK(live.residentGpu == 62.0);
+        CC_CHECK(live.residentMem == 71.0);
+        CC_CHECK(live.residentWeatherTemp == 26.0);
+        CC_CHECK(live.residentMicMuted);
+        CC_CHECK(live.residentMicInUse);
+        CC_CHECK(store.settings().persistent.pillTheme == "light");
+        CC_CHECK(store.settings().persistent.groupOrder[0] == "env");
+    }
+
     std::cout << "ipc_protocol_test PASSED\n";
     return 0;
 }

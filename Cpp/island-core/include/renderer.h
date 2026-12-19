@@ -67,6 +67,9 @@ struct Frame {
     std::vector<persistent::StripTile> stripTiles;
     int stripOverflowCount = 0;
     int stripHoverTile = -1;
+    persistent::PillBarLayout pillBarLayout;
+    int pillHoverGroup = -1;
+    int pillHoverZone = -1;
     bool stripPinned = false;
     float stripOpacity = 1.f;
     int pagerIndex = 0, pagerTotal = 0;

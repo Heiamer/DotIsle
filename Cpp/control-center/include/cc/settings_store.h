@@ -16,6 +16,32 @@ namespace dotisle::cc {
 
 inline constexpr std::size_t kMaxSettingsFileBytes = 4u * 1024u * 1024u; // 4 MiB
 
+struct PersistentBarSettings {
+    bool enabled = true;
+    std::string mode = "strip";              // "active_only", "strip", "compact_idle", "edge_peek"
+    std::string stripStyle = "pill_grouped"; // "pill_grouped", "stacked", "compact_line"
+    std::string pillTheme = "auto";          // "auto", "dark", "light"
+    bool showMedia = true;
+    bool monetTint = true;
+    bool mediaClickTogglePlay = false;
+    bool showCpu = true;
+    bool showGpu = true;
+    bool showMemory = true;
+    bool showNetwork = true;
+    bool showClock = true;
+    bool showWeather = true;
+    bool showMic = true;
+    bool showPin = true;
+    bool compressOnMedia = false;
+    bool avoidMaximized = false;
+    int idleOpacity = 55; // 20..100
+    std::vector<std::string> groupOrder{"media", "telemetry", "env"};
+
+    void clamp();
+    [[nodiscard]] JsonValue toJson() const;
+    [[nodiscard]] static PersistentBarSettings fromJson(const JsonValue& obj, const PersistentBarSettings& fallback);
+};
+
 struct IslandSettings {
     // Core Island visibility & interaction
     bool alwaysOnTop = true;
@@ -123,6 +149,9 @@ struct IslandSettings {
 
     // Step 7: External Calendar & Todo Sync (ICS / CalDAV)
     CalendarSyncSettings calendarSync{};
+
+    // Stage 2: Persistent Mode Plan A (M3E Pill-Capsule Grouped Bar)
+    PersistentBarSettings persistent{};
 };
 
 class SettingsStore {

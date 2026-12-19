@@ -557,6 +557,238 @@ void emitLiveIslandPreview(std::ostringstream& out, const Rect& stage, const Con
             << "\"/>\n";
         out << "<rect x=\"" << fmtF(pbX) << "\" y=\"" << fmtF(pbY) << "\" width=\"" << fmtF(pbW * prog)
             << "\" height=\"5\" rx=\"2.5\" fill=\"url(#accentGrad)\"/>\n";
+    } else if (s.persistent.enabled && s.persistent.stripStyle == "pill_grouped") {
+        // Stage 2: Persistent Mode Plan A — 42px M3E Pill-Capsule Grouped Bar live preview
+        const auto& pb = s.persistent;
+        const bool pillDark =
+            (pb.pillTheme == "dark")
+                ? true
+                : ((pb.pillTheme == "light") ? false : (theme.mode == ThemeMode::Dark || !isLightMat));
+        const std::string outerFill = pillDark ? "rgba(27,29,36,0.92)" : "rgba(255,255,255,0.90)";
+        const std::string outerStroke = pillDark ? "rgba(255,255,255,0.14)" : "rgba(15,23,42,0.11)";
+        const std::string subFill = pillDark ? "rgba(255,255,255,0.068)" : "rgba(15,23,42,0.048)";
+        const std::string subBorder = pillDark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.07)";
+        const std::string mediaFill =
+            pb.monetTint ? (pillDark ? "rgba(46,58,89,0.78)" : "rgba(232,238,255,0.94)") : subFill;
+        const std::string mediaStroke =
+            pb.monetTint ? (pillDark ? "rgba(168,199,250,0.22)" : "rgba(37,99,235,0.18)") : subBorder;
+        const std::string fgPri = pillDark ? "#F3F4F6" : "#111827";
+        const std::string fgSec = pillDark ? "#9CA3AF" : "#4B5563";
+        const std::string ringTrack = pillDark ? "rgba(255,255,255,0.13)" : "rgba(15,23,42,0.12)";
+        const std::string cCol = pillDark ? "#22D3EE" : "#0891B2";
+        const std::string gCol = pillDark ? "#818CF8" : "#4F46E5";
+        const std::string mCol = pillDark ? "#60A5FA" : "#3B5BA9";
+
+        const bool hasTelemetry = (pb.showCpu || pb.showGpu || pb.showMemory || pb.showNetwork);
+        const bool hasEnv = (pb.showClock || pb.showWeather || pb.showMic || pb.showPin);
+
+        struct PillGrp {
+            std::string kind;
+            float w = 0.0f;
+        };
+        std::vector<PillGrp> groups;
+        for (const auto& g : pb.groupOrder) {
+            if (g == "media" && pb.showMedia) {
+                groups.push_back({"media", 196.0f});
+            } else if (g == "telemetry" && hasTelemetry) {
+                float tw = 16.0f;
+                int cnt = 0;
+                if (pb.showCpu) {
+                    tw += 60.0f;
+                    ++cnt;
+                }
+                if (pb.showGpu) {
+                    tw += 60.0f;
+                    ++cnt;
+                }
+                if (pb.showMemory) {
+                    tw += 60.0f;
+                    ++cnt;
+                }
+                if (pb.showNetwork) {
+                    tw += 58.0f;
+                    ++cnt;
+                }
+                if (cnt > 1) tw += static_cast<float>(cnt - 1) * 7.0f;
+                groups.push_back({"telemetry", tw});
+            } else if (g == "env" && hasEnv) {
+                float ew = 16.0f;
+                int cnt = 0;
+                if (pb.showClock) {
+                    ew += 40.0f;
+                    ++cnt;
+                }
+                if (pb.showWeather) {
+                    ew += 32.0f;
+                    ++cnt;
+                }
+                if (pb.showMic) {
+                    ew += 24.0f;
+                    ++cnt;
+                }
+                if (pb.showPin) {
+                    ew += 24.0f;
+                    ++cnt;
+                }
+                if (cnt > 1) ew += static_cast<float>(cnt - 1) * 6.0f;
+                groups.push_back({"env", ew});
+            }
+        }
+        if (groups.empty()) {
+            groups.push_back({"env", 96.0f});
+        }
+
+        const float outerH = 42.0f;
+        const float subH = 34.0f;
+        const float gap = 6.0f;
+        const float padX = 5.0f;
+        float naturalW = padX * 2.0f;
+        for (std::size_t i = 0; i < groups.size(); ++i) {
+            naturalW += groups[i].w;
+            if (i + 1 < groups.size()) naturalW += gap;
+        }
+        const float maxW = std::max(240.0f, stage.w - 32.0f);
+        const float scale = (naturalW > maxW) ? (maxW / naturalW) : 1.0f;
+        const float drawW = naturalW * scale;
+        const float ox = stage.x + (stage.w - drawW) * 0.5f;
+        const float oy = stage.y + (stage.h - outerH * scale) * 0.5f + 2.0f;
+
+        out << "<g id=\"preview_pill_grouped_bar\" transform=\"translate(" << fmtF(ox) << "," << fmtF(oy) << ") scale("
+            << fmtF(scale) << ")\">\n";
+        out << "<ellipse cx=\"" << fmtF(naturalW * 0.5f) << "\" cy=\"" << fmtF(outerH * 0.5f + 9.0f) << "\" rx=\""
+            << fmtF(naturalW * 0.44f) << "\" ry=\"18\" fill=\"rgba(37,123,255,0.14)\" filter=\"url(#softBlur)\"/>\n";
+        out << "<rect x=\"0\" y=\"0\" width=\"" << fmtF(naturalW) << "\" height=\"" << fmtF(outerH)
+            << "\" rx=\"21\" fill=\"" << outerFill << "\" stroke=\"" << outerStroke
+            << "\" stroke-width=\"1\" filter=\"url(#islandShadow)\"/>\n";
+
+        float gx = padX;
+        const float gy = 4.0f;
+        for (const auto& grp : groups) {
+            if (grp.kind == "media") {
+                out << "<rect x=\"" << fmtF(gx) << "\" y=\"" << fmtF(gy) << "\" width=\"" << fmtF(grp.w)
+                    << "\" height=\"" << fmtF(subH) << "\" rx=\"15\" fill=\"" << mediaFill << "\" stroke=\""
+                    << mediaStroke << "\" stroke-width=\"0.9\"/>\n";
+                // 24x24 album art
+                out << "<rect x=\"" << fmtF(gx + 6.0f) << "\" y=\"" << fmtF(gy + 5.0f)
+                    << "\" width=\"24\" height=\"24\" rx=\"8\" fill=\"url(#albumGrad)\"/>\n";
+                out << "<circle cx=\"" << fmtF(gx + 18.0f) << "\" cy=\"" << fmtF(gy + 17.0f)
+                    << "\" r=\"4\" fill=\"rgba(255,255,255,0.88)\"/>\n";
+                const std::string mediaLabel =
+                    !state.live.title.empty() ? state.live.title : std::string("稻香 · 周杰伦");
+                auto truncUtf8 = [](std::string_view sv, std::size_t maxChars) {
+                    std::size_t chars = 0;
+                    std::size_t i = 0;
+                    while (i < sv.size() && chars < maxChars) {
+                        const unsigned char c = static_cast<unsigned char>(sv[i]);
+                        std::size_t step = 1;
+                        if ((c & 0xE0u) == 0xC0u)
+                            step = 2;
+                        else if ((c & 0xF0u) == 0xE0u)
+                            step = 3;
+                        else if ((c & 0xF8u) == 0xF0u)
+                            step = 4;
+                        if (i + step > sv.size()) break;
+                        i += step;
+                        ++chars;
+                    }
+                    return std::string(sv.substr(0, i));
+                };
+                out << "<text x=\"" << fmtF(gx + 36.0f) << "\" y=\"" << fmtF(gy + 21.0f)
+                    << "\" font-size=\"11.5\" font-weight=\"600\" fill=\"" << fgPri << "\">"
+                    << xmlEscape(truncUtf8(mediaLabel, 10)) << "</text>\n";
+                const float eqX = gx + grp.w - 28.0f;
+                const float eqH[4] = {7.0f, 13.0f, 9.5f, 12.0f};
+                for (int i = 0; i < 4; ++i) {
+                    out << "<rect x=\"" << fmtF(eqX + static_cast<float>(i) * 4.5f) << "\" y=\""
+                        << fmtF(gy + (subH - eqH[i]) * 0.5f) << "\" width=\"2.4\" height=\"" << fmtF(eqH[i])
+                        << "\" rx=\"1.2\" fill=\"" << (pillDark ? "#A8C7FA" : "#2563EB") << "\"/>\n";
+                }
+            } else if (grp.kind == "telemetry") {
+                out << "<rect x=\"" << fmtF(gx) << "\" y=\"" << fmtF(gy) << "\" width=\"" << fmtF(grp.w)
+                    << "\" height=\"" << fmtF(subH) << "\" rx=\"15\" fill=\"" << subFill << "\" stroke=\"" << subBorder
+                    << "\" stroke-width=\"0.9\"/>\n";
+                float cx = gx + 8.0f;
+                auto emitRingMetric = [&](const char* letter, int pct, const std::string& subTxt,
+                                          const std::string& col) {
+                    const float r = 7.5f;
+                    const float circ = 47.12f;
+                    const float dash = circ * std::clamp(static_cast<float>(pct) / 100.0f, 0.05f, 1.0f);
+                    const float rcx = cx + 9.0f;
+                    const float rcy = gy + 17.0f;
+                    out << "<circle cx=\"" << fmtF(rcx) << "\" cy=\"" << fmtF(rcy) << "\" r=\"" << fmtF(r)
+                        << "\" fill=\"none\" stroke=\"" << ringTrack << "\" stroke-width=\"2.2\"/>\n";
+                    out << "<circle cx=\"" << fmtF(rcx) << "\" cy=\"" << fmtF(rcy) << "\" r=\"" << fmtF(r)
+                        << "\" fill=\"none\" stroke=\"" << col << "\" stroke-width=\"2.2\" stroke-dasharray=\""
+                        << fmtF(dash) << " " << fmtF(circ) << "\" stroke-linecap=\"round\" transform=\"rotate(-90 "
+                        << fmtF(rcx) << " " << fmtF(rcy) << ")\"/>\n";
+                    out << "<text x=\"" << fmtF(rcx) << "\" y=\"" << fmtF(rcy + 3.0f)
+                        << "\" text-anchor=\"middle\" font-size=\"8\" font-weight=\"700\" fill=\"" << col << "\">"
+                        << letter << "</text>\n";
+                    out << "<text class=\"tnum\" x=\"" << fmtF(cx + 21.0f) << "\" y=\"" << fmtF(gy + 15.0f)
+                        << "\" font-size=\"10.5\" font-weight=\"700\" fill=\"" << fgPri << "\">" << pct << "%</text>\n";
+                    out << "<text class=\"tnum\" x=\"" << fmtF(cx + 21.0f) << "\" y=\"" << fmtF(gy + 25.5f)
+                        << "\" font-size=\"8.2\" fill=\"" << fgSec << "\">" << xmlEscape(subTxt) << "</text>\n";
+                    cx += 67.0f;
+                };
+                if (pb.showCpu) {
+                    emitRingMetric("C", static_cast<int>(std::lround(state.live.residentCpu)), "3.8G", cCol);
+                }
+                if (pb.showGpu) {
+                    emitRingMetric("G", static_cast<int>(std::lround(state.live.residentGpu)), "5.4G", gCol);
+                }
+                if (pb.showMemory) {
+                    emitRingMetric("M", static_cast<int>(std::lround(state.live.residentMem)), "20.5G", mCol);
+                }
+                if (pb.showNetwork) {
+                    out << "<text class=\"tnum\" x=\"" << fmtF(cx) << "\" y=\"" << fmtF(gy + 15.0f)
+                        << "\" font-size=\"8.8\" font-weight=\"600\" fill=\"" << cCol << "\">↑128K</text>\n";
+                    out << "<text class=\"tnum\" x=\"" << fmtF(cx) << "\" y=\"" << fmtF(gy + 25.5f)
+                        << "\" font-size=\"8.8\" font-weight=\"600\" fill=\"" << gCol << "\">↓1.4M</text>\n";
+                }
+            } else if (grp.kind == "env") {
+                out << "<rect x=\"" << fmtF(gx) << "\" y=\"" << fmtF(gy) << "\" width=\"" << fmtF(grp.w)
+                    << "\" height=\"" << fmtF(subH) << "\" rx=\"15\" fill=\"" << subFill << "\" stroke=\"" << subBorder
+                    << "\" stroke-width=\"0.9\"/>\n";
+                float ex = gx + 8.0f;
+                if (pb.showClock) {
+                    out << "<text class=\"tnum\" x=\"" << fmtF(ex) << "\" y=\"" << fmtF(gy + 21.0f)
+                        << "\" font-size=\"11.5\" font-weight=\"700\" fill=\"" << fgPri << "\">21:08</text>\n";
+                    ex += 46.0f;
+                }
+                if (pb.showWeather) {
+                    out << "<text class=\"tnum\" x=\"" << fmtF(ex) << "\" y=\"" << fmtF(gy + 21.0f)
+                        << "\" font-size=\"11\" font-weight=\"600\" fill=\"" << fgSec << "\">"
+                        << static_cast<int>(std::lround(state.live.residentWeatherTemp)) << "°</text>\n";
+                    ex += 36.0f;
+                }
+                if (pb.showMic) {
+                    const std::string micBg = state.live.residentMicMuted
+                                                  ? "rgba(239,68,68,0.22)"
+                                                  : (pillDark ? "rgba(255,255,255,0.10)" : "rgba(15,23,42,0.08)");
+                    const std::string micFg = state.live.residentMicMuted ? "#F87171" : fgPri;
+                    out << "<circle cx=\"" << fmtF(ex + 12.0f) << "\" cy=\"" << fmtF(gy + 17.0f)
+                        << "\" r=\"12\" fill=\"" << micBg << "\"/>\n";
+                    out << "<rect x=\"" << fmtF(ex + 9.5f) << "\" y=\"" << fmtF(gy + 11.5f)
+                        << "\" width=\"5\" height=\"8\" rx=\"2.5\" fill=\"" << micFg << "\"/>\n";
+                    out << "<line x1=\"" << fmtF(ex + 12.0f) << "\" y1=\"" << fmtF(gy + 20.5f) << "\" x2=\""
+                        << fmtF(ex + 12.0f) << "\" y2=\"" << fmtF(gy + 23.0f) << "\" stroke=\"" << micFg
+                        << "\" stroke-width=\"1.4\"/>\n";
+                    ex += 30.0f;
+                }
+                if (pb.showPin) {
+                    out << "<circle cx=\"" << fmtF(ex + 12.0f) << "\" cy=\"" << fmtF(gy + 17.0f)
+                        << "\" r=\"12\" fill=\"" << (pillDark ? "rgba(168,199,250,0.22)" : "rgba(37,99,235,0.14)")
+                        << "\"/>\n";
+                    out << "<circle cx=\"" << fmtF(ex + 12.0f) << "\" cy=\"" << fmtF(gy + 15.5f) << "\" r=\"3\" fill=\""
+                        << (pillDark ? "#A8C7FA" : "#2563EB") << "\"/>\n";
+                    out << "<line x1=\"" << fmtF(ex + 12.0f) << "\" y1=\"" << fmtF(gy + 18.5f) << "\" x2=\""
+                        << fmtF(ex + 12.0f) << "\" y2=\"" << fmtF(gy + 22.5f) << "\" stroke=\""
+                        << (pillDark ? "#A8C7FA" : "#2563EB") << "\" stroke-width=\"1.5\"/>\n";
+                }
+            }
+            gx += grp.w + gap;
+        }
+        out << "</g>\n";
     } else {
         // Sleek Dynamic Island Capsule Preview (reacting to CompactWidth & CapsuleCornerRadius)
         const float iw =
