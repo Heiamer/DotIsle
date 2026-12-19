@@ -9,16 +9,19 @@ struct Shortcut {
 };
 
 class QuickBinding {
+    int baseId = 80;
     int registered = 0;
     Shortcut shortcut;
 public:
-    QuickBinding() = default;
+    explicit QuickBinding(int idBase = 80) : baseId(idBase) {}
     QuickBinding(const QuickBinding&) = delete;
     QuickBinding& operator=(const QuickBinding&) = delete;
     ~QuickBinding();
     void change(Shortcut next);
+    bool match(const MSG& message) const;
     bool pressed();
     bool active() const { return registered!=0; }
+    const std::wstring& label() const { return shortcut.label; }
 };
 
 class QuickDialog {

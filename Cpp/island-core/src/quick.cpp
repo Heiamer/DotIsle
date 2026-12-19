@@ -48,19 +48,23 @@ QuickBinding::~QuickBinding() {
 
 void QuickBinding::change(Shortcut next) {
     if (shortcut.label==next.label) return;
-    int id = next.key ? (registered==80 ? 81 : 80) : 0;
+    int id = next.key ? (registered==baseId ? baseId+1 : baseId) : 0;
     if (id) require(RegisterHotKey(nullptr,id,next.modifiers|MOD_NOREPEAT,next.key)!=FALSE,L"全局快捷键已占用或不可用");
     if (registered) UnregisterHotKey(nullptr,registered);
     registered = id;
     shortcut = std::move(next);
 }
 
+bool QuickBinding::match(const MSG& message) const {
+    return registered && message.wParam==static_cast<WPARAM>(registered) && HIWORD(message.lParam)==shortcut.key &&
+        (static_cast<UINT>(LOWORD(message.lParam))&~static_cast<UINT>(MOD_NOREPEAT))==shortcut.modifiers;
+}
+
 bool QuickBinding::pressed() {
     MSG message{};
     bool hit = false;
     while (PeekMessageW(&message,HWND(-1),WM_HOTKEY,WM_HOTKEY,PM_REMOVE)) {
-        if (registered && message.wParam==static_cast<WPARAM>(registered) && HIWORD(message.lParam)==shortcut.key &&
-            (static_cast<UINT>(LOWORD(message.lParam))&~static_cast<UINT>(MOD_NOREPEAT))==shortcut.modifiers) hit = true;
+        if (match(message)) hit = true;
     }
     return hit;
 }

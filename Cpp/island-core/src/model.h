@@ -11,6 +11,7 @@
 #include "ai_quota.h"
 #include "updater.h"
 #include "weather.h"
+#include "clipboard.h"
 #include <map>
 
 namespace island {
@@ -35,7 +36,11 @@ private:
     Notifications notifications;
     DeviceWatch devices;
     Sounds sounds;
-    QuickBinding binding;
+    QuickBinding binding{80};
+    QuickBinding clipboardBinding{82};
+    ClipboardHistory clipboard;
+    Text clipboardHotkeyError;
+    bool dirtyClipboardPins = false;
     AiQuotaMonitor quotaMonitor;
     UpdaterService updater;
     struct Delivery { unsigned sequence; Text kind; Activity card; bool record; };
@@ -98,6 +103,9 @@ private:
     double pendingId = 0, generation = 0;
     ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0;
     void publish(bool animate = false);
+    void applyClipboardPolicy();
+    void saveClipboardPins();
+    void drainClipboardCaptured();
     void refreshDisplays();
     void rememberPosition();
     bool configure(View command,const Object& value);

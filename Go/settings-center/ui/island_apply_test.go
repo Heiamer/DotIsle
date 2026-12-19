@@ -42,8 +42,11 @@ func TestIslandApply60NativeAcknowledged(t *testing.T) {
 	if _, ok := sent["MotionGap"]; ok {
 		t.Fatal("top-gap setting must not write the morph gap")
 	}
-	if sent["IslandTopGap"] != 12.0 || sent["IslandDualSatellite"] != true || len(sent["IslandModuleOrder"].([]string)) != 5 {
+	if sent["IslandTopGap"] != 12.0 || sent["IslandDualSatellite"] != true || len(sent["IslandModuleOrder"].([]string)) != 6 {
 		t.Fatalf("native top gap, dual mode or order was not submitted: %#v", sent)
+	}
+	if sent["ClipboardEnabled"] != true {
+		t.Fatalf("ClipboardEnabled = %#v, want true", sent["ClipboardEnabled"])
 	}
 	if sent["MotionRadius"] != float64(38) {
 		t.Fatalf("MotionRadius = %#v, want 38", sent["MotionRadius"])
