@@ -8,6 +8,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"time"
 
@@ -159,7 +160,9 @@ func main() {
 		// Closing the last MyGo window must not stop active background work.
 		mygo.App.OnWindowAllClosed(func() {})
 		if !*warm {
-			app.StartSignature()
+			if _, err := os.Stat(filepath.Join(data, "settings.json")); err == nil {
+				app.StartSignature()
+			}
 			center.show()
 		}
 		// Window creation also overlaps the pipe read. Install any ready packet

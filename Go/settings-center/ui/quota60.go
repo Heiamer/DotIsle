@@ -30,9 +30,9 @@ func (a *App) quotaHeader60(c *ui.Context, t *tokens60, right float32) {
 		Children(func() {
 			icon60(c, "search", 11, 7.5, 15, t.muted)
 			placeholder := fmt.Sprintf("搜索 %d 个来源…", len(quotaList60(state, "catalog")))
-			ui.TextInputBase(c, &a.quotaSearch60).Absolute().Left(32).Top(6).Width(searchW-42).Height(18).FixedLineHeight(18).
+			MinHitTarget(ui.TextInputBase(c, &a.quotaSearch60).Absolute().Left(32).Top(0).Width(searchW-42).Height(30).FixedLineHeight(18).
 				Font(UIFont).FontSize(12).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).
-				Placeholder(placeholder).Label("搜索 AI 额度来源")
+				Placeholder(placeholder).Label("搜索 AI 额度来源"))
 		})
 	Button60(c, t, "添加来源", right-addW, sy, addW, 30, "添加来源", "add", 0, true, func() {
 		a.quotaSources.open = true

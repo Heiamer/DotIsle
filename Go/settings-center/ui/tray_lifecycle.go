@@ -17,7 +17,7 @@ func (a *App) CanIdleExit() bool {
 	}
 	if a.todoDialog || a.showQuickReminder || a.showRuleDialog || a.picker != nil || a.fontPicker != nil ||
 		a.widgetEditor != nil || a.overviewEditor != nil || a.updateNotes != nil ||
-		a.updateReviewLoading || a.updateDownloading || a.islandApplying || a.quotaRefreshing ||
+		a.updateReviewLoading || a.updateDownloading || a.quotaRefreshing ||
 		a.overview.edit || focusDialog.kind != fdNone ||
 		(a.cityPrompt != nil && a.cityPrompt.text != "") {
 		return false

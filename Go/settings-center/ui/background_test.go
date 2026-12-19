@@ -325,8 +325,8 @@ func TestApplyPacketRoutesPendingPage(t *testing.T) {
 	a.Page = PageHome
 	// native_sync.rs: every snapshot that carries pendingPage navigates once.
 	a.ApplyPacket(map[string]any{"pendingPage": "island"}, true, "")
-	if a.Page != PageSettings || a.SettingsTab != TabIslandFirst {
-		t.Fatalf("pendingPage=island routed to page %d tab %d", a.Page, a.SettingsTab)
+	if a.Page != PageIsland60 || a.islandSection60 != islandSectionOverview {
+		t.Fatalf("pendingPage=island routed to page %d section %d", a.Page, a.islandSection60)
 	}
 	// The same request must not fight a later manual navigation.
 	a.Page = PageTodos

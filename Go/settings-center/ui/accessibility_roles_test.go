@@ -80,7 +80,7 @@ func TestShell60SemanticRolesAndCaptions(t *testing.T) {
 	if !ok {
 		t.Fatal("missing RoleSwitch for 全屏应用自动隐藏")
 	}
-	wantChecked := a.islandDraft.hideFullscreen
+	wantChecked := a.readIslandNative60().hideFullscreen
 	if before.Checked != wantChecked {
 		t.Fatalf("全屏应用自动隐藏 checked = %v, want %v", before.Checked, wantChecked)
 	}
