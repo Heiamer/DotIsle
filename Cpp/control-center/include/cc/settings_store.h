@@ -1,9 +1,11 @@
 #pragma once
 
 #include "cc/json.h"
+#include "cc/widget_catalog.h"
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace dotisle::cc {
 
@@ -32,6 +34,10 @@ struct IslandSettings {
 
     // Control Center appearance
     std::string settingsTheme = "Light";       // "Light", "Dark", "System"
+
+    // Desktop Widgets (Phase 2)
+    bool widgetSystemEnabled = true;
+    std::vector<DesktopWidgetItem> desktopWidgets{};
 };
 
 class SettingsStore {

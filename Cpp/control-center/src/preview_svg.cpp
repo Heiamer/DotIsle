@@ -339,6 +339,119 @@ void emitLiveIslandPreview(
     }
 }
 
+void emitWidgetArchetypeThumb(
+    std::ostringstream& out,
+    const Rect& box,
+    WidgetPreviewArchetype archetype,
+    bool active,
+    const ThemeTokens& theme) {
+    const float rad = std::min(13.0f, box.w * 0.28f);
+    const std::string bg = active
+                               ? "url(#accentGrad)"
+                               : (theme.mode == ThemeMode::Light ? "rgba(236,243,254,0.92)" : "rgba(32,43,66,0.92)");
+    const Color fg = active ? theme.inkOnAccent : theme.accentSolid;
+    const Color fgSoft = active ? Color::fromHex(0xFFFFFF, 0.42f) : theme.accentSolid.withAlpha(0.28f);
+
+    out << "<path d=\"" << squircleSvgPath(box.x, box.y, box.w, box.h, rad) << "\" fill=\"" << bg << "\"/>\n";
+    if (!active) {
+        out << "<path d=\"" << squircleSvgPath(box.x, box.y, box.w, box.h, rad)
+            << "\" fill=\"none\" stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"0.9\"/>\n";
+    }
+
+    const float cx = box.x + box.w * 0.5f;
+    const float cy = box.y + box.h * 0.5f;
+    const float u = std::min(box.w, box.h);
+
+    switch (archetype) {
+        case WidgetPreviewArchetype::ClockDial:
+            out << "<circle cx=\"" << fmtF(cx) << "\" cy=\"" << fmtF(cy) << "\" r=\"" << fmtF(u * 0.32f)
+                << "\" fill=\"none\" stroke=\"" << fgSoft.toCssRgba() << "\" stroke-width=\"2.2\"/>\n";
+            out << "<path d=\"M " << fmtF(cx) << " " << fmtF(cy - u * 0.19f)
+                << " L " << fmtF(cx) << " " << fmtF(cy)
+                << " L " << fmtF(cx + u * 0.14f) << " " << fmtF(cy + u * 0.08f)
+                << "\" fill=\"none\" stroke=\"" << fg.toCssRgba()
+                << "\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n";
+            out << "<circle cx=\"" << fmtF(cx) << "\" cy=\"" << fmtF(cy) << "\" r=\"2.1\" fill=\""
+                << fg.toCssRgba() << "\"/>\n";
+            break;
+
+        case WidgetPreviewArchetype::CalendarGrid: {
+            const float rx = box.x + u * 0.20f, ry = box.y + u * 0.21f;
+            const float rw = u * 0.60f, rh = u * 0.58f;
+            out << "<rect x=\"" << fmtF(rx) << "\" y=\"" << fmtF(ry) << "\" width=\"" << fmtF(rw)
+                << "\" height=\"" << fmtF(rh) << "\" rx=\"5\" fill=\"none\" stroke=\""
+                << fg.toCssRgba() << "\" stroke-width=\"1.8\"/>\n";
+            out << "<rect x=\"" << fmtF(rx) << "\" y=\"" << fmtF(ry) << "\" width=\"" << fmtF(rw)
+                << "\" height=\"" << fmtF(rh * 0.30f) << "\" rx=\"3\" fill=\"" << fgSoft.toCssRgba() << "\"/>\n";
+            for (int r = 0; r < 2; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    out << "<circle cx=\"" << fmtF(rx + rw * (0.25f + c * 0.25f))
+                        << "\" cy=\"" << fmtF(ry + rh * (0.56f + r * 0.24f))
+                        << "\" r=\"1.8\" fill=\"" << fg.toCssRgba() << "\"/>\n";
+                }
+            }
+            break;
+        }
+
+        case WidgetPreviewArchetype::MusicWave: {
+            const float heights[4] = {0.26f, 0.50f, 0.38f, 0.22f};
+            const float barW = 3.6f;
+            const float gap = 4.2f;
+            const float totalW = barW * 4.0f + gap * 3.0f;
+            const float startX = cx - totalW * 0.5f;
+            for (int i = 0; i < 4; ++i) {
+                const float bh = u * heights[i];
+                out << "<rect x=\"" << fmtF(startX + i * (barW + gap))
+                    << "\" y=\"" << fmtF(cy - bh * 0.5f) << "\" width=\"" << fmtF(barW)
+                    << "\" height=\"" << fmtF(bh) << "\" rx=\"1.8\" fill=\""
+                    << (i % 2 == 0 ? fg.toCssRgba() : fgSoft.toCssRgba()) << "\"/>\n";
+            }
+            break;
+        }
+
+        case WidgetPreviewArchetype::SystemRings:
+            out << "<circle cx=\"" << fmtF(cx) << "\" cy=\"" << fmtF(cy) << "\" r=\"" << fmtF(u * 0.31f)
+                << "\" fill=\"none\" stroke=\"" << fgSoft.toCssRgba() << "\" stroke-width=\"3.2\"/>\n";
+            out << "<path d=\"M " << fmtF(cx) << " " << fmtF(cy - u * 0.31f)
+                << " A " << fmtF(u * 0.31f) << " " << fmtF(u * 0.31f) << " 0 1 1 "
+                << fmtF(cx - u * 0.24f) << " " << fmtF(cy + u * 0.19f)
+                << "\" fill=\"none\" stroke=\"" << fg.toCssRgba()
+                << "\" stroke-width=\"3.2\" stroke-linecap=\"round\"/>\n";
+            out << "<circle cx=\"" << fmtF(cx) << "\" cy=\"" << fmtF(cy) << "\" r=\"" << fmtF(u * 0.15f)
+                << "\" fill=\"none\" stroke=\"" << fg.toCssRgba() << "\" stroke-width=\"2.2\" opacity=\"0.78\"/>\n";
+            break;
+
+        case WidgetPreviewArchetype::WeatherSun:
+            out << "<circle cx=\"" << fmtF(cx + u * 0.10f) << "\" cy=\"" << fmtF(cy - u * 0.10f)
+                << "\" r=\"" << fmtF(u * 0.14f) << "\" fill=\""
+                << (active ? "#FDE047" : "#F59E0B") << "\"/>\n";
+            out << "<rect x=\"" << fmtF(cx - u * 0.28f) << "\" y=\"" << fmtF(cy - u * 0.01f)
+                << "\" width=\"" << fmtF(u * 0.52f) << "\" height=\"" << fmtF(u * 0.24f)
+                << "\" rx=\"" << fmtF(u * 0.12f) << "\" fill=\"" << fg.toCssRgba() << "\"/>\n";
+            out << "<circle cx=\"" << fmtF(cx - u * 0.08f) << "\" cy=\"" << fmtF(cy - u * 0.02f)
+                << "\" r=\"" << fmtF(u * 0.14f) << "\" fill=\"" << fg.toCssRgba() << "\"/>\n";
+            break;
+
+        case WidgetPreviewArchetype::QuickMatrix: {
+            const float cell = u * 0.24f;
+            const float g = u * 0.08f;
+            const float ox = cx - cell - g * 0.5f;
+            const float oy = cy - cell - g * 0.5f;
+            for (int r = 0; r < 2; ++r) {
+                for (int c = 0; c < 2; ++c) {
+                    const bool accentCell = (r == 0 && c == 0) || (r == 1 && c == 1);
+                    out << "<rect x=\"" << fmtF(ox + c * (cell + g))
+                        << "\" y=\"" << fmtF(oy + r * (cell + g))
+                        << "\" width=\"" << fmtF(cell) << "\" height=\"" << fmtF(cell)
+                        << "\" rx=\"3.5\" fill=\""
+                        << (accentCell ? fg.toCssRgba() : fgSoft.toCssRgba()) << "\"/>\n";
+                }
+            }
+            break;
+        }
+    }
+}
+
 } // namespace
 
 std::string renderControlCenterSvg(
@@ -712,7 +825,7 @@ std::string renderControlCenterSvg(
 
                 // Layer 1: Dark/Primary icon, label & value on unfilled track
                 emitIcon(out, item.icon, r.x + 14.0f, r.y + (r.h - 17.0f) * 0.5f, 17.0f, theme.inkSecondary);
-                out << "<text x=\"" << fmtF(r.x + 39.0f) << "\" y=\"" << fmtF(textY)
+                out << "<text x=\"" << fmtF(r.x + 43.0f) << "\" y=\"" << fmtF(textY)
                     << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                     << xmlEscape(item.title) << "</text>\n";
                 out << "<text x=\"" << fmtF(r.right() - 16.0f) << "\" y=\"" << fmtF(textY)
@@ -729,7 +842,7 @@ std::string renderControlCenterSvg(
                 }
                 out << "<g clip-path=\"url(#" << fillClipId << ")\">\n";
                 emitIcon(out, item.icon, r.x + 14.0f, r.y + (r.h - 17.0f) * 0.5f, 17.0f, theme.inkOnAccent);
-                out << "<text x=\"" << fmtF(r.x + 39.0f) << "\" y=\"" << fmtF(textY)
+                out << "<text x=\"" << fmtF(r.x + 43.0f) << "\" y=\"" << fmtF(textY)
                     << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkOnAccent.toCssRgba() << "\">"
                     << xmlEscape(item.title) << "</text>\n";
                 out << "<text x=\"" << fmtF(r.right() - 16.0f) << "\" y=\"" << fmtF(textY)
@@ -777,20 +890,27 @@ std::string renderControlCenterSvg(
             }
 
             case LayoutItemKind::SegmentedControl: {
-                out << "<path d=\"" << squircleSvgPath(r.x, r.y, r.w, r.h, item.radius)
+                const bool hasTopLabel = (r.h >= 54.0f && !item.title.empty());
+                const Rect segRect = hasTopLabel ? Rect{r.x, r.y + 20.0f, r.w, r.h - 20.0f} : r;
+                if (hasTopLabel) {
+                    out << "<text x=\"" << fmtF(r.x + 2.0f) << "\" y=\"" << fmtF(r.y + 13.0f)
+                        << "\" font-size=\"11.5\" font-weight=\"600\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                        << xmlEscape(item.title) << "</text>\n";
+                }
+                out << "<path d=\"" << squircleSvgPath(segRect.x, segRect.y, segRect.w, segRect.h, item.radius)
                     << "\" fill=\"" << theme.segmentedBg.toCssRgba() << "\"/>\n";
                 const std::size_t count = std::max<std::size_t>(1, item.options.size());
                 const float pad = 4.0f;
-                const float segW = (r.w - pad * 2.0f) / static_cast<float>(count);
-                const float thumbX = r.x + pad + segW * static_cast<float>(std::clamp(item.selectedIndex, 0, static_cast<int>(count) - 1));
+                const float segW = (segRect.w - pad * 2.0f) / static_cast<float>(count);
+                const float thumbX = segRect.x + pad + segW * static_cast<float>(std::clamp(item.selectedIndex, 0, static_cast<int>(count) - 1));
                 const float thumbR = dotisle::geometry::concentricInnerRadius(item.radius, pad);
-                out << "<path d=\"" << squircleSvgPath(thumbX, r.y + pad, segW, r.h - pad * 2.0f, thumbR)
+                out << "<path d=\"" << squircleSvgPath(thumbX, segRect.y + pad, segW, segRect.h - pad * 2.0f, thumbR)
                     << "\" fill=\"" << theme.segmentedThumbBg.toCssRgba() << "\" filter=\"url(#cardShadow)\"/>\n";
                 for (std::size_t i = 0; i < count; ++i) {
                     const bool sel = (static_cast<int>(i) == item.selectedIndex);
-                    const float cx = r.x + pad + segW * (static_cast<float>(i) + 0.5f);
-                    out << "<text x=\"" << fmtF(cx) << "\" y=\"" << fmtF(r.y + 24.5f)
-                        << "\" text-anchor=\"middle\" font-size=\"12.5\" font-weight=\""
+                    const float cx = segRect.x + pad + segW * (static_cast<float>(i) + 0.5f);
+                    out << "<text x=\"" << fmtF(cx) << "\" y=\"" << fmtF(segRect.y + segRect.h * 0.5f + 4.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"12\" font-weight=\""
                         << (sel ? "600" : "500") << "\" fill=\""
                         << (sel ? theme.accentSolid.toCssRgba() : theme.inkSecondary.toCssRgba()) << "\">"
                         << xmlEscape(item.options[i]) << "</text>\n";
@@ -885,6 +1005,142 @@ std::string renderControlCenterSvg(
                 out << "<text x=\"" << fmtF(r.x + 20.0f) << "\" y=\"" << fmtF(r.y + 122.0f)
                     << "\" font-size=\"12.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
                     << xmlEscape(item.subtitle) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::ActiveWidgetCard: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                out << "<path d=\"" << p << "\" fill=\""
+                    << (item.active ? theme.accentSoftBg.toCssRgba()
+                                    : (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()))
+                    << "\"/>\n";
+                out << "<path d=\"" << p << "\" fill=\"none\" stroke=\""
+                    << (item.active ? theme.accentSolid.toCssRgba() : theme.tileOffBorder.toCssRgba())
+                    << "\" stroke-width=\"" << (item.active ? "1.8" : "1") << "\"/>\n";
+
+                const Rect thumb{r.x + 12.0f, r.y + (r.h - 48.0f) * 0.5f, 48.0f, 48.0f};
+                emitWidgetArchetypeThumb(out, thumb, item.archetype, item.active, theme);
+
+                const float tx = thumb.right() + 12.0f;
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 31.0f)
+                    << "\" font-size=\"14\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 52.0f)
+                    << "\" font-size=\"11.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+
+                // Status badge pill (left of icon buttons)
+                if (!item.badge.empty()) {
+                    const bool hidden = (item.badge == "已隐藏");
+                    const float bw = 50.0f, bh = 22.0f;
+                    const float bx = r.right() - 88.0f - bw - 8.0f;
+                    const float by = r.y + 14.0f;
+                    const Color bg = hidden ? theme.warningSoftBg : theme.successSoftBg;
+                    const Color fg = hidden ? theme.warning : theme.success;
+                    out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 11.0f)
+                        << "\" fill=\"" << bg.toCssRgba() << "\"/>\n";
+                    out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 14.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                        << fg.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+                }
+                break;
+            }
+
+            case LayoutItemKind::WidgetIconButton: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                const Color bg = item.danger
+                                     ? (isHovered ? Color::fromHex(0xEF4444, 0.18f) : Color::fromHex(0xEF4444, 0.10f))
+                                     : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+                const Color fg = item.danger ? Color::fromHex(0xDC2626, 1.0f)
+                                             : (item.active ? theme.accentSolid : theme.inkSecondary);
+                out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba() << "\"/>\n";
+                emitIcon(out, item.icon, r.x + (r.w - 16.0f) * 0.5f, r.y + (r.h - 16.0f) * 0.5f, 16.0f, fg);
+                break;
+            }
+
+            case LayoutItemKind::FilterChip: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                if (item.active) {
+                    out << "<path d=\"" << p << "\" fill=\"url(#accentGrad)\" filter=\"url(#accentShadow)\"/>\n";
+                } else {
+                    out << "<path d=\"" << p << "\" fill=\""
+                        << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba())
+                        << "\" stroke=\"" << theme.tileOffBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+                }
+                out << "<text x=\"" << fmtF(r.x + r.w * 0.5f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.5f)
+                    << "\" text-anchor=\"middle\" font-size=\"12\" font-weight=\""
+                    << (item.active ? "600" : "500") << "\" fill=\""
+                    << (item.active ? theme.inkOnAccent.toCssRgba() : theme.inkPrimary.toCssRgba()) << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                break;
+            }
+
+            case LayoutItemKind::WidgetGalleryCard: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                out << "<path d=\"" << p << "\" fill=\""
+                    << (isHovered ? theme.tileOffHoverBg.toCssRgba() : theme.tileOffBg.toCssRgba()) << "\"/>\n";
+                out << "<path d=\"" << p << "\" fill=\"none\" stroke=\""
+                    << (item.active ? theme.accentBorder.toCssRgba() : theme.tileOffBorder.toCssRgba())
+                    << "\" stroke-width=\"" << (item.active ? "1.3" : "1") << "\"/>\n";
+
+                const Rect thumb{r.x + 12.0f, r.y + 14.0f, 44.0f, 44.0f};
+                emitWidgetArchetypeThumb(out, thumb, item.archetype, item.active, theme);
+
+                // Size span badge on top-right
+                if (!item.badge.empty()) {
+                    const float bw = 38.0f, bh = 20.0f;
+                    const float bx = r.right() - bw - 12.0f;
+                    const float by = r.y + 14.0f;
+                    out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 8.0f)
+                        << "\" fill=\"" << theme.cardElevatedBg.toCssRgba()
+                        << "\" stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"0.8\"/>\n";
+                    out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 13.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"10\" font-weight=\"600\" fill=\""
+                        << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+                }
+
+                // Title next to thumbnail
+                out << "<text x=\"" << fmtF(thumb.right() + 10.0f) << "\" y=\"" << fmtF(r.y + 32.0f)
+                    << "\" font-size=\"13.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                const std::string& catLabel = item.options.empty() ? std::string("桌面组件") : item.options[0];
+                out << "<text x=\"" << fmtF(thumb.right() + 10.0f) << "\" y=\"" << fmtF(r.y + 49.0f)
+                    << "\" font-size=\"10.5\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                    << xmlEscape(catLabel) << "</text>\n";
+
+                // 1-sentence description clipped inside card width
+                const std::string descClip = "gdesc_" + item.id;
+                out << "<clipPath id=\"" << descClip << "\"><rect x=\"" << fmtF(r.x + 12.0f)
+                    << "\" y=\"" << fmtF(r.y + 62.0f) << "\" width=\"" << fmtF(r.w - 24.0f)
+                    << "\" height=\"20\"/></clipPath>\n";
+                out << "<text clip-path=\"url(#" << descClip << ")\" x=\"" << fmtF(r.x + 12.0f)
+                    << "\" y=\"" << fmtF(r.y + 76.0f) << "\" font-size=\"11\" fill=\""
+                    << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
+
+                // Bottom-right Add action pill
+                const float pw = item.active ? 76.0f : 64.0f;
+                const float ph = 24.0f;
+                const float px = r.right() - pw - 12.0f;
+                const float py = r.bottom() - ph - 10.0f;
+                const std::string pillP = squircleSvgPath(px, py, pw, ph, 12.0f);
+                if (!item.interactive) {
+                    out << "<path d=\"" << pillP << "\" fill=\"" << theme.segmentedBg.toCssRgba() << "\"/>\n";
+                    out << "<text x=\"" << fmtF(px + pw * 0.5f) << "\" y=\"" << fmtF(py + 15.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                        << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
+                } else if (item.active) {
+                    out << "<path d=\"" << pillP << "\" fill=\"" << theme.accentSoftBg.toCssRgba()
+                        << "\" stroke=\"" << theme.accentBorder.toCssRgba() << "\" stroke-width=\"0.9\"/>\n";
+                    out << "<text x=\"" << fmtF(px + pw * 0.5f) << "\" y=\"" << fmtF(py + 15.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                        << theme.accentSolid.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
+                } else {
+                    out << "<path d=\"" << pillP << "\" fill=\"url(#accentGrad)\"/>\n";
+                    emitIcon(out, IconId::Plus, px + 10.0f, py + 6.0f, 12.0f, theme.inkOnAccent);
+                    out << "<text x=\"" << fmtF(px + 26.0f) << "\" y=\"" << fmtF(py + 15.5f)
+                        << "\" font-size=\"11\" font-weight=\"600\" fill=\""
+                        << theme.inkOnAccent.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
+                }
                 break;
             }
         }

@@ -22,6 +22,47 @@ const (
 	sidebarPitch60 float32 = 36
 )
 
+func sidebarWidth60(c *ui.Context, w float32) float32 {
+	ts := textScale(c)
+	side := sidebarW60
+	if ts > 1.01 {
+		side = sidebarW60 * (1 + (ts-1)*0.42)
+	}
+	if w > 0 {
+		maxSide := max(float32(148), w*0.34)
+		if w < 640 {
+			side = min(side, max(float32(148), w*0.30))
+		} else {
+			side = min(side, maxSide)
+		}
+	}
+	return side
+}
+
+func sidebarItemHeight60(c *ui.Context) float32 {
+	ts := textScale(c)
+	if ts <= 1.01 {
+		return sidebarItemH60
+	}
+	return max(sidebarItemH60, LineHeight(13*ts)+12)
+}
+
+func sidebarPitch60Scaled(c *ui.Context) float32 {
+	ts := textScale(c)
+	if ts <= 1.01 {
+		return sidebarPitch60
+	}
+	return sidebarItemHeight60(c) + 4*ts
+}
+
+func contentTop60Scaled(c *ui.Context) float32 {
+	ts := textScale(c)
+	if ts <= 1.01 {
+		return contentTop60
+	}
+	return max(contentTop60, 23+LineHeight(17*ts)+18)
+}
+
 // tokens60 从 themes.Tokens60 派生控制中心 B-E 与公共外壳所需的全部语义与中性色令牌。
 type tokens60 struct {
 	canvas, sidebar, surface, inset, control, controlSelected uint32
@@ -108,9 +149,9 @@ func (a *App) view60(c *ui.Context) {
 	th.Accent, th.AccentText = Col(t.blue), Col(t.onBlue)
 	th.AccentHover, th.AccentPressed, th.InactiveAccent = Col(mix(t.blue, 0xFFFFFF, .1)), Col(mix(t.blue, 0x000000, .1)), Col(t.blue)
 	th.Border, th.Focus = Col(t.border), Col(t.blue)
-	th.Radius, th.Spacing = FieldRadius, 4
+	th.Radius, th.Spacing = FieldRadius, scaledMetric(c, 4)
 	th.DisableAutoDimming = true
-	th.FontSize = 14
+	th.FontSize = scaledSize(c, 14)
 	c.SetTheme(&th)
 	c.Root().Background(Col(t.canvas))
 	traceFrame(w, h, a.Page)
@@ -123,15 +164,18 @@ func (a *App) view60(c *ui.Context) {
 			page := ui.Box(c).Key("page-surface-60").Absolute().Left(0).Top(0).Width(w).Height(h)
 			page.Children(func() {
 				ui.Box(c).Fill().Background(Col(t.canvas)).IgnoreInput(true)
-				a.sidebar60(c, &t, w, h)
-				a.header60(c, &t, w, h)
+				sideW := sidebarWidth60(c, w)
+				contentLeft := sideW + 26
+				contentTop := contentTop60Scaled(c)
+				a.sidebar60(c, &t, sideW, h)
+				a.header60(c, &t, sideW, contentLeft, w, h)
 				bannerOffset := float32(0)
 				if st, showBanner := a.healthBannerVisible60(); showBanner {
-					bannerW := w - contentX60 - contentEnd60
-					a.healthBanner60(c, &t, contentX60, contentTop60, bannerW, st)
+					bannerW := max(float32(120), w-contentLeft-contentEnd60)
+					a.healthBanner60(c, &t, contentLeft, contentTop, bannerW, st)
 					bannerOffset = healthBannerHeight60 + healthBannerGap60
 				}
-				a.content60(c, &t, w, h, bannerOffset)
+				a.content60(c, &t, contentLeft, contentTop, w, h, bannerOffset)
 			})
 		}
 		if !opaqueOpening {
@@ -174,10 +218,14 @@ func (a *App) navSelected60(page int) bool {
 	return a.Page == page
 }
 
-func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
-	ui.Box(c).Absolute().Left(0).Top(0).Width(sidebarW60).Height(h).Background(Col(t.sidebar)).IgnoreInput(true)
+func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
+	ts := textScale(c)
+	itemH := sidebarItemHeight60(c)
+	pitch := sidebarPitch60Scaled(c)
+	itemW := max(float32(110), sideW-27)
+	ui.Box(c).Absolute().Left(0).Top(0).Width(sideW).Height(h).Background(Col(t.sidebar)).IgnoreInput(true)
 	// 侧边栏与画布之间的 1px 柔和分割线
-	ui.Box(c).Absolute().Left(sidebarW60 - 1).Top(0).Width(1).Height(h).Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)).IgnoreInput(true)
+	ui.Box(c).Absolute().Left(sideW - 1).Top(0).Width(1).Height(h).Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)).IgnoreInput(true)
 
 	items := []navItem60{
 		{PageOverview60, "概览", "overview", ""},
@@ -187,8 +235,6 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 		items = append(items, navItem60{PageWidgets, "桌面组件", "folder", ""})
 	}
 	items = append(items, navItem60{PageSettings, "系统设置", "settings", ""})
-	y := float32(16)
-	a.navItems60(c, t, items, y)
 	var ext []navItem60
 	for _, extension := range extensions60 {
 		if extension.page == PageWidgets || !a.extensionEnabled(extension.page) {
@@ -200,17 +246,33 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 		}
 		ext = append(ext, navItem60{extension.page, extension.name, extension.icon, badge})
 	}
+
+	statusH := max(float32(28), LineHeight(12*ts)+10)
+	sponsorH := max(float32(34), LineHeight(13*ts)+14)
+	footerBottomPad := float32(12)
+	statusY := h - footerBottomPad - statusH
+	sponsorY := statusY - 10 - sponsorH
+	navClipH := max(float32(60), sponsorY-16-8)
+
+	navContentH := float32(len(items)) * pitch
 	if len(ext) > 0 {
-		y += float32(len(items))*sidebarPitch60 + 10
-		rule60(c, t, 24, y, 148)
-		label60(c, "扩展模块", 24, y+10, 12, t.muted, 500, 120)
-		a.navItems60(c, t, ext, y+34)
+		navContentH += 10 + LineHeight(12*ts) + 18 + float32(len(ext))*pitch
 	}
+	ui.Scroll(c).Key("sidebar60-nav-scroll").Absolute().Left(0).Top(16).Width(sideW - 1).Height(navClipH).
+		Scrollbars(false).Children(func() {
+		ui.Box(c).Width(sideW - 1).Height(navContentH).Children(func() {
+			a.navItems60(c, t, items, 0, itemW, itemH, pitch)
+			if len(ext) > 0 {
+				y := float32(len(items))*pitch + 10
+				rule60(c, t, 24, y, max(float32(80), sideW-53))
+				label60(c, "扩展模块", 24, y+10, 12, t.muted, 500, max(float32(80), sideW-48))
+				a.navItems60(c, t, ext, y+10+LineHeight(12*ts)+8, itemW, itemH, pitch)
+			}
+		})
+	})
 
 	// 侧边栏底部赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
-	dotY := h - 30
-	sponsorY := dotY - 50
-	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(174).Height(34).
+	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(itemW).Height(sponsorH).
 		Radius(10).Label("前往爱发电赞助支持点屿").Cursor(ui.CursorPointer)
 	if t.dark {
 		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(0xFFFFFF, 0.08))
@@ -222,21 +284,21 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 		_ = quotaOpenLogin("https://afdian.com/a/Dotisle")
 	}
 	sponsorBtn.Children(func() {
-		ui.Box(c).Absolute().Left(14).Top(0).Width(18).Height(34).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
-			ui.Text(c, "♥").FontSize(13).FontWeight(600).TextColor(Col(0xFF4F7B)).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(14).Top(0).Width(18).Height(sponsorH).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
+			ui.Text(c, "♥").FontSize(13 * ts).FontWeight(600).TextColor(Col(0xFF4F7B)).IgnoreInput(true)
 		})
-		ui.Box(c).Absolute().Left(36).Top(0).Width(96).Height(34).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
-			ui.Text(c, "赞助支持").FontSize(13).FontWeight(500).TextColor(Col(t.text)).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(36).Top(0).Width(max(float32(60), itemW-64)).Height(sponsorH).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
+			ui.Text(c, "赞助支持").FontSize(13 * ts).FontWeight(500).TextColor(Col(t.text)).IgnoreInput(true)
 		})
-		ui.Box(c).Absolute().Left(146).Top(0).Width(18).Height(34).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
-			ui.Text(c, "↗").FontSize(12).FontWeight(500).TextColor(Col(t.muted)).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(itemW - 28).Top(0).Width(18).Height(sponsorH).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
+			ui.Text(c, "↗").FontSize(12 * ts).FontWeight(500).TextColor(Col(t.muted)).IgnoreInput(true)
 		})
 	})
 
 	// Resident island status, bottom-left (live health badge, opens error drawer).
 	st := a.healthStatus60()
 	dotColor := st.semanticColor(t)
-	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY - 10).Width(174).Height(28).
+	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(statusY).Width(itemW).Height(statusH).
 		Radius(8).Label(st.label).Cursor(ui.CursorPointer)
 	if statusBtn.Hovered() {
 		statusBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
@@ -247,12 +309,13 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 		a.openErrorDrawer()
 	}
 	statusBtn.Children(func() {
-		ui.Box(c).Absolute().Left(9).Top(10.5).Width(7).Height(7).Radius(3.5).Background(Col(dotColor)).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(9).Top((statusH - 7) / 2).Width(7).Height(7).Radius(3.5).Background(Col(dotColor)).IgnoreInput(true)
 		labelInk := t.secondary
 		if st.level != healthHealthy {
 			labelInk = t.text
 		}
-		label60(c, st.label, 23, 5, 12, labelInk, 400, 114).IgnoreInput(true)
+		labelY := max(float32(2), (statusH-LineHeight(12*ts))/2)
+		label60(c, st.label, 23, labelY, 12, labelInk, 400, max(float32(60), itemW-60)).IgnoreInput(true)
 		if count := len(a.errorHistory); count > 0 {
 			badgeText := fmt.Sprintf("%d", count)
 			badgeBg := t.inset
@@ -261,17 +324,24 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 				badgeBg = dotColor
 				badgeInk = 0xFFFFFF
 			}
-			ui.Box(c).Absolute().Left(140).Top(5).Width(26).Height(18).Radius(9).Background(Col(badgeBg)).IgnoreInput(true)
-			centered60(c, badgeText, 140, 5, 26, 18, 12, badgeInk, 600).IgnoreInput(true)
+			badgeH := max(float32(18), LineHeight(12*ts)+2)
+			badgeW := max(float32(26), textWidth60(badgeText, 12*ts)+12)
+			badgeX := itemW - badgeW - 8
+			badgeY := (statusH - badgeH) / 2
+			ui.Box(c).Absolute().Left(badgeX).Top(badgeY).Width(badgeW).Height(badgeH).Radius(badgeH / 2).Background(Col(badgeBg)).IgnoreInput(true)
+			centered60(c, badgeText, badgeX, badgeY, badgeW, badgeH, 12, badgeInk, 600).IgnoreInput(true)
 		}
 	})
 }
 
-func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y float32) {
+func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y, itemW, itemH, pitch float32) {
+	ts := textScale(c)
+	fontSz := 13 * ts
+	iconSz := 15 * (1 + (ts-1)*0.35)
 	for i, item := range items {
-		top := y + float32(i)*sidebarPitch60
+		top := y + float32(i)*pitch
 		selected := a.navSelected60(item.page)
-		btn := ui.ButtonBase(c).Absolute().Left(13).Top(top).Width(174).Height(sidebarItemH60).
+		btn := ui.ButtonBase(c).Absolute().Left(13).Top(top).Width(itemW).Height(itemH).
 			Radius(8).Label(item.label).Cursor(ui.CursorPointer)
 		if selected {
 			if t.dark {
@@ -300,20 +370,29 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y float3
 			iconInk = t.blue
 		}
 		btn.Children(func() {
-			icon60(c, item.icon, 12, (sidebarItemH60-15)/2, 15, iconInk)
-			titleBox := ui.Box(c).Absolute().Left(34).Top(0).Width(106).Height(sidebarItemH60).
+			icon60(c, item.icon, 12, (itemH-iconSz)/2, iconSz, iconInk)
+			tagW := float32(0)
+			if item.badge != "" {
+				tagW = max(float32(38), textWidth60(item.badge, 12*ts)+14)
+			}
+			textX := 12 + iconSz + 7
+			titleW := max(float32(60), itemW-textX-tagW-10)
+			titleBox := ui.Box(c).Absolute().Left(textX).Top(0).Width(titleW).Height(itemH).
 				Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true)
 			titleBox.Children(func() {
-				ui.Text(c, item.label).Font(textFamily60(item.label)).FontSize(13).FixedLineHeight(17).
-					TextColor(Col(ink)).FontWeight(500).SingleLine()
+				line := ui.Text(c, item.label).Font(textFamily60(item.label)).FontSize(fontSz).FixedLineHeight(LineHeight(fontSz)).
+					TextColor(Col(ink)).FontWeight(500)
+				if ts <= 1.01 {
+					line.SingleLine()
+				}
 			})
 			if item.badge != "" {
-				tagW := float32(38)
-				tagX := 174 - tagW - 6
-				tagY := (sidebarItemH60 - 22) / 2
-				ui.Box(c).Absolute().Left(tagX).Top(tagY).Width(tagW).Height(22).Radius(themes.RadiusTag60).
+				tagH := max(float32(22), LineHeight(12*ts)+4)
+				tagX := itemW - tagW - 6
+				tagY := (itemH - tagH) / 2
+				ui.Box(c).Absolute().Left(tagX).Top(tagY).Width(tagW).Height(tagH).Radius(themes.RadiusTag60).
 					Background(Col(t.inset)).IgnoreInput(true)
-				centered60(c, item.badge, tagX, tagY, tagW, 22, 12, t.secondary, 500).IgnoreInput(true)
+				centered60(c, item.badge, tagX, tagY, tagW, tagH, 12, t.secondary, 500).IgnoreInput(true)
 			}
 		})
 	}
@@ -322,16 +401,23 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y float3
 // ---------------------------------------------------------------------------
 // Header
 
-func (a *App) header60(c *ui.Context, t *tokens60, w, h float32) {
+func (a *App) header60(c *ui.Context, t *tokens60, sideW, contentLeft, w, h float32) {
+	ts := textScale(c)
 	// Drag strip sits under the controls; later children win input.
-	ui.Box(c).Absolute().Left(sidebarW60).Top(0).Width(w - sidebarW60).Height(62).DragWindow()
+	ui.Box(c).Absolute().Left(sideW).Top(0).Width(max(float32(80), w-sideW)).Height(contentTop60Scaled(c) - 4).DragWindow()
 	page := a.Page
 	title, subtitle := a.title60(page)
-	heading60(c, title, contentX60, 23, 17, t.text, 360)
-	titleW := textWidth60(title, 17)
-	label60(c, subtitle, contentX60+titleW+12, 27, 12, t.secondary, 400, max(80, w-contentX60-titleW-480)).Clip()
+	availW := max(float32(120), w-contentLeft-118)
+	titleW := textWidth60(title, 17*ts)
+	heading60(c, title, contentLeft, 23, 17, t.text, min(float32(360)*ts, availW))
+	subW := w - contentLeft - titleW - 480
+	if subW >= 80 && ts <= 1.35 {
+		label60(c, subtitle, contentLeft+titleW+12, 27, 12, t.secondary, 400, subW).Clip()
+	}
 
-	a.headerActions60(c, t, w)
+	if w-contentLeft >= 480 {
+		a.headerActions60(c, t, w)
+	}
 	a.captionButtons60(c, t, w)
 }
 
@@ -394,9 +480,15 @@ func (a *App) title60(page int) (string, string) {
 }
 
 func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32) {
+	ts := textScale(c)
 	right := w - 108
-	const searchW float32 = 136
-	a.headerSearchButton60(c, t, right-searchW, 17, searchW, 30)
+	searchW := float32(136)
+	searchH := float32(30)
+	if ts > 1.01 {
+		searchW = min(float32(240), max(float32(136), textWidth60("搜索", 12*ts)+textWidth60("Ctrl+K", 12*ts)+56))
+		searchH = max(float32(30), LineHeight(12*ts)+10)
+	}
+	a.headerSearchButton60(c, t, right-searchW, 17, searchW, searchH)
 	actionsRight := right - searchW - 10
 	switch a.Page {
 	case PageHome, PageOverview60:
@@ -419,6 +511,7 @@ func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32) {
 }
 
 func (a *App) headerSearchButton60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	ts := textScale(c)
 	btn := ui.ButtonBase(c).Key("header-search-60").Absolute().Left(x).Top(y).Width(w).Height(h).
 		Radius(themes.RadiusControl60).Label("搜索与跳转").Cursor(ui.CursorPointer)
 	bg := Col(t.surface)
@@ -434,20 +527,30 @@ func (a *App) headerSearchButton60(c *ui.Context, t *tokens60, x, y, w, h float3
 	}
 	btn.Children(func() {
 		icon60(c, "search", 10, (h-14)/2, 14, t.secondary).IgnoreInput(true)
-		label60(c, "搜索", 28, (h-LineHeight(12))/2, 12, t.secondary, 500, 44).IgnoreInput(true)
+		label60(c, "搜索", 28, (h-LineHeight(12*ts))/2, 12, t.secondary, 500, max(float32(44), textWidth60("搜索", 12*ts)+4)).IgnoreInput(true)
 		badgeW := float32(48)
+		badgeH := float32(20)
+		if ts > 1.01 {
+			badgeW = max(float32(48), textWidth60("Ctrl+K", 12*ts)+12)
+			badgeH = min(h-4, max(float32(20), LineHeight(12*ts)+2))
+		}
 		badgeX := w - badgeW - 6
-		badgeY := (h - 20) / 2
-		ui.Box(c).Absolute().Left(badgeX).Top(badgeY).Width(badgeW).Height(20).Radius(5).
+		badgeY := (h - badgeH) / 2
+		ui.Box(c).Absolute().Left(badgeX).Top(badgeY).Width(badgeW).Height(badgeH).Radius(5).
 			Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
-		centered60(c, "Ctrl+K", badgeX, badgeY, badgeW, 20, 12, t.muted, 500).IgnoreInput(true)
+		centered60(c, "Ctrl+K", badgeX, badgeY, badgeW, badgeH, 12, t.muted, 500).IgnoreInput(true)
 	})
 }
 
 func (a *App) captionButtons60(c *ui.Context, t *tokens60, w float32) {
-	caption60(c, t, w-69, 18, "minimize", "最小化", false, func() {
+	caption60(c, t, w-93, 18, "minimize", "最小化", false, func() {
 		if a.Win != nil {
 			a.Win.Minimize()
+		}
+	})
+	caption60(c, t, w-69, 18, "maximize", "最大化", false, func() {
+		if a.Win != nil {
+			a.Win.ToggleMaximize()
 		}
 	})
 	caption60(c, t, w-45, 18, "close", "关闭", true, func() {
@@ -503,29 +606,29 @@ func caption60(c *ui.Context, t *tokens60, x, y float32, kind, label string, clo
 // ---------------------------------------------------------------------------
 // Scrolling content
 
-func (a *App) content60(c *ui.Context, t *tokens60, w, h, bannerOffset float32) {
+func (a *App) content60(c *ui.Context, t *tokens60, contentLeft, contentTop, w, h, bannerOffset float32) {
 	if a.Page == PageSettings {
-		clipTop, clipBottom := contentTop60+bannerOffset, h-20
-		clipH = float64(clipBottom - clipTop)
-		bodyW := w - contentX60 - contentEnd60
-		body := ui.Box(c).Key("content60-settings").Absolute().Left(contentX60).Top(clipTop).Width(bodyW).Height(clipBottom - clipTop)
+		clipTop, clipBottom := contentTop+bannerOffset, h-20
+		clipH = float64(max(float32(0), clipBottom-clipTop))
+		bodyW := max(float32(200), w-contentLeft-contentEnd60)
+		body := ui.Box(c).Key("content60-settings").Absolute().Left(contentLeft).Top(clipTop).Width(bodyW).Height(max(float32(0), clipBottom-clipTop))
 		body.Children(func() {
-			a.settingsInShellView(c, t, bodyW, clipBottom-clipTop)
+			a.settingsInShellView(c, t, bodyW, max(float32(0), clipBottom-clipTop))
 		})
 		return
 	}
 	base := a.centerPage()
-	clipTop, clipBottom := contentTop60+bannerOffset, h-22
-	if (base == PageIsland60 || base == PageQuota60) && bannerOffset == 0 {
+	clipTop, clipBottom := contentTop+bannerOffset, h-22
+	if (base == PageIsland60 || base == PageQuota60) && bannerOffset == 0 && textScale(c) <= 1.01 {
 		clipTop = 63
 	}
-	clipH = float64(clipBottom - clipTop)
-	bodyW := w - contentX60 - contentEnd60
+	clipH = float64(max(float32(0), clipBottom-clipTop))
+	bodyW := max(float32(200), w-contentLeft-contentEnd60)
 	route := fmt.Sprintf("content60-%d", base)
 	if base == PageHome || base == PageOverview60 {
 		route += fmt.Sprintf("-%d", a.homeView60)
 	}
-	body := ui.Box(c).Key(route).Absolute().Left(contentX60).Top(clipTop).Width(bodyW).Height(clipBottom - clipTop)
+	body := ui.Box(c).Key(route).Absolute().Left(contentLeft).Top(clipTop).Width(bodyW).Height(max(float32(0), clipBottom-clipTop))
 	initial := float32(1)
 	if a.contentMounted {
 		initial = 0
@@ -644,11 +747,15 @@ func modalSurface60(panel *ui.Element, t *tokens60) {
 }
 
 func rightLabel60(c *ui.Context, text string, x, y, w, size float32, rgb uint32, bold bool) *ui.Element {
-	size = clampSize60(size)
+	ts := textScale(c)
+	size = clampSize60(size) * ts
 	e := ui.Box(c).Absolute().Left(x).Top(y).Width(w)
 	e.Children(func() {
 		line := ui.Text(c, text).Font(textFamily60(text)).FontFeatures("tnum").FontSize(size).FixedLineHeight(LineHeight(size)).
-			TextColor(Col(rgb)).SingleLine().FillWidth().TextAlign(ui.End)
+			TextColor(Col(rgb)).FillWidth().TextAlign(ui.End)
+		if ts <= 1.01 {
+			line.SingleLine()
+		}
 		if bold {
 			line.FontWeight(600)
 		}
@@ -666,12 +773,16 @@ func centered60(c *ui.Context, text string, x, y, w, h, size float32, rgb uint32
 
 // labelWeight60 places 1.0 shell text at an explicit weight (clamped <= 600, min size 12).
 func labelWeight60(c *ui.Context, text string, x, y, size float32, rgb uint32, weight int, maxw float32) *ui.Element {
-	size = clampSize60(size)
+	ts := textScale(c)
+	size = clampSize60(size) * ts
 	weight = clampWeight60(weight)
 	e := ui.Box(c).Absolute().Left(x).Top(y).Width(maxw)
 	e.Children(func() {
-		ui.Text(c, text).Font(textFamily60(text)).FontFeatures("tnum").FontSize(size).FixedLineHeight(LineHeight(size)).
-			TextColor(Col(rgb)).SingleLine().FontWeight(weight)
+		line := ui.Text(c, text).Font(textFamily60(text)).FontFeatures("tnum").FontSize(size).FixedLineHeight(LineHeight(size)).
+			TextColor(Col(rgb)).FontWeight(weight)
+		if ts <= 1.01 {
+			line.SingleLine()
+		}
 	})
 	return &e
 }
@@ -681,16 +792,23 @@ func heading60(c *ui.Context, text string, x, y, size float32, rgb uint32, maxw 
 }
 
 func centeredWeight60(c *ui.Context, text string, x, y, w, h, size float32, rgb uint32, weight int) *ui.Element {
-	size = clampSize60(size)
+	ts := textScale(c)
+	size = clampSize60(size) * ts
 	weight = clampWeight60(weight)
 	lh := size * 1.16
 	if size >= 24 {
 		lh = size * 1.08
 	}
+	if ts > 1.01 {
+		h = max(h, lh+4)
+	}
 	e := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Justify(ui.Center).AlignItems(ui.Center)
 	e.Children(func() {
-		ui.Text(c, text).Font(textFamily60(text)).FontFeatures("tnum").FontSize(size).FixedLineHeight(lh).
-			TextColor(Col(rgb)).FontWeight(weight).SingleLine()
+		line := ui.Text(c, text).Font(textFamily60(text)).FontFeatures("tnum").FontSize(size).FixedLineHeight(lh).
+			TextColor(Col(rgb)).FontWeight(weight)
+		if ts <= 1.01 {
+			line.SingleLine()
+		}
 	})
 	return &e
 }
@@ -819,6 +937,11 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 		bg = Col(t.inset)
 		ink = t.text
 	}
+	ts := textScale(c)
+	fontSize := float32(13) * ts
+	if ts > 1.01 {
+		h = max(h, LineHeight(fontSize)+10)
+	}
 	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).
 		Justify(ui.Center).AlignItems(ui.Center).Gap(5).
 		Label(text).Cursor(ui.CursorPointer)
@@ -845,12 +968,12 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 	}
 	btn.Children(func() {
 		labelInk := ink
-		fontSize := float32(13)
 		if iconName != "" {
 			iconSize := float32(15)
 			if h >= 32 && iconName != "plus" && iconName != "add" {
 				iconSize = 16
 			}
+			iconSize *= 1 + (ts-1)*0.4
 			// 按钮内统一光学居中：plus/add 使用矢量居中十字，其余复用 Icon/icon60
 			if iconName == "plus" || iconName == "add" {
 				ui.Box(c).Width(iconSize).Height(iconSize).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
@@ -869,8 +992,11 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 				}
 			}
 		}
-		ui.Text(c, text).Font(textFamily60(text)).FontFeatures("tnum").FontSize(fontSize).FixedLineHeight(17).
-			TextColor(Col(labelInk)).FontWeight(500).SingleLine()
+		line := ui.Text(c, text).Font(textFamily60(text)).FontFeatures("tnum").FontSize(fontSize).FixedLineHeight(LineHeight(fontSize)).
+			TextColor(Col(labelInk)).FontWeight(500)
+		if ts <= 1.01 {
+			line.SingleLine()
+		}
 	})
 	return &btn
 }
@@ -961,6 +1087,10 @@ func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32
 	if len(labels) == 0 {
 		return
 	}
+	ts := textScale(c)
+	if ts > 1.01 {
+		h = max(h, LineHeight(13*ts)+10)
+	}
 	track := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).Background(Col(t.control)).IgnoreInput(true)
 	segW := (w - 4) / float32(len(labels))
 	if selected >= 0 && selected < len(labels) {
@@ -992,8 +1122,13 @@ func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32
 }
 
 func chip60(c *ui.Context, t *tokens60, text string, x, y, w, h float32, color uint32, fill bool) {
-	if h < 22 {
-		h = 22
+	ts := textScale(c)
+	minH := float32(22)
+	if ts > 1.01 {
+		minH = max(minH, LineHeight(12*ts)+6)
+	}
+	if h < minH {
+		h = minH
 	}
 	bg := AlphaCol(color, t.spec.SemTagBgAlpha())
 	ink := color

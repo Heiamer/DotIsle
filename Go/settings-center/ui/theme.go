@@ -5,6 +5,7 @@ package ui
 import (
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
+	"github.com/egoist/mygo/ui"
 )
 
 // Layout constants (center_layout.rs + views.rs), logical pixels.
@@ -19,11 +20,41 @@ const (
 	NavHeight   = 72
 	WindowW     = 1200
 	WindowH     = 800
+	WindowMinW  = 480
+	WindowMinH  = 420
 
 	// Figma 08, B–E window bounds in DIP.
 	WindowW60 = 1220
 	WindowH60 = 760
 )
+
+// textScale returns the active desktop text scale factor clamped to [1.0, 2.0].
+func textScale(c *ui.Context) float32 {
+	if c == nil {
+		return 1
+	}
+	return clampTextScale(c.Preferences().TextScale)
+}
+
+func clampTextScale(scale float32) float32 {
+	if scale <= 1 {
+		return 1
+	}
+	if scale > 2 {
+		return 2
+	}
+	return scale
+}
+
+// scaledSize scales a font size in DIP by the active text scale factor.
+func scaledSize(c *ui.Context, base float32) float32 {
+	return base * textScale(c)
+}
+
+// scaledMetric scales spacing and control dimensions proportionally with text scale.
+func scaledMetric(c *ui.Context, base float32) float32 {
+	return base * textScale(c)
+}
 
 // Settings tabs (settings_hub.rs routing).
 const (
