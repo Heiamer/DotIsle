@@ -194,7 +194,15 @@ static Object defaults() {
 Model::Model(Settings& settings,HWND host) : server(settings),window(host),config(defaults()) {
     wchar_t exe[32768]{};
     GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
-    center = Path(exe).parent_path()/L"LyricIsland.Center.exe";
+    const auto baseDir = Path(exe).parent_path();
+    center = baseDir/L"LyricIsland.Center.exe";
+    const auto nativeCenterOpt = environment(L"DOTISLE_NATIVE_CENTER");
+    if (nativeCenterOpt == L"1" || nativeCenterOpt == L"true" || nativeCenterOpt == L"TRUE" || nativeCenterOpt == L"yes") {
+        const auto nativeCenter = baseDir/L"DotIsle.Center.Native.exe";
+        if (std::filesystem::is_regular_file(nativeCenter)) {
+            center = nativeCenter;
+        }
+    }
     if (server.media || (server.name.starts_with(L"LyricIsland.Settings.test.cpp.") && !environment(L"DOTISLE_TEST_STORE").empty())) directory = server.data;
     if (!directory.empty()) {
         try {
