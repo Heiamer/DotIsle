@@ -355,7 +355,7 @@
   "cc.sys.alert_autodismiss_sub": "Collapse notifications automatically after timeout",
   "cc.sys.autostart": "Launch at Startup",
   "cc.sys.autostart_sub": "Start automatically in system tray on sign-in",
-  "cc.sys.check_update": "Check Updates",
+  "cc.sys.check_update": "Check for Updates",
   "cc.sys.diag_logs": "Export Diagnostics",
   "cc.sys.diag_reset_colors": "Reset Colors",
   "cc.sys.diag_reset_dim": "Reset Geometry",

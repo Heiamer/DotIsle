@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -296,8 +297,28 @@ func loadCatalogsLocked(appDir string) {
 		zhCatalog = zh
 		enCatalog = en
 		zhToKey = make(map[string]string, len(zh))
-		for k, v := range zh {
-			if v != "" {
+		keys := make([]string, 0, len(zh))
+		for k := range zh {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		// Populate non-cc.* keys first so Go settings-center reverse lookups (Tr)
+		// remain deterministic and are not shadowed by C++ control-center short labels.
+		for _, k := range keys {
+			if strings.HasPrefix(k, "cc.") {
+				continue
+			}
+			if v := zh[k]; v != "" {
+				if _, exists := zhToKey[v]; !exists {
+					zhToKey[v] = k
+				}
+			}
+		}
+		for _, k := range keys {
+			if !strings.HasPrefix(k, "cc.") {
+				continue
+			}
+			if v := zh[k]; v != "" {
 				if _, exists := zhToKey[v]; !exists {
 					zhToKey[v] = k
 				}
