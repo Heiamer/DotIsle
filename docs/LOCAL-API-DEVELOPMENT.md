@@ -45,7 +45,7 @@ POST 请求使用 `Content-Type: application/json`，最多 48 KiB。命令请�
 - `componentId` 为 `api:<id>`。可通过 `islandSelect` 选中。隐藏、全屏抑制和锁屏等逻辑仍由宿主处理。请求成功表示条目已登记，实际可见性可以随后查询。
 - `icon` 可选，显示在收起胶囊与展开卡片的图标位。支持三种写法：内置图标名 `builtin:<name>`（也可直接写名称，完整列表见 `capabilities.display.icon.builtin`）；本地图片绝对路径（`.png`、`.jpg`、`.jpeg`、`.bmp`、`.gif`、`.ico`，渲染时缩放到 96×96）；`data:image/<png|jpeg|jpg|bmp|gif|ico|x-icon>;base64,<数据>`，base64 部分最多 40000 字符。无法识别或读取失败时返回 422。
 - `progress` 可选，0–1 的小数，展开卡片底部显示进度条与百分比。`indeterminate: true` 时显示流光不确定进度条并忽略 `progress`。
-- `link` 可选（也可写 `url` 或 `path`），最多 2048 字符：`http://`、`https://`、`mailto:` 链接，或本地文件、文件夹绝对路径（盘符开头，不含控制字符）。设置后展开卡片显示“点击打开 ›”，点击卡片主体由宿主用系统默认程序打开。
+- `link` 可选（也可写 `url` 或 `path`），最多 2048 字符，不含控制字符：支持 `http://`、`https://`、`mailto:` 链接，或已存在的本地目录及允许列表中的非可执行文档/图片/媒体文件（必须以 ASCII 盘符开头，禁止 `..` 路径穿越与备用数据流 `:`，拒绝 `.exe`、`.bat`、`.cmd`、`.ps1`、`.lnk`、`.hta` 等可执行程序与脚本；符号链接与挂载点会先解析规范路径再校验）。设置后展开卡片会显示目标域名或文件夹/文件提示；点击链接时，网址由系统默认程序打开，本地目录在资源管理器中浏览，允许的本地文件仅在资源管理器中定位选中而不会直接执行。
 - `options` 可选（也可写 `buttons`），1–4 个非空文案，每项最多 24 个字符。展开卡片底部显示对应按钮；点击后原生记录选择并写入 `state.apiDisplayActions`（保留最近 16 条），事件形状为 `{"sequence":3,"id":"example.build","index":1,"option":"知道了"}`，`index` 从 0 开始。点击后该条目的选项按钮会清空，重新提交带 `options` 的更新即可再次显示。可用 `GET /api/v1/state` 轮询或订阅 WebSocket 快照读取，SDK 提供 `wait_action` / `DotIsle-WaitAction` 等待。
 
 `capabilities.display` 公布上述字段、图标格式与内置图标列表、进度范围、链接长度上限及选项数量上限。新增字段均为可选，旧客户端提交的请求保持兼容。

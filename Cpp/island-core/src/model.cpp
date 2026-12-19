@@ -1,5 +1,7 @@
 #include "model.h"
+#include "display_link.h"
 #include <shellapi.h>
+#include <shlobj.h>
 #include "renderer.h"
 #include "media.h"
 #include "displays.h"
@@ -18,6 +20,26 @@ static constexpr const wchar_t* kActiveBuildVersion = DOTISLE_WIDEN(DOTISLE_VERS
 #else
 static constexpr const wchar_t* kActiveBuildVersion = UpdaterService::kCurrentVersion;
 #endif
+
+static bool openSafeDisplayLink(View link) {
+    const auto resolved = classifyDisplayLink(link);
+    if (resolved.kind == DisplayLinkKind::WebUrl) {
+        ShellExecuteW(nullptr, L"open", resolved.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return true;
+    }
+    if (resolved.kind == DisplayLinkKind::LocalDirectory) {
+        ShellExecuteW(nullptr, L"explore", resolved.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return true;
+    }
+    if (resolved.kind == DisplayLinkKind::LocalFile) {
+        if (PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(resolved.target.c_str())) {
+            SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+            ILFree(pidl);
+            return true;
+        }
+    }
+    return false;
+}
 
 static bool saveCoverPreviewPng(const Artwork& art, const Path& target) {
     if (art.pixels.size() < static_cast<size_t>(Artwork::side) * Artwork::side * 4) return false;
@@ -3116,7 +3138,7 @@ void Model::input() {
             else if (event.command==L"apiDisplayOpen") {
                 if (!testPipe()) {
                     auto link = extensions.displayLink(event.id);
-                    if (!link.empty()) ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    if (!link.empty()) openSafeDisplayLink(link);
                 }
             }
             else if (event.command==L"clipboardCaptured") {
