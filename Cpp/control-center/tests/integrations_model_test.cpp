@@ -109,6 +109,68 @@ int main() {
     CC_CHECK(reminderMinutesFromIndex(2) == 60);
     CC_CHECK(reminderMinutesFromIndex(3) == 90);
 
+    // 8. AiSessionMonitorSettings clamping & JSON round-trip
+    {
+        AiSessionMonitorSettings cfg{};
+        cfg.enabled = true;
+        cfg.watchDirectoryEnabled = true;
+        cfg.watchPath = "  Data/custom-sessions  ";
+        cfg.claudeCode = true;
+        cfg.codex = false;
+        cfg.geminiCli = true;
+        cfg.notifyAwaitingApproval = true;
+        cfg.notifyCompleted = false;
+        cfg.notifyFailed = true;
+        cfg.autoHideCompletedSeconds = 99999; // clamp -> 3600
+        const JsonValue json = cfg.toJson();
+        const auto parsed = AiSessionMonitorSettings::fromJson(json);
+        CC_CHECK(parsed.enabled);
+        CC_CHECK(parsed.watchDirectoryEnabled);
+        CC_CHECK(parsed.watchPath == "Data/custom-sessions");
+        CC_CHECK(parsed.claudeCode && !parsed.codex && parsed.geminiCli);
+        CC_CHECK(parsed.notifyAwaitingApproval && !parsed.notifyCompleted && parsed.notifyFailed);
+        CC_CHECK(parsed.autoHideCompletedSeconds == 3600);
+    }
+
+    // 9. AiSessionItem parsing and formatting helpers
+    {
+        JsonValue raw = JsonValue::object();
+        raw.set("id", "sess-1");
+        raw.set("source", "claude-code");
+        raw.set("provider", "claude");
+        raw.set("model", "claude-sonnet-4-5");
+        raw.set("workspace", "DotIsle");
+        raw.set("title", "实现会话监控");
+        raw.set("stage", "等待审批");
+        raw.set("status", "awaiting_approval");
+        raw.set("elapsedSec", 125.0);
+        raw.set("progress", 68.0);
+        raw.set("inputTokens", 14200.0);
+        raw.set("outputTokens", 3800.0);
+        JsonValue qObj = JsonValue::object();
+        qObj.set("remainingPct", 42.0);
+        qObj.set("detail", "5h 剩余 42%");
+        raw.set("quota", std::move(qObj));
+        raw.set("acknowledged", false);
+        raw.set("pid", 4242.0);
+        raw.set("approvalId", "ap-1");
+        const auto item = AiSessionItem::fromJson(raw);
+        CC_CHECK(item.id == "sess-1");
+        CC_CHECK(item.provider == "claude");
+        CC_CHECK(item.status == "awaiting_approval");
+        CC_CHECK(item.progress == 68);
+        CC_CHECK(item.inputTokens == 14200 && item.outputTokens == 3800);
+        CC_CHECK(item.quotaRemainingPct == 42);
+        CC_CHECK(item.pid == 4242);
+        CC_CHECK(item.approvalId == "ap-1");
+        CC_CHECK(aiSessionStatusLabel("running") == "运行中");
+        CC_CHECK(aiSessionStatusLabel("awaiting_approval") == "等待确认");
+        CC_CHECK(aiSessionStatusLabel("completed") == "已完成");
+        CC_CHECK(aiSessionStatusLabel("failed") == "失败");
+        CC_CHECK(formatAiSessionTokens(14200, 3800) == "18.0k tok");
+        CC_CHECK(formatAiSessionElapsed(125) == "2m 5s");
+    }
+
     std::cout << "integrations_model_test PASSED\n";
     return 0;
 }

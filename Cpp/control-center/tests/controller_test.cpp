@@ -301,7 +301,42 @@ int main() {
     CC_CHECK(state.live.notificationHistory.empty());
     CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "historyClear");
 
-    // 11. Phase 5 (System, Hotkeys, Updates & Diagnostics) interactions
+    // 11. Live AI Session Monitor (2A) controls on Integrations page
+    state.live.aiSessions = {
+        AiSessionItem{
+            .id = "sess-1", .source = "claude-code", .provider = "claude", .model = "claude-sonnet-4-5",
+            .workspace = "DotIsle", .title = "实现 AI 会话追踪", .stage = "等待审批",
+            .status = "awaiting_approval", .elapsedSec = 95, .progress = 64,
+            .inputTokens = 12000, .outputTokens = 3000, .quotaRemainingPct = 42,
+            .quotaDetail = "5h 剩余 42%", .acknowledged = false, .pid = 4242, .hwnd = 0, .approvalId = "ap-1"},
+    };
+    state.live.aiSessionActiveCount = 1;
+    state.live.aiSessionApprovalCount = 1;
+    state.live.aiSessionUnreadCount = 1;
+    state.live.aiSessionTotalTokens = 15000;
+
+    const bool prevSessEnabled = state.store.settings().aiSessionMonitor.enabled;
+    clickCenter("sw_ai_session_enabled");
+    CC_CHECK(state.store.settings().aiSessionMonitor.enabled != prevSessEnabled);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiSessionConfigure");
+
+    const bool prevClaudeSrc = state.store.settings().aiSessionMonitor.claudeCode;
+    clickCenter("ai_session_src_claude");
+    CC_CHECK(state.store.settings().aiSessionMonitor.claudeCode != prevClaudeSrc);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiSessionConfigure");
+
+    clickCenter("btn_ai_session_refresh");
+    CC_CHECK(!actions.empty() && actions.back() == "aiSessionRefresh");
+
+    clickCenter("ai_session_row_sess-1");
+    CC_CHECK(state.live.aiSessions[0].acknowledged);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiSessionAck");
+
+    clickCenter("btn_ai_session_ack_all");
+    CC_CHECK(state.live.aiSessionUnreadCount == 0);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiSessionAck");
+
+    // 12. Phase 5 (System, Hotkeys, Updates & Diagnostics) interactions
     ctrl.setViewport(1200.0f, 1660.0f);
     clickCenter("nav_system");
     CC_CHECK(state.activePage == PageId::System);

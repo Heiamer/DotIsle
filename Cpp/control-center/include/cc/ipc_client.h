@@ -37,6 +37,14 @@ struct IslandLiveSnapshot {
     int hydrationDrankMl = 0;
     std::vector<AiQuotaReading> aiQuotaReadings{};
 
+    // Live AI Session Monitor snapshot (2A)
+    std::vector<AiSessionItem> aiSessions{};
+    int aiSessionActiveCount = 0;
+    int aiSessionApprovalCount = 0;
+    int aiSessionUnreadCount = 0;
+    std::uint64_t aiSessionTotalTokens = 0;
+    std::string aiSessionWatchPath;
+
     // System, Hotkeys & Updates live runtime snapshot (Phase 5)
     bool quickHotkeyActive = false;
     bool quickHotkeyActiveKnown = false;
@@ -89,6 +97,11 @@ struct IpcResponse {
 [[nodiscard]] std::string encodeHydrationRecordRequest();
 [[nodiscard]] std::string encodeAiQuotaConfigureRequest(const AiQuotaMonitorSettings& cfg);
 [[nodiscard]] std::string encodeAiQuotaRefreshRequest();
+[[nodiscard]] std::string encodeAiSessionConfigureRequest(const AiSessionMonitorSettings& cfg);
+[[nodiscard]] std::string encodeAiSessionRefreshRequest();
+[[nodiscard]] std::string encodeAiSessionAckRequest(std::string_view sessionId = {});
+[[nodiscard]] std::string encodeAiSessionDismissRequest(std::string_view sessionId);
+[[nodiscard]] std::string encodeAiSessionListRequest();
 
 // Encodes Phase 5 system, diagnostics, auto-start & OTA updater IPC requests.
 [[nodiscard]] std::string encodeUpdateChannelRequest(std::string_view channel);

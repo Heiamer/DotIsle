@@ -2,6 +2,7 @@
 #include "center_launch.h"
 #include "i18n.h"
 #include "display_link.h"
+#include "utf8_util.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include "renderer.h"
@@ -12,6 +13,7 @@
 #include "ole_dnd.h"
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <chrono>
 #include <cstring>
 #include <format>
 
@@ -233,6 +235,7 @@ static Object defaults() {
         "ReminderPlugins":{"hydration":{"enabled":false,"minutes":60,"goalMl":2000,"dailyGoalMl":2000,"servingMl":250},"sedentary":{"enabled":false,"minutes":45}},
         "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
         "AiQuotaSources":[],
+        "AiSessionMonitor":{"enabled":true,"watchPath":"","watchDirectoryEnabled":true,"claudeCode":true,"codex":true,"geminiCli":true,"notifyAwaitingApproval":true,"notifyCompleted":true,"notifyFailed":true,"autoHideCompletedSeconds":300},
         "DesktopWidgets":[],
         "WeChatMessageHintsEnabled":true,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
         "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
@@ -454,10 +457,11 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
         testPipe() ? environment(L"DOTISLE_TEST_UPDATE_PUBKEY") : Text{});
     refreshWidgetSources();
     loadShelf();
+    loadAiSessionConfig();
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
     cachedCapabilities = Object::Parse(
-        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true})");
+        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true,"aiSessions":true})");
     lastTasksRev = tasks.revision();
     lastRulesRev = automation.revision();
     lastFocusRev = focus.revision();
@@ -1236,6 +1240,12 @@ void Model::publish(bool animate) {
                       quotaCfg.GetNamedBoolean(L"antigravity", false) || quotaCfg.GetNamedBoolean(L"cursor", false) ||
                       quotaSources.Size() > 0);
     if (showQuota) components.push_back(L"quota");
+    const auto nowUnixSec =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    auto aiSessSnap = aiSessions.buildUnifiedSnapshot(quotaMonitor.quotaInputs(), nowUnixSec);
+    if (aiSessions.config().enabled && (!aiSessSnap.sessions.empty() || selected == L"aiSession")) {
+        components.push_back(L"aiSession");
+    }
     if (config.GetNamedBoolean(L"ClipboardEnabled", true)) components.push_back(L"clipboard");
     extensions.appendComponents(components);
     if (shelfDragActive || !shelfStore.empty()) components.push_back(L"shelf");
@@ -1357,6 +1367,62 @@ void Model::publish(bool animate) {
         }
         if (next.quotaRows.empty()) {
             next.value = snap.GetNamedBoolean(L"pending", false) ? L"读取中" : L"待检测";
+        }
+    } else if (selected == L"aiSession") {
+        next.card = Card::aiSession;
+        next.id = L"aiSession";
+        next.title = L"AI 会话";
+        next.detail = L"暂无活跃会话";
+        next.value = L"空闲";
+        next.primary = L"aiSessionAckAll";
+        next.auxiliary = L"aiSessionRefresh";
+        next.aiSessionActiveCount = aiSessSnap.activeCount;
+        next.aiSessionApprovalCount = aiSessSnap.awaitingApprovalCount;
+        next.aiSessionUnreadCount = aiSessSnap.unreadCount;
+        next.aiSessionTokenBadge =
+            utf8ToWide(ai_session::formatTokenCount(aiSessSnap.totalInputTokens, aiSessSnap.totalOutputTokens));
+        next.aiSessionRows.clear();
+        next.aiSessionRows.reserve(aiSessSnap.sessions.size());
+        for (const auto& s : aiSessSnap.sessions) {
+            AiSessionRow row;
+            row.id = utf8ToWide(s.id);
+            row.source = utf8ToWide(s.source);
+            row.provider = utf8ToWide(s.provider);
+            row.model = utf8ToWide(s.model);
+            row.workspace = utf8ToWide(s.workspace);
+            row.title = utf8ToWide(s.title);
+            row.stage = utf8ToWide(s.stage);
+            row.status = utf8ToWide(ai_session::statusToString(s.status));
+            row.elapsedText = utf8ToWide(ai_session::formatDurationShort(s.elapsedSec));
+            row.tokenSummary = utf8ToWide(ai_session::formatTokenCount(s.inputTokens, s.outputTokens));
+            if (s.quota.available) {
+                row.remainingQuotaPct = static_cast<float>(s.quota.remainingPct);
+                if (s.quota.remainingPct >= 0.0) {
+                    row.quotaSummary = std::format(L"余量 {:.0f}%", std::clamp(s.quota.remainingPct, 0.0, 100.0));
+                } else {
+                    row.quotaSummary = utf8ToWide(s.quota.detail);
+                }
+            }
+            row.progress = static_cast<float>(s.progress);
+            row.unread = !s.acknowledged;
+            row.awaitingApproval = (s.status == ai_session::SessionStatus::AwaitingApproval);
+            row.pid = s.approval.pid;
+            row.hwnd = s.approval.hwnd;
+            row.approvalId = utf8ToWide(s.approval.approvalId);
+            next.aiSessionRows.push_back(std::move(row));
+        }
+        if (!next.aiSessionRows.empty()) {
+            const auto& topSess = next.aiSessionRows.front();
+            next.title = topSess.title.empty() ? topSess.source : topSess.title;
+            next.detail = topSess.stage.empty() ? topSess.source : topSess.stage;
+            next.aiSessionStatus = topSess.status;
+            next.aiSessionQuotaBadge = topSess.quotaSummary;
+            if (topSess.progress >= 0.f) {
+                next.progress = std::clamp(topSess.progress / 100.f, 0.f, 1.f);
+                next.value = std::format(L"{:.0f}% · {}", topSess.progress, topSess.elapsedText);
+            } else {
+                next.value = topSess.elapsedText;
+            }
         }
     } else if (selected == L"shelf") {
         next.card = Card::shelf;
@@ -2220,9 +2286,15 @@ void Model::snapshot(const Object& state) {
     }
     hydrationObj.SetNamedValue(L"drankMl", num(hydrationDrankMl));
     state.SetNamedValue(L"hydrationToday", hydrationObj);
-    state.SetNamedValue(L"aiQuota", quotaMonitor.snapshot(config.GetNamedObject(L"AiQuotaMonitor", Object{}),
-                                                          config.GetNamedArray(L"AiQuotaSources", Array{}),
-                                                          testPipe() ? Path{} : directory));
+    auto aiQuotaSnap =
+        quotaMonitor.snapshot(config.GetNamedObject(L"AiQuotaMonitor", Object{}),
+                              config.GetNamedArray(L"AiQuotaSources", Array{}), testPipe() ? Path{} : directory);
+    auto aiSessionSnapObj = aiSessionSnapshot();
+    if (auto sumVal = aiSessionSnapObj.TryLookup(L"summary"); sumVal && sumVal.ValueType() == JsonValueType::Object) {
+        aiQuotaSnap.SetNamedValue(L"sessionSummary", sumVal.GetObject());
+    }
+    state.SetNamedValue(L"aiQuota", aiQuotaSnap);
+    state.SetNamedValue(L"aiSessions", aiSessionSnapObj);
     auto desktop = config.GetNamedArray(L"DesktopWidgets", Array{});
     auto overview = config.GetNamedArray(L"OverviewWidgets", Array{});
     // Older centers look up weather by tile ID even for a global city.
@@ -3025,6 +3097,76 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
                                                                  config.GetNamedArray(L"AiQuotaSources", Array{}),
                                                                  testPipe() ? Path{} : directory));
         response.SetNamedValue(L"message", str(replyMsg));
+    } else if (command == L"aiSessionConfigure" || command == L"aiSessionRefresh" || command == L"aiSessionReport" ||
+               command == L"aiSessionRemove" || command == L"aiSessionAck" || command == L"aiSessionDismiss" ||
+               command == L"aiSessionList") {
+        std::wstring replyMsg = L"已更新 AI 会话状态";
+        const auto nowUnixSec =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        if (command == L"aiSessionConfigure") {
+            require(!invalidSettings, L"设置文件异常，原文件已保留");
+            auto next = Object::Parse(config.Stringify());
+            auto merged = next.GetNamedObject(L"AiSessionMonitor", Object{});
+            for (const auto& kv : value) {
+                merged.SetNamedValue(kv.Key(), kv.Value());
+            }
+            next.SetNamedValue(L"AiSessionMonitor", merged);
+            if (!directory.empty()) saveJson(directory / L"settings.json", next);
+            config = next;
+            loadAiSessionConfig();
+            markSettingsChanged();
+            pollAiSessions(GetTickCount64(), true);
+            replyMsg = L"已保存 AI 会话追踪配置";
+        } else if (command == L"aiSessionRefresh") {
+            pollAiSessions(GetTickCount64(), true);
+            replyMsg = L"已刷新 AI 会话状态";
+        } else if (command == L"aiSessionReport") {
+            auto parsed = ai_session::parseGenericSessionJson(wideToUtf8(std::wstring(value.Stringify())),
+                                                              ai_session::SessionOrigin::Ipc, nowUnixSec);
+            require(!parsed.empty(), L"会话上报缺少有效的 session id");
+            for (auto& s : parsed) {
+                aiSessions.upsert(std::move(s), nowUnixSec);
+            }
+            pollAiSessions(GetTickCount64(), false);
+            markStateChanged();
+            publish(false);
+            SetEvent(server.wake.get());
+            replyMsg = L"已接收 AI 会话上报";
+        } else if (command == L"aiSessionRemove") {
+            auto id = field(value, L"id");
+            if (id.empty()) id = field(value, L"sessionId");
+            require(!id.empty(), L"缺少会话 ID");
+            aiSessions.remove(wideToUtf8(id));
+            markStateChanged();
+            publish(false);
+            SetEvent(server.wake.get());
+            replyMsg = L"已移除 AI 会话";
+        } else if (command == L"aiSessionAck") {
+            auto id = field(value, L"id");
+            if (id.empty()) id = field(value, L"sessionId");
+            if (id.empty() || id == L"*" || value.GetNamedBoolean(L"all", false)) {
+                aiSessions.acknowledgeAll();
+                replyMsg = L"已将全部 AI 会话标为已读";
+            } else {
+                aiSessions.acknowledge(wideToUtf8(id));
+                replyMsg = L"已标记会话已读";
+            }
+            markStateChanged();
+            publish(false);
+            SetEvent(server.wake.get());
+        } else if (command == L"aiSessionDismiss") {
+            auto id = field(value, L"id");
+            if (id.empty()) id = field(value, L"sessionId");
+            require(!id.empty(), L"缺少会话 ID");
+            aiSessions.dismiss(wideToUtf8(id));
+            markStateChanged();
+            publish(false);
+            SetEvent(server.wake.get());
+            replyMsg = L"已忽略该 AI 会话";
+        }
+        response.SetNamedValue(L"aiSessions", aiSessionSnapshot());
+        response.SetNamedValue(L"message", str(replyMsg));
     } else if (command == L"mailOtp") {
         auto code = clean(field(value, L"code"), 16);
         auto sender = clean(field(value, L"from", L"邮箱验证码"), 80);
@@ -3748,6 +3890,19 @@ void Model::input() {
                 dispatch(event.command, value, response);
             } else if (event.command == L"clipboardClearUnpinned" || event.command == L"clipboardTogglePause") {
                 dispatch(event.command, value, response);
+            } else if (event.command == L"aiSessionAck") {
+                value.SetNamedValue(L"id", str(event.id));
+                dispatch(L"aiSessionAck", value, response);
+            } else if (event.command == L"aiSessionAckAll") {
+                value.SetNamedValue(L"all", flag(true));
+                dispatch(L"aiSessionAck", value, response);
+            } else if (event.command == L"aiSessionDismiss") {
+                value.SetNamedValue(L"id", str(event.id));
+                dispatch(L"aiSessionDismiss", value, response);
+            } else if (event.command == L"aiSessionRefresh") {
+                dispatch(L"aiSessionRefresh", value, response);
+            } else if (event.command == L"aiSessionFocus") {
+                aiSessions.requestFocusWindow(wideToUtf8(event.id));
             } else if (event.command == L"closeTodoIsland") {
                 value.SetNamedValue(L"key", str(L"TodoIslandEnabled"));
                 value.SetNamedValue(L"value", flag(false));
@@ -3917,6 +4072,171 @@ void Model::startShelfTransfer(std::vector<std::wstring> paths, Text targetFolde
         });
 }
 
+void Model::loadAiSessionConfig() {
+    auto obj = config.GetNamedObject(L"AiSessionMonitor", Object{});
+    ai_session::MonitorConfig cfg;
+    cfg.enabled = obj.GetNamedBoolean(L"enabled", true);
+    cfg.watchPath = wideToUtf8(field(obj, L"watchPath", L""));
+    cfg.watchDirectoryEnabled = obj.GetNamedBoolean(L"watchDirectoryEnabled", true);
+    cfg.claudeCode = obj.GetNamedBoolean(L"claudeCode", true);
+    cfg.codex = obj.GetNamedBoolean(L"codex", true);
+    cfg.geminiCli = obj.GetNamedBoolean(L"geminiCli", true);
+    cfg.notifyAwaitingApproval = obj.GetNamedBoolean(L"notifyAwaitingApproval", true);
+    cfg.notifyCompleted = obj.GetNamedBoolean(L"notifyCompleted", true);
+    cfg.notifyFailed = obj.GetNamedBoolean(L"notifyFailed", true);
+    cfg.autoHideCompletedSeconds =
+        static_cast<int>(std::lround(obj.GetNamedNumber(L"autoHideCompletedSeconds", 300.0)));
+    aiSessions.setConfig(cfg);
+}
+
+ai_session::ScanPaths Model::aiSessionScanPaths() const {
+    ai_session::ScanPaths paths;
+    const auto& cfg = aiSessions.config();
+    if (!cfg.watchPath.empty()) {
+        paths.watchDir = Path(utf8ToWide(cfg.watchPath));
+    } else if (!directory.empty()) {
+        paths.watchDir = directory / L"ai-sessions";
+    }
+    if (!testPipe()) {
+        auto up = environment(L"USERPROFILE");
+        auto codexHome = environment(L"CODEX_HOME");
+        if (!up.empty()) {
+            paths.claudeDir = Path(up) / L".claude";
+            paths.geminiDir = Path(up) / L".gemini";
+            paths.codexDir = codexHome.empty() ? (Path(up) / L".codex") : Path(codexHome);
+        } else if (!codexHome.empty()) {
+            paths.codexDir = Path(codexHome);
+        }
+    }
+    return paths;
+}
+
+Object Model::aiSessionSnapshot() const {
+    const auto nowUnixSec =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    auto snap = aiSessions.buildUnifiedSnapshot(quotaMonitor.quotaInputs(), nowUnixSec);
+    const auto& cfg = aiSessions.config();
+
+    Object settingsObj;
+    settingsObj.SetNamedValue(L"enabled", flag(cfg.enabled));
+    settingsObj.SetNamedValue(L"watchPath", str(utf8ToWide(cfg.watchPath)));
+    settingsObj.SetNamedValue(L"watchDirectoryEnabled", flag(cfg.watchDirectoryEnabled));
+    settingsObj.SetNamedValue(L"claudeCode", flag(cfg.claudeCode));
+    settingsObj.SetNamedValue(L"codex", flag(cfg.codex));
+    settingsObj.SetNamedValue(L"geminiCli", flag(cfg.geminiCli));
+    settingsObj.SetNamedValue(L"notifyAwaitingApproval", flag(cfg.notifyAwaitingApproval));
+    settingsObj.SetNamedValue(L"notifyCompleted", flag(cfg.notifyCompleted));
+    settingsObj.SetNamedValue(L"notifyFailed", flag(cfg.notifyFailed));
+    settingsObj.SetNamedValue(L"autoHideCompletedSeconds", num(static_cast<double>(cfg.autoHideCompletedSeconds)));
+
+    Array sessArr;
+    for (const auto& s : snap.sessions) {
+        Object row;
+        row.SetNamedValue(L"id", str(utf8ToWide(s.id)));
+        row.SetNamedValue(L"source", str(utf8ToWide(s.source)));
+        row.SetNamedValue(L"provider", str(utf8ToWide(s.provider)));
+        row.SetNamedValue(L"model", str(utf8ToWide(s.model)));
+        row.SetNamedValue(L"workspace", str(utf8ToWide(s.workspace)));
+        row.SetNamedValue(L"title", str(utf8ToWide(s.title)));
+        row.SetNamedValue(L"stage", str(utf8ToWide(s.stage)));
+        row.SetNamedValue(L"status", str(utf8ToWide(ai_session::statusToString(s.status))));
+        row.SetNamedValue(L"origin", str(utf8ToWide(ai_session::originToString(s.origin))));
+        row.SetNamedValue(L"startedAt", num(static_cast<double>(s.startedAt)));
+        row.SetNamedValue(L"updatedAt", num(static_cast<double>(s.updatedAt)));
+        row.SetNamedValue(L"elapsedSec", num(static_cast<double>(s.elapsedSec)));
+        if (s.progress >= 0.0) row.SetNamedValue(L"progress", num(s.progress));
+        row.SetNamedValue(L"inputTokens", num(static_cast<double>(s.inputTokens)));
+        row.SetNamedValue(L"outputTokens", num(static_cast<double>(s.outputTokens)));
+        row.SetNamedValue(L"acknowledged", flag(s.acknowledged));
+        row.SetNamedValue(L"dismissed", flag(s.dismissed));
+        if (s.approval.pid > 0) row.SetNamedValue(L"pid", num(static_cast<double>(s.approval.pid)));
+        if (s.approval.hwnd > 0) row.SetNamedValue(L"hwnd", num(static_cast<double>(s.approval.hwnd)));
+        if (!s.approval.approvalId.empty()) row.SetNamedValue(L"approvalId", str(utf8ToWide(s.approval.approvalId)));
+        if (!s.approval.prompt.empty()) row.SetNamedValue(L"approvalPrompt", str(utf8ToWide(s.approval.prompt)));
+        if (s.quota.available) {
+            Object qObj;
+            qObj.SetNamedValue(L"provider", str(utf8ToWide(s.quota.provider)));
+            qObj.SetNamedValue(L"displayName", str(utf8ToWide(s.quota.displayName)));
+            if (s.quota.remainingPct >= 0.0) qObj.SetNamedValue(L"remainingPct", num(s.quota.remainingPct));
+            if (s.quota.fiveHourPct >= 0.0) qObj.SetNamedValue(L"fiveHour", num(s.quota.fiveHourPct));
+            if (s.quota.weeklyPct >= 0.0) qObj.SetNamedValue(L"weekly", num(s.quota.weeklyPct));
+            qObj.SetNamedValue(L"detail", str(utf8ToWide(s.quota.detail)));
+            row.SetNamedValue(L"quota", qObj);
+        }
+        sessArr.Append(row);
+    }
+
+    Array usageArr;
+    for (const auto& pu : snap.providerUsage) {
+        Object uObj;
+        uObj.SetNamedValue(L"provider", str(utf8ToWide(pu.provider)));
+        uObj.SetNamedValue(L"displayName", str(utf8ToWide(pu.displayName)));
+        uObj.SetNamedValue(L"activeSessions", num(static_cast<double>(pu.activeSessions)));
+        uObj.SetNamedValue(L"totalSessions", num(static_cast<double>(pu.totalSessions)));
+        uObj.SetNamedValue(L"inputTokens", num(static_cast<double>(pu.inputTokens)));
+        uObj.SetNamedValue(L"outputTokens", num(static_cast<double>(pu.outputTokens)));
+        if (pu.quota.available && pu.quota.remainingPct >= 0.0) {
+            uObj.SetNamedValue(L"remainingPct", num(pu.quota.remainingPct));
+        }
+        usageArr.Append(uObj);
+    }
+
+    Object summaryObj;
+    summaryObj.SetNamedValue(L"activeCount", num(static_cast<double>(snap.activeCount)));
+    summaryObj.SetNamedValue(L"awaitingApprovalCount", num(static_cast<double>(snap.awaitingApprovalCount)));
+    summaryObj.SetNamedValue(L"unreadCount", num(static_cast<double>(snap.unreadCount)));
+    summaryObj.SetNamedValue(L"totalInputTokens", num(static_cast<double>(snap.totalInputTokens)));
+    summaryObj.SetNamedValue(L"totalOutputTokens", num(static_cast<double>(snap.totalOutputTokens)));
+
+    auto paths = aiSessionScanPaths();
+    Object out;
+    out.SetNamedValue(L"settings", settingsObj);
+    out.SetNamedValue(L"sessions", sessArr);
+    out.SetNamedValue(L"summary", summaryObj);
+    out.SetNamedValue(L"quotaLinkage", usageArr);
+    out.SetNamedValue(L"watchPath", str(paths.watchDir.wstring()));
+    out.SetNamedValue(L"status", str(!cfg.enabled ? L"未启用" : (snap.activeCount > 0 ? L"追踪中" : L"待命")));
+    return out;
+}
+
+bool Model::pollAiSessions(ULONGLONG now, bool force) {
+    if (!aiSessions.config().enabled) return false;
+    bool changed = false;
+    if (force || now >= nextAiSessionScan) {
+        nextAiSessionScan = now + 1500;
+        const auto nowUnixSec =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        changed |= aiSessions.scanSources(aiSessionScanPaths(), nowUnixSec);
+    }
+    auto transitions = aiSessions.drainTransitions();
+    if (!transitions.empty()) {
+        changed = true;
+        const bool allow = allowAlerts();
+        const bool alertPausedNow = server.alertPaused.load(std::memory_order_acquire);
+        const auto timing = timingConfig();
+        for (const auto& ev : transitions) {
+            Activity alertCard;
+            alertCard.card = Card::notice;
+            alertCard.id = L"aiSession:" + utf8ToWide(ev.sessionId);
+            alertCard.title = utf8ToWide(ev.title.empty() ? ev.source : ev.title);
+            alertCard.value = utf8ToWide(ai_session::statusLabelZh(ev.currentStatus));
+            alertCard.detail = utf8ToWide(ev.stage.empty() ? ev.source : ev.stage);
+            track(L"aiSession", alertCard, true);
+            if (allow && !noticeTimer.active()) {
+                notice = alertCard;
+                noticeKind = L"aiSession";
+                noticeTimer.start(now, ev.currentStatus == ai_session::SessionStatus::AwaitingApproval ? 7000 : 4500,
+                                  timing, alertPausedNow);
+            }
+        }
+    }
+    if (changed) {
+        markStateChanged();
+    }
+    return changed;
+}
+
 DWORD Model::delay() const {
     const bool activeCountdown = (noticeTimer.active() && noticeTimer.autoDismissEnabled() && !noticeTimer.paused()) ||
                                  (extensionFeedbackTimer.active() && extensionFeedbackTimer.autoDismissEnabled() &&
@@ -3927,6 +4247,7 @@ DWORD Model::delay() const {
 void Model::tick() {
     pollShelfTransfer();
     auto tickTime = GetTickCount64();
+    const bool aiSessionsChanged = pollAiSessions(tickTime, false);
     const bool alertPausedNow = server.alertPaused.load(std::memory_order_acquire);
     const bool feedbackExpired = extensionFeedbackTimer.tick(tickTime, alertPausedNow);
     if (feedbackExpired) extensionFeedback.clear();
@@ -3937,7 +4258,7 @@ void Model::tick() {
     if (!telemetryEvents.pluginUpdates.empty()) {
         extensionsChanged |= extensions.applyPollResults(telemetryEvents.pluginUpdates);
     }
-    if (extensionsChanged || feedbackExpired) {
+    if (extensionsChanged || feedbackExpired || aiSessionsChanged) {
         publish(false);
         SetEvent(server.wake.get());
     }

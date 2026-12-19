@@ -3,6 +3,7 @@
 #include "cc/json.h"
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +52,49 @@ struct AiQuotaReading {
     bool needsAuth = false;
 
     static AiQuotaReading fromJson(const JsonValue& obj);
+};
+
+struct AiSessionMonitorSettings {
+    bool enabled = true;
+    std::string watchPath; // empty = default <Data>/ai-sessions
+    bool watchDirectoryEnabled = true;
+    bool claudeCode = true;
+    bool codex = true;
+    bool geminiCli = true;
+    bool notifyAwaitingApproval = true;
+    bool notifyCompleted = true;
+    bool notifyFailed = true;
+    int autoHideCompletedSeconds = 300; // 0..3600, 0 = never auto-hide
+
+    void clamp();
+    [[nodiscard]] JsonValue toJson() const;
+    static AiSessionMonitorSettings fromJson(const JsonValue& obj, const AiSessionMonitorSettings& fallback);
+    static AiSessionMonitorSettings fromJson(const JsonValue& obj) {
+        return fromJson(obj, AiSessionMonitorSettings{});
+    }
+};
+
+struct AiSessionItem {
+    std::string id;
+    std::string source;
+    std::string provider;
+    std::string model;
+    std::string workspace;
+    std::string title;
+    std::string stage;
+    std::string status = "running"; // "running", "awaiting_approval", "completed", "failed", "idle"
+    std::int64_t elapsedSec = 0;
+    int progress = -1; // -1 if unknown, else 0..100
+    std::uint64_t inputTokens = 0;
+    std::uint64_t outputTokens = 0;
+    int quotaRemainingPct = -1; // -1 if unavailable, else 0..100
+    std::string quotaDetail;
+    bool acknowledged = false;
+    std::uint32_t pid = 0;
+    std::uint64_t hwnd = 0;
+    std::string approvalId;
+
+    static AiSessionItem fromJson(const JsonValue& obj);
 };
 
 struct ReminderPluginConfig {
@@ -125,5 +169,10 @@ bool toggleFilterApp(std::vector<std::string>& list, std::string_view appName);
 // Maps reminder interval minutes to segmented control index (30/45/60/90 -> 0..3).
 [[nodiscard]] int reminderMinutesIndex(int minutes) noexcept;
 [[nodiscard]] int reminderMinutesFromIndex(int index) noexcept;
+
+// Localized labels and formatting helpers for live AI sessions.
+[[nodiscard]] std::string_view aiSessionStatusLabel(std::string_view status) noexcept;
+[[nodiscard]] std::string formatAiSessionTokens(std::uint64_t inputTokens, std::uint64_t outputTokens);
+[[nodiscard]] std::string formatAiSessionElapsed(std::int64_t seconds);
 
 } // namespace dotisle::cc

@@ -444,7 +444,7 @@ void RuntimeBridge::handleActionCommand(std::string_view command) {
     if (resp.success) {
         state_.live.connected = true;
         if (command == "historyMarkAllRead" || command == "hydrationRecord" || command == "notificationRecheck" ||
-            command == "aiQuotaRefresh") {
+            command == "aiQuotaRefresh" || command == "aiSessionRefresh") {
             applyStateSnapshot(resp.payload, state_.live, state_.store);
         } else if (command == "resetSettingsColors") {
             refreshFromServer();
@@ -501,7 +501,8 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
 
     if (resp.offline) {
         state_.live.connected = false;
-        if (command == "aiQuotaConfigure" || command == "reminderPluginConfigure" || command == "extensionSetEnabled") {
+        if (command == "aiQuotaConfigure" || command == "aiSessionConfigure" || command == "reminderPluginConfigure" ||
+            command == "extensionSetEnabled") {
             persistOffline("离线模式：扩展与提醒设置已写入 settings.json");
         } else {
             state_.systemStatusBanner = "灵动岛未运行，本地收件箱操作将在灵动岛启动后同步";

@@ -96,6 +96,7 @@ void SettingsStore::clampSettings() {
     // Phase 4: Integrations, Notifications & Mailbox clamping
     settings_.notificationHistoryDays = std::clamp(settings_.notificationHistoryDays, 1, 30);
     settings_.aiQuotaMonitor.clamp();
+    settings_.aiSessionMonitor.clamp();
     settings_.reminderPlugins.clamp();
     auto cleanAppList = [](std::vector<std::string>& apps) {
         std::vector<std::string> out;
@@ -228,6 +229,9 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
 
     if (const auto* quota = raw_.find("AiQuotaMonitor"); quota && quota->isObject()) {
         settings_.aiQuotaMonitor = AiQuotaMonitorSettings::fromJson(*quota, settings_.aiQuotaMonitor);
+    }
+    if (const auto* sess = raw_.find("AiSessionMonitor"); sess && sess->isObject()) {
+        settings_.aiSessionMonitor = AiSessionMonitorSettings::fromJson(*sess, settings_.aiSessionMonitor);
     }
     if (const auto* qSources = obj.find("AiQuotaSources"); qSources && qSources->isArray()) {
         settings_.aiQuotaSources.clear();
@@ -386,6 +390,17 @@ void SettingsStore::syncToRaw() {
             quotaObj.set(k, v);
         }
         raw_.set("AiQuotaMonitor", std::move(quotaObj));
+    }
+    {
+        JsonValue sessObj = JsonValue::object();
+        if (const auto* existing = raw_.find("AiSessionMonitor"); existing && existing->isObject()) {
+            sessObj = *existing;
+        }
+        const JsonValue fresh = settings_.aiSessionMonitor.toJson();
+        for (const auto& [k, v] : fresh.asObject()) {
+            sessObj.set(k, v);
+        }
+        raw_.set("AiSessionMonitor", std::move(sessObj));
     }
     {
         JsonArray sourcesArr;

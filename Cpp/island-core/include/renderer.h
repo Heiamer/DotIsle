@@ -39,6 +39,8 @@ struct Frame {
     int todoScroll = 0, todoHoverRow = -1;
     int inboxScroll = 0, inboxHoverRow = -1;
     bool inboxHoverDismiss = false;
+    int aiSessionScroll = 0, aiSessionHoverRow = -1;
+    bool aiSessionHoverDismiss = false;
     int clipboardScroll = 0, clipboardHoverRow = -1, clipboardSelectedRow = -1;
     bool clipboardSearchActive = false;
     std::wstring clipboardQuery;

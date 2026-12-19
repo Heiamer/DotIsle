@@ -170,6 +170,17 @@ int main() {
         clickId("btn_sys_check_update");
         CC_CHECK(launchedUpdater);
         CC_CHECK(state.live.softwareUpdate.phase == "applying");
+
+        // aiSessionConfigure offline -> persists AiSessionMonitor to settings.json
+        state.store.settings().aiSessionMonitor.autoHideCompletedSeconds = 300;
+        state.store.syncToRaw();
+        auto offlineCallbacks = bridge.makeCallbacks();
+        offlineCallbacks.onExtensionCommand("aiSessionConfigure", state.store.settings().aiSessionMonitor.toJson());
+        const auto afterSessParsed = parseJson(readFileText(offlineData / "settings.json"));
+        CC_CHECK(afterSessParsed.has_value() && afterSessParsed->isObject());
+        const auto* savedAiSess = afterSessParsed->find("AiSessionMonitor");
+        CC_CHECK(savedAiSess && savedAiSess->isObject() && savedAiSess->find("autoHideCompletedSeconds") &&
+                 savedAiSess->find("autoHideCompletedSeconds")->asNumber() == 300.0);
     }
 
     // 4. Online end-to-end flow: IPC dispatch, snapshot sync (settingsDark & clipboardHotkeyActive), server rejection
@@ -190,6 +201,21 @@ int main() {
                         "SettingsTheme": "System",
                         "ControlCenterStartPage": "island",
                         "ClipboardHotkey": "Ctrl+Shift+V"
+                    }
+                })");
+                return {true, {}, *parsed, false};
+            }
+            if (cmd == "aiSessionRefresh") {
+                const auto parsed = parseJson(R"({
+                    "success": true,
+                    "aiSessions": {
+                        "summary": {
+                            "activeCount": 2,
+                            "awaitingApprovalCount": 1,
+                            "unreadCount": 1,
+                            "totalInputTokens": 4000,
+                            "totalOutputTokens": 1200
+                        }
                     }
                 })");
                 return {true, {}, *parsed, false};
@@ -264,6 +290,12 @@ int main() {
         changed = true;
         CC_CHECK(!bridge.applyPolledResponse(IpcResponse{false, "offline", JsonValue::object(), true}, &changed));
         CC_CHECK(!changed);
+
+        // aiSessionRefresh online -> applies live AI session snapshot
+        callbacks.onActionCommand("aiSessionRefresh");
+        CC_CHECK(state.live.aiSessionActiveCount == 2);
+        CC_CHECK(state.live.aiSessionApprovalCount == 1);
+        CC_CHECK(state.live.aiSessionTotalTokens == 5200);
     }
 
     fs::remove_all(root, ec);

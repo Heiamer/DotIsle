@@ -1690,6 +1690,25 @@ struct Renderer::Resources {
             }
             return;
         }
+        if (card.card == Card::inbox) {
+            const bool hasUnread = card.unreadNotificationCount > 0;
+            ink->SetColor(ColorF(hasUnread ? 0x1f6bffu : 0xb8c2d0u));
+            ink->SetOpacity(alpha);
+            dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.f, 24.f, cy + 4.f), 4.f, 4.f), ink.Get(), 1.6f);
+            dc->DrawLine(Point2F(12.5f, cy + 4.f), Point2F(25.5f, cy + 4.f), ink.Get(), 1.5f);
+            dc->FillEllipse(Ellipse(Point2F(19.f, cy + 6.5f), 1.6f, 1.6f), ink.Get());
+            std::wstring_view src = card.inboxRows.empty() ? std::wstring_view(L"通知收件箱")
+                                                           : std::wstring_view(card.inboxRows.front().title.empty()
+                                                                                   ? card.inboxRows.front().appName
+                                                                                   : card.inboxRows.front().title);
+            drawCachedText(18, src, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, std::max(20.f, w - 102.f), h,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+            std::wstring badge =
+                hasUnread ? (persistent::formatUnreadBadge(card.unreadNotificationCount) + L" 未读") : L"已读";
+            drawCachedText(21, badge, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 68.f, 0.f, 55.f, h,
+                           DWRITE_TEXT_ALIGNMENT_TRAILING, hasUnread ? 0x6cb8ffu : 0x8d97a6u, alpha, true);
+            return;
+        }
         if (card.card == Card::clipboard) {
             const unsigned accent = card.clipboardPaused ? 0x9aa4b2u : 0x38bdf8u;
             ink->SetColor(ColorF(accent));
@@ -1721,6 +1740,31 @@ struct Renderer::Resources {
             std::wstring countText = std::to_wstring(card.shelfRows.size()) + L" 项";
             drawCachedText(21, countText, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 68.f, 0.f, 54.f, h,
                            DWRITE_TEXT_ALIGNMENT_TRAILING, accent, alpha, true);
+            return;
+        }
+        if (card.card == Card::aiSession) {
+            unsigned dotColor = 0x38bdf8u; // running
+            if (card.aiSessionStatus == L"awaiting_approval")
+                dotColor = 0xf59e0bu;
+            else if (card.aiSessionStatus == L"completed")
+                dotColor = 0x22c55eu;
+            else if (card.aiSessionStatus == L"failed")
+                dotColor = 0xef4444u;
+            else if (card.aiSessionStatus == L"idle")
+                dotColor = 0x9aa4b2u;
+            ink->SetColor(ColorF(dotColor));
+            ink->SetOpacity(0.24f * alpha);
+            dc->FillEllipse(Ellipse(Point2F(21.f, cy), 8.f, 8.f), ink.Get());
+            ink->SetOpacity(alpha);
+            dc->FillEllipse(Ellipse(Point2F(21.f, cy), 4.2f, 4.2f), ink.Get());
+            std::wstring_view titleSrc =
+                card.title.empty() ? std::wstring_view(L"AI 会话") : std::wstring_view(card.title);
+            drawCachedText(18, titleSrc, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 35.f, 0.f, std::max(24.f, w - 122.f), h,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+            std::wstring_view badgeSrc =
+                card.value.empty() ? std::wstring_view(L"待命") : std::wstring_view(card.value);
+            drawCachedText(21, badgeSrc, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, w - 84.f, 0.f, 70.f, h,
+                           DWRITE_TEXT_ALIGNMENT_TRAILING, dotColor, alpha, true);
             return;
         }
         std::wstring title = card.title, value = card.value;
@@ -2165,14 +2209,106 @@ struct Renderer::Resources {
             }
             auto btns = ActivityLayout::quotaButtons(w, h);
             drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                L"刷新额度", 82, ea, origin, 13, lilac);
+                           L"刷新额度", 82, ea, origin, 13, lilac);
             drawPillButton(btns[1], false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
-                L"控制中心", 83, ea, origin);
+                           L"控制中心", 83, ea, origin);
+            return;
+        }
+
+        // ============ 5B. 实时 AI 会话追踪展开卡（含 Token/额度联动与已读/忽略） ============
+        if (card.card == Card::aiSession) {
+            if (ea > 0.05f) {
+                std::wstring hdr = L"AI 会话 · " + std::to_wstring(card.aiSessionActiveCount) + L" 活跃";
+                if (card.aiSessionApprovalCount > 0) {
+                    hdr += L" · " + std::to_wstring(card.aiSessionApprovalCount) + L" 待确认";
+                }
+                if (!card.aiSessionTokenBadge.empty() && card.aiSessionTokenBadge != L"0 tok") {
+                    hdr += L" · " + card.aiSessionTokenBadge;
+                }
+                drawCachedText(65, hdr, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, w - 64.f, 20.f,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, headerAlpha);
+
+                if (card.aiSessionRows.empty()) {
+                    drawCachedText(67, L"暂无活跃 AI 编码会话 · 支持 IPC / 状态目录 / CLI 自动接入", 12.5f,
+                                   DWRITE_FONT_WEIGHT_NORMAL, 20.f, 64.f, w - 40.f, 24.f, DWRITE_TEXT_ALIGNMENT_CENTER,
+                                   pal.textMuted, ea);
+                } else {
+                    int total = static_cast<int>(card.aiSessionRows.size());
+                    int maxScroll = std::max(0, total - 3);
+                    int start = std::clamp(frame.aiSessionScroll, 0, maxScroll);
+                    int visible = std::min(3, total - start);
+                    for (int row = 0; row < visible; ++row) {
+                        const auto& item = card.aiSessionRows[static_cast<size_t>(start + row)];
+                        float ry = 38.f + static_cast<float>(row) * 32.f;
+                        bool hot = frame.aiSessionHoverRow == row;
+                        ink->SetColor(ColorF(0xffffffu));
+                        ink->SetOpacity((hot ? 0.13f : 0.065f) * ea);
+                        dc->FillRoundedRectangle(RoundedRect(RectF(18.f, ry, w - 18.f, ry + 29.f), 9.f, 9.f),
+                                                 ink.Get());
+
+                        unsigned stColor = 0x38bdf8u;
+                        if (item.status == L"awaiting_approval")
+                            stColor = 0xf59e0bu;
+                        else if (item.status == L"completed")
+                            stColor = 0x22c55eu;
+                        else if (item.status == L"failed")
+                            stColor = 0xef4444u;
+                        else if (item.status == L"idle")
+                            stColor = 0x9aa4b2u;
+                        ink->SetColor(ColorF(stColor));
+                        ink->SetOpacity(ea);
+                        dc->FillEllipse(Ellipse(Point2F(29.f, ry + 14.5f), 3.8f, 3.8f), ink.Get());
+
+                        std::wstring leftTitle = item.title.empty() ? item.source : item.title;
+                        if (!item.stage.empty()) leftTitle += L" · " + item.stage;
+                        drawCachedText(67u + static_cast<unsigned>(row) * 3u, leftTitle, 11.5f,
+                                       item.unread ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, 40.f,
+                                       ry + 2.f, std::max(40.f, w - 178.f), 15.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                       0xffffffu, ea);
+
+                        std::wstring sub = item.source;
+                        if (!item.model.empty()) sub += L" · " + item.model;
+                        if (!item.tokenSummary.empty() && item.tokenSummary != L"0 tok")
+                            sub += L" · " + item.tokenSummary;
+                        if (!item.quotaSummary.empty()) sub += L" · " + item.quotaSummary;
+                        drawCachedText(68u + static_cast<unsigned>(row) * 3u, sub, 9.5f, DWRITE_FONT_WEIGHT_NORMAL,
+                                       40.f, ry + 16.f, std::max(40.f, w - 178.f), 12.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                       pal.textMuted, ea);
+
+                        std::wstring rightMeta = item.elapsedText;
+                        if (item.progress >= 0.f) {
+                            rightMeta = std::format(L"{:.0f}% · {}", item.progress, item.elapsedText);
+                        }
+                        drawCachedText(69u + static_cast<unsigned>(row) * 3u, rightMeta, 10.5f,
+                                       DWRITE_FONT_WEIGHT_MEDIUM, w - 134.f, ry + 6.f, 88.f, 16.f,
+                                       DWRITE_TEXT_ALIGNMENT_TRAILING, stColor, ea, true);
+
+                        auto dbox = ActivityLayout::aiSessionRowDismissBox(w, row);
+                        ink->SetColor(ColorF(hot && frame.aiSessionHoverDismiss ? 0xef4444u : 0xffffffu));
+                        ink->SetOpacity((hot && frame.aiSessionHoverDismiss ? 0.30f : 0.12f) * ea);
+                        dc->FillRoundedRectangle(
+                            RoundedRect(RectF(dbox.left, dbox.top, dbox.left + dbox.width, dbox.top + dbox.height), 6.f,
+                                        6.f),
+                            ink.Get());
+                        drawCachedText(76u + static_cast<unsigned>(row), L"×", 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                       dbox.left, dbox.top, dbox.width, dbox.height, DWRITE_TEXT_ALIGNMENT_CENTER,
+                                       0xffffffu, ea);
+                    }
+                }
+
+                auto btns = ActivityLayout::residentButtons(w, h);
+                drawPillButton(btns[0].second, true, frame.hover == Control::primary, frame.pressed == Control::primary,
+                               L"全部已读", 81, ea, origin);
+                drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary,
+                               frame.pressed == Control::auxiliary, L"刷新会话", 82, ea, origin);
+                drawPillButton(btns[2].second, false, frame.hover == Control::settings,
+                               frame.pressed == Control::settings, L"控制中心", 83, ea, origin);
+            }
             return;
         }
 
         // ============ 6. 文件暂存台展开卡（OLE 双向拖拽暂存） ============
-        if (card.card == Card::shelf) {
+        if (card.card == Card::shelf && ea > 0.05f) {
             const bool isMove = (card.shelfMode == L"move");
             const bool dragHover = frame.shelfDragHover;
             std::wstring header =
@@ -2248,7 +2384,7 @@ struct Renderer::Resources {
         }
 
         // ============ 7. 剪贴板历史活动岛展开卡（搜索、置顶、单条删除与一键清空） ============
-        if (card.card == Card::clipboard) {
+        if (card.card == Card::clipboard && ea > 0.05f) {
             // Header row
             drawCachedText(49, L"剪贴板", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, 62.f, 22.f,
                            DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);

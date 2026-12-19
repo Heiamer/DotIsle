@@ -1,4 +1,5 @@
 #pragma once
+#include "ai_session.h"
 #include <winrt/Windows.Data.Json.h>
 #include <atomic>
 #include <condition_variable>
@@ -58,6 +59,9 @@ public:
     };
 
     PrimarySummary primarySummary(int failureTolerance = 2) const;
+
+    /// 返回当前各来源的轻量额度读数列表，供实时 AI 会话追踪层与 Token 用量联动。
+    std::vector<ai_session::QuotaSummaryInput> quotaInputs() const;
 
 private:
     struct Metric {
