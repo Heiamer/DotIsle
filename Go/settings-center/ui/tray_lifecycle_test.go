@@ -15,6 +15,8 @@ func TestCanIdleExitPreservesTrayWork(t *testing.T) {
 		{"pending save", func(a *App) { a.asyncRequests.Add(1) }},
 		{"todo draft", func(a *App) { a.todoDialog = true }},
 		{"update review", func(a *App) { a.updateNotes = &updateNotes{} }},
+		{"island applying", func(a *App) { a.islandApplying = true }},
+		{"quota refreshing", func(a *App) { a.quotaRefreshing = true }},
 		{"reminder draft", func(a *App) { a.reminderFields[0] = leafEditField{seeded: true, text: "10", lastNative: "5"} }},
 		{"layout draft", func(a *App) { a.musicEditor = &musicEditor{Baseline: layoutJSON(musicLayout{Enabled: true})} }},
 	} {

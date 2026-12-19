@@ -18,6 +18,7 @@ func TestInteractionProfile(t *testing.T) {
 	for _, page := range []int{PageHome, PageTodos, PageNotifications, PageSettings, PageFocus60, PageQuota60} {
 		a := newTestApp(t)
 		a.Page = page
+		a.packetAt = time.Now()
 		a.State["pendingPage"] = ""
 		a.State["today"] = "2026-11-15"
 		a.State["now"] = "09:00"
