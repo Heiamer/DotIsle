@@ -148,6 +148,7 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
         node.patterns = kUiaPatternToggle | kUiaPatternInvoke | kUiaPatternValue;
         break;
 
+    case LayoutItemKind::GlobalStatusBanner:
     case LayoutItemKind::UpdateStatusCard:
         node.role = UiaRole::StatusBar;
         node.isEnabled = true;

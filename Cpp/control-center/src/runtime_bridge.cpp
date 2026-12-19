@@ -248,6 +248,26 @@ bool launchStandaloneUpdaterImpl(const std::filesystem::path& exeDir, std::strin
     return true;
 }
 
+bool launchIslandCoreImpl(const std::filesystem::path& exeDir, std::string& outMessage) {
+    const std::filesystem::path islandExe = exeDir / L"LyricIsland.exe";
+    if (!std::filesystem::is_regular_file(islandExe)) {
+        outMessage = "未找到同目录主程序 LyricIsland.exe";
+        return false;
+    }
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = L"\"" + islandExe.wstring() + L"\"";
+    if (!CreateProcessW(islandExe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr,
+                        exeDir.c_str(), &si, &pi)) {
+        outMessage = "无法启动灵动岛主程序 LyricIsland.exe";
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    outMessage = "正在启动灵动岛主程序 LyricIsland.exe…";
+    return true;
+}
+
 std::wstring utf8ToWide(std::string_view utf8) {
     if (utf8.empty()) return {};
     const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
@@ -367,14 +387,36 @@ std::filesystem::path resolveDataDirectory(const std::filesystem::path& exeDir, 
     return std::filesystem::path("Data");
 }
 
+ControlCenterLaunchOptions parseControlCenterArgs(const std::vector<std::string>& args) {
+    ControlCenterLaunchOptions opts{};
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string_view arg = args[i];
+        if (arg == "--warm") {
+            opts.warm = true;
+        } else if (arg == "--data-dir" && i + 1 < args.size()) {
+            opts.dataDir = std::filesystem::path(args[++i]);
+        } else if (arg.starts_with("--data-dir=")) {
+            opts.dataDir = std::filesystem::path(arg.substr(11));
+        }
+    }
+    return opts;
+}
+
+PendingPageRoute resolvePendingPageRoute(std::string_view pendingPage) noexcept {
+    const std::string lower = toLowerAscii(pendingPage);
+    if (lower == "island" || lower == "island_core") return {PageId::IslandCore, std::nullopt};
+    if (lower == "widgets") return {PageId::Widgets, std::nullopt};
+    if (lower == "appearance") return {PageId::Appearance, std::nullopt};
+    if (lower == "notifications") return {PageId::Integrations, InboxFilter::Notice};
+    if (lower == "todos") return {PageId::Integrations, InboxFilter::Todo};
+    if (lower == "focus" || lower == "timers") return {PageId::Integrations, InboxFilter::Timer};
+    if (lower == "integrations" || lower == "mailbox") return {PageId::Integrations, InboxFilter::All};
+    if (lower == "settings" || lower == "system") return {PageId::System, std::nullopt};
+    return {PageId::Overview, std::nullopt};
+}
+
 PageId resolveStartPageId(std::string_view startPage) noexcept {
-    const std::string lower = toLowerAscii(startPage);
-    if (lower == "island" || lower == "island_core") return PageId::IslandCore;
-    if (lower == "widgets") return PageId::Widgets;
-    if (lower == "appearance") return PageId::Appearance;
-    if (lower == "integrations" || lower == "notifications" || lower == "mailbox") return PageId::Integrations;
-    if (lower == "settings" || lower == "system") return PageId::System;
-    return PageId::Overview;
+    return resolvePendingPageRoute(startPage).page;
 }
 
 std::optional<std::string> formatWin32HotkeyCombo(std::uint32_t vkCode, bool ctrl, bool alt, bool shift, bool win) {
@@ -450,6 +492,7 @@ PlatformOps makeNativePlatformOps(const std::filesystem::path& exeDir, void* win
     ops.writeAutoStart = [exeDir](bool enabled) { return writeWindowsAutoStartImpl(enabled, exeDir); };
     ops.readAutoStart = []() -> std::optional<bool> { return readWindowsAutoStartImpl(); };
     ops.launchUpdater = [exeDir](std::string& outMessage) { return launchStandaloneUpdaterImpl(exeDir, outMessage); };
+    ops.launchIsland = [exeDir](std::string& outMessage) { return launchIslandCoreImpl(exeDir, outMessage); };
     ops.pickBackupSavePath = [hwnd](const std::filesystem::path& defaultDir, const std::string& suggestedFilename) {
         return pickBackupSavePathImpl(defaultDir, suggestedFilename, hwnd);
     };
@@ -464,6 +507,10 @@ PlatformOps makeNativePlatformOps(const std::filesystem::path& exeDir, void* win
     ops.readAutoStart = []() -> std::optional<bool> { return std::nullopt; };
     ops.launchUpdater = [](std::string& outMessage) {
         outMessage = "当前平台不支持启动 DotIsle.Updater.exe";
+        return false;
+    };
+    ops.launchIsland = [](std::string& outMessage) {
+        outMessage = "当前平台不支持启动 LyricIsland.exe";
         return false;
     };
     ops.pickBackupSavePath = [](const std::filesystem::path&,
@@ -581,6 +628,34 @@ bool RuntimeBridge::applyPolledResponse(const IpcResponse& resp, bool* outChange
         if (prevTheme != state_.themeMode) {
             changed = true;
         }
+        if (state_.live.pendingPage.empty()) {
+            lastConsumedPendingPage_.clear();
+        } else {
+            const std::uint64_t reqId = state_.live.pendingRequestId;
+            const bool isNewPending =
+                (reqId != 0) ? (reqId != lastConsumedPendingRequestId_)
+                             : (state_.live.pendingPage != lastConsumedPendingPage_);
+            if (isNewPending) {
+                const auto route = resolvePendingPageRoute(state_.live.pendingPage);
+                state_.activePage = route.page;
+                state_.scrollOffsetY = 0.0f;
+                if (route.inboxFilter.has_value()) {
+                    state_.inboxFilter = *route.inboxFilter;
+                }
+                lastConsumedPendingRequestId_ = reqId;
+                lastConsumedPendingPage_ = state_.live.pendingPage;
+                state_.live.pendingPage.clear();
+                if (ipcSend_) {
+                    JsonValue ack = JsonValue::object();
+                    ack.set("requestId", static_cast<double>(reqId));
+                    (void)ipcSend_("pageSeen", ack);
+                }
+                if (ops_.showWindow) {
+                    ops_.showWindow();
+                }
+                changed = true;
+            }
+        }
         lastPolledPayloadDump_ = dump;
         if (outChanged) {
             *outChanged = changed;
@@ -589,6 +664,17 @@ bool RuntimeBridge::applyPolledResponse(const IpcResponse& resp, bool* outChange
     }
     if (resp.offline) {
         state_.live.connected = false;
+        if (prevConnected) {
+            state_.live.isPlaying = false;
+            state_.live.islandVisible = false;
+            state_.live.title.clear();
+            state_.live.artist.clear();
+            state_.live.currentLine.clear();
+            state_.live.notificationAccess = "unknown";
+            state_.live.notificationListening = false;
+            state_.live.notificationStatusMessage.clear();
+            state_.live.renderHealth = RenderHealthState{};
+        }
     }
     if (outChanged) {
         *outChanged = (prevConnected != state_.live.connected);
@@ -638,7 +724,11 @@ void RuntimeBridge::bootstrap(bool queryServerSync) {
     // 4. Apply initial theme, backup summary, and configured start page.
     applyThemeFromSettings(true);
     refreshBackupSummary();
-    state_.activePage = resolveStartPageId(state_.store.settings().controlCenterStartPage);
+    const auto startRoute = resolvePendingPageRoute(state_.store.settings().controlCenterStartPage);
+    state_.activePage = startRoute.page;
+    if (startRoute.inboxFilter.has_value()) {
+        state_.inboxFilter = *startRoute.inboxFilter;
+    }
 }
 
 bool RuntimeBridge::pollState() {
@@ -979,6 +1069,35 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
 }
 
 void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValue& payload) {
+    if (command == "launchIsland") {
+        std::string msg;
+        if (ops_.launchIsland && ops_.launchIsland(msg)) {
+            state_.systemStatusBanner = msg.empty() ? "正在启动灵动岛主程序…" : msg;
+        } else {
+            state_.systemStatusBanner = msg.empty() ? "无法启动灵动岛主程序 LyricIsland.exe" : msg;
+        }
+        return;
+    }
+    if (command == "renderRetry") {
+        const IpcResponse resp = ipcSend_ ? ipcSend_("renderRetry", JsonValue(nullptr))
+                                          : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
+        if (resp.success) {
+            state_.live.connected = true;
+            state_.live.renderHealth.tripped = false;
+            state_.live.renderHealth.failures = 0;
+            state_.live.renderHealth.lastError.clear();
+            state_.systemStatusBanner = "已向灵动岛发送渲染恢复请求";
+            refreshFromServer();
+            return;
+        }
+        if (resp.offline) {
+            state_.live.connected = false;
+            state_.systemStatusBanner = "灵动岛未运行，请先启动灵动岛后再重试渲染";
+            return;
+        }
+        state_.systemStatusBanner = resp.error.empty() ? "渲染恢复重试失败" : resp.error;
+        return;
+    }
     if (command == "backupExport") {
         const auto dir = activeDataDir();
         std::optional<std::filesystem::path> targetPath;

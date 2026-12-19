@@ -83,6 +83,31 @@ int main() {
         CC_CHECK(!next1.empty());
         const auto next2 = nextPresetHotkeyForKey("QuickReminderHotkey", next1);
         CC_CHECK(next2 != next1);
+
+        // Exhaustively verify every preset across all 5 slots parses validly under
+        // island-core Shortcut::parse rules (A-Z, 0-9, F1-F24; never Space or Tab).
+        for (const auto& spec : hotkeyCatalog()) {
+            if (!spec.defaultCombo.empty()) {
+                const auto defNorm = normalizeHotkeyCombo(spec.defaultCombo);
+                CC_CHECK(defNorm.has_value() && !defNorm->empty());
+            }
+            if (!spec.suggestedPreset.empty()) {
+                const auto recNorm = normalizeHotkeyCombo(spec.suggestedPreset);
+                CC_CHECK(recNorm.has_value() && !recNorm->empty());
+            }
+            std::string cur;
+            for (int step = 0; step < 5; ++step) {
+                cur = nextPresetHotkeyForKey(spec.key, cur);
+                CC_CHECK(!cur.empty());
+                const auto norm = normalizeHotkeyCombo(cur);
+                CC_CHECK(norm.has_value() && *norm == cur);
+                CC_CHECK(cur.find("Space") == std::string::npos);
+                CC_CHECK(cur.find("Tab") == std::string::npos);
+            }
+        }
+        // Explicitly reject previously broken presets
+        CC_CHECK(!normalizeHotkeyCombo("Alt+Space").has_value());
+        CC_CHECK(!normalizeHotkeyCombo("Ctrl+Alt+Tab").has_value());
     }
 
     // 5. Software update state helpers & channel locking
@@ -128,10 +153,35 @@ int main() {
     // 6. Start page, channel & source normalization
     {
         CC_CHECK(normalizeStartPage("overview") == "overview");
+        CC_CHECK(normalizeStartPage("island") == "island");
+        CC_CHECK(normalizeStartPage("widgets") == "widgets");
+        CC_CHECK(normalizeStartPage("appearance") == "appearance");
+        CC_CHECK(normalizeStartPage("integrations") == "integrations");
+        CC_CHECK(normalizeStartPage("system") == "system");
+        // Legacy Go values are preserved losslessly for round-trip compatibility
         CC_CHECK(normalizeStartPage("TIMERS") == "timers");
+        CC_CHECK(normalizeStartPage("TODOS") == "todos");
+        CC_CHECK(normalizeStartPage("settings") == "settings");
         CC_CHECK(normalizeStartPage("invalid") == "overview");
-        CC_CHECK(startPageIndex("settings") == 4);
-        CC_CHECK(startPageByIndex(2) == "timers");
+
+        // Index mapping aligns canonical & legacy values to the 6 native pages
+        CC_CHECK(startPageIndex("overview") == 0);
+        CC_CHECK(startPageIndex("island") == 1);
+        CC_CHECK(startPageIndex("widgets") == 2);
+        CC_CHECK(startPageIndex("appearance") == 3);
+        CC_CHECK(startPageIndex("integrations") == 4);
+        CC_CHECK(startPageIndex("timers") == 4);
+        CC_CHECK(startPageIndex("todos") == 4);
+        CC_CHECK(startPageIndex("focus") == 4);
+        CC_CHECK(startPageIndex("system") == 5);
+        CC_CHECK(startPageIndex("settings") == 5);
+
+        CC_CHECK(startPageByIndex(0) == "overview");
+        CC_CHECK(startPageByIndex(1) == "island");
+        CC_CHECK(startPageByIndex(2) == "widgets");
+        CC_CHECK(startPageByIndex(3) == "appearance");
+        CC_CHECK(startPageByIndex(4) == "integrations");
+        CC_CHECK(startPageByIndex(5) == "system");
 
         CC_CHECK(normalizeUpdateChannel("BETA") == "beta");
         CC_CHECK(normalizeUpdateChannel("stable") == "stable");

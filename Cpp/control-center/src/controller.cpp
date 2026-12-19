@@ -25,6 +25,9 @@ Controller::LayoutSignature Controller::currentLayoutSignature() const {
         .inboxFilter = state_.inboxFilter,
         .filterAppsEditingBlacklist = state_.filterAppsEditingBlacklist,
         .confirmFactoryResetPending = state_.confirmFactoryResetPending,
+        .liveConnected = state_.live.connected,
+        .renderHealthTripped = state_.live.renderHealth.tripped,
+        .systemStatusBanner = state_.systemStatusBanner,
         .selectedWidgetId = state_.selectedWidgetId,
         .recordingHotkeyKey = state_.recordingHotkeyKey,
         .focusedId = state_.focusedId,
@@ -424,6 +427,25 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
             state_.themeMode = next;
             s.settingsTheme = (next == ThemeMode::Dark) ? "Dark" : "Light";
             emitSetting("SettingsTheme", s.settingsTheme);
+            return true;
+        }
+        return false;
+    }
+
+    // Global status banner & offline recovery actions
+    if (item.id == "btn_global_launch_island" || item.id == "btn_hero_launch_island") {
+        state_.systemStatusBanner = "正在启动灵动岛主程序…";
+        emitSystemCommand("launchIsland", JsonValue(nullptr));
+        return true;
+    }
+    if (item.id == "btn_global_render_retry") {
+        state_.systemStatusBanner = "已向灵动岛发送渲染恢复请求…";
+        emitSystemCommand("renderRetry", JsonValue(nullptr));
+        return true;
+    }
+    if (item.id == "btn_global_dismiss_banner") {
+        if (!state_.systemStatusBanner.empty()) {
+            state_.systemStatusBanner.clear();
             return true;
         }
         return false;

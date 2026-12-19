@@ -495,9 +495,9 @@ int main() {
     CC_CHECK(!state.store.settings().alertAutoDismissEnabled);
     CC_CHECK(!changedKeys.empty() && changedKeys.back() == "AlertAutoDismissEnabled");
 
-    // Change ControlCenterStartPage segmented control (index 2 = timers)
-    clickCenter("seg_sys_start_page", 0.50f);
-    CC_CHECK(state.store.settings().controlCenterStartPage == "timers");
+    // Change ControlCenterStartPage segmented control (6 canonical options: index 3 at 0.55f = appearance)
+    clickCenter("seg_sys_start_page", 0.55f);
+    CC_CHECK(state.store.settings().controlCenterStartPage == "appearance");
     CC_CHECK(!changedKeys.empty() && changedKeys.back() == "ControlCenterStartPage");
 
     // Hero actions: Check Update, Open Data Dir, Reload Island
@@ -709,6 +709,38 @@ int main() {
         ctrl.setViewport(360.0f, 640.0f);
         CC_CHECK(std::abs(state.viewportWidth - 360.0f) < 0.5f);
         CC_CHECK(std::abs(ctrl.cachedLayout().viewportWidth - 360.0f) < 0.5f);
+    }
+
+    // 14. Global status banner recovery actions (launchIsland, renderRetry, dismiss)
+    {
+        ctrl.setTextScaleFactor(1.0f);
+        ctrl.setHighContrast(false);
+        ctrl.setViewport(1200.0f, 820.0f);
+        state.activePage = PageId::Overview;
+        state.scrollOffsetY = 0.0f;
+
+        // Offline -> clicking btn_global_launch_island emits launchIsland
+        state.live.connected = false;
+        state.live.renderHealth.tripped = false;
+        state.systemStatusBanner.clear();
+        ctrl.markLayoutDirty();
+        clickCenter("btn_global_launch_island");
+        CC_CHECK(!systemCommands.empty() && systemCommands.back() == "launchIsland");
+
+        // Online + renderHealth.tripped -> clicking btn_global_render_retry emits renderRetry
+        state.live.connected = true;
+        state.live.renderHealth.tripped = true;
+        state.live.renderHealth.failures = 3;
+        ctrl.markLayoutDirty();
+        clickCenter("btn_global_render_retry");
+        CC_CHECK(!systemCommands.empty() && systemCommands.back() == "renderRetry");
+
+        // Online + healthy + systemStatusBanner -> clicking btn_global_dismiss_banner clears banner
+        state.live.renderHealth.tripped = false;
+        state.systemStatusBanner = "IPC 同步失败：管道忙";
+        ctrl.markLayoutDirty();
+        clickCenter("btn_global_dismiss_banner");
+        CC_CHECK(state.systemStatusBanner.empty());
     }
 
     std::cout << "controller_test PASSED\n";

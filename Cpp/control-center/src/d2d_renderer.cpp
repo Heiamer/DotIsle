@@ -485,6 +485,16 @@ void D2DRenderer::drawLiveIsland(
     const Color border = isLightMat ? Color::fromHex(0x0F172A, 0.12f * opacity)
                                     : Color::fromHex(0xFFFFFF, 0.16f * opacity);
 
+    const std::string displayTitle = !state.live.connected
+                                         ? "灵动岛未运行"
+                                         : (state.live.title.empty() ? "灵动岛待机中" : state.live.title);
+    const std::string displayArtist = !state.live.connected
+                                          ? "离线配置模式"
+                                          : (state.live.artist.empty() ? "DotIsle" : state.live.artist);
+    const std::string displayLine = !state.live.connected
+                                        ? "点击「启动灵动岛」恢复实时联动"
+                                        : (state.live.currentLine.empty() ? "暂无媒体播放" : state.live.currentLine);
+
     if (compact) {
         const float w = std::clamp(static_cast<float>(s.compactWidth) * 0.78f, 172.0f, 240.0f);
         const float h = 44.0f;
@@ -493,9 +503,9 @@ void D2DRenderer::drawLiveIsland(
         drawSquircleGradient(ir, rad, islandGrad);
         drawSquircleStroke(ir, rad, border, 1.0f);
         drawSquircleGradient(Rect{ir.x + 8.0f, ir.y + 8.0f, 28.0f, 28.0f}, 8.0f, theme.accentGradient);
-        drawText(state.live.title, Rect{ir.x + 44.0f, ir.y + 4.0f, w - 64.0f, 20.0f}, 11.5f,
+        drawText(displayTitle, Rect{ir.x + 44.0f, ir.y + 4.0f, w - 64.0f, 20.0f}, 11.5f,
                  DWRITE_FONT_WEIGHT_SEMI_BOLD, fgPrimary);
-        drawText(state.live.artist, Rect{ir.x + 44.0f, ir.y + 21.0f, w - 64.0f, 18.0f}, 10.0f,
+        drawText(displayArtist, Rect{ir.x + 44.0f, ir.y + 21.0f, w - 64.0f, 18.0f}, 10.0f,
                  DWRITE_FONT_WEIGHT_REGULAR, fgSecondary);
         return;
     }
@@ -513,11 +523,11 @@ void D2DRenderer::drawLiveIsland(
         drawSquircleGradient(ir, rad, islandGrad);
         drawSquircleStroke(ir, rad, border, 1.1f);
         drawSquircleGradient(Rect{ir.x + 16.0f, ir.y + 16.0f, 62.0f, 62.0f}, 15.0f, theme.accentGradient);
-        drawText(state.live.title, Rect{ir.x + 92.0f, ir.y + 16.0f, iw - 120.0f, 24.0f}, 15.5f,
+        drawText(displayTitle, Rect{ir.x + 92.0f, ir.y + 16.0f, iw - 120.0f, 24.0f}, 15.5f,
                  DWRITE_FONT_WEIGHT_SEMI_BOLD, fgPrimary);
-        drawText(state.live.artist, Rect{ir.x + 92.0f, ir.y + 39.0f, iw - 120.0f, 18.0f}, 12.0f,
+        drawText(displayArtist, Rect{ir.x + 92.0f, ir.y + 39.0f, iw - 120.0f, 18.0f}, 12.0f,
                  DWRITE_FONT_WEIGHT_REGULAR, fgSecondary);
-        drawText(state.live.currentLine, Rect{ir.x + 92.0f, ir.y + 58.0f, iw - 120.0f, 20.0f}, 12.5f,
+        drawText(displayLine, Rect{ir.x + 92.0f, ir.y + 58.0f, iw - 120.0f, 20.0f}, 12.5f,
                  DWRITE_FONT_WEIGHT_MEDIUM, Color::fromHex(0x7CC2FF, opacity));
     } else {
         const float iw = std::clamp(static_cast<float>(s.compactWidth) * 1.18f, 240.0f, std::min(stage.w - 64.0f, 440.0f));
@@ -527,9 +537,9 @@ void D2DRenderer::drawLiveIsland(
         drawSquircleGradient(ir, rad, islandGrad);
         drawSquircleStroke(ir, rad, border, 1.1f);
         drawSquircleGradient(Rect{ir.x + 10.0f, ir.y + 10.0f, 36.0f, 36.0f}, 11.0f, theme.accentGradient);
-        drawText(state.live.title, Rect{ir.x + 56.0f, ir.y + 8.0f, iw - 92.0f, 22.0f}, 13.5f,
+        drawText(displayTitle, Rect{ir.x + 56.0f, ir.y + 8.0f, iw - 92.0f, 22.0f}, 13.5f,
                  DWRITE_FONT_WEIGHT_SEMI_BOLD, fgPrimary);
-        drawText(state.live.currentLine, Rect{ir.x + 56.0f, ir.y + 28.0f, iw - 92.0f, 18.0f}, 11.0f,
+        drawText(displayLine, Rect{ir.x + 56.0f, ir.y + 28.0f, iw - 92.0f, 18.0f}, 11.0f,
                  DWRITE_FONT_WEIGHT_REGULAR, fgSecondary);
     }
 }
@@ -640,6 +650,34 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                 drawText(item.title, Rect{r.x, r.y, textW, titleH}, 23.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
                 drawText(item.subtitle, Rect{r.x, r.y + titleH, textW, subH}, 12.5f, DWRITE_FONT_WEIGHT_REGULAR,
                          theme.inkSecondary);
+                break;
+            }
+            case LayoutItemKind::GlobalStatusBanner: {
+                const Color bg =
+                    item.danger ? theme.dangerSoftBg : (item.active ? theme.accentSoftBg : theme.warningSoftBg);
+                const Color tone = item.danger ? theme.danger : (item.active ? theme.accentSolid : theme.warning);
+                const Color borderCol =
+                    theme.highContrast ? tone : (item.danger ? theme.danger.withAlpha(0.45f)
+                                                             : (item.active ? theme.accentBorder
+                                                                            : theme.warning.withAlpha(0.48f)));
+                drawSquircleFilled(r, item.radius, bg);
+                drawSquircleStroke(r, item.radius, borderCol, theme.highContrast ? 2.0f : 1.0f);
+
+                const float badgeSize = 28.0f;
+                const float badgeY = r.y + 14.0f;
+                drawSquircleFilled(Rect{r.x + 14.0f, badgeY, badgeSize, badgeSize}, 9.0f,
+                                   theme.highContrast ? theme.cardBg : tone.withAlpha(0.16f));
+                drawIcon(item.icon, r.x + 20.5f, badgeY + 6.5f, 15.0f, tone);
+
+                const bool stacked = (r.h >= 90.0f * ts);
+                const float textX = r.x + 52.0f;
+                const float textW = std::max(120.0f, r.w - (stacked ? 68.0f : 196.0f));
+                const float titleH = 19.0f * ts;
+                const float subH = 17.0f * ts;
+                drawText(item.title, Rect{textX, r.y + 10.0f, textW, titleH}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                         theme.inkPrimary);
+                drawText(item.subtitle, Rect{textX, r.y + 10.0f + titleH, textW, subH}, 11.5f,
+                         DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
                 break;
             }
             case LayoutItemKind::HeroPreviewCard: {

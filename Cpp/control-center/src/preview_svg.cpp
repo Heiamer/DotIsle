@@ -170,6 +170,16 @@ void emitLiveIslandPreview(
     const std::string islandTextSecondary = isLightMat ? "#4B5563" : "#A6B5CB";
     const std::string islandBorder = isLightMat ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.16)";
 
+    const std::string displayTitle = !state.live.connected
+                                         ? "灵动岛未运行"
+                                         : (state.live.title.empty() ? "灵动岛待机中" : state.live.title);
+    const std::string displayArtist = !state.live.connected
+                                          ? "离线配置模式"
+                                          : (state.live.artist.empty() ? "DotIsle" : state.live.artist);
+    const std::string displayLine = !state.live.connected
+                                        ? "点击「启动灵动岛」恢复实时联动"
+                                        : (state.live.currentLine.empty() ? "暂无媒体播放" : state.live.currentLine);
+
     if (compactStrip) {
         // Miniature live capsule on left side of compact header strip
         const float w = std::clamp(static_cast<float>(s.compactWidth) * 0.78f, 172.0f, 252.0f);
@@ -190,10 +200,10 @@ void emitLiveIslandPreview(
         // Mini title + lyric
         out << "<text x=\"" << fmtF(ix + 44.0f) << "\" y=\"" << fmtF(iy + 19.5f)
             << "\" font-size=\"11.5\" font-weight=\"600\" fill=\"" << islandTextPrimary << "\">"
-            << xmlEscape(state.live.title) << "</text>";
+            << xmlEscape(displayTitle) << "</text>";
         out << "<text x=\"" << fmtF(ix + 44.0f) << "\" y=\"" << fmtF(iy + 33.5f)
             << "\" font-size=\"10\" fill=\"" << islandTextSecondary << "\">"
-            << xmlEscape(state.live.artist) << "</text>";
+            << xmlEscape(displayArtist) << "</text>";
         // Equalizer bars on right
         const float eqX = ix + w - 26.0f;
         const float eqHeights[3] = {8.0f, 14.0f, 10.0f};
@@ -255,13 +265,13 @@ void emitLiveIslandPreview(
         // Track title, artist, lyric
         out << "<text x=\"" << fmtF(ix + 92.0f) << "\" y=\"" << fmtF(iy + 35.0f)
             << "\" font-size=\"15.5\" font-weight=\"600\" fill=\"" << islandTextPrimary << "\">"
-            << xmlEscape(state.live.title) << "</text>\n";
+            << xmlEscape(displayTitle) << "</text>\n";
         out << "<text x=\"" << fmtF(ix + 92.0f) << "\" y=\"" << fmtF(iy + 53.0f)
             << "\" font-size=\"12\" fill=\"" << islandTextSecondary << "\">"
-            << xmlEscape(state.live.artist) << "</text>\n";
+            << xmlEscape(displayArtist) << "</text>\n";
         out << "<text x=\"" << fmtF(ix + 92.0f) << "\" y=\"" << fmtF(iy + 73.0f)
             << "\" font-size=\"12.5\" font-weight=\"500\" fill=\"#7CC2FF\">"
-            << xmlEscape(state.live.currentLine) << "</text>\n";
+            << xmlEscape(displayLine) << "</text>\n";
 
         // Waveform on top-right
         const float eqX = ix + iw - 42.0f;
@@ -309,10 +319,10 @@ void emitLiveIslandPreview(
         // Track title + live lyric
         out << "<text x=\"" << fmtF(ix + 56.0f) << "\" y=\"" << fmtF(iy + 25.5f)
             << "\" font-size=\"13.5\" font-weight=\"600\" fill=\"" << islandTextPrimary << "\">"
-            << xmlEscape(state.live.title) << "</text>\n";
+            << xmlEscape(displayTitle) << "</text>\n";
         out << "<text x=\"" << fmtF(ix + 56.0f) << "\" y=\"" << fmtF(iy + 42.0f)
             << "\" font-size=\"11\" fill=\"" << islandTextSecondary << "\">"
-            << xmlEscape(state.live.currentLine) << "</text>\n";
+            << xmlEscape(displayLine) << "</text>\n";
 
         // Luminous acoustic bars
         const float eqX = ix + iw - 34.0f;
@@ -697,19 +707,50 @@ std::string renderControlCenterSvg(
                     const float bw = 136.0f, bh = 28.0f;
                     const float bx = r.right() - bw;
                     const float by = r.y + 8.0f;
-                    const Color bg = item.active ? theme.accentSoftBg : theme.cardBg;
-                    const Color fg = item.active ? theme.accentSolid : theme.inkSecondary;
+                    const Color bg = item.danger ? theme.warningSoftBg
+                                                 : (item.active ? theme.accentSoftBg : theme.cardBg);
+                    const Color fg = item.danger ? theme.warning
+                                                 : (item.active ? theme.accentSolid : theme.inkSecondary);
+                    const Color dot = item.danger ? theme.warning
+                                                  : (item.active ? theme.accentSolid : theme.inkTertiary);
                     out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 14.0f)
                         << "\" fill=\"" << bg.toCssRgba()
-                        << "\" stroke=\"" << (item.active ? theme.accentBorder.toCssRgba() : theme.cardBorder.toCssRgba())
+                        << "\" stroke=\""
+                        << (item.danger ? theme.warning.withAlpha(0.50f).toCssRgba()
+                                        : (item.active ? theme.accentBorder.toCssRgba() : theme.cardBorder.toCssRgba()))
                         << "\" stroke-width=\"1\"/>\n";
                     out << "<circle cx=\"" << fmtF(bx + 15.0f) << "\" cy=\"" << fmtF(by + bh * 0.5f)
-                        << "\" r=\"3.2\" fill=\"" << (item.active ? theme.accentSolid.toCssRgba() : theme.success.toCssRgba())
-                        << "\"/>\n";
+                        << "\" r=\"3.2\" fill=\"" << dot.toCssRgba() << "\"/>\n";
                     out << "<text x=\"" << fmtF(bx + 25.0f) << "\" y=\"" << fmtF(by + 18.0f)
                         << "\" font-size=\"11.5\" font-weight=\"600\" fill=\"" << fg.toCssRgba() << "\">"
                         << xmlEscape(item.badge) << "</text>\n";
                 }
+                break;
+            }
+
+            case LayoutItemKind::GlobalStatusBanner: {
+                const Color bg =
+                    item.danger ? theme.dangerSoftBg : (item.active ? theme.accentSoftBg : theme.warningSoftBg);
+                const Color tone = item.danger ? theme.danger : (item.active ? theme.accentSolid : theme.warning);
+                const Color borderCol =
+                    theme.highContrast ? tone : (item.danger ? theme.danger.withAlpha(0.45f)
+                                                             : (item.active ? theme.accentBorder
+                                                                            : theme.warning.withAlpha(0.48f)));
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba()
+                    << "\" stroke=\"" << borderCol.toCssRgba()
+                    << "\" stroke-width=\"" << (theme.highContrast ? "2" : "1") << "\"/>\n";
+                const float badgeY = r.y + 14.0f;
+                out << "<path d=\"" << squircleSvgPath(r.x + 14.0f, badgeY, 28.0f, 28.0f, 9.0f)
+                    << "\" fill=\"" << (theme.highContrast ? theme.cardBg.toCssRgba() : tone.withAlpha(0.16f).toCssRgba())
+                    << "\"/>\n";
+                emitIcon(out, item.icon, r.x + 20.5f, badgeY + 6.5f, 15.0f, tone);
+                out << "<text x=\"" << fmtF(r.x + 52.0f) << "\" y=\"" << fmtF(r.y + 25.0f)
+                    << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(r.x + 52.0f) << "\" y=\"" << fmtF(r.y + 43.0f)
+                    << "\" font-size=\"11.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
                 break;
             }
 

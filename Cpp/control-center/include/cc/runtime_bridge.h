@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace dotisle::cc {
 
@@ -21,6 +22,8 @@ struct PlatformOps {
     std::function<bool(bool enabled)> writeAutoStart;
     std::function<std::optional<bool>()> readAutoStart;
     std::function<bool(std::string& outMessage)> launchUpdater;
+    std::function<bool(std::string& outMessage)> launchIsland;
+    std::function<void()> showWindow;
     std::function<void()> onThemeChanged;
     std::function<std::optional<std::filesystem::path>(const std::filesystem::path& defaultDir,
                                                        const std::string& suggestedFilename)>
@@ -53,6 +56,23 @@ inline constexpr std::size_t kMaxInstalledJsonFileBytes = 1u * 1024u * 1024u; //
                                                          const std::filesystem::path& cliDataDir = {},
                                                          const std::filesystem::path& envDataDir = {},
                                                          const std::filesystem::path& appDataDir = {});
+
+struct ControlCenterLaunchOptions {
+    std::filesystem::path dataDir;
+    bool warm = false;
+};
+
+// Parses Control Center CLI arguments (--data-dir <path>, --warm).
+[[nodiscard]] ControlCenterLaunchOptions parseControlCenterArgs(const std::vector<std::string>& args);
+
+struct PendingPageRoute {
+    PageId page = PageId::Overview;
+    std::optional<InboxFilter> inboxFilter{};
+};
+
+// Maps island-core pendingPage / legacy StartPage identifiers (including todos, notifications, focus, timers, settings)
+// to native Control Center PageId and optional Integrations inbox filter.
+[[nodiscard]] PendingPageRoute resolvePendingPageRoute(std::string_view pendingPage) noexcept;
 
 // Maps Data/settings.json ControlCenterStartPage to native Control Center PageId.
 [[nodiscard]] PageId resolveStartPageId(std::string_view startPage) noexcept;
@@ -102,6 +122,8 @@ private:
     std::filesystem::path dataDir_;
     PlatformOps ops_;
     std::string lastPolledPayloadDump_;
+    std::uint64_t lastConsumedPendingRequestId_ = 0;
+    std::string lastConsumedPendingPage_;
 
     void applyThemeFromSettings(bool notifyPlatform);
     void refreshBackupSummary();

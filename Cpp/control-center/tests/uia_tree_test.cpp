@@ -229,6 +229,44 @@ void testLiveRegionDiffAndDeduplication() {
     CC_CHECK(tracked4[0].text.find("SHA-256 校验失败") != std::string::npos);
 }
 
+void testGlobalStatusBannerRoleAndLiveSetting() {
+    // 1. Offline banner -> StatusBar + Polite LiveRegion
+    ControlCenterState offlineState{};
+    offlineState.activePage = PageId::Overview;
+    offlineState.live.connected = false;
+    const ThemeTokens theme = makeTheme(offlineState.themeMode);
+    const UiaTreeSnapshot offlineSnap = buildUiaTreeSnapshot(computeLayout(offlineState, theme), offlineState);
+
+    const auto* offlineBanner = findUiaNodeById(offlineSnap, "global_status_banner");
+    CC_CHECK(offlineBanner != nullptr);
+    CC_CHECK(offlineBanner->role == UiaRole::StatusBar);
+    CC_CHECK(offlineBanner->isLiveRegion);
+    CC_CHECK(offlineBanner->liveSetting == UiaLiveSetting::Polite);
+    CC_CHECK((offlineBanner->patterns & kUiaPatternValue) != 0);
+    CC_CHECK(!offlineBanner->value.empty());
+
+    // 2. Render tripped banner -> StatusBar + Assertive LiveRegion
+    ControlCenterState trippedState{};
+    trippedState.activePage = PageId::Overview;
+    trippedState.live.connected = true;
+    trippedState.live.renderHealth.tripped = true;
+    trippedState.live.renderHealth.failures = 3;
+    trippedState.live.renderHealth.lastError = "DXGI_ERROR_DEVICE_REMOVED";
+    const UiaTreeSnapshot trippedSnap = buildUiaTreeSnapshot(computeLayout(trippedState, theme), trippedState);
+
+    const auto* trippedBanner = findUiaNodeById(trippedSnap, "global_status_banner");
+    CC_CHECK(trippedBanner != nullptr);
+    CC_CHECK(trippedBanner->role == UiaRole::StatusBar);
+    CC_CHECK(trippedBanner->isLiveRegion);
+    CC_CHECK(trippedBanner->liveSetting == UiaLiveSetting::Assertive);
+    CC_CHECK(trippedBanner->value.find("DXGI_ERROR_DEVICE_REMOVED") != std::string::npos);
+
+    const auto* retryBtn = findUiaNodeById(trippedSnap, "btn_global_render_retry");
+    CC_CHECK(retryBtn != nullptr);
+    CC_CHECK(retryBtn->role == UiaRole::Button);
+    CC_CHECK((retryBtn->patterns & kUiaPatternInvoke) != 0);
+}
+
 } // namespace
 
 int main() {
@@ -236,6 +274,7 @@ int main() {
     testSystemPageSwitchesAndStatusBanner();
     testFocusLookupAndHitTesting();
     testLiveRegionDiffAndDeduplication();
+    testGlobalStatusBannerRoleAndLiveSetting();
     std::cout << "uia_tree_test: all checks passed\n";
     return 0;
 }

@@ -35,19 +35,29 @@ std::filesystem::path readEnvPath(const wchar_t* name) {
     return std::filesystem::path(buf);
 }
 
-std::filesystem::path readCliDataDir() {
+std::string wideToUtf8Arg(std::wstring_view ws) {
+    if (ws.empty()) return {};
+    const int needed =
+        WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+ControlCenterLaunchOptions readCliLaunchOptions() {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return {};
-    std::filesystem::path result;
-    for (int i = 1; i + 1 < argc; ++i) {
-        if (std::wstring_view(argv[i]) == L"--data-dir") {
-            result = std::filesystem::path(argv[i + 1]);
-            break;
+    std::vector<std::string> args;
+    if (argc > 1) {
+        args.reserve(static_cast<std::size_t>(argc - 1));
+        for (int i = 1; i < argc; ++i) {
+            args.push_back(wideToUtf8Arg(argv[i]));
         }
     }
     LocalFree(argv);
-    return result;
+    return parseControlCenterArgs(args);
 }
 
 std::filesystem::path currentExeDir() {
@@ -81,7 +91,9 @@ float detectSystemTextScaleFactor() {
 
 WinApp::WinApp() {
     const auto exeDir = currentExeDir();
-    const auto dataDir = resolveDataDirectory(exeDir, readCliDataDir(), readEnvPath(L"LYRICISLAND_NATIVE_DATA"),
+    const auto launchOpts = readCliLaunchOptions();
+    warmStart_ = launchOpts.warm;
+    const auto dataDir = resolveDataDirectory(exeDir, launchOpts.dataDir, readEnvPath(L"LYRICISLAND_NATIVE_DATA"),
                                               readEnvPath(L"APPDATA"));
 
     PlatformOps ops = makeNativePlatformOps(exeDir, nullptr);
@@ -89,6 +101,7 @@ WinApp::WinApp() {
         PlatformOps liveOps = makeNativePlatformOps(currentExeDir(), hwnd_);
         return liveOps.openDirectory ? liveOps.openDirectory(dir) : false;
     };
+    ops.showWindow = [this]() { showAndActivateWindow(); };
     ops.onThemeChanged = [this]() { applyDwmBackdrop(); };
 
     bridge_ = std::make_unique<RuntimeBridge>(
@@ -196,6 +209,21 @@ void WinApp::applyDwmBackdrop() {
     DwmSetWindowAttribute(hwnd_, kDwmwaSystemBackdropType, &backdrop, sizeof(backdrop));
 }
 
+void WinApp::showAndActivateWindow() {
+    if (!hwnd_) return;
+    if (IsIconic(hwnd_)) {
+        ShowWindow(hwnd_, SW_RESTORE);
+    } else {
+        ShowWindow(hwnd_, SW_SHOWNORMAL);
+    }
+    SetForegroundWindow(hwnd_);
+    UpdateWindow(hwnd_);
+    if (controller_) {
+        controller_->markLayoutDirty();
+    }
+    redraw();
+}
+
 void WinApp::wireAccessibilityCallbacks() {
     ControlCenterUiaCallbacks cbs{};
     auto activateById = [this](const std::string& id) -> bool {
@@ -297,9 +325,11 @@ int WinApp::run(HINSTANCE instance, int showCmd) {
     wireAccessibilityCallbacks();
     if (!renderer_.initialize(hwnd_, cw, ch, dpi_)) return 2;
 
-    ShowWindow(hwnd_, showCmd);
-    UpdateWindow(hwnd_);
-    redraw();
+    if (!warmStart_) {
+        ShowWindow(hwnd_, showCmd);
+        UpdateWindow(hwnd_);
+        redraw();
+    }
 
     if (asyncWorker_) {
         asyncWorker_->requestPoll(true);
