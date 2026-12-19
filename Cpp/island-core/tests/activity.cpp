@@ -598,11 +598,166 @@ static void checkTelemetryWorker() {
     }
 }
 
+static void checkAiQuotaSourceRemove() {
+    const std::wstring validId = L"0123456789abcdef0123456789abcdef";
+    const std::wstring missingId = L"fedcba9876543210fedcba9876543210";
+
+    // 1. Direct validator checks
+    expect(AiQuotaMonitor::isValidProfileId(validId), "valid 32-char lowercase hex profile id");
+    expect(AiQuotaMonitor::isValidProfileId(missingId), "second valid 32-char lowercase hex profile id");
+    for (std::wstring_view bad : {
+            std::wstring_view{L""},
+            std::wstring_view{L"0123456789abcdef0123456789abcde"},
+            std::wstring_view{L"0123456789abcdef0123456789abcdef0"},
+            std::wstring_view{L"0123456789ABCDEF0123456789abcdef"},
+            std::wstring_view{L"0123456789abcdef0123456789abcdeg"},
+            std::wstring_view{L"..\\mail-account"},
+            std::wstring_view{L"../mail-account"},
+            std::wstring_view{L"C:\\tmp\\target"}}) {
+        expect(!AiQuotaMonitor::isValidProfileId(bad), "invalid profile id must be rejected");
+    }
+
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-aiquota-test-");
+    struct Cleanup {
+        Path rootDir;
+        Path prevCwd;
+        bool hadEnv = false;
+        std::wstring prevEnv;
+        ~Cleanup() {
+            std::error_code ec;
+            if (!prevCwd.empty()) std::filesystem::current_path(prevCwd, ec);
+            SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", hadEnv ? prevEnv.c_str() : nullptr);
+            std::filesystem::remove_all(rootDir, ec);
+        }
+    } cleanup{root, std::filesystem::current_path(), false, {}};
+    if (auto existing = environment(L"DOTISLE_TEST_STORE"); !existing.empty()) {
+        cleanup.hadEnv = true;
+        cleanup.prevEnv = existing;
+    }
+
+    auto quotaDir = root / L"ai-quota";
+    auto validDpapi = quotaDir / (validId + L".dpapi");
+    auto siblingDpapi = quotaDir / (missingId + L".dpapi");
+    auto mailDpapi = root / L"mail-account.dpapi";
+    auto rootedBase = root / L"rooted-target";
+    auto rootedDpapi = root / L"rooted-target.dpapi";
+    saveJson(validDpapi, Object::Parse(LR"({"ok":true})"));
+    saveJson(mailDpapi, Object::Parse(LR"({"secret":"mail"})"));
+    saveJson(rootedDpapi, Object::Parse(LR"({"secret":"rooted"})"));
+
+    // 2. Direct AiQuotaMonitor::removeSource guards
+    {
+        AiQuotaMonitor monitor;
+        monitor.removeSource(L"..\\mail-account", root);
+        monitor.removeSource(rootedBase.wstring(), root);
+        monitor.removeSource(L"", root);
+        monitor.removeSource(L"0123456789ABCDEF0123456789abcdef", root);
+        expect(std::filesystem::exists(mailDpapi), "removeSource must not delete parent mail-account.dpapi");
+        expect(std::filesystem::exists(rootedDpapi), "removeSource must not delete rooted .dpapi");
+        expect(std::filesystem::exists(validDpapi), "removeSource with invalid id must not delete valid .dpapi");
+
+        // Empty dataDir must not resolve relative ai-quota/<id>.dpapi against CWD
+        std::error_code ec;
+        std::filesystem::current_path(root, ec);
+        expect(!ec, "switch cwd to temp root");
+        monitor.removeSource(validId, Path{});
+        expect(std::filesystem::exists(validDpapi), "removeSource with empty dataDir must not delete relative .dpapi");
+        std::filesystem::current_path(cleanup.prevCwd, ec);
+
+        // Removing a valid ID with no .dpapi file on disk succeeds cleanly
+        monitor.removeSource(missingId, root);
+        expect(!std::filesystem::exists(siblingDpapi), "missing sibling stays absent");
+
+        // Removing a valid ID deletes only dataDir/ai-quota/<id>.dpapi
+        monitor.removeSource(validId, root);
+        expect(!std::filesystem::exists(validDpapi), "removeSource must delete matching valid .dpapi");
+        expect(std::filesystem::exists(mailDpapi), "removeSource must leave mail-account.dpapi intact");
+        expect(std::filesystem::exists(rootedDpapi), "removeSource must leave rooted .dpapi intact");
+    }
+
+    // 3. Model::dispatch aiQuotaSourceRemove end-to-end validation
+    saveJson(validDpapi, Object::Parse(LR"({"ok":true})"));
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.cpp.aiquota";
+    server.data = root.wstring();
+    server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "ai quota test host");
+    struct HostGuard { HWND h; ~HostGuard() { if (h) DestroyWindow(h); } } hostGuard{host};
+
+    {
+        Model model(server, host);
+        Object addPayload, addResp;
+        addPayload.SetNamedValue(L"id", str(validId));
+        addPayload.SetNamedValue(L"provider", str(L"deepseek"));
+        addPayload.SetNamedValue(L"site", str(L""));
+        addPayload.SetNamedValue(L"name", str(L"DeepSeek"));
+        model.dispatch(L"aiQuotaSourceAdd", addPayload, addResp);
+        expect(addResp.GetNamedObject(L"aiQuota").GetNamedArray(L"profiles").Size() == 1, "added valid ai quota source");
+
+        for (const std::wstring& bad : {
+                std::wstring{L"..\\mail-account"},
+                rootedBase.wstring(),
+                std::wstring{L"C:\\tmp\\target"},
+                std::wstring{L""},
+                std::wstring{L"not-a-valid-hex-id"},
+                std::wstring{L"0123456789ABCDEF0123456789abcdef"}}) {
+            Object badPayload, badResp;
+            badPayload.SetNamedValue(L"id", str(bad));
+            bool rejected = false;
+            try {
+                model.dispatch(L"aiQuotaSourceRemove", badPayload, badResp);
+            } catch (const wchar_t* err) {
+                rejected = std::wstring_view(err) == L"来源 ID 格式无效";
+            }
+            expect(rejected, "aiQuotaSourceRemove must reject invalid profile id");
+        }
+        expect(std::filesystem::exists(mailDpapi), "invalid aiQuotaSourceRemove must leave mail-account.dpapi intact");
+        expect(std::filesystem::exists(rootedDpapi), "invalid aiQuotaSourceRemove must leave rooted .dpapi intact");
+        expect(std::filesystem::exists(validDpapi), "invalid aiQuotaSourceRemove must leave valid .dpapi intact");
+
+        Object validPayload, validResp;
+        validPayload.SetNamedValue(L"id", str(validId));
+        model.dispatch(L"aiQuotaSourceRemove", validPayload, validResp);
+        expect(validResp.GetNamedObject(L"aiQuota").GetNamedArray(L"profiles").Size() == 0, "valid aiQuotaSourceRemove removed profile");
+        expect(!std::filesystem::exists(validDpapi), "valid aiQuotaSourceRemove deleted dataDir/ai-quota/<id>.dpapi");
+        expect(std::filesystem::exists(mailDpapi), "valid aiQuotaSourceRemove kept mail-account.dpapi");
+        expect(std::filesystem::exists(rootedDpapi), "valid aiQuotaSourceRemove kept rooted .dpapi");
+
+        // Removing a valid ID with no .dpapi file on disk succeeds cleanly
+        Object repeatResp;
+        model.dispatch(L"aiQuotaSourceRemove", validPayload, repeatResp);
+        expect(repeatResp.GetNamedObject(L"aiQuota").GetNamedArray(L"profiles").Size() == 0, "repeat remove of missing .dpapi succeeds");
+    }
+
+    // 4. Model::dispatch with empty directory must not delete relative ai-quota/<id>.dpapi
+    saveJson(validDpapi, Object::Parse(LR"({"ok":true})"));
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr);
+    Settings emptyDirServer;
+    emptyDirServer.name = L"LyricIsland.Settings.test.aiquota.empty";
+    emptyDirServer.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    emptyDirServer.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    {
+        std::error_code ec;
+        std::filesystem::current_path(root, ec);
+        expect(!ec, "switch cwd for empty directory dispatch test");
+        Model emptyModel(emptyDirServer, host);
+        Object payload, resp;
+        payload.SetNamedValue(L"id", str(validId));
+        emptyModel.dispatch(L"aiQuotaSourceRemove", payload, resp);
+        expect(std::filesystem::exists(validDpapi), "empty directory aiQuotaSourceRemove must not delete relative .dpapi");
+        std::filesystem::current_path(cleanup.prevCwd, ec);
+    }
+}
+
 int main() {
     winrt::init_apartment();
     try {
         checkAbi();
         checkPluginButtons();
+        checkAiQuotaSourceRemove();
         checkSounds();
         checkSources();
         checkHotkey();
