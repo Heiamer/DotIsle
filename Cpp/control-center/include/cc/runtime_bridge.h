@@ -74,9 +74,10 @@ class RuntimeBridge {
 public:
     RuntimeBridge(ControlCenterState& state, IpcSendFn ipcSend, std::filesystem::path dataDir, PlatformOps ops = {});
 
-    // Loads local Data/settings.json, queries live island-core snapshot if reachable,
+    // Loads local Data/settings.json, optionally queries live island-core snapshot synchronously
+    // (pass queryServerSync=false on Win32 UI thread to avoid blocking startup on offline Named Pipe IPC),
     // and initializes activePage + themeMode.
-    void bootstrap();
+    void bootstrap(bool queryServerSync = true);
 
     // Polls island-core for live state updates (e.g. from WM_TIMER).
     bool pollState();

@@ -557,6 +557,12 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
 IpcClient::IpcClient(std::string pipeName) : pipeName_(resolvePipeName(pipeName)) {}
 
 IpcResponse IpcClient::sendCommand(std::string_view command, const JsonValue& value) const {
+    const bool readOnly = (command == "state" || command == "ping");
+    return sendCommandWithOptions(command, value, readOnly ? 3 : 1, 120);
+}
+
+IpcResponse IpcClient::sendCommandWithOptions(std::string_view command, const JsonValue& value, int maxAttempts,
+                                              int waitTimeoutMs) const {
 #ifdef _WIN32
     const auto fullPathUtf8 = pipePath();
     int wlen = MultiByteToWideChar(CP_UTF8, 0, fullPathUtf8.c_str(), -1, nullptr, 0);
@@ -566,13 +572,13 @@ IpcResponse IpcClient::sendCommand(std::string_view command, const JsonValue& va
     std::wstring fullPath(static_cast<std::size_t>(wlen - 1), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, fullPathUtf8.c_str(), -1, fullPath.data(), wlen);
 
-    const bool readOnly = (command == "state" || command == "ping");
-    const int attempts = readOnly ? 3 : 1;
+    const int attempts = std::max(1, maxAttempts);
+    const DWORD waitMs = static_cast<DWORD>(std::max(1, waitTimeoutMs));
     const std::string requestLine = encodeV1Request(command, value);
 
     for (int attempt = 0; attempt < attempts; ++attempt) {
         if (attempt > 0) Sleep(80);
-        if (!WaitNamedPipeW(fullPath.c_str(), 120)) {
+        if (!WaitNamedPipeW(fullPath.c_str(), waitMs)) {
             continue;
         }
         HANDLE pipe = CreateFileW(
@@ -652,6 +658,8 @@ IpcResponse IpcClient::sendCommand(std::string_view command, const JsonValue& va
 #else
     (void)command;
     (void)value;
+    (void)maxAttempts;
+    (void)waitTimeoutMs;
     return {false, "Named pipe IPC is only available on Windows", JsonValue::object(), true};
 #endif
 }

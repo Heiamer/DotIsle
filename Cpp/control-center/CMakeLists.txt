@@ -37,6 +37,7 @@ add_library(control_center_core STATIC
   src/settings_store.cpp
   src/ipc_client.cpp
   src/runtime_bridge.cpp
+  src/async_bridge_worker.cpp
   src/theme.cpp
   src/icons.cpp
   src/layout.cpp
@@ -100,7 +101,8 @@ if(BUILD_TESTING)
       appearance_model_test
       integrations_model_test
       system_model_test
-      runtime_bridge_test)
+      runtime_bridge_test
+      async_bridge_test)
     add_executable(${test_name} "tests/${test_name}.cpp")
     target_link_libraries(${test_name} PRIVATE control_center_core)
     target_compile_definitions(${test_name} PRIVATE DOTISLE_REPO_ROOT="${DOTISLE_REPO_ROOT}")
@@ -111,5 +113,5 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ${test_name} COMMAND ${test_name} WORKING_DIRECTORY "${DOTISLE_REPO_ROOT}")
   endforeach()
-  add_dependencies(controller_test render_cache_test)
+  add_dependencies(controller_test render_cache_test async_bridge_test)
 endif()
