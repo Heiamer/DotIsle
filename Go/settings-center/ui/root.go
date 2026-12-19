@@ -27,7 +27,7 @@ var Pages = []string{"概览", "组件", "计时", "待办", "通知", "设置",
 
 // Pages60 are the DotIsle 1.0 routes shown by the persistent sidebar. The page
 // constants after PagePlugins index this list through the modern shell only.
-var Pages60 = []string{"概览", "专注与待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒"}
+var Pages60 = []string{"概览", "灵动岛", "专注与待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒"}
 
 var pageNavKeys = []string{
 	"center.nav.overview", "center.nav.widgets", "center.nav.timers",
@@ -42,11 +42,17 @@ var page60NavKeys = []string{
 
 func refreshLocalizedNav(_ string) {
 	for i, k := range pageNavKeys {
+		if i >= len(Pages) {
+			break
+		}
 		if v := i18n.T(k); v != k && v != "" {
 			Pages[i] = v
 		}
 	}
 	for i, k := range page60NavKeys {
+		if i >= len(Pages60) {
+			break
+		}
 		if v := i18n.T(k); v != k && v != "" {
 			Pages60[i] = v
 		}
