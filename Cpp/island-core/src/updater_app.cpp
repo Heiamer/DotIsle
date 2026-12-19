@@ -2,17 +2,21 @@
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
 #include <windows.h>
+#include <windowsx.h>
 #include <bcrypt.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <tlhelp32.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "updater_ui.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cwctype>
 #include <filesystem>
@@ -30,15 +34,16 @@
 namespace {
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
+namespace ui = dotisle::updater_ui;
 
-constexpr float kWinW = 448.f;
-constexpr float kWinH = 252.f;
-constexpr float kCardX = 24.f;
-constexpr float kCardY = 24.f;
-constexpr float kCardW = 400.f;
-constexpr float kCardH = 196.f;
-constexpr float kCardR = 28.f;
 constexpr float kPi = 3.14159265358979323846f;
+constexpr UINT kWmSyncMode = WM_APP + 1;
+
+enum class RecoveryAction {
+    none = 0,
+    retry,
+    relaunch,
+};
 
 struct UiState {
     std::wstring title = L"正在准备更新";
@@ -47,18 +52,331 @@ struct UiState {
     float progress = -1.f; // <0 表示不确定往复彗星，0..1 表示确定进度
     bool done = false;
     bool failed = false;
+    bool canRetry = true;
+    bool relaunching = false;
+    ui::ControlId hovered = ui::ControlId::none;
+    ui::ControlId pressed = ui::ControlId::none;
+    ui::ControlId focused = ui::ControlId::none;
 };
 
 struct AppCtx {
     std::mutex mu;
+    std::condition_variable cv;
     UiState state;
+    RecoveryAction pendingAction = RecoveryAction::none;
+    fs::path logPath;
     std::atomic<bool> quit{false};
     ULONGLONG startMs = 0;
     float dpiScale = 1.f;
     HWND hwnd = nullptr;
     int winX = 0, winY = 0;
-    UINT pxW = 448, pxH = 252;
+    UINT pxW = static_cast<UINT>(ui::kWinW), pxH = static_cast<UINT>(ui::kWinH);
+    bool interactiveApplied = false;
+    bool trackingMouse = false;
 };
+
+D2D1_RECT_F toD2D(const ui::RectF& r) {
+    return D2D1::RectF(r.left, r.top, r.right, r.bottom);
+}
+
+BOOL CALLBACK enumMonitorProc(HMONITOR monitor, HDC, LPRECT, LPARAM payload) {
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, &info) || !info.szDevice[0]) return TRUE;
+    const RECT area = info.rcWork;
+    if (area.right <= area.left || area.bottom <= area.top) return TRUE;
+    ui::MonitorCandidate item{};
+    item.workLeft = area.left;
+    item.workTop = area.top;
+    item.workRight = area.right;
+    item.workBottom = area.bottom;
+    item.device = info.szDevice;
+    item.primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    UINT dpiX = 96, dpiY = 96;
+    if (SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX >= 96) {
+        item.dpi = dpiX;
+    }
+    DISPLAY_DEVICEW adapter{};
+    adapter.cb = sizeof(adapter);
+    for (DWORD num = 0; EnumDisplayDevicesW(info.szDevice, num, &adapter, EDD_GET_DEVICE_INTERFACE_NAME); ++num) {
+        if ((adapter.StateFlags & DISPLAY_DEVICE_ACTIVE) && adapter.DeviceID[0]) {
+            item.id = adapter.DeviceID;
+            break;
+        }
+    }
+    const RECT bounds = info.rcMonitor;
+    if (item.id.empty()) {
+        item.id = std::format(L"{}@{},{}:{}x{}", item.device, bounds.left, bounds.top,
+                              bounds.right - bounds.left, bounds.bottom - bounds.top);
+    }
+    reinterpret_cast<std::vector<ui::MonitorCandidate>*>(payload)->push_back(std::move(item));
+    return TRUE;
+}
+
+ui::MonitorCandidate resolveTargetMonitor(const std::wstring& requestedDisplayId) {
+    std::vector<ui::MonitorCandidate> monitors;
+    EnumDisplayMonitors(nullptr, nullptr, enumMonitorProc, reinterpret_cast<LPARAM>(&monitors));
+    if (!monitors.empty()) {
+        const size_t idx = ui::resolveTargetDisplayIndex(monitors, requestedDisplayId);
+        return monitors[idx];
+    }
+    ui::MonitorCandidate fallback{};
+    fallback.workRight = 1920;
+    fallback.workBottom = 1080;
+    fallback.dpi = 96;
+    fallback.primary = true;
+    HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (primary && GetMonitorInfoW(primary, &info)) {
+        fallback.workLeft = info.rcWork.left;
+        fallback.workTop = info.rcWork.top;
+        fallback.workRight = info.rcWork.right;
+        fallback.workBottom = info.rcWork.bottom;
+        UINT dpiX = 96, dpiY = 96;
+        if (SUCCEEDED(GetDpiForMonitor(primary, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX >= 96) {
+            fallback.dpi = dpiX;
+        }
+    }
+    return fallback;
+}
+
+void syncWindowInteractivity(AppCtx& ctx) {
+    if (!ctx.hwnd) return;
+    bool wantInteractive = false;
+    {
+        std::scoped_lock lock(ctx.mu);
+        wantInteractive = ctx.state.failed && !ctx.state.relaunching;
+    }
+    if (wantInteractive == ctx.interactiveApplied) return;
+    LONG_PTR exStyle = GetWindowLongPtrW(ctx.hwnd, GWL_EXSTYLE);
+    if (wantInteractive) {
+        exStyle &= ~(static_cast<LONG_PTR>(WS_EX_TRANSPARENT) | static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+        SetWindowLongPtrW(ctx.hwnd, GWL_EXSTYLE, exStyle);
+        SetWindowPos(ctx.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        SetForegroundWindow(ctx.hwnd);
+        SetFocus(ctx.hwnd);
+    } else {
+        exStyle |= (static_cast<LONG_PTR>(WS_EX_TRANSPARENT) | static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+        SetWindowLongPtrW(ctx.hwnd, GWL_EXSTYLE, exStyle);
+        SetWindowPos(ctx.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    ctx.interactiveApplied = wantInteractive;
+}
+
+void openDiagnosticLog(HWND hwnd, const fs::path& logPath) {
+    if (logPath.empty()) return;
+    const auto result = reinterpret_cast<INT_PTR>(
+        ShellExecuteW(hwnd, L"open", logPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    if (result <= 32) {
+        const std::wstring quoted = L"\"" + logPath.wstring() + L"\"";
+        ShellExecuteW(hwnd, L"open", L"notepad.exe", quoted.c_str(), nullptr, SW_SHOWNORMAL);
+    }
+}
+
+void executeUiCommand(AppCtx& ctx, ui::UiCommand cmd) {
+    if (cmd == ui::UiCommand::viewLog) {
+        fs::path path;
+        {
+            std::scoped_lock lock(ctx.mu);
+            path = ctx.logPath;
+        }
+        openDiagnosticLog(ctx.hwnd, path);
+        return;
+    }
+    if (cmd == ui::UiCommand::retry) {
+        bool accepted = false;
+        {
+            std::scoped_lock lock(ctx.mu);
+            if (ctx.state.failed && ctx.state.canRetry && !ctx.state.relaunching) {
+                ctx.pendingAction = RecoveryAction::retry;
+                ctx.state.failed = false;
+                ctx.state.hovered = ui::ControlId::none;
+                ctx.state.pressed = ui::ControlId::none;
+                ctx.state.focused = ui::ControlId::none;
+                ctx.state.progress = -1.f;
+                accepted = true;
+            }
+        }
+        if (accepted) {
+            ctx.cv.notify_all();
+            syncWindowInteractivity(ctx);
+        }
+        return;
+    }
+    if (cmd == ui::UiCommand::relaunch) {
+        bool accepted = false;
+        {
+            std::scoped_lock lock(ctx.mu);
+            if (ctx.state.failed && !ctx.state.relaunching) {
+                ctx.pendingAction = RecoveryAction::relaunch;
+                ctx.state.relaunching = true;
+                ctx.state.hovered = ui::ControlId::none;
+                ctx.state.pressed = ui::ControlId::none;
+                ctx.state.subtitle = L"正在重新启动原版点屿…";
+                accepted = true;
+            }
+        }
+        if (accepted) {
+            ctx.cv.notify_all();
+            syncWindowInteractivity(ctx);
+        }
+    }
+}
+
+LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NCCREATE) {
+        const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    auto* ctx = reinterpret_cast<AppCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!ctx) return DefWindowProcW(hwnd, msg, wParam, lParam);
+
+    switch (msg) {
+        case kWmSyncMode:
+            syncWindowInteractivity(*ctx);
+            return 0;
+        case WM_SETCURSOR: {
+            bool overControl = false;
+            {
+                std::scoped_lock lock(ctx->mu);
+                overControl = ctx->state.failed && !ctx->state.relaunching && ctx->state.hovered != ui::ControlId::none;
+            }
+            if (LOWORD(lParam) == HTCLIENT) {
+                SetCursor(LoadCursorW(nullptr, overControl ? IDC_HAND : IDC_ARROW));
+                return TRUE;
+            }
+            break;
+        }
+        case WM_MOUSEMOVE: {
+            if (!ctx->trackingMouse) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                if (TrackMouseEvent(&tme)) ctx->trackingMouse = true;
+            }
+            const float dipX = ui::clientPxToDip(GET_X_LPARAM(lParam), ctx->dpiScale);
+            const float dipY = ui::clientPxToDip(GET_Y_LPARAM(lParam), ctx->dpiScale);
+            std::scoped_lock lock(ctx->mu);
+            const auto layout = ui::computeLayout(ctx->state.failed);
+            ctx->state.hovered = ctx->state.relaunching
+                                     ? ui::ControlId::none
+                                     : ui::hitTestControl(layout, dipX, dipY, ctx->state.failed, ctx->state.canRetry);
+            return 0;
+        }
+        case WM_MOUSELEAVE: {
+            ctx->trackingMouse = false;
+            std::scoped_lock lock(ctx->mu);
+            ctx->state.hovered = ui::ControlId::none;
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            SetFocus(hwnd);
+            const float dipX = ui::clientPxToDip(GET_X_LPARAM(lParam), ctx->dpiScale);
+            const float dipY = ui::clientPxToDip(GET_Y_LPARAM(lParam), ctx->dpiScale);
+            ui::ControlId hit = ui::ControlId::none;
+            {
+                std::scoped_lock lock(ctx->mu);
+                const auto layout = ui::computeLayout(ctx->state.failed);
+                hit = ctx->state.relaunching
+                          ? ui::ControlId::none
+                          : ui::hitTestControl(layout, dipX, dipY, ctx->state.failed, ctx->state.canRetry);
+                ctx->state.pressed = hit;
+                if (hit != ui::ControlId::none) ctx->state.focused = hit;
+            }
+            if (hit != ui::ControlId::none) SetCapture(hwnd);
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            const float dipX = ui::clientPxToDip(GET_X_LPARAM(lParam), ctx->dpiScale);
+            const float dipY = ui::clientPxToDip(GET_Y_LPARAM(lParam), ctx->dpiScale);
+            ui::UiCommand cmd = ui::UiCommand::none;
+            {
+                std::scoped_lock lock(ctx->mu);
+                const auto pressed = ctx->state.pressed;
+                ctx->state.pressed = ui::ControlId::none;
+                if (pressed != ui::ControlId::none && !ctx->state.relaunching) {
+                    const auto layout = ui::computeLayout(ctx->state.failed);
+                    const auto hit = ui::hitTestControl(layout, dipX, dipY, ctx->state.failed, ctx->state.canRetry);
+                    if (hit == pressed) {
+                        cmd = ui::commandForControl(hit, ctx->state.canRetry);
+                    }
+                }
+            }
+            if (GetCapture() == hwnd) ReleaseCapture();
+            if (cmd != ui::UiCommand::none) executeUiCommand(*ctx, cmd);
+            return 0;
+        }
+        case WM_CAPTURECHANGED: {
+            std::scoped_lock lock(ctx->mu);
+            ctx->state.pressed = ui::ControlId::none;
+            return 0;
+        }
+        case WM_KEYDOWN: {
+            ui::KeyCode key = ui::KeyCode::none;
+            switch (wParam) {
+                case VK_ESCAPE: key = ui::KeyCode::escape; break;
+                case VK_TAB:    key = ui::KeyCode::tab; break;
+                case VK_LEFT:   key = ui::KeyCode::left; break;
+                case VK_RIGHT:  key = ui::KeyCode::right; break;
+                case VK_RETURN: key = ui::KeyCode::enter; break;
+                case VK_SPACE:  key = ui::KeyCode::space; break;
+                default: break;
+            }
+            if (key != ui::KeyCode::none) {
+                const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                ui::UiCommand cmd = ui::UiCommand::none;
+                {
+                    std::scoped_lock lock(ctx->mu);
+                    ui::RecoveryUiState rs{
+                        ctx->state.failed,
+                        ctx->state.canRetry,
+                        ctx->state.relaunching,
+                        ctx->state.hovered,
+                        ctx->state.pressed,
+                        ctx->state.focused,
+                    };
+                    cmd = ui::handleKeyAction(key, shiftDown, rs);
+                    ctx->state.focused = rs.focused;
+                }
+                if (cmd != ui::UiCommand::none) executeUiCommand(*ctx, cmd);
+                return 0;
+            }
+            break;
+        }
+        case WM_DPICHANGED: {
+            const UINT newDpi = HIWORD(wParam);
+            if (newDpi >= 96) {
+                ctx->dpiScale = std::max(1.f, static_cast<float>(newDpi) / 96.f);
+                ctx->pxW = static_cast<UINT>(std::lround(ui::kWinW * ctx->dpiScale));
+                ctx->pxH = static_cast<UINT>(std::lround(ui::kWinH * ctx->dpiScale));
+                if (const auto* suggested = reinterpret_cast<const RECT*>(lParam)) {
+                    ctx->winX = suggested->left;
+                    ctx->winY = suggested->top;
+                }
+            }
+            return 0;
+        }
+        case WM_CLOSE: {
+            bool isFailed = false;
+            {
+                std::scoped_lock lock(ctx->mu);
+                isFailed = ctx->state.failed;
+            }
+            if (isFailed) {
+                executeUiCommand(*ctx, ui::UiCommand::relaunch);
+                return 0;
+            }
+            ctx->quit.store(true, std::memory_order_release);
+            ctx->cv.notify_all();
+            return 0;
+        }
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
 
 ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius) {
     const float w = std::max(1.f, rect.right - rect.left);
@@ -180,22 +498,27 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         return f;
     };
     auto fLabel = makeFmt(12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    auto fTitle = makeFmt(15.f, DWRITE_FONT_WEIGHT_BOLD);
+    auto fTitle = makeFmt(15.5f, DWRITE_FONT_WEIGHT_BOLD);
     auto fSub = makeFmt(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
     auto fRight = makeFmt(12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING);
-    auto fFoot = makeFmt(12.f, DWRITE_FONT_WEIGHT_NORMAL);
-    auto fFootR = makeFmt(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    auto fBtn = makeFmt(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (fBtn) fBtn->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    auto fBtnLead = makeFmt(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (fBtnLead) fBtnLead->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    auto fFoot = makeFmt(11.5f, DWRITE_FONT_WEIGHT_NORMAL);
+    auto fFootR = makeFmt(11.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
     rt->BeginDraw();
     rt->Clear(D2D1::ColorF(0, 0.f));
 
-    const D2D1_RECT_F card{kCardX, kCardY, kCardX + kCardW, kCardY + kCardH};
-    auto squircle = makeSquircle(d2d, card, kCardR);
+    const auto layout = ui::computeLayout(s.failed);
+    const D2D1_RECT_F card = toD2D(layout.card);
+    auto squircle = makeSquircle(d2d, card, ui::kCardR);
 
     // 外缘柔和投影
     for (int i = 0; i < 4; ++i) {
         float expand = 2.f + i * 3.5f;
-        if (auto sh = makeSquircle(d2d, D2D1::RectF(card.left - expand, card.top - expand * 0.4f + 4.f, card.right + expand, card.bottom + expand + 4.f), kCardR + expand * 0.5f)) {
+        if (auto sh = makeSquircle(d2d, D2D1::RectF(card.left - expand, card.top - expand * 0.4f + 4.f, card.right + expand, card.bottom + expand + 4.f), ui::kCardR + expand * 0.5f)) {
             brush->SetColor(D2D1::ColorF(0x000000u, 0.10f * (4 - i) / 4.f));
             rt->FillGeometry(sh.Get(), brush.Get());
         }
@@ -224,7 +547,9 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
 
     // 左侧 44x44 圆角 14px 中性玻璃图标座 + 灵动岛胶囊微标
     const float pad = 24.f;
-    const float tx = card.left + pad, ty = card.top + 20.f, tile = 44.f;
+    const float tx = layout.iconTile.left;
+    const float ty = layout.iconTile.top;
+    const float tile = layout.iconTile.width();
     brush->SetColor(D2D1::ColorF(0xffffffu, 0.10f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, ty, tx + tile, ty + tile), 14.f, 14.f), brush.Get());
     brush->SetColor(D2D1::ColorF(0xffffffu, 0.12f));
@@ -232,27 +557,58 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 10.f, ty + 16.f, tx + 34.f, ty + 28.f), 6.f, 6.f), brush.Get());
 
-    // 两级标题与副标题（完全对齐 Rust update_card.rs 像素坐标）
+    if (s.failed) {
+        // 错误态珊瑚红警告角标
+        const D2D1_POINT_2F dotCenter = D2D1::Point2F(tx + tile - 2.f, ty + 2.f);
+        brush->SetColor(D2D1::ColorF(0x161922u, 1.f));
+        rt->FillEllipse(D2D1::Ellipse(dotCenter, 6.5f, 6.5f), brush.Get());
+        brush->SetColor(D2D1::ColorF(0xff7b72u, 1.f));
+        rt->FillEllipse(D2D1::Ellipse(dotCenter, 4.5f, 4.5f), brush.Get());
+
+        // 右上角关闭按钮（关闭即重启原版点屿）
+        const D2D1_RECT_F closeRc = toD2D(layout.closeBtn);
+        const float ccx = (closeRc.left + closeRc.right) * 0.5f;
+        const float ccy = (closeRc.top + closeRc.bottom) * 0.5f;
+        const float cr = layout.closeBtn.width() * 0.5f;
+        if (s.pressed == ui::ControlId::close) {
+            brush->SetColor(D2D1::ColorF(0xffffffu, 0.22f));
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ccx, ccy), cr, cr), brush.Get());
+        } else if (s.hovered == ui::ControlId::close) {
+            brush->SetColor(D2D1::ColorF(0xffffffu, 0.12f));
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ccx, ccy), cr, cr), brush.Get());
+        }
+        if (s.focused == ui::ControlId::close) {
+            brush->SetColor(D2D1::ColorF(0xffffffu, 0.72f));
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ccx, ccy), cr + 2.f, cr + 2.f), brush.Get(), 1.5f);
+        }
+        brush->SetColor(D2D1::ColorF(s.hovered == ui::ControlId::close ? 0xffffffu : 0xc4c7c8u, 0.95f));
+        rt->DrawLine(D2D1::Point2F(ccx - 4.5f, ccy - 4.5f), D2D1::Point2F(ccx + 4.5f, ccy + 4.5f), brush.Get(), 1.5f);
+        rt->DrawLine(D2D1::Point2F(ccx + 4.5f, ccy - 4.5f), D2D1::Point2F(ccx - 4.5f, ccy + 4.5f), brush.Get(), 1.5f);
+    }
+
+    // 两级标题与副标题
     const float textX = tx + tile + 14.f;
     const float rightEdge = card.right - pad;
+    const float titleRight = s.failed ? (layout.closeBtn.left - 8.f) : (rightEdge - 40.f);
     if (fLabel) {
         brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.95f));
         static constexpr std::wstring_view kHdr = L"软件更新";
-        rt->DrawText(kHdr.data(), static_cast<UINT32>(kHdr.size()), fLabel.Get(), D2D1::RectF(textX, ty + 1.f, rightEdge - 64.f, ty + 18.f), brush.Get());
+        rt->DrawText(kHdr.data(), static_cast<UINT32>(kHdr.size()), fLabel.Get(), D2D1::RectF(textX, ty + 1.f, titleRight, ty + 18.f), brush.Get());
     }
     if (fTitle) {
-        brush->SetColor(D2D1::ColorF(s.failed ? 0xff6961u : 0xffffffu, 0.98f));
-        rt->DrawText(s.title.data(), static_cast<UINT32>(s.title.size()), fTitle.Get(), D2D1::RectF(textX, ty + 18.f, rightEdge - 40.f, ty + 40.f), brush.Get());
+        brush->SetColor(D2D1::ColorF(s.failed ? 0xff7b72u : 0xffffffu, 0.98f));
+        rt->DrawText(s.title.data(), static_cast<UINT32>(s.title.size()), fTitle.Get(), D2D1::RectF(textX, ty + 19.f, titleRight, ty + 42.f), brush.Get());
     }
     if (fSub) {
-        brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.92f));
-        rt->DrawText(s.subtitle.data(), static_cast<UINT32>(s.subtitle.size()), fSub.Get(), D2D1::RectF(textX, ty + 44.f, rightEdge, ty + 82.f), brush.Get());
+        brush->SetColor(D2D1::ColorF(s.failed ? 0xc4c7c8u : 0xa8aab0u, 0.94f));
+        const float subBottom = s.failed ? (layout.retryBtn.top - 10.f) : (ty + 82.f);
+        rt->DrawText(s.subtitle.data(), static_cast<UINT32>(s.subtitle.size()), fSub.Get(), D2D1::RectF(textX, ty + 46.f, rightEdge, subBottom), brush.Get());
     }
-    if (!s.value.empty() && fRight) {
+    if (!s.failed && !s.value.empty() && fRight) {
         brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
         rt->DrawText(s.value.data(), static_cast<UINT32>(s.value.size()), fRight.Get(), D2D1::RectF(rightEdge - 72.f, ty + 2.f, rightEdge, ty + 20.f), brush.Get());
     }
-    if (s.progress >= 1.f) {
+    if (!s.failed && s.progress >= 1.f) {
         float cx = rightEdge - 14.f, cy = ty + tile * 0.5f;
         brush->SetColor(D2D1::ColorF(0xffffffu, 0.16f));
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 14.f, 14.f), brush.Get());
@@ -261,55 +617,147 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         rt->DrawLine(D2D1::Point2F(cx - 1.f, cy + 4.f), D2D1::Point2F(cx + 6.f, cy - 4.f), brush.Get(), 2.2f);
     }
 
-    // 纯白光学彗星进度条（仿 Rust update_card.rs comet_progress）
     const float barX = card.left + pad;
-    const float barY = card.bottom - 64.f;
-    const float barW = kCardW - pad * 2.f;
-    const float barH = 4.f;
-    brush->SetColor(D2D1::ColorF(0xffffffu, 0.16f));
-    rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + barW, barY + barH), 2.f, 2.f), brush.Get());
-
-    auto drawFlare = [&](float hx, float cy, float rx, float ry) {
-        D2D1_GRADIENT_STOP fs[] = {
-            {0.0f, D2D1::ColorF(0xffffffu, 0.85f)},
-            {0.5f, D2D1::ColorF(0x90c8ffu, 0.30f)},
-            {1.0f, D2D1::ColorF(0x90c8ffu, 0.00f)},
+    if (s.failed) {
+        auto drawFocusRing = [&](const ui::RectF& r) {
+            const float radius = r.height() * 0.5f + 2.5f;
+            brush->SetColor(D2D1::ColorF(0xffffffu, 0.78f));
+            rt->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(r.left - 2.5f, r.top - 2.5f, r.right + 2.5f, r.bottom + 2.5f), radius, radius),
+                brush.Get(), 1.5f);
         };
-        ComPtr<ID2D1GradientStopCollection> sc;
-        ComPtr<ID2D1RadialGradientBrush> rb;
-        if (SUCCEEDED(rt->CreateGradientStopCollection(fs, 3, &sc)) &&
-            SUCCEEDED(rt->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(hx, cy), D2D1::Point2F(), rx, ry), sc.Get(), &rb))) {
-            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(hx, cy), rx, ry), rb.Get());
-        }
-    };
 
-    if (s.progress >= 0.f) {
-        float frac = std::clamp(s.progress, 0.f, 1.f);
-        if (frac > 0.005f) {
-            float fw = barW * frac;
-            brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
-            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + fw, barY + barH), 2.f, 2.f), brush.Get());
-            drawFlare(barX + fw - 4.f, barY + barH * 0.5f, 22.f, 8.f);
+        // 1. 重试安装（主按钮；SHA-256 校验失败时禁用）
+        {
+            const auto& r = layout.retryBtn;
+            const float radius = r.height() * 0.5f;
+            if (s.canRetry) {
+                const uint32_t bg = (s.pressed == ui::ControlId::retry) ? 0xd2d2d6u
+                                  : (s.hovered == ui::ControlId::retry) ? 0xe6e6e8u
+                                                                        : 0xffffffu;
+                brush->SetColor(D2D1::ColorF(bg, 0.98f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get());
+                if (s.focused == ui::ControlId::retry) drawFocusRing(r);
+                if (fBtn) {
+                    brush->SetColor(D2D1::ColorF(0x1a1c1cu, 1.f));
+                    static constexpr std::wstring_view kRetry = L"重试安装";
+                    rt->DrawText(kRetry.data(), static_cast<UINT32>(kRetry.size()), fBtn.Get(), toD2D(r), brush.Get());
+                }
+            } else {
+                brush->SetColor(D2D1::ColorF(0xffffffu, 0.07f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get());
+                brush->SetColor(D2D1::ColorF(0xffffffu, 0.12f));
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get(), 1.f);
+                if (fBtn) {
+                    brush->SetColor(D2D1::ColorF(0x7c7f86u, 0.90f));
+                    static constexpr std::wstring_view kRetry = L"重试安装";
+                    rt->DrawText(kRetry.data(), static_cast<UINT32>(kRetry.size()), fBtn.Get(), toD2D(r), brush.Get());
+                }
+            }
         }
+
+        // 2. 重新启动点屿（次按钮）
+        {
+            const auto& r = layout.relaunchBtn;
+            const float radius = r.height() * 0.5f;
+            const float bgAlpha = (s.pressed == ui::ControlId::relaunch) ? 0.26f
+                                : (s.hovered == ui::ControlId::relaunch) ? 0.20f
+                                                                         : 0.12f;
+            brush->SetColor(D2D1::ColorF(0xffffffu, bgAlpha));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get());
+            brush->SetColor(D2D1::ColorF(0xffffffu, 0.22f));
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get(), 1.f);
+            if (s.focused == ui::ControlId::relaunch) drawFocusRing(r);
+            if (fBtn) {
+                brush->SetColor(D2D1::ColorF(0xf0f0f2u, 0.98f));
+                static constexpr std::wstring_view kRelaunch = L"重新启动点屿";
+                rt->DrawText(kRelaunch.data(), static_cast<UINT32>(kRelaunch.size()), fBtn.Get(), toD2D(r), brush.Get());
+            }
+        }
+
+        // 3. 查看日志（右侧幽灵按钮 + 文档图标）
+        {
+            const auto& r = layout.viewLogBtn;
+            const float radius = r.height() * 0.5f;
+            if (s.pressed == ui::ControlId::viewLog) {
+                brush->SetColor(D2D1::ColorF(0xffffffu, 0.18f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get());
+            } else if (s.hovered == ui::ControlId::viewLog) {
+                brush->SetColor(D2D1::ColorF(0xffffffu, 0.10f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get());
+            }
+            if (s.focused == ui::ControlId::viewLog) drawFocusRing(r);
+
+            const bool hot = s.hovered == ui::ControlId::viewLog || s.focused == ui::ControlId::viewLog;
+            brush->SetColor(D2D1::ColorF(hot ? 0xffffffu : 0xc4c7c8u, 0.96f));
+            const float ix = r.left + 14.f;
+            const float iy = r.top + (r.height() - 14.f) * 0.5f;
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ix, iy, ix + 11.f, iy + 14.f), 2.f, 2.f), brush.Get(), 1.2f);
+            rt->DrawLine(D2D1::Point2F(ix + 2.5f, iy + 5.f), D2D1::Point2F(ix + 8.5f, iy + 5.f), brush.Get(), 1.1f);
+            rt->DrawLine(D2D1::Point2F(ix + 2.5f, iy + 8.5f), D2D1::Point2F(ix + 8.5f, iy + 8.5f), brush.Get(), 1.1f);
+            rt->DrawLine(D2D1::Point2F(ix + 2.5f, iy + 11.5f), D2D1::Point2F(ix + 6.5f, iy + 11.5f), brush.Get(), 1.1f);
+            if (fBtnLead) {
+                static constexpr std::wstring_view kViewLog = L"查看日志";
+                rt->DrawText(kViewLog.data(), static_cast<UINT32>(kViewLog.size()), fBtnLead.Get(),
+                             D2D1::RectF(ix + 16.f, r.top, r.right - 6.f, r.bottom), brush.Get());
+            }
+        }
+
+        // 底部细分隔线
+        brush->SetColor(D2D1::ColorF(0xffffffu, 0.10f));
+        rt->DrawLine(D2D1::Point2F(barX, layout.footerDividerY), D2D1::Point2F(rightEdge, layout.footerDividerY), brush.Get(), 1.f);
     } else {
-        float headW = std::clamp(barW * 0.26f, 44.f, barW);
-        float ease = cometTravel(timeMs / 1400.f);
-        float hx = barX + (barW - headW) * ease;
-        drawFlare(hx + headW * 0.5f, barY + barH * 0.5f, headW * 0.72f, 10.f);
-        brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f), brush.Get());
+        // 纯白光学彗星进度条（仿 Rust update_card.rs comet_progress）
+        const float barY = card.bottom - 64.f;
+        const float barW = ui::kCardW - pad * 2.f;
+        const float barH = 4.f;
+        brush->SetColor(D2D1::ColorF(0xffffffu, 0.16f));
+        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + barW, barY + barH), 2.f, 2.f), brush.Get());
+
+        auto drawFlare = [&](float hx, float cy, float rx, float ry) {
+            D2D1_GRADIENT_STOP flareStops[] = {
+                {0.0f, D2D1::ColorF(0xffffffu, 0.85f)},
+                {0.5f, D2D1::ColorF(0x90c8ffu, 0.30f)},
+                {1.0f, D2D1::ColorF(0x90c8ffu, 0.00f)},
+            };
+            ComPtr<ID2D1GradientStopCollection> sc;
+            ComPtr<ID2D1RadialGradientBrush> rb;
+            if (SUCCEEDED(rt->CreateGradientStopCollection(flareStops, 3, &sc)) &&
+                SUCCEEDED(rt->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(hx, cy), D2D1::Point2F(), rx, ry), sc.Get(), &rb))) {
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(hx, cy), rx, ry), rb.Get());
+            }
+        };
+
+        if (s.progress >= 0.f) {
+            float frac = std::clamp(s.progress, 0.f, 1.f);
+            if (frac > 0.005f) {
+                float fw = barW * frac;
+                brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + fw, barY + barH), 2.f, 2.f), brush.Get());
+                drawFlare(barX + fw - 4.f, barY + barH * 0.5f, 22.f, 8.f);
+            }
+        } else {
+            float headW = std::clamp(barW * 0.26f, 44.f, barW);
+            float ease = cometTravel(timeMs / 1400.f);
+            float hx = barX + (barW - headW) * ease;
+            drawFlare(hx + headW * 0.5f, barY + barH * 0.5f, headW * 0.72f, 10.f);
+            brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f), brush.Get());
+        }
     }
 
     // 底部状态栏
+    const float footTop = s.failed ? layout.footerTextTop : (card.bottom - 34.f);
+    const float footBot = s.failed ? layout.footerTextBottom : (card.bottom - 14.f);
     if (fFoot) {
-        brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.85f));
+        brush->SetColor(D2D1::ColorF(0x8e9192u, 0.92f));
         static constexpr std::wstring_view kSvc = L"点屿更新服务";
-        rt->DrawText(kSvc.data(), static_cast<UINT32>(kSvc.size()), fFoot.Get(), D2D1::RectF(barX, card.bottom - 34.f, barX + 160.f, card.bottom - 14.f), brush.Get());
+        rt->DrawText(kSvc.data(), static_cast<UINT32>(kSvc.size()), fFoot.Get(), D2D1::RectF(barX, footTop, barX + 160.f, footBot), brush.Get());
     }
     if (fFootR) {
-        brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.85f));
-        std::wstring_view hint = s.failed ? L"原程序已保留" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
-        rt->DrawText(hint.data(), static_cast<UINT32>(hint.size()), fFootR.Get(), D2D1::RectF(rightEdge - 180.f, card.bottom - 34.f, rightEdge, card.bottom - 14.f), brush.Get());
+        brush->SetColor(D2D1::ColorF(0x8e9192u, 0.92f));
+        std::wstring_view hint = s.failed ? L"原程序已保留 · 按 Esc 重启点屿" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
+        rt->DrawText(hint.data(), static_cast<UINT32>(hint.size()), fFootR.Get(), D2D1::RectF(rightEdge - 220.f, footTop, rightEdge, footBot), brush.Get());
     }
 
     // 卡片 1px 外缘微光学边
@@ -874,38 +1322,42 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool previewMode = false;
+    bool previewErrorMode = false;
     bool applyMode = false;
     DWORD parentPid = 0;
     fs::path targetDir, packageFile;
-    std::wstring version = L"5.6.2", expectedSha;
+    std::wstring version = L"5.6.2", expectedSha, displayId;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
         if (a == L"--preview") previewMode = true;
+        else if (a == L"--preview-error") previewErrorMode = true;
         else if (a == L"--apply") applyMode = true;
         else if (a == L"--pid" && i + 1 < argc) parentPid = static_cast<DWORD>(_wtoi(argv[++i]));
         else if (a == L"--target" && i + 1 < argc) targetDir = argv[++i];
         else if (a == L"--package" && i + 1 < argc) packageFile = argv[++i];
         else if (a == L"--version" && i + 1 < argc) version = argv[++i];
         else if (a == L"--sha256" && i + 1 < argc) expectedSha = argv[++i];
+        else if (a == L"--display" && i + 1 < argc) displayId = argv[++i];
     }
     if (argv) LocalFree(argv);
 
-    if (!applyMode && !previewMode) previewMode = true;
+    if (!applyMode && !previewMode && !previewErrorMode) previewMode = true;
 
     AppCtx ctx;
     ctx.startMs = GetTickCount64();
-    ctx.dpiScale = std::max(1.f, static_cast<float>(GetDpiForSystem()) / 96.f);
-    ctx.pxW = static_cast<UINT>(std::lround(kWinW * ctx.dpiScale));
-    ctx.pxH = static_cast<UINT>(std::lround(kWinH * ctx.dpiScale));
-    RECT wa{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    ctx.winX = wa.left + ((wa.right - wa.left) - static_cast<int>(ctx.pxW)) / 2;
-    ctx.winY = wa.top - static_cast<int>(std::lround(12.f * ctx.dpiScale));
+    const ui::MonitorCandidate targetMonitor = resolveTargetMonitor(displayId);
+    const ui::OverlayPlacement placement = ui::computeOverlayPlacement(targetMonitor, ui::kWinW, ui::kWinH);
+    ctx.dpiScale = placement.dpiScale;
+    ctx.pxW = placement.pxW;
+    ctx.pxH = placement.pxH;
+    ctx.winX = placement.winX;
+    ctx.winY = placement.winY;
 
     WNDCLASSW wc{};
-    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpfnWndProc = updaterWndProc;
     wc.hInstance = inst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = L"DotIsle.UpdaterOverlay.v1";
     RegisterClassW(&wc);
 
@@ -913,22 +1365,45 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
         wc.lpszClassName, L"点屿更新服务", WS_POPUP | WS_VISIBLE,
         ctx.winX, ctx.winY, static_cast<int>(ctx.pxW), static_cast<int>(ctx.pxH),
-        nullptr, nullptr, inst, nullptr);
+        nullptr, nullptr, inst, &ctx);
     if (!ctx.hwnd) {
         CoUninitialize();
         return 1;
     }
 
-    auto setUi = [&](std::wstring title, std::wstring sub, std::wstring val, float prog, bool failed = false) {
-        std::scoped_lock lock(ctx.mu);
-        ctx.state.title = std::move(title);
-        ctx.state.subtitle = std::move(sub);
-        ctx.state.value = std::move(val);
-        ctx.state.progress = prog;
-        ctx.state.failed = failed;
+    auto setUi = [&](std::wstring title, std::wstring sub, std::wstring val, float prog, bool failed = false, bool canRetry = true) {
+        {
+            std::scoped_lock lock(ctx.mu);
+            ctx.state.title = std::move(title);
+            ctx.state.subtitle = std::move(sub);
+            ctx.state.value = std::move(val);
+            ctx.state.progress = prog;
+            ctx.state.failed = failed;
+            ctx.state.canRetry = canRetry;
+            if (!failed) {
+                ctx.state.relaunching = false;
+                ctx.state.hovered = ui::ControlId::none;
+                ctx.state.pressed = ui::ControlId::none;
+                ctx.state.focused = ui::ControlId::none;
+            } else {
+                ctx.state.focused = ui::defaultFocusControl(canRetry);
+            }
+        }
+        PostMessageW(ctx.hwnd, kWmSyncMode, 0, 0);
     };
 
     std::thread worker([&]() {
+        if (previewErrorMode) {
+            setUi(L"文件替换失败 · v" + version,
+                  L"已恢复到原版本，诊断日志已保存。点屿将保持暂停，直到您选择下一步操作。",
+                  L"", 0.f, true, true);
+            std::unique_lock lock(ctx.mu);
+            ctx.cv.wait(lock, [&]() {
+                return ctx.pendingAction != RecoveryAction::none || ctx.quit.load(std::memory_order_acquire);
+            });
+            ctx.quit.store(true, std::memory_order_release);
+            return;
+        }
         if (previewMode) {
             setUi(L"正在下载更新 v" + version, L"已下载 14.2 MB / 24.8 MB · 来源 GitCode", L"57%", 0.57f);
             Sleep(1800);
@@ -942,118 +1417,195 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
         UpdateLog log;
         log.open(targetDir, version);
+        {
+            std::scoped_lock lock(ctx.mu);
+            ctx.logPath = log.path;
+        }
         log.write(L"开始安装 v" + version + L"，目标目录：" + targetDir.wstring() + L"，安装包：" + packageFile.wstring());
-        auto fail = [&](const std::wstring& title, const std::wstring& detail, const std::wstring& logMessage, int waitMs) {
+
+        auto failAndWait = [&](ui::FailureKind kind, const std::wstring& title, const std::wstring& detail, const std::wstring& logMessage) -> bool {
             log.write(logMessage);
-            setUi(title, detail, L"", 0.f, true);
-            Sleep(waitMs);
+            const bool canRetry = ui::canRetryFailure(kind);
+            {
+                std::scoped_lock lock(ctx.mu);
+                ctx.pendingAction = RecoveryAction::none;
+            }
+            setUi(title, detail, L"", 0.f, true, canRetry);
+
+            RecoveryAction action = RecoveryAction::none;
+            {
+                std::unique_lock lock(ctx.mu);
+                ctx.cv.wait(lock, [&]() {
+                    return ctx.pendingAction != RecoveryAction::none || ctx.quit.load(std::memory_order_acquire);
+                });
+                action = ctx.pendingAction;
+                ctx.pendingAction = RecoveryAction::none;
+            }
+
+            if (action == RecoveryAction::retry && canRetry && !ctx.quit.load(std::memory_order_acquire)) {
+                log.write(L"用户选择重试安装 v" + version);
+                return true;
+            }
+
+            log.write(L"正在重新启动原版点屿");
+            std::wstring restartError;
+            launchApp(targetDir / L"LyricIsland.exe", targetDir, log, false, restartError);
             ctx.quit.store(true, std::memory_order_release);
+            return false;
         };
 
-        try {
-            // 1. 等待原主进程退出释放文件锁
-            setUi(L"正在准备安装 v" + version, L"等待点屿主程序保存数据并退出…", L"", -1.f);
-            if (parentPid != 0) {
-                if (HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parentPid)) {
-                    if (WaitForSingleObject(hp, 15000) == WAIT_TIMEOUT) log.write(L"等待原主进程退出超时，将尝试关闭同目录进程");
-                    CloseHandle(hp);
+        for (int attempt = 1; !ctx.quit.load(std::memory_order_acquire); ++attempt) {
+            try {
+                // 1. 等待原主进程退出释放文件锁（首次尝试时等待 parentPid）
+                setUi(L"正在准备安装 v" + version, L"等待点屿主程序保存数据并退出…", L"", -1.f);
+                if (attempt == 1 && parentPid != 0) {
+                    if (HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parentPid)) {
+                        if (WaitForSingleObject(hp, 15000) == WAIT_TIMEOUT) log.write(L"等待原主进程退出超时，将尝试关闭同目录进程");
+                        CloseHandle(hp);
+                    }
                 }
-            }
-            Sleep(300);
+                Sleep(300);
 
-            // 2. SHA-256 校验
-            setUi(L"正在校验更新包 v" + version, L"校验下载文件完整性，确保安全替换", L"20%", 0.20f);
-            if (expectedSha.size() != 64 || expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
-                fail(L"校验失败", L"缺少有效的更新包摘要，原程序保持不变", L"更新包摘要格式无效", 3000);
-                return;
-            }
-            const std::wstring actualSha = sha256File(packageFile);
-            if (actualSha.empty() || _wcsicmp(actualSha.c_str(), expectedSha.c_str()) != 0) {
-                fail(L"校验失败", L"更新包摘要不匹配，原程序保持不变", L"更新包 SHA-256 校验失败", 3000);
-                return;
-            }
-            log.write(L"更新包 SHA-256 校验通过");
-
-            // 3. 关闭同安装目录下的点屿进程（不影响其他目录的便携副本）
-            setUi(L"正在准备安装 v" + version, L"正在关闭同目录的点屿进程…", L"", -1.f);
-            std::wstring stopError;
-            if (!stopDirectoryProcesses(targetDir, log, stopError)) {
-                fail(L"无法关闭占用程序", L"请手动退出点屿后重试，原程序保持不变", stopError, 3500);
-                return;
-            }
-
-            // 4. 解压更新包到临时目录
-            setUi(L"正在解压更新 v" + version, L"正在展开新版运行文件…", L"48%", 0.48f);
-            const fs::path stageDir = packageFile.parent_path() / (L"stage-" + version);
-            std::error_code ec;
-            fs::remove_all(stageDir, ec);
-            fs::create_directories(stageDir, ec);
-            const std::wstring extractCmd = std::format(L"\"{}\" -xf \"{}\" -C \"{}\"", systemTarPath(), packageFile.wstring(), stageDir.wstring());
-            if (!runCommandWait(extractCmd)) {
-                fs::remove_all(stageDir, ec);
-                fail(L"解压更新包失败", L"无法展开更新归档，原程序保持不变", L"解压更新包失败", 3500);
-                return;
-            }
-            const fs::path srcRoot = resolvePayloadRoot(stageDir);
-            std::vector<fs::path> newFiles;
-            std::wstring validateError;
-            if (!validatePayload(srcRoot, version, newFiles, validateError)) {
-                fs::remove_all(stageDir, ec);
-                fail(L"更新包校验失败", L"更新包内容不完整或与版本不符，原程序保持不变", validateError, 3500);
-                return;
-            }
-            log.write(L"更新包内容校验通过，共 " + std::to_wstring(newFiles.size()) + L" 个文件");
-
-            RuntimeInventory oldInventory;
-            {
-                std::ifstream oldFile(targetDir / L"Assets" / L"RuntimeFiles.json", std::ios::binary);
-                if (oldFile) {
-                    const std::string raw((std::istreambuf_iterator<char>(oldFile)), {});
-                    oldInventory = parseInventory(raw);
+                // 2. SHA-256 校验
+                setUi(L"正在校验更新包 v" + version, L"校验下载文件完整性，确保安全替换", L"20%", 0.20f);
+                if (expectedSha.size() != 64 || expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
+                    if (failAndWait(ui::FailureKind::sha256,
+                                    L"校验失败 · v" + version,
+                                    L"缺少有效的更新包摘要，无法重试当前安装包。请重新启动点屿后重新下载更新。",
+                                    L"更新包摘要格式无效")) {
+                        continue;
+                    }
+                    return;
                 }
-            }
+                const std::wstring actualSha = sha256File(packageFile);
+                if (actualSha.empty() || _wcsicmp(actualSha.c_str(), expectedSha.c_str()) != 0) {
+                    if (failAndWait(ui::FailureKind::sha256,
+                                    L"校验失败 · v" + version,
+                                    L"更新包摘要不匹配，无法重试当前安装包。请重新启动点屿后重新下载更新。",
+                                    L"更新包 SHA-256 校验失败")) {
+                        continue;
+                    }
+                    return;
+                }
+                log.write(L"更新包 SHA-256 校验通过");
 
-            // 5. 备份并替换文件（保留用户 Data/ 目录）
-            setUi(L"正在安装更新 v" + version, L"正在替换程序文件，请勿断电或关闭…", L"78%", 0.78f);
-            const fs::path backupDir = packageFile.parent_path() / (L"backup-" + version);
-            fs::remove_all(backupDir, ec);
-            fs::create_directories(backupDir, ec);
-            std::vector<ChangedFile> changed;
-            std::wstring copyError;
-            if (!installFiles(srcRoot, targetDir, backupDir, newFiles, log, changed, copyError)) {
-                log.write(L"文件替换失败：" + copyError);
-                rollbackFiles(targetDir, backupDir, changed, log);
+                // 3. 关闭同安装目录下的点屿进程（不影响其他目录的便携副本）
+                setUi(L"正在准备安装 v" + version, L"正在关闭同目录的点屿进程…", L"", -1.f);
+                std::wstring stopError;
+                if (!stopDirectoryProcesses(targetDir, log, stopError)) {
+                    if (failAndWait(ui::FailureKind::processStop,
+                                    L"无法关闭占用程序 · v" + version,
+                                    L"请手动退出点屿相关进程后点击重试安装，或重新启动原版点屿。",
+                                    stopError)) {
+                        continue;
+                    }
+                    return;
+                }
+
+                // 4. 解压更新包到临时目录
+                setUi(L"正在解压更新 v" + version, L"正在展开新版运行文件…", L"48%", 0.48f);
+                const fs::path stageDir = packageFile.parent_path() / (L"stage-" + version);
+                std::error_code ec;
                 fs::remove_all(stageDir, ec);
-                fail(L"文件替换失败", L"已恢复到原版本，诊断日志已保留", copyError, 3500);
+                fs::create_directories(stageDir, ec);
+                const std::wstring extractCmd = std::format(L"\"{}\" -xf \"{}\" -C \"{}\"", systemTarPath(), packageFile.wstring(), stageDir.wstring());
+                if (!runCommandWait(extractCmd)) {
+                    fs::remove_all(stageDir, ec);
+                    if (failAndWait(ui::FailureKind::extract,
+                                    L"解压更新包失败 · v" + version,
+                                    L"无法展开更新归档，原程序已保留。您可以重试安装、重新启动点屿或查看日志。",
+                                    L"解压更新包失败")) {
+                        continue;
+                    }
+                    return;
+                }
+                const fs::path srcRoot = resolvePayloadRoot(stageDir);
+                std::vector<fs::path> newFiles;
+                std::wstring validateError;
+                if (!validatePayload(srcRoot, version, newFiles, validateError)) {
+                    fs::remove_all(stageDir, ec);
+                    if (failAndWait(ui::FailureKind::payloadValidate,
+                                    L"更新包校验失败 · v" + version,
+                                    L"更新包内容不完整或与版本不符，原程序已保留。您可以重试安装或查看日志。",
+                                    validateError)) {
+                        continue;
+                    }
+                    return;
+                }
+                log.write(L"更新包内容校验通过，共 " + std::to_wstring(newFiles.size()) + L" 个文件");
+
+                RuntimeInventory oldInventory;
+                {
+                    std::ifstream oldFile(targetDir / L"Assets" / L"RuntimeFiles.json", std::ios::binary);
+                    if (oldFile) {
+                        const std::string raw((std::istreambuf_iterator<char>(oldFile)), {});
+                        oldInventory = parseInventory(raw);
+                    }
+                }
+
+                // 5. 备份并替换文件（保留用户 Data/ 目录）
+                setUi(L"正在安装更新 v" + version, L"正在替换程序文件，请勿断电或关闭…", L"78%", 0.78f);
+                const fs::path backupDir = packageFile.parent_path() / (L"backup-" + version);
+                fs::remove_all(backupDir, ec);
+                fs::create_directories(backupDir, ec);
+                std::vector<ChangedFile> changed;
+                std::wstring copyError;
+                if (!installFiles(srcRoot, targetDir, backupDir, newFiles, log, changed, copyError)) {
+                    log.write(L"文件替换失败：" + copyError);
+                    rollbackFiles(targetDir, backupDir, changed, log);
+                    fs::remove_all(stageDir, ec);
+                    if (failAndWait(ui::FailureKind::fileReplace,
+                                    L"文件替换失败 · v" + version,
+                                    L"已恢复到原版本，诊断日志已保存。点屿将保持暂停，直到您选择下一步操作。",
+                                    copyError)) {
+                        continue;
+                    }
+                    return;
+                }
+
+                // 6. 启动并确认新版，失败则回滚并等待用户选择操作
+                setUi(L"正在启动新版点屿 v" + version, L"正在启动并确认新版运行…", L"88%", 0.88f);
+                std::wstring launchError;
+                if (!launchApp(targetDir / L"LyricIsland.exe", targetDir, log, true, launchError)) {
+                    rollbackFiles(targetDir, backupDir, changed, log);
+                    fs::remove_all(stageDir, ec);
+                    if (failAndWait(ui::FailureKind::launch,
+                                    L"新版启动失败 · v" + version,
+                                    L"已恢复到原版本，诊断日志已保存。您可以重试安装或重新启动原版点屿。",
+                                    L"新版启动失败：" + launchError)) {
+                        continue;
+                    }
+                    return;
+                }
+
+                // 7. 清理旧版本遗留且未修改的文件，保留用户修改过的文件
+                if (oldInventory.present) cleanupObsolete(targetDir, oldInventory, newFiles, log);
+                fs::remove_all(stageDir, ec);
+                fs::remove_all(backupDir, ec);
+
+                // 8. 完成
+                log.write(L"更新完成 v" + version);
+                setUi(L"更新已完成 v" + version, L"点屿已就绪，正在重新启动", L"100%", 1.f);
+                Sleep(1400);
+                ctx.quit.store(true, std::memory_order_release);
+                return;
+            } catch (const std::exception& error) {
+                if (failAndWait(ui::FailureKind::exception,
+                                L"更新失败 · v" + version,
+                                L"更新过程出现异常，原程序已保留。您可以重试安装、重新启动点屿或查看日志。",
+                                L"更新异常：" + fromUtf8(error.what()))) {
+                    continue;
+                }
+                return;
+            } catch (...) {
+                if (failAndWait(ui::FailureKind::exception,
+                                L"更新失败 · v" + version,
+                                L"更新过程出现异常，原程序已保留。您可以重试安装、重新启动点屿或查看日志。",
+                                L"更新过程发生未知异常")) {
+                    continue;
+                }
                 return;
             }
-
-            // 6. 启动并确认新版，失败则回滚
-            setUi(L"正在启动新版点屿 v" + version, L"正在启动并确认新版运行…", L"88%", 0.88f);
-            std::wstring launchError;
-            if (!launchApp(targetDir / L"LyricIsland.exe", targetDir, log, true, launchError)) {
-                rollbackFiles(targetDir, backupDir, changed, log);
-                std::wstring restartError;
-                launchApp(targetDir / L"LyricIsland.exe", targetDir, log, false, restartError);
-                fs::remove_all(stageDir, ec);
-                fail(L"新版启动失败", L"已恢复到原版本，诊断日志已保留", L"新版启动失败：" + launchError, 3500);
-                return;
-            }
-
-            // 7. 清理旧版本遗留且未修改的文件，保留用户修改过的文件
-            if (oldInventory.present) cleanupObsolete(targetDir, oldInventory, newFiles, log);
-            fs::remove_all(stageDir, ec);
-            fs::remove_all(backupDir, ec);
-
-            // 8. 完成
-            log.write(L"更新完成 v" + version);
-            setUi(L"更新已完成 v" + version, L"点屿已就绪，正在重新启动", L"100%", 1.f);
-            Sleep(1400);
-            ctx.quit.store(true, std::memory_order_release);
-        } catch (const std::exception& error) {
-            fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新异常：" + fromUtf8(error.what()), 3500);
-        } catch (...) {
-            fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新过程发生未知异常", 3500);
         }
     });
 
@@ -1068,10 +1620,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     MSG msg{};
     while (!ctx.quit.load(std::memory_order_acquire)) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) ctx.quit.store(true, std::memory_order_release);
+            if (msg.message == WM_QUIT) {
+                ctx.quit.store(true, std::memory_order_release);
+                ctx.cv.notify_all();
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        syncWindowInteractivity(ctx);
         if (wic && d2d && dw) {
             renderFrame(wic.Get(), d2d.Get(), dw.Get(), ctx, pixels);
             if (!pixels.empty()) presentLayered(ctx.hwnd, ctx.winX, ctx.winY, ctx.pxW, ctx.pxH, pixels);
@@ -1079,6 +1635,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         Sleep(16);
     }
 
+    ctx.cv.notify_all();
     if (worker.joinable()) worker.join();
     dw.Reset();
     d2d.Reset();

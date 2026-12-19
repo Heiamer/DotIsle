@@ -587,7 +587,7 @@ void UpdaterService::cancel() {
     notify();
 }
 
-bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage) {
+bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage, const std::wstring& displayId) {
     std::wstring staged, ver, sha;
     {
         std::scoped_lock lock(mu);
@@ -612,6 +612,15 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage)
 
     std::wstring cmd = std::format(L"\"{}\" --apply --pid {} --target \"{}\" --package \"{}\" --version \"{}\" --sha256 \"{}\"",
                                    runExe.wstring(), GetCurrentProcessId(), appDir.wstring(), staged, ver, sha);
+    std::wstring cleanDisplay;
+    cleanDisplay.reserve(displayId.size());
+    for (wchar_t ch : displayId) {
+        if (ch != L'"' && ch != L'\r' && ch != L'\n') cleanDisplay.push_back(ch);
+    }
+    while (!cleanDisplay.empty() && cleanDisplay.back() == L'\\') cleanDisplay.pop_back();
+    if (!cleanDisplay.empty()) {
+        cmd += std::format(L" --display \"{}\"", cleanDisplay);
+    }
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
