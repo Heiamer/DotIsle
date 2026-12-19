@@ -155,6 +155,7 @@ type App struct {
 	centerVisible       bool
 	cityPromptAsked     bool
 	cityPrompt          *cityPromptState
+	inlineWeather       cityPromptState
 	wechatWarning       *wechatWarning
 	updateNotes         *updateNotes
 	notesCheckedVersion string

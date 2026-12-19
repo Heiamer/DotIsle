@@ -93,7 +93,13 @@ func (a *App) considerInstalledNotes() {
 		return
 	}
 	a.notesCheckedVersion = version
-	if prefs.ReadReleaseNotesReceipt(a.notesReceiptPath()).Version != version {
+	receipt := prefs.ReadReleaseNotesReceipt(a.notesReceiptPath())
+	if receipt.Version == "" {
+		// Fresh install: seed the receipt silently and skip the What's New modal.
+		_ = prefs.SaveReleaseNotesReceipt(a.notesReceiptPath(), version)
+		return
+	}
+	if receipt.Version != version {
 		a.openInstalledNotes()
 	}
 }

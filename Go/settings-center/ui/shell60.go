@@ -263,10 +263,12 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 
 	statusH := max(float32(28), LineHeight(12*ts)+10)
 	sponsorH := max(float32(34), LineHeight(13*ts)+14)
+	guideH := max(float32(32), LineHeight(13*ts)+12)
 	footerBottomPad := float32(12)
 	statusY := h - footerBottomPad - statusH
 	sponsorY := statusY - 10 - sponsorH
-	navClipH := max(float32(60), sponsorY-16-8)
+	guideY := sponsorY - 8 - guideH
+	navClipH := max(float32(60), guideY-16-8)
 
 	navContentH := float32(len(items)) * pitch
 	if len(ext) > 0 {
@@ -285,7 +287,23 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 		})
 	})
 
-	// 侧边栏底部赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
+	// 侧边栏底部上手引导入口 + 赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
+	guideIconSz := 16 * (1 + (ts-1)*0.35)
+	guideBtn := ui.ButtonBase(c).Key("sidebar-quick-start").Absolute().Left(13).Top(guideY).Width(itemW).Height(guideH).
+		Radius(8).Label("上手引导").Cursor(ui.CursorPointer)
+	if guideBtn.Hovered() {
+		guideBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+	}
+	if guideBtn.Clicked() {
+		a.startGestureTutorial()
+	}
+	guideBtn.Children(func() {
+		icon60(c, "play_arrow", 12, (guideH-guideIconSz)/2, guideIconSz, t.blue).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(12 + guideIconSz + 8).Top(0).Width(max(float32(60), itemW-(12+guideIconSz+16))).Height(guideH).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
+			ui.Text(c, "上手引导").FontSize(13 * ts).FontWeight(500).TextColor(Col(t.secondary)).IgnoreInput(true)
+		})
+	})
+
 	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(itemW).Height(sponsorH).
 		Radius(10).Label("前往爱发电赞助支持点屿").Cursor(ui.CursorPointer)
 	if t.dark {
