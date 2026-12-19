@@ -1,0 +1,84 @@
+#include "cc/controller.h"
+
+#include "test_check.h"
+#include <iostream>
+#include <vector>
+
+int main() {
+    using namespace dotisle::cc;
+
+    ControlCenterState state{};
+    std::vector<std::string> changedKeys;
+    std::vector<std::string> actions;
+
+    Controller ctrl(state, ControllerCallbacks{
+        .onSettingChanged = [&](std::string_view key, const JsonValue&) {
+            changedKeys.emplace_back(key);
+        },
+        .onActionCommand = [&](std::string_view cmd) {
+            actions.emplace_back(cmd);
+        },
+    });
+
+    auto clickCenter = [&](std::string_view id, float xFrac = 0.5f) {
+        const auto tree = ctrl.layout();
+        const auto* item = tree.findById(id);
+        CC_CHECK(item != nullptr);
+        const float cx = item->rect.x + item->rect.w * xFrac;
+        const float cy = item->rect.y + item->rect.h * 0.5f;
+        ctrl.onPointerMove(cx, cy);
+        ctrl.onPointerDown(cx, cy);
+        ctrl.onPointerUp(cx, cy);
+    };
+
+    // 1. Toggle theme switcher (click right half -> Dark)
+    CC_CHECK(state.themeMode == ThemeMode::Light);
+    clickCenter("theme_switcher", 0.78f);
+    CC_CHECK(state.themeMode == ThemeMode::Dark);
+    CC_CHECK(state.store.settings().settingsTheme == "Dark");
+
+    // 2. Toggle hero expand action
+    CC_CHECK(!state.live.expanded);
+    clickCenter("hero_toggle_expand");
+    CC_CHECK(state.live.expanded);
+    CC_CHECK(!actions.empty() && actions.back() == "expand");
+
+    // 3. Toggle quick tile AlwaysOnTop
+    CC_CHECK(state.store.settings().alwaysOnTop);
+    clickCenter("tile_always_on_top");
+    CC_CHECK(!state.store.settings().alwaysOnTop);
+
+    // 4. Drag thick slider for IslandOpacity to 50% of track
+    {
+        const auto tree = ctrl.layout();
+        const auto* sl = tree.findById("slider_opacity");
+        CC_CHECK(sl != nullptr);
+        const float cy = sl->rect.y + sl->rect.h * 0.5f;
+        ctrl.onPointerDown(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerMove(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerUp(sl->rect.x + sl->rect.w * 0.5f, cy);
+        CC_CHECK(state.store.settings().islandOpacity == 65);
+    }
+
+    // 5. Navigate to Core Island Settings & test segmented dock + material selector
+    clickCenter("nav_island_core");
+    CC_CHECK(state.activePage == PageId::IslandCore);
+    clickCenter("seg_dock_mode", 0.5f); // Middle option = Side
+    CC_CHECK(state.store.settings().dockMode == "Side");
+    clickCenter("mat_light");
+    CC_CHECK(state.store.settings().islandMaterial == "LightField");
+
+    // 6. Scroll wheel clamping on shorter viewport
+    ctrl.setViewport(1200.0f, 600.0f);
+    CC_CHECK(ctrl.onWheel(120.0f));
+    CC_CHECK(state.scrollOffsetY > 0.0f);
+    ctrl.onWheel(-9999.0f);
+    CC_CHECK(state.scrollOffsetY == 0.0f);
+
+    // 7. Keyboard navigation
+    CC_CHECK(ctrl.onKeyDown(KeyCode::Tab));
+    CC_CHECK(!state.focusedId.empty());
+
+    std::cout << "controller_test PASSED\n";
+    return 0;
+}
