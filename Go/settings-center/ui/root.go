@@ -98,11 +98,7 @@ type App struct {
 	calendarMonthOffset60 int
 
 	todoDialog  bool
-	editTodoID  string
 	lastPending string
-
-	// Focus page extras (workflow editor lives in the Go front-end draft).
-	workflowDraftError string
 
 	// Widgets page: per-kind size choices (model.widget_sizes), default medium.
 	widgetSizes         map[string]string
