@@ -104,25 +104,40 @@ void Config::clamp() {
     }
 }
 
-float tileFixedWidthDip(const std::wstring& id, ClockFormat clockFmt, StripStyle style) {
+float tileFixedWidthDip(const std::wstring& id, ClockFormat clockFmt, StripStyle style, float textScale) {
+    const float ts = std::isfinite(textScale) ? std::clamp(textScale, 1.f, 2.f) : 1.f;
     const bool inl = (style == StripStyle::Inline);
+    float base = 58.f;
     if (id == L"clock") {
-        if (inl) return clockFmt == ClockFormat::Hm24 ? 62.f : 98.f;
-        return clockFmt == ClockFormat::Hm24 ? 68.f : 96.f;
-    }
-    if (id == L"weather") return inl ? 46.f : 58.f;
-    if (id == L"battery") return inl ? 56.f : 52.f;
-    if (id == L"ai_quota") return inl ? 54.f : 60.f;
-    if (id == L"todo") return 58.f;
-    if (id == L"system_load") return 86.f;
-    if (id == L"cpu") return inl ? 74.f : 68.f;
-    if (id == L"gpu") return inl ? 74.f : 68.f;
-    if (id == L"memory") return inl ? 76.f : 70.f;
-    if (id == L"network") return inl ? 88.f : 84.f;
-    if (id == L"disk") return inl ? 88.f : 86.f;
-    if (id == L"devices") return inl ? 48.f : 52.f;
-    if (id == L"notifications") return inl ? 52.f : 56.f;
-    return 58.f;
+        if (inl)
+            base = clockFmt == ClockFormat::Hm24 ? 62.f : 98.f;
+        else
+            base = clockFmt == ClockFormat::Hm24 ? 68.f : 96.f;
+    } else if (id == L"weather")
+        base = inl ? 46.f : 58.f;
+    else if (id == L"battery")
+        base = inl ? 56.f : 52.f;
+    else if (id == L"ai_quota")
+        base = inl ? 54.f : 60.f;
+    else if (id == L"todo")
+        base = 58.f;
+    else if (id == L"system_load")
+        base = 86.f;
+    else if (id == L"cpu")
+        base = inl ? 74.f : 68.f;
+    else if (id == L"gpu")
+        base = inl ? 74.f : 68.f;
+    else if (id == L"memory")
+        base = inl ? 76.f : 70.f;
+    else if (id == L"network")
+        base = inl ? 88.f : 84.f;
+    else if (id == L"disk")
+        base = inl ? 88.f : 86.f;
+    else if (id == L"devices")
+        base = inl ? 48.f : 52.f;
+    else if (id == L"notifications")
+        base = inl ? 52.f : 56.f;
+    return base * ts;
 }
 
 std::wstring fmtBytesRate(double kbps, bool compact) {
@@ -164,7 +179,8 @@ std::wstring stripStyleToString(StripStyle s) {
     return s == StripStyle::Inline ? L"inline" : L"stacked";
 }
 
-StripLayout buildStripTiles(const Config& cfg, float monitorWidthDip) {
+StripLayout buildStripTiles(const Config& cfg, float monitorWidthDip, float textScale) {
+    const float ts = std::isfinite(textScale) ? std::clamp(textScale, 1.f, 2.f) : 1.f;
     StripLayout layout;
     std::vector<WidgetEntry> enabled;
     bool hasExtended = false;
@@ -185,16 +201,16 @@ StripLayout buildStripTiles(const Config& cfg, float monitorWidthDip) {
                                             : std::min(520.f, std::max(140.f, monitorWidthDip * 0.38f));
     // 启用自由拼接扩展模块时，优先展示用户勾选的全部模块（仅当超出 maxAllowed 宽度时再折入 +N）
     const int maxTiles = useExtendedCap ? static_cast<int>(enabled.size()) : std::clamp(cfg.stripMaxTiles, 2, 4);
-    const float kSidePad = cfg.stripStyle == StripStyle::Inline ? 12.f : 14.f;
-    const float kSepW = cfg.stripStyle == StripStyle::Inline ? 13.f : 17.f;
-    constexpr float kOverflowW = 34.f;
+    const float kSidePad = (cfg.stripStyle == StripStyle::Inline ? 12.f : 14.f) * (1.f + (ts - 1.f) * 0.25f);
+    const float kSepW = (cfg.stripStyle == StripStyle::Inline ? 13.f : 17.f) * (1.f + (ts - 1.f) * 0.25f);
+    const float kOverflowW = 34.f * ts;
 
     // 先按最多 min(enabled.size(), maxTiles) 尝试排布，若超出 maxAllowed 则回退并追加 +N 徽章
     size_t visibleCount = std::min<size_t>(enabled.size(), static_cast<size_t>(maxTiles));
     auto calcTotalWidth = [&](size_t k, bool hasOverflow) -> float {
         float sum = 2.f * kSidePad;
         for (size_t i = 0; i < k; ++i) {
-            sum += tileFixedWidthDip(enabled[i].id, cfg.idleClockFormat, cfg.stripStyle);
+            sum += tileFixedWidthDip(enabled[i].id, cfg.idleClockFormat, cfg.stripStyle, ts);
             if (i + 1 < k) sum += kSepW;
         }
         if (hasOverflow) {
@@ -215,7 +231,7 @@ StripLayout buildStripTiles(const Config& cfg, float monitorWidthDip) {
 
     float cursorX = kSidePad;
     for (size_t i = 0; i < visibleCount; ++i) {
-        const float w = tileFixedWidthDip(enabled[i].id, cfg.idleClockFormat, cfg.stripStyle);
+        const float w = tileFixedWidthDip(enabled[i].id, cfg.idleClockFormat, cfg.stripStyle, ts);
         layout.tiles.push_back(StripTile{enabled[i].id, cursorX, w, enabled[i].interactMode, false});
         layout.visibleMask |= visibleBitFor(enabled[i].id);
         if (tileNeeds1Hz(enabled[i].id, cfg.idleClockFormat)) layout.anyTileNeeds1Hz = true;
