@@ -1,0 +1,599 @@
+#ifdef _WIN32
+
+#include "cc/d2d_renderer.h"
+#include "squircle.h"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+namespace dotisle::cc {
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+
+D2D1_COLOR_F toD2D(const Color& c) noexcept {
+    return D2D1::ColorF(c.r, c.g, c.b, c.a);
+}
+
+D2D1_RECT_F toD2DRect(const Rect& r) noexcept {
+    return D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h);
+}
+
+std::wstring utf8ToWide(std::string_view utf8) {
+    if (utf8.empty()) return {};
+    const int needed = MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(needed), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+    return out;
+}
+
+} // namespace
+
+bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
+    width_ = std::max<UINT>(1, width);
+    height_ = std::max<UINT>(1, height);
+    dpi_ = std::max(96.0f, dpi);
+
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    HRESULT hr = D3D11CreateDevice(
+        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, ARRAYSIZE(levels),
+        D3D11_SDK_VERSION, &d3dDevice_, nullptr, nullptr);
+    if (FAILED(hr)) {
+        hr = D3D11CreateDevice(
+            nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, ARRAYSIZE(levels),
+            D3D11_SDK_VERSION, &d3dDevice_, nullptr, nullptr);
+    }
+    if (FAILED(hr)) return false;
+
+    if (FAILED(d3dDevice_.As(&dxgiDevice_))) return false;
+
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory2> dxgiFactory;
+    if (FAILED(dxgiDevice_->GetAdapter(&adapter)) ||
+        FAILED(adapter->GetParent(IID_PPV_ARGS(&dxgiFactory)))) {
+        return false;
+    }
+
+    DXGI_SWAP_CHAIN_DESC1 scDesc{};
+    scDesc.Width = width_;
+    scDesc.Height = height_;
+    scDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    scDesc.SampleDesc.Count = 1;
+    scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    scDesc.BufferCount = 2;
+    scDesc.Scaling = DXGI_SCALING_STRETCH;
+    scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    scDesc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+
+    if (FAILED(dxgiFactory->CreateSwapChainForComposition(d3dDevice_.Get(), &scDesc, nullptr, &swapChain_))) {
+        return false;
+    }
+
+    if (FAILED(DCompositionCreateDevice(dxgiDevice_.Get(), IID_PPV_ARGS(&dcompDevice_))) ||
+        FAILED(dcompDevice_->CreateTargetForHwnd(hwnd, TRUE, &dcompTarget_)) ||
+        FAILED(dcompDevice_->CreateVisual(&dcompVisual_)) ||
+        FAILED(dcompVisual_->SetContent(swapChain_.Get())) ||
+        FAILED(dcompTarget_->SetRoot(dcompVisual_.Get())) ||
+        FAILED(dcompDevice_->Commit())) {
+        return false;
+    }
+
+    D2D1_FACTORY_OPTIONS opts{};
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts, &d2dFactory_)) ||
+        FAILED(d2dFactory_->CreateDevice(dxgiDevice_.Get(), &d2dDevice_)) ||
+        FAILED(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc_))) {
+        return false;
+    }
+
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf())))) {
+        return false;
+    }
+
+    const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
+        D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+    d2dFactory_->CreateStrokeStyle(sp, nullptr, 0, &roundStroke_);
+
+    return bindSwapChainBitmap();
+}
+
+bool D2DRenderer::bindSwapChainBitmap() {
+    if (!dc_ || !swapChain_) return false;
+    dc_->SetTarget(nullptr);
+    targetBitmap_.Reset();
+
+    ComPtr<IDXGISurface> surface;
+    if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(&surface)))) return false;
+
+    const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        dpi_, dpi_);
+    if (FAILED(dc_->CreateBitmapFromDxgiSurface(surface.Get(), &props, &targetBitmap_))) return false;
+    dc_->SetTarget(targetBitmap_.Get());
+    dc_->SetDpi(dpi_, dpi_);
+    dc_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    return true;
+}
+
+bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
+    if (!swapChain_ || !dc_) return false;
+    width_ = std::max<UINT>(1, width);
+    height_ = std::max<UINT>(1, height);
+    dpi_ = std::max(96.0f, dpi);
+    dc_->SetTarget(nullptr);
+    targetBitmap_.Reset();
+    if (FAILED(swapChain_->ResizeBuffers(0, width_, height_, DXGI_FORMAT_UNKNOWN, 0))) {
+        return false;
+    }
+    return bindSwapChainBitmap();
+}
+
+void D2DRenderer::drawSquircleFilled(const Rect& r, float radius, const Color& color) {
+    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
+        d2dFactory_.Get(), toD2DRect(r), radius);
+    ComPtr<ID2D1SolidColorBrush> brush;
+    if (geo && SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(color), &brush))) {
+        dc_->FillGeometry(geo.Get(), brush.Get());
+    }
+}
+
+void D2DRenderer::drawSquircleGradient(const Rect& r, float radius, const Gradient& grad) {
+    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
+        d2dFactory_.Get(), toD2DRect(r), radius);
+    if (!geo) return;
+    D2D1_GRADIENT_STOP stops[2] = {
+        {0.0f, toD2D(grad.start)},
+        {1.0f, toD2D(grad.end)},
+    };
+    ComPtr<ID2D1GradientStopCollection> coll;
+    ComPtr<ID2D1LinearGradientBrush> brush;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 2, &coll)) &&
+        SUCCEEDED(dc_->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(r.x, r.y), D2D1::Point2F(r.right(), r.bottom())),
+            coll.Get(), &brush))) {
+        dc_->FillGeometry(geo.Get(), brush.Get());
+    }
+}
+
+void D2DRenderer::drawSquircleStroke(const Rect& r, float radius, const Color& color, float width) {
+    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
+        d2dFactory_.Get(), toD2DRect(r), radius);
+    ComPtr<ID2D1SolidColorBrush> brush;
+    if (geo && SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(color), &brush))) {
+        dc_->DrawGeometry(geo.Get(), brush.Get(), width);
+    }
+}
+
+void D2DRenderer::drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated) {
+    // Soft multi-pass ambient shadow
+    for (int pass = 0; pass < 3; ++pass) {
+        const float expand = static_cast<float>(pass + 1) * 3.0f;
+        const float dy = 2.0f + static_cast<float>(pass) * 3.0f;
+        const float alpha = theme.cardShadowFar.a * (0.45f - static_cast<float>(pass) * 0.12f);
+        drawSquircleFilled(
+            Rect{r.x - expand * 0.4f, r.y + dy, r.w + expand * 0.8f, r.h + expand * 0.4f},
+            radius + expand * 0.35f,
+            theme.cardShadowFar.withAlpha(std::max(0.01f, alpha)));
+    }
+    drawSquircleFilled(r, radius, elevated ? theme.cardElevatedBg : theme.cardBg);
+    drawSquircleStroke(r, radius, theme.cardBorder, 1.0f);
+    drawSquircleStroke(
+        Rect{r.x + 0.75f, r.y + 0.75f, r.w - 1.5f, r.h - 1.5f},
+        std::max(0.0f, radius - 0.75f),
+        theme.cardSpecularTop.withAlpha(theme.cardSpecularTop.a * 0.35f),
+        1.0f);
+}
+
+void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color& color) {
+    const auto& def = getIcon(id);
+    const float scale = size / def.viewBox;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    if (FAILED(dc_->CreateSolidColorBrush(toD2D(color), &brush))) return;
+
+    D2D1_MATRIX_3X2_F prevTransform{};
+    dc_->GetTransform(&prevTransform);
+    dc_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(x, y) * prevTransform);
+
+    ComPtr<ID2D1PathGeometry> geo;
+    ComPtr<ID2D1GeometrySink> sink;
+    bool openFigure = false;
+    bool currentFilled = false;
+    float currentSw = 1.85f;
+
+    auto flushGeo = [&]() {
+        if (!geo) return;
+        if (openFigure && sink) {
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            openFigure = false;
+        }
+        if (sink) {
+            sink->Close();
+            sink.Reset();
+        }
+        if (currentFilled) dc_->FillGeometry(geo.Get(), brush.Get());
+        else dc_->DrawGeometry(geo.Get(), brush.Get(), currentSw, roundStroke_.Get());
+        geo.Reset();
+    };
+
+    for (const auto& cmd : def.commands) {
+        switch (cmd.type) {
+            case VectorCmdType::MoveTo:
+                if (geo && (cmd.filled != currentFilled || std::abs(cmd.strokeWidth - currentSw) > 0.05f)) {
+                    flushGeo();
+                }
+                if (!geo) {
+                    if (FAILED(d2dFactory_->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) break;
+                    currentFilled = cmd.filled;
+                    currentSw = cmd.strokeWidth;
+                } else if (openFigure) {
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                }
+                sink->BeginFigure(D2D1::Point2F(cmd.x1, cmd.y1),
+                                  cmd.filled ? D2D1_FIGURE_BEGIN_FILLED : D2D1_FIGURE_BEGIN_HOLLOW);
+                openFigure = true;
+                break;
+            case VectorCmdType::LineTo:
+                if (sink && openFigure) sink->AddLine(D2D1::Point2F(cmd.x1, cmd.y1));
+                break;
+            case VectorCmdType::CubicTo:
+                if (sink && openFigure) {
+                    sink->AddBezier(D2D1::BezierSegment(
+                        D2D1::Point2F(cmd.x1, cmd.y1),
+                        D2D1::Point2F(cmd.x2, cmd.y2),
+                        D2D1::Point2F(cmd.x3, cmd.y3)));
+                }
+                break;
+            case VectorCmdType::Close:
+                if (sink && openFigure) {
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    openFigure = false;
+                }
+                flushGeo();
+                break;
+            case VectorCmdType::Circle:
+                flushGeo();
+                if (cmd.filled) {
+                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2), brush.Get());
+                } else {
+                    dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cmd.x1, cmd.y1), cmd.x2, cmd.x2),
+                                     brush.Get(), cmd.strokeWidth, roundStroke_.Get());
+                }
+                break;
+            case VectorCmdType::RoundedRect:
+                flushGeo();
+                {
+                    const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
+                        D2D1::RectF(cmd.x1, cmd.y1, cmd.x1 + cmd.x2, cmd.y1 + cmd.y3), cmd.x3, cmd.x3);
+                    const D2D1_ROUNDED_RECT fixedRr = D2D1::RoundedRect(
+                        D2D1::RectF(cmd.x1, cmd.y1, cmd.x1 + cmd.x2, cmd.y1 + cmd.y2), cmd.x3, cmd.x3);
+                    (void)rr;
+                    if (cmd.filled) dc_->FillRoundedRectangle(fixedRr, brush.Get());
+                    else dc_->DrawRoundedRectangle(fixedRr, brush.Get(), cmd.strokeWidth, roundStroke_.Get());
+                }
+                break;
+        }
+    }
+    flushGeo();
+    dc_->SetTransform(prevTransform);
+}
+
+void D2DRenderer::drawText(
+    std::string_view utf8,
+    const Rect& r,
+    float fontSize,
+    DWRITE_FONT_WEIGHT weight,
+    const Color& color,
+    DWRITE_TEXT_ALIGNMENT align) {
+    if (!dwrite_ || utf8.empty()) return;
+    const std::wstring wide = utf8ToWide(utf8);
+    ComPtr<IDWriteTextFormat> fmt;
+    if (FAILED(dwrite_->CreateTextFormat(
+            L"Segoe UI Variable", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
+        if (FAILED(dwrite_->CreateTextFormat(
+                L"Microsoft YaHei UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
+            return;
+        }
+    }
+    fmt->SetTextAlignment(align);
+    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+    ComPtr<ID2D1SolidColorBrush> brush;
+    if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(color), &brush))) {
+        dc_->DrawTextW(wide.c_str(), static_cast<UINT32>(wide.size()), fmt.Get(), toD2DRect(r), brush.Get(),
+                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+}
+
+void D2DRenderer::drawLiveIsland(
+    const Rect& stage,
+    const ControlCenterState& state,
+    const ThemeTokens& theme,
+    bool compact) {
+    const auto& s = state.store.settings();
+    const bool isLightMat = (s.islandMaterial == "LightField");
+    const bool isAcrylic = (s.islandMaterial == "AcrylicClassic");
+    const float opacity = state.live.islandVisible
+                              ? std::clamp(static_cast<float>(s.islandOpacity) / 100.0f, 0.30f, 1.0f)
+                              : 0.28f;
+    const Gradient islandGrad = isLightMat
+                                    ? Gradient{Color::fromHex(0xFFFFFF, opacity), Color::fromHex(0xEAF1FC, opacity)}
+                                : isAcrylic
+                                    ? Gradient{Color::fromHex(0x2B3548, opacity), Color::fromHex(0x1E2636, opacity)}
+                                    : Gradient{Color::fromHex(0x151923, opacity), Color::fromHex(0x0E121A, opacity)};
+    const Color fgPrimary = isLightMat ? Color::fromHex(0x111827, opacity) : Color::fromHex(0xF8FAFC, opacity);
+    const Color fgSecondary = isLightMat ? Color::fromHex(0x4B5563, opacity) : Color::fromHex(0xA6B5CB, opacity);
+    const Color border = isLightMat ? Color::fromHex(0x0F172A, 0.12f * opacity)
+                                    : Color::fromHex(0xFFFFFF, 0.16f * opacity);
+
+    if (compact) {
+        const float w = std::clamp(static_cast<float>(s.compactWidth) * 0.78f, 172.0f, 240.0f);
+        const float h = 44.0f;
+        const Rect ir{stage.x, stage.y + (stage.h - h) * 0.5f, w, h};
+        const float rad = std::clamp(static_cast<float>(s.capsuleCornerRadius), 10.0f, h * 0.5f);
+        drawSquircleGradient(ir, rad, islandGrad);
+        drawSquircleStroke(ir, rad, border, 1.0f);
+        drawSquircleGradient(Rect{ir.x + 8.0f, ir.y + 8.0f, 28.0f, 28.0f}, 8.0f, theme.accentGradient);
+        drawText(state.live.title, Rect{ir.x + 44.0f, ir.y + 4.0f, w - 64.0f, 20.0f}, 11.5f,
+                 DWRITE_FONT_WEIGHT_SEMI_BOLD, fgPrimary);
+        drawText(state.live.artist, Rect{ir.x + 44.0f, ir.y + 21.0f, w - 64.0f, 18.0f}, 10.0f,
+                 DWRITE_FONT_WEIGHT_REGULAR, fgSecondary);
+        return;
+    }
+
+    drawSquircleGradient(stage, dotisle::geometry::concentricInnerRadius(theme.radii.heroCard, 8.0f),
+                         Gradient{theme.heroStageTop, theme.heroStageBottom});
+    drawSquircleStroke(stage, dotisle::geometry::concentricInnerRadius(theme.radii.heroCard, 8.0f),
+                       theme.heroStageBorder, 1.0f);
+
+    if (state.live.expanded) {
+        const float iw = std::min(stage.w - 64.0f, 432.0f);
+        const float ih = 122.0f;
+        const Rect ir{stage.x + (stage.w - iw) * 0.5f, stage.y + (stage.h - ih) * 0.5f, iw, ih};
+        const float rad = std::clamp(static_cast<float>(s.capsuleCornerRadius) + 8.0f, 18.0f, 34.0f);
+        drawSquircleGradient(ir, rad, islandGrad);
+        drawSquircleStroke(ir, rad, border, 1.1f);
+        drawSquircleGradient(Rect{ir.x + 16.0f, ir.y + 16.0f, 62.0f, 62.0f}, 15.0f, theme.accentGradient);
+        drawText(state.live.title, Rect{ir.x + 92.0f, ir.y + 16.0f, iw - 120.0f, 24.0f}, 15.5f,
+                 DWRITE_FONT_WEIGHT_SEMI_BOLD, fgPrimary);
+        drawText(state.live.artist, Rect{ir.x + 92.0f, ir.y + 39.0f, iw - 120.0f, 18.0f}, 12.0f,
+                 DWRITE_FONT_WEIGHT_REGULAR, fgSecondary);
+        drawText(state.live.currentLine, Rect{ir.x + 92.0f, ir.y + 58.0f, iw - 120.0f, 20.0f}, 12.5f,
+                 DWRITE_FONT_WEIGHT_MEDIUM, Color::fromHex(0x7CC2FF, opacity));
+    } else {
+        const float iw = std::clamp(static_cast<float>(s.compactWidth) * 1.18f, 240.0f, std::min(stage.w - 64.0f, 440.0f));
+        const float ih = 56.0f;
+        const Rect ir{stage.x + (stage.w - iw) * 0.5f, stage.y + (stage.h - ih) * 0.5f, iw, ih};
+        const float rad = std::clamp(static_cast<float>(s.capsuleCornerRadius), 8.0f, ih * 0.5f);
+        drawSquircleGradient(ir, rad, islandGrad);
+        drawSquircleStroke(ir, rad, border, 1.1f);
+        drawSquircleGradient(Rect{ir.x + 10.0f, ir.y + 10.0f, 36.0f, 36.0f}, 11.0f, theme.accentGradient);
+        drawText(state.live.title, Rect{ir.x + 56.0f, ir.y + 8.0f, iw - 92.0f, 22.0f}, 13.5f,
+                 DWRITE_FONT_WEIGHT_SEMI_BOLD, fgPrimary);
+        drawText(state.live.currentLine, Rect{ir.x + 56.0f, ir.y + 28.0f, iw - 92.0f, 18.0f}, 11.0f,
+                 DWRITE_FONT_WEIGHT_REGULAR, fgSecondary);
+    }
+}
+
+void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree, const ThemeTokens& theme) {
+    if (!dc_ || !swapChain_) return;
+
+    dc_->BeginDraw();
+    dc_->Clear(toD2D(theme.canvasBg.withAlpha(0.94f)));
+
+    // Frosted left navigation rail
+    ComPtr<ID2D1SolidColorBrush> railBrush;
+    if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(theme.navRailBg), &railBrush))) {
+        dc_->FillRectangle(toD2DRect(tree.navRailRect), railBrush.Get());
+    }
+
+    auto renderItem = [&](const LayoutItem& item) {
+        const Rect& r = item.rect;
+        const bool hovered = (state.hoveredId == item.id);
+
+        switch (item.kind) {
+            case LayoutItemKind::BrandHeader: {
+                const Rect badge{r.x + 2.0f, r.y + (r.h - 38.0f) * 0.5f, 38.0f, 38.0f};
+                drawSquircleGradient(badge, 12.0f, theme.accentGradient);
+                drawIcon(item.icon, badge.x + 8.0f, badge.y + 8.0f, 22.0f, theme.inkOnAccent);
+                drawText(item.title, Rect{badge.right() + 12.0f, badge.y, r.w - 54.0f, 20.0f},
+                         15.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{badge.right() + 12.0f, badge.y + 19.0f, r.w - 54.0f, 16.0f},
+                         11.0f, DWRITE_FONT_WEIGHT_MEDIUM, theme.inkTertiary);
+                break;
+            }
+            case LayoutItemKind::NavSectionLabel:
+                drawText(item.title, Rect{r.x + 10.0f, r.y, r.w - 10.0f, r.h},
+                         11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkTertiary);
+                break;
+            case LayoutItemKind::NavItem: {
+                if (item.active) {
+                    drawSquircleFilled(r, item.radius, theme.navPillActiveBg);
+                    drawSquircleGradient(Rect{r.x + 4.0f, r.y + 11.0f, 3.2f, 20.0f}, 1.6f, theme.accentGradient);
+                } else if (hovered) {
+                    drawSquircleFilled(r, item.radius, theme.navPillHoverBg);
+                }
+                drawIcon(item.icon, r.x + 15.0f, r.y + (r.h - 18.0f) * 0.5f, 18.0f,
+                         item.active ? theme.accentSolid : theme.inkSecondary);
+                drawText(item.title, Rect{r.x + 42.0f, r.y, r.w - 76.0f, r.h}, 13.5f,
+                         item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                         item.active ? theme.navPillActiveText : theme.inkPrimary);
+                break;
+            }
+            case LayoutItemKind::FooterCard: {
+                drawCardShell(r, item.radius, theme, true);
+                drawText(item.title, Rect{r.x + 28.0f, r.y + 12.0f, r.w - 36.0f, 20.0f},
+                         12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{r.x + 8.0f, r.bottom() - 24.0f, r.w - 16.0f, 16.0f},
+                         10.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                break;
+            }
+            case LayoutItemKind::ThemeSegment: {
+                drawSquircleFilled(r, item.radius, theme.segmentedBg);
+                const float pad = 3.0f;
+                const float halfW = (r.w - pad * 2.0f) * 0.5f;
+                const float thumbX = r.x + pad + (item.selectedIndex == 1 ? halfW : 0.0f);
+                drawSquircleFilled(Rect{thumbX, r.y + pad, halfW, r.h - pad * 2.0f},
+                                   dotisle::geometry::concentricInnerRadius(item.radius, pad),
+                                   theme.segmentedThumbBg);
+                for (int i = 0; i < 2; ++i) {
+                    drawText(item.options[i], Rect{r.x + pad + halfW * static_cast<float>(i), r.y, halfW, r.h},
+                             11.5f, item.selectedIndex == i ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                             item.selectedIndex == i ? theme.inkPrimary : theme.inkSecondary,
+                             DWRITE_TEXT_ALIGNMENT_CENTER);
+                }
+                break;
+            }
+            case LayoutItemKind::PageHeader:
+                drawText(item.title, Rect{r.x, r.y, r.w - 150.0f, 28.0f}, 23.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{r.x, r.y + 28.0f, r.w - 150.0f, 20.0f}, 12.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+                break;
+            case LayoutItemKind::HeroPreviewCard: {
+                drawCardShell(r, item.radius, theme, false);
+                drawLiveIsland(Rect{r.x + 14.0f, r.y + 14.0f, r.w - 28.0f, r.h - 74.0f}, state, theme, false);
+                drawText(item.badge, Rect{r.x + 24.0f, r.bottom() - 48.0f, r.w - 270.0f, 36.0f},
+                         12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+                break;
+            }
+            case LayoutItemKind::HeroActionButton: {
+                if (item.active) drawSquircleGradient(r, item.radius, theme.accentGradient);
+                else drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
+                const Color fg = item.active ? theme.inkOnAccent : theme.inkPrimary;
+                drawIcon(item.icon, r.x + 14.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f, fg);
+                drawText(item.title, Rect{r.x + 34.0f, r.y, r.w - 40.0f, r.h}, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fg);
+                break;
+            }
+            case LayoutItemKind::BentoCard:
+                drawCardShell(r, item.radius, theme, false);
+                drawText(item.title, Rect{r.x + 18.0f, r.y + 12.0f, r.w - 36.0f, 22.0f}, 15.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{r.x + 18.0f, r.y + 32.0f, r.w - 36.0f, 16.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
+                break;
+            case LayoutItemKind::QuickToggleTile: {
+                if (item.active) drawSquircleGradient(r, item.radius, theme.accentGradient);
+                else {
+                    drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
+                    drawSquircleStroke(r, item.radius, theme.tileOffBorder, 1.0f);
+                }
+                const Rect badge{r.x + 14.0f, r.y + (r.h - 36.0f) * 0.5f, 36.0f, 36.0f};
+                drawSquircleFilled(badge, 11.0f, item.active ? Color::fromHex(0xFFFFFF, 0.20f) : theme.tileIconBadgeOffBg);
+                drawIcon(item.icon, badge.x + 9.0f, badge.y + 9.0f, 18.0f,
+                         item.active ? theme.inkOnAccent : theme.accentSolid);
+                drawText(item.title, Rect{badge.right() + 12.0f, r.y + 18.0f, r.w - 72.0f, 22.0f}, 13.5f,
+                         DWRITE_FONT_WEIGHT_SEMI_BOLD, item.active ? theme.inkOnAccent : theme.inkPrimary);
+                drawText(item.subtitle, Rect{badge.right() + 12.0f, r.y + 40.0f, r.w - 72.0f, 18.0f}, 11.5f,
+                         DWRITE_FONT_WEIGHT_REGULAR, item.active ? Color::fromHex(0xFFFFFF, 0.82f) : theme.inkSecondary);
+                break;
+            }
+            case LayoutItemKind::StatusMiniCard: {
+                drawCardShell(r, item.radius, theme, false);
+                drawSquircleFilled(Rect{r.x + 14.0f, r.y + 13.0f, 30.0f, 30.0f}, 9.0f, theme.accentSoftBg);
+                drawIcon(item.icon, r.x + 21.0f, r.y + 20.0f, 16.0f, theme.accentSolid);
+                drawText(item.title, Rect{r.x + 14.0f, r.y + 46.0f, r.w - 28.0f, 16.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
+                drawText(item.valueText, Rect{r.x + 14.0f, r.y + 62.0f, r.w - 28.0f, 20.0f}, 14.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                break;
+            }
+            case LayoutItemKind::ThickSlider: {
+                const float norm = std::clamp((item.value - item.minValue) / std::max(1.0f, item.maxValue - item.minValue), 0.0f, 1.0f);
+                const float fillW = std::max(r.h * 0.9f, r.w * norm);
+                drawSquircleFilled(r, item.radius, theme.sliderTrackBg);
+                drawSquircleGradient(Rect{r.x, r.y, fillW, r.h}, item.radius, theme.accentGradient);
+                drawSquircleStroke(r, item.radius, theme.cardBorder, 1.0f);
+                drawIcon(item.icon, r.x + 14.0f, r.y + (r.h - 17.0f) * 0.5f, 17.0f,
+                         (fillW >= 34.0f) ? theme.inkOnAccent : theme.inkSecondary);
+                drawText(item.title, Rect{r.x + 39.0f, r.y, r.w - 110.0f, r.h}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                         (fillW >= 120.0f) ? theme.inkOnAccent : theme.inkPrimary);
+                drawText(item.valueText, Rect{r.x + 12.0f, r.y, r.w - 28.0f, r.h}, 13.0f, DWRITE_FONT_WEIGHT_BOLD,
+                         (fillW >= r.w - 14.0f) ? theme.inkOnAccent : theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                break;
+            }
+            case LayoutItemKind::JumpCard: {
+                drawCardShell(r, item.radius, theme, false);
+                const Rect badge{r.x + 16.0f, r.y + (r.h - 42.0f) * 0.5f, 42.0f, 42.0f};
+                drawSquircleFilled(badge, 13.0f, theme.accentSoftBg);
+                drawIcon(item.icon, badge.x + 11.0f, badge.y + 11.0f, 20.0f, theme.accentSolid);
+                drawText(item.title, Rect{badge.right() + 14.0f, r.y + 20.0f, r.w - 110.0f, 22.0f}, 14.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{badge.right() + 14.0f, r.y + 44.0f, r.w - 110.0f, 18.0f}, 12.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+                drawIcon(IconId::ChevronRight, r.right() - 34.0f, r.y + (r.h - 18.0f) * 0.5f, 18.0f, theme.inkTertiary);
+                break;
+            }
+            case LayoutItemKind::CompactPreviewStrip:
+                drawCardShell(r, item.radius, theme, false);
+                drawLiveIsland(Rect{r.x + 16.0f, r.y + 12.0f, 240.0f, r.h - 24.0f}, state, theme, true);
+                drawText("实时胶囊形态预览", Rect{r.x + 258.0f, r.y + 18.0f, r.w - 390.0f, 22.0f}, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{r.x + 258.0f, r.y + 42.0f, r.w - 390.0f, 20.0f}, 12.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+                break;
+            case LayoutItemKind::SegmentedControl: {
+                drawSquircleFilled(r, item.radius, theme.segmentedBg);
+                const std::size_t count = std::max<std::size_t>(1, item.options.size());
+                const float pad = 4.0f;
+                const float segW = (r.w - pad * 2.0f) / static_cast<float>(count);
+                const float thumbX = r.x + pad + segW * static_cast<float>(std::clamp(item.selectedIndex, 0, static_cast<int>(count) - 1));
+                drawSquircleFilled(Rect{thumbX, r.y + pad, segW, r.h - pad * 2.0f},
+                                   dotisle::geometry::concentricInnerRadius(item.radius, pad),
+                                   theme.segmentedThumbBg);
+                for (std::size_t i = 0; i < count; ++i) {
+                    const bool sel = (static_cast<int>(i) == item.selectedIndex);
+                    drawText(item.options[i], Rect{r.x + pad + segW * static_cast<float>(i), r.y, segW, r.h},
+                             12.5f, sel ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                             sel ? theme.accentSolid : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                }
+                break;
+            }
+            case LayoutItemKind::SwitchRow: {
+                drawText(item.title, Rect{r.x + 2.0f, r.y + 2.0f, r.w - 64.0f, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{r.x + 2.0f, r.y + 22.0f, r.w - 64.0f, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
+                const Rect sw{r.right() - 46.0f, r.y + (r.h - 26.0f) * 0.5f, 46.0f, 26.0f};
+                if (item.active) drawSquircleGradient(sw, 13.0f, theme.accentGradient);
+                else drawSquircleFilled(sw, 13.0f, theme.switchTrackOff);
+                ComPtr<ID2D1SolidColorBrush> thumbBrush;
+                if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(theme.switchThumb), &thumbBrush))) {
+                    const float cx = item.active ? (sw.right() - 13.0f) : (sw.x + 13.0f);
+                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, sw.y + 13.0f), 10.0f, 10.0f), thumbBrush.Get());
+                }
+                break;
+            }
+            case LayoutItemKind::MaterialCard: {
+                drawSquircleFilled(r, item.radius, item.active ? theme.accentSoftBg : theme.tileOffBg);
+                drawSquircleStroke(r, item.radius, item.active ? theme.accentSolid : theme.tileOffBorder,
+                                   item.active ? 1.8f : 1.0f);
+                drawText(item.title, Rect{r.x + 14.0f, r.y + 46.0f, r.w - 28.0f, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{r.x + 14.0f, r.y + 65.0f, r.w - 28.0f, 16.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+                break;
+            }
+            case LayoutItemKind::RoadmapCard: {
+                drawCardShell(r, item.radius, theme, false);
+                drawSquircleFilled(Rect{r.x + 20.0f, r.y + 20.0f, 44.0f, 44.0f}, 13.0f, theme.accentSoftBg);
+                drawIcon(item.icon, r.x + 31.0f, r.y + 31.0f, 22.0f, theme.accentSolid);
+                drawText(item.title, Rect{r.x + 20.0f, r.y + 82.0f, r.w - 40.0f, 24.0f}, 16.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{r.x + 20.0f, r.y + 110.0f, r.w - 40.0f, 22.0f}, 12.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+                break;
+            }
+        }
+    };
+
+    for (const auto& item : tree.items) {
+        if (!item.scrollable) renderItem(item);
+    }
+
+    dc_->PushAxisAlignedClip(toD2DRect(tree.contentViewportRect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    for (const auto& item : tree.items) {
+        if (item.scrollable) renderItem(item);
+    }
+    dc_->PopAxisAlignedClip();
+
+    dc_->EndDraw();
+    swapChain_->Present(1, 0);
+}
+
+} // namespace dotisle::cc
+
+#endif // _WIN32

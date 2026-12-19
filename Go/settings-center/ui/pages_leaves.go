@@ -142,12 +142,8 @@ func leafTrailingLabel(c *ui.Context, text string, right, y, size float32, rgb u
 // draw the MIUIX pill slider (28px track, radius 14, thumb 28*0.36) with a
 // commit-on-release contract: preview while dragging, one native edit on release.
 type leafSliderState struct {
-	frac      float64
-	prev      float64
-	hadPrev   bool
-	commit    float64
-	sawCommit bool
-	held      bool // the pointer was down in some build since the last release
+	sliderDrag
+	lastValue float64
 }
 
 var leafSliders = map[string]*leafSliderState{}
@@ -155,7 +151,11 @@ var leafSliders = map[string]*leafSliderState{}
 func leafSliderStateFor(key string, committed, min, max float64) *leafSliderState {
 	st, ok := leafSliders[key]
 	if !ok {
-		st = &leafSliderState{frac: leafFraction(committed, min, max), commit: committed}
+		f := leafFraction(committed, min, max)
+		st = &leafSliderState{
+			sliderDrag: sliderDrag{frac: f, commit: f, saw: true},
+			lastValue:  committed,
+		}
 		leafSliders[key] = st
 	}
 	return st
@@ -188,21 +188,15 @@ func leafFraction(v, min, max float64) float64 {
 // shadow, engagement growth while pressed.
 func leafSettingsSlider(c *ui.Context, p *Palette, label, key string, x, y, w float32, min, max, committed float64, onCommit func(float64)) {
 	st := leafSliderStateFor(key, committed, min, max)
-	knob := ui.SliderBase(c, &st.frac, 0, 1).Absolute().Left(x).Top(y).Width(w).Height(28).
-		Label(label).FocusRing(false)
-	frac := st.frac
-	prev, hadPrev := st.prev, st.hadPrev
-	// PressedButton follows the captured press wherever the pointer goes;
-	// Pressed() drops it outside the 28px band and would commit mid-gesture.
-	btn, down := knob.PressedButton()
-	pressed := down && btn == 0
-	knob.Children(func() { sliderVisual(c, p, w, 28, frac, true, pressed) })
-	// Release commit mirrors kit.Slider: the held flag ends the gesture exactly
-	// once even when the last move was already built before the up arrived (a
-	// paused real release, or every PostMessage-driven drag); frac != prev alone
-	// missed those. Keyboard commits stay behind the Focused() gate so stray
-	// slot writes can never persist a value the user never touched.
-	commitFrac := func(f float64, rewind bool) {
+	knob := accessibleSliderBase(c, &st.frac, 0, 1, x, y, w, 28, label, paletteFocusRingColor(p))
+	committedFrac := leafFraction(committed, min, max)
+	if st.held {
+		st.lastValue = committed
+	}
+	pressed := accessibleSliderSync(&st.sliderDrag, knob, committedFrac, func(f float64, kind sliderCommitKind) {
+		if onCommit == nil {
+			return
+		}
 		v := math.Round(min + (max-min)*f)
 		if v < min {
 			v = min
@@ -210,42 +204,23 @@ func leafSettingsSlider(c *ui.Context, p *Palette, label, key string, x, y, w fl
 		if v > max {
 			v = max
 		}
-		if v != st.commit {
+		if v != st.lastValue {
 			onCommit(v)
-			st.commit = v
-			st.sawCommit = true
+			st.lastValue = v
 		}
-		// Only a finished gesture snaps the knob to the committed value. Rewinding
-		// on keyboard commits too would fight mygo's 0.01 fraction grid: on small
-		// ranges one arrow step is worth less than half a unit, so the rounded
-		// rewind made every press re-commit the same value forever.
-		if rewind {
-			st.frac = leafFraction(v, min, max)
+		// Only a finished pointer gesture snaps the knob to the rounded value.
+		// Rewinding on keyboard commits would fight mygo's 0.01 fraction grid on
+		// small ranges where one arrow step is less than half a unit.
+		if kind == sliderCommitRelease {
+			snapped := leafFraction(v, min, max)
+			st.frac = snapped
+			st.commit = snapped
 		}
+	})
+	if !st.held && !knob.Focused() && st.lastValue != committed {
+		st.lastValue = committed
 	}
-	if pressed {
-		st.held = true
-		st.commit = committed
-		st.sawCommit = true
-	} else if st.held {
-		st.held = false
-		if onCommit != nil {
-			commitFrac(st.frac, true)
-		}
-	} else if hadPrev && frac != prev && knob.Focused() && onCommit != nil {
-		commitFrac(frac, false)
-	} else if !pressed {
-		// Idle: follow the committed value when it changed elsewhere (snapshot sync).
-		if !st.sawCommit || st.commit != committed {
-			st.commit = committed
-			st.sawCommit = true
-			if hadPrev && frac == prev {
-				st.frac = leafFraction(committed, min, max)
-			}
-		}
-	}
-	st.prev = st.frac
-	st.hadPrev = true
+	knob.Children(func() { sliderVisual(c, p, w, 28, st.frac, true, pressed) })
 }
 
 // ---- inline edit rows (Action::EditSetting dialogs become inline fields) -------------

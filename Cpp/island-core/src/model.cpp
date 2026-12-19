@@ -219,7 +219,16 @@ static Object defaults() {
 Model::Model(Settings& settings,HWND host) : server(settings),window(host),config(defaults()) {
     wchar_t exe[32768]{};
     GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
-    center = Path(exe).parent_path()/L"LyricIsland.Center.exe";
+    const auto baseDir = Path(exe).parent_path();
+    center = baseDir/L"LyricIsland.Center.exe";
+    const auto nativeCenterFlag = environment(L"DOTISLE_NATIVE_CENTER");
+    if (nativeCenterFlag == L"1" || _wcsicmp(nativeCenterFlag.c_str(), L"true") == 0 ||
+        _wcsicmp(nativeCenterFlag.c_str(), L"yes") == 0) {
+        const auto nativeCenter = baseDir/L"DotIsle.Center.Native.exe";
+        if (std::filesystem::is_regular_file(nativeCenter)) {
+            center = nativeCenter;
+        }
+    }
     if (server.media || (server.name.starts_with(L"LyricIsland.Settings.test.cpp.") && !environment(L"DOTISLE_TEST_STORE").empty())) directory = server.data;
     if (!directory.empty()) {
         try {
@@ -317,7 +326,8 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     updater.configure(directory, [settings = &server]() {
         settings->send(L"refresh");
         SetEvent(settings->wake.value);
-    }, testPipe() ? environment(L"DOTISLE_TEST_UPDATE_ENDPOINT") : Text{});
+    }, testPipe() ? environment(L"DOTISLE_TEST_UPDATE_ENDPOINT") : Text{},
+       testPipe() ? environment(L"DOTISLE_TEST_UPDATE_PUBKEY") : Text{});
     refreshWidgetSources();
     hydrationDate = field(config,L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));

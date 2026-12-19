@@ -1,6 +1,7 @@
 #include "consent.h"
 #include <winrt/Windows.UI.ViewManagement.h>
 #include "text_scale.h"
+#include "accessible_palette.h"
 #include <bcrypt.h>
 #include <dwmapi.h>
 #include <algorithm>
@@ -32,6 +33,12 @@ bool isSystemLightTheme() {
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                  L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &val, &sz);
     return val != 0;
+}
+
+void applyConsentDialogTheme(HWND hwnd) {
+    const auto hc = accessible::queryHighContrast();
+    BOOL dark = (!hc.active && !isSystemLightTheme()) ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 }
 
 struct ConsentDialogState {
@@ -180,8 +187,7 @@ INT_PTR CALLBACK consentDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(hwnd, DWLP_USER, lp);
         DWORD corner = DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-        BOOL dark = isSystemLightTheme() ? FALSE : TRUE;
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+        applyConsentDialogTheme(hwnd);
 
         SetDlgItemTextW(hwnd, kConsentSummaryId, kConsentSummaryText);
         SetDlgItemTextW(hwnd, kConsentStatusId, kConsentStatusHint);
@@ -214,13 +220,27 @@ INT_PTR CALLBACK consentDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     }
 
-    if ((msg == WM_SETTINGCHANGE || msg == kMsgConsentTextScaleChanged) && state) {
+    if (msg == kMsgConsentTextScaleChanged && state) {
         const float nextScale = state->textScaleSub.current();
         if (std::abs(nextScale - state->textScale) > 0.01f) {
             state->textScale = nextScale;
             applyConsentDialogScale(hwnd, state, nullptr);
         }
         return TRUE;
+    }
+
+    if (msg == WM_SETTINGCHANGE || msg == WM_SYSCOLORCHANGE) {
+        applyConsentDialogTheme(hwnd);
+        if (state) {
+            const float nextScale = state->textScaleSub.current();
+            if (std::abs(nextScale - state->textScale) > 0.01f) {
+                state->textScale = nextScale;
+                applyConsentDialogScale(hwnd, state, nullptr);
+            }
+        }
+        InvalidateRect(hwnd, nullptr, TRUE);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return FALSE;
     }
 
     if (msg == WM_DESTROY && state) {
