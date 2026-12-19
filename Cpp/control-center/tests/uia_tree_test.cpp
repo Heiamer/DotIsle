@@ -1,0 +1,241 @@
+#include "cc/layout.h"
+#include "cc/state.h"
+#include "cc/theme.h"
+#include "cc/uia_tree.h"
+
+#include "test_check.h"
+
+#include <iostream>
+#include <unordered_set>
+
+using namespace dotisle::cc;
+
+namespace {
+
+void testOverviewControlsAndRoles() {
+    ControlCenterState state{};
+    state.activePage = PageId::Overview;
+    state.store.settings().alwaysOnTop = true;
+    state.store.settings().hideWhenFullscreen = false;
+    state.store.settings().islandOpacity = 85;
+    state.themeMode = ThemeMode::Dark;
+
+    const ThemeTokens theme = makeTheme(state.themeMode);
+    const LayoutTree layout = computeLayout(state, theme);
+    const UiaTreeSnapshot snapshot = buildUiaTreeSnapshot(layout, state);
+
+    CC_CHECK(!snapshot.rootName.empty());
+    CC_CHECK(!snapshot.nodes.empty());
+
+    // Unique non-zero runtime IDs across all nodes
+    std::unordered_set<std::int32_t> runtimeIds;
+    for (const auto& node : snapshot.nodes) {
+        CC_CHECK(node.runtimeId > 0);
+        CC_CHECK(!node.id.empty());
+        CC_CHECK(!node.name.empty());
+        CC_CHECK(runtimeIds.insert(node.runtimeId).second);
+    }
+
+    // Navigation items -> TabItem
+    const auto* navOverview = findUiaNodeById(snapshot, "nav_overview");
+    CC_CHECK(navOverview != nullptr);
+    CC_CHECK(navOverview->role == UiaRole::TabItem);
+    CC_CHECK(navOverview->name == "概览");
+    CC_CHECK(navOverview->value == "已选中");
+    CC_CHECK(navOverview->isFocusable);
+    CC_CHECK((navOverview->patterns & kUiaPatternInvoke) != 0);
+
+    const auto* navSystem = findUiaNodeById(snapshot, "nav_system");
+    CC_CHECK(navSystem != nullptr);
+    CC_CHECK(navSystem->role == UiaRole::TabItem);
+    CC_CHECK(navSystem->name == "系统与更新");
+    CC_CHECK(navSystem->value.empty());
+
+    // Theme switcher -> Tab with selected option value
+    const auto* themeSeg = findUiaNodeById(snapshot, "theme_switcher");
+    CC_CHECK(themeSeg != nullptr);
+    CC_CHECK(themeSeg->role == UiaRole::Tab);
+    CC_CHECK(themeSeg->value == "深色");
+    CC_CHECK(themeSeg->isFocusable);
+
+    // Quick toggle tiles -> Switch with ToggleState
+    const auto* tileTop = findUiaNodeById(snapshot, "tile_always_on_top");
+    CC_CHECK(tileTop != nullptr);
+    CC_CHECK(tileTop->role == UiaRole::Switch);
+    CC_CHECK(tileTop->toggleState == UiaToggleState::On);
+    CC_CHECK((tileTop->patterns & kUiaPatternToggle) != 0);
+
+    const auto* tileFull = findUiaNodeById(snapshot, "tile_hide_fullscreen");
+    CC_CHECK(tileFull != nullptr);
+    CC_CHECK(tileFull->role == UiaRole::Switch);
+    CC_CHECK(tileFull->toggleState == UiaToggleState::Off);
+
+    // Hero action button -> Button with Invoke pattern
+    const auto* expandBtn = findUiaNodeById(snapshot, "hero_toggle_expand");
+    CC_CHECK(expandBtn != nullptr);
+    CC_CHECK(expandBtn->role == UiaRole::Button);
+    CC_CHECK((expandBtn->patterns & kUiaPatternInvoke) != 0);
+    CC_CHECK(expandBtn->isEnabled);
+
+    // Thick slider -> Slider with RangeValue bounds
+    const auto* opacitySlider = findUiaNodeById(snapshot, "slider_opacity");
+    CC_CHECK(opacitySlider != nullptr);
+    CC_CHECK(opacitySlider->role == UiaRole::Slider);
+    CC_CHECK((opacitySlider->patterns & kUiaPatternRangeValue) != 0);
+    CC_CHECK(opacitySlider->rangeMin == 30.0);
+    CC_CHECK(opacitySlider->rangeMax == 100.0);
+    CC_CHECK(opacitySlider->rangeValue == 85.0);
+    CC_CHECK(!opacitySlider->value.empty());
+}
+
+void testSystemPageSwitchesAndStatusBanner() {
+    ControlCenterState state{};
+    state.activePage = PageId::System;
+    state.store.settings().autoStart = true;
+    state.systemStatusBanner = "诊断快照已导出至 Logs 目录";
+    state.hotkeyConflictMessage = "Ctrl+Shift+V 已被剪贴板占用";
+    state.live.softwareUpdate.phase = "downloading";
+    state.live.softwareUpdate.version = "5.7.0";
+    state.live.softwareUpdate.receivedBytes = 500;
+    state.live.softwareUpdate.totalBytes = 1000;
+
+    const ThemeTokens theme = makeTheme(state.themeMode);
+    const LayoutTree layout = computeLayout(state, theme);
+    const UiaTreeSnapshot snapshot = buildUiaTreeSnapshot(layout, state);
+
+    const auto* autoStart = findUiaNodeById(snapshot, "sw_sys_autostart");
+    CC_CHECK(autoStart != nullptr);
+    CC_CHECK(autoStart->role == UiaRole::Switch);
+    CC_CHECK(autoStart->toggleState == UiaToggleState::On);
+    CC_CHECK(autoStart->isFocusable);
+
+    const auto* updateCard = findUiaNodeById(snapshot, "card_sys_update_status");
+    CC_CHECK(updateCard != nullptr);
+    CC_CHECK(updateCard->role == UiaRole::StatusBar);
+    CC_CHECK(updateCard->isLiveRegion);
+    CC_CHECK(updateCard->liveSetting == UiaLiveSetting::Polite);
+
+    const auto* bannerNode = findUiaNodeById(snapshot, "live_system_status_banner");
+    CC_CHECK(bannerNode != nullptr);
+    CC_CHECK(bannerNode->role == UiaRole::StatusBar);
+    CC_CHECK(bannerNode->isLiveRegion);
+    CC_CHECK(bannerNode->liveSetting == UiaLiveSetting::Polite);
+    CC_CHECK(bannerNode->value == "诊断快照已导出至 Logs 目录");
+
+    const auto* conflictNode = findUiaNodeById(snapshot, "live_hotkey_conflict");
+    CC_CHECK(conflictNode != nullptr);
+    CC_CHECK(conflictNode->role == UiaRole::StatusBar);
+    CC_CHECK(conflictNode->isLiveRegion);
+    CC_CHECK(conflictNode->liveSetting == UiaLiveSetting::Assertive);
+    CC_CHECK(conflictNode->value == "Ctrl+Shift+V 已被剪贴板占用");
+}
+
+void testFocusLookupAndHitTesting() {
+    ControlCenterState state{};
+    state.activePage = PageId::Overview;
+    state.focusedId = "tile_always_on_top";
+
+    const ThemeTokens theme = makeTheme(state.themeMode);
+    const LayoutTree layout = computeLayout(state, theme);
+    const UiaTreeSnapshot snapshot = buildUiaTreeSnapshot(layout, state);
+
+    const auto* focused = findFocusedUiaNode(snapshot);
+    CC_CHECK(focused != nullptr);
+    CC_CHECK(focused->id == "tile_always_on_top");
+    CC_CHECK(focused->isFocused);
+
+    // Verify no other node is marked focused
+    int focusedCount = 0;
+    for (const auto& node : snapshot.nodes) {
+        if (node.isFocused) ++focusedCount;
+    }
+    CC_CHECK(focusedCount == 1);
+
+    // Hit testing the center of tile_always_on_top should return the tile (not its parent BentoCard)
+    const float cx = focused->bounds.x + focused->bounds.w * 0.5f;
+    const float cy = focused->bounds.y + focused->bounds.h * 0.5f;
+    const auto* hit = hitTestUiaNode(snapshot, cx, cy);
+    CC_CHECK(hit != nullptr);
+    CC_CHECK(hit->id == "tile_always_on_top");
+
+    // Hit testing outside viewport returns nullptr
+    CC_CHECK(hitTestUiaNode(snapshot, -50.0f, -50.0f) == nullptr);
+    CC_CHECK(hitTestUiaNode(snapshot, 5000.0f, 5000.0f) == nullptr);
+}
+
+void testLiveRegionDiffAndDeduplication() {
+    ControlCenterState state{};
+    state.activePage = PageId::System;
+    const ThemeTokens theme = makeTheme(state.themeMode);
+
+    auto makeSnap = [&]() { return buildUiaTreeSnapshot(computeLayout(state, theme), state); };
+
+    UiaLiveRegionTracker tracker;
+    const UiaTreeSnapshot snap0 = makeSnap();
+    CC_CHECK(tracker.update(snap0).empty()); // Initial baseline does not announce
+
+    // 1. systemStatusBanner appears -> polite announcement
+    state.systemStatusBanner = "已同步至灵动岛主进程";
+    const UiaTreeSnapshot snap1 = makeSnap();
+    const auto diff1 = diffLiveRegionAnnouncements(snap0, snap1);
+    CC_CHECK(diff1.size() == 1);
+    CC_CHECK(diff1[0].channel == "system_status");
+    CC_CHECK(diff1[0].text == "已同步至灵动岛主进程");
+    CC_CHECK(!diff1[0].assertive);
+
+    const auto tracked1 = tracker.update(snap1);
+    CC_CHECK(tracked1.size() == 1);
+    CC_CHECK(tracked1[0].text == "已同步至灵动岛主进程");
+
+    // Repeating the same snapshot must deduplicate (no duplicate announcement)
+    CC_CHECK(diffLiveRegionAnnouncements(snap1, snap1).empty());
+    CC_CHECK(tracker.update(snap1).empty());
+
+    // 2. hotkeyConflictMessage appears -> assertive announcement
+    state.hotkeyConflictMessage = "Alt+Q 与快速提醒快捷键冲突";
+    const UiaTreeSnapshot snap2 = makeSnap();
+    const auto tracked2 = tracker.update(snap2);
+    CC_CHECK(tracked2.size() == 1);
+    CC_CHECK(tracked2[0].channel == "hotkey_conflict");
+    CC_CHECK(tracked2[0].assertive);
+    CC_CHECK(tracked2[0].text.find("Alt+Q 与快速提醒快捷键冲突") != std::string::npos);
+
+    // Repeating conflict text must deduplicate
+    CC_CHECK(tracker.update(snap2).empty());
+
+    // 3. Software update progress & failure -> polite then assertive
+    state.live.softwareUpdate.phase = "downloading";
+    state.live.softwareUpdate.version = "5.8.0";
+    state.live.softwareUpdate.receivedBytes = 250;
+    state.live.softwareUpdate.totalBytes = 1000;
+    const UiaTreeSnapshot snap3 = makeSnap();
+    const auto tracked3 = tracker.update(snap3);
+    CC_CHECK(tracked3.size() == 1);
+    CC_CHECK(tracked3[0].channel == "software_update");
+    CC_CHECK(!tracked3[0].assertive);
+    CC_CHECK(tracked3[0].text.find("25%") != std::string::npos);
+
+    // Same progress deduplicated
+    CC_CHECK(tracker.update(snap3).empty());
+
+    // Failure -> assertive
+    state.live.softwareUpdate.phase = "failed";
+    state.live.softwareUpdate.message = "SHA-256 校验失败";
+    const UiaTreeSnapshot snap4 = makeSnap();
+    const auto tracked4 = tracker.update(snap4);
+    CC_CHECK(tracked4.size() == 1);
+    CC_CHECK(tracked4[0].channel == "software_update");
+    CC_CHECK(tracked4[0].assertive);
+    CC_CHECK(tracked4[0].text.find("SHA-256 校验失败") != std::string::npos);
+}
+
+} // namespace
+
+int main() {
+    testOverviewControlsAndRoles();
+    testSystemPageSwitchesAndStatusBanner();
+    testFocusLookupAndHitTesting();
+    testLiveRegionDiffAndDeduplication();
+    std::cout << "uia_tree_test: all checks passed\n";
+    return 0;
+}

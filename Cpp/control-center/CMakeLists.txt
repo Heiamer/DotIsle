@@ -41,6 +41,7 @@ add_library(control_center_core STATIC
   src/icons.cpp
   src/layout.cpp
   src/controller.cpp
+  src/uia_tree.cpp
   src/preview_svg.cpp)
 
 target_include_directories(control_center_core
@@ -64,6 +65,7 @@ target_link_libraries(control_center_preview PRIVATE control_center_core)
 if(WIN32)
   add_executable(DotIsle.Center.Native WIN32
     src/d2d_renderer.cpp
+    src/uia_provider.cpp
     src/win_app.cpp
     src/main_win.cpp)
   target_link_libraries(DotIsle.Center.Native PRIVATE
@@ -79,6 +81,8 @@ if(WIN32)
     shell32
     shcore
     ole32
+    oleaut32
+    uiautomationcore
     advapi32)
   if(MSVC)
     target_compile_options(DotIsle.Center.Native PRIVATE /W4)
@@ -99,7 +103,8 @@ if(BUILD_TESTING)
       appearance_model_test
       integrations_model_test
       system_model_test
-      runtime_bridge_test)
+      runtime_bridge_test
+      uia_tree_test)
     add_executable(${test_name} "tests/${test_name}.cpp")
     target_link_libraries(${test_name} PRIVATE control_center_core)
     target_compile_definitions(${test_name} PRIVATE DOTISLE_REPO_ROOT="${DOTISLE_REPO_ROOT}")
@@ -110,4 +115,5 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ${test_name} COMMAND ${test_name} WORKING_DIRECTORY "${DOTISLE_REPO_ROOT}")
   endforeach()
+  add_dependencies(controller_test uia_tree_test)
 endif()

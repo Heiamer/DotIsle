@@ -15,6 +15,7 @@
 #include "cc/ipc_client.h"
 #include "cc/runtime_bridge.h"
 #include "cc/state.h"
+#include "cc/uia_provider.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -52,6 +53,7 @@ private:
     std::unique_ptr<RuntimeBridge> bridge_;
     std::unique_ptr<Controller> controller_;
     D2DRenderer renderer_{};
+    ControlCenterUiaHost uiaHost_{};
 
     std::atomic<bool> refreshInFlight_{false};
     std::atomic<bool> shuttingDown_{false};
@@ -74,6 +76,8 @@ private:
     void requestAsyncRefresh();
     void stopRefreshWorker();
     void applyDwmBackdrop();
+    void wireAccessibilityCallbacks();
+    void syncAccessibility();
     void redraw();
     LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
