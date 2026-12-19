@@ -44,12 +44,30 @@ struct IslandLiveSnapshot {
     int aiSessionUnreadCount = 0;
     std::uint64_t aiSessionTotalTokens = 0;
     std::string aiSessionWatchPath;
+
+    // System, Hotkeys & Updates live runtime snapshot (Phase 5)
+    bool quickHotkeyActive = false;
+    bool quickHotkeyActiveKnown = false;
+    bool islandExpandHotkeyActive = false;
+    bool islandExpandHotkeyActiveKnown = false;
+    bool islandToggleVisibleHotkeyActive = false;
+    bool islandToggleVisibleHotkeyActiveKnown = false;
+    bool islandCycleHotkeyActive = false;
+    bool islandCycleHotkeyActiveKnown = false;
+    bool clipboardHotkeyActive = false;
+    bool clipboardHotkeyActiveKnown = false;
+    std::string clipboardHotkeyError;
+    bool settingsDark = false;
+    bool settingsDarkKnown = false;
+    SoftwareUpdateState softwareUpdate{};
+    std::string lastDiagnosticsPath;
 };
 
 struct IpcResponse {
     bool success = false;
     std::string error;
     JsonValue payload;
+    bool offline = false;
 };
 
 // Resolves pipe name honoring LYRICISLAND_TEST_PIPE environment override.
@@ -84,6 +102,20 @@ struct IpcResponse {
 [[nodiscard]] std::string encodeAiSessionAckRequest(std::string_view sessionId = {});
 [[nodiscard]] std::string encodeAiSessionDismissRequest(std::string_view sessionId);
 [[nodiscard]] std::string encodeAiSessionListRequest();
+
+// Encodes Phase 5 system, diagnostics, auto-start & OTA updater IPC requests.
+[[nodiscard]] std::string encodeUpdateChannelRequest(std::string_view channel);
+[[nodiscard]] std::string encodeUpdateSourceRequest(std::string_view source);
+[[nodiscard]] std::string encodeUpdateCheckRequest();
+[[nodiscard]] std::string encodeUpdateDownloadRequest();
+[[nodiscard]] std::string encodeUpdateCancelRequest();
+[[nodiscard]] std::string encodeUpdateInstallRequest();
+[[nodiscard]] std::string encodeToggleAutoStartRequest();
+[[nodiscard]] std::string encodeCollectLogsRequest();
+[[nodiscard]] std::string encodeSynchronizeRequest();
+[[nodiscard]] std::string encodeRenderRetryRequest();
+[[nodiscard]] std::string encodeResetAppearanceRequest();
+[[nodiscard]] std::string encodeResetSettingsColorsRequest();
 
 // Decodes a v1 newline-delimited JSON response line.
 [[nodiscard]] IpcResponse decodeV1Response(std::string_view line);

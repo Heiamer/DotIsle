@@ -1,0 +1,267 @@
+#include "cc/runtime_bridge.h"
+
+#include "test_check.h"
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+std::string readFileText(const std::filesystem::path& path) {
+    std::ifstream ifs(path, std::ios::binary);
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    return ss.str();
+}
+
+} // namespace
+
+int main() {
+    using namespace dotisle::cc;
+    namespace fs = std::filesystem;
+
+    const fs::path root = fs::temp_directory_path() / "dotisle_runtime_bridge_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+
+    // 1. resolveDataDirectory priority order matching Cpp/island-core/src/settings.cpp
+    {
+        const fs::path exeDir = root / "portable_app";
+        fs::create_directories(exeDir, ec);
+        {
+            std::ofstream ofs(exeDir / "Portable.json");
+            ofs << "{}";
+        }
+        // CLI overrides everything
+        CC_CHECK(resolveDataDirectory(exeDir, root / "cli_data", root / "env_data", root / "appdata") ==
+                 root / "cli_data");
+        // Env overrides Portable.json
+        CC_CHECK(resolveDataDirectory(exeDir, {}, root / "env_data", root / "appdata") == root / "env_data");
+        // Portable.json selects <exeDir>/Data
+        CC_CHECK(resolveDataDirectory(exeDir, {}, {}, root / "appdata") == exeDir / "Data");
+
+        // Installed.json selects configured dataDirectory
+        const fs::path installedApp = root / "installed_app";
+        fs::create_directories(installedApp, ec);
+        const fs::path customDir = root / "custom_installed_data";
+        {
+            std::ofstream ofs(installedApp / "Installed.json");
+            ofs << R"({"dataDirectory":")" << customDir.string() << R"("})";
+        }
+        CC_CHECK(resolveDataDirectory(installedApp, {}, {}, root / "appdata") == customDir);
+
+        // Fallback to <APPDATA>/DotIsle/V3
+        const fs::path plainApp = root / "plain_app";
+        fs::create_directories(plainApp, ec);
+        CC_CHECK(resolveDataDirectory(plainApp, {}, {}, root / "appdata") == root / "appdata" / "DotIsle" / "V3");
+    }
+
+    // 2. resolveStartPageId & formatWin32HotkeyCombo (aligned with island-core Shortcut::parse)
+    {
+        CC_CHECK(resolveStartPageId("overview") == PageId::Overview);
+        CC_CHECK(resolveStartPageId("island") == PageId::IslandCore);
+        CC_CHECK(resolveStartPageId("widgets") == PageId::Widgets);
+        CC_CHECK(resolveStartPageId("appearance") == PageId::Appearance);
+        CC_CHECK(resolveStartPageId("notifications") == PageId::Integrations);
+        CC_CHECK(resolveStartPageId("settings") == PageId::System);
+        CC_CHECK(resolveStartPageId("system") == PageId::System);
+
+        auto altQ = formatWin32HotkeyCombo(static_cast<std::uint32_t>('Q'), false, true, false, false);
+        CC_CHECK(altQ.has_value() && *altQ == "Alt+Q");
+        auto ctrlAltF12 = formatWin32HotkeyCombo(0x7Bu, true, true, false, false); // VK_F12 = 0x7B
+        CC_CHECK(ctrlAltF12.has_value() && *ctrlAltF12 == "Ctrl+Alt+F12");
+        // No modifier -> rejected
+        CC_CHECK(!formatWin32HotkeyCombo(static_cast<std::uint32_t>('Q'), false, false, false, false).has_value());
+        // Standalone modifier -> rejected
+        CC_CHECK(!formatWin32HotkeyCombo(0x12u, false, true, false, false).has_value());
+        // VK_SPACE (0x20) -> rejected by island-core Shortcut::parse
+        CC_CHECK(!formatWin32HotkeyCombo(0x20u, true, true, false, false).has_value());
+    }
+
+    // 3. Offline end-to-end flow: lossless Data/settings.json load/save, AutoStart, Diagnostics, Updater, OpenDir
+    {
+        const fs::path offlineData = root / "offline_data";
+        fs::create_directories(offlineData, ec);
+        {
+            std::ofstream ofs(offlineData / "settings.json");
+            ofs << R"({
+                "SettingsTheme": "Dark",
+                "ControlCenterStartPage": "settings",
+                "AutoStart": false,
+                "CustomUnknownKey": "preserve-me-123"
+            })";
+        }
+
+        bool openedDir = false;
+        fs::path openedPath;
+        bool wroteAutoStart = false;
+        bool autoStartVal = false;
+        bool launchedUpdater = false;
+
+        PlatformOps ops{};
+        ops.openDirectory = [&](const fs::path& p) {
+            openedDir = true;
+            openedPath = p;
+            return true;
+        };
+        ops.writeAutoStart = [&](bool enabled) {
+            wroteAutoStart = true;
+            autoStartVal = enabled;
+            return true;
+        };
+        ops.readAutoStart = [&]() -> std::optional<bool> { return false; };
+        ops.launchUpdater = [&](std::string& outMsg) {
+            launchedUpdater = true;
+            outMsg = "已离线启动更新程序 DotIsle.Updater.exe";
+            return true;
+        };
+
+        ControlCenterState state{};
+        RuntimeBridge bridge(
+            state,
+            [](std::string_view, const JsonValue&) { return IpcResponse{false, "offline", JsonValue::object(), true}; },
+            offlineData, ops);
+        bridge.bootstrap();
+
+        CC_CHECK(!state.live.connected);
+        CC_CHECK(state.themeMode == ThemeMode::Dark);
+        CC_CHECK(state.activePage == PageId::System);
+
+        Controller ctrl(state, bridge.makeCallbacks());
+        ctrl.setViewport(1200.0f, 1600.0f);
+
+        auto clickId = [&](std::string_view id) {
+            const auto tree = ctrl.layout();
+            const auto* item = tree.findById(id);
+            CC_CHECK(item != nullptr);
+            const float cx = item->rect.x + item->rect.w * 0.5f;
+            const float cy = item->rect.y + item->rect.h * 0.5f;
+            CC_CHECK(ctrl.onPointerDown(cx, cy));
+            CC_CHECK(ctrl.onPointerUp(cx, cy));
+        };
+
+        // Toggle AutoStart offline -> calls writeAutoStart + saves settings.json preserving CustomUnknownKey
+        clickId("sw_sys_autostart");
+        CC_CHECK(wroteAutoStart && autoStartVal);
+        CC_CHECK(state.store.settings().autoStart);
+
+        const auto savedParsed = parseJson(readFileText(offlineData / "settings.json"));
+        CC_CHECK(savedParsed.has_value() && savedParsed->isObject());
+        CC_CHECK(savedParsed->find("AutoStart") && savedParsed->find("AutoStart")->asBool() == true);
+        CC_CHECK(savedParsed->find("CustomUnknownKey") &&
+                 savedParsed->find("CustomUnknownKey")->asString() == "preserve-me-123");
+
+        // Open data directory
+        clickId("btn_sys_open_data");
+        CC_CHECK(openedDir && openedPath == offlineData);
+
+        // Export offline diagnostics
+        clickId("btn_sys_collect_logs");
+        CC_CHECK(fs::is_regular_file(offlineData / "dotisle-diagnostics.json"));
+        const auto diagJson = parseJson(readFileText(offlineData / "dotisle-diagnostics.json"));
+        CC_CHECK(diagJson.has_value() && diagJson->isObject());
+        CC_CHECK(diagJson->find("offline") && diagJson->find("offline")->asBool() == true);
+
+        // Check update offline -> launches standalone DotIsle.Updater.exe
+        clickId("btn_sys_check_update");
+        CC_CHECK(launchedUpdater);
+        CC_CHECK(state.live.softwareUpdate.phase == "applying");
+
+        // aiSessionConfigure offline -> persists AiSessionMonitor to settings.json
+        state.store.settings().aiSessionMonitor.autoHideCompletedSeconds = 300;
+        state.store.syncToRaw();
+        auto offlineCallbacks = bridge.makeCallbacks();
+        offlineCallbacks.onExtensionCommand("aiSessionConfigure", state.store.settings().aiSessionMonitor.toJson());
+        const auto afterSessParsed = parseJson(readFileText(offlineData / "settings.json"));
+        CC_CHECK(afterSessParsed.has_value() && afterSessParsed->isObject());
+        const auto* savedAiSess = afterSessParsed->find("AiSessionMonitor");
+        CC_CHECK(savedAiSess && savedAiSess->isObject() && savedAiSess->find("autoHideCompletedSeconds") &&
+                 savedAiSess->find("autoHideCompletedSeconds")->asNumber() == 300.0);
+    }
+
+    // 4. Online end-to-end flow: IPC dispatch, snapshot sync (settingsDark & clipboardHotkeyActive), server rejection
+    {
+        std::vector<std::string> sentCommands;
+        bool rejectNextUpdate = false;
+
+        auto mockIpc = [&](std::string_view cmd, const JsonValue& val) -> IpcResponse {
+            sentCommands.emplace_back(cmd);
+            if (cmd == "state") {
+                const auto parsed = parseJson(R"({
+                    "success": true,
+                    "version": "5.6.2",
+                    "dataDirectory": "/tmp/mock_data",
+                    "settingsDark": true,
+                    "clipboardHotkeyActive": true,
+                    "settings": {
+                        "SettingsTheme": "System",
+                        "ControlCenterStartPage": "island",
+                        "ClipboardHotkey": "Ctrl+Shift+V"
+                    }
+                })");
+                return {true, {}, *parsed, false};
+            }
+            if (cmd == "aiSessionRefresh") {
+                const auto parsed = parseJson(R"({
+                    "success": true,
+                    "aiSessions": {
+                        "summary": {
+                            "activeCount": 2,
+                            "awaitingApprovalCount": 1,
+                            "unreadCount": 1,
+                            "totalInputTokens": 4000,
+                            "totalOutputTokens": 1200
+                        }
+                    }
+                })");
+                return {true, {}, *parsed, false};
+            }
+            if (cmd == "update" && rejectNextUpdate) {
+                return {false, "该快捷键已被其他功能占用，请更换组合", JsonValue::object(), false};
+            }
+            if (cmd == "collectLogs") {
+                JsonValue resp = JsonValue::object();
+                resp.set("success", true);
+                resp.set("path", "/tmp/mock_data/dotisle-diagnostics.json");
+                return {true, {}, std::move(resp), false};
+            }
+            (void)val;
+            JsonValue ok = JsonValue::object();
+            ok.set("success", true);
+            return {true, {}, std::move(ok), false};
+        };
+
+        ControlCenterState state{};
+        RuntimeBridge bridge(state, mockIpc, root / "online_data");
+        bridge.bootstrap();
+
+        CC_CHECK(state.live.connected);
+        CC_CHECK(state.themeMode == ThemeMode::Dark); // SettingsTheme=System + settingsDark=true
+        CC_CHECK(state.activePage == PageId::IslandCore);
+        CC_CHECK(state.live.clipboardHotkeyActiveKnown && state.live.clipboardHotkeyActive);
+
+        // Server rejects hotkey conflict -> surfaces error into hotkeyConflictMessage
+        rejectNextUpdate = true;
+        auto callbacks = bridge.makeCallbacks();
+        callbacks.onSettingChanged("QuickReminderHotkey", JsonValue("Ctrl+Shift+V"));
+        CC_CHECK(state.hotkeyConflictMessage == "该快捷键已被其他功能占用，请更换组合");
+
+        // collectLogs online -> updates lastDiagnosticsPath and banner
+        callbacks.onSystemCommand("collectLogs", JsonValue(nullptr));
+        CC_CHECK(state.live.lastDiagnosticsPath == "/tmp/mock_data/dotisle-diagnostics.json");
+
+        // aiSessionRefresh online -> applies live AI session snapshot
+        callbacks.onActionCommand("aiSessionRefresh");
+        CC_CHECK(state.live.aiSessionActiveCount == 2);
+        CC_CHECK(state.live.aiSessionApprovalCount == 1);
+        CC_CHECK(state.live.aiSessionTotalTokens == 5200);
+    }
+
+    fs::remove_all(root, ec);
+    std::cout << "runtime_bridge_test PASSED\n";
+    return 0;
+}

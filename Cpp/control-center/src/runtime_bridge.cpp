@@ -1,0 +1,574 @@
+#include "cc/runtime_bridge.h"
+#include "cc/system_model.h"
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <sstream>
+
+#ifdef _WIN32
+#include <shellapi.h>
+#include <windows.h>
+#endif
+
+namespace dotisle::cc {
+
+namespace {
+
+std::string toLowerAscii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (unsigned char ch : sv) {
+        out.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return out;
+}
+
+bool isHotkeySettingKey(std::string_view key) noexcept {
+    return key == "QuickReminderHotkey" || key == "IslandExpandHotkey" || key == "IslandToggleVisibleHotkey" ||
+           key == "IslandCycleHotkey" || key == "ClipboardHotkey";
+}
+
+bool saveJsonAtomically(const std::filesystem::path& path, const JsonValue& doc) {
+    std::error_code ec;
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) return false;
+    }
+    const std::string payload = stringifyJson(doc, true) + "\n";
+    auto tmpPath = path;
+    tmpPath += ".tmp";
+    {
+        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        ofs.flush();
+        if (!ofs.good()) return false;
+    }
+#ifdef _WIN32
+    if (!MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::filesystem::remove(tmpPath, ec);
+        return false;
+    }
+#else
+    std::filesystem::rename(tmpPath, path, ec);
+    if (ec) {
+        std::filesystem::remove(tmpPath, ec);
+        return false;
+    }
+#endif
+    return true;
+}
+
+#ifdef _WIN32
+std::string wideToUtf8(std::wstring_view ws) {
+    if (ws.empty()) return {};
+    const int needed =
+        WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+bool readWindowsAutoStartImpl() {
+    wchar_t buf[512]{};
+    DWORD size = sizeof(buf);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"DotIsle",
+                        RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS &&
+           buf[0] != 0;
+}
+
+bool writeWindowsAutoStartImpl(bool enabled, const std::filesystem::path& exeDir) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE,
+                      &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    LSTATUS status = ERROR_SUCCESS;
+    if (enabled) {
+        std::filesystem::path target = exeDir / L"LyricIsland.exe";
+        if (!std::filesystem::is_regular_file(target)) {
+            wchar_t selfPath[32768]{};
+            GetModuleFileNameW(nullptr, selfPath, ARRAYSIZE(selfPath));
+            target = std::filesystem::path(selfPath);
+        }
+        const std::wstring cmd = L"\"" + target.wstring() + L"\"";
+        status = RegSetValueExW(key, L"DotIsle", 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd.c_str()),
+                                static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
+    } else {
+        status = RegDeleteValueW(key, L"DotIsle");
+        if (status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;
+    }
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
+}
+
+bool openDirectoryInExplorerImpl(const std::filesystem::path& dir, HWND hwnd) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::wstring target = dir.wstring();
+    INT_PTR res =
+        reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd, L"explore", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    if (res <= 32) {
+        res = reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    }
+    return res > 32;
+}
+
+bool launchStandaloneUpdaterImpl(const std::filesystem::path& exeDir, std::string& outMessage) {
+    const std::filesystem::path updaterExe = exeDir / L"DotIsle.Updater.exe";
+    if (!std::filesystem::is_regular_file(updaterExe)) {
+        outMessage = "未找到同目录更新程序 DotIsle.Updater.exe";
+        return false;
+    }
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = L"\"" + updaterExe.wstring() + L"\"";
+    if (!CreateProcessW(updaterExe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr,
+                        exeDir.c_str(), &si, &pi)) {
+        outMessage = "无法启动 DotIsle.Updater.exe";
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    outMessage = "已离线启动更新程序 DotIsle.Updater.exe";
+    return true;
+}
+#endif
+
+} // namespace
+
+std::filesystem::path resolveDataDirectory(const std::filesystem::path& exeDir, const std::filesystem::path& cliDataDir,
+                                           const std::filesystem::path& envDataDir,
+                                           const std::filesystem::path& appDataDir) {
+    if (!cliDataDir.empty()) return cliDataDir;
+    if (!envDataDir.empty()) return envDataDir;
+
+    std::error_code ec;
+    if (!exeDir.empty() && std::filesystem::exists(exeDir / "Portable.json", ec)) {
+        return exeDir / "Data";
+    }
+    if (!exeDir.empty()) {
+        const auto installedPath = exeDir / "Installed.json";
+        if (std::filesystem::is_regular_file(installedPath, ec)) {
+            std::ifstream ifs(installedPath, std::ios::binary);
+            if (ifs) {
+                std::ostringstream ss;
+                ss << ifs.rdbuf();
+                if (auto parsed = parseJson(ss.str()); parsed && parsed->isObject()) {
+                    if (const auto* d = parsed->find("dataDirectory"); d && d->isString() && !d->asString().empty()) {
+                        return std::filesystem::path(d->asString());
+                    }
+                }
+            }
+        }
+    }
+    if (!appDataDir.empty()) {
+        return appDataDir / "DotIsle" / "V3";
+    }
+    if (!exeDir.empty()) {
+        return exeDir / "Data";
+    }
+    return std::filesystem::path("Data");
+}
+
+PageId resolveStartPageId(std::string_view startPage) noexcept {
+    const std::string lower = toLowerAscii(startPage);
+    if (lower == "island" || lower == "island_core") return PageId::IslandCore;
+    if (lower == "widgets") return PageId::Widgets;
+    if (lower == "appearance") return PageId::Appearance;
+    if (lower == "integrations" || lower == "notifications" || lower == "mailbox") return PageId::Integrations;
+    if (lower == "settings" || lower == "system") return PageId::System;
+    return PageId::Overview;
+}
+
+std::optional<std::string> formatWin32HotkeyCombo(std::uint32_t vkCode, bool ctrl, bool alt, bool shift, bool win) {
+    if (!ctrl && !alt && !shift && !win) return std::nullopt;
+    // Ignore standalone modifier keys (VK_SHIFT=0x10, VK_CONTROL=0x11, VK_MENU=0x12, VK_LWIN=0x5B, VK_RWIN=0x5C)
+    if (vkCode == 0x10u || vkCode == 0x11u || vkCode == 0x12u || vkCode == 0x5Bu || vkCode == 0x5Cu ||
+        vkCode == 0xA0u || vkCode == 0xA1u || vkCode == 0xA2u || vkCode == 0xA3u || vkCode == 0xA4u ||
+        vkCode == 0xA5u) {
+        return std::nullopt;
+    }
+
+    std::string mainKey;
+    if (vkCode >= static_cast<std::uint32_t>('A') && vkCode <= static_cast<std::uint32_t>('Z')) {
+        mainKey.push_back(static_cast<char>(vkCode));
+    } else if (vkCode >= static_cast<std::uint32_t>('0') && vkCode <= static_cast<std::uint32_t>('9')) {
+        mainKey.push_back(static_cast<char>(vkCode));
+    } else if (vkCode >= 0x70u && vkCode <= 0x87u) { // VK_F1 (0x70) .. VK_F24 (0x87)
+        mainKey = "F" + std::to_string(static_cast<int>(vkCode - 0x70u + 1u));
+    } else {
+        return std::nullopt;
+    }
+
+    std::string combo;
+    auto append = [&](std::string_view seg) {
+        if (!combo.empty()) combo.push_back('+');
+        combo.append(seg);
+    };
+    if (ctrl) append("Ctrl");
+    if (alt) append("Alt");
+    if (shift) append("Shift");
+    if (win) append("Win");
+    append(mainKey);
+    return normalizeHotkeyCombo(combo);
+}
+
+std::optional<std::filesystem::path> writeOfflineDiagnosticsFile(const ControlCenterState& state,
+                                                                 const std::filesystem::path& dataDir) {
+    if (dataDir.empty()) return std::nullopt;
+    const auto outPath = dataDir / "dotisle-diagnostics.json";
+    const auto& s = state.store.settings();
+
+    JsonValue diag = JsonValue::object();
+    diag.set("version", state.live.version.empty() ? std::string(DOTISLE_VERSION_STR) : state.live.version);
+    diag.set("offline", !state.live.connected);
+    diag.set("dataDirectory", dataDir.string());
+    diag.set("settingsPath", (dataDir / "settings.json").string());
+    diag.set("dockMode", s.dockMode);
+    diag.set("islandMaterial", s.islandMaterial);
+    diag.set("autoStart", s.autoStart);
+    diag.set("updateChannel", s.updateChannel);
+    diag.set("updateSource", s.updateSource);
+    diag.set("widgetCount", static_cast<int>(s.desktopWidgets.size()));
+
+    JsonValue hotkeys = JsonValue::object();
+    hotkeys.set("QuickReminderHotkey", s.hotkeys.quickReminder);
+    hotkeys.set("IslandExpandHotkey", s.hotkeys.islandExpand);
+    hotkeys.set("IslandToggleVisibleHotkey", s.hotkeys.islandToggleVisible);
+    hotkeys.set("IslandCycleHotkey", s.hotkeys.islandCycle);
+    hotkeys.set("ClipboardHotkey", s.hotkeys.clipboard);
+    diag.set("hotkeys", std::move(hotkeys));
+
+    if (!saveJsonAtomically(outPath, diag)) {
+        return std::nullopt;
+    }
+    return outPath;
+}
+
+PlatformOps makeNativePlatformOps(const std::filesystem::path& exeDir, void* windowHandle) {
+    PlatformOps ops{};
+#ifdef _WIN32
+    HWND hwnd = reinterpret_cast<HWND>(windowHandle);
+    ops.openDirectory = [hwnd](const std::filesystem::path& dir) { return openDirectoryInExplorerImpl(dir, hwnd); };
+    ops.writeAutoStart = [exeDir](bool enabled) { return writeWindowsAutoStartImpl(enabled, exeDir); };
+    ops.readAutoStart = []() -> std::optional<bool> { return readWindowsAutoStartImpl(); };
+    ops.launchUpdater = [exeDir](std::string& outMessage) { return launchStandaloneUpdaterImpl(exeDir, outMessage); };
+#else
+    (void)exeDir;
+    (void)windowHandle;
+    ops.openDirectory = [](const std::filesystem::path&) { return false; };
+    ops.writeAutoStart = [](bool) { return false; };
+    ops.readAutoStart = []() -> std::optional<bool> { return std::nullopt; };
+    ops.launchUpdater = [](std::string& outMessage) {
+        outMessage = "当前平台不支持启动 DotIsle.Updater.exe";
+        return false;
+    };
+#endif
+    return ops;
+}
+
+RuntimeBridge::RuntimeBridge(ControlCenterState& state, IpcSendFn ipcSend, std::filesystem::path dataDir,
+                             PlatformOps ops)
+    : state_(state), ipcSend_(std::move(ipcSend)), dataDir_(std::move(dataDir)), ops_(std::move(ops)) {}
+
+std::filesystem::path RuntimeBridge::activeDataDir() const {
+    if (!state_.live.dataDirectory.empty()) {
+        return std::filesystem::path(state_.live.dataDirectory);
+    }
+    return dataDir_;
+}
+
+std::filesystem::path RuntimeBridge::settingsFilePath() const {
+    return activeDataDir() / "settings.json";
+}
+
+void RuntimeBridge::applyThemeFromSettings(bool notifyPlatform) {
+    const auto& themeName = state_.store.settings().settingsTheme;
+    ThemeMode next = state_.themeMode;
+    if (themeName == "Dark") {
+        next = ThemeMode::Dark;
+    } else if (themeName == "Light") {
+        next = ThemeMode::Light;
+    } else if (themeName == "System" && state_.live.settingsDarkKnown) {
+        next = state_.live.settingsDark ? ThemeMode::Dark : ThemeMode::Light;
+    }
+    const bool changed = (state_.themeMode != next);
+    state_.themeMode = next;
+    if (notifyPlatform && changed && ops_.onThemeChanged) {
+        ops_.onThemeChanged();
+    }
+}
+
+void RuntimeBridge::persistOffline(std::string_view contextNotice) {
+    const auto target = settingsFilePath();
+    if (state_.store.saveToFile(target)) {
+        if (!contextNotice.empty()) {
+            state_.systemStatusBanner = std::string(contextNotice);
+        }
+    } else {
+        state_.systemStatusBanner = "离线保存 settings.json 失败，请检查目录写入权限";
+    }
+}
+
+bool RuntimeBridge::refreshFromServer() {
+    if (!ipcSend_) {
+        state_.live.connected = false;
+        return false;
+    }
+    const auto resp = ipcSend_("state", JsonValue(nullptr));
+    if (resp.success) {
+        applyStateSnapshot(resp.payload, state_.live, state_.store);
+        applyThemeFromSettings(true);
+        return true;
+    }
+    if (resp.offline) {
+        state_.live.connected = false;
+    }
+    return false;
+}
+
+void RuntimeBridge::bootstrap() {
+    // 1. Load local Data/settings.json first so offline startup has real persisted state.
+    if (!dataDir_.empty()) {
+        const auto localFile = dataDir_ / "settings.json";
+        if (state_.store.loadFromFile(localFile)) {
+            if (state_.live.dataDirectory.empty()) {
+                state_.live.dataDirectory = dataDir_.string();
+            }
+        } else if (state_.live.dataDirectory.empty()) {
+            state_.live.dataDirectory = dataDir_.string();
+        }
+    }
+
+    // 2. Query live island-core snapshot over Named Pipe.
+    const bool online = refreshFromServer();
+
+    // 3. When offline, reconcile real Windows Run registry state if available.
+    if (!online && ops_.readAutoStart) {
+        if (const auto regAutoStart = ops_.readAutoStart(); regAutoStart.has_value()) {
+            state_.store.settings().autoStart = *regAutoStart;
+            state_.store.syncToRaw();
+        }
+    }
+
+    // 4. Apply initial theme and configured start page.
+    applyThemeFromSettings(true);
+    state_.activePage = resolveStartPageId(state_.store.settings().controlCenterStartPage);
+}
+
+bool RuntimeBridge::pollState() {
+    return refreshFromServer();
+}
+
+void RuntimeBridge::handleSettingChanged(std::string_view key, const JsonValue& value) {
+    if (key == "SettingsTheme") {
+        applyThemeFromSettings(true);
+    }
+
+    JsonValue payload = JsonValue::object();
+    payload.set("key", std::string(key));
+    payload.set("value", value);
+
+    const IpcResponse resp =
+        ipcSend_ ? ipcSend_("update", payload) : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
+
+    if (resp.success) {
+        state_.live.connected = true;
+        if (isHotkeySettingKey(key)) {
+            refreshFromServer();
+        }
+        return;
+    }
+
+    if (resp.offline) {
+        state_.live.connected = false;
+        if (key == "AutoStart" && value.isBool() && ops_.writeAutoStart) {
+            const bool ok = ops_.writeAutoStart(value.asBool());
+            persistOffline(ok ? (value.asBool() ? "离线模式：已写入开机自启注册表并保存设置"
+                                                : "离线模式：已取消开机自启并保存设置")
+                              : "离线模式：开机自启注册表写入失败，仅保存配置文件");
+            return;
+        }
+        persistOffline("离线模式：设置已原子保存至 settings.json");
+        return;
+    }
+
+    // Online server rejected the mutation (e.g., hotkey conflict or validation failure).
+    if (!resp.error.empty()) {
+        state_.systemStatusBanner = resp.error;
+        if (isHotkeySettingKey(key)) {
+            state_.hotkeyConflictMessage = resp.error;
+        }
+    }
+    refreshFromServer();
+}
+
+void RuntimeBridge::handleActionCommand(std::string_view command) {
+    if (command == "reloadWidgets" || command == "reloadState") {
+        if (!refreshFromServer() && !dataDir_.empty()) {
+            state_.store.loadFromFile(settingsFilePath());
+            applyThemeFromSettings(true);
+            state_.systemStatusBanner = "离线模式：已从本地 settings.json 重新加载配置";
+        }
+        return;
+    }
+    if (command == "openDataDir") {
+        const auto dir = activeDataDir();
+        const bool ok = ops_.openDirectory ? ops_.openDirectory(dir) : false;
+        state_.systemStatusBanner = ok ? ("已打开数据目录：" + dir.string()) : ("无法打开数据目录：" + dir.string());
+        return;
+    }
+
+    const IpcResponse resp = ipcSend_ ? ipcSend_(command, JsonValue(nullptr))
+                                      : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
+    if (resp.success) {
+        state_.live.connected = true;
+        if (command == "historyMarkAllRead" || command == "hydrationRecord" || command == "notificationRecheck" ||
+            command == "aiQuotaRefresh" || command == "aiSessionRefresh") {
+            applyStateSnapshot(resp.payload, state_.live, state_.store);
+        } else if (command == "resetSettingsColors") {
+            refreshFromServer();
+        }
+        return;
+    }
+
+    if (resp.offline) {
+        state_.live.connected = false;
+        if (command == "resetSettingsColors") {
+            persistOffline("离线模式：已恢复默认配色并写入 settings.json");
+        } else {
+            state_.systemStatusBanner = "灵动岛未运行，该实时操作将在灵动岛启动后生效";
+        }
+        return;
+    }
+
+    if (!resp.error.empty()) {
+        state_.systemStatusBanner = resp.error;
+    }
+}
+
+void RuntimeBridge::handleWidgetCommand(std::string_view command, const JsonValue& payload) {
+    const IpcResponse resp =
+        ipcSend_ ? ipcSend_(command, payload) : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
+    if (resp.success) {
+        state_.live.connected = true;
+        if (const auto* widgets = resp.payload.find("desktopWidgets"); widgets && widgets->isArray()) {
+            applyStateSnapshot(resp.payload, state_.live, state_.store);
+        }
+        return;
+    }
+
+    if (resp.offline) {
+        state_.live.connected = false;
+        persistOffline("离线模式：桌面小组件更改已写入 settings.json");
+        return;
+    }
+
+    if (!resp.error.empty()) {
+        state_.systemStatusBanner = resp.error;
+    }
+    refreshFromServer();
+}
+
+void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonValue& payload) {
+    const IpcResponse resp =
+        ipcSend_ ? ipcSend_(command, payload) : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
+    if (resp.success) {
+        state_.live.connected = true;
+        applyStateSnapshot(resp.payload, state_.live, state_.store);
+        return;
+    }
+
+    if (resp.offline) {
+        state_.live.connected = false;
+        if (command == "aiQuotaConfigure" || command == "aiSessionConfigure" || command == "reminderPluginConfigure" ||
+            command == "extensionSetEnabled") {
+            persistOffline("离线模式：扩展与提醒设置已写入 settings.json");
+        } else {
+            state_.systemStatusBanner = "灵动岛未运行，本地收件箱操作将在灵动岛启动后同步";
+        }
+        return;
+    }
+
+    if (!resp.error.empty()) {
+        state_.systemStatusBanner = resp.error;
+    }
+}
+
+void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValue& payload) {
+    const IpcResponse resp =
+        ipcSend_ ? ipcSend_(command, payload) : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
+    if (resp.success) {
+        state_.live.connected = true;
+        applyStateSnapshot(resp.payload, state_.live, state_.store);
+        if (command == "collectLogs" && !state_.live.lastDiagnosticsPath.empty()) {
+            state_.systemStatusBanner = "诊断快照已导出：" + state_.live.lastDiagnosticsPath;
+        } else if (command == "resetAppearance" || command == "resetSettingsColors") {
+            refreshFromServer();
+        }
+        return;
+    }
+
+    if (resp.offline) {
+        state_.live.connected = false;
+        if (command == "updateChannel" || command == "updateSource" || command == "resetAppearance" ||
+            command == "resetSettingsColors") {
+            persistOffline("离线模式：系统设置已原子保存至 settings.json");
+            return;
+        }
+        if (command == "toggleAutoStart") {
+            const bool next = !state_.store.settings().autoStart;
+            state_.store.settings().autoStart = next;
+            state_.store.syncToRaw();
+            const bool ok = ops_.writeAutoStart ? ops_.writeAutoStart(next) : false;
+            persistOffline(ok ? "离线模式：已更新开机自启并保存设置" : "离线模式：开机自启写入失败");
+            return;
+        }
+        if (command == "collectLogs") {
+            if (const auto out = writeOfflineDiagnosticsFile(state_, activeDataDir())) {
+                state_.live.lastDiagnosticsPath = out->string();
+                state_.systemStatusBanner = "离线诊断快照已导出：" + out->string();
+            } else {
+                state_.systemStatusBanner = "导出离线诊断快照失败";
+            }
+            return;
+        }
+        if (command == "updateCheck" || command == "updateInstall") {
+            std::string msg;
+            if (ops_.launchUpdater && ops_.launchUpdater(msg)) {
+                state_.live.softwareUpdate.phase = "applying";
+                state_.live.softwareUpdate.message = msg;
+                state_.systemStatusBanner = msg;
+            } else {
+                state_.live.softwareUpdate.phase = "failed";
+                state_.live.softwareUpdate.message = msg.empty() ? "灵动岛未运行且未找到更新程序" : msg;
+                state_.systemStatusBanner = state_.live.softwareUpdate.message;
+            }
+            return;
+        }
+        state_.systemStatusBanner = "灵动岛未运行，请先启动灵动岛后再执行此操作";
+        return;
+    }
+
+    if (!resp.error.empty()) {
+        state_.systemStatusBanner = resp.error;
+    }
+}
+
+ControllerCallbacks RuntimeBridge::makeCallbacks() {
+    return ControllerCallbacks{
+        .onSettingChanged = [this](std::string_view key, const JsonValue& value) { handleSettingChanged(key, value); },
+        .onActionCommand = [this](std::string_view command) { handleActionCommand(command); },
+        .onWidgetCommand = [this](std::string_view command,
+                                  const JsonValue& payload) { handleWidgetCommand(command, payload); },
+        .onExtensionCommand = [this](std::string_view command,
+                                     const JsonValue& payload) { handleExtensionCommand(command, payload); },
+        .onSystemCommand = [this](std::string_view command,
+                                  const JsonValue& payload) { handleSystemCommand(command, payload); },
+    };
+}
+
+} // namespace dotisle::cc

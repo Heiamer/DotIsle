@@ -107,7 +107,7 @@ class ClientTests(unittest.TestCase):
         return path.rsplit("/", 1)[-1], body
 
     def test_version_matches_release(self):
-        self.assertEqual(__version__, "5.6.2")
+        self.assertEqual(__version__, "5.6.3")
 
     def test_discovery_and_rich_push(self):
         discovery = find_endpoint(self.data_dir)

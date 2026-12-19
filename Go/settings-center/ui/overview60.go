@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/desktop"
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
@@ -301,7 +302,7 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 		for start := 0; start < len(keys); start += columns {
 			end := min(start+columns, len(keys))
 			count := end - start
-			width := (w - float32(count-1)*gap) / float32(count)
+			width := desktop.Grid{Width: w, Gap: gap, Columns: uint32(count)}.Resolve().Width
 			for index, key := range keys[start:end] {
 				a.overviewItem60(c, &t, key, x+float32(index)*(width+gap), cursor, width, rowH)
 			}
@@ -641,7 +642,7 @@ func (a *App) usageCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	}
 
 	tileY := y + h - 58
-	tileW := (w - 52) / 2
+	tileW := desktop.Grid{Width: w, Left: 20, Right: 20, Gap: 12, Columns: 2}.Resolve().Width
 	for i := 0; i < 2; i++ {
 		ui.Box(c).Absolute().Left(x + 20 + float32(i)*(tileW+12)).Top(tileY).Width(tileW).Height(42).Radius(10).
 			Background(Col(t.inset)).IgnoreInput(true)

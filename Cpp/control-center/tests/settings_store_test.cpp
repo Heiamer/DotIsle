@@ -265,6 +265,54 @@ int main() {
     CC_CHECK(sessRaw && sessRaw->find("futureSessionKey") &&
              sessRaw->find("futureSessionKey")->asString() == "keep-2b-meta");
 
+    // 9. Phase 5 (System, Hotkeys & Updates) lossless round-trip + unknown key preservation
+    const std::string p5Json = R"json({
+        "AutoStart": true,
+        "StartupSignatureEnabled": false,
+        "StartupGreetingEnabled": true,
+        "ReduceMotionEnabled": true,
+        "AlertAutoDismissEnabled": false,
+        "ControlCenterStartPage": "timers",
+        "QuickReminderHotkey": "Ctrl+Alt+N",
+        "IslandExpandHotkey": "Ctrl+Alt+E",
+        "IslandToggleVisibleHotkey": "Ctrl+Alt+H",
+        "IslandCycleHotkey": "Ctrl+Alt+Tab",
+        "ClipboardHotkey": "Ctrl+Shift+V",
+        "UpdateChannel": "beta",
+        "UpdateSource": "github",
+        "AutoCheckUpdatesEnabled": false,
+        "FuturePhase5Unknown": { "preserved": true }
+    })json";
+
+    SettingsStore p5Store;
+    CC_CHECK(p5Store.loadFromJson(p5Json));
+    CC_CHECK(p5Store.settings().autoStart);
+    CC_CHECK(!p5Store.settings().startupSignatureEnabled);
+    CC_CHECK(p5Store.settings().startupGreetingEnabled);
+    CC_CHECK(p5Store.settings().reduceMotion);
+    CC_CHECK(!p5Store.settings().alertAutoDismissEnabled);
+    CC_CHECK(p5Store.settings().controlCenterStartPage == "timers");
+    CC_CHECK(p5Store.settings().hotkeys.quickReminder == "Ctrl+Alt+N");
+    CC_CHECK(p5Store.settings().hotkeys.islandExpand == "Ctrl+Alt+E");
+    CC_CHECK(p5Store.settings().hotkeys.islandToggleVisible == "Ctrl+Alt+H");
+    CC_CHECK(p5Store.settings().hotkeys.islandCycle == "Ctrl+Alt+Tab");
+    CC_CHECK(p5Store.settings().hotkeys.clipboard == "Ctrl+Shift+V");
+    CC_CHECK(p5Store.settings().updateChannel == "beta");
+    CC_CHECK(p5Store.settings().updateSource == "github");
+    CC_CHECK(!p5Store.settings().autoCheckUpdatesEnabled);
+
+    p5Store.settings().updateChannel = "stable";
+    p5Store.settings().controlCenterStartPage = "settings";
+    p5Store.settings().hotkeys.quickReminder = "Ctrl+Alt+Q";
+    const std::string p5Saved = p5Store.toJsonString(false);
+    SettingsStore p5Reloaded;
+    CC_CHECK(p5Reloaded.loadFromJson(p5Saved));
+    CC_CHECK(p5Reloaded.settings().updateChannel == "stable");
+    CC_CHECK(p5Reloaded.settings().controlCenterStartPage == "settings");
+    CC_CHECK(p5Reloaded.settings().hotkeys.quickReminder == "Ctrl+Alt+Q");
+    CC_CHECK(p5Reloaded.raw().find("FuturePhase5Unknown") &&
+             p5Reloaded.raw().find("FuturePhase5Unknown")->find("preserved")->asBool() == true);
+
     std::cout << "settings_store_test PASSED\n";
     return 0;
 }

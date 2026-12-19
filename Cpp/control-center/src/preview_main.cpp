@@ -347,5 +347,96 @@ int main(int argc, char** argv) {
         writePreview("preview-integrations-dark.svg", st);
     }
 
+    // 10. System, Hotkeys & Updates (Light Theme) — Phase 5 Bento showcase
+    {
+        ControlCenterState st{};
+        st.activePage = PageId::System;
+        st.themeMode = ThemeMode::Light;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 1480.0f;
+        st.live.connected = true;
+        st.live.version = DOTISLE_VERSION_STR;
+        st.live.dataDirectory = R"(C:\Users\DotIsle\AppData\Local\DotIsle\Data)";
+        st.live.quickHotkeyActive = true;
+        st.live.quickHotkeyActiveKnown = true;
+        st.live.islandExpandHotkeyActive = true;
+        st.live.islandExpandHotkeyActiveKnown = true;
+        st.live.islandToggleVisibleHotkeyActive = false;
+        st.live.islandToggleVisibleHotkeyActiveKnown = true;
+        st.live.islandCycleHotkeyActive = false;
+        st.live.islandCycleHotkeyActiveKnown = false;
+        st.live.softwareUpdate = SoftwareUpdateState{
+            .phase = "available",
+            .version = "5.7.0",
+            .message = "发现正式版 v5.7.0 · 原生控制中心默认入口与多源 OTA 校验增强",
+            .receivedBytes = 0,
+            .totalBytes = 0,
+        };
+
+        auto& s = st.store.settings();
+        s.settingsTheme = "Light";
+        s.autoStart = true;
+        s.startupSignatureEnabled = true;
+        s.startupGreetingEnabled = true;
+        s.reduceMotion = false;
+        s.alertAutoDismissEnabled = true;
+        s.controlCenterStartPage = "overview";
+        s.updateChannel = "stable";
+        s.updateSource = "gitcode";
+        s.autoCheckUpdatesEnabled = true;
+        s.hotkeys.quickReminder = "Ctrl+Alt+R";
+        s.hotkeys.islandExpand = "Ctrl+Alt+E";
+        s.hotkeys.islandToggleVisible = "Ctrl+Alt+W";
+        s.hotkeys.islandCycle = "";
+        s.hotkeys.clipboard = "Ctrl+Shift+V";
+        writePreview("preview-system-light.svg", st);
+    }
+
+    // 11. System, Hotkeys & Updates (Dark Theme) — Phase 5 Bento showcase with OTA ready progress
+    {
+        ControlCenterState st{};
+        st.activePage = PageId::System;
+        st.themeMode = ThemeMode::Dark;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 1480.0f;
+        st.live.connected = true;
+        st.live.version = DOTISLE_VERSION_STR;
+        st.live.dataDirectory = R"(D:\Apps\DotIsle\Data)";
+        st.live.quickHotkeyActive = true;
+        st.live.quickHotkeyActiveKnown = true;
+        st.live.islandExpandHotkeyActive = true;
+        st.live.islandExpandHotkeyActiveKnown = true;
+        st.live.islandToggleVisibleHotkeyActive = true;
+        st.live.islandToggleVisibleHotkeyActiveKnown = true;
+        st.live.islandCycleHotkeyActive = true;
+        st.live.islandCycleHotkeyActiveKnown = true;
+        st.live.softwareUpdate = SoftwareUpdateState{
+            .phase = "downloading",
+            .version = "5.7.0-beta.1",
+            .message = "",
+            .receivedBytes = 18 * 1048576ULL + 419430ULL,
+            .totalBytes = 24 * 1048576ULL,
+        };
+        st.recordingHotkeyKey = "IslandCycleHotkey";
+
+        auto& s = st.store.settings();
+        s.settingsTheme = "Dark";
+        s.autoStart = true;
+        s.startupSignatureEnabled = false;
+        s.startupGreetingEnabled = true;
+        s.reduceMotion = false;
+        s.alertAutoDismissEnabled = true;
+        s.controlCenterStartPage = "island";
+        s.updateChannel = "beta";
+        s.updateSource = "github";
+        s.autoCheckUpdatesEnabled = true;
+        s.hotkeys.quickReminder = "Ctrl+Alt+R";
+        s.hotkeys.islandExpand = "Ctrl+Alt+E";
+        s.hotkeys.islandToggleVisible = "Ctrl+Alt+W";
+        s.hotkeys.islandCycle = "Ctrl+Alt+N";
+        s.hotkeys.clipboard = "Ctrl+Shift+V";
+        writePreview("preview-system-dark.svg", st);
+    }
+
     return 0;
 }

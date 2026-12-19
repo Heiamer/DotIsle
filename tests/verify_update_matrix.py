@@ -1,7 +1,7 @@
 """DotIsle 3.0 update acceptance matrix (isolated copies only).
 
-Covers real upgrades from older C++ releases (5.6.0 / 5.6.1 -> 5.6.2), an
-in-app update using the 5.6.2 transactional updater against a synthetic newer
+Covers real upgrades from older C++ releases (5.6.0 / 5.6.1 -> 5.6.3), an
+in-app update using the 5.6.3 transactional updater against a synthetic newer
 package, downgrade handling (in-app refusal + forced rollback install), stale
 Center lock handling, isolation from other portable copies, and failure /
 rollback / diagnostic-log paths.
@@ -46,11 +46,11 @@ sys.path.insert(0, str(ROOT / "build"))
 import sign_manifest as _sign_manifest  # noqa: E402
 
 RELEASE_OUT = ROOT / "publish" / "release-output"
-RELEASE_RUNTIME = RELEASE_OUT / "DotIsle-5.6.2"
-RELEASE_ZIP = RELEASE_OUT / "LyricIsland-5.6.2-Portable.zip"
+RELEASE_RUNTIME = RELEASE_OUT / "DotIsle-5.6.3"
+RELEASE_ZIP = RELEASE_OUT / "LyricIsland-5.6.3-Portable.zip"
 OLD = ROOT / "dist-test" / "update-tests" / "old"
 OLD_ZIPS = ROOT / "dist-test" / "update-tests" / "releases"
-VERSION = "5.6.2"
+VERSION = "5.6.3"
 REQUIRED_BINS = [
     "LyricIsland.exe",
     "LyricIsland.Center.exe",
@@ -585,7 +585,7 @@ def assert_binaries_match_release(runtime: Path) -> None:
 
 
 def scenario_561_in_app_upgrade(scratch: Path) -> dict:
-    name = "5.6.1_in_app_upgrade_to_5.6.2"
+    name = "5.6.1_in_app_upgrade_to_5.6.3"
     base = scratch / name
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
@@ -626,14 +626,14 @@ def scenario_561_in_app_upgrade(scratch: Path) -> dict:
         session.command("updateCheck")
         state = session.wait_phase("available", timeout=30, version=VERSION)
         evidence["availableSource"] = state["softwareUpdate"].get("source")
-        checks.append("5.6.1 sees v5.6.2 from local feed")
+        checks.append("5.6.1 sees v5.6.3 from local feed")
 
         session.command("updateDownload")
         state = session.wait_phase("ready", timeout=90, version=VERSION)
-        staged = data / "Cache" / "Updates" / "DotIsle-5.6.2-update.zip"
+        staged = data / "Cache" / "Updates" / "DotIsle-5.6.3-update.zip"
         assert staged.is_file(), staged
         assert sha256_file(staged) == sha256_file(RELEASE_ZIP)
-        checks.append("5.6.1 downloads and verifies 5.6.2 package")
+        checks.append("5.6.1 downloads and verifies 5.6.3 package")
 
         old_pid = session.pid
         reply = session.command("updateInstall", timeout=15, allow_closed=True)
@@ -645,16 +645,16 @@ def scenario_561_in_app_upgrade(scratch: Path) -> dict:
             old_pid,
             lambda s: s.get("version") == VERSION and s.get("bundleVersion") == VERSION,
             timeout=75,
-            description="5.6.2 after 5.6.1 update",
+            description="5.6.3 after 5.6.1 update",
         )
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
-        checks.append("5.6.2 launched and answers on the same test pipe")
+        checks.append("5.6.3 launched and answers on the same test pipe")
         assert_binaries_match_release(runtime)
         assert_version(runtime, VERSION)
-        checks.append("runtime binaries and inventory match the 5.6.2 release")
+        checks.append("runtime binaries and inventory match the 5.6.3 release")
         assert (runtime / "sdk" / "python" / "dotisle" / "__init__.py").is_file()
-        checks.append("new 5.6.2 sdk files installed")
+        checks.append("new 5.6.3 sdk files installed")
 
         todos = [t.get("title") for t in state.get("todos", [])]
         assert "matrix-561" in todos, todos
@@ -679,7 +679,7 @@ def scenario_561_in_app_upgrade(scratch: Path) -> dict:
 
 
 def scenario_560_old_updater_upgrade(scratch: Path) -> dict:
-    name = "5.6.0_old_updater_upgrade_to_5.6.2"
+    name = "5.6.0_old_updater_upgrade_to_5.6.3"
     base = scratch / name
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
@@ -700,7 +700,7 @@ def scenario_560_old_updater_upgrade(scratch: Path) -> dict:
 
         cache = base / "cache"
         updater = copy_updater(runtime, cache / "DotIsle.Updater.run.exe")
-        package = cache / "DotIsle-5.6.2-update.zip"
+        package = cache / "DotIsle-5.6.3-update.zip"
         shutil.copy2(RELEASE_ZIP, package)
         env = clean_env()
         env.update(
@@ -714,20 +714,20 @@ def scenario_560_old_updater_upgrade(scratch: Path) -> dict:
         code = run_updater(updater, runtime, package, VERSION, sha256_file(package), env, timeout=90)
         evidence["updaterExit"] = code
         assert code == 0, code
-        checks.append("5.6.0 DotIsle.Updater.exe applied 5.6.2 package")
+        checks.append("5.6.0 DotIsle.Updater.exe applied 5.6.3 package")
 
         state = wait_for(
             lambda: session.state(connect_timeout=2, timeout=4),
             timeout=45,
-            description="5.6.2 launched by 5.6.0 updater",
+            description="5.6.3 launched by 5.6.0 updater",
         )
         assert state["version"] == state["bundleVersion"] == VERSION, state.get("version")
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
-        checks.append("5.6.2 launched after 5.6.0 updater apply")
+        checks.append("5.6.3 launched after 5.6.0 updater apply")
         assert_binaries_match_release(runtime)
         assert_version(runtime, VERSION)
-        checks.append("runtime binaries and inventory match the 5.6.2 release")
+        checks.append("runtime binaries and inventory match the 5.6.3 release")
         todos = [t.get("title") for t in state.get("todos", [])]
         assert "matrix-560" in todos, todos
         settings = json.loads((data / "settings.json").read_text(encoding="utf-8"))
@@ -739,7 +739,7 @@ def scenario_560_old_updater_upgrade(scratch: Path) -> dict:
 
 
 def scenario_downgrade_check_refused(scratch: Path) -> dict:
-    name = "5.6.2_in_app_downgrade_refused"
+    name = "5.6.3_in_app_downgrade_refused"
     base = scratch / name
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
@@ -783,7 +783,7 @@ def scenario_downgrade_check_refused(scratch: Path) -> dict:
 
 
 def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
-    name = "5.6.2_in_app_upgrade_synthetic_5.6.3_center_lock_isolation"
+    name = "5.6.3_in_app_upgrade_synthetic_5.6.4_center_lock_isolation"
     base = scratch / name
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
@@ -796,19 +796,19 @@ def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
     other_data = base / "other-data"
     prepare_data(other_data, other_runtime, marker="other")
 
-    marker_name = "Synthetic-5.6.3.txt"
-    synthetic_zip = base / "LyricIsland-5.6.3-Portable.zip"
+    marker_name = "Synthetic-5.6.4.txt"
+    synthetic_zip = base / "LyricIsland-5.6.4-Portable.zip"
     removed_rel = "sdk/python/README.md"
 
     def mutate(payload: Path):
         (payload / removed_rel).unlink()
-        (payload / "docs" / marker_name).write_text("synthetic 5.6.3 marker\n", encoding="utf-8")
+        (payload / "docs" / marker_name).write_text("synthetic 5.6.4 marker\n", encoding="utf-8")
         # Force LyricIsland.Center.exe to differ so a running Center really blocks replacement.
         with (payload / "LyricIsland.Center.exe").open("ab") as stream:
-            stream.write(b"DOTISLE-SYNTHETIC-5.6.3\n")
+            stream.write(b"DOTISLE-SYNTHETIC-5.6.4\n")
 
-    build_synthetic_package(synthetic_zip, "5.6.3", mutate)
-    feed = UpdateFeed("5.6.3", synthetic_zip)
+    build_synthetic_package(synthetic_zip, "5.6.4", mutate)
+    feed = UpdateFeed("5.6.4", synthetic_zip)
     session = Session(runtime, data, endpoint=feed.endpoint, pubkey_hex=feed.pubkey_hex)
     other = Session(other_runtime, other_data)
     checks = []
@@ -847,20 +847,20 @@ def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
         checks.append("stale Center process is running from target directory")
 
         session.command("updateCheck")
-        session.wait_phase("available", timeout=30, version="5.6.3")
+        session.wait_phase("available", timeout=30, version="5.6.4")
         session.command("updateDownload")
-        session.wait_phase("ready", timeout=90, version="5.6.3")
-        checks.append("5.6.2 discovers, downloads and verifies synthetic 5.6.3")
+        session.wait_phase("ready", timeout=90, version="5.6.4")
+        checks.append("5.6.3 discovers, downloads and verifies synthetic 5.6.4")
 
         old_pid = session.pid
         session.command("updateInstall", timeout=15, allow_closed=True)
         assert not pid_alive(old_pid) or wait_pid_gone(old_pid, 10)
-        wait_updater_done(runtime, "5.6.3", timeout=75)
+        wait_updater_done(runtime, "5.6.4", timeout=75)
         state = session.wait_new_state(
             old_pid,
             lambda s: True,
             timeout=30,
-            description="new process after 5.6.3 install",
+            description="new process after 5.6.4 install",
         )
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
@@ -873,21 +873,21 @@ def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
         assert other.state()["processId"] == other_pid
         checks.append("other portable copy survived untouched")
 
-        assert_version(runtime, "5.6.3")
+        assert_version(runtime, "5.6.4")
         assert (runtime / "docs" / marker_name).is_file()
         assert not (runtime / removed_rel).exists(), "obsolete file was not cleaned"
-        assert (runtime / "LyricIsland.Center.exe").read_bytes().endswith(b"DOTISLE-SYNTHETIC-5.6.3\n")
+        assert (runtime / "LyricIsland.Center.exe").read_bytes().endswith(b"DOTISLE-SYNTHETIC-5.6.4\n")
         checks.append("new files installed, obsolete unmodified file cleaned")
-        log = log_text(runtime, "5.6.3")
+        log = log_text(runtime, "5.6.4")
         evidence["log"] = log[-2500:]
         assert "更新包 SHA-256 校验通过" in log
         assert "更新包内容校验通过" in log
         assert "发现同目录运行中的点屿进程" in log
         assert "已清理旧版本文件：sdk\\python\\README.md" in log
-        assert "更新完成 v5.6.3" in log
+        assert "更新完成 v5.6.4" in log
         checks.append("diagnostic update log records verification, lock stop, cleanup and success")
-        assert not (data / "Cache" / "Updates" / "backup-5.6.3").exists()
-        assert not (data / "Cache" / "Updates" / "stage-5.6.3").exists()
+        assert not (data / "Cache" / "Updates" / "backup-5.6.4").exists()
+        assert not (data / "Cache" / "Updates" / "stage-5.6.4").exists()
         checks.append("backup and stage directories removed after success")
 
         todos = [t.get("title") for t in state.get("todos", [])]
@@ -911,7 +911,7 @@ def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
 
 
 def scenario_forced_downgrade(scratch: Path) -> dict:
-    name = "5.6.2_forced_downgrade_to_5.6.1"
+    name = "5.6.3_forced_downgrade_to_5.6.1"
     base = scratch / name
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
@@ -960,7 +960,7 @@ def scenario_forced_downgrade(scratch: Path) -> dict:
         )
         evidence["updaterExit"] = code
         assert code == 0, code
-        checks.append("5.6.2 updater accepted the official 5.6.1 package for downgrade")
+        checks.append("5.6.3 updater accepted the official 5.6.1 package for downgrade")
 
         state = wait_for(
             lambda: session.state(connect_timeout=2, timeout=4),
@@ -974,8 +974,8 @@ def scenario_forced_downgrade(scratch: Path) -> dict:
         for binary in REQUIRED_BINS:
             assert sha256_file(runtime / binary) == sha256_file(Path(OLD / "5.6.1" / "LyricIsland-5.6.1" / binary))
         checks.append("downgraded binaries and inventory match official 5.6.1")
-        assert not (runtime / "sdk").exists(), "5.6.2 sdk files should be cleaned on downgrade"
-        checks.append("5.6.2-only sdk files cleaned after downgrade")
+        assert not (runtime / "sdk").exists(), "5.6.3 sdk files should be cleaned on downgrade"
+        checks.append("5.6.3-only sdk files cleaned after downgrade")
         log = log_text(runtime, "5.6.1")
         evidence["log"] = log[-2500:]
         assert "更新完成 v5.6.1" in log
@@ -992,7 +992,7 @@ def scenario_forced_downgrade(scratch: Path) -> dict:
 
 
 def scenario_download_bad_sha(scratch: Path) -> dict:
-    name = "5.6.2_download_sha_mismatch"
+    name = "5.6.3_download_sha_mismatch"
     base = scratch / name
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
@@ -1033,7 +1033,7 @@ def scenario_updater_bad_sha(scratch: Path) -> dict:
     shutil.copytree(RELEASE_RUNTIME, runtime)
     cache = base / "cache"
     updater = copy_updater(runtime, cache / "DotIsle.Updater.run.exe")
-    package = cache / "DotIsle-5.6.2-update.zip"
+    package = cache / "DotIsle-5.6.3-update.zip"
     shutil.copy2(RELEASE_ZIP, package)
     before = tree_hashes(runtime)
     manifest, manifest_sig, pubkey_hex = write_signed_manifest(cache, VERSION, "0" * 64)
@@ -1047,8 +1047,8 @@ def scenario_updater_bad_sha(scratch: Path) -> dict:
     log = log_text(runtime, VERSION)
     assert "更新包 SHA-256 校验失败" in log, log
     assert tree_hashes(runtime) == before
-    assert not (cache / "backup-5.6.2").exists()
-    assert not (cache / "stage-5.6.2").exists()
+    assert not (cache / "backup-5.6.3").exists()
+    assert not (cache / "stage-5.6.3").exists()
     assert not pid_alive(0)
     return {
         "ok": True,
@@ -1080,14 +1080,14 @@ def scenario_updater_invalid_inventory(scratch: Path) -> dict:
 
     # Build without regenerating inventory: mutate after inventory creation.
     with tempfile.TemporaryDirectory(prefix="dotisle-bad-inv-") as tmp:
-        payload = Path(tmp) / "LyricIsland-5.6.2"
+        payload = Path(tmp) / "LyricIsland-5.6.3"
         shutil.copytree(RELEASE_RUNTIME, payload)
         mutate(payload)
-        bad_zip = cache / "DotIsle-5.6.2-bad.zip"
+        bad_zip = cache / "DotIsle-5.6.3-bad.zip"
         with zipfile.ZipFile(bad_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             for path in sorted(payload.rglob("*")):
                 if path.is_file():
-                    zf.write(path, "LyricIsland-5.6.2/" + path.relative_to(payload).as_posix())
+                    zf.write(path, "LyricIsland-5.6.3/" + path.relative_to(payload).as_posix())
     before = tree_hashes(runtime)
     bad_sha = sha256_file(bad_zip)
     manifest, manifest_sig, pubkey_hex = write_signed_manifest(cache, VERSION, bad_sha)
@@ -1101,8 +1101,8 @@ def scenario_updater_invalid_inventory(scratch: Path) -> dict:
     log = log_text(runtime, VERSION)
     assert "更新文件摘要不符" in log, log
     assert tree_hashes(runtime) == before
-    assert not (cache / "stage-5.6.2").exists()
-    assert not (cache / "backup-5.6.2").exists()
+    assert not (cache / "stage-5.6.3").exists()
+    assert not (cache / "backup-5.6.3").exists()
     return {
         "ok": True,
         "checks": [
@@ -1114,7 +1114,7 @@ def scenario_updater_invalid_inventory(scratch: Path) -> dict:
 
 
 def scenario_launch_failure_rollback(scratch: Path) -> dict:
-    name = "5.6.2_update_launch_failure_rolls_back"
+    name = "5.6.3_update_launch_failure_rolls_back"
     base = scratch / name
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
@@ -1153,7 +1153,7 @@ def scenario_launch_failure_rollback(scratch: Path) -> dict:
             old_pid,
             lambda s: s.get("version") == VERSION,
             timeout=30,
-            description="rolled-back 5.6.2 relaunch",
+            description="rolled-back 5.6.3 relaunch",
         )
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
@@ -1241,7 +1241,7 @@ def scenario_install_failure_rollback(scratch: Path) -> dict:
 
 
 def scenario_reject_disallowed_host(scratch: Path) -> dict:
-    name = "5.6.2_reject_disallowed_download_host"
+    name = "5.6.3_reject_disallowed_download_host"
     base = scratch / name
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
@@ -1270,7 +1270,7 @@ def scenario_reject_disallowed_host(scratch: Path) -> dict:
 
 
 def scenario_reject_cleartext_non_loopback(scratch: Path) -> dict:
-    name = "5.6.2_reject_cleartext_non_loopback_url"
+    name = "5.6.3_reject_cleartext_non_loopback_url"
     base = scratch / name
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
@@ -1299,7 +1299,7 @@ def scenario_reject_cleartext_non_loopback(scratch: Path) -> dict:
 
 
 def scenario_reject_missing_manifest_sig(scratch: Path) -> dict:
-    name = "5.6.2_reject_missing_manifest_signature"
+    name = "5.6.3_reject_missing_manifest_signature"
     base = scratch / name
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
@@ -1324,7 +1324,7 @@ def scenario_reject_missing_manifest_sig(scratch: Path) -> dict:
 
 
 def scenario_reject_bad_manifest_sig(scratch: Path) -> dict:
-    name = "5.6.2_reject_invalid_manifest_signature"
+    name = "5.6.3_reject_invalid_manifest_signature"
     base = scratch / name
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
@@ -1365,7 +1365,7 @@ def scenario_updater_rejects_bad_manifest_sig(scratch: Path) -> dict:
     shutil.copytree(RELEASE_RUNTIME, runtime)
     cache = base / "cache"
     updater = copy_updater(runtime, cache / "DotIsle.Updater.run.exe")
-    package = cache / "DotIsle-5.6.2-update.zip"
+    package = cache / "DotIsle-5.6.3-update.zip"
     shutil.copy2(RELEASE_ZIP, package)
     pkg_sha = sha256_file(package)
     bad_sig = _sign_manifest.format_detached_signature(b"\x02" * 64, key_id="dotisle-test-key")
@@ -1381,8 +1381,8 @@ def scenario_updater_rejects_bad_manifest_sig(scratch: Path) -> dict:
     log = log_text(runtime, VERSION)
     assert "更新清单签名校验失败" in log, log
     assert tree_hashes(runtime) == before
-    assert not (cache / "stage-5.6.2").exists()
-    assert not (cache / "backup-5.6.2").exists()
+    assert not (cache / "stage-5.6.3").exists()
+    assert not (cache / "backup-5.6.3").exists()
     return {
         "ok": True,
         "checks": [

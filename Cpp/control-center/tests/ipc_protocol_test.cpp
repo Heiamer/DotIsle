@@ -28,7 +28,7 @@ int main() {
     // 3. v1 response decoding & state snapshot application
     const std::string stateRespLine = R"({
         "success": true,
-        "version": "5.6.2",
+        "version": "5.6.3",
         "islandVisible": true,
         "expanded": true,
         "foregroundFullscreen": false,
@@ -331,6 +331,68 @@ int main() {
         CC_CHECK(live.aiSessions[0].id == "sess-ipc-1");
         CC_CHECK(live.aiSessions[0].quotaRemainingPct == 42);
         CC_CHECK(live.aiSessions[0].approvalId == "ap-9");
+    }
+
+    // 8. Phase 5 System, Hotkeys & Software Update IPC encoders and state snapshot parsing
+    {
+        auto checkCmd = [](const std::string& line, std::string_view expectedCmd) {
+            auto parsed = parseJson(line);
+            CC_CHECK(parsed.has_value());
+            CC_CHECK(parsed->find("version")->asNumber() == 1.0);
+            CC_CHECK(parsed->find("command")->asString() == expectedCmd);
+            return *parsed;
+        };
+
+        auto pCh = checkCmd(encodeUpdateChannelRequest("beta"), "updateChannel");
+        CC_CHECK(pCh.find("value")->asString() == "beta");
+
+        auto pSrc = checkCmd(encodeUpdateSourceRequest("github"), "updateSource");
+        CC_CHECK(pSrc.find("value")->asString() == "github");
+
+        checkCmd(encodeUpdateCheckRequest(), "updateCheck");
+        checkCmd(encodeUpdateDownloadRequest(), "updateDownload");
+        checkCmd(encodeUpdateCancelRequest(), "updateCancel");
+        checkCmd(encodeUpdateInstallRequest(), "updateInstall");
+
+        checkCmd(encodeToggleAutoStartRequest(), "toggleAutoStart");
+
+        checkCmd(encodeCollectLogsRequest(), "collectLogs");
+        checkCmd(encodeSynchronizeRequest(), "synchronize");
+        checkCmd(encodeRenderRetryRequest(), "renderRetry");
+        checkCmd(encodeResetAppearanceRequest(), "resetAppearance");
+        checkCmd(encodeResetSettingsColorsRequest(), "resetSettingsColors");
+
+        const std::string p5Snap = R"json({
+            "version": "5.7.0",
+            "dataDir": "C:\\Users\\Demo\\AppData\\Local\\DotIsle\\Data",
+            "quickHotkeyActive": true,
+            "islandExpandHotkeyActive": false,
+            "islandToggleVisibleHotkeyActive": true,
+            "islandCycleHotkeyActive": false,
+            "clipboardHotkeyError": "被其他应用占用",
+            "softwareUpdate": {
+                "phase": "downloading",
+                "version": "v5.8.0",
+                "message": "正在下载更新包…",
+                "receivedBytes": 6291456,
+                "totalBytes": 12582912
+            }
+        })json";
+
+        auto snapVal = parseJson(p5Snap);
+        CC_CHECK(snapVal.has_value());
+        IslandLiveSnapshot p5Live{};
+        SettingsStore p5Store{};
+        applyStateSnapshot(*snapVal, p5Live, p5Store);
+        CC_CHECK(p5Live.version == "5.7.0");
+        CC_CHECK(p5Live.quickHotkeyActive && p5Live.quickHotkeyActiveKnown);
+        CC_CHECK(!p5Live.islandExpandHotkeyActive && p5Live.islandExpandHotkeyActiveKnown);
+        CC_CHECK(p5Live.islandToggleVisibleHotkeyActive && p5Live.islandToggleVisibleHotkeyActiveKnown);
+        CC_CHECK(!p5Live.islandCycleHotkeyActive && p5Live.islandCycleHotkeyActiveKnown);
+        CC_CHECK(p5Live.clipboardHotkeyError == "被其他应用占用");
+        CC_CHECK(p5Live.softwareUpdate.phase == "downloading");
+        CC_CHECK(p5Live.softwareUpdate.version == "v5.8.0");
+        CC_CHECK(p5Live.softwareUpdate.receivedBytes == 6291456);
     }
 
     std::cout << "ipc_protocol_test PASSED\n";

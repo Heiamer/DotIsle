@@ -29,7 +29,7 @@ extern "C" __declspec(dllexport) Buffer dotisle_service_call(const uint8_t* ptr,
             auto method = request.GetNamedString(L"method", L"");
             if (method == L"describe")
                 result =
-                    R"({"ok":true,"value":{"id":"core","version":"5.6.2","abi":1,"coreApi":1,"coreMin":1,"coreMax":1,"dataSchema":1,"dependencies":[]}})";
+                    R"({"ok":true,"value":{"id":"core","version":"5.6.3","abi":1,"coreApi":1,"coreMin":1,"coreMax":1,"dataSchema":1,"dependencies":[]}})";
             else if (method == L"health")
                 result = R"({"ok":true,"value":{"success":true,"commands":0}})";
             else
