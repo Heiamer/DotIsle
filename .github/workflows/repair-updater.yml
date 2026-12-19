@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  updater:
+  build-and-verify:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -67,9 +67,26 @@ jobs:
             publish/release-output/**
             validation/*.json
             Rust/target/release/lyric-tools.exe
+
+  publish-candidate:
+    needs: build-and-verify
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Download repaired release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-updater-repair-2.1.6
+          path: .
       - name: Replace the candidate files after validation
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           $release=gh release view v2.1.6 --json isPrerelease,isDraft | ConvertFrom-Json
           if(-not $release.isPrerelease -or $release.isDraft){throw 'Only the unpublished-as-stable candidate may be replaced'}

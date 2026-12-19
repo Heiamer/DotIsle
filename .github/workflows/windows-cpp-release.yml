@@ -26,16 +26,20 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: windows-cpp-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
+  build-and-verify:
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.VERSION }}
+      prerelease: ${{ steps.version.outputs.PRERELEASE }}
+      mirror: ${{ steps.version.outputs.MIRROR }}
     defaults:
       run:
         shell: pwsh
@@ -57,8 +61,11 @@ jobs:
           $version='${{ inputs.version }}'
           if(-not $version){$version='${{ github.ref_name }}'.TrimStart('v')}
           if($version -notmatch '^\d+\.\d+\.\d+(-rc[1-9]\d*)?$'){throw "Invalid version $version"}
+          $prerelease=$version.Contains('-rc').ToString().ToLowerInvariant()
           "VERSION=$version" >> $env:GITHUB_ENV
-          "PRERELEASE=$($version.Contains('-rc').ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
+          "PRERELEASE=$prerelease" >> $env:GITHUB_ENV
+          "VERSION=$version" >> $env:GITHUB_OUTPUT
+          "PRERELEASE=$prerelease" >> $env:GITHUB_OUTPUT
           if($env:GITEE_TOKEN -or $env:GITCODE_TOKEN){"MIRROR=yes" >> $env:GITHUB_OUTPUT}else{"MIRROR=no" >> $env:GITHUB_OUTPUT}
 
       - name: Preflight three-mirror secrets and release notes
@@ -220,8 +227,46 @@ jobs:
             --report "validation/e2e-cpp-report.json"
           if($LASTEXITCODE -ne 0){throw 'C++ 3.0 E2E acceptance gate failed'}
 
+      - name: Upload release artifacts and E2E reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-cpp-release-${{ env.VERSION }}
+          retention-days: 7
+          path: |
+            publish/public-release/**
+            publish/mirror-ota/**
+            validation/**
+
+  publish-github:
+    needs: build-and-verify
+    if: ${{ !inputs.verify_only }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.build-and-verify.outputs.version }}
+      PRERELEASE: ${{ needs.build-and-verify.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download release artifacts and E2E reports
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-cpp-release-${{ needs.build-and-verify.outputs.version }}
+          path: .
+
       - name: Create or refresh GitHub draft release and upload public assets
-        if: ${{ !inputs.verify_only }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -244,7 +289,7 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'GitHub asset upload failed'}
 
       - name: Publish to GitCode and Gitee mirrors (Three-Mirror Convention)
-        if: ${{ !inputs.verify_only && steps.version.outputs.MIRROR == 'yes' }}
+        if: ${{ needs.build-and-verify.outputs.mirror == 'yes' }}
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
@@ -259,7 +304,7 @@ jobs:
           }
 
       - name: Publish GitHub release (tag or explicit dispatch)
-        if: ${{ !inputs.verify_only && ((startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc')) || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
+        if: ${{ (startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc')) || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -272,7 +317,7 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'GitHub release publish failed'}
 
       - name: Anonymous three-mirror post-publish verification
-        if: ${{ !inputs.verify_only && ((startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc')) || (github.event_name == 'workflow_dispatch' && inputs.publish && !contains(inputs.version, '-rc'))) }}
+        if: ${{ (startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc')) || (github.event_name == 'workflow_dispatch' && inputs.publish && !contains(inputs.version, '-rc')) }}
         run: |
           python build/e2e_cpp_release.py `
             --repo $env:GITHUB_WORKSPACE `
@@ -282,13 +327,11 @@ jobs:
             --report "validation/public-mirrors-e2e.json"
           if($LASTEXITCODE -ne 0){throw 'Public three-mirror anonymous verification failed'}
 
-      - name: Upload release artifacts and E2E reports
+      - name: Upload post-publish mirror verification report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-cpp-release-${{ env.VERSION }}
+          name: windows-cpp-release-${{ needs.build-and-verify.outputs.version }}-public-mirrors-e2e
           retention-days: 7
-          path: |
-            publish/public-release/**
-            publish/mirror-ota/**
-            validation/**
+          path: validation/public-mirrors-e2e.json
+          if-no-files-found: ignore
