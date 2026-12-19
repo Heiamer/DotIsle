@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "a11y_policy.h"
 #include "display_link.h"
 #include "uia_focus.h"
 #include "accessible_palette.h"
@@ -2844,14 +2845,17 @@ struct Renderer::Resources {
                 drawShellBorder(brush, stroke, -expand);
             }
         };
+        const bool motionAllowed = card.animation && !card.persistent.reducedMotion;
         const bool glowActive = classicIslandShell && ((card.card == Card::music && card.musicGlow && playing) ||
                                                        (card.card == Card::timer && card.timerGlow && card.running));
         if (glowActive) {
-            float pulse = (card.card == Card::music && card.musicGlowMode == L"Rhythm")
-                              ? (0.28f + 0.72f * std::clamp(0.55f * std::abs(std::sin(age * 6.4f)) +
-                                                                0.45f * std::abs(std::sin(age * 10.7f + 0.9f)),
-                                                            0.f, 1.f))
-                              : (0.35f + 0.65f * (0.5f + 0.5f * std::sin(age * 2.0f)));
+            float pulse = !motionAllowed
+                              ? 0.65f
+                              : ((card.card == Card::music && card.musicGlowMode == L"Rhythm")
+                                     ? (0.28f + 0.72f * std::clamp(0.55f * std::abs(std::sin(age * 6.4f)) +
+                                                                       0.45f * std::abs(std::sin(age * 10.7f + 0.9f)),
+                                                                   0.f, 1.f))
+                                     : (0.35f + 0.65f * (0.5f + 0.5f * std::sin(age * 2.0f))));
             ink->SetColor(ColorF(monetGlow));
             for (int step = 7; step >= 0; --step) {
                 float t = step / 7.f;
@@ -3604,8 +3608,11 @@ struct Renderer::Resources {
             return;
         }
 
+        const bool sideMotionAllowed = card.animation && !card.persistent.reducedMotion;
+        const auto sideCrystalTiming = a11y::clampCrystalTiming(frame.age, frame.rippleAge, sideMotionAllowed);
         CrystalParams cp{};
-        cp.rippleAge = frame.rippleAge;
+        cp.age = sideCrystalTiming.age;
+        cp.rippleAge = sideCrystalTiming.rippleAge;
         cp.coverX = mix < 0.5f ? (morphW * 0.5f) : 43.f;
         cp.coverY = mix < 0.5f ? 18.f : 41.f;
         cp.coverRadius = mix < 0.5f ? 12.f : 25.f;
@@ -3615,12 +3622,12 @@ struct Renderer::Resources {
             auto* geo = getSidePillGeometry(morphW, morphH, rightEdge);
             ComPtr<ID2D1TransformedGeometry> placedGeo;
             factory->CreateTransformedGeometry(geo, Matrix3x2F::Translation(morphL, morphT), &placedGeo);
-            paintShell(morphRect, sidedock::kInnerCornerRadius, card, false, false, frame.age, frame.playing, &cp,
-                       frame.hasCursor, frame.cursorX, frame.cursorY, placedGeo.Get());
+            paintShell(morphRect, sidedock::kInnerCornerRadius, card, false, false, sideCrystalTiming.age,
+                       frame.playing, &cp, frame.hasCursor, frame.cursorX, frame.cursorY, placedGeo.Get());
         } else {
             // Morph 展开/收起 & 隐藏过渡态：自由曲率超椭圆玄墨水晶卡片 + 隐藏蓝条平滑混色
-            paintShell(morphRect, morphRad, card, false, mix > 0.5f, frame.age, frame.playing, &cp, frame.hasCursor,
-                       frame.cursorX, frame.cursorY);
+            paintShell(morphRect, morphRad, card, false, mix > 0.5f, sideCrystalTiming.age, frame.playing, &cp,
+                       frame.hasCursor, frame.cursorX, frame.cursorY);
             if (hideMix > 0.02f) {
                 ink->SetColor(ColorF(0x3b82f6u));
                 ink->SetOpacity(0.92f * hideMix);
@@ -3882,7 +3889,7 @@ struct Renderer::Resources {
                     dc->FillRoundedRectangle(RoundedRect(coverR, 7.f, 7.f), ink.Get());
                 }
                 paintCoverProgress(coverR, 7.f, frame.progress, accent, card.sideDock.coverProgressStyle, frame.age,
-                                   frame.playing && !card.idleState.stopMediaAnimation);
+                                   sideMotionAllowed && frame.playing && !card.idleState.stopMediaAnimation);
                 if (frame.live && !frame.live->source.empty()) {
                     paintPlayerBadge(coverR.right - 2.5f, coverR.bottom - 2.5f, 8.f, frame.live->source);
                 }
@@ -3893,7 +3900,7 @@ struct Renderer::Resources {
                     float midY = coverR.bottom + 14.f;
                     for (int i = 0; i < 4; ++i) {
                         float wave =
-                            (frame.playing && !card.idleState.stopMediaAnimation)
+                            (sideMotionAllowed && frame.playing && !card.idleState.stopMediaAnimation)
                                 ? (0.35f + 0.65f * std::abs(std::sin(frame.age * 4.5f + static_cast<float>(i) * 1.15f)))
                                 : 0.32f;
                         float bw = 4.f + 12.f * wave;
@@ -3992,7 +3999,7 @@ struct Renderer::Resources {
                     const float innerPad = 10.f;
                     const float usableH = std::max(24.f, areaH - innerPad * 2.f);
                     auto calcMarqueeScroll = [&](float contentH) -> float {
-                        if (contentH <= usableH) return 0.f;
+                        if (!sideMotionAllowed || contentH <= usableH) return 0.f;
                         float overflow = contentH - usableH;
                         // 开头停顿 0.8s 让读者看清前几个字，然后 16dp/s 恒速单向滚到句尾并稳停，切行自动重置
                         constexpr float startPause = 0.8f;
@@ -4598,20 +4605,23 @@ struct Renderer::Resources {
         }
         dc->BeginDraw();
         dc->Clear(ColorF(0, 0.f));
+        const bool mainMotionAllowed =
+            frame.activity && frame.activity->animation && !frame.activity->persistent.reducedMotion;
+        const auto mainCrystalTiming = a11y::clampCrystalTiming(frame.age, frame.rippleAge, mainMotionAllowed);
         CrystalParams crystalParams{frame.width,
                                     frame.height,
                                     frame.radius,
                                     scale,
-                                    frame.age,
-                                    frame.rippleAge,
+                                    mainCrystalTiming.age,
+                                    mainCrystalTiming.rippleAge,
                                     coverX + side * 0.5f,
                                     center,
                                     frame.alternate ? 1.f : 0.f,
                                     side * 0.5f,
                                     {}};
         paintShell(RectF(left, shellTop, left + frame.width, shellTop + frame.height), frame.radius, *frame.activity,
-                   frame.activity->card == Card::notice, frame.height > 100.f, frame.age, frame.playing, &crystalParams,
-                   frame.hasCursor, frame.cursorX, frame.cursorY);
+                   frame.activity->card == Card::notice, frame.height > 100.f, mainCrystalTiming.age, frame.playing,
+                   &crystalParams, frame.hasCursor, frame.cursorX, frame.cursorY);
         const float effectiveStrip = frame.morphActive ? frame.stripMix : stripBlend;
         if (effectiveStrip > 0.015f) {
             // 1:1 复刻原版顶部蓝条材质平滑融合
@@ -5068,9 +5078,12 @@ struct Renderer::Resources {
         float comet = length * std::clamp(frame.progress, 0.f, 1.f);
         if (comet <= 0.8f || opacity <= 0.01f) return;
         float tip = start + comet;
-        float pulse = (frame.playing ? 1.f + 0.06f * std::sin(frame.age * 4.3982f) : 0.92f) * (seeking ? 1.32f
-                                                                                               : hot   ? 1.16f
-                                                                                                       : 1.f);
+        const bool cometMotionAllowed =
+            frame.activity && frame.activity->animation && !frame.activity->persistent.reducedMotion;
+        float pulse = ((frame.playing && cometMotionAllowed) ? 1.f + 0.06f * std::sin(frame.age * 4.3982f) : 0.92f) *
+                      (seeking ? 1.32f
+                       : hot   ? 1.16f
+                               : 1.f);
         // 按封面莫奈主色缓存彗星辉光画刷，避免 120fps 每帧重建 COM 渐变资源
         const unsigned accentRgb = frame.activity ? resolveAccent(*frame.activity) : 0u;
         if (!cometOuterBrush || !cometCoreBrush || cometAccentKey != accentRgb) {
@@ -5165,6 +5178,9 @@ struct Renderer::Resources {
                 swapEase = 1.f - (1.f - u) * (1.f - u) * (1.f - u);
             }
         }
+        const bool musicMotionAllowed =
+            frame.activity && frame.activity->animation && !frame.activity->persistent.reducedMotion;
+        if (!musicMotionAllowed) swapEase = 1.f;
         const float inDy = (1.f - swapEase) * 14.f;
         const float outDy = -swapEase * 14.f;
         const float inAlpha = swapEase;
@@ -5176,6 +5192,7 @@ struct Renderer::Resources {
             auto marqueeX = [&](unsigned idx) -> float {
                 float wText = measure(idx);
                 if (wText <= availW) return titleX + (availW - wText) * 0.5f;
+                if (!musicMotionAllowed) return titleX;
                 float overflow = wText - availW + 6.f;
                 constexpr float speed = 34.f;
                 constexpr float pause = 0.85f;
@@ -5222,10 +5239,14 @@ struct Renderer::Resources {
         if (expanded < 1) {
             constexpr float heights[]{8, 15, 20, 13, 7}, frequencies[]{175, 142, 128, 156, 188},
                 phases[]{0, 1.15f, 2.35f, 3.6f, 4.8f};
+            const bool animateEq = frame.playing && musicMotionAllowed;
             ink->SetColor(ColorF(0xf2c75c));
             for (int index = 0; index < 5; ++index) {
-                float wave = 0.65f + 0.35f * std::sin(frame.age * 1000 / frequencies[index] + phases[index]);
-                float height = std::max(3.2f, heights[index] * (frame.playing ? 0.28f + 0.65f * wave : 0.34f));
+                float wave = animateEq
+                                 ? (0.65f + 0.35f * std::sin(frame.age * 1000 / frequencies[index] + phases[index]))
+                                 : 0.65f;
+                float height = std::max(3.2f, heights[index] *
+                                                  (animateEq ? 0.28f + 0.65f * wave : (frame.playing ? 0.52f : 0.34f)));
                 pill(frame.width - 28 + index * 3.6f, center - height / 2, 2.2f, height, 1 - expanded);
             }
             ink->SetColor(ColorF(ColorF::White));

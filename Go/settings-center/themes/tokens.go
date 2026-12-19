@@ -3,6 +3,123 @@
 // 4pt 间距网格、圆角与字阶约束。页面与组件只消费此处令牌，禁止散落硬编码色值。
 package themes
 
+import (
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+//go:embed tokens60.json
+var tokens60JSON []byte
+
+type alphaColorJSON struct {
+	RGB   string  `json:"rgb"`
+	Alpha float64 `json:"alpha"`
+}
+
+type palette60JSON struct {
+	BgSidebar         string         `json:"bgSidebar"`
+	BgCanvas          string         `json:"bgCanvas"`
+	BgSurface         string         `json:"bgSurface"`
+	BorderSurface     alphaColorJSON `json:"borderSurface"`
+	ShadowSurface     alphaColorJSON `json:"shadowSurface"`
+	HasSurfaceShadow  bool           `json:"hasSurfaceShadow"`
+	BgInset           string         `json:"bgInset"`
+	BgControl         string         `json:"bgControl"`
+	BgControlSelected string         `json:"bgControlSelected"`
+	ShadowSelected    alphaColorJSON `json:"shadowSelected"`
+	HasSelectedShadow bool           `json:"hasSelectedShadow"`
+	BgRowHover        alphaColorJSON `json:"bgRowHover"`
+	BgRowActive       alphaColorJSON `json:"bgRowActive"`
+	Divider           alphaColorJSON `json:"divider"`
+	SwitchTrackOff    string         `json:"switchTrackOff"`
+	TextPrimary       string         `json:"textPrimary"`
+	TextSecondary     string         `json:"textSecondary"`
+	TextTertiary      string         `json:"textTertiary"`
+	Accent            string         `json:"accent"`
+	AccentTextOn      string         `json:"accentTextOn"`
+	SemFocus          string         `json:"semFocus"`
+	SemWater          string         `json:"semWater"`
+	SemHealth         string         `json:"semHealth"`
+	SemWarning        string         `json:"semWarning"`
+	SemCritical       string         `json:"semCritical"`
+	SemMusic          string         `json:"semMusic"`
+}
+
+type tokens60SpecJSON struct {
+	MinFontSize60  float32 `json:"minFontSize60"`
+	CJKMaxWeight60 int     `json:"cjkMaxWeight60"`
+	Fonts          struct {
+		UIStack []string `json:"uiStack"`
+	} `json:"fonts"`
+	Light palette60JSON `json:"light"`
+	Dark  palette60JSON `json:"dark"`
+}
+
+var (
+	lightTokens60 Palette60
+	darkTokens60  Palette60
+	uiFontStack60 []string
+)
+
+func mustHexRGB(raw string) uint32 {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil || len(s) != 6 {
+		panic(fmt.Sprintf("invalid tokens60 hex color %q", raw))
+	}
+	return uint32(v)
+}
+
+func decodePalette60(dark bool, src palette60JSON) Palette60 {
+	return Palette60{
+		Dark:              dark,
+		BgSidebar:         mustHexRGB(src.BgSidebar),
+		BgCanvas:          mustHexRGB(src.BgCanvas),
+		BgSurface:         mustHexRGB(src.BgSurface),
+		BorderSurface:     AlphaColor60{RGB: mustHexRGB(src.BorderSurface.RGB), Alpha: src.BorderSurface.Alpha},
+		ShadowSurface:     AlphaColor60{RGB: mustHexRGB(src.ShadowSurface.RGB), Alpha: src.ShadowSurface.Alpha},
+		HasSurfaceShadow:  src.HasSurfaceShadow,
+		BgInset:           mustHexRGB(src.BgInset),
+		BgControl:         mustHexRGB(src.BgControl),
+		BgControlSelected: mustHexRGB(src.BgControlSelected),
+		ShadowSelected:    AlphaColor60{RGB: mustHexRGB(src.ShadowSelected.RGB), Alpha: src.ShadowSelected.Alpha},
+		HasSelectedShadow: src.HasSelectedShadow,
+		BgRowHover:        AlphaColor60{RGB: mustHexRGB(src.BgRowHover.RGB), Alpha: src.BgRowHover.Alpha},
+		BgRowActive:       AlphaColor60{RGB: mustHexRGB(src.BgRowActive.RGB), Alpha: src.BgRowActive.Alpha},
+		Divider:           AlphaColor60{RGB: mustHexRGB(src.Divider.RGB), Alpha: src.Divider.Alpha},
+		SwitchTrackOff:    mustHexRGB(src.SwitchTrackOff),
+		TextPrimary:       mustHexRGB(src.TextPrimary),
+		TextSecondary:     mustHexRGB(src.TextSecondary),
+		TextTertiary:      mustHexRGB(src.TextTertiary),
+		Accent:            mustHexRGB(src.Accent),
+		AccentTextOn:      mustHexRGB(src.AccentTextOn),
+		SemFocus:          mustHexRGB(src.SemFocus),
+		SemWater:          mustHexRGB(src.SemWater),
+		SemHealth:         mustHexRGB(src.SemHealth),
+		SemWarning:        mustHexRGB(src.SemWarning),
+		SemCritical:       mustHexRGB(src.SemCritical),
+		SemMusic:          mustHexRGB(src.SemMusic),
+	}
+}
+
+func init() {
+	var spec tokens60SpecJSON
+	if err := json.Unmarshal(tokens60JSON, &spec); err != nil {
+		panic(fmt.Sprintf("decode tokens60.json: %v", err))
+	}
+	lightTokens60 = decodePalette60(false, spec.Light)
+	darkTokens60 = decodePalette60(true, spec.Dark)
+	uiFontStack60 = append([]string(nil), spec.Fonts.UIStack...)
+}
+
+// UIFontStack60 returns a copy of the shared UI font fallback list from tokens60.json.
+func UIFontStack60() []string {
+	return append([]string(nil), uiFontStack60...)
+}
+
 // AlphaColor60 表示携带透明度的 RGB 色彩令牌。
 type AlphaColor60 struct {
 	RGB   uint32
@@ -66,68 +183,12 @@ const (
 	CJKMaxWeight60 int     = 600
 )
 
-// Tokens60 返回指定主题（浅色或暗色）对应的权威设计令牌集合。
+// Tokens60 返回指定主题（浅色或暗色）对应的权威设计令牌集合（来自嵌入的 tokens60.json）。
 func Tokens60(dark bool) Palette60 {
 	if dark {
-		return Palette60{
-			Dark:              true,
-			BgSidebar:         0x121316,
-			BgCanvas:          0x0E0F11,
-			BgSurface:         0x1A1B1F,
-			BorderSurface:     AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.45},
-			ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0},
-			HasSurfaceShadow:  false,
-			BgInset:           0x232429,
-			BgControl:         0x656973,
-			BgControlSelected: 0x121316,
-			ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0},
-			HasSelectedShadow: false,
-			BgRowHover:        AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.06},
-			BgRowActive:       AlphaColor60{RGB: 0x52A8FF, Alpha: 0.14},
-			Divider:           AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.45},
-			SwitchTrackOff:    0x7A7E89,
-			TextPrimary:       0xF7F8FA,
-			TextSecondary:     0xECEDF0,
-			TextTertiary:      0x9A9EA8,
-			Accent:            0x52A8FF,
-			AccentTextOn:      0x0B0F17,
-			SemFocus:          0x9E9CFF,
-			SemWater:          0x78D8FF,
-			SemHealth:         0x5EE07E,
-			SemWarning:        0xFFB640,
-			SemCritical:       0xFF7B73,
-			SemMusic:          0xFFE0A8,
-		}
+		return darkTokens60
 	}
-	return Palette60{
-		Dark:              false,
-		BgSidebar:         0xECEEF2,
-		BgCanvas:          0xF5F6F8,
-		BgSurface:         0xFFFFFF,
-		BorderSurface:     AlphaColor60{RGB: 0x0F172A, Alpha: 0.56},
-		ShadowSurface:     AlphaColor60{RGB: 0x0F172A, Alpha: 0.04},
-		HasSurfaceShadow:  true,
-		BgInset:           0xF3F4F7,
-		BgControl:         0x8D929C,
-		BgControlSelected: 0xFFFFFF,
-		ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0.08},
-		HasSelectedShadow: true,
-		BgRowHover:        AlphaColor60{RGB: 0x0F172A, Alpha: 0.06},
-		BgRowActive:       AlphaColor60{RGB: 0x0060CC, Alpha: 0.08},
-		Divider:           AlphaColor60{RGB: 0x0F172A, Alpha: 0.56},
-		SwitchTrackOff:    0x767A84,
-		TextPrimary:       0x14171F,
-		TextSecondary:     0x23262E,
-		TextTertiary:      0x595D66,
-		Accent:            0x0060CC,
-		AccentTextOn:      0xFFFFFF,
-		SemFocus:          0x4B46C8,
-		SemWater:          0x006794,
-		SemHealth:         0x137333,
-		SemWarning:        0x9B4400,
-		SemCritical:       0xB91620,
-		SemMusic:          0x7E5300,
-	}
+	return lightTokens60
 }
 
 // HighContrastTokens60 返回高对比度模式下的静态设计令牌集合（文本 >= 7.0:1，边界与控件 >= 4.5:1，无阴影与透明）。

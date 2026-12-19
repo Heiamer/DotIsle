@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"dotisle/settings/island"
+	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -1454,11 +1455,13 @@ func (a *App) dialogField(c *ui.Context, p *Palette, x, y, w float32, label stri
 }
 
 func (a *App) dialogFieldInput(c *ui.Context, p *Palette, x, y, w float32, label string, value *string, max int, password, disabled bool) {
-	s := &p.Scheme
-	field := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(dialogFieldHeight)
-	surfaceStyle(&field, p, s.Container, FieldRadius)
-	input := ui.TextInputBase(c, value).Absolute().Left(x + 14).Top(y + 26).
-		Width(w - 28).Height(36).Font(UIFont).FontSize(14).TextColor(Col(s.OnSurface)).MaxLength(max).Label(label)
+	t := theme60(p)
+	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(dialogFieldHeight).
+		Radius(themes.RadiusControl60).Background(Col(t.inset)).
+		Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
+	input := ui.TextInputBase(c, value).Absolute().Left(x+14).Top(y+26).
+		Width(w-28).Height(36).Font(UIFont).FontSize(14).TextColor(Col(t.text)).
+		Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).MaxLength(max).Label(label)
 	if password {
 		input.Password()
 	}
@@ -1468,8 +1471,8 @@ func (a *App) dialogFieldInput(c *ui.Context, p *Palette, x, y, w float32, label
 	// Built on every frame, transparent while unfocused: inserting this box on
 	// focus shifted the identity of the panel's later children and dropped the
 	// press already bound to the dialog's buttons (kit.go FieldOutline).
-	FieldOutline(c, x, y, w, dialogFieldHeight, 12, input.Focused(), s.Primary)
-	Label(c, label, x+14, y+8, 12, s.OnSurfaceVariant, true, w-28)
+	FieldOutline(c, x, y, w, dialogFieldHeight, themes.RadiusControl60, input.Focused(), t.blue)
+	label60(c, label, x+14, y+8, 12, t.secondary, 500, w-28)
 }
 
 // templatesDialog is views.rs templates_dialog.

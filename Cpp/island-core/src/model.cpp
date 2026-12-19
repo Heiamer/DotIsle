@@ -218,7 +218,7 @@ static Object defaults() {
         "HiddenDisplay":"Strip","EdgeHoverRevealEnabled":false,"CapsuleCornerRadius":21,"AutoStart":false,
         "MusicClickOpenApp":false,"TranslationButton":true,"TimerMonoDigits":true,"NotificationClickOpenApp":true,
         "IslandResidentShowSystem":false,"IslandResidentShowDevices":false,
-        "ReduceMotionEnabled":false,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#A9E6CD",
+        "ReduceMotionEnabled":false,"AlertAutoDismissEnabled":true,"AlertTimingMultiplier":1.0,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#A9E6CD",
         "IslandColorSource":"Content","IslandDynamicSeedColor":"#A9E6CD","IslandFontFamily":"",
         "CoverBackground":false,"ExpandedMonetEnabled":true,"LyricColorFromCover":true,"ExpandedCoverOverlay":false,
         "ClassicCapsuleMaterial":"SmokedCrystal","IslandMaterial":"SmokedCrystal","MiniMaterial":"SmokedCrystal","MiniExpandedMaterial":"SmokedCrystal","PopupMaterial":"SmokedCrystal",
@@ -334,6 +334,9 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
                 double capRadius = config.GetNamedNumber(L"CapsuleCornerRadius", 21.);
                 config.SetNamedValue(L"CapsuleCornerRadius",
                                      num(capRadius <= 0 ? 21. : std::clamp(capRadius, 8., 32.)));
+                config.SetNamedValue(
+                    L"AlertTimingMultiplier",
+                    num(a11y::clampTimingMultiplier(config.GetNamedNumber(L"AlertTimingMultiplier", 1.0))));
                 try {
                     validateLayout(config.GetNamedObject(L"MusicCustomLayout"));
                 } catch (...) {
@@ -870,6 +873,10 @@ bool Model::configure(View command, const Object& value) {
             require(data.GetNumber() >= 140 && data.GetNumber() <= 480, L"胶囊宽度须在 140 和 480 之间");
         else if (key == L"OffsetMilliseconds")
             require(std::abs(data.GetNumber()) <= 5000, L"偏移量过大");
+        else if (key == L"AlertTimingMultiplier")
+            require(data.GetNumber() >= a11y::TimingConfig::kMinMultiplier &&
+                        data.GetNumber() <= a11y::TimingConfig::kMaxMultiplier,
+                    L"提示停留倍率须在 1 到 10 之间");
         if (!motion) next.SetNamedValue(key, data);
         auto layout = next.GetNamedObject(L"MusicCustomLayout");
         constexpr std::pair<View, View> styles[]{{L"TransportTheme", L"transportTheme"},
@@ -897,13 +904,13 @@ bool Model::configure(View command, const Object& value) {
     if (!directory.empty()) saveJson(directory / L"settings.json", next);
     if (noticeKind == L"osdPreview" &&
         field(config, L"SystemStateHintPlacement") != field(next, L"SystemStateHintPlacement"))
-        noticeUntil = 0;
+        noticeTimer.cancel();
     auto setting = field(value, L"key");
     if ((setting.starts_with(L"Notification") && !setting.starts_with(L"NotificationHistory")) ||
         next.GetNamedBoolean(L"NotificationsEnabled") != config.GetNamedBoolean(L"NotificationsEnabled") ||
         next.GetNamedBoolean(L"PauseNotifications") != config.GetNamedBoolean(L"PauseNotifications")) {
         notifications.stop();
-        if (noticeKind == L"notice" || noticeKind == L"notificationPreview") noticeUntil = 0;
+        if (noticeKind == L"notice" || noticeKind == L"notificationPreview") noticeTimer.cancel();
     }
     if (setting == L"DeviceRemindersEnabled" || setting == L"TodoRemindersEnabled" ||
         setting == L"NotificationsEnabled")
@@ -921,9 +928,17 @@ bool Model::configure(View command, const Object& value) {
         deviceAlerts.clear();
         deviceMonitoring = false;
         telemetry.notifyDevicesReset();
-        if (notice.device != DeviceKind::none) noticeUntil = 0;
+        if (notice.device != DeviceKind::none) noticeTimer.cancel();
     }
     config = next;
+    {
+        const auto timing = timingConfig();
+        const ULONGLONG now = GetTickCount64();
+        server.alertAutoDismiss.store(timing.autoDismiss, std::memory_order_release);
+        server.alertTimingMultiplier.store(timing.multiplier, std::memory_order_release);
+        noticeTimer.updateConfig(now, timing);
+        extensionFeedbackTimer.updateConfig(now, timing);
+    }
     if (field(value, L"key") == L"SettingsTheme") {
         resolveSettingsDark(GetTickCount64(), true);
     }
@@ -935,16 +950,16 @@ bool Model::configure(View command, const Object& value) {
         notifications.prune(integer(config, L"NotificationHistoryDays", 7, 1, 30));
     if (resetRules) {
         automation.stop();
-        if (noticeKind == L"rule") noticeUntil = 0;
+        if (noticeKind == L"rule") noticeTimer.cancel();
     }
     if (!config.GetNamedBoolean(L"FocusPauseOnLock")) resume = nullptr;
     if (!config.GetNamedBoolean(L"SystemStateHintsEnabled") || config.GetNamedBoolean(L"PauseNotifications")) {
-        if (noticeKind == L"osdPreview") noticeUntil = 0;
+        if (noticeKind == L"osdPreview") noticeTimer.cancel();
         micState.reset();
         touchpadState.reset();
     }
     telemetry.updateConfig(buildTelemetryConfig());
-    if (config.GetNamedBoolean(L"PauseNotifications") && noticeKind == L"notificationPreview") noticeUntil = 0;
+    if (config.GetNamedBoolean(L"PauseNotifications") && noticeKind == L"notificationPreview") noticeTimer.cancel();
     return true;
 }
 
@@ -1072,6 +1087,13 @@ Text Model::weatherCity() const {
     return {};
 }
 
+a11y::TimingConfig Model::timingConfig() const {
+    return a11y::TimingConfig{
+        .autoDismiss = config.GetNamedBoolean(L"AlertAutoDismissEnabled", true),
+        .multiplier = a11y::clampTimingMultiplier(config.GetNamedNumber(L"AlertTimingMultiplier", 1.0)),
+    };
+}
+
 void Model::applyClipboardPolicy() {
     ClipboardPolicy policy;
     policy.enabled = config.GetNamedBoolean(L"ClipboardEnabled", true);
@@ -1131,11 +1153,16 @@ void Model::drainClipboardCaptured() {
 }
 
 void Model::publish(bool animate) {
+    {
+        const auto timing = timingConfig();
+        server.alertAutoDismiss.store(timing.autoDismiss, std::memory_order_release);
+        server.alertTimingMultiplier.store(timing.multiplier, std::memory_order_release);
+    }
     if (!allowAlerts()) {
         sounds.poll(false);
         deliveries.clear();
         presenting = 0;
-        noticeUntil = 0;
+        noticeTimer.cancel();
     }
     Activity next, todo;
     next.unreadNotificationCount = notifications.unreadCount();
@@ -1389,12 +1416,17 @@ void Model::publish(bool animate) {
             next.detail = tasks.today;
         }
     }
+    const ULONGLONG publishNow = GetTickCount64();
+    const bool alertPausedNow = server.alertPaused.load(std::memory_order_acquire);
+    extensionFeedbackTimer.setPaused(publishNow, alertPausedNow);
     if (!practice.active && extensions.present(selected, next) && selected == extensionFeedbackId &&
-        extensionFeedbackUntil)
+        extensionFeedbackTimer.active() && !extensionFeedbackTimer.expired(publishNow))
         next.extensionFeedback = extensionFeedback;
-    if (!enabled || server.manual || server.fullscreen || server.locked || GetTickCount64() >= noticeUntil) {
+    noticeTimer.setPaused(publishNow, alertPausedNow);
+    if (!enabled || server.manual || server.fullscreen || server.locked || !noticeTimer.active() ||
+        noticeTimer.expired(publishNow)) {
         noticeKind.clear();
-        noticeUntil = 0;
+        noticeTimer.cancel();
     }
     bool bottom = noticeKind == L"osdPreview" && field(config, L"SystemStateHintPlacement") == L"Bottom";
     if (bottom) animate = false;
@@ -1513,7 +1545,12 @@ void Model::publish(bool animate) {
     next.floating = config.GetNamedBoolean(L"Floating");
     next.swipe = config.GetNamedBoolean(L"SwipeActivities");
     next.topFraction = std::clamp(config.GetNamedNumber(L"TopFraction"), 0., 1.);
-    next.animation = config.GetNamedBoolean(L"Animation") && !config.GetNamedBoolean(L"ReduceMotionEnabled");
+    next.animation = a11y::isMotionAllowed(a11y::MotionInputs{
+        .animationEnabled = config.GetNamedBoolean(L"Animation", true),
+        .reduceMotionEnabled = config.GetNamedBoolean(L"ReduceMotionEnabled", false),
+        .persistentReducedMotion = next.persistent.reducedMotion,
+        .systemClientAreaAnimation = a11y::systemClientAreaAnimation(),
+    });
     next.hideFullscreen = config.GetNamedBoolean(L"HideIslandWhenFullscreen");
     next.hoverExpand = config.GetNamedBoolean(L"HoverExpand");
     next.clickAnywhere = config.GetNamedBoolean(L"ClickAnywhereExpand");
@@ -1848,7 +1885,7 @@ uint64_t Model::computeStateFingerprint() const {
     mixDouble(pendingId);
     mix(pendingAction ? 1 : 0);
     mixStr(noticeKind);
-    mix(noticeUntil != 0 ? 1 : 0);
+    mix(noticeTimer.active() ? 1 : 0);
     mix(mutedCues);
     mix(static_cast<uint64_t>(hydrationDrankMl));
     mixStr(hydrationDate);
@@ -2316,7 +2353,7 @@ void Model::preview(View command, const Object& value) {
     card.detail = L"模拟提示";
     notice = std::move(card);
     noticeKind = command;
-    noticeUntil = GetTickCount64() + 3000;
+    noticeTimer.start(GetTickCount64(), 3000, timingConfig(), server.alertPaused.load(std::memory_order_acquire));
 }
 
 void Model::dispatch(View command, const IJsonValue& payload, const Object& response) {
@@ -2529,7 +2566,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
     if (command == L"appRuleSave" || command == L"appRuleAction" || command == L"appRuleClearUsage") {
         automation.operate(command, value, response);
         if (noticeKind == L"rule" && (notice.id == field(value, L"id") || command == L"appRuleClearUsage"))
-            noticeUntil = 0;
+            noticeTimer.cancel();
     } else if (command == L"quickReminderPreview" || command == L"quickReminderCommit") {
         tasks.quick(command, value, response);
         if (command == L"quickReminderPreview") return;
@@ -2675,7 +2712,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         SetEvent(server.wake.value);
         return;
     } else if (command == L"dismissNotice") {
-        noticeUntil = 0;
+        noticeTimer.cancel();
         noticeKind.clear();
     } else if (command == L"synchronize") {
         refreshDisplays();
@@ -2950,7 +2987,8 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             notice.value = code;
             notice.detail = L"邮箱验证码 · 点击复制";
             noticeKind = L"notice";
-            noticeUntil = GetTickCount64() + 8000;
+            noticeTimer.start(GetTickCount64(), 8000, timingConfig(),
+                              server.alertPaused.load(std::memory_order_acquire));
             track(L"notice", notice);
         }
     } else if (command == L"widgetAdd" || command == L"widgetUpdate" || command == L"widgetRemove" ||
@@ -3441,7 +3479,8 @@ void Model::input() {
                 value.SetNamedValue(L"on", flag(event.id == L"on"));
                 preview(L"osdPreview", value);
                 notice.detail = L"系统状态";
-                noticeUntil = GetTickCount64() + 2500;
+                noticeTimer.start(GetTickCount64(), 2500, timingConfig(),
+                                  server.alertPaused.load(std::memory_order_acquire));
                 publish(true);
             } else if (event.command == L"devicesReset") {
                 deviceAlerts.clear();
@@ -3471,7 +3510,7 @@ void Model::input() {
                         if (pending.sequence == activeNoticeDeliverySeq) pending.unread = false;
                     }
                 }
-                noticeUntil = 0;
+                noticeTimer.cancel();
                 noticeKind.clear();
                 activeNoticeHistoryId.clear();
                 activeNoticeDeliverySeq = 0;
@@ -3533,7 +3572,8 @@ void Model::input() {
                     extensionFeedback = L"插件操作失败";
                 }
                 extensionFeedbackId = L"plugin:" + event.id.substr(0, separator);
-                extensionFeedbackUntil = GetTickCount64() + 2600;
+                extensionFeedbackTimer.start(GetTickCount64(), 2600, timingConfig(),
+                                             server.alertPaused.load(std::memory_order_acquire));
                 publish(false);
                 SetEvent(server.wake.value);
             } else if (event.command == L"islandCycle")
@@ -3571,7 +3611,8 @@ void Model::input() {
                     extensionFeedback = L"选项操作失败";
                 }
                 extensionFeedbackId = L"api:" + event.id.substr(0, separator);
-                extensionFeedbackUntil = GetTickCount64() + 2600;
+                extensionFeedbackTimer.start(GetTickCount64(), 2600, timingConfig(),
+                                             server.alertPaused.load(std::memory_order_acquire));
                 publish(false);
                 SetEvent(server.wake.value);
             } else if (event.command == L"apiDisplayOpen") {
@@ -3828,14 +3869,18 @@ void Model::startShelfTransfer(std::vector<std::wstring> paths, Text targetFolde
 }
 
 DWORD Model::delay() const {
-    return std::min<DWORD>(sounds.active() ? 50 : running || noticeUntil ? 100 : 1000, notifications.delay());
+    const bool activeCountdown = (noticeTimer.active() && noticeTimer.autoDismissEnabled() && !noticeTimer.paused()) ||
+                                 (extensionFeedbackTimer.active() && extensionFeedbackTimer.autoDismissEnabled() &&
+                                  !extensionFeedbackTimer.paused());
+    return std::min<DWORD>(sounds.active() ? 50 : running || activeCountdown ? 100 : 1000, notifications.delay());
 }
 
 void Model::tick() {
     pollShelfTransfer();
     auto tickTime = GetTickCount64();
-    bool feedbackExpired = extensionFeedbackUntil && tickTime >= extensionFeedbackUntil;
-    if (feedbackExpired) extensionFeedbackUntil = 0;
+    const bool alertPausedNow = server.alertPaused.load(std::memory_order_acquire);
+    const bool feedbackExpired = extensionFeedbackTimer.tick(tickTime, alertPausedNow);
+    if (feedbackExpired) extensionFeedback.clear();
 
     telemetry.updateConfig(buildTelemetryConfig());
     auto telemetryEvents = telemetry.drainEvents();
@@ -3917,7 +3962,7 @@ void Model::tick() {
             changed = true;
         }
     }
-    if (allow && !noticeUntil && !transitions.empty()) {
+    if (allow && !noticeTimer.active() && !transitions.empty()) {
         auto found =
             std::ranges::find_if(transitions, [&](const auto& item) { return selected == L"timer:" + item.id; });
         const auto& card = found == transitions.end() ? transitions.front() : *found;
@@ -3937,28 +3982,29 @@ void Model::tick() {
     } catch (...) {
         error = L"应用提醒写入失败";
     }
-    if (allow && !phase && !noticeUntil && !automation.alerts.empty()) {
+    const auto timing = timingConfig();
+    if (allow && !phase && !noticeTimer.active() && !automation.alerts.empty()) {
         notice = std::move(automation.alerts.front());
         automation.alerts.pop_front();
         noticeKind = L"rule";
         track(L"automation", notice);
-        noticeUntil = now + 6500;
+        noticeTimer.start(now, 6500, timing, alertPausedNow);
         changed = true;
     }
-    if (allow && !phase && !noticeUntil && !deviceAlerts.empty()) {
+    if (allow && !phase && !noticeTimer.active() && !deviceAlerts.empty()) {
         notice = std::move(deviceAlerts.front());
         deviceAlerts.pop_front();
         noticeKind = L"device";
-        noticeUntil = now + 3000;
+        noticeTimer.start(now, 3000, timing, alertPausedNow);
         track(L"device", notice);
         changed = true;
     }
-    if (allow && !phase && !noticeUntil && !notifications.queue.empty()) {
+    if (allow && !phase && !noticeTimer.active() && !notifications.queue.empty()) {
         notice = std::move(notifications.queue.front());
         notifications.queue.pop_front();
         notice.value = tasks.now;
         noticeKind = L"notice";
-        noticeUntil = now + 5000;
+        noticeTimer.start(now, 5000, timing, alertPausedNow);
         activeNoticeInteracted = false;
         activeNoticeHistoryId.clear();
         track(L"notice", notice, true);
@@ -3977,7 +4023,7 @@ void Model::tick() {
             notice.value = isMic ? (activeState ? L"已静音" : L"未静音") : (activeState ? L"已开启" : L"已关闭");
             notice.detail = L"系统状态";
             noticeKind = L"osdPreview";
-            noticeUntil = now + 2500;
+            noticeTimer.start(now, 2500, timing, alertPausedNow);
             changed = true;
         }
     }
@@ -3989,7 +4035,8 @@ void Model::tick() {
             error = L"活动数据写入失败";
         }
     }
-    if (now >= nextReminder && config.GetNamedBoolean(L"TodoRemindersEnabled") && allow && !phase && !noticeUntil) {
+    if (now >= nextReminder && config.GetNamedBoolean(L"TodoRemindersEnabled") && allow && !phase &&
+        !noticeTimer.active()) {
         nextReminder = now + 10000;
         try {
             auto due = tasks.poll();
@@ -4003,7 +4050,7 @@ void Model::tick() {
                 } else {
                     tasks.present(notice, due);
                     noticeKind = L"todo";
-                    noticeUntil = now + 8000;
+                    noticeTimer.start(now, 8000, timing, alertPausedNow);
                 }
                 changed = true;
             }
@@ -4011,7 +4058,9 @@ void Model::tick() {
             error = L"待办提醒写入失败";
         }
     }
-    if (changed || minute || (noticeUntil && now >= noticeUntil) || (running && now - lastPaint >= 1000)) {
+    const bool noticeExpired = noticeTimer.tick(now, alertPausedNow);
+    if (noticeExpired) noticeKind.clear();
+    if (changed || minute || noticeExpired || (running && now - lastPaint >= 1000)) {
         lastPaint = now;
         publish(changed);
         if (running || phase) SetEvent(server.wake.value);

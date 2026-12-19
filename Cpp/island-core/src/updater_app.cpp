@@ -1,6 +1,7 @@
 // 独立纯 C++23 点屿更新器（DotIsle.Updater.exe）：
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
+#include "a11y_policy.h"
 #include "uia_focus.h"
 #include <windows.h>
 #include <windowsx.h>
@@ -16,7 +17,11 @@
 #include <tlhelp32.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "bcrypt_hash.h"
+#include "layered_window.h"
+#include "tokens60.h"
 #include "squircle.h"
+#include "utf8_util.h"
 #include "updater_ui.h"
 #include <algorithm>
 #include <array>
@@ -38,6 +43,10 @@
 #include <vector>
 
 namespace {
+using island::presentLayered;
+using island::sha256File;
+using island::utf8ToWide;
+using island::wideToUtf8;
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
 namespace ui = dotisle::updater_ui;
@@ -45,6 +54,13 @@ namespace ui = dotisle::updater_ui;
 constexpr float kPi = 3.14159265358979323846f;
 constexpr UINT kWmSyncMode = WM_APP + 1;
 constexpr UINT kMsgTextScaleChanged = WM_APP + 42;
+
+bool isSystemLightTheme() {
+    DWORD val = 1, sz = sizeof(val);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                 L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &val, &sz);
+    return val != 0;
+}
 
 enum class RecoveryAction {
     none = 0,
@@ -75,7 +91,11 @@ struct AppCtx {
     island::accessible::HighContrastPalette hc{};
     ui::UpdaterLayout layout = ui::computeLayout(false);
     std::atomic<bool> quit{false};
+    std::atomic<bool> interactiveDismiss{false};
     std::atomic<bool> textScaleDirty{false};
+    bool animationEnabled = true;
+    bool reduceMotionEnabled = false;
+    island::a11y::TimingConfig timing{};
     ULONGLONG startMs = 0;
     float dpiScale = 1.f;
     float textScale = 1.f;
@@ -90,6 +110,30 @@ struct AppCtx {
     bool trackingMouse = false;
     island::a11y::SurfaceUiaHost uia;
 };
+
+island::a11y::ParsedSettings loadUpdaterSettings(const fs::path& targetDir) {
+    std::vector<fs::path> candidates;
+    if (!targetDir.empty()) {
+        if (fs::exists(targetDir / L"Portable.json")) {
+            candidates.push_back(targetDir / L"Data" / L"settings.json");
+        }
+        candidates.push_back(targetDir / L"Data" / L"settings.json");
+    }
+    wchar_t appData[32768]{};
+    const DWORD appDataLen = GetEnvironmentVariableW(L"APPDATA", appData, ARRAYSIZE(appData));
+    if (appDataLen > 0 && appDataLen < ARRAYSIZE(appData)) {
+        candidates.push_back(fs::path(appData) / L"DotIsle" / L"V3" / L"settings.json");
+    }
+    for (const auto& path : candidates) {
+        std::error_code ec;
+        if (!fs::exists(path, ec)) continue;
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs) continue;
+        std::string raw((std::istreambuf_iterator<char>(ifs)), {});
+        return island::a11y::parseSettingsJson(raw);
+    }
+    return {};
+}
 
 D2D1_RECT_F toD2D(const ui::RectF& r) {
     return D2D1::RectF(r.left, r.top, r.right, r.bottom);
@@ -162,7 +206,8 @@ void syncWindowInteractivity(AppCtx& ctx) {
     bool wantInteractive = false;
     {
         std::scoped_lock lock(ctx.mu);
-        wantInteractive = ctx.state.failed && !ctx.state.relaunching;
+        wantInteractive =
+            (ctx.state.failed && !ctx.state.relaunching) || ctx.interactiveDismiss.load(std::memory_order_acquire);
     }
     if (wantInteractive == ctx.interactiveApplied) return;
     LONG_PTR exStyle = GetWindowLongPtrW(ctx.hwnd, GWL_EXSTYLE);
@@ -309,8 +354,10 @@ LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         const float dipX = ui::clientPxToDip(GET_X_LPARAM(lParam), ctx->dpiScale);
         const float dipY = ui::clientPxToDip(GET_Y_LPARAM(lParam), ctx->dpiScale);
         ui::UiCommand cmd = ui::UiCommand::none;
+        bool isFailed = false;
         {
             std::scoped_lock lock(ctx->mu);
+            isFailed = ctx->state.failed;
             const auto pressed = ctx->state.pressed;
             ctx->state.pressed = ui::ControlId::none;
             if (pressed != ui::ControlId::none && !ctx->state.relaunching) {
@@ -321,7 +368,12 @@ LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
         }
         if (GetCapture() == hwnd) ReleaseCapture();
-        if (cmd != ui::UiCommand::none) executeUiCommand(*ctx, cmd);
+        if (cmd != ui::UiCommand::none) {
+            executeUiCommand(*ctx, cmd);
+        } else if (!isFailed && ctx->interactiveDismiss.load(std::memory_order_acquire)) {
+            ctx->quit.store(true, std::memory_order_release);
+            ctx->cv.notify_all();
+        }
         return 0;
     }
     case WM_CAPTURECHANGED: {
@@ -330,6 +382,18 @@ LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
     }
     case WM_KEYDOWN: {
+        if (ctx->interactiveDismiss.load(std::memory_order_acquire) && (wParam == VK_ESCAPE || wParam == VK_RETURN)) {
+            bool isFailed = false;
+            {
+                std::scoped_lock lock(ctx->mu);
+                isFailed = ctx->state.failed;
+            }
+            if (!isFailed) {
+                ctx->quit.store(true, std::memory_order_release);
+                ctx->cv.notify_all();
+                return 0;
+            }
+        }
         ui::KeyCode key = ui::KeyCode::none;
         switch (wParam) {
         case VK_ESCAPE:
@@ -392,6 +456,8 @@ LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
     }
     case WM_SETTINGCHANGE:
+        island::a11y::refreshSystemClientAreaAnimation();
+        [[fallthrough]];
     case WM_SYSCOLORCHANGE: {
         auto nextHc = island::accessible::queryHighContrast();
         {
@@ -438,82 +504,6 @@ float cometTravel(float phase) {
     return 0.5f - 0.5f * std::cos(kPi * tri);
 }
 
-std::wstring sha256File(const fs::path& file) {
-    std::ifstream ifs(file, std::ios::binary);
-    if (!ifs) return {};
-    BCRYPT_ALG_HANDLE alg{};
-    BCRYPT_HASH_HANDLE hash{};
-    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) return {};
-    if (!BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0))) {
-        BCryptCloseAlgorithmProvider(alg, 0);
-        return {};
-    }
-    std::vector<unsigned char> buf(64 * 1024);
-    while (ifs) {
-        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-        auto n = ifs.gcount();
-        if (n > 0) BCryptHashData(hash, buf.data(), static_cast<ULONG>(n), 0);
-    }
-    std::array<BYTE, 32> digest{};
-    bool ok = BCRYPT_SUCCESS(BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0));
-    BCryptDestroyHash(hash);
-    BCryptCloseAlgorithmProvider(alg, 0);
-    if (!ok) return {};
-    std::wstring hex;
-    for (auto b : digest)
-        hex += std::format(L"{:02x}", b);
-    return hex;
-}
-
-void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra) {
-    if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return;
-    struct ScreenDcGuard {
-        HDC dc;
-        ~ScreenDcGuard() {
-            if (dc) ReleaseDC(nullptr, dc);
-        }
-    } screenGuard{screenDc};
-
-    HDC memDc = CreateCompatibleDC(screenDc);
-    if (!memDc) return;
-    struct MemDcGuard {
-        HDC dc;
-        ~MemDcGuard() {
-            if (dc) DeleteDC(dc);
-        }
-    } memGuard{memDc};
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = static_cast<LONG>(w);
-    bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!dib) return;
-    struct DibGuard {
-        HBITMAP bmp;
-        ~DibGuard() {
-            if (bmp) DeleteObject(bmp);
-        }
-    } dibGuard{dib};
-
-    if (bits) {
-        std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-        HGDIOBJ old = SelectObject(memDc, dib);
-        POINT ptDst{x, y};
-        SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
-        POINT ptSrc{0, 0};
-        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
-        SelectObject(memDc, old);
-    }
-}
-
 void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw, AppCtx& ctx,
                  std::vector<uint8_t>& pixels) {
     UiState s;
@@ -527,11 +517,15 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     const float timeMs = static_cast<float>(GetTickCount64() - ctx.startMs);
     const float ts = island::clampTextScale(ctx.textScale);
 
+    const bool light = isSystemLightTheme();
+    const auto& tok = dotisle::tokens60::palette(!light);
+    const wchar_t* uiFont = dotisle::tokens60::resolveFontFamily(dw);
+
     auto makeFmt = [&](float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT al = DWRITE_TEXT_ALIGNMENT_LEADING,
                        bool wrap = false) {
         ComPtr<IDWriteTextFormat> f;
-        dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                             sz * ts, L"zh-CN", &f);
+        dw->CreateTextFormat(uiFont, nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                             dotisle::tokens60::clampFontSize(sz) * ts, L"zh-CN", &f);
         if (f) {
             f->SetTextAlignment(al);
             f->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -574,7 +568,9 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     static constexpr std::wstring_view kHdr = L"软件更新";
     static constexpr std::wstring_view kSvc = L"点屿更新服务";
     std::wstring_view hint =
-        s.failed ? L"原程序已保留 · 按 Esc 重启点屿" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
+        s.failed ? L"原程序已保留 · 按 Esc 重启点屿"
+                 : (s.progress >= 1.f ? (ctx.timing.autoDismiss ? L"已完成，可继续使用" : L"已完成 · 按 Esc 关闭")
+                                      : L"请保持点屿运行");
 
     DWRITE_TEXT_METRICS mVal{}, mHdr{}, mTitle{}, mSub{}, mFootL{}, mFootR{};
     const float valReserve = (!s.failed && !s.value.empty()) ? (72.f * ts) : 0.f;
@@ -639,7 +635,7 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
     ComPtr<ID2D1SolidColorBrush> brush;
-    rt->CreateSolidColorBrush(D2D1::ColorF(0xffffffu, 1.f), &brush);
+    rt->CreateSolidColorBrush(D2D1::ColorF(tok.textPrimary, 1.f), &brush);
 
     rt->BeginDraw();
     rt->Clear(D2D1::ColorF(0, 0.f));
@@ -654,25 +650,27 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         }
     } else {
         // 外缘柔和投影
+        const uint32_t shadowRgb = light ? tok.shadowSurface.rgb : tok.bgCanvas;
+        const float shadowBaseAlpha = light ? 0.06f : 0.10f;
         for (int i = 0; i < 4; ++i) {
             float expand = 2.f + i * 3.5f;
             if (auto sh = makeSquircle(d2d,
                                        D2D1::RectF(card.left - expand, card.top - expand * 0.4f + 4.f,
                                                    card.right + expand, card.bottom + expand + 4.f),
                                        ui::kCardR + expand * 0.5f)) {
-                brush->SetColor(D2D1::ColorF(0x000000u, 0.10f * (4 - i) / 4.f));
+                brush->SetColor(D2D1::ColorF(shadowRgb, shadowBaseAlpha * (4 - i) / 4.f));
                 rt->FillGeometry(sh.Get(), brush.Get());
             }
         }
 
-        // ColorOS 17 玄墨水晶深色四段垂直渐变底
+        // 跟随系统深浅色的 Tokens60 四段垂直渐变底
         {
             ComPtr<ID2D1GradientStopCollection> stops;
             D2D1_GRADIENT_STOP gs[] = {
-                {0.00f, D2D1::ColorF(0x06070au, 0.98f)},
-                {0.35f, D2D1::ColorF(0x0c0e13u, 0.98f)},
-                {0.72f, D2D1::ColorF(0x161922u, 0.98f)},
-                {1.00f, D2D1::ColorF(0x232630u, 0.98f)},
+                {0.00f, D2D1::ColorF(light ? tok.bgSurface : tok.bgCanvas, 0.98f)},
+                {0.35f, D2D1::ColorF(light ? tok.bgSurface : tok.bgSidebar, 0.98f)},
+                {0.72f, D2D1::ColorF(light ? tok.bgCanvas : tok.bgSurface, 0.98f)},
+                {1.00f, D2D1::ColorF(tok.bgInset, 0.98f)},
             };
             if (squircle && SUCCEEDED(rt->CreateGradientStopCollection(gs, ARRAYSIZE(gs), &stops))) {
                 ComPtr<ID2D1LinearGradientBrush> grad;
@@ -684,8 +682,8 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
             }
         }
 
-        // 顶部 1px 中性细玻璃丝光（仿 Rust update_card.rs top_filament）
-        brush->SetColor(D2D1::ColorF(0xffffffu, 0.24f));
+        // 顶部 1px 中性细玻璃丝光
+        brush->SetColor(D2D1::ColorF(light ? tok.borderSurface.rgb : tok.accentTextOn, light ? 0.10f : 0.24f));
         rt->DrawLine(D2D1::Point2F(card.left + 28.f, card.top + 1.2f),
                      D2D1::Point2F(card.right - 28.f, card.top + 1.2f), brush.Get(), 1.f);
     }
@@ -693,22 +691,25 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     // 左侧 44x44 圆角 14px 中性玻璃图标座 + 灵动岛胶囊微标
     const float tx = layout.iconTile.left;
     const float ty = layout.iconTile.top;
-    brush->SetColor(D2D1::ColorF(pal.tileBg, pal.tileBgAlpha));
+    brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.tileBg, pal.tileBgAlpha)
+                                     : D2D1::ColorF(tok.bgControl, light ? 0.92f : 0.72f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, ty, tx + tile, ty + tile), 14.f, 14.f), brush.Get());
-    brush->SetColor(D2D1::ColorF(pal.tileBorder, pal.tileBorderAlpha));
+    brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.tileBorder, pal.tileBorderAlpha)
+                                     : D2D1::ColorF(tok.borderSurface.rgb, light ? 0.12f : 0.16f));
     rt->DrawRoundedRectangle(
         D2D1::RoundedRect(D2D1::RectF(tx + 0.5f, ty + 0.5f, tx + tile - 0.5f, ty + tile - 0.5f), 13.5f, 13.5f),
         brush.Get(), pal.highContrast ? 1.5f : 1.f);
-    brush->SetColor(D2D1::ColorF(pal.tileGlyph, pal.highContrast ? 1.f : 0.96f));
+    brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.tileGlyph, 1.f)
+                                     : D2D1::ColorF(light ? tok.accent : tok.textPrimary, 0.96f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 10.f, ty + 16.f, tx + 34.f, ty + 28.f), 6.f, 6.f),
                              brush.Get());
 
     if (s.failed) {
-        // 错误态珊瑚红警告角标
+        // 错误态警告角标
         const D2D1_POINT_2F dotCenter = D2D1::Point2F(tx + tile - 2.f, ty + 2.f);
-        brush->SetColor(D2D1::ColorF(pal.highContrast ? pal.cardBg : 0x161922u, 1.f));
+        brush->SetColor(D2D1::ColorF(pal.highContrast ? pal.cardBg : tok.bgSurface, 1.f));
         rt->FillEllipse(D2D1::Ellipse(dotCenter, 6.5f, 6.5f), brush.Get());
-        brush->SetColor(D2D1::ColorF(pal.highContrast ? hc.highlightBg : 0xff7b72u, 1.f));
+        brush->SetColor(D2D1::ColorF(pal.highContrast ? hc.highlightBg : tok.semCritical, 1.f));
         rt->FillEllipse(D2D1::Ellipse(dotCenter, 4.5f, 4.5f), brush.Get());
 
         // 右上角关闭按钮（关闭即重启原版点屿）
@@ -723,19 +724,20 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
             brush->SetColor(D2D1::ColorF(hc.border, 1.f));
             rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ccx, ccy), cr, cr), brush.Get(), 1.5f);
         } else if (s.pressed == ui::ControlId::close) {
-            brush->SetColor(D2D1::ColorF(0xffffffu, 0.22f));
+            brush->SetColor(D2D1::ColorF(tok.bgRowHover.rgb, 0.22f));
             rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ccx, ccy), cr, cr), brush.Get());
         } else if (s.hovered == ui::ControlId::close) {
-            brush->SetColor(D2D1::ColorF(0xffffffu, 0.12f));
+            brush->SetColor(D2D1::ColorF(tok.bgRowHover.rgb, 0.12f));
             rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ccx, ccy), cr, cr), brush.Get());
         }
         if (s.focused == ui::ControlId::close) {
             brush->SetColor(
-                D2D1::ColorF(pal.highContrast ? hc.highlightBg : 0xffffffu, pal.highContrast ? 1.f : 0.72f));
+                D2D1::ColorF(pal.highContrast ? hc.highlightBg : tok.accent, pal.highContrast ? 1.f : 0.85f));
             rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ccx, ccy), cr + 2.f, cr + 2.f), brush.Get(), 1.5f);
         }
-        brush->SetColor(D2D1::ColorF(pal.highContrast ? (closeHot ? hc.highlightText : hc.buttonText)
-                                                      : (s.hovered == ui::ControlId::close ? 0xffffffu : 0xc4c7c8u),
+        brush->SetColor(D2D1::ColorF(pal.highContrast
+                                         ? (closeHot ? hc.highlightText : hc.buttonText)
+                                         : (s.hovered == ui::ControlId::close ? tok.textPrimary : tok.textSecondary),
                                      pal.highContrast ? 1.f : 0.95f));
         rt->DrawLine(D2D1::Point2F(ccx - 4.5f, ccy - 4.5f), D2D1::Point2F(ccx + 4.5f, ccy + 4.5f), brush.Get(), 1.5f);
         rt->DrawLine(D2D1::Point2F(ccx + 4.5f, ccy - 4.5f), D2D1::Point2F(ccx - 4.5f, ccy + 4.5f), brush.Get(), 1.5f);
@@ -745,27 +747,30 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     const float textX = card.left + textRelX;
     const float rightEdge = card.right - pad;
     if (lHdr) {
-        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
+        brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.muted, pal.mutedAlpha)
+                                         : D2D1::ColorF(tok.textSecondary, 0.95f));
         rt->DrawTextLayout(D2D1::Point2F(textX, ty + 1.f), lHdr.Get(), brush.Get());
     }
     if (lTitle) {
-        brush->SetColor(D2D1::ColorF(s.failed ? (pal.highContrast ? pal.titleError : 0xff7b72u) : pal.title, 1.f));
+        brush->SetColor(pal.highContrast ? D2D1::ColorF(s.failed ? pal.titleError : pal.title, 1.f)
+                                         : D2D1::ColorF(s.failed ? tok.semCritical : tok.textPrimary, 0.98f));
         rt->DrawTextLayout(D2D1::Point2F(textX, ty + hdrH + 2.f), lTitle.Get(), brush.Get());
     }
     if (lSub) {
-        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
+        brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.muted, pal.mutedAlpha)
+                                         : D2D1::ColorF(tok.textSecondary, 0.92f));
         rt->DrawTextLayout(D2D1::Point2F(textX, ty + hdrH + 2.f + titleH + 6.f), lSub.Get(), brush.Get());
     }
     if (lVal) {
-        brush->SetColor(D2D1::ColorF(pal.title, 1.f));
+        brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.title, 1.f) : D2D1::ColorF(tok.textPrimary, 0.96f));
         const float valW = std::max(40.f, valReserve);
         rt->DrawTextLayout(D2D1::Point2F(rightEdge - valW, ty + 2.f), lVal.Get(), brush.Get());
     }
     if (!s.failed && s.progress >= 1.f) {
         float cx = rightEdge - 14.f, cy = ty + tile * 0.5f;
-        brush->SetColor(D2D1::ColorF(pal.tileBg, pal.highContrast ? 1.f : 0.24f));
+        brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.tileBg, 1.f) : D2D1::ColorF(tok.semHealth, 0.16f));
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 14.f, 14.f), brush.Get());
-        brush->SetColor(D2D1::ColorF(pal.success, 1.f));
+        brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.success, 1.f) : D2D1::ColorF(tok.semHealth, 0.98f));
         rt->DrawLine(D2D1::Point2F(cx - 5.f, cy), D2D1::Point2F(cx - 1.f, cy + 4.f), brush.Get(), 2.2f);
         rt->DrawLine(D2D1::Point2F(cx - 1.f, cy + 4.f), D2D1::Point2F(cx + 6.f, cy - 4.f), brush.Get(), 2.2f);
     }
@@ -775,7 +780,7 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         auto drawFocusRing = [&](const ui::RectF& r) {
             const float radius = r.height() * 0.5f + 2.5f;
             brush->SetColor(
-                D2D1::ColorF(pal.highContrast ? hc.highlightBg : 0xffffffu, pal.highContrast ? 1.f : 0.78f));
+                D2D1::ColorF(pal.highContrast ? hc.highlightBg : tok.accent, pal.highContrast ? 1.f : 0.85f));
             rt->DrawRoundedRectangle(
                 D2D1::RoundedRect(D2D1::RectF(r.left - 2.5f, r.top - 2.5f, r.right + 2.5f, r.bottom + 2.5f), radius,
                                   radius),
@@ -787,10 +792,13 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
             const auto& r = layout.retryBtn;
             const float radius = r.height() * 0.5f;
             if (s.canRetry) {
-                const uint32_t bg = pal.highContrast                      ? hc.highlightBg
-                                    : (s.pressed == ui::ControlId::retry) ? 0xd2d2d6u
-                                    : (s.hovered == ui::ControlId::retry) ? 0xe6e6e8u
-                                                                          : 0xffffffu;
+                const uint32_t primaryBase = light ? tok.accent : tok.textPrimary;
+                const uint32_t primaryInk = light ? tok.accentTextOn : tok.bgCanvas;
+                const uint32_t bg =
+                    pal.highContrast                      ? hc.highlightBg
+                    : (s.pressed == ui::ControlId::retry) ? dotisle::tokens60::mixRgb(primaryBase, tok.bgCanvas, 0.18f)
+                    : (s.hovered == ui::ControlId::retry) ? dotisle::tokens60::mixRgb(primaryBase, tok.bgCanvas, 0.08f)
+                                                          : primaryBase;
                 brush->SetColor(D2D1::ColorF(bg, pal.highContrast ? 1.f : 0.98f));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get());
                 if (pal.highContrast) {
@@ -799,19 +807,20 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
                 }
                 if (s.focused == ui::ControlId::retry) drawFocusRing(r);
                 if (fBtn) {
-                    brush->SetColor(D2D1::ColorF(pal.highContrast ? hc.highlightText : 0x1a1c1cu, 1.f));
+                    brush->SetColor(D2D1::ColorF(pal.highContrast ? hc.highlightText : primaryInk, 1.f));
                     static constexpr std::wstring_view kRetry = L"重试安装";
                     rt->DrawText(kRetry.data(), static_cast<UINT32>(kRetry.size()), fBtn.Get(), toD2D(r), brush.Get());
                 }
             } else {
                 brush->SetColor(
-                    D2D1::ColorF(pal.highContrast ? hc.buttonBg : 0xffffffu, pal.highContrast ? 1.f : 0.07f));
+                    D2D1::ColorF(pal.highContrast ? hc.buttonBg : tok.bgControl, pal.highContrast ? 1.f : 0.25f));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get());
-                brush->SetColor(D2D1::ColorF(pal.highContrast ? hc.border : 0xffffffu, pal.highContrast ? 1.f : 0.12f));
+                brush->SetColor(
+                    D2D1::ColorF(pal.highContrast ? hc.border : tok.borderSurface.rgb, pal.highContrast ? 1.f : 0.20f));
                 rt->DrawRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get(), 1.f);
                 if (fBtn) {
-                    brush->SetColor(
-                        D2D1::ColorF(pal.highContrast ? hc.disabledText : 0x7c7f86u, pal.highContrast ? 1.f : 0.90f));
+                    brush->SetColor(D2D1::ColorF(pal.highContrast ? hc.disabledText : tok.textTertiary,
+                                                 pal.highContrast ? 1.f : 0.90f));
                     static constexpr std::wstring_view kRetry = L"重试安装";
                     rt->DrawText(kRetry.data(), static_cast<UINT32>(kRetry.size()), fBtn.Get(), toD2D(r), brush.Get());
                 }
@@ -832,15 +841,16 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
                 const float bgAlpha = (s.pressed == ui::ControlId::relaunch)   ? 0.26f
                                       : (s.hovered == ui::ControlId::relaunch) ? 0.20f
                                                                                : 0.12f;
-                brush->SetColor(D2D1::ColorF(0xffffffu, bgAlpha));
+                brush->SetColor(D2D1::ColorF(tok.bgRowHover.rgb, bgAlpha));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get());
-                brush->SetColor(D2D1::ColorF(0xffffffu, 0.22f));
+                brush->SetColor(D2D1::ColorF(tok.borderSurface.rgb, 0.28f));
                 rt->DrawRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get(), 1.f);
             }
             if (s.focused == ui::ControlId::relaunch) drawFocusRing(r);
             if (fBtn) {
-                brush->SetColor(D2D1::ColorF(pal.highContrast ? (hot ? hc.highlightText : hc.buttonText) : 0xf0f0f2u,
-                                             pal.highContrast ? 1.f : 0.98f));
+                brush->SetColor(
+                    D2D1::ColorF(pal.highContrast ? (hot ? hc.highlightText : hc.buttonText) : tok.textPrimary,
+                                 pal.highContrast ? 1.f : 0.98f));
                 static constexpr std::wstring_view kRelaunch = L"重新启动点屿";
                 rt->DrawText(kRelaunch.data(), static_cast<UINT32>(kRelaunch.size()), fBtn.Get(), toD2D(r),
                              brush.Get());
@@ -859,16 +869,16 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
                 brush->SetColor(D2D1::ColorF(hc.border, 1.f));
                 rt->DrawRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get(), 1.5f);
             } else if (s.pressed == ui::ControlId::viewLog) {
-                brush->SetColor(D2D1::ColorF(0xffffffu, 0.18f));
+                brush->SetColor(D2D1::ColorF(tok.bgRowHover.rgb, 0.18f));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get());
             } else if (s.hovered == ui::ControlId::viewLog) {
-                brush->SetColor(D2D1::ColorF(0xffffffu, 0.10f));
+                brush->SetColor(D2D1::ColorF(tok.bgRowHover.rgb, 0.10f));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(toD2D(r), radius, radius), brush.Get());
             }
             if (s.focused == ui::ControlId::viewLog) drawFocusRing(r);
 
             brush->SetColor(D2D1::ColorF(pal.highContrast ? (hot ? hc.highlightText : hc.buttonText)
-                                                          : (hot ? 0xffffffu : 0xc4c7c8u),
+                                                          : (hot ? tok.textPrimary : tok.textSecondary),
                                          pal.highContrast ? 1.f : 0.96f));
             const float ix = r.left + 12.f;
             const float iy = r.top + (r.height() - 14.f) * 0.5f;
@@ -885,24 +895,28 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         }
 
         // 底部细分隔线
-        brush->SetColor(D2D1::ColorF(pal.highContrast ? hc.border : 0xffffffu, pal.highContrast ? 1.f : 0.10f));
+        brush->SetColor(D2D1::ColorF(pal.highContrast ? hc.border : tok.divider.rgb, pal.highContrast ? 1.f : 0.16f));
         rt->DrawLine(D2D1::Point2F(barX, layout.footerDividerY), D2D1::Point2F(rightEdge, layout.footerDividerY),
                      brush.Get(), 1.f);
     } else {
-        // 纯白光学彗星进度条（仿 Rust update_card.rs comet_progress）
+        // 光学彗星进度条（高对比度遵循系统主题，常规模式由 Tokens60 驱动深浅色轨道与光晕）
         const float barY = layout.footerDividerY;
         const float barW = layout.card.width() - pad * 2.f;
         const float barH = 4.f;
-        brush->SetColor(D2D1::ColorF(pal.trackUnfilled, pal.trackUnfilledAlpha));
+        const uint32_t barFill = pal.highContrast ? pal.trackFilled : (light ? tok.accent : tok.textPrimary);
+        const uint32_t barGlowCore = light ? tok.accent : tok.accentTextOn;
+        brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.trackUnfilled, pal.trackUnfilledAlpha)
+                                         : D2D1::ColorF(light ? tok.switchTrackOff : tok.borderSurface.rgb,
+                                                        light ? 1.f : pal.trackUnfilledAlpha));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + barW, barY + barH), 2.f, 2.f),
                                  brush.Get());
 
         auto drawFlare = [&](float hx, float cy, float rx, float ry) {
             if (pal.highContrast) return;
             D2D1_GRADIENT_STOP flareStops[] = {
-                {0.0f, D2D1::ColorF(0xffffffu, 0.85f)},
-                {0.5f, D2D1::ColorF(0x90c8ffu, 0.30f)},
-                {1.0f, D2D1::ColorF(0x90c8ffu, 0.00f)},
+                {0.0f, D2D1::ColorF(barGlowCore, light ? 0.55f : 0.85f)},
+                {0.5f, D2D1::ColorF(tok.semWater, light ? 0.22f : 0.30f)},
+                {1.0f, D2D1::ColorF(tok.semWater, 0.00f)},
             };
             ComPtr<ID2D1GradientStopCollection> sc;
             ComPtr<ID2D1RadialGradientBrush> rb;
@@ -914,40 +928,58 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
             }
         };
 
+        const bool motionAllowed = island::a11y::isMotionAllowed(island::a11y::MotionInputs{
+            .animationEnabled = ctx.animationEnabled,
+            .reduceMotionEnabled = ctx.reduceMotionEnabled,
+            .persistentReducedMotion = false,
+            .systemClientAreaAnimation = island::a11y::systemClientAreaAnimation(),
+        });
+
         if (s.progress >= 0.f) {
             float frac = std::clamp(s.progress, 0.f, 1.f);
             if (frac > 0.005f) {
                 float fw = barW * frac;
-                brush->SetColor(D2D1::ColorF(pal.trackFilled, 1.f));
+                brush->SetColor(D2D1::ColorF(barFill, pal.highContrast ? 1.f : 0.96f));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + fw, barY + barH), 2.f, 2.f),
                                          brush.Get());
-                drawFlare(barX + fw - 4.f, barY + barH * 0.5f, 22.f, 8.f);
+                if (motionAllowed) drawFlare(barX + fw - 4.f, barY + barH * 0.5f, 22.f, 8.f);
             }
         } else {
             float headW = std::clamp(barW * 0.26f, 44.f, barW);
-            float ease = cometTravel(timeMs / 1400.f);
-            float hx = barX + (barW - headW) * ease;
-            drawFlare(hx + headW * 0.5f, barY + barH * 0.5f, headW * 0.72f, 10.f);
-            brush->SetColor(D2D1::ColorF(pal.trackFilled, 1.f));
-            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f),
-                                     brush.Get());
+            if (motionAllowed) {
+                float ease = cometTravel(timeMs / 1400.f);
+                float hx = barX + (barW - headW) * ease;
+                drawFlare(hx + headW * 0.5f, barY + barH * 0.5f, headW * 0.72f, 10.f);
+                brush->SetColor(D2D1::ColorF(barFill, pal.highContrast ? 1.f : 0.96f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f),
+                                         brush.Get());
+            } else {
+                // Reduced-motion static indeterminate indicator (WCAG 2.2 SC 2.2.2 / 2.3.3)
+                float hx = barX + (barW - headW) * 0.5f;
+                brush->SetColor(D2D1::ColorF(barFill, pal.highContrast ? 1.f : 0.85f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f),
+                                         brush.Get());
+            }
         }
     }
 
     // 底部状态栏
     const float footY = layout.footerTextTop;
     if (lFootL) {
-        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
+        brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.muted, pal.mutedAlpha)
+                                         : D2D1::ColorF(tok.textSecondary, 0.85f));
         rt->DrawTextLayout(D2D1::Point2F(barX, footY), lFootL.Get(), brush.Get());
     }
     if (lFootR) {
-        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
+        brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.muted, pal.mutedAlpha)
+                                         : D2D1::ColorF(tok.textSecondary, 0.85f));
         rt->DrawTextLayout(D2D1::Point2F(rightEdge - footAvailW, footY), lFootR.Get(), brush.Get());
     }
 
     // 卡片 1px 外缘微光学边
     if (squircle) {
-        brush->SetColor(D2D1::ColorF(pal.border, pal.borderAlpha));
+        brush->SetColor(pal.highContrast ? D2D1::ColorF(pal.border, pal.borderAlpha)
+                                         : D2D1::ColorF(tok.borderSurface.rgb, light ? 0.14f : pal.borderAlpha));
         rt->DrawGeometry(squircle.Get(), brush.Get(), pal.highContrast ? 2.f : 1.f);
     }
 
@@ -989,25 +1021,6 @@ fs::path resolvePayloadRoot(const fs::path& extractedDir) {
     return found.empty() ? extractedDir : found;
 }
 
-std::string toUtf8(const std::wstring& text) {
-    if (text.empty()) return {};
-    const int length =
-        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    if (length <= 0) return {};
-    std::string out(static_cast<size_t>(length), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length, nullptr, nullptr);
-    return out;
-}
-
-std::wstring fromUtf8(const std::string& text) {
-    if (text.empty()) return {};
-    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (length <= 0) return {};
-    std::wstring out(static_cast<size_t>(length), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length);
-    return out;
-}
-
 std::wstring lowerCopy(std::wstring text) {
     for (auto& ch : text)
         ch = static_cast<wchar_t>(towlower(ch));
@@ -1044,7 +1057,7 @@ public:
         SYSTEMTIME st{};
         GetLocalTime(&st);
         const auto stamp = std::format(L"[{:02}:{:02}:{:02}] ", st.wHour, st.wMinute, st.wSecond);
-        const std::string line = toUtf8(stamp + text + L"\r\n");
+        const std::string line = wideToUtf8(stamp + text + L"\r\n");
         ofs.write(line.data(), static_cast<std::streamsize>(line.size()));
     }
     fs::path path;
@@ -1215,18 +1228,18 @@ RuntimeInventory parseInventory(std::string_view raw) {
         } else if (key == "product") {
             std::string value;
             if (!js.string(value)) return inv;
-            inv.product = fromUtf8(value);
+            inv.product = utf8ToWide(value);
         } else if (key == "version") {
             std::string value;
             if (!js.string(value)) return inv;
-            inv.version = fromUtf8(value);
+            inv.version = utf8ToWide(value);
         } else if (key == "files") {
             if (!js.consume('{')) return inv;
             if (!js.consume('}')) {
                 for (;;) {
                     std::string name, hash;
                     if (!js.string(name) || !js.consume(':') || !js.string(hash)) return inv;
-                    inv.files.emplace_back(fromUtf8(name), fromUtf8(hash));
+                    inv.files.emplace_back(utf8ToWide(name), utf8ToWide(hash));
                     if (js.consume(',')) continue;
                     if (!js.consume('}')) return inv;
                     break;
@@ -1700,6 +1713,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     AppCtx ctx;
     ctx.hc = island::accessible::queryHighContrast();
+    island::a11y::refreshSystemClientAreaAnimation();
+    {
+        const auto parsed = loadUpdaterSettings(targetDir);
+        ctx.animationEnabled = parsed.animationEnabled;
+        ctx.reduceMotionEnabled = parsed.reduceMotionEnabled;
+        ctx.timing = parsed.timing;
+    }
     ctx.startMs = GetTickCount64();
     const ui::MonitorCandidate targetMonitor = resolveTargetMonitor(displayId);
     const ui::OverlayPlacement placement = ui::computeOverlayPlacement(targetMonitor, ui::kWinW, ui::kWinH);
@@ -1784,6 +1804,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         }
         log.write(L"开始安装 v" + version + L"，目标目录：" + targetDir.wstring() + L"，安装包：" +
                   packageFile.wstring());
+        auto sleepPolicy = [&](uint64_t baseMs) {
+            auto scaled = island::a11y::scaledDurationMs(baseMs, ctx.timing);
+            if (!scaled) {
+                ctx.interactiveDismiss.store(true, std::memory_order_release);
+                PostMessageW(ctx.hwnd, kWmSyncMode, 0, 0);
+                return false;
+            }
+            const ULONGLONG deadline = GetTickCount64() + *scaled;
+            while (!ctx.quit.load(std::memory_order_acquire) && GetTickCount64() < deadline) {
+                Sleep(50);
+            }
+            return true;
+        };
 
         auto failAndWait = [&](ui::FailureKind kind, const std::wstring& title, const std::wstring& detail,
                                const std::wstring& logMessage) -> bool {
@@ -1854,7 +1887,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 }
                 log.write(L"更新清单签名校验通过");
 
-                const std::string expectedAssetName = "LyricIsland-" + toUtf8(version) + "-Portable.zip";
+                const std::string expectedAssetName = "LyricIsland-" + wideToUtf8(version) + "-Portable.zip";
                 const std::wstring manifestSha = island::updater_sec::asciiToWide(
                     island::updater_sec::extractShaForAssetUtf8(manifestData, expectedAssetName));
                 if (manifestSha.size() != 64 || expectedSha.size() != 64 ||
@@ -1996,13 +2029,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 // 8. 完成
                 log.write(L"更新完成 v" + version);
                 setUi(L"更新已完成 v" + version, L"点屿已就绪，正在重新启动", L"100%", 1.f);
-                Sleep(1400);
-                ctx.quit.store(true, std::memory_order_release);
+                if (sleepPolicy(1400)) {
+                    ctx.quit.store(true, std::memory_order_release);
+                }
                 return;
             } catch (const std::exception& error) {
                 if (failAndWait(ui::FailureKind::exception, L"更新失败 · v" + version,
                                 L"更新过程出现异常，原程序已保留。您可以重试安装、重新启动点屿或查看日志。",
-                                L"更新异常：" + fromUtf8(error.what()))) {
+                                L"更新异常：" + utf8ToWide(error.what()))) {
                     continue;
                 }
                 return;

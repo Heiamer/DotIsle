@@ -1,4 +1,5 @@
 #include "host.h"
+#include "a11y_policy.h"
 #include "accessible_palette.h"
 #include <utility>
 #include "handles.h"
@@ -83,8 +84,10 @@ struct BottomHint {
     Renderer renderer;
     std::shared_ptr<const Activity> displayed;
     UINT resolution = 0;
-    Clock::time_point shownAt{}, hiddenAt{};
+    Clock::time_point hiddenAt{};
+    a11y::AlertTimer timer;
     bool visible = false;
+    bool hovered = false;
     a11y::SurfaceUiaHost uia;
 
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
@@ -110,13 +113,25 @@ struct BottomHint {
             window = nullptr;
         }
         displayed.reset();
+        timer.cancel();
         visible = false;
+        hovered = false;
     }
 
     ~BottomHint() { clear(); }
 
-    void update(HWND anchor, UINT dpi, const std::shared_ptr<const Activity>& notice, const Renderer& mainRenderer) {
+    bool isHoveredOrFocused() const {
+        if (!window || !visible) return false;
+        if (GetFocus() == window || GetForegroundWindow() == window) return true;
+        POINT pt{};
+        RECT wr{};
+        return GetCursorPos(&pt) && GetWindowRect(window, &wr) && PtInRect(&wr, pt) != FALSE;
+    }
+
+    void update(HWND anchor, UINT dpi, const std::shared_ptr<const Activity>& notice, const Renderer& mainRenderer,
+                const a11y::TimingConfig& timing) {
         auto now = Clock::now();
+        const ULONGLONG nowMs = GetTickCount64();
         if (!notice) {
             if (visible && window) {
                 uia.disconnect();
@@ -125,15 +140,20 @@ struct BottomHint {
                 hiddenAt = now;
             }
             displayed.reset();
+            timer.cancel();
+            hovered = false;
             if (window && !visible && now - hiddenAt >= std::chrono::seconds(30)) clear();
             return;
         }
         if (resolution != dpi) clear();
         if (displayed == notice) {
-            if (visible && now - shownAt >= std::chrono::milliseconds(1600)) {
+            timer.updateConfig(nowMs, timing);
+            hovered = isHoveredOrFocused();
+            if (visible && timer.tick(nowMs, hovered)) {
                 uia.disconnect();
                 ShowWindow(window, SW_HIDE);
                 visible = false;
+                hovered = false;
                 hiddenAt = now;
             }
             return;
@@ -162,7 +182,8 @@ struct BottomHint {
         Frame hint;
         hint.bottom = true;
         hint.activity = notice;
-        hint.age = 8;
+        hint.age = a11y::kCrystalStaticAge;
+        hint.rippleAge = a11y::kCrystalStaticRippleAge;
         hint.width = 240;
         hint.height = 44;
         hint.radius = 22;
@@ -201,8 +222,9 @@ struct BottomHint {
         uia.syncSnapshot(std::move(snap));
         uia.announce(statusText, false, L"DotIsleBottomOsd");
         displayed = notice;
-        shownAt = now;
         visible = true;
+        hovered = isHoveredOrFocused();
+        timer.start(nowMs, 1600, timing, hovered);
     }
 };
 
@@ -554,7 +576,7 @@ struct Host {
     Clock::time_point morphOrigin = Clock::now();
     float candidate = 250, lastCompactCfg = 260, lastMaxCompactCfg = 420, lastFontCfg = 14;
     Clock::time_point candidateSince{};
-    bool manual = false, dirty = true, reset = false, closing = false, opening = true;
+    bool manual = false, dirty = true, reset = false, closing = false, opening = true, alertFocused = false;
     bool morphing = false, regionDual = false, hiddenMini = false, regionGlow = false, swiping = false;
     bool dropRegistered = false;
     unsigned shelfPreDragTier = 0;
@@ -2718,10 +2740,16 @@ struct Host {
                     host->handleClipboardKeyDown(key);
                     return 0;
                 }
+                if (key == VK_ESCAPE && host->frame.activity && host->frame.activity->card == Card::notice) {
+                    host->settings.send(L"dismissNotice");
+                    if (host->keyboardFocused) host->handleSurfaceKeyDown(host->uia, hwnd, host->keyboardFocused, key);
+                    return 0;
+                }
                 if (host->handleSurfaceKeyDown(host->uia, hwnd, host->keyboardFocused, key)) return 0;
                 break;
             case WM_KILLFOCUS:
                 if (host->frame.clipboardSearchActive) host->exitClipboardSearch(false, false);
+                host->alertFocused = false;
                 host->handleSurfaceKillFocus(host->uia, hwnd, host->keyboardFocused, reinterpret_cast<HWND>(key));
                 return 0;
             case WM_ACTIVATE:
@@ -2797,6 +2825,7 @@ struct Host {
                 host->dirty = true;
                 return 0;
             case WM_SETTINGCHANGE:
+                a11y::refreshSystemClientAreaAnimation();
                 host->invalidateTaskbarCache();
                 host->textScale = host->textScaleSub.current();
                 host->frame.textScale = host->textScale;
@@ -2806,6 +2835,9 @@ struct Host {
                     host->settings.send(L"displays");
                 }
                 host->refreshHighContrast();
+                host->settings.send(L"refresh");
+                if (host->settings.wake.value) SetEvent(host->settings.wake.value);
+                host->dirty = true;
                 break;
             case WM_SYSCOLORCHANGE:
                 host->refreshHighContrast();
@@ -2821,13 +2853,14 @@ struct Host {
             case WM_MOUSEACTIVATE:
                 return (host->keyboardFocused || host->frame.clipboardSearchActive) ? MA_ACTIVATE : MA_NOACTIVATE;
             case WM_SETFOCUS:
+                host->alertFocused = true;
                 if (!host->frame.clipboardSearchActive) {
                     host->keyboardFocused = true;
                     host->syncMainA11y();
                     host->uia.state().enterFocusMode();
                     host->uia.notifyFocusChanged();
-                    host->dirty = true;
                 }
+                host->dirty = true;
                 return 0;
             case WM_DESTROY:
                 host->uia.disconnect();
@@ -3140,6 +3173,7 @@ struct Host {
         bool timerArmed = false;
         renderRetry = Clock::time_point{};
         ensureRenderLogPath();
+        a11y::refreshSystemClientAreaAnimation();
         while (!closing) {
             MSG message{};
             while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -3255,17 +3289,31 @@ struct Host {
                              (!card.enabled && !stripMode && !sideStripMode);
             frame.hiddenStrip = stripMode && !edgeRevealed;
             if (manual || settings.fullscreen || settings.locked) quick.close();
+            const a11y::TimingConfig alertTiming{
+                .autoDismiss = settings.alertAutoDismiss.load(std::memory_order_acquire),
+                .multiplier = settings.alertTimingMultiplier.load(std::memory_order_acquire),
+            };
             if (reset || suspended || settings.fullscreen || !settings.osdEnabled)
                 bottom.clear();
             else {
                 try {
-                    bottom.update(window, dpi, settings.bottom.load(), renderer);
+                    bottom.update(window, dpi, settings.bottom.load(), renderer, alertTiming);
                 } catch (...) {
                     bottom.clear();
                 }
             }
             bool bottomShown = bottom.window && IsWindowVisible(bottom.window);
             if (settings.bottomVisible.exchange(bottomShown) != bottomShown) SetEvent(settings.wake.value);
+            {
+                const bool mainAlertActive = (card.card == Card::notice) || !card.extensionFeedback.empty();
+                const bool mainAlertPaused = mainAlertActive && (frame.hasCursor || frame.hover != Control::none ||
+                                                                 alertFocused || GetFocus() == window);
+                const bool pauseAlerts = mainAlertPaused || (bottomShown && bottom.hovered);
+                if (settings.alertPaused.exchange(pauseAlerts, std::memory_order_acq_rel) != pauseAlerts &&
+                    settings.wake.value) {
+                    SetEvent(settings.wake.value);
+                }
+            }
 
             // 任务栏/侧边/顶部共享实时音乐进度与逐字 wordFraction（避免主岛隐藏时进度条卡死）
             syncProgress();
@@ -4023,8 +4071,11 @@ struct Host {
                         frame.switchOffset = 0.f;
                     }
                     settings.compactWidth = tier ? compact : frame.width;
-                    frame.age = card.animation ? elapsed(activity) : 8.f;
-                    frame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
+                    const auto crystalTiming = a11y::clampCrystalTiming(
+                        elapsed(activity), card.card == Card::music ? elapsed(track) : a11y::kCrystalStaticRippleAge,
+                        effectiveAnim);
+                    frame.age = crystalTiming.age;
+                    frame.rippleAge = crystalTiming.rippleAge;
                     syncProgress();
                     if (!media && frame.playing && frame.age < 8 && frame.pressed != Control::seek) {
                         frame.progress = std::min(1.f, frame.progress + dt / frame.duration);

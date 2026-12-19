@@ -142,6 +142,92 @@ int main() {
     CC_CHECK(motion->find("Spring") && motion->find("Spring")->isObject());
     CC_CHECK(p3Reloaded.raw().find("FutureUnknownKey")->asString() == "preserve-me");
 
+    // 7. Phase 4 (Integrations, Notifications & Mailbox) lossless round-trip + nested unknown key preservation
+    const std::string p4Json = R"json({
+        "NotificationsEnabled": true,
+        "PauseNotifications": false,
+        "NotificationClickOpenApp": true,
+        "NotificationHistoryEnabled": true,
+        "NotificationHistoryDays": 14,
+        "NotificationWhitelistEnabled": true,
+        "NotificationBlacklistEnabled": false,
+        "NotificationAllowedApps": ["WeChat", "Feishu"],
+        "NotificationBlockedApps": ["GameBar"],
+        "DeviceRemindersEnabled": true,
+        "SystemStateHintsEnabled": true,
+        "AiQuotaMonitor": {
+            "enabled": true,
+            "codex": true,
+            "claude": false,
+            "antigravity": true,
+            "cursor": false,
+            "codexQuestions": true,
+            "fiveHour": 25,
+            "weekly": 18,
+            "relayCurrency": "CNY",
+            "futureQuotaField": "keep-nested"
+        },
+        "AiQuotaSources": [
+            {"id": "src-1", "provider": "codex", "site": "https://relay.example.com", "name": "工作号"}
+        ],
+        "ReminderPlugins": {
+            "hydration": {
+                "enabled": true,
+                "minutes": 45,
+                "goalMl": 2200,
+                "dailyGoalMl": 2200,
+                "servingMl": 250,
+                "futureHydrationKey": 99
+            },
+            "sedentary": {
+                "enabled": true,
+                "minutes": 60
+            },
+            "futurePlugin": {"enabled": false}
+        },
+        "MailExtensionEnabled": true,
+        "VerificationCodeEnabled": true,
+        "TodoRemindersEnabled": true,
+        "WeatherAlertsEnabled": false,
+        "FuturePhase4Unknown": "still-preserved"
+    })json";
+
+    SettingsStore p4Store;
+    CC_CHECK(p4Store.loadFromJson(p4Json));
+    CC_CHECK(p4Store.settings().notificationsEnabled);
+    CC_CHECK(p4Store.settings().notificationHistoryDays == 14);
+    CC_CHECK(p4Store.settings().notificationWhitelistEnabled);
+    CC_CHECK(p4Store.settings().notificationAllowedApps.size() == 2);
+    CC_CHECK(p4Store.settings().aiQuotaMonitor.enabled);
+    CC_CHECK(p4Store.settings().aiQuotaMonitor.fiveHourThreshold == 25);
+    CC_CHECK(p4Store.settings().aiQuotaMonitor.relayCurrency == "CNY");
+    CC_CHECK(p4Store.settings().aiQuotaSources.size() == 1);
+    CC_CHECK(p4Store.settings().reminderPlugins.hydrationEnabled);
+    CC_CHECK(p4Store.settings().reminderPlugins.hydrationGoalMl == 2200);
+    CC_CHECK(p4Store.settings().mailExtensionEnabled);
+    CC_CHECK(!p4Store.settings().weatherAlertsEnabled);
+
+    p4Store.settings().pauseNotifications = true;
+    p4Store.settings().notificationHistoryDays = 21;
+    p4Store.settings().aiQuotaMonitor.weeklyThreshold = 30;
+    p4Store.settings().reminderPlugins.sedentaryMinutes = 90;
+
+    const std::string p4Saved = p4Store.toJsonString(false);
+    SettingsStore p4Reloaded;
+    CC_CHECK(p4Reloaded.loadFromJson(p4Saved));
+    CC_CHECK(p4Reloaded.settings().pauseNotifications);
+    CC_CHECK(p4Reloaded.settings().notificationHistoryDays == 21);
+    CC_CHECK(p4Reloaded.settings().aiQuotaMonitor.weeklyThreshold == 30);
+    CC_CHECK(p4Reloaded.settings().reminderPlugins.sedentaryMinutes == 90);
+    CC_CHECK(p4Reloaded.raw().find("FuturePhase4Unknown")->asString() == "still-preserved");
+    const auto* aqRaw = p4Reloaded.raw().find("AiQuotaMonitor");
+    CC_CHECK(aqRaw && aqRaw->find("futureQuotaField") &&
+             aqRaw->find("futureQuotaField")->asString() == "keep-nested");
+    const auto* remRaw = p4Reloaded.raw().find("ReminderPlugins");
+    CC_CHECK(remRaw && remRaw->find("futurePlugin") && remRaw->find("futurePlugin")->isObject());
+    CC_CHECK(remRaw->find("hydration") && remRaw->find("hydration")->find("futureHydrationKey") &&
+             remRaw->find("hydration")->find("futureHydrationKey")->asNumber() == 99.0);
+
     std::cout << "settings_store_test PASSED\n";
     return 0;
 }
