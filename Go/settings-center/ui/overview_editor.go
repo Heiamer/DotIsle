@@ -98,9 +98,9 @@ func (a *App) saveOverviewEditor(e *overviewEditorState) {
 			}
 			e.saving = false
 			if err != nil {
-				e.err = err.Error()
+				e.err = a.inlineMappedError("概览编辑", "保存概览设置", err)
 			} else if reply["success"] != true {
-				e.err = stateString(reply, "保存失败，请重试", "message")
+				e.err = a.inlineBackendError("概览编辑", "保存概览设置", stateString(reply, "保存失败，请重试", "message"))
 			} else {
 				a.overviewEditor = nil
 			}

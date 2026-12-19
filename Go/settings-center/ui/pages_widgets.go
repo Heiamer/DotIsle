@@ -396,13 +396,14 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 	}
 
 	searchX := x + w - pad - searchW
-	ui.Box(c).Absolute().Left(searchX).Top(y + 16).Width(searchW).Height(34).Radius(17).
+	searchShell := ui.Box(c).Key("wl-search-shell").Absolute().Left(searchX).Top(y + 16).Width(searchW).Height(34).Radius(17).
 		Background(Col(s.High)).IgnoreInput(true)
 	c.Key("wl-search")
-	ui.TextInputBase(c, &a.widgetLibraryState().query).
+	searchInput := ui.TextInputBase(c, &a.widgetLibraryState().query).
 		Absolute().Left(searchX+14).Top(y+24).Width(searchW-28).Height(18).FixedLineHeight(18).
 		Label("搜索组件").Font(UIFont).FontSize(12).TextColor(Col(s.OnSurface)).
-		Placeholder("搜索组件名称").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
+		Placeholder("搜索组件名称").Background(ui.Transparent).Border(0, ui.Transparent)
+	applyRecessedInputFocusRing(&searchShell, &searchInput, paletteFocusRingColor(p), false)
 
 	// Hairline divider between Row 1 and Row 2.
 	ui.Box(c).Absolute().Left(x + pad).Top(y + 64).Width(innerW).Height(1).

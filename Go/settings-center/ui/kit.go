@@ -456,56 +456,18 @@ func Seekbar(c *ui.Context, p *Palette, label string, x, y, w, h float32, commit
 func sliderControl(c *ui.Context, p *Palette, label string, x, y, w, h float32, committed float64, enabled bool, onCommit func(float64), visual func(*ui.Context, *Palette, float32, float32, float64, bool, bool)) *ui.Element {
 	st := sliderDrags[label]
 	if st == nil {
-		st = &sliderDrag{frac: clamp01(committed), commit: committed, saw: true}
+		st = &sliderDrag{frac: clamp01(committed), commit: clamp01(committed), saw: true}
 		sliderDrags[label] = st
 	}
 	var e ui.Element
 	if enabled {
-		knob := ui.SliderBase(c, &st.frac, 0, 1).Absolute().Left(x).Top(y).Width(w).Height(h).
-			Label(label).FocusRing(false)
-		// Capture-aware: Pressed() drops the press outside the track rect and
-		// would end the gesture (and commit) while the pointer is still down.
-		btn, down := knob.PressedButton()
-		pressed := down && btn == 0
-		frac := st.frac
-		prev, hadPrev := st.prev, st.hadPrev
-		if pressed {
-			// While the pointer is down the slot is the live preview; the snapshot
-			// only matters for a rejected-commit snap-back after release.
-			st.held = true
-			st.commit = clamp01(committed)
-			st.saw = true
-		} else if st.held {
-			// Pointer-up ends the gesture: commit the final slot exactly once,
-			// even when the last move was already built before the up arrived
-			// (a paused real release, or every PostMessage-driven drag). Requiring
-			// frac != prev here missed those releases and snapped the knob back.
-			st.held = false
+		knob := accessibleSliderBase(c, &st.frac, 0, 1, x, y, w, h, label, paletteFocusRingColor(p))
+		pressed := accessibleSliderSync(st, knob, committed, func(frac float64, _ sliderCommitKind) {
 			if onCommit != nil {
-				onCommit(clamp01(st.frac))
+				onCommit(frac)
 			}
-			st.commit = clamp01(st.frac)
-			st.saw = true
-		} else if hadPrev && frac != prev && knob.Focused() && onCommit != nil {
-			// Keyboard moved the slot between builds (arrows need focus). Without
-			// the focus gate, any spurious slot write - e.g. an automation nudge -
-			// would commit a value the user never touched.
-			onCommit(clamp01(frac))
-			st.commit = clamp01(frac)
-			st.saw = true
-		} else {
-			// Idle: follow the committed value when it changed elsewhere.
-			if !st.saw || st.commit != clamp01(committed) {
-				st.commit = clamp01(committed)
-				st.saw = true
-				if !hadPrev || frac == prev {
-					st.frac = clamp01(committed)
-				}
-			}
-		}
+		})
 		knob.Children(func() { visual(c, p, w, h, st.frac, true, pressed) })
-		st.prev = st.frac
-		st.hadPrev = true
 		e = knob
 	} else {
 		box := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Label(label)

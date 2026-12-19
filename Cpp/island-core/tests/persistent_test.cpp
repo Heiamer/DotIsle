@@ -298,7 +298,7 @@ int main() {
         CHECK(musicLayout.hit(sessHit.left + 2.f, sessHit.top + sessHit.height - 0.5f) == Control::sessionSwitch,
               "16. sessionHitBox bottom padding hits sessionSwitch");
 
-        // 16d. Edge strips (top 72x13, side 6x72, EdgePeekTop 120x6), mini capsule (14 DIP), and consent scrollbar (6x34)
+        // 16d. Edge strips (top 72x13, side 6x72, EdgePeekTop 120x6), mini capsule (14 DIP), and narrow thumb (6x34)
         const Box topStrip = inflateEdgeHitBox(Box{244.f, 0.f, 72.f, 13.f}, 560.f, 220.f);
         CHECK(topStrip.width >= 24.f && topStrip.height >= 24.f && topStrip.top >= 0.f, "16. top hidden strip >= 24 DIP tall");
         const Box leftSideStrip = inflateEdgeHitBox(Box{0.f, 60.f, 6.f, 72.f}, 420.f, 200.f);
@@ -307,8 +307,8 @@ int main() {
         CHECK(rightSideStrip.width >= 24.f && rightSideStrip.left + rightSideStrip.width <= 420.f, "16. right side strip >= 24 DIP wide inside canvas");
         const Box miniCapsule = inflateEdgeHitBox(Box{155.f, 14.f, 250.f, 14.f}, 560.f, 220.f);
         CHECK(miniCapsule.width >= 24.f && miniCapsule.height >= 24.f, "16. mini capsule >= 24 DIP tall");
-        const Box consentThumb = inflateHitBox(Box{546.f, 100.f, 6.f, 34.f});
-        CHECK(consentThumb.width >= 24.f && consentThumb.height >= 34.f, "16. consent scrollbar thumb >= 24 DIP wide");
+        const Box narrowThumb = inflateHitBox(Box{546.f, 100.f, 6.f, 34.f});
+        CHECK(narrowThumb.width >= 24.f && narrowThumb.height >= 34.f, "16. narrow scrollbar thumb >= 24 DIP wide");
 
         // 16e. Persistent EdgePeekTop exposes >= 24 DIP hitHeightDip while preserving 120x6 visual and fullscreen suppression
         auto edgeCfg = Config::defaults();
