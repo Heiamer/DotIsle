@@ -163,7 +163,7 @@ static Object defaults() {
         "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
         "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
         "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
-        "QuickReminderHotkey":"",
+        "QuickReminderHotkey":"","IslandExpandHotkey":"","IslandToggleVisibleHotkey":"","IslandCycleHotkey":"",
         "FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
         "SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
         "ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
@@ -234,9 +234,24 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
         }
     }
     server.mediaPolicy.store(policyOf(config));
+    struct HotkeySpec {
+        HotkeySlot slot;
+        const wchar_t* settingKey;
+        const wchar_t* snapshotValueKey;
+        const wchar_t* snapshotActiveKey;
+        const wchar_t* label;
+    };
+    static constexpr HotkeySpec kHotkeySpecs[] = {
+        {HotkeySlot::quickReminder,       L"QuickReminderHotkey",       L"quickHotkey",               L"quickHotkeyActive",               L"快速提醒快捷键"},
+        {HotkeySlot::islandExpand,        L"IslandExpandHotkey",        L"islandExpandHotkey",        L"islandExpandHotkeyActive",        L"展开/收起灵动岛快捷键"},
+        {HotkeySlot::islandToggleVisible, L"IslandToggleVisibleHotkey", L"islandToggleVisibleHotkey", L"islandToggleVisibleHotkeyActive", L"显示/隐藏灵动岛快捷键"},
+        {HotkeySlot::islandCycle,         L"IslandCycleHotkey",         L"islandCycleHotkey",         L"islandCycleHotkeyActive",         L"切换岛面活动快捷键"},
+    };
     if (server.media && !testPipe()) {
-        try { binding.change(Shortcut::parse(field(config,L"QuickReminderHotkey"))); }
-        catch (const wchar_t* message) { error = message; }
+        for (const auto& spec : kHotkeySpecs) {
+            try { binding.change(spec.slot, Shortcut::parse(field(config, spec.settingKey))); }
+            catch (const wchar_t* message) { error = Text(spec.label) + L"：" + message; }
+        }
     }
     extensions.load(directory);
     focus.load(directory);
@@ -331,18 +346,47 @@ bool Model::configure(View command,const Object& value) {
     centerSettings = nullptr;
     auto base = defaults();
     auto next = Object::Parse(config.Stringify());
-    if (command==L"update" && field(value,L"key")==L"QuickReminderHotkey") {
-        auto shortcut = Shortcut::parse(value.GetNamedString(L"value"));
-        next.SetNamedValue(L"QuickReminderHotkey",str(shortcut.label));
-        bool bound = binding.active();
-        if (server.media && !testPipe()) binding.change(std::move(shortcut));
-        try { if (!directory.empty()) saveJson(directory/L"settings.json",next); }
-        catch (...) {
-            binding.change(bound ? Shortcut::parse(field(config,L"QuickReminderHotkey")) : Shortcut{});
-            throw;
+    if (command==L"update") {
+        struct HotkeyEntry { HotkeySlot slot; const wchar_t* key; };
+        static constexpr HotkeyEntry kHotkeys[] = {
+            {HotkeySlot::quickReminder,       L"QuickReminderHotkey"},
+            {HotkeySlot::islandExpand,        L"IslandExpandHotkey"},
+            {HotkeySlot::islandToggleVisible, L"IslandToggleVisibleHotkey"},
+            {HotkeySlot::islandCycle,         L"IslandCycleHotkey"},
+        };
+        auto updateKey = field(value,L"key");
+        const HotkeyEntry* matched = nullptr;
+        for (const auto& entry : kHotkeys) {
+            if (updateKey == entry.key) { matched = &entry; break; }
         }
-        config = next;
-        return false;
+        if (matched) {
+            auto shortcut = Shortcut::parse(value.GetNamedString(L"value"));
+            auto matchesExisting = [](View existing, View label) -> bool {
+                if (existing.empty()) return false;
+                try { return Shortcut::parse(existing).label == label; }
+                catch (...) { return false; }
+            };
+            if (!shortcut.label.empty()) {
+                for (const auto& other : kHotkeys) {
+                    if (other.slot != matched->slot) {
+                        require(!matchesExisting(field(config, other.key), shortcut.label), L"该快捷键已被其他功能占用，请更换组合");
+                    }
+                }
+            }
+            next.SetNamedValue(matched->key, str(shortcut.label));
+            bool bound = binding.active(matched->slot);
+            if (server.media && !testPipe()) binding.change(matched->slot, std::move(shortcut));
+            try { if (!directory.empty()) saveJson(directory/L"settings.json", next); }
+            catch (...) {
+                if (server.media && !testPipe()) {
+                    try { binding.change(matched->slot, bound ? Shortcut::parse(field(config, matched->key)) : Shortcut{}); }
+                    catch (...) {}
+                }
+                throw;
+            }
+            config = next;
+            return false;
+        }
     }
     if (Sounds::change(next,command,value)) {
         if (!directory.empty()) saveJson(directory/L"settings.json",next);
@@ -1144,7 +1188,13 @@ void Model::snapshot(const Object& state) {
     }
     state.SetNamedValue(L"settings",centerSettings);
     state.SetNamedValue(L"quickHotkey",config.Lookup(L"QuickReminderHotkey"));
-    state.SetNamedValue(L"quickHotkeyActive",flag(binding.active()));
+    state.SetNamedValue(L"quickHotkeyActive",flag(binding.active(HotkeySlot::quickReminder)));
+    state.SetNamedValue(L"islandExpandHotkey",config.Lookup(L"IslandExpandHotkey"));
+    state.SetNamedValue(L"islandExpandHotkeyActive",flag(binding.active(HotkeySlot::islandExpand)));
+    state.SetNamedValue(L"islandToggleVisibleHotkey",config.Lookup(L"IslandToggleVisibleHotkey"));
+    state.SetNamedValue(L"islandToggleVisibleHotkeyActive",flag(binding.active(HotkeySlot::islandToggleVisible)));
+    state.SetNamedValue(L"islandCycleHotkey",config.Lookup(L"IslandCycleHotkey"));
+    state.SetNamedValue(L"islandCycleHotkeyActive",flag(binding.active(HotkeySlot::islandCycle)));
     if (testPipe()) state.SetNamedValue(L"mutedCueCount",num(mutedCues));
     state.SetNamedValue(L"displays",monitors);
     state.SetNamedValue(L"islandEnabled",flag(enabled));
@@ -2188,7 +2238,30 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
 }
 
 void Model::hotkey() {
-    if (binding.pressed() && !server.locked && !server.fullscreen && !server.manual) PostMessageW(window,Settings::quickOpen,0,0);
+    unsigned hits = binding.poll();
+    if (!hits || server.locked || server.fullscreen) return;
+    if ((hits & QuickBinding::bit(HotkeySlot::islandToggleVisible)) != 0) {
+        bool wasEnabled = enabled;
+        if (!enabled) {
+            enabled = true;
+            if (practice.active) advancePractice(L"recover");
+            publish(true);
+            SetEvent(server.wake.value);
+        }
+        if (wasEnabled || server.manual) {
+            PostMessageW(window, WM_HOTKEY, 3, 0);
+        }
+    }
+    if (server.manual) return;
+    if ((hits & QuickBinding::bit(HotkeySlot::quickReminder)) != 0) {
+        PostMessageW(window, Settings::quickOpen, 0, 0);
+    }
+    if ((hits & QuickBinding::bit(HotkeySlot::islandExpand)) != 0) {
+        PostMessageW(window, WM_HOTKEY, 1, 0);
+    }
+    if ((hits & QuickBinding::bit(HotkeySlot::islandCycle)) != 0) {
+        PostMessageW(window, WM_HOTKEY, 4, 0);
+    }
 }
 
 void Model::input() {

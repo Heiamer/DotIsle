@@ -43,26 +43,63 @@ Shortcut Shortcut::parse(View text) {
 }
 
 QuickBinding::~QuickBinding() {
-    if (registered) UnregisterHotKey(nullptr,registered);
+    for (auto& entry : slots) {
+        if (entry.registered) {
+            UnregisterHotKey(nullptr, entry.registered);
+            entry.registered = 0;
+        }
+    }
 }
 
-void QuickBinding::change(Shortcut next) {
-    if (shortcut.label==next.label) return;
-    int id = next.key ? (registered==80 ? 81 : 80) : 0;
-    if (id) require(RegisterHotKey(nullptr,id,next.modifiers|MOD_NOREPEAT,next.key)!=FALSE,L"全局快捷键已占用或不可用");
-    if (registered) UnregisterHotKey(nullptr,registered);
-    registered = id;
-    shortcut = std::move(next);
+void QuickBinding::change(HotkeySlot slot, Shortcut next) {
+    auto index = static_cast<size_t>(slot);
+    if (index >= slots.size()) return;
+    auto& entry = slots[index];
+    if (entry.shortcut.label == next.label) return;
+    if (next.key) {
+        for (size_t i = 0; i < slots.size(); ++i) {
+            if (i != index && slots[i].registered && slots[i].shortcut.label == next.label) {
+                throw L"该快捷键已被其他功能占用，请更换组合";
+            }
+        }
+    }
+    int base = 80 + static_cast<int>(index) * 2;
+    int nextId = next.key ? (entry.registered == base ? base + 1 : base) : 0;
+    if (nextId) require(RegisterHotKey(nullptr, nextId, next.modifiers | MOD_NOREPEAT, next.key) != FALSE, L"全局快捷键已占用或不可用");
+    if (entry.registered) UnregisterHotKey(nullptr, entry.registered);
+    entry.registered = nextId;
+    entry.shortcut = std::move(next);
+}
+
+unsigned QuickBinding::poll() {
+    MSG message{};
+    unsigned hits = 0;
+    while (PeekMessageW(&message, HWND(-1), WM_HOTKEY, WM_HOTKEY, PM_REMOVE)) {
+        UINT mods = static_cast<UINT>(LOWORD(message.lParam)) & ~static_cast<UINT>(MOD_NOREPEAT);
+        UINT vk = static_cast<UINT>(HIWORD(message.lParam));
+        for (size_t i = 0; i < slots.size(); ++i) {
+            const auto& entry = slots[i];
+            if (entry.registered && message.wParam == static_cast<WPARAM>(entry.registered) &&
+                vk == entry.shortcut.key && mods == entry.shortcut.modifiers) {
+                hits |= (1u << static_cast<unsigned>(i));
+            }
+        }
+    }
+    return hits;
 }
 
 bool QuickBinding::pressed() {
-    MSG message{};
-    bool hit = false;
-    while (PeekMessageW(&message,HWND(-1),WM_HOTKEY,WM_HOTKEY,PM_REMOVE)) {
-        if (registered && message.wParam==static_cast<WPARAM>(registered) && HIWORD(message.lParam)==shortcut.key &&
-            (static_cast<UINT>(LOWORD(message.lParam))&~static_cast<UINT>(MOD_NOREPEAT))==shortcut.modifiers) hit = true;
-    }
-    return hit;
+    return (poll() & bit(HotkeySlot::quickReminder)) != 0;
+}
+
+bool QuickBinding::active(HotkeySlot slot) const {
+    auto index = static_cast<size_t>(slot);
+    return index < slots.size() && slots[index].registered != 0;
+}
+
+int QuickBinding::id(HotkeySlot slot) const {
+    auto index = static_cast<size_t>(slot);
+    return index < slots.size() ? slots[index].registered : 0;
 }
 
 HWND QuickDialog::open(bool show) {
