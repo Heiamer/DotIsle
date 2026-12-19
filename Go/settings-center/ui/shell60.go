@@ -242,6 +242,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 
 	items := []navItem60{
 		{PageOverview60, "概览", "overview", ""},
+		{PageIsland60, "灵动岛", "island", ""},
 		{PageFocus60, "专注与待办", "timer", ""},
 	}
 	if a.extensionEnabled(PageWidgets) {
@@ -458,7 +459,7 @@ func (a *App) title60(page int) (string, string) {
 	case PageHome, PageOverview60:
 		return "概览", date
 	case PageIsland60:
-		return "灵动岛", "独立悬浮形态与模块编排"
+		return "灵动岛", "所有更改即时生效"
 	case PageFocus60, PageFocus, PageTodos:
 		total := len(a.todayTodos60())
 		return "专注与待办", fmt.Sprintf("今日 %d 项任务待推进", total)
@@ -650,6 +651,10 @@ func (a *App) content60(c *ui.Context, t *tokens60, contentLeft, contentTop, w, 
 	a.contentMounted = true
 	body.Clip()
 	body.Children(func() {
+		if base == PageIsland60 {
+			a.island60Workspace(c, t, bodyW, max(float32(0), clipBottom-clipTop))
+			return
+		}
 		scroller := ui.Scroll(c).Scrollbars(true).Fill().TrackScroll(&a.Scroll[base])
 		scroller.Children(func() {
 			page := ui.Box(c).FillWidth().Height(a.contentH[base])

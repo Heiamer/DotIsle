@@ -74,7 +74,7 @@ func (a *App) islandToggles(c *ui.Context, p *Palette, x, y, w float32, rows []i
 			settingSeparator(c, p, x+16, top, w-32)
 		}
 		settingToggleRow(c, p, row.key, row.title, row.detail, x+16, top, w-32, on, func() {
-			a.pushNative(row.key, !on)
+			a.commitIslandSetting60(row.key, !on)
 		})
 		a.markSettingControl(c, p, row.key, x, top, w, settingToggleH)
 	}
@@ -100,7 +100,7 @@ func (a *App) islandChoices(c *ui.Context, p *Palette, x, y, w float32, title, k
 			index = i
 		}
 	}
-	SegmentedKeyed(c, p, key, x+24, y+52, w-48, labels, index, func(i int) { a.pushNative(key, options[i][1]) })
+	SegmentedKeyed(c, p, key, x+24, y+52, w-48, labels, index, func(i int) { a.commitIslandSetting60(key, options[i][1]) })
 	a.markSettingControl(c, p, key, x, y, w, 108)
 	return y + 124
 }
@@ -121,7 +121,7 @@ func (a *App) islandMaterialChoices(c *ui.Context, p *Palette, settings map[stri
 			index = i
 		}
 	}
-	SegmentedKeyed(c, p, key, x+24, y+52, w-48, labels, index, func(i int) { a.pushNative(key, materialOptions[i][1]) })
+	SegmentedKeyed(c, p, key, x+24, y+52, w-48, labels, index, func(i int) { a.commitIslandSetting60(key, materialOptions[i][1]) })
 	a.markSettingControl(c, p, key, x, y, w, 108)
 	return y + 124
 }
@@ -138,7 +138,7 @@ func (a *App) islandRange(c *ui.Context, p *Palette, x, y, w float32, title, key
 	}
 	Label(c, trimFloat(value)+" "+unit, x+w-132, y+14, 13, s.Primary, true, 108)
 	Slider(c, p, key, x+24, y+52, w-48, 28, (value-min)/(max-min), true, func(f float64) {
-		a.pushNative(key, math.Round(min+f*(max-min)))
+		a.commitIslandSetting60(key, math.Round(min+f*(max-min)))
 	})
 	a.markSettingControl(c, p, key, x, y, w, 96)
 	return y + 112
@@ -185,12 +185,8 @@ func (a *App) islandSettingsBody(c *ui.Context, p *Palette, x, y, w float32, tab
 		return a.islandTabGestures(c, p, x, y, w)
 	case 3:
 		return a.islandTabMotion(c, p, x, y, w)
-	case 4:
-		return a.islandTabPlayers(c, p, x, y, w)
-	case 5:
-		return a.islandTabProgress(c, p, x, y, w)
 	default:
-		return a.islandTabTransport(c, p, x, y, w)
+		return a.islandTabPlayers(c, p, x, y, w)
 	}
 }
 
@@ -198,10 +194,6 @@ func (a *App) islandSettingsBody(c *ui.Context, p *Palette, x, y, w float32, tab
 func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{
 		"随歌词调整灵动岛宽度", "根据当前歌词和译文自动伸缩；关闭后使用固定宽度。", "AutoCompactWidth", true}})
-	if a.Shell60 {
-		Button(c, p, "岛屿形态与位置", x, y, 182, 40, "岛屿形态与位置", "island", true, true, func() { a.openSettings(tabIslandOverview) })
-		y += 52
-	}
 	y = a.islandHeading(c, p, "音乐展开排版", x, y, w)
 	Label(c, "音乐布局 · 光屿画廊（固定）", x, y, 12, p.Scheme.OnSurfaceVariant, false, w-8)
 	y += 30
@@ -210,9 +202,43 @@ func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 
 	y = a.islandRange(c, p, x, y, w, "自适应宽度上限", "AutoCompactMaxWidth", 420, 140, 480, "px")
 	y = a.islandRange(c, p, x, y, w, "歌词字号", "FontSize", 14, 11, 20, "px")
 	Button(c, p, "推荐字号", x, y, 220, 44, "应用推荐字号 · 14", "", true, true, func() {
-		a.pushNative("FontSize", 14.0)
+		a.commitIslandSetting60("FontSize", 14.0)
 	})
 	y += 64
+	y = a.islandHeading(c, p, "字体与作用范围", x, y, w)
+	family := a.islandString("IslandFontFamily", defaultIslandFont)
+	familyLabel := "默认字体"
+	if family != "" && family != defaultIslandFont {
+		familyLabel = family
+	}
+	settingCard(c, x, y, w, 236, p.Scheme.Container)
+	a.markSettingControl(c, p, "IslandFontFamily", x, y, w, 236)
+	Label(c, "灵动岛字体", x+24, y+14, 15, p.Scheme.OnSurface, true, 200)
+	Label(c, familyLabel, x+w-262, y+14, 12, p.Scheme.OnSurfaceVariant, false, 240)
+	ui.Box(c).Absolute().Left(x + 24).Top(y + 42).Width(w - 48).Height(40).
+		Radius(10).Background(Col(p.Scheme.High)).Children(func() {
+		CenteredText(c, "The quick brown fox · 春夏秋冬", x, 0, w-48, 40, 18, p.Scheme.OnSurface, false)
+	})
+	Button(c, p, "更改字体", x+24, y+92, 150, 40, "更改字体", "search", true, true, func() {
+		a.openFontPicker()
+	})
+	if family != "" && family != defaultIslandFont {
+		Button(c, p, "恢复默认字体", x+184, y+92, 150, 40, "恢复默认", "", true, true, func() {
+			a.commitIslandSetting60("IslandFontFamily", defaultIslandFont)
+		})
+	}
+	Label(c, "字体作用范围", x+24, y+142, 13, p.Scheme.OnSurfaceVariant, true, w-48)
+	scopeCw := (w - 48 - 16) / 3
+	for i, opt := range [][2]string{{"仅灵动岛", "Island"}, {"仅控制中心", "Center"}, {"两者", "Both"}} {
+		value := opt[1]
+		Chip(c, p, "字体范围"+opt[0], x+24+float32(i)*(scopeCw+8), y+166, scopeCw, 38, opt[0],
+			a.Prefs.FontScope == value, func() {
+				a.Prefs.FontScope = value
+				a.savePrefs()
+			})
+	}
+	Label(c, "更换字体后，界面文字位置会自动保持对齐，不会错位。", x+24, y+210, 11, p.Scheme.OnSurfaceVariant, false, w-48)
+	y += 252
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{
 		"计时数字等宽", "灵动岛与桌面组件的番茄钟、倒计时和秒表使用等宽数字，秒数跳动时不抖动。", "TimerMonoDigits", false}})
 	y = a.islandHeading(c, p, "歌词显示", x, y, w)
@@ -255,7 +281,6 @@ func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) floa
 	} {
 		y = a.islandMaterialChoices(c, p, materialSettings, x, y, w, row.title, row.key, row.def)
 	}
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{})
 	y = a.islandHeading(c, p, "灵动岛透明度", x, y, w)
 	y = a.islandRange(c, p, x, y, w, "灵动岛整体透明度", "IslandOpacity", 100, 25, 100, "%")
 	y = a.islandHeading(c, p, "亚克力叠层", x, y, w)
@@ -266,7 +291,7 @@ func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) floa
 	return y
 }
 
-// islandTabGestures is tab 130: 交互与系统提示.
+// islandTabGestures is tab 130: 交互与常驻.
 func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	settingCard(c, x, y, w, 104, s.PrimaryContainer)
@@ -275,21 +300,6 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 	Button(c, p, "练习手势", x+w-174, y+29, 150, 46, "练习手势", "play_arrow", false, true, a.startGestureTutorial)
 	y += 128
 	y = a.islandHeading(c, p, "出现与退场", x, y, w)
-	on := a.islandBool("IslandKeepVisibleEnabled", true)
-	settingCard(c, x, y, w, 88, s.Container)
-	a.markSettingControl(c, p, "IslandKeepVisibleEnabled", x, y, w, 88)
-	ToggleRow(c, p, "IslandKeepVisibleEnabled", x+24, y+12, w-48, "灵动岛常驻", "空闲时循环显示你选择的内容。", on, func() {
-		a.pushNative("IslandKeepVisibleEnabled", !on)
-	})
-	y += 104
-	if on {
-		y = a.islandHeading(c, p, "常驻轮播内容", x, y, w)
-		y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
-			{"时间", "显示本地时间。当没有可轮播的内容时，也会显示时间。", "IslandResidentShowTime", true},
-			{"系统占用", "同时显示 CPU 与内存的当前占用率。", "IslandResidentShowSystem", false},
-			{"设备电量", "逐个显示已连接的无线设备。没有连接时跳过。", "IslandResidentShowDevices", false},
-		})
-	}
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"暂停音乐后隐藏", "有计时器等活动或开启常驻时继续显示。", "HideWhenPaused", true},
 		{"始终置顶", "不抢占键盘焦点。", "AlwaysOnTop", true},
@@ -308,15 +318,6 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 		{"自由悬浮", "允许直接按住胶囊或卡片拖动到任意位置或屏幕，并自动保存。", "Floating", false},
 		{"点击封面或歌名打开播放器", "只影响音乐卡片的封面和标题。", "MusicClickOpenApp", false},
 	})
-	if !a.Shell60 {
-		y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{"全屏时自动隐藏", "减少全屏播放时的渲染开销，退出全屏后恢复。", "HideIslandWhenFullscreen", true}})
-		y = a.islandHeading(c, p, "多显示器位置", x, y, w)
-		settingCard(c, x, y, w, 64, p.Scheme.Container)
-		Label(c, "显示器", x+24, y+22, 15, p.Scheme.OnSurface, true, 100)
-		a.islandDisplayPicker(c, x+w-234, y+14, 210, 36)
-		y += 80
-	}
-	y = a.persistentModeCard(c, p, x, y, w)
 	y = a.dockAndIdleCards(c, p, x, y, w)
 	y = a.islandHeading(c, p, "系统状态提示", x, y, w)
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
@@ -333,12 +334,13 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 	return y + 64
 }
 
-// islandTabMotion is tab 131: 光效、动效与圆角.
+// islandTabMotion is tab 131: 动效与高级.
 func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float32 {
+	s := &p.Scheme
 	y = a.islandHeading(c, p, "岛周围的光效", x, y, w)
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"音乐光晕", "随音乐呼吸或跟随播放时的输出强弱律动，默认关闭。", "MusicGlowEnabled", false},
-		{"计时运行光晕", "经典岛计时运行时柔和呼吸，暂停后收敛。", "TimerGlowEnabled", false},
+		{"计时运行光晕", "计时运行时柔和呼吸，暂停后收敛。", "TimerGlowEnabled", false},
 		{"更新彩虹流光", "仅在下载与校验期间显示，结束后停止。", "UpdateGlowEnabled", false},
 	})
 	y = a.islandChoices(c, p, x, y, w, "音乐光晕方式", "MusicGlowMode", "Breath",
@@ -346,23 +348,43 @@ func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float3
 	Label(c, "开启后，外围光效将环绕灵动岛边缘柔和呈现。", x, y, 13, p.Scheme.OnSurfaceVariant, false, w)
 	y += 36
 	y = a.islandHeading(c, p, "动效曲线与手感", x, y, w)
-	y = a.motionCurveEditor(c, p, x, y, w)
-	// def/min/max mirror island_settings.rs motion rows; the ranges must stay
-	// inside config.rs validate_setting or the island silently rejects the commit
-	// and the knob snaps back (MotionDuration 250–1200, Collapse 150–700, Gap 0–24,
-	// Spring* 100–1000/10–80/0.3–2, CapsuleCornerRadius 8–48; 0 used to square
-	// the collapsed capsule and is now rejected natively, so the knob must not
-	// offer it).
-	y = a.islandRange(c, p, x, y, w, "动效时长", "MotionDuration", 480, 250, 1200, "ms")
-	y = a.islandRange(c, p, x, y, w, "收起时长", "MotionCollapseDuration", 440, 150, 700, "ms")
-	y = a.islandRange(c, p, x, y, w, "卡片间距", "MotionGap", 8, 0, 24, "px")
 	y = a.islandSpringPresets(c, p, x, y, w)
-	if a.springAdvancedOpen {
+	y = a.islandHeading(c, p, "高级物理参数", x, y, w)
+	expanded := a.islandPhysicsExpanded || a.springAdvancedOpen
+	disclosure := ui.ButtonBase(c).Key("island-physics-disclosure").Absolute().Left(x).Top(y).Width(w).Height(64).
+		Radius(14).Background(Col(s.Container)).Border(1, AlphaCol(s.OnSurface, .08)).
+		Label("高级物理参数").Cursor(ui.CursorPointer)
+	if disclosure.Clicked() {
+		next := !expanded
+		a.islandPhysicsExpanded = next
+		a.springAdvancedOpen = next
+	}
+	disclosure.Children(func() {
+		Label(c, "高级物理参数", 20, 12, 14, s.OnSurface, true, w-120)
+		Label(c, "贝塞尔曲线、动效时长、弹簧刚度与阻尼等微调项", 20, 35, 12, s.OnSurfaceVariant, false, w-120)
+		stateText := "展开 ▾"
+		if expanded {
+			stateText = "收起 ▴"
+		}
+		Label(c, stateText, w-84, 22, 13, s.Primary, true, 64)
+	})
+	y += 80
+	if expanded {
+		y = a.motionCurveEditor(c, p, x, y, w)
+		// def/min/max mirror island_settings.rs motion rows; the ranges must stay
+		// inside config.rs validate_setting or the island silently rejects the commit
+		// and the knob snaps back (MotionDuration 250–1200, Collapse 150–700, Gap 0–24,
+		// Spring* 100–1000/10–80/0.3–2, CapsuleCornerRadius 8–48; 0 used to square
+		// the collapsed capsule and is now rejected natively, so the knob must not
+		// offer it).
+		y = a.islandRange(c, p, x, y, w, "动效时长", "MotionDuration", 480, 250, 1200, "ms")
+		y = a.islandRange(c, p, x, y, w, "收起时长", "MotionCollapseDuration", 440, 150, 700, "ms")
+		y = a.islandRange(c, p, x, y, w, "卡片间距", "MotionGap", 8, 0, 24, "px")
 		y = a.islandRange(c, p, x, y, w, "弹簧质量", "SpringMass", 0.8, 0.3, 2, "")
 		y = a.islandRange(c, p, x, y, w, "弹簧刚度", "SpringStiffness", 420, 100, 1000, "")
 		y = a.islandRange(c, p, x, y, w, "弹簧阻尼", "SpringDamping", 30, 10, 80, "")
+		y = a.islandRange(c, p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 20, 8, 48, "px")
 	}
-	y = a.islandRange(c, p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 20, 8, 48, "px")
 	return y
 }
 
@@ -384,12 +406,15 @@ func (a *App) islandSpringPresets(c *ui.Context, p *Palette, x, y, w float32) fl
 
 	settingCard(c, x, y, w, 122, p.Scheme.Container)
 	Label(c, "弹性手感预设", x+24, y+16, 15, p.Scheme.OnSurface, true, w-200)
+	expanded := a.islandPhysicsExpanded || a.springAdvancedOpen
 	toggleLabel := "展开高级参数"
-	if a.springAdvancedOpen {
+	if expanded {
 		toggleLabel = "收起高级参数"
 	}
 	Button(c, p, "切换高级弹簧参数", x+w-154, y+12, 130, 32, toggleLabel, "", true, true, func() {
-		a.springAdvancedOpen = !a.springAdvancedOpen
+		next := !expanded
+		a.springAdvancedOpen = next
+		a.islandPhysicsExpanded = next
 		a.Refresh()
 	})
 	cw := (w - 48 - 16) / 3
@@ -397,9 +422,9 @@ func (a *App) islandSpringPresets(c *ui.Context, p *Palette, x, y, w float32) fl
 		pr := preset
 		selected := math.Abs(curMass-pr.mass) < 0.05 && math.Abs(curStiff-pr.stiffness) < 15 && math.Abs(curDamp-pr.damping) < 2
 		Chip(c, p, "弹性预设"+pr.label, x+24+float32(i)*(cw+8), y+62, cw, 40, pr.label, selected, func() {
-			a.pushNative("SpringMass", pr.mass)
-			a.pushNative("SpringStiffness", pr.stiffness)
-			a.pushNative("SpringDamping", pr.damping)
+			a.commitIslandSetting60("SpringMass", pr.mass)
+			a.commitIslandSetting60("SpringStiffness", pr.stiffness)
+			a.commitIslandSetting60("SpringDamping", pr.damping)
 		})
 	}
 	return y + 138

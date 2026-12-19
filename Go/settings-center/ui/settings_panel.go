@@ -8,6 +8,22 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// islandSectionForTab maps legacy IPC island settings tabs to their new
+// top-level PageIsland60 section index.
+func islandSectionForTab(tab uint8) (int, bool) {
+	switch tab {
+	case 240, tabIslandOverview:
+		return islandSectionOverview, true
+	case 128, 129, TabLayoutEditor:
+		return islandSectionAppearance, true
+	case 130:
+		return islandSectionInteraction, true
+	case 131:
+		return islandSectionMotion, true
+	}
+	return 0, false
+}
+
 // Legacy IPC destinations map to a real leaf on entry.
 func settingLeaf(tab uint8) uint8 {
 	switch tab {
@@ -45,9 +61,24 @@ type settingsPanelState struct {
 
 func (a *App) centerPage() int {
 	if a.Page == PageSettings {
+		if a.Shell60 {
+			return PageSettings
+		}
 		return a.settingsPanel.returnPage
 	}
 	return a.Page
+}
+
+func (a *App) settingsPalette60() Palette {
+	p := a.Palette
+	t := theme60(&p)
+	s := &p.Scheme
+	if !p.HighContrast {
+		s.Surface, s.Container, s.High, s.SecondaryContainer = t.canvas, t.surface, t.inset, t.control
+		s.OnSurface, s.OnSurfaceVariant, s.OutlineVariant = t.text, t.secondary, t.border
+		s.Primary, s.OnPrimary, s.PrimaryContainer = t.blue, t.onBlue, t.rowActive
+	}
+	return p
 }
 
 func (a *App) closeSettings() {
