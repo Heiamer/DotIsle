@@ -2,19 +2,28 @@
 
 #ifdef _WIN32
 
-#include "cc/layout.h"
-#include "cc/state.h"
-#include "cc/theme.h"
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
-#include <cstdint>
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <dcomp.h>
 #include <dwrite.h>
 #include <dxgi1_2.h>
-#include <unordered_map>
-#include <windows.h>
 #include <wrl/client.h>
+
+#include "cc/layout.h"
+#include "cc/state.h"
+#include "cc/theme.h"
+
+#include <cstdint>
+#include <string_view>
+#include <unordered_map>
 
 namespace dotisle::cc {
 

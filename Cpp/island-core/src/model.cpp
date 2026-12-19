@@ -2062,6 +2062,10 @@ uint64_t Model::computeStateFingerprint() const {
 
 uint64_t Model::refreshStateRevision() {
     syncDomainRevisions();
+    if (hydrationDate != tasks.today) {
+        hydrationDate = tasks.today;
+        hydrationDrankMl = 0;
+    }
     const auto now = GetTickCount64();
     telemetry.requestMetricsRefresh();
     resolveCenterFrontend(now);
