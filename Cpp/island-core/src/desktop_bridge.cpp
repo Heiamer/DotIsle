@@ -4111,6 +4111,9 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             self->pressedTodo.clear();
             self->pressedAction = 0;
             self->pressedPluginId.clear();
+            self->pressedMenuButton = false;
+            self->shelfDragPending = false;
+            self->shelfPressedChip = -1;
         }
         return 0;
     case WM_LBUTTONDOWN:
@@ -4125,186 +4128,187 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
         }
-        if (self)
+        if (self) {
             if (auto button = widgetPluginHit(*self, lp)) {
                 if (button->enabled) {
                     self->pressedPluginButton = button->id;
                     self->pressedPluginId = safeField(self->config, L"pluginId");
                     SetCapture(hwnd);
                 }
-                if (self && widgetMenuButtonHit(*self, lp)) {
-                    self->pressedMenuButton = true;
-                    SetCapture(hwnd);
-                    return 0;
-                }
-                if (self && self->kind == L"dropzone") {
-                    int hit = dropzoneHitTest(*self, lp);
-                    if (hit != -1) {
-                        self->shelfPressedChip = hit;
-                        self->shelfDragPending = (hit >= 0 || hit == -2);
-                        GetCursorPos(&self->shelfDragStart);
-                        SetCapture(hwnd);
-                        return 0;
-                    }
-                }
-                if (self && !self->locked) {
-                    self->dragging = true;
-                    self->dragStartCursor = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-                    ClientToScreen(hwnd, &self->dragStartCursor);
-                    RECT r{};
-                    GetWindowRect(hwnd, &r);
-                    self->dragStartWin = {r.left, r.top};
-                    SetCapture(hwnd);
-                }
-                return 0;
-            case WM_MOUSEMOVE:
-                if (self && self->shelfDragPending && (wp & MK_LBUTTON)) {
-                    POINT cur{};
-                    GetCursorPos(&cur);
-                    int cxDrag = std::max(4, GetSystemMetrics(SM_CXDRAG));
-                    int cyDrag = std::max(4, GetSystemMetrics(SM_CYDRAG));
-                    if (std::abs(cur.x - self->shelfDragStart.x) >= cxDrag ||
-                        std::abs(cur.y - self->shelfDragStart.y) >= cyDrag) {
-                        int targetChip = self->shelfPressedChip;
-                        self->shelfDragPending = false;
-                        self->shelfPressedChip = -1;
-                        ReleaseCapture();
-                        beginDropzoneDragOut(*self, targetChip);
-                    }
-                    return 0;
-                }
-                if (self && self->dragging && (wp & MK_LBUTTON)) {
-                    POINT cur{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-                    ClientToScreen(hwnd, &cur);
-                    self->x = self->dragStartWin.x + (cur.x - self->dragStartCursor.x);
-                    self->y = self->dragStartWin.y + (cur.y - self->dragStartCursor.y);
-                    SetWindowPos(hwnd, HWND_BOTTOM, self->x, self->y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-                }
-                return 0;
-            case WM_LBUTTONUP:
-                if (self && self->pressedAction) {
-                    const int action = std::exchange(self->pressedAction, 0);
-                    ReleaseCapture();
-                    if (action == self->actionAt(lp)) {
-                        try {
-                            runWidgetAction(*self, action);
-                        } catch (...) {
-                            MessageBeep(MB_ICONWARNING);
-                        }
-                    }
-                    return 0;
-                }
-                if (self && !self->pressedTodo.empty()) {
-                    auto id = std::exchange(self->pressedTodo, Text{});
-                    ReleaseCapture();
-                    if (id == self->todoAt(lp)) {
-                        try {
-                            Object value;
-                            value.SetNamedValue(L"id", str(id));
-                            value.SetNamedValue(L"completed", flag(true));
-                            sendWidgetCommand(L"todoComplete", value);
-                        } catch (...) {
-                            MessageBeep(MB_ICONWARNING);
-                        }
-                    }
-                    return 0;
-                }
-                if (self && !self->pressedPluginButton.empty()) {
-                    auto button = widgetPluginHit(*self, lp);
-                    auto id = std::exchange(self->pressedPluginButton, Text{});
-                    auto plugin = std::exchange(self->pressedPluginId, Text{});
-                    ReleaseCapture();
-                    if (hit == pressed) {
-                        try {
-                            if (pressed == -3) {
-                                Object modeVal;
-                                modeVal.SetNamedValue(L"mode", str(self->shelfMode == L"move" ? L"copy" : L"move"));
-                                sendWidgetCommand(L"shelfSetMode", modeVal);
-                            } else if (pressed >= 0 && static_cast<size_t>(pressed) < self->shelfItems.size()) {
-                                dnd::openPathInShell(hwnd, self->shelfItems[static_cast<size_t>(pressed)].path);
-                            }
-                        } catch (...) {
-                            MessageBeep(MB_ICONWARNING);
-                        }
-                    }
-                    return 0;
-                }
-                if (self && !self->pressedPluginButton.empty()) {
-                    auto button = widgetPluginHit(*self, lp);
-                    auto id = std::exchange(self->pressedPluginButton, Text{});
-                    auto plugin = std::exchange(self->pressedPluginId, Text{});
-                    ReleaseCapture();
-                    if (button && button->enabled && button->id == id &&
-                        safeField(self->config, L"pluginId") == plugin) {
-                        try {
-                            Object value;
-                            value.SetNamedValue(L"pluginId", str(plugin));
-                            value.SetNamedValue(L"surface", str(L"desktop"));
-                            value.SetNamedValue(L"actionId", str(id));
-                            sendWidgetCommand(L"pluginActionInvoke", value);
-                        } catch (...) {
-                            MessageBeep(MB_ICONWARNING);
-                        }
-                    }
-                    return 0;
-                }
-                if (self && self->pressedMenuButton) {
-                    self->pressedMenuButton = false;
-                    ReleaseCapture();
-                    if (widgetMenuButtonHit(*self, lp)) {
-                        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-                        ClientToScreen(hwnd, &pt);
-                        try {
-                            showWidgetMenu(*self, pt);
-                        } catch (...) {
-                            MessageBeep(MB_ICONWARNING);
-                        }
-                    }
-                    return 0;
-                }
-                if (self && self->dragging) {
-                    self->dragging = false;
-                    ReleaseCapture();
-                    if (self->x != self->dragStartWin.x || self->y != self->dragStartWin.y) {
-                        try {
-                            std::vector<RECT> occupied;
-                            for (auto* peer : *self->peers)
-                                if (peer != self) occupied.push_back(peer->bounds());
-                            const auto size = self->pixels();
-                            const auto work = availableSpace(self->x + size.cx / 2, self->y + size.cy / 2);
-                            auto rect =
-                                widget_grid::place(work, {self->x, self->y}, size, self->scale, occupied, false);
-                            RECT overlap{};
-                            for (auto& other : occupied)
-                                if (IntersectRect(&overlap, &rect, &other)) {
-                                    const auto start = self->dragStartWin;
-                                    positionWidget(*self, {start.x, start.y}, false);
-                                    return 0;
-                                }
-                            positionWidget(*self, rect, true);
-                        } catch (...) {
-                            MessageBeep(MB_ICONWARNING);
-                        }
-                    }
-                }
-                return 0;
-            case WM_SETTINGCHANGE:
-            case WM_SYSCOLORCHANGE: {
-                refreshWidgetHighContrast();
-                g_hcRepaintNeeded.store(true, std::memory_order_release);
-                std::lock_guard wlk(g_wakeMutex);
-                if (g_wakeEvent) SetEvent(g_wakeEvent);
                 return 0;
             }
-            case WM_WINDOWPOSCHANGING: {
-                auto* pos = reinterpret_cast<WINDOWPOS*>(lp);
-                if (pos && !(pos->flags & SWP_NOZORDER)) pos->hwndInsertAfter = HWND_BOTTOM;
+        }
+        if (self && widgetMenuButtonHit(*self, lp)) {
+            self->pressedMenuButton = true;
+            SetCapture(hwnd);
+            return 0;
+        }
+        if (self && self->kind == L"dropzone") {
+            int hit = dropzoneHitTest(*self, lp);
+            if (hit != -1) {
+                self->shelfPressedChip = hit;
+                self->shelfDragPending = (hit >= 0 || hit == -2);
+                GetCursorPos(&self->shelfDragStart);
+                SetCapture(hwnd);
                 return 0;
             }
-            default:
-                return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        if (self && !self->locked) {
+            self->dragging = true;
+            self->dragStartCursor = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ClientToScreen(hwnd, &self->dragStartCursor);
+            RECT r{};
+            GetWindowRect(hwnd, &r);
+            self->dragStartWin = {r.left, r.top};
+            SetCapture(hwnd);
+        }
+        return 0;
+    case WM_MOUSEMOVE:
+        if (self && self->shelfDragPending && (wp & MK_LBUTTON)) {
+            POINT cur{};
+            GetCursorPos(&cur);
+            int cxDrag = std::max(4, GetSystemMetrics(SM_CXDRAG));
+            int cyDrag = std::max(4, GetSystemMetrics(SM_CYDRAG));
+            if (std::abs(cur.x - self->shelfDragStart.x) >= cxDrag ||
+                std::abs(cur.y - self->shelfDragStart.y) >= cyDrag) {
+                int targetChip = self->shelfPressedChip;
+                self->shelfDragPending = false;
+                self->shelfPressedChip = -1;
+                ReleaseCapture();
+                beginDropzoneDragOut(*self, targetChip);
             }
+            return 0;
+        }
+        if (self && self->dragging && (wp & MK_LBUTTON)) {
+            POINT cur{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ClientToScreen(hwnd, &cur);
+            self->x = self->dragStartWin.x + (cur.x - self->dragStartCursor.x);
+            self->y = self->dragStartWin.y + (cur.y - self->dragStartCursor.y);
+            SetWindowPos(hwnd, HWND_BOTTOM, self->x, self->y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (self && self->pressedAction) {
+            const int action = std::exchange(self->pressedAction, 0);
+            ReleaseCapture();
+            if (action == self->actionAt(lp)) {
+                try {
+                    runWidgetAction(*self, action);
+                } catch (...) {
+                    MessageBeep(MB_ICONWARNING);
+                }
+            }
+            return 0;
+        }
+        if (self && !self->pressedTodo.empty()) {
+            auto id = std::exchange(self->pressedTodo, Text{});
+            ReleaseCapture();
+            if (id == self->todoAt(lp)) {
+                try {
+                    Object value;
+                    value.SetNamedValue(L"id", str(id));
+                    value.SetNamedValue(L"completed", flag(true));
+                    sendWidgetCommand(L"todoComplete", value);
+                } catch (...) {
+                    MessageBeep(MB_ICONWARNING);
+                }
+            }
+            return 0;
+        }
+        if (self && self->shelfPressedChip != -1) {
+            int pressed = std::exchange(self->shelfPressedChip, -1);
+            self->shelfDragPending = false;
+            ReleaseCapture();
+            int hit = dropzoneHitTest(*self, lp);
+            if (hit == pressed) {
+                try {
+                    if (pressed == -3) {
+                        Object modeVal;
+                        modeVal.SetNamedValue(L"mode", str(self->shelfMode == L"move" ? L"copy" : L"move"));
+                        sendWidgetCommand(L"shelfSetMode", modeVal);
+                    } else if (pressed >= 0 && static_cast<size_t>(pressed) < self->shelfItems.size()) {
+                        dnd::openPathInShell(hwnd, self->shelfItems[static_cast<size_t>(pressed)].path);
+                    }
+                } catch (...) {
+                    MessageBeep(MB_ICONWARNING);
+                }
+            }
+            return 0;
+        }
+        if (self && !self->pressedPluginButton.empty()) {
+            auto button = widgetPluginHit(*self, lp);
+            auto id = std::exchange(self->pressedPluginButton, Text{});
+            auto plugin = std::exchange(self->pressedPluginId, Text{});
+            ReleaseCapture();
+            if (button && button->enabled && button->id == id && safeField(self->config, L"pluginId") == plugin) {
+                try {
+                    Object value;
+                    value.SetNamedValue(L"pluginId", str(plugin));
+                    value.SetNamedValue(L"surface", str(L"desktop"));
+                    value.SetNamedValue(L"actionId", str(id));
+                    sendWidgetCommand(L"pluginActionInvoke", value);
+                } catch (...) {
+                    MessageBeep(MB_ICONWARNING);
+                }
+            }
+            return 0;
+        }
+        if (self && self->pressedMenuButton) {
+            self->pressedMenuButton = false;
+            ReleaseCapture();
+            if (widgetMenuButtonHit(*self, lp)) {
+                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ClientToScreen(hwnd, &pt);
+                try {
+                    showWidgetMenu(*self, pt);
+                } catch (...) {
+                    MessageBeep(MB_ICONWARNING);
+                }
+            }
+            return 0;
+        }
+        if (self && self->dragging) {
+            self->dragging = false;
+            ReleaseCapture();
+            if (self->x != self->dragStartWin.x || self->y != self->dragStartWin.y) {
+                try {
+                    std::vector<RECT> occupied;
+                    for (auto* peer : *self->peers)
+                        if (peer != self) occupied.push_back(peer->bounds());
+                    const auto size = self->pixels();
+                    const auto work = availableSpace(self->x + size.cx / 2, self->y + size.cy / 2);
+                    auto rect = widget_grid::place(work, {self->x, self->y}, size, self->scale, occupied, false);
+                    RECT overlap{};
+                    for (auto& other : occupied)
+                        if (IntersectRect(&overlap, &rect, &other)) {
+                            const auto start = self->dragStartWin;
+                            positionWidget(*self, {start.x, start.y}, false);
+                            return 0;
+                        }
+                    positionWidget(*self, rect, true);
+                } catch (...) {
+                    MessageBeep(MB_ICONWARNING);
+                }
+            }
+        }
+        return 0;
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE: {
+        refreshWidgetHighContrast();
+        g_hcRepaintNeeded.store(true, std::memory_order_release);
+        std::lock_guard wlk(g_wakeMutex);
+        if (g_wakeEvent) SetEvent(g_wakeEvent);
+        return 0;
     }
+    case WM_WINDOWPOSCHANGING: {
+        auto* pos = reinterpret_cast<WINDOWPOS*>(lp);
+        if (pos && !(pos->flags & SWP_NOZORDER)) pos->hwndInsertAfter = HWND_BOTTOM;
+        return 0;
+    }
+    default:
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
 
 } // namespace
 
