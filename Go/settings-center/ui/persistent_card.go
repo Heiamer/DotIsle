@@ -22,6 +22,7 @@ var persistentWidgetMeta = []struct {
 	{"devices", "耳机鼠标电量", "蓝牙耳机、鼠标还剩多少电", "display_only"},
 	{"ai_quota", "AI 额度", "点一下打开 AI 额度", "expandable"},
 	{"todo", "待办提醒", "点一下打开待办清单", "expandable"},
+	{"notifications", "通知收件箱", "显示未读角标，点一下查看最近通知", "expandable"},
 	{"weather", "天气", "现在天气怎么样", "display_only"},
 	{"system_load", "系统负载", "CPU 和内存用了多少（简单版）", "display_only"},
 }
@@ -47,7 +48,7 @@ func persistentWidgetDesc(id string) string {
 // persistentWidgetHasDetail 判断常驻内容是否有可打开的真实详情卡片。
 // 目前只有「待办提醒」与「AI 额度」有详情卡片，点一下就会打开；其余内容只显示。
 func persistentWidgetHasDetail(id string) bool {
-	return id == "todo" || id == "ai_quota"
+	return id == "todo" || id == "ai_quota" || id == "notifications"
 }
 
 func persistentNonExpandMode(layoutStyle string) string {
