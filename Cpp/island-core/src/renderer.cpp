@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "uia_focus.h"
 #include "accessible_palette.h"
 #include "handles.h"
 #include "sidedock.h"
@@ -4020,6 +4021,16 @@ struct Renderer::Resources {
             dc->BeginDraw();
             dc->Clear(ColorF(0, 0.f));
             paintSideDock(frame);
+            if (frame.focusVisible && frame.focusRect.width > 0.f && frame.focusRect.height > 0.f) {
+                a11y::drawFocusRing(
+                    dc.Get(),
+                    ink.Get(),
+                    a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width, frame.focusRect.height},
+                    frame.focusRadius,
+                    a11y::querySystemFocusRingStyle());
+                ink->SetColor(ColorF(ColorF::White));
+                ink->SetOpacity(1.f);
+            }
             check(dc->EndDraw());
             return;
         }
@@ -4054,6 +4065,16 @@ struct Renderer::Resources {
                 else paintActivity(frame, 1.f, 1.f);
                 dc->PopAxisAlignedClip();
                 dc->SetTransform(Matrix3x2F::Identity());
+            }
+            if (frame.focusVisible && frame.focusRect.width > 0.f && frame.focusRect.height > 0.f) {
+                a11y::drawFocusRing(
+                    dc.Get(),
+                    ink.Get(),
+                    a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width, frame.focusRect.height},
+                    frame.focusRadius,
+                    a11y::querySystemFocusRingStyle());
+                ink->SetColor(ColorF(ColorF::White));
+                ink->SetOpacity(1.f);
             }
             check(dc->EndDraw());
             return;
@@ -4196,6 +4217,16 @@ struct Renderer::Resources {
         }
         dc->PopAxisAlignedClip();
         dc->SetTransform(Matrix3x2F::Identity());
+        if (frame.focusVisible && frame.focusRect.width > 0.f && frame.focusRect.height > 0.f) {
+            a11y::drawFocusRing(
+                dc.Get(),
+                ink.Get(),
+                a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width, frame.focusRect.height},
+                frame.focusRadius,
+                a11y::querySystemFocusRingStyle());
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity(1.f);
+        }
         check(dc->EndDraw());
     }
 

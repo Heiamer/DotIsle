@@ -122,7 +122,7 @@ func TestStateAccessors(t *testing.T) {
 
 func TestSettingsHubName(t *testing.T) {
 	for tab, name := range map[uint8]string{
-		9: "模块管理", 128: "灵动岛尺寸与排版", 133: "播放进度条", 255: "设置",
+		4: "启动与窗口", 11: "天气与日常", 12: "快捷键与提醒", 128: "灵动岛尺寸与排版", 9: "模块管理", 133: "设置", 134: "设置", 255: "设置",
 	} {
 		if settingsHubName(tab) != name {
 			t.Errorf("settingsHubName(%d) = %q, want %q", tab, settingsHubName(tab), name)
