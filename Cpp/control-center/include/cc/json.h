@@ -99,6 +99,8 @@ private:
     Storage data_;
 };
 
+inline constexpr std::size_t kMaxJsonDepth = 64;
+
 [[nodiscard]] std::optional<JsonValue> parseJson(std::string_view input);
 [[nodiscard]] std::string stringifyJson(const JsonValue& value, bool pretty = false, int indent = 0);
 

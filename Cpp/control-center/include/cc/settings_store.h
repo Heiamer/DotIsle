@@ -11,6 +11,8 @@
 
 namespace dotisle::cc {
 
+inline constexpr std::size_t kMaxSettingsFileBytes = 4u * 1024u * 1024u; // 4 MiB
+
 struct IslandSettings {
     // Core Island visibility & interaction
     bool alwaysOnTop = true;
