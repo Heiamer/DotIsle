@@ -17,6 +17,7 @@
 #include "cc/runtime_bridge.h"
 #include "cc/state.h"
 #include "cc/text_input.h"
+#include "cc/uia_provider.h"
 
 #include <atomic>
 #include <memory>
@@ -45,11 +46,14 @@ private:
     std::unique_ptr<Controller> controller_;
     D2DRenderer renderer_{};
     Utf16SurrogateDecoder charDecoder_{};
+    ControlCenterUiaHost uiaHost_{};
 
     void enqueueAsyncMutation(std::string coalesceKey, std::string command, JsonValue payload);
     void applyDwmBackdrop();
     void updateWindowTitle();
     void showAndActivateWindow();
+    void wireAccessibilityCallbacks();
+    void syncAccessibility();
     bool syncSystemAccessibility();
     void redraw();
     LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
