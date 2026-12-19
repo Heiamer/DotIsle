@@ -54,7 +54,9 @@ func (a *App) loadOverview() {
 	}
 	a.overview.config = p
 	if err != nil {
-		a.pushToast("概览配置读取失败：" + err.Error())
+		msg := "概览配置读取失败：" + err.Error()
+		a.recordError("布局", msg)
+		a.pushToast(msg)
 	}
 }
 func (a *App) saveOverview() {
@@ -62,7 +64,9 @@ func (a *App) saveOverview() {
 		return
 	}
 	if err := prefs.SaveOverview(filepath.Join(a.Data, "center-overview.json"), a.overview.config); err != nil {
-		a.pushToast("概览配置保存失败：" + err.Error())
+		msg := "概览配置保存失败：" + err.Error()
+		a.recordError("布局", msg)
+		a.pushToast(msg)
 	}
 }
 
