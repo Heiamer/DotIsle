@@ -4669,7 +4669,12 @@ struct Host {
                                    ? 3.
                                    : (isCompactOsd      ? 22.
                                       : isCompactDevice ? 24.
-                                      : tier            ? std::min<double>(card.radius, depth / 2)
+                                      : tier            ? (card.card == Card::music
+                                                               ? std::min<double>(card.radius, depth / 2)
+                                                               : std::min<double>(
+                                                          static_cast<double>(apple_hig::expandedRadiusForHeight(
+                                                              static_cast<float>(depth))),
+                                                          depth / 2))
                                                         : std::min<double>(isInlineThin ? 17.0
                                                                                         : static_cast<double>(card.capsuleRadius),
                                                                 depth / 2)));

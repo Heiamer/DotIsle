@@ -265,7 +265,7 @@ static Object defaults() {
         "MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,
         "NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
         "NotificationAllowedApps":["QQNT","QQ"],"NotificationBlockedApps":[],
-        "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":42,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
+        "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
         "SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
         "WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
         {"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},
@@ -1989,7 +1989,7 @@ void Model::publish(bool animate) {
     auto motion = config.GetNamedObject(L"Motion");
     next.motion.curve = curveOf(motion.TryLookup(L"Curve"));
     auto spring = motion.GetNamedObject(L"Spring", Object{});
-    next.radius = static_cast<float>(std::clamp(motion.GetNamedNumber(L"Radius", 42), 8., 48.));
+    next.radius = static_cast<float>(std::clamp(motion.GetNamedNumber(L"Radius", 30), 8., 48.));
     next.motion.duration = std::clamp(motion.GetNamedNumber(L"Duration", 480), 250., 1200.);
     next.motion.collapse = std::clamp(motion.GetNamedNumber(L"CollapseDuration", 440), 150., 700.);
     next.motion.stiffness = std::clamp(spring.GetNamedNumber(L"Stiffness", 380), 100., 1000.);

@@ -257,10 +257,11 @@ struct ActivityLayout {
         return surface_layout::fit(w, h, width, std::max(apple_hig::kExpandedMinHeightDip, cardH));
     }
 
-    // Apple HIG live-activities.md：展开卡片动态自适应高度（信息少时收紧，信息多时撑开，杜绝大白块）
+    // Apple HIG live-activities.md：非音乐展开卡片动态自适应高度（展开态音乐卡片 100% 保留基线 168px）
     static float expandedHeight(const Activity& card) {
         switch (card.card) {
         case Card::music:
+            return height;
         case Card::timer:
             return apple_hig::adaptiveExpandedHeight(3, true, true, true);
         case Card::notice:

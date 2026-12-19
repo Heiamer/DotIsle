@@ -2994,9 +2994,12 @@ struct Renderer::Resources {
                     bool hasCursor = false, float cursorX = 0.f, float cursorY = 0.f,
                     ID2D1Geometry* customGeo = nullptr,
                     std::optional<apple_hig::ActivityToneKind> toneOverride = std::nullopt) {
-        (void)hasCursor;
-        (void)cursorX;
-        (void)cursorY;
+        const bool preserveExpandedMusic = isExpanded && card.card == Card::music && !toneOverride.has_value();
+        if (!preserveExpandedMusic) {
+            (void)hasCursor;
+            (void)cursorX;
+            (void)cursorY;
+        }
         const unsigned accent = resolveAccent(card);
         const bool useCoverOverlay = (isExpanded && card.expandedCoverOverlay) ||
                                      (!isExpanded && card.coverBackground && card.acrylicCapsuleOpacity > 1.f);
@@ -3155,7 +3158,260 @@ struct Renderer::Resources {
             return;
         }
 
-        // Apple HIG Dynamic Island 纯黑 OLED 表面 (#000000)，移除多余渐变与大面积彩色厚底
+        if (preserveExpandedMusic) {
+            // 100% 保留基线 aa5c6e6 灵动岛展开态音乐卡片（Expanded Music Card）原有材质、莫奈、封面叠层、涟漪与悬停光学边
+            const auto& activeMat = isPopup ? card.popupMaterial : card.islandMaterial;
+            const bool isLightField = activeMat == L"LightField";
+            const bool isAcrylic = activeMat == L"AcrylicClassic" || activeMat == L"LiquidGlass";
+            const bool allowContentMonet = (card.colorSource != L"Content") || (lastArt != nullptr);
+            const bool useMonet = allowContentMonet && card.expandedMonet;
+            auto makeGrad = [&](std::initializer_list<D2D1_GRADIENT_STOP> stops) -> ComPtr<ID2D1LinearGradientBrush> {
+                ComPtr<ID2D1GradientStopCollection> coll;
+                ComPtr<ID2D1LinearGradientBrush> brush;
+                if (SUCCEEDED(
+                        dc->CreateGradientStopCollection(stops.begin(), static_cast<UINT32>(stops.size()), &coll))) {
+                    dc->CreateLinearGradientBrush(
+                        LinearGradientBrushProperties(Point2F(rect.left, rect.top), Point2F(rect.left, rect.bottom)),
+                        coll.Get(), &brush);
+                }
+                return brush;
+            };
+            auto mixColor = [](unsigned baseRgb, unsigned tintRgb, float t) -> unsigned {
+                auto ch = [&](int shift) -> unsigned {
+                    float a = static_cast<float>((baseRgb >> shift) & 0xffu);
+                    float b = static_cast<float>((tintRgb >> shift) & 0xffu);
+                    return static_cast<unsigned>(std::clamp(std::lround(a + (b - a) * t), 0l, 255l));
+                };
+                return (ch(16) << 16) | (ch(8) << 8) | ch(0);
+            };
+            const unsigned monetTop = monetDarkTone(accent, 0.09f, 0.36f, 0.58f);
+            const unsigned monetBot = monetDarkTone(accent, 0.14f, 0.40f, 0.64f);
+
+            if (isLightField) {
+                unsigned lfTop = useMonet ? mixColor(0x050609u, monetTop, 0.65f) : 0x050609u;
+                unsigned lfMid = useMonet ? mixColor(0x0a0d16u, monetTop, 0.72f) : 0x0a0d16u;
+                unsigned lfBot = useMonet ? mixColor(0x162036u, monetBot, 0.78f) : 0x162036u;
+                const bool tall = (rect.bottom - rect.top) > 64.f;
+                const ShellFillKey fillKey{static_cast<uint8_t>(tall ? 0 : 1), lfTop, lfMid, lfBot, 0u};
+                if (!shellFillBrush || shellFillKey != fillKey) {
+                    shellFillBrush = tall ? makeGrad({{0.00f, ColorF(lfTop, accessible::kLightFieldTallAlpha0)},
+                                                      {0.42f, ColorF(lfMid, accessible::kLightFieldTallAlpha1)},
+                                                      {0.76f, ColorF(lfBot, accessible::kLightFieldTallAlpha2)},
+                                                      {1.00f, ColorF(lfBot, accessible::kLightFieldTallAlpha3)}})
+                                          : makeGrad({{0.00f, ColorF(lfTop, accessible::kLightFieldCompactAlpha0)},
+                                                      {0.55f, ColorF(lfMid, accessible::kLightFieldCompactAlpha1)},
+                                                      {1.00f, ColorF(lfBot, accessible::kLightFieldCompactAlpha2)}});
+                    shellFillKey = shellFillBrush ? fillKey : ShellFillKey{};
+                }
+                if (shellFillBrush) {
+                    shellFillBrush->SetStartPoint(Point2F(rect.left, rect.top));
+                    shellFillBrush->SetEndPoint(Point2F(rect.left, rect.bottom));
+                    fillShellShape(shellFillBrush.Get());
+                }
+                if (!lightFieldSheenBrush) {
+                    lightFieldSheenBrush = makeGrad({{0.00f, ColorF(0xffffffu, 0.10f)},
+                                                     {0.36f, ColorF(0xffffffu, 0.03f)},
+                                                     {1.00f, ColorF(0xffffffu, 0.0f)}});
+                }
+                if (lightFieldSheenBrush) {
+                    lightFieldSheenBrush->SetStartPoint(Point2F(rect.left, rect.top));
+                    lightFieldSheenBrush->SetEndPoint(Point2F(rect.left, rect.bottom));
+                    fillShellShape(lightFieldSheenBrush.Get());
+                }
+            } else if (isAcrylic) {
+                float alpha = std::clamp(accessible::kAcrylicExpandedMinAlpha + card.acrylicCardOpacity * 0.0006f,
+                                         accessible::kAcrylicExpandedMinAlpha, 0.98f);
+                unsigned base = useMonet ? monetBot : 0x14161cu;
+                ink->SetColor(ColorF(base));
+                ink->SetOpacity(alpha);
+                fillShellShape(ink.Get());
+            } else {
+                const bool hasCoverBg = useCoverOverlay && backdrop;
+                if (hasCoverBg) {
+                    ink->SetColor(ColorF(0x040406u));
+                    ink->SetOpacity(0.92f);
+                    fillShellShape(ink.Get());
+                    if (auto clipGeom = makeClipGeometry()) {
+                        if (auto* layer = ensureShellLayer()) {
+                            dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer);
+                            float coverAlpha = std::clamp(card.acrylicCardOpacity / 100.f, 0.18f, 0.85f);
+                            dc->DrawBitmap(backdrop.Get(), rect, coverAlpha, D2D1_INTERPOLATION_MODE_LINEAR);
+                            dc->PopLayer();
+                        }
+                    }
+                    if (!coverOverlayGradBrush) {
+                        coverOverlayGradBrush = makeGrad({{0.00f, ColorF(0x000000u, 0.96f)},
+                                                          {0.30f, ColorF(0x040406u, 0.82f)},
+                                                          {0.60f, ColorF(0x0c0c0eu, 0.52f)},
+                                                          {1.00f, ColorF(0x101012u, 0.42f)}});
+                    }
+                    if (coverOverlayGradBrush) {
+                        coverOverlayGradBrush->SetStartPoint(Point2F(rect.left, rect.top));
+                        coverOverlayGradBrush->SetEndPoint(Point2F(rect.left, rect.bottom));
+                        fillShellShape(coverOverlayGradBrush.Get());
+                    }
+                } else {
+                    unsigned s0 = useMonet ? mixColor(0x000000u, monetTop, 0.48f) : 0x000000u;
+                    unsigned s30 = useMonet ? mixColor(0x040406u, monetTop, 0.62f) : 0x040406u;
+                    unsigned s60 = useMonet ? mixColor(0x0c0c0eu, monetBot, 0.72f) : 0x0c0c0eu;
+                    unsigned s100 = useMonet ? mixColor(0x2a2a2eu, monetBot, 0.82f) : 0x222226u;
+                    const ShellFillKey fillKey{2u, s0, s30, s60, s100};
+                    if (!shellFillBrush || shellFillKey != fillKey) {
+                        shellFillBrush = makeGrad({{0.00f, ColorF(s0, 0.985f)},
+                                                   {0.30f, ColorF(s30, 0.975f)},
+                                                   {0.60f, ColorF(s60, 0.965f)},
+                                                   {1.00f, ColorF(s100, 0.955f)}});
+                        shellFillKey = shellFillBrush ? fillKey : ShellFillKey{};
+                    }
+                    if (shellFillBrush) {
+                        shellFillBrush->SetStartPoint(Point2F(rect.left, rect.top));
+                        shellFillBrush->SetEndPoint(Point2F(rect.left, rect.bottom));
+                        fillShellShape(shellFillBrush.Get());
+                    } else {
+                        ink->SetColor(ColorF(s0));
+                        ink->SetOpacity(0.98f);
+                        fillShellShape(ink.Get());
+                    }
+                }
+            }
+
+            if ((isLightField || isAcrylic) && useCoverOverlay && backdrop) {
+                if (auto clipGeom = makeClipGeometry()) {
+                    if (auto* layer = ensureShellLayer()) {
+                        dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer);
+                        float coverAlpha = std::clamp(card.acrylicCardOpacity / 100.f * 0.55f, 0.18f, 0.55f);
+                        dc->DrawBitmap(backdrop.Get(), rect, coverAlpha, D2D1_INTERPOLATION_MODE_LINEAR);
+                        ink->SetColor(ColorF(0x050608u));
+                        ink->SetOpacity(0.42f);
+                        dc->FillRectangle(rect, ink.Get());
+                        dc->PopLayer();
+                    }
+                }
+            }
+
+            if (useMonet) {
+                const MonetAuraKey auraKey{monetGlow, true};
+                if (!monetAuraBrush || monetAuraKey != auraKey) {
+                    ComPtr<ID2D1GradientStopCollection> auraStops;
+                    D2D1_GRADIENT_STOP stops[]{{0.0f, ColorF(monetGlow, 0.18f)},
+                                               {0.62f, ColorF(monetGlow, 0.05f)},
+                                               {1.0f, ColorF(monetGlow, 0.0f)}};
+                    monetAuraBrush.Reset();
+                    if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &auraStops)) &&
+                        SUCCEEDED(
+                            dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(), Point2F(), 1.f, 1.f),
+                                                          auraStops.Get(), &monetAuraBrush))) {
+                        monetAuraKey = auraKey;
+                    } else {
+                        monetAuraKey = {};
+                    }
+                }
+                if (monetAuraBrush) {
+                    float rx = (rect.right - rect.left) * 0.55f;
+                    float ry = (rect.bottom - rect.top) * 0.85f;
+                    monetAuraBrush->SetCenter(Point2F(rect.left + (rect.right - rect.left) * 0.18f,
+                                                      rect.top + (rect.bottom - rect.top) * 0.30f));
+                    monetAuraBrush->SetRadiusX(rx);
+                    monetAuraBrush->SetRadiusY(ry);
+                    fillShellShape(monetAuraBrush.Get());
+                }
+            }
+
+            if (crystalParams && crystalParams->rippleAge >= 0.f && crystalParams->rippleAge < 0.820f) {
+                if (auto clipGeom = makeClipGeometry()) {
+                    if (auto* layer = ensureShellLayer()) {
+                        dc->PushLayer(LayerParameters(InfiniteRect(), clipGeom.Get()), layer);
+                        const float rAge = crystalParams->rippleAge;
+                        const float cx = rect.left + crystalParams->coverX;
+                        const float cy = rect.top + crystalParams->coverY;
+                        const float maxR = std::hypot(
+                            std::max(crystalParams->coverX, (rect.right - rect.left) - crystalParams->coverX),
+                            std::max(crystalParams->coverY, (rect.bottom - rect.top) - crystalParams->coverY));
+                        auto drawWaveRing = [&](float sec, float weight) {
+                            float phase = sec / 0.685f;
+                            if (phase <= 0.f || phase >= 1.f) return;
+                            float front = std::lerp(crystalParams->coverRadius, maxR, phase * (1.4f - 0.4f * phase));
+                            float env = std::clamp(phase / 0.09f, 0.f, 1.f) * (1.f - phase * phase) * weight;
+                            ink->SetColor(ColorF(0xffffffu));
+                            ink->SetOpacity(0.16f * env);
+                            dc->DrawEllipse(Ellipse(Point2F(cx, cy), front, front), ink.Get(), 16.f);
+                            ink->SetOpacity(0.32f * env);
+                            dc->DrawEllipse(Ellipse(Point2F(cx, cy), front, front), ink.Get(), 4.5f);
+                        };
+                        drawWaveRing(rAge, 1.0f);
+                        drawWaveRing(rAge - 0.135f, 0.48f);
+                        float attack = std::clamp(rAge / 0.125f, 0.f, 1.f);
+                        float decay = std::clamp((rAge - 0.125f) / 0.695f, 0.f, 1.f);
+                        float intensity =
+                            (attack * attack * (3.f - 2.f * attack)) * (1.f - decay * decay * (3.f - 2.f * decay));
+                        if (intensity > 0.01f) {
+                            ComPtr<ID2D1GradientStopCollection> bStops;
+                            D2D1_GRADIENT_STOP bs[] = {
+                                {0.00f, ColorF(0xffffffu, 0.34f * intensity)},
+                                {0.55f, ColorF(monetGlow, 0.16f * intensity)},
+                                {1.00f, ColorF(0xffffffu, 0.0f)},
+                            };
+                            if (SUCCEEDED(dc->CreateGradientStopCollection(bs, ARRAYSIZE(bs), &bStops))) {
+                                ComPtr<ID2D1RadialGradientBrush> bloom;
+                                float br = 42.f + 56.f * attack + 44.f * decay;
+                                if (SUCCEEDED(dc->CreateRadialGradientBrush(
+                                        RadialGradientBrushProperties(Point2F(cx + 42.f * decay, cy + 12.f * decay),
+                                                                      Point2F(), br, br),
+                                        bStops.Get(), &bloom))) {
+                                    fillShellShape(bloom.Get());
+                                }
+                            }
+                        }
+                        dc->PopLayer();
+                    }
+                }
+            }
+
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity(isLightField ? 0.26f : 0.14f);
+            drawShellBorder(ink.Get(), 1.0f / scale, 0.f);
+
+            if (hasCursor && cursorX >= rect.left && cursorX <= rect.right && cursorY >= rect.top &&
+                cursorY <= rect.bottom) {
+                if (!hoverZ2Brush) {
+                    ComPtr<ID2D1GradientStopCollection> z2Stops;
+                    D2D1_GRADIENT_STOP s2[] = {
+                        {0.00f, ColorF(0xffffffu, 0.09f)},
+                        {0.50f, ColorF(0xffffffu, 0.035f)},
+                        {1.00f, ColorF(0xffffffu, 0.0f)},
+                    };
+                    if (SUCCEEDED(dc->CreateGradientStopCollection(s2, ARRAYSIZE(s2), &z2Stops))) {
+                        dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(), Point2F(), 150.f, 150.f),
+                                                      z2Stops.Get(), &hoverZ2Brush);
+                    }
+                }
+                if (hoverZ2Brush) {
+                    hoverZ2Brush->SetCenter(Point2F(cursorX, cursorY));
+                    fillShellShape(hoverZ2Brush.Get());
+                }
+                if (!hoverZ6Brush) {
+                    ComPtr<ID2D1GradientStopCollection> z6Stops;
+                    D2D1_GRADIENT_STOP s6[] = {
+                        {0.00f, ColorF(0xffffffu, 0.36f)},
+                        {0.55f, ColorF(0xffffffu, 0.12f)},
+                        {1.00f, ColorF(0xffffffu, 0.0f)},
+                    };
+                    if (SUCCEEDED(dc->CreateGradientStopCollection(s6, ARRAYSIZE(s6), &z6Stops))) {
+                        dc->CreateRadialGradientBrush(RadialGradientBrushProperties(Point2F(), Point2F(), 120.f, 120.f),
+                                                      z6Stops.Get(), &hoverZ6Brush);
+                    }
+                }
+                if (hoverZ6Brush) {
+                    hoverZ6Brush->SetCenter(Point2F(cursorX, cursorY));
+                    drawShellBorder(hoverZ6Brush.Get(), 1.0f, 0.5f);
+                }
+            }
+            ink->SetColor(ColorF(ColorF::White));
+            ink->SetOpacity(1.f);
+            return;
+        }
+
+        // Apple HIG Dynamic Island 纯黑 OLED 表面 (#000000)，适用于非音乐展开卡片、Compact/Minimal 胶囊态与卫星态
         ink->SetColor(ColorF(apple_hig::kOledSurfaceRgb));
         ink->SetOpacity(apple_hig::kOledSurfaceAlpha);
         fillShellShape(ink.Get());

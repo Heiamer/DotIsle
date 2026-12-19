@@ -61,7 +61,7 @@ void testElasticSpringAndStateGeometry() {
     expect(std::abs(island::persistent::kSpringMorphExpand.zeta - 0.82) < 1e-6, "Persistent expand spring zeta = 0.82");
 
     island::Activity defaultActivity{};
-    expect(defaultActivity.radius == 42, "Default expanded Activity radius = 42");
+    expect(defaultActivity.radius == 30, "Baseline Activity::radius preserved at 30 for Expanded Music Card");
     island::Motion defaultMotion{};
     expect(defaultMotion.duration == 480, "Baseline Motion::duration preserved at 480ms");
 
@@ -84,8 +84,15 @@ void testElasticSpringAndStateGeometry() {
     cfg.mode = island::persistent::Mode::AlwaysOn;
     island::persistent::RuntimeInputs in{};
     in.isExpanded = true;
-    const auto fp = island::persistent::resolveIslandFrameState(1000, in, cfg);
-    expect(std::abs(fp.targetRadiusDip - 42.f) < 0.01f, "Expanded frame state resolves 42px radius");
+    in.expandedTarget = L"aiSession";
+    const auto fpNonMusic = island::persistent::resolveIslandFrameState(1000, in, cfg);
+    expect(std::abs(fpNonMusic.targetRadiusDip - 42.f) < 0.01f,
+           "Non-music expanded frame state resolves Apple HIG 42px radius");
+
+    in.expandedTarget = L"music";
+    const auto fpMusic = island::persistent::resolveIslandFrameState(1000, in, cfg);
+    expect(std::abs(fpMusic.targetRadiusDip - 30.f) < 0.01f && std::abs(fpMusic.targetHeightDip - 168.f) < 0.01f,
+           "Expanded Music Card preserves baseline 30px radius and 168px height");
 }
 
 void testPersistentStripZonesPreserved() {
