@@ -2,7 +2,9 @@
 #include "taskbar.h"
 #include "sidedock.h"
 #include "handles.h"
+#include "loop_cache.h"
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -268,10 +270,169 @@ static void testSideDockLayoutAndLatin() {
     assert(botRight.winY + botRight.winH <= work.bottom);
 }
 
+static void testLoopCachesAndGates() {
+    // 1. DisplayCache: 首次枚举后缓存，空闲唤醒零枚举，WM_DISPLAYCHANGE / WM_DPICHANGED / SPI_SETWORKAREA 失效后重新枚举
+    struct MockDisplay { int id = 0; uint32_t dpi = 96; };
+    DisplayCache<MockDisplay> dispCache;
+    int enumCalls = 0;
+    auto fetchDisplays = [&]() -> std::vector<MockDisplay> {
+        ++enumCalls;
+        return {{1, 96}};
+    };
+    const auto& firstList = dispCache.get(fetchDisplays);
+    assert(enumCalls == 1);
+    assert(firstList.size() == 1);
+    const uint64_t gen1 = dispCache.generation();
+    for (int i = 0; i < 50; ++i) {
+        const auto& cached = dispCache.get(fetchDisplays);
+        assert(cached.size() == 1);
+    }
+    assert(enumCalls == 1); // 50 次空闲唤醒零次重新枚举
+    assert(dispCache.generation() == gen1);
+
+    dispCache.invalidate(); // 模拟 WM_DISPLAYCHANGE / WM_DPICHANGED / SPI_SETWORKAREA
+    assert(dispCache.isDirty());
+    (void)dispCache.get(fetchDisplays);
+    assert(enumCalls == 2);
+    assert(dispCache.generation() > gen1);
+
+    // 2. TaskbarSystemCache: 缓存 isSystemLightTaskbar / isTaskbarCentered，仅在 WM_SETTINGCHANGE / TaskbarCreated 失效后重读注册表
+    TaskbarSystemCache sysCache;
+    int lightReads = 0, centeredReads = 0;
+    bool mockLight = false, mockCentered = true;
+    auto readLight = [&]() { ++lightReads; return mockLight; };
+    auto readCentered = [&]() { ++centeredReads; return mockCentered; };
+
+    assert(!sysCache.lightTheme(readLight));
+    assert(sysCache.centered(readCentered));
+    for (int i = 0; i < 50; ++i) {
+        assert(!sysCache.lightTheme(readLight));
+        assert(sysCache.centered(readCentered));
+    }
+    assert(lightReads == 1);
+    assert(centeredReads == 1);
+
+    mockLight = true;
+    mockCentered = false;
+    sysCache.invalidate(); // 模拟 WM_SETTINGCHANGE / TaskbarCreated
+    assert(!sysCache.hasLightTheme());
+    assert(!sysCache.hasCentered());
+    assert(sysCache.lightTheme(readLight));
+    assert(!sysCache.centered(readCentered));
+    assert(lightReads == 2);
+    assert(centeredReads == 2);
+
+    // 3. TaskbarProbeThrottle: 节流至 200ms 探测节拍 + 单次探测复用 + 变更检测
+    TaskbarProbeThrottle<HMONITOR, TaskbarProbe> probeThrottle;
+    HMONITOR mon1 = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(1));
+    HMONITOR mon2 = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(2));
+    int probeCalls = 0, suppressCalls = 0;
+    TaskbarProbe mockProbe{};
+    mockProbe.hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x100));
+    mockProbe.taskbar = {0, 1032, 1920, 1080};
+    mockProbe.tray = RECT{1720, 1032, 1920, 1080};
+    mockProbe.centered = true;
+    bool mockSuppressed = false;
+
+    auto runProbe = [&](HMONITOR) -> std::optional<TaskbarProbe> {
+        ++probeCalls;
+        return mockProbe;
+    };
+    auto runSuppress = [&](HMONITOR, const std::optional<TaskbarProbe>&) -> bool {
+        ++suppressCalls;
+        return mockSuppressed;
+    };
+
+    // 首次必须探测并标记变更
+    assert(probeThrottle.refreshIfNeeded(false, mon1, runProbe, runSuppress));
+    assert(probeCalls == 1 && suppressCalls == 1);
+    assert(probeThrottle.probe().has_value());
+    assert(*probeThrottle.probe() == mockProbe);
+
+    // 60Hz 动画帧期间（shellProbeTick == false）跳过探测，复用单次探测结果
+    for (int f = 0; f < 12; ++f) {
+        assert(!probeThrottle.refreshIfNeeded(false, mon1, runProbe, runSuppress));
+    }
+    assert(probeCalls == 1 && suppressCalls == 1);
+
+    // 200ms 节拍到达但任务栏未变化：探测 1 次且返回 false（不触发重绘）
+    assert(!probeThrottle.refreshIfNeeded(true, mon1, runProbe, runSuppress));
+    assert(probeCalls == 2 && suppressCalls == 2);
+
+    // 200ms 节拍检测到托盘移动或抑制变化：返回 true（触发脏重绘）
+    mockProbe.tray = RECT{1680, 1032, 1920, 1080};
+    assert(probeThrottle.refreshIfNeeded(true, mon1, runProbe, runSuppress));
+    assert(probeCalls == 3 && suppressCalls == 3);
+
+    // 切换显示器立即重新探测
+    assert(probeThrottle.refreshIfNeeded(false, mon2, runProbe, runSuppress));
+    assert(probeCalls == 4 && suppressCalls == 4);
+
+    // 显式失效（如 TaskbarCreated / WM_DISPLAYCHANGE）后下次立即探测
+    probeThrottle.invalidate();
+    assert(probeThrottle.shouldRunProbe(false, mon2));
+    mockSuppressed = true;
+    assert(probeThrottle.refreshIfNeeded(false, mon2, runProbe, runSuppress));
+    assert(probeThrottle.suppressed());
+    assert(probeCalls == 5 && suppressCalls == 5);
+
+    // 4. WindowPlacementCache: 窗口边界/DPI/可见性一致时跳过 SetWindowPos
+    WindowPlacementCache placeCache{};
+    assert(placeCache.needsUpdate(100, 200, 720, 260, 96, true));
+    placeCache.record(100, 200, 720, 260, 96, true);
+    assert(!placeCache.needsUpdate(100, 200, 720, 260, 96, true));
+    assert(placeCache.needsUpdate(104, 200, 720, 260, 96, true));  // X 变化
+    assert(placeCache.needsUpdate(100, 200, 720, 260, 120, true)); // DPI 变化
+    assert(placeCache.needsUpdate(100, 200, 720, 260, 96, false)); // 窗口当前不可见
+    placeCache.reset();
+    assert(placeCache.needsUpdate(100, 200, 720, 260, 96, true));
+
+    // 5. FrameGate: 空闲脏门控零重绘 + 60Hz 动画截止时间防空转
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
+    const auto interval60 = std::chrono::nanoseconds(16666667);
+    auto deadline = t0;
+
+    // 空闲状态（visible=true, dirty=false, animate=false）：60s 内 300 次 200ms 唤醒均应跳过渲染
+    int idleDraws = 0;
+    for (int tick = 1; tick <= 300; ++tick) {
+        auto now = t0 + std::chrono::milliseconds(tick * 200);
+        if (FrameGate::shouldRender(true, false, false, now, deadline)) ++idleDraws;
+    }
+    assert(idleDraws == 0);
+
+    // 脏标记置位或窗口尚未可见时必须渲染
+    assert(FrameGate::shouldRender(true, true, false, t0, deadline));
+    assert(FrameGate::shouldRender(false, false, false, t0, deadline));
+
+    // 60Hz 动画态：提前消息唤醒不重绘且不推迟截止时间，到点渲染并推进 deadline
+    deadline = FrameGate::advanceDeadline(t0, deadline, interval60, true);
+    assert(!FrameGate::shouldRender(true, false, true, t0 + std::chrono::milliseconds(5), deadline));
+    auto kept = FrameGate::advanceDeadline(t0 + std::chrono::milliseconds(5), deadline, interval60, false);
+    assert(kept == deadline);
+    assert(FrameGate::shouldRender(true, false, true, deadline, deadline));
+    auto nextDeadline = FrameGate::advanceDeadline(deadline, deadline, interval60, true);
+    assert(nextDeadline == deadline + interval60);
+
+    // 6. SideDockSpringGate: 弹簧收敛且目标未变时跳过 7 轴弹簧步进，目标变更或重置后恢复步进
+    SideDockSpringGate springGate{};
+    assert(springGate.needsStep(0.f, 16.f, 36.f, 168.f, 18.0, 0.0, 0.0, false, false));
+    springGate.recordResult(0.f, 16.f, 36.f, 168.f, 18.0, 0.0, 0.0, true);
+    assert(springGate.isMoving());
+    assert(springGate.needsStep(0.f, 16.f, 36.f, 168.f, 18.0, 0.0, 0.0, true, false)); // 仍在运动
+    springGate.recordResult(0.f, 16.f, 36.f, 168.f, 18.0, 0.0, 0.0, false);
+    assert(!springGate.isMoving());
+    assert(!springGate.needsStep(0.f, 16.f, 36.f, 168.f, 18.0, 0.0, 0.0, true, false)); // 已收敛且目标一致，跳过步进
+    assert(springGate.needsStep(10.f, 16.f, 404.f, 168.f, 22.0, 1.0, 0.0, true, false)); // 展开目标变化，恢复步进
+    springGate.reset();
+    assert(springGate.needsStep(0.f, 16.f, 36.f, 168.f, 18.0, 0.0, 0.0, true, false));
+}
+
 int main() {
     testIdleStateMachineAndFallback();
     testTaskbarFittsAndAvoidance();
     testSideDockLayoutAndLatin();
+    testLoopCachesAndGates();
     testHandleLeakZeroRegression();
     std::puts("idle_and_taskbar_test: ALL PASS");
     return 0;
