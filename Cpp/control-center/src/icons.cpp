@@ -256,6 +256,162 @@ IconDefinition buildIcon(IconId id) {
                 L(9.0f, 18.0f, false, 1.9f),
             };
             break;
+
+        case IconId::Clock:
+            def.commands = {
+                Circ(12.0f, 12.0f, 8.5f, false, 1.85f),
+                M(12.0f, 7.2f, false, 1.85f), L(12.0f, 12.0f, false, 1.85f),
+                L(15.4f, 14.0f, false, 1.85f),
+            };
+            break;
+
+        case IconId::Calendar:
+            def.commands = {
+                RRect(3.5f, 5.0f, 17.0f, 15.5f, 3.0f, false, 1.85f),
+                M(3.5f, 9.8f, false, 1.75f), L(20.5f, 9.8f, false, 1.75f),
+                M(8.0f, 3.2f, false, 1.85f), L(8.0f, 6.4f, false, 1.85f),
+                M(16.0f, 3.2f, false, 1.85f), L(16.0f, 6.4f, false, 1.85f),
+                Circ(8.5f, 14.2f, 1.2f, true, 0.0f),
+                Circ(12.0f, 14.2f, 1.2f, true, 0.0f),
+                Circ(15.5f, 14.2f, 1.2f, true, 0.0f),
+            };
+            break;
+
+        case IconId::Cpu:
+            def.commands = {
+                RRect(6.5f, 6.5f, 11.0f, 11.0f, 2.4f, false, 1.85f),
+                RRect(9.8f, 9.8f, 4.4f, 4.4f, 1.0f, true, 0.0f),
+                M(9.5f, 3.5f, false, 1.75f), L(9.5f, 6.5f, false, 1.75f),
+                M(14.5f, 3.5f, false, 1.75f), L(14.5f, 6.5f, false, 1.75f),
+                M(9.5f, 17.5f, false, 1.75f), L(9.5f, 20.5f, false, 1.75f),
+                M(14.5f, 17.5f, false, 1.75f), L(14.5f, 20.5f, false, 1.75f),
+                M(3.5f, 9.5f, false, 1.75f), L(6.5f, 9.5f, false, 1.75f),
+                M(3.5f, 14.5f, false, 1.75f), L(6.5f, 14.5f, false, 1.75f),
+                M(17.5f, 9.5f, false, 1.75f), L(20.5f, 9.5f, false, 1.75f),
+                M(17.5f, 14.5f, false, 1.75f), L(20.5f, 14.5f, false, 1.75f),
+            };
+            break;
+
+        case IconId::CloudSun:
+            def.commands = {
+                Circ(15.8f, 8.2f, 3.2f, false, 1.75f),
+                M(7.0f, 18.5f, false, 1.85f),
+                L(16.8f, 18.5f, false, 1.85f),
+                C(19.2f, 18.5f, 20.5f, 16.9f, 20.5f, 15.0f, false, 1.85f),
+                C(20.5f, 13.0f, 19.0f, 11.6f, 17.0f, 11.6f, false, 1.85f),
+                C(16.4f, 9.5f, 14.4f, 8.2f, 12.1f, 8.2f, false, 1.85f),
+                C(9.4f, 8.2f, 7.3f, 10.2f, 7.1f, 12.7f, false, 1.85f),
+                C(5.1f, 13.0f, 3.8f, 14.4f, 3.8f, 16.0f, false, 1.85f),
+                C(3.8f, 17.6f, 5.2f, 18.5f, 7.0f, 18.5f, false, 1.85f),
+                Z(false, 1.85f),
+            };
+            break;
+
+        case IconId::Plus:
+            def.commands = {
+                M(12.0f, 5.0f, false, 2.0f), L(12.0f, 19.0f, false, 2.0f),
+                M(5.0f, 12.0f, false, 2.0f), L(19.0f, 12.0f, false, 2.0f),
+            };
+            break;
+
+        case IconId::Trash:
+            def.commands = {
+                M(4.5f, 6.8f, false, 1.8f), L(19.5f, 6.8f, false, 1.8f),
+                M(9.2f, 6.8f, false, 1.8f), L(9.8f, 4.4f, false, 1.8f),
+                L(14.2f, 4.4f, false, 1.8f), L(14.8f, 6.8f, false, 1.8f),
+                M(6.8f, 6.8f, false, 1.8f), L(7.7f, 19.2f, false, 1.8f),
+                L(16.3f, 19.2f, false, 1.8f), L(17.2f, 6.8f, false, 1.8f),
+                M(10.2f, 10.5f, false, 1.65f), L(10.2f, 15.8f, false, 1.65f),
+                M(13.8f, 10.5f, false, 1.65f), L(13.8f, 15.8f, false, 1.65f),
+            };
+            break;
+
+        case IconId::Refresh:
+            def.commands = {
+                M(19.2f, 11.5f, false, 1.85f),
+                C(19.0f, 7.5f, 15.8f, 4.5f, 11.8f, 4.5f, false, 1.85f),
+                C(7.7f, 4.5f, 4.5f, 7.8f, 4.5f, 12.0f, false, 1.85f),
+                C(4.5f, 16.2f, 7.7f, 19.5f, 11.8f, 19.5f, false, 1.85f),
+                C(14.7f, 19.5f, 17.2f, 17.9f, 18.4f, 15.5f, false, 1.85f),
+                M(16.2f, 11.5f, false, 1.85f), L(19.3f, 11.8f, false, 1.85f),
+                L(19.6f, 8.6f, false, 1.85f),
+            };
+            break;
+
+        case IconId::Monitor:
+            def.commands = {
+                RRect(3.2f, 4.5f, 17.6f, 12.0f, 2.6f, false, 1.85f),
+                M(9.0f, 19.8f, false, 1.85f), L(15.0f, 19.8f, false, 1.85f),
+                M(12.0f, 16.5f, false, 1.85f), L(12.0f, 19.8f, false, 1.85f),
+            };
+            break;
+
+        case IconId::Lock:
+            def.commands = {
+                RRect(5.2f, 10.8f, 13.6f, 9.6f, 2.8f, false, 1.85f),
+                M(8.2f, 10.8f, false, 1.85f), L(8.2f, 7.8f, false, 1.85f),
+                C(8.2f, 5.4f, 9.9f, 3.8f, 12.0f, 3.8f, false, 1.85f),
+                C(14.1f, 3.8f, 15.8f, 5.4f, 15.8f, 7.8f, false, 1.85f),
+                L(15.8f, 10.8f, false, 1.85f),
+                Circ(12.0f, 15.4f, 1.3f, true, 0.0f),
+            };
+            break;
+
+        case IconId::EyeOff:
+            def.commands = {
+                M(3.0f, 12.0f, false, 1.85f),
+                C(5.8f, 7.2f, 9.0f, 5.6f, 12.0f, 5.6f, false, 1.85f),
+                C(15.0f, 5.6f, 18.2f, 7.2f, 21.0f, 12.0f, false, 1.85f),
+                C(18.2f, 16.8f, 15.0f, 18.4f, 12.0f, 18.4f, false, 1.85f),
+                C(9.0f, 18.4f, 5.8f, 16.8f, 3.0f, 12.0f, false, 1.85f),
+                Z(false, 1.85f),
+                M(4.2f, 4.2f, false, 1.9f), L(19.8f, 19.8f, false, 1.9f),
+            };
+            break;
+
+        case IconId::Droplet:
+            // Pure geometric Monet droplet / chroma drop
+            def.commands = {
+                M(12.0f, 3.2f, false, 1.85f),
+                C(12.0f, 3.2f, 5.6f, 10.6f, 5.6f, 14.6f, false, 1.85f),
+                C(5.6f, 18.2f, 8.4f, 20.8f, 12.0f, 20.8f, false, 1.85f),
+                C(15.6f, 20.8f, 18.4f, 18.2f, 18.4f, 14.6f, false, 1.85f),
+                C(18.4f, 10.6f, 12.0f, 3.2f, 12.0f, 3.2f, false, 1.85f),
+                Z(false, 1.85f),
+                Circ(10.0f, 15.0f, 1.3f, true, 0.0f),
+            };
+            break;
+
+        case IconId::Layers:
+            // Translucent stacked optical glass planes
+            def.commands = {
+                M(12.0f, 4.0f, false, 1.8f), L(20.0f, 8.4f, false, 1.8f),
+                L(12.0f, 12.8f, false, 1.8f), L(4.0f, 8.4f, false, 1.8f),
+                Z(false, 1.8f),
+                M(4.5f, 12.8f, false, 1.8f), L(12.0f, 16.9f, false, 1.8f), L(19.5f, 12.8f, false, 1.8f),
+                M(4.5f, 16.6f, false, 1.8f), L(12.0f, 20.4f, false, 1.8f), L(19.5f, 16.6f, false, 1.8f),
+            };
+            break;
+
+        case IconId::TypeFont:
+            // Refined serif-free geometric 'T' + baseline bar
+            def.commands = {
+                M(5.0f, 6.0f, false, 1.9f), L(19.0f, 6.0f, false, 1.9f),
+                M(12.0f, 6.0f, false, 1.9f), L(12.0f, 18.8f, false, 1.9f),
+                M(8.5f, 18.8f, false, 1.9f), L(15.5f, 18.8f, false, 1.9f),
+            };
+            break;
+
+        case IconId::Contrast:
+            // Half-filled contrast ring
+            def.commands = {
+                Circ(12.0f, 12.0f, 8.2f, false, 1.85f),
+                M(12.0f, 4.0f, true, 0.0f),
+                C(16.4f, 4.0f, 20.0f, 7.6f, 20.0f, 12.0f, true, 0.0f),
+                C(20.0f, 16.4f, 16.4f, 20.0f, 12.0f, 20.0f, true, 0.0f),
+                Z(true, 0.0f),
+            };
+            break;
     }
     return def;
 }
@@ -263,7 +419,7 @@ IconDefinition buildIcon(IconId id) {
 } // namespace
 
 const IconDefinition& getIcon(IconId id) {
-    static const std::array<IconDefinition, 22> kIcons = {
+    static const std::array<IconDefinition, 36> kIcons = {
         buildIcon(IconId::BrandMark),
         buildIcon(IconId::Overview),
         buildIcon(IconId::Island),
@@ -286,6 +442,20 @@ const IconDefinition& getIcon(IconId id) {
         buildIcon(IconId::Music),
         buildIcon(IconId::Check),
         buildIcon(IconId::ChevronRight),
+        buildIcon(IconId::Clock),
+        buildIcon(IconId::Calendar),
+        buildIcon(IconId::Cpu),
+        buildIcon(IconId::CloudSun),
+        buildIcon(IconId::Plus),
+        buildIcon(IconId::Trash),
+        buildIcon(IconId::Refresh),
+        buildIcon(IconId::Monitor),
+        buildIcon(IconId::Lock),
+        buildIcon(IconId::EyeOff),
+        buildIcon(IconId::Droplet),
+        buildIcon(IconId::Layers),
+        buildIcon(IconId::TypeFont),
+        buildIcon(IconId::Contrast),
     };
     return kIcons[static_cast<std::size_t>(id)];
 }

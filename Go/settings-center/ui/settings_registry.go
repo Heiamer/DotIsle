@@ -10,8 +10,10 @@ import (
 )
 
 const (
-	tabExtensions     uint8 = 10
-	tabIslandOverview uint8 = 136
+	tabExtensions       uint8 = 10
+	tabWeatherDaily     uint8 = 11
+	tabHotkeysReminders uint8 = 12
+	tabIslandOverview   uint8 = 136
 )
 
 type settingControl struct {
@@ -69,13 +71,13 @@ type paletteMatch struct {
 }
 
 // pages60Routes enumerates the consolidated top-level Shell60 routes.
-// Island configuration is consolidated under System Settings -> 灵动岛 so there
-// are no competing top-level Island entry points.
+// Island configuration lives in the top-level PageIsland60 hub with instant apply.
 var pages60Routes = []pageRoute60{
 	{PageOverview60, "概览", "overview", "音乐、用机时长、待办、专注与日历", "首页 主页 卡片 overview home"},
+	{PageIsland60, "灵动岛", "island", "所有更改即时生效", "灵动岛 预览 常驻 悬空距 圆角 卫星岛 模块 排序 动效 材质 island"},
 	{PageFocus60, "专注与待办", "timer", "番茄钟、倒计时、秒表与今日待办", "计时 专注 待办 番茄钟 流程 focus timer todo"},
 	{PageWidgets, "桌面组件", "folder", "把时间、音乐与小事，轻轻放到桌面。", "小组件 桌面 组件 widgets"},
-	{PageSettings, "系统设置", "settings", "外观、灵动岛与日常偏好，一个地方就好。", "设置 偏好 settings preferences"},
+	{PageSettings, "系统设置", "settings", "外观、通知与日常偏好，一个地方就好。", "设置 偏好 settings preferences"},
 	{PageQuota60, "AI 额度", "bolt", "检查已接入的 AI 服务额度与余额。", "AI 额度 配额 余额 quota"},
 	{PageMail60, "邮箱验证", "mail", "只读检查已连接邮箱中的新邮件。", "邮箱 验证码 IMAP mail otp"},
 	{PageHydration60, "喝水提醒", "water", "按活跃用机时间提醒喝水，并记录饮水量。", "喝水 饮水 补水 hydration water"},
@@ -87,21 +89,36 @@ var settingsCategories = []settingCategory{
 		{
 			tab:    4,
 			name:   "启动与窗口",
-			detail: "启动行为、所在城市、快捷键和字体加载。",
-			tags:   "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体",
+			detail: "启动行为、开场动画、默认启动页与紧凑尺寸。",
+			tags:   "开机 开机启动 问候 开场动画 托盘 关闭 隐藏 启动页 紧凑",
 			controls: []settingControl{
 				{4, "AutoStart", "开机启动", "登录 Windows 自启 托盘 autostart", "AutoStart", 0},
 				{4, "StartupSignatureEnabled", "设置开场动画", "字标 落墨 开场 动画 signature", "StartupSignatureEnabled", 0},
 				{4, "StartupGreetingEnabled", "开机问候", "昨日用机时长 今日天气 问候 greeting", "StartupGreetingEnabled", 0},
-				{4, "WeatherCity", "所在城市", "天气 定位 城市 降水 weather city", "WeatherCity", 0},
-				{4, "WeatherAlertsEnabled", "降水与降雪提醒", "天气 降雨 降雪 提醒 weather alert", "WeatherAlertsEnabled", 0},
 				{4, "ControlCenterStartPage", "控制中心打开页面", "启动页 默认页面 start page", "ControlCenterStartPage", 0},
 				{4, "Language", "界面语言", "语言 language english 中文 简体中文 locale", "Language", 0},
-				{4, "QuickReminderHotkey", "全局快捷键", "快速提醒 快捷键 hotkey", "QuickReminderHotkey", 0},
-				{4, "IslandExpandHotkey", "展开 / 收起灵动岛", "灵动岛 快捷键 展开 收起 hotkey", "IslandExpandHotkey", 0},
-				{4, "IslandToggleVisibleHotkey", "显示 / 隐藏灵动岛", "灵动岛 快捷键 显示 隐藏 hotkey", "IslandToggleVisibleHotkey", 0},
-				{4, "IslandCycleHotkey", "切换岛面活动", "灵动岛 快捷键 切换 活动 hotkey", "IslandCycleHotkey", 0},
-				{4, "IslandFontFamily", "字体与作用范围", "灵动岛字体 控制中心字体 选择字体 font family", "IslandFontFamily", 0},
+			},
+		},
+		{
+			tab:    tabWeatherDaily,
+			name:   "天气与日常",
+			detail: "所在城市、降水降雪提醒与本机用机时长。",
+			tags:   "所在城市 城市 天气 降水 降雪 用机时长",
+			controls: []settingControl{
+				{tabWeatherDaily, "WeatherCity", "所在城市", "天气 定位 城市 降水 weather city", "WeatherCity", 0},
+				{tabWeatherDaily, "WeatherAlertsEnabled", "降水与降雪提醒", "天气 降雨 降雪 提醒 weather alert", "WeatherAlertsEnabled", 0},
+			},
+		},
+		{
+			tab:    tabHotkeysReminders,
+			name:   "快捷键与提醒",
+			detail: "一句话快速提醒与全局快捷键设置。",
+			tags:   "提醒 快捷键 全局 展开 隐藏 切换 hotkey",
+			controls: []settingControl{
+				{tabHotkeysReminders, "QuickReminderHotkey", "全局快捷键", "快速提醒 快捷键 hotkey", "QuickReminderHotkey", 0},
+				{tabHotkeysReminders, "IslandExpandHotkey", "展开 / 收起灵动岛", "灵动岛 快捷键 展开 收起 hotkey", "IslandExpandHotkey", 0},
+				{tabHotkeysReminders, "IslandToggleVisibleHotkey", "显示 / 隐藏灵动岛", "灵动岛 快捷键 显示 隐藏 hotkey", "IslandToggleVisibleHotkey", 0},
+				{tabHotkeysReminders, "IslandCycleHotkey", "切换岛面活动", "灵动岛 快捷键 切换 活动 hotkey", "IslandCycleHotkey", 0},
 			},
 		},
 	}},
@@ -116,132 +133,6 @@ var settingsCategories = []settingCategory{
 				{0, "DynamicColorHighContrast", "增强颜色对比", "高对比度 辨识度 contrast", "DynamicColorHighContrast", 0},
 				{0, "Animation", "减少动态效果", "动效 动画 过渡 animation reduce motion", "Animation", 0},
 				{0, "BackgroundImage", "自定义图片背景", "壁纸 背景图片 透明度 磨砂度 background wallpaper", "BackgroundImage", 0},
-			},
-		},
-	}},
-	{"灵动岛", "dialpad", []settingSection{
-		{
-			tab:    tabIslandOverview,
-			name:   "外观与模块",
-			detail: "实时预览、常驻自由拼接长条、几何尺寸与上岛模块排序。",
-			tags:   "灵动岛 预览 常驻长条 悬空距 圆角 双活 卫星岛 全屏 隐藏 上岛模块 排序 显示器",
-			controls: []settingControl{
-				{tabIslandOverview, "IslandTopGap", "顶部悬空距", "灵动岛 顶部间距 距离 top gap", "IslandTopGap", 0},
-				{tabIslandOverview, "MotionRadius", "展开圆角半径", "灵动岛 圆角 半径 corner radius", "MotionRadius", 0},
-				{tabIslandOverview, "IslandDualSatellite", "双活分离卫星岛", "双活 卫星岛 独立圆岛 satellite", "IslandDualSatellite", 0},
-				{tabIslandOverview, "HideIslandWhenFullscreen", "全屏应用自动隐藏", "全屏 游戏 视频 自动隐藏 fullscreen", "HideIslandWhenFullscreen", 0},
-				{tabIslandOverview, "IslandModuleOrder", "上岛模块排序", "上岛模块 拖拽 排序 可见性 module order", "IslandModuleOrder", 0},
-			},
-		},
-		{
-			tab:    128,
-			name:   "尺寸与排版",
-			detail: "调整胶囊大小、歌词字号和音乐卡片排版。",
-			tags:   "宽度 歌词 迷你 mini 胶囊 字号 排版",
-			controls: []settingControl{
-				{128, "AutoCompactWidth", "随歌词调整灵动岛宽度", "自适应宽度 胶囊宽度 compact width", "AutoCompactWidth", 0},
-				{128, "CompactWidth", "基础宽度", "胶囊宽度 固定宽度 compact width", "CompactWidth", 0},
-				{128, "AutoCompactMaxWidth", "自适应宽度上限", "最大宽度 上限 max width", "AutoCompactMaxWidth", 0},
-				{128, "FontSize", "歌词字号", "字号 字体大小 推荐字号 font size", "FontSize", 0},
-				{128, "TimerMonoDigits", "计时数字等宽", "等宽数字 番茄钟 倒计时 秒表 mono digits", "TimerMonoDigits", 0},
-				{128, "CompactTranslation", "经典胶囊显示翻译", "收起 译文 翻译 compact translation", "CompactTranslation", 0},
-				{128, "ChineseTwoLine", "中文双行", "双行歌词 下一句 two line", "ChineseTwoLine", 0},
-				{128, "TranslationButton", "显示译按钮", "译文切换 语言按钮 translation button", "TranslationButton", 0},
-			},
-		},
-		{
-			tab:    129,
-			name:   "材质与取色",
-			detail: "设置胶囊和展开卡片的材质与颜色。",
-			tags:   "耀光玻璃 亚克力 莫奈 动态取色 透明度 颜色 磨砂",
-			controls: []settingControl{
-				{129, "IslandColorSource", "灵动岛颜色来源", "专辑封面 系统强调色 自选主色 color source", "IslandColorSource", 0},
-				{129, "IslandDynamicSeedColor", "灵动岛动态主色", "自选主色 种子色 seed color", "IslandDynamicSeedColor", 0},
-				{129, "CoverBackground", "胶囊动态色彩", "胶囊 变色 cover background", "CoverBackground", 0},
-				{129, "ExpandedMonetEnabled", "展开卡片动态色彩", "莫奈 卡片颜色 monet", "ExpandedMonetEnabled", 0},
-				{129, "LyricColorFromCover", "歌词填色动态色彩", "歌词强调色 封面取色 lyric color", "LyricColorFromCover", 0},
-				{129, "ExpandedCoverOverlay", "封面磨砂叠层", "玄墨水晶 氛围色场 cover overlay", "ExpandedCoverOverlay", 0},
-				{129, "ExpandedTextColor", "展开卡片文字颜色", "固定颜色 文字颜色 text color", "ExpandedTextColor", 0},
-				{129, "ExpandedComponentColor", "展开卡片组件颜色", "固定颜色 组件颜色 component color", "ExpandedComponentColor", 0},
-				{129, "LyricProgressColor", "歌词进度高亮颜色", "固定颜色 歌词高亮 progress color", "LyricProgressColor", 0},
-				{129, "ClassicCapsuleMaterial", "经典胶囊材质", "耀光玻璃 亚克力 材质 capsule material", "ClassicCapsuleMaterial", 0},
-				{129, "IslandMaterial", "展开卡片材质", "耀光玻璃 亚克力 材质 island material", "IslandMaterial", 0},
-				{129, "PopupMaterial", "弹窗与提醒材质", "通知 系统提示 验证码 材质 popup material", "PopupMaterial", 0},
-				{129, "IslandOpacity", "灵动岛整体透明度", "透明度 opacity", "IslandOpacity", 0},
-				{129, "AcrylicCardFrost", "展开卡片磨砂", "亚克力 磨砂 frost", "AcrylicCardFrost", 0},
-				{129, "AcrylicCardOpacity", "展开卡片叠层强度", "亚克力 叠层 opacity", "AcrylicCardOpacity", 0},
-				{129, "AcrylicCapsuleFrost", "胶囊磨砂", "亚克力 磨砂 frost", "AcrylicCapsuleFrost", 0},
-				{129, "AcrylicCapsuleOpacity", "胶囊叠层强度", "亚克力 叠层 opacity", "AcrylicCapsuleOpacity", 0},
-			},
-		},
-		{
-			tab:    130,
-			name:   "交互与提示",
-			detail: "调整常驻、悬停、拖动、手势和系统状态提示。",
-			tags:   "托盘 位置 教程 cpu 时间 电量 滑动 全屏 自动隐藏 游戏 手势 悬停 置顶",
-			controls: []settingControl{
-				{130, "IslandKeepVisibleEnabled", "灵动岛常驻", "空闲 常驻 轮播 keep visible", "IslandKeepVisibleEnabled", 0},
-				{130, "HideWhenPaused", "暂停音乐后隐藏", "暂停 隐藏 hide paused", "HideWhenPaused", 0},
-				{130, "AlwaysOnTop", "始终置顶", "置顶 焦点 always on top", "AlwaysOnTop", 0},
-				{130, "HoverExpand", "悬停展开", "鼠标悬停 展开 hover expand", "HoverExpand", 0},
-				{130, "ClickAnywhereExpand", "点击任意区域展开", "点击 展开 click expand", "ClickAnywhereExpand", 0},
-				{130, "SwipeActivities", "鼠标滚轮切换活动", "滚轮 切换 活动 swipe", "SwipeActivities", 0},
-				{130, "HiddenDisplay", "隐藏后显示", "无显示 蓝条 Mini hidden display", "HiddenDisplay", 0},
-				{130, "EdgeHoverRevealEnabled", "鼠标触碰边缘显示", "触碰边缘 找回 edge hover", "EdgeHoverRevealEnabled", 0},
-				{130, "Floating", "自由悬浮", "拖动 自由位置 floating", "Floating", 0},
-				{130, "MusicClickOpenApp", "点击封面或歌名打开播放器", "封面 歌名 打开播放器", "MusicClickOpenApp", 0},
-				{130, "SystemStateHintsEnabled", "系统状态提示", "大小写 数字锁定 麦克风 触控板 osd", "SystemStateHintsEnabled", 0},
-				{130, "SystemStateHintPlacement", "系统状态提示位置", "灵动岛内 屏幕下方 placement", "SystemStateHintPlacement", 0},
-			},
-		},
-		{
-			tab:    131,
-			name:   "光效与动效",
-			detail: "调整光效、形变曲线和圆角。",
-			tags:   "动画 高光 过渡 光晕 弹簧 曲线 圆角",
-			controls: []settingControl{
-				{131, "MusicGlowEnabled", "音乐光晕", "呼吸 律动 外围光效 music glow", "MusicGlowEnabled", 0},
-				{131, "TimerGlowEnabled", "计时运行光晕", "计时 光晕 timer glow", "TimerGlowEnabled", 0},
-				{131, "UpdateGlowEnabled", "更新彩虹流光", "下载 校验 流光 update glow", "UpdateGlowEnabled", 0},
-				{131, "MusicGlowMode", "音乐光晕方式", "柔和呼吸 音乐律动 glow mode", "MusicGlowMode", 0},
-				{131, "MotionDuration", "动效时长", "动画时长 duration", "MotionDuration", 0},
-				{131, "MotionCollapseDuration", "收起时长", "收起动画 collapse duration", "MotionCollapseDuration", 0},
-				{131, "MotionGap", "卡片间距", "间距 motion gap", "MotionGap", 0},
-				{131, "SpringMass", "弹簧质量", "物理 弹簧 mass", "SpringMass", 0},
-				{131, "SpringStiffness", "弹簧刚度", "物理 弹簧 stiffness", "SpringStiffness", 0},
-				{131, "SpringDamping", "弹簧阻尼", "物理 弹簧 damping", "SpringDamping", 0},
-				{131, "CapsuleCornerRadius", "胶囊圆角", "圆角 胶囊 capsule radius", "CapsuleCornerRadius", 0},
-			},
-		},
-		{
-			tab:    133,
-			name:   "播放进度条",
-			detail: "选择播放进度条样式、柔光与滑块外观。",
-			tags:   "进度条 波浪 渐变 分段 圆点 滑块 柔光 自转 progress bar thumb",
-			controls: []settingControl{
-				{133, "ProgressBarGlow", "进度条柔光", "播放进度 柔光 progress glow", "ProgressBarGlow", 0},
-				{133, "ProgressBarStyle", "进度条样式", "标准 波浪 圆角 纤细 厚重 渐变 分段 圆点 progress style", "ProgressBarStyle", 0},
-				{133, "ProgressBarThumbEnabled", "显示滑块", "进度滑块 thumb", "ProgressBarThumbEnabled", 0},
-				{133, "ProgressBarThumbSpin", "滑块自转", "滑块 旋转 spin", "ProgressBarThumbSpin", 0},
-				{133, "ProgressBarThumb", "滑块样式", "胶囊 圆形 方形 菱形 心形 花朵 贝壳 云朵 thumb style", "ProgressBarThumb", 0},
-			},
-		},
-		{
-			tab:    134,
-			name:   "播放按钮主题",
-			detail: "选择音乐卡片的上一曲、播放与下一曲按钮风格。",
-			tags:   "播放按钮 主题 礁石 细砂 晨雾 墨屿 双潮 留白 光环 叠影 transport theme",
-			controls: []settingControl{
-				{134, "TransportTheme", "播放按钮主题", "礁石 细砂 晨雾 墨屿 双潮 留白 光环 叠影 transport", "TransportTheme", 0},
-			},
-		},
-		{
-			tab:    135,
-			name:   "布局编辑器",
-			detail: "编辑音乐卡片元素，并预览应用到灵动岛的效果。",
-			tags:   "播放按钮 自定义 控件 进度条 滑块 布局编辑器 layout editor",
-			controls: []settingControl{
-				{135, "MusicLayoutEditor", "音乐卡片布局编辑器", "拖拽 排版 音乐卡片 layout editor", "MusicLayoutEditor", 0},
 			},
 		},
 	}},
@@ -392,6 +283,101 @@ var settingsCategories = []settingCategory{
 	}},
 }
 
+// islandSearchCategory indexes Dynamic Island controls for Ctrl+K palette and
+// settings search while keeping PageIsland60 as the sole top-level Island hub.
+var islandSearchCategory = settingCategory{
+	name: "灵动岛",
+	icon: "island",
+	sections: []settingSection{
+		{
+			tab:    tabIslandOverview,
+			name:   "概览与模块",
+			detail: "实时预览、常驻自由拼接长条、几何尺寸与上岛模块排序。",
+			tags:   "灵动岛 预览 常驻长条 悬空距 圆角 双活 卫星岛 全屏 隐藏 上岛模块 排序 显示器",
+			controls: []settingControl{
+				{tabIslandOverview, "IslandTopGap", "顶部悬空距", "灵动岛 顶部间距 距离 top gap", "IslandTopGap", 0},
+				{tabIslandOverview, "MotionRadius", "展开圆角", "灵动岛 圆角 半径 corner radius", "MotionRadius", 0},
+				{tabIslandOverview, "IslandDualSatellite", "双活分离卫星岛", "双活 卫星岛 独立圆岛 satellite", "IslandDualSatellite", 0},
+				{tabIslandOverview, "HideIslandWhenFullscreen", "全屏自动隐藏", "全屏 游戏 视频 自动隐藏 fullscreen", "HideIslandWhenFullscreen", 0},
+				{tabIslandOverview, "IslandModuleOrder", "上岛模块与排序", "上岛模块 拖拽 排序 可见性 module order", "IslandModuleOrder", 0},
+			},
+		},
+		{
+			tab:    128,
+			name:   "外观与材质",
+			detail: "调整胶囊大小、字体、材质取色与音乐卡片排版。",
+			tags:   "宽度 歌词 胶囊 字号 字体 排版 耀光玻璃 亚克力 莫奈 动态取色 透明度 颜色 磨砂 布局编辑器",
+			controls: []settingControl{
+				{128, "AutoCompactWidth", "随歌词调整灵动岛宽度", "自适应宽度 胶囊宽度 compact width", "AutoCompactWidth", 0},
+				{128, "CompactWidth", "基础宽度", "胶囊宽度 固定宽度 compact width", "CompactWidth", 0},
+				{128, "AutoCompactMaxWidth", "自适应宽度上限", "最大宽度 上限 max width", "AutoCompactMaxWidth", 0},
+				{128, "FontSize", "歌词字号", "字号 字体大小 推荐字号 font size", "FontSize", 0},
+				{128, "IslandFontFamily", "字体与作用范围", "灵动岛字体 控制中心字体 选择字体 font family", "IslandFontFamily", 0},
+				{128, "TimerMonoDigits", "计时数字等宽", "等宽数字 番茄钟 倒计时 秒表 mono digits", "TimerMonoDigits", 0},
+				{128, "CompactTranslation", "经典胶囊显示翻译", "收起 译文 翻译 compact translation", "CompactTranslation", 0},
+				{128, "ChineseTwoLine", "中文双行", "双行歌词 下一句 two line", "ChineseTwoLine", 0},
+				{128, "TranslationButton", "显示译按钮", "译文切换 语言按钮 translation button", "TranslationButton", 0},
+				{129, "IslandColorSource", "灵动岛颜色来源", "专辑封面 系统强调色 自选主色 color source", "IslandColorSource", 0},
+				{129, "IslandDynamicSeedColor", "灵动岛动态主色", "自选主色 种子色 seed color", "IslandDynamicSeedColor", 0},
+				{129, "CoverBackground", "胶囊动态色彩", "胶囊 变色 cover background", "CoverBackground", 0},
+				{129, "ExpandedMonetEnabled", "展开卡片动态色彩", "莫奈 卡片颜色 monet", "ExpandedMonetEnabled", 0},
+				{129, "LyricColorFromCover", "歌词填色动态色彩", "歌词强调色 封面取色 lyric color", "LyricColorFromCover", 0},
+				{129, "ExpandedCoverOverlay", "封面磨砂叠层", "玄墨水晶 氛围色场 cover overlay", "ExpandedCoverOverlay", 0},
+				{129, "ClassicCapsuleMaterial", "经典胶囊材质", "耀光玻璃 亚克力 材质 capsule material", "ClassicCapsuleMaterial", 0},
+				{129, "IslandMaterial", "展开卡片材质", "耀光玻璃 亚克力 材质 island material", "IslandMaterial", 0},
+				{129, "PopupMaterial", "弹窗与提醒材质", "通知 系统提示 验证码 材质 popup material", "PopupMaterial", 0},
+				{129, "IslandOpacity", "灵动岛整体透明度", "透明度 opacity", "IslandOpacity", 0},
+				{135, "MusicLayoutEditor", "音乐卡片布局编辑器", "拖拽 排版 音乐卡片 layout editor", "MusicLayoutEditor", 0},
+			},
+		},
+		{
+			tab:    130,
+			name:   "交互与常驻",
+			detail: "调整悬停、拖动、手势和系统状态提示。",
+			tags:   "托盘 位置 教程 滑动 游戏 手势 悬停 置顶 隐藏",
+			controls: []settingControl{
+				{130, "HideWhenPaused", "暂停音乐后隐藏", "暂停 隐藏 hide paused", "HideWhenPaused", 0},
+				{130, "AlwaysOnTop", "始终置顶", "置顶 焦点 always on top", "AlwaysOnTop", 0},
+				{130, "HoverExpand", "悬停展开", "鼠标悬停 展开 hover expand", "HoverExpand", 0},
+				{130, "ClickAnywhereExpand", "点击任意区域展开", "点击 展开 click expand", "ClickAnywhereExpand", 0},
+				{130, "SwipeActivities", "鼠标滚轮切换活动", "滚轮 切换 活动 swipe", "SwipeActivities", 0},
+				{130, "HiddenDisplay", "隐藏后显示", "无显示 蓝条 hidden display", "HiddenDisplay", 0},
+				{130, "EdgeHoverRevealEnabled", "鼠标触碰边缘显示", "触碰边缘 找回 edge hover", "EdgeHoverRevealEnabled", 0},
+				{130, "Floating", "自由悬浮", "拖动 自由位置 floating", "Floating", 0},
+				{130, "MusicClickOpenApp", "点击封面或歌名打开播放器", "封面 歌名 打开播放器", "MusicClickOpenApp", 0},
+				{130, "SystemStateHintsEnabled", "系统状态提示", "大小写 数字锁定 麦克风 触控板 osd", "SystemStateHintsEnabled", 0},
+				{130, "SystemStateHintPlacement", "系统状态提示位置", "灵动岛内 屏幕下方 placement", "SystemStateHintPlacement", 0},
+			},
+		},
+		{
+			tab:    131,
+			name:   "动效与高级",
+			detail: "调整光效、弹性手感预设与高级物理参数。",
+			tags:   "动画 高光 过渡 光晕 弹簧 曲线 圆角",
+			controls: []settingControl{
+				{131, "MusicGlowEnabled", "音乐光晕", "呼吸 律动 外围光效 music glow", "MusicGlowEnabled", 0},
+				{131, "TimerGlowEnabled", "计时运行光晕", "计时 光晕 timer glow", "TimerGlowEnabled", 0},
+				{131, "UpdateGlowEnabled", "更新彩虹流光", "下载 校验 流光 update glow", "UpdateGlowEnabled", 0},
+				{131, "MusicGlowMode", "音乐光晕方式", "柔和呼吸 音乐律动 glow mode", "MusicGlowMode", 0},
+				{131, "MotionDuration", "动效时长", "动画时长 duration", "MotionDuration", 0},
+				{131, "MotionCollapseDuration", "收起时长", "收起动画 collapse duration", "MotionCollapseDuration", 0},
+				{131, "MotionGap", "卡片间距", "间距 motion gap", "MotionGap", 0},
+				{131, "SpringMass", "弹簧质量", "物理 弹簧 mass", "SpringMass", 0},
+				{131, "SpringStiffness", "弹簧刚度", "物理 弹簧 stiffness", "SpringStiffness", 0},
+				{131, "SpringDamping", "弹簧阻尼", "物理 弹簧 damping", "SpringDamping", 0},
+				{131, "CapsuleCornerRadius", "胶囊圆角", "圆角 胶囊 capsule radius", "CapsuleCornerRadius", 0},
+			},
+		},
+	},
+}
+
+func allSearchableCategories() []settingCategory {
+	all := make([]settingCategory, 0, len(settingsCategories)+1)
+	all = append(all, settingsCategories...)
+	all = append(all, islandSearchCategory)
+	return all
+}
+
 func settingLocation(tab uint8) (int, settingSection) {
 	for i, category := range settingsCategories {
 		for _, section := range category.sections {
@@ -476,7 +462,7 @@ func (a *App) searchSettingsItems(query string) []settingsSearchItem {
 		return nil
 	}
 	var items []settingsSearchItem
-	for _, category := range settingsCategories {
+	for _, category := range allSearchableCategories() {
 		for _, section := range category.sections {
 			if sectionMatchesQuery(category, section, query) {
 				items = append(items, settingsSearchItem{
@@ -488,7 +474,7 @@ func (a *App) searchSettingsItems(query string) []settingsSearchItem {
 			}
 		}
 	}
-	for _, category := range settingsCategories {
+	for _, category := range allSearchableCategories() {
 		for _, section := range category.sections {
 			for _, ctrl := range section.controls {
 				if !a.controlAllowed(ctrl) {
@@ -540,7 +526,7 @@ func (a *App) searchPaletteMatches(query string) []paletteMatch {
 		}
 		return matches
 	}
-	for _, category := range settingsCategories {
+	for _, category := range allSearchableCategories() {
 		for _, section := range category.sections {
 			if sectionMatchesQuery(category, section, query) {
 				matches = append(matches, paletteMatch{
@@ -553,7 +539,7 @@ func (a *App) searchPaletteMatches(query string) []paletteMatch {
 			}
 		}
 	}
-	for _, category := range settingsCategories {
+	for _, category := range allSearchableCategories() {
 		for _, section := range category.sections {
 			for _, ctrl := range section.controls {
 				if !a.controlAllowed(ctrl) {

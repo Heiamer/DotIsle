@@ -98,9 +98,7 @@ func (a *App) forceGestureTutorial() {
 	if a.leafBool("GesturePracticeSeen", false) {
 		return
 	}
-	a.tutorialRequired = true
 	a.startGestureTutorial()
-	a.gestureTutorial.mandatory = true
 }
 
 func (t *gestureTutorial) applyPractice(raw any) {
@@ -216,7 +214,7 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 	}
 	ui.Overlay(c, func() {
 		back := ui.Box(c).Key("gesture-tutorial-overlay").Absolute().Fill().Modal().Role(ui.RoleDialog).Label("灵动岛实操教程").Background(AlphaCol(0, .36))
-		if back.OverlayShortcut(0, ui.KeyEscape) && !t.mandatory {
+		if back.OverlayShortcut(0, ui.KeyEscape) {
 			a.cancelGestureTutorial()
 		}
 		back.Children(func() {
@@ -233,7 +231,16 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 				detailText := i18n.Tr(copy.detail)
 				actionHintText := i18n.Tr(copy.actionHint)
 				proTipText := i18n.Tr(copy.proTip)
-				label60(c, heading, 24, 22, 13, colors.blue, 600, pw-48)
+				label60(c, heading, 24, 22, 13, colors.blue, 600, pw-84)
+				closeBtn := ui.ButtonBase(c).Key("gesture-tutorial-close").Absolute().Left(pw - 52).Top(16).Width(28).Height(28).
+					Radius(8).Background(Col(colors.inset)).Label(i18n.Tr("关闭手势教程")).Cursor(ui.CursorPointer)
+				if closeBtn.Hovered() {
+					closeBtn.Background(Col(colors.control))
+				}
+				if closeBtn.Clicked() {
+					a.cancelGestureTutorial()
+				}
+				closeBtn.Children(func() { icon60(c, "close", 7, 7, 14, colors.secondary).IgnoreInput(true) })
 				heading60(c, copy.title, 24, 52, 21, colors.text, pw-48)
 				ui.Box(c).Absolute().Left(24).Top(88).Width(pw - 48).Children(func() {
 					ui.Text(c, detailText).Font(textFamily60(detailText)).FontSize(13).FixedLineHeight(20).TextColor(Col(colors.secondary))
@@ -284,7 +291,13 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 				}
 
 				rule60(c, &colors, 24, ph-72, pw-48)
-				Button60(c, &colors, "跳过教程", 24, ph-58, 112, 36, "跳过教程", "", 3, !t.pending, func() { a.gesturePracticeAction("skip") })
+				Button60(c, &colors, "跳过教程", 24, ph-58, 112, 36, "跳过教程", "", 3, !t.pending, func() {
+					if a.Win == nil || !a.Connected {
+						a.cancelGestureTutorial()
+						return
+					}
+					a.gesturePracticeAction("skip")
+				})
 				if t.step == "" || t.step == "done" {
 					label, action := "开始练习", "start"
 					if t.step == "done" {

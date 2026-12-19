@@ -74,9 +74,9 @@ func (a *App) extensionPluginRows(c *ui.Context, t *tokens60, x, y, w float32) f
 		Button60(c, t, "移除插件 "+id, x+w-128, rowY+18, 62, 32, "移除", "", 2, available, func() {
 			a.command("pluginRemove", map[string]any{"id": id})
 		}).Label("移除插件 " + name)
-		toggle60(c, t, x+w-56, rowY+22, enabled, func() {
+		toggle60(c, t, name+" · "+pluginChoice(enabled, "已启用", "已停用"), x+w-56, rowY+22, enabled, func() {
 			a.command("pluginEnable", map[string]any{"id": id, "enabled": !enabled})
-		}).Label(name + " · " + pluginChoice(enabled, "已启用", "已停用")).Disabled(!available)
+		}).Disabled(!available)
 	}
 	return y + height
 }

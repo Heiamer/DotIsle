@@ -18,6 +18,23 @@
 namespace island {
 class Model {
 public:
+    struct Revisions {
+        uint64_t state = 1;
+        uint64_t todos = 1;
+        uint64_t appRules = 1;
+        uint64_t timers = 1;
+        uint64_t notifications = 1;
+        uint64_t settings = 1;
+        uint64_t widgets = 1;
+    };
+    struct CacheStats {
+        uint64_t todosRebuilds = 0;
+        uint64_t appRulesRebuilds = 0;
+        uint64_t timersRebuilds = 0;
+        uint64_t notificationsRebuilds = 0;
+        uint64_t themeQueries = 0;
+        uint64_t centerStatChecks = 0;
+    };
     Model(Settings& settings, HWND host);
     ~Model();
     void dispatch(View command,const IJsonValue& payload,const Object& response);
@@ -27,6 +44,13 @@ public:
     void hotkey();
     void flush();
     DWORD delay() const;
+    uint64_t refreshStateRevision();
+    uint64_t stateRevision() const { return revisions.state; }
+    Revisions domainRevisions() const { return revisions; }
+    CacheStats cacheStats() const;
+    void recordNotification(View kind, const Activity& card);
+    bool advanceTimersForTest(double milliseconds);
+    void invalidateDomainCaches();
 private:
     Settings& server;
     HWND window;
@@ -79,6 +103,9 @@ private:
     Object config, centerSettings{nullptr}, pendingAction{nullptr}, resume{nullptr};
     Array monitors;
     Text selected = L"music", preferred, error, pendingPage, noticeKind;
+    bool renderFaulted = false;
+    Text renderFaultReason;
+    unsigned renderFaultCount = 0;
     std::shared_ptr<const Artwork> lastCoverArt;
     Path lastCoverPath;
     unsigned coverSeq = 0;
@@ -119,5 +146,26 @@ private:
     void showCenter(const Object& target);
     void session(bool lock,const Object& value,const Object& response);
     void preview(View command,const Object& value);
+    Revisions revisions;
+    uint64_t lastTasksRev = 0, lastRulesRev = 0, lastFocusRev = 0, lastNotifRev = 0;
+    uint64_t mutationEpoch = 0;
+    uint64_t lastObservedFingerprint = 0;
+    bool hasObservedFingerprint = false;
+    Object cachedCapabilities{nullptr};
+    Text cachedCenterFrontend;
+    ULONGLONG nextCenterCheck = 0;
+    uint64_t centerStatChecks = 0;
+    bool cachedSystemDark = false;
+    ULONGLONG nextThemeCheck = 0;
+    uint64_t themeQueries = 0;
+    bool resolveSettingsDark(ULONGLONG now, bool force = false);
+    const Text& resolveCenterFrontend(ULONGLONG now, bool force = false);
+    void syncDomainRevisions();
+    uint64_t computeStateFingerprint() const;
+    void markSettingsChanged() { centerSettings = nullptr; ++revisions.settings; ++mutationEpoch; }
+    void markWidgetsChanged() { ++revisions.widgets; ++mutationEpoch; }
+    void markStateChanged() { ++mutationEpoch; }
 };
+
+std::string handleSettingsRequest(const Settings& server, Model& model, std::string_view line, bool& exitRequested);
 }

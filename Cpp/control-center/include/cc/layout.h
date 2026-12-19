@@ -41,6 +41,14 @@ enum class LayoutItemKind {
     SwitchRow,
     MaterialCard,
     RoadmapCard,
+    ActiveWidgetCard,
+    WidgetIconButton,
+    FilterChip,
+    WidgetGalleryCard,
+    AppearanceHeroCard,
+    ColorSwatch,
+    FontOptionCard,
+    TypographyPreviewCard,
 };
 
 struct LayoutItem {
@@ -58,12 +66,18 @@ struct LayoutItem {
     IconId icon = IconId::Overview;
 
     bool active = false;
+    bool danger = false;
     float value = 0.0f;
     float minValue = 0.0f;
     float maxValue = 100.0f;
     int selectedIndex = 0;
     std::vector<std::string> options;
     std::string materialId;
+    std::string widgetId;
+    std::string widgetKind;
+    WidgetPreviewArchetype archetype = WidgetPreviewArchetype::QuickMatrix;
+    std::string colorHex;
+    std::string fontFamily;
 };
 
 struct LayoutTree {
