@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"slices"
 	"time"
@@ -9,9 +10,18 @@ import (
 	"dotisle/settings/island"
 	"dotisle/settings/mailbox"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 const mailPageSize = 5
+
+type mailSyncState int
+
+const (
+	mailSyncing mailSyncState = iota
+	mailHealthy
+	mailError
+)
 
 type mailState struct {
 	ctx                                               context.Context
@@ -25,15 +35,18 @@ type mailState struct {
 }
 
 type mailAccountState struct {
-	account  mailbox.Account
-	ctx      context.Context
-	cancel   context.CancelFunc
-	refresh  chan struct{}
-	status   string
-	messages []mailbox.Message
-	validity uint32
-	page     int
-	loaded   bool
+	account    mailbox.Account
+	ctx        context.Context
+	cancel     context.CancelFunc
+	refresh    chan struct{}
+	status     string
+	syncState  mailSyncState
+	refreshing bool
+	lastSync   time.Time
+	messages   []mailbox.Message
+	validity   uint32
+	page       int
+	loaded     bool
 }
 
 type mailRead struct {
@@ -43,6 +56,7 @@ type mailRead struct {
 	cancel   context.CancelFunc
 	status   string
 	preview  *mailbox.SealedPreview
+	scroll   ui.ScrollState
 }
 
 func (m *mailState) account(id string) *mailAccountState {
@@ -127,19 +141,62 @@ func (a *App) StopMail() {
 	a.mail = mailState{}
 }
 
+func (a *App) triggerMailRefresh(entry *mailAccountState) {
+	if entry == nil || entry.refreshing {
+		return
+	}
+	entry.refreshing = true
+	entry.syncState = mailSyncing
+	entry.status = "正在刷新收件箱…"
+	select {
+	case entry.refresh <- struct{}{}:
+	default:
+	}
+	a.Refresh()
+}
+
 func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 	ctx, cancel := context.WithCancel(a.mail.ctx)
-	entry := &mailAccountState{account: account, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1), status: "正在检查收件箱…"}
+	entry := &mailAccountState{
+		account:   account,
+		ctx:       ctx,
+		cancel:    cancel,
+		refresh:   make(chan struct{}, 1),
+		status:    "正在检查收件箱…",
+		syncState: mailSyncing,
+	}
 	if initial != nil {
 		entry.messages, entry.validity, entry.loaded = initial.Messages, initial.Validity, true
 	}
 	a.mail.accounts = append(a.mail.accounts, entry)
 	go func() {
+		defer mygo.RunOnMain(func() {
+			if entry.refreshing {
+				entry.refreshing = false
+				if a.mailOpen || a.centerPage() == PageMail60 {
+					a.Refresh()
+				}
+			}
+		})
 		var cursor mailbox.InboxCursor
 		if initial != nil {
 			cursor.Observe(*initial)
 		}
 		for ctx.Err() == nil {
+			mygo.RunOnMain(func() {
+				if ctx.Err() != nil || a.mail.account(account.ID()) != entry {
+					return
+				}
+				entry.syncState = mailSyncing
+				if entry.refreshing {
+					entry.status = "正在刷新收件箱…"
+				} else if !entry.loaded {
+					entry.status = "正在检查收件箱…"
+				}
+				if a.mailOpen || a.centerPage() == PageMail60 {
+					a.Refresh()
+				}
+			})
 			request, stop := context.WithTimeout(ctx, 20*time.Second)
 			var fresh []mailbox.Message
 			inbox, bodies, err := mailbox.RecentWithBodies(request, account, func(inbox mailbox.Inbox) []uint32 {
@@ -157,23 +214,30 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 			if ctx.Err() != nil {
 				return
 			}
-			status, interval := "已连接 · 只读收件箱", 45*time.Second
+			now := time.Now()
+			status, interval := fmt.Sprintf("已同步 · %s · 只读收件箱", now.Format("15:04")), 45*time.Second
+			state := mailHealthy
 			if err != nil {
 				status, interval = err.Error(), 90*time.Second
+				state = mailError
 			}
 			mygo.RunOnMain(func() {
 				if ctx.Err() != nil || a.mail.account(account.ID()) != entry {
+					entry.refreshing = false
 					return
 				}
+				entry.refreshing = false
+				entry.syncState = state
 				entry.status = status
 				if err == nil {
+					entry.lastSync = now
 					if a.mail.read != nil && a.mail.read.account == entry && entry.validity != inbox.Validity {
 						a.mail.closeRead()
 					}
 					entry.messages, entry.validity, entry.loaded = inbox.Messages, inbox.Validity, true
 					entry.page = min(entry.page, max(0, (len(inbox.Messages)-1)/mailPageSize))
 				}
-				if a.mailOpen {
+				if a.mailOpen || a.centerPage() == PageMail60 {
 					a.Refresh()
 				}
 			})

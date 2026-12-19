@@ -51,15 +51,21 @@ func themesRadiusTagSafe() float32 { return 8 }
 // 邮箱验证码登录与管理（PageMail60）
 
 func (a *App) mailHeader60(c *ui.Context, t *tokens60, right float32) {
-	label := "添加邮箱"
-	if len(a.mail.accounts) > 0 {
+	label, icon := "添加邮箱", "plus"
+	switch {
+	case a.mail.unreadable:
+		label, icon = "恢复凭据", ""
+	case len(a.mail.accounts) > 0:
 		label = "管理账户"
 	}
-	Button60(c, t, "添加邮箱", right-112, 16, 112, 32, label, "plus", 0, true, func() {
-		if len(a.mail.accounts) == 0 {
+	Button60(c, t, "添加邮箱", right-112, 16, 112, 32, label, icon, 0, true, func() {
+		switch {
+		case a.mail.unreadable:
+			a.mail.adding, a.mail.managing = false, false
+		case len(a.mail.accounts) == 0:
 			a.mail.clearForm()
 			a.mail.adding, a.mail.managing, a.mail.status = true, false, ""
-		} else {
+		default:
 			a.mail.adding, a.mail.managing = false, true
 		}
 		a.mailOpen = true
@@ -82,17 +88,64 @@ func (a *App) mail60Page(c *ui.Context, x, y, w float32) float32 {
 	})
 
 	statusSub := "未登录邮箱 · 登录后自动只读监测收件箱新验证码并弹窗复制到灵动岛"
-	if len(m.accounts) > 0 {
+	statusInk := t.secondary
+	if m.unreadable {
+		statusSub = "本机加密邮箱凭据无法解密（原文件已保留）· 请先确认清除后再重新登录"
+		statusInk = t.orange
+	} else if len(m.accounts) > 0 {
 		statusSub = fmt.Sprintf("已接入 %d 个邮箱 · 仅加密暂存不落盘，发现验证码即时推送到灵动岛", len(m.accounts))
 	}
 	heading60(c, "邮箱验证码自动提取", x+84, y+22, 16, t.text, w-290)
-	label60(c, statusSub, x+84, y+49, 12, t.secondary, 400, w-290)
+	label60(c, statusSub, x+84, y+49, 12, statusInk, 400, w-290)
 
 	label60(c, "提取开关", x+w-156, y+38, 13, t.secondary, 500, 72)
 	toggle60(c, &t, x+w-70, y+36, otpEnabled, func() {
 		a.pushNative("VerificationCodeEnabled", !otpEnabled)
 	})
 	curY := y + topH + 16
+
+	// DPAPI 凭据不可读取时的恢复引导卡（不自动删除原凭据文件）
+	if m.unreadable {
+		accent := t.orange
+		if m.confirming {
+			accent = t.red
+		}
+		warnH := float32(196)
+		warnCard := card60(c, &t, x, curY, w, warnH, 16)
+		warnCard.Border(1, AlphaCol(accent, 0.45))
+		ui.Box(c).Absolute().Left(x + 22).Top(curY + 22).Width(40).Height(40).Radius(12).
+			Background(AlphaCol(accent, 0.14)).IgnoreInput(true).Children(func() {
+			centered60(c, "!", 0, 0, 40, 40, 18, accent, 600).IgnoreInput(true)
+		})
+		heading60(c, "本机邮箱凭据不可读取", x+76, curY+20, 15, accent, w-100)
+		label60(c, "Windows DPAPI 无法解密 mail-account.dpapi，原文件已保留未被自动删除。", x+76, curY+46, 12, t.text, 400, w-100)
+		label60(c, "你可以先备份凭据文件，或确认清除不可读凭据后重新登录邮箱。", x+76, curY+68, 12, t.secondary, 400, w-100)
+		if m.status != "" {
+			label60(c, m.status, x+76, curY+98, 12, accent, 500, w-100)
+		}
+		if m.confirming {
+			Button60(c, &t, "取消清除凭据", x+76, curY+136, 96, 34, "取消", "", 1, !m.working, func() {
+				m.confirming, m.status = false, ""
+				a.Refresh()
+			})
+			Button60(c, &t, "确认清除并重新登录", x+184, curY+136, 168, 34, "确认清除并重新登录", "", 0, !m.working, func() {
+				a.removeMail(nil)
+				if !m.unreadable {
+					m.clearForm()
+					m.adding, m.managing, m.status = true, false, ""
+					a.mailOpen = true
+				}
+				a.Refresh()
+			})
+		} else {
+			Button60(c, &t, "清除不可读凭据", x+76, curY+136, 148, 34, "清除不可读凭据", "", 0, !m.working, func() {
+				m.confirming = true
+				m.status = "确认后会删除无法读取的本机邮箱凭据，随后打开登录框重新连接。"
+				a.Refresh()
+			})
+		}
+		return curY + warnH
+	}
 
 	// 服务商快捷登录入口或已连接账户
 	if len(m.accounts) == 0 {
@@ -187,14 +240,28 @@ func (a *App) mail60Page(c *ui.Context, x, y, w float32) float32 {
 			row.Background(Col(t.inset))
 		}
 		dot := t.green
+		badgeText := "正常"
+		stateInk := t.secondary
+		switch {
+		case entry.refreshing || entry.syncState == mailSyncing:
+			dot = t.orange
+			badgeText = "同步中"
+		case entry.syncState == mailError:
+			dot = t.red
+			badgeText = "异常"
+			stateInk = t.red
+		}
 		state := entry.status
 		if state == "" {
 			state = "IMAP 就绪 · 只读检测"
 		}
+		statusX := float32(344)
+		statusW := max(float32(80), w-40-statusX-128)
 		row.Children(func() {
 			ui.Box(c).Absolute().Left(14).Top(19).Width(8).Height(8).Radius(4).Background(Col(dot)).IgnoreInput(true)
-			heading60(c, entry.account.Address, 32, 13, 14, t.text, 300)
-			label60(c, state, 340, 15, 12, t.secondary, 400, w-580)
+			heading60(c, entry.account.Address, 32, 13, 14, t.text, 236)
+			chip60(c, &t, badgeText, 276, 13, 56, 22, dot, false)
+			label60(c, state, statusX, 15, 12, stateInk, 400, statusW)
 		})
 		Button60(c, &t, "打开收件箱 "+entry.account.Address, x+w-138, ry+8, 108, 32, "查看收件箱", "", 1, true, func() {
 			m.selectAccount(entry.account.ID())
@@ -210,11 +277,12 @@ func (a *App) mail60Page(c *ui.Context, x, y, w float32) float32 {
 	card60(c, &t, x, curY, w, inboxH, 16)
 	heading60(c, "近期邮件预览", x+22, curY+18, 15, t.text, 240)
 	if active != nil {
-		Button60(c, &t, "刷新当前邮箱", x+w-122, curY+14, 100, 32, "立即刷新", "", 2, true, func() {
-			select {
-			case active.refresh <- struct{}{}:
-			default:
-			}
+		refreshText := "立即刷新"
+		if active.refreshing {
+			refreshText = "刷新中…"
+		}
+		Button60(c, &t, "刷新当前邮箱", x+w-122, curY+14, 100, 32, refreshText, "", 2, !active.refreshing, func() {
+			a.triggerMailRefresh(active)
 		})
 	}
 	if active == nil || len(active.messages) == 0 {
