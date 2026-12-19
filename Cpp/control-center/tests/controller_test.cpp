@@ -15,6 +15,7 @@ int main() {
     std::vector<std::string> changedKeys;
     std::vector<std::string> actions;
     std::vector<std::string> widgetCommands;
+    std::vector<std::string> extensionCommands;
 
     Controller ctrl(state, ControllerCallbacks{
         .onSettingChanged = [&](std::string_view key, const JsonValue&) {
@@ -25,6 +26,9 @@ int main() {
         },
         .onWidgetCommand = [&](std::string_view cmd, const JsonValue&) {
             widgetCommands.emplace_back(cmd);
+        },
+        .onExtensionCommand = [&](std::string_view cmd, const JsonValue&) {
+            extensionCommands.emplace_back(cmd);
         },
     });
 
@@ -218,6 +222,80 @@ int main() {
     CC_CHECK(state.store.settings().islandColorSource == "Content");
     CC_CHECK(state.store.settings().islandDynamicSeedColor == "#A9E6CD");
     CC_CHECK(!actions.empty() && actions.back() == "resetSettingsColors");
+
+    // 10. Phase 4 (Integrations, Notifications & Mailbox) interactions
+    state.viewportWidth = 1200.0f;
+    state.viewportHeight = 1660.0f;
+    state.live.unreadNotificationCount = 2;
+    state.live.notificationHistory = {
+        NotificationHistoryItem{
+            .id = "msg-1", .kind = "notice", .appId = "", .sourceId = "", .appName = "Feishu",
+            .title = "设计评审", .body = "15:00 开始", .date = "2026-12-18", .clock = "14:50",
+            .todoId = "", .unread = true},
+        NotificationHistoryItem{
+            .id = "msg-2", .kind = "todo", .appId = "", .sourceId = "", .appName = "DotIsle",
+            .title = "版本校验", .body = "检查单测", .date = "2026-12-18", .clock = "13:10",
+            .todoId = "", .unread = true},
+    };
+    clickCenter("nav_integrations");
+    CC_CHECK(state.activePage == PageId::Integrations);
+
+    // Toggle Do-Not-Disturb button
+    CC_CHECK(!state.store.settings().pauseNotifications);
+    clickCenter("btn_int_dnd");
+    CC_CHECK(state.store.settings().pauseNotifications);
+    CC_CHECK(!changedKeys.empty() && changedKeys.back() == "PauseNotifications");
+
+    // Drag notification history retention slider to 50%
+    {
+        const auto tree = ctrl.layout();
+        const auto* sl = tree.findById("slider_notif_days");
+        CC_CHECK(sl != nullptr);
+        const float cy = sl->rect.y + sl->rect.h * 0.5f;
+        ctrl.onPointerDown(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerUp(sl->rect.x + sl->rect.w * 0.5f, cy);
+        CC_CHECK(state.store.settings().notificationHistoryDays >= 14 &&
+                 state.store.settings().notificationHistoryDays <= 17);
+        CC_CHECK(!changedKeys.empty() && changedKeys.back() == "NotificationHistoryDays");
+    }
+
+    // Toggle Feishu app filter chip in whitelist
+    const std::size_t beforeAllowed = state.store.settings().notificationAllowedApps.size();
+    clickCenter("app_chip_Feishu");
+    CC_CHECK(state.store.settings().notificationAllowedApps.size() == beforeAllowed + 1);
+    CC_CHECK(!changedKeys.empty() && changedKeys.back() == "NotificationAllowedApps");
+
+    // Toggle AI quota monitor & emit aiQuotaConfigure
+    const bool prevQuota = state.store.settings().aiQuotaMonitor.enabled;
+    clickCenter("sw_quota_enabled");
+    CC_CHECK(state.store.settings().aiQuotaMonitor.enabled != prevQuota);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiQuotaConfigure");
+
+    // Click hydration +250mL button
+    const int prevDrank = state.live.hydrationDrankMl;
+    clickCenter("btn_hydration_drink");
+    CC_CHECK(state.live.hydrationDrankMl > prevDrank);
+    CC_CHECK(!actions.empty() && actions.back() == "hydrationRecord");
+
+    // Inbox single-item mark read
+    clickCenter("inbox_read_msg-1");
+    CC_CHECK(!state.live.notificationHistory[0].unread);
+    CC_CHECK(state.live.unreadNotificationCount == 1);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "historyMarkRead");
+
+    // Inbox single-item dismiss
+    clickCenter("inbox_dismiss_msg-1");
+    CC_CHECK(state.live.notificationHistory.size() == 1);
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "historyDismiss");
+
+    // Inbox mark all read & clear
+    clickCenter("btn_inbox_mark_all");
+    CC_CHECK(state.live.unreadNotificationCount == 0);
+    CC_CHECK(!actions.empty() && actions.back() == "historyMarkAllRead");
+
+    clickCenter("btn_inbox_clear");
+    CC_CHECK(state.live.notificationHistory.empty());
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "historyClear");
 
     std::cout << "controller_test PASSED\n";
     return 0;

@@ -1423,6 +1423,126 @@ std::string renderControlCenterSvg(
                     << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
                 break;
             }
+
+            case LayoutItemKind::QuotaSourceRow: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                out << "<path d=\"" << p << "\" fill=\"" << theme.tileOffBg.toCssRgba()
+                    << "\" stroke=\"" << (item.danger ? Color::fromHex(0xEF4444, 0.45f).toCssRgba()
+                                                      : theme.tileOffBorder.toCssRgba())
+                    << "\" stroke-width=\"1\"/>\n";
+
+                const Rect ib{r.x + 10.0f, r.y + (r.h - 32.0f) * 0.5f, 32.0f, 32.0f};
+                const Color ibBg = item.danger ? Color::fromHex(0xEF4444, 0.14f)
+                                               : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+                const Color ibFg = item.danger ? Color::fromHex(0xDC2626, 1.0f)
+                                               : (item.active ? theme.accentSolid : theme.inkSecondary);
+                out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 9.0f)
+                    << "\" fill=\"" << ibBg.toCssRgba() << "\"/>\n";
+                emitIcon(out, item.icon, ib.x + 7.5f, ib.y + 7.5f, 17.0f, ibFg);
+
+                const float badgeW = 58.0f;
+                const float badgeH = 22.0f;
+                const float bx = r.right() - badgeW - 12.0f;
+                const float by = r.y + 9.0f;
+                const Color bBg = item.danger ? Color::fromHex(0xEF4444, 0.14f)
+                                              : (item.active ? theme.successSoftBg : theme.warningSoftBg);
+                const Color bFg = item.danger ? Color::fromHex(0xDC2626, 1.0f)
+                                              : (item.active ? theme.success : theme.warning);
+                out << "<path d=\"" << squircleSvgPath(bx, by, badgeW, badgeH, 11.0f)
+                    << "\" fill=\"" << bBg.toCssRgba() << "\"/>\n";
+                out << "<text x=\"" << fmtF(bx + badgeW * 0.5f) << "\" y=\"" << fmtF(by + 14.5f)
+                    << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                    << bFg.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+
+                // Compact remaining quota progress bar below badge
+                const float barW = badgeW;
+                const float barH = 4.0f;
+                const float barY = by + badgeH + 6.0f;
+                const float pct = std::clamp(item.value / 100.0f, 0.0f, 1.0f);
+                out << "<rect x=\"" << fmtF(bx) << "\" y=\"" << fmtF(barY)
+                    << "\" width=\"" << fmtF(barW) << "\" height=\"" << fmtF(barH)
+                    << "\" rx=\"2\" fill=\"" << theme.sliderTrackBg.toCssRgba() << "\"/>\n";
+                if (pct > 0.01f) {
+                    out << "<rect x=\"" << fmtF(bx) << "\" y=\"" << fmtF(barY)
+                        << "\" width=\"" << fmtF(barW * pct) << "\" height=\"" << fmtF(barH)
+                        << "\" rx=\"2\" fill=\"" << bFg.toCssRgba() << "\"/>\n";
+                }
+
+                const float tx = ib.right() + 10.0f;
+                const float maxTextW = std::max(60.0f, bx - tx - 10.0f);
+                const std::string clipId = "qclip_" + item.id;
+                out << "<clipPath id=\"" << clipId << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 4.0f)
+                    << "\" width=\"" << fmtF(maxTextW) << "\" height=\"" << fmtF(r.h - 8.0f) << "\"/></clipPath>\n";
+                out << "<g clip-path=\"url(#" << clipId << ")\">\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 22.0f)
+                    << "\" font-size=\"12.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 40.0f)
+                    << "\" font-size=\"10.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                out << "</g>\n";
+                break;
+            }
+
+            case LayoutItemKind::InboxMessageRow: {
+                const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+                out << "<path d=\"" << p << "\" fill=\""
+                    << (item.active ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.07f : 0.14f).toCssRgba()
+                                    : theme.tileOffBg.toCssRgba())
+                    << "\" stroke=\"" << (item.active ? theme.accentBorder.toCssRgba() : theme.tileOffBorder.toCssRgba())
+                    << "\" stroke-width=\"" << (item.active ? "1.2" : "1") << "\"/>\n";
+
+                // Unread dot indicator
+                if (item.active) {
+                    out << "<circle cx=\"" << fmtF(r.x + 12.0f) << "\" cy=\"" << fmtF(r.y + r.h * 0.5f)
+                        << "\" r=\"3.5\" fill=\"" << theme.accentSolid.toCssRgba() << "\"/>\n";
+                }
+
+                // Category icon badge
+                const Rect ib{r.x + 22.0f, r.y + (r.h - 38.0f) * 0.5f, 38.0f, 38.0f};
+                out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 11.0f)
+                    << "\" fill=\"" << (item.active ? theme.accentSoftBg.toCssRgba() : theme.cardElevatedBg.toCssRgba())
+                    << "\"/>\n";
+                emitIcon(out, item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f,
+                         item.active ? theme.accentSolid : theme.inkSecondary);
+
+                // Reserve right space for inline action buttons + badge
+                const float rightReserve = item.widgetId.empty() ? 86.0f : (item.active ? 160.0f : 120.0f);
+                const float tx = ib.right() + 12.0f;
+                const float maxTextW = std::max(100.0f, r.right() - rightReserve - tx);
+                const std::string clipId = "iclip_" + item.id;
+                out << "<clipPath id=\"" << clipId << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 4.0f)
+                    << "\" width=\"" << fmtF(maxTextW) << "\" height=\"" << fmtF(r.h - 8.0f) << "\"/></clipPath>\n";
+                out << "<g clip-path=\"url(#" << clipId << ")\">\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 24.0f)
+                    << "\" font-size=\"13\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 42.5f)
+                    << "\" font-size=\"11.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+                if (!item.valueText.empty()) {
+                    out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 58.0f)
+                        << "\" font-size=\"10\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                        << xmlEscape(item.valueText) << "</text>\n";
+                }
+                out << "</g>\n";
+
+                // Status / category pill positioned left of action buttons
+                if (!item.badge.empty()) {
+                    const float bw = 56.0f;
+                    const float bh = 22.0f;
+                    const float bx = r.right() - (item.widgetId.empty() ? 14.0f : (item.active ? 92.0f : 52.0f)) - bw;
+                    const float by = r.y + (r.h - bh) * 0.5f;
+                    out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 11.0f)
+                        << "\" fill=\"" << (item.active ? theme.accentSoftBg.toCssRgba() : theme.cardElevatedBg.toCssRgba())
+                        << "\"/>\n";
+                    out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 14.5f)
+                        << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                        << (item.active ? theme.accentSolid.toCssRgba() : theme.inkSecondary.toCssRgba()) << "\">"
+                        << xmlEscape(item.badge) << "</text>\n";
+                }
+                break;
+            }
         }
     };
 

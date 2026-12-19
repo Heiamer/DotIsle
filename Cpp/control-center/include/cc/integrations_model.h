@@ -1,0 +1,129 @@
+#pragma once
+
+#include "cc/json.h"
+
+#include <array>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace dotisle::cc {
+
+struct AiQuotaMonitorSettings {
+    bool enabled = false;
+    bool codex = false;
+    bool claude = false;
+    bool antigravity = false;
+    bool cursor = false;
+    bool codexQuestions = false;
+    int fiveHourThreshold = 20;      // 5..95
+    int weeklyThreshold = 10;        // 5..95
+    std::string relayCurrency = "USD"; // "USD" or "CNY"
+
+    void clamp();
+    [[nodiscard]] JsonValue toJson() const;
+    static AiQuotaMonitorSettings fromJson(const JsonValue& obj, const AiQuotaMonitorSettings& fallback);
+    static AiQuotaMonitorSettings fromJson(const JsonValue& obj) {
+        return fromJson(obj, AiQuotaMonitorSettings{});
+    }
+};
+
+struct AiQuotaSourceItem {
+    std::string id;
+    std::string provider;
+    std::string site;
+    std::string name;
+    std::string agent;
+    std::string maskedCredential; // UI-only masked display; never serialized as plaintext secret
+
+    [[nodiscard]] JsonValue toJson() const;
+    static AiQuotaSourceItem fromJson(const JsonValue& obj);
+};
+
+struct AiQuotaReading {
+    std::string id;
+    std::string provider;
+    std::string name;
+    std::string plan;
+    std::string status;
+    int percent = -1; // -1 if unavailable, otherwise 0..100
+    std::string detail;
+    bool needsAuth = false;
+
+    static AiQuotaReading fromJson(const JsonValue& obj);
+};
+
+struct ReminderPluginConfig {
+    bool hydrationEnabled = false;
+    int hydrationMinutes = 60;    // 1..1440
+    int hydrationGoalMl = 2000;   // 200..10000
+    int hydrationServingMl = 250; // 50..2000
+
+    bool sedentaryEnabled = false;
+    int sedentaryMinutes = 45;    // 1..1440
+
+    void clamp();
+    [[nodiscard]] JsonValue toJson() const;
+    static ReminderPluginConfig fromJson(const JsonValue& obj, const ReminderPluginConfig& fallback);
+    static ReminderPluginConfig fromJson(const JsonValue& obj) {
+        return fromJson(obj, ReminderPluginConfig{});
+    }
+};
+
+struct NotificationHistoryItem {
+    std::string id;
+    std::string kind; // "notice", "todo", "timer", "device", "automation"
+    std::string appId;
+    std::string sourceId;
+    std::string appName;
+    std::string title;
+    std::string body;
+    std::string date;
+    std::string clock;
+    std::string todoId;
+    bool unread = false;
+
+    static NotificationHistoryItem fromJson(const JsonValue& obj);
+};
+
+enum class InboxFilter {
+    All = 0,
+    Unread = 1,
+    Notice = 2,
+    Todo = 3,
+    Timer = 4,
+    Device = 5,
+};
+
+inline constexpr std::size_t kCuratedFilterAppCount = 8;
+
+[[nodiscard]] const std::array<std::string_view, kCuratedFilterAppCount>& curatedFilterApps() noexcept;
+
+// Masks API keys, tokens, or IMAP authorization codes so plaintext is never exposed in UI/logs.
+[[nodiscard]] std::string maskSecretToken(std::string_view rawToken);
+
+// Checks if an app name exists in a filter list (case-insensitive).
+[[nodiscard]] bool containsFilterApp(const std::vector<std::string>& list, std::string_view appName) noexcept;
+
+// Toggles an app name in a filter list (adds if missing, removes if present). Returns true if now present.
+bool toggleFilterApp(std::vector<std::string>& list, std::string_view appName);
+
+// Filters inbox items according to the active category/status filter.
+[[nodiscard]] std::vector<const NotificationHistoryItem*> filterInboxItems(
+    const std::vector<NotificationHistoryItem>& items,
+    InboxFilter filter);
+
+// Counts unread items in an inbox list.
+[[nodiscard]] int countUnreadInboxItems(const std::vector<NotificationHistoryItem>& items) noexcept;
+
+// Localized labels for inbox kinds and AI quota providers.
+[[nodiscard]] std::string_view inboxKindLabel(std::string_view kind) noexcept;
+[[nodiscard]] std::string_view inboxFilterKindKey(InboxFilter filter) noexcept;
+[[nodiscard]] std::string_view quotaProviderDisplayName(std::string_view providerId) noexcept;
+[[nodiscard]] bool quotaStatusNeedsAuth(std::string_view status) noexcept;
+
+// Maps reminder interval minutes to segmented control index (30/45/60/90 -> 0..3).
+[[nodiscard]] int reminderMinutesIndex(int minutes) noexcept;
+[[nodiscard]] int reminderMinutesFromIndex(int index) noexcept;
+
+} // namespace dotisle::cc
