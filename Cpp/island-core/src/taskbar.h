@@ -20,6 +20,16 @@ enum class TaskbarSpaceTier {
     Hidden   // < 150dp：自动暂隐防止与任务栏图标重叠
 };
 
+/// 比较两个 Win32 RECT 是否完全一致。
+inline bool rectEquals(const RECT& a, const RECT& b) noexcept {
+    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+
+inline bool optionalRectEquals(const std::optional<RECT>& a, const std::optional<RECT>& b) noexcept {
+    if (a.has_value() != b.has_value()) return false;
+    return !a.has_value() || rectEquals(*a, *b);
+}
+
 /// 任务栏探测结果（补充探测应用图标区边界与可用空白宽度）。
 struct TaskbarProbe {
     HWND hwnd{};
@@ -27,6 +37,14 @@ struct TaskbarProbe {
     std::optional<RECT> tray;
     bool centered = true;
     std::optional<RECT> appIcons;
+
+    bool operator==(const TaskbarProbe& other) const noexcept {
+        return hwnd == other.hwnd &&
+            rectEquals(taskbar, other.taskbar) &&
+            optionalRectEquals(tray, other.tray) &&
+            centered == other.centered &&
+            optionalRectEquals(appIcons, other.appIcons);
+    }
 };
 
 /// 任务栏停靠与展开定位结果。
@@ -96,7 +114,7 @@ bool isTaskbarCentered();
 bool isSystemLightTaskbar();
 
 /// 探测指定显示器上的主/副屏任务栏窗口、托盘矩形与应用图标区矩形。
-std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor);
+std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor, std::optional<bool> centeredOverride = std::nullopt);
 
 /// 检查任务栏模式下是否应抑制显示（自动隐藏仅剩窄条或前台全屏覆盖）。
 bool shouldSuppressTaskbar(HMONITOR monitor, const std::optional<TaskbarProbe>& probe, HWND selfWindow);

@@ -54,7 +54,7 @@ var settingsCategories = []settingCategory{
 		{tabExtensions, "扩展管理", "关闭后隐藏扩展入口并停止后台运行。", "插件 AI 额度 邮箱验证 喝水提醒 久坐提醒"},
 	}},
 	{"关于与更新", "download", []settingSection{
-		{3, "关于与更新", "查看版本、更新说明，管理更新源与渠道。", "检查更新 OTA 正式版 测试版 Gitee GitCode GitHub"},
+		{3, "关于与更新", "查看版本、更新说明，管理更新源与渠道，导出诊断包与反馈问题。", "检查更新 OTA 正式版 测试版 Gitee GitCode GitHub 诊断 日志 错误 反馈 问题 文档 数据目录"},
 	}},
 }
 
