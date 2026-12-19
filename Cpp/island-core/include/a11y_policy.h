@@ -40,6 +40,11 @@ struct ParsedSettings {
 // SPI_GETCLIENTAREAANIMATION into a single authoritative motionAllowed flag.
 bool isMotionAllowed(const MotionInputs& inputs) noexcept;
 
+// DotIsle app-level motion policy: only disables animations when the user explicitly
+// turns off Animation or enables ReduceMotionEnabled / persistent.reduced_motion in
+// DotIsle settings, never silently killed by Windows SPI_GETCLIENTAREAANIMATION.
+bool isAppMotionAllowed(bool animationEnabled, bool reduceMotionEnabled, bool persistentReducedMotion) noexcept;
+
 // Queries Windows SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION).
 // Returns true on non-Windows platforms or if the OS query fails.
 bool querySystemClientAreaAnimation() noexcept;

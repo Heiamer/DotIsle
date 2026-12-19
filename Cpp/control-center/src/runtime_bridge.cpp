@@ -313,14 +313,28 @@ void RuntimeBridge::persistOffline(std::string_view contextNotice) {
     }
 }
 
-bool RuntimeBridge::applyPolledResponse(const IpcResponse& resp) {
+bool RuntimeBridge::applyPolledResponse(const IpcResponse& resp, bool* outChanged) {
+    const bool prevConnected = state_.live.connected;
+    const ThemeMode prevTheme = state_.themeMode;
     if (resp.success) {
+        const std::string dump = stringifyJson(resp.payload);
+        bool changed = (!prevConnected || dump != lastPolledPayloadDump_);
         applyStateSnapshot(resp.payload, state_.live, state_.store);
         applyThemeFromSettings(true);
+        if (prevTheme != state_.themeMode) {
+            changed = true;
+        }
+        lastPolledPayloadDump_ = dump;
+        if (outChanged) {
+            *outChanged = changed;
+        }
         return true;
     }
     if (resp.offline) {
         state_.live.connected = false;
+    }
+    if (outChanged) {
+        *outChanged = (prevConnected != state_.live.connected);
     }
     return false;
 }

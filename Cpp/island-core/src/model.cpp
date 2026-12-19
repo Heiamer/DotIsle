@@ -1701,12 +1701,8 @@ void Model::publish(bool animate) {
         next.persistent = std::move(pcfg);
         // 仅由点屿自身设置（Animation / ReduceMotionEnabled / persistent.reduced_motion）控制动效，
         // 不被 Windows 性能选项 SPI_GETCLIENTAREAANIMATION 静默杀死（与 host.cpp / app_motion.go 一致）。
-        next.animation = a11y::isMotionAllowed(a11y::MotionInputs{
-            .animationEnabled = configAnimationEnabled,
-            .reduceMotionEnabled = configReduceMotionEnabled,
-            .persistentReducedMotion = next.persistent.reducedMotion,
-            .systemClientAreaAnimation = true,
-        });
+        next.animation = a11y::isAppMotionAllowed(configAnimationEnabled, configReduceMotionEnabled,
+                                                  next.persistent.reducedMotion);
         // 统一同步硬件遥测、麦克风、电池与 AI 额度快照供常驻拼接长条直接读取
         next.residentCpu = metrics.cpuPercent;
         next.residentCpuFreqGhz = metrics.cpuFreqGhz;

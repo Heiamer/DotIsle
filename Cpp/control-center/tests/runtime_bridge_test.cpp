@@ -245,10 +245,25 @@ int main() {
             }
         })");
         CC_CHECK(polledPayload.has_value());
-        CC_CHECK(bridge.applyPolledResponse(IpcResponse{true, {}, *polledPayload, false}));
+        bool changed = false;
+        CC_CHECK(bridge.applyPolledResponse(IpcResponse{true, {}, *polledPayload, false}, &changed));
+        CC_CHECK(changed);
         CC_CHECK(state.live.connected);
         CC_CHECK(state.themeMode == ThemeMode::Light);
         CC_CHECK(state.store.settings().controlCenterStartPage == "timers");
+
+        // Identical polled payload while already connected reports changed == false (avoids redundant redraw)
+        changed = true;
+        CC_CHECK(bridge.applyPolledResponse(IpcResponse{true, {}, *polledPayload, false}, &changed));
+        CC_CHECK(!changed);
+
+        // Transitioning back offline reports changed == true; repeated offline poll reports changed == false
+        changed = false;
+        CC_CHECK(!bridge.applyPolledResponse(IpcResponse{false, "offline", JsonValue::object(), true}, &changed));
+        CC_CHECK(changed);
+        changed = true;
+        CC_CHECK(!bridge.applyPolledResponse(IpcResponse{false, "offline", JsonValue::object(), true}, &changed));
+        CC_CHECK(!changed);
     }
 
     fs::remove_all(root, ec);

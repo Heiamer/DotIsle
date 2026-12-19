@@ -70,7 +70,8 @@ public:
     bool pollState();
 
     // Applies an already-fetched "state" IPC response on the UI thread without blocking.
-    bool applyPolledResponse(const IpcResponse& resp);
+    // If outChanged is provided, sets *outChanged to true only when observable state changed.
+    bool applyPolledResponse(const IpcResponse& resp, bool* outChanged = nullptr);
 
     // Produces the complete ControllerCallbacks wired to IPC + offline persistence + OS ops.
     [[nodiscard]] ControllerCallbacks makeCallbacks();
@@ -83,6 +84,7 @@ private:
     IpcSendFn ipcSend_;
     std::filesystem::path dataDir_;
     PlatformOps ops_;
+    std::string lastPolledPayloadDump_;
 
     void applyThemeFromSettings(bool notifyPlatform);
     void persistOffline(std::string_view contextNotice);

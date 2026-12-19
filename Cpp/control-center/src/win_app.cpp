@@ -9,6 +9,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace dotisle::cc {
@@ -70,11 +71,139 @@ WinApp::WinApp() {
     bridge_ = std::make_unique<RuntimeBridge>(
         state_, [this](std::string_view command, const JsonValue& value) { return ipc_.sendCommand(command, value); },
         dataDir, std::move(ops));
-    controller_ = std::make_unique<Controller>(state_, bridge_->makeCallbacks());
+
+    auto callbacks = bridge_->makeCallbacks();
+    auto origSettingChanged = std::move(callbacks.onSettingChanged);
+    auto origWidgetCmd = std::move(callbacks.onWidgetCommand);
+    auto origExtCmd = std::move(callbacks.onExtensionCommand);
+
+    callbacks.onSettingChanged = [this, orig = std::move(origSettingChanged)](std::string_view key,
+                                                                              const JsonValue& value) {
+        const bool needsSync = (key == "AutoStart" || key == "QuickReminderHotkey" || key == "IslandExpandHotkey" ||
+                                key == "IslandToggleVisibleHotkey" || key == "IslandCycleHotkey" ||
+                                key == "ClipboardHotkey");
+        if (needsSync) {
+            if (orig) orig(key, value);
+            return;
+        }
+        if (key == "SettingsTheme") {
+            const auto& themeName = state_.store.settings().settingsTheme;
+            if (themeName == "Dark") state_.themeMode = ThemeMode::Dark;
+            else if (themeName == "Light") state_.themeMode = ThemeMode::Light;
+            applyDwmBackdrop();
+        }
+        JsonValue payload = JsonValue::object();
+        payload.set("key", std::string(key));
+        payload.set("value", value);
+        enqueueAsyncMutation("setting:" + std::string(key), "update", std::move(payload));
+    };
+
+    callbacks.onWidgetCommand = [this, orig = std::move(origWidgetCmd)](std::string_view command,
+                                                                        const JsonValue& payload) {
+        if (command == "widgetUpdate") {
+            enqueueAsyncMutation("widget:update", std::string(command), payload);
+            return;
+        }
+        if (orig) orig(command, payload);
+    };
+
+    callbacks.onExtensionCommand = [this, orig = std::move(origExtCmd)](std::string_view command,
+                                                                        const JsonValue& payload) {
+        if (command == "aiQuotaConfigure") {
+            enqueueAsyncMutation("ext:aiQuotaConfigure", std::string(command), payload);
+            return;
+        }
+        if (orig) orig(command, payload);
+    };
+
+    controller_ = std::make_unique<Controller>(state_, std::move(callbacks));
+    startMutationWorker();
 }
 
 WinApp::~WinApp() {
     stopRefreshWorker();
+    stopMutationWorker();
+}
+
+void WinApp::startMutationWorker() {
+    mutationWorker_ = std::thread([this]() {
+        IpcClient bgIpc{};
+        for (;;) {
+            std::vector<PendingMutation> batch;
+            {
+                std::unique_lock lock(mutationMu_);
+                mutationCv_.wait(lock, [this]() { return mutationStop_ || !pendingMutations_.empty(); });
+                if (pendingMutations_.empty() && mutationStop_) {
+                    break;
+                }
+                batch.swap(pendingMutations_);
+            }
+
+            bool anyOffline = false;
+            bool anyOnline = false;
+            std::optional<PendingMutation> lastOfflineSave;
+            for (auto& item : batch) {
+                const auto resp = bgIpc.sendCommand(item.command, item.payload);
+                if (resp.success) {
+                    anyOnline = true;
+                } else if (resp.offline) {
+                    anyOffline = true;
+                    lastOfflineSave = std::move(item);
+                }
+            }
+
+            if (anyOffline && lastOfflineSave && !lastOfflineSave->offlinePath.empty()) {
+                lastOfflineSave->offlineSnapshot.saveToFile(lastOfflineSave->offlinePath);
+            }
+
+            if ((anyOnline || anyOffline) && !shuttingDown_.load(std::memory_order_acquire)) {
+                {
+                    std::scoped_lock lock(pendingMu_);
+                    pendingConnected_ = anyOnline && !anyOffline;
+                    hasPendingConnected_ = true;
+                }
+                if (hwnd_ && IsWindow(hwnd_)) {
+                    PostMessageW(hwnd_, kMsgMutationStatus, 0, 0);
+                }
+            }
+        }
+    });
+}
+
+void WinApp::stopMutationWorker() {
+    {
+        std::scoped_lock lock(mutationMu_);
+        mutationStop_ = true;
+    }
+    mutationCv_.notify_all();
+    if (mutationWorker_.joinable()) {
+        mutationWorker_.join();
+    }
+}
+
+void WinApp::enqueueAsyncMutation(std::string coalesceKey, std::string command, JsonValue payload) {
+    PendingMutation next{
+        std::move(coalesceKey),
+        std::move(command),
+        std::move(payload),
+        state_.store,
+        bridge_->settingsFilePath(),
+    };
+    {
+        std::scoped_lock lock(mutationMu_);
+        bool replaced = false;
+        for (auto& existing : pendingMutations_) {
+            if (existing.coalesceKey == next.coalesceKey) {
+                existing = std::move(next);
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            pendingMutations_.push_back(std::move(next));
+        }
+    }
+    mutationCv_.notify_one();
 }
 
 void WinApp::stopRefreshWorker() {
@@ -122,12 +251,8 @@ void WinApp::applyDwmBackdrop() {
 }
 
 void WinApp::redraw() {
-    const auto& s = state_.store.settings();
-    const auto theme = (s.controlCenterMonetEnabled && s.islandColorSource == "Custom")
-                           ? makeThemeWithAccent(state_.themeMode, parseHexColor(s.islandDynamicSeedColor, 0x1668E8u),
-                                                 s.dynamicColorHighContrast)
-                           : makeTheme(state_.themeMode);
-    const auto tree = computeLayout(state_, theme);
+    const auto& tree = controller_->cachedLayout();
+    const auto& theme = controller_->cachedTheme();
     renderer_.render(state_, tree, theme);
 }
 
@@ -301,7 +426,29 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
         }
         if (hasResp) {
-            bridge_->applyPolledResponse(resp);
+            bool changed = false;
+            bridge_->applyPolledResponse(resp, &changed);
+            if (changed) {
+                controller_->markLayoutDirty();
+                redraw();
+            }
+        }
+        return 0;
+    }
+    case kMsgMutationStatus: {
+        bool hasStatus = false;
+        bool connected = false;
+        {
+            std::scoped_lock lock(pendingMu_);
+            if (hasPendingConnected_) {
+                connected = pendingConnected_;
+                hasPendingConnected_ = false;
+                hasStatus = true;
+            }
+        }
+        if (hasStatus && state_.live.connected != connected) {
+            state_.live.connected = connected;
+            controller_->markLayoutDirty();
             redraw();
         }
         return 0;
@@ -316,6 +463,7 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_DESTROY:
         KillTimer(hwnd_, 1);
         stopRefreshWorker();
+        stopMutationWorker();
         PostQuitMessage(0);
         return 0;
     default:

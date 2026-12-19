@@ -4,9 +4,14 @@
 #include "cc/layout.h"
 #include "cc/state.h"
 
+#include <chrono>
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace dotisle::cc {
 
@@ -36,6 +41,16 @@ public:
     explicit Controller(ControlCenterState& state, ControllerCallbacks callbacks = {});
 
     [[nodiscard]] LayoutTree layout() const;
+    [[nodiscard]] const LayoutTree& cachedLayout() const;
+    [[nodiscard]] const ThemeTokens& cachedTheme() const;
+    void markLayoutDirty() noexcept { layoutDirty_ = true; }
+    [[nodiscard]] std::uint64_t layoutBuildCount() const noexcept { return layoutBuildCount_; }
+
+    // Configures the minimum interval (ms) between setting emissions while dragging a slider.
+    // Final slider values are always flushed immediately on pointer release.
+    void setSliderDragThrottleMs(int ms) noexcept {
+        sliderDragThrottle_ = std::chrono::milliseconds(ms < 0 ? 0 : ms);
+    }
 
     bool onPointerMove(float x, float y);
     bool onPointerDown(float x, float y);
@@ -47,9 +62,25 @@ public:
     void setViewport(float width, float height);
 
 private:
+    using Clock = std::chrono::steady_clock;
+
     ControlCenterState& state_;
     ControllerCallbacks callbacks_;
 
+    mutable ThemeTokens cachedTheme_{};
+    mutable LayoutTree cachedLayout_{};
+    mutable bool layoutDirty_ = true;
+    mutable std::uint64_t layoutBuildCount_ = 0;
+
+    bool deferringSliderDrag_ = false;
+    std::chrono::milliseconds sliderDragThrottle_{50};
+    Clock::time_point lastDragFlushAt_{};
+    std::vector<std::pair<std::string, JsonValue>> pendingDragSettings_{};
+    std::optional<std::pair<std::string, JsonValue>> pendingDragWidgetCmd_{};
+    std::optional<std::pair<std::string, JsonValue>> pendingDragExtensionCmd_{};
+
+    void ensureLayout() const;
+    void flushPendingDragEmissions(bool force);
     [[nodiscard]] const LayoutItem* hitTest(const LayoutTree& tree, float x, float y) const;
     bool updateSliderFromX(const LayoutItem& slider, float x);
     bool activateItem(const LayoutItem& item, float clickX);

@@ -277,11 +277,22 @@ struct ActivityLayout {
 
     static std::array<std::pair<Control, Box>, 3> residentButtons(float w, float h) {
         auto button = [=](unsigned i) {
-            auto track = surface_layout::action(w,3,i);
-            return Box{track.start,h-48.f,track.length,34.f};
+            auto track = surface_layout::action(w, 3, i);
+            return Box{track.start, h - 48.f, track.length, 34.f};
         };
-        return {{{Control::residentFocus,button(0)}, {Control::residentTodo,button(1)},
-                 {Control::residentCenter,button(2)}}};
+        return {{{Control::residentFocus, button(0)},
+                 {Control::residentTodo, button(1)},
+                 {Control::residentCenter, button(2)}}};
+    }
+
+    static std::array<std::pair<Control, Box>, 3> shelfButtons(float w, float h) {
+        float gap = 8.f;
+        float bw = std::floor((w - 36.f - gap * 2.f) / 3.f);
+        float y = h - 14.f - 32.f;
+        float thirdX = 18.f + (bw + gap) * 2.f;
+        return {{{Control::shelfModeToggle, {18.f, y, bw, 32.f}},
+                 {Control::shelfDragAll, {18.f + bw + gap, y, bw, 32.f}},
+                 {Control::shelfClear, {thirdX, y, w - 18.f - thirdX, 32.f}}}};
     }
 
     static Control hit(Card card, float w, float h, float xpos, float ypos, bool interactive) {

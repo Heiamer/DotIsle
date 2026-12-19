@@ -391,6 +391,41 @@ int main() {
     CC_CHECK(state.store.settings().hotkeys.clipboard == "Ctrl+Shift+V");
     CC_CHECK(state.store.settings().hotkeys.quickReminder.empty());
 
+    // 12. Performance regression: hover pointer-move reuses cached Yoga layout without recomputing,
+    // and rapid hue slider dragging coalesces setting emissions until throttle window / pointer release.
+    {
+        clickCenter("nav_appearance");
+        CC_CHECK(state.activePage == PageId::Appearance);
+        ctrl.setViewport(1200.0f, 1600.0f);
+        const auto& cachedBefore = ctrl.cachedLayout();
+        const auto buildsBeforeHover = ctrl.layoutBuildCount();
+
+        // Repeated hover moves across interactive and empty areas must NOT rebuild layout.
+        for (int i = 0; i < 20; ++i) {
+            ctrl.onPointerMove(120.0f + static_cast<float>(i * 15), 220.0f + static_cast<float>(i * 10));
+        }
+        CC_CHECK(ctrl.layoutBuildCount() == buildsBeforeHover);
+        CC_CHECK(&ctrl.cachedLayout() == &cachedBefore);
+
+        // Rapid slider drag on slider_accent_hue coalesces 3-key updates during drag and flushes final values on up.
+        const auto* hueSlider = ctrl.cachedLayout().findById("slider_accent_hue");
+        CC_CHECK(hueSlider != nullptr);
+        const Rect hueRect = hueSlider->rect;
+        const float cy = hueRect.y + hueRect.h * 0.5f;
+        ctrl.setSliderDragThrottleMs(500);
+        const std::size_t keysBeforeDrag = changedKeys.size();
+        ctrl.onPointerDown(hueRect.x + hueRect.w * 0.10f, cy);
+        for (int step = 1; step <= 10; ++step) {
+            const float frac = 0.10f + 0.08f * static_cast<float>(step);
+            ctrl.onPointerMove(hueRect.x + hueRect.w * frac, cy);
+        }
+        // Within the 500ms throttle window, rapid drag moves do not spam synchronous IPC callbacks.
+        CC_CHECK(changedKeys.size() == keysBeforeDrag);
+        // Pointer release immediately flushes the coalesced final 3 keys.
+        ctrl.onPointerUp(hueRect.x + hueRect.w * 0.90f, cy);
+        CC_CHECK(changedKeys.size() == keysBeforeDrag + 3);
+    }
+
     std::cout << "controller_test PASSED\n";
     return 0;
 }

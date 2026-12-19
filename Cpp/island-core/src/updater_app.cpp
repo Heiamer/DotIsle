@@ -938,12 +938,8 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
             }
         };
 
-        const bool motionAllowed = island::a11y::isMotionAllowed(island::a11y::MotionInputs{
-            .animationEnabled = ctx.animationEnabled,
-            .reduceMotionEnabled = ctx.reduceMotionEnabled,
-            .persistentReducedMotion = false,
-            .systemClientAreaAnimation = true,
-        });
+        const bool motionAllowed =
+            island::a11y::isAppMotionAllowed(ctx.animationEnabled, ctx.reduceMotionEnabled, false);
 
         if (s.progress >= 0.f) {
             float frac = std::clamp(s.progress, 0.f, 1.f);

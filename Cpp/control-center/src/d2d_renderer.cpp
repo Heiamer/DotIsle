@@ -35,7 +35,34 @@ std::wstring utf8ToWide(std::string_view utf8) {
 
 } // namespace
 
+void D2DRenderer::clearCaches() {
+    solidBrush_.Reset();
+    roundStroke_.Reset();
+    textFormatCache_.clear();
+    squircleCache_.clear();
+}
+
+void D2DRenderer::releaseDeviceResources() {
+    clearCaches();
+    if (dc_) {
+        dc_->SetTarget(nullptr);
+    }
+    targetBitmap_.Reset();
+    dc_.Reset();
+    d2dDevice_.Reset();
+    d2dFactory_.Reset();
+    dwrite_.Reset();
+    dcompVisual_.Reset();
+    dcompTarget_.Reset();
+    dcompDevice_.Reset();
+    swapChain_.Reset();
+    dxgiDevice_.Reset();
+    d3dDevice_.Reset();
+}
+
 bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
+    releaseDeviceResources();
+    hwnd_ = hwnd;
     width_ = std::max<UINT>(1, width);
     height_ = std::max<UINT>(1, height);
     dpi_ = std::max(96.0f, dpi);
@@ -174,17 +201,39 @@ bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
     return bindSwapChainBitmap();
 }
 
-void D2DRenderer::drawSquircleFilled(const Rect& r, float radius, const Color& color) {
-    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
-        d2dFactory_.Get(), toD2DRect(r), radius);
-    if (auto* brush = geo ? useSolidBrush(color) : nullptr) {
-        dc_->FillGeometry(geo.Get(), brush);
+ID2D1PathGeometry* D2DRenderer::cachedSquircle(float width, float height, float radius) {
+    if (!d2dFactory_ || width <= 0.0f || height <= 0.0f) return nullptr;
+    const uint64_t wQ = static_cast<uint64_t>(std::max<long>(1L, std::lround(width * 4.0f))) & 0x3FFFFFu;
+    const uint64_t hQ = static_cast<uint64_t>(std::max<long>(1L, std::lround(height * 4.0f))) & 0x3FFFFFu;
+    const uint64_t rQ = static_cast<uint64_t>(std::max<long>(0L, std::lround(radius * 4.0f))) & 0x3FFFFu;
+    const uint64_t key = (wQ << 40) | (hQ << 18) | rQ;
+    if (auto it = squircleCache_.find(key); it != squircleCache_.end()) {
+        return it->second.Get();
     }
+    if (squircleCache_.size() >= 256) {
+        squircleCache_.clear();
+    }
+    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
+        d2dFactory_.Get(), D2D1::RectF(0.0f, 0.0f, width, height), radius);
+    if (!geo) return nullptr;
+    ID2D1PathGeometry* ptr = geo.Get();
+    squircleCache_.emplace(key, std::move(geo));
+    return ptr;
+}
+
+void D2DRenderer::drawSquircleFilled(const Rect& r, float radius, const Color& color) {
+    auto* geo = cachedSquircle(r.w, r.h, radius);
+    auto* brush = geo ? useSolidBrush(color) : nullptr;
+    if (!geo || !brush) return;
+    D2D1_MATRIX_3X2_F prevTransform{};
+    dc_->GetTransform(&prevTransform);
+    dc_->SetTransform(D2D1::Matrix3x2F::Translation(r.x, r.y) * prevTransform);
+    dc_->FillGeometry(geo, brush);
+    dc_->SetTransform(prevTransform);
 }
 
 void D2DRenderer::drawSquircleGradient(const Rect& r, float radius, const Gradient& grad) {
-    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
-        d2dFactory_.Get(), toD2DRect(r), radius);
+    auto* geo = cachedSquircle(r.w, r.h, radius);
     if (!geo) return;
     D2D1_GRADIENT_STOP stops[2] = {
         {0.0f, toD2D(grad.start)},
@@ -194,18 +243,25 @@ void D2DRenderer::drawSquircleGradient(const Rect& r, float radius, const Gradie
     ComPtr<ID2D1LinearGradientBrush> brush;
     if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 2, &coll)) &&
         SUCCEEDED(dc_->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(r.x, r.y), D2D1::Point2F(r.right(), r.bottom())),
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(r.w, r.h)),
             coll.Get(), &brush))) {
-        dc_->FillGeometry(geo.Get(), brush.Get());
+        D2D1_MATRIX_3X2_F prevTransform{};
+        dc_->GetTransform(&prevTransform);
+        dc_->SetTransform(D2D1::Matrix3x2F::Translation(r.x, r.y) * prevTransform);
+        dc_->FillGeometry(geo, brush.Get());
+        dc_->SetTransform(prevTransform);
     }
 }
 
 void D2DRenderer::drawSquircleStroke(const Rect& r, float radius, const Color& color, float width) {
-    auto geo = dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(
-        d2dFactory_.Get(), toD2DRect(r), radius);
-    if (auto* brush = geo ? useSolidBrush(color) : nullptr) {
-        dc_->DrawGeometry(geo.Get(), brush, width);
-    }
+    auto* geo = cachedSquircle(r.w, r.h, radius);
+    auto* brush = geo ? useSolidBrush(color) : nullptr;
+    if (!geo || !brush) return;
+    D2D1_MATRIX_3X2_F prevTransform{};
+    dc_->GetTransform(&prevTransform);
+    dc_->SetTransform(D2D1::Matrix3x2F::Translation(r.x, r.y) * prevTransform);
+    dc_->DrawGeometry(geo, brush, width);
+    dc_->SetTransform(prevTransform);
 }
 
 void D2DRenderer::drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated) {
@@ -1031,8 +1087,16 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
     }
     dc_->PopAxisAlignedClip();
 
-    dc_->EndDraw();
-    swapChain_->Present(1, 0);
+    const HRESULT endHr = dc_->EndDraw();
+    const HRESULT presentHr = swapChain_->Present(1, 0);
+    if (endHr == D2DERR_RECREATE_TARGET || presentHr == DXGI_ERROR_DEVICE_REMOVED ||
+        presentHr == DXGI_ERROR_DEVICE_RESET) {
+        if (hwnd_) {
+            initialize(hwnd_, width_, height_, dpi_);
+        } else {
+            releaseDeviceResources();
+        }
+    }
 }
 
 } // namespace dotisle::cc
