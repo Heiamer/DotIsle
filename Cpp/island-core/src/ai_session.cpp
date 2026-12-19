@@ -1,8 +1,10 @@
 #include "ai_session.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -529,6 +531,134 @@ std::optional<std::string> readTailBytes(const std::filesystem::path& path, size
     return buf;
 }
 
+std::string escapeJsonString(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char c : input) {
+        switch (c) {
+        case '"':
+            out += "\\\"";
+            break;
+        case '\\':
+            out += "\\\\";
+            break;
+        case '\b':
+            out += "\\b";
+            break;
+        case '\f':
+            out += "\\f";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            if (c < 0x20u) {
+                char buf[8]{};
+                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+                out += buf;
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+bool writeTextFileAtomically(const std::filesystem::path& targetPath, std::string_view content, std::string& outError) {
+    static std::atomic<uint64_t> sTmpSeq{0};
+    std::error_code ec;
+    const auto parent = targetPath.parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, ec);
+        if (ec) {
+            outError = "无法创建决策目录: " + ec.message();
+            return false;
+        }
+    }
+
+    const uint64_t seq = sTmpSeq.fetch_add(1, std::memory_order_relaxed) + 1;
+    std::filesystem::path tmpPath = targetPath;
+    tmpPath += ".tmp." + std::to_string(seq);
+
+    {
+        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+            outError = "无法创建临时决策文件";
+            return false;
+        }
+        ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+        ofs.flush();
+        if (!ofs.good()) {
+            ofs.close();
+            std::filesystem::remove(tmpPath, ec);
+            outError = "写入临时决策文件失败";
+            return false;
+        }
+    }
+
+    std::filesystem::rename(tmpPath, targetPath, ec);
+    if (ec) {
+        std::error_code rmEc;
+        std::filesystem::remove(targetPath, rmEc);
+        ec.clear();
+        std::filesystem::rename(tmpPath, targetPath, ec);
+        if (ec) {
+            std::filesystem::remove(tmpPath, rmEc);
+            outError = "原子替换决策文件失败: " + ec.message();
+            return false;
+        }
+    }
+    return true;
+}
+
+bool containsCaseInsensitive(std::string_view haystack, std::string_view needle) {
+    if (needle.empty() || haystack.size() < needle.size()) return false;
+    std::string h = toLowerAscii(haystack);
+    std::string n = toLowerAscii(needle);
+    return h.find(n) != std::string::npos;
+}
+
+bool isKnownTerminalOrIdeHost(std::string_view processName, std::string_view title) {
+    const std::string p = toLowerAscii(processName);
+    const std::string t = toLowerAscii(title);
+    constexpr std::string_view kKnownHosts[] = {
+        "windowsterminal", "wt",         "code",      "cursor", "windsurf", "powershell",  "pwsh",    "cmd",
+        "conhost",         "wezterm",    "alacritty", "mintty", "idea64",   "pycharm64",   "clion64", "goland64",
+        "rider64",         "webstorm64", "devenv",    "zed",    "trae",     "antigravity",
+    };
+    for (auto kw : kKnownHosts) {
+        if (!p.empty() && p.find(kw) != std::string::npos) return true;
+    }
+    constexpr std::string_view kTitleHints[] = {
+        "visual studio code",
+        "cursor",
+        "windsurf",
+        "windows terminal",
+        "powershell",
+        "command prompt",
+        "cmd.exe",
+        "bash",
+        "zsh",
+        "claude",
+        "codex",
+        "gemini",
+        "wezterm",
+        "alacritty",
+        "jetbrains",
+    };
+    for (auto kw : kTitleHints) {
+        if (!t.empty() && t.find(kw) != std::string::npos) return true;
+    }
+    return false;
+}
+
 } // namespace
 
 void MonitorConfig::clamp() {
@@ -601,6 +731,177 @@ std::string_view originToString(SessionOrigin origin) noexcept {
         return "gemini_cli";
     }
     return "ipc";
+}
+
+std::string_view windowFocusMatchToString(WindowFocusMatch match) noexcept {
+    switch (match) {
+    case WindowFocusMatch::None:
+        return "none";
+    case WindowFocusMatch::Hwnd:
+        return "hwnd";
+    case WindowFocusMatch::Pid:
+        return "pid";
+    case WindowFocusMatch::ParentPid:
+        return "parent_pid";
+    case WindowFocusMatch::Title:
+        return "title";
+    }
+    return "none";
+}
+
+std::string sanitizeApprovalId(std::string_view approvalId) {
+    std::string out;
+    out.reserve(std::min<size_t>(approvalId.size(), 96));
+    for (unsigned char c : approvalId) {
+        if (out.size() >= 96) break;
+        if (std::isalnum(c) || c == '-' || c == '_') {
+            out.push_back(static_cast<char>(c));
+        } else if (c == '.' && !out.empty() && out.back() != '.') {
+            out.push_back('.');
+        } else {
+            if (out.empty() || out.back() != '_') out.push_back('_');
+        }
+    }
+    while (!out.empty() && (out.back() == '.' || out.back() == '_')) {
+        out.pop_back();
+    }
+    while (!out.empty() && (out.front() == '.' || out.front() == '_')) {
+        out.erase(out.begin());
+    }
+    if (out.empty()) return "approval";
+    return out;
+}
+
+std::string formatApprovalDecisionJson(const ApprovalRecord& record) {
+    std::string out;
+    out.reserve(256);
+    out += "{\"sessionId\":\"";
+    out += escapeJsonString(record.sessionId);
+    out += "\",\"approvalId\":\"";
+    out += escapeJsonString(record.approvalId);
+    out += "\",\"decision\":\"";
+    out += escapeJsonString(record.decision);
+    out += "\",\"reason\":\"";
+    out += escapeJsonString(record.reason);
+    out += "\",\"decidedAtMs\":";
+    out += std::to_string(record.decidedAtMs);
+    out += "}\n";
+    return out;
+}
+
+bool canSessionFocusWindow(const Session& session) noexcept {
+    return session.approval.hwnd != 0 || session.approval.pid != 0 || !session.approval.workingDir.empty() ||
+           !session.workspace.empty() || !session.title.empty();
+}
+
+CascadingWindowFocusAdapter::CascadingWindowFocusAdapter(std::shared_ptr<IWindowSystemProbe> probe)
+    : probe_(std::move(probe)) {}
+
+WindowFocusResult CascadingWindowFocusAdapter::focusWindow(const WindowFocusRequest& request) {
+    WindowFocusResult res{};
+    if (!probe_) {
+        res.error = "窗口探针未初始化";
+        return res;
+    }
+
+    auto tryActivate = [&](const WindowCandidateInfo& cand,
+                           WindowFocusMatch match) -> std::optional<WindowFocusResult> {
+        std::string actErr;
+        if (probe_->activateWindow(cand.hwnd, cand.minimized, actErr)) {
+            WindowFocusResult ok{};
+            ok.success = true;
+            ok.matchedBy = match;
+            ok.focusedHwnd = cand.hwnd;
+            ok.focusedPid = cand.pid;
+            ok.matchedTitle = cand.title;
+            return ok;
+        }
+        if (!actErr.empty()) res.error = actErr;
+        return std::nullopt;
+    };
+
+    // 1. 优先使用 ApprovalMeta.hwnd（校验存在且可见或最小化）
+    if (request.hwnd != 0) {
+        if (auto info = probe_->inspectHwnd(request.hwnd); info && (info->visible || info->minimized)) {
+            if (auto ok = tryActivate(*info, WindowFocusMatch::Hwnd)) return *ok;
+        }
+    }
+
+    const auto windows = probe_->enumerateTopLevelWindows();
+
+    // 2. 按精确 pid 查找顶级可见/最小化窗口
+    if (request.pid != 0) {
+        for (const auto& w : windows) {
+            if (w.pid == request.pid && (w.visible || w.minimized)) {
+                if (auto ok = tryActivate(w, WindowFocusMatch::Pid)) return *ok;
+            }
+        }
+
+        // 3. 向上回溯父进程链以覆盖 Windows Terminal / VS Code / Cursor / Windsurf / PowerShell / cmd 等宿主
+        std::set<uint32_t> visited{request.pid};
+        uint32_t curPid = request.pid;
+        for (int depth = 0; depth < 8; ++depth) {
+            const uint32_t parentPid = probe_->queryParentPid(curPid);
+            if (parentPid == 0 || visited.contains(parentPid)) break;
+            visited.insert(parentPid);
+            curPid = parentPid;
+
+            const WindowCandidateInfo* preferred = nullptr;
+            const WindowCandidateInfo* fallback = nullptr;
+            for (const auto& w : windows) {
+                if (w.pid != parentPid || !(w.visible || w.minimized)) continue;
+                if (isKnownTerminalOrIdeHost(w.processName, w.title)) {
+                    preferred = &w;
+                    break;
+                }
+                if (!fallback) fallback = &w;
+            }
+            if (preferred) {
+                if (auto ok = tryActivate(*preferred, WindowFocusMatch::ParentPid)) return *ok;
+            } else if (fallback) {
+                if (auto ok = tryActivate(*fallback, WindowFocusMatch::ParentPid)) return *ok;
+            }
+        }
+    }
+
+    // 4. 按 workingDir 目录名 / workspace / 会话 title 匹配常见 IDE / 终端窗口标题
+    std::vector<std::string> needles;
+    if (auto wdBase = basenameFromPath(request.workingDir); wdBase.size() >= 2) {
+        needles.push_back(std::move(wdBase));
+    }
+    if (auto ws = trimAscii(request.workspace); ws.size() >= 2) {
+        if (std::find(needles.begin(), needles.end(), ws) == needles.end()) needles.push_back(std::move(ws));
+    }
+    if (auto ttl = trimAscii(request.title); ttl.size() >= 3) {
+        if (std::find(needles.begin(), needles.end(), ttl) == needles.end()) needles.push_back(std::move(ttl));
+    }
+
+    if (!needles.empty()) {
+        const WindowCandidateInfo* hostMatch = nullptr;
+        const WindowCandidateInfo* anyMatch = nullptr;
+        for (const auto& needle : needles) {
+            for (const auto& w : windows) {
+                if (!(w.visible || w.minimized) || w.title.empty()) continue;
+                if (!containsCaseInsensitive(w.title, needle)) continue;
+                if (isKnownTerminalOrIdeHost(w.processName, w.title)) {
+                    hostMatch = &w;
+                    break;
+                }
+                if (!anyMatch) anyMatch = &w;
+            }
+            if (hostMatch) break;
+        }
+        if (hostMatch) {
+            if (auto ok = tryActivate(*hostMatch, WindowFocusMatch::Title)) return *ok;
+        } else if (anyMatch) {
+            if (auto ok = tryActivate(*anyMatch, WindowFocusMatch::Title)) return *ok;
+        }
+    }
+
+    if (res.error.empty()) {
+        res.error = "未找到可激活的终端或 IDE 窗口（目标窗口可能已关闭）";
+    }
+    return res;
 }
 
 std::string inferProvider(std::string_view source, std::string_view model) {
@@ -941,6 +1242,14 @@ void SessionTracker::setConfig(const MonitorConfig& cfg) {
 
 void SessionTracker::setCallbacks(SessionCallbacks callbacks) {
     callbacks_ = std::move(callbacks);
+}
+
+void SessionTracker::setDecisionDirectory(std::filesystem::path dir) {
+    decisionDir_ = std::move(dir);
+}
+
+void SessionTracker::setWindowFocusAdapter(std::shared_ptr<IWindowFocusAdapter> adapter) {
+    windowFocusAdapter_ = std::move(adapter);
 }
 
 bool SessionTracker::shouldNotify(SessionStatus status) const noexcept {
@@ -1298,28 +1607,152 @@ std::vector<StatusTransitionEvent> SessionTracker::drainTransitions() {
     return out;
 }
 
-bool SessionTracker::submitApprovalDecision(std::string_view sessionId, bool approved, std::string_view note) {
+ApprovalDecisionResult SessionTracker::submitApprovalDecisionDetailed(std::string_view sessionId,
+                                                                      std::string_view approvalId, bool approved,
+                                                                      std::string_view reason, int64_t nowMs) {
+    ApprovalDecisionResult res{};
     auto it = sessions_.find(sessionId);
-    if (it == sessions_.end()) return false;
-    bool handled = false;
+    if (it == sessions_.end()) {
+        res.error = "未找到指定 AI 会话";
+        return res;
+    }
+
+    Session& sess = it->second;
+    if (sess.status != SessionStatus::AwaitingApproval) {
+        res.error = "当前会话不处于等待审批状态，可能已处理或已过期";
+        return res;
+    }
+
+    const std::string reqApprovalId = trimAscii(approvalId);
+    const std::string curApprovalId = trimAscii(sess.approval.approvalId);
+    if (!reqApprovalId.empty() && !curApprovalId.empty() && reqApprovalId != curApprovalId) {
+        res.error = "审批 ID 不匹配或已过期";
+        return res;
+    }
+
+    const std::string effectiveApprovalId =
+        !reqApprovalId.empty() ? reqApprovalId : (!curApprovalId.empty() ? curApprovalId : sess.id);
+    const bool hasExplicitApprovalId = !reqApprovalId.empty() || !curApprovalId.empty();
+    if (hasExplicitApprovalId && consumedApprovalIds_.contains(effectiveApprovalId)) {
+        res.error = "该审批请求已处理，请勿重复提交";
+        return res;
+    }
+
+    const int64_t decidedMs =
+        (nowMs > 0)
+            ? nowMs
+            : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+                  .count();
+    const int64_t decidedSec = decidedMs / 1000;
+    const std::string cleanReason = truncateUtf8(trimAscii(reason), 240);
+
+    ApprovalRecord rec{};
+    rec.sessionId = sess.id;
+    rec.approvalId = effectiveApprovalId;
+    rec.decision = approved ? "approve" : "reject";
+    rec.reason = cleanReason;
+    rec.decidedAtMs = decidedMs;
+
+    bool persisted = false;
+    if (!decisionDir_.empty()) {
+        const std::filesystem::path outPath = decisionDir_ / (sanitizeApprovalId(effectiveApprovalId) + ".json");
+        std::string writeErr;
+        if (!writeTextFileAtomically(outPath, formatApprovalDecisionJson(rec), writeErr)) {
+            res.error = writeErr.empty() ? "写入审批决策文件失败" : writeErr;
+            return res;
+        }
+        rec.decisionFilePath = pathToUtf8(outPath);
+        persisted = true;
+    }
+
     if (callbacks_.onApprovalDecision) {
-        handled = callbacks_.onApprovalDecision(it->second.id, it->second.approval.approvalId, approved, note);
+        const bool cbOk = callbacks_.onApprovalDecision(sess.id, effectiveApprovalId, approved, cleanReason);
+        if (!cbOk && !persisted) {
+            res.error = "审批决策回调拒绝了本次提交";
+            return res;
+        }
     }
-    if (handled) {
-        it->second.status = approved ? SessionStatus::Running : SessionStatus::Failed;
-        it->second.stage = approved ? "已批准继续执行" : "已拒绝审批";
-        it->second.acknowledged = true;
-        ++revision_;
+
+    // 即时更新会话内存状态并清除待审批元数据（保留 pid / hwnd / workingDir 以支持继续回跳窗口）
+    sess.status = approved ? SessionStatus::Running : SessionStatus::Failed;
+    if (approved) {
+        sess.stage = cleanReason.empty() ? "已批准继续执行" : ("已批准 · " + cleanReason);
+        sess.completedAt = 0;
+    } else {
+        sess.stage = cleanReason.empty() ? "已拒绝审批" : ("已拒绝 · " + cleanReason);
+        sess.completedAt = decidedSec;
     }
-    return handled;
+    sess.acknowledged = true;
+    if (decidedSec > 0) sess.updatedAt = decidedSec;
+    sess.approval.approvalId.clear();
+    sess.approval.prompt.clear();
+    sess.approval.command.clear();
+
+    if (hasExplicitApprovalId) {
+        consumedApprovalIds_.insert(effectiveApprovalId);
+    }
+    recentApprovals_.insert(recentApprovals_.begin(), rec);
+    if (recentApprovals_.size() > 20) {
+        recentApprovals_.resize(20);
+    }
+    ++revision_;
+
+    res.success = true;
+    res.decisionFilePath = rec.decisionFilePath;
+    res.record = std::move(rec);
+    return res;
+}
+
+bool SessionTracker::submitApprovalDecision(std::string_view sessionId, bool approved, std::string_view note) {
+    return submitApprovalDecisionDetailed(sessionId, {}, approved, note, 0).success;
+}
+
+WindowFocusResult SessionTracker::requestFocusWindowDetailed(std::string_view sessionId) const {
+    WindowFocusResult res{};
+    auto it = sessions_.find(sessionId);
+    if (it == sessions_.end()) {
+        res.error = "未找到指定 AI 会话";
+        return res;
+    }
+
+    const Session& sess = it->second;
+    WindowFocusRequest req{};
+    req.sessionId = sess.id;
+    req.pid = sess.approval.pid;
+    req.hwnd = sess.approval.hwnd;
+    req.workingDir = sess.approval.workingDir;
+    req.workspace = sess.workspace;
+    req.title = sess.title;
+    req.source = sess.source;
+
+    if (windowFocusAdapter_) {
+        return windowFocusAdapter_->focusWindow(req);
+    }
+    if (callbacks_.onFocusWindowRequested) {
+        const bool ok =
+            callbacks_.onFocusWindowRequested(sess.id, sess.approval.pid, sess.approval.hwnd, sess.workspace);
+        res.success = ok;
+        if (ok) {
+            if (sess.approval.hwnd != 0)
+                res.matchedBy = WindowFocusMatch::Hwnd;
+            else if (sess.approval.pid != 0)
+                res.matchedBy = WindowFocusMatch::Pid;
+            else
+                res.matchedBy = WindowFocusMatch::Title;
+            res.focusedHwnd = sess.approval.hwnd;
+            res.focusedPid = sess.approval.pid;
+            res.matchedTitle = sess.title;
+        } else {
+            res.error = "未能激活目标终端或 IDE 窗口";
+        }
+        return res;
+    }
+    res.error = "未配置窗口回跳适配器";
+    return res;
 }
 
 bool SessionTracker::requestFocusWindow(std::string_view sessionId) const {
-    auto it = sessions_.find(sessionId);
-    if (it == sessions_.end()) return false;
-    if (!callbacks_.onFocusWindowRequested) return false;
-    return callbacks_.onFocusWindowRequested(it->second.id, it->second.approval.pid, it->second.approval.hwnd,
-                                             it->second.workspace);
+    return requestFocusWindowDetailed(sessionId).success;
 }
 
 UnifiedSnapshot SessionTracker::buildUnifiedSnapshot(const std::vector<QuotaSummaryInput>& quotaInputs,
@@ -1407,6 +1840,7 @@ UnifiedSnapshot SessionTracker::buildUnifiedSnapshot(const std::vector<QuotaSumm
     for (auto& [k, v] : usageMap) {
         snap.providerUsage.push_back(std::move(v));
     }
+    snap.recentApprovals = recentApprovals_;
     return snap;
 }
 

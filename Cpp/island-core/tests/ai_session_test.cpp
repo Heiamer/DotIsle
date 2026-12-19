@@ -293,6 +293,293 @@ void testDirectoryWatcherAndCleanup() {
     fs::remove_all(tmpRoot, ec);
 }
 
+void testApprovalDecisionProtocolAndAtomicPersistence() {
+    namespace fs = std::filesystem;
+    auto tmpDir = fs::temp_directory_path() / "dotisle_ai_session_decisions_test";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+
+    SessionTracker tracker;
+    tracker.setDecisionDirectory(tmpDir);
+
+    std::string cbSession;
+    std::string cbApproval;
+    bool cbApproved = false;
+    std::string cbReason;
+    int cbCount = 0;
+    SessionCallbacks cb{};
+    cb.onApprovalDecision = [&](std::string_view sid, std::string_view apprId, bool approved, std::string_view reason) {
+        ++cbCount;
+        cbSession = std::string(sid);
+        cbApproval = std::string(apprId);
+        cbApproved = approved;
+        cbReason = std::string(reason);
+        return true;
+    };
+    tracker.setCallbacks(std::move(cb));
+
+    // 1. 不存在的会话应返回清晰错误
+    auto missingRes = tracker.submitApprovalDecisionDetailed("no-such-session", "ap-0", true, "ok", 1700009000000);
+    assert(!missingRes.success);
+    assert(!missingRes.error.empty());
+
+    // 2. 插入等待审批会话
+    Session s;
+    s.id = "sess-appr-1";
+    s.source = "claude-code";
+    s.model = "claude-sonnet-4-5";
+    s.title = "执行迁移脚本";
+    s.stage = "等待工具确认";
+    s.status = SessionStatus::AwaitingApproval;
+    s.startedAt = 1700008900;
+    s.updatedAt = 1700008950;
+    s.approval.pid = 4321;
+    s.approval.hwnd = 98765;
+    s.approval.approvalId = "../req/exec:42";
+    s.approval.command = "ctest --output-on-failure";
+    s.approval.prompt = "允许运行测试命令？";
+    s.approval.workingDir = "D:\\Projects\\DotIsle";
+    assert(tracker.upsert(s, 1700008950));
+
+    // 3. 审批 ID 不匹配应拒绝
+    auto mismatchRes = tracker.submitApprovalDecisionDetailed("sess-appr-1", "wrong-id", true, "go", 1700009000000);
+    assert(!mismatchRes.success);
+    assert(cbCount == 0);
+
+    // 4. 正确批准 -> 原子写入 sanitized JSON 文件、触发回调、即时回到 Running 并清除待审批元数据（保留 pid/hwnd/workingDir）
+    auto approveRes =
+        tracker.submitApprovalDecisionDetailed("sess-appr-1", "../req/exec:42", true, "LGTM \"safe\"", 1700009001234);
+    assert(approveRes.success);
+    assert(cbCount == 1);
+    assert(cbSession == "sess-appr-1");
+    assert(cbApproval == "../req/exec:42");
+    assert(cbApproved == true);
+    assert(cbReason == "LGTM \"safe\"");
+    assert(!approveRes.decisionFilePath.empty());
+    assert(fs::exists(approveRes.decisionFilePath));
+
+    // 检查文件名已做路径穿越消毒
+    const std::string sanitized = sanitizeApprovalId("../req/exec:42");
+    assert(sanitized.find('/') == std::string::npos);
+    assert(sanitized.find('\\') == std::string::npos);
+    assert(sanitized.find("..") == std::string::npos);
+    assert(fs::path(approveRes.decisionFilePath).filename().string() == sanitized + ".json");
+
+    // 检查原子写入的 JSON 内容
+    {
+        std::ifstream ifs(approveRes.decisionFilePath);
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        assert(content.find("\"sessionId\":\"sess-appr-1\"") != std::string::npos);
+        assert(content.find("\"approvalId\":\"../req/exec:42\"") != std::string::npos);
+        assert(content.find("\"decision\":\"approve\"") != std::string::npos);
+        assert(content.find("\"reason\":\"LGTM \\\"safe\\\"\"") != std::string::npos);
+        assert(content.find("\"decidedAtMs\":1700009001234") != std::string::npos);
+    }
+
+    auto afterApprove = tracker.find("sess-appr-1");
+    assert(afterApprove.has_value());
+    assert(afterApprove->status == SessionStatus::Running);
+    assert(afterApprove->acknowledged);
+    assert(afterApprove->approval.approvalId.empty());
+    assert(afterApprove->approval.command.empty());
+    assert(afterApprove->approval.prompt.empty());
+    // 窗口元数据应保留以便继续回跳
+    assert(afterApprove->approval.pid == 4321);
+    assert(afterApprove->approval.hwnd == 98765);
+    assert(afterApprove->approval.workingDir == "D:\\Projects\\DotIsle");
+
+    // 5. 重复提交同一会话（已非 AwaitingApproval）应被拦截
+    auto dupRes = tracker.submitApprovalDecisionDetailed("sess-appr-1", "../req/exec:42", true, "", 1700009002000);
+    assert(!dupRes.success);
+    assert(cbCount == 1);
+
+    // 6. 即使重放相同 approvalId 回到 AwaitingApproval，也应被防重放集合拦截
+    s.updatedAt = 1700009003;
+    assert(tracker.upsert(s, 1700009003));
+    auto replayRes =
+        tracker.submitApprovalDecisionDetailed("sess-appr-1", "../req/exec:42", false, "replay", 1700009003500);
+    assert(!replayRes.success);
+    assert(cbCount == 1);
+
+    // 7. 新的 approvalId 执行拒绝 -> 状态变为 Failed，写入 reject 决策文件，快照保留最近审批记录
+    s.approval.approvalId = "req-reject-99";
+    s.approval.command = "rm -rf /tmp/demo";
+    s.updatedAt = 1700009005;
+    assert(tracker.upsert(s, 1700009005));
+    auto rejectRes =
+        tracker.submitApprovalDecisionDetailed("sess-appr-1", "req-reject-99", false, "危险命令", 1700009006000);
+    assert(rejectRes.success);
+    assert(rejectRes.record.decision == "reject");
+    assert(fs::exists(tmpDir / "req-reject-99.json"));
+
+    auto afterReject = tracker.find("sess-appr-1");
+    assert(afterReject.has_value());
+    assert(afterReject->status == SessionStatus::Failed);
+    assert(afterReject->stage.find("危险命令") != std::string::npos);
+    assert(afterReject->approval.approvalId.empty());
+
+    auto snap = tracker.buildUnifiedSnapshot({}, 1700009010);
+    assert(snap.recentApprovals.size() == 2);
+    assert(snap.recentApprovals[0].approvalId == "req-reject-99");
+    assert(snap.recentApprovals[0].decision == "reject");
+    assert(snap.recentApprovals[1].approvalId == "../req/exec:42");
+    assert(snap.recentApprovals[1].decision == "approve");
+
+    fs::remove_all(tmpDir, ec);
+}
+
+class MockWindowSystemProbe final : public IWindowSystemProbe {
+public:
+    std::map<uint64_t, WindowCandidateInfo> hwndMap;
+    std::vector<WindowCandidateInfo> topWindows;
+    std::map<uint32_t, uint32_t> parentPids;
+    std::set<uint64_t> failActivateHwnds;
+    std::vector<std::pair<uint64_t, bool>> activatedCalls;
+
+    std::optional<WindowCandidateInfo> inspectHwnd(uint64_t hwnd) const override {
+        auto it = hwndMap.find(hwnd);
+        if (it == hwndMap.end()) return std::nullopt;
+        return it->second;
+    }
+
+    std::vector<WindowCandidateInfo> enumerateTopLevelWindows() const override { return topWindows; }
+
+    uint32_t queryParentPid(uint32_t pid) const override {
+        auto it = parentPids.find(pid);
+        return (it == parentPids.end()) ? 0 : it->second;
+    }
+
+    bool activateWindow(uint64_t hwnd, bool restoreIfMinimized, std::string& outError) override {
+        activatedCalls.emplace_back(hwnd, restoreIfMinimized);
+        if (failActivateHwnds.contains(hwnd)) {
+            outError = "模拟激活失败";
+            return false;
+        }
+        return true;
+    }
+};
+
+void testWindowFocusAdapterFallbackOrder() {
+    auto probe = std::make_shared<MockWindowSystemProbe>();
+    auto adapter = std::make_shared<CascadingWindowFocusAdapter>(probe);
+
+    SessionTracker tracker;
+    tracker.setWindowFocusAdapter(adapter);
+
+    // 准备模拟窗口与进程树: child(300) -> shell(200) -> WindowsTerminal(100)
+    probe->parentPids[300] = 200;
+    probe->parentPids[200] = 100;
+    probe->parentPids[100] = 4;
+
+    WindowCandidateInfo wtWin{
+        .hwnd = 0x1001,
+        .pid = 100,
+        .visible = true,
+        .minimized = true,
+        .title = "Windows Terminal - DotIsle",
+        .processName = "WindowsTerminal",
+    };
+    WindowCandidateInfo directPidWin{
+        .hwnd = 0x2002,
+        .pid = 500,
+        .visible = true,
+        .minimized = false,
+        .title = "Code - DotIsle",
+        .processName = "Code",
+    };
+    WindowCandidateInfo cursorWin{
+        .hwnd = 0x3003,
+        .pid = 800,
+        .visible = true,
+        .minimized = false,
+        .title = "DotIsle - Cursor",
+        .processName = "Cursor",
+    };
+    probe->hwndMap[0x9999] = WindowCandidateInfo{
+        .hwnd = 0x9999,
+        .pid = 999,
+        .visible = true,
+        .minimized = true,
+        .title = "Direct HWND Terminal",
+        .processName = "pwsh",
+    };
+    probe->topWindows = {wtWin, directPidWin, cursorWin};
+
+    // 1. 优先命中 hwnd（且最小化窗口传入 restoreIfMinimized = true）
+    {
+        Session s;
+        s.id = "focus-hwnd";
+        s.title = "测试 hwnd";
+        s.approval.hwnd = 0x9999;
+        s.approval.pid = 500;
+        s.approval.workingDir = "D:\\Work\\DotIsle";
+        assert(tracker.upsert(s, 100));
+        auto res = tracker.requestFocusWindowDetailed("focus-hwnd");
+        assert(res.success);
+        assert(res.matchedBy == WindowFocusMatch::Hwnd);
+        assert(res.focusedHwnd == 0x9999);
+        assert(!probe->activatedCalls.empty() && probe->activatedCalls.back().first == 0x9999 &&
+               probe->activatedCalls.back().second == true);
+    }
+
+    // 2. hwnd 失效时回退到精确 pid
+    {
+        Session s;
+        s.id = "focus-pid";
+        s.title = "测试 pid";
+        s.approval.hwnd = 0xDEAD; // 不存在
+        s.approval.pid = 500;
+        assert(tracker.upsert(s, 101));
+        auto res = tracker.requestFocusWindowDetailed("focus-pid");
+        assert(res.success);
+        assert(res.matchedBy == WindowFocusMatch::Pid);
+        assert(res.focusedHwnd == 0x2002);
+    }
+
+    // 3. pid 无直接窗口时向上回溯父进程链命中宿主终端（300 -> 200 -> 100）
+    {
+        Session s;
+        s.id = "focus-parent";
+        s.title = "测试父进程链";
+        s.approval.pid = 300;
+        assert(tracker.upsert(s, 102));
+        auto res = tracker.requestFocusWindowDetailed("focus-parent");
+        assert(res.success);
+        assert(res.matchedBy == WindowFocusMatch::ParentPid);
+        assert(res.focusedHwnd == 0x1001);
+        assert(res.focusedPid == 100);
+    }
+
+    // 4. hwnd/pid 均无命中时按 workingDir 目录名匹配 IDE/终端窗口标题
+    {
+        Session s;
+        s.id = "focus-title";
+        s.title = "测试标题匹配";
+        s.approval.pid = 7777; // 不存在
+        s.approval.workingDir = "C:\\Users\\dev\\DotIsle";
+        assert(tracker.upsert(s, 103));
+        auto res = tracker.requestFocusWindowDetailed("focus-title");
+        assert(res.success);
+        assert(res.matchedBy == WindowFocusMatch::Title);
+        assert(res.focusedHwnd == 0x1001 || res.focusedHwnd == 0x2002 || res.focusedHwnd == 0x3003);
+    }
+
+    // 5. 窗口全部关闭时给出清晰降级错误而非静默失败
+    {
+        Session s;
+        s.id = "focus-closed";
+        s.title = "已关闭项目";
+        s.approval.hwnd = 0xBAD0;
+        s.approval.pid = 8888;
+        s.approval.workingDir = "D:\\ClosedProjectXYZ";
+        assert(tracker.upsert(s, 104));
+        auto res = tracker.requestFocusWindowDetailed("focus-closed");
+        assert(!res.success);
+        assert(res.matchedBy == WindowFocusMatch::None);
+        assert(!res.error.empty());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -300,6 +587,8 @@ int main() {
     testCliAdapters();
     testStateMachineTransitionsPriorityAndQuotaLinkage();
     testDirectoryWatcherAndCleanup();
+    testApprovalDecisionProtocolAndAtomicPersistence();
+    testWindowFocusAdapterFallbackOrder();
     std::cout << "ai_session_test: all tests passed!\n";
     return 0;
 }

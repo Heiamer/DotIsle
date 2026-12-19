@@ -262,6 +262,55 @@ class ClientTests(unittest.TestCase):
         }
         self.assertEqual({group: list(names) for group, names in COMMANDS.items()}, parsed)
 
+    def test_ai_approval_decision_file_helpers(self):
+        import time
+
+        from dotisle import (
+            approval_decision_path,
+            read_approval_decision,
+            sanitize_approval_id,
+            wait_for_approval_decision,
+        )
+
+        self.assertEqual(sanitize_approval_id("../req/exec:42"), "req_exec_42")
+        self.assertEqual(sanitize_approval_id("...___..."), "approval")
+        self.assertEqual(len(sanitize_approval_id("a" * 150)), 96)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            expected = data_dir / "ai-sessions" / "decisions" / "req_exec_42.json"
+            self.assertEqual(approval_decision_path("../req/exec:42", data_dir=data_dir), expected)
+            self.assertIsNone(read_approval_decision("../req/exec:42", data_dir=data_dir))
+            self.assertIsNone(
+                wait_for_approval_decision("../req/exec:42", data_dir=data_dir, timeout=0.03, interval=0.01)
+            )
+
+            expected.parent.mkdir(parents=True, exist_ok=True)
+
+            def _write_later():
+                time.sleep(0.03)
+                expected.write_text(
+                    json.dumps(
+                        {
+                            "sessionId": "sess-1",
+                            "approvalId": "../req/exec:42",
+                            "decision": "approve",
+                            "reason": "approved-from-island",
+                            "decidedAtMs": 1700009000123,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+            writer = threading.Thread(target=_write_later, daemon=True)
+            writer.start()
+            got = wait_for_approval_decision("../req/exec:42", data_dir=data_dir, timeout=1.0, interval=0.01)
+            writer.join(timeout=1.0)
+            self.assertIsNotNone(got)
+            self.assertEqual(got["sessionId"], "sess-1")
+            self.assertEqual(got["decision"], "approve")
+            self.assertEqual(read_approval_decision("../req/exec:42", data_dir=data_dir), got)
+
 
 if __name__ == "__main__":
     unittest.main()

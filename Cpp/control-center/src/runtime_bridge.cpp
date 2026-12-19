@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <fstream>
 #include <sstream>
 
@@ -29,6 +30,26 @@ std::string toLowerAscii(std::string_view sv) {
         out.push_back(static_cast<char>(std::tolower(ch)));
     }
     return out;
+}
+
+std::string sanitizeApprovalFilename(std::string_view raw) {
+    std::string out;
+    out.reserve(std::min<std::size_t>(raw.size(), 96));
+    for (unsigned char ch : raw) {
+        if (out.size() >= 96) break;
+        if (std::isalnum(ch) || ch == '-' || ch == '_') {
+            out.push_back(static_cast<char>(ch));
+        } else if (ch == '.' && !out.empty() && out.back() != '.') {
+            out.push_back('.');
+        } else if (out.empty() || out.back() != '_') {
+            out.push_back('_');
+        }
+    }
+    while (!out.empty() && (out.back() == '.' || out.back() == '_'))
+        out.pop_back();
+    while (!out.empty() && (out.front() == '.' || out.front() == '_'))
+        out.erase(out.begin());
+    return out.empty() ? "approval" : out;
 }
 
 bool isHotkeySettingKey(std::string_view key) noexcept {
@@ -503,6 +524,25 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
     if (resp.success) {
         state_.live.connected = true;
         applyStateSnapshot(resp.payload, state_.live, state_.store);
+        if (command == "aiSessionApprovalDecision" || command == "aiSessionFocusWindow") {
+            std::string msg;
+            if (const auto* m = resp.payload.find("message"); m && m->isString() && !m->asString().empty()) {
+                msg = m->asString();
+            } else if (command == "aiSessionFocusWindow") {
+                msg = "已回跳至目标终端/IDE 窗口";
+            } else {
+                msg = "审批决策已提交";
+            }
+            if (command == "aiSessionFocusWindow") {
+                if (const auto* mb = resp.payload.find("matchedBy"); mb && mb->isString() && !mb->asString().empty() &&
+                                                                     mb->asString() != "none" &&
+                                                                     msg.find(mb->asString()) == std::string::npos) {
+                    msg += " (" + mb->asString() + ")";
+                }
+            }
+            state_.live.aiSessionFeedback = msg;
+            state_.systemStatusBanner = msg;
+        }
         return;
     }
 
@@ -511,6 +551,46 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
         if (command == "aiQuotaConfigure" || command == "aiSessionConfigure" || command == "reminderPluginConfigure" ||
             command == "extensionSetEnabled") {
             persistOffline("离线模式：扩展与提醒设置已写入 settings.json");
+        } else if (command == "aiSessionApprovalDecision") {
+            std::string sid;
+            std::string apprId;
+            std::string decision = "approve";
+            std::string reason;
+            if (payload.isObject()) {
+                if (const auto* v = payload.find("sessionId"); v && v->isString()) sid = v->asString();
+                if (const auto* v = payload.find("approvalId"); v && v->isString()) apprId = v->asString();
+                if (const auto* v = payload.find("decision"); v && v->isString()) decision = v->asString();
+                if (const auto* v = payload.find("reason"); v && v->isString()) reason = v->asString();
+            }
+            const std::string effectiveId = !apprId.empty() ? apprId : sid;
+            const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::system_clock::now().time_since_epoch())
+                                   .count();
+            JsonValue doc = JsonValue::object();
+            doc.set("sessionId", sid);
+            doc.set("approvalId", effectiveId);
+            doc.set("decision", decision);
+            doc.set("reason", reason);
+            doc.set("decidedAtMs", static_cast<double>(nowMs));
+
+            const auto& configuredWatch = state_.store.settings().aiSessionMonitor.watchPath;
+            const std::filesystem::path baseDir =
+                !configuredWatch.empty() ? std::filesystem::path(configuredWatch) : (activeDataDir() / "ai-sessions");
+            const std::filesystem::path outPath =
+                baseDir / "decisions" / (sanitizeApprovalFilename(effectiveId) + ".json");
+            if (saveJsonAtomically(outPath, doc)) {
+                const std::string note = "离线模式：审批决策已原子写入 " + outPath.filename().string();
+                state_.live.aiSessionFeedback = note;
+                state_.systemStatusBanner = note;
+            } else {
+                const std::string err = "离线模式：审批决策文件写入失败";
+                state_.live.aiSessionFeedback = err;
+                state_.systemStatusBanner = err;
+            }
+        } else if (command == "aiSessionFocusWindow") {
+            const std::string note = "离线模式：灵动岛未运行，无法执行窗口回跳";
+            state_.live.aiSessionFeedback = note;
+            state_.systemStatusBanner = note;
         } else {
             state_.systemStatusBanner = "灵动岛未运行，本地收件箱操作将在灵动岛启动后同步";
         }
@@ -518,6 +598,9 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
     }
 
     if (!resp.error.empty()) {
+        if (command == "aiSessionApprovalDecision" || command == "aiSessionFocusWindow") {
+            state_.live.aiSessionFeedback = resp.error;
+        }
         state_.systemStatusBanner = resp.error;
     }
 }

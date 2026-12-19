@@ -74,6 +74,8 @@ private:
     AiQuotaMonitor quotaMonitor;
     ai_session::SessionTracker aiSessions;
     ULONGLONG nextAiSessionScan = 0;
+    std::wstring aiSessionFeedback;
+    ULONGLONG aiSessionFeedbackUntil = 0;
     void loadAiSessionConfig();
     ai_session::ScanPaths aiSessionScanPaths() const;
     Object aiSessionSnapshot() const;

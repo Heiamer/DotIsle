@@ -257,12 +257,29 @@ AiSessionItem AiSessionItem::fromJson(const JsonValue& obj) {
         out.hwnd = static_cast<std::uint64_t>(std::max(0.0, hwnd->asNumber()));
     }
     out.approvalId = readStr(obj, "approvalId");
+    out.approvalPrompt = readStr(obj, "approvalPrompt");
+    out.approvalCommand = readStr(obj, "approvalCommand");
+    out.workingDir = readStr(obj, "workingDir");
     if (const auto* q = obj.find("quota"); q && q->isObject()) {
         if (const auto* rem = q->find("remainingPct"); rem && rem->isNumber()) {
             out.quotaRemainingPct = std::clamp(static_cast<int>(std::lround(rem->asNumber())), 0, 100);
         }
         out.quotaDetail = readStr(*q, "detail");
     }
+    return out;
+}
+
+AiApprovalRecord AiApprovalRecord::fromJson(const JsonValue& obj) {
+    AiApprovalRecord out{};
+    if (!obj.isObject()) return out;
+    out.sessionId = readStr(obj, "sessionId");
+    out.approvalId = readStr(obj, "approvalId");
+    out.decision = readStr(obj, "decision");
+    out.reason = readStr(obj, "reason");
+    if (const auto* ts = obj.find("decidedAtMs"); ts && ts->isNumber()) {
+        out.decidedAtMs = std::max<std::int64_t>(0, static_cast<std::int64_t>(std::llround(ts->asNumber())));
+    }
+    out.decisionFile = readStr(obj, "decisionFile");
     return out;
 }
 

@@ -154,6 +154,9 @@ int main() {
         raw.set("acknowledged", false);
         raw.set("pid", 4242.0);
         raw.set("approvalId", "ap-1");
+        raw.set("approvalPrompt", "允许执行构建检查？");
+        raw.set("approvalCommand", "ctest --output-on-failure");
+        raw.set("workingDir", "D:\\Projects\\DotIsle");
         const auto item = AiSessionItem::fromJson(raw);
         CC_CHECK(item.id == "sess-1");
         CC_CHECK(item.provider == "claude");
@@ -163,12 +166,31 @@ int main() {
         CC_CHECK(item.quotaRemainingPct == 42);
         CC_CHECK(item.pid == 4242);
         CC_CHECK(item.approvalId == "ap-1");
+        CC_CHECK(item.approvalPrompt == "允许执行构建检查？");
+        CC_CHECK(item.approvalCommand == "ctest --output-on-failure");
+        CC_CHECK(item.workingDir == "D:\\Projects\\DotIsle");
+        CC_CHECK(item.canFocusWindow());
+        AiSessionItem unfocusable{};
+        CC_CHECK(!unfocusable.canFocusWindow());
         CC_CHECK(aiSessionStatusLabel("running") == "运行中");
         CC_CHECK(aiSessionStatusLabel("awaiting_approval") == "等待确认");
         CC_CHECK(aiSessionStatusLabel("completed") == "已完成");
         CC_CHECK(aiSessionStatusLabel("failed") == "失败");
         CC_CHECK(formatAiSessionTokens(14200, 3800) == "18.0k tok");
         CC_CHECK(formatAiSessionElapsed(125) == "2m 5s");
+
+        JsonValue rec = JsonValue::object();
+        rec.set("sessionId", "sess-1");
+        rec.set("approvalId", "ap-1");
+        rec.set("decision", "approve");
+        rec.set("reason", "approved-from-island");
+        rec.set("decidedAtMs", 1700009000123.0);
+        const auto parsedRec = AiApprovalRecord::fromJson(rec);
+        CC_CHECK(parsedRec.sessionId == "sess-1");
+        CC_CHECK(parsedRec.approvalId == "ap-1");
+        CC_CHECK(parsedRec.decision == "approve");
+        CC_CHECK(parsedRec.reason == "approved-from-island");
+        CC_CHECK(parsedRec.decidedAtMs == 1700009000123LL);
     }
 
     std::cout << "integrations_model_test PASSED\n";

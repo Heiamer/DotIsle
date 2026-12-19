@@ -301,19 +301,55 @@ int main() {
     CC_CHECK(state.live.notificationHistory.empty());
     CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "historyClear");
 
-    // 11. Live AI Session Monitor (2A) controls on Integrations page
+    // 11. Live AI Session Monitor (2A/2B) controls on Integrations page
     state.live.aiSessions = {
-        AiSessionItem{
-            .id = "sess-1", .source = "claude-code", .provider = "claude", .model = "claude-sonnet-4-5",
-            .workspace = "DotIsle", .title = "实现 AI 会话追踪", .stage = "等待审批",
-            .status = "awaiting_approval", .elapsedSec = 95, .progress = 64,
-            .inputTokens = 12000, .outputTokens = 3000, .quotaRemainingPct = 42,
-            .quotaDetail = "5h 剩余 42%", .acknowledged = false, .pid = 4242, .hwnd = 0, .approvalId = "ap-1"},
+        AiSessionItem{.id = "sess-1",
+                      .source = "claude-code",
+                      .provider = "claude",
+                      .model = "claude-sonnet-4-5",
+                      .workspace = "DotIsle",
+                      .title = "实现 AI 会话追踪",
+                      .stage = "等待审批",
+                      .status = "awaiting_approval",
+                      .elapsedSec = 95,
+                      .progress = 64,
+                      .inputTokens = 12000,
+                      .outputTokens = 3000,
+                      .quotaRemainingPct = 42,
+                      .quotaDetail = "5h 剩余 42%",
+                      .acknowledged = false,
+                      .pid = 4242,
+                      .hwnd = 0,
+                      .approvalId = "ap-1",
+                      .approvalPrompt = "允许执行测试？",
+                      .approvalCommand = "ctest --output-on-failure",
+                      .workingDir = "D:\\Projects\\DotIsle"},
+        AiSessionItem{.id = "sess-2",
+                      .source = "codex",
+                      .provider = "codex",
+                      .model = "o3-mini",
+                      .workspace = "DotIsle",
+                      .title = "数据库迁移",
+                      .stage = "等待审批",
+                      .status = "awaiting_approval",
+                      .elapsedSec = 40,
+                      .progress = 20,
+                      .inputTokens = 3000,
+                      .outputTokens = 1000,
+                      .quotaRemainingPct = 80,
+                      .quotaDetail = "",
+                      .acknowledged = false,
+                      .pid = 5353,
+                      .hwnd = 0,
+                      .approvalId = "ap-2",
+                      .approvalPrompt = "允许执行迁移？",
+                      .approvalCommand = "migrate up",
+                      .workingDir = "D:\\Projects\\DotIsle"},
     };
-    state.live.aiSessionActiveCount = 1;
-    state.live.aiSessionApprovalCount = 1;
-    state.live.aiSessionUnreadCount = 1;
-    state.live.aiSessionTotalTokens = 15000;
+    state.live.aiSessionActiveCount = 2;
+    state.live.aiSessionApprovalCount = 2;
+    state.live.aiSessionUnreadCount = 2;
+    state.live.aiSessionTotalTokens = 19000;
 
     const bool prevSessEnabled = state.store.settings().aiSessionMonitor.enabled;
     clickCenter("sw_ai_session_enabled");
@@ -331,6 +367,21 @@ int main() {
     clickCenter("ai_session_row_sess-1");
     CC_CHECK(state.live.aiSessions[0].acknowledged);
     CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiSessionAck");
+
+    clickCenter("btn_ai_session_focus_sess-1");
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiSessionFocusWindow");
+
+    clickCenter("btn_ai_session_approve_sess-1");
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiSessionApprovalDecision");
+    CC_CHECK(state.live.aiSessions[0].status == "running");
+    CC_CHECK(state.live.aiSessions[0].approvalId.empty());
+    CC_CHECK(state.live.aiSessionApprovalCount == 1);
+
+    clickCenter("btn_ai_session_reject_sess-2");
+    CC_CHECK(!extensionCommands.empty() && extensionCommands.back() == "aiSessionApprovalDecision");
+    CC_CHECK(state.live.aiSessions[1].status == "failed");
+    CC_CHECK(state.live.aiSessions[1].approvalId.empty());
+    CC_CHECK(state.live.aiSessionApprovalCount == 0);
 
     clickCenter("btn_ai_session_ack_all");
     CC_CHECK(state.live.aiSessionUnreadCount == 0);

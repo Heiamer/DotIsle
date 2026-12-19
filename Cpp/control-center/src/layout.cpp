@@ -1822,7 +1822,11 @@ void buildIntegrationsPage(
                 !state.live.aiSessionWatchPath.empty()
                     ? state.live.aiSessionWatchPath
                     : (s.aiSessionMonitor.watchPath.empty() ? "Data/ai-sessions" : s.aiSessionMonitor.watchPath);
-            card.subtitle = "监听路径：" + watchLabel + " · 联动 Token 与 AI 额度";
+            if (!state.live.aiSessionFeedback.empty()) {
+                card.subtitle = state.live.aiSessionFeedback + " · 监听：" + watchLabel;
+            } else {
+                card.subtitle = "监听路径：" + watchLabel + " · 联动 Token 与 AI 额度";
+            }
             if (!s.aiSessionMonitor.enabled) {
                 card.badge = "已关闭";
             } else if (state.live.aiSessionActiveCount > 0) {
@@ -1924,33 +1928,86 @@ void buildIntegrationsPage(
             YGNodeStyleSetHeight(n, 34.0f);
         }
 
-        // Live AI Session Preview List (up to 4 rows)
+        // Live AI Session Preview List (up to 4 rows, with 2B approval & window focus actions)
         if (!state.live.aiSessions.empty()) {
             const std::size_t maxSess = std::min<std::size_t>(state.live.aiSessions.size(), 4);
             for (std::size_t i = 0; i < maxSess; ++i) {
                 const auto& sess = state.live.aiSessions[i];
+                const bool isAwaiting = (sess.status == "awaiting_approval");
                 LayoutItem row{};
                 row.id = "ai_session_row_" + sess.id;
                 row.kind = LayoutItemKind::QuotaSourceRow;
                 row.interactive = true;
                 row.title = (sess.title.empty() ? sess.source : sess.title) +
                             (sess.workspace.empty() ? "" : (" · " + sess.workspace));
-                std::string sub = sess.model.empty() ? sess.source : sess.model;
-                if (!sess.stage.empty()) sub += " · " + sess.stage;
-                sub += " · " + formatAiSessionTokens(sess.inputTokens, sess.outputTokens);
-                if (sess.quotaRemainingPct >= 0) {
-                    sub += " · 余量 " + std::to_string(sess.quotaRemainingPct) + "%";
+                std::string sub;
+                if (isAwaiting && (!sess.approvalCommand.empty() || !sess.approvalPrompt.empty())) {
+                    sub = !sess.approvalCommand.empty() ? ("待审批命令：" + sess.approvalCommand) : sess.approvalPrompt;
+                    if (!sess.approvalCommand.empty() && !sess.approvalPrompt.empty()) {
+                        sub += " · " + sess.approvalPrompt;
+                    }
+                } else {
+                    sub = sess.model.empty() ? sess.source : sess.model;
+                    if (!sess.stage.empty()) sub += " · " + sess.stage;
+                    sub += " · " + formatAiSessionTokens(sess.inputTokens, sess.outputTokens);
+                    if (sess.quotaRemainingPct >= 0) {
+                        sub += " · 余量 " + std::to_string(sess.quotaRemainingPct) + "%";
+                    }
                 }
                 row.subtitle = std::move(sub);
                 row.badge = std::string(aiSessionStatusLabel(sess.status));
                 row.value = (sess.progress >= 0) ? static_cast<float>(sess.progress)
                                                  : (sess.status == "completed" ? 100.0f : 50.0f);
-                row.danger = (sess.status == "failed" || sess.status == "awaiting_approval");
+                row.danger = (sess.status == "failed" || isAwaiting);
                 row.active = (sess.status == "running" || sess.status == "completed");
                 row.icon = IconId::Sparkles;
                 row.radius = 12.0f;
                 YGNodeRef n = yb.addBoundChild(sessCard, std::move(row));
                 YGNodeStyleSetHeight(n, 54.0f);
+
+                // Inline 2B action buttons row: Approve / Reject (when awaiting) + Focus Window (when targetable)
+                if (isAwaiting || sess.canFocusWindow()) {
+                    YGNodeRef itemActRow = yb.addChild(sessCard);
+                    YGNodeStyleSetFlexDirection(itemActRow, YGFlexDirectionRow);
+                    YGNodeStyleSetGap(itemActRow, YGGutterColumn, 8.0f);
+                    if (isAwaiting) {
+                        LayoutItem approveBtn{};
+                        approveBtn.id = "btn_ai_session_approve_" + sess.id;
+                        approveBtn.kind = LayoutItemKind::HeroActionButton;
+                        approveBtn.interactive = true;
+                        approveBtn.active = true;
+                        approveBtn.title = "批准";
+                        approveBtn.icon = IconId::Check;
+                        approveBtn.radius = 10.0f;
+                        YGNodeRef bn = yb.addBoundChild(itemActRow, std::move(approveBtn));
+                        YGNodeStyleSetFlexGrow(bn, 1.0f);
+                        YGNodeStyleSetHeight(bn, 30.0f);
+
+                        LayoutItem rejectBtn{};
+                        rejectBtn.id = "btn_ai_session_reject_" + sess.id;
+                        rejectBtn.kind = LayoutItemKind::HeroActionButton;
+                        rejectBtn.interactive = true;
+                        rejectBtn.danger = true;
+                        rejectBtn.title = "拒绝";
+                        rejectBtn.icon = IconId::BellOff;
+                        rejectBtn.radius = 10.0f;
+                        YGNodeRef rn = yb.addBoundChild(itemActRow, std::move(rejectBtn));
+                        YGNodeStyleSetFlexGrow(rn, 1.0f);
+                        YGNodeStyleSetHeight(rn, 30.0f);
+                    }
+                    if (sess.canFocusWindow()) {
+                        LayoutItem focusBtn{};
+                        focusBtn.id = "btn_ai_session_focus_" + sess.id;
+                        focusBtn.kind = LayoutItemKind::HeroActionButton;
+                        focusBtn.interactive = true;
+                        focusBtn.title = "回跳窗口";
+                        focusBtn.icon = IconId::Terminal;
+                        focusBtn.radius = 10.0f;
+                        YGNodeRef fn = yb.addBoundChild(itemActRow, std::move(focusBtn));
+                        YGNodeStyleSetFlexGrow(fn, 1.0f);
+                        YGNodeStyleSetHeight(fn, 30.0f);
+                    }
+                }
             }
         } else {
             LayoutItem row{};

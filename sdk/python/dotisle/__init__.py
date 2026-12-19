@@ -877,6 +877,73 @@ class DotIsleClient:
         return self.command("updateInstall")
 
 
+def sanitize_approval_id(approval_id: str) -> str:
+    """将 approvalId 清洗为与原生端一致的安全文件名片段（不含扩展名）。"""
+    out = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_" for ch in str(approval_id))
+    out = out.strip("._")
+    if not out:
+        return "approval"
+    return out[:96]
+
+
+def approval_decision_path(
+    approval_id: str,
+    *,
+    sessions_dir: str | os.PathLike[str] | None = None,
+    data_dir: str | os.PathLike[str] | None = None,
+) -> Path:
+    """返回灵动岛/控制中心写回审批决策 JSON 的约定文件路径。"""
+    if sessions_dir is not None:
+        base = Path(sessions_dir)
+    elif data_dir is not None:
+        base = Path(data_dir) / "ai-sessions"
+    else:
+        env = os.environ.get("DOTISLE_DATA")
+        if env:
+            base = Path(env) / "ai-sessions"
+        else:
+            base = Path.cwd() / "Data" / "ai-sessions"
+    return base / "decisions" / f"{sanitize_approval_id(approval_id)}.json"
+
+
+def read_approval_decision(
+    approval_id: str,
+    *,
+    sessions_dir: str | os.PathLike[str] | None = None,
+    data_dir: str | os.PathLike[str] | None = None,
+) -> dict[str, Any] | None:
+    """读取指定 approvalId 的决策文件；文件不存在或未就绪时返回 None。"""
+    path = approval_decision_path(approval_id, sessions_dir=sessions_dir, data_dir=data_dir)
+    if not path.is_file():
+        return None
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def wait_for_approval_decision(
+    approval_id: str,
+    *,
+    sessions_dir: str | os.PathLike[str] | None = None,
+    data_dir: str | os.PathLike[str] | None = None,
+    timeout: float = 60.0,
+    interval: float = 0.1,
+) -> dict[str, Any] | None:
+    """轮询等待指定 approvalId 的审批决策 JSON 落盘，超时返回 None。"""
+    deadline = time.monotonic() + max(0.0, timeout)
+    poll_interval = max(0.01, interval)
+    while True:
+        decision = read_approval_decision(approval_id, sessions_dir=sessions_dir, data_dir=data_dir)
+        if decision is not None:
+            return decision
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return None
+        time.sleep(min(poll_interval, remaining))
+
+
 def connect(data_dir: str | os.PathLike[str] | None = None, **kwargs: Any) -> DotIsleClient:
     """创建客户端的简写。"""
     return DotIsleClient(data_dir, **kwargs)

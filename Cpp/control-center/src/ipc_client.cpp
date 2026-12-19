@@ -148,6 +148,22 @@ std::string encodeAiSessionListRequest() {
     return encodeV1Request("aiSessionList", JsonValue(nullptr));
 }
 
+std::string encodeAiSessionApprovalDecisionRequest(std::string_view sessionId, std::string_view approvalId,
+                                                   std::string_view decision, std::string_view reason) {
+    JsonValue payload = JsonValue::object();
+    payload.set("sessionId", std::string(sessionId));
+    if (!approvalId.empty()) payload.set("approvalId", std::string(approvalId));
+    payload.set("decision", std::string(decision));
+    if (!reason.empty()) payload.set("reason", std::string(reason));
+    return encodeV1Request("aiSessionApprovalDecision", payload);
+}
+
+std::string encodeAiSessionFocusWindowRequest(std::string_view sessionId) {
+    JsonValue payload = JsonValue::object();
+    payload.set("sessionId", std::string(sessionId));
+    return encodeV1Request("aiSessionFocusWindow", payload);
+}
+
 std::string encodeUpdateChannelRequest(std::string_view channel) {
     return encodeV1Request("updateChannel", JsonValue(normalizeUpdateChannel(channel)));
 }
@@ -362,6 +378,16 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
                 auto item = AiSessionItem::fromJson(entry);
                 if (!item.id.empty()) {
                     live.aiSessions.push_back(std::move(item));
+                }
+            }
+        }
+        if (const auto* recent = aiSess->find("recentApprovals"); recent && recent->isArray()) {
+            live.aiSessionRecentApprovals.clear();
+            for (const auto& entry : recent->asArray()) {
+                if (!entry.isObject()) continue;
+                auto rec = AiApprovalRecord::fromJson(entry);
+                if (!rec.sessionId.empty() || !rec.approvalId.empty()) {
+                    live.aiSessionRecentApprovals.push_back(std::move(rec));
                 }
             }
         }

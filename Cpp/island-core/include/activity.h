@@ -14,10 +14,12 @@ enum class Card { music, timer, todo, clock, notice, quota, extension, inbox, cl
 struct AiSessionRow {
     std::wstring id, source, provider, model, workspace, title, stage, status;
     std::wstring elapsedText, tokenSummary, quotaSummary;
+    std::wstring approvalPrompt, approvalCommand, workingDir;
     float progress = -1.f;
     float remainingQuotaPct = -1.f;
     bool unread = false;
     bool awaitingApproval = false;
+    bool canFocus = false;
     uint32_t pid = 0;
     uint64_t hwnd = 0;
     std::wstring approvalId;
@@ -165,7 +167,7 @@ struct Activity {
     size_t quotaFocus = 0;
     std::vector<AiSessionRow> aiSessionRows;
     unsigned aiSessionActiveCount = 0, aiSessionApprovalCount = 0, aiSessionUnreadCount = 0;
-    std::wstring aiSessionStatus, aiSessionTokenBadge, aiSessionQuotaBadge;
+    std::wstring aiSessionStatus, aiSessionTokenBadge, aiSessionQuotaBadge, aiSessionFeedback;
     std::vector<ClipboardRow> clipboardRows;
     bool clipboardPaused = false, clipboardAutoPaste = false;
     unsigned clipboardTotalCount = 0, clipboardPinnedCount = 0;

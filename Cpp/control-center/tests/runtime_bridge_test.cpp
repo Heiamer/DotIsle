@@ -193,6 +193,28 @@ int main() {
         const auto* savedAiSess = afterSessParsed->find("AiSessionMonitor");
         CC_CHECK(savedAiSess && savedAiSess->isObject() && savedAiSess->find("autoHideCompletedSeconds") &&
                  savedAiSess->find("autoHideCompletedSeconds")->asNumber() == 300.0);
+
+        // aiSessionApprovalDecision offline -> writes atomic decision file under <dataDir>/ai-sessions/decisions/
+        JsonValue decPayload = JsonValue::object();
+        decPayload.set("sessionId", "sess-offline-1");
+        decPayload.set("approvalId", "../ap/offline:7");
+        decPayload.set("decision", "approve");
+        decPayload.set("reason", "offline-test");
+        offlineCallbacks.onExtensionCommand("aiSessionApprovalDecision", decPayload);
+        const fs::path decisionPath = offlineData / "ai-sessions" / "decisions" / "ap_offline_7.json";
+        CC_CHECK(fs::is_regular_file(decisionPath));
+        const auto decParsed = parseJson(readFileText(decisionPath));
+        CC_CHECK(decParsed.has_value() && decParsed->isObject());
+        CC_CHECK(decParsed->find("sessionId")->asString() == "sess-offline-1");
+        CC_CHECK(decParsed->find("approvalId")->asString() == "../ap/offline:7");
+        CC_CHECK(decParsed->find("decision")->asString() == "approve");
+        CC_CHECK(!state.live.aiSessionFeedback.empty());
+
+        // aiSessionFocusWindow offline -> graceful degradation message
+        JsonValue focusPayload = JsonValue::object();
+        focusPayload.set("sessionId", "sess-offline-1");
+        offlineCallbacks.onExtensionCommand("aiSessionFocusWindow", focusPayload);
+        CC_CHECK(state.live.aiSessionFeedback.find("离线") != std::string::npos);
     }
 
     // 4. Online end-to-end flow: IPC dispatch, snapshot sync (settingsDark & clipboardHotkeyActive), server rejection
@@ -231,6 +253,20 @@ int main() {
                     }
                 })");
                 return {true, {}, *parsed, false};
+            }
+            if (cmd == "aiSessionFocusWindow") {
+                JsonValue resp = JsonValue::object();
+                resp.set("success", true);
+                resp.set("matchedBy", "pid");
+                resp.set("message", "已回跳至目标窗口");
+                return {true, {}, std::move(resp), false};
+            }
+            if (cmd == "aiSessionApprovalDecision") {
+                JsonValue resp = JsonValue::object();
+                resp.set("success", true);
+                resp.set("decision", "approve");
+                resp.set("message", "已批准工具操作");
+                return {true, {}, std::move(resp), false};
             }
             if (cmd == "update" && rejectNextUpdate) {
                 return {false, "该快捷键已被其他功能占用，请更换组合", JsonValue::object(), false};
@@ -308,6 +344,19 @@ int main() {
         CC_CHECK(state.live.aiSessionActiveCount == 2);
         CC_CHECK(state.live.aiSessionApprovalCount == 1);
         CC_CHECK(state.live.aiSessionTotalTokens == 5200);
+
+        // aiSessionApprovalDecision & aiSessionFocusWindow online -> updates aiSessionFeedback
+        JsonValue onlineDec = JsonValue::object();
+        onlineDec.set("sessionId", "sess-1");
+        onlineDec.set("approvalId", "ap-1");
+        onlineDec.set("decision", "approve");
+        callbacks.onExtensionCommand("aiSessionApprovalDecision", onlineDec);
+        CC_CHECK(state.live.aiSessionFeedback.find("批准") != std::string::npos);
+
+        JsonValue onlineFocus = JsonValue::object();
+        onlineFocus.set("sessionId", "sess-1");
+        callbacks.onExtensionCommand("aiSessionFocusWindow", onlineFocus);
+        CC_CHECK(state.live.aiSessionFeedback.find("pid") != std::string::npos);
     }
 
     fs::remove_all(root, ec);
