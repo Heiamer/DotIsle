@@ -38,6 +38,7 @@ struct WidgetCatalogEntry {
     std::string_view defaultSize; // "small" (2x2) or "medium" (4x2)
     IconId icon = IconId::Widgets;
     WidgetPreviewArchetype archetype = WidgetPreviewArchetype::QuickMatrix;
+    bool supportsLarge = false; // Whether 4x4 ("large") size is supported (matches island-core supportsLargeWidget)
 };
 
 struct DisplayInfo {
@@ -90,6 +91,15 @@ struct DesktopWidgetItem {
 
 // Normalizes size key to "small", "medium", or "large".
 [[nodiscard]] std::string normalizeWidgetSize(std::string_view size);
+
+// Returns whether the widget kind supports the 4x4 ("large") size in DotIsle 5.6.3.
+[[nodiscard]] bool widgetSupportsLargeSize(std::string_view kind) noexcept;
+
+// Returns the number of available size presets for a widget kind (3 if large-capable, else 2).
+[[nodiscard]] int widgetSizeOptionCount(std::string_view kind) noexcept;
+
+// Resolves a requested size for a specific widget kind, falling back "large" -> "medium" when unsupported.
+[[nodiscard]] std::string resolveWidgetSizeForKind(std::string_view kind, std::string_view size);
 
 // Returns grid span label ("2×2", "4×2", "4×4") matching apple-widget-craft half-cell grid.
 [[nodiscard]] std::string_view widgetSizeGridLabel(std::string_view size) noexcept;

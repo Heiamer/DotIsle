@@ -4,11 +4,29 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace dotisle::cc {
+
+inline constexpr std::size_t kQuotaBrandAtlasRowCount = 28;
+inline constexpr std::uint16_t kQuotaCustomLogoRow = 27;
+inline constexpr std::string_view kQuotaLogoAtlasAssetPath = "Go/settings-center/ui/quota_logos/brands.png";
+inline constexpr std::string_view kQuotaLogoProvidersAssetPath = "Go/settings-center/ui/quota_logos/providers.txt";
+
+struct AiQuotaProviderMeta {
+    std::string_view id;             // Canonical provider ID (primary key of the brands.png row)
+    std::string_view displayName;    // Localized display name aligned with island-core & Go settings-center
+    std::string_view mode;           // "local" | "profile" | "browser" | "key" | "relay" | "cloud-ak" | "custom"
+    std::string_view suggestedAgent; // Optional trigger agent ID (empty if none)
+    std::uint32_t brandColorRgb = 0; // 0xRRGGBB brand accent color
+    std::uint16_t logoAtlasRow = 0; // 0..27 row index in Go/settings-center/ui/quota_logos/brands.png (0=light, 1=dark)
+    std::string_view logoKey;       // Primary key in Go/settings-center/ui/quota_logos/providers.txt
+    bool localAgentDefault = false; // Built-in local Agent auto-island toggle
+    bool defaultEnabled = false;    // Default toggle state
+};
 
 struct AiQuotaMonitorSettings {
     bool enabled = false;
@@ -17,9 +35,14 @@ struct AiQuotaMonitorSettings {
     bool antigravity = false;
     bool cursor = false;
     bool codexQuestions = false;
-    int fiveHourThreshold = 20;      // 5..95
-    int weeklyThreshold = 10;        // 5..95
-    std::string relayCurrency = "USD"; // "USD" or "CNY"
+    int fiveHourThreshold = 20;        // 5..95
+    int weeklyThreshold = 10;          // 5..95
+    std::string relayCurrency = "USD"; // "USD", "CNY", or "POINTS"
+    std::map<std::string, bool>
+        providerToggles; // Optional per-provider enable overrides (omitted from JSON when empty)
+
+    [[nodiscard]] bool isProviderEnabled(std::string_view providerId) const noexcept;
+    bool setProviderEnabled(std::string_view providerId, bool isEnabled);
 
     void clamp();
     [[nodiscard]] JsonValue toJson() const;
@@ -50,6 +73,7 @@ struct AiQuotaReading {
     int percent = -1; // -1 if unavailable, otherwise 0..100
     std::string detail;
     bool needsAuth = false;
+    std::uint16_t logoAtlasRow = kQuotaCustomLogoRow; // Row index into brands.png (0..27)
 
     static AiQuotaReading fromJson(const JsonValue& obj);
 };
@@ -211,6 +235,12 @@ bool toggleFilterApp(std::vector<std::string>& list, std::string_view appName);
 
 // Counts unread items in an inbox list.
 [[nodiscard]] int countUnreadInboxItems(const std::vector<NotificationHistoryItem>& items) noexcept;
+
+// All 28 canonical AI quota brand providers in exact Go/settings-center/ui/quota_logos/providers.txt row order.
+[[nodiscard]] const std::array<AiQuotaProviderMeta, kQuotaBrandAtlasRowCount>& quotaProviderCatalog() noexcept;
+[[nodiscard]] const AiQuotaProviderMeta* findQuotaProviderMeta(std::string_view providerId) noexcept;
+[[nodiscard]] std::uint16_t quotaProviderLogoRow(std::string_view providerId) noexcept;
+[[nodiscard]] std::uint32_t quotaProviderBrandColor(std::string_view providerId) noexcept;
 
 // Localized labels for inbox kinds and AI quota providers.
 [[nodiscard]] std::string_view inboxKindLabel(std::string_view kind) noexcept;
