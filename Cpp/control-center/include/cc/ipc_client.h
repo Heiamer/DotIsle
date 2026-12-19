@@ -75,6 +75,14 @@ struct IslandLiveSnapshot {
     bool settingsDarkKnown = false;
     SoftwareUpdateState softwareUpdate{};
     std::string lastDiagnosticsPath;
+
+    // Step 5: Multi-monitor & lightweight plugin cards live snapshot
+    std::string multiMonitorPrimaryId;
+    std::string multiMonitorActiveId;
+    int multiMonitorActiveInstanceCount = 0;
+    std::string pluginsDirectory;
+    std::vector<PluginCardManifestItem> pluginManifests{};
+    std::vector<PluginCardRuntimeItem> activePluginCards{};
 };
 
 struct IpcResponse {
@@ -145,6 +153,14 @@ struct IpcResponse {
 [[nodiscard]] std::string encodeRenderRetryRequest();
 [[nodiscard]] std::string encodeResetAppearanceRequest();
 [[nodiscard]] std::string encodeResetSettingsColorsRequest();
+
+// Encodes Step 5 multi-monitor & lightweight plugin card IPC requests.
+[[nodiscard]] std::string encodeSetMultiMonitorConfigRequest(const MultiMonitorSettings& cfg);
+[[nodiscard]] std::string encodeSetMonitorPolicyRequest(const MonitorIslandPolicyItem& policy);
+[[nodiscard]] std::string encodeSetPluginEnabledRequest(std::string_view pluginId, bool enabled);
+[[nodiscard]] std::string encodeReloadPluginsRequest();
+[[nodiscard]] std::string encodePushPluginCardRequest(const PluginCardRuntimeItem& card, int ttlSeconds = 60);
+[[nodiscard]] std::string encodeRemovePluginCardRequest(std::string_view pluginId, std::string_view cardId);
 
 // Decodes a v1 newline-delimited JSON response line.
 [[nodiscard]] IpcResponse decodeV1Response(std::string_view line);

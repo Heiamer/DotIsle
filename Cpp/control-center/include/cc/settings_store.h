@@ -2,6 +2,7 @@
 
 #include "cc/integrations_model.h"
 #include "cc/json.h"
+#include "cc/multi_monitor_plugin_model.h"
 #include "cc/system_model.h"
 #include "cc/widget_catalog.h"
 
@@ -106,6 +107,10 @@ struct IslandSettings {
     bool autoCheckUpdatesEnabled = false;
     std::string updateChannel = "stable"; // "stable", "beta"
     std::string updateSource = "gitcode"; // "gitcode", "github", "gitee"
+
+    // Step 5: Multi-monitor independent islands & lightweight plugin cards
+    MultiMonitorSettings multiMonitor{};
+    PluginSettings plugins{};
 };
 
 class SettingsStore {

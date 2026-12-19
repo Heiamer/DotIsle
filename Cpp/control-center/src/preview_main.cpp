@@ -72,20 +72,35 @@ int main(int argc, char** argv) {
         writePreview("preview-overview-dark.svg", st);
     }
 
-    // 3. Core Island Settings (Light Theme)
+    // 3. Core Island Settings (Light Theme) — with Step 5 Multi-Monitor Bento showcase
     {
         ControlCenterState st{};
         st.activePage = PageId::IslandCore;
         st.themeMode = ThemeMode::Light;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 1180.0f;
         st.live.connected = true;
         st.live.title = "Afterglow";
         st.live.artist = "DotIsle Studio";
-        st.store.settings().islandOpacity = 92;
-        st.store.settings().compactWidth = 286;
-        st.store.settings().capsuleCornerRadius = 22;
-        st.store.settings().fontSize = 15;
-        st.store.settings().hoverExpand = true;
+        st.live.displays = {
+            {"DISPLAY1", R"(\\.\DISPLAY1)", "显示器 1 · 主屏 (3840×2160)", true},
+            {"DISPLAY2", R"(\\.\DISPLAY2)", "显示器 2 · 副屏 (2560×1440)", false},
+        };
+        auto& s = st.store.settings();
+        s.islandOpacity = 92;
+        s.compactWidth = 286;
+        s.capsuleCornerRadius = 22;
+        s.fontSize = 15;
+        s.hoverExpand = true;
+        s.multiMonitor.mode = "IndependentPerMonitor";
+        s.multiMonitor.upsertPolicy(
+            MonitorIslandPolicyItem{"DISPLAY1", true, "TopCenter", 0, 0, "HideOnFullscreen", "MirrorPrimary", {}});
+        s.multiMonitor.upsertPolicy(MonitorIslandPolicyItem{
+            "DISPLAY2", true, "TopRight", -16, 4, "AlwaysShow", "Independent", {"music", "plugin:ci.watch"}});
         writePreview("preview-island-core-light.svg", st);
+
+        st.themeMode = ThemeMode::Dark;
+        writePreview("preview-island-core-dark.svg", st);
     }
 
     // 4. Desktop Widgets (Light Theme) — Phase 2 Bento showcase
@@ -209,8 +224,47 @@ int main(int argc, char** argv) {
         st.activePage = PageId::Integrations;
         st.themeMode = ThemeMode::Light;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 2640.0f;
+        st.viewportHeight = 3040.0f;
         st.live.connected = true;
+        st.live.pluginsDirectory = R"(C:\Users\DotIsle\AppData\Local\DotIsle\Data\plugins)";
+        st.live.pluginManifests = {
+            {"ci.watch",
+             "CI 流水线监视器",
+             "1.1.0",
+             "DotIsle Labs",
+             "实时展示 GitHub Actions 构建进度",
+             {"card.push", "card.actions"},
+             "ipc",
+             3000,
+             true,
+             true,
+             "",
+             1},
+            {"pomodoro.lite",
+             "轻量番茄钟",
+             "1.0.2",
+             "Community",
+             "桌面专注计时与休息提醒卡片",
+             {"card.push"},
+             "state-file",
+             5000,
+             true,
+             false,
+             "",
+             0},
+        };
+        st.live.activePluginCards = {
+            {"build-main",
+             "ci.watch",
+             "DotIsle CI #412",
+             "cpp-build-test · 14/14 用例运行中",
+             "运行中",
+             0.72,
+             "#2563EB",
+             "CI 72%",
+             {{"open-log", "查看日志", "primary", true}},
+             45000},
+        };
         st.live.notificationAccess = "granted";
         st.live.notificationListening = true;
         st.live.notificationStatusMessage = "Windows 通知监听正常 · 与 LyricIsland.Native.Settings.v1 实时同步";
@@ -330,8 +384,47 @@ int main(int argc, char** argv) {
         st.activePage = PageId::Integrations;
         st.themeMode = ThemeMode::Dark;
         st.viewportWidth = 1200.0f;
-        st.viewportHeight = 2640.0f;
+        st.viewportHeight = 3040.0f;
         st.live.connected = true;
+        st.live.pluginsDirectory = R"(D:\Apps\DotIsle\Data\plugins)";
+        st.live.pluginManifests = {
+            {"ci.watch",
+             "CI 流水线监视器",
+             "1.1.0",
+             "DotIsle Labs",
+             "实时展示 GitHub Actions 构建进度",
+             {"card.push", "card.actions"},
+             "ipc",
+             3000,
+             true,
+             true,
+             "",
+             1},
+            {"pomodoro.lite",
+             "轻量番茄钟",
+             "1.0.2",
+             "Community",
+             "桌面专注计时与休息提醒卡片",
+             {"card.push"},
+             "state-file",
+             5000,
+             true,
+             true,
+             "",
+             0},
+        };
+        st.live.activePluginCards = {
+            {"build-main",
+             "ci.watch",
+             "DotIsle CI #412",
+             "Release MSVC x64 · 构建通过",
+             "已通过",
+             1.0,
+             "#10B981",
+             "CI 100%",
+             {{"open-log", "查看报告", "primary", true}},
+             30000},
+        };
         st.live.notificationAccess = "granted";
         st.live.notificationListening = true;
         st.live.notificationStatusMessage = "深色沉浸模式 · 通知监听与 DPAPI 加密收件箱同步中";

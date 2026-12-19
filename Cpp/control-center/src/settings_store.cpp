@@ -157,6 +157,9 @@ void SettingsStore::clampSettings() {
     cleanHotkey(settings_.hotkeys.islandToggleVisible);
     cleanHotkey(settings_.hotkeys.islandCycle);
     cleanHotkey(settings_.hotkeys.clipboard);
+
+    settings_.multiMonitor.clamp();
+    settings_.plugins.clamp();
 }
 
 void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
@@ -300,6 +303,13 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     settings_.autoCheckUpdatesEnabled = readBool(raw_, "AutoCheckUpdatesEnabled", settings_.autoCheckUpdatesEnabled);
     settings_.updateChannel = readStr(raw_, "UpdateChannel", settings_.updateChannel);
     settings_.updateSource = readStr(raw_, "UpdateSource", settings_.updateSource);
+
+    if (const auto* mm = raw_.find("multiMonitor"); mm && mm->isObject()) {
+        settings_.multiMonitor = MultiMonitorSettings::fromJson(*mm, settings_.multiMonitor);
+    }
+    if (const auto* pl = raw_.find("plugins"); pl && pl->isObject()) {
+        settings_.plugins = PluginSettings::fromJson(*pl, settings_.plugins);
+    }
 
     clampSettings();
 }
@@ -492,6 +502,29 @@ void SettingsStore::syncToRaw() {
     raw_.set("AutoCheckUpdatesEnabled", settings_.autoCheckUpdatesEnabled);
     raw_.set("UpdateChannel", settings_.updateChannel);
     raw_.set("UpdateSource", settings_.updateSource);
+
+    {
+        JsonValue mmObj = JsonValue::object();
+        if (const auto* existing = raw_.find("multiMonitor"); existing && existing->isObject()) {
+            mmObj = *existing;
+        }
+        const JsonValue fresh = settings_.multiMonitor.toJson();
+        for (const auto& [k, v] : fresh.asObject()) {
+            mmObj.set(k, v);
+        }
+        raw_.set("multiMonitor", std::move(mmObj));
+    }
+    {
+        JsonValue plObj = JsonValue::object();
+        if (const auto* existing = raw_.find("plugins"); existing && existing->isObject()) {
+            plObj = *existing;
+        }
+        const JsonValue fresh = settings_.plugins.toJson();
+        for (const auto& [k, v] : fresh.asObject()) {
+            plObj.set(k, v);
+        }
+        raw_.set("plugins", std::move(plObj));
+    }
 }
 
 std::string SettingsStore::toJsonString(bool pretty) {

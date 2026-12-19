@@ -695,6 +695,77 @@ void buildIslandCorePage(
     }
     addSwitch(swCol2, "sw_zh_twoline", "中文双行排版", "长句歌词自动优雅折行显示", s.chineseTwoLine);
     addSwitch(swCol2, "sw_reduce_motion", "减少动态效果", "降低弹性形变幅度以减轻视觉疲劳", s.reduceMotion);
+
+    // 5. Full-Width Multi-Monitor Independent Island Bento Card (Step 5)
+    YGNodeRef mmCard = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(mmCard, YGFlexDirectionColumn);
+    setPadding(mmCard, 16.0f, 48.0f, 16.0f, 14.0f);
+    YGNodeStyleSetGap(mmCard, YGGutterRow, 10.0f);
+    {
+        LayoutItem card{};
+        card.id = "card_multi_monitor";
+        card.kind = LayoutItemKind::BentoCard;
+        card.title = "多屏独立岛";
+        card.subtitle = "支持仅主屏、跟随光标或多屏独立岛编排，按显示器配置开关、全屏避让与卡片同步策略";
+        card.badge = std::string(multiMonitorModeLabel(s.multiMonitor.mode));
+        card.radius = theme.radii.bentoCard;
+        yb.bindExisting(mmCard, std::move(card));
+    }
+    {
+        LayoutItem seg{};
+        seg.id = "seg_multi_monitor_mode";
+        seg.kind = LayoutItemKind::SegmentedControl;
+        seg.interactive = true;
+        seg.title = "多屏模式";
+        seg.selectedIndex = multiMonitorModeIndex(s.multiMonitor.mode);
+        seg.options = {"仅主屏", "跟随光标", "多屏独立岛"};
+        seg.radius = theme.radii.segmentedOuter;
+        YGNodeRef n = yb.addBoundChild(mmCard, std::move(seg));
+        YGNodeStyleSetHeight(n, 38.0f);
+    }
+
+    std::vector<DisplayInfo> monList = state.live.displays;
+    if (monList.empty()) {
+        monList.push_back(DisplayInfo{"DISPLAY1", R"(\\.\DISPLAY1)", "主显示器（默认）", true});
+    }
+    const std::size_t maxMon = std::min<std::size_t>(monList.size(), 4);
+    for (std::size_t i = 0; i < maxMon; ++i) {
+        const auto& mon = monList[i];
+        const std::string monId = !mon.id.empty() ? mon.id : mon.device;
+        const auto pol = s.multiMonitor.policyFor(monId);
+        const std::string monTitle = mon.label.empty() ? monId : mon.label;
+        const std::string monSub = std::string(mon.primary ? "主屏 · " : "副屏 · ") +
+                                   std::string(visibilityRuleLabel(pol.visibility)) + " · " +
+                                   std::string(cardSyncModeLabel(pol.syncMode));
+        addSwitch(mmCard, "mm_mon_toggle_" + monId, monTitle, monSub, pol.enabled);
+
+        YGNodeRef polRow = yb.addChild(mmCard);
+        YGNodeStyleSetFlexDirection(polRow, YGFlexDirectionRow);
+        YGNodeStyleSetGap(polRow, YGGutterColumn, 8.0f);
+        {
+            LayoutItem fsChip{};
+            fsChip.id = "mm_mon_fs_" + monId;
+            fsChip.kind = LayoutItemKind::FilterChip;
+            fsChip.interactive = true;
+            fsChip.active = (pol.visibility == "HideOnFullscreen");
+            fsChip.title = (pol.visibility == "HideOnFullscreen") ? "全屏隐藏：开" : "全屏隐藏：关";
+            fsChip.radius = 14.0f;
+            YGNodeRef fn = yb.addBoundChild(polRow, std::move(fsChip));
+            YGNodeStyleSetWidth(fn, 136.0f);
+            YGNodeStyleSetHeight(fn, 28.0f);
+
+            LayoutItem syncChip{};
+            syncChip.id = "mm_mon_sync_" + monId;
+            syncChip.kind = LayoutItemKind::FilterChip;
+            syncChip.interactive = true;
+            syncChip.active = (pol.syncMode == "Independent");
+            syncChip.title = (pol.syncMode == "Independent") ? "模式：独立卡片" : "模式：镜像主屏";
+            syncChip.radius = 14.0f;
+            YGNodeRef sn = yb.addBoundChild(polRow, std::move(syncChip));
+            YGNodeStyleSetWidth(sn, 136.0f);
+            YGNodeStyleSetHeight(sn, 28.0f);
+        }
+    }
 }
 
 int widgetSizeIndex(std::string_view size) {
@@ -2598,6 +2669,122 @@ void buildIntegrationsPage(
             row.radius = 12.0f;
             YGNodeRef n = yb.addBoundChild(imCard, std::move(row));
             YGNodeStyleSetHeight(n, 52.0f);
+        }
+    }
+
+    // 7. Full-Width Bento Card: Lightweight Plugins & Custom Cards (Step 5)
+    {
+        YGNodeRef plCard = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(plCard, YGFlexDirectionColumn);
+        setPadding(plCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(plCard, YGGutterRow, 10.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_plugin_cards";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "轻量插件与自定义卡片";
+            card.subtitle = "扫描 Data/plugins 本地清单并接收 Named Pipe 扩展卡片推送与操作回调";
+            card.badge = std::to_string(state.live.pluginManifests.size()) + " 个插件 · " +
+                         std::to_string(state.live.activePluginCards.size()) + " 张活跃卡片";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(plCard, std::move(card));
+        }
+
+        // Plugins directory summary + Rescan button
+        YGNodeRef dirRow = yb.addChild(plCard);
+        YGNodeStyleSetFlexDirection(dirRow, YGFlexDirectionRow);
+        YGNodeStyleSetGap(dirRow, YGGutterColumn, 10.0f);
+        YGNodeStyleSetAlignItems(dirRow, YGAlignCenter);
+        {
+            LayoutItem dirInfo{};
+            dirInfo.id = "plugin_cards_dir_info";
+            dirInfo.kind = LayoutItemKind::QuotaSourceRow;
+            dirInfo.title = "本地插件目录";
+            dirInfo.subtitle = state.live.pluginsDirectory.empty() ? "Data/plugins/<plugin-id>/manifest.json"
+                                                                   : state.live.pluginsDirectory;
+            dirInfo.badge = state.live.connected ? "IPC 同步中" : "离线扫描";
+            dirInfo.value = state.live.connected ? 100.0f : 50.0f;
+            dirInfo.active = state.live.connected;
+            dirInfo.icon = IconId::Integrations;
+            dirInfo.radius = 12.0f;
+            YGNodeRef dn = yb.addBoundChild(dirRow, std::move(dirInfo));
+            YGNodeStyleSetFlexGrow(dn, 1.0f);
+            YGNodeStyleSetFlexBasis(dn, 0.0f);
+            YGNodeStyleSetHeight(dn, 50.0f);
+
+            LayoutItem reloadBtn{};
+            reloadBtn.id = "btn_plugins_reload";
+            reloadBtn.kind = LayoutItemKind::HeroActionButton;
+            reloadBtn.interactive = true;
+            reloadBtn.active = true;
+            reloadBtn.title = "重新扫描插件";
+            reloadBtn.icon = IconId::Refresh;
+            reloadBtn.radius = 12.0f;
+            YGNodeRef rn = yb.addBoundChild(dirRow, std::move(reloadBtn));
+            YGNodeStyleSetWidth(rn, 138.0f);
+            YGNodeStyleSetHeight(rn, 36.0f);
+        }
+
+        if (!state.live.pluginManifests.empty()) {
+            const std::size_t maxPlugins = std::min<std::size_t>(state.live.pluginManifests.size(), 6);
+            for (std::size_t i = 0; i < maxPlugins; ++i) {
+                const auto& pm = state.live.pluginManifests[i];
+                const bool en = s.plugins.isEnabled(pm.id, pm.enabled);
+                const std::string title =
+                    (pm.name.empty() ? pm.id : pm.name) + (pm.version.empty() ? "" : (" v" + pm.version));
+                std::string sub;
+                if (!pm.error.empty()) {
+                    sub = "清单异常：" + pm.error;
+                } else {
+                    sub = formatPermissionsSummary(pm.permissions);
+                    if (pm.activeCardCount > 0) {
+                        sub += " · " + std::to_string(pm.activeCardCount) + " 张活跃卡片";
+                    } else if (!pm.author.empty()) {
+                        sub += " · " + pm.author;
+                    }
+                }
+                LayoutItem sw{};
+                sw.id = "sw_plugin_card_" + pm.id;
+                sw.kind = LayoutItemKind::SwitchRow;
+                sw.interactive = true;
+                sw.title = title;
+                sw.subtitle = sub;
+                sw.active = en && pm.error.empty();
+                sw.radius = 12.0f;
+                YGNodeRef sn = yb.addBoundChild(plCard, std::move(sw));
+                YGNodeStyleSetHeight(sn, 42.0f);
+            }
+        } else {
+            LayoutItem emptyRow{};
+            emptyRow.id = "plugin_cards_empty";
+            emptyRow.kind = LayoutItemKind::QuotaSourceRow;
+            emptyRow.title = "尚未发现本地轻量插件";
+            emptyRow.subtitle = "在 Data/plugins/<plugin-id>/manifest.json 放置清单或通过 Named Pipe 推送自定义卡片";
+            emptyRow.badge = "待接入";
+            emptyRow.value = 0.0f;
+            emptyRow.icon = IconId::Integrations;
+            emptyRow.radius = 12.0f;
+            YGNodeRef en = yb.addBoundChild(plCard, std::move(emptyRow));
+            YGNodeStyleSetHeight(en, 52.0f);
+        }
+
+        if (!state.live.activePluginCards.empty()) {
+            const std::size_t maxCards = std::min<std::size_t>(state.live.activePluginCards.size(), 4);
+            for (std::size_t i = 0; i < maxCards; ++i) {
+                const auto& c = state.live.activePluginCards[i];
+                LayoutItem crow{};
+                crow.id = "plugin_card_row_" + c.pluginId + "_" + c.cardId;
+                crow.kind = LayoutItemKind::QuotaSourceRow;
+                crow.title = "[" + c.pluginId + "] " + c.title;
+                crow.subtitle = c.subtitle.empty() ? c.compactText : c.subtitle;
+                crow.badge = c.badge.empty() ? "活跃中" : c.badge;
+                crow.value = c.progress >= 0.0 ? static_cast<float>(c.progress * 100.0) : 100.0f;
+                crow.active = true;
+                crow.icon = IconId::Island;
+                crow.radius = 12.0f;
+                YGNodeRef cn = yb.addBoundChild(plCard, std::move(crow));
+                YGNodeStyleSetHeight(cn, 50.0f);
+            }
         }
     }
 }
