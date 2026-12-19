@@ -12,6 +12,7 @@
 namespace dotisle::cc {
 
 inline constexpr std::string_view kDefaultSettingsPipeName = "LyricIsland.Native.Settings.v1";
+inline constexpr std::size_t kMaxPipeNameLength = 128;
 
 struct IslandLiveSnapshot {
     bool connected = false;
@@ -83,7 +84,10 @@ struct IpcResponse {
     bool offline = false;
 };
 
-// Resolves pipe name honoring LYRICISLAND_TEST_PIPE environment override.
+// Validates a Windows Named Pipe leaf name (rejects empty/overlong, '\', '/', "..", control chars).
+[[nodiscard]] bool isValidPipeName(std::string_view pipeName) noexcept;
+
+// Resolves pipe name honoring LYRICISLAND_TEST_PIPE environment override (falling back to default on invalid names).
 [[nodiscard]] std::string resolvePipeName(std::string_view envOverride = {});
 
 // Builds the full Windows Named Pipe path (\\.\pipe\<name>).

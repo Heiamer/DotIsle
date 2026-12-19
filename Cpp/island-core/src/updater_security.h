@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <initializer_list>
 #include <sstream>
@@ -431,6 +432,68 @@ inline std::string wideToAscii(std::wstring_view wide) {
         out.push_back(static_cast<char>(ch));
     }
     return out;
+}
+
+#if defined(DOTISLE_ENABLE_TEST_HOOKS) && DOTISLE_ENABLE_TEST_HOOKS
+inline constexpr bool kTestHooksEnabled = true;
+#else
+inline constexpr bool kTestHooksEnabled = false;
+#endif
+
+struct TestUpdateOverrides {
+    std::wstring endpoint;
+    std::string publicKeyHex;
+    bool allowLocalTestHttp = false;
+};
+
+// Resolves OTA test overrides (loopback HTTP endpoint and test public key hex).
+// In production builds (DOTISLE_ENABLE_TEST_HOOKS undefined / 0), hooksEnabled defaults to false
+// and all overrides are unconditionally ignored.
+inline TestUpdateOverrides resolveTestUpdateOverrides(bool testPipeActive, std::wstring_view envEndpoint,
+                                                      std::wstring_view envPubKeyHex,
+                                                      bool hooksEnabled = kTestHooksEnabled) {
+    TestUpdateOverrides out{};
+    if (!hooksEnabled || !testPipeActive) return out;
+    if (!envEndpoint.empty() && envEndpoint.starts_with(L"http://127.0.0.1:") &&
+        isAllowedUpdateUrl(envEndpoint, true)) {
+        out.endpoint = std::wstring(envEndpoint);
+        out.allowLocalTestHttp = true;
+    }
+    if (!envPubKeyHex.empty()) {
+        out.publicKeyHex = wideToAscii(envPubKeyHex);
+    }
+    return out;
+}
+
+// Reads LYRICISLAND_TEST_PIPE, DOTISLE_TEST_UPDATE_ENDPOINT, and DOTISLE_TEST_UPDATE_PUBKEY from the
+// process environment and applies the compile-time DOTISLE_ENABLE_TEST_HOOKS gate.
+inline TestUpdateOverrides resolveTestUpdateOverridesFromEnv() {
+#if defined(DOTISLE_ENABLE_TEST_HOOKS) && DOTISLE_ENABLE_TEST_HOOKS
+#ifdef _WIN32
+    auto readEnvW = [](const wchar_t* name) -> std::wstring {
+        wchar_t buf[512]{};
+        const DWORD len = GetEnvironmentVariableW(name, buf, ARRAYSIZE(buf));
+        if (len == 0 || len >= ARRAYSIZE(buf)) return {};
+        return std::wstring(buf, len);
+    };
+    const std::wstring pipeName = readEnvW(L"LYRICISLAND_TEST_PIPE");
+    if (!pipeName.starts_with(L"LyricIsland.Settings.test.")) return {};
+    return resolveTestUpdateOverrides(true, readEnvW(L"DOTISLE_TEST_UPDATE_ENDPOINT"),
+                                      readEnvW(L"DOTISLE_TEST_UPDATE_PUBKEY"), true);
+#else
+    auto readEnvW = [](const char* name) -> std::wstring {
+        const char* val = std::getenv(name);
+        if (!val || *val == '\0') return {};
+        return asciiToWide(val);
+    };
+    const std::wstring pipeName = readEnvW("LYRICISLAND_TEST_PIPE");
+    if (!pipeName.starts_with(L"LyricIsland.Settings.test.")) return {};
+    return resolveTestUpdateOverrides(true, readEnvW("DOTISLE_TEST_UPDATE_ENDPOINT"),
+                                      readEnvW("DOTISLE_TEST_UPDATE_PUBKEY"), true);
+#endif
+#else
+    return {};
+#endif
 }
 
 #ifdef _WIN32

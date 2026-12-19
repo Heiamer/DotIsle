@@ -449,6 +449,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
                        static_cast<unsigned>(std::clamp(config.GetNamedNumber(L"NotificationHistoryDays"), 1., 30.)));
     nextPrune = GetTickCount64() + 3600000;
     refreshDisplays();
+#if defined(DOTISLE_ENABLE_TEST_HOOKS) && DOTISLE_ENABLE_TEST_HOOKS
     updater.configure(
         directory,
         [settings = &server]() {
@@ -457,6 +458,12 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
         },
         testPipe() ? environment(L"DOTISLE_TEST_UPDATE_ENDPOINT") : Text{},
         testPipe() ? environment(L"DOTISLE_TEST_UPDATE_PUBKEY") : Text{});
+#else
+    updater.configure(directory, [settings = &server]() {
+        settings->send(L"refresh");
+        SetEvent(settings->wake.get());
+    });
+#endif
     refreshWidgetSources();
     loadShelf();
     aiSessions.setWindowFocusAdapter(ai_session::createWin32WindowFocusAdapter());

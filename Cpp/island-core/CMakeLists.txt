@@ -11,6 +11,10 @@ string(REGEX REPLACE "/RTC[1csu]+" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_D
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/EHsc;/permissive->" $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Debug>>:/fsanitize=address>)
 add_link_options($<$<CONFIG:Debug>:/INCREMENTAL:NO>)
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00 DOTISLE_VERSION_STR="${PROJECT_VERSION}")
+option(DOTISLE_ENABLE_TEST_HOOKS "Enable compile-time OTA test hooks (for test/E2E builds only)" OFF)
+if(DOTISLE_ENABLE_TEST_HOOKS)
+  add_compile_definitions(DOTISLE_ENABLE_TEST_HOOKS=1)
+endif()
 
 set(kits "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots;KitsRoot10]")
 get_filename_component(sdk "${kits}" ABSOLUTE)
