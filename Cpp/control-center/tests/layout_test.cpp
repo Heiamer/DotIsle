@@ -94,8 +94,69 @@ int main() {
         CC_CHECK(!rectsOverlap(m2->rect, m3->rect));
     }
 
-    // 4. Phase 2-5 placeholder pages render structured roadmap cards
-    for (PageId page : {PageId::Widgets, PageId::Appearance, PageId::Integrations, PageId::System}) {
+    // 4. Desktop Widgets page (Phase 2): wide & narrow viewports, zero overlap, zero out-of-bounds
+    {
+        ControlCenterState st{};
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 860.0f;
+        st.activePage = PageId::Widgets;
+        st.live.displays = {
+            {"DISPLAY1", R"(\\.\DISPLAY1)", "主屏", true},
+            {"DISPLAY2", R"(\\.\DISPLAY2)", "副屏", false},
+        };
+        st.store.settings().desktopWidgets = {
+            {"w-music-1", "music", "medium", "solidDark", 0.95, 1.25, 32, 32, "", false, false, "", 0, JsonValue::object()},
+            {"w-clock-1", "clock", "small", "solidLight", 1.0, 1.25, 420, 32, "DISPLAY2", false, true, "", 0, JsonValue::object()},
+        };
+        st.selectedWidgetId = "w-music-1";
+
+        const auto wideTree = computeLayout(st, theme);
+        CC_CHECK(wideTree.twoColumnBento);
+        const auto* activeCard = wideTree.findById("card_active_widgets");
+        const auto* editorCard = wideTree.findById("card_widget_editor");
+        const auto* galleryCard = wideTree.findById("card_widget_gallery");
+        const auto* w1 = wideTree.findById("wcard_select_w-music-1");
+        const auto* w2 = wideTree.findById("wcard_select_w-clock-1");
+        const auto* segSize = wideTree.findById("seg_widget_size");
+        const auto* slOp = wideTree.findById("slider_widget_opacity");
+        const auto* g1 = wideTree.findById("wgallery_add_clock");
+        const auto* g2 = wideTree.findById("wgallery_add_analogClock");
+        const auto* g3 = wideTree.findById("wgallery_add_worldClock");
+        CC_CHECK(activeCard && editorCard && galleryCard);
+        CC_CHECK(w1 && w2 && segSize && slOp && g1 && g2 && g3);
+
+        // Top-to-bottom Bento section ordering with zero overlap
+        CC_CHECK(editorCard->rect.y >= activeCard->rect.bottom() + 12.0f);
+        CC_CHECK(galleryCard->rect.y >= editorCard->rect.bottom() + 12.0f);
+        CC_CHECK(!rectsOverlap(w1->rect, w2->rect));
+        CC_CHECK(!rectsOverlap(segSize->rect, slOp->rect));
+        CC_CHECK(!rectsOverlap(g1->rect, g2->rect));
+        CC_CHECK(!rectsOverlap(g2->rect, g3->rect));
+        // Wide gallery has 3 cards on the same row within galleryCard bounds
+        CC_CHECK(std::abs(g1->rect.y - g3->rect.y) < 1.0f);
+        CC_CHECK(g1->rect.x >= galleryCard->rect.x && g3->rect.right() <= galleryCard->rect.right() + 0.5f);
+
+        // Narrow viewport (760x640) collapses gracefully to single column with zero overlap
+        st.viewportWidth = 760.0f;
+        st.viewportHeight = 640.0f;
+        const auto narrowTree = computeLayout(st, theme);
+        CC_CHECK(!narrowTree.twoColumnBento);
+        const auto* nw1 = narrowTree.findById("wcard_select_w-music-1");
+        const auto* nw2 = narrowTree.findById("wcard_select_w-clock-1");
+        const auto* nSegSize = narrowTree.findById("seg_widget_size");
+        const auto* nSlOp = narrowTree.findById("slider_widget_opacity");
+        const auto* ng1 = narrowTree.findById("wgallery_add_clock");
+        const auto* ng2 = narrowTree.findById("wgallery_add_analogClock");
+        CC_CHECK(nw1 && nw2 && nSegSize && nSlOp && ng1 && ng2);
+        CC_CHECK(!rectsOverlap(nw1->rect, nw2->rect));
+        CC_CHECK(nw2->rect.y >= nw1->rect.bottom() + 8.0f);
+        CC_CHECK(!rectsOverlap(nSegSize->rect, nSlOp->rect));
+        CC_CHECK(!rectsOverlap(ng1->rect, ng2->rect));
+        CC_CHECK(ng2->rect.y >= ng1->rect.bottom() + 8.0f);
+    }
+
+    // 5. Phase 3-5 placeholder pages render structured roadmap cards
+    for (PageId page : {PageId::Appearance, PageId::Integrations, PageId::System}) {
         ControlCenterState st{};
         st.activePage = page;
         const auto tree = computeLayout(st, theme);

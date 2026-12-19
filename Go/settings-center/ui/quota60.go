@@ -217,25 +217,44 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 		"聚合中转",
 		"官方 API",
 	}
-	segmented60(c, &t, filters, x, y, 317, 32, a.quotaTab60, func(i int) {
+	ts := textScale(c)
+	segW := min(w, float32(317)*ts)
+	segH := float32(32)
+	if ts > 1.01 {
+		segH = max(segH, LineHeight(13*ts)+10)
+	}
+	segmented60(c, &t, filters, x, y, segW, segH, a.quotaTab60, func(i int) {
 		a.quotaTab60 = i
 	})
 	all := cache.allRaw
+	tableY := y + segH + 14
 	if cache.needsAuth > 0 {
-		rightLabel60(c, fmt.Sprintf("%d 个来源需重新授权", cache.needsAuth), x+w-176, y+8, 176, 12, t.red, false)
+		if w-segW >= 188*ts {
+			rightLabel60(c, fmt.Sprintf("%d 个来源需重新授权", cache.needsAuth), x+w-176*ts, y+8, 176*ts, 12, t.red, false)
+		} else {
+			label60(c, fmt.Sprintf("%d 个来源需重新授权", cache.needsAuth), x, tableY, 12, t.red, 500, w)
+			tableY += LineHeight(12*ts) + 8
+		}
 	}
 
-	tableY := y + 46
-	tableH := max(float32(628), float32(115)+float32(len(readings))*52)
-	showAgentCards := w >= 840
+	rowH := float32(52) * ts
+	tableH := max(float32(628), float32(115)*ts+float32(len(readings))*rowH)
+	showAgentCards := w/ts >= 840
 	if showAgentCards {
 		leftW := (w - 16) * 320 / 950
 		a.quotaAgents60(c, &t, x, tableY, leftW, settings, all)
 		a.quotaRules60(c, &t, x, tableY+299, leftW, settings)
 		x, w = x+leftW+16, w-leftW-16
+		a.quotaSourcesCard60(c, &t, x, tableY, w, tableH, state, total, settings, readings, false)
+		return tableY + tableH
 	}
-	a.quotaSourcesCard60(c, &t, x, tableY, w, tableH, state, total, settings, readings, !showAgentCards)
-	return tableY + tableH
+	// Narrow or zoomed viewport: stack cards in a single vertical scroll flow.
+	a.quotaAgents60(c, &t, x, tableY, w, settings, all)
+	rulesY := tableY + 299
+	a.quotaRules60(c, &t, x, rulesY, w, settings)
+	sourcesY := rulesY + 264
+	a.quotaSourcesCard60(c, &t, x, sourcesY, w, tableH, state, total, settings, readings, true)
+	return sourcesY + tableH
 }
 
 func (a *App) quotaAgents60(c *ui.Context, t *tokens60, x, y, w float32, settings map[string]any, readings []map[string]any) {
