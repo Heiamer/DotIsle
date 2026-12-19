@@ -2926,6 +2926,11 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         resolveSettingsDark(syncTick, true);
         telemetry.requestImmediateMetrics();
         response.SetNamedValue(L"synchronized", flag(true));
+    } else if (command == L"reloadSettings") {
+        const bool reloaded = reloadSettingsFromDisk();
+        require(reloaded, error.empty() ? L"重新加载 settings.json 失败" : error.c_str());
+        response.SetNamedValue(L"reloaded", flag(true));
+        snapshot(response);
     } else if (command == L"collectLogs") {
         Object diag;
         diag.SetNamedValue(L"version", str(L"5.6.3"));
@@ -4534,6 +4539,147 @@ void Model::loadImAggregatorConfig() {
     cfg.uiaBodyCapture = obj.GetNamedBoolean(L"uiaBodyCapture", true);
     imAggregator.setConfig(cfg);
     imUiaCapturer.updateConfig(cfg);
+}
+
+bool Model::reloadSettingsFromDisk() {
+    Object next = defaults();
+    if (!directory.empty()) {
+        try {
+            auto file = directory / L"settings.json";
+            if (std::filesystem::exists(file)) {
+                auto stored = Object::Parse(readJson(file));
+                for (auto pair : stored) {
+                    if (pair.Value().ValueType() == JsonValueType::Null && View(pair.Key()).ends_with(L"SoundSource"))
+                        continue;
+                    if (pair.Key() == L"IslandModuleOrder") {
+                        try {
+                            if (pair.Value().ValueType() != JsonValueType::Null) {
+                                validateOrder(pair.Value().GetArray());
+                                next.SetNamedValue(pair.Key(), normalizeOrder(pair.Value().GetArray()));
+                                continue;
+                            }
+                        } catch (...) {
+                            continue;
+                        }
+                    } else if (pair.Key() == L"CapsuleCornerRadius" &&
+                               pair.Value().ValueType() == JsonValueType::Null) {
+                        continue;
+                    } else if (next.HasKey(pair.Key()) &&
+                               next.Lookup(pair.Key()).ValueType() != pair.Value().ValueType()) {
+                        continue;
+                    }
+                    next.SetNamedValue(pair.Key(), pair.Value());
+                }
+                try {
+                    Sounds::migrate(next, stored);
+                } catch (...) {}
+                try {
+                    migrateMedia(next);
+                } catch (...) {}
+                auto motion = next.GetNamedObject(L"Motion", defaults().GetNamedObject(L"Motion"));
+                try {
+                    next.SetNamedValue(L"TransportTheme", str(transportTheme(field(next, L"TransportTheme"))));
+                } catch (...) {
+                    next.SetNamedValue(L"TransportTheme", str(L"Layered"));
+                }
+                if (auto style = field(next, L"TaskbarStyle"); style != L"Transparent" && style != L"Pill")
+                    next.SetNamedValue(L"TaskbarStyle", str(L"Transparent"));
+                if (auto align = field(next, L"TaskbarDockAlign");
+                    align != L"Free" && align != L"Auto" && align != L"Left" && align != L"Right")
+                    next.SetNamedValue(L"TaskbarDockAlign", str(L"Free"));
+                if (auto hidden = field(next, L"HiddenDisplay");
+                    hidden != L"None" && hidden != L"Strip" && hidden != L"Mini")
+                    next.SetNamedValue(L"HiddenDisplay", str(L"None"));
+                next.SetNamedValue(L"TaskbarPosition",
+                                   num(std::clamp(next.GetNamedNumber(L"TaskbarPosition", 18.), 0., 100.)));
+                next.SetNamedValue(L"TaskbarWidth",
+                                   num(std::clamp(next.GetNamedNumber(L"TaskbarWidth", 340.), 220., 640.)));
+                double capRadius = next.GetNamedNumber(L"CapsuleCornerRadius", 21.);
+                next.SetNamedValue(L"CapsuleCornerRadius", num(capRadius <= 0 ? 21. : std::clamp(capRadius, 8., 32.)));
+                next.SetNamedValue(L"AlertTimingMultiplier", num(a11y::clampTimingMultiplier(
+                                                                 next.GetNamedNumber(L"AlertTimingMultiplier", 1.0))));
+                try {
+                    validateLayout(next.GetNamedObject(L"MusicCustomLayout"));
+                } catch (...) {
+                    next.SetNamedValue(L"MusicCustomLayout", defaultLayout());
+                }
+                try {
+                    curveOf(motion.TryLookup(L"Curve"));
+                } catch (...) {
+                    motion.SetNamedValue(L"Curve", nil());
+                }
+                auto spring = motion.GetNamedObject(L"Spring", Object{});
+                for (auto key : {L"Radius", L"Duration", L"CollapseDuration"})
+                    if (motion.HasKey(key)) {
+                        try {
+                            motion.GetNamedNumber(key);
+                        } catch (...) {
+                            motion.Remove(key);
+                        }
+                    }
+                for (auto key : {L"Stiffness", L"Damping", L"Mass"})
+                    if (spring.HasKey(key)) {
+                        try {
+                            spring.GetNamedNumber(key);
+                        } catch (...) {
+                            spring.Remove(key);
+                        }
+                    }
+            }
+        } catch (...) {
+            error = L"settings.json 重新加载失败，已保留当前运行时配置";
+            return false;
+        }
+    }
+
+    config = next;
+    invalidSettings = false;
+    error.clear();
+    i18n::setLanguage(i18n::wideToUtf8(field(config, L"Language", L"auto")));
+    localizeBuiltinWorkflows(config);
+    server.mediaPolicy.store(policyOf(config));
+
+    struct HotkeySpec {
+        HotkeySlot slot;
+        const wchar_t* settingKey;
+        const wchar_t* label;
+    };
+    static constexpr HotkeySpec kHotkeySpecs[] = {
+        {HotkeySlot::quickReminder, L"QuickReminderHotkey", L"快速提醒快捷键"},
+        {HotkeySlot::islandExpand, L"IslandExpandHotkey", L"展开/收起灵动岛快捷键"},
+        {HotkeySlot::islandToggleVisible, L"IslandToggleVisibleHotkey", L"显示/隐藏灵动岛快捷键"},
+        {HotkeySlot::islandCycle, L"IslandCycleHotkey", L"切换岛面活动快捷键"},
+    };
+    if (server.media && !testPipe()) {
+        for (const auto& spec : kHotkeySpecs) {
+            try {
+                binding.change(spec.slot, Shortcut::parse(field(config, spec.settingKey)));
+            } catch (const wchar_t* message) {
+                error = Text(spec.label) + L"：" + message;
+            }
+        }
+        try {
+            binding.change(HotkeySlot::clipboard, Shortcut::parse(field(config, L"ClipboardHotkey", L"Ctrl+Shift+V")));
+            clipboardHotkeyError.clear();
+        } catch (const wchar_t* message) {
+            clipboardHotkeyError = message;
+        }
+    }
+    applyClipboardPolicy();
+    refreshWidgetSources();
+    loadAiSessionConfig();
+    loadImAggregatorConfig();
+    hydrationDate = field(config, L"WaterDate");
+    hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
+
+    const auto nowTick = GetTickCount64();
+    resolveCenterFrontend(nowTick, true);
+    resolveSettingsDark(nowTick, true);
+    telemetry.updateConfig(buildTelemetryConfig());
+    telemetry.requestImmediateMetrics();
+    markSettingsChanged();
+    markWidgetsChanged();
+    return true;
 }
 
 Object Model::imAggregatorSnapshot() const {

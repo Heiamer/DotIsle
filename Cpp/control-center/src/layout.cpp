@@ -2924,6 +2924,97 @@ void buildSystemPage(
         }
     }
 
+    // 4.5 Full-Width Bento Card: Config Backup, Import/Export & Factory Reset (Step 4)
+    {
+        LayoutItem card{};
+        card.id = "card_system_backup";
+        card.kind = LayoutItemKind::BentoCard;
+        card.title = "配置备份与恢复";
+        card.subtitle = state.backupStatusMessage.empty()
+                            ? "版本化 JSON 快照 + SHA-256 校验 · 导入与恢复默认前自动生成回滚保护备份"
+                            : state.backupStatusMessage;
+        card.radius = theme.radii.bentoCard;
+        YGNodeRef col = yb.addBoundChild(contentCol, std::move(card));
+        YGNodeStyleSetFlexDirection(col, YGFlexDirectionColumn);
+        setPadding(col, 20.0f, 66.0f, 20.0f, 20.0f);
+        YGNodeStyleSetGap(col, YGGutterRow, 12.0f);
+
+        // Summary row: auto-backup count + latest backup timestamp
+        {
+            YGNodeRef summaryRow = yb.addChild(col);
+            YGNodeStyleSetFlexDirection(summaryRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+            YGNodeStyleSetGap(summaryRow, YGGutterAll, 12.0f);
+
+            auto addBackupStat = [&](std::string id, std::string title, std::string val, IconId icon) {
+                LayoutItem st{};
+                st.id = std::move(id);
+                st.kind = LayoutItemKind::StatusMiniCard;
+                st.title = std::move(title);
+                st.valueText = std::move(val);
+                st.icon = icon;
+                st.radius = theme.radii.innerTile;
+                YGNodeRef n = yb.addBoundChild(summaryRow, std::move(st));
+                YGNodeStyleSetHeight(n, 92.0f);
+                if (twoCol) {
+                    YGNodeStyleSetFlexGrow(n, 1.0f);
+                    YGNodeStyleSetFlexBasis(n, 0.0f);
+                }
+            };
+
+            addBackupStat("stat_backup_count", "自动保护备份", std::to_string(state.autoBackupCount) + " 份可用快照",
+                          IconId::Shield);
+            addBackupStat("stat_backup_latest", "最近备份时间",
+                          state.latestBackupTime.empty() ? "尚未生成备份" : state.latestBackupTime, IconId::Clock);
+        }
+
+        // Action buttons row
+        {
+            YGNodeRef btnRow = yb.addChild(col);
+            YGNodeStyleSetFlexDirection(btnRow, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(btnRow, YGWrapWrap);
+            YGNodeStyleSetGap(btnRow, YGGutterAll, 10.0f);
+
+            auto addBackupAction = [&](std::string id, std::string title, IconId icon, bool primary, bool danger,
+                                       bool interactive, float width) {
+                LayoutItem btn{};
+                btn.id = std::move(id);
+                btn.kind = LayoutItemKind::HeroActionButton;
+                btn.interactive = interactive;
+                btn.title = std::move(title);
+                btn.icon = icon;
+                btn.active = primary;
+                btn.danger = danger;
+                btn.radius = theme.radii.buttonPill;
+                YGNodeRef bn = yb.addBoundChild(btnRow, std::move(btn));
+                YGNodeStyleSetWidth(bn, width);
+                YGNodeStyleSetHeight(bn, 36.0f);
+            };
+
+            addBackupAction("btn_sys_backup_export", "导出配置备份", IconId::Download, true, false, true, 144.0f);
+            addBackupAction("btn_sys_backup_import", "导入配置", IconId::FolderOpen, false, false, true, 122.0f);
+            addBackupAction("btn_sys_backup_restore_latest", "恢复最近备份", IconId::RotateCcw, false, false,
+                            state.autoBackupCount > 0, 140.0f);
+            addBackupAction("btn_sys_factory_reset",
+                            state.confirmFactoryResetPending ? "确认恢复默认？" : "一键恢复默认", IconId::Trash,
+                            state.confirmFactoryResetPending, true, true,
+                            state.confirmFactoryResetPending ? 160.0f : 144.0f);
+
+            if (state.confirmFactoryResetPending) {
+                LayoutItem cancelChip{};
+                cancelChip.id = "btn_sys_factory_reset_cancel";
+                cancelChip.kind = LayoutItemKind::FilterChip;
+                cancelChip.interactive = true;
+                cancelChip.title = "取消重置";
+                cancelChip.active = false;
+                cancelChip.radius = 16.0f;
+                YGNodeRef cn = yb.addBoundChild(btnRow, std::move(cancelChip));
+                YGNodeStyleSetHeight(cn, 36.0f);
+                YGNodeStyleSetPadding(cn, YGEdgeHorizontal, 14.0f);
+                YGNodeStyleSetMinWidth(cn, 96.0f);
+            }
+        }
+    }
+
     // 5. Bottom Full-Width Bento Card: Global Hotkeys
     {
         LayoutItem card{};

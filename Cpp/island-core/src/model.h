@@ -88,6 +88,7 @@ private:
     ULONGLONG imFeedbackUntil = 0;
     void loadImAggregatorConfig();
     Object imAggregatorSnapshot() const;
+    bool reloadSettingsFromDisk();
     UpdaterService updater;
     struct Delivery {
         unsigned sequence;

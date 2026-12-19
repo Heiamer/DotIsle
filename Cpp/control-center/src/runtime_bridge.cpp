@@ -1,4 +1,5 @@
 #include "cc/runtime_bridge.h"
+#include "cc/config_backup.h"
 #include "cc/system_model.h"
 
 #include <algorithm>
@@ -15,6 +16,7 @@
 #endif
 #include <windows.h>
 
+#include <commdlg.h>
 #include <shellapi.h>
 #endif
 
@@ -245,6 +247,63 @@ bool launchStandaloneUpdaterImpl(const std::filesystem::path& exeDir, std::strin
     outMessage = "已离线启动更新程序 DotIsle.Updater.exe";
     return true;
 }
+
+std::wstring utf8ToWide(std::string_view utf8) {
+    if (utf8.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+    return out;
+}
+
+std::optional<std::filesystem::path> pickBackupSavePathImpl(const std::filesystem::path& defaultDir,
+                                                            const std::string& suggestedFilename, HWND hwnd) {
+    std::error_code ec;
+    if (!defaultDir.empty()) {
+        std::filesystem::create_directories(defaultDir, ec);
+    }
+    wchar_t fileBuf[4096]{};
+    const std::wstring initialName = utf8ToWide(suggestedFilename);
+    if (!initialName.empty() && initialName.size() < ARRAYSIZE(fileBuf)) {
+        std::copy(initialName.begin(), initialName.end(), fileBuf);
+    }
+    const std::wstring initDir = defaultDir.empty() ? std::wstring{} : defaultDir.wstring();
+
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = L"DotIsle 配置备份 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = static_cast<DWORD>(ARRAYSIZE(fileBuf));
+    ofn.lpstrInitialDir = initDir.empty() ? nullptr : initDir.c_str();
+    ofn.lpstrTitle = L"导出 DotIsle 配置备份";
+    ofn.lpstrDefExt = L"json";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&ofn)) {
+        return std::nullopt;
+    }
+    return std::filesystem::path(fileBuf);
+}
+
+std::optional<std::filesystem::path> pickBackupOpenPathImpl(const std::filesystem::path& defaultDir, HWND hwnd) {
+    wchar_t fileBuf[4096]{};
+    const std::wstring initDir = defaultDir.empty() ? std::wstring{} : defaultDir.wstring();
+
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = L"DotIsle 配置备份 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = static_cast<DWORD>(ARRAYSIZE(fileBuf));
+    ofn.lpstrInitialDir = initDir.empty() ? nullptr : initDir.c_str();
+    ofn.lpstrTitle = L"导入 DotIsle 配置备份或 settings.json";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) {
+        return std::nullopt;
+    }
+    return std::filesystem::path(fileBuf);
+}
 #endif
 
 } // namespace
@@ -391,6 +450,12 @@ PlatformOps makeNativePlatformOps(const std::filesystem::path& exeDir, void* win
     ops.writeAutoStart = [exeDir](bool enabled) { return writeWindowsAutoStartImpl(enabled, exeDir); };
     ops.readAutoStart = []() -> std::optional<bool> { return readWindowsAutoStartImpl(); };
     ops.launchUpdater = [exeDir](std::string& outMessage) { return launchStandaloneUpdaterImpl(exeDir, outMessage); };
+    ops.pickBackupSavePath = [hwnd](const std::filesystem::path& defaultDir, const std::string& suggestedFilename) {
+        return pickBackupSavePathImpl(defaultDir, suggestedFilename, hwnd);
+    };
+    ops.pickBackupOpenPath = [hwnd](const std::filesystem::path& defaultDir) {
+        return pickBackupOpenPathImpl(defaultDir, hwnd);
+    };
 #else
     (void)exeDir;
     (void)windowHandle;
@@ -400,6 +465,11 @@ PlatformOps makeNativePlatformOps(const std::filesystem::path& exeDir, void* win
     ops.launchUpdater = [](std::string& outMessage) {
         outMessage = "当前平台不支持启动 DotIsle.Updater.exe";
         return false;
+    };
+    ops.pickBackupSavePath = [](const std::filesystem::path&,
+                                const std::string&) -> std::optional<std::filesystem::path> { return std::nullopt; };
+    ops.pickBackupOpenPath = [](const std::filesystem::path&) -> std::optional<std::filesystem::path> {
+        return std::nullopt;
     };
 #endif
     return ops;
@@ -435,6 +505,58 @@ void RuntimeBridge::applyThemeFromSettings(bool notifyPlatform) {
     if (notifyPlatform && changed && ops_.onThemeChanged) {
         ops_.onThemeChanged();
     }
+}
+
+void RuntimeBridge::refreshBackupSummary() {
+    const auto dir = activeDataDir();
+    if (dir.empty()) {
+        state_.autoBackupCount = 0;
+        state_.latestBackupTime.clear();
+        state_.latestBackupName.clear();
+        return;
+    }
+    const auto entries = listBackups(dir);
+    int validCount = 0;
+    const BackupEntryInfo* latest = nullptr;
+    for (const auto& entry : entries) {
+        if (!entry.valid) continue;
+        ++validCount;
+        if (latest == nullptr) {
+            latest = &entry;
+        }
+    }
+    state_.autoBackupCount = validCount;
+    if (latest != nullptr) {
+        state_.latestBackupName = latest->filename;
+        state_.latestBackupTime = latest->exportedAt.empty() ? latest->filename : latest->exportedAt;
+    } else {
+        state_.latestBackupName.clear();
+        state_.latestBackupTime.clear();
+    }
+}
+
+void RuntimeBridge::notifyCoreSettingsReloaded(std::string_view onlineMessage, std::string_view offlineMessage) {
+    const IpcResponse resp = ipcSend_ ? ipcSend_("reloadSettings", JsonValue(nullptr))
+                                      : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
+    if (resp.success) {
+        state_.live.connected = true;
+        if (resp.payload.isObject() && resp.payload.find("settings") != nullptr) {
+            applyStateSnapshot(resp.payload, state_.live, state_.store);
+            applyThemeFromSettings(true);
+        }
+        state_.backupStatusMessage = std::string(onlineMessage);
+        state_.systemStatusBanner = state_.backupStatusMessage;
+        return;
+    }
+    if (resp.offline) {
+        state_.live.connected = false;
+        state_.backupStatusMessage = std::string(offlineMessage);
+        state_.systemStatusBanner = state_.backupStatusMessage;
+        return;
+    }
+    const std::string err = resp.error.empty() ? "通知灵动岛重载配置失败" : ("配置已落盘，但热重载失败：" + resp.error);
+    state_.backupStatusMessage = err;
+    state_.systemStatusBanner = err;
 }
 
 void RuntimeBridge::persistOffline(std::string_view contextNotice) {
@@ -506,8 +628,9 @@ void RuntimeBridge::bootstrap() {
         }
     }
 
-    // 4. Apply initial theme and configured start page.
+    // 4. Apply initial theme, backup summary, and configured start page.
     applyThemeFromSettings(true);
+    refreshBackupSummary();
     state_.activePage = resolveStartPageId(state_.store.settings().controlCenterStartPage);
 }
 
@@ -744,6 +867,92 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
 }
 
 void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValue& payload) {
+    if (command == "backupExport") {
+        const auto dir = activeDataDir();
+        std::optional<std::filesystem::path> targetPath;
+        if (payload.isObject()) {
+            if (const auto* p = payload.find("path"); p && p->isString() && !p->asString().empty()) {
+                targetPath = std::filesystem::path(p->asString());
+            }
+        }
+        if (!targetPath.has_value() && ops_.pickBackupSavePath) {
+            targetPath = ops_.pickBackupSavePath(backupDirectoryFor(dir), suggestBackupFilename());
+        }
+        if (!targetPath.has_value() || targetPath->empty()) {
+            state_.backupStatusMessage = "已取消导出配置备份";
+            state_.systemStatusBanner = state_.backupStatusMessage;
+            return;
+        }
+        const auto res = exportConfigBackup(dir, *targetPath, &state_.store, "manual");
+        refreshBackupSummary();
+        if (res.success) {
+            state_.backupStatusMessage = res.message;
+        } else {
+            state_.backupStatusMessage = "导出失败：" + res.error;
+        }
+        state_.systemStatusBanner = state_.backupStatusMessage;
+        return;
+    }
+    if (command == "backupImport") {
+        const auto dir = activeDataDir();
+        std::optional<std::filesystem::path> sourcePath;
+        if (payload.isObject()) {
+            if (const auto* p = payload.find("path"); p && p->isString() && !p->asString().empty()) {
+                sourcePath = std::filesystem::path(p->asString());
+            }
+        }
+        if (!sourcePath.has_value() && ops_.pickBackupOpenPath) {
+            sourcePath = ops_.pickBackupOpenPath(backupDirectoryFor(dir));
+        }
+        if (!sourcePath.has_value() || sourcePath->empty()) {
+            state_.backupStatusMessage = "已取消导入配置";
+            state_.systemStatusBanner = state_.backupStatusMessage;
+            return;
+        }
+        const auto res = importConfigBackup(dir, *sourcePath, state_.store);
+        refreshBackupSummary();
+        if (!res.success) {
+            state_.backupStatusMessage = "导入失败：" + res.error;
+            state_.systemStatusBanner = state_.backupStatusMessage;
+            return;
+        }
+        applyThemeFromSettings(true);
+        const std::string backupHint = res.backupPath.filename().string();
+        notifyCoreSettingsReloaded("已导入配置并通知灵动岛热重载生效（回滚备份：" + backupHint + "）",
+                                   "离线模式：已导入配置并原子落盘（回滚备份：" + backupHint + "）");
+        return;
+    }
+    if (command == "backupResetDefaults") {
+        const auto dir = activeDataDir();
+        const auto res = resetConfigToDefaults(dir, state_.store);
+        refreshBackupSummary();
+        if (!res.success) {
+            state_.backupStatusMessage = "恢复默认失败：" + res.error;
+            state_.systemStatusBanner = state_.backupStatusMessage;
+            return;
+        }
+        applyThemeFromSettings(true);
+        const std::string backupHint = res.backupPath.filename().string();
+        notifyCoreSettingsReloaded("已恢复出厂默认并通知灵动岛热重载生效（保护备份：" + backupHint + "）",
+                                   "离线模式：已恢复出厂默认并原子落盘（保护备份：" + backupHint + "）");
+        return;
+    }
+    if (command == "backupRestoreLatest") {
+        const auto dir = activeDataDir();
+        const auto res = restoreLatestBackup(dir, state_.store);
+        refreshBackupSummary();
+        if (!res.success) {
+            state_.backupStatusMessage = "恢复最近备份失败：" + res.error;
+            state_.systemStatusBanner = state_.backupStatusMessage;
+            return;
+        }
+        applyThemeFromSettings(true);
+        const std::string restoredName = res.restoredFromPath.filename().string();
+        notifyCoreSettingsReloaded("已恢复最近备份 " + restoredName + " 并热重载生效",
+                                   "离线模式：已恢复最近备份 " + restoredName + " 并原子落盘");
+        return;
+    }
+
     const IpcResponse resp =
         ipcSend_ ? ipcSend_(command, payload) : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
     if (resp.success) {
