@@ -1,6 +1,7 @@
 // 独立纯 C++23 点屿更新器（DotIsle.Updater.exe）：
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
+#include "uia_focus.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <d2d1.h>
@@ -58,7 +59,21 @@ struct AppCtx {
     HWND hwnd = nullptr;
     int winX = 0, winY = 0;
     UINT pxW = 448, pxH = 252;
+    island::a11y::SurfaceUiaHost uia;
 };
+
+LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* ctx = reinterpret_cast<AppCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (ctx) {
+        if (msg == WM_GETOBJECT) {
+            LRESULT uiaRes = 0;
+            if (ctx->uia.handleGetObject(hwnd, wp, lp, uiaRes)) return uiaRes;
+        } else if (msg == WM_DESTROY) {
+            ctx->uia.disconnect();
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
 
 ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius) {
     const float w = std::max(1.f, rect.right - rect.left);
@@ -904,7 +919,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ctx.winY = wa.top - static_cast<int>(std::lround(12.f * ctx.dpiScale));
 
     WNDCLASSW wc{};
-    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpfnWndProc = updaterWndProc;
     wc.hInstance = inst;
     wc.lpszClassName = L"DotIsle.UpdaterOverlay.v1";
     RegisterClassW(&wc);
@@ -918,6 +933,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         CoUninitialize();
         return 1;
     }
+    SetWindowLongPtrW(ctx.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&ctx));
+    ctx.uia.attach(ctx.hwnd);
 
     auto setUi = [&](std::wstring title, std::wstring sub, std::wstring val, float prog, bool failed = false) {
         std::scoped_lock lock(ctx.mu);
@@ -1072,6 +1089,64 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        {
+            UiState snapState;
+            {
+                std::scoped_lock lock(ctx.mu);
+                snapState = ctx.state;
+            }
+            island::a11y::A11yTreeSnapshot a11ySnap{};
+            a11ySnap.surface = island::a11y::SurfaceKind::UpdaterOverlay;
+            a11ySnap.rootName = L"点屿更新服务";
+            a11ySnap.rootRole = island::a11y::A11yRole::StatusBar;
+            a11ySnap.interactive = false;
+            a11ySnap.liveStatus = true;
+            a11ySnap.liveAssertive = snapState.failed;
+            a11ySnap.dpiScale = ctx.dpiScale;
+            a11ySnap.rootBounds = island::a11y::DipRect{kCardX, kCardY, kCardW, kCardH};
+
+            std::wstring combined = snapState.title;
+            if (!snapState.subtitle.empty()) {
+                if (!combined.empty()) combined += L"，";
+                combined += snapState.subtitle;
+            }
+            if (!snapState.value.empty()) {
+                if (!combined.empty()) combined += L"，";
+                combined += snapState.value;
+            }
+            a11ySnap.statusText = combined;
+
+            island::a11y::A11yNode statusNode{};
+            statusNode.id = L"updater_status";
+            statusNode.name = snapState.title.empty() ? L"更新状态" : snapState.title;
+            statusNode.value = combined;
+            statusNode.role = island::a11y::A11yRole::Text;
+            statusNode.patterns = island::a11y::kPatternValue;
+            statusNode.bounds = island::a11y::DipRect{kCardX + 18.f, kCardY + 18.f, kCardW - 36.f, 96.f};
+            statusNode.enabled = true;
+            statusNode.focusable = false;
+            a11ySnap.nodes.push_back(std::move(statusNode));
+
+            island::a11y::A11yNode progressNode{};
+            progressNode.id = L"updater_progress";
+            progressNode.name = L"更新进度";
+            progressNode.value = snapState.value.empty() ? L"进行中" : snapState.value;
+            progressNode.role = island::a11y::A11yRole::ProgressBar;
+            progressNode.patterns = island::a11y::kPatternRangeValue | island::a11y::kPatternValue;
+            progressNode.bounds = island::a11y::DipRect{kCardX + 24.f, kCardY + kCardH - 40.f, kCardW - 48.f, 16.f};
+            progressNode.enabled = true;
+            progressNode.focusable = false;
+            progressNode.valueReadOnly = true;
+            progressNode.rangeMin = 0.0;
+            progressNode.rangeMax = 100.0;
+            progressNode.rangeValue = snapState.progress >= 0.f
+                ? std::clamp(static_cast<double>(snapState.progress) * 100.0, 0.0, 100.0)
+                : 0.0;
+            a11ySnap.nodes.push_back(std::move(progressNode));
+
+            ctx.uia.syncSnapshot(std::move(a11ySnap));
+            ctx.uia.announce(combined, snapState.failed, L"DotIsleUpdaterStatus");
+        }
         if (wic && d2d && dw) {
             renderFrame(wic.Get(), d2d.Get(), dw.Get(), ctx, pixels);
             if (!pixels.empty()) presentLayered(ctx.hwnd, ctx.winX, ctx.winY, ctx.pxW, ctx.pxH, pixels);
@@ -1080,6 +1155,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
 
     if (worker.joinable()) worker.join();
+    ctx.uia.disconnect();
     dw.Reset();
     d2d.Reset();
     wic.Reset();

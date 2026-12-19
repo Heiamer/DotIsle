@@ -1,6 +1,7 @@
 // 现代化 Direct2D + DirectWrite 自绘免责声明弹窗：
 // 自适应系统深浅色、DWM 原生圆角、平滑滚动与分段排版，彻底取代传统 Win32 灰框文本框。
 #include "store.h"
+#include "uia_focus.h"
 #include <bcrypt.h>
 #include <d2d1.h>
 #include <dwmapi.h>
@@ -70,6 +71,94 @@ struct ConsentDialog {
     int hoverBtn = 0; // 1=close, 2=cancel, 3=accept
     int result = IDCANCEL;
     bool done = false;
+    a11y::SurfaceUiaHost uia;
+
+    static a11y::DipRect toDip(const D2D1_RECT_F& r) noexcept {
+        return a11y::DipRect{r.left, r.top, r.right - r.left, r.bottom - r.top};
+    }
+
+    void syncAccessibility() {
+        a11y::A11yTreeSnapshot snap{};
+        snap.surface = a11y::SurfaceKind::ConsentDialog;
+        snap.rootName = L"点屿 · 使用声明与免责条款";
+        snap.rootRole = a11y::A11yRole::Window;
+        snap.statusText = reachedBottom ? L"已阅读至底部，可以继续" : L"请向下滚动阅读至底部";
+        snap.interactive = true;
+        snap.rootBounds = a11y::DipRect{0.f, 0.f, kWidth, kHeight};
+        snap.dpiScale = dpiScale;
+
+        a11y::A11yNode doc{};
+        doc.id = L"disclaimer";
+        doc.name = L"使用声明与免责条款正文";
+        doc.helpText = L"使用上下方向键或翻页键滚动阅读条款";
+        doc.value = content;
+        doc.role = a11y::A11yRole::Document;
+        doc.patterns = a11y::kPatternValue | a11y::kPatternInvoke;
+        doc.bounds = toDip(bodyBox());
+        doc.cornerRadius = 16.f;
+        doc.enabled = true;
+        doc.focusable = true;
+        snap.nodes.push_back(std::move(doc));
+
+        a11y::A11yNode cancelBtn{};
+        cancelBtn.id = L"cancel";
+        cancelBtn.name = L"不同意并退出";
+        cancelBtn.role = a11y::A11yRole::Button;
+        cancelBtn.patterns = a11y::kPatternInvoke;
+        cancelBtn.bounds = toDip(cancelRect());
+        cancelBtn.cornerRadius = 18.f;
+        cancelBtn.enabled = true;
+        cancelBtn.focusable = true;
+        snap.nodes.push_back(std::move(cancelBtn));
+
+        a11y::A11yNode acceptBtn{};
+        acceptBtn.id = L"accept";
+        acceptBtn.name = L"同意并继续";
+        acceptBtn.helpText = reachedBottom ? L"同意条款并继续使用点屿" : L"请先滚动阅读条款至底部";
+        acceptBtn.role = a11y::A11yRole::Button;
+        acceptBtn.patterns = a11y::kPatternInvoke;
+        acceptBtn.bounds = toDip(acceptRect());
+        acceptBtn.cornerRadius = 18.f;
+        acceptBtn.enabled = reachedBottom;
+        acceptBtn.focusable = true;
+        snap.nodes.push_back(std::move(acceptBtn));
+
+        a11y::A11yNode closeBtn{};
+        closeBtn.id = L"close";
+        closeBtn.name = L"关闭";
+        closeBtn.role = a11y::A11yRole::Button;
+        closeBtn.patterns = a11y::kPatternInvoke;
+        closeBtn.bounds = toDip(closeRect());
+        closeBtn.cornerRadius = 8.f;
+        closeBtn.enabled = true;
+        closeBtn.focusable = true;
+        snap.nodes.push_back(std::move(closeBtn));
+
+        uia.syncSnapshot(std::move(snap));
+    }
+
+    bool activateControl(const std::wstring& id) {
+        if (id == L"close" || id == L"cancel") {
+            result = IDCANCEL;
+            done = true;
+            uia.disconnect();
+            if (hwnd) DestroyWindow(hwnd);
+            return true;
+        }
+        if (id == L"accept") {
+            if (!reachedBottom) return false;
+            result = IDOK;
+            done = true;
+            uia.disconnect();
+            if (hwnd) DestroyWindow(hwnd);
+            return true;
+        }
+        if (id == L"disclaimer") {
+            updateScroll(scrollY + 280.f);
+            return true;
+        }
+        return false;
+    }
 
     D2D1_RECT_F bodyBox() const {
         return D2D1::RectF(kPad, kHeaderH, kWidth - kPad, kHeight - kFooterH);
@@ -99,8 +188,13 @@ struct ConsentDialog {
     }
 
     void updateScroll(float next) {
+        const bool wasReached = reachedBottom;
         scrollY = std::clamp(next, 0.f, maxScroll);
         if (maxScroll <= 1.f || scrollY >= maxScroll - 6.f) reachedBottom = true;
+        if (reachedBottom != wasReached) {
+            syncAccessibility();
+            uia.announce(L"已阅读至底部，同意并继续按钮已可用", false, L"DotIsleConsentStatus");
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 
@@ -273,6 +367,11 @@ struct ConsentDialog {
         brush->SetColor(D2D1::ColorF(borderCol, 0.9f));
         rt->DrawRectangle(D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), brush.Get(), 1.f);
 
+        // 键盘焦点双色高对比度焦点环（WCAG 2.2 2.4.7）
+        if (auto focused = uia.state().focusedNode()) {
+            a11y::drawFocusRing(rt.Get(), brush.Get(), focused->bounds, focused->cornerRadius, a11y::querySystemFocusRingStyle());
+        }
+
         if (SUCCEEDED(rt->EndDraw())) {
             pixels.resize(static_cast<size_t>(bmpW) * bmpH * 4);
             WICRect wrc{0, 0, static_cast<INT>(bmpW), static_cast<INT>(bmpH)};
@@ -320,14 +419,57 @@ struct ConsentDialog {
             self->updateScroll(self->scrollY - static_cast<float>(delta) * 0.42f);
             return 0;
         }
-        case WM_KEYDOWN:
-            if (wp == VK_ESCAPE) { self->result = IDCANCEL; self->done = true; DestroyWindow(hwnd); return 0; }
+        case WM_GETOBJECT: {
+            LRESULT uiaRes = 0;
+            if (self->uia.handleGetObject(hwnd, wp, lp, uiaRes)) return uiaRes;
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        case WM_SETFOCUS:
+            self->syncAccessibility();
+            self->uia.state().enterFocusMode();
+            self->uia.notifyFocusChanged();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_KILLFOCUS:
+            self->uia.state().exitFocusMode();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_DESTROY:
+            self->uia.disconnect();
+            return 0;
+        case WM_KEYDOWN: {
+            if (wp == VK_ESCAPE) {
+                self->result = IDCANCEL;
+                self->done = true;
+                self->uia.disconnect();
+                DestroyWindow(hwnd);
+                return 0;
+            }
             if (wp == VK_DOWN) { self->updateScroll(self->scrollY + 48.f); return 0; }
             if (wp == VK_UP) { self->updateScroll(self->scrollY - 48.f); return 0; }
             if (wp == VK_NEXT) { self->updateScroll(self->scrollY + 280.f); return 0; }
             if (wp == VK_PRIOR) { self->updateScroll(self->scrollY - 280.f); return 0; }
+            if (wp == VK_HOME) { self->updateScroll(0.f); return 0; }
             if (wp == VK_END) { self->updateScroll(self->maxScroll); return 0; }
+            const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            const auto action = a11y::translateWin32Key(wp, shiftDown, false);
+            if (action == a11y::KeyAction::Tab || action == a11y::KeyAction::ShiftTab ||
+                action == a11y::KeyAction::Next || action == a11y::KeyAction::Prev) {
+                const auto res = self->uia.state().handleKey(action);
+                if (res.focusChanged) {
+                    self->uia.notifyFocusChanged();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+            if (action == a11y::KeyAction::Activate) {
+                if (auto focused = self->uia.state().focusedNode()) {
+                    self->activateControl(focused->id);
+                }
+                return 0;
+            }
             return 0;
+        }
         case WM_MOUSEMOVE: {
             float x = static_cast<float>(GET_X_LPARAM(lp)) / self->dpiScale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / self->dpiScale;
@@ -424,6 +566,24 @@ struct ConsentDialog {
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
+        uia.attach(hwnd);
+        uia.setCallbacks({
+            .onInvoke = [this](const std::wstring& id) { return activateControl(id); },
+            .onToggle = [this](const std::wstring& id) { return activateControl(id); },
+            .onSetRangeValue = {},
+            .onSetFocus = [this](const std::wstring&) {
+                if (hwnd) {
+                    SetFocus(hwnd);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                uia.notifyFocusChanged();
+                return true;
+            }
+        });
+        syncAccessibility();
+        SetFocus(hwnd);
+        uia.state().enterFocusMode(L"disclaimer");
+        uia.notifyFocusChanged();
         UpdateWindow(hwnd);
 
         MSG msg{};
@@ -431,6 +591,7 @@ struct ConsentDialog {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        uia.disconnect();
         // 退出前主动释放离屏位图与像素缓冲，避免主进程残留数 MB 一次性冷内存
         pixels.clear();
         pixels.shrink_to_fit();
