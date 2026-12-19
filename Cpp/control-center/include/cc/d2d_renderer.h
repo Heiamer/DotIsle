@@ -19,6 +19,7 @@
 
 #include "cc/layout.h"
 #include "cc/m3e_primitives.h"
+#include "cc/motion.h"
 #include "cc/render_cache.h"
 #include "cc/state.h"
 #include "cc/theme.h"
@@ -36,7 +37,8 @@ public:
 
     bool initialize(HWND hwnd, UINT width, UINT height, float dpi);
     bool resize(UINT width, UINT height, float dpi);
-    void render(const ControlCenterState& state, const LayoutTree& tree, const ThemeTokens& theme);
+    void render(const ControlCenterState& state, const LayoutTree& tree, const ThemeTokens& theme,
+                const CouiMotionEngine* motion = nullptr);
 
     // Reusable M3E Expressive primitive (12px round-cap circular progress ring with tabular numerals).
     void drawCircularProgressRing(const Rect& bounds, float progress, std::string_view valueText,
@@ -111,12 +113,15 @@ private:
     void drawSquircleStroke(const Rect& r, float radius, const Color& color, float width);
     void drawAsymmetricRoundedRectFilled(const Rect& r, const CornerRadii& corners, const Color& color);
     void drawAsymmetricRoundedRectStroke(const Rect& r, const CornerRadii& corners, const Color& color, float width);
-    void drawCheckmarkSwitch(const Rect& rowRect, bool checked, bool hovered, const ThemeTokens& theme);
-    void drawExpressiveSlider(const LayoutItem& item, bool hovered, bool focused, const ThemeTokens& theme);
-    void drawConnectedButtonGroup(const LayoutItem& item, bool hovered, bool pressed, const ThemeTokens& theme);
+    void drawCheckmarkSwitch(const Rect& rowRect, bool checked, bool hovered, const ThemeTokens& theme,
+                             const CouiSwitchMotion* swMotion = nullptr);
+    void drawExpressiveSlider(const LayoutItem& item, bool hovered, bool focused, const ThemeTokens& theme,
+                              const CouiSeekBarMotion* sbMotion = nullptr);
+    void drawConnectedButtonGroup(const LayoutItem& item, bool hovered, bool pressed, float pressOverlayAlpha,
+                                  float animatedIndex, const ThemeTokens& theme);
     void drawSplitButton(const LayoutItem& item, bool hovered, bool pressed, const ThemeTokens& theme);
     void drawSegmentedListTileBg(const Rect& r, SegmentPosition pos, bool active, bool hovered, bool pressed,
-                                 bool danger, const ThemeTokens& theme);
+                                 float pressOverlayAlpha, bool danger, const ThemeTokens& theme);
     void drawCouiRowDivider(const Rect& r, SegmentPosition pos, const ThemeTokens& theme);
     void drawFocusRing(const Rect& r, float radius, const ThemeTokens& theme);
     void drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated);

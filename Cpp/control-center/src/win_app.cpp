@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -311,11 +312,54 @@ bool WinApp::syncSystemAccessibility() {
     return hcChanged || scaleChanged;
 }
 
-void WinApp::redraw() {
+UINT WinApp::queryRefreshIntervalMs() const {
+    DWM_TIMING_INFO timing{};
+    timing.cbSize = sizeof(timing);
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) && timing.rateRefresh.uiDenominator > 0 &&
+        timing.rateRefresh.uiNumerator > 0) {
+        const double hz =
+            static_cast<double>(timing.rateRefresh.uiNumerator) / static_cast<double>(timing.rateRefresh.uiDenominator);
+        if (hz >= 30.0 && hz <= 480.0) {
+            const double targetHz = std::clamp(hz, 60.0, 120.0);
+            return static_cast<UINT>(std::clamp(static_cast<int>(std::lround(1000.0 / targetHz)), 8, 16));
+        }
+    }
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 30 &&
+        dm.dmDisplayFrequency <= 480) {
+        const double targetHz = std::clamp(static_cast<double>(dm.dmDisplayFrequency), 60.0, 120.0);
+        return static_cast<UINT>(std::clamp(static_cast<int>(std::lround(1000.0 / targetHz)), 8, 16));
+    }
+    return 16;
+}
+
+void WinApp::syncAnimationLoop() {
+    if (!hwnd_ || !IsWindow(hwnd_) || !controller_) return;
+    const bool needAnim = controller_->hasActiveAnimations();
+    if (needAnim && !animTimerActive_) {
+        animIntervalMs_ = queryRefreshIntervalMs();
+        lastAnimTick_ = std::chrono::steady_clock::now();
+        SetTimer(hwnd_, kAnimTimerId, animIntervalMs_, nullptr);
+        animTimerActive_ = true;
+    } else if (!needAnim && animTimerActive_) {
+        KillTimer(hwnd_, kAnimTimerId);
+        animTimerActive_ = false;
+    }
+}
+
+void WinApp::redrawFrame(bool syncUia) {
     const auto& tree = controller_->cachedLayout();
     const auto& theme = controller_->cachedTheme();
-    renderer_.render(state_, tree, theme);
-    syncAccessibility();
+    renderer_.render(state_, tree, theme, &controller_->motionEngine());
+    if (syncUia) {
+        syncAccessibility();
+    }
+}
+
+void WinApp::redraw() {
+    redrawFrame(true);
+    syncAnimationLoop();
 }
 
 int WinApp::run(HINSTANCE instance, int showCmd) {
@@ -528,8 +572,15 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_TIMER:
-        if (wParam == 1 && asyncWorker_) {
+        if (wParam == kPollTimerId && asyncWorker_) {
             asyncWorker_->requestPoll(false);
+        } else if (wParam == kAnimTimerId && controller_) {
+            const auto now = std::chrono::steady_clock::now();
+            const float dt = std::clamp(std::chrono::duration<float>(now - lastAnimTick_).count(), 0.001f, 0.05f);
+            lastAnimTick_ = now;
+            (void)controller_->tickAnimations(dt);
+            redrawFrame(false);
+            syncAnimationLoop();
         }
         return 0;
     case kMsgStateReady: {
@@ -589,7 +640,11 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_DESTROY:
-        KillTimer(hwnd_, 1);
+        KillTimer(hwnd_, kPollTimerId);
+        if (animTimerActive_) {
+            KillTimer(hwnd_, kAnimTimerId);
+            animTimerActive_ = false;
+        }
         uiaHost_.disconnect();
         atomicHwnd_.store(nullptr, std::memory_order_release);
         if (asyncWorker_) {

@@ -104,13 +104,15 @@ struct CornerRadii {
     return CornerRadii{innerR, innerR, innerR, innerR};
 }
 
-// Native ColorOS 17 CouiSwitch: 44x24px capsule track + 18px pure white circular thumb, no checkmark, no outer halo.
+// Native ColorOS 17 CouiSwitch: 44x24px capsule track + 18px pure white circular thumb (stretches up to 1.3x mid-travel).
 struct CouiSwitchGeometry {
     Rect track{};
     float trackRadius = 12.0f;
     float thumbCenterX = 0.0f;
     float thumbCenterY = 0.0f;
     float thumbRadius = 9.0f;
+    float thumbWidthScale = 1.0f;
+    Rect thumbRect{};
     float progress = 0.0f;
     Rect checkmarkRect{};
     bool drawCheckmark = false;
@@ -120,7 +122,8 @@ using CheckmarkSwitchGeometry = CouiSwitchGeometry;
 
 [[nodiscard]] inline CouiSwitchGeometry computeCouiSwitchGeometry(const Rect& rowRect, bool checked,
                                                                   bool hovered = false, float rightMargin = 16.0f,
-                                                                  float animatedProgress = -1.0f) noexcept {
+                                                                  float animatedProgress = -1.0f,
+                                                                  float thumbWidthScale = 1.0f) noexcept {
     (void)hovered;
     CouiSwitchGeometry g{};
     constexpr float swW = kCouiSwitchWidth;
@@ -130,9 +133,14 @@ using CheckmarkSwitchGeometry = CouiSwitchGeometry;
     g.thumbRadius = kCouiSwitchThumbDiameter * 0.5f; // 9.0px radius = 18.0px diameter
     g.thumbCenterY = g.track.y + swH * 0.5f;
     g.progress = (animatedProgress >= 0.0f) ? std::clamp(animatedProgress, 0.0f, 1.0f) : (checked ? 1.0f : 0.0f);
-    const float offCenterX = g.track.x + g.trackRadius;
-    const float onCenterX = g.track.right() - g.trackRadius;
-    g.thumbCenterX = offCenterX + (onCenterX - offCenterX) * g.progress;
+    g.thumbWidthScale = std::clamp(thumbWidthScale, 1.0f, 1.35f);
+    const float thumbW = kCouiSwitchThumbDiameter * g.thumbWidthScale;
+    const float pad = (swH - kCouiSwitchThumbDiameter) * 0.5f; // 3.0px
+    const float minCenterX = g.track.x + pad + thumbW * 0.5f;
+    const float maxCenterX = g.track.right() - pad - thumbW * 0.5f;
+    g.thumbCenterX = minCenterX + (maxCenterX - minCenterX) * g.progress;
+    g.thumbRect =
+        Rect{g.thumbCenterX - thumbW * 0.5f, g.thumbCenterY - g.thumbRadius, thumbW, kCouiSwitchThumbDiameter};
     g.drawCheckmark = false;
     return g;
 }

@@ -2,6 +2,7 @@
 
 #include "cc/json.h"
 #include "cc/layout.h"
+#include "cc/motion.h"
 #include "cc/state.h"
 
 #include <chrono>
@@ -69,6 +70,11 @@ public:
     void setViewport(float width, float height);
     bool setHighContrast(bool enabled);
     bool setTextScaleFactor(float scale);
+
+    // ColorOS 17 (COUI) physical motion engine lifecycle
+    bool tickAnimations(float dt);
+    [[nodiscard]] bool hasActiveAnimations() const noexcept;
+    [[nodiscard]] const CouiMotionEngine& motionEngine() const noexcept { return motion_; }
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -169,6 +175,7 @@ private:
     mutable LayoutSignature cachedSignature_{};
     mutable bool layoutDirty_ = true;
     mutable std::uint64_t layoutBuildCount_ = 0;
+    mutable CouiMotionEngine motion_{};
 
     bool deferringSliderDrag_ = false;
     std::chrono::milliseconds sliderDragThrottle_{50};

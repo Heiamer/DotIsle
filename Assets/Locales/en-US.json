@@ -611,7 +611,7 @@
   "cc.swatch.mint": "Mint Isle",
   "cc.swatch.rose": "Sakura Rose",
   "cc.swatch.slate": "Titanium Slate",
-  "cc.sys.action.check_update": "Check Updates",
+  "cc.sys.action.check_update": "Check for Updates",
   "cc.sys.action.open_data": "Open Data Folder",
   "cc.sys.action.reload_island": "Reload Island",
   "cc.sys.alert_autodismiss": "Auto-Dismiss Alerts",

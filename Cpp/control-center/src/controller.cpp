@@ -142,6 +142,16 @@ void Controller::ensureLayout() const {
     cachedSignature_ = sig;
     layoutDirty_ = false;
     ++layoutBuildCount_;
+    motion_.syncFromLayout(cachedLayout_, state_);
+}
+
+bool Controller::tickAnimations(float dt) {
+    ensureLayout();
+    return motion_.tick(dt);
+}
+
+bool Controller::hasActiveAnimations() const noexcept {
+    return motion_.hasActiveAnimations();
 }
 
 LayoutTree Controller::layout() const {
@@ -2214,6 +2224,7 @@ bool Controller::onPointerMove(float x, float y) {
             if (changed) {
                 layoutDirty_ = true;
                 flushPendingDragEmissions(false);
+                (void)cachedLayout();
             }
             return changed;
         }
@@ -2222,6 +2233,7 @@ bool Controller::onPointerMove(float x, float y) {
     const std::string nextHover = hit ? hit->id : std::string{};
     if (nextHover != state_.hoveredId) {
         state_.hoveredId = nextHover;
+        motion_.syncFromLayout(tree, state_);
         return true;
     }
     return false;
@@ -2232,38 +2244,50 @@ bool Controller::onPointerDown(float x, float y) {
     const auto* hit = hitTest(tree, x, y);
     if (!hit) {
         const bool hadFocus = !state_.focusedId.empty();
+        if (!state_.pressedId.empty()) {
+            motion_.onPointerUp(state_.pressedId);
+        }
         state_.pressedId.clear();
         if (isTextInputFocused()) {
             state_.focusedId.clear();
             layoutDirty_ = true;
+            motion_.syncFromLayout(tree, state_);
             return true;
         }
         return hadFocus && false;
     }
     const bool focusChanged = (state_.focusedId != hit->id);
-    state_.pressedId = hit->id;
-    state_.focusedId = hit->id;
-    if (hit->kind == LayoutItemKind::TextInput) {
-        if (auto* inp = resolveTextInput(hit->id)) {
+    const LayoutItem hitCopy = *hit;
+    state_.pressedId = hitCopy.id;
+    state_.focusedId = hitCopy.id;
+    motion_.onPointerDown(hitCopy);
+    if (hitCopy.kind == LayoutItemKind::TextInput) {
+        if (auto* inp = resolveTextInput(hitCopy.id)) {
             inp->selectAll = false;
             inp->moveEnd();
         }
         if (focusChanged) {
             layoutDirty_ = true;
         }
+        motion_.syncFromLayout(tree, state_);
         return true;
     }
-    if (hit->kind == LayoutItemKind::ThickSlider) {
-        const LayoutItem sliderCopy = *hit;
-        state_.draggingSliderId = sliderCopy.id;
+    if (hitCopy.kind == LayoutItemKind::ThickSlider) {
+        state_.draggingSliderId = hitCopy.id;
         lastDragFlushAt_ = Clock::now();
         deferringSliderDrag_ = true;
-        const bool changed = updateSliderFromX(sliderCopy, x);
+        const bool changed = updateSliderFromX(hitCopy, x);
         deferringSliderDrag_ = false;
         if (changed) {
             layoutDirty_ = true;
+            (void)cachedLayout();
+        } else {
+            motion_.syncFromLayout(tree, state_);
         }
         return changed;
+    }
+    if (focusChanged) {
+        motion_.syncFromLayout(tree, state_);
     }
     return true;
 }
@@ -2279,23 +2303,34 @@ bool Controller::onPointerUp(float x, float y) {
             changed = updateSliderFromX(sliderCopy, x);
             deferringSliderDrag_ = false;
         }
+        const std::string prevPressed = state_.pressedId;
         state_.draggingSliderId.clear();
         state_.pressedId.clear();
+        motion_.onPointerUp(prevPressed);
         flushPendingDragEmissions(true);
         if (changed) {
             layoutDirty_ = true;
+            (void)cachedLayout();
+        } else {
+            motion_.syncFromLayout(tree, state_);
         }
         return changed || true;
     }
     const std::string pressed = state_.pressedId;
     state_.pressedId.clear();
     if (pressed.empty()) return false;
+    motion_.onPointerUp(pressed);
     const auto* hit = hitTest(tree, x, y);
     if (hit && hit->id == pressed) {
         const LayoutItem hitCopy = *hit;
+        const PageId prevPage = state_.activePage;
         const bool activated = activateItem(hitCopy, x);
+        if (state_.activePage != prevPage) {
+            motion_.onPageChanged(prevPage, state_.activePage);
+        }
         if (activated) {
             layoutDirty_ = true;
+            (void)cachedLayout();
         }
         return activated;
     }
@@ -2305,13 +2340,24 @@ bool Controller::onPointerUp(float x, float y) {
 bool Controller::onWheel(float deltaY) {
     const auto& tree = cachedLayout();
     const float prev = state_.scrollOffsetY;
-    state_.scrollOffsetY += deltaY;
+    const float rawTarget = state_.scrollOffsetY + deltaY;
+    state_.scrollOffsetY = rawTarget;
     clampScroll(tree);
+    float residual = 0.0f;
+    if (rawTarget < 0.0f) {
+        residual = rawTarget;
+    } else if (rawTarget > state_.maxScrollY) {
+        residual = rawTarget - state_.maxScrollY;
+    }
+    if (std::abs(residual) > 0.01f) {
+        const float visibleH = (tree.contentViewportRect.h > 1.0f) ? tree.contentViewportRect.h : tree.viewportHeight;
+        motion_.onWheelOverscroll(residual, visibleH);
+    }
     const bool changed = std::abs(state_.scrollOffsetY - prev) > 0.01f;
     if (changed) {
         layoutDirty_ = true;
     }
-    return changed;
+    return changed || (std::abs(residual) > 0.01f);
 }
 
 bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
@@ -2534,7 +2580,11 @@ bool Controller::submitSearchJump() {
     const std::string loc = i18n::resolveLocale(state_.store.settings().language);
     const auto results = searchSettingsCatalog(state_.searchInput.value, loc, 1);
     if (results.empty()) return false;
+    const PageId prevPage = state_.activePage;
     state_.activePage = results.front().page;
+    if (state_.activePage != prevPage) {
+        motion_.onPageChanged(prevPage, state_.activePage);
+    }
     state_.islandSubTab = 0;
     state_.highlightedCardId = results.front().targetCardId;
     state_.scrollOffsetY = 0.0f;
@@ -2738,6 +2788,7 @@ bool Controller::onKeyDown(KeyCode key, bool reverse) {
 
     if (key == KeyCode::Enter || key == KeyCode::Space) {
         bool changed = false;
+        const PageId prevPage = state_.activePage;
         if (currentCopy.id == "theme_switcher") {
             const bool toDark = (state_.themeMode == ThemeMode::Light);
             changed = activateItem(currentCopy, toDark ? currentCopy.rect.right() - 2.0f : currentCopy.rect.x + 2.0f);
@@ -2750,7 +2801,13 @@ bool Controller::onKeyDown(KeyCode key, bool reverse) {
         } else {
             changed = activateItem(currentCopy, currentCopy.rect.x + currentCopy.rect.w * 0.5f);
         }
-        if (changed) layoutDirty_ = true;
+        if (state_.activePage != prevPage) {
+            motion_.onPageChanged(prevPage, state_.activePage);
+        }
+        if (changed) {
+            layoutDirty_ = true;
+            (void)cachedLayout();
+        }
         return changed;
     }
 
