@@ -4,6 +4,12 @@
 #include <cstdlib>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 
@@ -31,10 +37,24 @@ std::string readEnvPipeOverride() {
 
 } // namespace
 
+bool isValidPipeName(std::string_view pipeName) noexcept {
+    if (pipeName.empty() || pipeName.size() > kMaxPipeNameLength) return false;
+    if (pipeName == ".") return false;
+    if (pipeName.find("..") != std::string_view::npos) return false;
+    for (char ch : pipeName) {
+        const auto uc = static_cast<unsigned char>(ch);
+        if (uc <= 0x20 || uc >= 0x7f) return false;
+        if (ch == '\\' || ch == '/') return false;
+    }
+    return true;
+}
+
 std::string resolvePipeName(std::string_view envOverride) {
-    if (!envOverride.empty()) return std::string(envOverride);
+    if (!envOverride.empty()) {
+        return isValidPipeName(envOverride) ? std::string(envOverride) : std::string(kDefaultSettingsPipeName);
+    }
     const auto env = readEnvPipeOverride();
-    if (!env.empty()) return env;
+    if (!env.empty() && isValidPipeName(env)) return env;
     return std::string(kDefaultSettingsPipeName);
 }
 
@@ -531,8 +551,7 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
     }
 }
 
-IpcClient::IpcClient(std::string pipeName)
-    : pipeName_(pipeName.empty() ? resolvePipeName() : std::move(pipeName)) {}
+IpcClient::IpcClient(std::string pipeName) : pipeName_(resolvePipeName(pipeName)) {}
 
 IpcResponse IpcClient::sendCommand(std::string_view command, const JsonValue& value) const {
 #ifdef _WIN32
@@ -559,7 +578,7 @@ IpcResponse IpcClient::sendCommand(std::string_view command, const JsonValue& va
             0,
             nullptr,
             OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
             nullptr);
         if (pipe == INVALID_HANDLE_VALUE) {
             continue;

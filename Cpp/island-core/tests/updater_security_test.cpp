@@ -1,8 +1,10 @@
 // Unit tests for OTA transport security, host allowlist, redirect safety, and manifest signature verification.
 // Compiles both under MSVC (Windows CTest with live BCrypt ECDSA P-256 verification) and
 // cross-platform C++23 compilers for policy/parser verification.
+#include "pipe_name.h"
 #include "updater_security.h"
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -218,6 +220,164 @@ void testQuoteWindowsArgAndRoundTrip() {
     }
 }
 
+class ScopedEnvVar {
+public:
+    ScopedEnvVar(const char* name, const char* value) : name_(name) {
+#ifdef _WIN32
+        wname_ = asciiToWide(name);
+        wchar_t buf[512]{};
+        const DWORD len = GetEnvironmentVariableW(wname_.c_str(), buf, ARRAYSIZE(buf));
+        if (len > 0 && len < ARRAYSIZE(buf)) {
+            hadOld_ = true;
+            oldValueW_.assign(buf, len);
+        }
+        const std::wstring wval = asciiToWide(value);
+        SetEnvironmentVariableW(wname_.c_str(), wval.c_str());
+#else
+        if (const char* prev = std::getenv(name)) {
+            hadOld_ = true;
+            oldValue_ = prev;
+        }
+        setenv(name, value, 1);
+#endif
+    }
+
+    ~ScopedEnvVar() {
+#ifdef _WIN32
+        SetEnvironmentVariableW(wname_.c_str(), hadOld_ ? oldValueW_.c_str() : nullptr);
+#else
+        if (hadOld_) {
+            setenv(name_.c_str(), oldValue_.c_str(), 1);
+        } else {
+            unsetenv(name_.c_str());
+        }
+#endif
+    }
+
+    ScopedEnvVar(const ScopedEnvVar&) = delete;
+    ScopedEnvVar& operator=(const ScopedEnvVar&) = delete;
+
+private:
+    std::string name_;
+    bool hadOld_ = false;
+#ifdef _WIN32
+    std::wstring wname_;
+    std::wstring oldValueW_;
+#else
+    std::string oldValue_;
+#endif
+};
+
+void testCompileTimeTestHookGating(const std::string& sampleManifest, const std::string& nextHex,
+                                   const std::string& sigNext) {
+    (void)sampleManifest;
+    (void)sigNext;
+    const std::wstring nextHexW = asciiToWide(nextHex);
+
+    // Explicitly setting hooksEnabled=false must always ignore overrides even when testPipeActive=true.
+    {
+        const auto disabled = resolveTestUpdateOverrides(true, L"http://127.0.0.1:18080/releases", nextHexW, false);
+        CHECK(disabled.endpoint.empty(), "11. hooksEnabled=false ignores test endpoint");
+        CHECK(disabled.publicKeyHex.empty(), "11. hooksEnabled=false ignores test pubkey");
+        CHECK(!disabled.allowLocalTestHttp, "11. hooksEnabled=false keeps allowLocalTestHttp false");
+    }
+
+    // Explicitly setting hooksEnabled=true honors loopback endpoint + pubkey only when testPipeActive=true.
+    {
+        const auto enabled = resolveTestUpdateOverrides(true, L"http://127.0.0.1:18080/releases", nextHexW, true);
+        CHECK(enabled.endpoint == L"http://127.0.0.1:18080/releases",
+              "11. hooksEnabled=true accepts loopback endpoint");
+        CHECK(enabled.publicKeyHex == nextHex, "11. hooksEnabled=true accepts test pubkey");
+        CHECK(enabled.allowLocalTestHttp, "11. hooksEnabled=true enables local test HTTP");
+
+        const auto noPipe = resolveTestUpdateOverrides(false, L"http://127.0.0.1:18080/releases", nextHexW, true);
+        CHECK(noPipe.endpoint.empty() && noPipe.publicKeyHex.empty() && !noPipe.allowLocalTestHttp,
+              "11. hooksEnabled=true still requires testPipeActive");
+
+        const auto nonLoopback = resolveTestUpdateOverrides(true, L"http://evil.example:8080/releases", nextHexW, true);
+        CHECK(nonLoopback.endpoint.empty() && !nonLoopback.allowLocalTestHttp,
+              "11. hooksEnabled=true rejects non-loopback HTTP endpoint");
+    }
+
+    // Verify process-environment gating under the active compile-time DOTISLE_ENABLE_TEST_HOOKS setting.
+    {
+        ScopedEnvVar guardPipe("LYRICISLAND_TEST_PIPE", "LyricIsland.Settings.test.security.1");
+        ScopedEnvVar guardEndpoint("DOTISLE_TEST_UPDATE_ENDPOINT", "http://127.0.0.1:18080/releases");
+        ScopedEnvVar guardPubKey("DOTISLE_TEST_UPDATE_PUBKEY", nextHex.c_str());
+
+        const auto envOverrides = resolveTestUpdateOverridesFromEnv();
+#if defined(DOTISLE_ENABLE_TEST_HOOKS) && DOTISLE_ENABLE_TEST_HOOKS
+        CHECK(kTestHooksEnabled, "11. kTestHooksEnabled is true when DOTISLE_ENABLE_TEST_HOOKS=1");
+        CHECK(envOverrides.endpoint == L"http://127.0.0.1:18080/releases",
+              "11. test build accepts DOTISLE_TEST_UPDATE_ENDPOINT");
+        CHECK(envOverrides.publicKeyHex == nextHex, "11. test build accepts DOTISLE_TEST_UPDATE_PUBKEY");
+        CHECK(envOverrides.allowLocalTestHttp, "11. test build allows loopback HTTP");
+#else
+        CHECK(!kTestHooksEnabled, "11. kTestHooksEnabled is false in production Release builds");
+        CHECK(envOverrides.endpoint.empty(), "11. production build ignores DOTISLE_TEST_UPDATE_ENDPOINT");
+        CHECK(envOverrides.publicKeyHex.empty(), "11. production build ignores DOTISLE_TEST_UPDATE_PUBKEY");
+        CHECK(!envOverrides.allowLocalTestHttp, "11. production build keeps allowLocalTestHttp false");
+        CHECK(!isAllowedUpdateUrl(L"http://127.0.0.1:18080/releases", envOverrides.allowLocalTestHttp),
+              "11. production build does not bypass HTTPS allowlist");
+        const auto keys =
+            selectVerificationKeys("dotisle-ota-2026-primary", kPinnedManifestKeys, envOverrides.publicKeyHex);
+        CHECK(keys.size() == 1 && keys[0].keyId == "dotisle-ota-2026-primary",
+              "11. production build does not override pinned public key");
+#ifdef _WIN32
+        CHECK(!verifyManifestSignature(sampleManifest, sigNext, envOverrides.publicKeyHex),
+              "11. production build rejects signature from env-supplied test key");
+#endif
+#endif
+    }
+}
+
+void testPipeNameValidation() {
+    CHECK(island::isValidPipeName(island::kDefaultSettingsPipeName), "12. default pipe name is valid");
+    CHECK(island::isValidPipeName(L"LyricIsland.Settings.test.42"), "12. numeric test pipe name is valid");
+    CHECK(island::isValidPipeName(L"LyricIsland.Settings.test.cpp.12345"), "12. cpp test pipe name is valid");
+    CHECK(island::isValidPipeName(L"LyricIsland.Settings.test_a-b.9"), "12. underscore and hyphen valid");
+
+    const std::wstring maxLen(island::kMaxPipeNameLength, L'a');
+    const std::wstring overLen(island::kMaxPipeNameLength + 1, L'a');
+    CHECK(island::isValidPipeName(maxLen), "12. exact max length pipe name is valid");
+    CHECK(!island::isValidPipeName(overLen), "12. overlong pipe name rejected");
+
+    CHECK(!island::isValidPipeName(L""), "12. empty pipe name rejected");
+    CHECK(!island::isValidPipeName(L"."), "12. single dot pipe name rejected");
+    CHECK(!island::isValidPipeName(L".."), "12. double dot pipe name rejected");
+    CHECK(!island::isValidPipeName(L"LyricIsland..evil"), "12. embedded double dot rejected");
+    CHECK(!island::isValidPipeName(L"foo\\bar"), "12. backslash rejected");
+    CHECK(!island::isValidPipeName(L"foo/bar"), "12. forward slash rejected");
+    CHECK(!island::isValidPipeName(L"..\\evil"), "12. backslash traversal rejected");
+    CHECK(!island::isValidPipeName(L"../evil"), "12. forward slash traversal rejected");
+    CHECK(!island::isValidPipeName(L"pipe with space"), "12. space rejected");
+    CHECK(!island::isValidPipeName(L"pipe\tname"), "12. tab control char rejected");
+    CHECK(!island::isValidPipeName(L"pipe\nname"), "12. newline control char rejected");
+    CHECK(!island::isValidPipeName(L"pipe\rname"), "12. carriage return control char rejected");
+    CHECK(!island::isValidPipeName(L"pipe\x1fname"), "12. low ASCII control char rejected");
+    CHECK(!island::isValidPipeName(L"pipe\x7fname"), "12. DEL control char rejected");
+    CHECK(!island::isValidPipeName(L"管道名"), "12. non-ASCII pipe name rejected");
+
+    const std::wstring withNul(L"pipe\0evil", 9);
+    CHECK(!island::isValidPipeName(withNul), "12. embedded NUL rejected");
+
+    CHECK(island::resolvePipeName(L"LyricIsland.Settings.test.99") == L"LyricIsland.Settings.test.99",
+          "12. resolvePipeName keeps valid override");
+    CHECK(island::resolvePipeName(L"") == island::kDefaultSettingsPipeName, "12. resolvePipeName falls back on empty");
+    CHECK(island::resolvePipeName(L"..\\evil") == island::kDefaultSettingsPipeName,
+          "12. resolvePipeName falls back on backslash traversal");
+    CHECK(island::resolvePipeName(L"foo/bar") == island::kDefaultSettingsPipeName,
+          "12. resolvePipeName falls back on forward slash");
+    CHECK(island::resolvePipeName(L"a..b") == island::kDefaultSettingsPipeName,
+          "12. resolvePipeName falls back on double dot");
+    CHECK(island::resolvePipeName(L"bad\npipe") == island::kDefaultSettingsPipeName,
+          "12. resolvePipeName falls back on control char");
+    CHECK(island::resolvePipeName(overLen) == island::kDefaultSettingsPipeName,
+          "12. resolvePipeName falls back on overlong name");
+    CHECK(island::resolvePipeName(L"../evil", L"LyricIsland.Settings.test.cpp.7") == L"LyricIsland.Settings.test.cpp.7",
+          "12. resolvePipeName falls back to custom default when valid");
+}
+
 } // namespace
 
 int main() {
@@ -414,11 +574,13 @@ int main() {
     }
 #endif
 
-    // 8-10. Version tag allowlist, direct-child path containment, and Windows argument escaping
+    // 8-12. Version tag allowlist, path containment, arg escaping, compile-time test-hook gating, and pipe validation
     testValidVersionTags();
     testInvalidVersionTags();
     testDirectChildPathContainment();
     testQuoteWindowsArgAndRoundTrip();
+    testCompileTimeTestHookGating(sampleManifest, nextHex, sigNext);
+    testPipeNameValidation();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "updater_security_test FAILED (%d failures)\n", g_failures);
