@@ -559,6 +559,8 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 		Label(label).FocusRing(false)
 	btn, down := knob.PressedButton()
 	pressed := down && btn == 0
+	frac := st.frac
+	prev, hadPrev := st.prev, st.hadPrev
 	if pressed {
 		st.held = true
 		st.commit = fracOf(value)
@@ -570,25 +572,23 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 		}
 		st.commit = clamp01(st.frac)
 		st.saw = true
+	} else if hadPrev && frac != prev && knob.Focused() && onCommit != nil {
+		onCommit(minV + clamp01(frac)*(maxV-minV))
+		st.commit = clamp01(frac)
+		st.saw = true
 	} else {
 		if !st.saw || st.commit != fracOf(value) {
 			st.commit = fracOf(value)
 			st.saw = true
-			st.frac = fracOf(value)
+			if !hadPrev || frac == prev {
+				st.frac = fracOf(value)
+			}
 		}
 	}
 	st.prev = st.frac
 	st.hadPrev = true
 	knob.Children(func() {
-		trackY := (h - 4) / 2
-		ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(4).Radius(2).Background(Col(t.inset)).IgnoreInput(true)
-		ui.Box(c).Absolute().Left(0).Top(trackY).Width(w * float32(st.frac)).Height(4).Radius(2).Background(Col(t.blue)).IgnoreInput(true)
-		kx := float32(st.frac) * (w - 18)
-		knobDot := ui.Box(c).Absolute().Left(kx).Top((h - 18) / 2).Width(18).Height(18).Radius(9).Background(Col(0xFFFFFF)).IgnoreInput(true)
-		knobDot.Border(1, AlphaCol(0x000000, .08))
-		if !t.dark {
-			knobDot.Shadow(0, 1, 4, 0, AlphaCol(0x111827, .18))
-		}
+		slider60Visual(c, t, w, h, st.frac, true)
 	})
 }
 

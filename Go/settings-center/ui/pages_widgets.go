@@ -292,8 +292,8 @@ func (a *App) setWidgetSize(kind, size string) {
 
 // widgetStyleCard draws one style card: live widget preview, style label, add button.
 func (a *App) widgetStyleCard(c *ui.Context, p *Palette, x, y, cw float32, kind, size string, style int) {
-	s := &p.Scheme
-	Panel(c, p, x, y, cw, 250, s.Container)
+	t := theme60(p)
+	card60(c, &t, x, y, cw, 250, themes.RadiusCard60)
 	dims := widgetDims(size)
 	pw, ph := dims[0], dims[1]
 	scale := float64(cw-32) / pw
@@ -302,9 +302,9 @@ func (a *App) widgetStyleCard(c *ui.Context, p *Palette, x, y, cw float32, kind,
 	}
 	a.widgetPreview(c, p, kind, size, style,
 		x+(cw-float32(pw*scale))/2, y+12, float32(pw*scale), float32(ph*scale))
-	Label(c, widgetStyleLabels[style], x+18, y+172, 15, s.OnSurface, true, cw-36)
+	heading60(c, widgetStyleLabels[style], x+18, y+172, 15, t.text, cw-36)
 	styleKey := widgetStyleKeys[style]
-	Button(c, p, "add-"+kind+styleKey, x+16, y+206, cw-32, 32, "添加到桌面", "add", false,
+	Button60(c, &t, "add-"+kind+styleKey, x+16, y+206, cw-32, 32, "添加到桌面", "add", 0,
 		a.widgetCount() < 16, func() {
 			a.command("widgetAdd", map[string]any{
 				"kind": kind, "size": size, "style": styleKey})
@@ -337,39 +337,42 @@ func widgetSizeGrid(size string) string {
 // widgetLibraryPanel 复刻 A4「控制中心 · 桌面小组件库」顶部控制区：
 // 分类胶囊、Apple 16px 尺寸规格、两档材质与透明度滑杆、添加到桌面。
 func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
+	t := theme60(p)
 	const panelH float32 = 312
-	Panel(c, p, x, y, w, panelH, s.Container)
-	Label(c, "桌面小组件库", x+24, y+18, 17, s.OnSurface, true, w-340)
+	card60(c, &t, x, y, w, panelH, themes.RadiusCard60)
+	heading60(c, "桌面小组件库", x+24, y+18, 17, t.text, w-340)
 	// 真实搜索：中文名称与 kind 键都参与匹配；字段固定在卡片右缘内，窄宽度时收缩。
 	searchW := widgetLibrarySearchWidth(w)
 	searchX := x + w - 24 - searchW
-	ui.Box(c).Absolute().Left(searchX).Top(y + 16).Width(searchW).Height(34).Radius(17).
-		Background(Col(s.High)).IgnoreInput(true)
+	ui.Box(c).Absolute().Left(searchX).Top(y+16).Width(searchW).Height(34).Radius(themes.RadiusControl60).
+		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
 	c.Key("wl-search")
 	ui.TextInputBase(c, &a.widgetLibraryState().query).
 		Absolute().Left(searchX+14).Top(y+24).Width(searchW-28).Height(18).FixedLineHeight(18).
-		Label("搜索组件").Font(UIFont).FontSize(12).TextColor(Col(s.OnSurface)).
+		Label("搜索组件").Font(UIFont).FontSize(12).TextColor(Col(t.text)).
 		Placeholder("搜索组件名称或 kind").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
 
 	categories := []struct {
 		key, label string
-		width      float32
 	}{
-		{"全部", "全部 (26)", 108},
-		{"效率与日程", "效率与日程", 126},
-		{"音乐与桌搭", "音乐与桌搭", 126},
-		{"硬件与性能", "硬件与性能", 126},
+		{"全部", "全部 (26)"},
+		{"效率与日程", "效率与日程"},
+		{"音乐与桌搭", "音乐与桌搭"},
+		{"硬件与性能", "硬件与性能"},
 	}
-	catScale := widgetLibraryCategoryScale(w)
-	cx := x + 24
-	for _, cat := range categories {
-		cat := cat
-		chipW := cat.width * catScale
-		Chip(c, p, "wl-cat-"+cat.key, cx, y+62, chipW, 30, cat.label,
-			a.widgetLibraryCategory() == cat.key, func() { a.setWidgetLibraryValue("_category", cat.key) })
-		cx += chipW + 8
+	catLabels := make([]string, len(categories))
+	catSelected := 0
+	currentCat := a.widgetLibraryCategory()
+	for i, cat := range categories {
+		catLabels[i] = cat.label
+		if currentCat == cat.key {
+			catSelected = i
+		}
 	}
+	catW := min(w-48, (108+126*3)*widgetLibraryCategoryScale(w)+24)
+	segmented60(c, &t, catLabels, x+24, y+62, catW, 32, catSelected, func(i int) {
+		a.setWidgetLibraryValue("_category", categories[i].key)
+	})
 
 	// Resolve the explicit selection against what is visible after the category
 	// and query filters; an empty result clears it so Add cannot add a hidden kind.
@@ -385,19 +388,23 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 	rightX := x + 24 + leftW + colGap
 	rightW := w - 24 - (rightX - x)
 
-	Label(c, "尺寸规格（Apple 半格网格 · R38）", x+24, y+106, 12, s.OnSurface, true, leftW)
+	heading60(c, "尺寸规格（Apple 半格网格 · R38）", x+24, y+106, 12, t.text, leftW)
 	cardW := (leftW - 20) / 3
 	for i, sz := range widgetSizes {
 		sz := sz
 		bx := x + 24 + float32(i)*(cardW+10)
 		by := y + 128
 		selected := a.widgetLibrarySize() == sz.key
-		card := ui.ButtonBase(c).Key("wl-size-" + sz.key).Absolute().Left(bx).Top(by).Width(cardW).Height(80).
-			Radius(12).Background(Col(s.High)).Label(sz.label + " " + widgetSizeGrid(sz.key)).Cursor(ui.CursorPointer)
+		cardBg := t.inset
 		if selected {
-			card.Border(1.5, Col(s.Primary))
+			cardBg = t.rowActive
+		}
+		card := ui.ButtonBase(c).Key("wl-size-" + sz.key).Absolute().Left(bx).Top(by).Width(cardW).Height(80).
+			Radius(themes.RadiusControl60).Background(Col(cardBg)).Label(sz.label + " " + widgetSizeGrid(sz.key)).Cursor(ui.CursorPointer)
+		if selected {
+			card.Border(1.5, Col(t.blue))
 		} else {
-			card.Border(1, AlphaCol(s.OnSurface, 0.07))
+			card.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 		}
 		if card.Clicked() {
 			a.setWidgetLibraryValue("_defaultSize", sz.key)
@@ -410,34 +417,49 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 			} else if sz.key == "large" {
 				pw, ph = 44, 44
 			}
-			ui.Box(c).Absolute().Left((cardW-pw)/2).Top(12).Width(pw).Height(ph).Radius(7).
-				Background(Col(s.Container)).Border(1, AlphaCol(s.Primary, 0.35)).IgnoreInput(true)
-			CenteredText(c, sz.label+" "+widgetSizeGrid(sz.key), 0, 54, cardW, 20, 10.5,
-				boolColor(selected, s.Primary, s.OnSurfaceVariant), selected).IgnoreInput(true)
+			previewBorder := AlphaCol(t.spec.BorderSurface.RGB, max(t.spec.BorderSurface.Alpha, 0.16))
+			if selected {
+				previewBorder = AlphaCol(t.blue, 0.45)
+			}
+			ui.Box(c).Absolute().Left((cardW-pw)/2).Top(12).Width(pw).Height(ph).Radius(themes.RadiusTag60).
+				Background(Col(t.surface)).Border(1, previewBorder).IgnoreInput(true)
+			weight := 400
+			if selected {
+				weight = 500
+			}
+			centered60(c, sz.label+" "+widgetSizeGrid(sz.key), 0, 54, cardW, 20, 12,
+				boolColor(selected, t.blue, t.secondary), weight).IgnoreInput(true)
 		})
 	}
 
 	opacity := a.widgetLibraryOpacity()
-	Label(c, fmt.Sprintf("材质与透明度 (%d%%)", int(math.Round(opacity*100))), rightX, y+106, 12, s.OnSurface, true, rightW)
-	mw := (rightW - float32(len(widgetMaterials)-1)*8) / float32(len(widgetMaterials))
+	heading60(c, fmt.Sprintf("材质与透明度 (%d%%)", int(math.Round(opacity*100))), rightX, y+106, 12, t.text, rightW)
+	matLabels := make([]string, len(widgetMaterials))
+	matSelected := 0
+	currentMat := a.widgetLibraryMaterial()
 	for i, mat := range widgetMaterials {
-		mat := mat
-		Chip(c, p, "wl-mat-"+mat.key, rightX+float32(i)*(mw+8), y+128, mw, 34, mat.label,
-			a.widgetLibraryMaterial() == mat.key, func() { a.setWidgetLibraryValue("_material", mat.key) })
+		matLabels[i] = mat.label
+		if currentMat == mat.key {
+			matSelected = i
+		}
 	}
+	segmented60(c, &t, matLabels, rightX, y+128, rightW, 34, matSelected, func(i int) {
+		a.setWidgetLibraryValue("_material", widgetMaterials[i].key)
+	})
 	// The Slider works in 0..1 fractions; the committed 5..100% value and this
 	// callback are exact inverse mappings so the thumb does not move next frame.
-	Slider(c, p, "WidgetLibraryOpacity", rightX, y+172, rightW-48, 26,
-		widgetLibraryOpacityFraction(opacity), true, func(fraction float64) {
+	slider60(c, &t, "WidgetLibraryOpacity", rightX, y+172, rightW-48, 26,
+		widgetLibraryOpacityFraction(opacity), 0, 1, func(fraction float64) {
 			a.setWidgetLibraryValue("_opacity", fmt.Sprintf("%.2f", widgetLibraryOpacityValue(fraction)))
 		})
-	Label(c, fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rightX+rightW-40, y+176, 11, s.OnSurfaceVariant, true, 36)
+	rightLabel60(c, fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rightX+rightW-44, y+176, 44, 12, t.secondary, true)
 
-	Label(c, "右键编辑数值与外观，拖动可调整位置", x+24, y+panelH-36, 11, s.OnSurfaceVariant, false, w-260)
+	rule60(c, &t, x+24, y+panelH-66, w-48)
+	label60(c, "右键编辑数值与外观，拖动可调整位置", x+24, y+panelH-38, 12, t.secondary, 400, w-260)
 	if w >= 560 {
-		Label(c, selectedLabel, x+w-24-132-12-160, y+panelH-68, 10.5, s.OnSurfaceVariant, false, 160)
+		label60(c, selectedLabel, x+w-24-132-12-160, y+panelH-38, 12, t.secondary, 400, 160)
 	}
-	Button(c, p, "wl-add", x+w-24-132, y+panelH-52, 132, 34, "+ 添加到桌面", "", false,
+	Button60(c, &t, "+ 添加到桌面", x+w-24-132, y+panelH-50, 132, 34, "+ 添加到桌面", "", 0,
 		a.widgetLibraryCanAdd(hasSelection), func() {
 			kind, ok := a.widgetLibrarySelectedKind(a.widgetLibraryEntries())
 			if !ok {
@@ -460,32 +482,34 @@ func boolColor(flag bool, a, b uint32) uint32 {
 }
 
 func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
-	Label(c, "两档材质对比", x, y, 14, s.OnSurface, true, w)
-	Label(c, "切换下方组件的预览外观。", x, y+24, 11, s.OnSurfaceVariant, false, w)
+	t := theme60(p)
+	heading60(c, "两档材质对比", x, y, 14, t.text, w)
+	label60(c, "切换下方组件的预览外观。", x, y+24, 12, t.secondary, 400, w)
 	top := y + 44
 	stageH := float32(122)
 	pad := float32(0)
 	cardW := (w - pad*2 - 12) / 2
 	cardTop := top + 10
 	cardH := float32(102)
+	darkSpec := themes.Tokens60(true)
+	lightSpec := themes.Tokens60(false)
 	type swatch struct {
 		mat      string
 		bg, line ui.Color
 		ink, sub uint32
 	}
 	swatches := []swatch{
-		{"solidDark", Col(0x1E1F20), AlphaCol(0xFFFFFF, 0.10), 0xDDDDDE, 0x9A9A9B},
-		{"solidLight", Col(0xFFFFFF), AlphaCol(0, 0.10), 0x262626, 0x7F7F7F},
+		{"solidDark", Col(darkSpec.BgSurface), AlphaCol(darkSpec.BorderSurface.RGB, 0.12), darkSpec.TextPrimary, darkSpec.TextSecondary},
+		{"solidLight", Col(lightSpec.BgSurface), AlphaCol(lightSpec.BorderSurface.RGB, 0.10), lightSpec.TextPrimary, lightSpec.TextSecondary},
 	}
 	for i, sw := range swatches {
 		sw := sw
 		bx := x + pad + float32(i)*(cardW+12)
 		on := a.widgetLibraryMaterial() == sw.mat
 		btn := ui.ButtonBase(c).Key("wl-showcase-" + sw.mat).Absolute().Left(bx).Top(cardTop).Width(cardW).Height(cardH).
-			Radius(15).Background(sw.bg).Cursor(ui.CursorPointer).Label("切换材质 " + widgetMaterialLabel(sw.mat))
+			Radius(14).Background(sw.bg).Cursor(ui.CursorPointer).Label("切换材质 " + widgetMaterialLabel(sw.mat))
 		if on {
-			btn.Border(2, Col(0x0088FF))
+			btn.Border(2, Col(t.blue))
 		} else {
 			btn.Border(1, sw.line)
 		}
@@ -493,13 +517,13 @@ func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32)
 			a.setWidgetLibraryValue("_material", sw.mat)
 		}
 		btn.Children(func() {
-			Label(c, a.now60().Format("15:04"), 16, 10, 27, sw.ink, true, cardW-44).IgnoreInput(true)
-			Label(c, widgetMaterialLabel(sw.mat), 16, 51, 13, sw.ink, true, cardW-32).IgnoreInput(true)
-			Label(c, widgetMaterialEnglish(sw.mat), 16, 73, 11, sw.sub, false, cardW-32).IgnoreInput(true)
+			heading60(c, a.now60().Format("15:04"), 16, 10, 27, sw.ink, cardW-44).IgnoreInput(true)
+			heading60(c, widgetMaterialLabel(sw.mat), 16, 51, 13, sw.ink, cardW-32).IgnoreInput(true)
+			label60(c, widgetMaterialEnglish(sw.mat), 16, 73, 12, sw.sub, 400, cardW-32).IgnoreInput(true)
 			if on {
-				ui.Box(c).Absolute().Left(cardW - 26).Top(10).Width(16).Height(16).Radius(8).
-					Background(Col(0x0088FF)).IgnoreInput(true)
-				CenteredText(c, "✓", cardW-26, 10, 16, 16, 10, 0xFFFFFF, true).IgnoreInput(true)
+				ui.Box(c).Absolute().Left(cardW - 28).Top(10).Width(18).Height(18).Radius(9).
+					Background(Col(t.blue)).IgnoreInput(true)
+				centered60(c, "✓", cardW-28, 10, 18, 18, 12, t.onBlue, 600).IgnoreInput(true)
 			}
 		})
 	}
@@ -1323,7 +1347,6 @@ func wMeter(c *ui.Context, x, y, w, h, progress float32, accent, track uint32) {
 
 // widgetRows lists the desktop widgets with size chips, material chips and remove (gallery tail).
 func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
 	raw, _ := a.State["desktopWidgets"].([]any)
 	displays := displayChoices(a.State)
 	stackCounts := map[string]int{}
@@ -1352,38 +1375,47 @@ func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		}
 		hidden, _ := widget["hidden"].(bool)
 		stackID := stateString(widget, "", "stackId")
-		Panel(c, p, x, y, w, 132, s.Container)
-		Label(c, fmt.Sprintf("%s %s · %s · %s", kindLabel(kind), kind, widgetSizeGrid(size), widgetMaterialLabel(curMat)),
-			x+22, y+16, 15, s.OnSurface, true, w-300)
-		Label(c, fmt.Sprintf("%s · 透明度 %d%% · 拖动调整位置", widgetDisplayLabel(displays, widget), int(math.Round(opacity*100))),
-			x+22, y+42, 11, s.OnSurfaceVariant, false, w-300)
+		t := theme60(p)
+		card60(c, &t, x, y, w, 132, themes.RadiusCard60)
+		heading60(c, fmt.Sprintf("%s %s · %s · %s", kindLabel(kind), kind, widgetSizeGrid(size), widgetMaterialLabel(curMat)),
+			x+22, y+16, 15, t.text, w-300)
+		label60(c, fmt.Sprintf("%s · 透明度 %d%% · 拖动调整位置", widgetDisplayLabel(displays, widget), int(math.Round(opacity*100))),
+			x+22, y+42, 12, t.secondary, 400, w-300)
 		if stackCounts[stackID] >= 2 {
-			Chip(c, p, "wr-stack-"+id, x+w-346, y+12, 92, 26, "智能叠放 ("+itoa(stackCounts[stackID])+")", false, func() {
+			Button60(c, &t, "wr-stack-"+id, x+w-346, y+12, 92, 28, "智能叠放 ("+itoa(stackCounts[stackID])+")", "", 3, true, func() {
 				a.command("widgetUpdate", map[string]any{"id": id, "stackId": "", "stackOrder": 0})
-			})
+			}).Label("wr-stack-" + id)
 		}
-		IconButton(c, p, "编辑桌面组件 "+id, x+w-238, y+12, 40, 40, "edit", false, true, func() { a.openWidgetEditor(id) })
-		IconButton(c, p, "移除桌面组件 "+id, x+w-196, y+12, 40, 40, "delete", false, true, func() {
+		iconButton60(c, &t, "编辑桌面组件 "+id, x+w-238, y+12, 40, 40, "edit", false, true, func() { a.openWidgetEditor(id) })
+		iconButton60(c, &t, "移除桌面组件 "+id, x+w-196, y+12, 40, 40, "delete", false, true, func() {
 			a.command("widgetRemove", map[string]any{"id": id})
 		})
-		Switch(c, p, "显示桌面组件 "+id, x+w-78, y+18, !hidden, func() {
+		toggle60(c, &t, x+w-78, y+18, !hidden, func() {
 			a.command("widgetUpdate", map[string]any{"id": id, "hidden": !hidden})
-		})
+		}).Label("显示桌面组件 " + id)
+		sizeLabels := make([]string, len(widgetSizes))
+		sizeSel := -1
 		for i, sz := range widgetSizes {
-			sz := sz
-			Chip(c, p, "wr-"+id+sz.key, x+22+float32(i)*78, y+82, 72, 32, sz.label,
-				size == sz.key, func() {
-					a.command("widgetUpdate", map[string]any{"id": id, "size": sz.key})
-				})
+			sizeLabels[i] = sz.label
+			if size == sz.key {
+				sizeSel = i
+			}
 		}
-		Label(c, "材质", x+278, y+90, 11, s.OnSurfaceVariant, true, 64)
+		segmented60(c, &t, sizeLabels, x+22, y+82, 228, 32, sizeSel, func(i int) {
+			a.command("widgetUpdate", map[string]any{"id": id, "size": widgetSizes[i].key})
+		})
+		label60(c, "材质", x+278, y+90, 12, t.secondary, 500, 64)
+		matLabels := make([]string, len(widgetMaterials))
+		matSel := -1
 		for i, mat := range widgetMaterials {
-			mat := mat
-			Chip(c, p, "mat-"+id+mat.key, x+342+float32(i)*92, y+82, 86, 32, mat.label,
-				curMat == mat.key, func() {
-					a.command("widgetUpdate", map[string]any{"id": id, "material": mat.key})
-				})
+			matLabels[i] = mat.label
+			if curMat == mat.key {
+				matSel = i
+			}
 		}
+		segmented60(c, &t, matLabels, x+342, y+82, 180, 32, matSel, func(i int) {
+			a.command("widgetUpdate", map[string]any{"id": id, "material": widgetMaterials[i].key})
+		})
 		y += 144
 	}
 	return y

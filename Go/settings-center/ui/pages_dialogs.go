@@ -138,34 +138,35 @@ func (a *App) quickReminderDialog(c *ui.Context, w, h float32) {
 		a.sendQuickPreview()
 	}
 	p := &a.Palette
-	s := &p.Scheme
+	t := theme60(p)
 	const dw, dh = float32(560), float32(380)
 	open := true
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, 0.5))
 		panel.Width(dw).Height(dh)
-		overlayStyle(&panel, p)
+		modalSurface60(&panel, &t)
+		modalMotion60(c, &t, &backdrop, &panel)
 		panel.Children(func() {
-			Label(c, "一句话快速提醒", 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(c, p, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
+			heading60(c, "一句话快速提醒", 28, 24, 20, t.text, dw-110)
+			iconButton60(c, &t, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
 				open = false
 			})
 			a.dialogField(c, p, 28, 88, dw-56, "例如：20分钟后取快递", &dialogUI.quickText, 300)
-			Label(c, "支持几分钟后、今天 / 明天 HH:MM，以及指定日期。", 28, 166, 12,
-				s.OnSurfaceVariant, false, dw-56)
+			label60(c, "支持几分钟后、今天 / 明天 HH:MM，以及指定日期。", 28, 166, 12,
+				t.secondary, 400, dw-56)
 			if dialogUI.quickToken != "" {
-				Label(c, fmt.Sprintf("%s %s · %s", dialogUI.quickDate, dialogUI.quickTime,
-					dialogUI.quickTitle), 28, 206, 17, s.Primary, true, dw-56)
-				Button(c, p, "确认创建提醒", 28, 250, 196, 44, "确认创建提醒", "check", true, true,
+				heading60(c, fmt.Sprintf("%s %s · %s", dialogUI.quickDate, dialogUI.quickTime,
+					dialogUI.quickTitle), 28, 206, 17, t.blue, dw-56)
+				Button60(c, &t, "确认创建提醒", 28, 250, 196, 44, "确认创建提醒", "check", 1, true,
 					a.sendQuickCommit)
 			}
 			if dialogUI.quickErr != "" {
-				Label(c, dialogUI.quickErr, 28, dh-104, 12, s.Error, true, dw-56)
+				label60(c, dialogUI.quickErr, 28, dh-104, 12, t.red, 500, dw-56)
 			}
-			Button(c, p, "取消快速提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
+			Button60(c, &t, "取消快速提醒", dw-248, dh-70, 96, 44, "取消", "", 1, true, func() {
 				open = false
-			})
-			Button(c, p, "解析时间", dw-140, dh-70, 112, 44, "解析时间", "", false, true,
+			}).Label("取消快速提醒")
+			Button60(c, &t, "解析时间", dw-140, dh-70, 112, 44, "解析时间", "", 0, true,
 				a.sendQuickPreview)
 		})
 	})
@@ -255,20 +256,21 @@ func (a *App) ruleDialog(c *ui.Context, w, h float32, editID string) {
 		a.prefillRuleDraft(editID)
 	}
 	p := &a.Palette
-	s := &p.Scheme
+	t := theme60(p)
 	const dw, dh = float32(560), float32(620)
 	open := true
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, 0.5))
 		panel.Width(dw).Height(dh)
-		setupDialogStyle(&panel, p)
+		modalSurface60(&panel, &t)
+		modalMotion60(c, &t, &backdrop, &panel)
 		panel.Children(func() {
 			title := "新建应用提醒"
 			if editID != "" {
 				title = "编辑应用提醒"
 			}
-			Label(c, title, 28, 24, 20, s.OnSurface, true, dw-110)
-			IconButton(c, p, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
+			heading60(c, title, 28, 24, 20, t.text, dw-110)
+			iconButton60(c, &t, "取消", dw-68, 20, 44, 44, "close", false, true, func() {
 				open = false
 			})
 			labels := [5]string{
@@ -284,29 +286,32 @@ func (a *App) ruleDialog(c *ui.Context, w, h float32, editID string) {
 			for i := 0; i < 5; i++ {
 				a.dialogField(c, p, 28, 88+float32(i)*74, dw-56, labels[i], values[i], maxs[i])
 			}
-			Chip(c, p, "按前台累计时长触发", 28, 470, 232, 38, "按前台累计时长触发",
-				dialogUI.ruleDaily, func() {
-					dialogUI.ruleDaily = !dialogUI.ruleDaily
-				})
+			triggerKind := 1
+			if dialogUI.ruleDaily {
+				triggerKind = 0
+			}
+			Button60(c, &t, "按前台累计时长触发", 28, 470, 232, 38, "按前台累计时长触发", "", triggerKind, true, func() {
+				dialogUI.ruleDaily = !dialogUI.ruleDaily
+			})
 			way := "当前方式：进入应用时提醒"
 			if dialogUI.ruleDaily {
 				way = "当前方式：每天累计前台使用时长"
 			}
-			Label(c, way, 280, 480, 12, s.OnSurfaceVariant, false, dw-308)
+			label60(c, way, 280, 480, 12, t.secondary, 400, dw-308)
 			if dialogUI.ruleErr != "" {
-				Label(c, dialogUI.ruleErr, 28, dh-104, 12, s.Error, true, dw-56)
+				label60(c, dialogUI.ruleErr, 28, dh-104, 12, t.red, 500, dw-56)
 			}
 			if editID != "" {
 				// The delete entry: appRuleAction "delete" (lyric-native main.rs
 				// handles disable/enable/delete with the revision guard).
-				Button(c, p, "删除应用提醒", 28, dh-70, 96, 44, "删除", "", true, true,
-					a.sendRuleDelete)
+				Button60(c, &t, "删除应用提醒", 28, dh-70, 96, 44, "删除", "", 1, true,
+					a.sendRuleDelete).Label("删除应用提醒")
 			}
-			Button(c, p, "取消应用提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
+			Button60(c, &t, "取消应用提醒", dw-248, dh-70, 96, 44, "取消", "", 1, true, func() {
 				open = false
-			})
-			Button(c, p, "保存应用提醒", dw-140, dh-70, 112, 44, "保存", "", false, true,
-				a.sendRuleSave)
+			}).Label("取消应用提醒")
+			Button60(c, &t, "保存应用提醒", dw-140, dh-70, 112, 44, "保存", "", 0, true,
+				a.sendRuleSave).Label("保存应用提醒")
 		})
 	})
 	if !open {

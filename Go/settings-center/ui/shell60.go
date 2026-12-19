@@ -35,22 +35,9 @@ type tokens60 struct {
 
 func theme60(p *Palette) tokens60 {
 	spec := themes.Tokens60(p.Dark)
-	border := uint32(0xEBEBEB)
-	hover := uint32(0xF0F0F0)
-	rowActive := uint32(0xF0F7FD)
-	if !spec.Dark {
-		// The B–E frames composite their black labels and sidebar over white.
-		spec.BgCanvas, spec.BgSidebar = 0xFFFFFF, 0xF7F7F7
-		spec.BgInset, spec.BgControl = 0xF0F0F0, 0xE5E5E5
-		spec.TextPrimary, spec.TextSecondary, spec.TextTertiary = 0x262626, 0x7F7F7F, 0x999999
-		spec.BorderSurface = themes.AlphaColor60{RGB: 0x000000, Alpha: .08}
-		spec.Divider = themes.AlphaColor60{RGB: 0x000000, Alpha: .05}
-	}
-	if spec.Dark {
-		border = 0x2A2B31
-		hover = 0x26282E
-		rowActive = 0x1D2D44
-	}
+	border := mix(spec.BgSurface, spec.BorderSurface.RGB, spec.BorderSurface.Alpha)
+	hover := mix(spec.BgSurface, spec.BgRowHover.RGB, spec.BgRowHover.Alpha)
+	rowActive := mix(spec.BgSurface, spec.BgRowActive.RGB, spec.BgRowActive.Alpha)
 	if p.DynamicColor || p.HighContrast {
 		s := p.Scheme
 		spec.BgCanvas, spec.BgSidebar, spec.BgSurface = s.Surface, s.Container, s.Container
@@ -258,7 +245,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	// Resident island status, bottom-left (live health badge, opens error drawer).
 	st := a.healthStatus60()
 	dotColor := st.semanticColor(t)
-	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY-10).Width(174).Height(28).
+	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY - 10).Width(174).Height(28).
 		Radius(8).Label(st.label).Cursor(ui.CursorPointer)
 	if statusBtn.Hovered() {
 		statusBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
@@ -284,7 +271,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 				badgeInk = 0xFFFFFF
 			}
 			ui.Box(c).Absolute().Left(140).Top(5).Width(26).Height(18).Radius(9).Background(Col(badgeBg)).IgnoreInput(true)
-			centered60(c, badgeText, 140, 5, 26, 18, 11, badgeInk, 600).IgnoreInput(true)
+			centered60(c, badgeText, 140, 5, 26, 18, 12, badgeInk, 600).IgnoreInput(true)
 		}
 	})
 }
@@ -857,6 +844,61 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 	return &btn
 }
 
+// iconButton60 renders an icon-only shell60 control with RadiusControl60 and token hover feedback.
+func iconButton60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, iconName string, filled, enabled bool, onClick func()) *ui.Element {
+	var bg ui.Color = ui.Transparent
+	ink := t.secondary
+	if filled && enabled {
+		bg = Col(t.blue)
+		ink = t.onBlue
+	} else if !enabled {
+		bg = Col(t.inset)
+		ink = t.muted
+	}
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).
+		Justify(ui.Center).AlignItems(ui.Center).Background(bg).Label(label).Cursor(ui.CursorPointer)
+	pressMotion(c, &Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
+	if !enabled {
+		btn.Disabled(true).DimDisabled(false)
+	} else if btn.Hovered() {
+		if filled {
+			btn.Background(Col(mix(t.blue, 0x000000, .12)))
+		} else {
+			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+			ink = t.text
+		}
+	}
+	if enabled && onClick != nil && btn.Clicked() {
+		onClick()
+	}
+	btn.Children(func() {
+		if svg := Symbol(iconName); svg != nil {
+			ui.Icon(c, svg).FontSize(18).TextColor(Col(ink))
+		}
+	})
+	return &btn
+}
+
+// slider60Visual paints the shell60 slim 4px track + accent fill + 18px white knob.
+func slider60Visual(c *ui.Context, t *tokens60, w, h float32, frac float64, enabled bool) {
+	f := clamp01(frac)
+	trackY := (h - 4) / 2
+	trackCol := Col(t.inset)
+	fillCol := Col(t.blue)
+	if !enabled {
+		trackCol = AlphaCol(t.inset, 0.5)
+		fillCol = AlphaCol(t.blue, 0.45)
+	}
+	ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(4).Radius(2).Background(trackCol).IgnoreInput(true)
+	ui.Box(c).Absolute().Left(0).Top(trackY).Width(w * float32(f)).Height(4).Radius(2).Background(fillCol).IgnoreInput(true)
+	kx := float32(f) * max(float32(0), w-18)
+	knobDot := ui.Box(c).Absolute().Left(kx).Top((h - 18) / 2).Width(18).Height(18).Radius(9).Background(Col(0xFFFFFF)).IgnoreInput(true)
+	knobDot.Border(1, AlphaCol(t.spec.BorderSurface.RGB, max(t.spec.BorderSurface.Alpha, 0.12)))
+	if !t.dark && t.spec.HasSurfaceShadow {
+		knobDot.Shadow(0, 1, 4, 0, AlphaCol(t.spec.ShadowSurface.RGB, 0.18))
+	}
+}
+
 func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
 	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(40).Height(24).Radius(12).Label("开关").Cursor(ui.CursorPointer)
 	track := t.switchOff
@@ -885,12 +927,17 @@ func switchRow60(c *ui.Context, t *tokens60, label string, x, y, w float32, on b
 }
 
 func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32, selected int, onSelect func(int)) {
+	if len(labels) == 0 {
+		return
+	}
 	track := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).Background(Col(t.control)).IgnoreInput(true)
 	segW := (w - 4) / float32(len(labels))
-	position := appSpringValue(c, track, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-	selectedBack := ui.Box(c).Absolute().Left(x + 2 + position*segW).Top(y + 2).Width(segW).Height(h - 4).Radius(themes.RadiusSegment60).Background(Col(t.controlSelected)).IgnoreInput(true)
-	if t.spec.HasSelectedShadow {
-		selectedBack.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
+	if selected >= 0 && selected < len(labels) {
+		position := appSpringValue(c, track, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+		selectedBack := ui.Box(c).Absolute().Left(x + 2 + position*segW).Top(y + 2).Width(segW).Height(h - 4).Radius(themes.RadiusSegment60).Background(Col(t.controlSelected)).IgnoreInput(true)
+		if t.spec.HasSelectedShadow {
+			selectedBack.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
+		}
 	}
 	for i, label := range labels {
 		left := x + 2 + float32(i)*segW

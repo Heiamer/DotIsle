@@ -91,12 +91,12 @@ func centerColorSeed(settings, state map[string]any, dark bool) uint32 {
 }
 
 func (a *App) pastelSettings(c *ui.Context, p *Palette, x, y, w float32) float32 {
+	t := theme60(p)
 	on := a.leafBool("ControlCenterDynamicColorEnabled", false)
-	Panel(c, p, x, y, w, 88, p.Scheme.Container)
+	card60(c, &t, x, y, w, 88, themes.RadiusCard60)
 	appearanceToggleRow(c, p, "ControlCenterDynamicColorEnabled", x, y, w, 88, "动态取色", "低饱和马卡龙色彩，随歌曲封面或系统配色变化", on, func() { a.pushNative("ControlCenterDynamicColorEnabled", !on) })
 	textY := y + (88-LineHeight(14)-4-LineHeight(12))/2
-	ui.Box(c).Absolute().Left(x + 102).Top(textY).Width(38).Height(LineHeight(14)).Radius(7).Background(Col(p.Scheme.SecondaryContainer)).IgnoreInput(true)
-	CenteredText(c, "Beta", x+102, textY, 38, LineHeight(14), 10, p.Scheme.OnSecondaryContainer, true).IgnoreInput(true)
+	chip60(c, &t, "Beta", x+102, textY-1, 44, 22, t.blue, false)
 	y += 108
 	if !on {
 		return y

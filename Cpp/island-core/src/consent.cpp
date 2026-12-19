@@ -8,6 +8,7 @@
 #include <wincodec.h>
 #include <windowsx.h>
 #include <wrl/client.h>
+#include "tokens60.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -119,29 +120,30 @@ struct ConsentDialog {
                 if (SUCCEEDED(d2d->CreateWicBitmapRenderTarget(wicBmp.Get(), props, &rt))) {
                     rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
-                    rt->CreateSolidColorBrush(D2D1::ColorF(0xffffffu, 1.f), &brush);
+                    rt->CreateSolidColorBrush(D2D1::ColorF(dotisle::tokens60::palette(false).accentTextOn, 1.f), &brush);
                 }
             }
         }
         if (dw && !titleFmt) {
-            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 17.5f, L"zh-CN", &titleFmt);
-            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 12.f, L"zh-CN", &subFmt);
-            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 13.f, L"zh-CN", &bodyFmt);
+            const wchar_t* uiFont = dotisle::tokens60::resolveFontFamily(dw.Get());
+            dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, dotisle::tokens60::clampFontSize(17.5f), L"zh-CN", &titleFmt);
+            dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, dotisle::tokens60::clampFontSize(12.f), L"zh-CN", &subFmt);
+            dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, dotisle::tokens60::clampFontSize(13.f), L"zh-CN", &bodyFmt);
             if (bodyFmt) {
                 bodyFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
                 bodyFmt->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 21.f, 16.5f);
             }
-            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 13.f, L"zh-CN", &btnFmt);
+            dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, dotisle::tokens60::clampFontSize(13.f), L"zh-CN", &btnFmt);
             if (btnFmt) {
                 btnFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 btnFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             }
-            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 11.5f, L"zh-CN", &hintFmt);
+            dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, dotisle::tokens60::clampFontSize(12.f), L"zh-CN", &hintFmt);
             if (hintFmt) hintFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
         if (dw && bodyFmt && !bodyLayout) {
@@ -177,19 +179,20 @@ struct ConsentDialog {
     void paint(HDC hdc) {
         initResources();
         if (!rt || !brush || !wicBmp) return;
-        const uint32_t bg = light ? 0xf8f9fcu : 0x16181du;
-        const uint32_t cardBg = light ? 0xffffffu : 0x1e2027u;
-        const uint32_t borderCol = light ? 0xe2e6efu : 0x2f3340u;
-        const uint32_t fg = light ? 0x18191cu : 0xf4f6fau;
-        const uint32_t muted = light ? 0x6b7280u : 0x9aa4b2u;
+        const auto& tok = dotisle::tokens60::palette(!light);
+        const uint32_t bg = tok.bgCanvas;
+        const uint32_t cardBg = tok.bgSurface;
+        const uint32_t borderCol = dotisle::tokens60::compositeOver(tok.bgSurface, tok.borderSurface);
+        const uint32_t fg = tok.textPrimary;
+        const uint32_t muted = tok.textSecondary;
 
         rt->BeginDraw();
         rt->Clear(D2D1::ColorF(bg, 1.f));
 
         // 顶部点屿胶囊微标
-        brush->SetColor(D2D1::ColorF(0x007affu, 0.14f));
+        brush->SetColor(D2D1::ColorF(tok.accent, 0.14f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad, 22.f, kPad + 40.f, 62.f), 12.f, 12.f), brush.Get());
-        brush->SetColor(D2D1::ColorF(0x007affu, 0.96f));
+        brush->SetColor(D2D1::ColorF(tok.accent, 0.96f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad + 8.f, 36.f, kPad + 32.f, 48.f), 6.f, 6.f), brush.Get());
 
         // 标题与副标题
@@ -209,7 +212,7 @@ struct ConsentDialog {
         // 右上角关闭按钮
         auto cr = closeRect();
         if (hoverBtn == 1) {
-            brush->SetColor(D2D1::ColorF(light ? 0x000000u : 0xffffffu, 0.08f));
+            brush->SetColor(D2D1::ColorF(tok.bgRowHover.rgb, std::min(1.f, tok.bgRowHover.alpha * 2.f)));
             rt->FillRoundedRectangle(D2D1::RoundedRect(cr, 8.f, 8.f), brush.Get());
         }
         brush->SetColor(D2D1::ColorF(muted, 0.9f));
@@ -219,9 +222,9 @@ struct ConsentDialog {
         // 中间圆角条款卡片
         auto box = bodyBox();
         brush->SetColor(D2D1::ColorF(cardBg, 1.f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(box, 16.f, 16.f), brush.Get());
+        rt->FillRoundedRectangle(D2D1::RoundedRect(box, dotisle::tokens60::kRadiusCard, dotisle::tokens60::kRadiusCard), brush.Get());
         brush->SetColor(D2D1::ColorF(borderCol, 1.f));
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 16.f, 16.f), brush.Get(), 1.f);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(box, dotisle::tokens60::kRadiusCard, dotisle::tokens60::kRadiusCard), brush.Get(), 1.f);
 
         // 裁切渲染滚动正文
         rt->PushAxisAlignedClip(D2D1::RectF(box.left + 12.f, box.top + 12.f, box.right - 16.f, box.bottom - 12.f), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -241,14 +244,15 @@ struct ConsentDialog {
         // 底部阅读状态提示
         if (hintFmt) {
             std::wstring_view tip = reachedBottom ? L"✓ 已阅读至底部，可以继续" : L"请向下滚动阅读至底部";
-            brush->SetColor(D2D1::ColorF(reachedBottom ? 0x16a34au : muted, 0.95f));
+            brush->SetColor(D2D1::ColorF(reachedBottom ? tok.semHealth : muted, 0.95f));
             rt->DrawText(tip.data(), static_cast<UINT32>(tip.size()), hintFmt.Get(),
                          D2D1::RectF(kPad, kHeight - 56.f, cancelRect().left - 12.f, kHeight - 20.f), brush.Get());
         }
 
         // 「不同意并退出」胶囊按钮
         auto canR = cancelRect();
-        brush->SetColor(D2D1::ColorF(light ? 0xeef1f6u : 0x262934u, hoverBtn == 2 ? 1.f : 0.88f));
+        const uint32_t cancelBg = hoverBtn == 2 ? dotisle::tokens60::mixRgb(tok.bgControl, tok.textPrimary, 0.06f) : tok.bgControl;
+        brush->SetColor(D2D1::ColorF(cancelBg, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get());
         brush->SetColor(D2D1::ColorF(borderCol, 1.f));
         rt->DrawRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get(), 1.f);
@@ -260,11 +264,13 @@ struct ConsentDialog {
 
         // 「同意并继续」主胶囊按钮
         auto accR = acceptRect();
-        uint32_t accBg = reachedBottom ? (hoverBtn == 3 ? 0x0066d6u : 0x007affu) : (light ? 0xdbe2eeu : 0x2b303cu);
+        const uint32_t accBg = reachedBottom
+            ? (hoverBtn == 3 ? dotisle::tokens60::mixRgb(tok.accent, tok.bgCanvas, 0.12f) : tok.accent)
+            : tok.bgControl;
         brush->SetColor(D2D1::ColorF(accBg, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(accR, 18.f, 18.f), brush.Get());
         if (btnFmt) {
-            brush->SetColor(D2D1::ColorF(reachedBottom ? 0xffffffu : muted, reachedBottom ? 1.f : 0.72f));
+            brush->SetColor(D2D1::ColorF(reachedBottom ? tok.accentTextOn : tok.textTertiary, reachedBottom ? 1.f : 0.72f));
             static constexpr std::wstring_view kYes = L"同意并继续";
             rt->DrawText(kYes.data(), static_cast<UINT32>(kYes.size()), btnFmt.Get(), accR, brush.Get());
         }
