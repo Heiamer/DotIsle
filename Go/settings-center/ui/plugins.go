@@ -96,11 +96,14 @@ func (a *App) pluginsPage(c *ui.Context, x, y, w float32) float32 {
 	}
 	entries := a.plugins()
 	if len(entries) == 0 {
-		appleWidgetSurface(c, p, overviewRect{"", x, y, w, 176})
-		Label(c, "从第一块积木开始", x+24, y+30, 20, s.OnSurface, true, w-48)
-		Label(c, "开发文档：docs/PLUGIN-DEVELOPMENT.md", x+24, y+76, 12, s.OnSurfaceVariant, false, w-48)
-		Label(c, "内附示例：examples/plugins/hello", x+24, y+106, 12, s.OnSurfaceVariant, false, w-48)
-		return y + 200
+		appleWidgetSurface(c, p, overviewRect{"", x, y, w, 196})
+		Label(c, "从第一块积木开始", x+24, y+26, 20, s.OnSurface, true, w-48)
+		Label(c, "开发文档：docs/PLUGIN-DEVELOPMENT.md", x+24, y+68, 12, s.OnSurfaceVariant, false, w-48)
+		Label(c, "内附示例：Examples/hello", x+24, y+96, 12, s.OnSurfaceVariant, false, w-48)
+		Button(c, p, "打开示例目录", x+24, y+132, 168, 38, "打开 Examples 目录", "folder", false, true, func() {
+			a.openPluginExamplesDir()
+		})
+		return y + 220
 	}
 	for _, entry := range entries {
 		id := stateString(entry, "", "id")

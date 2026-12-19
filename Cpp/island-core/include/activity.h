@@ -1,13 +1,15 @@
 #pragma once
 #include "persistent.h"
 #include "idle_fallback.h"
+#include "clipboard.h"
 #include <string>
 #include <array>
+#include <memory>
 #include <optional>
 #include <vector>
 
 namespace island {
-enum class Card { music, timer, todo, clock, notice, quota, extension };
+enum class Card { music, timer, todo, clock, notice, quota, extension, inbox, clipboard };
 struct ExtensionButton {
     std::wstring id, label;
     bool enabled = true;
@@ -51,10 +53,24 @@ struct TodoRow {
     std::wstring id, title, clock;
     bool operator==(const TodoRow&) const = default;
 };
+struct InboxRow {
+    std::wstring id, appName, title, body, clock, sourceId;
+    bool unread = false;
+    bool operator==(const InboxRow&) const = default;
+};
 struct QuotaRow {
     std::wstring provider, name, status, detail;
     float hourPct = -1.f, weekPct = -1.f, percent = -1.f;
     bool operator==(const QuotaRow&) const = default;
+};
+struct ClipboardRow {
+    std::wstring id, preview, badge, timeLabel, sourceApp, searchText;
+    ClipboardKind kind = ClipboardKind::text;
+    bool pinned = false;
+    uint32_t imageWidth = 0, imageHeight = 0;
+    uint32_t thumbnailWidth = 0, thumbnailHeight = 0;
+    std::shared_ptr<const std::vector<uint8_t>> thumbnailBgra;
+    bool operator==(const ClipboardRow&) const = default;
 };
 struct NoLyricDisplayConfig {
     std::wstring searching = L"Title";     // Title / Artist / Custom / Empty
@@ -116,6 +132,8 @@ struct Activity {
     DeviceKind device = DeviceKind::none;
     std::wstring id, title, detail, value, secondary, primary, auxiliary;
     std::vector<TodoRow> todoRows;
+    std::vector<InboxRow> inboxRows;
+    unsigned unreadNotificationCount = 0;
     std::vector<ExtensionBlock> blocks;
     std::vector<ExtensionButton> buttons;
     std::wstring extensionFeedback;
@@ -124,6 +142,10 @@ struct Activity {
     float displayProgress = -1.f;
     bool displayIndeterminate = false;
     std::vector<QuotaRow> quotaRows;
+    std::vector<ClipboardRow> clipboardRows;
+    bool clipboardPaused = false, clipboardAutoPaste = false;
+    unsigned clipboardTotalCount = 0, clipboardPinnedCount = 0;
+    std::wstring clipboardHotkey = L"Ctrl+Shift+V", clipboardStatus;
     unsigned todoDoneCount = 0, todoTotalCount = 0;
     bool timerIndefinite = false;
     unsigned residentPage = 0;
