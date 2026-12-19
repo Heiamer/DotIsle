@@ -20,6 +20,7 @@ uint32_t visibleBitFor(const std::wstring& id) {
     if (id == L"network") return kVisNetwork;
     if (id == L"disk") return kVisDisk;
     if (id == L"devices") return kVisDevices;
+    if (id == L"notifications") return kVisNotifications;
     return kVisNone;
 }
 
@@ -89,6 +90,7 @@ Config Config::defaults() {
         {L"battery",     true,  InteractMode::DisplayOnly},
         {L"ai_quota",    false, InteractMode::Expandable},
         {L"todo",        false, InteractMode::Expandable},
+        {L"notifications", false, InteractMode::Expandable},
         {L"system_load", false, InteractMode::DisplayOnly},
     };
     return c;
@@ -126,6 +128,7 @@ float tileFixedWidthDip(const std::wstring& id, ClockFormat clockFmt, StripStyle
     else if (id == L"network") base = inl ? 88.f : 84.f;
     else if (id == L"disk") base = inl ? 88.f : 86.f;
     else if (id == L"devices") base = inl ? 48.f : 52.f;
+    else if (id == L"notifications") base = inl ? 52.f : 56.f;
     return base * ts;
 }
 
@@ -152,6 +155,12 @@ std::wstring fmtGhz(double ghz) {
 std::wstring fmtGib(double gib) {
     if (!std::isfinite(gib) || gib < 0.0) return L"";
     return std::format(L"{:.1f}G", gib);
+}
+
+std::wstring formatUnreadBadge(unsigned count) {
+    if (count == 0) return L"";
+    if (count > 99) return L"99+";
+    return std::to_wstring(count);
 }
 
 StripStyle parseStripStyle(std::wstring_view) {
@@ -328,7 +337,7 @@ FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const
     // 4. 展开态判定
     if (in.isExpanded && canTargetExpand(in.expandedTarget, cfg)) {
         FramePlan fp;
-        const bool isLarge = (in.expandedTarget == L"music" || in.expandedTarget == L"timer" || in.expandedTarget == L"todo");
+        const bool isLarge = (in.expandedTarget == L"music" || in.expandedTarget == L"timer" || in.expandedTarget == L"todo" || in.expandedTarget == L"notifications");
         fp.shape = isLarge ? Shape::TierL : Shape::TierM;
         fp.targetWidthDip = 404.f;
         fp.targetHeightDip = isLarge ? 168.f : 92.f;
