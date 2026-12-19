@@ -53,6 +53,7 @@ COMMANDS: dict[str, tuple[str, ...]] = {
                    "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"),
     "widgets": ("widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "overviewWidgetSet",
                 "overviewWidgetRemove"),
+    "shelf": ("shelfAdd", "shelfRemove", "shelfClear", "shelfSetMode"),
     "updates": ("updateChannel", "updateSource", "updateCheck", "updateDownload", "updateCancel",
                 "updateReview", "updateInstall"),
 }

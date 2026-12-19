@@ -195,12 +195,14 @@ func (a *App) musicPage(c *ui.Context, x, y, w float32) {
 	px := x + 310
 	avail := w - 340
 	status := "等待播放器"
+	statusColor := s.OnPrimaryContainer
 	if a.ConnErr != "" {
-		status = "等待播放器"
+		status = "连接异常 · " + a.ConnErr
+		statusColor = s.Error
 	} else if hasTrack {
 		status = "正在播放"
 	}
-	Label(c, status, px, y+25, 12, s.OnPrimaryContainer, true, avail)
+	Label(c, status, px, y+25, 12, statusColor, true, avail)
 	Label(c, a.trackTitle(), px, y+60, 36, s.OnPrimaryContainer, true, avail)
 	Label(c, a.trackArtist(), px, y+113, 16, s.OnPrimaryContainer, false, avail)
 

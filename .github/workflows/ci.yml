@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install libarchive-tools (bsdtar)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools
+          bsdtar --version
+
+      - name: Run release-script unit tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Run Python SDK unit tests
+        run: PYTHONPATH=sdk/python python -m unittest discover -s sdk/python/tests -p "test_*.py" -v
+
+  cpp-build-test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify locked crystal.hlsl shader SHA-256
+        run: |
+          $hash = (Get-FileHash 'Cpp/island-core/shaders/crystal.hlsl' -Algorithm SHA256).Hash
+          Write-Host "CRYSTAL_SHA256=$hash"
+          if ($hash -ne '2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3') {
+            throw "crystal.hlsl checksum mismatch: $hash"
+          }
+
+      - name: Configure and build C++23 Release targets and run CTest
+        run: |
+          $cpp = Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core'
+          $bld = Join-Path $env:RUNNER_TEMP 'cpp-build'
+          cmake -S $cpp -B $bld -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+          cmake --build $bld --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test shelf_test
+          if ($LASTEXITCODE -ne 0) { throw 'C++ Release build failed' }
+          ctest --test-dir $bld -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'CTest suite failed' }
+
+  go-center-test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      GOMODCACHE: ${{ runner.temp }}\go-mod-cache
+      GOCACHE: ${{ runner.temp }}\go-build-cache
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: Go/settings-center
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Go modules and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: ${{ runner.os }}-go-1.27.3-${{ hashFiles('Go/settings-center/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-1.27.3-
+
+      - name: Install Go 1.27.3 and verify SHA-256
+        run: |
+          $goZip = Join-Path $env:RUNNER_TEMP 'go1.27.3.windows-amd64.zip'
+          Invoke-WebRequest 'https://go.dev/dl/go1.27.3.windows-amd64.zip' -OutFile $goZip
+          $actualHash = (Get-FileHash $goZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne 'f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff') {
+            throw "Go toolchain checksum mismatch: $actualHash"
+          }
+          $goDir = Join-Path $env:RUNNER_TEMP 'go'
+          Expand-Archive $goZip $goDir -Force
+          "GO_BIN_DIR=$(Join-Path $goDir 'go/bin')" >> $env:GITHUB_ENV
+
+      - name: Check formatting, patch MyGo, vet, build, and test control center
+        run: |
+          $goExe = Join-Path $env:GO_BIN_DIR 'go.exe'
+          $gofmtExe = Join-Path $env:GO_BIN_DIR 'gofmt.exe'
+          $dst = Join-Path $env:RUNNER_TEMP 'center-out/LyricIsland.Center.exe'
+          New-Item -ItemType Directory -Force (Split-Path -LiteralPath $dst) | Out-Null
+
+          $unformatted = @(& $gofmtExe -l .)
+          if ($LASTEXITCODE -ne 0) { throw 'gofmt failed' }
+          if ($unformatted.Count -ne 0) { throw "gofmt would rewrite: $($unformatted -join ', ')" }
+
+          $modFile = Join-Path $env:RUNNER_TEMP 'dotisle-center/center.mod'
+          & $goExe run ./cmd/mygo-patch -go $goExe -out $modFile
+          if ($LASTEXITCODE -ne 0) { throw 'MyGo hardware renderer patch failed' }
+
+          $buildFlags = @("-modfile=$modFile", '-tags=dotisle_mygo_fontfile')
+
+          & $goExe vet @buildFlags ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Go vet failed' }
+
+          & $goExe build @buildFlags -trimpath -ldflags "-s -w -H=windowsgui" -o $dst .
+          if ($LASTEXITCODE -ne 0) { throw 'Go center build failed' }
+
+          & $goExe test @buildFlags -count=1 -timeout=120s ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Go center tests failed' }
+
+          & $goExe test "-modfile=$modFile" -count=1 -timeout=30s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
+          if ($LASTEXITCODE -ne 0) { throw 'MyGo hardware-only regression test failed' }
