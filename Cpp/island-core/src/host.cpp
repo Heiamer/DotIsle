@@ -1,4 +1,5 @@
 #include "host.h"
+#include "accessible_palette.h"
 #include <utility>
 #include "handles.h"
 #include "media.h"
@@ -868,6 +869,12 @@ struct Host {
             dirty = true;
             return;
         }
+        if (settings.tier == 2 && card.card == Card::inbox && card.inboxRows.size() > 3) {
+            int maxScroll = static_cast<int>(card.inboxRows.size()) - 3;
+            frame.inboxScroll = std::clamp(frame.inboxScroll + (steps > 0 ? -1 : 1), 0, maxScroll);
+            dirty = true;
+            return;
+        }
         if (settings.tier == 2 && card.card == Card::clipboard) {
             auto filtered = filteredClipboardIndices();
             if (static_cast<int>(filtered.size()) > ActivityLayout::clipboardVisibleRows) {
@@ -1126,6 +1133,23 @@ struct Host {
             frame.todoHoverRow = todoRowHit;
             dirty = true;
         }
+        int inboxRowHit = -1;
+        bool inboxDismissHit = false;
+        if (settings.tier == 2 && frame.height > 154 && card.card == Card::inbox && !card.inboxRows.empty() &&
+            xpos >= 18 && xpos <= frame.width - 18 && ypos >= 40 && ypos < 136) {
+            int row = static_cast<int>((ypos - 40.f) / 32.f);
+            int maxScroll = std::max(0, static_cast<int>(card.inboxRows.size()) - 3);
+            int start = std::clamp(frame.inboxScroll, 0, maxScroll);
+            if (row >= 0 && row < 3 && start + row < static_cast<int>(card.inboxRows.size())) {
+                inboxRowHit = row;
+                inboxDismissHit = ActivityLayout::inboxRowDismissBox(frame.width, row).contains(xpos, ypos);
+            }
+        }
+        if (frame.inboxHoverRow != inboxRowHit || frame.inboxHoverDismiss != inboxDismissHit) {
+            frame.inboxHoverRow = inboxRowHit;
+            frame.inboxHoverDismiss = inboxDismissHit;
+            dirty = true;
+        }
         int clipRowHit = -1;
         Control clipActionHit = Control::none;
         if (settings.tier == 2 && frame.height > 154 && card.card == Card::clipboard) {
@@ -1287,6 +1311,12 @@ struct Host {
         case Control::todoManage:
             settings.send(L"settingsFocus");
             break;
+        case Control::inboxMarkAllRead:
+            settings.send(L"historyMarkAllRead");
+            break;
+        case Control::inboxSettings:
+            settings.send(L"settingsNotifications");
+            break;
         case Control::residentCenter:
             settings.send(L"settings");
             break;
@@ -1365,6 +1395,15 @@ struct Host {
                     break;
                 }
             }
+            if (inboxRowHit >= 0) {
+                int maxScroll = std::max(0, static_cast<int>(card.inboxRows.size()) - 3);
+                int start = std::clamp(frame.inboxScroll, 0, maxScroll);
+                if (start + inboxRowHit < static_cast<int>(card.inboxRows.size())) {
+                    const auto& row = card.inboxRows[start + inboxRowHit];
+                    settings.send(inboxDismissHit ? L"historyDismiss" : L"historyOpen", row.id);
+                    break;
+                }
+            }
             if (clipRowHit >= 0 && card.card == Card::clipboard) {
                 auto filtered = filteredClipboardIndices();
                 int total = static_cast<int>(filtered.size());
@@ -1409,7 +1448,7 @@ struct Host {
                 } else if (xpos < frame.width - 54.f && card.notificationClickOpenApp && !card.id.empty()) {
                     settings.send(L"activateApp", card.id);
                 }
-                settings.send(L"dismissNotice");
+                settings.send(L"dismissNotice", L"interacted");
                 break;
             }
             if (card.card == Card::music && media && card.musicClickOpenApp && !card.mini && settings.tier == 0 &&
@@ -1454,6 +1493,13 @@ struct Host {
         auto resolution = GetDpiForWindow(window);
         reset |= recreate || resolution != dpi;
         dpi = resolution;
+    }
+
+    void refreshHighContrast() {
+        const auto hc = accessible::queryHighContrast();
+        frame.highContrast = hc.active;
+        ++frame.highContrastEpoch;
+        dirty = true;
     }
 
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM key, LPARAM param) {
@@ -1577,7 +1623,10 @@ struct Host {
                     host->position();
                     host->settings.send(L"displays");
                 }
-                host->dirty = true;
+                host->refreshHighContrast();
+                break;
+            case WM_SYSCOLORCHANGE:
+                host->refreshHighContrast();
                 break;
             case WM_HOTKEY:
                 host->action(static_cast<int>(key));
@@ -1632,6 +1681,8 @@ struct Host {
                 host->frame.hover = Control::none;
                 host->frame.hasCursor = false;
                 host->frame.todoHoverRow = -1;
+                host->frame.inboxHoverRow = -1;
+                host->frame.inboxHoverDismiss = false;
                 host->frame.clipboardHoverRow = -1;
                 host->frame.clipboardHoverAction = Control::none;
                 host->frame.stripHoverTile = -1;
@@ -1721,6 +1772,7 @@ struct Host {
     void open(bool standalone) {
         taskbar.owner = this;
         sideDock.owner = this;
+        refreshHighContrast();
         WNDCLASSW wc{};
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.lpfnWndProc = procedure;
@@ -1729,7 +1781,7 @@ struct Host {
         if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
             throw HRESULT_FROM_WIN32(GetLastError());
         window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                 wc.lpszClassName, L"DotIsle POC", WS_POPUP, 0, 0, static_cast<int>(canvasWidth),
+                                 wc.lpszClassName, L"点屿 · DotIsle", WS_POPUP, 0, 0, static_cast<int>(canvasWidth),
                                  static_cast<int>(canvasHeight), nullptr, nullptr, wc.hInstance, nullptr);
         if (!window) throw HRESULT_FROM_WIN32(GetLastError());
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -2532,7 +2584,10 @@ struct Host {
                                 }
                             }
                             frame.stripOpacity =
-                                fgMax ? (std::clamp(card.persistent.idleOpacity, 20, 100) / 100.f) : 1.f;
+                                (fgMax && !frame.highContrast)
+                                    ? (std::clamp(card.persistent.idleOpacity, accessible::kMinIdleOpacityPct, 100) /
+                                       100.f)
+                                    : 1.f;
                         } else {
                             frame.stripOpacity = 1.f;
                         }
@@ -2805,6 +2860,10 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
     switch (message) {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE:
+        host.refreshHighContrast();
+        return 0;
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         if (delta != 0) host.scroll(delta);
@@ -3007,6 +3066,10 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     switch (message) {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE:
+        host.refreshHighContrast();
+        return 0;
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         if (delta != 0) host.scroll(delta);

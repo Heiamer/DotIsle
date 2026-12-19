@@ -175,7 +175,7 @@ jobs:
               -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
               -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
             if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
-            cmake --build $bld --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test
+            cmake --build $bld --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test updater_security_test
             if($LASTEXITCODE -ne 0){throw 'C++ Release build failed'}
             ctest --test-dir $bld -C Release --output-on-failure
             if($LASTEXITCODE -ne 0){throw 'CTest suite failed'}
@@ -239,7 +239,12 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'MyGo hardware-only regression test failed'}
           "CENTER_EXE=$dst" >> $env:GITHUB_ENV
 
-      - name: Assemble clean C++ runtime, package 7z/zip/Setup/Source and generate SHA-256 manifests
+      - name: Assemble clean C++ runtime, package 7z/zip/Setup/Source and generate signed SHA-256 manifests
+        env:
+          OTA_MANIFEST_SIGNING_KEY_PEM: ${{ secrets.OTA_MANIFEST_SIGNING_KEY_PEM }}
+          OTA_MANIFEST_SIGNING_KEY_ID: ${{ vars.OTA_MANIFEST_SIGNING_KEY_ID || 'dotisle-ota-2026-primary' }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+          REQUIRE_SIGNING_KEY: ${{ !inputs.verify_only && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
         run: |
           $out=Join-Path $env:GITHUB_WORKSPACE 'publish/release-output'
           $pub=Join-Path $env:GITHUB_WORKSPACE 'publish/public-release'
@@ -303,19 +308,58 @@ jobs:
             if($LASTEXITCODE -ne 0){throw 'Inno Setup build failed'}
           }
 
-          # 5. 生成双套 SHA-256 清单（DotIsle 主清单 + LyricIsland 兼容清单）
+          # 5. 生成双套 SHA-256 清单（DotIsle 主清单 + LyricIsland 兼容清单）并生成 ECDSA P-256 独立签名 (.sig)
           $dotLines=@()
-          foreach($f in (Get-ChildItem $out -File | Where-Object {$_.Name -notmatch '-SHA256\.txt$'} | Sort-Object Name)){
+          foreach($f in (Get-ChildItem $out -File | Where-Object {$_.Name -notmatch '-SHA256\.txt(\.sig)?$'} | Sort-Object Name)){
             $dotLines += "$((Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($f.Name)"
           }
-          $dotLines | Set-Content (Join-Path $out "DotIsle-$env:VERSION-SHA256.txt") -Encoding ascii
+          $dotManifest=Join-Path $out "DotIsle-$env:VERSION-SHA256.txt"
+          $dotLines | Set-Content $dotManifest -Encoding ascii
 
           $compatHash=(Get-FileHash $pzip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$compatHash  LyricIsland-$env:VERSION-Portable.zip" | Set-Content (Join-Path $out "LyricIsland-$env:VERSION-SHA256.txt") -Encoding ascii
+          $compatManifest=Join-Path $out "LyricIsland-$env:VERSION-SHA256.txt"
+          "$compatHash  LyricIsland-$env:VERSION-Portable.zip" | Set-Content $compatManifest -Encoding ascii
 
-          # 分发到公开目录（GitHub）与国内双镜像目录（GitCode + Gitee，publish_release_channels.py 要求恰好 1 个归档 + 1 个 SHA256）
+          $signingKeyFile=$null
+          $ephemeralDir=$null
+          try{
+            if(-not [string]::IsNullOrWhiteSpace($env:OTA_MANIFEST_SIGNING_KEY_PEM)){
+              python build/sign_manifest.py sign --manifest $compatManifest --output "$compatManifest.sig" --key-env OTA_MANIFEST_SIGNING_KEY_PEM --key-id $env:OTA_MANIFEST_SIGNING_KEY_ID
+              if($LASTEXITCODE -ne 0){throw 'Failed to sign LyricIsland SHA256 manifest'}
+              python build/sign_manifest.py verify --manifest $compatManifest --signature "$compatManifest.sig" --key-env OTA_MANIFEST_SIGNING_KEY_PEM
+              if($LASTEXITCODE -ne 0){throw 'Failed to verify LyricIsland SHA256 manifest signature'}
+              python build/sign_manifest.py sign --manifest $dotManifest --output "$dotManifest.sig" --key-env OTA_MANIFEST_SIGNING_KEY_PEM --key-id $env:OTA_MANIFEST_SIGNING_KEY_ID
+              if($LASTEXITCODE -ne 0){throw 'Failed to sign DotIsle SHA256 manifest'}
+              python build/sign_manifest.py verify --manifest $dotManifest --signature "$dotManifest.sig" --key-env OTA_MANIFEST_SIGNING_KEY_PEM
+              if($LASTEXITCODE -ne 0){throw 'Failed to verify DotIsle SHA256 manifest signature'}
+            }elseif($env:REQUIRE_SIGNING_KEY -eq 'true'){
+              throw 'Missing repository secret OTA_MANIFEST_SIGNING_KEY_PEM required to sign release manifests'
+            }else{
+              Write-Host '::warning::OTA_MANIFEST_SIGNING_KEY_PEM not set; signing verify-only/draft manifests with an ephemeral key'
+              $ephemeralDir=Join-Path $env:RUNNER_TEMP 'ephemeral-ota-key'
+              New-Item -ItemType Directory -Force $ephemeralDir | Out-Null
+              $signingKeyFile=Join-Path $ephemeralDir 'priv.pem'
+              $ephemeralPub=Join-Path $ephemeralDir 'pub.pem'
+              python build/sign_manifest.py keygen --private-out $signingKeyFile --public-out $ephemeralPub | Out-Null
+              if($LASTEXITCODE -ne 0){throw 'Failed to generate ephemeral manifest signing key'}
+              python build/sign_manifest.py sign --manifest $compatManifest --output "$compatManifest.sig" --key-file $signingKeyFile --key-id 'dotisle-ota-ephemeral'
+              if($LASTEXITCODE -ne 0){throw 'Failed to sign LyricIsland SHA256 manifest with ephemeral key'}
+              python build/sign_manifest.py verify --manifest $compatManifest --signature "$compatManifest.sig" --public-file $ephemeralPub
+              if($LASTEXITCODE -ne 0){throw 'Failed to verify ephemeral LyricIsland manifest signature'}
+              python build/sign_manifest.py sign --manifest $dotManifest --output "$dotManifest.sig" --key-file $signingKeyFile --key-id 'dotisle-ota-ephemeral'
+              if($LASTEXITCODE -ne 0){throw 'Failed to sign DotIsle SHA256 manifest with ephemeral key'}
+              python build/sign_manifest.py verify --manifest $dotManifest --signature "$dotManifest.sig" --public-file $ephemeralPub
+              if($LASTEXITCODE -ne 0){throw 'Failed to verify ephemeral DotIsle manifest signature'}
+            }
+          }finally{
+            if($ephemeralDir -and (Test-Path -LiteralPath $ephemeralDir)){
+              Remove-Item -LiteralPath $ephemeralDir -Recurse -Force
+            }
+          }
+
+          # 分发到公开目录（GitHub）与国内双镜像目录（GitCode + Gitee）
           Get-ChildItem $out -File | Copy-Item -Destination $pub -Force
-          foreach($mf in @("LyricIsland-$env:VERSION-Portable.zip","LyricIsland-$env:VERSION-SHA256.txt")){
+          foreach($mf in @("LyricIsland-$env:VERSION-Portable.zip","LyricIsland-$env:VERSION-SHA256.txt","LyricIsland-$env:VERSION-SHA256.txt.sig")){
             $fp=Join-Path $out $mf
             if(Test-Path -LiteralPath $fp){Copy-Item $fp $mirrors -Force}
           }

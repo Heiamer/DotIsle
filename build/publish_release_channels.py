@@ -469,11 +469,21 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root, 
     print('  verified attachments: %s' % ', '.join(asset.name for asset in assets))
 
 
+def mirror_upload_assets(archive, checksum):
+    sig = checksum.with_name(checksum.name + '.sig')
+    if sig.is_file():
+        return (archive, checksum, sig)
+    return (archive, checksum)
+
+
 def publish(version, assets_dir, notes_file, sources_path, repo_root, replace=False, channels=CHANNELS):
     verify_version(version)
     archive, checksum, digest = verify_checksum(assets_dir, version)
+    upload_assets = mirror_upload_assets(archive, checksum)
     print('Archive: %s (%d bytes)' % (archive.name, archive.stat().st_size))
     print('SHA256: %s' % digest)
+    if len(upload_assets) == 3:
+        print('Signature: %s (%d bytes)' % (upload_assets[2].name, upload_assets[2].stat().st_size))
     if notes_file is None or not notes_file.is_file():
         raise ValueError('Release notes file is missing: %s' % notes_file)
     notes_text = notes_file.read_text(encoding='utf-8')
@@ -500,7 +510,7 @@ def publish(version, assets_dir, notes_file, sources_path, repo_root, replace=Fa
                 tokens[channel],
                 version,
                 notes_text,
-                (archive, checksum),
+                upload_assets,
                 repo_root,
                 replace=replace,
             )
@@ -518,8 +528,11 @@ def dry_run(version, assets_dir, notes_file, sources_path):
     print('Dry-run: publish release channels for %s' % version)
     print('  http timeout: %ds (DOTISLE_PUBLISH_TIMEOUT)' % request_timeout())
     archive, checksum, digest = verify_checksum(assets_dir, version)
+    upload_assets = mirror_upload_assets(archive, checksum)
     print('  archive: %s (%d bytes)' % (archive.name, archive.stat().st_size))
     print('  checksum: %s' % checksum.name)
+    if len(upload_assets) == 3:
+        print('  signature: %s' % upload_assets[2].name)
     print('  sha256: %s' % digest)
     if notes_file is not None and notes_file.is_file():
         print('  notes: %s (%d bytes)' % (notes_file, notes_file.stat().st_size))
@@ -535,7 +548,7 @@ def dry_run(version, assets_dir, notes_file, sources_path):
         print('  create: POST %s/releases' % api_base_url(source))
         print('  upload: POST %s/releases/{id}/attach_files' % api_base_url(source))
         print('  token: %s (present=%s)' % (TOKEN_ENVIRON[channel], bool(token)))
-        print('  assets: %s, %s' % (archive.name, checksum.name))
+        print('  assets: %s' % ', '.join(asset.name for asset in upload_assets))
     print('Dry-run complete; no network requests were made')
     return 0
 

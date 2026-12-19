@@ -68,9 +68,13 @@ COMMANDS: dict[str, tuple[str, ...]] = {
     "notifications": (
         "toggleNotifications",
         "notificationPreview",
+        "notificationRecheck",
         "notificationSourceIcon",
         "historyClear",
         "historyOpen",
+        "historyMarkRead",
+        "historyMarkAllRead",
+        "historyDismiss",
         "soundPreview",
         "deviceSoundPreview",
         "devicePreview",
@@ -95,6 +99,7 @@ COMMANDS: dict[str, tuple[str, ...]] = {
     "settings": (
         "settings",
         "settingsFocus",
+        "settingsNotifications",
         "update",
         "resetMotion",
         "resetAppearance",

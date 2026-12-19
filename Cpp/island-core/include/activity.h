@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace island {
-enum class Card { music, timer, todo, clock, notice, quota, extension, clipboard };
+enum class Card { music, timer, todo, clock, notice, quota, extension, inbox, clipboard };
 struct ExtensionButton {
     std::wstring id, label;
     bool enabled = true;
@@ -52,6 +52,11 @@ struct PanelGeometry {
 struct TodoRow {
     std::wstring id, title, clock;
     bool operator==(const TodoRow&) const = default;
+};
+struct InboxRow {
+    std::wstring id, appName, title, body, clock, sourceId;
+    bool unread = false;
+    bool operator==(const InboxRow&) const = default;
 };
 struct QuotaRow {
     std::wstring provider, name, status, detail;
@@ -127,6 +132,8 @@ struct Activity {
     DeviceKind device = DeviceKind::none;
     std::wstring id, title, detail, value, secondary, primary, auxiliary;
     std::vector<TodoRow> todoRows;
+    std::vector<InboxRow> inboxRows;
+    unsigned unreadNotificationCount = 0;
     std::vector<ExtensionBlock> blocks;
     std::vector<ExtensionButton> buttons;
     std::wstring extensionFeedback;

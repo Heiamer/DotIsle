@@ -1,0 +1,199 @@
+// WCAG 2.2 AA contrast and Windows High Contrast unit tests for DotIsle C++23 shared palette tokens.
+#include "accessible_palette.h"
+#include <cstdio>
+#include <cstdlib>
+
+using namespace island::accessible;
+
+namespace {
+
+int g_failures = 0;
+
+void checkContrast(const char* name, RgbF fg, RgbF bg, double minRatio, int line) {
+    const double ratio = contrastRatio(fg, bg);
+    if (ratio < minRatio) {
+        std::fprintf(stderr, "[FAIL] Line %d: %s measured %.2f:1 (expected >= %.1f:1)\n", line, name, ratio, minRatio);
+        ++g_failures;
+    }
+}
+
+void checkCond(bool cond, const char* msg, int line) {
+    if (!cond) {
+        std::fprintf(stderr, "[FAIL] Line %d: %s\n", line, msg);
+        ++g_failures;
+    }
+}
+
+#define CHECK_CONTRAST(name, fg, bg, minRatio) checkContrast(name, fg, bg, minRatio, __LINE__)
+#define CHECK(cond, msg) checkCond((cond), msg, __LINE__)
+
+} // namespace
+
+int main() {
+    const HighContrastPalette normalHc{};
+    const RgbF kWhite = unpackRgb(0xffffffu);
+    const RgbF kIslandDark = unpackRgb(0x0c0c0eu);
+    const RgbF kIslandBot = unpackRgb(0x222226u);
+    const RgbF kLightFieldTallOverWhite = compositeOver(0x162036u, kLightFieldTallAlpha3, kWhite);
+    const RgbF kLightFieldCompactOverWhite = compositeOver(0x162036u, kLightFieldCompactAlpha2, kWhite);
+
+    // -------------------------------------------------------------------------
+    // 1. Island surface tokens (renderer.cpp, progress.cpp, host.cpp)
+    // -------------------------------------------------------------------------
+    const auto island = islandTokens(normalHc);
+    CHECK_CONTRAST("1a. Island primary button normal", unpackRgb(island.primaryBtnText), unpackRgb(island.primaryBtnBg),
+                   4.5);
+    CHECK_CONTRAST("1b. Island primary button hover", unpackRgb(island.primaryBtnText),
+                   unpackRgb(island.primaryBtnHoverBg), 4.5);
+    CHECK_CONTRAST("1c. Island primary button pressed", unpackRgb(island.primaryBtnText),
+                   unpackRgb(island.primaryBtnPressedBg), 4.5);
+
+    CHECK_CONTRAST("2a. Island timer ring track on dark",
+                   compositeOver(island.trackUnfilled, island.trackUnfilledAlpha, kIslandDark), kIslandDark, 3.0);
+    CHECK_CONTRAST("2b. Island timer ring track on LightField-over-white",
+                   compositeOver(island.trackUnfilled, island.trackUnfilledAlpha, kLightFieldTallOverWhite),
+                   kLightFieldTallOverWhite, 3.0);
+
+    CHECK_CONTRAST("3. Island LightField muted text over white desktop", unpackRgb(island.textMuted),
+                   kLightFieldTallOverWhite, 4.5);
+
+    CHECK_CONTRAST("4a. Island session pill border on dark",
+                   compositeOver(island.sessionPillBorder, island.sessionPillBorderAlpha, kIslandDark), kIslandDark,
+                   3.0);
+    CHECK_CONTRAST("4b. Island session pill border on LightField-over-white",
+                   compositeOver(island.sessionPillBorder, island.sessionPillBorderAlpha, kLightFieldTallOverWhite),
+                   kLightFieldTallOverWhite, 3.0);
+
+    CHECK(kMinIdleOpacityPct >= 75 && kMinIdleOpacity >= 0.75f, "idleOpacity floor raised to >= 75%");
+    CHECK_CONTRAST("5a. Island dimmed inline strip primary text over white desktop",
+                   compositeOver(island.textPrimary, 0.96f * kMinIdleOpacity, kLightFieldCompactOverWhite),
+                   kLightFieldCompactOverWhite, 4.5);
+    CHECK_CONTRAST(
+        "5b. Island dimmed inline strip secondary text over white desktop",
+        compositeOver(island.textPrimary, island.stripSecondaryAlpha * kMinIdleOpacity, kLightFieldCompactOverWhite),
+        kLightFieldCompactOverWhite, 4.5);
+
+    CHECK_CONTRAST("6a. Island GPU label on dark", unpackRgb(island.metricGpu), kIslandDark, 4.5);
+    CHECK_CONTRAST("6b. Island GPU label dimmed on LightField-over-white",
+                   compositeOver(island.metricGpu, kMinIdleOpacity, kLightFieldCompactOverWhite),
+                   kLightFieldCompactOverWhite, 4.5);
+    CHECK_CONTRAST("6c. Island CPU label dimmed on LightField-over-white",
+                   compositeOver(island.metricCpu, kMinIdleOpacity, kLightFieldCompactOverWhite),
+                   kLightFieldCompactOverWhite, 4.5);
+    CHECK_CONTRAST("6d. Island RAM label dimmed on LightField-over-white",
+                   compositeOver(island.metricRam, kMinIdleOpacity, kLightFieldCompactOverWhite),
+                   kLightFieldCompactOverWhite, 4.5);
+
+    CHECK_CONTRAST("7a. Island expanded artist text on LightField-over-white",
+                   compositeOver(island.textPrimary, island.artistTextAlpha, kLightFieldTallOverWhite),
+                   kLightFieldTallOverWhite, 4.5);
+    CHECK_CONTRAST("7b. Island expanded timestamps on LightField-over-white",
+                   compositeOver(island.textPrimary, island.timestampAlpha, kLightFieldTallOverWhite),
+                   kLightFieldTallOverWhite, 4.5);
+
+    CHECK_CONTRAST("8a. Island unfilled seek track on dark",
+                   compositeOver(island.trackUnfilled, island.trackUnfilledAlpha, kIslandBot), kIslandBot, 3.0);
+    CHECK_CONTRAST("8b. Island unfilled seek track on LightField-over-white",
+                   compositeOver(island.trackUnfilled, island.trackUnfilledAlpha, kLightFieldTallOverWhite),
+                   kLightFieldTallOverWhite, 3.0);
+
+    // -------------------------------------------------------------------------
+    // 2. Desktop Widgets surface tokens (desktop_bridge.cpp)
+    // -------------------------------------------------------------------------
+    const auto wDark = widgetTokens(false, 1.0f, normalHc);
+    const auto wLight = widgetTokens(true, 1.0f, normalHc);
+    const RgbF kWidgetDarkBg = unpackRgb(wDark.cardBg);
+    const RgbF kWidgetLightBg = unpackRgb(wLight.cardBg);
+
+    CHECK_CONTRAST("9. Widget kBlueLight on white", unpackRgb(wLight.blue), kWidgetLightBg, 4.5);
+    CHECK_CONTRAST("10. Widget kGreenLight on white", unpackRgb(wLight.green), kWidgetLightBg, 4.5);
+    CHECK_CONTRAST("11a. Widget kRedLight on white", unpackRgb(wLight.red), kWidgetLightBg, 4.5);
+    CHECK_CONTRAST("11b. Widget calendar badge text on badge fill (light)", unpackRgb(wLight.badgeText),
+                   unpackRgb(wLight.badgeFill), 4.5);
+    CHECK_CONTRAST("11c. Widget calendar badge text on badge fill (dark)", unpackRgb(wDark.badgeText),
+                   unpackRgb(wDark.badgeFill), 4.5);
+    CHECK_CONTRAST("12a. Widget textTertiary (dark)",
+                   compositeOver(wDark.textTertiary, wDark.textTertiaryAlpha, kWidgetDarkBg), kWidgetDarkBg, 4.5);
+    CHECK_CONTRAST("12b. Widget textTertiary (light)", unpackRgb(wLight.textTertiary), kWidgetLightBg, 4.5);
+    CHECK_CONTRAST("13. Widget sliderTrack (dark)", unpackRgb(wDark.sliderTrack), kWidgetDarkBg, 3.0);
+    CHECK_CONTRAST("14. Widget sliderTrack (light)", unpackRgb(wLight.sliderTrack), kWidgetLightBg, 3.0);
+    CHECK_CONTRAST("14b. Widget trackBg (dark)", compositeOver(wDark.trackBg, wDark.trackBgAlpha, kWidgetDarkBg),
+                   kWidgetDarkBg, 3.0);
+    CHECK_CONTRAST("14c. Widget trackBg (light)", compositeOver(wLight.trackBg, wLight.trackBgAlpha, kWidgetLightBg),
+                   kWidgetLightBg, 3.0);
+
+    // -------------------------------------------------------------------------
+    // 3. Consent Dialog surface tokens (consent.cpp)
+    // -------------------------------------------------------------------------
+    const auto cLight = consentTokens(true, normalHc);
+    const auto cDark = consentTokens(false, normalHc);
+    CHECK_CONTRAST("15a. Consent light subtitle", compositeOver(cLight.muted, cLight.mutedAlpha, unpackRgb(cLight.bg)),
+                   unpackRgb(cLight.bg), 4.5);
+    CHECK_CONTRAST("15b. Consent dark subtitle", compositeOver(cDark.muted, cDark.mutedAlpha, unpackRgb(cDark.bg)),
+                   unpackRgb(cDark.bg), 4.5);
+    CHECK_CONTRAST("16a. Consent light reached-bottom status", unpackRgb(cLight.statusReady), unpackRgb(cLight.bg),
+                   4.5);
+    CHECK_CONTRAST("16b. Consent dark reached-bottom status", unpackRgb(cDark.statusReady), unpackRgb(cDark.bg), 4.5);
+    CHECK_CONTRAST("17a. Consent Accept button normal", unpackRgb(cLight.acceptText), unpackRgb(cLight.acceptBg), 4.5);
+    CHECK_CONTRAST("17b. Consent Accept button hover", unpackRgb(cLight.acceptText), unpackRgb(cLight.acceptHoverBg),
+                   4.5);
+
+    // -------------------------------------------------------------------------
+    // 4. Updater surface tokens (updater_app.cpp)
+    // -------------------------------------------------------------------------
+    const auto upd = updaterTokens(normalHc);
+    const RgbF kUpdaterBot = unpackRgb(0x232630u);
+    CHECK_CONTRAST("18a. Updater progress bar unfilled track",
+                   compositeOver(upd.trackUnfilled, upd.trackUnfilledAlpha, kUpdaterBot), kUpdaterBot, 3.0);
+    CHECK_CONTRAST("18b. Updater muted footer text", compositeOver(upd.muted, upd.mutedAlpha, kUpdaterBot), kUpdaterBot,
+                   4.5);
+
+    // -------------------------------------------------------------------------
+    // 5. Windows High Contrast overrides across all four surfaces
+    // -------------------------------------------------------------------------
+    HighContrastPalette hcBlack{};
+    hcBlack.active = true;
+    hcBlack.windowBg = 0x000000u;
+    hcBlack.windowText = 0xffffffu;
+    hcBlack.highlightBg = 0x1aebffu;
+    hcBlack.highlightText = 0x000000u;
+    hcBlack.buttonBg = 0x000000u;
+    hcBlack.buttonText = 0xffffffu;
+    hcBlack.disabledText = 0x3ff23fu;
+    hcBlack.border = 0xffffffu;
+
+    const auto hcIsland = islandTokens(hcBlack);
+    CHECK(hcIsland.highContrast, "Island adopts High Contrast");
+    CHECK(hcIsland.surfaceBg == hcBlack.windowBg && hcIsland.textPrimary == hcBlack.windowText,
+          "Island maps surfaceBg/textPrimary to GetSysColor");
+    CHECK(hcIsland.primaryBtnBg == hcBlack.highlightBg && hcIsland.primaryBtnText == hcBlack.highlightText,
+          "Island maps primary button to highlight colors");
+    CHECK(hcIsland.trackUnfilledAlpha == 1.0f && hcIsland.surfaceBorderAlpha == 1.0f,
+          "Island disables translucency in High Contrast");
+
+    const auto hcWidget = widgetTokens(true, 0.35f, hcBlack);
+    CHECK(hcWidget.highContrast && hcWidget.cardAlpha == 1.0f, "Widget disables translucency in High Contrast");
+    CHECK(hcWidget.cardBg == hcBlack.windowBg && hcWidget.textPrimary == hcBlack.windowText,
+          "Widget maps cardBg/textPrimary to GetSysColor");
+    CHECK(hcWidget.badgeFill == hcBlack.highlightBg && hcWidget.badgeText == hcBlack.highlightText,
+          "Widget maps badge to highlight colors");
+
+    const auto hcConsent = consentTokens(true, hcBlack);
+    CHECK(hcConsent.highContrast && hcConsent.bg == hcBlack.windowBg && hcConsent.fg == hcBlack.windowText,
+          "Consent maps bg/fg to GetSysColor");
+    CHECK(hcConsent.acceptBg == hcBlack.highlightBg && hcConsent.acceptText == hcBlack.highlightText,
+          "Consent maps Accept button to highlight colors");
+
+    const auto hcUpdater = updaterTokens(hcBlack);
+    CHECK(hcUpdater.highContrast && hcUpdater.cardBg == hcBlack.windowBg && hcUpdater.title == hcBlack.windowText,
+          "Updater maps cardBg/title to GetSysColor");
+    CHECK(hcUpdater.trackUnfilledAlpha == 1.0f && hcUpdater.borderAlpha == 1.0f,
+          "Updater disables translucency in High Contrast");
+
+    if (g_failures > 0) {
+        std::fprintf(stderr, "accessible_palette_test FAILED with %d error(s)\n", g_failures);
+        return 1;
+    }
+    std::printf("accessible_palette_test PASSED (all 18 WCAG 2.2 AA pairs + High Contrast overrides verified)\n");
+    return 0;
+}

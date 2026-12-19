@@ -41,6 +41,8 @@ enum class Control {
     close,
     todoNew,
     todoManage,
+    inboxMarkAllRead,
+    inboxSettings,
     residentFocus,
     residentTodo,
     residentCenter,
@@ -123,6 +125,11 @@ struct ActivityLayout {
     static Box todoViewport(float w, float h) {
         return {18.f, 40.f, std::max(80.f, w - 36.f), std::max(64.f, h - 72.f)};
     }
+    static Box inboxMarkAllBox(float w) { return {w - 114.f, 12.f, 68.f, 22.f}; }
+    static Box inboxFooterBox(float w, float h) { return {w - 116.f, h - 28.f, 98.f, 20.f}; }
+    static Box inboxRowDismissBox(float w, int visibleRow) {
+        return {w - 40.f, 40.f + visibleRow * 32.f + 5.f, 22.f, 22.f};
+    }
     static Box clipboardPauseBox(float w) { return {w - 146.f, 12.f, 48.f, 22.f}; }
     static Box clipboardClearBox(float w) { return {w - 94.f, 12.f, 48.f, 22.f}; }
     static Box clipboardSearchBox(float w) { return {18.f, 38.f, std::max(80.f, w - 36.f), 26.f}; }
@@ -172,6 +179,11 @@ struct ActivityLayout {
         if (card == Card::todo) {
             if (todoNewBox(w).contains(xpos, ypos)) return Control::todoNew;
             if (todoFooterBox(w, h).contains(xpos, ypos)) return Control::todoManage;
+            return Control::surface;
+        }
+        if (card == Card::inbox) {
+            if (inboxMarkAllBox(w).contains(xpos, ypos)) return Control::inboxMarkAllRead;
+            if (inboxFooterBox(w, h).contains(xpos, ypos)) return Control::inboxSettings;
             return Control::surface;
         }
         if (card == Card::clock) {

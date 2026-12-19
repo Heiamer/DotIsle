@@ -102,6 +102,7 @@ func TestPersistentConfigNormalizesLegacyModes(t *testing.T) {
 			map[string]any{"id": "weather", "enabled": true, "interact_mode": "expandable"},
 			map[string]any{"id": "todo", "enabled": true, "interact_mode": "page_only"},
 			map[string]any{"id": "ai_quota", "enabled": true, "interact_mode": "display_only"},
+			map[string]any{"id": "notifications", "enabled": true, "interact_mode": "display_only"},
 			map[string]any{"id": "cpu", "enabled": true, "interact_mode": "display_only"},
 		},
 	}
@@ -109,7 +110,7 @@ func TestPersistentConfigNormalizesLegacyModes(t *testing.T) {
 	snap := app.persistentConfigSnapshot()
 	wantStrip := map[string]string{
 		"clock": "display_only", "weather": "display_only", "todo": "expandable",
-		"ai_quota": "expandable", "cpu": "display_only",
+		"ai_quota": "expandable", "notifications": "expandable", "cpu": "display_only",
 	}
 	for id, want := range wantStrip {
 		if got := persistentWidgetMode(snap, id); got != want {
@@ -121,7 +122,7 @@ func TestPersistentConfigNormalizesLegacyModes(t *testing.T) {
 	snap = app.persistentConfigSnapshot()
 	wantPager := map[string]string{
 		"clock": "page_only", "weather": "page_only", "todo": "expandable",
-		"ai_quota": "expandable", "cpu": "page_only",
+		"ai_quota": "expandable", "notifications": "expandable", "cpu": "page_only",
 	}
 	for id, want := range wantPager {
 		if got := persistentWidgetMode(snap, id); got != want {

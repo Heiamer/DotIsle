@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -32,6 +33,9 @@ public:
     /// 当配置或来源变化时触发一次后台异步刷新（微秒级返回，绝对不阻塞调用线程）。
     void triggerRefresh(const Object& settingsObj, const Array& profilesArr, const std::filesystem::path& dataDir,
                         bool force = false);
+
+    /// 校验来源 ID 是否为 32 位小写十六进制字符串。
+    static bool isValidProfileId(std::wstring_view id);
 
     /// 校验待添加的来源配置（对应原版 Profile::valid）。
     static bool validateProfile(const Object& profile, std::wstring* errorOut = nullptr);

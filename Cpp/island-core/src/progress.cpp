@@ -1,4 +1,5 @@
 #include "progress.h"
+#include "accessible_palette.h"
 #include <numbers>
 
 namespace island {
@@ -86,8 +87,10 @@ void ProgressPainter::draw(ID2D1DeviceContext* context, const ProgressStyle& sty
                            const ProgressPreview* preview) {
     const auto& bar = style.bar;
     float unit = preview ? 1.f : 0.62f;
-    auto foreground = ColorF(preview ? preview->ink : 0xffffff);
-    auto background = preview ? ColorF(preview->rail) : ColorF(0xffffff, 0.16f);
+    const auto hc = preview ? accessible::HighContrastPalette{} : accessible::queryHighContrast();
+    const auto pal = accessible::islandTokens(hc);
+    auto foreground = preview ? ColorF(preview->ink) : ColorF(pal.trackFilled, 1.f);
+    auto background = preview ? ColorF(preview->rail) : ColorF(pal.trackUnfilled, pal.trackUnfilledAlpha);
     float end = start + length * std::clamp(fraction, 0.f, 1.f);
     auto fill = [&](float left, float width, float height, float radius, ID2D1Brush* paint) {
         context->FillRoundedRectangle(

@@ -37,7 +37,8 @@ func (a *App) motionCurveEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 		draft.points = points
 	}
 	s := &p.Scheme
-	Panel(c, p, x, y, w, 244, s.Container)
+	ringColor := paletteFocusRingColor(p)
+	Panel(c, p, x, y, w, 316, s.Container)
 	graphX, graphY, graphW, graphH := x+44, y+28, w-88, float32(158)
 	ui.Box(c).Key("motion-curve-graph").Absolute().Left(graphX).Top(graphY).Width(graphW).Height(graphH).Draw(func(pc *ui.Painter, r ui.Rect) {
 		var grid, path ui.Path
@@ -85,6 +86,15 @@ func (a *App) motionCurveEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 	for i := 0; i < 2; i++ {
 		index := i
 		handle := ui.ButtonBase(c).Key(fmt.Sprint("curve-handle-", i)).Absolute().Left(graphX+float32(draft.points[i*2])*graphW-12).Top(graphY+(1-float32(draft.points[i*2+1]))*graphH-12).Width(24).Height(24).Radius(12).Label(fmt.Sprintf("曲线控制点%d", i+1)).Background(Col(s.Primary)).Border(5, Col(s.Container))
+		applyFocusRing(&handle, ringColor, 2)
+		handle.HandleInput(func(ev ui.InputEvent) bool {
+			return handlePointNudgeKeys(ev, draft.points[index*2], draft.points[index*2+1], func(nx, ny float64) {
+				draft.points[index*2] = nx
+				draft.points[index*2+1] = ny
+				a.pushNative("MotionCurve", draft.points)
+				c.AnimationFrame()
+			})
+		})
 		if dx, dy, active := handle.Dragged(); active && (dx != 0 || dy != 0) {
 			if draft.dragging < 0 {
 				draft.before = draft.points
@@ -99,12 +109,37 @@ func (a *App) motionCurveEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 			}
 		}
 	}
-	text := "原版弹簧 · 拖动控制点可切换为自定义曲线"
+	text := "原版弹簧 · 拖动或方向键微调控制点可切换为自定义曲线"
 	if custom {
 		text = fmt.Sprintf("自定义曲线 · %.2f, %.2f, %.2f, %.2f", points[0], points[1], points[2], points[3])
 	}
-	Label(c, text, x+24, y+208, 12, s.OnSurfaceVariant, false, w-48)
-	y += 260
+	Label(c, text, x+24, y+202, 12, s.OnSurfaceVariant, false, w-48)
+
+	// Single-pointer X/Y steppers for both cubic Bezier control points (P1, P2).
+	colW := (w - 48 - 16) / 2
+	steppers := []struct {
+		key   string
+		label string
+		idx   int
+		col   int
+		row   int
+	}{
+		{"curve-p1-x", "P1 X", 0, 0, 0},
+		{"curve-p1-y", "P1 Y", 1, 1, 0},
+		{"curve-p2-x", "P2 X", 2, 0, 1},
+		{"curve-p2-y", "P2 Y", 3, 1, 1},
+	}
+	for _, sp := range steppers {
+		sp := sp
+		sx := x + 24 + float32(sp.col)*(colW+16)
+		sy := y + 234 + float32(sp.row)*36
+		compactAxisStepper(c, p, sp.key, sp.label, sx, sy, colW, draft.points[sp.idx], func(next float64) {
+			draft.points[sp.idx] = next
+			a.pushNative("MotionCurve", draft.points)
+			c.AnimationFrame()
+		})
+	}
+	y += 332
 	for i, preset := range []struct {
 		name  string
 		value any
