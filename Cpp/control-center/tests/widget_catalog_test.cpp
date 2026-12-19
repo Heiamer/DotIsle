@@ -48,39 +48,64 @@ int main() {
     CC_CHECK(normalizeWidgetMaterial("lumen", true) == "solidDark");
     CC_CHECK(normalizeWidgetMaterial("acrylic", false) == "solidLight");
     CC_CHECK(normalizeWidgetMaterial("solidLight", true) == "solidLight");
-    CC_CHECK(normalizeWidgetMaterial("m3eLight", true) == "m3eLight");
-    CC_CHECK(normalizeWidgetMaterial("m3eDark", false) == "m3eDark");
-    CC_CHECK(!isM3eWidgetMaterial("solidDark") && !isM3eWidgetMaterial("solidLight"));
-    CC_CHECK(isM3eWidgetMaterial("m3eLight") && isM3eWidgetMaterial("m3eDark"));
+    CC_CHECK(normalizeWidgetMaterial("couiLight", true) == "couiLight");
+    CC_CHECK(normalizeWidgetMaterial("couiDark", false) == "couiDark");
+    // Backward compatibility: legacy m3eLight / m3eDark seamlessly map to couiLight / couiDark
+    CC_CHECK(normalizeWidgetMaterial("m3eLight", true) == "couiLight");
+    CC_CHECK(normalizeWidgetMaterial("m3eDark", false) == "couiDark");
+    CC_CHECK(!isCouiWidgetMaterial("solidDark") && !isCouiWidgetMaterial("solidLight"));
+    CC_CHECK(isCouiWidgetMaterial("couiLight") && isCouiWidgetMaterial("couiDark"));
     CC_CHECK(widgetMaterialIndex("solidDark") == 0 && widgetMaterialIndex("solidLight") == 1 &&
+             widgetMaterialIndex("couiLight") == 2 && widgetMaterialIndex("couiDark") == 3 &&
              widgetMaterialIndex("m3eLight") == 2 && widgetMaterialIndex("m3eDark") == 3);
     CC_CHECK(widgetMaterialFromIndex(0) == "solidDark" && widgetMaterialFromIndex(1) == "solidLight" &&
-             widgetMaterialFromIndex(2) == "m3eLight" && widgetMaterialFromIndex(3) == "m3eDark");
+             widgetMaterialFromIndex(2) == "couiLight" && widgetMaterialFromIndex(3) == "couiDark");
     CC_CHECK(widgetMaterialDisplayLabel("solidDark") == "纯黑曜石");
     CC_CHECK(widgetMaterialDisplayLabel("solidLight") == "纯白极简");
-    CC_CHECK(widgetMaterialDisplayLabel("m3eLight") == "M3E 浅色");
-    CC_CHECK(widgetMaterialDisplayLabel("m3eDark") == "M3E 深色");
+    CC_CHECK(widgetMaterialDisplayLabel("couiLight") == "ColorOS 17 浅色");
+    CC_CHECK(widgetMaterialDisplayLabel("couiDark") == "ColorOS 17 深色");
+    CC_CHECK(widgetMaterialDisplayLabel("m3eLight") == "ColorOS 17 浅色");
+    CC_CHECK(widgetMaterialDisplayLabel("m3eDark") == "ColorOS 17 深色");
 
-    // 4b. M3E theme JSON round-trip preserves m3eLight / m3eDark verbatim
+    // 4b. ColorOS 17 theme JSON round-trip preserves couiLight / couiDark and migrates legacy m3eLight / m3eDark
     {
-        JsonValue m3eObj = JsonValue::object();
-        m3eObj.set("id", "w-m3e-1");
-        m3eObj.set("kind", "music");
-        m3eObj.set("size", "large");
-        m3eObj.set("material", "m3eLight");
-        const auto m3eItem = DesktopWidgetItem::fromJson(m3eObj, true);
-        CC_CHECK(m3eItem.material == "m3eLight");
-        CC_CHECK(m3eItem.size == "large");
-        CC_CHECK(m3eItem.toJson().find("material")->asString() == "m3eLight");
+        JsonValue couiObj = JsonValue::object();
+        couiObj.set("id", "w-coui-1");
+        couiObj.set("kind", "music");
+        couiObj.set("size", "large");
+        couiObj.set("material", "couiLight");
+        const auto couiItem = DesktopWidgetItem::fromJson(couiObj, true);
+        CC_CHECK(couiItem.material == "couiLight");
+        CC_CHECK(couiItem.size == "large");
+        CC_CHECK(couiItem.toJson().find("material")->asString() == "couiLight");
 
-        JsonValue m3eDarkObj = JsonValue::object();
-        m3eDarkObj.set("id", "w-m3e-2");
-        m3eDarkObj.set("kind", "system");
-        m3eDarkObj.set("size", "medium");
-        m3eDarkObj.set("material", "m3eDark");
-        const auto m3eDarkItem = DesktopWidgetItem::fromJson(m3eDarkObj, false);
-        CC_CHECK(m3eDarkItem.material == "m3eDark");
-        CC_CHECK(m3eDarkItem.toJson().find("material")->asString() == "m3eDark");
+        JsonValue couiDarkObj = JsonValue::object();
+        couiDarkObj.set("id", "w-coui-2");
+        couiDarkObj.set("kind", "system");
+        couiDarkObj.set("size", "medium");
+        couiDarkObj.set("material", "couiDark");
+        const auto couiDarkItem = DesktopWidgetItem::fromJson(couiDarkObj, false);
+        CC_CHECK(couiDarkItem.material == "couiDark");
+        CC_CHECK(couiDarkItem.toJson().find("material")->asString() == "couiDark");
+
+        // Legacy m3eLight / m3eDark JSON auto-migrates to couiLight / couiDark
+        JsonValue legacyM3eLight = JsonValue::object();
+        legacyM3eLight.set("id", "w-legacy-m3e-1");
+        legacyM3eLight.set("kind", "clock");
+        legacyM3eLight.set("size", "small");
+        legacyM3eLight.set("material", "m3eLight");
+        const auto migratedLight = DesktopWidgetItem::fromJson(legacyM3eLight, true);
+        CC_CHECK(migratedLight.material == "couiLight");
+        CC_CHECK(migratedLight.toJson().find("material")->asString() == "couiLight");
+
+        JsonValue legacyM3eDark = JsonValue::object();
+        legacyM3eDark.set("id", "w-legacy-m3e-2");
+        legacyM3eDark.set("kind", "weather");
+        legacyM3eDark.set("size", "medium");
+        legacyM3eDark.set("material", "m3eDark");
+        const auto migratedDark = DesktopWidgetItem::fromJson(legacyM3eDark, false);
+        CC_CHECK(migratedDark.material == "couiDark");
+        CC_CHECK(migratedDark.toJson().find("material")->asString() == "couiDark");
     }
 
     // 5. DesktopWidgetItem JSON round-trip preserves unknown & nested config keys

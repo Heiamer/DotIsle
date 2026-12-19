@@ -60,27 +60,39 @@ int main() {
 
     // Mutate widget properties and verify round-trip + unknown nested keys preserved
     reloaded.settings().widgetSystemEnabled = false;
-    reloaded.settings().desktopWidgets[0].material = "m3eLight";
+    reloaded.settings().desktopWidgets[0].material = "couiLight";
     reloaded.settings().desktopWidgets[0].opacity = 0.72;
     reloaded.settings().desktopWidgets[0].locked = true;
     reloaded.settings().desktopWidgets[0].displayId = "DISPLAY2";
-    DesktopWidgetItem m3eDarkWidget{};
-    m3eDarkWidget.id = "w2-m3e-dark";
-    m3eDarkWidget.kind = "music";
-    m3eDarkWidget.size = "medium";
-    m3eDarkWidget.material = "m3eDark";
-    reloaded.settings().desktopWidgets.push_back(m3eDarkWidget);
+    DesktopWidgetItem couiDarkWidget{};
+    couiDarkWidget.id = "w2-coui-dark";
+    couiDarkWidget.kind = "music";
+    couiDarkWidget.size = "medium";
+    couiDarkWidget.material = "couiDark";
+    reloaded.settings().desktopWidgets.push_back(couiDarkWidget);
     const auto jsonOut = reloaded.toJsonString(false);
     SettingsStore round2;
     CC_CHECK(round2.loadFromJson(jsonOut));
     CC_CHECK(round2.settings().widgetSystemEnabled == false);
     CC_CHECK(round2.settings().desktopWidgets.size() == 2);
-    CC_CHECK(round2.settings().desktopWidgets[0].material == "m3eLight");
+    CC_CHECK(round2.settings().desktopWidgets[0].material == "couiLight");
     CC_CHECK(round2.settings().desktopWidgets[0].locked == true);
     CC_CHECK(round2.settings().desktopWidgets[0].displayId == "DISPLAY2");
-    CC_CHECK(round2.settings().desktopWidgets[1].id == "w2-m3e-dark");
-    CC_CHECK(round2.settings().desktopWidgets[1].material == "m3eDark");
+    CC_CHECK(round2.settings().desktopWidgets[1].id == "w2-coui-dark");
+    CC_CHECK(round2.settings().desktopWidgets[1].material == "couiDark");
     CC_CHECK(round2.raw().find("WeatherCity")->asString() == "上海");
+
+    // Verify legacy settings.json with m3eLight / m3eDark upgrades seamlessly to couiLight / couiDark
+    SettingsStore legacyM3eStore;
+    CC_CHECK(legacyM3eStore.loadFromJson(R"({
+        "DesktopWidgets": [
+            {"id": "w-old-l", "kind": "clock", "size": "small", "material": "m3eLight"},
+            {"id": "w-old-d", "kind": "system", "size": "medium", "material": "m3eDark"}
+        ]
+    })"));
+    CC_CHECK(legacyM3eStore.settings().desktopWidgets.size() == 2);
+    CC_CHECK(legacyM3eStore.settings().desktopWidgets[0].material == "couiLight");
+    CC_CHECK(legacyM3eStore.settings().desktopWidgets[1].material == "couiDark");
 
     // Verify out-of-range clamping
     store.settings().islandOpacity = 5;

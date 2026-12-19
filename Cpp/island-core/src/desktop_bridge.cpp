@@ -45,7 +45,7 @@ using namespace island;
 
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kOuterRadius = 24.f;
-constexpr float kM3eOuterRadius = 28.f;
+constexpr float kCouiOuterRadius = 20.f;
 // Apple System Semantic Colors (Rule 4)
 constexpr uint32_t kRedLight = 0xff3b30u;
 constexpr uint32_t kRedDark = 0xff453au;
@@ -431,33 +431,23 @@ void drawSparkline(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrus
     }
 }
 
-// 4px 比例范围胶囊条 (Rule 6)；在 M3E 主题下自动升级为 10–12px 圆头粗轨道 + 末端 Stop Indicator 小圆点
+// 4px 比例范围胶囊条 (Rule 6)；在 ColorOS 17 (COUI) 主题下自动升级为 COUI 17 粗胶囊进度条（最高 18px，纯色轨道 + 连续填充）
 void drawRangeBar(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, float y, float w, float h,
                   float startFrac, float endFrac, const AppleTokens& tk, uint32_t fillRgb) {
-    if (tk.m3e) {
-        const float th = std::clamp(std::max(h, 10.f), 10.f, 12.f);
+    if (tk.coui) {
+        const float th = std::clamp(h, 10.f, 18.f);
         const float ty = y + (h - th) * 0.5f;
         const float r = th * 0.5f;
-        brush->SetColor(D2D1::ColorF(tk.surfaceContainer, 1.f));
+        brush->SetColor(D2D1::ColorF(tk.sliderTrack, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, ty, x + w, ty + th), r, r), brush);
-        brush->SetColor(D2D1::ColorF(tk.trackBg, 0.24f));
-        rt->DrawRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(x + 0.5f, ty + 0.5f, x + w - 0.5f, ty + th - 0.5f), r, r), brush, 1.f);
         const float s = std::clamp(startFrac, 0.f, 1.f);
         const float e = std::clamp(endFrac, s, 1.f);
         if (e > s) {
             const float fillW = std::max(th, w * (e - s));
             const float fx = std::min(x + w - fillW, x + w * s);
-            brush->SetColor(D2D1::ColorF(fillRgb, 1.f));
+            const uint32_t activeRgb = (fillRgb == tk.accent) ? tk.sliderFill : fillRgb;
+            brush->SetColor(D2D1::ColorF(activeRgb, 1.f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(fx, ty, fx + fillW, ty + th), r, r), brush);
-        }
-        // Trailing M3E Stop Indicator dot
-        if (w >= th + 6.f) {
-            const float dotCx = x + w - r;
-            const float dotCy = ty + r;
-            const bool covered = (e >= 0.95f);
-            brush->SetColor(D2D1::ColorF(covered ? tk.onAccent : fillRgb, 1.f));
-            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), 2.1f, 2.1f), brush);
         }
         return;
     }
@@ -1373,11 +1363,11 @@ std::vector<ExtensionButton> desktopPluginButtons(const Object& plugin) {
     return result;
 }
 
-// ---------- Material 3 Expressive (M3E) 桌面小组件原语与三档网格渲染 ----------
-// 仅在用户显式选择 m3eLight / m3eDark 主题时启用；既有 solidDark / solidLight 零改动。
+// ---------- ColorOS 17 (COUI) 桌面小组件原语与三档网格渲染 ----------
+// 仅在用户显式选择 couiLight / couiDark（含旧配置 m3eLight / m3eDark 回退）主题时启用；既有 solidDark / solidLight 零改动。
 
-ComPtr<ID2D1PathGeometry> makeM3eAsymmetricRoundedRect(ID2D1Factory* d2d, const D2D1_RECT_F& rc, float rTL, float rTR,
-                                                       float rBR, float rBL) {
+ComPtr<ID2D1PathGeometry> makeCouiAsymmetricRoundedRect(ID2D1Factory* d2d, const D2D1_RECT_F& rc, float rTL, float rTR,
+                                                        float rBR, float rBL) {
     ComPtr<ID2D1PathGeometry> geo;
     ComPtr<ID2D1GeometrySink> sink;
     if (!d2d || FAILED(d2d->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) return nullptr;
@@ -1416,32 +1406,32 @@ ComPtr<ID2D1PathGeometry> makeM3eAsymmetricRoundedRect(ID2D1Factory* d2d, const 
     return geo;
 }
 
-void drawM3eTonalTile(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, float y, float w, float h, float r,
-                      uint32_t bgRgb, float alpha = 1.f) {
+void drawCouiTonalTile(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, float y, float w, float h, float r,
+                       uint32_t bgRgb, float alpha = 1.f) {
     brush->SetColor(D2D1::ColorF(bgRgb, alpha));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), r, r), brush);
 }
 
-void drawM3eSegmentedTile(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, float y,
-                          float w, float h, int index, int count, uint32_t bgRgb) {
-    const float outer = 16.f;
+void drawCouiSegmentedTile(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, float y,
+                           float w, float h, int index, int count, uint32_t bgRgb) {
+    const float outer = 14.f;
     const float inner = 4.f;
     const float rTL = (index == 0) ? outer : inner;
     const float rTR = (index == 0) ? outer : inner;
     const float rBL = (index + 1 >= count) ? outer : inner;
     const float rBR = (index + 1 >= count) ? outer : inner;
     const D2D1_RECT_F rc = D2D1::RectF(x, y, x + w, y + h);
-    if (auto geo = makeM3eAsymmetricRoundedRect(d2d, rc, rTL, rTR, rBR, rBL)) {
+    if (auto geo = makeCouiAsymmetricRoundedRect(d2d, rc, rTL, rTR, rBR, rBL)) {
         brush->SetColor(D2D1::ColorF(bgRgb, 1.f));
         rt->FillGeometry(geo.Get(), brush);
     } else {
-        drawM3eTonalTile(rt, brush, x, y, w, h, 12.f, bgRgb);
+        drawCouiTonalTile(rt, brush, x, y, w, h, 12.f, bgRgb);
     }
 }
 
-void drawM3eConnectedButtonGroup(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
-                                 const TextKit& tk, float x, float y, float w, float h,
-                                 const std::vector<std::wstring>& labels, int activeIdx, const AppleTokens& c) {
+void drawCouiConnectedButtonGroup(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                                  const TextKit& tk, float x, float y, float w, float h,
+                                  const std::vector<std::wstring>& labels, int activeIdx, const AppleTokens& c) {
     if (labels.empty()) return;
     constexpr float kGap = 3.f;
     constexpr float kInnerR = 6.f;
@@ -1459,18 +1449,18 @@ void drawM3eConnectedButtonGroup(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1
         const float rR = isLast ? outerR : kInnerR;
         const uint32_t bg = active ? c.accentSolid : c.surfaceContainer;
         const uint32_t fg = active ? c.onAccent : c.textPrimary;
-        if (auto geo = makeM3eAsymmetricRoundedRect(d2d, rc, rL, rR, rR, rL)) {
+        if (auto geo = makeCouiAsymmetricRoundedRect(d2d, rc, rL, rR, rR, rL)) {
             brush->SetColor(D2D1::ColorF(bg, 1.f));
             rt->FillGeometry(geo.Get(), brush);
         } else {
-            drawM3eTonalTile(rt, brush, ix, y, itemW, h, 8.f, bg);
+            drawCouiTonalTile(rt, brush, ix, y, itemW, h, 8.f, bg);
         }
         drawText(rt, brush, fmt.Get(), labels[i], rc, fg);
     }
 }
 
-void drawM3eTabularText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const TextKit& tk, IDWriteTextFormat* fmt,
-                        std::wstring_view rawText, D2D1_RECT_F rc, uint32_t rgb, float alpha = 1.f) {
+void drawCouiTabularText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const TextKit& tk, IDWriteTextFormat* fmt,
+                         std::wstring_view rawText, D2D1_RECT_F rc, uint32_t rgb, float alpha = 1.f) {
     if (!fmt || rawText.empty() || rc.right <= rc.left) return;
     std::wstring translated = i18n::trText(rawText);
     if (tk.dw) {
@@ -1495,8 +1485,8 @@ void drawM3eTabularText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, cons
     drawText(rt, brush, fmt, rawText, rc, rgb, alpha);
 }
 
-bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const TextKit& tk,
-                           float w, float h, const WidgetRenderData& d, const AppleTokens& c) {
+bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const TextKit& tk,
+                            float w, float h, const WidgetRenderData& d, const AppleTokens& c) {
     const bool isWide = (w >= 260.f);
     const bool isTall = (h >= 260.f);
     const bool isSmall = (!isWide && !isTall);
@@ -1522,7 +1512,7 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         return n < 0 ? Text(L"—") : std::format(L"{:.0f}%", n);
     };
 
-    auto drawM3eMonthGrid = [&](float x, float top, float width, float bottom, bool compact) {
+    auto drawCouiMonthGrid = [&](float x, float top, float width, float bottom, bool compact) {
         const int first = firstWeekdayOfMonth(d.now.wYear, d.now.wMonth);
         const int days = daysInMonth(d.now.wYear, d.now.wMonth);
         const int rows = (first + days + 6) / 7;
@@ -1549,46 +1539,46 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
                     brush->SetColor(D2D1::ColorF(c.accentSolid, 1.f));
                     rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F((left + right) * 0.5f, cy), radius, radius), brush);
                 }
-                drawM3eTabularText(rt, brush, tk, number.Get(), std::to_wstring(day),
-                                   D2D1::RectF(left, cy - 9.f, right, cy + 9.f),
-                                   today ? c.onAccent : (weekend ? c.textSecondary : c.textPrimary));
+                drawCouiTabularText(rt, brush, tk, number.Get(), std::to_wstring(day),
+                                    D2D1::RectF(left, cy - 9.f, right, cy + 9.f),
+                                    today ? c.onAccent : (weekend ? c.textSecondary : c.textPrimary));
             }
         }
     };
 
-    // 1. clock (2x2 One-Glance Hero / 4x2 Split Anchor / 4x4 Top Summary + Tonal Month Grid)
+    // 1. clock (2x2 One-Glance Hero / 4x2 Split Anchor / 4x4 Top Summary + COUI Month Grid)
     if (k == L"clock") {
         const auto date = std::format(L"{}月{}日 · {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
         if (isSmall) {
             drawText(rt, brush, fTitle.Get(), title(L"本地时间"), D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
-            drawM3eTabularText(rt, brush, tk, fHero.Get(), formatTimeHM(d.now),
-                               D2D1::RectF(pad - 1.f, 44.f, w - pad, 102.f), c.textPrimary);
-            drawRangeBar(rt, brush, pad, h - pad - 12.f, w - pad * 2.f, 12.f, 0.f, d.now.wSecond / 60.f, c, c.accent);
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), formatTimeHM(d.now),
+                                D2D1::RectF(pad - 1.f, 42.f, w - pad, 100.f), c.textPrimary);
+            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, d.now.wSecond / 60.f, c, c.accent);
             return true;
         }
         if (isTall) {
-            drawM3eTonalTile(rt, brush, pad, pad, w - pad * 2.f, 118.f, 16.f, c.surfaceContainer);
+            drawCouiTonalTile(rt, brush, pad, pad, w - pad * 2.f, 114.f, 14.f, c.surfaceContainer);
             drawText(rt, brush, fTitle.Get(), title(L"本地时间"),
                      D2D1::RectF(pad + 14.f, pad + 10.f, w - pad - 14.f, pad + 30.f), c.accent);
-            auto bigClock = tk.make(52.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
-            drawM3eTabularText(rt, brush, tk, bigClock.Get(), formatTimeHM(d.now),
-                               D2D1::RectF(pad + 12.f, pad + 30.f, w - pad - 14.f, pad + 88.f), c.textPrimary);
-            drawText(rt, brush, fSub.Get(), date, D2D1::RectF(pad + 14.f, pad + 90.f, w - pad - 14.f, pad + 110.f),
+            auto bigClock = tk.make(50.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
+            drawCouiTabularText(rt, brush, tk, bigClock.Get(), formatTimeHM(d.now),
+                                D2D1::RectF(pad + 12.f, pad + 30.f, w - pad - 14.f, pad + 86.f), c.textPrimary);
+            drawText(rt, brush, fSub.Get(), date, D2D1::RectF(pad + 14.f, pad + 88.f, w - pad - 14.f, pad + 108.f),
                      c.textSecondary);
-            drawRangeBar(rt, brush, pad, pad + 126.f, w - pad * 2.f, 10.f, 0.f, d.now.wSecond / 60.f, c, c.accent);
-            drawM3eTonalTile(rt, brush, pad, pad + 144.f, w - pad * 2.f, h - pad * 2.f - 144.f, 16.f,
-                             c.surfaceContainer);
-            drawM3eMonthGrid(pad + 10.f, pad + 168.f, w - pad * 2.f - 20.f, h - pad - 10.f, true);
+            drawRangeBar(rt, brush, pad, pad + 122.f, w - pad * 2.f, 18.f, 0.f, d.now.wSecond / 60.f, c, c.accent);
+            drawCouiTonalTile(rt, brush, pad, pad + 148.f, w - pad * 2.f, h - pad * 2.f - 148.f, 14.f,
+                              c.surfaceContainer);
+            drawCouiMonthGrid(pad + 10.f, pad + 172.f, w - pad * 2.f - 20.f, h - pad - 10.f, true);
             return true;
         }
         // 4x2 Split Anchor
         drawText(rt, brush, fTitle.Get(), title(L"本地时间"), D2D1::RectF(pad, pad, 164.f, pad + 20.f), c.accent);
-        drawM3eTabularText(rt, brush, tk, fHero.Get(), formatTimeHM(d.now), D2D1::RectF(pad - 1.f, 44.f, 168.f, 102.f),
-                           c.textPrimary);
-        drawRangeBar(rt, brush, pad, 108.f, 144.f, 10.f, 0.f, d.now.wSecond / 60.f, c, c.accent);
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), formatTimeHM(d.now), D2D1::RectF(pad - 1.f, 40.f, 168.f, 96.f),
+                            c.textPrimary);
+        drawRangeBar(rt, brush, pad, 102.f, 144.f, 18.f, 0.f, d.now.wSecond / 60.f, c, c.accent);
         drawText(rt, brush, fSub.Get(), date, D2D1::RectF(pad, 126.f, 168.f, h - pad), c.textSecondary);
-        drawM3eTonalTile(rt, brush, 174.f, pad, w - 174.f - pad, h - pad * 2.f, 16.f, c.surfaceContainer);
-        drawM3eMonthGrid(182.f, pad + 24.f, w - 190.f - pad, h - pad - 8.f, true);
+        drawCouiTonalTile(rt, brush, 174.f, pad, w - 174.f - pad, h - pad * 2.f, 14.f, c.surfaceContainer);
+        drawCouiMonthGrid(182.f, pad + 24.f, w - 190.f - pad, h - pad - 8.f, true);
         return true;
     }
 
@@ -1616,11 +1606,11 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
                      cap.Get());
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 3.4f, 3.4f), brush);
         if (isWide) {
-            drawM3eTonalTile(rt, brush, 174.f, pad, w - 174.f - pad, h - pad * 2.f, 16.f, c.surfaceContainer);
+            drawCouiTonalTile(rt, brush, 174.f, pad, w - 174.f - pad, h - pad * 2.f, 14.f, c.surfaceContainer);
             drawText(rt, brush, fTitle.Get(), title(L"模拟表盘"),
                      D2D1::RectF(188.f, pad + 12.f, w - pad - 12.f, pad + 32.f), c.accent);
-            drawM3eTabularText(rt, brush, tk, fHero.Get(), formatTimeHM(d.now),
-                               D2D1::RectF(186.f, pad + 34.f, w - pad - 12.f, pad + 94.f), c.textPrimary);
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), formatTimeHM(d.now),
+                                D2D1::RectF(186.f, pad + 34.f, w - pad - 12.f, pad + 94.f), c.textPrimary);
             const auto dt = std::format(L"{}月{}日 · {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
             drawText(rt, brush, fSub.Get(), dt, D2D1::RectF(188.f, pad + 98.f, w - pad - 12.f, h - pad - 10.f),
                      c.textSecondary);
@@ -1628,34 +1618,35 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         return true;
     }
 
-    // 3. calendar (2x2 Hero / 4x2 Split Anchor / 4x4 Summary + Tonal Grid + Segmented Tile)
+    // 3. calendar (2x2 Hero / 4x2 Split Anchor / 4x4 Summary + COUI Grid + Segmented Tile)
     if (k == L"calendar" || (k == L"miniCalendar" && isTall)) {
         const auto month = std::format(L"{}月", d.now.wMonth);
         if (isTall) {
             auto heading = tk.make(22.f, DWRITE_FONT_WEIGHT_BOLD);
             drawText(rt, brush, heading.Get(), month + L" · " + weekdayCn(d.now.wDayOfWeek),
                      D2D1::RectF(pad, pad, w - 92.f, pad + 30.f), c.accent);
-            drawM3eTabularText(rt, brush, tk, fNumR.Get(), std::to_wstring(d.now.wYear),
-                               D2D1::RectF(w - 92.f, pad + 4.f, w - pad, pad + 28.f), c.textSecondary);
-            drawM3eTonalTile(rt, brush, pad, pad + 38.f, w - pad * 2.f, h - pad * 2.f - 88.f, 16.f, c.surfaceContainer);
-            drawM3eMonthGrid(pad + 10.f, pad + 66.f, w - pad * 2.f - 20.f, h - pad - 56.f, false);
-            drawM3eSegmentedTile(d2d, rt, brush, pad, h - pad - 42.f, w - pad * 2.f, 42.f, 0, 1, c.primaryContainer);
+            drawCouiTabularText(rt, brush, tk, fNumR.Get(), std::to_wstring(d.now.wYear),
+                                D2D1::RectF(w - 92.f, pad + 4.f, w - pad, pad + 28.f), c.textSecondary);
+            drawCouiTonalTile(rt, brush, pad, pad + 38.f, w - pad * 2.f, h - pad * 2.f - 88.f, 14.f,
+                              c.surfaceContainer);
+            drawCouiMonthGrid(pad + 10.f, pad + 66.f, w - pad * 2.f - 20.f, h - pad - 56.f, false);
+            drawCouiSegmentedTile(d2d, rt, brush, pad, h - pad - 42.f, w - pad * 2.f, 42.f, 0, 1, c.surfaceContainer);
             drawText(rt, brush, fSub.Get(), nextTask(d),
-                     D2D1::RectF(pad + 14.f, h - pad - 36.f, w - pad - 14.f, h - pad - 6.f), c.onPrimaryContainer);
+                     D2D1::RectF(pad + 14.f, h - pad - 36.f, w - pad - 14.f, h - pad - 6.f), c.textPrimary);
             return true;
         }
         const float right = isWide ? 156.f : w - pad;
         auto dayFont = tk.make(54.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
         drawText(rt, brush, fTitle.Get(), month + L" · " + weekdayCn(d.now.wDayOfWeek),
                  D2D1::RectF(pad, pad, right, pad + 20.f), c.accent);
-        drawM3eTabularText(rt, brush, tk, dayFont.Get(), std::to_wstring(d.now.wDay),
-                           D2D1::RectF(pad - 2.f, 40.f, right, 108.f), c.textPrimary);
-        drawM3eTonalTile(rt, brush, pad, h - pad - 28.f, right - pad, 28.f, 14.f, c.primaryContainer);
+        drawCouiTabularText(rt, brush, tk, dayFont.Get(), std::to_wstring(d.now.wDay),
+                            D2D1::RectF(pad - 2.f, 40.f, right, 108.f), c.textPrimary);
+        drawCouiTonalTile(rt, brush, pad, h - pad - 28.f, right - pad, 28.f, 10.f, c.surfaceContainer);
         drawText(rt, brush, fWhisper.Get(), nextTask(d),
-                 D2D1::RectF(pad + 10.f, h - pad - 24.f, right - 10.f, h - pad - 4.f), c.onPrimaryContainer);
+                 D2D1::RectF(pad + 10.f, h - pad - 24.f, right - 10.f, h - pad - 4.f), c.textSecondary);
         if (isWide) {
-            drawM3eTonalTile(rt, brush, 168.f, pad, w - 168.f - pad, h - pad * 2.f, 16.f, c.surfaceContainer);
-            drawM3eMonthGrid(176.f, pad + 24.f, w - 184.f - pad, h - pad - 8.f, true);
+            drawCouiTonalTile(rt, brush, 168.f, pad, w - 168.f - pad, h - pad * 2.f, 14.f, c.surfaceContainer);
+            drawCouiMonthGrid(176.f, pad + 24.f, w - 184.f - pad, h - pad - 8.f, true);
         }
         return true;
     }
@@ -1671,7 +1662,7 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         if (!data || !data.HasKey(L"temperature")) {
             drawText(rt, brush, fTitle.Get(), city.empty() ? L"天气" : city, D2D1::RectF(pad, pad, w - pad, pad + 20.f),
                      c.textPrimary);
-            drawM3eTonalTile(rt, brush, w * 0.5f - 28.f, h * 0.5f - 28.f, 56.f, 56.f, 16.f, c.primaryContainer);
+            drawCouiTonalTile(rt, brush, w * 0.5f - 28.f, h * 0.5f - 28.f, 56.f, 56.f, 14.f, c.primaryContainer);
             drawGlyph(d2d, rt, brush, L"cloud", w * 0.5f, h * 0.5f, 28.f, c.onPrimaryContainer);
             drawText(rt, brush, fCenterSub.Get(),
                      city.empty() ? L"待配置城市" : safeField(data, L"error", L"正在同步天气"),
@@ -1697,8 +1688,8 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
             drawText(rt, brush, fTitle.Get(), city.empty() ? L"天气" : city + stale,
                      D2D1::RectF(pad, pad, w - pad - 28.f, pad + 20.f), c.textPrimary);
             drawGlyph(d2d, rt, brush, wGlyph, w - pad - 12.f, pad + 10.f, 20.f, glyphCol);
-            drawM3eTabularText(rt, brush, tk, fHero.Get(), tempNum, D2D1::RectF(pad, 44.f, w - pad, 102.f),
-                               c.textPrimary);
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), tempNum, D2D1::RectF(pad, 44.f, w - pad, 102.f),
+                                c.textPrimary);
             const Text foot = hasRange ? std::format(L"{} · {:.0f}°/{:.0f}°", condText, lo, hi) : condText;
             drawText(rt, brush, fSub.Get(), foot, D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad), c.textSecondary);
             return true;
@@ -1707,55 +1698,55 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
             drawText(rt, brush, fTitle.Get(), city.empty() ? L"天气" : city + stale,
                      D2D1::RectF(pad, pad, w - pad, pad + 22.f), c.accent);
             auto bigTemp = tk.make(64.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
-            drawM3eTabularText(rt, brush, tk, bigTemp.Get(), tempNum, D2D1::RectF(pad, 44.f, w - 108.f, 124.f),
-                               c.textPrimary);
-            drawM3eTonalTile(rt, brush, w - pad - 82.f, 44.f, 82.f, 82.f, 16.f, c.primaryContainer);
+            drawCouiTabularText(rt, brush, tk, bigTemp.Get(), tempNum, D2D1::RectF(pad, 44.f, w - 108.f, 124.f),
+                                c.textPrimary);
+            drawCouiTonalTile(rt, brush, w - pad - 82.f, 44.f, 82.f, 82.f, 14.f, c.primaryContainer);
             drawGlyph(d2d, rt, brush, wGlyph, w - pad - 41.f, 85.f, 38.f, c.onPrimaryContainer);
             drawText(rt, brush, fTitle.Get(), condText, D2D1::RectF(pad, 130.f, w - pad, 152.f), c.textPrimary);
             if (hasRange) {
-                drawRangeBar(rt, brush, pad, 162.f, w - pad * 2.f, 12.f, 0.f, tempPos, c, c.accent);
+                drawRangeBar(rt, brush, pad, 158.f, w - pad * 2.f, 18.f, 0.f, tempPos, c, c.accent);
                 drawText(rt, brush, fSub.Get(), std::format(L"最低 {:.0f}°", lo),
-                         D2D1::RectF(pad, 180.f, w * 0.5f, 200.f), c.textSecondary);
-                drawM3eTabularText(rt, brush, tk, fNumR.Get(), std::format(L"最高 {:.0f}°", hi),
-                                   D2D1::RectF(w * 0.5f, 180.f, w - pad, 200.f), c.textSecondary);
+                         D2D1::RectF(pad, 182.f, w * 0.5f, 202.f), c.textSecondary);
+                drawCouiTabularText(rt, brush, tk, fNumR.Get(), std::format(L"最高 {:.0f}°", hi),
+                                    D2D1::RectF(w * 0.5f, 182.f, w - pad, 202.f), c.textSecondary);
             }
             const float listTop = 212.f;
             const float rowH = 50.f;
-            drawM3eSegmentedTile(d2d, rt, brush, pad, listTop, w - pad * 2.f, rowH, 0, 2, c.surfaceContainer);
+            drawCouiSegmentedTile(d2d, rt, brush, pad, listTop, w - pad * 2.f, rowH, 0, 2, c.surfaceContainer);
             drawText(rt, brush, fTitle.Get(), L"日出时间",
                      D2D1::RectF(pad + 14.f, listTop + 14.f, w * 0.5f, listTop + 36.f), c.textSecondary);
-            drawM3eTabularText(rt, brush, tk, fNumR.Get(), rise,
-                               D2D1::RectF(w * 0.5f, listTop + 14.f, w - pad - 14.f, listTop + 36.f), c.textPrimary);
-            drawM3eSegmentedTile(d2d, rt, brush, pad, listTop + rowH + 4.f, w - pad * 2.f, rowH, 1, 2,
-                                 c.surfaceContainer);
+            drawCouiTabularText(rt, brush, tk, fNumR.Get(), rise,
+                                D2D1::RectF(w * 0.5f, listTop + 14.f, w - pad - 14.f, listTop + 36.f), c.textPrimary);
+            drawCouiSegmentedTile(d2d, rt, brush, pad, listTop + rowH + 4.f, w - pad * 2.f, rowH, 1, 2,
+                                  c.surfaceContainer);
             drawText(rt, brush, fTitle.Get(), L"日落时间",
                      D2D1::RectF(pad + 14.f, listTop + rowH + 18.f, w * 0.5f, listTop + rowH + 40.f), c.textSecondary);
-            drawM3eTabularText(rt, brush, tk, fNumR.Get(), set,
-                               D2D1::RectF(w * 0.5f, listTop + rowH + 18.f, w - pad - 14.f, listTop + rowH + 40.f),
-                               c.textPrimary);
+            drawCouiTabularText(rt, brush, tk, fNumR.Get(), set,
+                                D2D1::RectF(w * 0.5f, listTop + rowH + 18.f, w - pad - 14.f, listTop + rowH + 40.f),
+                                c.textPrimary);
             return true;
         }
         // 4x2 Split Anchor
         drawText(rt, brush, fTitle.Get(), city.empty() ? L"天气" : city + stale,
                  D2D1::RectF(pad, pad, 186.f, pad + 20.f), c.accent);
-        drawM3eTabularText(rt, brush, tk, fHero.Get(), tempNum, D2D1::RectF(pad, 38.f, 186.f, 96.f), c.textPrimary);
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), tempNum, D2D1::RectF(pad, 38.f, 186.f, 94.f), c.textPrimary);
         drawText(rt, brush, fSub.Get(), hasRange ? std::format(L"{} · {:.0f}° / {:.0f}°", condText, lo, hi) : condText,
-                 D2D1::RectF(pad, 98.f, 192.f, 118.f), c.textSecondary);
-        if (hasRange) drawRangeBar(rt, brush, pad, h - pad - 12.f, 166.f, 10.f, 0.f, tempPos, c, c.accent);
-        // Right: Geometric Weather Container (16px tonal card)
+                 D2D1::RectF(pad, 96.f, 192.f, 116.f), c.textSecondary);
+        if (hasRange) drawRangeBar(rt, brush, pad, h - pad - 18.f, 166.f, 18.f, 0.f, tempPos, c, c.accent);
+        // Right: Geometric Weather Container (14px COUI tonal card)
         const float rx = 198.f;
         const float rw = w - rx - pad;
-        drawM3eTonalTile(rt, brush, rx, pad, rw, 60.f, 16.f, c.primaryContainer);
+        drawCouiTonalTile(rt, brush, rx, pad, rw, 60.f, 14.f, c.primaryContainer);
         drawGlyph(d2d, rt, brush, wGlyph, rx + rw * 0.5f, pad + 30.f, 28.f, c.onPrimaryContainer);
-        drawM3eTonalTile(rt, brush, rx, pad + 66.f, rw, h - pad * 2.f - 66.f, 16.f, c.surfaceContainer);
+        drawCouiTonalTile(rt, brush, rx, pad + 66.f, rw, h - pad * 2.f - 66.f, 14.f, c.surfaceContainer);
         drawText(rt, brush, fWhisper.Get(), L"日出", D2D1::RectF(rx + 10.f, pad + 72.f, rx + 50.f, pad + 92.f),
                  c.textSecondary);
-        drawM3eTabularText(rt, brush, tk, fNumR.Get(), rise,
-                           D2D1::RectF(rx + 46.f, pad + 72.f, w - pad - 10.f, pad + 92.f), c.textPrimary);
+        drawCouiTabularText(rt, brush, tk, fNumR.Get(), rise,
+                            D2D1::RectF(rx + 46.f, pad + 72.f, w - pad - 10.f, pad + 92.f), c.textPrimary);
         drawText(rt, brush, fWhisper.Get(), L"日落", D2D1::RectF(rx + 10.f, pad + 98.f, rx + 50.f, pad + 118.f),
                  c.textSecondary);
-        drawM3eTabularText(rt, brush, tk, fNumR.Get(), set,
-                           D2D1::RectF(rx + 46.f, pad + 98.f, w - pad - 10.f, pad + 118.f), c.textPrimary);
+        drawCouiTabularText(rt, brush, tk, fNumR.Get(), set,
+                            D2D1::RectF(rx + 46.f, pad + 98.f, w - pad - 10.f, pad + 118.f), c.textPrimary);
         return true;
     }
 
@@ -1769,43 +1760,43 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         double progress = duration > 0 ? std::clamp(reading(m, L"position") / duration, 0., 1.) : 0;
         const std::vector<std::wstring> transportLabels = {L"上一首", playing ? L"暂停" : L"播放", L"下一首"};
         if (isSmall) {
-            drawM3eTonalTile(rt, brush, pad, pad, 48.f, 48.f, 16.f, c.primaryContainer);
+            drawCouiTonalTile(rt, brush, pad, pad, 48.f, 48.f, 14.f, c.primaryContainer);
             drawGlyph(d2d, rt, brush, L"note", pad + 24.f, pad + 24.f, 20.f, c.onPrimaryContainer);
-            drawM3eTonalTile(rt, brush, w - pad - 34.f, pad, 34.f, 34.f, 17.f,
-                             playing ? c.accentSolid : c.surfaceContainer);
+            drawCouiTonalTile(rt, brush, w - pad - 34.f, pad, 34.f, 34.f, 17.f,
+                              playing ? c.accentSolid : c.surfaceContainer);
             drawGlyph(d2d, rt, brush, playing ? L"pause" : L"play", w - pad - 17.f, pad + 17.f, 12.f,
                       playing ? c.onAccent : c.textPrimary);
-            drawText(rt, brush, fTitle.Get(), track, D2D1::RectF(pad, 78.f, w - pad, 100.f), c.textPrimary);
-            drawText(rt, brush, fWhisper.Get(), artist, D2D1::RectF(pad, 100.f, w - pad, 118.f), c.textSecondary);
-            drawRangeBar(rt, brush, pad, h - pad - 12.f, w - pad * 2.f, 10.f, 0.f, static_cast<float>(progress), c,
+            drawText(rt, brush, fTitle.Get(), track, D2D1::RectF(pad, 74.f, w - pad, 96.f), c.textPrimary);
+            drawText(rt, brush, fWhisper.Get(), artist, D2D1::RectF(pad, 96.f, w - pad, 114.f), c.textSecondary);
+            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, static_cast<float>(progress), c,
                          c.accent);
             return true;
         }
         if (isTall) {
-            drawM3eTonalTile(rt, brush, pad, pad, w - pad * 2.f, 136.f, 16.f, c.primaryContainer);
-            drawGlyph(d2d, rt, brush, L"note", w * 0.5f, pad + 68.f, 42.f, c.onPrimaryContainer);
+            drawCouiTonalTile(rt, brush, pad, pad, w - pad * 2.f, 134.f, 14.f, c.primaryContainer);
+            drawGlyph(d2d, rt, brush, L"note", w * 0.5f, pad + 67.f, 42.f, c.onPrimaryContainer);
             auto heading = tk.make(18.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
-            drawText(rt, brush, heading.Get(), track, D2D1::RectF(pad, 166.f, w - pad, 194.f), c.textPrimary);
-            drawText(rt, brush, fCenterSub.Get(), artist, D2D1::RectF(pad, 196.f, w - pad, 216.f), c.textSecondary);
-            drawRangeBar(rt, brush, pad, 228.f, w - pad * 2.f, 12.f, 0.f, static_cast<float>(progress), c, c.accent);
-            drawM3eConnectedButtonGroup(d2d, rt, brush, tk, pad, h - pad - 44.f, w - pad * 2.f, 44.f, transportLabels,
-                                        playing ? 1 : -1, c);
+            drawText(rt, brush, heading.Get(), track, D2D1::RectF(pad, 162.f, w - pad, 190.f), c.textPrimary);
+            drawText(rt, brush, fCenterSub.Get(), artist, D2D1::RectF(pad, 192.f, w - pad, 212.f), c.textSecondary);
+            drawRangeBar(rt, brush, pad, 224.f, w - pad * 2.f, 18.f, 0.f, static_cast<float>(progress), c, c.accent);
+            drawCouiConnectedButtonGroup(d2d, rt, brush, tk, pad, h - pad - 44.f, w - pad * 2.f, 44.f, transportLabels,
+                                         playing ? 1 : -1, c);
             return true;
         }
-        // 4x2 Split Anchor: Left Track + Thick Progress Bar, Right Connected Button Group
-        drawM3eTonalTile(rt, brush, pad, pad, 56.f, 56.f, 16.f, c.primaryContainer);
-        drawGlyph(d2d, rt, brush, L"note", pad + 28.f, pad + 28.f, 22.f, c.onPrimaryContainer);
-        drawText(rt, brush, fTitle.Get(), track, D2D1::RectF(pad + 68.f, pad + 6.f, w - pad, pad + 28.f),
+        // 4x2 Split Anchor: Left Track + Thick Progress Bar, Bottom Connected Button Group
+        drawCouiTonalTile(rt, brush, pad, pad, 54.f, 54.f, 14.f, c.primaryContainer);
+        drawGlyph(d2d, rt, brush, L"note", pad + 27.f, pad + 27.f, 22.f, c.onPrimaryContainer);
+        drawText(rt, brush, fTitle.Get(), track, D2D1::RectF(pad + 66.f, pad + 5.f, w - pad, pad + 27.f),
                  c.textPrimary);
-        drawText(rt, brush, fSub.Get(), artist, D2D1::RectF(pad + 68.f, pad + 30.f, w - pad, pad + 50.f),
+        drawText(rt, brush, fSub.Get(), artist, D2D1::RectF(pad + 66.f, pad + 29.f, w - pad, pad + 49.f),
                  c.textSecondary);
-        drawRangeBar(rt, brush, pad, 86.f, w - pad * 2.f, 10.f, 0.f, static_cast<float>(progress), c, c.accent);
-        drawM3eConnectedButtonGroup(d2d, rt, brush, tk, pad, h - pad - 38.f, w - pad * 2.f, 38.f, transportLabels,
-                                    playing ? 1 : -1, c);
+        drawRangeBar(rt, brush, pad, 80.f, w - pad * 2.f, 18.f, 0.f, static_cast<float>(progress), c, c.accent);
+        drawCouiConnectedButtonGroup(d2d, rt, brush, tk, pad, h - pad - 38.f, w - pad * 2.f, 38.f, transportLabels,
+                                     playing ? 1 : -1, c);
         return true;
     }
 
-    // 6. system (2x2 Single Focus CPU Hero / 4x2 Split Anchor + 2x2 Tonal Sub-Tiles / 4x4 Segmented List Tiles)
+    // 6. system (2x2 Single Focus CPU Hero / 4x2 Split Anchor + 2x2 Sub-Tiles / 4x4 Segmented List Tiles)
     if (k == L"system") {
         struct Metric {
             View name;
@@ -1822,9 +1813,9 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
             const double cpu = reading(sys, L"cpuPercent");
             const Text cpuStr = cpu < 0 ? Text(L"—") : std::format(L"{:.0f}%", cpu);
             drawText(rt, brush, fTitle.Get(), title(L"系统负载"), D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
-            drawM3eTabularText(rt, brush, tk, fHero.Get(), cpuStr, D2D1::RectF(pad, 44.f, w - pad, 102.f),
-                               c.textPrimary);
-            drawRangeBar(rt, brush, pad, h - pad - 12.f, w - pad * 2.f, 12.f, 0.f,
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), cpuStr, D2D1::RectF(pad, 42.f, w - pad, 100.f),
+                                c.textPrimary);
+            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f,
                          static_cast<float>(std::clamp(cpu / 100.0, 0.0, 1.0)), c, c.accent);
             return true;
         }
@@ -1837,22 +1828,22 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
                 const float ry = listTop + static_cast<float>(i) * (rowH + gap);
                 const double val = reading(sys, metrics[i].key);
                 const Text numStr = val < 0 ? Text(L"—") : std::format(L"{:.0f}%", val);
-                drawM3eSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, 4, c.surfaceContainer);
+                drawCouiSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, 4, c.surfaceContainer);
                 drawText(rt, brush, fTitle.Get(), metrics[i].name,
-                         D2D1::RectF(pad + 14.f, ry + 10.f, pad + 110.f, ry + 30.f), c.textPrimary);
-                drawM3eTabularText(rt, brush, tk, fNumR.Get(), numStr,
-                                   D2D1::RectF(w - pad - 90.f, ry + 10.f, w - pad - 14.f, ry + 30.f), c.textPrimary);
-                drawRangeBar(rt, brush, pad + 14.f, ry + rowH - 20.f, w - pad * 2.f - 28.f, 10.f, 0.f,
+                         D2D1::RectF(pad + 14.f, ry + 8.f, pad + 110.f, ry + 28.f), c.textPrimary);
+                drawCouiTabularText(rt, brush, tk, fNumR.Get(), numStr,
+                                    D2D1::RectF(w - pad - 90.f, ry + 8.f, w - pad - 14.f, ry + 28.f), c.textPrimary);
+                drawRangeBar(rt, brush, pad + 14.f, ry + rowH - 22.f, w - pad * 2.f - 28.f, 14.f, 0.f,
                              static_cast<float>(std::clamp(val / 100.0, 0.0, 1.0)), c, metrics[i].col);
             }
             return true;
         }
-        // 4x2 Split Anchor: Left CPU Hero, Right 2x2 16px Tonal Sub-Tiles
+        // 4x2 Split Anchor: Left CPU Hero, Right 2x2 14px COUI Sub-Tiles
         const double cpu = reading(sys, L"cpuPercent");
         const Text cpuStr = cpu < 0 ? Text(L"—") : std::format(L"{:.0f}%", cpu);
         drawText(rt, brush, fTitle.Get(), title(L"系统状态"), D2D1::RectF(pad, pad, 148.f, pad + 20.f), c.accent);
-        drawM3eTabularText(rt, brush, tk, fHero.Get(), cpuStr, D2D1::RectF(pad, 42.f, 152.f, 100.f), c.textPrimary);
-        drawRangeBar(rt, brush, pad, h - pad - 12.f, 136.f, 10.f, 0.f,
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), cpuStr, D2D1::RectF(pad, 40.f, 152.f, 98.f), c.textPrimary);
+        drawRangeBar(rt, brush, pad, h - pad - 18.f, 136.f, 18.f, 0.f,
                      static_cast<float>(std::clamp(cpu / 100.0, 0.0, 1.0)), c, c.accent);
         const float gx = 166.f;
         const float gw = (w - gx - pad - 6.f) * 0.5f;
@@ -1862,18 +1853,18 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
             const float ty = pad + static_cast<float>(i / 2) * (gh + 6.f);
             const double val = reading(sys, metrics[i].key);
             const Text numStr = val < 0 ? Text(L"—") : std::format(L"{:.0f}%", val);
-            drawM3eTonalTile(rt, brush, tx, ty, gw, gh, 16.f, i == 0 ? c.primaryContainer : c.surfaceContainer);
+            drawCouiTonalTile(rt, brush, tx, ty, gw, gh, 14.f, i == 0 ? c.primaryContainer : c.surfaceContainer);
             drawText(rt, brush, fWhisper.Get(), metrics[i].name,
                      D2D1::RectF(tx + 10.f, ty + 8.f, tx + gw - 10.f, ty + 24.f),
                      i == 0 ? c.onPrimaryContainer : c.textSecondary);
-            drawM3eTabularText(rt, brush, tk, fNumC.Get(), numStr,
-                               D2D1::RectF(tx + 6.f, ty + 28.f, tx + gw - 6.f, ty + gh - 8.f),
-                               i == 0 ? c.onPrimaryContainer : c.textPrimary);
+            drawCouiTabularText(rt, brush, tk, fNumC.Get(), numStr,
+                                D2D1::RectF(tx + 6.f, ty + 28.f, tx + gw - 6.f, ty + gh - 8.f),
+                                i == 0 ? c.onPrimaryContainer : c.textPrimary);
         }
         return true;
     }
 
-    // 7. systemPro (2x2 Hero / 4x2 & 4x4 M3E Segmented List Tiles)
+    // 7. systemPro (2x2 Hero / 4x2 & 4x4 COUI Segmented List Tiles)
     if (k == L"systemPro") {
         struct Row {
             const wchar_t* name;
@@ -1890,9 +1881,9 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         drawText(rt, brush, fTitle.Get(), title(L"性能探针 Pro"), D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
         if (isSmall) {
             const double cpu = reading(sys, L"cpuPercent");
-            drawM3eTabularText(rt, brush, tk, fHero.Get(), rows[0].val, D2D1::RectF(pad, 44.f, w - pad, 102.f),
-                               c.textPrimary);
-            drawRangeBar(rt, brush, pad, h - pad - 12.f, w - pad * 2.f, 12.f, 0.f,
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), rows[0].val, D2D1::RectF(pad, 42.f, w - pad, 100.f),
+                                c.textPrimary);
+            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f,
                          static_cast<float>(std::clamp(cpu / 100.0, 0.0, 1.0)), c, c.accent);
             return true;
         }
@@ -1901,24 +1892,24 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         const float rowH = (h - listTop - pad - gap * 2.f) / 3.f;
         for (int i = 0; i < 3; ++i) {
             const float ry = listTop + static_cast<float>(i) * (rowH + gap);
-            drawM3eSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, 3, c.surfaceContainer);
-            drawText(rt, brush, fSub.Get(), rows[i].name, D2D1::RectF(pad + 12.f, ry + 6.f, pad + 72.f, ry + 26.f),
+            drawCouiSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, 3, c.surfaceContainer);
+            drawText(rt, brush, fSub.Get(), rows[i].name, D2D1::RectF(pad + 12.f, ry + 5.f, pad + 72.f, ry + 23.f),
                      c.textPrimary);
-            drawM3eTabularText(rt, brush, tk, fNumR.Get(), rows[i].val,
-                               D2D1::RectF(w - pad - 96.f, ry + 6.f, w - pad - 12.f, ry + 26.f), c.textPrimary);
+            drawCouiTabularText(rt, brush, tk, fNumR.Get(), rows[i].val,
+                                D2D1::RectF(w - pad - 96.f, ry + 5.f, w - pad - 12.f, ry + 23.f), c.textPrimary);
             if (isTall && history[i].size() >= 2) {
                 drawSparkline(d2d, rt, brush, pad + 12.f, ry + 34.f, w - pad * 2.f - 24.f, rowH - 44.f, history[i],
                               rows[i].col);
             } else {
                 const double pct = reading(sys, rows[i].key);
-                drawRangeBar(rt, brush, pad + 12.f, ry + rowH - 16.f, w - pad * 2.f - 24.f, 10.f, 0.f,
+                drawRangeBar(rt, brush, pad + 12.f, ry + rowH - 14.f, w - pad * 2.f - 24.f, 10.f, 0.f,
                              static_cast<float>(std::clamp(pct / 100.0, 0.0, 1.0)), c, rows[i].col);
             }
         }
         return true;
     }
 
-    // 8. todos (2x2 Hero Count / 4x2 & 4x4 Top Summary + M3E Segmented List Tiles)
+    // 8. todos (2x2 Hero Count / 4x2 & 4x4 Top Summary + COUI Segmented List Tiles, zero inline colored status pill)
     if (k == L"todos") {
         std::vector<Object> pending;
         if (auto arr = namedArr(d.snapshot, L"todos")) {
@@ -1927,21 +1918,21 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
                 if (!obj.GetNamedBoolean(L"completed", false)) pending.push_back(obj);
             }
         }
-        drawText(rt, brush, fTitle.Get(), title(L"待办清单"), D2D1::RectF(pad, pad, w - pad - 44.f, pad + 22.f),
+        drawText(rt, brush, fTitle.Get(), title(L"待办清单"), D2D1::RectF(pad, pad, w - pad - 56.f, pad + 22.f),
                  c.accent);
-        drawM3eTonalTile(rt, brush, w - pad - 38.f, pad - 2.f, 38.f, 24.f, 12.f, c.primaryContainer);
-        drawM3eTabularText(rt, brush, tk, fNumC.Get(), std::to_wstring(pending.size()),
-                           D2D1::RectF(w - pad - 38.f, pad - 2.f, w - pad, pad + 22.f), c.onPrimaryContainer);
+        drawCouiTabularText(rt, brush, tk, fNumR.Get(), std::to_wstring(pending.size()),
+                            D2D1::RectF(w - pad - 56.f, pad, w - pad, pad + 22.f), c.accent);
         if (isSmall) {
-            drawM3eTabularText(rt, brush, tk, fHeroCenter.Get(), std::to_wstring(pending.size()),
-                               D2D1::RectF(pad, 48.f, w - pad, 106.f), c.textPrimary);
+            drawCouiTabularText(rt, brush, tk, fHeroCenter.Get(), std::to_wstring(pending.size()),
+                                D2D1::RectF(pad, 48.f, w - pad, 106.f), c.textPrimary);
             const Text sub = pending.empty() ? L"暂无待办" : safeField(pending[0], L"title", L"待办事项");
             drawText(rt, brush, fCenterSub.Get(), sub, D2D1::RectF(pad, h - pad - 22.f, w - pad, h - pad),
                      c.textSecondary);
             return true;
         }
         if (pending.empty()) {
-            drawM3eTonalTile(rt, brush, pad, pad + 32.f, w - pad * 2.f, h - pad * 2.f - 32.f, 16.f, c.surfaceContainer);
+            drawCouiTonalTile(rt, brush, pad, pad + 32.f, w - pad * 2.f, h - pad * 2.f - 32.f, 14.f,
+                              c.surfaceContainer);
             drawText(rt, brush, fCenterSub.Get(), L"暂无待办事项", D2D1::RectF(pad, pad + 32.f, w - pad, h - pad),
                      c.textSecondary);
             return true;
@@ -1955,7 +1946,7 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         for (int i = 0; i < count; ++i) {
             const float ry = listTop + static_cast<float>(i) * (rowH + gap);
             const float cy = ry + rowH * 0.5f;
-            drawM3eSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, count, c.surfaceContainer);
+            drawCouiSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, count, c.surfaceContainer);
             brush->SetColor(D2D1::ColorF(c.accent, 1.f));
             rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(pad + 18.f, cy), 6.5f, 6.5f), brush, 1.6f);
             drawText(rt, brush, fSub.Get(), safeField(pending[static_cast<size_t>(i)], L"title", L"待办事项"),
@@ -1972,7 +1963,7 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         return true;
     }
 
-    // 9. focus / pomodoro (2x2 Hero + Thick Track / 4x2 Split Anchor + Action Pill)
+    // 9. focus / pomodoro (2x2 Hero + 18px COUI Track / 4x2 Split Anchor + Action Button)
     if (k == L"focus" || k == L"pomodoro") {
         const bool tomato = (k == L"pomodoro");
         auto timer = activeTimer(d.snapshot);
@@ -1985,60 +1976,61 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         drawText(rt, brush, fTitle.Get(), title(tomato ? L"番茄钟" : L"专注计时"),
                  D2D1::RectF(pad, pad, w - pad, pad + 20.f), col);
         if (isSmall) {
-            drawM3eTabularText(rt, brush, tk, fHero.Get(), clock, D2D1::RectF(pad, 44.f, w - pad, 102.f),
-                               c.textPrimary);
-            drawRangeBar(rt, brush, pad, h - pad - 12.f, w - pad * 2.f, 12.f, 0.f, progress, c, col);
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), clock, D2D1::RectF(pad, 42.f, w - pad, 100.f),
+                                c.textPrimary);
+            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, progress, c, col);
             return true;
         }
-        drawM3eTabularText(rt, brush, tk, fHero.Get(), clock, D2D1::RectF(pad, 42.f, 196.f, 102.f), c.textPrimary);
-        drawRangeBar(rt, brush, pad, h - pad - 12.f, w - pad * 2.f, 12.f, 0.f, progress, c, col);
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), clock, D2D1::RectF(pad, 40.f, 196.f, 98.f), c.textPrimary);
+        drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, progress, c, col);
         const auto status = timer ? safeField(timer, L"subtitle", running ? L"专注中" : L"已暂停")
                                   : std::format(L"{} 分钟周期", minutes);
-        drawText(rt, brush, fSub.Get(), status, D2D1::RectF(204.f, 44.f, w - pad, 66.f), c.textSecondary);
-        drawPill(rt, brush, tk, 204.f, 74.f, 108.f, 34.f, action, running ? c.accentSolid : c.primaryContainer, 1.f,
-                 running ? c.onAccent : c.onPrimaryContainer, 1.f, 12.5f);
+        drawText(rt, brush, fSub.Get(), status, D2D1::RectF(204.f, 42.f, w - pad, 64.f), c.textSecondary);
+        drawPill(rt, brush, tk, 204.f, 70.f, 108.f, 34.f, action, running ? c.accentSolid : c.surfaceContainer, 1.f,
+                 running ? c.onAccent : c.textPrimary, 1.f, 12.5f);
         return true;
     }
 
-    // 10. battery (2x2 Hero + Thick Track / 4x2 Top-Primary + Thick Track)
+    // 10. battery (2x2 Hero + 18px COUI Track / 4x2 Text-First Status + 18px COUI Track)
     if (k == L"battery") {
         const int level = static_cast<int>(std::clamp(reading(sys, L"batteryPercent", 85.0), 0.0, 100.0));
         const bool charging = sys && sys.GetNamedBoolean(L"externalPower", false);
         const uint32_t col = (level <= 20) ? c.red : (charging ? c.green : c.accent);
-        drawText(rt, brush, fTitle.Get(), title(L"电量"), D2D1::RectF(pad, pad, w - pad, pad + 20.f), col);
-        drawM3eTabularText(rt, brush, tk, fHero.Get(), std::format(L"{}%", level),
-                           D2D1::RectF(pad, 44.f, w - pad, 102.f), c.textPrimary);
+        drawText(rt, brush, fTitle.Get(), title(L"电量"), D2D1::RectF(pad, pad, w - pad - 96.f, pad + 20.f), col);
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), std::format(L"{}%", level),
+                            D2D1::RectF(pad, 42.f, w - pad, 100.f), c.textPrimary);
         if (isWide) {
-            drawPill(rt, brush, tk, w - pad - 88.f, pad, 88.f, 26.f, charging ? L"充电中" : L"电池供电",
-                     c.primaryContainer, 1.f, c.onPrimaryContainer, 1.f, 11.5f);
+            drawText(rt, brush, fNumR.Get(), charging ? L"充电中" : L"电池供电",
+                     D2D1::RectF(w - pad - 96.f, pad, w - pad, pad + 20.f), col);
         }
-        drawRangeBar(rt, brush, pad, h - pad - 12.f, w - pad * 2.f, 12.f, 0.f, static_cast<float>(level) / 100.f, c,
+        drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, static_cast<float>(level) / 100.f, c,
                      col);
         return true;
     }
 
-    // 11. waterGoal / hydration (2x2 Hero + Thick Track / 4x2 Top-Primary + Thick Track)
+    // 11. waterGoal / hydration (2x2 Hero + 18px COUI Track / 4x2 Text-First Goal + 18px COUI Track)
     if (k == L"waterGoal" || k == L"hydration") {
         auto water = namedObj(namedObj(d.snapshot, L"reminderPlugins"), L"hydration");
         const int goal = static_cast<int>(std::max(250.0, reading(water, L"dailyGoalMl", 2000.0)));
         const int drank = static_cast<int>(std::max(0.0, reading(namedObj(d.snapshot, L"hydrationToday"), L"ml", 0.0)));
         const float frac = std::clamp(static_cast<float>(drank) / static_cast<float>(goal), 0.f, 1.f);
-        drawText(rt, brush, fTitle.Get(), title(L"饮水打卡"), D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.cyan);
+        drawText(rt, brush, fTitle.Get(), title(L"饮水打卡"), D2D1::RectF(pad, pad, w - pad - 120.f, pad + 20.f),
+                 c.cyan);
         const Text valStr = isSmall ? std::format(L"{}", drank) : std::format(L"{} ml", drank);
-        drawM3eTabularText(rt, brush, tk, fHero.Get(), valStr, D2D1::RectF(pad, 44.f, w - pad, 102.f), c.textPrimary);
+        drawCouiTabularText(rt, brush, tk, fHero.Get(), valStr, D2D1::RectF(pad, 42.f, w - pad, 100.f), c.textPrimary);
         if (isWide) {
-            drawPill(rt, brush, tk, w - pad - 102.f, pad, 102.f, 26.f, std::format(L"目标 {} ml", goal),
-                     c.primaryContainer, 1.f, c.onPrimaryContainer, 1.f, 11.5f);
+            drawText(rt, brush, fNumR.Get(), std::format(L"目标 {} ml", goal),
+                     D2D1::RectF(w - pad - 120.f, pad, w - pad, pad + 20.f), c.textSecondary);
         }
-        drawRangeBar(rt, brush, pad, h - pad - 12.f, w - pad * 2.f, 12.f, 0.f, frac, c, c.cyan);
+        drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, frac, c, c.cyan);
         return true;
     }
 
-    // 12. note (2x2 / 4x2 / 4x4 Tonal Note Container)
+    // 12. note (2x2 / 4x2 / 4x4 COUI Note Container)
     if (k == L"note") {
         auto body = safeField(d.config, L"text");
         drawText(rt, brush, fTitle.Get(), title(L"便签"), D2D1::RectF(pad, pad, w - pad, pad + 22.f), c.accent);
-        drawM3eTonalTile(rt, brush, pad, pad + 28.f, w - pad * 2.f, h - pad * 2.f - 28.f, 16.f, c.surfaceContainer);
+        drawCouiTonalTile(rt, brush, pad, pad + 28.f, w - pad * 2.f, h - pad * 2.f - 28.f, 14.f, c.surfaceContainer);
         auto wrap = tk.make(13.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
         drawText(rt, brush, wrap.Get(), body.empty() ? L"右键编辑便签内容" : body,
                  D2D1::RectF(pad + 12.f, pad + 38.f, w - pad - 12.f, h - pad - 10.f),
@@ -2046,7 +2038,7 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         return true;
     }
 
-    // 13. worldClock (2x2 / 4x2 / 4x4 M3E Segmented List Tiles)
+    // 13. worldClock (2x2 / 4x2 / 4x4 COUI Segmented List Tiles)
     if (k == L"worldClock") {
         auto primary = safeField(d.config, L"city");
         if (primary.empty()) primary = L"北京";
@@ -2054,8 +2046,8 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
             SYSTEMTIME st = d.now;
             const bool ok = cityLocalTime(primary, st);
             drawText(rt, brush, fTitle.Get(), primary, D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
-            drawM3eTabularText(rt, brush, tk, fHero.Get(), ok ? formatTimeHM(st) : L"—",
-                               D2D1::RectF(pad, 44.f, w - pad, 102.f), c.textPrimary);
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), ok ? formatTimeHM(st) : L"—",
+                                D2D1::RectF(pad, 44.f, w - pad, 102.f), c.textPrimary);
             drawText(rt, brush, fSub.Get(), (st.wHour >= 6 && st.wHour < 18) ? L"白昼时段" : L"夜间时段",
                      D2D1::RectF(pad, h - pad - 20.f, w - pad, h - pad), c.textSecondary);
             return true;
@@ -2075,19 +2067,19 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
             SYSTEMTIME st = d.now;
             const bool ok = cityLocalTime(cities[static_cast<size_t>(i)], st);
             const float ry = listTop + static_cast<float>(i) * (rowH + gap);
-            drawM3eSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, n,
-                                 i == 0 ? c.primaryContainer : c.surfaceContainer);
+            drawCouiSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, n,
+                                  i == 0 ? c.primaryContainer : c.surfaceContainer);
             drawText(rt, brush, fTitle.Get(), cities[static_cast<size_t>(i)],
                      D2D1::RectF(pad + 14.f, ry + 4.f, w * 0.55f, ry + rowH - 4.f),
                      i == 0 ? c.onPrimaryContainer : c.textPrimary);
-            drawM3eTabularText(rt, brush, tk, fNumR.Get(), ok ? formatTimeHM(st) : L"—",
-                               D2D1::RectF(w * 0.55f, ry + 4.f, w - pad - 14.f, ry + rowH - 4.f),
-                               i == 0 ? c.onPrimaryContainer : c.textPrimary);
+            drawCouiTabularText(rt, brush, tk, fNumR.Get(), ok ? formatTimeHM(st) : L"—",
+                                D2D1::RectF(w * 0.55f, ry + 4.f, w - pad - 14.f, ry + rowH - 4.f),
+                                i == 0 ? c.onPrimaryContainer : c.textPrimary);
         }
         return true;
     }
 
-    // 14. aiQuota (2x2 Hero / 4x2 & 4x4 M3E Segmented List Tiles + Thick Tracks)
+    // 14. aiQuota (2x2 Hero / 4x2 & 4x4 COUI Segmented List Tiles + Thick Tracks)
     if (k == L"aiQuota") {
         auto quota = namedObj(d.snapshot, L"aiQuota");
         struct QuotaRow {
@@ -2116,15 +2108,16 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         }
         drawText(rt, brush, fTitle.Get(), title(L"AI 额度"), D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
         if (rows.empty()) {
-            drawM3eTonalTile(rt, brush, pad, pad + 30.f, w - pad * 2.f, h - pad * 2.f - 30.f, 16.f, c.surfaceContainer);
+            drawCouiTonalTile(rt, brush, pad, pad + 30.f, w - pad * 2.f, h - pad * 2.f - 30.f, 14.f,
+                              c.surfaceContainer);
             drawText(rt, brush, fCenterSub.Get(), safeField(quota, L"status", L"等待同步"),
                      D2D1::RectF(pad, pad + 30.f, w - pad, h - pad), c.textSecondary);
             return true;
         }
         if (isSmall) {
-            drawM3eTabularText(rt, brush, tk, fHero.Get(), rows[0].val, D2D1::RectF(pad, 44.f, w - pad, 102.f),
-                               c.textPrimary);
-            drawRangeBar(rt, brush, pad, h - pad - 12.f, w - pad * 2.f, 12.f, 0.f, rows[0].frac, c, c.accent);
+            drawCouiTabularText(rt, brush, tk, fHero.Get(), rows[0].val, D2D1::RectF(pad, 42.f, w - pad, 100.f),
+                                c.textPrimary);
+            drawRangeBar(rt, brush, pad, h - pad - 18.f, w - pad * 2.f, 18.f, 0.f, rows[0].frac, c, c.accent);
             return true;
         }
         const float listTop = pad + 30.f;
@@ -2133,18 +2126,18 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         const float rowH = (h - listTop - pad - gap * static_cast<float>(n - 1)) / static_cast<float>(n);
         for (int i = 0; i < n; ++i) {
             const float ry = listTop + static_cast<float>(i) * (rowH + gap);
-            drawM3eSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, n, c.surfaceContainer);
+            drawCouiSegmentedTile(d2d, rt, brush, pad, ry, w - pad * 2.f, rowH, i, n, c.surfaceContainer);
             drawText(rt, brush, fSub.Get(), rows[static_cast<size_t>(i)].name,
-                     D2D1::RectF(pad + 12.f, ry + 8.f, w - pad - 92.f, ry + 26.f), c.textPrimary);
-            drawM3eTabularText(rt, brush, tk, fNumR.Get(), rows[static_cast<size_t>(i)].val,
-                               D2D1::RectF(w - pad - 92.f, ry + 8.f, w - pad - 12.f, ry + 26.f), c.textPrimary);
-            drawRangeBar(rt, brush, pad + 12.f, ry + rowH - 18.f, w - pad * 2.f - 24.f, 10.f, 0.f,
+                     D2D1::RectF(pad + 12.f, ry + 6.f, w - pad - 92.f, ry + 24.f), c.textPrimary);
+            drawCouiTabularText(rt, brush, tk, fNumR.Get(), rows[static_cast<size_t>(i)].val,
+                                D2D1::RectF(w - pad - 92.f, ry + 6.f, w - pad - 12.f, ry + 24.f), c.textPrimary);
+            drawRangeBar(rt, brush, pad + 12.f, ry + rowH - 18.f, w - pad * 2.f - 24.f, 12.f, 0.f,
                          rows[static_cast<size_t>(i)].frac, c, c.accent);
         }
         return true;
     }
 
-    // 15. quickDock / shortcuts (Connected Button Group / 2x2 Tonal Tiles)
+    // 15. quickDock / shortcuts (Connected Button Group / 2x2 Sub-Tiles)
     if (k == L"quickDock" || k == L"shortcuts") {
         const std::vector<std::wstring> labels = (k == L"quickDock")
                                                      ? std::vector<std::wstring>{L"网络", L"蓝牙", L"静音", L"锁屏"}
@@ -2152,7 +2145,7 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         drawText(rt, brush, fTitle.Get(), title(k == L"quickDock" ? L"控制矩阵" : L"系统快捷"),
                  D2D1::RectF(pad, pad, w - pad, pad + 20.f), c.accent);
         if (isWide) {
-            drawM3eConnectedButtonGroup(d2d, rt, brush, tk, pad, 56.f, w - pad * 2.f, 64.f, labels, 0, c);
+            drawCouiConnectedButtonGroup(d2d, rt, brush, tk, pad, 56.f, w - pad * 2.f, 64.f, labels, 0, c);
             return true;
         }
         const float tileW = (w - pad * 2.f - 6.f) * 0.5f;
@@ -2160,7 +2153,7 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         for (int i = 0; i < 4; ++i) {
             const float tx = pad + static_cast<float>(i % 2) * (tileW + 6.f);
             const float ty = pad + 28.f + static_cast<float>(i / 2) * (tileH + 6.f);
-            drawM3eTonalTile(rt, brush, tx, ty, tileW, tileH, 16.f, i == 0 ? c.primaryContainer : c.surfaceContainer);
+            drawCouiTonalTile(rt, brush, tx, ty, tileW, tileH, 14.f, i == 0 ? c.primaryContainer : c.surfaceContainer);
             drawText(rt, brush, fCenterSub.Get(), labels[static_cast<size_t>(i)],
                      D2D1::RectF(tx + 4.f, ty, tx + tileW - 4.f, ty + tileH),
                      i == 0 ? c.onPrimaryContainer : c.textPrimary);
@@ -2168,13 +2161,13 @@ bool paintM3eWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidC
         return true;
     }
 
-    // 其余全部小组件（共 42 款 + plugin）通过纯色调壳体、M3E WidgetTokens 与 10–12px 粗轨道 drawRangeBar 自动完成 M3E 渲染
+    // 其余全部小组件（共 42 款 + plugin）通过纯色壳体、ColorOS 17 WidgetTokens 与 COUI 17 粗胶囊 drawRangeBar 自动完成渲染
     return false;
 }
 
 void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const TextKit& tk,
                         float w, float h, const WidgetRenderData& d, const AppleTokens& c) {
-    if (c.m3e && paintM3eWidgetContent(d2d, rt, brush, tk, w, h, d, c)) {
+    if (c.coui && paintCouiWidgetContent(d2d, rt, brush, tk, w, h, d, c)) {
         return;
     }
     const bool isWide = (w >= 260.f);
@@ -3790,8 +3783,8 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
 // The same material pass feeds the library bitmap and the layered desktop window.
 void paintWidgetSurface(ID2D1RenderTarget* rt, ID2D1Geometry* shell, ID2D1SolidColorBrush* brush, float w, float h,
                         const WidgetRenderData& d, const AppleTokens& c) {
-    if (c.m3e) {
-        // M3E pure tonal surface layering: zero gradients, zero blur, zero glow.
+    if (c.coui) {
+        // ColorOS 17 pure flat surface layering: zero gradients, zero drop shadow, zero glow.
         brush->SetColor(D2D1::ColorF(c.cardBg, c.cardAlpha));
         rt->FillGeometry(shell, brush);
         return;
@@ -3832,8 +3825,8 @@ void paintWidgetSurface(ID2D1RenderTarget* rt, ID2D1Geometry* shell, ID2D1SolidC
 
 void paintWidgetRim(ID2D1RenderTarget* rt, ID2D1Geometry* shell, ID2D1SolidColorBrush* brush, float h,
                     const AppleTokens& c) {
-    if (c.m3e) {
-        // M3E flat tonal outline: zero specular gradient.
+    if (c.coui) {
+        // ColorOS 17 subtle 1px hairline border (#14000000 light / #22FFFFFF dark): strictly zero fake white highlight.
         brush->SetColor(D2D1::ColorF(c.border, c.borderAlpha * c.cardAlpha));
         rt->DrawGeometry(shell, brush, 1.f);
         return;
@@ -3856,12 +3849,12 @@ struct WidgetRenderResources {
     ComPtr<ID2D1RenderTarget> rt;
     ComPtr<ID2D1SolidColorBrush> brush;
     ComPtr<ID2D1PathGeometry> shell;
-    ComPtr<ID2D1PathGeometry> shellM3e;
+    ComPtr<ID2D1PathGeometry> shellCoui;
     ComPtr<ID2D1Layer> clipLayer;
     ComPtr<IWICBitmapScaler> scaler;
 
     bool ready(const WidgetRenderCacheKey& key) const noexcept {
-        if (!bmp || !rt || !brush || !shell || !shellM3e || !clipLayer) return false;
+        if (!bmp || !rt || !brush || !shell || !shellCoui || !clipLayer) return false;
         if (key.factor > 1u && !scaler) return false;
         return true;
     }
@@ -3870,7 +3863,7 @@ struct WidgetRenderResources {
         // Release in reverse dependency order so render targets and scalers drop references before the backing bitmap.
         scaler.Reset();
         clipLayer.Reset();
-        shellM3e.Reset();
+        shellCoui.Reset();
         shell.Reset();
         brush.Reset();
         rt.Reset();
@@ -3900,8 +3893,8 @@ struct WidgetRenderCache {
             const D2D1_RECT_F cardRc =
                 D2D1::RectF(1.f, 1.f, static_cast<float>(key.dipW) - 1.f, static_cast<float>(key.dipH) - 1.f);
             res.shell = makeSquircle(d2d, cardRc, kOuterRadius);
-            res.shellM3e = makeSquircle(d2d, cardRc, kM3eOuterRadius);
-            if (!res.shell || !res.shellM3e) return false;
+            res.shellCoui = makeSquircle(d2d, cardRc, kCouiOuterRadius);
+            if (!res.shell || !res.shellCoui) return false;
             if (FAILED(res.rt->CreateLayer(nullptr, &res.clipLayer))) return false;
 
             if (key.factor > 1u) {
@@ -3941,7 +3934,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         auto& res = activeCache->resources();
         auto* rt = res.rt.Get();
         auto* brush = res.brush.Get();
-        auto* shell = c.m3e ? res.shellM3e.Get() : res.shell.Get();
+        auto* shell = c.coui ? res.shellCoui.Get() : res.shell.Get();
 
         rt->BeginDraw();
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -4566,10 +4559,11 @@ void showWidgetMenu(WidgetWindow& widget, POINT cursor) {
     for (int scale : {100, 125, 150, 175, 200})
         add(200 + scale, std::format(L"缩放  {}%", scale), std::lround(widget.scale * 100) == scale);
     separator();
-    add(33, L"浅色", widget.material == L"solidLight");
-    add(34, L"深色", widget.material == L"solidDark");
-    add(39, L"M3E 浅色", widget.material == L"m3eLight");
-    add(44, L"M3E 深色", widget.material == L"m3eDark");
+    const auto curTheme = island::accessible::parseWidgetTheme(widget.material, true);
+    add(33, L"浅色", curTheme == island::accessible::WidgetTheme::SolidLight);
+    add(34, L"深色", curTheme == island::accessible::WidgetTheme::SolidDark);
+    add(39, L"ColorOS 17 浅色", curTheme == island::accessible::WidgetTheme::CouiLight);
+    add(44, L"ColorOS 17 深色", curTheme == island::accessible::WidgetTheme::CouiDark);
     add(35, L"完全不透明", widget.opacity >= .999f);
     add(36, L"锁定位置", widget.locked);
     add(43, L"整理此屏幕的小组件");
@@ -4672,8 +4666,8 @@ void showWidgetMenu(WidgetWindow& widget, POINT cursor) {
         value.SetNamedValue(L"size", str(choice == 30 ? L"small" : choice == 31 ? L"medium" : L"large"));
     if (choice == 33 || choice == 34 || choice == 39 || choice == 44) {
         const wchar_t* mat = (choice == 33)   ? L"solidLight"
-                             : (choice == 39) ? L"m3eLight"
-                             : (choice == 44) ? L"m3eDark"
+                             : (choice == 39) ? L"couiLight"
+                             : (choice == 44) ? L"couiDark"
                                               : L"solidDark";
         value.SetNamedValue(L"material", str(mat));
     }
@@ -5688,7 +5682,7 @@ __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t
             {L"whiteNoise", L"medium"},   {L"daylight", L"medium"},     {L"miniCalendar", L"medium"},
         };
         for (const auto& [kind, size] : kAll) {
-            for (const wchar_t* mat : {L"solidLight", L"solidDark", L"m3eLight", L"m3eDark"}) {
+            for (const wchar_t* mat : {L"solidLight", L"solidDark", L"couiLight", L"couiDark"}) {
                 WidgetRenderData rd;
                 rd.kind = kind;
                 rd.size = size;

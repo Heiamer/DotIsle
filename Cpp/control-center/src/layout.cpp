@@ -1555,7 +1555,7 @@ void buildWidgetsPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenter
         }
         addLabeledSeg("seg_widget_size", "尺寸规格", std::move(sizeOpts),
                       std::min(widgetSizeIndex(effectiveSize), widgetSizeOptionCount(selected->kind) - 1));
-        addLabeledSeg("seg_widget_material", "外观材质", {"纯黑曜石", "纯白极简", "M3E 浅色", "M3E 深色"},
+        addLabeledSeg("seg_widget_material", "外观材质", {"纯黑曜石", "纯白极简", "ColorOS 17 浅色", "ColorOS 17 深色"},
                       widgetMaterialIndex(selected->material));
 
         // Build target display options from live displays (up to 3 options)

@@ -1444,15 +1444,17 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                 << "\" stroke-width=\"" << (item.active ? "1.8" : "1") << "\"/>\n";
 
             const Rect thumb{r.x + 12.0f, r.y + (r.h - 48.0f) * 0.5f, 48.0f, 48.0f};
-            if (item.materialId == "m3eLight" || item.materialId == "m3eDark") {
-                const bool m3eL = (item.materialId == "m3eLight");
-                const std::string outerBg = m3eL ? "#FFFFFF" : "#1B1D24";
-                const std::string innerBg = m3eL ? "#DDE1FF" : "#283566";
-                const Color accentFg = Color::fromHex(m3eL ? 0x2B59FFu : 0x6E8BFFu, 1.0f);
-                out << "<path d=\"" << squircleSvgPath(thumb.x, thumb.y, thumb.w, thumb.h, 14.0f) << "\" fill=\""
-                    << outerBg << "\" stroke=\"" << innerBg << "\" stroke-width=\"1.4\"/>\n";
+            if (item.materialId == "couiLight" || item.materialId == "couiDark" || item.materialId == "m3eLight" ||
+                item.materialId == "m3eDark") {
+                const bool couiL = (item.materialId == "couiLight" || item.materialId == "m3eLight");
+                const std::string outerBg = couiL ? "#FFFFFF" : "#1C1C1E";
+                const std::string outerStroke = couiL ? "rgba(0,0,0,0.08)" : "rgba(255,255,255,0.13)";
+                const std::string innerBg = couiL ? "#F0F1F3" : "#242426";
+                const Color accentFg = Color::fromHex(couiL ? 0x007AFFu : 0x1A8CFFu, 1.0f);
+                out << "<path d=\"" << squircleSvgPath(thumb.x, thumb.y, thumb.w, thumb.h, 12.0f) << "\" fill=\""
+                    << outerBg << "\" stroke=\"" << outerStroke << "\" stroke-width=\"1\"/>\n";
                 out << "<path d=\""
-                    << squircleSvgPath(thumb.x + 6.0f, thumb.y + 6.0f, thumb.w - 12.0f, thumb.h - 12.0f, 10.0f)
+                    << squircleSvgPath(thumb.x + 6.0f, thumb.y + 6.0f, thumb.w - 12.0f, thumb.h - 12.0f, 9.0f)
                     << "\" fill=\"" << innerBg << "\"/>\n";
                 emitIcon(out, item.icon, thumb.x + 14.0f, thumb.y + 14.0f, 20.0f, accentFg);
             } else {
