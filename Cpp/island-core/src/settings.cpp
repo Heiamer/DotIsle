@@ -3,6 +3,7 @@
 #include "model.h"
 #include <shellapi.h>
 #include <roapi.h>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -42,7 +43,7 @@ static fs::path dataDirectory() {
     return fs::path(environment(L"APPDATA")) / L"DotIsle" / L"V3";
 }
 
-static std::string reply(const Settings& server, Model& model, std::string_view line, bool& exitRequested) {
+std::string handleSettingsRequest(const Settings& server, Model& model, std::string_view line, bool& exitRequested) {
     JsonObject request{nullptr};
     if (!JsonObject::TryParse(winrt::to_hstring(line),request) || request.GetNamedNumber(L"version",0) != 1)
         return "{\"success\":false,\"error\":\"invalid v1 request\",\"message\":\"invalid v1 request\"}\n";
@@ -75,6 +76,28 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
     if (command!=L"state") {
         model.dispatch(command,request.GetNamedValue(L"value",nil()),state);
         return winrt::to_string(state.Stringify())+"\n";
+    }
+    const uint64_t currentRevision = model.refreshStateRevision();
+    auto readSinceRevision = [&](uint64_t& out) -> bool {
+        auto checkObj = [&](const JsonObject& obj) -> bool {
+            if (auto v = obj.TryLookup(L"sinceRevision"); v && v.ValueType() == JsonValueType::Number) {
+                double n = v.GetNumber();
+                if (std::isfinite(n) && n > 0) {
+                    out = static_cast<uint64_t>(n);
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (checkObj(request)) return true;
+        if (auto val = request.TryLookup(L"value"); val && val.ValueType() == JsonValueType::Object) {
+            return checkObj(val.GetObject());
+        }
+        return false;
+    };
+    uint64_t sinceRevision = 0;
+    if (readSinceRevision(sinceRevision) && sinceRevision == currentRevision) {
+        return "{\"success\":true,\"unchanged\":true,\"stateRevision\":" + std::to_string(currentRevision) + "}\n";
     }
     state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.6.2"));
     state.SetNamedValue(L"renderer",JsonValue::CreateStringValue(L"Direct2D 1.1 POC"));
@@ -141,6 +164,7 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
     state.SetNamedValue(L"pocMuted",JsonValue::CreateBooleanValue(server.muted.load()));
     state.SetNamedValue(L"rendererGeneration",JsonValue::CreateNumberValue(server.generation.load()));
     state.SetNamedValue(L"renderFrames",JsonValue::CreateNumberValue(static_cast<double>(server.frames.load())));
+    state.SetNamedValue(L"stateRevision",JsonValue::CreateNumberValue(static_cast<double>(currentRevision)));
     return winrt::to_string(state.Stringify()) + "\n";
 }
 
@@ -196,20 +220,36 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         auto read = [&](DWORD timeout) {
             return io([&](OVERLAPPED* async){ return ReadFile(pipe.value,buffer,sizeof(buffer),nullptr,async); },timeout,bytes) && bytes;
         };
-        std::string line;
+        auto writeAll = [&](const std::string& response) {
+            size_t offset = 0;
+            while (offset < response.size()) {
+                DWORD chunk = static_cast<DWORD>(std::min<size_t>(response.size() - offset, 65536));
+                if (!io([&](OVERLAPPED* async){ return WriteFile(pipe.value,response.data()+offset,chunk,nullptr,async); },2000,bytes) || bytes == 0) {
+                    return false;
+                }
+                offset += bytes;
+            }
+            return true;
+        };
+        std::string pending;
         bool exitRequested = false;
-        const auto deadline = GetTickCount64()+2000;
-        while (line.size() < 65536 && GetTickCount64()<deadline && read(2000)) {
-            line.append(buffer,bytes);
-            auto newline = line.find('\n');
-            if (newline == std::string::npos) continue;
-            line.resize(newline);
+        while (WaitForSingleObject(server.stop.value,0) == WAIT_TIMEOUT && !exitRequested) {
+            auto newline = pending.find('\n');
+            if (newline == std::string::npos) {
+                if (pending.size() >= 65536) break;
+                const DWORD timeout = pending.empty() ? INFINITE : 2000;
+                if (!read(timeout)) break;
+                pending.append(buffer,bytes);
+                continue;
+            }
+            std::string line = pending.substr(0,newline);
+            pending.erase(0,newline+1);
             std::string response;
             try {
                 model.tick();
                 if (WaitForSingleObject(server.inputReady.value,0)==WAIT_OBJECT_0) model.input();
                 model.hotkey();
-                response = reply(server,model,line,exitRequested);
+                response = handleSettingsRequest(server,model,line,exitRequested);
             }
             catch (const wchar_t* message) {
                 JsonObject failure;
@@ -220,10 +260,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                 std::fprintf(stderr,"request failed: 0x%08lX %s\n",static_cast<unsigned long>(failure.code()),winrt::to_string(failure.message()).c_str());
                 response = "{\"success\":false,\"message\":\"invalid request field\"}\n";
             } catch (...) { response = "{\"success\":false,\"message\":\"invalid request or storage failure\"}\n"; }
-            if (io([&](OVERLAPPED* async){ return WriteFile(pipe.value,response.data(),static_cast<DWORD>(response.size()),nullptr,async); },2000,bytes)) {
-                read(1000);
-            }
-            break;
+            if (!writeAll(response)) break;
         }
         DisconnectNamedPipe(pipe.value);
         if (exitRequested) {

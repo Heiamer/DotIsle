@@ -7,6 +7,7 @@
 #include "activation.h"
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <cstring>
 
 namespace island {
 static bool saveCoverPreviewPng(const Artwork& art, const Path& target) {
@@ -255,7 +256,16 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     hydrationDate = field(config,L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));
     metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
+    cachedCapabilities = Object::Parse(LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false})");
+    lastTasksRev = tasks.revision();
+    lastRulesRev = automation.revision();
+    lastFocusRev = focus.revision();
+    lastNotifRev = notifications.revision();
+    const auto startupTick = GetTickCount64();
+    resolveCenterFrontend(startupTick, true);
+    resolveSettingsDark(startupTick, true);
     publish();
+    refreshStateRevision();
     // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程
     if (server.media && !testPipe() && !config.GetNamedBoolean(L"GesturePracticeSeen", false)) {
         try {
@@ -301,6 +311,7 @@ void Model::refreshDisplays() {
         item.SetNamedValue(L"primary",flag(screen.primary));
         monitors.Append(item);
     }
+    markStateChanged();
     SetEvent(server.wake.value);
 }
 
@@ -320,15 +331,16 @@ void Model::rememberPosition() {
         next.SetNamedValue(L"TopFraction",num(std::clamp(upper,0.,0.95)));
         if (!directory.empty()) saveJson(directory/L"settings.json",next);
         config = next;
-        centerSettings = nullptr;
+        markSettingsChanged();
         publish();
+        refreshStateRevision();
         return;
     }
 }
 
 bool Model::configure(View command,const Object& value) {
     require(!invalidSettings,L"设置文件异常，原文件已保留");
-    centerSettings = nullptr;
+    markSettingsChanged();
     auto base = defaults();
     auto next = Object::Parse(config.Stringify());
     if (command==L"update" && field(value,L"key")==L"QuickReminderHotkey") {
@@ -553,6 +565,9 @@ bool Model::configure(View command,const Object& value) {
         if (notice.device!=DeviceKind::none) noticeUntil = 0;
     }
     config = next;
+    if (field(value,L"key") == L"SettingsTheme") {
+        resolveSettingsDark(GetTickCount64(), true);
+    }
     if (!config.GetNamedBoolean(L"NotificationHistoryEnabled")) for (auto& item : deliveries) item.record = false;
     if (field(value,L"key")==L"NotificationHistoryDays") notifications.prune(integer(config,L"NotificationHistoryDays",7,1,30));
     if (resetRules) {
@@ -1128,7 +1143,215 @@ void Model::publish(bool animate) {
     }
 }
 
+bool Model::resolveSettingsDark(ULONGLONG now, bool force) {
+    auto theme = field(config, L"SettingsTheme");
+    if (theme == L"Dark") return true;
+    if (theme == L"Light") return false;
+    if (force || now >= nextThemeCheck) {
+        DWORD light = 1, size = sizeof(light);
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
+        cachedSystemDark = (light == 0);
+        nextThemeCheck = now + 5000;
+        ++themeQueries;
+    }
+    return cachedSystemDark;
+}
+
+const Text& Model::resolveCenterFrontend(ULONGLONG now, bool force) {
+    if (force || cachedCenterFrontend.empty() || now >= nextCenterCheck) {
+        cachedCenterFrontend = std::filesystem::is_regular_file(center) ? L"go" : L"missing";
+        nextCenterCheck = now + 5000;
+        ++centerStatChecks;
+    }
+    return cachedCenterFrontend;
+}
+
+void Model::syncDomainRevisions() {
+    auto tRev = tasks.revision();
+    if (tRev != lastTasksRev) {
+        lastTasksRev = tRev;
+        ++revisions.todos;
+        ++mutationEpoch;
+    }
+    auto rRev = automation.revision();
+    if (rRev != lastRulesRev) {
+        lastRulesRev = rRev;
+        ++revisions.appRules;
+        ++mutationEpoch;
+    }
+    auto fRev = focus.revision();
+    if (fRev != lastFocusRev) {
+        lastFocusRev = fRev;
+        ++revisions.timers;
+        ++mutationEpoch;
+    }
+    auto nRev = notifications.revision();
+    if (nRev != lastNotifRev) {
+        lastNotifRev = nRev;
+        ++revisions.notifications;
+        ++mutationEpoch;
+    }
+}
+
+uint64_t Model::computeStateFingerprint() const {
+    uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    auto mixDouble = [&](double d) {
+        uint64_t bits = 0;
+        std::memcpy(&bits, &d, sizeof(bits));
+        mix(bits);
+    };
+    auto mixStr = [&](View s) {
+        mix(s.size());
+        for (wchar_t ch : s) mix(static_cast<uint64_t>(ch));
+    };
+
+    mix(mutationEpoch);
+    mix(revisions.todos);
+    mix(revisions.appRules);
+    mix(revisions.timers);
+    mix(revisions.notifications);
+    mix(revisions.settings);
+    mix(revisions.widgets);
+
+    // Visible Settings atomics (explicitly excluding server.frames / renderFrames).
+    mix(server.visible.load() ? 1 : 0);
+    mix(server.fullscreen.load() ? 1 : 0);
+    mix(server.tier.load());
+    mix(server.locked.load() ? 1 : 0);
+    mix(server.osdEnabled.load() ? 1 : 0);
+    mix(static_cast<uint64_t>(server.locks.load()));
+    mix(server.bottomVisible.load() ? 1 : 0);
+    mix(server.taskbarVisible.load() ? 1 : 0);
+    mix(server.taskbarSuppressed.load() ? 1 : 0);
+    mix(server.taskbarTopDock.load() ? 1 : 0);
+    mixDouble(static_cast<double>(server.compactTarget.load()));
+    mixDouble(static_cast<double>(server.compactWidth.load()));
+    mix(server.generation.load());
+    mix(server.liked.load() ? 1 : 0);
+    mix(server.muted.load() ? 1 : 0);
+    mix(server.playing.load() ? 1 : 0);
+    mix(server.alternate.load() ? 1 : 0);
+    mix(static_cast<uint64_t>(server.seconds.load()));
+    if (server.media) mix(server.media->receipt.load());
+
+    auto act = server.activity.load();
+    mix(reinterpret_cast<uintptr_t>(act.get()));
+    auto live = server.live.load();
+    mix(live ? 1 : 0);
+    if (live) {
+        mixStr(live->source);
+        mix(live->failed ? 1 : 0);
+        mix(live->ready ? 1 : 0);
+        mix(live->playing ? 1 : 0);
+        mixStr(live->title);
+        mixStr(live->artist);
+        mixStr(live->line);
+        mix(live->canSeek ? 1 : 0);
+        mix(reinterpret_cast<uintptr_t>(live->artwork.get()));
+        mixDouble(live->coverVersion);
+        mixDouble(live->duration);
+        mixDouble(live->position);
+        mixStr(live->translation);
+        mixStr(live->nextLine);
+        mix(live->wordStart);
+        mix(live->wordEnd);
+        mixDouble(live->wordFraction);
+    }
+
+    mix(enabled ? 1 : 0);
+    mixStr(selected);
+    mixStr(error);
+    mixStr(pendingPage);
+    mixDouble(pendingId);
+    mix(pendingAction ? 1 : 0);
+    mixStr(noticeKind);
+    mix(noticeUntil != 0 ? 1 : 0);
+    mix(mutedCues);
+    mix(static_cast<uint64_t>(hydrationDrankMl));
+    mixStr(hydrationDate);
+    mixStr(tasks.today);
+    mixStr(tasks.now);
+    mix(automation.segment);
+    mixStr(automation.current);
+    mix(automation.unreadable ? 1 : 0);
+    mix(devices.active() ? 1 : 0);
+    mix(batteries.size());
+    mixStr(cachedCenterFrontend);
+    mix(cachedSystemDark ? 1 : 0);
+    mix(static_cast<uint64_t>(metrics.cpuPercent));
+    mix(static_cast<uint64_t>(metrics.memPercent));
+    mix(static_cast<uint64_t>(metrics.gpuPercent));
+    mix(static_cast<uint64_t>(metrics.diskPercent));
+    mixDouble(metrics.diskReadKbps);
+    mixDouble(metrics.diskWriteKbps);
+    mixDouble(metrics.netRxKbps);
+    mixDouble(metrics.netTxKbps);
+    mix(static_cast<uint64_t>(metrics.hostBatteryPercent));
+    mix(metrics.hostBatteryCharging ? 1 : 0);
+    if (desktopAudio) {
+        mix(static_cast<uint64_t>(desktopVolume.level));
+        mix(desktopVolume.muted ? 1 : 0);
+    }
+    mix(practice.active ? 1 : 0);
+    mix(practice.index);
+    return h;
+}
+
+uint64_t Model::refreshStateRevision() {
+    syncDomainRevisions();
+    const auto now = GetTickCount64();
+    metrics.sample(now, desktopGpu, desktopNet, desktopDisk);
+    resolveCenterFrontend(now);
+    resolveSettingsDark(now);
+    const uint64_t fp = computeStateFingerprint();
+    if (!hasObservedFingerprint) {
+        lastObservedFingerprint = fp;
+        hasObservedFingerprint = true;
+    } else if (fp != lastObservedFingerprint) {
+        lastObservedFingerprint = fp;
+        ++revisions.state;
+    }
+    return revisions.state;
+}
+
+Model::CacheStats Model::cacheStats() const {
+    return CacheStats{
+        tasks.listRebuilds(),
+        automation.listRebuilds(),
+        focus.listRebuilds(),
+        notifications.listRebuilds(),
+        themeQueries,
+        centerStatChecks,
+    };
+}
+
+void Model::recordNotification(View kind, const Activity& card) {
+    notifications.record(kind, card, tasks);
+    refreshStateRevision();
+}
+
+bool Model::advanceTimersForTest(double milliseconds) {
+    bool transitioned = focus.advance(milliseconds);
+    refreshStateRevision();
+    return transitioned;
+}
+
+void Model::invalidateDomainCaches() {
+    tasks.invalidate();
+    automation.invalidate();
+    focus.invalidate();
+    notifications.invalidate();
+    refreshStateRevision();
+}
+
 void Model::snapshot(const Object& state) {
+    refreshStateRevision();
+    const auto now = GetTickCount64();
     extensions.snapshot(state);
     if (!centerSettings) {
         Object settings;
@@ -1260,7 +1483,7 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"pendingPage",pendingPage.empty() ? nil() : str(pendingPage));
     state.SetNamedValue(L"pendingRequestId",num(pendingId));
     if (pendingAction) state.SetNamedValue(L"pendingCenterAction",pendingAction);
-    state.SetNamedValue(L"centerFrontend",str(std::filesystem::is_regular_file(center) ? L"go" : L"missing"));
+    state.SetNamedValue(L"centerFrontend",str(resolveCenterFrontend(now)));
     state.SetNamedValue(L"bottomOsdVisible",flag(server.bottomVisible));
     state.SetNamedValue(L"dockMode",str(activity->dockMode));
     state.SetNamedValue(L"taskbarMode",flag(activity->taskbar.enabled));
@@ -1384,8 +1607,10 @@ void Model::snapshot(const Object& state) {
     if (practice.active) {
         state.SetNamedValue(L"gesturePractice",practice.state());
     }
-    auto caps = Object::Parse(LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false})");
-    state.SetNamedValue(L"capabilities",caps);
+    if (!cachedCapabilities) {
+        cachedCapabilities = Object::Parse(LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false})");
+    }
+    state.SetNamedValue(L"capabilities",cachedCapabilities);
     state.SetNamedValue(L"deviceMonitoring",flag(devices.active()));
     state.SetNamedValue(L"deviceVisible",flag(notice.device!=DeviceKind::none && !noticeKind.empty() && server.visible));
     state.SetNamedValue(L"osdVisible",flag(server.bottomVisible || (noticeKind==L"osdPreview" && !server.bottom.load() && server.visible)));
@@ -1395,10 +1620,7 @@ void Model::snapshot(const Object& state) {
     auto historyError = notifications.history.error.empty() ? notifications.failure : notifications.history.error;
     state.SetNamedValue(L"historyError",historyError.empty() ? nil() : str(historyError));
     state.SetNamedValue(L"capsuleAlertVisible",flag((noticeKind==L"devicePreview" || noticeKind==L"device") && server.visible));
-    auto theme = field(config,L"SettingsTheme");
-    DWORD light = 1, size = sizeof(light);
-    if (theme==L"System") RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&light,&size);
-    state.SetNamedValue(L"settingsDark",flag(theme==L"Dark" || !light));
+    state.SetNamedValue(L"settingsDark",flag(resolveSettingsDark(now)));
 }
 
 void Model::session(bool lock,const Object& value,const Object& response) {
@@ -1425,7 +1647,10 @@ void Model::session(bool lock,const Object& value,const Object& response) {
         timer.SetNamedValue(L"revision",num(timer.GetNamedNumber(L"revision")+1));
     }
     require(lock || ids.Size(),L"没有可恢复的专注");
-    if (ids.Size()) focus.timers.commit(next);
+    if (ids.Size()) {
+        focus.timers.commit(next);
+        focus.invalidate();
+    }
     if (lock) remaining = ids;
     resume = nullptr;
     if (remaining.Size()) {
@@ -1597,6 +1822,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         for (auto& item : deliveries) if (kind.empty() || item.kind==kind) item.record = false;
         response.SetNamedValue(L"history",notifications.list());
         response.SetNamedValue(L"message",str(L"已清除通知历史"));
+        refreshStateRevision();
         SetEvent(server.wake.value);
         return;
     }
@@ -1684,7 +1910,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 next.SetNamedValue(L"GestureTutorialSeen", flag(true));
                 if (!directory.empty()) saveJson(directory/L"settings.json", next);
                 config = next;
-                centerSettings = nullptr;
+                markSettingsChanged();
             }
             if (owns) stopPractice();
         } else if (act == L"cancel") {
@@ -1712,6 +1938,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         const bool repaint = configure(command,value);
         refreshWidgetSources();
         if (!repaint) {
+            refreshStateRevision();
             SetEvent(server.wake.value);
             return;
         }
@@ -1729,7 +1956,10 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         noticeKind.clear();
     } else if (command==L"synchronize") {
         refreshDisplays();
-        metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
+        const auto syncTick = GetTickCount64();
+        resolveCenterFrontend(syncTick, true);
+        resolveSettingsDark(syncTick, true);
+        metrics.sample(syncTick,desktopGpu,desktopNet,desktopDisk);
         response.SetNamedValue(L"synchronized",flag(true));
     } else if (command==L"collectLogs") {
         Object diag;
@@ -1811,7 +2041,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         }
         if (!directory.empty()) saveJson(directory/L"settings.json",next);
         config = next;
-        centerSettings = nullptr;
+        markSettingsChanged();
         if (extId==L"quota" && !testPipe()) {
             quotaMonitor.triggerRefresh(config.GetNamedObject(L"AiQuotaMonitor",Object{}),
                                         config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
@@ -1849,7 +2079,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         next.SetNamedValue(L"ReminderPlugins",rp);
         if (!directory.empty()) saveJson(directory/L"settings.json",next);
         config = next;
-        centerSettings = nullptr;
+        markSettingsChanged();
         response.SetNamedValue(L"reminderPlugins",rp);
     } else if (command==L"widgetVolume") {
         desktopVolume.apply(static_cast<int>(integer(value,L"step",5,0,10))-5,value.GetNamedBoolean(L"mute",false));
@@ -1865,7 +2095,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         require(!invalidSettings,L"设置文件异常");
         if (!directory.empty()) saveJson(directory/L"settings.json",saved);
         config = saved;
-        centerSettings = nullptr;
+        markSettingsChanged();
         hydrationDrankMl += serving;
         Object hObj;
         hObj.SetNamedValue(L"drankMl",num(hydrationDrankMl));
@@ -1885,7 +2115,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             next.SetNamedValue(L"AiQuotaMonitor",merged);
             if (!directory.empty()) saveJson(directory/L"settings.json",next);
             config = next;
-            centerSettings = nullptr;
+            markSettingsChanged();
             if (!testPipe()) {
                 quotaMonitor.triggerRefresh(config.GetNamedObject(L"AiQuotaMonitor",Object{}),
                                             config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
@@ -1916,7 +2146,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             next.SetNamedValue(L"AiQuotaSources",updated);
             if (!directory.empty()) saveJson(directory/L"settings.json",next);
             config = next;
-            centerSettings = nullptr;
+            markSettingsChanged();
             if (!testPipe()) {
                 quotaMonitor.triggerRefresh(config.GetNamedObject(L"AiQuotaMonitor",Object{}),
                                             config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
@@ -1934,7 +2164,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             next.SetNamedValue(L"AiQuotaSources",updated);
             if (!directory.empty()) saveJson(directory/L"settings.json",next);
             config = next;
-            centerSettings = nullptr;
+            markSettingsChanged();
             quotaMonitor.removeSource(id, directory);
             replyMsg = L"已移除额度来源";
         } else if (command==L"aiQuotaSourceTrigger") {
@@ -1956,7 +2186,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             next.SetNamedValue(L"AiQuotaSources",updated);
             if (!directory.empty()) saveJson(directory/L"settings.json",next);
             config = next;
-            centerSettings = nullptr;
+            markSettingsChanged();
             replyMsg = L"余额检测方式已保存";
         }
         response.SetNamedValue(L"aiQuota",quotaMonitor.snapshot(
@@ -2057,7 +2287,8 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         if (!directory.empty()) saveJson(directory/L"settings.json",next);
         config = next;
         refreshWidgetSources();
-        centerSettings = nullptr;
+        markSettingsChanged();
+        markWidgetsChanged();
         response.SetNamedValue(overviewEdit ? L"overviewWidgets" : L"desktopWidgets",list);
     } else if (command==L"neteaseEnableSilent") {
         response.SetNamedValue(L"message",str(L"请使用 --remote-debugging-port=9223 启动网易云音乐以启用精确进度同步"));
@@ -2068,14 +2299,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             next.SetNamedValue(L"WeChatMessageHintsEnabled",flag(true));
             if (!directory.empty()) saveJson(directory/L"settings.json",next);
             config = next;
-            centerSettings = nullptr;
+            markSettingsChanged();
         }
     } else if (command==L"gesturePractice") {
         auto next = Object::Parse(config.Stringify());
         next.SetNamedValue(L"GesturePracticeSeen",flag(true));
         if (!directory.empty()) saveJson(directory/L"settings.json",next);
         config = next;
-        centerSettings = nullptr;
+        markSettingsChanged();
     } else if (command==L"updateChannel" || command==L"updateSource" || command==L"updateCheck" ||
                command==L"updateDownload" || command==L"updateCancel" || command==L"updateInstall" || command==L"updateReview") {
         auto curCh = field(config,L"UpdateChannel",L"stable");
@@ -2088,7 +2319,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             next.SetNamedValue(L"UpdateChannel",str(ch));
             if (!directory.empty()) saveJson(directory/L"settings.json",next);
             config = next;
-            centerSettings = nullptr;
+            markSettingsChanged();
             response.SetNamedValue(L"updateChannel",str(ch));
             response.SetNamedValue(L"message",str(ch==L"beta" ? L"已切换至测试版渠道" : L"已切换至正式版渠道"));
         } else if (command==L"updateSource") {
@@ -2099,7 +2330,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             next.SetNamedValue(L"UpdateSource",str(src));
             if (!directory.empty()) saveJson(directory/L"settings.json",next);
             config = next;
-            centerSettings = nullptr;
+            markSettingsChanged();
             response.SetNamedValue(L"updateSource",str(src));
             response.SetNamedValue(L"message",str(L"更新源已切换"));
         } else if (command==L"updateCheck") {
@@ -2145,13 +2376,13 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             next.SetNamedValue(L"WeatherCity",str(city));
             if (!directory.empty()) saveJson(directory/L"settings.json",next);
             config = next;
-            centerSettings = nullptr;
+            markSettingsChanged();
         } else if (!city.empty()) {
             auto next = Object::Parse(config.Stringify());
             next.SetNamedValue(L"WeatherCity",str(city));
             if (!directory.empty()) saveJson(directory/L"settings.json",next);
             config = next;
-            centerSettings = nullptr;
+            markSettingsChanged();
         }
         refreshWidgetSources();
         weather.select(weatherCity(),true);
@@ -2174,7 +2405,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         next.SetNamedValue(L"IslandKeepVisibleEnabled", flag(keepOn));
         if (!directory.empty()) saveJson(directory/L"settings.json", next);
         config = next;
-        centerSettings = nullptr;
+        markSettingsChanged();
         response.SetNamedValue(L"message", str(L"常驻模式配置已保存"));
     } else if (command==L"toggleMicMute") {
         metrics.toggleMicMute();
@@ -2184,6 +2415,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     else if (command==L"osdPreview" || command==L"notificationPreview" || command==L"devicePreview") preview(command,value);
     else throw L"当前原生版不支持该命令";
     publish(command!=L"pageSeen" && command!=L"settings");
+    refreshStateRevision();
     SetEvent(server.wake.value);
 }
 
@@ -2378,6 +2610,7 @@ void Model::input() {
         } catch (const wchar_t* message) { error = message; }
           catch (...) { error = L"操作失败"; }
     }
+    if (!queue.empty()) refreshStateRevision();
 }
 
 void Model::flush() {
@@ -2482,10 +2715,7 @@ void Model::tick() {
         track(L"timer",card);
     }
     if (minute && tasks.today!=automation.date) {
-        automation.date = tasks.today;
-        automation.usage.Clear();
-        automation.dirty = true;
-        automation.stop();
+        automation.resetDay(tasks.today);
     }
     if (!allow) automation.alerts.clear();
     try {
@@ -2569,5 +2799,6 @@ void Model::tick() {
         publish(changed);
         if (running || phase) SetEvent(server.wake.value);
     }
+    refreshStateRevision();
 }
 }

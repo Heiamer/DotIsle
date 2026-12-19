@@ -25,6 +25,7 @@ void Notifications::load(const Path& directory,unsigned days) {
         require(known(field(event,L"kind")) && event.GetNamedNumber(L"t")>=0,L"历史记录格式无效");
         for (auto key : {L"appId",L"appName",L"title",L"body",L"date",L"clock"}) event.GetNamedString(key);
     });
+    invalidate();
     prune(days);
 }
 
@@ -35,7 +36,7 @@ void Notifications::prune(unsigned days) {
     for (auto event : history.items) if (event.GetObject().GetNamedNumber(L"t")>=cutoff) next.Append(event);
     while (next.Size()>200) next.RemoveAt(0);
     if (next.Size()==history.items.Size()) return;
-    try { history.commit(next); }
+    try { history.commit(next); invalidate(); }
     catch (...) { failure = L"历史记录清理失败"; }
 }
 
@@ -44,13 +45,18 @@ void Notifications::clear(View kind) {
     Array next;
     if (!kind.empty()) for (auto event : history.items) if (field(event.GetObject(),L"kind")!=kind) next.Append(event);
     history.commit(next);
+    invalidate();
     failure.clear();
 }
 
 Array Notifications::list() const {
+    if (cachedList_ && cachedRevision_ == revision_) return cachedList_;
     Array events;
     for (unsigned index=history.items.Size(); index>0; --index) events.Append(history.items.GetAt(index-1));
-    return events;
+    cachedList_ = events;
+    cachedRevision_ = revision_;
+    ++listRebuilds_;
+    return cachedList_;
 }
 
 void Notifications::record(View kind,const Activity& card,const Tasks& clock) {
@@ -73,7 +79,7 @@ void Notifications::record(View kind,const Activity& card,const Tasks& clock) {
     Array next;
     for (unsigned index=history.items.Size()>=200 ? history.items.Size()-199 : 0; index<history.items.Size(); ++index) next.Append(history.items.GetAt(index));
     next.Append(event);
-    try { history.commit(next); failure.clear(); }
+    try { history.commit(next); invalidate(); failure.clear(); }
     catch (...) { failure = L"通知历史保存失败"; }
 }
 

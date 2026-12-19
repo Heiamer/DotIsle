@@ -19,10 +19,17 @@ struct Notifications {
     void poll(const Object& config,ULONGLONG now);
     std::deque<Activity> queue;
     DWORD delay() const;
+    uint64_t revision() const { return revision_; }
+    uint64_t listRebuilds() const { return listRebuilds_; }
+    void invalidate() { ++revision_; cachedList_ = nullptr; }
 private:
     struct Listener;
     std::unique_ptr<Listener> listener;
     Text access = L"off", message = L"应用通知已暂停";
     ULONGLONG retry = 0;
+    uint64_t revision_ = 0;
+    mutable Array cachedList_{nullptr};
+    mutable uint64_t cachedRevision_ = UINT64_MAX;
+    mutable uint64_t listRebuilds_ = 0;
 };
 }
