@@ -1,5 +1,5 @@
 #include "model.h"
-#include <roapi.h>
+#include <winrt/base.h>
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
@@ -305,11 +305,7 @@ static void runBenchmark(Model& model) {
 }
 
 int main(int argc, char** argv) {
-    auto init = RoInitialize(RO_INIT_MULTITHREADED);
-    if (FAILED(init)) {
-        std::fprintf(stderr, "RoInitialize failed: 0x%08lX\n", static_cast<unsigned long>(init));
-        return 1;
-    }
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
     int code = 0;
     try {
         Settings server;
@@ -330,6 +326,9 @@ int main(int argc, char** argv) {
     } catch (const std::exception& failure) {
         std::fprintf(stderr, "snapshot_cache_test failed: %s\n", failure.what());
         code = 1;
+    } catch (const winrt::hresult_error& failure) {
+        std::fprintf(stderr, "snapshot_cache_test failed: %s\n", winrt::to_string(failure.message()).c_str());
+        code = 1;
     } catch (const wchar_t* message) {
         std::fprintf(stderr, "snapshot_cache_test failed: %ls\n", message);
         code = 1;
@@ -337,6 +336,6 @@ int main(int argc, char** argv) {
         std::fputs("snapshot_cache_test failed: unknown exception\n", stderr);
         code = 1;
     }
-    RoUninitialize();
+    winrt::uninit_apartment();
     return code;
 }

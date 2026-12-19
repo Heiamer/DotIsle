@@ -49,10 +49,10 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 			card60(c, &t, x, y, w, 148, themes.RadiusCard60)
 			heading60(c, "还没有摆放桌面组件", x+24, y+24, 15, t.text, w-48)
 			label60(c, "前往组件库挑选喜欢的组件，添加后可在这里统一管理尺寸、材质与显示状态。", x+24, y+52, 12, t.secondary, 400, w-48)
-			Button60(c, &t, "前往组件库添加", x+24, y+92, 148, 36, "前往组件库添加", "", 0, true, func() {
+			Button60(c.Key("wl-goto-gallery"), &t, "前往组件库添加", x+24, y+92, 148, 36, "前往组件库添加", "", 0, true, func() {
 				a.setWidgetLibraryTab(widgetTabGallery)
 				a.Scroll[PageWidgets].Y = 0
-			}).Key("wl-goto-gallery")
+			})
 			return y + 148
 		}
 		return a.widgetRows(c, p, x, y, w)
@@ -95,89 +95,13 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 		return y + 132
 	}
 
-	if w >= 600 {
+	if w >= 520 {
 		heading60(c, title, x, y, 14, t.text, w-210)
 		label60(c, "标有「示例」的内容只用于预览。", x+w-200, y+2, 12, t.secondary, 400, 200)
 	} else {
-		Label(c, "标有「示例」的内容只用于预览。", x, y+26, 11, t.secondary, false, w)
-		y += 58
-		type galleryCard struct {
-			widgetLibraryEntry
-			size string
-		}
-		cards := make([]galleryCard, 0, cardCount)
-		overrideSize := a.widgetLibraryValue("_sizeOverride", "") == "1"
-		chosenSize := a.widgetLibrarySize()
-		for _, entry := range entries {
-			sz := widgetKindDefaultSize(entry.kind)
-			if overrideSize {
-				sz = resolvedWidgetSize(entry.kind, chosenSize)
-			}
-			cards = append(cards, galleryCard{entry, sz})
-		}
-		if cardCount > len(entries) && !overrideSize {
-			cards = append(cards, galleryCard{widgetLibraryEntry{"clock", "时钟"}, "medium"})
-		}
-		for i, entry := range cards {
-			xx, yy := x+float32(i%columns)*(cw+20), y+float32(i/columns)*(cardH+20)
-			if yy+cardH < a.scrollY() || yy > a.scrollY()+float32(clipH) {
-				continue
-			}
-			selected := hasSelection && entry.kind == selectedKind && resolvedWidgetSize(entry.kind, a.widgetSizeOf(entry.kind)) == entry.size
-			ui.Box(c).Absolute().Left(xx).Top(yy).Width(cw).Height(cardH).Radius(18).
-				Background(Col(t.card)).Border(1, AlphaCol(t.text, 0.1)).IgnoreInput(true)
-			// The preview stage is the explicit selection target; it keeps native proportions.
-			size := entry.size
-			dims := widgetDims(size)
-			scale := float32(1)
-			if v := (cw - 48) / float32(dims[0]); v < scale {
-				scale = v
-			}
-			if v := float32(176) / float32(dims[1]); v < scale {
-				scale = v
-			}
-			stage := ui.ButtonBase(c).Key("select-" + entry.kind + ":" + size).Absolute().Left(xx + 12).Top(yy + 12).
-				Width(cw - 24).Height(184).Radius(14).Background(Col(stageColor)).Cursor(ui.CursorPointer)
-			if selected {
-				stage.Border(2, Col(accent))
-			}
-			if stage.Clicked() {
-				a.setWidgetLibrarySelection(entry.kind)
-				a.setWidgetSize(entry.kind, size)
-				a.setWidgetLibraryValue("_defaultSize", size)
-			}
-			detail := fmt.Sprintf("%d × %d DIP", int(dims[0]), int(dims[1]))
-			stage.Children(func() {
-				if a.nativeWidgetPreview(c, entry.kind, size, (cw-24-float32(dims[0])*scale)/2, (184-float32(dims[1])*scale)/2, float32(dims[0])*scale, float32(dims[1])*scale) {
-					detail += " · 示例"
-				}
-			})
-			Label(c, entry.label, xx+16, yy+209, 13, t.text, true, cw-138)
-			Label(c, detail, xx+16, yy+231, 11, t.secondary, false, cw-138)
-			add := ui.ButtonBase(c).Key("add-" + entry.kind + size + "Original").Label("添加到桌面").Absolute().
-				Left(xx + cw - 116).Top(yy + 215).Width(100).Height(30).Radius(15).Cursor(ui.CursorPointer)
-			if !a.widgetLibraryCanAdd(true) {
-				add.Disabled(true).Opacity(0.45)
-			}
-			color := accent
-			if add.Pressed() {
-				color = 0x0064E1
-			} else if add.Hovered() {
-				color = 0x007AFF
-			}
-			add.Background(Col(color)).Children(func() {
-				CenteredText(c, "添加到桌面", 0, 0, 100, 30, 13, 0xFFFFFF, true).IgnoreInput(true)
-			})
-			if add.Clicked() && a.widgetLibraryCanAdd(true) {
-				a.setWidgetLibrarySelection(entry.kind)
-				a.setWidgetSize(entry.kind, size)
-				a.command("widgetAdd", map[string]any{
-					"kind": entry.kind, "size": size, "style": "original",
-					"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
-				})
-			}
-		}
-		y += float32((len(cards)+columns-1)/columns)*(cardH+20) + 12
+		heading60(c, title, x, y, 14, t.text, w)
+		label60(c, "标有「示例」的内容只用于预览。", x, y+22, 12, t.secondary, 400, w)
+		y += 20
 	}
 	y += 28
 	type galleryCard struct {
@@ -233,14 +157,14 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 		heading60(c, entry.label, xx+16, yy+209, 13, t.text, cw-138)
 		label60(c, detail, xx+16, yy+231, 12, t.secondary, 400, cw-138)
 		entryKind, entrySize := entry.kind, size
-		Button60(c, &t, "添加到桌面", xx+cw-116, yy+215, 100, 30, "添加到桌面", "", 0, a.widgetLibraryCanAdd(true), func() {
+		Button60(c.Key("add-"+entryKind+entrySize+"Original"), &t, "添加到桌面", xx+cw-116, yy+215, 100, 30, "添加到桌面", "", 0, a.widgetLibraryCanAdd(true), func() {
 			a.setWidgetLibrarySelection(entryKind)
 			a.setWidgetSize(entryKind, entrySize)
 			a.command("widgetAdd", map[string]any{
 				"kind": entryKind, "size": entrySize, "style": "original",
 				"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
 			})
-		}).Key("add-" + entryKind + entrySize + "Original")
+		})
 	}
 	return y + float32((len(cards)+columns-1)/columns)*(cardH+20) + 12
 }

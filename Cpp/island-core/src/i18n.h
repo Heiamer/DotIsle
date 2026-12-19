@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -27,7 +28,8 @@ void setSystemLocaleOverrideForTest(std::string_view locale);
 std::string languageSetting();
 std::string currentLocale();
 std::wstring currentLocaleW();
-bool isEnglish();
+bool isEnglish() noexcept;
+uint64_t localeGeneration() noexcept;
 
 // DirectWrite locale and default UI font family for the active locale.
 const wchar_t* dwriteLocale();

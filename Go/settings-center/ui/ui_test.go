@@ -42,20 +42,20 @@ func newTestApp(t *testing.T) *App {
 func TestNavRouting(t *testing.T) {
 	app := newTestApp(t)
 	app.openSettings(240)
-	if app.SettingsTab != 128 {
-		t.Errorf("openSettings(240) got tab %d", app.SettingsTab)
+	if app.Page != PageIsland60 || app.islandSection60 != islandSectionOverview {
+		t.Errorf("openSettings(240) got page %d section %d, want PageIsland60/%d", app.Page, app.islandSection60, islandSectionOverview)
 	}
 	app.openSettings(128)
-	if app.SettingsTab != 128 || app.IslandTab != 0 {
-		t.Errorf("openSettings(128) got tab %d island %d", app.SettingsTab, app.IslandTab)
+	if app.Page != PageIsland60 || app.islandSection60 != islandSectionAppearance {
+		t.Errorf("openSettings(128) got page %d section %d, want PageIsland60/%d", app.Page, app.islandSection60, islandSectionAppearance)
 	}
 	app.openSettings(243)
-	if app.SettingsTab != 8 {
-		t.Errorf("openSettings(243) got tab %d", app.SettingsTab)
+	if app.Page != PageSettings || app.SettingsTab != 8 {
+		t.Errorf("openSettings(243) got page %d tab %d", app.Page, app.SettingsTab)
 	}
 	app.openSettings(TabRoot)
-	if app.SettingsTab != 8 {
-		t.Errorf("openSettings(255) got tab %d", app.SettingsTab)
+	if app.Page != PageSettings || app.SettingsTab != 8 {
+		t.Errorf("openSettings(255) got page %d tab %d", app.Page, app.SettingsTab)
 	}
 }
 
@@ -77,21 +77,21 @@ func TestThemeDarkToggle(t *testing.T) {
 func TestPaletteOverride(t *testing.T) {
 	app := newTestApp(t)
 	pal := BuildPalette(&app.Prefs, app.settings(), app.State)
-	if pal.Scheme.Surface != 0xf5f5f5 {
-		t.Errorf("light surface = %06X, want f5f5f5", pal.Scheme.Surface)
+	if pal.Scheme.Surface != 0xF5F6F8 {
+		t.Errorf("light surface = %06X, want F5F6F8", pal.Scheme.Surface)
 	}
 	app.Prefs.Dark = true
 	pal = BuildPalette(&app.Prefs, app.settings(), app.State)
-	if pal.Scheme.Surface != 0x060606 {
-		t.Errorf("dark surface = %06X, want 060606", pal.Scheme.Surface)
+	if pal.Scheme.Surface != 0x0E0F11 {
+		t.Errorf("dark surface = %06X, want 0E0F11", pal.Scheme.Surface)
 	}
 }
 
 func TestPendingPage(t *testing.T) {
 	app := newTestApp(t)
 	app.applyPendingPage()
-	if app.Page != PageSettings || app.SettingsTab != 128 {
-		t.Errorf("pendingPage island: page=%d tab=%d", app.Page, app.SettingsTab)
+	if app.Page != PageIsland60 || app.islandSection60 != islandSectionOverview {
+		t.Errorf("pendingPage island: page=%d section=%d, want PageIsland60/%d", app.Page, app.islandSection60, islandSectionOverview)
 	}
 	if app.lastPending != "island" {
 		t.Errorf("lastPending = %q", app.lastPending)

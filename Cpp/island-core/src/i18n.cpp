@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <fstream>
 #include <mutex>
@@ -25,6 +26,8 @@ struct CatalogState {
     // Reverse lookup: zh-CN string -> catalog key, for translating inline strings cleanly.
     std::unordered_map<std::string, std::string> zhToKey;
     bool loaded = false;
+    std::atomic<bool> english{true};
+    std::atomic<uint64_t> generation{1};
 };
 
 CatalogState& state() {
@@ -370,6 +373,8 @@ void init(const std::filesystem::path& appDir, std::string_view languageSetting)
     s.setting = normalizeLanguageSetting(languageSetting);
     s.activeLocale = resolveActiveLocked(s);
     loadCatalogsLocked(s, appDir);
+    s.english.store(s.activeLocale != "zh-CN", std::memory_order_release);
+    s.generation.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void setLanguage(std::string_view languageSetting) {
@@ -380,6 +385,8 @@ void setLanguage(std::string_view languageSetting) {
     if (!s.loaded) {
         loadCatalogsLocked(s, {});
     }
+    s.english.store(s.activeLocale != "zh-CN", std::memory_order_release);
+    s.generation.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void setSystemLocaleOverrideForTest(std::string_view locale) {
@@ -387,6 +394,8 @@ void setSystemLocaleOverrideForTest(std::string_view locale) {
     std::unique_lock lock(s.mu);
     s.systemLocaleOverride = std::string(locale);
     s.activeLocale = resolveActiveLocked(s);
+    s.english.store(s.activeLocale != "zh-CN", std::memory_order_release);
+    s.generation.fetch_add(1, std::memory_order_acq_rel);
 }
 
 std::string languageSetting() {
@@ -405,8 +414,12 @@ std::wstring currentLocaleW() {
     return utf8ToWide(currentLocale());
 }
 
-bool isEnglish() {
-    return currentLocale() != "zh-CN";
+bool isEnglish() noexcept {
+    return state().english.load(std::memory_order_acquire);
+}
+
+uint64_t localeGeneration() noexcept {
+    return state().generation.load(std::memory_order_acquire);
 }
 
 const wchar_t* dwriteLocale() {
@@ -446,6 +459,7 @@ std::wstring tr(std::string_view key, std::wstring_view fallback) {
 
 std::wstring trText(std::wstring_view zhText) {
     if (zhText.empty()) return {};
+    if (!isEnglish()) return std::wstring(zhText);
     auto& s = state();
     std::shared_lock lock(s.mu);
     if (s.activeLocale == "zh-CN") return std::wstring(zhText);

@@ -91,6 +91,10 @@ bool isMotionAllowed(const MotionInputs& inputs) noexcept {
            inputs.systemClientAreaAnimation;
 }
 
+bool isAppMotionAllowed(bool animationEnabled, bool reduceMotionEnabled, bool persistentReducedMotion) noexcept {
+    return animationEnabled && !reduceMotionEnabled && !persistentReducedMotion;
+}
+
 bool querySystemClientAreaAnimation() noexcept {
 #ifdef _WIN32
     BOOL enabled = TRUE;

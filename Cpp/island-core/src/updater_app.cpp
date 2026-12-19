@@ -6,6 +6,7 @@
 #include <windows.h>
 #include "i18n.h"
 #include <windowsx.h>
+#include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include "text_scale.h"
 #include "accessible_palette.h"
@@ -938,12 +939,8 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
             }
         };
 
-        const bool motionAllowed = island::a11y::isMotionAllowed(island::a11y::MotionInputs{
-            .animationEnabled = ctx.animationEnabled,
-            .reduceMotionEnabled = ctx.reduceMotionEnabled,
-            .persistentReducedMotion = false,
-            .systemClientAreaAnimation = island::a11y::systemClientAreaAnimation(),
-        });
+        const bool motionAllowed =
+            island::a11y::isAppMotionAllowed(ctx.animationEnabled, ctx.reduceMotionEnabled, false);
 
         if (s.progress >= 0.f) {
             float frac = std::clamp(s.progress, 0.f, 1.f);

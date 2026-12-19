@@ -172,8 +172,8 @@ inline Control panelHit(const PanelGeometry& panel, float xpos, float ypos) {
 
 inline Box extensionButtonBox(float w, float h, unsigned index, unsigned count) {
     if (count == 0 || index >= count || w < 72.f || h < 76.f) return {};
-    const auto track = surface_layout::action(w,count,index);
-    return {track.start, h-43.f, track.length, 32.f};
+    const auto track = surface_layout::action(w, count, index);
+    return {track.start, h - 43.f, track.length, 32.f};
 }
 
 inline Control extensionButtonControl(unsigned index) {
@@ -216,9 +216,7 @@ inline std::wstring pluginActionKey(const Activity& card, Control control) {
 
 struct ActivityLayout {
     static constexpr float width = 404.f, height = 168.f;
-    static float fitScale(float w, float h) {
-        return surface_layout::fit(w,h,width,height);
-    }
+    static float fitScale(float w, float h) { return surface_layout::fit(w, h, width, height); }
 
     static Control hit(const Activity& card, float w, float h, float x, float y) {
         for (unsigned index = 0; index < card.buttons.size(); ++index) {
@@ -265,26 +263,54 @@ struct ActivityLayout {
         float sideW = std::max(44.f, std::floor((avail - primaryW - gap * 2.f) * 0.5f));
         float y = std::max(96.f, h - 16.f - 34.f);
         float thirdX = x0 + primaryW + gap + sideW + gap;
-        return {{
-            {Control::primary, {x0, y, primaryW, 34.f}},
-            {Control::auxiliary, {x0 + primaryW + gap, y, sideW, 34.f}},
-            {Control::settings, {thirdX, y, w - x0 - thirdX, 34.f}}
-        }};
+        return {{{Control::primary, {x0, y, primaryW, 34.f}},
+                 {Control::auxiliary, {x0 + primaryW + gap, y, sideW, 34.f}},
+                 {Control::settings, {thirdX, y, w - x0 - thirdX, 34.f}}}};
     }
 
     static std::array<Box, 2> quotaButtons(float w, float h) {
-        const auto left = surface_layout::action(w,2,0);
-        const auto right = surface_layout::action(w,2,1);
-        return {{{left.start,h-48.f,left.length,34.f}, {right.start,h-48.f,right.length,34.f}}};
+        const auto left = surface_layout::action(w, 2, 0);
+        const auto right = surface_layout::action(w, 2, 1);
+        return {{{left.start, h - 48.f, left.length, 34.f}, {right.start, h - 48.f, right.length, 34.f}}};
     }
 
     static std::array<std::pair<Control, Box>, 3> residentButtons(float w, float h) {
         auto button = [=](unsigned i) {
-            auto track = surface_layout::action(w,3,i);
-            return Box{track.start,h-48.f,track.length,34.f};
+            auto track = surface_layout::action(w, 3, i);
+            return Box{track.start, h - 48.f, track.length, 34.f};
         };
-        return {{{Control::residentFocus,button(0)}, {Control::residentTodo,button(1)},
-                 {Control::residentCenter,button(2)}}};
+        return {{{Control::residentFocus, button(0)},
+                 {Control::residentTodo, button(1)},
+                 {Control::residentCenter, button(2)}}};
+    }
+
+    static std::array<std::pair<Control, Box>, 3> shelfButtons(float w, float h) {
+        float gap = 8.f;
+        float bw = std::floor((w - 36.f - gap * 2.f) / 3.f);
+        float y = h - 14.f - 32.f;
+        float thirdX = 18.f + (bw + gap) * 2.f;
+        return {{{Control::shelfModeToggle, {18.f, y, bw, 32.f}},
+                 {Control::shelfDragAll, {18.f + bw + gap, y, bw, 32.f}},
+                 {Control::shelfClear, {thirdX, y, w - 18.f - thirdX, 32.f}}}};
+    }
+
+    static Box shelfChipBox(float w, float h, unsigned index, unsigned count) {
+        if (count == 0 || index >= count || index >= 4) return {};
+        const unsigned cols = (count == 1) ? 1u : 2u;
+        const float padX = 18.f, gapX = 8.f, gapY = 8.f, topY = 40.f;
+        const float chipW = (w - padX * 2.f - gapX * static_cast<float>(cols - 1u)) / static_cast<float>(cols);
+        const float availH = std::max(34.f, (h - 54.f) - topY);
+        const unsigned rows = (count + cols - 1u) / cols;
+        const float chipH = (availH - gapY * static_cast<float>(rows - 1u)) / static_cast<float>(rows);
+        const unsigned col = index % cols;
+        const unsigned row = index / cols;
+        return {padX + static_cast<float>(col) * (chipW + gapX), topY + static_cast<float>(row) * (chipH + gapY), chipW,
+                chipH};
+    }
+
+    static Box shelfChipRemoveBox(const Box& chip) {
+        if (chip.width < 36.f || chip.height < 18.f) return {};
+        return {chip.left + chip.width - 24.f, chip.top + (chip.height - 18.f) * 0.5f, 18.f, 18.f};
     }
 
     static Control hit(Card card, float w, float h, float xpos, float ypos, bool interactive) {

@@ -55,9 +55,11 @@ func (a *App) palettePageName(page int) string {
 }
 
 func (a *App) paletteView(c *ui.Context, w, h float32) {
+	openedThisFrame := false
 	if !a.paletteOpen {
 		if c.Shortcut(ui.Ctrl, ui.KeyK) {
 			a.togglePalette()
+			openedThisFrame = a.paletteOpen
 		}
 		if !a.paletteOpen {
 			return
@@ -67,7 +69,7 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 		// The transparent input barrier leaves the page visually unchanged.
 		back := ui.Box(c).Key("search-overlay").Absolute().Left(0).Top(0).Width(w).Height(h).
 			Modal().Role(ui.RoleDialog).Label("搜索与跳转")
-		if back.OverlayShortcut(0, ui.KeyEscape) || back.OverlayShortcut(ui.Ctrl, ui.KeyK) || back.Clicked() {
+		if back.OverlayShortcut(0, ui.KeyEscape) || (!openedThisFrame && back.OverlayShortcut(ui.Ctrl, ui.KeyK)) || back.Clicked() {
 			a.paletteOpen = false
 			return
 		}

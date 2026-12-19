@@ -88,6 +88,49 @@ FocusRingStyle resolveFocusRingStyle(bool highContrast, bool reducedMotion, uint
     return style;
 }
 
+namespace {
+struct FocusRingStyleCache {
+    std::mutex mu;
+    FocusRingStyle value{};
+    std::atomic<bool> initialized{false};
+};
+
+FocusRingStyleCache& focusRingCache() noexcept {
+    static FocusRingStyleCache cache;
+    return cache;
+}
+} // namespace
+
+FocusRingStyle refreshSystemFocusRingStyle() noexcept {
+#ifdef _WIN32
+    const auto fresh = querySystemFocusRingStyle();
+#else
+    const auto fresh = resolveFocusRingStyle(false, false);
+#endif
+    auto& cache = focusRingCache();
+    std::scoped_lock lock(cache.mu);
+    cache.value = fresh;
+    cache.initialized.store(true, std::memory_order_release);
+    return fresh;
+}
+
+FocusRingStyle cachedSystemFocusRingStyle() noexcept {
+    auto& cache = focusRingCache();
+    if (!cache.initialized.load(std::memory_order_acquire)) {
+        return refreshSystemFocusRingStyle();
+    }
+    std::scoped_lock lock(cache.mu);
+    return cache.value;
+}
+
+bool hasUiaClientsListening() noexcept {
+#ifdef _WIN32
+    return UiaClientsAreListening() != FALSE;
+#else
+    return false;
+#endif
+}
+
 void FocusManager::rebuildFocusableList() {
     focusableIndices_.clear();
     for (size_t i = 0; i < nodes_.size(); ++i) {
@@ -1229,8 +1272,8 @@ SurfaceUiaHost::~SurfaceUiaHost() {
     disconnect();
 }
 
-void SurfaceUiaHost::attach(HWND hwnd) {
-    if (impl_->hwnd == hwnd && state_->isAlive()) return;
+bool SurfaceUiaHost::attach(HWND hwnd) {
+    if (impl_->hwnd == hwnd && state_->isAlive()) return false;
     if (impl_->hwnd && impl_->hwnd != hwnd) {
         disconnect();
     }
@@ -1239,6 +1282,7 @@ void SurfaceUiaHost::attach(HWND hwnd) {
     }
     impl_->hwnd = hwnd;
     impl_->notifications.reset();
+    return true;
 }
 
 void SurfaceUiaHost::syncSnapshot(A11yTreeSnapshot snapshot) {
@@ -1281,7 +1325,7 @@ void SurfaceUiaHost::announce(std::wstring_view text, bool assertive, std::wstri
     BSTR activity = SysAllocString(activityId.empty() ? L"DotIsleStatus" : std::wstring(activityId).c_str());
     if (display && activity) {
         UiaRaiseNotificationEvent(
-            static_cast<IRawElementProviderSimple*>(impl_->provider.Get()), NotificationKind_StatusUpdate,
+            static_cast<IRawElementProviderSimple*>(impl_->provider.Get()), NotificationKind_Other,
             assertive ? NotificationProcessing_ImportantMostRecent : NotificationProcessing_MostRecent, display,
             activity);
     }

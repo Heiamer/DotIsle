@@ -1,4 +1,8 @@
 #include "renderer.h"
+#include "a11y_policy.h"
+#include "i18n.h"
+#include "uia_focus.h"
+#include "accessible_palette.h"
 #include "quota_logos.h"
 #include "handles.h"
 #include "sidedock.h"
@@ -165,10 +169,13 @@ struct Renderer::Resources {
         const ID2D1Bitmap1* backdropPtr = nullptr;
         uint64_t backdropRevision = 0;
         bool musicPlayingAnimated = false;
-        std::optional<QuotaRow> quotaRow;
+        std::wstring satelliteLabel;
+        int satellitePercent = -1;
+        bool satellitePaused = false;
+        std::wstring residentQuotaProvider;
+        int residentQuotaPct = -1;
         int residentCpu = -1;
         int residentMem = -1;
-        unsigned secondarySecond = 0;
         bool operator==(const SatelliteCacheKey&) const = default;
     };
     std::optional<SatelliteCacheKey> satelliteKey;
@@ -212,6 +219,9 @@ struct Renderer::Resources {
     std::array<ComPtr<IDWriteTextLayout>, 96> labels;
     std::array<std::wstring, 96> cached;
     std::string cachedLocale;
+    std::wstring cachedLocaleW;
+    uint64_t cachedLocaleGen = 0;
+    bool cachedIsEnglish = false;
     ComPtr<IDWriteTextLayout> prevCompactLine, prevCompactSub, prevExpandedLine;
     std::chrono::steady_clock::time_point lyricSwapAt{};
     bool lyricSwapping = false;
@@ -268,18 +278,32 @@ struct Renderer::Resources {
     void drawCachedUiText(std::wstring_view rawText, float x, float y, float w, float h, float sz,
                           DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha,
                           DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER, bool mono = false) {
-        if (!write || !dc || s.empty() || w <= 0.f || h <= 0.f) return;
-        const uint64_t fmtKey = (static_cast<uint64_t>(std::lround(sz * 10.f)) << 24)
-                              | (static_cast<uint64_t>(wt) << 8)
-                              | static_cast<uint64_t>(align) | (mono ? 0x80u : 0u);
+        if (!write || !dc || rawText.empty() || w <= 0.f || h <= 0.f) return;
+        invalidateLocaleCacheIfNeeded();
+        std::wstring translated;
+        std::wstring_view s = rawText;
+        if (cachedIsEnglish) {
+            translated = i18n::trText(rawText);
+            s = translated;
+        }
+        const float ts = clampTextScale(activeTextScale);
+        const float scaledSz = sz * ts;
+        const uint64_t scaleKey = static_cast<uint64_t>(std::lround(ts * 100.f));
+        const uint64_t fmtKey = (static_cast<uint64_t>(mono ? 1 : 0) << 57) |
+                                (static_cast<uint64_t>(cachedIsEnglish ? 1 : 0) << 56) | (scaleKey << 40) |
+                                (static_cast<uint64_t>(std::lround(scaledSz * 10.f)) << 20) |
+                                (static_cast<uint64_t>(wt) << 8) | static_cast<uint64_t>(align);
         IDWriteTextFormat* fmtPtr = nullptr;
         if (auto it = uiFmtCache.find(fmtKey); it != uiFmtCache.end()) {
             fmtPtr = it->second.Get();
         } else {
             if (uiFmtCache.size() >= 32) uiFmtCache.clear();
             ComPtr<IDWriteTextFormat> fmt;
-            if (FAILED(write->CreateTextFormat(mono ? L"Consolas" : L"Microsoft YaHei UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
-                                               DWRITE_FONT_STRETCH_NORMAL, sz, L"zh-CN", &fmt))) return;
+            const wchar_t* locW = cachedLocaleW.empty() ? L"zh-CN" : cachedLocaleW.c_str();
+            if (FAILED(write->CreateTextFormat(mono ? L"Consolas" : L"Microsoft YaHei UI", nullptr, wt,
+                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, scaledSz, locW,
+                                               &fmt)))
+                return;
             fmt->SetTextAlignment(align);
             fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -404,7 +428,10 @@ struct Renderer::Resources {
             write = retained->write;
             collection = retained->collection;
         }
+        cachedLocaleGen = i18n::localeGeneration();
         cachedLocale = i18n::currentLocale();
+        cachedLocaleW = i18n::currentLocaleW();
+        cachedIsEnglish = i18n::isEnglish();
         seedLabels();
         demoCover = assets / L"DemoCover.png";
         props.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
@@ -769,25 +796,29 @@ struct Renderer::Resources {
         label(3, L"Nightfall - DotIsle", L"Google Sans Flex", 13.5f, DWRITE_FONT_WEIGHT_NORMAL);
         label(4, L"晚风经过海岸", L"Noto Sans SC", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         label(5, L"夜の向こう", L"Noto Sans JP", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        label(26,L"译",L"Noto Sans SC",16,DWRITE_FONT_WEIGHT_SEMI_BOLD,20);
-        for (size_t index=0; index<=10; ++index) {
-            const wchar_t glyph[]{static_cast<wchar_t>(L'0'+index),0};
-            label(7+index,glyph,L"Consolas",12,DWRITE_FONT_WEIGHT_NORMAL);
-            check(labels[7+index]->SetMaxWidth(8));
-            check(labels[7+index]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
+        label(26, L"译", L"Noto Sans SC", 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, 20);
+        for (size_t index = 0; index <= 10; ++index) {
+            const wchar_t glyph[]{static_cast<wchar_t>(L'0' + index), 0};
+            label(7 + index, glyph, L"Consolas", 12, DWRITE_FONT_WEIGHT_NORMAL);
+            check(labels[7 + index]->SetMaxWidth(8));
+            check(labels[7 + index]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
         }
     }
 
-    void label(size_t index, std::wstring_view text, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, float width = 230) {
-        ComPtr<IDWriteTextFormat> format;
-        check(write->CreateTextFormat(family,std::wstring_view(family)==L"Consolas" ? nullptr : collection.Get(),weight,DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,size,L"zh-CN",&format));
-        check(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
-        if (index<=6 || index>=18) {
-            ComPtr<IDWriteInlineObject> ellipsis;
-            check(write->CreateEllipsisTrimmingSign(format.Get(),&ellipsis));
-            DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
-            check(format->SetTrimming(&trim,ellipsis.Get()));
+    void invalidateLocaleCacheIfNeeded() {
+        const uint64_t gen = i18n::localeGeneration();
+        if (cachedLocaleGen == gen) return;
+        cachedLocaleGen = gen;
+        cachedIsEnglish = i18n::isEnglish();
+        std::string loc = i18n::currentLocale();
+        if (cachedLocale == loc) return;
+        cachedLocale = std::move(loc);
+        cachedLocaleW = i18n::currentLocaleW();
+        for (auto& c : cached)
+            c.clear();
+        for (size_t i = 0; i < labels.size(); ++i) {
+            if (i >= 7 && i <= 17) continue;
+            labels[i].Reset();
         }
         primary.clear();
         lastTitle.clear();
@@ -804,8 +835,9 @@ struct Renderer::Resources {
         std::wstring_view text = translated;
         const wchar_t* resolvedFamily = (translated != rawText) ? familyOf(text) : family;
         ComPtr<IDWriteTextFormat> format;
-        check(write->CreateTextFormat(resolvedFamily, collection.Get(), weight, DWRITE_FONT_STYLE_NORMAL,
-                                      DWRITE_FONT_STRETCH_NORMAL, size, i18n::dwriteLocale(), &format));
+        check(write->CreateTextFormat(
+            resolvedFamily, std::wstring_view(resolvedFamily) == L"Consolas" ? nullptr : collection.Get(), weight,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, i18n::dwriteLocale(), &format));
         check(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
         if (index <= 6 || index >= 18) {
             ComPtr<IDWriteInlineObject> ellipsis;
@@ -840,12 +872,13 @@ struct Renderer::Resources {
         std::wstring_view line = live.line.empty() ? live.title : live.line;
         if (line.empty()) line = live.failed ? L"音乐模块不可用" : live.ready ? L"暂无播放" : L"正在连接音乐模块";
         auto& card = *frame.activity;
-        const auto subtitle = card.mini ? std::wstring_view{} : live.secondaryLyric(card.compactTranslation, card.chineseTwoLine);
+        const auto subtitle =
+            card.mini ? std::wstring_view{} : live.secondaryLyric(card.compactTranslation, card.chineseTwoLine);
         const float size = subtitle.empty() ? card.fontSize : std::min(card.fontSize, 16.f);
         const float smaller = std::clamp(size * 0.78f, 10.f, 12.f);
-        if (primary!=line || compactFont!=size || subtitle!=cached[6] || smaller!=secondFont) {
+        if (primary != line || compactFont != size || subtitle != cached[6] || smaller != secondFont) {
             // 仅在真正切换歌词行时记录上一句用于平滑垂直滚动过渡（字号微调不触发）
-            if (!primary.empty() && primary!=line && card.animation && !card.persistent.reducedMotion) {
+            if (!primary.empty() && primary != line && card.animation && !card.persistent.reducedMotion) {
                 prevCompactLine = labels[4];
                 prevCompactSub = labels[6];
                 prevExpandedLine = labels[0];
@@ -867,7 +900,8 @@ struct Renderer::Resources {
         }
         const bool showLyrics = !live.line.empty();
         const auto translation = live.secondaryLyric(card.translation, card.chineseTwoLine);
-        if (!liveLabels || lastTitle!=live.title || lastArtist!=live.artist || hasLyrics!=showLyrics || lastTranslation!=translation) {
+        if (!liveLabels || lastTitle != live.title || lastArtist != live.artist || hasLyrics != showLyrics ||
+            lastTranslation != translation) {
             liveLabels = true;
             lastTitle = live.title;
             lastArtist = live.artist;
@@ -886,8 +920,8 @@ struct Renderer::Resources {
 
     void prepareMini(const Frame& frame) {
         auto& card = *frame.activity;
-        float size = std::clamp(card.fontSize*0.8f,9.f,11.f);
-        if (labels[25] && miniFont==size && card.card==Card::music && frame.live && cached[25]==primary) return;
+        float size = std::clamp(card.fontSize * 0.8f, 9.f, 11.f);
+        if (labels[25] && miniFont == size && card.card == Card::music && frame.live && cached[25] == primary) return;
         auto text = frame.live ? primary : frame.alternate ? L"夜の向こう" : L"晚风经过海岸";
         if (card.card != Card::music) {
             text = card.value;
@@ -895,7 +929,7 @@ struct Renderer::Resources {
                 text = formatQuotaPct(card.displayProgress * 100);
             if (!card.title.empty() && card.title != text) text += (text.empty() ? L"" : L"   ") + card.title;
         }
-        if (labels[25] && miniFont==size && cached[25]==text) return;
+        if (labels[25] && miniFont == size && cached[25] == text) return;
         miniFont = size;
         label(25, text, familyOf(text), size, DWRITE_FONT_WEIGHT_SEMI_BOLD, 1024);
         measuredMini = measure(25);
@@ -1136,13 +1170,15 @@ struct Renderer::Resources {
         bool changed = cachedPanel != panel;
         auto prepare = [&](unsigned id, std::wstring_view content, float size) {
             auto box = panel.boxes[id];
-            auto index = 27+id;
-            if (!box.width || (!changed && labels[index] && cached[index]==content)) return;
-            auto weight = id==1 || id==3 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
-            label(index,content,(id==7 || id==8) ? L"Consolas" : familyOf(content),std::min(size,box.height*0.79f),weight,box.width);
-            auto alignment = id==7 ? 0u : id==8 ? 2u : panel.alignment;
-            check(labels[index]->SetTextAlignment(alignment==0 ? DWRITE_TEXT_ALIGNMENT_LEADING :
-                alignment==1 ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_TRAILING));
+            auto index = 27 + id;
+            if (!box.width || (!changed && labels[index] && cached[index] == content)) return;
+            auto weight = id == 1 || id == 3 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
+            label(index, content, (id == 7 || id == 8) ? L"Consolas" : familyOf(content),
+                  std::min(size, box.height * 0.79f), weight, box.width);
+            auto alignment = id == 7 ? 0u : id == 8 ? 2u : panel.alignment;
+            check(labels[index]->SetTextAlignment(alignment == 0   ? DWRITE_TEXT_ALIGNMENT_LEADING
+                                                  : alignment == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER
+                                                                   : DWRITE_TEXT_ALIGNMENT_TRAILING));
             check(labels[index]->SetMaxHeight(box.height));
             check(labels[index]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER));
             cached[index] = content;
@@ -1342,15 +1378,15 @@ struct Renderer::Resources {
         const bool device = card.device != DeviceKind::none;
         const bool system = frame.bottom || (!device && card.detail == L"系统状态");
         const bool otp = !device && !system && card.value.size() >= 4 && card.value.size() <= 8 &&
-            std::ranges::all_of(card.value, [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; });
+                         std::ranges::all_of(card.value, [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; });
         const float w = frame.bottom ? 240.f : device ? 276.f : system ? 220.f : 404.f;
         const float h = device ? 48.f : system ? 44.f : 92.f;
         const float fit = std::min({1.f, frame.width / w, frame.height / h});
         if (fit < 0.25f) return;
         Matrix3x2F origin{};
         dc->GetTransform(&origin);
-        dc->SetTransform(Matrix3x2F::Scale(fit, fit) * Matrix3x2F::Translation(
-            (frame.width - w * fit) / 2, (frame.height - h * fit) / 2) * origin);
+        dc->SetTransform(Matrix3x2F::Scale(fit, fit) *
+                         Matrix3x2F::Translation((frame.width - w * fit) / 2, (frame.height - h * fit) / 2) * origin);
         paintNoticeBody(frame, w, h, device, system, otp);
         dc->SetTransform(origin);
     }
@@ -1361,34 +1397,40 @@ struct Renderer::Resources {
         if (device || system) {
             const unsigned tone = card.running ? mint : secondaryText;
             if (device && deviceIcon) {
-                dc->DrawBitmap(deviceIcon.Get(), RectF(11, cy-14, 39, cy+14), 1.f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                dc->DrawBitmap(deviceIcon.Get(), RectF(11, cy - 14, 39, cy + 14), 1.f,
+                               D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
             } else {
                 const bool caps = card.title.find(L"大写") != std::wstring::npos;
                 const bool num = card.title.find(L"数字") != std::wstring::npos;
                 drawQuotaArc(22, cy, 10, 2, card.running ? 100.f : 0.f, tone, 1.f);
-                drawCachedText(44, caps ? L"A" : num ? L"1" : card.running ? L"✓" : L"–", 13, DWRITE_FONT_WEIGHT_BOLD,
-                    12, 0, 20, h, DWRITE_TEXT_ALIGNMENT_CENTER, tone, 1.f);
+                drawCachedText(44,
+                               caps           ? L"A"
+                               : num          ? L"1"
+                               : card.running ? L"✓"
+                                              : L"–",
+                               13, DWRITE_FONT_WEIGHT_BOLD, 12, 0, 20, h, DWRITE_TEXT_ALIGNMENT_CENTER, tone, 1.f);
             }
             const float tx = device ? 48.f : 41.f;
             const float trailing = card.value.empty() ? 0.f : 70.f;
             const bool twoLines = device && !card.detail.empty() && card.detail != card.value;
             drawCachedText(19, card.title, 14, DWRITE_FONT_WEIGHT_SEMI_BOLD, tx, twoLines ? 4.f : 0.f,
-                w - tx - trailing - 14, twoLines ? 21.f : h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f);
-            if (twoLines) drawCachedText(20, card.detail, 11, DWRITE_FONT_WEIGHT_MEDIUM, tx, 24, w - tx - trailing - 14, 19,
-                DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, 1.f);
+                           w - tx - trailing - 14, twoLines ? 21.f : h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f);
+            if (twoLines)
+                drawCachedText(20, card.detail, 11, DWRITE_FONT_WEIGHT_MEDIUM, tx, 24, w - tx - trailing - 14, 19,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, 1.f);
             drawCachedText(21, card.value, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 84, 0, 68, h,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, tone, 1.f);
+                           DWRITE_TEXT_ALIGNMENT_TRAILING, tone, 1.f);
             return;
         }
         if (otp) {
             drawCachedText(19, card.title, 13, DWRITE_FONT_WEIGHT_MEDIUM, 22, 13, w - 134, 23,
-                DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, 1.f);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, 1.f);
             drawCachedText(22, card.value, 30, DWRITE_FONT_WEIGHT_SEMI_BOLD, 20, 35, w - 132, 40,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f, true);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f, true);
             Matrix3x2F origin{};
             dc->GetTransform(&origin);
             drawPillButton({w - 102, cy - 19, 84, 38}, true, frame.hover == Control::surface,
-                frame.pressed == Control::surface, L"复制", 45, 1.f, origin, 14, sky);
+                           frame.pressed == Control::surface, L"复制", 45, 1.f, origin, 14, sky);
             return;
         }
         const float tileX = 17, tileSize = 42, tileY = cy - tileSize / 2;
@@ -1414,18 +1456,18 @@ struct Renderer::Resources {
         Matrix3x2F origin{};
         dc->GetTransform(&origin);
         const bool overClose = frame.hasCursor && frame.cursorX >= (canvasWidth + frame.width) / 2 - 54;
-        drawCloseButton({w - 49, cy - 15, 30, 30}, overClose,
-            frame.pressed == Control::surface && overClose, 1.f, origin);
+        drawCloseButton({w - 49, cy - 15, 30, 30}, overClose, frame.pressed == Control::surface && overClose, 1.f,
+                        origin);
         const float tx = tileX + tileSize + 13;
         const float body = w - tx - 62;
         const float timeW = card.value.empty() ? 0.f : 72.f;
         const float ty = card.detail.empty() ? cy - 12 : cy - 24;
         drawCachedText(19, card.title, 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, tx, ty, body - timeW, 24,
-            DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f);
+                       DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, 1.f);
         drawCachedText(21, card.value, 12, DWRITE_FONT_WEIGHT_MEDIUM, tx + body - timeW, ty, timeW, 24,
-            DWRITE_TEXT_ALIGNMENT_TRAILING, secondaryText, 1.f);
+                       DWRITE_TEXT_ALIGNMENT_TRAILING, secondaryText, 1.f);
         drawCachedText(20, card.detail, 14, DWRITE_FONT_WEIGHT_NORMAL, tx, cy + 1, body, 24,
-            DWRITE_TEXT_ALIGNMENT_LEADING, 0xd1d1d6u, 1.f);
+                       DWRITE_TEXT_ALIGNMENT_LEADING, 0xd1d1d6u, 1.f);
     }
 
     void drawCachedText(unsigned slot, std::wstring_view content, float size, DWRITE_FONT_WEIGHT weight, float x,
@@ -1434,8 +1476,9 @@ struct Renderer::Resources {
         if (content.empty() || alpha <= 0.01f) return;
         invalidateLocaleCacheIfNeeded();
         std::wstring key = std::wstring(content) + L"|" + std::to_wstring(static_cast<int>(size * 10)) + L"|" +
-            std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align)) + L"|" +
-            std::to_wstring(static_cast<int>(h * 10)) + L"|" + std::to_wstring(weight) + (monoDigits ? L"m" : L"");
+                           std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align)) +
+                           L"|" + std::to_wstring(static_cast<int>(h * 10)) + L"|" + std::to_wstring(weight) +
+                           (monoDigits ? L"m|" : L"|") + cachedLocaleW;
         if (!labels[slot] || cached[slot] != key) {
             cached[slot] = key;
             const wchar_t* fam = monoDigits || content.find_first_not_of(L"0123456789:.-/% ") == std::wstring_view::npos
@@ -1467,7 +1510,7 @@ struct Renderer::Resources {
     }
 
     void drawPillButton(const Box& r, bool isPrimary, bool hot, bool pressed, std::wstring_view text, unsigned slot,
-        float opacity, const Matrix3x2F& origin, float fontSize = 13.f, unsigned tint = mint) {
+                        float opacity, const Matrix3x2F& origin, float fontSize = 13.f, unsigned tint = mint) {
         float cx = r.left + r.width * 0.5f, cy = r.top + r.height * 0.5f;
         float sc = pressed ? 0.95f : 1.f;
         dc->SetTransform(Matrix3x2F::Scale(sc, sc, Point2F(cx, cy)) * origin);
@@ -1490,7 +1533,7 @@ struct Renderer::Resources {
             dc->DrawRoundedRectangle(rr, ink.Get(), pal.highContrast ? 1.5f : 1.f);
         }
         drawCachedText(slot, text, fontSize, DWRITE_FONT_WEIGHT_SEMI_BOLD, r.left, r.top, r.width, r.height,
-            DWRITE_TEXT_ALIGNMENT_CENTER, isPrimary ? 0x08090au : 0xffffffu, opacity);
+                       DWRITE_TEXT_ALIGNMENT_CENTER, isPrimary ? 0x08090au : 0xffffffu, opacity);
         dc->SetTransform(origin);
     }
 
@@ -1522,10 +1565,18 @@ struct Renderer::Resources {
 
     static unsigned activityTint(const Activity& card) {
         switch (card.card) {
-        case Card::timer: return card.primary == L"restart" ? mint : amber;
-        case Card::todo: return sky;
-        case Card::quota: return lilac;
-        default: return mint;
+        case Card::timer:
+            return card.primary == L"restart" ? mint : amber;
+        case Card::todo:
+            return sky;
+        case Card::quota:
+            return lilac;
+        case Card::clipboard:
+            return card.clipboardPaused ? 0x9aa4b2u : 0x38bdf8u;
+        case Card::shelf:
+            return 0xa9e6cdu;
+        default:
+            return mint;
         }
     }
 
@@ -1547,8 +1598,7 @@ struct Renderer::Resources {
     }
 
     static float activityPercent(const Activity& card) {
-        if (card.card == Card::todo && card.todoTotalCount)
-            return 100.f * card.todoDoneCount / card.todoTotalCount;
+        if (card.card == Card::todo && card.todoTotalCount) return 100.f * card.todoDoneCount / card.todoTotalCount;
         if (card.card == Card::extension) return card.displayIndeterminate ? -1.f : card.displayProgress * 100.f;
         if (card.card == Card::quota) {
             return card.quotaRows.empty() ? -1.f : card.quotaRows[card.quotaFocus].percent;
@@ -1588,17 +1638,17 @@ struct Renderer::Resources {
     QuotaLogos quotaLogos;
 
     void drawQuotaTileGlyph(const QuotaRow& row, float cx, float cy, float r, float opacity, bool light = false) {
-        float size = 2*r;
-        const float stroke = std::clamp(r*.105f,1.25f,2.5f);
-        for (auto [pct,color] : {std::pair{row.hourPct,0x498bffu},std::pair{row.weekPct,0xa78bfau}}) {
-            if (pct<0) continue;
-            drawQuotaArc(cx,cy,size*.5f,stroke,pct,color,opacity);
-            size -= 2*(stroke+std::max(.85f,r*.07f));
+        float size = 2 * r;
+        const float stroke = std::clamp(r * .105f, 1.25f, 2.5f);
+        for (auto [pct, color] : {std::pair{row.hourPct, 0x498bffu}, std::pair{row.weekPct, 0xa78bfau}}) {
+            if (pct < 0) continue;
+            drawQuotaArc(cx, cy, size * .5f, stroke, pct, color, opacity);
+            size -= 2 * (stroke + std::max(.85f, r * .07f));
         }
-        size = std::max(size,1.2f*r);
-        if (!quotaLogos.draw(dc.Get(),row.provider,!light,cx,cy,size,opacity)) {
-            drawCachedUiText(L"AI",cx-r,cy-r,2*r,2*r,std::min(14.f,r),DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                             light ? 0x323441u : 0xd3c6ffu,opacity);
+        size = std::max(size, 1.2f * r);
+        if (!quotaLogos.draw(dc.Get(), row.provider, !light, cx, cy, size, opacity)) {
+            drawCachedUiText(L"AI", cx - r, cy - r, 2 * r, 2 * r, std::min(14.f, r), DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                             light ? 0x323441u : 0xd3c6ffu, opacity);
         }
     }
 
@@ -1607,23 +1657,28 @@ struct Renderer::Resources {
         return std::format(L"{:.0f}%", v);
     }
 
-    void drawTimer(const Frame& frame, std::wstring_view value, size_t offset, float x, float y,
-                   float width, float height, float size, DWRITE_TEXT_ALIGNMENT align, unsigned rgb, float alpha) {
-        if (value.empty() || width<=0 || alpha<=0) return;
+    void drawTimer(const Frame& frame, std::wstring_view value, size_t offset, float x, float y, float width,
+                   float height, float size, DWRITE_TEXT_ALIGNMENT align, unsigned rgb, float alpha) {
+        if (value.empty() || width <= 0 || alpha <= 0) return;
         const auto& card = *frame.activity;
-        size = std::min(size,width/(value.size()*.58f));
-        const float advance = size*.58f;
-        const float spare = width-advance*value.size();
-        const float left = x + (align==DWRITE_TEXT_ALIGNMENT_CENTER ? spare*.5f : align==DWRITE_TEXT_ALIGNMENT_TRAILING ? spare : 0);
+        size = std::min(size, width / (value.size() * .58f));
+        const float advance = size * .58f;
+        const float spare = width - advance * value.size();
+        const float left = x + (align == DWRITE_TEXT_ALIGNMENT_CENTER     ? spare * .5f
+                                : align == DWRITE_TEXT_ALIGNMENT_TRAILING ? spare
+                                                                          : 0);
         std::wstring_view previous = frame.previousClock;
-        previous = previous.size()==card.value.size() && offset<=previous.size() ? previous.substr(offset,value.size()) : std::wstring_view{};
-        const float inset = std::max(0.f,(height-size*.92f)*.5f);
-        dc->PushAxisAlignedClip(RectF(x,y+inset,x+width,y+height-inset),D2D1_ANTIALIAS_MODE_ALIASED);
-        surface_layout::clockDigits(value,previous,frame.tickMix,left,advance,size*.78f,
-            [&](std::wstring_view digit,float dx,float dy,float opacity) {
-                drawCachedUiText(digit,dx,y+dy,advance,height,size,DWRITE_FONT_WEIGHT_SEMI_BOLD,rgb,
-                                 alpha*opacity,DWRITE_TEXT_ALIGNMENT_CENTER,card.timerMonoDigits);
-            });
+        previous = previous.size() == card.value.size() && offset <= previous.size()
+                       ? previous.substr(offset, value.size())
+                       : std::wstring_view{};
+        const float inset = std::max(0.f, (height - size * .92f) * .5f);
+        dc->PushAxisAlignedClip(RectF(x, y + inset, x + width, y + height - inset), D2D1_ANTIALIAS_MODE_ALIASED);
+        surface_layout::clockDigits(value, previous, frame.tickMix, left, advance, size * .78f,
+                                    [&](std::wstring_view digit, float dx, float dy, float opacity) {
+                                        drawCachedUiText(digit, dx, y + dy, advance, height, size,
+                                                         DWRITE_FONT_WEIGHT_SEMI_BOLD, rgb, alpha * opacity,
+                                                         DWRITE_TEXT_ALIGNMENT_CENTER, card.timerMonoDigits);
+                                    });
         dc->PopAxisAlignedClip();
     }
 
@@ -1636,11 +1691,12 @@ struct Renderer::Resources {
                 const int pct = i ? card.residentMem : card.residentCpu;
                 const float x = w * (i ? 0.75f : 0.25f);
                 const bool wide = w >= 210.f;
-                const auto label = std::wstring(wide ? (i ? L"内存  " : L"CPU  ") : L"") + formatQuotaPct(static_cast<float>(pct));
+                const auto label =
+                    std::wstring(wide ? (i ? L"内存  " : L"CPU  ") : L"") + formatQuotaPct(static_cast<float>(pct));
                 const float left = x - (wide ? 45.f : 29.f);
                 drawQuotaArc(left + 8, cy, 7, 2, static_cast<float>(pct), i ? lilac : sky, alpha);
-                drawCachedText(40 + i, label, wide ? 13.f : 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    left + 21, 0, wide ? 78.f : 39.f, h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+                drawCachedText(40 + i, label, wide ? 13.f : 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, left + 21, 0,
+                               wide ? 78.f : 39.f, h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
             }
             return;
         }
@@ -1651,10 +1707,10 @@ struct Renderer::Resources {
                 const auto& row = card.quotaRows[i];
                 const float x = i * lane;
                 drawQuotaTileGlyph(row, x + 22, cy, 12, alpha);
-                drawCachedText(63 + 2*i, row.name, 12, DWRITE_FONT_WEIGHT_SEMI_BOLD, x + 42, cy - 16, lane - 50, 17,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
-                drawCachedText(64 + 2*i, quotaSummary(row), lane < 165 ? 9.5f : 11.f, DWRITE_FONT_WEIGHT_MEDIUM,
-                    x + 42, cy + 1, lane - 50, 15, DWRITE_TEXT_ALIGNMENT_LEADING, lilac, alpha);
+                drawCachedText(63 + 2 * i, row.name, 12, DWRITE_FONT_WEIGHT_SEMI_BOLD, x + 42, cy - 16, lane - 50, 17,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+                drawCachedText(64 + 2 * i, quotaSummary(row), lane < 165 ? 9.5f : 11.f, DWRITE_FONT_WEIGHT_MEDIUM,
+                               x + 42, cy + 1, lane - 50, 15, DWRITE_TEXT_ALIGNMENT_LEADING, lilac, alpha);
             }
             return;
         }
@@ -1701,8 +1757,7 @@ struct Renderer::Resources {
             ink->SetOpacity(alpha);
             dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.f, 26.f, cy + 6.f), 2.5f, 2.5f), ink.Get(), 1.6f);
             dc->DrawLine(Point2F(17.f, cy), Point2F(23.f, cy), ink.Get(), 1.4f);
-            std::wstring titleText =
-                hoverDrop ? L"松开以暂存文件" : (card.title.empty() ? L"文件暂存台" : card.title);
+            std::wstring titleText = hoverDrop ? L"松开以暂存文件" : (card.title.empty() ? L"文件暂存台" : card.title);
             drawCachedText(18, titleText, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 34.f, 0.f, std::max(20.f, w - 106.f), h,
                            DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
             std::wstring countText = std::to_wstring(card.shelfRows.size()) + L" 项";
@@ -1740,40 +1795,44 @@ struct Renderer::Resources {
             title = card.residentDate;
             value = card.residentClock;
             drawQuotaArc(21, cy, 9, 1.6f, 100, mint, alpha);
-            dc->DrawLine(Point2F(21,cy), Point2F(21,cy-5), ink.Get(), 1.6f);
-            dc->DrawLine(Point2F(21,cy), Point2F(25,cy+2), ink.Get(), 1.6f);
+            dc->DrawLine(Point2F(21, cy), Point2F(21, cy - 5), ink.Get(), 1.6f);
+            dc->DrawLine(Point2F(21, cy), Point2F(25, cy + 2), ink.Get(), 1.6f);
         } else if (card.card == Card::clock) {
             drawHeadphones(11, cy - 10, 20, alpha);
         } else if (card.card == Card::extension) {
-            if (card.displayProgress >= 0) value = formatQuotaPct(card.displayProgress * 100);
-            else if (card.displayIndeterminate) value = L"处理中";
+            if (card.displayProgress >= 0)
+                value = formatQuotaPct(card.displayProgress * 100);
+            else if (card.displayIndeterminate)
+                value = L"处理中";
             if (auto* icon = card.displayIcon.empty() ? nullptr : ensureDisplayIcon(card.displayIcon)) {
-                dc->DrawBitmap(icon, RectF(11,cy-10,31,cy+10), alpha, D2D1_INTERPOLATION_MODE_LINEAR);
+                dc->DrawBitmap(icon, RectF(11, cy - 10, 31, cy + 10), alpha, D2D1_INTERPOLATION_MODE_LINEAR);
             } else {
-                drawCachedText(61, builtinIconGlyph(builtinIconName(card.displayIcon)), 16, DWRITE_FONT_WEIGHT_BOLD,
-                    10, 0, 22, h, DWRITE_TEXT_ALIGNMENT_CENTER, mint, alpha);
+                drawBuiltinIcon(builtinIconName(card.displayIcon), 21.f, cy, 14.f, alpha);
             }
         } else {
             drawQuotaArc(21, cy, 9, 2.5f, activityPercent(card), tint, alpha);
             ink->SetColor(ColorF(tint));
             ink->SetOpacity(alpha);
             if (card.card == Card::timer && !card.running && card.primary != L"restart") {
-                for (float x : {19.f, 23.f}) dc->DrawLine(Point2F(x,cy-3), Point2F(x,cy+3), ink.Get(), 2);
-            } else dc->FillEllipse(Ellipse(Point2F(21,cy), 2.5f, 2.5f), ink.Get());
+                for (float x : {19.f, 23.f})
+                    dc->DrawLine(Point2F(x, cy - 3), Point2F(x, cy + 3), ink.Get(), 2);
+            } else
+                dc->FillEllipse(Ellipse(Point2F(21, cy), 2.5f, 2.5f), ink.Get());
             if (card.card == Card::todo && value.empty()) value = std::to_wstring(card.todoRows.size()) + L" 项";
         }
         const bool longTime = card.card == Card::timer && value.size() > 5;
         const float reserve = value.empty() ? 0.f : std::min(w - 52, longTime ? 96.f : 74.f);
         const float available = w - reserve - 54;
-        if (available >= 28) drawCachedText(18, title, 13, DWRITE_FONT_WEIGHT_MEDIUM, 39, 0, available, h,
-            DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
+        if (available >= 28)
+            drawCachedText(18, title, 13, DWRITE_FONT_WEIGHT_MEDIUM, 39, 0, available, h, DWRITE_TEXT_ALIGNMENT_LEADING,
+                           0xffffffu, alpha);
         const float valueX = available >= 28 ? w - reserve - 15 : 36.f;
-        if (card.card==Card::timer) {
-            drawTimer(frame,value,0,valueX,0,w-valueX-15,h,16,DWRITE_TEXT_ALIGNMENT_TRAILING,tint,alpha);
+        if (card.card == Card::timer) {
+            drawTimer(frame, value, 0, valueX, 0, w - valueX - 15, h, 16, DWRITE_TEXT_ALIGNMENT_TRAILING, tint, alpha);
             return;
         }
-        drawCachedText(21, value, card.card == Card::clock ? 16.f : 14.f,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD, valueX, 0, w - valueX - 15, h, DWRITE_TEXT_ALIGNMENT_TRAILING, tint, alpha);
+        drawCachedText(21, value, card.card == Card::clock ? 16.f : 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, valueX, 0,
+                       w - valueX - 15, h, DWRITE_TEXT_ALIGNMENT_TRAILING, tint, alpha);
     }
 
     void paintActivity(const Frame& frame, float visibility = 1.f) {
@@ -1798,8 +1857,9 @@ struct Renderer::Resources {
                 const float stripW = last.x + last.width + frame.stripTiles.front().x;
                 const float stripH = card.persistent.stripStyle == persistent::StripStyle::Inline ? 34.f : 42.f;
                 const float zoom = std::min(1.f, availableW / std::max(1.f, stripW));
-                dc->SetTransform(Matrix3x2F::Scale(zoom, zoom) * Matrix3x2F::Translation(
-                    (availableW - stripW * zoom) / 2, (summaryH - stripH * zoom) / 2) * origin);
+                dc->SetTransform(
+                    Matrix3x2F::Scale(zoom, zoom) *
+                    Matrix3x2F::Translation((availableW - stripW * zoom) / 2, (summaryH - stripH * zoom) / 2) * origin);
                 paintInlineStrip(frame, compact);
                 dc->SetTransform(origin);
             } else {
@@ -1809,8 +1869,10 @@ struct Renderer::Resources {
         if (expanded <= 0.f) return;
         const float header = frame.sideDock ? 0.f : 18.f * (1.f - revealBetween(fit, 0.73f, 0.9f));
         const float zoom = ActivityLayout::fitScale(availableW, availableH - header);
-        dc->SetTransform(Matrix3x2F::Scale(zoom, zoom) * Matrix3x2F::Translation(
-            (availableW - ActivityLayout::width * zoom) / 2, (availableH + header - ActivityLayout::height * zoom) / 2) * origin);
+        dc->SetTransform(Matrix3x2F::Scale(zoom, zoom) *
+                         Matrix3x2F::Translation((availableW - ActivityLayout::width * zoom) / 2,
+                                                 (availableH + header - ActivityLayout::height * zoom) / 2) *
+                         origin);
         const float headerAlpha = frame.sideDock ? expanded : revealBetween(fit, 0.74f, 0.92f);
         paintExpandedActivity(frame, visibility * expanded, visibility * headerAlpha);
         dc->SetTransform(origin);
@@ -1822,7 +1884,8 @@ struct Renderer::Resources {
         Matrix3x2F origin{};
         dc->GetTransform(&origin);
         const auto tint = activityTint(card);
-        drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, headerAlpha, origin);
+        drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
+                        headerAlpha, origin);
         if (card.card == Card::extension) {
             const bool hasIcon = !card.displayIcon.empty();
             const bool hasLink = !card.displayLink.empty();
@@ -1836,15 +1899,16 @@ struct Renderer::Resources {
                     ink->SetColor(ColorF(mint));
                     ink->SetOpacity(0.12f * headerAlpha);
                     dc->FillEllipse(Ellipse(Point2F(29.f, 20.f), 11.f, 11.f), ink.Get());
-                    drawCachedText(61, builtinIconGlyph(name), 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 9.f, 22.f, 22.f,
-                        DWRITE_TEXT_ALIGNMENT_CENTER, mint, headerAlpha);
+                    drawBuiltinIcon(name, 29.f, 20.f, 14.f, headerAlpha);
                 }
             }
             constexpr float width = w - 36;
-            drawCachedText(18, card.title, 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, titleX, 9, w - titleX - (hasLink ? 112 : 50), 28,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
-            if (hasLink) drawCachedText(60, L"打开 ↗", 13, DWRITE_FONT_WEIGHT_MEDIUM, w - 108, 10, 58, 24,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, mint, headerAlpha);
+            drawCachedText(18, card.title, 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, titleX, 9,
+                           w - titleX - (hasLink ? 112 : 50), 28, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu,
+                           headerAlpha);
+            if (hasLink)
+                drawCachedText(60, L"打开 ↗", 13, DWRITE_FONT_WEIGHT_MEDIUM, w - 108, 10, 58, 24,
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, mint, headerAlpha);
             const float buttonsTop = card.buttons.empty() ? h - 14 : h - 53;
             const float bottom = buttonsTop - (hasProgress ? 22 : 0);
             if (hasProgress) {
@@ -1857,17 +1921,21 @@ struct Renderer::Resources {
                 const float offset = card.displayIndeterminate ? (1 - std::cos(frame.age * 4)) * 0.35f : 0.f;
                 const float start = 18 + offset * barW;
                 ink->SetOpacity(ea);
-                if (frac > 0) dc->FillRoundedRectangle(RoundedRect(RectF(start, py, start + frac * barW, py + 6), 3, 3), ink.Get());
-                drawCachedText(59, card.displayIndeterminate ? L"处理中" : formatQuotaPct(frac * 100), 14, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    w - 80, bottom, 62, 22, DWRITE_TEXT_ALIGNMENT_TRAILING, mint, ea);
+                if (frac > 0)
+                    dc->FillRoundedRectangle(RoundedRect(RectF(start, py, start + frac * barW, py + 6), 3, 3),
+                                             ink.Get());
+                drawCachedText(59, card.displayIndeterminate ? L"处理中" : formatQuotaPct(frac * 100), 14,
+                               DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 80, bottom, 62, 22, DWRITE_TEXT_ALIGNMENT_TRAILING,
+                               mint, ea);
             }
             const float feedbackSpace = card.extensionFeedback.empty() ? 0.f : 16.f;
             float y = 43.f;
             if (card.blocks.empty()) {
-                drawCachedText(21, card.detail.empty() ? card.value : card.detail, 16, DWRITE_FONT_WEIGHT_MEDIUM,
-                    18, y, width, bottom - y - feedbackSpace, DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
+                drawCachedText(21, card.detail.empty() ? card.value : card.detail, 16, DWRITE_FONT_WEIGHT_MEDIUM, 18, y,
+                               width, bottom - y - feedbackSpace, DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
             }
-            float step = std::min(28.f,std::max(12.f,bottom-y-feedbackSpace)/std::max(1.f,static_cast<float>(card.blocks.size())));
+            float step = std::min(28.f, std::max(12.f, bottom - y - feedbackSpace) /
+                                            std::max(1.f, static_cast<float>(card.blocks.size())));
             for (unsigned i = 0; i < card.blocks.size(); ++i, y += step) {
                 const auto& block = card.blocks[i];
                 if (y + step > bottom - feedbackSpace) break;
@@ -1887,14 +1955,16 @@ struct Renderer::Resources {
                                step - 2.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
             }
             if (!card.extensionFeedback.empty() && bottom > 57.f)
-                drawCachedText(53,card.extensionFeedback,11.f,DWRITE_FONT_WEIGHT_MEDIUM,18.f,bottom-15.f,width,15.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING,0xb8c2d0u,ea);
+                drawCachedText(53, card.extensionFeedback, 11.f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, bottom - 15.f, width,
+                               15.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xb8c2d0u, ea);
             for (unsigned i = 0; i < card.buttons.size(); ++i) {
                 const auto& button = card.buttons[i];
                 auto ctrl = extensionButtonControl(i);
-                auto box = extensionButtonBox(w,h,i,static_cast<unsigned>(card.buttons.size()));
-                if (box.width > 0.f) drawPillButton(box,button.enabled && i==0,button.enabled && frame.hover==ctrl,
-                    button.enabled && frame.pressed==ctrl,button.label,62+i,ea*(button.enabled ? 1.f : 0.45f),origin);
+                auto box = extensionButtonBox(w, h, i, static_cast<unsigned>(card.buttons.size()));
+                if (box.width > 0.f)
+                    drawPillButton(box, button.enabled && i == 0, button.enabled && frame.hover == ctrl,
+                                   button.enabled && frame.pressed == ctrl, button.label, 62 + i,
+                                   ea * (button.enabled ? 1.f : 0.45f), origin);
             }
             return;
         }
@@ -1902,17 +1972,20 @@ struct Renderer::Resources {
         if (card.card == Card::timer) {
             const bool longTime = card.value.size() > 5;
             drawCachedText(19, card.title, 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, 21, 11, 230, 24,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
             drawCachedText(46, timerState(card), 13, DWRITE_FONT_WEIGHT_MEDIUM, w - 148, 11, 98, 24,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, tint, headerAlpha);
-            drawTimer(frame,card.value,0,18,32,252,54,longTime ? 37.f : 47.f,DWRITE_TEXT_ALIGNMENT_LEADING,tint,ea);
-            if (card.primary != L"restart") drawCachedText(20, card.detail, 13, DWRITE_FONT_WEIGHT_NORMAL,
-                21, 86, 259, 21, DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
+                           DWRITE_TEXT_ALIGNMENT_TRAILING, tint, headerAlpha);
+            drawTimer(frame, card.value, 0, 18, 32, 252, 54, longTime ? 37.f : 47.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                      tint, ea);
+            if (card.primary != L"restart")
+                drawCachedText(20, card.detail, 13, DWRITE_FONT_WEIGHT_NORMAL, 21, 86, 259, 21,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
             drawQuotaArc(w - 57, 75, 30, 5, activityPercent(card), tint, ea);
-            const auto ringLabel = card.timerIndefinite ? card.value.substr(card.value.size() > 2 ? card.value.size()-2 : 0)
-                : formatQuotaPct(activityPercent(card));
+            const auto ringLabel = card.timerIndefinite
+                                       ? card.value.substr(card.value.size() > 2 ? card.value.size() - 2 : 0)
+                                       : formatQuotaPct(activityPercent(card));
             drawCachedText(47, ringLabel, 14, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 83, 62, 52, 26,
-                DWRITE_TEXT_ALIGNMENT_CENTER, tint, ea, true);
+                           DWRITE_TEXT_ALIGNMENT_CENTER, tint, ea, true);
             if (!card.primary.empty()) {
                 auto btns = ActivityLayout::timerButtons(w, h);
                 std::wstring primaryLabel = card.primary == L"pause"     ? L"暂停"
@@ -1923,11 +1996,11 @@ struct Renderer::Resources {
                                         : card.auxiliary == L"extend5" ? L"+5分"
                                                                        : L"重置";
                 drawPillButton(btns[0].second, true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                    primaryLabel, 23, ea, origin, 14.f, tint);
-                drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
-                    auxLabel, 24, ea, origin);
-                drawPillButton(btns[2].second, false, frame.hover == Control::settings, frame.pressed == Control::settings,
-                    L"设置", 48, ea, origin);
+                               primaryLabel, 23, ea, origin, 14.f, tint);
+                drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary,
+                               frame.pressed == Control::auxiliary, auxLabel, 24, ea, origin);
+                drawPillButton(btns[2].second, false, frame.hover == Control::settings,
+                               frame.pressed == Control::settings, L"设置", 48, ea, origin);
             }
             return;
         }
@@ -1936,11 +2009,11 @@ struct Renderer::Resources {
             drawQuotaArc(26, 23, 8, 2.5f, activityPercent(card), sky, headerAlpha);
             const auto summary = L"待办  " + std::to_wstring(card.todoRows.size());
             drawCachedText(49, summary, 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, 43, 10, 108, 26,
-                DWRITE_TEXT_ALIGNMENT_LEADING, sky, headerAlpha);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, sky, headerAlpha);
             drawCachedText(50, L"已完成 " + std::to_wstring(card.todoDoneCount) + L" 项", 12, DWRITE_FONT_WEIGHT_MEDIUM,
-                151, 11, 142, 24, DWRITE_TEXT_ALIGNMENT_TRAILING, secondaryText, headerAlpha);
-            drawPillButton(ActivityLayout::todoNewBox(w), true, frame.hover == Control::todoNew, frame.pressed == Control::todoNew,
-                L"+ 新建", 51, headerAlpha, origin, 11.f, sky);
+                           151, 11, 142, 24, DWRITE_TEXT_ALIGNMENT_TRAILING, secondaryText, headerAlpha);
+            drawPillButton(ActivityLayout::todoNewBox(w), true, frame.hover == Control::todoNew,
+                           frame.pressed == Control::todoNew, L"+ 新建", 51, headerAlpha, origin, 11.f, sky);
 
             int total = static_cast<int>(card.todoRows.size());
             int maxScroll = std::max(0, total - 3);
@@ -1970,10 +2043,11 @@ struct Renderer::Resources {
                 }
                 size_t titleSlot = 40 + static_cast<size_t>(row) * 2;
                 size_t clockSlot = titleSlot + 1;
-                drawCachedText(static_cast<unsigned>(titleSlot), item.title, 14.f, DWRITE_FONT_WEIGHT_MEDIUM,
-                    44.f, ry, std::max(60.f, w - 144.f), 32.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
-                drawCachedText(static_cast<unsigned>(clockSlot), item.clock, 13.f, DWRITE_FONT_WEIGHT_NORMAL,
-                    w - 96.f, ry, 78.f, 32.f, DWRITE_TEXT_ALIGNMENT_TRAILING, row == 0 ? sky : secondaryText, ea, true);
+                drawCachedText(static_cast<unsigned>(titleSlot), item.title, 14.f, DWRITE_FONT_WEIGHT_MEDIUM, 44.f, ry,
+                               std::max(60.f, w - 144.f), 32.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                drawCachedText(static_cast<unsigned>(clockSlot), item.clock, 13.f, DWRITE_FONT_WEIGHT_NORMAL, w - 96.f,
+                               ry, 78.f, 32.f, DWRITE_TEXT_ALIGNMENT_TRAILING, row == 0 ? sky : secondaryText, ea,
+                               true);
             }
             if (maxScroll > 0) {
                 float trackH = 88.f;
@@ -1981,10 +2055,12 @@ struct Renderer::Resources {
                 float thumbY = 44.f + (trackH - thumbH) * (static_cast<float>(start) / maxScroll);
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(0.32f * ea);
-                dc->FillRoundedRectangle(RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f), ink.Get());
-                std::wstring moreTxt = std::to_wstring(start + 1) + L"–" + std::to_wstring(start + visible) + L" / " + std::to_wstring(total);
+                dc->FillRoundedRectangle(RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f),
+                                         ink.Get());
+                std::wstring moreTxt = std::to_wstring(start + 1) + L"–" + std::to_wstring(start + visible) + L" / " +
+                                       std::to_wstring(total);
                 drawCachedText(52, moreTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, h - 28.f, 200.f, 20.f,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
             }
             auto footer = ActivityLayout::todoFooterBox(w, h);
             bool footHot = frame.hover == Control::todoManage || frame.pressed == Control::todoManage;
@@ -2114,9 +2190,9 @@ struct Renderer::Resources {
 
         if (card.card == Card::clock) {
             drawCachedText(19, card.residentClock, 29, DWRITE_FONT_WEIGHT_SEMI_BOLD, 19, 8, 98, 36,
-                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha, true);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha, true);
             drawCachedText(20, card.residentDate, 13, DWRITE_FONT_WEIGHT_MEDIUM, 119, 12, w - 172, 24,
-                DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, headerAlpha);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, headerAlpha);
             const int count = card.residentGpu >= 0 ? 3 : 2;
             const float lane = (w - 36) / count;
             const int metrics[]{card.residentCpu, card.residentMem, card.residentGpu};
@@ -2126,40 +2202,43 @@ struct Renderer::Resources {
                 const float x = 18 + i * lane;
                 const float value = static_cast<float>(metrics[i]);
                 drawQuotaArc(x + 17, 67, 14, 3.5f, value, colors[i], ea);
-                drawCachedText(54 + 2*i, names[i], 11, DWRITE_FONT_WEIGHT_MEDIUM, x + 41, 47, lane - 44, 16,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, colors[i], ea);
-                drawCachedText(55 + 2*i, formatQuotaPct(value), 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, x + 41, 61, lane - 44, 24,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea, true);
+                drawCachedText(54 + 2 * i, names[i], 11, DWRITE_FONT_WEIGHT_MEDIUM, x + 41, 47, lane - 44, 16,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, colors[i], ea);
+                drawCachedText(55 + 2 * i, formatQuotaPct(value), 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, x + 41, 61,
+                               lane - 44, 24, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea, true);
             }
             const bool wireless = card.residentDeviceBattery >= 0 && !card.residentDeviceName.empty();
             const int battery = wireless ? card.residentDeviceBattery : card.residentHostBattery;
             if (battery >= 0) {
-                const auto name = wireless ? card.residentDeviceName : (card.residentHostCharging ? L"电脑 · 充电中" : L"电脑电量");
+                const auto name =
+                    wireless ? card.residentDeviceName : (card.residentHostCharging ? L"电脑 · 充电中" : L"电脑电量");
                 drawCachedText(65, name, 13, DWRITE_FONT_WEIGHT_MEDIUM, 20, 89, w - 110, 24,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
                 drawCachedText(66, formatQuotaPct(static_cast<float>(battery)), 14, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    w - 86, 89, 66, 24, DWRITE_TEXT_ALIGNMENT_TRAILING, battery <= 20 ? amber : mint, ea);
+                               w - 86, 89, 66, 24, DWRITE_TEXT_ALIGNMENT_TRAILING, battery <= 20 ? amber : mint, ea);
             } else if (card.residentNetRxKbps >= 0 && card.residentNetTxKbps >= 0) {
-                const auto network = L"下载 " + persistent::fmtBytesRate(card.residentNetRxKbps, false) + L"    上传 " + persistent::fmtBytesRate(card.residentNetTxKbps, false);
+                const auto network = L"下载 " + persistent::fmtBytesRate(card.residentNetRxKbps, false) + L"    上传 " +
+                                     persistent::fmtBytesRate(card.residentNetTxKbps, false);
                 drawCachedText(65, network, 13, DWRITE_FONT_WEIGHT_MEDIUM, 20, 89, w - 40, 24,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
             }
             auto btns = ActivityLayout::residentButtons(w, h);
-            drawPillButton(btns[0].second, true, frame.hover == Control::residentFocus, frame.pressed == Control::residentFocus,
-                L"开始专注", 60, ea, origin);
-            drawPillButton(btns[1].second, false, frame.hover == Control::residentTodo, frame.pressed == Control::residentTodo,
-                L"记待办", 61, ea, origin);
-            drawPillButton(btns[2].second, false, frame.hover == Control::residentCenter, frame.pressed == Control::residentCenter,
-                L"控制中心", 62, ea, origin);
+            drawPillButton(btns[0].second, true, frame.hover == Control::residentFocus,
+                           frame.pressed == Control::residentFocus, L"开始专注", 60, ea, origin);
+            drawPillButton(btns[1].second, false, frame.hover == Control::residentTodo,
+                           frame.pressed == Control::residentTodo, L"记待办", 61, ea, origin);
+            drawPillButton(btns[2].second, false, frame.hover == Control::residentCenter,
+                           frame.pressed == Control::residentCenter, L"控制中心", 62, ea, origin);
             return;
         }
 
         if (card.card == Card::quota) {
             drawCachedText(65, L"AI 剩余额度", 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, 20, 9, w - 70, 25,
-                DWRITE_TEXT_ALIGNMENT_LEADING, lilac, headerAlpha);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, lilac, headerAlpha);
             const unsigned n = std::min(4u, static_cast<unsigned>(card.quotaRows.size()));
-            if (!n) drawCachedText(67, card.value, 16, DWRITE_FONT_WEIGHT_MEDIUM, 20, 44, w - 40, 54,
-                DWRITE_TEXT_ALIGNMENT_CENTER, secondaryText, ea);
+            if (!n)
+                drawCachedText(67, card.value, 16, DWRITE_FONT_WEIGHT_MEDIUM, 20, 44, w - 40, 54,
+                               DWRITE_TEXT_ALIGNMENT_CENTER, secondaryText, ea);
             const float lane = n == 1 ? w - 36 : (w - 36) / 2;
             const float rowHeight = n > 2 ? 40.f : 80.f;
             for (unsigned i = 0; i < n; ++i) {
@@ -2170,10 +2249,10 @@ struct Renderer::Resources {
                 drawQuotaTileGlyph(row, x + r + 2, cy, r, ea);
                 const float tx = x + 2 * r + 12;
                 const float tw = x + lane - tx - 4;
-                drawCachedText(67 + 2*i, row.name, 14, DWRITE_FONT_WEIGHT_SEMI_BOLD, tx, cy - 18, tw, 19,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
-                drawCachedText(68 + 2*i, quotaSummary(row), 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, tx, cy + 1, tw, 17,
-                    DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
+                drawCachedText(67 + 2 * i, row.name, 14, DWRITE_FONT_WEIGHT_SEMI_BOLD, tx, cy - 18, tw, 19,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                drawCachedText(68 + 2 * i, quotaSummary(row), 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, tx, cy + 1, tw, 17,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, secondaryText, ea);
             }
             auto btns = ActivityLayout::quotaButtons(w, h);
             drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
@@ -2194,9 +2273,7 @@ struct Renderer::Resources {
                     hdr += L" · " + card.aiSessionTokenBadge;
                 }
                 drawCachedText(65, hdr, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, w - 64.f, 20.f,
-                               DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, ea);
-                drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close,
-                                frame.pressed == Control::close, ea, origin);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, pal.textMuted, headerAlpha);
 
                 if (card.aiSessionRows.empty()) {
                     drawCachedText(67, L"暂无活跃 AI 编码会话 · 支持 IPC / 状态目录 / CLI 自动接入", 12.5f,
@@ -2285,12 +2362,10 @@ struct Renderer::Resources {
                 L"文件暂存台 · " + std::to_wstring(card.shelfRows.size()) + L"/" + std::to_wstring(card.shelfMaxItems);
             if (!card.shelfStatus.empty()) header += L" · " + card.shelfStatus;
             drawCachedText(65, header, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, w - 66.f, 20.f,
-                           DWRITE_TEXT_ALIGNMENT_LEADING, dragHover ? 0x38bdf8u : 0x9aa4b2u, ea);
-            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
-                            ea, origin);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, dragHover ? 0x38bdf8u : 0x9aa4b2u, headerAlpha);
 
             if (dragHover || card.shelfRows.empty()) {
-                const RectF dropRect(18.f, 40.f, w - 18.f, h - 54.f);
+                const auto dropRect = RectF(18.f, 40.f, w - 18.f, h - 54.f);
                 ink->SetColor(ColorF(dragHover ? 0x38bdf8u : 0xffffffu));
                 ink->SetOpacity((dragHover ? 0.16f : 0.05f) * ea);
                 dc->FillRoundedRectangle(RoundedRect(dropRect, 14.f, 14.f), ink.Get());
@@ -2359,7 +2434,7 @@ struct Renderer::Resources {
         if (card.card == Card::clipboard && ea > 0.05f) {
             // Header row
             drawCachedText(49, L"剪贴板", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, 62.f, 22.f,
-                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
             std::wstring statusTxt =
                 card.clipboardPaused
                     ? L"已暂停"
@@ -2367,14 +2442,12 @@ struct Renderer::Resources {
                        (card.clipboardPinnedCount > 0 ? (L" · 置顶 " + std::to_wstring(card.clipboardPinnedCount))
                                                       : L""));
             drawCachedText(50, statusTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 76.f, 12.f, std::max(40.f, w - 230.f), 22.f,
-                           DWRITE_TEXT_ALIGNMENT_LEADING, card.clipboardPaused ? 0xf59e0bu : 0x9aa4b2u, ea);
+                           DWRITE_TEXT_ALIGNMENT_LEADING, card.clipboardPaused ? 0xf59e0bu : 0x9aa4b2u, headerAlpha);
             drawPillButton(ActivityLayout::clipboardPauseBox(w), card.clipboardPaused,
                            frame.hover == Control::clipboardPause, frame.pressed == Control::clipboardPause,
-                           card.clipboardPaused ? L"恢复" : L"暂停", 51, ea, origin, 10.5f);
+                           card.clipboardPaused ? L"恢复" : L"暂停", 51, headerAlpha, origin, 10.5f);
             drawPillButton(ActivityLayout::clipboardClearBox(w), false, frame.hover == Control::clipboardClear,
-                           frame.pressed == Control::clipboardClear, L"清空", 52, ea, origin, 10.5f);
-            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
-                            ea, origin);
+                           frame.pressed == Control::clipboardClear, L"清空", 52, headerAlpha, origin, 10.5f);
 
             // Search bar
             auto sb = ActivityLayout::clipboardSearchBox(w);
@@ -3047,85 +3120,135 @@ struct Renderer::Resources {
         const auto& card = *frame.activity;
         const auto& task = card.secondary;
         const bool timer = task.starts_with(L"timer:");
-        const bool music = task==L"music";
-        const unsigned tint = timer ? 0xffb442u : task==L"todos" ? 0x61caffu : task==L"quota" ? 0xc5a4ffu :
-                              music ? 0xff7995u : task.starts_with(L"plugin:") ? 0xff98dbu :
-                              task.starts_with(L"api:") ? 0x78dcffu : task.starts_with(L"practice:") ? 0xffde82u : 0x60e5b6u;
-        const auto center = Point2F(x,y);
+        const bool music = task == L"music";
+        const unsigned tint = timer                            ? 0xffb442u
+                              : task == L"todos"               ? 0x61caffu
+                              : task == L"quota"               ? 0xc5a4ffu
+                              : music                          ? 0xff7995u
+                              : task.starts_with(L"plugin:")   ? 0xff98dbu
+                              : task.starts_with(L"api:")      ? 0x78dcffu
+                              : task.starts_with(L"practice:") ? 0xffde82u
+                                                               : 0x60e5b6u;
+        const auto center = Point2F(x, y);
         const float radius = side ? 8.f : 16.f;
-        const bool hover = !side && frame.hover==Control::cycle;
+        const bool hover = !side && frame.hover == Control::cycle;
         ink->SetColor(ColorF(tint));
-        ink->SetOpacity(alpha*(hover ? .27f : side ? .18f : .1f));
-        dc->FillEllipse(Ellipse(center,radius+1,radius+1),ink.Get());
+        ink->SetOpacity(alpha * (hover ? .27f : side ? .18f : .1f));
+        dc->FillEllipse(Ellipse(center, radius + 1, radius + 1), ink.Get());
         if (music) {
             const bool moving = frame.playing && card.animation && !card.persistent.reducedMotion;
-            constexpr float bars[]{.32f,.74f,.48f,.88f,.42f};
-            const float step = radius*.25f, halfWidth = radius*.075f;
+            constexpr float bars[]{.32f, .74f, .48f, .88f, .42f};
+            const float step = radius * .25f, halfWidth = radius * .075f;
             ink->SetOpacity(alpha);
-            for (int i=0; i<5; ++i) {
-                const float peak = moving ? .26f+.44f*std::abs(std::sin(frame.age*5.f+i*1.3f)) : bars[i]*.8f;
-                const float cx = x+(i-2)*step, height = radius*peak;
-                dc->FillRoundedRectangle(RoundedRect(RectF(cx-halfWidth,y-height,cx+halfWidth,y+height),halfWidth,halfWidth),ink.Get());
+            for (int i = 0; i < 5; ++i) {
+                const float peak =
+                    moving ? .26f + .44f * std::abs(std::sin(frame.age * 5.f + i * 1.3f)) : bars[i] * .8f;
+                const float cx = x + (i - 2) * step, height = radius * peak;
+                dc->FillRoundedRectangle(
+                    RoundedRect(RectF(cx - halfWidth, y - height, cx + halfWidth, y + height), halfWidth, halfWidth),
+                    ink.Get());
             }
             return;
         }
         int percent = card.satellitePercent;
         std::wstring label = card.satelliteLabel;
-        if (task==L"quota") {
+        if (task == L"quota") {
             percent = card.residentQuotaPct;
             label = L"AI";
-        } else if (task==L"resident") {
+        } else if (task == L"resident") {
             percent = card.residentCpu;
             label = L"CPU";
         } else if (timer && side) {
             label.clear();
-        } else if (task==L"todos" && label.empty()) label=L"✓";
-        if (percent>=0) drawQuotaArc(x,y,radius,side ? 1.5f : 2.5f,float(percent),tint,alpha);
-        if (task == L"quota" && quotaLogos.draw(dc.Get(), card.residentQuotaProvider, true,
-                x, side ? y : y - 5, side ? 13.f : 15.f, alpha)) {
-            if (!side) drawCachedUiText(std::to_wstring(percent), x-14, y+1, 28, 12, 10,
-                                        DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, alpha);
+        } else if (task == L"todos" && label.empty())
+            label = L"✓";
+        if (percent >= 0) drawQuotaArc(x, y, radius, side ? 1.5f : 2.5f, float(percent), tint, alpha);
+        if (task == L"quota" && quotaLogos.draw(dc.Get(), card.residentQuotaProvider, true, x, side ? y : y - 5,
+                                                side ? 13.f : 15.f, alpha)) {
+            if (!side)
+                drawCachedUiText(std::to_wstring(percent), x - 14, y + 1, 28, 12, 10, DWRITE_FONT_WEIGHT_BOLD,
+                                 0xffffffu, alpha);
             return;
         }
-        if (!side && percent>=0 && (task==L"quota" || task==L"resident" || task.starts_with(L"plugin:") || task.starts_with(L"api:"))) {
-            drawCachedUiText(label,x-13,y-12,26,10,8,DWRITE_FONT_WEIGHT_SEMI_BOLD,tint,alpha);
-            drawCachedUiText(std::to_wstring(percent),x-14,y-3,28,15,12,DWRITE_FONT_WEIGHT_BOLD,0xffffffu,alpha);
+        if (!side && percent >= 0 &&
+            (task == L"quota" || task == L"resident" || task.starts_with(L"plugin:") || task.starts_with(L"api:"))) {
+            drawCachedUiText(label, x - 13, y - 12, 26, 10, 8, DWRITE_FONT_WEIGHT_SEMI_BOLD, tint, alpha);
+            drawCachedUiText(std::to_wstring(percent), x - 14, y - 3, 28, 15, 12, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu,
+                             alpha);
             return;
         }
         if (timer && (card.satellitePaused || label.empty())) {
             ink->SetColor(ColorF(tint));
             ink->SetOpacity(alpha);
             if (card.satellitePaused) {
-                for (float offset : {-.2f,.2f}) {
-                    const float cx = x+offset*radius;
-                    dc->DrawLine(Point2F(cx,y-radius*.34f),Point2F(cx,y+radius*.34f),ink.Get(),radius*.21f);
+                for (float offset : {-.2f, .2f}) {
+                    const float cx = x + offset * radius;
+                    dc->DrawLine(Point2F(cx, y - radius * .34f), Point2F(cx, y + radius * .34f), ink.Get(),
+                                 radius * .21f);
                 }
             } else {
-                dc->DrawLine(center,Point2F(x,y-radius*.54f),ink.Get(),1.5f);
-                dc->DrawLine(center,Point2F(x+radius*.43f,y+radius*.17f),ink.Get(),1.5f);
+                dc->DrawLine(center, Point2F(x, y - radius * .54f), ink.Get(), 1.5f);
+                dc->DrawLine(center, Point2F(x + radius * .43f, y + radius * .17f), ink.Get(), 1.5f);
             }
             return;
         }
-        if (label.empty()) label=L"••";
-        if (timer && label.size()>5) label=label.substr(0,label.size()-6)+L"h";
-        const float font = side ? (label.size()>2 ? 7.f : 9.f) : timer ? 9.f : label.size()>2 ? 12.f : 15.f;
-        drawCachedUiText(label,x-radius,y-radius,radius*2,radius*2,font,DWRITE_FONT_WEIGHT_BOLD,tint,alpha,DWRITE_TEXT_ALIGNMENT_CENTER,timer);
+        if (label.empty()) label = L"••";
+        if (timer && label.size() > 5) label = label.substr(0, label.size() - 6) + L"h";
+        const float font = side ? (label.size() > 2 ? 7.f : 9.f) : timer ? 9.f : label.size() > 2 ? 12.f : 15.f;
+        drawCachedUiText(label, x - radius, y - radius, radius * 2, radius * 2, font, DWRITE_FONT_WEIGHT_BOLD, tint,
+                         alpha, DWRITE_TEXT_ALIGNMENT_CENTER, timer);
     }
 
     void prepareSatellite(const Frame& frame) {
+        const auto& card = *frame.activity;
+        const auto& secondary = card.secondary;
+        const bool musicAnimating =
+            (secondary == L"music") && frame.playing && card.animation && !card.persistent.reducedMotion;
+        const bool updateGlowAnimating = card.updateGlow && card.animation && !card.persistent.reducedMotion;
+        const bool allowContentMonet =
+            (card.colorSource != L"Content") || (card.card == Card::music && lastArt != nullptr);
+        SatelliteCacheKey key{
+            secondary,
+            scale,
+            frame.hover == Control::cycle,
+            frame.pressed == Control::cycle,
+            card.classicMaterial,
+            resolveAccent(card),
+            allowContentMonet && card.coverBackground,
+            card.coverBackground && card.acrylicCapsuleOpacity > 1.f,
+            card.acrylicCapsuleOpacity,
+            card.card == Card::timer && card.timerGlow && card.running,
+            card.updateGlow,
+            backdrop.Get(),
+            backdropRevision,
+            musicAnimating,
+            card.satelliteLabel,
+            card.satellitePercent,
+            card.satellitePaused,
+            card.residentQuotaProvider,
+            card.residentQuotaPct,
+            card.residentCpu,
+            card.residentMem,
+        };
+        if (satellite && !musicAnimating && !updateGlowAnimating && satelliteKey && *satelliteKey == key) {
+            return;
+        }
         constexpr float satCx = 24.f;
         if (!satellite) {
-            auto props = BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,backdrop->GetPixelFormat(),96*scale,96*scale);
-            check(dc->CreateBitmap(SizeU(static_cast<UINT>(std::ceil(48*scale)),static_cast<UINT>(std::ceil(48*scale))),nullptr,0,props,&satellite));
+            auto props =
+                BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, backdrop->GetPixelFormat(), 96 * scale, 96 * scale);
+            check(dc->CreateBitmap(
+                SizeU(static_cast<UINT>(std::ceil(48 * scale)), static_cast<UINT>(std::ceil(48 * scale))), nullptr, 0,
+                props, &satellite));
         }
         ComPtr<ID2D1Image> targetImage;
         dc->GetTarget(&targetImage);
         dc->SetTarget(satellite.Get());
         dc->BeginDraw();
-        dc->Clear(ColorF(0,0.f));
-        dc->PushAxisAlignedClip(RectF(0,0,48,48),D2D1_ANTIALIAS_MODE_ALIASED);
-        paintShell(RectF(3,3,45,45),Satellite::radius,*frame.activity,false,false);
-        satelliteMark(frame,satCx,satCx,false,frame.pressed==Control::cycle ? .62f : 1.f);
+        dc->Clear(ColorF(0, 0.f));
+        dc->PushAxisAlignedClip(RectF(0, 0, 48, 48), D2D1_ANTIALIAS_MODE_ALIASED);
+        paintShell(RectF(3, 3, 45, 45), Satellite::radius, card, false, false);
+        satelliteMark(frame, satCx, satCx, false, frame.pressed == Control::cycle ? .62f : 1.f);
         ink->SetColor(ColorF(ColorF::White));
         ink->SetOpacity(1);
         dc->PopAxisAlignedClip();
@@ -3277,10 +3400,13 @@ struct Renderer::Resources {
     void drawIdleSourceGlyph(idle::Source src, float cx, float cy, float radius, const Frame& frame, bool lightBg) {
         const auto& card = *frame.activity;
         if (src == idle::Source::AiQuota) {
-            QuotaRow row{L"", L"AI", L"", L"",
-                static_cast<float>(std::clamp(card.idleState.percent, 0, 100)),
-                static_cast<float>(std::clamp(card.idleState.percent, 0, 100)),
-                static_cast<float>(std::clamp(card.idleState.percent, 0, 100))};
+            QuotaRow row{L"",
+                         L"AI",
+                         L"",
+                         L"",
+                         static_cast<float>(std::clamp(card.idleState.percent, 0, 100)),
+                         static_cast<float>(std::clamp(card.idleState.percent, 0, 100)),
+                         static_cast<float>(std::clamp(card.idleState.percent, 0, 100))};
             row.provider = card.residentQuotaProvider;
             if (!card.quotaRows.empty()) row = card.quotaRows.front();
             drawQuotaTileGlyph(row, cx, cy, radius, 1.f, lightBg);
@@ -3492,8 +3618,8 @@ struct Renderer::Resources {
             }
         }
 
-        const float fade = card.card == Card::music ? std::clamp(1.f - mix / 0.35f, 0.f, 1.f)
-            : 1.f - revealBetween(mix, 0.36f, 0.76f);
+        const float fade =
+            card.card == Card::music ? std::clamp(1.f - mix / 0.35f, 0.f, 1.f) : 1.f - revealBetween(mix, 0.36f, 0.76f);
         const float pillAlpha = fade * std::clamp(1.f - hideMix / 0.45f, 0.f, 1.f);
         if (pillAlpha > 0.01f) {
             const float w = c.width;
@@ -3513,31 +3639,51 @@ struct Renderer::Resources {
                     drawQuotaTileGlyph(card.quotaRows[card.quotaFocus], cx, head, 11, pillAlpha);
                 } else {
                     drawQuotaArc(cx, head, 10, 2.5f, pct, tint, pillAlpha);
-                    const auto mark = card.card == Card::timer ? (card.running ? L"Ⅱ" : L"▶") : card.card == Card::todo ? L"✓" : L"↗";
-                    drawCachedUiText(mark, cx-10, head-10, 20, 20, 10, DWRITE_FONT_WEIGHT_BOLD, tint, pillAlpha);
+                    const auto mark = card.card == Card::timer  ? (card.running ? L"Ⅱ" : L"▶")
+                                      : card.card == Card::todo ? L"✓"
+                                                                : L"↗";
+                    drawCachedUiText(mark, cx - 10, head - 10, 20, 20, 10, DWRITE_FONT_WEIGHT_BOLD, tint, pillAlpha);
                 }
                 std::wstring value = card.value;
                 if (card.card == Card::todo) value = std::to_wstring(card.todoRows.size());
-                if (card.card == Card::quota || card.card == Card::extension) value = pct < 0 ? L"—" : formatQuotaPct(pct);
+                if (card.card == Card::quota || card.card == Card::extension)
+                    value = pct < 0 ? L"—" : formatQuotaPct(pct);
                 const auto split = value.find(L':');
                 if (split != std::wstring::npos) {
                     const auto last = value.rfind(L':');
                     const bool hours = split != last;
                     const float y = cy - (hours ? 24 : 16);
-                    if (card.card==Card::timer) {
-                        drawTimer(frame,value.substr(0,split),0,cx-17,y,34,18,15,DWRITE_TEXT_ALIGNMENT_CENTER,tint,pillAlpha);
-                        drawTimer(frame,value.substr(split+1,2),split+1,cx-17,y+17,34,18,15,DWRITE_TEXT_ALIGNMENT_CENTER,0xffffffu,pillAlpha);
-                        if (hours) drawTimer(frame,value.substr(last+1),last+1,cx-17,y+34,34,16,12,DWRITE_TEXT_ALIGNMENT_CENTER,secondaryText,pillAlpha);
+                    if (card.card == Card::timer) {
+                        drawTimer(frame, value.substr(0, split), 0, cx - 17, y, 34, 18, 15,
+                                  DWRITE_TEXT_ALIGNMENT_CENTER, tint, pillAlpha);
+                        drawTimer(frame, value.substr(split + 1, 2), split + 1, cx - 17, y + 17, 34, 18, 15,
+                                  DWRITE_TEXT_ALIGNMENT_CENTER, 0xffffffu, pillAlpha);
+                        if (hours)
+                            drawTimer(frame, value.substr(last + 1), last + 1, cx - 17, y + 34, 34, 16, 12,
+                                      DWRITE_TEXT_ALIGNMENT_CENTER, secondaryText, pillAlpha);
                     } else {
-                        drawCachedUiText(value.substr(0, split), cx-17, y, 34, 18, 15, DWRITE_FONT_WEIGHT_BOLD, tint, pillAlpha);
-                        drawCachedUiText(value.substr(split+1, 2), cx-17, y+17, 34, 18, 15, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, pillAlpha);
-                        if (hours) drawCachedUiText(value.substr(last+1), cx-17, y+34, 34, 16, 12, DWRITE_FONT_WEIGHT_MEDIUM, secondaryText, pillAlpha);
+                        drawCachedUiText(value.substr(0, split), cx - 17, y, 34, 18, 15, DWRITE_FONT_WEIGHT_BOLD, tint,
+                                         pillAlpha);
+                        drawCachedUiText(value.substr(split + 1, 2), cx - 17, y + 17, 34, 18, 15,
+                                         DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, pillAlpha);
+                        if (hours)
+                            drawCachedUiText(value.substr(last + 1), cx - 17, y + 34, 34, 16, 12,
+                                             DWRITE_FONT_WEIGHT_MEDIUM, secondaryText, pillAlpha);
                     }
-                } else drawCachedUiText(value, cx-17, cy-9, 34, 20, value.size() > 3 ? 11.f : 14.f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, pillAlpha);
-                const auto label = card.card == Card::todo ? L"待办" : card.card == Card::quota ? L"AI" :
-                    card.card == Card::timer ? (card.timerIndefinite ? L"秒表" : L"计时") : L"任务";
-                if (card.hasSatellite()) satelliteMark(frame,cx,morphT+morphH-12,true,pillAlpha);
-                else drawCachedUiText(label, cx-16, morphT+morphH-27, 32, 17, 10, DWRITE_FONT_WEIGHT_MEDIUM, tint, pillAlpha);
+                } else
+                    drawCachedUiText(value, cx - 17, cy - 9, 34, 20, value.size() > 3 ? 11.f : 14.f,
+                                     DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, pillAlpha);
+                const auto label = card.card == Card::todo        ? L"待办"
+                                   : card.card == Card::quota     ? L"AI"
+                                   : card.card == Card::clipboard ? L"剪贴板"
+                                   : card.card == Card::shelf     ? L"暂存"
+                                   : card.card == Card::timer     ? (card.timerIndefinite ? L"秒表" : L"计时")
+                                                                  : L"任务";
+                if (card.hasSatellite())
+                    satelliteMark(frame, cx, morphT + morphH - 12, true, pillAlpha);
+                else
+                    drawCachedUiText(label, cx - 16, morphT + morphH - 27, 32, 17, 10, DWRITE_FONT_WEIGHT_MEDIUM, tint,
+                                     pillAlpha);
             } else if (isIdle) {
                 // 侧边常驻完整视图（48dp 宽自适应高）：100% 复用顶部常驻用户启用的微件列表与排序（frame.stripTiles）
                 const float cx = c.left + w * 0.5f;
@@ -3600,14 +3746,17 @@ struct Renderer::Resources {
                         drawSideRing(ty, pct, L"BAT", col);
                     } else if (tile.id == L"devices") {
                         const int pct = card.residentDeviceBattery;
-                        const unsigned col = pct < 0 ? 0xffffffu : (pct <= 10 ? 0xef4444u : (pct <= 20 ? 0xf59e0bu : 0x10b981u));
+                        const unsigned col =
+                            pct < 0 ? 0xffffffu : (pct <= 10 ? 0xef4444u : (pct <= 20 ? 0xf59e0bu : 0x10b981u));
                         drawSideRing(ty, pct, L"设备", col);
                     } else if (tile.id == L"ai_quota") {
                         const int pct = card.residentQuotaPct;
-                        const unsigned col = pct < 0 ? 0xffffffu : (pct <= 5 ? 0xef4444u : (pct <= 15 ? 0xf59e0bu : 0x38bdf8u));
-                        if (quotaLogos.draw(dc.Get(), card.residentQuotaProvider, true, cx, ty+13, 17, pillAlpha)) {
-                            drawQuotaArc(cx, ty+13, 11, 2, float(pct), col, pillAlpha);
-                            drawSideText(formatQuotaPct(float(pct)), c.left, ty+25, w, 12, 9, DWRITE_FONT_WEIGHT_SEMI_BOLD, col, 1.f);
+                        const unsigned col =
+                            pct < 0 ? 0xffffffu : (pct <= 5 ? 0xef4444u : (pct <= 15 ? 0xf59e0bu : 0x38bdf8u));
+                        if (quotaLogos.draw(dc.Get(), card.residentQuotaProvider, true, cx, ty + 13, 17, pillAlpha)) {
+                            drawQuotaArc(cx, ty + 13, 11, 2, float(pct), col, pillAlpha);
+                            drawSideText(formatQuotaPct(float(pct)), c.left, ty + 25, w, 12, 9,
+                                         DWRITE_FONT_WEIGHT_SEMI_BOLD, col, 1.f);
                         } else {
                             drawSideRing(ty, pct, L"AI", col);
                         }
@@ -3665,7 +3814,7 @@ struct Renderer::Resources {
                     }
                 }
 
-                if (card.hasSatellite()) satelliteMark(frame,cx,c.top+h-12,true,pillAlpha);
+                if (card.hasSatellite()) satelliteMark(frame, cx, c.top + h - 12, true, pillAlpha);
             } else {
                 // 播歌态（36x168dp，纯音乐退化 36x88dp）
                 float coverSize = 24.f;
@@ -3709,7 +3858,7 @@ struct Renderer::Resources {
                 } else {
                     if (lyric.empty() && frame.live) lyric = frame.live->title;
                     const float areaTop = coverR.bottom + 8.f;
-                    const float areaH = std::max(40.f,h-(areaTop-c.top)-(card.hasSatellite() ? 24.f : 18.f));
+                    const float areaH = std::max(40.f, h - (areaTop - c.top) - (card.hasSatellite() ? 24.f : 18.f));
                     const bool latin = card.sideDock.englishRotate90 && sidedock::isLatinDominant(lyric);
                     if (!sideVertLayout || sideVertText != lyric || sideVertLatin != latin) {
                         sideVertText = lyric;
@@ -3756,14 +3905,16 @@ struct Renderer::Resources {
                         sideFeatherBrush->SetEndPoint(Point2F(0.f, areaTop + areaH));
                     }
 
-                    const auto trans = frame.live ? frame.live->secondaryLyric(card.compactTranslation, card.chineseTwoLine)
-                        : std::wstring_view{};
+                    const auto trans = frame.live
+                                           ? frame.live->secondaryLyric(card.compactTranslation, card.chineseTwoLine)
+                                           : std::wstring_view{};
                     const bool hasTrans = !trans.empty() && w >= 30.f;
                     if (hasTrans && (!sideTransLayout || sideTransText != trans)) {
                         sideTransText = trans;
                         ComPtr<IDWriteTextFormat> tfmt;
                         check(write->CreateTextFormat(familyOf(trans), collection.Get(), DWRITE_FONT_WEIGHT_NORMAL,
-                            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10.f, L"zh-CN", &tfmt));
+                                                      DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10.f,
+                                                      L"zh-CN", &tfmt));
                         check(tfmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
                         check(tfmt->SetReadingDirection(DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
                         check(tfmt->SetFlowDirection(DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT));
@@ -3779,7 +3930,7 @@ struct Renderer::Resources {
 
                     // 计算逐字进度与柔和单向平滑滚动（按当前歌词行停留时长计算，绝不跳帧乱滚）
                     const bool hasWordTiming = frame.live && frame.live->wordEnd > frame.live->wordStart &&
-                        frame.live->wordEnd <= frame.live->line.size();
+                                               frame.live->wordEnd <= frame.live->line.size();
                     float lyricFrac = 1.f;
                     if (hasWordTiming) {
                         float charProg = (static_cast<float>(frame.live->wordStart) +
@@ -3865,7 +4016,7 @@ struct Renderer::Resources {
                 float dotY = c.top + h - 10.f;
                 float dotX = c.left + w * 0.5f;
                 if (card.hasSatellite()) {
-                    satelliteMark(frame,dotX,dotY-2,true,pillAlpha);
+                    satelliteMark(frame, dotX, dotY - 2, true, pillAlpha);
                 } else {
                     bool activePlay = frame.playing && !card.idleState.stopMediaAnimation;
                     if (activePlay) {
@@ -3907,8 +4058,8 @@ struct Renderer::Resources {
             else if (card.card == Card::music) {
                 paintMusic(frame, origin, cardAlpha, cardAlpha, side, coverX, coverY, center);
                 paintSessionPill(frame, morphW);
-            }
-            else paintActivity(frame, cardAlpha);
+            } else
+                paintActivity(frame, cardAlpha);
             dc->PopAxisAlignedClip();
             dc->SetTransform(Matrix3x2F::Identity());
         }
@@ -4042,11 +4193,15 @@ struct Renderer::Resources {
             ink->SetColor(ColorF(textMain));
             text(36, tx, c.top + 1.5f, 1.f);
             ink->SetColor(ColorF(tone));
-            if (card.card==Card::timer) {
-                const float offset = tw>=112 ? 52.f : 0.f;
-                if (offset) drawCachedUiText(timerState(card),tx,c.top+18,offset,19,12,DWRITE_FONT_WEIGHT_MEDIUM,tone,1,DWRITE_TEXT_ALIGNMENT_LEADING);
-                drawTimer(frame,card.value,0,tx+offset,c.top+18,tw-offset,19,13,DWRITE_TEXT_ALIGNMENT_LEADING,tone,1);
-            } else text(37, tx, c.top + 18.5f, 1.f);
+            if (card.card == Card::timer) {
+                const float offset = tw >= 112 ? 52.f : 0.f;
+                if (offset)
+                    drawCachedUiText(timerState(card), tx, c.top + 18, offset, 19, 12, DWRITE_FONT_WEIGHT_MEDIUM, tone,
+                                     1, DWRITE_TEXT_ALIGNMENT_LEADING);
+                drawTimer(frame, card.value, 0, tx + offset, c.top + 18, tw - offset, 19, 13,
+                          DWRITE_TEXT_ALIGNMENT_LEADING, tone, 1);
+            } else
+                text(37, tx, c.top + 18.5f, 1.f);
             ink->SetColor(ColorF(ColorF::White));
             return;
         }
@@ -4133,8 +4288,11 @@ struct Renderer::Resources {
         std::wstring subLine;
         if (frame.live) {
             const auto secondary = frame.live->secondaryLyric(card.compactTranslation, card.chineseTwoLine);
-            if (!secondary.empty()) subLine = secondary;
-            else if (!frame.live->title.empty()) subLine = frame.live->artist.empty() ? frame.live->title : (frame.live->title + L" - " + frame.live->artist);
+            if (!secondary.empty())
+                subLine = secondary;
+            else if (!frame.live->title.empty())
+                subLine =
+                    frame.live->artist.empty() ? frame.live->title : (frame.live->title + L" - " + frame.live->artist);
         } else {
             subLine = frame.alternate ? L"Nightfall - DotIsle" : L"Afterglow - DotIsle";
         }
@@ -4231,7 +4389,7 @@ struct Renderer::Resources {
                 a11y::drawFocusRing(dc.Get(), ink.Get(),
                                     a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width,
                                                   frame.focusRect.height},
-                                    frame.focusRadius, a11y::querySystemFocusRingStyle());
+                                    frame.focusRadius, a11y::cachedSystemFocusRingStyle());
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(1.f);
             }
@@ -4271,8 +4429,8 @@ struct Renderer::Resources {
                 else if (frame.activity->card == Card::music) {
                     paintMusic(frame, origin, 1.f, 1.f, side, coverX, coverY, center);
                     paintSessionPill(frame, cardBox.width);
-                }
-                else paintActivity(frame);
+                } else
+                    paintActivity(frame);
                 dc->PopAxisAlignedClip();
                 dc->SetTransform(Matrix3x2F::Identity());
             }
@@ -4280,7 +4438,7 @@ struct Renderer::Resources {
                 a11y::drawFocusRing(dc.Get(), ink.Get(),
                                     a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width,
                                                   frame.focusRect.height},
-                                    frame.focusRadius, a11y::querySystemFocusRingStyle());
+                                    frame.focusRadius, a11y::cachedSystemFocusRingStyle());
                 ink->SetColor(ColorF(ColorF::White));
                 ink->SetOpacity(1.f);
             }
@@ -4398,9 +4556,9 @@ struct Renderer::Resources {
             const float halfCanvas = canvasWidth * 0.5f;
             float offset = std::round((Satellite::center(frame.width) - halfCanvas) * scale) / scale;
             const float centerX = halfCanvas + offset;
-            const float halfSize = 24.f*(.8f+.2f*reveal);
-            dc->DrawBitmap(satellite.Get(),RectF(centerX-halfSize,35-halfSize,centerX+halfSize,35+halfSize),reveal,
-                D2D1_INTERPOLATION_MODE_LINEAR,RectF(0,0,48,48));
+            const float halfSize = 24.f * (.8f + .2f * reveal);
+            dc->DrawBitmap(satellite.Get(), RectF(centerX - halfSize, 35 - halfSize, centerX + halfSize, 35 + halfSize),
+                           reveal, D2D1_INTERPOLATION_MODE_LINEAR, RectF(0, 0, 48, 48));
         }
         auto clipOrigin = Matrix3x2F::Translation(left, shellTop);
         dc->SetTransform(clipOrigin);
@@ -4410,23 +4568,31 @@ struct Renderer::Resources {
         const bool inlineStrip = frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty();
         const bool mini = !inlineStrip && frame.height < 36.f;
         const float miniContentAlpha = frame.morphActive ? frame.miniAlpha : (mini ? 1.f - effectiveStrip : 0.f);
-        const float morphAlpha = frame.activity->card == Card::music ? std::max(frame.classicAlpha, frame.cardAlpha)
-            : std::clamp(1.f - effectiveStrip - miniContentAlpha, 0.f, 1.f);
+        const float morphAlpha = frame.activity->card == Card::music
+                                     ? std::max(frame.classicAlpha, frame.cardAlpha)
+                                     : std::clamp(1.f - effectiveStrip - miniContentAlpha, 0.f, 1.f);
         const float mainContentAlpha = frame.morphActive ? morphAlpha : (mini ? 0.f : 1.f - effectiveStrip);
         if (miniContentAlpha > 0.02f && labels[25]) {
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(miniContentAlpha);
-            if (frame.activity->card==Card::timer) {
+            if (frame.activity->card == Card::timer) {
                 const auto& timer = *frame.activity;
-                const float width = std::min(measuredMini+4,frame.width-36);
-                const float start = (frame.width-width)/2;
-                const float digits = std::min(width,miniFont*.58f*timer.value.size());
-                drawTimer(frame,timer.value,0,start,(frame.height-14)/2,digits,14,miniFont,DWRITE_TEXT_ALIGNMENT_LEADING,0xffffffu,miniContentAlpha);
-                if (width>digits+8) drawCachedText(21,timer.title,miniFont,DWRITE_FONT_WEIGHT_MEDIUM,start+digits+6,
-                    (frame.height-14)/2,width-digits-6,14,DWRITE_TEXT_ALIGNMENT_LEADING,0xffffffu,miniContentAlpha);
-            } else dc->DrawTextLayout(Point2F(18,(frame.height-14)/2),labels[25].Get(),ink.Get(),D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
-            const unsigned miniTint = frame.activity->card != Card::music ? activityTint(*frame.activity) :
-                (frame.activity->coverBackground ? resolveAccent(*frame.activity) : 0xa9e6cd);
+                const float width = std::min(measuredMini + 4, frame.width - 36);
+                const float start = (frame.width - width) / 2;
+                const float digits = std::min(width, miniFont * .58f * timer.value.size());
+                drawTimer(frame, timer.value, 0, start, (frame.height - 14) / 2, digits, 14, miniFont,
+                          DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, miniContentAlpha);
+                if (width > digits + 8)
+                    drawCachedText(21, timer.title, miniFont, DWRITE_FONT_WEIGHT_MEDIUM, start + digits + 6,
+                                   (frame.height - 14) / 2, width - digits - 6, 14, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                   0xffffffu, miniContentAlpha);
+            } else
+                dc->DrawTextLayout(Point2F(18, (frame.height - 14) / 2), labels[25].Get(), ink.Get(),
+                                   D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+            const unsigned miniTint =
+                frame.activity->card != Card::music
+                    ? activityTint(*frame.activity)
+                    : (frame.activity->coverBackground ? resolveAccent(*frame.activity) : 0xa9e6cd);
             ink->SetColor(ColorF(miniTint));
             ink->SetOpacity(miniContentAlpha);
             dc->FillEllipse(Ellipse(Point2F(11, frame.height / 2), 2.5f, 2.5f), ink.Get());
@@ -4442,9 +4608,12 @@ struct Renderer::Resources {
             }
             if (inlineStrip && frame.activity->card != Card::clock) {
                 paintInlineStrip(frame);
-            } else if (panel) paintPanel(frame,origin,large,side,coverX,coverY,center);
-            else if (frame.activity->card==Card::music) paintMusic(frame,origin,medium,large,side,coverX,coverY,center);
-            else paintActivity(frame);
+            } else if (panel)
+                paintPanel(frame, origin, large, side, coverX, coverY, center);
+            else if (frame.activity->card == Card::music)
+                paintMusic(frame, origin, medium, large, side, coverX, coverY, center);
+            else
+                paintActivity(frame);
             if (pushFade) dc->PopLayer();
         }
         // compact_pager 底部 3px 页码圆点（当前页拉伸为 10x3px 胶囊，停滚 1200ms 后 300ms 淡出）
@@ -4469,7 +4638,7 @@ struct Renderer::Resources {
             a11y::drawFocusRing(
                 dc.Get(), ink.Get(),
                 a11y::DipRect{frame.focusRect.left, frame.focusRect.top, frame.focusRect.width, frame.focusRect.height},
-                frame.focusRadius, a11y::querySystemFocusRingStyle());
+                frame.focusRadius, a11y::cachedSystemFocusRingStyle());
             ink->SetColor(ColorF(ColorF::White));
             ink->SetOpacity(1.f);
         }
@@ -4499,12 +4668,16 @@ struct Renderer::Resources {
             drawQuotaArc(tx + r + 1, cy, r, 2.3f, static_cast<float>(pct), ringColor, intensity * opMul);
             const float left = tx + 2 * r + 7;
             if (inl) {
-                drawFixedText(inlLabel, left, 0, 24, stripH, 10, DWRITE_FONT_WEIGHT_SEMI_BOLD, ringColor, intensity, DWRITE_TEXT_ALIGNMENT_LEADING);
-                drawFixedText(pctStr, left + 23, 0, tw - 42, stripH, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, intensity);
+                drawFixedText(inlLabel, left, 0, 24, stripH, 10, DWRITE_FONT_WEIGHT_SEMI_BOLD, ringColor, intensity,
+                              DWRITE_TEXT_ALIGNMENT_LEADING);
+                drawFixedText(pctStr, left + 23, 0, tw - 42, stripH, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu,
+                              intensity);
             } else {
                 drawFixedText(letter, tx + 1, cy - 9, 22, 18, 10, DWRITE_FONT_WEIGHT_BOLD, ringColor, intensity);
-                drawFixedText(pctStr, left, 3, tw - 29, 20, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, intensity, DWRITE_TEXT_ALIGNMENT_LEADING);
-                drawFixedText(subText, left, 22, tw - 29, 15, 10, DWRITE_FONT_WEIGHT_NORMAL, secondaryText, 1.f, DWRITE_TEXT_ALIGNMENT_LEADING);
+                drawFixedText(pctStr, left, 3, tw - 29, 20, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, intensity,
+                              DWRITE_TEXT_ALIGNMENT_LEADING);
+                drawFixedText(subText, left, 22, tw - 29, 15, 10, DWRITE_FONT_WEIGHT_NORMAL, secondaryText, 1.f,
+                              DWRITE_TEXT_ALIGNMENT_LEADING);
             }
         };
 
@@ -4653,7 +4826,7 @@ struct Renderer::Resources {
                         const unsigned c = p <= 5 ? 0xef4444u : (p <= 15 ? 0xf59e0bu : kRingCols[k % 3]);
                         const float cx = tile.x + r + 1.f + k * step;
                         drawQuotaArc(cx, cy, r, 1.6f, static_cast<float>(p), c, opMul);
-                        quotaLogos.draw(dc.Get(), gauge.provider, true, cx, cy, 2*r-3, opMul);
+                        quotaLogos.draw(dc.Get(), gauge.provider, true, cx, cy, 2 * r - 3, opMul);
                     }
                 } else {
                     const int pct = card.residentQuotaPct;
@@ -4774,15 +4947,16 @@ struct Renderer::Resources {
         return std::lerp(edge(live->wordStart), edge(live->wordEnd), std::clamp(frame.wordFraction, 0.f, 1.f));
     }
 
-    void lyric(const Frame& frame,size_t index,float titleX,float ypos,float opacity) {
+    void lyric(const Frame& frame, size_t index, float titleX, float ypos, float opacity) {
         const float cutoff = frame.activity->wordHighlight ? sungEdge(frame, index) : -1.f;
         if (cutoff < 0.f) {
-            text(index,titleX,ypos,opacity);
+            text(index, titleX, ypos, opacity);
             return;
         }
-        text(index,titleX,ypos,opacity*0.54f);
-        if (cutoff>0) {
-            dc->PushAxisAlignedClip(RectF(titleX-2,0,titleX+cutoff,frame.height),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        text(index, titleX, ypos, opacity * 0.54f);
+        if (cutoff > 0) {
+            dc->PushAxisAlignedClip(RectF(titleX - 2, 0, titleX + cutoff, frame.height),
+                                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             ink->SetColor(ColorF(frame.activity->lyricColor));
             text(index, titleX, ypos, opacity);
             ink->SetColor(ColorF(ColorF::White));
@@ -4959,7 +5133,7 @@ struct Renderer::Resources {
         const float inAlpha = swapEase;
         const float outAlpha = 1.f - swapEase;
 
-        if (content<1) {
+        if (content < 1) {
             const unsigned mainIdx = frame.alternate ? 5u : 4u;
             const float availW = std::max(20.f, frame.width - reserve - titleX);
             const float edge = sungEdge(frame, mainIdx);
@@ -4972,7 +5146,8 @@ struct Renderer::Resources {
                 return titleX - std::min(overflow, std::max(0.f, frame.age - 0.65f) * 34.f);
             };
             // Center the measured pair as a unit, including when a translation arrives or drops out.
-            auto drawLines = [&](IDWriteTextLayout* main, IDWriteTextLayout* sub, float dy, float alpha, bool outgoing) {
+            auto drawLines = [&](IDWriteTextLayout* main, IDWriteTextLayout* sub, float dy, float alpha,
+                                 bool outgoing) {
                 DWRITE_TEXT_METRICS first{}, second{};
                 check(main->GetMetrics(&first));
                 if (sub) check(sub->GetMetrics(&second));
@@ -4988,12 +5163,13 @@ struct Renderer::Resources {
                 }
                 if (sub) {
                     ink->SetOpacity(alpha * 0.8f);
-                    dc->DrawTextLayout(Point2F(lineX(second.width, true), y + first.height + gap - second.top),
-                        sub, ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                    dc->DrawTextLayout(Point2F(lineX(second.width, true), y + first.height + gap - second.top), sub,
+                                       ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
                 }
             };
             if (outAlpha > 0.02f && prevCompactLine)
-                drawLines(prevCompactLine.Get(), prevCompactSub.Get(), outDy, (1 - content) * outAlpha * outAlpha, true);
+                drawLines(prevCompactLine.Get(), prevCompactSub.Get(), outDy, (1 - content) * outAlpha * outAlpha,
+                          true);
             drawLines(labels[mainIdx].Get(), labels[6].Get(), inDy, (1 - content) * inAlpha, false);
         }
         if (content > 0) {
@@ -5088,12 +5264,13 @@ struct Renderer::Resources {
             }
             if (expanded > 0) {
                 auto timestamp = [&](float xpos, int seconds) {
-                    seconds = std::clamp(seconds,0,359999);
-                    int digits[]{seconds/36000,seconds/3600%10,10,seconds/600%6,seconds/60%10,10,seconds/10%6,seconds%10};
-                    const int first = seconds<3600 ? 3 : seconds<36000 ? 1 : 0;
-                    if (first<3) dc->SetTransform(Matrix3x2F::Scale(0.82f,1.f,Point2F(xpos+18,rail))*origin);
-                    if (first<3) xpos -= first ? 6.f : 10.f;
-                    for (int index=first; index<8; ++index) {
+                    seconds = std::clamp(seconds, 0, 359999);
+                    int digits[]{seconds / 36000,  seconds / 3600 % 10, 10, seconds / 600 % 6, seconds / 60 % 10, 10,
+                                 seconds / 10 % 6, seconds % 10};
+                    const int first = seconds < 3600 ? 3 : seconds < 36000 ? 1 : 0;
+                    if (first < 3) dc->SetTransform(Matrix3x2F::Scale(0.82f, 1.f, Point2F(xpos + 18, rail)) * origin);
+                    if (first < 3) xpos -= first ? 6.f : 10.f;
+                    for (int index = first; index < 8; ++index) {
                         int digit = digits[index];
                         text(7 + digit, xpos - (digit == 10 ? 1.5f : 0.f), rail - 7, pal.timestampAlpha * expanded);
                         xpos += digit == 10 ? 5.f : 7.5f;

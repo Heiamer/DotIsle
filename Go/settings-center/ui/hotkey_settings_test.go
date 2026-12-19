@@ -29,12 +29,12 @@ func TestIslandHotkeySettingsDisplayAndConflictFeedback(t *testing.T) {
 		t.Fatalf("empty hotkey detail = %q", got)
 	}
 
-	a.Page, a.SettingsTab = PageSettings, 4
+	a.Page, a.SettingsTab = PageSettings, tabHotkeysReminders
 	tt := ui.NewTester(a.View, 1200, 900)
 	tt.Frame()
 	for _, want := range []string{"灵动岛快捷键", "展开 / 收起灵动岛", "显示 / 隐藏灵动岛", "切换岛面活动", "Ctrl+Alt+E · 已生效", "Ctrl+Alt+W · 未生效"} {
 		if !tt.HasText(want) {
-			t.Fatalf("settings tab 4 missing %q", want)
+			t.Fatalf("settings tab %d missing %q", tabHotkeysReminders, want)
 		}
 	}
 
