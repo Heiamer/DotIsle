@@ -6,6 +6,7 @@
 // - Rule 5: 6 大空间原型（Corner-Anchored / Perimeter-Framed / Split Hero + Micro-Grid / Equal-Slot Rings / Split-Art Media / Full-Bleed Clipped Fill）
 // - Rule 6: 零杂音微可视化（Squircle 60 刻度周长表盘 / 28° 缺口进度环 / 双裁切地平线波 / 行内面积 Sparkline / 比例范围条）
 #include "store.h"
+#include "handles.h"
 #include <d2d1_1.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
@@ -3164,13 +3165,12 @@ void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<u
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    island::UniqueGdiObj<HBITMAP> dib(CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0));
     if (!dib) return;
-    struct DibGuard { HBITMAP bmp; ~DibGuard() { if (bmp) DeleteObject(bmp); } } dibGuard{dib};
 
     if (bits) {
         std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-        HGDIOBJ old = SelectObject(memDc, dib);
+        HGDIOBJ old = SelectObject(memDc, dib.get());
         POINT ptDst{x, y};
         SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
         POINT ptSrc{0, 0};

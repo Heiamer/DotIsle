@@ -19,12 +19,11 @@ void saveJson(const Path& path,const IJsonValue& value) {
     std::filesystem::create_directories(path.parent_path());
     auto temp = path.parent_path()/uniqueId(L".dotisle-");
     {
-        Handle file(CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
-        require(file.value!=INVALID_HANDLE_VALUE,L"无法创建临时文件");
+        UniqueHandle file(CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
+        require(static_cast<bool>(file),L"无法创建临时文件");
         DWORD written{};
-        if (!WriteFile(file.value,bytes.data(),static_cast<DWORD>(bytes.size()),&written,nullptr) || written!=bytes.size() || !FlushFileBuffers(file.value)) {
-            CloseHandle(file.value);
-            file.value = nullptr;
+        if (!WriteFile(file.get(),bytes.data(),static_cast<DWORD>(bytes.size()),&written,nullptr) || written!=bytes.size() || !FlushFileBuffers(file.get())) {
+            file.reset();
             DeleteFileW(temp.c_str());
             throw L"保存数据失败";
         }

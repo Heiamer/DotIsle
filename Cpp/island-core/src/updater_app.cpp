@@ -2,6 +2,7 @@
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
 #include <windows.h>
+#include "handles.h"
 #include <bcrypt.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -136,13 +137,12 @@ void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<u
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    island::UniqueGdiObj<HBITMAP> dib(CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0));
     if (!dib) return;
-    struct DibGuard { HBITMAP bmp; ~DibGuard() { if (bmp) DeleteObject(bmp); } } dibGuard{dib};
 
     if (bits) {
         std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-        HGDIOBJ old = SelectObject(memDc, dib);
+        HGDIOBJ old = SelectObject(memDc, dib.get());
         POINT ptDst{x, y};
         SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
         POINT ptSrc{0, 0};

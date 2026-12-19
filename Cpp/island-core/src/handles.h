@@ -1,4 +1,5 @@
-#pragma once
+#ifndef ISLAND_HANDLES_H
+#define ISLAND_HANDLES_H
 #include <windows.h>
 #include <psapi.h>
 #include <cstdint>
@@ -118,40 +119,6 @@ private:
     HICON icon_ = nullptr;
 };
 
-#if defined(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY)
-/// 统一 WinHTTP HINTERNET RAII 守卫（声明顺序为 Session -> Connect -> Request 时，析构严格逆序关闭）。
-class UniqueWinHttp {
-public:
-    UniqueWinHttp() noexcept = default;
-    explicit UniqueWinHttp(HINTERNET h) noexcept : handle_(h) {}
-    ~UniqueWinHttp() { reset(); }
-
-    UniqueWinHttp(const UniqueWinHttp&) = delete;
-    UniqueWinHttp& operator=(const UniqueWinHttp&) = delete;
-
-    UniqueWinHttp(UniqueWinHttp&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)) {}
-    UniqueWinHttp& operator=(UniqueWinHttp&& other) noexcept {
-        if (this != &other) {
-            reset(std::exchange(other.handle_, nullptr));
-        }
-        return *this;
-    }
-
-    HINTERNET get() const noexcept { return handle_; }
-    explicit operator bool() const noexcept { return handle_ != nullptr; }
-
-    void reset(HINTERNET next = nullptr) noexcept {
-        if (handle_ && handle_ != next) {
-            WinHttpCloseHandle(handle_);
-        }
-        handle_ = next;
-    }
-
-private:
-    HINTERNET handle_ = nullptr;
-};
-#endif
-
 /// RAII 封装注册表 HKEY，析构自动 RegCloseKey。
 class UniqueRegKey {
 public:
@@ -230,3 +197,43 @@ inline ResourceSnapshot captureResourceSnapshot() noexcept {
 }
 
 } // namespace island
+#endif // ISLAND_HANDLES_H
+
+#if defined(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY) && !defined(ISLAND_UNIQUE_WINHTTP_DEFINED)
+#define ISLAND_UNIQUE_WINHTTP_DEFINED
+namespace island {
+
+/// 统一 WinHTTP HINTERNET RAII 守卫（声明顺序为 Session -> Connect -> Request 时，析构严格逆序关闭）。
+class UniqueWinHttp {
+public:
+    UniqueWinHttp() noexcept = default;
+    explicit UniqueWinHttp(HINTERNET h) noexcept : handle_(h) {}
+    ~UniqueWinHttp() { reset(); }
+
+    UniqueWinHttp(const UniqueWinHttp&) = delete;
+    UniqueWinHttp& operator=(const UniqueWinHttp&) = delete;
+
+    UniqueWinHttp(UniqueWinHttp&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)) {}
+    UniqueWinHttp& operator=(UniqueWinHttp&& other) noexcept {
+        if (this != &other) {
+            reset(std::exchange(other.handle_, nullptr));
+        }
+        return *this;
+    }
+
+    HINTERNET get() const noexcept { return handle_; }
+    explicit operator bool() const noexcept { return handle_ != nullptr; }
+
+    void reset(HINTERNET next = nullptr) noexcept {
+        if (handle_ && handle_ != next) {
+            WinHttpCloseHandle(handle_);
+        }
+        handle_ = next;
+    }
+
+private:
+    HINTERNET handle_ = nullptr;
+};
+
+} // namespace island
+#endif

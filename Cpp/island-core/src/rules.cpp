@@ -206,10 +206,10 @@ void Rules::poll(const Tasks& clock,ULONGLONG awake,bool entry,bool daily,bool a
     unreadable = false;
     Text path;
     if (pid && pid!=GetCurrentProcessId()) {
-        Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
+        UniqueHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
         wchar_t buffer[32768]{};
         DWORD size = ARRAYSIZE(buffer);
-        if (process.value && QueryFullProcessImageNameW(process.value,0,buffer,&size)) path.assign(buffer,size);
+        if (process && QueryFullProcessImageNameW(process.get(),0,buffer,&size)) path.assign(buffer,size);
         else unreadable = true;
     }
     auto delta = lastAwake ? std::min<ULONGLONG>(awake-lastAwake,2000) : 0;

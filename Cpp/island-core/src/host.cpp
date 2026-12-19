@@ -655,7 +655,7 @@ struct Host {
         if (!media) return;
         auto current = media->latest.load();
         if (!current || current==frame.live) {
-            SetEvent(settings.wake.value);
+            SetEvent(settings.wake.get());
             return;
         }
         const auto& old = *frame.live;
@@ -680,7 +680,7 @@ struct Host {
         sampled = Clock::now();
         const bool tbStrokeTick = tick && frame.activity->taskbar.enabled && frame.activity->taskbar.coverProgressStyle == L"Stroke";
         if (frame.activity->card==Card::music && (content || (tick && settings.tier!=0) || tbStrokeTick || highlighting)) dirty = true;
-        if (content || tick) SetEvent(settings.wake.value);
+        if (content || tick) SetEvent(settings.wake.get());
     }
 
     void action(int id) {
@@ -714,7 +714,7 @@ struct Host {
         }
         dirty = true;
         activity = Clock::now();
-        SetEvent(settings.wake.value);
+        SetEvent(settings.wake.get());
     }
 
     std::wstring pressedPluginAction;
@@ -961,7 +961,7 @@ struct Host {
         pressedStripExpandable = false;
         if (pressed==Control::seek) {
             if (media) media->enqueue(pressed,*frame.live,frame.progress*frame.duration);
-            SetEvent(settings.wake.value);
+            SetEvent(settings.wake.get());
             return;
         }
         if (pressed!=hit) return;
@@ -1308,7 +1308,7 @@ struct Host {
         taskbar.clear(true);
         sideDock.clear(true);
         if (settings.worker.joinable()) {
-            SetEvent(settings.stop.value);
+            SetEvent(settings.stop.get());
             settings.worker.join();
         }
         media.reset();
@@ -1322,9 +1322,9 @@ struct Host {
     }
 
     void loop() {
-        Handle timer(CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS));
-        if (!timer.value) timer.value = CreateWaitableTimerExW(nullptr,nullptr,0,TIMER_ALL_ACCESS);
-        if (!timer.value) throw HRESULT_FROM_WIN32(GetLastError());
+        UniqueHandle timer(CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS));
+        if (!timer) timer.reset(CreateWaitableTimerExW(nullptr,nullptr,0,TIMER_ALL_ACCESS));
+        if (!timer) throw HRESULT_FROM_WIN32(GetLastError());
         auto last = Clock::now(), sample = last, probe = last, next = last;
         auto tbNext = last, sdNext = last, tbLast = last, sdLast = last;
         float cpu = 0, total = 0;
@@ -1413,7 +1413,7 @@ struct Host {
                 if (settings.fullscreen.exchange(full)!=full) {
                     std::fprintf(stderr,"Fullscreen: %d\n",static_cast<int>(full));
                     settings.send(L"refresh");
-                    SetEvent(settings.wake.value);
+                    SetEvent(settings.wake.get());
                 }
                 bool monitor = media && !settings.name.starts_with(L"LyricIsland.Settings.test.") && frame.activity->enabled &&
                     settings.osdEnabled && !manual && !settings.locked && !full;
@@ -1443,7 +1443,7 @@ struct Host {
                 catch (...) { bottom.clear(); }
             }
             bool bottomShown = bottom.window && IsWindowVisible(bottom.window);
-            if (settings.bottomVisible.exchange(bottomShown)!=bottomShown) SetEvent(settings.wake.value);
+            if (settings.bottomVisible.exchange(bottomShown)!=bottomShown) SetEvent(settings.wake.get());
 
             // 任务栏/侧边/顶部共享实时音乐进度与逐字 wordFraction（避免主岛隐藏时进度条卡死）
             syncProgress();
@@ -1562,7 +1562,7 @@ struct Host {
                 taskbarSpaceHidden = false;
             }
             bool tbShown = taskbar.window && IsWindowVisible(taskbar.window);
-            if (settings.taskbarVisible.exchange(tbShown) != tbShown) SetEvent(settings.wake.value);
+            if (settings.taskbarVisible.exchange(tbShown) != tbShown) SetEvent(settings.wake.get());
             settings.taskbarSuppressed = tbSuppressed;
             settings.taskbarTopDock = taskbar.topDocked;
 
@@ -1888,7 +1888,7 @@ struct Host {
                     }
                     if (!reset) renderer.PauseRenderer();
                     settings.visible = false;
-                    SetEvent(settings.wake.value);
+                    SetEvent(settings.wake.get());
                 }
                 if (reset) {
                     renderer.ResetRenderer();
@@ -2117,7 +2117,7 @@ struct Host {
                     }
                     if (presented && !settings.visible.exchange(true)) {
                         ShowWindow(window,SW_SHOWNOACTIVATE);
-                        SetEvent(settings.wake.value);
+                        SetEvent(settings.wake.get());
                     }
                     if (presented && card.delivery && delivered!=card.delivery && !settings.fullscreen && !settings.locked) {
                         delivered = card.delivery;
@@ -2182,9 +2182,10 @@ struct Host {
                 if (retryPaced) waitDeadline = std::min(waitDeadline, renderRetry);
                 LARGE_INTEGER due{};
                 due.QuadPart = -std::max<INT64>(1,std::chrono::duration_cast<std::chrono::nanoseconds>(waitDeadline-Clock::now()).count()/100);
-                if (!SetWaitableTimer(timer.value,&due,0,nullptr,nullptr,FALSE)) throw HRESULT_FROM_WIN32(GetLastError());
+                if (!SetWaitableTimer(timer.get(),&due,0,nullptr,nullptr,FALSE)) throw HRESULT_FROM_WIN32(GetLastError());
             }
-            if (MsgWaitForMultipleObjectsEx(paced ? 1 : 0,&timer.value,200,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==WAIT_FAILED)
+            HANDLE timerHandle = timer.get();
+            if (MsgWaitForMultipleObjectsEx(paced ? 1 : 0,&timerHandle,200,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==WAIT_FAILED)
                 throw HRESULT_FROM_WIN32(GetLastError());
         }
     }
@@ -2299,7 +2300,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         host.dirty = true;
         if (down == Control::seek) {
             if (host.media) host.media->enqueue(down, *host.frame.live, host.frame.progress * host.frame.duration);
-            SetEvent(host.settings.wake.value);
+            SetEvent(host.settings.wake.get());
             return 0;
         }
         if (down != hit) return 0;
@@ -2545,7 +2546,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         host.dirty = true;
         if (down == Control::seek) {
             if (host.media) host.media->enqueue(down, *host.frame.live, host.frame.progress * host.frame.duration);
-            SetEvent(host.settings.wake.value);
+            SetEvent(host.settings.wake.get());
             return 0;
         }
         if (down != hit) return 0;

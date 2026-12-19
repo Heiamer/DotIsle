@@ -85,8 +85,8 @@ static void checkHotkey() {
 
     Settings server;
     server.name = L"LyricIsland.Settings.test.dialog";
-    server.inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-    server.wake.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    server.inputReady.reset(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+    server.wake.reset(CreateEventW(nullptr,FALSE,FALSE,nullptr));
     auto host = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
     expect(host!=nullptr,"quick reminder host");
     Model model(server,host);
