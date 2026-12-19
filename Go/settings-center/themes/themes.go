@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 type buffer struct {
@@ -23,9 +25,9 @@ type buffer struct {
 }
 
 type library struct {
-	module *syscall.DLL
-	call   *syscall.Proc
-	free   *syscall.Proc
+	module *windows.DLL
+	call   *windows.Proc
+	free   *windows.Proc
 }
 
 var (
@@ -54,7 +56,7 @@ func open() (*library, error) {
 		return nil, fmt.Errorf("模块目录不可用")
 	}
 	path := filepath.Join(dir, "dotisle_themes.dll")
-	module, err := syscall.LoadDLL(path)
+	module, err := windows.LoadDLL(path)
 	if err != nil {
 		return nil, fmt.Errorf("无法加载 %s：%v", path, err)
 	}

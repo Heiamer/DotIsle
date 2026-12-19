@@ -262,7 +262,7 @@ var (
 
 func leafIsListKey(key string) bool {
 	switch key {
-	case "IgnoredSources", "NotificationAllowedApps", "NotificationBlockedApps":
+	case "IgnoredSources", "NotificationAllowedApps", "NotificationBlockedApps", "ClipboardExcludedApps":
 		return true
 	}
 	return false
@@ -368,6 +368,20 @@ func (a *App) leafString(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func (a *App) hotkeyDetail(settingKey, activeKey string) string {
+	hotkey := strings.TrimSpace(a.leafString(settingKey, ""))
+	if hotkey == "" {
+		return "尚未设置"
+	}
+	if active, ok := a.State[activeKey].(bool); ok {
+		if active {
+			return hotkey + " · 已生效"
+		}
+		return hotkey + " · 未生效（可能已被其他程序占用）"
+	}
+	return hotkey
 }
 
 func (a *App) leafFloat(key string, def float64) float64 {
@@ -729,13 +743,15 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		a.showQuickReminder = true
 	})
 	y += 64
-	hotkey := a.leafString("QuickReminderHotkey", "")
-	hotkeyDetail := hotkey
-	if hotkeyDetail == "" {
-		hotkeyDetail = "尚未设置"
-	}
 	y = a.leafEditRow(c, p, x, y, w, "QuickReminderHotkey",
-		"全局快捷键", hotkeyDetail, "修改快捷键", "例如 Ctrl+Alt+R · 留空关闭")
+		"全局快捷键", a.hotkeyDetail("QuickReminderHotkey", "quickHotkeyActive"), "修改快捷键", "例如 Ctrl+Alt+R · 留空关闭")
+	y = leafHeading(c, p, "灵动岛快捷键", x, y, w)
+	y = a.leafEditRow(c, p, x, y, w, "IslandExpandHotkey",
+		"展开 / 收起灵动岛", a.hotkeyDetail("IslandExpandHotkey", "islandExpandHotkeyActive"), "修改快捷键", "例如 Ctrl+Alt+E · 留空关闭")
+	y = a.leafEditRow(c, p, x, y, w, "IslandToggleVisibleHotkey",
+		"显示 / 隐藏灵动岛", a.hotkeyDetail("IslandToggleVisibleHotkey", "islandToggleVisibleHotkeyActive"), "修改快捷键", "例如 Ctrl+Alt+W · 留空关闭")
+	y = a.leafEditRow(c, p, x, y, w, "IslandCycleHotkey",
+		"切换岛面活动", a.hotkeyDetail("IslandCycleHotkey", "islandCycleHotkeyActive"), "修改快捷键", "例如 Ctrl+Alt+N · 留空关闭")
 	y = leafAction(c, p, x, y, w, "紧凑尺寸", "恢复宽度、字号与固定位置。", "恢复尺寸", func() {
 		a.command("resetAppearance", nil)
 	})
@@ -1062,6 +1078,36 @@ func (a *App) focusPrefsBody(c *ui.Context, p *Palette, x, y, w float32) float32
 	})
 	a.anchorPicker(entry, "TodoDefaultColor")
 	y += 112
+
+	// ---- 剪贴板历史设置（启用、快捷键、上限、自动粘贴、隐私排除应用与一键清空）----
+	y = leafHeading(c, p, "剪贴板历史", x, y, w)
+	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+		{"启用剪贴板历史", "在灵动岛中记录文本、图片与文件复制历史。", "ClipboardEnabled", true},
+		{"暂停剪贴板捕获", "临时停止记录新复制的内容，已置顶项不受影响。", "ClipboardPaused", false},
+		{"回车或点选后自动粘贴", "通过快捷键唤起搜索并选中后，自动粘贴回上一个窗口。", "ClipboardAutoPaste", false},
+	})
+	clipHotkey := a.leafString("ClipboardHotkey", "Ctrl+Shift+V")
+	clipHotkeyDetail := clipHotkey
+	if clipHotkeyDetail == "" {
+		clipHotkeyDetail = "尚未设置"
+	}
+	if errText, ok := a.State["clipboardHotkeyError"].(string); ok && errText != "" {
+		clipHotkeyDetail = clipHotkeyDetail + " · 冲突：" + errText
+	}
+	y = a.leafEditRow(c, p, x, y, w, "ClipboardHotkey",
+		"唤起快捷键", clipHotkeyDetail, "修改快捷键", "例如 Ctrl+Shift+V · 留空关闭")
+	y = a.leafRange(c, p, x, y, w, "历史记录上限", "ClipboardHistoryLimit", 30, 10, 200, "条", func(v float64) {
+		a.pushNative("ClipboardHistoryLimit", math.Round(v))
+	})
+	excludedDetail := a.leafEditNativeText("ClipboardExcludedApps")
+	if excludedDetail == "" {
+		excludedDetail = "暂无排除应用"
+	}
+	y = a.leafEditRow(c, p, x, y, w, "ClipboardExcludedApps",
+		"隐私排除应用", excludedDetail, "编辑列表", "进程名以分号分隔，例如 KeePass.exe; 1Password.exe; Bitwarden.exe")
+	y = leafAction(c, p, x, y, w, "清空未置顶历史", "仅清空内存中的临时历史，保留所有已置顶条目。", "立即清空", func() {
+		a.command("clipboardClearUnpinned", nil)
+	})
 	return y
 }
 

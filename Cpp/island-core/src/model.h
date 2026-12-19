@@ -6,17 +6,20 @@
 #include "notifications.h"
 #include "devices.h"
 #include "battery.h"
+#include "telemetry.h"
 #include "sound.h"
 #include "quick.h"
 #include "ai_quota.h"
 #include "updater.h"
 #include "weather.h"
+#include "clipboard.h"
 #include <map>
 
 namespace island {
 class Model {
 public:
     Model(Settings& settings, HWND host);
+    ~Model();
     void dispatch(View command,const IJsonValue& payload,const Object& response);
     void snapshot(const Object& state);
     void tick();
@@ -33,9 +36,11 @@ private:
     Statistics stats;
     Rules automation;
     Notifications notifications;
-    DeviceWatch devices;
     Sounds sounds;
     QuickBinding binding;
+    ClipboardHistory clipboard;
+    Text clipboardHotkeyError;
+    bool dirtyClipboardPins = false;
     AiQuotaMonitor quotaMonitor;
     UpdaterService updater;
     struct Delivery { unsigned sequence; Text kind; Activity card; bool record; };
@@ -45,19 +50,23 @@ private:
     void track(View kind,const Activity& card);
     bool allowAlerts() const;
     bool testPipe() const;
-    SystemState system;
-    SystemMetrics metrics;
+    MetricsSnapshot metrics;
+    std::optional<bool> micState, touchpadState;
+    bool deviceMonitoring = false;
+    std::deque<Activity> deviceAlerts;
+    uint64_t telemetryGeneration = 0;
+    TelemetryWorker telemetry;
+    TelemetryConfig buildTelemetryConfig() const;
     Weather weather;
     std::map<Text,Weather> otherCities;
     bool desktopGpu = false, desktopDisk = false, desktopNet = false, desktopAudio = false;
     void refreshWidgetSources();
     Volume desktopVolume;
-    ULONGLONG nextVolume = 0;
     Text weatherCity() const;
     idle::Engine idleEngine;
     idle::Decision lastIdleDecision;
     std::vector<WirelessBattery> batteries;
-    ULONGLONG nextBattery = 0, residentSwitchAt = 0, nextIdlePoll = 0;
+    ULONGLONG residentSwitchAt = 0;
     unsigned residentSlot = 0;
     int hydrationDrankMl = 0;
     Text hydrationDate;
@@ -98,6 +107,9 @@ private:
     double pendingId = 0, generation = 0;
     ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0;
     void publish(bool animate = false);
+    void applyClipboardPolicy();
+    void saveClipboardPins();
+    void drainClipboardCaptured();
     void refreshDisplays();
     void rememberPosition();
     bool configure(View command,const Object& value);

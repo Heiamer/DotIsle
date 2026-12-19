@@ -17,7 +17,6 @@ from ctypes import wintypes
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import msvcrt
 import os
 from pathlib import Path
 import shutil
@@ -30,6 +29,13 @@ import traceback
 import uuid
 import zipfile
 
+from _harness import (
+    pipe_request as _pipe_request,
+    poll_until,
+    write_baseline_settings,
+    write_consent as _write_consent,
+)
+
 ROOT = Path(__file__).resolve().parent.parent
 RELEASE_OUT = ROOT / "publish" / "release-output"
 RELEASE_RUNTIME = RELEASE_OUT / "DotIsle-5.6.2"
@@ -41,11 +47,6 @@ REQUIRED_BINS = ["LyricIsland.exe", "LyricIsland.Center.exe", "DotIsle.Updater.e
                  "dotisle_core.dll", "dotisle_desktop.dll"]
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-kernel32.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
-kernel32.WaitNamedPipeW.restype = wintypes.BOOL
-kernel32.PeekNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-                                   ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
-kernel32.PeekNamedPipe.restype = wintypes.BOOL
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
@@ -77,18 +78,11 @@ def sha256_file(path: Path) -> str:
 
 
 def wait_for(fn, timeout=20.0, interval=0.15, description="condition"):
-    deadline = time.monotonic() + timeout
-    last_error = None
-    while time.monotonic() < deadline:
-        try:
-            result = fn()
-            if result:
-                return result
-        except Exception as error:  # noqa: BLE001 - poll loop
-            last_error = error
-        time.sleep(interval)
-    detail = f" ({last_error})" if last_error else ""
-    raise TimeoutError(f"timed out waiting for {description}{detail}")
+    def on_timeout(last_error):
+        detail = f" ({last_error})" if last_error else ""
+        return TimeoutError(f"timed out waiting for {description}{detail}")
+
+    return poll_until(fn, timeout=timeout, interval=interval, catch=Exception, on_timeout=on_timeout)
 
 
 def pid_alive(pid: int) -> bool:
@@ -141,54 +135,15 @@ def close_handle(handle) -> None:
 
 def pipe_request(pipe: str, command: str, value=None, *, timeout=8.0,
                  connect_timeout=5.0, allow_closed=False):
-    deadline = time.monotonic() + connect_timeout
-    stream = None
-    while True:
-        if kernel32.WaitNamedPipeW(pipe, 100):
-            try:
-                stream = open(pipe, "r+b", buffering=0)
-                break
-            except OSError:
-                pass
-        if time.monotonic() >= deadline:
-            raise TimeoutError(f"Cannot connect to test pipe for {command}")
-        time.sleep(0.02)
-    with stream:
-        packet = json.dumps({"version": 1, "command": command, "value": value}) + "\n"
-        try:
-            stream.write(packet.encode("utf-8"))
-        except OSError:
-            if allow_closed:
-                return None
-            raise
-        response = bytearray()
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            available = wintypes.DWORD()
-            if not kernel32.PeekNamedPipe(msvcrt.get_osfhandle(stream.fileno()), None, 0,
-                                          None, ctypes.byref(available), None):
-                error = ctypes.get_last_error()
-                if allow_closed and error in (109, 232, 233):
-                    return None
-                raise ctypes.WinError(error)
-            if available.value:
-                try:
-                    chunk = stream.read(min(available.value, 65536))
-                except OSError:
-                    if allow_closed:
-                        return None
-                    raise
-                if not chunk:
-                    if allow_closed:
-                        return None
-                    continue
-                response.extend(chunk)
-                if b"\n" in response:
-                    return json.loads(response)
-            time.sleep(0.005)
-        if allow_closed:
-            return None
-        raise TimeoutError(f"Pipe response timed out: {command}")
+    return _pipe_request(
+        pipe,
+        command,
+        value,
+        timeout=timeout,
+        connect_timeout=connect_timeout,
+        connect_interval=0.02,
+        allow_closed=allow_closed,
+    )
 
 
 class UpdateFeed:
@@ -257,28 +212,13 @@ def clean_env() -> dict[str, str]:
 
 
 def write_consent(data: Path, runtime: Path) -> None:
-    text = (ROOT / "Go/settings-center/consent/disclaimer.zh-CN.txt").read_text(encoding="utf-8")
-    inventory = json.loads((runtime / "Assets/RuntimeFiles.json").read_text(encoding="utf-8"))
-    (data / "consent.json").write_text(json.dumps({
-        "appVersion": inventory["version"],
-        "revision": "2026-11-17.1",
-        "sha256": hashlib.sha256(text.encode()).hexdigest(),
-        "accepted": True,
-        "acceptedAtUnix": int(time.time()),
-    }), encoding="utf-8")
+    _write_consent(data, runtime)
 
 
 def prepare_data(data: Path, runtime: Path, marker="keep-me") -> None:
     data.mkdir(parents=True, exist_ok=True)
     write_consent(data, runtime)
-    (data / "settings.json").write_text(json.dumps({
-        "AutoStart": False, "AutoCheckUpdatesEnabled": False,
-        "DeviceRemindersEnabled": False, "SystemStateHintsEnabled": False,
-        "NotificationsEnabled": False, "TodoSoundEnabled": False,
-        "NotificationSoundEnabled": False, "DeviceSoundEnabled": False,
-        "GestureTutorialSeen": True, "OnlineSongInfo": False,
-        "UpdateGlowEnabled": True, "UpdateMatrixMarker": marker,
-    }), encoding="utf-8")
+    write_baseline_settings(data, {"UpdateGlowEnabled": True, "UpdateMatrixMarker": marker})
 
 
 class Session:

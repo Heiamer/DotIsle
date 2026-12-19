@@ -16,6 +16,7 @@ class OnlineLyrics {
 public:
     struct Result {
         uint64_t generation = 0;
+        uint64_t revision = 0;
         std::wstring key;
         std::string lrc;
         double durationSeconds = 0.0;
