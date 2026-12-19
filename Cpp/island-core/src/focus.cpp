@@ -82,6 +82,7 @@ void Focus::load(const Path& path) {
         require(!clean(field(item,L"name"),60).empty(),L"流程名称无效");
         normalizeStages(item.GetNamedArray(L"stages"));
     });
+    invalidate();
 }
 
 void Focus::changeTemplate(View command,const Object& value,const Object& response) {
@@ -238,11 +239,13 @@ void Focus::operate(View command,const Object& value,const Object& response) {
         else changeTimer(timer,value,edit ? L"edit" : action);
     }
     timers.commit(next);
+    invalidate();
     response.SetNamedValue(L"timers",list());
 }
 
 bool Focus::advance(double milliseconds,std::vector<Activity>* transitions) {
     bool changed = false;
+    bool advanced = false;
     for (auto item : timers.items) {
         auto timer = item.GetObject();
         if (!timer.GetNamedBoolean(L"running") || timer.GetNamedBoolean(L"finished")) continue;
@@ -269,7 +272,9 @@ bool Focus::advance(double milliseconds,std::vector<Activity>* transitions) {
             changed = true;
         }
         timer.SetNamedValue(L"elapsedMs",num(elapsed));
+        if (milliseconds > 0 || changed) advanced = true;
     }
+    if (advanced || changed) invalidate();
     return changed;
 }
 
@@ -303,6 +308,7 @@ void Focus::present(const Object& timer, Activity& card) const {
 }
 
 Array Focus::list() const {
+    if (cachedList_ && cachedRevision_ == revision_) return cachedList_;
     auto result = Array::Parse(timers.items.Stringify());
     for (auto item : result) {
         Activity card;
@@ -312,6 +318,9 @@ Array Focus::list() const {
         timer.SetNamedValue(L"subtitle",str(card.detail));
         timer.SetNamedValue(L"progress",num(card.progress));
     }
-    return result;
+    cachedList_ = result;
+    cachedRevision_ = revision_;
+    ++listRebuilds_;
+    return cachedList_;
 }
 }

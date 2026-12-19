@@ -11,6 +11,7 @@
 #include "quick.h"
 #include "taskbar.h"
 #include "sidedock.h"
+#include "single_pointer.h"
 #include "loop_cache.h"
 #include "render_recovery.h"
 #include "uia_focus.h"
@@ -411,6 +412,7 @@ struct SideDockHost {
     float cachedIdleCapH = sidedock::kCapsuleHeightIdle;
     Control hover = Control::none;
     Control pressed = Control::none;
+    bool pressedActionMenu = false;
     std::wstring pressedPluginAction;
     a11y::SurfaceUiaHost uia;
     bool keyboardFocused = false;
@@ -444,6 +446,7 @@ struct SideDockHost {
         placementCache.reset();
         springGate.reset();
         hover = pressed = Control::none;
+        pressedActionMenu = false;
     }
 
     ~SideDockHost() { clear(true); }
@@ -1542,6 +1545,145 @@ struct Host {
         }
     }
 
+    void islandActionMenu(HWND menuOwner, POINT anchor, bool fromSideDock) {
+        if (!menuOwner || !frame.activity) return;
+        auto menu = CreatePopupMenu();
+        if (!menu) return;
+        const auto& card = *frame.activity;
+        const bool isNotice = card.card == Card::notice;
+        const bool isTaskbar = card.taskbar.enabled || card.dockMode == L"Taskbar";
+        const bool isSide = fromSideDock || card.dockMode == L"Side";
+        const bool isRightEdge = card.sideDock.edge == L"Right";
+        const auto caps = single_pointer::resolveIslandMenuCapabilities(
+            isNotice, isTaskbar, isSide, isRightEdge, card.floating, card.dragToSideDock);
+
+        auto addItem = [&](UINT id, const wchar_t* label, bool enabled = true) {
+            AppendMenuW(menu, MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED), id, label);
+        };
+        auto addSep = [&] { AppendMenuW(menu, MF_SEPARATOR, 0, nullptr); };
+
+        const bool expandedNow = fromSideDock ? sideDock.expanded : (settings.tier != 0);
+        addItem(1, expandedNow ? L"收起灵动岛" : L"展开灵动岛", !isNotice);
+        addSep();
+        addItem(2, L"切换上一个活动", !isNotice);
+        addItem(3, L"切换下一个活动", !isNotice);
+        addSep();
+        if (isSide) {
+            addItem(10, L"向上微调位置", caps.canMoveSideDock);
+            addItem(11, L"向下微调位置", caps.canMoveSideDock);
+            addItem(12, L"垂直居中", caps.canMoveSideDock);
+        } else if (card.floating) {
+            addItem(20, L"向上微调位置", caps.canMoveFloating);
+            addItem(21, L"向下微调位置", caps.canMoveFloating);
+            addItem(22, L"向左微调位置", caps.canMoveFloating);
+            addItem(23, L"向右微调位置", caps.canMoveFloating);
+        } else {
+            addItem(30, L"向左微调位置", caps.canMoveTopEdge);
+            addItem(31, L"向右微调位置", caps.canMoveTopEdge);
+            addItem(32, L"顶部居中", caps.canMoveTopEdge);
+        }
+        addSep();
+        addItem(40, L"停靠到屏幕顶部", caps.canDockToTop);
+        addItem(41, L"贴靠左屏边", caps.canSnapLeft);
+        addItem(42, L"贴靠右屏边", caps.canSnapRight);
+        addSep();
+        addItem(50, L"隐藏灵动岛", caps.canHide);
+        addItem(51, L"设置");
+
+        SetForegroundWindow(menuOwner);
+        auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_RIGHTBUTTON, anchor.x, anchor.y, 0, menuOwner, nullptr);
+        DestroyMenu(menu);
+        PostMessageW(menuOwner, WM_NULL, 0, 0);
+
+        auto nudgeFloating = [&](long dxDp, long dyDp) {
+            if (!window || !caps.canMoveFloating) return;
+            RECT wr{};
+            MONITORINFO mi{sizeof(mi)};
+            if (!GetWindowRect(window, &wr) || !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi)) return;
+            const double scale = std::max(1.0, static_cast<double>(dpi) / 96.0);
+            const long dxPx = std::lround(static_cast<double>(dxDp) * scale);
+            const long dyPx = std::lround(static_cast<double>(dyDp) * scale);
+            const single_pointer::WorkArea work{mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
+            const auto next = single_pointer::nudgeRectInWorkArea(work, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top, dxPx, dyPx);
+            SetWindowPos(window, nullptr, static_cast<int>(next.x), static_cast<int>(next.y), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+            settings.send(L"placement");
+        };
+
+        switch (result) {
+        case 1: action(1); break;
+        case 2:
+            pendingSwitchDir = -1;
+            settings.send(L"islandCycle", L"", -1);
+            break;
+        case 3:
+            pendingSwitchDir = 1;
+            settings.send(L"islandCycle", L"", 1);
+            break;
+        case 10:
+            if (caps.canMoveSideDock) {
+                const double nextY = single_pointer::stepSideDockYRatio(sideDock.liveYRatio, -single_pointer::kSideDockStepY);
+                settings.send(L"sideDockMoveY", {}, nextY);
+            }
+            break;
+        case 11:
+            if (caps.canMoveSideDock) {
+                const double nextY = single_pointer::stepSideDockYRatio(sideDock.liveYRatio, single_pointer::kSideDockStepY);
+                settings.send(L"sideDockMoveY", {}, nextY);
+            }
+            break;
+        case 12:
+            if (caps.canMoveSideDock) settings.send(L"sideDockMoveY", {}, 0.5);
+            break;
+        case 20: nudgeFloating(0, -static_cast<long>(single_pointer::kFloatingNudgeDp)); break;
+        case 21: nudgeFloating(0, static_cast<long>(single_pointer::kFloatingNudgeDp)); break;
+        case 22: nudgeFloating(-static_cast<long>(single_pointer::kFloatingNudgeDp), 0); break;
+        case 23: nudgeFloating(static_cast<long>(single_pointer::kFloatingNudgeDp), 0); break;
+        case 30:
+            if (caps.canMoveTopEdge) {
+                settings.send(L"topEdgeMoveX", {}, single_pointer::stepTopEdgeCenterX(card.center, -single_pointer::kTopEdgeStepX));
+            }
+            break;
+        case 31:
+            if (caps.canMoveTopEdge) {
+                settings.send(L"topEdgeMoveX", {}, single_pointer::stepTopEdgeCenterX(card.center, single_pointer::kTopEdgeStepX));
+            }
+            break;
+        case 32:
+            if (caps.canMoveTopEdge) settings.send(L"topEdgeMoveX", {}, 0.5);
+            break;
+        case 40:
+            if (caps.canDockToTop) {
+                settings.send(L"sideDockToTop", {}, std::clamp(static_cast<double>(card.center), single_pointer::kTopEdgeMinX, single_pointer::kTopEdgeMaxX));
+            }
+            break;
+        case 41:
+            if (caps.canSnapLeft) {
+                const double yRatio = isSide ? sideDock.liveYRatio : card.sideDock.yRatio;
+                settings.send(L"sideDockSnap", L"Left", std::clamp(yRatio, 0.0, 1.0));
+            }
+            break;
+        case 42:
+            if (caps.canSnapRight) {
+                const double yRatio = isSide ? sideDock.liveYRatio : card.sideDock.yRatio;
+                settings.send(L"sideDockSnap", L"Right", std::clamp(yRatio, 0.0, 1.0));
+            }
+            break;
+        case 50:
+            if (caps.canHide) {
+                settings.tier = 0;
+                opening = false;
+                activity = Clock::now();
+                settings.send(L"toggleVisibility");
+            }
+            break;
+        case 51:
+            settings.send(L"settings");
+            break;
+        default: break;
+        }
+        dirty = true;
+    }
+
     void syncProgress() {
         if (!frame.live || frame.pressed==Control::seek) return;
         double extra = frame.playing ? std::min(0.12f,elapsed(sampled))*frame.live->rate : 0.;
@@ -1672,6 +1814,7 @@ struct Host {
     std::wstring pressedPluginAction;
     std::wstring pressedStripTile;
     bool pressedStripExpandable = false;
+    bool pressedActionMenu = false;
 
     void pointer(UINT message, LPARAM param) {
         const float scale = dpi/96.f;
@@ -1756,6 +1899,8 @@ struct Host {
             ClientToScreen(window,&down);
             frame.pressed = hit;
             pressedPluginAction = pluginActionKey(card,hit);
+            pressedActionMenu = settings.tier==2 && frame.height>154 && card.card!=Card::notice && hit==Control::surface &&
+                single_pointer::hitExpandedIslandActionMenu(frame.width, music, xpos, ypos);
             pressedStripTile.clear();
             pressedStripExpandable = false;
             if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty()) {
@@ -1852,6 +1997,7 @@ struct Host {
             // 切换活动已改为鼠标滚轮手势，拖拽手势 100% 专职「自由浮动」或「沿屏边拖拽吸附」（二者互斥、零冲突）
             if ((card.floating || card.dragToSideDock) && (dragging || std::hypot(horizontal,vertical)>6)) {
                 dragging = true;
+                pressedActionMenu = false;
                 pressedStripTile.clear();
                 pressedStripExpandable = false;
                 if (message==WM_MOUSEMOVE) {
@@ -1938,9 +2084,18 @@ struct Host {
         if (message!=WM_LBUTTONUP) return;
         auto pressed = frame.pressed;
         auto pressedAction = std::exchange(pressedPluginAction,std::wstring{});
+        const bool wasActionMenu = std::exchange(pressedActionMenu, false);
         frame.pressed = Control::none;
         ReleaseCapture();
         dirty = true;
+        if (wasActionMenu && pressed == Control::surface && hit == Control::surface &&
+            settings.tier == 2 && frame.height > 154 && card.card != Card::notice &&
+            single_pointer::hitExpandedIslandActionMenu(frame.width, music, xpos, ypos)) {
+            POINT anchor{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
+            ClientToScreen(window, &anchor);
+            islandActionMenu(window, anchor, false);
+            return;
+        }
         if (!pressedStripTile.empty()) {
             // 常驻长条按格点击：仅“可展开”格打开对应详情卡片；“仅翻页/纯展示”格不展开。
             std::wstring tileId = std::move(pressedStripTile);
@@ -2344,6 +2499,7 @@ struct Host {
                 host->pressedStripTile.clear();
                 host->pressedStripExpandable = false;
                 host->pressedPluginAction.clear();
+                host->pressedActionMenu = false;
                 host->frame.pressed = Control::none; host->dirty = true; return 0;
             }
         }
@@ -3702,6 +3858,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         self->dragging = false;
         host.snapPreviewTop = false;
         self->pressed = Control::none;
+        self->pressedActionMenu = false;
         host.dirty = true;
         return 0;
     case WM_LBUTTONDOWN:
@@ -3745,6 +3902,11 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             }
             SetCapture(hwnd);
             self->pressed = Control::surface;
+            self->pressedActionMenu = (card.card != Card::notice) &&
+                single_pointer::sideCapsuleActionBox(
+                    self->place.capsule.left, self->place.capsule.top,
+                    self->place.capsule.width, self->place.capsule.height,
+                    card.hasSatellite()).contains(x, y);
             self->dragDown = screenPt;
             self->dragStartYRatio = self->liveYRatio;
             RECT curWr{};
@@ -3765,6 +3927,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             if (message == WM_MOUSEMOVE) {
                 if (std::abs(dy) > 4.f || std::abs(screenPt.x - self->dragDown.x) > static_cast<int>(10.f * scale)) {
                     self->dragging = true;
+                    self->pressedActionMenu = false;
                     // 直接在 WM_MOUSEMOVE 里 1:1 移动原生窗口，画布内部零重排、零抽帧乱跑！
                     const double safePx = sidedock::kSafeMarginDp * scale;
                     const double capHPx = self->place.capsule.height * scale;
@@ -3798,6 +3961,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             }
             // WM_LBUTTONUP：仅当明确拖到屏幕顶边或对侧边时才切换形态，其余情况稳稳留在当前侧边
             bool wasDragging = self->dragging;
+            bool wasActionMenu = std::exchange(self->pressedActionMenu, false);
             self->dragging = false;
             double finalTopX = host.snapPreviewTopX;
             host.snapPreviewTop = false;
@@ -3813,6 +3977,12 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
                 } else {
                     host.settings.send(L"sideDockMoveY", {}, self->liveYRatio);
                 }
+            } else if (wasActionMenu && card.card != Card::notice &&
+                single_pointer::sideCapsuleActionBox(
+                    self->place.capsule.left, self->place.capsule.top,
+                    self->place.capsule.width, self->place.capsule.height,
+                    card.hasSatellite()).contains(x, y)) {
+                host.islandActionMenu(hwnd, screenPt, true);
             } else if (inCapsule) {
                 host.action(1);
             }
@@ -3835,6 +4005,10 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             SetCapture(hwnd);
             self->pressed = hit;
             self->pressedPluginAction = pluginActionKey(card,hit);
+            self->pressedActionMenu = inCard && hit == Control::surface && card.card != Card::notice &&
+                single_pointer::hitExpandedIslandActionMenu(
+                    self->place.card.width, card.card == Card::music,
+                    x - self->place.card.left, y - self->place.card.top);
             host.dirty = true;
         }
         if (self->hover != hit) {
@@ -3853,9 +4027,18 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         if (message != WM_LBUTTONUP) return 0;
         Control down = self->pressed;
         auto pressedAction = std::exchange(self->pressedPluginAction,std::wstring{});
+        const bool wasActionMenu = std::exchange(self->pressedActionMenu, false);
         self->pressed = Control::none;
         ReleaseCapture();
         host.dirty = true;
+        if (wasActionMenu && down == Control::surface && hit == Control::surface &&
+            inCard && card.card != Card::notice &&
+            single_pointer::hitExpandedIslandActionMenu(
+                self->place.card.width, card.card == Card::music,
+                x - self->place.card.left, y - self->place.card.top)) {
+            host.islandActionMenu(hwnd, screenPt, true);
+            return 0;
+        }
         if (down == Control::seek) {
             if (host.media) host.media->enqueue(down, *host.frame.live, host.frame.progress * host.frame.duration);
             SetEvent(host.settings.wake.value);
