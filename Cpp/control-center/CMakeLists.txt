@@ -34,6 +34,7 @@ add_library(control_center_core STATIC
   src/integrations_model.cpp
   src/multi_monitor_plugin_model.cpp
   src/productivity_model.cpp
+  src/calendar_sync_model.cpp
   src/system_model.cpp
   src/widget_catalog.cpp
   src/settings_store.cpp
@@ -114,7 +115,8 @@ if(BUILD_TESTING)
       async_bridge_test
       config_backup_test
       multi_monitor_plugin_test
-      productivity_model_test)
+      productivity_model_test
+      calendar_sync_model_test)
     add_executable(${test_name} "tests/${test_name}.cpp")
     target_link_libraries(${test_name} PRIVATE control_center_core)
     target_compile_definitions(${test_name} PRIVATE DOTISLE_REPO_ROOT="${DOTISLE_REPO_ROOT}")
@@ -127,5 +129,5 @@ if(BUILD_TESTING)
   endforeach()
   add_dependencies(controller_test render_cache_test async_bridge_test)
   add_dependencies(controller_test uia_tree_test)
-  add_dependencies(runtime_bridge_test config_backup_test multi_monitor_plugin_test productivity_model_test)
+  add_dependencies(runtime_bridge_test config_backup_test multi_monitor_plugin_test productivity_model_test calendar_sync_model_test)
 endif()

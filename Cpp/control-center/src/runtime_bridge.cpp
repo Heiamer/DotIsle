@@ -923,6 +923,31 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
             } else {
                 state_.systemStatusBanner = "未读收件箱状态已更新";
             }
+        } else if (command == "setCalendarConfig" || command == "addCalendarSource" ||
+                   command == "removeCalendarSource" || command == "setCalendarSourceEnabled" ||
+                   command == "syncCalendarNow" || command == "dismissCalendarReminder" ||
+                   command == "joinCalendarMeeting" || command == "getCalendarState") {
+            if (const auto* cal = resp.payload.find("calendarSync"); cal && cal->isObject()) {
+                state_.live.calendarSync = CalendarSyncLiveState::fromJson(*cal);
+                state_.store.settings().calendarSync =
+                    CalendarSyncSettings::fromJson(*cal, state_.store.settings().calendarSync);
+                state_.store.syncToRaw();
+            }
+            if (command == "setCalendarConfig") {
+                state_.systemStatusBanner = "日历与待办同步配置已同步至灵动岛";
+            } else if (command == "addCalendarSource") {
+                state_.systemStatusBanner = "已添加日历订阅源并触发同步";
+            } else if (command == "removeCalendarSource") {
+                state_.systemStatusBanner = "已移除日历订阅源";
+            } else if (command == "setCalendarSourceEnabled") {
+                state_.systemStatusBanner = "已更新日历订阅源启用状态";
+            } else if (command == "syncCalendarNow") {
+                state_.systemStatusBanner = "已触发外部日历立即同步";
+            } else if (command == "dismissCalendarReminder") {
+                state_.systemStatusBanner = "已忽略当前会前提醒";
+            } else if (command == "joinCalendarMeeting") {
+                state_.systemStatusBanner = "正在打开会议入会链接";
+            }
         }
         return;
     }
@@ -980,6 +1005,16 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
             state_.systemStatusBanner = "离线模式：灵动岛未运行，请启动灵动岛后执行中转架文件操作";
         } else if (command == "setUnreadInboxConfig") {
             persistOffline("离线模式：统一未读收件箱设置已原子保存至 settings.json");
+        } else if (command == "setCalendarConfig" || command == "addCalendarSource" ||
+                   command == "removeCalendarSource" || command == "setCalendarSourceEnabled") {
+            persistOffline("离线模式：日历与待办同步设置已原子保存至 settings.json");
+        } else if (command == "syncCalendarNow") {
+            state_.systemStatusBanner = "离线模式：灵动岛未运行，启动后将自动拉取外部日历订阅";
+        } else if (command == "dismissCalendarReminder") {
+            state_.live.calendarSync.activeReminder.reset();
+            state_.systemStatusBanner = "离线模式：已隐藏当前会前提醒";
+        } else if (command == "joinCalendarMeeting") {
+            state_.systemStatusBanner = "离线模式：请启动灵动岛后通过安全链接一键入会";
         } else if (command == "inboxMarkRead" || command == "inboxMarkSourceRead" || command == "inboxMarkAllRead" ||
                    command == "inboxClearRead" || command == "inboxClearAll") {
             state_.systemStatusBanner = "离线模式：已更新本地未读收件箱状态，灵动岛启动后将自动同步";

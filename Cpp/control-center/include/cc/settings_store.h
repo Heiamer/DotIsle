@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cc/calendar_sync_model.h"
 #include "cc/integrations_model.h"
 #include "cc/json.h"
 #include "cc/multi_monitor_plugin_model.h"
@@ -117,6 +118,9 @@ struct IslandSettings {
     ClipboardSettings clipboard{};
     FileShelfSettings fileShelf{};
     UnreadInboxSettings unreadInbox{};
+
+    // Step 7: External Calendar & Todo Sync (ICS / CalDAV)
+    CalendarSyncSettings calendarSync{};
 };
 
 class SettingsStore {
