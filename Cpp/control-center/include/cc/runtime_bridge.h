@@ -22,6 +22,10 @@ struct PlatformOps {
     std::function<std::optional<bool>()> readAutoStart;
     std::function<bool(std::string& outMessage)> launchUpdater;
     std::function<void()> onThemeChanged;
+    std::function<std::optional<std::filesystem::path>(const std::filesystem::path& defaultDir,
+                                                       const std::string& suggestedFilename)>
+        pickBackupSavePath;
+    std::function<std::optional<std::filesystem::path>(const std::filesystem::path& defaultDir)> pickBackupOpenPath;
 };
 
 using IpcSendFn = std::function<IpcResponse(std::string_view command, const JsonValue& value)>;
@@ -87,6 +91,8 @@ private:
     std::string lastPolledPayloadDump_;
 
     void applyThemeFromSettings(bool notifyPlatform);
+    void refreshBackupSummary();
+    void notifyCoreSettingsReloaded(std::string_view onlineMessage, std::string_view offlineMessage);
     void persistOffline(std::string_view contextNotice);
     bool refreshFromServer();
     void handleSettingChanged(std::string_view key, const JsonValue& value);

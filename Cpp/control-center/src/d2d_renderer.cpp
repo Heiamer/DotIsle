@@ -544,9 +544,18 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                 break;
             }
             case LayoutItemKind::HeroActionButton: {
-                if (item.active) drawSquircleGradient(r, item.radius, theme.accentGradient);
-                else drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
-                const Color fg = item.active ? theme.inkOnAccent : theme.inkPrimary;
+                if (item.danger && item.active)
+                    drawSquircleFilled(r, item.radius, Color::fromHex(0xDC2626));
+                else if (item.active)
+                    drawSquircleGradient(r, item.radius, theme.accentGradient);
+                else {
+                    drawSquircleFilled(r, item.radius, hovered ? theme.tileOffHoverBg : theme.tileOffBg);
+                    if (item.danger) drawSquircleStroke(r, item.radius, Color::fromHex(0xDC2626, 0.45f), 1.0f);
+                }
+                const Color fg = item.active
+                                     ? theme.inkOnAccent
+                                     : (item.danger ? Color::fromHex(0xDC2626)
+                                                    : (item.interactive ? theme.inkPrimary : theme.inkTertiary));
                 drawIcon(item.icon, r.x + 14.0f, r.y + (r.h - 15.0f) * 0.5f, 15.0f, fg);
                 drawText(item.title, Rect{r.x + 34.0f, r.y, r.w - 40.0f, r.h}, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fg);
                 break;

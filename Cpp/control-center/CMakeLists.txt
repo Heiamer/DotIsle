@@ -35,6 +35,7 @@ add_library(control_center_core STATIC
   src/system_model.cpp
   src/widget_catalog.cpp
   src/settings_store.cpp
+  src/config_backup.cpp
   src/ipc_client.cpp
   src/runtime_bridge.cpp
   src/theme.cpp
@@ -79,7 +80,8 @@ if(WIN32)
     shell32
     shcore
     ole32
-    advapi32)
+    advapi32
+    comdlg32)
   if(MSVC)
     target_compile_options(DotIsle.Center.Native PRIVATE /W4)
   endif()
@@ -98,7 +100,8 @@ if(BUILD_TESTING)
       appearance_model_test
       integrations_model_test
       system_model_test
-      runtime_bridge_test)
+      runtime_bridge_test
+      config_backup_test)
     add_executable(${test_name} "tests/${test_name}.cpp")
     target_link_libraries(${test_name} PRIVATE control_center_core)
     if(MSVC)

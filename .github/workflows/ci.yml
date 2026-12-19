@@ -73,7 +73,7 @@ jobs:
           $ccBld = Join-Path $env:RUNNER_TEMP 'cc-build'
           cmake -S $cc -B $ccBld -A x64
           if ($LASTEXITCODE -ne 0) { throw 'Control Center CMake configure failed' }
-          cmake --build $ccBld --config Release --target DotIsle.Center.Native control_center_preview squircle_test theme_test layout_test settings_store_test ipc_protocol_test controller_test widget_catalog_test appearance_model_test integrations_model_test system_model_test runtime_bridge_test
+          cmake --build $ccBld --config Release --target DotIsle.Center.Native control_center_preview squircle_test theme_test layout_test settings_store_test ipc_protocol_test controller_test widget_catalog_test appearance_model_test integrations_model_test system_model_test runtime_bridge_test config_backup_test
           if ($LASTEXITCODE -ne 0) { throw 'Control Center Release build failed' }
           ctest --test-dir $ccBld -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'Control Center CTest suite failed' }

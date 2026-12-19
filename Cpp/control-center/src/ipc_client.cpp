@@ -229,6 +229,10 @@ std::string encodeSynchronizeRequest() {
     return encodeV1Request("synchronize", JsonValue(nullptr));
 }
 
+std::string encodeReloadSettingsRequest() {
+    return encodeV1Request("reloadSettings", JsonValue(nullptr));
+}
+
 std::string encodeRenderRetryRequest() {
     return encodeV1Request("renderRetry", JsonValue(nullptr));
 }

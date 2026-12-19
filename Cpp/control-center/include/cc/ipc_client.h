@@ -137,6 +137,7 @@ struct IpcResponse {
 [[nodiscard]] std::string encodeToggleAutoStartRequest();
 [[nodiscard]] std::string encodeCollectLogsRequest();
 [[nodiscard]] std::string encodeSynchronizeRequest();
+[[nodiscard]] std::string encodeReloadSettingsRequest();
 [[nodiscard]] std::string encodeRenderRetryRequest();
 [[nodiscard]] std::string encodeResetAppearanceRequest();
 [[nodiscard]] std::string encodeResetSettingsColorsRequest();

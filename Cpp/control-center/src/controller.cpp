@@ -313,13 +313,34 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     if (item.id == "nav_overview") { state_.activePage = PageId::Overview; state_.scrollOffsetY = 0.0f; return true; }
     if (item.id == "nav_island_core" || item.id == "jump_island_core") {
         state_.activePage = PageId::IslandCore;
+        state_.confirmFactoryResetPending = false;
         state_.scrollOffsetY = 0.0f;
         return true;
     }
-    if (item.id == "nav_widgets") { state_.activePage = PageId::Widgets; state_.scrollOffsetY = 0.0f; return true; }
-    if (item.id == "nav_appearance") { state_.activePage = PageId::Appearance; state_.scrollOffsetY = 0.0f; return true; }
-    if (item.id == "nav_integrations") { state_.activePage = PageId::Integrations; state_.scrollOffsetY = 0.0f; return true; }
-    if (item.id == "nav_system") { state_.activePage = PageId::System; state_.scrollOffsetY = 0.0f; return true; }
+    if (item.id == "nav_widgets") {
+        state_.activePage = PageId::Widgets;
+        state_.confirmFactoryResetPending = false;
+        state_.scrollOffsetY = 0.0f;
+        return true;
+    }
+    if (item.id == "nav_appearance") {
+        state_.activePage = PageId::Appearance;
+        state_.confirmFactoryResetPending = false;
+        state_.scrollOffsetY = 0.0f;
+        return true;
+    }
+    if (item.id == "nav_integrations") {
+        state_.activePage = PageId::Integrations;
+        state_.confirmFactoryResetPending = false;
+        state_.scrollOffsetY = 0.0f;
+        return true;
+    }
+    if (item.id == "nav_system") {
+        state_.activePage = PageId::System;
+        state_.confirmFactoryResetPending = false;
+        state_.scrollOffsetY = 0.0f;
+        return true;
+    }
 
     // Theme switcher
     if (item.id == "theme_switcher") {
@@ -1338,6 +1359,49 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         return true;
     }
 
+    // Config Backup, Import/Export & Factory Reset (Step 4)
+    if (item.id == "btn_sys_backup_export") {
+        state_.confirmFactoryResetPending = false;
+        state_.backupStatusMessage = "正在导出配置备份…";
+        state_.systemStatusBanner = state_.backupStatusMessage;
+        emitSystemCommand("backupExport", JsonValue(nullptr));
+        return true;
+    }
+    if (item.id == "btn_sys_backup_import") {
+        state_.confirmFactoryResetPending = false;
+        state_.backupStatusMessage = "正在选择并导入配置备份…";
+        state_.systemStatusBanner = state_.backupStatusMessage;
+        emitSystemCommand("backupImport", JsonValue(nullptr));
+        return true;
+    }
+    if (item.id == "btn_sys_backup_restore_latest") {
+        state_.confirmFactoryResetPending = false;
+        if (state_.autoBackupCount <= 0) return false;
+        state_.backupStatusMessage = "正在恢复最近一次历史备份…";
+        state_.systemStatusBanner = state_.backupStatusMessage;
+        emitSystemCommand("backupRestoreLatest", JsonValue(nullptr));
+        return true;
+    }
+    if (item.id == "btn_sys_factory_reset") {
+        if (!state_.confirmFactoryResetPending) {
+            state_.confirmFactoryResetPending = true;
+            state_.backupStatusMessage = "二次确认：再次点击「确认恢复默认？」将重置全部配置（重置前自动生成保护备份）";
+            state_.systemStatusBanner = state_.backupStatusMessage;
+            return true;
+        }
+        state_.confirmFactoryResetPending = false;
+        state_.backupStatusMessage = "正在生成保护备份并恢复出厂默认配置…";
+        state_.systemStatusBanner = state_.backupStatusMessage;
+        emitSystemCommand("backupResetDefaults", JsonValue(nullptr));
+        return true;
+    }
+    if (item.id == "btn_sys_factory_reset_cancel") {
+        state_.confirmFactoryResetPending = false;
+        state_.backupStatusMessage = "已取消恢复默认操作";
+        state_.systemStatusBanner = state_.backupStatusMessage;
+        return true;
+    }
+
     // Global Hotkeys: reset defaults, cancel recording, clear single slot, click row to record / cycle preset
     if (item.id == "btn_sys_hotkeys_reset") {
         state_.recordingHotkeyKey.clear();
@@ -1540,6 +1604,12 @@ bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
 }
 
 bool Controller::onKeyDown(KeyCode key) {
+    if (key == KeyCode::Escape && state_.confirmFactoryResetPending) {
+        state_.confirmFactoryResetPending = false;
+        state_.backupStatusMessage = "已取消恢复默认操作";
+        layoutDirty_ = true;
+        return true;
+    }
     if (key == KeyCode::Escape && !state_.recordingHotkeyKey.empty()) {
         state_.recordingHotkeyKey.clear();
         state_.hotkeyConflictMessage.clear();
