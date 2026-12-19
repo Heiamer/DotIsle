@@ -129,3 +129,7 @@ QQ 音乐的本机媒体订阅及消息解析移植自同一提交的 `src/BrimD
 ## QuotaView Windows 快捷问答（历史 MIT 版本）
 
 `Duoasa/QuotaView` 的 `v0.8.3-win.13`（提交 `7c163500afb7a75ce6fe48e54664abe83d038870`）。将 `Windows/windows/src/core/codex-desktop.cjs`、`codex-desktop-state.cjs` 中跟随会话和结构化问答的部分逻辑，以及 `Windows/webview2/native/CodexDesktopPipe.cs` 的连接校验移植到 Rust `agent_desktop.rs`。保留上游署名和 MIT 许可全文（`licenses/QuotaView-Windows-MIT.txt`）。圆环 UI 和图标由点屿原生绘制；没有引入 QuotaView 资源、运行时或现行 GPL-3.0-only 分支的实现。BrimDeck 部分仍按原 Apache-2.0 条目处理。
+
+## Meta Yoga（原生 C++23 控制中心 Flexbox 布局引擎）
+
+原生 C++23 控制中心（`Cpp/control-center`）集成了 Meta Yoga v3.2.1（`facebook/yoga`，`yogacore`），MIT 许可，Copyright (c) Meta Platforms, Inc. and affiliates。源码随附于 `Cpp/control-center/third_party/yoga/`，完整许可全文见 `licenses/Yoga-MIT.txt`。
