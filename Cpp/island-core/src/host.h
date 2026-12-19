@@ -69,6 +69,8 @@ struct Settings {
     std::atomic<unsigned> generation{}, tier{};
     std::atomic<bool> fullscreen{}, visible{}, playing{true};
     std::atomic<bool> locked{}, osdEnabled{true};
+    std::atomic<bool> alertAutoDismiss{true}, alertPaused{};
+    std::atomic<double> alertTimingMultiplier{1.0};
     std::atomic<std::shared_ptr<const MediaPolicy>> mediaPolicy;
     std::atomic<int> offset{};
     std::atomic<bool> alternate{}, liked{}, muted{};

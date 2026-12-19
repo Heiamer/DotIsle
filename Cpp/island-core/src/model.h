@@ -1,4 +1,5 @@
 #pragma once
+#include "a11y_policy.h"
 #include "store.h"
 #include "extensions.h"
 #include "system.h"
@@ -106,7 +107,7 @@ private:
     Tasks tasks;
     Extensions extensions;
     Text extensionFeedbackId, extensionFeedback;
-    ULONGLONG extensionFeedbackUntil = 0;
+    a11y::AlertTimer extensionFeedbackTimer;
     Object config, centerSettings{nullptr}, pendingAction{nullptr}, resume{nullptr};
     Array monitors;
     Text selected = L"music", preferred, error, pendingPage, noticeKind;
@@ -141,7 +142,9 @@ private:
     void advancePractice(View step);
     void stopPractice();
     double pendingId = 0, generation = 0;
-    ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0;
+    ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, nextReminder = 0;
+    a11y::AlertTimer noticeTimer;
+    a11y::TimingConfig timingConfig() const;
     void publish(bool animate = false);
     void applyClipboardPolicy();
     void saveClipboardPins();
