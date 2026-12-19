@@ -377,6 +377,10 @@ public:
             pRetVal->vt = VT_BOOL;
             pRetVal->boolVal = node->isOffscreen ? VARIANT_TRUE : VARIANT_FALSE;
             return S_OK;
+        case UIA_IsPasswordPropertyId:
+            pRetVal->vt = VT_BOOL;
+            pRetVal->boolVal = node->isPassword ? VARIANT_TRUE : VARIANT_FALSE;
+            return S_OK;
         case UIA_IsControlElementPropertyId:
         case UIA_IsContentElementPropertyId:
             pRetVal->vt = VT_BOOL;
@@ -482,7 +486,7 @@ public:
         if (!state || !state->isAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
         auto node = state->findNode(nodeId_);
         if (!node) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (node->role == UiaRole::Slider) {
+        if (node->role == UiaRole::Slider || node->role == UiaRole::Edit) {
             *pRetVal = node->isEnabled ? FALSE : TRUE;
         } else {
             *pRetVal = TRUE;

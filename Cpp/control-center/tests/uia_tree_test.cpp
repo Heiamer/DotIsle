@@ -267,6 +267,76 @@ void testGlobalStatusBannerRoleAndLiveSetting() {
     CC_CHECK((retryBtn->patterns & kUiaPatternInvoke) != 0);
 }
 
+void testTextInputRoleValueAndPasswordMasking() {
+    // 1. Plain text input (settings search on Overview page)
+    ControlCenterState searchState{};
+    searchState.activePage = PageId::Overview;
+    searchState.searchInput.value = "透明度";
+    searchState.searchInput.cursorByte = searchState.searchInput.value.size();
+    const ThemeTokens theme = makeTheme(searchState.themeMode);
+    const UiaTreeSnapshot searchSnap = buildUiaTreeSnapshot(computeLayout(searchState, theme), searchState);
+
+    const auto* searchNode = findUiaNodeById(searchSnap, "input_settings_search");
+    CC_CHECK(searchNode != nullptr);
+    CC_CHECK(searchNode->role == UiaRole::Edit);
+    CC_CHECK(uiaRoleName(searchNode->role) == "Edit");
+    CC_CHECK(searchNode->isEnabled);
+    CC_CHECK(searchNode->isFocusable);
+    CC_CHECK(!searchNode->isPassword);
+    CC_CHECK((searchNode->patterns & kUiaPatternValue) != 0);
+    CC_CHECK(!searchNode->name.empty());
+    CC_CHECK(searchNode->name != "透明度");
+    CC_CHECK(searchNode->value == "透明度");
+
+    // 2. Password/secret inputs on Integrations page must never expose plaintext
+    ControlCenterState credState{};
+    credState.activePage = PageId::Integrations;
+    const UiaTreeSnapshot emptyCredSnap = buildUiaTreeSnapshot(computeLayout(credState, theme), credState);
+
+    const auto* emptyKeyNode = findUiaNodeById(emptyCredSnap, "input_quota_source_key");
+    CC_CHECK(emptyKeyNode != nullptr);
+    CC_CHECK(emptyKeyNode->role == UiaRole::Edit);
+    CC_CHECK(emptyKeyNode->isPassword);
+    CC_CHECK(emptyKeyNode->value.empty());
+
+    const auto* emptyPwdNode = findUiaNodeById(emptyCredSnap, "input_imap_password");
+    CC_CHECK(emptyPwdNode != nullptr);
+    CC_CHECK(emptyPwdNode->role == UiaRole::Edit);
+    CC_CHECK(emptyPwdNode->isPassword);
+    CC_CHECK(emptyPwdNode->value.empty());
+
+    const std::string apiSecret = "sk-live-secret-token-987654";
+    const std::string imapSecret = "imap-app-password-xyz789";
+    credState.customQuotaKeyInput.value = apiSecret;
+    credState.customQuotaKeyInput.cursorByte = apiSecret.size();
+    credState.imapPasswordInput.value = imapSecret;
+    credState.imapPasswordInput.cursorByte = imapSecret.size();
+
+    const UiaTreeSnapshot filledCredSnap = buildUiaTreeSnapshot(computeLayout(credState, theme), credState);
+
+    const auto* keyNode = findUiaNodeById(filledCredSnap, "input_quota_source_key");
+    CC_CHECK(keyNode != nullptr);
+    CC_CHECK(keyNode->role == UiaRole::Edit);
+    CC_CHECK(keyNode->isFocusable);
+    CC_CHECK(keyNode->isPassword);
+    CC_CHECK((keyNode->patterns & kUiaPatternValue) != 0);
+    CC_CHECK(keyNode->value == "••••••••");
+    CC_CHECK(keyNode->name.find(apiSecret) == std::string::npos);
+    CC_CHECK(keyNode->value.find(apiSecret) == std::string::npos);
+    CC_CHECK(keyNode->helpText.find(apiSecret) == std::string::npos);
+
+    const auto* pwdNode = findUiaNodeById(filledCredSnap, "input_imap_password");
+    CC_CHECK(pwdNode != nullptr);
+    CC_CHECK(pwdNode->role == UiaRole::Edit);
+    CC_CHECK(pwdNode->isFocusable);
+    CC_CHECK(pwdNode->isPassword);
+    CC_CHECK((pwdNode->patterns & kUiaPatternValue) != 0);
+    CC_CHECK(pwdNode->value == "••••••••");
+    CC_CHECK(pwdNode->name.find(imapSecret) == std::string::npos);
+    CC_CHECK(pwdNode->value.find(imapSecret) == std::string::npos);
+    CC_CHECK(pwdNode->helpText.find(imapSecret) == std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -275,6 +345,7 @@ int main() {
     testFocusLookupAndHitTesting();
     testLiveRegionDiffAndDeduplication();
     testGlobalStatusBannerRoleAndLiveSetting();
+    testTextInputRoleValueAndPasswordMasking();
     std::cout << "uia_tree_test: all checks passed\n";
     return 0;
 }
