@@ -2,6 +2,8 @@
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
 #include <windows.h>
+#include <winrt/Windows.UI.ViewManagement.h>
+#include "text_scale.h"
 #include "accessible_palette.h"
 #include <bcrypt.h>
 #include "updater_security.h"
@@ -42,6 +44,7 @@ constexpr float kCardW = 400.f;
 constexpr float kCardH = 196.f;
 constexpr float kCardR = 28.f;
 constexpr float kPi = 3.14159265358979323846f;
+constexpr UINT kMsgTextScaleChanged = WM_APP + 42;
 
 struct UiState {
     std::wstring title = L"正在准备更新";
@@ -57,28 +60,64 @@ struct AppCtx {
     UiState state;
     island::accessible::HighContrastPalette hc{};
     std::atomic<bool> quit{false};
+    std::atomic<bool> textScaleDirty{false};
     ULONGLONG startMs = 0;
     float dpiScale = 1.f;
+    float textScale = 1.f;
+    float winW = kWinW;
+    float winH = kWinH;
+    float cardW = kCardW;
+    float cardH = kCardH;
     HWND hwnd = nullptr;
     int winX = 0, winY = 0;
     UINT pxW = 448, pxH = 252;
 };
 
 LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* ctx = reinterpret_cast<AppCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
         return TRUE;
     }
-    if (msg == WM_SETTINGCHANGE || msg == WM_SYSCOLORCHANGE) {
-        if (auto* ctx = reinterpret_cast<AppCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA))) {
-            auto nextHc = island::accessible::queryHighContrast();
+    if (!ctx) return DefWindowProcW(hwnd, msg, wp, lp);
+    switch (msg) {
+    case WM_DPICHANGED: {
+        const UINT newDpi = HIWORD(wp);
+        if (newDpi >= 96) {
+            ctx->dpiScale = static_cast<float>(newDpi) / 96.f;
+        }
+        int pxW = static_cast<int>(std::lround(ctx->winW * ctx->dpiScale));
+        int pxH = static_cast<int>(std::lround(ctx->winH * ctx->dpiScale));
+        int x = ctx->winX, y = ctx->winY;
+        if (auto* rect = reinterpret_cast<const RECT*>(lp)) {
+            x = rect->left;
+            y = rect->top;
+        }
+        island::clampWindowToWorkArea(hwnd, x, y, pxW, pxH, 8);
+        ctx->winX = x;
+        ctx->winY = y;
+        ctx->pxW = static_cast<UINT>(pxW);
+        ctx->pxH = static_cast<UINT>(pxH);
+        SetWindowPos(hwnd, nullptr, x, y, pxW, pxH, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE: {
+        auto nextHc = island::accessible::queryHighContrast();
+        {
             std::scoped_lock lock(ctx->mu);
             ctx->hc = nextHc;
         }
+        ctx->textScaleDirty.store(true, std::memory_order_release);
         return 0;
     }
-    return DefWindowProcW(hwnd, msg, wp, lp);
+    case kMsgTextScaleChanged:
+        ctx->textScaleDirty.store(true, std::memory_order_release);
+        return 0;
+    default:
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
 }
 
 ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius) {
@@ -162,6 +201,87 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     }
     const auto pal = island::accessible::updaterTokens(hc);
     const float timeMs = static_cast<float>(GetTickCount64() - ctx.startMs);
+    const float ts = island::clampTextScale(ctx.textScale);
+
+    auto makeFmt = [&](float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT al = DWRITE_TEXT_ALIGNMENT_LEADING, bool wrap = false) {
+        ComPtr<IDWriteTextFormat> f;
+        dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz * ts, L"zh-CN", &f);
+        if (f) {
+            f->SetTextAlignment(al);
+            f->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+        return f;
+    };
+    auto fLabel = makeFmt(12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    auto fTitle = makeFmt(15.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    auto fSub = makeFmt(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    auto fRight = makeFmt(12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    auto fFoot = makeFmt(12.f, DWRITE_FONT_WEIGHT_NORMAL);
+    auto fFootR = makeFmt(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+    auto makeLayout = [&](IDWriteTextFormat* fmt, std::wstring_view text, float maxW, float maxH, DWRITE_TEXT_METRICS& tm) {
+        tm = {};
+        ComPtr<IDWriteTextLayout> layout;
+        if (fmt && !text.empty() && SUCCEEDED(dw->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), fmt, std::max(1.f, maxW), std::max(1.f, maxH), &layout))) {
+            layout->GetMetrics(&tm);
+        }
+        return layout;
+    };
+
+    const RECT wa = island::currentMonitorWorkArea(ctx.hwnd);
+    const float maxWorkW = std::max(320.f, static_cast<float>(wa.right - wa.left) / std::max(1.f, ctx.dpiScale) - 16.f);
+    const float maxWorkH = std::max(220.f, static_cast<float>(wa.bottom - wa.top) / std::max(1.f, ctx.dpiScale) - 16.f);
+    const float cardW = std::clamp(kCardW * (1.f + (ts - 1.f) * 0.45f), 280.f, std::max(280.f, maxWorkW - kCardX * 2.f));
+    const float pad = 24.f;
+    const float tile = 44.f;
+    const float textRelX = pad + tile + 14.f;
+    const float rightRelX = cardW - pad;
+
+    static constexpr std::wstring_view kHdr = L"软件更新";
+    static constexpr std::wstring_view kSvc = L"点屿更新服务";
+    std::wstring_view hint = s.failed ? L"原程序已保留" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
+
+    DWRITE_TEXT_METRICS mVal{}, mHdr{}, mTitle{}, mSub{}, mFootL{}, mFootR{};
+    const float valReserve = s.value.empty() ? 0.f : (72.f * ts);
+    auto lVal = makeLayout(fRight.Get(), s.value, std::max(40.f, valReserve), 60.f, mVal);
+    const float hdrW = std::max(80.f, rightRelX - textRelX - (s.value.empty() ? 0.f : (std::ceil(mVal.widthIncludingTrailingWhitespace) + 12.f)));
+    auto lHdr = makeLayout(fLabel.Get(), kHdr, hdrW, 60.f, mHdr);
+    const float titleW = std::max(80.f, rightRelX - textRelX - (s.progress >= 1.f ? 40.f : 0.f));
+    auto lTitle = makeLayout(fTitle.Get(), s.title, titleW, 120.f, mTitle);
+    const float subW = std::max(80.f, rightRelX - textRelX);
+    auto lSub = makeLayout(fSub.Get(), s.subtitle, subW, 160.f, mSub);
+    const float footAvailW = std::max(80.f, (cardW - pad * 2.f) * 0.5f - 6.f);
+    auto lFootL = makeLayout(fFoot.Get(), kSvc, footAvailW, 60.f, mFootL);
+    auto lFootR = makeLayout(fFootR.Get(), hint, footAvailW, 60.f, mFootR);
+
+    const float hdrH = std::max(17.f, std::ceil(mHdr.height));
+    const float titleH = std::max(22.f, std::ceil(mTitle.height));
+    const float subH = std::max(20.f, std::ceil(mSub.height));
+    const float footH = std::max({20.f, std::ceil(mFootL.height), std::ceil(mFootR.height)});
+    const float textBlockBottom = 20.f + hdrH + 2.f + titleH + 6.f + subH;
+    const float barRelY = std::max(kCardH - 64.f, std::max(20.f + tile + 14.f, textBlockBottom + 16.f));
+    const float footRelY = barRelY + 26.f;
+    const float cardH = std::clamp(std::max(kCardH, footRelY + footH + 14.f), kCardH, std::max(kCardH, maxWorkH - kCardY * 2.f - 8.f));
+    const float winW = cardW + kCardX * 2.f;
+    const float winH = cardH + kCardY * 2.f + 8.f;
+
+    int nextPxW = static_cast<int>(std::lround(winW * ctx.dpiScale));
+    int nextPxH = static_cast<int>(std::lround(winH * ctx.dpiScale));
+    int nextX = wa.left + ((wa.right - wa.left) - nextPxW) / 2;
+    int nextY = wa.top - static_cast<int>(std::lround(12.f * ctx.dpiScale));
+    island::clampWindowToWorkArea(ctx.hwnd, nextX, nextY, nextPxW, nextPxH, 0);
+    if (nextY < wa.top - static_cast<int>(std::lround(12.f * ctx.dpiScale))) {
+        nextY = wa.top;
+    }
+    ctx.winW = static_cast<float>(nextPxW) / std::max(1.f, ctx.dpiScale);
+    ctx.winH = static_cast<float>(nextPxH) / std::max(1.f, ctx.dpiScale);
+    ctx.cardW = cardW;
+    ctx.cardH = cardH;
+    ctx.winX = nextX;
+    ctx.winY = nextY;
+    ctx.pxW = static_cast<UINT>(nextPxW);
+    ctx.pxH = static_cast<UINT>(nextPxH);
+
     ComPtr<IWICBitmap> bmp;
     if (FAILED(wic->CreateBitmap(ctx.pxW, ctx.pxH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bmp))) return;
     auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -173,26 +293,11 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
 
     ComPtr<ID2D1SolidColorBrush> brush;
     rt->CreateSolidColorBrush(D2D1::ColorF(0xffffffu, 1.f), &brush);
-    auto makeFmt = [&](float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT al = DWRITE_TEXT_ALIGNMENT_LEADING, bool wrap = false) {
-        ComPtr<IDWriteTextFormat> f;
-        dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"zh-CN", &f);
-        if (f) {
-            f->SetTextAlignment(al);
-            f->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
-        }
-        return f;
-    };
-    auto fLabel = makeFmt(12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    auto fTitle = makeFmt(15.f, DWRITE_FONT_WEIGHT_BOLD);
-    auto fSub = makeFmt(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
-    auto fRight = makeFmt(12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING);
-    auto fFoot = makeFmt(12.f, DWRITE_FONT_WEIGHT_NORMAL);
-    auto fFootR = makeFmt(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
     rt->BeginDraw();
     rt->Clear(D2D1::ColorF(0, 0.f));
 
-    const D2D1_RECT_F card{kCardX, kCardY, kCardX + kCardW, kCardY + kCardH};
+    const D2D1_RECT_F card{kCardX, kCardY, kCardX + cardW, kCardY + cardH};
     auto squircle = makeSquircle(d2d, card, kCardR);
 
     if (pal.highContrast) {
@@ -233,8 +338,7 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     }
 
     // 左侧 44x44 圆角 14px 中性玻璃图标座 + 灵动岛胶囊微标
-    const float pad = 24.f;
-    const float tx = card.left + pad, ty = card.top + 20.f, tile = 44.f;
+    const float tx = card.left + pad, ty = card.top + 20.f;
     brush->SetColor(D2D1::ColorF(pal.tileBg, pal.tileBgAlpha));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, ty, tx + tile, ty + tile), 14.f, 14.f), brush.Get());
     brush->SetColor(D2D1::ColorF(pal.tileBorder, pal.tileBorderAlpha));
@@ -242,25 +346,25 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     brush->SetColor(D2D1::ColorF(pal.tileGlyph, pal.highContrast ? 1.f : 0.96f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 10.f, ty + 16.f, tx + 34.f, ty + 28.f), 6.f, 6.f), brush.Get());
 
-    // 两级标题与副标题（完全对齐 Rust update_card.rs 像素坐标）
-    const float textX = tx + tile + 14.f;
+    // 两级标题与副标题（使用 DirectWrite 实测指标动态排版）
+    const float textX = card.left + textRelX;
     const float rightEdge = card.right - pad;
-    if (fLabel) {
+    if (lHdr) {
         brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
-        static constexpr std::wstring_view kHdr = L"软件更新";
-        rt->DrawText(kHdr.data(), static_cast<UINT32>(kHdr.size()), fLabel.Get(), D2D1::RectF(textX, ty + 1.f, rightEdge - 64.f, ty + 18.f), brush.Get());
+        rt->DrawTextLayout(D2D1::Point2F(textX, ty + 1.f), lHdr.Get(), brush.Get());
     }
-    if (fTitle) {
+    if (lTitle) {
         brush->SetColor(D2D1::ColorF(s.failed ? pal.titleError : pal.title, 1.f));
-        rt->DrawText(s.title.data(), static_cast<UINT32>(s.title.size()), fTitle.Get(), D2D1::RectF(textX, ty + 18.f, rightEdge - 40.f, ty + 40.f), brush.Get());
+        rt->DrawTextLayout(D2D1::Point2F(textX, ty + hdrH + 2.f), lTitle.Get(), brush.Get());
     }
-    if (fSub) {
+    if (lSub) {
         brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
-        rt->DrawText(s.subtitle.data(), static_cast<UINT32>(s.subtitle.size()), fSub.Get(), D2D1::RectF(textX, ty + 44.f, rightEdge, ty + 82.f), brush.Get());
+        rt->DrawTextLayout(D2D1::Point2F(textX, ty + hdrH + 2.f + titleH + 6.f), lSub.Get(), brush.Get());
     }
-    if (!s.value.empty() && fRight) {
+    if (lVal) {
         brush->SetColor(D2D1::ColorF(pal.title, 1.f));
-        rt->DrawText(s.value.data(), static_cast<UINT32>(s.value.size()), fRight.Get(), D2D1::RectF(rightEdge - 72.f, ty + 2.f, rightEdge, ty + 20.f), brush.Get());
+        const float valW = std::max(40.f, valReserve);
+        rt->DrawTextLayout(D2D1::Point2F(rightEdge - valW, ty + 2.f), lVal.Get(), brush.Get());
     }
     if (s.progress >= 1.f) {
         float cx = rightEdge - 14.f, cy = ty + tile * 0.5f;
@@ -273,8 +377,8 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
 
     // 纯白光学彗星进度条（仿 Rust update_card.rs comet_progress）
     const float barX = card.left + pad;
-    const float barY = card.bottom - 64.f;
-    const float barW = kCardW - pad * 2.f;
+    const float barY = card.top + barRelY;
+    const float barW = cardW - pad * 2.f;
     const float barH = 4.f;
     brush->SetColor(D2D1::ColorF(pal.trackUnfilled, pal.trackUnfilledAlpha));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + barW, barY + barH), 2.f, 2.f), brush.Get());
@@ -312,15 +416,14 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     }
 
     // 底部状态栏
-    if (fFoot) {
+    const float footY = card.top + footRelY;
+    if (lFootL) {
         brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
-        static constexpr std::wstring_view kSvc = L"点屿更新服务";
-        rt->DrawText(kSvc.data(), static_cast<UINT32>(kSvc.size()), fFoot.Get(), D2D1::RectF(barX, card.bottom - 34.f, barX + 160.f, card.bottom - 14.f), brush.Get());
+        rt->DrawTextLayout(D2D1::Point2F(barX, footY), lFootL.Get(), brush.Get());
     }
-    if (fFootR) {
+    if (lFootR) {
         brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
-        std::wstring_view hint = s.failed ? L"原程序已保留" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
-        rt->DrawText(hint.data(), static_cast<UINT32>(hint.size()), fFootR.Get(), D2D1::RectF(rightEdge - 180.f, card.bottom - 34.f, rightEdge, card.bottom - 14.f), brush.Get());
+        rt->DrawTextLayout(D2D1::Point2F(rightEdge - footAvailW, footY), lFootR.Get(), brush.Get());
     }
 
     // 卡片 1px 外缘微光学边
@@ -967,6 +1070,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ctx.hc = island::accessible::queryHighContrast();
     ctx.startMs = GetTickCount64();
     ctx.dpiScale = std::max(1.f, static_cast<float>(GetDpiForSystem()) / 96.f);
+    ctx.textScale = island::querySystemTextScale();
     ctx.pxW = static_cast<UINT>(std::lround(kWinW * ctx.dpiScale));
     ctx.pxH = static_cast<UINT>(std::lround(kWinH * ctx.dpiScale));
     RECT wa{};
@@ -989,6 +1093,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         CoUninitialize();
         return 1;
     }
+    if (UINT wdpi = GetDpiForWindow(ctx.hwnd); wdpi >= 96) {
+        ctx.dpiScale = static_cast<float>(wdpi) / 96.f;
+    }
+    island::TextScaleSubscription textScaleSub;
+    ctx.textScale = textScaleSub.start(ctx.hwnd, kMsgTextScaleChanged);
 
     auto setUi = [&](std::wstring title, std::wstring sub, std::wstring val, float prog, bool failed = false) {
         std::scoped_lock lock(ctx.mu);
@@ -1162,6 +1271,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if (ctx.textScaleDirty.exchange(false, std::memory_order_acq_rel)) {
+            ctx.textScale = textScaleSub.current();
+        }
         if (wic && d2d && dw) {
             renderFrame(wic.Get(), d2d.Get(), dw.Get(), ctx, pixels);
             if (!pixels.empty()) presentLayered(ctx.hwnd, ctx.winX, ctx.winY, ctx.pxW, ctx.pxH, pixels);
@@ -1169,6 +1281,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         Sleep(16);
     }
 
+    textScaleSub.stop();
     if (worker.joinable()) worker.join();
     dw.Reset();
     d2d.Reset();

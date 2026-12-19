@@ -68,6 +68,7 @@ struct Frame {
     bool edgePeekHovered = false;
     bool shelfDragHover = false;
     int shelfHoverChip = -1;
+    float textScale = 1.f;
     bool highContrast = false;
     uint32_t highContrastEpoch = 0;
     Control hover = Control::none, pressed = Control::none;
