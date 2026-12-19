@@ -36,46 +36,68 @@ int main() {
         CC_CHECK(std::abs(clamped.br - 18.0f) < 0.001f);
     }
 
-    // 2. Checkmark Switch geometry (ON: 24px thumb + checkmark; OFF: 16px thumb, no checkmark)
+    // 2. COUI 17 CouiSwitch geometry (44x24px track, 18px pure white thumb, zero checkmark/halo)
     {
         const Rect row{100.0f, 200.0f, 360.0f, 52.0f};
-        const auto onGeo = computeCheckmarkSwitchGeometry(row, true, false);
-        const auto offGeo = computeCheckmarkSwitchGeometry(row, false, false);
-        const auto offHoverGeo = computeCheckmarkSwitchGeometry(row, false, true);
+        const auto onGeo = computeCouiSwitchGeometry(row, true, false);
+        const auto offGeo = computeCouiSwitchGeometry(row, false, false);
+        const auto offHoverGeo = computeCouiSwitchGeometry(row, false, true);
 
-        CC_CHECK(std::abs(onGeo.track.w - 52.0f) < 0.5f);
-        CC_CHECK(std::abs(onGeo.track.h - 32.0f) < 0.5f);
-        CC_CHECK(onGeo.drawCheckmark);
-        CC_CHECK(onGeo.thumbRadius > offGeo.thumbRadius);
-        CC_CHECK(onGeo.thumbCenterX > offGeo.thumbCenterX);
-        CC_CHECK(onGeo.checkmarkRect.w > 0.0f && onGeo.checkmarkRect.h > 0.0f);
-
+        CC_CHECK(std::abs(onGeo.track.w - 44.0f) < 0.01f);
+        CC_CHECK(std::abs(onGeo.track.h - 24.0f) < 0.01f);
+        CC_CHECK(std::abs(onGeo.trackRadius - 12.0f) < 0.01f);
+        CC_CHECK(std::abs(onGeo.thumbRadius - 9.0f) < 0.01f);
+        CC_CHECK(std::abs(offGeo.thumbRadius - 9.0f) < 0.01f);
+        CC_CHECK(!onGeo.drawCheckmark);
         CC_CHECK(!offGeo.drawCheckmark);
-        CC_CHECK(offHoverGeo.thumbRadius > offGeo.thumbRadius);
+        CC_CHECK(onGeo.thumbCenterX > offGeo.thumbCenterX);
+        CC_CHECK(std::abs(offHoverGeo.thumbRadius - offGeo.thumbRadius) < 0.01f);
     }
 
-    // 3. Expressive Slider geometry (16px track, vertical narrow pill handle, stop indicator, value badge)
+    // 3. COUI 17 COUISeekBar geometry (18px thick capsule track, continuous fill, 13.6px embedded thumb)
     {
         const Rect slider{40.0f, 100.0f, 320.0f, 58.0f};
-        const auto mid = computeExpressiveSliderGeometry(slider, 50.0f, 0.0f, 100.0f);
-        CC_CHECK(std::abs(mid.trackRect.h - 16.0f) < 0.001f);
-        CC_CHECK(std::abs(mid.handleRect.w - 4.0f) < 0.001f);
-        CC_CHECK(mid.handleRect.h > mid.trackRect.h);
+        const auto mid = computeCouiSeekBarGeometry(slider, 50.0f, 0.0f, 100.0f);
+        CC_CHECK(std::abs(mid.trackRect.h - 18.0f) < 0.001f);
+        CC_CHECK(std::abs(mid.trackRadius - 9.0f) < 0.001f);
+        CC_CHECK(std::abs(mid.thumbRadius - 6.8f) < 0.01f);
         CC_CHECK(mid.hasActiveFill);
-        CC_CHECK(mid.hasInactiveTrack);
-        CC_CHECK(mid.showStopIndicator);
-        CC_CHECK(mid.activeFillRect.right() < mid.handleRect.x);
-        CC_CHECK(mid.inactiveTrackRect.x > mid.handleRect.right());
+        CC_CHECK(mid.activeFillRect.h == mid.trackRect.h);
+        CC_CHECK(mid.activeFillRect.w >= mid.trackRect.h);
+        CC_CHECK(mid.thumbCenterX >= mid.trackRect.x + mid.trackRadius);
+        CC_CHECK(mid.thumbCenterX <= mid.trackRect.right() - mid.trackRadius);
+        CC_CHECK(!mid.showStopIndicator);
         CC_CHECK(mid.valueBadge.w >= 40.0f && mid.valueBadge.h >= 18.0f);
 
-        const auto full = computeExpressiveSliderGeometry(slider, 100.0f, 0.0f, 100.0f);
+        const auto full = computeCouiSeekBarGeometry(slider, 100.0f, 0.0f, 100.0f);
         CC_CHECK(full.hasActiveFill);
+        CC_CHECK(std::abs(full.activeFillRect.w - full.trackRect.w) < 0.01f);
         CC_CHECK(!full.showStopIndicator);
 
-        const auto zero = computeExpressiveSliderGeometry(slider, 0.0f, 0.0f, 100.0f);
-        CC_CHECK(!zero.hasActiveFill);
-        CC_CHECK(zero.hasInactiveTrack);
-        CC_CHECK(zero.showStopIndicator);
+        const auto zero = computeCouiSeekBarGeometry(slider, 0.0f, 0.0f, 100.0f);
+        CC_CHECK(zero.hasActiveFill);
+        CC_CHECK(std::abs(zero.activeFillRect.w - zero.trackRect.h) < 0.01f);
+        CC_CHECK(!zero.showStopIndicator);
+    }
+
+    // 3b. COUI 17 16px-inset 1px divider & clean press overlay (zero Material Ripple)
+    {
+        CC_CHECK(!kEnableMaterialRipple);
+        CC_CHECK(computeCouiPressOverlayAlpha(ThemeMode::Light, false) == 0.0f);
+        CC_CHECK(std::abs(computeCouiPressOverlayAlpha(ThemeMode::Light, true) - 0.06f) < 0.001f);
+        CC_CHECK(std::abs(computeCouiPressOverlayAlpha(ThemeMode::Dark, true) - 0.08f) < 0.001f);
+
+        const Rect row{20.0f, 100.0f, 400.0f, 54.0f};
+        const auto dFirst = computeCouiRowDivider(row, SegmentPosition::First, 16.0f);
+        const auto dMid = computeCouiRowDivider(row, SegmentPosition::Middle, 16.0f);
+        const auto dLast = computeCouiRowDivider(row, SegmentPosition::Last, 16.0f);
+        const auto dSingle = computeCouiRowDivider(row, SegmentPosition::Standalone, 16.0f);
+
+        CC_CHECK(dFirst.visible && dMid.visible);
+        CC_CHECK(!dLast.visible && !dSingle.visible);
+        CC_CHECK(std::abs(dFirst.x1 - (row.x + 16.0f)) < 0.01f);
+        CC_CHECK(std::abs(dFirst.x2 - (row.right() - 16.0f)) < 0.01f);
+        CC_CHECK(std::abs(dFirst.thickness - 1.0f) < 0.01f);
     }
 
     // 4. Connected Button Group geometry & hit-testing
@@ -201,13 +223,32 @@ int main() {
         CC_CHECK(splitNode != nullptr && splitNode->role == UiaRole::Button);
         CC_CHECK(ringNode != nullptr && ringNode->role == UiaRole::StatusBar);
 
-        // SVG renderer must render SplitButton & CircularProgressRing cleanly with tabular-nums CSS
+        // SVG renderer must render SplitButton & CircularProgressRing cleanly with tabular-nums CSS and zero COUI-banned shadows/specular
         const std::string svg = renderControlCenterSvg(st, synthetic, makeTheme(ThemeMode::Light));
         CC_CHECK(svg.find("font-variant-numeric: tabular-nums") != std::string::npos);
         CC_CHECK(svg.find("class=\"tnum\"") != std::string::npos);
         CC_CHECK(svg.find("stroke-linecap=\"round\"") != std::string::npos);
         CC_CHECK(svg.find("Export") != std::string::npos);
         CC_CHECK(svg.find("72%") != std::string::npos);
+        CC_CHECK(svg.find("cardShadow") == std::string::npos);
+        CC_CHECK(svg.find("accentShadow") == std::string::npos);
+        CC_CHECK(svg.find("specularStroke") == std::string::npos);
+        CC_CHECK(svg.find("ambientTL") == std::string::npos);
+
+        // 40px full-pill search capsule in layout
+        st.activePage = PageId::Island;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 900.0f;
+        const auto searchLayout = computeLayout(st, makeTheme(ThemeMode::Light));
+        bool foundSearch = false;
+        for (const auto& it : searchLayout.items) {
+            if (it.id == "input_settings_search") {
+                foundSearch = true;
+                CC_CHECK(std::abs(it.rect.h - 40.0f) < 0.01f);
+                CC_CHECK(it.radius >= 999.0f);
+            }
+        }
+        CC_CHECK(foundSearch);
     }
 
     std::cout << "m3e_primitives_test PASSED\n";

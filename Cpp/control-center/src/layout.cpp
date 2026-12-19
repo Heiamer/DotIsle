@@ -206,14 +206,15 @@ void buildCompactTopNav(YogaBuilder& yb, YGNodeRef navBar, const ControlCenterSt
         YGNodeStyleSetFlexShrink(seg, 0.0f);
     }
 
-    // Compact Ctrl+K settings search input
+    // Compact Ctrl+K COUI 17 full-pill search capsule (40px height)
     {
         LayoutItem search = makeTextInputItem("input_settings_search", state.searchInput,
                                               tr(locale, "cc.search.placeholder_shortcut", "搜索设置… (Ctrl+K)"),
                                               IconId::Search, false, false);
+        search.radius = theme.radii.searchPill;
         YGNodeRef n = yb.addBoundChild(navBar, std::move(search));
         YGNodeStyleSetWidthPercent(n, 100.0f);
-        YGNodeStyleSetHeight(n, 34.0f);
+        YGNodeStyleSetHeight(n, 40.0f);
     }
 
     auto addNavToRow = [&](YGNodeRef row, std::string id, PageId page, std::string title, IconId icon) {
@@ -287,13 +288,14 @@ void buildNavRail(YogaBuilder& yb, YGNodeRef navRail, const ControlCenterState& 
         YGNodeStyleSetMargin(n, YGEdgeBottom, 6.0f);
     }
 
-    // Ctrl+K Realtime Settings Search Box (16px radius)
+    // Ctrl+K Realtime Settings Search Capsule (40px height, full-pill radius)
     {
         LayoutItem search = makeTextInputItem("input_settings_search", state.searchInput,
                                               tr(locale, "cc.search.placeholder_shortcut", "搜索设置… (Ctrl+K)"),
                                               IconId::Search, false, false);
+        search.radius = theme.radii.searchPill;
         YGNodeRef n = yb.addBoundChild(navRail, std::move(search));
-        YGNodeStyleSetHeight(n, 36.0f);
+        YGNodeStyleSetHeight(n, 40.0f);
         YGNodeStyleSetMargin(n, YGEdgeBottom, 6.0f);
     }
 

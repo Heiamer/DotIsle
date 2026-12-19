@@ -39,15 +39,17 @@ struct Gradient {
 };
 
 struct Radii {
-    float heroCard = 28.0f;
-    float bentoCard = 24.0f;
+    float heroCard = 24.0f;
+    float bentoCard = 20.0f;
     float brandCard = 20.0f;
     float cardPadding = 16.0f;
     float innerTile = 16.0f;
     float segmentedInnerCorner = 6.0f;
     float segmentedGap = 3.0f;
+    float dividerInset = 16.0f;
     float inputField = 16.0f;
-    float sliderTrack = 8.0f;
+    float searchPill = 9999.0f;
+    float sliderTrack = 9.0f;
     float fullPill = 9999.0f;
     float navPill = 9999.0f;
     float buttonPill = 9999.0f;
@@ -62,7 +64,7 @@ struct ThemeTokens {
     bool highContrast = false;
     Radii radii{};
 
-    // M3E Tonal Surface Hierarchy (Material 3 Expressive)
+    // ColorOS 17 (COUI) Inverted Surface Hierarchy
     Color surface;
     Color surfaceContainerLowest;
     Color surfaceContainerLow;
@@ -93,7 +95,7 @@ struct ThemeTokens {
     Color navPillHoverBg;
     Color navPillActiveText;
 
-    // Elevated Bento cards & sub-surfaces
+    // Grouping cards & sub-surfaces (Light: #FFFFFF zero shadow; Dark AMOLED: #1C1C1E + subtle 1px border)
     Color cardBg;
     Color cardElevatedBg;
     Color cardBorder;
@@ -101,6 +103,7 @@ struct ThemeTokens {
     Color cardSpecularTop;
     Color cardShadowNear;
     Color cardShadowFar;
+    Color pressOverlay;
 
     // Hero Island stage
     Color heroStageTop;
@@ -108,12 +111,14 @@ struct ThemeTokens {
     Color heroStageGlow;
     Color heroStageBorder;
 
-    // Tactile tiles & controls
+    // Tactile tiles & COUI 17 controls
     Color tileOffBg;
     Color tileOffHoverBg;
     Color tileOffBorder;
     Color tileIconBadgeOffBg;
     Color sliderTrackBg;
+    Color sliderFillBg;
+    Color switchTrackOn;
     Color switchTrackOff;
     Color switchThumb;
     Color segmentedBg;

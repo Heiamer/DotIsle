@@ -9,8 +9,49 @@
 namespace dotisle::cc {
 
 inline constexpr float kM3EPi = 3.14159265358979323846f;
+inline constexpr bool kEnableMaterialRipple = false;
+inline constexpr float kCouiSwitchWidth = 44.0f;
+inline constexpr float kCouiSwitchHeight = 24.0f;
+inline constexpr float kCouiSwitchThumbDiameter = 18.0f;
+inline constexpr float kCouiSeekBarTrackHeight = 18.0f;
+inline constexpr float kCouiSeekBarThumbDiameter = 13.6f;
+inline constexpr float kCouiDividerInset = 16.0f;
 
-// Per-corner radii for asymmetric M3E shapes (segmented list tiles, connected button groups, split buttons).
+// Clean COUI 17 press-state surface overlay opacity (strictly zero Material 3 ripple animation).
+[[nodiscard]] constexpr float computeCouiPressOverlayAlpha(ThemeMode mode, bool pressed,
+                                                           bool highContrast = false) noexcept {
+    if (!pressed) return 0.0f;
+    if (highContrast) {
+        return (mode == ThemeMode::Light) ? 0.12f : 0.16f;
+    }
+    return (mode == ThemeMode::Light) ? 0.06f : 0.08f;
+}
+
+// 1px horizontal divider inside multi-row COUI 17 grouping cards, inset 16px on both sides.
+// Never drawn above the first row or below the last / standalone row.
+struct CouiRowDividerGeometry {
+    bool visible = false;
+    float x1 = 0.0f;
+    float x2 = 0.0f;
+    float y = 0.0f;
+    float thickness = 1.0f;
+};
+
+[[nodiscard]] inline CouiRowDividerGeometry computeCouiRowDivider(const Rect& rowRect, SegmentPosition pos,
+                                                                  float inset = kCouiDividerInset) noexcept {
+    CouiRowDividerGeometry d{};
+    d.thickness = 1.0f;
+    if (pos == SegmentPosition::First || pos == SegmentPosition::Middle) {
+        const float clampedInset = std::max(0.0f, std::min(inset, rowRect.w * 0.45f));
+        d.visible = (rowRect.w > clampedInset * 2.0f + 1.0f);
+        d.x1 = rowRect.x + clampedInset;
+        d.x2 = rowRect.right() - clampedInset;
+        d.y = rowRect.bottom() - 0.5f;
+    }
+    return d;
+}
+
+// Per-corner radii for asymmetric shapes (connected button groups, split buttons).
 struct CornerRadii {
     float tl = 0.0f;
     float tr = 0.0f;
@@ -63,101 +104,111 @@ struct CornerRadii {
     return CornerRadii{innerR, innerR, innerR, innerR};
 }
 
-// Checkmark Switch (M3E 52x32 pill toggle with white circular thumb and checkmark when ON).
-struct CheckmarkSwitchGeometry {
+// Native ColorOS 17 CouiSwitch: 44x24px capsule track + 18px pure white circular thumb, no checkmark, no outer halo.
+struct CouiSwitchGeometry {
     Rect track{};
-    float trackRadius = 16.0f;
+    float trackRadius = 12.0f;
     float thumbCenterX = 0.0f;
     float thumbCenterY = 0.0f;
-    float thumbRadius = 8.0f;
+    float thumbRadius = 9.0f;
+    float progress = 0.0f;
     Rect checkmarkRect{};
     bool drawCheckmark = false;
 };
 
-[[nodiscard]] inline CheckmarkSwitchGeometry computeCheckmarkSwitchGeometry(const Rect& rowRect, bool checked,
-                                                                            bool hovered = false,
-                                                                            float rightMargin = 14.0f) noexcept {
-    CheckmarkSwitchGeometry g{};
-    const float swH = std::clamp(rowRect.h - 14.0f, 24.0f, 32.0f);
-    const float swW = std::round(swH * (52.0f / 32.0f));
+using CheckmarkSwitchGeometry = CouiSwitchGeometry;
+
+[[nodiscard]] inline CouiSwitchGeometry computeCouiSwitchGeometry(const Rect& rowRect, bool checked,
+                                                                  bool hovered = false, float rightMargin = 16.0f,
+                                                                  float animatedProgress = -1.0f) noexcept {
+    (void)hovered;
+    CouiSwitchGeometry g{};
+    constexpr float swW = kCouiSwitchWidth;
+    constexpr float swH = kCouiSwitchHeight;
     g.track = Rect{rowRect.right() - rightMargin - swW, rowRect.y + (rowRect.h - swH) * 0.5f, swW, swH};
     g.trackRadius = swH * 0.5f;
+    g.thumbRadius = kCouiSwitchThumbDiameter * 0.5f; // 9.0px radius = 18.0px diameter
     g.thumbCenterY = g.track.y + swH * 0.5f;
-    if (checked) {
-        g.thumbRadius = swH * (12.0f / 32.0f);
-        g.thumbCenterX = g.track.right() - swH * 0.5f;
-        const float iconSize = g.thumbRadius * 1.25f;
-        g.checkmarkRect = Rect{g.thumbCenterX - iconSize * 0.5f, g.thumbCenterY - iconSize * 0.5f, iconSize, iconSize};
-        g.drawCheckmark = true;
-    } else {
-        g.thumbRadius = swH * (hovered ? (9.5f / 32.0f) : (8.0f / 32.0f));
-        g.thumbCenterX = g.track.x + swH * 0.5f;
-        g.drawCheckmark = false;
-    }
+    g.progress = (animatedProgress >= 0.0f) ? std::clamp(animatedProgress, 0.0f, 1.0f) : (checked ? 1.0f : 0.0f);
+    const float offCenterX = g.track.x + g.trackRadius;
+    const float onCenterX = g.track.right() - g.trackRadius;
+    g.thumbCenterX = offCenterX + (onCenterX - offCenterX) * g.progress;
+    g.drawCheckmark = false;
     return g;
 }
 
-// M3E Expressive Slider: 16px thick rounded track, vertical narrow pill handle with 2px gap,
-// right-end stop indicator dot, and top-right capsule value badge.
-struct ExpressiveSliderGeometry {
+[[nodiscard]] inline CheckmarkSwitchGeometry computeCheckmarkSwitchGeometry(const Rect& rowRect, bool checked,
+                                                                            bool hovered = false,
+                                                                            float rightMargin = 16.0f) noexcept {
+    return computeCouiSwitchGeometry(rowRect, checked, hovered, rightMargin, -1.0f);
+}
+
+// Native ColorOS 17 COUISeekBar: 18px thick capsule track + continuous active fill + embedded 13.6px pure white thumb.
+struct CouiSeekBarGeometry {
     Rect headerRow{};
     Rect valueBadge{};
     Rect trackRect{};
+    float trackRadius = 9.0f;
     Rect activeFillRect{};
     Rect inactiveTrackRect{};
     Rect handleRect{};
+    float thumbCenterX = 0.0f;
+    float thumbCenterY = 0.0f;
+    float thumbRadius = 6.8f;
     float stopIndicatorX = 0.0f;
     float stopIndicatorY = 0.0f;
-    float stopIndicatorRadius = 2.0f;
-    bool hasActiveFill = false;
-    bool hasInactiveTrack = false;
+    float stopIndicatorRadius = 0.0f;
+    bool hasActiveFill = true;
+    bool hasInactiveTrack = true;
     bool showStopIndicator = false;
+    bool hasSplitGap = false;
     float norm = 0.0f;
 };
 
-[[nodiscard]] inline ExpressiveSliderGeometry computeExpressiveSliderGeometry(const Rect& itemRect, float value,
-                                                                              float minValue, float maxValue,
-                                                                              float valueBadgeWidth = 58.0f) noexcept {
-    ExpressiveSliderGeometry g{};
+using ExpressiveSliderGeometry = CouiSeekBarGeometry;
+
+[[nodiscard]] inline CouiSeekBarGeometry computeCouiSeekBarGeometry(const Rect& itemRect, float value, float minValue,
+                                                                    float maxValue,
+                                                                    float valueTextWidth = 64.0f) noexcept {
+    CouiSeekBarGeometry g{};
     const float span = std::max(1.0f, maxValue - minValue);
     g.norm = std::clamp((value - minValue) / span, 0.0f, 1.0f);
 
     const float headerH = std::max(18.0f, itemRect.h * 0.40f);
     g.headerRow = Rect{itemRect.x, itemRect.y, itemRect.w, headerH};
     const float badgeH = std::clamp(headerH, 18.0f, 22.0f);
-    const float badgeW = std::min(valueBadgeWidth, std::max(40.0f, itemRect.w * 0.34f));
+    const float badgeW = std::min(valueTextWidth, std::max(44.0f, itemRect.w * 0.34f));
     g.valueBadge = Rect{itemRect.right() - badgeW, itemRect.y + (headerH - badgeH) * 0.5f, badgeW, badgeH};
 
-    const float trackH = 16.0f;
+    constexpr float trackH = kCouiSeekBarTrackHeight;
+    g.trackRadius = trackH * 0.5f;
     const float lowerAreaTop = itemRect.y + headerH + 2.0f;
     const float lowerAreaH = std::max(trackH, itemRect.bottom() - lowerAreaTop);
     const float trackY = lowerAreaTop + (lowerAreaH - trackH) * 0.5f;
     g.trackRect = Rect{itemRect.x, trackY, itemRect.w, trackH};
 
-    const float handleW = 4.0f;
-    const float handleH = std::min(24.0f, lowerAreaH);
-    const float handleGap = 3.0f;
-    const float usableW = std::max(1.0f, itemRect.w - handleW);
-    const float handleX = itemRect.x + usableW * g.norm;
-    g.handleRect = Rect{handleX, trackY + (trackH - handleH) * 0.5f, handleW, handleH};
+    g.thumbRadius = kCouiSeekBarThumbDiameter * 0.5f; // 6.8px radius = 13.6px diameter
+    const float travel = std::max(0.0f, itemRect.w - trackH);
+    g.thumbCenterX = itemRect.x + g.trackRadius + travel * g.norm;
+    g.thumbCenterY = trackY + g.trackRadius;
+    g.handleRect = Rect{g.thumbCenterX - g.thumbRadius, g.thumbCenterY - g.thumbRadius, kCouiSeekBarThumbDiameter,
+                        kCouiSeekBarThumbDiameter};
 
-    const float activeEnd = handleX - handleGap;
-    if (activeEnd > itemRect.x + 2.0f) {
-        g.hasActiveFill = true;
-        g.activeFillRect = Rect{itemRect.x, trackY, activeEnd - itemRect.x, trackH};
-    }
-
-    const float inactiveStart = handleX + handleW + handleGap;
-    if (inactiveStart < itemRect.right() - 2.0f) {
-        g.hasInactiveTrack = true;
-        g.inactiveTrackRect = Rect{inactiveStart, trackY, itemRect.right() - inactiveStart, trackH};
-    }
-
-    g.stopIndicatorRadius = 2.0f;
-    g.stopIndicatorX = itemRect.right() - 6.0f;
-    g.stopIndicatorY = trackY + trackH * 0.5f;
-    g.showStopIndicator = g.hasInactiveTrack && (g.inactiveTrackRect.w >= 12.0f);
+    // Continuous capsule fill enclosing the embedded thumb (zero split gap, zero stop indicator dot)
+    const float fillW = std::clamp(trackH + travel * g.norm, trackH, itemRect.w);
+    g.hasActiveFill = true;
+    g.activeFillRect = Rect{itemRect.x, trackY, fillW, trackH};
+    g.hasInactiveTrack = (fillW < itemRect.w - 0.5f);
+    g.inactiveTrackRect = g.trackRect;
+    g.showStopIndicator = false;
+    g.hasSplitGap = false;
     return g;
+}
+
+[[nodiscard]] inline ExpressiveSliderGeometry computeExpressiveSliderGeometry(const Rect& itemRect, float value,
+                                                                              float minValue, float maxValue,
+                                                                              float valueBadgeWidth = 64.0f) noexcept {
+    return computeCouiSeekBarGeometry(itemRect, value, minValue, maxValue, valueBadgeWidth);
 }
 
 // Connected Button Group geometry & hit testing (outer full-pill, inner 6px corners, 3px gap).
