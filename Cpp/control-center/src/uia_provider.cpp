@@ -655,7 +655,7 @@ public:
         case UIA_HasKeyboardFocusPropertyId:
             pRetVal->vt = VT_BOOL;
             pRetVal->boolVal =
-                (hwnd_ && GetFocus() == hwnd_ && bundle.snapshot.focusedId.empty()) ? VARIANT_TRUE : VARIANT_FALSE;
+                (hwnd_ && ::GetFocus() == hwnd_ && bundle.snapshot.focusedId.empty()) ? VARIANT_TRUE : VARIANT_FALSE;
             return S_OK;
         case UIA_LiveSettingPropertyId:
             pRetVal->vt = VT_I4;
