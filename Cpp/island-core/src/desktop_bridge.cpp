@@ -1,4 +1,5 @@
 #include "widget_grid.h"
+#include "widget_target_security.h"
 #include "quota_logos.h"
 #include "store.h"
 #include "i18n.h"
@@ -3784,9 +3785,21 @@ void showWidgetMenu(WidgetWindow& widget, POINT cursor) {
         return sendWidgetCommand(L"widgetVolume", value);
     }
     if (choice == 24 || (choice >= 100 && choice <= 108)) {
-        if (choice >= 100) target = items.GetStringAt(choice - 100);
-        if (choice >= 24 && !target.starts_with(L"https://") && !Path(target).is_absolute()) return;
-        ShellExecuteW(widget.hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        const bool isAppFolderItem = (choice >= 100);
+        if (isAppFolderItem) {
+            const unsigned itemIdx = choice - 100;
+            if (!items || itemIdx >= items.Size()) return;
+            target = Text(items.GetStringAt(itemIdx));
+        }
+        const bool isFolderAction = (choice == 24 && kind != L"launcher");
+        const auto validated = isFolderAction ? island::widget_security::validateFolderTarget(target)
+                                              : island::widget_security::validateLauncherTarget(target);
+        if (validated.kind == island::widget_security::TargetActionKind::LocalDirectory) {
+            ShellExecuteW(widget.hwnd, L"explore", validated.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (!isFolderAction && (validated.kind == island::widget_security::TargetActionKind::LocalApp ||
+                                       validated.kind == island::widget_security::TargetActionKind::WebUrl)) {
+            ShellExecuteW(widget.hwnd, L"open", validated.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
         return;
     }
     if (choice == 60) {

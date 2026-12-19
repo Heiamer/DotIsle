@@ -566,6 +566,41 @@ int main() {
         CC_CHECK(imLive.imConversations[1].source == "discord");
     }
 
+    // 10. IPC state snapshot dataDirectory validation (reject UNC, device, relative, traversal, control chars)
+    {
+        IslandLiveSnapshot secLive{};
+        SettingsStore secStore{};
+        secLive.dataDirectory = R"(C:\Users\DotIsle\InitialData)";
+
+        const std::vector<std::string> badPaths = {
+            R"(\\attacker\share\data)",
+            "//attacker/share/data",
+            R"(\\?\UNC\attacker\share\data)",
+            R"(\\.\pipe\evil)",
+            R"(relative\dir)",
+            R"(C:\Users\..\Windows)",
+            std::string("C:\\Users\\bad\r\npath"),
+        };
+        for (const auto& bad : badPaths) {
+            JsonValue payload = JsonValue::object();
+            payload.set("success", true);
+            payload.set("dataDirectory", bad);
+            const auto line = stringifyJson(payload, false) + "\n";
+            const auto decodedResp = decodeV1Response(line);
+            CC_CHECK(decodedResp.success);
+            applyStateSnapshot(decodedResp.payload, secLive, secStore);
+            CC_CHECK(secLive.dataDirectory == R"(C:\Users\DotIsle\InitialData)");
+        }
+
+        JsonValue validPayload = JsonValue::object();
+        validPayload.set("success", true);
+        validPayload.set("dataDirectory", R"(D:\DotIsle\ValidatedData)");
+        const auto validResp = decodeV1Response(stringifyJson(validPayload, false) + "\n");
+        CC_CHECK(validResp.success);
+        applyStateSnapshot(validResp.payload, secLive, secStore);
+        CC_CHECK(secLive.dataDirectory == R"(D:\DotIsle\ValidatedData)");
+    }
+
     std::cout << "ipc_protocol_test PASSED\n";
     return 0;
 }

@@ -70,6 +70,71 @@ int main() {
         const fs::path plainApp = root / "plain_app";
         fs::create_directories(plainApp, ec);
         CC_CHECK(resolveDataDirectory(plainApp, {}, {}, root / "appdata") == root / "appdata" / "DotIsle" / "V3");
+
+        // Strict Windows local drive path validation
+        CC_CHECK(isSafeWindowsLocalDrivePath(R"(C:\Users\DotIsle\Data)"));
+        CC_CHECK(isSafeWindowsLocalDrivePath("D:/DotIsle/Data"));
+        CC_CHECK(!isSafeWindowsLocalDrivePath(""));
+        CC_CHECK(!isSafeWindowsLocalDrivePath(R"(\\attacker\share\data)"));
+        CC_CHECK(!isSafeWindowsLocalDrivePath("//attacker/share/data"));
+        CC_CHECK(!isSafeWindowsLocalDrivePath(R"(\\?\UNC\attacker\share\data)"));
+        CC_CHECK(!isSafeWindowsLocalDrivePath(R"(\\.\PhysicalDrive0)"));
+        CC_CHECK(!isSafeWindowsLocalDrivePath(R"(\\.\C:\Users\DotIsle)"));
+        CC_CHECK(!isSafeWindowsLocalDrivePath(R"(relative\data)"));
+        CC_CHECK(!isSafeWindowsLocalDrivePath("/tmp/posix_path"));
+        CC_CHECK(!isSafeWindowsLocalDrivePath(R"(C:\Users\..\Windows\System32)"));
+        CC_CHECK(!isSafeWindowsLocalDrivePath("C:/Users/../Windows"));
+        CC_CHECK(!isSafeWindowsLocalDrivePath(R"(C:\Users\DotIsle:stream)"));
+        CC_CHECK(!isSafeWindowsLocalDrivePath(std::string("C:\\Users\\bad\npath")));
+
+        // Malicious Installed.json dataDirectory values must fall back to default local data directory
+        const std::vector<std::string> badDataDirs = {
+            R"(\\attacker\share\data)",
+            "//attacker/share/data",
+            R"(\\?\UNC\attacker\share\data)",
+            R"(\\.\C:\Users\DotIsle)",
+            R"(relative\data)",
+            R"(C:\Users\..\Windows)",
+            std::string("C:\\Users\\bad\x01dir"),
+        };
+        for (const auto& bad : badDataDirs) {
+            JsonValue installed = JsonValue::object();
+            installed.set("dataDirectory", bad);
+            std::ofstream ofs(installedApp / "Installed.json", std::ios::binary | std::ios::trunc);
+            ofs << stringifyJson(installed);
+            ofs.close();
+            CC_CHECK(resolveDataDirectory(installedApp, {}, {}, root / "appdata") ==
+                     root / "appdata" / "DotIsle" / "V3");
+        }
+
+        // Oversized Installed.json (> kMaxInstalledJsonFileBytes) must be rejected and fall back safely
+        {
+            std::ofstream ofs(installedApp / "Installed.json", std::ios::binary | std::ios::trunc);
+            ofs << R"({"dataDirectory":"C:\\Users\\DotIsle\\Data","pad":")";
+            const std::string chunk(65536, 'B');
+            const std::size_t chunksNeeded = (kMaxInstalledJsonFileBytes / chunk.size()) + 2;
+            for (std::size_t i = 0; i < chunksNeeded; ++i) {
+                ofs.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+            }
+            ofs << "\"}";
+            ofs.close();
+            CC_CHECK(resolveDataDirectory(installedApp, {}, {}, root / "appdata") ==
+                     root / "appdata" / "DotIsle" / "V3");
+        }
+
+        // RuntimeBridge::activeDataDir() must reject unsafe live.dataDirectory and fall back to dataDir_
+        {
+            ControlCenterState badState{};
+            const fs::path fallbackDir = root / "fallback_local_data";
+            RuntimeBridge badBridge(badState, nullptr, fallbackDir);
+            for (const auto& bad : badDataDirs) {
+                badState.live.dataDirectory = bad;
+                CC_CHECK(badBridge.activeDataDir() == fallbackDir);
+            }
+            const std::string goodWinDir = R"(C:\Users\DotIsle\SafeData)";
+            badState.live.dataDirectory = goodWinDir;
+            CC_CHECK(badBridge.activeDataDir() == fs::path(goodWinDir));
+        }
     }
 
     // 2. resolveStartPageId & formatWin32HotkeyCombo (aligned with island-core Shortcut::parse)

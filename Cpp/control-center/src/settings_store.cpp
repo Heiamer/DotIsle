@@ -3,10 +3,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
-#include <sstream>
+#include <optional>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 
@@ -38,6 +45,29 @@ std::string readStrAllowEmpty(const JsonValue& obj, std::string_view key, std::s
         return v->asString();
     }
     return fallback;
+}
+
+std::optional<std::string> readSettingsFileBounded(const std::filesystem::path& path, std::size_t maxBytes) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) return std::nullopt;
+    const auto sz = std::filesystem::file_size(path, ec);
+    if (ec || sz > maxBytes) return std::nullopt;
+
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) return std::nullopt;
+
+    std::string content;
+    content.reserve(static_cast<std::size_t>(std::min<std::uintmax_t>(sz, maxBytes)));
+    char buf[8192];
+    while (ifs) {
+        ifs.read(buf, sizeof(buf));
+        const auto got = static_cast<std::size_t>(ifs.gcount());
+        if (got == 0) break;
+        if (content.size() + got > maxBytes) return std::nullopt;
+        content.append(buf, got);
+    }
+    if (ifs.bad()) return std::nullopt;
+    return content;
 }
 
 } // namespace
@@ -283,11 +313,9 @@ bool SettingsStore::loadFromJson(std::string_view jsonText) {
 }
 
 bool SettingsStore::loadFromFile(const std::filesystem::path& path) {
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs) return false;
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    return loadFromJson(ss.str());
+    auto content = readSettingsFileBounded(path, kMaxSettingsFileBytes);
+    if (!content) return false;
+    return loadFromJson(*content);
 }
 
 void SettingsStore::syncToRaw() {
