@@ -16,7 +16,7 @@ Keep these job names stable so they can be enforced as required branch-protectio
 
 ## 1. Python Unit Tests (`python-tests`)
 
-Requires Python 3.12 and `bsdtar` (on Debian/Ubuntu: `sudo apt-get update && sudo apt-get install -y --no-install-recommends libarchive-tools`; on Windows, `C:\Windows\System32\tar.exe` is used automatically). Without `bsdtar`, 7 tests in `tests/test_prebuilt_release.py` will skip.
+Requires Python 3.12 and `bsdtar` (on Debian/Ubuntu: `sudo apt-get update && sudo apt-get install -y --no-install-recommends libarchive-tools`; on Windows, `C:\Windows\System32\tar.exe` is used automatically).
 
 Run both suites from the repository root:
 
