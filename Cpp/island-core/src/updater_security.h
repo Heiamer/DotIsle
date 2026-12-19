@@ -61,8 +61,7 @@ inline constexpr std::array<PinnedPublicKey, 2> kPinnedManifestKeys{{
         },
     },
     {
-        "dotisle-ota-2026-next",
-        {}, // Inactive rollover slot until the next key rotation
+        "dotisle-ota-2026-next", {}, // Inactive rollover slot until the next key rotation
     },
 }};
 
@@ -263,19 +262,37 @@ inline bool decodeBase64Strict(std::string_view input, std::vector<uint8_t>& out
         const char c3 = input[i + 3];
         const int v0 = b64Val(c0);
         const int v1 = b64Val(c1);
-        if (v0 < 0 || v1 < 0) { out.clear(); return false; }
+        if (v0 < 0 || v1 < 0) {
+            out.clear();
+            return false;
+        }
 
         const bool p2 = (c2 == '=');
         const bool p3 = (c3 == '=');
-        if (p2 && !p3) { out.clear(); return false; }
-        if ((p2 || p3) && i + 4 != input.size()) { out.clear(); return false; }
+        if (p2 && !p3) {
+            out.clear();
+            return false;
+        }
+        if ((p2 || p3) && i + 4 != input.size()) {
+            out.clear();
+            return false;
+        }
 
         const int v2 = p2 ? 0 : b64Val(c2);
         const int v3 = p3 ? 0 : b64Val(c3);
-        if (v2 < 0 || v3 < 0) { out.clear(); return false; }
+        if (v2 < 0 || v3 < 0) {
+            out.clear();
+            return false;
+        }
 
-        if (p2 && (v1 & 0x0F) != 0) { out.clear(); return false; }
-        if (!p2 && p3 && (v2 & 0x03) != 0) { out.clear(); return false; }
+        if (p2 && (v1 & 0x0F) != 0) {
+            out.clear();
+            return false;
+        }
+        if (!p2 && p3 && (v2 & 0x03) != 0) {
+            out.clear();
+            return false;
+        }
 
         out.push_back(static_cast<uint8_t>((v0 << 2) | (v1 >> 4)));
         if (!p2) out.push_back(static_cast<uint8_t>(((v1 & 0x0F) << 4) | (v2 >> 2)));
@@ -321,10 +338,14 @@ inline bool parseDetachedSignature(std::string_view text, DetachedSignature& out
         if (eq == std::string_view::npos || eq == 0) return false;
         const std::string_view k = trimAscii(trimmed.substr(0, eq));
         const std::string_view v = trimAscii(trimmed.substr(eq + 1));
-        if (k == "alg") alg = std::string(v);
-        else if (k == "key") keyId = std::string(v);
-        else if (k == "sig") sigB64 = std::string(v);
-        else return false;
+        if (k == "alg")
+            alg = std::string(v);
+        else if (k == "key")
+            keyId = std::string(v);
+        else if (k == "sig")
+            sigB64 = std::string(v);
+        else
+            return false;
     }
 
     if (!sawHeader || alg != "ecdsa-p256-sha256" || keyId.empty() || sigB64.empty()) return false;
@@ -343,10 +364,9 @@ inline bool isPinnedKeyActive(const PinnedPublicKey& key) {
     return false;
 }
 
-inline std::vector<PinnedPublicKey> selectVerificationKeys(
-    std::string_view keyIdHint,
-    const std::array<PinnedPublicKey, 2>& pinned,
-    std::string_view testPubKeyHex = {}) {
+inline std::vector<PinnedPublicKey> selectVerificationKeys(std::string_view keyIdHint,
+                                                           const std::array<PinnedPublicKey, 2>& pinned,
+                                                           std::string_view testPubKeyHex = {}) {
     std::vector<PinnedPublicKey> selected;
     const std::string_view trimmedTest = trimAscii(testPubKeyHex);
     if (!trimmedTest.empty()) {
@@ -398,7 +418,8 @@ inline std::string extractShaForAssetUtf8(std::string_view manifest, std::string
 inline std::wstring asciiToWide(std::string_view ascii) {
     std::wstring out;
     out.reserve(ascii.size());
-    for (char c : ascii) out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
+    for (char c : ascii)
+        out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
     return out;
 }
 
@@ -423,10 +444,8 @@ inline void logRejectedUpdateUrl(std::wstring_view reason, std::wstring_view url
     OutputDebugStringW(msg.c_str());
 }
 
-inline bool verifyEcdsaP256Sha256Raw(
-    std::string_view message,
-    const std::array<uint8_t, 64>& rawSig,
-    const std::array<uint8_t, 64>& pubKeyXY) {
+inline bool verifyEcdsaP256Sha256Raw(std::string_view message, const std::array<uint8_t, 64>& rawSig,
+                                     const std::array<uint8_t, 64>& pubKeyXY) {
     // 1. Compute SHA-256 digest of message bytes.
     BCRYPT_ALG_HANDLE hashAlg = nullptr;
     BCRYPT_HASH_HANDLE hashHandle = nullptr;
@@ -434,13 +453,14 @@ inline bool verifyEcdsaP256Sha256Raw(
     bool hashed = false;
     if (BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&hashAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) {
         if (BCRYPT_SUCCESS(BCryptCreateHash(hashAlg, &hashHandle, nullptr, 0, nullptr, 0, 0))) {
-            const NTSTATUS hStatus = message.empty()
-                ? 0
-                : BCryptHashData(hashHandle,
-                                 reinterpret_cast<PUCHAR>(const_cast<char*>(message.data())),
-                                 static_cast<ULONG>(message.size()), 0);
+            const NTSTATUS hStatus =
+                message.empty()
+                    ? 0
+                    : BCryptHashData(hashHandle, reinterpret_cast<PUCHAR>(const_cast<char*>(message.data())),
+                                     static_cast<ULONG>(message.size()), 0);
             if (BCRYPT_SUCCESS(hStatus)) {
-                hashed = BCRYPT_SUCCESS(BCryptFinishHash(hashHandle, digest.data(), static_cast<ULONG>(digest.size()), 0));
+                hashed =
+                    BCRYPT_SUCCESS(BCryptFinishHash(hashHandle, digest.data(), static_cast<ULONG>(digest.size()), 0));
             }
             BCryptDestroyHash(hashHandle);
         }
@@ -459,15 +479,13 @@ inline bool verifyEcdsaP256Sha256Raw(
     BCRYPT_KEY_HANDLE keyHandle = nullptr;
     bool verified = false;
     if (BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&sigAlg, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0))) {
-        if (BCRYPT_SUCCESS(BCryptImportKeyPair(sigAlg, nullptr, BCRYPT_ECCPUBLIC_BLOB, &keyHandle,
-                                               keyBlob.data(), static_cast<ULONG>(keyBlob.size()), 0))) {
+        if (BCRYPT_SUCCESS(BCryptImportKeyPair(sigAlg, nullptr, BCRYPT_ECCPUBLIC_BLOB, &keyHandle, keyBlob.data(),
+                                               static_cast<ULONG>(keyBlob.size()), 0))) {
             std::array<BYTE, 64> sigCopy{};
             std::copy_n(rawSig.begin(), 64, sigCopy.begin());
-            verified = BCRYPT_SUCCESS(BCryptVerifySignature(
-                keyHandle, nullptr,
-                digest.data(), static_cast<ULONG>(digest.size()),
-                sigCopy.data(), static_cast<ULONG>(sigCopy.size()),
-                0));
+            verified = BCRYPT_SUCCESS(BCryptVerifySignature(keyHandle, nullptr, digest.data(),
+                                                            static_cast<ULONG>(digest.size()), sigCopy.data(),
+                                                            static_cast<ULONG>(sigCopy.size()), 0));
             BCryptDestroyKey(keyHandle);
         }
         BCryptCloseAlgorithmProvider(sigAlg, 0);
@@ -475,11 +493,9 @@ inline bool verifyEcdsaP256Sha256Raw(
     return verified;
 }
 
-inline bool verifyManifestSignature(
-    std::string_view manifest,
-    std::string_view sigText,
-    std::string_view testPubKeyHex = {},
-    const std::array<PinnedPublicKey, 2>& pinned = kPinnedManifestKeys) {
+inline bool verifyManifestSignature(std::string_view manifest, std::string_view sigText,
+                                    std::string_view testPubKeyHex = {},
+                                    const std::array<PinnedPublicKey, 2>& pinned = kPinnedManifestKeys) {
     DetachedSignature sig;
     if (!parseDetachedSignature(sigText, sig)) return false;
     const auto keys = selectVerificationKeys(sig.keyId, pinned, testPubKeyHex);
@@ -503,9 +519,7 @@ inline bool isAsciiDigit(wchar_t ch) noexcept {
 }
 
 inline bool isAsciiAlphaNum(wchar_t ch) noexcept {
-    return (ch >= L'0' && ch <= L'9') ||
-           (ch >= L'A' && ch <= L'Z') ||
-           (ch >= L'a' && ch <= L'z');
+    return (ch >= L'0' && ch <= L'9') || (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z');
 }
 
 // Strict semantic version allowlist shared by UpdaterService and DotIsle.Updater:
@@ -522,7 +536,8 @@ inline bool isValidVersionTag(std::wstring_view tag) noexcept {
             ++pos;
         }
         const std::size_t start = pos;
-        while (pos < tag.size() && isAsciiDigit(tag[pos])) ++pos;
+        while (pos < tag.size() && isAsciiDigit(tag[pos]))
+            ++pos;
         if (pos == start) return false;
     }
 
@@ -562,8 +577,7 @@ inline bool isDirectChildPath(const std::filesystem::path& baseDir, const std::f
     if (normBase.empty() || normCand.empty() || normCand == normBase) return false;
 
     const std::wstring name = normCand.filename().wstring();
-    if (name.empty() || name == L"." || name == L".." ||
-        name.find_first_of(L"/\\:") != std::wstring::npos) {
+    if (name.empty() || name == L"." || name == L".." || name.find_first_of(L"/\\:") != std::wstring::npos) {
         return false;
     }
 

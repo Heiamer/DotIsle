@@ -33,8 +33,8 @@ void testExponentialBackoffAndCircuitBreakerTrip() {
 
     const std::array<long long, 5> expectedMs{100, 250, 500, 1000, 2000};
     for (std::size_t i = 0; i < expectedMs.size(); ++i) {
-        const auto d = breaker.recordFailure(t0 + std::chrono::seconds(static_cast<long long>(i)),
-                                             "HRESULT 0x887A0005", 0x887A0005u);
+        const auto d = breaker.recordFailure(t0 + std::chrono::seconds(static_cast<long long>(i)), "HRESULT 0x887A0005",
+                                             0x887A0005u);
         expect(!d.tripped, "breaker should not trip before threshold");
         expect(!d.newlyTripped, "newlyTripped should be false before threshold");
         expect(d.failures == static_cast<unsigned>(i + 1), "failure count mismatch");
@@ -43,8 +43,7 @@ void testExponentialBackoffAndCircuitBreakerTrip() {
     }
 
     // 6th consecutive failure trips the breaker and disarms retries.
-    const auto tripped = breaker.recordFailure(t0 + std::chrono::seconds(6),
-                                               "HRESULT 0x887A0005", 0x887A0005u);
+    const auto tripped = breaker.recordFailure(t0 + std::chrono::seconds(6), "HRESULT 0x887A0005", 0x887A0005u);
     expect(tripped.tripped, "6th failure must trip breaker");
     expect(tripped.newlyTripped, "6th failure must mark newlyTripped");
     expect(tripped.retryDelay.count() == 0, "tripped breaker must disarm retry delay");
@@ -110,7 +109,8 @@ void testRotatingRenderLogPreservesAndCapsSize() {
     expect(logger.append("first crash HRESULT 0x887A0005"), "first append should succeed");
     expect(logger.append("second crash HRESULT 0x887A0006"), "second append should succeed");
     expect(logger.append("third crash HRESULT 0x887A0007 payload padding 1234567890"), "third append should succeed");
-    expect(logger.append("fourth crash HRESULT 0x887A0008 payload padding 1234567890"), "fourth append should trigger rotation");
+    expect(logger.append("fourth crash HRESULT 0x887A0008 payload padding 1234567890"),
+           "fourth append should trigger rotation");
 
     expect(fs::exists(logPath), "active render log should exist");
     fs::path backup1 = logPath;

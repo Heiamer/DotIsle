@@ -51,13 +51,16 @@ std::wstring utf8ToWide(std::string_view s) {
 }
 
 std::string trimAscii(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) s.remove_suffix(1);
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n'))
+        s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
+        s.remove_suffix(1);
     return std::string(s);
 }
 
 std::string stripBom(std::string_view s) {
-    if (s.size() >= 3 && static_cast<uint8_t>(s[0]) == 0xEF && static_cast<uint8_t>(s[1]) == 0xBB && static_cast<uint8_t>(s[2]) == 0xBF) {
+    if (s.size() >= 3 && static_cast<uint8_t>(s[0]) == 0xEF && static_cast<uint8_t>(s[1]) == 0xBB &&
+        static_cast<uint8_t>(s[2]) == 0xBF) {
         s.remove_prefix(3);
     }
     return std::string(s);
@@ -80,12 +83,14 @@ std::optional<std::vector<uint8_t>> base64Decode(std::string_view input) {
     }
     if (cleaned.empty()) return std::nullopt;
     DWORD len = 0;
-    if (!CryptStringToBinaryA(cleaned.data(), static_cast<DWORD>(cleaned.size()), CRYPT_STRING_BASE64, nullptr, &len, nullptr, nullptr)) {
+    if (!CryptStringToBinaryA(cleaned.data(), static_cast<DWORD>(cleaned.size()), CRYPT_STRING_BASE64, nullptr, &len,
+                              nullptr, nullptr)) {
         return std::nullopt;
     }
     if (len > kMaxLyricBytes * 2) return std::nullopt;
     std::vector<uint8_t> out(len);
-    if (!CryptStringToBinaryA(cleaned.data(), static_cast<DWORD>(cleaned.size()), CRYPT_STRING_BASE64, out.data(), &len, nullptr, nullptr)) {
+    if (!CryptStringToBinaryA(cleaned.data(), static_cast<DWORD>(cleaned.size()), CRYPT_STRING_BASE64, out.data(), &len,
+                              nullptr, nullptr)) {
         return std::nullopt;
     }
     out.resize(len);
@@ -146,7 +151,8 @@ struct HuffTable {
             if (left < 0) return false;
         }
         std::array<int, kMaxBits + 1> offs{};
-        for (int len = 1; len < kMaxBits; ++len) offs[len + 1] = offs[len] + count[len];
+        for (int len = 1; len < kMaxBits; ++len)
+            offs[len + 1] = offs[len] + count[len];
         symbols.assign(num, 0);
         for (int sym = 0; sym < num; ++sym) {
             if (lengths[sym] != 0) symbols[offs[lengths[sym]]++] = sym;
@@ -181,20 +187,16 @@ std::optional<std::string> zlibInflate(const uint8_t* data, size_t size) {
     std::string out;
     out.reserve(std::min<size_t>(size * 4, kMaxLyricBytes));
 
-    static constexpr int kLenBase[29] = {
-        3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258
-    };
-    static constexpr int kLenExtra[29] = {
-        0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0
-    };
-    static constexpr int kDistBase[30] = {
-        1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,
-        1025,1537,2049,3073,4097,6145,8193,12289,16385,24577
-    };
-    static constexpr int kDistExtra[30] = {
-        0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13
-    };
-    static constexpr int kOrder[19] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
+    static constexpr int kLenBase[29] = {3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23, 27,
+                                         31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+    static constexpr int kLenExtra[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2,
+                                          2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+    static constexpr int kDistBase[30] = {1,    2,    3,    4,    5,    7,    9,    13,    17,    25,
+                                          33,   49,   65,   97,   129,  193,  257,  385,   513,   769,
+                                          1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
+    static constexpr int kDistExtra[30] = {0, 0, 0, 0, 1, 1, 2, 2,  3,  3,  4,  4,  5,  5,  6,
+                                           6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+    static constexpr int kOrder[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
 
     bool bfinal = false;
     while (!bfinal) {
@@ -218,11 +220,16 @@ std::optional<std::string> zlibInflate(const uint8_t* data, size_t size) {
             HuffTable litTable, distTable;
             if (btype == 1) {
                 int litLen[288], distLen[32];
-                for (int i = 0; i <= 143; ++i) litLen[i] = 8;
-                for (int i = 144; i <= 255; ++i) litLen[i] = 9;
-                for (int i = 256; i <= 279; ++i) litLen[i] = 7;
-                for (int i = 280; i <= 287; ++i) litLen[i] = 8;
-                for (int i = 0; i < 32; ++i) distLen[i] = 5;
+                for (int i = 0; i <= 143; ++i)
+                    litLen[i] = 8;
+                for (int i = 144; i <= 255; ++i)
+                    litLen[i] = 9;
+                for (int i = 256; i <= 279; ++i)
+                    litLen[i] = 7;
+                for (int i = 280; i <= 287; ++i)
+                    litLen[i] = 8;
+                for (int i = 0; i < 32; ++i)
+                    distLen[i] = 5;
                 if (!litTable.build(litLen, 288) || !distTable.build(distLen, 32)) return std::nullopt;
             } else {
                 uint32_t hlit = br.read(5);
@@ -264,12 +271,15 @@ std::optional<std::string> zlibInflate(const uint8_t* data, size_t size) {
                             uint32_t r = br.read(7);
                             if (r == 0xFFFFFFFFu) return std::nullopt;
                             repeat = 11 + static_cast<int>(r);
-                        } else return std::nullopt;
+                        } else
+                            return std::nullopt;
                         if (idx + repeat > nlit + ndist) return std::nullopt;
-                        while (repeat-- > 0) lengths[idx++] = val;
+                        while (repeat-- > 0)
+                            lengths[idx++] = val;
                     }
                 }
-                if (!litTable.build(lengths.data(), nlit) || !distTable.build(lengths.data() + nlit, ndist)) return std::nullopt;
+                if (!litTable.build(lengths.data(), nlit) || !distTable.build(lengths.data() + nlit, ndist))
+                    return std::nullopt;
             }
             for (;;) {
                 int sym = litTable.decode(br);
@@ -291,12 +301,14 @@ std::optional<std::string> zlibInflate(const uint8_t* data, size_t size) {
                     if (de == 0xFFFFFFFFu) return std::nullopt;
                     size_t dist = static_cast<size_t>(kDistBase[di] + static_cast<int>(de));
                     if (dist == 0 || dist > out.size() || out.size() + length > kMaxLyricBytes) return std::nullopt;
-                    for (int k = 0; k < length; ++k) out.push_back(out[out.size() - dist]);
+                    for (int k = 0; k < length; ++k)
+                        out.push_back(out[out.size() - dist]);
                 }
             }
         }
     }
-    while (!out.empty() && out.back() == '\0') out.pop_back();
+    while (!out.empty() && out.back() == '\0')
+        out.pop_back();
     return stripBom(out);
 }
 
@@ -315,7 +327,8 @@ std::optional<std::string> decryptKrc(std::string_view input) {
     if (decoded.size() < 5 || std::memcmp(decoded.data(), "krc1", 4) != 0) return std::nullopt;
     static constexpr uint8_t kKey[16] = {64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105};
     std::vector<uint8_t> comp(decoded.size() - 4);
-    for (size_t i = 0; i < comp.size(); ++i) comp[i] = decoded[4 + i] ^ kKey[i % 16];
+    for (size_t i = 0; i < comp.size(); ++i)
+        comp[i] = decoded[4 + i] ^ kKey[i % 16];
     return zlibInflate(comp.data(), comp.size());
 }
 
@@ -333,9 +346,8 @@ std::optional<std::string> decryptQrc(std::string_view hex) {
         if (hi < 0 || lo < 0) return std::nullopt;
         cipher[i] = static_cast<uint8_t>((hi << 4) | lo);
     }
-    static constexpr unsigned char kQrcKey[24] = {
-        '!','@','#',')','(','*','$','%','1','2','3','Z','X','C','!','@','!','@','#',')','(','N','H','L'
-    };
+    static constexpr unsigned char kQrcKey[24] = {'!', '@', '#', ')', '(', '*', '$', '%', '1', '2', '3', 'Z',
+                                                  'X', 'C', '!', '@', '!', '@', '#', ')', '(', 'N', 'H', 'L'};
     unsigned char schedule[3][16][6]{};
     three_des_key_setup(kQrcKey, schedule, 1 /* DES_DECRYPT */);
     std::vector<uint8_t> plain(cipher.size());
@@ -371,7 +383,8 @@ std::optional<uint64_t> parseStampMs(std::string_view s) {
         mins = mins * 10 + static_cast<uint64_t>(s[i] - '0');
     }
     std::string_view secPart = s.substr(colon + 1);
-    while (!secPart.empty() && (secPart.front() == ' ' || secPart.front() == '\t')) secPart.remove_prefix(1);
+    while (!secPart.empty() && (secPart.front() == ' ' || secPart.front() == '\t'))
+        secPart.remove_prefix(1);
     if (secPart.empty()) return std::nullopt;
     char* endPtr = nullptr;
     std::string tmp(secPart);
@@ -406,12 +419,17 @@ std::vector<LyricLine> parseLrcLines(std::string_view input) {
             auto end = r.find(']');
             if (end == std::string_view::npos) break;
             auto ms = parseStampMs(r.substr(1, end - 1));
-            if (!ms) { times.clear(); break; }
+            if (!ms) {
+                times.clear();
+                break;
+            }
             times.push_back(*ms);
             r.remove_prefix(end + 1);
         }
-        while (!r.empty() && (r.front() == ' ' || r.front() == '\t')) r.remove_prefix(1);
-        while (!r.empty() && (r.back() == ' ' || r.back() == '\t')) r.remove_suffix(1);
+        while (!r.empty() && (r.front() == ' ' || r.front() == '\t'))
+            r.remove_prefix(1);
+        while (!r.empty() && (r.back() == ' ' || r.back() == '\t'))
+            r.remove_suffix(1);
         if (r.empty() || times.empty()) continue;
         for (uint64_t at : times) {
             LyricLine ln;
@@ -461,7 +479,8 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
         all.remove_prefix((nl == std::string_view::npos) ? all.size() : nl + 1);
         if (!raw.empty() && raw.back() == '\r') raw.remove_suffix(1);
         if (isYrc) {
-            while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t')) raw.remove_prefix(1);
+            while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t'))
+                raw.remove_prefix(1);
         }
         // 匹配行头 [at,length]
         uint64_t at = 0, length = 0;
@@ -475,8 +494,8 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
                 if (comma != std::string_view::npos) {
                     auto r1 = std::from_chars(inside.data(), inside.data() + comma, at);
                     auto r2 = std::from_chars(inside.data() + comma + 1, inside.data() + inside.size(), length);
-                    if (r1.ec == std::errc{} && r1.ptr == inside.data() + comma &&
-                        r2.ec == std::errc{} && r2.ptr == inside.data() + inside.size()) {
+                    if (r1.ec == std::errc{} && r1.ptr == inside.data() + comma && r2.ec == std::errc{} &&
+                        r2.ptr == inside.data() + inside.size()) {
                         hasHead = true;
                         body = raw.substr(close + 1);
                     }
@@ -489,7 +508,8 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
                 if (close != std::string_view::npos) {
                     if (auto ms = parseStampMs(raw.substr(1, close - 1))) {
                         std::string_view t = raw.substr(close + 1);
-                        while (!t.empty() && (t.back() == ' ' || t.back() == '\t')) t.remove_suffix(1);
+                        while (!t.empty() && (t.back() == ' ' || t.back() == '\t'))
+                            t.remove_suffix(1);
                         if (!t.empty()) {
                             LyricLine ln;
                             ln.at = *ms;
@@ -503,7 +523,10 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
         }
 
         // 解析逐字标签
-        struct Tag { size_t start, end; int64_t t1, t2; };
+        struct Tag {
+            size_t start, end;
+            int64_t t1, t2;
+        };
         std::vector<Tag> tags;
         const char openCh = isKrc ? '<' : '(';
         const char closeCh = isKrc ? '>' : ')';
@@ -523,8 +546,8 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
             int64_t v1 = 0, v2 = 0;
             auto p1 = std::from_chars(s1.data(), s1.data() + s1.size(), v1);
             auto p2 = std::from_chars(s2.data(), s2.data() + s2.size(), v2);
-            if (p1.ec == std::errc{} && p1.ptr == s1.data() + s1.size() &&
-                p2.ec == std::errc{} && p2.ptr == s2.data() + s2.size()) {
+            if (p1.ec == std::errc{} && p1.ptr == s1.data() + s1.size() && p2.ec == std::errc{} &&
+                p2.ptr == s2.data() + s2.size()) {
                 if (isQrc && (v1 < 0 || v2 < 0)) continue;
                 tags.push_back({i, end + 1, v1, v2});
                 i = end;
@@ -537,9 +560,9 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
         for (size_t i = 0; i < tags.size(); ++i) {
             const auto& tg = tags[i];
             if (!isQrc && tg.start != pos) break;
-            std::string_view token = isQrc
-                ? body.substr(pos, tg.start - pos)
-                : body.substr(tg.end, (i + 1 < tags.size() ? tags[i + 1].start : body.size()) - tg.end);
+            std::string_view token =
+                isQrc ? body.substr(pos, tg.start - pos)
+                      : body.substr(tg.end, (i + 1 < tags.size() ? tags[i + 1].start : body.size()) - tg.end);
             pos = isQrc ? tg.end : (i + 1 < tags.size() ? tags[i + 1].start : body.size());
             if (token.empty()) continue;
             uint64_t wStart = 0;
@@ -577,7 +600,8 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
             }
         }
         if (!isQrc) {
-            while (!ln.text.empty() && (ln.text.back() == ' ' || ln.text.back() == '\t')) ln.text.pop_back();
+            while (!ln.text.empty() && (ln.text.back() == ' ' || ln.text.back() == '\t'))
+                ln.text.pop_back();
         }
         if (!ln.text.empty() && !ln.words.empty()) out.push_back(std::move(ln));
     }
@@ -595,7 +619,10 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
                 auto encoded = line.substr(10, line.size() - 11);
                 if (auto bytes = base64Decode(encoded)) {
                     JsonObject doc{nullptr};
-                    if (JsonObject::TryParse(utf8ToWide(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size())), doc) && doc) {
+                    if (JsonObject::TryParse(
+                            utf8ToWide(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size())),
+                            doc) &&
+                        doc) {
                         auto groupsVal = doc.TryLookup(L"content");
                         if (groupsVal && groupsVal.ValueType() == JsonValueType::Array) {
                             for (const auto& gVal : groupsVal.GetArray()) {
@@ -613,14 +640,17 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
                                     for (const auto& partVal : rowVal.GetArray()) {
                                         if (partVal.ValueType() != JsonValueType::String) continue;
                                         std::string part = wideToUtf8(partVal.GetString());
-                                        if (kind == 0 && !joined.empty() && !part.empty() && joined.back() != ' ' && part.front() != ' ') {
+                                        if (kind == 0 && !joined.empty() && !part.empty() && joined.back() != ' ' &&
+                                            part.front() != ' ') {
                                             joined.push_back(' ');
                                         }
                                         joined.append(part);
                                     }
                                     joined = trimAscii(joined);
-                                    if (kind == 0) out[i].romanization = std::move(joined);
-                                    else out[i].translation = std::move(joined);
+                                    if (kind == 0)
+                                        out[i].romanization = std::move(joined);
+                                    else
+                                        out[i].translation = std::move(joined);
                                 }
                             }
                         }
@@ -652,7 +682,8 @@ void alignPreview(std::vector<LyricLine>& lines, uint64_t offset, uint64_t fullD
     const uint64_t end = offset + playDur;
     std::vector<uint64_t> starts;
     starts.reserve(lines.size());
-    for (const auto& c : lines) starts.push_back(c.at);
+    for (const auto& c : lines)
+        starts.push_back(c.at);
     std::vector<LyricLine> kept;
     for (size_t i = 0; i < lines.size(); ++i) {
         auto& c = lines[i];
@@ -749,8 +780,8 @@ public:
 
         std::wstring cmd = L"\"" + exe.wstring() + L"\" --lyrics-worker";
         PROCESS_INFORMATION pi{};
-        BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-            CREATE_NO_WINDOW, nullptr, exe.parent_path().c_str(), &si, &pi);
+        BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+                                 exe.parent_path().c_str(), &si, &pi);
         inR.reset();
         outW.reset();
         if (!ok) return false;
@@ -802,8 +833,14 @@ public:
     }
 
     void terminate() override {
-        if (stdinWrite) { CloseHandle(stdinWrite); stdinWrite = nullptr; }
-        if (stdoutRead) { CloseHandle(stdoutRead); stdoutRead = nullptr; }
+        if (stdinWrite) {
+            CloseHandle(stdinWrite);
+            stdinWrite = nullptr;
+        }
+        if (stdoutRead) {
+            CloseHandle(stdoutRead);
+            stdoutRead = nullptr;
+        }
         if (process) {
             TerminateProcess(process, 0);
             WaitForSingleObject(process, 300);
@@ -869,7 +906,8 @@ private:
 
 std::wstring detectOfficialPlayer(std::wstring_view source) {
     std::wstring low(source);
-    for (auto& ch : low) ch = static_cast<wchar_t>(std::towlower(ch));
+    for (auto& ch : low)
+        ch = static_cast<wchar_t>(std::towlower(ch));
     if (low.find(L"cloudmusic") != std::wstring::npos || low.find(L"netease") != std::wstring::npos) return L"Netease";
     if (low.find(L"qqmusic") != std::wstring::npos) return L"QQMusic";
     if (low.find(L"soda") != std::wstring::npos || low.find(L"qishui") != std::wstring::npos) return L"SodaMusic";
@@ -900,7 +938,8 @@ std::vector<JsonObject> hitsFrom(const JsonObject& resp) {
     return out;
 }
 
-std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_view source, const JsonObject& hit, uint64_t trackDurMs) {
+std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_view source, const JsonObject& hit,
+                                     uint64_t trackDurMs) {
     std::vector<LyricLine> lines;
     auto docVal = payload.TryLookup(L"Document");
     if (docVal && docVal.ValueType() == JsonValueType::Object) {
@@ -934,10 +973,13 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
             bool alreadyPlain = false;
             if (!trimmed.empty() && trimmed.front() == '[') {
                 auto end = trimmed.find(']');
-                if (end != std::string::npos && trimmed.substr(0, end).find(',') != std::string::npos) alreadyPlain = true;
+                if (end != std::string::npos && trimmed.substr(0, end).find(',') != std::string::npos)
+                    alreadyPlain = true;
             }
-            if (alreadyPlain) txt = std::move(trimmed);
-            else if (auto dec = decryptKrc(orig)) txt = std::move(*dec);
+            if (alreadyPlain)
+                txt = std::move(trimmed);
+            else if (auto dec = decryptKrc(orig))
+                txt = std::move(*dec);
             if (!txt.empty()) lines = parseWordLines(txt, "Krc");
         } else if (fmt == "Yrc") {
             lines = parseWordLines(orig, "Yrc");
@@ -948,7 +990,8 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
     }
     if (lines.empty()) return {};
 
-    for (auto [secText, isRoma] : {std::pair<const std::string&, bool>(trans, false), std::pair<const std::string&, bool>(roma, true)}) {
+    for (auto [secText, isRoma] :
+         {std::pair<const std::string&, bool>(trans, false), std::pair<const std::string&, bool>(roma, true)}) {
         if (secText.empty()) continue;
         auto extra = parseWordLines(secText, "Yrc");
         if (extra.empty()) extra = parseLrcLines(secText);
@@ -970,7 +1013,9 @@ struct TaskbarEngine {
     struct RoThreadGuard {
         HRESULT hr = E_FAIL;
         RoThreadGuard() : hr(RoInitialize(RO_INIT_MULTITHREADED)) {}
-        ~RoThreadGuard() { if (SUCCEEDED(hr)) RoUninitialize(); }
+        ~RoThreadGuard() {
+            if (SUCCEEDED(hr)) RoUninitialize();
+        }
     };
 
     struct FetchResult {
@@ -1056,7 +1101,9 @@ struct TaskbarEngine {
         return out;
     }
 
-    std::optional<OnlineOutcome> metadata(const std::wstring& source, const std::vector<std::wstring>& serializedVariants, std::stop_token token) const {
+    std::optional<OnlineOutcome> metadata(const std::wstring& source,
+                                          const std::vector<std::wstring>& serializedVariants,
+                                          std::stop_token token) const {
         auto variants = parseVariants(serializedVariants);
         std::set<std::string> searched, attempted;
         for (const auto& variant : variants) {
@@ -1148,7 +1195,8 @@ struct TaskbarEngine {
                 hit.Insert(L"ID", JsonValue::CreateStringValue(songId.substr(5)));
                 auto res = fetch(L"QQMusic", hit, true, stop);
                 if (!res.lines.empty()) {
-                    return OnlineOutcome{std::move(res.lines), res.durationSec, SecondaryKind::QrcQqBackfill, std::wstring(hit.Stringify().c_str())};
+                    return OnlineOutcome{std::move(res.lines), res.durationSec, SecondaryKind::QrcQqBackfill,
+                                         std::wstring(hit.Stringify().c_str())};
                 }
             }
         }
@@ -1221,7 +1269,8 @@ struct TaskbarEngine {
                     if (jsonStr(hit, L"ID").empty()) continue;
                     auto res = fetch(L"QQMusic", hit, true, token);
                     if (!res.lines.empty()) {
-                        return OnlineOutcome{std::move(res.lines), res.durationSec, SecondaryKind::QrcQqBackfill, std::wstring(hit.Stringify().c_str())};
+                        return OnlineOutcome{std::move(res.lines), res.durationSec, SecondaryKind::QrcQqBackfill,
+                                             std::wstring(hit.Stringify().c_str())};
                     }
                 }
                 qqSaved.push_back(std::move(cands));
@@ -1281,14 +1330,16 @@ struct TaskbarEngine {
     }
 };
 
-std::wstring makeCacheName(const std::wstring& source, const std::wstring& songId,
-                           const std::wstring& artist, const std::wstring& title) {
+std::wstring makeCacheName(const std::wstring& source, const std::wstring& songId, const std::wstring& artist,
+                           const std::wstring& title) {
     std::wstring base = !songId.empty() ? (L"v2_" + source + L"_" + songId) : (L"v2_" + artist + L" - " + title);
     std::wstring clean;
     for (wchar_t ch : base) {
-        if (ch < 32 || ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' ||
-            ch == L'?' || ch == L'"' || ch == L'<' || ch == L'>' || ch == L'|') clean.push_back(L'_');
-        else clean.push_back(ch);
+        if (ch < 32 || ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' || ch == L'?' || ch == L'"' ||
+            ch == L'<' || ch == L'>' || ch == L'|')
+            clean.push_back(L'_');
+        else
+            clean.push_back(ch);
     }
     if (clean.size() > 140) clean.resize(140);
     return clean + L".lrc";
@@ -1322,8 +1373,8 @@ std::wstring OnlineLyrics::urlEncodeUtf8(std::wstring_view input) {
     std::wstring out;
     out.reserve(utf8.size() * 3);
     for (unsigned char c : utf8) {
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-            c == '-' || c == '_' || c == '.' || c == '~') {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~') {
             out.push_back(static_cast<wchar_t>(c));
         } else {
             out.push_back(L'%');
@@ -1370,85 +1421,87 @@ void OnlineLyrics::request(uint64_t generation, const std::wstring& key, const s
     if (title.empty()) return;
     activeGen.store(generation, std::memory_order_release);
 
-    worker = std::jthread([this, generation, key, source, artist, title, album, songId, durationSeconds, cacheDir](std::stop_token stop) {
-        const HRESULT hrInit = RoInitialize(RO_INIT_MULTITHREADED);
+    worker = std::jthread(
+        [this, generation, key, source, artist, title, album, songId, durationSeconds, cacheDir](std::stop_token stop) {
+            const HRESULT hrInit = RoInitialize(RO_INIT_MULTITHREADED);
 
-        auto isActive = [&]() -> bool {
-            return !stop.stop_requested() && activeGen.load(std::memory_order_acquire) == generation;
-        };
+            auto isActive = [&]() -> bool {
+                return !stop.stop_requested() && activeGen.load(std::memory_order_acquire) == generation;
+            };
 
-        std::wstring player = detectOfficialPlayer(source);
-        std::filesystem::path cacheFile;
-        if (!cacheDir.empty()) {
-            cacheFile = cacheDir / L"OnlineCache" / makeCacheName(player, songId, artist, title);
-        }
-
-        auto publish = [&](uint64_t revision, const std::string& lrc, double durationSec, bool writeCache) {
-            if (!isActive() || lrc.empty()) return;
-            auto res = std::make_shared<Result>();
-            res->generation = generation;
-            res->revision = revision;
-            res->key = key;
-            res->lrc = lrc;
-            res->durationSeconds = durationSec;
-            res->ready = true;
-            {
-                std::lock_guard guard(lock);
-                if (activeGen.load(std::memory_order_acquire) != generation) return;
-                if (!completed || completed->generation != generation || revision > completed->revision) {
-                    completed = std::move(res);
-                }
+            std::wstring player = detectOfficialPlayer(source);
+            std::filesystem::path cacheFile;
+            if (!cacheDir.empty()) {
+                cacheFile = cacheDir / L"OnlineCache" / makeCacheName(player, songId, artist, title);
             }
-            if (writeCache && !cacheFile.empty()) {
-                writeCacheAtomicallyIfActive(cacheFile, lrc, generation, revision, isActive);
-            }
-        };
 
-        bool loadedFromCache = false;
-        if (!cacheFile.empty()) {
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(cacheFile, ec)) {
-                auto sz = std::filesystem::file_size(cacheFile, ec);
-                if (!ec && sz > 0 && sz <= kMaxLyricBytes) {
-                    std::ifstream f(cacheFile, std::ios::binary);
-                    std::string cached(static_cast<size_t>(sz), '\0');
-                    if (f.read(cached.data(), static_cast<std::streamsize>(sz)) && !cached.empty()) {
-                        publish(1, cached, 0.0, false);
-                        loadedFromCache = true;
+            auto publish = [&](uint64_t revision, const std::string& lrc, double durationSec, bool writeCache) {
+                if (!isActive() || lrc.empty()) return;
+                auto res = std::make_shared<Result>();
+                res->generation = generation;
+                res->revision = revision;
+                res->key = key;
+                res->lrc = lrc;
+                res->durationSeconds = durationSec;
+                res->ready = true;
+                {
+                    std::lock_guard guard(lock);
+                    if (activeGen.load(std::memory_order_acquire) != generation) return;
+                    if (!completed || completed->generation != generation || revision > completed->revision) {
+                        completed = std::move(res);
                     }
                 }
-            }
-        }
+                if (writeCache && !cacheFile.empty()) {
+                    writeCacheAtomicallyIfActive(cacheFile, lrc, generation, revision, isActive);
+                }
+            };
 
-        if (!loadedFromCache && isActive()) {
-            TaskbarEngine engine;
-            engine.title = title;
-            engine.artist = artist;
-            engine.album = album;
-            engine.sourceApp = player;
-            engine.songId = songId;
-            engine.durationMs = (durationSeconds > 0.0 && std::isfinite(durationSeconds))
-                ? static_cast<uint64_t>(std::llround(durationSeconds * 1000.0)) : 0;
-            engine.stop = stop;
-
-            if (auto outcome = engine.runOnline(); outcome && !outcome->lines.empty() && isActive()) {
-                std::string primaryLrc = serializeToEnhancedLrc(outcome->lines);
-                publish(1, primaryLrc, outcome->durationSec, true);
-
-                if (outcome->secondaryKind != TaskbarEngine::SecondaryKind::None && isActive()) {
-                    engine.runSecondaryBackfill(*outcome, outcome->lines, stop);
-                    if (isActive()) {
-                        std::string enrichedLrc = serializeToEnhancedLrc(outcome->lines);
-                        if (!enrichedLrc.empty() && enrichedLrc != primaryLrc) {
-                            publish(2, enrichedLrc, outcome->durationSec, true);
+            bool loadedFromCache = false;
+            if (!cacheFile.empty()) {
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(cacheFile, ec)) {
+                    auto sz = std::filesystem::file_size(cacheFile, ec);
+                    if (!ec && sz > 0 && sz <= kMaxLyricBytes) {
+                        std::ifstream f(cacheFile, std::ios::binary);
+                        std::string cached(static_cast<size_t>(sz), '\0');
+                        if (f.read(cached.data(), static_cast<std::streamsize>(sz)) && !cached.empty()) {
+                            publish(1, cached, 0.0, false);
+                            loadedFromCache = true;
                         }
                     }
                 }
             }
-        }
 
-        if (SUCCEEDED(hrInit)) RoUninitialize();
-    });
+            if (!loadedFromCache && isActive()) {
+                TaskbarEngine engine;
+                engine.title = title;
+                engine.artist = artist;
+                engine.album = album;
+                engine.sourceApp = player;
+                engine.songId = songId;
+                engine.durationMs = (durationSeconds > 0.0 && std::isfinite(durationSeconds))
+                                        ? static_cast<uint64_t>(std::llround(durationSeconds * 1000.0))
+                                        : 0;
+                engine.stop = stop;
+
+                if (auto outcome = engine.runOnline(); outcome && !outcome->lines.empty() && isActive()) {
+                    std::string primaryLrc = serializeToEnhancedLrc(outcome->lines);
+                    publish(1, primaryLrc, outcome->durationSec, true);
+
+                    if (outcome->secondaryKind != TaskbarEngine::SecondaryKind::None && isActive()) {
+                        engine.runSecondaryBackfill(*outcome, outcome->lines, stop);
+                        if (isActive()) {
+                            std::string enrichedLrc = serializeToEnhancedLrc(outcome->lines);
+                            if (!enrichedLrc.empty() && enrichedLrc != primaryLrc) {
+                                publish(2, enrichedLrc, outcome->durationSec, true);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (SUCCEEDED(hrInit)) RoUninitialize();
+        });
 }
 
 } // namespace island

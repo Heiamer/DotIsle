@@ -1,11 +1,13 @@
 """Exercise real idle/task residency in an isolated native instance."""
+
 import argparse
 import ctypes
 import json
-from pathlib import Path
 import time
 import traceback
 import uuid
+from pathlib import Path
+
 from verify_pomodoro import Runtime
 
 
@@ -15,26 +17,33 @@ def run(args):
     ctypes.windll.user32.SetCursorPos(0, 0)
     report = {'success': False, 'checks': [], 'snapshots': {}}
     app = Runtime(args.binary_dir, args.report.parent / ('resident-data-' + uuid.uuid4().hex))
+
     def state_when(predicate, timeout=8):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             state = app.request('state')
             if predicate(state):
                 return state
-            time.sleep(.1)
+            time.sleep(0.1)
         raise AssertionError(state)
+
     def setting(key, value):
         reply = app.request('update', {'key': key, 'value': value})
         assert reply['success'], reply
+
     try:
         app.data.mkdir(parents=True, exist_ok=True)
         app.write_settings()
         path = app.data / 'settings.json'
         settings = json.loads(path.read_text(encoding='utf-8'))
-        settings.update(StartupSignatureEnabled=False, StartupGreetingEnabled=False,
-                        WeatherAlertsEnabled=False, Animation=False,
-                        IslandResidentEnabled=True,  # Retired transparent preference; ignored.
-                        AllowedSources=['LyricIsland.Verify13'])
+        settings.update(
+            StartupSignatureEnabled=False,
+            StartupGreetingEnabled=False,
+            WeatherAlertsEnabled=False,
+            Animation=False,
+            IslandResidentEnabled=True,  # Retired transparent preference; ignored.
+            AllowedSources=['LyricIsland.Verify13'],
+        )
         path.write_text(json.dumps(settings), encoding='utf-8')
         state = app.start(preserve_settings=True)
         assert not state['settings']['IslandKeepVisibleEnabled'] and 'IslandResidentEnabled' not in state['settings']
@@ -51,8 +60,15 @@ def run(args):
         for mode in ('Classic', 'Mini'):
             setting('IslandSizeMode', mode)
             setting('IslandKeepVisibleEnabled', True)
+
             def idle(s):
-                return s['islandVisible'] and s['residentIdle'] and not s['idleClickThrough'] and s['backgroundOpacity'] == 1
+                return (
+                    s['islandVisible']
+                    and s['residentIdle']
+                    and not s['idleClickThrough']
+                    and s['backgroundOpacity'] == 1
+                )
+
             state_when(lambda s: idle(s) and s['residentContent']['page'] == 'time')
             setting('IslandResidentShowTime', False)
             setting('IslandResidentShowSystem', True)
@@ -75,7 +91,16 @@ def run(args):
             time.sleep(6.5)
             state = app.request('state')
             assert idle(state), state
-            report['snapshots'][mode + ':idle'] = {k: state[k] for k in ('islandVisible', 'islandWindowPresent', 'residentIdle', 'backgroundOpacity', 'idleClickThrough')}
+            report['snapshots'][mode + ':idle'] = {
+                k: state[k]
+                for k in (
+                    'islandVisible',
+                    'islandWindowPresent',
+                    'residentIdle',
+                    'backgroundOpacity',
+                    'idleClickThrough',
+                )
+            }
             timer = app.create({'mode': 'pomodoro', 'focus': 60, 'rest': 60, 'rounds': 1})
             state = state_when(lambda s: not s['residentIdle'] and s['backgroundOpacity'] == 1)
             assert state['islandVisible']
@@ -96,7 +121,9 @@ def run(args):
             state_when(lambda s: not s['islandVisible'] and not s['islandEnabled'])
             assert app.request('toggleVisibility')['success']
             state_when(idle)
-            report['checks'].append(mode + ': idle beyond auto-hide deadline; timer and notification hand-offs; manual hide/show')
+            report['checks'].append(
+                mode + ': idle beyond auto-hide deadline; timer and notification hand-offs; manual hide/show'
+            )
         assert app.request('prepareUpdateExit')['success']
         app.process.wait(timeout=20)
         app.stop()

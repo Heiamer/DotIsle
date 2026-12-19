@@ -64,9 +64,8 @@ inline double srgbChannelToLinear(float c) noexcept {
 }
 
 inline double relativeLuminance(RgbF rgb) noexcept {
-    return 0.2126 * srgbChannelToLinear(rgb.r)
-         + 0.7152 * srgbChannelToLinear(rgb.g)
-         + 0.0722 * srgbChannelToLinear(rgb.b);
+    return 0.2126 * srgbChannelToLinear(rgb.r) + 0.7152 * srgbChannelToLinear(rgb.g) +
+           0.0722 * srgbChannelToLinear(rgb.b);
 }
 
 inline double contrastRatio(RgbF a, RgbF b) noexcept {
@@ -93,9 +92,8 @@ struct HighContrastPalette {
 
 #ifdef _WIN32
 inline uint32_t colorRefToRgb(COLORREF cref) noexcept {
-    return (static_cast<uint32_t>(GetRValue(cref)) << 16)
-         | (static_cast<uint32_t>(GetGValue(cref)) << 8)
-         | static_cast<uint32_t>(GetBValue(cref));
+    return (static_cast<uint32_t>(GetRValue(cref)) << 16) | (static_cast<uint32_t>(GetGValue(cref)) << 8) |
+           static_cast<uint32_t>(GetBValue(cref));
 }
 
 inline HighContrastPalette queryHighContrast() noexcept {
@@ -134,14 +132,14 @@ struct IslandTokens {
 
     uint32_t textPrimary = 0xffffffu;
     uint32_t textSecondary = 0xd0d7e2u;
-    uint32_t textMuted = 0xcbd5e1u;          // Replaces #8d97a6 (8.10:1 over LightField-on-white)
-    float artistTextAlpha = 0.82f;           // Replaces 0.56f (8.67:1 over LightField-on-white)
-    float timestampAlpha = 0.82f;            // Replaces 0.58f (8.67:1 over LightField-on-white)
-    float stripSecondaryAlpha = 0.88f;       // Replaces 0.58f/0.62f (6.55:1 at 75% dim over LightField-on-white)
+    uint32_t textMuted = 0xcbd5e1u;    // Replaces #8d97a6 (8.10:1 over LightField-on-white)
+    float artistTextAlpha = 0.82f;     // Replaces 0.56f (8.67:1 over LightField-on-white)
+    float timestampAlpha = 0.82f;      // Replaces 0.58f (8.67:1 over LightField-on-white)
+    float stripSecondaryAlpha = 0.88f; // Replaces 0.58f/0.62f (6.55:1 at 75% dim over LightField-on-white)
 
-    uint32_t primaryBtnBg = 0x1a5fd6u;       // 5.75:1 with #ffffff
-    uint32_t primaryBtnHoverBg = 0x1e68e6u;  // Replaces #357bff (5.03:1 with #ffffff)
-    uint32_t primaryBtnPressedBg = 0x144eb8u;// 7.47:1 with #ffffff
+    uint32_t primaryBtnBg = 0x1a5fd6u;        // 5.75:1 with #ffffff
+    uint32_t primaryBtnHoverBg = 0x1e68e6u;   // Replaces #357bff (5.03:1 with #ffffff)
+    uint32_t primaryBtnPressedBg = 0x144eb8u; // 7.47:1 with #ffffff
     uint32_t primaryBtnText = 0xffffffu;
 
     uint32_t secondaryBtnBg = 0xffffffu;
@@ -153,7 +151,7 @@ struct IslandTokens {
     float secondaryBtnBorderAlpha = 0.0f;
 
     uint32_t trackUnfilled = 0xffffffu;
-    float trackUnfilledAlpha = kIslandTrackUnfilledAlpha;       // 4.09:1+ on LightField/dark
+    float trackUnfilledAlpha = kIslandTrackUnfilledAlpha; // 4.09:1+ on LightField/dark
     float trackUnfilledHoverAlpha = kIslandTrackHoverAlpha;
     uint32_t trackFilled = 0xffffffu;
 
@@ -161,13 +159,13 @@ struct IslandTokens {
     float sessionPillBgAlpha = 0.14f;
     float sessionPillBgHoverAlpha = 0.24f;
     uint32_t sessionPillBorder = 0xffffffu;
-    float sessionPillBorderAlpha = kIslandSessionBorderAlpha;   // 4.09:1+
+    float sessionPillBorderAlpha = kIslandSessionBorderAlpha; // 4.09:1+
     float sessionPillBorderHoverAlpha = kIslandSessionBorderHoverAlpha;
     uint32_t sessionPillText = 0xffffffu;
 
-    uint32_t metricCpu = 0x5ce1f5u;          // 5.39:1 even dimmed 75% on LightField-on-white
-    uint32_t metricGpu = 0xb4c2ffu;          // Replaces #6366f1 (4.90:1 even dimmed 75% on LightField-on-white)
-    uint32_t metricRam = 0x93c5fdu;          // 4.74:1 even dimmed 75% on LightField-on-white
+    uint32_t metricCpu = 0x5ce1f5u; // 5.39:1 even dimmed 75% on LightField-on-white
+    uint32_t metricGpu = 0xb4c2ffu; // Replaces #6366f1 (4.90:1 even dimmed 75% on LightField-on-white)
+    uint32_t metricRam = 0x93c5fdu; // 4.74:1 even dimmed 75% on LightField-on-white
 };
 
 inline IslandTokens islandTokens(const HighContrastPalette& hc) noexcept {
@@ -231,25 +229,25 @@ struct WidgetTokens {
     uint32_t textSecondary = 0xebebf5u;
     float textSecondaryAlpha = 0.78f;
     uint32_t textTertiary = 0xebebf5u;
-    float textTertiaryAlpha = 0.72f;         // Replaces 0.30f (7.99:1 on #1c1c1e)
+    float textTertiaryAlpha = 0.72f; // Replaces 0.30f (7.99:1 on #1c1c1e)
     uint32_t divider = 0x767680u;
     float dividerAlpha = 0.65f;
     uint32_t trackBg = 0x9898a2u;
-    float trackBgAlpha = 0.72f;              // 3.74:1 on #1c1c1e
+    float trackBgAlpha = 0.72f; // 3.74:1 on #1c1c1e
     uint32_t pillBg = 0x787880u;
     float pillBgAlpha = 0.28f;
-    uint32_t sliderTrack = 0x767680u;        // Replaces #2c2c2e (3.79:1 on #1c1c1e)
+    uint32_t sliderTrack = 0x767680u; // Replaces #2c2c2e (3.79:1 on #1c1c1e)
     uint32_t sliderFill = 0xffffffu;
-    uint32_t red = 0xff6961u;                // 6.03:1 on #1c1c1e
-    uint32_t blue = 0x4da3ffu;               // 6.48:1 on #1c1c1e
-    uint32_t green = 0x30d158u;              // 8.42:1 on #1c1c1e
-    uint32_t cyan = 0x64d2ffu;               // 9.89:1 on #1c1c1e
-    uint32_t pink = 0xff6b8bu;               // 6.26:1 on #1c1c1e
-    uint32_t amber = 0xffb340u;              // 9.54:1 on #1c1c1e
-    uint32_t orange = 0xffa033u;             // 8.37:1 on #1c1c1e
-    uint32_t purple = 0xc084fcu;             // 6.44:1 on #1c1c1e
-    uint32_t yellow = 0xffd60au;             // 12.6:1 on #1c1c1e
-    uint32_t badgeFill = 0xc81e1eu;          // Calendar today badge fill (5.74:1 with #ffffff)
+    uint32_t red = 0xff6961u;       // 6.03:1 on #1c1c1e
+    uint32_t blue = 0x4da3ffu;      // 6.48:1 on #1c1c1e
+    uint32_t green = 0x30d158u;     // 8.42:1 on #1c1c1e
+    uint32_t cyan = 0x64d2ffu;      // 9.89:1 on #1c1c1e
+    uint32_t pink = 0xff6b8bu;      // 6.26:1 on #1c1c1e
+    uint32_t amber = 0xffb340u;     // 9.54:1 on #1c1c1e
+    uint32_t orange = 0xffa033u;    // 8.37:1 on #1c1c1e
+    uint32_t purple = 0xc084fcu;    // 6.44:1 on #1c1c1e
+    uint32_t yellow = 0xffd60au;    // 12.6:1 on #1c1c1e
+    uint32_t badgeFill = 0xc81e1eu; // Calendar today badge fill (5.74:1 with #ffffff)
     uint32_t badgeText = 0xffffffu;
 };
 
@@ -298,26 +296,26 @@ inline WidgetTokens widgetTokens(bool light, float requestedOpacity, const HighC
         t.textPrimary = 0x1c1c1eu;
         t.textSecondary = 0x4b4b52u;
         t.textSecondaryAlpha = 1.0f;
-        t.textTertiary = 0x595960u;          // 6.95:1 on #ffffff
+        t.textTertiary = 0x595960u; // 6.95:1 on #ffffff
         t.textTertiaryAlpha = 1.0f;
         t.divider = 0x767680u;
         t.dividerAlpha = 0.50f;
         t.trackBg = 0x767680u;
-        t.trackBgAlpha = 0.80f;              // 3.11:1 on #ffffff
+        t.trackBgAlpha = 0.80f; // 3.11:1 on #ffffff
         t.pillBg = 0x787880u;
         t.pillBgAlpha = 0.16f;
-        t.sliderTrack = 0x85858fu;           // Replaces #e5e5ea (3.65:1 on #ffffff)
+        t.sliderTrack = 0x85858fu; // Replaces #e5e5ea (3.65:1 on #ffffff)
         t.sliderFill = 0x1c1c1eu;
-        t.red = 0xc81e1eu;                   // Replaces #ff3b30 (5.74:1 on #ffffff)
-        t.blue = 0x0062ccu;                  // Replaces #007aff (5.80:1 on #ffffff)
-        t.green = 0x157f3du;                 // Replaces #34c759 (5.08:1 on #ffffff)
-        t.cyan = 0x0369a1u;                  // Replaces #32ade6 (5.93:1 on #ffffff)
-        t.pink = 0xbe123cu;                  // Replaces #ff2d55 (6.29:1 on #ffffff)
-        t.amber = 0xb45309u;                 // Replaces #ff9f0a (5.02:1 on #ffffff)
-        t.orange = 0xc2410cu;                // Replaces #ff9500 (5.18:1 on #ffffff)
-        t.purple = 0x7e22ceu;                // Replaces #af52de (6.98:1 on #ffffff)
-        t.yellow = 0xa16207u;                // Replaces #ffd60a (4.92:1 on #ffffff)
-        t.badgeFill = 0xc81e1eu;             // 5.74:1 with #ffffff
+        t.red = 0xc81e1eu;       // Replaces #ff3b30 (5.74:1 on #ffffff)
+        t.blue = 0x0062ccu;      // Replaces #007aff (5.80:1 on #ffffff)
+        t.green = 0x157f3du;     // Replaces #34c759 (5.08:1 on #ffffff)
+        t.cyan = 0x0369a1u;      // Replaces #32ade6 (5.93:1 on #ffffff)
+        t.pink = 0xbe123cu;      // Replaces #ff2d55 (6.29:1 on #ffffff)
+        t.amber = 0xb45309u;     // Replaces #ff9f0a (5.02:1 on #ffffff)
+        t.orange = 0xc2410cu;    // Replaces #ff9500 (5.18:1 on #ffffff)
+        t.purple = 0x7e22ceu;    // Replaces #af52de (6.98:1 on #ffffff)
+        t.yellow = 0xa16207u;    // Replaces #ffd60a (4.92:1 on #ffffff)
+        t.badgeFill = 0xc81e1eu; // 5.74:1 with #ffffff
         t.badgeText = 0xffffffu;
     }
     return t;
@@ -339,12 +337,12 @@ struct ConsentTokens {
     uint32_t badgeFg = 0x4da3ffu;
     uint32_t closeHoverBg = 0xffffffu;
     float closeHoverAlpha = 0.14f;
-    uint32_t statusReady = 0x4ade80u;        // 10.19:1 on #16181d
+    uint32_t statusReady = 0x4ade80u; // 10.19:1 on #16181d
     uint32_t cancelBg = 0x262934u;
     uint32_t cancelHoverBg = 0x313645u;
     uint32_t cancelText = 0xf4f6fau;
-    uint32_t acceptBg = 0x0062ccu;           // Replaces #007aff (5.80:1 with #ffffff)
-    uint32_t acceptHoverBg = 0x004fa6u;      // 7.87:1 with #ffffff
+    uint32_t acceptBg = 0x0062ccu;      // Replaces #007aff (5.80:1 with #ffffff)
+    uint32_t acceptHoverBg = 0x004fa6u; // 7.87:1 with #ffffff
     uint32_t acceptText = 0xffffffu;
     uint32_t acceptDisabledBg = 0x2b303cu;
     uint32_t acceptDisabledText = 0xb8c0ccu;
@@ -380,21 +378,21 @@ inline ConsentTokens consentTokens(bool light, const HighContrastPalette& hc) no
     if (light) {
         t.bg = 0xf8f9fcu;
         t.cardBg = 0xffffffu;
-        t.border = 0x8a92a3u;                // >= 3.0:1 on #ffffff / #f8f9fc
+        t.border = 0x8a92a3u; // >= 3.0:1 on #ffffff / #f8f9fc
         t.fg = 0x18191cu;
-        t.muted = 0x4b5563u;                 // Replaces #6b7280@0.92 (7.18:1 on #f8f9fc)
+        t.muted = 0x4b5563u; // Replaces #6b7280@0.92 (7.18:1 on #f8f9fc)
         t.mutedAlpha = 1.0f;
         t.badgeBg = 0x0062ccu;
         t.badgeBgAlpha = 0.14f;
         t.badgeFg = 0x0062ccu;
         t.closeHoverBg = 0x000000u;
         t.closeHoverAlpha = 0.10f;
-        t.statusReady = 0x157f3du;           // Replaces #16a34a@0.95 (4.82:1 on #f8f9fc)
+        t.statusReady = 0x157f3du; // Replaces #16a34a@0.95 (4.82:1 on #f8f9fc)
         t.cancelBg = 0xeef1f6u;
         t.cancelHoverBg = 0xe2e7f0u;
         t.cancelText = 0x18191cu;
-        t.acceptBg = 0x0062ccu;              // Replaces #007aff (5.80:1 with #ffffff)
-        t.acceptHoverBg = 0x004fa6u;         // 7.87:1 with #ffffff
+        t.acceptBg = 0x0062ccu;      // Replaces #007aff (5.80:1 with #ffffff)
+        t.acceptHoverBg = 0x004fa6u; // 7.87:1 with #ffffff
         t.acceptText = 0xffffffu;
         t.acceptDisabledBg = 0xdbe2eeu;
         t.acceptDisabledText = 0x4b5563u;
@@ -409,7 +407,7 @@ struct UpdaterTokens {
     bool highContrast = false;
     uint32_t cardBg = 0x161922u;
     uint32_t border = 0xffffffu;
-    float borderAlpha = 0.45f;               // >= 3.0:1 on #232630
+    float borderAlpha = 0.45f; // >= 3.0:1 on #232630
     uint32_t tileBg = 0xffffffu;
     float tileBgAlpha = 0.12f;
     uint32_t tileBorder = 0xffffffu;
@@ -417,11 +415,11 @@ struct UpdaterTokens {
     uint32_t tileGlyph = 0xffffffu;
     uint32_t title = 0xffffffu;
     uint32_t titleError = 0xff6961u;
-    uint32_t muted = 0xb8c0ccu;              // 7.20:1 on #232630
+    uint32_t muted = 0xb8c0ccu; // 7.20:1 on #232630
     float mutedAlpha = 0.92f;
     uint32_t success = 0x30d158u;
     uint32_t trackUnfilled = 0xffffffu;
-    float trackUnfilledAlpha = 0.48f;        // Replaces 0.16f (4.62:1 on #232630)
+    float trackUnfilledAlpha = 0.48f; // Replaces 0.16f (4.62:1 on #232630)
     uint32_t trackFilled = 0xffffffu;
 };
 

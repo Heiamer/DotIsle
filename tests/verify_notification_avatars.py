@@ -1,14 +1,14 @@
 """Synthetic QQ toast -> DLL -> native banner, without private messages."""
+
 import argparse
-from html import escape
 import json
-from pathlib import Path
 import sqlite3
 import time
 import uuid
+from html import escape
+from pathlib import Path
 
 from PIL import Image
-
 from verify_pomodoro import Runtime
 from verify_unified_center import stop, wait
 
@@ -19,9 +19,11 @@ def run(runtime, output):
     root.mkdir(parents=True)
     database = root / 'notifications.db'
     with sqlite3.connect(database) as db:
-        db.executescript('CREATE TABLE NotificationHandler(RecordId INTEGER,PrimaryId TEXT);'
-                         'CREATE TABLE Notification(Id INTEGER,HandlerId INTEGER,ArrivalTime INTEGER,Type TEXT,[Order] INTEGER,Payload BLOB);'
-                         "INSERT INTO NotificationHandler VALUES(1,'Tencent.QQ.NT');")
+        db.executescript(
+            'CREATE TABLE NotificationHandler(RecordId INTEGER,PrimaryId TEXT);'
+            'CREATE TABLE Notification(Id INTEGER,HandlerId INTEGER,ArrivalTime INTEGER,Type TEXT,[Order] INTEGER,Payload BLOB);'
+            "INSERT INTO NotificationHandler VALUES(1,'Tencent.QQ.NT');"
+        )
     local = root / 'Local'
     app = Runtime(runtime, root / 'data')
     serial = 0
@@ -29,26 +31,36 @@ def run(runtime, output):
     def emit(handler, src, name):
         nonlocal serial
         serial += 1
-        xml = ('<toast><visual><binding template="ToastGeneric"><text>Fixture sender</text>'
-               f'<text>Test message {serial}</text><image placement="appLogoOverride" src="{escape(src)}"/>'
-               '</binding></visual></toast>')
+        xml = (
+            '<toast><visual><binding template="ToastGeneric"><text>Fixture sender</text>'
+            f'<text>Test message {serial}</text><image placement="appLogoOverride" src="{escape(src)}"/>'
+            '</binding></visual></toast>'
+        )
         with sqlite3.connect(database) as db:
-            db.execute("INSERT INTO Notification VALUES(?,?,?,'toast',?,?)",
-                       (serial, handler, time.time_ns() // 100 + 116444736000000000, serial, xml.encode()))
+            db.execute(
+                "INSERT INTO Notification VALUES(?,?,?,'toast',?,?)",
+                (serial, handler, time.time_ns() // 100 + 116444736000000000, serial, xml.encode()),
+            )
         deadline = time.monotonic() + 10
         path = output / (name + '.png')
         while time.monotonic() < deadline:
             state = app.request('state')
             if state['notificationVisible'] and state['islandVisible']:
                 for _ in range(4):
-                    time.sleep(.075)
+                    time.sleep(0.075)
                     if app.request('debugSnapshot', str(path))['success']:
                         with Image.open(path) as image:
                             rgb = image.convert('RGBA')
                             # Match saturated test colors, ignoring card/background pixels.
-                            return [sum(1 for p in rgb.getdata() if p[3] > 220 and p[i] > 200 and
-                                        all(p[j] < 60 for j in range(3) if j != i)) for i in range(3)]
-            time.sleep(.075)
+                            return [
+                                sum(
+                                    1
+                                    for p in rgb.getdata()
+                                    if p[3] > 220 and p[i] > 200 and all(p[j] < 60 for j in range(3) if j != i)
+                                )
+                                for i in range(3)
+                            ]
+            time.sleep(0.075)
         raise AssertionError('Native notification did not present: ' + name)
 
     try:
@@ -56,16 +68,22 @@ def run(runtime, output):
         app.write_settings()
         path = app.data / 'settings.json'
         settings = json.loads(path.read_text(encoding='utf-8'))
-        settings.update(NotificationsEnabled=True, VerificationCodeEnabled=False,
-                        NotificationWhitelistEnabled=True, NotificationAllowedApps=['QQNT'],
-                        StartupSignatureEnabled=False, StartupGreetingEnabled=False, Animation=False)
+        settings.update(
+            NotificationsEnabled=True,
+            VerificationCodeEnabled=False,
+            NotificationWhitelistEnabled=True,
+            NotificationAllowedApps=['QQNT'],
+            StartupSignatureEnabled=False,
+            StartupGreetingEnabled=False,
+            Animation=False,
+        )
         path.write_text(json.dumps(settings), encoding='utf-8')
         app.launch(env={'LYRICISLAND_NOTIFICATION_DB': str(database), 'LOCALAPPDATA': str(local)})
         wait(lambda: app.request('state')['notificationState']['access'] == 'compatible', 'fixture reader')
         captures = {}
-        for color, (handler, app_name, name, extension) in enumerate([
-            (1, 'QQNT', 'qq-first', 'png'), (1, 'QQNT', 'qq-second', 'jpg')
-        ]):
+        for color, (handler, app_name, name, extension) in enumerate(
+            [(1, 'QQNT', 'qq-first', 'png'), (1, 'QQNT', 'qq-second', 'jpg')]
+        ):
             file = local / 'Tencent' / app_name / (name + '.' + extension)
             file.parent.mkdir(parents=True, exist_ok=True)
             Image.new('RGB', (64, 64), tuple(240 if ch == color else 16 for ch in range(3))).save(file)

@@ -19,12 +19,12 @@ int run(bool standalone) noexcept;
 std::wstring environment(const wchar_t* key);
 
 struct Settings {
-    static constexpr UINT changed = WM_APP+51;
-    static constexpr UINT previewMessage = WM_APP+52;
-    static constexpr UINT deviceChanged = WM_APP+54;
-    static constexpr UINT quickOpen = WM_APP+55, quickReady = WM_APP+56;
-    static constexpr UINT clipboardSummon = WM_APP+57, clipboardWrite = WM_APP+58;
-    static constexpr UINT renderReset = WM_APP+59;
+    static constexpr UINT changed = WM_APP + 51;
+    static constexpr UINT previewMessage = WM_APP + 52;
+    static constexpr UINT deviceChanged = WM_APP + 54;
+    static constexpr UINT quickOpen = WM_APP + 55, quickReady = WM_APP + 56;
+    static constexpr UINT clipboardSummon = WM_APP + 57, clipboardWrite = WM_APP + 58;
+    static constexpr UINT renderReset = WM_APP + 59;
     std::mutex clipboardLock;
     std::deque<CapturedClipboard> clipboardCaptured;
     std::atomic<std::shared_ptr<const ClipboardEntry>> clipboardPendingWrite;
@@ -34,7 +34,7 @@ struct Settings {
     std::atomic<bool> clipboardCapturePaused{false};
     struct QuickReply {
         unsigned request{};
-        std::wstring token,message;
+        std::wstring token, message;
         bool saved = false;
     };
     std::atomic<std::shared_ptr<const QuickReply>> quickReply;
@@ -77,4 +77,4 @@ struct Settings {
     bool start(HWND window, bool standalone);
     ~Settings();
 };
-}
+} // namespace island

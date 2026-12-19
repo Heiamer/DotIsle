@@ -197,8 +197,8 @@ static void testHandleLeakZeroRegression() {
     wc.lpfnWndProc = DefWindowProcW;
     wc.lpszClassName = L"DotIsle.HandleStressTest";
     RegisterClassW(&wc);
-    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 400, 200,
-        nullptr, nullptr, wc.hInstance, nullptr);
+    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 400, 200, nullptr, nullptr,
+                                wc.hInstance, nullptr);
     assert(hwnd != nullptr);
 
     auto base = captureResourceSnapshot();
@@ -289,7 +289,10 @@ static void testSideDockLayoutAndLatin() {
 
 static void testLoopCachesAndGates() {
     // 1. DisplayCache: 首次枚举后缓存，空闲唤醒零枚举，WM_DISPLAYCHANGE / WM_DPICHANGED / SPI_SETWORKAREA 失效后重新枚举
-    struct MockDisplay { int id = 0; uint32_t dpi = 96; };
+    struct MockDisplay {
+        int id = 0;
+        uint32_t dpi = 96;
+    };
     DisplayCache<MockDisplay> dispCache;
     int enumCalls = 0;
     auto fetchDisplays = [&]() -> std::vector<MockDisplay> {
@@ -317,8 +320,14 @@ static void testLoopCachesAndGates() {
     TaskbarSystemCache sysCache;
     int lightReads = 0, centeredReads = 0;
     bool mockLight = false, mockCentered = true;
-    auto readLight = [&]() { ++lightReads; return mockLight; };
-    auto readCentered = [&]() { ++centeredReads; return mockCentered; };
+    auto readLight = [&]() {
+        ++lightReads;
+        return mockLight;
+    };
+    auto readCentered = [&]() {
+        ++centeredReads;
+        return mockCentered;
+    };
 
     assert(!sysCache.lightTheme(readLight));
     assert(sysCache.centered(readCentered));

@@ -25,9 +25,8 @@ using Manager = GlobalSystemMediaTransportControlsSessionManager;
 using Status = GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 using Clock = std::chrono::steady_clock;
 
-template<class Operation>
-auto awaitResult(const Operation& operation) {
-    if (operation.wait_for(750ms)==winrt::Windows::Foundation::AsyncStatus::Started) {
+template <class Operation> auto awaitResult(const Operation& operation) {
+    if (operation.wait_for(750ms) == winrt::Windows::Foundation::AsyncStatus::Started) {
         operation.Cancel();
         winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
     }
@@ -38,10 +37,10 @@ std::shared_ptr<Artwork> decode(const IRandomAccessStreamReference& thumbnail) {
     if (!thumbnail) return {};
     auto stream = awaitResult(thumbnail.OpenReadAsync());
     const auto length = stream.Size();
-    if (!length || length>4*1024*1024) return {};
+    if (!length || length > 4 * 1024 * 1024) return {};
     const auto count = static_cast<uint32_t>(length);
-    auto bytes = awaitResult(stream.ReadAsync(Buffer(count),count,InputStreamOptions::None));
-    if (bytes.Length()!=count) return {};
+    auto bytes = awaitResult(stream.ReadAsync(Buffer(count), count, InputStreamOptions::None));
+    if (bytes.Length() != count) return {};
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICStream> source;
     ComPtr<IWICBitmapDecoder> decoder;
@@ -49,17 +48,19 @@ std::shared_ptr<Artwork> decode(const IRandomAccessStreamReference& thumbnail) {
     ComPtr<IWICBitmapScaler> scaler;
     ComPtr<IWICFormatConverter> converter;
     constexpr UINT side = Artwork::side;
-    UINT width{},height{};
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic))) ||
-        FAILED(wic->CreateStream(&source)) || FAILED(source->InitializeFromMemory(bytes.data(),count)) ||
-        FAILED(wic->CreateDecoderFromStream(source.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder)) ||
-        FAILED(decoder->GetFrame(0,&image)) || FAILED(image->GetSize(&width,&height)) ||
-        !width || !height || UINT64(width)*height>16777216 || FAILED(wic->CreateBitmapScaler(&scaler)) ||
-        FAILED(scaler->Initialize(image.Get(),side,side,WICBitmapInterpolationModeFant)) ||
-        FAILED(wic->CreateFormatConverter(&converter)) || FAILED(converter->Initialize(scaler.Get(),
-            GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))) return {};
+    UINT width{}, height{};
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateStream(&source)) || FAILED(source->InitializeFromMemory(bytes.data(), count)) ||
+        FAILED(wic->CreateDecoderFromStream(source.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &image)) || FAILED(image->GetSize(&width, &height)) || !width || !height ||
+        UINT64(width) * height > 16777216 || FAILED(wic->CreateBitmapScaler(&scaler)) ||
+        FAILED(scaler->Initialize(image.Get(), side, side, WICBitmapInterpolationModeFant)) ||
+        FAILED(wic->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0,
+                                     WICBitmapPaletteTypeCustom)))
+        return {};
     auto art = std::make_shared<Artwork>();
-    if (FAILED(converter->CopyPixels(nullptr,side*4,side*side*4,art->pixels.data()))) return {};
+    if (FAILED(converter->CopyPixels(nullptr, side * 4, side * side * 4, art->pixels.data()))) return {};
     return art;
 }
 
@@ -86,7 +87,9 @@ struct Backend {
     Clock::time_point synthAnchor{};
     bool synthActive = false;
     // BrimDeck SMTC 保护：切歌防沿用旧时间轴 + Apple Music 整秒平滑 + Seek 边界 + 浏览器切标签页防抖
-    struct SmtcReading { int64_t start = 0, end = 0, pos = 0, stamp = 0; };
+    struct SmtcReading {
+        int64_t start = 0, end = 0, pos = 0, stamp = 0;
+    };
     std::wstring ownerKey;
     std::optional<SmtcReading> lastOwnerReading, blockedOwnerReading;
     std::optional<std::pair<double, double>> wholeSecWindow;
@@ -117,7 +120,7 @@ struct Backend {
 
     explicit Backend(const Settings& server) : settings(server) {
         auto root = environment(L"DOTISLE_POC_MEDIA_DIR");
-        folder = std::filesystem::path(root.empty() ? settings.data : root)/L"Lyrics";
+        folder = std::filesystem::path(root.empty() ? settings.data : root) / L"Lyrics";
         testMode = settings.name.starts_with(L"LyricIsland.Settings.test.");
     }
 
@@ -133,14 +136,16 @@ struct Backend {
         unsigned bestIdx = 0;
         for (const auto& candidate : manager.GetSessions()) {
             try {
-                if (!policy->allows(candidate.SourceAppUserModelId(),pinned)) continue;
+                if (!policy->allows(candidate.SourceAppUserModelId(), pinned)) continue;
                 auto info = candidate.GetPlaybackInfo();
-                if (!info || info.PlaybackStatus()==Status::Closed) continue;
+                if (!info || info.PlaybackStatus() == Status::Closed) continue;
                 unsigned idx = static_cast<unsigned>(valid.size());
                 valid.push_back(candidate);
-                const int rank = info.PlaybackStatus()==Status::Playing ? (candidate==current ? 0 : 1) :
-                    candidate==active ? 2 : candidate==current ? 3 : 4;
-                if (rank<priority) {
+                const int rank = info.PlaybackStatus() == Status::Playing ? (candidate == current ? 0 : 1)
+                                 : candidate == active                    ? 2
+                                 : candidate == current                   ? 3
+                                                                          : 4;
+                if (rank < priority) {
                     best = candidate;
                     priority = rank;
                     bestIdx = idx;
@@ -172,8 +177,9 @@ struct Backend {
         onlineRequestedSongId.clear();
         sampleAlbum.clear();
         trackSwitchedAt = Clock::now();
-        trackStartedUnixMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+        trackStartedUnixMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
         enrichedDuration = 0.0;
         synthPosition = 0.0;
         synthActive = false;
@@ -195,7 +201,8 @@ struct Backend {
         blankSince = {};
         if (!active) return;
         changed->store(true);
-        listener = active.MediaPropertiesChanged(winrt::auto_revoke,[flag=changed](auto&&,auto&&){ flag->store(true); });
+        listener =
+            active.MediaPropertiesChanged(winrt::auto_revoke, [flag = changed](auto&&, auto&&) { flag->store(true); });
     }
 
     void loadLyrics() {
@@ -227,35 +234,38 @@ struct Backend {
         for (const auto& path : policy->folders) {
             auto root = std::filesystem::path(path).root_path();
             auto drive = GetDriveTypeW(root.c_str());
-            if (drive!=DRIVE_FIXED && drive!=DRIVE_REMOVABLE && drive!=DRIVE_RAMDISK) continue;
-            lyrics.load(path,sample.artist,sample.title);
+            if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE && drive != DRIVE_RAMDISK) continue;
+            lyrics.load(path, sample.artist, sample.title);
             if (!lyrics.empty()) return;
         }
-        lyrics.load(folder,sample.artist,sample.title);
+        lyrics.load(folder, sample.artist, sample.title);
         if (lyrics.empty()) {
-            lyrics.loadPlayerCache(sample.artist, sample.title, sample.source,
-                                   sample.duration, trackStartedUnixMs, &OnlineLyrics::decodeKrcToEnhancedLrc);
+            lyrics.loadPlayerCache(sample.artist, sample.title, sample.source, sample.duration, trackStartedUnixMs,
+                                   &OnlineLyrics::decodeKrcToEnhancedLrc);
         }
     }
 
     void metadata(bool force) {
-        if (!force && Clock::now()<nextProperties) return;
-        nextProperties = Clock::now()+800ms;
+        if (!force && Clock::now() < nextProperties) return;
+        nextProperties = Clock::now() + 800ms;
         const auto props = awaitResult(active.TryGetMediaPropertiesAsync());
         if (!props) return;
         std::wstring title = props.Title().c_str(), artist = props.Artist().c_str();
         if (title.empty() && !sample.title.empty()) {
-            if (blankSince==Clock::time_point{}) blankSince = Clock::now();
-            if (Clock::now()-blankSince<1500ms) return;
-        } else blankSince = {};
+            if (blankSince == Clock::time_point{}) blankSince = Clock::now();
+            if (Clock::now() - blankSince < 1500ms) return;
+        } else
+            blankSince = {};
         if (artist.empty()) artist = props.AlbumArtist().c_str();
         const std::wstring source = active.SourceAppUserModelId().c_str();
         std::wstring album = props.AlbumTitle().c_str();
         // 对照 brimdeck_smtc::artist_album：Apple Music 将「歌手 — 专辑」合写在 artist 中
         {
             std::wstring lowSrc = source;
-            for (auto& ch : lowSrc) ch = static_cast<wchar_t>(std::towlower(ch));
-            if ((lowSrc.find(L"applemusic") != std::wstring::npos || lowSrc.find(L"appleinc") != std::wstring::npos) && album.empty()) {
+            for (auto& ch : lowSrc)
+                ch = static_cast<wchar_t>(std::towlower(ch));
+            if ((lowSrc.find(L"applemusic") != std::wstring::npos || lowSrc.find(L"appleinc") != std::wstring::npos) &&
+                album.empty()) {
                 auto dash = artist.find(L" \u2014 ");
                 if (dash != std::wstring::npos && dash > 0) {
                     album = artist.substr(dash + 3);
@@ -263,17 +273,16 @@ struct Backend {
                 }
             }
         }
-        normalizeMetadata(source,title,artist);
+        normalizeMetadata(source, title, artist);
         // 对照 brimdeck_smtc::BrowserSwapGuard：浏览器短暂切标签页 1.5s 防抖
         {
             std::wstring lowSrc = source;
-            for (auto& ch : lowSrc) ch = static_cast<wchar_t>(std::towlower(ch));
-            bool isBrowser = lowSrc.find(L"chrome") != std::wstring::npos ||
-                             lowSrc.find(L"msedge") != std::wstring::npos ||
-                             lowSrc.find(L"firefox") != std::wstring::npos ||
-                             lowSrc.find(L"brave") != std::wstring::npos ||
-                             lowSrc.find(L"opera") != std::wstring::npos ||
-                             lowSrc.find(L"arc") != std::wstring::npos;
+            for (auto& ch : lowSrc)
+                ch = static_cast<wchar_t>(std::towlower(ch));
+            bool isBrowser =
+                lowSrc.find(L"chrome") != std::wstring::npos || lowSrc.find(L"msedge") != std::wstring::npos ||
+                lowSrc.find(L"firefox") != std::wstring::npos || lowSrc.find(L"brave") != std::wstring::npos ||
+                lowSrc.find(L"opera") != std::wstring::npos || lowSrc.find(L"arc") != std::wstring::npos;
             if (isBrowser && sample.playing && !sample.title.empty() && title != sample.title) {
                 auto tl = active.GetTimelineProperties();
                 auto info = active.GetPlaybackInfo();
@@ -288,8 +297,8 @@ struct Backend {
             }
             browserSwapSince.reset();
         }
-        auto key = source+L"\n"+title+L"\n"+artist+L"\n"+album;
-        bool switched = sample.key!=key;
+        auto key = source + L"\n" + title + L"\n" + artist + L"\n" + album;
+        bool switched = sample.key != key;
         if (switched) {
             sample = {};
             sample.ready = true;
@@ -299,18 +308,19 @@ struct Backend {
             sample.artist = std::move(artist);
             sampleAlbum = album;
             trackStartedUnixMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count();
             wholeSecWindow.reset();
             qqSongId.clear();
             loadLyrics();
             sample.coverVersion = ++coverVersion;
             timed = false;
         }
-        if (force || switched || Clock::now()>=nextCover) {
-            nextCover = Clock::now()+(sample.artwork ? 15s : 2s);
+        if (force || switched || Clock::now() >= nextCover) {
+            nextCover = Clock::now() + (sample.artwork ? 15s : 2s);
             try {
                 auto art = decode(props.Thumbnail());
-                if (art && (!sample.artwork || sample.artwork->pixels!=art->pixels)) {
+                if (art && (!sample.artwork || sample.artwork->pixels != art->pixels)) {
                     sample.artwork = std::move(art);
                     sample.coverVersion = ++coverVersion;
                 }
@@ -320,17 +330,19 @@ struct Backend {
 
     Playback snapshot(bool force) {
         auto next = settings.mediaPolicy.load();
-        bool reload = policy && policy!=next && policy->folders!=next->folders;
-        force |= policy!=next;
+        bool reload = policy && policy != next && policy->folders != next->folders;
+        force |= policy != next;
         policy = std::move(next);
         auto selected = select();
         if (!selected && active && !force) {
-            if (missingSince==Clock::time_point{}) missingSince = Clock::now();
-            if (Clock::now()-missingSince<900ms) return sample;
+            if (missingSince == Clock::time_point{}) missingSince = Clock::now();
+            if (Clock::now() - missingSince < 900ms) return sample;
         }
         missingSince = {};
-        if (active!=selected) switchSession(selected);
-        else if (active && reload) loadLyrics();
+        if (active != selected)
+            switchSession(selected);
+        else if (active && reload)
+            loadLyrics();
         sample.ready = true;
         if (!active) {
             bool allowQq = !testMode && pinned.empty() && policy && policy->allows(L"QQMusic.exe", pinned);
@@ -351,16 +363,21 @@ struct Backend {
                 sample.playing = q->playing;
                 sample.rate = 1.0;
                 sample.duration = q->duration;
-                sample.position = q->hasProgress ? std::clamp(q->position + (q->playing ? (GetTickCount64() - q->updatedMs) / 1000.0 : 0.0), 0.0, q->duration > 0 ? q->duration : 86400.0) : 0.0;
+                sample.position =
+                    q->hasProgress
+                        ? std::clamp(q->position + (q->playing ? (GetTickCount64() - q->updatedMs) / 1000.0 : 0.0), 0.0,
+                                     q->duration > 0 ? q->duration : 86400.0)
+                        : 0.0;
                 if (!q->songId.empty()) qqSongId = q->songId;
                 if (!sample.title.empty() && policy && policy->onlineLyrics) {
-                    if ((lyrics.empty() && !onlineAttempted) || (!qqSongId.empty() && qqSongId != onlineRequestedSongId)) {
+                    if ((lyrics.empty() && !onlineAttempted) ||
+                        (!qqSongId.empty() && qqSongId != onlineRequestedSongId)) {
                         onlineAttempted = true;
                         onlineRequestedSongId = qqSongId;
                         ++trackGen;
                         onlineAppliedRevision = 0;
-                        online.request(trackGen, sample.key, sample.source, sample.artist, sample.title,
-                                       sampleAlbum, qqSongId, sample.duration, folder);
+                        online.request(trackGen, sample.key, sample.source, sample.artist, sample.title, sampleAlbum,
+                                       qqSongId, sample.duration, folder);
                     } else if (onlineAttempted) {
                         if (auto res = online.poll(trackGen)) {
                             if (res->key == sample.key && res->revision > onlineAppliedRevision && !res->lrc.empty()) {
@@ -385,10 +402,10 @@ struct Backend {
         metadata(force);
         auto info = active.GetPlaybackInfo();
         if (!info) return sample;
-        bool playing = info.PlaybackStatus()==Status::Playing;
+        bool playing = info.PlaybackStatus() == Status::Playing;
         const auto speed = info.PlaybackRate();
         double rate = speed ? speed.Value() : 1.;
-        if (!std::isfinite(rate) || rate<0 || rate>32) rate = 1.;
+        if (!std::isfinite(rate) || rate < 0 || rate > 32) rate = 1.;
         auto timeline = active.GetTimelineProperties();
         sample.canSeek = false;
         const auto now = Clock::now();
@@ -402,7 +419,7 @@ struct Backend {
             if (endTicks <= startTicks && maxSeek > startTicks) endTicks = maxSeek;
             auto stamp = timeline.LastUpdatedTime().time_since_epoch().count();
             auto position = timeline.Position().count();
-            double tlDur = std::clamp((double(endTicks)-startTicks)/1e7,0.,86400.);
+            double tlDur = std::clamp((double(endTicks) - startTicks) / 1e7, 0., 86400.);
             if (tlDur > 0.0 && startTicks >= 0) {
                 // 对照 brimdeck_smtc::TimelineOwnership：切歌瞬间拦截沿用上一首歌的非零旧时间轴
                 SmtcReading reading{startTicks, endTicks, position, stamp};
@@ -411,7 +428,8 @@ struct Backend {
                 };
                 if (ownerKey != sample.key) {
                     ownerKey = sample.key;
-                    if (lastOwnerReading && lastOwnerReading->pos > lastOwnerReading->start && sameReading(*lastOwnerReading, reading)) {
+                    if (lastOwnerReading && lastOwnerReading->pos > lastOwnerReading->start &&
+                        sameReading(*lastOwnerReading, reading)) {
                         blockedOwnerReading = *lastOwnerReading;
                     } else {
                         blockedOwnerReading.reset();
@@ -426,7 +444,8 @@ struct Backend {
                     minSeekTicks = std::clamp(minSeek, startTicks, endTicks);
                     maxSeekTicks = std::clamp(maxSeek > startTicks ? maxSeek : endTicks, startTicks, endTicks);
                     hasSeekBounds = (minSeekTicks < maxSeekTicks);
-                    if (!timed || lastStamp!=stamp || lastPosition!=position || sample.playing!=playing || sample.rate!=rate) {
+                    if (!timed || lastStamp != stamp || lastPosition != position || sample.playing != playing ||
+                        sample.rate != rate) {
                         timed = true;
                         lastStamp = stamp;
                         lastPosition = position;
@@ -445,12 +464,13 @@ struct Backend {
                         } else {
                             wholeSecWindow = std::make_pair(earliest, latest);
                         }
-                        baseSec = std::clamp(latest + baseSec - (wholeSecWindow->first + wholeSecWindow->second) * 0.5, 0.0, sample.duration);
+                        baseSec = std::clamp(latest + baseSec - (wholeSecWindow->first + wholeSecWindow->second) * 0.5,
+                                             0.0, sample.duration);
                     } else {
                         wholeSecWindow.reset();
                     }
-                    double elapsed = playing ? std::chrono::duration<double>(now-anchor).count()*rate : 0.;
-                    sample.position = std::clamp(baseSec+elapsed,0.,sample.duration);
+                    double elapsed = playing ? std::chrono::duration<double>(now - anchor).count() * rate : 0.;
+                    sample.position = std::clamp(baseSec + elapsed, 0., sample.duration);
                     auto controls = info.Controls();
                     sample.canSeek = controls && controls.IsPlaybackPositionEnabled();
                 }
@@ -458,9 +478,8 @@ struct Backend {
         }
 
         // QQ 音乐在 SMTC 会话存在时并行读取本地管道，补齐精确 qq:mid/qqid 与实时进度
-        bool isQq = !sample.source.empty() && (
-            sample.source.find(L"QQMusic") != std::wstring::npos ||
-            sample.source.find(L"qqmusic") != std::wstring::npos);
+        bool isQq = !sample.source.empty() && (sample.source.find(L"QQMusic") != std::wstring::npos ||
+                                               sample.source.find(L"qqmusic") != std::wstring::npos);
         bool usedQqTimeline = false;
         if (isQq && !testMode && pinned.empty()) {
             if (auto q = qq.poll(true, GetTickCount64())) {
@@ -475,11 +494,10 @@ struct Backend {
         }
 
         // 网易云免参数原生只读时间轴（PE/RTTI + ReadProcessMemory）+ 后台窗口拖动，CDP 作为兜底
-        bool isNetease = !sample.source.empty() && (
-            sample.source.find(L"cloudmusic") != std::wstring::npos ||
-            sample.source.find(L"CloudMusic") != std::wstring::npos ||
-            sample.source.find(L"Netease") != std::wstring::npos ||
-            sample.source.find(L"netease") != std::wstring::npos);
+        bool isNetease = !sample.source.empty() && (sample.source.find(L"cloudmusic") != std::wstring::npos ||
+                                                    sample.source.find(L"CloudMusic") != std::wstring::npos ||
+                                                    sample.source.find(L"Netease") != std::wstring::npos ||
+                                                    sample.source.find(L"netease") != std::wstring::npos);
         bool usedNeteaseTimeline = false;
         if (isNetease && !testMode && pinned.empty()) {
             ULONGLONG tick = GetTickCount64();
@@ -517,7 +535,8 @@ struct Backend {
             }
             // Both readers timestamp their result after I/O. Compare against time after the read.
             tick = GetTickCount64();
-            if (nativeDuration > 0.0 && !nativeSongId.empty() && tick >= nativeCapturedMs && tick - nativeCapturedMs < 2000) {
+            if (nativeDuration > 0.0 && !nativeSongId.empty() && tick >= nativeCapturedMs &&
+                tick - nativeCapturedMs < 2000) {
                 usedNeteaseTimeline = true;
                 sample.duration = nativeDuration;
                 playing = nativePlaying;
@@ -547,7 +566,8 @@ struct Backend {
                 }
             }
             tick = GetTickCount64();
-            if (!usedNeteaseTimeline && cdpDuration > 0.0 && !cdpSongId.empty() && tick >= cdpCapturedMs && tick - cdpCapturedMs < 5000) {
+            if (!usedNeteaseTimeline && cdpDuration > 0.0 && !cdpSongId.empty() && tick >= cdpCapturedMs &&
+                tick - cdpCapturedMs < 5000) {
                 usedNeteaseTimeline = true;
                 sample.duration = cdpDuration;
                 double extra = playing ? (tick - cdpCapturedMs) / 1000.0 * rate : 0.0;
@@ -558,25 +578,23 @@ struct Backend {
 
         // 在线歌词按原版 taskbar.rs 顺序链触发；网易云/QQ 音乐优先携带精确 song_id 直取不串歌
         if (!sample.title.empty() && !testMode && policy && policy->onlineLyrics) {
-            const std::wstring currentSongId = isNetease
-                ? (!nativeSongId.empty() ? nativeSongId : cdpSongId)
-                : (isQq ? qqSongId : std::wstring{});
+            const std::wstring currentSongId =
+                isNetease ? (!nativeSongId.empty() ? nativeSongId : cdpSongId) : (isQq ? qqSongId : std::wstring{});
             const bool songIdArrived = !currentSongId.empty() && currentSongId != onlineRequestedSongId;
             const bool waitNativeId = isNetease && currentSongId.empty() && (now - trackSwitchedAt < 1200ms);
             if (lyrics.empty() && sample.duration > 0.0 && !onlineAttempted) {
                 // 当时长刚就绪时再补查一次 Apple Music TTML 本地缓存
-                lyrics.loadPlayerCache(sample.artist, sample.title, sample.source,
-                                       sample.duration, trackStartedUnixMs, &OnlineLyrics::decodeKrcToEnhancedLrc);
+                lyrics.loadPlayerCache(sample.artist, sample.title, sample.source, sample.duration, trackStartedUnixMs,
+                                       &OnlineLyrics::decodeKrcToEnhancedLrc);
             }
-            if ((!onlineAttempted && !waitNativeId && (lyrics.empty() || enrichedDuration <= 0.0)) ||
-                songIdArrived) {
+            if ((!onlineAttempted && !waitNativeId && (lyrics.empty() || enrichedDuration <= 0.0)) || songIdArrived) {
                 onlineAttempted = true;
                 onlineRequestedSongId = currentSongId;
                 ++trackGen;
                 onlineAppliedRevision = 0;
                 lyrics = {};
-                online.request(trackGen, sample.key, sample.source, sample.artist, sample.title,
-                               sampleAlbum, currentSongId, sample.duration, folder);
+                online.request(trackGen, sample.key, sample.source, sample.artist, sample.title, sampleAlbum,
+                               currentSongId, sample.duration, folder);
             } else if (auto res = online.poll(trackGen)) {
                 if (res->key == sample.key) {
                     if (res->revision > onlineAppliedRevision && !res->lrc.empty()) {
@@ -608,7 +626,7 @@ struct Backend {
         if (!testMode && pinned.empty() && sample.duration > 0.0) sample.canSeek = true;
         sample.playing = playing;
         sample.rate = rate;
-        auto cue = lyrics.at(sample.position+settings.offset.load()/1000.);
+        auto cue = lyrics.at(sample.position + settings.offset.load() / 1000.);
         sample.line = cue.text;
         sample.translation = cue.translation;
         sample.nextLine = cue.next;
@@ -634,24 +652,27 @@ struct Backend {
     }
 
     bool send(Control control, double seconds) {
-        if (!active || blankSince!=Clock::time_point{}) return false;
+        if (!active || blankSince != Clock::time_point{}) return false;
         switch (control) {
-        case Control::play: return awaitResult(active.TryTogglePlayPauseAsync());
-        case Control::previous: return awaitResult(active.TrySkipPreviousAsync());
-        case Control::next: return awaitResult(active.TrySkipNextAsync());
+        case Control::play:
+            return awaitResult(active.TryTogglePlayPauseAsync());
+        case Control::previous:
+            return awaitResult(active.TrySkipPreviousAsync());
+        case Control::next:
+            return awaitResult(active.TrySkipNextAsync());
         case Control::seek: {
-            if (seconds<0 || (sample.duration > 0 && seconds>sample.duration)) return false;
-            bool isNetease = !sample.source.empty() && (
-                sample.source.find(L"cloudmusic") != std::wstring::npos ||
-                sample.source.find(L"CloudMusic") != std::wstring::npos ||
-                sample.source.find(L"Netease") != std::wstring::npos ||
-                sample.source.find(L"netease") != std::wstring::npos);
+            if (seconds < 0 || (sample.duration > 0 && seconds > sample.duration)) return false;
+            bool isNetease = !sample.source.empty() && (sample.source.find(L"cloudmusic") != std::wstring::npos ||
+                                                        sample.source.find(L"CloudMusic") != std::wstring::npos ||
+                                                        sample.source.find(L"Netease") != std::wstring::npos ||
+                                                        sample.source.find(L"netease") != std::wstring::npos);
             if (isNetease && !testMode && pinned.empty()) {
                 if (!nativeTarget) {
                     auto players = NeteaseNative::findPlayers();
                     if (!players.empty()) nativeTarget = players.front();
                 }
-                if (nativeTarget && sample.duration > 0.0 && NeteaseWindow::seek(*nativeTarget, seconds, sample.duration)) {
+                if (nativeTarget && sample.duration > 0.0 &&
+                    NeteaseWindow::seek(*nativeTarget, seconds, sample.duration)) {
                     refreshNeteaseTimelineAfterSeek();
                     return true;
                 }
@@ -661,8 +682,8 @@ struct Backend {
                     return true;
                 }
             }
-            auto ticks = std::llround(seconds*1e7);
-            if (startTicks<=INT64_MAX-ticks) {
+            auto ticks = std::llround(seconds * 1e7);
+            if (startTicks <= INT64_MAX - ticks) {
                 int64_t targetTicks = startTicks + ticks;
                 if (hasSeekBounds) targetTicks = std::clamp(targetTicks, minSeekTicks, maxSeekTicks);
                 if (awaitResult(active.TryChangePlaybackPositionAsync(targetTicks))) {
@@ -677,23 +698,24 @@ struct Backend {
             }
             return false;
         }
-        default: return false;
+        default:
+            return false;
         }
     }
 };
-}
+} // namespace
 
 void Media::start(HWND window, const Settings& settings) {
-    worker = std::jthread([this,window,&settings](std::stop_token stop) {
+    worker = std::jthread([this, window, &settings](std::stop_token stop) {
         const auto init = RoInitialize(RO_INIT_MULTITHREADED);
         try {
             winrt::check_hresult(init);
-            poll(stop,window,settings);
+            poll(stop, window, settings);
         } catch (...) {
             auto failure = std::make_shared<Playback>();
             failure->failed = true;
             latest.store(failure);
-            PostMessageW(window,changed,0,0);
+            PostMessageW(window, changed, 0, 0);
         }
         if (SUCCEEDED(init)) RoUninitialize();
     });
@@ -703,17 +725,19 @@ void Media::suspend(bool active) {
     std::lock_guard lock(mutex);
     suspended = active;
     if (active && !commands.empty()) {
-        receipt.store(commands.back().id<<1);
+        receipt.store(commands.back().id << 1);
         commands.clear();
     }
     signal.notify_one();
 }
 
 uint64_t Media::enqueue(Control control, const Playback& current, double seconds) {
-    if (current.key.empty() || (control==Control::seek && (!current.canSeek || !std::isfinite(seconds) || seconds<0 || seconds>current.duration))) return 0;
+    if (current.key.empty() || (control == Control::seek && (!current.canSeek || !std::isfinite(seconds) ||
+                                                             seconds < 0 || seconds > current.duration)))
+        return 0;
     std::lock_guard lock(mutex);
-    if (suspended || commands.size()>=8) return 0;
-    commands.push_back({++sequence,control,current.key,seconds});
+    if (suspended || commands.size() >= 8) return 0;
+    commands.push_back({++sequence, control, current.key, seconds});
     signal.notify_one();
     return sequence;
 }
@@ -738,7 +762,7 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
                 backend.manager = nullptr;
                 lock.lock();
             }
-            signal.wait(lock,stop,[&]{ return !suspended; });
+            signal.wait(lock, stop, [&] { return !suspended; });
             if (stop.stop_requested()) break;
             if (!commands.empty()) {
                 command = std::move(commands.front());
@@ -748,17 +772,19 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
         Playback current;
         bool sent = false;
         try {
-            current = backend.snapshot(command.id!=0);
+            current = backend.snapshot(command.id != 0);
             current.sessionCount = backend.lastSessionCount;
             current.sessionIndex = backend.lastSessionIndex;
             failures = 0;
-            if (command.id && command.key==current.key && !stop.stop_requested()) {
-                try { sent = backend.send(command.control,command.seconds); }
-                catch (const winrt::hresult_error&) {}
+            if (command.id && command.key == current.key && !stop.stop_requested()) {
+                try {
+                    sent = backend.send(command.control, command.seconds);
+                } catch (const winrt::hresult_error&) {}
             }
         } catch (const winrt::hresult_error& error) {
-            if (++failures>=3) {
-                if (failures==3) std::fprintf(stderr,"GSMTC unavailable (0x%08lX)\n",static_cast<unsigned long>(error.code()));
+            if (++failures >= 3) {
+                if (failures == 3)
+                    std::fprintf(stderr, "GSMTC unavailable (0x%08lX)\n", static_cast<unsigned long>(error.code()));
                 backend.switchSession(nullptr);
                 backend.manager = nullptr;
             }
@@ -766,17 +792,21 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
         }
         if (command.id) {
             auto previous = receipt.load();
-            if ((previous>>1)<command.id) receipt.compare_exchange_strong(previous,(command.id<<1)|uint64_t(sent));
-            PostMessageW(window,changed,0,0);
+            if ((previous >> 1) < command.id)
+                receipt.compare_exchange_strong(previous, (command.id << 1) | uint64_t(sent));
+            PostMessageW(window, changed, 0, 0);
         }
-        auto delay = failures>=3 ? 2s : sent && command.control==Control::seek ? 0ms : current.playing ? 90ms : 600ms;
+        auto delay = failures >= 3                              ? 2s
+                     : sent && command.control == Control::seek ? 0ms
+                     : current.playing                          ? 90ms
+                                                                : 600ms;
         auto last = latest.load();
-        if ((!last || *last!=current) && (!failures || failures>=3)) {
+        if ((!last || *last != current) && (!failures || failures >= 3)) {
             latest.store(std::make_shared<Playback>(std::move(current)));
-            PostMessageW(window,changed,0,0);
+            PostMessageW(window, changed, 0, 0);
         }
         std::unique_lock lock(mutex);
-        signal.wait_for(lock,stop,delay,[&]{ return suspended || !commands.empty(); });
+        signal.wait_for(lock, stop, delay, [&] { return suspended || !commands.empty(); });
     }
 }
-}
+} // namespace island

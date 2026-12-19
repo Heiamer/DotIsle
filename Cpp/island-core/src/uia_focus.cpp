@@ -31,16 +31,26 @@ bool isSurfaceFocusable(SurfaceKind kind) noexcept {
 
 std::wstring localizedControlTypeForRole(A11yRole role) {
     switch (role) {
-    case A11yRole::Window: return L"窗口";
-    case A11yRole::Pane: return L"面板";
-    case A11yRole::Group: return L"分组";
-    case A11yRole::Button: return L"按钮";
-    case A11yRole::ToggleButton: return L"切换按钮";
-    case A11yRole::Slider: return L"滑块";
-    case A11yRole::Document: return L"文档";
-    case A11yRole::StatusBar: return L"状态栏";
-    case A11yRole::ProgressBar: return L"进度条";
-    case A11yRole::Text: return L"文本";
+    case A11yRole::Window:
+        return L"窗口";
+    case A11yRole::Pane:
+        return L"面板";
+    case A11yRole::Group:
+        return L"分组";
+    case A11yRole::Button:
+        return L"按钮";
+    case A11yRole::ToggleButton:
+        return L"切换按钮";
+    case A11yRole::Slider:
+        return L"滑块";
+    case A11yRole::Document:
+        return L"文档";
+    case A11yRole::StatusBar:
+        return L"状态栏";
+    case A11yRole::ProgressBar:
+        return L"进度条";
+    case A11yRole::Text:
+        return L"文本";
     }
     return L"控件";
 }
@@ -48,19 +58,13 @@ std::wstring localizedControlTypeForRole(A11yRole role) {
 ScreenRect dipRectToScreen(const DipRect& dip, float dpiScale, int screenOriginX, int screenOriginY) noexcept {
     if (dip.empty()) return {};
     const double scale = dpiScale > 0.f ? static_cast<double>(dpiScale) : 1.0;
-    return ScreenRect{
-        static_cast<double>(screenOriginX) + static_cast<double>(dip.left) * scale,
-        static_cast<double>(screenOriginY) + static_cast<double>(dip.top) * scale,
-        static_cast<double>(dip.width) * scale,
-        static_cast<double>(dip.height) * scale
-    };
+    return ScreenRect{static_cast<double>(screenOriginX) + static_cast<double>(dip.left) * scale,
+                      static_cast<double>(screenOriginY) + static_cast<double>(dip.top) * scale,
+                      static_cast<double>(dip.width) * scale, static_cast<double>(dip.height) * scale};
 }
 
-FocusRingStyle resolveFocusRingStyle(
-    bool highContrast,
-    bool reducedMotion,
-    uint32_t highContrastHighlightRgb,
-    uint32_t highContrastWindowRgb) noexcept {
+FocusRingStyle resolveFocusRingStyle(bool highContrast, bool reducedMotion, uint32_t highContrastHighlightRgb,
+                                     uint32_t highContrastWindowRgb) noexcept {
     FocusRingStyle style{};
     style.highContrast = highContrast;
     style.reducedMotion = reducedMotion;
@@ -96,9 +100,8 @@ void FocusManager::rebuildFocusableList() {
         return;
     }
     if (!focusedId_.empty()) {
-        const bool stillValid = std::ranges::any_of(focusableIndices_, [&](size_t idx) {
-            return nodes_[idx].id == focusedId_;
-        });
+        const bool stillValid =
+            std::ranges::any_of(focusableIndices_, [&](size_t idx) { return nodes_[idx].id == focusedId_; });
         if (!stillValid) {
             focusedId_ = active_ ? nodes_[focusableIndices_.front()].id : std::wstring{};
         }
@@ -128,9 +131,8 @@ bool FocusManager::enterFocusMode(std::wstring_view preferredId) {
         }
     }
     if (!focusedId_.empty()) {
-        const bool stillValid = std::ranges::any_of(focusableIndices_, [&](size_t idx) {
-            return nodes_[idx].id == focusedId_;
-        });
+        const bool stillValid =
+            std::ranges::any_of(focusableIndices_, [&](size_t idx) { return nodes_[idx].id == focusedId_; });
         if (stillValid) return true;
     }
     focusedId_ = nodes_[focusableIndices_.front()].id;
@@ -159,9 +161,7 @@ bool FocusManager::moveBy(int delta) {
     if (focusableIndices_.empty()) return false;
     if (!active_) {
         active_ = true;
-        focusedId_ = (delta < 0)
-            ? nodes_[focusableIndices_.back()].id
-            : nodes_[focusableIndices_.front()].id;
+        focusedId_ = (delta < 0) ? nodes_[focusableIndices_.back()].id : nodes_[focusableIndices_.front()].id;
         return true;
     }
     int currentPos = -1;
@@ -259,9 +259,8 @@ std::optional<A11yNode> FocusManager::focusedNode() const {
     return std::nullopt;
 }
 
-FocusHandoffCoordinator::HandoffDecision FocusHandoffCoordinator::cycleNext(
-    const std::vector<CandidateSurface>& candidates,
-    uintptr_t currentForegroundWindow) {
+FocusHandoffCoordinator::HandoffDecision
+FocusHandoffCoordinator::cycleNext(const std::vector<CandidateSurface>& candidates, uintptr_t currentForegroundWindow) {
     std::vector<CandidateSurface> eligible;
     eligible.reserve(candidates.size());
     for (const auto& c : candidates) {
@@ -274,9 +273,8 @@ FocusHandoffCoordinator::HandoffDecision FocusHandoffCoordinator::cycleNext(
     }
 
     auto isOwnWindow = [&](uintptr_t hwnd) {
-        return std::ranges::any_of(candidates, [&](const CandidateSurface& c) {
-            return c.windowHandle != 0 && c.windowHandle == hwnd;
-        });
+        return std::ranges::any_of(
+            candidates, [&](const CandidateSurface& c) { return c.windowHandle != 0 && c.windowHandle == hwnd; });
     };
 
     if (!active_ && currentForegroundWindow != 0 && !isOwnWindow(currentForegroundWindow)) {
@@ -310,12 +308,11 @@ uintptr_t FocusHandoffCoordinator::exitFocusMode(bool restorePrevious) noexcept 
     return 0;
 }
 
-void FocusHandoffCoordinator::onExternalFocusLost(
-    uintptr_t newForegroundWindow,
-    const std::vector<uintptr_t>& ownWindows) noexcept {
+void FocusHandoffCoordinator::onExternalFocusLost(uintptr_t newForegroundWindow,
+                                                  const std::vector<uintptr_t>& ownWindows) noexcept {
     if (!active_) return;
     const bool stillOwn = newForegroundWindow != 0 &&
-        std::ranges::any_of(ownWindows, [&](uintptr_t h) { return h == newForegroundWindow; });
+                          std::ranges::any_of(ownWindows, [&](uintptr_t h) { return h == newForegroundWindow; });
     if (!stillOwn) {
         active_ = false;
         activeWindow_ = 0;
@@ -323,10 +320,8 @@ void FocusHandoffCoordinator::onExternalFocusLost(
     }
 }
 
-std::optional<std::wstring> NotificationTracker::nextAnnouncement(
-    std::wstring_view title,
-    std::wstring_view detail,
-    std::wstring_view value) {
+std::optional<std::wstring> NotificationTracker::nextAnnouncement(std::wstring_view title, std::wstring_view detail,
+                                                                  std::wstring_view value) {
     std::wstring combined;
     auto appendPart = [&](std::wstring_view part) {
         if (part.empty()) return;
@@ -371,8 +366,10 @@ std::optional<A11yNode> SurfaceAccessibilityState::findNode(std::wstring_view id
 std::optional<A11yNode> SurfaceAccessibilityState::hitTestScreen(double screenX, double screenY) const {
     std::scoped_lock lock(mutex_);
     const float scale = snapshot_.dpiScale > 0.f ? snapshot_.dpiScale : 1.f;
-    const float dipX = static_cast<float>((screenX - static_cast<double>(snapshot_.screenOriginX)) / static_cast<double>(scale));
-    const float dipY = static_cast<float>((screenY - static_cast<double>(snapshot_.screenOriginY)) / static_cast<double>(scale));
+    const float dipX =
+        static_cast<float>((screenX - static_cast<double>(snapshot_.screenOriginX)) / static_cast<double>(scale));
+    const float dipY =
+        static_cast<float>((screenY - static_cast<double>(snapshot_.screenOriginY)) / static_cast<double>(scale));
     for (auto it = snapshot_.nodes.rbegin(); it != snapshot_.nodes.rend(); ++it) {
         if (!it->offscreen && it->bounds.contains(dipX, dipY)) {
             return *it;
@@ -482,24 +479,36 @@ using Microsoft::WRL::ComPtr;
 
 CONTROLTYPEID toUiaControlType(A11yRole role) noexcept {
     switch (role) {
-    case A11yRole::Window: return UIA_WindowControlTypeId;
-    case A11yRole::Pane: return UIA_PaneControlTypeId;
-    case A11yRole::Group: return UIA_GroupControlTypeId;
-    case A11yRole::Button: return UIA_ButtonControlTypeId;
-    case A11yRole::ToggleButton: return UIA_ButtonControlTypeId;
-    case A11yRole::Slider: return UIA_SliderControlTypeId;
-    case A11yRole::Document: return UIA_DocumentControlTypeId;
-    case A11yRole::StatusBar: return UIA_StatusBarControlTypeId;
-    case A11yRole::ProgressBar: return UIA_ProgressBarControlTypeId;
-    case A11yRole::Text: return UIA_TextControlTypeId;
+    case A11yRole::Window:
+        return UIA_WindowControlTypeId;
+    case A11yRole::Pane:
+        return UIA_PaneControlTypeId;
+    case A11yRole::Group:
+        return UIA_GroupControlTypeId;
+    case A11yRole::Button:
+        return UIA_ButtonControlTypeId;
+    case A11yRole::ToggleButton:
+        return UIA_ButtonControlTypeId;
+    case A11yRole::Slider:
+        return UIA_SliderControlTypeId;
+    case A11yRole::Document:
+        return UIA_DocumentControlTypeId;
+    case A11yRole::StatusBar:
+        return UIA_StatusBarControlTypeId;
+    case A11yRole::ProgressBar:
+        return UIA_ProgressBarControlTypeId;
+    case A11yRole::Text:
+        return UIA_TextControlTypeId;
     }
     return UIA_CustomControlTypeId;
 }
 
 ::ToggleState toUiaToggleState(ToggleValue state) noexcept {
     switch (state) {
-    case ToggleValue::On: return ToggleState_On;
-    case ToggleValue::Indeterminate: return ToggleState_Indeterminate;
+    case ToggleValue::On:
+        return ToggleState_On;
+    case ToggleValue::Indeterminate:
+        return ToggleState_Indeterminate;
     case ToggleValue::Off:
     default:
         return ToggleState_Off;
@@ -507,8 +516,7 @@ CONTROLTYPEID toUiaControlType(A11yRole role) noexcept {
 }
 
 uint32_t colorRefToRgb(COLORREF cr) noexcept {
-    return (static_cast<uint32_t>(GetRValue(cr)) << 16) |
-           (static_cast<uint32_t>(GetGValue(cr)) << 8) |
+    return (static_cast<uint32_t>(GetRValue(cr)) << 16) | (static_cast<uint32_t>(GetGValue(cr)) << 8) |
            static_cast<uint32_t>(GetBValue(cr));
 }
 
@@ -533,19 +541,15 @@ int stableRuntimeChildId(std::wstring_view id) noexcept {
 
 class SurfaceUiaProvider;
 
-class ControlUiaProvider final
-    : public IRawElementProviderSimple,
-      public IRawElementProviderFragment,
-      public IInvokeProvider,
-      public IToggleProvider,
-      public IRangeValueProvider,
-      public IValueProvider {
+class ControlUiaProvider final : public IRawElementProviderSimple,
+                                 public IRawElementProviderFragment,
+                                 public IInvokeProvider,
+                                 public IToggleProvider,
+                                 public IRangeValueProvider,
+                                 public IValueProvider {
 public:
-    ControlUiaProvider(
-        HWND hwnd,
-        std::weak_ptr<SurfaceAccessibilityState> state,
-        SurfaceUiaProvider* root,
-        std::wstring nodeId);
+    ControlUiaProvider(HWND hwnd, std::weak_ptr<SurfaceAccessibilityState> state, SurfaceUiaProvider* root,
+                       std::wstring nodeId);
     ~ControlUiaProvider();
 
     void detachRoot() noexcept { root_ = nullptr; }
@@ -698,18 +702,15 @@ private:
     std::wstring nodeId_;
 };
 
-class SurfaceUiaProvider final
-    : public IRawElementProviderSimple,
-      public IRawElementProviderFragment,
-      public IRawElementProviderFragmentRoot,
-      public IValueProvider {
+class SurfaceUiaProvider final : public IRawElementProviderSimple,
+                                 public IRawElementProviderFragment,
+                                 public IRawElementProviderFragmentRoot,
+                                 public IValueProvider {
 public:
     SurfaceUiaProvider(HWND hwnd, std::weak_ptr<SurfaceAccessibilityState> state)
         : hwnd_(hwnd), state_(std::move(state)) {}
 
-    ~SurfaceUiaProvider() {
-        disconnectChildren();
-    }
+    ~SurfaceUiaProvider() { disconnectChildren(); }
 
     void disconnectChildren() {
         std::vector<ComPtr<ControlUiaProvider>> toDisconnect;
@@ -818,7 +819,8 @@ public:
         case UIA_HasKeyboardFocusPropertyId:
             pRetVal->vt = VT_BOOL;
             pRetVal->boolVal = (snap.interactive && state->isFocusActive() && state->focusedId().empty())
-                ? VARIANT_TRUE : VARIANT_FALSE;
+                                   ? VARIANT_TRUE
+                                   : VARIANT_FALSE;
             return S_OK;
         case UIA_IsControlElementPropertyId:
         case UIA_IsContentElementPropertyId:
@@ -964,11 +966,8 @@ private:
     std::unordered_map<std::wstring, ComPtr<ControlUiaProvider>> children_;
 };
 
-ControlUiaProvider::ControlUiaProvider(
-    HWND hwnd,
-    std::weak_ptr<SurfaceAccessibilityState> state,
-    SurfaceUiaProvider* root,
-    std::wstring nodeId)
+ControlUiaProvider::ControlUiaProvider(HWND hwnd, std::weak_ptr<SurfaceAccessibilityState> state,
+                                       SurfaceUiaProvider* root, std::wstring nodeId)
     : hwnd_(hwnd), state_(std::move(state)), root_(root), nodeId_(std::move(nodeId)) {}
 
 ControlUiaProvider::~ControlUiaProvider() = default;
@@ -1061,8 +1060,7 @@ IFACEMETHODIMP ControlUiaProvider::GetPropertyValue(PROPERTYID propertyId, VARIA
         return S_OK;
     case UIA_HasKeyboardFocusPropertyId:
         pRetVal->vt = VT_BOOL;
-        pRetVal->boolVal = (state->isFocusActive() && state->focusedId() == nodeId_)
-            ? VARIANT_TRUE : VARIANT_FALSE;
+        pRetVal->boolVal = (state->isFocusActive() && state->focusedId() == nodeId_) ? VARIANT_TRUE : VARIANT_FALSE;
         return S_OK;
     case UIA_IsOffscreenPropertyId:
         pRetVal->vt = VT_BOOL;
@@ -1138,18 +1136,27 @@ IFACEMETHODIMP ControlUiaProvider::get_FragmentRoot(IRawElementProviderFragmentR
 
 KeyAction translateWin32Key(WPARAM vk, bool shiftDown, bool focusedIsSlider) noexcept {
     switch (vk) {
-    case VK_TAB: return shiftDown ? KeyAction::ShiftTab : KeyAction::Tab;
-    case VK_RIGHT: return focusedIsSlider ? KeyAction::Increment : KeyAction::Next;
-    case VK_LEFT: return focusedIsSlider ? KeyAction::Decrement : KeyAction::Prev;
-    case VK_DOWN: return KeyAction::Next;
-    case VK_UP: return KeyAction::Prev;
-    case VK_HOME: return KeyAction::Home;
-    case VK_END: return KeyAction::End;
+    case VK_TAB:
+        return shiftDown ? KeyAction::ShiftTab : KeyAction::Tab;
+    case VK_RIGHT:
+        return focusedIsSlider ? KeyAction::Increment : KeyAction::Next;
+    case VK_LEFT:
+        return focusedIsSlider ? KeyAction::Decrement : KeyAction::Prev;
+    case VK_DOWN:
+        return KeyAction::Next;
+    case VK_UP:
+        return KeyAction::Prev;
+    case VK_HOME:
+        return KeyAction::Home;
+    case VK_END:
+        return KeyAction::End;
     case VK_RETURN:
     case VK_SPACE:
         return KeyAction::Activate;
-    case VK_ESCAPE: return KeyAction::Escape;
-    default: return KeyAction::None;
+    case VK_ESCAPE:
+        return KeyAction::Escape;
+    default:
+        return KeyAction::None;
     }
 }
 
@@ -1157,7 +1164,7 @@ FocusRingStyle querySystemFocusRingStyle() noexcept {
     HIGHCONTRASTW hc{};
     hc.cbSize = sizeof(hc);
     const bool highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) != FALSE &&
-        (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+                              (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
     BOOL animationsEnabled = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animationsEnabled, 0);
     const bool reducedMotion = (animationsEnabled == FALSE);
@@ -1166,25 +1173,15 @@ FocusRingStyle querySystemFocusRingStyle() noexcept {
     return resolveFocusRingStyle(highContrast, reducedMotion, hcHighlight, hcWindow);
 }
 
-void drawFocusRing(
-    ID2D1RenderTarget* rt,
-    ID2D1SolidColorBrush* brush,
-    const DipRect& rect,
-    float cornerRadius,
-    const FocusRingStyle& style) noexcept {
+void drawFocusRing(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const DipRect& rect, float cornerRadius,
+                   const FocusRingStyle& style) noexcept {
     if (!rt || !brush || rect.empty()) return;
     const float out = style.outsetDip;
-    const D2D1_RECT_F outerRc = D2D1::RectF(
-        rect.left - out,
-        rect.top - out,
-        rect.left + rect.width + out,
-        rect.top + rect.height + out);
+    const D2D1_RECT_F outerRc =
+        D2D1::RectF(rect.left - out, rect.top - out, rect.left + rect.width + out, rect.top + rect.height + out);
     const float outerR = std::max(2.f, cornerRadius + out);
-    const D2D1_RECT_F innerRc = D2D1::RectF(
-        outerRc.left + 1.5f,
-        outerRc.top + 1.5f,
-        outerRc.right - 1.5f,
-        outerRc.bottom - 1.5f);
+    const D2D1_RECT_F innerRc =
+        D2D1::RectF(outerRc.left + 1.5f, outerRc.top + 1.5f, outerRc.right - 1.5f, outerRc.bottom - 1.5f);
     const float innerR = std::max(1.5f, outerR - 1.5f);
 
     brush->SetColor(D2D1::ColorF(style.outerColorRgb, style.outerAlpha));
@@ -1226,8 +1223,7 @@ struct SurfaceUiaHost::Impl {
 };
 
 SurfaceUiaHost::SurfaceUiaHost()
-    : state_(std::make_shared<SurfaceAccessibilityState>()),
-      impl_(std::make_unique<Impl>()) {}
+    : state_(std::make_shared<SurfaceAccessibilityState>()), impl_(std::make_unique<Impl>()) {}
 
 SurfaceUiaHost::~SurfaceUiaHost() {
     disconnect();
@@ -1268,11 +1264,8 @@ bool SurfaceUiaHost::handleGetObject(HWND hwnd, WPARAM wp, LPARAM lp, LRESULT& o
     if (!impl_->provider) {
         impl_->provider.Attach(new SurfaceUiaProvider(hwnd, state_));
     }
-    outResult = UiaReturnRawElementProvider(
-        hwnd,
-        wp,
-        lp,
-        static_cast<IRawElementProviderSimple*>(impl_->provider.Get()));
+    outResult =
+        UiaReturnRawElementProvider(hwnd, wp, lp, static_cast<IRawElementProviderSimple*>(impl_->provider.Get()));
     return true;
 }
 
@@ -1288,10 +1281,8 @@ void SurfaceUiaHost::announce(std::wstring_view text, bool assertive, std::wstri
     BSTR activity = SysAllocString(activityId.empty() ? L"DotIsleStatus" : std::wstring(activityId).c_str());
     if (display && activity) {
         UiaRaiseNotificationEvent(
-            static_cast<IRawElementProviderSimple*>(impl_->provider.Get()),
-            NotificationKind_StatusUpdate,
-            assertive ? NotificationProcessing_ImportantMostRecent : NotificationProcessing_MostRecent,
-            display,
+            static_cast<IRawElementProviderSimple*>(impl_->provider.Get()), NotificationKind_StatusUpdate,
+            assertive ? NotificationProcessing_ImportantMostRecent : NotificationProcessing_MostRecent, display,
             activity);
     }
     if (display) SysFreeString(display);
@@ -1305,13 +1296,11 @@ void SurfaceUiaHost::notifyFocusChanged() {
     }
     if (auto focused = state_->focusedNode()) {
         auto child = impl_->provider->getOrCreateChild(focused->id);
-        UiaRaiseAutomationEvent(
-            static_cast<IRawElementProviderSimple*>(child.Get()),
-            UIA_AutomationFocusChangedEventId);
+        UiaRaiseAutomationEvent(static_cast<IRawElementProviderSimple*>(child.Get()),
+                                UIA_AutomationFocusChangedEventId);
     } else {
-        UiaRaiseAutomationEvent(
-            static_cast<IRawElementProviderSimple*>(impl_->provider.Get()),
-            UIA_AutomationFocusChangedEventId);
+        UiaRaiseAutomationEvent(static_cast<IRawElementProviderSimple*>(impl_->provider.Get()),
+                                UIA_AutomationFocusChangedEventId);
     }
 }
 

@@ -48,16 +48,13 @@ public:
         terminate();
     }
 
-    std::size_t cancelCount() const {
-        return cancelsReceived_.load(std::memory_order_acquire);
-    }
+    std::size_t cancelCount() const { return cancelsReceived_.load(std::memory_order_acquire); }
 
     bool waitForCancelsAtLeast(std::size_t minCount,
                                std::chrono::milliseconds timeout = std::chrono::milliseconds(500)) const {
         std::unique_lock lk(cancelMtx_);
-        return cancelCv_.wait_for(lk, timeout, [&]() {
-            return cancelsReceived_.load(std::memory_order_acquire) >= minCount;
-        });
+        return cancelCv_.wait_for(lk, timeout,
+                                  [&]() { return cancelsReceived_.load(std::memory_order_acquire) >= minCount; });
     }
 
     bool ensureStarted() override {
@@ -65,7 +62,8 @@ public:
 #ifdef _WIN32
         if (!CreatePipe(&inRead_, &inWrite_, nullptr, 0)) return false;
         if (!CreatePipe(&outRead_, &outWrite_, nullptr, 0)) {
-            CloseHandle(inRead_); CloseHandle(inWrite_);
+            CloseHandle(inRead_);
+            CloseHandle(inWrite_);
             inRead_ = inWrite_ = nullptr;
             return false;
         }
@@ -74,7 +72,8 @@ public:
         int outFds[2]{-1, -1};
         if (pipe(inFds) != 0) return false;
         if (pipe(outFds) != 0) {
-            close(inFds[0]); close(inFds[1]);
+            close(inFds[0]);
+            close(inFds[1]);
             return false;
         }
         inRead_ = inFds[0];
@@ -126,9 +125,15 @@ public:
         // which cancels all active mock handlers, joins them, and closes outWrite
         // (unblocking readSome on outRead).
 #ifdef _WIN32
-        if (inWrite_) { CloseHandle(inWrite_); inWrite_ = nullptr; }
+        if (inWrite_) {
+            CloseHandle(inWrite_);
+            inWrite_ = nullptr;
+        }
 #else
-        if (inWrite_ >= 0) { close(inWrite_); inWrite_ = -1; }
+        if (inWrite_ >= 0) {
+            close(inWrite_);
+            inWrite_ = -1;
+        }
 #endif
         if (workerThread_.joinable()) {
             workerThread_.join();
@@ -137,15 +142,39 @@ public:
 
     void terminate() override {
 #ifdef _WIN32
-        if (inWrite_) { CloseHandle(inWrite_); inWrite_ = nullptr; }
-        if (inRead_) { CloseHandle(inRead_); inRead_ = nullptr; }
-        if (outWrite_) { CloseHandle(outWrite_); outWrite_ = nullptr; }
-        if (outRead_) { CloseHandle(outRead_); outRead_ = nullptr; }
+        if (inWrite_) {
+            CloseHandle(inWrite_);
+            inWrite_ = nullptr;
+        }
+        if (inRead_) {
+            CloseHandle(inRead_);
+            inRead_ = nullptr;
+        }
+        if (outWrite_) {
+            CloseHandle(outWrite_);
+            outWrite_ = nullptr;
+        }
+        if (outRead_) {
+            CloseHandle(outRead_);
+            outRead_ = nullptr;
+        }
 #else
-        if (inWrite_ >= 0) { close(inWrite_); inWrite_ = -1; }
-        if (inRead_ >= 0) { close(inRead_); inRead_ = -1; }
-        if (outWrite_ >= 0) { close(outWrite_); outWrite_ = -1; }
-        if (outRead_ >= 0) { close(outRead_); outRead_ = -1; }
+        if (inWrite_ >= 0) {
+            close(inWrite_);
+            inWrite_ = -1;
+        }
+        if (inRead_ >= 0) {
+            close(inRead_);
+            inRead_ = -1;
+        }
+        if (outWrite_ >= 0) {
+            close(outWrite_);
+            outWrite_ = -1;
+        }
+        if (outRead_ >= 0) {
+            close(outRead_);
+            outRead_ = -1;
+        }
 #endif
         started_ = false;
     }
@@ -236,7 +265,8 @@ private:
 
         {
             std::lock_guard lk(activeMtx);
-            for (auto& kv : active) kv.second->request_stop();
+            for (auto& kv : active)
+                kv.second->request_stop();
         }
         for (auto& t : tasks) {
             if (t.joinable()) t.join();
@@ -244,11 +274,23 @@ private:
 
         std::lock_guard lk(outWriteMutex_);
 #ifdef _WIN32
-        if (outWrite_) { CloseHandle(outWrite_); outWrite_ = nullptr; }
-        if (inRead_) { CloseHandle(inRead_); inRead_ = nullptr; }
+        if (outWrite_) {
+            CloseHandle(outWrite_);
+            outWrite_ = nullptr;
+        }
+        if (inRead_) {
+            CloseHandle(inRead_);
+            inRead_ = nullptr;
+        }
 #else
-        if (outWrite_ >= 0) { close(outWrite_); outWrite_ = -1; }
-        if (inRead_ >= 0) { close(inRead_); inRead_ = -1; }
+        if (outWrite_ >= 0) {
+            close(outWrite_);
+            outWrite_ = -1;
+        }
+        if (inRead_ >= 0) {
+            close(inRead_);
+            inRead_ = -1;
+        }
 #endif
     }
 
@@ -294,9 +336,12 @@ void testMultiplexedConcurrency() {
     auto transport = std::make_unique<PipeMockWorkerTransport>(
         [](uint64_t id, const std::string& line, std::stop_token stop) -> std::string {
             int delayMs = 30;
-            if (line.find("\"Delay\":120") != std::string::npos) delayMs = 120;
-            else if (line.find("\"Delay\":90") != std::string::npos) delayMs = 90;
-            else if (line.find("\"Delay\":60") != std::string::npos) delayMs = 60;
+            if (line.find("\"Delay\":120") != std::string::npos)
+                delayMs = 120;
+            else if (line.find("\"Delay\":90") != std::string::npos)
+                delayMs = 90;
+            else if (line.find("\"Delay\":60") != std::string::npos)
+                delayMs = 60;
             sleepInterruptible(std::chrono::milliseconds(delayMs), stop);
             return "{\"ID\":" + std::to_string(id) + ",\"Tag\":\"resp-" + std::to_string(id) + "\"}";
         });
@@ -313,13 +358,14 @@ void testMultiplexedConcurrency() {
         callers.emplace_back([&, i]() {
             const uint64_t id = mux.allocateId();
             ids[i] = id;
-            const std::string req = "{\"ID\":" + std::to_string(id)
-                + ",\"Version\":1,\"Op\":\"ping\",\"Delay\":" + std::to_string(delays[i]) + "}";
+            const std::string req = "{\"ID\":" + std::to_string(id) +
+                                    ",\"Version\":1,\"Op\":\"ping\",\"Delay\":" + std::to_string(delays[i]) + "}";
             auto resp = mux.call(id, req, ss.get_token(), 5000);
             if (resp) results[i] = *resp;
         });
     }
-    for (auto& t : callers) t.join();
+    for (auto& t : callers)
+        t.join();
     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
 
     for (int i = 0; i < 4; ++i) {
@@ -333,8 +379,8 @@ void testMultiplexedConcurrency() {
 
 // AC2: Local pipe round-trip latency < 2 ms without Sleep(15) polling.
 void testPipeRoundTripLatencyBenchmark() {
-    auto transport = std::make_unique<PipeMockWorkerTransport>(
-        [](uint64_t id, const std::string&, std::stop_token) -> std::string {
+    auto transport =
+        std::make_unique<PipeMockWorkerTransport>([](uint64_t id, const std::string&, std::stop_token) -> std::string {
             return "{\"ID\":" + std::to_string(id) + "}";
         });
 
@@ -344,7 +390,8 @@ void testPipeRoundTripLatencyBenchmark() {
     // Warm up worker startup
     {
         uint64_t id = mux.allocateId();
-        auto r = mux.call(id, "{\"ID\":" + std::to_string(id) + ",\"Version\":1,\"Op\":\"ping\"}", ss.get_token(), 5000);
+        auto r =
+            mux.call(id, "{\"ID\":" + std::to_string(id) + ",\"Version\":1,\"Op\":\"ping\"}", ss.get_token(), 5000);
         expect(r.has_value(), "warmup ping succeeds");
     }
 
@@ -352,12 +399,14 @@ void testPipeRoundTripLatencyBenchmark() {
     const auto t0 = Clock::now();
     for (int i = 0; i < kIters; ++i) {
         uint64_t id = mux.allocateId();
-        auto r = mux.call(id, "{\"ID\":" + std::to_string(id) + ",\"Version\":1,\"Op\":\"ping\"}", ss.get_token(), 5000);
+        auto r =
+            mux.call(id, "{\"ID\":" + std::to_string(id) + ",\"Version\":1,\"Op\":\"ping\"}", ss.get_token(), 5000);
         expect(r.has_value(), "benchmark ping succeeds");
     }
     const double totalMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     const double avgMs = totalMs / kIters;
-    std::cout << "[PASS] testPipeRoundTripLatencyBenchmark (avg RTT = " << avgMs << " ms over " << kIters << " pings)\n";
+    std::cout << "[PASS] testPipeRoundTripLatencyBenchmark (avg RTT = " << avgMs << " ms over " << kIters
+              << " pings)\n";
     expect(avgMs < 2.0, "local pipe round-trip latency must be < 2 ms");
 }
 
@@ -415,14 +464,16 @@ void testProgressiveKugouThenQqTranslation() {
 
         // Primary Kugou fetch
         uint64_t kid = mux.allocateId();
-        auto kResp = mux.call(kid, "{\"ID\":" + std::to_string(kid) + ",\"Version\":1,\"Source\":\"Kugou\"}", stop, 5000);
+        auto kResp =
+            mux.call(kid, "{\"ID\":" + std::to_string(kid) + ",\"Version\":1,\"Source\":\"Kugou\"}", stop, 5000);
         expect(kResp.has_value(), "Kugou primary response received");
         const std::string primaryLrc = "[00:01.000]<00:01.000>Hello<00:02.000>\n";
         publish(1, primaryLrc);
 
         // Async QQMusic secondary translation backfill on same generation
         uint64_t qid = mux.allocateId();
-        auto qResp = mux.call(qid, "{\"ID\":" + std::to_string(qid) + ",\"Version\":1,\"Source\":\"QQMusic\"}", stop, 5000);
+        auto qResp =
+            mux.call(qid, "{\"ID\":" + std::to_string(qid) + ",\"Version\":1,\"Source\":\"QQMusic\"}", stop, 5000);
         expect(qResp.has_value(), "QQMusic secondary response received");
         const std::string enrichedLrc = primaryLrc + "[00:01.000]你好\n";
         publish(2, enrichedLrc);
@@ -470,9 +521,7 @@ void testProgressiveKugouThenQqTranslation() {
 void testHedgedConcurrencyAndBenchmark() {
     auto rawTransport = std::make_unique<PipeMockWorkerTransport>(
         [](uint64_t id, const std::string& line, std::stop_token stop) -> std::string {
-            auto delayFor = [&](int ms) {
-                sleepInterruptible(std::chrono::milliseconds(ms), stop);
-            };
+            auto delayFor = [&](int ms) { sleepInterruptible(std::chrono::milliseconds(ms), stop); };
             if (line.find("\"Case\":\"kugou-hit\"") != std::string::npos) {
                 delayFor(200);
                 if (stop.stop_requested()) return {};
@@ -560,19 +609,14 @@ void testHedgedConcurrencyAndBenchmark() {
 
     expect(hedgedT7.has_value() && hedgedT7->find("LRCLIB") != std::string::npos, "hedged tier-7 returns LRCLIB");
     expect(hedgedT7Ms < seqT7Ms - 150, "hedged tier-7 must significantly beat sequential waterfall");
-    expect(transportPtr->waitForCancelsAtLeast(cancelsBefore + 1), "losing lower-priority tier must send cancel to worker");
+    expect(transportPtr->waitForCancelsAtLeast(cancelsBefore + 1),
+           "losing lower-priority tier must send cancel to worker");
 
     // --- Case C: Strict tier priority when lower-priority tier finishes faster ---
     std::vector<std::function<std::optional<std::string>(std::stop_token)>> prioTiers;
-    prioTiers.push_back([&](std::stop_token tok) -> std::optional<std::string> {
-        return rpc("prio-high", tok);
-    });
-    prioTiers.push_back([&](std::stop_token tok) -> std::optional<std::string> {
-        return rpc("prio-low", tok);
-    });
-    prioTiers.push_back([&](std::stop_token tok) -> std::optional<std::string> {
-        return rpc("slow-loser", tok);
-    });
+    prioTiers.push_back([&](std::stop_token tok) -> std::optional<std::string> { return rpc("prio-high", tok); });
+    prioTiers.push_back([&](std::stop_token tok) -> std::optional<std::string> { return rpc("prio-low", tok); });
+    prioTiers.push_back([&](std::stop_token tok) -> std::optional<std::string> { return rpc("slow-loser", tok); });
     const std::size_t cancelsBeforePrio = transportPtr->cancelCount();
     auto winner = island::runHedgedTiers<std::string>(prioTiers, ss.get_token(), 3, std::chrono::milliseconds(20));
     expect(winner.has_value() && winner->find("Kugou") != std::string::npos,
@@ -580,9 +624,9 @@ void testHedgedConcurrencyAndBenchmark() {
     expect(transportPtr->waitForCancelsAtLeast(cancelsBeforePrio + 1),
            "lower-priority tier 2 must be canceled when tier 1/0 wins");
 
-    std::cout << "[PASS] testHedgedConcurrencyAndBenchmark "
-              << "(Kugou TTFL: seq=" << seqKugouMs << "ms vs prog=" << muxKugouMs << "ms; "
-              << "Tier7 TTFL: seq=" << seqT7Ms << "ms vs hedged=" << hedgedT7Ms << "ms)\n";
+    std::cout << "[PASS] testHedgedConcurrencyAndBenchmark " << "(Kugou TTFL: seq=" << seqKugouMs
+              << "ms vs prog=" << muxKugouMs << "ms; " << "Tier7 TTFL: seq=" << seqT7Ms << "ms vs hedged=" << hedgedT7Ms
+              << "ms)\n";
 }
 
 // AC5: Rapid track skipping cancels superseded requests cleanly without leaking threads or applying stale lyrics.
@@ -618,7 +662,9 @@ void testRapidTrackSkipCancellation() {
         activeGen.store(gen, std::memory_order_release);
         worker = std::jthread([&, gen](std::stop_token stop) {
             uint64_t id = mux.allocateId();
-            auto resp = mux.call(id, "{\"ID\":" + std::to_string(id) + ",\"Version\":1,\"Gen\":" + std::to_string(gen) + "}", stop, 5000);
+            auto resp =
+                mux.call(id, "{\"ID\":" + std::to_string(id) + ",\"Version\":1,\"Gen\":" + std::to_string(gen) + "}",
+                         stop, 5000);
             if (resp && !stop.stop_requested() && activeGen.load(std::memory_order_acquire) == gen) {
                 std::lock_guard lk(lock);
                 publishedGen = gen;
@@ -637,7 +683,8 @@ void testRapidTrackSkipCancellation() {
 
 // AC6: Regression check ensuring PeekNamedPipe, Sleep(15), and callLock do not return in online_lyrics.cpp.
 void testNoSerializationOrPollingRegression() {
-    std::filesystem::path srcPath = std::filesystem::path(__FILE__).parent_path().parent_path() / "src" / "online_lyrics.cpp";
+    std::filesystem::path srcPath =
+        std::filesystem::path(__FILE__).parent_path().parent_path() / "src" / "online_lyrics.cpp";
     std::ifstream in(srcPath);
     if (!in) {
         std::cout << "[SKIP] testNoSerializationOrPollingRegression (source file not found at " << srcPath << ")\n";

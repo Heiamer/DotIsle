@@ -32,23 +32,15 @@ public:
     static constexpr unsigned kDefaultThreshold = 6;
     static constexpr std::chrono::seconds kDefaultStabilityWindow{30};
     static constexpr std::array<std::chrono::milliseconds, 6> kBackoffSchedule{
-        std::chrono::milliseconds(100),
-        std::chrono::milliseconds(250),
-        std::chrono::milliseconds(500),
-        std::chrono::milliseconds(1000),
-        std::chrono::milliseconds(2000),
-        std::chrono::milliseconds(4000),
+        std::chrono::milliseconds(100),  std::chrono::milliseconds(250),  std::chrono::milliseconds(500),
+        std::chrono::milliseconds(1000), std::chrono::milliseconds(2000), std::chrono::milliseconds(4000),
     };
 
-    explicit RenderCircuitBreaker(
-        unsigned threshold = kDefaultThreshold,
-        std::chrono::milliseconds stabilityWindow = kDefaultStabilityWindow) noexcept
-        : threshold_(std::max(1u, threshold)),
-          stabilityWindow_(stabilityWindow) {}
+    explicit RenderCircuitBreaker(unsigned threshold = kDefaultThreshold,
+                                  std::chrono::milliseconds stabilityWindow = kDefaultStabilityWindow) noexcept
+        : threshold_(std::max(1u, threshold)), stabilityWindow_(stabilityWindow) {}
 
-    RenderFailureDecision recordFailure(Clock::time_point now,
-                                        std::string_view detail,
-                                        std::uint32_t hresult = 0) {
+    RenderFailureDecision recordFailure(Clock::time_point now, std::string_view detail, std::uint32_t hresult = 0) {
         healthySince_.reset();
         const bool wasTripped = tripped_;
         ++failures_;
@@ -131,20 +123,13 @@ public:
     static constexpr std::uintmax_t kDefaultMaxBytes = 1024u * 1024u; // 1 MiB
     static constexpr unsigned kDefaultMaxBackups = 3;
 
-    explicit RotatingRenderLog(std::filesystem::path filePath = {},
-                               std::uintmax_t maxBytes = kDefaultMaxBytes,
+    explicit RotatingRenderLog(std::filesystem::path filePath = {}, std::uintmax_t maxBytes = kDefaultMaxBytes,
                                unsigned maxBackups = kDefaultMaxBackups) noexcept
-        : path_(std::move(filePath)),
-          maxBytes_(maxBytes > 0 ? maxBytes : kDefaultMaxBytes),
-          maxBackups_(maxBackups) {}
+        : path_(std::move(filePath)), maxBytes_(maxBytes > 0 ? maxBytes : kDefaultMaxBytes), maxBackups_(maxBackups) {}
 
-    void setPath(std::filesystem::path filePath) noexcept {
-        path_ = std::move(filePath);
-    }
+    void setPath(std::filesystem::path filePath) noexcept { path_ = std::move(filePath); }
 
-    const std::filesystem::path& path() const noexcept {
-        return path_;
-    }
+    const std::filesystem::path& path() const noexcept { return path_; }
 
     bool append(std::string_view message) const noexcept {
         if (path_.empty() || message.empty()) {
@@ -161,9 +146,8 @@ public:
             const std::string line = formatTimestamp() + " " + std::string(message) + "\n";
 
             std::error_code sizeEc;
-            const auto existingSize = std::filesystem::exists(path_, sizeEc) && !sizeEc
-                ? std::filesystem::file_size(path_, sizeEc)
-                : 0;
+            const auto existingSize =
+                std::filesystem::exists(path_, sizeEc) && !sizeEc ? std::filesystem::file_size(path_, sizeEc) : 0;
             if (!sizeEc && existingSize > 0 && existingSize + line.size() > maxBytes_) {
                 rotateLocked();
             }

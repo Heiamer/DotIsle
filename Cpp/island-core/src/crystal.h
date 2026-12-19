@@ -8,4 +8,4 @@ struct CrystalParams {
     float alternate, coverRadius, padding[2];
 };
 void createCrystal(ID2D1Factory1* factory, ID2D1DeviceContext* context, ID2D1Effect** effect);
-}
+} // namespace island

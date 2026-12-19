@@ -1,0 +1,38 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-json
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        files: ^(build|e2e|examples/plugins|sdk/python|tests|tools)/.*\.py$
+      - id: ruff-format
+        args: [--check]
+        files: ^(build|e2e|examples/plugins|sdk/python|tests|tools)/.*\.py$
+
+  - repo: https://github.com/pre-commit/mirrors-clang-format
+    rev: v18.1.8
+    hooks:
+      - id: clang-format
+        args: [--style=file, --dry-run, --Werror]
+        files: ^Cpp/island-core/(src|include|tests)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$
+        exclude: ^Cpp/island-core/third_party/
+
+  - repo: local
+    hooks:
+      - id: gofmt-settings-center
+        name: gofmt (Go/settings-center module packages)
+        entry: python tools/pre_commit_go.py gofmt
+        language: python
+        pass_filenames: false
+        files: ^Go/settings-center/.*\.go$
+      - id: go-vet-settings-center
+        name: go vet (Go/settings-center)
+        entry: python tools/pre_commit_go.py vet
+        language: python
+        pass_filenames: false
+        files: ^Go/settings-center/.*\.go$

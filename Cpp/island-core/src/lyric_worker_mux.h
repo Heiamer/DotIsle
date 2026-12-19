@@ -81,10 +81,12 @@ inline std::optional<uint64_t> extractJsonEnvelopeId(std::string_view line) {
                 i = j;
                 if (key == "ID") {
                     std::size_t k = j + 1;
-                    while (k < n && (line[k] == ' ' || line[k] == '\t' || line[k] == '\r' || line[k] == '\n')) ++k;
+                    while (k < n && (line[k] == ' ' || line[k] == '\t' || line[k] == '\r' || line[k] == '\n'))
+                        ++k;
                     if (k < n && line[k] == ':') {
                         ++k;
-                        while (k < n && (line[k] == ' ' || line[k] == '\t' || line[k] == '\r' || line[k] == '\n')) ++k;
+                        while (k < n && (line[k] == ' ' || line[k] == '\t' || line[k] == '\r' || line[k] == '\n'))
+                            ++k;
                         if (k < n && line[k] >= '0' && line[k] <= '9') {
                             uint64_t id = 0;
                             while (k < n && line[k] >= '0' && line[k] <= '9') {
@@ -117,24 +119,19 @@ class WorkerMux {
 public:
     static constexpr std::size_t kMaxReadBufferBytes = 12 * 1024 * 1024;
 
-    explicit WorkerMux(std::unique_ptr<WorkerTransport> transport)
-        : transport_(std::move(transport)) {}
+    explicit WorkerMux(std::unique_ptr<WorkerTransport> transport) : transport_(std::move(transport)) {}
 
-    ~WorkerMux() {
-        shutdown();
-    }
+    ~WorkerMux() { shutdown(); }
 
     WorkerMux(const WorkerMux&) = delete;
     WorkerMux& operator=(const WorkerMux&) = delete;
 
-    uint64_t allocateId() noexcept {
-        return nextId_.fetch_add(1, std::memory_order_relaxed) + 1;
-    }
+    uint64_t allocateId() noexcept { return nextId_.fetch_add(1, std::memory_order_relaxed) + 1; }
 
     /// Sends a serialized NDJSON request line (with or without trailing '\n') for `id`
     /// and waits for the matching response line until `timeoutMs` or `stop` is triggered.
-    std::optional<std::string> call(uint64_t id, std::string_view requestLine,
-                                    std::stop_token stop, int timeoutMs = 12000) {
+    std::optional<std::string> call(uint64_t id, std::string_view requestLine, std::stop_token stop,
+                                    int timeoutMs = 12000) {
         if (id == 0 || stop.stop_requested()) return std::nullopt;
 
         std::string payload(requestLine);
@@ -159,9 +156,9 @@ public:
             }
         }
 
-        const auto deadline = std::chrono::steady_clock::now()
-            + std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : 1)
-            + std::chrono::milliseconds(2000);
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : 1) +
+                              std::chrono::milliseconds(2000);
 
         std::stop_callback stopCb(stop, [pending]() {
             std::lock_guard lk(pending->mtx);
@@ -173,9 +170,7 @@ public:
         std::string response;
         {
             std::unique_lock lk(pending->mtx);
-            pending->cv.wait_until(lk, deadline, [&]() {
-                return pending->done || stop.stop_requested();
-            });
+            pending->cv.wait_until(lk, deadline, [&]() { return pending->done || stop.stop_requested(); });
             completed = pending->done;
             failed = pending->failed;
             if (completed && !failed) {
@@ -253,7 +248,8 @@ private:
         {
             std::lock_guard pendGuard(pendingMutex_);
             all.reserve(pending_.size());
-            for (auto& kv : pending_) all.push_back(std::move(kv.second));
+            for (auto& kv : pending_)
+                all.push_back(std::move(kv.second));
             pending_.clear();
         }
         for (auto& p : all) {

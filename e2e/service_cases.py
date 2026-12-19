@@ -1,15 +1,16 @@
 """Release service workflows exercised via isolated inputs and the real settings pipe."""
+
 import base64
-from contextlib import closing
-from html import escape
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
-from pathlib import Path
 import sqlite3
 import threading
 import time
 import uuid
 import wave
+from contextlib import closing
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from rig import capture, check_png, read, require, wait, write
 from scenarios import case
@@ -28,23 +29,26 @@ def extension_enabled(s, extension):
 def extension_case(extension, number):
     def exercise(_, rig):
         from benchmark_idle_reminders import sample
+
         rig.seed()
         rig.launch()
 
         def toggle(value):
             rig.ok('extensionSetEnabled', {'id': extension, 'enabled': value})
             rig.until(lambda s: extension_enabled(s['settings'], extension) is value, f'{extension} applied')
-            require(extension_enabled(read(rig.data / 'settings.json'), extension) is value,
-                    f'{extension} was not persisted')
+            require(
+                extension_enabled(read(rig.data / 'settings.json'), extension) is value,
+                f'{extension} was not persisted',
+            )
 
         toggle(True)
         hwnd = rig.route(extension, number)
-        time.sleep(.4)
+        time.sleep(0.4)
         capture(hwnd, rig.evidence / 'enabled.png')
         enabled_memory = sample(rig.process)[1]
         toggle(False)
         hwnd = rig.route('overview', 7)
-        time.sleep(.4)
+        time.sleep(0.4)
         disabled_memory = sample(rig.process)[1]
         capture(hwnd, rig.evidence / 'disabled-sidebar.png')
         trace = rig.temp / 'ui-trace.txt'
@@ -52,31 +56,46 @@ def extension_case(extension, number):
         response = rig.request('settings', {'page': extension})
         if response['success']:
             rig.until(lambda s: not s['pendingPage'], 'disabled navigation was acknowledged')
-        time.sleep(.4)
-        require(not any(line.endswith(f'page={number}') for line in
-                        trace.read_text(encoding='utf-8')[before:].splitlines()),
-                'Disabled extension page rendered')
+        time.sleep(0.4)
+        require(
+            not any(
+                line.endswith(f'page={number}') for line in trace.read_text(encoding='utf-8')[before:].splitlines()
+            ),
+            'Disabled extension page rendered',
+        )
         rig.quit()
         require(not extension_enabled(rig.launch()['settings'], extension), 'Disabled state lost on restart')
         toggle(True)
         rig.quit()
         require(extension_enabled(rig.launch()['settings'], extension), 'Enabled state lost on restart')
-        time.sleep(.2)
+        time.sleep(0.2)
         capture(rig.route(extension, number), rig.evidence / 'restored.png')
-        return {'enabledDisabledReenabled': True, 'disabledRouteBlocked': True, 'restarts': 2,
-                'islandPrivateBytes': {'enabled': enabled_memory, 'disabled': disabled_memory}}
+        return {
+            'enabledDisabledReenabled': True,
+            'disabledRouteBlocked': True,
+            'restarts': 2,
+            'islandPrivateBytes': {'enabled': enabled_memory, 'disabled': disabled_memory},
+        }
+
     return exercise
 
 
-for name, page, module in [('quota', 10, 'core'), ('mail', 11, 'notifications'),
-                           ('hydration', 12, 'widgets'), ('sedentary', 13, 'widgets'), ('widgets', 1, 'desktop')]:
+for name, page, module in [
+    ('quota', 10, 'core'),
+    ('mail', 11, 'notifications'),
+    ('hydration', 12, 'widgets'),
+    ('sedentary', 13, 'widgets'),
+    ('widgets', 1, 'desktop'),
+]:
     case(f'extension-{name}', f'{module} center', f'{name} enable, disable, blocked route and persistence')(
-        extension_case(name, page))
+        extension_case(name, page)
+    )
 
 
 @case('extension-quota-loopback', 'core center', 'Disable/re-enable active quota work on an ephemeral localhost port')
 def quota_loopback(_, rig):
     from verify_relay_balance import seal
+
     seen = []
     source = uuid.uuid4().hex
 
@@ -98,27 +117,39 @@ def quota_loopback(_, rig):
         server.start()
         site = f'http://127.0.0.1:{http.server_port}'
         try:
-            rig.seed(AiQuotaSources=[{'id': source, 'provider': 'sub2api', 'site': site,
-                                       'name': 'DotIsle synthetic quota'}])
-            seal(rig.data / 'ai-quota' / f'{source}.dpapi',
-                 {'provider': 'sub2api', 'site': site, 'token': uuid.uuid4().hex})
+            rig.seed(
+                AiQuotaSources=[{'id': source, 'provider': 'sub2api', 'site': site, 'name': 'DotIsle synthetic quota'}]
+            )
+            seal(
+                rig.data / 'ai-quota' / f'{source}.dpapi',
+                {'provider': 'sub2api', 'site': site, 'token': uuid.uuid4().hex},
+            )
             rig.launch()
             rig.ok('aiQuotaRefresh')
-            time.sleep(.7)
+            time.sleep(0.7)
             require(not seen, 'Disabled extension contacted loopback service')
             for _ in range(2):
                 before = len(seen)
                 rig.ok('extensionSetEnabled', {'id': 'quota', 'enabled': True})
                 rig.ok('aiQuotaRefresh')
-                rig.until(lambda s: len(seen) > before and not s['aiQuota']['pending'] and
-                          any(r['id'] == source for r in s['aiQuota']['readings']), 'local quota response', 15)
+                rig.until(
+                    lambda s: (
+                        len(seen) > before
+                        and not s['aiQuota']['pending']
+                        and any(r['id'] == source for r in s['aiQuota']['readings'])
+                    ),
+                    'local quota response',
+                    15,
+                )
                 rig.ok('extensionSetEnabled', {'id': 'quota', 'enabled': False})
                 before = len(seen)
                 rig.ok('aiQuotaRefresh')
-                time.sleep(.7)
+                time.sleep(0.7)
                 state = rig.state()['aiQuota']
-                require(len(seen) == before and not state['pending'] and not state['readings'],
-                        'Quota work or retained readings survived disable')
+                require(
+                    len(seen) == before and not state['pending'] and not state['readings'],
+                    'Quota work or retained readings survived disable',
+                )
         finally:
             http.shutdown()
             server.join(timeout=3)
@@ -139,31 +170,50 @@ def sounds(_, rig):
     rig.ok('soundSelect', {'category': 'Notification', 'source': 'Custom'})
     require(rig.state()['settings']['NotificationSoundSource'] == 'Custom', 'Custom selection did not apply')
     rig.ok('soundPreview', {'category': 'Notification'})
-    require(not rig.request('update', {'key': 'NotificationSoundPath', 'value': str(broken)})['success'],
-            'Malformed WAV accepted')
+    require(
+        not rig.request('update', {'key': 'NotificationSoundPath', 'value': str(broken)})['success'],
+        'Malformed WAV accepted',
+    )
     rig.ok('soundSelect', {'category': 'Notification', 'source': 'Builtin', 'kind': 'Bell'})
     rig.quit()
     settings = rig.launch()['settings']
-    require(settings['NotificationSound'] == 'Bell' and settings['NotificationSoundSource'] == 'Builtin' and
-            settings['NotificationSoundPath'] == str(wav) and settings['NotificationVolume'] == 0,
-            'Sound settings did not persist')
+    require(
+        settings['NotificationSound'] == 'Bell'
+        and settings['NotificationSoundSource'] == 'Builtin'
+        and settings['NotificationSoundPath'] == str(wav)
+        and settings['NotificationVolume'] == 0,
+        'Sound settings did not persist',
+    )
     return {'custom': 'silent PCM', 'rejectedMalformedWav': True, 'builtinAfterRestart': 'Bell'}
 
 
-@case('notifications-sources-history', 'notifications history center',
-      'Private pipe and synthetic SQLite toasts, source icons, long text and persisted history')
+@case(
+    'notifications-sources-history',
+    'notifications history center',
+    'Private pipe and synthetic SQLite toasts, source icons, long text and persisted history',
+)
 def notification_history(_, rig):
     database = rig.scratch / 'notifications.db'
-    sources = [str(Path(os.environ['SystemRoot']) / 'explorer.exe'),
-               'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App', 'DotIsle.E2E.Unregistered!App']
+    sources = [
+        str(Path(os.environ['SystemRoot']) / 'explorer.exe'),
+        'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App',
+        'DotIsle.E2E.Unregistered!App',
+    ]
     with closing(sqlite3.connect(database)) as db, db:
-        db.executescript('CREATE TABLE NotificationHandler(RecordId INTEGER,PrimaryId TEXT);'
-                         'CREATE TABLE Notification(Id INTEGER,HandlerId INTEGER,ArrivalTime INTEGER,'
-                         'Type TEXT,[Order] INTEGER,Payload BLOB);')
+        db.executescript(
+            'CREATE TABLE NotificationHandler(RecordId INTEGER,PrimaryId TEXT);'
+            'CREATE TABLE Notification(Id INTEGER,HandlerId INTEGER,ArrivalTime INTEGER,'
+            'Type TEXT,[Order] INTEGER,Payload BLOB);'
+        )
         db.executemany('INSERT INTO NotificationHandler VALUES(?,?)', enumerate(sources, 1))
-    rig.seed(NotificationsEnabled=True, VerificationCodeEnabled=False, NotificationHistoryEnabled=True,
-             Animation=True,
-             NotificationWhitelistEnabled=True, NotificationAllowedApps=sources)
+    rig.seed(
+        NotificationsEnabled=True,
+        VerificationCodeEnabled=False,
+        NotificationHistoryEnabled=True,
+        Animation=True,
+        NotificationWhitelistEnabled=True,
+        NotificationAllowedApps=sources,
+    )
     rig.launch('--expanded')
     rig.drawn()
     rig.native_capture('before-notification')
@@ -171,25 +221,38 @@ def notification_history(_, rig):
     rig.ok('notificationPreview')
     rig.until(lambda s: s['notificationVisible'], 'pipe preview visible')
     rig.native_capture('preview-entry')
-    rig.until(lambda s: s['notificationGeometry']['mix'] >= .99, 'notification entry settled')
-    time.sleep(.15)
+    rig.until(lambda s: s['notificationGeometry']['mix'] >= 0.99, 'notification entry settled')
+    time.sleep(0.15)
     rig.native_capture('pipe-preview-settled')
     rig.until(lambda s: not s['notificationVisible'], 'preview dismissed', 18)
     inserted = []
     for index, source in enumerate(sources, 1):
         title = f'DotIsle E2E synthetic toast {index}'
         body = '合成长文用于通知排版。' * 120 if index == 3 else 'Synthetic notification body'
-        xml = ('<toast><visual><binding template="ToastGeneric">'
-               f'<text>{escape(title)}</text><text>{escape(body)}</text></binding></visual></toast>')
+        xml = (
+            '<toast><visual><binding template="ToastGeneric">'
+            f'<text>{escape(title)}</text><text>{escape(body)}</text></binding></visual></toast>'
+        )
         with closing(sqlite3.connect(database)) as db, db:
-            db.execute('INSERT INTO Notification VALUES(?,?,?,?,?,?)',
-                       (index, index, time.time_ns() // 100 + 116444736000000000, 'toast', index, xml.encode()))
-        state = rig.until(lambda s: s['notificationVisible'] and s['notificationGeometry']['mix'] >= .99 and any(
-            row['title'] == title for row in s['notificationHistory']), f'synthetic toast history {index}', 18)
+            db.execute(
+                'INSERT INTO Notification VALUES(?,?,?,?,?,?)',
+                (index, index, time.time_ns() // 100 + 116444736000000000, 'toast', index, xml.encode()),
+            )
+        state = rig.until(
+            lambda s: (
+                s['notificationVisible']
+                and s['notificationGeometry']['mix'] >= 0.99
+                and any(row['title'] == title for row in s['notificationHistory'])
+            ),
+            f'synthetic toast history {index}',
+            18,
+        )
         event = next(row for row in state['notificationHistory'] if row['title'] == title)
         rig.native_capture(f'toast-{index}')
-        require(state['notificationGeometry']['w'] > 0 and state['notificationGeometry']['h'] > 0,
-                'No notification surface geometry')
+        require(
+            state['notificationGeometry']['w'] > 0 and state['notificationGeometry']['h'] > 0,
+            'No notification surface geometry',
+        )
 
         def resolved():
             reply = rig.ok('notificationSourceIcon', {'id': event['id'], 'pixels': 64})
@@ -201,21 +264,32 @@ def notification_history(_, rig):
             path = rig.evidence / f'source-{index}.png'
             path.write_bytes(icon)
             check_png(path)
-        inserted.append({'appId': source, 'iconBytes': len(icon or []), 'historyId': event['id'],
-                         'title': title, 'geometry': state['notificationGeometry']})
+        inserted.append(
+            {
+                'appId': source,
+                'iconBytes': len(icon or []),
+                'historyId': event['id'],
+                'title': title,
+                'geometry': state['notificationGeometry'],
+            }
+        )
         rig.until(lambda s: not s['notificationVisible'], f'toast {index} dismissed', 18)
     write(rig.evidence / 'source-results.json', inserted)
     rig.quit()
     restart = rig.launch()
-    require({item['title'] for item in inserted} <= {row['title'] for row in restart['notificationHistory']},
-            'Synthetic history not persisted')
+    require(
+        {item['title'] for item in inserted} <= {row['title'] for row in restart['notificationHistory']},
+        'Synthetic history not persisted',
+    )
     hwnd = rig.route('notifications', 4)
-    time.sleep(.4)
+    time.sleep(0.4)
     capture(hwnd, rig.evidence / 'center-history.png')
     rig.ok('historyClear')
     require(not rig.state()['notificationHistory'], 'History clear did not apply')
-    require(all(row['iconBytes'] > 0 for row in inserted[:2]) and inserted[2]['iconBytes'] == 0,
-            'Missing Win32 or installed Calculator icon, or unknown identity did not use fallback')
+    require(
+        all(row['iconBytes'] > 0 for row in inserted[:2]) and inserted[2]['iconBytes'] == 0,
+        'Missing Win32 or installed Calculator icon, or unknown identity did not use fallback',
+    )
     return {'sources': inserted, 'historyRestoredAndCleared': True}
 
 
@@ -228,24 +302,33 @@ def alerts(_, rig):
     for kind in ('otp', 'device'):
         rig.ok('testClearAlerts')
         rig.ok('testAlertPreview', {'kind': kind})
-        result = rig.until(lambda s: s['capsuleAlertVisible'] and (
-            s.get('testAlertHasCode') if kind == 'otp' else s.get('testAlertKey')), f'{kind} alert', 10)
+        result = rig.until(
+            lambda s: (
+                s['capsuleAlertVisible'] and (s.get('testAlertHasCode') if kind == 'otp' else s.get('testAlertKey'))
+            ),
+            f'{kind} alert',
+            10,
+        )
         if kind == 'otp':
             layout = result['testVerificationLayout']
             body, action = layout['body'], layout['action']
-            require((body['w'], body['h']) == (440, 80) and (action['w'], action['h']) == (76, 32) and
-                    body['x'] + body['w'] - (action['x'] + action['w']) == 16 and
-                    action['y'] - body['y'] == 24 and action['x'] - (body['x'] + 68) >= 100,
-                    f'OTP action escapes card or leaves no text space: {layout}')
+            require(
+                (body['w'], body['h']) == (440, 80)
+                and (action['w'], action['h']) == (76, 32)
+                and body['x'] + body['w'] - (action['x'] + action['w']) == 16
+                and action['y'] - body['y'] == 24
+                and action['x'] - (body['x'] + 68) >= 100,
+                f'OTP action escapes card or leaves no text space: {layout}',
+            )
             write(rig.evidence / 'otp-geometry.json', layout)
         # The pipe exposes logical visibility before the GPU reaches the final shape.
-        time.sleep(.55)
+        time.sleep(0.55)
         rig.native_capture(kind)
     rig.ok('testClearAlerts')
-    time.sleep(.45)
+    time.sleep(0.45)
     rig.ok('osdPreview', {'kind': 'caps', 'on': True})
     rig.until(lambda s: s['osdVisible'], 'Caps Lock preview')
-    time.sleep(.5)
+    time.sleep(0.5)
     rig.native_capture('caps-osd')
     return {'otpGeometry': layout, 'usedSystemClipboard': False}
 
@@ -255,8 +338,10 @@ def wechat(_, rig):
     rig.seed()
     rig.launch()
     token = uuid.uuid4().hex
-    require(not rig.request('update', {'key': 'WeChatMessageHintsEnabled', 'value': True})['success'],
-            'WeChat switch bypassed confirmation')
+    require(
+        not rig.request('update', {'key': 'WeChatMessageHintsEnabled', 'value': True})['success'],
+        'WeChat switch bypassed confirmation',
+    )
     rig.ok('wechatWarningOpen', token)
     require(not rig.request('wechatWarningConfirm', token)['success'], 'Confirmation allowed before cooldown')
     time.sleep(10.1)
@@ -274,16 +359,27 @@ def productivity(_, rig):
     state = rig.state()
     rig.ok('todoSave', {'title': 'Synthetic task', 'content': 'E2E fixture', 'date': state['today'], 'time': '23:59'})
     todo = next(t for t in rig.state()['todos'] if t['title'] == 'Synthetic task')
-    task = rig.ok('timerCreate', {'mode': 'pomodoro', 'duration': 1500, 'focus': 1500,
-                                  'rest': 300, 'rounds': 1, 'todoId': todo['id']})['id']
+    task = rig.ok(
+        'timerCreate',
+        {'mode': 'pomodoro', 'duration': 1500, 'focus': 1500, 'rest': 300, 'rounds': 1, 'todoId': todo['id']},
+    )['id']
     timer = next(row for row in rig.state()['timers'] if row['id'] == task)
     rig.ok('timerAction', {'id': task, 'action': 'delete', 'revision': timer['revision']})
     require(all(row['id'] != task for row in rig.state()['timers']), 'Timer survived delete')
     preview = rig.ok('quickReminderPreview', {'text': '20分钟后喝水'})
     rig.ok('quickReminderCommit', {'previewToken': preview['previewToken'], 'clientRequestId': 'e2e-reminder'})
-    rig.ok('appRuleSave', {'name': 'E2E local rule', 'executablePath': str(rig.runtime / 'LyricIsland.exe'),
-                          'message': '合成提醒', 'cooldownMinutes': 30, 'thresholdMinutes': 60,
-                          'trigger': 'foregroundDaily', 'enabled': True})
+    rig.ok(
+        'appRuleSave',
+        {
+            'name': 'E2E local rule',
+            'executablePath': str(rig.runtime / 'LyricIsland.exe'),
+            'message': '合成提醒',
+            'cooldownMinutes': 30,
+            'thresholdMinutes': 60,
+            'trigger': 'foregroundDaily',
+            'enabled': True,
+        },
+    )
     rule = next(r for r in rig.state()['appRules'] if r['name'] == 'E2E local rule')
     rig.ok('appRuleAction', {'id': rule['id'], 'action': 'disable', 'revision': rule['revision']})
     require(not next(r for r in rig.state()['appRules'] if r['id'] == rule['id'])['enabled'], 'Rule stayed enabled')
@@ -309,13 +405,15 @@ def plugins(_, rig):
     state = rig.until(lambda s: bool(plugin(s) and plugin(s)['enabled']), 'enabled plugin')
     require(f'plugin:{identifier}' in state['components'], 'Installed plugin missing from island')
     hwnd = rig.route('plugins', 6)
-    time.sleep(.4)
+    time.sleep(0.4)
     capture(hwnd, rig.evidence / 'installed-plugin.png')
     rig.ok('pluginEnable', {'id': identifier, 'enabled': False})
     rig.quit()
     state = rig.launch()
-    require(plugin(state) and not plugin(state)['enabled'] and f'plugin:{identifier}' not in state['components'],
-            'Disabled plugin returned after restart')
+    require(
+        plugin(state) and not plugin(state)['enabled'] and f'plugin:{identifier}' not in state['components'],
+        'Disabled plugin returned after restart',
+    )
     rig.ok('pluginEnable', {'id': identifier, 'enabled': True})
     require(f'plugin:{identifier}' in rig.state()['components'], 'Re-enabled plugin did not return')
     rig.ok('pluginRemove', {'id': identifier})

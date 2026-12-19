@@ -16,12 +16,12 @@ namespace {
 
 int g_failures = 0;
 
-#define CHECK(cond, msg)                                                              \
-    do {                                                                              \
-        if (!(cond)) {                                                                \
-            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);              \
-            ++g_failures;                                                             \
-        }                                                                             \
+#define CHECK(cond, msg)                                                                                               \
+    do {                                                                                                               \
+        if (!(cond)) {                                                                                                 \
+            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);                                               \
+            ++g_failures;                                                                                              \
+        }                                                                                                              \
     } while (0)
 
 A11yNode makeButton(std::wstring id, std::wstring name, DipRect bounds, bool enabled = true, bool focusable = true) {
@@ -36,7 +36,8 @@ A11yNode makeButton(std::wstring id, std::wstring name, DipRect bounds, bool ena
     return n;
 }
 
-A11yNode makeSlider(std::wstring id, std::wstring name, DipRect bounds, double val, double minV, double maxV, double step) {
+A11yNode makeSlider(std::wstring id, std::wstring name, DipRect bounds, double val, double minV, double maxV,
+                    double step) {
     A11yNode n{};
     n.id = std::move(id);
     n.name = std::move(name);
@@ -74,7 +75,8 @@ void testFocusOrderTraversal() {
     CHECK(r1.handled && r1.focusChanged && fm.focusedId() == L"play", "Tab skips disabled control and moves to play");
 
     auto r2 = fm.handleKey(KeyAction::Next);
-    CHECK(r2.handled && r2.focusChanged && fm.focusedId() == L"next", "Next skips non-focusable node and moves to next");
+    CHECK(r2.handled && r2.focusChanged && fm.focusedId() == L"next",
+          "Next skips non-focusable node and moves to next");
 
     auto r3 = fm.handleKey(KeyAction::Tab);
     CHECK(r3.handled && r3.focusChanged && fm.focusedId() == L"prev", "Tab wraps from last to first");
@@ -111,13 +113,16 @@ void testSliderKeyboardStepping() {
     CHECK(fm.enterFocusMode(L"seek"), "enter focus mode on slider");
 
     auto inc = fm.handleKey(KeyAction::Increment);
-    CHECK(inc.handled && inc.rangeAdjustedId == L"seek" && std::abs(inc.newRangeValue - 60.0) < 1e-6, "Increment steps slider +10");
+    CHECK(inc.handled && inc.rangeAdjustedId == L"seek" && std::abs(inc.newRangeValue - 60.0) < 1e-6,
+          "Increment steps slider +10");
 
-    for (int i = 0; i < 6; ++i) fm.handleKey(KeyAction::Increment);
+    for (int i = 0; i < 6; ++i)
+        fm.handleKey(KeyAction::Increment);
     auto clampedMax = fm.focusedNode();
     CHECK(clampedMax.has_value() && std::abs(clampedMax->rangeValue - 100.0) < 1e-6, "Slider clamps at maximum");
 
-    for (int i = 0; i < 12; ++i) fm.handleKey(KeyAction::Decrement);
+    for (int i = 0; i < 12; ++i)
+        fm.handleKey(KeyAction::Decrement);
     auto clampedMin = fm.focusedNode();
     CHECK(clampedMin.has_value() && std::abs(clampedMin->rangeValue - 0.0) < 1e-6, "Slider clamps at minimum");
 }
@@ -153,20 +158,23 @@ void testHotkeyFocusHandoffCoordinator() {
     auto d2 = coord.cycleNext(candidates, mainHwnd);
     CHECK(d2.shouldActivate && d2.targetKind == SurfaceKind::DesktopWidget && d2.targetWindow == widgetHwnd,
           "second hotkey press skips hidden Taskbar Strip and cycles to Desktop Widget");
-    CHECK(coord.previousForegroundWindow() == notepadHwnd, "retains original foreground window across internal surface cycles");
+    CHECK(coord.previousForegroundWindow() == notepadHwnd,
+          "retains original foreground window across internal surface cycles");
 
     auto d3 = coord.cycleNext(candidates, widgetHwnd);
     CHECK(d3.shouldActivate && d3.targetKind == SurfaceKind::MainIsland && d3.targetWindow == mainHwnd,
           "third hotkey press wraps back to Main Island");
 
     uintptr_t restored = coord.exitFocusMode(true);
-    CHECK(restored == notepadHwnd && !coord.isFocusModeActive(), "Escape exits focus mode and returns prior foreground window");
+    CHECK(restored == notepadHwnd && !coord.isFocusModeActive(),
+          "Escape exits focus mode and returns prior foreground window");
 
     // External click focus loss
     auto d4 = coord.cycleNext(candidates, notepadHwnd);
     CHECK(d4.shouldActivate && coord.isFocusModeActive(), "re-enter focus mode");
     coord.onExternalFocusLost(0x9999u, {mainHwnd, taskbarHwnd, widgetHwnd});
-    CHECK(!coord.isFocusModeActive() && coord.previousForegroundWindow() == 0, "external focus loss clears focus mode cleanly");
+    CHECK(!coord.isFocusModeActive() && coord.previousForegroundWindow() == 0,
+          "external focus loss clears focus mode cleanly");
 }
 
 void testDpiScreenRectAndStateCallbacksAndTeardown() {
@@ -174,15 +182,18 @@ void testDpiScreenRectAndStateCallbacksAndTeardown() {
     const DipRect dip{10.f, 20.f, 100.f, 40.f};
     const auto r100 = dipRectToScreen(dip, 1.0f, 50, 60);
     CHECK(std::abs(r100.left - 60.0) < 1e-6 && std::abs(r100.top - 80.0) < 1e-6 &&
-          std::abs(r100.width - 100.0) < 1e-6 && std::abs(r100.height - 40.0) < 1e-6, "100% DPI screen rect");
+              std::abs(r100.width - 100.0) < 1e-6 && std::abs(r100.height - 40.0) < 1e-6,
+          "100% DPI screen rect");
 
     const auto r150 = dipRectToScreen(dip, 1.5f, 50, 60);
     CHECK(std::abs(r150.left - 65.0) < 1e-6 && std::abs(r150.top - 90.0) < 1e-6 &&
-          std::abs(r150.width - 150.0) < 1e-6 && std::abs(r150.height - 60.0) < 1e-6, "150% DPI screen rect");
+              std::abs(r150.width - 150.0) < 1e-6 && std::abs(r150.height - 60.0) < 1e-6,
+          "150% DPI screen rect");
 
     const auto r200 = dipRectToScreen(dip, 2.0f, 50, 60);
     CHECK(std::abs(r200.left - 70.0) < 1e-6 && std::abs(r200.top - 100.0) < 1e-6 &&
-          std::abs(r200.width - 200.0) < 1e-6 && std::abs(r200.height - 80.0) < 1e-6, "200% DPI screen rect");
+              std::abs(r200.width - 200.0) < 1e-6 && std::abs(r200.height - 80.0) < 1e-6,
+          "200% DPI screen rect");
 
     SurfaceAccessibilityState state;
     A11yTreeSnapshot snap{};
@@ -203,12 +214,22 @@ void testDpiScreenRectAndStateCallbacksAndTeardown() {
 
     std::wstring invoked;
     double setVal = -1.0;
-    state.setCallbacks({
-        .onInvoke = [&](const std::wstring& id) { invoked = id; return true; },
-        .onToggle = [&](const std::wstring& id) { invoked = L"toggle:" + id; return true; },
-        .onSetRangeValue = [&](const std::wstring&, double v) { setVal = v; return true; },
-        .onSetFocus = {}
-    });
+    state.setCallbacks({.onInvoke =
+                            [&](const std::wstring& id) {
+                                invoked = id;
+                                return true;
+                            },
+                        .onToggle =
+                            [&](const std::wstring& id) {
+                                invoked = L"toggle:" + id;
+                                return true;
+                            },
+                        .onSetRangeValue =
+                            [&](const std::wstring&, double v) {
+                                setVal = v;
+                                return true;
+                            },
+                        .onSetFocus = {}});
 
     CHECK(state.invokeNode(L"play") && invoked == L"play", "invoke callback fires while alive");
     CHECK(state.toggleNode(L"play") && invoked == L"toggle:play", "toggle callback fires while alive");
@@ -225,9 +246,11 @@ void testDpiScreenRectAndStateCallbacksAndTeardown() {
 
     // Focus ring high contrast & reduced motion
     const auto normalRing = resolveFocusRingStyle(false, false);
-    CHECK(!normalRing.highContrast && normalRing.outerColorRgb != normalRing.innerColorRgb, "two-color focus ring in standard mode");
+    CHECK(!normalRing.highContrast && normalRing.outerColorRgb != normalRing.innerColorRgb,
+          "two-color focus ring in standard mode");
     const auto hcRing = resolveFocusRingStyle(true, true, 0x00FF00u, 0x000000u);
-    CHECK(hcRing.highContrast && hcRing.reducedMotion && hcRing.innerColorRgb == 0x00FF00u && hcRing.outerColorRgb == 0x000000u,
+    CHECK(hcRing.highContrast && hcRing.reducedMotion && hcRing.innerColorRgb == 0x00FF00u &&
+              hcRing.outerColorRgb == 0x000000u,
           "high-contrast and reduced-motion settings are respected");
 
     // Teardown safety
@@ -248,13 +271,8 @@ void testWin32UiaProviderPropertiesAndDisconnect() {
         wc.lpszClassName = L"DotIsle.Test.UiaHost";
         RegisterClassW(&wc);
 
-        HWND hwnd = CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            wc.lpszClassName,
-            L"UIA Test Surface",
-            WS_POPUP,
-            100, 120, 300, 100,
-            nullptr, nullptr, wc.hInstance, nullptr);
+        HWND hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"UIA Test Surface",
+                                    WS_POPUP, 100, 120, 300, 100, nullptr, nullptr, wc.hInstance, nullptr);
         CHECK(hwnd != nullptr, "test HWND created");
         if (hwnd) {
             SurfaceUiaHost uia;
@@ -269,7 +287,8 @@ void testWin32UiaProviderPropertiesAndDisconnect() {
             uia.syncSnapshot(snap);
 
             LRESULT res = 0;
-            CHECK(uia.handleGetObject(hwnd, 0, static_cast<LPARAM>(UiaRootObjectId), res), "WM_GETOBJECT handled for UiaRootObjectId");
+            CHECK(uia.handleGetObject(hwnd, 0, static_cast<LPARAM>(UiaRootObjectId), res),
+                  "WM_GETOBJECT handled for UiaRootObjectId");
             CHECK(!uia.handleGetObject(hwnd, 0, OBJID_CLIENT, res), "WM_GETOBJECT ignores non-UIA object IDs");
 
             uia.disconnect();

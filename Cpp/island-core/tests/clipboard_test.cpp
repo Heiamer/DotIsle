@@ -8,12 +8,12 @@
 using namespace island;
 
 static int g_failures = 0;
-#define CHECK(cond, msg)                                                           \
-    do {                                                                           \
-        if (!(cond)) {                                                             \
-            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);           \
-            ++g_failures;                                                          \
-        }                                                                          \
+#define CHECK(cond, msg)                                                                                               \
+    do {                                                                                                               \
+        if (!(cond)) {                                                                                                 \
+            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);                                               \
+            ++g_failures;                                                                                              \
+        }                                                                                                              \
     } while (0)
 
 int main() {
@@ -82,8 +82,7 @@ int main() {
         h.setPolicy(policy);
         ClipboardPrivacyFlags normal{};
         normal.sourceProcess = L"notepad.exe";
-        CHECK(h.recordText(L"paused-text", normal, 1004, L"10:00") == nullptr,
-              "2. paused capture skips recording");
+        CHECK(h.recordText(L"paused-text", normal, 1004, L"10:00") == nullptr, "2. paused capture skips recording");
         CHECK(h.totalCount() == 0, "2. zero sensitive items recorded");
     }
 
@@ -106,8 +105,7 @@ int main() {
         }
         CHECK(h.pinnedCount() == 1, "3. pinned item survives bounded eviction");
         CHECK(h.unpinnedCount() == 10, "3. unpinned items capped at historyLimit=10");
-        CHECK(h.entries().front().id == pinnedId && h.entries().front().pinned,
-              "3. pinned item stays at top of list");
+        CHECK(h.entries().front().id == pinnedId && h.entries().front().pinned, "3. pinned item stays at top of list");
 
         // Persist pinned items only
         std::string json = h.serializePinnedJson();
@@ -142,11 +140,9 @@ int main() {
         CHECK(q1.size() == 1 && q1[0].fullText.find(L"DotIsle") != std::wstring::npos,
               "4. case-insensitive text search");
         auto q2 = h.query(L"invoice");
-        CHECK(q2.size() == 1 && q2[0].kind == ClipboardKind::files,
-              "4. search matches filename");
+        CHECK(q2.size() == 1 && q2[0].kind == ClipboardKind::files, "4. search matches filename");
         auto q3 = h.query(L"文件");
-        CHECK(q3.size() == 1 && q3[0].kind == ClipboardKind::files,
-              "4. search matches kind badge");
+        CHECK(q3.size() == 1 && q3[0].kind == ClipboardKind::files, "4. search matches kind badge");
         auto q4 = h.query(L"edge");
         CHECK(q4.size() == 3, "4. search matches source app");
         auto q5 = h.query(L"nonexistent-xyz");

@@ -8,20 +8,13 @@ namespace island {
 namespace {
 
 bool metricsChanged(const MetricsSnapshot& prev, const MetricsSnapshot& next) {
-    return prev.cpuPercent != next.cpuPercent
-        || prev.memPercent != next.memPercent
-        || prev.gpuPercent != next.gpuPercent
-        || prev.diskPercent != next.diskPercent
-        || prev.hostBatteryPercent != next.hostBatteryPercent
-        || prev.hostBatteryCharging != next.hostBatteryCharging
-        || prev.micMuted != next.micMuted
-        || prev.micInUse != next.micInUse
-        || prev.volumeLevel != next.volumeLevel
-        || prev.volumeMuted != next.volumeMuted
-        || std::abs(prev.netRxKbps - next.netRxKbps) > 0.2
-        || std::abs(prev.netTxKbps - next.netTxKbps) > 0.2
-        || std::abs(prev.diskReadKbps - next.diskReadKbps) > 0.2
-        || std::abs(prev.diskWriteKbps - next.diskWriteKbps) > 0.2;
+    return prev.cpuPercent != next.cpuPercent || prev.memPercent != next.memPercent ||
+           prev.gpuPercent != next.gpuPercent || prev.diskPercent != next.diskPercent ||
+           prev.hostBatteryPercent != next.hostBatteryPercent || prev.hostBatteryCharging != next.hostBatteryCharging ||
+           prev.micMuted != next.micMuted || prev.micInUse != next.micInUse || prev.volumeLevel != next.volumeLevel ||
+           prev.volumeMuted != next.volumeMuted || std::abs(prev.netRxKbps - next.netRxKbps) > 0.2 ||
+           std::abs(prev.netTxKbps - next.netTxKbps) > 0.2 || std::abs(prev.diskReadKbps - next.diskReadKbps) > 0.2 ||
+           std::abs(prev.diskWriteKbps - next.diskWriteKbps) > 0.2;
 }
 
 MetricsSnapshot captureMetrics(const SystemMetrics& m, const Volume& v, bool includeVolume) {
@@ -67,7 +60,8 @@ TelemetryWorker::~TelemetryWorker() {
     stop();
 }
 
-void TelemetryWorker::start(HWND hostWindow, HANDLE externalStop, HANDLE notifyEvent, TelemetryConfig initialConfig, Hooks hooks) {
+void TelemetryWorker::start(HWND hostWindow, HANDLE externalStop, HANDLE notifyEvent, TelemetryConfig initialConfig,
+                            Hooks hooks) {
     stop();
     localStop.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     wakeEvent.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
@@ -86,8 +80,7 @@ void TelemetryWorker::start(HWND hostWindow, HANDLE externalStop, HANDLE notifyE
             if (SUCCEEDED(init) || init == RPC_E_CHANGED_MODE) {
                 run(hostWindow, externalStop, notifyEvent, std::move(hooks));
             }
-        } catch (...) {
-        }
+        } catch (...) {}
         if (SUCCEEDED(init)) RoUninitialize();
     });
 }
@@ -221,8 +214,10 @@ void TelemetryWorker::run(HWND hostWindow, HANDLE externalStop, HANDLE notifyEve
 
         // 2. System metrics & desktop volume (COM/PDH cached on worker thread)
         const bool metricsDemanded = now < demandUntil;
-        const bool metricsActive = !initialMetricsDone || cfg.sampleMetrics || cfg.taskbarOrSide || metricsDemanded || doImmediateMetrics;
-        const ULONGLONG metricsPeriod = (cfg.sampleMetrics || metricsDemanded) ? 1000ULL : (cfg.taskbarOrSide ? 1500ULL : 1000ULL);
+        const bool metricsActive =
+            !initialMetricsDone || cfg.sampleMetrics || cfg.taskbarOrSide || metricsDemanded || doImmediateMetrics;
+        const ULONGLONG metricsPeriod =
+            (cfg.sampleMetrics || metricsDemanded) ? 1000ULL : (cfg.taskbarOrSide ? 1500ULL : 1000ULL);
         if (metricsActive && (doImmediateMetrics || !initialMetricsDone || now >= nextMetrics)) {
             if (doImmediateMetrics || !initialMetricsDone) sysMetrics.nextSample = 0;
             const bool wantGpu = cfg.collectGpu;
@@ -267,7 +262,8 @@ void TelemetryWorker::run(HWND hostWindow, HANDLE externalStop, HANDLE notifyEve
                 if (it != pluginStamps.end() && it->second.path == target.path) {
                     nextStamps.emplace(target.id, std::move(it->second));
                 } else {
-                    nextStamps.emplace(target.id, PluginStampState{target.path, target.manifestStamp, target.stateStamp, target.hasStamp});
+                    nextStamps.emplace(target.id, PluginStampState{target.path, target.manifestStamp, target.stateStamp,
+                                                                   target.hasStamp});
                 }
             }
             pluginStamps = std::move(nextStamps);
@@ -287,12 +283,10 @@ void TelemetryWorker::run(HWND hostWindow, HANDLE externalStop, HANDLE notifyEve
 
         // 6. Publish immutable snapshot and wake IPC thread only when values changed
         const MetricsSnapshot nextMetricsSnap = captureMetrics(sysMetrics, volume, cfg.collectAudio);
-        const bool snapChanged = published.generation == 0
-            || metricsChanged(published.metrics, nextMetricsSnap)
-            || curBatteries != published.batteries
-            || sysState.microphone != published.microphone
-            || sysState.touchpad != published.touchpad
-            || devWatch.active() != published.deviceMonitoring;
+        const bool snapChanged = published.generation == 0 || metricsChanged(published.metrics, nextMetricsSnap) ||
+                                 curBatteries != published.batteries || sysState.microphone != published.microphone ||
+                                 sysState.touchpad != published.touchpad ||
+                                 devWatch.active() != published.deviceMonitoring;
         const bool hasEvents = !newDeviceAlerts.empty() || !newSystemEvents.empty() || !newPluginUpdates.empty();
 
         if (snapChanged || hasEvents) {
@@ -316,9 +310,12 @@ void TelemetryWorker::run(HWND hostWindow, HANDLE externalStop, HANDLE notifyEve
                     pendingEvents.systemEvents.push_back(std::move(ev));
                 }
                 for (auto& upd : newPluginUpdates) {
-                    auto existing = std::ranges::find_if(pendingEvents.pluginUpdates, [&](const auto& item) { return item.id == upd.id; });
-                    if (existing != pendingEvents.pluginUpdates.end()) *existing = std::move(upd);
-                    else pendingEvents.pluginUpdates.push_back(std::move(upd));
+                    auto existing = std::ranges::find_if(pendingEvents.pluginUpdates,
+                                                         [&](const auto& item) { return item.id == upd.id; });
+                    if (existing != pendingEvents.pluginUpdates.end())
+                        *existing = std::move(upd);
+                    else
+                        pendingEvents.pluginUpdates.push_back(std::move(upd));
                 }
             }
             if (notifyEvent) SetEvent(notifyEvent);
@@ -328,7 +325,8 @@ void TelemetryWorker::run(HWND hostWindow, HANDLE externalStop, HANDLE notifyEve
         const ULONGLONG after = GetTickCount64();
         DWORD waitMs = INFINITE;
         if (auto due = devWatch.nextDue()) waitMs = clampWait(waitMs, after, *due);
-        if (cfg.sampleMetrics || cfg.taskbarOrSide || after < demandUntil) waitMs = clampWait(waitMs, after, nextMetrics);
+        if (cfg.sampleMetrics || cfg.taskbarOrSide || after < demandUntil)
+            waitMs = clampWait(waitMs, after, nextMetrics);
         if (cfg.collectAudio) waitMs = clampWait(waitMs, after, nextVolume);
         if (cfg.production && cfg.sampleBatteries) waitMs = clampWait(waitMs, after, nextBattery);
         if (cfg.pollSystemState) waitMs = clampWait(waitMs, after, sysState.next);

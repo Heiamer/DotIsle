@@ -115,12 +115,14 @@ bool isCloudMusicProcess(DWORD pid) {
 
 bool hasIpv6Listener(uint16_t port) {
     DWORD size = 0;
-    if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0) != ERROR_INSUFFICIENT_BUFFER) {
+    if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0) !=
+        ERROR_INSUFFICIENT_BUFFER) {
         return false;
     }
     if (size < sizeof(DWORD) || size > 1024 * 1024) return true;
     std::vector<BYTE> buf(size);
-    if (GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR) return true;
+    if (GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR)
+        return true;
     auto* table = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(buf.data());
     for (DWORD i = 0; i < table->dwNumEntries; ++i) {
         uint16_t p = ntohs(static_cast<u_short>(table->table[i].dwLocalPort));
@@ -133,19 +135,22 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
     auto activePid = NeteaseCdp::findListenerPid(port);
     if (!activePid || *activePid != pid) return {};
 
-    UniqueWinHttp session(WinHttpOpen(L"DotIsle/5.6.2 LocalMusicControl", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    UniqueWinHttp session(WinHttpOpen(L"DotIsle/5.6.2 LocalMusicControl", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) return {};
     WinHttpSetTimeouts(session.get(), 350, 350, 500, 700);
     UniqueWinHttp conn(WinHttpConnect(session.get(), L"127.0.0.1", port, 0));
     if (!conn) return {};
 
     // 1. GET /json/list
-    UniqueWinHttp listReq(WinHttpOpenRequest(conn.get(), L"GET", L"/json/list", nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
+    UniqueWinHttp listReq(WinHttpOpenRequest(conn.get(), L"GET", L"/json/list", nullptr, WINHTTP_NO_REFERER,
+                                             WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
     if (!listReq) return {};
     DWORD noRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     WinHttpSetOption(listReq.get(), WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
     if (!WinHttpSendRequest(listReq.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(listReq.get(), nullptr)) return {};
+        !WinHttpReceiveResponse(listReq.get(), nullptr))
+        return {};
 
     std::string body;
     while (body.size() < 65536) {
@@ -175,14 +180,17 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
 
     // 2. WebSocket Upgrade + Runtime.evaluate
     std::wstring wPath(wsPath.begin(), wsPath.end());
-    UniqueWinHttp wsReq(WinHttpOpenRequest(conn.get(), L"GET", wPath.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
+    UniqueWinHttp wsReq(WinHttpOpenRequest(conn.get(), L"GET", wPath.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                           WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
     if (!wsReq) return {};
     WinHttpSetOption(wsReq.get(), WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
     if (!WinHttpSetOption(wsReq.get(), WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0)) return {};
     if (!WinHttpSendRequest(wsReq.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(wsReq.get(), nullptr)) return {};
+        !WinHttpReceiveResponse(wsReq.get(), nullptr))
+        return {};
     DWORD status = 0, stSize = sizeof(status);
-    WinHttpQueryHeaders(wsReq.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &stSize, WINHTTP_NO_HEADER_INDEX);
+    WinHttpQueryHeaders(wsReq.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &stSize, WINHTTP_NO_HEADER_INDEX);
     if (status != 101) return {};
 
     UniqueWinHttp sock(WinHttpWebSocketCompleteUpgrade(wsReq.get(), 0));
@@ -198,7 +206,8 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
     cmd.SetNamedValue(L"params", params);
     std::string payload = winrt::to_string(cmd.Stringify());
 
-    if (WinHttpWebSocketSend(sock.get(), WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, payload.data(), static_cast<DWORD>(payload.size())) != ERROR_SUCCESS) {
+    if (WinHttpWebSocketSend(sock.get(), WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, payload.data(),
+                             static_cast<DWORD>(payload.size())) != ERROR_SUCCESS) {
         return {};
     }
 
@@ -246,7 +255,8 @@ bool NeteaseCdp::validSongId(std::wstring_view songId) {
 std::optional<DWORD> NeteaseCdp::findListenerPid(uint16_t port) {
     if (hasIpv6Listener(port)) return {};
     DWORD size = 0;
-    if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) != ERROR_INSUFFICIENT_BUFFER) {
+    if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) !=
+        ERROR_INSUFFICIENT_BUFFER) {
         return {};
     }
     if (size < sizeof(DWORD) || size > 1024 * 1024) return {};
@@ -292,7 +302,8 @@ std::optional<NeteaseCdp::Timeline> NeteaseCdp::readTimeline(DWORD pid, uint16_t
     out.playing = v.GetNamedBoolean(L"playing", false);
     out.controlReady = v.GetNamedBoolean(L"controlReady", false);
     out.capturedMs = GetTickCount64();
-    if (!std::isfinite(out.position) || !std::isfinite(out.duration) || out.duration <= 0.0 || out.position < 0.0) return {};
+    if (!std::isfinite(out.position) || !std::isfinite(out.duration) || out.duration <= 0.0 || out.position < 0.0)
+        return {};
     return out;
 }
 
@@ -300,7 +311,8 @@ bool NeteaseCdp::seek(DWORD pid, uint16_t port, std::wstring_view songId, double
     if (!validSongId(songId) || !std::isfinite(seconds) || seconds < 0.0 || seconds > 86400.0) return false;
     std::string idAscii;
     idAscii.reserve(songId.size());
-    for (wchar_t c : songId) idAscii.push_back(static_cast<char>(c));
+    for (wchar_t c : songId)
+        idAscii.push_back(static_cast<char>(c));
     std::string expr = std::string(kSeekJsPrefix) + "(\"" + idAscii + "\", " + std::to_string(seconds) + ", true)";
     auto reply = evaluate(pid, port, expr);
     if (!reply || reply->HasKey(L"error")) return false;
