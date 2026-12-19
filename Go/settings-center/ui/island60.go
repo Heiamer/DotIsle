@@ -402,13 +402,20 @@ func (a *App) islandPreviewCard60(c *ui.Context, t *tokens60, x, y, w, h float32
 		return
 	}
 	message := "正在连接灵动岛…"
+	ink := t.secondary
 	if a.Connected {
 		message = "正在读取原生预览…"
 		if state.mode == a.islandPreview60 && state.err != "" {
 			message = state.err
 		}
+	} else if connErr := strings.TrimSpace(a.ConnErr); connErr != "" {
+		message = connErr
+		ink = t.red
+	} else if !a.packetAt.IsZero() {
+		message = "灵动岛未连接，请先启动主程序。"
+		ink = t.red
 	}
-	centered60(c, message, x+14, y+46, w-28, areaH, 13, t.secondary, 400).IgnoreInput(true)
+	centered60(c, message, x+14, y+46, w-28, areaH, 13, ink, 400).IgnoreInput(true)
 }
 
 type nativeIslandPreview60 struct {

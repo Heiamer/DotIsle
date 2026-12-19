@@ -137,6 +137,10 @@ type App struct {
 	lastRecordedConnErr      string
 	lastRecordedBackendErr   string
 	diagnosticsExporting     bool
+	islandRecovering         bool
+	islandRecoveryAction     string
+	onLaunchIsland           func(data string) error
+	onWakeIsland             func()
 
 	// Dialog switches owned by the page layer.
 	showQuickReminder   bool

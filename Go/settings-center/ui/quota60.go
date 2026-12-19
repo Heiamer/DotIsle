@@ -115,20 +115,24 @@ func (a *App) quotaRules60(c *ui.Context, t *tokens60, x, y, w float32, settings
 		{"AI 额度监控", "统计已接入来源的余量并允许上岛", "enabled"},
 		{"Agent 问答", "接收 Codex 的待确认请求", "codexQuestions"},
 	}
+	titleInk, detailInk := t.text, t.secondary
+	if !a.Connected {
+		titleInk, detailInk = t.muted, t.muted
+	}
 	for i, rule := range rules {
 		rowY := y + 48 + float32(i)*55
-		label60(c, rule.title, x+20, rowY, 13, t.text, 500, w-88)
-		label60(c, rule.detail, x+20, rowY+22, 12, t.secondary, 400, w-88)
+		label60(c, rule.title, x+20, rowY, 13, titleInk, 500, w-88)
+		label60(c, rule.detail, x+20, rowY+22, 12, detailInk, 400, w-88)
 		on := settings[rule.key] == true
 		key := rule.key
-		toggle60(c, t, x+w-60, rowY+8, on, func() {
+		toggle60Enabled(c, t, x+w-60, rowY+8, on, a.Connected, func() {
 			if !a.Connected {
 				return
 			}
 			a.sendQuotaConfig60(settings, map[string]any{key: !on})
-		}).Disabled(!a.Connected)
+		})
 	}
-	label60(c, "低额提醒阈值", x+20, y+158, 13, t.text, 500, w-40)
+	label60(c, "低额提醒阈值", x+20, y+158, 13, titleInk, 500, w-40)
 	soon := 20
 	if v, ok := stateFloat(settings, "fiveHour"); ok {
 		soon = int(math.Round(v))
@@ -138,7 +142,7 @@ func (a *App) quotaRules60(c *ui.Context, t *tokens60, x, y, w float32, settings
 		week = int(math.Round(v))
 	}
 	// 5 小时阈值调节
-	label60(c, fmt.Sprintf("5 小时 ≤ %d%%", soon), x+20, y+184, 12, t.secondary, 400, 120)
+	label60(c, fmt.Sprintf("5 小时 ≤ %d%%", soon), x+20, y+184, 12, detailInk, 400, 120)
 	Button60(c, t, "5h减", x+w-88, y+179, 30, 24, "-", "", 0, a.Connected && soon > 5, func() {
 		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": max(5, soon-5)})
 	})
@@ -146,7 +150,7 @@ func (a *App) quotaRules60(c *ui.Context, t *tokens60, x, y, w float32, settings
 		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": min(95, soon+5)})
 	})
 	// 每周阈值调节
-	label60(c, fmt.Sprintf("每周 ≤ %d%%", week), x+20, y+214, 12, t.secondary, 400, 120)
+	label60(c, fmt.Sprintf("每周 ≤ %d%%", week), x+20, y+214, 12, detailInk, 400, 120)
 	Button60(c, t, "周减", x+w-88, y+209, 30, 24, "-", "", 0, a.Connected && week > 5, func() {
 		a.sendQuotaConfig60(settings, map[string]any{"weekly": max(5, week-5)})
 	})
@@ -637,7 +641,7 @@ func (a *App) quotaIslandToggle60(c *ui.Context, t *tokens60, provider string, s
 		return
 	}
 	on := settingKey != "" && settings[settingKey] == true
-	toggle60(c, t, x, y, on, func() {
+	toggle60Enabled(c, t, x, y, on, a.Connected, func() {
 		if settingKey == "" {
 			a.pushToast("Cursor 需要在「添加来源」中完成授权")
 			return

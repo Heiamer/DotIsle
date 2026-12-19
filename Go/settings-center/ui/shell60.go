@@ -145,8 +145,9 @@ func (a *App) view60(c *ui.Context) {
 					bannerOffset := float32(0)
 					if st, showBanner := a.healthBannerVisible60(); showBanner {
 						bannerW := w - contentX60 - contentEnd60
-						a.healthBanner60(c, &t, contentX60, contentTop60, bannerW, st)
-						bannerOffset = healthBannerHeight60 + healthBannerGap60
+						bannerH := healthBannerHeight60For(st)
+						a.healthBanner60(c, &t, contentX60, contentTop60, bannerW, bannerH, st)
+						bannerOffset = bannerH + healthBannerGap60
 					}
 					a.content60(c, &t, w, h, bannerOffset)
 				}
@@ -258,7 +259,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	// Resident island status, bottom-left (live health badge, opens error drawer).
 	st := a.healthStatus60()
 	dotColor := st.semanticColor(t)
-	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY-10).Width(174).Height(28).
+	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(dotY - 10).Width(174).Height(28).
 		Radius(8).Label(st.label).Cursor(ui.CursorPointer)
 	if statusBtn.Hovered() {
 		statusBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
@@ -271,7 +272,9 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	statusBtn.Children(func() {
 		ui.Box(c).Absolute().Left(9).Top(10.5).Width(7).Height(7).Radius(3.5).Background(Col(dotColor)).IgnoreInput(true)
 		labelInk := t.secondary
-		if st.level != healthHealthy {
+		if st.level == healthDisconnected {
+			labelInk = t.red
+		} else if st.level != healthHealthy {
 			labelInk = t.text
 		}
 		label60(c, st.label, 23, 5, 12, labelInk, 400, 114).IgnoreInput(true)
@@ -804,12 +807,17 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).
 		Justify(ui.Center).AlignItems(ui.Center).Gap(5).
 		Label(text).Cursor(ui.CursorPointer)
-	btn.Background(bg)
 	pressMotion(c, &Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
 	if !enabled {
-		btn.Disabled(true).DimDisabled(false)
+		btn.Disabled(true).DimDisabled(false).Cursor(ui.CursorDefault)
 		ink = t.muted
+		if kind == 2 {
+			bg = ui.Transparent
+		} else {
+			bg = Col(t.inset)
+		}
 	}
+	btn.Background(bg)
 	if enabled && btn.Hovered() {
 		switch kind {
 		case 0:
@@ -858,13 +866,29 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 }
 
 func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
-	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(40).Height(24).Radius(12).Label("开关").Cursor(ui.CursorPointer)
-	track := t.switchOff
-	if on {
-		track = t.blue
+	return toggle60Enabled(c, t, x, y, on, true, onClick)
+}
+
+func toggle60Enabled(c *ui.Context, t *tokens60, x, y float32, on, enabled bool, onClick func()) *ui.Element {
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(40).Height(24).Radius(12).Label("开关")
+	var track ui.Color
+	if enabled {
+		btn.Cursor(ui.CursorPointer)
+		if on {
+			track = Col(t.blue)
+		} else {
+			track = Col(t.switchOff)
+		}
+	} else {
+		btn.Disabled(true).DimDisabled(false).Cursor(ui.CursorDefault)
+		if on {
+			track = AlphaCol(t.muted, .42)
+		} else {
+			track = AlphaCol(t.muted, .26)
+		}
 	}
-	btn.Background(Col(track))
-	if btn.Clicked() && onClick != nil {
+	btn.Background(track)
+	if enabled && btn.Clicked() && onClick != nil {
 		onClick()
 	}
 	btn.Children(func() {
@@ -873,8 +897,14 @@ func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func())
 			knobX = 18
 		}
 		knobX = appSpringValue(c, btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+		knobBg := Col(0xFFFFFF)
+		shadowAlpha := .20
+		if !enabled {
+			knobBg = AlphaCol(0xFFFFFF, .72)
+			shadowAlpha = .08
+		}
 		ui.Box(c).Absolute().Left(knobX).Top(2).Width(20).Height(20).Radius(10).
-			Background(Col(0xFFFFFF)).Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20)).IgnoreInput(true)
+			Background(knobBg).Shadow(0, 1, 2, 0, AlphaCol(0x000000, shadowAlpha)).IgnoreInput(true)
 	})
 	return &btn
 }

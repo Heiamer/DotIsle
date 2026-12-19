@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	maxErrorHistory      = 50
-	healthBannerHeight60 = float32(42)
-	healthBannerGap60    = float32(10)
+	maxErrorHistory              = 50
+	healthBannerHeight60         = float32(42)
+	healthBannerDisconnectHeight = float32(58)
+	healthBannerGap60            = float32(10)
 
 	dotisleIssuesURL = "https://github.com/Heiamer/DotIsle/issues"
 	dotisleDocsURL   = "https://github.com/Heiamer/DotIsle#readme"
@@ -25,6 +26,7 @@ type healthLevel int
 
 const (
 	healthHealthy healthLevel = iota
+	healthConnecting
 	healthDegraded
 	healthDisconnected
 )
@@ -43,23 +45,32 @@ func (a *App) backendLastError() string {
 }
 
 // healthStatus60 derives the live Control Center health from a.Connected,
-// a.ConnErr, and a.State["lastError"].
+// a.ConnErr, a.packetAt, and a.State["lastError"].
 func (a *App) healthStatus60() healthStatus {
 	connErr := strings.TrimSpace(a.ConnErr)
 	lastErr := a.backendLastError()
 
 	if !a.Connected {
+		if connErr == "" && a.packetAt.IsZero() {
+			return healthStatus{
+				level:  healthConnecting,
+				label:  "正在连接灵动岛…",
+				title:  "正在连接灵动岛…",
+				detail: "正在等待灵动岛核心服务响应",
+				key:    "connecting",
+			}
+		}
 		detail := connErr
 		if detail == "" {
 			detail = lastErr
 		}
 		if detail == "" {
-			detail = "等待连接到灵动岛核心服务"
+			detail = "灵动岛未连接，请先启动主程序。"
 		}
 		return healthStatus{
 			level:     healthDisconnected,
 			label:     "灵动岛未连接",
-			title:     "灵动岛连接已断开",
+			title:     "灵动岛未连接",
 			detail:    detail,
 			lastError: lastErr,
 			key:       "disconnected|" + connErr + "|" + lastErr,
@@ -90,17 +101,27 @@ func (s healthStatus) semanticColor(t *tokens60) uint32 {
 	switch s.level {
 	case healthDisconnected:
 		return t.red
-	case healthDegraded:
+	case healthConnecting, healthDegraded:
 		return t.orange
 	default:
 		return t.green
 	}
 }
 
+func healthBannerHeight60For(st healthStatus) float32 {
+	if st.level == healthDisconnected {
+		return healthBannerDisconnectHeight
+	}
+	return healthBannerHeight60
+}
+
 func (a *App) healthBannerVisible60() (healthStatus, bool) {
 	st := a.healthStatus60()
-	if st.level == healthHealthy {
+	if st.level == healthHealthy || st.level == healthConnecting {
 		return st, false
+	}
+	if st.level == healthDisconnected {
+		return st, true
 	}
 	if a.healthBannerDismissedKey != "" && a.healthBannerDismissedKey == st.key {
 		return st, false
@@ -293,20 +314,146 @@ func (a *App) exportDiagnosticsBundle() {
 	})
 }
 
-// healthBanner60 draws the compact top health banner in view60 when disconnected
-// or reporting lastError / ConnErr.
-func (a *App) healthBanner60(c *ui.Context, t *tokens60, x, y, w float32, st healthStatus) {
-	sem := st.semanticColor(t)
-	bgAlpha := 0.11
-	borderAlpha := 0.34
-	if t.dark {
-		bgAlpha = 0.18
-		borderAlpha = 0.42
+func (a *App) runIslandRecovery(action string, run func() (map[string]any, error)) {
+	if a.islandRecovering {
+		return
 	}
-	banner := ui.Box(c).Key("health-banner-60").Absolute().Left(x).Top(y).Width(w).Height(healthBannerHeight60).
+	a.islandRecovering = true
+	a.islandRecoveryAction = action
+	a.Refresh()
+
+	finish := func(state map[string]any, err error) {
+		a.islandRecovering = false
+		a.islandRecoveryAction = ""
+		if err != nil {
+			a.ApplyPacket(nil, false, err.Error())
+			return
+		}
+		if state != nil {
+			a.ApplyPacket(state, true, "")
+			return
+		}
+		a.Refresh()
+	}
+
+	if a.Win == nil {
+		state, err := run()
+		finish(state, err)
+		return
+	}
+	a.startAsync(func() {
+		state, err := run()
+		a.applyAsync(func() {
+			finish(state, err)
+		})
+	})
+}
+
+func (a *App) reconnectIsland() {
+	wakeFn := a.onWakeIsland
+	if wakeFn == nil {
+		wakeFn = island.Wake
+	}
+	requestFn := a.onRequest
+	if requestFn == nil {
+		requestFn = island.Request
+	}
+	a.runIslandRecovery("reconnect", func() (map[string]any, error) {
+		wakeFn()
+		return requestFn("state", nil)
+	})
+}
+
+func (a *App) launchIsland() {
+	launchFn := a.onLaunchIsland
+	if launchFn == nil {
+		launchFn = island.Launch
+	}
+	requestFn := a.onRequest
+	if requestFn == nil {
+		requestFn = island.Request
+	}
+	dataDir := a.resolvedDataDir()
+	a.runIslandRecovery("launch", func() (map[string]any, error) {
+		if err := launchFn(dataDir); err != nil {
+			return nil, err
+		}
+		return requestFn("state", nil)
+	})
+}
+
+// healthBanner60 draws the inline top status/recovery banner in view60 when
+// disconnected or reporting lastError / ConnErr.
+func (a *App) healthBanner60(c *ui.Context, t *tokens60, x, y, w, h float32, st healthStatus) {
+	sem := st.semanticColor(t)
+	bgAlpha := 0.08
+	borderAlpha := 0.24
+	if t.dark {
+		bgAlpha = 0.16
+		borderAlpha = 0.38
+	}
+	banner := ui.Box(c).Key("health-banner-60").Absolute().Left(x).Top(y).Width(w).Height(h).
 		Radius(12).Background(AlphaCol(sem, bgAlpha)).Border(1, AlphaCol(sem, borderAlpha)).Label("连接与运行状态横幅")
 	banner.Children(func() {
-		ui.Box(c).Absolute().Left(14).Top((healthBannerHeight60-8)/2).Width(8).Height(8).Radius(4).
+		if st.level == healthDisconnected {
+			iconSize := float32(34)
+			iconY := (h - iconSize) / 2
+			ui.Box(c).Absolute().Left(14).Top(iconY).Width(iconSize).Height(iconSize).Radius(9).
+				Background(AlphaCol(sem, 0.16)).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+				cx, cy := r.X+r.W/2, r.Y+r.H/2
+				var ring ui.Path
+				ring.Circle(cx, cy, 8)
+				pc.StrokePath(&ring, 1.6, Col(sem))
+				var mark ui.Path
+				mark.MoveTo(cx, cy-4)
+				mark.LineTo(cx, cy+1)
+				pc.StrokePath(&mark, 1.7, Col(sem))
+				var dot ui.Path
+				dot.Circle(cx, cy+4.2, 1.05)
+				pc.FillPath(&dot, Col(sem))
+			})
+
+			launchW := float32(94)
+			reconnectW := float32(84)
+			gap := float32(10)
+			rightPad := float32(14)
+			launchX := w - rightPad - launchW
+			reconnectX := launchX - gap - reconnectW
+
+			textX := float32(60)
+			textMaxW := max(80, reconnectX-textX-14)
+			titleInk := mix(sem, 0x000000, 0.30)
+			detailInk := mix(sem, t.text, 0.45)
+			if t.dark {
+				titleInk = t.text
+				detailInk = t.secondary
+			}
+			label60(c, st.title, textX, 11, 13, titleInk, 600, textMaxW).Clip().IgnoreInput(true)
+			label60(c, st.detail, textX, 31, 12, detailInk, 400, textMaxW).Clip().IgnoreInput(true)
+
+			reconnectText := "重新连接"
+			if a.islandRecovering && a.islandRecoveryAction == "reconnect" {
+				reconnectText = "连接中…"
+			}
+			launchText := "启动灵动岛"
+			if a.islandRecovering && a.islandRecoveryAction == "launch" {
+				launchText = "启动中…"
+			}
+			btnY := (h - 30) / 2
+			reconnectBtn := Button60(c, t, "重新连接", reconnectX, btnY, reconnectW, 30, reconnectText, "", 1, !a.islandRecovering, a.reconnectIsland).
+				Radius(8).Label("重新连接")
+			if !t.dark && !a.islandRecovering {
+				reconnectBtn.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+				if !reconnectBtn.Hovered() {
+					reconnectBtn.Background(Col(t.surface))
+				}
+			}
+			Button60(c, t, "启动灵动岛", launchX, btnY, launchW, 30, launchText, "", 0, !a.islandRecovering, a.launchIsland).
+				Radius(8).Label("启动灵动岛")
+			return
+		}
+
+		ui.Box(c).Absolute().Left(14).Top((h - 8) / 2).Width(8).Height(8).Radius(4).
 			Background(Col(sem)).IgnoreInput(true)
 
 		actionLabel := "忽略"
@@ -325,11 +472,11 @@ func (a *App) healthBanner60(c *ui.Context, t *tokens60, x, y, w float32, st hea
 		if st.detail != "" {
 			summary += " · " + st.detail
 		}
-		label60(c, summary, 30, (healthBannerHeight60-LineHeight(12))/2, 12, t.text, 500, textMaxW).Clip()
+		label60(c, summary, 30, (h-LineHeight(12))/2, 12, t.text, 500, textMaxW).Clip()
 
-		Button60(c, t, "查看详情", detailsX, (healthBannerHeight60-26)/2, detailsW, 26, "查看详情", "", 1, true, a.openErrorDrawer).
+		Button60(c, t, "查看详情", detailsX, (h-26)/2, detailsW, 26, "查看详情", "", 1, true, a.openErrorDrawer).
 			Radius(8).Label("查看详情")
-		Button60(c, t, actionLabel, clearX, (healthBannerHeight60-26)/2, clearW, 26, actionLabel, "", 3, true, a.dismissOrClearHealthBanner).
+		Button60(c, t, actionLabel, clearX, (h-26)/2, clearW, 26, actionLabel, "", 3, true, a.dismissOrClearHealthBanner).
 			Radius(8).Label(actionLabel)
 	})
 }
@@ -375,7 +522,7 @@ func (a *App) errorDrawerView(c *ui.Context, w, h float32) {
 				statusCardH := float32(58)
 				ui.Box(c).Absolute().Left(20).Top(statusCardY).Width(drawerW-40).Height(statusCardH).
 					Radius(12).Background(AlphaCol(sem, 0.11)).Border(1, AlphaCol(sem, 0.30)).IgnoreInput(true)
-				ui.Box(c).Absolute().Left(34).Top(statusCardY+16).Width(8).Height(8).Radius(4).
+				ui.Box(c).Absolute().Left(34).Top(statusCardY + 16).Width(8).Height(8).Radius(4).
 					Background(Col(sem)).IgnoreInput(true)
 				label60(c, st.label, 50, statusCardY+11, 13, t.text, 600, drawerW-90)
 				detailText := st.detail
