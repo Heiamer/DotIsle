@@ -2,6 +2,7 @@
 
 #include "cc/win_app.h"
 #include "cc/appearance_model.h"
+#include "cc/uia_tree.h"
 
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -78,14 +79,8 @@ bool detectSystemHighContrast() {
 float detectSystemTextScaleFactor() {
     DWORD pct = 100;
     DWORD size = sizeof(pct);
-    const LSTATUS st = RegGetValueW(
-        HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Accessibility",
-        L"TextScaleFactor",
-        RRF_RT_REG_DWORD,
-        nullptr,
-        &pct,
-        &size);
+    const LSTATUS st = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Accessibility", L"TextScaleFactor",
+                                    RRF_RT_REG_DWORD, nullptr, &pct, &size);
     if (st != ERROR_SUCCESS || pct < 100) {
         return 1.0f;
     }
@@ -229,6 +224,59 @@ void WinApp::showAndActivateWindow() {
     redraw();
 }
 
+void WinApp::wireAccessibilityCallbacks() {
+    ControlCenterUiaCallbacks cbs{};
+    auto activateById = [this](const std::string& id) -> bool {
+        const auto& tree = controller_->cachedLayout();
+        const auto* item = tree.findById(id);
+        if (!item || !item->interactive) return false;
+        const float cx = item->rect.x + item->rect.w * 0.5f;
+        const float cy = item->rect.y + item->rect.h * 0.5f;
+        bool changed = controller_->onPointerDown(cx, cy);
+        changed = controller_->onPointerUp(cx, cy) || changed;
+        if (changed) redraw();
+        return true;
+    };
+    cbs.onInvoke = activateById;
+    cbs.onToggle = activateById;
+    cbs.onSetRangeValue = [this](const std::string& id, double value) -> bool {
+        const auto& tree = controller_->cachedLayout();
+        const auto* item = tree.findById(id);
+        if (!item || !item->interactive || item->kind != LayoutItemKind::ThickSlider || item->rect.w <= 1.0f) {
+            return false;
+        }
+        const double span = static_cast<double>(item->maxValue - item->minValue);
+        const double t = span > 0.0 ? std::clamp((value - static_cast<double>(item->minValue)) / span, 0.0, 1.0) : 0.0;
+        const float x = item->rect.x + static_cast<float>(t) * item->rect.w;
+        const float y = item->rect.y + item->rect.h * 0.5f;
+        bool changed = controller_->onPointerDown(x, y);
+        changed = controller_->onPointerUp(x, y) || changed;
+        if (changed) redraw();
+        return true;
+    };
+    cbs.onSetFocus = [this](const std::string& id) -> bool {
+        const auto& tree = controller_->cachedLayout();
+        const auto* item = tree.findById(id);
+        if (!item || !item->interactive) return false;
+        if (hwnd_ && IsWindow(hwnd_)) {
+            SetFocus(hwnd_);
+        }
+        if (state_.focusedId != item->id) {
+            state_.focusedId = item->id;
+            redraw();
+        }
+        return true;
+    };
+    uiaHost_.setCallbacks(std::move(cbs));
+}
+
+void WinApp::syncAccessibility() {
+    if (!hwnd_ || !IsWindow(hwnd_)) return;
+    const auto& tree = controller_->cachedLayout();
+    const auto snapshot = buildUiaTreeSnapshot(tree, state_);
+    uiaHost_.syncSnapshot(snapshot, dpi_);
+}
+
 bool WinApp::syncSystemAccessibility() {
     if (!controller_) return false;
     const bool hcChanged = controller_->setHighContrast(detectSystemHighContrast());
@@ -240,6 +288,7 @@ void WinApp::redraw() {
     const auto& tree = controller_->cachedLayout();
     const auto& theme = controller_->cachedTheme();
     renderer_.render(state_, tree, theme);
+    syncAccessibility();
 }
 
 int WinApp::run(HINSTANCE instance, int showCmd) {
@@ -272,6 +321,8 @@ int WinApp::run(HINSTANCE instance, int showCmd) {
     syncSystemAccessibility();
 
     applyDwmBackdrop();
+    uiaHost_.attach(hwnd_);
+    wireAccessibilityCallbacks();
     if (!renderer_.initialize(hwnd_, cw, ch, dpi_)) return 2;
 
     if (!warmStart_) {
@@ -446,6 +497,13 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     }
+    case WM_GETOBJECT: {
+        LRESULT uiaResult = 0;
+        if (uiaHost_.handleGetObject(hwnd_, wParam, lParam, uiaResult)) {
+            return uiaResult;
+        }
+        return DefWindowProcW(hwnd_, msg, wParam, lParam);
+    }
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE: {
         if (syncSystemAccessibility()) {
@@ -463,6 +521,7 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_DESTROY:
         KillTimer(hwnd_, 1);
+        uiaHost_.disconnect();
         atomicHwnd_.store(nullptr, std::memory_order_release);
         if (asyncWorker_) {
             asyncWorker_->stop();
