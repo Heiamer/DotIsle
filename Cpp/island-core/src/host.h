@@ -11,6 +11,7 @@
 #include "music.h"
 #include "clipboard.h"
 #include "clipboard_win32.h"
+#include "multi_monitor.h"
 
 namespace island {
 class Media;
@@ -74,6 +75,7 @@ struct Settings {
     std::atomic<bool> alertAutoDismiss{true}, alertPaused{};
     std::atomic<double> alertTimingMultiplier{1.0};
     std::atomic<std::shared_ptr<const MediaPolicy>> mediaPolicy;
+    std::atomic<std::shared_ptr<const multi_monitor::MonitorIslandPlan>> multiMonitorPlan;
     std::atomic<int> offset{};
     std::atomic<bool> alternate{}, liked{}, muted{};
     std::atomic<int> seconds{78};

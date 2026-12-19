@@ -556,6 +556,102 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
     if (const auto* p = statePayload.find("path"); p && p->isString() && !p->asString().empty()) {
         live.lastDiagnosticsPath = p->asString();
     }
+
+    // Step 5: Multi-monitor & lightweight plugin cards snapshot
+    if (const auto* mm = statePayload.find("multiMonitor"); mm && mm->isObject()) {
+        store.settings().multiMonitor = MultiMonitorSettings::fromJson(*mm, store.settings().multiMonitor);
+        store.syncToRaw();
+        if (const auto* pri = mm->find("primaryMonitorId"); pri && pri->isString()) {
+            live.multiMonitorPrimaryId = pri->asString();
+        }
+        if (const auto* act = mm->find("activeMonitorId"); act && act->isString()) {
+            live.multiMonitorActiveId = act->asString();
+        }
+        if (const auto* insts = mm->find("instances"); insts && insts->isArray()) {
+            int visibleCount = 0;
+            for (const auto& entry : insts->asArray()) {
+                if (entry.isObject()) {
+                    const auto* vis = entry.find("visible");
+                    if (!vis || !vis->isBool() || vis->asBool()) ++visibleCount;
+                }
+            }
+            live.multiMonitorActiveInstanceCount = visibleCount;
+        }
+    }
+    if (const auto* pc = statePayload.find("pluginCards"); pc && pc->isObject()) {
+        if (const auto* dir = pc->find("pluginsDir"); dir && dir->isString()) {
+            live.pluginsDirectory = dir->asString();
+        }
+        if (const auto* plist = pc->find("plugins"); plist && plist->isArray()) {
+            live.pluginManifests.clear();
+            for (const auto& entry : plist->asArray()) {
+                if (!entry.isObject()) continue;
+                auto item = PluginCardManifestItem::fromJson(entry);
+                if (!item.id.empty()) {
+                    store.settings().plugins.setEnabled(item.id, item.enabled);
+                    live.pluginManifests.push_back(std::move(item));
+                }
+            }
+            store.syncToRaw();
+        }
+        if (const auto* clist = pc->find("cards"); clist && clist->isArray()) {
+            live.activePluginCards.clear();
+            for (const auto& entry : clist->asArray()) {
+                if (!entry.isObject()) continue;
+                auto card = PluginCardRuntimeItem::fromJson(entry);
+                if (!card.pluginId.empty() && !card.cardId.empty()) {
+                    live.activePluginCards.push_back(std::move(card));
+                }
+            }
+        }
+    }
+}
+
+std::string encodeSetMultiMonitorConfigRequest(const MultiMonitorSettings& cfg) {
+    return encodeV1Request("setMultiMonitorConfig", cfg.toJson());
+}
+
+std::string encodeSetMonitorPolicyRequest(const MonitorIslandPolicyItem& policy) {
+    return encodeV1Request("setMonitorPolicy", policy.toJson());
+}
+
+std::string encodeSetPluginEnabledRequest(std::string_view pluginId, bool enabled) {
+    JsonValue val = JsonValue::object();
+    val.set("pluginId", std::string(pluginId));
+    val.set("enabled", enabled);
+    return encodeV1Request("setPluginEnabled", val);
+}
+
+std::string encodeReloadPluginsRequest() {
+    return encodeV1Request("reloadPlugins", JsonValue(nullptr));
+}
+
+std::string encodePushPluginCardRequest(const PluginCardRuntimeItem& card, int ttlSeconds) {
+    JsonValue val = JsonValue::object();
+    val.set("pluginId", card.pluginId);
+    val.set("cardId", card.cardId);
+    val.set("title", card.title);
+    val.set("subtitle", card.subtitle);
+    val.set("badge", card.badge);
+    if (card.progress >= 0.0) val.set("progress", card.progress);
+    if (!card.accentColor.empty()) val.set("accentColor", card.accentColor);
+    if (!card.compactText.empty()) val.set("compactText", card.compactText);
+    val.set("ttlSeconds", ttlSeconds);
+    if (!card.actions.empty()) {
+        JsonArray acts;
+        for (const auto& act : card.actions) {
+            acts.push_back(act.toJson());
+        }
+        val.set("actions", JsonValue(std::move(acts)));
+    }
+    return encodeV1Request("pushPluginCard", val);
+}
+
+std::string encodeRemovePluginCardRequest(std::string_view pluginId, std::string_view cardId) {
+    JsonValue val = JsonValue::object();
+    val.set("pluginId", std::string(pluginId));
+    val.set("cardId", std::string(cardId));
+    return encodeV1Request("removePluginCard", val);
 }
 
 IpcClient::IpcClient(std::string pipeName) : pipeName_(resolvePipeName(pipeName)) {}

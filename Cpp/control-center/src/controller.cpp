@@ -23,6 +23,10 @@ Controller::LayoutSignature Controller::currentLayoutSignature() const {
         .confirmFactoryResetPending = state_.confirmFactoryResetPending,
         .selectedWidgetId = state_.selectedWidgetId,
         .recordingHotkeyKey = state_.recordingHotkeyKey,
+        .multiMonitorMode = state_.store.settings().multiMonitor.mode,
+        .displayCount = state_.live.displays.size(),
+        .pluginManifestCount = state_.live.pluginManifests.size(),
+        .activePluginCardCount = state_.live.activePluginCards.size(),
     };
 }
 
@@ -1105,6 +1109,64 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         JsonValue payload = JsonValue::object();
         payload.set("conversationId", cid);
         emitExtensionCommand("imAggregatorFocusWindow", payload);
+        return true;
+    }
+
+    if (item.id == "seg_multi_monitor_mode" && !item.options.empty()) {
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = std::clamp(static_cast<int>(rel * static_cast<float>(item.options.size())), 0, 2);
+        const std::string nextMode(multiMonitorModeFromIndex(idx));
+        if (s.multiMonitor.mode != nextMode) {
+            s.multiMonitor.mode = nextMode;
+            emitSystemCommand("setMultiMonitorConfig", s.multiMonitor.toJson());
+            return true;
+        }
+        return false;
+    }
+    if (item.id.starts_with("mm_mon_toggle_")) {
+        const std::string monId = item.id.substr(std::string_view("mm_mon_toggle_").size());
+        auto policy = s.multiMonitor.policyFor(monId);
+        policy.enabled = !policy.enabled;
+        s.multiMonitor.upsertPolicy(policy);
+        emitSystemCommand("setMonitorPolicy", policy.toJson());
+        return true;
+    }
+    if (item.id.starts_with("mm_mon_fs_")) {
+        const std::string monId = item.id.substr(std::string_view("mm_mon_fs_").size());
+        auto policy = s.multiMonitor.policyFor(monId);
+        policy.visibility = (policy.visibility == "HideOnFullscreen") ? "AlwaysShow" : "HideOnFullscreen";
+        s.multiMonitor.upsertPolicy(policy);
+        emitSystemCommand("setMonitorPolicy", policy.toJson());
+        return true;
+    }
+    if (item.id.starts_with("mm_mon_sync_")) {
+        const std::string monId = item.id.substr(std::string_view("mm_mon_sync_").size());
+        auto policy = s.multiMonitor.policyFor(monId);
+        policy.syncMode = (policy.syncMode == "Independent") ? "MirrorPrimary" : "Independent";
+        s.multiMonitor.upsertPolicy(policy);
+        emitSystemCommand("setMonitorPolicy", policy.toJson());
+        return true;
+    }
+    if (item.id == "btn_plugins_reload") {
+        emitExtensionCommand("reloadPlugins", JsonValue(nullptr));
+        return true;
+    }
+    if (item.id.starts_with("sw_plugin_card_")) {
+        const std::string pluginId = item.id.substr(std::string_view("sw_plugin_card_").size());
+        bool current = s.plugins.isEnabled(pluginId, true);
+        for (auto& m : state_.live.pluginManifests) {
+            if (m.id == pluginId) {
+                current = m.enabled;
+                m.enabled = !current;
+                break;
+            }
+        }
+        const bool nextEnabled = !current;
+        s.plugins.setEnabled(pluginId, nextEnabled);
+        JsonValue payload = JsonValue::object();
+        payload.set("pluginId", pluginId);
+        payload.set("enabled", nextEnabled);
+        emitExtensionCommand("setPluginEnabled", payload);
         return true;
     }
 

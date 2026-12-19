@@ -14,6 +14,8 @@
 #include "ai_session.h"
 #include "im_aggregator.h"
 #include "im_uia_reader.h"
+#include "multi_monitor.h"
+#include "plugin_cards.h"
 #include "updater.h"
 #include "weather.h"
 #include "clipboard.h"
@@ -88,6 +90,13 @@ private:
     ULONGLONG imFeedbackUntil = 0;
     void loadImAggregatorConfig();
     Object imAggregatorSnapshot() const;
+    multi_monitor::MultiMonitorCoordinator multiMonitor;
+    plugin_cards::PluginCardRegistry pluginCards;
+    void loadMultiMonitorAndPluginConfig();
+    void publishMultiMonitorPlan();
+    Object multiMonitorSnapshot() const;
+    Object pluginCardsSnapshot() const;
+    bool presentPluginCard(View component, Activity& card) const;
     bool reloadSettingsFromDisk();
     UpdaterService updater;
     struct Delivery {

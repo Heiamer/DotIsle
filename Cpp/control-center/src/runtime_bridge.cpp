@@ -620,11 +620,18 @@ void RuntimeBridge::bootstrap() {
     // 2. Query live island-core snapshot over Named Pipe.
     const bool online = refreshFromServer();
 
-    // 3. When offline, reconcile real Windows Run registry state if available.
-    if (!online && ops_.readAutoStart) {
-        if (const auto regAutoStart = ops_.readAutoStart(); regAutoStart.has_value()) {
-            state_.store.settings().autoStart = *regAutoStart;
-            state_.store.syncToRaw();
+    // 3. When offline, reconcile real Windows Run registry state and local plugins directory if available.
+    if (!online) {
+        if (ops_.readAutoStart) {
+            if (const auto regAutoStart = ops_.readAutoStart(); regAutoStart.has_value()) {
+                state_.store.settings().autoStart = *regAutoStart;
+                state_.store.syncToRaw();
+            }
+        }
+        const auto dir = activeDataDir();
+        if (!dir.empty()) {
+            state_.live.pluginsDirectory = (dir / "plugins").string();
+            state_.live.pluginManifests = discoverLocalPlugins(dir, state_.store.settings().plugins);
         }
     }
 
@@ -848,6 +855,21 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
             const std::string note = "离线模式：灵动岛未运行，无法执行窗口回跳";
             state_.live.aiSessionFeedback = note;
             state_.systemStatusBanner = note;
+        } else if (command == "setPluginEnabled") {
+            persistOffline("离线模式：插件启停状态已原子保存至 settings.json");
+            const auto dir = activeDataDir();
+            if (!dir.empty()) {
+                state_.live.pluginsDirectory = (dir / "plugins").string();
+                state_.live.pluginManifests = discoverLocalPlugins(dir, state_.store.settings().plugins);
+            }
+        } else if (command == "reloadPlugins") {
+            const auto dir = activeDataDir();
+            if (!dir.empty()) {
+                state_.live.pluginsDirectory = (dir / "plugins").string();
+                state_.live.pluginManifests = discoverLocalPlugins(dir, state_.store.settings().plugins);
+            }
+            state_.systemStatusBanner = "离线模式：已重新扫描本地插件目录（发现 " +
+                                        std::to_string(state_.live.pluginManifests.size()) + " 个插件）";
         } else {
             state_.systemStatusBanner = "灵动岛未运行，本地收件箱操作将在灵动岛启动后同步";
         }
@@ -969,7 +991,7 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
     if (resp.offline) {
         state_.live.connected = false;
         if (command == "updateChannel" || command == "updateSource" || command == "resetAppearance" ||
-            command == "resetSettingsColors") {
+            command == "resetSettingsColors" || command == "setMultiMonitorConfig" || command == "setMonitorPolicy") {
             persistOffline("离线模式：系统设置已原子保存至 settings.json");
             return;
         }

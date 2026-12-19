@@ -76,6 +76,10 @@ private:
         bool confirmFactoryResetPending = false;
         std::string selectedWidgetId{};
         std::string recordingHotkeyKey{};
+        std::string multiMonitorMode{};
+        std::size_t displayCount = 0;
+        std::size_t pluginManifestCount = 0;
+        std::size_t activePluginCardCount = 0;
 
         bool operator==(const LayoutSignature&) const = default;
     };

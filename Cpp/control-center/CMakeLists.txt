@@ -32,6 +32,7 @@ add_library(control_center_core STATIC
   src/json.cpp
   src/appearance_model.cpp
   src/integrations_model.cpp
+  src/multi_monitor_plugin_model.cpp
   src/system_model.cpp
   src/widget_catalog.cpp
   src/settings_store.cpp
@@ -103,7 +104,8 @@ if(BUILD_TESTING)
       integrations_model_test
       system_model_test
       runtime_bridge_test
-      config_backup_test)
+      config_backup_test
+      multi_monitor_plugin_test)
     add_executable(${test_name} "tests/${test_name}.cpp")
     target_link_libraries(${test_name} PRIVATE control_center_core)
     target_compile_definitions(${test_name} PRIVATE DOTISLE_REPO_ROOT="${DOTISLE_REPO_ROOT}")
@@ -115,5 +117,5 @@ if(BUILD_TESTING)
     add_test(NAME ${test_name} COMMAND ${test_name} WORKING_DIRECTORY "${DOTISLE_REPO_ROOT}")
   endforeach()
   add_dependencies(controller_test render_cache_test)
-  add_dependencies(runtime_bridge_test config_backup_test)
+  add_dependencies(runtime_bridge_test config_backup_test multi_monitor_plugin_test)
 endif()
