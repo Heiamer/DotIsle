@@ -1,12 +1,19 @@
 #include "consent.h"
+#include <winrt/Windows.UI.ViewManagement.h>
+#include "text_scale.h"
+#include "accessible_palette.h"
 #include <bcrypt.h>
 #include <dwmapi.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <ctime>
+#include <cwchar>
 
 namespace island {
 namespace {
+
+constexpr UINT kMsgConsentTextScaleChanged = WM_APP + 41;
 
 Text digest(std::string_view input) {
     std::array<BYTE, 32> bytes{};
@@ -28,18 +35,159 @@ bool isSystemLightTheme() {
     return val != 0;
 }
 
+void applyConsentDialogTheme(HWND hwnd) {
+    const auto hc = accessible::queryHighContrast();
+    BOOL dark = (!hc.active && !isSystemLightTheme()) ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+}
+
 struct ConsentDialogState {
     const Text* text = nullptr;
+    float dpiScale = 1.f;
+    float textScale = 1.f;
+    TextScaleSubscription textScaleSub;
+    HFONT scaledFont = nullptr;
 };
 
+int measureWrappedTextHeight(HDC hdc, HFONT font, const wchar_t* text, int widthPx) {
+    if (!hdc || !text || widthPx <= 0) return 24;
+    HGDIOBJ prev = font ? SelectObject(hdc, font) : nullptr;
+    RECT rc{0, 0, widthPx, 0};
+    DrawTextW(hdc, text, -1, &rc, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    if (prev) SelectObject(hdc, prev);
+    return std::max(18, static_cast<int>(rc.bottom - rc.top));
+}
+
+SIZE measureSingleLineText(HDC hdc, HFONT font, const wchar_t* text) {
+    SIZE sz{80, 20};
+    if (!hdc || !text) return sz;
+    HGDIOBJ prev = font ? SelectObject(hdc, font) : nullptr;
+    GetTextExtentPoint32W(hdc, text, static_cast<int>(wcslen(text)), &sz);
+    if (prev) SelectObject(hdc, prev);
+    return sz;
+}
+
+void applyConsentDialogScale(HWND hwnd, ConsentDialogState* state, const RECT* suggestedRect) {
+    if (!hwnd || !state) return;
+    const float dpi = std::max(1.f, state->dpiScale);
+    const float ts = clampTextScale(state->textScale);
+
+    LOGFONTW lf{};
+    lf.lfHeight = -static_cast<LONG>(std::lround(13.f * dpi * ts));
+    lf.lfWeight = FW_NORMAL;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfQuality = CLEARTYPE_QUALITY;
+    wcscpy_s(lf.lfFaceName, L"Microsoft YaHei UI");
+    HFONT nextFont = CreateFontIndirectW(&lf);
+
+    constexpr int kControlIds[] = {kConsentSummaryId, kConsentEditId, kConsentStatusId, IDCANCEL, IDOK};
+    if (nextFont) {
+        for (int id : kControlIds) {
+            if (HWND ctrl = GetDlgItem(hwnd, id)) {
+                SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(nextFont), TRUE);
+            }
+        }
+        if (state->scaledFont) DeleteObject(state->scaledFont);
+        state->scaledFont = nextFont;
+    }
+
+    const int pad = static_cast<int>(std::lround(14.f * dpi));
+    const int gap = static_cast<int>(std::lround(10.f * dpi));
+    const RECT wa = currentMonitorWorkArea(hwnd);
+    const int maxWinW = std::max(420, static_cast<int>(wa.right - wa.left) - 32);
+    const int maxWinH = std::max(360, static_cast<int>(wa.bottom - wa.top) - 32);
+
+    const float baseClientW = 568.f * (1.f + (ts - 1.f) * 0.40f);
+    const float baseClientH = 480.f * (1.f + (ts - 1.f) * 0.30f);
+    RECT winRc{0, 0, static_cast<LONG>(std::lround(baseClientW * dpi)),
+               static_cast<LONG>(std::lround(baseClientH * dpi))};
+    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+    const DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+    AdjustWindowRectExForDpi(&winRc, style, FALSE, exStyle, static_cast<UINT>(std::lround(96.f * dpi)));
+
+    int winW = std::clamp(static_cast<int>(winRc.right - winRc.left), 420, maxWinW);
+    int winH = std::clamp(static_cast<int>(winRc.bottom - winRc.top), 360, maxWinH);
+    int x = 0, y = 0;
+    if (suggestedRect) {
+        x = suggestedRect->left;
+        y = suggestedRect->top;
+    } else {
+        RECT cur{};
+        if (GetWindowRect(hwnd, &cur)) {
+            x = cur.left + ((cur.right - cur.left) - winW) / 2;
+            y = cur.top + ((cur.bottom - cur.top) - winH) / 2;
+        } else {
+            x = wa.left + ((wa.right - wa.left) - winW) / 2;
+            y = wa.top + ((wa.bottom - wa.top) - winH) / 2;
+        }
+    }
+    clampWindowToWorkArea(hwnd, x, y, winW, winH);
+    SetWindowPos(hwnd, nullptr, x, y, winW, winH, SWP_NOZORDER | SWP_NOACTIVATE);
+
+    RECT client{};
+    if (!GetClientRect(hwnd, &client)) return;
+    const int cw = std::max(240, static_cast<int>(client.right - client.left));
+    const int ch = std::max(240, static_cast<int>(client.bottom - client.top));
+    const int contentW = std::max(160, cw - pad * 2);
+
+    HDC hdc = GetDC(hwnd);
+    const int summaryH = measureWrappedTextHeight(hdc, state->scaledFont, kConsentSummaryText, contentW) +
+                         static_cast<int>(std::lround(6.f * dpi));
+    const SIZE noSz = measureSingleLineText(hdc, state->scaledFont, L"不同意并退出");
+    const SIZE yesSz = measureSingleLineText(hdc, state->scaledFont, L"同意并继续");
+    const int btnH = std::max(static_cast<int>(std::lround(32.f * dpi)),
+                              static_cast<int>(std::max(noSz.cy, yesSz.cy)) + static_cast<int>(std::lround(14.f * dpi)));
+    const int reqBtnW = static_cast<int>(std::max(noSz.cx, yesSz.cx)) + static_cast<int>(std::lround(28.f * dpi));
+    const int maxBtnW = std::max(100, (contentW - gap) / 2);
+    const int btnW = std::clamp(std::max(static_cast<int>(std::lround(128.f * dpi)), reqBtnW), 100, maxBtnW);
+
+    const int buttonsTotalW = btnW * 2 + gap;
+    const bool stackFooter = (contentW - buttonsTotalW - gap) < static_cast<int>(std::lround(140.f * dpi));
+    const int statusAvailW = stackFooter ? contentW : (contentW - buttonsTotalW - gap);
+    const int statusH = measureWrappedTextHeight(hdc, state->scaledFont, kConsentStatusHint, statusAvailW) +
+                        static_cast<int>(std::lround(4.f * dpi));
+    if (hdc) ReleaseDC(hwnd, hdc);
+
+    const int footerH = stackFooter ? (statusH + gap + btnH) : std::max(btnH, statusH);
+    const int footerTop = std::max(pad + summaryH + gap + static_cast<int>(std::lround(100.f * dpi)),
+                                   ch - pad - footerH);
+    const int editTop = pad + summaryH + gap;
+    const int editH = std::max(static_cast<int>(std::lround(100.f * dpi)), footerTop - gap - editTop);
+
+    auto place = [&](int id, int cx, int cy, int w, int h) {
+        if (HWND ctrl = GetDlgItem(hwnd, id)) {
+            SetWindowPos(ctrl, nullptr, cx, cy, std::max(1, w), std::max(1, h), SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    };
+    place(kConsentSummaryId, pad, pad, contentW, summaryH);
+    place(kConsentEditId, pad, editTop, contentW, editH);
+    if (stackFooter) {
+        place(kConsentStatusId, pad, footerTop, contentW, statusH);
+        const int btnY = footerTop + statusH + gap;
+        const int okX = cw - pad - btnW;
+        const int cancelX = okX - gap - btnW;
+        place(IDCANCEL, cancelX, btnY, btnW, btnH);
+        place(IDOK, okX, btnY, btnW, btnH);
+    } else {
+        const int statusY = footerTop + (footerH - statusH) / 2;
+        const int btnY = footerTop + (footerH - btnH) / 2;
+        const int okX = cw - pad - btnW;
+        const int cancelX = okX - gap - btnW;
+        place(kConsentStatusId, pad, statusY, statusAvailW, statusH);
+        place(IDCANCEL, cancelX, btnY, btnW, btnH);
+        place(IDOK, okX, btnY, btnW, btnH);
+    }
+    InvalidateRect(hwnd, nullptr, TRUE);
+}
+
 INT_PTR CALLBACK consentDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* state = reinterpret_cast<ConsentDialogState*>(GetWindowLongPtrW(hwnd, DWLP_USER));
     if (msg == WM_INITDIALOG) {
-        auto* state = reinterpret_cast<ConsentDialogState*>(lp);
+        state = reinterpret_cast<ConsentDialogState*>(lp);
         SetWindowLongPtrW(hwnd, DWLP_USER, lp);
         DWORD corner = DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-        BOOL dark = isSystemLightTheme() ? FALSE : TRUE;
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+        applyConsentDialogTheme(hwnd);
 
         SetDlgItemTextW(hwnd, kConsentSummaryId, kConsentSummaryText);
         SetDlgItemTextW(hwnd, kConsentStatusId, kConsentStatusHint);
@@ -47,12 +195,61 @@ INT_PTR CALLBACK consentDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (state && state->text) {
             SetDlgItemTextW(hwnd, kConsentEditId, state->text->c_str());
         }
+        if (state) {
+            UINT wdpi = GetDpiForWindow(hwnd);
+            state->dpiScale = wdpi >= 96 ? static_cast<float>(wdpi) / 96.f : 1.f;
+            state->textScale = state->textScaleSub.start(hwnd, kMsgConsentTextScaleChanged);
+            if (state->textScale > 1.01f) {
+                applyConsentDialogScale(hwnd, state, nullptr);
+            }
+        }
         if (edit) {
             SendMessageW(edit, EM_SETSEL, 0, 0);
             SetFocus(edit);
             return FALSE;
         }
         return TRUE;
+    }
+
+    if (msg == WM_DPICHANGED && state) {
+        const UINT newDpi = HIWORD(wp);
+        if (newDpi >= 96) {
+            state->dpiScale = static_cast<float>(newDpi) / 96.f;
+        }
+        applyConsentDialogScale(hwnd, state, reinterpret_cast<const RECT*>(lp));
+        return TRUE;
+    }
+
+    if (msg == kMsgConsentTextScaleChanged && state) {
+        const float nextScale = state->textScaleSub.current();
+        if (std::abs(nextScale - state->textScale) > 0.01f) {
+            state->textScale = nextScale;
+            applyConsentDialogScale(hwnd, state, nullptr);
+        }
+        return TRUE;
+    }
+
+    if (msg == WM_SETTINGCHANGE || msg == WM_SYSCOLORCHANGE) {
+        applyConsentDialogTheme(hwnd);
+        if (state) {
+            const float nextScale = state->textScaleSub.current();
+            if (std::abs(nextScale - state->textScale) > 0.01f) {
+                state->textScale = nextScale;
+                applyConsentDialogScale(hwnd, state, nullptr);
+            }
+        }
+        InvalidateRect(hwnd, nullptr, TRUE);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return FALSE;
+    }
+
+    if (msg == WM_DESTROY && state) {
+        state->textScaleSub.stop();
+        if (state->scaledFont) {
+            DeleteObject(state->scaledFont);
+            state->scaledFont = nullptr;
+        }
+        return FALSE;
     }
 
     if (msg == WM_COMMAND) {

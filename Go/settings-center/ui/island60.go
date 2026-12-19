@@ -389,16 +389,27 @@ func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
 func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
 	a.ensureIslandDraft60()
 	t := theme60(&a.Palette)
+	ts := textScale(c)
 	previewH := float32(208)
 	verticalGap := float32(16)
 	columnGap := float32(16)
 	lowerH := float32(450)
-	leftW := (w - columnGap) * 570 / 950
-	rightW := w - columnGap - leftW
+	if ts > 1.01 {
+		previewH *= 1 + (ts-1)*0.25
+		lowerH *= 1 + (ts-1)*0.45
+	}
 	a.islandPreviewCard60(c, &t, x, y, w, previewH)
 	// 屏幕小条紧跟预览，打开灵动岛页就能看到，不用往下翻才知道还有设置。
 	persistentY := y + previewH + verticalGap
 	lowerY := a.islandPersistent60(c, &t, x, persistentY, w) + verticalGap
+	if w/ts < 760 {
+		a.islandAppearance60(c, &t, x, lowerY, w, lowerH)
+		secondY := lowerY + lowerH + verticalGap
+		a.islandModules60(c, &t, x, secondY, w, lowerH)
+		return secondY + lowerH
+	}
+	leftW := (w - columnGap) * 570 / 950
+	rightW := w - columnGap - leftW
 	a.islandAppearance60(c, &t, x, lowerY, leftW, lowerH)
 	a.islandModules60(c, &t, x+leftW+columnGap, lowerY, rightW, lowerH)
 	return lowerY + lowerH
@@ -587,30 +598,15 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 		}
 		return clamp01((v - minV) / (maxV - minV))
 	}
-	knob := ui.SliderBase(c, &st.frac, 0, 1).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Label(label).FocusRing(false)
-	btn, down := knob.PressedButton()
-	pressed := down && btn == 0
-	if pressed {
-		st.held = true
-		st.commit = fracOf(value)
-		st.saw = true
-	} else if st.held {
-		st.held = false
-		if onCommit != nil {
-			onCommit(minV + clamp01(st.frac)*(maxV-minV))
-		}
-		st.commit = clamp01(st.frac)
-		st.saw = true
-	} else {
-		if !st.saw || st.commit != fracOf(value) {
-			st.commit = fracOf(value)
-			st.saw = true
-			st.frac = fracOf(value)
-		}
+	knob := accessibleSliderBase(c, &st.frac, 0, 1, x, y, w, h, label, tokens60FocusRingColor(t))
+	if maxV > minV {
+		knob.Step(1.0 / (maxV - minV))
 	}
-	st.prev = st.frac
-	st.hadPrev = true
+	accessibleSliderSync(st, knob, fracOf(value), func(frac float64, _ sliderCommitKind) {
+		if onCommit != nil {
+			onCommit(minV + clamp01(frac)*(maxV-minV))
+		}
+	})
 	knob.Children(func() {
 		trackY := (h - 4) / 2
 		ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(4).Radius(2).Background(Col(t.inset)).IgnoreInput(true)
@@ -633,13 +629,22 @@ func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	heading60(c, "上岛模块", x+22, y+18, 15, t.text, 180)
 	const rowH float32 = 60
 	drag := &a.islandModuleDrag60
+	count := len(a.islandDraft.order)
 	for i, key := range a.islandDraft.order {
+		idx := i
 		label := islandModuleLabels60[key]
 		cursor := y + 52 + float32(i)*rowH
 		handle := ui.ButtonBase(c.Key("island-module-handle-" + key)).Absolute().Left(x + 16).Top(cursor + 12).Width(24).Height(36).Radius(6).Label("拖动调整" + label[0] + "顺序").Cursor(ui.CursorGrab)
+		applyFocusRing(&handle, tokens60FocusRingColor(t), 2)
 		handle.HandleInput(func(ev ui.InputEvent) bool {
 			if ev.Kind == ui.InputPointerUp && ev.Canceled && drag.key == key {
 				*drag = islandModuleDrag60{}
+			}
+			if handleVerticalReorderKeys(ev, idx, count, func(from, to int) {
+				a.moveIslandModule60(from, to)
+				c.AnimationFrame()
+			}) {
+				return true
 			}
 			return false
 		})
@@ -672,8 +677,12 @@ func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 				}
 			}
 		})
-		label60(c, label[0], x+46, cursor+10, 13, t.text, 500, w-118)
-		label60(c, label[1], x+46, cursor+31, 12, t.secondary, 400, w-118)
+		label60(c, label[0], x+46, cursor+10, 13, t.text, 500, w-184)
+		label60(c, label[1], x+46, cursor+31, 12, t.secondary, 400, w-184)
+		reorderActionButtons60(c, t, "island-module-"+key, label[0], x+w-126, cursor+17, idx, count, func(from, to int) {
+			a.moveIslandModule60(from, to)
+			c.AnimationFrame()
+		})
 		on := a.islandDraft.modules[key]
 		toggle60(c.Key("island-module-toggle-"+key), t, label[0], x+w-62, cursor+18, on, func() {
 			a.islandDraft.modules[key] = !on
