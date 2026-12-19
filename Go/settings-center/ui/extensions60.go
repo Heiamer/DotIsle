@@ -349,8 +349,8 @@ func (a *App) hydration60Page(c *ui.Context, x, y, w float32) float32 {
 	})
 	ui.Box(c).Absolute().Left(x+474).Top(r1+2).Width(100).Height(32).Radius(8).
 		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
-	_ = ui.TextInputBase(c, &fMins.text).Absolute().Left(x+484).Top(r1+9).Width(80).Height(18).FixedLineHeight(18).
-		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(4).Label("喝水间隔分钟")
+	_ = MinHitTarget(ui.TextInputBase(c, &fMins.text).Absolute().Left(x+484).Top(r1+2).Width(80).Height(32).FixedLineHeight(18).
+		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(4).Label("喝水间隔分钟"))
 	vMin, okMin := reminderMinutes(fMins.text)
 	Button60(c, &t, "应用间隔", x+584, r1+2, 80, 32, "保存", "", 1, okMin && (available || !a.Connected), func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "minutes": vMin})
@@ -376,8 +376,8 @@ func (a *App) hydration60Page(c *ui.Context, x, y, w float32) float32 {
 	})
 	ui.Box(c).Absolute().Left(x+474).Top(r2+2).Width(100).Height(32).Radius(8).
 		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
-	_ = ui.TextInputBase(c, &fGoal.text).Absolute().Left(x+484).Top(r2+9).Width(80).Height(18).FixedLineHeight(18).
-		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(5).Label("每日喝水目标")
+	_ = MinHitTarget(ui.TextInputBase(c, &fGoal.text).Absolute().Left(x+484).Top(r2+2).Width(80).Height(32).FixedLineHeight(18).
+		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(5).Label("每日喝水目标"))
 
 	rule60(c, &t, x+24, r2+52, w-48)
 
@@ -399,8 +399,8 @@ func (a *App) hydration60Page(c *ui.Context, x, y, w float32) float32 {
 	})
 	ui.Box(c).Absolute().Left(x+474).Top(r3+2).Width(100).Height(32).Radius(8).
 		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
-	_ = ui.TextInputBase(c, &fServ.text).Absolute().Left(x+484).Top(r3+9).Width(80).Height(18).FixedLineHeight(18).
-		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(5).Label("单杯容量")
+	_ = MinHitTarget(ui.TextInputBase(c, &fServ.text).Absolute().Left(x+484).Top(r3+2).Width(80).Height(32).FixedLineHeight(18).
+		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(5).Label("单杯容量"))
 
 	gVal, sVal, okAmount := hydrationAmounts(fGoal.text, fServ.text)
 	Button60(c, &t, "保存目标杯量", x+w-156, planY+planH-56, 132, 36, "保存计划配置", "", 0, okAmount && (available || !a.Connected), func() {
@@ -469,8 +469,8 @@ func (a *App) sedentary60Page(c *ui.Context, x, y, w float32) float32 {
 	})
 	ui.Box(c).Absolute().Left(x+404).Top(cfgY+86).Width(116).Height(36).Radius(8).
 		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
-	_ = ui.TextInputBase(c, &f.text).Absolute().Left(x+416).Top(cfgY+95).Width(92).Height(18).FixedLineHeight(18).
-		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(4).Label("久坐分钟")
+	_ = MinHitTarget(ui.TextInputBase(c, &f.text).Absolute().Left(x+416).Top(cfgY+86).Width(92).Height(36).FixedLineHeight(18).
+		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(4).Label("久坐分钟"))
 	v, okMin := reminderMinutes(f.text)
 	Button60(c, &t, "保存久坐间隔", x+534, cfgY+86, 104, 36, "保存设置", "", 0, okMin && (available || !a.Connected), func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "sedentary", "minutes": v})

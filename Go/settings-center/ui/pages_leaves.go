@@ -39,6 +39,10 @@ func (a *App) leafSettingsBody(c *ui.Context, p *Palette, x, y, w float32, tab u
 		return a.focusPrefsBody(c, p, x, y, w)
 	case 9:
 		return a.moduleManagerBody(c, p, x, y, w)
+	case tabWeatherDaily:
+		return a.weatherDailyBody(c, p, x, y, w)
+	case tabHotkeysReminders:
+		return a.hotkeysRemindersBody(c, p, x, y, w)
 	}
 	return y
 }
@@ -629,9 +633,6 @@ func (a *App) notificationPrefsBody(c *ui.Context, p *Palette, x, y, w float32) 
 	y = a.leafRange(c, p, x, y, w, "历史保留时间", "NotificationHistoryDays", 7, 1, 30, "天", func(v float64) {
 		a.pushNative("NotificationHistoryDays", int(v))
 	})
-	y = leafAction(c, p, x, y, w, "通知中心", "查看与清理已接收的记录。", "打开通知中心", func() {
-		a.navigate(PageNotifications)
-	})
 	return y
 }
 
@@ -683,16 +684,32 @@ func leafUpdateStatus(phase string) string {
 	return "检查软件更新"
 }
 
-// ---- tab 4 · 启动、窗口与字体 (preferences_ui.rs extra tab 4) ---------------------------
+// ---- tab 4 · 启动与窗口 ----------------------------------------------------------------
 
 func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
 	y = leafHeading(c, p, "启动与窗口", x, y, w)
 	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
 		{"开机启动", "登录 Windows 后驻留托盘。", "AutoStart", true},
-		{"设置开场动画", "Rossela 字标落墨入场，随后淡入控制中心；点击可跳过。", "StartupSignatureEnabled", true},
+		{"设置开场动画", "启动时播放点屿品牌落墨入场动画，随后淡入控制中心；点击可跳过。", "StartupSignatureEnabled", true},
 		{"开机问候", "启动时显示昨日用机时长和今日天气。", "StartupGreetingEnabled", true},
 	})
+	startPageY := y
+	y = leafChoices(c, p, x, y, w, "控制中心打开页面", [][2]string{
+		{"概览", "overview"}, {"灵动岛", "island"}, {"计时", "timers"},
+		{"待办", "todos"}, {"设置", "settings"},
+	}, a.leafString("ControlCenterStartPage", "overview"), func(value string) {
+		a.pushNative("ControlCenterStartPage", value)
+	})
+	a.markSettingControl(c, p, "ControlCenterStartPage", x, startPageY, w, 108)
+	y = leafAction(c, p, x, y, w, "紧凑尺寸", "恢复宽度、字号与固定位置。", "恢复尺寸", func() {
+		a.command("resetAppearance", nil)
+	})
+	return y
+}
+
+// ---- tab 11 · 天气与日常 ---------------------------------------------------------------
+
+func (a *App) weatherDailyBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = leafHeading(c, p, "天气与日常", x, y, w)
 	cityY := y
 	y = leafAction(c, p, x, y, w, "所在城市", "定位后确认，或手动设置天气和降水提醒的城市。", "设置城市", func() {
@@ -704,18 +721,14 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
 		{"降水与降雪提醒", "提前约两小时提醒预计降水时段，精度随小时或三小时来源而定。", "WeatherAlertsEnabled", true},
 	})
-	y = leafAction(c, p, x, y, w, "用机时长", "本机记录；锁屏、休眠和连续 5 分钟无操作时不计时，从启用点屿时开始累计。", "查看概览", func() { a.navigate(PageHome) })
-	startPageY := y
-	y = leafChoices(c, p, x, y, w, "控制中心打开页面", [][2]string{
-		{"概览", "overview"}, {"灵动岛", "island"}, {"计时", "timers"},
-		{"待办", "todos"}, {"设置", "settings"},
-	}, a.leafString("ControlCenterStartPage", "overview"), func(value string) {
-		a.pushNative("ControlCenterStartPage", value)
-	})
-	a.markSettingControl(c, p, "ControlCenterStartPage", x, startPageY, w, 108)
+	y = leafAction(c, p, x, y, w, "用机时长", "本机记录；锁屏、休眠和连续 5 分钟无操作时不计时，从启用点屿时开始累计。", "查看概览", func() { a.navigate(a.overviewLandingPage()) })
+	return y
+}
+
+// ---- tab 12 · 快捷键与提醒 -------------------------------------------------------------
+
+func (a *App) hotkeysRemindersBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = leafHeading(c, p, "快速提醒", x, y, w)
-	// TODO: Action::QuickReminder opens the 一句话快速提醒 dialog (field, preview and
-	// quickReminderCommit); the dialog flow lands before this button can work.
 	Button(c, p, "快速提醒", x, y, 180, 44, "一句话创建提醒", "add", false, true, func() {
 		a.showQuickReminder = true
 	})
@@ -729,39 +742,6 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		"显示 / 隐藏灵动岛", a.hotkeyDetail("IslandToggleVisibleHotkey", "islandToggleVisibleHotkeyActive"), "修改快捷键", "例如 Ctrl+Alt+W · 留空关闭")
 	y = a.leafEditRow(c, p, x, y, w, "IslandCycleHotkey",
 		"切换岛面活动", a.hotkeyDetail("IslandCycleHotkey", "islandCycleHotkeyActive"), "修改快捷键", "例如 Ctrl+Alt+N · 留空关闭")
-	y = leafAction(c, p, x, y, w, "紧凑尺寸", "恢复宽度、字号与固定位置。", "恢复尺寸", func() {
-		a.command("resetAppearance", nil)
-	})
-	y = leafHeading(c, p, "字体", x, y, w)
-	// The font scope panel (132): canonical owner of IslandFontFamily and FontScope.
-	family := a.leafString("IslandFontFamily", "")
-	familyLabel := family
-	if familyLabel == "" || familyLabel == defaultIslandFont {
-		familyLabel = "默认字体"
-	}
-	settingCard(c, x, y, w, 132, s.Container)
-	a.markSettingControl(c, p, "IslandFontFamily", x, y, w, 132)
-	Label(c, "字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-250)
-	Label(c, fmt.Sprintf("当前字体：%s", familyLabel), x+24, y+40, 12, s.OnSurfaceVariant, false, w-250)
-	if family != "" && family != defaultIslandFont {
-		Button(c, p, "恢复默认字体", x+w-232, y+16, 100, 34, "恢复默认", "", true, a.Connected, func() {
-			a.pushNative("IslandFontFamily", defaultIslandFont)
-		})
-	}
-	Button(c, p, "选择字体", x+w-124, y+16, 100, 34, "选择字体", "", false, a.Connected, func() {
-		a.openFontPicker()
-	})
-	scopeCw := (w - 48 - 16) / 3
-	for i, opt := range [][2]string{{"仅灵动岛", "Island"}, {"仅控制中心", "Center"}, {"两者", "Both"}} {
-		value := opt[1]
-		Chip(c, p, "字体范围"+opt[0], x+24+float32(i)*(scopeCw+8), y+60, scopeCw, 40, opt[0],
-			a.Prefs.FontScope == value, func() {
-				a.Prefs.FontScope = value
-				a.savePrefs()
-			})
-	}
-	Label(c, "更换字体后，界面文字位置会自动保持对齐，不会错位。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
-	y += 148
 	return y
 }
 
