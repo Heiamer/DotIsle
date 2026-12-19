@@ -2013,10 +2013,13 @@ void Model::publish(bool animate) {
         } else if (next.hasSatellite() && next.secondary.starts_with(L"practice:")) {
             next.satelliteLabel = next.secondary == L"practice:first" ? L"A" : L"B";
         } else if (next.hasSatellite() &&
-                   (next.secondary.starts_with(L"plugin:") || next.secondary.starts_with(L"api:"))) {
+                   (next.secondary.starts_with(L"plugin:") || next.secondary.starts_with(L"api:") ||
+                    next.secondary.starts_with(L"pcard:"))) {
             Activity extra;
-            if (extensions.present(next.secondary, extra)) {
-                next.satelliteLabel = next.secondary.starts_with(L"plugin:") ? L"插件" : L"API";
+            const bool presented = next.secondary.starts_with(L"pcard:") ? presentPluginCard(next.secondary, extra)
+                                                                         : extensions.present(next.secondary, extra);
+            if (presented) {
+                next.satelliteLabel = next.secondary.starts_with(L"api:") ? L"API" : L"插件";
                 if (!extra.title.empty() && extra.title.front() >= 0x4e00 && extra.title.front() <= 0x9fff)
                     next.satelliteLabel = extra.title.substr(0, 1);
                 float progress = extra.displayIndeterminate ? -1.f : extra.displayProgress;
@@ -2028,6 +2031,34 @@ void Model::publish(bool animate) {
                 }
                 if (progress >= 0) next.satellitePercent = static_cast<int>(std::lround(std::min(1.f, progress) * 100));
             }
+        } else if (next.hasSatellite() && next.secondary == L"calendar:reminder") {
+            Activity cal;
+            if (presentCalendarCard(next.secondary, cal)) {
+                next.satelliteLabel = cal.value.empty() ? L"日程" : cal.value;
+                if (cal.displayProgress >= 0.f) {
+                    next.satellitePercent =
+                        static_cast<int>(std::lround(std::clamp(cal.displayProgress, 0.f, 1.f) * 100.f));
+                }
+            }
+        } else if (next.hasSatellite() && next.secondary == L"aiSession") {
+            if (aiSessSnap.awaitingApprovalCount > 0) {
+                next.satelliteLabel = L"!";
+            } else if (aiSessSnap.activeCount > 0) {
+                next.satelliteLabel = std::to_wstring(aiSessSnap.activeCount);
+            } else {
+                next.satelliteLabel = L"AI";
+            }
+            if (!aiSessSnap.sessions.empty() && aiSessSnap.sessions.front().quota.available &&
+                aiSessSnap.sessions.front().quota.remainingPct >= 0.0) {
+                next.satellitePercent = static_cast<int>(
+                    std::lround(std::clamp(aiSessSnap.sessions.front().quota.remainingPct, 0.0, 100.0)));
+            }
+        } else if (next.hasSatellite() && next.secondary == L"im") {
+            next.satelliteLabel = imSnap.totalUnread > 0 ? persistent::formatUnreadBadge(imSnap.totalUnread) : L"IM";
+        } else if (next.hasSatellite() && next.secondary == L"shelf") {
+            next.satelliteLabel = std::to_wstring(shelfStore.size());
+        } else if (next.hasSatellite() && next.secondary == L"clipboard") {
+            next.satelliteLabel = clipboard.totalCount() > 99 ? L"99+" : std::to_wstring(clipboard.totalCount());
         }
     }
     server.osdEnabled =
@@ -5618,7 +5649,6 @@ bool Model::presentCalendarCard(View component, Activity& card) const {
         detail += " · " + rem.location;
     }
     card.detail = utf8ToWide(detail);
-    card.secondary = L"会前 " + utf8ToWide(rem.countdownText);
     const int64_t leadSec = std::max<int64_t>(60, static_cast<int64_t>(calendarSync.config().reminderLeadMinutes) * 60);
     card.displayProgress =
         std::clamp(1.0f - static_cast<float>(rem.secondsUntilStart) / static_cast<float>(leadSec), 0.0f, 1.0f);

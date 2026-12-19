@@ -1,4 +1,5 @@
 #include "persistent.h"
+#include "apple_hig.h"
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -680,7 +681,8 @@ FramePlan resolveIslandFrameState(uint64_t nowMs, const RuntimeInputs& in, const
         fp.shape = isLarge ? Shape::TierL : Shape::TierM;
         fp.targetWidthDip = 404.f;
         fp.targetHeightDip = isLarge ? 168.f : 92.f;
-        fp.targetRadiusDip = 30.f;
+        fp.targetRadiusDip =
+            (in.expandedTarget == L"music") ? 30.f : apple_hig::expandedRadiusForHeight(fp.targetHeightDip);
         fp.primary = SlotItem{
             in.expandedTarget, L"expanded", in.expandedTarget, L"", InteractMode::Expandable, false, false, 0.f};
         fp.pacing = paceWithAnim(Pacing::Event1Hz);

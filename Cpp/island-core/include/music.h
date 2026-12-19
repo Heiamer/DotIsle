@@ -1,5 +1,6 @@
 #pragma once
 #include "activity.h"
+#include "apple_hig.h"
 #include "surface_layout.h"
 #include <algorithm>
 #include <array>
@@ -210,14 +211,98 @@ inline std::wstring pluginActionKey(const Activity& card, Control control) {
     if (index < 0 || static_cast<size_t>(index) >= card.buttons.size() ||
         !card.buttons[static_cast<size_t>(index)].enabled)
         return {};
-    if (card.id.starts_with(L"plugin:")) return card.id.substr(7) + L"/" + card.buttons[static_cast<size_t>(index)].id;
+    const auto& buttonId = card.buttons[static_cast<size_t>(index)].id;
+    if (card.id.starts_with(L"plugin:")) return card.id.substr(7) + L"/" + buttonId;
+    if (card.id.starts_with(L"pcard:")) return card.id.substr(6) + L"/" + buttonId;
+    if (card.id == L"calendar:reminder") return buttonId;
     if (card.id.starts_with(L"api:")) return card.id.substr(4) + L"/" + std::to_wstring(index);
     return {};
+}
+
+enum class AiSessionBottomMode {
+    standard, // 全部已读 / 刷新会话 / 控制中心
+    approval, // 批准 (#30D158) / 拒绝 (#FF453A) / 跳转终端或IDE (#0A84FF)
+    focus,    // 跳转终端或IDE (#0A84FF) / 刷新会话 / 全部已读
+};
+
+struct AiSessionBottomTarget {
+    AiSessionBottomMode mode = AiSessionBottomMode::standard;
+    std::wstring approvalSessionId;
+    std::wstring focusSessionId;
+};
+
+inline AiSessionBottomTarget resolveAiSessionBottomTarget(const Activity& card) {
+    AiSessionBottomTarget out{};
+    for (const auto& row : card.aiSessionRows) {
+        if (row.awaitingApproval && out.approvalSessionId.empty()) {
+            out.approvalSessionId = row.id;
+            if (row.canFocus) out.focusSessionId = row.id;
+        }
+        if (row.canFocus && out.focusSessionId.empty()) {
+            out.focusSessionId = row.id;
+        }
+    }
+    if (!out.approvalSessionId.empty()) {
+        out.mode = AiSessionBottomMode::approval;
+    } else if (!out.focusSessionId.empty()) {
+        out.mode = AiSessionBottomMode::focus;
+    }
+    return out;
 }
 
 struct ActivityLayout {
     static constexpr float width = 404.f, height = 168.f;
     static float fitScale(float w, float h) { return surface_layout::fit(w, h, width, height); }
+    static float fitScale(float w, float h, float cardH) {
+        return surface_layout::fit(w, h, width, std::max(apple_hig::kExpandedMinHeightDip, cardH));
+    }
+
+    // Apple HIG live-activities.md：非音乐展开卡片动态自适应高度（展开态音乐卡片 100% 保留基线 168px）
+    static float expandedHeight(const Activity& card) {
+        switch (card.card) {
+        case Card::music:
+            return height;
+        case Card::timer:
+            return apple_hig::adaptiveExpandedHeight(3, true, true, true);
+        case Card::notice:
+            return 92.f;
+        case Card::aiSession:
+            return apple_hig::adaptiveExpandedHeight(std::min<size_t>(card.aiSessionRows.size(), 3u), true,
+                                                     !card.aiSessionQuotaBadge.empty());
+        case Card::im:
+            return apple_hig::adaptiveExpandedHeight(std::min<size_t>(card.imRows.size(), 3u), true, false);
+        case Card::todo:
+            return apple_hig::adaptiveExpandedHeight(std::min<size_t>(card.todoRows.size(), 3u), false, false);
+        case Card::inbox:
+            return apple_hig::adaptiveExpandedHeight(std::min<size_t>(card.inboxRows.size(), 3u), false, false);
+        case Card::shelf:
+            return apple_hig::adaptiveExpandedHeight(
+                card.shelfRows.empty() ? 0u : (card.shelfRows.size() <= 2u ? 1u : 2u), true, false);
+        case Card::clipboard:
+            return apple_hig::adaptiveExpandedHeight(
+                std::min<size_t>(card.clipboardRows.size(), static_cast<size_t>(clipboardVisibleRows)), false, true);
+        case Card::quota:
+            return apple_hig::adaptiveExpandedHeight(
+                card.quotaRows.empty() ? 0u : (card.quotaRows.size() <= 2u ? 2u : 3u), true, false);
+        case Card::extension: {
+            const size_t items = card.blocks.empty() ? (card.detail.empty() && card.value.empty() ? 0u : 1u)
+                                                     : std::min<size_t>(card.blocks.size(), 3u);
+            const bool hasProgress = card.displayProgress >= 0.f || card.displayIndeterminate;
+            return apple_hig::adaptiveExpandedHeight(items, !card.buttons.empty(), hasProgress);
+        }
+        case Card::clock:
+        default:
+            return apple_hig::kExpandedDefaultHeightDip;
+        }
+    }
+
+    // Apple HIG 交互克制：展开卡片底部优先 1~2 个核心直达按钮，避免误触
+    static std::array<Box, 2> coreTwoButtons(float w, float h) {
+        const auto left = surface_layout::action(w, 2, 0);
+        const auto right = surface_layout::action(w, 2, 1);
+        const float y = std::max(64.f, h - 46.f);
+        return {{{left.start, y, left.length, 32.f}, {right.start, y, right.length, 32.f}}};
+    }
 
     static Control hit(const Activity& card, float w, float h, float x, float y) {
         for (unsigned index = 0; index < card.buttons.size(); ++index) {
@@ -361,14 +446,9 @@ struct ActivityLayout {
                  {Control::residentCenter, button(2)}}};
     }
 
-    static std::array<std::pair<Control, Box>, 3> shelfButtons(float w, float h) {
-        float gap = 8.f;
-        float bw = std::floor((w - 36.f - gap * 2.f) / 3.f);
-        float y = h - 14.f - 32.f;
-        float thirdX = 18.f + (bw + gap) * 2.f;
-        return {{{Control::shelfModeToggle, {18.f, y, bw, 32.f}},
-                 {Control::shelfDragAll, {18.f + bw + gap, y, bw, 32.f}},
-                 {Control::shelfClear, {thirdX, y, w - 18.f - thirdX, 32.f}}}};
+    static std::array<std::pair<Control, Box>, 2> shelfButtons(float w, float h) {
+        const auto btns = coreTwoButtons(w, h);
+        return {{{Control::shelfDragAll, btns[0]}, {Control::shelfClear, btns[1]}}};
     }
 
     static Box shelfChipBox(float w, float h, unsigned index, unsigned count) {
@@ -425,10 +505,9 @@ struct ActivityLayout {
         }
         if (card == Card::aiSession || card == Card::im) {
             if (closeHitBox(w).contains(xpos, ypos)) return Control::close;
-            auto btns = residentButtons(w, h);
-            if (btns[0].second.contains(xpos, ypos)) return Control::primary;
-            if (btns[1].second.contains(xpos, ypos)) return Control::auxiliary;
-            if (btns[2].second.contains(xpos, ypos)) return Control::settings;
+            const auto btns = coreTwoButtons(w, h);
+            if (btns[0].contains(xpos, ypos)) return Control::primary;
+            if (btns[1].contains(xpos, ypos)) return Control::auxiliary;
             return Control::surface;
         }
         if (card == Card::clipboard) {
@@ -496,7 +575,8 @@ struct Spring {
         if (position == target && velocity == 0) return false;
         age += seconds;
         if (trajectory) {
-            auto duration = (opening ? motion.duration : motion.collapse) / 1000;
+            const double rawDur = (opening ? motion.duration : motion.collapse);
+            const double duration = apple_hig::clampAnimationDurationMs(rawDur) / 1000.0;
             if (age >= duration) {
                 position = target;
                 velocity = 0;
@@ -520,11 +600,11 @@ struct Spring {
             position = next;
             return true;
         }
-        const double frequency =
-            std::sqrt(motion.stiffness / motion.mass) * 360.0 / (opening ? motion.duration : motion.collapse);
+        const double frequency = std::sqrt(motion.stiffness / motion.mass) * 360.0 /
+                                 apple_hig::clampAnimationDurationMs(opening ? motion.duration : motion.collapse);
         const double ratio = std::max(1., motion.damping / (2 * std::sqrt(motion.stiffness * motion.mass)));
         const double factor = ratio + std::sqrt(ratio * ratio - 1);
-        if (age >= 12.0 * factor / frequency) {
+        if (age >= std::min(12.0 * factor / frequency, apple_hig::kMaxAnimationDurationSec)) {
             position = target;
             velocity = 0;
             return false;
