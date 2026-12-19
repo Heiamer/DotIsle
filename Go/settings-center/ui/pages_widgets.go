@@ -313,13 +313,14 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 	// 真实搜索：中文名称与 kind 键都参与匹配；字段固定在卡片右缘内，窄宽度时收缩。
 	searchW := widgetLibrarySearchWidth(w)
 	searchX := x + w - 24 - searchW
-	ui.Box(c).Absolute().Left(searchX).Top(y + 16).Width(searchW).Height(34).Radius(17).
+	searchShell := ui.Box(c).Key("wl-search-shell").Absolute().Left(searchX).Top(y + 16).Width(searchW).Height(34).Radius(17).
 		Background(Col(s.High)).IgnoreInput(true)
 	c.Key("wl-search")
-	ui.TextInputBase(c, &a.widgetLibraryState().query).
+	searchInput := ui.TextInputBase(c, &a.widgetLibraryState().query).
 		Absolute().Left(searchX+14).Top(y+24).Width(searchW-28).Height(18).FixedLineHeight(18).
 		Label("搜索组件").Font(UIFont).FontSize(12).TextColor(Col(s.OnSurface)).
-		Placeholder("搜索组件名称或 kind").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
+		Placeholder("搜索组件名称或 kind").Background(ui.Transparent).Border(0, ui.Transparent)
+	applyRecessedInputFocusRing(&searchShell, &searchInput, paletteFocusRingColor(p), false)
 
 	categories := []struct {
 		key, label string
