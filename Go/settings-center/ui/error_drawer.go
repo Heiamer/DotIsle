@@ -306,7 +306,7 @@ func (a *App) healthBanner60(c *ui.Context, t *tokens60, x, y, w float32, st hea
 	banner := ui.Box(c).Key("health-banner-60").Absolute().Left(x).Top(y).Width(w).Height(healthBannerHeight60).
 		Radius(12).Background(AlphaCol(sem, bgAlpha)).Border(1, AlphaCol(sem, borderAlpha)).Label("连接与运行状态横幅")
 	banner.Children(func() {
-		ui.Box(c).Absolute().Left(14).Top((healthBannerHeight60-8)/2).Width(8).Height(8).Radius(4).
+		ui.Box(c).Absolute().Left(14).Top((healthBannerHeight60 - 8) / 2).Width(8).Height(8).Radius(4).
 			Background(Col(sem)).IgnoreInput(true)
 
 		actionLabel := "忽略"
@@ -375,7 +375,7 @@ func (a *App) errorDrawerView(c *ui.Context, w, h float32) {
 				statusCardH := float32(58)
 				ui.Box(c).Absolute().Left(20).Top(statusCardY).Width(drawerW-40).Height(statusCardH).
 					Radius(12).Background(AlphaCol(sem, 0.11)).Border(1, AlphaCol(sem, 0.30)).IgnoreInput(true)
-				ui.Box(c).Absolute().Left(34).Top(statusCardY+16).Width(8).Height(8).Radius(4).
+				ui.Box(c).Absolute().Left(34).Top(statusCardY + 16).Width(8).Height(8).Radius(4).
 					Background(Col(sem)).IgnoreInput(true)
 				label60(c, st.label, 50, statusCardY+11, 13, t.text, 600, drawerW-90)
 				detailText := st.detail

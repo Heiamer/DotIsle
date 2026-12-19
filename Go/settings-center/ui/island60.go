@@ -489,7 +489,7 @@ func (a *App) requestIslandPreview60(c *ui.Context) {
 		}
 		a.applyAsync(func() {
 			state.pending = false
-			if a.Page != PageIsland60 || !a.Connected {
+			if (a.Page != PageIsland60 && !(a.Page == PageSettings && a.SettingsTab == tabIslandOverview)) || !a.Connected {
 				return
 			}
 			state.mode, state.key = mode, key
@@ -521,6 +521,7 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	rule60(c, t, x+22, curY, w-44)
 
 	// 行 2：顶部悬空距滑块（高 72，数值采用 secondary tnum，不再用蓝色）
+	a.markSettingControl(c, &a.Palette, "IslandTopGap", x+12, curY, w-24, 72)
 	label60(c, "顶部悬空距", x+22, curY+14, 13, t.text, 500, 160)
 	rightLabel60(c, fmt.Sprintf("%.0f px", d.topGap), x+w-22-72, curY+14, 72, 13, t.secondary, false)
 	slider60(c, t, "island-top-gap", x+22, curY+38, w-44, 24, d.topGap, 0, 24, func(value float64) {
@@ -532,6 +533,7 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	curY += 72
 
 	// 行 3：展开圆角半径滑块（高 72，数值采用 secondary tnum）
+	a.markSettingControl(c, &a.Palette, "MotionRadius", x+12, curY, w-24, 72)
 	label60(c, "展开圆角半径", x+22, curY+14, 13, t.text, 500, 160)
 	rightLabel60(c, fmt.Sprintf("%.0f px", d.cornerRadius), x+w-22-72, curY+14, 72, 13, t.secondary, false)
 	slider60(c, t, "island-corner", x+22, curY+38, w-44, 24, d.cornerRadius, 8, 48, func(value float64) {
@@ -544,6 +546,7 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	rule60(c, t, x+22, curY, w-44)
 
 	// 行 4：双活分离卫星岛开关（高 56）
+	a.markSettingControl(c, &a.Palette, "IslandDualSatellite", x+12, curY, w-24, 56)
 	label60(c, "双活分离卫星岛", x+22, curY+9, 13, t.text, 500, w-104)
 	label60(c, "同时播放音乐和计时时，拆出独立圆岛", x+22, curY+29, 12, t.secondary, 400, w-104)
 	toggle60(c, t, x+w-22-40, curY+16, d.dualSatellite, func() {
@@ -556,6 +559,7 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	rule60(c, t, x+22, curY, w-44)
 
 	// 行 5：全屏应用自动隐藏开关（高 56）
+	a.markSettingControl(c, &a.Palette, "HideIslandWhenFullscreen", x+12, curY, w-24, 56)
 	label60(c, "全屏应用自动隐藏", x+22, curY+9, 13, t.text, 500, w-104)
 	label60(c, "检测到全屏视频或游戏窗口时自动收起", x+22, curY+29, 12, t.secondary, 400, w-104)
 	toggle60(c, t, x+w-22-40, curY+16, d.hideFullscreen, func() {
@@ -625,6 +629,7 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 
 func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	card60(c, t, x, y, w, h, themes.RadiusCard60)
+	a.markSettingControl(c, &a.Palette, "IslandModuleOrder", x, y, w, h)
 	heading60(c, "上岛模块", x+22, y+18, 15, t.text, 180)
 	const rowH float32 = 60
 	drag := &a.islandModuleDrag60

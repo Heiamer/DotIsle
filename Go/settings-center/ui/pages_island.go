@@ -76,6 +76,7 @@ func (a *App) islandToggles(c *ui.Context, p *Palette, x, y, w float32, rows []i
 		settingToggleRow(c, p, row.key, row.title, row.detail, x+16, top, w-32, on, func() {
 			a.pushNative(row.key, !on)
 		})
+		a.markSettingControl(c, p, row.key, x, top, w, settingToggleH)
 	}
 	return y + float32(len(rows))*settingToggleH + 16
 }
@@ -100,6 +101,7 @@ func (a *App) islandChoices(c *ui.Context, p *Palette, x, y, w float32, title, k
 		}
 	}
 	SegmentedKeyed(c, p, key, x+24, y+52, w-48, labels, index, func(i int) { a.pushNative(key, options[i][1]) })
+	a.markSettingControl(c, p, key, x, y, w, 108)
 	return y + 124
 }
 
@@ -120,6 +122,7 @@ func (a *App) islandMaterialChoices(c *ui.Context, p *Palette, settings map[stri
 		}
 	}
 	SegmentedKeyed(c, p, key, x+24, y+52, w-48, labels, index, func(i int) { a.pushNative(key, materialOptions[i][1]) })
+	a.markSettingControl(c, p, key, x, y, w, 108)
 	return y + 124
 }
 
@@ -137,6 +140,7 @@ func (a *App) islandRange(c *ui.Context, p *Palette, x, y, w float32, title, key
 	Slider(c, p, key, x+24, y+52, w-48, 28, (value-min)/(max-min), true, func(f float64) {
 		a.pushNative(key, math.Round(min+f*(max-min)))
 	})
+	a.markSettingControl(c, p, key, x, y, w, 96)
 	return y + 112
 }
 
@@ -166,6 +170,7 @@ func (a *App) islandColorRow(c *ui.Context, p *Palette, x, y, w float32, title, 
 		a.openPicker(key, title, current, hexValue(def))
 	})
 	a.anchorPicker(entry, key)
+	a.markSettingControl(c, p, key, x, y, w, 74)
 	return y + 90
 }
 
@@ -194,7 +199,7 @@ func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{
 		"随歌词调整灵动岛宽度", "根据当前歌词和译文自动伸缩；关闭后使用固定宽度。", "AutoCompactWidth", true}})
 	if a.Shell60 {
-		Button(c, p, "岛屿形态与位置", x, y, 182, 40, "岛屿形态与位置", "island", true, true, func() { a.navigate(PageIsland60) })
+		Button(c, p, "岛屿形态与位置", x, y, 182, 40, "岛屿形态与位置", "island", true, true, func() { a.openSettings(tabIslandOverview) })
 		y += 52
 	}
 	y = a.islandHeading(c, p, "音乐展开排版", x, y, w)
@@ -208,36 +213,12 @@ func (a *App) islandTabSize(c *ui.Context, p *Palette, x, y, w float32) float32 
 		a.pushNative("FontSize", 14.0)
 	})
 	y += 64
-	y = a.islandHeading(c, p, "字体", x, y, w)
-	family := a.islandString("IslandFontFamily", defaultIslandFont)
-	familyLabel := "默认字体"
-	if family != defaultIslandFont {
-		familyLabel = family
-	}
-	settingCard(c, x, y, w, 150, p.Scheme.Container)
-	Label(c, "灵动岛字体", x+24, y+14, 15, p.Scheme.OnSurface, true, 200)
-	Label(c, familyLabel, x+w-262, y+14, 12, p.Scheme.OnSurfaceVariant, false, 240)
-	ui.Box(c).Absolute().Left(x + 24).Top(y + 42).Width(w - 48).Height(40).
-		Radius(10).Background(Col(p.Scheme.High)).Children(func() {
-		CenteredText(c, "The quick brown fox · 春夏秋冬", x, 0, w-48, 40, 18, p.Scheme.OnSurface, false)
-	})
-	Button(c, p, "更改字体", x+24, y+94, 150, 42, "更改字体", "search", true, true, func() {
-		a.openFontPicker()
-	})
-	if family != defaultIslandFont {
-		Button(c, p, "恢复默认字体", x+184, y+94, 150, 42, "恢复默认", "", true, true, func() {
-			a.pushNative("IslandFontFamily", defaultIslandFont)
-		})
-	}
-	y += 166
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{
 		"计时数字等宽", "灵动岛与桌面组件的番茄钟、倒计时和秒表使用等宽数字，秒数跳动时不抖动。", "TimerMonoDigits", false}})
 	y = a.islandHeading(c, p, "歌词显示", x, y, w)
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
-		{"逐字高亮", "跟随演唱进度点亮原文。", "WordHighlight", true},
 		{"经典胶囊显示翻译", "收起时在原文下方显示译文。", "CompactTranslation", true},
 		{"中文双行", "没有翻译时显示下一句。", "ChineseTwoLine", true},
-		{"展开卡片显示翻译", "展开后优先显示可用译文。", "Translation", true},
 		{"显示译按钮", "在展开卡片的歌词旁显示语言切换按钮。", "TranslationButton", true},
 	})
 	return y
@@ -253,11 +234,11 @@ func (a *App) islandTabMaterial(c *ui.Context, p *Palette, x, y, w float32) floa
 		a.openPicker("IslandDynamicSeedColor", "灵动岛动态主色", current, 0xA9E6CD)
 	})
 	a.anchorPicker(entry, "IslandDynamicSeedColor")
+	a.markSettingControl(c, p, "IslandDynamicSeedColor", x, y, 220, 44)
 	y += 64
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"胶囊动态色彩", "让收起时的胶囊本体随选定色源变色，不影响展开卡片。", "CoverBackground", false},
 		{"展开卡片动态色彩", "卡片和播放进度条跟随选定色源；关闭后进度条使用展开卡片组件色。", "ExpandedMonetEnabled", true},
-		{"歌词进度涂色", "跟随演唱进度填充原文歌词。", "WordHighlight", true},
 		{"歌词填色动态色彩", "使用同一来源的强调色，与展开卡片背景独立；关闭后使用下方自定填色。", "LyricColorFromCover", true},
 		{"封面磨砂叠层", "在玄墨水晶 / 亚克力 / 耀光玻璃展开卡片中叠加高级氛围色场封面。", "ExpandedCoverOverlay", false},
 	})
@@ -296,6 +277,7 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 	y = a.islandHeading(c, p, "出现与退场", x, y, w)
 	on := a.islandBool("IslandKeepVisibleEnabled", true)
 	settingCard(c, x, y, w, 88, s.Container)
+	a.markSettingControl(c, p, "IslandKeepVisibleEnabled", x, y, w, 88)
 	ToggleRow(c, p, "IslandKeepVisibleEnabled", x+24, y+12, w-48, "灵动岛常驻", "空闲时循环显示你选择的内容。", on, func() {
 		a.pushNative("IslandKeepVisibleEnabled", !on)
 	})
@@ -401,6 +383,7 @@ func (a *App) islandTabPlayers(c *ui.Context, p *Palette, x, y, w float32) float
 	y += 36
 	mode := a.islandString("PlayerResponseMode", "All")
 	settingCard(c, x, y, w, 108, s.Container)
+	a.markSettingControl(c, p, "PlayerResponseMode", x, y, w, 108)
 	Label(c, "响应范围", x+24, y+15, 15, s.OnSurface, true, w-48)
 	half := (w - 48 - 8) / 2
 	Chip(c, p, "PlayerAll", x+24, y+52, half, 38, "所有播放器", mode == "All", func() {
@@ -434,9 +417,6 @@ func (a *App) islandTabPlayers(c *ui.Context, p *Palette, x, y, w float32) float
 	})
 	y = a.islandHeading(c, p, "歌词同步", x, y, w)
 	y = a.islandRange(c, p, x, y, w, "同步偏移", "OffsetMilliseconds", 0, -5000, 5000, "ms")
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
-		{"在线补全歌曲信息", "信息缺失时补全封面、歌名与歌词。", "OnlineSongInfo", true},
-	})
 	return y
 }
 
@@ -517,7 +497,9 @@ func (a *App) styleChipGrid(c *ui.Context, p *Palette, x, y, w float32, styles [
 				a.pushNative(key, value)
 			})
 	}
-	return y + float32((len(styles)+3)/4)*50 + 16
+	gridH := float32((len(styles)+3)/4) * 50
+	a.markSettingControl(c, p, key, x, y, w, gridH)
+	return y + gridH + 16
 }
 
 func canonicalTransportTheme(value string) string {
@@ -533,9 +515,11 @@ func canonicalTransportTheme(value string) string {
 
 func (a *App) islandTabTransport(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = a.islandHeading(c, p, "播放按钮主题", x, y, w)
-	return transportCards(c, p, x+24, y, w-48, a.islandString("TransportTheme", "Layered"), func(value string) {
+	endY := transportCards(c, p, x+24, y, w-48, a.islandString("TransportTheme", "Layered"), func(value string) {
 		a.pushNative("TransportTheme", value)
 	})
+	a.markSettingControl(c, p, "TransportTheme", x, y, w, endY-y-16)
+	return endY
 }
 
 func transportCards(c *ui.Context, p *Palette, x, y, w float32, selected string, choose func(string)) float32 {
