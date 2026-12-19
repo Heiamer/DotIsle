@@ -526,9 +526,35 @@ func (a *App) appleDesktopPreview(c *ui.Context, p *Palette, kind, size string, 
 			CenteredText(c, "拖入照片或目录", xx, yy+(ph-yy-68)/2+36, ww, 20, 11, s.OnSurface, true)
 			Label(c, stateString(config, "桌面相框 · 点击切换", "caption"), xx+2, ph-36, 11, s.OnSurfaceVariant, false, ww)
 		case "dropzone":
-			ui.Box(c).Absolute().Left(xx).Top(yy + 26).Width(ww).Height(ph - yy - 56).Radius(16).Background(Col(s.High))
-			Icon(c, "arrow_forward", xx+ww/2-12, yy+(ph-yy-56)/2, 24, 0x06B6D4)
-			CenteredText(c, "拖放文件至此暂存", xx, yy+(ph-yy-56)/2+28, ww, 20, 12, s.OnSurface, true)
+			ui.Box(c).Absolute().Left(xx).Top(yy + 26).Width(ww).Height(ph - yy - 68).Radius(16).Background(Col(s.High))
+			Icon(c, "arrow_forward", xx+ww/2-12, yy+(ph-yy-68)/2-2, 24, 0x06B6D4)
+			shelfState, _ := a.State["shelf"].(map[string]any)
+			mode := stateString(config, stateString(shelfState, "copy", "mode"), "transferMode")
+			modeLabel := "复制模式"
+			if mode == "move" {
+				modeLabel = "移动模式"
+			}
+			action := stateString(config, "stage", "dropAction")
+			actionLabel := "仅暂存"
+			if action == "copy" {
+				actionLabel = "自动复制"
+			} else if action == "move" {
+				actionLabel = "自动移动"
+			}
+			limit := 20
+			if n, ok := stateFloat(config, "maxItems"); ok && n >= 1 && n <= 100 {
+				limit = int(n)
+			}
+			count := 0
+			if n, ok := stateFloat(shelfState, "count"); ok && n >= 0 {
+				count = int(n)
+			}
+			headline := "拖放文件至此暂存"
+			if count > 0 {
+				headline = fmt.Sprintf("已暂存 %d/%d 项", count, limit)
+			}
+			CenteredText(c, headline, xx, yy+(ph-yy-68)/2+26, ww, 20, 12, s.OnSurface, true)
+			Label(c, fmt.Sprintf("%s · %s · 上限 %d", modeLabel, actionLabel, limit), xx+2, ph-36, 10, s.OnSurfaceVariant, false, ww)
 		case "systemPro":
 			m := a.widgetSystemMetrics()
 			cols := 3

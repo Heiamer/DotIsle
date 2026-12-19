@@ -45,6 +45,7 @@ struct Settings {
     struct Input {
         std::wstring command, id;
         double revision = 0;
+        std::vector<std::wstring> paths;
     };
     std::mutex queueLock;
     std::deque<Input> inputs;
@@ -55,6 +56,7 @@ struct Settings {
     std::atomic<bool> taskbarVisible{}, taskbarSuppressed{}, taskbarTopDock{};
     std::atomic<int> locks{-1};
     bool send(std::wstring command, std::wstring id = {}, double revision = 0);
+    bool sendPaths(std::wstring command, std::vector<std::wstring> paths, std::wstring id = {}, double revision = 0);
     std::atomic<std::shared_ptr<const Playback>> live;
     std::shared_ptr<Media> media;
     std::wstring name, data;

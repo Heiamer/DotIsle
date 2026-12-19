@@ -18,6 +18,7 @@ type widgetEditorState struct {
 	appFolder                                 appFolderEditor
 	opacity, scale                            string
 	minimum, maximum, initial                 int
+	dropzoneMode, dropzoneAction, dropzoneMax string
 }
 
 func (a *App) openWidgetEditor(id string) {
@@ -79,8 +80,26 @@ func (a *App) openWidgetEditor(id string) {
 			e.field, e.label, e.limit = "drive", "盘符 · 如 C: 或 D:", 3
 		case "launcher":
 			e.field, e.label, e.limit = "target", "程序、文件夹路径或 HTTPS 网页", 2048
-		case "photoFrame", "dropzone":
+		case "photoFrame":
 			e.field, e.label, e.limit = "folder", "文件夹路径", 512
+		case "dropzone":
+			e.field, e.label, e.limit = "folder", "目标文件夹路径（可选）", 512
+			shelfState, _ := a.State["shelf"].(map[string]any)
+			e.dropzoneMode = stateString(e.config, stateString(shelfState, "copy", "mode"), "transferMode")
+			if e.dropzoneMode != "move" {
+				e.dropzoneMode = "copy"
+			}
+			e.dropzoneAction = stateString(e.config, "stage", "dropAction")
+			if e.dropzoneAction != "copy" && e.dropzoneAction != "move" {
+				e.dropzoneAction = "stage"
+			}
+			maxItems := 20
+			if n, ok := stateFloat(e.config, "maxItems"); ok && n >= 1 && n <= 100 {
+				maxItems = int(n)
+			} else if n, ok := stateFloat(shelfState, "maxItems"); ok && n >= 1 && n <= 100 {
+				maxItems = int(n)
+			}
+			e.dropzoneMax = strconv.Itoa(maxItems)
 		case "quote":
 			e.field, e.label, e.limit = "text", "自定义日签语录（留空使用内置语录）", 200
 		case "appFolder":
@@ -148,6 +167,15 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 			return
 		}
 	}
+	dropzoneMaxItems := 20
+	if e.kind == "dropzone" {
+		n, err := strconv.Atoi(strings.TrimSpace(e.dropzoneMax))
+		if err != nil || n < 1 || n > 100 {
+			e.err = "暂存上限请输入 1–100 之间的整数"
+			return
+		}
+		dropzoneMaxItems = n
+	}
 	e.saving = true
 	config := map[string]any{}
 	for key, value := range e.config {
@@ -160,8 +188,16 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 	if e.kind == "appFolder" {
 		config["items"] = appItems
 	}
+	if e.kind == "dropzone" {
+		config["transferMode"] = e.dropzoneMode
+		config["dropAction"] = e.dropzoneAction
+		config["maxItems"] = dropzoneMaxItems
+	}
 	a.startAsync(func() {
 		reply, err := island.Request("widgetUpdate", map[string]any{"id": e.id, "config": config, "opacity": float64(opacity) / 100, "scale": float64(scale) / 100})
+		if err == nil && reply["success"] == true && e.kind == "dropzone" {
+			_, _ = island.Request("shelfSetMode", map[string]any{"mode": e.dropzoneMode, "maxItems": dropzoneMaxItems})
+		}
 		a.applyAsync(func() {
 			if a.widgetEditor != e {
 				return
@@ -186,6 +222,8 @@ func (a *App) widgetEditorView(c *ui.Context) {
 	height, errorTop := float32(416), float32(298)
 	if e.kind == "appFolder" {
 		height, errorTop = 540, 440
+	} else if e.kind == "dropzone" {
+		height, errorTop = 544, 444
 	}
 	height += 78
 	errorTop += 78
@@ -210,6 +248,19 @@ func (a *App) widgetEditorView(c *ui.Context) {
 			}
 			if e.kind == "appFolder" {
 				a.appFolderEditorFields(c, p, e, configTop+dialogFieldHeight+14)
+			}
+			if e.kind == "dropzone" {
+				y := configTop + dialogFieldHeight + 14
+				Label(c, "默认拖出模式", 28, y, 12, s.OnSurfaceVariant, true, 160)
+				Button(c, p, "暂存复制模式", 28, y+22, 114, 34, "复制 (Copy)", "", e.dropzoneMode != "copy", !e.saving, func() { e.dropzoneMode = "copy" })
+				Button(c, p, "暂存移动模式", 150, y+22, 114, 34, "移动 (Move)", "", e.dropzoneMode != "move", !e.saving, func() { e.dropzoneMode = "move" })
+				a.dialogField(c, p, 288, y, 244, "暂存上限（1–100 项）", &e.dropzoneMax, 3)
+
+				y2 := y + 72
+				Label(c, "拖入目标目录行为", 28, y2, 12, s.OnSurfaceVariant, true, 240)
+				Button(c, p, "仅暂存引用", 28, y2+22, 158, 34, "仅暂存引用", "", e.dropzoneAction != "stage", !e.saving, func() { e.dropzoneAction = "stage" })
+				Button(c, p, "自动复制到目录", 198, y2+22, 160, 34, "复制到目标目录", "", e.dropzoneAction != "copy", !e.saving, func() { e.dropzoneAction = "copy" })
+				Button(c, p, "自动移动到目录", 370, y2+22, 162, 34, "移动到目标目录", "", e.dropzoneAction != "move", !e.saving, func() { e.dropzoneAction = "move" })
 			}
 			a.dialogField(c, p, 28, errorTop-76, 244, "不透明度（5–100%）", &e.opacity, 3)
 			a.dialogField(c, p, 288, errorTop-76, 244, "缩放（75–200%）", &e.scale, 3)

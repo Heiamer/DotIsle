@@ -6,6 +6,8 @@
 // - Rule 5: 6 大空间原型（Corner-Anchored / Perimeter-Framed / Split Hero + Micro-Grid / Equal-Slot Rings / Split-Art Media / Full-Bleed Clipped Fill）
 // - Rule 6: 零杂音微可视化（Squircle 60 刻度周长表盘 / 28° 缺口进度环 / 双裁切地平线波 / 行内面积 Sparkline / 比例范围条）
 #include "store.h"
+#include "ole_dnd.h"
+#include <ole2.h>
 #include <d2d1_1.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
@@ -72,16 +74,23 @@ HANDLE g_wakeEvent = nullptr;
 // 并在所有 COM / WinRT 对象析构之后再清理工厂缓存并 RoUninitialize()。
 struct CoScopeGuard {
     HRESULT hr = E_FAIL;
+    HRESULT oleHr = E_FAIL;
     bool useRo = false;
-    explicit CoScopeGuard(DWORD coinit = COINIT_APARTMENTTHREADED) noexcept {
+    explicit CoScopeGuard(DWORD coinit = COINIT_APARTMENTTHREADED, bool enableOle = false) noexcept {
         hr = RoInitialize(RO_INIT_SINGLETHREADED);
         if (SUCCEEDED(hr)) {
             useRo = true;
         } else {
             hr = CoInitializeEx(nullptr, coinit);
         }
+        if (enableOle) {
+            oleHr = OleInitialize(nullptr);
+        }
     }
     ~CoScopeGuard() noexcept {
+        if (SUCCEEDED(oleHr)) {
+            OleUninitialize();
+        }
         winrt::clear_factory_cache();
         if (useRo) {
             RoUninitialize();
@@ -201,6 +210,7 @@ struct WidgetRenderData {
     Object snapshot{nullptr};
     Object config{nullptr};
     Object widgetData{nullptr};
+    bool dropHover = false;
 };
 
 AppleTokens tokensFor(const WidgetRenderData& d) {
@@ -2335,20 +2345,63 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     if (k == L"dropzone") {
         auto target = safeField(d.config, L"folder");
         auto name = Path(target).filename().wstring();
+        auto shelfObj = namedObj(d.snapshot, L"shelf");
+        auto shelfArr = namedArr(shelfObj, L"items");
+        const uint32_t stagedCount = shelfArr ? shelfArr.Size() : 0u;
+        const Text shelfMode = safeField(shelfObj, L"mode", safeField(d.config, L"transferMode", L"copy"));
+        const bool isMove = (shelfMode == L"move");
+        const bool hover = d.dropHover;
         const Text label = target.empty() ? L"拖入文件暂存" : (name.empty() ? target : name);
         if (isSmall) {
-            drawDashedRoundedRect(d2d, rt, brush, D2D1::RectF(pad, pad, w - pad, h - pad), innerRadius(pad), c.blue, 0.55f);
-            drawGlyph(d2d, rt, brush, L"folder", w * 0.5f, 66.f, 26.f, c.blue);
-            drawText(rt, brush, fCenterWhisp.Get(), label, D2D1::RectF(pad + 8.f, 100.f, w - pad - 8.f, 122.f), c.textPrimary);
+            const D2D1_RECT_F dropRc = D2D1::RectF(pad, pad, w - pad, h - pad);
+            if (hover) {
+                brush->SetColor(D2D1::ColorF(c.blue, 0.14f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(dropRc, innerRadius(pad), innerRadius(pad)), brush);
+            }
+            drawDashedRoundedRect(d2d, rt, brush, dropRc, innerRadius(pad), c.blue, hover ? 0.96f : 0.55f);
+            drawGlyph(d2d, rt, brush, L"folder", w * 0.5f, 56.f, 24.f, c.blue);
+            Text centerText = hover ? L"松开暂存" : (stagedCount > 0 ? (std::to_wstring(stagedCount) + L" 项已暂存") : label);
+            drawText(rt, brush, fCenterWhisp.Get(), centerText, D2D1::RectF(pad + 8.f, 88.f, w - pad - 8.f, 110.f), hover ? c.blue : c.textPrimary);
+            drawPill(rt, brush, tk, w * 0.5f - 34.f, 116.f, 68.f, 22.f, isMove ? L"移动" : L"复制",
+                     c.blue, 0.16f, c.blue, 1.0f, 10.5f);
         } else {
-            drawDashedRoundedRect(d2d, rt, brush, D2D1::RectF(pad, 20.f, 146.f, h - 20.f), innerRadius(pad), c.blue, 0.55f);
-            drawGlyph(d2d, rt, brush, L"folder", 82.f, 70.f, 28.f, c.blue);
-            drawText(rt, brush, fCenterWhisp.Get(), L"拖放区域", D2D1::RectF(pad, 102.f, 146.f, 122.f), c.blue);
-            drawText(rt, brush, fTitle.Get(), title(L"文件暂存台"), D2D1::RectF(164.f, 28.f, w - pad, 48.f), c.textPrimary);
-            drawText(rt, brush, fSub.Get(), label, D2D1::RectF(164.f, 56.f, w - pad, 78.f), c.textSecondary, c.textSecondaryAlpha);
-            drawPill(rt, brush, tk, 164.f, 112.f, 88.f, 24.f, target.empty() ? L"待选目录" : L"目录就绪",
-                     target.empty() ? c.pillBg : c.blue, target.empty() ? c.pillBgAlpha : 0.16f,
-                     target.empty() ? c.textSecondary : c.blue);
+            const D2D1_RECT_F dropRc = D2D1::RectF(pad, 20.f, 146.f, h - 20.f);
+            if (hover) {
+                brush->SetColor(D2D1::ColorF(c.blue, 0.14f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(dropRc, innerRadius(pad), innerRadius(pad)), brush);
+            }
+            drawDashedRoundedRect(d2d, rt, brush, dropRc, innerRadius(pad), c.blue, hover ? 0.96f : 0.55f);
+            drawGlyph(d2d, rt, brush, L"folder", 82.f, 66.f, 26.f, c.blue);
+            drawText(rt, brush, fCenterWhisp.Get(), hover ? L"松开暂存" : (stagedCount > 0 ? L"拖出全部" : L"拖放区域"),
+                     D2D1::RectF(pad, 98.f, 146.f, 118.f), c.blue);
+            drawText(rt, brush, fTitle.Get(), title(L"文件暂存台"), D2D1::RectF(164.f, 22.f, w - pad, 42.f), c.textPrimary);
+            if (stagedCount > 0 && shelfArr) {
+                const uint32_t maxRows = (h >= 240.f) ? 5u : 2u;
+                const uint32_t show = std::min<uint32_t>(stagedCount, maxRows);
+                for (uint32_t idx = 0; idx < show; ++idx) {
+                    if (shelfArr.GetAt(idx).ValueType() != JsonValueType::Object) continue;
+                    auto row = shelfArr.GetObjectAt(idx);
+                    const bool isMissing = row.GetNamedBoolean(L"missing", false);
+                    const Text fname = safeField(row, L"name", L"文件");
+                    const float ry = 48.f + static_cast<float>(idx) * 28.f;
+                    const D2D1_RECT_F chipRc = D2D1::RectF(164.f, ry, w - pad, ry + 24.f);
+                    brush->SetColor(D2D1::ColorF(isMissing ? c.red : c.pillBg, isMissing ? 0.18f : c.pillBgAlpha));
+                    rt->FillRoundedRectangle(D2D1::RoundedRect(chipRc, 8.f, 8.f), brush);
+                    drawText(rt, brush, fWhisper.Get(), isMissing ? (fname + L" (缺失)") : fname,
+                             D2D1::RectF(172.f, ry + 3.f, w - pad - 8.f, ry + 21.f),
+                             isMissing ? c.red : c.textPrimary);
+                }
+            } else {
+                drawText(rt, brush, fSub.Get(), label, D2D1::RectF(164.f, 52.f, w - pad, 74.f), c.textSecondary, c.textSecondaryAlpha);
+            }
+            const float pillY = h - 42.f;
+            drawPill(rt, brush, tk, 164.f, pillY, 64.f, 22.f, isMove ? L"移动" : L"复制",
+                     c.blue, 0.16f, c.blue, 1.0f, 10.5f);
+            drawPill(rt, brush, tk, 234.f, pillY, 88.f, 22.f,
+                     stagedCount > 0 ? (std::to_wstring(stagedCount) + L" 项已暂存") : (target.empty() ? L"待选目录" : L"目录就绪"),
+                     target.empty() && stagedCount == 0 ? c.pillBg : c.blue,
+                     target.empty() && stagedCount == 0 ? c.pillBgAlpha : 0.16f,
+                     target.empty() && stagedCount == 0 ? c.textSecondary : c.blue, 1.0f, 10.5f);
         }
         return;
     }
@@ -2719,8 +2772,20 @@ struct WidgetWindow {
     POINT dragStartCursor{};
     POINT dragStartWin{};
     ULONGLONG nextPaint=0;
+    bool dropRegistered = false;
+    bool dropHover = false;
+    double shelfRevision = -1.0;
+    std::wstring shelfMode = L"copy";
+    std::vector<shelf::ShelfItem> shelfItems;
+    bool shelfDragPending = false;
+    int shelfPressedChip = -1;
+    POINT shelfDragStart{};
     ~WidgetWindow() {
         if (hwnd) {
+            if (dropRegistered) {
+                dnd::revokeFileDropTarget(hwnd);
+                dropRegistered = false;
+            }
             SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
             DestroyWindow(hwnd);
         }
@@ -2949,6 +3014,20 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     auto target=safeField(widget.config,kind==L"launcher" ? L"target" : L"folder");
     if (kind==L"storage") target=safeField(widget.config,L"drive",L"C:").substr(0,1)+L":\\";
     if (!target.empty()) add(24,L"打开  "+target);
+    if (kind==L"dropzone") {
+        const bool isMove = (widget.shelfMode == L"move");
+        add(50, isMove ? L"切换为复制模式" : L"切换为移动模式");
+        if (!widget.shelfItems.empty()) {
+            add(51, L"清空暂存台");
+            separator();
+            const size_t maxMenu = std::min<size_t>(widget.shelfItems.size(), 5u);
+            for (size_t i = 0; i < maxMenu; ++i) {
+                const auto& si = widget.shelfItems[i];
+                add(static_cast<UINT>(120 + i), L"打开  " + si.displayName);
+                add(static_cast<UINT>(130 + i), L"显示位置  " + si.displayName);
+            }
+        }
+    }
     auto items=namedArr(widget.config,L"items");
     if (kind==L"appFolder" && items) {
         for (unsigned i=0; i<std::min(9u,items.Size()); ++i) add(100+i,Path(Text(items.GetStringAt(i))).filename().wstring());
@@ -3034,6 +3113,24 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
         ShellExecuteW(widget.hwnd,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
         return;
     }
+    if (choice==50) {
+        Object modeVal;
+        modeVal.SetNamedValue(L"mode", str(widget.shelfMode == L"move" ? L"copy" : L"move"));
+        return sendWidgetCommand(L"shelfSetMode", modeVal);
+    }
+    if (choice==51) {
+        return sendWidgetCommand(L"shelfClear", Object{});
+    }
+    if (choice>=120 && choice<125) {
+        size_t idx = static_cast<size_t>(choice - 120);
+        if (idx < widget.shelfItems.size()) dnd::openPathInShell(widget.hwnd, widget.shelfItems[idx].path);
+        return;
+    }
+    if (choice>=130 && choice<135) {
+        size_t idx = static_cast<size_t>(choice - 130);
+        if (idx < widget.shelfItems.size()) dnd::revealPathInExplorer(widget.shelfItems[idx].path);
+        return;
+    }
     if (choice>=30 && choice<=32) value.SetNamedValue(L"size",str(choice==30 ? L"small" : choice==31 ? L"medium" : L"large"));
     if (choice==33 || choice==34) value.SetNamedValue(L"material",str(choice==33 ? L"solidLight" : L"solidDark"));
     if (choice==35) value.SetNamedValue(L"opacity",num(1));
@@ -3085,6 +3182,134 @@ const ExtensionButton* widgetPluginHit(const WidgetWindow& widget, LPARAM positi
     return nullptr;
 }
 
+// Returns >= 0 for staged chip index, -2 for drag-all area, -3 for mode toggle pill, -1 for non-item area (drag widget).
+int dropzoneHitTest(const WidgetWindow& widget, LPARAM position) {
+    if (widget.kind != L"dropzone") return -1;
+    const float x = GET_X_LPARAM(position) / widget.scale;
+    const float y = GET_Y_LPARAM(position) / widget.scale;
+    const float w = static_cast<float>(widget.w);
+    const float h = static_cast<float>(widget.h);
+    const bool isSmall = (w < 240.f);
+    if (isSmall) {
+        if (x >= w * 0.5f - 34.f && x <= w * 0.5f + 34.f && y >= 116.f && y <= 138.f) return -3;
+        if (!widget.shelfItems.empty() && x >= 18.f && x <= w - 18.f && y >= 24.f && y <= 112.f) return -2;
+        return -1;
+    }
+    const float pillY = h - 42.f;
+    if (x >= 164.f && x <= 228.f && y >= pillY && y <= pillY + 22.f) return -3;
+    if (!widget.shelfItems.empty()) {
+        const size_t maxRows = (h >= 240.f) ? 5u : 2u;
+        const size_t show = std::min<size_t>(widget.shelfItems.size(), maxRows);
+        for (size_t idx = 0; idx < show; ++idx) {
+            const float ry = 48.f + static_cast<float>(idx) * 28.f;
+            if (x >= 164.f && x <= w - 16.f && y >= ry && y <= ry + 24.f) return static_cast<int>(idx);
+        }
+        if (x >= 16.f && x <= 146.f && y >= 20.f && y <= h - 20.f) return -2;
+    }
+    return -1;
+}
+
+void beginDropzoneDragOut(WidgetWindow& widget, int targetChip) {
+    if (widget.shelfItems.empty()) return;
+    std::vector<std::wstring> paths;
+    std::wstring singleId;
+    if (targetChip >= 0 && static_cast<size_t>(targetChip) < widget.shelfItems.size()) {
+        const auto& item = widget.shelfItems[static_cast<size_t>(targetChip)];
+        std::error_code ec;
+        if (!item.missing && std::filesystem::exists(std::filesystem::path(item.path), ec) && !ec) {
+            paths.push_back(item.path);
+            singleId = item.id;
+        }
+    } else if (targetChip == -2) {
+        for (const auto& item : widget.shelfItems) {
+            std::error_code ec;
+            if (!item.missing && std::filesystem::exists(std::filesystem::path(item.path), ec) && !ec) {
+                paths.push_back(item.path);
+            }
+        }
+    }
+    if (paths.empty()) return;
+    const auto mode = shelf::modeFromString(widget.shelfMode);
+    DWORD performed = DROPEFFECT_NONE;
+    if (dnd::startFileDragOut(paths, mode, performed) && (performed & DROPEFFECT_MOVE) != 0) {
+        if (!singleId.empty()) {
+            Object val;
+            val.SetNamedValue(L"id", str(singleId));
+            sendWidgetCommand(L"shelfRemove", val);
+        } else {
+            sendWidgetCommand(L"shelfClear", Object{});
+        }
+    }
+}
+
+void syncDropzoneShelf(WidgetWindow& widget, const Object& root) {
+    auto shelfObj = namedObj(root, L"shelf");
+    if (!shelfObj) return;
+    double rev = shelfObj.GetNamedNumber(L"revision", 0.0);
+    widget.shelfMode = safeField(shelfObj, L"mode", L"copy");
+    if (rev == widget.shelfRevision) return;
+    widget.shelfRevision = rev;
+    widget.shelfItems.clear();
+    auto arr = namedArr(shelfObj, L"items");
+    for (uint32_t i = 0; arr && i < arr.Size(); ++i) {
+        if (arr.GetAt(i).ValueType() != JsonValueType::Object) continue;
+        auto row = arr.GetObjectAt(i);
+        shelf::ShelfItem si;
+        si.id = safeField(row, L"id");
+        si.path = safeField(row, L"path");
+        si.displayName = safeField(row, L"name");
+        si.isDirectory = row.GetNamedBoolean(L"isDirectory", false);
+        si.missing = row.GetNamedBoolean(L"missing", false);
+        widget.shelfItems.push_back(std::move(si));
+    }
+    widget.nextPaint = 0;
+}
+
+void ensureDropzoneTarget(WidgetWindow& widget, HANDLE wakeEvent) {
+    if (!widget.hwnd) return;
+    if (widget.kind == L"dropzone") {
+        if (widget.dropRegistered) return;
+        WidgetWindow* raw = &widget;
+        dnd::FileDropCallbacks cb;
+        cb.onDragEnter = [raw, wakeEvent](POINTL, DWORD keyState, DWORD allowed) -> DWORD {
+            raw->dropHover = true;
+            raw->nextPaint = 0;
+            if (wakeEvent) SetEvent(wakeEvent);
+            return shelf::resolveDropEffect(shelf::modeFromString(raw->shelfMode), keyState, allowed);
+        };
+        cb.onDragOver = [raw](POINTL, DWORD keyState, DWORD allowed) -> DWORD {
+            return shelf::resolveDropEffect(shelf::modeFromString(raw->shelfMode), keyState, allowed);
+        };
+        cb.onDragLeave = [raw, wakeEvent]() {
+            raw->dropHover = false;
+            raw->nextPaint = 0;
+            if (wakeEvent) SetEvent(wakeEvent);
+        };
+        cb.onDrop = [raw, wakeEvent](std::vector<std::wstring> paths, DWORD, DWORD) {
+            raw->dropHover = false;
+            raw->nextPaint = 0;
+            if (wakeEvent) SetEvent(wakeEvent);
+            try {
+                Object val;
+                Array arr;
+                for (const auto& p : paths) arr.Append(str(p));
+                val.SetNamedValue(L"paths", arr);
+                auto folder = safeField(raw->config, L"folder");
+                if (!folder.empty()) {
+                    val.SetNamedValue(L"targetFolder", str(folder));
+                    val.SetNamedValue(L"dropAction", str(safeField(raw->config, L"dropAction", L"stage")));
+                }
+                sendWidgetCommand(L"shelfAdd", val);
+            } catch (...) {}
+        };
+        widget.dropRegistered = SUCCEEDED(dnd::registerFileDropTarget(widget.hwnd, std::move(cb)));
+    } else if (widget.dropRegistered) {
+        dnd::revokeFileDropTarget(widget.hwnd);
+        widget.dropRegistered = false;
+        widget.dropHover = false;
+    }
+}
+
 LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* self = reinterpret_cast<WidgetWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
@@ -3098,7 +3323,13 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_CAPTURECHANGED:
-        if (self) { self->dragging=false; self->pressedPluginButton.clear(); self->pressedPluginId.clear(); }
+        if (self) {
+            self->dragging=false;
+            self->shelfDragPending=false;
+            self->shelfPressedChip=-1;
+            self->pressedPluginButton.clear();
+            self->pressedPluginId.clear();
+        }
         return 0;
     case WM_LBUTTONDOWN:
         if (self) if (auto button = widgetPluginHit(*self,lp)) {
@@ -3108,6 +3339,16 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 SetCapture(hwnd);
             }
             return 0;
+        }
+        if (self && self->kind == L"dropzone") {
+            int hit = dropzoneHitTest(*self, lp);
+            if (hit != -1) {
+                self->shelfPressedChip = hit;
+                self->shelfDragPending = (hit >= 0 || hit == -2);
+                GetCursorPos(&self->shelfDragStart);
+                SetCapture(hwnd);
+                return 0;
+            }
         }
         if (self && !self->locked) {
             self->dragging = true;
@@ -3119,6 +3360,20 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_MOUSEMOVE:
+        if (self && self->shelfDragPending && (wp & MK_LBUTTON)) {
+            POINT cur{};
+            GetCursorPos(&cur);
+            int cxDrag = std::max(4, GetSystemMetrics(SM_CXDRAG));
+            int cyDrag = std::max(4, GetSystemMetrics(SM_CYDRAG));
+            if (std::abs(cur.x - self->shelfDragStart.x) >= cxDrag || std::abs(cur.y - self->shelfDragStart.y) >= cyDrag) {
+                int targetChip = self->shelfPressedChip;
+                self->shelfDragPending = false;
+                self->shelfPressedChip = -1;
+                ReleaseCapture();
+                beginDropzoneDragOut(*self, targetChip);
+            }
+            return 0;
+        }
         if (self && self->dragging && (wp & MK_LBUTTON)) {
             POINT cur{};
             GetCursorPos(&cur);
@@ -3128,6 +3383,24 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_LBUTTONUP:
+        if (self && self->shelfPressedChip != -1) {
+            int hit = dropzoneHitTest(*self, lp);
+            int pressed = std::exchange(self->shelfPressedChip, -1);
+            self->shelfDragPending = false;
+            ReleaseCapture();
+            if (hit == pressed) {
+                try {
+                    if (pressed == -3) {
+                        Object modeVal;
+                        modeVal.SetNamedValue(L"mode", str(self->shelfMode == L"move" ? L"copy" : L"move"));
+                        sendWidgetCommand(L"shelfSetMode", modeVal);
+                    } else if (pressed >= 0 && static_cast<size_t>(pressed) < self->shelfItems.size()) {
+                        dnd::openPathInShell(hwnd, self->shelfItems[static_cast<size_t>(pressed)].path);
+                    }
+                } catch (...) { MessageBeep(MB_ICONWARNING); }
+            }
+            return 0;
+        }
         if (self && !self->pressedPluginButton.empty()) {
             auto button = widgetPluginHit(*self,lp);
             auto id = std::exchange(self->pressedPluginButton,Text{});
@@ -3308,8 +3581,8 @@ __declspec(dllexport) void dotisle_desktop_stop() {
 
 __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_t /*len*/) {
     try {
-        // CoScopeGuard 必须最先构造，确保所有 COM / WinRT 对象都在 CoUninitialize() 之前析构！
-        CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
+        // CoScopeGuard 必须最先构造，确保所有 COM / WinRT / OLE 对象都在清理前析构！
+        CoScopeGuard coGuard(COINIT_APARTMENTTHREADED, true);
         HANDLE localWake = CreateEventW(nullptr, FALSE, TRUE, nullptr);
         {
             std::lock_guard wlk(g_wakeMutex);
@@ -3442,6 +3715,12 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     }
                     widget.locked=item.GetNamedBoolean(L"locked",false);
                     if (kind==L"focus" || kind==L"pomodoro") widget.timer=activeTimer(parsedRoot);
+                    ensureDropzoneTarget(widget, localWake);
+                    if (kind==L"dropzone") {
+                        double prevRev = widget.shelfRevision;
+                        syncDropzoneShelf(widget, parsedRoot);
+                        if (widget.shelfRevision != prevRev || widget.dropHover) forceRepaint = true;
+                    }
                     if (!widget.dragging) placeWidget(widget,occupied);
                     occupied.push_back({widget.x,widget.y,widget.x+std::lround(w*scale),widget.y+std::lround(h*scale)});
                 }
@@ -3486,6 +3765,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     rd.opacity = ww->opacity;
                     rd.snapshot = parsedRoot;
                     rd.config = ww->config;
+                    rd.dropHover = ww->dropHover;
                     if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
                     GetLocalTime(&rd.now);
                     if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, ww->scale)) {

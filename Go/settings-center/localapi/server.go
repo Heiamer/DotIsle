@@ -150,6 +150,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"link":     map[string]any{"clickToOpen": true, "maxLength": 2048},
 			},
 			"events":      []string{"snapshot", "heartbeat"},
+			"shelf":       map[string]any{"modes": []string{"copy", "move"}, "dropActions": []string{"stage", "copy", "move"}, "maxItems": []int{1, 100}, "defaultMaxItems": 20},
 			"pluginCards": map[string]any{"buttons": true, "maxButtonsPerView": 2, "actionTypes": []string{"command", "event"}, "actionHistoryLimit": 16}})
 	case path == "/api/v1/state":
 		if method(http.MethodGet) {
@@ -206,7 +207,74 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, name string) {
 		fail(w, 400, "display requires a JSON object")
 		return
 	}
+	if errMsg := validateShelfPayload(name, body); errMsg != "" {
+		fail(w, 400, errMsg)
+		return
+	}
 	s.call(w, r, name, json.RawMessage(body))
+}
+
+func validateShelfPayload(name string, body []byte) string {
+	trimmed := strings.TrimSpace(string(body))
+	switch name {
+	case "shelfAdd":
+		if !strings.HasPrefix(trimmed, "{") {
+			return "shelfAdd requires a JSON object"
+		}
+		var req struct {
+			Path       string   `json:"path"`
+			Paths      []string `json:"paths"`
+			DropAction string   `json:"dropAction"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			return "invalid shelfAdd payload"
+		}
+		if strings.TrimSpace(req.Path) == "" && len(req.Paths) == 0 {
+			return "shelfAdd requires path or paths"
+		}
+		if req.DropAction != "" && req.DropAction != "stage" && req.DropAction != "copy" && req.DropAction != "move" {
+			return "dropAction must be stage, copy, or move"
+		}
+	case "shelfRemove":
+		if !strings.HasPrefix(trimmed, "{") {
+			return "shelfRemove requires a JSON object"
+		}
+		var req struct {
+			ID   string `json:"id"`
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			return "invalid shelfRemove payload"
+		}
+		if strings.TrimSpace(req.ID) == "" && strings.TrimSpace(req.Path) == "" {
+			return "shelfRemove requires id or path"
+		}
+	case "shelfSetMode":
+		if strings.HasPrefix(trimmed, "\"") {
+			var mode string
+			if err := json.Unmarshal(body, &mode); err != nil || (mode != "copy" && mode != "move") {
+				return "mode must be copy or move"
+			}
+			return ""
+		}
+		if !strings.HasPrefix(trimmed, "{") {
+			return "shelfSetMode requires a JSON object or mode string"
+		}
+		var req struct {
+			Mode     string `json:"mode"`
+			MaxItems *int   `json:"maxItems"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			return "invalid shelfSetMode payload"
+		}
+		if req.Mode != "" && req.Mode != "copy" && req.Mode != "move" {
+			return "mode must be copy or move"
+		}
+		if req.MaxItems != nil && (*req.MaxItems < 1 || *req.MaxItems > 100) {
+			return "maxItems must be between 1 and 100"
+		}
+	}
+	return ""
 }
 
 func (s *Server) call(w http.ResponseWriter, r *http.Request, name string, value any) {

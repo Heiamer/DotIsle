@@ -95,6 +95,67 @@ func TestCapabilitiesAdvertiseDisplayEnhancements(t *testing.T) {
 	}
 }
 
+func TestShelfCommandsRoutingAndValidation(t *testing.T) {
+	s := &Server{address: "127.0.0.1:12345", token: "test-key", commands: make(chan struct{}, 1)}
+	var called string
+	s.bridge = func(command string, value any) (map[string]any, error) {
+		called = command
+		return map[string]any{"success": true, "shelf": map[string]any{"mode": "copy", "count": 1}}, nil
+	}
+	post := func(path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "http://"+s.address+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+s.token)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	cases := []struct {
+		path, body string
+		status     int
+		dispatch   string
+	}{
+		{"/api/v1/commands/shelfAdd", `{"paths":["C:\\demo\\a.txt"],"dropAction":"stage"}`, 200, "shelfAdd"},
+		{"/api/v1/commands/shelfAdd", `{"path":"C:\\demo\\b.txt","dropAction":"copy"}`, 200, "shelfAdd"},
+		{"/api/v1/commands/shelfAdd", `{}`, 400, ""},
+		{"/api/v1/commands/shelfAdd", `{"path":"C:\\demo\\b.txt","dropAction":"invalid"}`, 400, ""},
+		{"/api/v1/commands/shelfRemove", `{"id":"shelf-1"}`, 200, "shelfRemove"},
+		{"/api/v1/commands/shelfRemove", `{}`, 400, ""},
+		{"/api/v1/commands/shelfClear", `{}`, 200, "shelfClear"},
+		{"/api/v1/commands/shelfSetMode", `{"mode":"move","maxItems":25}`, 200, "shelfSetMode"},
+		{"/api/v1/commands/shelfSetMode", `"copy"`, 200, "shelfSetMode"},
+		{"/api/v1/commands/shelfSetMode", `{"mode":"link"}`, 400, ""},
+		{"/api/v1/commands/shelfSetMode", `{"maxItems":999}`, 400, ""},
+	}
+	for _, tc := range cases {
+		called = ""
+		w := post(tc.path, tc.body)
+		if w.Code != tc.status || called != tc.dispatch {
+			t.Errorf("POST %s %s: status=%d (want %d) dispatch=%q (want %q) body=%s",
+				tc.path, tc.body, w.Code, tc.status, called, tc.dispatch, w.Body.String())
+		}
+	}
+
+	// Verify /api/v1/capabilities advertises shelf commands and metadata.
+	r := httptest.NewRequest(http.MethodGet, "http://"+s.address+"/api/v1/capabilities", nil)
+	r.Header.Set("Authorization", "Bearer "+s.token)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("capabilities status=%d", w.Code)
+	}
+	var caps struct {
+		Commands map[string][]string `json:"commands"`
+		Shelf    map[string]any      `json:"shelf"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &caps); err != nil {
+		t.Fatal(err)
+	}
+	if len(caps.Commands["shelf"]) != 4 || caps.Shelf["defaultMaxItems"] == nil {
+		t.Fatalf("expected shelf capabilities, got commands=%v shelf=%v", caps.Commands["shelf"], caps.Shelf)
+	}
+}
+
 func TestWebSocketSnapshotAndCleanup(t *testing.T) {
 	s, err := Start(t.TempDir(), func(string, any) (map[string]any, error) { return map[string]any{"success": true}, nil })
 	if err != nil {

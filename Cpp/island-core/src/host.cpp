@@ -9,6 +9,8 @@
 #include "quick.h"
 #include "taskbar.h"
 #include "sidedock.h"
+#include "ole_dnd.h"
+#include <ole2.h>
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -438,11 +440,87 @@ struct Host {
     Clock::time_point candidateSince{};
     bool manual = false, dirty = true, reset = false, closing = false, opening = true;
     bool morphing = false, regionDual = false, hiddenMini = false, regionGlow = false, swiping = false;
+    bool dropRegistered = false;
+    unsigned shelfPreDragTier = 0;
+    bool shelfDragOutPending = false;
+    int pressedShelfChip = -1;
+    bool pressedShelfRemove = false;
     float regionW = 0.f, regionH = 0.f, regionY = -1.f;
     UINT dpi = 96;
     Clock::time_point activity = Clock::now(), track = activity-std::chrono::seconds(2);
     Clock::time_point sampled = activity;
     Clock::time_point missing = activity;
+
+    int hitShelfChip(const Activity& card, float xpos, float ypos, bool* onRemove = nullptr) const {
+        if (onRemove) *onRemove = false;
+        if (card.card != Card::shelf || settings.tier != 2 || card.shelfRows.empty()) return -1;
+        const unsigned visible = std::min<unsigned>(static_cast<unsigned>(card.shelfRows.size()), 4u);
+        for (unsigned i = 0; i < visible; ++i) {
+            const Box chip = ActivityLayout::shelfChipBox(frame.width, frame.height, i, visible);
+            if (chip.contains(xpos, ypos)) {
+                if (onRemove) *onRemove = ActivityLayout::shelfChipRemoveBox(chip).contains(xpos, ypos);
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+    void beginShelfDragOut(int chipIndex) {
+        const auto& card = *frame.activity;
+        if (card.card != Card::shelf || card.shelfRows.empty()) return;
+        std::vector<std::wstring> paths;
+        std::wstring singleId;
+        if (chipIndex >= 0 && static_cast<size_t>(chipIndex) < card.shelfRows.size()) {
+            const auto& row = card.shelfRows[static_cast<size_t>(chipIndex)];
+            std::error_code ec;
+            if (!row.missing && std::filesystem::exists(std::filesystem::path(row.path), ec) && !ec) {
+                paths.push_back(row.path);
+                singleId = row.id;
+            }
+        } else if (chipIndex == -2) {
+            for (const auto& row : card.shelfRows) {
+                std::error_code ec;
+                if (!row.missing && std::filesystem::exists(std::filesystem::path(row.path), ec) && !ec) {
+                    paths.push_back(row.path);
+                }
+            }
+        }
+        if (paths.empty()) {
+            settings.send(L"shelfValidate");
+            return;
+        }
+        const auto mode = shelf::modeFromString(card.shelfMode);
+        DWORD performed = DROPEFFECT_NONE;
+        if (dnd::startFileDragOut(paths, mode, performed) && (performed & DROPEFFECT_MOVE) != 0) {
+            if (!singleId.empty()) settings.send(L"shelfRemove", singleId);
+            else settings.send(L"shelfValidate");
+        }
+    }
+
+    void showShelfMenu(POINT screenPt, int chipIndex) {
+        const auto& card = *frame.activity;
+        if (card.card != Card::shelf) return;
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        struct Guard { HMENU h; ~Guard() { DestroyMenu(h); } } guard{menu};
+        const bool hasChip = chipIndex >= 0 && static_cast<size_t>(chipIndex) < card.shelfRows.size();
+        if (hasChip) {
+            const auto& row = card.shelfRows[static_cast<size_t>(chipIndex)];
+            AppendMenuW(menu, MF_STRING | (row.missing ? MF_GRAYED : 0), 1, L"打开文件");
+            AppendMenuW(menu, MF_STRING | (row.missing ? MF_GRAYED : 0), 2, L"在资源管理器中显示");
+            AppendMenuW(menu, MF_STRING, 3, L"从暂存台移除");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
+        const bool isMove = (card.shelfMode == L"move");
+        AppendMenuW(menu, MF_STRING, 4, isMove ? L"切换为复制模式" : L"切换为移动模式");
+        AppendMenuW(menu, MF_STRING | (card.shelfRows.empty() ? MF_GRAYED : 0), 5, L"清空暂存台");
+        UINT choice = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPt.x, screenPt.y, window, nullptr);
+        if (choice == 1 && hasChip) settings.send(L"shelfOpenItem", card.shelfRows[static_cast<size_t>(chipIndex)].id);
+        else if (choice == 2 && hasChip) settings.send(L"shelfRevealItem", card.shelfRows[static_cast<size_t>(chipIndex)].id);
+        else if (choice == 3 && hasChip) settings.send(L"shelfRemove", card.shelfRows[static_cast<size_t>(chipIndex)].id);
+        else if (choice == 4) settings.send(L"shelfToggleMode");
+        else if (choice == 5) settings.send(L"shelfClear");
+    }
 
     void preview() {
         auto request = settings.preview.exchange(nullptr);
@@ -754,6 +832,21 @@ struct Host {
             pressedPluginAction = pluginActionKey(card,hit);
             pressedStripTile.clear();
             pressedStripExpandable = false;
+            shelfDragOutPending = false;
+            pressedShelfChip = -1;
+            pressedShelfRemove = false;
+            if (card.card == Card::shelf && settings.tier == 2) {
+                bool onRemove = false;
+                int chipIdx = hitShelfChip(card, xpos, ypos, &onRemove);
+                if (chipIdx >= 0) {
+                    pressedShelfChip = chipIdx;
+                    pressedShelfRemove = onRemove;
+                    shelfDragOutPending = !onRemove;
+                } else if (hit == Control::shelfDragAll && !card.shelfRows.empty()) {
+                    pressedShelfChip = -2;
+                    shelfDragOutPending = true;
+                }
+            }
             if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty()) {
                 for (const auto& t : frame.stripTiles) {
                     if (xpos >= t.x - 4.f && xpos <= t.x + t.width + 4.f && ypos >= 0.f && ypos <= frame.height) {
@@ -801,7 +894,31 @@ struct Host {
             frame.todoHoverRow = todoRowHit;
             dirty = true;
         }
-        if (frame.pressed==Control::surface && GetCapture()==window && message!=WM_LBUTTONDOWN && card.card!=Card::notice) {
+        int shelfChipHit = hitShelfChip(card, xpos, ypos);
+        if (frame.shelfHoverChip != shelfChipHit) {
+            frame.shelfHoverChip = shelfChipHit;
+            dirty = true;
+        }
+        if (shelfDragOutPending && GetCapture()==window && message==WM_MOUSEMOVE) {
+            POINT cursor{GET_X_LPARAM(param),GET_Y_LPARAM(param)};
+            ClientToScreen(window,&cursor);
+            int dx = std::abs(cursor.x - down.x);
+            int dy = std::abs(cursor.y - down.y);
+            int cxDrag = std::max(4, GetSystemMetrics(SM_CXDRAG));
+            int cyDrag = std::max(4, GetSystemMetrics(SM_CYDRAG));
+            if (dx >= cxDrag || dy >= cyDrag) {
+                int targetChip = pressedShelfChip;
+                shelfDragOutPending = false;
+                pressedShelfChip = -1;
+                pressedShelfRemove = false;
+                frame.pressed = Control::none;
+                ReleaseCapture();
+                beginShelfDragOut(targetChip);
+                dirty = true;
+                return;
+            }
+        }
+        if (frame.pressed==Control::surface && !shelfDragOutPending && GetCapture()==window && message!=WM_LBUTTONDOWN && card.card!=Card::notice) {
             POINT cursor{GET_X_LPARAM(param),GET_Y_LPARAM(param)};
             ClientToScreen(window,&cursor);
             float horizontal = (cursor.x-down.x)/scale, vertical = (cursor.y-down.y)/scale;
@@ -894,9 +1011,24 @@ struct Host {
         if (message!=WM_LBUTTONUP) return;
         auto pressed = frame.pressed;
         auto pressedAction = std::exchange(pressedPluginAction,std::wstring{});
+        const bool wasShelfRemove = std::exchange(pressedShelfRemove, false);
+        const int wasShelfChip = std::exchange(pressedShelfChip, -1);
+        shelfDragOutPending = false;
         frame.pressed = Control::none;
         ReleaseCapture();
         dirty = true;
+        if (card.card == Card::shelf && settings.tier == 2 && wasShelfChip >= 0 && static_cast<size_t>(wasShelfChip) < card.shelfRows.size()) {
+            bool onRemove = false;
+            int releaseChip = hitShelfChip(card, xpos, ypos, &onRemove);
+            if (releaseChip == wasShelfChip) {
+                if (wasShelfRemove && onRemove) {
+                    settings.send(L"shelfRemove", card.shelfRows[static_cast<size_t>(wasShelfChip)].id);
+                } else if (!wasShelfRemove && !onRemove) {
+                    settings.send(L"shelfOpenItem", card.shelfRows[static_cast<size_t>(wasShelfChip)].id);
+                }
+            }
+            return;
+        }
         if (!pressedStripTile.empty()) {
             // 常驻长条按格点击：仅“可展开”格打开对应详情卡片；“仅翻页/纯展示”格不展开。
             std::wstring tileId = std::move(pressedStripTile);
@@ -934,6 +1066,9 @@ struct Host {
             else if (card.card == Card::todo) settings.send(L"closeTodoIsland");
             else action(1);
             break;
+        case Control::shelfModeToggle: settings.send(L"shelfToggleMode"); break;
+        case Control::shelfClear: settings.send(L"shelfClear"); break;
+        case Control::shelfDragAll: break;
         case Control::todoNew: case Control::residentTodo: PostMessageW(window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: settings.send(L"timerCreate", L"pomodoro"); break;
         case Control::cycle: pendingSwitchDir = 1; settings.send(L"islandCycle"); break;
@@ -1101,6 +1236,16 @@ struct Host {
             }
             case WM_MOUSEWHEEL: host->scroll(GET_WHEEL_DELTA_WPARAM(key)); return 0;
             case WM_RBUTTONUP:
+                if (host->frame.activity && host->frame.activity->card == Card::shelf && host->settings.tier == 2) {
+                    POINT pt{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
+                    const float scale = host->dpi / 96.f;
+                    const float xpos = pt.x / scale - (canvasWidth - host->frame.width) / 2.f;
+                    const float ypos = pt.y / scale - host->frame.posY;
+                    int chipIdx = host->hitShelfChip(*host->frame.activity, xpos, ypos);
+                    ClientToScreen(hwnd, &pt);
+                    host->showShelfMenu(pt, chipIdx);
+                    return 0;
+                }
                 // 原版行为：右键灵动岛直接隐藏成蓝条/迷你条或恢复显示（带弹簧动画，非弹出菜单）
                 if (host->frame.hiddenStrip || host->hiddenMini) {
                     host->opening = true;
@@ -1118,6 +1263,7 @@ struct Host {
                 host->frame.hover = Control::none;
                 host->frame.hasCursor = false;
                 host->frame.todoHoverRow = -1;
+                host->frame.shelfHoverChip = -1;
                 host->frame.stripHoverTile = -1;
                 host->frame.edgePeekHovered = false;
                 host->hoverEntering = false;
@@ -1134,6 +1280,9 @@ struct Host {
                 return 0;
             case WM_CAPTURECHANGED:
                 if (host->dragging) { host->dragging = false; host->position(false); }
+                host->shelfDragOutPending = false;
+                host->pressedShelfChip = -1;
+                host->pressedShelfRemove = false;
                 host->pressedStripTile.clear();
                 host->pressedStripExpandable = false;
                 host->pressedPluginAction.clear();
@@ -1210,6 +1359,41 @@ struct Host {
             wc.lpszClassName,L"DotIsle POC",WS_POPUP,0,0,static_cast<int>(canvasWidth),static_cast<int>(canvasHeight),nullptr,nullptr,wc.hInstance,nullptr);
         if (!window) throw HRESULT_FROM_WIN32(GetLastError());
         SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));
+        {
+            dnd::FileDropCallbacks cb;
+            cb.onDragEnter = [this](POINTL, DWORD keyState, DWORD allowed) -> DWORD {
+                shelfPreDragTier = settings.tier.load();
+                frame.shelfDragHover = true;
+                opening = true;
+                activity = Clock::now();
+                settings.tier = 2;
+                settings.send(L"shelfDragEnter");
+                dirty = true;
+                return shelf::resolveDropEffect(shelf::modeFromString(frame.activity ? frame.activity->shelfMode : L"copy"), keyState, allowed);
+            };
+            cb.onDragOver = [this](POINTL, DWORD keyState, DWORD allowed) -> DWORD {
+                frame.shelfDragHover = true;
+                return shelf::resolveDropEffect(shelf::modeFromString(frame.activity ? frame.activity->shelfMode : L"copy"), keyState, allowed);
+            };
+            cb.onDragLeave = [this]() {
+                frame.shelfDragHover = false;
+                if (!frame.activity || frame.activity->shelfRows.empty()) {
+                    settings.tier = shelfPreDragTier;
+                    opening = (shelfPreDragTier == 2);
+                }
+                settings.send(L"shelfDragLeave");
+                dirty = true;
+            };
+            cb.onDrop = [this](std::vector<std::wstring> paths, DWORD, DWORD) {
+                frame.shelfDragHover = false;
+                opening = true;
+                activity = Clock::now();
+                settings.tier = 2;
+                settings.sendPaths(L"shelfDropPaths", std::move(paths));
+                dirty = true;
+            };
+            dropRegistered = SUCCEEDED(dnd::registerFileDropTarget(window, std::move(cb)));
+        }
         position();
         if (!settings.start(window,standalone)) { closing = true; return; }
         refreshActivity(false);
@@ -1257,6 +1441,10 @@ struct Host {
         media.reset();
         renderer.SuspendRenderer();
         if (window) {
+            if (dropRegistered) {
+                dnd::revokeFileDropTarget(window);
+                dropRegistered = false;
+            }
             trayIcon.reset();
             WTSUnRegisterSessionNotification(window);
             for (int id=1; id<=5; ++id) UnregisterHotKey(window,id);
@@ -2413,7 +2601,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
 int run(bool standalone) noexcept {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    HRESULT init = CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    HRESULT init = OleInitialize(nullptr);
     HRESULT error = S_OK;
     try {
         check(init);
@@ -2423,7 +2611,7 @@ int run(bool standalone) noexcept {
     } catch (HRESULT result) { error = result; }
       catch (const winrt::hresult_error& exception) { error = exception.code(); }
       catch (...) { error = E_FAIL; }
-    if (SUCCEEDED(init)) CoUninitialize();
+    if (SUCCEEDED(init)) OleUninitialize();
     if (previous) SetThreadDpiAwarenessContext(previous);
     if (FAILED(error)) {
         char line[128];

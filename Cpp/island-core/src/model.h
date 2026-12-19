@@ -11,7 +11,10 @@
 #include "ai_quota.h"
 #include "updater.h"
 #include "weather.h"
+#include "shelf.h"
 #include <map>
+#include <mutex>
+#include <thread>
 
 namespace island {
 class Model {
@@ -74,6 +77,24 @@ private:
     Activity notice;
     std::vector<Text> components;
     bool enabled = true, running = false, invalidSettings = false, dirtyTimers = false, updateChecked = false;
+    shelf::ShelfStore shelfStore;
+    bool shelfDragActive = false;
+    Text shelfPrevSelected;
+    struct ShelfTransferResult {
+        bool ready = false;
+        bool ok = true;
+        std::vector<std::wstring> paths;
+        std::wstring message;
+        std::wstring error;
+    };
+    std::mutex shelfTransferLock;
+    ShelfTransferResult shelfTransferResult;
+    std::jthread shelfTransferWorker;
+    Object shelfSnapshot() const;
+    void loadShelf();
+    void saveShelf();
+    void pollShelfTransfer();
+    void startShelfTransfer(std::vector<std::wstring> paths, Text targetFolder, shelf::DropAction action);
     struct GesturePractice {
         bool active = false;
         Text owner;

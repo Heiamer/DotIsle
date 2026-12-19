@@ -5,6 +5,7 @@
 #include "displays.h"
 #include "sources.h"
 #include "activation.h"
+#include "ole_dnd.h"
 #include <wincodec.h>
 #include <wrl/client.h>
 
@@ -252,6 +253,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
         SetEvent(settings->wake.value);
     }, testPipe() ? environment(L"DOTISLE_TEST_UPDATE_ENDPOINT") : Text{});
     refreshWidgetSources();
+    loadShelf();
     hydrationDate = field(config,L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));
     metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
@@ -708,6 +710,7 @@ void Model::publish(bool animate) {
          quotaSources.Size() > 0);
     if (showQuota) components.push_back(L"quota");
     extensions.appendComponents(components);
+    if (shelfDragActive || !shelfStore.empty()) components.push_back(L"shelf");
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
         config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandResidentShowDevices"));
     if (showResident) components.push_back(L"resident");
@@ -794,6 +797,13 @@ void Model::publish(bool animate) {
             next.value = snap.GetNamedBoolean(L"pending", false) ? L"读取中" : L"待检测";
         }
     }
+    else if (selected==L"shelf") {
+        next.card = Card::shelf;
+        next.id = L"shelf";
+        next.title = L"文件暂存台";
+        next.value = std::to_wstring(shelfStore.size()) + L" 项";
+        next.detail = shelfStore.config().mode == shelf::TransferMode::Move ? L"移动模式" : L"复制模式";
+    }
     else if (selected.starts_with(L"timer:")) focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items,selected.substr(6))),next);
     else if (selected==L"resident") {
         next.card = Card::clock;
@@ -849,6 +859,25 @@ void Model::publish(bool animate) {
         const auto& expected = deliveries.back().card;
         if (expected.card==next.card && expected.id==next.id && expected.title==next.title) next.delivery = presenting;
         else presenting = 0;
+    }
+    next.shelfMode = shelf::modeToString(shelfStore.config().mode);
+    next.shelfMaxItems = shelfStore.config().maxItems;
+    next.shelfPersist = shelfStore.config().persistOnExit;
+    next.shelfStatus = shelfStore.status().error.empty() ? shelfStore.status().message : shelfStore.status().error;
+    next.shelfRows.clear();
+    next.shelfRows.reserve(shelfStore.size());
+    for (const auto& item : shelfStore.items()) {
+        ShelfRow row;
+        row.id = item.id;
+        row.path = item.path;
+        row.displayName = item.displayName;
+        row.sizeText = item.isDirectory
+            ? (std::to_wstring(item.fileCount) + L" 项 · " + shelf::formatByteSize(item.sizeBytes))
+            : shelf::formatByteSize(item.sizeBytes);
+        row.fileCount = item.fileCount;
+        row.isDirectory = item.isDirectory;
+        row.missing = item.missing;
+        next.shelfRows.push_back(std::move(row));
     }
     next.topmost = config.GetNamedBoolean(L"AlwaysOnTop");
     next.display = field(config,L"Display");
@@ -1384,8 +1413,9 @@ void Model::snapshot(const Object& state) {
     if (practice.active) {
         state.SetNamedValue(L"gesturePractice",practice.state());
     }
-    auto caps = Object::Parse(LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false})");
+    auto caps = Object::Parse(LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true})");
     state.SetNamedValue(L"capabilities",caps);
+    state.SetNamedValue(L"shelf",shelfSnapshot());
     state.SetNamedValue(L"deviceMonitoring",flag(devices.active()));
     state.SetNamedValue(L"deviceVisible",flag(notice.device!=DeviceKind::none && !noticeKind.empty() && server.visible));
     state.SetNamedValue(L"osdVisible",flag(server.bottomVisible || (noticeKind==L"osdPreview" && !server.bottom.load() && server.visible)));
@@ -2179,6 +2209,86 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     } else if (command==L"toggleMicMute") {
         metrics.toggleMicMute();
         response.SetNamedValue(L"micMuted", flag(metrics.micMuted));
+    } else if (command==L"shelfAdd") {
+        std::vector<std::wstring> paths;
+        if (value.HasKey(L"paths") && value.Lookup(L"paths").ValueType() == JsonValueType::Array) {
+            auto arr = value.GetNamedArray(L"paths");
+            for (unsigned i = 0; i < arr.Size(); ++i) {
+                if (arr.GetAt(i).ValueType() == JsonValueType::String) {
+                    auto p = Text(arr.GetStringAt(i));
+                    if (!p.empty()) paths.push_back(std::move(p));
+                }
+            }
+        }
+        if (auto single = field(value, L"path"); !single.empty()) {
+            paths.push_back(std::move(single));
+        }
+        require(!paths.empty(), L"请提供至少一个有效文件路径");
+        auto targetFolder = field(value, L"targetFolder");
+        auto action = shelf::dropActionFromString(field(value, L"dropAction", L"stage"));
+        if (!targetFolder.empty() && action != shelf::DropAction::Stage && !testPipe()) {
+            startShelfTransfer(paths, targetFolder, action);
+        } else {
+            shelfStore.addPaths(paths, !testPipe());
+            shelfStore.setTransferStatus({});
+        }
+        if (value.GetNamedBoolean(L"activate", false)) {
+            selected = L"shelf";
+            enabled = true;
+            server.tier = 2;
+        }
+        if (shelfStore.config().persistOnExit) saveShelf();
+        response.SetNamedValue(L"shelf", shelfSnapshot());
+    } else if (command==L"shelfRemove") {
+        auto id = field(value, L"id");
+        auto path = field(value, L"path");
+        bool removed = false;
+        if (!id.empty()) removed = shelfStore.removeById(id);
+        else if (!path.empty()) removed = shelfStore.removeByPath(path);
+        else require(false, L"请提供要移除的暂存项 ID 或路径");
+        require(removed, L"未找到指定的暂存项");
+        if (shelfStore.empty() && selected == L"shelf" && !shelfDragActive) {
+            selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+        }
+        if (shelfStore.config().persistOnExit) saveShelf();
+        response.SetNamedValue(L"shelf", shelfSnapshot());
+    } else if (command==L"shelfClear") {
+        shelfStore.clear();
+        shelfStore.setTransferStatus({});
+        if (selected == L"shelf" && !shelfDragActive) {
+            selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+        }
+        if (shelfStore.config().persistOnExit) saveShelf();
+        response.SetNamedValue(L"shelf", shelfSnapshot());
+    } else if (command==L"shelfSetMode") {
+        auto modeStr = payload && payload.ValueType() == JsonValueType::String
+            ? Text(payload.GetString())
+            : field(value, L"mode");
+        if (!modeStr.empty()) {
+            require(modeStr == L"copy" || modeStr == L"move" || modeStr == L"Copy" || modeStr == L"Move", L"传输模式仅支持 copy 或 move");
+            shelfStore.setMode(shelf::modeFromString(modeStr));
+        }
+        if (value.HasKey(L"maxItems") && value.Lookup(L"maxItems").ValueType() == JsonValueType::Number) {
+            double lim = value.GetNamedNumber(L"maxItems");
+            require(lim >= static_cast<double>(shelf::kMinMaxItems) && lim <= static_cast<double>(shelf::kMaxMaxItems), L"暂存上限范围为 1-100");
+            shelfStore.setMaxItems(static_cast<size_t>(lim));
+        }
+        if (value.HasKey(L"persist") && value.Lookup(L"persist").ValueType() == JsonValueType::Boolean) {
+            shelfStore.setPersistOnExit(value.GetNamedBoolean(L"persist"));
+        }
+        if (!invalidSettings) {
+            auto next = Object::Parse(config.Stringify());
+            Object scfg;
+            scfg.SetNamedValue(L"mode", str(shelf::modeToString(shelfStore.config().mode)));
+            scfg.SetNamedValue(L"maxItems", num(static_cast<double>(shelfStore.config().maxItems)));
+            scfg.SetNamedValue(L"persist", flag(shelfStore.config().persistOnExit));
+            next.SetNamedValue(L"FileShelf", scfg);
+            if (!directory.empty()) saveJson(directory / L"settings.json", next);
+            config = next;
+            centerSettings = nullptr;
+        }
+        if (shelfStore.config().persistOnExit) saveShelf();
+        response.SetNamedValue(L"shelf", shelfSnapshot());
     } else if (command==L"focusResume") session(false,value,response);
     else if (command==L"focusResumeDismiss") resume = nullptr;
     else if (command==L"osdPreview" || command==L"notificationPreview" || command==L"devicePreview") preview(command,value);
@@ -2352,6 +2462,82 @@ void Model::input() {
                     if (!link.empty()) ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 }
             }
+            else if (event.command==L"shelfDragEnter") {
+                if (!shelfDragActive) {
+                    if (selected != L"shelf") shelfPrevSelected = selected;
+                    shelfDragActive = true;
+                }
+                selected = L"shelf";
+                enabled = true;
+                server.tier = 2;
+                publish(true);
+                SetEvent(server.wake.value);
+            }
+            else if (event.command==L"shelfDragLeave") {
+                shelfDragActive = false;
+                if (shelfStore.empty() && selected == L"shelf") {
+                    selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                }
+                publish(false);
+                SetEvent(server.wake.value);
+            }
+            else if (event.command==L"shelfDropPaths") {
+                shelfDragActive = false;
+                if (!event.paths.empty()) {
+                    shelfStore.addPaths(event.paths, !testPipe());
+                    shelfStore.setTransferStatus({});
+                    selected = L"shelf";
+                    enabled = true;
+                    server.tier = 2;
+                    if (shelfStore.config().persistOnExit) saveShelf();
+                } else if (shelfStore.empty() && selected == L"shelf") {
+                    selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                }
+                publish(true);
+                SetEvent(server.wake.value);
+            }
+            else if (event.command==L"shelfToggleMode") {
+                auto nextMode = (shelfStore.config().mode == shelf::TransferMode::Copy)
+                    ? shelf::TransferMode::Move : shelf::TransferMode::Copy;
+                value.SetNamedValue(L"mode", str(shelf::modeToString(nextMode)));
+                dispatch(L"shelfSetMode", value, response);
+            }
+            else if (event.command==L"shelfRemove") {
+                value.SetNamedValue(L"id", str(event.id));
+                dispatch(L"shelfRemove", value, response);
+            }
+            else if (event.command==L"shelfClear") {
+                dispatch(L"shelfClear", value, response);
+            }
+            else if (event.command==L"shelfOpenItem") {
+                if (!testPipe()) {
+                    if (const auto* item = shelfStore.findById(event.id)) {
+                        if (!dnd::openPathInShell(window, item->path)) {
+                            shelfStore.validateAll();
+                            publish(false);
+                        }
+                    }
+                }
+            }
+            else if (event.command==L"shelfRevealItem") {
+                if (!testPipe()) {
+                    if (const auto* item = shelfStore.findById(event.id)) {
+                        if (!dnd::revealPathInExplorer(item->path)) {
+                            shelfStore.validateAll();
+                            publish(false);
+                        }
+                    }
+                }
+            }
+            else if (event.command==L"shelfValidate") {
+                shelfStore.validateAll();
+                shelfStore.pruneMissing();
+                if (shelfStore.empty() && selected == L"shelf" && !shelfDragActive) {
+                    selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                }
+                publish(false);
+                SetEvent(server.wake.value);
+            }
             else if (event.command==L"closeTodoIsland") {
                 value.SetNamedValue(L"key",str(L"TodoIslandEnabled"));
                 value.SetNamedValue(L"value",flag(false));
@@ -2381,6 +2567,17 @@ void Model::input() {
 }
 
 void Model::flush() {
+    if (shelfTransferWorker.joinable()) shelfTransferWorker.join();
+    pollShelfTransfer();
+    if (shelfStore.config().persistOnExit) {
+        saveShelf();
+    } else {
+        shelfStore.clear();
+        if (!directory.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(directory / L"shelf.json", ec);
+        }
+    }
     if (dirtyTimers && focus.timers.error.empty()) {
         focus.timers.commit(focus.timers.items);
         dirtyTimers = false;
@@ -2389,11 +2586,124 @@ void Model::flush() {
     automation.flush();
 }
 
+Object Model::shelfSnapshot() const {
+    Object out;
+    out.SetNamedValue(L"mode", str(shelf::modeToString(shelfStore.config().mode)));
+    out.SetNamedValue(L"maxItems", num(static_cast<double>(shelfStore.config().maxItems)));
+    out.SetNamedValue(L"persist", flag(shelfStore.config().persistOnExit));
+    out.SetNamedValue(L"count", num(static_cast<double>(shelfStore.size())));
+    out.SetNamedValue(L"revision", num(static_cast<double>(shelfStore.revision())));
+    out.SetNamedValue(L"busy", flag(shelfStore.status().busy));
+    out.SetNamedValue(L"status", str(shelfStore.status().message));
+    out.SetNamedValue(L"error", str(shelfStore.status().error));
+    Array items;
+    for (const auto& item : shelfStore.items()) {
+        Object row;
+        row.SetNamedValue(L"id", str(item.id));
+        row.SetNamedValue(L"path", str(item.path));
+        row.SetNamedValue(L"name", str(item.displayName));
+        row.SetNamedValue(L"size", num(static_cast<double>(item.sizeBytes)));
+        row.SetNamedValue(L"sizeText", str(item.isDirectory
+            ? (std::to_wstring(item.fileCount) + L" 项 · " + shelf::formatByteSize(item.sizeBytes))
+            : shelf::formatByteSize(item.sizeBytes)));
+        row.SetNamedValue(L"fileCount", num(static_cast<double>(item.fileCount)));
+        row.SetNamedValue(L"isDirectory", flag(item.isDirectory));
+        row.SetNamedValue(L"missing", flag(item.missing));
+        items.Append(row);
+    }
+    out.SetNamedValue(L"items", items);
+    return out;
+}
+
+void Model::loadShelf() {
+    if (config.HasKey(L"FileShelf") && config.Lookup(L"FileShelf").ValueType() == JsonValueType::Object) {
+        auto scfg = config.GetNamedObject(L"FileShelf");
+        shelfStore.setMode(shelf::modeFromString(field(scfg, L"mode", L"copy")));
+        shelfStore.setMaxItems(static_cast<size_t>(std::clamp(scfg.GetNamedNumber(L"maxItems", static_cast<double>(shelf::kDefaultMaxItems)),
+            static_cast<double>(shelf::kMinMaxItems), static_cast<double>(shelf::kMaxMaxItems))));
+        shelfStore.setPersistOnExit(scfg.GetNamedBoolean(L"persist", false));
+    }
+    if (!shelfStore.config().persistOnExit || directory.empty()) return;
+    try {
+        auto stored = loadJson(directory / L"shelf.json");
+        if (stored && stored.ValueType() == JsonValueType::Object) {
+            auto obj = stored.GetObject();
+            if (obj.HasKey(L"paths") && obj.Lookup(L"paths").ValueType() == JsonValueType::Array) {
+                auto arr = obj.GetNamedArray(L"paths");
+                std::vector<std::wstring> paths;
+                for (unsigned i = arr.Size(); i > 0; --i) {
+                    if (arr.GetAt(i - 1).ValueType() == JsonValueType::String) {
+                        paths.push_back(Text(arr.GetStringAt(i - 1)));
+                    }
+                }
+                if (!paths.empty()) shelfStore.addPaths(paths, !testPipe());
+            }
+        }
+    } catch (...) {}
+}
+
+void Model::saveShelf() {
+    if (directory.empty()) return;
+    try {
+        Object out;
+        Array arr;
+        for (const auto& item : shelfStore.items()) arr.Append(str(item.path));
+        out.SetNamedValue(L"paths", arr);
+        saveJson(directory / L"shelf.json", out);
+    } catch (...) {}
+}
+
+void Model::pollShelfTransfer() {
+    ShelfTransferResult done;
+    {
+        std::scoped_lock lock(shelfTransferLock);
+        if (!shelfTransferResult.ready) return;
+        done = std::move(shelfTransferResult);
+        shelfTransferResult = {};
+    }
+    if (!done.paths.empty()) {
+        shelfStore.addPaths(done.paths, !testPipe());
+    }
+    shelf::TransferStatus st;
+    st.busy = false;
+    st.message = std::move(done.message);
+    st.error = std::move(done.error);
+    shelfStore.setTransferStatus(std::move(st));
+    if (shelfStore.config().persistOnExit) saveShelf();
+    publish(false);
+    SetEvent(server.wake.value);
+}
+
+void Model::startShelfTransfer(std::vector<std::wstring> paths, Text targetFolder, shelf::DropAction action) {
+    if (shelfTransferWorker.joinable()) shelfTransferWorker.join();
+    shelf::TransferStatus busy;
+    busy.busy = true;
+    busy.total = paths.size();
+    busy.message = (action == shelf::DropAction::MoveToFolder) ? L"正在移动文件…" : L"正在复制文件…";
+    shelfStore.setTransferStatus(busy);
+    shelfTransferWorker = std::jthread([this, paths = std::move(paths), targetFolder = std::move(targetFolder), action]() {
+        std::vector<std::wstring> routed;
+        std::wstring err;
+        bool ok = dnd::transferPathsToFolder(paths, targetFolder, action, routed, err);
+        {
+            std::scoped_lock lock(shelfTransferLock);
+            shelfTransferResult.ready = true;
+            shelfTransferResult.ok = ok;
+            shelfTransferResult.paths = std::move(routed);
+            shelfTransferResult.error = std::move(err);
+            shelfTransferResult.message = ok ? (action == shelf::DropAction::MoveToFolder ? L"已移动到目标目录" : L"已复制到目标目录") : L"";
+        }
+        server.send(L"refresh");
+        SetEvent(server.wake.value);
+    });
+}
+
 DWORD Model::delay() const {
     return std::min<DWORD>(sounds.active() ? 50 : running || noticeUntil ? 100 : 1000,notifications.delay());
 }
 
 void Model::tick() {
+    pollShelfTransfer();
     auto tickTime = GetTickCount64();
     bool feedbackExpired = extensionFeedbackUntil && tickTime >= extensionFeedbackUntil;
     if (feedbackExpired) extensionFeedbackUntil = 0;
