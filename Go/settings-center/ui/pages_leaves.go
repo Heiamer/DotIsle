@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"dotisle/settings/i18n"
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
@@ -708,6 +709,21 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		a.pushNative("ControlCenterStartPage", value)
 	})
 	a.markSettingControl(c, p, "ControlCenterStartPage", x, startPageY, w, 108)
+	langY := y
+	currentLang := i18n.NormalizeLanguageSetting(a.leafString("Language", a.Prefs.Language))
+	y = leafChoices(c, p, x, y, w, i18n.T("center.settings.language"), [][2]string{
+		{i18n.T("center.settings.language_auto"), i18n.LangAuto},
+		{"English (en-US)", i18n.LangEnUS},
+		{"简体中文 (zh-CN)", i18n.LangZhCN},
+	}, currentLang, func(value string) {
+		norm := i18n.NormalizeLanguageSetting(value)
+		a.Prefs.Language = norm
+		a.savePrefs()
+		i18n.SetLanguage(norm)
+		a.pushNative("Language", norm)
+		a.Refresh()
+	})
+	a.markSettingControl(c, p, "Language", x, langY, w, 108)
 	y = leafAction(c, p, x, y, w, "紧凑尺寸", "恢复宽度、字号与固定位置。", "恢复尺寸", func() {
 		a.command("resetAppearance", nil)
 	})

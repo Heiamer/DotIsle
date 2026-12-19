@@ -1,0 +1,29 @@
+name: Locale Catalog Parity Check
+
+on:
+  pull_request:
+    paths:
+      - 'Assets/Locales/**'
+      - 'tools/check_locales.py'
+      - 'Go/settings-center/i18n/**'
+      - 'Cpp/island-core/src/i18n.*'
+      - 'Cpp/island-core/tests/i18n_test.cpp'
+  push:
+    branches:
+      - main
+
+jobs:
+  locale-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify JSON locale catalog key and placeholder parity
+        run: python3 tools/check_locales.py
+      - name: Run Go i18n and prefs unit tests
+        working-directory: Go/settings-center
+        run: |
+          go test -v ./i18n/... ./prefs/...
+      - name: Run C++ i18n unit tests
+        run: |
+          g++ -std=c++23 -I Cpp/island-core/src Cpp/island-core/tests/i18n_test.cpp Cpp/island-core/src/i18n.cpp -o /tmp/i18n_test
+          /tmp/i18n_test

@@ -5,6 +5,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"dotisle/settings/themes"
 	"fmt"
 	"math"
@@ -820,6 +821,7 @@ func centered60(c *ui.Context, text string, x, y, w, h, size float32, rgb uint32
 
 // labelWeight60 places 1.0 shell text at an explicit weight (clamped <= 600, min size 12).
 func labelWeight60(c *ui.Context, text string, x, y, size float32, rgb uint32, weight int, maxw float32) *ui.Element {
+	text = i18n.Tr(text)
 	ts := textScale(c)
 	size = clampSize60(size) * ts
 	weight = clampWeight60(weight)
@@ -839,6 +841,7 @@ func heading60(c *ui.Context, text string, x, y, size float32, rgb uint32, maxw 
 }
 
 func centeredWeight60(c *ui.Context, text string, x, y, w, h, size float32, rgb uint32, weight int) *ui.Element {
+	text = i18n.Tr(text)
 	ts := textScale(c)
 	size = clampSize60(size) * ts
 	weight = clampWeight60(weight)
@@ -861,6 +864,7 @@ func centeredWeight60(c *ui.Context, text string, x, y, w, h, size float32, rgb 
 }
 
 func textWidth60(text string, size float32) float32 {
+	text = i18n.Tr(text)
 	n := 0
 	for _, r := range text {
 		if r > 0x2E80 {
@@ -968,6 +972,8 @@ func icon60(c *ui.Context, name string, x, y, size float32, rgb uint32) *ui.Elem
 // kind 0 = 主按钮 (accent r=10 13/500), kind 1 = 次按钮 (bg.control r=10 text.primary),
 // kind 2 = 文字按钮 (无底 accent 字), kind 3 = 软嵌槽按钮 (bg.inset).
 func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text, iconName string, kind int, enabled bool, onClick func()) *ui.Element {
+	text = i18n.Tr(text)
+	label = i18n.Tr(label)
 	var bg ui.Color = ui.Transparent
 	ink := t.blue
 	radius := themes.RadiusControl60

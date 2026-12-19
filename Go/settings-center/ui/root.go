@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"dotisle/settings/diagnostics"
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"
@@ -26,6 +27,35 @@ var Pages = []string{"概览", "组件", "计时", "待办", "通知", "设置",
 // Pages60 are the DotIsle 1.0 routes shown by the persistent sidebar. The page
 // constants after PagePlugins index this list through the modern shell only.
 var Pages60 = []string{"概览", "专注与待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒"}
+
+var pageNavKeys = []string{
+	"center.nav.overview", "center.nav.widgets", "center.nav.timers",
+	"center.nav.todos", "center.nav.notifications", "center.nav.settings", "center.nav.plugins",
+}
+
+var page60NavKeys = []string{
+	"center.nav60.overview", "center.nav60.island", "center.nav60.focus_todos",
+	"center.nav60.widgets", "center.nav60.settings", "center.nav60.ai_quota",
+	"center.nav60.mail", "center.nav60.hydration", "center.nav60.sedentary",
+}
+
+func refreshLocalizedNav(_ string) {
+	for i, k := range pageNavKeys {
+		if v := i18n.T(k); v != k && v != "" {
+			Pages[i] = v
+		}
+	}
+	for i, k := range page60NavKeys {
+		if v := i18n.T(k); v != k && v != "" {
+			Pages60[i] = v
+		}
+	}
+}
+
+func init() {
+	refreshLocalizedNav(i18n.Locale())
+	i18n.OnChange(refreshLocalizedNav)
+}
 
 const (
 	PageHome = iota
@@ -370,6 +400,13 @@ func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) 
 		if enabled, ok := state["islandEnabled"].(bool); ok {
 			a.Prefs.Island = enabled
 		}
+		if lang, ok := a.settings()["Language"].(string); ok && lang != "" {
+			norm := i18n.NormalizeLanguageSetting(lang)
+			if a.Prefs.Language != norm {
+				a.Prefs.Language = norm
+			}
+			i18n.SetLanguage(norm)
+		}
 		a.syncExtensionPages()
 		a.applyPendingPage()
 		a.syncGesturePractice(state)
@@ -410,11 +447,11 @@ func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) 
 var lastTracedErr = "\x00first"
 
 func (a *App) trackTitle() string {
-	return stateString(a.State, "此刻，留一点空白", "title")
+	return stateString(a.State, i18n.Tr("此刻，留一点空白"), "title")
 }
 
 func (a *App) trackArtist() string {
-	return stateString(a.State, "打开音乐播放器，点屿会自动连接", "artist")
+	return stateString(a.State, i18n.Tr("打开音乐播放器，点屿会自动连接"), "artist")
 }
 
 func (a *App) playing() bool {

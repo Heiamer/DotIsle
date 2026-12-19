@@ -1,5 +1,6 @@
 #include "renderer.h"
 #include "a11y_policy.h"
+#include "i18n.h"
 #include "display_link.h"
 #include "uia_focus.h"
 #include "accessible_palette.h"
@@ -214,6 +215,7 @@ struct Renderer::Resources {
     std::unordered_map<std::wstring, ComPtr<ID2D1SvgDocument>> builtinSvgCache;
     std::array<ComPtr<IDWriteTextLayout>, 96> labels;
     std::array<std::wstring, 96> cached;
+    std::string cachedLocale;
     ComPtr<IDWriteTextLayout> prevCompactLine, prevCompactSub, prevExpandedLine;
     std::chrono::steady_clock::time_point lyricSwapAt{};
     bool lyricSwapping = false;
@@ -267,13 +269,17 @@ struct Renderer::Resources {
     }
 
     // 热路径缓存的等宽 UI 文本绘制（顶部常驻与侧边常驻共用，静止帧 0 次 COM 创建）
-    void drawCachedUiText(std::wstring_view s, float x, float y, float w, float h, float sz, DWRITE_FONT_WEIGHT wt,
-                          unsigned rgb, float alpha, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
-        if (!write || !dc || s.empty() || w <= 0.f || h <= 0.f) return;
+    void drawCachedUiText(std::wstring_view rawText, float x, float y, float w, float h, float sz,
+                          DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha,
+                          DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
+        if (!write || !dc || rawText.empty() || w <= 0.f || h <= 0.f) return;
+        std::wstring translated = i18n::trText(rawText);
+        std::wstring_view s = translated;
         const float ts = clampTextScale(activeTextScale);
         const float scaledSz = sz * ts;
         const uint64_t scaleKey = static_cast<uint64_t>(std::lround(ts * 100.f));
-        const uint64_t fmtKey = (scaleKey << 40) | (static_cast<uint64_t>(std::lround(scaledSz * 10.f)) << 20) |
+        const uint64_t fmtKey = (static_cast<uint64_t>(i18n::isEnglish() ? 1 : 0) << 56) | (scaleKey << 40) |
+                                (static_cast<uint64_t>(std::lround(scaledSz * 10.f)) << 20) |
                                 (static_cast<uint64_t>(wt) << 8) | static_cast<uint64_t>(align);
         IDWriteTextFormat* fmtPtr = nullptr;
         if (auto it = uiFmtCache.find(fmtKey); it != uiFmtCache.end()) {
@@ -281,8 +287,8 @@ struct Renderer::Resources {
         } else {
             if (uiFmtCache.size() >= 32) uiFmtCache.clear();
             ComPtr<IDWriteTextFormat> fmt;
-            if (FAILED(write->CreateTextFormat(L"Microsoft YaHei UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
-                                               DWRITE_FONT_STRETCH_NORMAL, scaledSz, L"zh-CN", &fmt)))
+            if (FAILED(write->CreateTextFormat(i18n::uiFontFamily(), nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
+                                               DWRITE_FONT_STRETCH_NORMAL, scaledSz, i18n::dwriteLocale(), &fmt)))
                 return;
             fmt->SetTextAlignment(align);
             fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -408,6 +414,7 @@ struct Renderer::Resources {
             write = retained->write;
             collection = retained->collection;
         }
+        cachedLocale = i18n::currentLocale();
         seedLabels();
         demoCover = assets / L"DemoCover.png";
         props.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
@@ -781,11 +788,33 @@ struct Renderer::Resources {
         }
     }
 
-    void label(size_t index, std::wstring_view text, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight,
+    void invalidateLocaleCacheIfNeeded() {
+        std::string loc = i18n::currentLocale();
+        if (cachedLocale == loc) return;
+        cachedLocale = std::move(loc);
+        for (auto& c : cached)
+            c.clear();
+        for (size_t i = 0; i < labels.size(); ++i) {
+            if (i >= 7 && i <= 17) continue;
+            labels[i].Reset();
+        }
+        primary.clear();
+        lastTitle.clear();
+        lastArtist.clear();
+        lastTranslation.clear();
+        liveLabels = false;
+        cachedPanel.reset();
+        seedLabels();
+    }
+
+    void label(size_t index, std::wstring_view rawText, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight,
                float width = 230) {
+        std::wstring translated = i18n::trText(rawText);
+        std::wstring_view text = translated;
+        const wchar_t* resolvedFamily = (translated != rawText) ? familyOf(text) : family;
         ComPtr<IDWriteTextFormat> format;
-        check(write->CreateTextFormat(family, collection.Get(), weight, DWRITE_FONT_STYLE_NORMAL,
-                                      DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &format));
+        check(write->CreateTextFormat(resolvedFamily, collection.Get(), weight, DWRITE_FONT_STYLE_NORMAL,
+                                      DWRITE_FONT_STRETCH_NORMAL, size, i18n::dwriteLocale(), &format));
         check(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
         if (index <= 6 || index >= 18) {
             ComPtr<IDWriteInlineObject> ellipsis;
@@ -887,6 +916,7 @@ struct Renderer::Resources {
     }
 
     float compactWidth(const Frame& frame) {
+        invalidateLocaleCacheIfNeeded();
         const auto& card = *frame.activity;
         float limit = frame.dual ? 376.f : 476.f;
         float baseWidth = std::min(limit, std::clamp(card.compactWidth, 140.f, 480.f));
@@ -1530,8 +1560,10 @@ struct Renderer::Resources {
                         float y, float w, float h, DWRITE_TEXT_ALIGNMENT align, unsigned rgb, float alpha,
                         bool monoDigits = false) {
         if (content.empty() || alpha <= 0.01f) return;
+        invalidateLocaleCacheIfNeeded();
         std::wstring key = std::wstring(content) + L"|" + std::to_wstring(static_cast<int>(size * 10)) + L"|" +
-                           std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align));
+                           std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align)) +
+                           L"|" + i18n::currentLocaleW();
         if (!labels[slot] || cached[slot] != key) {
             cached[slot] = key;
             const wchar_t* fam = monoDigits || content.find_first_not_of(L"0123456789:.-/% ") == std::wstring_view::npos
@@ -4332,6 +4364,7 @@ struct Renderer::Resources {
     }
 
     void render(const Frame& frame) {
+        invalidateLocaleCacheIfNeeded();
         activeTextScale = clampTextScale(frame.textScale);
         syncHighContrast(frame);
         prepareActivity(frame);

@@ -1,6 +1,7 @@
 // 纯 C++23 软件更新服务实现（WinHTTP + BCrypt SHA-256 + 独立更新器拉起）。
 #include "updater.h"
 #include "bcrypt_hash.h"
+#include "i18n.h"
 #include "updater_security.h"
 #include <bcrypt.h>
 #include <roapi.h>
@@ -64,34 +65,37 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
                   const std::atomic<bool>* cancel = nullptr,
                   const std::function<void(uint64_t, uint64_t)>& progress = nullptr, const Path* saveToFile = nullptr,
                   std::wstring* resolvedUrl = nullptr, bool allowLocalTestHttp = false) {
+    auto uTr = [](const char* key, const wchar_t* enFb, const wchar_t* zhFb) {
+        return i18n::tr(key, i18n::isEnglish() ? enFb : zhFb);
+    };
     if (cancel && cancel->load(std::memory_order_acquire)) {
-        err = L"更新已取消";
+        err = uTr("updater.err_cancelled", L"Update cancelled", L"更新已取消");
         return false;
     }
     std::wstring host, path;
     INTERNET_PORT port = 0;
     bool isHttps = true;
     if (!parseUrl(url, host, port, path, isHttps, allowLocalTestHttp)) {
-        err = L"更新地址不受信任或无效";
+        err = uTr("updater.err_invalid_url", L"Invalid or untrusted update URL", L"更新地址不受信任或无效");
         return false;
     }
     UniqueWinHttp session(WinHttpOpen(L"DotIsle-Updater/5.6.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) {
-        err = L"无法初始化网络会话";
+        err = uTr("updater.err_init_session", L"Unable to initialize network session", L"无法初始化网络会话");
         return false;
     }
     WinHttpSetTimeouts(session.get(), 10000, 10000, 15000, 30000);
     UniqueWinHttp connect(WinHttpConnect(session.get(), host.c_str(), port, 0));
     if (!connect) {
-        err = L"无法连接更新服务器";
+        err = uTr("updater.err_connect", L"Unable to connect to update server", L"无法连接更新服务器");
         return false;
     }
     DWORD flags = isHttps ? WINHTTP_FLAG_SECURE : 0;
     UniqueWinHttp req(WinHttpOpenRequest(connect.get(), resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr,
                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!req) {
-        err = L"无法创建网络请求";
+        err = uTr("updater.err_create_req", L"Unable to create network request", L"无法创建网络请求");
         return false;
     }
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
@@ -100,7 +104,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.2\r\n";
     if (!WinHttpSendRequest(req.get(), hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req.get(), nullptr)) {
-        err = L"连接更新源超时或失败";
+        err = uTr("updater.err_timeout", L"Connection to update source timed out or failed", L"连接更新源超时或失败");
         return false;
     }
     wchar_t finalUrlBuf[2048]{};
@@ -119,7 +123,8 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                         &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
     if (status < 200 || status >= 300) {
-        err = L"更新源返回状态码 " + std::to_wstring(status);
+        err = uTr("updater.err_http_status", L"Update source returned HTTP ", L"更新源返回状态码 ") +
+              std::to_wstring(status);
         return false;
     }
     if (resolvedUrl) {
@@ -139,12 +144,12 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         std::error_code ec;
         std::filesystem::create_directories(saveToFile->parent_path(), ec);
         if (ec) {
-            err = L"无法创建本地更新缓存目录";
+            err = i18n::tr("updater.err_cache_dir", L"无法创建本地更新缓存目录");
             return false;
         }
         ofs.open(*saveToFile, std::ios::binary | std::ios::trunc);
         if (!ofs) {
-            err = L"无法创建本地更新缓存文件";
+            err = i18n::tr("updater.err_cache_file", L"无法创建本地更新缓存文件");
             return false;
         }
     } else {
@@ -155,29 +160,29 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     std::vector<char> buf(64 * 1024);
     for (;;) {
         if (cancel && cancel->load(std::memory_order_acquire)) {
-            err = L"更新已取消";
+            err = i18n::tr("updater.err_cancelled", L"更新已取消");
             return false;
         }
         DWORD avail = 0;
         if (!WinHttpQueryDataAvailable(req.get(), &avail)) {
-            err = L"读取更新数据失败";
+            err = i18n::tr("updater.err_read_data", L"读取更新数据失败");
             return false;
         }
         if (avail == 0) break;
         DWORD toRead = static_cast<DWORD>(std::min<size_t>(avail, buf.size()));
         DWORD got = 0;
         if (!WinHttpReadData(req.get(), buf.data(), toRead, &got)) {
-            err = L"下载数据中断";
+            err = i18n::tr("updater.err_download_interrupted", L"下载数据中断");
             return false;
         }
         if (got == 0) break;
         received += got;
         if (received > maxBytes) {
-            err = L"更新内容超出大小限制";
+            err = i18n::tr("updater.err_size_limit", L"更新内容超出大小限制");
             return false;
         }
         if (saveToFile && !ofs.write(buf.data(), static_cast<std::streamsize>(got))) {
-            err = L"无法写入更新缓存";
+            err = i18n::tr("updater.err_cache_write", L"无法写入更新缓存");
             return false;
         }
         if (!saveToFile) body.append(buf.data(), got);
@@ -186,7 +191,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     if (saveToFile) {
         ofs.close();
         if (!ofs) {
-            err = L"无法完成更新缓存写入";
+            err = i18n::tr("updater.err_cache_finish", L"无法完成更新缓存写入");
             return false;
         }
     }
@@ -428,7 +433,8 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
         if (out.version.empty() || isNewerVersion(info.version, out.version)) out = std::move(info);
     }
     if (!out.version.empty()) return true;
-    err = L"该更新源暂无可用发行版本";
+    err = i18n::tr("updater.err_no_releases",
+                   i18n::isEnglish() ? L"No available releases from this update source" : L"该更新源暂无可用发行版本");
     return false;
 }
 
@@ -451,7 +457,7 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
         st.phase = L"checking";
         st.channel = channel;
         st.source = source;
-        st.message = L"正在检查更新…";
+        st.message = i18n::tr("updater.checking", i18n::isEnglish() ? L"Checking for updates…" : L"正在检查更新…");
     }
     notify();
 
@@ -469,8 +475,10 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
             order = {L"gitcode", L"github", L"gitee"};
         }
 
+        const bool en = i18n::isEnglish();
         ReleaseInfo found;
-        std::wstring lastErr = L"无法连接更新源";
+        std::wstring lastErr =
+            i18n::tr("updater.err_connect_source", en ? L"Unable to connect to update source" : L"无法连接更新源");
         bool ok = false;
         for (const auto& s : order) {
             if (cancelFlag.load(std::memory_order_acquire) || generation.load(std::memory_order_acquire) != gen) break;
@@ -483,7 +491,9 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
                     (s == L"github" && found.version == kCurrentVersion))
                     break;
             } catch (...) {
-                lastErr = L"无法解析更新源的发行信息";
+                lastErr =
+                    i18n::tr("updater.err_parse_release",
+                             en ? L"Unable to parse release metadata from update source" : L"无法解析更新源的发行信息");
             }
         }
         if (SUCCEEDED(init)) RoUninitialize();
@@ -493,13 +503,17 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
             if (generation.load(std::memory_order_acquire) != gen) return;
             if (!ok) {
                 st.phase = L"failed";
-                st.message = L"检查更新失败：" + lastErr;
+                st.message =
+                    i18n::tr("updater.check_failed_prefix", en ? L"Update check failed: " : L"检查更新失败：") +
+                    lastErr;
             } else if (!isNewerVersion(found.version, kCurrentVersion)) {
                 st.phase = L"upToDate";
                 st.version = kCurrentVersion;
                 st.source = found.source;
                 st.releaseNotes = found.notes;
-                st.message = L"当前已是最新版本 v" + std::wstring(kCurrentVersion);
+                st.message =
+                    i18n::tr("updater.up_to_date_prefix", en ? L"Already up to date: v" : L"当前已是最新版本 v") +
+                    std::wstring(kCurrentVersion);
             } else {
                 st.phase = L"available";
                 st.version = found.version;
@@ -509,7 +523,10 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
                 st.shaUrl = found.shaUrl;
                 st.shaSigUrl = found.shaSigUrl;
                 st.packageName = found.packageName;
-                st.message = L"发现新版本 v" + found.version + L"（来源：" + found.source + L"）";
+                st.message = en ? (i18n::tr("updater.found_prefix", L"Update available: v") + found.version + L" (" +
+                                   found.source + L")")
+                                : (i18n::tr("updater.found_prefix", L"发现新版本 v") + found.version + L"（来源：" +
+                                   found.source + L"）");
             }
         }
         notify();
@@ -558,7 +575,9 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     {
         std::scoped_lock lock(mu);
         st.phase = L"downloading";
-        st.message = L"正在下载新版本 v" + ver;
+        st.message =
+            i18n::tr("updater.downloading_new_prefix", i18n::isEnglish() ? L"Downloading v" : L"正在下载新版本 v") +
+            ver;
         st.receivedBytes = 0;
         st.totalBytes = 0;
     }
@@ -629,10 +648,24 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
                 },
                 &dest, nullptr, allowLocalTestHttp);
 
+            const bool en = i18n::isEnglish();
             if (!dlOk) {
                 std::error_code ec;
                 std::filesystem::remove(dest, ec);
-                failDownload(L"下载失败：" + err);
+                if (cancelFlag.load(std::memory_order_acquire)) {
+                    {
+                        std::scoped_lock lock(mu);
+                        if (generation.load(std::memory_order_acquire) != gen) return;
+                        st.phase = L"idle";
+                        st.message =
+                            i18n::tr("updater.cancelled_preserved",
+                                     en ? L"Update cancelled; original app preserved" : L"更新已取消，原程序保持不变");
+                    }
+                    notify();
+                } else {
+                    failDownload(i18n::tr("updater.download_failed_prefix", en ? L"Download failed: " : L"下载失败：") +
+                                 err);
+                }
                 return;
             }
 
@@ -640,7 +673,8 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
                 std::scoped_lock lock(mu);
                 if (generation.load(std::memory_order_acquire) != gen) return;
                 st.phase = L"verifying";
-                st.message = L"正在校验更新包完整性…";
+                st.message = i18n::tr("updater.verifying_integrity",
+                                      en ? L"Verifying update package integrity…" : L"正在校验更新包完整性…");
             }
             notify();
 
@@ -652,7 +686,9 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
                     std::scoped_lock lock(mu);
                     if (generation.load(std::memory_order_acquire) != gen) return;
                     st.phase = L"failed";
-                    st.message = L"更新包 SHA-256 校验失败，原程序保持不变";
+                    st.message = i18n::tr("updater.sha_failed_preserved",
+                                          en ? L"Package SHA-256 verification failed; original app preserved"
+                                             : L"更新包 SHA-256 校验失败，原程序保持不变");
                 }
                 notify();
                 return;
@@ -690,7 +726,10 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
                 st.stagedManifestFile = destManifest.wstring();
                 st.stagedManifestSigFile = destManifestSig.wstring();
                 st.expectedSha256 = actual;
-                st.message = L"v" + ver + L" 已下载并校验完成，点击立即安装并重启";
+                st.message =
+                    L"v" + ver +
+                    i18n::tr("updater.ready_suffix", en ? L" downloaded and verified — click to install and restart"
+                                                        : L" 已下载并校验完成，点击立即安装并重启");
             }
             notify();
         });
@@ -702,7 +741,9 @@ void UpdaterService::cancel() {
     {
         std::scoped_lock lock(mu);
         st.phase = L"idle";
-        st.message = L"更新已取消，原程序保持不变";
+        st.message =
+            i18n::tr("updater.cancelled_preserved",
+                     i18n::isEnglish() ? L"Update cancelled; original app preserved" : L"更新已取消，原程序保持不变");
         st.receivedBytes = 0;
         st.totalBytes = 0;
     }
@@ -711,11 +752,13 @@ void UpdaterService::cancel() {
 
 bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage, const std::wstring& displayId) {
     std::wstring staged, stagedManifest, stagedManifestSig, ver, sha;
+    const bool en = i18n::isEnglish();
     {
         std::scoped_lock lock(mu);
         if (st.phase != L"ready" || st.stagedFile.empty() || st.stagedManifestFile.empty() ||
             st.stagedManifestSigFile.empty()) {
-            outMessage = L"尚无已就绪的更新包";
+            outMessage =
+                i18n::tr("updater.err_no_staged", en ? L"No staged update package is ready" : L"尚无已就绪的更新包");
             return false;
         }
         staged = st.stagedFile;
@@ -730,7 +773,8 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage,
     }
     Path updaterExe = appDir / L"DotIsle.Updater.exe";
     if (!std::filesystem::exists(updaterExe)) {
-        outMessage = L"缺少更新程序 DotIsle.Updater.exe";
+        outMessage = i18n::tr("updater.err_missing_exe",
+                              en ? L"Missing DotIsle.Updater.exe" : L"缺少更新程序 DotIsle.Updater.exe");
         return false;
     }
     // 将更新器复制到临时目录运行，避免热替换自身文件被占用
@@ -747,6 +791,7 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage,
     const std::wstring runExeStr = runExe.wstring();
     const std::wstring appDirStr = appDir.wstring();
     const std::wstring pidStr = std::to_wstring(GetCurrentProcessId());
+    const std::wstring langStr = i18n::currentLocaleW();
     std::wstring cmd = joinWindowsArgs({
         runExeStr,
         L"--apply",
@@ -764,6 +809,8 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage,
         stagedManifest,
         L"--manifest-sig",
         stagedManifestSig,
+        L"--lang",
+        langStr,
     });
     std::wstring cleanDisplay;
     cleanDisplay.reserve(displayId.size());
@@ -780,7 +827,8 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage,
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(runExe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, appDir.c_str(), &si, &pi)) {
-        outMessage = L"无法启动点屿更新器";
+        outMessage =
+            i18n::tr("updater.err_start_updater", en ? L"Unable to launch DotIsle Updater" : L"无法启动点屿更新器");
         return false;
     }
     CloseHandle(pi.hThread);
@@ -788,10 +836,13 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage,
     {
         std::scoped_lock lock(mu);
         st.phase = L"applying";
-        st.message = L"正在交由更新器安装 v" + ver + L"…";
+        st.message =
+            i18n::tr("updater.handing_off_prefix", en ? L"Handing off to updater for v" : L"正在交由更新器安装 v") +
+            ver + L"…";
     }
     notify();
-    outMessage = L"正在退出主程序并安装更新";
+    outMessage =
+        i18n::tr("updater.exiting_for_update", en ? L"Exiting DotIsle to install update" : L"正在退出主程序并安装更新");
     return true;
 }
 
