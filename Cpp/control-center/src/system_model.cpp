@@ -72,19 +72,7 @@ std::optional<std::string> normalizeMainKey(std::string_view token) {
             }
         }
     }
-    if (lower == "space") return "Space";
-    if (lower == "tab") return "Tab";
-    if (lower == "enter" || lower == "return") return "Enter";
-    if (lower == "up") return "Up";
-    if (lower == "down") return "Down";
-    if (lower == "left") return "Left";
-    if (lower == "right") return "Right";
-    if (lower == "home") return "Home";
-    if (lower == "end") return "End";
-    if (lower == "insert") return "Insert";
-    if (lower == "delete" || lower == "del") return "Delete";
-    if (lower == "pageup" || lower == "pgup") return "PageUp";
-    if (lower == "pagedown" || lower == "pgdn") return "PageDown";
+    // Strictly align with Cpp/island-core/src/quick.cpp::Shortcut::parse (A-Z, 0-9, F1-F24)
     return std::nullopt;
 }
 

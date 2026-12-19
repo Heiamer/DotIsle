@@ -46,7 +46,11 @@ struct IslandLiveSnapshot {
     bool islandToggleVisibleHotkeyActiveKnown = false;
     bool islandCycleHotkeyActive = false;
     bool islandCycleHotkeyActiveKnown = false;
+    bool clipboardHotkeyActive = false;
+    bool clipboardHotkeyActiveKnown = false;
     std::string clipboardHotkeyError;
+    bool settingsDark = false;
+    bool settingsDarkKnown = false;
     SoftwareUpdateState softwareUpdate{};
     std::string lastDiagnosticsPath;
 };
@@ -55,6 +59,7 @@ struct IpcResponse {
     bool success = false;
     std::string error;
     JsonValue payload;
+    bool offline = false;
 };
 
 // Resolves pipe name honoring LYRICISLAND_TEST_PIPE environment override.

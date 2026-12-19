@@ -339,8 +339,18 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
         live.islandCycleHotkeyActive = v->asBool();
         live.islandCycleHotkeyActiveKnown = true;
     }
+    if (const auto* v = statePayload.find("clipboardHotkeyActive"); v && v->isBool()) {
+        live.clipboardHotkeyActive = v->asBool();
+        live.clipboardHotkeyActiveKnown = true;
+    }
     if (const auto* v = statePayload.find("clipboardHotkeyError"); v && v->isString()) {
         live.clipboardHotkeyError = v->asString();
+    } else if (const auto* vNull = statePayload.find("clipboardHotkeyError"); vNull && vNull->isNull()) {
+        live.clipboardHotkeyError.clear();
+    }
+    if (const auto* v = statePayload.find("settingsDark"); v && v->isBool()) {
+        live.settingsDark = v->asBool();
+        live.settingsDarkKnown = true;
     }
     if (const auto* v = statePayload.find("updateChannel"); v && v->isString() && !v->asString().empty()) {
         store.settings().updateChannel = normalizeUpdateChannel(v->asString());
@@ -453,11 +463,11 @@ IpcResponse IpcClient::sendCommand(std::string_view command, const JsonValue& va
             return decodeV1Response(reply);
         }
     }
-    return {false, "灵动岛未连接，当前处于离线预览模式", JsonValue::object()};
+    return {false, "灵动岛未连接，当前处于离线模式", JsonValue::object(), true};
 #else
     (void)command;
     (void)value;
-    return {false, "Named pipe IPC is only available on Windows", JsonValue::object()};
+    return {false, "Named pipe IPC is only available on Windows", JsonValue::object(), true};
 #endif
 }
 

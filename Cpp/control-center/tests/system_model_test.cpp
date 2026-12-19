@@ -33,12 +33,14 @@ int main() {
         auto norm1 = normalizeHotkeyCombo("ctrl + shift + v");
         CC_CHECK(norm1.has_value() && *norm1 == "Ctrl+Shift+V");
 
-        auto norm2 = normalizeHotkeyCombo("alt+control+space");
-        CC_CHECK(norm2.has_value() && *norm2 == "Ctrl+Alt+Space");
+        auto norm2 = normalizeHotkeyCombo("alt+control+9");
+        CC_CHECK(norm2.has_value() && *norm2 == "Ctrl+Alt+9");
 
         auto norm3 = normalizeHotkeyCombo("win+shift+f12");
         CC_CHECK(norm3.has_value() && *norm3 == "Shift+Win+F12");
 
+        // Unsupported main keys rejected by island-core Shortcut::parse
+        CC_CHECK(!normalizeHotkeyCombo("Ctrl+Alt+Space").has_value());
         // Missing modifier should be rejected
         CC_CHECK(!normalizeHotkeyCombo("V").has_value());
         // Modifier-only should be rejected

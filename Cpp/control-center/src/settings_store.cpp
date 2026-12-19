@@ -6,6 +6,10 @@
 #include <fstream>
 #include <sstream>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace dotisle::cc {
 
 namespace {
@@ -453,11 +457,18 @@ bool SettingsStore::saveToFile(const std::filesystem::path& path) {
         ofs.flush();
         if (!ofs.good()) return false;
     }
+#ifdef _WIN32
+    if (!MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::filesystem::remove(tmpPath, ec);
+        return false;
+    }
+#else
     std::filesystem::rename(tmpPath, path, ec);
     if (ec) {
         std::filesystem::remove(tmpPath, ec);
         return false;
     }
+#endif
     return true;
 }
 

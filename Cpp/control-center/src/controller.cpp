@@ -255,6 +255,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         s.dynamicColorHighContrast = false;
         emitSetting("IslandColorSource", s.islandColorSource);
         emitSetting("IslandDynamicSeedColor", s.islandDynamicSeedColor);
+        emitSetting("DynamicColorHighContrast", s.dynamicColorHighContrast);
         emitAction("resetSettingsColors");
         return true;
     }
@@ -956,6 +957,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         s.islandOpacity = 100;
         state_.systemStatusBanner = "已恢复默认灵动岛尺寸与外观参数";
         emitSystemCommand("resetAppearance", JsonValue(nullptr));
+        emitSetting("CapsuleCornerRadius", s.capsuleCornerRadius);
+        emitSetting("IslandOpacity", s.islandOpacity);
         return true;
     }
     if (item.id == "btn_sys_reset_colors") {
@@ -964,6 +967,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         s.settingsLightAccentColor = "#2563EB";
         s.settingsDarkAccentColor = "#6EA8FF";
         state_.systemStatusBanner = "已恢复控制中心默认配色";
+        emitSetting("IslandColorSource", s.islandColorSource);
+        emitSetting("ControlCenterMonetEnabled", s.controlCenterMonetEnabled);
         emitSystemCommand("resetSettingsColors", JsonValue(nullptr));
         return true;
     }

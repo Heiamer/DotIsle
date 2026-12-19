@@ -2584,8 +2584,9 @@ void buildSystemPage(
                 activeKnown = live.islandCycleHotkeyActiveKnown;
             } else if (spec.key == "ClipboardHotkey") {
                 errText = live.clipboardHotkeyError;
-                activeFlag = errText.empty() && !combo.empty();
-                activeKnown = !errText.empty() || live.connected;
+                activeFlag = live.clipboardHotkeyActiveKnown ? live.clipboardHotkeyActive
+                                                             : (errText.empty() && !combo.empty());
+                activeKnown = live.clipboardHotkeyActiveKnown || !errText.empty() || live.connected;
             }
 
             LayoutItem row{};
