@@ -203,5 +203,127 @@ int main(int argc, char** argv) {
         writePreview("preview-appearance-dark.svg", st);
     }
 
+    // 8. Integrations, Notifications & Mailbox (Light Theme) — Phase 4 Bento showcase
+    {
+        ControlCenterState st{};
+        st.activePage = PageId::Integrations;
+        st.themeMode = ThemeMode::Light;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 1840.0f;
+        st.live.connected = true;
+        st.live.notificationAccess = "granted";
+        st.live.notificationListening = true;
+        st.live.notificationStatusMessage = "Windows 通知监听正常 · 与 LyricIsland.Native.Settings.v1 实时同步";
+        st.live.hydrationDrankMl = 750;
+        st.live.aiQuotaReadings = {
+            {"q-codex", "codex", "Codex CLI", "Pro Plan · 本机零配置", "剩余 78%", 78, "5h 窗口剩余 78%", false},
+            {"q-claude", "claude", "Claude Code", "Max · DPAPI 加密", "剩余 42%", 42, "sk-a••••9f2c · 正常", false},
+            {"q-openrouter", "openrouter", "OpenRouter", "API 中转 · DPAPI", "剩余 $18.40", 64, "sk-o••••41e8 · 正常", false},
+        };
+        st.live.notificationHistory = {
+            {"h-101", "notice", "Mail.OTP", "Mail.OTP", "QQ 邮箱 · 验证码",
+             "登录验证码 849206", "点屿已自动提取 6 位验证码，点击灵动岛可直接复制", "2026-12-18", "21:18", "", true},
+            {"h-102", "notice", "Tencent.QQNT", "Tencent.QQNT", "QQNT",
+             "设计评审群 · 林清", "ColorOS 17 第四阶段原型已上传，请确认 Bento 卡片间距", "2026-12-18", "20:54", "", true},
+            {"h-103", "todo", "LyricIsland.Todo", "LyricIsland.Todo", "待办提醒",
+             "提交 C++23 单元测试与预览图", "晚上 22:00 前完成 GCC / Clang 双编译回归验证", "2026-12-18", "19:30", "todo-9", false},
+            {"h-104", "device", "LyricIsland.Device", "LyricIsland.Device", "蓝牙设备",
+             "AirPods Pro 已连接", "左耳 92% · 右耳 88% · 充电盒 76%", "2026-12-18", "18:45", "", false},
+        };
+        st.live.unreadNotificationCount = 2;
+
+        auto& s = st.store.settings();
+        s.notificationsEnabled = true;
+        s.pauseNotifications = false;
+        s.notificationClickOpenApp = true;
+        s.notificationHistoryEnabled = true;
+        s.notificationHistoryDays = 14;
+        s.notificationWhitelistEnabled = true;
+        s.notificationBlacklistEnabled = false;
+        s.notificationAllowedApps = {"QQNT", "QQ", "Feishu", "Outlook"};
+        s.notificationBlockedApps = {"Discord"};
+        s.aiQuotaMonitor.enabled = true;
+        s.aiQuotaMonitor.codex = true;
+        s.aiQuotaMonitor.claude = true;
+        s.aiQuotaMonitor.antigravity = true;
+        s.aiQuotaMonitor.cursor = false;
+        s.aiQuotaMonitor.codexQuestions = true;
+        s.aiQuotaMonitor.fiveHourThreshold = 20;
+        s.aiQuotaMonitor.weeklyThreshold = 15;
+        s.aiQuotaMonitor.relayCurrency = "USD";
+        s.reminderPlugins.hydrationEnabled = true;
+        s.reminderPlugins.hydrationMinutes = 60;
+        s.reminderPlugins.hydrationGoalMl = 2000;
+        s.reminderPlugins.hydrationServingMl = 250;
+        s.reminderPlugins.sedentaryEnabled = true;
+        s.reminderPlugins.sedentaryMinutes = 45;
+        s.mailExtensionEnabled = true;
+        s.verificationCodeEnabled = true;
+        s.todoRemindersEnabled = true;
+        writePreview("preview-integrations-light.svg", st);
+    }
+
+    // 9. Integrations, Notifications & Mailbox (Dark Theme) — Phase 4 Bento showcase
+    {
+        ControlCenterState st{};
+        st.activePage = PageId::Integrations;
+        st.themeMode = ThemeMode::Dark;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 1840.0f;
+        st.live.connected = true;
+        st.live.notificationAccess = "granted";
+        st.live.notificationListening = true;
+        st.live.notificationStatusMessage = "深色沉浸模式 · 通知监听与 DPAPI 加密收件箱同步中";
+        st.live.hydrationDrankMl = 1250;
+        st.live.aiQuotaReadings = {
+            {"q-codex", "codex", "Codex CLI", "Pro Plan · 本机零配置", "剩余 82%", 82, "5h 窗口剩余 82%", false},
+            {"q-claude", "claude", "Claude Code", "Max · DPAPI 加密", "剩余 16%", 16, "低于 20% 预警阈值", false},
+            {"q-relay", "newapi", "New API 中转站", "中转站 · DPAPI", "授权已过期", 0, "请重新验证密钥", true},
+        };
+        st.live.notificationHistory = {
+            {"h-201", "notice", "Mail.OTP", "Mail.OTP", "网易 163 邮箱",
+             "安全登录验证码 319540", "IMAP 只读提取 · 凭据已由当前 Windows 账户 DPAPI 加密", "2026-12-18", "21:20", "", true},
+            {"h-202", "timer", "LyricIsland.Timer", "LyricIsland.Timer", "专注计时",
+             "番茄钟 25 分钟已完成", "建议起身活动 5 分钟并补充水分", "2026-12-18", "21:00", "", true},
+            {"h-203", "notice", "Feishu", "Feishu", "飞书",
+             "CI 流水线通知", "DotIsle cpp-build-test 全部单元测试已通过", "2026-12-18", "20:15", "", false},
+            {"h-204", "device", "LyricIsland.Device", "LyricIsland.Device", "无线外设",
+             "MX Master 3S 电量偏低", "当前剩余电量 15%，建议连接充电", "2026-12-18", "19:40", "", false},
+        };
+        st.live.unreadNotificationCount = 2;
+
+        auto& s = st.store.settings();
+        s.settingsTheme = "Dark";
+        s.notificationsEnabled = true;
+        s.pauseNotifications = false;
+        s.notificationClickOpenApp = true;
+        s.notificationHistoryEnabled = true;
+        s.notificationHistoryDays = 7;
+        s.notificationWhitelistEnabled = false;
+        s.notificationBlacklistEnabled = true;
+        s.notificationAllowedApps = {"QQNT", "WeChat", "Feishu"};
+        s.notificationBlockedApps = {"Discord", "Slack"};
+        st.filterAppsEditingBlacklist = true;
+        s.aiQuotaMonitor.enabled = true;
+        s.aiQuotaMonitor.codex = true;
+        s.aiQuotaMonitor.claude = true;
+        s.aiQuotaMonitor.antigravity = false;
+        s.aiQuotaMonitor.cursor = true;
+        s.aiQuotaMonitor.codexQuestions = true;
+        s.aiQuotaMonitor.fiveHourThreshold = 20;
+        s.aiQuotaMonitor.weeklyThreshold = 10;
+        s.aiQuotaMonitor.relayCurrency = "CNY";
+        s.reminderPlugins.hydrationEnabled = true;
+        s.reminderPlugins.hydrationMinutes = 45;
+        s.reminderPlugins.hydrationGoalMl = 2000;
+        s.reminderPlugins.hydrationServingMl = 250;
+        s.reminderPlugins.sedentaryEnabled = true;
+        s.reminderPlugins.sedentaryMinutes = 60;
+        s.mailExtensionEnabled = true;
+        s.verificationCodeEnabled = true;
+        s.todoRemindersEnabled = true;
+        writePreview("preview-integrations-dark.svg", st);
+    }
+
     return 0;
 }

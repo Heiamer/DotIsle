@@ -772,6 +772,87 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                          11.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 break;
             }
+            case LayoutItemKind::QuotaSourceRow: {
+                drawSquircleFilled(r, item.radius, theme.tileOffBg);
+                drawSquircleStroke(r, item.radius,
+                                   item.danger ? Color::fromHex(0xEF4444u, 0.45f) : theme.tileOffBorder, 1.0f);
+                const Rect ib{r.x + 10.0f, r.y + (r.h - 32.0f) * 0.5f, 32.0f, 32.0f};
+                const Color ibBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
+                                               : (item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+                const Color ibFg = item.danger ? Color::fromHex(0xDC2626u, 1.0f)
+                                               : (item.active ? theme.accentSolid : theme.inkSecondary);
+                drawSquircleFilled(ib, 9.0f, ibBg);
+                drawIcon(item.icon, ib.x + 7.5f, ib.y + 7.5f, 17.0f, ibFg);
+
+                const float badgeW = 58.0f;
+                const float badgeH = 22.0f;
+                const float bx = r.right() - badgeW - 12.0f;
+                const float by = r.y + 9.0f;
+                const Color bBg = item.danger ? Color::fromHex(0xEF4444u, 0.14f)
+                                              : (item.active ? theme.successSoftBg : theme.warningSoftBg);
+                const Color bFg = item.danger ? Color::fromHex(0xDC2626u, 1.0f)
+                                              : (item.active ? theme.success : theme.warning);
+                drawSquircleFilled(Rect{bx, by, badgeW, badgeH}, 11.0f, bBg);
+                drawText(item.badge, Rect{bx, by, badgeW, badgeH}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                         bFg, DWRITE_TEXT_ALIGNMENT_CENTER);
+
+                const float barY = by + badgeH + 6.0f;
+                const float pct = std::clamp(item.value / 100.0f, 0.0f, 1.0f);
+                drawSquircleFilled(Rect{bx, barY, badgeW, 4.0f}, 2.0f, theme.sliderTrackBg);
+                if (pct > 0.01f) {
+                    drawSquircleFilled(Rect{bx, barY, badgeW * pct, 4.0f}, 2.0f, bFg);
+                }
+
+                const float tx = ib.right() + 10.0f;
+                const float maxTextW = std::max(60.0f, bx - tx - 10.0f);
+                drawText(item.title, Rect{tx, r.y + 7.0f, maxTextW, 20.0f},
+                         12.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{tx, r.y + 27.0f, maxTextW, 18.0f},
+                         10.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+                break;
+            }
+            case LayoutItemKind::InboxMessageRow: {
+                const Color bg = item.active
+                                     ? theme.accentSolid.withAlpha(theme.mode == ThemeMode::Light ? 0.07f : 0.14f)
+                                     : theme.tileOffBg;
+                drawSquircleFilled(r, item.radius, bg);
+                drawSquircleStroke(r, item.radius, item.active ? theme.accentBorder : theme.tileOffBorder,
+                                   item.active ? 1.2f : 1.0f);
+                if (item.active) {
+                    ComPtr<ID2D1SolidColorBrush> dotBrush;
+                    if (SUCCEEDED(dc_->CreateSolidColorBrush(toD2D(theme.accentSolid), &dotBrush))) {
+                        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(r.x + 12.0f, r.y + r.h * 0.5f), 3.5f, 3.5f),
+                                         dotBrush.Get());
+                    }
+                }
+                const Rect ib{r.x + 22.0f, r.y + (r.h - 38.0f) * 0.5f, 38.0f, 38.0f};
+                drawSquircleFilled(ib, 11.0f, item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+                drawIcon(item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f,
+                         item.active ? theme.accentSolid : theme.inkSecondary);
+
+                const float rightReserve = item.widgetId.empty() ? 86.0f : (item.active ? 160.0f : 120.0f);
+                const float tx = ib.right() + 12.0f;
+                const float maxTextW = std::max(100.0f, r.right() - rightReserve - tx);
+                drawText(item.title, Rect{tx, r.y + 8.0f, maxTextW, 20.0f},
+                         13.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                drawText(item.subtitle, Rect{tx, r.y + 28.0f, maxTextW, 18.0f},
+                         11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+                if (!item.valueText.empty()) {
+                    drawText(item.valueText, Rect{tx, r.y + 46.0f, maxTextW, 16.0f},
+                             10.0f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
+                }
+                if (!item.badge.empty()) {
+                    const float bw = 56.0f;
+                    const float bh = 22.0f;
+                    const float bx = r.right() - (item.widgetId.empty() ? 14.0f : (item.active ? 92.0f : 52.0f)) - bw;
+                    const float by = r.y + (r.h - bh) * 0.5f;
+                    drawSquircleFilled(Rect{bx, by, bw, bh}, 11.0f,
+                                       item.active ? theme.accentSoftBg : theme.cardElevatedBg);
+                    drawText(item.badge, Rect{bx, by, bw, bh}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                             item.active ? theme.accentSolid : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                }
+                break;
+            }
         }
     };
 

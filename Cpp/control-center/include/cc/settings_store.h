@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cc/integrations_model.h"
 #include "cc/json.h"
 #include "cc/widget_catalog.h"
 
@@ -66,6 +67,27 @@ struct IslandSettings {
     // Desktop Widgets (Phase 2)
     bool widgetSystemEnabled = true;
     std::vector<DesktopWidgetItem> desktopWidgets{};
+
+    // Integrations, Notifications & Mailbox (Phase 4)
+    bool notificationsEnabled = true;
+    bool pauseNotifications = false;
+    bool notificationClickOpenApp = true;
+    bool notificationHistoryEnabled = true;
+    int notificationHistoryDays = 7; // 1..30
+    bool notificationWhitelistEnabled = false;
+    bool notificationBlacklistEnabled = false;
+    std::vector<std::string> notificationAllowedApps{"QQNT", "QQ"};
+    std::vector<std::string> notificationBlockedApps{};
+    bool deviceRemindersEnabled = true;
+    bool systemStateHintsEnabled = true;
+
+    AiQuotaMonitorSettings aiQuotaMonitor{};
+    std::vector<AiQuotaSourceItem> aiQuotaSources{};
+    ReminderPluginConfig reminderPlugins{};
+    bool mailExtensionEnabled = true;
+    bool verificationCodeEnabled = true;
+    bool todoRemindersEnabled = true;
+    bool weatherAlertsEnabled = true;
 };
 
 class SettingsStore {

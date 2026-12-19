@@ -27,11 +27,15 @@ WinApp::WinApp()
               }
           },
           .onActionCommand = [this](std::string_view command) {
-              if (command == "reloadWidgets") {
+              if (command == "reloadWidgets" || command == "reloadState") {
                   ipc_.fetchState(state_.live, state_.store);
                   return;
               }
-              ipc_.sendCommand(command, JsonValue(nullptr));
+              const auto resp = ipc_.sendCommand(command, JsonValue(nullptr));
+              if (resp.success && (command == "historyMarkAllRead" || command == "hydrationRecord" ||
+                                   command == "notificationRecheck" || command == "aiQuotaRefresh")) {
+                  applyStateSnapshot(resp.payload, state_.live, state_.store);
+              }
           },
           .onWidgetCommand = [this](std::string_view command, const JsonValue& payload) {
               const auto resp = ipc_.sendCommand(command, payload);
@@ -39,6 +43,12 @@ WinApp::WinApp()
                   if (const auto* widgets = resp.payload.find("desktopWidgets"); widgets && widgets->isArray()) {
                       applyStateSnapshot(resp.payload, state_.live, state_.store);
                   }
+              }
+          },
+          .onExtensionCommand = [this](std::string_view command, const JsonValue& payload) {
+              const auto resp = ipc_.sendCommand(command, payload);
+              if (resp.success) {
+                  applyStateSnapshot(resp.payload, state_.live, state_.store);
               }
           },
       }) {}

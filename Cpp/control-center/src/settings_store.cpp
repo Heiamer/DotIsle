@@ -88,6 +88,23 @@ void SettingsStore::clampSettings() {
     for (auto& w : settings_.desktopWidgets) {
         w.clamp();
     }
+
+    // Phase 4: Integrations, Notifications & Mailbox clamping
+    settings_.notificationHistoryDays = std::clamp(settings_.notificationHistoryDays, 1, 30);
+    settings_.aiQuotaMonitor.clamp();
+    settings_.reminderPlugins.clamp();
+    auto cleanAppList = [](std::vector<std::string>& apps) {
+        std::vector<std::string> out;
+        out.reserve(apps.size());
+        for (const auto& app : apps) {
+            if (app.empty() || containsFilterApp(out, app)) continue;
+            out.push_back(app);
+            if (out.size() >= 32) break;
+        }
+        apps = std::move(out);
+    };
+    cleanAppList(settings_.notificationAllowedApps);
+    cleanAppList(settings_.notificationBlockedApps);
 }
 
 void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
@@ -161,6 +178,52 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
             settings_.desktopWidgets.push_back(DesktopWidgetItem::fromJson(entry, darkDefault));
         }
     }
+
+    // Phase 4: Integrations, Notifications & Mailbox
+    settings_.notificationsEnabled = readBool(raw_, "NotificationsEnabled", settings_.notificationsEnabled);
+    settings_.pauseNotifications = readBool(raw_, "PauseNotifications", settings_.pauseNotifications);
+    settings_.notificationClickOpenApp = readBool(raw_, "NotificationClickOpenApp", settings_.notificationClickOpenApp);
+    settings_.notificationHistoryEnabled = readBool(raw_, "NotificationHistoryEnabled", settings_.notificationHistoryEnabled);
+    settings_.notificationHistoryDays = readInt(raw_, "NotificationHistoryDays", settings_.notificationHistoryDays);
+    settings_.notificationWhitelistEnabled = readBool(raw_, "NotificationWhitelistEnabled", settings_.notificationWhitelistEnabled);
+    settings_.notificationBlacklistEnabled = readBool(raw_, "NotificationBlacklistEnabled", settings_.notificationBlacklistEnabled);
+    if (const auto* allowed = obj.find("NotificationAllowedApps"); allowed && allowed->isArray()) {
+        settings_.notificationAllowedApps.clear();
+        for (const auto& entry : allowed->asArray()) {
+            if (entry.isString() && !entry.asString().empty()) {
+                settings_.notificationAllowedApps.push_back(entry.asString());
+            }
+        }
+    }
+    if (const auto* blocked = obj.find("NotificationBlockedApps"); blocked && blocked->isArray()) {
+        settings_.notificationBlockedApps.clear();
+        for (const auto& entry : blocked->asArray()) {
+            if (entry.isString() && !entry.asString().empty()) {
+                settings_.notificationBlockedApps.push_back(entry.asString());
+            }
+        }
+    }
+    settings_.deviceRemindersEnabled = readBool(raw_, "DeviceRemindersEnabled", settings_.deviceRemindersEnabled);
+    settings_.systemStateHintsEnabled = readBool(raw_, "SystemStateHintsEnabled", settings_.systemStateHintsEnabled);
+
+    if (const auto* quota = raw_.find("AiQuotaMonitor"); quota && quota->isObject()) {
+        settings_.aiQuotaMonitor = AiQuotaMonitorSettings::fromJson(*quota, settings_.aiQuotaMonitor);
+    }
+    if (const auto* qSources = obj.find("AiQuotaSources"); qSources && qSources->isArray()) {
+        settings_.aiQuotaSources.clear();
+        for (const auto& entry : qSources->asArray()) {
+            if (entry.isObject()) {
+                settings_.aiQuotaSources.push_back(AiQuotaSourceItem::fromJson(entry));
+            }
+        }
+    }
+    if (const auto* rem = raw_.find("ReminderPlugins"); rem && rem->isObject()) {
+        settings_.reminderPlugins = ReminderPluginConfig::fromJson(*rem, settings_.reminderPlugins);
+    }
+    settings_.mailExtensionEnabled = readBool(raw_, "MailExtensionEnabled", settings_.mailExtensionEnabled);
+    settings_.verificationCodeEnabled = readBool(raw_, "VerificationCodeEnabled", settings_.verificationCodeEnabled);
+    settings_.todoRemindersEnabled = readBool(raw_, "TodoRemindersEnabled", settings_.todoRemindersEnabled);
+    settings_.weatherAlertsEnabled = readBool(raw_, "WeatherAlertsEnabled", settings_.weatherAlertsEnabled);
 
     clampSettings();
 }
@@ -247,6 +310,75 @@ void SettingsStore::syncToRaw() {
         widgetsArr.push_back(w.toJson());
     }
     raw_.set("DesktopWidgets", JsonValue(std::move(widgetsArr)));
+
+    // Phase 4: Integrations, Notifications & Mailbox (preserving unknown nested keys)
+    raw_.set("NotificationsEnabled", settings_.notificationsEnabled);
+    raw_.set("PauseNotifications", settings_.pauseNotifications);
+    raw_.set("NotificationClickOpenApp", settings_.notificationClickOpenApp);
+    raw_.set("NotificationHistoryEnabled", settings_.notificationHistoryEnabled);
+    raw_.set("NotificationHistoryDays", settings_.notificationHistoryDays);
+    raw_.set("NotificationWhitelistEnabled", settings_.notificationWhitelistEnabled);
+    raw_.set("NotificationBlacklistEnabled", settings_.notificationBlacklistEnabled);
+    {
+        JsonArray allowedArr;
+        allowedArr.reserve(settings_.notificationAllowedApps.size());
+        for (const auto& app : settings_.notificationAllowedApps) {
+            allowedArr.push_back(JsonValue(app));
+        }
+        raw_.set("NotificationAllowedApps", JsonValue(std::move(allowedArr)));
+    }
+    {
+        JsonArray blockedArr;
+        blockedArr.reserve(settings_.notificationBlockedApps.size());
+        for (const auto& app : settings_.notificationBlockedApps) {
+            blockedArr.push_back(JsonValue(app));
+        }
+        raw_.set("NotificationBlockedApps", JsonValue(std::move(blockedArr)));
+    }
+    raw_.set("DeviceRemindersEnabled", settings_.deviceRemindersEnabled);
+    raw_.set("SystemStateHintsEnabled", settings_.systemStateHintsEnabled);
+
+    {
+        JsonValue quotaObj = JsonValue::object();
+        if (const auto* existing = raw_.find("AiQuotaMonitor"); existing && existing->isObject()) {
+            quotaObj = *existing;
+        }
+        const JsonValue fresh = settings_.aiQuotaMonitor.toJson();
+        for (const auto& [k, v] : fresh.asObject()) {
+            quotaObj.set(k, v);
+        }
+        raw_.set("AiQuotaMonitor", std::move(quotaObj));
+    }
+    {
+        JsonArray sourcesArr;
+        sourcesArr.reserve(settings_.aiQuotaSources.size());
+        for (const auto& src : settings_.aiQuotaSources) {
+            sourcesArr.push_back(src.toJson());
+        }
+        raw_.set("AiQuotaSources", JsonValue(std::move(sourcesArr)));
+    }
+    {
+        JsonValue remObj = JsonValue::object();
+        if (const auto* existing = raw_.find("ReminderPlugins"); existing && existing->isObject()) {
+            remObj = *existing;
+        }
+        const JsonValue fresh = settings_.reminderPlugins.toJson();
+        for (const auto& [sectionKey, sectionVal] : fresh.asObject()) {
+            JsonValue mergedSection = JsonValue::object();
+            if (const auto* exSec = remObj.find(sectionKey); exSec && exSec->isObject()) {
+                mergedSection = *exSec;
+            }
+            for (const auto& [k, v] : sectionVal.asObject()) {
+                mergedSection.set(k, v);
+            }
+            remObj.set(sectionKey, std::move(mergedSection));
+        }
+        raw_.set("ReminderPlugins", std::move(remObj));
+    }
+    raw_.set("MailExtensionEnabled", settings_.mailExtensionEnabled);
+    raw_.set("VerificationCodeEnabled", settings_.verificationCodeEnabled);
+    raw_.set("TodoRemindersEnabled", settings_.todoRemindersEnabled);
+    raw_.set("WeatherAlertsEnabled", settings_.weatherAlertsEnabled);
 }
 
 std::string SettingsStore::toJsonString(bool pretty) {

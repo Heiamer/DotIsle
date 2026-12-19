@@ -3,6 +3,7 @@
 #include <winrt/Windows.UI.ViewManagement.h>
 #include "text_scale.h"
 #include "accessible_palette.h"
+#include "tokens60.h"
 #include <bcrypt.h>
 #include <dwmapi.h>
 #include <algorithm>
@@ -76,7 +77,7 @@ void applyConsentDialogScale(HWND hwnd, ConsentDialogState* state, const RECT* s
     const float ts = clampTextScale(state->textScale);
 
     LOGFONTW lf{};
-    lf.lfHeight = -static_cast<LONG>(std::lround(13.f * dpi * ts));
+    lf.lfHeight = -static_cast<LONG>(std::lround(dotisle::tokens60::clampFontSize(13.f) * dpi * ts));
     lf.lfWeight = FW_NORMAL;
     lf.lfCharSet = DEFAULT_CHARSET;
     lf.lfQuality = CLEARTYPE_QUALITY;

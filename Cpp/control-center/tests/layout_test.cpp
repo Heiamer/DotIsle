@@ -206,8 +206,80 @@ int main() {
         CC_CHECK(!rectsOverlap(nMat->rect, nTypo->rect));
     }
 
-    // 6. Phase 4-5 placeholder pages render structured roadmap cards
-    for (PageId page : {PageId::Integrations, PageId::System}) {
+    // 6. Phase 4 (Integrations, Notifications & Mailbox) wide + narrow Bento layout
+    {
+        ControlCenterState st{};
+        st.activePage = PageId::Integrations;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 1660.0f;
+        st.live.unreadNotificationCount = 2;
+        st.live.notificationHistory = {
+            NotificationHistoryItem{
+                .id = "m1", .kind = "notice", .appId = "", .sourceId = "", .appName = "Feishu",
+                .title = "评审会议", .body = "15:00 开始", .date = "2026-12-18", .clock = "14:55",
+                .todoId = "", .unread = true},
+            NotificationHistoryItem{
+                .id = "m2", .kind = "todo", .appId = "", .sourceId = "", .appName = "DotIsle",
+                .title = "版本发布", .body = "检查测试结果", .date = "2026-12-18", .clock = "13:20",
+                .todoId = "", .unread = false},
+        };
+        st.live.aiQuotaReadings = {
+            AiQuotaReading{
+                .id = "q1", .provider = "codex", .name = "Codex",
+                .plan = "Pro", .status = "ok", .percent = 80, .detail = "5h 80%", .needsAuth = false},
+        };
+
+        const auto wideTree = computeLayout(st, theme);
+        CC_CHECK(wideTree.twoColumnBento);
+
+        // Sidebar "P4" badge removed on nav_integrations, "P5" remains on nav_system
+        const auto* navInt = wideTree.findById("nav_integrations");
+        const auto* navSys = wideTree.findById("nav_system");
+        CC_CHECK(navInt != nullptr && navInt->badge.empty());
+        CC_CHECK(navSys != nullptr && navSys->badge == "P5");
+
+        const auto* statNotif = wideTree.findById("stat_int_notif");
+        const auto* statInbox = wideTree.findById("stat_int_inbox");
+        const auto* statQuota = wideTree.findById("stat_int_quota");
+        const auto* cardNotif = wideTree.findById("card_notif_rules");
+        const auto* cardQuota = wideTree.findById("card_ai_quota");
+        const auto* cardRem = wideTree.findById("card_reminders_ext");
+        const auto* cardInbox = wideTree.findById("card_mailbox_inbox");
+        const auto* row1 = wideTree.findById("inbox_row_m1");
+        const auto* row2 = wideTree.findById("inbox_row_m2");
+        CC_CHECK(statNotif && statInbox && statQuota);
+        CC_CHECK(cardNotif && cardQuota && cardRem && cardInbox);
+        CC_CHECK(row1 && row2);
+
+        CC_CHECK(!rectsOverlap(statNotif->rect, statInbox->rect));
+        CC_CHECK(!rectsOverlap(statInbox->rect, statQuota->rect));
+        CC_CHECK(cardQuota->rect.x >= cardNotif->rect.right() + 14.0f);
+        CC_CHECK(!rectsOverlap(cardNotif->rect, cardQuota->rect));
+        CC_CHECK(cardRem->rect.y >= cardQuota->rect.bottom() + 14.0f);
+        CC_CHECK(!rectsOverlap(cardQuota->rect, cardRem->rect));
+        CC_CHECK(cardInbox->rect.y >= std::max(cardNotif->rect.bottom(), cardRem->rect.bottom()) + 14.0f);
+        CC_CHECK(!rectsOverlap(row1->rect, row2->rect));
+
+        // Narrow viewport (< 840px) collapses cleanly to 1 column with zero overlap
+        st.viewportWidth = 760.0f;
+        st.viewportHeight = 680.0f;
+        const auto narrowTree = computeLayout(st, theme);
+        CC_CHECK(!narrowTree.twoColumnBento);
+        const auto* nNotif = narrowTree.findById("card_notif_rules");
+        const auto* nQuota = narrowTree.findById("card_ai_quota");
+        const auto* nRem = narrowTree.findById("card_reminders_ext");
+        const auto* nInbox = narrowTree.findById("card_mailbox_inbox");
+        CC_CHECK(nNotif && nQuota && nRem && nInbox);
+        CC_CHECK(nQuota->rect.y >= nNotif->rect.bottom() + 12.0f);
+        CC_CHECK(nRem->rect.y >= nQuota->rect.bottom() + 12.0f);
+        CC_CHECK(nInbox->rect.y >= nRem->rect.bottom() + 12.0f);
+        CC_CHECK(!rectsOverlap(nNotif->rect, nQuota->rect));
+        CC_CHECK(!rectsOverlap(nQuota->rect, nRem->rect));
+        CC_CHECK(!rectsOverlap(nRem->rect, nInbox->rect));
+    }
+
+    // 7. Phase 5 placeholder page renders structured roadmap cards
+    for (PageId page : {PageId::System}) {
         ControlCenterState st{};
         st.activePage = page;
         const auto tree = computeLayout(st, theme);

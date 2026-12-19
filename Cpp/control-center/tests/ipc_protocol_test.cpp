@@ -137,6 +137,128 @@ int main() {
     auto resetParsed = parseJson(resetReq);
     CC_CHECK(resetParsed && resetParsed->find("command")->asString() == "resetSettingsColors");
 
+    // 6. Phase 4 IPC command encoders
+    {
+        const auto markReq = encodeHistoryMarkReadRequest("n-101");
+        auto parsed = parseJson(markReq);
+        CC_CHECK(parsed.has_value());
+        CC_CHECK(parsed->find("command")->asString() == "historyMarkRead");
+        CC_CHECK(parsed->find("value")->find("id")->asString() == "n-101");
+
+        const auto markAllReq = encodeHistoryMarkAllReadRequest();
+        parsed = parseJson(markAllReq);
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "historyMarkAllRead");
+
+        const auto dismissReq = encodeHistoryDismissRequest("n-102");
+        parsed = parseJson(dismissReq);
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "historyDismiss");
+        CC_CHECK(parsed->find("value")->find("id")->asString() == "n-102");
+
+        const auto clearReq = encodeHistoryClearRequest();
+        parsed = parseJson(clearReq);
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "historyClear");
+
+        const auto extReq = encodeExtensionSetEnabledRequest("mail", true);
+        parsed = parseJson(extReq);
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "extensionSetEnabled");
+        CC_CHECK(parsed->find("value")->find("id")->asString() == "mail");
+        CC_CHECK(parsed->find("value")->find("enabled")->asBool() == true);
+
+        JsonValue remFields = JsonValue::object();
+        remFields.set("enabled", JsonValue(true));
+        remFields.set("minutes", JsonValue(45.0));
+        const auto remReq = encodeReminderPluginConfigureRequest("hydration", remFields);
+        parsed = parseJson(remReq);
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "reminderPluginConfigure");
+        CC_CHECK(parsed->find("value")->find("id")->asString() == "hydration");
+        CC_CHECK(parsed->find("value")->find("minutes")->asNumber() == 45.0);
+
+        const auto hydReq = encodeHydrationRecordRequest();
+        parsed = parseJson(hydReq);
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "hydrationRecord");
+
+        AiQuotaMonitorSettings qCfg{};
+        qCfg.enabled = true;
+        qCfg.fiveHourThreshold = 20;
+        qCfg.weeklyThreshold = 15;
+        qCfg.relayCurrency = "CNY";
+        const auto qCfgReq = encodeAiQuotaConfigureRequest(qCfg);
+        parsed = parseJson(qCfgReq);
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiQuotaConfigure");
+        CC_CHECK(parsed->find("value")->find("fiveHour")->asNumber() == 20.0);
+        CC_CHECK(parsed->find("value")->find("relayCurrency")->asString() == "CNY");
+
+        const auto qRefReq = encodeAiQuotaRefreshRequest();
+        parsed = parseJson(qRefReq);
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiQuotaRefresh");
+    }
+
+    // 7. Phase 4 state snapshot parsing (notifications, inbox, hydration, aiQuota)
+    {
+        const std::string p4Snap = R"json({
+            "notificationState": {
+                "listening": true,
+                "access": "granted",
+                "message": "通知监听已连接"
+            },
+            "unreadNotificationCount": 2,
+            "notificationHistory": [
+                {
+                    "id": "msg-1",
+                    "kind": "notice",
+                    "appName": "Feishu",
+                    "title": "设计评审提醒",
+                    "body": "15:00 ColorOS 17 评审",
+                    "clock": "14:52",
+                    "unread": true
+                },
+                {
+                    "id": "msg-2",
+                    "kind": "todo",
+                    "appName": "DotIsle",
+                    "title": "提交代码",
+                    "body": "完成 Phase 4 测试",
+                    "clock": "13:10",
+                    "unread": false
+                }
+            ],
+            "hydrationToday": {
+                "drankMl": 1250,
+                "goalMl": 2000,
+                "servingMl": 250
+            },
+            "aiQuota": {
+                "enabled": true,
+                "items": [
+                    {
+                        "id": "codex-local",
+                        "provider": "codex",
+                        "name": "Codex",
+                        "plan": "Pro",
+                        "detail": "5小时余量 82%",
+                        "percent": 82,
+                        "needsAuth": false
+                    }
+                ]
+            }
+        })json";
+
+        auto snapVal = parseJson(p4Snap);
+        CC_CHECK(snapVal.has_value());
+        IslandLiveSnapshot live{};
+        SettingsStore store{};
+        applyStateSnapshot(*snapVal, live, store);
+        CC_CHECK(live.notificationListening);
+        CC_CHECK(live.notificationAccess == "granted");
+        CC_CHECK(live.unreadNotificationCount == 2);
+        CC_CHECK(live.notificationHistory.size() == 2);
+        CC_CHECK(live.notificationHistory[0].id == "msg-1");
+        CC_CHECK(live.notificationHistory[0].unread);
+        CC_CHECK(live.hydrationDrankMl == 1250);
+        CC_CHECK(live.aiQuotaReadings.size() == 1);
+        CC_CHECK(live.aiQuotaReadings[0].percent == 82);
+    }
+
     std::cout << "ipc_protocol_test PASSED\n";
     return 0;
 }

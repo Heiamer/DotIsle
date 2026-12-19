@@ -412,6 +412,86 @@ IconDefinition buildIcon(IconId id) {
                 Z(true, 0.0f),
             };
             break;
+
+        case IconId::Bell:
+            // Minimal geometric notification bell
+            def.commands = {
+                M(6.2f, 15.8f, false, 1.85f),
+                L(6.2f, 10.6f, false, 1.85f),
+                C(6.2f, 7.1f, 8.8f, 4.6f, 12.0f, 4.6f, false, 1.85f),
+                C(15.2f, 4.6f, 17.8f, 7.1f, 17.8f, 10.6f, false, 1.85f),
+                L(17.8f, 15.8f, false, 1.85f),
+                L(19.6f, 17.6f, false, 1.85f),
+                L(4.4f, 17.6f, false, 1.85f),
+                Z(false, 1.85f),
+                M(9.8f, 19.6f, false, 1.85f),
+                C(10.4f, 20.5f, 13.6f, 20.5f, 14.2f, 19.6f, false, 1.85f),
+            };
+            break;
+
+        case IconId::BellOff:
+            // Muted bell with diagonal slash (Do Not Disturb)
+            def.commands = {
+                M(6.5f, 15.8f, false, 1.8f),
+                L(6.5f, 10.6f, false, 1.8f),
+                C(6.5f, 7.2f, 8.9f, 4.8f, 12.0f, 4.8f, false, 1.8f),
+                C(15.1f, 4.8f, 17.5f, 7.2f, 17.5f, 10.6f, false, 1.8f),
+                L(17.5f, 14.0f, false, 1.8f),
+                M(4.6f, 17.6f, false, 1.8f), L(16.6f, 17.6f, false, 1.8f),
+                M(4.0f, 4.2f, false, 1.9f), L(20.0f, 20.2f, false, 1.9f),
+            };
+            break;
+
+        case IconId::Mail:
+            // Crisp rounded envelope
+            def.commands = {
+                RRect(3.2f, 5.4f, 17.6f, 13.2f, 2.8f, false, 1.85f),
+                M(4.2f, 7.0f, false, 1.8f),
+                L(12.0f, 12.8f, false, 1.8f),
+                L(19.8f, 7.0f, false, 1.8f),
+            };
+            break;
+
+        case IconId::Shield:
+            // Geometric privacy / encryption shield
+            def.commands = {
+                M(12.0f, 3.4f, false, 1.85f),
+                L(19.0f, 6.2f, false, 1.85f),
+                L(19.0f, 11.8f, false, 1.85f),
+                C(19.0f, 16.0f, 16.0f, 19.2f, 12.0f, 20.8f, false, 1.85f),
+                C(8.0f, 19.2f, 5.0f, 16.0f, 5.0f, 11.8f, false, 1.85f),
+                L(5.0f, 6.2f, false, 1.85f),
+                Z(false, 1.85f),
+                M(9.2f, 12.1f, false, 1.8f),
+                L(11.2f, 14.0f, false, 1.8f),
+                L(15.2f, 9.8f, false, 1.8f),
+            };
+            break;
+
+        case IconId::Inbox:
+            // Geometric mailbox tray with center dip
+            def.commands = {
+                RRect(3.4f, 4.2f, 17.2f, 15.6f, 3.0f, false, 1.85f),
+                M(3.6f, 13.2f, false, 1.8f),
+                L(8.6f, 13.2f, false, 1.8f),
+                L(10.0f, 15.4f, false, 1.8f),
+                L(14.0f, 15.4f, false, 1.8f),
+                L(15.4f, 13.2f, false, 1.8f),
+                L(20.4f, 13.2f, false, 1.8f),
+            };
+            break;
+
+        case IconId::SparkGauge:
+            // Semi-circular quota gauge with needle + center dot
+            def.commands = {
+                M(4.2f, 16.8f, false, 1.85f),
+                C(3.4f, 11.2f, 7.0f, 6.0f, 12.0f, 6.0f, false, 1.85f),
+                C(17.0f, 6.0f, 20.6f, 11.2f, 19.8f, 16.8f, false, 1.85f),
+                M(12.0f, 15.2f, false, 1.9f),
+                L(15.8f, 10.6f, false, 1.9f),
+                Circ(12.0f, 15.6f, 1.9f, true, 0.0f),
+            };
+            break;
     }
     return def;
 }
@@ -419,7 +499,7 @@ IconDefinition buildIcon(IconId id) {
 } // namespace
 
 const IconDefinition& getIcon(IconId id) {
-    static const std::array<IconDefinition, 36> kIcons = {
+    static const std::array<IconDefinition, 42> kIcons = {
         buildIcon(IconId::BrandMark),
         buildIcon(IconId::Overview),
         buildIcon(IconId::Island),
@@ -456,6 +536,12 @@ const IconDefinition& getIcon(IconId id) {
         buildIcon(IconId::Layers),
         buildIcon(IconId::TypeFont),
         buildIcon(IconId::Contrast),
+        buildIcon(IconId::Bell),
+        buildIcon(IconId::BellOff),
+        buildIcon(IconId::Mail),
+        buildIcon(IconId::Shield),
+        buildIcon(IconId::Inbox),
+        buildIcon(IconId::SparkGauge),
     };
     return kIcons[static_cast<std::size_t>(id)];
 }

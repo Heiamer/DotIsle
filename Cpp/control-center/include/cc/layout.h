@@ -49,6 +49,8 @@ enum class LayoutItemKind {
     ColorSwatch,
     FontOptionCard,
     TypographyPreviewCard,
+    QuotaSourceRow,
+    InboxMessageRow,
 };
 
 struct LayoutItem {
