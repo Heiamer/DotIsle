@@ -128,6 +128,7 @@ COMMANDS: dict[str, tuple[str, ...]] = {
         "overviewWidgetSet",
         "overviewWidgetRemove",
     ),
+    "shelf": ("shelfAdd", "shelfRemove", "shelfClear", "shelfSetMode"),
     "updates": (
         "updateChannel",
         "updateSource",

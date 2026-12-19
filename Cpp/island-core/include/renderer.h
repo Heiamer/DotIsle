@@ -66,6 +66,8 @@ struct Frame {
     int pagerIndex = 0, pagerTotal = 0;
     float pagerDotsAlpha = 0.f;
     bool edgePeekHovered = false;
+    bool shelfDragHover = false;
+    int shelfHoverChip = -1;
     bool focusVisible = false;
     Box focusRect{};
     float focusRadius = 10.f;

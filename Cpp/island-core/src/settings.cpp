@@ -297,7 +297,16 @@ bool Settings::send(std::wstring command, std::wstring id, double revision) {
     if (!inputReady) return false;
     std::scoped_lock lock(queueLock);
     if (inputs.size() >= 64) return false;
-    inputs.push_back({std::move(command), std::move(id), revision});
+    inputs.push_back({std::move(command), std::move(id), revision, {}});
+    SetEvent(inputReady.get());
+    return true;
+}
+
+bool Settings::sendPaths(std::wstring command, std::vector<std::wstring> paths, std::wstring id, double revision) {
+    if (!inputReady) return false;
+    std::scoped_lock lock(queueLock);
+    if (inputs.size() >= 64) return false;
+    inputs.push_back({std::move(command), std::move(id), revision, std::move(paths)});
     SetEvent(inputReady.get());
     return true;
 }

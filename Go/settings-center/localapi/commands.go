@@ -11,6 +11,7 @@ var featureCommands = map[string][]string{
 	"settings":      {"settings", "settingsFocus", "settingsNotifications", "update", "resetMotion", "resetAppearance", "resetSettingsColors", "toggleAutoStart"},
 	"extensions":    {"extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure", "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger", "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"},
 	"widgets":       {"widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "overviewWidgetSet", "overviewWidgetRemove"},
+	"shelf":         {"shelfAdd", "shelfRemove", "shelfClear", "shelfSetMode"},
 	"updates":       {"updateChannel", "updateSource", "updateCheck", "updateDownload", "updateCancel", "updateReview", "updateInstall"},
 }
 
