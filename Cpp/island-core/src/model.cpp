@@ -425,7 +425,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
         directory,
         [settings = &server]() {
             settings->send(L"refresh");
-            SetEvent(settings->wake.value);
+            SetEvent(settings->wake.get());
         },
         testPipe() ? environment(L"DOTISLE_TEST_UPDATE_ENDPOINT") : Text{},
         testPipe() ? environment(L"DOTISLE_TEST_UPDATE_PUBKEY") : Text{});
@@ -441,7 +441,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     const auto startupTick = GetTickCount64();
     resolveCenterFrontend(startupTick, true);
     resolveSettingsDark(startupTick, true);
-    telemetry.start(window, server.stop.value, server.telemetryReady.value, buildTelemetryConfig());
+    telemetry.start(window, server.stop.get(), server.telemetryReady.get(), buildTelemetryConfig());
     publish();
     refreshStateRevision();
     // 首次启动直接展示灵动岛，控制中心以 warm 模式驻留后台，不再强行弹出新手教程拦截用户
@@ -518,7 +518,7 @@ void Model::advancePractice(View step) {
     ++practice.index;
     practice.until = GetTickCount64() + 180000;
     publish(false);
-    SetEvent(server.wake.value);
+    SetEvent(server.wake.get());
 }
 
 void Model::stopPractice() {
@@ -531,7 +531,7 @@ void Model::stopPractice() {
     practice.steps.clear();
     practice.index = 0;
     publish(false);
-    SetEvent(server.wake.value);
+    SetEvent(server.wake.get());
 }
 
 void Model::refreshDisplays() {
@@ -546,7 +546,7 @@ void Model::refreshDisplays() {
         monitors.Append(item);
     }
     markStateChanged();
-    SetEvent(server.wake.value);
+    SetEvent(server.wake.get());
 }
 
 void Model::rememberPosition() {
@@ -1003,12 +1003,9 @@ void Model::showCenter(const Object& target) {
 }
 
 void Model::startCenter(bool warm) {
-    if (!child.value || WaitForSingleObject(child.value, 0) != WAIT_TIMEOUT) {
+    if (!child || WaitForSingleObject(child.get(), 0) != WAIT_TIMEOUT) {
         require(std::filesystem::is_regular_file(center), L"缺少 LyricIsland.Center.exe");
-        if (child.value) {
-            CloseHandle(child.value);
-            child.value = nullptr;
-        }
+        child.reset();
         STARTUPINFOW startup{sizeof(startup)};
         PROCESS_INFORMATION info{};
         auto command = L"\"" + center.wstring() + L"\"";
@@ -1019,7 +1016,7 @@ void Model::startCenter(bool warm) {
                                center.parent_path().c_str(), &startup, &info) != FALSE,
                 L"无法打开控制中心");
         CloseHandle(info.hThread);
-        child.value = info.hProcess;
+        child.reset(info.hProcess);
     }
 }
 
@@ -1146,7 +1143,7 @@ void Model::drainClipboardCaptured() {
     }
     if (recorded) {
         publish(false);
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
     }
 }
 
@@ -1725,7 +1722,7 @@ void Model::publish(bool animate) {
     if (!previous || *previous != next || animate) {
         server.activity.store(std::make_shared<Activity>(std::move(next)));
         PostMessageW(window, Settings::changed, animate, 0);
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
     }
 }
 
@@ -2340,7 +2337,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         else
             dispatch(field(action, L"command"), args, response);
         response.SetNamedValue(L"message", str(L"插件操作已提交"));
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"media") {
@@ -2369,7 +2366,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         }
         if (refreshed || command != L"apiDisplayStatus") {
             publish(false);
-            SetEvent(server.wake.value);
+            SetEvent(server.wake.get());
         }
         response.SetNamedValue(L"selectedComponent", str(selected));
         response.SetNamedValue(L"islandVisible", flag(server.visible.load()));
@@ -2378,14 +2375,14 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
     if (command == L"apiDisplayChoice") {
         extensions.chooseDisplay(value, response);
         response.SetNamedValue(L"message", str(L"已记录选项"));
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"pluginInstall" || command == L"pluginEnable" || command == L"pluginRemove") {
         extensions.change(command, value, response);
         telemetry.updateConfig(buildTelemetryConfig());
         publish(false);
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"overviewWidgetSet" && field(value, L"kind") == L"weather") {
@@ -2482,7 +2479,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         response.SetNamedValue(L"message", str(L"已清除通知历史"));
         publish(false);
         refreshStateRevision();
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"historyMarkRead") {
@@ -2494,7 +2491,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         response.SetNamedValue(L"unreadCount", num(notifications.unreadCount()));
         publish(false);
         refreshStateRevision();
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"historyMarkAllRead") {
@@ -2503,7 +2500,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         response.SetNamedValue(L"unreadCount", num(notifications.unreadCount()));
         publish(false);
         refreshStateRevision();
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"historyDismiss") {
@@ -2515,7 +2512,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         response.SetNamedValue(L"unreadCount", num(notifications.unreadCount()));
         publish(false);
         refreshStateRevision();
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"notificationRecheck") {
@@ -2526,7 +2523,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         }
         publish();
         response.SetNamedValue(L"notificationState", notifications.status());
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"foregroundInfo") {
@@ -2655,7 +2652,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         refreshWidgetSources();
         if (!repaint) {
             refreshStateRevision();
-            SetEvent(server.wake.value);
+            SetEvent(server.wake.get());
             return;
         }
     } else if (command == L"settings")
@@ -2680,7 +2677,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         if (error.starts_with(L"灵动岛渲染已暂停")) error.clear();
         if (window) PostMessageW(window, Settings::renderReset, 0, 0);
         response.SetNamedValue(L"retrying", flag(true));
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     } else if (command == L"dismissNotice") {
         noticeTimer.cancel();
@@ -2736,7 +2733,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             notifications.markRead(id);
             publish(false);
             refreshStateRevision();
-            SetEvent(server.wake.value);
+            SetEvent(server.wake.get());
         }
         require(!source.empty(), L"未找到可打开的来源应用");
         response.SetNamedValue(L"unreadCount", num(notifications.unreadCount()));
@@ -3253,7 +3250,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         throw L"当前原生版不支持该命令";
     publish(command != L"pageSeen" && command != L"settings");
     refreshStateRevision();
-    SetEvent(server.wake.value);
+    SetEvent(server.wake.get());
 }
 
 void Model::hotkey() {
@@ -3265,7 +3262,7 @@ void Model::hotkey() {
             enabled = true;
             if (practice.active) advancePractice(L"recover");
             publish(true);
-            SetEvent(server.wake.value);
+            SetEvent(server.wake.get());
         }
         if (wasEnabled || server.manual) {
             PostMessageW(window, WM_HOTKEY, 3, 0);
@@ -3287,7 +3284,7 @@ void Model::hotkey() {
         server.tier = 2;
         publish(true);
         PostMessageW(window, Settings::clipboardSummon, 0, 0);
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
     }
 }
 
@@ -3348,7 +3345,7 @@ void Model::input() {
                         if (isActiveNotice) activeNoticeHistoryId = std::move(recordedId);
                         publish(false);
                     }
-                    SetEvent(server.wake.value);
+                    SetEvent(server.wake.get());
                 }
             } else if (event.command == L"lock" || event.command == L"unlock") {
                 if (event.command == L"lock" && config.GetNamedBoolean(L"FocusPauseOnLock"))
@@ -3380,13 +3377,13 @@ void Model::input() {
                 renderFaultReason = event.id;
                 renderFaultCount = static_cast<unsigned>(event.revision);
                 error = L"灵动岛渲染已暂停：" + (event.id.empty() ? Text(L"连续渲染失败") : event.id);
-                SetEvent(server.wake.value);
+                SetEvent(server.wake.get());
             } else if (event.command == L"renderRecovered") {
                 renderFaulted = false;
                 renderFaultReason.clear();
                 renderFaultCount = 0;
                 if (error.starts_with(L"灵动岛渲染已暂停")) error.clear();
-                SetEvent(server.wake.value);
+                SetEvent(server.wake.get());
             } else if (event.command == L"dismissNotice") {
                 if (event.id == L"interacted") {
                     activeNoticeInteracted = true;
@@ -3462,7 +3459,7 @@ void Model::input() {
                 extensionFeedbackTimer.start(GetTickCount64(), 2600, timingConfig(),
                                              server.alertPaused.load(std::memory_order_acquire));
                 publish(false);
-                SetEvent(server.wake.value);
+                SetEvent(server.wake.get());
             } else if (event.command == L"islandCycle")
                 dispatch(event.command, num(event.revision), response);
             else if (event.command == L"stripExpand") {
@@ -3481,7 +3478,7 @@ void Model::input() {
                 enabled = true;
                 server.tier = 2;
                 publish(false);
-                SetEvent(server.wake.value);
+                SetEvent(server.wake.get());
             } else if (event.command == L"apiDisplayChoice") {
                 auto separator = event.id.rfind(L'/');
                 if (separator == Text::npos || separator == 0) continue;
@@ -3501,7 +3498,7 @@ void Model::input() {
                 extensionFeedbackTimer.start(GetTickCount64(), 2600, timingConfig(),
                                              server.alertPaused.load(std::memory_order_acquire));
                 publish(false);
-                SetEvent(server.wake.value);
+                SetEvent(server.wake.get());
             } else if (event.command == L"apiDisplayOpen") {
                 if (!testPipe()) {
                     auto link = extensions.displayLink(event.id);
@@ -3582,7 +3579,7 @@ void Model::tick() {
     }
     if (extensionsChanged || feedbackExpired) {
         publish(false);
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
     }
 
     bool allow = allowAlerts();
@@ -3755,7 +3752,7 @@ void Model::tick() {
     if (changed || minute || noticeExpired || (running && now - lastPaint >= 1000)) {
         lastPaint = now;
         publish(changed);
-        if (running || phase) SetEvent(server.wake.value);
+        if (running || phase) SetEvent(server.wake.get());
     }
     refreshStateRevision();
 }

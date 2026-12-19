@@ -1498,35 +1498,26 @@ struct Image {
 // ---------- 只读进程内存采样器 ----------
 
 struct ProcessHandle {
-    HANDLE h = nullptr;
+    UniqueHandle h;
     ProcessHandle() = default;
-    explicit ProcessHandle(HANDLE handle) : h(handle) {}
-    ~ProcessHandle() {
-        if (h) CloseHandle(h);
-    }
+    explicit ProcessHandle(HANDLE handle) noexcept : h(handle) {}
+    ~ProcessHandle() = default;
     ProcessHandle(const ProcessHandle&) = delete;
     ProcessHandle& operator=(const ProcessHandle&) = delete;
-    ProcessHandle(ProcessHandle&& o) noexcept : h(o.h) { o.h = nullptr; }
-    ProcessHandle& operator=(ProcessHandle&& o) noexcept {
-        if (this != &o) {
-            if (h) CloseHandle(h);
-            h = o.h;
-            o.h = nullptr;
-        }
-        return *this;
-    }
+    ProcessHandle(ProcessHandle&&) noexcept = default;
+    ProcessHandle& operator=(ProcessHandle&&) noexcept = default;
 
     bool alive() const {
         if (!h) return false;
         DWORD code = 0;
-        return GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+        return GetExitCodeProcess(h.get(), &code) && code == STILL_ACTIVE;
     }
 
     std::optional<std::vector<uint8_t>> read(uint64_t addr, size_t n) const {
         if (!h || n == 0 || n > 16u * 1024u * 1024u || !userPointer(addr, n) || !alive()) return std::nullopt;
         std::vector<uint8_t> data(n);
         SIZE_T actual = 0;
-        if (!ReadProcessMemory(h, reinterpret_cast<LPCVOID>(addr), data.data(), n, &actual) || actual != n) {
+        if (!ReadProcessMemory(h.get(), reinterpret_cast<LPCVOID>(addr), data.data(), n, &actual) || actual != n) {
             return std::nullopt;
         }
         return data;
