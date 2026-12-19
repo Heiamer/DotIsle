@@ -60,6 +60,7 @@ public:
     bool onPointerMove(float x, float y);
     bool onPointerDown(float x, float y);
     bool onPointerUp(float x, float y);
+    bool onPointerLeave();
     bool onWheel(float deltaY);
     bool onKeyDown(KeyCode key, bool reverse = false);
     bool onTextInput(std::string_view utf8);

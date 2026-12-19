@@ -406,7 +406,7 @@ int WinApp::run(HINSTANCE instance, int showCmd) {
     if (asyncWorker_) {
         asyncWorker_->requestPoll(true);
     }
-    SetTimer(hwnd_, 1, 1500, nullptr);
+    SetTimer(hwnd_, kPollTimerId, 1500, nullptr);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -437,9 +437,37 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_MOUSEMOVE: {
+        if (!trackingMouseLeave_) {
+            TRACKMOUSEEVENT tme{};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd_;
+            if (TrackMouseEvent(&tme)) {
+                trackingMouseLeave_ = true;
+            }
+        }
         const float x = static_cast<float>(GET_X_LPARAM(lParam)) * dipScale;
         const float y = static_cast<float>(GET_Y_LPARAM(lParam)) * dipScale;
         if (controller_->onPointerMove(x, y)) redraw();
+        return 0;
+    }
+    case WM_MOUSELEAVE: {
+        trackingMouseLeave_ = false;
+        if (state_.draggingSliderId.empty() && controller_->onPointerLeave()) {
+            redraw();
+        }
+        return 0;
+    }
+    case WM_CAPTURECHANGED: {
+        if (reinterpret_cast<HWND>(lParam) != hwnd_) {
+            const bool wasDraggingSlider = !state_.draggingSliderId.empty();
+            if ((!state_.pressedId.empty() || wasDraggingSlider) && controller_->onPointerLeave()) {
+                redraw();
+            }
+            if (wasDraggingSlider && asyncWorker_) {
+                asyncWorker_->flushAsync();
+            }
+        }
         return 0;
     }
     case WM_LBUTTONDOWN: {

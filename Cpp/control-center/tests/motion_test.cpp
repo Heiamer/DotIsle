@@ -248,6 +248,16 @@ void testControllerMotionLifecycleAndIdleConvergence() {
     CC_CHECK(ctrl.motionEngine().overscrollOffset() < -10.0f);
     CC_CHECK(ctrl.hasActiveAnimations());
 
+    // Pointer hover + down then pointer leave -> releases hover/press state and rebounds cleanly
+    CC_CHECK(ctrl.onPointerMove(nx, ny));
+    CC_CHECK(state.hoveredId == "nav_widgets");
+    CC_CHECK(ctrl.onPointerDown(nx, ny));
+    CC_CHECK(state.pressedId == "nav_widgets");
+    CC_CHECK(ctrl.onPointerLeave());
+    CC_CHECK(state.pressedId.empty());
+    CC_CHECK(state.hoveredId.empty());
+    CC_CHECK(ctrl.hasActiveAnimations());
+
     // Advance 3 seconds at 120Hz -> every single animation must converge cleanly to idle (0 CPU)
     for (int i = 0; i < 360; ++i) {
         ctrl.tickAnimations(1.0f / 120.0f);

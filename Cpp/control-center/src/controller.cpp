@@ -2337,6 +2337,29 @@ bool Controller::onPointerUp(float x, float y) {
     return true;
 }
 
+bool Controller::onPointerLeave() {
+    bool changed = false;
+    if (!state_.hoveredId.empty()) {
+        state_.hoveredId.clear();
+        changed = true;
+    }
+    if (!state_.pressedId.empty()) {
+        const std::string prevPressed = state_.pressedId;
+        state_.pressedId.clear();
+        motion_.onPointerUp(prevPressed);
+        changed = true;
+    }
+    if (!state_.draggingSliderId.empty()) {
+        state_.draggingSliderId.clear();
+        flushPendingDragEmissions(true);
+        changed = true;
+    }
+    if (changed) {
+        motion_.syncFromLayout(cachedLayout(), state_);
+    }
+    return changed;
+}
+
 bool Controller::onWheel(float deltaY) {
     const auto& tree = cachedLayout();
     const float prev = state_.scrollOffsetY;

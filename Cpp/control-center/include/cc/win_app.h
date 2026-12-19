@@ -43,6 +43,7 @@ private:
     float dpi_ = 96.0f;
     bool warmStart_ = false;
     bool animTimerActive_ = false;
+    bool trackingMouseLeave_ = false;
     UINT animIntervalMs_ = 8;
     std::chrono::steady_clock::time_point lastAnimTick_{};
     ControlCenterState state_{};
