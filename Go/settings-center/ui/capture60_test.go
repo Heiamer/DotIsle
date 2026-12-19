@@ -94,12 +94,10 @@ func TestShell60Captures(t *testing.T) {
 		}, want: []string{"双栏均衡", "宽幅歌词", "居中沉浸"}},
 		{name: "W-widgets-solid-dark", page: PageWidgets, width: WindowW60, height: WindowH60, setup: func(a *App) {
 			a.setWidgetLibraryValue("_material", "solidDark")
-		}, want: []string{"桌面组件库", "两档材质对比", "纯黑曜石"}},
+		}, want: []string{"桌面组件库", "全部 (42)", "纯黑曜石"}},
 		{name: "W-widgets-appfolder", page: PageWidgets, width: WindowW60, height: WindowH60, setup: func(a *App) {
 			a.setWidgetLibraryValue("_material", "solidLight")
 			a.widgetLibraryState().query = "appFolder"
-			a.contentH[PageWidgets] = 1600
-			a.Scroll[PageWidgets].Y = 380
 		}, want: []string{"应用文件夹", "添加到桌面"}},
 	}
 	manifest := []map[string]any{}

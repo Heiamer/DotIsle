@@ -452,6 +452,9 @@ func (a *App) navigate(page int) {
 	traceEvent("navigate -> %d", page)
 	if page != a.Page {
 		a.dismissPageDialogs60()
+		if page == PageWidgets && a.widgetLibrary != nil {
+			a.widgetLibrary.tabChosen = false
+		}
 	}
 	a.navigationOpen = false
 	a.cancelOverviewGesture()
