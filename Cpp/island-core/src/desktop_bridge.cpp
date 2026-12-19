@@ -6,6 +6,7 @@
 // - Rule 5: 6 大空间原型（Corner-Anchored / Perimeter-Framed / Split Hero + Micro-Grid / Equal-Slot Rings / Split-Art Media / Full-Bleed Clipped Fill）
 // - Rule 6: 零杂音微可视化（Squircle 60 刻度周长表盘 / 28° 缺口进度环 / 双裁切地平线波 / 行内面积 Sparkline / 比例范围条）
 #include "store.h"
+#include "single_pointer.h"
 #include <d2d1_1.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
@@ -2607,6 +2608,19 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             paintWidgetContent(d2d,rt.Get(),brush.Get(),tk,w,164.f,d,c);
             rt->SetTransform(D2D1::Matrix3x2F::Identity());
         } else paintWidgetContent(d2d, rt.Get(), brush.Get(), tk, w, h, d, c);
+        if (!wicOut) {
+            const auto menuBox = island::single_pointer::widgetMenuButtonBox(w, h);
+            if (!menuBox.empty()) {
+                const float cx = menuBox.left + menuBox.width * 0.5f;
+                const float cy = menuBox.top + menuBox.height * 0.5f;
+                brush->SetColor(D2D1::ColorF(c.pillBg, std::min(0.45f, c.pillBgAlpha + 0.14f)));
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 10.f, 10.f), brush.Get());
+                brush->SetColor(D2D1::ColorF(c.textSecondary, std::max(0.65f, c.textSecondaryAlpha)));
+                for (float dx : {-4.f, 0.f, 4.f}) {
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + dx, cy), 1.35f, 1.35f), brush.Get());
+                }
+            }
+        }
         rt->PopLayer();
     }
 
@@ -2692,6 +2706,7 @@ struct WidgetWindow {
     bool locked = false;
     Object timer{nullptr};
     bool dragging = false;
+    bool pressedMenuButton = false;
     std::vector<ExtensionButton> pluginButtons;
     Text pressedPluginButton, pressedPluginId;
     POINT dragStartCursor{};
@@ -2941,10 +2956,24 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     add(34,L"深色",widget.material==L"solidDark");
     add(35,L"完全不透明",widget.opacity>=.999f);
     add(36,L"锁定位置",widget.locked);
+    if (HMENU moveMenu = CreatePopupMenu()) {
+        const UINT moveFlags = MF_STRING | (widget.locked ? MF_GRAYED : MF_ENABLED);
+        AppendMenuW(moveMenu, moveFlags, 50, L"向上微调");
+        AppendMenuW(moveMenu, moveFlags, 51, L"向下微调");
+        AppendMenuW(moveMenu, moveFlags, 52, L"向左微调");
+        AppendMenuW(moveMenu, moveFlags, 53, L"向右微调");
+        AppendMenuW(moveMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(moveMenu, moveFlags, 54, L"贴齐左上角");
+        AppendMenuW(moveMenu, moveFlags, 55, L"贴齐右上角");
+        AppendMenuW(moveMenu, moveFlags, 56, L"贴齐左下角");
+        AppendMenuW(moveMenu, moveFlags, 57, L"贴齐右下角");
+        AppendMenuW(menu, MF_POPUP | (widget.locked ? MF_GRAYED : MF_ENABLED), reinterpret_cast<UINT_PTR>(moveMenu),
+            widget.locked ? L"移动位置（已锁定）" : L"移动位置");
+    }
     separator();
     add(37,L"管理小组件");
     add(38,L"删除小组件");
-    UINT choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,cursor.x,cursor.y,widget.hwnd,nullptr);
+    UINT choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_LEFTBUTTON|TPM_RIGHTBUTTON,cursor.x,cursor.y,widget.hwnd,nullptr);
     if (!choice) return;
     if (choice==40) return editBesideWidget(widget,primary,cursor);
     if (choice==41) return editBesideWidget(widget,{L"scale",L"缩放比例（%）",75,200,int(std::lround(widget.scale*100))},cursor);
@@ -3017,6 +3046,33 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     if (choice==35) value.SetNamedValue(L"opacity",num(1));
     if (choice==36) value.SetNamedValue(L"locked",flag(!widget.locked));
     if (choice==38) return sendWidgetCommand(L"widgetRemove",value);
+    if (choice>=50 && choice<=57) {
+        if (widget.locked) return;
+        const RECT area = availableSpace(widget.x, widget.y);
+        const island::single_pointer::WorkArea work{area.left, area.top, area.right, area.bottom};
+        const long width = std::lround(widget.w * widget.scale);
+        const long height = std::lround(widget.h * widget.scale);
+        const long step = std::max<long>(16, std::lround(island::single_pointer::kWidgetNudgeDp * widget.scale));
+        using Action = island::single_pointer::WidgetMoveAction;
+        Action action = Action::nudgeUp;
+        switch (choice) {
+        case 50: action = Action::nudgeUp; break;
+        case 51: action = Action::nudgeDown; break;
+        case 52: action = Action::nudgeLeft; break;
+        case 53: action = Action::nudgeRight; break;
+        case 54: action = Action::snapTopLeft; break;
+        case 55: action = Action::snapTopRight; break;
+        case 56: action = Action::snapBottomLeft; break;
+        case 57: action = Action::snapBottomRight; break;
+        default: break;
+        }
+        const auto next = island::single_pointer::computeWidgetMove(work, widget.x, widget.y, width, height, action, step);
+        widget.x = static_cast<int>(next.x);
+        widget.y = static_cast<int>(next.y);
+        if (widget.hwnd) SetWindowPos(widget.hwnd, HWND_BOTTOM, widget.x, widget.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        value.SetNamedValue(L"x", num(widget.x));
+        value.SetNamedValue(L"y", num(widget.y));
+    }
     if (choice>=300) {
         value.SetNamedValue(L"scale",num((choice-200)/100.));
         value.SetNamedValue(L"opacity",num(widget.opacity));
@@ -3063,6 +3119,12 @@ const ExtensionButton* widgetPluginHit(const WidgetWindow& widget, LPARAM positi
     return nullptr;
 }
 
+bool widgetMenuButtonHit(const WidgetWindow& widget, LPARAM position) {
+    const float x = GET_X_LPARAM(position) / widget.scale;
+    const float y = GET_Y_LPARAM(position) / widget.scale;
+    return island::single_pointer::widgetMenuButtonBox(static_cast<float>(widget.w), static_cast<float>(widget.h)).contains(x, y);
+}
+
 LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* self = reinterpret_cast<WidgetWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
@@ -3076,7 +3138,7 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_CAPTURECHANGED:
-        if (self) { self->dragging=false; self->pressedPluginButton.clear(); self->pressedPluginId.clear(); }
+        if (self) { self->dragging=false; self->pressedMenuButton=false; self->pressedPluginButton.clear(); self->pressedPluginId.clear(); }
         return 0;
     case WM_LBUTTONDOWN:
         if (self) if (auto button = widgetPluginHit(*self,lp)) {
@@ -3085,6 +3147,11 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 self->pressedPluginId = safeField(self->config,L"pluginId");
                 SetCapture(hwnd);
             }
+            return 0;
+        }
+        if (self && widgetMenuButtonHit(*self, lp)) {
+            self->pressedMenuButton = true;
+            SetCapture(hwnd);
             return 0;
         }
         if (self && !self->locked) {
@@ -3119,6 +3186,16 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     value.SetNamedValue(L"actionId",str(id));
                     sendWidgetCommand(L"pluginActionInvoke",value);
                 } catch (...) { MessageBeep(MB_ICONWARNING); }
+            }
+            return 0;
+        }
+        if (self && self->pressedMenuButton) {
+            self->pressedMenuButton = false;
+            ReleaseCapture();
+            if (widgetMenuButtonHit(*self, lp)) {
+                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ClientToScreen(hwnd, &pt);
+                try { showWidgetMenu(*self, pt); } catch (...) { MessageBeep(MB_ICONWARNING); }
             }
             return 0;
         }

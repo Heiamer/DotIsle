@@ -1,5 +1,7 @@
 // DotIsle 常驻模式全面自动化验收测试（严格对应 dotisle_persistent_mode_spec.md 第 9 章 12 条验收清单）
 #include "persistent.h"
+#define DOTISLE_SINGLE_POINTER_EMBEDDED_TEST
+#include "single_pointer_test.cpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -222,6 +224,8 @@ int main() {
         CHECK(fmtGib(16.44) == L"16.4G", "14. GiB one decimal down");
         CHECK(fmtGib(16.46) == L"16.5G", "14. GiB one decimal up");
     }
+
+    g_failures += runSinglePointerTests();
 
     if (g_failures == 0) {
         std::puts("[PASS] All 14 DotIsle persistent mode acceptance checks passed.");
