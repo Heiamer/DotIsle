@@ -49,8 +49,26 @@ int main() {
     CC_CHECK(custom->find("enabled") && custom->find("enabled")->asBool() == true);
     const auto* widgets = reloaded.raw().find("DesktopWidgets");
     CC_CHECK(widgets && widgets->isArray() && widgets->asArray().size() == 1);
+    CC_CHECK(reloaded.settings().desktopWidgets.size() == 1);
+    CC_CHECK(reloaded.settings().desktopWidgets[0].id == "w1");
+    CC_CHECK(reloaded.settings().desktopWidgets[0].kind == "clock");
+    CC_CHECK(reloaded.settings().widgetSystemEnabled == true);
     const auto* city = reloaded.raw().find("WeatherCity");
     CC_CHECK(city && city->isString() && city->asString() == "上海");
+
+    // Mutate widget properties and verify round-trip + unknown nested keys preserved
+    reloaded.settings().widgetSystemEnabled = false;
+    reloaded.settings().desktopWidgets[0].opacity = 0.72;
+    reloaded.settings().desktopWidgets[0].locked = true;
+    reloaded.settings().desktopWidgets[0].displayId = "DISPLAY2";
+    const auto jsonOut = reloaded.toJsonString(false);
+    SettingsStore round2;
+    CC_CHECK(round2.loadFromJson(jsonOut));
+    CC_CHECK(round2.settings().widgetSystemEnabled == false);
+    CC_CHECK(round2.settings().desktopWidgets.size() == 1);
+    CC_CHECK(round2.settings().desktopWidgets[0].locked == true);
+    CC_CHECK(round2.settings().desktopWidgets[0].displayId == "DISPLAY2");
+    CC_CHECK(round2.raw().find("WeatherCity")->asString() == "上海");
 
     // Verify out-of-range clamping
     store.settings().islandOpacity = 5;

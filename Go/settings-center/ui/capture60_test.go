@@ -111,7 +111,6 @@ func TestShell60Captures(t *testing.T) {
 			a.State["pendingPage"] = ""
 			a.State["settings"].(map[string]any)["SettingsTheme"] = map[bool]string{true: "Dark", false: "Light"}[tc.dark]
 			installFixture60(a, cover)
-			a.ensureIslandDraft60()
 			if tc.setup != nil {
 				tc.setup(a)
 			}

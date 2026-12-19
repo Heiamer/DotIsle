@@ -113,10 +113,6 @@ func (a *App) pickModuleDLL(id string) {
 // dialogViews renders whichever modal the page layer requested. Call from the root
 // after the page content so dialogs paint on top.
 func (a *App) dialogViews(c *ui.Context, w, h float32) {
-	if a.gestureTutorial != nil && a.gestureTutorial.mandatory {
-		a.gestureTutorialView(c, w, h)
-		return
-	}
 	if a.wechatWarning != nil {
 		a.wechatWarningView(c, w, h)
 		return
@@ -134,7 +130,6 @@ func (a *App) dialogViews(c *ui.Context, w, h float32) {
 		a.mailDialog(c)
 		return
 	}
-	a.maybePromptCity()
 	if a.cityPrompt != nil {
 		a.cityPromptView(c)
 		return
