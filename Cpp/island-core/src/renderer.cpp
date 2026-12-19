@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "display_link.h"
 #include "uia_focus.h"
 #include "accessible_palette.h"
 #include "handles.h"
@@ -1788,10 +1789,14 @@ struct Renderer::Resources {
                 }
             }
             const float width = std::max(1.f, w - titleX - 18.f);
-            drawCachedText(18, card.title, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, titleX, 8.f, std::max(1.f, w - titleX - (hasLink ? 122.f : 44.f)), 28.f,
+            const float linkW = hasLink ? std::min(148.f, std::max(58.f, (w - titleX - 56.f) * 0.45f)) : 0.f;
+            drawCachedText(18, card.title, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, titleX, 8.f,
+                std::max(1.f, w - titleX - (hasLink ? (linkW + 56.f) : 44.f)), 28.f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
             if (hasLink) {
-                drawCachedText(60, L"点击打开 ›", 11.f, DWRITE_FONT_WEIGHT_MEDIUM, w - 104.f, 10.f, 58.f, 22.f,
+                const auto hint = displayLinkHint(card.displayLink);
+                const std::wstring linkLabel = hint.empty() ? L"点击打开 ›" : (L"打开 " + hint + L" ›");
+                drawCachedText(60, linkLabel, 11.f, DWRITE_FONT_WEIGHT_MEDIUM, w - 46.f - linkW, 10.f, linkW, 22.f,
                     DWRITE_TEXT_ALIGNMENT_TRAILING, 0xa9e6cdu, ea);
             }
             drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);

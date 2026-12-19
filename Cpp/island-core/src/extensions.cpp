@@ -1,4 +1,5 @@
 #include "extensions.h"
+#include "display_link.h"
 #include <fstream>
 #include <cwctype>
 
@@ -44,12 +45,7 @@ bool iconSpecValid(const Text& icon) {
 }
 
 bool linkSpecValid(const Text& link) {
-    if (link.empty()) return true;
-    if (link.size() > 2048 || std::ranges::any_of(link, [](wchar_t ch) { return ch < 0x20; })) return false;
-    Text lower = link;
-    std::ranges::transform(lower, lower.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
-    if (lower.starts_with(L"https://") || lower.starts_with(L"http://") || lower.starts_with(L"mailto:")) return true;
-    return link.size() >= 3 && link[1] == L':' && (link[2] == L'\\' || link[2] == L'/');
+    return displayLinkValid(link);
 }
 
 bool identifier(View text) {
@@ -451,7 +447,7 @@ void Extensions::display(View command, const Object& value, const Object& respon
             next.link = field(value, L"link");
             if (next.link.empty()) next.link = field(value, L"url");
             if (next.link.empty()) next.link = field(value, L"path");
-            require(linkSpecValid(next.link), L"link/url/path 需要 http(s)、mailto 链接或本地绝对路径");
+            require(linkSpecValid(next.link), L"link/url/path 仅支持 http(s)、mailto 链接、已存在的本地目录或允许的非可执行文件");
             next.indeterminate = value.GetNamedBoolean(L"indeterminate", false);
             if (!next.indeterminate && value.HasKey(L"progress") && value.Lookup(L"progress").ValueType() == JsonValueType::Number) {
                 auto p = value.GetNamedNumber(L"progress");

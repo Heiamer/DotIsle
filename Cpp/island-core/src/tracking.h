@@ -30,7 +30,17 @@ struct Rules {
     void sample(const Tasks& clock,Text path,double elapsed,bool entry,bool daily,bool allowed);
     void stop();
     void flush();
+    void resetDay(View today);
     Array list() const;
     Object foreground() const;
+    uint64_t revision() const { return revision_; }
+    uint64_t listRebuilds() const { return listRebuilds_; }
+    void invalidate() { ++revision_; cachedList_ = nullptr; }
+private:
+    uint64_t revision_ = 0;
+    mutable Array cachedList_{nullptr};
+    mutable uint64_t cachedRevision_ = UINT64_MAX;
+    mutable Text cachedDate_;
+    mutable uint64_t listRebuilds_ = 0;
 };
 }
