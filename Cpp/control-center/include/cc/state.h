@@ -33,6 +33,11 @@ struct ControlCenterState {
     InboxFilter inboxFilter = InboxFilter::All;
     bool filterAppsEditingBlacklist = false;
 
+    // System, Hotkeys & Updates page state (Phase 5)
+    std::string recordingHotkeyKey;
+    std::string hotkeyConflictMessage;
+    std::string systemStatusBanner;
+
     // Interactive UI state
     std::string hoveredId;
     std::string pressedId;

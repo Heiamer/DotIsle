@@ -1,6 +1,7 @@
 #include "cc/layout.h"
 #include "cc/appearance_model.h"
 #include "cc/integrations_model.h"
+#include "cc/system_model.h"
 
 #include <yoga/Yoga.h>
 
@@ -182,7 +183,7 @@ void buildNavRail(
     addNav("nav_widgets", PageId::Widgets, "桌面组件", IconId::Widgets);
     addNav("nav_appearance", PageId::Appearance, "外观主题", IconId::Palette);
     addNav("nav_integrations", PageId::Integrations, "集成与邮箱", IconId::Integrations);
-    addNav("nav_system", PageId::System, "系统与更新", IconId::System, "P5");
+    addNav("nav_system", PageId::System, "系统与更新", IconId::System);
 
     // Spacer pushing footer to bottom
     YGNodeRef spacer = yb.addChild(navRail);
@@ -2185,81 +2186,447 @@ void buildIntegrationsPage(
     }
 }
 
-void buildPlaceholderPage(
+void buildSystemPage(
     YogaBuilder& yb,
     YGNodeRef contentCol,
-    PageId page,
+    const ControlCenterState& state,
     const ThemeTokens& theme,
     bool twoCol) {
-    struct PageMeta {
-        const char* title;
-        const char* subtitle;
-        const char* phase;
-        IconId icon;
-        const char* card1Title;
-        const char* card1Sub;
-        const char* card2Title;
-        const char* card2Sub;
+    const auto& s = state.store.settings();
+    const auto& live = state.live;
+    const std::string versionStr = live.version.empty() ? std::string(DOTISLE_VERSION_STR) : live.version;
+    const std::string dataDirDisplay = live.dataDirectory.empty() ? "Data/（便携数据目录）" : live.dataDirectory;
+
+    auto hotkeyValueFor = [&](std::string_view key) -> const std::string& {
+        if (key == "QuickReminderHotkey") return s.hotkeys.quickReminder;
+        if (key == "IslandExpandHotkey") return s.hotkeys.islandExpand;
+        if (key == "IslandToggleVisibleHotkey") return s.hotkeys.islandToggleVisible;
+        if (key == "IslandCycleHotkey") return s.hotkeys.islandCycle;
+        return s.hotkeys.clipboard;
     };
 
-    PageMeta meta{};
-    switch (page) {
-        case PageId::Widgets:
-            meta = {"桌面小组件", "42 款半格几何网格组件 · 原生画廊与实时预览", "Phase 2 规划中",
-                    IconId::Widgets, "组件画廊与布局管理", "支持 2×2 / 4×2 / 4×4 网格预览、叠放与跨屏配置",
-                    "与 Go 控制中心并行兼容", "当前可通过默认 LyricIsland.Center.exe 管理全部桌面组件"};
-            break;
-        case PageId::Appearance:
-            meta = {"外观与主题", "莫奈动态取色、材质实验室与字体排版", "Phase 3 规划中",
-                    IconId::Palette, "莫奈取色与光学材质", "支持封面取色、动态高对比度与自定义进度条样式",
-                    "与 Go 控制中心并行兼容", "Phase 1 已率先支持 ColorOS 17 浅色/深色与三种核心材质"};
-            break;
-        case PageId::Integrations:
-            meta = {"集成与邮箱", "媒体来源、AI 额度监控、待办与通知规则", "Phase 4 规划中",
-                    IconId::Integrations, "多源连接与提醒编排", "覆盖本地歌词目录、蓝牙设备、邮箱验证码与插件桥接",
-                    "与 Go 控制中心并行兼容", "所有 settings.json 扩展配置字段已在 Phase 1 完整无损保留"};
-            break;
-        default:
-            meta = {"系统与更新", "开机自启、日志诊断、快捷键与多源 OTA 更新", "Phase 5 规划中",
-                    IconId::System, "原生更新器与诊断中心", "直接对接 DotIsle.Updater.exe 与 GitHub / GitCode 双源渠道",
-                    "与 Go 控制中心并行兼容", "通过 --native-center 可随时在原生与 Go 控制中心间无损切换"};
-            break;
+    int configuredHotkeys = 0;
+    for (const auto& spec : hotkeyCatalog()) {
+        if (!hotkeyValueFor(spec.key).empty()) ++configuredHotkeys;
     }
 
+    // 1. Page Header
     {
         LayoutItem hdr{};
         hdr.id = "page_header";
         hdr.kind = LayoutItemKind::PageHeader;
-        hdr.title = meta.title;
-        hdr.subtitle = meta.subtitle;
-        hdr.badge = meta.phase;
+        hdr.title = "系统与更新";
+        hdr.subtitle = "系统行为、全局快捷键、诊断维护与 DotIsle.Updater.exe 多源 OTA";
+        hdr.badge = "v" + versionStr;
         YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
         YGNodeStyleSetHeight(n, 48.0f);
     }
 
-    YGNodeRef row = yb.addChild(contentCol);
-    YGNodeStyleSetFlexDirection(row, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
-    YGNodeStyleSetGap(row, YGGutterAll, 16.0f);
+    // 2. Top System Health & Version Hero Card
+    {
+        LayoutItem hero{};
+        hero.id = "card_system_hero";
+        hero.kind = LayoutItemKind::SystemHeroCard;
+        hero.title = "点屿 DotIsle · v" + versionStr;
+        hero.subtitle = "C++23 · Direct2D 1.1 / DirectComposition · Meta Yoga v3.2.1";
+        hero.badge = live.connected ? "IPC 已连接 · 原生默认入口" : "离线预览 · 原生默认入口";
+        hero.valueText = "管道：LyricIsland.Native.Settings.v1  ·  数据目录：" + dataDirDisplay;
+        hero.icon = IconId::BrandMark;
+        hero.active = live.connected;
+        hero.radius = theme.radii.bentoCard;
+        YGNodeRef heroNode = yb.addBoundChild(contentCol, std::move(hero));
+        YGNodeStyleSetFlexDirection(heroNode, YGFlexDirectionColumn);
+        YGNodeStyleSetJustifyContent(heroNode, YGJustifyFlexEnd);
+        setPadding(heroNode, 22.0f, 18.0f, 22.0f, 18.0f);
+        YGNodeStyleSetHeight(heroNode, twoCol ? 156.0f : 186.0f);
 
-    auto addRoadmap = [&](std::string id, std::string title, std::string sub, std::string badge) {
-        LayoutItem c{};
-        c.id = std::move(id);
-        c.kind = LayoutItemKind::RoadmapCard;
-        c.title = std::move(title);
-        c.subtitle = std::move(sub);
-        c.badge = std::move(badge);
-        c.icon = meta.icon;
-        c.radius = theme.radii.bentoCard;
-        YGNodeRef n = yb.addBoundChild(row, std::move(c));
-        YGNodeStyleSetHeight(n, 168.0f);
+        YGNodeRef actionsRow = yb.addChild(heroNode);
+        YGNodeStyleSetFlexDirection(actionsRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(actionsRow, YGWrapWrap);
+        YGNodeStyleSetGap(actionsRow, YGGutterAll, 10.0f);
+
+        auto addHeroAction = [&](std::string id, std::string title, IconId icon, bool primary, float width) {
+            LayoutItem btn{};
+            btn.id = std::move(id);
+            btn.kind = LayoutItemKind::HeroActionButton;
+            btn.interactive = true;
+            btn.title = std::move(title);
+            btn.icon = icon;
+            btn.active = primary;
+            btn.radius = theme.radii.buttonPill;
+            YGNodeRef bn = yb.addBoundChild(actionsRow, std::move(btn));
+            YGNodeStyleSetWidth(bn, width);
+            YGNodeStyleSetHeight(bn, 36.0f);
+        };
+
+        addHeroAction("btn_sys_check_update", "检查更新", IconId::Download, true, 120.0f);
+        addHeroAction("btn_sys_open_data", "打开数据目录", IconId::FolderOpen, false, 138.0f);
+        addHeroAction("btn_sys_reload_island", "重载灵动岛", IconId::Refresh, false, 126.0f);
+    }
+
+    // 3. 3-Column System Health Mini Status Strip
+    {
+        YGNodeRef strip = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(strip, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+        YGNodeStyleSetGap(strip, YGGutterAll, 14.0f);
+
+        auto addStat = [&](std::string id, std::string title, std::string val, IconId icon) {
+            LayoutItem st{};
+            st.id = std::move(id);
+            st.kind = LayoutItemKind::StatusMiniCard;
+            st.title = std::move(title);
+            st.valueText = std::move(val);
+            st.icon = icon;
+            st.radius = theme.radii.bentoCard;
+            YGNodeRef n = yb.addBoundChild(strip, std::move(st));
+            YGNodeStyleSetHeight(n, 92.0f);
+            if (twoCol) {
+                YGNodeStyleSetFlexGrow(n, 1.0f);
+                YGNodeStyleSetFlexBasis(n, 0.0f);
+            }
+        };
+
+        addStat("stat_sys_engine", "原生控制中心引擎", "Direct2D 1.1 · Yoga", IconId::Cpu);
+        addStat("stat_sys_ipc", "命名管道状态", live.connected ? "实时已连接" : "离线预览模式", IconId::Terminal);
+        addStat("stat_sys_hotkeys", "全局快捷键槽位", std::to_string(configuredHotkeys) + " / 5 已配置", IconId::Keyboard);
+    }
+
+    // 4. Middle Bento Grid: Left (Startup & System Behavior) + Right (Updates & About)
+    YGNodeRef midRow = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(midRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(midRow, YGGutterAll, 16.0f);
+
+    // --- Left Column: Startup, System Behavior & Diagnostics ---
+    {
+        LayoutItem card{};
+        card.id = "card_system_behavior";
+        card.kind = LayoutItemKind::BentoCard;
+        card.title = "开机启动与系统行为";
+        card.subtitle = state.systemStatusBanner.empty()
+                            ? "对齐 settings.json 与 island-core 实时行为控制"
+                            : state.systemStatusBanner;
+        card.radius = theme.radii.bentoCard;
+        YGNodeRef col = yb.addBoundChild(midRow, std::move(card));
+        YGNodeStyleSetFlexDirection(col, YGFlexDirectionColumn);
+        setPadding(col, 20.0f, 66.0f, 20.0f, 20.0f);
+        YGNodeStyleSetGap(col, YGGutterRow, 10.0f);
         if (twoCol) {
-            YGNodeStyleSetFlexGrow(n, 1.0f);
-            YGNodeStyleSetFlexBasis(n, 0.0f);
+            YGNodeStyleSetFlexGrow(col, 1.05f);
+            YGNodeStyleSetFlexBasis(col, 0.0f);
         }
-    };
 
-    addRoadmap("roadmap_primary", meta.card1Title, meta.card1Sub, meta.phase);
-    addRoadmap("roadmap_compat", meta.card2Title, meta.card2Sub, "无缝共存");
+        auto addSwitch = [&](std::string id, std::string title, std::string sub, bool on) {
+            LayoutItem sw{};
+            sw.id = std::move(id);
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = std::move(title);
+            sw.subtitle = std::move(sub);
+            sw.active = on;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(col, std::move(sw));
+            YGNodeStyleSetHeight(n, 48.0f);
+        };
+
+        addSwitch("sw_sys_autostart", "开机自动启动", "登录 Windows 后自动驻留系统托盘", s.autoStart);
+        addSwitch("sw_sys_signature", "启动落墨动画", "打开控制中心时播放点屿品牌入场动画", s.startupSignatureEnabled);
+        addSwitch("sw_sys_greeting", "开机问候卡片", "启动时展示昨日用机时长与今日天气摘要", s.startupGreetingEnabled);
+        addSwitch("sw_sys_reduce_motion", "减少动态效果", "保留状态反馈，减弱弹性与位移动画", s.reduceMotion);
+        addSwitch("sw_sys_alert_autodismiss", "提醒自动收起", "通知与系统提示到期后自动折叠", s.alertAutoDismissEnabled);
+
+        {
+            LayoutItem seg{};
+            seg.id = "seg_sys_start_page";
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = "控制中心默认打开页面";
+            seg.options = {"概览", "灵动岛", "计时", "待办", "设置"};
+            seg.selectedIndex = startPageIndex(s.controlCenterStartPage);
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef n = yb.addBoundChild(col, std::move(seg));
+            YGNodeStyleSetHeight(n, 60.0f);
+            YGNodeStyleSetMargin(n, YGEdgeTop, 4.0f);
+        }
+
+        // Diagnostics & Maintenance Action Capsules
+        YGNodeRef diagRow = yb.addChild(col);
+        YGNodeStyleSetFlexDirection(diagRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(diagRow, YGWrapWrap);
+        YGNodeStyleSetGap(diagRow, YGGutterAll, 8.0f);
+        YGNodeStyleSetMargin(diagRow, YGEdgeTop, 6.0f);
+
+        auto addDiagChip = [&](std::string id, std::string title, bool active) {
+            LayoutItem chip{};
+            chip.id = std::move(id);
+            chip.kind = LayoutItemKind::FilterChip;
+            chip.interactive = true;
+            chip.title = std::move(title);
+            chip.active = active;
+            chip.radius = 17.0f;
+            YGNodeRef cn = yb.addBoundChild(diagRow, std::move(chip));
+            YGNodeStyleSetHeight(cn, 34.0f);
+            YGNodeStyleSetPadding(cn, YGEdgeHorizontal, 14.0f);
+            YGNodeStyleSetMinWidth(cn, 118.0f);
+        };
+
+        addDiagChip("btn_sys_collect_logs", "导出诊断快照", true);
+        addDiagChip("btn_sys_reset_appearance", "重置外观尺寸", false);
+        addDiagChip("btn_sys_reset_colors", "恢复默认配色", false);
+    }
+
+    // --- Right Column: Software Updates + About & Licenses ---
+    {
+        YGNodeRef rightCol = yb.addChild(midRow);
+        YGNodeStyleSetFlexDirection(rightCol, YGFlexDirectionColumn);
+        YGNodeStyleSetGap(rightCol, YGGutterRow, 16.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(rightCol, 0.95f);
+            YGNodeStyleSetFlexBasis(rightCol, 0.0f);
+        }
+
+        // Card A: Software Updates (DotIsle.Updater.exe)
+        {
+            const bool channelLocked = isUpdateChannelLocked(live.softwareUpdate.phase);
+            LayoutItem card{};
+            card.id = "card_system_updates";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "版本更新与 OTA";
+            card.subtitle = channelLocked ? "更新任务进行中，完成后可切换渠道与更新源"
+                                          : "对接 DotIsle.Updater.exe · 支持 SHA-256 校验与回滚";
+            card.radius = theme.radii.bentoCard;
+            YGNodeRef col = yb.addBoundChild(rightCol, std::move(card));
+            YGNodeStyleSetFlexDirection(col, YGFlexDirectionColumn);
+            setPadding(col, 20.0f, 66.0f, 20.0f, 18.0f);
+            YGNodeStyleSetGap(col, YGGutterRow, 12.0f);
+
+            {
+                LayoutItem seg{};
+                seg.id = "seg_sys_update_channel";
+                seg.kind = LayoutItemKind::SegmentedControl;
+                seg.interactive = !channelLocked;
+                seg.title = "更新通道";
+                seg.options = {"正式版 Stable", "测试版 Beta"};
+                seg.selectedIndex = (s.updateChannel == "beta") ? 1 : 0;
+                seg.radius = theme.radii.segmentedOuter;
+                YGNodeRef n = yb.addBoundChild(col, std::move(seg));
+                YGNodeStyleSetHeight(n, 58.0f);
+            }
+
+            {
+                LayoutItem seg{};
+                seg.id = "seg_sys_update_source";
+                seg.kind = LayoutItemKind::SegmentedControl;
+                seg.interactive = !channelLocked;
+                seg.title = "下载更新源";
+                seg.options = {"GitCode 镜像", "GitHub 官方"};
+                seg.selectedIndex = (s.updateSource == "github") ? 1 : 0;
+                seg.radius = theme.radii.segmentedOuter;
+                YGNodeRef n = yb.addBoundChild(col, std::move(seg));
+                YGNodeStyleSetHeight(n, 58.0f);
+            }
+
+            {
+                LayoutItem sw{};
+                sw.id = "sw_sys_auto_update";
+                sw.kind = LayoutItemKind::SwitchRow;
+                sw.interactive = true;
+                sw.title = "后台自动检查更新";
+                sw.subtitle = "仅检查新版本，下载与安装由你确认";
+                sw.active = s.autoCheckUpdatesEnabled;
+                sw.radius = 12.0f;
+                YGNodeRef n = yb.addBoundChild(col, std::move(sw));
+                YGNodeStyleSetHeight(n, 48.0f);
+            }
+
+            // OTA Status & Progress Card + Action Button
+            {
+                const auto action = updatePrimaryAction(live.softwareUpdate.phase);
+                LayoutItem statusCard{};
+                statusCard.id = "card_sys_update_status";
+                statusCard.kind = LayoutItemKind::UpdateStatusCard;
+                statusCard.title = updateStatusTitle(live.softwareUpdate.phase, live.softwareUpdate.version);
+                statusCard.subtitle = updateStatusDetail(live.softwareUpdate);
+                statusCard.badge = (s.updateChannel == "beta") ? "Beta" : "Stable";
+                statusCard.value = updateProgressFraction(live.softwareUpdate);
+                statusCard.active = (live.softwareUpdate.phase == "ready" || live.softwareUpdate.phase == "available" ||
+                                     live.softwareUpdate.phase == "completed");
+                statusCard.danger = (live.softwareUpdate.phase == "failed");
+                statusCard.icon = IconId::Download;
+                statusCard.radius = theme.radii.innerTile;
+                YGNodeRef sn = yb.addBoundChild(col, std::move(statusCard));
+                YGNodeStyleSetFlexDirection(sn, YGFlexDirectionColumn);
+                YGNodeStyleSetJustifyContent(sn, YGJustifyFlexEnd);
+                setPadding(sn, 14.0f, 14.0f, 14.0f, 12.0f);
+                YGNodeStyleSetHeight(sn, 124.0f);
+
+                YGNodeRef btnRow = yb.addChild(sn);
+                YGNodeStyleSetFlexDirection(btnRow, YGFlexDirectionRow);
+                YGNodeStyleSetGap(btnRow, YGGutterColumn, 8.0f);
+
+                LayoutItem actBtn{};
+                actBtn.id = "btn_sys_update_action";
+                actBtn.kind = LayoutItemKind::HeroActionButton;
+                actBtn.interactive = action.enabled;
+                actBtn.title = action.label;
+                actBtn.widgetId = action.command;
+                actBtn.icon = IconId::Download;
+                actBtn.active = true;
+                actBtn.radius = theme.radii.buttonPill;
+                YGNodeRef bn = yb.addBoundChild(btnRow, std::move(actBtn));
+                YGNodeStyleSetWidth(bn, 132.0f);
+                YGNodeStyleSetHeight(bn, 34.0f);
+
+                if (live.softwareUpdate.phase == "ready") {
+                    LayoutItem cancelBtn{};
+                    cancelBtn.id = "btn_sys_update_cancel";
+                    cancelBtn.kind = LayoutItemKind::HeroActionButton;
+                    cancelBtn.interactive = true;
+                    cancelBtn.title = "取消";
+                    cancelBtn.icon = IconId::RotateCcw;
+                    cancelBtn.active = false;
+                    cancelBtn.radius = theme.radii.buttonPill;
+                    YGNodeRef cn = yb.addBoundChild(btnRow, std::move(cancelBtn));
+                    YGNodeStyleSetWidth(cn, 88.0f);
+                    YGNodeStyleSetHeight(cn, 34.0f);
+                }
+            }
+        }
+
+        // Card B: About & Open-Source Licenses
+        {
+            LayoutItem about{};
+            about.id = "card_system_about";
+            about.kind = LayoutItemKind::AboutCard;
+            about.title = "关于点屿 DotIsle";
+            about.subtitle = "默认 DotIsle.Center.Native.exe · --legacy-center 回退";
+            about.valueText = "MIT License · Meta Yoga v3.2.1 · Direct2D 1.1 · Noto Sans SC";
+            about.badge = "v" + versionStr;
+            about.icon = IconId::Info;
+            about.radius = theme.radii.bentoCard;
+            YGNodeRef n = yb.addBoundChild(rightCol, std::move(about));
+            YGNodeStyleSetHeight(n, 118.0f);
+        }
+    }
+
+    // 5. Bottom Full-Width Bento Card: Global Hotkeys
+    {
+        LayoutItem card{};
+        card.id = "card_system_hotkeys";
+        card.kind = LayoutItemKind::BentoCard;
+        card.title = "全局快捷键";
+        if (!state.hotkeyConflictMessage.empty()) {
+            card.subtitle = "冲突提示：" + state.hotkeyConflictMessage;
+        } else if (!state.recordingHotkeyKey.empty()) {
+            card.subtitle = "录入模式：请直接按下目标组合键（如 Ctrl+Alt+E），按 Esc 取消";
+        } else {
+            card.subtitle = "点击任一行录入或切换组合键 · 支持跨槽位冲突校验、清除与一键重置";
+        }
+        card.radius = theme.radii.bentoCard;
+        YGNodeRef col = yb.addBoundChild(contentCol, std::move(card));
+        YGNodeStyleSetFlexDirection(col, YGFlexDirectionColumn);
+        setPadding(col, 20.0f, 66.0f, 20.0f, 20.0f);
+        YGNodeStyleSetGap(col, YGGutterRow, 10.0f);
+
+        // Top toolbar inside Hotkeys card
+        {
+            YGNodeRef bar = yb.addChild(col);
+            YGNodeStyleSetFlexDirection(bar, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(bar, YGWrapWrap);
+            YGNodeStyleSetGap(bar, YGGutterAll, 8.0f);
+            YGNodeStyleSetMargin(bar, YGEdgeBottom, 2.0f);
+
+            LayoutItem resetChip{};
+            resetChip.id = "btn_sys_hotkeys_reset";
+            resetChip.kind = LayoutItemKind::FilterChip;
+            resetChip.interactive = true;
+            resetChip.title = "重置默认快捷键";
+            resetChip.active = false;
+            resetChip.radius = 16.0f;
+            YGNodeRef rn = yb.addBoundChild(bar, std::move(resetChip));
+            YGNodeStyleSetHeight(rn, 32.0f);
+            YGNodeStyleSetPadding(rn, YGEdgeHorizontal, 14.0f);
+            YGNodeStyleSetMinWidth(rn, 132.0f);
+
+            if (!state.recordingHotkeyKey.empty()) {
+                LayoutItem cancelRec{};
+                cancelRec.id = "btn_sys_hotkeys_cancel_rec";
+                cancelRec.kind = LayoutItemKind::FilterChip;
+                cancelRec.interactive = true;
+                cancelRec.title = "取消录入";
+                cancelRec.active = true;
+                cancelRec.radius = 16.0f;
+                YGNodeRef cn = yb.addBoundChild(bar, std::move(cancelRec));
+                YGNodeStyleSetHeight(cn, 32.0f);
+                YGNodeStyleSetPadding(cn, YGEdgeHorizontal, 14.0f);
+                YGNodeStyleSetMinWidth(cn, 94.0f);
+            }
+        }
+
+        // 5 real hotkey slot rows
+        for (const auto& spec : hotkeyCatalog()) {
+            const std::string& combo = hotkeyValueFor(spec.key);
+            const bool isRecording = (state.recordingHotkeyKey == spec.key);
+
+            bool activeFlag = false;
+            bool activeKnown = false;
+            std::string errText;
+            if (spec.key == "QuickReminderHotkey") {
+                activeFlag = live.quickHotkeyActive;
+                activeKnown = live.quickHotkeyActiveKnown;
+            } else if (spec.key == "IslandExpandHotkey") {
+                activeFlag = live.islandExpandHotkeyActive;
+                activeKnown = live.islandExpandHotkeyActiveKnown;
+            } else if (spec.key == "IslandToggleVisibleHotkey") {
+                activeFlag = live.islandToggleVisibleHotkeyActive;
+                activeKnown = live.islandToggleVisibleHotkeyActiveKnown;
+            } else if (spec.key == "IslandCycleHotkey") {
+                activeFlag = live.islandCycleHotkeyActive;
+                activeKnown = live.islandCycleHotkeyActiveKnown;
+            } else if (spec.key == "ClipboardHotkey") {
+                errText = live.clipboardHotkeyError;
+                activeFlag = live.clipboardHotkeyActiveKnown ? live.clipboardHotkeyActive
+                                                             : (errText.empty() && !combo.empty());
+                activeKnown = live.clipboardHotkeyActiveKnown || !errText.empty() || live.connected;
+            }
+
+            LayoutItem row{};
+            row.id = "hk_row_" + std::string(spec.key);
+            row.kind = LayoutItemKind::HotkeyRow;
+            row.interactive = true;
+            row.widgetId = std::string(spec.key);
+            row.title = std::string(spec.title);
+            row.subtitle = isRecording ? "正在等待按键组合…（再次点击可切换推荐预设）" : std::string(spec.subtitle);
+            row.valueText = isRecording ? "按下组合键…" : (combo.empty() ? "尚未设置" : combo);
+            row.badge = isRecording ? "录入中" : formatHotkeyStatusBadge(combo, activeFlag, activeKnown, errText);
+            row.icon = IconId::Keyboard;
+            row.active = isRecording || (!combo.empty() && (!activeKnown || activeFlag) && errText.empty());
+            row.danger = !errText.empty() || (!combo.empty() && activeKnown && !activeFlag);
+            row.radius = theme.radii.innerTile;
+
+            YGNodeRef rowNode = yb.addBoundChild(col, std::move(row));
+            YGNodeStyleSetHeight(rowNode, 62.0f);
+            YGNodeStyleSetFlexDirection(rowNode, YGFlexDirectionRow);
+            YGNodeStyleSetJustifyContent(rowNode, YGJustifyFlexEnd);
+            YGNodeStyleSetAlignItems(rowNode, YGAlignCenter);
+            setPadding(rowNode, 12.0f, 0.0f, 12.0f, 0.0f);
+            YGNodeStyleSetGap(rowNode, YGGutterColumn, 6.0f);
+
+            // Inline clear button when combo is non-empty and not actively recording
+            if (!combo.empty() && !isRecording) {
+                LayoutItem clr{};
+                clr.id = "hk_clr_" + std::string(spec.key);
+                clr.kind = LayoutItemKind::WidgetIconButton;
+                clr.interactive = true;
+                clr.widgetId = std::string(spec.key);
+                clr.icon = IconId::Trash;
+                clr.danger = true;
+                clr.radius = 9.0f;
+                YGNodeRef cn = yb.addBoundChild(rowNode, std::move(clr));
+                YGNodeStyleSetWidth(cn, 32.0f);
+                YGNodeStyleSetHeight(cn, 32.0f);
+            }
+        }
+    }
 }
 
 } // namespace
@@ -2312,7 +2679,7 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
             buildIntegrationsPage(yb, contentCol, state, theme, twoCol);
             break;
         case PageId::System:
-            buildPlaceholderPage(yb, contentCol, state.activePage, theme, twoCol);
+            buildSystemPage(yb, contentCol, state, theme, twoCol);
             break;
     }
 

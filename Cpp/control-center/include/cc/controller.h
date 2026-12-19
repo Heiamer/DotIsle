@@ -20,6 +20,7 @@ enum class KeyCode {
     Space,
     PageUp,
     PageDown,
+    Escape,
 };
 
 struct ControllerCallbacks {
@@ -27,6 +28,7 @@ struct ControllerCallbacks {
     std::function<void(std::string_view command)> onActionCommand;
     std::function<void(std::string_view command, const JsonValue& payload)> onWidgetCommand;
     std::function<void(std::string_view command, const JsonValue& payload)> onExtensionCommand;
+    std::function<void(std::string_view command, const JsonValue& payload)> onSystemCommand;
 };
 
 class Controller {
@@ -40,6 +42,7 @@ public:
     bool onPointerUp(float x, float y);
     bool onWheel(float deltaY);
     bool onKeyDown(KeyCode key);
+    bool onHotkeyCaptured(std::string_view rawCombo);
 
     void setViewport(float width, float height);
 
@@ -54,6 +57,7 @@ private:
     void emitAction(std::string_view command);
     void emitWidgetCommand(std::string_view command, const JsonValue& payload);
     void emitExtensionCommand(std::string_view command, const JsonValue& payload);
+    void emitSystemCommand(std::string_view command, const JsonValue& payload);
     void clampScroll(const LayoutTree& tree);
 };
 
