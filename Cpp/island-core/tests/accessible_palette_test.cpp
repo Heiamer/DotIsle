@@ -97,6 +97,42 @@ int main() {
                    compositeOver(island.trackUnfilled, island.trackUnfilledAlpha, kLightFieldTallOverWhite),
                    kLightFieldTallOverWhite, 3.0);
 
+    // 8c. Island semantic activity & quota accents on dark, LightField-over-white, and light #F5F5F7 / #FFFFFF
+    const RgbF kLightSurface = unpackRgb(0xf5f5f7u);
+    const auto islandLight = islandTokens(normalHc, true);
+    CHECK_CONTRAST("8c. Island dark accentAmber on dark", unpackRgb(island.accentAmber), kIslandDark, 4.5);
+    CHECK_CONTRAST("8d. Island dark accentAmber on LightField-over-white", unpackRgb(island.accentAmber),
+                   kLightFieldTallOverWhite, 4.5);
+    CHECK_CONTRAST("8e. Island dark accentSky on LightField-over-white", unpackRgb(island.accentSky),
+                   kLightFieldTallOverWhite, 4.5);
+    CHECK_CONTRAST("8f. Island dark accentMint on LightField-over-white", unpackRgb(island.accentMint),
+                   kLightFieldTallOverWhite, 4.5);
+    CHECK_CONTRAST("8g. Island dark accentLilac on LightField-over-white", unpackRgb(island.accentLilac),
+                   kLightFieldTallOverWhite, 4.5);
+    CHECK_CONTRAST("8h. Island dark quotaHour on LightField-over-white", unpackRgb(island.quotaHour),
+                   kLightFieldTallOverWhite, 4.5);
+    CHECK_CONTRAST("8i. Island dark quotaWeek on LightField-over-white", unpackRgb(island.quotaWeek),
+                   kLightFieldTallOverWhite, 4.5);
+    CHECK_CONTRAST("8j. Island dark accentMuted on LightField-over-white", unpackRgb(island.accentMuted),
+                   kLightFieldTallOverWhite, 4.5);
+    CHECK_CONTRAST("8k. Island dark quotaFallbackText on LightField-over-white", unpackRgb(island.quotaFallbackText),
+                   kLightFieldTallOverWhite, 4.5);
+
+    CHECK_CONTRAST("8l. Island light accentAmber on #F5F5F7", unpackRgb(islandLight.accentAmber), kLightSurface, 4.5);
+    CHECK_CONTRAST("8m. Island light accentSky on #F5F5F7", unpackRgb(islandLight.accentSky), kLightSurface, 4.5);
+    CHECK_CONTRAST("8n. Island light accentMint on #F5F5F7", unpackRgb(islandLight.accentMint), kLightSurface, 4.5);
+    CHECK_CONTRAST("8o. Island light accentLilac on #F5F5F7", unpackRgb(islandLight.accentLilac), kLightSurface, 4.5);
+    CHECK_CONTRAST("8p. Island light quotaHour on #F5F5F7", unpackRgb(islandLight.quotaHour), kLightSurface, 4.5);
+    CHECK_CONTRAST("8q. Island light quotaWeek on #F5F5F7", unpackRgb(islandLight.quotaWeek), kLightSurface, 4.5);
+    CHECK_CONTRAST("8r. Island light accentMuted on #F5F5F7", unpackRgb(islandLight.accentMuted), kLightSurface, 4.5);
+    CHECK_CONTRAST("8s. Island light quotaFallbackText on #F5F5F7", unpackRgb(islandLight.quotaFallbackText),
+                   kLightSurface, 4.5);
+    CHECK_CONTRAST("8t. Island light unfilled track on #F5F5F7",
+                   compositeOver(islandLight.trackUnfilled, islandLight.trackUnfilledAlpha, kLightSurface),
+                   kLightSurface, 3.0);
+    CHECK_CONTRAST("8u. Island light accentAmber on #FFFFFF", unpackRgb(islandLight.accentAmber), kWhite, 4.5);
+    CHECK_CONTRAST("8v. Island light quotaHour on #FFFFFF", unpackRgb(islandLight.quotaHour), kWhite, 4.5);
+
     // -------------------------------------------------------------------------
     // 2. Desktop Widgets surface tokens (desktop_bridge.cpp)
     // -------------------------------------------------------------------------
@@ -170,6 +206,15 @@ int main() {
           "Island maps primary button to highlight colors");
     CHECK(hcIsland.trackUnfilledAlpha == 1.0f && hcIsland.surfaceBorderAlpha == 1.0f,
           "Island disables translucency in High Contrast");
+    CHECK(hcIsland.accentAmber == hcBlack.highlightBg && hcIsland.accentSky == hcBlack.highlightBg &&
+              hcIsland.accentMint == hcBlack.highlightBg && hcIsland.accentLilac == hcBlack.highlightBg &&
+              hcIsland.quotaHour == hcBlack.highlightBg && hcIsland.quotaWeek == hcBlack.highlightBg &&
+              hcIsland.accentMuted == hcBlack.windowText && hcIsland.quotaFallbackText == hcBlack.windowText,
+          "Island maps activity & quota accents to High Contrast system colors");
+    const auto hcIslandLight = islandTokens(hcBlack, true);
+    CHECK(hcIslandLight.highContrast && hcIslandLight.accentAmber == hcBlack.highlightBg &&
+              hcIslandLight.quotaHour == hcBlack.highlightBg && hcIslandLight.quotaWeek == hcBlack.highlightBg,
+          "Island High Contrast overrides light mode accents");
 
     const auto hcWidget = widgetTokens(true, 0.35f, hcBlack);
     CHECK(hcWidget.highContrast && hcWidget.cardAlpha == 1.0f, "Widget disables translucency in High Contrast");

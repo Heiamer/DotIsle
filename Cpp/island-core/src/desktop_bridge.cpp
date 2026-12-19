@@ -14,6 +14,7 @@
 #include "layered_window.h"
 #include "squircle.h"
 #include "utf8_util.h"
+#include "widget_render_cache.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -3006,76 +3007,143 @@ void paintWidgetRim(ID2D1RenderTarget* rt, ID2D1Geometry* shell, float h, const 
     }
 }
 
+struct WidgetRenderResources {
+    ComPtr<IWICBitmap> bmp;
+    ComPtr<ID2D1RenderTarget> rt;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    ComPtr<ID2D1PathGeometry> shell;
+    ComPtr<ID2D1Layer> clipLayer;
+    ComPtr<IWICBitmapScaler> scaler;
+
+    bool ready(const WidgetRenderCacheKey& key) const noexcept {
+        if (!bmp || !rt || !brush || !shell || !clipLayer) return false;
+        if (key.factor > 1u && !scaler) return false;
+        return true;
+    }
+
+    void reset() noexcept {
+        // Release in reverse dependency order so render targets and scalers drop references before the backing bitmap.
+        scaler.Reset();
+        clipLayer.Reset();
+        shell.Reset();
+        brush.Reset();
+        rt.Reset();
+        bmp.Reset();
+    }
+};
+
+struct WidgetRenderCache {
+    WidgetRenderCacheState<WidgetRenderResources> state;
+
+    bool ensure(IWICImagingFactory* wic, ID2D1Factory* d2d, UINT dipW, UINT dipH, float dpiScale, UINT factor) {
+        const auto expected = makeWidgetRenderCacheKey(dipW, dipH, dpiScale, factor, wic, d2d);
+        return state.ensure(expected, [&](WidgetRenderResources& res, const WidgetRenderCacheKey& key) {
+            if (FAILED(wic->CreateBitmap(key.pxW * key.factor, key.pxH * key.factor, GUID_WICPixelFormat32bppPBGRA,
+                                         WICBitmapCacheOnDemand, &res.bmp))) {
+                return false;
+            }
+            const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+                D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                96.f * dpiScale * static_cast<float>(key.factor), 96.f * dpiScale * static_cast<float>(key.factor));
+            if (FAILED(d2d->CreateWicBitmapRenderTarget(res.bmp.Get(), props, &res.rt))) return false;
+            res.rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            res.rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            if (FAILED(res.rt->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &res.brush))) return false;
+
+            const D2D1_RECT_F cardRc =
+                D2D1::RectF(1.f, 1.f, static_cast<float>(key.dipW) - 1.f, static_cast<float>(key.dipH) - 1.f);
+            res.shell = makeSquircle(d2d, cardRc, kOuterRadius);
+            if (!res.shell) return false;
+            if (FAILED(res.rt->CreateLayer(nullptr, &res.clipLayer))) return false;
+
+            if (key.factor > 1u) {
+                if (FAILED(wic->CreateBitmapScaler(&res.scaler)) ||
+                    FAILED(res.scaler->Initialize(res.bmp.Get(), key.pxW, key.pxH, WICBitmapInterpolationModeFant))) {
+                    return false;
+                }
+            }
+            return true;
+        });
+    }
+
+    void reset() noexcept { state.invalidate(); }
+    WidgetRenderResources& resources() noexcept { return state.resources(); }
+    const WidgetRenderCacheKey& key() const noexcept { return state.key(); }
+};
+
 bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKit& tk, UINT dipW, UINT dipH,
                         const WidgetRenderData& d, std::vector<uint8_t>& bgraOut, ComPtr<IWICBitmap>* wicOut = nullptr,
-                        float dpiScale = 1.f, const island::a11y::A11yNode* focusedNode = nullptr) {
-    const UINT pxW = std::max<UINT>(1, static_cast<UINT>(std::lround(dipW * dpiScale)));
-    const UINT pxH = std::max<UINT>(1, static_cast<UINT>(std::lround(dipH * dpiScale)));
-    ComPtr<IWICBitmap> bmp;
+                        float dpiScale = 1.f, const island::a11y::A11yNode* focusedNode = nullptr,
+                        WidgetRenderCache* cache = nullptr) {
+    if (!wic || !d2d || dipW == 0 || dipH == 0 || !(dpiScale > 0.f)) return false;
+
     // The gallery already requests a double-resolution PNG. For desktop windows
     // integrate four premultiplied samples per pixel, including the shell alpha.
     const UINT factor = wicOut ? 1u : 2u;
-    if (FAILED(
-            wic->CreateBitmap(pxW * factor, pxH * factor, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &bmp)))
-        return false;
-
-    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-        96.f * dpiScale * factor, 96.f * dpiScale * factor);
-    ComPtr<ID2D1RenderTarget> rt;
-    if (FAILED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), props, &rt))) return false;
-    rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    ComPtr<ID2D1SolidColorBrush> brush;
-    if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &brush))) return false;
+    WidgetRenderCache localCache;
+    WidgetRenderCache* activeCache = cache ? cache : &localCache;
 
     const float w = static_cast<float>(dipW);
     const float h = static_cast<float>(dipH);
     const AppleTokens c = tokensFor(d);
     const D2D1_RECT_F cardRc = D2D1::RectF(1.f, 1.f, w - 1.f, h - 1.f);
-    auto shell = makeSquircle(d2d, cardRc, kOuterRadius);
-    if (!shell) return false;
 
-    rt->BeginDraw();
-    rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!activeCache->ensure(wic, d2d, dipW, dipH, dpiScale, factor)) return false;
+        auto& res = activeCache->resources();
+        auto* rt = res.rt.Get();
+        auto* brush = res.brush.Get();
+        auto* shell = res.shell.Get();
 
-    paintWidgetSurface(rt.Get(), shell.Get(), brush.Get(), w, h, d, c);
-    // overflow: hidden 严格裁剪内部全部子元素
-    ComPtr<ID2D1Layer> clipLayer;
-    if (SUCCEEDED(rt->CreateLayer(nullptr, &clipLayer))) {
-        rt->PushLayer(D2D1::LayerParameters(cardRc, shell.Get()), clipLayer.Get());
+        rt->BeginDraw();
+        rt->SetTransform(D2D1::Matrix3x2F::Identity());
+        brush->SetColor(D2D1::ColorF(1.f, 1.f, 1.f, 1.f));
+        brush->SetOpacity(1.f);
+        rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+
+        paintWidgetSurface(rt, shell, brush, w, h, d, c);
+        // overflow: hidden 严格裁剪内部全部子元素
+        rt->PushLayer(D2D1::LayerParameters(cardRc, shell), res.clipLayer.Get());
         const auto& kind = d.kind;
         if (std::min(w, h) < 100 && kind != L"plugin" && kind != L"photoFrame") {
             const float designWidth = w > h ? 340.f : 164.f;
             const float zoom = surface_layout::fit(w, h, designWidth, 164.f);
             rt->SetTransform(D2D1::Matrix3x2F::Scale(zoom, zoom) *
                              D2D1::Matrix3x2F::Translation((w - designWidth * zoom) * .5f, (h - 164.f * zoom) * .5f));
-            paintWidgetContent(d2d, rt.Get(), brush.Get(), tk, designWidth, 164.f, d, c);
+            paintWidgetContent(d2d, rt, brush, tk, designWidth, 164.f, d, c);
         } else {
-            paintWidgetContent(d2d, rt.Get(), brush.Get(), tk, w, h, d, c);
+            paintWidgetContent(d2d, rt, brush, tk, w, h, d, c);
         }
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         rt->PopLayer();
-    }
 
-    paintWidgetRim(rt.Get(), shell.Get(), h, c);
-    if (focusedNode && !focusedNode->bounds.empty()) {
-        island::a11y::drawFocusRing(rt.Get(), brush.Get(), focusedNode->bounds, focusedNode->cornerRadius,
-                                    island::a11y::cachedSystemFocusRingStyle());
-    }
-    if (FAILED(rt->EndDraw())) return false;
+        paintWidgetRim(rt, shell, h, c);
+        if (focusedNode && !focusedNode->bounds.empty()) {
+            island::a11y::drawFocusRing(rt, brush, focusedNode->bounds, focusedNode->cornerRadius,
+                                        island::a11y::cachedSystemFocusRingStyle());
+        }
+        const HRESULT endHr = rt->EndDraw();
+        if (FAILED(endHr)) {
+            activeCache->reset();
+            if (endHr == D2DERR_RECREATE_TARGET && attempt == 0) continue;
+            return false;
+        }
 
-    if (wicOut) {
-        *wicOut = bmp;
+        if (wicOut) {
+            *wicOut = res.bmp;
+            return true;
+        }
+        const UINT pxW = activeCache->key().pxW;
+        const UINT pxH = activeCache->key().pxH;
+        bgraOut.resize(static_cast<size_t>(pxW) * pxH * 4);
+        if (FAILED(res.scaler->CopyPixels(nullptr, pxW * 4, static_cast<UINT>(bgraOut.size()), bgraOut.data()))) {
+            activeCache->reset();
+            return false;
+        }
         return true;
     }
-    ComPtr<IWICBitmapScaler> scaler;
-    if (FAILED(wic->CreateBitmapScaler(&scaler)) ||
-        FAILED(scaler->Initialize(bmp.Get(), pxW, pxH, WICBitmapInterpolationModeFant)))
-        return false;
-    bgraOut.resize(static_cast<size_t>(pxW) * pxH * 4);
-    if (FAILED(scaler->CopyPixels(nullptr, pxW * 4, static_cast<UINT>(bgraOut.size()), bgraOut.data()))) return false;
-    return true;
+    return false;
 }
 
 bool encodeWicToPng(IWICImagingFactory* wic, IWICBitmap* bmp, UINT w, UINT h, std::vector<uint8_t>& outPng) {
@@ -3211,7 +3279,9 @@ struct WidgetWindow {
     a11y::SurfaceUiaHost uia;
     HWND priorForeground = nullptr;
     bool keyboardFocused = false;
+    WidgetRenderCache renderCache;
     ~WidgetWindow() {
+        renderCache.reset();
         uia.disconnect();
         if (hwnd) {
             if (dropRegistered) {
@@ -4269,6 +4339,14 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_wakeEvent) SetEvent(g_wakeEvent);
         return 0;
     }
+    case WM_DISPLAYCHANGE:
+    case WM_DPICHANGED: {
+        if (self) self->renderCache.reset();
+        g_hcRepaintNeeded.store(true, std::memory_order_release);
+        std::lock_guard wlk(g_wakeMutex);
+        if (g_wakeEvent) SetEvent(g_wakeEvent);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
     case WM_WINDOWPOSCHANGING: {
         auto* pos = reinterpret_cast<WINDOWPOS*>(lp);
         if (pos && !(pos->flags & SWP_NOZORDER)) pos->hwndInsertAfter = HWND_BOTTOM;
@@ -4673,7 +4751,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     syncWidgetA11y(*ww);
                     auto focusedOpt = ww->keyboardFocused ? ww->uia.state().focusedNode() : std::nullopt;
                     if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr,
-                                           ww->scale, focusedOpt ? &*focusedOpt : nullptr)) {
+                                           ww->scale, focusedOpt ? &*focusedOpt : nullptr, &ww->renderCache)) {
                         ww->todoTargets = std::move(targets);
                         ww->pluginButtons =
                             kind == L"plugin"
