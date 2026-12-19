@@ -30,9 +30,15 @@ int main() {
         });
 
     auto clickCenter = [&](std::string_view id, float xFrac = 0.5f) {
-        const auto tree = ctrl.layout();
+        auto tree = ctrl.layout();
         const auto* item = tree.findById(id);
         CC_CHECK(item != nullptr);
+        if (item->scrollable && (item->rect.y < 0.0f || item->rect.bottom() > state.viewportHeight)) {
+            state.scrollOffsetY = std::max(0.0f, state.scrollOffsetY + item->rect.y - 80.0f);
+            tree = ctrl.layout();
+            item = tree.findById(id);
+            CC_CHECK(item != nullptr);
+        }
         const float cx = item->rect.x + item->rect.w * xFrac;
         const float cy = item->rect.y + item->rect.h * 0.5f;
         ctrl.onPointerMove(cx, cy);
@@ -177,12 +183,10 @@ int main() {
     }
     CC_CHECK(state.store.settings().desktopWidgets.size() == kMaxDesktopWidgets);
 
-    // 9. Appearance & Themes sub-tab on Island page + Music & Lyrics typography
+    // 9. Appearance & Themes cards on unified Island page + Music & Lyrics typography
     ctrl.setViewport(1200.0f, 1600.0f);
     clickCenter("nav_island");
     CC_CHECK(state.activePage == PageId::Island);
-    clickCenter("seg_island_subtab", 0.5f); // 外观与材质 sub-tab
-    CC_CHECK(state.islandSubTab == 1);
 
     // Switch theme to Light via seg_settings_theme (left third)
     clickCenter("seg_settings_theme", 0.16f);
@@ -646,6 +650,9 @@ int main() {
         CC_CHECK(state.activePage == PageId::Island);
 
         // Rapid slider drag on slider_accent_hue coalesces 3-key updates during drag and flushes final values on up.
+        const auto* hueSliderInit = ctrl.cachedLayout().findById("slider_accent_hue");
+        CC_CHECK(hueSliderInit != nullptr);
+        state.scrollOffsetY = std::max(0.0f, state.scrollOffsetY + hueSliderInit->rect.y - 80.0f);
         const auto* hueSlider = ctrl.cachedLayout().findById("slider_accent_hue");
         CC_CHECK(hueSlider != nullptr);
         const Rect hueRect = hueSlider->rect;
@@ -809,8 +816,8 @@ int main() {
             const auto& tree = ctrl.layout();
             const auto* item = tree.findById(id);
             CC_CHECK(item != nullptr);
-            if (item->rect.bottom() > state.viewportHeight - 20.0f) {
-                state.scrollOffsetY = std::max(0.0f, item->rect.y - 120.0f);
+            if (item->rect.y < 20.0f || item->rect.bottom() > state.viewportHeight - 20.0f) {
+                state.scrollOffsetY = std::max(0.0f, state.scrollOffsetY + item->rect.y - 120.0f);
                 ctrl.markLayoutDirty();
             }
             const auto* visibleItem = ctrl.layout().findById(id);

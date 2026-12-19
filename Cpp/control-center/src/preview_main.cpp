@@ -1,5 +1,6 @@
 #include "cc/controller.h"
 #include "cc/appearance_model.h"
+#include "cc/i18n.h"
 #include "cc/preview_svg.h"
 
 #include <filesystem>
@@ -22,6 +23,13 @@ int main(int argc, char** argv) {
 
     std::filesystem::create_directories(outDir);
 
+    // Load localization catalogs so en-US and zh-CN previews render complete translations
+    if (std::filesystem::exists("Assets/Locales")) {
+        i18n::loadFromLocalesDir("Assets/Locales");
+    } else if (std::filesystem::exists("../../Assets/Locales")) {
+        i18n::loadFromLocalesDir("../../Assets/Locales");
+    }
+
     auto writePreview = [&](const std::string& filename, const ControlCenterState& state) {
         const auto& s = state.store.settings();
         const auto theme =
@@ -39,7 +47,7 @@ int main(int argc, char** argv) {
                   << ", items=" << tree.items.size() << ", contentH=" << tree.contentTotalHeight << ")\n";
     };
 
-    // 1. Dynamic Island (Light Theme, 16:10 1200x760)
+    // 1. Dynamic Island (Light Theme, 16:10 1200x760, zh-CN)
     {
         ControlCenterState st{};
         st.activePage = PageId::Island;
@@ -47,15 +55,22 @@ int main(int argc, char** argv) {
         st.viewportWidth = 1200.0f;
         st.viewportHeight = 760.0f;
         st.live.connected = true;
+        st.live.islandVisible = true;
         st.live.expanded = false;
         st.live.title = "Afterglow";
         st.live.artist = "DotIsle Studio";
         st.live.currentLine = "晚风经过海岸 · 轻落桌面之上";
+        st.store.settings().language = "zh-CN";
         st.store.settings().islandOpacity = 86;
         st.store.settings().compactWidth = 286;
         st.store.settings().capsuleCornerRadius = 22;
         st.store.settings().hideWhenFullscreen = false;
         writePreview("preview-island-light.svg", st);
+
+        // 1b. Dynamic Island (Light Theme, 16:10 1200x760, en-US) — P2 i18n showcase
+        st.store.settings().language = "en-US";
+        st.live.currentLine = "Evening breeze over the coast · Softly resting on desktop";
+        writePreview("preview-island-en-light.svg", st);
     }
 
     // 2. Dynamic Island (Dark Theme, 16:10 1200x760) — live expanded Dynamic Island music card
@@ -66,10 +81,12 @@ int main(int argc, char** argv) {
         st.viewportWidth = 1200.0f;
         st.viewportHeight = 760.0f;
         st.live.connected = true;
+        st.live.islandVisible = true;
         st.live.expanded = true;
         st.live.title = "Nightfall Reverie";
         st.live.artist = "DotIsle Acoustics";
         st.live.currentLine = "星光落入海面，旋律在夜色中延展";
+        st.store.settings().language = "zh-CN";
         st.store.settings().islandOpacity = 96;
         st.store.settings().compactWidth = 310;
         st.store.settings().capsuleCornerRadius = 24;

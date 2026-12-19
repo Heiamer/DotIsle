@@ -39,81 +39,24 @@ void appendNotifOverviewCard(YogaBuilder& yb, YGNodeRef contentCol, const Contro
             yb.bindExisting(overviewCard, std::move(card));
         }
 
-        // 4 Status Mini Cards (4-column wide, 2x2 narrow)
-        auto addStatusMini = [&](YGNodeRef row, std::string id, std::string title, std::string valueText,
-                                 std::string sub, IconId icon, bool active) {
-            LayoutItem st{};
-            st.id = std::move(id);
-            st.kind = LayoutItemKind::StatusMiniCard;
-            st.title = std::move(title);
-            st.valueText = std::move(valueText);
-            st.subtitle = std::move(sub);
-            st.icon = icon;
-            st.active = active;
-            st.radius = theme.radii.innerTile;
-            YGNodeRef n = yb.addBoundChild(row, std::move(st));
-            YGNodeStyleSetFlexGrow(n, 1.0f);
-            YGNodeStyleSetFlexBasis(n, 0.0f);
-            YGNodeStyleSetHeight(n, 88.0f);
-        };
-
+        const std::string locale = i18n::resolveLocale(state.store.settings().language);
+        (void)twoCol;
         const std::string notifVal =
-            !state.live.connected ? "离线未知"
-                                  : (s.pauseNotifications ? "免打扰" : (s.notificationsEnabled ? "监听中" : "已关闭"));
-        const std::string notifSub =
-            s.notificationWhitelistEnabled
-                ? ("白名单 · " + std::to_string(s.notificationAllowedApps.size()) + " 应用")
-                : (s.notificationBlacklistEnabled
-                       ? ("黑名单 · " + std::to_string(s.notificationBlockedApps.size()) + " 应用")
-                       : ("保留 " + std::to_string(s.notificationHistoryDays) + " 天"));
-
-        const int totalSources = static_cast<int>(
-            state.live.aiQuotaReadings.empty() ? s.aiQuotaSources.size() : state.live.aiQuotaReadings.size());
-        const std::string quotaVal = s.aiQuotaMonitor.enabled ? "监控中" : "已待机";
-        const std::string quotaSub =
-            std::to_string(activeAgentCount) + " Agent · " + std::to_string(totalSources) + " 来源";
-
-        const std::string remVal = (s.reminderPlugins.hydrationEnabled || s.reminderPlugins.sedentaryEnabled)
-                                       ? (std::to_string(state.live.hydrationDrankMl) + " mL")
-                                       : "未启用";
-        const std::string remSub = std::string(s.reminderPlugins.hydrationEnabled ? "喝水开" : "喝水关") + " · " +
-                                   (s.reminderPlugins.sedentaryEnabled ? "久坐开" : "久坐关");
-
-        const std::string inboxVal = unreadCount > 0 ? (std::to_string(unreadCount) + " 未读") : "已读完";
-        const std::string inboxSub = "共 " + std::to_string(state.live.notificationHistory.size()) + " 条 · " +
-                                     (s.verificationCodeEnabled ? "验证码开" : "验证码关");
-
-        if (twoCol) {
-            YGNodeRef statsRow = yb.addChild(overviewCard);
-            YGNodeStyleSetFlexDirection(statsRow, YGFlexDirectionRow);
-            YGNodeStyleSetGap(statsRow, YGGutterColumn, 10.0f);
-            addStatusMini(statsRow, "stat_int_notif", "通知接管", notifVal, notifSub,
-                          s.pauseNotifications ? IconId::BellOff : IconId::Bell,
-                          s.notificationsEnabled && !s.pauseNotifications);
-            addStatusMini(statsRow, "stat_int_quota", "AI 额度", quotaVal, quotaSub, IconId::SparkGauge,
-                          s.aiQuotaMonitor.enabled);
-            addStatusMini(statsRow, "stat_int_reminders", "健康提醒", remVal, remSub, IconId::Droplet,
-                          s.reminderPlugins.hydrationEnabled || s.reminderPlugins.sedentaryEnabled);
-            addStatusMini(statsRow, "stat_int_inbox", "本地邮箱", inboxVal, inboxSub, IconId::Inbox,
-                          s.mailExtensionEnabled);
-        } else {
-            YGNodeRef row1 = yb.addChild(overviewCard);
-            YGNodeStyleSetFlexDirection(row1, YGFlexDirectionRow);
-            YGNodeStyleSetGap(row1, YGGutterColumn, 10.0f);
-            addStatusMini(row1, "stat_int_notif", "通知接管", notifVal, notifSub,
-                          s.pauseNotifications ? IconId::BellOff : IconId::Bell,
-                          s.notificationsEnabled && !s.pauseNotifications);
-            addStatusMini(row1, "stat_int_quota", "AI 额度", quotaVal, quotaSub, IconId::SparkGauge,
-                          s.aiQuotaMonitor.enabled);
-
-            YGNodeRef row2 = yb.addChild(overviewCard);
-            YGNodeStyleSetFlexDirection(row2, YGFlexDirectionRow);
-            YGNodeStyleSetGap(row2, YGGutterColumn, 10.0f);
-            addStatusMini(row2, "stat_int_reminders", "健康提醒", remVal, remSub, IconId::Droplet,
-                          s.reminderPlugins.hydrationEnabled || s.reminderPlugins.sedentaryEnabled);
-            addStatusMini(row2, "stat_int_inbox", "本地邮箱", inboxVal, inboxSub, IconId::Inbox,
-                          s.mailExtensionEnabled);
-        }
+            !state.live.connected
+                ? tr(locale, "cc.status.offline_unknown", "离线未知")
+                : (s.pauseNotifications ? tr(locale, "cc.notif.dnd", "免打扰")
+                                        : (s.notificationsEnabled ? tr(locale, "cc.notif.listening", "监听中")
+                                                                  : tr(locale, "cc.status.off", "已关闭")));
+        const std::string quotaVal = s.aiQuotaMonitor.enabled ? tr(locale, "cc.quota.monitoring", "监控中")
+                                                              : tr(locale, "cc.status.standby", "已待机");
+        const std::string inboxVal =
+            unreadCount > 0 ? (std::to_string(unreadCount) + " " + tr(locale, "cc.inbox.unread_unit", "未读"))
+                            : tr(locale, "cc.inbox.all_read", "已读完");
+        (void)notifVal;
+        (void)quotaVal;
+        (void)inboxVal;
+        (void)activeAgentCount;
+        (void)overviewCard;
 
         // Quick Action Capsules Row
         YGNodeRef actRow = yb.addChild(overviewCard);
@@ -576,26 +519,38 @@ void appendAiQuotaCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterSta
         addSwitch(quotaCard, "sw_quota_questions", "Agent 交互问答上岛", "接收 Codex 等本地 Agent 的待确认请求",
                   s.aiQuotaMonitor.codexQuestions);
 
-        // M3E SplitButton: Primary refreshes AI quota, Secondary refreshes AI sessions
+        // COUI Capsule Action Buttons: Refresh AI quota + Refresh AI sessions
         {
+            const std::string locale = i18n::resolveLocale(state.store.settings().language);
             YGNodeRef actRow = yb.addChild(quotaCard);
             YGNodeStyleSetFlexDirection(actRow, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(actRow, YGWrapWrap);
             YGNodeStyleSetAlignItems(actRow, YGAlignCenter);
-            YGNodeStyleSetGap(actRow, YGGutterColumn, 8.0f);
+            YGNodeStyleSetGap(actRow, YGGutterAll, 8.0f);
 
-            LayoutItem splitBtn{};
-            splitBtn.id = "btn_int_refresh";
-            splitBtn.splitSecondaryId = "btn_ai_sess_refresh";
-            splitBtn.kind = LayoutItemKind::SplitButton;
-            splitBtn.interactive = true;
-            splitBtn.title = "立即刷新全部额度";
-            splitBtn.subtitle = "刷新会话";
-            splitBtn.icon = IconId::Refresh;
-            splitBtn.active = true;
-            splitBtn.radius = theme.radii.buttonPill;
-            YGNodeRef sn = yb.addBoundChild(actRow, std::move(splitBtn));
-            YGNodeStyleSetWidth(sn, 196.0f);
+            LayoutItem refreshBtn{};
+            refreshBtn.id = "btn_int_refresh";
+            refreshBtn.kind = LayoutItemKind::HeroActionButton;
+            refreshBtn.interactive = true;
+            refreshBtn.title = tr(locale, "cc.quota.action.refresh_all", "立即刷新全部额度");
+            refreshBtn.icon = IconId::Refresh;
+            refreshBtn.active = true;
+            refreshBtn.radius = theme.radii.buttonPill;
+            YGNodeRef sn = yb.addBoundChild(actRow, std::move(refreshBtn));
+            YGNodeStyleSetWidth(sn, 168.0f);
             YGNodeStyleSetHeight(sn, 36.0f);
+
+            LayoutItem sessBtn{};
+            sessBtn.id = "btn_ai_sess_refresh";
+            sessBtn.kind = LayoutItemKind::HeroActionButton;
+            sessBtn.interactive = true;
+            sessBtn.title = tr(locale, "cc.quota.action.refresh_sessions", "刷新会话");
+            sessBtn.icon = IconId::Refresh;
+            sessBtn.active = false;
+            sessBtn.radius = theme.radii.buttonPill;
+            YGNodeRef ssn = yb.addBoundChild(actRow, std::move(sessBtn));
+            YGNodeStyleSetWidth(ssn, 118.0f);
+            YGNodeStyleSetHeight(ssn, 36.0f);
         }
 
         // All 28 AI Quota Providers from quotaProviderCatalog()

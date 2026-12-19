@@ -67,13 +67,10 @@ void testOverviewControlsAndRoles() {
     CC_CHECK(footerPill->role == UiaRole::Button);
     CC_CHECK((footerPill->patterns & kUiaPatternInvoke) != 0);
 
-    // Sub-tab switcher -> Tab
-    const auto* subTab = findUiaNodeById(snapshot, "seg_island_subtab");
-    CC_CHECK(subTab != nullptr);
-    CC_CHECK(subTab->role == UiaRole::Tab);
-    CC_CHECK(subTab->isFocusable);
+    // COUI 17 unified Island page: no top sub-tab bar
+    CC_CHECK(findUiaNodeById(snapshot, "seg_island_subtab") == nullptr);
 
-    // Quick toggle tiles -> Switch with ToggleState
+    // Grouped basic control SwitchRows -> Switch with ToggleState
     const auto* tileTop = findUiaNodeById(snapshot, "tile_always_on_top");
     CC_CHECK(tileTop != nullptr);
     CC_CHECK(tileTop->role == UiaRole::Switch);

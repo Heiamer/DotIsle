@@ -1384,7 +1384,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         emitExtensionCommand("aiSessionConfigure", s.aiSessionMonitor.toJson());
         return true;
     }
-    if (item.id == "btn_ai_session_refresh") {
+    if (item.id == "btn_ai_session_refresh" || item.id == "btn_ai_sess_refresh") {
         emitAction("aiSessionRefresh");
         return true;
     }

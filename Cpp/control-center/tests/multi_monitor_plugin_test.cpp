@@ -185,10 +185,13 @@ void testControllerAndLayoutSignatureInvalidation() {
     CC_CHECK(tree1.findById("mm_mon_fs_DISPLAY2") != nullptr);
     CC_CHECK(tree1.findById("mm_mon_sync_DISPLAY2") != nullptr);
 
-    // Click right-most segment ("多屏独立岛")
+    // Click right-most segment ("多屏独立岛") — scroll into view on unified single-column Island page
     const auto* seg = tree1.findById("seg_multi_monitor_mode");
-    const float clickX = seg->rect.x + seg->rect.w * 0.85f;
-    const float clickY = seg->rect.y + seg->rect.h * 0.5f;
+    state.scrollOffsetY = std::max(0.0f, seg->rect.y - 80.0f);
+    const auto& tree1Scrolled = ctrl.cachedLayout();
+    const auto* segScrolled = tree1Scrolled.findById("seg_multi_monitor_mode");
+    const float clickX = segScrolled->rect.x + segScrolled->rect.w * 0.85f;
+    const float clickY = segScrolled->rect.y + segScrolled->rect.h * 0.5f;
     ctrl.onPointerDown(clickX, clickY);
     ctrl.onPointerUp(clickX, clickY);
     CC_CHECK(state.store.settings().multiMonitor.mode == "IndependentPerMonitor");
@@ -200,9 +203,8 @@ void testControllerAndLayoutSignatureInvalidation() {
     CC_CHECK(ctrl.layoutBuildCount() > builds1);
     CC_CHECK(tree2.findById("mm_mon_toggle_DISPLAY3") != nullptr);
 
-    // Switch to Island Multi-Monitor & Plugins sub-tab and test plugin cards Bento UI + LayoutSignature
+    // Test plugin cards grouped UI + LayoutSignature on unified Island page
     state.activePage = PageId::Island;
-    state.islandSubTab = 2;
     state.viewportHeight = 3200.0f;
     state.live.pluginManifests = {
         {"ci.watch", "CI Watch", "1.0.0", "DotIsle", "desc", {"card.push"}, "ipc", 3000, true, true, "", 1},
@@ -214,8 +216,11 @@ void testControllerAndLayoutSignatureInvalidation() {
     const auto* sw = intTree.findById("sw_plugin_card_ci.watch");
     CC_CHECK(sw != nullptr);
 
-    ctrl.onPointerDown(sw->rect.x + sw->rect.w * 0.5f, sw->rect.y + sw->rect.h * 0.5f);
-    ctrl.onPointerUp(sw->rect.x + sw->rect.w * 0.5f, sw->rect.y + sw->rect.h * 0.5f);
+    state.scrollOffsetY = std::max(0.0f, state.scrollOffsetY + sw->rect.y - 80.0f);
+    const auto& intTreeScrolled = ctrl.cachedLayout();
+    const auto* swScrolled = intTreeScrolled.findById("sw_plugin_card_ci.watch");
+    ctrl.onPointerDown(swScrolled->rect.x + swScrolled->rect.w * 0.5f, swScrolled->rect.y + swScrolled->rect.h * 0.5f);
+    ctrl.onPointerUp(swScrolled->rect.x + swScrolled->rect.w * 0.5f, swScrolled->rect.y + swScrolled->rect.h * 0.5f);
     CC_CHECK(!state.store.settings().plugins.isEnabled("ci.watch", true));
     CC_CHECK(!emittedExtCmds.empty() && emittedExtCmds.back() == "setPluginEnabled");
 

@@ -18,7 +18,7 @@ int main() {
 
     const auto theme = makeTheme(ThemeMode::Light);
 
-    // 1. Desktop wide viewport (1200x760) Island page: 2-column Bento grid, 224px nav rail, 9 nav items
+    // 1. Desktop wide viewport (1200x760) Island page: COUI 17 single-column grouped cards, 224px nav rail, 9 nav items
     {
         ControlCenterState st{};
         st.viewportWidth = 1200.0f;
@@ -26,9 +26,10 @@ int main() {
         st.activePage = PageId::Island;
 
         const auto tree = computeLayout(st, theme);
-        CC_CHECK(tree.twoColumnBento);
+        CC_CHECK(!tree.twoColumnBento);
         CC_CHECK(std::abs(tree.navRailRect.w - 224.0f) < 0.5f);
         CC_CHECK(std::abs(tree.contentViewportRect.x - 224.0f) < 0.5f);
+        CC_CHECK(tree.findById("seg_island_subtab") == nullptr);
 
         // Verify all 9 nav items + 3 group labels + clickable footer
         for (const char* navId :
@@ -42,26 +43,29 @@ int main() {
         const auto* hero = tree.findById("hero_preview");
         const auto* toggles = tree.findById("card_quick_toggles");
         const auto* dims = tree.findById("card_dimensions");
-        const auto* splitBtn = tree.findById("hero_toggle_expand");
-        CC_CHECK(hero && toggles && dims && splitBtn);
-        CC_CHECK(splitBtn->kind == LayoutItemKind::SplitButton);
+        const auto* previewLink = tree.findById("hero_toggle_expand");
+        CC_CHECK(hero && toggles && dims && previewLink);
+        CC_CHECK(previewLink->kind == LayoutItemKind::HeroActionButton);
+        CC_CHECK(previewLink->badge == "link");
 
-        // Hero spans full content inner width and sits above the 2-column Bento cards
+        // Hero spans full content inner width and cards stack cleanly in single column with zero overlap
         CC_CHECK(hero->rect.w > 900.0f);
         CC_CHECK(toggles->rect.y >= hero->rect.bottom() + 12.0f);
-        // 2-column Bento: toggles on left, dims on right, zero overlap!
-        CC_CHECK(dims->rect.x >= toggles->rect.right() + 12.0f);
+        CC_CHECK(dims->rect.y >= toggles->rect.bottom() + 12.0f);
         CC_CHECK(!rectsOverlap(toggles->rect, dims->rect));
 
-        // 2x2 quick toggle tiles inside toggles card: zero overlap
+        // 4 grouped SwitchRow items inside toggles card: zero overlap
         const auto* t1 = tree.findById("tile_island_visible");
         const auto* t2 = tree.findById("tile_always_on_top");
         const auto* t3 = tree.findById("tile_hide_fullscreen");
         const auto* t4 = tree.findById("tile_animation");
         CC_CHECK(t1 && t2 && t3 && t4);
+        CC_CHECK(t1->kind == LayoutItemKind::SwitchRow);
+        CC_CHECK(t2->kind == LayoutItemKind::SwitchRow);
+        CC_CHECK(t3->kind == LayoutItemKind::SwitchRow);
+        CC_CHECK(t4->kind == LayoutItemKind::SwitchRow);
         CC_CHECK(!rectsOverlap(t1->rect, t2->rect));
-        CC_CHECK(!rectsOverlap(t1->rect, t3->rect));
-        CC_CHECK(!rectsOverlap(t2->rect, t4->rect));
+        CC_CHECK(!rectsOverlap(t2->rect, t3->rect));
         CC_CHECK(!rectsOverlap(t3->rect, t4->rect));
         CC_CHECK(t1->rect.x >= toggles->rect.x && t2->rect.right() <= toggles->rect.right());
     }
@@ -82,7 +86,7 @@ int main() {
         CC_CHECK(!rectsOverlap(toggles->rect, dims->rect));
     }
 
-    // 3. Focus & Clipboard page: 12px CircularProgressRing + SplitButton + Clipboard + File Shelf
+    // 3. Focus & Clipboard page: CircularProgressRing + COUI capsule buttons + Clipboard + File Shelf
     {
         ControlCenterState st{};
         st.viewportWidth = 1200.0f;
@@ -92,13 +96,16 @@ int main() {
         const auto tree = computeLayout(st, theme);
         const auto* focusCard = tree.findById("card_focus_timer");
         const auto* ring = tree.findById("ring_focus_progress");
-        const auto* splitBtn = tree.findById("btn_focus_start_pause");
+        const auto* startBtn = tree.findById("btn_focus_start_pause");
+        const auto* resetBtn = tree.findById("btn_focus_reset");
         const auto* cbCard = tree.findById("card_clipboard_history");
         const auto* shelfCard = tree.findById("card_file_shelf");
         const auto* calCard = tree.findById("card_calendar_sync");
-        CC_CHECK(focusCard && ring && splitBtn && cbCard && shelfCard && calCard);
+        CC_CHECK(focusCard && ring && startBtn && resetBtn && cbCard && shelfCard && calCard);
         CC_CHECK(ring->kind == LayoutItemKind::CircularProgressRing);
-        CC_CHECK(splitBtn->kind == LayoutItemKind::SplitButton && splitBtn->splitSecondaryId == "btn_focus_reset");
+        CC_CHECK(startBtn->kind == LayoutItemKind::HeroActionButton);
+        CC_CHECK(resetBtn->kind == LayoutItemKind::HeroActionButton);
+        CC_CHECK(!rectsOverlap(startBtn->rect, resetBtn->rect));
         CC_CHECK(!rectsOverlap(focusCard->rect, cbCard->rect));
         CC_CHECK(!rectsOverlap(shelfCard->rect, calCard->rect));
     }
@@ -122,7 +129,7 @@ int main() {
         st.selectedWidgetId = "w-music-1";
 
         const auto wideTree = computeLayout(st, theme);
-        CC_CHECK(wideTree.twoColumnBento);
+        CC_CHECK(!wideTree.twoColumnBento);
         const auto* activeCard = wideTree.findById("card_active_widgets");
         const auto* editorCard = wideTree.findById("card_widget_editor");
         const auto* galleryCard = wideTree.findById("card_widget_gallery");
@@ -136,15 +143,13 @@ int main() {
         CC_CHECK(activeCard && editorCard && galleryCard);
         CC_CHECK(w1 && w2 && segSize && slOp && g1 && g2 && g3);
 
-        // Top-to-bottom Bento section ordering with zero overlap
+        // Top-to-bottom single-column section ordering with zero overlap
         CC_CHECK(editorCard->rect.y >= activeCard->rect.bottom() + 12.0f);
         CC_CHECK(galleryCard->rect.y >= editorCard->rect.bottom() + 12.0f);
         CC_CHECK(!rectsOverlap(w1->rect, w2->rect));
         CC_CHECK(!rectsOverlap(segSize->rect, slOp->rect));
         CC_CHECK(!rectsOverlap(g1->rect, g2->rect));
         CC_CHECK(!rectsOverlap(g2->rect, g3->rect));
-        // Wide gallery has 3 cards on the same row within galleryCard bounds
-        CC_CHECK(std::abs(g1->rect.y - g3->rect.y) < 1.0f);
         CC_CHECK(g1->rect.x >= galleryCard->rect.x && g3->rect.right() <= galleryCard->rect.right() + 0.5f);
 
         // Narrow viewport (760x640) collapses gracefully to single column with zero overlap
@@ -166,19 +171,18 @@ int main() {
         CC_CHECK(ng2->rect.y >= ng1->rect.bottom() + 8.0f);
     }
 
-    // 5. Island Appearance Sub-Tab + Music & Lyrics Typography: wide & narrow viewports, zero overlap
+    // 5. Island Appearance cards (unified single-column) + Music & Lyrics Typography: zero overlap
     {
         ControlCenterState st{};
         st.viewportWidth = 1200.0f;
         st.viewportHeight = 1380.0f;
         st.activePage = PageId::Island;
-        st.islandSubTab = 1;
         st.live.expanded = true;
 
         const auto wideTree = computeLayout(st, theme);
-        CC_CHECK(wideTree.twoColumnBento);
+        CC_CHECK(!wideTree.twoColumnBento);
 
-        const auto* hero = wideTree.findById("appearance_hero_preview");
+        const auto* hero = wideTree.findById("hero_preview");
         const auto* monetCard = wideTree.findById("card_theme_monet");
         const auto* matCard = wideTree.findById("card_material_frost");
         const auto* swBlue = wideTree.findById("swatch_blue");
@@ -188,7 +192,7 @@ int main() {
         CC_CHECK(swBlue && swMint && slFrost);
 
         CC_CHECK(monetCard->rect.y >= hero->rect.bottom() + 12.0f);
-        CC_CHECK(matCard->rect.x >= monetCard->rect.right() + 12.0f);
+        CC_CHECK(matCard->rect.y >= monetCard->rect.bottom() + 12.0f);
         CC_CHECK(!rectsOverlap(monetCard->rect, matCard->rect));
         CC_CHECK(!rectsOverlap(swBlue->rect, swMint->rect));
 
@@ -250,7 +254,7 @@ int main() {
         };
 
         const auto notifTree = computeLayout(st, theme);
-        CC_CHECK(notifTree.twoColumnBento);
+        CC_CHECK(!notifTree.twoColumnBento);
         const auto* cardNotif = notifTree.findById("card_notif_rules");
         const auto* cardDev = notifTree.findById("card_devices_reminders");
         const auto* cardInbox = notifTree.findById("card_mailbox_inbox");
@@ -293,12 +297,9 @@ int main() {
         st.live.softwareUpdate.version = "v5.8.0";
 
         const auto wideTree = computeLayout(st, theme);
-        CC_CHECK(wideTree.twoColumnBento);
+        CC_CHECK(!wideTree.twoColumnBento);
 
         const auto* hero = wideTree.findById("card_system_hero");
-        const auto* statEngine = wideTree.findById("stat_sys_engine");
-        const auto* statIpc = wideTree.findById("stat_sys_ipc");
-        const auto* statHk = wideTree.findById("stat_sys_hotkeys");
         const auto* cardBehavior = wideTree.findById("card_system_behavior");
         const auto* cardUpdates = wideTree.findById("card_system_updates");
         const auto* cardAbout = wideTree.findById("card_system_about");
@@ -306,17 +307,14 @@ int main() {
         const auto* hk1 = wideTree.findById("hk_row_QuickReminderHotkey");
         const auto* hk5 = wideTree.findById("hk_row_ClipboardHotkey");
 
-        CC_CHECK(hero && statEngine && statIpc && statHk);
-        CC_CHECK(cardBehavior && cardUpdates && cardAbout && cardHotkeys);
+        CC_CHECK(hero && cardBehavior && cardUpdates && cardAbout && cardHotkeys);
         CC_CHECK(hk1 && hk5);
 
-        CC_CHECK(!rectsOverlap(statEngine->rect, statIpc->rect));
-        CC_CHECK(!rectsOverlap(statIpc->rect, statHk->rect));
-        CC_CHECK(cardUpdates->rect.x >= cardBehavior->rect.right() + 14.0f);
+        CC_CHECK(cardUpdates->rect.y >= cardBehavior->rect.bottom() + 12.0f);
         CC_CHECK(!rectsOverlap(cardBehavior->rect, cardUpdates->rect));
-        CC_CHECK(cardAbout->rect.y >= cardUpdates->rect.bottom() + 14.0f);
+        CC_CHECK(cardAbout->rect.y >= cardUpdates->rect.bottom() + 12.0f);
         CC_CHECK(!rectsOverlap(cardUpdates->rect, cardAbout->rect));
-        CC_CHECK(cardHotkeys->rect.y >= std::max(cardBehavior->rect.bottom(), cardAbout->rect.bottom()) + 14.0f);
+        CC_CHECK(cardHotkeys->rect.y >= cardAbout->rect.bottom() + 12.0f);
         CC_CHECK(!rectsOverlap(hk1->rect, hk5->rect));
 
         // Narrow viewport (< 840px) collapses cleanly to single column with zero overlap

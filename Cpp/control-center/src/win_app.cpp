@@ -554,7 +554,8 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     dirty = true;
                 }
                 if (status->persistFailed) {
-                    state_.systemStatusBanner = "离线保存 settings.json 失败，请检查目录写入权限";
+                    state_.systemStatusBanner =
+                        i18n::tr("cc.sys.save_failed", "离线保存 settings.json 失败，请检查目录写入权限");
                     dirty = true;
                 }
                 if (dirty) {

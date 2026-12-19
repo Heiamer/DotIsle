@@ -1,4 +1,5 @@
 #include "cc/calendar_sync_model.h"
+#include "cc/i18n.h"
 #include "cc/appearance_model.h"
 
 #include <algorithm>
@@ -228,26 +229,29 @@ CalendarSyncLiveState CalendarSyncLiveState::fromJson(const JsonValue& obj) {
 
 std::string calendarSourceTypeLabel(std::string_view type) {
     if (type == "CalDav") return "CalDAV";
-    if (type == "LocalIcsFile") return "本地 ICS";
-    return "ICS 订阅";
+    if (type == "LocalIcsFile") return i18n::tr("cc.calendar.type_local_ics", "本地 ICS");
+    return i18n::tr("cc.calendar.type_ics_sub", "ICS 订阅");
 }
 
 std::string formatCalendarSyncSummary(const CalendarSyncLiveState& live, const CalendarSyncSettings& cfg) {
     if (!cfg.enabled) {
-        return "已关闭日历同步 · 不会拉取外部日程或弹出灵动岛会前倒计时";
+        return i18n::tr("cc.calendar.summary_disabled", "已关闭日历同步 · 不会拉取外部日程或弹出灵动岛会前倒计时");
     }
     int enabledCount = 0;
     for (const auto& s : cfg.sources) {
         if (s.enabled) ++enabledCount;
     }
-    std::string out = "已启用 " + std::to_string(enabledCount) + "/" + std::to_string(cfg.sources.size()) +
-                      " 个订阅源 · 提前 " + std::to_string(cfg.reminderLeadMinutes) + " 分钟提醒 · " +
-                      std::to_string(live.totalEventCount) + " 条近期日程";
+    std::string out =
+        i18n::tr("cc.calendar.summary_enabled_prefix", "已启用 ") + std::to_string(enabledCount) + "/" +
+        std::to_string(cfg.sources.size()) + i18n::tr("cc.calendar.summary_sources_lead", " 个订阅源 · 提前 ") +
+        std::to_string(cfg.reminderLeadMinutes) + i18n::tr("cc.calendar.summary_min_remind", " 分钟提醒 · ") +
+        std::to_string(live.totalEventCount) + i18n::tr("cc.calendar.summary_events_unit", " 条近期日程");
     if (cfg.showTodos) {
-        out += " · " + std::to_string(live.pendingTodoCount) + " 项未完成待办";
+        out +=
+            " · " + std::to_string(live.pendingTodoCount) + i18n::tr("cc.calendar.summary_todos_unit", " 项未完成待办");
     }
     if (live.syncing) {
-        out += " · 同步中…";
+        out += i18n::tr("cc.calendar.summary_syncing", " · 同步中…");
     }
     return out;
 }
@@ -255,11 +259,12 @@ std::string formatCalendarSyncSummary(const CalendarSyncLiveState& live, const C
 std::string formatCalendarSourceMeta(const CalendarSourceItem& src) {
     std::string out = calendarSourceTypeLabel(src.type) + " · ";
     if (!src.lastError.empty()) {
-        out += "异常：" + src.lastError;
+        out += i18n::tr("cc.calendar.meta_error", "异常：") + src.lastError;
     } else if (!src.enabled) {
-        out += "已暂停";
+        out += i18n::tr("cc.calendar.meta_paused", "已暂停");
     } else {
-        out += std::to_string(src.eventCount) + " 日程 / " + std::to_string(src.todoCount) + " 待办";
+        out += std::to_string(src.eventCount) + i18n::tr("cc.calendar.meta_events_mid", " 日程 / ") +
+               std::to_string(src.todoCount) + i18n::tr("cc.calendar.meta_todos_unit", " 待办");
     }
     return out;
 }

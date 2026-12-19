@@ -255,8 +255,10 @@ void appendCalendarSyncCard(YogaBuilder& yb, YGNodeRef parent, const ControlCent
             swTodo.kind = LayoutItemKind::SwitchRow;
             swTodo.interactive = true;
             swTodo.title = "同步并展示 VTODO 待办事项";
-            swTodo.subtitle = "合并外部日历中的未完成待办任务（当前 " +
-                              std::to_string(state.live.calendarSync.pendingTodoCount) + " 项待办）";
+            const std::string locale = i18n::resolveLocale(state.store.settings().language);
+            swTodo.subtitle = tr(locale, "cc.calendar.show_todos_sub_prefix", "合并外部日历中的未完成待办任务（当前 ") +
+                              std::to_string(state.live.calendarSync.pendingTodoCount) +
+                              tr(locale, "cc.calendar.show_todos_sub_suffix", " 项待办）");
             swTodo.active = s.calendarSync.showTodos;
             swTodo.radius = 12.0f;
             YGNodeRef n = yb.addBoundChild(calCard, std::move(swTodo));
@@ -551,57 +553,40 @@ void buildFocusClipboardPage(YogaBuilder& yb, YGNodeRef contentCol, const Contro
             YGNodeStyleSetHeight(n, 54.0f);
         }
 
-        // M3E SplitButton: Primary Start/Pause, Secondary Reset
+        // COUI Capsule Action Buttons: Start/Pause + Reset
         {
             YGNodeRef actRow = yb.addChild(focusCard);
             YGNodeStyleSetFlexDirection(actRow, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(actRow, YGWrapWrap);
             YGNodeStyleSetJustifyContent(actRow, YGJustifyCenter);
-            LayoutItem splitBtn{};
-            splitBtn.id = "btn_focus_start_pause";
-            splitBtn.splitSecondaryId = "btn_focus_reset";
-            splitBtn.kind = LayoutItemKind::SplitButton;
-            splitBtn.interactive = true;
-            splitBtn.title = ft.running ? "暂停专注" : "开始专注";
-            splitBtn.subtitle = "重置";
-            splitBtn.icon = ft.running ? IconId::Pause : IconId::Play;
-            splitBtn.active = true;
-            splitBtn.radius = theme.radii.buttonPill;
-            YGNodeRef bn = yb.addBoundChild(actRow, std::move(splitBtn));
-            YGNodeStyleSetWidth(bn, 196.0f);
+            YGNodeStyleSetGap(actRow, YGGutterAll, 10.0f);
+
+            LayoutItem startBtn{};
+            startBtn.id = "btn_focus_start_pause";
+            startBtn.kind = LayoutItemKind::HeroActionButton;
+            startBtn.interactive = true;
+            startBtn.title = ft.running ? tr(locale, "cc.focus.action.pause", "暂停专注")
+                                        : tr(locale, "cc.focus.action.start", "开始专注");
+            startBtn.icon = ft.running ? IconId::Pause : IconId::Play;
+            startBtn.active = true;
+            startBtn.radius = theme.radii.buttonPill;
+            YGNodeRef bn = yb.addBoundChild(actRow, std::move(startBtn));
+            YGNodeStyleSetWidth(bn, 136.0f);
             YGNodeStyleSetHeight(bn, 38.0f);
-        }
 
-        // Compact stats mini row
-        YGNodeRef statsRow = yb.addChild(focusCard);
-        YGNodeStyleSetFlexDirection(statsRow, YGFlexDirectionRow);
-        YGNodeStyleSetGap(statsRow, YGGutterColumn, 10.0f);
-        {
-            LayoutItem c1{};
-            c1.id = "stat_focus_today";
-            c1.kind = LayoutItemKind::StatusMiniCard;
-            c1.title = "今日专注";
-            c1.valueText = std::to_string(todayFocusMin) + " 分钟";
-            c1.icon = IconId::Clock;
-            c1.active = todayFocusMin > 0;
-            c1.radius = theme.radii.innerTile;
-            YGNodeRef n1 = yb.addBoundChild(statsRow, std::move(c1));
-            YGNodeStyleSetFlexGrow(n1, 1.0f);
-            YGNodeStyleSetFlexBasis(n1, 0.0f);
-            YGNodeStyleSetHeight(n1, 74.0f);
-
-            LayoutItem c2{};
-            c2.id = "stat_focus_round";
-            c2.kind = LayoutItemKind::StatusMiniCard;
-            c2.title = "当前轮次";
-            c2.valueText = std::to_string(std::max(1, ft.round)) + " / " + std::to_string(std::max(1, ft.rounds));
-            c2.icon = IconId::Sparkles;
-            c2.active = ft.running;
-            c2.radius = theme.radii.innerTile;
-            YGNodeRef n2 = yb.addBoundChild(statsRow, std::move(c2));
-            YGNodeStyleSetFlexGrow(n2, 1.0f);
-            YGNodeStyleSetFlexBasis(n2, 0.0f);
-            YGNodeStyleSetHeight(n2, 74.0f);
+            LayoutItem resetBtn{};
+            resetBtn.id = "btn_focus_reset";
+            resetBtn.kind = LayoutItemKind::HeroActionButton;
+            resetBtn.interactive = true;
+            resetBtn.title = tr(locale, "cc.focus.action.reset", "重置");
+            resetBtn.icon = IconId::Refresh;
+            resetBtn.active = false;
+            resetBtn.radius = theme.radii.buttonPill;
+            YGNodeRef rn = yb.addBoundChild(actRow, std::move(resetBtn));
+            YGNodeStyleSetWidth(rn, 96.0f);
+            YGNodeStyleSetHeight(rn, 38.0f);
         }
+        (void)todayFocusMin;
 
         {
             LayoutItem sw{};
@@ -891,40 +876,16 @@ void buildSystemPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
             YGNodeStyleSetHeight(bn, 36.0f);
         };
 
-        addHeroAction("btn_sys_check_update", "检查更新", IconId::Download, true, 152.0f);
-        addHeroAction("btn_sys_open_data", "打开数据目录", IconId::FolderOpen, false, 138.0f);
-        addHeroAction("btn_sys_reload_island", "重载灵动岛", IconId::Refresh, false, 126.0f);
+        addHeroAction("btn_sys_check_update", tr(locale, "cc.sys.action.check_update", "检查更新"), IconId::Download,
+                      true, 152.0f);
+        addHeroAction("btn_sys_open_data", tr(locale, "cc.sys.action.open_data", "打开数据目录"), IconId::FolderOpen,
+                      false, 138.0f);
+        addHeroAction("btn_sys_reload_island", tr(locale, "cc.sys.action.reload_island", "重载灵动岛"), IconId::Refresh,
+                      false, 126.0f);
     }
+    (void)configuredHotkeys;
 
-    // 3. 3-Column System Health Mini Status Strip
-    {
-        YGNodeRef strip = yb.addChild(contentCol);
-        YGNodeStyleSetFlexDirection(strip, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
-        YGNodeStyleSetGap(strip, YGGutterAll, 14.0f);
-
-        auto addStat = [&](std::string id, std::string title, std::string val, IconId icon) {
-            LayoutItem st{};
-            st.id = std::move(id);
-            st.kind = LayoutItemKind::StatusMiniCard;
-            st.title = std::move(title);
-            st.valueText = std::move(val);
-            st.icon = icon;
-            st.radius = theme.radii.bentoCard;
-            YGNodeRef n = yb.addBoundChild(strip, std::move(st));
-            YGNodeStyleSetHeight(n, 92.0f);
-            if (twoCol) {
-                YGNodeStyleSetFlexGrow(n, 1.0f);
-                YGNodeStyleSetFlexBasis(n, 0.0f);
-            }
-        };
-
-        addStat("stat_sys_engine", "原生控制中心引擎", "Direct2D 1.1 · Yoga", IconId::Cpu);
-        addStat("stat_sys_ipc", "命名管道状态", live.connected ? "实时已连接" : "离线预览模式", IconId::Terminal);
-        addStat("stat_sys_hotkeys", "全局快捷键槽位", std::to_string(configuredHotkeys) + " / 5 已配置",
-                IconId::Keyboard);
-    }
-
-    // 4. Middle Bento Grid: Left (Startup & System Behavior) + Right (Updates & About)
+    // 3. Single-column COUI Grouped Cards: Startup & Behavior, Updates & About
     YGNodeRef midRow = yb.addChild(contentCol);
     YGNodeStyleSetFlexDirection(midRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
     YGNodeStyleSetGap(midRow, YGGutterAll, 16.0f);
@@ -1190,35 +1151,7 @@ void buildSystemPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
         setPadding(col, 20.0f, 66.0f, 20.0f, 20.0f);
         YGNodeStyleSetGap(col, YGGutterRow, 12.0f);
 
-        // Summary row: auto-backup count + latest backup timestamp
-        {
-            YGNodeRef summaryRow = yb.addChild(col);
-            YGNodeStyleSetFlexDirection(summaryRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
-            YGNodeStyleSetGap(summaryRow, YGGutterAll, 12.0f);
-
-            auto addBackupStat = [&](std::string id, std::string title, std::string val, IconId icon) {
-                LayoutItem st{};
-                st.id = std::move(id);
-                st.kind = LayoutItemKind::StatusMiniCard;
-                st.title = std::move(title);
-                st.valueText = std::move(val);
-                st.icon = icon;
-                st.radius = theme.radii.innerTile;
-                YGNodeRef n = yb.addBoundChild(summaryRow, std::move(st));
-                YGNodeStyleSetHeight(n, 92.0f);
-                if (twoCol) {
-                    YGNodeStyleSetFlexGrow(n, 1.0f);
-                    YGNodeStyleSetFlexBasis(n, 0.0f);
-                }
-            };
-
-            addBackupStat("stat_backup_count", "自动保护备份", std::to_string(state.autoBackupCount) + " 份可用快照",
-                          IconId::Shield);
-            addBackupStat("stat_backup_latest", "最近备份时间",
-                          state.latestBackupTime.empty() ? "尚未生成备份" : state.latestBackupTime, IconId::Clock);
-        }
-
-        // Action buttons row
+        // Action buttons row (backup count & latest timestamp shown in card subtitle)
         {
             YGNodeRef btnRow = yb.addChild(col);
             YGNodeStyleSetFlexDirection(btnRow, YGFlexDirectionRow);
