@@ -53,13 +53,34 @@ static std::optional<std::array<double,4>> curveOf(const IJsonValue& value) {
 }
 
 static void validateOrder(const Array& order) {
-    constexpr View modules[]{L"music",L"devices",L"verification",L"focus",L"quota"};
-    require(order.Size()==std::size(modules),L"模块顺序无效");
-    for (auto id : modules) {
+    constexpr View legacyModules[]{L"music",L"devices",L"verification",L"focus",L"quota"};
+    constexpr View fullModules[]{L"music",L"devices",L"verification",L"focus",L"quota",L"clipboard"};
+    if (order.Size()==std::size(legacyModules)) {
+        for (auto id : legacyModules) {
+            bool found = false;
+            for (auto item : order) if (item.GetString()==id) found = true;
+            require(found,L"模块缺失或重复");
+        }
+        return;
+    }
+    require(order.Size()==std::size(fullModules),L"模块顺序无效");
+    for (auto id : fullModules) {
         bool found = false;
         for (auto item : order) if (item.GetString()==id) found = true;
         require(found,L"模块缺失或重复");
     }
+}
+
+static Array normalizeOrder(const Array& order) {
+    Array out;
+    bool hasClipboard = false;
+    for (auto item : order) {
+        auto id = item.GetString();
+        if (id == L"clipboard") hasClipboard = true;
+        out.Append(str(id));
+    }
+    if (!hasClipboard) out.Append(str(L"clipboard"));
+    return out;
 }
 
 static void validateProgress(View key,View name) {
@@ -173,6 +194,9 @@ static Object defaults() {
         "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
         "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
         "QuickReminderHotkey":"","IslandExpandHotkey":"","IslandToggleVisibleHotkey":"","IslandCycleHotkey":"",
+        "ClipboardEnabled":true,"ClipboardHotkey":"Ctrl+Shift+V","ClipboardHistoryLimit":30,
+        "ClipboardPaused":false,"ClipboardAutoPaste":false,
+        "ClipboardExcludedApps":["KeePass.exe","KeePassXC.exe","1Password.exe","Bitwarden.exe"],
         "FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
         "SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
         "ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
@@ -206,7 +230,11 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
                     if (pair.Value().ValueType()==JsonValueType::Null && View(pair.Key()).ends_with(L"SoundSource")) continue;
                     if (pair.Key()==L"IslandModuleOrder") {
                         try {
-                            if (pair.Value().ValueType()!=JsonValueType::Null) validateOrder(pair.Value().GetArray());
+                            if (pair.Value().ValueType()!=JsonValueType::Null) {
+                                validateOrder(pair.Value().GetArray());
+                                config.SetNamedValue(pair.Key(),normalizeOrder(pair.Value().GetArray()));
+                                continue;
+                            }
                         } catch (...) { continue; }
                     } else if (pair.Key()==L"CapsuleCornerRadius" && pair.Value().ValueType()==JsonValueType::Null) {
                         continue;
@@ -261,6 +289,21 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             try { binding.change(spec.slot, Shortcut::parse(field(config, spec.settingKey))); }
             catch (const wchar_t* message) { error = Text(spec.label) + L"：" + message; }
         }
+        try {
+            binding.change(HotkeySlot::clipboard, Shortcut::parse(field(config, L"ClipboardHotkey", L"Ctrl+Shift+V")));
+            clipboardHotkeyError.clear();
+        } catch (const wchar_t* message) {
+            clipboardHotkeyError = message;
+        }
+    }
+    applyClipboardPolicy();
+    if (!directory.empty()) {
+        try {
+            auto pinFile = directory/L"clipboard-pins.json";
+            if (std::filesystem::exists(pinFile)) {
+                clipboard.loadPinnedJson(winrt::to_string(readJson(pinFile)));
+            }
+        } catch (...) {}
     }
     extensions.load(directory);
     focus.load(directory);
@@ -412,6 +455,7 @@ bool Model::configure(View command,const Object& value) {
             {HotkeySlot::islandExpand,        L"IslandExpandHotkey"},
             {HotkeySlot::islandToggleVisible, L"IslandToggleVisibleHotkey"},
             {HotkeySlot::islandCycle,         L"IslandCycleHotkey"},
+            {HotkeySlot::clipboard,           L"ClipboardHotkey"},
         };
         auto updateKey = field(value,L"key");
         const HotkeyEntry* matched = nullptr;
@@ -428,13 +472,26 @@ bool Model::configure(View command,const Object& value) {
             if (!shortcut.label.empty()) {
                 for (const auto& other : kHotkeys) {
                     if (other.slot != matched->slot) {
-                        require(!matchesExisting(field(config, other.key), shortcut.label), L"该快捷键已被其他功能占用，请更换组合");
+                        if (matchesExisting(field(config, other.key), shortcut.label)) {
+                            if (matched->slot == HotkeySlot::clipboard) clipboardHotkeyError = L"该快捷键已被其他功能占用，请更换组合";
+                            throw L"该快捷键已被其他功能占用，请更换组合";
+                        }
                     }
                 }
             }
             next.SetNamedValue(matched->key, str(shortcut.label));
             bool bound = binding.active(matched->slot);
-            if (server.media && !testPipe()) binding.change(matched->slot, std::move(shortcut));
+            if (server.media && !testPipe()) {
+                try {
+                    binding.change(matched->slot, std::move(shortcut));
+                    if (matched->slot == HotkeySlot::clipboard) clipboardHotkeyError.clear();
+                } catch (const wchar_t* message) {
+                    if (matched->slot == HotkeySlot::clipboard) clipboardHotkeyError = message;
+                    throw;
+                }
+            } else if (matched->slot == HotkeySlot::clipboard) {
+                clipboardHotkeyError.clear();
+            }
             try { if (!directory.empty()) saveJson(directory/L"settings.json", next); }
             catch (...) {
                 if (server.media && !testPipe()) {
@@ -444,7 +501,7 @@ bool Model::configure(View command,const Object& value) {
                 throw;
             }
             config = next;
-            return false;
+            return matched->slot == HotkeySlot::clipboard;
         }
     }
     if (Sounds::change(next,command,value)) {
@@ -478,7 +535,22 @@ bool Model::configure(View command,const Object& value) {
         bool motion = key.starts_with(L"Motion") || key.starts_with(L"Spring");
         bool capNull = key==L"CapsuleCornerRadius" && data.ValueType()==JsonValueType::Null;
         require(motion || capNull || key==L"IslandModuleOrder" || (key!=L"SoundLibraryVersion" && base.HasKey(key) && base.Lookup(key).ValueType()==data.ValueType()),L"不支持的设置或类型错误");
-        if (key==L"IslandModuleOrder") validateOrder(data.GetArray());
+        if (key==L"IslandModuleOrder") {
+            validateOrder(data.GetArray());
+            data = normalizeOrder(data.GetArray());
+        }
+        else if (key==L"ClipboardHistoryLimit") {
+            integer(value,L"value",30,10,200);
+        } else if (key==L"ClipboardExcludedApps") {
+            auto apps = data.GetArray();
+            require(apps.Size()<=64,L"排除应用列表过长");
+            Array cleaned;
+            for (unsigned index=0; index<apps.Size(); ++index) {
+                auto app = clean(Text(apps.GetStringAt(index)),260);
+                if (!app.empty()) cleaned.Append(str(app));
+            }
+            data = cleaned;
+        }
         else if (key==L"PlayerResponseMode") require(data.GetString()==L"All" || data.GetString()==L"Selected",L"播放器响应范围无效");
         else if (key==L"SelectedSources" || key==L"IgnoredSources" || key==L"LocalFolders") {
             data = mediaList(key,data.GetArray());
@@ -658,6 +730,7 @@ bool Model::configure(View command,const Object& value) {
         if (notice.device!=DeviceKind::none) noticeUntil = 0;
     }
     config = next;
+    if (setting.starts_with(L"Clipboard")) applyClipboardPolicy();
     if (!config.GetNamedBoolean(L"NotificationHistoryEnabled")) for (auto& item : deliveries) item.record = false;
     if (field(value,L"key")==L"NotificationHistoryDays") notifications.prune(integer(config,L"NotificationHistoryDays",7,1,30));
     if (resetRules) {
@@ -786,6 +859,64 @@ Text Model::weatherCity() const {
     return {};
 }
 
+void Model::applyClipboardPolicy() {
+    ClipboardPolicy policy;
+    policy.enabled = config.GetNamedBoolean(L"ClipboardEnabled", true);
+    policy.paused = config.GetNamedBoolean(L"ClipboardPaused", false);
+    policy.autoPaste = config.GetNamedBoolean(L"ClipboardAutoPaste", false);
+    policy.historyLimit = ClipboardPolicy::clampHistoryLimit(
+        static_cast<size_t>(std::clamp(config.GetNamedNumber(L"ClipboardHistoryLimit", 30.), 10., 200.)));
+    policy.excludedApps.clear();
+    if (config.HasKey(L"ClipboardExcludedApps") && config.Lookup(L"ClipboardExcludedApps").ValueType()==JsonValueType::Array) {
+        for (auto entry : config.GetNamedArray(L"ClipboardExcludedApps")) {
+            if (entry.ValueType()==JsonValueType::String) {
+                Text app(entry.GetString());
+                if (!app.empty()) policy.excludedApps.push_back(std::move(app));
+            }
+        }
+    }
+    clipboard.setPolicy(policy);
+    server.clipboardCaptureEnabled.store(policy.enabled);
+    server.clipboardCapturePaused.store(policy.paused);
+}
+
+void Model::saveClipboardPins() {
+    if (directory.empty()) return;
+    try {
+        auto json = Object::Parse(winrt::to_hstring(clipboard.serializePinnedJson()));
+        saveJson(directory/L"clipboard-pins.json", json);
+        dirtyClipboardPins = false;
+    } catch (...) {}
+}
+
+void Model::drainClipboardCaptured() {
+    std::deque<CapturedClipboard> captured;
+    {
+        std::scoped_lock lock(server.clipboardLock);
+        captured.swap(server.clipboardCaptured);
+    }
+    bool recorded = false;
+    for (auto& item : captured) {
+        if (!item.valid) continue;
+        const ClipboardEntry* res = nullptr;
+        if (item.kind == ClipboardKind::files) {
+            res = clipboard.recordFiles(item.files, item.privacy, item.timestampMs, item.timeLabel);
+        } else if (item.kind == ClipboardKind::image) {
+            res = clipboard.recordImage(
+                item.imageWidth, item.imageHeight, item.byteSize,
+                item.thumbWidth, item.thumbHeight, item.thumbBgra, item.dibBytes,
+                item.privacy, item.timestampMs, item.timeLabel);
+        } else {
+            res = clipboard.recordText(item.text, item.privacy, item.timestampMs, item.timeLabel);
+        }
+        if (res) recorded = true;
+    }
+    if (recorded) {
+        publish(false);
+        SetEvent(server.wake.value);
+    }
+}
+
 void Model::publish(bool animate) {
     if (!allowAlerts()) {
         sounds.poll(false);
@@ -814,6 +945,7 @@ void Model::publish(bool animate) {
          quotaCfg.GetNamedBoolean(L"antigravity",false) || quotaCfg.GetNamedBoolean(L"cursor",false) ||
          quotaSources.Size() > 0);
     if (showQuota) components.push_back(L"quota");
+    if (config.GetNamedBoolean(L"ClipboardEnabled", true)) components.push_back(L"clipboard");
     extensions.appendComponents(components);
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
         config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandResidentShowDevices"));
@@ -897,6 +1029,50 @@ void Model::publish(bool animate) {
         }
         if (next.quotaRows.empty()) {
             next.value = snap.GetNamedBoolean(L"pending", false) ? L"读取中" : L"待检测";
+        }
+    }
+    else if (selected==L"clipboard") {
+        next.card = Card::clipboard;
+        next.id = L"clipboard";
+        next.title = L"剪贴板";
+        next.clipboardPaused = clipboard.policy().paused;
+        next.clipboardAutoPaste = clipboard.policy().autoPaste;
+        next.clipboardTotalCount = static_cast<unsigned>(clipboard.totalCount());
+        next.clipboardPinnedCount = static_cast<unsigned>(clipboard.pinnedCount());
+        next.clipboardHotkey = field(config, L"ClipboardHotkey", L"Ctrl+Shift+V");
+        next.clipboardStatus = next.clipboardPaused
+            ? L"已暂停"
+            : (clipboard.totalCount() == 0 ? L"暂无记录" : (std::to_wstring(clipboard.totalCount()) + L" 条"));
+        next.value = next.clipboardStatus;
+        next.detail = clipboard.entries().empty() ? L"复制任意内容即可记录" : clipboard.entries().front().preview;
+        next.clipboardRows.reserve(clipboard.entries().size());
+        for (const auto& entry : clipboard.entries()) {
+            ClipboardRow row;
+            row.id = entry.id;
+            row.preview = entry.preview;
+            row.badge = clipboardKindBadge(entry.kind);
+            row.timeLabel = entry.timeLabel;
+            row.sourceApp = entry.sourceApp;
+            row.kind = entry.kind;
+            row.pinned = entry.pinned;
+            row.imageWidth = entry.imageWidth;
+            row.imageHeight = entry.imageHeight;
+            row.thumbnailWidth = entry.thumbnailWidth;
+            row.thumbnailHeight = entry.thumbnailHeight;
+            row.thumbnailBgra = entry.thumbnailBgra;
+            // Compact searchable text for zero-latency live filtering in Host/Renderer.
+            if (entry.kind == ClipboardKind::text) {
+                row.searchText = entry.fullText.size() > 512 ? entry.fullText.substr(0, 512) : entry.fullText;
+            } else if (entry.kind == ClipboardKind::files) {
+                for (const auto& f : entry.files) {
+                    if (!row.searchText.empty()) row.searchText += L' ';
+                    row.searchText += f;
+                    if (row.searchText.size() > 512) break;
+                }
+            } else {
+                row.searchText = entry.preview;
+            }
+            next.clipboardRows.push_back(std::move(row));
         }
     }
     else if (selected.starts_with(L"timer:")) focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items,selected.substr(6))),next);
@@ -1256,6 +1432,12 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"islandToggleVisibleHotkeyActive",flag(binding.active(HotkeySlot::islandToggleVisible)));
     state.SetNamedValue(L"islandCycleHotkey",config.Lookup(L"IslandCycleHotkey"));
     state.SetNamedValue(L"islandCycleHotkeyActive",flag(binding.active(HotkeySlot::islandCycle)));
+    state.SetNamedValue(L"clipboardHotkey",config.Lookup(L"ClipboardHotkey"));
+    state.SetNamedValue(L"clipboardHotkeyActive",flag(binding.active(HotkeySlot::clipboard)));
+    state.SetNamedValue(L"clipboardHotkeyError",clipboardHotkeyError.empty() ? nil() : str(clipboardHotkeyError));
+    state.SetNamedValue(L"clipboardCount",num(static_cast<double>(clipboard.totalCount())));
+    state.SetNamedValue(L"clipboardPinnedCount",num(static_cast<double>(clipboard.pinnedCount())));
+    state.SetNamedValue(L"clipboardPaused",flag(clipboard.policy().paused));
     if (testPipe()) state.SetNamedValue(L"mutedCueCount",num(mutedCues));
     state.SetNamedValue(L"displays",monitors);
     state.SetNamedValue(L"islandEnabled",flag(enabled));
@@ -2290,6 +2472,47 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         if (mic.toggleMicMute()) metrics.micMuted = mic.micMuted;
         telemetry.requestImmediateMetrics();
         response.SetNamedValue(L"micMuted", flag(metrics.micMuted));
+    } else if (command==L"clipboardClearUnpinned") {
+        auto cleared = clipboard.clearUnpinned();
+        response.SetNamedValue(L"cleared", num(static_cast<double>(cleared)));
+    } else if (command==L"clipboardTogglePause") {
+        auto next = Object::Parse(config.Stringify());
+        bool paused = !config.GetNamedBoolean(L"ClipboardPaused", false);
+        next.SetNamedValue(L"ClipboardPaused", flag(paused));
+        if (!directory.empty()) saveJson(directory/L"settings.json", next);
+        config = next;
+        centerSettings = nullptr;
+        applyClipboardPolicy();
+        response.SetNamedValue(L"paused", flag(paused));
+    } else if (command==L"clipboardPin") {
+        auto id = field(value, L"id");
+        require(!id.empty() && clipboard.togglePin(id), L"剪贴板条目不存在或置顶数量已满");
+        dirtyClipboardPins = true;
+        saveClipboardPins();
+    } else if (command==L"clipboardDelete") {
+        auto id = field(value, L"id");
+        auto existing = clipboard.find(id);
+        require(existing.has_value() && clipboard.remove(id), L"剪贴板条目不存在");
+        if (existing->pinned) {
+            dirtyClipboardPins = true;
+            saveClipboardPins();
+        }
+    } else if (command==L"clipboardCopy") {
+        auto id = field(value, L"id");
+        auto existing = clipboard.find(id);
+        require(existing.has_value(), L"剪贴板条目不存在");
+        auto copy = std::make_shared<ClipboardEntry>(*existing);
+        server.clipboardPendingWrite.store(std::move(copy));
+        server.clipboardPendingAutoPaste.store(value.GetNamedBoolean(L"autoPaste", false));
+        PostMessageW(window, Settings::clipboardWrite, 0, 0);
+    } else if (command==L"clipboardSummon") {
+        if (config.GetNamedBoolean(L"ClipboardEnabled", true)) {
+            selected = L"clipboard";
+            enabled = true;
+            server.tier = 2;
+            publish(true);
+            PostMessageW(window, Settings::clipboardSummon, 0, 0);
+        }
     } else if (command==L"focusResume") session(false,value,response);
     else if (command==L"focusResumeDismiss") resume = nullptr;
     else if (command==L"osdPreview" || command==L"notificationPreview" || command==L"devicePreview") preview(command,value);
@@ -2322,6 +2545,14 @@ void Model::hotkey() {
     }
     if ((hits & QuickBinding::bit(HotkeySlot::islandCycle)) != 0) {
         PostMessageW(window, WM_HOTKEY, 4, 0);
+    }
+    if ((hits & QuickBinding::bit(HotkeySlot::clipboard)) != 0 && config.GetNamedBoolean(L"ClipboardEnabled", true)) {
+        selected = L"clipboard";
+        enabled = true;
+        server.tier = 2;
+        publish(true);
+        PostMessageW(window, Settings::clipboardSummon, 0, 0);
+        SetEvent(server.wake.value);
     }
 }
 
@@ -2490,6 +2721,21 @@ void Model::input() {
                     if (!link.empty()) ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 }
             }
+            else if (event.command==L"clipboardCaptured") {
+                drainClipboardCaptured();
+            }
+            else if (event.command==L"clipboardCopy" || event.command==L"clipboardCopyPaste") {
+                value.SetNamedValue(L"id", str(event.id));
+                value.SetNamedValue(L"autoPaste", flag(event.command==L"clipboardCopyPaste" && clipboard.policy().autoPaste));
+                dispatch(L"clipboardCopy", value, response);
+            }
+            else if (event.command==L"clipboardPin" || event.command==L"clipboardDelete") {
+                value.SetNamedValue(L"id", str(event.id));
+                dispatch(event.command, value, response);
+            }
+            else if (event.command==L"clipboardClearUnpinned" || event.command==L"clipboardTogglePause") {
+                dispatch(event.command, value, response);
+            }
             else if (event.command==L"closeTodoIsland") {
                 value.SetNamedValue(L"key",str(L"TodoIslandEnabled"));
                 value.SetNamedValue(L"value",flag(false));
@@ -2522,6 +2768,9 @@ void Model::flush() {
     if (dirtyTimers && focus.timers.error.empty()) {
         focus.timers.commit(focus.timers.items);
         dirtyTimers = false;
+    }
+    if (dirtyClipboardPins) {
+        saveClipboardPins();
     }
     stats.flush();
     automation.flush();
