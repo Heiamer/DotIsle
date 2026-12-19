@@ -4,9 +4,10 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -750,11 +751,8 @@ func (a *App) resolveActiveTodoID60(all []goTodo, date, timerTodoID string) stri
 }
 
 func sortTodosByTime60(items []goTodo) {
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].Date != items[j].Date {
-			return items[i].Date < items[j].Date
-		}
-		return items[i].Time < items[j].Time
+	slices.SortStableFunc(items, func(a, b goTodo) int {
+		return cmp.Or(cmp.Compare(a.Date, b.Date), cmp.Compare(a.Time, b.Time))
 	})
 }
 

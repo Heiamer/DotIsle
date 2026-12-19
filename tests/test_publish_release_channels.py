@@ -107,7 +107,7 @@ OTHER = '3' * 40
 
 
 def ls_remote(*entries):
-    return ''.join('%s\t%s\n' % (sha, ref) for sha, ref in entries)
+    return ''.join(f'{sha}\t{ref}\n' for sha, ref in entries)
 
 
 class ParseRemoteTagOutputTests(unittest.TestCase):

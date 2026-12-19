@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -301,7 +301,7 @@ func loadCatalogsLocked(appDir string) {
 		for k := range zh {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		// Populate non-cc.* keys first so Go settings-center reverse lookups (Tr)
 		// remain deterministic and are not shadowed by C++ control-center short labels.
 		for _, k := range keys {

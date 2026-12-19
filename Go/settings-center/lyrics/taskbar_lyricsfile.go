@@ -2,12 +2,14 @@
 package lyrics
 
 import (
-	yaml "go.yaml.in/yaml/v3"
+	"cmp"
 	"io"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	yaml "go.yaml.in/yaml/v3"
 )
 
 type tbWord struct {
@@ -154,7 +156,7 @@ func tbLyricsfile(s string) *tbDocument {
 			result.Lines = append(result.Lines, line)
 		}
 	}
-	sort.SliceStable(result.Lines, func(i, j int) bool { return result.Lines[i].At < result.Lines[j].At })
+	slices.SortStableFunc(result.Lines, func(a, b tbLine) int { return cmp.Compare(a.At, b.At) })
 	if len(result.Lines) == 0 {
 		return nil
 	}

@@ -36,13 +36,13 @@ TAG_SYNC_POLL_SECONDS = 30
 def parse_repo_url(url):
     parts = urllib.parse.urlparse(url)
     if parts.scheme not in ('http', 'https') or not parts.netloc:
-        raise ValueError('Invalid repository URL: %s' % url)
+        raise ValueError(f'Invalid repository URL: {url}')
     path = parts.path.strip('/')
     if path.endswith('.git'):
         path = path[:-4]
     segments = [segment for segment in path.split('/') if segment]
     if len(segments) != 2:
-        raise ValueError('Invalid repository URL: %s' % url)
+        raise ValueError(f'Invalid repository URL: {url}')
     return {'host': parts.netloc, 'owner': segments[0], 'repo': segments[1], 'url': url}
 
 
@@ -50,28 +50,25 @@ def load_sources(sources_path):
     data = json.loads(sources_path.read_text(encoding='utf-8'))
     sources = {}
     for channel in CHANNELS:
-        key = '%sRepository' % channel
+        key = f'{channel}Repository'
         if key not in data:
-            raise ValueError('Missing %s in %s' % (key, sources_path))
+            raise ValueError(f'Missing {key} in {sources_path}')
         sources[channel] = parse_repo_url(data[key])
     return sources
 
 
 def api_base_url(source):
-    return 'https://%s/api/v5/repos/%s/%s' % (source['host'], source['owner'], source['repo'])
+    return f'https://{source["host"]}/api/v5/repos/{source["owner"]}/{source["repo"]}'
 
 
 def release_lookup_url(source, version):
-    return '%s/releases/tags/%s' % (api_base_url(source), urllib.parse.quote('v%s' % version, safe=''))
+    return f'{api_base_url(source)}/releases/tags/{urllib.parse.quote(f"v{version}", safe="")}'
 
 
 def git_push_url(source, token):
-    return 'https://%s:%s@%s/%s/%s.git' % (
-        source['owner'],
-        urllib.parse.quote(token, safe=''),
-        source['host'],
-        source['owner'],
-        source['repo'],
+    return (
+        f'https://{source["owner"]}:{urllib.parse.quote(token, safe="")}'
+        f'@{source["host"]}/{source["owner"]}/{source["repo"]}.git'
     )
 
 
@@ -81,12 +78,12 @@ def mask_url(url):
 
 def verify_version(version):
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:-rc[1-9]\d*)?', version):
-        raise ValueError('Invalid version: %s' % version)
+        raise ValueError(f'Invalid version: {version}')
 
 
 def collect_assets(assets_dir, version):
     if not assets_dir.is_dir():
-        raise ValueError('Assets directory does not exist: %s' % assets_dir)
+        raise ValueError(f'Assets directory does not exist: {assets_dir}')
     archives = [
         p
         for p in sorted(assets_dir.iterdir())
@@ -99,12 +96,11 @@ def collect_assets(assets_dir, version):
     ]
     if len(archives) != 1:
         raise ValueError(
-            'Expected exactly one archive for %s in %s, found: %s' % (version, assets_dir, [p.name for p in archives])
+            f'Expected exactly one archive for {version} in {assets_dir}, found: {[p.name for p in archives]}'
         )
     if len(checksums) != 1:
         raise ValueError(
-            'Expected exactly one SHA256 checksum for %s in %s, found: %s'
-            % (version, assets_dir, [p.name for p in checksums])
+            f'Expected exactly one SHA256 checksum for {version} in {assets_dir}, found: {[p.name for p in checksums]}'
         )
     return archives[0], checksums[0]
 
@@ -113,19 +109,17 @@ def verify_checksum(assets_dir, version):
     archive, checksum = collect_assets(assets_dir, version)
     match = re.search(r'^([0-9a-f]{64})\s+(\S+)', checksum.read_text(encoding='utf-8'), re.M)
     if not match:
-        raise ValueError('Invalid checksum file: %s' % checksum)
+        raise ValueError(f'Invalid checksum file: {checksum}')
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if digest != match.group(1):
-        raise ValueError(
-            'Checksum mismatch: %s declares %s but %s is %s' % (checksum.name, match.group(1), archive.name, digest)
-        )
+        raise ValueError(f'Checksum mismatch: {checksum.name} declares {match.group(1)} but {archive.name} is {digest}')
     if match.group(2) != archive.name:
-        raise ValueError('Checksum file %s names %s but archive is %s' % (checksum.name, match.group(2), archive.name))
+        raise ValueError(f'Checksum file {checksum.name} names {match.group(2)} but archive is {archive.name}')
     return archive, checksum, digest
 
 
 def build_release_payload(version, notes_text):
-    tag = 'v%s' % version
+    tag = f'v{version}'
     return {
         'tag_name': tag,
         'name': RELEASE_NAME.format(version=version),
@@ -142,9 +136,9 @@ def request_timeout():
     try:
         value = int(raw)
     except ValueError:
-        raise ValueError('Invalid DOTISLE_PUBLISH_TIMEOUT: %s' % raw)
+        raise ValueError(f'Invalid DOTISLE_PUBLISH_TIMEOUT: {raw}')
     if value <= 0:
-        raise ValueError('DOTISLE_PUBLISH_TIMEOUT must be positive: %s' % raw)
+        raise ValueError(f'DOTISLE_PUBLISH_TIMEOUT must be positive: {raw}')
     return value
 
 
@@ -163,17 +157,15 @@ def encode_multipart(fields, files):
     boundary = '----dotisle-' + uuid.uuid4().hex
     body = b''
     for key, value in fields.items():
-        body += ('--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (boundary, key, value)).encode(
-            'utf-8'
-        )
+        body += f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
     for field, filename, content in files:
         body += (
-            '--%s\r\nContent-Disposition: form-data; name="%s"; filename="%s"\r\n'
-            'Content-Type: application/octet-stream\r\n\r\n' % (boundary, field, filename)
-        ).encode('utf-8')
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'
+            'Content-Type: application/octet-stream\r\n\r\n'
+        ).encode()
         body += content + b'\r\n'
-    body += ('--%s--\r\n' % boundary).encode('utf-8')
-    return body, 'multipart/form-data; boundary=%s' % boundary
+    body += f'--{boundary}--\r\n'.encode()
+    return body, f'multipart/form-data; boundary={boundary}'
 
 
 def parse_remote_tag_output(output, tag):
@@ -185,7 +177,7 @@ def parse_remote_tag_output(output, tag):
     """
     plain = ''
     peeled = ''
-    plain_ref = 'refs/tags/%s' % tag
+    plain_ref = f'refs/tags/{tag}'
     peeled_ref = plain_ref + '^{}'
     for line in output.splitlines():
         fields = line.split()
@@ -201,9 +193,9 @@ def parse_remote_tag_output(output, tag):
 
 def remote_tag_sha(source, tag, token, repo_root):
     url = git_push_url(source, token)
-    print('  git ls-remote %s refs/tags/%s' % (mask_url(url), tag))
+    print(f'  git ls-remote {mask_url(url)} refs/tags/{tag}')
     remote = subprocess.run(
-        ['git', 'ls-remote', '--tags', url, 'refs/tags/%s' % tag, 'refs/tags/%s^{}' % tag],
+        ['git', 'ls-remote', '--tags', url, f'refs/tags/{tag}', f'refs/tags/{tag}^{{}}'],
         cwd=str(repo_root),
         capture_output=True,
         text=True,
@@ -215,18 +207,18 @@ def remote_tag_sha(source, tag, token, repo_root):
 
 def wait_for_tag_sync(source, tag, token, repo_root):
     deadline = time.monotonic() + TAG_SYNC_TIMEOUT_SECONDS
-    print('  waiting up to %d minutes for %s to mirror tag %s' % (TAG_SYNC_TIMEOUT_SECONDS // 60, source['host'], tag))
+    print(f'  waiting up to {TAG_SYNC_TIMEOUT_SECONDS // 60} minutes for {source["host"]} to mirror tag {tag}')
     while True:
         remote_sha, reachable = remote_tag_sha(source, tag, token, repo_root)
         if reachable and remote_sha:
             return remote_sha
         if time.monotonic() >= deadline:
             raise ValueError(
-                'Tag %s did not appear on %s after %d minutes; the mirror '
-                'repository may still be syncing. Re-run this workflow once '
-                'the mirror catches up.' % (tag, source['host'], TAG_SYNC_TIMEOUT_SECONDS // 60)
+                f'Tag {tag} did not appear on {source["host"]} after {TAG_SYNC_TIMEOUT_SECONDS // 60} minutes; '
+                'the mirror repository may still be syncing. Re-run this workflow once '
+                'the mirror catches up.'
             )
-        print('  tag %s is not mirrored yet; checking again in %d seconds' % (tag, TAG_SYNC_POLL_SECONDS))
+        print(f'  tag {tag} is not mirrored yet; checking again in {TAG_SYNC_POLL_SECONDS} seconds')
         time.sleep(TAG_SYNC_POLL_SECONDS)
 
 
@@ -234,38 +226,36 @@ def ensure_tag(channel, source, tag, token, repo_root):
     url = git_push_url(source, token)
     remote_sha, reachable = remote_tag_sha(source, tag, token, repo_root)
     if not reachable:
-        print('  warning: cannot reach %s (read-only?); continuing' % source['host'])
+        print(f'  warning: cannot reach {source["host"]} (read-only?); continuing')
         return
-    local = subprocess.run(['git', 'rev-parse', '%s^{}' % tag], cwd=str(repo_root), capture_output=True, text=True)
+    local = subprocess.run(['git', 'rev-parse', f'{tag}^{{}}'], cwd=str(repo_root), capture_output=True, text=True)
     local_sha = local.stdout.strip() if local.returncode == 0 else ''
     if remote_sha:
         if local_sha and local_sha != remote_sha:
-            raise ValueError('Remote tag %s points to %s but local tag is %s' % (tag, remote_sha, local_sha))
-        print('  tag %s already exists' % tag)
+            raise ValueError(f'Remote tag {tag} points to {remote_sha} but local tag is {local_sha}')
+        print(f'  tag {tag} already exists')
         return
-    push = subprocess.run(
-        ['git', 'push', url, 'refs/tags/%s' % tag], cwd=str(repo_root), capture_output=True, text=True
-    )
+    push = subprocess.run(['git', 'push', url, f'refs/tags/{tag}'], cwd=str(repo_root), capture_output=True, text=True)
     if push.returncode == 0:
-        print('  pushed tag %s' % tag)
+        print(f'  pushed tag {tag}')
         return
-    print('  warning: tag push was rejected: %s' % push.stderr.strip()[:500])
+    print(f'  warning: tag push was rejected: {push.stderr.strip()[:500]}')
     if channel != 'gitcode':
         print('  warning: relying on the release API')
         return
     remote_sha = wait_for_tag_sync(source, tag, token, repo_root)
     if local_sha and local_sha != remote_sha:
-        raise ValueError('Remote tag %s points to %s but local tag is %s' % (tag, remote_sha, local_sha))
-    print('  mirrored tag %s is now visible' % tag)
+        raise ValueError(f'Remote tag {tag} points to {remote_sha} but local tag is {local_sha}')
+    print(f'  mirrored tag {tag} is now visible')
 
 
 def find_release(source, version, token):
-    url = '%s?access_token=%s' % (release_lookup_url(source, version), urllib.parse.quote(token, safe=''))
+    url = f'{release_lookup_url(source, version)}?access_token={urllib.parse.quote(token, safe="")}'
     status, body = http_request(url)
     if status == 404:
         return None
     if status != 200:
-        raise ValueError('Release lookup failed: HTTP %d: %s' % (status, body[:500]))
+        raise ValueError(f'Release lookup failed: HTTP {status}: {body[:500]}')
     return json.loads(body)
 
 
@@ -280,7 +270,7 @@ def create_release(source, version, notes_text, token):
         headers={'Content-Type': 'application/x-www-form-urlencoded'},
     )
     if status not in (200, 201):
-        raise ValueError('Release creation failed: HTTP %d: %s' % (status, body[:500]))
+        raise ValueError(f'Release creation failed: HTTP {status}: {body[:500]}')
     return json.loads(body)
 
 
@@ -291,24 +281,20 @@ def update_release_body(source, release, notes_text, token):
         return
     data = urllib.parse.urlencode({'body': notes_text, 'access_token': token}).encode('utf-8')
     status, body = http_request(
-        api_base_url(source) + '/releases/%s' % release_id,
+        f'{api_base_url(source)}/releases/{release_id}',
         method='PATCH',
         data=data,
         headers={'Content-Type': 'application/x-www-form-urlencoded'},
     )
     if status not in (200, 201):
-        print('  warning: release notes update not supported (HTTP %d); keeping existing body' % status)
+        print(f'  warning: release notes update not supported (HTTP {status}); keeping existing body')
 
 
 def list_attachment_names(source, release_id, token):
-    url = '%s/releases/%s/attach_files?access_token=%s' % (
-        api_base_url(source),
-        release_id,
-        urllib.parse.quote(token, safe=''),
-    )
+    url = f'{api_base_url(source)}/releases/{release_id}/attach_files?access_token={urllib.parse.quote(token, safe="")}'
     status, body = http_request(url)
     if status != 200:
-        raise ValueError('Attachment listing failed: HTTP %d: %s' % (status, body[:500]))
+        raise ValueError(f'Attachment listing failed: HTTP {status}: {body[:500]}')
     data = json.loads(body)
     if isinstance(data, dict):
         data = data.get('files') or data.get('attach_files') or []
@@ -317,27 +303,27 @@ def list_attachment_names(source, release_id, token):
 
 def upload_asset(channel, source, release_id, asset, token):
     body, content_type = encode_multipart({'access_token': token}, [('file', asset.name, asset.read_bytes())])
-    url = '%s/releases/%s/attach_files' % (api_base_url(source), release_id)
+    url = f'{api_base_url(source)}/releases/{release_id}/attach_files'
     headers = {'Content-Type': content_type}
     failure = ''
     for attempt in range(1, UPLOAD_ATTEMPTS + 1):
-        print('  第 %d 次上传 %s 到 %s' % (attempt, asset.name, channel))
+        print(f'  第 {attempt} 次上传 {asset.name} 到 {channel}')
         try:
             status, response = http_request(url, method='POST', data=body, headers=headers)
         except (urllib.error.URLError, TimeoutError, OSError) as error:
-            failure = 'network error: %s' % error
+            failure = f'network error: {error}'
         else:
             if status in (200, 201):
-                print('  uploaded %s' % asset.name)
+                print(f'  uploaded {asset.name}')
                 return
-            failure = 'HTTP %d: %s' % (status, response[:500])
+            failure = f'HTTP {status}: {response[:500]}'
             if status < 500:
-                raise ValueError('Asset upload failed: %s' % failure)
+                raise ValueError(f'Asset upload failed: {failure}')
         if attempt < UPLOAD_ATTEMPTS:
             delay = UPLOAD_BACKOFF_SECONDS[attempt - 1]
-            print('  upload of %s failed (%s); retrying in %d seconds' % (asset.name, failure, delay))
+            print(f'  upload of {asset.name} failed ({failure}); retrying in {delay} seconds')
             time.sleep(delay)
-    raise ValueError('Asset upload failed after %d attempts (%s): %s' % (UPLOAD_ATTEMPTS, asset.name, failure))
+    raise ValueError(f'Asset upload failed after {UPLOAD_ATTEMPTS} attempts ({asset.name}): {failure}')
 
 
 def gitcode_attachments(release):
@@ -350,76 +336,67 @@ def gitcode_attachment_names(release):
 
 
 def delete_gitcode_attachment(source, tag, attach_id, name, token):
-    url = '%s/releases/%s/attach_files/%s?access_token=%s' % (
-        api_base_url(source),
-        urllib.parse.quote(tag, safe=''),
-        attach_id,
-        urllib.parse.quote(token, safe=''),
+    url = (
+        f'{api_base_url(source)}/releases/{urllib.parse.quote(tag, safe="")}'
+        f'/attach_files/{attach_id}?access_token={urllib.parse.quote(token, safe="")}'
     )
     status, body = http_request(url, method='DELETE')
     if status not in (200, 204, 404):
-        print(
-            '  warning: delete gitcode attachment %s (%s) returned HTTP %d: %s' % (name, attach_id, status, body[:200])
-        )
+        print(f'  warning: delete gitcode attachment {name} ({attach_id}) returned HTTP {status}: {body[:200]}')
     else:
-        print('  deleted old gitcode attachment %s (id=%s)' % (name, attach_id))
+        print(f'  deleted old gitcode attachment {name} (id={attach_id})')
 
 
 def upload_asset_gitcode(source, tag, asset, token):
     q = urllib.parse.urlencode({'file_name': asset.name, 'access_token': token})
-    meta_url = '%s/releases/%s/upload_url?%s' % (api_base_url(source), urllib.parse.quote(tag, safe=''), q)
+    meta_url = f'{api_base_url(source)}/releases/{urllib.parse.quote(tag, safe="")}/upload_url?{q}'
     raw = asset.read_bytes()
     failure = ''
     for attempt in range(1, UPLOAD_ATTEMPTS + 1):
-        print('  第 %d 次上传 %s 到 gitcode' % (attempt, asset.name))
+        print(f'  第 {attempt} 次上传 {asset.name} 到 gitcode')
         try:
             status, body = http_request(meta_url)
             if status != 200:
-                raise ValueError('upload_url failed: HTTP %d: %s' % (status, body[:400]))
+                raise ValueError(f'upload_url failed: HTTP {status}: {body[:400]}')
             info = json.loads(body)
             put_url = info.get('url') or info.get('upload_url')
             if not put_url:
-                raise ValueError('upload_url response missing url: %s' % body[:400])
+                raise ValueError(f'upload_url response missing url: {body[:400]}')
             put_headers = dict(info.get('headers') or {})
             put_headers.setdefault('Content-Type', 'application/octet-stream')
             put_status, put_body = http_request(put_url, method='PUT', data=raw, headers=put_headers)
             if put_status in (200, 201, 204):
-                print('  uploaded %s' % asset.name)
+                print(f'  uploaded {asset.name}')
                 return
-            failure = 'PUT HTTP %d: %s' % (put_status, put_body[:400])
+            failure = f'PUT HTTP {put_status}: {put_body[:400]}'
             if put_status < 500:
-                raise ValueError('GitCode asset PUT failed: %s' % failure)
+                raise ValueError(f'GitCode asset PUT failed: {failure}')
         except (urllib.error.URLError, TimeoutError, OSError) as error:
-            failure = 'network error: %s' % error
+            failure = f'network error: {error}'
         if attempt < UPLOAD_ATTEMPTS:
             delay = UPLOAD_BACKOFF_SECONDS[attempt - 1]
-            print('  upload of %s failed (%s); retrying in %d seconds' % (asset.name, failure, delay))
+            print(f'  upload of {asset.name} failed ({failure}); retrying in {delay} seconds')
             time.sleep(delay)
-    raise ValueError('GitCode asset upload failed after %d attempts (%s): %s' % (UPLOAD_ATTEMPTS, asset.name, failure))
+    raise ValueError(f'GitCode asset upload failed after {UPLOAD_ATTEMPTS} attempts ({asset.name}): {failure}')
 
 
 def delete_release(channel, source, release, tag, token):
     if channel == 'gitcode' and release.get('id') is None:
-        url = '%s/releases/%s?access_token=%s' % (
-            api_base_url(source),
-            urllib.parse.quote(tag, safe=''),
-            urllib.parse.quote(token, safe=''),
+        url = (
+            f'{api_base_url(source)}/releases/{urllib.parse.quote(tag, safe="")}'
+            f'?access_token={urllib.parse.quote(token, safe="")}'
         )
     else:
-        url = '%s/releases/%s?access_token=%s' % (
-            api_base_url(source),
-            release.get('id'),
-            urllib.parse.quote(token, safe=''),
-        )
+        url = f'{api_base_url(source)}/releases/{release.get("id")}?access_token={urllib.parse.quote(token, safe="")}'
     status, body = http_request(url, method='DELETE')
     if status not in (200, 204, 404):
-        raise ValueError('Release deletion failed: HTTP %d: %s' % (status, body[:400]))
-    print('  deleted existing release for replacement (%s)' % tag)
+        raise ValueError(f'Release deletion failed: HTTP {status}: {body[:400]}')
+    print(f'  deleted existing release for replacement ({tag})')
 
 
 def run_channel(channel, source, token, version, notes_text, assets, repo_root, replace=False):
-    tag = 'v%s' % version
-    print('[%s] publishing %s to %s/%s' % (channel, tag, source['host'], source['owner']))
+    tag = f'v{version}'
+    print(f'[{channel}] publishing {tag} to {source["host"]}/{source["owner"]}')
     ensure_tag(channel, source, tag, token, repo_root)
     release = find_release(source, version, token)
     if release is not None and replace and channel != 'gitcode':
@@ -427,21 +404,21 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root, 
         release = None
     if release is None:
         release = create_release(source, version, notes_text, token)
-        print('  created release id=%s' % release.get('id'))
+        print(f'  created release id={release.get("id")}')
     else:
-        print('  release already exists id=%s' % release.get('id'))
+        print(f'  release already exists id={release.get("id")}')
         update_release_body(source, release, notes_text, token)
     if channel == 'gitcode' and release.get('id') is None:
         existing_map = {item.get('name', ''): item for item in gitcode_attachments(release)}
         for asset in assets:
             old = existing_map.get(asset.name)
             if old is not None:
-                local_digest = 'sha256:%s' % hashlib.sha256(asset.read_bytes()).hexdigest()
+                local_digest = f'sha256:{hashlib.sha256(asset.read_bytes()).hexdigest()}'
                 if old.get('digest') == local_digest:
-                    print('  asset already up-to-date: %s' % asset.name)
+                    print(f'  asset already up-to-date: {asset.name}')
                     continue
                 if not replace:
-                    print('  asset already attached: %s' % asset.name)
+                    print(f'  asset already attached: {asset.name}')
                     continue
                 if old.get('id') is not None:
                     delete_gitcode_attachment(source, tag, old['id'], asset.name, token)
@@ -450,8 +427,8 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root, 
         names = gitcode_attachment_names(refreshed)
         missing = [asset.name for asset in assets if asset.name not in names]
         if missing:
-            raise ValueError('Attachments missing after upload: %s' % ', '.join(missing))
-        print('  verified attachments: %s' % ', '.join(asset.name for asset in assets))
+            raise ValueError(f'Attachments missing after upload: {", ".join(missing)}')
+        print(f'  verified attachments: {", ".join(asset.name for asset in assets)}')
         return
     release_id = release.get('id')
     if release_id is None:
@@ -459,14 +436,14 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root, 
     names = list_attachment_names(source, release_id, token)
     for asset in assets:
         if asset.name in names:
-            print('  asset already attached: %s' % asset.name)
+            print(f'  asset already attached: {asset.name}')
             continue
         upload_asset(channel, source, release_id, asset, token)
     names = list_attachment_names(source, release_id, token)
     missing = [asset.name for asset in assets if asset.name not in names]
     if missing:
-        raise ValueError('Attachments missing after upload: %s' % ', '.join(missing))
-    print('  verified attachments: %s' % ', '.join(asset.name for asset in assets))
+        raise ValueError(f'Attachments missing after upload: {", ".join(missing)}')
+    print(f'  verified attachments: {", ".join(asset.name for asset in assets)}')
 
 
 def mirror_upload_assets(archive, checksum):
@@ -480,12 +457,12 @@ def publish(version, assets_dir, notes_file, sources_path, repo_root, replace=Fa
     verify_version(version)
     archive, checksum, digest = verify_checksum(assets_dir, version)
     upload_assets = mirror_upload_assets(archive, checksum)
-    print('Archive: %s (%d bytes)' % (archive.name, archive.stat().st_size))
-    print('SHA256: %s' % digest)
+    print(f'Archive: {archive.name} ({archive.stat().st_size} bytes)')
+    print(f'SHA256: {digest}')
     if len(upload_assets) == 3:
-        print('Signature: %s (%d bytes)' % (upload_assets[2].name, upload_assets[2].stat().st_size))
+        print(f'Signature: {upload_assets[2].name} ({upload_assets[2].stat().st_size} bytes)')
     if notes_file is None or not notes_file.is_file():
-        raise ValueError('Release notes file is missing: %s' % notes_file)
+        raise ValueError(f'Release notes file is missing: {notes_file}')
     notes_text = notes_file.read_text(encoding='utf-8')
     sources = load_sources(sources_path)
     selected = tuple(c for c in channels if c in CHANNELS)
@@ -500,7 +477,7 @@ def publish(version, assets_dir, notes_file, sources_path, repo_root, replace=Fa
         else:
             missing.append(TOKEN_ENVIRON[channel])
     if missing:
-        raise ValueError('Missing tokens: %s (set them in the repository secrets)' % ', '.join(missing))
+        raise ValueError(f'Missing tokens: {", ".join(missing)} (set them in the repository secrets)')
     failed = []
     for channel in selected:
         try:
@@ -515,40 +492,40 @@ def publish(version, assets_dir, notes_file, sources_path, repo_root, replace=Fa
                 replace=replace,
             )
         except Exception as error:
-            print('[%s] FAILED: %s' % (channel, error))
+            print(f'[{channel}] FAILED: {error}')
             failed.append(channel)
     if failed:
-        raise ValueError('Channel publish failed: %s' % ', '.join(failed))
-    print('All channels verified for %s' % version)
+        raise ValueError(f'Channel publish failed: {", ".join(failed)}')
+    print(f'All channels verified for {version}')
     return 0
 
 
 def dry_run(version, assets_dir, notes_file, sources_path):
     verify_version(version)
-    print('Dry-run: publish release channels for %s' % version)
-    print('  http timeout: %ds (DOTISLE_PUBLISH_TIMEOUT)' % request_timeout())
+    print(f'Dry-run: publish release channels for {version}')
+    print(f'  http timeout: {request_timeout()}s (DOTISLE_PUBLISH_TIMEOUT)')
     archive, checksum, digest = verify_checksum(assets_dir, version)
     upload_assets = mirror_upload_assets(archive, checksum)
-    print('  archive: %s (%d bytes)' % (archive.name, archive.stat().st_size))
-    print('  checksum: %s' % checksum.name)
+    print(f'  archive: {archive.name} ({archive.stat().st_size} bytes)')
+    print(f'  checksum: {checksum.name}')
     if len(upload_assets) == 3:
-        print('  signature: %s' % upload_assets[2].name)
-    print('  sha256: %s' % digest)
+        print(f'  signature: {upload_assets[2].name}')
+    print(f'  sha256: {digest}')
     if notes_file is not None and notes_file.is_file():
-        print('  notes: %s (%d bytes)' % (notes_file, notes_file.stat().st_size))
+        print(f'  notes: {notes_file} ({notes_file.stat().st_size} bytes)')
     else:
-        print('  notes: missing (%s); publish mode will fail' % notes_file)
+        print(f'  notes: missing ({notes_file}); publish mode will fail')
     sources = load_sources(sources_path)
     for channel in CHANNELS:
         source = sources[channel]
         token = os.environ.get(TOKEN_ENVIRON[channel], '')
-        print('[%s] %s/%s on %s' % (channel, source['owner'], source['repo'], source['host']))
-        print('  tag: v%s' % version)
-        print('  lookup: GET %s' % release_lookup_url(source, version))
-        print('  create: POST %s/releases' % api_base_url(source))
-        print('  upload: POST %s/releases/{id}/attach_files' % api_base_url(source))
-        print('  token: %s (present=%s)' % (TOKEN_ENVIRON[channel], bool(token)))
-        print('  assets: %s' % ', '.join(asset.name for asset in upload_assets))
+        print(f'[{channel}] {source["owner"]}/{source["repo"]} on {source["host"]}')
+        print(f'  tag: v{version}')
+        print(f'  lookup: GET {release_lookup_url(source, version)}')
+        print(f'  create: POST {api_base_url(source)}/releases')
+        print(f'  upload: POST {api_base_url(source)}/releases/{{id}}/attach_files')
+        print(f'  token: {TOKEN_ENVIRON[channel]} (present={bool(token)})')
+        print(f'  assets: {", ".join(asset.name for asset in upload_assets)}')
     print('Dry-run complete; no network requests were made')
     return 0
 
@@ -577,7 +554,7 @@ def main(argv=None):
             args.version, args.assets_dir, args.notes_file, sources_path, root, replace=args.replace, channels=ch
         )
     except Exception as error:
-        print('Error: %s' % error)
+        print(f'Error: {error}')
         return 1
 
 

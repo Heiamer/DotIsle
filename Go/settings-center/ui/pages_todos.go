@@ -4,8 +4,9 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"time"
 
 	"dotisle/settings/island"
@@ -121,15 +122,15 @@ func (a *App) todosPage(c *ui.Context, x, y, w float32) float32 {
 	s := &p.Scheme
 	todos := a.todoItems()
 	date, _ := a.todoNow()
-	sort.SliceStable(todos, func(i, j int) bool {
-		di, dj := todoDone(todos[i], date), todoDone(todos[j], date)
-		if di != dj {
-			return !di // not-done first, like the Rust key (done, date, time)
+	slices.SortStableFunc(todos, func(a, b goTodo) int {
+		da, db := todoDone(a, date), todoDone(b, date)
+		if da != db {
+			if !da {
+				return -1 // not-done first, like the Rust key (done, date, time)
+			}
+			return 1
 		}
-		if todos[i].Date != todos[j].Date {
-			return todos[i].Date < todos[j].Date
-		}
-		return todos[i].Time < todos[j].Time
+		return cmp.Or(cmp.Compare(a.Date, b.Date), cmp.Compare(a.Time, b.Time))
 	})
 	pending, dueToday := 0, 0
 	for _, t := range todos {
