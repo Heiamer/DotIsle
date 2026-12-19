@@ -11,6 +11,7 @@
 #include "sound.h"
 #include "quick.h"
 #include "ai_quota.h"
+#include "ai_session.h"
 #include "updater.h"
 #include "weather.h"
 #include "clipboard.h"
@@ -71,6 +72,12 @@ private:
     Text clipboardHotkeyError;
     bool dirtyClipboardPins = false;
     AiQuotaMonitor quotaMonitor;
+    ai_session::SessionTracker aiSessions;
+    ULONGLONG nextAiSessionScan = 0;
+    void loadAiSessionConfig();
+    ai_session::ScanPaths aiSessionScanPaths() const;
+    Object aiSessionSnapshot() const;
+    bool pollAiSessions(ULONGLONG now, bool force = false);
     UpdaterService updater;
     struct Delivery {
         unsigned sequence;

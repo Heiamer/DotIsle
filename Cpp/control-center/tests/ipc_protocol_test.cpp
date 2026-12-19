@@ -191,9 +191,40 @@ int main() {
         const auto qRefReq = encodeAiQuotaRefreshRequest();
         parsed = parseJson(qRefReq);
         CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiQuotaRefresh");
+
+        AiSessionMonitorSettings sCfg{};
+        sCfg.enabled = true;
+        sCfg.watchPath = "Data/ai-sessions";
+        sCfg.claudeCode = true;
+        sCfg.codex = true;
+        sCfg.geminiCli = false;
+        sCfg.autoHideCompletedSeconds = 180;
+        const auto sCfgReq = encodeAiSessionConfigureRequest(sCfg);
+        parsed = parseJson(sCfgReq);
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiSessionConfigure");
+        CC_CHECK(parsed->find("value")->find("autoHideCompletedSeconds")->asNumber() == 180.0);
+        CC_CHECK(parsed->find("value")->find("geminiCli")->asBool() == false);
+
+        parsed = parseJson(encodeAiSessionRefreshRequest());
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiSessionRefresh");
+
+        parsed = parseJson(encodeAiSessionAckRequest("sess-1"));
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiSessionAck");
+        CC_CHECK(parsed->find("value")->find("id")->asString() == "sess-1");
+
+        parsed = parseJson(encodeAiSessionAckRequest(""));
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiSessionAck");
+        CC_CHECK(parsed->find("value")->find("all")->asBool() == true);
+
+        parsed = parseJson(encodeAiSessionDismissRequest("sess-1"));
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiSessionDismiss");
+        CC_CHECK(parsed->find("value")->find("id")->asString() == "sess-1");
+
+        parsed = parseJson(encodeAiSessionListRequest());
+        CC_CHECK(parsed.has_value() && parsed->find("command")->asString() == "aiSessionList");
     }
 
-    // 7. Phase 4 state snapshot parsing (notifications, inbox, hydration, aiQuota)
+    // 7. Phase 4 state snapshot parsing (notifications, inbox, hydration, aiQuota, aiSessions)
     {
         const std::string p4Snap = R"json({
             "notificationState": {
@@ -240,6 +271,40 @@ int main() {
                         "needsAuth": false
                     }
                 ]
+            },
+            "aiSessions": {
+                "enabled": true,
+                "watchPath": "Data/ai-sessions",
+                "summary": {
+                    "activeCount": 1,
+                    "awaitingApprovalCount": 1,
+                    "unreadCount": 1,
+                    "totalInputTokens": 15000,
+                    "totalOutputTokens": 3000
+                },
+                "sessions": [
+                    {
+                        "id": "sess-ipc-1",
+                        "source": "claude-code",
+                        "provider": "claude",
+                        "model": "claude-sonnet-4-5",
+                        "workspace": "DotIsle",
+                        "title": "重构 IPC 协议",
+                        "stage": "等待确认",
+                        "status": "awaiting_approval",
+                        "elapsedSec": 75,
+                        "progress": 60,
+                        "inputTokens": 15000,
+                        "outputTokens": 3000,
+                        "quota": {
+                            "remainingPct": 42,
+                            "detail": "5h 剩余 42%"
+                        },
+                        "acknowledged": false,
+                        "pid": 1234,
+                        "approvalId": "ap-9"
+                    }
+                ]
             }
         })json";
 
@@ -257,6 +322,15 @@ int main() {
         CC_CHECK(live.hydrationDrankMl == 1250);
         CC_CHECK(live.aiQuotaReadings.size() == 1);
         CC_CHECK(live.aiQuotaReadings[0].percent == 82);
+        CC_CHECK(live.aiSessionWatchPath == "Data/ai-sessions");
+        CC_CHECK(live.aiSessionActiveCount == 1);
+        CC_CHECK(live.aiSessionApprovalCount == 1);
+        CC_CHECK(live.aiSessionUnreadCount == 1);
+        CC_CHECK(live.aiSessionTotalTokens == 18000);
+        CC_CHECK(live.aiSessions.size() == 1);
+        CC_CHECK(live.aiSessions[0].id == "sess-ipc-1");
+        CC_CHECK(live.aiSessions[0].quotaRemainingPct == 42);
+        CC_CHECK(live.aiSessions[0].approvalId == "ap-9");
     }
 
     // 8. Phase 5 System, Hotkeys & Software Update IPC encoders and state snapshot parsing

@@ -241,6 +241,9 @@ struct ActivityLayout {
     static Box inboxRowDismissBox(float w, int visibleRow) {
         return {w - 40.f, 40.f + visibleRow * 32.f + 5.f, 22.f, 22.f};
     }
+    static Box aiSessionRowDismissBox(float w, int visibleRow) {
+        return {w - 40.f, 38.f + visibleRow * 32.f + 5.f, 22.f, 22.f};
+    }
     static Box clipboardPauseBox(float w) { return {w - 146.f, 12.f, 48.f, 22.f}; }
     static Box clipboardClearBox(float w) { return {w - 94.f, 12.f, 48.f, 22.f}; }
     static Box clipboardSearchBox(float w) { return {18.f, 38.f, std::max(80.f, w - 36.f), 26.f}; }
@@ -315,6 +318,14 @@ struct ActivityLayout {
             auto btns = quotaButtons(w, h);
             if (btns[0].contains(xpos, ypos)) return Control::primary;
             if (btns[1].contains(xpos, ypos)) return Control::auxiliary;
+            return Control::surface;
+        }
+        if (card == Card::aiSession) {
+            if (closeHitBox(w).contains(xpos, ypos)) return Control::close;
+            auto btns = residentButtons(w, h);
+            if (btns[0].second.contains(xpos, ypos)) return Control::primary;
+            if (btns[1].second.contains(xpos, ypos)) return Control::auxiliary;
+            if (btns[2].second.contains(xpos, ypos)) return Control::settings;
             return Control::surface;
         }
         if (card == Card::clipboard) {

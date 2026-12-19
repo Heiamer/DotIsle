@@ -1222,4 +1222,36 @@ AiQuotaMonitor::PrimarySummary AiQuotaMonitor::primarySummary(int failureToleran
     return out;
 }
 
+std::vector<ai_session::QuotaSummaryInput> AiQuotaMonitor::quotaInputs() const {
+    std::lock_guard lock(mutex);
+    std::vector<ai_session::QuotaSummaryInput> out;
+    out.reserve(readings.size());
+    for (const auto& r : readings) {
+        ai_session::QuotaSummaryInput item;
+        item.id = wideToUtf8(r.id);
+        item.provider = wideToUtf8(r.provider);
+        item.name = wideToUtf8(r.name);
+        item.status = wideToUtf8(r.status);
+        item.fiveHourPct = r.fiveHour;
+        item.weeklyPct = r.weekly;
+        double pct = r.fiveHour >= 0.0 ? r.fiveHour : r.weekly;
+        if (pct < 0.0) {
+            for (const auto& m : r.metrics) {
+                if (m.remaining >= 0.0) {
+                    pct = m.remaining;
+                    break;
+                }
+            }
+        }
+        item.remainingPct = pct;
+        if (!r.metrics.empty()) {
+            item.detail = wideToUtf8(r.metrics.front().value);
+        } else {
+            item.detail = item.status;
+        }
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
 } // namespace island

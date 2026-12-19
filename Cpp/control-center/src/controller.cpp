@@ -182,6 +182,11 @@ bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
         emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
         return true;
     }
+    if (slider.id == "slider_ai_session_autohide" && s.aiSessionMonitor.autoHideCompletedSeconds != nextVal) {
+        s.aiSessionMonitor.autoHideCompletedSeconds = std::clamp(nextVal, 0, 3600);
+        emitExtensionCommand("aiSessionConfigure", s.aiSessionMonitor.toJson());
+        return true;
+    }
 
     // Desktop widget parameter sliders
     if (auto* w = resolveSelectedWidget(state_, slider.widgetId)) {
@@ -767,6 +772,75 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     if (item.id == "quota_agent_cursor") {
         s.aiQuotaMonitor.cursor = !s.aiQuotaMonitor.cursor;
         emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
+        return true;
+    }
+
+    // Live AI Session Monitor controls (2A)
+    if (item.id == "sw_ai_session_enabled") {
+        s.aiSessionMonitor.enabled = !s.aiSessionMonitor.enabled;
+        emitExtensionCommand("aiSessionConfigure", s.aiSessionMonitor.toJson());
+        return true;
+    }
+    if (item.id == "ai_session_src_watch") {
+        s.aiSessionMonitor.watchDirectoryEnabled = !s.aiSessionMonitor.watchDirectoryEnabled;
+        emitExtensionCommand("aiSessionConfigure", s.aiSessionMonitor.toJson());
+        return true;
+    }
+    if (item.id == "ai_session_src_claude") {
+        s.aiSessionMonitor.claudeCode = !s.aiSessionMonitor.claudeCode;
+        emitExtensionCommand("aiSessionConfigure", s.aiSessionMonitor.toJson());
+        return true;
+    }
+    if (item.id == "ai_session_src_codex") {
+        s.aiSessionMonitor.codex = !s.aiSessionMonitor.codex;
+        emitExtensionCommand("aiSessionConfigure", s.aiSessionMonitor.toJson());
+        return true;
+    }
+    if (item.id == "ai_session_src_gemini") {
+        s.aiSessionMonitor.geminiCli = !s.aiSessionMonitor.geminiCli;
+        emitExtensionCommand("aiSessionConfigure", s.aiSessionMonitor.toJson());
+        return true;
+    }
+    if (item.id == "sw_ai_session_notify_approval") {
+        s.aiSessionMonitor.notifyAwaitingApproval = !s.aiSessionMonitor.notifyAwaitingApproval;
+        emitExtensionCommand("aiSessionConfigure", s.aiSessionMonitor.toJson());
+        return true;
+    }
+    if (item.id == "sw_ai_session_notify_completed") {
+        s.aiSessionMonitor.notifyCompleted = !s.aiSessionMonitor.notifyCompleted;
+        emitExtensionCommand("aiSessionConfigure", s.aiSessionMonitor.toJson());
+        return true;
+    }
+    if (item.id == "sw_ai_session_notify_failed") {
+        s.aiSessionMonitor.notifyFailed = !s.aiSessionMonitor.notifyFailed;
+        emitExtensionCommand("aiSessionConfigure", s.aiSessionMonitor.toJson());
+        return true;
+    }
+    if (item.id == "btn_ai_session_refresh") {
+        emitAction("aiSessionRefresh");
+        return true;
+    }
+    if (item.id == "btn_ai_session_ack_all") {
+        for (auto& sess : state_.live.aiSessions) {
+            sess.acknowledged = true;
+        }
+        state_.live.aiSessionUnreadCount = 0;
+        JsonValue payload = JsonValue::object();
+        payload.set("all", true);
+        emitExtensionCommand("aiSessionAck", payload);
+        return true;
+    }
+    if (item.id.starts_with("ai_session_row_") && item.id != "ai_session_row_empty") {
+        const std::string sid = item.id.substr(std::string_view("ai_session_row_").size());
+        for (auto& sess : state_.live.aiSessions) {
+            if (sess.id == sid) {
+                sess.acknowledged = true;
+                break;
+            }
+        }
+        JsonValue payload = JsonValue::object();
+        payload.set("id", sid);
+        emitExtensionCommand("aiSessionAck", payload);
         return true;
     }
 
