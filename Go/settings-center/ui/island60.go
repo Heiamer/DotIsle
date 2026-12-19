@@ -428,10 +428,14 @@ func (a *App) island60Workspace(c *ui.Context, t *tokens60, w, h float32) {
 	}
 	scrollH := max(float32(0), h-bodyTop)
 	state := &a.settingsPanel
+	prevH := a.islandSectionH60[sec]
+	if prevH > 0 {
+		a.applyPendingIslandScroll(c, scrollH, sec)
+	}
 	scroller := ui.Scroll(c).Key(fmt.Sprintf("island60-section-%d", sec)).Absolute().
 		Left(0).Top(bodyTop).Width(w).Height(scrollH).Scrollbars(true).TrackScroll(&a.islandSectionScroll60[sec])
 	scroller.Children(func() {
-		page := ui.Box(c).FillWidth().Height(a.islandSectionH60[sec])
+		page := ui.Box(c).FillWidth().Height(prevH)
 		page.Children(func() {
 			clear(state.targetY)
 			clear(state.targetH)
@@ -440,7 +444,9 @@ func (a *App) island60Workspace(c *ui.Context, t *tokens60, w, h float32) {
 				a.islandSectionH60[sec] = measured
 				c.AnimationFrame()
 			}
-			a.applyPendingIslandScroll(c, scrollH, sec)
+			if prevH >= measured && measured > 0 {
+				a.applyPendingIslandScroll(c, scrollH, sec)
+			}
 		})
 	})
 	a.contentH[PageIsland60] = bodyTop + a.islandSectionH60[sec]
@@ -753,8 +759,8 @@ func slider60Live(c *ui.Context, t *tokens60, label string, x, y, w, h float32, 
 		return clamp01((v - minV) / (maxV - minV))
 	}
 	knob := accessibleSliderBase(c, &st.frac, 0, 1, x, y, w, h, label, tokens60FocusRingColor(t))
-	if maxV > minV {
-		knob.Step(1.0 / (maxV - minV))
+	if span := maxV - minV; span > 1 {
+		knob.Step(1.0 / span)
 	}
 	prevFrac, hadPrev := st.frac, st.hadPrev
 	pressed := accessibleSliderSync(st, knob, fracOf(value), func(frac float64, _ sliderCommitKind) {

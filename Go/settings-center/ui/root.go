@@ -567,6 +567,10 @@ func (a *App) openIslandSection60(section int) {
 // The main window owns a single settings panel. Generic open requests bring
 // the existing panel back without losing its route, search or scroll position.
 func (a *App) openSettings(tab uint8) {
+	if section, ok := islandSectionForTab(tab); ok {
+		a.openIslandSection60(section)
+		return
+	}
 	if section, ok := islandSectionForTab(settingLeaf(tab)); ok {
 		a.openIslandSection60(section)
 		return

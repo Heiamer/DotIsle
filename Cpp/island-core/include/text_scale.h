@@ -56,6 +56,7 @@ inline void clampWindowToWorkArea(HWND hwnd, int& x, int& y, int& w, int& h, int
 } // namespace island
 
 #if defined(_WIN32) && defined(WINRT_Windows_UI_ViewManagement_H)
+#include <winrt/Windows.Foundation.h>
 #include <optional>
 namespace island {
 

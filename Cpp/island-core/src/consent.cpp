@@ -1,5 +1,6 @@
 #include "consent.h"
 #include "i18n.h"
+#include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include "text_scale.h"
 #include "accessible_palette.h"

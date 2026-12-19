@@ -112,7 +112,11 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		}
 		logMappedError("指令 "+name, diagnostics.UserError{Summary: summary, Raw: ue.Raw})
 		a.recordErrorDetail("指令 "+name, summary, ue.Raw)
-		a.pushToast(summary)
+		toastSummary := summary
+		if name == "aiQuotaRefresh" {
+			toastSummary = friendlyTransportError(name, err)
+		}
+		a.pushToast(toastSummary)
 		return false
 	}
 	if reply["success"] != true {

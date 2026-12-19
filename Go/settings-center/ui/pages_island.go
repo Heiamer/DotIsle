@@ -349,7 +349,7 @@ func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float3
 	y += 36
 	y = a.islandHeading(c, p, "动效曲线与手感", x, y, w)
 	y = a.islandSpringPresets(c, p, x, y, w)
-	y = a.islandHeading(c, p, "高级物理参数", x, y, w)
+	y += 12
 	expanded := a.islandPhysicsExpanded || a.springAdvancedOpen
 	disclosure := ui.ButtonBase(c).Key("island-physics-disclosure").Absolute().Left(x).Top(y).Width(w).Height(64).
 		Radius(14).Background(Col(s.Container)).Border(1, AlphaCol(s.OnSurface, .08)).
