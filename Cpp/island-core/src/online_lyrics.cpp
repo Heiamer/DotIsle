@@ -17,9 +17,9 @@ void three_des_crypt(const unsigned char in[], unsigned char out[], const unsign
 #include <charconv>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <format>
 #include <fstream>
 #include <optional>
 #include <set>
@@ -714,9 +714,7 @@ std::string formatMsTag(uint64_t ms, char openCh, char closeCh) {
     uint64_t mins = ms / 60000;
     uint64_t secs = (ms % 60000) / 1000;
     uint64_t rem = ms % 1000;
-    char buf[32]{};
-    std::snprintf(buf, sizeof(buf), "%c%02llu:%02llu.%03llu%c", openCh, mins, secs, rem, closeCh);
-    return buf;
+    return std::format("{}{:02}:{:02}.{:03}{}", openCh, mins, secs, rem, closeCh);
 }
 
 std::string serializeToEnhancedLrc(const std::vector<LyricLine>& lines) {

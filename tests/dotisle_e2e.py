@@ -11,12 +11,12 @@
 """
 
 import argparse
-import json
 import os
 import subprocess
 import sys
-import threading
 import time
+
+from _harness import pipe_request
 
 PIPE_DEFAULT = r"LyricIsland.Native.Settings.v1"
 
@@ -39,53 +39,15 @@ class PipeClient:
         # One connection per request: the island serves a single pipe instance
         # sequentially, and the control center's first state read can occupy it
         # while the desktop host starts. Wait long enough for that handoff.
-        deadline = time.time() + 10.0
-        f = None
-        while time.time() < deadline:
-            try:
-                f = open(self.path, "r+b", buffering=0)
-                break
-            except OSError:
-                time.sleep(0.15)
-        if f is None:
-            raise ConnectionError("无法连接管道")
-        try:
-            req = (
-                json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False).encode("utf-8")
-                + b"\n"
-            )
-            f.write(req)
-            return self._read_line_on(f, timeout_s)
-        finally:
-            try:
-                f.close()
-            except OSError:
-                pass
-
-    def _read_line_on(self, f, timeout_s):
-        result = {"line": None}
-
-        def reader():
-            buf = bytearray()
-            try:
-                while b"\n" not in buf:
-                    chunk = f.read(65536)
-                    if not chunk:
-                        break
-                    buf.extend(chunk)
-                    if len(buf) > 1024 * 1024:
-                        break
-            except OSError:
-                pass
-            result["line"] = bytes(buf)
-
-        t = threading.Thread(target=reader, daemon=True)
-        t.start()
-        t.join(timeout_s)
-        line = result["line"]
-        if not line or b"\n" not in line:
-            raise TimeoutError("响应超时或连接关闭")
-        return json.loads(line.split(b"\n")[0].decode("utf-8", "replace"))
+        return pipe_request(
+            self.path,
+            command,
+            value,
+            timeout=timeout_s,
+            connect_timeout=10.0,
+            ensure_ascii=False,
+            connect_error=lambda: ConnectionError("无法连接管道"),
+        )
 
     def close(self):
         if self.f:

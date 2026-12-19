@@ -9,27 +9,10 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-import tomllib
 from PIL import ImageChops
-from rig import ROOT, capture, close_window, owner, read, rect, require, write
+from rig import capture, close_window, owner, read, rect, require, write
 
-MODULES = (
-    'automation',
-    'core',
-    'desktop',
-    'devices',
-    'focus',
-    'glow',
-    'history',
-    'lyrics',
-    'music',
-    'notifications',
-    'osd',
-    'sound',
-    'themes',
-    'todos',
-    'widgets',
-)
+MODULES = ('core', 'desktop')
 KINDS = (
     'clock',
     'calendar',
@@ -100,13 +83,6 @@ def case(name, modules, features, *, method='release', runtime=True):
 def sha(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def module_version(module, bundle_version):
-    crate = 'lyric-native' if module == 'core' else f'dotisle-{module}'
-    manifest = ROOT / 'Rust/crates' / crate / 'Cargo.toml'
-    version = tomllib.loads(manifest.read_text(encoding='utf-8'))['package']['version']
-    return bundle_version if version == {'workspace': True} else version
 
 
 def inventory(directory, version):
@@ -293,80 +269,6 @@ def center_routes(_, rig):
     dark = capture(hwnd, rig.evidence / 'overview-dark.png')
     require(light.size == dark.size and ImageChops.difference(light, dark).getbbox(), 'Theme did not repaint')
     return {'routes': verified, 'themes': ['Light', 'Dark']}
-
-
-@case('modules-ready', ' '.join(MODULES), 'Each packaged DLL is mapped and reports matching version')
-def modules(release, rig):
-    from verify_unified_center import Module, snapshot
-
-    rig.seed(WidgetSystemEnabled=True)
-    state = rig.launch()
-    versions = {m: module_version(m, release.version) for m in MODULES}
-    require(state['moduleReady'] and not state['moduleErrors'], state['moduleErrors'])
-    require(state['moduleVersions'] == versions, state['moduleVersions'])
-    loaded = {m['name'].lower() for m in snapshot(0x18, rig.process.pid, Module, 'Module32')}
-    require({f'dotisle_{m}.dll' for m in MODULES} <= loaded, 'Module versions without mapped DLL')
-    return {'versions': versions, 'moduleErrors': state['moduleErrors']}
-
-
-@case('bad-module-contained', 'core focus todos', 'Invalid focus DLL in private copy and recovery')
-def bad_module(_, rig):
-    path = rig.runtime / 'dotisle_focus.dll'
-    original = path.read_bytes()
-    path.write_bytes(b'DotIsle synthetic invalid PE')
-    rig.seed()
-    state = rig.launch()
-    require(
-        'focus' not in state['moduleVersions'] and any(k.startswith('focus.') for k in state['moduleErrors']),
-        state['moduleErrors'],
-    )
-    todo = rig.ok('todoSave', {'title': 'E2E unaffected todo', 'date': '2099-01-01', 'time': '09:00'})
-    require(any(t['title'] == 'E2E unaffected todo' for t in rig.state()['todos']), 'Unrelated service stopped')
-    updater = rig.request('prepareUpdateExit')
-    write(rig.evidence / 'update-exit-with-bad-focus.json', updater)
-    if not updater.get('success'):
-        rig.ok('exit')
-    require(rig.process.wait(timeout=12) == 0, 'Island crashed during bad module shutdown')
-    path.write_bytes(original)
-    recovered = rig.launch()
-    require(
-        recovered['moduleReady'] and recovered['moduleVersions'].get('focus') == module_version('focus', rig.version),
-        recovered['moduleErrors'],
-    )
-    write(
-        rig.evidence / 'module-recovery.json',
-        {
-            'missingBefore': 'focus' not in state['moduleVersions'],
-            'unaffectedTodoSaved': todo['success'],
-            'normalExitCode': 0,
-            'readyWithOriginalDll': recovered['moduleReady'],
-            'restoredVersion': recovered['moduleVersions']['focus'],
-        },
-    )
-    require(updater.get('success'), 'Invalid focus DLL blocks the prepareUpdateExit shutdown path')
-    return {'initialErrors': state['moduleErrors'], 'unaffectedTodoSaved': todo['success'], 'recovered': True}
-
-
-@case(
-    'module-stage-rejects-bad-dll',
-    'core focus updater',
-    'Module management rejects invalid image and mismatched module ID',
-)
-def module_stage(_, rig):
-    from verify_modules import stage
-
-    rig.seed()
-    rig.launch()
-    baseline = sha(rig.runtime / 'dotisle_focus.dll')
-    bad = rig.scratch / 'invalid.dll'
-    bad.write_bytes(b'DotIsle synthetic invalid PE')
-    errors = []
-    for source in (bad, rig.runtime / 'dotisle_themes.dll'):
-        status = stage(rig, source, expected=False)['moduleManagement']
-        require(status['phase'] == 'failed' and sha(rig.runtime / 'dotisle_focus.dll') == baseline, status)
-        errors.append(status.get('message'))
-        rig.ok('moduleCancel')
-    return {'rejected': errors, 'focusDigest': baseline}
 
 
 @case('settings-restart', 'core widgets storage', 'Settings and desktop placements round trip and survive restart')

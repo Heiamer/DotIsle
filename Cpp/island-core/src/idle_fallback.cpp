@@ -1,7 +1,7 @@
 #include "idle_fallback.h"
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
+#include <format>
 
 namespace island::idle {
 
@@ -10,13 +10,10 @@ namespace {
 std::wstring formatNetCompact(double rxKbps, double txKbps) {
     auto fmt = [](double kbps) -> std::wstring {
         if (kbps < 0.0) return L"0K";
-        wchar_t buf[32]{};
         if (kbps >= 1024.0) {
-            swprintf_s(buf, L"%.1fM", kbps / 1024.0);
-        } else {
-            swprintf_s(buf, L"%.0fK", kbps);
+            return std::format(L"{:.1f}M", kbps / 1024.0);
         }
-        return buf;
+        return std::format(L"{:.0f}K", kbps);
     };
     return L"↓" + fmt(rxKbps) + L" ↑" + fmt(txKbps);
 }

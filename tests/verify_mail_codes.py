@@ -9,6 +9,7 @@ import traceback
 import uuid
 from pathlib import Path
 
+from _harness import poll_until
 from verify_pomodoro import Runtime
 
 
@@ -28,17 +29,23 @@ def run(args):
     app = Runtime(args.binary_dir, root / 'data')
 
     def wait(predicate, timeout=8):
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
+        state = {}
+
+        def check():
+            nonlocal state
             state = app.request('state')
-            if predicate(state):
-                return state
-            time.sleep(0.1)
-        raise AssertionError(
-            {
-                k: state.get(k)
-                for k in ('notificationState', 'verificationAlertVisible', 'verificationCodeLength', 'lastError')
-            }
+            return state if predicate(state) else None
+
+        return poll_until(
+            check,
+            timeout=timeout,
+            interval=0.1,
+            on_timeout=lambda _: AssertionError(
+                {
+                    k: state.get(k)
+                    for k in ('notificationState', 'verificationAlertVisible', 'verificationCodeLength', 'lastError')
+                }
+            ),
         )
 
     try:

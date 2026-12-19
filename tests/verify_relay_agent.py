@@ -10,6 +10,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from _harness import poll_until
 from verify_pomodoro import Runtime
 from verify_relay_balance import seal
 
@@ -81,13 +82,16 @@ def run(runtime, fixture, report):
             proc.wait(timeout=5)
 
     def wait(predicate, timeout=12):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            state = app.request('state')
-            if predicate(state['aiQuota']):
-                return state['aiQuota']
-            time.sleep(0.1)
-        raise AssertionError(f'Relay Agent check timed out, calls={count[0]}')
+        def check():
+            quota = app.request('state')['aiQuota']
+            return quota if predicate(quota) else None
+
+        return poll_until(
+            check,
+            timeout=timeout,
+            interval=0.1,
+            on_timeout=lambda _: AssertionError(f'Relay Agent check timed out, calls={count[0]}'),
+        )
 
     with ThreadingHTTPServer(('127.0.0.1', 0), Relay) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)

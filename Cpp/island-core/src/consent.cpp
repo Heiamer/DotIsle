@@ -43,7 +43,9 @@ bool isSystemLightTheme() {
 struct ConsentDialog {
     static constexpr float kWidth = 580.f;
     static constexpr float kHeight = 620.f;
-    static constexpr float kHeaderH = 84.f;
+    static constexpr float kHeaderH = 80.f;
+    static constexpr float kSummaryH = 56.f;
+    static constexpr float kSummaryGap = 12.f;
     static constexpr float kFooterH = 78.f;
     static constexpr float kPad = 24.f;
 
@@ -59,13 +61,12 @@ struct ConsentDialog {
     ComPtr<ID2D1SolidColorBrush> brush;
     UINT bmpW = 0, bmpH = 0;
     std::vector<uint8_t> pixels;
-    ComPtr<IDWriteTextFormat> titleFmt, subFmt, bodyFmt, btnFmt, hintFmt;
+    ComPtr<IDWriteTextFormat> titleFmt, subFmt, summaryFmt, bodyFmt, btnFmt, hintFmt;
     ComPtr<IDWriteTextLayout> bodyLayout;
 
     float contentHeight = 0.f;
     float scrollY = 0.f;
     float maxScroll = 0.f;
-    bool reachedBottom = false;
     bool draggingThumb = false;
     float dragStartY = 0.f;
     float dragStartScroll = 0.f;
@@ -73,7 +74,10 @@ struct ConsentDialog {
     int result = IDCANCEL;
     bool done = false;
 
-    D2D1_RECT_F bodyBox() const { return D2D1::RectF(kPad, kHeaderH, kWidth - kPad, kHeight - kFooterH); }
+    D2D1_RECT_F summaryBox() const { return D2D1::RectF(kPad, kHeaderH, kWidth - kPad, kHeaderH + kSummaryH); }
+    D2D1_RECT_F bodyBox() const {
+        return D2D1::RectF(kPad, kHeaderH + kSummaryH + kSummaryGap, kWidth - kPad, kHeight - kFooterH);
+    }
     D2D1_RECT_F closeRect() const { return D2D1::RectF(kWidth - 48.f, 18.f, kWidth - 18.f, 48.f); }
     D2D1_RECT_F cancelRect() const {
         return D2D1::RectF(kWidth - kPad - 134.f - 12.f - 134.f, kHeight - 56.f, kWidth - kPad - 134.f - 12.f,
@@ -99,7 +103,6 @@ struct ConsentDialog {
 
     void updateScroll(float next) {
         scrollY = std::clamp(next, 0.f, maxScroll);
-        if (maxScroll <= 1.f || scrollY >= maxScroll - 6.f) reachedBottom = true;
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 
@@ -132,6 +135,12 @@ struct ConsentDialog {
                                  DWRITE_FONT_STRETCH_NORMAL, 17.5f, L"zh-CN", &titleFmt);
             dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                                  DWRITE_FONT_STRETCH_NORMAL, 12.f, L"zh-CN", &subFmt);
+            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, 12.f, L"zh-CN", &summaryFmt);
+            if (summaryFmt) {
+                summaryFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                summaryFmt->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 18.f, 14.5f);
+            }
             dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                                  DWRITE_FONT_STRETCH_NORMAL, 13.f, L"zh-CN", &bodyFmt);
             if (bodyFmt) {
@@ -175,7 +184,6 @@ struct ConsentDialog {
                 contentHeight = tm.height + 16.f;
                 float viewH = (box.bottom - box.top) - 32.f;
                 maxScroll = std::max(0.f, contentHeight - viewH);
-                if (maxScroll <= 1.f) reachedBottom = true;
             }
         }
     }
@@ -209,7 +217,7 @@ struct ConsentDialog {
         }
         if (subFmt) {
             brush->SetColor(D2D1::ColorF(muted, 0.92f));
-            static constexpr std::wstring_view kSub = L"请完整阅读以下条款并滚动至末尾，再选择是否继续使用";
+            static constexpr std::wstring_view kSub = L"阅读核心摘要与完整条款后，点击「同意并继续」即可启动";
             rt->DrawText(kSub.data(), static_cast<UINT32>(kSub.size()), subFmt.Get(),
                          D2D1::RectF(kPad + 52.f, 46.f, kWidth - 60.f, 66.f), brush.Get());
         }
@@ -225,6 +233,21 @@ struct ConsentDialog {
                      brush.Get(), 1.6f);
         rt->DrawLine(D2D1::Point2F(cr.right - 10.f, cr.top + 10.f), D2D1::Point2F(cr.left + 10.f, cr.bottom - 10.f),
                      brush.Get(), 1.6f);
+
+        // 顶部精简摘要卡片
+        auto sumBox = summaryBox();
+        brush->SetColor(D2D1::ColorF(0x007affu, light ? 0.07f : 0.14f));
+        rt->FillRoundedRectangle(D2D1::RoundedRect(sumBox, 12.f, 12.f), brush.Get());
+        brush->SetColor(D2D1::ColorF(0x007affu, light ? 0.22f : 0.30f));
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(sumBox, 12.f, 12.f), brush.Get(), 1.f);
+        if (summaryFmt) {
+            brush->SetColor(D2D1::ColorF(fg, 0.92f));
+            static constexpr std::wstring_view kSummary =
+                L"摘要：点屿免费开源，设置与记录仅保存在本机；天气、歌词与更新按需联网。下方可随时滚动查阅完整条款。";
+            rt->DrawText(kSummary.data(), static_cast<UINT32>(kSummary.size()), summaryFmt.Get(),
+                         D2D1::RectF(sumBox.left + 14.f, sumBox.top + 10.f, sumBox.right - 14.f, sumBox.bottom - 8.f),
+                         brush.Get());
+        }
 
         // 中间圆角条款卡片
         auto box = bodyBox();
@@ -251,8 +274,8 @@ struct ConsentDialog {
 
         // 底部阅读状态提示
         if (hintFmt) {
-            std::wstring_view tip = reachedBottom ? L"✓ 已阅读至底部，可以继续" : L"请向下滚动阅读至底部";
-            brush->SetColor(D2D1::ColorF(reachedBottom ? 0x16a34au : muted, 0.95f));
+            static constexpr std::wstring_view tip = L"可滚动查阅完整条款，同意后仅本机记录一次";
+            brush->SetColor(D2D1::ColorF(muted, 0.92f));
             rt->DrawText(tip.data(), static_cast<UINT32>(tip.size()), hintFmt.Get(),
                          D2D1::RectF(kPad, kHeight - 56.f, cancelRect().left - 12.f, kHeight - 20.f), brush.Get());
         }
@@ -269,13 +292,13 @@ struct ConsentDialog {
             rt->DrawText(kNo.data(), static_cast<UINT32>(kNo.size()), btnFmt.Get(), canR, brush.Get());
         }
 
-        // 「同意并继续」主胶囊按钮
+        // 「同意并继续」主胶囊按钮（打开即启用，仍须用户主动点击确认）
         auto accR = acceptRect();
-        uint32_t accBg = reachedBottom ? (hoverBtn == 3 ? 0x0066d6u : 0x007affu) : (light ? 0xdbe2eeu : 0x2b303cu);
+        uint32_t accBg = hoverBtn == 3 ? 0x0066d6u : 0x007affu;
         brush->SetColor(D2D1::ColorF(accBg, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(accR, 18.f, 18.f), brush.Get());
         if (btnFmt) {
-            brush->SetColor(D2D1::ColorF(reachedBottom ? 0xffffffu : muted, reachedBottom ? 1.f : 0.72f));
+            brush->SetColor(D2D1::ColorF(0xffffffu, 1.f));
             static constexpr std::wstring_view kYes = L"同意并继续";
             rt->DrawText(kYes.data(), static_cast<UINT32>(kYes.size()), btnFmt.Get(), accR, brush.Get());
         }
@@ -374,7 +397,7 @@ struct ConsentDialog {
                 nextHover = 1;
             else if (hit(self->cancelRect(), x, y))
                 nextHover = 2;
-            else if (self->reachedBottom && hit(self->acceptRect(), x, y))
+            else if (hit(self->acceptRect(), x, y))
                 nextHover = 3;
             if (nextHover != self->hoverBtn) {
                 self->hoverBtn = nextHover;
@@ -392,7 +415,7 @@ struct ConsentDialog {
                 DestroyWindow(hwnd);
                 return 0;
             }
-            if (self->reachedBottom && hit(self->acceptRect(), x, y)) {
+            if (hit(self->acceptRect(), x, y)) {
                 self->result = IDOK;
                 self->done = true;
                 DestroyWindow(hwnd);

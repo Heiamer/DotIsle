@@ -1,6 +1,15 @@
 # AGENTS.md
 
-Instructions for contributors and coding agents working in `Heiamer/DotIsle`.
+Instructions for contributors and coding agents working in `Heiamer/DotIsle`. This file documents the repository layout, guardrails, pre-commit hooks, and local verification commands that mirror `.github/workflows/ci.yml`, `.github/workflows/lint.yml`, and `.github/workflows/windows-cpp-release.yml`. Run the relevant suite(s) before pushing changes or opening a pull request targeting `main`.
+
+## CI Overview
+
+- `.github/workflows/ci.yml` runs three parallel jobs on every `pull_request` to `main`, `push` to `main`, and `workflow_dispatch`:
+  - `python-tests` (`ubuntu-latest`)
+  - `cpp-build-test` (`windows-latest`)
+  - `go-center-test` (`windows-latest`)
+  - Keep these job names stable so they can be enforced as required branch-protection checks.
+- `.github/workflows/lint.yml` runs strict Python (`ruff`), C++ (`clang-format`), and Go (package-scoped `gofmt` and `go vet`) lint/format checks on every `pull_request` and `push` to `main`.
 
 ## Repository Layout
 
@@ -16,6 +25,8 @@ Instructions for contributors and coding agents working in `Heiamer/DotIsle`.
 - Do **not** reformat `Cpp/island-core/third_party/` or untracked Go A/B render directories (`text-super`, `font-ab`, `text-macos-ab`).
 - Keep `Go/**/*.go` line endings as LF (enforced by `.gitattributes` and `.editorconfig`).
 
+---
+
 ## Pre-commit Hooks
 
 Install and run all configured hooks (YAML/JSON syntax, `ruff`, `clang-format`, package-scoped `gofmt`, and `go vet`):
@@ -26,11 +37,13 @@ pre-commit install
 pre-commit run --all-files
 ```
 
-## Python (`ruff` and Unit Tests)
+---
 
-Root configuration lives in `ruff.toml` (`target-version = "py39"`).
+## 1. Python (`ruff` and `python-tests`)
 
-Strict check commands (matching CI):
+Root lint/format configuration lives in `ruff.toml` (`target-version = "py39"`).
+
+### Lint and format checks (matching CI)
 
 ```bash
 ruff check build e2e examples/plugins sdk/python tests tools
@@ -43,25 +56,41 @@ Auto-format locally:
 ruff format build e2e examples/plugins sdk/python tests tools
 ```
 
-Run Python unit tests:
+### Unit tests (`python-tests`)
+
+Requires Python 3.12 and `bsdtar` (on Debian/Ubuntu: `sudo apt-get update && sudo apt-get install -y --no-install-recommends libarchive-tools`; on Windows, `C:\Windows\System32\tar.exe` is used automatically).
+
+Run both suites from the repository root:
 
 ```bash
-PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
-python3 -m unittest discover -s tests -p "test_*.py" -v
+python -m unittest discover -s tests -p "test_*.py" -v
+PYTHONPATH=sdk/python python -m unittest discover -s sdk/python/tests -p "test_*.py" -v
 ```
 
-## C++23 (`clang-format` and CMake/CTest)
+On Windows PowerShell:
 
-Root configuration lives in `.clang-format` (`Standard: Latest` for C++23, `SortIncludes: Never`). `Cpp/island-core/third_party/.clang-format` disables formatting for vendored code.
+```powershell
+python -m unittest discover -s tests -p "test_*.py" -v
+$env:PYTHONPATH = "sdk/python"
+python -m unittest discover -s sdk/python/tests -p "test_*.py" -v
+```
 
-Strict format check on Linux/macOS (bash):
+---
+
+## 2. C++23 Native Core (`clang-format` and `cpp-build-test`)
+
+Root formatting configuration lives in `.clang-format` (`Standard: Latest` for C++23, `SortIncludes: Never`). `Cpp/island-core/third_party/.clang-format` disables formatting for vendored code.
+
+### Format checks (matching CI)
+
+On Linux/macOS (bash):
 
 ```bash
 mapfile -t cpp_files < <(git ls-files 'Cpp/island-core/src' 'Cpp/island-core/include' 'Cpp/island-core/tests' | grep -E '\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$')
 clang-format --style=file --dry-run --Werror "${cpp_files[@]}"
 ```
 
-Strict format check on Windows (PowerShell):
+On Windows (PowerShell):
 
 ```powershell
 $cppFiles = @(Get-ChildItem -Path 'Cpp/island-core/src','Cpp/island-core/include','Cpp/island-core/tests' -File -Include '*.c','*.cc','*.cpp','*.cxx','*.h','*.hh','*.hpp','*.hxx' | ForEach-Object FullName)
@@ -70,37 +99,63 @@ clang-format --style=file --dry-run --Werror @cppFiles
 
 Auto-format locally (replace `--dry-run --Werror` with `-i`).
 
-Build and run CTest on Windows (MSVC + Windows SDK):
+### Build and CTest (`cpp-build-test`)
+
+Requires Windows x64, MSVC (Visual Studio 2022), CMake >= 3.25, and the Windows 10/11 SDK (`fxc.exe`).
+
+Run from the repository root in PowerShell:
 
 ```powershell
-cmake -S Cpp/island-core -B build-cpp -A x64
-cmake --build build-cpp --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test
-ctest --test-dir build-cpp -C Release --output-on-failure
+# 1. Verify locked crystal.hlsl shader SHA-256
+$hash = (Get-FileHash 'Cpp/island-core/shaders/crystal.hlsl' -Algorithm SHA256).Hash
+if ($hash -ne '2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3') {
+  throw "crystal.hlsl checksum mismatch: $hash"
+}
+
+# 2. Configure, build all Release and CTest targets, and run CTest (5 suites)
+cmake -S Cpp/island-core -B Cpp/island-core/build-native -A x64
+cmake --build Cpp/island-core/build-native --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test
+ctest --test-dir Cpp/island-core/build-native -C Release --output-on-failure
 ```
 
-## Go (`Go/settings-center`)
+CTest runs all 5 suites: `lyrics`, `module`, `activities`, `persistent`, and `idle_and_taskbar`.
 
-On Windows, run the full local verification script (package-scoped `gofmt`, `mygo-patch`, `go vet`, `go build`, `go test ./...`, and `TestDotIsleHardwareOnly`):
+---
+
+## 3. Go/MyGo Control Center (`go-center-test`)
+
+Requires Windows x64 and Go `1.27.3` for full builds/tests. Never run a bare `go build` in `Go/settings-center` without first generating the patched MyGo `.mod` file via `cmd/mygo-patch` and passing `-tags=dotisle_mygo_fontfile`.
+
+### Recommended wrapper script (Windows)
 
 ```cmd
-Go\settings-center\build.cmd
+cmd /c "cd /d Go\settings-center && build.cmd"
 ```
 
-Cross-platform `gofmt` (module packages only) and `go vet` (used by `pre-commit` and CI):
+### Cross-platform `gofmt` (module packages only) and `go vet` (used by `pre-commit` and CI)
 
 ```bash
 python3 tools/pre_commit_go.py gofmt
 python3 tools/pre_commit_go.py vet
 ```
 
-Direct Go commands inside `Go/settings-center` (Windows PowerShell, matching `.github/workflows/windows-cpp-release.yml`):
+### Equivalent step-by-step commands (PowerShell, from `Go/settings-center`)
 
 ```powershell
+# 1. Check formatting (scoped to module packages, matching build.cmd and windows-cpp-release.yml)
 $fmtDirs = @('cmd','consent','desktop','docs','island','localapi','lyrics','mailbox','prefs','themes','ui')
 $fmtRoot = @(Get-ChildItem -File -Filter '*.go' | ForEach-Object Name)
-gofmt -l @fmtRoot @fmtDirs
-go run ./cmd/mygo-patch -out "$env:TEMP\dotisle-center\center.mod"
-go vet -modfile="$env:TEMP\dotisle-center\center.mod" -tags=dotisle_mygo_fontfile ./...
-go test -modfile="$env:TEMP\dotisle-center\center.mod" -tags=dotisle_mygo_fontfile -count=1 -timeout=120s ./...
-go test -modfile="$env:TEMP\dotisle-center\center.mod" -count=1 -timeout=30s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
+$unformatted = @(gofmt -l @fmtRoot @fmtDirs)
+if ($unformatted.Count -ne 0) { throw "gofmt would rewrite: $($unformatted -join ', ')" }
+
+# 2. Generate patched MyGo modfile
+$modFile = Join-Path $env:TEMP 'dotisle-center/center.mod'
+go run ./cmd/mygo-patch -out $modFile
+
+# 3. Vet, build, and run package + hardware-only regression tests
+$buildFlags = @("-modfile=$modFile", '-tags=dotisle_mygo_fontfile')
+go vet @buildFlags ./...
+go build @buildFlags -trimpath -ldflags "-s -w -H=windowsgui" -o LyricIsland.Center.exe .
+go test @buildFlags -count=1 -timeout=120s ./...
+go test "-modfile=$modFile" -count=1 -timeout=30s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
 ```

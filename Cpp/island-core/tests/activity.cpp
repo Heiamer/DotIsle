@@ -15,6 +15,8 @@
 #include "sound.h"
 #include "sources.h"
 #include "model.h"
+#include "telemetry.h"
+#include <atomic>
 #include <bit>
 #include <cstdio>
 #include <stdexcept>
@@ -227,6 +229,41 @@ static void checkDevices() {
         watch.dirty();
         watch.poll(window, config, false, GetTickCount64());
         expect(!watch.active() && watch.queue.baseline.empty() && watch.queue.alerts.empty(), "device teardown");
+    }
+    // Verify 3-second fallback timer is removed and 600 ms dirty() debounce drives rescans
+    {
+        DeviceWatch eventWatch;
+        Devices simulated{{L"audio:A", {DeviceKind::headphones, L"Headset"}}};
+        bool shouldFail = false;
+        eventWatch.setScanner([&](Devices& out) {
+            if (shouldFail) return false;
+            out = simulated;
+            return true;
+        });
+        const ULONGLONG t0 = 100000;
+        eventWatch.poll(window, config, true, t0);
+        expect(eventWatch.active() && eventWatch.scanCount() == 1 && !eventWatch.nextDue(), "initial device scan once");
+        for (ULONGLONG dt = 1000; dt <= 60000; dt += 3000) {
+            eventWatch.poll(window, config, true, t0 + dt);
+        }
+        expect(eventWatch.scanCount() == 1, "device watch must not rescan on 3-second timer when idle");
+        simulated.emplace(L"usb:B", DeviceEntry{DeviceKind::usb, L"Flash Drive"});
+        eventWatch.dirty(t0 + 60000);
+        expect(eventWatch.nextDue().has_value() && *eventWatch.nextDue() == t0 + 60600,
+               "dirty schedules 600ms debounce");
+        eventWatch.poll(window, config, true, t0 + 60599);
+        expect(eventWatch.scanCount() == 1, "debounce prevented early scan");
+        eventWatch.dirty(t0 + 60300);
+        eventWatch.poll(window, config, true, t0 + 60899);
+        expect(eventWatch.scanCount() == 1, "coalesced debounce extended window");
+        eventWatch.poll(window, config, true, t0 + 60900);
+        expect(eventWatch.scanCount() == 2 && !eventWatch.nextDue() && eventWatch.queue.alerts.size() == 1,
+               "devicesChanged triggered single debounced scan");
+        shouldFail = true;
+        eventWatch.dirty(t0 + 61000);
+        eventWatch.poll(window, config, true, t0 + 61600);
+        expect(!eventWatch.active() && eventWatch.nextDue().has_value() && *eventWatch.nextDue() == t0 + 91600,
+               "failed scan schedules 30s retry");
     }
     DestroyWindow(window);
 }
@@ -569,7 +606,12 @@ static void checkPluginButtons() {
     extensions.snapshot(snapshot);
     expect(snapshot.GetNamedArray(L"pluginActions").Size() == 1, "plugin event delivery");
     saveJson(plugin / L"state.json", Object::Parse(LR"({"ready":false})"));
-    expect(extensions.refresh(GetTickCount64()), "plugin button conditional refresh");
+    const auto baseNow = GetTickCount64();
+    expect(extensions.refresh(baseNow), "plugin button conditional refresh");
+    const auto readsAfterChange = extensions.readCount();
+    expect(!extensions.refresh(baseNow + 2000), "unchanged plugin should not report change");
+    expect(!extensions.refresh(baseNow + 4000), "unchanged plugin should stay idle");
+    expect(extensions.readCount() == readsAfterChange, "unchanged plugin must skip file reads and parsing");
     Activity disabled;
     extensions.present(L"plugin:example.buttons", disabled);
     box = extensionButtonBox(404, 168, 1, 2);
@@ -577,16 +619,155 @@ static void checkPluginButtons() {
            "disabled button never activates");
 }
 
+static void checkSmartDefaultsAndUpgradePreservation() {
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-defaults-test-");
+    struct Cleanup {
+        Path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+    std::filesystem::create_directories(root);
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    struct EnvReset {
+        ~EnvReset() { SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr); }
+    } envReset;
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "defaults test host");
+    struct HostCleanup {
+        HWND hwnd;
+        ~HostCleanup() { DestroyWindow(hwnd); }
+    } hostCleanup{host};
+
+    // 1. Fresh install: IslandKeepVisibleEnabled, IslandResidentShowTime, BrowserMediaEnabled enabled; IgnoredSources empty.
+    {
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.cpp.defaults";
+        server.data = root / L"fresh";
+        server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        Model model(server, host);
+        Object state;
+        model.snapshot(state);
+        auto cfg = state.GetNamedObject(L"settings");
+        expect(cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", false), "fresh install keeps island visible");
+        expect(cfg.GetNamedBoolean(L"IslandResidentShowTime", false), "fresh install shows resident time");
+        expect(cfg.GetNamedBoolean(L"BrowserMediaEnabled", false), "fresh install enables browser media");
+        expect(cfg.GetNamedArray(L"IgnoredSources").Size() == 0, "fresh install does not ignore Browser");
+        auto policy = server.mediaPolicy.load();
+        expect(policy && policy->browser && policy->allows(L"chrome.exe", {}) && policy->allows(L"msedge.exe", {}) &&
+                   policy->allows(L"firefox.exe", {}),
+               "fresh install allows browser media");
+    }
+
+    // 2. Existing settings.json: custom visibility and browser media choices are preserved on upgrade.
+    {
+        auto upgradeDir = root / L"upgrade";
+        std::filesystem::create_directories(upgradeDir);
+        saveJson(upgradeDir / L"settings.json", Object::Parse(LR"({
+            "IslandKeepVisibleEnabled":false,
+            "BrowserMediaEnabled":false,
+            "IgnoredSources":["Browser"]
+        })"));
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.cpp.upgrade";
+        server.data = upgradeDir;
+        server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        Model model(server, host);
+        Object state;
+        model.snapshot(state);
+        auto cfg = state.GetNamedObject(L"settings");
+        expect(!cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", true),
+               "upgrade preserves IslandKeepVisibleEnabled=false");
+        expect(!cfg.GetNamedBoolean(L"BrowserMediaEnabled", true), "upgrade preserves BrowserMediaEnabled=false");
+        auto ignored = cfg.GetNamedArray(L"IgnoredSources");
+        expect(ignored.Size() == 1 && ignored.GetStringAt(0) == L"Browser", "upgrade preserves IgnoredSources Browser");
+        auto policy = server.mediaPolicy.load();
+        expect(policy && !policy->browser && !policy->allows(L"chrome.exe", {}), "upgrade preserves browser exclusion");
+    }
+}
+
+static void checkTelemetryWorker() {
+    // 1. Verify background worker reacts to devicesChanged without 3s timer and signals wakeup only on change
+    {
+        UniqueHandle stopEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        UniqueHandle notifyEvent(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        std::atomic<int> scans{0};
+        std::atomic<bool> addDevice{false};
+        TelemetryConfig cfg;
+        cfg.production = true;
+        cfg.devices.active = true;
+        cfg.devices.remindersEnabled = true;
+        cfg.devices.disconnectEnabled = true;
+        cfg.devices.kinds.fill(true);
+
+        TelemetryWorker::Hooks hooks;
+        hooks.deviceScanner = [&](Devices& out) {
+            ++scans;
+            out.emplace(L"audio:base", DeviceEntry{DeviceKind::headphones, L"Headset"});
+            if (addDevice.load()) out.emplace(L"usb:new", DeviceEntry{DeviceKind::usb, L"Drive"});
+            return true;
+        };
+
+        TelemetryWorker worker;
+        worker.start(nullptr, stopEvent.get(), notifyEvent.get(), cfg, std::move(hooks));
+        expect(WaitForSingleObject(notifyEvent.get(), 2000) == WAIT_OBJECT_0, "initial telemetry snapshot wakeup");
+        expect(scans.load() == 1, "worker ran exactly one startup device scan");
+        expect(worker.snapshot()->deviceMonitoring, "worker reported active device monitoring");
+
+        addDevice.store(true);
+        worker.notifyDevicesChanged();
+        expect(WaitForSingleObject(notifyEvent.get(), 2000) == WAIT_OBJECT_0, "devicesChanged debounced wakeup");
+        expect(scans.load() == 2, "devicesChanged triggered exactly one rescan");
+        auto events = worker.drainEvents();
+        expect(events.deviceAlerts.size() == 1 && events.deviceAlerts.front().device == DeviceKind::usb,
+               "device arrival alert delivered");
+        worker.stop();
+    }
+
+    // 2. Verify clean shutdown within 1 second when server.stop is signaled during an active poll cycle
+    {
+        UniqueHandle stopEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        UniqueHandle notifyEvent(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        UniqueHandle pollStarted(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        TelemetryConfig cfg;
+        cfg.production = true;
+        cfg.sampleBatteries = true;
+        cfg.batteryIntervalMs = 1000;
+
+        TelemetryWorker::Hooks hooks;
+        hooks.batterySampler = [&]() {
+            SetEvent(pollStarted.get());
+            Sleep(150);
+            return std::vector<WirelessBattery>{{L"bt-1", L"Buds", 85}};
+        };
+
+        TelemetryWorker worker;
+        worker.start(nullptr, stopEvent.get(), notifyEvent.get(), cfg, std::move(hooks));
+        expect(WaitForSingleObject(pollStarted.get(), 2000) == WAIT_OBJECT_0, "active poll cycle started");
+        const ULONGLONG t0 = GetTickCount64();
+        SetEvent(stopEvent.get());
+        worker.stop();
+        const ULONGLONG elapsed = GetTickCount64() - t0;
+        expect(elapsed < 1000, "telemetry worker must exit within 1 second on server.stop");
+    }
+}
+
 int main() {
     winrt::init_apartment();
     try {
         checkAbi();
+        checkSmartDefaultsAndUpgradePreservation();
         checkPluginButtons();
         checkSounds();
         checkSources();
         checkHotkey();
         checkLayout();
         checkDevices();
+        checkTelemetryWorker();
         checkDisplays();
         checkTaskbar();
         checkTimers();

@@ -1,4 +1,8 @@
 #include "lyrics.h"
+#include <windows.h>
+#include <filesystem>
+#include <fstream>
+#include <string>
 
 int main() {
     island::Lyrics lyrics;
@@ -16,6 +20,42 @@ int main() {
     if (lyrics.at(2.1).start != 3 || lyrics.at(2.1).end != 3 || lyrics.at(3).start != 0) return 7;
     lyrics.parse("[offset:-500]\n[00:00]Hello\n[100:00.12]世界");
     if (!lyrics.line(0.49).empty() || lyrics.line(0.5) != L"Hello" || lyrics.line(6001) != L"世界") return 3;
+
+    // Verify zero-padded LRC timestamps and word-level enhanced LRC tags.
+    lyrics.parse("[00:05.007]<00:05.007>Hi<00:06.050>There<00:07.100>\n[01:02.009]End");
+    if (!lyrics.line(5.006).empty() || lyrics.line(5.007) != L"HiThere") return 8;
+    auto padded = lyrics.at(5.5285);
+    if (padded.start != 0 || padded.end != 2 || padded.next != L"End") return 9;
+    if (lyrics.line(62.008) != L"HiThere" || lyrics.line(62.009) != L"End") return 10;
+
+    // Exercise Apple Music TTML -> LRC formatting (formatLrcStamp) via loadPlayerCache.
+    {
+        std::error_code ec;
+        auto tempRoot = std::filesystem::temp_directory_path(ec) / L"dotisle_lyrics_test_localappdata";
+        std::filesystem::remove_all(tempRoot, ec);
+        auto cacheDir = tempRoot / L"Packages" / L"AppleInc.AppleMusicWin_test" / L"AC" / L"INetCache";
+        std::filesystem::create_directories(cacheDir, ec);
+        {
+            std::ofstream ofs(cacheDir / L"ttmlLyrics_test.json", std::ios::binary);
+            ofs << R"({"status":"success","ttml":"<tt><body dur=\"10s\"><p begin=\"00:01.005\" end=\"00:03.250\"><span begin=\"00:01.005\" end=\"00:02.050\">Hi</span><span begin=\"00:02.050\" end=\"00:03.250\">There</span></p></body></tt>"})";
+        }
+        wchar_t prevBuf[32768]{};
+        DWORD prevLen = GetEnvironmentVariableW(L"LOCALAPPDATA", prevBuf, ARRAYSIZE(prevBuf));
+        const bool hadPrev = (prevLen > 0 && prevLen < ARRAYSIZE(prevBuf));
+        const std::wstring prevVal = hadPrev ? std::wstring(prevBuf, prevLen) : std::wstring{};
+        SetEnvironmentVariableW(L"LOCALAPPDATA", tempRoot.c_str());
+
+        island::Lyrics ttmlLyrics;
+        ttmlLyrics.loadPlayerCache(L"Artist", L"Song", L"AppleMusic", 10.0);
+
+        SetEnvironmentVariableW(L"LOCALAPPDATA", hadPrev ? prevVal.c_str() : nullptr);
+        std::filesystem::remove_all(tempRoot, ec);
+
+        if (!ttmlLyrics.line(1.004).empty() || ttmlLyrics.line(1.005) != L"HiThere") return 11;
+        auto ttmlCue = ttmlLyrics.at(2.5);
+        if (ttmlCue.start != 2 || ttmlCue.end != 7) return 12;
+    }
+
     lyrics.parse("");
     return lyrics.line(10).empty() ? 0 : 4;
 }

@@ -6,10 +6,10 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from ctypes import wintypes as w
 from pathlib import Path
 
+from _harness import poll_until
 from verify_pomodoro import Runtime
 
 kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -156,13 +156,12 @@ def real_center_window(pid):
 
 
 def wait(predicate, label, seconds=35):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        result = predicate()
-        if result:
-            return result
-        time.sleep(0.1)
-    raise AssertionError('Timed out: ' + label)
+    return poll_until(
+        predicate,
+        timeout=seconds,
+        interval=0.1,
+        on_timeout=lambda _: AssertionError('Timed out: ' + label),
+    )
 
 
 _WORKER_CACHE = {}

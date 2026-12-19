@@ -131,3 +131,154 @@ func TestTaskbarLyricsfileValidationAndTiming(t *testing.T) {
 		t.Fatal("preview mismatch")
 	}
 }
+
+func TestTaskbarPreparedQueryParity(t *testing.T) {
+	data, err := os.ReadFile("testdata/taskbar-parity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Title, Artist, CandidateTitle, CandidateArtist string
+		Duration, CandidateDuration                    int64
+		Score                                          int
+	}
+	if err = json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range cases {
+		r := request{Title: c.Title, Artist: c.Artist, DurationMS: c.Duration}
+		h := hit{Title: c.CandidateTitle, Artists: []string{c.CandidateArtist}, DurationMS: c.CandidateDuration}
+		q := tbPrepareQuery(r)
+		got := q.score(h)
+		want := tbScore(r, h)
+		if got != want || got != c.Score {
+			t.Errorf("case %d %q/%q vs %q/%q prepared=%d tbScore=%d fixture=%d", i, c.Title, c.Artist, c.CandidateTitle, c.CandidateArtist, got, want, c.Score)
+		}
+	}
+
+	edgeCases := []struct {
+		r    request
+		h    hit
+		want int
+	}{
+		{request{Title: "", Artist: "A"}, hit{Title: "Song", Artists: []string{"A"}}, 0},
+		{request{Title: "   ", Artist: "A"}, hit{Title: "Song", Artists: []string{"A"}}, 0},
+		{request{Title: "Unknown Title", Artist: "A"}, hit{Title: "Unknown Title", Artists: []string{"A"}}, 0},
+		{request{Title: "Song [AI孙燕姿]", Artist: "A"}, hit{Title: "Song [AI 孙燕姿]", Artists: []string{"A"}}, 99},
+		{request{Title: "Song (live版)", Artist: "A"}, hit{Title: "Song (Live)", Artists: []string{"A"}}, 99},
+		{request{Title: "夜航🎵", Artist: "Élodie"}, hit{Title: "夜航🎵", Artists: []string{"Élodie"}}, 100},
+		{request{Title: "夜航🎵", Artist: "Élodie"}, hit{Title: "夜航🎵", Artists: []string{"élodie"}}, 0},
+	}
+	if !reflect.DeepEqual(tbTags("Song [AI孙燕姿]"), []string{"ai"}) {
+		t.Fatalf("tbTags CJK-adjacent ai=%v want [ai]", tbTags("Song [AI孙燕姿]"))
+	}
+	if !reflect.DeepEqual(tbTags("Song (live版)"), []string{"live"}) {
+		t.Fatalf("tbTags CJK-adjacent live=%v want [live]", tbTags("Song (live版)"))
+	}
+	for i, tc := range edgeCases {
+		q := tbPrepareQuery(tc.r)
+		got := q.score(tc.h)
+		direct := tbScore(tc.r, tc.h)
+		if got != direct {
+			t.Errorf("edge %d prepared=%d != tbScore=%d", i, got, direct)
+		}
+		if tc.want >= 0 && got != tc.want {
+			t.Errorf("edge %d got=%d want=%d", i, got, tc.want)
+		}
+	}
+}
+
+func BenchmarkTbScoreSearch(b *testing.B) {
+	r := request{Title: "海闊天空 (Live)", Artist: "BEYOND / 周杰倫 (feat. 陈奕迅)", DurationMS: 326000}
+	hits := []hit{
+		{Title: "海阔天空 (Live)", Artists: []string{"BEYOND", "周杰伦", "陈奕迅"}, DurationMS: 326000},
+		{Title: "海阔天空 (现场版)", Artists: []string{"BEYOND"}, DurationMS: 325000},
+		{Title: "海闊天空 (Deluxe)", Artists: []string{"BEYOND"}, DurationMS: 326500},
+		{Title: "海阔天空 (Acoustic)", Artists: []string{"BEYOND"}, DurationMS: 326000},
+		{Title: "海阔天空 [AI 孙燕姿]", Artists: []string{"AI 孙燕姿"}, DurationMS: 326000},
+		{Title: "海阔天空 (Instrumental)", Artists: []string{"BEYOND"}, DurationMS: 326000},
+		{Title: "光辉岁月 (Live)", Artists: []string{"BEYOND"}, DurationMS: 300000},
+		{Title: "Song (English Version)", Artists: []string{"Élodie"}, DurationMS: 240000},
+		{Title: "海阔天空 - Live", Artists: []string{"BEYOND / 周杰伦 / 陈奕迅"}, DurationMS: 327000},
+		{Title: "海阔天空 (Remix)", Artists: []string{"BEYOND"}, DurationMS: 326000},
+		{Title: "晴天", Artists: []string{"周杰伦"}, DurationMS: 269000},
+		{Title: "夜航🎵", Artists: []string{"陈奕迅"}, DurationMS: 240000},
+		{Title: "海阔天空 (演唱会)", Artists: []string{"BEYOND", "周杰伦", "陈奕迅"}, DurationMS: 328000},
+		{Title: "海阔天空 (Remastered)", Artists: []string{"BEYOND"}, DurationMS: 326000},
+		{Title: "海阔天空 (Cover)", Artists: []string{"未知歌手"}, DurationMS: 326000},
+		{Title: "海阔天空 (Demo)", Artists: []string{"BEYOND"}, DurationMS: 310000},
+		{Title: "海阔天空 (DJ版)", Artists: []string{"BEYOND"}, DurationMS: 326000},
+		{Title: "海阔天空 (国语版)", Artists: []string{"BEYOND"}, DurationMS: 326000},
+		{Title: "海阔天空 (Ver. 2024)", Artists: []string{"BEYOND"}, DurationMS: 326000},
+		{Title: "海阔天空", Artists: []string{"BEYOND", "周杰伦", "陈奕迅"}, DurationMS: 326000},
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		q := tbPrepareQuery(r)
+		total := 0
+		for _, h := range hits {
+			total += q.score(h)
+		}
+		if total < 0 {
+			b.Fatal(total)
+		}
+	}
+}
+
+func BenchmarkTbTagsText(b *testing.B) {
+	inputs := []string{
+		"Live Version",
+		"Deluxe Edition",
+		"AI翻唱",
+		"Acoustic Unplugged",
+		"普通话 现场版",
+		"Anniversary Special Edit",
+		"Remastered 2024",
+		"Instrumental Karaoke",
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		n := 0
+		for _, s := range inputs {
+			n += len(tbTagsText(s))
+		}
+		if n < 0 {
+			b.Fatal(n)
+		}
+	}
+}
+
+func BenchmarkTbLyricsfile(b *testing.B) {
+	var sb strings.Builder
+	sb.WriteString("version: '1.0'\nlines:\n")
+	for line := 0; line < 60; line++ {
+		start := line * 4000
+		sb.WriteString("  - start_ms: ")
+		sb.WriteString(string(rune('0' + (start/100000)%10)))
+		sb.WriteString(string(rune('0' + (start/10000)%10)))
+		sb.WriteString(string(rune('0' + (start/1000)%10)))
+		sb.WriteString("000\n    end_ms: ")
+		end := start + 3800
+		sb.WriteString(string(rune('0' + (end/100000)%10)))
+		sb.WriteString(string(rune('0' + (end/10000)%10)))
+		sb.WriteString(string(rune('0' + (end/1000)%10)))
+		sb.WriteString("800\n    words:\n")
+		for w := 0; w < 20; w++ {
+			ws := start + w*180
+			sb.WriteString("      - {start_ms: ")
+			sb.WriteString(string(rune('0' + (ws/100000)%10)))
+			sb.WriteString(string(rune('0' + (ws/10000)%10)))
+			sb.WriteString(string(rune('0' + (ws/1000)%10)))
+			sb.WriteString(string(rune('0' + (ws/100)%10)))
+			sb.WriteString(string(rune('0' + (ws/10)%10)))
+			sb.WriteString("0, text: 'word '}\n")
+		}
+	}
+	doc := sb.String()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if d := tbLyricsfile(doc); d == nil || len(d.Lines) != 60 {
+			b.Fatal(d)
+		}
+	}
+}

@@ -1,52 +1,11 @@
 """Run existing offscreen / geometry fixtures where release hooks are absent."""
 
 import os
-import re
 import shutil
 from pathlib import Path
 
-from PIL import ImageChops
 from rig import ROOT, check_png, read, require
-from scenarios import KINDS, case
-
-
-def cargo(rig, package, test, log, *, ignored=False, env=None, example=False):
-    dlltool = os.environ.get('DOTISLE_DLLTOOL') or shutil.which('llvm-dlltool') or shutil.which('dlltool.exe')
-    gcc = os.environ.get('DOTISLE_CC') or shutil.which('gcc.exe')
-    require(dlltool, 'Rust source fixtures require the GNU dlltool or LLVM llvm-dlltool')
-    # Build cache may be shared, fixture data and child processes are case-local.
-    settings = {
-        k: os.environ[k]
-        for k in ('DOTISLE_RUST_TOOLCHAIN', 'DOTISLE_AR', 'DOTISLE_TARGET_DIR', 'DOTISLE_ZIG')
-        if k in os.environ
-    }
-    settings.setdefault('DOTISLE_TARGET_DIR', str(Path(os.environ['TEMP']) / 'dotisle-e2e-cargo'))
-    if gcc:
-        settings['DOTISLE_CC'] = gcc
-    settings.update(DOTISLE_DLLTOOL=dlltool, DOTISLE_MODULE_DIR=str(rig.runtime), CARGO_NET_OFFLINE='true')
-    command = [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        ROOT / 'tools/li-cargo.ps1',
-        'build' if example else 'test',
-        '--offline',
-        '--release',
-        '--locked',
-        '-p',
-        package,
-    ]
-    command.extend(['--example', test] if example else ['--lib', test, '--', '--nocapture'])
-    if ignored:
-        command.append('--ignored')
-    proc = rig.spawn_command('powershell.exe', command, log, ROOT, settings | (env or {}))
-    exit_status = proc.wait(timeout=600)
-    require(exit_status == 0, f'Rust fixture {test} failed ({exit_status}), see {log}')
-    if example:
-        return Path(settings['DOTISLE_TARGET_DIR']) / 'release/examples' / f'{test}.exe'
-    text = (rig.evidence / log).read_text(encoding='utf-8', errors='replace')
-    require(re.search(r'test result: ok[.] [1-9][0-9]* passed', text), f'No Rust cases ran: {test}')
+from scenarios import case
 
 
 def go(rig, test, env):
@@ -80,59 +39,6 @@ def go(rig, test, env):
         require(proc.wait(timeout=180) == 0, 'Go fixture failed, see go-fixtures.log')
     log = (rig.evidence / 'go-fixtures.log').read_text(encoding='utf-8', errors='replace')
     require('--- PASS:' in log, 'No Go fixture assertions ran')
-
-
-@case(
-    'macos27-solid-materials',
-    'desktop widgets themes',
-    'All 54 named macOS27 variants and 176/368 DIP grid',
-    method='existing Rust GPU capture',
-)
-def materials(_, rig):
-    cargo(
-        rig,
-        'dotisle-desktop',
-        'gpu_captures_a4_reference_variants',
-        'gpu.log',
-        ignored=True,
-        env={'DOTISLE_A4_EVIDENCE': str(rig.evidence), 'DOTISLE_MACOS27_EVIDENCE': '1'},
-    )
-    rows = read(rig.evidence / 'macos27-manifest.json')
-    expected = {(kind, material) for kind in KINDS for material in ('solidDark', 'solidLight')}
-    require(
-        len(rows) == 54 and {(row['kind'][0].lower() + row['kind'][1:], row['material']) for row in rows} == expected,
-        'Wrong Kind × material coverage',
-    )
-    groups = {}
-    for item in rows:
-        image = check_png(rig.evidence / item['file'])
-        require(image.size == (176 if item['size'] == 'Small' else 368, 176), item)
-        groups.setdefault((item['kind'], item['size']), []).append(image)
-    require(
-        all(len(pair) == 2 and ImageChops.difference(*pair).getbbox() for pair in groups.values()),
-        'Dark and light images must be distinct for each variant',
-    )
-    return {'pngs': 54, 'kindSizePairs': len(groups), 'renderMethod': 'source GPU hook, packaged supporting DLLs'}
-
-
-@case(
-    'application-folder-gpu',
-    'desktop widgets',
-    'Exe/LNK icons, explicit icon precedence, fallback, 4/9 capture',
-    method='existing Rust GPU capture',
-)
-def folder_gpu(_, rig):
-    cargo(
-        rig,
-        'dotisle-desktop',
-        'app_folder_gpu_captures_real_icons_in_both_layouts',
-        'app-folder-gpu.log',
-        ignored=True,
-        env={'DOTISLE_APPFOLDER_EVIDENCE': str(rig.evidence)},
-    )
-    for name, size in [('appfolder-four-100.png', 176), ('appfolder-nine-200.png', 352)]:
-        require(check_png(rig.evidence / name).size == (size, size), name)
-    return {'modes': ['4 @ 96 DPI', '9 @ 192 DPI'], 'source': 'existing GPU icon pixel assertions'}
 
 
 @case(

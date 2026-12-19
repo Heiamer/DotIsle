@@ -14,7 +14,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cwctype>
 #include <filesystem>
 #include <format>
@@ -440,9 +439,8 @@ public:
         fs::create_directories(dir, ec);
         SYSTEMTIME st{};
         GetLocalTime(&st);
-        wchar_t name[128]{};
-        swprintf_s(name, L"updater-%s-%04u%02u%02u-%02u%02u%02u.log", version.c_str(), st.wYear, st.wMonth, st.wDay,
-                   st.wHour, st.wMinute, st.wSecond);
+        const auto name = std::format(L"updater-{}-{:04}{:02}{:02}-{:02}{:02}{:02}.log", version, st.wYear, st.wMonth,
+                                      st.wDay, st.wHour, st.wMinute, st.wSecond);
         path = dir / name;
     }
     void write(const std::wstring& text) {
@@ -452,9 +450,8 @@ public:
         if (!ofs) return;
         SYSTEMTIME st{};
         GetLocalTime(&st);
-        wchar_t stamp[32]{};
-        swprintf_s(stamp, L"[%02u:%02u:%02u] ", st.wHour, st.wMinute, st.wSecond);
-        const std::string line = toUtf8(std::wstring(stamp) + text + L"\r\n");
+        const auto stamp = std::format(L"[{:02}:{:02}:{:02}] ", st.wHour, st.wMinute, st.wSecond);
+        const std::string line = toUtf8(stamp + text + L"\r\n");
         ofs.write(line.data(), static_cast<std::streamsize>(line.size()));
     }
     fs::path path;

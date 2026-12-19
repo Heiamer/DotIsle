@@ -1,10 +1,8 @@
 """Release service workflows exercised via isolated inputs and the real settings pipe."""
 
 import base64
-import json
 import os
 import sqlite3
-import sys
 import threading
 import time
 import uuid
@@ -14,8 +12,7 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from PIL import ImageChops
-from rig import ROOT, capture, check_png, read, require, wait, write
+from rig import capture, check_png, read, require, wait, write
 from scenarios import case
 
 
@@ -422,78 +419,3 @@ def plugins(_, rig):
     rig.ok('pluginRemove', {'id': identifier})
     require(plugin(rig.state()) is None, 'Plugin survived removal')
     return {'id': identifier, 'disablePersisted': True, 'removed': True}
-
-
-def lyric_files(rig):
-    folder = rig.scratch / 'lyrics'
-    folder.mkdir()
-    (folder / 'First track.lrc').write_text('[00:01.00]Morning light\n[00:10.00]Across the sea', encoding='utf-8')
-    body = bytes([3]) + b'eng' + bytes(1) + b'[00:01.00]Embedded first\n[00:10.00]Embedded second'
-    tag = b'USLT' + len(body).to_bytes(4, 'big') + bytes(2) + body
-    synchsafe = bytes((len(tag) >> shift) & 127 for shift in (21, 14, 7, 0))
-    (folder / 'Embedded song.mp3').write_bytes(b'ID3' + bytes([3, 0, 0]) + synchsafe + tag)
-    translated = base64.b64encode(
-        json.dumps({'content': [{'type': 1, 'lyricContent': [['First line'], ['Second line']]}]}).encode()
-    ).decode()
-    (folder / 'Translated song.krc').write_text(
-        f'[language:{translated}]\n[1000,8000]<0,8000,0>第一行\n[10000,8000]<0,8000,0>第二行', encoding='utf-8'
-    )
-    return folder
-
-
-@case(
-    'lyrics-local-dll-seek',
-    'lyrics music',
-    'Shipped local resolver: LRC, ID3 USLT, KRC translation and seek',
-    method='packaged C ABI',
-)
-def local_lyrics(_, rig):
-    lyric_files(rig)
-    output = rig.evidence / 'lyric-frames.json'
-    proc = rig.spawn_command(
-        sys.executable,
-        ['-I', ROOT / 'e2e/lyrics_probe.py', rig.runtime, rig.scratch, output],
-        'lyrics-abi.log',
-        rig.runtime,
-    )
-    require(proc.wait(timeout=40) == 0, 'Packaged lyrics probe failed, see lyrics-abi.log')
-    return {'fixtures': list(read(output)), 'timelinePositionsMs': [2000, 12000, 2000]}
-
-
-@case('lyrics-smtc-rendering', 'music lyrics glow', 'Synthetic Windows SMTC -> local lyrics -> release island frames')
-def smtc(_, rig):
-    from PIL import Image
-    from source_cases import cargo
-
-    publisher = cargo(rig, 'dotisle-music', 'verify_smtc', 'smtc-build.log', example=True)
-    folder = lyric_files(rig)
-    for name, color in [('cover-a.png', 'firebrick'), ('cover-b.png', 'royalblue')]:
-        Image.new('RGB', (96, 96), color).save(rig.scratch / name)
-    rig.seed(AllowedSources=['verify_smtc'], LocalFolders=[str(folder)], MusicGlowEnabled=True)
-    rig.launch()
-    process = rig.spawn_command(
-        publisher,
-        [rig.scratch, rig.scratch / 'cover-a.png', rig.scratch / 'cover-b.png', '32'],
-        'smtc.log',
-        rig.scratch,
-    )
-    frames = []
-    images = []
-    for expected in ('Morning light', 'Across the sea'):
-        state = rig.until(
-            lambda s: s['title'] == 'First track' and s['isPlaying'] and s['musicPreview']['lyric'] == expected,
-            f'local lyric display: {expected}',
-            14,
-        )
-        rig.ok('expand')
-        time.sleep(0.35)
-        frames.append({'positionSeconds': state['position'], 'line': expected, 'source': state['lyricSource']})
-        images.append(rig.native_capture(f'line-{len(frames)}'))
-        require(process.poll() is None, 'Synthetic SMTC publisher stopped early')
-    require(
-        frames[1]['positionSeconds'] > frames[0]['positionSeconds']
-        and (images[0].size != images[1].size or ImageChops.difference(*images).getbbox()),
-        'Playing lyric timeline or frame did not advance',
-    )
-    write(rig.evidence / 'frames.json', frames)
-    return {'frames': frames, 'source': 'isolated Windows SMTC fixture'}

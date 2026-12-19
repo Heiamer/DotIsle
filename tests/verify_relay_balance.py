@@ -10,6 +10,7 @@ from ctypes import wintypes as w
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from _harness import poll_until
 from verify_pomodoro import Runtime
 
 
@@ -82,14 +83,19 @@ def run(runtime, report):
         key = lambda unit: 'quota:balance:' + id + ':' + unit
 
         def wait(pred, timeout=12):
-            deadline = time.monotonic() + timeout
             state = {}
-            while time.monotonic() < deadline:
+
+            def check():
+                nonlocal state
                 state = app.request('state')
-                if pred(state):
-                    return state
-                time.sleep(0.10)
-            raise AssertionError((account, state.get('aiQuota'), state.get('testAlertKey')))
+                return state if pred(state) else None
+
+            return poll_until(
+                check,
+                timeout=timeout,
+                interval=0.10,
+                on_timeout=lambda _: AssertionError((account, state.get('aiQuota'), state.get('testAlertKey'))),
+            )
 
         def refresh(unit, amount):
             current = account['calls']

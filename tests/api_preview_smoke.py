@@ -18,20 +18,21 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from _harness import poll_until, write_consent
+
 
 def wait_for(fn, timeout=20):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        result = fn()
-        if result:
-            return result
-        time.sleep(0.12)
-    raise TimeoutError("DotIsle did not reach the expected state")
+    return poll_until(
+        fn,
+        timeout=timeout,
+        interval=0.12,
+        on_timeout=lambda _: TimeoutError("DotIsle did not reach the expected state"),
+    )
 
 
 def exercise(runtime, plugin, data):
     endpoint = data / "api-endpoint.json"
-    (data / "consent.json").write_text('{"accepted":true,"acceptedAtUnix":1}', encoding="utf-8")
+    write_consent(data, minimal=True)
     pipe = "LyricIsland.Settings.test.cpp.api-" + uuid.uuid4().hex
     env = dict(
         os.environ,

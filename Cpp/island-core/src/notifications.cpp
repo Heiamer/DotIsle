@@ -190,6 +190,26 @@ void Notifications::stop() {
     retry = 0;
 }
 
+void Notifications::recheck() {
+    retry = 0;
+    if (listener) {
+        if (listener->pending) {
+            try {
+                listener->pending.Cancel();
+            } catch (...) {}
+            listener->pending = nullptr;
+        }
+        if (listener->requesting) {
+            try {
+                listener->requesting.Cancel();
+            } catch (...) {}
+            listener->requesting = nullptr;
+        }
+        listener->source = nullptr;
+        listener->requested = false;
+    }
+}
+
 DWORD Notifications::delay() const {
     return listener && listener->pending ? 50 : 1000;
 }

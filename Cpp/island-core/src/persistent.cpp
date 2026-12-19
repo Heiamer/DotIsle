@@ -1,7 +1,7 @@
 #include "persistent.h"
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
+#include <format>
 
 namespace island::persistent {
 
@@ -124,33 +124,27 @@ float tileFixedWidthDip(const std::wstring& id, ClockFormat clockFmt, StripStyle
 
 std::wstring fmtBytesRate(double kbps, bool compact) {
     if (!std::isfinite(kbps) || kbps < 0.0) return L"—";
-    wchar_t buf[32]{};
     if (kbps < 0.001) {
         return compact ? L"0B" : L"0 B/s";
     } else if (kbps < 1.0) {
-        swprintf_s(buf, compact ? L"%.0fB" : L"%.0f B/s", kbps * 1024.0);
+        return std::format(L"{:.0f}{}", kbps * 1024.0, compact ? L"B" : L" B/s");
     } else if (kbps < 100.0) {
-        swprintf_s(buf, compact ? L"%.1fK" : L"%.1f KB/s", kbps);
+        return std::format(L"{:.1f}{}", kbps, compact ? L"K" : L" KB/s");
     } else if (kbps < 1024.0) {
-        swprintf_s(buf, compact ? L"%.0fK" : L"%.0f KB/s", kbps);
+        return std::format(L"{:.0f}{}", kbps, compact ? L"K" : L" KB/s");
     } else {
-        swprintf_s(buf, compact ? L"%.1fM" : L"%.1f MB/s", kbps / 1024.0);
+        return std::format(L"{:.1f}{}", kbps / 1024.0, compact ? L"M" : L" MB/s");
     }
-    return buf;
 }
 
 std::wstring fmtGhz(double ghz) {
     if (!std::isfinite(ghz) || ghz <= 0.0) return L"";
-    wchar_t buf[24]{};
-    swprintf_s(buf, L"%.1fGHz", ghz);
-    return buf;
+    return std::format(L"{:.1f}GHz", ghz);
 }
 
 std::wstring fmtGib(double gib) {
     if (!std::isfinite(gib) || gib < 0.0) return L"";
-    wchar_t buf[24]{};
-    swprintf_s(buf, L"%.1fG", gib);
-    return buf;
+    return std::format(L"{:.1f}G", gib);
 }
 
 StripStyle parseStripStyle(std::wstring_view) {

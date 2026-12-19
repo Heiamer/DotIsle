@@ -14,7 +14,8 @@ enum class HotkeySlot : size_t {
     islandExpand = 1,
     islandToggleVisible = 2,
     islandCycle = 3,
-    count = 4,
+    clipboard = 4,
+    count = 5,
 };
 
 class QuickBinding {

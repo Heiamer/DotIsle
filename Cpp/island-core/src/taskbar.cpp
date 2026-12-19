@@ -286,8 +286,8 @@ std::optional<RECT> extendedFrameBounds(HWND window) {
 }
 } // namespace
 
-std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor) {
-    bool centered = isTaskbarCentered();
+std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor, std::optional<bool> centeredOverride) {
+    bool centered = centeredOverride.has_value() ? *centeredOverride : isTaskbarCentered();
     if (HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr)) {
         if (IsWindowVisible(primary)) {
             RECT tbRect{};

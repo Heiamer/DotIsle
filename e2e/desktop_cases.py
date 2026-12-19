@@ -129,7 +129,7 @@ def display_fallback(_, rig):
     'secondary-monitor-drag',
     'core desktop widgets',
     'Issue 16 secondary placement, real drag and restart',
-    method='release / geometry fixture on single screen',
+    method='release / skipped on single screen',
 )
 def secondary(_, rig):
     rig.seed(WidgetSystemEnabled=True)
@@ -138,17 +138,11 @@ def secondary(_, rig):
     primary = next(s for s in screens if s['primary'])
     target = next((s for s in screens if not s['primary']), None)
     if target is None:
-        # Existing geometry fixtures exercise negative coordinates and mixed DPI;
-        # a fabricated ID only exercises persisted position and real fallback above.
-        from source_cases import cargo
-
-        cargo(
-            rig,
-            'allegro',
-            'cross_screen_drag_keeps_the_grip_and_uses_the_destination_work_area',
-            'display-geometry.log',
-        )
-        return {'mode': 'simulated geometry', 'activeDisplays': len(screens)}
+        return {
+            'mode': 'skipped',
+            'reason': 'No secondary display attached',
+            'activeDisplays': len(screens),
+        }
     handles = monitor_map()
     primary_handle = handles[primary['device'].casefold()]
     target_handle = handles[target['device'].casefold()]

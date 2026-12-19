@@ -28,15 +28,45 @@ struct ProcessorPowerInfo {
     ULONG CurrentIdleState;
 };
 
-ComPtr<IAudioEndpointVolume> endpoint(EDataFlow flow, std::wstring* identifier = nullptr) {
+ComPtr<IMMDeviceEnumerator> ensureEnumerator(void*& cache) {
+    if (cache) {
+        ComPtr<IMMDeviceEnumerator> existing;
+        auto* raw = reinterpret_cast<IMMDeviceEnumerator*>(cache);
+        raw->AddRef();
+        existing.Attach(raw);
+        return existing;
+    }
+    ComPtr<IMMDeviceEnumerator> created;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&created)))) return {};
+    created->AddRef();
+    cache = created.Get();
+    return created;
+}
+
+void releaseEnumerator(void*& cache) {
+    if (cache) {
+        reinterpret_cast<IMMDeviceEnumerator*>(cache)->Release();
+        cache = nullptr;
+    }
+}
+
+ComPtr<IAudioEndpointVolume> endpoint(EDataFlow flow, std::wstring* identifier = nullptr, void** cache = nullptr) {
     ComPtr<IMMDeviceEnumerator> enumerator;
+    if (cache) {
+        enumerator = ensureEnumerator(*cache);
+    } else if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) {
+        return {};
+    }
+    if (!enumerator) return {};
     ComPtr<IMMDevice> device;
     ComPtr<IAudioEndpointVolume> volume;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))))
-        return {};
     ERole role = flow == eCapture ? eCommunications : eConsole;
-    if (FAILED(enumerator->GetDefaultAudioEndpoint(flow, role, &device))) {
-        if (flow != eCapture || FAILED(enumerator->GetDefaultAudioEndpoint(flow, eConsole, &device))) return {};
+    HRESULT hr = enumerator->GetDefaultAudioEndpoint(flow, role, &device);
+    if (FAILED(hr)) {
+        if (flow != eCapture || FAILED(hr = enumerator->GetDefaultAudioEndpoint(flow, eConsole, &device))) {
+            if (cache && hr != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) releaseEnumerator(*cache);
+            return {};
+        }
     }
     if (identifier) {
         LPWSTR raw = nullptr;
@@ -144,6 +174,17 @@ void Volume::apply(int delta, bool toggle) {
     muted = state != FALSE;
 }
 
+void Volume::sample(void*& cachedEnumerator) {
+    level = -1;
+    auto volume = endpoint(eRender, nullptr, &cachedEnumerator);
+    if (!volume) return;
+    float scalar = 0;
+    BOOL state = FALSE;
+    if (FAILED(volume->GetMasterVolumeLevelScalar(&scalar)) || FAILED(volume->GetMute(&state))) return;
+    level = static_cast<int>(std::lround(scalar * 100.f));
+    muted = state != FALSE;
+}
+
 static std::optional<bool> readTouchpad() {
     DWORD value = 1, size = sizeof(value);
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad\\Status",
@@ -152,11 +193,20 @@ static std::optional<bool> readTouchpad() {
     return std::nullopt;
 }
 
+SystemState::~SystemState() {
+    releaseAudioCache();
+}
+
+void SystemState::releaseAudioCache() {
+    releaseEnumerator(audioEnumerator);
+}
+
 std::wstring SystemState::poll(bool enabled) {
     if (!enabled) {
         microphone.reset();
         touchpad.reset();
         inputDevice.clear();
+        releaseAudioCache();
         return {};
     }
     auto now = GetTickCount64();
@@ -164,7 +214,7 @@ std::wstring SystemState::poll(bool enabled) {
     next = now + 700;
     std::wstring event;
     std::wstring device;
-    if (auto capture = endpoint(eCapture, &device)) {
+    if (auto capture = endpoint(eCapture, &device, &audioEnumerator)) {
         BOOL muted = FALSE;
         if (SUCCEEDED(capture->GetMute(&muted))) {
             bool current = muted != FALSE;
@@ -182,10 +232,15 @@ std::wstring SystemState::poll(bool enabled) {
 }
 
 SystemMetrics::~SystemMetrics() {
+    releaseAudioCache();
     if (pdhQuery) {
         PdhCloseQuery(reinterpret_cast<PDH_HQUERY>(pdhQuery));
         pdhQuery = nullptr;
     }
+}
+
+void SystemMetrics::releaseAudioCache() {
+    releaseEnumerator(audioEnumerator);
 }
 
 bool SystemMetrics::toggleMicMute() {
@@ -343,7 +398,7 @@ void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool
     // 6. 麦克风静音状态与使用状态（每 2s 轮询，仅启用 mic 模块时）
     if (collectMic && now >= nextMicCheck) {
         nextMicCheck = now + 2000;
-        if (auto capture = endpoint(eCapture)) {
+        if (auto capture = endpoint(eCapture, nullptr, &audioEnumerator)) {
             BOOL muted = FALSE;
             if (SUCCEEDED(capture->GetMute(&muted))) micMuted = muted != FALSE;
         }

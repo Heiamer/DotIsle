@@ -4,8 +4,8 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cwctype>
+#include <format>
 #include <fstream>
 #include <optional>
 
@@ -255,9 +255,7 @@ std::string formatLrcStamp(int64_t ms, char openCh, char closeCh) {
     int64_t m = ms / 60000;
     int64_t s = (ms % 60000) / 1000;
     int64_t r = ms % 1000;
-    char buf[32]{};
-    std::snprintf(buf, sizeof(buf), "%c%02lld:%02lld.%03lld%c", openCh, m, s, r, closeCh);
-    return buf;
+    return std::format("{}{:02}:{:02}.{:03}{}", openCh, m, s, r, closeCh);
 }
 
 std::string parseAppleTtmlToLrc(std::string_view jsonBytes, double durationSeconds) {

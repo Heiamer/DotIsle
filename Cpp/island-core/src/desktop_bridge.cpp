@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <initializer_list>
 #include <map>
 #include <mutex>
@@ -1171,9 +1172,7 @@ int firstWeekdayOfMonth(int year, int month) {
 }
 
 std::wstring formatTimeHM(const SYSTEMTIME& st) {
-    wchar_t buf[16]{};
-    swprintf_s(buf, L"%02u:%02u", st.wHour, st.wMinute);
-    return buf;
+    return std::format(L"{:02}:{:02}", st.wHour, st.wMinute);
 }
 
 std::wstring weekdayCn(WORD dow) {
@@ -1414,8 +1413,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         return;
     }
     if (k == L"clock") {
-        wchar_t dateBuf[48]{};
-        swprintf_s(dateBuf, L"%u月%u日 %ls", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek).c_str());
+        const auto dateBuf = std::format(L"{}月{}日 {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
         if (isSmall) {
             drawSquircleTicks(d2d, rt, brush, 0.f, 0.f, w, static_cast<int>(d.now.wSecond), 60, c.red, c.textSecondary,
                               c.textSecondaryAlpha * 0.45f);
@@ -1429,8 +1427,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             // 4x2 / 4x4：左侧 164×164 60 刻度方圆盘 + 右侧大号数字与城市时区
             drawSquircleTicks(d2d, rt, brush, 0.f, 0.f, 164.f, static_cast<int>(d.now.wSecond), 60, c.red,
                               c.textSecondary, c.textSecondaryAlpha * 0.45f);
-            wchar_t secBuf[16]{};
-            swprintf_s(secBuf, L":%02u", d.now.wSecond);
+            const auto secBuf = std::format(L":{:02}", d.now.wSecond);
             drawText(rt, brush, fCenterBig.Get(), formatTimeHM(d.now), D2D1::RectF(14.f, 54.f, 150.f, 108.f),
                      c.textPrimary);
             drawText(rt, brush, fCenterWhisp.Get(), secBuf, D2D1::RectF(14.f, 108.f, 150.f, 126.f), c.red);
@@ -1474,8 +1471,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             drawText(rt, brush, fWhisper.Get(), L"ANALOG", D2D1::RectF(178.f, 28.f, w - pad, 44.f), c.red);
             drawText(rt, brush, fHeroImpact.Get(), formatTimeHM(d.now), D2D1::RectF(176.f, 44.f, w - pad, 108.f),
                      c.textPrimary);
-            wchar_t dt[32]{};
-            swprintf_s(dt, L"%u月%u日 %ls", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek).c_str());
+            const auto dt = std::format(L"{}月{}日 {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
             drawText(rt, brush, fSub.Get(), dt, D2D1::RectF(178.f, 114.f, w - pad, 136.f), c.textSecondary,
                      c.textSecondaryAlpha);
         }
@@ -1484,14 +1480,12 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
 
     // 3. calendar —— Archetype A (2x2 Corner-Anchored Hero) / Archetype C (4x2 Split Hero + 无框月历 + 17px 红圆点)
     if (k == L"calendar") {
-        wchar_t head[32]{}, dayStr[8]{};
-        swprintf_s(head, L"%ls · %u月", weekdayCn(d.now.wDayOfWeek).c_str(), d.now.wMonth);
-        swprintf_s(dayStr, L"%u", d.now.wDay);
+        const auto head = std::format(L"{} · {}月", weekdayCn(d.now.wDayOfWeek), d.now.wMonth);
+        const auto dayStr = std::format(L"{}", d.now.wDay);
         drawText(rt, brush, fTitle.Get(), head, D2D1::RectF(pad, 18.f, 150.f, 38.f), c.red);
         auto fDay = tk.make(isSmall ? 64.f : 68.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
         drawText(rt, brush, fDay.Get(), dayStr, D2D1::RectF(pad - 2.f, 44.f, 150.f, 122.f), c.textPrimary);
-        wchar_t yr[32]{};
-        swprintf_s(yr, L"%u年 · 今日日程", d.now.wYear);
+        const auto yr = std::format(L"{}年 · 今日日程", d.now.wYear);
         drawText(rt, brush, fWhisper.Get(), yr, D2D1::RectF(pad, h - 32.f, 150.f, h - 14.f), c.textSecondary,
                  c.textSecondaryAlpha);
 
@@ -1520,8 +1514,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                     brush->SetColor(D2D1::ColorF(c.red, 1.f));
                     rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 8.5f, 8.5f), brush);
                 }
-                wchar_t ds[8]{};
-                swprintf_s(ds, L"%d", day);
+                const auto ds = std::format(L"{}", day);
                 drawText(rt, brush, fCell.Get(), ds, D2D1::RectF(cx - 10.f, cy - 7.f, cx + 10.f, cy + 7.f),
                          day == d.now.wDay ? 0xffffffu : c.textPrimary, day == d.now.wDay ? 1.f : 0.88f);
             }
@@ -1705,11 +1698,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 drawProgressRing(d2d, rt, brush, cx, cy, 22.f, 4.2f, std::max(0.f, items[i].pct), c.trackBg,
                                  c.trackBgAlpha, items[i].col);
                 drawGlyph(d2d, rt, brush, items[i].glyph, cx, cy, 13.f, c.textPrimary);
-                wchar_t p[12]{};
-                if (items[i].pct < 0)
-                    wcscpy_s(p, L"—");
-                else
-                    swprintf_s(p, L"%.0f%%", items[i].pct * 100.);
+                const std::wstring p = items[i].pct < 0 ? L"—" : std::format(L"{:.0f}%", items[i].pct * 100.0);
                 drawText(rt, brush, fCenterWhisp.Get(), p, D2D1::RectF(cx - 26.f, cy + 25.f, cx + 26.f, cy + 39.f),
                          c.textSecondary, c.textSecondaryAlpha);
             }
@@ -1725,11 +1714,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 drawProgressRing(d2d, rt, brush, cx, cy, 25.f, 4.6f, std::max(0.f, items[i].pct), c.trackBg,
                                  c.trackBgAlpha, items[i].col);
                 drawGlyph(d2d, rt, brush, items[i].glyph, cx, cy, 15.f, c.textPrimary);
-                wchar_t p[12]{};
-                if (items[i].pct < 0)
-                    wcscpy_s(p, L"—");
-                else
-                    swprintf_s(p, L"%.0f%%", items[i].pct * 100.);
+                const std::wstring p = items[i].pct < 0 ? L"—" : std::format(L"{:.0f}%", items[i].pct * 100.0);
                 drawText(rt, brush, fNumBold.Get(), p, D2D1::RectF(cx - 34.f, 114.f, cx + 34.f, 132.f), c.textPrimary);
                 drawText(rt, brush, fCenterWhisp.Get(), items[i].label, D2D1::RectF(cx - 34.f, 133.f, cx + 34.f, 148.f),
                          c.textSecondary, c.textSecondaryAlpha);
@@ -1849,8 +1834,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 }
             }
         }
-        wchar_t cnt[12]{};
-        swprintf_s(cnt, L"%zu", pending.size());
+        const auto cnt = std::format(L"{}", pending.size());
         if (isSmall) {
             drawText(rt, brush, fTitle.Get(), L"待办", D2D1::RectF(pad, 18.f, w - pad, 36.f), c.blue);
             auto fCnt = tk.make(56.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
@@ -1927,8 +1911,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             drawProgressRing(d2d, rt, brush, cx, cy, 40.f, 5.2f, dv.pct / 100.f, c.trackBg, c.trackBgAlpha, ringCol,
                              dv.charging ? 28.f : 0.f);
             if (dv.charging) drawGlyph(d2d, rt, brush, L"bolt", cx, cy - 40.f, 11.f, c.green);
-            wchar_t p[12]{};
-            swprintf_s(p, L"%d%%", dv.pct);
+            const auto p = std::format(L"{}%", dv.pct);
             auto fPct = tk.make(22.f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, false, true);
             drawText(rt, brush, fPct.Get(), p, D2D1::RectF(cx - 36.f, cy - 14.f, cx + 36.f, cy + 16.f), c.textPrimary);
             if (isSmall) {
@@ -1953,8 +1936,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 drawProgressRing(d2d, rt, brush, cx, cy, 24.f, 4.5f, devs[i].pct / 100.f, c.trackBg, c.trackBgAlpha,
                                  rc);
                 drawGlyph(d2d, rt, brush, deviceGlyphForName(devs[i].name), cx, cy, 14.f, c.textPrimary);
-                wchar_t p[12]{};
-                swprintf_s(p, L"%d%%", devs[i].pct);
+                const auto p = std::format(L"{}%", devs[i].pct);
                 drawText(rt, brush, fNumBold.Get(), p, D2D1::RectF(cx - 32.f, 112.f, cx + 32.f, 130.f), c.textPrimary);
                 drawText(rt, brush, fCenterWhisp.Get(), devs[i].name, D2D1::RectF(cx - 34.f, 131.f, cx + 34.f, 146.f),
                          c.textSecondary, c.textSecondaryAlpha);
@@ -2156,9 +2138,8 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             GetDiskFreeSpaceExW(root.c_str(), &avail, &total, &freeBytes) && total.QuadPart > 0) {
             usedFrac =
                 static_cast<float>(1.0 - static_cast<double>(avail.QuadPart) / static_cast<double>(total.QuadPart));
-            wchar_t fb[32]{};
-            swprintf_s(fb, L"%.0f GiB 可用", static_cast<double>(avail.QuadPart) / (1024.0 * 1024.0 * 1024.0));
-            freeText = fb;
+            freeText =
+                std::format(L"{:.0f} GiB 可用", static_cast<double>(avail.QuadPart) / (1024.0 * 1024.0 * 1024.0));
         } else {
             drawText(rt, brush, fTitle.Get(), L"存储空间 (" + drive + L")", D2D1::RectF(pad, 20.f, w - pad, 40.f),
                      c.textPrimary);
@@ -2181,8 +2162,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             drawText(rt, brush, fSub.Get(), freeText, D2D1::RectF(146.f, 60.f, w - pad, 80.f), c.textSecondary,
                      c.textSecondaryAlpha);
             drawRangeBar(rt, brush, 146.f, 96.f, w - pad - 146.f, 4.f, 0.f, usedFrac, c, col);
-            wchar_t p[24]{};
-            swprintf_s(p, L"已用 %d%%", static_cast<int>(std::lround(usedFrac * 100.f)));
+            const auto p = std::format(L"已用 {}%", static_cast<int>(std::lround(usedFrac * 100.f)));
             drawText(rt, brush, fWhisper.Get(), p, D2D1::RectF(146.f, 110.f, w - pad, 126.f), c.textSecondary,
                      c.textSecondaryAlpha);
         }
@@ -2813,9 +2793,8 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         int totalDays = ((d.now.wYear % 4 == 0 && d.now.wYear % 100 != 0) || d.now.wYear % 400 == 0) ? 366 : 365;
         passed = std::clamp(passed, 1, totalDays);
         float pct = static_cast<float>(passed) * 100.f / static_cast<float>(totalDays);
-        wchar_t pctStr[16]{}, remStr[32]{};
-        swprintf_s(pctStr, L"%.1f%%", pct);
-        swprintf_s(remStr, L"%u年 · 余 %d 天", d.now.wYear, totalDays - passed);
+        const auto pctStr = std::format(L"{:.1f}%", pct);
+        const auto remStr = std::format(L"{}年 · 余 {} 天", d.now.wYear, totalDays - passed);
         drawText(rt, brush, fHeroAiry.Get(), pctStr, D2D1::RectF(pad, 14.f, 160.f, 66.f), c.textPrimary);
         if (isWide)
             drawText(rt, brush, fWhisperR.Get(), remStr, D2D1::RectF(w - 150.f, 24.f, w - pad, 42.f), c.textSecondary,
@@ -2836,8 +2815,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 D2D1::Ellipse(D2D1::Point2F(cx, cy), m == d.now.wMonth ? 7.f : 5.5f, m == d.now.wMonth ? 7.f : 5.5f),
                 brush);
             if (rows == 1) {
-                wchar_t ms[8]{};
-                swprintf_s(ms, L"%d", m);
+                const auto ms = std::format(L"{}", m);
                 drawText(rt, brush, fCenterWhisp.Get(), ms, D2D1::RectF(cx - 10.f, cy + 12.f, cx + 10.f, cy + 28.f),
                          c.textSecondary, c.textSecondaryAlpha);
             }
@@ -2869,8 +2847,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         return;
     }
     if (k == L"miniCalendar") {
-        wchar_t ym[32]{};
-        swprintf_s(ym, L"%u年%u月", d.now.wYear, d.now.wMonth);
+        const auto ym = std::format(L"{}年{}月", d.now.wYear, d.now.wMonth);
         drawText(rt, brush, fTitle.Get(), ym, D2D1::RectF(pad, 18.f, 140.f, 36.f), c.textPrimary);
         if (isWide)
             drawText(rt, brush, fWhisperR.Get(), weekdayCn(d.now.wDayOfWeek),
@@ -2894,8 +2871,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 brush->SetColor(D2D1::ColorF(c.red, 1.f));
                 rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, 82.f), radius, radius), brush);
             }
-            wchar_t ds[8]{};
-            swprintf_s(ds, L"%d", dayNum);
+            const auto ds = std::format(L"{}", dayNum);
             drawText(rt, brush, dayFont.Get(), ds, D2D1::RectF(cx - 14.f, 73.f, cx + 14.f, 91.f),
                      isToday ? 0xffffffu : c.textPrimary);
         }
@@ -2906,8 +2882,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     }
 
     // 38. today / 兜底 —— 宽卡双栏 Bento（左：日期时间待办 / 右：实时三项微型进度条）
-    wchar_t dateStr[32]{};
-    swprintf_s(dateStr, L"%u月%u日 %ls", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek).c_str());
+    const auto dateStr = std::format(L"{}月{}日 {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
     drawText(rt, brush, fTitle.Get(), title(L"今日概览"), D2D1::RectF(pad, 18.f, 160.f, 38.f), c.textPrimary);
     if (isWide) drawText(rt, brush, fWhisperR.Get(), dateStr, D2D1::RectF(w - 140.f, 20.f, w - pad, 36.f), c.red);
     drawDivider(rt, brush, pad, w - pad, 46.f, c);

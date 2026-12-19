@@ -25,6 +25,8 @@ ignore = ["E731"]
 "e2e/rig.py" = ["E402", "F401"]
 # e2e/run.py imports case modules for their side-effect registration into CASES.
 "e2e/run.py" = ["F401"]
+# tests/test_harness.py adjusts sys.path before importing local _harness helpers.
+"tests/test_harness.py" = ["E402"]
 
 [format]
 quote-style = "preserve"

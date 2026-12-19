@@ -2,9 +2,7 @@
 
 import argparse
 import ctypes
-import hashlib
 import json
-import msvcrt
 import os
 import subprocess
 import time
@@ -12,18 +10,8 @@ import uuid
 from ctypes import wintypes
 from pathlib import Path
 
-kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-kernel.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
-kernel.WaitNamedPipeW.restype = wintypes.BOOL
-kernel.PeekNamedPipe.argtypes = [
-    wintypes.HANDLE,
-    ctypes.c_void_p,
-    wintypes.DWORD,
-    ctypes.c_void_p,
-    ctypes.POINTER(wintypes.DWORD),
-    ctypes.c_void_p,
-]
-kernel.PeekNamedPipe.restype = wintypes.BOOL
+from _harness import pipe_request, write_baseline_settings, write_consent
+
 native = ctypes.WinDLL('ntdll')
 native.NtSuspendProcess.argtypes = [wintypes.HANDLE]
 native.NtSuspendProcess.restype = ctypes.c_long
@@ -46,40 +34,8 @@ class Runtime:
 
     def write_settings(self):
         # Isolated test data only; production consent is exercised separately.
-        text = (Path(__file__).resolve().parents[1] / 'Go/settings-center/consent/disclaimer.zh-CN.txt').read_text(
-            encoding='utf-8'
-        )
-        (self.data / 'consent.json').write_text(
-            json.dumps(
-                {
-                    'appVersion': json.loads((self.runtime / 'Assets/RuntimeFiles.json').read_text(encoding='utf-8'))[
-                        'version'
-                    ],
-                    'revision': '2026-11-17.1',
-                    'sha256': hashlib.sha256(text.encode()).hexdigest(),
-                    'accepted': True,
-                    'acceptedAtUnix': int(time.time()),
-                }
-            ),
-            encoding='utf-8',
-        )
-        (self.data / 'settings.json').write_text(
-            json.dumps(
-                {
-                    'AutoStart': False,
-                    'AutoCheckUpdatesEnabled': False,
-                    'DeviceRemindersEnabled': False,
-                    'SystemStateHintsEnabled': False,
-                    'NotificationsEnabled': False,
-                    'TodoSoundEnabled': False,
-                    'NotificationSoundEnabled': False,
-                    'DeviceSoundEnabled': False,
-                    'GestureTutorialSeen': True,
-                    'OnlineSongInfo': False,
-                }
-            ),
-            encoding='utf-8',
-        )
+        write_consent(self.data, self.runtime)
+        write_baseline_settings(self.data)
 
     def launch(self, *, args=(), env=None, creationflags=subprocess.CREATE_NO_WINDOW):
         environment = dict(os.environ, **(env or {}))
@@ -104,35 +60,7 @@ class Runtime:
         raise TimeoutError('Native test pipe did not start')
 
     def request(self, command, value=None):
-        deadline = time.monotonic() + 4
-        while True:
-            if kernel.WaitNamedPipeW(self.pipe, 100):
-                try:
-                    stream = open(self.pipe, 'r+b', buffering=0)
-                    break
-                except OSError:
-                    pass
-            if time.monotonic() >= deadline:
-                raise TimeoutError('Cannot connect to test pipe')
-            time.sleep(0.01)
-        with stream:
-            # Retry only connection establishment; never replay a mutation.
-            packet = json.dumps({'version': 1, 'command': command, 'value': value}) + '\n'
-            stream.write(packet.encode('utf-8'))
-            response = bytearray()
-            deadline = time.monotonic() + 8
-            while time.monotonic() < deadline:
-                available = wintypes.DWORD()
-                if not kernel.PeekNamedPipe(
-                    msvcrt.get_osfhandle(stream.fileno()), None, 0, None, ctypes.byref(available), None
-                ):
-                    raise ctypes.WinError(ctypes.get_last_error())
-                if available.value:
-                    response.extend(stream.read(min(available.value, 65536)))
-                    if b'\n' in response:
-                        return json.loads(response)
-                time.sleep(0.005)
-            raise TimeoutError(f'Pipe response timed out: {command}')
+        return pipe_request(self.pipe, command, value)
 
     def create(self, value):
         reply = self.request('timerCreate', value)
