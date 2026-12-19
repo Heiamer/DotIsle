@@ -1,5 +1,7 @@
 #include "online_lyrics.h"
 #include "handles.h"
+#include "lyric_worker_mux.h"
+#include "online_lyrics_hedger.h"
 #include <windows.h>
 #include <wincrypt.h>
 #include <roapi.h>
@@ -712,94 +714,20 @@ std::string serializeToEnhancedLrc(const std::vector<LyricLine>& lines) {
     return out;
 }
 
-// ---------- Go Lyrics Worker IPC 客户端（完全复刻 worker.rs） ----------
+// ---------- Go Lyrics Worker IPC 客户端（多路复用 + 阻塞读线程，协议 v1） ----------
 
-class LyricWorkerClient {
+class Win32WorkerTransport final : public WorkerTransport {
 public:
-    static LyricWorkerClient& instance() {
-        static LyricWorkerClient inst;
-        return inst;
+    ~Win32WorkerTransport() override {
+        closeForShutdown();
+        terminate();
     }
 
-    JsonObject call(const JsonObject& req, std::stop_token stop, int timeoutMs = 12000) {
-        std::lock_guard guard(callLock);
-        if (stop.stop_requested()) return JsonObject{nullptr};
-        if (!ensureStarted()) return JsonObject{nullptr};
-        uint64_t id = ++nextId;
-        req.Insert(L"ID", JsonValue::CreateNumberValue(static_cast<double>(id)));
-        req.Insert(L"Version", JsonValue::CreateNumberValue(1));
-        req.Insert(L"TimeoutMS", JsonValue::CreateNumberValue(timeoutMs));
-
-        std::string line = wideToUtf8(req.Stringify());
-        line.push_back('\n');
-        DWORD written = 0;
-        if (!WriteFile(stdinWrite, line.data(), static_cast<DWORD>(line.size()), &written, nullptr) || written != line.size()) {
-            killLocked();
-            return JsonObject{nullptr};
-        }
-
-        const ULONGLONG deadline = GetTickCount64() + static_cast<ULONGLONG>(timeoutMs) + 2000;
-        while (!stop.stop_requested() && GetTickCount64() < deadline) {
-            auto respLine = readLineWithTimeout(stop, deadline);
-            if (!respLine) {
-                if (stop.stop_requested()) {
-                    JsonObject cancelReq;
-                    cancelReq.Insert(L"ID", JsonValue::CreateNumberValue(static_cast<double>(id)));
-                    cancelReq.Insert(L"Version", JsonValue::CreateNumberValue(1));
-                    cancelReq.Insert(L"Op", JsonValue::CreateStringValue(L"cancel"));
-                    std::string cl = wideToUtf8(cancelReq.Stringify()) + "\n";
-                    DWORD w2 = 0;
-                    WriteFile(stdinWrite, cl.data(), static_cast<DWORD>(cl.size()), &w2, nullptr);
-                    return JsonObject{nullptr};
-                }
-                killLocked();
-                return JsonObject{nullptr};
-            }
-            JsonObject env{nullptr};
-            if (!JsonObject::TryParse(utf8ToWide(*respLine), env) || !env) {
-                killLocked();
-                return JsonObject{nullptr};
-            }
-            uint64_t rid = static_cast<uint64_t>(env.GetNamedNumber(L"ID", 0));
-            if (rid != id) continue; // 丢弃已取消旧请求的迟到回复
-            auto errVal = env.TryLookup(L"Error");
-            if (errVal && errVal.ValueType() == JsonValueType::String && !errVal.GetString().empty()) {
-                return JsonObject{nullptr};
-            }
-            return env;
-        }
-        return JsonObject{nullptr};
-    }
-
-    ~LyricWorkerClient() {
-        std::lock_guard guard(callLock);
-        killLocked();
-    }
-
-private:
-    std::mutex callLock;
-    HANDLE process = nullptr;
-    HANDLE stdinWrite = nullptr;
-    HANDLE stdoutRead = nullptr;
-    std::string readBuf;
-    uint64_t nextId = 0;
-
-    static std::filesystem::path findCenterExe() {
-        wchar_t modPath[32768]{};
-        DWORD len = GetModuleFileNameW(nullptr, modPath, ARRAYSIZE(modPath));
-        if (len == 0 || len >= ARRAYSIZE(modPath)) return {};
-        std::filesystem::path dir = std::filesystem::path(modPath, modPath + len).parent_path();
-        std::error_code ec;
-        auto direct = dir / L"LyricIsland.Center.exe";
-        if (std::filesystem::is_regular_file(direct, ec)) return direct;
-        return {};
-    }
-
-    bool ensureStarted() {
+    bool ensureStarted() override {
         if (process) {
             DWORD code = 0;
             if (GetExitCodeProcess(process, &code) && code == STILL_ACTIVE) return true;
-            killLocked();
+            terminate();
         }
         auto exe = findCenterExe();
         if (exe.empty()) return false;
@@ -833,11 +761,49 @@ private:
         process = pi.hProcess;
         stdinWrite = inW.release();
         stdoutRead = outR.release();
-        readBuf.clear();
         return true;
     }
 
-    void killLocked() {
+    bool writeAll(std::string_view data) override {
+        if (!stdinWrite) return false;
+        const char* ptr = data.data();
+        std::size_t remaining = data.size();
+        while (remaining > 0) {
+            const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(remaining, 65536));
+            DWORD written = 0;
+            if (!WriteFile(stdinWrite, ptr, chunk, &written, nullptr) || written == 0) {
+                return false;
+            }
+            ptr += written;
+            remaining -= written;
+        }
+        return true;
+    }
+
+    std::ptrdiff_t readSome(char* buf, std::size_t maxBytes) override {
+        if (!stdoutRead || maxBytes == 0) return 0;
+        const DWORD toRead = static_cast<DWORD>(std::min<std::size_t>(maxBytes, 65536));
+        DWORD got = 0;
+        if (!ReadFile(stdoutRead, buf, toRead, &got, nullptr) || got == 0) {
+            return 0;
+        }
+        return static_cast<std::ptrdiff_t>(got);
+    }
+
+    void closeForShutdown() override {
+        if (stdinWrite) {
+            CloseHandle(stdinWrite);
+            stdinWrite = nullptr;
+        }
+        if (process) {
+            // Terminating the worker closes its stdout write pipe handle, immediately
+            // unblocking any pending ReadFile(stdoutRead, ...) on the reader thread.
+            TerminateProcess(process, 0);
+            WaitForSingleObject(process, 300);
+        }
+    }
+
+    void terminate() override {
         if (stdinWrite) { CloseHandle(stdinWrite); stdinWrite = nullptr; }
         if (stdoutRead) { CloseHandle(stdoutRead); stdoutRead = nullptr; }
         if (process) {
@@ -846,33 +812,59 @@ private:
             CloseHandle(process);
             process = nullptr;
         }
-        readBuf.clear();
     }
 
-    std::optional<std::string> readLineWithTimeout(std::stop_token stop, ULONGLONG deadline) {
-        for (;;) {
-            if (auto nl = readBuf.find('\n'); nl != std::string::npos) {
-                std::string line = readBuf.substr(0, nl);
-                readBuf.erase(0, nl + 1);
-                return line;
-            }
-            if (stop.stop_requested() || GetTickCount64() >= deadline) return std::nullopt;
-            DWORD avail = 0;
-            if (!PeekNamedPipe(stdoutRead, nullptr, 0, nullptr, &avail, nullptr)) return std::nullopt;
-            if (avail == 0) {
-                DWORD code = 0;
-                if (GetExitCodeProcess(process, &code) && code != STILL_ACTIVE) return std::nullopt;
-                Sleep(15);
-                continue;
-            }
-            char chunk[16384];
-            DWORD toRead = std::min<DWORD>(avail, sizeof(chunk));
-            DWORD got = 0;
-            if (!ReadFile(stdoutRead, chunk, toRead, &got, nullptr) || got == 0) return std::nullopt;
-            readBuf.append(chunk, got);
-            if (readBuf.size() > 12 * 1024 * 1024) return std::nullopt;
-        }
+private:
+    HANDLE process = nullptr;
+    HANDLE stdinWrite = nullptr;
+    HANDLE stdoutRead = nullptr;
+
+    static std::filesystem::path findCenterExe() {
+        wchar_t modPath[32768]{};
+        DWORD len = GetModuleFileNameW(nullptr, modPath, ARRAYSIZE(modPath));
+        if (len == 0 || len >= ARRAYSIZE(modPath)) return {};
+        std::filesystem::path dir = std::filesystem::path(modPath, modPath + len).parent_path();
+        std::error_code ec;
+        auto direct = dir / L"LyricIsland.Center.exe";
+        if (std::filesystem::is_regular_file(direct, ec)) return direct;
+        return {};
     }
+};
+
+class LyricWorkerClient {
+public:
+    static LyricWorkerClient& instance() {
+        static LyricWorkerClient inst;
+        return inst;
+    }
+
+    JsonObject call(const JsonObject& req, std::stop_token stop, int timeoutMs = 12000) {
+        if (stop.stop_requested()) return JsonObject{nullptr};
+        const uint64_t id = mux_.allocateId();
+        req.Insert(L"ID", JsonValue::CreateNumberValue(static_cast<double>(id)));
+        req.Insert(L"Version", JsonValue::CreateNumberValue(1));
+        req.Insert(L"TimeoutMS", JsonValue::CreateNumberValue(timeoutMs));
+
+        std::string line = wideToUtf8(req.Stringify());
+        line.push_back('\n');
+
+        auto respLine = mux_.call(id, line, stop, timeoutMs);
+        if (!respLine) return JsonObject{nullptr};
+
+        JsonObject env{nullptr};
+        if (!JsonObject::TryParse(utf8ToWide(*respLine), env) || !env) {
+            return JsonObject{nullptr};
+        }
+        auto errVal = env.TryLookup(L"Error");
+        if (errVal && errVal.ValueType() == JsonValueType::String && !errVal.GetString().empty()) {
+            return JsonObject{nullptr};
+        }
+        return env;
+    }
+
+private:
+    LyricWorkerClient() : mux_(std::make_unique<Win32WorkerTransport>()) {}
+    WorkerMux mux_;
 };
 
 // ---------- 原版 taskbar.rs Engine 1:1 顺序多源引擎 ----------
@@ -977,55 +969,78 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
 }
 
 struct TaskbarEngine {
+    struct RoThreadGuard {
+        HRESULT hr = E_FAIL;
+        RoThreadGuard() : hr(RoInitialize(RO_INIT_MULTITHREADED)) {}
+        ~RoThreadGuard() { if (SUCCEEDED(hr)) RoUninitialize(); }
+    };
+
+    struct FetchResult {
+        std::vector<LyricLine> lines;
+        double durationSec = 0.0;
+    };
+
+    enum class SecondaryKind { None, KugouQqBackfill, QrcQqBackfill };
+
+    struct OnlineOutcome {
+        std::vector<LyricLine> lines;
+        double durationSec = 0.0;
+        SecondaryKind secondaryKind = SecondaryKind::None;
+        std::wstring qqHitJson;
+    };
+
     std::wstring title, artist, album, sourceApp, songId;
     uint64_t durationMs = 0;
     std::stop_token stop;
-    double resolvedDurationSec = 0.0;
+    std::vector<std::wstring> variantJsons;
+    std::mutex qqCacheMutex;
+    std::wstring cachedQqHitJson;
 
-    JsonObject invoke(const JsonObject& req) {
+    JsonObject invoke(const JsonObject& req, std::stop_token token) const {
         req.Insert(L"Title", JsonValue::CreateStringValue(title));
         req.Insert(L"Artist", JsonValue::CreateStringValue(artist));
         req.Insert(L"Album", JsonValue::CreateStringValue(album));
         req.Insert(L"DurationMS", JsonValue::CreateNumberValue(static_cast<double>(durationMs)));
-        return LyricWorkerClient::instance().call(req, stop);
+        return LyricWorkerClient::instance().call(req, token);
     }
 
-    std::vector<JsonObject> plan() {
+    std::vector<JsonObject> plan(std::stop_token token) const {
         JsonObject req;
         req.Insert(L"Op", JsonValue::CreateStringValue(L"taskbar-plan"));
-        return hitsFrom(invoke(req));
+        return hitsFrom(invoke(req, token));
     }
 
-    std::vector<JsonObject> search(const std::wstring& source, const JsonObject& variant) {
+    std::vector<JsonObject> search(const std::wstring& source, const JsonObject& variant, std::stop_token token) const {
         JsonObject req;
         req.Insert(L"Op", JsonValue::CreateStringValue(L"taskbar-search"));
         req.Insert(L"Source", JsonValue::CreateStringValue(source));
         req.Insert(L"Hit", variant);
-        return hitsFrom(invoke(req));
+        return hitsFrom(invoke(req, token));
     }
 
-    std::vector<LyricLine> fetch(const std::wstring& source, const JsonObject& hit, bool qrc) {
+    FetchResult fetch(const std::wstring& source, const JsonObject& hit, bool qrc, std::stop_token token) const {
         JsonObject req;
         req.Insert(L"Op", JsonValue::CreateStringValue(qrc ? L"taskbar-qrc" : L"taskbar-fetch"));
         req.Insert(L"Source", JsonValue::CreateStringValue(source));
         req.Insert(L"Hit", hit);
-        auto resp = invoke(req);
+        auto resp = invoke(req, token);
         if (!resp) return {};
         auto pVal = resp.TryLookup(L"Payload");
         if (!pVal || pVal.ValueType() != JsonValueType::Object) return {};
-        auto lines = decodePayload(pVal.GetObject(), source, hit, durationMs);
-        if (!lines.empty() && hit) {
+        FetchResult out;
+        out.lines = decodePayload(pVal.GetObject(), source, hit, durationMs);
+        if (!out.lines.empty() && hit) {
             double dm = hit.GetNamedNumber(L"DurationMS", 0);
-            if (dm > 0) resolvedDurationSec = dm / 1000.0;
+            if (dm > 0) out.durationSec = dm / 1000.0;
         }
-        return lines;
+        return out;
     }
 
-    void qqSecondary(const JsonObject& hit, std::vector<LyricLine>& content) {
-        auto l = fetch(L"QQMusic", hit, false);
-        if (l.empty()) return;
+    void qqSecondary(const JsonObject& hit, std::vector<LyricLine>& content, std::stop_token token) const {
+        auto res = fetch(L"QQMusic", hit, false, token);
+        if (res.lines.empty()) return;
         std::vector<LyricLine> trans, roma;
-        for (const auto& c : l) {
+        for (const auto& c : res.lines) {
             if (!c.translation.empty()) trans.push_back(LyricLine{c.at, c.until, c.translation, {}, {}, {}});
             if (!c.romanization.empty()) roma.push_back(LyricLine{c.at, c.until, c.romanization, {}, {}, {}});
         }
@@ -1033,147 +1048,238 @@ struct TaskbarEngine {
         attachSecondary(content, roma, true);
     }
 
-    std::vector<LyricLine> metadata(const std::wstring& source, const std::vector<JsonObject>& variants) {
+    static std::vector<JsonObject> parseVariants(const std::vector<std::wstring>& serialized) {
+        std::vector<JsonObject> out;
+        out.reserve(serialized.size());
+        for (const auto& raw : serialized) {
+            JsonObject obj{nullptr};
+            if (JsonObject::TryParse(raw, obj) && obj) out.push_back(std::move(obj));
+        }
+        return out;
+    }
+
+    std::optional<OnlineOutcome> metadata(const std::wstring& source, const std::vector<std::wstring>& serializedVariants, std::stop_token token) const {
+        auto variants = parseVariants(serializedVariants);
         std::set<std::string> searched, attempted;
         for (const auto& variant : variants) {
-            if (stop.stop_requested()) return {};
+            if (token.stop_requested()) return std::nullopt;
             std::string q = jsonExtra(variant, L"query");
             if (!searched.insert(q).second) continue;
-            auto ranked = search(source, variant);
+            auto ranked = search(source, variant, token);
             size_t limit = (source == L"SodaMusic") ? 3 : ranked.size();
             size_t tried = 0;
             for (const auto& hit : ranked) {
-                if (tried >= limit || stop.stop_requested()) break;
+                if (tried >= limit || token.stop_requested()) break;
                 std::string id = jsonStr(hit, L"ID");
                 if (!attempted.insert(id).second) continue;
                 ++tried;
-                auto lines = fetch(source, hit, false);
-                if (!lines.empty()) return lines;
+                auto res = fetch(source, hit, false, token);
+                if (!res.lines.empty()) {
+                    return OnlineOutcome{std::move(res.lines), res.durationSec, SecondaryKind::None, {}};
+                }
             }
         }
-        return {};
+        return std::nullopt;
     }
 
-    std::vector<LyricLine> runOnline() {
-        if (title.empty() || stop.stop_requested()) return {};
-        auto variants = plan();
+    void runSecondaryBackfill(const OnlineOutcome& outcome, std::vector<LyricLine>& lines, std::stop_token token) {
+        if (token.stop_requested() || lines.empty()) return;
+        if (outcome.secondaryKind == SecondaryKind::QrcQqBackfill) {
+            JsonObject hit{nullptr};
+            if (!outcome.qqHitJson.empty() && JsonObject::TryParse(outcome.qqHitJson, hit) && hit) {
+                qqSecondary(hit, lines, token);
+            }
+            return;
+        }
+        if (outcome.secondaryKind == SecondaryKind::KugouQqBackfill) {
+            std::wstring cachedHit;
+            {
+                std::lock_guard lk(qqCacheMutex);
+                cachedHit = cachedQqHitJson;
+            }
+            if (!cachedHit.empty()) {
+                JsonObject hit{nullptr};
+                if (JsonObject::TryParse(cachedHit, hit) && hit) {
+                    qqSecondary(hit, lines, token);
+                    return;
+                }
+            }
+            auto variants = parseVariants(variantJsons);
+            for (const auto& v : variants) {
+                if (token.stop_requested()) return;
+                auto qqHits = search(L"QQMusic", v, token);
+                if (!qqHits.empty()) {
+                    qqSecondary(qqHits.front(), lines, token);
+                    return;
+                }
+            }
+        }
+    }
+
+    std::optional<OnlineOutcome> runOnline() {
+        if (title.empty() || stop.stop_requested()) return std::nullopt;
+        auto variants = plan(stop);
+        variantJsons.clear();
+        variantJsons.reserve(variants.size());
+        for (const auto& v : variants) {
+            variantJsons.emplace_back(v.Stringify().c_str());
+        }
         const std::wstring& player = sourceApp;
 
-        // 1. 网易云精准 song_id 直取（100% 不串歌）
+        // 1. 网易云精准 song_id 直取（100% 不串歌，严格串行优先）
         if (player == L"Netease" && !songId.empty()) {
             JsonObject hit;
             hit.Insert(L"ID", JsonValue::CreateStringValue(songId));
-            auto lines = fetch(L"Netease", hit, false);
-            if (!lines.empty()) return lines;
+            auto res = fetch(L"Netease", hit, false, stop);
+            if (!res.lines.empty()) {
+                return OnlineOutcome{std::move(res.lines), res.durationSec, SecondaryKind::None, {}};
+            }
         }
-        // 2. QQ 音乐精准 qq:/qqid: 直取
+        // 2. QQ 音乐精准 qq:/qqid: 直取（严格串行优先）
         if (player == L"QQMusic" && !songId.empty()) {
             if (songId.starts_with(L"qq:") && songId.size() >= 11 && songId.size() <= 35) {
                 JsonObject hit, extra;
                 extra.Insert(L"mid", JsonValue::CreateStringValue(songId.substr(3)));
                 hit.Insert(L"Extra", extra);
-                auto lines = fetch(L"QQMusic", hit, false);
-                if (!lines.empty()) return lines;
+                auto res = fetch(L"QQMusic", hit, false, stop);
+                if (!res.lines.empty()) {
+                    return OnlineOutcome{std::move(res.lines), res.durationSec, SecondaryKind::None, {}};
+                }
             } else if (songId.starts_with(L"qqid:") && songId.size() > 5 && songId.size() <= 21) {
                 JsonObject hit;
                 hit.Insert(L"ID", JsonValue::CreateStringValue(songId.substr(5)));
-                auto lines = fetch(L"QQMusic", hit, true);
-                if (!lines.empty()) return lines;
+                auto res = fetch(L"QQMusic", hit, true, stop);
+                if (!res.lines.empty()) {
+                    return OnlineOutcome{std::move(res.lines), res.durationSec, SecondaryKind::QrcQqBackfill, std::wstring(hit.Stringify().c_str())};
+                }
             }
         }
+
+        // Tiers 3..9: 有界对冲并发（最多 4 路并发，按既有层级优先级裁决，低优先级立即 cancel）
+        std::vector<std::function<std::optional<OnlineOutcome>(std::stop_token)>> tiers;
+        tiers.reserve(6);
+
         // 3. 汽水音乐优先
         if (player == L"SodaMusic") {
-            auto lines = metadata(L"SodaMusic", variants);
-            if (!lines.empty()) return lines;
+            tiers.push_back([this](std::stop_token token) -> std::optional<OnlineOutcome> {
+                RoThreadGuard ro;
+                return metadata(L"SodaMusic", variantJsons, token);
+            });
         }
-        // 4. Kugou（逐字 KRC + QQ 补译文）
-        for (const auto& variant : variants) {
-            if (stop.stop_requested()) return {};
-            auto ranked = search(L"Kugou", variant);
-            for (const auto& hit : ranked) {
-                if (stop.stop_requested()) return {};
-                uint64_t dur = durationMs;
-                if (dur == 0) {
-                    double dm = hit.GetNamedNumber(L"DurationMS", 0);
-                    if (dm > 0) dur = static_cast<uint64_t>(dm);
-                }
-                JsonObject candReq;
-                candReq.Insert(L"Op", JsonValue::CreateStringValue(L"taskbar-kugou-candidates"));
-                candReq.Insert(L"Source", JsonValue::CreateStringValue(L"Kugou"));
-                candReq.Insert(L"Hit", hit);
-                candReq.Insert(L"DurationMS", JsonValue::CreateNumberValue(static_cast<double>(dur)));
-                auto cands = hitsFrom(LyricWorkerClient::instance().call(candReq, stop));
-                for (const auto& cand : cands) {
-                    if (stop.stop_requested()) return {};
-                    auto lines = fetch(L"Kugou", cand, false);
-                    if (!lines.empty()) {
-                        for (const auto& v : variants) {
-                            auto qqHits = search(L"QQMusic", v);
-                            if (!qqHits.empty()) {
-                                qqSecondary(qqHits.front(), lines);
-                                break;
+
+        // 4. Kugou（逐字 KRC 主歌词立即返回；QQ 补译文异步回填）
+        tiers.push_back([this](std::stop_token token) -> std::optional<OnlineOutcome> {
+            RoThreadGuard ro;
+            auto localVariants = parseVariants(variantJsons);
+            for (const auto& variant : localVariants) {
+                if (token.stop_requested()) return std::nullopt;
+                auto ranked = search(L"Kugou", variant, token);
+                for (const auto& hit : ranked) {
+                    if (token.stop_requested()) return std::nullopt;
+                    uint64_t dur = durationMs;
+                    if (dur == 0) {
+                        double dm = hit.GetNamedNumber(L"DurationMS", 0);
+                        if (dm > 0) dur = static_cast<uint64_t>(dm);
+                    }
+                    JsonObject candReq;
+                    candReq.Insert(L"Op", JsonValue::CreateStringValue(L"taskbar-kugou-candidates"));
+                    candReq.Insert(L"Source", JsonValue::CreateStringValue(L"Kugou"));
+                    candReq.Insert(L"Hit", hit);
+                    candReq.Insert(L"DurationMS", JsonValue::CreateNumberValue(static_cast<double>(dur)));
+                    auto cands = hitsFrom(LyricWorkerClient::instance().call(candReq, token));
+                    for (const auto& cand : cands) {
+                        if (token.stop_requested()) return std::nullopt;
+                        auto res = fetch(L"Kugou", cand, false, token);
+                        if (!res.lines.empty()) {
+                            double resolvedDur = res.durationSec;
+                            if (resolvedDur <= 0.0) {
+                                double dm = hit.GetNamedNumber(L"DurationMS", 0);
+                                if (dm > 0) resolvedDur = dm / 1000.0;
                             }
+                            return OnlineOutcome{std::move(res.lines), resolvedDur, SecondaryKind::KugouQqBackfill, {}};
                         }
-                        if (resolvedDurationSec <= 0.0) {
-                            double dm = hit.GetNamedNumber(L"DurationMS", 0);
-                            if (dm > 0) resolvedDurationSec = dm / 1000.0;
-                        }
-                        return lines;
                     }
                 }
             }
-        }
-        // 5. QQMusic QRC（并保存候选列表复用给 LRC）
-        std::vector<std::vector<JsonObject>> qqSaved;
-        for (const auto& variant : variants) {
-            if (stop.stop_requested()) return {};
-            auto cands = search(L"QQMusic", variant);
-            for (const auto& hit : cands) {
-                if (stop.stop_requested()) return {};
-                if (jsonStr(hit, L"ID").empty()) continue;
-                auto lines = fetch(L"QQMusic", hit, true);
-                if (!lines.empty()) {
-                    qqSecondary(hit, lines);
-                    return lines;
+            return std::nullopt;
+        });
+
+        // 5 & 6. QQMusic QRC（主歌词立即返回，译文异步回填）+ 复用候选列表的 QQMusic LRC
+        tiers.push_back([this](std::stop_token token) -> std::optional<OnlineOutcome> {
+            RoThreadGuard ro;
+            auto localVariants = parseVariants(variantJsons);
+            std::vector<std::vector<JsonObject>> qqSaved;
+            for (const auto& variant : localVariants) {
+                if (token.stop_requested()) return std::nullopt;
+                auto cands = search(L"QQMusic", variant, token);
+                if (!cands.empty()) {
+                    std::lock_guard lk(qqCacheMutex);
+                    if (cachedQqHitJson.empty()) {
+                        cachedQqHitJson = cands.front().Stringify().c_str();
+                    }
+                }
+                for (const auto& hit : cands) {
+                    if (token.stop_requested()) return std::nullopt;
+                    if (jsonStr(hit, L"ID").empty()) continue;
+                    auto res = fetch(L"QQMusic", hit, true, token);
+                    if (!res.lines.empty()) {
+                        return OnlineOutcome{std::move(res.lines), res.durationSec, SecondaryKind::QrcQqBackfill, std::wstring(hit.Stringify().c_str())};
+                    }
+                }
+                qqSaved.push_back(std::move(cands));
+            }
+            for (const auto& cands : qqSaved) {
+                for (const auto& hit : cands) {
+                    if (token.stop_requested()) return std::nullopt;
+                    auto res = fetch(L"QQMusic", hit, false, token);
+                    if (!res.lines.empty()) {
+                        return OnlineOutcome{std::move(res.lines), res.durationSec, SecondaryKind::None, {}};
+                    }
                 }
             }
-            qqSaved.push_back(std::move(cands));
-        }
-        // 6. QQMusic LRC（复用上述候选）
-        for (const auto& cands : qqSaved) {
-            for (const auto& hit : cands) {
-                if (stop.stop_requested()) return {};
-                auto lines = fetch(L"QQMusic", hit, false);
-                if (!lines.empty()) return lines;
-            }
-        }
-        // 7. LRCLIB（原文 + 简体）
-        for (bool structured : {false, true}) {
-            if (stop.stop_requested()) return {};
-            JsonObject req;
-            req.Insert(L"Op", JsonValue::CreateStringValue(L"taskbar-fetch"));
-            req.Insert(L"Source", JsonValue::CreateStringValue(L"LRCLIB"));
-            req.Insert(L"Structured", JsonValue::CreateBooleanValue(structured));
-            auto resp = invoke(req);
-            if (resp) {
-                auto pVal = resp.TryLookup(L"Payload");
-                if (pVal && pVal.ValueType() == JsonValueType::Object) {
-                    auto lines = decodePayload(pVal.GetObject(), L"LRCLIB", JsonObject{}, durationMs);
-                    if (!lines.empty()) return lines;
+            return std::nullopt;
+        });
+
+        // 7. LRCLIB（原文 + 简体，串行遵守 Go worker tbLrclib 冷却）
+        tiers.push_back([this](std::stop_token token) -> std::optional<OnlineOutcome> {
+            RoThreadGuard ro;
+            for (bool structured : {false, true}) {
+                if (token.stop_requested()) return std::nullopt;
+                JsonObject req;
+                req.Insert(L"Op", JsonValue::CreateStringValue(L"taskbar-fetch"));
+                req.Insert(L"Source", JsonValue::CreateStringValue(L"LRCLIB"));
+                req.Insert(L"Structured", JsonValue::CreateBooleanValue(structured));
+                auto resp = invoke(req, token);
+                if (resp) {
+                    auto pVal = resp.TryLookup(L"Payload");
+                    if (pVal && pVal.ValueType() == JsonValueType::Object) {
+                        auto lines = decodePayload(pVal.GetObject(), L"LRCLIB", JsonObject{}, durationMs);
+                        if (!lines.empty()) {
+                            return OnlineOutcome{std::move(lines), 0.0, SecondaryKind::None, {}};
+                        }
+                    }
                 }
             }
-        }
+            return std::nullopt;
+        });
+
         // 8. 非网易云时尝试网易云元数据搜索
         if (player != L"Netease") {
-            auto lines = metadata(L"Netease", variants);
-            if (!lines.empty()) return lines;
+            tiers.push_back([this](std::stop_token token) -> std::optional<OnlineOutcome> {
+                RoThreadGuard ro;
+                return metadata(L"Netease", variantJsons, token);
+            });
         }
+
         // 9. 非汽水时尝试汽水元数据搜索
         if (player != L"SodaMusic") {
-            auto lines = metadata(L"SodaMusic", variants);
-            if (!lines.empty()) return lines;
+            tiers.push_back([this](std::stop_token token) -> std::optional<OnlineOutcome> {
+                RoThreadGuard ro;
+                return metadata(L"SodaMusic", variantJsons, token);
+            });
         }
-        return {};
+
+        return runHedgedTiers<OnlineOutcome>(tiers, stop, /*maxInFlight=*/4, std::chrono::milliseconds(40));
     }
 };
 
@@ -1268,14 +1374,40 @@ void OnlineLyrics::request(uint64_t generation, const std::wstring& key, const s
 
     worker = std::jthread([this, generation, key, source, artist, title, album, songId, durationSeconds, cacheDir](std::stop_token stop) {
         const HRESULT hrInit = RoInitialize(RO_INIT_MULTITHREADED);
-        auto res = std::make_shared<Result>();
-        res->generation = generation;
-        res->key = key;
+
+        auto isActive = [&]() -> bool {
+            return !stop.stop_requested() && activeGen.load(std::memory_order_acquire) == generation;
+        };
 
         std::wstring player = detectOfficialPlayer(source);
         std::filesystem::path cacheFile;
         if (!cacheDir.empty()) {
             cacheFile = cacheDir / L"OnlineCache" / makeCacheName(player, songId, artist, title);
+        }
+
+        auto publish = [&](uint64_t revision, const std::string& lrc, double durationSec, bool writeCache) {
+            if (!isActive() || lrc.empty()) return;
+            auto res = std::make_shared<Result>();
+            res->generation = generation;
+            res->revision = revision;
+            res->key = key;
+            res->lrc = lrc;
+            res->durationSeconds = durationSec;
+            res->ready = true;
+            {
+                std::lock_guard guard(lock);
+                if (activeGen.load(std::memory_order_acquire) != generation) return;
+                if (!completed || completed->generation != generation || revision > completed->revision) {
+                    completed = std::move(res);
+                }
+            }
+            if (writeCache && !cacheFile.empty()) {
+                writeCacheAtomicallyIfActive(cacheFile, lrc, generation, revision, isActive);
+            }
+        };
+
+        bool loadedFromCache = false;
+        if (!cacheFile.empty()) {
             std::error_code ec;
             if (std::filesystem::is_regular_file(cacheFile, ec)) {
                 auto sz = std::filesystem::file_size(cacheFile, ec);
@@ -1283,14 +1415,14 @@ void OnlineLyrics::request(uint64_t generation, const std::wstring& key, const s
                     std::ifstream f(cacheFile, std::ios::binary);
                     std::string cached(static_cast<size_t>(sz), '\0');
                     if (f.read(cached.data(), static_cast<std::streamsize>(sz)) && !cached.empty()) {
-                        res->lrc = std::move(cached);
-                        res->ready = true;
+                        publish(1, cached, 0.0, false);
+                        loadedFromCache = true;
                     }
                 }
             }
         }
 
-        if (res->lrc.empty() && !stop.stop_requested()) {
+        if (!loadedFromCache && isActive()) {
             TaskbarEngine engine;
             engine.title = title;
             engine.artist = artist;
@@ -1301,24 +1433,22 @@ void OnlineLyrics::request(uint64_t generation, const std::wstring& key, const s
                 ? static_cast<uint64_t>(std::llround(durationSeconds * 1000.0)) : 0;
             engine.stop = stop;
 
-            auto lines = engine.runOnline();
-            if (!lines.empty() && !stop.stop_requested()) {
-                res->lrc = serializeToEnhancedLrc(lines);
-                res->durationSeconds = engine.resolvedDurationSec;
-                res->ready = true;
-                if (!cacheFile.empty()) {
-                    std::error_code ec;
-                    std::filesystem::create_directories(cacheFile.parent_path(), ec);
-                    std::ofstream out(cacheFile, std::ios::binary | std::ios::trunc);
-                    if (out) out.write(res->lrc.data(), static_cast<std::streamsize>(res->lrc.size()));
+            if (auto outcome = engine.runOnline(); outcome && !outcome->lines.empty() && isActive()) {
+                std::string primaryLrc = serializeToEnhancedLrc(outcome->lines);
+                publish(1, primaryLrc, outcome->durationSec, true);
+
+                if (outcome->secondaryKind != TaskbarEngine::SecondaryKind::None && isActive()) {
+                    engine.runSecondaryBackfill(*outcome, outcome->lines, stop);
+                    if (isActive()) {
+                        std::string enrichedLrc = serializeToEnhancedLrc(outcome->lines);
+                        if (!enrichedLrc.empty() && enrichedLrc != primaryLrc) {
+                            publish(2, enrichedLrc, outcome->durationSec, true);
+                        }
+                    }
                 }
             }
         }
 
-        if (!stop.stop_requested() && activeGen.load(std::memory_order_acquire) == generation) {
-            std::lock_guard guard(lock);
-            completed = std::move(res);
-        }
         if (SUCCEEDED(hrInit)) RoUninitialize();
     });
 }
