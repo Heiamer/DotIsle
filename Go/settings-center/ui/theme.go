@@ -139,17 +139,21 @@ func resolveSettingsDark(p *prefs.Preferences, settings map[string]any, settings
 }
 
 // BuildPalette resolves the control center's own appearance and accent source.
-func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[string]any) Palette {
+func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[string]any, osHighContrast ...bool) Palette {
 	dark := resolveSettingsDark(p, settings, state["settingsDark"])
 	high, _ := settings["DynamicColorHighContrast"].(bool)
+	for _, hc := range osHighContrast {
+		if hc {
+			high = true
+		}
+	}
 	s := fallbackScheme(dark)
 	dynamic, _ := settings["ControlCenterDynamicColorEnabled"].(bool)
 	if dynamic {
 		s = pastelScheme(centerColorSeed(settings, state, dark), dark)
 	}
 	if high {
-		s.OnSurfaceVariant = s.OnSurface
-		s.OutlineVariant = s.Outline
+		s = highContrastScheme(dark)
 	}
 	reduced := p.ReducedMotion
 	if enabled, ok := settings["Animation"].(bool); ok {
@@ -180,6 +184,31 @@ func fallbackScheme(dark bool) themes.Scheme {
 		Outline:              spec.SwitchTrackOff,
 		OutlineVariant:       outline,
 		Error:                spec.SemCritical,
+	}
+}
+
+// highContrastScheme provides >= 7.0:1 text and >= 4.5:1 border contrast for
+// Windows High Contrast or DynamicColorHighContrast mode.
+func highContrastScheme(dark bool) themes.Scheme {
+	if dark {
+		return themes.Scheme{
+			Primary: 0x82c8ff, OnPrimary: 0x000000,
+			PrimaryContainer: 0x00264d, OnPrimaryContainer: 0xffffff,
+			SecondaryContainer: 0x1a1a1a, OnSecondaryContainer: 0xffffff,
+			TertiaryContainer: 0x1a1a1a, OnTertiaryContainer: 0xffffff,
+			Surface: 0x000000, Container: 0x000000, High: 0x141414,
+			OnSurface: 0xffffff, OnSurfaceVariant: 0xe6e6e6,
+			Outline: 0xa6a6a6, OutlineVariant: 0xa6a6a6, Error: 0xffaba4,
+		}
+	}
+	return themes.Scheme{
+		Primary: 0x003d8f, OnPrimary: 0xffffff,
+		PrimaryContainer: 0xdcebff, OnPrimaryContainer: 0x000000,
+		SecondaryContainer: 0xe6e6e6, OnSecondaryContainer: 0x000000,
+		TertiaryContainer: 0xe6e6e6, OnTertiaryContainer: 0x000000,
+		Surface: 0xffffff, Container: 0xffffff, High: 0xf0f0f0,
+		OnSurface: 0x000000, OnSurfaceVariant: 0x1a1a1a,
+		Outline: 0x4d4d4d, OutlineVariant: 0x4d4d4d, Error: 0x7d0000,
 	}
 }
 

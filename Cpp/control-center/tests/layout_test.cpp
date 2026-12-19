@@ -155,8 +155,59 @@ int main() {
         CC_CHECK(ng2->rect.y >= ng1->rect.bottom() + 8.0f);
     }
 
-    // 5. Phase 3-5 placeholder pages render structured roadmap cards
-    for (PageId page : {PageId::Appearance, PageId::Integrations, PageId::System}) {
+    // 5. Appearance & Themes page (Phase 3): wide & narrow viewports, zero overlap, no P3 badge
+    {
+        ControlCenterState st{};
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 1380.0f;
+        st.activePage = PageId::Appearance;
+        st.live.expanded = true;
+
+        const auto wideTree = computeLayout(st, theme);
+        CC_CHECK(wideTree.twoColumnBento);
+
+        const auto* navApp = wideTree.findById("nav_appearance");
+        CC_CHECK(navApp != nullptr);
+        CC_CHECK(navApp->badge.empty());
+
+        const auto* hero = wideTree.findById("appearance_hero_preview");
+        const auto* monetCard = wideTree.findById("card_theme_monet");
+        const auto* matCard = wideTree.findById("card_material_frost");
+        const auto* typoCard = wideTree.findById("card_typography");
+        const auto* swBlue = wideTree.findById("swatch_blue");
+        const auto* swMint = wideTree.findById("swatch_mint");
+        const auto* slFrost = wideTree.findById("slider_card_frost");
+        const auto* fontNoto = wideTree.findById("font_noto");
+        const auto* fontSegoe = wideTree.findById("font_segoe");
+        const auto* typoPreview = wideTree.findById("typo_preview");
+        CC_CHECK(hero && monetCard && matCard && typoCard);
+        CC_CHECK(swBlue && swMint && slFrost && fontNoto && fontSegoe && typoPreview);
+
+        CC_CHECK(monetCard->rect.y >= hero->rect.bottom() + 14.0f);
+        CC_CHECK(matCard->rect.x >= monetCard->rect.right() + 14.0f);
+        CC_CHECK(!rectsOverlap(monetCard->rect, matCard->rect));
+        CC_CHECK(typoCard->rect.y >= std::max(monetCard->rect.bottom(), matCard->rect.bottom()) + 14.0f);
+        CC_CHECK(!rectsOverlap(swBlue->rect, swMint->rect));
+        CC_CHECK(!rectsOverlap(fontNoto->rect, fontSegoe->rect));
+        CC_CHECK(typoPreview->rect.y >= fontNoto->rect.bottom() + 8.0f);
+
+        // Narrow viewport (760x680) collapses cleanly to 1 column with zero overlap
+        st.viewportWidth = 760.0f;
+        st.viewportHeight = 680.0f;
+        const auto narrowTree = computeLayout(st, theme);
+        CC_CHECK(!narrowTree.twoColumnBento);
+        const auto* nMonet = narrowTree.findById("card_theme_monet");
+        const auto* nMat = narrowTree.findById("card_material_frost");
+        const auto* nTypo = narrowTree.findById("card_typography");
+        CC_CHECK(nMonet && nMat && nTypo);
+        CC_CHECK(nMat->rect.y >= nMonet->rect.bottom() + 12.0f);
+        CC_CHECK(nTypo->rect.y >= nMat->rect.bottom() + 12.0f);
+        CC_CHECK(!rectsOverlap(nMonet->rect, nMat->rect));
+        CC_CHECK(!rectsOverlap(nMat->rect, nTypo->rect));
+    }
+
+    // 6. Phase 4-5 placeholder pages render structured roadmap cards
+    for (PageId page : {PageId::Integrations, PageId::System}) {
         ControlCenterState st{};
         st.activePage = page;
         const auto tree = computeLayout(st, theme);

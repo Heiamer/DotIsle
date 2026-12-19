@@ -587,9 +587,9 @@ func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		iconButton60(c, &t, "移除桌面组件 "+id, x+w-196, y+12, 40, 40, "delete", false, true, func() {
 			a.command("widgetRemove", map[string]any{"id": id})
 		})
-		toggle60(c, &t, x+w-78, y+18, !hidden, func() {
+		toggle60(c, &t, "显示桌面组件 "+id, x+w-78, y+18, !hidden, func() {
 			a.command("widgetUpdate", map[string]any{"id": id, "hidden": !hidden})
-		}).Label("显示桌面组件 " + id)
+		})
 		sizeLabels := make([]string, len(widgetSizes))
 		sizeSel := -1
 		for i, sz := range widgetSizes {

@@ -191,6 +191,70 @@ func Tokens60(dark bool) Palette60 {
 	return lightTokens60
 }
 
+// HighContrastTokens60 返回高对比度模式下的静态设计令牌集合（文本 >= 7.0:1，边界与控件 >= 4.5:1，无阴影与透明）。
+func HighContrastTokens60(dark bool) Palette60 {
+	if dark {
+		return Palette60{
+			Dark:              true,
+			BgSidebar:         0x000000,
+			BgCanvas:          0x000000,
+			BgSurface:         0x000000,
+			BorderSurface:     AlphaColor60{RGB: 0xA6A6A6, Alpha: 1},
+			ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0},
+			HasSurfaceShadow:  false,
+			BgInset:           0x141414,
+			BgControl:         0x1A1A1A,
+			BgControlSelected: 0x00264D,
+			ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0},
+			HasSelectedShadow: false,
+			BgRowHover:        AlphaColor60{RGB: 0x141414, Alpha: 1},
+			BgRowActive:       AlphaColor60{RGB: 0x00264D, Alpha: 1},
+			Divider:           AlphaColor60{RGB: 0xA6A6A6, Alpha: 1},
+			SwitchTrackOff:    0xA6A6A6,
+			TextPrimary:       0xFFFFFF,
+			TextSecondary:     0xE6E6E6,
+			TextTertiary:      0xE6E6E6,
+			Accent:            0x82C8FF,
+			AccentTextOn:      0x000000,
+			SemFocus:          0xC7C4FF,
+			SemWater:          0x8EE2FF,
+			SemHealth:         0x76F094,
+			SemWarning:        0xFFC866,
+			SemCritical:       0xFFABA4,
+			SemMusic:          0xFFEBBA,
+		}
+	}
+	return Palette60{
+		Dark:              false,
+		BgSidebar:         0xFFFFFF,
+		BgCanvas:          0xFFFFFF,
+		BgSurface:         0xFFFFFF,
+		BorderSurface:     AlphaColor60{RGB: 0x4D4D4D, Alpha: 1},
+		ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0},
+		HasSurfaceShadow:  false,
+		BgInset:           0xF0F0F0,
+		BgControl:         0xE6E6E6,
+		BgControlSelected: 0xDCEBFF,
+		ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0},
+		HasSelectedShadow: false,
+		BgRowHover:        AlphaColor60{RGB: 0xF0F0F0, Alpha: 1},
+		BgRowActive:       AlphaColor60{RGB: 0xDCEBFF, Alpha: 1},
+		Divider:           AlphaColor60{RGB: 0x4D4D4D, Alpha: 1},
+		SwitchTrackOff:    0x4D4D4D,
+		TextPrimary:       0x000000,
+		TextSecondary:     0x1A1A1A,
+		TextTertiary:      0x1A1A1A,
+		Accent:            0x003D8F,
+		AccentTextOn:      0xFFFFFF,
+		SemFocus:          0x231E8F,
+		SemWater:          0x004161,
+		SemHealth:         0x08481D,
+		SemWarning:        0x6B2B00,
+		SemCritical:       0x7D0000,
+		SemMusic:          0x573700,
+	}
+}
+
 // SemIconBgAlpha 返回语义色图标容器背景不透明度（浅色 16%，暗色 20%）。
 func (p Palette60) SemIconBgAlpha() float64 {
 	if p.Dark {

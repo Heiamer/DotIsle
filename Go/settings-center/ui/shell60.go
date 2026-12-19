@@ -79,7 +79,12 @@ func theme60(p *Palette) tokens60 {
 	border := mix(spec.BgSurface, spec.BorderSurface.RGB, spec.BorderSurface.Alpha)
 	hover := mix(spec.BgSurface, spec.BgRowHover.RGB, spec.BgRowHover.Alpha)
 	rowActive := mix(spec.BgSurface, spec.BgRowActive.RGB, spec.BgRowActive.Alpha)
-	if p.DynamicColor || p.HighContrast {
+	if p.HighContrast {
+		spec = themes.HighContrastTokens60(p.Dark)
+		border = spec.BorderSurface.RGB
+		hover = spec.BgRowHover.RGB
+		rowActive = spec.BgRowActive.RGB
+	} else if p.DynamicColor {
 		s := p.Scheme
 		spec.BgCanvas, spec.BgSidebar, spec.BgSurface = s.Surface, s.Container, s.Container
 		spec.BgInset, spec.BgControl, spec.BgControlSelected = s.High, s.SecondaryContainer, s.PrimaryContainer
@@ -89,9 +94,6 @@ func theme60(p *Palette) tokens60 {
 		spec.BorderSurface = themes.AlphaColor60{RGB: s.OutlineVariant, Alpha: 1}
 		spec.Divider = spec.BorderSurface
 		border, hover, rowActive = s.OutlineVariant, s.High, s.PrimaryContainer
-		if p.HighContrast {
-			spec.HasSurfaceShadow = false
-		}
 	}
 	return tokens60{
 		canvas:          spec.BgCanvas,
@@ -132,7 +134,7 @@ func (a *App) view60(c *ui.Context) {
 		a.loadOverview()
 	}
 	a.loadCenterLayout()
-	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State, c.Preferences().HighContrast)
 	a.syncBackdropTheme()
 	pal := &a.Palette
 	pal.ReducedMotion = pal.ReducedMotion || c.Preferences().ReduceMotion
@@ -229,6 +231,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 
 	items := []navItem60{
 		{PageOverview60, "概览", "overview", ""},
+		{PageIsland60, "灵动岛", "island", ""},
 		{PageFocus60, "专注与待办", "timer", ""},
 	}
 	if a.extensionEnabled(PageWidgets) {
@@ -249,10 +252,12 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 
 	statusH := max(float32(28), LineHeight(12*ts)+10)
 	sponsorH := max(float32(34), LineHeight(13*ts)+14)
+	guideH := max(float32(32), LineHeight(13*ts)+12)
 	footerBottomPad := float32(12)
 	statusY := h - footerBottomPad - statusH
 	sponsorY := statusY - 10 - sponsorH
-	navClipH := max(float32(60), sponsorY-16-8)
+	guideY := sponsorY - 8 - guideH
+	navClipH := max(float32(60), guideY-16-8)
 
 	navContentH := float32(len(items)) * pitch
 	if len(ext) > 0 {
@@ -260,7 +265,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 	}
 	ui.Scroll(c).Key("sidebar60-nav-scroll").Absolute().Left(0).Top(16).Width(sideW - 1).Height(navClipH).
 		Scrollbars(false).Children(func() {
-		ui.Box(c).Width(sideW - 1).Height(navContentH).Children(func() {
+		ui.Box(c).Width(sideW - 1).Height(navContentH).Role(ui.RoleNavigation).Label("侧边导航").Children(func() {
 			a.navItems60(c, t, items, 0, itemW, itemH, pitch)
 			if len(ext) > 0 {
 				y := float32(len(items))*pitch + 10
@@ -271,11 +276,27 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 		})
 	})
 
-	// 侧边栏底部赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
+	// 侧边栏底部上手引导入口 + 赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
+	guideIconSz := 16 * (1 + (ts-1)*0.35)
+	guideBtn := ui.ButtonBase(c).Key("sidebar-quick-start").Absolute().Left(13).Top(guideY).Width(itemW).Height(guideH).
+		Radius(8).Label("上手引导").Cursor(ui.CursorPointer)
+	if guideBtn.Hovered() {
+		guideBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+	}
+	if guideBtn.Clicked() {
+		a.startGestureTutorial()
+	}
+	guideBtn.Children(func() {
+		icon60(c, "play_arrow", 12, (guideH-guideIconSz)/2, guideIconSz, t.blue).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(12 + guideIconSz + 8).Top(0).Width(max(float32(60), itemW-(12+guideIconSz+16))).Height(guideH).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
+			ui.Text(c, "上手引导").FontSize(13 * ts).FontWeight(500).TextColor(Col(t.secondary)).IgnoreInput(true)
+		})
+	})
+
 	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(itemW).Height(sponsorH).
 		Radius(10).Label("前往爱发电赞助支持点屿").Cursor(ui.CursorPointer)
 	if t.dark {
-		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(0xFFFFFF, 0.08))
+		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 	} else {
 		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
 			Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
@@ -342,7 +363,10 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y, itemW
 		top := y + float32(i)*pitch
 		selected := a.navSelected60(item.page)
 		btn := ui.ButtonBase(c).Absolute().Left(13).Top(top).Width(itemW).Height(itemH).
-			Radius(8).Label(item.label).Cursor(ui.CursorPointer)
+			Radius(8).Role(ui.RoleTab).AccessSelected(selected).Label(item.label).Cursor(ui.CursorPointer)
+		if selected {
+			btn.Current(ui.CurrentPage)
+		}
 		if selected {
 			if t.dark {
 				btn.Background(Col(t.control))
@@ -445,7 +469,7 @@ func (a *App) title60(page int) (string, string) {
 	case PageHome, PageOverview60:
 		return "概览", date
 	case PageIsland60:
-		return "灵动岛", "独立悬浮形态与模块编排"
+		return "灵动岛", "所有更改即时生效"
 	case PageFocus60, PageFocus, PageTodos:
 		total := len(a.todayTodos60())
 		return "专注与待办", fmt.Sprintf("今日 %d 项任务待推进", total)
@@ -560,7 +584,23 @@ func (a *App) captionButtons60(c *ui.Context, t *tokens60, w float32) {
 	})
 }
 
+func captionLabel60(kind string) string {
+	switch kind {
+	case "minimize":
+		return "最小化"
+	case "maximize":
+		return "最大化"
+	case "close":
+		return "关闭"
+	default:
+		return kind
+	}
+}
+
 func caption60(c *ui.Context, t *tokens60, x, y float32, kind, label string, close bool, onClick func()) {
+	if label == "" {
+		label = captionLabel60(kind)
+	}
 	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(22).Height(28).Radius(7).Label(label)
 	if close && btn.Hovered() {
 		btn.Background(AlphaCol(0xE11D48, .9))
@@ -637,6 +677,10 @@ func (a *App) content60(c *ui.Context, t *tokens60, contentLeft, contentTop, w, 
 	a.contentMounted = true
 	body.Clip()
 	body.Children(func() {
+		if base == PageIsland60 {
+			a.island60Workspace(c, t, bodyW, max(float32(0), clipBottom-clipTop))
+			return
+		}
 		scroller := ui.Scroll(c).Scrollbars(true).Fill().TrackScroll(&a.Scroll[base])
 		scroller.Children(func() {
 			page := ui.Box(c).FillWidth().Height(a.contentH[base])
@@ -1056,8 +1100,9 @@ func slider60Visual(c *ui.Context, t *tokens60, w, h float32, frac float64, enab
 	}
 }
 
-func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
-	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(40).Height(24).Radius(12).Label("开关").Cursor(ui.CursorPointer)
+func toggle60(c *ui.Context, t *tokens60, label string, x, y float32, on bool, onClick func()) *ui.Element {
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(40).Height(24).Radius(12).
+		Role(ui.RoleSwitch).Checked(on).Label(label).Cursor(ui.CursorPointer)
 	track := t.switchOff
 	if on {
 		track = t.blue
@@ -1072,15 +1117,18 @@ func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func())
 			knobX = 18
 		}
 		knobX = appSpringValue(c, btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		ui.Box(c).Absolute().Left(knobX).Top(2).Width(20).Height(20).Radius(10).
-			Background(Col(0xFFFFFF)).Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20)).IgnoreInput(true)
+		knob := ui.Box(c).Absolute().Left(knobX).Top(2).Width(20).Height(20).Radius(10).
+			Background(Col(t.onBlue)).IgnoreInput(true)
+		if t.spec.HasSurfaceShadow {
+			knob.Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20))
+		}
 	})
 	return &btn
 }
 
 func switchRow60(c *ui.Context, t *tokens60, label string, x, y, w float32, on bool, onClick func()) {
 	label60(c, label, x, y+2, 13, t.text, 400, w-56)
-	toggle60(c, t, x+w-40, y, on, onClick)
+	toggle60(c, t, label, x+w-40, y, on, onClick)
 }
 
 func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32, selected int, onSelect func(int)) {
@@ -1091,34 +1139,39 @@ func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32
 	if ts > 1.01 {
 		h = max(h, LineHeight(13*ts)+10)
 	}
-	track := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).Background(Col(t.control)).IgnoreInput(true)
+	group := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).
+		Background(Col(t.control)).Role(ui.RoleRadioGroup)
 	segW := (w - 4) / float32(len(labels))
-	if selected >= 0 && selected < len(labels) {
-		position := appSpringValue(c, track, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		selectedBack := ui.Box(c).Absolute().Left(x + 2 + position*segW).Top(y + 2).Width(segW).Height(h - 4).Radius(themes.RadiusSegment60).Background(Col(t.controlSelected)).IgnoreInput(true)
-		if t.spec.HasSelectedShadow {
-			selectedBack.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
-		}
-	}
-	for i, label := range labels {
-		left := x + 2 + float32(i)*segW
-		btn := ui.ButtonBase(c).Absolute().Left(left).Top(y + 2).Width(segW).Height(h - 4).Radius(themes.RadiusSegment60).Label(label).Cursor(ui.CursorPointer)
-		if i != selected && btn.Hovered() {
-			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
-		}
-		if btn.Clicked() && onSelect != nil {
-			onSelect(i)
-		}
-		btn.Children(func() {
-			ink := t.secondary
-			weight := 400
-			if i == selected {
-				ink = t.text
-				weight = 500
+	group.Children(func() {
+		if selected >= 0 && selected < len(labels) {
+			position := appSpringValue(c, group, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+			selectedBack := ui.Box(c).Absolute().Left(2 + position*segW).Top(2).Width(segW).Height(h - 4).
+				Radius(themes.RadiusSegment60).Background(Col(t.controlSelected)).IgnoreInput(true)
+			if t.spec.HasSelectedShadow {
+				selectedBack.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
 			}
-			centered60(c, label, 0, 0, segW, h-4, 13, ink, weight)
-		})
-	}
+		}
+		for i, label := range labels {
+			left := 2 + float32(i)*segW
+			btn := ui.ButtonBase(c).Absolute().Left(left).Top(2).Width(segW).Height(h - 4).
+				Radius(themes.RadiusSegment60).Role(ui.RoleRadio).Checked(i == selected).Label(label).Cursor(ui.CursorPointer)
+			if i != selected && btn.Hovered() {
+				btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+			}
+			if btn.Clicked() && onSelect != nil {
+				onSelect(i)
+			}
+			btn.Children(func() {
+				ink := t.secondary
+				weight := 400
+				if i == selected {
+					ink = t.text
+					weight = 500
+				}
+				centered60(c, label, 0, 0, segW, h-4, 13, ink, weight)
+			})
+		}
+	})
 }
 
 func chip60(c *ui.Context, t *tokens60, text string, x, y, w, h float32, color uint32, fill bool) {

@@ -127,7 +127,8 @@ func (a *App) navigation(c *ui.Context, w, h float32) {
 				settingSeparator(c, &p, 18, 74, panelW-36)
 				ui.Scroll(c).Key("navigation-pages").Absolute().Left(10).Top(86).
 					Width(panelW - 20).Height(max(0, h-98)).Scrollbars(false).Children(func() {
-					ui.Box(c).Width(panelW - 20).Height(float32(len(navigationPages)) * 43).Children(func() {
+					ui.Box(c).Width(panelW - 20).Height(float32(len(navigationPages)) * 43).
+						Role(ui.RoleNavigation).Label("页面导航").Children(func() {
 						row := float32(0)
 						for _, entry := range navigationPages {
 							page := entry.page

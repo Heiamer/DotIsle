@@ -28,12 +28,40 @@ struct IslandSettings {
     // Lyrics & material
     std::string islandMaterial = "SmokedCrystal"; // "SmokedCrystal", "LightField", "AcrylicClassic"
     bool translation = true;
+    bool compactTranslation = true;
     bool wordHighlight = true;
     bool chineseTwoLine = true;
+    bool timerMonoDigits = true;
     bool reduceMotion = false;
 
-    // Control Center appearance
-    std::string settingsTheme = "Light";       // "Light", "Dark", "System"
+    // Appearance & Monet dynamic color (Phase 3)
+    std::string settingsTheme = "Light";              // "Light", "Dark", "System"
+    std::string islandColorSource = "Content";        // "Content", "System", "Custom"
+    std::string islandDynamicSeedColor = "#A9E6CD";   // #RRGGBB
+    bool controlCenterMonetEnabled = true;
+    std::string controlCenterCustomColor = "#9ABFE8"; // #RRGGBB
+    std::string settingsLightAccentColor = "#2563EB"; // #RRGGBB
+    std::string settingsDarkAccentColor = "#6EA8FF";  // #RRGGBB
+    bool dynamicColorHighContrast = false;
+    bool coverBackground = false;
+    bool expandedMonetEnabled = true;
+    bool lyricColorFromCover = true;
+    bool expandedCoverOverlay = false;
+    std::string expandedTextColor = "#FFFFFF";
+    std::string expandedComponentColor = "#A9E6CD";
+    std::string lyricProgressColor = "#DDF6FF";
+
+    // Material frost, opacity, glow & expanded radius (Phase 3)
+    int acrylicCardFrost = 40;      // 0..100
+    int acrylicCardOpacity = 60;    // 0..100
+    int acrylicCapsuleFrost = 40;   // 0..100
+    int acrylicCapsuleOpacity = 0;  // 0..100
+    int expandedCornerRadius = 30;  // Motion.Radius: 8..48
+    bool musicGlowEnabled = false;
+    bool musicLyricGlow = true;
+
+    // Font family (Phase 3)
+    std::string islandFontFamily;   // "" = default Noto Sans SC
 
     // Desktop Widgets (Phase 2)
     bool widgetSystemEnabled = true;

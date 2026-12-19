@@ -6,6 +6,7 @@
 // - Rule 5: 6 大空间原型（Corner-Anchored / Perimeter-Framed / Split Hero + Micro-Grid / Equal-Slot Rings / Split-Art Media / Full-Bleed Clipped Fill）
 // - Rule 6: 零杂音微可视化（Squircle 60 刻度周长表盘 / 28° 缺口进度环 / 双裁切地平线波 / 行内面积 Sparkline / 比例范围条）
 #include "store.h"
+#include "uia_focus.h"
 #include "accessible_palette.h"
 #include <d2d1_1.h>
 #include <dwrite_3.h>
@@ -2496,7 +2497,8 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
 
 bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKit& tk,
                         UINT dipW, UINT dipH, const WidgetRenderData& d,
-                        std::vector<uint8_t>& bgraOut, ComPtr<IWICBitmap>* wicOut = nullptr, float dpiScale = 1.f) {
+                        std::vector<uint8_t>& bgraOut, ComPtr<IWICBitmap>* wicOut = nullptr,
+                        float dpiScale = 1.f, const island::a11y::A11yNode* focusedNode = nullptr) {
     const UINT pxW = std::max<UINT>(1, static_cast<UINT>(std::lround(dipW * dpiScale)));
     const UINT pxH = std::max<UINT>(1, static_cast<UINT>(std::lround(dipH * dpiScale)));
     ComPtr<IWICBitmap> bmp;
@@ -2547,6 +2549,10 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
     // Rule 2: 1px 极细外轮廓边界（浅色 rgba(0,0,0,0.06) / 深色 rgba(255,255,255,0.08)）
     brush->SetColor(D2D1::ColorF(c.border, c.borderAlpha));
     rt->DrawGeometry(shell.Get(), brush.Get(), 1.f);
+
+    if (focusedNode && !focusedNode->bounds.empty()) {
+        island::a11y::drawFocusRing(rt.Get(), brush.Get(), focusedNode->bounds, focusedNode->cornerRadius, island::a11y::querySystemFocusRingStyle());
+    }
 
     if (FAILED(rt->EndDraw())) return false;
 
@@ -2631,13 +2637,127 @@ struct WidgetWindow {
     POINT dragStartCursor{};
     POINT dragStartWin{};
     ULONGLONG nextPaint=0;
+    a11y::SurfaceUiaHost uia;
+    HWND priorForeground = nullptr;
+    bool keyboardFocused = false;
     ~WidgetWindow() {
+        uia.disconnect();
         if (hwnd) {
             SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
             DestroyWindow(hwnd);
         }
     }
 };
+
+UINT g_focusWidgetMsg = 0;
+void showWidgetMenu(WidgetWindow& widget, POINT cursor);
+void sendWidgetCommand(View command, const Object& value);
+
+std::wstring widgetAccessibleName(const WidgetWindow& widget) {
+    if (widget.kind == L"clock" || widget.kind == L"analogClock") return L"时钟小组件";
+    if (widget.kind == L"calendar" || widget.kind == L"miniCalendar") return L"日历小组件";
+    if (widget.kind == L"todos") return L"待办小组件";
+    if (widget.kind == L"focus" || widget.kind == L"pomodoro") return L"专注计时小组件";
+    if (widget.kind == L"music") return L"音乐小组件";
+    if (widget.kind == L"system" || widget.kind == L"systemPro") return L"系统状态小组件";
+    if (widget.kind == L"note") return L"便签小组件";
+    if (widget.kind == L"weather") return L"天气小组件";
+    if (widget.kind == L"battery") return L"电量小组件";
+    if (widget.kind == L"volumeSlider") return L"音量小组件";
+    if (widget.kind == L"hydration" || widget.kind == L"waterGoal") return L"喝水提醒小组件";
+    if (widget.kind == L"plugin") {
+        auto title = safeField(widget.config, L"pluginName");
+        return title.empty() ? L"插件小组件" : (title + L"小组件");
+    }
+    return L"点屿小组件 · " + widget.kind;
+}
+
+bool invokeWidgetNode(WidgetWindow& widget, const std::wstring& nodeId) {
+    if (nodeId.starts_with(L"plugin:")) {
+        const std::wstring actionId = nodeId.substr(7);
+        const std::wstring pluginId = safeField(widget.config, L"pluginId");
+        for (const auto& btn : widget.pluginButtons) {
+            if (btn.id == actionId && btn.enabled) {
+                try {
+                    Object value;
+                    value.SetNamedValue(L"pluginId", str(pluginId));
+                    value.SetNamedValue(L"surface", str(L"desktop"));
+                    value.SetNamedValue(L"actionId", str(actionId));
+                    sendWidgetCommand(L"pluginActionInvoke", value);
+                    return true;
+                } catch (...) {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+    if (nodeId == L"widget_menu" && widget.hwnd) {
+        RECT wr{};
+        GetWindowRect(widget.hwnd, &wr);
+        POINT pt{(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2};
+        try { showWidgetMenu(widget, pt); return true; } catch (...) { return false; }
+    }
+    return false;
+}
+
+void syncWidgetA11y(WidgetWindow& widget) {
+    if (!widget.hwnd) return;
+    widget.uia.attach(widget.hwnd);
+    a11y::A11yTreeSnapshot snap{};
+    snap.surface = a11y::SurfaceKind::DesktopWidget;
+    snap.rootName = widgetAccessibleName(widget);
+    snap.rootRole = a11y::A11yRole::Group;
+    snap.interactive = true;
+    snap.dpiScale = widget.scale;
+    snap.rootBounds = a11y::DipRect{0.f, 0.f, static_cast<float>(widget.w), static_cast<float>(widget.h)};
+
+    a11y::A11yNode primary{};
+    primary.id = L"widget_menu";
+    primary.name = snap.rootName + L" · 菜单与操作";
+    primary.role = a11y::A11yRole::Button;
+    primary.patterns = a11y::kPatternInvoke;
+    primary.bounds = a11y::DipRect{4.f, 4.f, std::max(8.f, static_cast<float>(widget.w) - 8.f), std::max(8.f, static_cast<float>(widget.h) - 8.f)};
+    primary.cornerRadius = kOuterRadius - 4.f;
+    primary.enabled = true;
+    primary.focusable = true;
+    snap.nodes.push_back(std::move(primary));
+
+    for (unsigned idx = 0; idx < widget.pluginButtons.size(); ++idx) {
+        const auto& btn = widget.pluginButtons[idx];
+        const Box box = extensionButtonBox(
+            static_cast<float>(widget.w),
+            static_cast<float>(widget.h),
+            idx,
+            static_cast<unsigned>(widget.pluginButtons.size()));
+        a11y::A11yNode node{};
+        node.id = L"plugin:" + btn.id;
+        node.name = btn.label.empty() ? btn.id : btn.label;
+        node.role = a11y::A11yRole::Button;
+        node.patterns = a11y::kPatternInvoke;
+        node.bounds = a11y::DipRect{box.left, box.top, box.width, box.height};
+        node.cornerRadius = 10.f;
+        node.enabled = btn.enabled;
+        node.focusable = true;
+        snap.nodes.push_back(std::move(node));
+    }
+
+    widget.uia.syncSnapshot(std::move(snap));
+    widget.uia.setCallbacks({
+        .onInvoke = [&widget](const std::wstring& id) { return invokeWidgetNode(widget, id); },
+        .onToggle = [&widget](const std::wstring& id) { return invokeWidgetNode(widget, id); },
+        .onSetRangeValue = {},
+        .onSetFocus = [&widget](const std::wstring&) {
+            if (widget.hwnd) {
+                widget.keyboardFocused = true;
+                a11y::activateForKeyboardFocus(widget.hwnd);
+                widget.nextPaint = 0;
+            }
+            widget.uia.notifyFocusChanged();
+            return true;
+        }
+    });
+}
 
 void sendWidgetCommand(View command, const Object& value) {
     Object request;
@@ -2999,9 +3119,69 @@ const ExtensionButton* widgetPluginHit(const WidgetWindow& widget, LPARAM positi
 
 LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* self = reinterpret_cast<WidgetWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (g_focusWidgetMsg != 0 && msg == g_focusWidgetMsg && self) {
+        self->priorForeground = reinterpret_cast<HWND>(wp);
+        self->keyboardFocused = true;
+        syncWidgetA11y(*self);
+        a11y::activateForKeyboardFocus(hwnd);
+        self->uia.state().enterFocusMode();
+        self->uia.notifyFocusChanged();
+        self->nextPaint = 0;
+        return 1;
+    }
     switch (msg) {
+    case WM_GETOBJECT:
+        if (self) {
+            LRESULT uiaRes = 0;
+            if (self->uia.handleGetObject(hwnd, wp, lp, uiaRes)) return uiaRes;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
     case WM_MOUSEACTIVATE:
-        return MA_NOACTIVATE;
+        return (self && self->keyboardFocused) ? MA_ACTIVATE : MA_NOACTIVATE;
+    case WM_SETFOCUS:
+        if (self) {
+            self->keyboardFocused = true;
+            syncWidgetA11y(*self);
+            self->uia.state().enterFocusMode();
+            self->uia.notifyFocusChanged();
+            self->nextPaint = 0;
+        }
+        return 0;
+    case WM_KILLFOCUS:
+        if (self) {
+            self->keyboardFocused = false;
+            self->uia.state().exitFocusMode();
+            a11y::restorePassiveNoActivate(hwnd, nullptr);
+            self->priorForeground = nullptr;
+            self->nextPaint = 0;
+        }
+        return 0;
+    case WM_KEYDOWN:
+        if (self) {
+            const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            const auto action = a11y::translateWin32Key(wp, shiftDown, false);
+            const auto res = self->uia.state().handleKey(action);
+            if (res.exitedFocusMode) {
+                HWND prev = std::exchange(self->priorForeground, nullptr);
+                self->keyboardFocused = false;
+                a11y::restorePassiveNoActivate(hwnd, prev);
+                self->nextPaint = 0;
+                return 0;
+            }
+            if (res.focusChanged) {
+                self->uia.notifyFocusChanged();
+                self->nextPaint = 0;
+            }
+            if (!res.activatedId.empty()) {
+                invokeWidgetNode(*self, res.activatedId);
+                self->nextPaint = 0;
+            }
+            if (res.handled) return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    case WM_DESTROY:
+        if (self) self->uia.disconnect();
+        return 0;
     case WM_CONTEXTMENU:
         if (self) {
             POINT cursor{static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};
@@ -3250,6 +3430,9 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             }
         } wakeGuard;
 
+        if (g_focusWidgetMsg == 0) {
+            g_focusWidgetMsg = RegisterWindowMessageW(a11y::kFocusWidgetMessageName);
+        }
         refreshWidgetHighContrast();
         WNDCLASSW wc{};
         wc.lpfnWndProc = widgetWndProc;
@@ -3410,8 +3593,10 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     rd.config = ww->config;
                     if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
                     GetLocalTime(&rd.now);
-                    if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, ww->scale)) {
-                        ww->pluginButtons = kind == L"plugin" ? desktopPluginButtons(desktopPlugin(parsedRoot,safeField(rd.config,L"pluginId"))) : std::vector<ExtensionButton>{};
+                    ww->pluginButtons = kind == L"plugin" ? desktopPluginButtons(desktopPlugin(parsedRoot,safeField(rd.config,L"pluginId"))) : std::vector<ExtensionButton>{};
+                    syncWidgetA11y(*ww);
+                    auto focusedOpt = ww->keyboardFocused ? ww->uia.state().focusedNode() : std::nullopt;
+                    if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, ww->scale, focusedOpt ? &*focusedOpt : nullptr)) {
                         presentLayered(ww->hwnd, ww->x, ww->y, std::lround(ww->w*ww->scale), std::lround(ww->h*ww->scale), sharedPixels);
                     }
                 }

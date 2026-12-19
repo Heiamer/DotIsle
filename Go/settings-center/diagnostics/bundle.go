@@ -187,8 +187,8 @@ func ExportBundle(in BundleInput) (string, error) {
 		return "", err
 	}
 
-	// 2. Rotated desktop-host.log and settings-center.log files
-	for _, component := range []string{"desktop-host.log", "settings-center.log"} {
+	// 2. Rotated desktop-host.log, settings-center.log, and island-render.log files
+	for _, component := range []string{"desktop-host.log", "settings-center.log", "island-render.log"} {
 		for _, logPath := range applog.RotatedPaths(in.DataDir, component, applog.DefaultMaxBackups) {
 			raw, readErr := readTail(logPath, maxLogEntryBytes)
 			if readErr != nil {

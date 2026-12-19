@@ -71,7 +71,11 @@ func (a *App) prepareOpening(c *ui.Context) bool {
 	}
 	reduced := a.reducedMotion()
 	elapsed := c.Now().Sub(a.signatureStart).Seconds()
-	if elapsed >= signatureDuration(reduced) || c.Shortcut(0, ui.KeyEscape) {
+	if elapsed >= signatureDuration(reduced) ||
+		c.Shortcut(0, ui.KeyEscape) ||
+		c.Shortcut(0, ui.KeyEnter) ||
+		c.Shortcut(0, ui.KeySpace) ||
+		c.Shortcut(0, ui.KeyTab) {
 		a.signatureStart = time.Time{}
 		a.resetOpeningLight()
 		c.AnimationFrame()
@@ -91,7 +95,7 @@ func (a *App) opening(c *ui.Context, w, h float32) {
 	s := &a.Palette.Scheme
 	cover := ui.ButtonBase(c).Key("opening-cover").Absolute().Left(0).Top(0).
 		Width(w).Height(h).Background(Col(s.Surface)).Opacity(float32(alpha)).Label("跳过开屏动画")
-	if cover.Clicked() {
+	if cover.Pressed() || cover.Clicked() {
 		a.signatureStart = time.Time{}
 		a.resetOpeningLight()
 		c.AnimationFrame()

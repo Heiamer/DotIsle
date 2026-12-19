@@ -67,6 +67,14 @@ func Label(c *ui.Context, text string, x, y, size float32, rgb uint32, bold bool
 	return &e
 }
 
+// ErrorAlert renders an inline validation error message with RoleAlert so screen readers
+// announce it via MyGo's live-region alert channel without moving keyboard focus.
+func ErrorAlert(c *ui.Context, text string, x, y, size float32, rgb uint32, bold bool, maxw float32) *ui.Element {
+	e := Label(c, text, x, y, size, rgb, bold, maxw)
+	e.Role(ui.RoleAlert).Label(text)
+	return e
+}
+
 // CenteredText centers one line in a rect (widgets::Ui::center).
 func CenteredText(c *ui.Context, text string, x, y, w, h, size float32, rgb uint32, bold bool) *ui.Element {
 	ts := textScale(c)
@@ -108,16 +116,47 @@ func Panel(c *ui.Context, p *Palette, x, y, w, h float32, rgb uint32) *ui.Elemen
 	return &e
 }
 
+// MinHitTargetDIP is the WCAG 2.2 Success Criterion 2.5.8 (Level AA) minimum pointer target floor.
+const MinHitTargetDIP float32 = 24
+
+// MinHitTarget enforces at least a 24x24 DIP pointer hit box on e,
+// modeled on WCAG 2.2 Technique C42 (min-width and min-height).
+func MinHitTarget(e ui.Element) ui.Element {
+	return e.MinWidth(MinHitTargetDIP).MinHeight(MinHitTargetDIP)
+}
+
+// MinHitBounds expands a visual rect (x, y, w, h) to at least 24x24 DIP,
+// returning the expanded hit rect and the (padX, padY) offset needed to keep
+// the visual control centered inside the hit wrapper.
+func MinHitBounds(x, y, w, h float32) (hitX, hitY, hitW, hitH, padX, padY float32) {
+	hitW, hitH = w, h
+	if hitW < MinHitTargetDIP {
+		padX = (MinHitTargetDIP - hitW) / 2
+		hitW = MinHitTargetDIP
+	}
+	if hitH < MinHitTargetDIP {
+		padY = (MinHitTargetDIP - hitH) / 2
+		hitH = MinHitTargetDIP
+	}
+	hitX = x - padX
+	hitY = y - padY
+	return
+}
+
 // hoverLayer composites feedback over the real fill, preserving opaque buttons.
 func hoverLayer(e *ui.Element, base ui.Color, fg uint32, enabled bool) {
+	hoverLayerFrom(e, e, base, fg, enabled)
+}
+
+func hoverLayerFrom(target, source *ui.Element, base ui.Color, fg uint32, enabled bool) {
 	if !enabled {
 		return
 	}
 	a := 0.0
-	if e.Hovered() {
+	if source.Hovered() {
 		a = 0.08
 	}
-	if e.Pressed() {
+	if source.Pressed() {
 		a = 0.12
 	}
 	if a == 0 {
@@ -127,7 +166,7 @@ func hoverLayer(e *ui.Element, base ui.Color, fg uint32, enabled bool) {
 	// layer must be composited over the base here: a bare alpha tint would
 	// erase solid fills and leave white-on-white controls invisible while the
 	// pointer rests on them (widgets.rs blends the state layer over the fill).
-	e.Background(overCol(base, AlphaCol(fg, a)))
+	target.Background(overCol(base, AlphaCol(fg, a)))
 }
 
 // overCol composites tint over base with source-over alpha, like draw::over.
@@ -323,6 +362,7 @@ func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text stri
 	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center).
 		Radius(radius).Background(bg).
+		Role(ui.RoleToggleButton).Checked(selected).
 		Label(label).Cursor(ui.CursorPointer)
 	if selected {
 		surfaceStyle(&e, p, s.Container, radius)
@@ -348,7 +388,8 @@ func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text stri
 	return &e
 }
 
-// Switch uses an optical 42x22 track with an independent key per toggle and centered 16x16 circular puck.
+// Switch uses an optical 42x22 track centered inside a 42x24 DIP hit wrapper
+// with an independent key per toggle and centered 16x16 circular puck.
 func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onClick func()) *ui.Element {
 	s := &p.Scheme
 	track := s.SecondaryContainer
@@ -356,43 +397,12 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 		track = s.Primary
 	}
 	keyBase := fmt.Sprintf("%.0f-%.0f-%s", x, y, label)
-	e := ui.ButtonBase(c).Key("switch-" + keyBase).Absolute().Left(x).Top(y + 2).Width(42).Height(22).
-		Radius(11).Label(label).Cursor(ui.CursorPointer)
+	hitX, hitY, hitW, hitH, padX, padY := MinHitBounds(x, y+2, 42, 22)
+	e := MinHitTarget(ui.ButtonBase(c).Key("switch-" + keyBase).Absolute().Left(hitX).Top(hitY).Width(hitW).Height(hitH).
+		Radius(hitH / 2).Role(ui.RoleSwitch).Checked(on).Label(label).Cursor(ui.CursorPointer))
 	thumbCol := uint32(0xFFFFFF)
 	var borderCol ui.Color
 	hasBorder := false
-	if !p.HighContrast && on {
-		onBg := uint32(0x2563EB)
-		borderCol = AlphaCol(0x1D4ED8, 0.35)
-		if p.Dark {
-			onBg = 0x3B82F6
-			thumbCol = 0xFFFFFF
-			borderCol = AlphaCol(0x93C5FD, 0.32)
-		}
-		if e.Hovered() {
-			if p.Dark {
-				onBg = 0x60A5FA
-			} else {
-				onBg = 0x1D4ED8
-			}
-		}
-		e.Background(Col(onBg)).InsetShadow(0, 1, 0, 0, AlphaCol(0xFFFFFF, 0.25))
-		hasBorder = true
-	} else if !p.HighContrast && !on {
-		offBg := AlphaCol(0x0F172A, 0.16)
-		borderCol = AlphaCol(0x0F172A, 0.09)
-		if p.Dark {
-			offBg = AlphaCol(0xFFFFFF, 0.14)
-			borderCol = AlphaCol(0xFFFFFF, 0.12)
-			thumbCol = 0xE5E7EB
-		}
-		e.Background(offBg)
-		hoverLayer(&e, offBg, s.OnSurface, true)
-		hasBorder = true
-	} else {
-		e.Background(Col(track))
-		hoverLayer(&e, Col(track), s.OnSurface, true)
-	}
 	if onClick != nil && e.Clicked() {
 		onClick()
 	}
@@ -401,17 +411,52 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 		thumbOffset = 20
 	}
 	e.Children(func() {
-		if hasBorder {
-			ui.Box(c).Absolute().Fill().Radius(11).Border(1, borderCol).IgnoreInput(true)
-		}
-		thumb := ui.Box(c).Key("switch-thumb-" + keyBase).Absolute().Left(3).Top(3).Width(16).Height(16).
-			Radius(8).Background(Col(thumbCol)).IgnoreInput(true)
-		thumb.Translate(appSpringValue(c, thumb, "thumb-x", thumbOffset, motionSettle, p.ReducedMotion), 0)
-		if !p.Dark {
-			thumb.Shadow(0, 1, 3, 0, AlphaCol(0x111827, .18))
+		trackBox := ui.Box(c).Absolute().Left(padX).Top(padY).Width(42).Height(22).Radius(11).IgnoreInput(true)
+		if !p.HighContrast && on {
+			onBg := uint32(0x2563EB)
+			borderCol = AlphaCol(0x1D4ED8, 0.35)
+			if p.Dark {
+				onBg = 0x3B82F6
+				thumbCol = 0xFFFFFF
+				borderCol = AlphaCol(0x93C5FD, 0.32)
+			}
+			if e.Hovered() {
+				if p.Dark {
+					onBg = 0x60A5FA
+				} else {
+					onBg = 0x1D4ED8
+				}
+			}
+			trackBox.Background(Col(onBg)).InsetShadow(0, 1, 0, 0, AlphaCol(0xFFFFFF, 0.25))
+			hasBorder = true
+		} else if !p.HighContrast && !on {
+			offBg := AlphaCol(0x0F172A, 0.16)
+			borderCol = AlphaCol(0x0F172A, 0.09)
+			if p.Dark {
+				offBg = AlphaCol(0xFFFFFF, 0.14)
+				borderCol = AlphaCol(0xFFFFFF, 0.12)
+				thumbCol = 0xE5E7EB
+			}
+			trackBox.Background(offBg)
+			hoverLayerFrom(&trackBox, &e, offBg, s.OnSurface, true)
+			hasBorder = true
 		} else {
-			thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .30))
+			trackBox.Background(Col(track))
+			hoverLayerFrom(&trackBox, &e, Col(track), s.OnSurface, true)
 		}
+		trackBox.Children(func() {
+			if hasBorder {
+				ui.Box(c).Absolute().Fill().Radius(11).Border(1, borderCol).IgnoreInput(true)
+			}
+			thumb := ui.Box(c).Key("switch-thumb-" + keyBase).Absolute().Left(3).Top(3).Width(16).Height(16).
+				Radius(8).Background(Col(thumbCol)).IgnoreInput(true)
+			thumb.Translate(appSpringValue(c, thumb, "thumb-x", thumbOffset, motionSettle, p.ReducedMotion), 0)
+			if !p.Dark {
+				thumb.Shadow(0, 1, 3, 0, AlphaCol(0x111827, .18))
+			} else {
+				thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .30))
+			}
+		})
 	})
 	return &e
 }

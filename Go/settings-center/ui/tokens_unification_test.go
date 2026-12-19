@@ -53,8 +53,9 @@ func TestTheme60PreservesDynamicColorAndHighContrast(t *testing.T) {
 	if hc.spec.HasSurfaceShadow {
 		t.Fatal("HighContrast should disable surface shadows")
 	}
-	if hc.border != custom.OutlineVariant {
-		t.Fatalf("HighContrast border mismatch: got=%#x want=%#x", hc.border, custom.OutlineVariant)
+	wantHCBorder := themes.HighContrastTokens60(false).BorderSurface.RGB
+	if hc.border != wantHCBorder {
+		t.Fatalf("HighContrast border mismatch: got=%#x want=%#x", hc.border, wantHCBorder)
 	}
 }
 

@@ -9,6 +9,22 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// islandSectionForTab maps legacy IPC island settings tabs to their new
+// top-level PageIsland60 section index.
+func islandSectionForTab(tab uint8) (int, bool) {
+	switch tab {
+	case 240, tabIslandOverview:
+		return islandSectionOverview, true
+	case 128, 129, TabLayoutEditor:
+		return islandSectionAppearance, true
+	case 130:
+		return islandSectionInteraction, true
+	case 131:
+		return islandSectionMotion, true
+	}
+	return 0, false
+}
+
 // Legacy IPC destinations map to a real leaf on entry.
 func settingLeaf(tab uint8) uint8 {
 	switch tab {
@@ -46,9 +62,24 @@ type settingsPanelState struct {
 
 func (a *App) centerPage() int {
 	if a.Page == PageSettings {
+		if a.Shell60 {
+			return PageSettings
+		}
 		return a.settingsPanel.returnPage
 	}
 	return a.Page
+}
+
+func (a *App) settingsPalette60() Palette {
+	p := a.Palette
+	t := theme60(&p)
+	s := &p.Scheme
+	if !p.HighContrast {
+		s.Surface, s.Container, s.High, s.SecondaryContainer = t.canvas, t.surface, t.inset, t.control
+		s.OnSurface, s.OnSurfaceVariant, s.OutlineVariant = t.text, t.secondary, t.border
+		s.Primary, s.OnPrimary, s.PrimaryContainer = t.blue, t.onBlue, t.rowActive
+	}
+	return p
 }
 
 func (a *App) closeSettings() {
@@ -270,7 +301,7 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 	icon60(c, "search", 20, searchY+(searchH-16)/2, 16, t.secondary).IgnoreInput(true)
 	old := state.query
 	inputH := max(float32(19), LineHeight(13*ts))
-	ui.TextInputBase(c, &state.query).Absolute().Left(42).Top(searchY+(searchH-inputH)/2).Width(max(float32(56), w-56)).Height(inputH).FixedLineHeight(inputH).
+	MinHitTarget(ui.TextInputBase(c, &state.query).Absolute().Left(42).Top(searchY).Width(max(float32(56), w-56)).Height(searchH).FixedLineHeight(inputH).
 		Placeholder("搜索设置").Font(textFamily60("搜索设置")).FontSize(13*ts).TextColor(Col(t.text)).Background(ui.Transparent).
 		Border(0, ui.Transparent).Label("搜索设置").OnTextKey(func(k ui.TextKey) bool {
 		if k.Mods != 0 || k.Key != ui.KeyEnter {
@@ -286,7 +317,7 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 			return true
 		}
 		return false
-	})
+	}))
 	if old != state.query {
 		state.navScroll = ui.ScrollState{}
 	}
@@ -294,7 +325,8 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 	ui.Scroll(c).Key("settings-navigation").Absolute().Left(10).Top(navTop).Width(w - 20).Height(max(float32(40), h-navTop-12)).
 		Scrollbars(true).TrackScroll(&state.navScroll).Label("设置分类").Children(func() {
 		if query == "" {
-			ui.Box(c).Width(w - 20).Height(float32(len(settingsCategories)) * pitch).Children(func() {
+			ui.Box(c).Width(w - 20).Height(float32(len(settingsCategories)) * pitch).
+				Role(ui.RoleNavigation).Label("设置分类").Children(func() {
 				for i, category := range settingsCategories {
 					tab := category.sections[0].tab
 					a.settingsNavItemKeyed(c, t, "settings-cat-"+strconv.Itoa(i), "设置分类 "+category.name, category.name, category.icon, w-20, float32(i)*pitch, i == active, func() {
@@ -311,7 +343,8 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 			label60(c, "没有匹配的设置", 6, 6, 13, t.secondary, 400, max(float32(60), w-32))
 			return
 		}
-		ui.Box(c).Width(w - 20).Height(float32(len(items)) * pitch).Children(func() {
+		ui.Box(c).Width(w - 20).Height(float32(len(items)) * pitch).
+			Role(ui.RoleNavigation).Label("设置搜索结果").Children(func() {
 			for i, item := range items {
 				item := item
 				key := "settings-search-sec-" + strconv.Itoa(int(item.tab))
@@ -340,8 +373,9 @@ func (a *App) settingsNavItemKeyed(c *ui.Context, t *tokens60, key, label, name,
 	itemH := sidebarItemHeight60(c)
 	ink, weight := t.text, 500
 	e := ui.ButtonBase(c).Key(key).Absolute().Left(0).Top(y).Width(w).Height(itemH).Radius(8).
-		Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
+		Role(ui.RoleTab).Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
 	if selected {
+		e.Current(ui.CurrentPage)
 		ink, weight = t.blue, 600
 		if t.dark {
 			e.Background(Col(t.control))
@@ -444,5 +478,5 @@ func settingToggleRow(c *ui.Context, p *Palette, label, title, detail string, x,
 		label60(c, title, x, y+10, 14, t.text, 400, max(80, w-66))
 		label60(c, detail, x, detailY, 12, t.secondary, 400, max(80, w-66))
 	}
-	toggle60(c, &t, x+w-51, y+(rowH-24)/2, on, toggle).Label(label)
+	toggle60(c, &t, label, x+w-51, y+(rowH-24)/2, on, toggle)
 }

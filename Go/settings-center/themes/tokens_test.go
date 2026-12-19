@@ -18,7 +18,7 @@ func TestTokens60LightAndDarkPalettes(t *testing.T) {
 	if dark.BgCanvas != 0x0E0F11 || dark.BgSidebar != 0x121316 || dark.BgSurface != 0x1A1B1F {
 		t.Fatalf("unexpected dark surfaces: canvas=%#x sidebar=%#x surface=%#x", dark.BgCanvas, dark.BgSidebar, dark.BgSurface)
 	}
-	if light.Accent != 0x0088FF || dark.Accent != 0x0A84FF {
+	if light.Accent != 0x0060CC || dark.Accent != 0x52A8FF {
 		t.Fatalf("unexpected accents: light=%#x dark=%#x", light.Accent, dark.Accent)
 	}
 	if MinFontSize60 < 12 {
