@@ -134,14 +134,38 @@ func (a *App) saveCenterLayout60() {
 	}
 }
 
+func overview60Columns(w, ts float32, preferred int) int {
+	if ts < 1 {
+		ts = 1
+	}
+	effW := w / ts
+	cols := preferred
+	if effW < 540 {
+		cols = 1
+	} else if effW < 860 && cols > 2 {
+		cols = 2
+	}
+	if cols < 1 {
+		cols = 1
+	}
+	return cols
+}
+
 func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
+	ts := textScale(c)
 	const gap float32 = 16
 	visible := a.visibleCards60()
 	if len(visible) == 0 {
 		label60(c, "没有显示的概览卡片", x, y+18, 14, t.secondary, 400, w)
-		return y + 54
+		return y + 54*ts
+	}
+	scaleCardH := func(base float32) float32 {
+		if ts <= 1.01 {
+			return base
+		}
+		return base * (1 + (ts-1)*0.45)
 	}
 	cursor := y
 	if a.homeView60 == 1 {
@@ -150,6 +174,7 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 			if key == "todos" || key == "focus" || key == "calendar" {
 				height = 409
 			}
+			height = scaleCardH(height)
 			a.overviewItem60(c, &t, key, x, cursor, w, height)
 			cursor += height + gap
 		}
@@ -170,18 +195,16 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 				keys = append(keys, key)
 			}
 		}
-		columns := group.columns
-		if w < 760 && columns > 2 {
-			columns = 2
-		}
+		columns := overview60Columns(w, ts, group.columns)
+		rowH := scaleCardH(group.height)
 		for start := 0; start < len(keys); start += columns {
 			end := min(start+columns, len(keys))
 			count := end - start
 			width := (w - float32(count-1)*gap) / float32(count)
 			for index, key := range keys[start:end] {
-				a.overviewItem60(c, &t, key, x+float32(index)*(width+gap), cursor, width, group.height)
+				a.overviewItem60(c, &t, key, x+float32(index)*(width+gap), cursor, width, rowH)
 			}
-			cursor += group.height + gap
+			cursor += rowH + gap
 		}
 	}
 	return cursor - gap

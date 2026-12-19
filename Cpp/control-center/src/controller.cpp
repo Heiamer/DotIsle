@@ -48,6 +48,36 @@ void Controller::emitAction(std::string_view command) {
     }
 }
 
+void Controller::emitWidgetCommand(std::string_view command, const JsonValue& payload) {
+    state_.store.syncToRaw();
+    if (callbacks_.onWidgetCommand) {
+        callbacks_.onWidgetCommand(command, payload);
+    }
+}
+
+namespace {
+
+DesktopWidgetItem* findWidgetById(ControlCenterState& state, std::string_view id) {
+    auto& list = state.store.settings().desktopWidgets;
+    for (auto& w : list) {
+        if (w.id == id) return &w;
+    }
+    return nullptr;
+}
+
+DesktopWidgetItem* resolveSelectedWidget(ControlCenterState& state, std::string_view hintId) {
+    if (!hintId.empty()) {
+        if (auto* w = findWidgetById(state, hintId)) return w;
+    }
+    if (!state.selectedWidgetId.empty()) {
+        if (auto* w = findWidgetById(state, state.selectedWidgetId)) return w;
+    }
+    auto& list = state.store.settings().desktopWidgets;
+    return list.empty() ? nullptr : &list.front();
+}
+
+} // namespace
+
 bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
     if (slider.rect.w <= 1.0f) return false;
     const float t = std::clamp((x - slider.rect.x) / slider.rect.w, 0.0f, 1.0f);
@@ -73,6 +103,33 @@ bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
         s.fontSize = nextVal;
         emitSetting("FontSize", nextVal);
         return true;
+    }
+
+    // Desktop widget parameter sliders
+    if (auto* w = resolveSelectedWidget(state_, slider.widgetId)) {
+        if (slider.id == "slider_widget_opacity") {
+            const double nextOp = std::clamp(static_cast<double>(nextVal) / 100.0, 0.05, 1.0);
+            if (std::abs(w->opacity - nextOp) > 0.004) {
+                w->opacity = nextOp;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+        } else if (slider.id == "slider_widget_scale") {
+            const double nextScale = std::clamp(static_cast<double>(nextVal) / 100.0, 0.75, 2.0);
+            if (std::abs(w->scale - nextScale) > 0.004) {
+                w->scale = nextScale;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+        } else if (slider.id == "slider_widget_x" && w->x != nextVal) {
+            w->x = nextVal;
+            emitWidgetCommand("widgetUpdate", w->toJson());
+            return true;
+        } else if (slider.id == "slider_widget_y" && w->y != nextVal) {
+            w->y = nextVal;
+            emitWidgetCommand("widgetUpdate", w->toJson());
+            return true;
+        }
     }
     return false;
 }
@@ -193,6 +250,190 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         return false;
     }
 
+    // --- Desktop Widgets Page (Phase 2) ---
+
+    // Global widget system switch
+    if (item.id == "btn_widgets_system") {
+        s.widgetSystemEnabled = !s.widgetSystemEnabled;
+        emitSetting("WidgetSystemEnabled", s.widgetSystemEnabled);
+        return true;
+    }
+
+    // Hide all / Show all active widgets
+    if (item.id == "btn_widgets_toggle_all") {
+        if (s.desktopWidgets.empty()) return false;
+        bool anyVisible = false;
+        for (const auto& w : s.desktopWidgets) {
+            if (!w.hidden) {
+                anyVisible = true;
+                break;
+            }
+        }
+        const bool nextHidden = anyVisible;
+        bool changed = false;
+        for (auto& w : s.desktopWidgets) {
+            if (w.hidden != nextHidden) {
+                w.hidden = nextHidden;
+                emitWidgetCommand("widgetUpdate", w.toJson());
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    // Reload desktop widgets host / state
+    if (item.id == "btn_widgets_reload") {
+        emitAction("reloadWidgets");
+        return true;
+    }
+
+    // Select active widget card
+    if (item.kind == LayoutItemKind::ActiveWidgetCard && !item.widgetId.empty()) {
+        if (state_.selectedWidgetId != item.widgetId) {
+            state_.selectedWidgetId = item.widgetId;
+            return true;
+        }
+        return false;
+    }
+
+    // Active widget icon buttons (visibility toggle & remove)
+    if (item.kind == LayoutItemKind::WidgetIconButton && !item.widgetId.empty()) {
+        if (item.id.starts_with("wcard_vis_")) {
+            if (auto* w = findWidgetById(state_, item.widgetId)) {
+                w->hidden = !w->hidden;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+        } else if (item.id.starts_with("wcard_rm_")) {
+            auto& list = s.desktopWidgets;
+            const auto it = std::find_if(list.begin(), list.end(),
+                                         [&](const DesktopWidgetItem& w) { return w.id == item.widgetId; });
+            if (it != list.end()) {
+                const std::string removedId = it->id;
+                list.erase(it);
+                if (state_.selectedWidgetId == removedId) {
+                    state_.selectedWidgetId = list.empty() ? std::string{} : list.front().id;
+                }
+                JsonValue payload = JsonValue::object();
+                payload.set("id", removedId);
+                emitWidgetCommand("widgetRemove", payload);
+                clampScroll(layout());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Selected widget segmented controls (size, material, display, corner snap)
+    if (item.kind == LayoutItemKind::SegmentedControl && !item.options.empty() &&
+        (item.id == "seg_widget_size" || item.id == "seg_widget_material" ||
+         item.id == "seg_widget_display" || item.id == "seg_widget_anchor")) {
+        auto* w = resolveSelectedWidget(state_, item.widgetId);
+        if (!w) return false;
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = static_cast<int>(rel * static_cast<float>(item.options.size()));
+
+        if (item.id == "seg_widget_size") {
+            const char* sizes[] = {"small", "medium", "large"};
+            const std::string nextSize = sizes[std::clamp(idx, 0, 2)];
+            if (w->size != nextSize) {
+                w->size = nextSize;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+            return false;
+        }
+        if (item.id == "seg_widget_material") {
+            const std::string nextMat = (idx == 1) ? "solidLight" : "solidDark";
+            if (w->material != nextMat) {
+                w->material = nextMat;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+            return false;
+        }
+        if (item.id == "seg_widget_display") {
+            if (idx >= 0 && static_cast<std::size_t>(idx) < state_.live.displays.size()) {
+                const auto& disp = state_.live.displays[static_cast<std::size_t>(idx)];
+                const std::string nextDisp = disp.primary ? std::string{} : disp.id;
+                if (w->displayId != nextDisp) {
+                    w->displayId = nextDisp;
+                    emitWidgetCommand("widgetUpdate", w->toJson());
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (item.id == "seg_widget_anchor") {
+            const auto [nx, ny] = computeSnapPosition(std::clamp(idx, 0, 3), w->size, w->scale);
+            if (w->x != nx || w->y != ny) {
+                w->x = nx;
+                w->y = ny;
+                emitWidgetCommand("widgetUpdate", w->toJson());
+                return true;
+            }
+            return false;
+        }
+    }
+
+    // Selected widget lock switch
+    if (item.id == "sw_widget_locked") {
+        if (auto* w = resolveSelectedWidget(state_, item.widgetId)) {
+            w->locked = !w->locked;
+            emitWidgetCommand("widgetUpdate", w->toJson());
+            return true;
+        }
+        return false;
+    }
+
+    // Category filter chips
+    if (item.kind == LayoutItemKind::FilterChip) {
+        WidgetCategory nextCat = state_.widgetCategory;
+        if (item.id == "cat_all") nextCat = WidgetCategory::All;
+        else if (item.id == "cat_clock") nextCat = WidgetCategory::ClockCalendar;
+        else if (item.id == "cat_music") nextCat = WidgetCategory::MusicDesktop;
+        else if (item.id == "cat_system") nextCat = WidgetCategory::SystemMonitor;
+        else if (item.id == "cat_weather") nextCat = WidgetCategory::WeatherTools;
+
+        if (state_.widgetCategory != nextCat) {
+            state_.widgetCategory = nextCat;
+            clampScroll(layout());
+            return true;
+        }
+        return false;
+    }
+
+    // Gallery card: one-click add desktop widget
+    if (item.kind == LayoutItemKind::WidgetGalleryCard && !item.widgetKind.empty()) {
+        if (s.desktopWidgets.size() >= kMaxDesktopWidgets) return false;
+        const auto* entry = findWidgetCatalogEntry(item.widgetKind);
+
+        DesktopWidgetItem added{};
+        // Generate unique widget ID
+        std::string candidate;
+        do {
+            candidate = "w-" + item.widgetKind + "-" + std::to_string(state_.widgetIdCounter++);
+        } while (findWidgetById(state_, candidate) != nullptr);
+
+        added.id = candidate;
+        added.kind = item.widgetKind;
+        added.size = entry ? std::string(entry->defaultSize) : "medium";
+        added.material = (state_.themeMode == ThemeMode::Dark) ? "solidDark" : "solidLight";
+        added.opacity = 1.0;
+        added.scale = 1.25;
+        const int offset = static_cast<int>(s.desktopWidgets.size()) * 28;
+        added.x = 32 + (offset % 420);
+        added.y = 32 + ((offset / 3) * 28) % 320;
+        added.hidden = false;
+        added.locked = false;
+        added.clamp();
+
+        s.desktopWidgets.push_back(added);
+        state_.selectedWidgetId = added.id;
+        emitWidgetCommand("widgetAdd", added.toJson());
+        return true;
+    }
+
     return false;
 }
 
@@ -300,7 +541,7 @@ bool Controller::onKeyDown(KeyCode key) {
         if (current->id == "theme_switcher") {
             return activateItem(*current, key == KeyCode::Right ? current->rect.right() - 2.0f : current->rect.x + 2.0f);
         }
-        if (current->id == "seg_dock_mode" && !current->options.empty()) {
+        if (current->kind == LayoutItemKind::SegmentedControl && !current->options.empty()) {
             const int next = std::clamp(current->selectedIndex + static_cast<int>(dir), 0,
                                         static_cast<int>(current->options.size()) - 1);
             const float segW = current->rect.w / static_cast<float>(current->options.size());

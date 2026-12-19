@@ -125,7 +125,11 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 	state := &a.settingsPanel
 	category, section := settingLocation(settingLeaf(a.SettingsTab))
 	group := settingsCategories[category]
-	navW := min(float32(188), max(float32(156), w*.22))
+	ts := textScale(c)
+	navW := min(float32(188)*min(ts, 1.3), max(float32(132), w*.26))
+	if w < 520 {
+		navW = min(navW, max(float32(124), w*.34))
+	}
 	panel := ui.Box(c).Key("settings-in-shell").Absolute().Left(0).Top(0).Width(w).Height(h).Label("点屿设置视图")
 	panel.Children(func() {
 		ui.Box(c).Absolute().Left(0).Top(0).Width(navW).Height(h).Radius(12).
@@ -133,11 +137,20 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 		a.settingsSidebar(c, t, navW, h, category, true)
 
 		x := navW + 20
-		bodyW := max(float32(240), w-x)
+		if w < 520 {
+			x = navW + 12
+		}
+		bodyW := max(float32(140), w-x)
 		top := float32(4)
+		subY := top + 26
+		nextTop := top + 54
+		if ts > 1.01 {
+			subY = top + LineHeight(16*ts) + 6
+			nextTop = subY + LineHeight(12*ts) + 12
+		}
 		heading60(c, group.name, x, top, 16, t.text, bodyW)
-		label60(c, section.detail, x, top+26, 12, t.secondary, 400, bodyW)
-		top += 54
+		label60(c, section.detail, x, subY, 12, t.secondary, 400, bodyW)
+		top = nextTop
 		if len(group.sections) > 1 {
 			top = a.settingsSubcategories(c, t, group.sections, section.tab, x, top, bodyW) + 12
 		}
@@ -183,7 +196,8 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 	state := &a.settingsPanel
 	category, section := settingLocation(settingLeaf(a.SettingsTab))
 	group := settingsCategories[category]
-	side := min(sidebarW60, max(float32(164), w*.24))
+	ts := textScale(c)
+	side := min(sidebarWidth60(c, w), max(float32(148), w*.30))
 	if c.Shortcut(0, ui.KeyEscape) {
 		a.closeSettings()
 		c.AnimationFrame()
@@ -195,12 +209,18 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 		ui.Box(c).Absolute().Left(0).Top(0).Width(side).Height(h).Background(Col(t.sidebar)).IgnoreInput(true)
 		ui.Box(c).Absolute().Left(side - 1).Top(0).Width(1).Height(h).IgnoreInput(true).
 			Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))
-		ui.Box(c).Absolute().Left(side).Top(0).Width(w - side).Height(48).DragWindow()
+		ui.Box(c).Absolute().Left(side).Top(0).Width(max(float32(80), w-side)).Height(48).DragWindow()
 		a.settingsSidebar(c, &t, side, h, category, false)
 		x := side + 26
-		bodyW, top := w-x-26, float32(84)
-		heading60(c, group.name, x, 23, 17, t.text, bodyW-100)
-		label60(c, section.detail, x, 53, 12, t.secondary, 400, bodyW)
+		bodyW := max(float32(200), w-x-26)
+		subY := float32(53)
+		top := float32(84)
+		if ts > 1.01 {
+			subY = 23 + LineHeight(17*ts) + 6
+			top = subY + LineHeight(12*ts) + 14
+		}
+		heading60(c, group.name, x, 23, 17, t.text, max(float32(100), bodyW-100*ts))
+		label60(c, section.detail, x, subY, 12, t.secondary, 400, bodyW)
 		if len(group.sections) > 1 {
 			top = a.settingsSubcategories(c, &t, group.sections, section.tab, x, top, bodyW) + 12
 		}
@@ -226,27 +246,37 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 		if section.tab == tabExtensions {
 			a.extensionFooter(c, &t, x, bodyBottom, bodyW)
 		}
-		Button60(c, &t, "关闭设置", w-106, 17, 80, 30, "返回", "", 3, true, a.closeSettings).Label("关闭设置")
+		closeW := max(float32(80), textWidth60("返回", 13*ts)+36)
+		Button60(c, &t, "关闭设置", w-closeW-26, 17, closeW, 30, "返回", "", 3, true, a.closeSettings).Label("关闭设置")
 	})
 }
 
 func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active int, compact bool) {
+	ts := textScale(c)
+	pitch := sidebarPitch60Scaled(c)
 	state := &a.settingsPanel
+	searchH := max(float32(32), LineHeight(13*ts)+12)
 	searchY := float32(54)
-	navTop := float32(102)
 	if compact {
 		searchY = 12
-		navTop = 56
 	} else {
 		icon60(c, "settings", 21, 22, 17, t.blue).IgnoreInput(true)
-		heading60(c, "系统设置", 48, 23, 13, t.text, w-62)
+		heading60(c, "系统设置", 48, 23, 13, t.text, max(float32(60), w-62))
+		if ts > 1.01 {
+			searchY = max(searchY, 23+LineHeight(13*ts)+10)
+		}
 	}
-	ui.Box(c).Absolute().Left(10).Top(searchY).Width(w-20).Height(32).Radius(8).
+	navTop := searchY + searchH + 16
+	if compact {
+		navTop = searchY + searchH + 12
+	}
+	ui.Box(c).Absolute().Left(10).Top(searchY).Width(w-20).Height(searchH).Radius(8).
 		Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
-	icon60(c, "search", 20, searchY+8, 16, t.secondary).IgnoreInput(true)
+	icon60(c, "search", 20, searchY+(searchH-16)/2, 16, t.secondary).IgnoreInput(true)
 	old := state.query
-	MinHitTarget(ui.TextInputBase(c, &state.query).Absolute().Left(42).Top(searchY).Width(w-56).Height(32).FixedLineHeight(19).
-		Placeholder("搜索设置").Font(textFamily60("搜索设置")).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).
+	inputH := max(float32(19), LineHeight(13*ts))
+	MinHitTarget(ui.TextInputBase(c, &state.query).Absolute().Left(42).Top(searchY).Width(max(float32(56), w-56)).Height(searchH).FixedLineHeight(inputH).
+		Placeholder("搜索设置").Font(textFamily60("搜索设置")).FontSize(13*ts).TextColor(Col(t.text)).Background(ui.Transparent).
 		Border(0, ui.Transparent).Label("搜索设置").OnTextKey(func(k ui.TextKey) bool {
 		if k.Mods != 0 || k.Key != ui.KeyEnter {
 			return false
@@ -266,13 +296,13 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 		state.navScroll = ui.ScrollState{}
 	}
 	query := strings.TrimSpace(state.query)
-	ui.Scroll(c).Key("settings-navigation").Absolute().Left(10).Top(navTop).Width(w - 20).Height(max(0, h-navTop-12)).
+	ui.Scroll(c).Key("settings-navigation").Absolute().Left(10).Top(navTop).Width(w - 20).Height(max(float32(40), h-navTop-12)).
 		Scrollbars(true).TrackScroll(&state.navScroll).Label("设置分类").Children(func() {
 		if query == "" {
-			ui.Box(c).Width(w - 20).Height(float32(len(settingsCategories)) * sidebarPitch60).Children(func() {
+			ui.Box(c).Width(w - 20).Height(float32(len(settingsCategories)) * pitch).Children(func() {
 				for i, category := range settingsCategories {
 					tab := category.sections[0].tab
-					a.settingsNavItemKeyed(c, t, "settings-cat-"+strconv.Itoa(i), "设置分类 "+category.name, category.name, category.icon, w-20, float32(i)*sidebarPitch60, i == active, func() {
+					a.settingsNavItemKeyed(c, t, "settings-cat-"+strconv.Itoa(i), "设置分类 "+category.name, category.name, category.icon, w-20, float32(i)*pitch, i == active, func() {
 						if i != active {
 							a.openSettings(tab)
 						}
@@ -283,10 +313,10 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 		}
 		items := a.searchSettingsItems(query)
 		if len(items) == 0 {
-			label60(c, "没有匹配的设置", 6, 6, 13, t.secondary, 400, w-32)
+			label60(c, "没有匹配的设置", 6, 6, 13, t.secondary, 400, max(float32(60), w-32))
 			return
 		}
-		ui.Box(c).Width(w - 20).Height(float32(len(items)) * sidebarPitch60).Children(func() {
+		ui.Box(c).Width(w - 20).Height(float32(len(items)) * pitch).Children(func() {
 			for i, item := range items {
 				item := item
 				key := "settings-search-sec-" + strconv.Itoa(int(item.tab))
@@ -294,7 +324,7 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 					key = "settings-search-ctrl-" + item.targetID
 				}
 				a.settingsNavItemKeyed(c, t, key, "设置搜索结果 "+item.title, item.title, item.icon,
-					w-20, float32(i)*sidebarPitch60, false, func() {
+					w-20, float32(i)*pitch, false, func() {
 						if item.targetID != "" {
 							a.openSettingsTarget(item.tab, item.targetID)
 						} else {
@@ -311,8 +341,10 @@ func (a *App) settingsNavItem(c *ui.Context, t *tokens60, label, name, icon stri
 }
 
 func (a *App) settingsNavItemKeyed(c *ui.Context, t *tokens60, key, label, name, icon string, w, y float32, selected bool, action func()) {
+	ts := textScale(c)
+	itemH := sidebarItemHeight60(c)
 	ink, weight := t.text, 500
-	e := ui.ButtonBase(c).Key(key).Absolute().Left(0).Top(y).Width(w).Height(sidebarItemH60).Radius(8).
+	e := ui.ButtonBase(c).Key(key).Absolute().Left(0).Top(y).Width(w).Height(itemH).Radius(8).
 		Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
 	if selected {
 		ink, weight = t.blue, 600
@@ -328,21 +360,24 @@ func (a *App) settingsNavItemKeyed(c *ui.Context, t *tokens60, key, label, name,
 		action()
 	}
 	e.Children(func() {
-		icon60(c, icon, 12, (sidebarItemH60-15)/2, 15, ink).IgnoreInput(true)
-		label60(c, name, 34, 6, 14, ink, weight, w-42).IgnoreInput(true)
+		icon60(c, icon, 12, (itemH-15)/2, 15, ink).IgnoreInput(true)
+		labelY := max(float32(4), (itemH-LineHeight(14*ts))/2)
+		label60(c, name, 34, labelY, 14, ink, weight, max(float32(60), w-42)).IgnoreInput(true)
 	})
 }
 
 func (a *App) settingsSubcategories(c *ui.Context, t *tokens60, sections []settingSection, active uint8, x, y, w float32) float32 {
+	ts := textScale(c)
+	pillH := max(float32(30), LineHeight(13*ts)+10)
 	left := x
 	for _, section := range sections {
-		bw := textWidth60(section.name, 13) + 22
+		bw := min(w, textWidth60(section.name, 13*ts)+22)
 		if left > x && left+bw > x+w {
-			left, y = x, y+36
+			left, y = x, y+pillH+6
 		}
 		selected := section.tab == active
 		e := ui.ButtonBase(c).Key("settings-section-" + strconv.Itoa(int(section.tab))).Absolute().Left(left).Top(y).
-			Width(bw).Height(30).Radius(8).Label("设置分组 " + section.name).AccessSelected(selected).
+			Width(bw).Height(pillH).Radius(8).Label("设置分组 " + section.name).AccessSelected(selected).
 			Cursor(ui.CursorPointer)
 		base, ink, weight := t.inset, t.secondary, 500
 		if selected {
@@ -354,10 +389,10 @@ func (a *App) settingsSubcategories(c *ui.Context, t *tokens60, sections []setti
 		if e.Clicked() {
 			a.openSettings(section.tab)
 		}
-		e.Children(func() { centered60(c, section.name, 0, 0, bw, 30, 13, ink, weight).IgnoreInput(true) })
+		e.Children(func() { centered60(c, section.name, 0, 0, bw, pillH, 13, ink, weight).IgnoreInput(true) })
 		left += bw + 6
 	}
-	return y + 30
+	return y + pillH
 }
 
 func (a *App) settingsBody(c *ui.Context, p *Palette, tab uint8, x, y, w float32) float32 {
@@ -395,12 +430,21 @@ func settingSeparator(c *ui.Context, p *Palette, x, y, w float32) {
 const settingToggleH float32 = 58
 
 func settingToggleRow(c *ui.Context, p *Palette, label, title, detail string, x, y, w float32, on bool, toggle func()) {
+	ts := textScale(c)
+	rowH := settingToggleH
+	if ts > 1.01 {
+		rowH = max(settingToggleH, 10+LineHeight(14*ts)+4+LineHeight(12*ts)+10)
+	}
 	if detail == "" {
-		Label(c, title, x, y+(settingToggleH-LineHeight(14))/2, 14, p.Scheme.OnSurface, false, w-66)
+		Label(c, title, x, y+(rowH-LineHeight(14*ts))/2, 14, p.Scheme.OnSurface, false, max(80, w-66))
 	} else {
-		Label(c, title, x, y+10, 14, p.Scheme.OnSurface, false, w-66)
-		Label(c, detail, x, y+31, 12, p.Scheme.OnSurfaceVariant, false, w-66)
+		detailY := y + 31
+		if ts > 1.01 {
+			detailY = y + 10 + LineHeight(14*ts) + 4
+		}
+		Label(c, title, x, y+10, 14, p.Scheme.OnSurface, false, max(80, w-66))
+		Label(c, detail, x, detailY, 12, p.Scheme.OnSurfaceVariant, false, max(80, w-66))
 	}
 	t := theme60(p)
-	toggle60(c, &t, x+w-51, y+(settingToggleH-24)/2, on, toggle).Label(label)
+	toggle60(c, &t, x+w-51, y+(rowH-24)/2, on, toggle).Label(label)
 }

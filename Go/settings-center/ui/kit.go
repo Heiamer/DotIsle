@@ -40,7 +40,8 @@ func LineHeight(size float32) float32 { return size * 1.35 }
 
 // textLine uses the embedded Noto Sans SC family for Latin and Chinese content.
 func textLine(c *ui.Context, text string, size float32, rgb uint32, bold bool) ui.Element {
-	t := ui.Text(c, text).Font(textFamily(text)).FontSize(size).FixedLineHeight(LineHeight(size)).TextColor(Col(rgb))
+	sz := scaledSize(c, size)
+	t := ui.Text(c, text).Font(textFamily(text)).FontSize(sz).FixedLineHeight(LineHeight(sz)).TextColor(Col(rgb))
 	if bold {
 		t = t.FontWeight(500)
 	}
@@ -48,12 +49,17 @@ func textLine(c *ui.Context, text string, size float32, rgb uint32, bold bool) u
 }
 
 // Label places one text line at (x, y) with the Vello label semantics; maxw cuts the
-// line with an ellipsis like the Vello clip.
+// line with an ellipsis at 100% scale and wraps cleanly when text scaling is active.
 func Label(c *ui.Context, text string, x, y, size float32, rgb uint32, bold bool, maxw float32) *ui.Element {
+	ts := textScale(c)
+	sz := size * ts
 	e := ui.Box(c).Absolute().Left(x).Top(y).Width(maxw)
 	e.Children(func() {
-		line := ui.Text(c, text).Font(textFamily(text)).FontSize(size).FixedLineHeight(LineHeight(size)).
-			TextColor(Col(rgb)).SingleLine()
+		line := ui.Text(c, text).Font(textFamily(text)).FontSize(sz).FixedLineHeight(LineHeight(sz)).
+			TextColor(Col(rgb))
+		if ts <= 1.01 {
+			line.SingleLine()
+		}
 		if bold {
 			line.FontWeight(500)
 		}
@@ -63,10 +69,18 @@ func Label(c *ui.Context, text string, x, y, size float32, rgb uint32, bold bool
 
 // CenteredText centers one line in a rect (widgets::Ui::center).
 func CenteredText(c *ui.Context, text string, x, y, w, h, size float32, rgb uint32, bold bool) *ui.Element {
+	ts := textScale(c)
+	sz := size * ts
+	if ts > 1.01 {
+		h = max(h, sz*1.25)
+	}
 	e := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center)
 	e.Children(func() {
-		line := ui.Text(c, text).Font(textFamily(text)).FontSize(size).FixedLineHeight(size * 1.18).TextColor(Col(rgb)).SingleLine()
+		line := ui.Text(c, text).Font(textFamily(text)).FontSize(sz).FixedLineHeight(sz * 1.18).TextColor(Col(rgb))
+		if ts <= 1.01 {
+			line.SingleLine()
+		}
 		if bold {
 			line.FontWeight(500)
 		}
@@ -194,6 +208,11 @@ func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, i
 			bgRGB, fgRGB = s.Primary, s.OnPrimary
 		}
 	}
+	ts := textScale(c)
+	fontSz := 14 * ts
+	if ts > 1.01 {
+		h = max(h, LineHeight(fontSz)+12)
+	}
 	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center).Gap(8).
 		Radius(ButtonRadius).Label(label).Cursor(ui.CursorPointer)
@@ -249,9 +268,12 @@ func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, i
 	}
 	e.Children(func() {
 		if iconName != "" {
-			ui.Icon(c, Symbol(iconName)).FontSize(16).TextColor(Col(fgRGB))
+			ui.Icon(c, Symbol(iconName)).FontSize(16 * (1 + (ts-1)*0.5)).TextColor(Col(fgRGB))
 		}
-		ui.Text(c, text).Font(textFamily(text)).FontSize(14).FixedLineHeight(LineHeight(14)).TextColor(Col(fgRGB)).FontWeight(500).SingleLine()
+		line := ui.Text(c, text).Font(textFamily(text)).FontSize(fontSz).FixedLineHeight(LineHeight(fontSz)).TextColor(Col(fgRGB)).FontWeight(500)
+		if ts <= 1.01 {
+			line.SingleLine()
+		}
 	})
 	return &e
 }
@@ -324,6 +346,11 @@ func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text stri
 	if selected {
 		bg, fg = Col(s.Container), Col(s.OnSurface)
 	}
+	ts := textScale(c)
+	fontSz := 14 * ts
+	if ts > 1.01 {
+		h = max(h, LineHeight(fontSz)+10)
+	}
 	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center).
 		Radius(radius).Background(bg).
@@ -341,7 +368,10 @@ func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text stri
 		onClick()
 	}
 	e.Children(func() {
-		t := ui.Text(c, text).Font(textFamily(text)).FontSize(14).FixedLineHeight(LineHeight(14)).TextColor(fg).SingleLine()
+		t := ui.Text(c, text).Font(textFamily(text)).FontSize(fontSz).FixedLineHeight(LineHeight(fontSz)).TextColor(fg)
+		if ts <= 1.01 {
+			t.SingleLine()
+		}
 		if selected {
 			t.FontWeight(500)
 		}
@@ -422,10 +452,15 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 	return &e
 }
 
-// ToggleRow is a settings row: title 16 at y+9, detail 12 at y+36, switch right.
+// ToggleRow is a settings row: title 14 at y+9, detail 12 below it, switch right.
 func ToggleRow(c *ui.Context, p *Palette, label string, x, y, w float32, title, detail string, on bool, onClick func()) *ui.Element {
-	Label(c, title, x, y+9, 14, p.Scheme.OnSurface, false, w-100)
-	Label(c, detail, x, y+32, 12, p.Scheme.OnSurfaceVariant, false, w-100)
+	ts := textScale(c)
+	detailY := y + 32
+	if ts > 1.01 {
+		detailY = y + 9 + LineHeight(14*ts) + 4
+	}
+	Label(c, title, x, y+9, 14, p.Scheme.OnSurface, false, max(80, w-100))
+	Label(c, detail, x, detailY, 12, p.Scheme.OnSurfaceVariant, false, max(80, w-100))
 	return Switch(c, p, label, x+w-52, y+8, on, onClick)
 }
 
