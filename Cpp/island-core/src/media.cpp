@@ -75,6 +75,7 @@ struct Backend {
     OnlineLyrics online;
     QqTransport qq;
     uint64_t trackGen = 0;
+    uint64_t onlineAppliedRevision = 0;
     bool onlineAttempted = false;
     std::wstring onlineRequestedSongId;
     std::wstring sampleAlbum;
@@ -171,6 +172,7 @@ struct Backend {
         listener.revoke();
         online.cancel();
         ++trackGen;
+        onlineAppliedRevision = 0;
         onlineAttempted = false;
         onlineRequestedSongId.clear();
         sampleAlbum.clear();
@@ -206,6 +208,7 @@ struct Backend {
     void loadLyrics() {
         online.cancel();
         ++trackGen;
+        onlineAppliedRevision = 0;
         onlineAttempted = false;
         onlineRequestedSongId.clear();
         trackSwitchedAt = Clock::now();
@@ -366,15 +369,22 @@ struct Backend {
                                      q->duration > 0 ? q->duration : 86400.0)
                         : 0.0;
                 if (!q->songId.empty()) qqSongId = q->songId;
-                if (lyrics.empty() && !sample.title.empty() && policy && policy->onlineLyrics) {
-                    if (!onlineAttempted || (!qqSongId.empty() && qqSongId != onlineRequestedSongId)) {
+                if (!sample.title.empty() && policy && policy->onlineLyrics) {
+                    if ((lyrics.empty() && !onlineAttempted) ||
+                        (!qqSongId.empty() && qqSongId != onlineRequestedSongId)) {
                         onlineAttempted = true;
                         onlineRequestedSongId = qqSongId;
                         ++trackGen;
+                        onlineAppliedRevision = 0;
                         online.request(trackGen, sample.key, sample.source, sample.artist, sample.title, sampleAlbum,
                                        qqSongId, sample.duration, folder);
-                    } else if (auto res = online.poll(trackGen)) {
-                        if (res->key == sample.key && !res->lrc.empty()) lyrics.parse(res->lrc);
+                    } else if (onlineAttempted) {
+                        if (auto res = online.poll(trackGen)) {
+                            if (res->key == sample.key && res->revision > onlineAppliedRevision && !res->lrc.empty()) {
+                                lyrics.parse(res->lrc);
+                                onlineAppliedRevision = res->revision;
+                            }
+                        }
                     }
                 }
                 auto cue = lyrics.at(sample.position + settings.offset.load() / 1000.);
@@ -581,12 +591,16 @@ struct Backend {
                 onlineAttempted = true;
                 onlineRequestedSongId = currentSongId;
                 ++trackGen;
+                onlineAppliedRevision = 0;
                 lyrics = {};
                 online.request(trackGen, sample.key, sample.source, sample.artist, sample.title, sampleAlbum,
                                currentSongId, sample.duration, folder);
             } else if (auto res = online.poll(trackGen)) {
                 if (res->key == sample.key) {
-                    if (lyrics.empty() && !res->lrc.empty()) lyrics.parse(res->lrc);
+                    if (res->revision > onlineAppliedRevision && !res->lrc.empty()) {
+                        lyrics.parse(res->lrc);
+                        onlineAppliedRevision = res->revision;
+                    }
                     if (res->durationSeconds > 0.0) enrichedDuration = res->durationSeconds;
                 }
             }
