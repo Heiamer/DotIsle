@@ -48,13 +48,13 @@ if ($hash -ne '2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3'
   throw "crystal.hlsl checksum mismatch: $hash"
 }
 
-# 2. Configure, build all Release and CTest targets, and run CTest (5 suites)
+# 2. Configure, build all Release and CTest targets, and run CTest (6 suites)
 cmake -S Cpp/island-core -B Cpp/island-core/build-native -A x64
-cmake --build Cpp/island-core/build-native --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test
+cmake --build Cpp/island-core/build-native --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test consent_test
 ctest --test-dir Cpp/island-core/build-native -C Release --output-on-failure
 ```
 
-CTest runs all 5 suites: `lyrics`, `module`, `activities`, `persistent`, and `idle_and_taskbar`.
+CTest runs all 6 suites: `lyrics`, `module`, `activities`, `persistent`, `idle_and_taskbar`, and `consent`.
 
 ---
 
