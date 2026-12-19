@@ -61,6 +61,13 @@ void Controller::emitWidgetCommand(std::string_view command, const JsonValue& pa
     }
 }
 
+void Controller::emitExtensionCommand(std::string_view command, const JsonValue& payload) {
+    state_.store.syncToRaw();
+    if (callbacks_.onExtensionCommand) {
+        callbacks_.onExtensionCommand(command, payload);
+    }
+}
+
 namespace {
 
 DesktopWidgetItem* findWidgetById(ControlCenterState& state, std::string_view id) {
@@ -147,6 +154,23 @@ bool Controller::updateSliderFromX(const LayoutItem& slider, float x) {
             return true;
         }
         return false;
+    }
+
+    // Phase 4: Integrations, Notifications & AI Quota sliders
+    if (slider.id == "slider_notif_days" && s.notificationHistoryDays != nextVal) {
+        s.notificationHistoryDays = std::clamp(nextVal, 1, 30);
+        emitSetting("NotificationHistoryDays", s.notificationHistoryDays);
+        return true;
+    }
+    if (slider.id == "slider_quota_5h" && s.aiQuotaMonitor.fiveHourThreshold != nextVal) {
+        s.aiQuotaMonitor.fiveHourThreshold = std::clamp(nextVal, 5, 95);
+        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
+        return true;
+    }
+    if (slider.id == "slider_quota_weekly" && s.aiQuotaMonitor.weeklyThreshold != nextVal) {
+        s.aiQuotaMonitor.weeklyThreshold = std::clamp(nextVal, 5, 95);
+        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
+        return true;
     }
 
     // Desktop widget parameter sliders
@@ -459,7 +483,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     }
 
     // Active widget icon buttons (visibility toggle & remove)
-    if (item.kind == LayoutItemKind::WidgetIconButton && !item.widgetId.empty()) {
+    if (item.kind == LayoutItemKind::WidgetIconButton && !item.widgetId.empty() &&
+        (item.id.starts_with("wcard_vis_") || item.id.starts_with("wcard_rm_"))) {
         if (item.id.starts_with("wcard_vis_")) {
             if (auto* w = findWidgetById(state_, item.widgetId)) {
                 w->hidden = !w->hidden;
@@ -548,8 +573,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         return false;
     }
 
-    // Category filter chips
-    if (item.kind == LayoutItemKind::FilterChip) {
+    // Category filter chips (Desktop Widgets gallery)
+    if (item.kind == LayoutItemKind::FilterChip && item.id.starts_with("cat_")) {
         WidgetCategory nextCat = state_.widgetCategory;
         if (item.id == "cat_all") nextCat = WidgetCategory::All;
         else if (item.id == "cat_clock") nextCat = WidgetCategory::ClockCalendar;
@@ -593,6 +618,248 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         s.desktopWidgets.push_back(added);
         state_.selectedWidgetId = added.id;
         emitWidgetCommand("widgetAdd", added.toJson());
+        return true;
+    }
+
+    // --- Integrations, Notifications & Mailbox Page (Phase 4) ---
+    if (item.id == "btn_int_refresh") {
+        emitAction("notificationRecheck");
+        emitAction("aiQuotaRefresh");
+        emitAction("reloadState");
+        return true;
+    }
+    if (item.id == "btn_int_dnd" || item.id == "sw_notif_pause") {
+        s.pauseNotifications = !s.pauseNotifications;
+        emitSetting("PauseNotifications", s.pauseNotifications);
+        return true;
+    }
+    if (item.id == "btn_int_preview_notice") {
+        emitAction("notificationPreview");
+        return true;
+    }
+    if (item.id == "btn_int_mark_all_read" || item.id == "btn_inbox_mark_all") {
+        bool changed = (state_.live.unreadNotificationCount > 0);
+        for (auto& msg : state_.live.notificationHistory) {
+            if (msg.unread) {
+                msg.unread = false;
+                changed = true;
+            }
+        }
+        state_.live.unreadNotificationCount = 0;
+        emitAction("historyMarkAllRead");
+        return changed || true;
+    }
+    if (item.id == "btn_inbox_clear") {
+        const std::string kindKey(inboxFilterKindKey(state_.inboxFilter));
+        if (kindKey.empty()) {
+            state_.live.notificationHistory.clear();
+        } else {
+            auto& hist = state_.live.notificationHistory;
+            hist.erase(std::remove_if(hist.begin(), hist.end(),
+                                      [&](const NotificationHistoryItem& m) { return m.kind == kindKey; }),
+                       hist.end());
+        }
+        state_.live.unreadNotificationCount = countUnreadInboxItems(state_.live.notificationHistory);
+        JsonValue payload = JsonValue::object();
+        if (!kindKey.empty()) payload.set("kind", kindKey);
+        emitExtensionCommand("historyClear", payload);
+        return true;
+    }
+
+    // Notification forwarding & filtering switches
+    if (item.id == "sw_notif_enabled") {
+        s.notificationsEnabled = !s.notificationsEnabled;
+        emitSetting("NotificationsEnabled", s.notificationsEnabled);
+        return true;
+    }
+    if (item.id == "sw_notif_click_open") {
+        s.notificationClickOpenApp = !s.notificationClickOpenApp;
+        emitSetting("NotificationClickOpenApp", s.notificationClickOpenApp);
+        return true;
+    }
+    if (item.id == "sw_notif_history") {
+        s.notificationHistoryEnabled = !s.notificationHistoryEnabled;
+        emitSetting("NotificationHistoryEnabled", s.notificationHistoryEnabled);
+        return true;
+    }
+    if (item.id == "sw_notif_whitelist") {
+        s.notificationWhitelistEnabled = !s.notificationWhitelistEnabled;
+        emitSetting("NotificationWhitelistEnabled", s.notificationWhitelistEnabled);
+        return true;
+    }
+    if (item.id == "sw_notif_blacklist") {
+        s.notificationBlacklistEnabled = !s.notificationBlacklistEnabled;
+        emitSetting("NotificationBlacklistEnabled", s.notificationBlacklistEnabled);
+        return true;
+    }
+    if (item.id == "seg_notif_rule_list" && !item.options.empty()) {
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = std::clamp(static_cast<int>(rel * static_cast<float>(item.options.size())), 0, 1);
+        const bool nextBlacklist = (idx == 1);
+        if (state_.filterAppsEditingBlacklist != nextBlacklist) {
+            state_.filterAppsEditingBlacklist = nextBlacklist;
+            return true;
+        }
+        return false;
+    }
+    if (item.id.starts_with("app_chip_") && !item.widgetKind.empty()) {
+        auto& targetList = state_.filterAppsEditingBlacklist ? s.notificationBlockedApps
+                                                             : s.notificationAllowedApps;
+        toggleFilterApp(targetList, item.widgetKind);
+        JsonArray arr;
+        arr.reserve(targetList.size());
+        for (const auto& app : targetList) {
+            arr.push_back(JsonValue(app));
+        }
+        emitSetting(state_.filterAppsEditingBlacklist ? "NotificationBlockedApps" : "NotificationAllowedApps",
+                    JsonValue(std::move(arr)));
+        return true;
+    }
+
+    // AI Quota controls
+    if (item.id == "sw_quota_enabled") {
+        s.aiQuotaMonitor.enabled = !s.aiQuotaMonitor.enabled;
+        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
+        return true;
+    }
+    if (item.id == "sw_quota_questions") {
+        s.aiQuotaMonitor.codexQuestions = !s.aiQuotaMonitor.codexQuestions;
+        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
+        return true;
+    }
+    if (item.id == "seg_quota_currency" && !item.options.empty()) {
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = std::clamp(static_cast<int>(rel * static_cast<float>(item.options.size())), 0, 1);
+        const std::string nextCurr = (idx == 1) ? "CNY" : "USD";
+        if (s.aiQuotaMonitor.relayCurrency != nextCurr) {
+            s.aiQuotaMonitor.relayCurrency = nextCurr;
+            emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
+            return true;
+        }
+        return false;
+    }
+    if (item.id == "quota_agent_codex") {
+        s.aiQuotaMonitor.codex = !s.aiQuotaMonitor.codex;
+        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
+        return true;
+    }
+    if (item.id == "quota_agent_claude") {
+        s.aiQuotaMonitor.claude = !s.aiQuotaMonitor.claude;
+        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
+        return true;
+    }
+    if (item.id == "quota_agent_antigravity") {
+        s.aiQuotaMonitor.antigravity = !s.aiQuotaMonitor.antigravity;
+        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
+        return true;
+    }
+    if (item.id == "quota_agent_cursor") {
+        s.aiQuotaMonitor.cursor = !s.aiQuotaMonitor.cursor;
+        emitExtensionCommand("aiQuotaConfigure", s.aiQuotaMonitor.toJson());
+        return true;
+    }
+
+    // Reminder plugins & mailbox extensions
+    if (item.id == "sw_rem_hydration") {
+        s.reminderPlugins.hydrationEnabled = !s.reminderPlugins.hydrationEnabled;
+        JsonValue payload = JsonValue::object();
+        payload.set("id", "hydration");
+        payload.set("enabled", s.reminderPlugins.hydrationEnabled);
+        payload.set("minutes", s.reminderPlugins.hydrationMinutes);
+        emitExtensionCommand("reminderPluginConfigure", payload);
+        return true;
+    }
+    if (item.id == "seg_rem_hydration_min" && !item.options.empty()) {
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = std::clamp(static_cast<int>(rel * static_cast<float>(item.options.size())), 0, 3);
+        const int mins = reminderMinutesFromIndex(idx);
+        if (s.reminderPlugins.hydrationMinutes != mins) {
+            s.reminderPlugins.hydrationMinutes = mins;
+            JsonValue payload = JsonValue::object();
+            payload.set("id", "hydration");
+            payload.set("minutes", mins);
+            emitExtensionCommand("reminderPluginConfigure", payload);
+            return true;
+        }
+        return false;
+    }
+    if (item.id == "btn_hydration_drink") {
+        state_.live.hydrationDrankMl += std::max(50, s.reminderPlugins.hydrationServingMl);
+        emitAction("hydrationRecord");
+        return true;
+    }
+    if (item.id == "sw_rem_sedentary") {
+        s.reminderPlugins.sedentaryEnabled = !s.reminderPlugins.sedentaryEnabled;
+        JsonValue payload = JsonValue::object();
+        payload.set("id", "sedentary");
+        payload.set("enabled", s.reminderPlugins.sedentaryEnabled);
+        payload.set("minutes", s.reminderPlugins.sedentaryMinutes);
+        emitExtensionCommand("reminderPluginConfigure", payload);
+        return true;
+    }
+    if (item.id == "seg_rem_sedentary_min" && !item.options.empty()) {
+        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
+        const int idx = std::clamp(static_cast<int>(rel * static_cast<float>(item.options.size())), 0, 3);
+        const int mins = reminderMinutesFromIndex(idx);
+        if (s.reminderPlugins.sedentaryMinutes != mins) {
+            s.reminderPlugins.sedentaryMinutes = mins;
+            JsonValue payload = JsonValue::object();
+            payload.set("id", "sedentary");
+            payload.set("minutes", mins);
+            emitExtensionCommand("reminderPluginConfigure", payload);
+            return true;
+        }
+        return false;
+    }
+    if (item.id == "sw_ext_mail") {
+        s.mailExtensionEnabled = !s.mailExtensionEnabled;
+        JsonValue payload = JsonValue::object();
+        payload.set("id", "mail");
+        payload.set("enabled", s.mailExtensionEnabled);
+        emitExtensionCommand("extensionSetEnabled", payload);
+        return true;
+    }
+    if (item.id == "sw_ext_otp") {
+        s.verificationCodeEnabled = !s.verificationCodeEnabled;
+        emitSetting("VerificationCodeEnabled", s.verificationCodeEnabled);
+        return true;
+    }
+    if (item.id == "sw_ext_todo") {
+        s.todoRemindersEnabled = !s.todoRemindersEnabled;
+        emitSetting("TodoRemindersEnabled", s.todoRemindersEnabled);
+        return true;
+    }
+
+    // Inbox category filters & per-message actions
+    if (item.id == "inbox_cat_all") { state_.inboxFilter = InboxFilter::All; return true; }
+    if (item.id == "inbox_cat_unread") { state_.inboxFilter = InboxFilter::Unread; return true; }
+    if (item.id == "inbox_cat_notice") { state_.inboxFilter = InboxFilter::Notice; return true; }
+    if (item.id == "inbox_cat_todo") { state_.inboxFilter = InboxFilter::Todo; return true; }
+    if (item.id == "inbox_cat_timer") { state_.inboxFilter = InboxFilter::Timer; return true; }
+    if (item.id == "inbox_cat_device") { state_.inboxFilter = InboxFilter::Device; return true; }
+
+    if (item.id.starts_with("inbox_read_") && !item.widgetId.empty()) {
+        for (auto& msg : state_.live.notificationHistory) {
+            if (msg.id == item.widgetId) {
+                msg.unread = false;
+                break;
+            }
+        }
+        state_.live.unreadNotificationCount = countUnreadInboxItems(state_.live.notificationHistory);
+        JsonValue payload = JsonValue::object();
+        payload.set("id", item.widgetId);
+        emitExtensionCommand("historyMarkRead", payload);
+        return true;
+    }
+    if (item.id.starts_with("inbox_dismiss_") && !item.widgetId.empty()) {
+        auto& hist = state_.live.notificationHistory;
+        hist.erase(std::remove_if(hist.begin(), hist.end(),
+                                  [&](const NotificationHistoryItem& m) { return m.id == item.widgetId; }),
+                   hist.end());
+        state_.live.unreadNotificationCount = countUnreadInboxItems(hist);
+        JsonValue payload = JsonValue::object();
+        payload.set("id", item.widgetId);
+        emitExtensionCommand("historyDismiss", payload);
         return true;
     }
 

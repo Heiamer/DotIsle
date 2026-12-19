@@ -41,6 +41,12 @@ enum class IconId {
     Layers,
     TypeFont,
     Contrast,
+    Bell,
+    BellOff,
+    Mail,
+    Shield,
+    Inbox,
+    SparkGauge,
 };
 
 enum class VectorCmdType {

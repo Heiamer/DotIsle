@@ -29,6 +29,10 @@ struct ControlCenterState {
     std::string selectedWidgetId;
     int widgetIdCounter = 1;
 
+    // Integrations, Notifications & Mailbox page state (Phase 4)
+    InboxFilter inboxFilter = InboxFilter::All;
+    bool filterAppsEditingBlacklist = false;
+
     // Interactive UI state
     std::string hoveredId;
     std::string pressedId;

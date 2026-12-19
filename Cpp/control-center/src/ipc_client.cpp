@@ -71,6 +71,55 @@ std::string encodeWidgetRemoveRequest(std::string_view widgetId) {
     return encodeV1Request("widgetRemove", payload);
 }
 
+std::string encodeHistoryMarkReadRequest(std::string_view id) {
+    JsonValue payload = JsonValue::object();
+    payload.set("id", std::string(id));
+    return encodeV1Request("historyMarkRead", payload);
+}
+
+std::string encodeHistoryMarkAllReadRequest() {
+    return encodeV1Request("historyMarkAllRead", JsonValue(nullptr));
+}
+
+std::string encodeHistoryDismissRequest(std::string_view id) {
+    JsonValue payload = JsonValue::object();
+    payload.set("id", std::string(id));
+    return encodeV1Request("historyDismiss", payload);
+}
+
+std::string encodeHistoryClearRequest(std::string_view kind) {
+    JsonValue payload = JsonValue::object();
+    if (!kind.empty()) {
+        payload.set("kind", std::string(kind));
+    }
+    return encodeV1Request("historyClear", payload);
+}
+
+std::string encodeExtensionSetEnabledRequest(std::string_view extId, bool enabled) {
+    JsonValue payload = JsonValue::object();
+    payload.set("id", std::string(extId));
+    payload.set("enabled", enabled);
+    return encodeV1Request("extensionSetEnabled", payload);
+}
+
+std::string encodeReminderPluginConfigureRequest(std::string_view extId, const JsonValue& fields) {
+    JsonValue payload = fields.isObject() ? fields : JsonValue::object();
+    payload.set("id", std::string(extId));
+    return encodeV1Request("reminderPluginConfigure", payload);
+}
+
+std::string encodeHydrationRecordRequest() {
+    return encodeV1Request("hydrationRecord", JsonValue(nullptr));
+}
+
+std::string encodeAiQuotaConfigureRequest(const AiQuotaMonitorSettings& cfg) {
+    return encodeV1Request("aiQuotaConfigure", cfg.toJson());
+}
+
+std::string encodeAiQuotaRefreshRequest() {
+    return encodeV1Request("aiQuotaRefresh", JsonValue(nullptr));
+}
+
 IpcResponse decodeV1Response(std::string_view line) {
     IpcResponse resp{};
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
@@ -161,6 +210,65 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
             list.push_back(DesktopWidgetItem::fromJson(entry, darkDefault));
         }
         store.syncToRaw();
+    }
+
+    // Phase 4: Notifications, Mailbox, Reminders & AI Quota live runtime snapshot
+    if (const auto* ns = statePayload.find("notificationState"); ns && ns->isObject()) {
+        if (const auto* acc = ns->find("access"); acc && acc->isString()) {
+            live.notificationAccess = acc->asString();
+        }
+        if (const auto* lst = ns->find("listening"); lst && lst->isBool()) {
+            live.notificationListening = lst->asBool();
+        }
+        if (const auto* msg = ns->find("message"); msg && msg->isString()) {
+            live.notificationStatusMessage = msg->asString();
+        }
+    }
+    const auto* historyArr = statePayload.find("notificationHistory");
+    if (!historyArr) {
+        historyArr = statePayload.find("history");
+    }
+    if (historyArr && historyArr->isArray()) {
+        live.notificationHistory.clear();
+        for (const auto& entry : historyArr->asArray()) {
+            if (!entry.isObject()) continue;
+            auto item = NotificationHistoryItem::fromJson(entry);
+            if (!item.id.empty() || !item.title.empty()) {
+                live.notificationHistory.push_back(std::move(item));
+            }
+        }
+        live.unreadNotificationCount = countUnreadInboxItems(live.notificationHistory);
+    }
+    if (const auto* unread = statePayload.find("unreadNotificationCount"); unread && unread->isNumber()) {
+        live.unreadNotificationCount = std::max(0, static_cast<int>(unread->asNumber()));
+    } else if (const auto* unreadShort = statePayload.find("unreadCount"); unreadShort && unreadShort->isNumber()) {
+        live.unreadNotificationCount = std::max(0, static_cast<int>(unreadShort->asNumber()));
+    }
+    if (const auto* hyd = statePayload.find("hydrationToday"); hyd && hyd->isObject()) {
+        if (const auto* ml = hyd->find("drankMl"); ml && ml->isNumber()) {
+            live.hydrationDrankMl = std::max(0, static_cast<int>(ml->asNumber()));
+        }
+    }
+    if (const auto* rp = statePayload.find("reminderPlugins"); rp && rp->isObject()) {
+        store.settings().reminderPlugins = ReminderPluginConfig::fromJson(*rp, store.settings().reminderPlugins);
+        store.syncToRaw();
+    }
+    if (const auto* quota = statePayload.find("aiQuota"); quota && quota->isObject()) {
+        if (const auto* qSettings = quota->find("settings"); qSettings && qSettings->isObject()) {
+            store.settings().aiQuotaMonitor = AiQuotaMonitorSettings::fromJson(*qSettings, store.settings().aiQuotaMonitor);
+            store.syncToRaw();
+        }
+        const auto* readings = quota->find("readings");
+        if (!readings) {
+            readings = quota->find("items");
+        }
+        if (readings && readings->isArray()) {
+            live.aiQuotaReadings.clear();
+            for (const auto& entry : readings->asArray()) {
+                if (!entry.isObject()) continue;
+                live.aiQuotaReadings.push_back(AiQuotaReading::fromJson(entry));
+            }
+        }
     }
 }
 

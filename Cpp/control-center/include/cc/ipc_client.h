@@ -27,6 +27,15 @@ struct IslandLiveSnapshot {
     double duration = 216.0;
     std::string dataDirectory;
     std::vector<DisplayInfo> displays{};
+
+    // Integrations, Notifications & Mailbox live runtime snapshot (Phase 4)
+    std::string notificationAccess = "granted"; // "granted", "denied", "off"
+    bool notificationListening = true;
+    std::string notificationStatusMessage = "Windows 通知监听运行中";
+    int unreadNotificationCount = 0;
+    std::vector<NotificationHistoryItem> notificationHistory{};
+    int hydrationDrankMl = 0;
+    std::vector<AiQuotaReading> aiQuotaReadings{};
 };
 
 struct IpcResponse {
@@ -51,6 +60,17 @@ struct IpcResponse {
 [[nodiscard]] std::string encodeWidgetAddRequest(const DesktopWidgetItem& widget);
 [[nodiscard]] std::string encodeWidgetUpdateRequest(const DesktopWidgetItem& widget);
 [[nodiscard]] std::string encodeWidgetRemoveRequest(std::string_view widgetId);
+
+// Encodes Phase 4 notification inbox, reminder plugin, extension & AI quota IPC requests.
+[[nodiscard]] std::string encodeHistoryMarkReadRequest(std::string_view id);
+[[nodiscard]] std::string encodeHistoryMarkAllReadRequest();
+[[nodiscard]] std::string encodeHistoryDismissRequest(std::string_view id);
+[[nodiscard]] std::string encodeHistoryClearRequest(std::string_view kind = {});
+[[nodiscard]] std::string encodeExtensionSetEnabledRequest(std::string_view extId, bool enabled);
+[[nodiscard]] std::string encodeReminderPluginConfigureRequest(std::string_view extId, const JsonValue& fields);
+[[nodiscard]] std::string encodeHydrationRecordRequest();
+[[nodiscard]] std::string encodeAiQuotaConfigureRequest(const AiQuotaMonitorSettings& cfg);
+[[nodiscard]] std::string encodeAiQuotaRefreshRequest();
 
 // Decodes a v1 newline-delimited JSON response line.
 [[nodiscard]] IpcResponse decodeV1Response(std::string_view line);

@@ -1,5 +1,6 @@
 #include "cc/layout.h"
 #include "cc/appearance_model.h"
+#include "cc/integrations_model.h"
 
 #include <yoga/Yoga.h>
 
@@ -180,7 +181,7 @@ void buildNavRail(
     addSection("nav_sec_ext", "扩展与系统", 12.0f);
     addNav("nav_widgets", PageId::Widgets, "桌面组件", IconId::Widgets);
     addNav("nav_appearance", PageId::Appearance, "外观主题", IconId::Palette);
-    addNav("nav_integrations", PageId::Integrations, "集成与邮箱", IconId::Integrations, "P4");
+    addNav("nav_integrations", PageId::Integrations, "集成与邮箱", IconId::Integrations);
     addNav("nav_system", PageId::System, "系统与更新", IconId::System, "P5");
 
     // Spacer pushing footer to bottom
@@ -1531,6 +1532,659 @@ void buildAppearancePage(
     }
 }
 
+void buildIntegrationsPage(
+    YogaBuilder& yb,
+    YGNodeRef contentCol,
+    const ControlCenterState& state,
+    const ThemeTokens& theme,
+    bool twoCol) {
+    const auto& s = state.store.settings();
+    const int unreadCount = std::max(state.live.unreadNotificationCount,
+                                     countUnreadInboxItems(state.live.notificationHistory));
+    const int activeAgentCount =
+        (s.aiQuotaMonitor.codex ? 1 : 0) + (s.aiQuotaMonitor.claude ? 1 : 0) +
+        (s.aiQuotaMonitor.antigravity ? 1 : 0) + (s.aiQuotaMonitor.cursor ? 1 : 0);
+
+    // 1. Page Header
+    {
+        LayoutItem hdr{};
+        hdr.id = "page_header";
+        hdr.kind = LayoutItemKind::PageHeader;
+        hdr.title = "扩展、通知与邮箱";
+        hdr.subtitle = "通知转发与过滤规则、AI 额度监控、健康提醒扩展及本地消息收件箱";
+        if (s.pauseNotifications) {
+            hdr.badge = "免打扰已开启";
+            hdr.active = false;
+        } else if (!s.notificationsEnabled) {
+            hdr.badge = "通知接管已暂停";
+            hdr.active = false;
+        } else {
+            hdr.badge = unreadCount > 0
+                            ? ("实时监听 · " + std::to_string(unreadCount) + " 条未读")
+                            : "实时监听 · 全部已读";
+            hdr.active = true;
+        }
+        YGNodeRef n = yb.addBoundChild(contentCol, std::move(hdr));
+        YGNodeStyleSetHeight(n, 48.0f);
+    }
+
+    // 2. Top Status & Quick Action Overview Bento Card
+    {
+        YGNodeRef overviewCard = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(overviewCard, YGFlexDirectionColumn);
+        setPadding(overviewCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(overviewCard, YGGutterRow, 12.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_int_overview";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "实时运行状态与快捷控制";
+            card.subtitle = state.live.notificationStatusMessage.empty()
+                                ? "与 LyricIsland.Native.Settings.v1 管道双向同步"
+                                : state.live.notificationStatusMessage;
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(overviewCard, std::move(card));
+        }
+
+        // 4 Status Mini Cards (4-column wide, 2x2 narrow)
+        auto addStatusMini = [&](YGNodeRef row, std::string id, std::string title,
+                                 std::string valueText, std::string sub, IconId icon, bool active) {
+            LayoutItem st{};
+            st.id = std::move(id);
+            st.kind = LayoutItemKind::StatusMiniCard;
+            st.title = std::move(title);
+            st.valueText = std::move(valueText);
+            st.subtitle = std::move(sub);
+            st.icon = icon;
+            st.active = active;
+            st.radius = theme.radii.innerTile;
+            YGNodeRef n = yb.addBoundChild(row, std::move(st));
+            YGNodeStyleSetFlexGrow(n, 1.0f);
+            YGNodeStyleSetFlexBasis(n, 0.0f);
+            YGNodeStyleSetHeight(n, 88.0f);
+        };
+
+        const std::string notifVal = s.pauseNotifications
+                                         ? "免打扰"
+                                         : (s.notificationsEnabled ? "监听中" : "已关闭");
+        const std::string notifSub = s.notificationWhitelistEnabled
+                                         ? ("白名单 · " + std::to_string(s.notificationAllowedApps.size()) + " 应用")
+                                         : (s.notificationBlacklistEnabled
+                                                ? ("黑名单 · " + std::to_string(s.notificationBlockedApps.size()) + " 应用")
+                                                : ("保留 " + std::to_string(s.notificationHistoryDays) + " 天"));
+
+        const int totalSources = static_cast<int>(state.live.aiQuotaReadings.empty()
+                                                      ? s.aiQuotaSources.size()
+                                                      : state.live.aiQuotaReadings.size());
+        const std::string quotaVal = s.aiQuotaMonitor.enabled ? "监控中" : "已待机";
+        const std::string quotaSub = std::to_string(activeAgentCount) + " Agent · " +
+                                     std::to_string(totalSources) + " 来源";
+
+        const std::string remVal = (s.reminderPlugins.hydrationEnabled || s.reminderPlugins.sedentaryEnabled)
+                                       ? (std::to_string(state.live.hydrationDrankMl) + " mL")
+                                       : "未启用";
+        const std::string remSub = std::string(s.reminderPlugins.hydrationEnabled ? "喝水开" : "喝水关") +
+                                   " · " + (s.reminderPlugins.sedentaryEnabled ? "久坐开" : "久坐关");
+
+        const std::string inboxVal = unreadCount > 0
+                                         ? (std::to_string(unreadCount) + " 未读")
+                                         : "已读完";
+        const std::string inboxSub = "共 " + std::to_string(state.live.notificationHistory.size()) +
+                                     " 条 · " + (s.verificationCodeEnabled ? "验证码开" : "验证码关");
+
+        if (twoCol) {
+            YGNodeRef statsRow = yb.addChild(overviewCard);
+            YGNodeStyleSetFlexDirection(statsRow, YGFlexDirectionRow);
+            YGNodeStyleSetGap(statsRow, YGGutterColumn, 10.0f);
+            addStatusMini(statsRow, "stat_int_notif", "通知接管", notifVal, notifSub,
+                          s.pauseNotifications ? IconId::BellOff : IconId::Bell,
+                          s.notificationsEnabled && !s.pauseNotifications);
+            addStatusMini(statsRow, "stat_int_quota", "AI 额度", quotaVal, quotaSub,
+                          IconId::SparkGauge, s.aiQuotaMonitor.enabled);
+            addStatusMini(statsRow, "stat_int_reminders", "健康提醒", remVal, remSub,
+                          IconId::Droplet,
+                          s.reminderPlugins.hydrationEnabled || s.reminderPlugins.sedentaryEnabled);
+            addStatusMini(statsRow, "stat_int_inbox", "本地邮箱", inboxVal, inboxSub,
+                          IconId::Inbox, s.mailExtensionEnabled);
+        } else {
+            YGNodeRef row1 = yb.addChild(overviewCard);
+            YGNodeStyleSetFlexDirection(row1, YGFlexDirectionRow);
+            YGNodeStyleSetGap(row1, YGGutterColumn, 10.0f);
+            addStatusMini(row1, "stat_int_notif", "通知接管", notifVal, notifSub,
+                          s.pauseNotifications ? IconId::BellOff : IconId::Bell,
+                          s.notificationsEnabled && !s.pauseNotifications);
+            addStatusMini(row1, "stat_int_quota", "AI 额度", quotaVal, quotaSub,
+                          IconId::SparkGauge, s.aiQuotaMonitor.enabled);
+
+            YGNodeRef row2 = yb.addChild(overviewCard);
+            YGNodeStyleSetFlexDirection(row2, YGFlexDirectionRow);
+            YGNodeStyleSetGap(row2, YGGutterColumn, 10.0f);
+            addStatusMini(row2, "stat_int_reminders", "健康提醒", remVal, remSub,
+                          IconId::Droplet,
+                          s.reminderPlugins.hydrationEnabled || s.reminderPlugins.sedentaryEnabled);
+            addStatusMini(row2, "stat_int_inbox", "本地邮箱", inboxVal, inboxSub,
+                          IconId::Inbox, s.mailExtensionEnabled);
+        }
+
+        // Quick Action Capsules Row
+        YGNodeRef actRow = yb.addChild(overviewCard);
+        YGNodeStyleSetFlexDirection(actRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(actRow, YGWrapWrap);
+        YGNodeStyleSetGap(actRow, YGGutterAll, 10.0f);
+
+        auto addActionPill = [&](std::string id, std::string title, IconId icon, bool primary, float width) {
+            LayoutItem btn{};
+            btn.id = std::move(id);
+            btn.kind = LayoutItemKind::HeroActionButton;
+            btn.interactive = true;
+            btn.title = std::move(title);
+            btn.icon = icon;
+            btn.active = primary;
+            btn.radius = theme.radii.buttonPill;
+            YGNodeRef n = yb.addBoundChild(actRow, std::move(btn));
+            YGNodeStyleSetWidth(n, width);
+            YGNodeStyleSetHeight(n, 36.0f);
+        };
+
+        addActionPill("btn_int_refresh", "一键刷新状态", IconId::Refresh, true, 140.0f);
+        addActionPill("btn_int_dnd", s.pauseNotifications ? "恢复通知接管" : "开启免打扰",
+                      s.pauseNotifications ? IconId::Bell : IconId::BellOff, s.pauseNotifications, 134.0f);
+        addActionPill("btn_int_mark_all_read", "全部标为已读", IconId::Check, false, 134.0f);
+        addActionPill("btn_int_preview_notice", "测试通知上岛", IconId::Sparkles, false, 134.0f);
+    }
+
+    // 3. Main 2-Column Bento Row: Left = Notification Rules, Right = AI Quota & Reminders
+    YGNodeRef mainRow = yb.addChild(contentCol);
+    YGNodeStyleSetFlexDirection(mainRow, twoCol ? YGFlexDirectionRow : YGFlexDirectionColumn);
+    YGNodeStyleSetGap(mainRow, YGGutterAll, 16.0f);
+
+    // --- Left Bento Card: Notification Forwarding & Filter Rules ---
+    {
+        YGNodeRef notifCard = yb.addChild(mainRow);
+        YGNodeStyleSetFlexDirection(notifCard, YGFlexDirectionColumn);
+        setPadding(notifCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(notifCard, YGGutterRow, 10.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(notifCard, 1.0f);
+            YGNodeStyleSetFlexBasis(notifCard, 0.0f);
+        }
+        {
+            LayoutItem card{};
+            card.id = "card_notif_rules";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "通知转发与过滤规则";
+            card.subtitle = "控制接管开关、免打扰、保留时长及应用黑白名单";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(notifCard, std::move(card));
+        }
+
+        auto addSwitch = [&](YGNodeRef parent, std::string id, std::string title,
+                             std::string sub, bool active) {
+            LayoutItem sw{};
+            sw.id = std::move(id);
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = std::move(title);
+            sw.subtitle = std::move(sub);
+            sw.active = active;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(parent, std::move(sw));
+            YGNodeStyleSetHeight(n, 42.0f);
+        };
+
+        addSwitch(notifCard, "sw_notif_enabled", "通知接管总开关",
+                  "接管 Windows 系统通知并以灵动岛胶囊弹出", s.notificationsEnabled);
+        addSwitch(notifCard, "sw_notif_pause", "静默免打扰模式",
+                  "临时暂停全部上岛弹窗与提示音，仍可记录历史", s.pauseNotifications);
+        addSwitch(notifCard, "sw_notif_click_open", "点击通知打开来源应用",
+                  "轻点灵动岛通知胶囊时自动激活对应软件窗口", s.notificationClickOpenApp);
+        addSwitch(notifCard, "sw_notif_history", "记录本地通知历史",
+                  "持久化近期消息至本地收件箱，支持已读与筛选", s.notificationHistoryEnabled);
+
+        // Thick Slider: Notification History Retention Days (1..30)
+        {
+            LayoutItem sl{};
+            sl.id = "slider_notif_days";
+            sl.kind = LayoutItemKind::ThickSlider;
+            sl.interactive = true;
+            sl.title = "历史保留时长";
+            sl.icon = IconId::Clock;
+            sl.value = static_cast<float>(s.notificationHistoryDays);
+            sl.minValue = 1.0f;
+            sl.maxValue = 30.0f;
+            sl.valueText = std::to_string(s.notificationHistoryDays) + " 天";
+            sl.radius = theme.radii.sliderTrack;
+            YGNodeRef n = yb.addBoundChild(notifCard, std::move(sl));
+            YGNodeStyleSetHeight(n, 46.0f);
+        }
+
+        addSwitch(notifCard, "sw_notif_whitelist", "仅接收白名单应用",
+                  "开启后仅允许下方白名单内的应用上岛提醒", s.notificationWhitelistEnabled);
+        addSwitch(notifCard, "sw_notif_blacklist", "屏蔽黑名单应用",
+                  "开启后忽略黑名单内应用发出的系统通知", s.notificationBlacklistEnabled);
+
+        // Rule list switcher (Whitelist vs Blacklist)
+        {
+            LayoutItem seg{};
+            seg.id = "seg_notif_rule_list";
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = "应用过滤名单（点击胶囊快速增删）";
+            seg.options = {
+                "白名单 (" + std::to_string(s.notificationAllowedApps.size()) + ")",
+                "黑名单 (" + std::to_string(s.notificationBlockedApps.size()) + ")",
+            };
+            seg.selectedIndex = state.filterAppsEditingBlacklist ? 1 : 0;
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef n = yb.addBoundChild(notifCard, std::move(seg));
+            YGNodeStyleSetHeight(n, 58.0f);
+        }
+
+        // App Filter Chips Wrap Row
+        YGNodeRef appChips = yb.addChild(notifCard);
+        YGNodeStyleSetFlexDirection(appChips, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(appChips, YGWrapWrap);
+        YGNodeStyleSetGap(appChips, YGGutterAll, 8.0f);
+
+        const auto& activeList = state.filterAppsEditingBlacklist ? s.notificationBlockedApps
+                                                                  : s.notificationAllowedApps;
+        for (const auto appName : curatedFilterApps()) {
+            LayoutItem chip{};
+            chip.id = "app_chip_" + std::string(appName);
+            chip.kind = LayoutItemKind::FilterChip;
+            chip.interactive = true;
+            chip.widgetKind = std::string(appName);
+            chip.active = containsFilterApp(activeList, appName);
+            chip.title = std::string(appName);
+            chip.radius = 15.0f;
+            YGNodeRef n = yb.addBoundChild(appChips, std::move(chip));
+            YGNodeStyleSetWidth(n, 84.0f);
+            YGNodeStyleSetHeight(n, 30.0f);
+        }
+    }
+
+    // --- Right Bento Card: AI Quota Monitor & Reminder Extensions ---
+    {
+        YGNodeRef rightCol = yb.addChild(mainRow);
+        YGNodeStyleSetFlexDirection(rightCol, YGFlexDirectionColumn);
+        YGNodeStyleSetGap(rightCol, YGGutterRow, 16.0f);
+        if (twoCol) {
+            YGNodeStyleSetFlexGrow(rightCol, 1.0f);
+            YGNodeStyleSetFlexBasis(rightCol, 0.0f);
+        }
+
+        // Card 3B-1: AI Quota Monitor
+        YGNodeRef quotaCard = yb.addChild(rightCol);
+        YGNodeStyleSetFlexDirection(quotaCard, YGFlexDirectionColumn);
+        setPadding(quotaCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(quotaCard, YGGutterRow, 10.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_ai_quota";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "AI 额度监控与来源";
+            card.subtitle = "凭据由 Windows DPAPI 加密保护 · 全程脱敏展示";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(quotaCard, std::move(card));
+        }
+
+        auto addSwitch = [&](YGNodeRef parent, std::string id, std::string title,
+                             std::string sub, bool active) {
+            LayoutItem sw{};
+            sw.id = std::move(id);
+            sw.kind = LayoutItemKind::SwitchRow;
+            sw.interactive = true;
+            sw.title = std::move(title);
+            sw.subtitle = std::move(sub);
+            sw.active = active;
+            sw.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(parent, std::move(sw));
+            YGNodeStyleSetHeight(n, 40.0f);
+        };
+
+        addSwitch(quotaCard, "sw_quota_enabled", "启用 AI 额度监控",
+                  "定时检测已接入来源的余量并支持上岛展示", s.aiQuotaMonitor.enabled);
+        addSwitch(quotaCard, "sw_quota_questions", "Agent 交互问答上岛",
+                  "接收 Codex 等本地 Agent 的待确认请求", s.aiQuotaMonitor.codexQuestions);
+
+        // Local Agent chips
+        YGNodeRef agentRow = yb.addChild(quotaCard);
+        YGNodeStyleSetFlexDirection(agentRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(agentRow, YGWrapWrap);
+        YGNodeStyleSetGap(agentRow, YGGutterAll, 8.0f);
+
+        struct AgentChipMeta {
+            const char* id;
+            const char* label;
+            bool enabled;
+            float w;
+        };
+        const AgentChipMeta agents[] = {
+            {"quota_agent_codex", "Codex", s.aiQuotaMonitor.codex, 84.0f},
+            {"quota_agent_claude", "Claude", s.aiQuotaMonitor.claude, 84.0f},
+            {"quota_agent_antigravity", "Antigravity", s.aiQuotaMonitor.antigravity, 104.0f},
+            {"quota_agent_cursor", "Cursor", s.aiQuotaMonitor.cursor, 84.0f},
+        };
+        for (const auto& ag : agents) {
+            LayoutItem chip{};
+            chip.id = ag.id;
+            chip.kind = LayoutItemKind::FilterChip;
+            chip.interactive = true;
+            chip.active = ag.enabled;
+            chip.title = ag.label;
+            chip.radius = 15.0f;
+            YGNodeRef n = yb.addBoundChild(agentRow, std::move(chip));
+            YGNodeStyleSetWidth(n, ag.w);
+            YGNodeStyleSetHeight(n, 30.0f);
+        }
+
+        // Threshold sliders + Currency
+        auto addSlider = [&](YGNodeRef parent, std::string id, std::string title, IconId icon,
+                             float val, float minV, float maxV, std::string valText) {
+            LayoutItem sl{};
+            sl.id = std::move(id);
+            sl.kind = LayoutItemKind::ThickSlider;
+            sl.interactive = true;
+            sl.title = std::move(title);
+            sl.icon = icon;
+            sl.value = val;
+            sl.minValue = minV;
+            sl.maxValue = maxV;
+            sl.valueText = std::move(valText);
+            sl.radius = theme.radii.sliderTrack;
+            YGNodeRef n = yb.addBoundChild(parent, std::move(sl));
+            YGNodeStyleSetHeight(n, 44.0f);
+        };
+
+        addSlider(quotaCard, "slider_quota_5h", "5 小时低额提醒", IconId::SparkGauge,
+                  static_cast<float>(s.aiQuotaMonitor.fiveHourThreshold), 5.0f, 95.0f,
+                  "≤ " + std::to_string(s.aiQuotaMonitor.fiveHourThreshold) + "%");
+        addSlider(quotaCard, "slider_quota_weekly", "每周低额提醒", IconId::Calendar,
+                  static_cast<float>(s.aiQuotaMonitor.weeklyThreshold), 5.0f, 95.0f,
+                  "≤ " + std::to_string(s.aiQuotaMonitor.weeklyThreshold) + "%");
+
+        {
+            LayoutItem seg{};
+            seg.id = "seg_quota_currency";
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = "中转站余额结算货币";
+            seg.options = {"USD ($)", "CNY (¥)"};
+            seg.selectedIndex = (s.aiQuotaMonitor.relayCurrency == "CNY") ? 1 : 0;
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef n = yb.addBoundChild(quotaCard, std::move(seg));
+            YGNodeStyleSetHeight(n, 56.0f);
+        }
+
+        // Active Quota Readings / Masked Sources (up to 3 rows)
+        if (!state.live.aiQuotaReadings.empty()) {
+            const std::size_t maxRows = std::min<std::size_t>(state.live.aiQuotaReadings.size(), 3);
+            for (std::size_t i = 0; i < maxRows; ++i) {
+                const auto& r = state.live.aiQuotaReadings[i];
+                LayoutItem row{};
+                row.id = "quota_row_" + std::to_string(i);
+                row.kind = LayoutItemKind::QuotaSourceRow;
+                row.title = r.name.empty() ? std::string(quotaProviderDisplayName(r.provider)) : r.name;
+                row.subtitle = (r.plan.empty() ? "DPAPI 加密凭据" : r.plan) + " · " + r.detail;
+                row.badge = r.needsAuth ? "需重授" : (r.percent >= 0 ? (std::to_string(r.percent) + "%") : "就绪");
+                row.value = r.percent >= 0 ? static_cast<float>(r.percent) : 0.0f;
+                row.danger = r.needsAuth;
+                row.active = !r.needsAuth && r.percent >= s.aiQuotaMonitor.fiveHourThreshold;
+                row.icon = IconId::Shield;
+                row.radius = 12.0f;
+                YGNodeRef n = yb.addBoundChild(quotaCard, std::move(row));
+                YGNodeStyleSetHeight(n, 52.0f);
+            }
+        } else {
+            LayoutItem row{};
+            row.id = "quota_row_empty";
+            row.kind = LayoutItemKind::QuotaSourceRow;
+            row.title = "本地 Agent 零配置检测";
+            row.subtitle = "所有 API 密钥均经 DPAPI 加密脱敏 · 无明文落盘";
+            row.badge = s.aiQuotaMonitor.enabled ? "已就绪" : "待启用";
+            row.value = s.aiQuotaMonitor.enabled ? 100.0f : 0.0f;
+            row.active = s.aiQuotaMonitor.enabled;
+            row.icon = IconId::Shield;
+            row.radius = 12.0f;
+            YGNodeRef n = yb.addBoundChild(quotaCard, std::move(row));
+            YGNodeStyleSetHeight(n, 52.0f);
+        }
+
+        // Card 3B-2: Reminder Plugins & Mailbox Extensions
+        YGNodeRef remCard = yb.addChild(rightCol);
+        YGNodeStyleSetFlexDirection(remCard, YGFlexDirectionColumn);
+        setPadding(remCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(remCard, YGGutterRow, 10.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_reminders_ext";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "提醒插件与邮箱扩展";
+            card.subtitle = "喝水打卡、久坐提醒、邮箱验证码与待办联动";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(remCard, std::move(card));
+        }
+
+        addSwitch(remCard, "sw_rem_hydration", "喝水提醒",
+                  "今日已饮 " + std::to_string(state.live.hydrationDrankMl) + " / " +
+                      std::to_string(s.reminderPlugins.hydrationGoalMl) + " mL",
+                  s.reminderPlugins.hydrationEnabled);
+
+        {
+            YGNodeRef hydRow = yb.addChild(remCard);
+            YGNodeStyleSetFlexDirection(hydRow, YGFlexDirectionRow);
+            YGNodeStyleSetAlignItems(hydRow, YGAlignFlexEnd);
+            YGNodeStyleSetGap(hydRow, YGGutterColumn, 10.0f);
+
+            LayoutItem seg{};
+            seg.id = "seg_rem_hydration_min";
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = "喝水提醒周期";
+            seg.options = {"30分", "45分", "60分", "90分"};
+            seg.selectedIndex = reminderMinutesIndex(s.reminderPlugins.hydrationMinutes);
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef sn = yb.addBoundChild(hydRow, std::move(seg));
+            YGNodeStyleSetFlexGrow(sn, 1.0f);
+            YGNodeStyleSetFlexBasis(sn, 0.0f);
+            YGNodeStyleSetHeight(sn, 56.0f);
+
+            LayoutItem drinkBtn{};
+            drinkBtn.id = "btn_hydration_drink";
+            drinkBtn.kind = LayoutItemKind::HeroActionButton;
+            drinkBtn.interactive = true;
+            drinkBtn.title = "+" + std::to_string(s.reminderPlugins.hydrationServingMl) + "mL";
+            drinkBtn.icon = IconId::Droplet;
+            drinkBtn.active = true;
+            drinkBtn.radius = theme.radii.buttonPill;
+            YGNodeRef bn = yb.addBoundChild(hydRow, std::move(drinkBtn));
+            YGNodeStyleSetWidth(bn, 102.0f);
+            YGNodeStyleSetHeight(bn, 36.0f);
+        }
+
+        addSwitch(remCard, "sw_rem_sedentary", "久坐提醒",
+                  "连续办公达到设定时长后弹出活动拉伸提示", s.reminderPlugins.sedentaryEnabled);
+
+        {
+            LayoutItem seg{};
+            seg.id = "seg_rem_sedentary_min";
+            seg.kind = LayoutItemKind::SegmentedControl;
+            seg.interactive = true;
+            seg.title = "久坐提醒周期";
+            seg.options = {"30分", "45分", "60分", "90分"};
+            seg.selectedIndex = reminderMinutesIndex(s.reminderPlugins.sedentaryMinutes);
+            seg.radius = theme.radii.segmentedOuter;
+            YGNodeRef n = yb.addBoundChild(remCard, std::move(seg));
+            YGNodeStyleSetHeight(n, 56.0f);
+        }
+
+        addSwitch(remCard, "sw_ext_mail", "本地邮箱扩展",
+                  "只读连接已加密 IMAP 账户，凭据永不以明文暴露", s.mailExtensionEnabled);
+        addSwitch(remCard, "sw_ext_otp", "验证码自动提取上岛",
+                  "识别新邮件与通知中的验证码并一键复制", s.verificationCodeEnabled);
+        addSwitch(remCard, "sw_ext_todo", "待办日程提醒",
+                  "到期任务自动上岛并同步记录到本地收件箱", s.todoRemindersEnabled);
+    }
+
+    // 4. Full-Width Bento Card: Local Mailbox & Notification Inbox
+    {
+        YGNodeRef inboxCard = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(inboxCard, YGFlexDirectionColumn);
+        setPadding(inboxCard, 16.0f, 52.0f, 16.0f, 16.0f);
+        YGNodeStyleSetGap(inboxCard, YGGutterRow, 12.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_mailbox_inbox";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = "本地邮箱与通知收件箱";
+            card.subtitle = "近期系统通知、验证码、待办与设备提醒 · 与 island-core 实时双向同步";
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(inboxCard, std::move(card));
+        }
+
+        // Filter Chips + Clear/Mark-All Action Row
+        YGNodeRef barRow = yb.addChild(inboxCard);
+        YGNodeStyleSetFlexDirection(barRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(barRow, YGWrapWrap);
+        YGNodeStyleSetAlignItems(barRow, YGAlignCenter);
+        YGNodeStyleSetGap(barRow, YGGutterAll, 8.0f);
+
+        struct InboxCatMeta {
+            const char* id;
+            InboxFilter filter;
+            std::string label;
+            float width;
+        };
+        const InboxCatMeta cats[] = {
+            {"inbox_cat_all", InboxFilter::All, "全部 (" + std::to_string(state.live.notificationHistory.size()) + ")", 90.0f},
+            {"inbox_cat_unread", InboxFilter::Unread, "未读 (" + std::to_string(unreadCount) + ")", 90.0f},
+            {"inbox_cat_notice", InboxFilter::Notice, "应用通知", 86.0f},
+            {"inbox_cat_todo", InboxFilter::Todo, "待办", 66.0f},
+            {"inbox_cat_timer", InboxFilter::Timer, "计时", 66.0f},
+            {"inbox_cat_device", InboxFilter::Device, "设备", 66.0f},
+        };
+        for (const auto& cm : cats) {
+            LayoutItem chip{};
+            chip.id = cm.id;
+            chip.kind = LayoutItemKind::FilterChip;
+            chip.interactive = true;
+            chip.active = (state.inboxFilter == cm.filter);
+            chip.title = cm.label;
+            chip.radius = 16.0f;
+            YGNodeRef n = yb.addBoundChild(barRow, std::move(chip));
+            YGNodeStyleSetWidth(n, cm.width);
+            YGNodeStyleSetHeight(n, 32.0f);
+        }
+
+        YGNodeRef barSpacer = yb.addChild(barRow);
+        YGNodeStyleSetFlexGrow(barSpacer, 1.0f);
+
+        {
+            LayoutItem markBtn{};
+            markBtn.id = "btn_inbox_mark_all";
+            markBtn.kind = LayoutItemKind::HeroActionButton;
+            markBtn.interactive = true;
+            markBtn.title = "全部已读";
+            markBtn.icon = IconId::Check;
+            markBtn.active = false;
+            markBtn.radius = theme.radii.buttonPill;
+            YGNodeRef n = yb.addBoundChild(barRow, std::move(markBtn));
+            YGNodeStyleSetWidth(n, 104.0f);
+            YGNodeStyleSetHeight(n, 32.0f);
+        }
+        {
+            LayoutItem clrBtn{};
+            clrBtn.id = "btn_inbox_clear";
+            clrBtn.kind = LayoutItemKind::HeroActionButton;
+            clrBtn.interactive = true;
+            clrBtn.title = "清空记录";
+            clrBtn.icon = IconId::Trash;
+            clrBtn.active = false;
+            clrBtn.danger = true;
+            clrBtn.radius = theme.radii.buttonPill;
+            YGNodeRef n = yb.addBoundChild(barRow, std::move(clrBtn));
+            YGNodeStyleSetWidth(n, 104.0f);
+            YGNodeStyleSetHeight(n, 32.0f);
+        }
+
+        const auto filtered = filterInboxItems(state.live.notificationHistory, state.inboxFilter);
+        if (filtered.empty()) {
+            LayoutItem emptyRow{};
+            emptyRow.id = "inbox_empty";
+            emptyRow.kind = LayoutItemKind::InboxMessageRow;
+            emptyRow.title = "当前分类暂无通知或邮件消息";
+            emptyRow.subtitle = "新收到的系统通知、邮箱验证码或待办提醒将自动同步至此";
+            emptyRow.badge = "已同步";
+            emptyRow.icon = IconId::Inbox;
+            emptyRow.active = false;
+            emptyRow.radius = theme.radii.innerTile;
+            YGNodeRef n = yb.addBoundChild(inboxCard, std::move(emptyRow));
+            YGNodeStyleSetHeight(n, 68.0f);
+        } else {
+            const std::size_t maxShown = std::min<std::size_t>(filtered.size(), 8);
+            for (std::size_t i = 0; i < maxShown; ++i) {
+                const auto* msg = filtered[i];
+                YGNodeRef rowNode = yb.addChild(inboxCard);
+                YGNodeStyleSetFlexDirection(rowNode, YGFlexDirectionRow);
+                YGNodeStyleSetAlignItems(rowNode, YGAlignCenter);
+                YGNodeStyleSetJustifyContent(rowNode, YGJustifyFlexEnd);
+                setPadding(rowNode, 14.0f, 10.0f, 12.0f, 10.0f);
+                YGNodeStyleSetGap(rowNode, YGGutterColumn, 8.0f);
+                YGNodeStyleSetHeight(rowNode, 68.0f);
+
+                IconId kindIcon = IconId::Bell;
+                if (msg->kind == "todo" || msg->kind == "automation") kindIcon = IconId::Calendar;
+                else if (msg->kind == "timer") kindIcon = IconId::Clock;
+                else if (msg->kind == "device") kindIcon = IconId::Integrations;
+                else if (msg->appName.find("邮箱") != std::string::npos || msg->appName.find("Mail") != std::string::npos) {
+                    kindIcon = IconId::Mail;
+                }
+
+                LayoutItem rowItem{};
+                rowItem.id = "inbox_row_" + msg->id;
+                rowItem.kind = LayoutItemKind::InboxMessageRow;
+                rowItem.widgetId = msg->id;
+                rowItem.title = msg->title.empty() ? "系统通知" : msg->title;
+                rowItem.subtitle = msg->body;
+                const std::string srcApp = msg->appName.empty() ? std::string(inboxKindLabel(msg->kind)) : msg->appName;
+                rowItem.valueText = srcApp + " · " + (msg->clock.empty() ? msg->date : msg->clock);
+                rowItem.badge = msg->unread ? "未读" : std::string(inboxKindLabel(msg->kind));
+                rowItem.active = msg->unread;
+                rowItem.icon = kindIcon;
+                rowItem.radius = theme.radii.innerTile;
+                yb.bindExisting(rowNode, std::move(rowItem));
+
+                if (msg->unread) {
+                    LayoutItem readBtn{};
+                    readBtn.id = "inbox_read_" + msg->id;
+                    readBtn.kind = LayoutItemKind::WidgetIconButton;
+                    readBtn.interactive = true;
+                    readBtn.widgetId = msg->id;
+                    readBtn.icon = IconId::Check;
+                    readBtn.active = true;
+                    readBtn.radius = 10.0f;
+                    YGNodeRef rn = yb.addBoundChild(rowNode, std::move(readBtn));
+                    YGNodeStyleSetWidth(rn, 32.0f);
+                    YGNodeStyleSetHeight(rn, 32.0f);
+                }
+                {
+                    LayoutItem delBtn{};
+                    delBtn.id = "inbox_dismiss_" + msg->id;
+                    delBtn.kind = LayoutItemKind::WidgetIconButton;
+                    delBtn.interactive = true;
+                    delBtn.widgetId = msg->id;
+                    delBtn.icon = IconId::Trash;
+                    delBtn.danger = true;
+                    delBtn.radius = 10.0f;
+                    YGNodeRef dn = yb.addBoundChild(rowNode, std::move(delBtn));
+                    YGNodeStyleSetWidth(dn, 32.0f);
+                    YGNodeStyleSetHeight(dn, 32.0f);
+                }
+            }
+        }
+    }
+}
+
 void buildPlaceholderPage(
     YogaBuilder& yb,
     YGNodeRef contentCol,
@@ -1655,6 +2309,8 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
             buildAppearancePage(yb, contentCol, state, theme, twoCol);
             break;
         case PageId::Integrations:
+            buildIntegrationsPage(yb, contentCol, state, theme, twoCol);
+            break;
         case PageId::System:
             buildPlaceholderPage(yb, contentCol, state.activePage, theme, twoCol);
             break;
