@@ -1,4 +1,5 @@
 #include "ole_dnd.h"
+#include "widget_target_security.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <wrl/client.h>
@@ -415,10 +416,16 @@ bool startFileDragOut(const std::vector<std::wstring>& paths, shelf::TransferMod
 }
 
 bool openPathInShell(HWND owner, const std::wstring& path) noexcept {
-    if (path.empty()) return false;
+    if (!isSafeShelfOpenPath(path)) return false;
     std::error_code ec;
-    if (!fs::exists(fs::path(path), ec) || ec) return false;
-    auto res = reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    const fs::path target(path);
+    if (!fs::exists(target, ec) || ec) return false;
+    const fs::path canonical = fs::canonical(target, ec);
+    if (ec) return false;
+    const std::wstring resolved = widget_security::detail::normalizeCanonicalOutput(canonical.wstring());
+    if (!isSafeShelfOpenPath(resolved)) return false;
+    auto res =
+        reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", resolved.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
     return res > 32;
 }
 

@@ -78,6 +78,7 @@ std::wstring dropActionToString(DropAction action);
 DropAction dropActionFromString(std::wstring_view text, DropAction fallback = DropAction::Stage);
 
 bool isSafeShelfPath(std::wstring_view raw) noexcept;
+bool isSafeShelfOpenPath(std::wstring_view path) noexcept;
 std::wstring normalizePath(std::wstring_view raw);
 std::wstring extractDisplayName(std::wstring_view normalizedPath);
 std::wstring extractFileType(std::wstring_view normalizedPath, bool isDirectory);
@@ -152,3 +153,11 @@ private:
 };
 
 } // namespace island::shelf
+
+namespace island::dnd {
+
+inline bool isSafeShelfOpenPath(std::wstring_view path) noexcept {
+    return shelf::isSafeShelfOpenPath(path);
+}
+
+} // namespace island::dnd

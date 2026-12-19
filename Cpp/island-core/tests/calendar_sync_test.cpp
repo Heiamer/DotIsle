@@ -178,10 +178,61 @@ void testVTodoAndMeetingPlatforms() {
 void testUrlAndPathSecurityValidation() {
     // Valid URLs / paths
     CHECK(isValidSourceUrl(SourceType::IcsUrl, "https://calendar.example.com/work.ics"));
-    CHECK(isValidSourceUrl(SourceType::IcsUrl, "http://127.0.0.1:8080/feed.ics"));
+    CHECK(isValidSourceUrl(SourceType::IcsUrl, "http://calendar.example.com:8080/feed.ics"));
+    CHECK(isValidSourceUrl(SourceType::IcsUrl, "https://[2606:2800:220:1:248:1893:25c8:1946]:8443/feed.ics"));
     CHECK(isValidSourceUrl(SourceType::CalDav, "https://caldav.icloud.com/12345/calendars/home/"));
+    CHECK(isValidSourceUrl(SourceType::CalDav, "https://user:pass@caldav.example.com/dav/"));
     CHECK(isValidSourceUrl(SourceType::LocalIcsFile, "C:\\Users\\Alice\\calendar.ics"));
     CHECK(isValidSourceUrl(SourceType::LocalIcsFile, "/tmp/team-schedule.ics"));
+
+    // CalDAV and credential-bearing URLs must strictly require HTTPS
+    CHECK(!isValidSourceUrl(SourceType::CalDav, "http://caldav.icloud.com/12345/calendars/home/"));
+    CHECK(!isValidSourceUrl(SourceType::CalDav, "HTTP://caldav.example.com/dav/"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "http://alice:secret@calendar.example.com/work.ics"));
+
+    // SSRF targets (loopback, unspecified, link-local / cloud metadata, ULA IPv6, obfuscated IPs) must be rejected
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://localhost/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://localhost:8443/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://LOCALHOST./feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://sub.localhost/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::CalDav, "https://api.localhost:8443/dav/"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "http://127.0.0.1:8080/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://127.0.0.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::CalDav, "https://127.255.0.1:8443/dav/"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://0.0.0.0/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://169.254.169.254/latest/meta-data/"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "http://169.254.0.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[::1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::CalDav, "https://[::1]:8443/dav/"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[0:0:0:0:0:0:0:1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[::]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[fe80::1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[fe80::1%25eth0]:8443/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[fc00::1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[fd12:3456:789a::1]:443/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[::ffff:127.0.0.1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[::ffff:169.254.169.254]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://2130706433/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://0x7f000001/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://0177.0.0.1/feed.ics"));
+
+    // Engine rejects credential-bearing HTTP source configs
+    {
+        CalendarSyncEngine engine;
+        CalendarSource httpCreds;
+        httpCreds.id = "http-creds";
+        httpCreds.type = SourceType::IcsUrl;
+        httpCreds.url = "http://calendar.example.com/private.ics";
+        httpCreds.username = "alice";
+        httpCreds.credentialRef = "${DOTISLE_PASS}";
+        CHECK(!engine.addOrUpdateSource(httpCreds));
+
+        CalendarSource httpCalDav;
+        httpCalDav.id = "http-caldav";
+        httpCalDav.type = SourceType::CalDav;
+        httpCalDav.url = "http://caldav.example.com/dav/";
+        CHECK(!engine.addOrUpdateSource(httpCalDav));
+    }
 
     // Invalid URLs / schemes / path traversal
     CHECK(!isValidSourceUrl(SourceType::IcsUrl, "javascript:alert(1)"));
