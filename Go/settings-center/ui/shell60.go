@@ -76,23 +76,20 @@ type tokens60 struct {
 
 func theme60(p *Palette) tokens60 {
 	spec := themes.Tokens60(p.Dark)
-	border := uint32(0xEBEBEB)
-	hover := uint32(0xF0F0F0)
-	rowActive := uint32(0xF0F7FD)
-	if !spec.Dark {
-		// The B–E frames composite their black labels and sidebar over white.
-		spec.BgCanvas, spec.BgSidebar = 0xFFFFFF, 0xF7F7F7
-		spec.BgInset, spec.BgControl = 0xF0F0F0, 0xE5E5E5
-		spec.TextPrimary, spec.TextSecondary, spec.TextTertiary = 0x262626, 0x7F7F7F, 0x999999
-		spec.BorderSurface = themes.AlphaColor60{RGB: 0x000000, Alpha: .08}
-		spec.Divider = themes.AlphaColor60{RGB: 0x000000, Alpha: .05}
-	}
+	border := uint32(0x737780)
+	hover := uint32(0xE6E8EC)
+	rowActive := uint32(0xE8F1FC)
 	if spec.Dark {
-		border = 0x2A2B31
+		border = 0x828691
 		hover = 0x26282E
 		rowActive = 0x1D2D44
 	}
-	if p.DynamicColor || p.HighContrast {
+	if p.HighContrast {
+		spec = themes.HighContrastTokens60(p.Dark)
+		border = spec.BorderSurface.RGB
+		hover = spec.BgRowHover.RGB
+		rowActive = spec.BgRowActive.RGB
+	} else if p.DynamicColor {
 		s := p.Scheme
 		spec.BgCanvas, spec.BgSidebar, spec.BgSurface = s.Surface, s.Container, s.Container
 		spec.BgInset, spec.BgControl, spec.BgControlSelected = s.High, s.SecondaryContainer, s.PrimaryContainer
@@ -102,9 +99,6 @@ func theme60(p *Palette) tokens60 {
 		spec.BorderSurface = themes.AlphaColor60{RGB: s.OutlineVariant, Alpha: 1}
 		spec.Divider = spec.BorderSurface
 		border, hover, rowActive = s.OutlineVariant, s.High, s.PrimaryContainer
-		if p.HighContrast {
-			spec.HasSurfaceShadow = false
-		}
 	}
 	return tokens60{
 		canvas:          spec.BgCanvas,
@@ -145,7 +139,7 @@ func (a *App) view60(c *ui.Context) {
 		a.loadOverview()
 	}
 	a.loadCenterLayout()
-	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State, c.Preferences().HighContrast)
 	a.syncBackdropTheme()
 	pal := &a.Palette
 	pal.ReducedMotion = pal.ReducedMotion || c.Preferences().ReduceMotion
@@ -242,6 +236,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 
 	items := []navItem60{
 		{PageOverview60, "概览", "overview", ""},
+		{PageIsland60, "灵动岛", "island", ""},
 		{PageFocus60, "专注与待办", "timer", ""},
 	}
 	if a.extensionEnabled(PageWidgets) {
@@ -262,10 +257,12 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 
 	statusH := max(float32(28), LineHeight(12*ts)+10)
 	sponsorH := max(float32(34), LineHeight(13*ts)+14)
+	guideH := max(float32(32), LineHeight(13*ts)+12)
 	footerBottomPad := float32(12)
 	statusY := h - footerBottomPad - statusH
 	sponsorY := statusY - 10 - sponsorH
-	navClipH := max(float32(60), sponsorY-16-8)
+	guideY := sponsorY - 8 - guideH
+	navClipH := max(float32(60), guideY-16-8)
 
 	navContentH := float32(len(items)) * pitch
 	if len(ext) > 0 {
@@ -284,11 +281,27 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 		})
 	})
 
-	// 侧边栏底部赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
+	// 侧边栏底部上手引导入口 + 赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
+	guideIconSz := 16 * (1 + (ts-1)*0.35)
+	guideBtn := ui.ButtonBase(c).Key("sidebar-quick-start").Absolute().Left(13).Top(guideY).Width(itemW).Height(guideH).
+		Radius(8).Label("上手引导").Cursor(ui.CursorPointer)
+	if guideBtn.Hovered() {
+		guideBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+	}
+	if guideBtn.Clicked() {
+		a.startGestureTutorial()
+	}
+	guideBtn.Children(func() {
+		icon60(c, "play_arrow", 12, (guideH-guideIconSz)/2, guideIconSz, t.blue).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(12 + guideIconSz + 8).Top(0).Width(max(float32(60), itemW-(12+guideIconSz+16))).Height(guideH).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
+			ui.Text(c, "上手引导").FontSize(13 * ts).FontWeight(500).TextColor(Col(t.secondary)).IgnoreInput(true)
+		})
+	})
+
 	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(itemW).Height(sponsorH).
 		Radius(10).Label("前往爱发电赞助支持点屿").Cursor(ui.CursorPointer)
 	if t.dark {
-		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(0xFFFFFF, 0.08))
+		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 	} else {
 		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
 			Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
@@ -458,7 +471,7 @@ func (a *App) title60(page int) (string, string) {
 	case PageHome, PageOverview60:
 		return "概览", date
 	case PageIsland60:
-		return "灵动岛", "独立悬浮形态与模块编排"
+		return "灵动岛", "所有更改即时生效"
 	case PageFocus60, PageFocus, PageTodos:
 		total := len(a.todayTodos60())
 		return "专注与待办", fmt.Sprintf("今日 %d 项任务待推进", total)
@@ -650,6 +663,10 @@ func (a *App) content60(c *ui.Context, t *tokens60, contentLeft, contentTop, w, 
 	a.contentMounted = true
 	body.Clip()
 	body.Children(func() {
+		if base == PageIsland60 {
+			a.island60Workspace(c, t, bodyW, max(float32(0), clipBottom-clipTop))
+			return
+		}
 		scroller := ui.Scroll(c).Scrollbars(true).Fill().TrackScroll(&a.Scroll[base])
 		scroller.Children(func() {
 			page := ui.Box(c).FillWidth().Height(a.contentH[base])
@@ -1030,8 +1047,11 @@ func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func())
 			knobX = 18
 		}
 		knobX = appSpringValue(c, btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		ui.Box(c).Absolute().Left(knobX).Top(2).Width(20).Height(20).Radius(10).
-			Background(Col(0xFFFFFF)).Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20)).IgnoreInput(true)
+		knob := ui.Box(c).Absolute().Left(knobX).Top(2).Width(20).Height(20).Radius(10).
+			Background(Col(t.onBlue)).IgnoreInput(true)
+		if t.spec.HasSurfaceShadow {
+			knob.Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20))
+		}
 	})
 	return &btn
 }

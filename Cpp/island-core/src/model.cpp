@@ -333,14 +333,8 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));
     telemetry.start(window, server.stop.value, server.telemetryReady.value, buildTelemetryConfig());
     publish();
-    // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程
-    if (server.media && !testPipe() && !config.GetNamedBoolean(L"GesturePracticeSeen", false)) {
-        try {
-            Object target;
-            target.SetNamedValue(L"page", str(L"gestureTutorial"));
-            showCenter(target);
-        } catch (...) {}
-    } else if ((server.media && !testPipe()) || (testPipe() && !environment(L"DOTISLE_TEST_WIDGETS").empty())) {
+    // 首次启动直接展示灵动岛，控制中心以 warm 模式驻留后台，不再强行弹出新手教程拦截用户
+    if ((server.media && !testPipe()) || (testPipe() && !environment(L"DOTISLE_TEST_WIDGETS").empty())) {
         try { startCenter(true); } catch (...) { error=L"无法启动本地 API 和控制中心"; }
     }
 }
@@ -1592,6 +1586,7 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"compactWidth",num(measured ? server.compactWidth.load() : nominal));
     state.SetNamedValue(L"compactSecondary",str(music && live && !live->line.empty() && activity->compactTranslation && !activity->mini ? View(live->translation) : View{}));
     state.SetNamedValue(L"compactHeight",num(activity->mini ? 14 : 42));
+    state.SetNamedValue(L"compactHitHeight",num(std::max(activity->mini ? 14 : 42, 24)));
     Array list;
     for (auto& component : components) list.Append(str(component));
     state.SetNamedValue(L"components",list);
