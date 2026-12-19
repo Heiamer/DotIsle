@@ -230,7 +230,7 @@ struct Activity {
     unsigned expandedTextColor = 0xffffff;
     unsigned expandedComponentColor = 0xa9e6cd;
     float fontSize = 14;
-    float opacity = 1, center = 0.5f, radius = 30, gap = 3, capsuleRadius = 21;
+    float opacity = 1, center = 0.5f, radius = 42, gap = 3, capsuleRadius = 21;
     bool hasSatellite() const { return satelliteEnabled && !mini && !secondary.empty(); }
     bool operator==(const Activity&) const = default;
 };

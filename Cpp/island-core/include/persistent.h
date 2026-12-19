@@ -337,8 +337,8 @@ struct SpringPreset {
     double mass = 1.0;
 };
 
-constexpr SpringPreset kSpringMorphExpand{320.0, 0.78, 1.0};
-constexpr SpringPreset kSpringMorphCollapse{360.0, 0.88, 1.0};
+constexpr SpringPreset kSpringMorphExpand{224.0, 0.82, 1.0}; // Apple HIG: response ≈ 0.42s, damping = 0.82
+constexpr SpringPreset kSpringMorphCollapse{340.0, 0.88, 1.0};
 constexpr SpringPreset kSpringWidthShift{300.0, 0.84, 1.0};
 constexpr SpringPreset kSpringContentSlide{420.0, 0.90, 1.0};
 constexpr SpringPreset kSpringPress{480.0, 0.72, 1.0};

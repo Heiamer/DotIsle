@@ -3,6 +3,7 @@
 // 灵动岛、顶部蓝条、Mini 岛与展开卡片四向切换的解析式二阶阻尼弹簧形变引擎。
 // 采用 8 个独立解析式弹簧轴（欠阻尼 / 临界阻尼 / 过阻尼统一解析求解），
 // 支持任意时刻无跳变打断（C¹ 位置与速度连续）与克制果冻微过冲回吸。
+#include "apple_hig.h"
 #include <algorithm>
 #include <cmath>
 
@@ -154,7 +155,8 @@ public:
 
         curMode = toMode;
         isActive = true;
-        const double k = std::clamp(480. / std::clamp(durationMs, 150., 1200.), 0.65, 1.45);
+        const double baseMs = (toMode == MorphMode::Card) ? apple_hig::kExpandDurationMs : 480.;
+        const double k = std::clamp(baseMs / std::clamp(durationMs, 150., 1200.), 0.65, 1.45);
 
         struct Param {
             double w, z;
@@ -171,22 +173,24 @@ public:
             pStrip = {14.0, 1.00};
             pMini = {18.0, 1.00};
             pCard = {18.0, 1.00};
-        } else if (fromMode == MorphMode::Strip && toMode == MorphMode::Card) {
-            // 2. 蓝条 -> 大卡片：一气呵成直接展开为大卡片
-            pCx = {16.0, 0.92};
-            pY = {16.0, 0.90};
-            pW = {14.5, 0.82};
-            pH = {16.0, 0.82};
-            pRad = {15.5, 0.92};
+        } else if (toMode == MorphMode::Card) {
+            // 2. Apple HIG 弹性展开大卡（response ≈ 0.42s, damping ≈ 0.82）
+            constexpr double wExp = apple_hig::kExpandOmega;
+            constexpr double zExp = apple_hig::kExpandDamping;
+            pCx = {wExp, 0.90};
+            pY = {wExp, 0.88};
+            pW = {wExp, zExp};
+            pH = {wExp, zExp};
+            pRad = {wExp, 0.88};
             pStrip = {24.0, 1.00};
             pMini = {20.0, 1.00};
-            pCard = {16.0, 0.94};
+            pCard = {wExp, 0.94};
         } else if (fromMode == MorphMode::Strip && toMode == MorphMode::Normal) {
             // 3. 蓝条 -> 灵动岛：高度领先弹起，宽度带轻量果冻微过冲回吸
             pCx = {16.5, 0.92};
             pY = {16.5, 0.90};
-            pW = {15.0, 0.78};
-            pH = {17.5, 0.80};
+            pW = {15.0, 0.82};
+            pH = {16.5, 0.82};
             pRad = {16.0, 0.92};
             pStrip = {19.0, 1.00};
             pMini = {18.0, 1.00};
@@ -202,15 +206,15 @@ public:
             pMini = {14.0, 1.00};
             pCard = {20.0, 1.00};
         } else {
-            // 5. Mini -> Normal / Normal -> Card 等其余路径
-            pCx = {16.5, 0.92};
-            pY = {16.5, 0.90};
-            pW = {15.2, 0.78};
-            pH = {17.2, 0.79};
-            pRad = {16.0, 0.92};
+            // 5. Card -> Normal / Mini -> Normal 收起路径
+            pCx = {16.0, 0.92};
+            pY = {16.0, 0.90};
+            pW = {15.2, 0.84};
+            pH = {16.2, 0.84};
+            pRad = {15.8, 0.92};
             pStrip = {20.0, 1.00};
             pMini = {16.5, 1.00};
-            pCard = {15.0, 0.96};
+            pCard = {16.0, 0.96};
         }
 
         cx.retarget(toRect.x + toRect.w * 0.5, now, pCx.w * k, pCx.z);

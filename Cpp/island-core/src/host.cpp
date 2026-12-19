@@ -231,6 +231,155 @@ struct BottomHint {
     }
 };
 
+struct SecondaryMonitorIslands {
+    struct Slot {
+        std::string monitorId;
+        HWND window{};
+        Renderer renderer;
+        UINT dpi = 96;
+        RECT lastBounds{};
+        std::shared_ptr<const Activity> lastActivity;
+        float lastWidth = 0.f;
+        bool visible = false;
+
+        void close() {
+            if (window) {
+                ShowWindow(window, SW_HIDE);
+                renderer.SuspendRenderer();
+                DestroyWindow(window);
+                window = nullptr;
+            }
+            lastActivity.reset();
+            visible = false;
+        }
+        ~Slot() { close(); }
+    };
+
+    std::vector<std::unique_ptr<Slot>> slots;
+
+    void clear() {
+        for (auto& s : slots) {
+            if (s) s->close();
+        }
+        slots.clear();
+    }
+
+    ~SecondaryMonitorIslands() { clear(); }
+
+    void update(const std::vector<Display>& displays, const multi_monitor::MonitorIslandPlan* plan,
+                const std::wstring& primaryScreenId, const Frame& mainFrame, const Renderer& mainRenderer,
+                bool suspended) {
+        if (suspended || !plan || plan->mode != multi_monitor::MultiMonitorMode::IndependentPerMonitor ||
+            !mainFrame.activity || displays.size() <= 1) {
+            if (!slots.empty()) clear();
+            return;
+        }
+        const auto& card = *mainFrame.activity;
+        std::vector<std::string> activeIds;
+        for (const auto& inst : plan->instances) {
+            if (!inst.visible || inst.hiddenByFullscreen) continue;
+            const std::wstring wideId(inst.monitorId.begin(), inst.monitorId.end());
+            if (!primaryScreenId.empty() && wideId == primaryScreenId) continue;
+            const Display* disp = resolveDisplay(displays, wideId);
+            if (!disp || disp->id == primaryScreenId) continue;
+            activeIds.push_back(inst.monitorId);
+
+            Slot* slot = nullptr;
+            for (auto& existing : slots) {
+                if (existing && existing->monitorId == inst.monitorId) {
+                    slot = existing.get();
+                    break;
+                }
+            }
+            if (!slot) {
+                auto created = std::make_unique<Slot>();
+                created->monitorId = inst.monitorId;
+                slot = created.get();
+                slots.push_back(std::move(created));
+            }
+
+            const UINT targetDpi = disp->dpi ? disp->dpi : 96u;
+            double effCenter = 0.5;
+            if (inst.anchor == multi_monitor::IslandAnchor::TopLeft)
+                effCenter = 0.18;
+            else if (inst.anchor == multi_monitor::IslandAnchor::TopRight)
+                effCenter = 0.82;
+
+            auto bounds = placement(disp->area, targetDpi, false, effCenter, 0., card.gap);
+            if (inst.anchor != multi_monitor::IslandAnchor::TopCenter) {
+                const int winW = bounds.right - bounds.left;
+                const int workW = disp->area.right - disp->area.left;
+                int targetLeft = static_cast<int>(
+                    std::llround(disp->area.left + workW * std::clamp(effCenter, 0.05, 0.95) - winW * 0.5));
+                targetLeft = std::clamp<int>(targetLeft, disp->area.left - winW / 3, disp->area.right - winW * 2 / 3);
+                bounds.left = targetLeft;
+                bounds.right = targetLeft + winW;
+            }
+            if (inst.offsetX != 0 || inst.offsetY != 0) {
+                const double scale = targetDpi / 96.0;
+                OffsetRect(&bounds, static_cast<int>(std::lround(inst.offsetX * scale)),
+                           static_cast<int>(std::lround(inst.offsetY * scale)));
+            }
+
+            if (slot->window && slot->dpi != targetDpi) slot->close();
+            if (!slot->window) {
+                WNDCLASSW wc{};
+                wc.hInstance = GetModuleHandleW(nullptr);
+                wc.lpfnWndProc = DefWindowProcW;
+                wc.lpszClassName = L"DotIsle.Core.SecondaryIsland";
+                RegisterClassW(&wc);
+                slot->window = CreateWindowExW(
+                    WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
+                    wc.lpszClassName, L"点屿 · 副屏灵动岛", WS_POPUP, bounds.left, bounds.top,
+                    bounds.right - bounds.left, bounds.bottom - bounds.top, nullptr, nullptr, wc.hInstance, nullptr);
+                if (!slot->window) continue;
+                slot->dpi = targetDpi;
+                slot->renderer.ResumeRenderer(slot->window, targetDpi, &mainRenderer);
+            }
+
+            const float compactW = std::clamp(mainFrame.width, 220.f, 360.f);
+            const bool boundsChanged = !slot->visible || slot->lastBounds.left != bounds.left ||
+                                       slot->lastBounds.top != bounds.top || slot->lastBounds.right != bounds.right ||
+                                       slot->lastBounds.bottom != bounds.bottom;
+            const bool contentChanged = !slot->visible || slot->lastActivity != mainFrame.activity ||
+                                        std::abs(slot->lastWidth - compactW) > 1.f || mainFrame.playing;
+            if (contentChanged) {
+                Frame secFrame;
+                secFrame.activity = mainFrame.activity;
+                secFrame.live = mainFrame.live;
+                secFrame.playing = mainFrame.playing;
+                secFrame.age = mainFrame.age;
+                secFrame.rippleAge = a11y::kCrystalStaticRippleAge;
+                secFrame.width = compactW;
+                secFrame.height = 42.f;
+                secFrame.radius = 21.f;
+                secFrame.posY = top;
+                secFrame.highContrast = mainFrame.highContrast;
+                secFrame.highContrastEpoch = mainFrame.highContrastEpoch;
+                secFrame.textScale = mainFrame.textScale;
+                if (!slot->renderer.draw(secFrame)) continue;
+                slot->lastActivity = mainFrame.activity;
+                slot->lastWidth = compactW;
+            }
+            if (boundsChanged) {
+                SetWindowPos(slot->window, card.topmost ? HWND_TOPMOST : HWND_NOTOPMOST, bounds.left, bounds.top,
+                             bounds.right - bounds.left, bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                slot->lastBounds = bounds;
+                slot->visible = true;
+            }
+        }
+
+        std::erase_if(slots, [&](const std::unique_ptr<Slot>& s) {
+            if (!s) return true;
+            if (std::find(activeIds.begin(), activeIds.end(), s->monitorId) == activeIds.end()) {
+                s->close();
+                return true;
+            }
+            return false;
+        });
+    }
+};
+
 struct Host;
 
 struct TaskbarHost {
@@ -567,6 +716,8 @@ struct Host {
     HWND window{};
     Renderer renderer;
     BottomHint bottom;
+    SecondaryMonitorIslands secondaryIslands;
+    std::wstring primaryDisplayId;
     TaskbarHost taskbar;
     SideDockHost sideDock;
     startup::StartupSignatureOverlay startupSignature;
@@ -1142,6 +1293,7 @@ struct Host {
             return true;
         }
         if (id == L"settings") {
+            if (dispatchAiSessionBottom(card, Control::settings)) return true;
             settings.send(card.card == Card::timer ? L"settingsFocus" : L"settings");
             return true;
         }
@@ -1171,10 +1323,12 @@ struct Host {
             return true;
         }
         if (id == L"primary") {
+            if (dispatchAiSessionBottom(card, Control::primary)) return true;
             settings.send(card.primary, card.id, card.revision);
             return true;
         }
         if (id == L"auxiliary") {
+            if (dispatchAiSessionBottom(card, Control::auxiliary)) return true;
             settings.send(card.auxiliary, card.id, card.revision);
             return true;
         }
@@ -1922,6 +2076,7 @@ struct Host {
         case 5: {
             if (window) ShowWindow(window, SW_HIDE);
             bottom.clear();
+            secondaryIslands.clear();
             taskbar.clear();
             if (icon.hWnd) {
                 Shell_NotifyIconW(NIM_DELETE, &icon);
@@ -1943,6 +2098,7 @@ struct Host {
         case 4:
             if (window) ShowWindow(window, SW_HIDE);
             bottom.clear();
+            secondaryIslands.clear();
             taskbar.clear();
             if (icon.hWnd) {
                 Shell_NotifyIconW(NIM_DELETE, &icon);
@@ -2792,7 +2948,8 @@ struct Host {
             settings.send(L"translation");
             break;
         case Control::settings:
-            settings.send(card.card == Card::timer ? L"settingsFocus" : L"settings");
+            if (!dispatchAiSessionBottom(card, Control::settings))
+                settings.send(card.card == Card::timer ? L"settingsFocus" : L"settings");
             break;
         case Control::todoManage:
             settings.send(L"settingsFocus");
@@ -2853,7 +3010,8 @@ struct Host {
             break;
         case Control::primary:
         case Control::auxiliary:
-            settings.send(hit == Control::primary ? card.primary : card.auxiliary, card.id, card.revision);
+            if (!dispatchAiSessionBottom(card, hit))
+                settings.send(hit == Control::primary ? card.primary : card.auxiliary, card.id, card.revision);
             break;
         case Control::like:
             if (media)
@@ -3028,6 +3186,7 @@ struct Host {
             screen = resolveDisplay(list, card ? card->display : L"");
         }
         if (!screen) return;
+        primaryDisplayId = screen->id;
         if (plan) {
             std::string screenIdUtf8;
             screenIdUtf8.reserve(screen->id.size());
@@ -3537,6 +3696,45 @@ struct Host {
         std::fflush(stdout);
     }
 
+    bool dispatchAiSessionBottom(const Activity& card, Control hit) {
+        if (card.card != Card::aiSession) return false;
+        const auto target = resolveAiSessionBottomTarget(card);
+        if (target.mode == AiSessionBottomMode::approval) {
+            if (hit == Control::primary) {
+                settings.send(L"aiSessionApprove", target.approvalSessionId);
+                return true;
+            }
+            if (hit == Control::auxiliary) {
+                settings.send(L"aiSessionReject", target.approvalSessionId);
+                return true;
+            }
+            if (hit == Control::settings) {
+                if (!target.focusSessionId.empty())
+                    settings.send(L"aiSessionFocus", target.focusSessionId);
+                else
+                    settings.send(L"settings");
+                return true;
+            }
+        } else {
+            if (hit == Control::primary) {
+                if (!target.focusSessionId.empty())
+                    settings.send(L"aiSessionFocus", target.focusSessionId);
+                else
+                    settings.send(L"aiSessionRefresh");
+                return true;
+            }
+            if (hit == Control::auxiliary) {
+                settings.send(L"aiSessionRefresh");
+                return true;
+            }
+            if (hit == Control::settings) {
+                settings.send(L"aiSessionAckAll");
+                return true;
+            }
+        }
+        return false;
+    }
+
     ~Host() {
         uia.disconnect();
         if (window && focusHotkeyRegistered) {
@@ -3552,6 +3750,7 @@ struct Host {
         quick.close();
         startupSignature.destroy();
         bottom.clear();
+        secondaryIslands.clear();
         taskbar.clear(true);
         sideDock.clear(true);
         if (settings.worker.joinable()) {
@@ -3731,6 +3930,12 @@ struct Host {
                 } catch (...) {
                     bottom.clear();
                 }
+            }
+            try {
+                secondaryIslands.update(cachedDisplays(), settings.multiMonitorPlan.load().get(), primaryDisplayId,
+                                        frame, renderer, reset || suspended);
+            } catch (...) {
+                secondaryIslands.clear();
             }
             bool bottomShown = bottom.window && IsWindowVisible(bottom.window);
             if (settings.bottomVisible.exchange(bottomShown) != bottomShown) SetEvent(settings.wake.get());

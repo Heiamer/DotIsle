@@ -210,9 +210,43 @@ inline std::wstring pluginActionKey(const Activity& card, Control control) {
     if (index < 0 || static_cast<size_t>(index) >= card.buttons.size() ||
         !card.buttons[static_cast<size_t>(index)].enabled)
         return {};
-    if (card.id.starts_with(L"plugin:")) return card.id.substr(7) + L"/" + card.buttons[static_cast<size_t>(index)].id;
+    const auto& buttonId = card.buttons[static_cast<size_t>(index)].id;
+    if (card.id.starts_with(L"plugin:")) return card.id.substr(7) + L"/" + buttonId;
+    if (card.id.starts_with(L"pcard:")) return card.id.substr(6) + L"/" + buttonId;
+    if (card.id == L"calendar:reminder") return buttonId;
     if (card.id.starts_with(L"api:")) return card.id.substr(4) + L"/" + std::to_wstring(index);
     return {};
+}
+
+enum class AiSessionBottomMode {
+    standard, // 全部已读 / 刷新会话 / 控制中心
+    approval, // 批准 (#30D158) / 拒绝 (#FF453A) / 跳转终端或IDE (#0A84FF)
+    focus,    // 跳转终端或IDE (#0A84FF) / 刷新会话 / 全部已读
+};
+
+struct AiSessionBottomTarget {
+    AiSessionBottomMode mode = AiSessionBottomMode::standard;
+    std::wstring approvalSessionId;
+    std::wstring focusSessionId;
+};
+
+inline AiSessionBottomTarget resolveAiSessionBottomTarget(const Activity& card) {
+    AiSessionBottomTarget out{};
+    for (const auto& row : card.aiSessionRows) {
+        if (row.awaitingApproval && out.approvalSessionId.empty()) {
+            out.approvalSessionId = row.id;
+            if (row.canFocus) out.focusSessionId = row.id;
+        }
+        if (row.canFocus && out.focusSessionId.empty()) {
+            out.focusSessionId = row.id;
+        }
+    }
+    if (!out.approvalSessionId.empty()) {
+        out.mode = AiSessionBottomMode::approval;
+    } else if (!out.focusSessionId.empty()) {
+        out.mode = AiSessionBottomMode::focus;
+    }
+    return out;
 }
 
 struct ActivityLayout {
